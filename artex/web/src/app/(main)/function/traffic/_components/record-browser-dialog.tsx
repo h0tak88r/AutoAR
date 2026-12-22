@@ -64,7 +64,7 @@ function Steps() {
   };
 
   return (
-    <ol className="list-decimal space-y-4 pl-5 text-sm">
+    <ol className="list-decimal space-y-4 ps-5 text-sm">
       <li className="space-y-2">
         <p>{t("Download the extension and unzip it.")}</p>
         <Button variant="outline" size="sm" disabled={busy} onClick={() => run(api.downloadTrafficExtension)}>

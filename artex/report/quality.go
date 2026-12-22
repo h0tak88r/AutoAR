@@ -6,6 +6,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 // Quality is the proof-strength descriptor of one finding: how far exploitation
@@ -201,15 +204,31 @@ func detailedReportFull(body, heading string) string {
 	return detailedReportLimit(body, heading, 0)
 }
 
+// detailedReportLimit caps body at limit bytes (0 = uncapped).
 func detailedReportLimit(body, heading string, limit int) string {
+	return detailedReportShaped(body, heading, limit, nil)
+}
+
+// detailedReportShaped caps body at limit bytes (0 = uncapped) and then applies
+// shape, when given, to the text that will actually be rendered. Shaping after
+// the cut keeps any parsing it does bounded by limit rather than by the size a
+// finding's owner chose to store.
+func detailedReportShaped(body, heading string, limit int, shape func(string) string) string {
 	if strings.TrimSpace(body) == "" {
 		return ""
 	}
-	s := strings.Trim(body, "\r\n")
+	// The body is written by the agent and can carry invalid bytes of its own (a
+	// pasted tool output, a decoded attachment). The document is UTF-8 either
+	// way, so they become the replacement character here, once, instead of
+	// shortening the report.
+	s := strings.ToValidUTF8(strings.Trim(body, "\r\n"), "\uFFFD")
 	if limit > 0 && len(s) > limit {
 		cut := s[:limit]
-		for len(cut) > 0 && !utf8.ValidString(cut) {
-			cut = cut[:len(cut)-1] // never split a rune
+		// Back off an incomplete rune at the cut, and only that: the loop is
+		// bounded by the longest rune, so a body full of replacement characters
+		// cannot make it walk back through the whole document.
+		for i := 0; i < utf8.UTFMax && len(cut) > 0 && !utf8.ValidString(cut); i++ {
+			cut = cut[:len(cut)-1]
 		}
 		cut = strings.TrimRight(cut, " \t\r\n")
 		// Rune safety is not enough: a cut inside an open ``` fence would swallow the
@@ -219,8 +238,14 @@ func detailedReportLimit(body, heading string, limit int) string {
 		if fence := unclosedFence(cut); fence != "" {
 			cut += "\n" + fence
 		}
+		if shape != nil {
+			cut = shape(cut)
+		}
 		return heading + "\n\n" + cut +
 			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
+	}
+	if shape != nil {
+		s = shape(s)
 	}
 	return heading + "\n\n" + s + "\n\n"
 }
@@ -287,4 +312,227 @@ func verificationLabel(s string) string {
 // oneLine collapses a note onto a single line so it can sit inside a bullet.
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// headingEdit is one heading rewrite: src[start:end] is replaced by a run of
+// depth+shift '#' characters followed by tail. For an ATX heading the range is
+// the opening marker and tail is empty; for a setext heading the range spans
+// the content and underline and tail carries the content back as ATX.
+type headingEdit struct {
+	start, end, depth int
+	tail              string
+}
+
+// atxMarker locates the opening '#' run of an ATX heading whose first content
+// byte is at contentStart. ok is false when no run precedes it (setext).
+func atxMarker(src []byte, contentStart int) (edit headingEdit, ok bool) {
+	end := contentStart
+	for end > 0 && (src[end-1] == ' ' || src[end-1] == '\t') {
+		end--
+	}
+	start := end
+	for start > 0 && src[start-1] == '#' {
+		start--
+	}
+	return headingEdit{start: start, end: end, depth: end - start}, end > start
+}
+
+// lineEnd returns the index of the LF that ends the line containing pos, or
+// len(parsed) when it is the last line.
+func lineEnd(parsed []byte, pos int) int {
+	for pos < len(parsed) && parsed[pos] != '\n' {
+		pos++
+	}
+	return pos
+}
+
+// setextEdit turns a setext heading into an ATX one: the content lines are
+// joined with single spaces and the underline is dropped. parsed is the
+// LF-normalised copy used to find line ends; src supplies the text.
+func setextEdit(src, parsed []byte, h *ast.Heading) headingEdit {
+	lines := h.Lines()
+	first, last := lines.At(0), lines.At(lines.Len()-1)
+	parts := make([]string, 0, lines.Len())
+	for i := 0; i < lines.Len(); i++ {
+		seg := lines.At(i)
+		part := strings.TrimRight(string(src[seg.Start:seg.Stop]), " \t\r\n")
+		// A backslash ending a non-final line is a hard break, which the space
+		// that joins the lines already stands in for; keep a final one literal.
+		if i < lines.Len()-1 {
+			part = strings.TrimSuffix(part, `\`)
+		}
+		parts = append(parts, part)
+	}
+	// Paragraph segments run past their LF, so step back onto the content line
+	// before looking for the underline on the line after it.
+	contentEnd := last.Stop
+	if contentEnd > 0 && parsed[contentEnd-1] == '\n' {
+		contentEnd--
+	}
+	contentEnd = lineEnd(parsed, contentEnd)
+	underline := contentEnd
+	if underline < len(parsed) {
+		underline = lineEnd(parsed, underline+1)
+	}
+	title := strings.Join(parts, " ")
+	// A trailing '#' run that was literal text in the setext title would be read
+	// as an ATX closing sequence; escaping its first '#' keeps it in the title.
+	if i := strings.LastIndexFunc(title, func(r rune) bool { return r != '#' }); i < len(title)-1 && (i < 0 || title[i] == ' ' || title[i] == '\t') {
+		title = title[:i+1] + `\` + title[i+1:]
+	}
+	return headingEdit{start: first.Start, end: underline, depth: h.Level, tail: " " + title}
+}
+
+// emptyATXMarkers finds the opening '#' runs of up to count empty ATX
+// headings (`##`, `## `, `## ##`), which goldmark gives no line segments. They
+// are the lines in parsed[lo:hi], the gap between the neighbouring leaf
+// blocks, whose text after any container prefix is '#' characters, spaces
+// and tabs.
+func emptyATXMarkers(parsed []byte, lo, hi, count int) []headingEdit {
+	var found []headingEdit
+	for pos := lo; pos < hi && len(found) < count; {
+		end := lineEnd(parsed, pos)
+		if end > hi {
+			end = hi
+		}
+		// Containers nest in any order (`- > ##`, `> - ##`), so strip quote and
+		// list prefixes until a pass consumes nothing.
+		i := pos
+		for {
+			j := i
+			for j < end && (parsed[j] == ' ' || parsed[j] == '\t' || parsed[j] == '>') {
+				j++
+			}
+			j += listMarkerEnd(parsed[j:end])
+			if j == i {
+				break
+			}
+			i = j
+		}
+		start := i
+		for i < end && parsed[i] == '#' {
+			i++
+		}
+		depth := i - start
+		if depth >= 1 && depth <= 6 && strings.Trim(string(parsed[i:end]), " \t#\r") == "" {
+			found = append(found, headingEdit{start: start, end: start + depth, depth: depth})
+		}
+		pos = end + 1
+	}
+	return found
+}
+
+// listMarkerEnd returns the length of a leading bullet or ordered list marker
+// plus its following whitespace, or 0 when line does not start with one.
+func listMarkerEnd(line []byte) int {
+	i := 0
+	switch {
+	case len(line) >= 2 && (line[0] == '-' || line[0] == '*' || line[0] == '+'):
+		i = 1
+	default:
+		for i < len(line) && i < 9 && line[i] >= '0' && line[i] <= '9' {
+			i++
+		}
+		if i == 0 || i >= len(line) || (line[i] != '.' && line[i] != ')') {
+			return 0
+		}
+		i++
+	}
+	if i >= len(line) || (line[i] != ' ' && line[i] != '\t') {
+		return 0
+	}
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	return i
+}
+
+// reindentMarkdownHeadings shifts every heading in body so the shallowest one
+// reaches minDepth, keeping the relative structure and capping at h6. Headings
+// are located with a CommonMark parser, so '#' lines inside fenced or indented
+// code, list items and block quotes are never mistaken for headings. Setext
+// headings are rewritten in ATX form so they shift with the rest. The body is
+// returned unchanged when it has no heading shallower than minDepth.
+func reindentMarkdownHeadings(body string, minDepth int) string {
+	if minDepth <= 1 || minDepth > 6 {
+		return body
+	}
+	src := []byte(body)
+	// goldmark ends lines only at LF, so a lone CR would fold the next line into
+	// the heading. Parse a same-length copy with lone CRs turned into LFs; the
+	// offsets it reports still index src, which is what gets rewritten.
+	parsed := src
+	if strings.Contains(body, "\r") {
+		parsed = []byte(body)
+		for i := 0; i < len(parsed); i++ {
+			if parsed[i] == '\r' && (i+1 == len(parsed) || parsed[i+1] != '\n') {
+				parsed[i] = '\n'
+			}
+		}
+	}
+	doc := goldmark.DefaultParser().Parse(text.NewReader(parsed))
+
+	var edits []headingEdit
+	minFound := 7
+	// Empty headings have no segments, so their markers are searched for in the
+	// gap between the last leaf block seen before them and the first one after.
+	lastStop, pendingEmpty := 0, 0
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		if n.Type() == ast.TypeInline {
+			return ast.WalkSkipChildren, nil
+		}
+		lines := n.Lines()
+		hasLines := lines != nil && lines.Len() > 0
+		if hasLines && pendingEmpty > 0 {
+			edits = append(edits, emptyATXMarkers(parsed, lastStop, lines.At(0).Start, pendingEmpty)...)
+			pendingEmpty = 0
+		}
+		if h, isHeading := n.(*ast.Heading); isHeading {
+			if h.Level < minFound {
+				minFound = h.Level
+			}
+			switch {
+			case !hasLines:
+				pendingEmpty++
+			default:
+				if e, ok := atxMarker(src, lines.At(0).Start); ok {
+					edits = append(edits, e)
+				} else {
+					edits = append(edits, setextEdit(src, parsed, h))
+				}
+			}
+		}
+		if hasLines {
+			// Code block segments keep their LF, so Stop can already sit on the next
+			// line; measure from the segment's last byte instead.
+			last := lines.At(lines.Len() - 1)
+			lastStop = lineEnd(parsed, max(last.Stop-1, last.Start))
+		}
+		return ast.WalkContinue, nil
+	})
+	if pendingEmpty > 0 {
+		edits = append(edits, emptyATXMarkers(parsed, lastStop, len(parsed), pendingEmpty)...)
+	}
+	if minFound >= minDepth || len(edits) == 0 {
+		return body
+	}
+	shift := minDepth - minFound
+
+	var out strings.Builder
+	out.Grow(len(src) + len(edits)*shift)
+	prev := 0
+	for _, e := range edits {
+		if e.start < prev {
+			continue // overlapping edit: never let a rewrite slice backwards
+		}
+		out.Write(src[prev:e.start])
+		out.WriteString(strings.Repeat("#", min(e.depth+shift, 6)))
+		out.WriteString(e.tail)
+		prev = e.end
+	}
+	out.Write(src[prev:])
+	return out.String()
 }

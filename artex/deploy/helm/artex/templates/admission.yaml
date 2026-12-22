@@ -122,7 +122,7 @@ spec:
     # nothing can switch off its checks or preload code. The task ID must be
     # the pod's; the scope (the task's allowlist) is per task, so only its
     # characters are checked.
-    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv &&variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
+    - expression: "variables.isWorker || (has(variables.c.env) && variables.c.env.map(e, e.name) == variables.proxyEnv &&variables.c.env.all(e, has(e.value) || e.name in ['ARTEX_SCOPE_DOMAINS', 'ARTEX_SCOPE_CIDRS']) && variables.c.env[0].value == object.metadata.annotations['artex.task'] && (!has(variables.c.env[1].value) || variables.c.env[1].value.matches(r'^[\\p{L}\\p{N}_.*,=-]*$')) && (!has(variables.c.env[2].value) || variables.c.env[2].value.matches('^[0-9a-f.:/,]*$')) && variables.c.env[3].value == '3128' && variables.c.env[4].value == '1080' && variables.c.env[5].value == '/audit/egress.jsonl')"
       message: the egress proxy has exactly the environment the runner sets (task ID, scope, ports 3128/1080, /audit/egress.jsonl, ARTEX_NEVER_CIDRS, ARTEX_DENY_RULES)
     - expression: "variables.isWorker || variables.c.env.exists(e, e.name == 'ARTEX_NEVER_CIDRS' && has(e.value) && e.value == variables.never)"
       message: the egress proxy's ARTEX_NEVER_CIDRS is the list the chart computes from the same values (the kubernetes Service IP must lie in networkPolicy.apiServerCIDRs or sandbox.clusterCIDRs)
@@ -236,9 +236,10 @@ spec:
 # The backend's two shapes: the worker reaches only its proxy; the proxy is
 # reached only by its worker and reaches cluster DNS and address blocks. Every
 # block (the internet rule and the task scope) must keep every never-reachable
-# range excepted: cluster, API server, metadata, loopback, link-local and the
-# NAT64 form (64:ff9b::/96) of each denied range. Private ranges outside the
-# cluster are not in that list: a task scope may open them.
+# range excepted: cluster, API server, metadata, unspecified, loopback,
+# link-local, CGNAT (with its NAT64 and 6to4 forms), fd7a:115c:a1e0::/48 and the
+# NAT64 form (64:ff9b::/96) of each denied range. Other private ranges outside
+# the cluster are not in that list: a task scope may open them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

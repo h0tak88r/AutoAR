@@ -147,7 +147,7 @@ func (t *ToolSet) checkClosedHypothesis(it intentItem) error {
 	if t.ts == nil {
 		return nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.FactsBySubtype(db.FactSubtypeHypothesis)
 	if err != nil || len(nodes) == 0 {
 		return nil
 	}
@@ -193,7 +193,7 @@ func (t *ToolSet) hypothesisOverview() (openList, closedList []map[string]any) {
 	if t.ts == nil {
 		return nil, nil
 	}
-	nodes, err := t.ts.ListByKind(db.KindFact, 500)
+	nodes, err := t.ts.FactsBySubtype(db.FactSubtypeHypothesis)
 	if err != nil {
 		return nil, nil
 	}

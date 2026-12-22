@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// A database of v7.0.0 gets ARTEX's agents back once, except for what an admin changed,
-// and the browser is switched on once.
+// Texts of an earlier version are replaced, those of an admin stay. A database of v7.0.0
+// gets ARTEX's bindings back once, and the browser is switched on once.
 func TestSetUpAutoAR(t *testing.T) {
 	d := openTargetDB(t)
 	exec := func(q string, args ...any) {
@@ -31,10 +31,10 @@ func TestSetUpAutoAR(t *testing.T) {
 	}
 	reset()
 	t.Cleanup(reset)
-	defer func(old []string) { v700Texts = old }(v700Texts)
-	v700Texts = append(v700Texts, "cba06b5736faf67e") // SHA-256 of "old"
+	defer func(old []string) { earlierTexts = old }(earlierTexts)
+	earlierTexts = append(earlierTexts, "cba06b5736faf67e") // SHA-256 of "old"
 
-	// The tools table: a text of v7.0.0 is replaced, an edit is not.
+	// The tools table: a text of an earlier version is replaced, an edit is not.
 	seed := func(key, text string) {
 		t.Helper()
 		if err := d.SeedTool(key, text, json.RawMessage(`{"a":1}`), json.RawMessage(`["worker"]`)); err != nil {
@@ -45,7 +45,7 @@ func TestSetUpAutoAR(t *testing.T) {
 	seed("v700_edited", "an admin's words")
 	seed("v700_same", "new")
 	seed("v700_edited", "new")
-	is("a text of v7.0.0", `(SELECT description='new' FROM tools WHERE key='v700_same')`)
+	is("a text of an earlier version", `(SELECT description='new' FROM tools WHERE key='v700_same')`)
 	is("an edit", `(SELECT description='an admin''s words' FROM tools WHERE key='v700_edited')`)
 
 	// As v7.0.0 left it. An admin has hidden the browser from the pentest agent since.
@@ -76,7 +76,7 @@ func TestSetUpAutoAR(t *testing.T) {
 	}
 	setUp()
 	const prompt = `(SELECT p.template_text=$2 FROM agents a JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.key=$1)`
-	is("a prompt of v7.0.0", prompt, "goals", "ARTEX's")
+	is("a prompt of an earlier version", prompt, "goals", "ARTEX's")
 	is("an edited prompt", prompt, "planner", "an admin's words")
 	is("the interactive shell", `(SELECT bool_and(interactive_shell) FROM agents WHERE key IN ('planner','worker'))`)
 	is("a tool taken away", `(SELECT agents ? 'worker' FROM tools WHERE key='ghidra_job')`)

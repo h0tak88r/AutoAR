@@ -9,8 +9,9 @@ import (
 )
 
 type sandboxProxyEntry struct {
-	name  string
-	addrs map[string]bool
+	name     string
+	addrs    map[string]bool
+	revision int64
 }
 
 var (
@@ -44,7 +45,15 @@ func recordSandboxProxyName(taskID, name string) {
 // sandbox egress proxy, keeping its stable name intact so a proxy rotation
 // stops treating the retired IP as infrastructure. Only a numeric task ID is
 // recorded: a retest sandbox ID never names one.
-func recordSandboxProxy(taskID string, hosts ...string) {
+//
+// Responses can arrive out of order, so a report with a lower revision than
+// the one recorded is dropped: it would bring back a retired address. An equal
+// revision replaces the addresses, since it describes the same proxy instance
+// and may carry an address an earlier inspect missed. Revision 0 comes from an
+// older runner. It cannot be ordered against a numbered report, so it is dropped
+// once the task has one; until then such reports are applied in the order they
+// arrive.
+func recordSandboxProxy(taskID string, revision int64, hosts ...string) {
 	if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
 		return
 	}
@@ -64,6 +73,10 @@ func recordSandboxProxy(taskID string, hosts ...string) {
 		entry = &sandboxProxyEntry{}
 		sandboxProxies[taskID] = entry
 	}
+	if revision < entry.revision {
+		return
+	}
+	entry.revision = revision
 	entry.addrs = addrs
 }
 
@@ -85,6 +98,24 @@ func isSandboxProxy(taskID int64, raw string) bool {
 
 func isADBEndpoint(v string) bool {
 	return intercept.IsADBEndpoint(v)
+}
+
+// sandboxProxyHosts returns the addresses the runner last reported for a task's
+// sandbox egress proxy. A retired address is dropped once a response reports
+// the new one, since another container on the task network may then hold it;
+// a command is checked against what was reported before it runs.
+func sandboxProxyHosts(taskID int64) []string {
+	sandboxProxyMu.RLock()
+	defer sandboxProxyMu.RUnlock()
+	entry := sandboxProxies[strconv.FormatInt(taskID, 10)]
+	if entry == nil {
+		return nil
+	}
+	hosts := make([]string, 0, len(entry.addrs))
+	for h := range entry.addrs {
+		hosts = append(hosts, h)
+	}
+	return hosts
 }
 
 func notSandboxProxy(taskID int64, v string) string {

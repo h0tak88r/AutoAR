@@ -13,8 +13,11 @@ import (
 // metadataAddrs are instance-metadata addresses that lie outside the link-local
 // ranges and would otherwise pass as private or public unicast.
 var metadataAddrs = []netip.Addr{
-	netip.MustParseAddr("fd00:ec2::254"),   // AWS IMDS over IPv6
 	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
+	netip.MustParseAddr("168.63.129.16"),   // Azure WireServer
+	netip.MustParseAddr("fd00:ec2::254"),   // AWS IMDS over IPv6
+	netip.MustParseAddr("fd00:ec2::23"),    // ECS task metadata / EKS Pod Identity over IPv6
+	netip.MustParseAddr("fd20:ce::254"),    // GCP metadata server over IPv6
 }
 
 // ValidateExemptionHost checks the host of an entry an operator adds to the

@@ -1,4 +1,13 @@
-import { agentSession, agentStep, crewKey, idleReason, intentWorkers, roleName, shortModel } from "./agents-at-work.ts";
+import {
+  agentSession,
+  agentStep,
+  crewKey,
+  idleReason,
+  idleState,
+  intentWorkers,
+  roleName,
+  shortModel,
+} from "./agents-at-work.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -137,4 +146,26 @@ test("idleReason says why nobody works", () => {
     /No model answers.*12\/22/,
   );
   assert.match(idleReason("running", { planRetryAt: "2026-12-22T10:00:00Z" }), /planning round failed.*12\/22/);
+});
+
+test("a hunt is called stuck only when it goes on after a person acted", () => {
+  const at = "2026-12-22T10:00:00Z";
+  const says = (hunt) =>
+    idleReason(
+      "running",
+      idleState({ planning: null, chainExhausted: false, starting: false, questions: [], ...hunt }),
+    );
+  const gaveUp = { state: "needs_attention", next_check_at: null };
+  const question = [{ key: "main:0", text: "Which code did you get?" }];
+  assert.match(says({}), /between two rounds/);
+  // These need a person.
+  assert.match(says({ planning: gaveUp }), /stuck/);
+  assert.match(says({ questions: question }), /stuck/);
+  assert.match(says({ chainExhausted: true, answer: { model_retry_at: at } }), /stuck/); // no model is left to try
+  // These go on by themselves.
+  for (const state of ["stalled", "retrying"]) {
+    assert.match(says({ planning: { state, next_check_at: at } }), /planning round failed.*12\/22/, state);
+  }
+  assert.match(says({ planning: gaveUp, answer: { model_retry_at: at } }), /No model answers.*12\/22/);
+  assert.match(says({ questions: question, answer: { model_retry_at: at } }), /No model answers.*12\/22/);
 });

@@ -235,6 +235,11 @@ func run() int {
 	for _, p := range trusted {
 		trustedAddrs = append(trustedAddrs, p.String())
 	}
+	frameAncestors, err := server.ParseFrameAncestors(os.Getenv("ARTEX_FRAME_ANCESTORS"))
+	if err != nil {
+		slog.Error("[config] invalid ARTEX_FRAME_ANCESTORS", "err", err)
+		return 1
+	}
 
 	// NewManager resolves the DSN too, but does so internally. Calling
 	// PostgresDSN here is idempotent (no connection, no side effects) and lets
@@ -352,7 +357,7 @@ func run() int {
 	guard, guardProblem := server.StartScopeGuard(sandboxCfg.Mode, priv, *proxy, *addr, os.Getenv(traffic.TransparentTCPAddrEnv))
 	postureCheck.ScopeGuard = guard != nil
 	server.LogSecurityStartupWarnings(postureCheck)
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, autoar, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithScopeGuard(guard, guardProblem))
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, autoar, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithFrameAncestors(frameAncestors), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode), server.WithScopeGuard(guard, guardProblem))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.

@@ -624,7 +624,7 @@ func TestCausalSignalTemplatesSanitizeCredentialPaths(t *testing.T) {
 	for i := 0; i < causalTimingWarmup; i++ {
 		a.Observe(causalSample("1", fmt.Sprintf("warm-%d", i), "GET", "app.example.test", "/reset/OneTimeCodeAbc", 200, `{"ok":true}`, nil, cookie, 50))
 	}
-	a.Observe(causalSample("1", "slow", "GET", "app.example.test", "/reset/OneTimeCodeAbc", 200, `{"ok":true}`, nil, cookie, 700))
+	a.Observe(causalSample("1", "slow", "GET", "app.example.test", "/reset/OneTimeCodeAbc", 200, `{"ok":true}`, nil, cookie, 850))
 	a.Observe(causalSample("1", "before", "GET", "app.example.test", "/reset/OneTimeCodeAbc", 200, `{"ok":true}`, nil, cookie, 50))
 	a.Observe(causalSample("1", "failed", "POST", "app.example.test", "/reset/OneTimeCodeAbc", 403, `{"error":"denied"}`, nil, cookie, 50))
 	a.Observe(causalSample("1", "after", "GET", "app.example.test", "/reset/OneTimeCodeAbc", 200, `{"ok":false}`, nil, cookie, 50))

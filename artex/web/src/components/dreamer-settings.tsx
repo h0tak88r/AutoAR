@@ -90,7 +90,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         <CardDescription id="dreamer-effects" className="space-y-1">
           <p>
             {t(
-              "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. These can affect what the hunt does next.",
+              "When you enable Dreamer and save, it reviews hunt records and adds unverified facts or open intents without further approval. For active hunts, these can affect what the hunt does next.",
             )}
           </p>
           <p>
@@ -113,7 +113,7 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
         </div>
         <p className="text-sm text-muted-foreground">
           {t(
-            "Runs only while the hunt is active, with at least five minutes between attempts and up to 48 attempts per day.",
+            "Off by default. Runs while the hunt is active and for completed hunts with unprocessed records, with at least five minutes between attempts and up to 48 attempts per day.",
           )}
         </p>
         {stored && (

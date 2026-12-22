@@ -19,6 +19,7 @@ import (
 
 	"github.com/Autumn-27/artex/jepa"
 	"golang.org/x/net/html"
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -36,6 +37,9 @@ const (
 	causalMaxVhostLen          = 253
 	causalMaxTimingWindow      = 32
 	causalTimingWarmup         = 8
+	causalTimingMinMAD         = 20  // floor for scheduling/GC jitter dispersion (ms)
+	causalTimingMinDelta       = 750 // single-response outlier delta (ms)
+	causalTimingConfirmSamples = 2   // repeated exceedances needed without a large delta
 	causalMaxFingerprintBody   = 16 << 10
 	causalMaxFingerprintScan   = 64 << 10
 	causalMaxTopologyBodyScan  = 16 << 10
@@ -50,6 +54,15 @@ type ProxyStack struct {
 	Banners         []string `json:"banners,omitempty"`
 	ErrorSignatures []string `json:"error_signatures,omitempty"`
 	CandidateVhosts []string `json:"candidate_vhosts,omitempty"`
+	// TestedVhosts are candidate virtual hosts already exercised by a recorded
+	// RawHTTP/RaceHTTP call. Filled by the server before rendering the planner
+	// topology block; never persisted in the causal analyzer.
+	TestedVhosts []string `json:"tested_vhosts,omitempty"`
+	// VhostCoverageUnknown is set when the server could not read a complete wire
+	// call history (timeout, query failure or bounded-window truncation). The
+	// renderer then leaves candidate hosts unclassified instead of reactivating
+	// already-tested work as untested.
+	VhostCoverageUnknown bool `json:"vhost_coverage_unknown,omitempty"`
 }
 
 type causalEndpointKey struct {
@@ -97,6 +110,7 @@ type causalTimingKey struct {
 type causalTimingState struct {
 	lastSeq   uint64
 	durations []int64
+	outliers  int // observations above threshold on this template
 }
 
 type causalTaskState struct {
@@ -770,24 +784,25 @@ func (a *CausalAnalyzer) observeTimingLocked(task *causalTaskState, o Observed, 
 	if len(st.durations) >= causalTimingWarmup {
 		med := causalMedian(st.durations)
 		mad := causalMAD(st.durations, med)
-		threshold := med * 4
-		if alt := med + 6*mad; alt > threshold {
-			threshold = alt
-		}
-		if o.DurationMS > threshold && o.DurationMS-med >= 400 {
-			a.addSignalLocked(task, PassiveSignal{
-				Key:      fmt.Sprintf("TIMING_ANOMALY|%s|%s|%s|%s", o.TaskID, host, method, template),
-				Kind:     "TIMING_ANOMALY",
-				Severity: "high",
-				Host:     host,
-				Method:   method,
-				Template: template,
-				Context:  "duration_ms_outlier",
-				Detail: fmt.Sprintf("duration_ms=%d exceeded median_ms=%d + 6*MAD_ms=%d and median*4 (threshold_ms=%d) over %d warm-up samples; exchange_id=%s",
-					o.DurationMS, med, mad, threshold, len(st.durations), o.ID),
-				Count:    1,
-				SampleID: o.ID,
-			})
+		threshold, effectiveMAD := causalTimingThreshold(med, mad)
+		if o.DurationMS > threshold {
+			st.outliers++
+			delta := o.DurationMS - med
+			if delta >= causalTimingMinDelta || st.outliers >= causalTimingConfirmSamples {
+				a.addSignalLocked(task, PassiveSignal{
+					Key:      fmt.Sprintf("TIMING_ANOMALY|%s|%s|%s|%s", o.TaskID, host, method, template),
+					Kind:     "TIMING_ANOMALY",
+					Severity: "high",
+					Host:     host,
+					Method:   method,
+					Template: template,
+					Context:  "duration_ms_outlier",
+					Detail: fmt.Sprintf("duration_ms=%d exceeded median_ms=%d + 6*MAD_ms=%d (effective_mad_ms=%d) and median*4 (threshold_ms=%d) over %d warm-up samples; exchange_id=%s",
+						o.DurationMS, med, mad, effectiveMAD, threshold, len(st.durations), o.ID),
+					Count:    1,
+					SampleID: o.ID,
+				})
+			}
 		}
 	}
 	if len(st.durations) >= causalMaxTimingWindow {
@@ -795,6 +810,21 @@ func (a *CausalAnalyzer) observeTimingLocked(task *causalTaskState, o Observed, 
 		st.durations = st.durations[:len(st.durations)-1]
 	}
 	st.durations = append(st.durations, o.DurationMS)
+}
+
+// causalTimingThreshold computes the duration floor for one timing template.
+// A tiny local MAD is scheduling/GC jitter, not a signal: the dispersion is
+// floored so low-ms medians do not turn a sub-second pause into an outlier.
+func causalTimingThreshold(median, mad int64) (threshold, effectiveMAD int64) {
+	effectiveMAD = mad
+	if effectiveMAD < causalTimingMinMAD {
+		effectiveMAD = causalTimingMinMAD
+	}
+	threshold = median * 4
+	if alt := median + 6*effectiveMAD; alt > threshold {
+		threshold = alt
+	}
+	return threshold, effectiveMAD
 }
 
 func causalMedian(values []int64) int64 {
@@ -830,6 +860,9 @@ var (
 	causalURLUserinfoRe   = regexp.MustCompile(`(?i)(https?://)[^\s"'<>` + "`" + `(){},;/@]+@`)
 	causalDirectiveHostRe = regexp.MustCompile(`(?i)\b(?:(?:x-(?:forwarded|original|backend)-)?host\s*[:=]\s*|(?:upstream|backend|proxy_pass)\s*(?:[:=]\s*|\s+))["']?(?:https?://)?([^\s"'<>` + "`" + `(){},;/?#]+)`)
 	causalDomainRe        = regexp.MustCompile(`(?i)\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::[0-9]{1,5})?)\b`)
+	causalServerNameRe    = regexp.MustCompile(`(?i)\bServer_?Name\s+["']?(?:https?://)?([^\s"'<>` + "`" + `(){},;/?#]+)`)
+	causalServerAtRe      = regexp.MustCompile(`(?i)\bServer\s+at\s+["']?([^\s"'<>` + "`" + `(){},;/?#]+)\s+Port\s+([0-9]{1,5})\b`)
+	causalXMLNSAttrRe     = regexp.MustCompile(`(?i)\bxmlns(?::[a-z0-9_.-]+)?\s*=\s*(?:"[^"]*"|'[^']*')`)
 )
 
 var causalRejectedExtensions = map[string]bool{
@@ -838,6 +871,11 @@ var causalRejectedExtensions = map[string]bool{
 	"woff": true, "woff2": true, "ttf": true, "eot": true, "html": true, "htm": true,
 	"xml": true, "json": true, "txt": true, "pdf": true, "zip": true, "gz": true,
 	"wasm": true, "php": true, "asp": true, "aspx": true, "jsp": true,
+}
+
+var causalInternalIPPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"), // carrier-grade NAT / internal overlay ranges
+	netip.MustParsePrefix("198.18.0.0/15"), // benchmarking / fake-IP routing ranges
 }
 
 var causalRejectedPrefixes = []string{
@@ -1212,17 +1250,7 @@ func causalMatchesRequestSecret(candidate string, secrets []string) bool {
 }
 
 func extractCausalAuthorities(text string, allowRawDomains bool, add func(string)) {
-	text = strings.ToValidUTF8(text, "?")
-	const redactPad = 1024
-	if len(text) > causalMaxTopologyBodyScan+redactPad {
-		text = text[:causalMaxTopologyBodyScan+redactPad]
-	}
-	// Redact secrets before scanning or truncating so secrets crossing the scan
-	// boundary never leave partial tokens behind.
-	text = redactSignalText(text)
-	if len(text) > causalMaxTopologyBodyScan {
-		text = text[:causalMaxTopologyBodyScan]
-	}
+	text = causalPrepareTopologyText(text)
 	for _, rawURL := range causalURLRe.FindAllString(text, -1) {
 		if host := parseCausalURLHost(rawURL); host != "" {
 			add(normalizeCausalAuthority(host))
@@ -1260,11 +1288,140 @@ func extractCausalAuthorities(text string, allowRawDomains bool, add func(string
 	}
 }
 
+func causalPrepareTopologyText(text string) string {
+	text = strings.ToValidUTF8(text, "?")
+	const redactPad = 1024
+	if len(text) > causalMaxTopologyBodyScan+redactPad {
+		text = text[:causalMaxTopologyBodyScan+redactPad]
+	}
+	// Redact secrets before scanning or truncating so secrets crossing the scan
+	// boundary never leave partial tokens behind.
+	text = redactSignalText(text)
+	if len(text) > causalMaxTopologyBodyScan {
+		text = text[:causalMaxTopologyBodyScan]
+	}
+	return text
+}
+
+// causalBodyVhostAllowed keeps response-body URL hosts that are routing
+// clues: private/internal/non-ICANN names and the target's own domain/subdomains.
+// Public third-party HTML/XML references (xmlns, CDN scripts/styles) are noise.
+func causalBodyVhostAllowed(candidate, asset string) bool {
+	ch, _ := splitCausalHostPort(candidate)
+	if ch == "" {
+		return false
+	}
+	ah, _ := splitCausalHostPort(asset)
+	if ah != "" {
+		if ch == ah {
+			return true
+		}
+		if _, err := netip.ParseAddr(ah); err != nil {
+			scope := ah
+			if root, err := publicsuffix.EffectiveTLDPlusOne(ah); err == nil && root != "" {
+				scope = root
+			}
+			if ch == scope || strings.HasSuffix(ch, "."+scope) {
+				return true
+			}
+		}
+	}
+	if addr, err := netip.ParseAddr(ch); err == nil {
+		if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() ||
+			addr.IsUnspecified() || addr.IsMulticast() || addr.IsLinkLocalMulticast() ||
+			addr.IsInterfaceLocalMulticast() {
+			return true
+		}
+		for _, prefix := range causalInternalIPPrefixes {
+			if prefix.Contains(addr) {
+				return true
+			}
+		}
+		return false
+	}
+	if !strings.Contains(ch, ".") {
+		return true
+	}
+	tld := ch[strings.LastIndexByte(ch, '.')+1:]
+	switch tld {
+	case "localhost", "local", "internal", "lan", "home", "corp", "intranet", "test", "example", "invalid", "arpa":
+		return true
+	}
+	_, icann := publicsuffix.PublicSuffix("a." + tld)
+	return !icann
+}
+
+// extractCausalBodyAuthorities restricts response-body extraction to explicit
+// routing/vhost directives and body URL hosts that pass causalBodyVhostAllowed.
+func extractCausalBodyAuthorities(text, asset string, add func(string)) {
+	text = causalPrepareTopologyText(text)
+	text = causalXMLNSAttrRe.ReplaceAllString(text, " ")
+	scrubbed := causalURLUserinfoRe.ReplaceAllString(text, "$1")
+	for _, rawURL := range causalURLRe.FindAllString(scrubbed, -1) {
+		host := parseCausalURLHost(rawURL)
+		norm := normalizeCausalAuthority(host)
+		if norm != "" && causalBodyVhostAllowed(norm, asset) {
+			add(norm)
+		}
+	}
+	for _, m := range causalDirectiveHostRe.FindAllStringSubmatch(scrubbed, -1) {
+		if len(m) > 1 {
+			if norm := normalizeCausalAuthority(m[1]); norm != "" {
+				add(norm)
+			}
+		}
+	}
+	for _, m := range causalServerNameRe.FindAllStringSubmatch(scrubbed, -1) {
+		if len(m) > 1 {
+			if norm := normalizeCausalAuthority(m[1]); norm != "" {
+				add(norm)
+			}
+		}
+	}
+	for _, m := range causalServerAtRe.FindAllStringSubmatch(scrubbed, -1) {
+		if len(m) < 3 {
+			continue
+		}
+		host, _ := splitCausalHostPort(m[1])
+		if host == "" {
+			continue
+		}
+		authority := m[1]
+		if port := strings.TrimSpace(m[2]); port != "" {
+			authority = net.JoinHostPort(host, port)
+		}
+		if norm := normalizeCausalAuthority(authority); norm != "" {
+			add(norm)
+		}
+	}
+}
+
 type causalPrecomputedTopology struct {
 	asset    string
 	banners  []string
 	errorSig string
 	vhosts   []string
+}
+
+// causalHTTPProtocolToken rejects bare HTTP header names/protocol values that
+// occasional body text (for example "Connection: keep-alive") leaks as if they
+// were hostnames. Authorities with a dot or a valid host:port stay eligible.
+func causalHTTPProtocolToken(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" || strings.Contains(s, ".") {
+		return false
+	}
+	if h, p, err := net.SplitHostPort(s); err == nil && h != "" && p != "" {
+		if n, perr := strconv.Atoi(p); perr == nil && n >= 1 && n <= 65535 {
+			return false
+		}
+	}
+	switch s {
+	case "connection", "keep-alive", "close", "upgrade", "chunked", "te", "host",
+		"proxy-connection", "transfer-encoding", "content-length", "expect", "trailer":
+		return true
+	}
+	return false
 }
 
 func sameCausalAssetAuthority(candidate, asset string) bool {
@@ -1306,24 +1463,24 @@ func precomputeCausalTopology(o Observed, host string, sh jepa.Shape) causalPrec
 		res.errorSig = fmt.Sprintf("%d:%s:%s", o.Status, sh.Kind, sh.Skeleton)
 	}
 	reqSecrets := causalRequestSecrets(o.ReqHeader)
-	addVhost := func(v string) {
-		if v == "" || sameCausalAssetAuthority(v, asset) || causalMatchesRequestSecret(v, reqSecrets) {
+	addVhost := func(v string, fromBody bool) {
+		if v == "" || (fromBody && causalHTTPProtocolToken(v)) || sameCausalAssetAuthority(v, asset) || causalMatchesRequestSecret(v, reqSecrets) {
 			return
 		}
 		addCausalUnique(&res.vhosts, v, causalMaxVhostsPerAsset)
 	}
 	if v := normalizeCausalAuthority(o.ReqHost); v != "" {
-		addVhost(v)
+		addVhost(v, false)
 	}
 	if o.RespHeader != nil {
 		for _, name := range []string{"Location", "Content-Location", "X-Forwarded-Host", "X-Original-Host", "X-Backend-Host", "Host", "Link", "Refresh"} {
 			for _, val := range o.RespHeader.Values(name) {
-				extractCausalAuthorities(val, true, addVhost)
+				extractCausalAuthorities(val, true, func(v string) { addVhost(v, false) })
 			}
 		}
 	}
 	if len(o.RespBody) > 0 {
-		extractCausalAuthorities(string(o.RespBody), false, addVhost)
+		extractCausalBodyAuthorities(string(o.RespBody), asset, func(v string) { addVhost(v, true) })
 	}
 	return res
 }

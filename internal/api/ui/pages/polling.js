@@ -72,6 +72,7 @@
  case 'money': window.loadMoneyPage(); break;
  case 'tasks': window.loadTasksPage(); break;
  case 'coverage': window.loadCoveragePage(); break;
+ case 'test-accounts': window.loadTestAccountsPage(); break;
  case 'blind-xss': window.loadBlindXSSPage(); break;
  case 'hunt-engine': window.HuntEnginePage.show(); break;
  case 'announcements': window.loadAnnouncementsPage(); break;

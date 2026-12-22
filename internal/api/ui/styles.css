@@ -526,9 +526,11 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 .status-dot.warning { background: var(--accent-amber); box-shadow: 0 0 8px var(--accent-amber); }
 .status-dot.error { background: var(--accent-red); box-shadow: 0 0 8px var(--accent-red); animation: none; }
 
+/* On every page, for as long as it is open: only opacity. Safari draws the page
+   again for each step of a shadow. */
 @keyframes statusPulse {
-  0%, 100% { opacity: 1; box-shadow: 0 0 4px currentColor; }
-  50% { opacity: 0.7; box-shadow: 0 0 12px currentColor; }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
 }
 
 .status-text {
@@ -3762,8 +3764,6 @@ input[type="search"]::-webkit-search-results-decoration {
 
 .keyhack-card {
   background: var(--bg-glass);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--border);
   border-radius: 16px;
   overflow: hidden;
@@ -4246,6 +4246,9 @@ select.input {
   font-size: 11px;
   color: var(--text-muted);
 }
+[data-key-check]:empty {
+  display: none;
+}
 
 /* ── Settings category buttons ───────────────────────────────────────────────
    Button reset only. Layout, hover and active state come from the side-nav
@@ -4605,11 +4608,12 @@ button { -webkit-tap-highlight-color: transparent; }
   overscroll-behavior: contain;
 }
 
-/* Entrance for the launch wizard's infrequent view: opacity + 4px blur +
-   12px rise over 300ms ease-out, staggered 100ms per card. Gated below. */
+/* Entrance for the launch wizard's infrequent view: opacity + 12px rise over
+   300ms ease-out, staggered 100ms per card. Gated below. No blur: Safari can
+   leave a card at the half-way step of an animated filter for good. */
 @keyframes wiz-card-in {
-  from { opacity: 0; filter: blur(4px); transform: translateY(12px); }
-  to { opacity: 1; filter: blur(0); transform: translateY(0); }
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .wiz-type-card {
   animation: wiz-card-in 300ms cubic-bezier(0.2, 0, 0, 1) both;
@@ -5741,7 +5745,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .eg-menu-reset { margin-top: 4px; background: none; border: 0; border-top: 1px solid var(--border); color: var(--text-muted); font: inherit; font-size: 12px; padding: 7px 8px 3px; text-align: left; cursor: pointer; }
 
 /* The table: thin rows, a sticky name column, every cell editable in place. */
-.eg-scroll { overflow-x: auto; }
+.eg-scroll { position: relative; overflow-x: auto; }
 .eg-tbl { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 13px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; }
 .eg-tbl th, .eg-tbl td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 0 10px; height: 38px; text-align: left; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .eg-tbl tr > :last-child { border-right: 0; }
@@ -5782,7 +5786,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .eg-schip[data-s="done"] { background: var(--accent-emerald-dim); color: var(--text-primary); }
 .eg-schip[data-s="done"]::before { background: var(--accent-emerald); }
 .eg-schip option, .eg-pri option { color: var(--text-primary); background: var(--bg-card); }
-.eg-pri { display: inline-flex; align-items: center; font-size: 12px; padding: 0 0 0 8px; border-radius: 5px; color: var(--text-secondary); }
+.eg-pri { position: relative; display: inline-flex; align-items: center; font-size: 12px; padding: 0 0 0 8px; border-radius: 5px; color: var(--text-secondary); }
 .eg-pri[data-p="high"] { color: var(--sev-high); font-weight: 600; background: var(--accent-red-dim); }
 .eg-pri[data-p="low"] { color: var(--text-muted); }
 .eg-datein { background: transparent; border: 1px solid transparent; border-radius: 6px; color: var(--text-secondary); font: inherit; font-size: 12.5px; padding: 3px 4px; max-width: 100%; color-scheme: light dark; }
@@ -5813,6 +5817,7 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .eg-bcard { background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); cursor: grab; }
 .eg-bcard:hover { border-color: var(--border-bright); }
 .eg-bcard-open { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; background: none; border: 0; padding: 10px 12px; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
+.eg-bcard-open .eg-title { white-space: normal; overflow-wrap: anywhere; }
 .eg-bmeta, .eg-bline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .eg-bempty { font-size: 12px; padding: 14px 6px; text-align: center; border: 1px dashed var(--border-bright); border-radius: 8px; }
 
@@ -6126,6 +6131,40 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
   .fx-c-status { width: 124px; }
   .fx-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fx-fields > .fx-ref { grid-column: 1 / -1; }
+}
+
+/* ── Test accounts (pages/hunt-accounts.js) ───────────────────────────────── */
+#view-test-accounts [hidden] { display: none; }
+#view-test-accounts > .eg-toolbar { margin-bottom: 14px; }
+#ta-program { cursor: pointer; font-family: inherit; }
+.ta-tbl { overflow: hidden; }
+.ta-c-role { width: 92px; }
+.ta-c-program { width: 17%; }
+.ta-c-by { width: 14%; }
+.ta-c-added { width: 98px; }
+.ta-tbl a { color: var(--text-accent); text-decoration: none; }
+.ta-tbl a:hover { text-decoration: underline; }
+.ta-tbl .ta-more > td { height: auto; padding: 14px 10px; white-space: normal; overflow-wrap: anywhere; }
+.ta-more dl { display: flex; flex-direction: column; gap: 9px; margin: 0; line-height: 1.5; }
+.ta-more dl + .btn { margin-top: 14px; }
+.ta-more dl > div { display: flex; align-items: baseline; gap: 12px; }
+.ta-more dl > .ta-phone { display: none; }
+.ta-more dt { flex: 0 0 76px; color: var(--text-muted); }
+.ta-more dd { flex: 1; min-width: 0; margin: 0; }
+.ta-more dd [dir="auto"] { display: block; white-space: pre-line; }
+.ta-more code { margin-right: 6px; font-family: 'JetBrains Mono', monospace; color: var(--text-primary); }
+/* A <dialog>: the browser keeps the focus inside and closes it with Escape. */
+.ta-dialog { width: min(640px, calc(100% - 32px)); margin: auto; padding: 0; color: inherit; }
+.ta-dialog:not([open]) { display: none; }
+.ta-dialog::backdrop { background: rgba(2, 6, 23, 0.55); backdrop-filter: blur(3px); }
+.ta-dialog form { display: flex; flex-direction: column; min-height: 0; }
+@media (max-width: 700px) {
+  #ta-search { flex: 1 1 160px; }
+  .ta-tbl :is(.ta-c-role, .ta-c-program, .ta-c-added) { display: none; }
+  /* All of the width: the opened row still spans six columns. */
+  .ta-tbl th.eg-th { width: 38%; }
+  .ta-tbl th.ta-c-by { width: 24%; }
+  .ta-more dl > .ta-phone { display: flex; }
 }
 
 /* ── Findings → Submissions (platform reports, Notion-style database) ── */

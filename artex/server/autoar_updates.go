@@ -16,8 +16,13 @@ const autoarUpdatesMax = 500
 
 // autoarUpdates is what AutoAR reads every minute: what was tested since the last
 // time, for its Coverage, the credentials of targets that agents wrote on assets, for
-// its Found Secrets, and the questions that wait for a person.
+// its Found Secrets, the accounts agents saved, for its Test accounts, and the questions
+// that wait for a person. It holds passwords, so no browser gets it, not even an admin's.
 func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
+	if p, _ := requestPrincipal(r); p.Role != roleService {
+		writeErr(w, 403, "only AutoAR itself reads this")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -34,6 +39,12 @@ func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	accountsAfter, _ := strconv.ParseInt(r.URL.Query().Get("accounts_after"), 10, 64)
+	accounts, accountsNext, moreAccounts, err := pg.SavedAccounts(r.Context(), accountsAfter, autoarUpdatesMax)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	questions, err := openQuestions(r.Context(), pg, 0)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -46,14 +57,14 @@ func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range coverage {
 		c := &coverage[i]
-		c.Surface, c.Evidence, c.Reason = mask.Replace(c.Surface), mask.Replace(c.Evidence), mask.Replace(c.Reason)
+		c.Surface, c.Actor, c.Evidence, c.Reason = mask.Replace(c.Surface), mask.Replace(c.Actor), mask.Replace(c.Evidence), mask.Replace(c.Reason)
 	}
 	for i := range questions {
 		questions[i].Question = mask.Replace(questions[i].Question)
 	}
 	writeJSON(w, 200, map[string]any{"coverage": coverage, "coverage_next": next,
-		"secrets": secrets, "secrets_next": secretsNext,
-		"more": more || len(coverage) == autoarUpdatesMax, "questions": questions})
+		"secrets": secrets, "secrets_next": secretsNext, "accounts": accounts, "accounts_next": accountsNext,
+		"more": more || moreAccounts || len(coverage) == autoarUpdatesMax, "questions": questions})
 }
 
 // autoarModelsBack wakes the hunts that wait for a model, and the report writers that

@@ -117,7 +117,8 @@ func (g *Governor) Wait(ctx context.Context, hostKey string) error {
 		return nil
 	}
 	h := g.host(hostKey)
-	err := sleep(ctx, g.reserve(h)+g.jitter())
+	wait, _, _ := g.reserve(h)
+	err := sleep(ctx, wait+g.jitter())
 	g.mu.Lock()
 	h.sent++
 	g.mu.Unlock()
@@ -131,32 +132,73 @@ func WaitWithin(ctx context.Context, hostKey string, limit time.Duration) error 
 }
 
 // WaitWithin is Wait for a sender that sends nothing when it returns an error.
-// It fails at once when the turn is further away than limit, and gives the token
-// back when ctx ends first: requests that are never sent use up no rate.
+// It fails at once when the turn is further away than limit, and hands its turn on
+// when ctx ends first: requests that are never sent use up no rate.
 func (g *Governor) WaitWithin(ctx context.Context, hostKey string, limit time.Duration) error {
 	if g.off() {
 		return nil
 	}
 	h := g.host(hostKey)
-	d := g.reserve(h)
-	giveBack := func() {
+	end := time.Now().Add(limit)
+	wait, turn, n := g.reserveFreed(h)
+	for {
+		if wait > 0 {
+			if wait > time.Until(end) {
+				g.giveUp(h, turn, n)
+				return fmt.Errorf("rate limit: too many requests to %s are waiting already. This hunt sends at most %g per second to one host; use fewer threads and a lower rate", hostKey, g.p.RPS)
+			}
+			wait += g.jitter() // not in a burst: the requests of a race test arrive together
+		}
+		if err := sleep(ctx, wait); err != nil {
+			g.giveUp(h, turn, n)
+			return err
+		}
+		// Another response may have paused the host during the wait.
 		g.mu.Lock()
-		h.tokens++
+		if wait = h.untilTurn(turn); wait <= 0 {
+			h.sent++
+			g.mu.Unlock()
+			return nil
+		}
 		g.mu.Unlock()
 	}
-	if d > limit {
-		giveBack()
-		return fmt.Errorf("rate limit: too many requests to %s are waiting already. This hunt sends at most %g per second to one host; use fewer threads and a lower rate", hostKey, g.p.RPS)
-	}
-	if d > 0 {
-		d += g.jitter() // not in a burst: the requests of a race test arrive together
-	}
-	if err := sleep(ctx, d); err != nil {
-		giveBack()
-		return err
-	}
+}
+
+// reserveFreed is reserve, but takes the first turn to come that was given up, if any.
+func (g *Governor) reserveFreed(h *hostState) (wait time.Duration, turn time.Time, n int) {
 	g.mu.Lock()
-	h.sent++
-	g.mu.Unlock()
-	return nil
+	for k, t := range h.freed {
+		if time.Until(t.Add(h.paused)) <= 0 {
+			delete(h.freed, k)
+		} else if n == 0 || k < n {
+			n = k
+		}
+	}
+	if n == 0 {
+		g.mu.Unlock()
+		return g.reserve(h)
+	}
+	defer g.mu.Unlock()
+	turn = h.freed[n]
+	delete(h.freed, n)
+	return h.untilTurn(turn), turn, n
+}
+
+// giveUp frees the turn of a request that is not sent. The token goes back when no
+// later request has its turn after this one, which would then share it with a new one.
+func (g *Governor) giveUp(h *hostState, turn time.Time, n int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if h.freed == nil {
+		h.freed = map[int]time.Time{}
+	}
+	h.freed[n] = turn
+	for {
+		if _, last := h.freed[h.reserved]; !last {
+			return
+		}
+		delete(h.freed, h.reserved)
+		h.reserved--
+		h.tokens++
+	}
 }

@@ -49,9 +49,6 @@ func (t *Traffic) guardPart(f *mproxy.Flow, gate PartGate) {
 		t.refuseRequest(f, status, text)
 		return
 	}
-	for _, h := range []string{"Cookie", "Authorization"} {
-		f.Request.Header.Del(h)
-	}
 	f.Stream = true
 }
 

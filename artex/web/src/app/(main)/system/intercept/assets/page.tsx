@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BanIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
+import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -146,12 +147,7 @@ export default function AssetInterceptPage() {
 
   async function handleDelete(rule: AssetInterceptRule) {
     if (!rulesRead.seen) return;
-    if (
-      !window.confirm(
-        t('Are you sure you want to delete asset interception rule "{pattern}"?', { pattern: rule.pattern }),
-      )
-    )
-      return;
+    if (!(await confirmDelete(rule.pattern))) return;
     try {
       await api.deleteAssetInterceptRule(rule.id);
       toast.success(t("Rule deleted"));
@@ -262,6 +258,8 @@ export default function AssetInterceptPage() {
                             size="icon"
                             variant="ghost"
                             className="h-7 w-7"
+                            aria-label={t("Edit")}
+                            title={t("Edit")}
                             onClick={() => dispatch({ type: "editRuleOpened", rule })}
                             disabled={!rulesFresh}
                           >
@@ -271,6 +269,8 @@ export default function AssetInterceptPage() {
                             size="icon"
                             variant="ghost"
                             className="h-7 w-7 text-destructive hover:text-destructive"
+                            aria-label={t("Delete")}
+                            title={t("Delete")}
                             disabled={!rulesRead.seen}
                             onClick={() => handleDelete(rule)}
                           >

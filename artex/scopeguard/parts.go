@@ -11,9 +11,12 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync/atomic"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Pages in scope load scripts, styles, fonts and images from other hosts, as
@@ -23,13 +26,32 @@ import (
 // request is for. The recording proxy ends the TLS connection, so each request is
 // read before the host is looked up or connected to. Everything else to such a
 // host stays refused: opening or framing it, forms, fetch and XHR, workers,
-// media, WebSockets.
+// media, WebSockets. One thing more gets through, the flags of a page (flagServices).
 //
 // The headers prove something only because a real browser sends them. That is
 // why the shell commands of a hunt are in another slot, and why its agents get
 // no browser tool that sends requests of its own.
 
 const partsPort = 443
+
+// flagServices tell a page which of its features are on. Many apps show nothing until
+// they have the answer or give up waiting, which takes one of them 17 seconds on every
+// page. A page in scope may read its flags there, with the key it carries for that, and
+// send nothing. The value is the path that the flags are below.
+var flagServices = map[string]string{
+	"sdk.split.io":                  "/",
+	"auth.split.io":                 "/",
+	"clientsdk.launchdarkly.com":    "/",
+	"clientsdk.eu.launchdarkly.com": "/",
+	"clientsdk.launchdarkly.us":     "/",
+	"app.launchdarkly.com":          "/sdk/", // beside it the vendor's own app
+	"app.eu.launchdarkly.com":       "/sdk/",
+	"app.launchdarkly.us":           "/sdk/",
+	"cdn.growthbook.io":             "/",
+	"cdn.optimizely.com":            "/",
+	"cdn-global.configcat.com":      "/",
+	"cdn-eu.configcat.com":          "/",
+}
 
 const partsOnly = "it is not in scope; a page in scope may load scripts, styles, fonts and images from it, nothing else"
 
@@ -142,7 +164,8 @@ func (s *slot) checkPart(t target, r *http.Request) (why error, background bool)
 	if err != nil {
 		return err, background
 	}
-	if !isPagePart(r) || !strings.EqualFold(hostOf(r), t.host) {
+	flags := readsFlags(p, t, r)
+	if !flags && !isPagePart(r) || !strings.EqualFold(hostOf(r), t.host) {
 		return errors.New(partsOnly), background
 	}
 	if p.BlockedURL != nil {
@@ -150,32 +173,58 @@ func (s *slot) checkPart(t target, r *http.Request) (why error, background bool)
 			return fmt.Errorf("the address %s is %s", clean(r.URL.Path), why), true
 		}
 	}
+	r.Header.Del("Cookie")
+	if !flags { // there it is the key of the page, which every visitor has
+		r.Header.Del("Authorization")
+	}
 	return nil, true
+}
+
+// readsFlags reports whether a page in scope asks t for its flags: a GET, or the
+// question whether it may send one (CORS). The browser itself sets these headers.
+func readsFlags(p *sandbox.EgressPolicy, t target, r *http.Request) bool {
+	below, ok := flagServices[strings.ToLower(t.host)]
+	if !ok || !strings.HasPrefix(path.Clean(r.URL.Path)+"/", below) || !noBody(r) {
+		return false
+	}
+	method := r.Method
+	if method == http.MethodOptions {
+		method = oneHeader(r, "Access-Control-Request-Method")
+	}
+	page, err := url.Parse(oneHeader(r, "Origin"))
+	return method == http.MethodGet && err == nil && page.Scheme == "https" && p.HostInScope(page.Hostname()) &&
+		oneHeader(r, "Sec-Fetch-Dest") == "empty" && oneHeader(r, "Sec-Fetch-Mode") == "cors" && oneHeader(r, "Sec-Fetch-Site") == "cross-site"
+}
+
+// oneHeader is the value of a header that r has once, else "".
+func oneHeader(r *http.Request, name string) string {
+	if v := r.Header.Values(name); len(v) == 1 {
+		return v[0]
+	}
+	return ""
+}
+
+func noBody(r *http.Request) bool {
+	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && r.Header.Get("Upgrade") == ""
 }
 
 // isPagePart reports whether a browser asks for a script, style, font or image
 // of a page, by the headers that only the browser itself can set.
 func isPagePart(r *http.Request) bool {
-	one := func(name string) string {
-		if v := r.Header.Values(name); len(v) == 1 {
-			return v[0]
-		}
-		return ""
-	}
-	if r.Method != http.MethodGet || r.ContentLength != 0 || len(r.TransferEncoding) > 0 || r.Header.Get("Upgrade") != "" {
+	if r.Method != http.MethodGet || !noBody(r) {
 		return false
 	}
-	switch one("Sec-Fetch-Dest") {
+	switch oneHeader(r, "Sec-Fetch-Dest") {
 	case "script", "style", "font", "image":
 	default:
 		return false
 	}
-	switch one("Sec-Fetch-Mode") {
+	switch oneHeader(r, "Sec-Fetch-Mode") {
 	case "no-cors", "cors":
 	default:
 		return false
 	}
-	switch one("Sec-Fetch-Site") {
+	switch oneHeader(r, "Sec-Fetch-Site") {
 	case "cross-site", "same-site":
 		return true
 	}

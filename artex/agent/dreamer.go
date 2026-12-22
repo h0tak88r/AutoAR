@@ -101,7 +101,7 @@ Candidates are not verified conclusions. Do not repeat the same proposal. Do not
 // Source validation checks identity and literal quotations, not semantic truth.
 func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*DreamerReview, llm.Usage, error) {
 	var usage llm.Usage
-	if !d.Enabled || snapshot.Status != "running" || snapshot.Paused || snapshot.Queued {
+	if !d.Enabled || (snapshot.Status != "running" && snapshot.Status != "done") || snapshot.Paused || snapshot.Queued {
 		return nil, usage, nil
 	}
 	if err := ctx.Err(); err != nil {

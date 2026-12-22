@@ -1,6 +1,6 @@
 import { t } from "@/i18n";
 import { formatShortDateTime } from "@/lib/format";
-import type { TaskStatus, WorkingAgent } from "@/lib/types";
+import type { TaskPlanning, TaskStatus, WorkerQuestion, WorkingAgent, WorkingAgents } from "@/lib/types";
 
 // What the Graph tab says about the agents at work: their names, short model
 // names, the current step in plain words, and why nobody works.
@@ -163,6 +163,25 @@ export interface IdleState {
   modelRetryAt?: string | null;
   /** The last planning round failed; the next one starts then. */
   planRetryAt?: string | null;
+}
+
+// idleState is what idleReason goes by. Only a hunt that goes on after a person acted is stuck: a
+// stalled planner is asked again by itself, and a hunt that waits for a model tries again by itself.
+export function idleState(hunt: {
+  planning: TaskPlanning | null;
+  chainExhausted: boolean;
+  starting: boolean;
+  questions: readonly WorkerQuestion[];
+  answer?: WorkingAgents;
+}): IdleState {
+  const modelRetryAt = hunt.answer?.model_retry_at;
+  const asks = hunt.planning?.state === "needs_attention" || hunt.questions.length > 0;
+  return {
+    stuck: hunt.chainExhausted || (asks && !modelRetryAt),
+    starting: hunt.starting,
+    modelRetryAt,
+    planRetryAt: hunt.planning?.next_check_at,
+  };
 }
 
 const clock = (iso: string) => formatShortDateTime(iso, { seconds: false });

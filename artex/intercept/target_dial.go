@@ -193,7 +193,16 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 	// is a kind check on a value already in canonical form, not a second,
 	// looser normalization that could disagree with it.
 	var preresolved *preresolvedTarget
-	if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
+	if host, ips, ok := sandboxIdentitiesFor(ctx, addr); ok {
+		if kind, canon, ok := normalizeHost(host, true); ok && kind == TargetDomain {
+			ipStrs := make([]string, 0, len(ips))
+			for _, ip := range ips {
+				ipStrs = append(ipStrs, ip.String())
+			}
+			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: ipStrs}
+			t.Kind, t.Host = TargetDomain, canon
+		}
+	} else if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
 		if kind, canon, ok := normalizeHost(host, true); ok && kind == TargetDomain {
 			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: []string{ip.String()}}
 			t.Kind, t.Host = TargetDomain, canon

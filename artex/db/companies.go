@@ -427,7 +427,7 @@ func ensureCompanyExistsTx(tx *sql.Tx, companyID int64) error {
 	return nil
 }
 
-func lockCompanyScopeMutation(tx *sql.Tx) error {
+func lockCompanyScopeMutation(tx scopeQuerier) error {
 	_, err := tx.Exec(`SELECT pg_advisory_xact_lock($1)`, companyScopeMutationLock)
 	return err
 }

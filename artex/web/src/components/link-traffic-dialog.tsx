@@ -117,7 +117,7 @@ export function LinkTrafficDialog({
             <Button
               key={f.finding_id ?? f.id}
               variant={selected?.finding_id === f.finding_id ? "secondary" : "outline"}
-              className="h-auto justify-start p-3 text-left whitespace-normal"
+              className="h-auto justify-start p-3 text-start whitespace-normal"
               aria-pressed={selected?.finding_id === f.finding_id}
               disabled={busy || !f.finding_id || f.inherited}
               onClick={() => dispatch({ type: "findingSelected", finding: f })}

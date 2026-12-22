@@ -10,6 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import type { HuntTestAccount } from "@/lib/types";
 
 import { type ProgramTaskAction, type ProgramTaskState, programTaskLimits } from "../_state/program-task.reducer";
 
@@ -141,7 +142,7 @@ function ScopePicker({ state, dispatch }: Props) {
           type="button"
           size="sm"
           variant="ghost"
-          className="ml-auto h-7 text-xs"
+          className="ms-auto h-7 text-xs"
           disabled={matching.length === 0}
           onClick={() => dispatch({ type: "targetsTicked", targets: matching, ticked: !allTicked })}
         >
@@ -224,6 +225,42 @@ function ScopeRead({ platform, at }: { platform?: string; at?: number }) {
   );
 }
 
+// ProgramSignups lets the hunt make test accounts with the Gmail connected in AutoAR's settings.
+export function ProgramSignups({ state, dispatch }: Props) {
+  const { program } = state;
+  React.useEffect(() => {
+    if (!program) return;
+    const request = new AbortController();
+    const loaded = (offered: boolean) => !request.signal.aborted && dispatch({ type: "signupsLoaded", offered });
+    api.huntSignups(request.signal).then(loaded, () => loaded(false));
+    return () => request.abort();
+  }, [program, dispatch]);
+
+  if (!state.signupsOffered) return null;
+  return (
+    // biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label.
+    <label className="flex cursor-pointer items-center gap-2 text-sm">
+      <Checkbox
+        checked={state.signups}
+        onCheckedChange={(checked) => dispatch({ type: "signupsTicked", ticked: checked === true })}
+      />
+      {t("Let this hunt sign up with my Gmail (at most 5 accounts)")}
+    </label>
+  );
+}
+
+// AccountName is a saved test account in a list to choose from.
+export function AccountName({ account }: { account: HuntTestAccount }) {
+  return (
+    <span className="min-w-0 flex-1">
+      <span className="block truncate">{account.login}</span>
+      <span className="block truncate text-muted-foreground text-xs">
+        {[account.host, account.role, account.note].filter(Boolean).join(" · ")}
+      </span>
+    </span>
+  );
+}
+
 // ProgramAccounts are the test accounts AutoAR has for the program. Only an admin may read them.
 export function ProgramAccounts({ state, dispatch }: Props) {
   const { program, accounts, accountsError } = state;
@@ -265,12 +302,7 @@ export function ProgramAccounts({ state, dispatch }: Props) {
                   dispatch({ type: "accountTicked", id: account.id, ticked: checked === true })
                 }
               />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate">{account.login}</span>
-                <span className="block truncate text-muted-foreground text-xs">
-                  {[account.host, account.role, account.note].filter(Boolean).join(" · ")}
-                </span>
-              </span>
+              <AccountName account={account} />
             </label>
           </li>
         ))}

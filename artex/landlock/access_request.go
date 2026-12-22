@@ -51,7 +51,7 @@ func PathAccessToolDefinition() PathAccessToolDef {
 		"; execute " + join(p.Paths(Execute)) + ". " +
 		"access=" + PathAccessRead + "|" + PathAccessWrite + " adds exactly that right to the path. " +
 		"A safe request may be approved automatically by the platform's LLM review; otherwise it waits for an operator. " +
-		"Only an approved request grants the path, and the grant applies to subsequent commands. " +
+		"Only an approved request grants the path. Interactive sessions never receive extra grants. " +
 		"A result of " + AccessInScope + " means the path is already allowed: proceed without requesting again. " +
 		AccessApproved + " means the request was approved and recorded: proceed with the script without requesting it again. " +
 		AccessApprovalPending + " means the request is recorded for an operator: wait or do independent work, do not poll or resubmit. " +

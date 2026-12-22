@@ -19,6 +19,7 @@ require (
 	github.com/lqqyt2423/go-mitmproxy v1.9.5
 	github.com/miekg/dns v1.1.74
 	github.com/projectdiscovery/dnsx v1.3.1
+	github.com/yuin/goldmark v1.8.8
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0

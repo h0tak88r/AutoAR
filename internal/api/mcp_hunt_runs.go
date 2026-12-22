@@ -39,6 +39,7 @@ var mcpHuntRunsTool = mcpTool{
 		"linked_hunts":     map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "numbers of up to 8 hunts whose results this one builds on (action=create)"},
 		"category":         strProp("name of a hunt category that exists (action=create)"),
 		"heartbeat":        intProp("minutes without news after which the planner looks again (action=create; default 10, the least)"),
+		"workers":          intProp("agents that test at once, 1 to 20 (action=create; default 3)"),
 		"turbo":            boolProp("accept approval requests automatically; the hunt stays in scope (action=create; default false)"),
 	}, "action"),
 }

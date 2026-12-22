@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
 
@@ -52,4 +53,32 @@ test("a graph opens with every card below the legend and inside its frame", () =
   const { y, zoom } = getViewportForBounds(tall, 1152, 625, 0.1, FIT_VIEW.maxZoom, FIT_VIEW.padding);
   assert.ok(y >= 100, `the first card starts at ${y}`);
   assert.ok(y + tall.height * zoom < 625, "the last card is cut");
+});
+
+// The scope guard opens an added host at once, the agents keep to the constraints
+// (artex/server/autoar_added_host_test.go, artex/agent/constraints.go).
+test("Add test assets names the one step left for a host outside the scope, and the hosts that stay refused", () => {
+  const page = readFileSync(
+    new URL("../app/(main)/function/tasks/detail/_tabs/assets-tab.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /on Overview, under Operation constraints\. A host the program excludes stays refused\./);
+  assert.doesNotMatch(page, /Hunt-level asset intercept/);
+});
+
+test("Cancel locate leaves the person in the chat a link to an approval opened", async () => {
+  const { initialApprovalRecordsState: state } = await import("@/components/_state/approval-records.reducer");
+  const { ApprovalRecords } = await import("@/components/approval-records");
+  const { readQuery } = await import("@/lib/navigation");
+  const empty = state.list;
+  state.list = { ...empty, loaded: true, total: 1, items: [{ id: 7, task_id: "3", tool: "Bash", status: "denied" }] };
+  try {
+    const html = renderToStaticMarkup(createElement(ApprovalRecords));
+    const [, href] = /href="([^"]*approval=7[^"]*)"/.exec(html);
+    const query = new URL(href.replaceAll("&amp;", "&"), "http://localhost").searchParams;
+    query.delete("approval"); // what the button does, the page then opens its first tab
+    assert.equal(readQuery(`?${query}`, "tab", "graph"), "sessions");
+  } finally {
+    state.list = empty;
+  }
 });

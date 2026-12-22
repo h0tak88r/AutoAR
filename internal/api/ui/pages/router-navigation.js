@@ -94,14 +94,15 @@
  const navActive = v === view;
  nav.classList.toggle('active', navActive);
  // If the active view lives inside a collapsible group (Mobile / Asset Management),
- // expand that group so the highlighted item is visible.
+ // expand that group so the highlighted item is visible. Hunt has groups inside.
  if (navActive && nav.classList.contains('nav-subitem')) {
- const head = nav.closest('.nav-group')?.querySelector('.nav-group-head');
- if (head) {
+ for (const head of [nav.closest('.nav-group')?.querySelector('.nav-group-head'), nav.parentElement?.previousElementSibling]) {
+ if (!head) continue;
  head.classList.add('expanded');
  head.setAttribute('aria-expanded', 'true');
  head.classList.add('has-active-child'); // surfaces active state when collapsed
  }
+ setTimeout(() => nav.scrollIntoView({ block: 'nearest' }), 300); // its group is open by then (styles.css)
  }
  }
  });

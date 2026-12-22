@@ -75,6 +75,12 @@ type CoverageEntry struct {
 	Worker    string    `json:"worker,omitempty"`
 	IntentID  int64     `json:"intent_id,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	// Set by the server, never read from an agent: whether something recorded in
+	// this task shows the result, and the HTTP methods it shows. Only a proven
+	// entry closes a cell of the frontier.
+	Proven        bool     `json:"-"`
+	ProvenMethods []string `json:"-"`
 }
 
 // CoverageGap is one open item: a follow-up, an unrecorded mandatory class, or an
@@ -120,7 +126,14 @@ func normRiskArea(s string) string { return strings.ToLower(NormalizeCoverageFie
 
 // normCoverageVector folds an entry vector to one lower-case line so the same
 // vector written by two paths matches the seeded frontier cell.
-func normCoverageVector(s string) string { return strings.ToLower(NormalizeCoverageField(s)) }
+// An HTTP method is always written "http:<method>".
+func normCoverageVector(s string) string {
+	s = strings.ToLower(NormalizeCoverageField(s))
+	if v := methodVector(s); v != "" {
+		return v
+	}
+	return s
+}
 
 // NormalizeCoverageField folds an agent-reported ledger field to one line: every
 // control character (C0, DEL, C1) and the Unicode line/paragraph separators become
@@ -142,6 +155,9 @@ func NormalizeCoverageField(s string) string {
 func normalizeCoverageEntries(e CoverageEntry) ([]CoverageEntry, error) {
 	e.Surface = NormalizeCoverageField(e.Surface)
 	e.Vector = normCoverageVector(e.Vector)
+	if surface, vector := SplitMethodSurface(e.Surface); vector != "" && (e.Vector == "" || e.Vector == vector) {
+		e.Surface, e.Vector = surface, vector
+	}
 	e.Evidence, e.Reason = NormalizeCoverageField(e.Evidence), NormalizeCoverageField(e.Reason)
 	actor, err := normCoverageActor(e.Actor)
 	if err != nil {
@@ -177,6 +193,9 @@ func normalizeCoverageEntries(e CoverageEntry) ([]CoverageEntry, error) {
 		seen[ra] = struct{}{}
 		entry := e
 		entry.RiskArea = ra
+		if !isMethodScopedRiskArea(ra) && strings.HasPrefix(entry.Vector, HTTPVectorPrefix) {
+			entry.Vector = "" // the cell of this class is the same for every method
+		}
 		entries = append(entries, entry)
 	}
 	return entries, nil
@@ -201,6 +220,9 @@ func (s *AssetStore) RecordCoverage(taskID int64, e CoverageEntry) error {
 	defer tx.Rollback() //nolint:errcheck
 	// Serialise the writers of one task so the row cap holds under concurrency.
 	if _, err := tx.Exec(`SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, taskID); err != nil {
+		return err
+	}
+	if entries, err = expandMethodEntries(tx, taskID, entries); err != nil {
 		return err
 	}
 	var current int

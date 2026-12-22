@@ -95,6 +95,7 @@ var (
 	current      atomic.Pointer[Governor]
 	initCurrent  sync.Once
 	reporterOnce sync.Once
+	reportHold   sync.Mutex
 )
 
 // Current returns the governor of the process: the one SetProfile published
@@ -161,12 +162,27 @@ func startReporter() {
 			t := time.NewTicker(time.Minute)
 			defer t.Stop()
 			for range t.C {
-				for _, l := range Current().report() {
-					slog.Info(l)
-				}
+				reportCurrent()
 			}
 		}()
 	})
+}
+
+func reportCurrent() {
+	reportHold.Lock()
+	lines := Current().report()
+	reportHold.Unlock()
+	for _, l := range lines {
+		slog.Info(l)
+	}
+}
+
+// HoldReport keeps the minute reporter from starting a new minute until the
+// returned func is called, so the counters of Current read by a test are not
+// reset under it. A report due meanwhile runs once the hold is released.
+func HoldReport() (release func()) {
+	reportHold.Lock()
+	return sync.OnceFunc(reportHold.Unlock)
 }
 
 // Governor holds the per-host state and the per-task response cache.
@@ -182,7 +198,11 @@ type hostState struct {
 	slots     chan struct{}
 	tokens    float64
 	last      time.Time
-	notBefore time.Time // end of a 429/503 backoff
+	reserved  int           // tokens reserved so far
+	notBefore time.Time     // end of a 429/503 backoff
+	paused    time.Duration // total length of the backoffs so far
+	// turns that requests of WaitWithin gave up, by the number of their token
+	freed map[int]time.Time
 	// noise counter of the current minute, and the peak per minute so far
 	sent, dupes, inflight, peakInflight, peakRPM int
 }
@@ -245,7 +265,9 @@ func (g *Governor) host(key string) *hostState {
 
 // acquire waits for a host slot, a token of the host's bucket (or the end of
 // its backoff) plus the jitter, then a global slot, taken last so a waiting
-// host holds no global slot. release frees both; it may be called twice.
+// host holds no global slot. If the host was paused meanwhile, it gives the
+// global slot back and waits again, on the same token, for its turn after the pause. release frees both; it
+// may be called twice.
 func (g *Governor) acquire(ctx context.Context, key string) (release func(), err error) {
 	h := g.host(key)
 	select {
@@ -253,18 +275,38 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	if err = sleep(ctx, g.reserve(h)+g.jitter()); err == nil {
-		select {
-		case g.global <- struct{}{}:
-		case <-ctx.Done():
-			err = ctx.Err()
+	wait, turn, n := g.reserve(h)
+	for {
+		if err = sleep(ctx, wait+g.jitter()); err == nil {
+			select {
+			case g.global <- struct{}{}:
+				// select picks at random when ctx has ended too.
+				if err = ctx.Err(); err != nil {
+					<-g.global
+				}
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
 		}
+		if err != nil {
+			// Nothing was sent: give the token back, unless a later request
+			// already has its turn after this one.
+			g.mu.Lock()
+			if h.reserved == n {
+				h.tokens++
+			}
+			g.mu.Unlock()
+			<-h.slots
+			return nil, err
+		}
+		// Another response may have paused the host during the wait.
+		g.mu.Lock()
+		if wait = h.untilTurn(turn); wait <= 0 {
+			break
+		}
+		g.mu.Unlock()
+		<-g.global
 	}
-	if err != nil {
-		<-h.slots
-		return nil, err
-	}
-	g.mu.Lock()
 	h.sent++
 	h.inflight++
 	h.peakInflight = max(h.peakInflight, h.inflight)
@@ -275,14 +317,46 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	}, nil
 }
 
-// reserve takes a token from h and returns how long to wait for it.
-func (g *Governor) reserve(h *hostState) time.Duration {
+// reserve takes a token from h and returns how long to wait for it, its turn
+// (see untilTurn) and its number among the tokens taken.
+func (g *Governor) reserve(h *hostState) (wait time.Duration, turn time.Time, n int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.refill(h)
+	h.tokens--
+	h.reserved++
+	turn = h.last.Add(time.Duration(-h.tokens/g.p.RPS*float64(time.Second)) - h.paused)
+	return h.untilTurn(turn), turn, h.reserved
+}
+
+// refill adds to h the tokens earned since the last call. g.mu is held.
+func (g *Governor) refill(h *hostState) {
 	now := time.Now()
-	h.tokens = min(float64(g.p.Burst), h.tokens+now.Sub(h.last).Seconds()*g.p.RPS) - 1
+	h.tokens = min(float64(g.p.Burst), h.tokens+now.Sub(h.last).Seconds()*g.p.RPS)
 	h.last = now
-	return max(time.Duration(-h.tokens/g.p.RPS*float64(time.Second)), h.notBefore.Sub(now), 0)
+}
+
+// untilTurn is the wait for a turn, which every pause moves back by its length,
+// and for the end of the current pause. g.mu is held.
+func (h *hostState) untilTurn(turn time.Time) time.Duration {
+	return max(time.Until(turn.Add(h.paused)), time.Until(h.notBefore), 0)
+}
+
+// pause stops the requests to h for d. The host earns no tokens meanwhile, so
+// the waiting requests keep their pace after it.
+func (g *Governor) pause(h *hostState, d time.Duration) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.refill(h)
+	from, until := h.last, h.last.Add(d)
+	if h.notBefore.After(from) {
+		from = h.notBefore
+	}
+	if added := until.Sub(from); added > 0 {
+		h.notBefore = until
+		h.paused += added
+		h.tokens -= added.Seconds() * g.p.RPS
+	}
 }
 
 // backoff is the wait after a 429/503: Retry-After (seconds or HTTP date), else
@@ -290,7 +364,13 @@ func (g *Governor) reserve(h *hostState) time.Duration {
 // asks for more than MaxDelay.
 func (g *Governor) backoff(h http.Header, attempt int) (d time.Duration, ok bool) {
 	v := strings.TrimSpace(h.Get("Retry-After"))
-	if n, err := strconv.ParseInt(v, 10, 64); err == nil && n >= 0 {
+	// On ErrRange n is the largest int64, which is beyond MaxDelay. ParseInt may
+	// return it before it reaches an invalid character, so check for digits only.
+	n, err := strconv.ParseInt(v, 10, 64)
+	if errors.Is(err, strconv.ErrRange) && strings.Trim(v, "0123456789") == "" {
+		err = nil
+	}
+	if err == nil && n >= 0 {
 		maxSec := max(int64(g.p.MaxDelay/time.Second), 0)
 		if n > maxSec {
 			return 0, false
@@ -571,12 +651,11 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 		d, ok := t.g.backoff(resp.Header, attempt)
-		t.g.mu.Lock()
-		h := t.g.hosts[host]
-		if until := time.Now().Add(min(d, t.g.p.MaxDelay)); until.After(h.notBefore) {
-			h.notBefore = until
+		// A Retry-After beyond MaxDelay still pauses the host for MaxDelay.
+		if !ok {
+			d = t.g.p.MaxDelay
 		}
-		t.g.mu.Unlock()
+		t.g.pause(t.g.host(host), min(d, t.g.p.MaxDelay))
 		idempotent := req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions
 		if !ok || !idempotent || (req.Body != nil && req.Body != http.NoBody) || attempt >= t.g.p.MaxRetries {
 			return resp, nil

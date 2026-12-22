@@ -110,8 +110,9 @@ func (c *execPermissionCache) share(path string, gid int, migrate func() error) 
 	}
 	if signature == "" { // Files and links immediately inside old task roots.
 		// No directory signature, so no completion record either way, but the
-		// startup policy is the same as for a directory walk: a hard-linked
-		// legacy file must not abort startup only because the cache is on.
+		// startup policy is the same as for a directory walk: a hard-linked or
+		// concurrently changed legacy file must not abort startup only because
+		// the cache is on.
 		return execPermissionStartupError(path, migrate())
 	}
 	rel, err := filepath.Rel(c.dataDir, path)

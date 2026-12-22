@@ -272,6 +272,56 @@ func TestOpenAdoptsExistingTablesWithoutSchemaMigrations(t *testing.T) {
 	assertReopenIsNoop(t, dsn, applied)
 }
 
+func TestPathScopeReviewMigrationReplay(t *testing.T) {
+	dsn := scratchDSN(t, "path_review")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTask("migration fixture", "test", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := d.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Backfill a legacy request, then replay with current rows that have no note.
+	exec("ALTER TABLE task_path_scope DROP COLUMN request_reason, DROP COLUMN reviewed_at")
+	exec("INSERT INTO task_path_scope(task_id, path, access, reason) VALUES ($1, '/srv/legacy', 'read', 'legacy note')", task.ID)
+	for _, name := range []string{"0054_upstream_0046_task_path_request_reason.sql", "0055_upstream_0047_task_path_scope_decision.sql"} {
+		migration, err := fs.ReadFile(migrationsFS(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(string(migration))
+	}
+	exec(`INSERT INTO task_path_scope(task_id, path, access, reviewed_at, decided_by) VALUES
+		($1, '/srv/reviewed', 'read', '2022-01-02 03:04:05+00', 'model'),
+		($1, '/srv/cancelled', 'read', NULL, '')`, task.ID)
+	exec("DROP TABLE schema_migrations")
+
+	reopened, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var legacy, reviewed, cancelled int
+	if err := reopened.QueryRow(`SELECT
+		count(*) FILTER (WHERE path='/srv/legacy' AND reviewed_at IS NOT NULL AND request_reason='legacy note' AND reason IS NULL),
+		count(*) FILTER (WHERE path='/srv/reviewed' AND reviewed_at='2022-01-02 03:04:05+00' AND request_reason IS NULL),
+		count(*) FILTER (WHERE path='/srv/cancelled' AND reviewed_at IS NULL AND request_reason IS NULL)
+		FROM task_path_scope WHERE task_id=$1`, task.ID).Scan(&legacy, &reviewed, &cancelled); err != nil {
+		t.Fatal(err)
+	}
+	if legacy != 1 || reviewed != 1 || cancelled != 1 {
+		t.Fatalf("preserved notes and review states: legacy=%d reviewed=%d cancelled=%d", legacy, reviewed, cancelled)
+	}
+}
+
 // probeMigration records how many migrations were already applied when it
 // ran, and fails if it ever runs twice (CREATE TABLE without IF NOT EXISTS).
 var probeMigration = &fstest.MapFile{Data: []byte(`

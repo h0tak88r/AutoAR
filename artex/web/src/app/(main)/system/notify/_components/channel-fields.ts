@@ -15,6 +15,7 @@ export const KIND_LABEL: Record<string, string> = {
   email: t("Email"),
   slack: "Slack",
   teams: "Microsoft Teams",
+  line: "LINE",
 };
 
 // Config field definitions per channel.
@@ -132,6 +133,29 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       kind: "text",
       placeholder: "https://api.telegram.org",
       help: t("Leave empty for the official URL; fill in when proxying a self-hosted Bot API"),
+    },
+  ],
+  line: [
+    {
+      key: "channel_access_token",
+      label: "Channel Access Token",
+      kind: "password",
+      placeholder: "long-lived channel access token",
+      help: "In the LINE Developers console, open your Messaging API channel and issue a long-lived channel access token. Treat it as a secret.",
+    },
+    {
+      key: "to",
+      label: "Recipient ID",
+      kind: "text",
+      placeholder: "Uxxxxxxxx / Cxxxxxxxx / Rxxxxxxxx",
+      help: "The push target: a LINE userId, groupId, or roomId. Read it from a webhook event's source, or use your own userId shown in the LINE Developers console.",
+    },
+    {
+      key: "base_url",
+      label: "API URL",
+      kind: "text",
+      placeholder: "https://api.line.me",
+      help: "Leave empty for the official URL; fill in when proxying a self-hosted endpoint.",
     },
   ],
   email: [

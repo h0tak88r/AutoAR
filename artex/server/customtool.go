@@ -172,7 +172,9 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req testToolReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.UseNumber()
+	if err := dec.Decode(&req); err != nil {
 		writeErr(w, 400, "invalid request body")
 		return
 	}
@@ -479,7 +481,9 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 	run := func(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 		var params map[string]any
 		if len(in) > 0 {
-			_ = json.Unmarshal(in, &params)
+			dec := json.NewDecoder(bytes.NewReader(in))
+			dec.UseNumber()
+			_ = dec.Decode(&params)
 		}
 		if params == nil {
 			params = map[string]any{}
@@ -575,10 +579,7 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 		if serr != nil {
 			res = actool.Errorf(fmt.Sprintf("sandbox command tool failed (ARTEX_SANDBOX=required, no local fallback): %v", serr))
 		} else {
-			out := sresp.Stdout
-			if sresp.Stderr != "" {
-				out += "\n" + sresp.Stderr
-			}
+			out := agent.FormatSandboxOutput(sresp.Stdout, sresp.Stderr)
 			if sresp.ExitCode != 0 || sresp.TimedOut {
 				res = actool.Errorf(fmt.Sprintf("%s\n\n[exit code %d]", actool.Capture(tc, out), sresp.ExitCode))
 			} else {
@@ -634,10 +635,7 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		if serr != nil {
 			err = fmt.Errorf("sandbox script tool failed (ARTEX_SANDBOX=required, no local fallback): %w", serr)
 		} else {
-			body = sresp.Stdout
-			if sresp.Stderr != "" {
-				body += "\n" + sresp.Stderr
-			}
+			body = formatSandboxScriptOutput(sresp)
 			if sresp.ExitCode != 0 || sresp.TimedOut {
 				err = fmt.Errorf("%s\n[exit code %d]", strings.TrimSpace(body), sresp.ExitCode)
 			}
@@ -650,6 +648,14 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	}
 	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
 	return actool.Text(actool.Capture(tc, body)), nil
+}
+
+// formatSandboxScriptOutput is a sandboxed script tool's output before the
+// caller's single actool.Capture: the worker's own policy diagnostics first (a
+// script that prints a lot must not hide the warning), then the script's output.
+// Capturing here too would spill the same output twice.
+func formatSandboxScriptOutput(resp sandbox.ExecResponse) string {
+	return agent.FormatSandboxOutput(resp.Stdout, resp.Stderr)
 }
 
 // execPython writes the code to a temp .py under workDir/.tools, runs it via interp
@@ -1245,6 +1251,14 @@ func scalarStr(v any) (string, bool) {
 		return x, true
 	case bool:
 		return fmt.Sprintf("%t", x), true
+	case json.Number:
+		// Integers keep every digit; 80.0 and 1e3 still render as 80 and 1000.
+		if strings.ContainsAny(x.String(), ".eE") {
+			if f, err := x.Float64(); err == nil {
+				return scalarStr(f)
+			}
+		}
+		return x.String(), true
 	case float64:
 		if x == float64(int64(x)) {
 			return fmt.Sprintf("%d", int64(x)), true

@@ -14,6 +14,7 @@
     money: 'Money Management',
     tasks: 'Tasks',
     coverage: 'Coverage Map',
+ 'test-accounts': 'Test accounts',
  apkauditor: 'APK Auditor',
  ipaauditor: 'IPA Auditor',
  adbauditor: 'ADB Auditor',

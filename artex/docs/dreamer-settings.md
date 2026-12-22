@@ -2,9 +2,10 @@
 
 Dreamer is off by default. Opening the tab only reads the current setting.
 Saving an enabled switch allows Dreamer to add unverified facts or open intents
-without further approval. These can affect later steps. Disabling Dreamer keeps
-existing records. Graph details label Dreamer facts as unverified and preserve
-the original state in the raw data.
+without further approval. These can affect later steps. On a completed task,
+Dreamer reviews the remaining unprocessed records and stops when caught up.
+Disabling Dreamer keeps existing records. Graph details label Dreamer facts as
+unverified and preserve the original state in the raw data.
 
 Reload refreshes the setting, daily attempts, token totals and last completion.
 Save sends the last known revision to `PUT /api/tasks/{id}/dreamer/settings`

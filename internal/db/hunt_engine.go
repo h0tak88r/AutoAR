@@ -32,6 +32,9 @@ type HuntEngineFinding struct {
 	Notified  bool
 	CreatedAt int64
 	SyncedAt  int64
+	// Sent is what AutoAR itself put on the hunt's page of the finding: "status/report
+	// stage", the old one and the new one while it changes them.
+	Sent string
 }
 
 // HuntEngineTask records the program an engine task was created for.
@@ -94,6 +97,9 @@ func huntEngineDB() (triageConn, error) {
 			return nil, fmt.Errorf("hunt engine schema: %w", err)
 		}
 	}
+	// For hunt_finding_states.go, since v7.2; "already exists" is expected and ignored.
+	_ = c.exec(`ALTER TABLE hunt_engine_findings ADD COLUMN said TEXT NOT NULL DEFAULT ''`)
+	_ = c.exec(`ALTER TABLE hunt_engine_findings ADD COLUMN sent TEXT NOT NULL DEFAULT ''`)
 	huntEngineReadyOn = dbInstance
 	return c, nil
 }
@@ -105,12 +111,12 @@ func HuntEngineFindings() (map[string]HuntEngineFinding, error) {
 		return nil, err
 	}
 	out := map[string]HuntEngineFinding{}
-	err = c.query(`SELECT engine_id, engine_created, finding_id, linked, state, fields, notified, created_at, synced_at
+	err = c.query(`SELECT engine_id, engine_created, finding_id, linked, state, fields, notified, created_at, synced_at, sent
 		FROM hunt_engine_findings`, func(r rowScanner) error {
 		var m HuntEngineFinding
 		var linked, notified int
 		if err := r.Scan(&m.EngineID, &m.EngineCreated, &m.FindingID, &linked, &m.State, &m.Fields, &notified,
-			&m.CreatedAt, &m.SyncedAt); err != nil {
+			&m.CreatedAt, &m.SyncedAt, &m.Sent); err != nil {
 			return err
 		}
 		m.Linked, m.Notified = linked != 0, notified != 0
@@ -126,7 +132,7 @@ func HuntEngineFindingKey(engineID int64, created string) string {
 	return "hunt-engine:" + strconv.FormatInt(engineID, 10) + ":" + created
 }
 
-// SaveHuntEngineFinding inserts or replaces one link.
+// SaveHuntEngineFinding inserts or replaces one link, except Sent (SaveHuntFindingWord).
 func SaveHuntEngineFinding(m HuntEngineFinding) error {
 	if m.EngineID <= 0 {
 		return errors.New("hunt engine: a finding link needs the engine's id")

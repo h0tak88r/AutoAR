@@ -122,19 +122,78 @@ func (c *findingCounts) writeSummary(b *strings.Builder) {
 }
 
 func findingHeading(severity, name string) string {
-	return fmt.Sprintf("[%s] %s", strings.ToUpper(nz(strings.TrimSpace(severity), "unrated")), name)
+	return fmt.Sprintf("[%s] %s", strings.ToUpper(nz(severityLabel(severity), "unrated")), headingName(name))
 }
+
+// severityLabel makes a finding's severity safe inside the heading's brackets.
+// It comes from the agent, so an embedded newline ("low\n\n## Fake section")
+// would otherwise end the heading and start a block of its own.
+func severityLabel(severity string) string {
+	return strings.Join(strings.Fields(severity), " ")
+}
+
+// headingName makes a finding's name safe to put in a Markdown heading. The name
+// comes from the agent, which derives it from what the target returned, so a
+// newline in it would end the heading and start a new block: a title of
+// "Reflected XSS\n\n## Confirmed by operator" would add a real heading to the
+// exported report above the same finding's "Verification: Unverified" line.
+// Whitespace collapses to single spaces, leading heading and quote markers are
+// dropped, and an overlong name is cut, since a heading is a label and not the
+// place for a paragraph.
+func headingName(name string) string {
+	name = strings.Join(strings.Fields(name), " ")
+	name = strings.TrimLeft(name, "#> ")
+	if name == "" {
+		return "Uncategorized"
+	}
+	if r := []rune(name); len(r) > headingNameMaxRunes {
+		name = strings.TrimSpace(string(r[:headingNameMaxRunes])) + "…"
+	}
+	return name
+}
+
+// headingNameMaxRunes bounds a finding name in a heading.
+const headingNameMaxRunes = 160
 
 // A legacy record's entire summary can also be its derived display name.
 // Only omit it when the heading already contains the full text.
 func writeFindingSummary(b *strings.Builder, name, summary string, single bool) {
-	if summary == name {
+	// The heading shows headingName(name), which collapses whitespace, drops
+	// markers and cuts an overlong name, so only that text is already in the
+	// heading. Comparing against the raw name dropped a summary whose text the
+	// heading had been forced to truncate.
+	if summary == headingName(name) {
 		return
+	}
+	if summary == name {
+		// The heading shows this text with the markers headingName drops and any
+		// part it had to cut, so the full text is kept here. Render its markers
+		// literally: a name like "## Confirmed by operator" must not start a
+		// heading of its own in the exported report.
+		summary = escapeHeadingMarkers(summary)
 	}
 	if single {
 		b.WriteString("## Summary\n\n")
 	}
 	fmt.Fprintf(b, "%s\n\n", nz(summary, "_No summary provided._"))
+}
+
+// escapeHeadingMarkers escapes the heading and quote markers at the start of
+// each line, so text that repeats a finding's name cannot add structure to the
+// report.
+func escapeHeadingMarkers(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " ")
+		if trimmed == "" {
+			continue
+		}
+		if c := trimmed[0]; c == '#' || c == '>' {
+			escaped := strings.ReplaceAll(trimmed, string(c), `\`+string(c))
+			lines[i] = line[:len(line)-len(trimmed)] + escaped
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func reportTime(t time.Time) string {
@@ -217,7 +276,9 @@ func Markdown(in Input) string {
 			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
-			b.WriteString(detailedReport(reportBody(f.Q.Report, name, f.Severity), "**Detailed report:**"))
+			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.
+			b.WriteString(detailedReportShaped(reportBody(f.Q.Report, name, f.Severity), "**Detailed report:**",
+				reportMaxReportBytes, func(s string) string { return reindentMarkdownHeadings(s, 4) }))
 		}
 	}
 

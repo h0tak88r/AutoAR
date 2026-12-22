@@ -23,10 +23,11 @@ type BashLoopSession struct {
 }
 
 // BashLoopHooks connects a Bash tool call to the recording proxy's active-call
-// tracker. Begin receives the task id and a cancel callback for the command's
-// own execution; invoking it never cancels the worker's work context.
+// tracker. Begin receives the task id, the intent the call belongs to (0 outside
+// of a worker) and a cancel callback for the command's own execution; invoking it
+// never cancels the worker's work context.
 type BashLoopHooks struct {
-	Begin func(taskID string, cancel func()) BashLoopSession
+	Begin func(taskID string, intentID int64, cancel func()) BashLoopSession
 }
 
 type bashLoopHooksKey struct{}

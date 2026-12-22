@@ -103,7 +103,7 @@ func TestDelayedExecCleanupPreservesReplacementWorker(t *testing.T) {
 	f := &fakeDocker{}
 	b := newFakeDockerBackend(t, f)
 	tc := seedTask(b, "t1", "replacement-worker", "proxy-1", "artex-task-t1")
-	if err := b.removeExecWorker(context.Background(), tc, "old-worker"); err != nil {
+	if _, err := b.removeExecWorker(context.Background(), tc, "old-worker"); err != nil {
 		t.Fatal(err)
 	}
 	if tc.workerID != "replacement-worker" || f.seen("DELETE /containers/replacement-worker") || !f.seen("DELETE /containers/old-worker") {

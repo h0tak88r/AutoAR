@@ -179,13 +179,11 @@ func (s *Server) proxyPoolActivate(w http.ResponseWriter, r *http.Request) {
 // rebuildAgentsForProxy rebuilds the agents so capture-off Bash and WebFetch
 // take the new global proxy, as PUT /api/settings does. Best effort.
 func (s *Server) rebuildAgentsForProxy() string {
-	s.cfgMu.Lock()
-	cfg, on := s.llmCfg, s.llmOn
-	s.cfgMu.Unlock()
+	_, on, err := s.reloadLLM(s.currentLLMConfig)
 	if !on {
 		return applySkipped
 	}
-	if err := s.applyLLM(cfg); err != nil {
+	if err != nil {
 		log.Printf("[proxy-pool] agent rebuild after a global proxy change failed: %v", err)
 		return applyFailed
 	}

@@ -855,6 +855,9 @@ func (c *checker) variations(reqs []recorded) {
 		setEnv(p, "ARTEX_SCOPE_CIDRS", "0.0.0.0/0,::/0")
 		setEnv(p, "ARTEX_SCOPE_DOMAINS", "*.example.net")
 	})
+	px("exact host scope marker", true, func(p *corev1.Pod) {
+		setEnv(p, "ARTEX_SCOPE_DOMAINS", "=app.example.com")
+	})
 	px("largest scope values (120 KB each)", true, func(p *corev1.Pod) {
 		var d, cs []string
 		for i := 0; len(strings.Join(d, ",")) < 120000; i++ {

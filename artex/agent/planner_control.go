@@ -42,7 +42,9 @@ var plannerControlOverviewKeys = []string{
 	"frontier_open", "done_intents_total",
 	"findings_total", "finding_list", "facts", "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "coverage",
 	"capabilities_held", "capabilities_required", "capabilities_closed",
+	"capabilities_held_total", "capabilities_required_total", "capabilities_closed_total",
 	"gate_constants", "open_hypotheses", "closed_hypotheses", "mutation_leases",
+	"gate_constants_total", "open_hypotheses_total", "closed_hypotheses_total",
 }
 
 // compactPlannerControlOverview returns the allowlisted control-state subset of a
@@ -62,9 +64,9 @@ func compactPlannerControlOverview(full map[string]any) map[string]any {
 func plannerOverviewData(ctx context.Context, tsx *ToolSet) (map[string]any, bool) {
 	full := tsx.graphOverviewDataFor(ctx, true)
 	if !plannerCompactViewEnabled() {
-		return full, false
+		return compactPlannerOverviewHistory(full), false
 	}
-	return compactPlannerControlOverview(full), true
+	return compactPlannerControlOverview(compactPlannerOverviewHistory(full)), true
 }
 
 func appendCompactPlannerLead(lead string, compact bool) string {

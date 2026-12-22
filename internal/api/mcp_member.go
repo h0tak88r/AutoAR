@@ -77,17 +77,16 @@ var mcpMemberTools = map[string]bool{
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every
 // advertised tool to be in exactly one of the two sets).
 var mcpAdminOnlyTools = map[string]string{
-	"settings":           "dashboard settings and stored API keys",
-	"accounts":           "bug-bounty platform logins (reveal returns passwords/TOTP)",
-	"credentials":        "program test credentials (reveal returns secrets)",
-	"found_secrets":      "keys and tokens leaked by targets (reveal returns the value)",
-	"test_accounts":      "test logins held on targets (reveal returns passwords)",
-	"provision_accounts": "LIVE test-account provisioning on a target (creates identities; gated + capped at 5/hunt)",
-	"money":              "money management: balances, accounts, transactions",
-	"admin":              "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
-	"report_templates":   "report template edits (admin-only per the dashboard policy)",
-	"fix_pr":             "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
-	"captcha_solve":      "auto-solve CAPTCHAs via third-party service (uses solver API key from settings)",
+	"settings":         "dashboard settings and stored API keys",
+	"accounts":         "bug-bounty platform logins (reveal returns passwords/TOTP)",
+	"credentials":      "program test credentials (reveal returns secrets)",
+	"found_secrets":    "keys and tokens leaked by targets (reveal returns the value)",
+	"test_accounts":    "test logins held on targets (reveal returns passwords)",
+	"money":            "money management: balances, accounts, transactions",
+	"admin":            "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
+	"report_templates": "report template edits (admin-only per the dashboard policy)",
+	"fix_pr":           "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
+	"captcha_solve":    "auto-solve CAPTCHAs via third-party service (uses solver API key from settings)",
 }
 
 type mcpMemberToken struct {

@@ -298,20 +298,24 @@ func TestRecordCoverageCanonicalizesAliasAndCompoundPG(t *testing.T) {
 
 	// Single-class alias writes canonical idor_bola and creates no alias cell.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  surface,
-		RiskArea: "Broken Access Control (IDOR/BOLA)",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#101",
+		Surface:       surface,
+		RiskArea:      "Broken Access Control (IDOR/BOLA)",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#101",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	// Compound alias writes both canonical classes (business_logic, ssrf) atomically.
 	if err := as.RecordCoverage(task.ID, CoverageEntry{
-		Surface:  surface,
-		RiskArea: "Mass Assignment / SSRF / Business Logic",
-		Outcome:  OutcomeNoIssueFound,
-		Evidence: "fact#102",
+		Surface:       surface,
+		RiskArea:      "Mass Assignment / SSRF / Business Logic",
+		Outcome:       OutcomeNoIssueFound,
+		Evidence:      "fact#102",
+		Proven:        true,
+		ProvenMethods: []string{"GET"},
 	}); err != nil {
 		t.Fatal(err)
 	}

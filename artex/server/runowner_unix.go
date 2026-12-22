@@ -140,6 +140,19 @@ func makeBrowserFiles(browser ExecPrivilege, o scopeguard.Owner) (string, error)
 	return dir, os.Chown(dir, int(browser.UID), -1)
 }
 
+// runWorkDir is the directory the run works in, "" when it is not known.
+func runWorkDir(ri agent.RunInfo) string {
+	base := ownBase.Load()
+	switch {
+	case base == nil:
+	case ri.TaskID > 0:
+		return agent.EnsureRunDir(*base, ri.TaskID, ri.IntentID)
+	case ri.SessionID != "":
+		return agent.EnsureSessionDir(*base, ri.SessionID)
+	}
+	return ""
+}
+
 // prepareRunOwners gives the folders on disk to their hunts and chats, in the
 // first start after an update or with the guard, and has new ones made that way.
 func prepareRunOwners(p ExecPrivilege, dataDir string) error {

@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 
 import { MessageCircleQuestionIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { askWorkingAgents, useOpenQuestions } from "@/hooks/use-working-agents";
 import { t } from "@/i18n";
-import { api } from "@/lib/api";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
 import type { WorkerQuestion } from "@/lib/types";
@@ -15,22 +15,13 @@ import { cn } from "@/lib/utils";
 // QuestionBanner shows what workers asked a person, or what the whole hunt waits for. Such
 // a worker stands still, and often the whole hunt with it, until someone answers in its session.
 export function QuestionBanner({ taskId, openSession }: { taskId: string; openSession: string }) {
-  const [questions, setQuestions] = useState<readonly WorkerQuestion[]>([]);
+  const questions = useOpenQuestions(taskId);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: openSession is an explicit reload trigger.
   useEffect(() => {
-    let live = true;
-    const load = () =>
-      api
-        .workingAgents(taskId)
-        .then((next) => live && setQuestions(next.questions ?? []))
-        .catch(() => undefined); // keep the last answer
+    const load = () => askWorkingAgents(taskId).catch(() => undefined); // keep the last answer
     void load();
-    const stop = setVisibleInterval(load, 10_000);
-    return () => {
-      live = false;
-      stop();
-    };
+    return setVisibleInterval(load, 10_000);
   }, [taskId, openSession]);
 
   return <QuestionList questions={questions} openSession={openSession} />;

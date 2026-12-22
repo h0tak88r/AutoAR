@@ -18,8 +18,11 @@ candidates, facts and intents in place.
 
 ## Processing and limits
 
-- One sequential worker per server, checking once a minute. Only started, running,
-  unpaused, unqueued tasks qualify; settling/deleting tasks do not qualify.
+- One sequential worker per server, checking once a minute. Started, running,
+  unpaused and unqueued tasks qualify, as do completed (`done`) tasks with
+  unprocessed activity. A completed task drains its remaining eligible activity
+  and then stops claiming passes. Paused, queued, failed, timeout, settling and
+  deleting tasks do not qualify.
 - A PostgreSQL lease prevents two servers from processing the same task together.
   Each task waits at least five minutes between attempts, with at most 48 attempts
   per database day. Restarting or toggling the switch does not reset this budget.
@@ -41,13 +44,16 @@ candidates, facts and intents in place.
 
 ## Cancellation and publication
 
-The pass inherits the existing task execution context solely for cancellation;
-it does not start task execution. Pausing/stopping a task or shutting down the
-server cancels it. Disabling Dreamer invalidates its lease generation. Changes to
-the selected model are checked during the call and before publication.
+Running-task passes inherit the existing task execution context solely for
+cancellation; completed-task passes use the server lifecycle context instead.
+Neither starts task execution. Pausing/stopping a running task or shutting down
+the server cancels an in-flight pass. Disabling Dreamer invalidates its lease
+generation. Leaving the `running` or `done` state (including pause, queue,
+revival, archive or deletion) also invalidates the lease through the task
+trigger. Changes to the selected model are checked during the call and before publication.
 
 The final transaction locks the task and Dreamer state, verifies the live lease,
-enabled generation and task status, locks and rechecks the selected model profile, then stores the candidate batch,
+enabled generation and task status (`running` or `done`), locks and rechecks the selected model profile, then stores the candidate batch,
 promotes each of its candidates into the task graph and marks its input records consumed together. A stale/late response cannot overwrite newer data or skip
 history. Failed passes retry on the normal cadence, subject to the daily limit.
 

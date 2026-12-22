@@ -147,6 +147,9 @@ func TestFindingReasoningDetailAndSchemaUpgrade(t *testing.T) {
 			t.Fatalf("upgrade did not add %s: %s", name, tool.Schema)
 		}
 	}
+	if schema.Properties["grants"]["type"] != "array" {
+		t.Fatalf("upgrade did not add grants: %s", tool.Schema)
+	}
 	if tool.Enabled || tool.Description != "user description" || len(schema.Required) != 1 || schema.Required[0] != "evidence" || schema.Properties["evidence"]["description"] != "user evidence instructions" {
 		t.Fatalf("custom configuration overwritten: %+v %s", tool, tool.Schema)
 	}

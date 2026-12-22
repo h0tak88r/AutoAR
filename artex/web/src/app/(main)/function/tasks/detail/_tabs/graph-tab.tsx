@@ -4,8 +4,8 @@ import * as React from "react";
 
 import { ExplorationGraph, type GraphFocus } from "@/components/exploration-graph";
 import { Card, CardContent } from "@/components/ui/card";
-import { useWorkingAgents } from "@/hooks/use-working-agents";
-import { crewKey, type IntentWorker, intentWorkers } from "@/lib/agents-at-work";
+import { useOpenQuestions, useWorkingAgents } from "@/hooks/use-working-agents";
+import { crewKey, type IntentWorker, idleState, intentWorkers } from "@/lib/agents-at-work";
 import { api } from "@/lib/api";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
@@ -20,12 +20,12 @@ const openSession = (session: string) => updateQuery({ tab: "sessions", session 
 export function GraphTab({
   taskId,
   status,
-  stuck,
+  chainExhausted,
   planning,
 }: {
   taskId: string;
   status: TaskStatus;
-  stuck: boolean;
+  chainExhausted: boolean;
   planning: TaskPlanning | null;
 }) {
   const [nodes, setNodes] = React.useState<TaskNode[]>();
@@ -37,6 +37,7 @@ export function GraphTab({
   const loadRef = React.useRef<() => void>(undefined);
 
   const { answer, stale } = useWorkingAgents(taskId, status);
+  const questions = useOpenQuestions(taskId);
   const [workers, setWorkers] = React.useState<ReadonlyMap<string, IntentWorker>>(new Map());
   React.useEffect(() => setWorkers((prev) => intentWorkers(answer?.agents ?? [], prev)), [answer]);
 
@@ -97,12 +98,13 @@ export function GraphTab({
         answer={answer}
         stale={stale}
         taskStatus={status}
-        idle={{
-          stuck: stuck || Boolean(answer?.questions?.length),
+        idle={idleState({
+          planning,
+          chainExhausted,
           starting: nodes !== undefined && !nodes.some((n) => n.type === "intent"),
-          modelRetryAt: answer?.model_retry_at,
-          planRetryAt: planning?.state === "retrying" ? planning.next_check_at : null,
-        }}
+          questions,
+          answer,
+        })}
         onLocate={locate}
         onOpenSession={openSession}
       />
@@ -111,6 +113,7 @@ export function GraphTab({
           <ExplorationGraph
             nodes={nodes ?? NO_NODES}
             edges={edges}
+            taskId={taskId}
             workers={workers}
             focus={focus}
             className="h-full"

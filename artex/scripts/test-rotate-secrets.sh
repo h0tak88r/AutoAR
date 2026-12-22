@@ -98,4 +98,51 @@ if [ "$count" -ne 2 ]; then
   exit 1
 fi
 
-echo "PASS: rotate-secrets.sh fail-closed, component-env, and --files-only checks"
+# 5. A relative --key-dir names a directory under the caller's directory, also when
+# the binary runs through `go run` from the repository root.
+D5="$TMP_ROOT/d5"
+make_key_dir "$D5/keys"
+REPO_ROOT="$PWD"
+STUB_BIN="$TMP_ROOT/stub-bin"
+mkdir -p "$STUB_BIN"
+cat > "$STUB_BIN/go" <<'EOF'
+#!/usr/bin/env bash
+[ -z "${ARTEX_CONFIG:-}" ] || [ -f "$ARTEX_CONFIG" ] || { echo "ARTEX_CONFIG: $ARTEX_CONFIG not found from $PWD" >&2; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -rotate-old-secret-file|-rotate-new-secret-file)
+      [ -f "$2" ] || { echo "$1: $2 not found from $PWD" >&2; exit 2; }
+      shift ;;
+  esac
+  shift
+done
+EOF
+chmod +x "$STUB_BIN/go"
+status=0
+(cd "$D5" && env -u ARTEX_BIN -u ARTEX_CONFIG PATH="$STUB_BIN:/usr/bin:/bin" ARTEX_PG_HOST="pg.internal" \
+  bash "$REPO_ROOT/scripts/rotate-secrets.sh" --key-dir keys) > "$TMP_ROOT/d5.log" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+  echo "FAIL: a relative --key-dir did not rotate from outside the repository root" >&2
+  cat "$TMP_ROOT/d5.log" >&2
+  exit 1
+fi
+if [ "$(cat "$D5/keys/secret.key")" = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" ]; then
+  echo "FAIL: secret.key under a relative --key-dir did not rotate" >&2
+  exit 1
+fi
+
+# 6. The same holds for a relative ARTEX_CONFIG.
+D6="$TMP_ROOT/d6"
+make_key_dir "$D6/keys"
+printf '%s\n' '{"database":{"host":"pg.internal","user":"artex","dbname":"artex"}}' > "$D6/config.json"
+status=0
+(cd "$D6" && env -u ARTEX_BIN -u ARTEX_PG_DSN -u ARTEX_PG_HOST -u ARTEX_PG_USER -u ARTEX_PG_DBNAME \
+  PATH="$STUB_BIN:/usr/bin:/bin" ARTEX_CONFIG=config.json \
+  bash "$REPO_ROOT/scripts/rotate-secrets.sh") > "$TMP_ROOT/d6.log" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+  echo "FAIL: a relative ARTEX_CONFIG did not rotate from outside the repository root" >&2
+  cat "$TMP_ROOT/d6.log" >&2
+  exit 1
+fi
+
+echo "PASS: rotate-secrets.sh fail-closed, component-env, --files-only, and relative-path checks"

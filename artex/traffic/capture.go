@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -438,6 +439,28 @@ func (t *Traffic) rememberFingerprintFlow(f *mproxy.Flow) {
 	}
 	if v, ok := t.routes.Load(c.Id); ok && v.(*upstreamRoute).bypassRewrites {
 		t.fingerprintFlows.Store(keyOf(f), v)
+		t.fpMu.Lock()
+		t.originClosed.Delete(c.Id)
+		if f.Request != nil && f.Request.Raw() != nil {
+			t.fingerprintReqs.Store(c.Id, f.Request.Raw().Context())
+		}
+		t.fpMu.Unlock()
+	}
+}
+
+// upstreamClosed notes that the upstream connection of a fingerprint client
+// connection closed while its request was still live. go-mitmproxy then
+// half-closes a plain-HTTP client connection, which cancels that request, so
+// the request fails as canceled although the origin ended it.
+func (t *Traffic) upstreamClosed(c *mproxy.ConnContext) {
+	if c == nil || c.ClientConn == nil {
+		return
+	}
+	t.fpMu.Lock()
+	defer t.fpMu.Unlock()
+	v, ok := t.fingerprintReqs.Load(c.ClientConn.Id)
+	if ok && v.(context.Context).Err() == nil {
+		t.originClosed.Store(c.ClientConn.Id, struct{}{})
 	}
 }
 
@@ -565,6 +588,10 @@ func (t *Traffic) connClosed(c *mproxy.ClientConn) {
 		return
 	}
 	t.routes.Delete(c.Id)
+	t.fpMu.Lock()
+	t.fingerprintReqs.Delete(c.Id)
+	t.originClosed.Delete(c.Id)
+	t.fpMu.Unlock()
 	if c.Conn != nil {
 		// Only this connection's entry: the address may already belong to a
 		// newer one.
@@ -795,7 +822,17 @@ func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (n
 	return dialHTTPUpstreamProxy(ctx, u, addr, d.DialContext)
 }
 
+// dialHTTPUpstreamProxy dials addr through an HTTP or HTTPS proxy, verifying
+// the proxy certificate with the system trust pool by default.
 func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect DialFunc) (net.Conn, error) {
+	return dialHTTPUpstreamProxyWithTLS(ctx, u, addr, connect, nil)
+}
+
+// dialHTTPUpstreamProxyWithTLS is dialHTTPUpstreamProxy with an explicit TLS
+// configuration for an HTTPS proxy. A nil tlsConfig uses the production
+// default: verify with the system roots, or skip verification only when
+// ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS is explicitly "1".
+func dialHTTPUpstreamProxyWithTLS(ctx context.Context, u *url.URL, addr string, connect DialFunc, tlsConfig *tls.Config) (net.Conn, error) {
 	conn, err := connect(ctx, "tcp", u.Host)
 	if err != nil {
 		return nil, errors.New("global egress proxy: cannot connect")
@@ -803,9 +840,16 @@ func dialHTTPUpstreamProxy(ctx context.Context, u *url.URL, addr string, connect
 	rawConn := conn
 	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 	if u.Scheme == "https" {
-		// Keep the proxy hop consistent with the recorder, WebFetch and Bash.
-		// Supporting private proxy CAs is a separate, shared egress setting.
-		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname(), InsecureSkipVerify: true})
+		tcCfg := tlsConfig
+		if tcCfg == nil {
+			// Verify the proxy certificate by default (system trust pool + SNI).
+			// Opt out only for a private/self-signed proxy certificate via explicit env.
+			tcCfg = &tls.Config{ServerName: u.Hostname()}
+			if os.Getenv("ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS") == "1" {
+				tcCfg.InsecureSkipVerify = true // explicit opt-in only
+			}
+		}
+		tc := tls.Client(conn, tcCfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
 			conn.Close()
 			return nil, errors.New("global egress proxy: TLS handshake failed")

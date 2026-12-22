@@ -73,6 +73,7 @@ export function getMockTargetGatePosture(
 }
 const mockFindings = structuredClone(D.findings);
 const mockLLMRecords = structuredClone(D.llmRecords);
+const mockProfileTimeouts = new Map(D.llmProfiles.map((p) => [Number(p.id), p.request_timeout_seconds ?? 0]));
 const mockTaskTemplates = structuredClone(D.taskTemplates);
 const mockTaskCategories = structuredClone(D.taskCategories);
 const mockConversations = structuredClone(D.conversations);
@@ -1135,6 +1136,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return D.huntProgramDetail(program);
   }
   if (path === "/autoar/hunt/engine/test-accounts") return { accounts: D.huntTestAccounts };
+  if (seg[0] === "autoar" && seg[3] === "tasks" && seg[5] === "test-accounts" && m === "GET") {
+    return { accounts: D.huntTestAccounts };
+  }
+  if (path === "/autoar/hunt/engine/signups") return { available: true };
   if (path === "/autoar/auth/token") return { token: "mock-demo" };
   if (path === "/autoar/hunt/engine/tasks" && m === "POST") {
     const created = route("POST", "/tasks", ["tasks"], new URLSearchParams(), {
@@ -2486,11 +2491,29 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (path === "/llm" && m === "GET") return D.llmConfig;
   if (path === "/llm" && m === "POST") return { ok: true };
-  if (path === "/llm/test")
-    return { ok: true, latency_ms: 128, model: String(b.model ?? "claude-opus-4-8"), reply: "OK" };
-  if (path === "/llm/profiles" && m === "GET") return { profiles: D.llmProfiles };
-  if (path === "/llm/profiles" && m === "POST") return { id: Number(b.id) || 3 };
-  if (path === "/llm/profiles/active") return { ok: true };
+  if (path === "/llm/profiles" && m === "GET") {
+    const profiles = D.llmProfiles.map((p) => ({
+      ...p,
+      request_timeout_seconds: mockProfileTimeouts.get(Number(p.id)),
+    }));
+    return { profiles };
+  }
+  if (m === "POST" && (path === "/llm/test" || path === "/llm/profiles")) {
+    const testing = path === "/llm/test";
+    const profileId = Number(testing ? b.profile_id : b.id);
+    const seconds = b.request_timeout_seconds ?? mockProfileTimeouts.get(profileId) ?? 0;
+    const request_timeout_seconds = Math.min(86400, Math.max(-1, Math.trunc(Number(seconds))));
+    if (testing) {
+      const stored = D.llmProfiles.find((p) => Number(p.id) === profileId);
+      const model = String(b.model ?? stored?.model ?? "claude-opus-4-8");
+      return { ok: true, latency_ms: 128, model, reply: "OK", request_timeout_seconds };
+    }
+    const id = profileId || Math.max(0, ...mockProfileTimeouts.keys()) + 1;
+    mockProfileTimeouts.set(id, request_timeout_seconds);
+    return { id, request_timeout_seconds, active_profile_reload: "applied" };
+  }
+  if (path === "/llm/profiles/active") return { ok: true, active_profile_reload: "applied" };
+  if (path === "/llm/profiles/reload" && m === "POST") return { active_profile_reload: "applied" };
   if (path === "/llm/pool" && m === "GET") return D.llmPool;
   if (path === "/llm/pool/reset")
     return { ...D.llmPool, chain: D.llmPool.chain.map((c) => ({ ...c, state: "ok", fails: 0, cooldown_secs: 0 })) };
@@ -2651,6 +2674,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       detail.execution_status = b.decision === "allowed" ? "unknown" : "not_executed";
       detail.output = b.decision === "allowed" ? "Demo mode did not execute the tool." : "";
     }
+    if (b.allow_egress && b.decision === "allowed") {
+      if (row.decision_source === "target" && row.task_id) return { ok: true, egress_granted: ["app.example.com"] };
+      return { ok: true, egress_granted: [] };
+    }
     return { ok: true };
   }
   if (seg[0] === "intercept" && seg[1] === "history" && seg.length === 3) {
@@ -2665,7 +2692,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const decisionSource = q.get("decision_source") || "";
     if (status && !["pending", "allowed", "denied", "timeout"].includes(status))
       throw new Error("invalid approval status");
-    if (decisionSource && !["model", "rule", "unknown"].includes(decisionSource))
+    if (decisionSource && !["model", "rule", "target", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
     if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))

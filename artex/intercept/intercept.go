@@ -13,6 +13,7 @@ package intercept
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -397,6 +398,8 @@ type Interceptor struct {
 	requestsWatched func() bool
 	// networkGuarded: see SetNetworkGuarded.
 	networkGuarded func() bool
+	// browserGuarded: see SetBrowserGuarded.
+	browserGuarded func() bool
 	// guardPolicy: see SetGuardLets.
 	guardPolicy func(conversationID int64) func(host string, port int) bool
 	// derivedExempt lists the endpoints of the platform's own services (nil =
@@ -415,6 +418,45 @@ type Interceptor struct {
 	// dial is the base dialer of PinnedDialer: every connection it lets through
 	// is opened here. See SetBaseDialer.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// targetDecided is told about human decisions on a task's target requests
+	// (nil = nobody). See SetTargetDecided.
+	targetDecided func(TargetDecision)
+}
+
+// TargetDecision is a human decision on a target request of a task.
+type TargetDecision struct {
+	TaskID    string
+	PendingID int64
+	Target    string
+	Allowed   bool
+}
+
+// SetTargetDecided installs the function told about each human decision on a
+// task's target request, after it is stored. A call that returned approval_pending no longer waits on the row, so
+// this is how the task learns that the request was decided (#1690). Passing
+// nil disables it.
+func (i *Interceptor) SetTargetDecided(f func(TargetDecision)) {
+	i.mu.Lock()
+	i.targetDecided = f
+	i.mu.Unlock()
+}
+
+// reportTargetDecision passes a stored human decision on a target request to
+// the function SetTargetDecided installed. A row that belongs to no task, or
+// that cannot be read, is not reported.
+func (i *Interceptor) reportTargetDecision(pendingID int64, allowed bool) {
+	i.mu.RLock()
+	f := i.targetDecided
+	i.mu.RUnlock()
+	if f == nil {
+		return
+	}
+	detail, err := i.db.GetInterceptDetail(pendingID)
+	if err != nil || detail == nil || detail.TaskID == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
+		return
+	}
+	t := detail.Audit.Targets[0]
+	f(TargetDecision{TaskID: *detail.TaskID, PendingID: pendingID, Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}.String(), Allowed: allowed})
 }
 
 // SetUpstreamProxyCheck installs the function that reports whether an upstream
@@ -699,21 +741,150 @@ type JudgeConfig struct {
 	AskTimeoutAction  string `json:"ask_timeout_action"` // allow|deny
 }
 
-// judgeConfig reads the judge configuration from settings, applying defaults for
-// missing/invalid keys. Read fresh on each fallback judgement — the LLM call that
-// follows dwarfs a few KV reads, and freshness avoids a cache-invalidation path.
-func (i *Interceptor) judgeConfig() JudgeConfig {
-	c := JudgeConfig{
-		Enabled:           i.db.GetBool(settingJudgeEnabled, false),
-		Mode:              i.getSettingChoice(settingJudgeMode, JudgeModeClosed, JudgeModeClosed, JudgeModeFreeform),
-		ProfileID:         int64(i.getSettingInt(settingJudgeProfileID, 0)),
-		TimeoutSeconds:    i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
-		FailAction:        i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
-		AskTimeoutSeconds: i.getSettingInt(settingJudgeAskTimeoutSecs, defaultJudgeAskTimeoutSecs),
-		AskTimeoutAction:  i.getSettingChoice(settingJudgeAskTimeoutAction, defaultJudgeAskTimeoutAction, "allow", "deny"),
+// GetJudgeConfig returns the resolved judge configuration for the API/UI.
+func (i *Interceptor) GetJudgeConfig() JudgeConfig {
+	cfg, err := i.readJudgeConfig(context.Background(), nil)
+	if err != nil {
+		return judgeConfigFromValues(nil)
 	}
-	// Prompt: stored value if non-empty, else the built-in template.
-	if v, ok, _ := i.db.GetSetting(settingJudgePrompt); ok && strings.TrimSpace(v) != "" {
+	return cfg
+}
+
+// SetJudgeConfig persists the judge configuration atomically in one statement
+// so concurrent reviews/settlements never observe a partially saved mix. An
+// empty Prompt clears the override (the built-in template is used again).
+func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
+	// Store the prompt only when it differs from the built-in template, so version
+	// updates to DefaultJudgePrompt flow through for users who never customized it.
+	promptToStore := ""
+	if strings.TrimSpace(c.Prompt) != "" && strings.TrimSpace(c.Prompt) != strings.TrimSpace(DefaultJudgePrompt) {
+		promptToStore = c.Prompt
+	}
+	return i.db.SetSettingsAtomic(context.Background(), map[string]string{
+		settingJudgeEnabled:          strconv.FormatBool(c.Enabled),
+		settingJudgeMode:             c.Mode,
+		settingJudgeProfileID:        strconv.FormatInt(c.ProfileID, 10),
+		settingJudgePrompt:           promptToStore,
+		settingJudgeTimeoutSecs:      strconv.Itoa(c.TimeoutSeconds),
+		settingJudgeFailAction:       c.FailAction,
+		settingJudgeAskTimeoutSecs:   strconv.Itoa(c.AskTimeoutSeconds),
+		settingJudgeAskTimeoutAction: c.AskTimeoutAction,
+	})
+}
+
+// toolOwnsFallbackJudge lists platform tools whose implementation runs its own
+// LLM review for a permission request. The generic guard still applies explicit
+// rules to them, but must not call its fallback judge before the tool: the
+// tool's review owns that decision, and protected/invalid requests are refused
+// before any model call.
+var toolOwnsFallbackJudge = map[string]bool{
+	"path_access": true,
+}
+
+// ToolOwnsFallbackJudge reports whether the tool settles its own fallback LLM
+// review, so the generic guard must not call Judge for an unmatched call.
+func ToolOwnsFallbackJudge(toolName string) bool { return toolOwnsFallbackJudge[toolName] }
+
+// Judge runs the LLM fallback judge for a tool call that matched no rule. It
+// returns (Decision, true) when the judge produced a terminal verdict, or
+// (Decision{}, false) when the fallback is disabled or not wired (caller then
+// keeps the current behavior: allow). In closed mode (the default) the decision
+// is code-owned and every failure is ask (see judgeClosed). In freeform mode a
+// model error or an unparseable reply falls back to the configured FailAction.
+// Ask verdicts carry the human-approval timeout so the existing HandleAsk
+// consumes them unchanged.
+func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
+	cfg, err := i.readJudgeConfig(ctx, nil)
+	if err != nil {
+		// An unreadable configuration must not look like a disabled judge.
+		return Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "review settings unavailable")}, true
+	}
+	// Resolve the active profile before the model call so the result can be
+	// bound to the profile that was actually used, not one changed mid-call.
+	if cfg.Enabled && cfg.ProfileID == 0 && i.db != nil {
+		if p, err := i.db.ActiveProfile(); err == nil && p != nil {
+			cfg.ProfileID = p.ID
+		}
+	}
+	i.mu.RLock()
+	rv, cp := i.reviewer, i.completer
+	i.mu.RUnlock()
+	profileDigest, profileOK := i.judgeProfileDigest(cfg.ProfileID)
+	dec, ok := judgeWith(ctx, cfg, rv, cp, tool, arguments)
+	if ok && dec.ProfileID > 0 && profileOK && dec.ProfileID == cfg.ProfileID {
+		dec.ConfigDigest = digestBytes([]byte(dec.ConfigDigest + "\x00" + profileDigest))
+	}
+	return dec, ok
+}
+
+// judgeProfileDigestFromProfile binds a judge verdict to the model profile
+// configuration actually used, so changing a profile's model or endpoint under
+// the same ID invalidates an in-flight automatic approval. Secret values are
+// hashed, never stored in the digest input or output.
+func judgeProfileDigestFromProfile(p *db.LLMProfile) (string, bool) {
+	if p == nil {
+		return "", false
+	}
+	copyProfile := *p
+	headers := copyProfile.CustomHeaders
+	apiKey := copyProfile.APIKey
+	copyProfile.CustomHeaders = ""
+	copyProfile.APIKey = ""
+	raw, err := json.Marshal(copyProfile)
+	if err != nil {
+		return "", false
+	}
+	// Credentials are hashed only; rotating an API key or header also invalidates
+	// a verdict from the previous profile revision.
+	return digestBytes([]byte(string(raw) + "\x00" + digestInput([]byte(headers)) + "\x00" + digestInput([]byte(apiKey)))), true
+}
+
+func (i *Interceptor) judgeProfileDigest(profileID int64) (string, bool) {
+	if profileID <= 0 || i.db == nil {
+		return "", false
+	}
+	p, err := i.db.ProfileByID(profileID)
+	if err != nil || p == nil {
+		return "", false
+	}
+	return judgeProfileDigestFromProfile(p)
+}
+
+// Use the same defaults for the initial snapshot and the final check.
+func judgeConfigFromValues(vals map[string]string) JudgeConfig {
+	c := JudgeConfig{
+		Enabled: vals[settingJudgeEnabled] == "true" || vals[settingJudgeEnabled] == "1",
+		Mode:    JudgeModeClosed,
+	}
+	if v := strings.TrimSpace(vals[settingJudgeMode]); slices.Contains([]string{JudgeModeClosed, JudgeModeFreeform}, v) {
+		c.Mode = v
+	}
+	if v := strings.TrimSpace(vals[settingJudgeProfileID]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.ProfileID = int64(n)
+		}
+	}
+	c.TimeoutSeconds = defaultJudgeTimeoutSecs
+	if v := strings.TrimSpace(vals[settingJudgeTimeoutSecs]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.TimeoutSeconds = n
+		}
+	}
+	c.FailAction = defaultJudgeFailAction
+	if v := strings.TrimSpace(vals[settingJudgeFailAction]); slices.Contains([]string{"allow", "ask", "deny"}, v) {
+		c.FailAction = v
+	}
+	c.AskTimeoutSeconds = defaultJudgeAskTimeoutSecs
+	if v := strings.TrimSpace(vals[settingJudgeAskTimeoutSecs]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.AskTimeoutSeconds = n
+		}
+	}
+	c.AskTimeoutAction = defaultJudgeAskTimeoutAction
+	if v := strings.TrimSpace(vals[settingJudgeAskTimeoutAction]); slices.Contains([]string{"allow", "deny"}, v) {
+		c.AskTimeoutAction = v
+	}
+	if v := vals[settingJudgePrompt]; strings.TrimSpace(v) != "" {
 		c.Prompt = v
 	} else {
 		c.Prompt = DefaultJudgePrompt
@@ -727,85 +898,126 @@ func (i *Interceptor) judgeConfig() JudgeConfig {
 	return c
 }
 
-func (i *Interceptor) getSettingInt(key string, def int) int {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
+// One statement reads one revision. Only settlement needs to hold row locks.
+func (i *Interceptor) readJudgeConfig(ctx context.Context, tx *sql.Tx) (JudgeConfig, error) {
+	query := i.db.QueryContext
+	stmt := `SELECT key, value FROM settings WHERE key IN ($1,$2,$3,$4,$5,$6,$7,$8)`
+	if tx != nil {
+		query = tx.QueryContext
+		// Match SetSettingsAtomic's bytewise lock order across database locales.
+		stmt += ` ORDER BY key COLLATE "C" FOR SHARE`
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(v))
+	rows, err := query(ctx, stmt,
+		settingJudgeEnabled, settingJudgeMode, settingJudgeProfileID, settingJudgePrompt,
+		settingJudgeTimeoutSecs, settingJudgeFailAction, settingJudgeAskTimeoutSecs, settingJudgeAskTimeoutAction)
 	if err != nil {
-		return def
+		return JudgeConfig{}, err
 	}
-	return n
+	defer rows.Close()
+	vals := map[string]string{}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return JudgeConfig{}, err
+		}
+		vals[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		return JudgeConfig{}, err
+	}
+	return judgeConfigFromValues(vals), nil
 }
 
-func (i *Interceptor) getSettingChoice(key, def string, allowed ...string) string {
-	v, ok, err := i.db.GetSetting(key)
-	if err != nil || !ok {
-		return def
+// JudgeConfigCurrent reports whether the judge configuration and the model
+// profile that produced dec are still enabled and identical now. It recomputes
+// the same config+profile digest Judge stored on the decision.
+func (i *Interceptor) JudgeConfigCurrent(dec Decision) bool {
+	if dec.ConfigDigest == "" || i.db == nil {
+		return false
 	}
-	v = strings.TrimSpace(v)
-	if slices.Contains(allowed, v) {
-		return v
+	cfg := i.GetJudgeConfig()
+	if !cfg.Enabled {
+		return false
 	}
-	return def
-}
-
-// GetJudgeConfig returns the resolved judge configuration for the API/UI. Prompt
-// is the effective prompt (built-in template when unset), so the UI can prefill.
-func (i *Interceptor) GetJudgeConfig() JudgeConfig { return i.judgeConfig() }
-
-// SetJudgeConfig persists the judge configuration. An empty Prompt clears the
-// override (the built-in template is used again).
-func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
-	if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
-		return err
-	}
-	// An empty or unknown mode reads back as the default, closed.
-	if err := i.db.SetSetting(settingJudgeMode, c.Mode); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
-		return err
-	}
-	// Store the prompt only when it differs from the built-in template, so version
-	// updates to DefaultJudgePrompt flow through for users who never customized it.
-	promptToStore := ""
-	if strings.TrimSpace(c.Prompt) != "" && strings.TrimSpace(c.Prompt) != strings.TrimSpace(DefaultJudgePrompt) {
-		promptToStore = c.Prompt
-	}
-	if err := i.db.SetSetting(settingJudgePrompt, promptToStore); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeTimeoutSecs, strconv.Itoa(c.TimeoutSeconds)); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeFailAction, c.FailAction); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeAskTimeoutSecs, strconv.Itoa(c.AskTimeoutSeconds)); err != nil {
-		return err
-	}
-	if err := i.db.SetSetting(settingJudgeAskTimeoutAction, c.AskTimeoutAction); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Judge runs the LLM fallback judge for a tool call that matched no rule. It
-// returns (Decision, true) when the judge produced a terminal verdict, or
-// (Decision{}, false) when the fallback is disabled or not wired (caller then
-// keeps the current behavior: allow). In closed mode (the default) the decision
-// is code-owned and every failure is ask (see judgeClosed). In freeform mode a
-// model error or an unparseable reply falls back to the configured FailAction.
-// Ask verdicts carry the human-approval timeout so the existing HandleAsk
-// consumes them unchanged.
-func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.RawMessage) (Decision, bool) {
-	cfg := i.judgeConfig()
+	closed := cfg.Mode != JudgeModeFreeform
 	i.mu.RLock()
 	rv, cp := i.reviewer, i.completer
 	i.mu.RUnlock()
-	return judgeWith(ctx, cfg, rv, cp, tool, arguments)
+	if closed {
+		if cp == nil {
+			return false
+		}
+	} else if rv == nil {
+		return false
+	}
+	var p *db.LLMProfile
+	var err error
+	if cfg.ProfileID == 0 {
+		p, err = i.db.ActiveProfile()
+	} else {
+		p, err = i.db.ProfileByID(cfg.ProfileID)
+	}
+	if err != nil || p == nil {
+		return false
+	}
+	profileDigest, ok := judgeProfileDigestFromProfile(p)
+	if !ok {
+		return false
+	}
+	cfg.ProfileID = p.ID
+	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
+	configJSON, _ := json.Marshal(cfg)
+	current := digestBytes([]byte(digestInput(configJSON) + "\x00" + profileDigest))
+	return current == dec.ConfigDigest
+}
+
+// JudgeConfigCurrentTx verifies the same revision inside tx: it locks the judge
+// settings rows and the resolved profile row FOR SHARE, so a concurrent config
+// or profile change either commits before the check and is rejected, or waits
+// until the settlement transaction commits. It never opens a second connection.
+func (i *Interceptor) JudgeConfigCurrentTx(ctx context.Context, tx *sql.Tx, dec Decision) (bool, error) {
+	if dec.ConfigDigest == "" || i == nil || i.db == nil || tx == nil {
+		return false, nil
+	}
+	cfg, err := i.readJudgeConfig(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if !cfg.Enabled {
+		return false, nil
+	}
+	closed := cfg.Mode != JudgeModeFreeform
+	i.mu.RLock()
+	rv, cp := i.reviewer, i.completer
+	i.mu.RUnlock()
+	if closed {
+		if cp == nil {
+			return false, nil
+		}
+	} else if rv == nil {
+		return false, nil
+	}
+	var p *db.LLMProfile
+	if cfg.ProfileID == 0 {
+		p, err = i.db.ActiveProfileForShareTx(ctx, tx)
+	} else {
+		p, err = i.db.ProfileByIDForShareTx(ctx, tx, cfg.ProfileID)
+	}
+	if err != nil {
+		return false, err
+	}
+	if p == nil {
+		return false, nil
+	}
+	profileDigest, ok := judgeProfileDigestFromProfile(p)
+	if !ok {
+		return false, nil
+	}
+	cfg.ProfileID = p.ID
+	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
+	configJSON, _ := json.Marshal(cfg)
+	current := digestBytes([]byte(digestInput(configJSON) + "\x00" + profileDigest))
+	return current == dec.ConfigDigest, nil
 }
 
 // judgeWith is Judge on a resolved configuration, without the database.
@@ -846,7 +1058,19 @@ func judgeWith(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, 
 		modelInput, _ = json.Marshal(input)
 		out, err = rv(cctx, cfg.ProfileID, cfg.Prompt, input)
 	}
-	if err != nil {
+	switch {
+	case cctx.Err() != nil && ctx.Err() == nil:
+		action := cfg.FailAction
+		if closed {
+			action = "ask"
+		}
+		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: action, Message: "model review timed out; applying failure policy: " + cctx.Err().Error()}
+	case ctx.Err() != nil:
+		// Parent cancellation must never turn a denial into a failure-policy allow.
+		if err != nil || out.Action != "deny" {
+			out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: "ask", Message: "review cancelled"}
+		}
+	case err != nil:
 		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: cfg.FailAction, Message: "model review failed, applying failure policy: " + err.Error()}
 	}
 	switch out.Action {
@@ -1365,7 +1589,15 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 // both values go to the pin: a decision is the only thing that creates a pin,
 // a human one here, an automatic one in turboAccept.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
-	return i.decide(pendingID, allowed, false, approver, remoteAddr)
+	return i.decide(pendingID, allowed, false, approver, remoteAddr, nil)
+}
+
+// DecideBeforeRelease is Decide, and runs grant inside the decision transaction
+// after the pin is written and before the request leaves pending. A polling
+// worker then observes the approval only once the egress rows are committed
+// with it. An error from grant rolls the decision back.
+func (i *Interceptor) DecideBeforeRelease(pendingID int64, allowed bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
+	return i.decide(pendingID, allowed, false, approver, remoteAddr, grant)
 }
 
 // turboAccept accepts one pending request of a task in Turbo mode. It takes
@@ -1388,12 +1620,12 @@ func (i *Interceptor) turboAccept(pendingID int64) error {
 	if !covers {
 		return db.ErrTurboNotApplied
 	}
-	return i.decide(pendingID, true, true, "", "")
+	return i.decide(pendingID, true, true, "", "", nil)
 }
 
 // decide is Decide and turboAccept: one decision on one pending request, by a
 // human (approver, remoteAddr) or, with turbo set, by Turbo, which only allows.
-func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string) error {
+func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1411,13 +1643,18 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		var addrs *db.TargetAddresses
 		if allowed {
 			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+				// The name does not exist or resolves to a blocked address: the
+				// system closed the row as denied, and that is what the task hears.
+				if !turbo && errors.Is(err, ErrAlreadyDecided) && (errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrTargetAddressBlocked)) {
+					i.reportTargetDecision(pendingID, false)
+				}
 				return err
 			}
 		}
 		if turbo {
 			_, resolved, err = i.db.ResolveTargetRequestTurbo(pendingID, addrs)
 		} else {
-			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs)
+			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs, grant)
 		}
 	} else if turbo {
 		resolved, err = i.db.ResolveInterceptTurbo(pendingID)
@@ -1437,6 +1674,11 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		return ErrAlreadyDecided
 	}
 	i.pending.resolve(pendingID, allowed)
+	// Turbo decides only for a call that is running; a human decision may
+	// answer a call that returned approval_pending long ago.
+	if targetKey != "" && !turbo {
+		i.reportTargetDecision(pendingID, allowed)
+	}
 	return nil
 }
 

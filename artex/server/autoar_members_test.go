@@ -115,6 +115,93 @@ func TestMembersReadNoPasswordsInFiles(t *testing.T) {
 	}
 }
 
+// The page of a hunt shows its test accounts to members too: without a password or a token
+// that somebody wrote into the note of one.
+func TestMembersReadNoSecretInAccountNotes(t *testing.T) {
+	g, do := memberServer(t, "")
+	task := g.newTask(t, db.TaskCreateOptions{})
+	id := int64(0)
+	_, _ = fmt.Sscan(task.ID, &id)
+	secret, token := fmt.Sprintf("horse-%d", time.Now().UnixNano()), fmt.Sprintf("a1b2c3d4e5%d", time.Now().UnixNano())
+	notes := map[string][2]string{ // what is written, and what a member reads
+		"plain":  {"Test account, role user, sign in at https://shop.example/login. Owner of org 42", "Test account, role user, sign in at https://shop.example/login. Owner of org 42"},
+		"own":    {"made with " + secret, "made with " + secretMask},
+		"token":  {"sent " + token + " by mail", "sent " + secretMask + " by mail"},
+		"word":   {"password is trumpets", secretMask},
+		"arabic": {"الباسورد trumpets", secretMask},
+		"shape":  {"or try Trumpets9", secretMask},
+		"link":   {"sign in at https://shop.example/c?u=trumpets", secretMask},
+		// As AutoAR writes the note of a saved account that signs in with a link, and as agents do.
+		"invite":  {"Test account, role user, sign in at https://shop.example/invite/a1b2c3ffeeddccbbaa99", secretMask},
+		"magic":   {"confirmed with (https://shop.example/magic/a1b2c3d4e5f6)", secretMask},
+		"bare":    {"confirmed with shop.example/magic/a1b2c3d4e5f6a7b8c9d0", secretMask},
+		"mixed":   {"came by https://shop.example/invite/A1b2C3dEfGhI", secretMask},
+		"encoded": {"came by https://shop.example/in%3Fu=trumpets", secretMask},
+		"objects": {"made https://shop.example/v2/orders/ORD0012345 and https://shop.example/teams/hunt-2026/items/17.", "made https://shop.example/v2/orders/ORD0012345 and https://shop.example/teams/hunt-2026/items/17."},
+	}
+	for login, note := range notes {
+		if _, err := g.m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "shop.example", Username: login, Password: secret, Note: note[0]}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/api/tasks/" + task.ID + "/credentials"
+	for role, read := range map[string]int{"admin": 0, "member": 1} {
+		code, body := do(role, "GET", path, "")
+		var rows []struct{ Username, Password, Note string }
+		if err := json.Unmarshal([]byte(body), &rows); code != 200 || err != nil || len(rows) != len(notes) {
+			t.Fatalf("%s: %d %v %s", role, code, err, body)
+		}
+		for _, r := range rows {
+			if r.Note != notes[r.Username][read] || r.Password == "" || strings.Contains(r.Password, secret) {
+				t.Errorf("%s reads %+v", role, r)
+			}
+		}
+	}
+	// The answer to a change has the stored note in it.
+	for _, login := range []string{"word", "own"} {
+		if code, body := do("member", "POST", path, `{"domain":"shop.example","username":"`+login+`","password":"mine-1"}`); code != 201 || strings.Contains(body, "trumpets") || strings.Contains(body, secret) {
+			t.Errorf("member changes %s: %d %s", login, code, body)
+		}
+	}
+}
+
+// An agent can save a whole link in the place of the domain, and a key in that of the login.
+func TestMembersReadNoSecretInAccountDomains(t *testing.T) {
+	g, do := memberServer(t, "")
+	task := g.newTask(t, db.TaskCreateOptions{})
+	id := int64(0)
+	_, _ = fmt.Sscan(task.ID, &id)
+	accounts := [][4]string{ // domain and login as they are saved, and as a member reads them
+		{"shop.example", "one@example.com", "shop.example", "one@example.com"},
+		{"token.shop.example:8443", "hunt-2026-user17", "token.shop.example:8443", "hunt-2026-user17"},
+		{"https://shop.example/teams/hunt-2026/login", "two", "https://shop.example/teams/hunt-2026/login", "two"},
+		{"https://shop.example/magic/a1b2c3d4e5f6", "three", "https://shop.example/" + secretMask, "three"},
+		{"shop.example/invite/a1b2c3ffeeddccbbaa99", "four", "shop.example/" + secretMask, "four"},
+		{"shop.example?u=trumpets", "five", "shop.example/" + secretMask, "five"},
+		{"https://me:trumpets@shop.example", "six", "https://shop.example/" + secretMask, "six"},
+		{"https://shop.example/in%3Fu=trumpets", "seven", "https://shop.example/" + secretMask, "seven"},
+		{"https://shop.example/login;trumpets", "eight", "https://shop.example/" + secretMask, "eight"},
+		{"shop.example", "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", "shop.example", secretMask},
+	}
+	for _, a := range accounts {
+		if _, err := g.m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: a[0], Username: a[1], Password: "horse"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for role, read := range map[string]int{"admin": 0, "member": 2} {
+		_, body := do(role, "GET", "/api/tasks/"+task.ID+"/credentials", "")
+		var rows []struct{ Domain, Username string }
+		if err := json.Unmarshal([]byte(body), &rows); err != nil || len(rows) != len(accounts) {
+			t.Fatalf("%s: %v %s", role, err, body)
+		}
+		for i, r := range rows {
+			if r.Domain != accounts[i][read] || r.Username != accounts[i][read+1] {
+				t.Errorf("%s reads %+v", role, r)
+			}
+		}
+	}
+}
+
 func TestMembersReplayToPublicAddressesOnly(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

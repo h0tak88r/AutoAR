@@ -87,13 +87,15 @@ func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 		return nil, nil
 	}
 	seenDom := map[string]bool{}
+	seenExact := map[string]bool{}
 	seenCIDR := map[string]bool{}
 	var out []ScopeEgress
 	add := func(kind, value string) {
-		if kind == "domain" {
+		if kind == "domain" || kind == "exact_host" {
 			value = strings.ToLower(strings.TrimSpace(value))
 			value = strings.TrimPrefix(value, "*.")
 			value = strings.TrimPrefix(value, ".")
+			value = strings.TrimSuffix(value, ".")
 		} else {
 			value = strings.TrimSpace(value)
 		}
@@ -101,8 +103,11 @@ func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 			return
 		}
 		seen := seenCIDR
-		if kind == "domain" {
+		switch kind {
+		case "domain":
 			seen = seenDom
+		case "exact_host":
+			seen = seenExact
 		}
 		if !seen[value] {
 			seen[value] = true
@@ -132,6 +137,12 @@ func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 				add("domain", dom)
 			} else {
 				add("domain", val)
+			}
+		case "exact_host":
+			if dom != "" {
+				add("exact_host", dom)
+			} else {
+				add("exact_host", val)
 			}
 		case "cidr", "ip", "ip_range":
 			if netStr != "" {

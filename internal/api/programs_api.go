@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -215,7 +216,8 @@ func apiListPrograms(c *gin.Context) {
 
 	// Single-flight + short memo: without a DB every request used to run its
 	// own full live fetch (and include_scope=true thousands of scope calls).
-	allPrograms := withImportedPrograms(append([]ProgramSummary(nil), fetchProgramsLiveShared(platform, bbpOnly, includeScope)...), platform)
+	live, failed := fetchProgramsLiveShared(platform, bbpOnly, includeScope)
+	allPrograms := withImportedPrograms(append([]ProgramSummary(nil), live...), platform)
 	sortPrograms(allPrograms, sortBy)
 	if !isAdmin {
 		redactProgramStats(allPrograms)
@@ -231,7 +233,9 @@ func apiListPrograms(c *gin.Context) {
 		"has_h1_token":   accounts.Count("h1") > 0,
 		"has_bc_token":   accounts.Count("bc") > 0,
 		"has_it_token":   accounts.Count("it") > 0,
+		"has_ha_token":   hasHackAdvisorToken(),
 		"has_sa_source":  hasSASource(),
+		"failed":         failed,
 		"h1_accounts":    accounts.Count("h1"),
 		"bc_accounts":    accounts.Count("bc"),
 		"it_accounts":    accounts.Count("it"),
@@ -247,7 +251,18 @@ const liveProgramsMemoTTL = 2 * time.Minute
 type liveProgramsCall struct {
 	done     chan struct{}
 	programs []ProgramSummary
+	failed   map[string]string // platform → programsFailure
 	at       time.Time
+}
+
+// programsFailure says why a platform gave no programs, for the page: "timeout"
+// when it did not answer in time, "error" for anything else.
+func programsFailure(err error) string {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return "timeout"
+	}
+	return "error"
 }
 
 var (
@@ -258,11 +273,11 @@ var (
 // fetchProgramsLiveShared deduplicates concurrent live fetches per
 // (platform, include_scope) and reuses a finished one for liveProgramsMemoTTL.
 // The returned slice is shared — callers must copy before mutating/sorting.
-func fetchProgramsLiveShared(platform string, bbpOnly, includeScope bool) []ProgramSummary {
+func fetchProgramsLiveShared(platform string, bbpOnly, includeScope bool) ([]ProgramSummary, map[string]string) {
 	switch platform {
 	case "all", "h1", "hackerone", "bc", "bugcrowd", "it", "intigriti", "ywh", "yeswehack", "sa", "bugbounty.sa":
 	default:
-		return nil // unknown filter matches nothing; never key the memo on arbitrary input
+		return nil, nil // unknown filter matches nothing; never key the memo on arbitrary input
 	}
 	key := platform + "|" + strconv.FormatBool(bbpOnly) + "|" + strconv.FormatBool(includeScope)
 	liveProgramsMu.Lock()
@@ -271,29 +286,35 @@ func fetchProgramsLiveShared(platform string, bbpOnly, includeScope bool) []Prog
 		case <-call.done:
 			if time.Since(call.at) < liveProgramsMemoTTL {
 				liveProgramsMu.Unlock()
-				return call.programs
+				return call.programs, call.failed
 			}
 		default:
 			liveProgramsMu.Unlock()
 			<-call.done
-			return call.programs
+			return call.programs, call.failed
 		}
 	}
 	call := &liveProgramsCall{done: make(chan struct{})}
 	liveProgramsCalls[key] = call
 	liveProgramsMu.Unlock()
 	defer close(call.done)
-	call.programs = fetchProgramsLive(platform, bbpOnly, includeScope)
+	call.programs, call.failed = fetchProgramsLive(platform, bbpOnly, includeScope)
 	call.at = time.Now()
-	return call.programs
+	return call.programs, call.failed
 }
 
 // fetchProgramsLive is the uncached per-platform fetch behind
 // fetchProgramsLiveShared.
-func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSummary {
+func fetchProgramsLive(platform string, bbpOnly, includeScope bool) ([]ProgramSummary, map[string]string) {
 	var allPrograms []ProgramSummary
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	failed := map[string]string{}
+	fail := func(platform string, err error) {
+		mu.Lock()
+		failed[platform] = programsFailure(err)
+		mu.Unlock()
+	}
 
 	if platform == "all" || platform == "h1" || platform == "hackerone" {
 		wg.Add(1)
@@ -303,6 +324,7 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSum
 			progs, err := fetchH1Programs(bbpOnly, includeScope)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error fetching H1 programs: %v\n", err)
+				fail("h1", err)
 				return
 			}
 			mu.Lock()
@@ -319,6 +341,7 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSum
 			progs, err := fetchBCPrograms(bbpOnly, includeScope)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error fetching BC programs: %v\n", err)
+				fail("bc", err)
 				return
 			}
 			mu.Lock()
@@ -335,6 +358,7 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSum
 			progs, err := fetchITPrograms(bbpOnly, includeScope)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error fetching Intigriti programs: %v\n", err)
+				fail("it", err)
 				return
 			}
 			mu.Lock()
@@ -351,6 +375,7 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSum
 			progs, err := fetchYWHPrograms(bbpOnly, includeScope)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error fetching YesWeHack programs: %v\n", err)
+				fail("ywh", err)
 				return
 			}
 			mu.Lock()
@@ -367,6 +392,7 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSum
 			progs, err := fetchSAPrograms(bbpOnly)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error fetching bugbounty.sa programs: %v\n", err)
+				fail("sa", err)
 				return
 			}
 			mu.Lock()
@@ -376,7 +402,7 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) []ProgramSum
 	}
 
 	wg.Wait()
-	return allPrograms
+	return allPrograms, failed
 }
 
 // serveProgramsPayload filters the cached payload by platform, sorts it, and
@@ -435,6 +461,7 @@ func serveProgramsPayload(c *gin.Context, payload programsCachePayload, platform
 		"has_ywh_token":  payload.HasYWHToken,
 		"has_ha_token":   payload.HasHAToken,
 		"has_sa_source":  payload.HasSASource,
+		"failed":         payload.Failed,
 		"scope_included": true,
 		"warm":           true,
 		"stale":          stale,
@@ -626,8 +653,11 @@ func fetchH1WithREST(bbpOnly, includeScope bool, username, token string) ([]Prog
 		if err != nil {
 			return allPrograms, err
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if err != nil && len(allPrograms) == 0 {
+			return nil, err
+		}
 
 		if resp.StatusCode != http.StatusOK {
 			return allPrograms, fmt.Errorf("H1 API returned %d: %s", resp.StatusCode, string(body[:min(500, len(body))]))
@@ -703,8 +733,11 @@ func fetchH1WithGraphQL(bbpOnly bool) ([]ProgramSummary, error) {
 		if err != nil {
 			return allPrograms, err
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if err != nil && len(allPrograms) == 0 {
+			return nil, err
+		}
 
 		if resp.StatusCode != http.StatusOK {
 			return allPrograms, fmt.Errorf("H1 GraphQL returned %d", resp.StatusCode)
@@ -886,6 +919,7 @@ func fetchBCProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 	client := &http.Client{Timeout: 30 * time.Second}
 
 	var allPrograms []ProgramSummary
+	var failed error // what ended the list early
 
 	// Fetch bug bounty engagements first, optionally VDNs too
 	categories := []string{"bug_bounty"}
@@ -909,12 +943,16 @@ func fetchBCProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 
 			resp, err := client.Do(req)
 			if err != nil {
+				failed = err
 				break
 			}
-			body, _ := io.ReadAll(resp.Body)
+			body, err := io.ReadAll(resp.Body)
 			resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
+			if err == nil && resp.StatusCode != http.StatusOK {
+				err = fmt.Errorf("bugcrowd returned %d", resp.StatusCode)
+			}
+			if err != nil {
+				failed = err
 				break
 			}
 
@@ -962,6 +1000,9 @@ func fetchBCProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 		}
 	}
 
+	if len(allPrograms) == 0 && failed != nil {
+		return nil, failed
+	}
 	if includeScope {
 		enrichBCScopeCounts(allPrograms, token)
 	}
@@ -1169,8 +1210,11 @@ func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 		if err != nil {
 			return allPrograms, err
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if err != nil && len(allPrograms) == 0 {
+			return nil, err
+		}
 
 		if resp.StatusCode == http.StatusUnauthorized {
 			return allPrograms, fmt.Errorf("Intigriti API: invalid token (401)")

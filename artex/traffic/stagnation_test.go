@@ -261,3 +261,34 @@ func TestStagnationEventCurrentBecomesStaleAcrossSignatureChange(t *testing.T) {
 		t.Fatal("signature A tier event stayed current after signature B reached the same tier")
 	}
 }
+
+func TestStagnationDoesNotBlockChanging4xxOr5xxErrorOracles(t *testing.T) {
+	for _, status := range []int{400, 500} {
+		tr := NewStagnationTracker(10)
+		for i := 0; i < 20; i++ {
+			body := `{"error":"invalid field value ` + string(rune('a'+(i%20))) + `"}`
+			ev := tr.Observe(stagnationSample(status, "sk-err", body, "100-0001"))
+			if i == 0 {
+				continue
+			}
+			if ev.Warn {
+				t.Fatalf("status %d changing error oracle warned at %d: %+v", status, i, ev)
+			}
+			if !ev.OracleChanged || ev.Consecutive != 0 {
+				t.Fatalf("status %d changing error oracle did not reset streak at %d: %+v", status, i, ev)
+			}
+		}
+		// Identical error bodies still trigger stagnation at tier 10.
+		trIdentical := NewStagnationTracker(10)
+		warned := false
+		for i := 0; i < 10; i++ {
+			ev := trIdentical.Observe(stagnationSample(status, "sk-err", `{"error":"bad request"}`, "100-0002"))
+			if ev.Warn {
+				warned = true
+			}
+		}
+		if !warned {
+			t.Fatalf("status %d identical error bodies did not trigger stagnation", status)
+		}
+	}
+}

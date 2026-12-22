@@ -28,8 +28,9 @@ export function formatTokens(n: number): string {
   return String(n);
 }
 
-/** Elapsed time from milliseconds: 42s, 3m05s, 2h07m. */
+/** Elapsed time from milliseconds: 42s, 3m05s, 2h07m. Non-finite or negative values render as "0s". */
 export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0s";
   const s = Math.floor(ms / 1000);
   if (s < 60) return `${s}s`;
   const m = Math.floor(s / 60);
@@ -41,14 +42,16 @@ export function formatDurationMs(ms: number): string {
 /**
  * Short local timestamp: "11-26 14:03:22" (month-day hour:minute:second in the UI locale).
  * `seconds: false` drops the seconds, `year: true` prefixes a 2-digit year, and a
- * missing value renders as `empty`.
+ * missing or invalid value renders as `empty`.
  */
 export function formatShortDateTime(
   value: string | number | null | undefined,
   { seconds = true, year = false, empty = "" }: { seconds?: boolean; year?: boolean; empty?: string } = {},
 ): string {
   if (value == null || value === "") return empty;
-  return new Date(value).toLocaleString(intlLocale, {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return empty;
+  return date.toLocaleString(intlLocale, {
     ...(year ? { year: "2-digit" as const } : {}),
     month: "2-digit",
     day: "2-digit",

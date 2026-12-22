@@ -1,4 +1,5 @@
 import { appPath, routePath } from "./autoar.ts";
+import { taskAssetSourceLabel } from "./task-assets.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -35,4 +36,8 @@ test("appPath refuses anything that could leave the origin", () => {
   ]) {
     assert.equal(appPath(path), null, String(path));
   }
+});
+
+test("an asset of a hunt that AutoAR knew says so", () => {
+  assert.equal(taskAssetSourceLabel("autoar"), "AutoAR");
 });

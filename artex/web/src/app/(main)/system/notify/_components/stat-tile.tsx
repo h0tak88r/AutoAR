@@ -20,5 +20,7 @@ export function formatBacklog(ms: number): string {
   if (seconds < 60) return t("{n}s", { n: seconds });
   const minutes = Math.round(ms / 60_000);
   if (minutes < 60) return t("{n}min", { n: minutes });
-  return t("{n}h", { n: (ms / 3_600_000).toFixed(1) });
+  // Round in tenths first so 69 minutes (1.15h) rounds up even in floating point.
+  const tenths = Math.round(ms / 360_000);
+  return t("{n}h", { n: (tenths / 10).toFixed(1) });
 }

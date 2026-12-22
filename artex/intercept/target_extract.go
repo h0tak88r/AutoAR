@@ -20,8 +20,10 @@ const executeExtraTool = "ExecuteExtraTool"
 // that is not listed here is scanned, so a tool added later is gated by default.
 var noTargetTools = strSet(
 	"dnslog",
+	"signup_mail", // AutoAR checks the host
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
+	"path_access",    // filesystem grant request; the path is not a network target
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
@@ -131,6 +133,10 @@ type declaredInput struct {
 	Paste   string   `json:"paste"`
 	Hex     []string `json:"hex"`
 }
+
+// DecodeShellHex returns the bytes that the hex field of a shell_send call
+// types into the session, skipping the tokens that do not parse.
+func DecodeShellHex(hexArgs []string) string { return decodeDeclaredHex(hexArgs) }
 
 func decodeDeclaredHex(hexArgs []string) string {
 	if len(hexArgs) == 0 {

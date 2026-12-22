@@ -99,6 +99,7 @@ services:
       # Optional: key for secrets at rest; empty = keys/secret.key (generated at first start).
       ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
       ARTEX_TRUSTED_PROXIES: ${ARTEX_TRUSTED_PROXIES:-}
+      ARTEX_FRAME_ANCESTORS: ${ARTEX_FRAME_ANCESTORS:-}
       # Untrusted-output boundary: on by default (empty = on); ARTEX_UNTRUSTED_BOUNDARY=0 in .env
       # disables it. Cost: about 154 bytes per tool result plus one system note.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
@@ -181,6 +182,10 @@ services:
       - ${ARTEX_DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
       - ./data/tasks:/app/data/tasks
       - ./data/egress-audit:/app/data/egress-audit
+      # The panel's skill dir, which the runner mounts read-only into every worker
+      # at the same path, so skills added or edited on the host or in the panel
+      # resolve for sandboxed commands too. Keep its source the same as artex's.
+      - ./skills:/app/skills:ro
       # The key dir is deliberately NOT mounted here. The runner only needs the key
       # dir's HOST PATH (to refuse an extra bind that resolves into it); it derives
       # that from the data mount above, or from ARTEX_HOST_KEYS_ROOT, so jwt.key and

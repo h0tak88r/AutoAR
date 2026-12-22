@@ -335,6 +335,7 @@ func TestIngestAndroidSurfaceReconcilesLegacyPriorPG(t *testing.T) {
 		RiskArea: db.AndroidRiskInsecureConfig,
 		Outcome:  db.OutcomeNoIssueFound,
 		Evidence: "fact#77",
+		Proven:   true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -741,6 +742,7 @@ func TestIngestAndroidSurfaceReconcilesEndpointsOnPriorMatchingHashPG(t *testing
 		RiskArea: db.AndroidRiskInsecureConfig,
 		Outcome:  db.OutcomeNoIssueFound,
 		Evidence: "fact#88",
+		Proven:   true,
 	}); err != nil {
 		t.Fatal(err)
 	}

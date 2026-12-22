@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,6 +76,9 @@ func (s *Server) judgeCaller(ctx context.Context) context.Context {
 const closedJudgeMaxTokens = 1536
 
 // judgeProvider resolves the judge profile (0 → active/default) to a provider.
+// It verifies a cached provider still matches the current profile row, so a
+// judge call cannot use an old model/endpoint while the revision digest binds
+// to the new database configuration.
 func (s *Server) judgeProvider(profileID int64) (llm.Provider, int64, error) {
 	if profileID == 0 {
 		if p, err := s.m.pg.ActiveProfile(); err == nil && p != nil {
@@ -84,9 +88,21 @@ func (s *Server) judgeProvider(profileID int64) (llm.Provider, int64, error) {
 	if profileID == 0 {
 		return nil, 0, fmt.Errorf("no usable judge model is configured")
 	}
-	prov, _, ok := s.providerForProfile(profileID)
+	fresh, ok := s.loadProfileConfig(profileID)
 	if !ok {
 		return nil, profileID, fmt.Errorf("judge model profile %d is unavailable", profileID)
+	}
+	s.provCacheMu.Lock()
+	if e := s.provByProfile[profileID]; e != nil && e.cfg != fresh {
+		delete(s.provByProfile, profileID)
+	}
+	s.provCacheMu.Unlock()
+	prov, cfg, ok := s.providerForProfile(profileID)
+	if !ok {
+		return nil, profileID, fmt.Errorf("judge model profile %d is unavailable", profileID)
+	}
+	if cfg != fresh {
+		return nil, profileID, fmt.Errorf("judge model profile %d changed while preparing the review", profileID)
 	}
 	return prov, profileID, nil
 }
@@ -413,6 +429,10 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Decision string `json:"decision"` // "allowed" | "denied"
+		// AllowEgress writes operator-approved task scope for the host and
+		// addresses this target approval pins. The host comes from the stored
+		// request. A denial ignores the flag.
+		AllowEgress bool `json:"allow_egress"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -430,7 +450,20 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	// On a target request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
-	if err := s.m.interceptor.Decide(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies)); err != nil {
+	var granted []string
+	var grantErr error
+	err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies), func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
+		if !(req.AllowEgress && req.Decision == "allowed") || taskID <= 0 {
+			return nil
+		}
+		granted, grantErr = s.grantPinnedTarget(tx, taskID, target)
+		if grantErr != nil {
+			granted = nil
+			return fmt.Errorf("%s", egressGrantErrorLabel)
+		}
+		return nil
+	})
+	if err != nil {
 		if errors.Is(err, intercept.ErrAlreadyDecided) {
 			writeErr(w, 409, err.Error())
 			return
@@ -447,6 +480,9 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	if req.Decision == "allowed" && s.sandboxMode == sandbox.ModeRequired {
 		resp["sandbox_egress_note"] = sandboxGateApprovalNote
 	}
+	if req.AllowEgress && req.Decision == "allowed" {
+		applyEgressGrant(resp, granted, grantErr)
+	}
 	writeJSON(w, 200, resp)
 }
 
@@ -457,20 +493,24 @@ const sandboxGateApprovalNote = "Target-gate approval clears the tool approval g
 const maxBatchDecide = 100
 
 type batchDecideResult struct {
-	ID    int64  `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID            int64    `json:"id"`
+	OK            bool     `json:"ok"`
+	Error         string   `json:"error,omitempty"`
+	EgressGranted []string `json:"egress_granted,omitempty"`
+	EgressError   string   `json:"egress_error,omitempty"`
 }
 
 // interceptBatchDecide applies one human decision to several pending requests.
-// Each id goes through the same Interceptor.Decide as the single decide route,
-// with the same approver and address: target pins, the decided_by=human audit
-// and the waiter wake-up are identical. One id failing (already decided, empty
-// target pin) is reported for that id and does not stop the others.
+// Each id goes through the same DecideBeforeRelease as the single decide route,
+// with the same approver and address: the pin, the egress grant, and the status
+// update commit together. One id failing (already decided, empty target pin, or
+// an egress grant that rolled the decision back) is reported for that id and
+// does not stop the others.
 func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs      []int64 `json:"ids"`
-		Decision string  `json:"decision"` // "allowed" | "denied"
+		IDs         []int64 `json:"ids"`
+		Decision    string  `json:"decision"` // "allowed" | "denied"
+		AllowEgress bool    `json:"allow_egress"`
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -501,17 +541,30 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 	decided := 0
 	for _, id := range ids {
 		res := batchDecideResult{ID: id, OK: true}
+		var granted []string
 		var err error
 		if req.Decision == "allowed" {
 			err = s.mayApprove(r, id)
 		}
 		if err == nil {
-			err = s.m.interceptor.Decide(id, req.Decision == "allowed", approver, addr)
+			err = s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", approver, addr, func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
+				if !(req.AllowEgress && req.Decision == "allowed") || taskID <= 0 {
+					return nil
+				}
+				var err error
+				granted, err = s.grantPinnedTarget(tx, taskID, target)
+				if err != nil {
+					granted = nil
+					return fmt.Errorf("%s", egressGrantErrorLabel)
+				}
+				return nil
+			})
 		}
 		if err != nil {
 			res.OK, res.Error = false, err.Error()
 		} else {
 			decided++
+			res.EgressGranted = granted
 		}
 		results = append(results, res)
 	}

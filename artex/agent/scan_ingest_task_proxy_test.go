@@ -8,7 +8,7 @@ import (
 
 // checkOneOpenHTTPHost asserts the ingestion of one host with port 80/tcp
 // open as http: a service URL asset, an ip asset with that open port, one fact.
-func checkOneOpenHTTPHost(t *testing.T, s *scanIngest, ip string) {
+func checkOneOpenHTTPHost(t *testing.T, s *scanIngest, ip, wantSummary string) {
 	t.Helper()
 	checkScanFacts(t, s)
 	if len(s.Assets) != 2 || len(s.Facts) != 1 || s.Ports != 1 {
@@ -20,8 +20,8 @@ func checkOneOpenHTTPHost(t *testing.T, s *scanIngest, ip string) {
 	if a := s.Assets[1]; a.Type != "ip" || a.IP != ip || len(a.OpenPorts) != 1 || a.OpenPorts[0].Port != 80 || a.OpenPorts[0].Service != "http" {
 		t.Fatalf("ip asset %+v", a)
 	}
-	if want := "nmap: host " + ip + " has 1 open ports: 80/tcp"; s.Facts[0].Summary != want {
-		t.Fatalf("summary %q, want %q", s.Facts[0].Summary, want)
+	if s.Facts[0].Summary != wantSummary {
+		t.Fatalf("summary %q, want %q", s.Facts[0].Summary, wantSummary)
 	}
 }
 
@@ -45,7 +45,38 @@ func TestScanIngestTaskProxyNmapXML(t *testing.T) {
 <runstats><finished time="1765000000" elapsed="0.03" exit="success"/><hosts up="1" down="0" total="1"/></runstats>
 </nmaprun>
 `)
-		checkOneOpenHTTPHost(t, s, "198.51.100.9")
+		checkOneOpenHTTPHost(t, s, "198.51.100.9", "nmap: host 198.51.100.9 has 1 open ports: 80/tcp")
+	})
+	// A host reached through the proxy with only closed ports is up in
+	// the XML (the refusal proves the host answered), so its evidence
+	// ingests as an ip asset with 0 open ports instead of being dropped
+	// as unknown (#1918).
+	t.Run("task proxy scan closed only", func(t *testing.T) {
+		s := parseScan(t, "nmap-xml", `<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="artex-nmap" args="nmap -Pn -sT -n -p 80,81 203.0.113.10 -oX scan.xml" version="task-proxy-connect">
+<scaninfo type="connect" protocol="tcp"></scaninfo>
+<host><status state="up" reason="conn-refused"></status>
+<address addr="203.0.113.10" addrtype="ipv4"></address>
+<hostnames></hostnames>
+<ports>
+<port protocol="tcp" portid="80"><state state="closed" reason="conn-refused"></state><service name="http" method="table"></service></port>
+<port protocol="tcp" portid="81"><state state="closed" reason="conn-refused"></state><service name="hosts2-ns" method="table"></service></port>
+</ports></host>
+</nmaprun>
+`)
+		if len(s.Assets) != 1 || s.Assets[0].Type != "ip" || s.Assets[0].IP != "203.0.113.10" || len(s.Assets[0].OpenPorts) != 0 {
+			t.Fatalf("assets %+v, want one ip asset with no open ports", s.Assets)
+		}
+		if len(s.Facts) != 1 || s.Facts[0].Summary != "nmap: host 203.0.113.10 has 0 open ports; 2 closed: 80/tcp, 81/tcp" {
+			t.Fatalf("facts %+v, want the 0 open ports fact naming the closed ports", s.Facts)
+		}
+		d := decodeScanDetail(t, s.Facts[0])
+		if d["closed_ports"] != float64(2) {
+			t.Fatalf("detail %+v, want closed_ports 2", d)
+		}
+		if got, ok := d["closed_port_list"].([]any); !ok || len(got) != 2 || got[0] != "80/tcp" || got[1] != "81/tcp" {
+			t.Fatalf("detail %+v, want closed_port_list [80/tcp 81/tcp]", d)
+		}
 	})
 	t.Run("task proxy scan", func(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("testdata", "nmap-task-proxy.xml"))
@@ -56,6 +87,6 @@ func TestScanIngestTaskProxyNmapXML(t *testing.T) {
 		if s.Events != 2 {
 			t.Fatalf("events %d, want 2 hosts read", s.Events)
 		}
-		checkOneOpenHTTPHost(t, s, "203.0.113.10")
+		checkOneOpenHTTPHost(t, s, "203.0.113.10", "nmap: host 203.0.113.10 has 1 open ports: 80/tcp; 1 closed: 81/tcp")
 	})
 }

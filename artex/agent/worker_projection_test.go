@@ -1369,6 +1369,62 @@ func TestHostMatchesBoundaryRejectsPartialIPv6Matches(t *testing.T) {
 	}
 }
 
+func TestHostMatchesBoundaryMatchesHostBeforeTrailingFullStop(t *testing.T) {
+	for _, text := range []string{
+		"Retest the IDOR on api.alpha.test.",
+		"Probe api.alpha.test. Then stop.",
+	} {
+		if !hostMatchesBoundary([]string{"api.alpha.test"}, text) {
+			t.Errorf("hostMatchesBoundary(api.alpha.test, %q) = false, want true", text)
+		}
+	}
+
+	// A prior intent whose summary ends with the host and a full stop must have
+	// its debrief projected to the next worker on the same host.
+	prior := makeProjectionIntentNode(t, 41, "done", "Retest the IDOR on api.alpha.test.", nil, false)
+	tools := NewToolSet(nil, "worker")
+	claims, _ := projectPriorHostDebriefs(
+		[]*db.Node{prior},
+		99,
+		[]string{"api.alpha.test"},
+		nil,
+		nil,
+		tools.extractIntentHostsFromNode,
+		func(id int64) *Debrief {
+			return &Debrief{FalsifiedClaims: []DebriefClaim{{Claim: "SAME_HOST_CLAIM"}}}
+		},
+	)
+	if len(claims) != 1 {
+		t.Fatalf("prior debrief on the same host not projected: got %+v", claims)
+	}
+}
+
+func TestHostMatchesBoundaryKeepsHostPunctuationControls(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{name: "rejects full stop between host labels", text: "Probe api.alpha.test.evil/fetch", want: false},
+		{name: "rejects full stop between host and longer suffix", text: "Probe api.alpha.test.evil.com/fetch", want: false},
+		{name: "rejects full stop before a unicode label", text: "Probe api.alpha.test.рф/admin", want: false},
+		{name: "rejects full stop before an underscore label", text: "Probe api.alpha.test._internal", want: false},
+		{name: "matches host glued to unicode text", text: "测试api.alpha.test.", want: true},
+		{name: "matches full stop before unicode punctuation", text: "Probe api.alpha.test.」", want: true},
+		{name: "rejects longer suffix without separator", text: "Probe api.alpha.tester/fetch", want: false},
+		{name: "rejects subdomain prefix", text: "Probe sub.api.alpha.test/fetch", want: false},
+		{name: "rejects hyphen prefix before trailing full stop", text: "Probe evil-api.alpha.test.", want: false},
+		{name: "matches host with path", text: "Probe api.alpha.test/admin", want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hostMatchesBoundary([]string{"api.alpha.test"}, tc.text); got != tc.want {
+				t.Fatalf("hostMatchesBoundary(api.alpha.test, %q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestIsStateBearingFactExcludesInferredAndFailureWordedFacts(t *testing.T) {
 	inferredVerified := makeProjectionFactNode(t, 1, 5, "confirmed", "worker-1", map[string]any{
 		"summary":    "Inferred admin foothold on https://api.alpha.test",

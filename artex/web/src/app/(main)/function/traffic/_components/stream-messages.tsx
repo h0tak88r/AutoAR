@@ -77,7 +77,7 @@ function StreamMessageRow({ message }: { message: TrafficStreamMessage }) {
         {message.event && <span className="font-mono">event: {message.event}</span>}
         {message.event_id && <span className="font-mono">id: {message.event_id}</span>}
         {message.retry ? <span className="font-mono">retry: {message.retry}</span> : null}
-        <span className="ml-auto text-muted-foreground tabular-nums">
+        <span className="ms-auto text-muted-foreground tabular-nums">
           {formatBytes(message.size)} · {new Date(message.ts * 1000).toLocaleTimeString(intlLocale)}
         </span>
       </div>
@@ -140,7 +140,7 @@ function StreamMessages({ exchangeId, kind }: StreamMessagesProps) {
             setDirection(next);
           }}
         >
-          <SelectTrigger size="sm" className="ml-auto" aria-label={t("Message direction")}>
+          <SelectTrigger size="sm" className="ms-auto" aria-label={t("Message direction")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

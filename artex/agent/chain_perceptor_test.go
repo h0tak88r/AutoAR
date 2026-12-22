@@ -65,7 +65,7 @@ func TestPerceiveUnlockedChainsSymbolicRulesAndSuppression(t *testing.T) {
 		{"domain": "api.example.test", "username": "bob", "password": "SUPER_SECRET_BOB_PASS", "source": "user"},
 	}
 
-	chains := perceiveUnlockedChains(facts, findings, nil, creds)
+	chains := perceiveUnlockedChains(facts, findings, nil, creds, chainHistory{})
 	raw, _ := json.Marshal(chains)
 	s := string(raw)
 	if strings.Contains(s, "SUPER_SECRET_ALICE_PASS") || strings.Contains(s, "SUPER_SECRET_BOB_PASS") {
@@ -91,7 +91,7 @@ func TestPerceiveUnlockedChainsSymbolicRulesAndSuppression(t *testing.T) {
 			"summary": "Test SSRF pivot to cloud metadata on https://hooks.example.test/fetch",
 		}),
 	}
-	filtered := perceiveUnlockedChains(facts, findings, openIntents, creds)
+	filtered := perceiveUnlockedChains(facts, findings, openIntents, creds, chainHistory{})
 	for _, c := range filtered {
 		if c.RuleID == "ssrf_to_internal_pivot" {
 			t.Fatalf("ssrf_to_internal_pivot should have been suppressed by open intent: %+v", c)
@@ -217,7 +217,7 @@ func TestPerceiveUnlockedChainsMatchesWholeWords(t *testing.T) {
 		}),
 	}
 	got := map[string]bool{}
-	for _, c := range perceiveUnlockedChains(facts, findings, nil, nil) {
+	for _, c := range perceiveUnlockedChains(facts, findings, nil, nil, chainHistory{}) {
 		got[c.RuleID] = true
 	}
 	if got["ai_surface_oob_chain"] {
@@ -434,7 +434,7 @@ func TestChainPerceptorFiltersNonObservationSubtypesStatesAndUntrustedSources(t 
 			"summary": "Inferred https://inf.example.test/mcp might exist", "confidence": "inferred",
 		}),
 	}
-	if chains := perceiveUnlockedChains(facts, nil, nil, nil); len(chains) != 0 {
+	if chains := perceiveUnlockedChains(facts, nil, nil, nil, chainHistory{}); len(chains) != 0 {
 		t.Fatalf("filtered facts must not unlock chains, got %+v", chains)
 	}
 
@@ -495,7 +495,7 @@ func TestIsAlreadyOpenWholeWordsAndRule1IteratesReqCaps(t *testing.T) {
 		}),
 	}
 
-	chains := perceiveUnlockedChains(facts, nil, openIntents, nil)
+	chains := perceiveUnlockedChains(facts, nil, openIntents, nil, chainHistory{})
 	foundBridge := false
 	foundAI := false
 	for _, c := range chains {
@@ -522,7 +522,7 @@ func TestIsAlreadyOpenWholeWordsAndRule1IteratesReqCaps(t *testing.T) {
 			"summary": "Test RAG tenant isolation on https://ai.example.test/chat",
 		}),
 	}
-	for _, c := range perceiveUnlockedChains(facts, nil, openRAG, nil) {
+	for _, c := range perceiveUnlockedChains(facts, nil, openRAG, nil, chainHistory{}) {
 		if c.RuleID == "ai_surface_oob_chain" {
 			t.Fatalf("whole-word rag open intent should suppress ai_surface_oob_chain: %+v", c)
 		}
@@ -563,7 +563,7 @@ func TestClassifyFindingVulnClassPrioritizesVulnClassAndIgnoresNegatedRCE(t *tes
 	}
 
 	got := map[string]map[string]bool{}
-	for _, c := range perceiveUnlockedChains(nil, findings, nil, nil) {
+	for _, c := range perceiveUnlockedChains(nil, findings, nil, nil, chainHistory{}) {
 		if got[c.Host] == nil {
 			got[c.Host] = map[string]bool{}
 		}
@@ -632,7 +632,7 @@ func TestHostExtractionFallbacksAndHostlessIsolation(t *testing.T) {
 		}),
 	}
 
-	chains := perceiveUnlockedChains(facts, findings, nil, creds)
+	chains := perceiveUnlockedChains(facts, findings, nil, creds, chainHistory{})
 	sawBola := false
 	sawSSRF := false
 	sawHostlessLFI := false

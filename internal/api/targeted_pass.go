@@ -232,8 +232,8 @@ func launchTargetedNuclei(template, patterns string, maxHosts int, name, actor s
 			return "", "", fmt.Errorf("template refused: %s", why)
 		}
 		spec.Raw, spec.FileName = template, "template.yaml"
-	} else {
-		spec.TemplatePath = template
+	} else if spec.TemplatePath, err = nucleiTemplatePath(template); err != nil {
+		return "", "", err
 	}
 	utils.SafeGo("targeted-pass:"+spec.ScanID, func() { runTargetedPassFn(spec) })
 	msg := fmt.Sprintf("targeted nuclei pass launched on %d host(s) matching %s", len(hosts), strings.Join(kws, ", "))

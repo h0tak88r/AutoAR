@@ -415,6 +415,7 @@ func TestSecretKeysDeclaredForEveryKind(t *testing.T) {
 	expect := map[string]bool{
 		KindDingTalk: true, KindFeishu: true, KindWeCom: true,
 		KindWebhook: true, KindTelegram: true, KindEmail: true, KindSlack: true, KindTeams: true,
+		KindLine: true,
 	}
 	for kind, ch := range registry {
 		if !expect[kind] {

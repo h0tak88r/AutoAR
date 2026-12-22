@@ -131,7 +131,7 @@ export default function BrowserPage() {
               {list.items.map((b) => (
                 <TableRow key={b.id} className="cursor-pointer" onClick={() => setId(b.id)}>
                   <TableCell className="whitespace-normal">
-                    <button type="button" className="text-left font-medium">
+                    <button type="button" className="text-start font-medium">
                       {b.name}
                     </button>
                     <div className="text-muted-foreground text-xs">{b.agent}</div>
@@ -387,7 +387,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
         {/* The text gives way to the badge, or the picture below jumps when somebody takes over. */}
         <div className="min-w-0 flex-1 basis-80">
           {id && (
-            <Button size="sm" variant="ghost" className="-ml-2.5" onClick={() => updateQuery({ id: null })}>
+            <Button size="sm" variant="ghost" className="-ms-2.5" onClick={() => updateQuery({ id: null })}>
               <ArrowLeftIcon className="size-3.5" />
               {t("All browsers")}
             </Button>
@@ -438,7 +438,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
                 })}
           </span>
           {!status.operator && (
-            <Button size="sm" className="ml-auto h-7" disabled={busy} onClick={() => void control("take")}>
+            <Button size="sm" className="ms-auto h-7" disabled={busy} onClick={() => void control("take")}>
               <HandIcon className="size-3.5" />
               {t("Take over")}
             </Button>
@@ -452,6 +452,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("Back")}
             title={t("Back")}
             disabled={locked}
             onClick={() => void control("back")}
@@ -462,6 +463,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("Forward")}
             title={t("Forward")}
             disabled={locked}
             onClick={() => void control("forward")}
@@ -472,6 +474,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("Reload")}
             title={t("Reload")}
             disabled={locked}
             onClick={() => void control("reload")}
@@ -482,6 +485,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
             <Input
               className="h-8 font-mono text-xs"
               value={address}
+              aria-label={t("Address")}
               placeholder={t("Address")}
               disabled={!status.running || other !== ""}
               onFocus={() => dispatch({ type: "addressChanged", patch: { editing: true } })}
@@ -495,7 +499,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
               disabled={other !== ""}
               onValueChange={(v) => v && void control("select_tab", v)}
             >
-              <SelectTrigger className="h-8 w-56 text-xs">
+              <SelectTrigger className="h-8 w-56 text-xs" aria-label={t("Tab")}>
                 <SelectValue placeholder={t("Tab")} />
               </SelectTrigger>
               <SelectContent>
@@ -511,6 +515,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("New tab")}
             title={t("New tab")}
             disabled={locked}
             onClick={() => void control("new_tab", "")}
@@ -521,6 +526,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
             size="icon"
             variant="outline"
             className="size-8"
+            aria-label={t("Close tab")}
             title={t("Close tab")}
             disabled={locked || !status.viewed}
             onClick={() => void control("close_tab")}

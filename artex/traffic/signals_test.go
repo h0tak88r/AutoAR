@@ -1119,3 +1119,94 @@ func TestTrafficSignalsMasksUpperSnakeSecretPathEndToEnd(t *testing.T) {
 		t.Fatalf("expected readable /api/USER_MANAGEMENT_API cookie_flags signal, got %+v", rep.Signals)
 	}
 }
+
+// A header line writes a secret as "name: value", and the unquoted form of that
+// was not redacted: only "name=value" was.
+func TestRedactSignalTextColonSeparatedSecrets(t *testing.T) {
+	cases := map[string]string{
+		"password: hunter2":     "hunter2",
+		"token: abcdef123456":   "abcdef123456",
+		"X-Api-Key: 9f8e7d6c":   "9f8e7d6c",
+		"cookie: sid=abc123":    "abc123",
+		`X-Api-Key: "9f8e7d6c"`: "9f8e7d6c",
+		"api-key: 'qwerty123'":  "qwerty123",
+	}
+	for in, secret := range cases {
+		if got := redactSignalText(in); strings.Contains(got, secret) {
+			t.Fatalf("redactSignalText(%q) = %q, still carries %q", in, got, secret)
+		}
+	}
+	// A cookie field carries several pairs; the whole value goes, not only the
+	// first recognized key.
+	if got := redactSignalText("cookie: theme=dark; sid=qwerty123"); strings.Contains(got, "qwerty123") || strings.Contains(got, "dark") {
+		t.Fatalf("a later cookie pair survived: %q", got)
+	}
+	// The separator stays on its line: a value on the next line is another
+	// field, and that field's label has to survive.
+	if got := redactSignalText("token:\nHost: internal.example"); !strings.Contains(got, "Host:") {
+		t.Fatalf("a newline after the separator swallowed the next field's label: %q", got)
+	}
+}
+
+// A redaction pass must stay inside the field it names: an object literal's
+// later fields, a host and port, and a value on the next line each survive or
+// redact as their own shape.
+func TestRedactSignalTextFieldBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		in       string
+		want     string
+		leakFree string
+	}{
+		// The cookie field wins over the quoted pass, so a quoted first pair
+		// does not leave the later pairs visible.
+		{in: `Cookie: "theme=dark"; sid=qwerty123`, want: "Cookie=[REDACTED]"},
+		// The rest of an object literal is not a cookie value.
+		{in: `const cfg = {cookie: true, upstream: "http://upstream.internal:8080/api"};`, leakFree: "http://upstream.internal:8080/api"},
+		// A host and port is not an assignment.
+		{in: "Host: token:8080", want: "Host: token:8080"},
+		// A quoted value may sit on the line below its label.
+		{in: "password:\n\"https://leaked.internal\"", want: "password=[REDACTED]"},
+		// A numeric secret is still a secret; a port is not one.
+		{in: "password=12345678", want: "password=[REDACTED]"},
+		// A cookie field can start mid-line, and its quoted value can sit on
+		// the next line.
+		{in: "GET / Cookie: theme=dark; sid=qwerty123", want: "GET / Cookie=[REDACTED]"},
+		{in: "cookie:\n\"https://cookie-secret.internal\"", want: "cookie=[REDACTED]"},
+		// The same object literal with a space after the brace keeps its URL.
+		{in: `{ cookie: true, upstream: "http://upstream.internal:8080/api"}`, leakFree: "http://upstream.internal:8080/api"},
+		// A cookie field whose value is on the next line still redacts it.
+		{in: "cookie: \n\"https://cookie-secret.internal\"", want: "cookie=[REDACTED]"},
+		// A Set-Cookie value keeps its Expires date and loses the session.
+		{in: "Set-Cookie: sid=secret123; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/", want: "Set-Cookie=[REDACTED]"},
+		// A URL authority and a diagnostic are not assignments.
+		{in: "http://token:8080/api", want: "http://token:8080/api"},
+		{in: `unrecognized token: "'foo"`, want: `unrecognized token: "'foo"`},
+		{in: `sqlite3.OperationalError: unrecognized token: "'foo"`, want: `sqlite3.OperationalError: unrecognized token: "'foo"`},
+		{in: "upstream http://token:8080/api failed", want: "upstream http://token:8080/api failed"},
+		{in: "https://token:8443/api", want: "https://token:8443/api"},
+		// The same labels in a header block are assignments and still go.
+		{in: `token: "abcdef123456"`, want: "token=[REDACTED]"},
+		// A secret that merely contains a slash is still an assignment; only a
+		// port with an optional path is left alone.
+		{in: "token=abc/def", want: "token=[REDACTED]"},
+		{in: "token:8080/api", want: "token:8080/api"},
+		// A purely numeric secret is still redacted.
+		{in: "session_id=482910", want: "session_id=[REDACTED]"},
+		// A hyphenated JSON key is the same key.
+		{in: `{"api-key":"s3cr3t-value"}`, want: `{"api-key":"[REDACTED]"}`},
+	} {
+		got := redactSignalText(tc.in)
+		if tc.leakFree != "" {
+			if !strings.Contains(got, tc.leakFree) {
+				t.Errorf("redactSignalText(%q) = %q, lost %q", tc.in, got, tc.leakFree)
+			}
+			if strings.Contains(got, "theme") || strings.Contains(got, "sid=") {
+				t.Errorf("redactSignalText(%q) = %q, kept a cookie pair", tc.in, got)
+			}
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("redactSignalText(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

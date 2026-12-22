@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,10 @@ import {
   type ProfileFormat,
   profileAffinityModes,
   profileSheetReducer,
+  profileTimeoutConfirmed,
+  profileTimeoutInput,
+  profileTimeoutSaveStatus,
+  profileTimeoutUpdate,
 } from "./_state/profile-sheet.reducer";
 
 // Renders a translated string, turning <b>…</b> spans into bold elements, so a sentence with emphasis stays one key.
@@ -291,7 +296,7 @@ function PoolSheet({
                           </Badge>
                         )}
                         {excluded && <Badge variant="outline">{t("Excluded from pool")}</Badge>}
-                        <div className="ml-auto flex items-center gap-2">
+                        <div className="ms-auto flex items-center gap-2">
                           {m.state === "tripped" && m.cooldown_secs > 0 && (
                             <span className="text-muted-foreground text-xs">
                               {t("Cooldown {time}", { time: cooldownText(m.cooldown_secs) })}
@@ -316,12 +321,12 @@ function PoolSheet({
                           )}
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 pl-7 text-muted-foreground text-xs">
+                      <div className="flex flex-wrap items-center gap-x-3 ps-7 text-muted-foreground text-xs">
                         <code className="truncate font-mono">{m.model}</code>
                         {!m.active && <span>{t("Priority {priority}", { priority: m.priority })}</span>}
                       </div>
                       {m.last_error && (
-                        <p className="truncate pl-7 font-mono text-muted-foreground text-xs" title={m.last_error}>
+                        <p className="truncate ps-7 font-mono text-muted-foreground text-xs" title={m.last_error}>
                           {m.last_error}
                         </p>
                       )}
@@ -385,6 +390,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     streaming: profile?.streaming ?? true,
     maxTokens: String(profile?.max_tokens ?? 0),
     maxTokensField: fromStore(profile?.max_tokens_field),
+    requestTimeout: profileTimeoutInput(profile),
     ...profileAffinityModes(profile),
     extraBody: profile?.extra_body ?? "{}",
     sessionHeaderKey: profile?.session_header_key ?? "",
@@ -393,6 +399,21 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     clearCustomHeaders: false,
     retry: profile?.retry ?? ZERO_OVERRIDE,
   };
+}
+
+function warnProfileReload() {
+  toast.warning(t("Profile saved, but the active profile could not be reloaded."), {
+    duration: 15000,
+    action: {
+      label: t("Retry"),
+      onClick: async () => {
+        const result = await api.reloadActiveLLMProfile().catch(() => null);
+        if (result?.active_profile_reload === "applied") toast.success(t("Active profile reloaded."));
+        else if (result?.active_profile_reload === "inactive") toast.info(t("No active profile."));
+        else warnProfileReload();
+      },
+    },
+  });
 }
 
 function ProfileSheet({
@@ -433,6 +454,7 @@ function ProfileSheet({
     streaming,
     maxTokens,
     maxTokensField,
+    requestTimeout,
     extraBody,
     sessionHeaderMode,
     sessionRecoveryMode,
@@ -485,10 +507,13 @@ function ProfileSheet({
     }),
     [open, profileId, format, baseUrl, apiKey, proxy],
   );
+  const timeoutSeconds = Math.min(86400, Math.max(-1, Math.trunc(Number(requestTimeout) || 0)));
   const activeRoute = React.useRef(route.id);
+  const activeTimeout = React.useRef(timeoutSeconds);
   React.useLayoutEffect(() => {
     activeRoute.current = route.id;
-  }, [route]);
+    activeTimeout.current = timeoutSeconds;
+  }, [route, timeoutSeconds]);
 
   // Case-insensitive substring filter, so a provider prefix ("deepseek/") or a
   // fragment ("flash") is enough to narrow a 400-entry list.
@@ -528,7 +553,7 @@ function ProfileSheet({
   }
 
   const testRequest = useMutation({
-    mutationFn: ({ requestExtraBody }: { requestExtraBody: string; revision: symbol }) =>
+    mutationFn: ({ requestExtraBody, timeout }: { requestExtraBody: string; revision: symbol; timeout: number }) =>
       // Test with the thinking parameters the profile would actually run, so a model that does not support the field fails here,
       // not when a task is already running. Pass the profile id: with the Key input left empty, the stored Key is used.
       api.testLLM(
@@ -552,15 +577,23 @@ function ProfileSheet({
           prompt_cache_key_mode: promptCacheKeyMode,
         },
         requestExtraBody,
+        timeout,
       ),
-    onSuccess: (r, { revision }) => {
-      if (revision !== activeRoute.current) return;
+    onSuccess: (r, { revision, timeout }) => {
+      if (revision !== activeRoute.current || timeout !== activeTimeout.current) return;
       // Some providers support inference but not model discovery. Keep that lookup optional.
       if (r.ok && !models.length) loadModels(true);
+      if (r.ok && !profileTimeoutConfirmed(timeout, r.request_timeout_seconds)) {
+        toast.warning(t("Connected, but the server did not confirm the timeout used for this test."));
+        return;
+      }
       // Show the reply too: only when the model demonstrably spoke is this the same as working inside a session.
       if (r.ok)
         toast.success(
-          t("Connected · {latency}ms · {model}", { latency: r.latency_ms ?? "?", model: r.model ?? model }),
+          t("Draft connection succeeded · {latency}ms · {model}", {
+            latency: r.latency_ms ?? "?",
+            model: r.model ?? model,
+          }),
           {
             description: [
               r.reply ? t("Reply: {reply}", { reply: r.reply }) : "",
@@ -579,7 +612,10 @@ function ProfileSheet({
         );
       else toast.error(t("Connection failed: {error}", { error: r.error ?? t("unknown") }));
     },
-    onError: (e) => toast.error(t("Test error: {error}", { error: e.message })),
+    onError: (e, { revision, timeout }) => {
+      if (revision === activeRoute.current && timeout === activeTimeout.current)
+        toast.error(t("Test error: {error}", { error: e.message }));
+    },
   });
   const testing = testRequest.isPending;
 
@@ -591,22 +627,49 @@ function ProfileSheet({
     }
     const requestExtraBody = extraBodyForRequest();
     if (requestExtraBody === null) return;
-    testRequest.mutate({ requestExtraBody, revision: route.id });
+    testRequest.mutate({ requestExtraBody, revision: route.id, timeout: timeoutSeconds });
   }
 
+  const retest = useMutation({
+    mutationFn: api.testSavedLLMProfile,
+    onSuccess: (r) => {
+      if (!r.ok) toast.error(t("Connection failed: {error}", { error: r.error ?? t("unknown") }));
+      else if (r.request_timeout_seconds === undefined)
+        toast.warning(t("Connected, but the server did not confirm the timeout used for this test."));
+      else
+        toast.success(t("Connected · {latency}ms · {model}", { latency: r.latency_ms ?? "?", model: r.model ?? "?" }));
+    },
+    onError: (e) => toast.error(t("Test error: {error}", { error: e.message })),
+  });
+
   const saveRequest = useMutation({
-    mutationFn: api.saveLLMProfile,
+    mutationFn: ({ draftTimeout: _, ...body }: Parameters<typeof api.saveLLMProfile>[0] & { draftTimeout: number }) =>
+      api.saveLLMProfile(body),
     gcTime: 0,
     onSettled: () => {
       saveRequest.reset();
     },
-    onSuccess: ({ id }, saved) => {
-      if (saved.id === undefined)
-        toast.success(t('Created: {name} (use "Set as active" on its card to enable it)', { name: saved.name }));
-      else
-        toast.success(
-          profile?.is_default ? t("Saved; the active profile takes effect immediately, no restart needed") : t("Saved"),
+    onSuccess: ({ id, request_timeout_seconds: confirmedTimeout, active_profile_reload: reload }, saved) => {
+      // Older APIs accept unknown fields and return only the profile ID.
+      const status = profileTimeoutSaveStatus(saved.draftTimeout, saved.request_timeout_seconds, confirmedTimeout);
+      if (status === "changed")
+        toast.warning(t("Profile saved. The timeout was updated in another session."), {
+          action: { label: t("Test saved profile"), onClick: () => retest.mutate(id) },
+        });
+      else if (status === "unconfirmed")
+        toast.warning(
+          t(
+            "Profile saved, but the server did not confirm the timeout. Check the server version and save the timeout again.",
+          ),
         );
+      if (reload === "failed") warnProfileReload();
+      else if (status === "saved") {
+        toast.success(
+          saved.id === undefined
+            ? t('Created: {name} (use "Set as active" on its card to enable it)', { name: saved.name })
+            : t("Saved"),
+        );
+      }
       if (saved.id === undefined) draft.current = null;
       onSaved(String(id));
       onOpenChange(false);
@@ -630,6 +693,7 @@ function ProfileSheet({
     const requestExtraBody = extraBodyForRequest();
     if (requestExtraBody === null) return;
     saveRequest.mutate({
+      draftTimeout: timeoutSeconds,
       ...(profile ? { id: Number(profile.id) } : {}),
       name: name.trim(),
       format,
@@ -653,6 +717,7 @@ function ProfileSheet({
       // The field-name switch only matters for openai (Chat Completions); every other format falls back to the default,
       // and the backend re-applies the same normalization; this just keeps the UI from sending contradictory values.
       max_tokens_field: format === "openai" ? toStore(maxTokensField) : "",
+      request_timeout_seconds: profileTimeoutUpdate(profile, timeoutSeconds),
       extra_body: requestExtraBody,
       session_header_key: sessionHeaderKey.trim(),
       user_agent: userAgent.trim(),
@@ -980,6 +1045,28 @@ function ProfileSheet({
                 aria-label={t("Streaming output")}
               />
             </div>
+            <div className="flex items-center justify-between gap-4 border-t pt-3">
+              <div className="grid gap-0.5">
+                <Label htmlFor="p-request-timeout" className="text-sm">
+                  {t("Request timeout (seconds)")}
+                </Label>
+                <p className="text-muted-foreground text-xs">
+                  {t(
+                    "0 inherits the server settings for response headers and idle reads. A positive value sets each timeout separately to that many seconds (600 = 10 minutes). Use -1 to disable both. Connection tests also have a 30-second cap.",
+                  )}
+                </p>
+              </div>
+              <Input
+                id="p-request-timeout"
+                type="number"
+                min={-1}
+                max={86400}
+                className="w-28 shrink-0"
+                value={requestTimeout}
+                onChange={(e) => dispatch({ type: "formFieldChanged", patch: { requestTimeout: e.target.value } })}
+                placeholder="0"
+              />
+            </div>
           </div>
 
           <div className="grid gap-3 rounded-lg border p-3">
@@ -1114,7 +1201,7 @@ function ProfileSheet({
           <SheetDescription>
             {isNew
               ? t("New profiles are not activated automatically; use 'Set as active' on its card to enable it.")
-              : t("Click save after editing; saving the active profile takes effect immediately for all agents.")}
+              : t("Saving reloads the active profile for new requests.")}
           </SheetDescription>
         </SheetHeader>
 
@@ -1207,12 +1294,12 @@ function ProfileSheet({
                           <button
                             key={m}
                             type="button"
-                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-left font-mono text-xs hover:bg-accent hover:text-accent-foreground"
+                            className="w-full shrink-0 rounded-md px-2 py-1.5 text-start font-mono text-xs hover:bg-accent hover:text-accent-foreground"
                             onClick={() => dispatch({ type: "modelPicked", model: m })}
                           >
                             {m}
                             {state.models.limits?.[m]?.context_window && (
-                              <span className="ml-2 text-muted-foreground">
+                              <span className="ms-2 text-muted-foreground">
                                 {t("Context: {size}", { size: state.models.limits[m].context_window })}
                               </span>
                             )}
@@ -1245,7 +1332,7 @@ function ProfileSheet({
                     type="button"
                     variant="link"
                     size="xs"
-                    className="h-auto max-w-full whitespace-normal break-all p-0 text-left font-mono text-xs"
+                    className="h-auto max-w-full whitespace-normal break-all p-0 text-start font-mono text-xs"
                     onClick={() => dispatch({ type: "formFieldChanged", patch: { baseUrl: suggestedUrl } })}
                   >
                     {t("Use {url}", { url: suggestedUrl })}
@@ -1340,8 +1427,10 @@ export default function LLMPage() {
   async function activate(id: string, name: string) {
     if (!profilesRead.seen) return;
     try {
-      await api.activateLLMProfile(id);
-      toast.success(t("Activated: {name}", { name }));
+      const { active_profile_reload: reload } = await api.activateLLMProfile(id);
+      if (reload === "failed") warnProfileReload();
+      else if (reload === "inactive") toast.info(t("No active profile."));
+      else toast.success(t("Activated: {name}", { name }));
       await load();
     } catch (e) {
       toast.error(t("Activation failed: {error}", { error: (e as Error).message }));
@@ -1354,6 +1443,7 @@ export default function LLMPage() {
       toast.error(t("Cannot delete the active profile"));
       return;
     }
+    if (!(await confirmDelete(p.name))) return;
     try {
       await api.deleteLLMProfile(p.id);
       toast.success(t("Deleted: {name}", { name: p.name }));
@@ -1380,7 +1470,7 @@ export default function LLMPage() {
           <Button size="sm" variant="outline" onClick={() => setPoolOpen(true)}>
             <ZapIcon /> {t("Pool settings")}
             {poolOn && (
-              <Badge variant="outline" className="ml-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
+              <Badge variant="outline" className="ms-1 border-emerald-500/50 text-emerald-600 dark:text-emerald-400">
                 {t("On")}
               </Badge>
             )}
@@ -1433,7 +1523,7 @@ export default function LLMPage() {
                           <Badge variant="outline" className="uppercase" lang="en">
                             {p.format}
                           </Badge>
-                          <Badge variant="outline" className={cn("ml-auto", h.cls)} title={h.hint}>
+                          <Badge variant="outline" className={cn("ms-auto", h.cls)} title={h.hint}>
                             {h.label}
                           </Badge>
                         </div>
@@ -1441,7 +1531,7 @@ export default function LLMPage() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 pl-6 text-muted-foreground text-xs">
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 ps-6 text-muted-foreground text-xs">
                       {p.api_key_hint && <span>{p.api_key_hint}</span>}
                       <span>{t("{rps}/s · {rpm}/min", { rps: p.rate_per_second, rpm: p.rate_per_minute })}</span>
                       {p.proxy && <span className="truncate">{t("Proxy {proxy}", { proxy: p.proxy })}</span>}

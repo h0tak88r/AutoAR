@@ -12,6 +12,7 @@ import (
 )
 
 // A timed-out command removes its task's worker, ending sibling exec streams.
+// The sibling is told its worker was replaced, which is not a runner outage.
 // An exec in another task must remain live until it finishes independently.
 func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 	siblingStarted := make(chan struct{})
@@ -98,6 +99,9 @@ func TestExecTimeoutStopsSiblingsButPreservesOtherTask(t *testing.T) {
 	case err := <-siblingDone:
 		if err == nil {
 			t.Fatal("sibling reported success after its worker was removed")
+		}
+		if !errors.Is(err, ErrWorkerReplaced) || IsUnavailable(err) {
+			t.Fatalf("sibling error = %v, want ErrWorkerReplaced and no runner outage", err)
 		}
 	case <-ctx.Done():
 		t.Fatal("sibling did not finish after worker removal")

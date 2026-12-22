@@ -142,7 +142,8 @@ resource shrinker keeps its manifest facts but loses `provider_paths` and
    and `actor` from the seeded coverage frontier block verbatim rather than
    inventing custom surface or actor variants (exported component/deep
    link/provider cells use `app:external` by default; backend API cells use the
-   host or endpoint URL as `surface` with an empty `vector`).
+   host URL as `surface` with an empty `vector`, or the endpoint URL with the
+   seeded `http:<method>` vector).
    Intent filters whose `exported_effective` is true without an explicit
    `exported` flag are especially worth checking on Android 12+ builds.
    Backend API cells require traffic or replay evidence; every new in-scope

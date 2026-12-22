@@ -143,6 +143,8 @@ func TestBashPacingThroughProxy(t *testing.T) {
 	t.Cleanup(func() { egress.SetProfile(prev) })
 	// 2 req/s, burst 1, no jitter: from the second request on, each waits 500 ms.
 	egress.SetProfile(egress.Profile{Name: "test", RPS: 2, Burst: 1, MaxPerHost: 1, MaxGlobal: 8})
+	// The counters checked below must not be reset by the minute report.
+	t.Cleanup(egress.HoldReport())
 
 	var mu sync.Mutex
 	leaked := map[string]string{}

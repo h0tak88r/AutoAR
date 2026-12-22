@@ -509,7 +509,7 @@ export default function TrafficPage() {
                   </p>
                 ) : null}
                 {harSummary.errors && harSummary.errors.length > 0 ? (
-                  <ul className="list-disc pl-4 text-muted-foreground">
+                  <ul className="list-disc ps-4 text-muted-foreground">
                     {harSummary.errors.slice(0, 5).map((item) => (
                       <li key={`${item.index}-${item.reason}`} className="font-mono">
                         #{item.index}: {item.reason}
@@ -611,7 +611,7 @@ export default function TrafficPage() {
                           onCheckedChange={() => dispatch({ type: "hostToggled", host: h.host })}
                         />
                         <span className="truncate font-mono">{h.host}</span>
-                        <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
+                        <span className="ms-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
                       </label>
                     ))
                   )}
@@ -667,12 +667,12 @@ export default function TrafficPage() {
               </Button>
             )}
             <div className="relative min-w-52 max-w-sm flex-1">
-              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 placeholder={t("Search everything (URL / method / type / status…)")}
                 value={filters.input.query}
                 onChange={(e) => dispatch({ type: "filterInputChanged", field: "query", value: e.target.value })}
-                className="h-8 pl-8"
+                className="h-8 ps-8"
               />
             </div>
             <Select value={filters.method} onValueChange={(method) => dispatch({ type: "methodChanged", method })}>
@@ -704,7 +704,7 @@ export default function TrafficPage() {
               </SelectContent>
             </Select>
 
-            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+            <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
               <span className="tabular-nums">
                 {rangeStart}–{rangeEnd} / {total}
               </span>
@@ -714,6 +714,7 @@ export default function TrafficPage() {
                 className="size-8"
                 disabled={page <= 0}
                 onClick={() => dispatch({ type: "previousPageRequested" })}
+                aria-label={t("Previous page")}
               >
                 <ChevronLeftIcon />
               </Button>
@@ -726,6 +727,7 @@ export default function TrafficPage() {
                 className="size-8"
                 disabled={page + 1 >= pageCount}
                 onClick={() => dispatch({ type: "nextPageRequested", pageCount })}
+                aria-label={t("Next page")}
               >
                 <ChevronRightIcon />
               </Button>
@@ -734,7 +736,7 @@ export default function TrafficPage() {
 
           {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
           <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
-            <span className="pl-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
+            <span className="ps-1 text-xs font-medium text-muted-foreground">{t("Advanced filters")}</span>
             <div className="relative w-56">
               <Input
                 placeholder={t("Response content (body keyword, ≥3 chars)")}
@@ -908,7 +910,7 @@ export default function TrafficPage() {
                         direction={sort.direction}
                         onSort={toggleSort}
                         align="right"
-                        className="w-24 text-right"
+                        className="w-24 text-end"
                       />
                     </TableRow>
                   </TableHeader>
@@ -957,7 +959,7 @@ export default function TrafficPage() {
                           </span>
                         </TableCell>
                         <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
+                        <TableCell className="text-end text-xs tabular-nums">{formatBytes(e.resp_len)}</TableCell>
                       </TableRow>
                     ))}
                     {exchanges.length === 0 && (
@@ -985,7 +987,7 @@ export default function TrafficPage() {
               {selected && (
                 <>
                   <SheetHeader className="border-b px-5 py-4">
-                    <div className="flex items-center gap-2 pr-8">
+                    <div className="flex items-center gap-2 pe-8">
                       <MethodBadge method={selected.method} />
                       <Badge
                         variant="secondary"
@@ -1001,7 +1003,7 @@ export default function TrafficPage() {
                           {t("Rewritten")}
                         </Badge>
                       ) : null}
-                      <span className="ml-auto text-xs text-muted-foreground tabular-nums">
+                      <span className="ms-auto text-xs text-muted-foreground tabular-nums">
                         {formatShortDateTime(selected.ts)}
                       </span>
                     </div>

@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon } from "lucide-react";
 import { toast } from "sonner";
 
@@ -30,6 +31,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { refreshQueries, writeQueryData } from "@/lib/query/client";
+import { queryKeys } from "@/lib/query/keys";
 import type { FindingTraffic, TrafficEvidenceRole } from "@/lib/types";
 
 const ROLES: Record<TrafficEvidenceRole, string> = {
@@ -51,46 +54,35 @@ export function FindingTrafficPanel({
   onChanged: () => void;
 }) {
   const [state, dispatch] = React.useReducer(findingTrafficPanelReducer, initialFindingTrafficPanelState);
-  const { data, error, reloadTick } = state.evidence;
-  const { binding: editing, role, note } = state.editor;
+  const { binding: editing, role, note, version: editVersion } = state.editor;
   const { adding, preview } = state;
-  const busy = state.requests.mutate.pending;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: retry token intentionally refreshes this request.
-  React.useEffect(() => {
-    let active = true;
-    dispatch({ type: "loadStarted" });
-    api
-      .findingTraffic(findingId, contextTask)
-      .then((value) => {
-        if (active) dispatch({ type: "loaded", data: value });
-      })
-      .catch((e: Error) => {
-        if (active) dispatch({ type: "loadFailed", error: e.message });
-      });
-    return () => {
-      active = false;
-    };
-  }, [findingId, contextTask, reloadTick]);
+  const queryClient = useQueryClient();
+  const trafficKey = queryKeys.findingTraffic(findingId, contextTask);
+  const trafficQuery = useQuery({ queryKey: trafficKey, queryFn: () => api.findingTraffic(findingId, contextTask) });
+  const data = trafficQuery.data ?? null;
+  const error = trafficQuery.isError ? trafficQuery.error.message : "";
+  const reload = () => void refreshQueries(queryClient, { queryKey: trafficKey });
 
-  async function mutate(action: () => Promise<FindingTraffic>) {
-    dispatch({ type: "request/started", key: "mutate" });
-    try {
-      dispatch({ type: "mutated", data: await action() });
+  const change = useMutation({
+    mutationFn: (action: () => Promise<FindingTraffic>) => action(),
+    onSuccess: (next) => {
+      void writeQueryData(queryClient, trafficKey, next);
+      dispatch({ type: "editorChanged", patch: { binding: null } });
       onChanged();
       toast.success(t("Traffic evidence updated"));
-    } catch (e) {
-      toast.error((e as Error).message);
-      dispatch({ type: "reloadRequested" });
-    } finally {
-      dispatch({ type: "request/finished", key: "mutate" });
-    }
-  }
+    },
+    onError: (e) => {
+      toast.error(e.message);
+      reload();
+    },
+  });
+  const busy = change.isPending;
 
   function move(index: number, delta: number) {
     if (!data) return;
     const ids = data.bindings.map((b) => b.id);
     [ids[index], ids[index + delta]] = [ids[index + delta], ids[index]];
-    void mutate(() => api.orderFindingTraffic(findingId, ids, data.version, contextTask));
+    change.mutate(() => api.orderFindingTraffic(findingId, ids, data.version, contextTask));
   }
 
   return (
@@ -126,13 +118,13 @@ export function FindingTrafficPanel({
             <Alert variant="destructive">
               <AlertDescription>
                 {error}
-                <Button variant="link" onClick={() => dispatch({ type: "reloadRequested" })}>
+                <Button variant="link" onClick={reload}>
                   {t("Retry")}
                 </Button>
               </AlertDescription>
             </Alert>
           ) : null}
-          {!data ? (
+          {error && !data?.bindings.length ? null : !data ? (
             <Skeleton className="h-28 w-full" />
           ) : data.bindings.length === 0 ? (
             <Empty>
@@ -157,7 +149,7 @@ export function FindingTrafficPanel({
                 </div>
                 <Button
                   variant="link"
-                  className="h-auto justify-start p-0 text-left whitespace-normal"
+                  className="h-auto justify-start p-0 text-start whitespace-normal"
                   onClick={() => dispatch({ type: "previewChanged", id: b.id })}
                 >
                   <span className="break-all font-mono text-xs">{b.snapshot.url}</span>
@@ -177,7 +169,7 @@ export function FindingTrafficPanel({
                           variant="ghost"
                           size="sm"
                           disabled={busy}
-                          onClick={() => dispatch({ type: "editStarted", binding: b })}
+                          onClick={() => dispatch({ type: "editStarted", binding: b, version: data.version })}
                         >
                           {t("Edit note")}
                         </Button>
@@ -204,7 +196,7 @@ export function FindingTrafficPanel({
                           size="sm"
                           disabled={busy}
                           onClick={() =>
-                            void mutate(() => api.removeFindingTraffic(findingId, b.id, data.version, contextTask))
+                            change.mutate(() => api.removeFindingTraffic(findingId, b.id, data.version, contextTask))
                           }
                         >
                           {t("Unlink")}
@@ -225,7 +217,7 @@ export function FindingTrafficPanel({
           bound={data.bindings}
           onClose={() => dispatch({ type: "addingChanged", open: false })}
           onBound={() => {
-            dispatch({ type: "reloadRequested" });
+            reload();
             onChanged();
           }}
         />
@@ -291,8 +283,8 @@ export function FindingTrafficPanel({
               disabled={busy || !editing || !data}
               onClick={() => {
                 if (editing && data)
-                  void mutate(() =>
-                    api.editFindingTraffic(findingId, editing.id, data.version, { role, note }, contextTask),
+                  change.mutate(() =>
+                    api.editFindingTraffic(findingId, editing.id, editVersion, { role, note }, contextTask),
                   );
               }}
             >

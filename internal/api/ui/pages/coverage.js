@@ -325,7 +325,7 @@
       case 'blocked': return blockedChips(r, 2);
       case 'accounts': return r.accounts ? `<span class="eg-acc">${icon('user', 12)}${r.accounts}</span>` : '<span class="eg-dim">none</span>';
       case 'findings': { const n = findingsCount(r.card); return n ? `<span class="eg-fxn">${n}</span>` : '<span class="eg-dim">0</span>'; }
-      case 'due': return `<input type="date" class="eg-datein" data-eg-field="due_date" data-key="${esc(r.key)}" value="${esc(c.due_date || '')}" aria-label="Due date">`;
+      case 'due': return dateInput(r, 'due_date', c.due_date, 'Due date');
       case 'hosts': return r.hosts ? `<span class="eg-num">${r.hosts}</span>` : '<span class="eg-dim">—</span>';
       case 'tags': return (c.tags || []).length ? (c.tags || []).map((t) => `<span class="eg-tag">${esc(t)}</span>`).join('') : '<span class="eg-dim">—</span>';
       case 'updated': return `<span class="eg-when">${esc(ago(r.activity_at))}</span>`;
@@ -428,6 +428,12 @@
       <div class="eg-sec-body">${open ? inner() : ''}</div></details>`;
   }
 
+  // dateInput stays blank until it is used while it has no date: Safari shows today's
+  // date in an empty field, and on this background it reads like a date that was set.
+  function dateInput(r, field, value, label) {
+    return `<input type="date" class="eg-datein${value ? '' : ' tk-due-empty'}" data-eg-field="${field}" data-key="${esc(r.key)}" value="${esc(value || '')}" aria-label="${label}">`;
+  }
+
   function prop(label, value) {
     return `<div class="eg-prop"><div class="eg-prop-k">${esc(label)}</div><div class="eg-prop-v">${value}</div></div>`;
   }
@@ -441,10 +447,10 @@
       ${prop('Priority', prioritySelect(r))}
       ${prop('Platform', `<span class="eg-pchip" data-p="${esc(r.platform)}">${esc(PLATFORMS[r.platform] || r.platform || '—')}</span>`)}
       ${prop('Program', `${r.program ? `<code>${esc(r.program)}</code> ` : ''}${link}${!r.program && !link ? '<span class="eg-dim">—</span>' : ''}`)}
-      ${prop('Due', `<input type="date" class="eg-datein" data-eg-field="due_date" data-key="${esc(r.key)}" value="${esc((c && c.due_date) || '')}" aria-label="Due date">`)}
-      ${prop('Started', `<input type="date" class="eg-datein" data-eg-field="start_date" data-key="${esc(r.key)}" value="${esc((c && c.start_date) || '')}" aria-label="Start date">`)}
+      ${prop('Due', dateInput(r, 'due_date', c && c.due_date, 'Due date'))}
+      ${prop('Started', dateInput(r, 'start_date', c && c.start_date, 'Start date'))}
       ${prop('Tags', `<input class="eg-cellin" data-eg-field="tags" data-key="${esc(r.key)}" value="${esc(((c && c.tags) || []).join(', '))}" placeholder="Empty" aria-label="Tags, comma separated">`)}
-      ${prop('Test accounts', r.accounts ? `${r.accounts} saved <button type="button" class="eg-link" data-eg="accounts" data-q="${esc(r.program)}">Open on Programs</button>` : '<span class="eg-dim">None saved. Agents save the ones they make with test_accounts.</span>')}
+      ${prop('Test accounts', r.accounts ? `${r.accounts} saved <button type="button" class="eg-link" data-eg="accounts">Open</button>` : '<span class="eg-dim">None saved. Agents save the ones they make with test_accounts.</span>')}
       ${prop('Engagement id', `<code class="eg-id">${esc(ref)}</code>`)}
     </div>`;
   }
@@ -626,7 +632,7 @@
       ? `<input class="eg-ptitle" data-eg-field="name" data-key="${esc(r.key)}" value="${esc(r.name || '')}" maxlength="120" aria-label="Engagement name">`
       : `<h2 class="eg-ptitle-h">${esc(r.name || r.program || r.key)}</h2>`;
     return `<div class="eg-peek-back" data-eg="close"></div>
-      <aside class="eg-peek" role="dialog" aria-modal="false" aria-label="${esc(r.name || r.program || r.key)}" data-key="${esc(r.key)}">
+      <aside class="eg-peek" tabindex="-1" role="dialog" aria-modal="false" aria-label="${esc(r.name || r.program || r.key)}" data-key="${esc(r.key)}">
         <div class="eg-peek-bar">
           <span class="eg-crumb">Coverage Map <span aria-hidden="true">/</span> ${esc(r.name || r.program || r.key)}</span>
           <span class="eg-spacer"></span>
@@ -806,7 +812,7 @@
     for (const s of DEFAULT_SECTIONS) state.sections.add(`${key}:${s}`);
     render();
     const p = root() && root().querySelector('.eg-peek');
-    if (p && p.focus) { p.setAttribute('tabindex', '-1'); p.focus(); }
+    if (p && p.focus) p.focus();
     refreshOpen();
   }
 
@@ -1025,7 +1031,7 @@
         }
         case 'handoff': if (r) await copy(agentHandoff(r, location.origin), 'Copied: paste it to the agent'); break;
         case 'copy-link': await copy(`${location.origin}/coverage?e=${encodeURIComponent(a.dataset.ref)}`, 'Link copied'); break;
-        case 'accounts': if (window.navigateTo) window.navigateTo('programs'); break;
+        case 'accounts': window.TestAccountsPage.open(r.platform, r.program); break;
         case 'remove': {
           if (!r) return;
           const ok = typeof window.uiConfirm === 'function' ? await window.uiConfirm(removeText(r), { confirmLabel: 'Remove', danger: true }) : false;

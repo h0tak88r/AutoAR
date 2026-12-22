@@ -50,6 +50,13 @@ func (s *Server) retestSandboxContext(ctx context.Context, r *db.FindingRetest) 
 	}
 	info.TaskID = "retest-" + strconv.FormatInt(*r.ConversationID, 10)
 	info.TaskDir = filepath.Join(s.m.dir, "tasks", info.TaskID)
+	// A retest inherits only the source task's approved egress, never its
+	// filesystem grants: those belong to the source task's worker identity.
+	info.PinPathGrants = nil
+	if s.m != nil && s.m.interceptor != nil {
+		info.ReviewPathAccess = s.m.interceptor.Judge
+		info.PathAccessReviewCurrent = s.m.interceptor.JudgeConfigCurrentTx
+	}
 	client := s.sandboxClient
 	cleanup = func() {
 		// The run context may already be cancelled. Delete stops the worker and

@@ -96,6 +96,7 @@ func TestNoiseProfileSettingHTTP(t *testing.T) {
 	}
 
 	// The noise endpoint reads the current governor's counters.
+	t.Cleanup(egress.HoldReport())
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer target.Close()
 	req, _ := http.NewRequest(http.MethodGet, target.URL, nil)

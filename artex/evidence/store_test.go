@@ -200,6 +200,40 @@ func TestEvidenceManualBindAllowsUnownedButNotForeign(t *testing.T) {
 	}
 }
 
+// BindForTask serves a caller that acts for one task: it adds this task's
+// exchanges to this task's finding, once, and refuses a finding of another task
+// whatever the exchange.
+func TestEvidenceBindForTaskRefusesAnotherTasksFinding(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	ctx := context.Background()
+	seedExchange(t, s, in.TaskID, "mine", []byte("my body"), false)
+	seedExchange(t, s, in.TaskID+1, "foreign", []byte("foreign body"), false)
+	f, err := s.Record(ctx, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := []db.TrafficRef{{TrafficID: "mine", Role: "proof"}}
+	for i := 0; i < 2; i++ {
+		list, err := s.BindForTask(ctx, in.TaskID, f.FindingID, ref)
+		if err != nil || len(list.Bindings) != 1 {
+			t.Fatalf("bind %d for the owning task: %+v, %v, want one binding", i, list, err)
+		}
+	}
+	if _, err := s.BindForTask(ctx, in.TaskID+1, f.FindingID, ref); !errors.Is(err, errFindingOfAnotherTask) {
+		t.Fatalf("bind for another task = %v, want the ownership refusal", err)
+	}
+	if _, err := s.BindForTask(ctx, in.TaskID, f.FindingID, []db.TrafficRef{{TrafficID: "foreign", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("bind of a foreign exchange = %v, want the exchange refusal", err)
+	}
+	if _, err := s.BindForTask(ctx, 0, f.FindingID, ref); err == nil {
+		t.Fatal("bind without a task was accepted")
+	}
+	list, err := s.DB.GetFindingTraffic(ctx, f.FindingID)
+	if err != nil || len(list.Bindings) != 1 {
+		t.Fatalf("bindings after the refusals: %+v, %v, want the one of the owning task", list, err)
+	}
+}
+
 func TestEvidenceManualBindUnassignedFinding(t *testing.T) {
 	s, in, _ := evidenceFixture(t)
 	ctx := context.Background()

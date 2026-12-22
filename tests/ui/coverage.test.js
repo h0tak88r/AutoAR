@@ -201,6 +201,23 @@ test('Remove says what it deletes and what stays', () => {
   assert.match(page.peekHTML(rows[0]), /data-eg="remove" data-key="k1"/);
 });
 
+test('an engagement without dates shows none: Safari fills an empty field with today', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  page._state.peek = 'k1';
+  const dates = (card) => {
+    const html = page.peekHTML({ ...rows[0], card: { ...rows[0].card, ...card } });
+    return [...html.matchAll(/<input type="date" class="([^"]*)"[^>]*value="([^"]*)"/g)].map((m) => [m[1], m[2]]);
+  };
+  assert.deepEqual(dates({ due_date: '', start_date: '2026-12-01' }), [['eg-datein tk-due-empty', ''], ['eg-datein', '2026-12-01']]);
+  assert.match(read('styles.css'), /\.eg-datein\.tk-due-empty:not\(:focus\):not\(:hover\) \{ color: transparent; \}/);
+});
+
+test('the open panel can take the focus again after a redraw, so Escape closes it', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  page._state.peek = 'k1';
+  assert.match(page.peekHTML(rows[0]), /<aside class="eg-peek" tabindex="-1"/);
+});
+
 test('a toast says what happened, in the colour of the outcome', async () => {
   const toasts = [];
   const on = {};

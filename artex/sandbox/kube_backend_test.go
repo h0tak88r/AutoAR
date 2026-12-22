@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -375,6 +376,74 @@ func TestKubeRecoverAdoptsOnlyManagedPods(t *testing.T) {
 	}
 	if err := fresh.Delete(ctx, "good"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A response carries the proxy Service's creation time as its revision: a
+// replacement Service, and so a new ClusterIP, gets a higher one, and a runner
+// that adopts the Service after a restart reports the same one.
+func TestKubeExecReportsProxyServiceRevision(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	exec := func(b *KubernetesBackend) ExecResponse {
+		t.Helper()
+		res, err := b.Exec(ctx, "t1", execReq("true"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The fake creates the Service with ClusterIP 10.43.0.N at second N.
+		ip, _ := netip.ParseAddr(res.ProxyHosts[0])
+		if want := time.Date(2026, 12, 21, 10, 0, int(ip.As4()[3]), 0, time.UTC).UnixNano(); len(res.ProxyHosts) != 1 || res.ProxyRevision != want {
+			t.Fatalf("ProxyHosts = %q revision %d, want the Service's creation time %d", res.ProxyHosts, res.ProxyRevision, want)
+		}
+		return res
+	}
+	first := exec(b)
+	if again := exec(b); !slices.Equal(again.ProxyHosts, first.ProxyHosts) || again.ProxyRevision != first.ProxyRevision {
+		t.Fatalf("same Service: %+v, then %+v", first, again)
+	}
+	if err := b.Delete(ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	replaced := exec(b)
+	if slices.Equal(replaced.ProxyHosts, first.ProxyHosts) || replaced.ProxyRevision <= first.ProxyRevision {
+		t.Fatalf("replacement Service: %q revision %d after %q revision %d", replaced.ProxyHosts, replaced.ProxyRevision, first.ProxyHosts, first.ProxyRevision)
+	}
+
+	fresh := newTestKubeBackend(t, f, srv)
+	if _, err := fresh.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if adopted := exec(fresh); !slices.Equal(adopted.ProxyHosts, replaced.ProxyHosts) || adopted.ProxyRevision != replaced.ProxyRevision {
+		t.Fatalf("after Recover: %q revision %d, want %q revision %d", adopted.ProxyHosts, adopted.ProxyRevision, replaced.ProxyHosts, replaced.ProxyRevision)
+	}
+}
+
+// The runner keeps no state for a task after Delete or a failed setup, so a
+// replacement Service whose creation time is behind the old one (the API
+// server's clock stepped back) reports a lower revision, and the panel ignores
+// its address until a later one. This pins that documented limit.
+func TestKubeProxyRevisionAfterDeleteFollowsServiceCreation(t *testing.T) {
+	f, srv := newFakeKubeAPI(t)
+	b := newTestKubeBackend(t, f, srv)
+	ctx := context.Background()
+	first, err := b.Exec(ctx, "t1", execReq("true"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Delete(ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.svcCreated = "2026-12-21T09:00:00Z"
+	f.mu.Unlock()
+	replaced, err := b.Exec(ctx, "t1", execReq("true"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC).UnixNano(); replaced.ProxyRevision != want || replaced.ProxyRevision >= first.ProxyRevision {
+		t.Fatalf("replacement revision %d after %d, want the Service's creation time %d", replaced.ProxyRevision, first.ProxyRevision, want)
 	}
 }
 

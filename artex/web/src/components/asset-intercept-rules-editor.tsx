@@ -88,6 +88,8 @@ export function AssetInterceptRulesEditor({
               size="icon"
               variant="ghost"
               className="text-destructive hover:text-destructive size-8 shrink-0"
+              aria-label={t("Remove")}
+              title={t("Remove")}
               onClick={() => remove(i)}
             >
               <Trash2Icon className="size-4" />

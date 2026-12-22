@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +12,20 @@ import (
 
 // networkTools start processes whose every connection the scope guard decides on.
 var networkTools = []string{"Bash", "Monitor", "shell_open", "shell_send"}
+
+// browserTools drive the browser of a run, whose connections the guard decides on too.
+const browserTools = "mcp__browser__browser_"
+
+// inOpenPage reports whether a call works in the page the browser shows. What it types
+// or runs there names hosts as Bash does, often as mere data. A call that opens an
+// address has that in the parameter url, and asks for it like WebFetch.
+func inOpenPage(toolName string, input []byte) bool {
+	inner, params, _ := UnwrapExtraTool(toolName, input)
+	var p struct {
+		URL any `json:"url"`
+	}
+	return strings.HasPrefix(inner, browserTools) && json.Unmarshal(params, &p) == nil && p.URL == nil
+}
 
 // commandTools start processes of an agent, or write the scripts those run.
 var commandTools = []string{"Bash", "Monitor", "shell_open", "shell_send", "Write", "Edit", "MultiEdit"}
@@ -35,6 +50,14 @@ func (i *Interceptor) SetRequestsWatched(f func() bool) {
 func (i *Interceptor) SetNetworkGuarded(f func() bool) {
 	i.mu.Lock()
 	i.networkGuarded = f
+	i.mu.Unlock()
+}
+
+// SetBrowserGuarded installs the function that reports whether browserTools drive a
+// browser behind the scope guard. nil means no.
+func (i *Interceptor) SetBrowserGuarded(f func() bool) {
+	i.mu.Lock()
+	i.browserGuarded = f
 	i.mu.Unlock()
 }
 
@@ -113,11 +136,16 @@ func withoutCallbacks(toolName string, input []byte) []byte {
 // guardDecides reports whether the scope guard decides on the targets of a call.
 // urls tells whether it sees the addresses inside TLS as well, for the block rules
 // about a path.
-func (i *Interceptor) guardDecides(toolName string) (hosts, urls bool) {
+func (i *Interceptor) guardDecides(toolName string, input []byte) (hosts, urls bool) {
 	i.mu.RLock()
 	guarded, watched := i.networkGuarded, i.requestsWatched
+	if inOpenPage(toolName, input) {
+		guarded = i.browserGuarded
+	} else if !slices.Contains(networkTools, toolName) {
+		guarded = nil
+	}
 	i.mu.RUnlock()
-	hosts = guarded != nil && slices.Contains(networkTools, toolName) && guarded()
+	hosts = guarded != nil && guarded()
 	return hosts, hosts && watched != nil && watched()
 }
 

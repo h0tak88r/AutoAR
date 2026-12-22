@@ -112,7 +112,7 @@ export function WorkspaceTextPreview({
         </p>
       )}
       <div className="relative min-h-0 flex-1">
-        <div className="absolute top-2 right-5 z-10 rounded-md border bg-background/95 p-0.5 shadow-xs">
+        <div className="absolute top-2 end-5 z-10 rounded-md border bg-background/95 p-0.5 shadow-xs">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -136,15 +136,15 @@ export function WorkspaceTextPreview({
                 // biome-ignore lint/suspicious/noArrayIndexKey: a line of a file is identified by its line number.
                 key={index}
                 data-line={index + 1}
-                className="grid min-w-0 grid-cols-[3rem_minmax(0,1fr)] leading-relaxed before:sticky before:left-0 before:self-stretch before:border-r before:bg-background before:px-2 before:text-right before:text-muted-foreground/60 before:content-[attr(data-line)]"
+                className="grid min-w-0 grid-cols-[3rem_minmax(0,1fr)] leading-relaxed before:sticky before:start-0 before:self-stretch before:border-e before:bg-background before:px-2 before:text-end before:text-muted-foreground/60 before:content-[attr(data-line)]"
               >
-                <code className={cn("min-h-[1lh] min-w-0 pr-12 pl-3 [tab-size:4]", whitespace)}>
+                <code className={cn("min-h-[1lh] min-w-0 pe-12 ps-3 [tab-size:4]", whitespace)}>
                   <HighlightedLine line={line} kind={kind} />
                 </code>
               </div>
             ))
           ) : (
-            <pre className={cn("pr-12 pl-4 leading-relaxed [tab-size:4]", whitespace)}>{content}</pre>
+            <pre className={cn("pe-12 ps-4 leading-relaxed [tab-size:4]", whitespace)}>{content}</pre>
           )}
         </div>
       </div>

@@ -965,11 +965,17 @@ func TestWireStatefulClassificationUsesOnlyDeclaredURLsAndToolShapes(t *testing.
 	g := NewStatefulTargetGuard()
 	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-wire-shape", 7)
 
-	// A URL hidden in a header or body must not create a baseline on that host.
-	getA := json.RawMessage(`{"method":"GET","url":"http://a.example.test/","headers":[{"name":"X-Ref","value":"http://b.example.test/"}],"body":"http://b.example.test/"}`)
+	// A URL hidden in a header must not create a baseline on that host.
+	getA := json.RawMessage(`{"method":"GET","url":"http://a.example.test/","headers":[{"name":"X-Ref","value":"http://b.example.test/"}]}`)
 	RecordStatefulReadOnly(ctx, "RawHTTP", getA, "", "")
 	if !g.HasBaseline("task-wire-shape", "a.example.test") || g.HasBaseline("task-wire-shape", "b.example.test") {
 		t.Fatalf("baselines a=%v b=%v", g.HasBaseline("task-wire-shape", "a.example.test"), g.HasBaseline("task-wire-shape", "b.example.test"))
+	}
+	// A GET with a non-empty body is mutating and must not create a baseline for any host.
+	getWithBody := json.RawMessage(`{"method":"GET","url":"http://a2.example.test/","body":"http://b.example.test/"}`)
+	RecordStatefulReadOnly(ctx, "RawHTTP", getWithBody, "", "")
+	if g.HasBaseline("task-wire-shape", "a2.example.test") || g.HasBaseline("task-wire-shape", "b.example.test") {
+		t.Fatalf("body GET unexpectedly got baseline credit: a2=%v b=%v", g.HasBaseline("task-wire-shape", "a2.example.test"), g.HasBaseline("task-wire-shape", "b.example.test"))
 	}
 	postB := json.RawMessage(`{"method":"POST","url":"http://b.example.test/change"}`)
 	if err := CheckStatefulTool(ctx, "RawHTTP", postB, "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required for host b.example.test") {
@@ -1138,5 +1144,39 @@ func TestWireStatefulCustomMethodRequiresBaseline(t *testing.T) {
 	}
 	if leases := g.LeaseStatuses("task-wire-custom", ""); len(leases) != 0 {
 		t.Fatalf("rejected custom method acquired lease: %+v", leases)
+	}
+}
+
+func TestRawHTTPStatefulGuardPlaceholderSiblingsAndAmbiguousFallback(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	ctx := WithStatefulActor(WithStatefulGuard(context.Background(), g), "task-placeholder", 9)
+
+	// Ordinary top-level GET with schema-synthesized placeholder siblings stays read-only.
+	plainGet := json.RawMessage(`{"method":"GET","url":"http://app.example.test/ok","timeout_ms":-1,"requests":[{}],"desync_probe":{},"waf_differential":{}}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", plainGet, "", ""); err != nil {
+		t.Fatalf("ordinary GET with placeholder siblings rejected: %v", err)
+	}
+	if leases := g.LeaseStatuses("task-placeholder", ""); len(leases) != 0 {
+		t.Fatalf("ordinary GET acquired lease: %+v", leases)
+	}
+
+	// Ambiguous top-level GET with Content-Length: 0 and non-empty body must still require baseline/lease.
+	for name, payload := range map[string]string{
+		"placeholder_desync_probe": `{"method":"GET","url":"http://app.example.test/smuggle","headers":[{"name":"Content-Length","value":"0"}],"body":"GET /admin HTTP/1.1\r\nHost: app.example.test\r\n\r\n","desync_probe":{}}`,
+		"placeholder_requests":     `{"method":"GET","url":"http://app.example.test/smuggle","headers":[{"name":"Content-Length","value":"0"}],"body":"GET /admin HTTP/1.1\r\nHost: app.example.test\r\n\r\n","requests":[{}]}`,
+	} {
+		if err := CheckStatefulTool(ctx, "RawHTTP", json.RawMessage(payload), "", ""); err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required") {
+			t.Fatalf("%s: ambiguous fallback skipped baseline: %v", name, err)
+		}
+	}
+
+	// Non-default positive timeout_ms on top-level conflicts with requests, while nonpositive default does not.
+	conflictTimeout := json.RawMessage(`{"timeout_ms":100,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", conflictTimeout, "", ""); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("non-default timeout_ms with requests = %v", err)
+	}
+	defaultNegTimeout := json.RawMessage(`{"timeout_ms":-1,"requests":[{"method":"GET","url":"http://app.example.test/x"}]}`)
+	if err := CheckStatefulTool(ctx, "RawHTTP", defaultNegTimeout, "", ""); err != nil {
+		t.Fatalf("nonpositive default timeout_ms with requests rejected: %v", err)
 	}
 }

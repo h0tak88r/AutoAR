@@ -419,7 +419,7 @@ export interface WorkspaceFile {
 export interface TaskScopeRow {
   id: number;
   task_id: number;
-  kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
+  kind: "company" | "root_domain" | "subdomain" | "exact_host" | "ip" | "cidr" | "icp" | "keyword";
   company_id?: number;
   company_name?: string; // resolved by a backend JOIN on companies; present only for kind=company
   domain?: string;
@@ -434,7 +434,7 @@ export interface TaskScopeRow {
 // One operator-approved egress entry of a task: an approved unexpanded task_scope
 // row or an entry frozen from an approved company grant (task_scope_egress).
 export interface TaskEgressGrant {
-  kind: "domain" | "cidr";
+  kind: "domain" | "cidr" | "exact_host";
   value: string;
 }
 
@@ -990,6 +990,9 @@ export interface Session {
   intent_id?: string;
   source_task_id?: string;
   inherited?: boolean;
+  // A placeholder session for a deep-linked worker not yet resolved from the
+  // intent list: its real status is unknown, so it stays read-only (no controls).
+  synthetic?: boolean;
   seg?: number; // main-agent session: which conversation segment (0 = original)
 }
 
@@ -1331,6 +1334,8 @@ export interface LLMProfile {
   // Which request field name carries the cap; only meaningful for format="openai":
   // ""=max_tokens (default) | "max_completion_tokens" (OpenAI reasoning models only accept it)
   max_tokens_field?: string;
+  // LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
+  request_timeout_seconds?: number;
   // JSON object merged into top-level OpenAI Responses requests.
   extra_body?: string;
   // Custom routing header name; session_header_mode controls whether it is used.
@@ -1618,7 +1623,7 @@ export interface AssetInterceptRule {
 }
 
 export interface InterceptPending {
-  decision_source?: "rule" | "model" | "unknown" | "";
+  decision_source?: "rule" | "model" | "target" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
   // rows decided before the column existed (shown as "Legacy").
   decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "";
@@ -1647,7 +1652,7 @@ export interface InterceptRisk {
 export interface InterceptBatchDecideResult {
   decided: number;
   failed: number;
-  results: { id: number; ok: boolean; error?: string }[];
+  results: { id: number; ok: boolean; error?: string; egress_granted?: string[]; egress_error?: string }[];
 }
 
 // JudgeConfig: global config for model fallback approval (the model decides only when no interception rule matches).
@@ -2168,4 +2173,5 @@ export interface HuntTaskInput {
   test_account_ids: number[];
   workers: number;
   blind: boolean;
+  signups: boolean;
 }

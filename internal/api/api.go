@@ -399,7 +399,6 @@ type ScanRequest struct {
 	Extensions     *[]string          `json:"extensions"`      // FFuf extensions
 	CustomHeaders  *map[string]string `json:"custom_headers"`  // FFuf custom headers
 	// Zerodays options
-	DomainsFile          *string   `json:"domains_file"`           // Zerodays domains file
 	DOSTest              *bool     `json:"dos_test"`               // Zerodays DoS test
 	EnableSourceExposure *bool     `json:"enable_source_exposure"` // Zerodays source exposure
 	Silent               *bool     `json:"silent"`                 // Zerodays silent mode
@@ -546,7 +545,7 @@ func SetupAPI() *gin.Engine {
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js, whose
 	// viewForPath also knows the addresses of pages that are gone.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts"} {
+	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
@@ -647,8 +646,9 @@ func SetupAPI() *gin.Engine {
 		// (bugbounty.sa) and programs that grant them out of band.
 		apiGroup.POST("/credentials/manual", requireAdmin(), apiUpsertManualCredential)
 		// Test accounts the hunter (or an agent over MCP test_accounts) holds on a
-		// host — separate from the platform-issued credentials above.
-		apiGroup.GET("/test-accounts", requireAdmin(), apiListHuntAccounts)
+		// host — separate from the platform-issued credentials above. The list holds
+		// no password, so members see it too.
+		apiGroup.GET("/test-accounts", apiListHuntAccounts)
 		apiGroup.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
 		apiGroup.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
 		apiGroup.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)

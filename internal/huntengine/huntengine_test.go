@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,6 +51,36 @@ func TestEngineToken(t *testing.T) {
 	setEnv(t, "", testSecret)
 	if IsEngineToken(tok) {
 		t.Fatal("the token must be refused while the engine is off")
+	}
+}
+
+// What is in the database opens only with the secret of the environment, only where it
+// was put, and only unchanged.
+func TestSeal(t *testing.T) {
+	setEnv(t, "http://hunt:8787", testSecret)
+	cfg, _ := Load()
+	sealed, err := cfg.Seal("a", "the refresh token")
+	if err != nil || strings.Contains(sealed, "refresh") || !strings.HasPrefix(sealed, sealHead) {
+		t.Fatalf("Seal = %q, %v", sealed, err)
+	}
+	if text, err := cfg.Open("a", sealed); err != nil || text != "the refresh token" {
+		t.Fatalf("Open = %q, %v", text, err)
+	}
+	if again, _ := cfg.Seal("a", "the refresh token"); again == sealed {
+		t.Error("two seals of the same text are equal")
+	}
+	for name, c := range map[string]struct{ at, sealed string }{
+		"another place": {"b", sealed}, "a changed byte": {"a", sealed[:len(sealed)-6] + "AAAA" + sealed[len(sealed)-2:]},
+		"clear text": {"a", "the refresh token"}, "nothing": {"a", ""}, "too short": {"a", sealHead + "QUJD"},
+	} {
+		if text, err := cfg.Open(c.at, c.sealed); !errors.Is(err, ErrSealed) || text != "" {
+			t.Errorf("%s: Open = %q, %v", name, text, err)
+		}
+	}
+	setEnv(t, "http://hunt:8787", testSecret+"0")
+	other, _ := Load()
+	if _, err := other.Open("a", sealed); !errors.Is(err, ErrSealed) {
+		t.Errorf("another secret opens it: %v", err)
 	}
 }
 

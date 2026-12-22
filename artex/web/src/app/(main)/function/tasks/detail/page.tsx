@@ -58,6 +58,7 @@ import type { LLMProfile, Task } from "@/lib/types";
 import { QuestionBanner } from "./_components/question-banner";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { StopReason } from "./_components/stop-reason";
+import { linkedSession } from "./_state/session-link";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -433,11 +434,6 @@ function TaskDetailInner() {
     !terminal && task.planning && ["stalled", "retrying", "needs_attention"].includes(task.planning.state)
       ? task.planning
       : null;
-  // The hunt runs but goes on only after someone acts on what the header shows.
-  const stuck =
-    planning?.state === "stalled" ||
-    planning?.state === "needs_attention" ||
-    task.llm_failover_state === "chain_exhausted";
   const engineMode = paused ? "paused" : (task.engine_mode ?? "idle");
   let controlVariant: "default" | "secondary" | "outline" = "outline";
   let controlIcon = <PauseIcon data-icon="inline-start" />;
@@ -471,7 +467,7 @@ function TaskDetailInner() {
       >
         {/* Wraps on a phone: AutoAR is used there too, and Pause must stay in reach. */}
         <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-          {!isFramed() && <SidebarTrigger className="-ml-1" />}
+          {!isFramed() && <SidebarTrigger className="-ms-1" />}
           <Button asChild variant="ghost" size="icon" className="size-7">
             <Link href="/function/tasks">
               <ArrowLeftIcon />
@@ -561,7 +557,7 @@ function TaskDetailInner() {
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         <StopReason task={task} />
-        <QuestionBanner taskId={id} openSession={tab === "sessions" ? session : ""} />
+        <QuestionBanner taskId={id} openSession={tab === "sessions" ? linkedSession(session).key : ""} />
         <ScopeApprovalBanner key={id} taskId={id} />
         {/* Tabs */}
         <div ref={tabsRef} className="no-scrollbar min-w-0 overflow-x-auto">
@@ -570,7 +566,7 @@ function TaskDetailInner() {
               <TabsTrigger key={tabItem.value} value={tabItem.value}>
                 {tabItem.label}
                 {tabItem.value === "intercept" && interceptPendingCount > 0 && (
-                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
+                  <span className="ms-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
                     {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
                   </span>
                 )}
@@ -592,7 +588,7 @@ function TaskDetailInner() {
           <GraphTab
             taskId={id}
             status={paused && !terminal ? "paused" : task.status}
-            stuck={stuck}
+            chainExhausted={task.llm_failover_state === "chain_exhausted"}
             planning={planning}
           />
         </TabsContent>
@@ -612,7 +608,7 @@ function TaskDetailInner() {
           <AssetsTab taskId={id} />
         </TabsContent>
         <TabsContent value="credentials" className="mt-0">
-          <CredentialsTab taskId={id} />
+          <CredentialsTab taskId={id} offerSaved={admin && !terminal} />
         </TabsContent>
         <TabsContent value="coverage" className="mt-0">
           <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />

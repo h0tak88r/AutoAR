@@ -37,7 +37,7 @@ const secretKey = `[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|ap
 var (
 	indentedCodeRe = regexp.MustCompile(`(?m)(?:^(?: {4}|\t)[^\n]*(?:\n|$))+`)
 	privateKeyRe   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
-	urlUserinfoRe  = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#@]+@`)
+	urlSchemeRe    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
 	authHeaderRe   = regexp.MustCompile(`(?im)\b((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token)(\s*:\s*)[^\r\n]+`)
 	bearerRe       = regexp.MustCompile(`(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{8,}`)
 	curlUserRe     = regexp.MustCompile(`(?i)((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=))(?:"[^"\n]*"|'[^'\n]*'|\S+)`)
@@ -215,7 +215,7 @@ func SafeText(text string, secrets []string, maxRunes int) string {
 			out = strings.ReplaceAll(out, s, Redacted)
 		}
 	}
-	out = urlUserinfoRe.ReplaceAllString(out, "${1}"+Redacted+"@")
+	out = maskURLUserinfo(out)
 	out = authHeaderRe.ReplaceAllString(out, "${1}${2}"+Redacted)
 	out = bearerRe.ReplaceAllString(out, "${1}${2}"+Redacted)
 	out = curlUserRe.ReplaceAllString(out, "${1}"+Redacted)

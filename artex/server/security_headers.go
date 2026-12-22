@@ -18,11 +18,19 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		// Do not leak workspace paths and task ids to third parties.
 		h.Set("Referrer-Policy", "same-origin")
-		// The API is JSON, but a proxied error page must still not be framed.
-		h.Set("X-Frame-Options", "SAMEORIGIN")
+		frameAncestors := "'self'"
+		// An explicitly configured parent origin replaces the self-only default.
+		// X-Frame-Options has no equivalent allow-list (ALLOW-FROM is obsolete), so
+		// it must be omitted when the CSP list is the thing doing the allowing.
+		if s.frameAncestors != "" {
+			frameAncestors = s.frameAncestors
+		} else {
+			// The API is JSON, but a proxied error page must still not be framed.
+			h.Set("X-Frame-Options", "SAMEORIGIN")
+		}
 		// img-src keeps the browser from fetching images off-origin: Markdown from agent
 		// and target text could otherwise beacon data out with an image URL.
-		h.Set("Content-Security-Policy", "frame-ancestors 'self'; img-src 'self' data: blob:")
+		h.Set("Content-Security-Policy", "frame-ancestors "+frameAncestors+"; img-src 'self' data: blob:")
 		if s.isHTTPS(r) {
 			// Ignored by browsers over plain HTTP, so it only takes effect behind
 			// the TLS-terminating proxy this deployment is documented to use.

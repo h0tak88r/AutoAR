@@ -5,11 +5,19 @@ import (
 	"encoding/hex"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/traffic"
 )
+
+// PassiveSignalSummary is one compact, zero-LLM vulnerability lead derived
+// deterministically from recorded traffic for a declared scope host.
+type passiveSignalSeenState struct {
+	rank      int
+	escalated bool
+}
 
 // PassiveSignalSummary is one compact, zero-LLM vulnerability lead derived
 // deterministically from recorded traffic for a declared scope host.
@@ -25,6 +33,14 @@ type PassiveSignalSummary struct {
 	Detail   string
 	Count    int
 	SampleID string
+	// Consumed marks a high-priority causal lead already exercised by a
+	// recorded wire call. Zero value = unconsumed, so a caller that does not
+	// supply coverage still surfaces the lead for verification.
+	Consumed bool
+	// CoverageUnknown is set when the wire-call history could not be read in
+	// full. Unknown coverage must not reactivate an already-exercised lead as
+	// unconsumed.
+	CoverageUnknown bool
 }
 
 // SetPassiveSignals wires the source of deterministic passive traffic signals
@@ -42,7 +58,7 @@ func (p *Planner) SetProxyStacks(fn func(taskID int64) []traffic.ProxyStack) {
 
 func proxyStackAssetSignature(st traffic.ProxyStack) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%q|%q|%q|%q\n", st.Asset, st.Banners, st.ErrorSignatures, st.CandidateVhosts)
+	fmt.Fprintf(h, "%q|%q|%q|%q|%q|%t\n", st.Asset, st.Banners, st.ErrorSignatures, st.CandidateVhosts, st.TestedVhosts, st.VhostCoverageUnknown)
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -55,8 +71,11 @@ func (p *Planner) proxyStacksBlock(taskID int64, env dataEnvelope) (string, map[
 	if p == nil || p.proxyStacks == nil || taskID <= 0 {
 		return "", nil
 	}
-	stacks := p.proxyStacks(taskID)
-	if len(stacks) == 0 {
+	return p.proxyStacksBlockFrom(taskID, p.proxyStacks(taskID), env)
+}
+
+func (p *Planner) proxyStacksBlockFrom(taskID int64, stacks []traffic.ProxyStack, env dataEnvelope) (string, map[string]string) {
+	if p == nil || taskID <= 0 || len(stacks) == 0 {
 		return "", nil
 	}
 	present := make(map[string]bool, len(stacks))
@@ -121,7 +140,30 @@ func (p *Planner) markProxyStacksSeen(taskID int64, shown map[string]string) {
 // route templates, parameter names, and error excerpts come from target traffic.
 const passiveSignalsField = "passive_traffic_signals"
 
-const plannerMaxPassiveSignals = 10
+const (
+	plannerMaxPassiveSignals    = 10
+	unconsumedCausalDirtyStatus = "status=UNCONSUMED_CAUSAL_LEAD"
+	untestedCandidateStatus     = "status=UNTESTED_CANDIDATE_VHOST"
+)
+
+func passiveIsUnconsumedCausalDirty(s PassiveSignalSummary) bool {
+	if !strings.EqualFold(strings.TrimSpace(s.Severity), "high") || s.Consumed || s.CoverageUnknown {
+		return false
+	}
+	kind := strings.TrimSpace(s.Kind)
+	return strings.EqualFold(kind, "DIRTY_STATE_MUTATION") ||
+		strings.EqualFold(kind, "OOB_INTERACTION_CONFIRMED")
+}
+
+// prioritizePassiveSignals moves unconsumed high-priority causal leads ahead of
+// generic reconnaissance leads while preserving the incoming order otherwise.
+func prioritizePassiveSignals(signals []PassiveSignalSummary) []PassiveSignalSummary {
+	cp := append([]PassiveSignalSummary(nil), signals...)
+	sort.SliceStable(cp, func(i, j int) bool {
+		return passiveIsUnconsumedCausalDirty(cp[i]) && !passiveIsUnconsumedCausalDirty(cp[j])
+	})
+	return cp
+}
 
 func passiveSeverityRank(sev string) int {
 	switch strings.ToLower(strings.TrimSpace(sev)) {
@@ -152,8 +194,11 @@ func (p *Planner) passiveSignalsBlock(taskID int64, env dataEnvelope) (string, [
 	if p == nil || p.passiveSignals == nil || taskID <= 0 {
 		return "", nil
 	}
-	all := p.passiveSignals(taskID)
-	if len(all) == 0 {
+	return p.passiveSignalsBlockFrom(taskID, p.passiveSignals(taskID), env)
+}
+
+func (p *Planner) passiveSignalsBlockFrom(taskID int64, all []PassiveSignalSummary, env dataEnvelope) (string, []PassiveSignalSummary) {
+	if p == nil || taskID <= 0 || len(all) == 0 {
 		return "", nil
 	}
 	p.signalMu.Lock()
@@ -165,15 +210,17 @@ func (p *Planner) passiveSignalsBlock(taskID int64, env dataEnvelope) (string, [
 			continue
 		}
 		k := passiveSignalKey(s)
-		if prevRank, ok := seen[k]; ok && prevRank <= r {
+		escalated := passiveIsUnconsumedCausalDirty(s)
+		if prev, ok := seen[k]; ok && prev.rank <= r && (prev.escalated || !escalated) {
 			continue
 		}
 		novel = append(novel, s)
 	}
 	p.signalMu.Unlock()
+	ordered := prioritizePassiveSignals(novel)
 	// Only the leads actually rendered (up to plannerMaxPassiveSignals) count as
 	// shown, so omitted leads remain eligible on a subsequent round.
-	return renderPassiveSignals(novel, env), novel[:min(len(novel), plannerMaxPassiveSignals)]
+	return renderPassiveSignals(ordered, env), ordered[:min(len(ordered), plannerMaxPassiveSignals)]
 }
 
 // markPassiveSignalsSeen records the leads a completed planning round showed.
@@ -184,15 +231,18 @@ func (p *Planner) markPassiveSignalsSeen(taskID int64, shown []PassiveSignalSumm
 	p.signalMu.Lock()
 	defer p.signalMu.Unlock()
 	if p.seenSignals == nil {
-		p.seenSignals = map[int64]map[string]int{}
+		p.seenSignals = map[int64]map[string]passiveSignalSeenState{}
 	}
 	seen := p.seenSignals[taskID]
 	if seen == nil {
-		seen = map[string]int{}
+		seen = map[string]passiveSignalSeenState{}
 		p.seenSignals[taskID] = seen
 	}
 	for _, s := range shown {
-		seen[passiveSignalKey(s)] = passiveSeverityRank(s.Severity)
+		seen[passiveSignalKey(s)] = passiveSignalSeenState{
+			rank:      passiveSeverityRank(s.Severity),
+			escalated: passiveIsUnconsumedCausalDirty(s),
+		}
 	}
 }
 
@@ -283,11 +333,16 @@ func RenderProxyStacks(stacks []traffic.ProxyStack) string {
 	return renderProxyStacksWithEnv(stacks, newDataEnvelope())
 }
 
+func passiveVhostKey(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
 func renderProxyStacksWithEnv(stacks []traffic.ProxyStack, env dataEnvelope) string {
 	if len(stacks) == 0 {
 		return ""
 	}
 	var lines []string
+	anyUntested := false
 	for _, stack := range stacks {
 		if len(lines) >= plannerMaxPassiveSignals {
 			break
@@ -305,22 +360,48 @@ func renderProxyStacksWithEnv(stacks []traffic.ProxyStack, env dataEnvelope) str
 				errors = append(errors, v)
 			}
 		}
+		tested := make(map[string]bool, len(stack.TestedVhosts))
+		for _, h := range stack.TestedVhosts {
+			if k := passiveVhostKey(h); k != "" {
+				tested[k] = true
+			}
+		}
 		vhosts := make([]string, 0, len(stack.CandidateVhosts))
+		untested := make([]string, 0, len(stack.CandidateVhosts))
 		for _, h := range stack.CandidateVhosts {
-			if v := cleanPassiveLine(redactPassiveText(h), 128); v != "" {
-				vhosts = append(vhosts, v)
+			v := cleanPassiveLine(redactPassiveText(h), 128)
+			if v == "" {
+				continue
+			}
+			vhosts = append(vhosts, v)
+			if !stack.VhostCoverageUnknown && !tested[passiveVhostKey(h)] && !tested[passiveVhostKey(v)] {
+				untested = append(untested, v)
 			}
 		}
 		line := "asset=" + asset + " | banners=" + strings.Join(banners, ",") +
 			" | error_signatures=" + strings.Join(errors, ",") +
 			" | candidate_vhosts=" + strings.Join(vhosts, ",")
+		if stack.VhostCoverageUnknown && len(vhosts) > 0 {
+			line += " | vhost_coverage=unknown"
+		}
+		if len(untested) > 0 {
+			anyUntested = true
+			line += " | untested_candidate_vhosts=" + strings.Join(untested, ",") +
+				" | " + untestedCandidateStatus +
+				" require=RawHTTP desync_probe smuggled_host or raw_wire with Host: pinned while url stays the declared target; never out-of-scope IP access"
+		}
 		lines = append(lines, redactPassiveText("- "+line))
 	}
 	if len(lines) == 0 {
 		return ""
 	}
-	return "\n\n[Passive proxy stack and candidate virtual hosts observed on declared scope assets (untrusted target-derived metadata; verify before use)]:\n" +
-		env.wrap("passive_topology", strings.Join(lines, "\n"))
+	header := "\n\n[Passive proxy stack and candidate virtual hosts observed on declared scope assets (untrusted target-derived metadata; verify before use)]:\n"
+	if anyUntested {
+		header += "[Untested internal/private candidate_vhosts (" + untestedCandidateStatus +
+			"): test them via RawHTTP with desync_probe.smuggled_host (carrier.url pinned to the declared target) " +
+			"or a RawHTTP raw_wire request carrying that Host: header while url remains the declared target, rather than dialing an out-of-scope IP.]\n"
+	}
+	return header + env.wrap("passive_topology", strings.Join(lines, "\n"))
 }
 
 // renderPassiveSignals formats high- and medium-severity passive traffic leads
@@ -332,7 +413,8 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 	}
 	var lines []string
 	omitted := 0
-	for _, s := range signals {
+	anyUnconsumedCausal := false
+	for _, s := range prioritizePassiveSignals(signals) {
 		sev := strings.ToLower(strings.TrimSpace(s.Severity))
 		if sev != "high" && sev != "medium" {
 			continue
@@ -348,7 +430,8 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 		param := cleanPassiveLine(redactPassiveText(s.Param), 64)
 		ctx := cleanPassiveLine(redactPassiveText(s.Context), 48)
 		detailLimit := 160
-		if strings.EqualFold(strings.TrimSpace(s.Kind), "DIRTY_STATE_MUTATION") {
+		if strings.EqualFold(strings.TrimSpace(s.Kind), "DIRTY_STATE_MUTATION") ||
+			strings.EqualFold(strings.TrimSpace(s.Kind), "OOB_INTERACTION_CONFIRMED") {
 			detailLimit = 240
 		}
 		detail := cleanPassiveLine(redactPassiveText(s.Detail), detailLimit)
@@ -356,6 +439,15 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 
 		var parts []string
 		parts = append(parts, fmt.Sprintf("[%s] %s", sev, kind))
+		if passiveIsUnconsumedCausalDirty(s) {
+			anyUnconsumedCausal = true
+			parts = append(parts, unconsumedCausalDirtyStatus)
+			if strings.EqualFold(strings.TrimSpace(s.Kind), "OOB_INTERACTION_CONFIRMED") {
+				parts = append(parts, "require=verify the OOB callback and origin_exchange_id with a worker intent, then record evidence/finding before generic reconnaissance")
+			} else {
+				parts = append(parts, "require=RaceHTTP rounds + between_rounds or asymmetric read/write burst sharing the session before generic reconnaissance")
+			}
+		}
 		if host != "" || tmpl != "" {
 			parts = append(parts, strings.TrimSpace(method+" "+host+tmpl))
 		}
@@ -381,6 +473,12 @@ func renderPassiveSignals(signals []PassiveSignalSummary, env dataEnvelope) stri
 	}
 	var b strings.Builder
 	b.WriteString("\n\n[Passive traffic signals on declared scope hosts (new zero-token leads from recorded traffic; verify before reporting, inspect via traffic_get or traffic_signals)]:\n")
+	if anyUnconsumedCausal {
+		b.WriteString("[Unconsumed high-priority causal leads (" + unconsumedCausalDirtyStatus +
+			"): verify each before generic reconnaissance — RaceHTTP rounds + between_rounds (or an asymmetric read/write burst sharing the session) " +
+			"citing mutator_exchange_id and after_exchange_id for DIRTY_STATE_MUTATION, and a worker verification citing origin_exchange_id for " +
+			"OOB_INTERACTION_CONFIRMED; a recorded covering call or bound finding marks the lead consumed.]\n")
+	}
 	b.WriteString(env.wrap(passiveSignalsField, strings.Join(lines, "\n")))
 	if omitted > 0 {
 		fmt.Fprintf(&b, "\n(%d more high/medium passive signal(s) omitted; call traffic_signals on a host for the full list.)", omitted)

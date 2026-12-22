@@ -14,6 +14,7 @@ const TASK_ASSET_SOURCE_LABELS: Record<string, string> = {
   agent: t("Agent-discovered"),
   anchor: t("Blackboard anchor"),
   api: t("Assets API"),
+  autoar: "AutoAR",
   company: t("Company association"),
   legacy: t("Legacy association"),
   manual: t("Manually added"),

@@ -37,15 +37,15 @@ function EvidenceData({ value, depth = 0 }: { value: EvidenceValue; depth?: numb
   return (
     <>
       {Array.isArray(value) ? (
-        <ol className="list-decimal space-y-1 pl-5 marker:text-muted-foreground">
+        <ol className="list-decimal space-y-1 ps-5 marker:text-muted-foreground">
           {visible.map(([index, item]) => (
-            <li key={index} className="pl-1">
+            <li key={index} className="ps-1">
               <EvidenceData value={item} depth={depth + 1} />
             </li>
           ))}
         </ol>
       ) : (
-        <dl className="space-y-1 border-l-2 pl-3">
+        <dl className="space-y-1 border-s-2 ps-3">
           {visible.map(([key, item]) => (
             <div key={key} className="flex flex-wrap items-baseline gap-x-3">
               <dt className="font-mono text-muted-foreground text-xs">{key}</dt>
@@ -152,13 +152,13 @@ export function FindingEvidenceView({ finding }: { finding: Finding }) {
           <p className="text-muted-foreground">{t("(no evidence)")}</p>
         )}
         {finding.counterevidence?.trim() && (
-          <section className="border-amber-500/60 border-l-2 pl-3">
+          <section className="border-amber-500/60 border-s-2 ps-3">
             <h3 className="mb-1 font-medium">{t("Counterevidence")}</h3>
             <p className="whitespace-pre-wrap leading-relaxed">{finding.counterevidence}</p>
           </section>
         )}
         {finding.confidence_rationale?.trim() && (
-          <section className="border-l-2 pl-3">
+          <section className="border-s-2 ps-3">
             <h3 className="mb-1 font-medium">{t("Confidence rationale")}</h3>
             <p className="whitespace-pre-wrap leading-relaxed">{finding.confidence_rationale}</p>
           </section>

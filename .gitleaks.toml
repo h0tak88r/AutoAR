@@ -77,10 +77,10 @@ description = "Made-up keys ARTEX's tests must find in traffic, in Android apps 
 condition = "AND"
 targetRules = ["aws-access-token", "gcp-api-key", "github-pat", "jwt", "stripe-access-token"]
 paths = [
-  '''^artex/agent/(causal_topology_envelope|debrief|passive_signals|reassessment)_test\.go$''',
+  '''^artex/agent/(causal_topology_envelope|debrief|passive_signals|reassessment|scoped_facts_compaction)_test\.go$''',
   '''^artex/android/(dex|staticfacts|surface)_test\.go$''',
   '''^artex/server/passive_signals_test\.go$''',
-  '''^artex/traffic/(causal|signals)_test\.go$''',
+  '''^artex/traffic/(causal|deception|signals)_test\.go$''',
 ]
 regexes = [
   '''^AKIAABCDEFGHIJKLMNOP$''',
@@ -90,14 +90,14 @@ regexes = [
   '''^ghp_1234567890abcdefghijklmnopqrstuvwx99$''',
   '''^eyjhbgcioijiuzi1niJ9\.eyjzdwiioiixmjm0nteyin0\.abcdefghij123456(7890)?$''',
   '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.(abcdefghijk|signatureval)$''',
-  '''^sk_live_(abcdefghijkl|0123456789abcdef(ghij|ABCDEF)|9876543210(abcdefgh|mapsecret)|1122334455667788path|e2e1234567890abcdef)$''',
+  '''^sk_live_(abcdefghijkl|0123456789abcdef(ghij|ABCDEF)|9876543210(abcdefgh|mapsecret)|1122334455667788path|e2e1234567890abcdef|ExampleToken999)$''',
 ]
 
 [[allowlists]]
 description = "Commands whose made-up passwords an agent's closing words must not show"
 condition = "AND"
 targetRules = ["curl-auth-header", "curl-auth-user"]
-paths = [ '''^artex/agent/(debrief|wrapup_checkpoint)_test\.go$''' ]
+paths = [ '''^artex/agent/(auto_checkpoint|debrief|wrapup_checkpoint)_test\.go$''' ]
 regexes = [
   '''^examplevalue$''',
   '''^((admin|a):)?SECRET[A-Z]+(123456)?$''',

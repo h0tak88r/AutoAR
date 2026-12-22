@@ -50,9 +50,11 @@ func StagnationThreshold(base, tier int) int {
 	return base * tier * (tier + 1) / 2
 }
 
-// EndpointKey names one observed endpoint of one task.
+// EndpointKey names one endpoint as one intent of a task observes it. IntentID is
+// 0 for the samples that no intent could be found for; they share one streak.
 type EndpointKey struct {
 	TaskID   string
+	IntentID int64
 	Host     string
 	Method   string
 	Template string
@@ -68,6 +70,7 @@ type Signature struct {
 // StagnationSample is one captured response handed to a tracker.
 type StagnationSample struct {
 	TaskID        string
+	IntentID      int64
 	Host          string
 	Method        string
 	Template      string
@@ -119,8 +122,8 @@ type stagnationEndpoint struct {
 }
 
 // StagnationTracker counts consecutive responses without a new
-// (status_class, skeleton, header_fp) per (task, host, method, template), with
-// oracle protection for changing 200 scalar fields.
+// (status_class, skeleton, header_fp) per (task, intent, host, method, template),
+// with oracle protection for changing 200 scalar fields.
 type StagnationTracker struct {
 	mu        sync.Mutex
 	base      int
@@ -149,6 +152,22 @@ func (t *StagnationTracker) EventCurrent(ev StagnationEvent) bool {
 	return ep != nil && ep.hasCurrent && ep.gen == ev.gen && ep.current == ev.Signature && ep.level > 0 && ep.streak >= ev.Tier
 }
 
+// ForgetIntent drops the streaks of one intent of a task (0 for the samples
+// without one). A warning still queued for them is no longer current.
+func (t *StagnationTracker) ForgetIntent(taskID string, intentID int64) {
+	if t == nil {
+		return
+	}
+	taskID = strings.TrimSpace(taskID)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for key := range t.endpoints {
+		if key.TaskID == taskID && key.IntentID == intentID {
+			delete(t.endpoints, key)
+		}
+	}
+}
+
 // Observe records one response and returns its stagnation event.
 func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	if t == nil {
@@ -159,6 +178,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	}
 	key := EndpointKey{
 		TaskID:   strings.TrimSpace(s.TaskID),
+		IntentID: s.IntentID,
 		Host:     strings.ToLower(strings.TrimSpace(s.Host)),
 		Method:   strings.ToUpper(strings.TrimSpace(s.Method)),
 		Template: strings.TrimSpace(s.Template),
@@ -208,7 +228,8 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		return ev
 	}
 
-	if s.StatusCode == 200 && ep.lastStatus == 200 && ep.current.Skeleton == s.Skeleton {
+	oracleStatus := (s.StatusCode >= 200 && s.StatusCode < 300) || (s.StatusCode >= 400 && s.StatusCode < 600)
+	if oracleStatus && s.StatusCode == ep.lastStatus && ep.current.Skeleton == s.Skeleton {
 		delta := CompactOKValues(ep.lastBody, s.Body, s.ContentType)
 		delta.PreviousExchangeID = ep.lastExchangeID
 		ev.Delta = delta
@@ -219,8 +240,8 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 			delta.Truncated = true
 		}
 		if len(delta.ChangedFields) > 0 || delta.Truncated {
-			// A changing or incompletely comparable 200 value is a live oracle:
-			// reset the streak and let the worker continue instead of blocking it.
+			// A changing or incompletely comparable 2xx/4xx/5xx value is a live
+			// oracle: reset the streak and let the worker continue instead of blocking it.
 			t.nextGen++
 			ep.gen = t.nextGen
 			ev.OracleChanged = true

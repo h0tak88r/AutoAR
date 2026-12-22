@@ -18,6 +18,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/evidence"
 	"github.com/Autumn-27/artex/evidence/exportverify"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -526,5 +527,47 @@ func TestFindingsZipLongNonASCIINameStaysUTF8(t *testing.T) {
 	entry := archive.File[0]
 	if entry.NonUTF8 || !utf8.ValidString(entry.Name) || !strings.HasPrefix(entry.Name, "high_跨站脚本") || !strings.HasSuffix(entry.Name, ".md") {
 		t.Fatalf("entry name %q (NonUTF8=%v)", entry.Name, entry.NonUTF8)
+	}
+}
+
+func TestScopedFindingRecorderTrafficScopeForTask(t *testing.T) {
+	tr, err := traffic.Open(filepath.Join(t.TempDir(), "traffic"), ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+
+	const exID = "1700000000-0777"
+	reqHead := "POST /reset/TopSecretToken99 HTTP/1.1\r\nHost: app.example.test\r\nCookie: sid=SECRET_COOKIE_777\r\nAuthorization: Bearer SECRET_BEARER_888\r\n\r\n"
+	if _, err := tr.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES(?,1,'app.example.test','POST','/reset/TopSecretToken99','https://app.example.test/reset/TopSecretToken99',403,'application/json',0,0,'','42')`, exID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tr.DB().Exec(`INSERT INTO exchange_bodies(id,req_head,resp_head,req_body,resp_body) VALUES(?,?,'HTTP/1.1 403 Forbidden','','')`, exID, reqHead); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := scopedFindingRecorder{Store: evidence.New(nil, tr, filepath.Join(t.TempDir(), "evidence"))}
+	sc, found, err := rec.TrafficScopeForTask(context.Background(), 42, exID)
+	if err != nil || !found {
+		t.Fatalf("TrafficScopeForTask(42) = (%+v, %v, %v), want found", sc, found, err)
+	}
+	if !strings.HasPrefix(sc.Principal, "auth:") || sc.Method != "POST" || sc.Status != 403 || sc.Host != "app.example.test" {
+		t.Fatalf("unexpected scope: %+v", sc)
+	}
+	if strings.Contains(sc.RouteTemplate, "TopSecretToken99") || !strings.Contains(sc.RouteTemplate, "[redacted]") {
+		t.Fatalf("secret path segment leaked: %q", sc.RouteTemplate)
+	}
+	for _, s := range []string{sc.Label(), sc.Principal, sc.Host, sc.RouteTemplate} {
+		for _, sec := range []string{"SECRET_COOKIE_777", "SECRET_BEARER_888", "TopSecretToken99"} {
+			if strings.Contains(s, sec) {
+				t.Fatalf("secret %q leaked in %q", sec, s)
+			}
+		}
+	}
+
+	// Foreign task must be rejected.
+	_, foundOther, err := rec.TrafficScopeForTask(context.Background(), 99, exID)
+	if err != nil || foundOther {
+		t.Fatalf("foreign task lookup = (%v, %v), want (false, nil)", foundOther, err)
 	}
 }

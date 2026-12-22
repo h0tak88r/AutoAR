@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/notify"
 )
 
 // taskStartReq is the part of a create request that a task must have before its
@@ -17,9 +16,11 @@ import (
 type taskStartReq struct {
 	Constraints []taskConstraintReq `json:"constraints,omitempty"`
 	Scope       []taskScopeReq      `json:"scope,omitempty"`
-	// Credentials: test accounts declared at creation (#3). An empty password means
-	// "agent generates": the agent registers that account and records it back.
-	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// KnownHosts is what AutoAR knows about the hosts of the task: its first agent finds
+	// them among the assets.
+	KnownHosts []db.KnownHost `json:"known_hosts,omitempty"`
+	// SignupGrant lets the task sign up with the Gmail connected to AutoAR (autoar_signup.go).
+	SignupGrant string `json:"signup_grant,omitempty"`
 }
 
 type taskConstraintReq struct {
@@ -70,7 +71,7 @@ func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 			return fmt.Errorf("constraint not saved: %w", err)
 		}
 	}
-	if len(in.Scope) > 0 && s.m.Assets() == nil {
+	if len(in.Scope)+len(in.KnownHosts) > 0 && s.m.Assets() == nil {
 		return errors.New("asset store not enabled")
 	}
 	for _, g := range in.Scope {
@@ -78,14 +79,14 @@ func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 			return fmt.Errorf("invalid scope entry %s: %w", g.Value, err)
 		}
 	}
-	for _, c := range in.Credentials {
-		if notify.IsMasked(c.Password) {
-			return fmt.Errorf("invalid credential for %s: the password is a masked placeholder", c.Domain)
+	if len(in.KnownHosts) > 0 {
+		if _, err := s.m.Assets().AddKnownHosts(id, in.KnownHosts); err != nil {
+			return fmt.Errorf("known hosts not saved: %w", err)
 		}
-		if _, err := s.m.PG().UpsertTaskCredential(id, db.TaskCredentialInput{
-			Domain: c.Domain, Username: c.Username, Password: c.Password, Source: "user", Note: c.Note,
-		}); err != nil {
-			return fmt.Errorf("invalid credential for %s: %w", c.Domain, err)
+	}
+	if in.SignupGrant != "" {
+		if err := s.m.PG().SetTaskSignupGrant(id, in.SignupGrant); err != nil {
+			return fmt.Errorf("the permission to sign up was not saved: %w", err)
 		}
 	}
 	return nil

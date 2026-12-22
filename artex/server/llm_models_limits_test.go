@@ -40,6 +40,24 @@ func TestLLMModelsTokenLimits(t *testing.T) {
 			}}`,
 		},
 		{
+			"nested limit object (models.dev / OpenCode gateway shape)",
+			`{"object":"data","data":[
+				{"id":"glm-5.3","limit":{"context":1000000,"output":131072},"cost":{"input":1.4}},
+				{"id":"grok-4.7","limit":{"context":500000,"output":500000}},
+				{"id":"bad-limit","limit":"not-an-object"},
+				{"id":"empty-limit","limit":{}},
+				{"id":"flat-wins","context_window":128000,"limit":{"context":1000000,"output":8192}},
+				{"id":"limit-beats-top","limit":{"context":262144},"top_provider":{"context_length":4096,"max_completion_tokens":1024}},
+				{"id":"","limit":{"context":8192}}
+			]}`,
+			`{"ok":true,"models":["glm-5.3","grok-4.7","bad-limit","empty-limit","flat-wins","limit-beats-top"],"limits":{
+				"glm-5.3":{"context_window":1000000,"max_output_tokens":131072},
+				"grok-4.7":{"context_window":500000,"max_output_tokens":500000},
+				"flat-wins":{"context_window":128000,"max_output_tokens":8192},
+				"limit-beats-top":{"context_window":262144,"max_output_tokens":1024}
+			}}`,
+		},
+		{
 			"omit limits when unknown",
 			`{"data":[{"id":"a"},{"id":"b","max_tokens":4096,"max_input_tokens":8192},{"id":"a"}]}`,
 			`{"ok":true,"models":["a","b","a"]}`,

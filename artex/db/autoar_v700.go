@@ -2,23 +2,23 @@ package db
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"slices"
 	"strings"
 )
 
-// v7.0.0 of AutoAR kept texts, tool bindings and skills of its own for the agents in
-// the database. SeedTool and SetUpAutoAR put ARTEX's back where a row still is as
-// v7.0.0 left it. What an admin changed stays.
+// The texts of the agents are in the database, where an admin can change them. SeedTool
+// and SetUpAutoAR bring those of an earlier version up to date and leave an admin's.
+// v7.0.0 also had tool bindings and skills of its own, which SetUpAutoAR takes back.
 
-// v700Texts are the tool descriptions, tool schemas and prompts of v7.0.0 that read
-// otherwise now: the first 16 digits of the SHA-256 of each, a schema as Postgres prints it.
-var v700Texts = strings.Fields(`
-dd02cbd493a897c8 d89517958e2f4ecd ecb4d214807444da 76d3d622c3bb8b46 2b0f4e2b7c889d45
-d23ad88114d1f99a 9507720ded61e4b3 454384fde024aed5 d5ed771d618c1554 a85aaa2e4e1163f9
-70df8ddcc585dadb f92f1da80bc750ac d478d2c4605a1a0e 4cc2b3e221e846c0 c480c227e150d6f9
-ddb89358dba95c8d 43c3aa8018768da9 78c520d0704041eb 32a23807ddc09139
-`)
+// earlierTexts are the tool descriptions, tool schemas and prompts of earlier versions
+// that read otherwise now: the first 16 digits of the SHA-256 of each, a schema as
+// Postgres prints it. scripts/record-original.sh adds to them.
+var earlierTexts = strings.Fields(earlierTextsFile)
+
+//go:embed earlier-texts.txt
+var earlierTextsFile string
 
 // hashOf is that number for a text in SQL.
 func hashOf(text string) string {
@@ -38,8 +38,9 @@ var (
 	}
 )
 
-// SetUpAutoAR prepares the agents for AutoAR: the browser is on, and nothing of v7.0.0
-// is left. prompts are the built-in prompts by agent key. It works once per database.
+// SetUpAutoAR prepares the agents for AutoAR: their prompts are up to date, and once per
+// database the browser is switched on and what v7.0.0 left is removed. prompts are the
+// built-in prompts by agent key.
 func (d *DB) SetUpAutoAR(prompts map[string]string) error {
 	for key, text := range prompts {
 		a, err := d.GetAgentByKey(key)
@@ -54,7 +55,7 @@ func (d *DB) SetUpAutoAR(prompts map[string]string) error {
 			return err
 		}
 		sum := sha256.Sum256([]byte(have))
-		if slices.Contains(v700Texts, hex.EncodeToString(sum[:8])) {
+		if slices.Contains(earlierTexts, hex.EncodeToString(sum[:8])) {
 			if _, err := d.ResetPromptToDefault(a.ID, text); err != nil {
 				return err
 			}

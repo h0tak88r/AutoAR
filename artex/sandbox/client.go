@@ -154,6 +154,8 @@ func (c *Client) doOnce(ctx context.Context, method, path string, raw []byte, ou
 			return fmt.Errorf("%w: %s", ErrNotFound, msg)
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", ErrDockerUnavailable, msg)
+		case http.StatusGone:
+			return fmt.Errorf("%w: %s", ErrWorkerReplaced, msg)
 		default:
 			return fmt.Errorf("%w: %w", ErrRunnerUnavailable, &runnerStatusError{code: resp.StatusCode, msg: msg})
 		}

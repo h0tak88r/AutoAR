@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,8 +16,10 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
+	"github.com/Autumn-27/artex/traffic"
 )
 
 func TestBuildScopePolicy(t *testing.T) {
@@ -128,6 +131,17 @@ func TestNoHuntWithoutScopeGuard(t *testing.T) {
 	t.Setenv(envScopeGuard, "")
 	if g, problem := StartScopeGuard(sandbox.ModeRequired, ExecPrivilege{}, "127.0.0.1:8788"); g != nil || problem != "" {
 		t.Errorf("one container per hunt: guard %v, problem %q", g, problem)
+	}
+}
+
+func TestGuardClosesTheCallbackListener(t *testing.T) {
+	t.Setenv(oob.EnvHTTPAddr, " 127.0.0.1:8790")
+	if got := enginePorts([]string{":8787", ""}); !slices.Equal(got, []uint16{8787, 8790}) {
+		t.Errorf("closed to commands: %v, want 8787 and 8790", got)
+	}
+	t.Setenv(oob.EnvHTTPAddr, "")
+	if got := enginePorts([]string{":8787", ""}); !slices.Equal(got, []uint16{8787}) {
+		t.Errorf("without a listener: %v, want 8787", got)
 	}
 }
 
@@ -317,6 +331,29 @@ func TestChatBehindTheGuardAsksForItsHosts(t *testing.T) {
 	defer agent.SetNetworkGuard(nil)
 	if !g.s.chatAsks(chat) || g.s.chatAsks(retest) {
 		t.Errorf("behind the guard: chat %v, retest %v, want true and false", g.s.chatAsks(chat), g.s.chatAsks(retest))
+	}
+}
+
+// The original opens a proxy without a password for the browser of a hunt. It would lead
+// past the guard: every run reaches this address.
+func TestNoOpenBrowserProxyBehindTheGuard(t *testing.T) {
+	tr, err := traffic.Open(filepath.Join(t.TempDir(), "traffic"), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close(); agent.SetNetworkGuard(nil) })
+	s := &Server{m: &Manager{traffic: tr, trafficOn: true}}
+	for _, guarded := range []bool{false, true} {
+		if guarded {
+			agent.SetNetworkGuard(&agent.NetworkGuard{})
+		}
+		bp, err := s.browserProxyForTask("42")
+		if err != nil || (bp == nil) != guarded {
+			t.Errorf("guard %t: proxy %v, %v", guarded, bp, err)
+		}
+		if bp != nil {
+			_ = bp.Close()
+		}
 	}
 }
 
@@ -686,5 +723,41 @@ func TestChatAsksForWhatTheGuardRefuses(t *testing.T) {
 		if res.Code != "" || got != want {
 			t.Errorf("%s: asks for %q %+v, want %q", command, got, res, want)
 		}
+	}
+}
+
+// A hunt types and runs what it likes in the open page of its own browser: the guard
+// decides where that connects, and no person is asked. A browser that an admin entered
+// under the same name runs elsewhere, and its calls are read as before.
+func TestHuntWritesHostsIntoItsBrowserUnasked(t *testing.T) {
+	g := newGateServer(t)
+	g.s.scopeGuard = &scopeguard.Guard{}
+	g.s.startScopeGuard()
+	t.Cleanup(func() { g.s.scopeGuard = nil; g.s.startScopeGuard() })
+	if _, err := g.m.pg.Exec(`BEGIN; DELETE FROM mcp_servers WHERE name='browser'; INSERT INTO mcp_servers(name,transport,command,args,enabled)
+VALUES('browser','stdio','npx','["@playwright/mcp"]',true); COMMIT`); err != nil {
+		t.Fatal(err)
+	}
+	scope := intercept.TargetScope{TaskID: g.newTask(t, db.TaskCreateOptions{}).ID, Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: g.m.interceptor}
+	asks := func(tool, params string) int {
+		t.Helper()
+		reqs, res := g.m.interceptor.CheckTargets(t.Context(), scope, "ExecuteExtraTool", []byte(`{"tool_name":"mcp__browser__browser_`+tool+`","params":`+params+`}`))
+		if res.Code != "" {
+			t.Fatalf("%s: %+v", tool, res)
+		}
+		return len(reqs)
+	}
+	const typed = `{"target":"e5","text":"https://made-up.invalid/"}`
+	if n := asks("type", typed); n != 0 {
+		t.Errorf("typing an address asks a person %d times", n)
+	}
+	if n := asks("navigate", `{"url":"https://made-up.invalid/"}`); n != 1 {
+		t.Errorf("opening it asks %d times, want 1", n)
+	}
+	if _, err := g.m.pg.Exec(`UPDATE mcp_servers SET transport='http', url='https://browser.example.com/mcp' WHERE name='browser'`); err != nil {
+		t.Fatal(err)
+	}
+	if n := asks("type", typed); n != 1 {
+		t.Errorf("a browser elsewhere asks %d times, want 1", n)
 	}
 }

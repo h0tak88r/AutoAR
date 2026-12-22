@@ -1,5 +1,7 @@
 "use client";
 
+import { type ComponentProps, useState } from "react";
+
 import { CheckIcon } from "lucide-react";
 
 import { Input } from "@/components/ui/input";
@@ -27,6 +29,28 @@ function inputType(kind: FieldKind): "text" | "password" | "number" {
   if (kind === "password") return "password";
   if (kind === "number") return "number";
   return "text";
+}
+
+type ChannelSelectProps = Pick<ComponentProps<typeof Select>, "children" | "disabled" | "value" | "onValueChange"> & {
+  id: string;
+  label: string;
+};
+
+// A label forwards a click without a pointerdown. After a mouse selection Radix
+// only focuses the trigger on that click, so open the list explicitly as well.
+export function ChannelSelect({ id, label, children, ...props }: ChannelSelectProps) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Label htmlFor={id}>{label}</Label>
+      <Select {...props} open={open} onOpenChange={setOpen}>
+        <SelectTrigger id={id} onClick={() => setOpen(true)}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>{children}</SelectContent>
+      </Select>
+    </>
+  );
 }
 
 // ConfigField renders the control matching a field definition.
@@ -65,19 +89,13 @@ export function ConfigField({
   if (def.kind === "select") {
     return (
       <div className="grid gap-2">
-        <Label>{def.label}</Label>
-        <Select value={raw || def.options?.[0]?.value} onValueChange={onChange}>
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(def.options ?? []).map((o) => (
-              <SelectItem key={o.value} value={o.value}>
-                {o.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <ChannelSelect id={id} label={def.label} value={raw || def.options?.[0]?.value} onValueChange={onChange}>
+          {(def.options ?? []).map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {o.label}
+            </SelectItem>
+          ))}
+        </ChannelSelect>
       </div>
     );
   }

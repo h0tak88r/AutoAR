@@ -1044,7 +1044,7 @@ func (s *slot) serveSOCKS(c *peeked) {
 			s.refuse(t.host, t.port, "socks5", err)
 			reply(2)
 		} else {
-			reply(5)
+			reply(sandbox.DialReplyCode(err))
 		}
 		c.Close()
 		return

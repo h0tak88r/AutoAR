@@ -32,7 +32,7 @@ func TestTaskReportTruncationPreservesFenceDelimiters(t *testing.T) {
 		{"backtick in opening info is not a fence", "```not`a-fence\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := "## Evidence\n\n" + tc.prefix + strings.Repeat("captured payload\n", reportMaxReportBytes)
+			body := "#### Evidence\n\n" + tc.prefix + strings.Repeat("captured payload\n", reportMaxReportBytes)
 			md := Markdown(Input{
 				Title:    "fence truncation",
 				Findings: []*db.Node{reportNode(1, "high", "first finding"), reportNode(2, "low", "later finding")},

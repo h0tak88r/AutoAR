@@ -29,18 +29,50 @@ const (
 	syncDefaultPage    = 100
 )
 
-// findMCPByName returns the MCP server row with the given name, or nil.
+// findMCPByName returns the best matching MCP server row for name (case-insensitive),
+// preferring configured/enabled rows over an empty seeded placeholder, or nil.
 func (s *Server) findMCPByName(name string) (*db.MCPServer, error) {
 	all, err := s.m.pg.ListMCP()
 	if err != nil {
 		return nil, err
 	}
+	return selectMCPByName(all, name), nil
+}
+
+// selectMCPByName picks the best case-insensitive match for name from all.
+// When both a seeded empty placeholder ("ScopeSentry") and a user-created
+// variant ("scopesentry") exist, a configured and enabled row wins; ties break
+// in favor of an exact name match.
+func selectMCPByName(all []*db.MCPServer, name string) *db.MCPServer {
+	target := strings.TrimSpace(name)
+	if target == "" {
+		return nil
+	}
+	var best *db.MCPServer
+	bestRank := -1
 	for _, m := range all {
-		if m.Name == name {
-			return m, nil
+		if m == nil || !strings.EqualFold(strings.TrimSpace(m.Name), target) {
+			continue
+		}
+		configured := strings.TrimSpace(m.URL) != "" && envHasValue(m.Env)
+		rank := 0
+		switch {
+		case configured && m.Enabled:
+			rank = 6
+		case configured:
+			rank = 4
+		case strings.TrimSpace(m.URL) != "":
+			rank = 2
+		}
+		if m.Name == target {
+			rank++
+		}
+		if rank > bestRank {
+			best = m
+			bestRank = rank
 		}
 	}
-	return nil, nil
+	return best
 }
 
 // scopeSentryClient dials the configured ScopeSentry MCP (http transport). The env

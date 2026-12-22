@@ -457,10 +457,6 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1`, taskID).Scan(&current); err != nil {
 		return 0, false, err
 	}
-	if current >= MaxFrontierCellsPerTask {
-		return 0, true, tx.Commit()
-	}
-
 	validSurfaces, validRiskAreas := normalizeFrontierSeedInputs(surfaces, riskAreas)
 	if len(validSurfaces) == 0 || len(validRiskAreas) == 0 {
 		return 0, false, tx.Commit()
@@ -476,8 +472,34 @@ func (s *AssetStore) SeedCoverageFrontier(taskID int64, surfaces []frontierSurfa
 		requiresDevice[i] = sf.RequiresDevice
 		assetIDs[i] = sf.AssetID
 	}
+	var missing int
+	if err := tx.QueryRow(`
+WITH candidates AS (
+    SELECT DISTINCT sf.surface, sf.vector, ra.risk_area
+    FROM unnest($2::text[], $3::text[]) AS sf(surface, vector)
+    CROSS JOIN unnest($4::text[]) AS ra(risk_area)
+)
+SELECT COUNT(*)
+FROM candidates c
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM coverage_frontier f
+    WHERE f.task_id = $1
+      AND f.surface = c.surface
+      AND f.risk_area = c.risk_area
+      AND f.actor = $5
+      AND f.vector = c.vector
+)`, taskID, surfaceNames, vectorNames, validRiskAreas, normActor).Scan(&missing); err != nil {
+		return 0, false, err
+	}
+	if missing == 0 {
+		return 0, false, tx.Commit()
+	}
 	capacity := MaxFrontierCellsPerTask - current
-	candidateCount := len(surfaceNames) * len(validRiskAreas)
+	if capacity <= 0 {
+		return 0, true, tx.Commit()
+	}
+	candidateCount := missing
 	if candidateCount > capacity {
 		candidateCount = capacity
 	}
@@ -511,7 +533,7 @@ ON CONFLICT (task_id, surface, risk_area, actor, vector) DO NOTHING`,
 	}
 	added64, _ := res.RowsAffected()
 	added := int(added64)
-	capped := current+added >= MaxFrontierCellsPerTask
+	capped := missing > added
 	return added, capped, tx.Commit()
 }
 
@@ -563,9 +585,9 @@ WHERE task_id=$1 AND btrim(username)<>'' ORDER BY 1 LIMIT $2`, taskID, maxFronti
 	return actors
 }
 
-// seedFrontierMatrix seeds non-actor-scoped classes with actor="" and
+// seedFrontierCells seeds non-actor-scoped classes with actor="" and
 // actor-scoped classes across each actor returned by taskFrontierActors.
-func (s *AssetStore) seedFrontierMatrix(taskID int64, surfaces []frontierSurface, riskAreas []string) (int, bool, error) {
+func (s *AssetStore) seedFrontierCells(taskID int64, surfaces []frontierSurface, riskAreas []string) (int, bool, error) {
 	if len(surfaces) == 0 || len(riskAreas) == 0 {
 		return 0, false, nil
 	}
@@ -797,13 +819,17 @@ WHERE task_id=$1 AND intent_id=$2 AND state='running'`, taskID, intentID)
 
 // syncFrontierFromEntryTx updates (or inserts in coverage mode) the matching
 // coverage_frontier cell inside RecordCoverage's transaction. Waived cells stay
-// waived unless a vulnerability is reported.
+// waived unless a vulnerability is reported. A result that is not proven neither
+// closes nor creates a cell.
 func syncFrontierFromEntryTx(tx *sql.Tx, taskID int64, e CoverageEntry) error {
 	var mode string
 	if err := tx.QueryRow(`SELECT COALESCE(task_mode,'goal') FROM tasks WHERE id=$1`, taskID).Scan(&mode); err != nil {
 		if err == sql.ErrNoRows {
 			return nil
 		}
+		return err
+	}
+	if skip, err := leavesFrontierAlone(tx, taskID, e); err != nil || skip {
 		return err
 	}
 	nextState := FrontierStateForOutcome(e)

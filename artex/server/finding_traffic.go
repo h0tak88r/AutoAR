@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/agent"
@@ -22,6 +24,39 @@ import (
 
 func (s *Server) evidenceStore() *evidence.Store {
 	return evidence.New(s.m.pg, s.m.traffic, filepath.Join(s.m.dir, "evidence"))
+}
+
+// scopedFindingRecorder extends *evidence.Store with task-scoped VerifiedScope
+// lookup over captured proxy exchanges so debrief FALSIFIED_CLAIMS citing curl,
+// WebFetch, or wire exchanges inherit exact secret-free scopes.
+type scopedFindingRecorder struct {
+	*evidence.Store
+}
+
+func (r scopedFindingRecorder) TrafficScopeForTask(ctx context.Context, taskID int64, trafficID string) (agent.VerifiedScope, bool, error) {
+	if r.Store == nil || r.Traffic == nil || r.Traffic.DB() == nil || taskID <= 0 || strings.TrimSpace(trafficID) == "" {
+		return agent.VerifiedScope{}, false, nil
+	}
+	var host, method, rawURL, reqHead string
+	var status int
+	err := r.Traffic.DB().QueryRowContext(ctx,
+		`SELECT COALESCE(e.host, ''), COALESCE(e.method, ''), COALESCE(e.url, ''), COALESCE(e.status, 0), COALESCE(b.req_head, '')
+		 FROM exchanges e
+		 LEFT JOIN exchange_bodies b ON b.id = e.id
+		 WHERE e.id = ? AND e.task_id = ?`,
+		strings.TrimSpace(trafficID), strconv.FormatInt(taskID, 10),
+	).Scan(&host, &method, &rawURL, &status, &reqHead)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return agent.VerifiedScope{}, false, nil
+		}
+		return agent.VerifiedScope{}, false, err
+	}
+	return agent.VerifiedScopeFromCapturedExchange(host, method, rawURL, reqHead, status, agent.VerifiedModeSequential), true, nil
+}
+
+func (s *Server) taskFindingRecorder() agent.FindingRecorder {
+	return scopedFindingRecorder{Store: s.evidenceStore()}
 }
 
 // Add only new optional properties; preserve edited descriptions, existing

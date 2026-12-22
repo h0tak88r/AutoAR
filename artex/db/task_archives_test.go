@@ -120,6 +120,37 @@ func TestTaskArchiveFormatCompatibility(t *testing.T) {
 	}
 }
 
+func TestPathScopeLegacyArchive(t *testing.T) {
+	d := openTargetDB(t)
+	task := targetTask(t, d, TaskCreateOptions{})
+	id, snapshot, records := archiveTargetTask(t, d, task.ID)
+	if _, err := d.Assets().AddAgentPathScope(task.ID, "/srv/late", "read", "late"); !errors.Is(err, ErrPathScopeTaskNotFound) {
+		t.Fatalf("write to archived task: %v", err)
+	}
+	// Earlier archives left the records on the task stub.
+	delete(snapshot.Tables, "task_path_scope")
+	delete(snapshot.DataCounts, "task_path_scope")
+	if _, err := d.Exec(`UPDATE task_archives SET data_counts=data_counts-'task_path_scope' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO task_path_scope (task_id,path,access) VALUES ($1,'/srv/legacy','read')`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.QueueTaskArchiveRestore(id); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || job == nil || job.ID != id {
+		t.Fatalf("restore claim = %+v, %v", job, err)
+	}
+	if _, err := d.RestoreTaskArchiveWithLLMRecords(id, snapshot, 0, records); err != nil {
+		t.Fatal(err)
+	}
+	var path string
+	if err := d.QueryRow(`SELECT path FROM task_path_scope WHERE task_id=$1`, task.ID).Scan(&path); err != nil || path != "/srv/legacy" {
+		t.Fatalf("legacy path = %q, %v", path, err)
+	}
+}
+
 func TestTaskArchiveDatabaseRoundTrip(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {
@@ -228,6 +259,11 @@ VALUES ($1,true,3,17,23,9007199254740993,'expired-fixture',now()-interval '1 hou
 VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007199254740995])`, task.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.Exec(`INSERT INTO task_path_scope
+		(task_id,path,access,request_reason,decision_audit,review_claim,review_claimed_at)
+		VALUES ($1,'/srv/example','read','original','{"action":"pending"}','old-claim',now())`, task.ID); err != nil {
+		t.Fatal(err)
+	}
 	archive, err := d.QueueTaskArchive(task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -266,11 +302,25 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if bytes.Contains(snapshot.Tables["task_dreamer_state"], []byte("expired-fixture")) {
 		t.Fatal("archive retained a lease")
 	}
+	if snapshot.DataCounts["task_path_scope"] != 1 || bytes.Contains(snapshot.Tables["task_path_scope"], []byte("old-claim")) {
+		t.Fatal("expected one archived path record without its transient claim")
+	}
 	if _, err := d.Exec(`UPDATE task_dreamer_state SET input_tokens=18 WHERE task_id=$1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); !errors.Is(err, ErrTaskArchiveState) {
 		t.Fatal("compacted a stale archive", err)
+	}
+	llmRecords.Reset()
+	snapshot, err = d.SnapshotTaskArchiveWithLLMRecords(task.ID, &llmRecords)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE task_path_scope SET request_reason='updated' WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchive(archive.ID, snapshot, "/tmp/test-task.tar.zst", "abc", 100, 50); !errors.Is(err, ErrTaskArchiveState) {
+		t.Fatalf("stale path data: %v", err)
 	}
 	llmRecords.Reset()
 	snapshot, err = d.SnapshotTaskArchiveWithLLMRecords(task.ID, &llmRecords)
@@ -283,7 +333,7 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if live, err := d.GetTask(task.ID); err != nil || live != nil {
 		t.Fatalf("archived task must be hidden, got %+v, %v", live, err)
 	}
-	for _, table := range dreamerTables {
+	for _, table := range append(dreamerTables, "task_path_scope") {
 		var n int
 		if err := d.QueryRow("SELECT count(*) FROM "+table+" WHERE task_id=$1", task.ID).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s retained %d rows after compaction: %v", table, n, err)
@@ -331,6 +381,14 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	if err != nil || claimed == nil || claimed.State != Restoring {
 		t.Fatalf("restore claim = %+v, %v", claimed, err)
 	}
+	pathRows := snapshot.Tables["task_path_scope"]
+	delete(snapshot.Tables, "task_path_scope")
+	delete(snapshot.DataCounts, "task_path_scope")
+	if _, err := d.RestoreTaskArchiveWithLLMRecords(archive.ID, snapshot, 0, bytes.NewReader(llmRecords.Bytes())); !errors.Is(err, ErrTaskArchiveFormatMismatch) {
+		t.Fatalf("missing path records: %v", err)
+	}
+	snapshot.Tables["task_path_scope"] = pathRows
+	snapshot.DataCounts["task_path_scope"] = 1
 	activityRows := snapshot.Tables["task_dreamer_activity"]
 	delete(snapshot.Tables, "task_dreamer_activity")
 	for _, dropCount := range []bool{false, true} {
@@ -366,6 +424,12 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 		t.Fatalf("restored task metadata mismatch: %+v", live)
 	}
 	var restored int
+	if err := d.QueryRow(`SELECT count(*) FROM task_path_scope
+		WHERE task_id=$1 AND path='/srv/example' AND access='read' AND request_reason='updated'
+		AND decision_audit->>'action'='pending' AND reviewed_at IS NULL AND decided_by=''
+		AND NOT approved_by_operator AND review_claim='' AND review_claimed_at IS NULL`, task.ID).Scan(&restored); err != nil || restored != 1 {
+		t.Fatalf("restored path records = %d, err = %v", restored, err)
+	}
 	if err := d.QueryRow(`SELECT count(*) FROM task_dreamer_state s
 JOIN task_dreamer_activity a USING(task_id) JOIN task_dreamer_batches b USING(task_id)
 WHERE s.task_id=$1 AND s.enabled AND s.passes_today=3 AND s.input_tokens=25 AND s.output_tokens=32

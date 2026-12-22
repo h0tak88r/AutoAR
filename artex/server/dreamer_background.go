@@ -46,22 +46,23 @@ func (s *Server) startDreamer() {
 			case <-serviceCtx.Done():
 				return
 			case <-ticker.C:
-				for _, task := range s.m.List() {
+				due, err := s.m.pg.DreamerDueTaskIDs(serviceCtx)
+				if err != nil {
+					continue
+				}
+				for _, id := range due {
 					if serviceCtx.Err() != nil {
 						return
 					}
-					if !s.dreamerTaskActive(task) {
-						continue
-					}
-					id, err := strconv.ParseInt(task.ID, 10, 64)
-					if err != nil {
+					task, ok := s.m.Task(i64s(id))
+					if !ok || !s.dreamerTaskEligible(task) {
 						continue
 					}
 					claim, err := s.m.pg.ClaimDreamerPass(serviceCtx, id)
 					if err != nil || claim == nil {
 						continue
 					}
-					ctx, cancel := context.WithTimeout(s.engine.execContextFor(serviceCtx, task.ID), 2*time.Minute)
+					ctx, cancel := context.WithTimeout(s.dreamerPassContext(serviceCtx, task), 2*time.Minute)
 					stopServer := context.AfterFunc(serviceCtx, cancel)
 					s.dreamer.mu.Lock()
 					s.dreamer.taskID, s.dreamer.revision, s.dreamer.cancel = task.ID, claim.Revision, cancel
@@ -78,9 +79,22 @@ func (s *Server) startDreamer() {
 	}()
 }
 
-func (s *Server) dreamerTaskActive(t *Task) bool {
+func (s *Server) dreamerTaskEligible(t *Task) bool {
 	l := t.lifecycleSnapshot()
-	return l.Status == "running" && !l.Paused && !l.Queued && s.engine.Started(t.ID) && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+	if l.Paused || l.Queued || s.engine.IsPaused(t.ID) || s.engine.IsDeleting(t.ID) || s.engine.isSettling(t.ID) {
+		return false
+	}
+	if l.Status == "done" {
+		return true
+	}
+	return l.Status == "running" && s.engine.Started(t.ID)
+}
+
+func (s *Server) dreamerPassContext(parent context.Context, t *Task) context.Context {
+	if t.lifecycleSnapshot().Status == "done" {
+		return parent
+	}
+	return s.engine.execContextFor(parent, t.ID)
 }
 
 func (s *Server) taskDreamerSettings(w http.ResponseWriter, r *http.Request) {
@@ -299,7 +313,11 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 	if err != nil {
 		return agent.DreamerSnapshot{}, nil, err
 	}
-	out := agent.DreamerSnapshot{TaskID: id, Status: "running"}
+	status := "running"
+	if t.lifecycleSnapshot().Status == "done" {
+		status = "done"
+	}
+	out := agent.DreamerSnapshot{TaskID: id, Status: status}
 	// Fail closed if credentials cannot be loaded. Source records are projected,
 	// scrubbed and bounded before any LLM request or display persistence.
 	creds, err := s.m.pg.TaskCredentialsContext(ctx, id)

@@ -923,6 +923,64 @@ func TestSeedAutoARInterceptRules(t *testing.T) {
 	}
 }
 
+func TestSeedAutoARAskWait(t *testing.T) {
+	d, err := Open(scratchDSN(t, "seedaskwait"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	const pickle, mine = "[built-in] Unsafe deserialization", "Ask me about uploads"
+	waits := func() map[string]int {
+		t.Helper()
+		rows, err := d.Query(`SELECT name, timeout_seconds FROM intercept_rules WHERE action='ask'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		out := map[string]int{}
+		for rows.Next() {
+			var name string
+			var secs int
+			if err := rows.Scan(&name, &secs); err != nil {
+				t.Fatal(err)
+			}
+			out[name] = secs
+		}
+		return out
+	}
+	for name, secs := range waits() {
+		if secs > autoarAskWait {
+			t.Errorf("%s: an agent waits %d seconds", name, secs)
+		}
+	}
+	// An older installation: the original's half hour, and a rule of the operator's own.
+	for _, q := range []string{
+		`UPDATE intercept_rules SET timeout_seconds=1800 WHERE name='` + pickle + `'`,
+		`INSERT INTO intercept_rules(name, match_target, match_type, pattern, action, timeout_enabled, timeout_seconds, timeout_action) VALUES ('` + mine + `', 'tool_input', 'regex', 'upload', 'ask', true, 1800, 'deny')`,
+		`DELETE FROM settings WHERE key='intercept_autoar_ask_wait_v1'`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.seedAutoARAskWait(); err != nil {
+		t.Fatal(err)
+	}
+	if w := waits(); w[pickle] != autoarAskWait || w[mine] != 1800 {
+		t.Errorf("after the update: built-in %d, own rule %d", w[pickle], w[mine])
+	}
+	// Half an hour that the operator chooses later stays.
+	if _, err := d.Exec(`UPDATE intercept_rules SET timeout_seconds=1800 WHERE name=$1`, pickle); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedAutoARAskWait(); err != nil {
+		t.Fatal(err)
+	}
+	if w := waits(); w[pickle] != 1800 {
+		t.Errorf("the operator's time became %d", w[pickle])
+	}
+}
+
 func TestDeleteCriticalDirsPattern(t *testing.T) {
 	re := regexp.MustCompile(deleteCriticalDirsPattern)
 

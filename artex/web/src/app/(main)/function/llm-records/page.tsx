@@ -344,12 +344,12 @@ export default function LLMRecordsPage() {
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-52 max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={t("Search Session ID...")}
             value={session}
             onChange={(e) => dispatch({ type: "sessionChanged", session: e.target.value })}
-            className="h-8 pl-8"
+            className="h-8 ps-8"
           />
         </div>
         <Input
@@ -371,7 +371,7 @@ export default function LLMRecordsPage() {
               tasks.map((t) => (
                 <SelectItem key={t.task_id} value={t.task_id}>
                   <span className="font-mono">#{t.task_id}</span>
-                  <span className="ml-2 text-muted-foreground"> ({t.count})</span>
+                  <span className="ms-2 text-muted-foreground"> ({t.count})</span>
                 </SelectItem>
               ))
             )}
@@ -428,7 +428,7 @@ export default function LLMRecordsPage() {
           </div>
         )}
 
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+        <div className="ms-auto flex items-center gap-2 text-xs text-muted-foreground">
           <span className="tabular-nums">
             {rangeStart}–{rangeEnd} / {total}
           </span>
@@ -570,7 +570,7 @@ export default function LLMRecordsPage() {
               <Button
                 variant={showRaw ? "secondary" : "ghost"}
                 size="sm"
-                className="ml-auto h-7 shrink-0 text-xs"
+                className="ms-auto h-7 shrink-0 text-xs"
                 disabled={!hasRaw}
                 title={
                   hasRaw
@@ -588,7 +588,7 @@ export default function LLMRecordsPage() {
             {/* Request / Response split */}
             <div className="grid min-h-0 flex-1 grid-cols-2 divide-x">
               <div className="flex min-h-0 min-w-0 flex-col">
-                <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
+                <div className="flex items-center gap-2 border-b py-0.5 pe-1.5 ps-3 text-[11px] font-medium text-muted-foreground">
                   <span>{showRaw ? t("Request · raw") : t("Request")}</span>
                   <CopyButton text={reqText || ""} />
                 </div>
@@ -597,7 +597,7 @@ export default function LLMRecordsPage() {
                 </ScrollToEndArea>
               </div>
               <div className="flex min-h-0 min-w-0 flex-col">
-                <div className="flex items-center gap-2 border-b py-0.5 pr-1.5 pl-3 text-[11px] font-medium text-muted-foreground">
+                <div className="flex items-center gap-2 border-b py-0.5 pe-1.5 ps-3 text-[11px] font-medium text-muted-foreground">
                   <span>{showRaw ? t("Response · raw (SSE)") : t("Response")}</span>
                   <CopyButton text={respText || ""} />
                 </div>

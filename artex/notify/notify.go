@@ -33,6 +33,7 @@ const (
 	KindEmail    = "email"    // SMTP email
 	KindSlack    = "slack"    // Slack Incoming Webhook
 	KindTeams    = "teams"    // Microsoft Teams Workflows webhook
+	KindLine     = "line"     // LINE Messaging API (push)
 )
 
 // Event kinds, corresponding to notification_events.kind.

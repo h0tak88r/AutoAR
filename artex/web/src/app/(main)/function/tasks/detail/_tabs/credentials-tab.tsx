@@ -3,7 +3,9 @@
 import * as React from "react";
 
 import { PlusIcon, TrashIcon } from "lucide-react";
+import { toast } from "sonner";
 
+import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,12 +16,14 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 
+import { SavedAccounts } from "../_components/saved-accounts";
 import { credentialsTabReducer, initialCredentialsTabState } from "../_state/credentials-tab.reducer";
 
 // Credentials tab (#3): the task's test accounts — user-declared (program alias
 // accounts) and agent-recorded (accounts the workers registered themselves).
 // Passwords are masked server-side and never sent to the browser.
-export function CredentialsTab({ taskId }: { taskId: string }) {
+// offerSaved lets the admin add accounts that are saved in AutoAR.
+export function CredentialsTab({ taskId, offerSaved }: { taskId: string; offerSaved: boolean }) {
   const [state, dispatch] = React.useReducer(credentialsTabReducer, initialCredentialsTabState);
   const { items, error, form } = state;
   const adding = state.requests.add.pending;
@@ -30,7 +34,12 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
       .taskCredentials(taskId)
       .then((r) => dispatch({ type: "listLoaded", items: r }))
       .catch((e) => dispatch({ type: "failed", error: (e as Error).message }));
-  }, [taskId]);
+    if (!offerSaved) return;
+    api
+      .savedTaskAccounts(taskId)
+      .then((accounts) => dispatch({ type: "savedLoaded", accounts }))
+      .catch((e) => dispatch({ type: "savedFailed", error: (e as Error).message }));
+  }, [taskId, offerSaved]);
 
   React.useEffect(() => {
     load();
@@ -57,7 +66,20 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
     }
   }
 
+  async function addSaved(id: number) {
+    dispatch({ type: "request/started", key: "add" });
+    try {
+      await api.addSavedTaskAccount(taskId, id);
+      load();
+    } catch (e) {
+      toast.error((e as Error).message); // the next poll clears the error line
+    } finally {
+      dispatch({ type: "request/finished", key: "add" });
+    }
+  }
+
   async function remove(id: number) {
+    if (!(await confirmDelete(items?.find((c) => c.id === id)?.username ?? ""))) return;
     try {
       await api.deleteTaskCredential(taskId, id);
       load();
@@ -100,7 +122,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
                 <Badge variant={c.source === "agent" ? "secondary" : "outline"}>
                   {c.source === "agent" ? t("agent-recorded") : t("declared")}
                 </Badge>
-                <div className="ml-auto flex items-center gap-1">
+                <div className="ms-auto flex items-center gap-1">
                   <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
                     {c.password === "" ? t("— agent generates —") : t("stored, hidden")}
                   </code>
@@ -118,6 +140,9 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
               </div>
             ))}
           </div>
+        )}
+        {offerSaved && (
+          <SavedAccounts accounts={state.saved} error={state.savedError} disabled={adding} onAdd={addSaved} />
         )}
         <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
           <Input

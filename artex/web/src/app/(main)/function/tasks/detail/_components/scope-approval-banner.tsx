@@ -143,7 +143,7 @@ export function ScopeApprovalBanner({ taskId }: { taskId: string }) {
         {pending.map((target) => (
           <span
             key={target.key}
-            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/60 py-0.5 pr-0.5 pl-1.5"
+            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/60 py-0.5 pe-0.5 ps-1.5"
           >
             <span className="font-mono">{target.label}</span>
             <Button

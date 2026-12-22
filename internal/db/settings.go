@@ -23,6 +23,16 @@ func SetSetting(key, value string) error {
 	return dbInstance.SetSetting(key, value)
 }
 
+// ReplaceSetting changes a setting only while it still holds old: a save or a delete
+// that came in between stays.
+func ReplaceSetting(key, old, value string) error {
+	c, err := triageDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE settings SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND value = ?`, value, key, old)
+}
+
 // GetAllSettings returns all settings as a key→value map.
 func GetAllSettings() (map[string]string, error) {
 	if err := Init(); err != nil {

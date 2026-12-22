@@ -34,11 +34,12 @@ type Debrief struct {
 
 // DebriefClaim is one falsified hypothesis.
 type DebriefClaim struct {
-	Claim        string   `json:"claim"`
-	Evidence     string   `json:"evidence,omitempty"`
-	ExchangeIDs  []string `json:"exchange_ids,omitempty"`
-	ScopeWarning string   `json:"scope_warning,omitempty"`
-	invalid      bool
+	Claim          string          `json:"claim"`
+	Evidence       string          `json:"evidence,omitempty"`
+	ExchangeIDs    []string        `json:"exchange_ids,omitempty"`
+	ScopeWarning   string          `json:"scope_warning,omitempty"`
+	VerifiedScopes []VerifiedScope `json:"verified_scopes,omitempty"`
+	invalid        bool
 }
 
 // DebriefDelta is one observed state change on an endpoint or parameter.
@@ -544,7 +545,7 @@ func ParseDebrief(text string) (Debrief, bool) {
 	return d, true
 }
 
-func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRecorder, a db.Activity) db.Activity {
+func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRecorder, a db.Activity, session ...*db.ExplorationStore) db.Activity {
 	if a.Kind != "result" {
 		return a
 	}
@@ -561,15 +562,35 @@ func attachDebriefMetadata(ctx context.Context, taskID int64, recorder FindingRe
 	}
 	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	d = verifyDebriefTraffic(checkCtx, taskID, recorder, d)
+	var intentID int64
+	if a.NodeID != nil && *a.NodeID > 0 {
+		intentID = *a.NodeID
+	}
+	d = verifyDebriefTrafficForIntent(checkCtx, taskID, intentID, recorder, d, session...)
 	a.Metadata = mergeDebriefMetadata(a.Metadata, d)
 	return a
 }
 
-func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRecorder, d Debrief) Debrief {
+func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRecorder, d Debrief, session ...*db.ExplorationStore) Debrief {
+	return verifyDebriefTrafficForIntent(ctx, taskID, 0, recorder, d, session...)
+}
+
+func verifyDebriefTrafficForIntent(ctx context.Context, taskID, intentID int64, recorder FindingRecorder, d Debrief, session ...*db.ExplorationStore) Debrief {
 	var checker TaskTrafficCaptureChecker
+	var scopeLookup TaskTrafficScopeLookup
 	if recorder != nil {
 		checker, _ = recorder.(TaskTrafficCaptureChecker)
+		scopeLookup, _ = recorder.(TaskTrafficScopeLookup)
+	}
+	var ts *db.ExplorationStore
+	if len(session) > 0 && session[0] != nil {
+		ts = session[0]
+	}
+	scopeByExchange := map[string]VerifiedScope{}
+	if ts != nil {
+		for id, scope := range sessionScopesFromStore(ts, 600) {
+			scopeByExchange[id] = scope
+		}
 	}
 	verified := map[string]bool{}
 	rejectedIDs := map[string]struct{}{}
@@ -582,6 +603,13 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 			exists, err := checker.TrafficExistsForTask(ctx, taskID, id)
 			if err == nil {
 				ok = exists
+			}
+		}
+		if ok && scopeLookup != nil && taskID > 0 {
+			if _, exists := scopeByExchange[id]; !exists {
+				if scope, found, err := scopeLookup.TrafficScopeForTask(ctx, taskID, id); err == nil && found {
+					scopeByExchange[id] = scope
+				}
 			}
 		}
 		verified[id] = ok
@@ -608,14 +636,15 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 		ObservedDeltas:  []DebriefDelta{},
 		AdjacentPivots:  []DebriefPivot{},
 	}
-	for _, c := range d.FalsifiedClaims {
-		ids, drop := verify(c.ExchangeIDs, c.invalid)
-		if drop {
-			out.ExcludedEntries++
-			continue
+	// Verify deltas and pivots first so all verified exchange IDs cited anywhere
+	// in this debrief are resolved into scopeByExchange before scoping claims.
+	var debriefScopes []VerifiedScope
+	collectVerified := func(ids []string) {
+		for _, id := range ids {
+			if sc, ok := scopeByExchange[id]; ok {
+				debriefScopes = append(debriefScopes, sc)
+			}
 		}
-		c.ExchangeIDs = ids
-		out.FalsifiedClaims = append(out.FalsifiedClaims, c)
 	}
 	for _, delta := range d.ObservedDeltas {
 		ids, drop := verify(delta.ExchangeIDs, delta.invalid)
@@ -624,6 +653,7 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 			continue
 		}
 		delta.ExchangeIDs = ids
+		collectVerified(ids)
 		out.ObservedDeltas = append(out.ObservedDeltas, delta)
 	}
 	for _, p := range d.AdjacentPivots {
@@ -633,7 +663,48 @@ func verifyDebriefTraffic(ctx context.Context, taskID int64, recorder FindingRec
 			continue
 		}
 		p.ExchangeIDs = ids
+		collectVerified(ids)
 		out.AdjacentPivots = append(out.AdjacentPivots, p)
+	}
+	survivingClaims := make([]DebriefClaim, 0, len(d.FalsifiedClaims))
+	for _, c := range d.FalsifiedClaims {
+		ids, drop := verify(c.ExchangeIDs, c.invalid)
+		if drop {
+			out.ExcludedEntries++
+			continue
+		}
+		c.ExchangeIDs = ids
+		collectVerified(ids)
+		survivingClaims = append(survivingClaims, c)
+	}
+
+	var intentCandidates []VerifiedScope
+	if ts != nil && intentID > 0 {
+		// Use only exchange-backed executed wire observations for this intent
+		// (never observation-only fallbacks from unverified facts), and avoid
+		// truncating before the uniqueness check.
+		for _, ob := range sessionScopeObservationsForFact(ts, intentID, 0) {
+			intentCandidates = append(intentCandidates, ob.Scope)
+		}
+		intentCandidates = dedupeVerifiedScopes(intentCandidates, 0)
+	}
+
+	for _, c := range survivingClaims {
+		var scopes []VerifiedScope
+		for _, id := range c.ExchangeIDs {
+			if scope, ok := scopeByExchange[id]; ok {
+				scopes = append(scopes, scope)
+			}
+		}
+		scopes = dedupeVerifiedScopes(scopes, 4)
+		if len(scopes) == 0 && len(debriefScopes) > 0 {
+			scopes = matchDebriefClaimScopes(c.Claim, c.Evidence, debriefScopes, intentID == 0 && len(c.ExchangeIDs) == 0)
+		}
+		if len(scopes) == 0 && len(intentCandidates) > 0 {
+			scopes = matchDebriefClaimScopes(c.Claim, c.Evidence, intentCandidates, true)
+		}
+		c.VerifiedScopes = scopes
+		out.FalsifiedClaims = append(out.FalsifiedClaims, c)
 	}
 	out.ExcludedExchangeIDs = len(rejectedIDs)
 	return out
@@ -694,6 +765,10 @@ func formatDebriefSummary(d *Debrief) string {
 				b.WriteString(c.Evidence)
 			}
 			writeIDs(c.ExchangeIDs)
+			if len(c.VerifiedScopes) > 0 {
+				b.WriteString(" ")
+				b.WriteString(formatVerifiedScopes(c.VerifiedScopes))
+			}
 			if c.ScopeWarning != "" {
 				b.WriteString(" ")
 				b.WriteString(debriefLocalOnlyTag)

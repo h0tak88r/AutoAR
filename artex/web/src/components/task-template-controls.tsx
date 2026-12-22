@@ -213,13 +213,13 @@ function TaskTemplateManager({
             </SheetDescription>
           </SheetHeader>
           <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
-            <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
+            <div className="flex min-h-0 flex-col border-b p-3 lg:border-e lg:border-b-0">
               <Button type="button" variant="outline" className="w-full" onClick={startNew}>
                 <PlusIcon data-icon="inline-start" />
                 {t("Create template")}
               </Button>
               <ScrollArea className="mt-2 max-h-44 lg:max-h-none lg:flex-1">
-                <div className="flex flex-col gap-1 pr-2">
+                <div className="flex flex-col gap-1 pe-2">
                   {templates.length === 0 && (
                     <p className="px-2 py-6 text-center text-muted-foreground text-sm">{t("No templates yet")}</p>
                   )}
@@ -228,7 +228,7 @@ function TaskTemplateManager({
                       key={template.id}
                       type="button"
                       className={cn(
-                        "min-w-0 rounded-md px-2.5 py-2 text-left transition-colors",
+                        "min-w-0 rounded-md px-2.5 py-2 text-start transition-colors",
                         selectedID === template.id ? "bg-accent text-accent-foreground" : "hover:bg-accent/50",
                       )}
                       onClick={() => selectTemplate(template)}
@@ -322,7 +322,7 @@ function TaskTemplateManager({
               <Button
                 type="button"
                 variant="destructive"
-                className="sm:mr-auto"
+                className="sm:me-auto"
                 onClick={() => dispatch({ type: "deleteOpenChanged", open: true })}
               >
                 <Trash2Icon data-icon="inline-start" />

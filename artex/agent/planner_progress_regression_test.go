@@ -267,7 +267,11 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	p, s, id := progressFixture(t, stub)
 	deadlineProvider := &progressDeadlineProvider{}
 	p.prov = deadlineProvider
-	p.SetRunTimeout(100 * time.Millisecond)
+	// The budget must outlive the round's own database work: a deadline shorter
+	// than one planning snapshot expires before the provider is called, and the
+	// test would then prove nothing about the provider-stall path. The provider
+	// blocks until the deadline, so the expiry itself is deterministic.
+	p.SetRunTimeout(2 * time.Second)
 	p.settlementGrace = 50 * time.Millisecond
 	_, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || deadlineProvider.calls != 1 {
@@ -276,6 +280,47 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	state, err := s.PlanningProgress(t.Context())
 	if err != nil || state.State != "retrying" || state.NextCheck == nil {
 		t.Fatal(state, err)
+	}
+}
+
+// A round that spends its run budget must not park the task in needs_attention
+// without a timer: the stored row is retrying, and its next check is what wakes
+// the engine. The harness only checks the wall-clock budget at a TOOL-turn
+// boundary (norma harness/query.go: a text-only turn finishes as ReasonCompleted
+// even after the deadline), so the round crosses the budget with a read-only tool
+// call and ends with final text during settlement.
+func TestPlannerProgressBudgetTimeoutRetriesWithNextCheck(t *testing.T) {
+	var calls int
+	slow := &progressProbeProvider{response: func(int, llm.CompletionRequest) (llm.Message, string, error) {
+		calls++
+		if calls == 1 {
+			time.Sleep(150 * time.Millisecond) // runs past the 20 ms round budget
+			return progressTool("list_goals", map[string]any{}), "tool_use", nil
+		}
+		return progressText("I reviewed the graph and have nothing to dispatch."), "end_turn", nil
+	}}
+	p, s, id := progressFixture(t, slow)
+	p.SetRunTimeout(20 * time.Millisecond)
+	met, _, err := p.Plan(t.Context(), id, nil, s, "Produce the missing comparison from supplied fixture facts", nil, nil, nil)
+	if met {
+		t.Fatal("a budget-ended round must not report the goal as met")
+	}
+	var empty *PlanningNoProgressError
+	if !errors.As(err, &empty) || !empty.TimedOut {
+		t.Fatalf("round error = %v, want a PlanningNoProgressError marked TimedOut", err)
+	}
+	progress, queryErr := s.PlanningProgress(t.Context())
+	if queryErr != nil {
+		t.Fatal(queryErr)
+	}
+	if progress.State != "retrying" || progress.NextCheck == nil {
+		t.Fatalf("stored progress = %+v, want retrying with a next check", progress)
+	}
+	if ok, allowedErr := s.PlanningAllowed(t.Context(), time.Now()); allowedErr != nil || ok {
+		t.Fatalf("planning allowed before the next check: ok=%v err=%v", ok, allowedErr)
+	}
+	if ok, allowedErr := s.PlanningAllowed(t.Context(), progress.NextCheck.Add(time.Second)); allowedErr != nil || !ok {
+		t.Fatalf("planning not allowed at the next check: ok=%v err=%v", ok, allowedErr)
 	}
 }
 

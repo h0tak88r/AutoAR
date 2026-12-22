@@ -189,3 +189,21 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`, r.name, r.pat
 	}
 	return nil
 }
+
+// autoarAskWait is how many seconds a hunt's agent waits for the answer to a
+// built-in rule that asks: as long as it waits for the approval of a host. With
+// the original's half hour an agent stands still that long when nobody looks, for
+// example because it keeps its own cookies in a pickle file.
+const autoarAskWait = 300
+
+// seedAutoARAskWait puts it in place once. A time that the operator set stays.
+func (d *DB) seedAutoARAskWait() error {
+	const flag = "intercept_autoar_ask_wait_v1"
+	if v, _, _ := d.GetSetting(flag); v == "done" {
+		return nil
+	}
+	if _, err := d.Exec(`UPDATE intercept_rules SET timeout_seconds=$1 WHERE action='ask' AND timeout_seconds=1800 AND name LIKE '[built-in]%'`, autoarAskWait); err != nil {
+		return fmt.Errorf("wait of the rules that ask: %w", err)
+	}
+	return d.SetSetting(flag, "done")
+}

@@ -77,8 +77,22 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	}
 }
 
+func TestDreamerCompletedTaskRuns(t *testing.T) {
+	snapshot := dreamerSnapshot()
+	snapshot.Status = "done"
+	calls := 0
+	d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		calls++
+		return dreamerMessage(dreamerValidResponse), "end_turn", llm.Usage{InputTokens: 9, OutputTokens: 4}, nil
+	}}}
+	got, usage, err := d.Reflect(context.Background(), snapshot)
+	if err != nil || calls != 1 || got == nil || got.Status != "candidate" || len(got.Proposals) != 3 || usage.InputTokens != 9 || usage.OutputTokens != 4 {
+		t.Fatalf("completed task reflection: result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
+	}
+}
+
 func TestDreamerDisabledAndInactiveMakeNoCall(t *testing.T) {
-	for _, name := range []string{"disabled", "paused flag", "queued flag", "paused", "queued", "created", "done", "failed", "timeout", "unknown", "empty", "self only"} {
+	for _, name := range []string{"disabled", "paused flag", "queued flag", "paused", "queued", "created", "failed", "timeout", "unknown", "empty", "self only"} {
 		t.Run(name, func(t *testing.T) {
 			snapshot := dreamerSnapshot()
 			d := Dreamer{Enabled: true, Provider: dreamerProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {

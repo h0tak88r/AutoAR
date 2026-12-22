@@ -137,7 +137,7 @@ var memberAdminOnlyPrefixes = []string{
 	"/api/notifications/test",
 	"/api/money",
 	"/api/credentials",
-	"/api/test-accounts", // the hunter's own logins on targets (passwords)
+	"/api/test-accounts", // the hunter's own logins on targets (passwords); the list is open
 	"/api/accounts",
 	"/api/config/reveal",
 	"/api/proxies",         // outbound proxy pool: endpoints carry proxy credentials (geo-routing)
@@ -147,7 +147,8 @@ var memberAdminOnlyPrefixes = []string{
 // memberAdminOnlyPath reports whether a member is refused this route. Members
 // read GET /api/settings (it redacts for them) but cannot change it.
 func memberAdminOnlyPath(method, fullPath string) bool {
-	if fullPath == "/api/settings" {
+	// Reading these two is for everybody: neither answer holds a secret.
+	if fullPath == "/api/settings" || fullPath == "/api/test-accounts" {
 		return isMutatingMethod(method)
 	}
 	for _, p := range memberAdminOnlyPrefixes {

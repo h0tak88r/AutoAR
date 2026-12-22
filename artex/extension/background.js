@@ -107,7 +107,7 @@ function truncate(s) {
   return s.slice(0, MAX_BODY) + "\n... [truncated by extension]";
 }
 
-async function queueExchange(info, response) {
+async function queueExchange(info, response, includeBody = true) {
   if (isArtex(info.url, (await getConfig()).serverUrl)) return;
   const respHeaders = {};
   // CDP hands back response.headers as a plain object (dict), not an array of
@@ -121,11 +121,14 @@ async function queueExchange(info, response) {
   } else {
     for (const [k, v] of Object.entries(rawHeaders)) respHeaders[String(k).toLowerCase()] = v;
   }
+  // On navigations CDP joins repeated headers with "\n", and ingest rejects a
+  // value with a line break. Join them with a comma, as CDP does for fetch.
+  for (const [k, v] of Object.entries(respHeaders)) respHeaders[k] = String(v ?? "").replaceAll("\n", ", ");
   const mime = respHeaders["content-type"] || "";
 
   let reqBody = info.postData || "";
   let respBody = "";
-  if (!skipBody(mime)) {
+  if (includeBody && !skipBody(mime)) {
     try {
       const body = await chrome.debugger.sendCommand(
         { tabId: session.tabId },
@@ -185,6 +188,17 @@ async function flush() {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!session.capturing || !source.tabId || source.tabId !== session.tabId) return;
   if (method === "Network.requestWillBeSent") {
+    if (params.redirectResponse) {
+      const prior = session.requests.get(params.requestId);
+      if (prior) {
+        // CDP keeps the same requestId across a redirect and reports the hop
+        // through redirectResponse; there is no retrievable redirect body.
+        queueExchange(prior, params.redirectResponse, false).catch((e) => {
+          session.lastError = e.message;
+          saveState();
+        });
+      }
+    }
     const postData = truncate(params.request.postData || "");
     if (!session.requests.has(params.requestId) && session.requests.size >= MAX_TRACKED) {
       const oldest = session.requests.keys().next().value;

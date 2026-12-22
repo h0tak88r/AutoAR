@@ -73,6 +73,156 @@ func TestPlanningRetryDelaySchedule(t *testing.T) {
 	}
 }
 
+// The static-wait backoff schedule itself; no PostgreSQL needed.
+func TestPlanningWaitDelaySchedule(t *testing.T) {
+	for count, want := range map[int]time.Duration{1: 10 * time.Minute, 2: 30 * time.Minute, 3: 60 * time.Minute} {
+		if got, ok := PlanningWaitDelay(count); !ok || got != want {
+			t.Errorf("count=%d: delay=%v ok=%v, want %v", count, got, ok, want)
+		}
+	}
+	for _, count := range []int{0, MaxPlanningFailures + 1, MaxPlanningFailures + 2} {
+		if got, ok := PlanningWaitDelay(count); ok {
+			t.Errorf("count=%d: delay=%v, want no further static wait", count, got)
+		}
+	}
+}
+
+// Repeated static-blocker waits (e.g. a paused or blocked intent with no future
+// not_before scheduled work) on unchanged input back off (10m, 30m, 60m) and
+// then move to needs_attention instead of spinning every 10 minutes forever.
+// A scheduled future intent (open with not_before > now) keeps waiting without
+// tripping the static-wait breaker.
+func TestPlanningStaticWaitBackoffThenNeedsAttention(t *testing.T) {
+	_, s, _ := planningFixture(t)
+	ctx := context.Background()
+	pausedID, err := s.AddIntent(map[string]any{"summary": "paused operator prerequisite"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(pausedID, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.PlanningSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowedAt := func(at time.Time) bool {
+		t.Helper()
+		ok, err := s.PlanningAllowed(ctx, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	// A pre-existing waiting row with failures=0 (e.g. from a scheduled wait or
+	// pre-upgrade row) must still receive its first 10-minute deadline rather than
+	// stranding next_check_at as NULL.
+	preDeadline := now.Add(5 * time.Minute)
+	if err := s.SavePlanningProgress(ctx, snap, "waiting", "pre-existing waiting row", &preDeadline); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveStaticPlanningWait(ctx, snap, "first static wait after zero-failure wait", now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "waiting" || p.Failures != 1 || p.NextCheck == nil || !p.NextCheck.Equal(now.Add(10*time.Minute)) {
+		t.Fatalf("after zero-failure waiting row: %+v %v, want waiting with failures=1 and +10m deadline", p, err)
+	}
+	// Prior provider/storage retries on the same input must not consume the
+	// static-wait backoff budget when a valid static wait follows.
+	for range MaxPlanningFailures {
+		if err := s.RecordPlanningRetry(ctx, snap, "transient provider outage", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, wait := range []time.Duration{10 * time.Minute, 30 * time.Minute, 60 * time.Minute} {
+		_, hasScheduled, err := s.ValidatePlanningWaitKind(ctx, []int64{pausedID}, "waiting on paused intent", now)
+		if err != nil || hasScheduled {
+			t.Fatalf("static wait %d validation: hasScheduled=%v err=%v", i+1, hasScheduled, err)
+		}
+		if err := s.SaveStaticPlanningWait(ctx, snap, "waiting on paused intent", now); err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.PlanningProgress(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.State != "waiting" || p.Failures != i+1 || p.NextCheck == nil || !p.NextCheck.Equal(now.Add(wait)) {
+			t.Fatalf("static wait %d: %+v, want waiting with next_check=%v (+%v)", i+1, p, now.Add(wait), wait)
+		}
+		if allowedAt(now.Add(wait - time.Second)) {
+			t.Fatalf("static wait %d: planning allowed before %v wait ended", i+1, wait)
+		}
+		if !allowedAt(now.Add(wait)) {
+			t.Fatalf("static wait %d: planning still held at next_check", i+1)
+		}
+		now = now.Add(wait)
+	}
+	if err := s.SaveStaticPlanningWait(ctx, snap, "waiting on paused intent", now); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "needs_attention" || p.Failures != MaxPlanningFailures+1 || p.NextCheck != nil {
+		t.Fatalf("after static wait budget spent: %+v %v, want needs_attention without next_check", p, err)
+	}
+	if planningAllowedLater(t, s) {
+		t.Fatal("statically blocked task kept consuming planner rounds")
+	}
+
+	// Repeating the identical static wait write while the blocker fingerprint
+	// stays unchanged must stay idempotent and keep needs_attention intact.
+	if err := s.SaveStaticPlanningWait(ctx, snap, "waiting on paused intent", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "needs_attention" || p.Reason != "waiting on paused intent" || p.Failures != MaxPlanningFailures+1 || p.NextCheck != nil {
+		t.Fatalf("repeated static wait after needs_attention: %+v %v, want needs_attention intact without next_check", p, err)
+	}
+	if planningAllowedLater(t, s) {
+		t.Fatal("repeated static wait write reopened planning from needs_attention")
+	}
+
+	// A genuine graph change resets static waits back to the 10-minute backoff.
+	if _, err := s.AddNode("fact", map[string]any{"summary": "worker observed new blocker update"}, 0, "confirmed", "worker-1", nil); err != nil {
+		t.Fatal(err)
+	}
+	changedSnap, err := s.PlanningSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedSnap.Fingerprint == snap.Fingerprint {
+		t.Fatal("fixture: worker fact did not change planning fingerprint")
+	}
+	resetAt := now.Add(2 * time.Minute)
+	if err := s.SaveStaticPlanningWait(ctx, changedSnap, "reopened on changed input", resetAt); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PlanningProgress(ctx); err != nil || p.State != "waiting" || p.Failures != 1 || p.NextCheck == nil || !p.NextCheck.Equal(resetAt.Add(10*time.Minute)) {
+		t.Fatalf("after genuine fingerprint change from needs_attention: %+v %v, want waiting with failures=1 and +10m deadline", p, err)
+	}
+
+	// New operator input reopens planning; a future scheduled intent stays in waiting.
+	futureID, err := s.AddIntent(map[string]any{"summary": "scheduled retry", "not_before": now.Add(2 * time.Hour).Format(time.RFC3339)}, 0, nil, "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap2, err := s.PlanningSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range MaxPlanningFailures + 2 {
+		next, hasScheduled, err := s.ValidatePlanningWaitKind(ctx, []int64{futureID}, "waiting for scheduled retry", now)
+		if err != nil || !hasScheduled {
+			t.Fatalf("scheduled wait validation: hasScheduled=%v err=%v", hasScheduled, err)
+		}
+		if err := s.SavePlanningProgress(ctx, snap2, "waiting", "waiting for scheduled retry", &next); err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.PlanningProgress(ctx)
+		if err != nil || p.State != "waiting" || p.NextCheck == nil {
+			t.Fatalf("scheduled wait unexpectedly tripped: %+v %v", p, err)
+		}
+	}
+}
+
 // A retrying save (provider, storage or timeout error) counts like an empty
 // round and never resets the counter. Each failure on unchanged input waits
 // longer, 30 s, 5 min, then 30 min, and the failure after the 30 min wait

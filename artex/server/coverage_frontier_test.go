@@ -75,7 +75,7 @@ func TestCoverageModeOpenFrontierKeepsTaskOpen(t *testing.T) {
 
 	// One cell covered with evidence, the other waived by an operator: the
 	// frontier is closed and the task settles.
-	orders.Outcome, orders.Evidence = db.OutcomeNoIssueFound, "fact 1"
+	orders.Outcome, orders.Evidence, orders.Proven = db.OutcomeNoIssueFound, "fact 1", true
 	if err := as.RecordCoverage(taskID, orders); err != nil {
 		t.Fatal(err)
 	}

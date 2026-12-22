@@ -94,7 +94,7 @@ export function RetestsTab({ taskId }: { taskId: string }) {
                 {index > 0 ? <Separator className="my-1" /> : null}
                 <Button
                   variant={finding.id === selectedId ? "secondary" : "ghost"}
-                  className="h-auto w-full shrink-0 flex-col items-start gap-2 whitespace-normal py-3 text-left"
+                  className="h-auto w-full shrink-0 flex-col items-start gap-2 whitespace-normal py-3 text-start"
                   aria-label={t("Select vulnerability: {name}", { name: findingLabel(finding) })}
                   aria-pressed={finding.id === selectedId}
                   onClick={() => dispatch({ type: "findingSelected", id: finding.id })}

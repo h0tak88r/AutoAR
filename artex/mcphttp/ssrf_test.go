@@ -76,6 +76,12 @@ func TestIsBlockedDialIPMetadataAndNAT64(t *testing.T) {
 		{"64:ff9b:1::a9fe:a9fe", true},
 		{"64:ff9b:1:ffff:ffff:ffff:ffff:ffff", true},
 		{"64:ff9b:2::1", false},
+		// 6to4 (2002::/16) carries the IPv4 address in bits 16-48, so a
+		// metadata endpoint is reachable without ever naming it.
+		{"2002:a9fe:a9fe::1", true},
+		{"2002:a83f:8110::1", true},
+		{"2002:6464:64c8::1", true},
+		{"2002:808:808::1", false},
 	}
 	for _, tc := range cases {
 		ip := net.ParseIP(tc.ip)
@@ -130,6 +136,33 @@ func TestAllowLocalExemptsOnlyLoopback(t *testing.T) {
 	for _, addr := range []string{"169.254.169.254:80", "[fd00:ec2::254]:80", "168.63.129.16:80", "[fe80::1]:80"} {
 		if err := blockInternalDial("tcp", addr, nil); err == nil {
 			t.Errorf("%s dialled with %s=1; only loopback is exempt", addr, AllowLocalTargetsEnv)
+		}
+	}
+}
+
+// TestIsBlockedDialIPCloudMetadata pins the addresses sandbox/never.go already
+// puts on every task proxy's never-list. The guard is the same defence in depth
+// for a configured MCP endpoint, so an address that reaches metadata must not be
+// dialled here either: the GCP IPv6 endpoint was missing and an MCP URL pointed
+// at it was allowed.
+func TestIsBlockedDialIPCloudMetadata(t *testing.T) {
+	for _, ip := range []string{
+		"169.254.169.254", // AWS, Azure, GCP, OpenStack over IPv4 (link-local)
+		"100.100.100.200", // Alibaba Cloud
+		"168.63.129.16",   // Azure WireServer
+		"fd00:ec2::254",   // AWS IMDS over IPv6
+		"fd00:ec2::23",    // AWS ECS task metadata over IPv6
+		"fd20:ce::254",    // GCP metadata over IPv6
+	} {
+		if !isBlockedDialIP(net.ParseIP(ip)) {
+			t.Errorf("isBlockedDialIP(%s) = false, want the cloud metadata address refused", ip)
+		}
+	}
+	// A unique-local address that is not a metadata endpoint stays allowed: LAN
+	// MCP servers are a normal deployment.
+	for _, ip := range []string{"fd00::1", "fd20:ce::1", "fd00:ec2::1"} {
+		if isBlockedDialIP(net.ParseIP(ip)) {
+			t.Errorf("isBlockedDialIP(%s) = true, want a plain unique-local address allowed", ip)
 		}
 	}
 }

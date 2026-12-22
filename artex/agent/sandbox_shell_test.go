@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/landlock"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -310,7 +312,13 @@ func TestSandboxShellFullLifecycleUsesExactTargetsAndHexSend(t *testing.T) {
 		},
 	}
 	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
-	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "task-7", TaskDir: "/data/tasks/task-7"})
+	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{
+		TaskID: "task-7", TaskDir: "/data/tasks/task-7",
+		PinPathGrants: func(context.Context) ([]sandbox.PathGrant, func(), error) {
+			t.Error("interactive session requested extra filesystem rights")
+			return nil, nil, fmt.Errorf("unexpected grant request")
+		},
+	})
 	tc := &actool.ToolContext{WorkingDir: "/data/tasks/task-7/i5"}
 
 	openRes, err := findShellTool(t, "shell_open").Call(ctx, json.RawMessage(`{"command":"python3","mode":"interactive","prompt_regex":">>>\\s*$"}`), tc)
@@ -462,4 +470,62 @@ func mustJSONStr(t *testing.T, s string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// TestInteractiveShellRecordsWorkerDegradationOnce pins the operator-visible
+// signal for the one path that drops stderr: an interactive tmux exec. The
+// worker's warning goes to the panel log exactly once per task, never into the
+// terminal.
+func TestInteractiveShellRecordsWorkerDegradationOnce(t *testing.T) {
+	const taskID = "degraded-notice-test"
+	l := &degradedNoticeLog
+	l.mu.Lock()
+	seen, order := l.seen, l.order
+	l.seen, l.order = make(map[string]bool), nil
+	l.mu.Unlock()
+	t.Cleanup(func() {
+		l.mu.Lock()
+		l.seen, l.order = seen, order
+		l.mu.Unlock()
+	})
+
+	var logged strings.Builder
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	runner := &fakeShellRunner{fn: func(string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		return sandbox.ExecResponse{Stderr: "artex-exec-wrap: WARNING: " + landlock.DegradedNotice + " (landlock: not supported by this kernel); the command runs without filesystem confinement."}, nil
+	}}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: taskID, TaskDir: "/app/data/tasks/" + taskID})
+
+	for i := 0; i < 3; i++ {
+		if _, err := sandboxShellExec(ctx, []string{"tmux", "list-sessions"}, nil, 1000); err != nil {
+			t.Fatalf("sandboxShellExec: %v", err)
+		}
+	}
+	if got := strings.Count(logged.String(), "task "+taskID+": the worker cannot enforce the filesystem policy"); got != 1 {
+		t.Fatalf("degradation logged %d times, want exactly one:\n%s", got, logged.String())
+	}
+	if got := len(runner.recorded()); got != 3 {
+		t.Fatalf("runner calls = %d, want 3", got)
+	}
+}
+
+// TestInteractiveShellSurfacesPolicyRefusal pins the other half: a wrapper that
+// refuses to start must reach the operator as the refusal, not as "session not
+// found".
+func TestInteractiveShellSurfacesPolicyRefusal(t *testing.T) {
+	runner := &fakeShellRunner{fn: func(string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+		return sandbox.ExecResponse{ExitCode: 126, Stderr: "artex-exec-wrap: " + landlock.RefusedNotice + ": cannot enforce the filesystem policy (operation not permitted). Set ARTEX_LANDLOCK=enforce to run unconfined where the kernel cannot enforce it, or off to disable the policy."}, nil
+	}}
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	t.Cleanup(func() { SetSandboxExecutor(nil) })
+	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{TaskID: "refusal-test", TaskDir: "/app/data/tasks/refusal-test"})
+
+	if _, err := hasSandboxTmuxSession(ctx, "/tmp/x.sock", "s1", nil); err == nil || !strings.Contains(err.Error(), "refusing to run the command") {
+		t.Fatalf("hasSandboxTmuxSession error = %v, want the wrapper's refusal", err)
+	}
 }

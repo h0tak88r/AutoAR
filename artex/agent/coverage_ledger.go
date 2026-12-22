@@ -14,7 +14,9 @@ import (
 // recordCoverage writes one coverage-ledger entry (db/coverage_ledger.go). It is a
 // coverage-only tool: dropped from the tool list when the task's coverage_enabled
 // is false, and its handler refuses to write in that case. Missing evidence or
-// reason is accepted and surfaced as a gap (warn, do not block). It opts out of
+// reason is accepted and surfaced as a gap (warn, do not block). In coverage mode
+// a result closes its frontier cell only when something recorded in the task shows
+// it (proveCoverage); the entry is stored either way. It opts out of
 // the harness schema check (writeRawTool): the handler decodes the input itself,
 // coercing a bare string into a one-element list wherever the schema declares
 // []string, so a model that sends one does not lose a round to a generic
@@ -51,6 +53,11 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 					e.Evidence = raw.DiscoveryArtifact.CompactSummary()
 				}
 			}
+			extra := ""
+			if raw.DiscoveryArtifact != nil {
+				extra = strings.Join(raw.DiscoveryArtifact.MethodMatrix, " ")
+			}
+			e, open := t.proveCoverage(ctx, e, extra)
 			// Validate every distinct cited traffic id in the finalized evidence
 			// (including auto-constructed discovery summaries) BEFORE creating any
 			// exploration fact or writing to coverage_ledger/history/frontier.
@@ -70,6 +77,9 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 			gaps := db.BuildCoverageLedger([]db.CoverageEntry{e}, nil, db.CoverageCompleteness{}).Gaps
 			if len(gaps) > 0 {
 				return actool.Text("recorded, but counted as a gap: " + gaps[0].Kind), nil
+			}
+			if open != "" {
+				return actool.Text("recorded, but " + open), nil
 			}
 			return actool.Text("recorded"), nil
 		})
@@ -153,10 +163,10 @@ func recordCoverageSchema() map[string]any {
 	return obj(map[string]any{
 		"surface":            bounded("what was examined: a URL, endpoint, parameter, host or feature", db.MaxCoverageSurface),
 		"risk_area":          bounded("canonical risk class (reuse the seeded frontier risk_area verbatim when present, e.g. route_discovery, authn_authz, idor_bola, injection, ssrf, business_logic, misconfig; or a concise class like sqli, xss, secrets_leakage)", db.MaxCoverageRiskArea),
-		"vector":             bounded("optional entry vector for the surface (e.g. http, deeplink, exported_activity)", db.MaxCoverageVector),
+		"vector":             bounded(recordCoverageVectorDesc, db.MaxCoverageVector),
 		"actor":              bounded("optional caller identity or auth state tested (e.g. anon, user_a, admin, app:com.other.package, shell)", db.MaxCoverageActor),
 		"outcome":            map[string]any{"type": "string", "enum": []string{db.OutcomeReported, db.OutcomeNoIssueFound, db.OutcomeRuledOut, db.OutcomeNotApplicable, db.OutcomeNeedsFollowUp}, "description": "result for this surface and risk class"},
-		"evidence":           bounded("required for no_issue_found: a fact id, intent id or traffic id that shows the test", db.MaxCoverageEvidence),
+		"evidence":           bounded(recordCoverageEvidenceDesc, db.MaxCoverageEvidence),
 		"reason":             bounded("required for ruled_out and not_applicable: why", db.MaxCoverageReason),
 		"discovery_artifact": artifact,
 	}, "surface", "risk_area", "outcome")
@@ -165,6 +175,11 @@ func recordCoverageSchema() map[string]any {
 const (
 	legacyRecordCoverageDescription  = "Record what you examined on a surface for one risk class (use the goal's vulnclass as risk_area when it applies), including negative results, so an absent finding is never read as a clean target."
 	legacyRecordCoverageRiskAreaDesc = "risk class, e.g. sqli, xss, idor"
+	legacyRecordCoverageVectorDesc   = "optional entry vector for the surface (e.g. http, deeplink, exported_activity)"
+	legacyRecordCoverageEvidenceDesc = "required for no_issue_found: a fact id, intent id or traffic id that shows the test"
+
+	recordCoverageVectorDesc   = "entry vector for the surface: http:<method> for one HTTP method of an endpoint (e.g. http:post; a test of GET does not cover POST), or e.g. deeplink, exported_activity. Reuse the seeded vector verbatim"
+	recordCoverageEvidenceDesc = "what shows the result: the traffic ids of recorded exchanges with this surface and method, or fact <id> of an observed fact tied to recorded tool output (finding <id> for reported). Required for no_issue_found. In coverage mode ruled_out and not_applicable need it too, and without it the cell stays open"
 )
 
 // Keep stored annotations while repairing the fixed handler's input structure.
@@ -174,8 +189,10 @@ func repairCoverageSchema(stored map[string]any) map[string]any {
 	for name, field := range schema["properties"].(map[string]any) {
 		previous, _ := old[name].(map[string]any)
 		if desc, ok := previous["description"].(string); ok && strings.TrimSpace(desc) != "" && name != "discovery_artifact" {
-			if name == "risk_area" && desc == legacyRecordCoverageRiskAreaDesc {
-				// Upgrade the legacy default parameter text to canonical-class guidance.
+			if name == "risk_area" && desc == legacyRecordCoverageRiskAreaDesc ||
+				name == "vector" && desc == legacyRecordCoverageVectorDesc ||
+				name == "evidence" && desc == legacyRecordCoverageEvidenceDesc {
+				// Upgrade a legacy default parameter text to the current one.
 			} else {
 				field.(map[string]any)["description"] = desc
 			}

@@ -91,6 +91,14 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if !bytes.Equal(current, snapshot.Tables["task_dreamer_state"]) {
 		return fmt.Errorf("%w: Dreamer settings changed during archive", ErrTaskArchiveState)
 	}
+	// Notes and decisions can change without changing the number of rows.
+	paths, n, err := queryArchiveRows(tx, archivePathScope+" FOR UPDATE", taskID)
+	if err != nil {
+		return err
+	}
+	if count, ok := snapshot.DataCounts["task_path_scope"]; !ok || count != n || !bytes.Equal(paths, snapshot.Tables["task_path_scope"]) {
+		return fmt.Errorf("%w: path records changed during archive", ErrTaskArchiveState)
+	}
 	for _, table := range dreamerArchiveTables {
 		if len(snapshot.Tables[table]) == 0 {
 			return fmt.Errorf("%w: missing %s", ErrTaskArchiveFormatMismatch, table)
@@ -145,6 +153,7 @@ WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
+		{`DELETE FROM task_path_scope WHERE task_id=$1`, []any{taskID}},
 		{`DELETE FROM planner_progress WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
 		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
@@ -241,14 +250,32 @@ func (d *DB) restoreTaskArchive(
 	var taskID, expID int64
 	var state string
 	var hasDreamer bool
+	var pathCount sql.NullInt64
 	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state,
-archive.data_counts ? 'task_dreamer_state'
+archive.data_counts ? 'task_dreamer_state', archive.data_counts->>'task_path_scope'
 FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &hasDreamer); err != nil {
+WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state, &hasDreamer, &pathCount); err != nil {
 		return nil, err
 	}
 	if state != Restoring || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
 		return nil, fmt.Errorf("%w: restore snapshot identity/state mismatch", ErrTaskArchiveState)
+	}
+	// Older packages did not move path records out of the database.
+	raw, present := snapshot.Tables["task_path_scope"]
+	count, counted := snapshot.DataCounts["task_path_scope"]
+	if pathCount.Valid || present || counted {
+		if !pathCount.Valid || !present || !counted || count != pathCount.Int64 || rawRowCount(raw) != count {
+			return nil, fmt.Errorf("%w: incomplete path records", ErrTaskArchiveFormatMismatch)
+		}
+		res, err := tx.Exec(`INSERT INTO task_path_scope
+SELECT * FROM json_populate_recordset(NULL::task_path_scope,$1::json)
+WHERE task_id=$2 AND review_claim='' AND review_claimed_at IS NULL`, string(raw), taskID)
+		if err != nil {
+			return nil, fmt.Errorf("restore path records: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != count {
+			return nil, fmt.Errorf("%w: invalid path records", ErrTaskArchiveFormatMismatch)
+		}
 	}
 	warnings := []string{}
 	assetMap, assetWarnings, err := restoreArchiveAssets(tx, taskID, snapshot.Tables["assets"])

@@ -62,6 +62,10 @@ func envelopeOverview() map[string]any {
 		"cold_digests":  []map[string]any{{"id": 8, "body": envDigest, "member_count": 3}},
 		"related_tasks": []map[string]any{{"source_task_id": 9, "recent_facts": []map[string]any{{"id": 10, "summary": envRelated}}}},
 		"coverage":      map[string]any{"pct": 40},
+
+		"capabilities_held":     []map[string]any{{"id": 11, "verb": "read_file", "object": "config"}},
+		"capabilities_required": []map[string]any{{"id": 12, "verb": "act_as_admin", "object": "panel"}},
+		"capabilities_closed":   []map[string]any{{"id": 13, "verb": "write_file", "object": "webroot"}},
 	}
 }
 

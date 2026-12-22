@@ -31,6 +31,7 @@ func TestMCPSettingsCannotDisableOrReplaceAuth(t *testing.T) {
 		"AUTOAR_JWT_SECRET",
 		"LOCAL_AUTH_JWT_SECRET",
 		"MCP_TOKEN",
+		allowSensitiveEnv, // whether hunts get mailboxes and payments is decided on the server
 	} {
 		t.Setenv(key, "")
 		result := mcpSettingTool("set_setting", key, "true")

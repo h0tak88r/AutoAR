@@ -625,7 +625,7 @@ func TestJepaIsOffByDefaultPG(t *testing.T) {
 	}
 	s := &Server{m: m}
 	code, view, body := getTaskJepa(t, s, task.ID)
-	if code != http.StatusOK || view.Status.Mode != jepa.ModeOff || view.Status.Service != "off" ||
+	if code != http.StatusOK || view.Status.Mode != jepa.ModeOff || view.Status.Service != "off" || view.Status.Recording ||
 		view.Counters != (jepa.Counters{}) || !strings.Contains(body, `"surprises":[]`) {
 		t.Fatalf("task view while off: %d %s", code, body)
 	}

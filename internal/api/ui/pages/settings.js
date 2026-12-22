@@ -26,7 +26,16 @@
  // key counts it always showed rather than erroring the whole page.
  providerHealth = { byEnv: {}, available: [], loaded: false };
  }
- if (window.state.view === 'settings') renderSettings();
+ showProviderHealth();
+ }
+
+ // showProviderHealth puts the verdicts into the page as it stands. Drawing the whole
+ // page again would empty what was typed since it opened.
+ function showProviderHealth() {
+ document.querySelectorAll('[data-key-health]').forEach((el) => { el.innerHTML = healthBadge(providerHealth.byEnv[el.dataset.keyHealth]); });
+ document.querySelectorAll('[data-key-check]').forEach((el) => { el.innerHTML = keyCheckLine(providerHealth.byEnv[el.dataset.keyCheck]); });
+ const panel = document.getElementById('provider-health');
+ if (panel) panel.innerHTML = renderProviderHealthPanel();
  }
 
  // keyCheckLine shows the latest live check under a field: one line per key,
@@ -147,6 +156,7 @@
  ${navBtn('audit', 'Audit', 'Activity log')}
  ${isAdmin ? navBtn('mcp', 'MCP Server', 'AI control surface token') : ''}
  ${isAdmin ? navBtn('connectors', 'Hunt Connectors', 'MCPs, browser, interceptor, SMS') : ''}
+ ${isAdmin ? navBtn('gmail', 'Gmail for sign-ups', 'Addresses for test accounts') : ''}
  </nav>
  </aside>
  <div class="settings-panes">
@@ -245,6 +255,14 @@
  <div id="conn-list" style="width:100%;font-size:13px">Loading…</div>
  </div>
  </div>
+ </div>` : ''}
+ ${isAdmin ? `
+ <div class="settings-section" data-tab="gmail">
+ <div class="settings-section-header">Gmail for sign-ups</div>
+ <div class="settings-section-description">
+ A hunt with your permission signs up on its target with addresses of your Gmail (name+something@gmail.com), at most 5. It reads the mails to those addresses and no other mail.
+ </div>
+ <div class="settings-section-body" id="gmail-card"><div class="settings-loose settings-hint">Loading…</div></div>
  </div>` : ''}
  <div class="settings-section" data-tab="status">
  <div class="settings-section-header"> System Health</div>
@@ -450,14 +468,14 @@
  (n > 0 ? `<button class="btn btn-secondary" aria-label="Remove every stored key for this provider" title="Remove every stored key for this provider"
  onclick="window.SettingsPage.clearSubfinderKey('${p.env}')">${window.uiIcon('close', 12)}</button>` : '');
  return `<div class="timeout-field">
- <label>${p.label} ${badge} ${healthBadge(providerHealth.byEnv[p.env])}</label>
+ <label>${p.label} ${badge} <span data-key-health="${p.env}">${healthBadge(providerHealth.byEnv[p.env])}</span></label>
  <div style="display:flex;gap:6px;">
  <input type="password" id="sf-${p.env}" data-sf-env="${p.env}" data-sf-single="${p.single ? 1 : 0}" value=""
  placeholder="${n > 0 ? (p.single ? '••••••• (saved)' : 'add another key') : (p.ph || p.env)}"
  class="form-control premium-input" autocomplete="off" style="flex:1;" />
  ${btn}
  </div>
- ${keyCheckLine(providerHealth.byEnv[p.env])}
+ <div data-key-check="${p.env}">${keyCheckLine(providerHealth.byEnv[p.env])}</div>
  </div>`;
  }).join('')}
  </div>
@@ -466,7 +484,7 @@
  <button class="btn btn-secondary" title="Run every stored key through subfinder now, against one domain" onclick="window.SettingsPage.checkSubfinderEnvs([])">Check all keys now</button>
  <span style="font-size:11px;color:var(--text-muted);">+ adds a key and keeps the stored ones; <strong>Replace</strong> swaps the whole list (use this when rotating — it drops the old key); the remove button clears every key. Credential/username fields always replace (Set). "Save all filled fields" appends for list providers.</span>
  </div>
- ${renderProviderHealthPanel()}
+ <div id="provider-health">${renderProviderHealthPanel()}</div>
  </div>
  </div>
 
@@ -732,8 +750,9 @@
  // Wire the disclosure headers / summaries / advanced gate before the first
  // tab is selected, so the initial paint is already collapsed.
  enhanceSections(el);
- // Restore last-active tab (default: Platforms & Keys — the most-used surface).
- settingsTab(window.state._settingsTab || 'platforms');
+ // Restore last-active tab (default: Platforms & Keys — the most-used surface, or
+ // the one Google sent the browser back to).
+ settingsTab(window.state._settingsTab || (gmailBack ? 'gmail' : 'platforms'));
  // ⧉ copy buttons for every stored key field on this page.
  attachCopyButtons();
  // Track typed-but-unsaved rows and show the bar at the bottom.
@@ -746,6 +765,7 @@
  loadMCPStatus();
  loadConnectors();
  wireConnectorForm();
+ loadGmail();
  // Populate the Users tab (identity + admin-only user manager), async.
  loadUsersPanel();
  // Populate the admin-only Audit activity log, async.
@@ -2220,7 +2240,7 @@
  Object.values(providerHealth.byEnv).forEach((row) => {
  if (all || (row.envs || []).some((e) => envs.indexOf(e) !== -1)) { row._prev = row.health; row.health = 'checking'; }
  });
- if (window.state.view === 'settings') renderSettings();
+ showProviderHealth();
  try {
  const r = await window.apiPost('/api/settings/subfinder-keys/check', all ? {} : { envs });
  const lines = (r.checks || []).map((c) => {
@@ -2683,6 +2703,8 @@
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
+ 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected the Gmail', 'gmail.ended': 'lost the connection to the Gmail',
+ 'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.refused': 'refused a hunt a sign-up',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
 
@@ -2817,6 +2839,11 @@
  testConnectorForm,
  closeConnectorForm,
  deleteConnector,
+ loadGmail,
+ gmailCard,
+ connectGmail,
+ disconnectGmail,
+ copyGmailRedirect,
  };
 
  // ── MCP Server tab (admin-only) ──────────────────────────────────────────
@@ -2987,12 +3014,13 @@
      const rows = conns.map(c => {
        const kind = CONN_KINDS[c.kind] || { label: c.kind, unused: true };
        const state = kind.unused ? 'Not used by hunts. Add its MCP server instead.'
+         : !c.enabled ? 'Not used by hunts until you save it again'
          : c.sensitive ? (r.sensitive_allowed ? 'Every call needs an approval' : 'Off: AUTOAR_HUNT_ALLOW_SENSITIVE=1 is not set') : 'Used by hunts';
        const id = escValue(c.id);
        const about = [kind.label, c.auth_token ? 'token saved' : 'no token', state].map(escValue).join(' · ');
        return '<div data-conn style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 0;border-top:1px solid var(--border)">' +
          '<div style="flex:1 1 260px;min-width:0"><div style="font-weight:600">' + escValue(c.label || c.id) + '</div>' +
-         '<div style="color:var(--text-muted);font-size:12px;overflow-wrap:anywhere">' + escValue(c.endpoint || '') + '</div>' +
+         '<div style="color:var(--text-muted);font-size:12px;overflow-wrap:anywhere">' + escValue(c.endpoint || c.description || '') + '</div>' +
          '<div style="color:var(--text-muted);font-size:12px">' + about + '</div>' +
          '<div role="status" data-conn-result style="font-size:12px"></div></div>' +
          '<div style="display:flex;gap:6px">' +
@@ -3046,9 +3074,9 @@
    return {
      id: editedConnector ? editedConnector.id : kind + '_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, ''),
      kind, label, endpoint: value('conn-endpoint'), auth_token: value('conn-token'),
-     enabled: editedConnector ? editedConnector.enabled : true,
+     enabled: true, // the page has no switch: what is saved here is used
      sensitive: document.getElementById('conn-sensitive').checked,
-     description: editedConnector ? editedConnector.description : undefined,
+     description: editedConnector && editedConnector.endpoint ? editedConnector.description : undefined,
    };
  }
 
@@ -3103,6 +3131,102 @@
      loadConnectors();
    } catch (e) {
      window.showToast('error', 'Delete failed', e.message);
+   }
+ }
+ // ── Gmail for sign-ups ──
+
+ // Google sends the browser back to this page with a state and a code. They leave the
+ // address at once, so that no history and no bookmark keeps them.
+ let gmailBack = (() => {
+   const at = window.location;
+   if (!at || at.pathname !== '/settings' || !at.search) return null;
+   const q = new URLSearchParams(at.search);
+   const back = { state: q.get('state') || '', code: q.get('code') || '', error: q.get('error') || '' };
+   if (!back.state || !(back.code || back.error)) return null;
+   window.history.replaceState(window.history.state, '', at.pathname);
+   return back;
+ })();
+ let gmailFinished = null; // resolves to what went wrong with it, or to nothing
+
+ const gmailRedirect = () => window.location.origin + '/settings';
+ // Whether Google takes that address (gmailRedirectOK in gmail_api.go).
+ const gmailRedirectOK = () => {
+   const [, scheme, host] = window.location.origin.match(/^(https?):\/\/(.*?)(?::\d+)?$/) || [];
+   return ['localhost', '127.0.0.1', '[::1]'].includes(host) || (scheme === 'https' && host.includes('.') && !/^\[|^[\d.]+$/.test(host));
+ };
+
+ function gmailCard(s, problem) {
+   const page = (url, text) => `<a href="https://console.cloud.google.com/${url}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary)">${text}</a>`;
+   const note = (text, color) => `<div class="settings-loose"${color ? ' role="alert"' : ''} style="font-size:13px${color ? `;color:var(--accent-${color})` : ''}">${text}</div>`;
+   const row = (title, hint, control) => `<div class="settings-item"><div class="settings-label"><div class="settings-title">${title}</div><div class="settings-hint">${hint}</div></div><div class="settings-control">${control}</div></div>`;
+   const audience = page('auth/audience', 'Audience');
+   if (!s.engine) return note('This AutoAR has no hunt engine, so there is nothing that signs up.');
+   let out = [problem, s.error, s.warning].filter(Boolean).map(t => note(escValue(t), 'red')).join('');
+   if (!s.allowed) out += note('Hunts cannot use it yet. Set AUTOAR_HUNT_ALLOW_SENSITIVE=1 in .env and run docker compose up -d. A restart alone does not load it.', 'amber');
+   if (s.address && !s.ended) {
+     return out + row(escValue(s.address), s.ends_at ? `Google ends this connection on ${escValue(new Date(s.ends_at * 1000).toLocaleDateString())}. In "Testing" Google ends the connection after 7 days: set the app to "In production" under ${audience}, then connect again.` : 'Connected',
+       '<button class="btn btn-secondary" onclick="window.SettingsPage.disconnectGmail()">Disconnect</button>');
+   }
+   if (s.ended) out += note(`Google ended the connection to ${escValue(s.address)}. Press Connect to allow it again. If this happens every 7 days, the app is in "Testing": set it to "In production" under ${audience}.`, 'red');
+   if (!gmailRedirectOK()) return out + note('Google sends a browser back only to an https address with a domain name, or to localhost. Open AutoAR there.', 'amber');
+   return out + `<div class="settings-loose settings-hint">
+     <ol style="margin:0 0 8px;padding-left:20px">
+     <li>Open ${page('auth/overview/personal', "Google's page for a personal app")} with the Gmail you want to use, and make a client of the type "Web application" with the redirect address below. Google shows its secret only once: paste the client ID and the secret below before you close that window.</li>
+     <li>Enable the ${page('apis/library/gmail.googleapis.com', 'Gmail API')} in the same project.</li>
+     <li>Press Connect, and allow it at Google.</li>
+     </ol>
+     With a project you already have: make the client under ${page('auth/clients', 'Clients')}, and set the app to "In production" under ${audience}: in "Testing" Google ends the connection after 7 days. When you connect, Google warns that it has not verified the app, and lets you go on.
+     </div>`
+     + row('Redirect address', 'Enter it at Google exactly like this', `<input type="text" id="gmail-redirect" class="form-control premium-input" data-no-dirty="1" readonly value="${escValue(gmailRedirect())}" aria-label="Redirect address"><button class="btn btn-secondary" onclick="window.SettingsPage.copyGmailRedirect()">Copy</button>`)
+     + row('Client ID', '', `<input type="text" id="gmail-client-id" class="form-control premium-input" data-no-dirty="1" autocomplete="off" value="${escValue(s.client_id)}" aria-label="Client ID">`)
+     + row('Client secret', '', `<input type="password" id="gmail-client-secret" class="form-control premium-input" data-no-dirty="1" autocomplete="off" placeholder="${s.secret_set ? 'Saved' : ''}" aria-label="Client secret"><button class="btn btn-primary" onclick="window.SettingsPage.connectGmail()">Connect</button>`);
+ }
+
+ // The page is drawn more than once while it loads: each time waits for the one answer,
+ // and writes to the card that is there by then.
+ async function loadGmail() {
+   if (!document.getElementById('gmail-card')) return;
+   if (gmailBack) {
+     gmailFinished = window.apiPost('/api/settings/gmail/finish', gmailBack).then(() => '', e => 'Not connected. ' + e.message);
+     gmailBack = null;
+   }
+   let html;
+   try {
+     const problem = await gmailFinished;
+     html = gmailCard(await window.apiFetch('/api/settings/gmail'), problem);
+   } catch (e) {
+     html = `<div class="settings-loose" role="alert" style="font-size:13px">Failed to load: ${escValue(e.message)}</div>`;
+   }
+   const card = document.getElementById('gmail-card');
+   if (card) card.innerHTML = html;
+ }
+
+ async function connectGmail() {
+   const value = id => (document.getElementById(id).value || '').trim();
+   try {
+     const r = await window.apiPost('/api/settings/gmail/connect', { client_id: value('gmail-client-id'), client_secret: value('gmail-client-secret'), redirect: gmailRedirect() });
+     window.location.assign(r.url);
+   } catch (e) {
+     window.showToast('error', 'Not connected', e.message);
+   }
+ }
+
+ async function disconnectGmail() {
+   if (!await window.uiConfirm('Disconnect this Gmail? Hunts can no longer read the mails to their addresses.', { confirmLabel: 'Disconnect', danger: true })) return;
+   try {
+     document.getElementById('gmail-card').innerHTML = gmailCard(await window.apiDelete('/api/settings/gmail'));
+   } catch (e) {
+     window.showToast('error', 'Not disconnected', e.message);
+   }
+ }
+
+ async function copyGmailRedirect() {
+   try {
+     await window.copyToClipboard(gmailRedirect());
+     window.showToast('success', 'Copied', 'Redirect address copied.');
+   } catch (e) {
+     document.getElementById('gmail-redirect').select();
+     window.showToast('error', 'Copy blocked', 'The address is selected, press ⌘C / Ctrl+C.');
    }
  }
 })();

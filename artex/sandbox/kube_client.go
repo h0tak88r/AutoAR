@@ -200,6 +200,16 @@ type kubeObjectMeta struct {
 	Labels          map[string]string `json:"labels"`
 	Annotations     map[string]string `json:"annotations"`
 	Deletion        *string           `json:"deletionTimestamp,omitempty"`
+	Created         string            `json:"creationTimestamp,omitempty"`
+}
+
+// createdNano is the object's creation time in Unix nanoseconds, 0 when absent.
+func (m kubeObjectMeta) createdNano() int64 {
+	t, err := time.Parse(time.RFC3339, m.Created)
+	if err != nil || t.Unix() <= 0 {
+		return 0
+	}
+	return t.UnixNano()
 }
 
 type kubePod struct {

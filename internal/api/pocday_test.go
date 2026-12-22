@@ -439,6 +439,9 @@ func TestLaunchTargetedNuclei(t *testing.T) {
 	if _, _, err := launchTargetedNuclei(unsafe, "zoneminder", 0, "", "mcp"); err == nil {
 		t.Fatal("unsafe raw template accepted")
 	}
+	if _, _, err := launchTargetedNuclei("/etc/hosts", "zoneminder", 0, "", "mcp"); err == nil {
+		t.Fatal("a file outside the template folders accepted")
+	}
 }
 
 func TestMCPPocdayTools(t *testing.T) {

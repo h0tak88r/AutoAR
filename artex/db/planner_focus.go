@@ -41,13 +41,16 @@ func (s *ExplorationStore) PlanningContinuations(ctx context.Context, before int
 	where := `exploration_id=$1 AND kind='fact' AND state='confirmed'
  AND ((COALESCE(payload->>'outcome','') NOT IN ('verified','negative') AND length(btrim(COALESCE(payload->>'checkpoint','')))>0)
  OR (payload->>'outcome'='blocked' AND length(btrim(COALESCE(payload->>'revisit_condition','')))>0))
- AND ($2='' OR payload::text ILIKE '%'||$2||'%')`
-	q = strings.TrimSpace(q)
-	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM exploration_nodes WHERE `+where, s.expID, q).Scan(&total)
+ AND (cardinality($2::text[])=0 OR payload::text ILIKE ANY($2::text[]))`
+	patterns := []string{}
+	if q = strings.TrimSpace(q); q != "" {
+		patterns = likeContainsJSON(q)
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM exploration_nodes WHERE `+where, s.expID, patterns).Scan(&total)
 	if err != nil {
 		return
 	}
-	rows, e := s.db.QueryContext(ctx, `SELECT `+nodeCols+` FROM exploration_nodes WHERE `+where+` AND ($3<=0 OR id<$3) ORDER BY id DESC LIMIT $4`, s.expID, q, before, limit+1)
+	rows, e := s.db.QueryContext(ctx, `SELECT `+nodeCols+` FROM exploration_nodes WHERE `+where+` AND ($3<=0 OR id<$3) ORDER BY id DESC LIMIT $4`, s.expID, patterns, before, limit+1)
 	if e != nil {
 		err = e
 		return

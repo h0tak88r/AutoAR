@@ -1,10 +1,12 @@
 package api
 
 import (
-	"os"
-	"path/filepath"
-	"reflect"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
 
 func TestFFufTargetURL(t *testing.T) {
@@ -22,18 +24,15 @@ func TestFFufTargetURL(t *testing.T) {
 	}
 }
 
-func TestHostsFromDomainsFile(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "d.txt")
-	if err := os.WriteFile(p, []byte("a.example.com\n# note\n\nhttp://b.example.com\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got := hostsFromDomainsFile(p)
-	want := []string{"https://a.example.com", "http://b.example.com"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
-	}
-	if hostsFromDomainsFile(filepath.Join(t.TempDir(), "missing")) != nil {
-		t.Fatal("a missing file must give no hosts, never a fallback")
+// A scan reads no file of the server that a request names.
+func TestZerodaysTakesNoServerFile(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/scan/zerodays", strings.NewReader(`{"domains_file":"/etc/hosts"}`))
+	scanZerodays(c)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "domain is required") {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
 

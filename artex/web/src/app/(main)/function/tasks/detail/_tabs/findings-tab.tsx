@@ -70,7 +70,7 @@ function Row({
           aria-expanded={open}
           aria-controls={open ? panelId : undefined}
           onClick={() => setOpen((o) => !o)}
-          className="flex w-full min-w-0 items-start gap-2 rounded text-left focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex w-full min-w-0 items-start gap-2 rounded text-start focus-visible:ring-2 focus-visible:ring-ring"
         >
           <ChevronRightIcon
             className={cn("mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
@@ -133,9 +133,9 @@ function Row({
             </SelectContent>
           </Select>
         ) : (
-          <StatusBadge domain="finding" value={f.status} dot className="@4xl:ml-1 w-fit whitespace-normal" />
+          <StatusBadge domain="finding" value={f.status} dot className="@4xl:ms-1 w-fit whitespace-normal" />
         )}
-        <div className="ml-auto flex @4xl:flex-col flex-wrap @4xl:items-end items-center justify-end gap-x-3 gap-y-1">
+        <div className="ms-auto flex @4xl:flex-col flex-wrap @4xl:items-end items-center justify-end gap-x-3 gap-y-1">
           <time dateTime={f.ts} className="text-muted-foreground text-xs tabular-nums">
             {new Date(f.ts).toLocaleString(intlLocale)}
           </time>
@@ -155,7 +155,7 @@ function Row({
                   )}
                 </>
               )}
-              {detailsLink && <span className="ml-auto">{detailsLink}</span>}
+              {detailsLink && <span className="ms-auto">{detailsLink}</span>}
               {f.verification_note?.trim() && (
                 <p className="flex w-full items-start gap-2 whitespace-pre-wrap text-sm leading-relaxed">
                   <InfoIcon className="mt-1 size-4 shrink-0 text-muted-foreground" />

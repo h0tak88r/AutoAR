@@ -24,6 +24,8 @@ func registerHuntBridgeRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g.GET("/programs/:platform/:handle", apiHuntEngineProgram)
 	g.GET("/test-accounts", requireAdmin(), apiHuntEngineTestAccounts)
 	g.POST("/tasks", apiHuntEngineCreateTask)
+	g.GET("/tasks/:id/test-accounts", requireAdmin(), apiHuntTaskAccounts)
+	g.POST("/tasks/:id/test-accounts", requireAdmin(), apiHuntTaskAddAccount)
 }
 
 func apiHuntEnginePrograms(c *gin.Context) {
@@ -58,20 +60,9 @@ func (p *huntProgram) hunts(ctx context.Context) []gin.H {
 	if err != nil || len(mine) == 0 {
 		return out
 	}
-	cl, err := huntengine.NewClient()
-	if err != nil {
-		return out
-	}
-	ctx, cancel := context.WithTimeout(ctx, huntStatusTimeout)
-	defer cancel()
-	var list struct {
-		Tasks []huntEngineTask `json:"tasks"`
-	}
-	if err := cl.JSON(ctx, http.MethodGet, "/api/tasks", nil, &list); err != nil {
-		return out
-	}
+	tasks := huntEngineTasks(ctx)
 	for _, m := range mine {
-		for _, t := range list.Tasks {
+		for _, t := range tasks {
 			if t.ID == strconv.FormatInt(m.TaskID, 10) {
 				out = append(out, gin.H{"id": t.ID, "name": t.Name, "status": t.state(), "path": huntTaskPath(t.ID)})
 			}
@@ -80,20 +71,21 @@ func (p *huntProgram) hunts(ctx context.Context) []gin.H {
 	return out
 }
 
-// apiHuntEngineTestAccounts lists the saved test accounts of a program, never a
-// password.
-func apiHuntEngineTestAccounts(c *gin.Context) {
-	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Program: c.Query("program"), Limit: 1000})
+// huntEngineTasks are the hunts the engine has, none when it does not answer.
+func huntEngineTasks(ctx context.Context) []huntEngineTask {
+	cl, err := huntengine.NewClient()
 	if err != nil {
-		log.Printf("[hunt-engine] list test accounts: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "The test accounts could not be read."})
-		return
+		return nil
 	}
-	out := make([]gin.H, 0, len(list))
-	for _, a := range list {
-		out = append(out, gin.H{"id": a.ID, "host": a.Host, "login": a.Login, "role": a.Role, "note": a.Note})
+	ctx, cancel := context.WithTimeout(ctx, huntStatusTimeout)
+	defer cancel()
+	var list struct {
+		Tasks []huntEngineTask `json:"tasks"`
 	}
-	c.JSON(http.StatusOK, gin.H{"accounts": out})
+	if err := cl.JSON(ctx, http.MethodGet, "/api/tasks", nil, &list); err != nil {
+		return nil
+	}
+	return list.Tasks
 }
 
 func apiHuntEngineCreateTask(c *gin.Context) {
@@ -326,6 +318,7 @@ func StartHuntEngineBridge() {
 }
 
 type huntBridge struct {
+	sealed  bool   // no connector is plain text any more
 	print   string // settings the last setup used
 	setupAt time.Time
 	syncAt  time.Time
@@ -335,6 +328,13 @@ type huntBridge struct {
 // round does what is due. The engine being off, or not up yet, is not an error.
 func (b *huntBridge) round(now time.Time) {
 	defer utils.RecoverPanic("hunt-engine-bridge")
+	if !b.sealed {
+		if err := sealPlainConnectors(); err != nil {
+			log.Printf("[hunt-engine] connectors: %v", err)
+		} else {
+			b.sealed = true
+		}
+	}
 	cl, err := huntengine.NewClient()
 	if err != nil {
 		if !errors.Is(err, huntengine.ErrOff) {

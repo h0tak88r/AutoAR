@@ -172,7 +172,7 @@ func (s *Server) admitTaskLocked(t *Task, mode string, requirePaused, blockTimeo
 		mode = s.resumeAdmissionMode(t)
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
-	if !wasTerminal && s.engine.isSettling(t.ID) {
+	if s.engine.isSettling(t.ID) {
 		return false, fmt.Errorf("task %s is settling and cannot be admitted", t.ID)
 	}
 	if blockTimeoutRevive && lifecycle.Status == "timeout" {
@@ -228,7 +228,7 @@ func (s *Server) admitTaskLocked(t *Task, mode string, requirePaused, blockTimeo
 
 	status := lifecycle.Status
 	if wasTerminal || status == "created" && !shouldQueue {
-		status = "running" // the background reviewer works only on running tasks
+		status = "running" // the background reviewer leaves out a created one
 	}
 	if err := s.m.ApplyTaskAdmission(t.ID, lifecycle.Status, status, shouldQueue, mode, wasQueued); err != nil {
 		if !engineWasPaused && !wasPaused && !wasQueued {

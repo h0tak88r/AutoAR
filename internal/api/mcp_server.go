@@ -545,7 +545,7 @@ var mcpTools = []mcpTool{
 			"limit":      intProp("max rows (action=list; default 100)"),
 			"offset":     intProp("rows to skip (action=list)"),
 		}, "action")}, {Name: "test_accounts",
-		Description: "Test accounts YOU hold on one target host — the attacker / victim / admin logins you registered (or were handed) to test IDOR, account takeover or privilege escalation. Save each one as soon as it exists, and list before you register: if the host already has accounts, sign in with them instead of making new ones. Not the logins a platform issues per program (those are `credentials`) and not keys the target leaked (`found_secrets`). action=add (host, login, secret, role, login_url, note; the program is resolved from the host; the same login on the same host updates that row — a new password replaces the old; audited, password never echoed) | list (passwords hidden; filters target = a domain and everything under it, program, role) | reveal (one id: login + password; audited) | delete (one id; audited).",
+		Description: "Test accounts YOU hold on one target host — the attacker / victim / admin logins you registered (or were handed) to test IDOR, account takeover or privilege escalation. Save each one as soon as it exists, and list before you register: if the host already has accounts, sign in with them instead of making new ones. Not the logins a platform issues per program (those are `credentials`) and not keys the target leaked (`found_secrets`). action=add (host, login, secret, role, login_url, note; the program is resolved from the host; the same login on the same host updates that row — a new password replaces the old; audited, password never echoed) | list (passwords hidden; filters target = a domain and everything under it, program, role) | reveal (one id: login + password, and as former_secrets the passwords that hunts replaced; audited) | delete (one id; audited).",
 		InputSchema: obj(map[string]any{
 			"action":    strProp("add | list | reveal | delete"),
 			"id":        intProp("row id (reveal / delete)"),
@@ -562,17 +562,6 @@ var mcpTools = []mcpTool{
 			"target":    strProp("a domain and everything under it (action=list)"),
 			"limit":     intProp("max rows (action=list; default 100)"),
 			"offset":    intProp("rows to skip (action=list)"),
-		}, "action")},
-	{Name: "provision_accounts",
-		Description: "Admin-only control surface for the gated+capped LIVE test-account provisioning adapter — it registers the HANDFUL of test accounts (attacker/victim/admin) authorized IDOR/ATO/identity testing needs on an in-scope target via its OWN signup flow, and stores each login in test_accounts. This is NOT mass creation: a HARD CAP of 5 accounts per target/hunt (the 6th is rejected), disabled unless AUTOAR_HUNT_ALLOW_SENSITIVE=1, requires explicit per-hunt operator approval, and refuses out-of-scope targets. On a CAPTCHA / bot challenge it PAUSES (needs_operator) and never solves or bypasses it. action=status (run_id, host: where the hunt stands against every gate and cap budget) | approve (run_id: grant this hunt's approval) | revoke (run_id) | run (run_id, host, role, login_url: provision ONE account now).",
-		InputSchema: obj(map[string]any{
-			"action":    strProp("status | approve | revoke | run"),
-			"run_id":    strProp("the number of a hunt that AutoAR started, as hunt_runs shows it (required for every action)"),
-			"host":      strProp("in-scope target host to provision on, e.g. app.example.com (action=run, status)"),
-			"role":      strProp("attacker | victim | admin | user (default) | other (action=run)"),
-			"login_url": strProp("signup / login URL when known (action=run)"),
-			"approver":  strProp("who is approving (action=approve)"),
-			"note":      strProp("free context (action=approve / run)"),
 		}, "action")},
 }
 
@@ -640,9 +629,6 @@ var mcpAliases = map[string]map[string]string{
 	},
 	"test_accounts": {
 		"add": "add_test_account", "list": "list_test_accounts", "reveal": "reveal_test_account", "delete": "delete_test_account",
-	},
-	"provision_accounts": {
-		"status": "provision_status", "approve": "provision_approve", "revoke": "provision_revoke", "run": "provision_run",
 	},
 	"security_lab": {
 		"ssrf": "ssrf_payloads", "xss": "xss_payloads", "dorks": "recon_dorks",
@@ -1170,14 +1156,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpRevealTestAccount(int64(getInt("id", 0)))
 	case "delete_test_account":
 		return mcpDeleteTestAccount(int64(getInt("id", 0)))
-	case "provision_status":
-		return mcpProvisionStatus(args)
-	case "provision_approve":
-		return mcpProvisionApprove(args)
-	case "provision_revoke":
-		return mcpProvisionRevoke(args)
-	case "provision_run":
-		return mcpProvisionRun(args)
 	case "reveal_credential":
 		return mcpRevealCredential(int64(getInt("id", 0)), getStr("platform"), getStr("program"))
 	case "program_info":
@@ -1835,8 +1813,11 @@ var mcpDeniedSettings = map[string]bool{
 	"dashboard_password":       true,
 	mcpTokenKey:                true,
 	mcpMemberTokensKey:         true,
+	gmailSettingKey:            true,
 	// Human approval of CVE scans is the operator's call, never an agent's.
 	"cve_scan_approval": true,
+	// So is what hunts may do with mailboxes and payments.
+	strings.ToLower(allowSensitiveEnv): true,
 }
 
 // mcpSecretKeyShape reports whether a value looks like a credential (masked
@@ -1848,7 +1829,8 @@ func mcpSecretKeyShape(key string) bool {
 			return true
 		}
 	}
-	return strings.HasSuffix(k, "_KEY")
+	// A hunt connector is saved whole, with its token.
+	return strings.HasSuffix(k, "_KEY") || strings.HasPrefix(k, strings.ToUpper(connectorSettingPrefix))
 }
 
 func mcpMask(key, v string) string {
@@ -1916,7 +1898,7 @@ func mcpSettingTool(name, key, value string) map[string]any {
 func mcpScanResults(args map[string]any) map[string]any {
 	getStr := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
 	scanID := getStr("scan_id")
-	if scanID == "" || strings.ContainsAny(scanID, " /\\") {
+	if scanID == "" || scanID == "." || scanID == ".." || strings.ContainsAny(scanID, " /\\") {
 		return mcpErr(fmt.Errorf("scan_id required"))
 	}
 	tpl := strings.ToLower(getStr("template"))

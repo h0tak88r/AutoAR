@@ -3,6 +3,8 @@ package traffic
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -63,9 +65,37 @@ func TestHTTPProxyDialerConnectsToPinnedAddress(t *testing.T) {
 	}
 }
 
+// The production default must reject an HTTPS proxy certificate that the
+// system trust pool does not contain.
+func TestHTTPSProxyDialerRejectsUntrustedProxyTLSByDefault(t *testing.T) {
+	t.Setenv("ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS", "")
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+	u, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	connect := func(context.Context, string, string) (net.Conn, error) {
+		return net.Dial("tcp", proxy.Listener.Addr().String())
+	}
+	_, err = dialHTTPUpstreamProxy(t.Context(), u, "203.0.113.7:443", connect)
+	if err == nil {
+		t.Fatal("expected TLS verification error for untrusted HTTPS proxy certificate")
+	}
+	if got := err.Error(); got != "global egress proxy: TLS handshake failed" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 // Run with -race. Cancellation after the HTTPS proxy's handshake bytes arrive
 // overlaps the raw-to-TLS connection handoff; the callback must not read the
-// interface variable being reassigned by that handoff.
+// interface variable being reassigned by that handoff. The test proxy uses a
+// self-signed certificate, so the dial is given a root pool containing exactly
+// that certificate: verification stays on and the only handshake failure left
+// is the cancellation under test.
 func TestHTTPSProxyDialerCancellationRace(t *testing.T) {
 	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -75,6 +105,9 @@ func TestHTTPSProxyDialerCancellationRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	roots := x509.NewCertPool()
+	roots.AddCert(proxy.Certificate())
+	proxyTLS := &tls.Config{ServerName: u.Hostname(), RootCAs: roots}
 
 	for i := 0; i < 200; i++ {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -93,7 +126,7 @@ func TestHTTPSProxyDialerCancellationRace(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}()
-		conn, err := dialHTTPUpstreamProxy(ctx, u, "203.0.113.7:443", connect)
+		conn, err := dialHTTPUpstreamProxyWithTLS(ctx, u, "203.0.113.7:443", connect, proxyTLS)
 		if conn == nil && err == nil {
 			t.Fatal("HTTPS proxy dial returned neither a connection nor an error")
 		}

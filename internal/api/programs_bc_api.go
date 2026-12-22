@@ -6,6 +6,7 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -76,6 +77,9 @@ func bcEngagementFor(token, handle string) (bugcrowd.Engagement, bool) {
 func fetchBCProgramsAPI(token string, bbpOnly, includeScope bool) ([]ProgramSummary, error) {
 	engs, err := bcListEngagements(token)
 	if err != nil && len(engs) == 0 {
+		if ae := (*bugcrowd.APIError)(nil); !errors.As(err, &ae) {
+			return nil, fmt.Errorf("bugcrowd API: %w", err)
+		}
 		return nil, fmt.Errorf("bugcrowd API: %s", bugcrowd.APIErrorHint(err))
 	}
 	bcRememberEngagements(token, engs)

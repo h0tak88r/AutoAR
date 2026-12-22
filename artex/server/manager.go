@@ -298,6 +298,7 @@ type Manager struct {
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
 	jepa        *jepaLink              // world model, nil while it is off (jepa.go); set once by NewManager
 	stagnation  *stagnationLink        // traffic stagnation detector (stagnation.go); set once by NewManager
+	oob         *oobLink               // opt-in task-scoped OOB callback listener (oob.go); nil while off
 	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
@@ -312,7 +313,13 @@ type Manager struct {
 	hookSet      atomic.Pointer[traffic.HookSet]
 	hookLoadErrs map[int64]string
 
-	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
+	// companyMu is a one-slot gate (not a sync.Mutex) serializing task/company-scope
+	// commits with live handle registration. A channel lets acquisition honor a
+	// request's context deadline (lockCompanyCtx) so a slow company deletion cannot
+	// hang task creation past its timeout. companyMuOnce builds it lazily so a
+	// zero-value Manager (tests) still works.
+	companyMu     chan struct{}
+	companyMuOnce sync.Once
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
 	// their in-memory mirrors. lifecycleMu makes snapshots race-free, but without
 	// this outer write lock an older request could commit first and publish last.
@@ -668,6 +675,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if m.traffic != nil {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 	}
+	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
 	m.llmRecOn = pg.GetBool(settingLLMRecord, false)
 	// Load persisted web-search config (default: off, ddgs).
@@ -1254,6 +1262,9 @@ func (m *Manager) Close() error {
 	if m.stagnation != nil {
 		m.stagnation.stop()
 	}
+	if m.oob != nil && m.oob.listener != nil {
+		_ = m.oob.listener.Close()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.traffic != nil {
@@ -1421,11 +1432,41 @@ func (m *Manager) CreateTask(description, goal string, llmProfileID *int64, time
 }
 
 func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.TaskCreateOptions) (*Task, error) {
-	if len(opts.CompanyIDs) > 0 {
-		m.companyMu.Lock()
-		defer m.companyMu.Unlock()
+	return m.createTaskWithContext(context.Background(), description, goal, opts)
+}
+
+// companyGate lazily builds the one-slot companyMu gate so a zero-value Manager
+// still works, and returns it.
+func (m *Manager) companyGate() chan struct{} {
+	m.companyMuOnce.Do(func() { m.companyMu = make(chan struct{}, 1) })
+	return m.companyMu
+}
+
+// lockCompanyCtx acquires the company gate, honoring ctx cancellation so a
+// blocked company deletion cannot hold task creation past its deadline.
+func (m *Manager) lockCompanyCtx(ctx context.Context) error {
+	gate := m.companyGate()
+	select {
+	case gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	pt, err := m.pg.CreateTaskWithOptions(description, goal, opts)
+}
+
+// lockCompany acquires the company gate, blocking until it is free. Use it where
+// there is no request deadline to honor.
+func (m *Manager) lockCompany()   { m.companyGate() <- struct{}{} }
+func (m *Manager) unlockCompany() { <-m.companyGate() }
+
+func (m *Manager) createTaskWithContext(ctx context.Context, description, goal string, opts pgdb.TaskCreateOptions) (*Task, error) {
+	if len(opts.CompanyIDs) > 0 {
+		if err := m.lockCompanyCtx(ctx); err != nil {
+			return nil, err
+		}
+		defer m.unlockCompany()
+	}
+	pt, err := m.pg.CreateTaskWithContext(ctx, description, goal, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1554,8 +1595,8 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 // commit its company scope immediately before registration and miss the
 // post-delete in-memory sweep.
 func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, error) {
-	m.companyMu.Lock()
-	defer m.companyMu.Unlock()
+	m.lockCompany()
+	defer m.unlockCompany()
 	assetsDeleted, err := m.pg.Companies().DeleteCompanyWithAssets(id, deleteAssets)
 	if err != nil {
 		return 0, err
@@ -1586,8 +1627,8 @@ func (m *Manager) refreshTaskCompanies(task *Task) error {
 	if err != nil {
 		return err
 	}
-	m.companyMu.Lock()
-	defer m.companyMu.Unlock()
+	m.lockCompany()
+	defer m.unlockCompany()
 	rows, err := m.Assets().ListTaskScope(id)
 	if err != nil {
 		return err
@@ -2568,13 +2609,13 @@ func (t *Task) hasPendingOOB() bool {
 }
 
 // drainTriggersIfNoOOB atomically clears pending triggers and returns true
-// unless an asynchronous oob_callback or target-health trigger is queued, in
-// which case all pending triggers are preserved and it returns false.
+// unless an asynchronous oob_callback, approval or target-health trigger is
+// queued, in which case all pending triggers are preserved and it returns false.
 func (t *Task) drainTriggersIfNoOOB() bool {
 	t.trigMu.Lock()
 	defer t.trigMu.Unlock()
 	for _, ev := range t.pendingTriggers {
-		if ev.Kind == "oob_callback" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
+		if ev.Kind == "oob_callback" || ev.Kind == "approval" || (ev.Kind == "hint" && ev.HintOrigin == "target_health") {
 			return false
 		}
 	}
@@ -2635,15 +2676,16 @@ func (t *Task) notifyHint(origin string, texts []string, transient bool) {
 	t.Notify()
 }
 
-// RequeueTransientHints puts unpersisted hint triggers back in the queue after
-// a failed planning round so a transient warning is not lost on a snapshot or
-// provider error before the planner sees it. It does not wake the planner: the
+// RequeueTransientHints puts unpersisted hint triggers and approval triggers
+// back in the queue after a failed planning round so a transient warning or an
+// operator's decision (#1690) is not lost on a snapshot or provider error
+// before the planner sees it. It does not wake the planner: the
 // failed round must not immediately start another round on the same error; the
 // queued warning rides the next normal heartbeat/recovery trigger.
 func (t *Task) RequeueTransientHints(evs []agent.TriggerEvent) {
 	var keep []agent.TriggerEvent
 	for _, ev := range evs {
-		if ev.Kind == "hint" && ev.HintTransient && len(ev.Hints) > 0 {
+		if ev.Kind == "hint" && ev.HintTransient && len(ev.Hints) > 0 || ev.Kind == "approval" {
 			keep = append(keep, ev)
 		}
 	}
@@ -2681,6 +2723,49 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "goal_edited", OldGoal: oldText, NewGoal: newText})
 	t.trigMu.Unlock()
 	t.Notify()
+}
+
+// NotifyApproval tells the planner that the operator decided a target request
+// of the task. A call that returned approval_pending no longer waits on it, so
+// without this the planner would not learn that the blocked work can run
+// again, or that it must not (#1690). A queued approval lets a round past the
+// planner's wait (see hasPendingApproval) and survives a quiet round.
+func (t *Task) NotifyApproval(text string) {
+	t.trigMu.Lock()
+	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "approval", Detail: text})
+	t.trigMu.Unlock()
+	t.Notify()
+}
+
+// approvalEndsWait reports whether a queued approval lets a round past the
+// planner's gate (#1690). Only a reported wait ends: the decision is new input
+// it may be waiting for, so the wait is cleared and the round plans. A retry
+// backoff or a stopped planner keeps its gate.
+func (t *Task) approvalEndsWait(ctx context.Context) bool {
+	if !t.hasPendingApproval() {
+		return false
+	}
+	p, err := t.Store.PlanningProgress(ctx)
+	if err != nil || p.State != "waiting" {
+		return false
+	}
+	if err := t.Store.ResetPlanningProgress(ctx); err != nil {
+		log.Printf("[planner] task %s could not clear its wait for an approval: %v", t.ID, err)
+		return false
+	}
+	return true
+}
+
+// hasPendingApproval reports whether an approval trigger is queued.
+func (t *Task) hasPendingApproval() bool {
+	t.trigMu.Lock()
+	defer t.trigMu.Unlock()
+	for _, ev := range t.pendingTriggers {
+		if ev.Kind == "approval" {
+			return true
+		}
+	}
+	return false
 }
 
 // NotifyGoalWaived records that the operator waived a goal (via overview goal

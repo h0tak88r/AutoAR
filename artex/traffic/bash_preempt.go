@@ -27,6 +27,7 @@ const (
 	bashPreemptLatencyWarmup = 8
 	bashPreemptMaxEndpoints  = 64
 	bashPreemptMaxBodyBytes  = 64 << 10 // matches Observed body cap
+	bashCallOwnersKeep       = 4096
 )
 
 // BashPreemptRepeat returns ARTEX_BASH_PREEMPT_REPEAT, returning 0 when
@@ -158,6 +159,11 @@ type BashLoopGuard struct {
 	seq     uint64
 	enabled bool
 	calls   map[string]map[string]*BashLoopCall
+
+	// owners says which intent started a call. It outlives the call: a command
+	// left in the background still belongs to its intent.
+	owners     map[string]int64 // task + "\x00" + token
+	ownerOrder []string         // oldest first, at most bashCallOwnersKeep
 }
 
 // SetCaptureEnabled updates whether traffic capture is active. Disabling
@@ -277,6 +283,38 @@ func (g *BashLoopGuard) BeginBashCall(taskID string, cancel func()) *BashLoopCal
 		g.calls[taskID][token] = call
 	}
 	return call
+}
+
+// BeginBashCallForIntent is BeginBashCall for a call that the intent intentID of
+// the task makes, so that IntentOf can name it from the token.
+func (g *BashLoopGuard) BeginBashCallForIntent(taskID string, intentID int64, cancel func()) *BashLoopCall {
+	call := g.BeginBashCall(taskID, cancel)
+	if call == nil || call.taskID == "" || intentID <= 0 {
+		return call
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.owners == nil {
+		g.owners = map[string]int64{}
+	}
+	if len(g.ownerOrder) >= bashCallOwnersKeep {
+		delete(g.owners, g.ownerOrder[0])
+		g.ownerOrder = g.ownerOrder[1:]
+	}
+	key := call.taskID + "\x00" + call.token
+	g.owners[key] = intentID
+	g.ownerOrder = append(g.ownerOrder, key)
+	return call
+}
+
+// IntentOf returns the intent whose Bash call the token names, 0 when unknown.
+func (g *BashLoopGuard) IntentOf(taskID, callToken string) int64 {
+	if g == nil || taskID == "" || callToken == "" {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.owners[taskID+"\x00"+callToken]
 }
 
 // Finish unregisters the call and returns its compact preemption digest when

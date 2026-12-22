@@ -23,6 +23,12 @@ import (
 
 const askOperatorMaxImage = 10 << 20
 
+// askOperatorTurboReply is the whole answer of ask_operator on a task in Turbo
+// mode. Turbo runs unattended, as for the loop guards of the engine: nobody is
+// there to answer, and a paused intent would only come back at the planner's
+// next heartbeat. The worker keeps running and records the block instead.
+const askOperatorTurboReply = "No operator is attending this task (Turbo mode): the question was not delivered and this intent is not paused. Do not call ask_operator again in this run, and do not try to work around the block. Record it with record_fact: outcome blocked, the evidence of the block, and a revisit_condition that names exactly what an operator would have to provide. Then go on with the steps that do not depend on it, or finish with what you have."
+
 var askOperatorImageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".webp": true, ".gif": true}
 
 // toolAskOperator lets a worker formally request operator input (captcha, OTP,
@@ -32,7 +38,7 @@ var askOperatorImageExt = map[string]bool{".png": true, ".jpg": true, ".jpeg": t
 // resumes the run with the answer as the next input (#41).
 func (s *Server) toolAskOperator() actool.CoreTool {
 	return wrTool("ask_operator",
-		"Ask the human operator for input you cannot obtain yourself (a captcha solution, an email/SMS OTP code, a 2FA answer, a decision, or an action only they can perform). The question appears in this intent's chat for the operator, optionally with a screenshot, and this intent then pauses; the operator's reply resumes this run with the answer as your next input. Ask precisely, and only when you are genuinely blocked. When the block is environmental (a sandboxed or filtered network path, a missing binary or key, a proxy or TLS failure this runtime cannot fix), do not retry or work around it: include in the question the exact single command the operator should run in their own terminal, as one copy-pastable line, plus what to paste back, then wait.",
+		"Ask the human operator for input you cannot obtain yourself (a captcha solution, an email/SMS OTP code, a 2FA answer, a decision, or an action only they can perform). The question appears in this intent's chat for the operator, optionally with a screenshot, and this intent then pauses; the operator's reply resumes this run with the answer as your next input. Ask precisely, and only when you are genuinely blocked. When the block is environmental (a sandboxed or filtered network path, a missing binary or key, a proxy or TLS failure this runtime cannot fix), do not retry or work around it: include in the question the exact single command the operator should run in their own terminal, as one copy-pastable line, plus what to paste back, then wait. On a task in Turbo mode nobody is attending: the tool says so, nothing pauses, and you record the block as a fact instead.",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -65,6 +71,11 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			t := s.m.ResolveTask(taskID)
 			if t == nil {
 				return actool.Errorf("Error: task not found"), nil
+			}
+			if t.turbo.Load() {
+				// Before anything else: no image is staged, no question is shown,
+				// and the CAPTCHA block of the run's browser tools stays in place.
+				return actool.Text(askOperatorTurboReply), nil
 			}
 			att, err := stageAskOperatorImage(s.m.dir, ri.TaskID, ri.IntentID, req.ImagePath)
 			if err != nil {

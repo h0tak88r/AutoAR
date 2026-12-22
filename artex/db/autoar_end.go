@@ -18,6 +18,17 @@ AND created_at>(SELECT COALESCE(max(created_at),'-infinity') FROM activity WHERE
 	return n, err
 }
 
+// WaitForPerson records a planning round that could only wait. SaveStaticPlanningWait
+// ends the checks after a few of them and the hunt "needs attention"; here it goes on
+// waiting without them, so what it asks a person stays open (OperatorQuestions).
+func (s *ExplorationStore) WaitForPerson(ctx context.Context, snapshot PlanningSnapshot, reason string, now time.Time) error {
+	if err := s.SaveStaticPlanningWait(ctx, snapshot, reason, now); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE planner_progress SET state='waiting' WHERE exploration_id=$1 AND state='needs_attention' AND reason=$2`, s.expID, reason)
+	return err
+}
+
 // RetryPlanningAt lets a hunt that gave up planning try again at next.
 func (s *ExplorationStore) RetryPlanningAt(ctx context.Context, next time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE planner_progress SET state='retrying',next_check_at=$2,updated_at=now() WHERE exploration_id=$1 AND state='needs_attention'`, s.expID, next)

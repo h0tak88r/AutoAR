@@ -100,8 +100,11 @@ func fetchHackAdvisorPrograms(bbpOnly bool) ([]ProgramSummary, error) {
 		if err != nil {
 			return all, err
 		}
-		body, _ := io.ReadAll(resp.Body)
+		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if err != nil && len(all) == 0 {
+			return nil, err
+		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			return all, fmt.Errorf("HackAdvisor API: invalid token (401)")
 		}

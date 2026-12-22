@@ -33,7 +33,24 @@ test("every asset is ticked at first and sent as an empty list", () => {
     test_account_ids: [],
     workers: 0,
     blind: false,
+    signups: false,
   });
+});
+
+test("a hunt signs up only when that is ticked for it", () => {
+  const offered = [...chosen, { type: "signupsLoaded", offered: true }];
+  assert.equal(programTaskInput(run(...offered)).input.signups, false);
+  const state = run(...offered, { type: "signupsTicked", ticked: true });
+  assert.equal(programTaskInput(state).input.signups, true);
+  for (const next of [
+    { type: "programChosen", program: { ...program, handle: "other" } },
+    { type: "signupsLoaded", offered: false },
+    { type: "signupsTicked", ticked: false },
+    { type: "taskCreated" },
+  ]) {
+    assert.equal(programTaskReducer(state, next).signups, false, next.type);
+  }
+  assert.equal(programTaskReducer(state, { type: "signupsLoaded", offered: true }).signups, true);
 });
 
 test("a blind hunt stays blind when another program is chosen", () => {

@@ -227,11 +227,7 @@ func (g *Guard) Refusals(o Owner, t time.Time) []Refusal {
 // Never are the addresses no scope opens: loopback, link-local with the cloud
 // metadata services, and the given ones of the engine's own surroundings.
 func Never(own ...netip.Addr) []netip.Prefix {
-	out := []netip.Prefix{
-		netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("169.254.0.0/16"),
-		netip.MustParsePrefix("::/127"), netip.MustParsePrefix("fe80::/10"), netip.MustParsePrefix("fd00:ec2::254/128"),
-		netip.MustParsePrefix("100.100.100.200/32"), netip.MustParsePrefix("168.63.129.16/32"),
-	}
+	out := sandbox.NeverPrefixes()
 	for _, a := range own {
 		if a = a.Unmap().WithZone(""); a.IsValid() {
 			out = append(out, netip.PrefixFrom(a, a.BitLen()))

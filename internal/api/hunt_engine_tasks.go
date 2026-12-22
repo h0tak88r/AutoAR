@@ -54,6 +54,7 @@ type huntTaskInput struct {
 	Workers        int              `json:"workers"`
 	TimeoutMinutes int              `json:"timeout_minutes"` // or timeout_seconds
 	Blind          bool             `json:"blind"`           // the agents are not told what AutoAR already found or tested
+	Signups        bool             `json:"signups"`         // the hunt may sign up with the connected Gmail
 	// Limits are what the agents must not do, one per entry. nil = huntLimits.
 	Limits []string `json:"limits"`
 }
@@ -70,6 +71,7 @@ type huntTask struct {
 	Constraints []huntConstraint `json:"constraints"`
 	Scope       []huntGrant      `json:"scope"` // never null: the engine would look for a host in the goal
 	Credentials []huntCredential `json:"credentials"`
+	SignupGrant string           `json:"signup_grant,omitempty"` // what the hunt shows AutoAR to sign up
 	StartedBy   string           `json:"started_by"`
 	StartedRole string           `json:"started_by_role"`
 }
@@ -138,6 +140,8 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		return "", "", huntRefuse(http.StatusForbidden, "Only the admin can add test accounts to a hunt.")
 	case len(in.TestAccountIDs) > huntAccountsMax:
 		return "", "", huntRefuse(http.StatusBadRequest, "Choose at most %d test accounts.", huntAccountsMax)
+	case in.Signups && role != roleAdmin:
+		return "", "", huntRefuse(http.StatusForbidden, "Only the admin can let a hunt sign up.")
 	}
 
 	p, note, herr := huntProgramNow(in.Platform, in.Handle)
@@ -204,23 +208,42 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}); herr != nil {
 		return "", "", herr
 	}
+	if in.Signups {
+		if herr := checkHuntSignups(ctx); herr != nil {
+			return "", "", herr
+		}
+		if body.SignupGrant, err = db.AllowHuntSignups(p.id.Platform, p.id.Handle, user); err != nil {
+			log.Printf("[hunt-signups] allow: %v", err)
+			return "", "", huntRefuse(http.StatusInternalServerError, "The hunt was not started: the permission to sign up could not be saved.")
+		}
+	}
 	var made struct {
 		ID string `json:"id"`
 	}
-	if err := cl.JSONAs(ctx, user, role, http.MethodPost, "/api/tasks", body, &made); err != nil {
+	err = cl.JSONAs(ctx, user, role, http.MethodPost, "/api/tasks", body, &made)
+	id, _ := strconv.ParseInt(made.ID, 10, 64)
+	if in.Signups && id <= 0 {
+		_ = db.DropHuntSignups(body.SignupGrant)
+	}
+	if err != nil {
 		// The engine's reason helps, unless it repeats a password it was sent.
 		repeats := slices.ContainsFunc(body.Credentials, func(c huntCredential) bool { return c.Password != "" && strings.Contains(err.Error(), c.Password) })
 		return "", "", huntEngineFailure("The hunt was not started", err, !repeats)
 	}
-	if n, err := strconv.ParseInt(made.ID, 10, 64); err != nil || n <= 0 {
+	if id <= 0 {
 		return "", "", huntRefuse(http.StatusBadGateway, "The hunt was not started: the hunt engine's answer had no task number.")
 	}
-	id, _ := strconv.ParseInt(made.ID, 10, 64)
 	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: id, Platform: p.id.Platform, Handle: p.id.Handle, StartedBy: user}); err != nil {
 		log.Printf("[hunt-engine] remember program of task %s: %v", made.ID, err)
 	}
 	for _, a := range accounts {
 		auditActor(user, "hunt.engine.test_account", testAccountAuditTarget(a), "hunt "+made.ID)
+	}
+	if in.Signups {
+		if err := db.SetHuntSignupsTask(body.SignupGrant, id); err != nil {
+			log.Printf("[hunt-signups] number of the hunt: %v", err)
+		}
+		auditActor(user, "hunt.signups.allow", "hunt "+made.ID, fmt.Sprintf("at most %d accounts", db.HuntSignupsMax))
 	}
 	auditActor(user, "hunt.engine.create", made.ID, p.id.Platform+" "+p.id.Handle)
 	huntStatusReset()
@@ -318,14 +341,18 @@ func (p *huntProgram) testAccounts(ids []int64) ([]*db.TargetTestAccount, *huntE
 			log.Printf("[hunt-engine] read test account %d: %v", id, err)
 			return nil, huntRefuse(http.StatusInternalServerError, "Test account %d could not be read.", id)
 		}
+		login := clipRunes(a.Login, 100) // no page shows the number
 		if a.Program != "" && !strings.EqualFold(a.Program, p.id.Handle) && !strings.EqualFold(a.Program, p.Name) {
-			return nil, huntRefuse(http.StatusBadRequest, "Test account %d belongs to another program.", id)
+			return nil, huntRefuse(http.StatusBadRequest, "The test account %s on %s belongs to another program.", login, a.Host)
 		}
 		if p.verdict(a.Host) != "in" {
-			return nil, huntRefuse(http.StatusBadRequest, "Test account %d is for %s, which is not in the scope of %s.", id, a.Host, p.Name)
+			return nil, huntRefuse(http.StatusBadRequest, "The test account %s is for %s, which is not in the scope of %s.", login, a.Host, p.Name)
+		}
+		if a.Locked {
+			return nil, huntRefuse(http.StatusConflict, "The test account %s on %s: %v.", login, a.Host, db.ErrTestAccountLocked)
 		}
 		if a.Secret == "" {
-			return nil, huntRefuse(http.StatusBadRequest, "Test account %d has no password saved.", id)
+			return nil, huntRefuse(http.StatusBadRequest, "The test account %s on %s has no password saved.", login, a.Host)
 		}
 		out = append(out, a)
 	}
@@ -406,6 +433,9 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 		out = append(out, huntConstraint{"allow", "Every request already carries what the program asks for, there is nothing to add: " + identity.words() + "."})
 	}
 	list("deny", "Already reported, do not report again: ", reported)
+	if in.Signups {
+		out = append(out, huntConstraint{"allow", fmt.Sprintf(huntSignupsText, db.HuntSignupsMax)})
+	}
 	if in.Instructions != "" {
 		out = append(out, huntConstraint{"allow", huntOperatorSays + in.Instructions})
 	}
