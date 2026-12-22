@@ -248,7 +248,7 @@ jobs:
         with:
           submodules: false
 
-      # The image is about 3 GB unpacked, next to its build layers.
+      # The image is about 4 GB unpacked, next to its build layers.
       - name: Free runner disk
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc || true
 
@@ -277,6 +277,7 @@ jobs:
           docker compose --profile hunt up -d --no-build --wait hunt \
             && docker compose --profile hunt logs hunt | grep -q 'the scope guard is on' \
             && docker compose --profile hunt exec -T hunt curl -fsS http://127.0.0.1:8787/function/tasks/ | grep -q '<html' \
+            && docker compose --profile hunt exec -T hunt bbot --version \
             || { docker compose --profile hunt logs hunt; exit 1; }
 
   security:
