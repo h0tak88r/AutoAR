@@ -44,8 +44,8 @@ func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 		"more": more || len(coverage) == autoarUpdatesMax, "questions": questions})
 }
 
-// autoarModelsBack wakes the hunts that wait for a model. AutoAR calls it when one
-// answers again after an outage.
+// autoarModelsBack wakes the hunts that wait for a model, and the report writers that
+// got no answer. AutoAR calls it when one answers again after an outage.
 func (s *Server) autoarModelsBack(w http.ResponseWriter, r *http.Request) {
 	woken := 0
 	for _, t := range s.m.List() {
@@ -53,6 +53,11 @@ func (s *Server) autoarModelsBack(w http.ResponseWriter, r *http.Request) {
 			woken++
 		}
 	}
+	s.resumeWG.Add(1)
+	go func() {
+		defer s.resumeWG.Done()
+		s.reportsAgain()
+	}()
 	writeJSON(w, 200, map[string]any{"woken": woken})
 }
 

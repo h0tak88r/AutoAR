@@ -177,7 +177,9 @@ func TestModelsBackEndsTheWait(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	(&Server{m: e.m, engine: e}).autoarModelsBack(rec, httptest.NewRequest("POST", "/api/autoar/models-back", nil))
+	s := &Server{m: e.m, engine: e, ctx: context.Background()}
+	s.autoarModelsBack(rec, httptest.NewRequest("POST", "/api/autoar/models-back", nil))
+	s.resumeWG.Wait()
 	if rec.Code != 200 || e.modelHeld(held.ID) || state(planning) != "" {
 		t.Fatalf("still waits: %s, held %v, planner %q", rec.Body, e.modelHeld(held.ID), state(planning))
 	}

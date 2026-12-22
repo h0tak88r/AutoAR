@@ -1639,6 +1639,49 @@ func TestHuntFindingsLinkExisting(t *testing.T) {
 	}
 }
 
+// The agents compare a finding with the others before they write it down, so two of one
+// hunt are two bugs, and a wide class says nothing about two of different hunts.
+func TestHuntFindingsStayApart(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	at := func(id int, hunt, class, name string) map[string]any {
+		return huntTestFinding(id, "task_id", hunt, "vulnclass", class, "name", name, "verification_status", "verified",
+			"assets", []any{map[string]any{"label": "https://app.acme.example/v1/tickets/19"}})
+	}
+	e.findings = []map[string]any{
+		at(1, "7", "broken_access_control", "A key keeps its access after its owner became a guest"),
+		at(2, "7", "broken_access_control", "PUT /v1/tickets/{id} changes tickets of other customers"),
+		at(3, "8", "broken_access_control", "PUT /v1/tickets/{id} works without a session"),
+		at(4, "7", "xss", "XSS in the ticket's subject"),
+		at(5, "7", "xss", "XSS in the ticket's note"),
+		at(6, "8", "xss", "XSS in a ticket"), // hunt 8 found what AutoAR has from hunt 7
+	}
+	huntSync(t)
+	all := huntAllFindings(t)
+	if len(all) != 5 {
+		t.Fatalf("%d findings, want 1 to 5", len(all))
+	}
+	// v7.0.0 made a finding a comment on another one of its hunt: it gets its own entry.
+	links, err := db.HuntEngineFindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hidden := links[db.HuntEngineFindingKey(2, e.findings[1]["ts"].(string))]
+	if _, err := db.DeleteFindings([]int64{hidden.FindingID}); err != nil {
+		t.Fatal(err)
+	}
+	hidden.FindingID, hidden.Linked = links[db.HuntEngineFindingKey(1, e.findings[0]["ts"].(string))].FindingID, true
+	if err := db.SaveHuntEngineFinding(hidden); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		huntSync(t)
+		if n := huntFindingCount(t); n != 5 {
+			t.Fatalf("%d findings after the one that was hidden came back, want 5", n)
+		}
+	}
+}
+
 func TestHuntFindingsSyncPagesAndRecovers(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
@@ -1927,7 +1970,7 @@ func TestHuntSameBug(t *testing.T) {
 		t.Fatal(err)
 	}
 	for title, want := range map[string]int64{"IDOR in GET /api/users/{id} allows x": read.ID, "IDOR in DELETE /api/users/{id} allows x": 0} {
-		if id, err := existingHuntFinding(&db.Finding{Title: title, Host: "a.example", TemplateID: "idor", MatchedAt: "https://a.example/api/users/2"}, huntRankProven); err != nil || id != want {
+		if id, err := existingHuntFinding("", &db.Finding{Title: title, Host: "a.example", TemplateID: "idor", MatchedAt: "https://a.example/api/users/2"}, huntRankProven); err != nil || id != want {
 			t.Errorf("%s: %d %v, want %d", title, id, err, want)
 		}
 	}
