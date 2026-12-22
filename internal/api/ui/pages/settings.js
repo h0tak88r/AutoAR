@@ -68,7 +68,8 @@
  window.state.config = await window.apiFetch('/api/config');
  if (window.state.view === 'settings') renderSettings();
  // Health is a second call so a slow or failing one never blocks the page.
- loadProviderHealth();
+ // It is for the admin only.
+ if (window.state._me?.role !== 'member') loadProviderHealth();
  // Hide operator-only controls (the global Nuclei sweep) on tenant instances.
  if (typeof window.applyTenantUI === 'function') window.applyTenantUI();
  // Update status dot if it exists

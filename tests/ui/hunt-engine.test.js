@@ -187,8 +187,8 @@ test('the address, title and menu follow the frame without new history entries',
   h.route('/function/findings/?q=1', 'Findings');
   assert.equal(h.address(), '/hunts/function/findings/?q=1');
   assert.equal(h.pushes.length, 0);
-  assert.equal(h.els['topbar-title'].textContent, 'Findings');
-  assert.equal(h.document.title, 'Findings - AutoAR');
+  assert.equal(h.els['topbar-title'].textContent, 'Hunt findings', 'a page of the menu has the name the menu gives it');
+  assert.equal(h.document.title, 'Hunt findings - AutoAR');
   assert.equal(h.item('Hunt findings').classList.contains('active'), true);
   assert.equal(h.item('Hunts').classList.contains('active'), false);
 });

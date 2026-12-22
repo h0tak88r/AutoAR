@@ -543,9 +543,14 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   font-weight: 600;
   color: var(--text-primary);
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .topbar-actions {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2575,7 +2580,8 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 @media (max-width: 480px) {
   .content { padding: 12px; }
   .stats-grid { grid-template-columns: 1fr; }
-  .topbar { font-size: 13px; }
+  .topbar { font-size: 13px; gap: 8px; padding-right: 8px; }
+  .topbar-actions .btn, .topbar-actions .refresh-btn { margin-right: 0 !important; padding-left: 8px !important; padding-right: 8px !important; }
   .view-title { font-size: 18px; }
   .gs-box { border-radius: 0; }
   #global-search-overlay { padding-top: 0; }
