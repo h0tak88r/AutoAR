@@ -162,8 +162,9 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	start := time.Now()
 	session := transcript.SessionIDFrom(ctx)
 	parsedID, worker := parseSession(session)
+	lane := session // "" for a judge: its answers are not those of the agent it checks
 	if ov := workerFrom(ctx); ov != "" {
-		worker = ov
+		worker, lane = ov, ""
 	}
 	expID := db.ParseExpID(parsedID)
 	taskID := TaskIDFrom(ctx)
@@ -192,7 +193,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 	ctx, answer := withAnswered(ctx)
 
 	return func(yield func(llm.StreamEvent, error) bool) {
-		endCall := beginCall(session, taskID, worker, r.model)
+		endCall := beginCall(lane, taskID, worker, r.model)
 		var (
 			textBuf     strings.Builder
 			thinkingBuf strings.Builder
@@ -214,7 +215,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				status = "error"
 			}
 			// Lightweight metering row — always written.
-			r.recordUsage(ctx, taskID, expID, worker, session, answer.get(), usage, int(time.Since(start).Milliseconds()), status)
+			r.recordUsage(ctx, taskID, expID, worker, lane, answer.get(), usage, int(time.Since(start).Milliseconds()), status)
 			// Context size telemetry (on by default) — independent of recordBodies.
 			if collectContext {
 				r.recordContext(taskID, worker, ctxMetrics, usage, status)
@@ -290,8 +291,9 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	start := time.Now()
 	session := transcript.SessionIDFrom(ctx)
 	parsedID, worker := parseSession(session)
+	lane := session // "" for a judge: its answers are not those of the agent it checks
 	if ov := workerFrom(ctx); ov != "" {
-		worker = ov
+		worker, lane = ov, ""
 	}
 	expID := db.ParseExpID(parsedID)
 	taskID := TaskIDFrom(ctx)
@@ -312,7 +314,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	}
 
 	ctx, answer := withAnswered(ctx)
-	endCall := beginCall(session, taskID, worker, r.model)
+	endCall := beginCall(lane, taskID, worker, r.model)
 	defer endCall("") // also when the provider panics
 	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
 	endCall(answer.get())
@@ -322,7 +324,7 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	} else {
 		reportStop(ctx, stopReason)
 	}
-	r.recordUsage(ctx, taskID, expID, worker, session, answer.get(), usage, int(time.Since(start).Milliseconds()), status)
+	r.recordUsage(ctx, taskID, expID, worker, lane, answer.get(), usage, int(time.Since(start).Milliseconds()), status)
 	if collectContext {
 		r.recordContext(taskID, worker, ctxMetrics, usage, status)
 	}

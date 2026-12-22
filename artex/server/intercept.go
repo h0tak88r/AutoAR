@@ -42,7 +42,7 @@ func (s *Server) wireInterceptReviewer() {
 		}
 		// Tag this call's usage as the "judge" lane so the config page can report
 		// how much the fallback approval has spent, separate from model profiles.
-		ctx = llmrec.WithWorker(s.toolModelCaller(ctx, judgeWorkerLane), judgeWorkerLane)
+		ctx = s.judgeCaller(ctx)
 		text, err := reviewCompletion(ctx, prov, prompt, input)
 		if err != nil {
 			return intercept.Decision{ProfileID: profileID}, err
@@ -59,10 +59,18 @@ func (s *Server) wireInterceptReviewer() {
 		if err != nil {
 			return "", profileID, err
 		}
-		ctx = llmrec.WithWorker(s.toolModelCaller(ctx, judgeWorkerLane), judgeWorkerLane)
+		ctx = s.judgeCaller(ctx)
 		text, err := streamCollectText(ctx, prov, system, user, closedJudgeMaxTokens)
 		return text, profileID, err
 	})
+}
+
+// judgeCaller names a judge's model call, and the task whose tool call it checks.
+func (s *Server) judgeCaller(ctx context.Context) context.Context {
+	if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+		ctx = llmrec.WithTaskID(ctx, scope.TaskID)
+	}
+	return llmrec.WithWorker(s.toolModelCaller(ctx, judgeWorkerLane), judgeWorkerLane)
 }
 
 // closedJudgeMaxTokens bounds the closed-question reply: eight short answers

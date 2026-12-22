@@ -151,7 +151,7 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 		ri, rj := agentRank(out[i].Role), agentRank(out[j].Role)
 		return ri < rj || ri == rj && out[i].Key < out[j].Key
 	})
-	writeJSON(w, 200, map[string]any{"agents": out, "status": s.m.TaskStatus(t.ID)})
+	writeJSON(w, 200, map[string]any{"agents": out, "status": s.resolvedTaskStatus(t)})
 }
 
 func agentRank(role string) int {
