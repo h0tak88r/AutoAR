@@ -201,7 +201,9 @@ async function autoar<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) return mockHandle<T>(init?.method ?? "GET", `/autoar${path}`, init?.body ?? null);
   const r = await sendJSON(autoarFetch, path, init);
   // As http() does for /tasks: the form may have switched the hunt's target gate off.
-  if (path === "/hunt/engine/tasks") window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
+  if (typeof window !== "undefined" && path === "/hunt/engine/tasks") {
+    window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
+  }
   return r.json();
 }
 
