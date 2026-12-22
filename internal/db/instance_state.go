@@ -25,8 +25,19 @@ func InstanceCounts() (StateCounts, error) {
 	if out.Scans, err = count(`SELECT COUNT(*) FROM scans`); err != nil {
 		return StateCounts{}, err
 	}
-	if out.Findings, err = count(`SELECT COUNT(*) FROM findings`); err != nil {
+	// The findings table is made on first use, and a restore asks before that.
+	exists := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'findings'`
+	if _, ok := c.(pgTriage); ok {
+		exists = `SELECT COUNT(to_regclass('findings'))`
+	}
+	tables, err := count(exists)
+	if err != nil {
 		return StateCounts{}, err
+	}
+	if tables > 0 {
+		if out.Findings, err = count(`SELECT COUNT(*) FROM findings`); err != nil {
+			return StateCounts{}, err
+		}
 	}
 	// Catalog programs are repopulated by the background sync within minutes of a
 	// first boot, so they describe the backup but never decide freshness.
