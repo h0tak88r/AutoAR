@@ -45,6 +45,8 @@ type autoarMode struct {
 	secret []byte
 	origin *url.URL // nil when AUTOAR_URL is not set
 	userID int64    // users.id of the ARTEX row, which stands for every AutoAR user
+
+	reports reportTries // the report writer's refused and repeated runs (autoar_report.go)
 }
 
 // AutoARFromEnv reads AutoAR mode from the environment. The option does nothing

@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -246,7 +248,11 @@ func (s *Server) seedFindingVerificationSchema() {
 	if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 		return
 	}
-	for _, name := range []string{"poe_level", "evidence_quotes"} {
+	names := []string{"poe_level", "evidence_quotes"}
+	if s.autoar != nil {
+		names = slices.AppendSeq(names, maps.Keys(bountyReportProperties()))
+	}
+	for _, name := range names {
 		if len(properties[name]) == 0 {
 			continue
 		}
