@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -70,6 +71,13 @@ type Server struct {
 
 	skillDir string // root directory for skill subdirectories
 	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+
+	typed struct { // the keys admins typed into tools, skills and prompts (autoar_typed_keys.go)
+		sync.Mutex
+		known bool // no text changed since keys was read
+		keys  []typedKey
+		texts map[[sha256.Size]byte][]typedKey // what each text has, so that only a new one is looked through
+	}
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -369,6 +377,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				log.Printf("[autoar] set up the agents: %v", err)
 			}
 			s.engine.unattended = true
+			go s.noteTypedKeys()
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
