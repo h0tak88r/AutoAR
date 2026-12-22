@@ -95,6 +95,11 @@ func (s *Server) toolRecordLeakedSecret() actool.CoreTool {
 			default:
 				return actool.Errorf("reach must be not_tried, opens, refused or public"), nil
 			}
+			if len(l.Secret) >= 6 { // only the column of the value is encrypted
+				for _, f := range []*string{&l.Name, &l.Location, &l.Note, &l.Opened} {
+					*f = strings.ReplaceAll(*f, l.Secret, "<the value>")
+				}
+			}
 			if l.TaskID = agent.RunInfoFrom(ctx).TaskID; l.TaskID == 0 {
 				return actool.Errorf("record_leaked_secret is only available inside a task"), nil
 			}
