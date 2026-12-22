@@ -2949,6 +2949,8 @@
   "What to look for, e.g. access to another user's records": "Apa yang dicari, mis. akses ke data pengguna lain",
   "Instructions (optional)": "Instruksi (opsional)",
   "Anything the agents should know or avoid": "Hal yang perlu diketahui atau dihindari agen",
+  "Limits": "Batasan",
+  "What the agents must not do, one per line.": "Hal yang tidak boleh dilakukan agen, satu per baris.",
   "Workers (optional)": "Worker (opsional)",
   "Empty = default": "Kosong = bawaan",
   "Blind hunt": "Tugas buta",

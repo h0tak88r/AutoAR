@@ -2126,6 +2126,7 @@ export interface HuntProgramDetail {
   in_scope: string[];
   out_of_scope: string[];
   policy_notes: string[];
+  limits: string[]; // the standard ones; a hunt can have others
 }
 
 export interface HuntTestAccount {
@@ -2144,6 +2145,7 @@ export interface HuntTaskInput {
   handle: string;
   targets: string[];
   instructions: string;
+  limits: string[];
   test_account_ids: number[];
   workers: number;
   timeout_minutes: number;
