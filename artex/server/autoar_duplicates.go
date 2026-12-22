@@ -37,6 +37,11 @@ func closedByWriter(f *db.DBFinding) bool {
 	return f.VerificationStatus == db.VerificationFalsePositive && f.Status == db.FindingPending
 }
 
+// openLead: judged, and not proven. Its score is what it would be worth.
+func openLead(f *db.DBFinding) bool {
+	return f.VerificationStatus == db.VerificationUnverified && f.Status == db.FindingPending && strings.HasPrefix(f.VerificationNote, leadNotePrefix)
+}
+
 // savedScore is the CVSS score in the report of f, 0 without one.
 func savedScore(f *db.DBFinding) float64 {
 	if m := reportScore.FindStringSubmatch(f.Report); m != nil {
@@ -47,11 +52,17 @@ func savedScore(f *db.DBFinding) float64 {
 }
 
 // strongerProblem keeps a finding that proves more from being closed for one that
-// proves less. A finding without bound proof cannot replace another one.
+// proves less, or for a lead, which proves nothing yet. A finding without bound
+// proof cannot replace another one.
 func (s *Server) strongerProblem(f *db.DBFinding, in bountyReportInput, tr *db.FindingTraffic) (string, error) {
 	kept, err := s.m.pg.GetFinding(in.Duplicate)
 	if err != nil || kept == nil {
 		return "", err
+	}
+	const how = "write its report with verdict submit and replaces=%d, which closes the other one as its duplicate. " +
+		"If its proof is not complete, use verdict lead without replaces; both stay then"
+	if openLead(kept) && hasProof(tr) {
+		return fmt.Sprintf("finding %d is a lead that is not proven, and this one has proof traffic: "+how, kept.ID, kept.ID), nil
 	}
 	if duplicateOf(f) == kept.ID {
 		return "", nil // decided before
@@ -64,19 +75,18 @@ func (s *Server) strongerProblem(f *db.DBFinding, in bountyReportInput, tr *db.F
 	if compared != "stronger" && (verr != nil || savedScore(kept) == 0 || score <= savedScore(kept)) || !hasProof(tr) {
 		return "", nil
 	}
-	return fmt.Sprintf("this finding proves more than finding %d, so this one is reported: write its report with verdict submit and replaces=%d, which closes the other one as its duplicate. "+
-		"If its proof is not complete, use verdict lead without replaces; both stay then", kept.ID, kept.ID), nil
+	return fmt.Sprintf("this finding proves more than finding %d, so this one is reported: "+how, kept.ID, kept.ID), nil
 }
 
 // closedProblem: a finding closed as a duplicate stays closed while the other one
-// is open, unless it replaces that one.
+// is reported, unless it replaces that one.
 func (s *Server) closedProblem(f *db.DBFinding, in bountyReportInput) (string, error) {
 	of := duplicateOf(f)
 	if of == 0 || in.Verdict == verdictSubmit && in.Replaces == of {
 		return "", nil
 	}
 	kept, err := s.m.pg.GetFinding(of)
-	if err != nil || kept == nil || closedByWriter(kept) {
+	if err != nil || kept == nil || closedByWriter(kept) || openLead(kept) {
 		return "", err
 	}
 	return fmt.Sprintf("finding %d is closed as a duplicate of finding %d, which is reported. Nothing is left to do; do not call this again", f.ID, of), nil
@@ -100,6 +110,7 @@ func (s *Server) weakerFinding(f *db.DBFinding, id int64, score float64) (*db.DB
 		return nil, "", nil // rejected for a reason of its own
 	case duplicateOf(w) != 0 && duplicateOf(w) != f.ID:
 		return nil, fmt.Sprintf("finding %d is closed as a duplicate of finding %d: compare with that one", id, duplicateOf(w)), nil
+	case openLead(w):
 	case savedScore(w) > score || duplicateOf(f) == w.ID && savedScore(w) == score:
 		return nil, fmt.Sprintf("finding %d is reported with CVSS %.1f and this one has %.1f. If this one proves more, correct the vector; else use verdict duplicate with duplicate_of=%d", id, savedScore(w), score, id), nil
 	}
