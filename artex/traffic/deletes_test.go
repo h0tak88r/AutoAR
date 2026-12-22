@@ -152,7 +152,7 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		t.Fatalf("the engine was told %q", refused)
 	}
 
-	for _, r := range [][3]string{
+	history := [][3]string{
 		{"POST", "/api/v2/orgs/acme/invitations", `{"email":"new@example.com"}`},
 		{"POST", "/api/v2/orgs/acme/api-keys", `{"name":"ci"}`},
 		{"POST", "/api/files", `{"name":"a.txt"}`},
@@ -170,11 +170,16 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"POST", "/api/login", `{"email":"victim@example.com","password":"x"}`},
 		{"POST", "/graphql", `{"query":"mutation($n:String!){createTag(name:$n){tag{id}}}","variables":{"n":"x"}}`},
 		{"POST", "/graphql", `{"query":"{tags{id}}"}`},
-	} {
-		if status, text := send(hunt, r[0], r[1], r[2]); status >= 400 {
-			t.Fatalf("%s %s: %d %s", r[0], r[1], status, text)
+	}
+	makeAgain := func() { // what one request deleted the next one has to find
+		t.Helper()
+		for _, r := range history {
+			if status, text := send(hunt, r[0], r[1], r[2]); status >= 400 {
+				t.Fatalf("%s %s: %d %s", r[0], r[1], status, text)
+			}
 		}
 	}
+	makeAgain()
 
 	const file = "0b7c1d52-6f0e-4b51-9c55-3f5b1f0b8a11"
 	big := strings.Repeat("x", 6<<20)
@@ -247,6 +252,9 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"POST", "/graphql", `{"query":"mutation{deleteTag(id:\"9\"){ok}}"}`, false, nil},
 		{"POST", "/graphql", `{"query":"mutation M($id:ID!){tagDelete(id:$id){ok}}","variables":{"id":"9"}}`, false, nil},
 	} {
+		if c.pass {
+			makeAgain()
+		}
 		app.mu.Lock()
 		before := len(app.reached)
 		app.mu.Unlock()
@@ -260,6 +268,7 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		}
 	}
 	// Inside TLS as well.
+	makeAgain()
 	for id, want := range map[string]int{"66": http.StatusOK, "67": http.StatusForbidden} {
 		req, _ := http.NewRequest("DELETE", "https://app.example/notes/"+id, nil)
 		resp, err := hunt.Do(req)

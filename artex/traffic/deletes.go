@@ -74,7 +74,7 @@ func (g *deleteGuard) check(f *mproxy.Flow, ds []deletion) {
 	if len(ds) == 0 {
 		return
 	}
-	o := &owned{t: g.t, taskID: g.t.taskIDForConn(f.ConnContext.ClientConn), host: f.Request.URL.Hostname()}
+	o := g.t.ownedBy(g.t.taskIDForConn(f.ConnContext.ClientConn), f.Request.URL)
 	for _, d := range ds {
 		if why := o.objection(d); why != "" {
 			g.refuse(f, d.what+": "+why)
@@ -96,12 +96,14 @@ func (g *deleteGuard) refuse(f *mproxy.Flow, why string) {
 	}
 }
 
-// deletion is one thing a request asks the target to delete.
+// deletion is one thing a request asks the target to delete or to end.
 type deletion struct {
-	what string   // for the refusal: method and path
-	path []string // the path without the words that say "delete"
-	bad  bool     // the path can be read in more than one way
-	ids  []param  // what the query and the body name
+	what    string   // for the refusal: method and path
+	path    []string // the path without the words that say "delete"
+	ids     []param  // what the query and the body name
+	tenants []string // the workspaces its headers name
+	bad     string   // why nobody can say what it deletes
+	soft    bool     // it ends the thing, which stays there: archive, cancel, revoke
 }
 
 // param is one value the query or the body gives; key is its innermost name.
