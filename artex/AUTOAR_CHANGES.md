@@ -44,7 +44,8 @@ upstream v0.7.2.
   its verdict are stored in one step, and a retest that reproduces a rejected or fixed finding opens it again.
 - **Proof and duplicates:** a proof is refused when another request of the same session explains it
   (`server/autoar_proof_order.go`). Of two findings about one bug the one that proves more is reported and the other
-  one closed (`server/autoar_duplicates.go`). The next test of a lead goes to the planner as a hint.
+  one closed (`server/autoar_duplicates.go`); a closed one is judged again when the other one is rejected or stays a lead.
+  The next test of a lead goes to the planner as a hint.
 - **Models shown:** the ledger of model calls keeps the model each reply names and the session (migration `0038`).
   `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that answered a session last.
 - **Planning rounds:** upstream plans again only when every worker is idle or the heartbeat fires (10 minutes). Here a

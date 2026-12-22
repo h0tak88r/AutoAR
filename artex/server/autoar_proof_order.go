@@ -47,6 +47,7 @@ var (
 	mutationName  = regexp.MustCompile(`(?s)mutation[^{]*\{\s*(?:\w+\s*:\s*)?(\w+)`)
 	sessionCookie = regexp.MustCompile(`(?i)sess|sid\b|auth|token|jwt|login`)
 	otherCookie   = regexp.MustCompile(`(?i)csrf|xsrf`)
+	secretValue   = regexp.MustCompile(`(?i)([\w.-]*(?:passw|passphrase|pwd|secret|token|otp|api[_-]?key)[\w.\]\[-]*\\?"?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|\\"[^"]*"|[^\s&,})]+)`)
 )
 
 // checkProofOrder compares the bound evidence of a finding with the capture. It
@@ -246,10 +247,15 @@ func (st orderStep) creates() bool {
 	return st.method == http.MethodPost && st.status == http.StatusCreated
 }
 
+// refused: for want of a right, not because the request was wrong or too early.
+func (st orderStep) refused() bool {
+	return st.status == http.StatusUnauthorized || st.status == http.StatusForbidden || st.status == http.StatusNotFound
+}
+
 func (st orderStep) text() string {
 	s := st.method + " " + st.path
 	if st.body != "" {
-		s += " " + strings.Join(strings.Fields(clipReportText(st.body, 160)), " ")
+		s += " " + strings.Join(strings.Fields(clipReportText(secretValue.ReplaceAllString(st.body, "$1<HIDDEN>"), 160)), " ")
 	}
 	return fmt.Sprintf("%s (traffic_id %s, HTTP %d)", s, st.id, st.status)
 }
@@ -299,7 +305,7 @@ func judgeProofOrder(steps []orderStep, quotes []string) (out proofOrder) {
 		st := steps[i]
 		same := st.sameSession(subject)
 		switch {
-		case action < 0 && same && st.method == subject.method && st.path == subject.path && st.status >= 400 && st.status < 500 && st.status != http.StatusTooManyRequests:
+		case action < 0 && same && st.method == subject.method && st.path == subject.path && st.body == subject.body && st.refused():
 			start, refused = i, true
 		case st.role == "baseline" && (action >= 0 || same):
 			start = i

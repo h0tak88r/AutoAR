@@ -62,6 +62,10 @@ func (s *Server) sweepAutoAR(ctx context.Context, now time.Time, trafficMax int6
 }
 
 func (s *Server) trimHunt(ctx context.Context, h db.FinishedHunt) error {
+	// The hunts before it can take minutes; a person may have resumed this one.
+	if over, err := s.m.pg.HuntIsOver(ctx, h.TaskID); err != nil || !over {
+		return err
+	}
 	if err := s.m.pg.TrimHunt(ctx, h); err != nil {
 		return err
 	}

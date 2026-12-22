@@ -767,7 +767,9 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 // FindingsWithoutReport returns the open findings registered in the given time
 // that have no report, or one written for older evidence, oldest first. A finding
 // that was rejected and then confirmed by a person or a retest needs a report
-// too, whatever its age: so far it only has the reason for the rejection.
+// too, whatever its age: so far it only has the reason for the rejection. So does
+// one closed as a duplicate of a finding that was then rejected, or stayed a lead
+// while this one has proof.
 func (d *DB) FindingsWithoutReport(from, to time.Time) ([]*DBFinding, error) {
 	rows, err := d.Query(`SELECT `+findingSelectCols+`
 		FROM findings f
@@ -776,7 +778,12 @@ func (d *DB) FindingsWithoutReport(from, to time.Time) ([]*DBFinding, error) {
 		  AND COALESCE(f.status, 'pending') IN ('pending', 'in_progress', 'confirmed')
 		  AND ((f.created_at BETWEEN $1 AND $2 AND (COALESCE(f.report, '') = '' OR f.report_evidence_version <> f.evidence_version))
 		    OR ((f.report LIKE 'Not reported: %' OR f.report LIKE 'Duplicate: of finding %')
-		      AND (f.verification_status = 'verified' OR f.status = 'confirmed')))
+		      AND (f.verification_status = 'verified' OR f.status = 'confirmed'))
+		    OR (f.report LIKE 'Duplicate: of finding %' AND f.verification_status = 'false_positive' AND f.status = 'pending' AND EXISTS (
+		      SELECT 1 FROM findings k WHERE k.id = substring(f.report FROM '^Duplicate: of finding ([0-9]{1,18})\. ')::bigint AND k.status = 'pending'
+		        AND (k.verification_status = 'false_positive' AND k.report LIKE 'Not reported: %'
+		          OR k.verification_status = 'unverified' AND k.verification_note LIKE 'Lead: %'
+		            AND EXISTS (SELECT 1 FROM finding_traffic_bindings b WHERE b.finding_id = f.id AND b.role = 'proof')))))
 		ORDER BY f.id LIMIT 100`, from, to)
 	if err != nil {
 		return nil, err

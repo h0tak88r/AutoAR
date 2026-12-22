@@ -83,6 +83,12 @@ func TestProofOrder(t *testing.T) {
 		"a read that was refused before": {[]string{
 			"GET /api/admin/users 403 mia -", `PATCH /api/teams/one/members/4 200 mia - {"role":"admin"}`, "GET /api/admin/users 200 mia proof"},
 			`"email": "adam@example.test"`, "was refused this request before", ""},
+		"a request that was wrong before": {[]string{
+			"GET /api/export 400 mia -", `POST /api/notes 200 mia - {"text":"x"}`, "GET /api/export 200 mia proof"},
+			`"email": "adam@example.test"`, "", ""},
+		"another GraphQL query was refused before": {[]string{
+			`POST /graphql 403 mia - {"query":"{ audit { id } }"}`, `POST /graphql 200 mia - {"query":"mutation { addNote(text:\"x\"){ id } }"}`,
+			`POST /graphql 200 mia proof {"query":"{ user(id:7) { email } }"}`}, `"email": "adam@example.test"`, "", ""},
 		"a chain that names its step": {[]string{
 			"GET /api/admin/users 403 mia baseline", `PATCH /api/teams/one/members/4 200 mia supporting {"role":"admin"}`, "GET /api/admin/users 200 mia proof"},
 			`"email": "adam@example.test"`, "", ""},
@@ -163,5 +169,18 @@ func TestBountyReportOfAChangeMadeByAnotherRequest(t *testing.T) {
 	bind("before2", "proof2")
 	if out, bad = save(); bad || !strings.Contains(out, "verification: verified") {
 		t.Fatal(out)
+	}
+}
+
+// The names of the requests around a proof reach the note, the log and AutoAR:
+// what was typed into a password field does not.
+func TestProofOrderHidesPasswords(t *testing.T) {
+	for _, body := range []string{`{"current_password":"Hidden-1","newPassword":"Hidden-2","role":"admin"}`, `role=admin&new_password=Hidden-1&otp=Hidden-2`,
+		`{"role":"admin","query":"mutation { setRole(role:\"admin\", password:\"Hidden-1\"){ id } }"}`} {
+		got := judgeProofOrder([]orderStep{step(0, "GET /api/me 200 mia baseline"), step(1, "PATCH /api/account 200 mia - "+body),
+			step(2, `PATCH /api/me 200 mia proof {"role":"admin"}`)}, []string{`"role": "admin"`})
+		if text := maskReportSecrets(strings.Join(got.refuse, "|"), nil); !strings.Contains(text, "PATCH /api/account") || strings.Contains(text, "Hidden") {
+			t.Errorf("%s:\n%s", body, text)
+		}
 	}
 }

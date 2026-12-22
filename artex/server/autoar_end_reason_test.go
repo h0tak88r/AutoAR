@@ -48,4 +48,17 @@ func TestFailedTaskSaysWhy(t *testing.T) {
 	if got := reason(); !strings.HasPrefix(got, "Ended: 1000") {
 		t.Errorf("reason of a limit %q", got)
 	}
+	// Started again, more checks, ended by a person: the limit is not why.
+	if err := m.SetTaskStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "one more"}, 1, "open", "planner", nil); err != nil {
+		t.Fatal(err)
+	}
+	if won, err := m.SetTaskStatusGuarded(task.ID, "done", ""); err != nil || !won {
+		t.Fatal(won, err)
+	}
+	if got := reason(); got != "" {
+		t.Errorf("the reason of the run before: %q", got)
+	}
 }

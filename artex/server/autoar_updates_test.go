@@ -186,3 +186,22 @@ func TestRecordLeakedSecretOnce(t *testing.T) {
 		}
 	}
 }
+
+// The value is stored encrypted, so the words beside it must not hold it: they are
+// kept in clear, in the engine and in AutoAR.
+func TestLeakedSecretIsOnlyInItsColumn(t *testing.T) {
+	s, f, _ := verificationFixture(t, "proof")
+	ctx := findingTaskContext(t, s, f.NodeID)
+	raw := json.RawMessage(`{"kind":"api_key","name":"key leaked-value-9876","location":"https://shop.example.test/app.js?k=leaked-value-9876","secret":"leaked-value-9876",
+"note":"const key = 'leaked-value-9876'","reach":"opens","opened":"GET /v1/orders with X-Api-Key: leaked-value-9876 returned all orders"}`)
+	if res, err := s.toolRecordLeakedSecret().Call(ctx, raw, nil); err != nil || res.IsError {
+		t.Fatal(err, res.Flatten())
+	}
+	var row string
+	if err := s.m.pg.QueryRow(`SELECT to_jsonb(l)::text FROM leaked_secrets l ORDER BY id DESC LIMIT 1`).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(row, "leaked-value-9876") || !strings.Contains(row, "returned all orders") {
+		t.Errorf("the value stands in clear: %s", row)
+	}
+}
