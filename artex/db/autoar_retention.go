@@ -35,6 +35,12 @@ ORDER BY t.completed_at LIMIT 200`, from, to)
 	return out, rows.Err()
 }
 
+// HuntIsOver reports whether a hunt is finished right now.
+func (d *DB) HuntIsOver(ctx context.Context, taskID int64) (over bool, err error) {
+	err = d.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE id=$1 AND status IN ('done','failed','timeout'))`, taskID).Scan(&over)
+	return over, err
+}
+
 // TrimHunt drops what only a running hunt needs: the copies of the agents'
 // conversations and, in a hunt without findings, the long outputs of its activity.
 func (d *DB) TrimHunt(ctx context.Context, h FinishedHunt) error {

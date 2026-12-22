@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func TestSweepAutoARTrimsOldHunts(t *testing.T) {
@@ -98,6 +100,16 @@ func TestSweepAutoARTrimsOldHunts(t *testing.T) {
 	check("old", old, false, false, false, 2000)
 	check("old with a finding", oldFound, false, true, false, len(long))
 	check("recent", recent, true, true, true, len(long))
+	// Resumed after the list of old hunts was read.
+	resumed := add(31*24*time.Hour, "")
+	id, _ := strconv.ParseInt(resumed.id, 10, 64)
+	if err := m.SetTaskStatus(resumed.id, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.trimHunt(ctx, db.FinishedHunt{TaskID: id, ExpID: resumed.task.ExpID, EndedAt: now.Add(-31 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	check("resumed", resumed, true, true, true, len(long))
 	var logs string
 	if err := m.pg.QueryRow(`SELECT string_agg(text,',') FROM server_logs WHERE text LIKE 'trim-%'`).Scan(&logs); err != nil || logs != "trim-new" {
 		t.Fatalf("logs %q %v", logs, err)
