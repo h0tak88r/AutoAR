@@ -104,27 +104,27 @@ func TestUpdateHuntFindingOnlyWhileUnedited(t *testing.T) {
 		}
 		cur, _ := GetFinding(f.ID)
 		h := HuntFindingFields(cur)
-		h2, ok, err := UpdateHuntFinding(f.ID, h, "high", "n2", "GET /2")
+		h2, ok, err := UpdateHuntFinding(f.ID, h, &Finding{Title: "t", Status: "discovered", Severity: "high", Notes: "n2", Evidence: "GET /2"})
 		if err != nil || !ok || h2 == h {
 			t.Fatalf("update = %q %v %v", h2, ok, err)
 		}
 		if cur, _ = GetFinding(f.ID); cur.Severity != "high" || cur.Notes != "n2" || HuntFindingFields(cur) != h2 {
 			t.Fatalf("finding = %+v", cur)
 		}
-		if _, ok, _ := UpdateHuntFinding(f.ID, h, "low", "n3", "x"); ok {
+		if _, ok, _ := UpdateHuntFinding(f.ID, h, &Finding{Title: "t", Status: "discovered", Severity: "low", Notes: "n3", Evidence: "x"}); ok {
 			t.Fatal("an old hash must not update")
 		}
 		notes := "my note"
 		if err := UpdateFindingFields(f.ID, FindingEdit{Notes: &notes}); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok, _ := UpdateHuntFinding(f.ID, h2, "low", "n3", "x"); ok {
+		if _, ok, _ := UpdateHuntFinding(f.ID, h2, &Finding{Title: "t", Status: "discovered", Severity: "low", Notes: "n3", Evidence: "x"}); ok {
 			t.Fatal("an edited finding must be left alone")
 		}
 		if cur, _ = GetFinding(f.ID); cur.Notes != notes || cur.Severity != "high" {
 			t.Fatalf("finding = %+v", cur)
 		}
-		if _, _, err := UpdateHuntFinding(999999, h2, "low", "", ""); err != ErrFindingNotFound {
+		if _, _, err := UpdateHuntFinding(999999, h2, &Finding{Title: "t", Status: "discovered", Severity: "low", Notes: "", Evidence: ""}); err != ErrFindingNotFound {
 			t.Fatalf("missing finding: %v", err)
 		}
 		for host, want := range map[string]int{"app.example.com": 1, "APP.example.com": 1, "example.com": 0, "": 0} {

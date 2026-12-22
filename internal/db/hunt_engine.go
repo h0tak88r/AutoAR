@@ -183,10 +183,10 @@ func HuntFindingFields(f *Finding) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// UpdateHuntFinding writes severity, notes and evidence to a finding made by the
+// UpdateHuntFinding writes what the engine knows by now to a finding made by the
 // sync, only while it still is what the sync left there (fields is that hash).
 // It returns the new hash, or ok=false when somebody changed the finding.
-func UpdateHuntFinding(id int64, fields, severity, notes, evidence string) (newFields string, ok bool, err error) {
+func UpdateHuntFinding(id int64, fields string, to *Finding) (newFields string, ok bool, err error) {
 	cur, err := GetFinding(id)
 	if err != nil {
 		return "", false, err
@@ -194,8 +194,11 @@ func UpdateHuntFinding(id int64, fields, severity, notes, evidence string) (newF
 	if HuntFindingFields(cur) != fields {
 		return "", false, nil
 	}
-	evidence = clipText(evidence, MaxFindingEvidence)
-	if err := CheckPoCGate(severity, cur.Status, evidence, cur.PocRef); err != nil {
+	if !ValidFindingStatuses[to.Status] {
+		return "", false, fmt.Errorf("invalid status %q", to.Status)
+	}
+	evidence := clipText(to.Evidence, MaxFindingEvidence)
+	if err := CheckPoCGate(to.Severity, to.Status, evidence, cur.PocRef); err != nil {
 		return "", false, err
 	}
 	c, _, err := findingDB()
@@ -203,10 +206,11 @@ func UpdateHuntFinding(id int64, fields, severity, notes, evidence string) (newF
 		return "", false, err
 	}
 	// The WHERE repeats the check for an edit that lands in between.
-	err = c.query(`UPDATE findings SET severity = ?, notes = ?, evidence = ?, updated_at = ?
+	err = c.query(`UPDATE findings SET title = ?, severity = ?, cvss = ?, status = ?, template_id = ?, matched_at = ?, notes = ?,
+		evidence = ?, report_md = ?, updated_at = ?
 		WHERE id = ? AND title = ? AND severity = ? AND status = ? AND notes = ? AND updated_at = ? RETURNING id`,
 		func(r rowScanner) error { ok = true; return r.Scan(&id) },
-		severity, notes, evidence, time.Now().UTC().Unix(),
+		to.Title, to.Severity, to.CVSS, to.Status, to.TemplateID, to.MatchedAt, to.Notes, evidence, to.ReportMD, time.Now().UTC().Unix(),
 		id, cur.Title, cur.Severity, cur.Status, cur.Notes, cur.UpdatedAt)
 	if err != nil || !ok {
 		return "", false, err
