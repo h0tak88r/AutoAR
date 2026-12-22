@@ -34,12 +34,15 @@ export async function resolve(specifier, context, nextResolve) {
       throw error;
     }
   }
+  // next has no "exports" map: outside the bundler its entry points need their extension.
+  if (/^next\/\w+$/.test(specifier)) return nextResolve(`${specifier}.js`, context);
   return nextResolve(specifier, context);
 }
 
 // The bundler imports locale JSON (src/i18n) without `with { type: "json" }`; Node requires the
 // attribute, so add it here. This lets tests import modules that depend on @/i18n (e.g. @/lib/utils).
 export async function load(url, context, nextLoad) {
+  if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "" };
   if (url.endsWith(".ts") || url.endsWith(".tsx")) {
     const source = await readFile(new URL(url), "utf8");
     const output = ts.transpileModule(source, {
