@@ -36,11 +36,13 @@ import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { withBasePath } from "@/lib/base-path";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
+import { isAdmin } from "@/lib/roles";
 import type {
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -430,6 +432,8 @@ export function ApprovalDetail({
   defaultExpanded?: boolean;
   onResolved?: (status: "allowed" | "denied" | "timeout") => void;
 }) {
+  // The rule it creates applies to every task, so only an admin may add it.
+  const admin = isAdmin(useCurrentUser().role);
   const [detail, setDetail] = React.useState<InterceptDetail | null>(null);
   const [error, setError] = React.useState("");
   const [retry, setRetry] = React.useState(0);
@@ -555,7 +559,7 @@ export function ApprovalDetail({
             ) : null}
           </dl>
           {!readOnly ? <DecisionActions row={current} busy={busy} decide={decide} /> : null}
-          {!readOnly && current.status === "pending" && row.tool_name === "Bash" ? (
+          {admin && !readOnly && current.status === "pending" && row.tool_name === "Bash" ? (
             <AlwaysAllowAction id={row.id} prefix={detail?.always_allow_prefix} />
           ) : null}
         </div>
