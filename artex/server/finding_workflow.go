@@ -207,6 +207,11 @@ func (s *Server) toolBindFindingTraffic() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			id := parseProfileID(args.FindingID)
+			if own, err := s.reportTarget(ctx, id); err != nil {
+				return actool.Errorf(err.Error()), nil
+			} else if own != nil {
+				id = own.ID
+			}
 			if err := s.agentFindingTrafficAccess(ctx, id, true); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -216,6 +221,9 @@ func (s *Server) toolBindFindingTraffic() actool.CoreTool {
 			list, err := s.evidenceStore().Bind(ctx, id, args.Refs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if s.autoar != nil {
+				return actool.Text(fmt.Sprintf("bound: %d exchanges, evidence_version is now %d", len(list.Bindings), list.Version)), nil
 			}
 			return jsonResult(trafficSummary(list))
 		})

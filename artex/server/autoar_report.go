@@ -39,25 +39,29 @@ const (
 	reportRetryAtOnce  = 5
 	reportRetryAgent   = "reporter"
 	reportRetryTrigger = "report_finding"
+
+	bountyPromptSetting = "autoar_reporter_prompt" // the prompt useBountyReporter installed last
 )
 
 var (
-	reportFence        = regexp.MustCompile("(?s)```.*?(?:```|$)")
-	reportInlineCode   = regexp.MustCompile("`[^`\n]*`")
-	reportRequestLine  = regexp.MustCompile(`(?m)^\s*(?:[A-Z]{3,10} \S+ HTTP/[0-9.]+|curl\s)`)
-	reportResponseLine = regexp.MustCompile(`(?m)^\s*(?:<\s*)?HTTP(?:/[0-9.]+)? [1-5][0-9]{2}\b`)
-	reportTheory       = regexp.MustCompile(`(?:\b(?i:could|might|potentially|possibly|theoretically|hypothetically)\b(?: not\b)?)|\bmay (?:be|allow|lead|enable|let|also|have|result|cause|expose|permit)\b`)
-	reportScoreLine    = regexp.MustCompile(`(?im)^.*(?:CVSS|\bseverity\b\W*:).*\n?`)
-	reportSteps        = regexp.MustCompile(`(?im)^#{1,4}\s*steps to reproduce\b.*$`)
-	reportImpact       = regexp.MustCompile(`(?im)^#{1,4}\s*(?:impact|severity justification)\b`)
-	reportFix          = regexp.MustCompile(`(?im)^#{1,4}\s*(?:recommended fix|suggested fix|fix|remediation|recommendation)\b`)
-	reportTitleForm    = regexp.MustCompile(`(?i)\S.* (?:in|on|via) \S.* allows \S`)
-	reportEmail        = regexp.MustCompile(`[\w.+-]+@[\w-]+\.[\w.-]+`)
-	reportSecretHeader = regexp.MustCompile(`(?im)^([ \t>]*(?:-H\s*['"])?(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token)[ \t]*:[ \t]*)([^\r\n'"]+)`)
-	reportCookieValue  = regexp.MustCompile(`[^\s;=]+=[^;]*`)
-	reportPlaceholder  = regexp.MustCompile(`[<>$\[\]{}]|\.\.\.|…|\b[A-Z]{3,}_[A-Z_]+\b`)
-	reportJWT          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
-	reportPassword     = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|token|api_key|otp)"\s*:\s*)"([^"<$]{4,})"`)
+	reportFence         = regexp.MustCompile("(?s)```.*?(?:```|$)")
+	reportInlineCode    = regexp.MustCompile("`[^`\n]*`")
+	reportRequestLine   = regexp.MustCompile(`(?m)^\s*(?:[A-Z]{3,10} \S+ HTTP/[0-9.]+|curl\s)`)
+	reportResponseLine  = regexp.MustCompile(`(?m)^\s*(?:<\s*)?HTTP(?:/[0-9.]+)? [1-5][0-9]{2}\b`)
+	reportTheory        = regexp.MustCompile(`(?:\b(?i:could|might|potentially|possibly|theoretically|hypothetically)\b(?: not\b)?)|\bmay (?:be|allow|lead|enable|let|also|have|result|cause|expose|permit)\b`)
+	reportScoreLine     = regexp.MustCompile(`(?im)^.*(?:CVSS|\bseverity\b\W*:).*\n?`)
+	reportSteps         = regexp.MustCompile(`(?im)^#{1,4}\s*steps to reproduce\b.*$`)
+	reportImpact        = regexp.MustCompile(`(?im)^#{1,4}\s*(?:impact|severity justification)\b`)
+	reportFix           = regexp.MustCompile(`(?im)^#{1,4}\s*(?:recommended fix|suggested fix|fix|remediation|recommendation)\b`)
+	reportTitleForm     = regexp.MustCompile(`(?i)\S.* (?:in|on|via) \S.* allows \S`)
+	reportEmail         = regexp.MustCompile(`[\w.+-]+@[\w-]+\.[\w.-]+`)
+	reportSecretHeader  = regexp.MustCompile(`(?im)^([ \t>]*(?:-H\s*['"])?(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token)[ \t]*:[ \t]*)([^\r\n'"]+)`)
+	reportRequestTarget = regexp.MustCompile(`(?m)^([A-Z]{3,10}) (\S+)( HTTP/[0-9.]+)`)
+	reportHostHolder    = regexp.MustCompile(`(?mi)^([ \t]*host:[ \t]*)[<\[{$][^\r\n]*`)
+	reportCookieValue   = regexp.MustCompile(`[^\s;=]+=[^;]*`)
+	reportPlaceholder   = regexp.MustCompile(`[<>$\[\]{}]|\.\.\.|…|\b[A-Z]{3,}_[A-Z_]+\b`)
+	reportJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+	reportPassword      = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|token|api_key|otp)"\s*:\s*)"([^"<$]{4,})"`)
 
 	// neverSubmitClass matches what programs close when it stands on its own.
 	neverSubmitClass = regexp.MustCompile(`(?i)missing[\w\s-]*headers?|security headers?|\b(?:csp|hsts|x-frame-options|spf|dkim|dmarc)\b|cookie (?:flag|attribute)|httponly|(?:version|banner)[\w\s/-]*(?:disclos|leak|expos|reveal)|introspection|open[\s-]redirect|self[\s-]?xss|logout csrf|csrf (?:in|on) \S*logout|clickjack|tabnabbing|(?:missing|no|lack of|absent)[\w\s-]*rate[\s-]?limit|rate[\s-]?limit|(?:user|username|email|account)[\s-]enumeration|weak (?:ssl|tls|cipher)|stack trace|internal ip|autocomplete|session[\w\s]*(?:logout|log out)`)
@@ -169,7 +173,7 @@ func (s *Server) duplicateProblem(f *db.DBFinding, of int64, own *db.FindingTraf
 		return "", err
 	}
 	if kept == nil || kept.TaskID == nil || f.TaskID == nil || *kept.TaskID != *f.TaskID {
-		return fmt.Sprintf("no finding %d in this task: duplicate_of is a finding_id from list_task_findings", of), nil
+		return fmt.Sprintf("no finding %d in this task: duplicate_of is the finding_id of another finding of the task", of), nil
 	}
 	if kept.VerificationStatus == db.VerificationFalsePositive && kept.Status == db.FindingPending {
 		return fmt.Sprintf("finding %d is closed itself (%s), so this one stays: judge it on its own proof with verdict submit, lead or reject", of, kept.VerificationNote), nil
@@ -247,7 +251,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		if err := save(what+in.Reason, db.VerificationFalsePositive, what+in.Reason); err != nil {
 			return actool.Errorf(err.Error()), nil
 		}
-		return actool.Text(fmt.Sprintf("saved: finding %d is closed as %s and is not reported. Nothing is left to do; do not call this again.", nodeID, in.Verdict)), nil
+		return actool.Text(fmt.Sprintf("saved: finding %d is closed as %s and is not reported. Nothing is left to do; do not call this again.", f.ID, in.Verdict)), nil
 	case verdictSubmit, verdictLead:
 		if in.Replaces != 0 {
 			s.autoar.reports.dup.Lock()
@@ -275,6 +279,7 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		return ""
 	})
 	vector, score, rating, verr := cvss31Score(in.CVSSVector)
+	report = fixReportExchange(report, tr.Bindings)
 	proof, style := bountyReportProblems(in, report, f, tr.Bindings, rating, verr)
 	var weaker *db.DBFinding
 	if in.Replaces != 0 && !lead && verr == nil {
@@ -287,12 +292,19 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		}
 	}
 	var order proofOrder
+	var replay proofReplay
 	if !lead {
 		order = s.checkProofOrder(ctx, tr, quotes, secrets)
 		proof = append(proof, order.refuse...)
 		if q := strings.Join(order.ask, "\n- "); len(proof)+len(style) == 0 && q != "" && s.autoar.reports.ask(f.ID, q) {
 			return actool.Errorf("report not saved yet. Between the state before and the proof:\n- " + q +
 				"\nIf that is a step of the attack or its preparation, bind it as supporting and write it into the steps. If it explains the answer, use verdict lead: the check has to be repeated alone. If it has nothing to do with it, call update_finding_report again unchanged."), nil
+		}
+	}
+	if !lead && len(proof) == 0 {
+		replay = s.replayProof(ctx, f, tr.Bindings, strings.Join(reportFence.FindAllString(report, -1), "\n"), quotes)
+		if replay.problem != "" {
+			proof = append(proof, replay.problem)
 		}
 	}
 	if len(proof)+len(style) > 0 {
@@ -320,10 +332,16 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 		status, note = s.assessFindingVerification(ctx, f.ID, poe, quotes)
 		note = strings.TrimSpace(note + " " + order.note)
 	}
-	if err := save(report, status, note); err != nil {
+	// What came of the second request is for the person who submits the report: a
+	// model takes an ended session for a reason to withdraw it.
+	saved := note
+	if replay.note != "" {
+		saved = strings.TrimPrefix(note+". "+replay.note, ". ")
+	}
+	if err := save(report, status, saved); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	msg := fmt.Sprintf("finding %d report saved (%d words, CVSS %.1f %s)\nverification: %s", nodeID, len(strings.Fields(report)), score, rating, status)
+	msg := fmt.Sprintf("finding %d report saved (%d words, CVSS %.1f %s)\nverification: %s", f.ID, len(strings.Fields(report)), score, rating, status)
 	if note != "" {
 		msg += " - " + note
 	}
@@ -417,6 +435,39 @@ func bountyReportProblems(in bountyReportInput, report string, f *db.DBFinding, 
 		style = append(style, "theoretical wording ("+strings.Join(theory, ", ")+"): state only what was shown, or leave the sentence out")
 	}
 	return proof, style
+}
+
+// fixReportExchange puts right what a model gets wrong without meaning it: a
+// placeholder for the host, the status line as the capture shortens it, and a
+// request target that was encoded anew.
+func fixReportExchange(report string, bindings []db.FindingTrafficBinding) string {
+	host := ""
+	for _, b := range bindings {
+		if u, err := url.Parse(b.Snapshot.URL); err == nil && (host == "" || b.Role == "proof") {
+			host = u.Host
+		}
+	}
+	return reportFence.ReplaceAllStringFunc(report, func(block string) string {
+		block = statusLine(block)
+		for _, b := range bindings {
+			u, err := url.Parse(b.Snapshot.URL)
+			if err != nil {
+				continue
+			}
+			want, _ := url.PathUnescape(u.RequestURI())
+			block = reportRequestTarget.ReplaceAllStringFunc(block, func(line string) string {
+				m := reportRequestTarget.FindStringSubmatch(line)
+				if got, err := url.PathUnescape(m[2]); err != nil || m[1] != b.Snapshot.Method || got != want {
+					return line
+				}
+				return m[1] + " " + u.RequestURI() + m[3]
+			})
+		}
+		if host == "" {
+			return block
+		}
+		return reportHostHolder.ReplaceAllString(block, "${1}"+host)
+	})
 }
 
 func proofPath(raw string) string {
@@ -526,8 +577,8 @@ func clipReportText(s string, max int) string {
 	return s
 }
 
-// useBountyReporter gives the report writer AutoAR's prompt. A prompt somebody
-// edited stays.
+// useBountyReporter gives the report writer AutoAR's prompt, and its new version
+// after an update. A prompt somebody edited stays.
 func (s *Server) useBountyReporter() {
 	if s.autoar == nil {
 		return
@@ -537,12 +588,18 @@ func (s *Server) useBountyReporter() {
 		return
 	}
 	cur, err := s.m.pg.CurrentPrompt(a.ID)
-	if err != nil || cur != agent.ReporterDefaultPrompt {
+	if err != nil || cur == agent.BountyReporterPrompt {
+		return
+	}
+	installed, _, _ := s.m.pg.GetSetting(bountyPromptSetting)
+	if cur != agent.ReporterDefaultPrompt && cur != installed {
 		return
 	}
 	if _, err := s.m.pg.ResetPromptToDefault(a.ID, agent.BountyReporterPrompt); err != nil {
 		log.Printf("[autoar] report writer prompt: %v", err)
+		return
 	}
+	_ = s.m.pg.SetSetting(bountyPromptSetting, agent.BountyReporterPrompt)
 }
 
 // retryReports starts the report writer again for findings that still have no

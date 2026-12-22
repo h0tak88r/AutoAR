@@ -36,6 +36,12 @@ upstream v0.7.2.
   request and response, or with theoretical wording, more than 600 words or a never-submit bug; after 3 refusals it is
   saved as a lead. It hides sessions and passwords, and computes the CVSS score and the severity from the vector. A
   duplicate must name a finding that stays open. Findings without a current report get another run after 10 minutes.
+  Its first message holds all it needs: the evidence, the bound exchanges, captured ones with the URLs of the evidence,
+  who the sessions belong to and the other findings (`server/autoar_report_material.go`). So it carries 7 tools and no
+  hunting rules, and a report takes about 2 model calls. Before "submit" the server sends the proof request once more,
+  inside the scope and only when it reads; another answer than the proof keeps the report from being saved as proven,
+  and the note says when the request was not sent again. A run saves only the finding it was started for. A report and
+  its verdict are stored in one step, and a retest that reproduces a rejected or fixed finding opens it again.
 - **Proof and duplicates:** a proof is refused when another request of the same session explains it
   (`server/autoar_proof_order.go`). Of two findings about one bug the one that proves more is reported and the other
   one closed (`server/autoar_duplicates.go`). The next test of a lead goes to the planner as a hint.
