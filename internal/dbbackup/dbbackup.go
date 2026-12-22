@@ -15,6 +15,15 @@
 //  2. Restoring replaces the database, so it is never automatic unless the
 //     operator opts in (AUTOAR_AUTO_RESTORE), and by default it is only
 //     offered while the instance holds no scans and no findings.
+//
+// The embedded hunt engine keeps its data in a second database. With
+// AUTOAR_HUNT_PG_DSN set, the same job backs that one up too, as its own file
+// (autoar-hunt-db/<name>/<time>.dump, with the time of AutoAR's own), listed
+// and pruned the same way. Restore it with
+//
+//	autoar db restore --key autoar-hunt-db/<name>/<time>.dump --yes --force
+//
+// while the engine is stopped. A restore without --key never touches it.
 package dbbackup
 
 import (
@@ -34,7 +43,12 @@ import (
 
 const (
 	// keyPrefix roots every backup object so the bucket can be shared with other uses.
-	keyPrefix   = "autoar-db/"
+	keyPrefix = "autoar-db/"
+	// huntKeyPrefix roots the backups of the hunt engine's own database. It lies
+	// beside keyPrefix, not under it, so that database can never be picked as the
+	// newest backup of AutoAR's.
+	huntKeyPrefix = "autoar-hunt-db/"
+
 	dumpExt     = ".dump"
 	manifestExt = ".json"
 	tsLayout    = "20060102T150405Z"
@@ -60,7 +74,15 @@ type Manifest struct {
 	Database  string    `json:"database"`
 	Version   string    `json:"autoar_version"`
 	Counts    Counts    `json:"counts"`
+	// Kind is KindHunt for the hunt engine's database and empty for AutoAR's.
+	Kind string `json:"kind,omitempty"`
+	// Hunt is the hunt engine's backup made in the same job (BackupNow's result
+	// only; it is not stored).
+	Hunt *Manifest `json:"hunt,omitempty"`
 }
+
+// KindHunt marks a backup of the hunt engine's database.
+const KindHunt = "hunt-engine"
 
 // Object is one entry of a bucket listing.
 type Object struct {
@@ -127,7 +149,24 @@ type Service struct {
 	Version  string                 // AutoAR version recorded in manifests
 	TmpDir   string                 // scratch dir for dumps ("" = system temp)
 	Now      func() time.Time       // injectable clock
+
+	// Hunt backs up the hunt engine's database along with this one; nil when
+	// there is none. HuntErr says why it cannot although one is configured.
+	Hunt    *Service
+	HuntErr error
+
+	kind string // KindHunt on the Hunt service
 }
+
+func (s *Service) root() string {
+	if s.kind == KindHunt {
+		return huntKeyPrefix
+	}
+	return keyPrefix
+}
+
+// huntFailed wraps a failure that concerns only the hunt engine's database.
+func huntFailed(err error) error { return fmt.Errorf("the hunt engine's database: %w", err) }
 
 func (s *Service) now() time.Time {
 	if s.Now != nil {
@@ -137,12 +176,47 @@ func (s *Service) now() time.Time {
 }
 
 func (s *Service) dbPrefix() string {
-	return keyPrefix + sanitize(s.Database) + "/"
+	return s.root() + sanitize(s.Database) + "/"
 }
 
-// BackupNow dumps the database and uploads the dump plus its manifest.
-// The manifest is written LAST, so a manifest always implies a complete dump.
+// BackupNow backs up the database, then the hunt engine's when there is one.
+// One failing does not stop the other: the error names what failed, and the
+// returned manifest (with a Key, or with Hunt set) what was stored anyway.
 func (s *Service) BackupNow(ctx context.Context) (Manifest, error) {
+	at := s.now()
+	m, err := s.backupOne(ctx, at)
+	h, herr := s.backupHunt(ctx, at)
+	m.Hunt = h
+	switch {
+	case herr == nil && err != nil && h != nil:
+		return m, fmt.Errorf("%w (the hunt engine's database was backed up: %s)", err, h.Key)
+	case herr != nil && err == nil:
+		return m, fmt.Errorf("AutoAR's database was backed up (%s), but not %w", m.Key, huntFailed(herr))
+	case herr != nil:
+		return m, errors.Join(err, huntFailed(herr))
+	}
+	return m, err
+}
+
+// backupHunt backs up the hunt engine's database. It returns nil, nil when
+// there is none.
+func (s *Service) backupHunt(ctx context.Context, at time.Time) (*Manifest, error) {
+	if s.HuntErr != nil {
+		return nil, s.HuntErr
+	}
+	if s.Hunt == nil {
+		return nil, nil
+	}
+	m, err := s.Hunt.backupOne(ctx, at)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// backupOne dumps this one database and uploads the dump plus its manifest.
+// The manifest is written LAST, so a manifest always implies a complete dump.
+func (s *Service) backupOne(ctx context.Context, at time.Time) (Manifest, error) {
 	if s.Store == nil || s.Tools == nil {
 		return Manifest{}, errors.New("backup service not configured")
 	}
@@ -159,7 +233,7 @@ func (s *Service) BackupNow(ctx context.Context) (Manifest, error) {
 		}
 	}
 
-	ts := s.now().Format(tsLayout)
+	ts := at.UTC().Format(tsLayout)
 	dumpPath := filepath.Join(tmp, ts+dumpExt)
 	if err := s.Tools.Dump(ctx, dumpPath); err != nil {
 		return Manifest{}, fmt.Errorf("dump: %w", err)
@@ -182,11 +256,12 @@ func (s *Service) BackupNow(ctx context.Context) (Manifest, error) {
 
 	m := Manifest{
 		Key:       key,
-		CreatedAt: s.now(),
+		CreatedAt: at.UTC(),
 		SizeBytes: fi.Size(),
 		Database:  s.Database,
 		Version:   s.Version,
 		Counts:    counts,
+		Kind:      s.kind,
 	}
 	body, _ := json.Marshal(m)
 	mkey := strings.TrimSuffix(key, dumpExt) + manifestExt
@@ -200,11 +275,33 @@ func (s *Service) BackupNow(ctx context.Context) (Manifest, error) {
 }
 
 // List returns backup manifests, newest first. With allDatabases it spans every
-// database name under the prefix; otherwise only this instance's database.
+// database name under the prefix; otherwise only this instance's database. The
+// hunt engine's backups are listed too (Kind tells them apart).
 func (s *Service) List(ctx context.Context, allDatabases bool) ([]Manifest, error) {
+	out, err := s.listOne(ctx, allDatabases)
+	if err != nil {
+		return nil, err
+	}
+	hs := s.Hunt
+	if hs == nil {
+		if !allDatabases {
+			return out, nil
+		}
+		hs = &Service{Store: s.Store, kind: KindHunt} // no engine here now, but its backups may still be wanted
+	}
+	hunt, err := hs.listOne(ctx, allDatabases)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, hunt...)
+	sort.SliceStable(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *Service) listOne(ctx context.Context, allDatabases bool) ([]Manifest, error) {
 	prefix := s.dbPrefix()
 	if allDatabases {
-		prefix = keyPrefix
+		prefix = s.root()
 	}
 	// Names embed a sortable UTC timestamp, so a name sort is a time sort.
 	keys, err := s.manifestKeys(ctx, prefix)
@@ -227,13 +324,13 @@ func (s *Service) List(ctx context.Context, allDatabases bool) ([]Manifest, erro
 	return out, nil
 }
 
-// Latest returns the newest backup, or (nil, nil) when none exists. With
-// allDatabases it falls back to any database name when this instance's own
-// name has none — a restored server may have been set up with another DB name.
+// Latest returns the newest backup of this database, or (nil, nil) when none
+// exists. It falls back to any database name when this instance's own name has
+// none — a restored server may have been set up with another DB name.
 func (s *Service) Latest(ctx context.Context) (*Manifest, error) {
 	// Names embed the timestamp, so the newest manifest is found by name and
 	// usually costs a single GET — this runs on every dashboard status load.
-	for _, prefix := range []string{s.dbPrefix(), keyPrefix} {
+	for _, prefix := range []string{s.dbPrefix(), s.root()} {
 		keys, err := s.manifestKeys(ctx, prefix)
 		if err != nil {
 			return nil, err
@@ -280,14 +377,27 @@ func (s *Service) readManifest(ctx context.Context, key string) (Manifest, error
 	if err := json.Unmarshal(data, &m); err != nil {
 		return Manifest{}, err
 	}
-	if !validDumpKey(m.Key) {
+	if !validDumpKey(m.Key) || strings.HasPrefix(m.Key, huntKeyPrefix) != strings.HasPrefix(key, huntKeyPrefix) {
 		return Manifest{}, errors.New("manifest does not describe a backup key")
 	}
 	return m, nil
 }
 
-// Retain keeps the newest `keep` backups of this database and deletes the rest.
+// Retain keeps the newest `keep` backups of this database, and of the hunt
+// engine's, and deletes the rest. It returns how many it deleted.
 func (s *Service) Retain(ctx context.Context, keep int) (int, error) {
+	n, err := s.retainOne(ctx, keep)
+	if s.Hunt == nil {
+		return n, err
+	}
+	hn, herr := s.Hunt.retainOne(ctx, keep)
+	if herr != nil {
+		herr = huntFailed(herr)
+	}
+	return n + hn, errors.Join(err, herr)
+}
+
+func (s *Service) retainOne(ctx context.Context, keep int) (int, error) {
 	if keep < 1 {
 		keep = 1
 	}
@@ -315,15 +425,25 @@ func (s *Service) Retain(ctx context.Context, keep int) (int, error) {
 	return len(dumps) - keep, nil
 }
 
-// Restore downloads the backup at key and restores it into the configured
-// database. The caller is responsible for deciding that this is allowed (see
-// the API handler and CLI); this method only refuses keys that are not backups.
+// Restore downloads the backup at key and restores it into the database it was
+// made from: AutoAR's, or the hunt engine's for a key under huntKeyPrefix. The
+// caller is responsible for deciding that this is allowed (see the API handler
+// and CLI); this method only refuses keys that are not backups.
 func (s *Service) Restore(ctx context.Context, key string) error {
 	if s.Store == nil || s.Tools == nil {
 		return errors.New("backup service not configured")
 	}
 	if !validDumpKey(key) {
 		return fmt.Errorf("%q is not a backup object key", key)
+	}
+	if isHunt := strings.HasPrefix(key, huntKeyPrefix); isHunt && s.kind != KindHunt {
+		if s.HuntErr != nil {
+			return huntFailed(s.HuntErr)
+		}
+		if s.Hunt == nil {
+			return fmt.Errorf("%q is a backup of the hunt engine's database: set %s to restore it", key, HuntDSNEnv)
+		}
+		return s.Hunt.Restore(ctx, key)
 	}
 	tmp, err := os.MkdirTemp(s.TmpDir, "autoar-restore-")
 	if err != nil {
@@ -374,10 +494,38 @@ const (
 // already holds a backup. Otherwise a brand-new empty server would, within a
 // day, write an empty "newest" backup and bury the real one the operator is
 // about to be offered.
+//
+// The hunt engine's database is backed up whenever this one is, and by itself
+// when its own newest backup is too old (it failed last time, or the engine is
+// new). A failure of either is returned; the other is stored all the same.
 func (s *Service) Tick(ctx context.Context, cfg Config, fresh bool) (Decision, error) {
 	if !cfg.Enabled {
 		return DecisionDisabled, nil
 	}
+	at := s.now()
+	d, err := s.tickOne(ctx, cfg, fresh, at, false)
+	if s.HuntErr != nil {
+		if d != DecisionNotDue && d != DecisionPendingRest { // once per backup, not on every tick
+			err = errors.Join(err, huntFailed(s.HuntErr))
+		}
+		return d, err
+	}
+	if s.Hunt == nil {
+		return d, err
+	}
+	hd, herr := s.Hunt.tickOne(ctx, cfg, fresh, at, d == DecisionBackedUp)
+	if herr != nil {
+		err = errors.Join(err, huntFailed(herr))
+	}
+	if d == DecisionNotDue && hd != DecisionPendingRest {
+		d = hd
+	}
+	return d, err
+}
+
+// tickOne is Tick for one database. withOther makes it due because the other
+// database was just backed up, so the two copies belong together.
+func (s *Service) tickOne(ctx context.Context, cfg Config, fresh bool, at time.Time, withOther bool) (Decision, error) {
 	latest, err := s.Latest(ctx)
 	if err != nil {
 		return DecisionBackupFailed, fmt.Errorf("check existing backups: %w", err)
@@ -385,13 +533,13 @@ func (s *Service) Tick(ctx context.Context, cfg Config, fresh bool) (Decision, e
 	if fresh && latest != nil {
 		return DecisionPendingRest, nil
 	}
-	if latest != nil && s.now().Sub(latest.CreatedAt) < cfg.Interval {
+	if !withOther && latest != nil && at.Sub(latest.CreatedAt) < cfg.Interval {
 		return DecisionNotDue, nil
 	}
-	if _, err := s.BackupNow(ctx); err != nil {
+	if _, err := s.backupOne(ctx, at); err != nil {
 		return DecisionBackupFailed, err
 	}
-	if _, err := s.Retain(ctx, cfg.Keep); err != nil {
+	if _, err := s.retainOne(ctx, cfg.Keep); err != nil {
 		// The backup itself succeeded; a failed prune is reported but not fatal.
 		return DecisionBackedUp, fmt.Errorf("backup ok, retention failed: %w", err)
 	}
@@ -399,7 +547,7 @@ func (s *Service) Tick(ctx context.Context, cfg Config, fresh bool) (Decision, e
 }
 
 func validDumpKey(k string) bool {
-	return strings.HasPrefix(k, keyPrefix) && strings.HasSuffix(k, dumpExt) && !strings.Contains(k, "..")
+	return (strings.HasPrefix(k, keyPrefix) || strings.HasPrefix(k, huntKeyPrefix)) && strings.HasSuffix(k, dumpExt) && !strings.Contains(k, "..")
 }
 
 func sanitize(name string) string {

@@ -1,0 +1,13 @@
+# GKE-like: public service range, IPv6 written in upper case, a host-bits
+# denied CIDR, denied CIDRs that nest in each other and in cluster ranges.
+images:
+  tag: "0.8.0"
+existingSecret: artex-secrets
+sandbox:
+  clusterCIDRs: ["10.8.0.0/14", "34.118.224.0/20", "10.128.0.0/20", "FD00:10:42::/56"]
+  proxyDeniedCIDRs: ["35.200.0.0/16", "34.118.0.0/16", "198.51.100.7/24", "35.200.1.0/24"]
+persistence:
+  sandbox:
+    accessMode: ReadWriteMany
+networkPolicy:
+  apiServerCIDRs: ["34.118.224.1/32", "35.200.1.2/32"]

@@ -19,23 +19,30 @@ import (
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
 var mcpHuntRunsTool = mcpTool{
 	Name:        "hunt_runs",
-	Description: "Autonomous Hunt Runs: the operator-supervised engine that drives one scope-bound audit of a target. action=create (create a new run; requires target; optionally set program, platform, instructions, scope, budget_tool_calls, goals; set start=true to launch immediately) | list (recent runs, each with its status and whether it is live) | status (one run by id: status, budget used/total, node counts, and — when the run paused for operator take-over — the latest operator-needed message) | start (launch a created or paused run in the background) | stop (pause a running run; resumable) | resume (continue a run that paused itself on a bot-challenge/CAPTCHA, AFTER a human has solved the challenge manually in a browser). The engine and the agent NEVER solve or bypass a bot-challenge — when a run is operator_needed a human solves it, then resume continues the run.",
+	Description: "Autonomous Hunt Runs: the operator-supervised engine that drives one scope-bound audit of a target. action=create (create a new run; requires target; optionally set program, platform, instructions, scope, budget_tool_calls, goals; set start=true to launch immediately) | list (recent runs, each with its status and whether it is live) | status (one run by id: status, budget used/total, node counts, and — when the run paused for operator take-over — the latest operator-needed message) | start (launch a created or paused run in the background) | stop (pause a running run; resumable) | resume (continue a run that paused itself on a bot-challenge/CAPTCHA, AFTER a human has solved the challenge manually in a browser). The engine and the agent NEVER solve or bypass a bot-challenge — when a run is operator_needed a human solves it, then resume continues the run. When AutoAR Hunt (the embedded engine) is set up, every action works on its hunts instead: create needs platform + program, checks each target against that program's scope and starts at once.",
 	InputSchema: obj(map[string]any{
 		"action":            strProp("create | list | status | start | stop | resume"),
 		"id":                strProp("run id (status | start | stop | resume)"),
 		"limit":             intProp("max rows (action=list; default 50, max 200)"),
-		"target":            strProp("target host or URL (action=create; required)"),
-		"program":           strProp("program handle (action=create)"),
-		"platform":          strProp("platform: h1, bc, ywh, it, sa (action=create)"),
+		"name":              strProp("name of the hunt (action=create, AutoAR Hunt only)"),
+		"goal":              strProp("what to achieve (action=create, AutoAR Hunt only; default: bugs with demonstrated impact)"),
+		"target":            strProp("target host or URL (action=create; required, but with AutoAR Hunt optional: empty = everything in scope)"),
+		"targets":           strArrProp("several targets (action=create, AutoAR Hunt only)"),
+		"test_account_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts the agents sign in with, ids from test_accounts action=list (action=create, AutoAR Hunt and the admin's token only; their passwords go to the AI models)"},
+		"blind":             boolProp("do not tell the agents what AutoAR already found or tested on the program (action=create, AutoAR Hunt only; default false)"),
+		"timeout_minutes":   intProp("time limit, 0=none (action=create, AutoAR Hunt only)"),
+		"program":           strProp("program handle (action=create; required with AutoAR Hunt)"),
+		"platform":          strProp("platform: h1, bc, ywh, it, sa (action=create; required with AutoAR Hunt)"),
 		"instructions":      strProp("hunt instructions for the planner (action=create)"),
 		"scope":             strProp("scope description or in-scope list (action=create)"),
-		"budget_tool_calls": intProp("max tool calls budget; 0=unbounded (action=create; default 500)"),
+		"budget_tool_calls": intProp("max tool calls budget; 0=unbounded (action=create; default 500; no effect with AutoAR Hunt, use timeout_minutes)"),
 		"goals":             strProp("JSON array of goal titles, e.g. [\"IDOR on /api/*\",\"auth bypass\"] (action=create)"),
-		"start":             boolProp("launch immediately after creation (action=create; default false)"),
+		"start":             boolProp("launch immediately after creation (action=create; default false; with AutoAR Hunt every hunt starts at once and false is refused)"),
 	}, "action"),
 }
 
@@ -44,13 +51,19 @@ func init() {
 	mcpRoleTools["hunt_runs"] = mcpHuntRuns
 }
 
-// mcpHuntRuns handles the hunt_runs tool. role/actor/base beyond the member
-// allowlist that already gated the call are unused: hunt reads and controls are
-// the same for every role (as on the dashboard).
+// mcpHuntRuns handles the hunt_runs tool. With the embedded hunt engine set up it
+// works on the engine's tasks (mcpHuntEngineRuns); otherwise on the built-in Hunt
+// Runs. Every role on the allowlist that already gated the call can do the same (as
+// on the dashboard); only admins see tokens and passwords typed into a run's text.
 func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 	_ = db.Init()
 	action := strings.ToLower(argStr(args, "action"))
 	id := strings.TrimSpace(argStr(args, "id"))
+	if huntengine.Enabled() {
+		if res := mcpHuntEngineRuns(role, actor, action, id, args); res != nil {
+			return res
+		}
+	}
 	switch action {
 	case "create":
 		target := strings.TrimSpace(argStr(args, "target"))
@@ -82,20 +95,20 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 				if g == "" {
 					continue
 				}
-				if _, gerr := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeGoal, Title: g}); gerr != nil {
+				if _, gerr := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeGoal, Title: g, Model: db.ModelNone}); gerr != nil {
 					return mcpErr(gerr)
 				}
 			}
 		}
 		auditActor(actor, "hunt.run.create", run.ID, run.Target)
 		if argBool(args, "start") {
-			if serr := huntSvc.Start(run.ID); serr != nil {
-				return mcpText(fmt.Sprintf("run %s created but start failed: %v\n%s", run.ID, serr, mcpJSON(run)))
+			if serr := startHuntRun(run.ID); serr != nil {
+				return mcpText(fmt.Sprintf("run %s created but start failed: %v\n%s", run.ID, serr, mcpJSON(huntRunView(run, role == mcpRoleAdmin))))
 			}
 			auditActor(actor, "hunt.run.start", run.ID, "")
-			return mcpText(fmt.Sprintf("run %s created and started\n%s", run.ID, mcpJSON(run)))
+			return mcpText(fmt.Sprintf("run %s created and started\n%s", run.ID, mcpJSON(huntRunView(run, role == mcpRoleAdmin))))
 		}
-		return mcpText(fmt.Sprintf("run %s created (pending — call start to launch)\n%s", run.ID, mcpJSON(run)))
+		return mcpText(fmt.Sprintf("run %s created (pending — call start to launch)\n%s", run.ID, mcpJSON(huntRunView(run, role == mcpRoleAdmin))))
 
 	case "list":
 		limit := argInt(args, "limit", 50)
@@ -112,7 +125,7 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		}
 		out := make([]row, 0, len(runs))
 		for _, r := range runs {
-			out = append(out, row{HuntRun: r, Live: huntSvc.IsRunning(r.ID)})
+			out = append(out, row{HuntRun: huntRunView(r, false), Live: huntSvc.IsRunning(r.ID)})
 		}
 		return mcpText(fmt.Sprintf("%d run(s):\n%s", len(out), mcpJSON(out)))
 
@@ -132,10 +145,10 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		for _, n := range nodes {
 			counts[n.Kind]++
 		}
-		res := map[string]any{"run": run, "live": huntSvc.IsRunning(run.ID), "counts": counts}
+		res := map[string]any{"run": huntRunView(run, role == mcpRoleAdmin), "live": huntSvc.IsRunning(run.ID), "counts": counts, "models": huntRunModels(nodes)}
 		if run.Status == db.RunOperatorNeeded {
 			res["operator_needed"] = true
-			if msg := latestOperatorNeededMessage(nodes); msg != "" {
+			if msg := latestOperatorNeededMessage(huntNodesView(nodes, role == mcpRoleAdmin)); msg != "" {
 				res["operator_message"] = msg
 			}
 		}
@@ -152,7 +165,7 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		if run == nil {
 			return mcpErr(fmt.Errorf("run not found"))
 		}
-		if err := huntSvc.Start(id); err != nil {
+		if err := startHuntRun(id); err != nil {
 			return mcpErr(err)
 		}
 		auditActor(actor, "hunt.run."+action, id, run.Status)
@@ -166,11 +179,15 @@ func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
 		if id == "" {
 			return mcpErr(fmt.Errorf("id is required (action=stop)"))
 		}
-		if !huntSvc.Stop(id) {
+		status, err := stopHuntRun(id)
+		if err != nil {
+			return mcpErr(err)
+		}
+		if status == "not running" {
 			return mcpText(fmt.Sprintf("run %s is not running", id))
 		}
 		auditActor(actor, "hunt.run.stop", id, "")
-		return mcpText(fmt.Sprintf("run %s stopping (paused, resumable)", id))
+		return mcpText(fmt.Sprintf("run %s %s (resumable)", id, status))
 
 	default:
 		return mcpErr(fmt.Errorf("hunt_runs: action must be one of list | status | start | stop | resume"))

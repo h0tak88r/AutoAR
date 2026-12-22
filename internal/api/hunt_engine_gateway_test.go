@@ -1,0 +1,156 @@
+package api
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
+	"github.com/h0tak88r/AutoAR/internal/huntllm"
+)
+
+const huntChat = `{"model":"claude-opus-5-6","messages":[{"role":"user","content":"hi"}]}`
+
+// huntGateway serves the gateway with no provider key and a claude program that
+// answers with script's output. It returns the engine's token.
+func huntGateway(t *testing.T, script string) (srv *httptest.Server, token, ran string) {
+	t.Helper()
+	setupUsersTestDB(t)
+	for _, k := range []string{"OPENROUTER_API_KEY", "COMMANDCODE_API_KEY", "OPENCODE_API_KEY", "DEEPSEEK_API_KEY"} {
+		t.Setenv(k, "")
+	}
+	dir := t.TempDir()
+	ran = filepath.Join(dir, "ran")
+	bin := filepath.Join(dir, "claude")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat > /dev/null\necho x >> '"+ran+"'\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(brain.ClaudeCodeBinEnv, bin)
+	t.Setenv(brain.ClaudeCodeTokenEnv, "cc-fixture-token")
+	t.Setenv(huntengine.URLEnv, "http://hunt:8787")
+	t.Setenv(huntengine.SecretEnv, "0123456789abcdef0123456789abcdef")
+	cfg, err := huntengine.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	registerHuntGatewayRoutes(r)
+	srv = httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	return srv, cfg.EngineToken(), ran
+}
+
+func huntCall(t *testing.T, srv *httptest.Server, method, path, auth, role, body string) (int, string) {
+	t.Helper()
+	rq, _ := http.NewRequest(method, srv.URL+huntengine.GatewayPath+path, strings.NewReader(body))
+	if auth != "" {
+		rq.Header.Set("Authorization", auth)
+	}
+	rq.Header.Set(huntllm.HeaderRole, role)
+	res, err := http.DefaultClient.Do(rq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res.StatusCode, string(b)
+}
+
+func TestHuntGatewayAcceptsOnlyTheEngineToken(t *testing.T) {
+	srv, token, ran := huntGateway(t, `echo '{"type":"result","subtype":"success","result":"from the plan"}'`)
+	mustCreateUser(t, "alice", "alice-pass-1", roleAdmin)
+	login := issueTestToken(t, "alice", roleAdmin, tokenModeDB, time.Now().Add(-10*time.Second))
+	for name, auth := range map[string]string{"none": "", "admin login": "Bearer " + login, "secret": "Bearer 0123456789abcdef0123456789abcdef",
+		"longer": "Bearer " + token + "0", "bare": token, "basic": "Basic " + token} {
+		for _, c := range [][2]string{{"POST", "/chat/completions"}, {"GET", "/models"}} {
+			if code, body := huntCall(t, srv, c[0], c[1], auth, "admin", huntChat); code != 401 || !strings.Contains(body, `"error"`) {
+				t.Errorf("%s %s with %s = %d %s, want 401", c[0], c[1], name, code, body)
+			}
+		}
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("a refused call ran the claude program")
+	}
+	if code, body := huntCall(t, srv, "POST", "/chat/completions", "Bearer "+token, "admin", huntChat); code != 200 || !strings.Contains(body, "from the plan") {
+		t.Fatalf("engine call = %d %s", code, body)
+	}
+	if code, body := huntCall(t, srv, "GET", "/models", "Bearer "+token, "", ""); code != 200 || !strings.Contains(body, "claude-opus-5-6") {
+		t.Fatalf("models = %d %s", code, body)
+	}
+	if code, body := huntCall(t, srv, "POST", "/chat/completions", "Bearer "+token, "member", huntChat); code != 503 || strings.Contains(body, "from the plan") {
+		t.Fatalf("member call = %d %s, want no answer without a worker provider", code, body)
+	}
+	t.Setenv(huntengine.URLEnv, "")
+	if code, _ := huntCall(t, srv, "GET", "/models", "Bearer "+token, "admin", ""); code != 401 {
+		t.Fatalf("with the engine off = %d, want 401", code)
+	}
+}
+
+func TestHuntModelNotificationOncePerHour(t *testing.T) {
+	setupUsersTestDB(t)
+	for range 3 {
+		notifyHuntModel("Hunt planner is running on the worker model", "why")
+	}
+	list, _, err := db.ListNotifications(50)
+	if err != nil || len(list) != 1 || list[0].Kind != huntModelNotifKind {
+		t.Fatalf("notifications = %+v, %v", list, err)
+	}
+}
+
+func TestHuntModelSettings(t *testing.T) {
+	setupUsersTestDB(t)
+	t.Chdir(t.TempDir())
+	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv}
+	for _, k := range keys {
+		t.Setenv(k, "")
+		if !persistedEnvSet[k] || revealableEnvKey(k) {
+			t.Errorf("%s must be saved in the database and is not a secret", k)
+		}
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/settings", apiUpdateSettingsHandler)
+	post := func(body string) int {
+		w := httptest.NewRecorder()
+		rq := httptest.NewRequest(http.MethodPost, "/api/settings", bytes.NewBufferString(body))
+		rq.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, rq)
+		return w.Code
+	}
+	if code := post(`{"hunt_planner_model":"claude-sonnet-5","hunt_worker_model":"bad id"}`); code != http.StatusBadRequest {
+		t.Fatalf("bad model id = %d, want 400", code)
+	}
+	if code := post(`{"hunt_planner_model":"claude-sonnet-5"}`); code != http.StatusOK {
+		t.Fatalf("save = %d", code)
+	}
+	if v, _ := db.GetSetting(huntllm.PlannerModelEnv); v != "claude-sonnet-5" {
+		t.Fatalf("saved = %q", v)
+	}
+	if p, b, _ := huntllm.Models(); p != "claude-sonnet-5" || b != huntllm.DefaultBrainstormModel {
+		t.Fatalf("models = %s %s", p, b)
+	}
+	for _, bad := range []string{"-1", "many", "1.5"} {
+		if code := post(`{"hunt_planner_max_calls":"` + bad + `"}`); code != http.StatusBadRequest {
+			t.Errorf("limit %q = %d, want 400", bad, code)
+		}
+	}
+	for v, want := range map[string]int{"0": 0, "30": 30, "": huntllm.DefaultPlanMaxCalls} {
+		if code := post(`{"hunt_planner_max_calls":"` + v + `"}`); code != http.StatusOK || huntllm.PlanMaxCalls() != want {
+			t.Errorf("limit %q = %d, %d", v, code, huntllm.PlanMaxCalls())
+		}
+	}
+	post(`{"hunt_planner_model":"default"}`)
+	if p, _, _ := huntllm.Models(); p != huntllm.DefaultPlannerModel {
+		t.Fatalf("after a reset = %s", p)
+	}
+}

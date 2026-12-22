@@ -154,9 +154,11 @@ func TestTriagePollerWatermark(t *testing.T) {
 	setupUsersTestDB(t)
 	t.Setenv(brain.ProviderEnv, "deepseek")
 	t.Setenv("DEEPSEEK_API_KEY", "k")
-	triageQ.mu.Lock()
-	triageQ.pending = nil
-	triageQ.mu.Unlock()
+	// A test that built the router has started the worker, which would take a job
+	// before it is counted: this test gets a queue of its own.
+	shared := triageQ
+	triageQ = &triageQueueState{wake: make(chan struct{}, 1)}
+	t.Cleanup(func() { triageQ = shared })
 
 	// First poll only arms the watermark — no back-fill of historical scans.
 	triagePollOnce()

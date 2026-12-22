@@ -21,7 +21,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/h0tak88r/AutoAR/internal/aiagent"
 	"github.com/h0tak88r/AutoAR/internal/brain"
@@ -129,6 +133,7 @@ func (p *AgentPlanner) Plan(ctx context.Context, runID string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	ctx, served := brain.WithServed(ctx)
 	out, err := fn(brain.WithAdmin(ctx), plannerSystem, summarizeGraph(run, nodes), brain.Options{JSON: true, Feature: "hunt-plan", MaxTokens: 2000})
 	if err != nil {
 		return 0, err
@@ -164,7 +169,7 @@ func (p *AgentPlanner) Plan(ctx context.Context, runID string) (int, error) {
 				continue
 			}
 		}
-		gn, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeGoal, Title: g.Title, Class: g.Class, Model: DefaultModels().Planner})
+		gn, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeGoal, Title: g.Title, Class: g.Class, Model: served.Label()})
 		if err != nil {
 			return 0, err
 		}
@@ -186,7 +191,7 @@ func (p *AgentPlanner) Plan(ctx context.Context, runID string) (int, error) {
 		if title == "" || haveIntent[strings.ToLower(title)] {
 			continue
 		}
-		node, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeIntent, Title: title, Host: it.Host, Class: it.Class, Model: DefaultModels().Planner})
+		node, err := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeIntent, Title: title, Host: it.Host, Class: it.Class, Model: served.Label()})
 		if err != nil {
 			return 0, err
 		}
@@ -229,13 +234,19 @@ If you called coverage with result "finding" for any cell, that cell's finding M
 // AgentWorker runs one intent with the full agent tool belt via aiagent.RunTask.
 type AgentWorker struct {
 	// runFn defaults to aiagent.RunTask; tests inject a fake.
-	runFn func(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller aiagent.Caller) (string, []aiagent.LogEntry, error)
+	runFn AgentLoop
 	// MaxIter caps the agent's tool loop per intent (0 → 20).
 	MaxIter int
 }
 
 // NewAgentWorker builds the real worker.
-func NewAgentWorker() *AgentWorker { return &AgentWorker{runFn: aiagent.RunTask, MaxIter: 20} }
+func NewAgentWorker() *AgentWorker { return NewAgentWorkerWith(aiagent.RunTask) }
+
+// AgentLoop runs one agent task to its final answer, as aiagent.RunTask does.
+type AgentLoop = func(ctx context.Context, sessionID, system, userMsg string, maxIter int, feature string, caller aiagent.Caller) (string, []aiagent.LogEntry, error)
+
+// NewAgentWorkerWith is NewAgentWorker on another agent loop.
+func NewAgentWorkerWith(run AgentLoop) *AgentWorker { return &AgentWorker{runFn: run, MaxIter: 20} }
 
 type workerFact struct {
 	Title    string `json:"title"`
@@ -274,8 +285,15 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 	system := workerSystem + aiagent.ToolMenu() + workerRules
 	// Workers run on a plain context → the provider rotation chain, and as the
 	// member+sandboxed-shell Validator caller (safe tool set + curl/python).
-	raw, toolLog, err := fn(ctx, "hunt-work-"+intent.ID, system, workerBrief(runID, intent), iters, "hunt-work", aiagent.Validator)
+	ctx, served := brain.WithServed(ctx)
+	rec := &coverageRecorder{runID: runID}
+	ctx = aiagent.WithPlatformWatch(ctx, rec.watch)
+	raw, _, err := fn(ctx, "hunt-work-"+intent.ID, system, workerBrief(runID, intent), iters, "hunt-work", aiagent.Validator)
 	if err != nil {
+		if ctx.Err() == nil {
+			// The check broke off, but what it recorded as found is still its own.
+			_ = rec.addMissingFindings(intent, nil, served.Label())
+		}
 		return 0, err
 	}
 	var res workerOut
@@ -288,7 +306,10 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 		}
 		// Otherwise it still did work: record its text as one fact rather than
 		// losing it, and don't fail the run.
-		if _, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: "worker output (unstructured)", Body: raw, Status: db.NodeDone, Model: DefaultModels().Worker}); aerr != nil {
+		if _, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: "worker output (unstructured)", Body: raw, Status: db.NodeDone, Model: served.Label()}); aerr != nil {
+			return 0, aerr
+		}
+		if aerr := rec.addMissingFindings(intent, nil, served.Label()); aerr != nil {
 			return 0, aerr
 		}
 		return 1, nil
@@ -308,7 +329,7 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 		if f.Negative && title != "" {
 			title = "ruled out: " + title
 		}
-		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: title, Body: f.Body, Status: db.NodeDone, Model: DefaultModels().Worker})
+		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFact, Title: title, Body: f.Body, Status: db.NodeDone, Model: served.Label()})
 		if aerr != nil {
 			return 0, aerr
 		}
@@ -321,7 +342,7 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 		if host == "" {
 			host = intent.Host
 		}
-		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFinding, Title: f.Title, Host: host, Class: f.Class, Severity: f.Severity, Body: f.Body, Model: DefaultModels().Worker})
+		node, aerr := db.AddNode(db.HuntNode{RunID: runID, Kind: db.NodeFinding, Title: f.Title, Host: host, Class: f.Class, Severity: f.Severity, Body: f.Body, Model: served.Label()})
 		if aerr != nil {
 			return 0, aerr
 		}
@@ -329,10 +350,9 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 			return 0, aerr
 		}
 	}
-	// Reconcile: if the worker called coverage with result "finding" but
-	// omitted the finding from its structured output, create a finding node
-	// so the validator can pick it up.
-	reconcileCoverageFindings(runID, intent, res.Findings, toolLog)
+	if aerr := rec.addMissingFindings(intent, res.Findings, served.Label()); aerr != nil {
+		return 0, aerr
+	}
 
 	calls := res.ToolCalls
 	if calls <= 0 {
@@ -341,88 +361,132 @@ func (w *AgentWorker) Execute(ctx context.Context, runID string, intent *db.Hunt
 	return calls, nil
 }
 
-// reconcileCoverageFindings scans the Worker's tool log for coverage calls
-// that recorded result "finding" and creates finding nodes for any that the
-// structured output missed. Best-effort: errors are logged but do not fail
-// the check, since the Worker's own facts are already recorded.
-func reconcileCoverageFindings(runID string, intent *db.HuntNode, declared []workerFinding, toolLog []aiagent.LogEntry) {
-	for _, entry := range toolLog {
-		if entry.Tool != "coverage" {
+// coverageRecorder follows the coverage calls of one check. It marks the cells
+// they stored as the run's, and keeps those recorded as findings.
+type coverageRecorder struct {
+	runID string
+
+	mu       sync.Mutex
+	findings []coverageFinding
+}
+
+type coverageFinding struct{ host, area, class, detail string }
+
+// watch is the aiagent.WithPlatformWatch hook. The arguments are what the model
+// wrote and the output is the platform's own answer, which says per row what is
+// stored now; only the answer decides what the run recorded.
+func (r *coverageRecorder) watch(tool string, args map[string]any, output string) {
+	action, _ := args["action"].(string)
+	if tool != "record_coverage" && !(tool == "coverage" && strings.EqualFold(strings.TrimSpace(action), "record")) {
+		return
+	}
+	var res struct {
+		Rows []struct {
+			Index  int    `json:"index"`
+			Host   string `json:"host"`
+			Area   string `json:"area"`
+			Class  string `json:"class"`
+			Result string `json:"result"`
+			Action string `json:"action"`
+		} `json:"rows"`
+	}
+	if json.Unmarshal([]byte(output), &res) != nil {
+		return // an error text: nothing was stored
+	}
+	sent, _ := args["rows"].([]any)
+	for _, row := range res.Rows {
+		// "kept" means an earlier, stronger result stayed: that one is not the run's.
+		if row.Action != "created" && row.Action != "updated" {
 			continue
 		}
-		if !strings.Contains(entry.Output, `"finding"`) && !strings.Contains(entry.Summary, "finding") {
+		if err := db.TagHuntCoverage(r.runID, row.Host, row.Area, row.Class, row.Result); err != nil {
+			log.Printf("[hunt] mark coverage cell of run %s: %v", r.runID, err)
+		}
+		if row.Result != db.CoverageFinding {
 			continue
 		}
-		// Parse the coverage call's summary/output to extract host, area, class.
-		host, area, class := parseCoverageFinding(entry)
-		if host == "" || class == "" {
-			continue
-		}
-		// Skip if the Worker already declared a matching finding.
-		found := false
-		for _, d := range declared {
-			dh := d.Host
-			if dh == "" {
-				dh = intent.Host
+		f := coverageFinding{host: row.Host, area: row.Area, class: row.Class}
+		if row.Index >= 0 && row.Index < len(sent) {
+			if m, ok := sent[row.Index].(map[string]any); ok {
+				f.detail, _ = m["detail"].(string)
 			}
-			if strings.EqualFold(dh, host) && strings.EqualFold(d.Class, class) {
-				found = true
-				break
-			}
 		}
-		if found {
-			continue
+		r.mu.Lock()
+		if !slices.ContainsFunc(r.findings, func(o coverageFinding) bool {
+			return o.host == f.host && o.area == f.area && o.class == f.class
+		}) {
+			r.findings = append(r.findings, f)
 		}
-		title := class + " in " + area
-		if area == "" {
-			title = class + " on " + host
-		}
-		body := "Auto-reconciled from coverage tool call (worker did not include in structured output).\n\n" + entry.Output
-		node, err := db.AddNode(db.HuntNode{
-			RunID:    runID,
-			Kind:     db.NodeFinding,
-			Title:    title,
-			Host:     host,
-			Class:    class,
-			Severity: "medium",
-			Body:     body,
-			Model:    DefaultModels().Worker,
-		})
-		if err != nil {
-			log.Printf("[hunt] reconcile coverage→finding for %s/%s: %v", host, class, err)
-			continue
-		}
-		if _, err := db.AddEdge(runID, intent.ID, node.ID, db.EdgeYields); err != nil {
-			log.Printf("[hunt] reconcile edge for %s: %v", node.ID, err)
-		}
-		log.Printf("[hunt] reconciled coverage→finding: %s %s/%s (node %s)", host, area, class, node.ID)
+		r.mu.Unlock()
 	}
 }
 
-// parseCoverageFinding extracts host, area, class from a coverage tool call log entry.
-func parseCoverageFinding(entry aiagent.LogEntry) (host, area, class string) {
-	// The tool log may have the args in Summary or Output as JSON-ish text.
-	src := entry.Summary + "\n" + entry.Output
-	// Try JSON parse of common shapes.
-	var obj struct {
-		Host  string `json:"host"`
-		Area  string `json:"area"`
-		Class string `json:"class"`
+// MentionsArea reports whether text names the tested area as a whole: "/v1/pay"
+// is not named by "/v1/payments", and "/" says nothing.
+func MentionsArea(text, area string) bool {
+	if len(strings.Trim(area, "/ ")) == 0 {
+		return false
 	}
-	if json.Unmarshal([]byte(entry.Output), &obj) == nil && obj.Host != "" {
-		return obj.Host, obj.Area, obj.Class
-	}
-	// Try extracting from summary text like "coverage host=x area=y class=z result=finding"
-	for _, part := range strings.Fields(src) {
-		if strings.HasPrefix(part, "host=") {
-			host = strings.TrimPrefix(part, "host=")
-		} else if strings.HasPrefix(part, "area=") {
-			area = strings.TrimPrefix(part, "area=")
-		} else if strings.HasPrefix(part, "class=") {
-			class = strings.TrimPrefix(part, "class=")
+	for from := 0; ; {
+		i := strings.Index(text[from:], area)
+		if i < 0 {
+			return false
+		}
+		from += i + len(area)
+		next, _ := utf8.DecodeRuneInString(text[from:])
+		if from == len(text) || !(unicode.IsLetter(next) || unicode.IsDigit(next) || next == '-' || next == '_') {
+			return true
 		}
 	}
-	return host, area, class
+}
+
+// addMissingFindings creates a candidate for every cell this check recorded as
+// a finding but left out of its answer, so the validator judges it too.
+// declared are the findings the answer did list.
+func (r *coverageRecorder) addMissingFindings(intent *db.HuntNode, declared []workerFinding, model string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.findings) == 0 {
+		return nil
+	}
+	existing, err := db.ListNodes(db.HuntNodeFilter{RunID: r.runID, Kind: db.NodeFinding, Limit: 5000})
+	if err != nil {
+		return err
+	}
+	type key struct{ host, class string }
+	recorded, listed := map[key]int{}, map[key][]string{}
+	for _, f := range r.findings {
+		recorded[key{f.host, f.class}]++
+	}
+	for _, d := range declared {
+		k := key{db.HostOf(firstNonEmpty(d.Host, intent.Host)), db.NormalizeCoverageClass(d.Class)}
+		listed[k] = append(listed[k], d.Title+"\n"+d.Body)
+	}
+	for _, f := range r.findings {
+		k := key{f.host, f.class}
+		if len(listed[k]) >= recorded[k] || MentionsArea(strings.Join(listed[k], "\n"), f.area) {
+			continue // the answer lists it
+		}
+		title := f.class + " in " + f.area
+		if f.area == "" {
+			title = f.class + " on " + f.host
+		}
+		if slices.ContainsFunc(existing, func(n *db.HuntNode) bool {
+			return n.Host == f.host && n.Class == f.class && n.Title == title
+		}) {
+			continue
+		}
+		body := strings.TrimSpace("Recorded as a finding in the coverage, but missing from the check's answer.\n\n" + f.detail)
+		node, err := db.AddNode(db.HuntNode{RunID: r.runID, Kind: db.NodeFinding, Title: title, Host: f.host, Class: f.class, Body: body, Model: model})
+		if err != nil {
+			return err
+		}
+		existing = append(existing, node)
+		if _, err := db.AddEdge(r.runID, intent.ID, node.ID, db.EdgeYields); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ---- Validator -----------------------------------------------------------
@@ -453,7 +517,8 @@ func (v *AgentValidator) Verify(ctx context.Context, runID string, f *db.HuntNod
 		fn = aiagent.ValidateCtx
 	}
 	brief := aiagent.ValidationBrief(f.FindingID, f.Title, f.Host, "", "", "", f.Severity, "hunt", f.Body, "", "", "")
-	// Validation is proof-grade → run on the admin's Opus (Claude Code first).
+	// Validation is proof-grade → run on the admin's Claude Code when it is set up.
+	ctx, served := brain.WithServed(ctx)
 	verdict, _, err := fn(brain.WithAdmin(ctx), "hunt-verify-"+f.ID, brief)
 	if err != nil {
 		return err
@@ -488,6 +553,8 @@ func (v *AgentValidator) Verify(ctx context.Context, runID string, f *db.HuntNod
 	}
 	note := fmt.Sprintf("%s\n\n[validator] %s (confidence %d): %s", f.Body, verdict.Verdict, verdict.Confidence, verdict.Summary)
 	edit.Body = &note
+	validatorModel := firstNonEmpty(served.Label(), db.ModelUnknown)
+	edit.ValidatorModel = &validatorModel
 
 	// Persist a real finding exactly once per confirmed candidate: only on a
 	// genuine confirm, and never when the node already references one.
@@ -572,6 +639,7 @@ func recordVerifyCoverage(run *db.HuntRun, f *db.HuntNode, result string) {
 		Detail: f.Title,
 		Source: "hunt-bus",
 		Agent:  "validator",
+		RunID:  f.RunID,
 	}
 	if run != nil {
 		cov.Program, cov.Platform, cov.Session = run.Program, run.Platform, run.Session

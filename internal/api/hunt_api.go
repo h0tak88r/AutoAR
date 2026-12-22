@@ -2,21 +2,23 @@ package api
 
 // HTTP API for the autonomous Hunt Run engine: create a run from a Bug-Bunny-
 // style onboarding payload (instructions + scope + goals + files/creds/connector
-// inputs), start/stop it, and read its run-graph (the exploration view). Launch
-// and control are admin-only — a Hunt Run drives live, authorized testing; reads
-// are open to any authenticated user.
+// inputs), start/stop it, and read its run-graph (the exploration view). Open to
+// every signed-in user; secrets in a run's text are hidden from members.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/hunt"
+	"github.com/h0tak88r/AutoAR/internal/huntengine"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -74,8 +76,104 @@ type huntCreateReq struct {
 	Start           bool              `json:"start"`  // launch immediately
 }
 
+// huntRunView is a run as the API shows it: tokens and passwords typed into its
+// text are hidden unless full is set. The engine reads the original.
+func huntRunView(run *db.HuntRun, full bool) *db.HuntRun {
+	if run == nil || full {
+		return run
+	}
+	out := *run
+	out.Instructions = hunt.MaskSecrets(run.Instructions)
+	out.Scope = hunt.MaskSecrets(run.Scope)
+	return &out
+}
+
+// huntNodesView is huntRunView for graph nodes: goals are typed by people, and
+// a worker's notes can quote the token it was given.
+func huntNodesView(nodes []*db.HuntNode, full bool) []*db.HuntNode {
+	if full {
+		return nodes
+	}
+	out := make([]*db.HuntNode, len(nodes))
+	for i, n := range nodes {
+		m := *n
+		m.Title, m.Body = hunt.MaskSecrets(n.Title), hunt.MaskSecrets(n.Body)
+		out[i] = &m
+	}
+	return out
+}
+
+func huntInputView(in *db.HuntRunInput, full bool) *db.HuntRunInput {
+	if in == nil || full {
+		return in
+	}
+	m := *in
+	m.Name, m.Ref, m.Detail = hunt.MaskSecrets(in.Name), hunt.MaskSecrets(in.Ref), hunt.MaskSecrets(in.Detail)
+	return &m
+}
+
+func huntInputsView(inputs []*db.HuntRunInput, full bool) []*db.HuntRunInput {
+	out := make([]*db.HuntRunInput, len(inputs))
+	for i, in := range inputs {
+		out[i] = huntInputView(in, full)
+	}
+	return out
+}
+
+// huntSecretWarning is shown when a new run's text holds what looks like a
+// token or password.
+const huntSecretWarning = "The run's text contains what looks like a token or password. Save it as a test account for the target instead: the run uses those by itself."
+
+// huntRunModels counts a run's nodes by the model that wrote them.
+func huntRunModels(nodes []*db.HuntNode) map[string]int {
+	out := map[string]int{}
+	for _, n := range nodes {
+		label := n.Model
+		if label == db.ModelNone {
+			continue
+		}
+		if n.ModelNote != "" {
+			label += " (" + n.ModelNote + ")"
+		}
+		out[label]++
+	}
+	return out
+}
+
+// startHuntRun launches a run because a person asked for it.
+func startHuntRun(id string) error {
+	if err := huntSvc.Start(id); err != nil {
+		return err
+	}
+	return db.ResetAutoResumes(id)
+}
+
+// stopHuntRun pauses a run. It also works on a run that is only marked as
+// running, or that waits to continue by itself after a restart. It returns
+// "stopping", "paused" or "not running".
+func stopHuntRun(id string) (string, error) {
+	if huntSvc.Stop(id) {
+		return "stopping", nil
+	}
+	released := false
+	idle, err := huntSvc.WhileIdle(id, func() (err error) {
+		released, err = db.ReleaseRun(id)
+		return err
+	})
+	switch {
+	case err != nil:
+		return "", err
+	case !idle: // started this moment
+		huntSvc.Stop(id)
+		return "stopping", nil
+	case released:
+		return "paused", nil
+	}
+	return "not running", nil
+}
+
 // apiHuntCreateRun creates a run, seeds goals + onboarding inputs, and optionally
-// starts it. Admin-only.
+// starts it.
 func apiHuntCreateRun(c *gin.Context) {
 	_ = db.Init()
 	var req huntCreateReq
@@ -99,7 +197,7 @@ func apiHuntCreateRun(c *gin.Context) {
 		if g == "" {
 			continue
 		}
-		if _, err := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeGoal, Title: g}); err != nil {
+		if _, err := db.AddNode(db.HuntNode{RunID: run.ID, Kind: db.NodeGoal, Title: g, Model: db.ModelNone}); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -112,16 +210,20 @@ func apiHuntCreateRun(c *gin.Context) {
 		}
 	}
 	audit(c, "hunt.run.create", run.ID, run.Target)
+	resp := gin.H{"status": "created", "run": huntRunView(run, requestIsAdmin(c))}
+	if hunt.HasSecrets(req.Instructions) || hunt.HasSecrets(req.Scope) || hunt.HasSecrets(strings.Join(req.Goals, "\n")) {
+		resp["warning"] = huntSecretWarning
+	}
 	if req.Start {
-		if err := huntSvc.Start(run.ID); err != nil {
-			c.JSON(http.StatusOK, gin.H{"status": "created", "run": run, "start_error": err.Error()})
+		if err := startHuntRun(run.ID); err != nil {
+			resp["start_error"] = err.Error()
+			c.JSON(http.StatusOK, resp)
 			return
 		}
 		audit(c, "hunt.run.start", run.ID, "")
-		c.JSON(http.StatusOK, gin.H{"status": "started", "run": run})
-		return
+		resp["status"] = "started"
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "created", "run": run})
+	c.JSON(http.StatusOK, resp)
 }
 
 // apiHuntCapabilities lists the connector catalog so the onboarding UI can
@@ -158,7 +260,8 @@ func apiHuntListRuns(c *gin.Context) {
 	}
 	out := make([]row, 0, len(runs))
 	for _, r := range runs {
-		out = append(out, row{HuntRun: r, Live: huntSvc.IsRunning(r.ID)})
+		// Hidden for admins too: a list is on screen without anyone asking for the text.
+		out = append(out, row{HuntRun: huntRunView(r, false), Live: huntSvc.IsRunning(r.ID)})
 	}
 	c.JSON(http.StatusOK, gin.H{"runs": out})
 }
@@ -182,10 +285,11 @@ func apiHuntGetRun(c *gin.Context) {
 		counts[n.Kind]++
 	}
 	c.JSON(http.StatusOK, gin.H{
-		"run":    run,
+		"run":    huntRunView(run, requestIsAdmin(c)),
 		"live":   huntSvc.IsRunning(run.ID),
-		"inputs": inputs,
+		"inputs": huntInputsView(inputs, requestIsAdmin(c)),
 		"counts": counts,
+		"models": huntRunModels(nodes),
 	})
 }
 
@@ -198,7 +302,7 @@ func apiHuntRunGraph(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"nodes": nodes, "edges": edges})
+	c.JSON(http.StatusOK, gin.H{"nodes": huntNodesView(nodes, requestIsAdmin(c)), "edges": edges})
 }
 
 // apiHuntRunFindings returns the REAL findings linked to this run — the same
@@ -223,14 +327,18 @@ func apiHuntRunFindings(c *gin.Context) {
 		Status   string `json:"status"`
 		Body     string `json:"body"`
 		Model    string `json:"model,omitempty"`
+		// ModelNote and ValidatorModel are as on db.HuntNode.
+		ModelNote      string `json:"model_note,omitempty"`
+		ValidatorModel string `json:"validator_model,omitempty"`
 	}
 	candidates := make([]candidate, 0)
-	for _, n := range nodes {
+	for _, n := range huntNodesView(nodes, requestIsAdmin(c)) {
 		if n.FindingID == 0 {
 			candidates = append(candidates, candidate{
 				ID: n.ID, Title: n.Title, Host: n.Host,
 				Class: n.Class, Severity: n.Severity,
 				Status: n.Status, Body: n.Body, Model: n.Model,
+				ModelNote: n.ModelNote, ValidatorModel: n.ValidatorModel,
 			})
 			continue
 		}
@@ -251,9 +359,17 @@ func apiHuntRunFindings(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"findings": rows, "candidates": candidates, "total": len(rows) + len(candidates)})
 }
 
-// apiHuntRunCoverage returns the coverage cells in this run's scope (the run's
-// target host and everything under it) — the Checks tab. One source of truth:
-// these are the real hunt_coverage rows, the same the coverage map reads.
+// huntCheckRow is one coverage cell on the Checks tab. A finding cell names the
+// finding it became, or the candidate that still waits for the validator.
+type huntCheckRow struct {
+	*db.HuntCoverage
+	FindingID   int64  `json:"finding_id,omitempty"`
+	CandidateID string `json:"candidate_id,omitempty"`
+}
+
+// apiHuntRunCoverage is the Checks tab: the coverage cells this run recorded,
+// or with view=all every cell known about its target, whoever recorded it and
+// whenever. The rows are the real hunt_coverage rows, as on the coverage map.
 func apiHuntRunCoverage(c *gin.Context) {
 	_ = db.Init()
 	run, err := db.GetRun(c.Param("id"))
@@ -271,18 +387,85 @@ func apiHuntRunCoverage(c *gin.Context) {
 			limit = n
 		}
 	}
-	rows, total, err := db.ListHuntCoverage(db.HuntCoverageFilter{Target: run.Target, Limit: limit})
+	view := c.DefaultQuery("view", "run")
+	f := db.HuntCoverageFilter{RunID: run.ID, Limit: limit}
+	switch view {
+	case "run":
+	case "all":
+		f = db.HuntCoverageFilter{Target: run.Target, Limit: limit}
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "view must be run or all"})
+		return
+	}
+	rows, total, err := db.ListHuntCoverage(f)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	if rows == nil {
-		rows = []*db.HuntCoverage{}
+	full := requestIsAdmin(c)
+	out := make([]huntCheckRow, 0, len(rows))
+	runFindings := map[string][]*db.HuntNode{} // run id → its finding nodes
+	exists := map[int64]bool{}
+	stillThere := func(id int64) bool {
+		ok, known := exists[id]
+		if !known {
+			f, err := db.GetFinding(id)
+			ok = err == nil && f != nil
+			exists[id] = ok
+		}
+		return ok
 	}
-	c.JSON(http.StatusOK, gin.H{"coverage": rows, "total": total})
+	for _, r := range rows {
+		row := huntCheckRow{HuntCoverage: r}
+		if r.Result == db.CoverageFinding && r.RunID != "" {
+			nodes, ok := runFindings[r.RunID]
+			if !ok {
+				nodes, _ = db.ListNodes(db.HuntNodeFilter{RunID: r.RunID, Kind: db.NodeFinding, Limit: 5000})
+				runFindings[r.RunID] = nodes
+			}
+			if n := huntCellFinding(r, nodes); n != nil {
+				switch {
+				case n.FindingID != 0 && stillThere(n.FindingID):
+					row.FindingID = n.FindingID
+				case n.FindingID == 0 && r.RunID == run.ID:
+					row.CandidateID = n.ID
+				}
+			}
+		}
+		if !full {
+			r.Area, r.Detail = hunt.MaskSecrets(r.Area), hunt.MaskSecrets(r.Detail)
+		}
+		out = append(out, row)
+	}
+	c.JSON(http.StatusOK, gin.H{"coverage": out, "total": total, "view": view})
 }
 
-// apiHuntStartRun launches an existing run. Admin-only.
+// huntCellFinding is the finding node a cell stands for, or nil when that is
+// not certain: nodes are the finding nodes of the run that recorded the cell.
+func huntCellFinding(cell *db.HuntCoverage, nodes []*db.HuntNode) *db.HuntNode {
+	var same, named []*db.HuntNode
+	for _, n := range nodes {
+		if n.Host != cell.Host || n.Class != cell.Class {
+			continue
+		}
+		if n.Title == cell.Area { // the validator names its cell after the candidate
+			return n
+		}
+		same = append(same, n)
+		if hunt.MentionsArea(n.Title+"\n"+n.Body, cell.Area) {
+			named = append(named, n)
+		}
+	}
+	switch {
+	case len(named) == 1:
+		return named[0]
+	case len(named) == 0 && len(same) == 1:
+		return same[0]
+	}
+	return nil
+}
+
+// apiHuntStartRun launches an existing run.
 func apiHuntStartRun(c *gin.Context) {
 	_ = db.Init()
 	id := c.Param("id")
@@ -291,7 +474,7 @@ func apiHuntStartRun(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
 		return
 	}
-	if err := huntSvc.Start(id); err != nil {
+	if err := startHuntRun(id); err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
@@ -299,16 +482,19 @@ func apiHuntStartRun(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "started"})
 }
 
-// apiHuntStopRun pauses a running run (resumable). Admin-only.
+// apiHuntStopRun pauses a run (resumable), also one nobody is executing.
 func apiHuntStopRun(c *gin.Context) {
 	_ = db.Init()
 	id := c.Param("id")
-	if !huntSvc.Stop(id) {
-		c.JSON(http.StatusOK, gin.H{"status": "not running"})
+	status, err := stopHuntRun(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	audit(c, "hunt.run.stop", id, "")
-	c.JSON(http.StatusOK, gin.H{"status": "stopping"})
+	if status != "not running" {
+		audit(c, "hunt.run.stop", id, "")
+	}
+	c.JSON(http.StatusOK, gin.H{"status": status})
 }
 
 // apiHuntResumeRun resumes a run that paused for operator take-over (it hit a
@@ -324,7 +510,7 @@ func apiHuntResumeRun(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "run not found"})
 		return
 	}
-	if err := huntSvc.Start(id); err != nil {
+	if err := startHuntRun(id); err != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
@@ -332,7 +518,7 @@ func apiHuntResumeRun(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "resumed"})
 }
 
-// apiHuntAddInput attaches one onboarding input to a run. Admin-only.
+// apiHuntAddInput attaches one onboarding input to a run.
 func apiHuntAddInput(c *gin.Context) {
 	_ = db.Init()
 	var in db.HuntRunInput
@@ -347,11 +533,10 @@ func apiHuntAddInput(c *gin.Context) {
 		return
 	}
 	audit(c, "hunt.input.add", in.RunID, saved.Kind+":"+saved.Name)
-	c.JSON(http.StatusOK, gin.H{"status": "added", "input": saved})
+	c.JSON(http.StatusOK, gin.H{"status": "added", "input": huntInputView(saved, requestIsAdmin(c))})
 }
 
 // apiHuntSetInput enables/disables one input (e.g. turning a connector on).
-// Admin-only.
 func apiHuntSetInput(c *gin.Context) {
 	_ = db.Init()
 	var req struct {
@@ -369,7 +554,7 @@ func apiHuntSetInput(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "updated"})
 }
 
-// apiHuntDeleteInput removes one onboarding input. Admin-only.
+// apiHuntDeleteInput removes one onboarding input.
 func apiHuntDeleteInput(c *gin.Context) {
 	_ = db.Init()
 	if err := db.DeleteRunInput(c.Param("iid")); err != nil {
@@ -382,17 +567,56 @@ func apiHuntDeleteInput(c *gin.Context) {
 
 // ── Hunt connector configuration ──
 
-const connectorSettingPrefix = "hunt_conn_"
+const (
+	connectorSettingPrefix = "hunt_conn_"
+	huntBadEndpoint        = "the endpoint must be an http:// or https:// address, or stdio: and a command"
+)
 
 type ConnectorConfig struct {
-	ID          string            `json:"id"`
-	Label       string            `json:"label"`
-	Kind        string            `json:"kind"`
-	Endpoint    string            `json:"endpoint,omitempty"`
-	AuthToken   string            `json:"auth_token,omitempty"`
-	Extra       map[string]string `json:"extra,omitempty"`
-	Enabled     bool              `json:"enabled"`
-	Description string            `json:"description,omitempty"`
+	ID        string            `json:"id"`
+	Label     string            `json:"label"`
+	Kind      string            `json:"kind"`
+	Endpoint  string            `json:"endpoint,omitempty"`
+	AuthToken string            `json:"auth_token,omitempty"`
+	Extra     map[string]string `json:"extra,omitempty"`
+	Enabled   bool              `json:"enabled"`
+	// Sensitive: it reaches phone numbers, mailboxes, account creation or payments.
+	// The engine gets it only with AUTOAR_HUNT_ALLOW_SENSITIVE=1, and a person
+	// approves every call.
+	Sensitive   bool   `json:"sensitive,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// hideSecrets leaves the page what it needs to know: that a token is saved, and
+// the names of the other headers.
+func (cc *ConnectorConfig) hideSecrets() {
+	if cc.AuthToken != "" {
+		cc.AuthToken = "[hidden]"
+	}
+	for k := range cc.Extra {
+		cc.Extra[k] = "[hidden]"
+	}
+}
+
+// huntFillSavedConnector completes a connector that is saved or tested again without
+// a token: the saved secrets stay, but never go to another address. It returns the
+// saved connector.
+func huntFillSavedConnector(cc *ConnectorConfig) (ConnectorConfig, error) {
+	var old ConnectorConfig
+	saved, err := db.GetSetting(connectorSettingPrefix + cc.ID)
+	if err != nil {
+		return old, err
+	}
+	if json.Unmarshal([]byte(saved), &old) != nil || old.Endpoint != cc.Endpoint {
+		return old, nil
+	}
+	if cc.AuthToken == "" {
+		cc.AuthToken = old.AuthToken
+	}
+	if cc.Extra == nil {
+		cc.Extra = old.Extra
+	}
+	return old, nil
 }
 
 func apiHuntListConnectors(c *gin.Context) {
@@ -408,11 +632,12 @@ func apiHuntListConnectors(c *gin.Context) {
 		}
 		var cc ConnectorConfig
 		if json.Unmarshal([]byte(v), &cc) == nil {
+			cc.hideSecrets()
 			out = append(out, cc)
 		}
 	}
 	caps := hunt.Capabilities()
-	c.JSON(http.StatusOK, gin.H{"connectors": out, "capabilities": caps})
+	c.JSON(http.StatusOK, gin.H{"connectors": out, "capabilities": caps, "sensitive_allowed": huntSensitiveAllowed()})
 }
 
 func apiHuntSaveConnector(c *gin.Context) {
@@ -426,13 +651,73 @@ func apiHuntSaveConnector(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "id is required"})
 		return
 	}
+	if cc.Kind == "mcp_server" {
+		if _, ok := huntConnectorMCP(cc); !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": huntBadEndpoint})
+			return
+		}
+	}
+	if _, err := huntFillSavedConnector(&cc); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	raw, _ := json.Marshal(cc)
 	if err := db.SetSetting(connectorSettingPrefix+cc.ID, string(raw)); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	audit(c, "hunt.connector.save", cc.ID, cc.Kind)
+	cc.hideSecrets()
 	c.JSON(http.StatusOK, gin.H{"status": "saved", "connector": cc})
+}
+
+// apiHuntTestConnector asks the hunt engine to connect to an MCP server as a hunt
+// does, so the engine's address rules apply. The body is a connector as the form has
+// it, or only the id of a saved one.
+func apiHuntTestConnector(c *gin.Context) {
+	var cc ConnectorConfig
+	if err := c.ShouldBindJSON(&cc); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	cc.ID, cc.Kind = strings.TrimSpace(cc.ID), "mcp_server"
+	var err error
+	if cc.Endpoint = strings.TrimSpace(cc.Endpoint); cc.Endpoint != "" {
+		_, err = huntFillSavedConnector(&cc)
+	} else {
+		cc, err = huntFillSavedConnector(&ConnectorConfig{ID: cc.ID})
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	if cc.ID == "" {
+		cc.ID = "test"
+	}
+	w, ok := huntConnectorMCP(cc)
+	if !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": huntBadEndpoint})
+		return
+	}
+	cl, err := huntengine.NewClient()
+	if err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "The hunt engine is off, so there is nothing to test the connector with."})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	var result struct {
+		OK    bool   `json:"ok"`
+		Tools int    `json:"tools"`
+		Error string `json:"error,omitempty"`
+	}
+	if err := cl.JSON(ctx, http.MethodPost, "/api/mcp/test", map[string]any{"name": w.name, "transport": w.transport, "url": w.url,
+		"command": w.command, "args": json.RawMessage(w.argsJSON()), "env": w.env()}, &result); err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "The hunt engine did not answer, so the connector was not tested."})
+		return
+	}
+	audit(c, "hunt.connector.test", cc.ID, "")
+	c.JSON(http.StatusOK, result)
 }
 
 func apiHuntDeleteConnector(c *gin.Context) {

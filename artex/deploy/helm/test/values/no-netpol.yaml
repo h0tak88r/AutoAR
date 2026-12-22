@@ -1,0 +1,23 @@
+# kind-like ranges, a per-image tag, existing claims, two DNS pod labels and
+# networkPolicy.enabled=false (the runner and task policies stay).
+images:
+  artex: {repository: ghcr.io/baarai/artex, tag: "0.8.0"}
+  runner: {repository: ghcr.io/baarai/artex-runner, tag: "0.8.0"}
+  worker: {repository: ghcr.io/baarai/artex-worker, tag: "0.8.0"}
+  egressProxy: {repository: ghcr.io/baarai/artex-egress-proxy, tag: "0.8.0"}
+  pullPolicy: Never
+existingSecret: my-secret
+persistence:
+  data: {existingClaim: old-data}
+  keys: {existingClaim: old-keys}
+  sandbox: {existingClaim: old-sandbox, accessMode: ReadWriteOnce}
+sandbox:
+  clusterCIDRs: ["10.244.0.0/16", "10.96.0.0/12", "172.18.0.0/16"]
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+      app.kubernetes.io/name: coredns
+networkPolicy:
+  enabled: false
+  apiServerCIDRs: ["10.96.0.1/32", "172.18.0.2/32"]

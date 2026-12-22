@@ -29,7 +29,9 @@
  function manualRefresh() {
  const btn = document.getElementById('refresh-btn');
  if (btn) btn.classList.add('spinning');
- window.refreshCurrentView();
+ // The engine's page lives in a frame, so refreshing it means reloading the frame.
+ if (window.state.view === 'hunt-engine') window.HuntEnginePage.reload();
+ else window.refreshCurrentView();
  setTimeout(() => { if (btn) btn.classList.remove('spinning'); }, 1200);
  }
 

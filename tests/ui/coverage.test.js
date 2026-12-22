@@ -238,3 +238,26 @@ test('an engagement card links to its program coverage map', () => {
   assert.equal(coverageRef({ kind: 'engagement', program_url: '' }), null);
   assert.match(read('pages/tasks.js'), /data-tk="coverage"/);
 });
+
+test('a test a hunt recorded opens that hunt', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  const src = read('pages/coverage.js');
+  const window = { HuntEnginePage: {} };
+  const ctx = { window, document: { getElementById: () => null }, console, setTimeout, clearTimeout, URL, URLSearchParams, Map, Set };
+  vm.runInNewContext(read('pages/html-escape.js'), ctx);
+  window.esc = window.HtmlEscapePage.esc;
+  vm.runInNewContext(src, ctx);
+  const cell = { id: 1, class: 'idor', area: '/api/orders/{id}', result: 'finding', agent: 'AutoAR Hunt', updated_at: 1 };
+  const html = (p, session) => p.workHTML(rows[1], { hosts: [{ host: 'a.example.com', cells: [{ ...cell, session }] }] });
+  assert.match(html(window.CoveragePage, 'hunt 12'), /data-eg="hunt" data-id="12"/);
+  assert.doesNotMatch(html(window.CoveragePage, 'hunt x"12'), /data-eg="hunt"/);
+  assert.doesNotMatch(html(page, 'hunt 12'), /data-eg="hunt"/, 'no hunt pages on this server');
+});
+
+test('an engagement of a program starts a hunt on it, when this server has hunts', () => {
+  const page = load('pages/coverage.js', 'CoveragePage');
+  assert.doesNotMatch(page.peekHTML(rows[1]), /data-eg="new-hunt"/, 'no hunt engine');
+  page._state.hunts = true;
+  assert.match(page.peekHTML(rows[1]), /data-eg="new-hunt"/);
+  assert.doesNotMatch(page.peekHTML({ ...rows[1], program: '' }), /data-eg="new-hunt"/, 'no program');
+});

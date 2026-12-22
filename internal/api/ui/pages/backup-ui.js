@@ -117,8 +117,10 @@
       `<div style="display:flex;gap:12px;align-items:center;padding:6px 0;border-top:1px solid var(--border);font-size:12px;flex-wrap:wrap;">` +
       `<span style="min-width:170px;">${e(fmtTime(m.created_at))}</span>` +
       `<span style="min-width:80px;color:var(--text-muted);">${e(fmtBytes(m.size_bytes))}</span>` +
-      `<span style="flex:1;color:var(--text-secondary);">${e(countsText(m.counts))} · v${e(m.autoar_version || '?')}</span>` +
-      `<button class="btn btn-secondary" data-restore-key="${e(m.key)}">Restore…</button></div>`).join('');
+      `<span style="flex:1;color:var(--text-secondary);">${m.kind === 'hunt-engine' ? 'Hunt engine database' : e(countsText(m.counts))} · v${e(m.autoar_version || '?')}</span>` +
+      (m.kind === 'hunt-engine'
+        ? `<code style="user-select:all;overflow-wrap:anywhere;">autoar db restore --key ${e(m.key)} --yes --force</code></div>`
+        : `<button class="btn btn-secondary" data-restore-key="${e(m.key)}">Restore…</button></div>`)).join('');
 
     el.innerHTML = `
       <div class="settings-item">

@@ -203,6 +203,9 @@ func apiErrorFrom(status int, body []byte) error {
 	if json.Unmarshal(body, &e) == nil && len(e.Errors) > 0 {
 		ae.Code, ae.Detail = e.Errors[0].Code, e.Errors[0].Detail
 	}
+	if status == http.StatusForbidden && !json.Valid(body) { // the API always explains a refusal in JSON
+		ae.Code, ae.Detail = "blocked", "a firewall page answered instead of the Bugcrowd API; try again in a few hours"
+	}
 	if ae.Code == "" {
 		ae.Code = strings.ToLower(strings.ReplaceAll(http.StatusText(status), " ", "_"))
 	}

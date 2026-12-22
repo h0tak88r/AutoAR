@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -232,7 +233,7 @@ func TestEngagementRemoveAndPlatformlessFold(t *testing.T) {
 	}
 	var key string
 	for _, row := range engagementList(t, r) {
-		if row["program"] == "acme" {
+		if p, _ := row["program"].(string); strings.EqualFold(p, "acme") { // the spelling of the newest cell
 			key = row["key"].(string)
 		}
 	}

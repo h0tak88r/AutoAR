@@ -27,6 +27,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/bbsa"
 	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntllm"
 	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/scanner/apidocs"
 	"github.com/h0tak88r/AutoAR/internal/scanner/chaos"
@@ -145,6 +146,7 @@ func buildConfigPayload() gin.H {
 	for _, k := range subfinderProviderKeys {
 		subfinderKeyCounts[k] = len(apikeys.All(k))
 	}
+	huntPlanner, huntBrainstorm, huntWorker := huntllm.Models()
 	return gin.H{
 		"subfinder_key_counts": subfinderKeyCounts,
 		"version":              version.Version,
@@ -232,6 +234,12 @@ func buildConfigPayload() gin.H {
 		// Models — fall back to defaults when env is unset so the UI always shows something.
 		"opencode_model":   utils.GetEnv("OPENCODE_MODEL", "deepseek-v4-flash-free"),
 		"openrouter_model": utils.GetEnv("OPENROUTER_MODEL", "z-ai/glm-4.5-air:free"),
+		// Models of the hunt engine's agents.
+		"hunt_planner_model":    huntPlanner,
+		"hunt_brainstorm_model": huntBrainstorm,
+		"hunt_worker_model":     huntWorker,
+		// Planning calls one hunt may make on the Claude plan; 0 = no limit.
+		"hunt_planner_max_calls": huntllm.PlanMaxCalls(),
 		// Scan phase timeouts — read from DB first (survives redeployments), then env, then defaults.
 		// DB key format: timeout_<name>. Env key format: AUTOAR_TIMEOUT_<NAME>.
 		"timeout_zerodays":  utils.GetTimeout("zerodays", 600),
@@ -319,6 +327,11 @@ type UpdateSettingsBody struct {
 	// Claude Code (admin-only): the `claude setup-token` token and model alias.
 	ClaudeCodeToken string  `json:"claude_code_token"`
 	ClaudeCodeModel *string `json:"claude_code_model,omitempty"`
+	// Models of the hunt engine's agents (internal/huntllm).
+	HuntPlannerModel    *string `json:"hunt_planner_model,omitempty"`
+	HuntBrainstormModel *string `json:"hunt_brainstorm_model,omitempty"`
+	HuntWorkerModel     *string `json:"hunt_worker_model,omitempty"`
+	HuntPlannerMaxCalls *string `json:"hunt_planner_max_calls,omitempty"`
 	// Scan phase timeouts (seconds; 0 = unlimited, omit to keep current)
 	TimeoutZerodays  *int `json:"timeout_zerodays,omitempty"`
 	TimeoutNuclei    *int `json:"timeout_nuclei,omitempty"`
@@ -401,6 +414,18 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		}
 		if p.AdminOnly() {
 			c.JSON(http.StatusBadRequest, gin.H{"error": p.Name + " can't be the active provider: it only serves AI calls an admin starts"})
+			return
+		}
+	}
+	for _, m := range []*string{body.HuntPlannerModel, body.HuntBrainstormModel, body.HuntWorkerModel} {
+		if m != nil && strings.TrimSpace(*m) != "" && !huntllm.ValidModel(*m) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "that hunt model is not a model id"})
+			return
+		}
+	}
+	if v := body.HuntPlannerMaxCalls; v != nil && strings.TrimSpace(*v) != "" {
+		if _, ok := huntllm.ParsePlanMaxCalls(*v); !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "the planning calls per hunt must be a whole number, 0 for no limit"})
 			return
 		}
 	}
@@ -694,6 +719,10 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel("OPENCODE_GO_MODEL", body.OpenCodeGoModel)
 	saveModel("COMMANDCODE_MODEL", body.CommandCodeModel)
 	saveModel(brain.ClaudeCodeModelEnv, body.ClaudeCodeModel)
+	saveModel(huntllm.PlannerModelEnv, body.HuntPlannerModel)
+	saveModel(huntllm.BrainstormModelEnv, body.HuntBrainstormModel)
+	saveModel(huntllm.WorkerModelEnv, body.HuntWorkerModel)
+	saveModel(huntllm.PlanMaxCallsEnv, body.HuntPlannerMaxCalls)
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply
 	// immediately in this process via os.Setenv (fallback for non-DB reads).

@@ -68,7 +68,8 @@
  window.state.config = await window.apiFetch('/api/config');
  if (window.state.view === 'settings') renderSettings();
  // Health is a second call so a slow or failing one never blocks the page.
- loadProviderHealth();
+ // It is for the admin only; at the start of the app the role is not known yet.
+ if (window.state._me && window.state._me.role !== 'member') loadProviderHealth();
  // Hide operator-only controls (the global Nuclei sweep) on tenant instances.
  if (typeof window.applyTenantUI === 'function') window.applyTenantUI();
  // Update status dot if it exists
@@ -201,20 +202,15 @@
  <div class="settings-section" data-tab="connectors">
  <div class="settings-section-header">Hunt Connectors</div>
  <div class="settings-section-description">
- Configure the connectors that Hunt Run agents can use: MCP servers, browser extensions, intercepting proxies, phone/SMS services. Each connector needs its credentials or endpoint configured here before a run can use it.
+ MCP servers the hunt agents may use, each with its token: your proxy (Caido, Burp), a browser, an SMS or mail service. Every hunt gets them. The agents already have AutoAR's own tools.
  </div>
  <div class="settings-section-body">
  <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Add Connector</div></div>
+ <div class="settings-label"><div class="settings-title" id="conn-form-title">Add Connector</div></div>
  <div class="settings-value">
- <select id="conn-kind" class="form-control premium-input" data-no-dirty="1" style="max-width:200px">
+ <select id="conn-kind" aria-labelledby="conn-form-title" class="form-control premium-input" data-no-dirty="1" style="max-width:200px">
    <option value="">Select type…</option>
    <option value="mcp_server">MCP Server</option>
-   <option value="chrome_extension">Chrome Extension</option>
-   <option value="interceptor">Interceptor (Caido/Burp)</option>
-   <option value="temp_phone">Temp Phone / SMS</option>
-   <option value="gmail">Gmail</option>
-   <option value="custom">Custom</option>
  </select>
  </div>
  </div>
@@ -228,18 +224,25 @@
    <div class="settings-value"><input type="text" id="conn-endpoint" class="form-control premium-input" data-no-dirty="1" placeholder="e.g. http://localhost:8080"></div>
  </div>
  <div class="settings-item" id="conn-token-row">
-   <div class="settings-label"><div class="settings-title">Auth Token / API Key</div><div class="settings-hint">Authentication credential (stored encrypted)</div></div>
+   <div class="settings-label"><div class="settings-title">Auth Token / API Key</div><div class="settings-hint" id="conn-token-hint">Authentication credential (stored encrypted)</div></div>
    <div class="settings-value"><input type="password" id="conn-token" class="form-control premium-input" data-no-dirty="1" placeholder="Token or API key"></div>
+ </div>
+ <div class="settings-item">
+   <div class="settings-label"><div class="settings-title">Sensitive</div><div class="settings-hint">Tick this for phone numbers, mailboxes, account creation or payments. Hunts get it only when AutoAR runs with AUTOAR_HUNT_ALLOW_SENSITIVE=1, and every call waits for an approval.</div></div>
+   <div class="settings-value"><input type="checkbox" id="conn-sensitive" data-no-dirty="1" aria-label="Sensitive"></div>
  </div>
  <div class="settings-item">
    <div class="settings-value">
      <button class="btn btn-primary" onclick="window.SettingsPage.saveConnector()">Save Connector</button>
+     <button class="btn btn-ghost" id="conn-test" onclick="window.SettingsPage.testConnectorForm()">Test</button>
+     <button class="btn btn-ghost" onclick="window.SettingsPage.closeConnectorForm()">Cancel</button>
+     <div id="conn-test-result" class="settings-hint" role="status" style="margin-top:8px"></div>
    </div>
  </div>
  </div>
- <div class="settings-item">
+ <div class="settings-item" style="display:block">
  <div class="settings-label"><div class="settings-title">Configured Connectors</div></div>
- <div class="settings-value" id="conn-list" style="width:100%">Loading…</div>
+ <div id="conn-list" style="width:100%;font-size:13px">Loading…</div>
  </div>
  </div>
  </div>` : ''}
@@ -1696,6 +1699,7 @@
  window.apiFetch('/api/triage/config').catch(() => null),
  ]);
  renderAIProviders(host, data || {});
+ renderHuntModels(host, data && data.hunt_models);
  if (triageCfg) renderTriageConfig(host, triageCfg);
  } catch (e) {
  host.innerHTML = `<div class="settings-hint" style="padding:12px">Could not load AI providers: ${escValue(e.message || String(e))}</div>`;
@@ -1769,6 +1773,45 @@
  const fb = host.querySelector('[data-ai-save-fallback]');
  if (fb) fb.addEventListener('click', () => saveAIFallback(fb));
  attachCopyButtons();
+ }
+
+ // Models of the hunt engine's agents — appended under the provider rows.
+ const HUNT_MODELS = {
+ hunt_planner_model: ['Planner', 'Sets the goals, plans each step and answers in chat.'],
+ hunt_brainstorm_model: ['Brainstormer', 'Comes up with new ideas to test.'],
+ hunt_worker_model: ['Workers', 'Every other agent: testing, checking and writing up.'],
+ hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit; your chat does not count.'],
+ };
+ function renderHuntModels(host, models) {
+ const rows = (Array.isArray(models) ? models : []).filter((m) => HUNT_MODELS[m.field]);
+ if (!rows.length) return;
+ const section = document.createElement('div');
+ section.id = 'ai-hunt-models';
+ section.innerHTML = `
+ <div class="settings-section-header" style="margin-top:18px"> Hunt models</div>
+ <div class="settings-section-description">What the agents on the Hunts page run on. <code>claude-*</code> models use your Claude plan and answer only in hunts an admin started. Any other name runs DeepSeek V4.1 Flash on the first of OpenRouter, CommandCode, OpenCode and DeepSeek that has a working key; this also takes over while the Claude plan is at its limit. Each hunt shows the model that really answered.</div>
+ ${rows.map((m) => `
+ <div class="settings-item">
+ <div class="settings-label"><div class="settings-title">${HUNT_MODELS[m.field][0]}</div><div class="settings-hint">${HUNT_MODELS[m.field][1]}</div></div>
+ <div class="settings-control ai-prov-field">
+ <input type="text" id="ai-${m.field}" aria-label="${HUNT_MODELS[m.field][0]}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input ai-prov-input">
+ <button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>
+ </div>
+ </div>`).join('')}`;
+ host.appendChild(section);
+ section.querySelectorAll('[data-hunt-model]').forEach((b) => b.addEventListener('click', () => saveHuntModel(b.dataset.huntModel, b)));
+ }
+
+ async function saveHuntModel(field, btn) {
+ const input = document.getElementById(`ai-${field}`);
+ if (!input) return;
+ const model = input.value.trim();
+ try {
+ await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }));
+ window.showToast('success', 'Saved', `${HUNT_MODELS[field][0]}: ${model || 'default'}. New hunts use it within a minute.`);
+ } catch (e) {
+ window.showToast('error', 'Save failed', e.message || String(e));
+ }
  }
 
  // AI triage policy (internal/triage) — appended under the provider rows.
@@ -2381,7 +2424,7 @@
  const panel = document.getElementById('proxy-pool-panel');
  if (!panel) return;
  try {
- const res = await fetch('/api/proxies', { headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const res = await fetch('/api/proxies', { headers: await window.buildAuthHeaders() });
  if (!res.ok) throw new Error(await res.text());
  const proxies = await res.json();
  renderProxyPool(panel, proxies);
@@ -2459,7 +2502,7 @@
  const method = _proxyEditId ? 'PATCH' : 'POST';
  const endpoint = _proxyEditId ? `/api/proxies/${_proxyEditId}` : '/api/proxies';
  try {
- const res = await fetch(endpoint, { method, headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + window.state.token }, body: JSON.stringify({ label, url, region, enabled }) });
+ const res = await fetch(endpoint, { method, headers: await window.buildAuthHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ label, url, region, enabled }) });
  if (!res.ok) throw new Error((await res.json()).error || 'Failed');
  window.showToast('success', 'Saved', _proxyEditId ? 'Proxy updated.' : 'Proxy added.');
  _proxyEditId = null;
@@ -2469,7 +2512,7 @@
 
  async function editProxyItem(id) {
  try {
- const res = await fetch('/api/proxies', { headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const res = await fetch('/api/proxies', { headers: await window.buildAuthHeaders() });
  const proxies = await res.json();
  const p = proxies.find(x => x.id === id);
  if (p) showProxyForm(p);
@@ -2479,7 +2522,7 @@
  async function deleteProxyItem(id) {
  if (!confirm('Delete this proxy?')) return;
  try {
- const res = await fetch(`/api/proxies/${id}`, { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const res = await fetch(`/api/proxies/${id}`, { method: 'DELETE', headers: await window.buildAuthHeaders() });
  if (!res.ok) throw new Error('Failed to delete');
  window.showToast('success', 'Deleted', 'Proxy removed.');
  loadProxyPool();
@@ -2491,7 +2534,7 @@
  btn.textContent = '…';
  btn.disabled = true;
  try {
- const res = await fetch(`/api/proxies/${id}/test`, { method: 'POST', headers: { 'Authorization': 'Bearer ' + window.state.token } });
+ const res = await fetch(`/api/proxies/${id}/test`, { method: 'POST', headers: await window.buildAuthHeaders() });
  const data = await res.json();
  if (data.status === 'healthy') window.showToast('success', 'Healthy', `${data.latency_ms}ms`);
  else window.showToast('error', data.status, data.error || 'Probe failed');
@@ -2711,6 +2754,7 @@
  'monitor.clear_changes': 'cleared monitor changes',
  'triage.config': 'updated AI triage settings', 'triage.scan': 'queued AI triage', 'triage.notify': 'sent finding to Discord',
  'triage.verdict': 'overrode AI verdict',
+ 'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
 
  async function loadAuditLog() {
@@ -2841,6 +2885,8 @@
  copyMCPMemberToken,
  loadConnectors,
  saveConnector,
+ testConnectorForm,
+ closeConnectorForm,
  deleteConnector,
  };
 
@@ -2968,11 +3014,12 @@
 
  const CONN_KINDS = {
    mcp_server: { label: 'MCP Server', fields: ['endpoint', 'token'], placeholders: { endpoint: 'stdio:command or http://host:port/sse', token: 'Bearer token or API key' } },
-   chrome_extension: { label: 'Chrome Extension', fields: ['endpoint'], placeholders: { endpoint: 'ws://localhost:9222 (Chrome DevTools protocol)' } },
-   interceptor: { label: 'Interceptor', fields: ['endpoint', 'token'], placeholders: { endpoint: 'http://localhost:8080 (Caido/Burp API)', token: 'API token' } },
-   temp_phone: { label: 'Temp Phone / SMS', fields: ['endpoint', 'token'], placeholders: { endpoint: 'Provider API URL', token: 'API key' } },
-   gmail: { label: 'Gmail', fields: ['token'], placeholders: { token: 'OAuth token or app password' } },
-   custom: { label: 'Custom', fields: ['endpoint', 'token'], placeholders: { endpoint: 'Server URL', token: 'Auth token' } },
+   // Saved by older versions. The hunt engine takes MCP servers only.
+   chrome_extension: { label: 'Chrome Extension', unused: true },
+   interceptor: { label: 'Interceptor', unused: true },
+   temp_phone: { label: 'Temp Phone / SMS', unused: true },
+   gmail: { label: 'Gmail', unused: true },
+   custom: { label: 'Custom', unused: true },
  };
 
  function connKindChanged() {
@@ -2980,7 +3027,7 @@
    const form = document.getElementById('conn-form');
    if (!kind) { form.style.display = 'none'; return; }
    form.style.display = '';
-   const cfg = CONN_KINDS[kind] || CONN_KINDS.custom;
+   const cfg = CONN_KINDS[kind];
    const ep = document.getElementById('conn-endpoint-row');
    const tk = document.getElementById('conn-token-row');
    ep.style.display = cfg.fields.includes('endpoint') ? '' : 'none';
@@ -2995,47 +3042,122 @@
    if (sel) sel.addEventListener('change', connKindChanged);
  }
 
+ let connectors = []; // as last loaded
+ let editedConnector = null;
+
  async function loadConnectors() {
    try {
      const r = await window.apiFetch('/api/hunt/connectors');
      const list = document.getElementById('conn-list');
      if (!list) return;
-     const conns = r.connectors || [];
+     const conns = connectors = r.connectors || [];
      if (!conns.length) {
        list.innerHTML = '<span style="color:var(--text-muted);font-size:12px">No connectors configured yet. Add one above.</span>';
        return;
      }
      const rows = conns.map(c => {
-       const kind = CONN_KINDS[c.kind] || { label: c.kind };
-       return '<tr><td>' + escValue(c.label || c.id) + '</td><td>' + escValue(kind.label) +
-         '</td><td style="font-size:11px;color:var(--text-muted)">' + escValue(c.endpoint ? c.endpoint.substring(0, 40) : '—') +
-         '</td><td>' + (c.auth_token ? '<span style="color:var(--accent-emerald);font-size:11px">configured</span>' : '<span style="color:var(--text-muted);font-size:11px">none</span>') +
-         '</td><td style="text-align:right"><button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + escValue(c.id) + '">Delete</button></td></tr>';
+       const kind = CONN_KINDS[c.kind] || { label: c.kind, unused: true };
+       const state = kind.unused ? 'Not used by hunts. Add its MCP server instead.'
+         : c.sensitive ? (r.sensitive_allowed ? 'Every call needs an approval' : 'Off: AUTOAR_HUNT_ALLOW_SENSITIVE=1 is not set') : 'Used by hunts';
+       const id = escValue(c.id);
+       const about = [kind.label, c.auth_token ? 'token saved' : 'no token', state].map(escValue).join(' · ');
+       return '<div data-conn style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 0;border-top:1px solid var(--border)">' +
+         '<div style="flex:1 1 260px;min-width:0"><div style="font-weight:600">' + escValue(c.label || c.id) + '</div>' +
+         '<div style="color:var(--text-muted);font-size:12px;overflow-wrap:anywhere">' + escValue(c.endpoint || '') + '</div>' +
+         '<div style="color:var(--text-muted);font-size:12px">' + about + '</div>' +
+         '<div role="status" data-conn-result style="font-size:12px"></div></div>' +
+         '<div style="display:flex;gap:6px">' +
+         (kind.unused ? '' : '<button class="btn btn-ghost btn-sm" data-conn-test="' + id + '">Test</button><button class="btn btn-ghost btn-sm" data-conn-edit="' + id + '">Edit</button>') +
+         '<button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + id + '">Delete</button></div></div>';
      }).join('');
-     list.innerHTML = '<table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Type</th><th>Endpoint</th><th>Auth</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+     list.innerHTML = rows;
      list.querySelectorAll('[data-conn-del]').forEach(b => b.addEventListener('click', () => deleteConnector(b.getAttribute('data-conn-del'))));
+     list.querySelectorAll('[data-conn-edit]').forEach(b => b.addEventListener('click', () => editConnector(b.getAttribute('data-conn-edit'))));
+     list.querySelectorAll('[data-conn-test]').forEach(b => b.addEventListener('click', () =>
+       testConnector({ id: b.getAttribute('data-conn-test') }, b, b.closest('[data-conn]').querySelector('[data-conn-result]'))));
    } catch (e) {
      const list = document.getElementById('conn-list');
      if (list) list.textContent = 'failed to load: ' + e.message;
    }
  }
 
- async function saveConnector() {
-   const kind = document.getElementById('conn-kind').value;
-   const label = (document.getElementById('conn-label').value || '').trim();
-   const endpoint = (document.getElementById('conn-endpoint').value || '').trim();
-   const token = (document.getElementById('conn-token').value || '').trim();
-   if (!kind) { window.showToast('error', 'Missing type', 'Select a connector type.'); return; }
-   if (!label) { window.showToast('error', 'Missing label', 'Give this connector a name.'); return; }
-   const id = kind + '_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, '');
+ // showConnectorForm fills the form with a saved connector, or empties and closes it.
+ function showConnectorForm(c) {
+   editedConnector = c || null;
+   const byId = id => document.getElementById(id);
+   byId('conn-kind').value = c ? c.kind : '';
+   byId('conn-kind').disabled = !!c;
+   connKindChanged();
+   byId('conn-label').value = c ? c.label || c.id : '';
+   byId('conn-endpoint').value = c ? c.endpoint || '' : '';
+   byId('conn-token').value = '';
+   byId('conn-sensitive').checked = !!(c && c.sensitive);
+   byId('conn-test-result').textContent = '';
+   byId('conn-form-title').textContent = c ? 'Edit ' + (c.label || c.id) : 'Add Connector';
+   const kept = !!(c && c.auth_token);
+   byId('conn-token-hint').textContent = kept ? 'Leave it empty to keep the saved one. With a new address, enter it again.' : 'Authentication credential (stored encrypted)';
+   if (kept) byId('conn-token').placeholder = 'Saved';
+ }
+
+ function closeConnectorForm() { showConnectorForm(null); }
+
+ function editConnector(id) {
+   const c = connectors.find(x => x.id === id);
+   if (!c) return;
+   showConnectorForm(c);
+   document.getElementById('conn-form-title').scrollIntoView({ block: 'center' });
+   document.getElementById('conn-label').focus({ preventScroll: true });
+ }
+
+ // connectorForm reads the form. A renamed connector keeps its id.
+ function connectorForm() {
+   const value = id => (document.getElementById(id).value || '').trim();
+   const kind = value('conn-kind');
+   const label = value('conn-label');
+   return {
+     id: editedConnector ? editedConnector.id : kind + '_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, ''),
+     kind, label, endpoint: value('conn-endpoint'), auth_token: value('conn-token'),
+     enabled: editedConnector ? editedConnector.enabled : true,
+     sensitive: document.getElementById('conn-sensitive').checked,
+     description: editedConnector ? editedConnector.description : undefined,
+   };
+ }
+
+ async function testConnector(body, button, out) {
+   button.disabled = true;
+   out.style.color = '';
+   out.textContent = 'Testing…';
    try {
-     await window.apiPost('/api/hunt/connectors', { id, kind, label, endpoint, auth_token: token, enabled: true });
-     window.showToast('success', 'Saved', label + ' connector saved.');
-     document.getElementById('conn-label').value = '';
-     document.getElementById('conn-endpoint').value = '';
-     document.getElementById('conn-token').value = '';
-     document.getElementById('conn-kind').value = '';
-     document.getElementById('conn-form').style.display = 'none';
+     const r = await window.apiPost('/api/hunt/connectors/test', body);
+     out.style.color = r.ok ? 'var(--accent-emerald)' : 'var(--accent-red)';
+     out.textContent = r.ok ? 'It works: ' + r.tools + (r.tools === 1 ? ' tool.' : ' tools.') : r.error;
+   } catch (e) {
+     out.style.color = 'var(--accent-red)';
+     out.textContent = e.message;
+   } finally {
+     button.disabled = false;
+   }
+ }
+
+ function testConnectorForm() {
+   const out = document.getElementById('conn-test-result');
+   const c = connectorForm();
+   if (!c.endpoint) { out.style.color = 'var(--accent-red)'; out.textContent = 'Enter the address first.'; return; }
+   testConnector({ id: editedConnector ? c.id : '', endpoint: c.endpoint, auth_token: c.auth_token }, document.getElementById('conn-test'), out);
+ }
+
+ async function saveConnector() {
+   const c = connectorForm();
+   if (!c.kind) { window.showToast('error', 'Missing type', 'Select a connector type.'); return; }
+   if (!c.label) { window.showToast('error', 'Missing label', 'Give this connector a name.'); return; }
+   if (!editedConnector && connectors.some(x => x.id === c.id)) {
+     window.showToast('error', 'Name in use', 'There is already a connector with this name. Edit that one, or choose another name.');
+     return;
+   }
+   try {
+     await window.apiPost('/api/hunt/connectors', c);
+     window.showToast('success', 'Saved', c.label + ' connector saved.');
+     closeConnectorForm();
      loadConnectors();
    } catch (e) {
      window.showToast('error', 'Save failed', e.message);
@@ -3043,10 +3165,12 @@
  }
 
  async function deleteConnector(id) {
-   if (!confirm('Delete connector ' + id + '?')) return;
+   const c = connectors.find(x => x.id === id);
+   if (!confirm('Delete the connector ' + ((c && c.label) || id) + '?')) return;
    try {
      await window.apiDelete('/api/hunt/connectors/' + id);
      window.showToast('success', 'Deleted', 'Connector removed.');
+     if (editedConnector && editedConnector.id === id) closeConnectorForm();
      loadConnectors();
    } catch (e) {
      window.showToast('error', 'Delete failed', e.message);

@@ -1,0 +1,15 @@
+id: synthetic-product
+
+info:
+  name: Synthetic Product Identification
+  author: fixture
+  severity: info
+
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    matchers:
+      - type: word
+        words:
+          - "Synthetic Product"

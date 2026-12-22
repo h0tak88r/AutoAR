@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntllm"
 )
 
 // revealDenyKeys are persisted env keys that are NOT secrets (models, flags,
@@ -17,6 +18,8 @@ var revealDenyKeys = map[string]bool{
 	"OPENROUTER_MODEL": true, "OPENCODE_MODEL": true,
 	"AI_PROVIDER": true, "DEEPSEEK_MODEL": true, "ZAI_MODEL": true, "GEMINI_MODEL": true,
 	"OPENCODE_GO_MODEL": true, "COMMANDCODE_MODEL": true, "AI_FALLBACK": true,
+	huntllm.PlannerModelEnv: true, huntllm.BrainstormModelEnv: true, huntllm.WorkerModelEnv: true,
+	huntllm.PlanMaxCallsEnv:      true,
 	"BB_HUNTER_ID":               true,
 	"HACKADVISOR_INCLUDE_NATIVE": true, "USE_R2_STORAGE": true,
 	"R2_ACCOUNT_ID": true, "R2_BUCKET_NAME": true, "R2_PUBLIC_URL": true,

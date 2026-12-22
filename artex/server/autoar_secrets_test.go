@@ -1,0 +1,300 @@
+package server
+
+import (
+	"archive/zip"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/Autumn-27/artex/traffic"
+)
+
+func TestSecretFormsAreMasked(t *testing.T) {
+	const password = `S3 "pw&1'!*`
+	m := newTextMasker(secretForms("alice", password))
+	for name, text := range map[string]string{
+		"raw":                password,
+		"form":               "pw=S3+%22pw%261%27%21*&x=1",
+		"curl":               "pw=S3%20%22pw%261%27%21%2A",
+		"lower case hex":     "pw=S3%20%22pw%261%27%21%2a",
+		"encodeURIComponent": "pw=S3%20%22pw%261'!*",
+		"basic":              "Authorization: Basic YWxpY2U6UzMgInB3JjEnISo=",
+		"json":               `{"pw":"S3 \"pw&1'!*"}`,
+		"json from Go":       `{"pw":"S3 \"pw\u00261'!*"}`,
+		"json in json":       `{"arguments":"{\"pw\":\"S3 \\\"pw&1'!*\"}"}`,
+	} {
+		if got := m.Replace(text); !strings.Contains(got, secretMask) || strings.Contains(got, "pw&1") || strings.Contains(got, "pw%261") {
+			t.Errorf("%s: %s", name, got)
+		}
+	}
+	// A password of digits must not break a document's numbers or fields.
+	m = &textMasker{replacer: strings.NewReplacer("123456", secretMask)}
+	if got := string(m.json([]byte(`{"123456":123456,"status":"123456","x":["a123456"]}`))); got != `{"123456":123456,"status":"123456","x":["a[hidden]"]}` {
+		t.Errorf("json = %s", got)
+	}
+	if got := newTextMasker([]string{"hunter2", "hunter2-long"}).Replace("a hunter2-long b"); got != "a [hidden] b" {
+		t.Errorf("one password begins with another: %q", got)
+	}
+	if got := (&textMasker{}).Replace("text"); got != secretMask {
+		t.Errorf("unknown secrets: %q", got)
+	}
+}
+
+func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	m.traffic = tr
+	s := &Server{m: m, engine: NewEngine(m), autoar: testAutoARMode(""), ctx: t.Context(),
+		side: &sideQuestionState{pending: map[string]sidequestion.Snapshot{}, latest: map[string]sidequestion.Snapshot{}, seen: map[string][2]int64{}, runs: map[string]sideRun{}, done: make(chan struct{})}}
+	task, id := resumeTestTask(t, m)
+	secret := fmt.Sprintf("Hunter2-&%d", time.Now().UnixNano())
+	encoded := strings.ReplaceAll(secret, "&", "%26")
+	// The password was replaced since: records made with it stay hidden.
+	for _, p := range []string{secret, "another-one"} {
+		if _, err := m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "shop.example", Username: "alice", Password: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	big := strings.Repeat("x", 300<<10) + secret
+	if err := tr.RecordExternal(traffic.ExternalExchange{Method: "POST", URL: "https://shop.example/login?pw=" + encoded, Status: 200,
+		RequestHeaders: map[string]string{"X-Pw": secret}, RequestBody: "pw=" + encoded, ResponseBody: big}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"tool_use", "tool_result"} {
+		if _, err := task.Store.AppendActivity(db.Activity{Worker: "work#1", Kind: kind, Tool: "Bash", Summary: "Bash curl -d pw=" + secret, Detail: "curl -d pw=" + secret}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conv, err := m.pg.CreateConversation("mainagent", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.pg.DeleteConversation(conv.ID) })
+	step, err := m.pg.AppendConvActivity(conv.ID, db.Activity{Kind: "tool_use", Tool: "Bash", Summary: "curl " + secret, Detail: "curl " + secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := sidequestion.Snapshot{Parent: sidequestion.Parent{ConversationID: conv.ID}, RunID: 1, Version: 1, CapturedAt: time.Now()}
+	if err := m.pg.SaveSideSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	side, _, err := m.pg.StartSideRequest(t.Context(), snap, "c1", "is "+secret+" right?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	side.Status, side.Sequence = "completed", 1
+	if _, err := m.pg.UpdateSideRequest(t.Context(), *side); err != nil {
+		t.Fatal(err)
+	}
+	input, _ := json.Marshal(map[string]any{"command": "curl -d pw=" + secret, "timeout": 5})
+	var pending int64
+	if err := m.pg.QueryRow(`INSERT INTO intercept_pending (task_id, agent_name, tool_name, tool_input, status, reason) VALUES ($1,'worker','Bash',$2,'pending',$3) RETURNING id`,
+		task.ID, input, "sends "+secret).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	// Agents quote their requests in what they record.
+	quoted := "log in with curl -d pw=" + secret
+	for kind, state := range map[string]string{"fact": "confirmed", "intent": "open", "goal": "open"} {
+		if _, err := task.Store.AddNode(kind, map[string]any{"summary": quoted, "text": quoted, "evidence": quoted}, 1, state, "worker", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node, err := task.Store.AddNode(db.KindFinding, map[string]any{"summary": quoted, "evidence": quoted, "severity": "high"}, 1, "confirmed", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding, err := m.pg.AddFinding(id, node, "idor", "x", "high", quoted, quoted, "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.DeleteFindingsByTask(id) })
+	var asset int64
+	if err := m.pg.QueryRow(`INSERT INTO assets(type,domain,root_domain) VALUES ('subdomain',$1,'example.test') RETURNING id`, fmt.Sprintf("s%d.example.test", id)).Scan(&asset); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM assets WHERE id=$1`, asset) })
+	if _, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": quoted}, 1, "confirmed", "worker", []int64{asset}); err != nil {
+		t.Fatal(err)
+	}
+	for q, row := range map[string]int64{
+		`INSERT INTO finding_retests(finding_id,notes,snapshot,evidence) VALUES ($2,'','{}',$1)`: finding,
+		`UPDATE conversations SET title=$1 WHERE id=$2`:                                          conv.ID,
+		`UPDATE tasks SET description=$1 WHERE id=$2`:                                            id, // an agent can write one, with spawn_task
+	} {
+		if _, err := m.pg.Exec(q, quoted, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	task.Description = quoted
+	task.Guard.Hooks().PreToolUse(t.Context(), "Bash", input)
+	h := s.Handler()
+	get := func(role, path string) (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, signAs(httptest.NewRequest("GET", path, nil), "alice", role, time.Now()))
+		return w.Code, w.Body.String()
+	}
+	_, list := get("admin", "/api/traffic?host=shop.example")
+	var page struct{ Exchanges []struct{ ID string } }
+	if err := json.Unmarshal([]byte(list), &page); err != nil || len(page.Exchanges) != 1 {
+		t.Fatalf("traffic list: %v %s", err, list)
+	}
+	exchange := page.Exchanges[0].ID
+	_, detail := get("admin", "/api/traffic/exchange?id="+exchange)
+	paths := []string{
+		"/api/traffic?host=shop.example",
+		"/api/traffic/exchange?id=" + exchange,
+		"/api/traffic/export/har?host=shop.example",
+		"/api/commands?q=curl",
+		"/api/intercept/pending",
+		"/api/intercept/pending/" + strconv.FormatInt(pending, 10),
+		"/api/intercept/history",
+		"/api/intercept/history?page=1&size=50",
+		"/api/intercept/history/" + strconv.FormatInt(pending, 10),
+		"/api/intercept/task/" + task.ID,
+		"/api/exploration/findings?task=" + task.ID,
+		fmt.Sprintf("/api/exploration/findings/%d", finding),
+		"/api/exploration/findings/export?scope=all&format=json",
+		"/api/exploration/findings/export?scope=all&format=md-single",
+		"/api/exploration/findings/stats",
+		fmt.Sprintf("/api/exploration/findings/%d/retests", finding),
+		"/api/exploration/graph?task=" + task.ID,
+		"/api/exploration/nodes?kind=fact&task=" + task.ID,
+		"/api/exploration/intents?task=" + task.ID,
+		"/api/tasks",
+		"/api/tasks/" + task.ID,
+		"/api/tasks/" + task.ID + "/goals",
+		fmt.Sprintf("/api/tasks/%s/asset-refs?asset_id=%d", task.ID, asset),
+		"/api/report?task=" + task.ID,
+		"/api/chat/mentions?task=" + task.ID,
+		"/api/conversations",
+		fmt.Sprintf("/api/conversations/%d/messages", conv.ID),
+		fmt.Sprintf("/api/conversations/%d/messages/%d", conv.ID, step),
+		fmt.Sprintf("/api/conversations/%d/side-questions", conv.ID),
+		"/api/side-questions/" + side.ID + "/events",
+		"/api/audit?task=" + task.ID,
+	}
+	bound, err := s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: id, ExplorationID: task.ExpID, Worker: "test", VulnClass: "TEST",
+		Summary: "bound evidence", Name: "Login", Severity: "low"}, []db.TrafficRef{{TrafficID: exchange, Role: "proof"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := fmt.Sprintf("/api/exploration/findings/%d/traffic", bound.FindingID)
+	_, list = get("admin", evidence)
+	var bindings struct{ Bindings []struct{ ID json.Number } }
+	if err := json.Unmarshal([]byte(list), &bindings); err != nil || len(bindings.Bindings) != 1 {
+		t.Fatalf("evidence: %v %s", err, list)
+	}
+	one := fmt.Sprintf("%s/%s", evidence, bindings.Bindings[0].ID)
+	paths = append(paths, evidence, one, one+"/body?side=request", one+"/body?side=response&download=1")
+	if hash := blobHash(detail); hash != "" {
+		paths = append(paths, "/api/traffic/blob?hash="+hash)
+	} else {
+		t.Fatalf("the large body has no blob: %.300s", detail)
+	}
+	escaped, _ := json.Marshal(secret)
+	shows := func(body string) bool {
+		for _, f := range []string{secret, encoded, strings.Trim(string(escaped), `"`)} {
+			if strings.Contains(body, f) {
+				return true
+			}
+		}
+		return false
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, p := range paths {
+			if code, body := get("admin", p); code != http.StatusOK || !shows(body) {
+				t.Errorf("%s: admin %s: %d without the password: %.200s", when, p, code, body)
+			}
+			code, body := get("member", p)
+			if code != http.StatusOK || shows(body) || !strings.Contains(body, secretMask) {
+				t.Errorf("%s: member %s: %d %.300s", when, p, code, body)
+			}
+			if !slices.ContainsFunc([]string{"blob", "md-single", "/api/report", "/events", "download"}, func(t string) bool { return strings.Contains(p, t) }) && !json.Valid([]byte(body)) {
+				t.Errorf("%s: member %s: not JSON", when, p)
+			}
+		}
+	}
+	check("replaced")
+
+	// A change that is allowed does not show it either, and none writes the mask back.
+	change := func(path, body string) (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, signAs(httptest.NewRequest("PATCH", path, strings.NewReader(body)), "alice", "member", time.Now()))
+		return w.Code, w.Body.String()
+	}
+	for path, body := range map[string]string{fmt.Sprintf("/api/exploration/findings/%d", finding): `{"severity":"high"}`, "/api/tasks/" + task.ID: `{"pinned":true}`} {
+		if code, answer := change(path, body); code != http.StatusOK || shows(answer) || !strings.Contains(answer, secretMask) {
+			t.Errorf("member PATCH %s: %d %.300s", path, code, answer)
+		}
+	}
+	if code, answer := change(fmt.Sprintf("/api/conversations/%d", conv.ID), `{"title":"log in with `+secretMask+`"}`); code != http.StatusConflict {
+		t.Errorf("a masked chat title was saved: %d %.300s", code, answer)
+	}
+
+	// The archive of all findings: the texts are inside its files.
+	for role, want := range map[string]bool{"admin": true, "member": false} {
+		_, body := get(role, "/api/exploration/findings/export?scope=all&format=md-zip")
+		archive, err := zip.NewReader(strings.NewReader(body), int64(len(body)))
+		if err != nil {
+			t.Fatalf("%s: %v %.200s", role, err, body)
+		}
+		found := false
+		for _, f := range archive.File {
+			r, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			text, err := io.ReadAll(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = found || shows(string(text))
+		}
+		if found != want || len(archive.File) == 0 {
+			t.Errorf("%s: password in the archive: %v, want %v (%d files)", role, found, want, len(archive.File))
+		}
+	}
+
+	// A member removes the test account: the records stay hidden.
+	creds, err := m.pg.TaskCredentials(id)
+	if err != nil || len(creds) != 1 {
+		t.Fatalf("credentials: %v %v", creds, err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, signAs(httptest.NewRequest("DELETE", fmt.Sprintf("/api/tasks/%d/credentials/%d", id, creds[0].ID), nil), "alice", "member", time.Now()))
+	if w.Code != 200 {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	check("deleted")
+}
+
+// blobHash finds the reference a large body leaves in an exchange.
+func blobHash(detail string) string {
+	for _, w := range strings.FieldsFunc(detail, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) {
+		if len(w) == 64 || len(w) == 40 {
+			return w
+		}
+	}
+	return ""
+}

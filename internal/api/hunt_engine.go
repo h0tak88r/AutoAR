@@ -1,0 +1,12 @@
+package api
+
+import "github.com/gin-gonic/gin"
+
+// registerHuntEngineRoutes mounts everything that connects AutoAR to its embedded
+// hunt engine (artex/, a separate service; see internal/huntengine). Every part
+// answers sensibly while no engine is configured.
+func registerHuntEngineRoutes(r *gin.Engine, auth gin.HandlerFunc) {
+	registerHuntProxyRoutes(r, auth)  // the engine's pages and API under /hunt
+	registerHuntGatewayRoutes(r)      // the models the engine's agents run on
+	registerHuntBridgeRoutes(r, auth) // status, programs, new hunts
+}

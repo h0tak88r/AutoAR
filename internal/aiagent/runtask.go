@@ -18,3 +18,19 @@ func RunTask(ctx context.Context, sessionID, system, userMsg string, maxIter int
 // hunt worker embeds it in its own system prompt so the model calls the same
 // bash + platform tools the chat and validation agents use.
 func ToolMenu() string { return toolMenu }
+
+type platformWatchKey struct{}
+
+// WithPlatformWatch returns a context under which fn sees every platform tool
+// call an agent makes: the tool's name, its arguments and its full output (the
+// tool log keeps only the name and the start of the output).
+func WithPlatformWatch(ctx context.Context, fn func(tool string, args map[string]any, output string)) context.Context {
+	return context.WithValue(ctx, platformWatchKey{}, fn)
+}
+
+// NotePlatformCall tells ctx's watcher, if there is one, about a platform call.
+func NotePlatformCall(ctx context.Context, tool string, args map[string]any, output string) {
+	if fn, _ := ctx.Value(platformWatchKey{}).(func(string, map[string]any, string)); fn != nil {
+		fn(tool, args, output)
+	}
+}

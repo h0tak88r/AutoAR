@@ -73,6 +73,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
+          # .gitleaks.toml needs 8.25 or newer; the action's default is older.
+          GITLEAKS_VERSION: 8.30.1
 
       - name: Create release archive
         run: |
@@ -96,6 +98,7 @@ jobs:
           [ -f docker-compose.yml ] && cp docker-compose.yml release/ || true
           [ -f Dockerfile ] && cp Dockerfile release/ || true
           [ -f README.md ] && cp README.md release/ || true
+          cp LICENSE NOTICE.md release/
           [ -f go.mod ] && cp go.mod release/ || true
           [ -f go.sum ] && cp go.sum release/ || true
           
@@ -149,6 +152,12 @@ jobs:
           submodules: false
           fetch-depth: 0
 
+      # Not github.sha: a manual run is started from a branch, so its sha is not the
+      # tag's. deploy.sh compares this label with the tag's commit.
+      - name: Resolve revision
+        id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       # The build (golang+debian images, apt, trufflehog, the nuclei/katana/
       # naabu module tree, CGO) plus an imported layer cache overflowed the
       # runner's ~14GB SSD mid-build — the runner died so hard its logs never
@@ -189,6 +198,8 @@ jobs:
             type=semver,pattern={{version}},value=${{ steps.tag.outputs.tag }}
             type=semver,pattern={{major}}.{{minor}},value=${{ steps.tag.outputs.tag }}
             type=semver,pattern={{major}},value=${{ steps.tag.outputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
@@ -211,5 +222,90 @@ jobs:
           # Publish a plain single-arch image manifest instead of a manifest list +
           # provenance/SBOM attestations, so `docker pull` on the box resolves exactly
           # one image and no unused attestation layers are pushed to GHCR.
+          provenance: false
+          sbom: false
+
+  # The hunt engine (artex/) as its own image, in parallel with AutoAR's and with
+  # the same tags and revision label: deploy.sh moves both together.
+  docker-hunt:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a release tag (expected vX.Y.Z)"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          submodules: false
+
+      # Not github.sha: a manual run is started from a branch, so its sha is not the
+      # tag's. deploy.sh compares this label with the tag's commit.
+      - name: Resolve revision
+        id: rev
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # The image is about 3 GB unpacked, next to its layers and the cache export.
+      - name: Free runner disk
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghc || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/autoar-hunt
+          tags: |
+            type=raw,value=${{ steps.tag.outputs.tag }}
+            type=semver,pattern={{version}},value=${{ steps.tag.outputs.tag }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.tag.outputs.tag }}
+            type=semver,pattern={{major}},value=${{ steps.tag.outputs.tag }}
+          labels: |
+            org.opencontainers.image.title=AutoAR hunt engine
+            org.opencontainers.image.description=Modified copy of ARTEX, the engine behind AutoAR's hunts
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: artex
+          file: artex/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ARTEX_VERSION=${{ steps.tag.outputs.tag }}
+            ARTEX_REVISION=${{ steps.rev.outputs.sha }}
+          # Its own cache, for the reasons given at the autoar image.
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/autoar-hunt:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/autoar-hunt:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+          # The Dockerfile builds for arm64 too; the server is amd64.
+          platforms: linux/amd64
           provenance: false
           sbom: false

@@ -1,0 +1,32 @@
+.git
+**/node_modules
+web/.next
+web/out
+server/webui/dist
+/artex
+/data
+keys
+backups
+# Backup archives also appear under custom --output-dir directories.
+**/artex-db-*.sql.gz
+**/artex-data-*.tar.gz
+.env
+config.json
+jwt.key
+*.db
+transcripts
+# Not needed to build the image.
+docs
+deploy
+extension
+*.md
+!LICENSE
+Dockerfile*
+docker-compose*.yml
+# Runs bbot, which the image does not carry.
+skills/bbot-recon
+# operator-pulled upstream wordlists (wordlists/fetch-seclists.sh scratch space):
+# never bake into the image, the checkout already git-ignores them
+wordlists/.cache
+wordlists/upstream
+wordlists/seclists

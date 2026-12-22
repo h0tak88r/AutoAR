@@ -1,0 +1,221 @@
+# ARTEX on Kubernetes: the panel, PostgreSQL and artex-runner with the
+# Kubernetes sandbox backend (ARTEX_RUNNER_BACKEND=kubernetes). Every agent
+# command runs in a per-task worker pod behind its own egress-proxy pod. Needs
+# Kubernetes 1.31+ and a CNI that enforces NetworkPolicy. The release
+# namespace needs Pod Security "baseline" or looser: the panel and the runner
+# run as root with a few capabilities (see the templates); task pods meet
+# "restricted". Install one release per namespace, with nothing else in it:
+# task pods run there, and the admission policies are what keep the runner
+# away from the other pods. Installing needs the right to create cluster-scoped
+# ValidatingAdmissionPolicies and their bindings (and to get RuntimeClasses
+# when sandbox.runtimeClassName is set); the runner gets no cluster-wide rights.
+# Task pods are not capped yet: set a ResourceQuota on the namespace if needed.
+# Limits against a compromised runner: it can use a new task pod before the
+# CNI enforces its policies, which the honest runner waits for (k3s's built-in
+# policy controller takes seconds; see waitNetworkReady in sandbox/kube.go).
+# Helm creates the admission policies after the runner's Role and Deployment:
+# install with --rollback-on-failure (Helm 4; --atomic in Helm 3) so a failed
+# install does not leave the runner without them.
+
+images:
+  # Tag for the four images. There is no default: runner images up to 0.7.1
+  # have no Kubernetes backend. A tag or digest per image overrides it.
+  tag: ""
+  # Panel (web UI, API and agent engine).
+  artex:
+    repository: ghcr.io/baarai/artex
+    tag: ""
+    # sha256:... pulls the image by digest instead of tag.
+    digest: ""
+  # Sandbox runner: creates the task pods through the Kubernetes API.
+  runner:
+    repository: ghcr.io/baarai/artex-runner
+    tag: ""
+    digest: ""
+  # Task worker and egress proxy. The runner creates task pods with exactly
+  # these references, and the admission policies admit no other image.
+  worker:
+    repository: ghcr.io/baarai/artex-worker
+    tag: ""
+    digest: ""
+  egressProxy:
+    repository: ghcr.io/baarai/artex-egress-proxy
+    tag: ""
+    digest: ""
+  pullPolicy: IfNotPresent
+  # Pull secrets for the panel, runner and PostgreSQL pods. Task pods get none
+  # (the admission policies refuse them): nodes must pull the worker and proxy
+  # images without one.
+  pullSecrets: []
+
+# Name of an existing Secret in the release namespace (required). The chart
+# creates no Secret. Keys:
+#   POSTGRES_PASSWORD   database password (bundled or external database)
+#   ARTEX_RUNNER_TOKEN  token the panel sends to the runner
+#   ANTHROPIC_API_KEY, OPENAI_API_KEY, ARTEX_SECRET_KEY  optional
+# Pods read it at start: restart them after a change.
+existingSecret: ""
+
+# Skills are copied from the image into a writable emptyDir at each panel
+# start. As with docker-compose.ghcr.yml, which uses the image's built-in
+# skills, skills added or changed in the UI do not survive a new pod.
+panel:
+  # Extra plain environment (ARTEX_LLM_PROVIDER, ARTEX_LLM_MODEL, ...). The
+  # schema refuses secret-looking names and the names the chart sets.
+  env: {}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  service:
+    type: ClusterIP
+    port: 8787
+  # The traffic recording proxy listens on 127.0.0.1:8788 in the panel pod.
+  # enabled: it listens on the pod address too and the Service gets port 8788,
+  # reachable only from networkPolicy.recordingProxyFrom.
+  recordingProxy:
+    enabled: false
+  nodeSelector: {}
+  tolerations: []
+  # Ignored when persistence.sandbox.accessMode is ReadWriteOnce: the panel then
+  # runs on the runner's node.
+  affinity: {}
+
+runner:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+
+sandbox:
+  # Optional RuntimeClass for task pods (gvisor, kata, ...). Its scheduling
+  # (node selector, tolerations) is allowed on task pods.
+  runtimeClassName: ""
+  # Name of the cluster's globalDefault PriorityClass, if it has one: the
+  # Priority admission plugin adds it to task pods.
+  globalDefaultPriorityClass: ""
+  # How long the runner waits for a task's pods and network policies.
+  podReadyTimeout: 2m
+  # At least the worker's requests (100m, 128Mi); the chart checks the CPU
+  # floor only. CPU in whole millicores (500m) or cores with at most three
+  # decimals (0.5, 2).
+  worker:
+    cpuLimit: "2"
+    memoryLimit: 2Gi
+  # Required. The cluster's pod, service and node CIDRs (IPv4 and IPv6,
+  # network address form). No task scope can open them, nor their NAT64 forms,
+  # and the panel's egress excepts them. List the node CIDR too: without it a
+  # scope such as 172.16.0.0/12 reaches the kubelet of every node. To find them:
+  #   pod CIDRs:     kubectl get nodes -o jsonpath='{.items[*].spec.podCIDRs}'
+  #                  (per node; list the cluster-wide range they come from)
+  #   service CIDRs: kubectl get servicecidrs (1.33+), else the API server's
+  #                  --service-cluster-ip-range
+  #   node CIDR:     the subnet of the INTERNAL-IP in kubectl get nodes -o wide
+  # At most 8 entries (this list, apiServerCIDRs and proxyDeniedCIDRs each),
+  # so the admission policy's checks of the largest task scope stay within
+  # the CEL cost budget; list a covering range instead of many small ones.
+  clusterCIDRs: []
+  # IPv4 ranges excepted from the egress proxy's internet rule, added to the
+  # built-in ones (RFC 1918, CGNAT, loopback, link-local, metadata,
+  # multicast). A task's scope CIDRs can still allow them. At most 8.
+  proxyDeniedCIDRs: []
+  # Cluster DNS pods: the egress proxies and the panel may query them on 53.
+  # NodeLocal DNSCache and DNS on another port are not supported.
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+
+# Claims are kept on uninstall. Access mode and storage class are fixed once
+# a claim exists.
+persistence:
+  # Panel data (/app/data): database exports, traffic, CA, reports, ...
+  data:
+    existingClaim: ""
+    size: 10Gi
+    storageClass: ""
+  # JWT and secret keys (/app/keys).
+  keys:
+    existingClaim: ""
+    size: 64Mi
+    storageClass: ""
+  # Holds only tasks/ (workspaces) and egress-audit/. The panel and the runner
+  # mount both; a task pod mounts only its own sub-directory. ReadWriteOnce
+  # runs the panel, the runner and all task pods on the runner's node (on
+  # several nodes, pin the runner with runner.nodeSelector); ReadWriteMany
+  # (NFS, CephFS, EFS, ...) lets task pods run anywhere. The runner chowns
+  # each task directory to uid 10001, so NFS needs no_root_squash. With
+  # existingClaim, set accessMode to the claim's mode.
+  sandbox:
+    existingClaim: ""
+    size: 20Gi
+    storageClass: ""
+    accessMode: ReadWriteOnce
+
+postgres:
+  # Bundled single-instance PostgreSQL. Set false to use an external database
+  # (postgres.external); the password comes from existingSecret in both cases.
+  enabled: true
+  image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+  # Separate from images.pullPolicy, which may be Never for side-loaded images.
+  pullPolicy: IfNotPresent
+  user: artex
+  database: artex
+  # Fixed after install (StatefulSet volume claim template).
+  storage:
+    size: 10Gi
+    storageClass: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  external:
+    host: ""
+    port: 5432
+    sslMode: require
+
+networkPolicy:
+  # A default-deny policy for the release, and what the panel and database
+  # need. The task pods' default-deny and the runner's policy (only the API
+  # server) do not depend on this switch.
+  enabled: true
+  # NetworkPolicy "from" peers that may reach the panel on 8787 (an ingress
+  # controller, for example). Empty: any source.
+  panelIngressFrom: []
+  # Peers that may reach the recording proxy. Empty: none.
+  recordingProxyFrom: []
+  # The panel may reach any address except the metadata endpoints, the
+  # cluster CIDRs, the API server CIDRs and their NAT64 forms. Extra "to"
+  # peers for in-cluster services it needs, such as a model server or a
+  # database in the cluster.
+  panelEgressTo: []
+  # Required. The only addresses the runner may reach (on 443 and 6443): the
+  # kubernetes Service IP and the API server endpoint addresses. They are also
+  # added to the cluster ranges no task scope can open. To find them:
+  #   kubectl get svc kubernetes -n default -o jsonpath='{.spec.clusterIP}'
+  #   kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes \
+  #     -o jsonpath='{.items[*].endpoints[*].addresses[*]}'
+  # The Service IP must be here or in sandbox.clusterCIDRs, or the admission
+  # policy refuses the egress proxy pods. On Cilium, ipBlock rules may not
+  # match the API server (policy-cidr-match-mode): if the runner cannot reach
+  # it, allow it with a CiliumNetworkPolicy (toEntities: kube-apiserver).
+  # At most 8.
+  apiServerCIDRs: []
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  host: artex.example.com
+  tls: []

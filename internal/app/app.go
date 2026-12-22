@@ -116,6 +116,7 @@ func StartAPI() error {
 	// then continue the ones that can pick up where they stopped (phase- and
 	// batch-checkpointed scans; see api.ResumeInterruptedScans).
 	api.ResumeInterruptedScans(reconcileStaleScansOnStartup())
+	api.RecoverInterruptedHuntRuns()
 
 	// Startup reconcile only catches rows orphaned by a restart. This closes rows
 	// that lose their worker while the process keeps running — otherwise they stay
@@ -147,6 +148,11 @@ func StartAPI() error {
 
 	// Pre-warm and keep the Programs catalogue cache fresh in the background so the
 	// Programs page loads instantly instead of fetching ~1000 upstream calls per visit.
+	// Embedded hunt engine: keeps its models and tools configured and copies its
+	// findings into AutoAR. Does nothing while no engine is configured.
+	if dbConfigured {
+		api.StartHuntEngineBridge()
+	}
 	if os.Getenv("DB_HOST") != "" {
 		// Scheduled database backups to the private R2 bucket (no-op until
 		// R2_BACKUP_BUCKET_NAME is set; see internal/dbbackup).
@@ -160,6 +166,9 @@ func StartAPI() error {
 		// Platform submissions: the operator's own HackerOne, Bugcrowd and
 		// YesWeHack reports, refreshed every 15 minutes for the Findings tab.
 		api.StartSubmissionsSync()
+
+		// Program announcements from the bug bounty platforms.
+		api.StartAnnouncementsSync()
 
 		// Self health monitor: DB reachability, disk and memory, alerting
 		// Discord at most once an hour when a threshold is crossed.

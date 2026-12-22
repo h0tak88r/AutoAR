@@ -3,7 +3,7 @@
 **Reconnaissance, vulnerability scanning, findings, and reporting for authorized security testing.**
 
 [![Go](https://img.shields.io/github/go-mod/go-version/h0tak88r/AutoAR?logo=go&logoColor=white)](https://golang.org/)
-[![License](https://img.shields.io/github/license/h0tak88r/AutoAR?color=green)](LICENSE)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-green)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/h0tak88r/AutoAR)](https://github.com/h0tak88r/AutoAR/commits/master)
 [![Stars](https://img.shields.io/github/stars/h0tak88r/AutoAR?style=social)](https://github.com/h0tak88r/AutoAR/stargazers)
 
@@ -28,11 +28,13 @@ The dashboard uses native Go JWT authentication with PostgreSQL or SQLite. Supab
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts. A blocklist drops fake-PoC publishers and exploit advertisers |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
 | Findings and reports | Unified triage stages, manual and bulk finding entry, evidence review, report drafts, comments, platform report synchronization, reminders, and Discord delivery. Shared with team members |
-| Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
+| Team access | Admin and member roles. Members see every dashboard page except Money Management and Leaked keys, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and triage | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, finding validation, batch review, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
+| Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
+| Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications |
 | Tasks | One board for to-do tasks and hunting engagements: status columns, checklists, a notes timeline and linked findings, also driven over MCP |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
-| Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track keys a target leaked until they are shown to work |
+| Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track the keys targets leaked on the **Leaked keys** page: where each was found, what it opens, and who found it |
 | Monitoring | Subdomain and URL change tracking with persistent history and webhook notifications |
 | Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts; informational templates remain alert-only |
 | Security Lab | Search dorks, SSRF payloads, XSS references, JWT analysis, regex tooling, dependency-confusion triage, and takeover references |
@@ -67,12 +69,12 @@ Scope Autopilot can plan and launch capped scans when program assets change. Hac
 
 ### Team access and private scans
 
-AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**, and Settings shows them only the Users tab, to change their own password.
+AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management** and **Leaked keys**, and Settings shows them only the Users tab, to change their own password.
 
 - **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and R2 files, and launch their own. They stop, pause, resume, rescan, edit and delete only the scans they started; bulk delete is the admin's. Through the MCP, a member token controls only the scans member tokens started (recorded as `mcp-member`), never an admin token's (`mcp`).
 - **Shared work.** Members work Findings, the AI agent, Tasks (create, edit, add notes) and the Coverage Map (record and resolve cells, add to a task) with the team.
 - **Read-only for members.** Programs, Platforms (status only), the asset inventory and program lookup, Domains, Subdomains, Port Surface, CVE Radar and PoC-day, Monitor, R2 Browser, Report Templates, Blind XSS and the system metrics. The buttons the server refuses are hidden.
-- **Admin only.** Money Management; Settings writes, stored API keys, platform accounts (password reveal, TOTP), program credentials and found secrets, MCP tokens, users, backups, the audit log and notifications; deleting tasks, notes, R2 objects, Blind XSS payloads and reports; CVE Radar blocklist and re-review, monitor changes, report template edits, triage actions, program refresh, Scope Autopilot config and PoC-day approvals. The same holds through a member MCP token.
+- **Admin only.** Money Management; Settings writes, stored API keys, platform accounts (password reveal, TOTP), program credentials and found secrets (the **Leaked keys** page), MCP tokens, users, backups, the audit log and notifications; deleting tasks, notes, R2 objects, Blind XSS payloads and reports; CVE Radar blocklist and re-review, monitor changes, report template edits, triage actions, program refresh, Scope Autopilot config and PoC-day approvals. The same holds through a member MCP token.
 - **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
 
 An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), AI triage results, the R2 Browser (the scan's objects), Coverage Map finding counts, findings on Tasks cards, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
@@ -82,6 +84,13 @@ An admin can make a scan **private** with the **Private** switch when launching 
 The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, coverage, tasks. It reads the bundled skill guides and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
 
 An admin's agent also has a shell and workspace files. Its commands run in a scratch workspace as an unprivileged user without the server's secrets in their environment. A member's agent has no shell or files: only the platform tools a member MCP token may use, and nothing from private scans.
+
+### Hunt engine
+
+An optional engine that runs whole hunts on a program: a planner splits the goal, workers test it with real tools
+inside the program's scope, risky actions wait for approval, and findings land in Findings with their requests and
+responses. It runs in its own container and is off by default. It is a modified copy of
+[ARTEX](https://github.com/BaaRai/ARTEX). Setup, models, access and backups: [docs/HUNT_ENGINE.md](docs/HUNT_ENGINE.md).
 
 ### Tasks
 
@@ -173,7 +182,7 @@ Example client configuration:
 
 The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, Security Lab, Money Management, whitelisted scan launches, and an `admin` tool for database backups, the bounty digest, AI providers, runtime metrics and MCP token management. `scan_detail` returns the nuclei template a scan ran.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, programs, CVEs, corpus incl. domains/subdomains, coverage, monitor targets, tasks, notifications, Security Lab, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits, task deletion, bulk delete or report sync. It never sees private scans or their findings, and its notification list leaves out money and credential notices. It reads every shared scan, but `scan_control` (cancel, pause, resume, edit) works only on scans started through the MCP.
+An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, programs, CVEs, corpus incl. domains/subdomains, coverage, monitor targets, tasks, notifications, Security Lab, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits, task deletion, bulk delete or report sync. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads every shared scan, but `scan_control` (cancel, pause, resume, edit) works only on scans started through the MCP.
 
 An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory (the dashboard's own AI agent reads skills from `/app/skills/<name>/SKILL.md`).
 
@@ -523,7 +532,7 @@ The easiest way to run AutoAR with all dependencies (Go, Nuclei, FFUF, APK Audit
 1. **Clone & Configure:**
    ```bash
    git clone https://github.com/h0tak88r/AutoAR.git && cd AutoAR
-   cp .env.example .env
+   cp env.example .env
    # Edit .env to set your API keys and configuration
    ```
 
@@ -593,18 +602,6 @@ go build -tags netgo -o autoar ./cmd/autoar/
 ./autoar help
 ```
 
-### Option 3 — Go Install
-
-```bash
-go install github.com/h0tak88r/AutoAR/cmd/autoar@latest
-```
-
-> Make sure `$GOPATH/bin` (typically `~/go/bin`) is in your `$PATH`:
->
-> ```bash
-> echo 'export PATH="$PATH:$HOME/go/bin"' >> ~/.bashrc && source ~/.bashrc
-> ```
-
 </details>
 
 ---
@@ -624,10 +621,10 @@ go install github.com/h0tak88r/AutoAR/cmd/autoar@latest
 > (`DASHBOARD_USER`/`DASHBOARD_PASSWORD`, `AUTOAR_JWT_SECRET`), and runtime paths — these bootstrap
 > the app before the DB exists. See [Dashboard Settings](#dashboard-settings) below.
 
-Copy `.env.example` to `.env` and fill in your values (or configure via the dashboard):
+Copy `env.example` to `.env` and fill in your values (or configure via the dashboard):
 
 ```bash
-cp .env.example .env
+cp env.example .env
 ```
 
 ### Core Config
@@ -730,20 +727,10 @@ GEMINI_API_KEY=...
 
 ### Scan Tuning
 
+Rates and thread counts are options of each scan. Timeouts of the scan phases:
+
 ```env
-# Nuclei
-NUCLEI_RATE_LIMIT=150       # Requests per second
-NUCLEI_CONCURRENCY=25       # Parallel templates
-
-# Fuzzing
-FFUF_THREADS=50
-FFUF_WORDLIST_PATH=./Wordlists/quick_fuzz.txt
-
-# Subfinder
-SUBFINDER_THREADS=10
-
-# Timeouts (seconds, 0 = no timeout)
-DOMAIN_RUN_TIMEOUT=18000    # 5 hours for full domain runs
+# Seconds, 0 = no timeout
 AUTOAR_TIMEOUT_MISCONFIG=1800
 AUTOAR_TIMEOUT_NUCLEI=0
 ```
@@ -793,7 +780,9 @@ a blank field to keep the stored value or a new value to overwrite.
 ```bash
 # 1. Setup
 git clone https://github.com/h0tak88r/AutoAR.git && cd AutoAR
-cp .env.example .env  # Edit .env with your keys
+cp env.example .env
+# Edit .env: DASHBOARD_USER, DASHBOARD_PASSWORD, and for the bundled Postgres
+# DB_HOST=postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable
 
 # 2. Start the stack (API + Dashboard + Postgres)
 docker compose --profile localdb up -d
@@ -883,7 +872,6 @@ Docker services automatically load variables from the `.env` file in the root di
 | Variable | Recommended for Docker |
 | -------- | ---------------------- |
 | `AUTOAR_RESULTS_DIR` | `/app/new-results` (mounted as volume) |
-| `NUCLEI_TEMPLATES_PATH` | `/app/nuclei_templates` |
 | `DB_TYPE` | `postgresql` |
 | `DB_HOST` | `postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable` |
 
@@ -891,7 +879,7 @@ Docker services automatically load variables from the `.env` file in the root di
 
 AutoAR's Docker stack includes a dedicated PostgreSQL container. This is the **recommended** way to run AutoAR for persistence and performance.
 
-1. **Persistence:** Data is stored in the `postgres_data` Docker volume.
+1. **Persistence:** Data is stored in the `autoar-pgdata` Docker volume.
 2. **Access:** You can access the DB via `docker exec -it autoar-postgres psql -U autoar -d bughunt`.
 3. **Migration:** No manual migration needed; AutoAR handles schema initialization on startup.
 
@@ -901,6 +889,7 @@ AutoAR's Docker stack includes a dedicated PostgreSQL container. This is the **r
 | ----------------- | ---------------- | -------- |
 | `autoar-api` (no profile) | `autoar-api` | API server + dashboard (uses an external/remote DB) |
 | `localdb` | `postgres` | Start the bundled PostgreSQL container |
+| `hunt` | `hunt` | Start the [hunt engine](docs/HUNT_ENGINE.md); needs its own database and settings first |
 
 **Example:**
 ```bash
@@ -910,10 +899,12 @@ docker compose --profile localdb up -d
 
 ### Path Mapping & Volumes
 
-AutoAR maps the following host directories into the container:
-- `./new-results` → `/app/new-results` (Scan outputs)
-- `./nuclei_templates` → `/app/nuclei_templates` (Nuclei rules)
-- `./Wordlists` → `/app/Wordlists` (Fuzzing lists)
+`docker-compose.yml` mounts into the `autoar-api` container:
+- the `results-data` Docker volume at `/app/new-results` (scan outputs)
+- `./regexes` at `/app/regexes`, read-only
+- the Docker socket, which the dnsreaper scanner needs
+
+The Nuclei templates and wordlists are part of the image.
 
 ### Typical `.env` for Docker Full Stack
 
@@ -964,7 +955,9 @@ DB_HOST=./bughunt.db
 
 - **Backups:** `autoar db backup --upload-r2` creates a DB dump and (optionally) uploads it to your
   R2 bucket. Schedule it (cron / Dokploy schedule) on any deployment you care about — scan history,
-  subdomains, settings and monitor state all live in the DB.
+  subdomains, settings and monitor state all live in the DB. With `AUTOAR_HUNT_PG_DSN` set, the hunt
+  engine's database is backed up in the same job as its own file; stop the engine and restore it with
+  `autoar db restore --key autoar-hunt-db/<name>/<time>.dump --yes --force`.
 - **Growth:** `subdomains`, `scan_artifacts` and `monitor_changes` grow without bound by design.
   On long-running instances, prune old rows periodically (e.g. delete scans older than N months and
   run `VACUUM`/`pg_repack` on Postgres) — 800k+ subdomain rows are normal for active targets.
@@ -1045,7 +1038,7 @@ The application version is defined in [internal/version/version.go](internal/ver
 1. Update `const Version` and commit the change.
 2. Run `./scripts/tag-release.sh vX.Y.Z` from the repository root.
 
-The script pushes the current branch and an annotated tag. The [release workflow](.github/workflows/release.yml) builds Linux binaries, attaches archives, generates release notes, and publishes `ghcr.io/<owner>/autoar` for the tag.
+The script pushes the current branch and an annotated tag. The [release workflow](.github/workflows/release.yml) builds Linux binaries, attaches archives, generates release notes, and publishes `ghcr.io/<owner>/autoar` and `ghcr.io/<owner>/autoar-hunt` for the tag.
 
 To rebuild the image for an existing tag after a failed Docker job, run the **Release** workflow manually with that tag. This does not move the tag or recreate the GitHub release.
 
@@ -1072,7 +1065,9 @@ The authors of AutoAR assume no liability for misuse of this tool.
 
 ## License
 
-MIT License — see [LICENSE](LICENSE) for details.
+GNU Affero General Public License v3.0 (AGPL-3.0) — see [LICENSE](LICENSE). The hunt engine in `artex/` is a
+modified copy of ARTEX, also AGPL-3.0; [NOTICE.md](NOTICE.md) lists the copyright holders. Releases up to v6.2.1 were
+published under the MIT license and stay available under it.
 
 ---
 

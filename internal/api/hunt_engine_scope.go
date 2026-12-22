@@ -1,0 +1,721 @@
+package api
+
+import (
+	"errors"
+	"log"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
+)
+
+// The program side of the hunt engine: what one program allows, read from the
+// same scope inventory and catalog scope_check and the Programs page use, and
+// its translation into the engine's own scope and block rules.
+
+// huntProgramID is one program under every name AutoAR stores it by: an imported
+// or hand-added copy of a HackerOne program is the same program as "h1".
+type huntProgramID struct {
+	Platform  string
+	Handle    string
+	platforms []string
+}
+
+func huntProgramIDOf(platform, handle string) huntProgramID {
+	platform, handle = strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle))
+	id := huntProgramID{Platform: platform, Handle: handle, platforms: []string{platform}}
+	code := ""
+	for _, p := range loadImportedPrograms() {
+		if strings.EqualFold(p.Handle, handle) {
+			code = importedCatalogPlatform(p.Platform)
+			// "other" is how the catalog lists an import without a known platform.
+			if platform == importedPlatform || code == platform || (code == "" && platform == "other") {
+				id.platforms = appendUniqueStr(id.platforms, importedPlatform)
+			}
+			break
+		}
+	}
+	if platform == importedPlatform {
+		id.platforms = appendUniqueStr(id.platforms, importedPlatform+":"+code)
+		if code != "" {
+			id.platforms = appendUniqueStr(id.platforms, code)
+		}
+	} else {
+		id.platforms = appendUniqueStr(id.platforms, importedPlatform+":"+platform)
+	}
+	return id
+}
+
+func (id huntProgramID) is(platform, handle string) bool {
+	return strings.EqualFold(handle, id.Handle) && huntHasFold(id.platforms, platform)
+}
+
+func huntHasFold(list []string, s string) bool {
+	for _, v := range list {
+		if strings.EqualFold(v, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// inactive returns "paused" or "closed" when the program takes no reports.
+func (id huntProgramID) inactive(submissionState string) string {
+	states := programPauseStates()
+	for _, p := range id.platforms {
+		switch st := states[strings.ToLower(p+"|"+id.Handle)]; st {
+		case "paused", "closed":
+			return st
+		}
+	}
+	if st := pauseNormalize(submissionState); st == "paused" || st == "closed" {
+		return st
+	}
+	return ""
+}
+
+// huntProgram is everything the engine needs to know about one program.
+type huntProgram struct {
+	id       huntProgramID
+	Name     string
+	URL      string
+	Inactive string // "" | paused | closed
+	In       []db.ProgramScopeAsset
+	Out      []db.ProgramScopeAsset
+	Notes    []string
+}
+
+var errHuntNoProgram = errors.New("program not found")
+
+// loadHuntProgram reads a program's scope and policy. It fails rather than
+// return a scope whose exclusions could not be read.
+func loadHuntProgram(platform, handle string) (*huntProgram, error) {
+	if strings.TrimSpace(platform) == "" || !validProgramHandle(handle) {
+		return nil, errHuntNoProgram
+	}
+	id := huntProgramIDOf(platform, handle)
+	p := &huntProgram{id: id}
+	state, listed := "", false
+	for _, s := range huntProgramList() {
+		if id.is(s.Platform, s.Handle) {
+			listed = true
+			p.Name, p.URL = firstNonEmptyStr(p.Name, s.Name), firstNonEmptyStr(p.URL, s.URL)
+			state = firstNonEmptyStr(state, s.SubmissionState)
+		}
+	}
+	p.Inactive = id.inactive(state)
+
+	seenIn, seenOut := map[string]bool{}, map[string]bool{}
+	add := func(list *[]db.ProgramScopeAsset, seen map[string]bool, a db.ProgramScopeAsset) {
+		k := db.ProgramScopeAssetKey(a)
+		if a.Asset == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		*list = append(*list, a)
+	}
+	for _, plat := range id.platforms {
+		out, err := db.ListProgramOutOfScopeAssets(plat, id.Handle)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range out {
+			add(&p.Out, seenOut, a)
+			p.Name, p.URL = firstNonEmptyStr(p.Name, a.ProgramName), firstNonEmptyStr(p.URL, a.ProgramURL)
+		}
+	}
+	rows, err := db.CatalogProgramsNamed(id.Handle)
+	if err != nil {
+		return nil, err
+	}
+	var catalogIn []db.ProgramScopeAsset
+	for _, r := range rows {
+		plat, _ := catalogPlatform(r.Source, r.Handle, r.URL)
+		if !id.is(plat, r.Handle) && !id.is(r.Source, r.Handle) {
+			continue
+		}
+		listed = true
+		p.Name, p.URL = firstNonEmptyStr(p.Name, r.Company), firstNonEmptyStr(p.URL, r.URL)
+		doms, err := db.CatalogDomainsOf(r.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range doms {
+			a := db.ProgramScopeAsset{Platform: plat, Handle: r.Handle, Asset: d.Domain, AssetType: "url", TypeClass: db.ProgramAssetWeb, InScope: d.InScope}
+			if d.InScope {
+				catalogIn = append(catalogIn, a)
+			} else {
+				add(&p.Out, seenOut, a)
+			}
+		}
+	}
+	for _, plat := range id.platforms {
+		in, err := db.AllProgramInScopeAssets(plat, id.Handle)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range in {
+			// Listed both ways: out of scope wins, as in scope_check.
+			if !seenOut[db.ProgramScopeAssetKey(a)] {
+				add(&p.In, seenIn, a)
+			}
+			p.Name, p.URL = firstNonEmptyStr(p.Name, a.ProgramName), firstNonEmptyStr(p.URL, a.ProgramURL)
+		}
+	}
+	// The public catalog only fills in for a program the inventory lacks.
+	if len(p.In) == 0 {
+		for _, a := range catalogIn {
+			if !seenOut[db.ProgramScopeAssetKey(a)] {
+				add(&p.In, seenIn, a)
+			}
+		}
+	}
+	if !listed && len(p.In) == 0 && len(p.Out) == 0 {
+		return nil, errHuntNoProgram
+	}
+	p.Name = firstNonEmptyStr(p.Name, id.Handle)
+	p.Notes = huntPolicyNotes(id)
+	return p, nil
+}
+
+func huntAssetNames(list []db.ProgramScopeAsset) []string {
+	out := make([]string, 0, len(list))
+	for _, a := range list {
+		out = append(out, strings.TrimSpace(a.Asset))
+	}
+	return out
+}
+
+// huntProgramList is the Programs page's list plus the programs added by hand.
+func huntProgramList() []ProgramSummary {
+	payload, _ := loadProgramsCache()
+	list := withImportedPrograms(append([]ProgramSummary(nil), payload.Programs...), "all")
+	manual, err := db.ManualCatalogPrograms()
+	if err != nil {
+		log.Printf("[hunt-engine] list the programs added by hand: %v", err)
+	}
+	for _, m := range manual {
+		platform, _ := catalogPlatform(m.Source, m.Handle, m.URL)
+		id := huntProgramIDOf(platform, m.Handle)
+		if slices.ContainsFunc(list, func(p ProgramSummary) bool { return id.is(p.Platform, p.Handle) }) {
+			continue
+		}
+		list = append(list, ProgramSummary{Platform: platform, Handle: m.Handle, Name: m.Company, URL: m.URL, ScopeTargets: m.InScope})
+	}
+	return list
+}
+
+// searchHuntPrograms filters the Programs list; names that start with the text
+// come first.
+func searchHuntPrograms(q string, limit int) []map[string]any {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	type hit struct {
+		p    ProgramSummary
+		rank int
+	}
+	var hits []hit
+	for _, p := range huntProgramList() {
+		name, handle := strings.ToLower(p.Name), strings.ToLower(p.Handle)
+		switch {
+		case !validProgramHandle(p.Handle):
+		case q == "":
+			hits = append(hits, hit{p, 1})
+		case handle == q || name == q:
+			hits = append(hits, hit{p, 0})
+		case strings.HasPrefix(handle, q) || strings.HasPrefix(name, q):
+			hits = append(hits, hit{p, 1})
+		case strings.Contains(handle, q) || strings.Contains(name, q):
+			hits = append(hits, hit{p, 2})
+		}
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].rank != hits[j].rank {
+			return hits[i].rank < hits[j].rank
+		}
+		return strings.ToLower(hits[i].p.Name) < strings.ToLower(hits[j].p.Name)
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	out := make([]map[string]any, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, map[string]any{"platform": h.p.Platform, "handle": h.p.Handle, "name": firstNonEmptyStr(h.p.Name, h.p.Handle),
+			"in_scope": h.p.ScopeTargets, "paused": huntProgramIDOf(h.p.Platform, h.p.Handle).inactive(h.p.SubmissionState) != ""})
+	}
+	return out
+}
+
+// huntPolicyLine picks the policy lines that tell a tester what to do or not to do.
+var huntPolicyLine = regexp.MustCompile(`(?i)\b(must|must not|do not|don't|never|not allowed|not permitted|prohibited|forbidden|only|rate.?limit|requests? per|automated|scanners?|user.?agent|header|test accounts?|denial|brute|social engineering|out of scope|excluded|exclusions?|ineligible)\b`)
+
+const (
+	huntNotesMax    = 40
+	huntNoteLenMax  = 300
+	huntListTextMax = 3000
+)
+
+// huntPolicyNotes are the program's own rules, shortened to what matters while testing.
+func huntPolicyNotes(id huntProgramID) []string {
+	notes := []string{}
+	add := func(s string) {
+		s = strings.Join(strings.Fields(strings.Trim(strings.TrimSpace(s), "*-•#>| ")), " ")
+		if len(s) >= 8 && len(notes) < huntNotesMax {
+			notes = appendUniqueStr(notes, clipRunes(s, huntNoteLenMax))
+		}
+	}
+	for _, plat := range id.platforms {
+		if m, ok, err := db.GetProgramMetrics(plat, id.Handle); err == nil && ok {
+			if m.UserAgent != "" {
+				add("Add this to the User-Agent header: " + m.UserAgent)
+			}
+			if m.VPNRequired != nil && *m.VPNRequired {
+				add("The program requires its VPN for testing")
+			}
+			if m.AccountAccess != "" {
+				add("Accounts: " + m.AccountAccess)
+			}
+			for _, n := range m.NonQualifying {
+				add("Not accepted: " + n)
+			}
+		}
+	}
+	for _, plat := range id.platforms {
+		if pol, ok, err := db.GetProgramPolicy(plat, id.Handle); err == nil && ok {
+			for _, line := range strings.Split(pol.Policy, "\n") {
+				if huntPolicyLine.MatchString(line) {
+					add(line)
+				}
+			}
+		}
+	}
+	return notes
+}
+
+func clipRunes(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
+
+// huntAssetIP reads an asset or target as an address or network.
+func huntAssetIP(s string) (netip.Prefix, bool) {
+	s = strings.TrimSpace(s)
+	if p, err := netip.ParsePrefix(s); err == nil {
+		return p.Masked(), true
+	}
+	if u, err := url.Parse(s); err == nil && u.Host != "" {
+		s = u.Hostname()
+	} else if ap, err := netip.ParseAddrPort(s); err == nil {
+		s = ap.Addr().String()
+	}
+	if a, err := netip.ParseAddr(s); err == nil {
+		a = a.Unmap()
+		return netip.PrefixFrom(a, a.BitLen()), true
+	}
+	return netip.Prefix{}, false
+}
+
+// huntAssetRange reads an asset or target as the addresses from lo to hi: one
+// address, a network, or a range such as "203.0.113.10-203.0.113.50" or
+// "203.0.113.10-50".
+func huntAssetRange(s string) (lo, hi netip.Addr, ok bool) {
+	if p, ok := huntAssetIP(s); ok {
+		return p.Addr(), huntLastAddr(p), true
+	}
+	from, to, cut := strings.Cut(strings.NewReplacer("–", "-", "—", "-").Replace(s), "-")
+	from, to = strings.TrimSpace(from), strings.TrimSpace(to)
+	lo, err := netip.ParseAddr(from)
+	if !cut || err != nil {
+		return lo, hi, false
+	}
+	if lo.Is4() && !strings.Contains(to, ".") {
+		to = from[:strings.LastIndex(from, ".")+1] + to
+	}
+	hi, err = netip.ParseAddr(to)
+	lo, hi = lo.Unmap(), hi.Unmap()
+	if err != nil || lo.Zone()+hi.Zone() != "" || lo.BitLen() != hi.BitLen() || hi.Less(lo) {
+		return lo, hi, false
+	}
+	return lo, hi, true
+}
+
+// huntLastAddr is the last address of p.
+func huntLastAddr(p netip.Prefix) netip.Addr {
+	b := p.Masked().Addr().AsSlice()
+	for i := p.Bits(); i < len(b)*8; i++ {
+		b[i/8] |= 1 << (7 - i%8)
+	}
+	a, _ := netip.AddrFromSlice(b)
+	return a
+}
+
+// huntRangeNets is the smallest list of networks that covers lo to hi and nothing
+// else: at most 62 for IPv4 and 254 for IPv6.
+func huntRangeNets(lo, hi netip.Addr) []netip.Prefix {
+	var out []netip.Prefix
+	for {
+		p := netip.PrefixFrom(lo, lo.BitLen())
+		for p.Bits() > 0 {
+			up := netip.PrefixFrom(lo, p.Bits()-1)
+			if up.Masked().Addr() != lo || hi.Less(huntLastAddr(up)) {
+				break
+			}
+			p = up
+		}
+		out = append(out, p)
+		last := huntLastAddr(p)
+		if !last.Less(hi) {
+			return out
+		}
+		lo = last.Next()
+	}
+}
+
+// huntAssetHost splits an asset into its host part and path. mid is true when a
+// wildcard sits anywhere but in front ("api-*.example.com").
+func huntAssetHost(asset string) (host, path string, wild, mid bool) {
+	s := strings.ToLower(strings.TrimSpace(asset))
+	if i := strings.Index(s, "://"); i >= 0 {
+		s = s[i+3:]
+	}
+	if i := strings.IndexAny(s, "/?#"); i >= 0 {
+		s, path = s[:i], s[i:]
+	}
+	if strings.Trim(path, "/*") == "" {
+		path = ""
+	}
+	if strings.Contains(strings.TrimPrefix(s, "*."), "*") {
+		return s, path, false, true
+	}
+	wild = strings.HasPrefix(s, "*.")
+	return db.NormalizeCatalogHost(s), path, wild, false
+}
+
+func huntAssetIsWeb(a db.ProgramScopeAsset) bool {
+	return a.TypeClass == db.ProgramAssetWeb || a.TypeClass == "" || a.TypeClass == db.ProgramAssetAPI
+}
+
+// verdict is scope_check for one program: "in", "out" or "unknown". Only this
+// program's own entries count, and an exclusion always wins.
+func (p *huntProgram) verdict(target string) string { return p.judge(target, true) }
+
+// allowed returns the program's own in-scope entries that no exclusion covers.
+func (p *huntProgram) allowed() []string {
+	// Reading the inventory for each of 3,000 hosts took 37 seconds. The
+	// exclusions are already here; only one with a wildcard in the middle
+	// ("api-*.example.com") is matched there.
+	ask := slices.ContainsFunc(p.Out, func(a db.ProgramScopeAsset) bool {
+		_, _, _, mid := huntAssetHost(a.Asset)
+		return mid && huntAssetIsWeb(a)
+	})
+	var out []string
+	for _, a := range p.In {
+		if p.judge(a.Asset, ask) != "out" {
+			out = append(out, strings.TrimSpace(a.Asset))
+		}
+	}
+	return out
+}
+
+var huntCoveringAssets = db.ProgramScopeAssetsCoveringHost // tests count the calls
+
+// judge is verdict. Without inventory it only tells "out", and not for an
+// exclusion with a wildcard in the middle.
+func (p *huntProgram) judge(target string, inventory bool) string {
+	raw := strings.ToLower(strings.TrimSpace(target))
+	if raw == "" {
+		return "unknown"
+	}
+	for _, a := range p.Out {
+		if strings.ToLower(strings.TrimSpace(a.Asset)) == raw {
+			return "out"
+		}
+	}
+	if lo, hi, ok := huntAssetRange(raw); ok {
+		covers := func(list []db.ProgramScopeAsset, whole bool) bool {
+			for _, a := range list {
+				from, to, ok := huntAssetRange(a.Asset)
+				if !ok || from.BitLen() != lo.BitLen() {
+					continue
+				}
+				if whole && !lo.Less(from) && !to.Less(hi) || !whole && !hi.Less(from) && !to.Less(lo) {
+					return true
+				}
+			}
+			return false
+		}
+		if covers(p.Out, false) {
+			return "out"
+		}
+		if covers(p.In, true) {
+			return "in"
+		}
+		return "unknown"
+	}
+	host, path, wild, mid := huntAssetHost(raw)
+	if mid || host == "" {
+		// Not one host: only an entry the program lists word for word.
+		for _, a := range p.In {
+			if strings.ToLower(strings.TrimSpace(a.Asset)) == raw {
+				return "in"
+			}
+		}
+		return "unknown"
+	}
+	for _, a := range p.Out {
+		h, exPath, w, m := huntAssetHost(a.Asset)
+		if !huntAssetIsWeb(a) || h == "" {
+			continue
+		}
+		switch {
+		case m, exPath != "" && !huntPathUnder(path, exPath):
+		case huntPatternCovers(h, w, host, wild):
+			return "out"
+		}
+	}
+	if !inventory {
+		return "unknown"
+	}
+	var rows []db.ProgramScopeAsset
+	if !wild {
+		var err error
+		if rows, err = huntCoveringAssets(host); err != nil {
+			return "unknown"
+		}
+	}
+	in := false
+	for _, r := range rows {
+		if !p.id.is(r.Platform, r.Handle) {
+			continue
+		}
+		if !r.InScope {
+			// An excluded path does not exclude the whole host.
+			if _, exPath, _, _ := huntAssetHost(r.Asset); exPath == "" || huntPathUnder(path, exPath) {
+				return "out"
+			}
+			continue
+		}
+		in = true
+	}
+	if in {
+		return "in"
+	}
+	for _, a := range p.In {
+		if strings.ToLower(strings.TrimSpace(a.Asset)) == raw {
+			return "in" // an app or repository, listed word for word
+		}
+		h, inPath, w, m := huntAssetHost(a.Asset)
+		if m || h == "" || !huntAssetIsWeb(a) {
+			continue
+		}
+		if huntPatternCovers(h, w, host, wild) && (inPath == "" || path == "" || huntPathUnder(path, inPath)) {
+			return "in"
+		}
+	}
+	return "unknown"
+}
+
+// huntPathUnder reports whether path is prefix or below it.
+func huntPathUnder(path, prefix string) bool {
+	prefix = strings.TrimRight(strings.TrimSuffix(prefix, "*"), "/")
+	return path == prefix || strings.HasPrefix(path, prefix+"/") || strings.HasPrefix(path, prefix+"?")
+}
+
+// huntPatternCovers reports whether pattern host h (a wildcard when w) covers
+// host (itself a wildcard when hostWild). "*.x" does not cover x.
+func huntPatternCovers(h string, w bool, host string, hostWild bool) bool {
+	if w {
+		return strings.HasSuffix(host, "."+h) || (hostWild && host == h)
+	}
+	return !hostWild && host == h
+}
+
+// huntRule is one of the engine's task-level intercept rules.
+type huntRule struct {
+	Enabled bool   `json:"enabled"`
+	Action  string `json:"action"`
+	Kind    string `json:"kind"`
+	Pattern string `json:"pattern"`
+	Note    string `json:"note"`
+}
+
+// huntGrant is one engine scope row: traffic the task may send without asking.
+type huntGrant struct {
+	Kind   string `json:"kind"`
+	Value  string `json:"value"`
+	Reason string `json:"reason"`
+}
+
+// engineScope translates the program's scope into the engine's rules. What the
+// engine cannot express exactly is narrowed, never widened, and said in words.
+func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words []string) {
+	seen := map[string]bool{}
+	rule := func(action, kind, pattern, note string) {
+		if k := action + kind + pattern; !seen[k] {
+			seen[k] = true
+			rules = append(rules, huntRule{Enabled: true, Action: action, Kind: kind, Pattern: pattern, Note: note})
+		}
+	}
+	var hosts, wilds []string
+	// noDomain leaves out a name that the engine refuses, and with it the hunt.
+	noDomain := func(h string, a db.ProgramScopeAsset, note string) bool {
+		last := h[strings.LastIndex(h, ".")+1:]
+		if !strings.Contains(h, "..") && strings.Trim(last, "0123456789") != "" {
+			return false
+		}
+		words = append(words, "No rule stands for this entry, which is "+note+": "+a.Asset)
+		return true
+	}
+	// blockHost blocks the addresses in which h follows lead, "://" (h itself) or
+	// "." (everything below h). The engine finds that text anywhere in an address,
+	// so with acme.com.br in scope a rule for acme.com names what follows the host.
+	blockHost := func(lead, h, note string) {
+		longer := func(x string) bool {
+			at := lead + x
+			return strings.Contains(at, lead+h) && !strings.HasSuffix(at, lead+h)
+		}
+		if !slices.ContainsFunc(hosts, longer) && !(lead == "." && slices.ContainsFunc(wilds, longer)) {
+			rule("block", "fuzzy_url", lead+h, note)
+			return
+		}
+		rule("block", "fuzzy_url", lead+h+"/", note)
+		rule("block", "fuzzy_url", lead+h+":", note)
+	}
+	for _, a := range p.In {
+		const note = "in scope (AutoAR)"
+		if lo, hi, ok := huntAssetRange(a.Asset); ok {
+			for _, ip := range huntRangeNets(lo, hi) {
+				if ip.IsSingleIP() {
+					rule("allow", "exact_ip", ip.Addr().String(), note)
+					grants = append(grants, huntGrant{"ip", ip.Addr().String(), note})
+				} else {
+					rule("allow", "cidr", ip.String(), note)
+					grants = append(grants, huntGrant{"cidr", ip.String(), note})
+				}
+			}
+			continue
+		}
+		if !huntAssetIsWeb(a) {
+			continue
+		}
+		h, path, w, m := huntAssetHost(a.Asset)
+		if path != "" && !m && h != "" {
+			words = append(words, "On "+h+" only this address and what is below it is listed in scope: "+a.Asset)
+		}
+		switch {
+		case m:
+			// No engine rule matches a wildcard in the middle, so nothing under it
+			// is granted: the operator approves each host.
+			if _, parent, ok := strings.Cut(h[strings.LastIndex(h, "*"):], "."); ok && db.NormalizeCatalogHost(parent) != "" {
+				rule("allow", "domain_suffix", db.NormalizeCatalogHost(parent), "covers "+h+" (AutoAR)")
+			}
+			words = append(words, "Of the hosts under this pattern only the ones that match it are in scope: "+h)
+		case h == "", noDomain(h, a, note):
+		case w:
+			wilds = appendUniqueStr(wilds, h)
+			rule("allow", "domain_suffix", h, note)
+		default:
+			hosts = appendUniqueStr(hosts, h)
+			rule("allow", "exact_domain", h, note)
+		}
+	}
+	under := func(h string, list []string) bool {
+		for _, w := range list {
+			if strings.HasSuffix(h, "."+w) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, w := range wilds {
+		kind := "subdomain"
+		if root, _, ok := utils.ParseSubdomainAndRoot(w); ok && root == w {
+			kind = "root_domain"
+		}
+		if !under(w, wilds) {
+			grants = append(grants, huntGrant{kind, w, "in scope: *." + w})
+		}
+		if !huntHasFold(hosts, w) {
+			words = append(words, w+" itself is not listed in scope, only its subdomains are")
+			if !under(w, wilds) {
+				// The engine's domain_suffix rule covers w too.
+				blockHost("://", w, "only its subdomains are in scope (AutoAR)")
+			}
+		}
+	}
+	for _, h := range hosts {
+		if !under(h, wilds) && !huntHasFold(wilds, h) {
+			grants = append(grants, huntGrant{"subdomain", h, "in scope: " + h})
+		}
+	}
+
+	for _, a := range p.Out {
+		const note = "out of scope (AutoAR)"
+		if lo, hi, ok := huntAssetRange(a.Asset); ok {
+			for _, ip := range huntRangeNets(lo, hi) {
+				if ip.IsSingleIP() {
+					rule("block", "exact_ip", ip.Addr().String(), note)
+				} else {
+					rule("block", "cidr", ip.String(), note)
+				}
+			}
+			continue
+		}
+		if !huntAssetIsWeb(a) {
+			continue
+		}
+		h, path, w, m := huntAssetHost(a.Asset)
+		switch {
+		case m:
+			// Block on the fixed text in front of the wildcard when that cannot
+			// hit a listed host; the constraint names the pattern either way.
+			lead := h[:strings.Index(h, "*")]
+			hit := len(lead) < 3
+			for _, x := range append(append([]string{}, hosts...), wilds...) {
+				hit = hit || strings.Contains(x, lead)
+			}
+			if !hit {
+				rule("block", "fuzzy_domain", lead, note)
+			}
+		case h == "", noDomain(h, a, note):
+		case path != "":
+			rule("block", "fuzzy_url", h+strings.TrimRight(strings.TrimSuffix(path, "*"), "/"), note)
+		case w && huntHasFold(hosts, h):
+			// The host itself is in scope, everything below it is not.
+			blockHost(".", h, note)
+		case w:
+			rule("block", "domain_suffix", h, note)
+		case huntParentOf(h, hosts, wilds):
+			// An exact block on a parent domain would also stop its in-scope
+			// subdomains, so only addresses on the host itself are blocked.
+			blockHost("://", h, note)
+		default:
+			rule("block", "exact_domain", h, note)
+		}
+	}
+	return rules, grants, words
+}
+
+// huntParentOf reports whether an in-scope entry sits at or below h.
+func huntParentOf(h string, hosts, wilds []string) bool {
+	for _, x := range hosts {
+		if strings.HasSuffix(x, "."+h) {
+			return true
+		}
+	}
+	for _, x := range wilds {
+		if x == h || strings.HasSuffix(x, "."+h) {
+			return true
+		}
+	}
+	return false
+}

@@ -353,7 +353,7 @@ func DeleteStaleFalsePositives(before int64) ([]int64, error) {
 type FindingFacets struct {
 	Total     int            `json:"total"`
 	AI        map[string]int `json:"ai"`
-	Stages    map[string]int `json:"stages"` // the four Findings labels; they partition Total
+	Stages    map[string]int `json:"stages"` // the four Findings labels, closed findings included
 	Status    map[string]int `json:"status"`
 	Platforms map[string]int `json:"platforms"`
 	Programs  []ProgramFacet `json:"programs"` // most findings first, at most 300
@@ -443,8 +443,8 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 	out.Total = int(total)
 	out.AI = map[string]int{"reportable": int(rep), "true_positive": int(tp), "likely": int(likely),
 		"needs_manual_review": int(review), "false_positive": int(fp), "unreviewed": int(unrev), "error": int(errs)}
-	// The four Findings labels: one SUM per stage, over the same scope, so the
-	// four counts partition Total (see findingStageExpr).
+	// The four Findings labels: one SUM per stage. A label shows its closed
+	// findings too (see findingWhere), so they are counted whatever hideClosed says.
 	sExpr := "(" + findingStageExpr() + ")"
 	out.Stages = map[string]int{}
 	cols := make([]string, len(FindingStages))
@@ -454,7 +454,7 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 		cols[i] = sum(sExpr + ` = '` + k + `'`)
 		dst[i] = &vals[i]
 	}
-	if err := c.query(`SELECT `+strings.Join(cols, `, `)+findingFrom+`WHERE `+where, func(r rowScanner) error {
+	if err := c.query(`SELECT `+strings.Join(cols, `, `)+findingFrom+`WHERE `+scope, func(r rowScanner) error {
 		return r.Scan(dst...)
 	}, args...); err != nil {
 		return out, err

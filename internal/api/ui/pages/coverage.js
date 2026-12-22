@@ -85,6 +85,7 @@
     maps: {}, mapErr: {}, mapAt: {}, more: new Set(),
     cards: {}, cardErr: {}, // whole cards by id, loaded when a row is opened
     live: true, timer: null, seq: 0, focusKey: '', drag: null,
+    hunts: false, // this server has a hunt engine
   };
 
   const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
@@ -501,6 +502,7 @@
     const detail = String(x.detail || '');
     const long = detail.length > DETAIL_CLAMP;
     const opened = state.more.has(String(x.id));
+    const hunt = window.HuntEnginePage ? (/^hunt (\d+)$/.exec(x.session || '') || [])[1] : '';
     const acts = x.result === 'blocked' || x.result === 'retry' || x.result === 'partial'
       ? `${x.result === 'blocked' ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="resolve" data-id="${esc(String(x.id))}" title="You fixed what blocked it: the agents test it again">Cleared it</button>` : ''}
          <button type="button" class="btn btn-ghost btn-sm" data-eg="skip" data-id="${esc(String(x.id))}" title="Don't test this: the agents leave it alone">Won't do</button>`
@@ -510,7 +512,7 @@
       <td><div class="eg-test-what"><strong>${esc(x.class)}</strong> <span class="eg-dim">on</span> <span class="eg-host">${esc(x.host)}</span>${x.area ? ` <code class="cv-area">${esc(x.area)}</code>` : ''}</div></td>
       <td><span class="eg-rchip cv-r-${esc(x.result)}">${esc(RESULT_LABELS[x.result] || x.result)}</span></td>
       <td>${x.result === 'blocked' ? `<span class="eg-why" data-why="${esc(x.reason || '')}">${esc(REASON_SHORT[x.reason || ''] || x.reason)}</span>` : ''}</td>
-      <td class="eg-dim eg-small eg-who" title="${esc(who)}"><div>${esc(x.agent || x.source || '')}</div><div>${esc(ago(x.updated_at))}${x.runs > 1 ? ` · ${x.runs} runs` : ''}</div></td>
+      <td class="eg-dim eg-small eg-who" title="${esc(who)}"><div>${hunt ? `<button type="button" class="cv-more" data-eg="hunt" data-id="${hunt}" title="Open the hunt that tested it">Hunt ${hunt}</button>` : esc(x.agent || x.source || '')}</div><div>${esc(ago(x.updated_at))}${x.runs > 1 ? ` · ${x.runs} runs` : ''}</div></td>
       <td colspan="3">${detail ? `<p class="eg-detail${long && !opened ? ' cv-clamp' : ''}">${esc(detail)}</p>${long ? `<button type="button" class="cv-more" data-eg="more" data-id="${esc(String(x.id))}">${opened ? 'Less' : 'More'}</button>` : ''}` : ''}
         ${acts ? `<div class="eg-test-acts">${acts}</div>` : ''}</td>
     </tr>`;
@@ -629,6 +631,7 @@
           <span class="eg-crumb">Coverage Map <span aria-hidden="true">/</span> ${esc(r.name || r.program || r.key)}</span>
           <span class="eg-spacer"></span>
           <button type="button" class="btn btn-primary btn-sm" data-eg="handoff" data-key="${esc(r.key)}" title="A few lines to paste to an agent in another session: it reads this engagement over MCP and continues from the steps">${icon('copy', 13)} Copy for an agent</button>
+          ${state.hunts && r.program && r.platform ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="new-hunt" data-key="${esc(r.key)}" title="Start a hunt on this program">New hunt</button>` : ''}
           <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-link" data-ref="${esc(ref)}">Copy link</button>
           <button type="button" class="btn btn-ghost btn-sm eg-remove" data-eg="remove" data-key="${esc(r.key)}" title="Remove this engagement: its Tasks card and the tests the agents recorded on it" aria-label="Remove">${icon('trash', 13)}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-eg="close" aria-label="Close">${icon('close', 14)}</button>
@@ -728,7 +731,11 @@
 
   async function loadRows(quiet) {
     const seq = ++state.seq;
-    if (!quiet) { state.loading = true; render(); }
+    if (!quiet) {
+      state.loading = true;
+      render();
+      if (window.HuntEnginePage) window.HuntEnginePage.loadStatus().then((st) => { if (st && !!st.enabled !== state.hunts) { state.hunts = !!st.enabled; render(); } });
+    }
     try {
       const d = await window.apiFetch('/api/engagements');
       if (seq !== state.seq) return;
@@ -989,6 +996,8 @@
       switch (a.dataset.eg) {
         case 'open': openPeek(a.dataset.key); break;
         case 'close': closePeek(); break;
+        case 'hunt': window.HuntEnginePage.open(`/function/tasks/detail/?id=${a.dataset.id}`); break;
+        case 'new-hunt': window.HuntEnginePage.open(`/function/tasks/?${new URLSearchParams({ platform: r.platform, handle: r.program })}`); break;
         case 'view': applyView(a.dataset.v); render(); break;
         case 'save-view': await saveView(); break;
         case 'del-view': {

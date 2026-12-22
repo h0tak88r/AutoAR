@@ -1,0 +1,218 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// RetargetResult summarizes the rows updated when retargeting a task to a new
+// instance base URL.
+type RetargetResult struct {
+	TaskID             int64  `json:"task_id"`
+	OldHost            string `json:"old_host"`
+	NewHost            string `json:"new_host"`
+	NewBaseURL         string `json:"new_base_url"`
+	GoalsUpdated       int    `json:"goals_updated"`
+	ConstraintsUpdated int    `json:"constraints_updated"`
+	ScopesUpdated      int    `json:"scopes_updated"`
+	UpdatedGoal        string `json:"updated_goal"`
+}
+
+func replaceHostCaseInsensitive(text, oldHost, newHost string) (string, bool) {
+	if oldHost == "" || newHost == "" || strings.EqualFold(oldHost, newHost) {
+		return text, false
+	}
+	matches := wholeHostMatches(text, oldHost)
+	if len(matches) == 0 {
+		return text, false
+	}
+	var b strings.Builder
+	last := 0
+	for _, m := range matches {
+		b.WriteString(text[last:m[0]])
+		b.WriteString(newHost)
+		last = m[1]
+	}
+	b.WriteString(text[last:])
+	return b.String(), true
+}
+
+// wholeHostMatches returns the case-insensitive matches of host in text that
+// are a whole host: 10.0.0.1 must not match in 10.0.0.10, nor example.com in
+// notexample.com or example.com.evil.net. A subdomain (api.example.com)
+// matches, since it is under the host.
+func wholeHostMatches(text, host string) [][]int {
+	if host == "" {
+		return nil
+	}
+	re := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(host))
+	// An IP has no subdomains, and in an IPv6 address a colon joins groups.
+	ip := net.ParseIP(host) != nil
+	v6 := ip && strings.Contains(host, ":")
+	inHost := func(c byte) bool { return hostLabelByte(c) || v6 && c == ':' }
+	var out [][]int
+	for _, m := range re.FindAllStringIndex(text, -1) {
+		if m[0] > 0 && (inHost(text[m[0]-1]) || ip && text[m[0]-1] == '.') {
+			continue
+		}
+		if rest := text[m[1]:]; rest != "" && (inHost(rest[0]) || rest[0] == '.' && len(rest) > 1 && hostLabelByte(rest[1])) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// retargetGoal rewrites oldHost to newHost in a task goal. When the goal
+// names neither host, it appends the new target. Both checks match whole
+// hosts only, so a goal naming 10.0.0.10 still gets the suffix for 10.0.0.1.
+func retargetGoal(goal, oldHost, newHost, newBaseURL string) string {
+	if updated, ok := replaceHostCaseInsensitive(goal, oldHost, newHost); ok {
+		return updated
+	}
+	if len(wholeHostMatches(goal, newHost)) > 0 {
+		return goal
+	}
+	return strings.TrimSpace(goal) + " [Target: " + strings.TrimSpace(newBaseURL) + "]"
+}
+
+func hostLabelByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+}
+
+// RetargetTask updates tasks.goal, explorations.goal, open goal node payloads,
+// task_constraints, and task_scope from oldHost to newBaseURL in a single
+// transaction (no schema migration).
+func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL string) (*RetargetResult, error) {
+	u, err := url.Parse(strings.TrimSpace(newBaseURL))
+	if err != nil || u.Hostname() == "" {
+		return nil, fmt.Errorf("invalid new base URL %q", newBaseURL)
+	}
+	oldH := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(oldHost), "."))
+	newH := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if oldH == "" {
+		return nil, fmt.Errorf("old_host is required")
+	}
+
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	var expID int64
+	var curGoal string
+	if err := tx.QueryRowContext(ctx, `SELECT exploration_id, goal FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&expID, &curGoal); err != nil {
+		return nil, err
+	}
+
+	newGoal := retargetGoal(curGoal, oldH, newH, newBaseURL)
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET goal=$1 WHERE id=$2`, newGoal, taskID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE explorations SET goal=$1 WHERE id=$2`, newGoal, expID); err != nil {
+		return nil, err
+	}
+
+	res := &RetargetResult{
+		TaskID:      taskID,
+		OldHost:     oldH,
+		NewHost:     newH,
+		NewBaseURL:  strings.TrimSpace(newBaseURL),
+		UpdatedGoal: newGoal,
+	}
+
+	// Update open goal nodes.
+	rows, err := tx.QueryContext(ctx, `SELECT id, payload FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND state='open'`, expID, KindGoal)
+	if err != nil {
+		return nil, err
+	}
+	type goalUpd struct {
+		id      int64
+		payload string
+	}
+	var goalUpds []goalUpd
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var p map[string]any
+		if json.Unmarshal(raw, &p) == nil {
+			if txt, _ := p["text"].(string); txt != "" {
+				if updated, ok := replaceHostCaseInsensitive(txt, oldH, newH); ok {
+					p["text"] = updated
+					b, _ := json.Marshal(p)
+					goalUpds = append(goalUpds, goalUpd{id: id, payload: string(b)})
+				}
+			}
+		}
+	}
+	rows.Close()
+	for _, gu := range goalUpds {
+		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=$1 WHERE id=$2`, gu.payload, gu.id); err != nil {
+			return nil, err
+		}
+		res.GoalsUpdated++
+	}
+
+	// Update task_constraints referencing oldH.
+	cRows, err := tx.QueryContext(ctx, `SELECT id, text FROM task_constraints WHERE exploration_id=$1`, expID)
+	if err != nil {
+		return nil, err
+	}
+	type cUpd struct {
+		id   int64
+		text string
+	}
+	var cUpds []cUpd
+	for cRows.Next() {
+		var id int64
+		var txt string
+		if err := cRows.Scan(&id, &txt); err != nil {
+			cRows.Close()
+			return nil, err
+		}
+		if updated, ok := replaceHostCaseInsensitive(txt, oldH, newH); ok {
+			cUpds = append(cUpds, cUpd{id: id, text: updated})
+		}
+	}
+	cRows.Close()
+	for _, cu := range cUpds {
+		if _, err := tx.ExecContext(ctx, `UPDATE task_constraints SET text=$1 WHERE id=$2`, cu.text, cu.id); err != nil {
+			return nil, err
+		}
+		res.ConstraintsUpdated++
+	}
+
+	// Replace task_scope entries matching oldH with newH. A host scope row keeps
+	// its host in the domain column (value is only for icp/keyword rows), and the
+	// coverage queries match on domain.
+	delRes, err := tx.ExecContext(ctx, `DELETE FROM task_scope WHERE task_id=$1 AND kind IN ('root_domain','subdomain') AND LOWER(domain)=$2`, taskID, oldH)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := delRes.RowsAffected(); n > 0 {
+		res.ScopesUpdated += int(n)
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO task_scope(task_id, kind, domain, source, reason, expanded, approved_by_operator)
+VALUES ($1, 'subdomain', $2, 'manual', 'retargeted to new instance', FALSE, TRUE)
+ON CONFLICT (task_id, kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(company_id,0), COALESCE(value,''))
+DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`, taskID, newH); err != nil {
+		return nil, err
+	}
+	res.ScopesUpdated++
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return res, nil
+}

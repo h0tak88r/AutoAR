@@ -8,6 +8,7 @@
  'findings': 'Findings', 'ports': 'Port Surface',
  keyhacks: 'Keyhacks',
  'blind-xss': 'Blind XSS',
+ announcements: 'Announcements', 'leaked-keys': 'Leaked keys',
  monitor: 'Monitor',    r2: 'R2 Storage', settings: 'Settings',
     'report-templates': 'Report Templates',
     money: 'Money Management',
@@ -17,6 +18,7 @@
  ipaauditor: ' IPA Auditor',
  adbauditor: ' ADB Auditor',
  securitylab: ' Security Lab',
+ 'hunt-engine': 'Hunt',
  }[v] || v;
  }
 

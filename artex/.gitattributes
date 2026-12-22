@@ -1,0 +1,6 @@
+*.bat text eol=crlf
+*.sh  text eol=lf
+# Match the format emitted by go mod tidy on every platform.
+/go.mod text eol=lf
+/go.sum text eol=lf
+skills/edr-bypass-re/ export-ignore

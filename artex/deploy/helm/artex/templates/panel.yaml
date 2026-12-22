@@ -1,0 +1,297 @@
+{{- $full := include "artex.fullname" . }}
+{{- $secret := include "artex.secretName" . }}
+{{- $pg := .Values.postgres }}
+{{- $pgHost := printf "%s-postgres" $full }}
+{{- if not $pg.enabled }}
+{{- $pgHost = required "postgres.external.host is required when postgres.enabled=false" $pg.external.host }}
+{{- end }}
+# The panel never calls the Kubernetes API: the runner does.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-panel
+  labels:
+    {{- include "artex.labels" (list . "panel") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-panel
+  labels:
+    {{- include "artex.labels" (list . "panel") | nindent 4 }}
+spec:
+  # The data and keys volumes have one writer: never run two panels at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "artex.selector" (list . "panel") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "artex.labels" (list . "panel") | nindent 8 }}
+    spec:
+      {{- with include "artex.pullSecrets" . }}{{ . | nindent 6 }}{{ end }}
+      serviceAccountName: {{ $full }}-panel
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.panel.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.panel.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if include "artex.pinToNode" . }}
+      # ReadWriteOnce sandbox volume: run on the runner's node.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "artex.selector" (list . "runner") | nindent 18 }}
+      {{- else if .Values.panel.affinity }}
+      affinity:
+        {{- toYaml .Values.panel.affinity | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # Provisioners often create the volume root world-writable (local-path
+        # uses 0777). Agent processes (uid 10001) must not create entries at the
+        # top of the data directory or read the keys, and the panel's isolation
+        # self-test refuses to start otherwise (#620). Owner is root, so chown
+        # needs CAP_CHOWN and chmod nothing more. The skills from the image are
+        # copied to a writable volume, root-owned as the self-test requires.
+        # That volume keeps what the panel wrote when the pod restarts: cp
+        # replaces a link there instead of writing through it, and chown -h
+        # changes links, not what they point to.
+        - name: volume-permissions
+          image: {{ include "artex.image" (list . .Values.images.artex) | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              chown -h 0:0 /app/data /app/keys
+              chmod 0755 /app/data
+              chmod 0700 /app/keys
+              chmod 1777 /tmp
+              cp -Rp --remove-destination /app/skills/. /skills/
+              chown -hR 0:0 /skills
+              chmod 0755 /skills
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN"]
+          resources:
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: keys
+              mountPath: /app/keys
+            - name: tmp
+              mountPath: /tmp
+            - name: skills
+              mountPath: /skills
+      containers:
+        - name: artex
+          image: {{ include "artex.image" (list . .Values.images.artex) | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          # The recording proxy stays on loopback unless recordingProxy.enabled.
+          args: ["-addr", ":8787", "-proxy", {{ ternary ":8788" "127.0.0.1:8788" .Values.panel.recordingProxy.enabled | quote }}]
+          env:
+            - name: ARTEX_PG_HOST
+              value: {{ $pgHost | quote }}
+            - name: ARTEX_PG_PORT
+              value: {{ ternary 5432 $pg.external.port $pg.enabled | toString | quote }}
+            - name: ARTEX_PG_USER
+              value: {{ $pg.user | quote }}
+            - name: ARTEX_PG_DBNAME
+              value: {{ $pg.database | quote }}
+            - name: ARTEX_PG_SSLMODE
+              value: {{ ternary "disable" $pg.external.sslMode $pg.enabled | quote }}
+            - name: ARTEX_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: POSTGRES_PASSWORD
+            {{- range list "ANTHROPIC_API_KEY" "OPENAI_API_KEY" "ARTEX_SECRET_KEY" }}
+            - name: {{ . }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: {{ . }}
+                  optional: true
+            {{- end }}
+            - name: ARTEX_JWT_KEY_DIR
+              value: /app/keys
+            - name: ARTEX_SANDBOX
+              value: required
+            - name: ARTEX_RUNNER_URL
+              value: {{ printf "http://%s-runner:8789" $full | quote }}
+            - name: ARTEX_RUNNER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: ARTEX_RUNNER_TOKEN
+            {{- range $k, $v := .Values.panel.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8787
+            {{- if .Values.panel.recordingProxy.enabled }}
+            - name: recording
+              containerPort: 8788
+            {{- end }}
+          # Database migrations run before the API answers.
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 20
+          # The panel starts as root and runs every agent process as uid/gid
+          # 10001 (-exec-uid); its startup self-test refuses to run when that
+          # drop cannot isolate agents, so it cannot use runAsNonRoot. It keeps
+          # only the capabilities the drop and its run directories need.
+          # Writable: the data, keys, sandbox and skills volumes and /tmp.
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"]
+          resources:
+            {{- toYaml .Values.panel.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+            - name: keys
+              mountPath: /app/keys
+            - name: tmp
+              mountPath: /tmp
+            - name: skills
+              mountPath: /app/skills
+            - name: sandbox
+              mountPath: /app/data/tasks
+              subPath: tasks
+            - name: sandbox
+              mountPath: /app/data/egress-audit
+              subPath: egress-audit
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "artex.dataClaim" . }}
+        - name: keys
+          persistentVolumeClaim:
+            claimName: {{ include "artex.keysClaim" . }}
+        - name: sandbox
+          persistentVolumeClaim:
+            claimName: {{ include "artex.sandboxClaim" . }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 4Gi
+        - name: skills
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-panel
+  labels:
+    {{- include "artex.labels" (list . "panel") | nindent 4 }}
+spec:
+  type: {{ .Values.panel.service.type }}
+  selector:
+    {{- include "artex.selector" (list . "panel") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.panel.service.port }}
+      targetPort: http
+    {{- if .Values.panel.recordingProxy.enabled }}
+    - name: recording
+      port: 8788
+      targetPort: recording
+    {{- end }}
+{{- range $name, $p := pick .Values.persistence "data" "keys" }}
+{{- if not $p.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $full }}-{{ $name }}
+  labels:
+    {{- include "artex.labels" (list $ "panel") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with $p.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $p.size }}
+{{- end }}
+{{- end }}
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "artex.labels" (list . "panel") | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $full }}-panel
+                port:
+                  name: http
+{{- end }}

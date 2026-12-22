@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 )
 
 // withProvider points one registry entry at a test server for the duration of t.
@@ -426,5 +427,18 @@ func TestNormalizeFallback(t *testing.T) {
 	}
 	if got, err := NormalizeFallback(""); err != nil || got != "" {
 		t.Fatalf("empty list = %q, %v", got, err)
+	}
+}
+
+// Postgres takes no text with half a character in it, and these texts end up in
+// the usage and notification tables.
+func TestTruncateKeepsWholeCharacters(t *testing.T) {
+	for n := 4; n < 8; n++ {
+		if s := truncate("模型错误", n); !utf8.ValidString(s) || !strings.HasPrefix(s, "模") {
+			t.Errorf("cut at %d: %q", n, s)
+		}
+	}
+	if s := truncate("caf\xe9 closed", 100); s != "caf closed" {
+		t.Errorf("not UTF-8: %q", s)
 	}
 }

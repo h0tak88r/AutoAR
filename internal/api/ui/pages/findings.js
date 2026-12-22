@@ -1475,6 +1475,9 @@
  <pre>${esc(report || draft)}</pre></div>`
  : `<div class="fx-noreport">No report yet.${edit ? ' <button type="button" class="btn btn-primary" data-act="report">Draft report</button>' : ''}</div>`;
 
+ // The hunt that found it has the full evidence.
+ const huntPage = window.HuntEnginePage ? (/^Open in AutoAR Hunt: \/hunts(\/function\/findings\/detail\/\?id=\d+)$/m.exec(f.notes || '') || [])[1] : '';
+
  const overlay = document.createElement('div');
  overlay.id = 'finding-detail-modal';
  overlay.className = 'tri-overlay';
@@ -1485,6 +1488,7 @@
  <h2 class="tri-dtitle" id="fx-d-title">${esc(f.title)}</h2>
  <span class="fx-did">#${num(f.id)} <button type="button" class="tri-copy" data-copy="${num(f.id)}" title="Copy finding id">⧉</button></span>
  ${f.scan_id ? '<button type="button" class="btn btn-ghost" data-act="scan">Open scan</button>' : ''}
+ ${huntPage ? '<button type="button" class="btn btn-ghost" data-act="hunt">Open in hunt</button>' : ''}
  <button type="button" class="tri-x" data-act="close" aria-label="Close">×</button>
  </div>
  <div class="tri-dbadges">
@@ -1652,6 +1656,7 @@
  if (named) await saveRows(); else paintCollab();
  }
  else if (act === 'scan' && window.openScanResultsPage) { close(); window.openScanResultsPage(f.scan_id); }
+ else if (act === 'hunt') { close(); window.HuntEnginePage.open(huntPage); }
  else if (act === 'reflink') {
  const ref = await editReportLink(f.id, f.report_ref);
  if (ref !== null) {

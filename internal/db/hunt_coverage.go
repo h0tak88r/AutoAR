@@ -12,6 +12,7 @@ package db
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -108,6 +109,11 @@ type HuntCoverage struct {
 	Source   string `json:"source,omitempty"`  // who recorded it: an agent bus, mcp, manual
 	Agent    string `json:"agent,omitempty"`   // model or skill that did the testing
 	Session  string `json:"session,omitempty"` // the hunt session it came from
+	RunID    string `json:"run_id,omitempty"`  // the hunt run whose agent recorded the current result
+	// Methods were sent to the endpoint ("GET PUT"), Missing are those the test still
+	// needs. Both come from recorded requests; "" = not known.
+	Methods string `json:"methods,omitempty"`
+	Missing string `json:"missing,omitempty"`
 	// Runs counts how many times the cell was reported; UpdatedAt is the last.
 	Runs      int   `json:"runs"`
 	FirstAt   int64 `json:"first_at"`
@@ -186,6 +192,10 @@ func huntCoverageDB() (triageConn, error) {
 		}
 		// Added after the table shipped; fails harmlessly once the column is there.
 		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN reason TEXT NOT NULL DEFAULT ''`)
+		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN run_id TEXT`)
+		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN methods TEXT NOT NULL DEFAULT ''`)
+		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN missing TEXT NOT NULL DEFAULT ''`)
+		_ = c.exec(`CREATE INDEX IF NOT EXISTS idx_hunt_coverage_run ON hunt_coverage(run_id)`)
 		huntCoverageReadyOn = dbInstance
 	}
 	return c, nil
@@ -210,23 +220,60 @@ func NormalizeCoverageClass(s string) string {
 	return truncateRunes(strings.Trim(b.String(), "-"), 60)
 }
 
-const huntCoverageCols = `id, host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason`
+const huntCoverageCols = `id, host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason, COALESCE(run_id, ''), methods, missing`
 
 func scanHuntCoverage(r rowScanner, h *HuntCoverage) error {
 	var runs int64
 	if err := r.Scan(&h.ID, &h.Host, &h.Area, &h.Class, &h.Result, &h.Detail, &h.Program, &h.Platform,
-		&h.Source, &h.Agent, &h.Session, &runs, &h.FirstAt, &h.UpdatedAt, &h.Reason); err != nil {
+		&h.Source, &h.Agent, &h.Session, &runs, &h.FirstAt, &h.UpdatedAt, &h.Reason, &h.RunID, &h.Methods, &h.Missing); err != nil {
 		return err
 	}
 	h.Runs = int(runs)
 	return nil
 }
 
+// coversMethods reports whether every method of need is in methods.
+func coversMethods(methods, need string) bool {
+	have := strings.Fields(methods)
+	for _, m := range strings.Fields(need) {
+		if !slices.Contains(have, m) {
+			return false
+		}
+	}
+	return true
+}
+
+// settleCoverage compares a new result with the stored one by the methods behind
+// them, and returns what to store. keep = the stored one says more.
+func settleCoverage(in HuntCoverage, cur *HuntCoverage) (out HuntCoverage, keep bool) {
+	switch {
+	case in.Result == CoverageClean && in.Methods != "" && !coversMethods(in.Methods, cur.Missing):
+		// Clean, but without the methods an earlier test left open.
+		if cur.Result != CoverageFinding {
+			return in, true
+		}
+		in.Result, in.Missing = CoveragePartial, cur.Missing
+	case in.Result == CoveragePartial && cur.Result == CoverageClean && in.Missing != "" && cur.Methods != "" && !coversMethods(cur.Methods, in.Missing):
+		// The clean result never saw these methods.
+	default:
+		keep = coverageRank[in.Result] < coverageRank[cur.Result]
+	}
+	if !keep && cur.Methods != "" {
+		all := strings.Fields(cur.Methods + " " + in.Methods)
+		slices.Sort(all)
+		in.Methods = strings.Join(slices.Compact(all), " ")
+	}
+	if in.Result == CoverageFinding && in.Missing == "" && !coversMethods(in.Methods, cur.Missing) {
+		in.Missing = cur.Missing // one bug on a route does not test the rest of it
+	}
+	return in, keep
+}
+
 // RecordHuntCoverage stores one tested cell and returns the row as it now
 // stands, plus whether it was new. Reporting the same (host, area, class)
 // again counts a run and refreshes the time; the result and its detail are
 // replaced unless the new result says less than the stored one (see
-// coverageRank), in which case the stored conclusion stays.
+// coverageRank and settleCoverage), in which case the stored conclusion stays.
 func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 	in.Host = HostOf(in.Host)
 	in.Area = truncateRunes(strings.TrimSpace(in.Area), 300)
@@ -258,6 +305,10 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 		return nil, false, err
 	}
 	now := time.Now().UTC().Unix()
+	var runID any // NULL: not recorded by a hunt run
+	if in.RunID = strings.TrimSpace(in.RunID); in.RunID != "" {
+		runID = in.RunID
+	}
 	find := func() (*HuntCoverage, error) {
 		var cur *HuntCoverage
 		err := c.query(`SELECT `+huntCoverageCols+` FROM hunt_coverage WHERE host = ? AND area = ? AND vclass = ?`,
@@ -277,9 +328,9 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 	}
 	created := false
 	if cur == nil {
-		err = c.exec(`INSERT INTO hunt_coverage (host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason)
-			VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?)`,
-			in.Host, in.Area, in.Class, in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, now, in.Reason)
+		err = c.exec(`INSERT INTO hunt_coverage (host, area, vclass, result, detail, program, platform, source, agent, session, runs, first_at, updated_at, reason, run_id, methods, missing)
+			VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`,
+			in.Host, in.Area, in.Class, in.Result, in.Detail, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, now, in.Reason, runID, in.Methods, in.Missing)
 		if err == nil {
 			created = true
 		} else if cur, _ = find(); cur == nil {
@@ -288,16 +339,17 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 		}
 	}
 	if !created {
-		if coverageRank[in.Result] < coverageRank[cur.Result] {
+		in, keep := settleCoverage(in, cur)
+		if keep {
 			err = c.exec(`UPDATE hunt_coverage SET runs = runs + 1, updated_at = ? WHERE id = ?`, now, cur.ID)
 		} else {
 			// Keep a program that was resolved earlier when this report has none.
 			if in.Program == "" {
 				in.Program, in.Platform = cur.Program, cur.Platform
 			}
-			err = c.exec(`UPDATE hunt_coverage SET result = ?, detail = ?, reason = ?, program = ?, platform = ?, source = ?, agent = ?, session = ?,
+			err = c.exec(`UPDATE hunt_coverage SET result = ?, detail = ?, reason = ?, program = ?, platform = ?, source = ?, agent = ?, session = ?, run_id = ?, methods = ?, missing = ?,
 				runs = runs + 1, updated_at = ? WHERE id = ?`,
-				in.Result, in.Detail, in.Reason, in.Program, in.Platform, in.Source, in.Agent, in.Session, now, cur.ID)
+				in.Result, in.Detail, in.Reason, in.Program, in.Platform, in.Source, in.Agent, in.Session, runID, in.Methods, in.Missing, now, cur.ID)
 		}
 		if err != nil {
 			return nil, false, err
@@ -313,6 +365,21 @@ func RecordHuntCoverage(in HuntCoverage) (*HuntCoverage, bool, error) {
 	return row, created, nil
 }
 
+// TagHuntCoverage marks a cell a hunt run's agent just recorded as that run's.
+// host, area, class and result are the cell as it was stored; when another
+// result replaced it since, the cell is no longer the run's and stays as it is.
+func TagHuntCoverage(runID, host, area, class, result string) error {
+	if strings.TrimSpace(runID) == "" {
+		return errors.New("hunt coverage: run id is required")
+	}
+	c, err := huntCoverageDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE hunt_coverage SET run_id = ? WHERE host = ? AND area = ? AND vclass = ? AND result = ?`,
+		runID, host, area, class, result)
+}
+
 // HuntCoverageFilter narrows ListHuntCoverage.
 type HuntCoverageFilter struct {
 	// Target is one hunted domain and everything under it, as in FindingFilter.
@@ -322,6 +389,7 @@ type HuntCoverageFilter struct {
 	Result  string
 	Program string
 	Session string
+	RunID   string // cells whose current result a hunt run recorded
 	Limit   int
 	Offset  int
 }
@@ -362,6 +430,9 @@ func ListHuntCoverage(f HuntCoverageFilter) ([]*HuntCoverage, int, error) {
 	}
 	if s := strings.TrimSpace(f.Session); s != "" {
 		add("session = ?", s)
+	}
+	if id := strings.TrimSpace(f.RunID); id != "" {
+		add("run_id = ?", id)
 	}
 	wsql := strings.Join(where, " AND ")
 	total := 0

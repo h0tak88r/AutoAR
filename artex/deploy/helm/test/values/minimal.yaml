@@ -1,0 +1,9 @@
+# The required values only, on a k3d/k3s cluster: pods 10.42.0.0/16,
+# services 10.43.0.0/16, nodes 172.18.0.0/16. ReadWriteOnce sandbox volume.
+images:
+  tag: "0.8.0"
+existingSecret: artex-secrets
+sandbox:
+  clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "172.18.0.0/16"]
+networkPolicy:
+  apiServerCIDRs: ["10.43.0.1/32", "172.18.0.2/32"]

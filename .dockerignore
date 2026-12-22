@@ -35,3 +35,6 @@ Wordlists/
 *.sqlite
 *.sqlite3
 .DS_Store
+
+# The hunt engine is its own image, built from artex/ alone.
+artex/

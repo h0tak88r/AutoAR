@@ -1,0 +1,358 @@
+package server
+
+import (
+	"context"
+	"net/netip"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/scopeguard"
+)
+
+func TestBuildScopePolicy(t *testing.T) {
+	rule := func(action, kind, pattern string) db.AssetInterceptRule {
+		return db.AssetInterceptRule{Enabled: true, Action: action, Kind: kind, Pattern: pattern}
+	}
+	info := agent.SandboxRunInfo{
+		ScopeDomains: []string{"shop.example.com", "wild.example.org", "example.net"},
+		ScopeCIDRs:   []string{"198.51.100.0/24", "10.1.0.0/16", "169.254.0.0/16"},
+		DenyRules: []sandbox.DenyRule{{Kind: "exact_domain", Pattern: "admin.wild.example.org"},
+			{Kind: "fuzzy_domain", Pattern: "internal"}, {Kind: "exact_ip", Pattern: "198.51.100.7"}},
+	}
+	rules := taskRules{
+		allow: []db.AssetInterceptRule{rule("allow", "exact_domain", "shop.example.com"),
+			rule("allow", "domain_suffix", "wild.example.org"),
+			// Part of a wildcard such as api-*.example.edu: nobody approved it.
+			rule("allow", "domain_suffix", "example.edu")},
+		block: []db.AssetInterceptRule{rule("block", "fuzzy_url", "://wild.example.org"), rule("block", "fuzzy_url", ".example.net"),
+			rule("block", "fuzzy_url", "shop.example.com/legal"), rule("block", "fuzzy_ip", "198.51.100.9")},
+	}
+	pins := []*db.TargetPin{
+		{Host: "extra.example.info", Port: 443, Status: db.TargetPinActive, DecidedBy: "alice"},
+		{Host: "model.example.info", Status: db.TargetPinActive, DecidedBy: db.DecidedByTurbo},
+		{Host: "old.example.info", Status: db.TargetPinRevoked, DecidedBy: "alice"},
+		{Host: "admin.wild.example.org", Status: db.TargetPinActive, DecidedBy: "alice"},
+	}
+	p, err := buildScopePolicy("7", info, rules, pins, []string{"oast.pro"}, scopeguard.Never(netip.MustParseAddr("10.1.2.3")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		host string
+		port int
+		want bool
+	}{
+		{"shop.example.com", 443, true},
+		{"www.shop.example.com", 443, false}, // the program lists one host
+		{"example.com", 443, false},
+		{"api.wild.example.org", 443, true},
+		{"a.b.wild.example.org", 8443, true},
+		{"wild.example.org", 443, false}, // *.x does not cover x
+		{"wild.example.org", 8443, false},
+		{"admin.wild.example.org", 443, false},
+		{"internal.wild.example.org", 443, false},
+		{"notwild.example.org", 443, false},
+		{"wild.example.org.example.info", 443, false},
+		{"example.net", 443, true},
+		{"www.example.net", 443, false}, // excluded below a listed host
+		{"api-1.example.edu", 443, false},
+		{"abc.oast.pro", 443, true},
+		{"extra.example.info", 443, true},
+		{"extra.example.info", 22, false},
+		{"model.example.info", 443, false},
+		{"old.example.info", 443, false},
+		{"198.51.100.5", 443, true},
+		{"198.51.100.7", 443, false},
+		{"198.51.100.9", 443, false},
+		{"203.0.113.5", 443, false},
+		{"10.1.0.9", 80, true},
+		{"10.1.2.3", 80, false},        // this container
+		{"169.254.169.254", 80, false}, // cloud metadata, whatever the scope says
+		{"127.0.0.1", 80, false},
+	} {
+		if err := p.CheckName(context.Background(), c.host, c.port); (err == nil) != c.want {
+			t.Errorf("%s:%d: %v, want allowed=%v", c.host, c.port, err, c.want)
+		}
+	}
+	if _, hit := p.BlockedURL("https://shop.example.com/legal/a"); !hit {
+		t.Error("an excluded address was let through")
+	}
+	// The payload of an open-redirect test names an excluded host; the request does not go there.
+	if _, hit := p.BlockedURL("https://shop.example.com/go?u=https://www.example.net/"); hit {
+		t.Error("an excluded host in a query string blocked the request")
+	}
+}
+
+func TestNoHuntWithoutScopeGuard(t *testing.T) {
+	t.Setenv(envScopeGuard, "")
+	g, problem := StartScopeGuard("off", ExecPrivilege{}, "127.0.0.1:8788", ":8787")
+	if g != nil || !strings.Contains(problem, "No hunt starts without it") {
+		t.Fatalf("guard %v, problem %q", g, problem)
+	}
+	s := &Server{sandboxMode: "off"}
+	WithScopeGuard(g, problem)(s)
+	if err := s.checkSandboxReady(context.Background()); err == nil || !strings.Contains(err.Error(), "scope guard") {
+		t.Errorf("creating a hunt: %v", err)
+	}
+	e := &Engine{guardProblem: func() string { return problem }, sandboxMode: "off"}
+	e.Run(context.Background(), &Task{ID: "1"})
+	if !e.IsPaused("1") || e.Started("1") {
+		t.Error("a stored hunt was started")
+	}
+
+	t.Setenv(envScopeGuard, "off")
+	if g, problem := StartScopeGuard("off", ExecPrivilege{}, "127.0.0.1:8788"); g != nil || problem != "" {
+		t.Errorf("turned off: guard %v, problem %q", g, problem)
+	}
+	t.Setenv(envScopeGuard, "")
+	if g, problem := StartScopeGuard(sandbox.ModeRequired, ExecPrivilege{}, "127.0.0.1:8788"); g != nil || problem != "" {
+		t.Errorf("one container per hunt: guard %v, problem %q", g, problem)
+	}
+}
+
+func TestExecDropKeepsFileGroup(t *testing.T) {
+	_, args, err := execDropCommand(ExecPrivilege{Enabled: true, UID: 10001, GID: 10001, NetGID: 20003}, "npx", []string{"x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(args, " "); got != execDropArg+" 10001 20003,10001 -- npx x" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestRefusalNote(t *testing.T) {
+	if n := refusalNote(nil); n != "" {
+		t.Errorf("nothing was refused: %q", n)
+	}
+	n := refusalNote([]scopeguard.Refusal{{Host: "outside.test", Port: 80, Reason: "r"}, {Host: "outside.test", Port: 443, Reason: "r"}})
+	if strings.Count(n, "outside.test") != 1 || !strings.Contains(n, "out of scope") || !strings.Contains(n, "Do not try these hosts again") {
+		t.Errorf("got %q", n)
+	}
+}
+
+// A hunt that was paused, or a database that did not answer, says nothing about the
+// host. An agent told that it is out of scope for good would give up a target.
+func TestRefusalNoteOfAnUncheckedHost(t *testing.T) {
+	n := refusalNote([]scopeguard.Refusal{{Host: "shop.test", Reason: "this hunt is paused", Unchecked: true}})
+	if !strings.Contains(n, "shop.test: this hunt is paused") || strings.Contains(n, "out of scope") || strings.Contains(n, "final") {
+		t.Errorf("got %q", n)
+	}
+	n = refusalNote([]scopeguard.Refusal{{Host: "shop.test", Reason: "p", Unchecked: true}, {Host: "outside.test", Reason: "r"}})
+	if !strings.Contains(n, "outside.test is out of scope: r") || strings.Contains(n, "shop.test is out") {
+		t.Errorf("got %q", n)
+	}
+}
+
+// A chat agent has the same tools as a hunt's: without the guard it must not run either.
+func TestNoChatWithoutScopeGuard(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"chat","goal":"`+gateTestGoal+`"}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	g.s.chatAgent = agent.NewChatAgent(newScopeProbeProvider(), "test-model", g.m.dir, nil, 10000)
+	c, err := g.m.pg.CreateConversation("chat", "scope", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = g.m.pg.DeleteConversation(c.ID) })
+
+	g.s.scopeGuardProblem = "the scope guard could not be set up: no nft"
+	if g.s.resolveChatAgent(c) != nil {
+		t.Error("a chat got an agent")
+	}
+	if why := g.s.chatUnavailableReason(); !strings.Contains(why, "scope guard") {
+		t.Errorf("reason = %q", why)
+	}
+	task, ok := g.m.Task(id)
+	if !ok {
+		t.Fatal("no task")
+	}
+	if _, _, err := g.s.startTaskChat(task, taskChatTurn{Message: "hello"}); err == nil || !strings.Contains(err.Error(), "scope guard") {
+		t.Errorf("a message to the hunt's agent: %v", err)
+	}
+	g.s.scopeGuardProblem = ""
+	if g.s.resolveChatAgent(c) == nil {
+		t.Error("a chat got no agent although the guard is up")
+	}
+}
+
+func TestEndedHuntReachesNothing(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"end","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := scopeguard.Owner{TaskID: n}
+	p, err := g.s.scopePolicy(owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.CheckName(t.Context(), "shop.acme.test", 443); err != nil {
+		t.Errorf("the scope of a running hunt: %v", err)
+	}
+	if err := p.CheckName(t.Context(), "other.test", 443); err == nil {
+		t.Error("a host outside the scope was let through")
+	}
+	g.s.engine.paused.Store(id, true)
+	if _, err := g.s.scopePolicy(owner, nil); err == nil || !strings.Contains(err.Error(), "paused") {
+		t.Errorf("a paused hunt: %v", err)
+	}
+	g.s.engine.paused.Delete(id)
+	if err := g.m.SetTaskStatus(id, "done"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.s.scopePolicy(owner, nil); err == nil || !strings.Contains(err.Error(), "ended") {
+		t.Errorf("a finished hunt: %v", err)
+	}
+}
+
+// A retest works in the scope of the hunt that found the bug, the hosts a person
+// approved there included, also when that hunt has ended. A deleted hunt gives none.
+func TestRetestHasTheScopeOfItsHunt(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"retest","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg := g.m.pg
+	if p, ok, err := pg.ResolveTargetRequest(openTargetRow(t, pg, db.TargetScopeRef{TaskID: n}, "pay.acme.test", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
+		t.Fatalf("approve: %+v %v %v", p, ok, err)
+	}
+	fid, err := pg.AddFinding(n, 0, "idor", "another account's order", "high", "", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, conv, _, err := pg.CreateFindingRetest(t.Context(), fid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteConversation(conv.ID); _, _ = pg.DeleteFinding(fid) })
+	if err := g.m.SetTaskStatus(id, "done"); err != nil {
+		t.Fatal(err)
+	}
+	reach := func(want map[string]bool) {
+		t.Helper()
+		p, err := g.s.scopePolicy(scopeguard.Owner{ConversationID: conv.ID}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for host, ok := range want {
+			if err := p.CheckName(t.Context(), host, 443); (err == nil) != ok {
+				t.Errorf("%s: %v, want allowed=%v", host, err, ok)
+			}
+		}
+	}
+	reach(map[string]bool{"shop.acme.test": true, "pay.acme.test": true, "other.test": false})
+	// Its requests are recorded for the hunt, so that it may delete what that one made.
+	for o, want := range map[scopeguard.Owner]int64{{TaskID: n}: n, {ConversationID: conv.ID}: n, {ConversationID: conv.ID + 1000}: 0} {
+		if got := g.s.huntOf(o); got != want {
+			t.Errorf("the hunt of %s = %d, want %d", o.ID(), got, want)
+		}
+	}
+	if err := pg.DeleteTask(n); err != nil {
+		t.Fatal(err)
+	}
+	reach(map[string]bool{"shop.acme.test": false, "pay.acme.test": false})
+}
+
+// The recording proxy answers for every site with a certificate of its own.
+func TestGuardedBrowserAcceptsRecorderCertificate(t *testing.T) {
+	m := &db.MCPServer{Name: browserMCPName, Transport: "stdio", Command: "playwright-mcp",
+		Args: encodeJSON([]string{"--headless", "--proxy-server", "http://127.0.0.1:8788"}), Env: encodeJSON(map[string]string{"NODE_EXTRA_CA_CERTS": "/ca.pem"})}
+	got := guardedBrowserMCP(m)
+	if args := jsonStrSlice(got.Args); args[len(args)-1] != "--ignore-https-errors" {
+		t.Errorf("args = %q", args)
+	}
+	if strings.Contains(string(m.Args), "ignore-https-errors") {
+		t.Error("the stored server was changed")
+	}
+	m.Env = encodeJSON(map[string]string{})
+	if got := guardedBrowserMCP(m); strings.Contains(string(got.Args), "ignore-https-errors") {
+		t.Error("without the recording proxy the browser sees the site's own certificate and must check it")
+	}
+}
+
+// With example.com.br in scope too, AutoAR ends the rules for example.com with what
+// follows the host. They are still about the host: also without a request to look at.
+func TestScopePolicyHostRulesWithAnEnd(t *testing.T) {
+	rule := func(action, kind, pattern string) db.AssetInterceptRule {
+		return db.AssetInterceptRule{Enabled: true, Action: action, Kind: kind, Pattern: pattern}
+	}
+	p, err := buildScopePolicy("7", agent.SandboxRunInfo{ScopeDomains: []string{"example.com", "example.com.br"}},
+		taskRules{allow: []db.AssetInterceptRule{rule("allow", "domain_suffix", "example.com"), rule("allow", "exact_domain", "example.com.br")},
+			block: []db.AssetInterceptRule{rule("block", "fuzzy_url", "://example.com/"), rule("block", "fuzzy_url", "://example.com:")}}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"example.com": false, "www.example.com": true, "example.com.br": true} {
+		for _, port := range []int{0, 22, 443} {
+			if err := p.CheckName(t.Context(), host, port); (err == nil) != want {
+				t.Errorf("%s:%d: %v, want allowed=%v", host, port, err, want)
+			}
+		}
+	}
+	if p.BlockedURL != nil {
+		if _, hit := p.BlockedURL("https://www.example.com/go?u=https://example.com/"); hit {
+			t.Error("an excluded host in a query string blocked the request")
+		}
+	}
+}
+
+// Of the hosts the guard refuses, one that an allow rule covers is put to the
+// operator, once and without a call that waits; approved, it is in scope.
+func TestRefusedHostOfAPatternIsPutToTheOperator(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"ask","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []string{`{"enabled":true,"action":"allow","kind":"domain_suffix","pattern":"pattern.test"}`, `{"enabled":true,"action":"block","kind":"exact_domain","pattern":"no.pattern.test"}`} {
+		if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", r); code >= 300 {
+			t.Fatalf("rule %s: %d %v", r, code, out)
+		}
+	}
+	owner, asks := scopeguard.Owner{TaskID: n}, &scopeAsks{}
+	var refused []scopeguard.Refusal
+	for _, r := range []scopeguard.Refusal{
+		{Host: "api-1.pattern.test", Port: 443}, {Host: "api-1.pattern.test", Port: 443},
+		{Host: "no.pattern.test", Port: 443}, {Host: "attacker.test", Port: 80}, {Host: "203.0.113.9", Port: 80},
+		{Host: "api-2.pattern.test", Port: 443, Background: true},
+	} {
+		refused = append(refused, r)
+		g.s.askForHost(asks, owner, r)
+	}
+	pending, err := g.m.pg.ListPendingIntercepts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, p := range pending {
+		if p.TaskID != nil && *p.TaskID == id {
+			found++
+			if !strings.Contains(p.Reason, "api-1.pattern.test") {
+				t.Errorf("asked about %q", p.Reason)
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("%d requests, want 1", found)
+	}
+	note := asks.note(owner, refused)
+	final, open, _ := strings.Cut(note, "[Scope guard] Nothing was sent to ")
+	if strings.Contains(final, "api-1.") || !strings.Contains(final, "attacker.test") || !strings.HasPrefix(open, "api-1.pattern.test") {
+		t.Errorf("note: %s", note)
+	}
+}
