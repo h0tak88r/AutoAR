@@ -310,6 +310,15 @@ func (s *Server) brainstormSnapshot(ctx context.Context, t *Task) (agent.Dreamer
 	if err != nil || len(nodes) == 0 {
 		return out, seen, err
 	}
+	limits, err := t.Store.ListConstraints()
+	if err != nil {
+		return out, nil, err
+	}
+	var rules strings.Builder
+	for _, c := range limits {
+		rules.WriteString(c.Kind + ": " + c.Text + "\n")
+	}
+	out.Limits = chatbridge.SafeText(rules.String(), secrets, brainstormLimitsRunes)
 	for _, n := range nodes {
 		text := n.Text
 		for _, secret := range secrets {
@@ -329,7 +338,10 @@ func (s *Server) brainstormSnapshot(ctx context.Context, t *Task) (agent.Dreamer
 	return out, seen, nil
 }
 
-const brainstormNodeRunes = 1000
+const (
+	brainstormNodeRunes   = 1000
+	brainstormLimitsRunes = 8000
+)
 
 // dreamerWritebacks routes each candidate of a published review to its
 // write-back, chosen when the lead is produced from the candidate's own kind:
