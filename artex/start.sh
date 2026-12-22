@@ -88,11 +88,12 @@ trap forward INT TERM
 
 # Commands the agents started outlive a crash of artex, and the new run neither knows
 # nor stops them: it starts the same work again. In AutoAR's image nothing but agent
-# commands runs as uid 10001.
+# commands runs as uid 10001 or, one per hunt and chat, from 268435456 up.
 stop_leftovers() {
 	[ -n "${AUTOAR_URL:-}" ] && [ -d /proc/self ] || return 0
 	for p in /proc/[0-9]*; do
-		if grep -qs '^Uid:[[:space:]]*10001[[:space:]]' "$p/status"; then kill -KILL "${p#/proc/}" 2>/dev/null; fi
+		uid=$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "$p/status" 2>/dev/null)
+		if [ "${uid:-0}" -eq 10001 ] || [ "${uid:-0}" -ge 268435456 ]; then kill -KILL "${p#/proc/}" 2>/dev/null; fi
 	done
 }
 

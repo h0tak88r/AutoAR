@@ -45,16 +45,20 @@ const guardBinDir = "/app/guard-bin"
 // scopeGuardFor is the running guard, for the places that start agent processes.
 var scopeGuardFor atomic.Pointer[scopeguard.Guard]
 
+// ScopeGuardWanted reports whether hunts are to run behind the guard.
+func ScopeGuardWanted(sandboxMode string) bool {
+	return sandboxMode != sandbox.ModeRequired && !strings.EqualFold(strings.TrimSpace(os.Getenv(envScopeGuard)), "off")
+}
+
 // StartScopeGuard installs the guard before the server starts. It returns no
 // guard when none is needed: under ARTEX_SANDBOX=required each task has a network
 // of its own, and ARTEX_SCOPE_GUARD=off is the operator's decision. problem says
 // why the guard is not up although it should be; no hunt may start then.
 func StartScopeGuard(sandboxMode string, p ExecPrivilege, proxyAddr string, ports ...string) (g *scopeguard.Guard, problem string) {
-	if sandboxMode == sandbox.ModeRequired {
-		return nil, ""
-	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(envScopeGuard)), "off") {
-		log.Printf("[scope] WARNING: %s=off: agent commands can reach every host, in scope or not", envScopeGuard)
+	if !ScopeGuardWanted(sandboxMode) {
+		if sandboxMode != sandbox.ModeRequired {
+			log.Printf("[scope] WARNING: %s=off: agent commands can reach every host, in scope or not", envScopeGuard)
+		}
 		return nil, ""
 	}
 	cfg := scopeguard.Config{UID: p.UID, GID: p.GID}
@@ -127,6 +131,7 @@ func (s *Server) startScopeGuard() {
 		log.Print("[scope] no noise profile is set: the guard keeps to the rate of \"balanced\"")
 	}
 	removeLeftBrowserDirs() // the guard's start has ended their processes
+	sourceHunt.Store(s.m.PG().RetestSourceTask)
 	never := scopeguard.Never(s.ownAddrs()...)
 	g.SetHooks(scopeguard.Hooks{
 		Policy: func(o scopeguard.Owner) (*sandbox.EgressPolicy, error) { return s.scopePolicy(o, never) },
@@ -156,9 +161,11 @@ func (s *Server) startScopeGuard() {
 				log.Printf("[scope] no network for the commands of %s: %v", o.ID(), err)
 				return nil
 			}
-			env := []string{envExecNetGID + "=" + execIDString(gid)}
-			if home := runHome(o, gid); home != "" {
-				env = append(env, envExecHome+"="+home)
+			run := s.execPriv.forOwner(o)
+			env := []string{envExecNetGID + "=" + execIDString(gid), envExecUID + "=" + execIDString(run.UID),
+				envExecFileGIDs + "=" + execIDList(run.fileGroups())}
+			if run.Home != "" {
+				env = append(env, envExecHome+"="+run.Home)
 			}
 			if _, err := os.Stat(filepath.Join(guardBinDir, "nmap")); err == nil {
 				env = append(env, envScanProxy+"=socks5h://"+g.ProxyAddr().String(), "PATH="+guardBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))

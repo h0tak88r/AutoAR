@@ -66,7 +66,7 @@ type confinedFileTool struct {
 	run  func(*workRoot, json.RawMessage, *actool.ToolContext) (actool.Result, error)
 }
 
-func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	dir := ""
 	if tc != nil {
 		dir = tc.WorkingDir
@@ -78,7 +78,7 @@ func (t *confinedFileTool) Call(_ context.Context, in json.RawMessage, tc *actoo
 	)
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
-	idErr := RunAsFileToolIdentity(func() {
+	idErr := RunAsRunIdentity(ctx, func() {
 		w, oerr := openWorkRoot(t.base, dir)
 		if oerr != nil {
 			res = actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), oerr))

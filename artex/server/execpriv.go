@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +56,12 @@ type ExecPrivilege struct {
 	NetGID uint32
 	// Home, set along with NetGID, replaces the shared executor home (runhome.go).
 	Home string
+	// PerRun gives every hunt and every chat a user and folders of its own
+	// (runowner.go). It is set when the scope guard is to be on.
+	PerRun bool
+	// FileGID, set along with NetGID, is the group of the run's folders, and
+	// SourceGID that of the hunt whose finding the run tests again.
+	FileGID, SourceGID uint32
 	// Tag, when set, is one more group of a process and all its children, by
 	// which killTagged finds them (run_browser.go).
 	Tag uint32
@@ -70,8 +77,10 @@ func (p ExecPrivilege) forOwner(o scopeguard.Owner) ExecPrivilege {
 	if g := scopeGuardFor.Load(); g != nil && p.Enabled {
 		if gid, err := g.GID(o); err == nil {
 			p.NetGID = gid
-			if !o.Browser { // it has the hunt's ID, and a directory of its own
-				p.Home = runHome(o, gid)
+			p.UID, _ = o.UID()
+			if !o.Browser { // it needs none of the hunt's files, and has a directory of its own
+				p.FileGID, p.SourceGID = p.UID, sourceGID(o)
+				p.Home = runHome(o)
 			}
 		}
 	}
@@ -83,7 +92,18 @@ func (p ExecPrivilege) groups() (uint32, []uint32) {
 	if p.NetGID == 0 {
 		return p.GID, []uint32{p.GID}
 	}
-	return p.NetGID, []uint32{p.NetGID, p.GID}
+	return p.NetGID, append(append([]uint32{p.NetGID}, p.fileGroups()...), p.GID)
+}
+
+// fileGroups are the groups of the hunts whose folders a process may enter.
+func (p ExecPrivilege) fileGroups() []uint32 {
+	var out []uint32
+	for _, g := range []uint32{p.FileGID, p.SourceGID} {
+		if g != 0 {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // ResolveExecPrivilege turns the -exec-uid and -exec-gid options into an
@@ -131,6 +151,15 @@ func logExecOnce(format string, args ...any) {
 // execIDString renders an executor id for the environment and the shim arguments.
 func execIDString(id uint32) string { return strconv.FormatUint(uint64(id), 10) }
 
+// execIDList renders ids separated by commas.
+func execIDList(ids []uint32) string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = execIDString(id)
+	}
+	return strings.Join(out, ",")
+}
+
 // WithSharedBrowser turns the shared browser on or off (sharedbrowser.go). Off
 // keeps the previous behavior: each agent run's browser MCP launches its own
 // private headless browser.
@@ -169,13 +198,10 @@ func execDropCommand(p ExecPrivilege, command string, args []string) (string, []
 	if err != nil {
 		return "", nil, fmt.Errorf("locate the server binary for the privilege drop: %w", err)
 	}
-	gids := execIDString(p.GID)
-	if p.NetGID != 0 {
-		gids = execIDString(p.NetGID) + "," + gids
-	}
+	_, groups := p.groups() // the primary one comes first
 	if p.Tag != 0 {
-		gids += "," + execIDString(p.Tag)
+		groups = append(groups, p.Tag)
 	}
-	out := []string{execDropArg, execIDString(p.UID), gids, "--", command}
+	out := []string{execDropArg, execIDString(p.UID), execIDList(groups), "--", command}
 	return self, append(out, args...), nil
 }

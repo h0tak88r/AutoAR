@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/scopeguard"
 )
 
 type procEntry struct {
@@ -121,7 +122,42 @@ func findLocalTaskProcs(taskDir string, priv ExecPrivilege) (pids, groups []int)
 	if dir == "" {
 		return nil, nil
 	}
+	if priv.PerRun {
+		id, _ := strconv.ParseInt(filepath.Base(dir), 10, 64)
+		uid, ok := scopeguard.Owner{TaskID: id}.UID()
+		if !ok {
+			return nil, nil
+		}
+		return selectUserProcs(readProcTable(), os.Getpid(), syscall.Getpgrp(), int(uid))
+	}
 	return selectTaskProcs(readProcTable(), os.Getpid(), syscall.Getpgrp(), dir, priv)
+}
+
+// selectUserProcs picks the live processes of uid, the user of one hunt
+// (runowner_unix.go), and the process groups that hold no others. A process
+// cannot change its user, so none escapes this.
+func selectUserProcs(procs []procEntry, self, selfPGID, uid int) (pids, groups []int) {
+	whole := map[int]bool{}
+	for _, p := range procs {
+		if p.isZombie() {
+			continue
+		}
+		own := p.pid != self && p.hasUID(uid)
+		if own {
+			pids = append(pids, p.pid)
+		}
+		if p.pgrp > 1 && p.pgrp != selfPGID {
+			if ok, known := whole[p.pgrp]; !known || ok {
+				whole[p.pgrp] = own
+			}
+		}
+	}
+	for g, ok := range whole {
+		if ok {
+			groups = append(groups, g)
+		}
+	}
+	return pids, groups
 }
 
 // resolveTaskDir returns taskDir as an absolute path with symlinks resolved, the
@@ -140,8 +176,8 @@ func resolveTaskDir(taskDir string) string {
 	return abs
 }
 
-// selectTaskProcs picks the processes of one task from a process table. In
-// local mode every task runs as the same executor uid, so the uid alone cannot
+// selectTaskProcs picks the processes of one task from a process table where all
+// tasks share the executor's user (without the scope guard). In that mode every task runs as the same executor uid, so the uid alone cannot
 // tell the tasks apart. Walking down from the server, the first process that
 // names a task decides the owner of its whole subtree: its agent.ExecTaskEnv
 // variable, which the planner and the worker put in the environment of every

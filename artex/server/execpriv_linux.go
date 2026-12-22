@@ -4,7 +4,11 @@ package server
 
 import (
 	"fmt"
+	"os"
+	"runtime"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // prSetNoNewPrivs is PR_SET_NO_NEW_PRIVS from linux/prctl.h. With the flag set, execve
@@ -24,3 +28,18 @@ func setNoNewPrivileges() error {
 // setNoNewPrivsFn is the step the executor shims run before they drop identity. A
 // variable so a test can make it fail.
 var setNoNewPrivsFn = setNoNewPrivileges
+
+// chmodForGroup sets the mode of f, whose group is gid. The kernel drops the
+// setgid bit when the caller is not in that group, so the thread joins it for the
+// call: the server's container does not have the capability to go without.
+func chmodForGroup(f *os.File, gid int, mode os.FileMode) error {
+	if mode&os.ModeSetgid == 0 {
+		return f.Chmod(mode)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	old, _ := unix.SetfsgidRetGid(gid)
+	err := f.Chmod(mode)
+	_, _ = unix.SetfsgidRetGid(old)
+	return err
+}
