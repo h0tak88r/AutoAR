@@ -867,7 +867,7 @@ func runTests(job docJob) (retErr error) {
 		return
 	}
 
-	// persist artifact for AI triage
+	// keep the full results on disk; the message below names the file
 	outDir := filepath.Join(utils.GetResultsDir(), "global-subdomains", "api-tests")
 	_ = os.MkdirAll(outDir, 0o755)
 	fname := fmt.Sprintf("%s-%d.json", sanitize(host), time.Now().Unix())
@@ -985,6 +985,6 @@ func notifyDiscord(host string, job docJob, total, tested, accessible, bypassed,
 		}
 		fmt.Fprintf(&b, "• `%s %s` → %d (%dB)%s `%s`\n", s.Method, s.Path, s.Status, s.Len, tag, s.Sample)
 	}
-	fmt.Fprintf(&b, "Full results: `new-results/global-subdomains/api-tests/%s` (AI triage pending)", fname)
+	fmt.Fprintf(&b, "Full results: `new-results/global-subdomains/api-tests/%s`", fname)
 	utils.SendMonitorWebhook(b.String())
 }

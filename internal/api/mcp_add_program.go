@@ -67,7 +67,7 @@ func scopeBase(entry string) string { return strings.TrimPrefix(entry, "*.") }
 func mcpAddProgram(in addProgramInput) map[string]any {
 	handle := strings.TrimSpace(in.Handle)
 	platform := strings.ToLower(strings.TrimSpace(in.Platform))
-	// "h1 acme" is the label form the dashboard, triage and list_findings use.
+	// "h1 acme" is the label form the dashboard and list_findings use.
 	if strings.Contains(handle, " ") {
 		if pl, pr := db.ProgramOf(handle); pl != "other" && pr != "" {
 			handle = pr

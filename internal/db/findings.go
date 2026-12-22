@@ -35,9 +35,9 @@ type Finding struct {
 	FirstSeen int64   `json:"first_seen"`
 	UpdatedAt int64   `json:"updated_at"`
 
-	// Scan provenance. FKey is the scanner hit's stable identity (the same
-	// key the AI triage engine stores its verdict under), so one finding =
-	// one hit across every scan that sees it, and the AI label joins on it.
+	// Scan provenance. FKey is the scanner hit's stable identity (its judgement
+	// is stored under the same key, see triage.go), so one finding = one hit
+	// across every scan that sees it, and what was said about it joins on it.
 	FKey       string `json:"fkey,omitempty"`
 	ScanID     string `json:"scan_id,omitempty"`
 	Module     string `json:"module,omitempty"` // nuclei | zerodays | misconfig | dns-takeover | …
@@ -70,11 +70,7 @@ type Finding struct {
 	// (which account to submit from); not stored — the API fills it in.
 	ProgramAccounts []string `json:"program_accounts,omitempty"`
 
-	AI *FindingAI `json:"ai,omitempty"` // nil = never reviewed by the AI
-
-	// Validation is the AI agent's tool-backed check (finding_validations),
-	// attached by the API layer; nil = never sent to the agent.
-	Validation *FindingValidation `json:"validation,omitempty"`
+	AI *FindingAI `json:"ai,omitempty"` // nil = nobody judged it
 
 	// CommentCount is the number of thread comments, attached by the API layer
 	// for the list badge; 0 when none or not attached.
@@ -85,11 +81,12 @@ type Finding struct {
 	Collab *FindingCollab `json:"collab,omitempty"`
 }
 
-// FindingAI is the AI review of a finding (ai_triage row joined on FKey).
+// FindingAI is the stored judgement of a finding (its ai_triage row, joined on
+// FKey): the hunt's that found it, a person's, or an AI review's from before.
 type FindingAI struct {
 	Verdict      string `json:"verdict"` // true_positive | likely | needs_manual_review | false_positive
 	Confidence   int    `json:"confidence"`
-	Severity     string `json:"severity,omitempty"` // the model's assessed severity
+	Severity     string `json:"severity,omitempty"` // the reviewer's
 	Reason       string `json:"reason,omitempty"`
 	Status       string `json:"status"` // done | error | human
 	Error        string `json:"error,omitempty"`
@@ -104,7 +101,7 @@ type FindingAI struct {
 	ReplayStatus int    `json:"replay_status,omitempty"`
 	UpdatedAt    int64  `json:"updated_at,omitempty"`
 	HasReport    bool   `json:"has_report"`
-	ReportMD     string `json:"report_md,omitempty"` // the AI's draft; only on GetFinding
+	ReportMD     string `json:"report_md,omitempty"` // the AI review's draft; only on GetFinding
 }
 
 // FindingFilter narrows ListFindings.
@@ -154,7 +151,7 @@ type FindingFilter struct {
 
 const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.owner, f.reproduction_count`
 
-// The AI review joined onto a finding. ai_triage is created alongside
+// The stored judgement joined onto a finding. ai_triage is created alongside
 // findings (see findingDB) so the join never meets a missing table.
 const findingAICols = `COALESCE(t.id, ''), COALESCE(t.verdict, ''), COALESCE(t.confidence, 0), COALESCE(t.ai_severity, ''),
 	COALESCE(t.reason, ''), COALESCE(t.status, ''), COALESCE(t.error, ''), COALESCE(t.reportable, 0), COALESCE(t.scope, ''),
@@ -167,9 +164,9 @@ const findingFrom = ` FROM findings f LEFT JOIN ai_triage t ON f.fkey <> '' AND 
 // findingEffectiveVerdict is one verdict per finding, the operator first:
 // an explicit label (human_verdict); else what the workflow status says — a
 // finding moved to validated … resolved, dup or wontfix is a confirmed bug,
-// rejected is not; else, for an untouched (discovered) finding, the model's
-// verdict. The AI filters, the counts and the row pill all use it, so a
-// submitted finding the AI never saw no longer sits under "Not reviewed".
+// rejected is not; else, for an untouched (discovered) finding, the hunt's or
+// the old AI review's verdict. The filters, the counts and the row pill all use
+// it, so a submitted finding nobody reviewed does not sit under "Not reviewed".
 const findingEffectiveVerdict = `CASE
 	WHEN COALESCE(t.human_verdict, '') <> '' THEN t.human_verdict
 	WHEN f.status IN ('validated', 'drafted', 'approved', 'submitted', 'resolved', 'dup', 'wontfix') THEN 'true_positive'

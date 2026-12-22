@@ -6,7 +6,7 @@
  // bare `hidden` attribute does not.
  // Member-restricted views: Settings and Money Management. Members see every
 // other page and use every feature on it — scans (they stop, edit and delete
-// any), Findings, triage, Programs, Platforms, assets, CVE Radar, Monitor, R2,
+// any), Findings, Programs, Platforms, assets, CVE Radar, Monitor, R2,
 // Report Templates, Tasks, Coverage, Blind XSS (captured cookies and storage
 // masked) and the AI agent. An admin's private scans, and everything that
 // came from them, never reach a member. Settings is hidden from members
@@ -39,7 +39,7 @@ function applyRoleNav(me) {
  'nav-group-system', 'nav-section-workspace', 'nav-programs', 'discovered-assets-panel'].forEach((id) => show(document.getElementById(id), true));
  // Re-show the views an earlier build hid from members, then hide the
  // member-hidden ones for a non-admin.
- ['targets', 'cve-radar', 'ports', 'triage', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
+ ['targets', 'cve-radar', 'ports', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
  // Pinned entries are copies, drawn before the role was known.
  if (window.SidebarCustomize) window.SidebarCustomize.renderPinned();

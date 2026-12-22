@@ -169,11 +169,11 @@ func newPublicTransport(tr *http.Transport, proxyFunc func(*http.Request) (*url.
 //
 // The SSRF-guarded transport is additionally wrapped by the process-wide noise
 // governor (noisegov), so every outbound request this client makes — the "http"
-// hunt capability's requests, the triage PoC replayer, and the JS/API/URL
-// monitors — is per-host rate-limited, in-flight capped, jittered, and backed
-// off on 429/503. Governance sits below the redirect handling, so each redirect
-// hop is throttled too. Loopback/private hosts are not governed (and are also
-// refused by the SSRF guard), so local development is unaffected.
+// hunt capability's requests and the JS/API/URL monitors — is per-host
+// rate-limited, in-flight capped, jittered, and backed off on 429/503.
+// Governance sits below the redirect handling, so each redirect hop is throttled
+// too. Loopback/private hosts are not governed (and are also refused by the SSRF
+// guard), so local development is unaffected.
 func NewPublicHTTPClient(timeout time.Duration) *http.Client {
 	return newPublicHTTPClient(timeout, NewPublicTransport())
 }

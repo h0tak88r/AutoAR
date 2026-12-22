@@ -115,6 +115,34 @@ func pocdayStatusPayload(limit int) gin.H {
 	}
 }
 
+// pocdayAutoRaceStatus is the radar page's view of the backlog. "enabled" is
+// always false: scheduled races were removed.
+func pocdayAutoRaceStatus() gin.H {
+	counts, _ := db.CountPoCCVEsByRunState()
+	if counts == nil {
+		counts = map[string]int{}
+	}
+	return gin.H{"enabled": false, "poc_by_state": counts}
+}
+
+// PUT /api/pocday/settings {approval}.
+func apiPocdaySettings(c *gin.Context) {
+	var body struct {
+		Approval *bool `json:"approval"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil || body.Approval == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "send approval"})
+		return
+	}
+	onOff := map[bool]string{true: "on", false: "off"}[*body.Approval]
+	if err := db.SetSetting(cveScanApprovalKey, onOff); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	audit(c, "pocday.approval", "", onOff)
+	c.JSON(http.StatusOK, pocdayAutoRaceStatus())
+}
+
 // GET /api/pocday — pipeline state.
 func apiPocdayStatus(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))

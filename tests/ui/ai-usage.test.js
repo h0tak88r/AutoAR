@@ -35,7 +35,7 @@ const BASE = {
     all: { calls: 40, errors: 2, prompt_tokens: 40000, cache_hit_tokens: 20000, completion_tokens: 8000, cost_usd: 0.0315, unpriced_calls: 0 },
   },
   daily: [day('2026-10-16', 37, 0.0294), day('2026-10-17', 3, 0.0021)],
-  by_feature: [{ key: 'triage', calls: 30, errors: 2, prompt_tokens: 30000, cache_hit_tokens: 15000, completion_tokens: 6000, cost_usd: 0.025 }],
+  by_feature: [{ key: 'agent', calls: 30, errors: 2, prompt_tokens: 30000, cache_hit_tokens: 15000, completion_tokens: 6000, cost_usd: 0.025 }],
   tracking_since: 1792195200,
   pricing: { source: 'x', checked: '2026-10-17', peak_now: false, now: { cache_hit: 0.003, cache_miss: 0.15, output: 0.6 } },
   balance: { available: true, infos: [{ currency: 'USD', total: '9.87', granted: '0.00', topped_up: '9.87' }] },
@@ -58,7 +58,7 @@ test('renders tiles, balance, chart and feature breakdown', () => {
   assert.ok(html.includes('$0.0021'), 'today');
   assert.ok(html.includes('$0.0315'), '30 days');
   assert.ok(html.includes('$9.87'), 'live balance');
-  assert.ok(html.includes('AI Triage') && html.includes('(2 failed)'));
+  assert.ok(html.includes('AI Agent') && html.includes('(2 failed)'));
   assert.equal((html.match(/class="au-col"/g) || []).length, 2, 'one hover column per day');
   assert.ok(html.includes('<details class="au-details"><summary>Daily table'), 'table view exists');
   assert.match(els['ai-usage-meta'].textContent, /off-peak now: \$0\.15 in \/ \$0\.6 out per 1M/);

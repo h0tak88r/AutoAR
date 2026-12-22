@@ -17,7 +17,6 @@
   let renderedFor = null; // session whose history is in #agent-messages
   let turns = 0; // messages rendered for that session
   let sessions = []; // last /sessions response
-  let prefill = ''; // text handed over by openAgentWith()
 
   const SUGGESTIONS = [
     'Which findings are waiting on me, and what does each one still need before I can submit it?',
@@ -326,29 +325,8 @@
     wireOnce();
     if (renderedFor !== sessionId) await showSession(sessionId);
     loadSessionList();
-    if (prefill) {
-      const input = $('agent-input');
-      if (input) {
-        input.value = prefill;
-        grow(input);
-        input.focus();
-        input.setSelectionRange(input.value.length, input.value.length);
-      }
-      prefill = '';
-    }
-  }
-
-  // Open the agent on a fresh chat with a drafted question (not sent): the
-  // owner reads and edits it first.
-  function openAgentWith(text) {
-    prefill = String(text || '');
-    sessionId = newId();
-    remember();
-    renderedFor = null;
-    window.navigateTo('ai-agent');
   }
 
   window.loadAgentPage = loadAgentPage;
-  window.openAgentWith = openAgentWith;
-  window.AgentPage = { loadAgentPage, openAgentWith, fmt, exportName, fileFromDisposition };
+  window.AgentPage = { loadAgentPage, fmt, exportName, fileFromDisposition };
 })();

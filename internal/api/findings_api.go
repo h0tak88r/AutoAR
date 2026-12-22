@@ -18,7 +18,7 @@ import (
 // Findings pipeline endpoints + the weekly bounty digest.
 
 // apiListFindings (GET /api/findings) — the merged Findings list: every
-// finding with its AI review joined. Filters: status, platform, program
+// finding with its verdict joined. Filters: status, platform, program
 // (handle, or "__none__"), report (1 = has a link, 0 = none), closed (0 =
 // leave out rejected / dup / wontfix unless status asks), ai, severity,
 // module, scan_id, target (one hunted domain and everything under it), q,
@@ -53,7 +53,6 @@ func apiListFindings(c *gin.Context) {
 	if rows == nil {
 		rows = []*db.Finding{}
 	}
-	attachValidations(rows...)
 	attachProgramURLs(rows...)
 	attachCommentCounts(rows...)
 	attachCollabs(rows...)

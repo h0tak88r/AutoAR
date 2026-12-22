@@ -19,8 +19,8 @@ package api
 //  6. official templates also get a full-corpus sweep later, when the global
 //     slot is free (the bridge tick launches it).
 //
-// Hits land in Findings (race-pass scans are ingested first) with the AI
-// review, plus the race-pass drafts and Discord alert. Nothing is submitted.
+// Hits land in Findings (race-pass scans are ingested first), plus the race-pass
+// drafts and Discord alert. Nothing is submitted.
 // CVEs without a template yet are retried for pocdayRetryTTL.
 //
 // Kill switch: POCDAY=off (whole pipeline). Runs start only by hand (Race,
@@ -150,7 +150,9 @@ func pocdayQueueSnapshot() (current string, queued []string) {
 }
 
 func pocdayWorker() {
-	// Only a panic out of the loop needs this (see fvWorker).
+	// Only a panic out of the loop needs this: on a normal exit the flag is
+	// already off, and clearing it again could disown a worker an enqueue
+	// started in between (two workers would then run at once).
 	exited := false
 	defer func() {
 		if !exited {

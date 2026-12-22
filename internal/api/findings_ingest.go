@@ -1,8 +1,7 @@
 package api
 
-// Scan → Findings ingestion. When a scan finishes, its vulnerability hits
-// become findings (one per hit across scans, keyed like the AI review), then
-// the triage engine reviews the ones at or above the configured severity.
+// Scan → Findings ingestion: a scan's vulnerability hits become findings, one
+// per hit across scans. findings_import.go says when.
 //
 // Only confirmed-vulnerability modules feed Findings: nuclei, zerodays,
 // misconfig, DNS takeover/dangling, secrets/exposure, dalfox/sqlmap,
@@ -12,18 +11,26 @@ package api
 // stay on the scan page.
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/triage"
 )
 
-const maxNewFindingsPerScan = 2000
+const (
+	maxNucleiHitsPerScan  = 50000 // read, after the severity filter
+	maxNewFindingsPerScan = 2000
+)
 
 // ingestableVulnFile reports whether a non-nuclei result file holds
 // confirmed findings (as opposed to candidates to test).
@@ -91,8 +98,8 @@ func moduleOf(file, module string) string {
 	return strings.TrimSuffix(n, filepath.Ext(n))
 }
 
-// findingFromRow turns one parsed (non-nuclei) result row into a triage
-// finding. ok is false for rows with nothing to identify.
+// findingFromRow turns one parsed (non-nuclei) result row into a scanner hit.
+// ok is false for rows with nothing to identify.
 func findingFromRow(scanID string, r parsedFinding) (triage.Finding, bool) {
 	title := strings.TrimSpace(firstNonEmptyStr(r.Finding, r.CategoryName))
 	target := strings.TrimSpace(firstNonEmptyStr(r.Target, r.Path))
@@ -105,9 +112,7 @@ func findingFromRow(scanID string, r parsedFinding) (triage.Finding, bool) {
 	}
 	sev := triage.NormalizeSeverity(r.Severity)
 	if sev == "unknown" || sev == "" {
-		// Confirmed-vuln modules rarely grade themselves; medium puts them in
-		// front of the AI, which assigns its own severity.
-		sev = "medium"
+		sev = "medium" // confirmed-vuln modules rarely grade themselves
 	}
 	f := triage.Finding{
 		ScanID: scanID, TemplateID: module + ":" + slugify(title, 80), Name: clipStr(title, 200),
@@ -119,7 +124,7 @@ func findingFromRow(scanID string, r parsedFinding) (triage.Finding, bool) {
 	}
 	if len(r.Raw) > 0 {
 		if b, err := json.Marshal(r.Raw); err == nil {
-			f.Response = clipStr(string(b), 6000) // the module's own record, shown to the AI as evidence
+			f.Response = clipStr(string(b), 6000) // the module's own record is the evidence
 		}
 	}
 	if cve := db.FirstCVE(title, r.Context, r.Value); cve != "" {
@@ -128,10 +133,93 @@ func findingFromRow(scanID string, r parsedFinding) (triage.Finding, bool) {
 	return f, true
 }
 
-// ingestScanFindings records a finished scan's vulnerability hits as
-// findings and returns them (for the AI review). includeInfo also takes
+func isNucleiResultFile(a *db.ScanArtifact) bool {
+	name := strings.ToLower(filepath.Base(a.FileName))
+	if !strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".jsonl") {
+		return false
+	}
+	return strings.Contains(name, "nuclei") || strings.EqualFold(a.Module, "nuclei")
+}
+
+// openArtifact returns a reader for an indexed result file: the local copy
+// when present, else the R2 object (size-capped).
+func openArtifact(scanID string, a *db.ScanArtifact) (io.ReadCloser, error) {
+	for _, p := range []string{a.LocalPath, filepath.Join(getScanResultsDir(scanID), filepath.Base(a.FileName))} {
+		if p == "" {
+			continue
+		}
+		if f, err := os.Open(p); err == nil {
+			return f, nil
+		}
+	}
+	if a.R2Key == "" || !r2storage.IsEnabled() {
+		return nil, fmt.Errorf("%s: not available locally or in R2", a.FileName)
+	}
+	if a.SizeBytes > 512<<20 {
+		return nil, fmt.Errorf("%s: too large to read from R2 (%d bytes)", a.FileName, a.SizeBytes)
+	}
+	b, err := r2storage.GetObjectBytes(a.R2Key)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+// collectScanFindings streams a scan's nuclei result files (JSONL or a JSON
+// array) and returns the findings at or above minSeverity.
+func collectScanFindings(scanID, minSeverity string) ([]triage.Finding, error) {
+	arts, err := db.ListScanArtifacts(scanID)
+	if err != nil {
+		return nil, err
+	}
+	minRank := triage.SeverityRank(minSeverity)
+	seen := map[string]bool{}
+	var out []triage.Finding
+	keep := func(line []byte) {
+		f, ok := triage.ParseNucleiLine(line, scanID)
+		if !ok || triage.SeverityRank(f.Severity) < minRank || seen[f.Key()] || len(out) >= maxNucleiHitsPerScan {
+			return
+		}
+		seen[f.Key()] = true
+		out = append(out, f)
+	}
+	files := map[string]bool{}
+	for _, a := range arts {
+		if a == nil || !isNucleiResultFile(a) || files[filepath.Base(a.FileName)] {
+			continue
+		}
+		files[filepath.Base(a.FileName)] = true
+		rc, err := openArtifact(scanID, a)
+		if err != nil {
+			log.Printf("[findings] %s: %v", scanID, err)
+			continue
+		}
+		br := bufio.NewReaderSize(rc, 64<<10)
+		if first, _ := br.Peek(1); len(first) == 1 && first[0] == '[' {
+			var arr []json.RawMessage
+			if json.NewDecoder(io.LimitReader(br, 512<<20)).Decode(&arr) == nil {
+				for _, item := range arr {
+					keep(item)
+				}
+			}
+		} else {
+			sc := bufio.NewScanner(br)
+			sc.Buffer(make([]byte, 64<<10), 16<<20)
+			for sc.Scan() {
+				if line := bytes.TrimSpace(sc.Bytes()); len(line) > 0 {
+					keep(line)
+				}
+			}
+		}
+		rc.Close()
+	}
+	return out, nil
+}
+
+// ingestScanFindings records a scan's vulnerability hits as findings and returns
+// how many it holds and how many of them are new. includeInfo also takes
 // info-level nuclei detections, which are skipped by default.
-func ingestScanFindings(scanID string, includeInfo bool) ([]triage.Finding, int, error) {
+func ingestScanFindings(scanID string, includeInfo bool) (hits, created int) {
 	minSev := "low"
 	if includeInfo {
 		minSev = "info"
@@ -164,8 +252,6 @@ func ingestScanFindings(scanID string, includeInfo bool) ([]triage.Finding, int,
 		}
 	}
 
-	created := 0
-	var kept []triage.Finding
 	for _, f := range all {
 		if created >= maxNewFindingsPerScan {
 			break
@@ -192,43 +278,9 @@ func ingestScanFindings(scanID string, includeInfo bool) ([]triage.Finding, int,
 		if isNew {
 			created++
 		}
-		kept = append(kept, f)
+		hits++
 	}
-	return kept, created, nil
-}
-
-// findingForReview rebuilds the triage finding behind a stored finding. Scan
-// findings carry it as evidence JSON; manual ones get a synthetic identity
-// (and are linked to it) so their review joins like any other.
-func findingForReview(f *db.Finding) (triage.Finding, error) {
-	var tf triage.Finding
-	if strings.TrimSpace(f.Evidence) != "" && json.Unmarshal([]byte(f.Evidence), &tf) == nil && tf.TemplateID != "" {
-		if f.FKey == "" {
-			f.FKey = tf.Key()
-			if err := db.SetFindingFKey(f.ID, f.FKey); err != nil {
-				return tf, err
-			}
-		}
-		return tf, nil
-	}
-	tf = triage.Finding{
-		ScanID: f.ScanID, TemplateID: "manual:" + strconv.FormatInt(f.ID, 10),
-		Name: f.Title, Severity: triage.NormalizeSeverity(f.Severity), Host: f.Host,
-		MatchedAt: firstNonEmptyStr(f.MatchedAt, f.Host), Description: clipStr(f.Notes, 4000), Type: "manual",
-	}
-	if tf.Severity == "unknown" || tf.Severity == "" {
-		tf.Severity = "medium"
-	}
-	if f.CVE != "" {
-		tf.CVE = []string{f.CVE}
-	}
-	if f.FKey == "" {
-		f.FKey = tf.Key()
-		if err := db.SetFindingFKey(f.ID, f.FKey); err != nil {
-			return tf, err
-		}
-	}
-	return tf, nil
+	return hits, created
 }
 
 func firstNonEmptyStr(v ...string) string {

@@ -5646,60 +5646,12 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   .settings-section-summary { display: none; }
 }
 
-/* ── A switch, for the settings that are on/off rather than a value ───────── */
-.switch {
-  position: relative;
-  display: inline-flex;
-  flex: 0 0 auto;
-  width: 38px;
-  height: 22px;
-  cursor: pointer;
-}
-.switch input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.switch-slider {
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  transition: var(--transition-interactive);
-}
-.switch-slider::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--text-muted);
-  transition: inherit;
-}
-.switch input:checked + .switch-slider {
-  background: var(--accent-cyan-dim);
-  border-color: var(--accent-cyan);
-}
-.switch input:checked + .switch-slider::after {
-  transform: translateX(15px);
-  background: var(--accent-cyan);
-}
-.switch input:disabled + .switch-slider { opacity: 0.45; cursor: not-allowed; }
-.switch input:focus-visible + .switch-slider { box-shadow: 0 0 0 2px var(--accent-cyan-dim); }
-
-/* The per-channel Mute boxes read as a switch too, so a disabled one is clearly
-   a state and not a broken control. */
+/* The per-channel Mute boxes are amber, so a disabled one is clearly a state and
+   not a broken control. */
 .mute-toggle input[type="checkbox"] { accent-color: var(--accent-amber); width: 15px; height: 15px; }
 .mute-toggle input[type="checkbox"]:disabled { cursor: not-allowed; }
 
-/* ── Callouts and notes ───────────────────────────────────────────────────── */
+/* ── Callouts ─────────────────────────────────────────────────────────────── */
 .settings-callout {
   margin: 16px 24px 4px;
   padding: 12px 14px;
@@ -5715,13 +5667,6 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
   background: var(--accent-amber-dim, var(--bg-raise));
 }
 .settings-callout strong { color: var(--text-primary); }
-
-.settings-note {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  align-self: center;
-}
-.settings-item.is-unavailable .settings-title { color: var(--text-muted); }
 
 /* ── Unsaved-changes bar ──────────────────────────────────────────────────── */
 .settings-item.is-dirty {

@@ -618,17 +618,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/:id/report", apiGenerateFindingReport)
 		apiGroup.PATCH("/findings/:id/report", apiSaveFindingReport)
 		apiGroup.GET("/findings/:id", apiGetFinding)
-		apiGroup.POST("/findings/:id/ai-review", apiFindingAIReview)
-		apiGroup.POST("/findings/:id/verdict", apiFindingVerdict)
 		apiGroup.POST("/findings/:id/notify", apiFindingNotify)
-		apiGroup.GET("/findings/:id/submit", apiFindingSubmitPreview)
-		apiGroup.POST("/findings/:id/submit", apiFindingSubmit)
-		// One-click API submission to YWH / Bugcrowd / Intigriti. Open to members
-		// like its HackerOne sibling above (dashboard users file their own
-		// reports); the hard gate is confirm=true — it never auto-submits. The
-		// MCP surface of this (submit_finding) is admin-only so member agent
-		// tokens can't file on the operator's behalf.
-		apiGroup.POST("/findings/:id/submit-api", apiFindingSubmitAPI)
 		apiGroup.POST("/findings/:id/remind", apiFindingRemind)
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
 		apiGroup.POST("/findings/:id/collab", apiSetFindingCollab)
@@ -686,7 +676,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)
 		apiGroup.POST("/credentials/h1-session/delete", requireAdmin(), apiDeleteH1Session)
 		apiGroup.POST("/findings/import-scan", apiFindingsImportScan)
-		apiGroup.POST("/findings/agent-validate", apiFindingsAgentValidate)
 		apiGroup.POST("/findings/bulk-delete", apiFindingsBulkDelete)
 		apiGroup.POST("/findings/bulk-add", apiFindingsBulkAdd)
 		// ── Money Management ──────────────────────────────────────────
@@ -894,17 +883,12 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
-		// AI finding validation & reporting
-		// AI triage of scan findings + Discord reporting (internal/triage).
-		registerTriageRoutes(apiGroup)
-
 		// AI provider management (Settings ▸ AI Providers) — admin only.
 		apiGroup.GET("/ai/providers", requireAdmin(), apiAIProviders)
 		apiGroup.GET("/ai/models", requireAdmin(), apiAIModels)
 		apiGroup.POST("/ai/test", requireAdmin(), apiAITest)
 		apiGroup.GET("/ai/usage", requireAdmin(), apiAIUsage)
 
-		apiGroup.POST("/findings/validate", apiValidateFinding)
 		apiGroup.POST("/findings/report", apiReportFinding)
 		apiGroup.POST("/findings/report-batch", apiReportFindingsBatch)
 		// KeyHack templates

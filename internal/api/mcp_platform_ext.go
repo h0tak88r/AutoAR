@@ -9,7 +9,7 @@ import (
 )
 
 // This file folds several Monitor-page-adjacent and program-workflow features
-// into existing MCP umbrellas (corpus, coverage, programs, review_findings) so
+// into existing MCP umbrellas (corpus, coverage, programs, submissions) so
 // the advertised tool count stays small. Each function is a thin wrapper over
 // the same db/handler logic the dashboard uses.
 
@@ -210,7 +210,7 @@ func mcpProgramSetIntel(getStr func(string) string, args map[string]any) map[str
 	return mcpText(fmt.Sprintf("intel saved: %s|%s (labels: %s)", platform, program, strings.Join(labels, ", ")))
 }
 
-// ───────────────────────── review_findings: submissions ─────────────────────
+// ───────────────────────── submissions ──────────────────────────────────────
 
 // mcpListSubmissions lists platform submissions. A member sees everything but
 // the bounty amount (the dashboard hides it from members too).

@@ -1,7 +1,7 @@
 (() => {
  function viewTitle(v) {
  return {
- overview: 'Overview', scans: 'Scans', triage: 'AI Triage', 'ai-agent': 'AI Agent', domains: 'Domains', subdomains: 'Subdomains',
+ overview: 'Overview', scans: 'Scans', 'ai-agent': 'AI Agent', domains: 'Domains', subdomains: 'Subdomains',
  targets: 'Bug Bounty Targets',
  programs: 'Programs',
  'cve-radar': 'CVE Radar',
