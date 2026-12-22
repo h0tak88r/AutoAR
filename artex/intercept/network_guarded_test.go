@@ -3,6 +3,7 @@ package intercept
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -78,5 +79,21 @@ func TestCallbackAddressIsNoTarget(t *testing.T) {
 		if len(v.reqs) != 1 {
 			t.Errorf("%s: %+v", name, v)
 		}
+	}
+}
+
+// Behind the scope guard only a person opens a host, in a Turbo task as in any other.
+// The guard would refuse what Turbo accepted.
+func TestTurboOpensNoHostBehindTheScopeGuard(t *testing.T) {
+	d := targetTestDB(t)
+	ic, _ := pgGate(t, d)
+	ic.SetNetworkGuarded(func() bool { return true })
+	scope, _, _ := turboScope(t, d, ic, 150*time.Millisecond, true)
+	res := result(t, request(t.Context(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7")))
+	if res.Code != TargetApprovalPending || res.PendingID == 0 {
+		t.Errorf("the call: %+v, want it to wait for a person", res)
+	}
+	if got := pins(t, d, scope); len(got) != 0 {
+		t.Errorf("Turbo opened %+v", got)
 	}
 }
