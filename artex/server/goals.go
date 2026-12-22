@@ -127,14 +127,19 @@ func (s *Server) admitPausedTask(t *Task) (queued bool, err error) {
 }
 
 func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeoutRevive bool) (queued bool, err error) {
+	s.concMu.Lock()
+	defer s.concMu.Unlock()
+	return s.admitTaskLocked(t, mode, requirePaused, blockTimeoutRevive)
+}
+
+// admitTaskLocked is admitTaskWhen for a caller that holds concMu.
+func (s *Server) admitTaskLocked(t *Task, mode string, requirePaused, blockTimeoutRevive bool) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("hunt not found")
 	}
 	if mode != "bootstrap" {
 		mode = "resume"
 	}
-	s.concMu.Lock()
-	defer s.concMu.Unlock()
 	// Delete installs its barrier under concMu as well. Re-resolve after acquiring
 	// the lock so a request that captured a task pointer before successful deletion
 	// cannot revive that stale handle after StopTask clears its Engine maps.

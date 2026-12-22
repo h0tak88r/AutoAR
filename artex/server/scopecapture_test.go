@@ -195,6 +195,63 @@ func TestHuntsResumeWithRebuiltAgents(t *testing.T) {
 	}
 }
 
+// What a person pauses while the switch goes back on stays paused, a hunt whose
+// processes did not end at the first try goes on with the others, and nothing is paused
+// by a switch that is back on before its turn comes.
+func TestCaptureSwitchWaitsItsTurn(t *testing.T) {
+	g := newGateServer(t)
+	g.s.autoar, g.s.scopeGuard = testAutoARMode(""), &scopeguard.Guard{}
+	g.s.engine.guardProblem = g.s.guardProblem
+	was := g.m.TrafficEnabled()
+	t.Cleanup(func() { _ = g.m.SetTrafficEnabled(was) })
+	set := func(on bool) {
+		t.Helper()
+		if err := g.m.SetTrafficEnabled(on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var hunts []*Task
+	for range 3 {
+		task := g.newTask(t, db.TaskCreateOptions{})
+		if err := g.m.ApplyTaskAdmission(task.ID, "created", "running", false, "resume", false); err != nil {
+			t.Fatal(err)
+		}
+		hunts = append(hunts, task)
+	}
+	stays := func(task *Task) bool { l := task.lifecycleSnapshot(); return l.Paused && !l.Queued }
+	// meanwhile runs change while the switch waits behind someone who controls the hunts.
+	meanwhile := func(flip func(), change func()) {
+		g.s.concMu.Lock()
+		done := make(chan struct{})
+		go func() { defer close(done); flip() }()
+		time.Sleep(200 * time.Millisecond)
+		change()
+		g.s.concMu.Unlock()
+		<-done
+	}
+
+	set(false)
+	g.s.stopUnrecorded()
+	hunts[1].localPauseIncomplete = true
+	set(true)
+	meanwhile(g.s.resumeRecorded, func() {
+		if err := g.m.keepTaskPaused(hunts[0].ID); err != nil {
+			t.Error(err)
+		}
+	})
+	for i, want := range []bool{true, false, false} {
+		if stays(hunts[i]) != want {
+			t.Errorf("capture on again: hunt %d is paused: %v, want %v", i, !want, want)
+		}
+	}
+
+	set(false)
+	meanwhile(g.s.stopUnrecorded, func() { set(true) })
+	if stays(hunts[1]) || stays(hunts[2]) {
+		t.Error("paused although capture is on")
+	}
+}
+
 // The capture switch is no one's decision about a hunt: after it every hunt is where
 // it was, with the same check and the same place in the queue, also when the engine
 // restarted in between. What a person pauses meanwhile stays paused.
