@@ -369,15 +369,14 @@ func (s *slot) pace(ctx context.Context, host string) error {
 // record opens a connection to the recording proxy for t. Whatever the proxy
 // connects to for it is opened here: ready, the connection to t that exists
 // already, or another allowed host a request in it names. ready has taken a
-// turn, which its first request uses. refused hears of a name that led to an
-// address no scope opens.
-func (s *slot) record(ctx context.Context, t target, ready net.Conn, refused func(msg string)) (net.Conn, error) {
-	return s.recordTo(ctx, t, ready, false, refused)
+// turn, which its first request uses. failed hears why a host was not reached.
+func (s *slot) record(ctx context.Context, t target, ready net.Conn, failed func(dialFailure)) (net.Conn, error) {
+	return s.recordTo(ctx, t, ready, false, failed)
 }
 
 // recordTo is record; with only set, the connection leads to t and nowhere else,
 // as that of a program that connected to t by itself.
-func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool, refused func(msg string)) (net.Conn, error) {
+func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool, failed func(dialFailure)) (net.Conn, error) {
 	rec := s.recorder()
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "tcp", s.g.cfg.ProxyAddr.String())
@@ -418,13 +417,13 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 			if up != nil {
 				return up, nil
 			}
-			return s.dialRecorded(ctx, t, refused)
+			return s.dialRecorded(ctx, t, failed)
 		}
 		if err := s.check(host, port); err != nil {
 			s.refuse(host, port, "http", err)
 			return nil, err
 		}
-		return s.dialRecorded(ctx, target{host: host, port: port}, refused)
+		return s.dialRecorded(ctx, target{host: host, port: port}, failed)
 	}, gate)
 	if err != nil {
 		c.Close()
@@ -441,10 +440,20 @@ func (s *slot) recordTo(ctx context.Context, t target, ready net.Conn, only bool
 	}}, nil
 }
 
-func (s *slot) dialRecorded(ctx context.Context, t target, refused func(string)) (net.Conn, error) {
+// dialFailure is a host the recording proxy did not reach. It tells its client
+// nothing but a status of 502, which looks like an answer of the host.
+type dialFailure struct {
+	t   target
+	err error
+}
+
+func (s *slot) dialRecorded(ctx context.Context, t target, failed func(dialFailure)) (net.Conn, error) {
 	c, err := s.dial(ctx, t)
-	if isRefusal(err) {
-		refused(s.refuse(t.host, t.port, "http", err))
+	if err != nil {
+		if isRefusal(err) {
+			s.refuse(t.host, t.port, "http", err)
+		}
+		failed(dialFailure{t, err})
 	}
 	return c, err
 }
@@ -564,7 +573,7 @@ func (t target) addrString() string {
 func (s *slot) connectRecorder(t target, ready net.Conn) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dialWait)
 	defer cancel()
-	c, err := s.record(ctx, t, ready, func(string) {})
+	c, err := s.record(ctx, t, ready, func(dialFailure) {})
 	if err != nil {
 		return nil, err
 	}
@@ -787,12 +796,15 @@ func (s *slot) forward(w http.ResponseWriter, r *http.Request, t target, from *p
 	out.RequestURI, out.Host = "", r.URL.Host
 	out.Header.Del("Proxy-Connection")
 	out.Header.Del("Proxy-Authorization")
-	var refused atomic.Pointer[string]
+	if _, ok := out.Header["User-Agent"]; !ok {
+		out.Header.Set("User-Agent", "") // or the transport adds its own
+	}
+	var failed atomic.Pointer[dialFailure]
 	tr := &http.Transport{DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: 5 * time.Minute}
 	if s.recorder() != nil {
 		tr.Proxy = http.ProxyURL(&url.URL{Scheme: "http", Host: s.g.cfg.ProxyAddr.String()})
 		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return s.recordTo(ctx, t, from.take(), from != nil, func(msg string) { refused.Store(&msg) })
+			return s.recordTo(ctx, t, from.take(), from != nil, func(f dialFailure) { failed.Store(&f) })
 		}
 	} else {
 		if err := s.checkRequest(out.URL); err != nil {
@@ -819,8 +831,8 @@ func (s *slot) forward(w http.ResponseWriter, r *http.Request, t target, from *p
 		return
 	}
 	defer resp.Body.Close()
-	if msg := refused.Load(); msg != nil {
-		proxyRefusal(w, *msg)
+	if f := failed.Load(); f != nil {
+		s.dialFailed(w, f.t, f.err)
 		return
 	}
 	for k, vs := range resp.Header {

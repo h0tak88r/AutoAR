@@ -58,7 +58,7 @@ func (s *slot) servePlain(w http.ResponseWriter, r *http.Request) {
 		u.Host = r.Host
 	}
 	if u.Host == "" {
-		u.Host = c.t.String()
+		u.Host = strings.TrimSuffix(c.t.String(), ":80")
 	}
 	r.URL = &u
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
