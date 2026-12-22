@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"net/netip"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -53,6 +54,27 @@ func (g *StatefulTargetGuard) changed(taskID string, hosts []string, intentID in
 			g.leases[key] = l
 		}
 	}
+}
+
+// targetsOf drops the hosts that a command only prints or sends, like the address in
+// an SSRF check: those the hunt has not read yet when it also names one it has, and
+// the addresses of the engine's own machine.
+func (g *StatefulTargetGuard) targetsOf(taskID string, hosts []string) []string {
+	var read, others []string
+	for _, h := range hosts {
+		ip, err := netip.ParseAddr(h)
+		switch {
+		case h == "localhost", err == nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()):
+		case g.HasBaseline(taskID, h):
+			read = append(read, h)
+		default:
+			others = append(others, h)
+		}
+	}
+	if len(read) > 0 {
+		return read
+	}
+	return others
 }
 
 // awaitLeases waits for its turn on hosts and returns like AcquireMutationLeasesStatus.

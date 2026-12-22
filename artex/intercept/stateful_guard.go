@@ -681,6 +681,9 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	}
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	hosts, mutating := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
+	if huntLeases.Load() {
+		hosts = g.targetsOf(actor.TaskID, hosts)
+	}
 	if len(hosts) == 0 || !mutating {
 		return nil
 	}

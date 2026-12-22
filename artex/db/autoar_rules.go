@@ -17,6 +17,9 @@ import (
 // agent wrote before with a program these rules do not read.
 const (
 	ruleSpace = `(?:\s|\\[nrt]|%20|%09|%0[aAdD]|\+|/\*[^*]{0,40}\*/|\$\{?IFS\}?)`
+	// The same inside one command: a line break ends it, unless a backslash stands
+	// in front of the break.
+	ruleBlank = `(?:\s|\\t|\\\\\\[nr]|%20|%09|\+|/\*[^*]{0,40}\*/|\$\{?IFS\}?)`
 	ruleQuote = `(?:\\?["'` + "`" + `])`
 	// What can follow the last character of a path or a word.
 	ruleEnd = `(?:[\s;&|"'\\)` + "`" + `%]|$)`
@@ -33,11 +36,11 @@ const (
 	// rm at the start of a word, then options and operands of the same command.
 	ruleRM   = `(?:^|[^\w.-]|\\[nrt]|%0[aA]|%3[bB]|%26|%7[cC]|%20)rm`
 	ruleWord = `(?:[^\s;&|<>\\]|\\[^nrt])+`
-	ruleArgs = `(?:` + ruleSpace + `+` + ruleWord + `)*?` + ruleSpace + `+` + ruleQuote + `?`
+	ruleArgs = `(?:` + ruleBlank + `+` + ruleWord + `)*?` + ruleBlank + `+` + ruleQuote + `?`
 	// The recursive and the force flag, in one word or in two, or a long option.
 	ruleRecursive = `(?:-[a-zA-Z]*(?:[rR][a-zA-Z]*f|f[a-zA-Z]*[rR])[a-zA-Z]*` +
-		`|-[a-zA-Z]*[rR][a-zA-Z]*(?:` + ruleSpace + `+-+[a-zA-Z][a-zA-Z-]*)*?` + ruleSpace + `+-+[a-zA-Z]*f[a-zA-Z]*` +
-		`|-[a-zA-Z]*f[a-zA-Z]*(?:` + ruleSpace + `+-+[a-zA-Z][a-zA-Z-]*)*?` + ruleSpace + `+-+[a-zA-Z]*[rR][a-zA-Z]*` +
+		`|-[a-zA-Z]*[rR][a-zA-Z]*(?:` + ruleBlank + `+-+[a-zA-Z][a-zA-Z-]*)*?` + ruleBlank + `+-+[a-zA-Z]*f[a-zA-Z]*` +
+		`|-[a-zA-Z]*f[a-zA-Z]*(?:` + ruleBlank + `+-+[a-zA-Z][a-zA-Z-]*)*?` + ruleBlank + `+-+[a-zA-Z]*[rR][a-zA-Z]*` +
 		`|--recursive|--no-preserve-root)`
 	ruleSystemDir = `/(?:etc|bin|usr|boot|var|lib(?:32|64)?|sys|proc|dev|sbin|root)`
 	// The folder of all hunts, and what lies above it or directly in it.
@@ -49,20 +52,20 @@ const (
 // directory, "..", a whole tree by variable ("$X/*") and an encoded rm, which can
 // only be meant for a target, are refused.
 var huntRecursiveDeletePattern = ruleRM + `(?:` +
-	ruleSpace + `+` + ruleRecursive + `(?:` + ruleArgs + `(?:` +
+	ruleBlank + `+` + ruleRecursive + `(?:` + ruleArgs + `(?:` +
 	`/+` + ruleNotBelow("tmp/", "var/tmp/", "dev/shm/", "app/data/tasks/") +
 	`|/(?:tmp|var/tmp|dev/shm)/\*?` + ruleEnd +
 	`|` + ruleHuntsDir + `/*\*?` + ruleEnd +
 	`|/[^\s;&|"']*/\.\.` + `(?:/|` + ruleEnd + `)` +
 	`|~|\$\{?HOME\b|\$\{?\w+\}?` + ruleQuote + `?/\*?` + ruleEnd +
 	`|\.\.(?:/|` + ruleEnd + `)` +
-	`)|` + ruleSpace + `+(?:\*|\.)/?\\?["'])` +
+	`)|` + ruleBlank + `+(?:\*|\.)/?\\?["'])` +
 	`|(?:%20|\+)+-[a-zA-Z]*[rR]|(?:\$\{?IFS\}?)+-[a-zA-Z]*[rR])` +
 	`|\bcd\s+(?:/|` + ruleHuntsDir + `)/*\s*(?:&&|;|\\n)\s*rm\s+-\w*[rR]`
 
 // huntSystemPathPattern refuses to delete a system path with or without options.
 var huntSystemPathPattern = ruleRM + ruleArgs + `(?:/+\*?` + ruleEnd + `|` + ruleSystemDir + `(?:/|` + ruleEnd + `))` +
-	`|\bfind\s+` + ruleQuote + `?(?:/|~|\$HOME|` + ruleSystemDir + `|` + ruleHuntsDir + `)/*` + ruleQuote + `?\s[^;&|\n]*(?:-delete\b|-exec(?:dir)?\s+rm\b)`
+	`|\bfind\s+` + ruleQuote + `?(?:/|~|\$HOME|` + ruleSystemDir + `|` + ruleHuntsDir + `)/*` + ruleQuote + `?\s(?:[^;&|\n\\]|\\[^nr])*(?:-delete\b|-exec(?:dir)?\s+rm\b)`
 
 const (
 	huntDiskWritePattern = `\bdd\b[^|\n]{0,100}\bof=\s*` + ruleQuote + `?` + ruleDisk

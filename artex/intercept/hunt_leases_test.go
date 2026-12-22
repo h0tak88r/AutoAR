@@ -115,3 +115,34 @@ func TestHuntCallWaitsForItsTurn(t *testing.T) {
 		t.Errorf("leases = %+v", st)
 	}
 }
+
+// An address in a payload or in a printed line needs no baseline of its own.
+func TestHuntPayloadHostsAreNoTargets(t *testing.T) {
+	g := NewStatefulTargetGuard()
+	g.RecordBaseline("1", "shop.acme.test")
+	ctx := WithStatefulActor(WithStatefulGuard(t.Context(), g), "1", 7)
+	check := func(command string) error {
+		input, _ := json.Marshal(map[string]string{"command": command})
+		return CheckStatefulTool(ctx, "Bash", input, "", "")
+	}
+	post := ` curl -X POST http://shop.acme.test/api/picture --json '{"url":"http://127.0.0.1/"}'`
+	payloads := []string{
+		`echo "== url=http://127.0.0.1/help";` + post,
+		`echo "== url=http://oob.example.net/x";` + post,
+		`python3 -c "import requests; requests.post('http://shop.acme.test/api/picture', json={'url': 'http://169.254.169.254/latest'})"`,
+	}
+	for _, c := range payloads {
+		if err := check(c); err == nil {
+			t.Errorf("outside a hunt the rule changed: %s", c)
+		}
+	}
+	huntMode(t)
+	for _, c := range payloads {
+		if err := check(c); err != nil {
+			t.Errorf("%s: %v", c, err)
+		}
+	}
+	if err := check(`curl -X POST http://pay.acme.test/api/orders -d a=1`); err == nil || !strings.Contains(err.Error(), "baseline required for host pay.acme.test") {
+		t.Errorf("a change on a host nobody has read: %v", err)
+	}
+}
