@@ -1675,7 +1675,7 @@ func TestMCPHuntRole(t *testing.T) {
 		t.Fatalf("%d tools, want %d", len(tools), len(mcpHuntTools))
 	}
 	for _, name := range []string{"settings", "reveal_setting", "money", "money_overview", "test_accounts", "create_finding", "delete_findings",
-		"submit_finding", "send_finding_to_discord", "run_scan", "scan_control", "provision_accounts", "hunt_runs", "found_secrets", "admin",
+		"submissions", "send_finding_to_discord", "run_scan", "scan_control", "provision_accounts", "hunt_runs", "found_secrets", "admin",
 		"captured_traffic", "add_program", "record_coverage", ""} {
 		if text, isErr := call(name, map[string]any{"action": "list"}); !isErr || !strings.Contains(text, "not available in a hunt") {
 			t.Errorf("%q: %s", name, text)

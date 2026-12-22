@@ -35,11 +35,9 @@ arguments for that action/kind.
 - `write_finding_report` — generate (or return) a finding's Markdown report;
   `regenerate=true` forces a rewrite.
 - `import_scan_findings` — pull a scan's parsed results in as findings.
-- `review_findings` — `action=ai` (quick model review of one id),
-  `agent` (tool-backed validation of up to 25 ids), `sync` (pull submitted
-  reports from configured H1/YWH accounts), `submissions` (list tracked
-  platform submissions; `platform`/`status` filters; **members never see the
-  bounty amount**).
+- `submissions` — `action=list` (tracked platform submissions;
+  `platform`/`status` filters; **members never see the bounty amount**),
+  `sync` (pull submitted reports from configured H1/YWH accounts).
 
 ## Scans
 
@@ -138,13 +136,12 @@ Control the whole ASM instance:
 
 1. **Hunt a program**: `programs action=info` → `run_scan type=discover` →
    `corpus action=subdomains`/`filter` → test → `coverage action=record` each
-   cell → `create_finding` / `bulk_add_findings` → `review_findings action=agent`
-   → `write_finding_report` → `tasks` to track, `programs add_decision` to log
-   the call.
+   cell → `create_finding` / `bulk_add_findings` → `write_finding_report` →
+   `tasks` to track, `programs add_decision` to log the call.
 2. **Stand up monitoring**: `monitor_targets kind=subdomain|port|js add` for the
    domain, `kind=hunter add` for a rival's H1 handle, `kind=url add` for a
    changelog page; check `action=changes` for movement.
-3. **Review the pipeline** (admin): `review_findings action=submissions`,
+3. **Review the pipeline** (admin): `submissions action=list`,
    `coverage action=map`, `admin action=backup_status`,
    `admin action=system_metrics`.
 
