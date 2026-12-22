@@ -1651,6 +1651,7 @@
  const data = await window.apiFetch('/api/ai/providers');
  renderAIProviders(host, data || {});
  renderHuntModels(host, data && data.hunt_models);
+ updateDirtyBar(); // the rows are new: a change that was just saved is no longer marked
  } catch (e) {
  host.innerHTML = `<div class="settings-hint" style="padding:12px">Could not load AI providers: ${escValue(e.message || String(e))}</div>`;
  }

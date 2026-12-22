@@ -29,7 +29,7 @@ const providers = {
   ],
 };
 
-async function renderPanel() {
+async function renderPanel(others = {}) {
   const element = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
   const host = { ...element(), appendChild: (child) => { host.innerHTML += child.innerHTML; } };
   const window = {
@@ -38,7 +38,7 @@ async function renderPanel() {
     apiFetch: async (url) => (url === '/api/ai/providers' ? providers : null),
   };
   const document = {
-    getElementById: (id) => (id === 'ai-providers-panel' ? host : null),
+    getElementById: (id) => (id === 'ai-providers-panel' ? host : others[id] || null),
     querySelectorAll: () => [],
     createElement: element,
   };
@@ -86,4 +86,10 @@ test('the hunt models show the default as a placeholder and a changed one as tex
   assert.match(html, /id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="50" placeholder="200"/);
   assert.doesNotMatch(html, /made_up/);
   assert.equal((html.match(/data-hunt-model=/g) || []).length, 3);
+});
+
+test('the unsaved-changes bar goes away once the saved row is drawn anew', async () => {
+  const bar = { hidden: false, querySelector: () => null };
+  await renderPanel({ 'settings-dirty-bar': bar, 'settings-container': { querySelectorAll: () => [] } });
+  assert.equal(bar.hidden, true);
 });
