@@ -84,6 +84,7 @@ test('the Anthropic API row takes a Console key and a model, and says how plan c
   assert.match(row, /data-ai-load-models="anthropic"/);
   assert.match(html, /credits of a Claude Max, Ultra or Team plan can pay for it/);
   assert.match(html, /link the Console organization that issued this key/);
+  assert.match(html, /<em>Scope<\/em> to one workspace, not the whole organization/);
   assert.match(source, /anthropic: 'anthropic_key'/);
   assert.match(source, /anthropic: 'anthropic_model'/);
   assert.match(source, /'ai-key-anthropic': 'ANTHROPIC_API_KEY'/);

@@ -1692,7 +1692,7 @@
  const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
 
  const ADMIN_AI_HINT = `
- <p><strong>Anthropic API</strong> calls Claude with an API key from the Claude Console. The monthly API credits of a Claude Max, Ultra or Team plan can pay for it: claim them on claude.ai under <em>Settings ▸ Billing</em> (Team: <em>Organization settings ▸ Billing</em>) and link the Console organization that issued this key. After the credits, calls spend that organization's purchased credits, so give the key's workspace a spend limit.</p>
+ <p><strong>Anthropic API</strong> calls Claude with an API key from the Claude Console. The monthly API credits of a Claude Max, Ultra or Team plan can pay for it: claim them on claude.ai under <em>Settings ▸ Billing</em> (Team: <em>Organization settings ▸ Billing</em>) and link the Console organization that issued this key. Set the key's <em>Scope</em> to one workspace, not the whole organization, and give that workspace a spend limit: after the credits, calls spend the organization's purchased credits.</p>
  <p><strong>Claude Code</strong> runs on your own Claude plan (token from <code>claude setup-token</code>), with no tools.</p>
  <p>Both answer only AI you start yourself as an admin: the Anthropic API first, then Claude Code, then the active provider. Members, MCP and background jobs never use them.</p>`;
 
