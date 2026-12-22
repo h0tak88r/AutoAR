@@ -48,8 +48,11 @@ type TaskDTO struct {
 	CompletedUnix       int64              `json:"completed_unix"`     // completed_at as unix seconds (0 if unfinished)
 	LastActivity        int64              `json:"last_activity_unix"` // unix seconds of the last activity (0 if none)
 	Paused              bool               `json:"paused"`
+	PauseReason         string             `json:"pause_reason,omitempty"` // why the engine paused the task itself
 	Queued              bool               `json:"queued"`
-	Tokens              TokenTotalDTO      `json:"tokens"` // whole-task token consumption
+	StartedBy           string             `json:"started_by"`      // AutoAR user the task runs for; "" without AutoAR
+	StartedByRole       string             `json:"started_by_role"` // admin | member
+	Tokens              TokenTotalDTO      `json:"tokens"`          // whole-task token consumption
 	GoalsTotal          int                `json:"goals_total"`
 	GoalsMet            int                `json:"goals_met"`
 	InFlight            int                `json:"in_flight"`                // number of running Workers (intents with state=running)
@@ -165,7 +168,10 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CompletedAt:         completedRFC(lifecycle.CompletedAt),
 		CompletedUnix:       lifecycle.CompletedAt,
 		Paused:              lifecycle.Paused,
+		PauseReason:         lifecycle.PauseReason,
 		Queued:              lifecycle.Queued,
+		StartedBy:           t.StartedBy,
+		StartedByRole:       t.StartedByRole,
 		LLMProfileID:        llmState.ProfileID,
 		LLMProfileIDs:       profileIDs,
 		ActiveLLMProfileID:  llmState.ActiveID,

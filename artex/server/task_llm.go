@@ -336,7 +336,7 @@ func (r *taskLLMRuntime) streamHooks() taskLLMStreamHooks {
 }
 
 func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
-	ctx = llmrec.WithTaskID(ctx, r.taskID)
+	ctx = llmrec.WithTaskID(r.s.taskModelCaller(ctx, r.taskID, r.agentKey), r.taskID)
 	return streamTaskLLM(ctx, r.taskID, req, r.streamHooks())
 }
 
@@ -346,7 +346,7 @@ func (r *taskLLMRuntime) Stream(ctx context.Context, req llm.CompletionRequest) 
 // duplicated model output or tool execution (the "committed" bookkeeping the
 // streaming path needs is unnecessary here).
 func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
-	ctx = llmrec.WithTaskID(ctx, r.taskID)
+	ctx = llmrec.WithTaskID(r.s.taskModelCaller(ctx, r.taskID, r.agentKey), r.taskID)
 	return completeTaskLLM(ctx, r.taskID, req, r.streamHooks())
 }
 
@@ -828,8 +828,12 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	// cold-digest §7: background compaction of cold nodes. This per-task planner set
 	// (agentsForTask) is exactly what the engine actually drives through the authoritative
 	// resolver, so the Compactor must hook in here. The planner provider goes through task routing (§4: same model as the agent, resolved with the task's LLM chain); compaction uses Complete to generate the body in one shot.
-	compactor := agent.NewCompactor(plannerRuntime, "task-router")
-	compactor.SetMaxTokens(plannerRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
+	compactRuntime := plannerRuntime
+	if s.autoar != nil {
+		compactRuntime = workerRuntime // summaries do not need the planner's model
+	}
+	compactor := agent.NewCompactor(compactRuntime, "task-router")
+	compactor.SetMaxTokens(compactRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
 	pl.SetCompactor(compactor)
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.

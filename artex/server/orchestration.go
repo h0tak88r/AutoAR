@@ -370,6 +370,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					}
 				}
 			}
+			by := s.spawnStarter(ctx)
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
 				CompanyIDs:           companyIDs,
@@ -382,6 +383,8 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				TargetGate:           gate,
 				Turbo:                true,
 				TurboChangedBy:       "system",
+				StartedBy:            by.User,
+				StartedByRole:        by.Role,
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

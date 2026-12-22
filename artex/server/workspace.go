@@ -244,6 +244,23 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 	return cp, true
 }
 
+// wsResolveFor is wsResolveConfined for the person who sent r. A member gets
+// the files of tasks and chats only, and lists the root without being able to
+// change anything in it.
+func (s *Server) wsResolveFor(r *http.Request, rel string) (confinedPath, bool) {
+	cp, ok := s.wsResolveConfined(rel)
+	if !ok || !isMember(r) {
+		return cp, ok
+	}
+	for _, resolve := range []func(confinedPath) (string, error){wsConfinedRel, wsEntryRel} {
+		got, err := resolve(cp)
+		if err != nil || !memberWorkspacePath(filepath.ToSlash(got), r.Method != http.MethodGet) {
+			return confinedPath{}, false
+		}
+	}
+	return cp, true
+}
+
 // workspaceDeniedPrefixes are platform-internal subtrees under the data dir
 // that the workspace file manager must not expose. traffic/_ca holds the
 // capture proxy CA private key; traffic/_index holds the SQLite exchange index;
@@ -330,7 +347,7 @@ type wsEntry struct {
 
 // GET /api/workspace/list?path=<rel>
 func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
-	cp, ok := s.wsResolveConfined(r.URL.Query().Get("path"))
+	cp, ok := s.wsResolveFor(r, r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "invalid path")
 		return
@@ -403,7 +420,7 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		// rel already comes from the verified directory. Avoid resolving the
 		// workspace root again for each child, and hide private metadata too.
 		child := filepath.ToSlash(filepath.Join(rel, e.Name()))
-		if workspaceRelativePathDenied(child) {
+		if workspaceRelativePathDenied(child) || (isMember(r) && !memberWorkspacePath(child, false)) {
 			continue
 		}
 		info, err := e.Info()
@@ -439,7 +456,7 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 // GET /api/workspace/read?path=<rel> — inline text for view/edit. Binary or oversize
 // files return {binary:true}/{too_large:true} with no content (use download instead).
 func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
-	cp, ok := s.wsResolveConfined(r.URL.Query().Get("path"))
+	cp, ok := s.wsResolveFor(r, r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "invalid path")
 		return
@@ -553,7 +570,7 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	cp, ok := s.wsResolveConfined(req.Path)
+	cp, ok := s.wsResolveFor(r, req.Path)
 	if !ok || cp.realPath == cp.realRoot {
 		writeErr(w, 400, "invalid path")
 		return
@@ -586,7 +603,7 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	cp, ok := s.wsResolveConfined(req.Path)
+	cp, ok := s.wsResolveFor(r, req.Path)
 	if !ok || cp.realPath == cp.realRoot {
 		writeErr(w, 400, "invalid path")
 		return
@@ -609,7 +626,7 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 // DELETE /api/workspace/delete?path=<rel> — removes a file or a directory tree
 // (confined to the work dir; the root itself can't be deleted).
 func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
-	cp, ok := s.wsResolveConfined(r.URL.Query().Get("path"))
+	cp, ok := s.wsResolveFor(r, r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "invalid path")
 		return
@@ -659,7 +676,7 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/workspace/download?path=<rel> — stream a file as an attachment.
 func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
-	cp, ok := s.wsResolveConfined(r.URL.Query().Get("path"))
+	cp, ok := s.wsResolveFor(r, r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "invalid path")
 		return
@@ -738,7 +755,7 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/workspace/upload?path=<dir> — multipart form field "file" (one or more).
 func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
-	dir, ok := s.wsResolveConfined(r.URL.Query().Get("path"))
+	dir, ok := s.wsResolveFor(r, r.URL.Query().Get("path"))
 	if !ok {
 		writeErr(w, 400, "invalid path")
 		return
@@ -784,7 +801,7 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		if dirRel != "" {
 			destRel = dirRel + "/" + name
 		}
-		dest, okd := s.wsResolveConfined(destRel)
+		dest, okd := s.wsResolveFor(r, destRel)
 		if !okd || dest.realPath == dest.realRoot {
 			writeErr(w, 400, "invalid path")
 			return

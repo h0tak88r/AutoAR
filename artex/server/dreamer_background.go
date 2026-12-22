@@ -231,7 +231,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(ctx, snapshot)
+	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(s.taskModelCaller(ctx, t.ID, "dreamer"), snapshot)
 	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
 	if ctx.Err() != nil || !valid() {
 		return

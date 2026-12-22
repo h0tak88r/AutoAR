@@ -481,7 +481,7 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
 	baseDir := filepath.Join(s.m.dir, "sessions", busyKey)
-	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
+	s.runConversation(c, requestStarter(r), composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
@@ -489,8 +489,9 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 // (each conversation is independent → parallel). Steps stream to
 // conversation_activities. Shared by the chat HTTP handler and the P3 scheduler.
 // busyKey clears when the run ends (best-effort in-flight marker).
-func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMessage ...string) {
+func (s *Server) runConversation(c *db.Conversation, by starter, msg, busyKey string, userMessage ...string) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	ctx = withStarter(ctx, by)
 	// Only the human-message handler supplies this field, before adding the
 	// attachment manifest. Scheduler/retest prompts must not be labelled as users.
 	if len(userMessage) == 1 {
@@ -512,7 +513,7 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
 	// them as a server-owned value (never from tool arguments) so finding tools
 	// can scope writes to the originating task; no source task = no task context.
-	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
+	ctx = withStarter(agent.WithSourceTasks(ctx, sourceTaskIDs), s.sourceTasksStarter(sourceTaskIDs))
 	s.conversationWG.Add(1)
 	defer s.conversationWG.Done()
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
@@ -610,7 +611,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: s.m.interceptor})
 	// On a manual stop ctx is cancelled; Chat already emits a clean "stopped by the user"
 	// step, so skip the raw-error entry — only surface genuine failures.
-	if _, err := ca.Chat(gctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
+	if _, err := ca.Chat(s.chatModelCaller(gctx, c.AgentKey), c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {
 		finishReason = err.Error()
 		if ctx.Err() == nil {
 			_, _ = pg.AppendConvActivity(c.ID, db.Activity{Worker: c.AgentKey, Kind: "text", IsError: true,

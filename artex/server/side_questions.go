@@ -410,7 +410,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		return
 	}
 	if created {
-		ctx, cancel := context.WithTimeout(s.ctx, 120*time.Second)
+		ctx, cancel := context.WithTimeout(withStarter(s.ctx, requestStarter(r)), 120*time.Second)
 		s.side.mu.Lock()
 		s.side.runs[e.ID] = sideRun{key: key, parent: p, cancel: cancel, done: make(chan struct{})}
 		s.side.mu.Unlock()
@@ -418,6 +418,9 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 	}
 	writeJSON(w, 202, e)
 }
+
+// sideQuestionAgent names side questions in the X-Autoar-Agent header.
+const sideQuestionAgent = "side_question"
 
 func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sidequestion.Exchange, parent sidequestion.Parent, provider llm.Provider, snapshot sidequestion.Snapshot, agentQuestion string) {
 	defer cancel()
@@ -431,7 +434,10 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 	}()
 	ctx = transcript.WithSessionID(ctx, fmt.Sprintf("exp%d-btw-%s", parent.ExplorationID, e.ID))
 	if parent.TaskID > 0 {
-		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(parent.TaskID, 10))
+		taskID := strconv.FormatInt(parent.TaskID, 10)
+		ctx = llmrec.WithTaskID(s.taskModelCaller(ctx, taskID, sideQuestionAgent), taskID)
+	} else {
+		ctx = s.chatModelCaller(ctx, sideQuestionAgent)
 	}
 	// Deletions can race between request insertion and registration. Observe the
 	// persisted lifecycle even while a provider is blocked without emitting text.
@@ -531,7 +537,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
-	tok := extractToken(r) // checked again on every poll
+	live := s.streamSession(r) // checked again on every poll
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, 500, "streaming unavailable")
@@ -556,7 +562,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
-		if !s.sessionOK(tok) {
+		if !live() {
 			return
 		}
 		e := first

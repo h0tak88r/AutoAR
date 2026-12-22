@@ -42,7 +42,7 @@ func (s *Server) wireInterceptReviewer() {
 		}
 		// Tag this call's usage as the "judge" lane so the config page can report
 		// how much the fallback approval has spent, separate from model profiles.
-		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
+		ctx = llmrec.WithWorker(s.toolModelCaller(ctx, judgeWorkerLane), judgeWorkerLane)
 		text, err := reviewCompletion(ctx, prov, prompt, input)
 		if err != nil {
 			return intercept.Decision{ProfileID: profileID}, err
@@ -59,7 +59,7 @@ func (s *Server) wireInterceptReviewer() {
 		if err != nil {
 			return "", profileID, err
 		}
-		ctx = llmrec.WithWorker(ctx, judgeWorkerLane)
+		ctx = llmrec.WithWorker(s.toolModelCaller(ctx, judgeWorkerLane), judgeWorkerLane)
 		text, err := streamCollectText(ctx, prov, system, user, closedJudgeMaxTokens)
 		return text, profileID, err
 	})

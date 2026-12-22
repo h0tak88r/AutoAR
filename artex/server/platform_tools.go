@@ -82,7 +82,7 @@ func (s *Server) toolDeleteAssetsByHost() actool.CoreTool {
 // ---- skills ----
 
 func (s *Server) toolCreateSkill() actool.CoreTool {
-	return wrTool("create_skill",
+	return s.configTool("create_skill",
 		"Create a new skill (writes SKILL.md, agentskills.io spec). name is lowercase letters/digits/hyphens.",
 		objSchema(map[string]any{
 			"name":         strParam("skill name (starts with a lowercase letter; letters/digits/hyphens)"),
@@ -128,7 +128,7 @@ func (s *Server) toolCreateSkill() actool.CoreTool {
 }
 
 func (s *Server) toolUpdateSkillFile() actool.CoreTool {
-	return wrTool("update_skill_file",
+	return s.configTool("update_skill_file",
 		"Write/overwrite one file inside a skill (SKILL.md by default). Used to modify skill content or add scripts/references.",
 		objSchema(map[string]any{
 			"name":    strParam("skill name"),
@@ -207,7 +207,7 @@ func toDBTool(a customToolToolInput) *db.Tool {
 }
 
 func (s *Server) toolCreateCustomTool() actool.CoreTool {
-	return wrTool("create_custom_tool", "Register a new custom tool (shell, command, script, or http) so agents can invoke it. Use kind=shell for a bash-environment tool (requires key, description, and agents only; no exec/schema); kind=http requires a non-empty parameter JSON Schema.",
+	return s.configTool("create_custom_tool", "Register a new custom tool (shell, command, script, or http) so agents can invoke it. Use kind=shell for a bash-environment tool (requires key, description, and agents only; no exec/schema); kind=http requires a non-empty parameter JSON Schema.",
 		customToolSchema("tool key (starts with a lowercase letter; letters/digits/underscores)"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a customToolToolInput
@@ -237,7 +237,7 @@ func (s *Server) toolCreateCustomTool() actool.CoreTool {
 }
 
 func (s *Server) toolUpdateCustomTool() actool.CoreTool {
-	return wrTool("update_custom_tool", "Replace the configuration of an existing custom tool identified by key. Built-in/system tools cannot be modified; kind=http requires a non-empty parameter JSON Schema, and masked secret placeholders preserve existing stored secrets.",
+	return s.configTool("update_custom_tool", "Replace the configuration of an existing custom tool identified by key. Built-in/system tools cannot be modified; kind=http requires a non-empty parameter JSON Schema, and masked secret placeholders preserve existing stored secrets.",
 		customToolSchema("the key of the custom tool to modify"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a customToolToolInput
@@ -361,7 +361,7 @@ func (a mcpToolInput) toDB() *db.MCPServer {
 }
 
 func (s *Server) toolCreateMCP() actool.CoreTool {
-	return wrTool("create_mcp", "Create an MCP server (stdio/http/sse). Its tools must be authorized per agent visibility after creation.",
+	return s.configTool("create_mcp", "Create an MCP server (stdio/http/sse). Its tools must be authorized per agent visibility after creation.",
 		mcpSchema(false),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a mcpToolInput
@@ -382,7 +382,7 @@ func (s *Server) toolCreateMCP() actool.CoreTool {
 }
 
 func (s *Server) toolUpdateMCP() actool.CoreTool {
-	return wrTool("update_mcp", "Replace the configuration of an existing MCP server identified by id. When ARTEX_SANDBOX=required, stdio MCP runtime profiles must be registered by an administrator via the MCP management page.",
+	return s.configTool("update_mcp", "Replace the configuration of an existing MCP server identified by id. When ARTEX_SANDBOX=required, stdio MCP runtime profiles must be registered by an administrator via the MCP management page.",
 		mcpSchema(true),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a mcpToolInput

@@ -49,11 +49,16 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
+	autoar *autoarMode // nil unless AutoAR runs this server (autoar_identity.go)
+
 	dreamer       *dreamerService
 	dnslogService dnslogService
 	m             *Manager
 	engine        *Engine
 	ctx           context.Context
+
+	pendingResume sync.Map       // ids of tasks waiting for their start after a restart (autoar_resume.go)
+	resumeWG      sync.WaitGroup // the goroutine that starts them
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
@@ -244,7 +249,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			CaptureToken:  m.ProxyCaptureToken,
 		})
 	}
-	s.initSetupToken()
+	s.autoar.start(s)
+	if s.autoar == nil {
+		s.initSetupToken()
+	}
 	s.loadPasswordVersion()
 	s.initSideQuestions()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
@@ -330,6 +338,11 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		s.seedOrchestrationTools() // seed P2 cross-task orchestration tools into the tools table (bindable per agent)
 		if err := s.seedFindingRetester(); err != nil {
 			log.Printf("[retester] seed: %v", err)
+		}
+		if s.autoar != nil {
+			if err := m.pg.EnsureDreamerAgent(); err != nil {
+				log.Printf("[dreamer] seed the agent row: %v", err)
+			}
 		}
 		go s.evidenceStore().RunGC(s.ctx)
 		go s.runTrafficRetention(s.ctx)
@@ -419,11 +432,20 @@ func (s *Server) restoreTaskRuntimes() {
 	// only the active UI task left other non-queued tasks counted as concurrency
 	// occupants without live loops, which could permanently block the persistent
 	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	var later []*Task
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
-			s.engine.Run(s.ctx, t)
+		if lifecycle.Queued || isTerminalStatus(lifecycle.Status) {
+			continue
 		}
+		if s.autoar != nil && !lifecycle.Paused {
+			later = append(later, t)
+			continue
+		}
+		s.engine.Run(s.ctx, t)
+	}
+	if len(later) > 0 {
+		s.resumeTasksLater(later)
 	}
 }
 
@@ -432,6 +454,16 @@ func (s *Server) restoreTaskRuntimes() {
 func (s *Server) Wait(ctx context.Context) error {
 	if s == nil {
 		return nil
+	}
+	resumed := make(chan struct{})
+	go func() {
+		s.resumeWG.Wait() // first: it can still start a task
+		close(resumed)
+	}()
+	select {
+	case <-resumed:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	if s.engine != nil {
 		if err := s.engine.Wait(ctx); err != nil {
@@ -872,18 +904,18 @@ func (s *Server) apiRoutes() *apiMux {
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
 	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
-	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
-	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
-	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
-	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	s.handle(mux, "POST /api/auth/init", perm.Public, s.passwordAuth(s.authInit))
+	s.handle(mux, "POST /api/auth/login", perm.Public, s.passwordAuth(s.authLogin))
+	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.passwordAuth(s.authChangePassword))
+	s.handle(mux, "POST /api/auth/logout", perm.Public, s.passwordAuth(s.authLogout))
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
 	s.handle(mux, "GET /api/ready", perm.Public, s.ready)
 	s.handle(mux, "GET /api/stats", perm.Authenticated, s.stats)
-	s.handle(mux, "GET /api/logs", perm.Authenticated, s.getLogs)
-	s.handle(mux, "GET /api/logs/history", perm.Authenticated, s.getLogsHistory)
-	s.handle(mux, "GET /api/logs/stream", perm.Authenticated, s.streamLogs)
+	s.handle(mux, "GET /api/logs", perm.Admin, s.getLogs)
+	s.handle(mux, "GET /api/logs/history", perm.Admin, s.getLogsHistory)
+	s.handle(mux, "GET /api/logs/stream", perm.Admin, s.streamLogs)
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.listTasks)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
@@ -966,10 +998,10 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
 	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
 
-	s.handle(mux, "GET /api/llm", perm.Authenticated, s.getLLM)
-	s.handle(mux, "POST /api/llm", perm.Authenticated, s.setLLM)
-	s.handle(mux, "POST /api/llm/test", perm.Authenticated, s.testLLM)
-	s.handle(mux, "POST /api/llm/policy", perm.Authenticated, s.previewLLMPolicy)
+	s.handle(mux, "GET /api/llm", perm.Admin, s.getLLM)
+	s.handle(mux, "POST /api/llm", perm.Admin, s.setLLM)
+	s.handle(mux, "POST /api/llm/test", perm.Admin, s.testLLM)
+	s.handle(mux, "POST /api/llm/policy", perm.Admin, s.previewLLMPolicy)
 
 	// asset system
 	s.handle(mux, "GET /api/assets", perm.Authenticated, s.listAssets)
@@ -1017,13 +1049,13 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/tokens/usage", perm.Authenticated, s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
 
 	s.handle(mux, "GET /api/audit", perm.Authenticated, s.getAudit)
-	s.handle(mux, "POST /api/gc", perm.Authenticated, s.gc)
+	s.handle(mux, "POST /api/gc", perm.Admin, s.gc)
 	s.handle(mux, "GET /api/traffic", perm.Authenticated, s.getTraffic)
 	s.handle(mux, "GET /api/traffic/hosts", perm.Authenticated, s.getTrafficHosts)
 	s.handle(mux, "DELETE /api/traffic", perm.Authenticated, s.deleteTraffic)
 	s.handle(mux, "DELETE /api/traffic/hosts", perm.Authenticated, s.deleteTrafficHosts)
-	s.handle(mux, "DELETE /api/traffic/all", perm.Authenticated, s.deleteAllTraffic)
-	s.handle(mux, "POST /api/traffic/retention/run", perm.Authenticated, s.pruneTrafficRetention)
+	s.handle(mux, "DELETE /api/traffic/all", perm.Admin, s.deleteAllTraffic)
+	s.handle(mux, "POST /api/traffic/retention/run", perm.Admin, s.pruneTrafficRetention)
 	s.handle(mux, "GET /api/traffic/exchange", perm.Authenticated, s.getTrafficExchange)
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
@@ -1035,34 +1067,34 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/commands/stats", perm.Authenticated, s.pgToolStats) // aggregate call counts per tool
 	s.handle(mux, "GET /api/llm/records", perm.Authenticated, s.pgListLLMRecords)
 	s.handle(mux, "GET /api/llm/context/summary", perm.Authenticated, s.pgLLMContextSummary)
-	s.handle(mux, "DELETE /api/llm/records", perm.Authenticated, s.pgDeleteLLMRecords)
+	s.handle(mux, "DELETE /api/llm/records", perm.Admin, s.pgDeleteLLMRecords)
 	s.handle(mux, "GET /api/llm/records/tasks", perm.Authenticated, s.pgLLMTasks)
 	s.handle(mux, "GET /api/llm/records/by-model", perm.Authenticated, s.pgTokenByModel) // aggregate this task's token usage by model
 	s.handle(mux, "GET /api/llm/records/{id}", perm.Authenticated, s.pgGetLLMRecord)
-	s.handle(mux, "GET /api/settings/dnslog", perm.Authenticated, s.getDNSLog)
-	s.handle(mux, "PUT /api/settings/dnslog", perm.Authenticated, s.putDNSLog)
-	s.handle(mux, "POST /api/settings/dnslog/test", perm.Authenticated, s.testDNSLog)
-	s.handle(mux, "GET /api/settings/ssrf-verification", perm.Authenticated, s.getSSRFVerification)
-	s.handle(mux, "PUT /api/settings/ssrf-verification", perm.Authenticated, s.putSSRFVerification)
-	s.handle(mux, "GET /api/settings", perm.Authenticated, s.getSettings)
-	s.handle(mux, "PUT /api/settings", perm.Authenticated, s.putSettings)
-	s.handle(mux, "GET /api/settings/noise", perm.Authenticated, s.noiseStatus) // current noise profile + per-host counters (no reset)
+	s.handle(mux, "GET /api/settings/dnslog", perm.Admin, s.getDNSLog)
+	s.handle(mux, "PUT /api/settings/dnslog", perm.Admin, s.putDNSLog)
+	s.handle(mux, "POST /api/settings/dnslog/test", perm.Admin, s.testDNSLog)
+	s.handle(mux, "GET /api/settings/ssrf-verification", perm.Admin, s.getSSRFVerification)
+	s.handle(mux, "PUT /api/settings/ssrf-verification", perm.Admin, s.putSSRFVerification)
+	s.handle(mux, "GET /api/settings", perm.Admin, s.getSettings)
+	s.handle(mux, "PUT /api/settings", perm.Admin, s.putSettings)
+	s.handle(mux, "GET /api/settings/noise", perm.Admin, s.noiseStatus) // current noise profile + per-host counters (no reset)
 	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
 	// REST endpoints instead of being stuffed into the flat /api/settings key-value store.
-	s.handle(mux, "GET /api/notify/meta", perm.Authenticated, s.notifyMeta)
-	s.handle(mux, "GET /api/notify/channels", perm.Authenticated, s.notifyListChannels)
-	s.handle(mux, "POST /api/notify/channels", perm.Authenticated, s.notifyCreateChannel)
-	s.handle(mux, "PATCH /api/notify/channels/{id}", perm.Authenticated, s.notifyUpdateChannel)
-	s.handle(mux, "DELETE /api/notify/channels/{id}", perm.Authenticated, s.notifyDeleteChannel)
-	s.handle(mux, "POST /api/notify/channels/{id}/test", perm.Authenticated, s.notifyTestChannel)
-	s.handle(mux, "GET /api/notify/deliveries", perm.Authenticated, s.notifyListDeliveries)
-	s.handle(mux, "POST /api/notify/deliveries/{id}/retry", perm.Authenticated, s.notifyRetryDelivery)
+	s.handle(mux, "GET /api/notify/meta", perm.Admin, s.notifyMeta)
+	s.handle(mux, "GET /api/notify/channels", perm.Admin, s.notifyListChannels)
+	s.handle(mux, "POST /api/notify/channels", perm.Admin, s.notifyCreateChannel)
+	s.handle(mux, "PATCH /api/notify/channels/{id}", perm.Admin, s.notifyUpdateChannel)
+	s.handle(mux, "DELETE /api/notify/channels/{id}", perm.Admin, s.notifyDeleteChannel)
+	s.handle(mux, "POST /api/notify/channels/{id}/test", perm.Admin, s.notifyTestChannel)
+	s.handle(mux, "GET /api/notify/deliveries", perm.Admin, s.notifyListDeliveries)
+	s.handle(mux, "POST /api/notify/deliveries/{id}/retry", perm.Admin, s.notifyRetryDelivery)
 	// Inbound chat bridges, one per transport kind (telegram).
-	s.handle(mux, "GET /api/chat-bridges", perm.Authenticated, s.chatBridgeList)
-	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Authenticated, s.chatBridgeSave)
-	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Authenticated, s.chatBridgeTest)
-	s.handle(mux, "POST /api/settings/web-search/test", perm.Authenticated, s.testWebSearch)
-	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Authenticated, s.testGlobalProxy)
+	s.handle(mux, "GET /api/chat-bridges", perm.Admin, s.chatBridgeList)
+	s.handle(mux, "PUT /api/chat-bridges/{kind}", perm.Admin, s.chatBridgeSave)
+	s.handle(mux, "POST /api/chat-bridges/{kind}/test", perm.Admin, s.chatBridgeTest)
+	s.handle(mux, "POST /api/settings/web-search/test", perm.Admin, s.testWebSearch)
+	s.handle(mux, "POST /api/settings/global-proxy/test", perm.Admin, s.testGlobalProxy)
 	s.handle(mux, "GET /api/report", perm.Authenticated, s.getReport)
 	s.handle(mux, "GET /api/chat/mentions", perm.Authenticated, s.searchChatMentions)
 	s.handle(mux, "POST /api/chat", perm.Authenticated, s.chat)
@@ -1088,135 +1120,135 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/conversations/{id}/target-pins/{pid}/revoke", perm.Authenticated, s.convRevokeTargetPin)
 
 	s.handle(mux, "GET /api/agents", perm.Authenticated, s.pgListAgents)
-	s.handle(mux, "POST /api/agents", perm.Authenticated, s.pgCreateAgent)
+	s.handle(mux, "POST /api/agents", perm.Admin, s.pgCreateAgent)
 	s.handle(mux, "GET /api/agents/{key}", perm.Authenticated, s.pgGetAgent)
-	s.handle(mux, "PATCH /api/agents/{key}", perm.Authenticated, s.pgUpdateAgent)
-	s.handle(mux, "DELETE /api/agents/{key}", perm.Authenticated, s.pgDeleteAgent)
-	s.handle(mux, "PUT /api/agents/{key}/config", perm.Authenticated, s.pgSaveAgentConfig)
-	s.handle(mux, "PUT /api/agents/{key}/prompt", perm.Authenticated, s.pgSavePrompt)
-	s.handle(mux, "POST /api/agents/{key}/prompt/reset", perm.Authenticated, s.pgResetPrompt)
-	s.handle(mux, "PUT /api/agents/{key}/wrapup", perm.Authenticated, s.pgSaveWrapup)
-	s.handle(mux, "POST /api/agents/{key}/wrapup/reset", perm.Authenticated, s.pgResetWrapup)
-	s.handle(mux, "PUT /api/agents/{key}/wrapup/task-timeout", perm.Authenticated, s.pgSaveTaskTimeoutWrapup)
-	s.handle(mux, "POST /api/agents/{key}/wrapup/task-timeout/reset", perm.Authenticated, s.pgResetTaskTimeoutWrapup)
+	s.handle(mux, "PATCH /api/agents/{key}", perm.Admin, s.pgUpdateAgent)
+	s.handle(mux, "DELETE /api/agents/{key}", perm.Admin, s.pgDeleteAgent)
+	s.handle(mux, "PUT /api/agents/{key}/config", perm.Admin, s.pgSaveAgentConfig)
+	s.handle(mux, "PUT /api/agents/{key}/prompt", perm.Admin, s.pgSavePrompt)
+	s.handle(mux, "POST /api/agents/{key}/prompt/reset", perm.Admin, s.pgResetPrompt)
+	s.handle(mux, "PUT /api/agents/{key}/wrapup", perm.Admin, s.pgSaveWrapup)
+	s.handle(mux, "POST /api/agents/{key}/wrapup/reset", perm.Admin, s.pgResetWrapup)
+	s.handle(mux, "PUT /api/agents/{key}/wrapup/task-timeout", perm.Admin, s.pgSaveTaskTimeoutWrapup)
+	s.handle(mux, "POST /api/agents/{key}/wrapup/task-timeout/reset", perm.Admin, s.pgResetTaskTimeoutWrapup)
 	s.handle(mux, "GET /api/agents/{key}/triggers", perm.Authenticated, s.pgListTriggers)
-	s.handle(mux, "POST /api/agents/{key}/triggers", perm.Authenticated, s.pgCreateTrigger)
-	s.handle(mux, "PATCH /api/triggers/{id}", perm.Authenticated, s.pgUpdateTrigger)
-	s.handle(mux, "DELETE /api/triggers/{id}", perm.Authenticated, s.pgDeleteTrigger)
+	s.handle(mux, "POST /api/agents/{key}/triggers", perm.Admin, s.pgCreateTrigger)
+	s.handle(mux, "PATCH /api/triggers/{id}", perm.Admin, s.pgUpdateTrigger)
+	s.handle(mux, "DELETE /api/triggers/{id}", perm.Admin, s.pgDeleteTrigger)
 	s.handle(mux, "GET /api/agents/{key}/prompts", perm.Authenticated, s.pgListPromptVersions)
 	s.handle(mux, "GET /api/agents/{key}/variables", perm.Authenticated, s.pgPromptVars)
-	s.handle(mux, "POST /api/agents/{key}/prompt/preview", perm.Authenticated, s.pgPreviewPrompt)
+	s.handle(mux, "POST /api/agents/{key}/prompt/preview", perm.Admin, s.pgPreviewPrompt)
 	s.handle(mux, "GET /api/agents/{key}/visibility", perm.Authenticated, s.pgGetAgentVisibility)
-	s.handle(mux, "PUT /api/agents/{key}/visibility", perm.Authenticated, s.pgSetAgentVisibility)
+	s.handle(mux, "PUT /api/agents/{key}/visibility", perm.Admin, s.pgSetAgentVisibility)
 	// built-in tool catalog (description/param defaults editable, bound per agent; key and handler live in code)
 	s.handle(mux, "GET /api/tools", perm.Authenticated, s.pgListTools)
-	s.handle(mux, "PUT /api/tools/{key}", perm.Authenticated, s.pgUpdateTool)
-	s.handle(mux, "POST /api/tools/custom", perm.Authenticated, s.pgCreateCustomTool)
-	s.handle(mux, "POST /api/tools/custom/test", perm.Authenticated, s.pgTestCustomTool)
-	s.handle(mux, "PUT /api/tools/custom/{key}", perm.Authenticated, s.pgUpdateCustomTool)
-	s.handle(mux, "DELETE /api/tools/custom/{key}", perm.Authenticated, s.pgDeleteCustomTool)
-	s.handle(mux, "POST /api/settings/python/detect", perm.Authenticated, s.pgDetectPython)
-	s.handle(mux, "POST /api/tools/{key}/reset", perm.Authenticated, s.pgResetTool)
+	s.handle(mux, "PUT /api/tools/{key}", perm.Admin, s.pgUpdateTool)
+	s.handle(mux, "POST /api/tools/custom", perm.Admin, s.pgCreateCustomTool)
+	s.handle(mux, "POST /api/tools/custom/test", perm.Admin, s.pgTestCustomTool)
+	s.handle(mux, "PUT /api/tools/custom/{key}", perm.Admin, s.pgUpdateCustomTool)
+	s.handle(mux, "DELETE /api/tools/custom/{key}", perm.Admin, s.pgDeleteCustomTool)
+	s.handle(mux, "POST /api/settings/python/detect", perm.Admin, s.pgDetectPython)
+	s.handle(mux, "POST /api/tools/{key}/reset", perm.Admin, s.pgResetTool)
 	// MCP CRUD
-	s.handle(mux, "GET /api/mcp", perm.Authenticated, s.pgListMCP)
-	s.handle(mux, "POST /api/mcp", perm.Authenticated, s.pgSaveMCP)
-	s.handle(mux, "DELETE /api/mcp/{id}", perm.Authenticated, s.pgDeleteMCP)
-	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Authenticated, s.pgMCPTools)
-	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Authenticated, s.pgRefreshMCP)
+	s.handle(mux, "GET /api/mcp", perm.Admin, s.pgListMCP)
+	s.handle(mux, "POST /api/mcp", perm.Admin, s.pgSaveMCP)
+	s.handle(mux, "DELETE /api/mcp/{id}", perm.Admin, s.pgDeleteMCP)
+	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Admin, s.pgMCPTools)
+	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Admin, s.pgRefreshMCP)
 	// asset sync — ScopeSentry data source
-	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Authenticated, s.syncSSStatus)
-	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Authenticated, s.syncSSDatasource)
-	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Authenticated, s.syncSSProjects)
-	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Authenticated, s.syncSSTasks)
-	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Authenticated, s.syncSSRun)
+	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Admin, s.syncSSStatus)
+	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Admin, s.syncSSDatasource)
+	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Admin, s.syncSSProjects)
+	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Admin, s.syncSSTasks)
+	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Admin, s.syncSSRun)
 	// Skill CRUD (filesystem)
 	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
-	s.handle(mux, "POST /api/skills", perm.Authenticated, s.fsCreateSkill)
-	s.handle(mux, "POST /api/skills/upload", perm.Authenticated, s.fsUploadSkill)
-	s.handle(mux, "DELETE /api/skills/{name}", perm.Authenticated, s.fsDeleteSkill)
+	s.handle(mux, "POST /api/skills", perm.Admin, s.fsCreateSkill)
+	s.handle(mux, "POST /api/skills/upload", perm.Admin, s.fsUploadSkill)
+	s.handle(mux, "DELETE /api/skills/{name}", perm.Admin, s.fsDeleteSkill)
 	s.handle(mux, "GET /api/skills/missing", perm.Authenticated, s.fsMissingSkills)   // names of skills that were invoked but do not exist
 	s.handle(mux, "GET /api/skills/{name}/usage", perm.Authenticated, s.fsSkillUsage) // recent invocations of one skill
-	s.handle(mux, "PUT /api/skills/{name}/meta", perm.Authenticated, s.fsUpdateSkillMeta)
-	s.handle(mux, "POST /api/skills/{name}/dirs", perm.Authenticated, s.fsCreateDir)
+	s.handle(mux, "PUT /api/skills/{name}/meta", perm.Admin, s.fsUpdateSkillMeta)
+	s.handle(mux, "POST /api/skills/{name}/dirs", perm.Admin, s.fsCreateDir)
 	s.handle(mux, "GET /api/skills/{name}/files", perm.Authenticated, s.fsListFiles)
 	// {file...} captures path segments including slashes (e.g. scripts/extract.py)
 	s.handle(mux, "GET /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsReadFile)
-	s.handle(mux, "PUT /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsWriteFile)
-	s.handle(mux, "DELETE /api/skills/{name}/files/{file...}", perm.Authenticated, s.fsDeletePath)
+	s.handle(mux, "PUT /api/skills/{name}/files/{file...}", perm.Admin, s.fsWriteFile)
+	s.handle(mux, "DELETE /api/skills/{name}/files/{file...}", perm.Admin, s.fsDeletePath)
 	// MCP resource-side visibility (more specific skill routes match first)
 	s.handle(mux, "GET /api/visibility/{kind}/{id}", perm.Authenticated, s.pgResourceVisibility)
-	s.handle(mux, "POST /api/visibility/toggle", perm.Authenticated, s.pgToggleVisibility)
+	s.handle(mux, "POST /api/visibility/toggle", perm.Admin, s.pgToggleVisibility)
 	// Skill visibility (by name, more specific, takes priority over the wildcard routes above)
 	s.handle(mux, "GET /api/visibility/skill/{name}", perm.Authenticated, s.pgSkillVisibility)
-	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Authenticated, s.pgToggleSkillVisibility)
+	s.handle(mux, "POST /api/visibility/skill/toggle", perm.Admin, s.pgToggleSkillVisibility)
 	// LLM multi-profile
-	s.handle(mux, "GET /api/llm/profiles", perm.Authenticated, s.pgListProfiles)
-	s.handle(mux, "POST /api/llm/profiles", perm.Authenticated, s.pgSaveProfile)
-	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Authenticated, s.pgDeleteProfile)
-	s.handle(mux, "POST /api/llm/profiles/active", perm.Authenticated, s.pgActivateProfile)
-	s.handle(mux, "GET /api/llm/retry-policy", perm.Authenticated, s.pgGetLLMRetryPolicy)
-	s.handle(mux, "POST /api/llm/retry-policy", perm.Authenticated, s.pgSaveLLMRetryPolicy)
-	s.handle(mux, "GET /api/llm/pool", perm.Authenticated, s.pgLLMPoolStatus)
-	s.handle(mux, "POST /api/llm/pool/reset", perm.Authenticated, s.pgLLMPoolReset)
-	s.handle(mux, "POST /api/llm/models", perm.Authenticated, s.pgListModels)
+	s.handle(mux, "GET /api/llm/profiles", perm.Admin, s.pgListProfiles)
+	s.handle(mux, "POST /api/llm/profiles", perm.Admin, s.pgSaveProfile)
+	s.handle(mux, "DELETE /api/llm/profiles/{id}", perm.Admin, s.pgDeleteProfile)
+	s.handle(mux, "POST /api/llm/profiles/active", perm.Admin, s.pgActivateProfile)
+	s.handle(mux, "GET /api/llm/retry-policy", perm.Admin, s.pgGetLLMRetryPolicy)
+	s.handle(mux, "POST /api/llm/retry-policy", perm.Admin, s.pgSaveLLMRetryPolicy)
+	s.handle(mux, "GET /api/llm/pool", perm.Admin, s.pgLLMPoolStatus)
+	s.handle(mux, "POST /api/llm/pool/reset", perm.Admin, s.pgLLMPoolReset)
+	s.handle(mux, "POST /api/llm/models", perm.Admin, s.pgListModels)
 
 	// interception rule management
 	s.handle(mux, "GET /api/intercept/rules", perm.Authenticated, s.interceptListRules)
-	s.handle(mux, "POST /api/intercept/rules", perm.Authenticated, s.interceptCreateRule)
-	s.handle(mux, "PUT /api/intercept/rules/{id}", perm.Authenticated, s.interceptUpdateRule)
-	s.handle(mux, "DELETE /api/intercept/rules/{id}", perm.Authenticated, s.interceptDeleteRule)
-	s.handle(mux, "POST /api/intercept/rules/{id}/toggle", perm.Authenticated, s.interceptToggleRule)
+	s.handle(mux, "POST /api/intercept/rules", perm.Admin, s.interceptCreateRule)
+	s.handle(mux, "PUT /api/intercept/rules/{id}", perm.Admin, s.interceptUpdateRule)
+	s.handle(mux, "DELETE /api/intercept/rules/{id}", perm.Admin, s.interceptDeleteRule)
+	s.handle(mux, "POST /api/intercept/rules/{id}/toggle", perm.Admin, s.interceptToggleRule)
 
 	// capture-proxy rewrite rule management (stored and compiled; not applied by the proxy yet)
 	s.handle(mux, "GET /api/traffic/rewrite-rules", perm.Authenticated, s.rewriteListRules)
-	s.handle(mux, "POST /api/traffic/rewrite-rules", perm.Authenticated, s.rewriteCreateRule)
-	s.handle(mux, "PUT /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteUpdateRule)
-	s.handle(mux, "DELETE /api/traffic/rewrite-rules/{id}", perm.Authenticated, s.rewriteDeleteRule)
-	s.handle(mux, "POST /api/traffic/rewrite-rules/{id}/toggle", perm.Authenticated, s.rewriteToggleRule)
+	s.handle(mux, "POST /api/traffic/rewrite-rules", perm.Admin, s.rewriteCreateRule)
+	s.handle(mux, "PUT /api/traffic/rewrite-rules/{id}", perm.Admin, s.rewriteUpdateRule)
+	s.handle(mux, "DELETE /api/traffic/rewrite-rules/{id}", perm.Admin, s.rewriteDeleteRule)
+	s.handle(mux, "POST /api/traffic/rewrite-rules/{id}/toggle", perm.Admin, s.rewriteToggleRule)
 	// Proxy pool (#545): stored candidates for the global proxy; activating one
 	// sets it, checking one probes it (stored entries only).
-	s.handle(mux, "GET /api/proxy-pool", perm.Authenticated, s.proxyPoolList)
-	s.handle(mux, "POST /api/proxy-pool", perm.Authenticated, s.proxyPoolCreate)
-	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolUpdate)
-	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Authenticated, s.proxyPoolDelete)
-	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Authenticated, s.proxyPoolActivate)
-	s.handle(mux, "POST /api/proxy-pool/{id}/check", perm.Authenticated, s.proxyPoolCheck)
+	s.handle(mux, "GET /api/proxy-pool", perm.Admin, s.proxyPoolList)
+	s.handle(mux, "POST /api/proxy-pool", perm.Admin, s.proxyPoolCreate)
+	s.handle(mux, "PATCH /api/proxy-pool/{id}", perm.Admin, s.proxyPoolUpdate)
+	s.handle(mux, "DELETE /api/proxy-pool/{id}", perm.Admin, s.proxyPoolDelete)
+	s.handle(mux, "POST /api/proxy-pool/{id}/activate", perm.Admin, s.proxyPoolActivate)
+	s.handle(mux, "POST /api/proxy-pool/{id}/check", perm.Admin, s.proxyPoolCheck)
 
 	// capture-proxy constrained Go tampering hooks (P4.2, operator-only, opt-in via ARTEX_TAMPER_HOOKS_ENABLED)
 	s.handle(mux, "GET /api/traffic/hooks", perm.Authenticated, s.tamperListHooks)
-	s.handle(mux, "POST /api/traffic/hooks", perm.Authenticated, s.tamperCreateHook)
-	s.handle(mux, "PUT /api/traffic/hooks/{id}", perm.Authenticated, s.tamperUpdateHook)
-	s.handle(mux, "DELETE /api/traffic/hooks/{id}", perm.Authenticated, s.tamperDeleteHook)
-	s.handle(mux, "POST /api/traffic/hooks/{id}/toggle", perm.Authenticated, s.tamperToggleHook)
+	s.handle(mux, "POST /api/traffic/hooks", perm.Admin, s.tamperCreateHook)
+	s.handle(mux, "PUT /api/traffic/hooks/{id}", perm.Admin, s.tamperUpdateHook)
+	s.handle(mux, "DELETE /api/traffic/hooks/{id}", perm.Admin, s.tamperDeleteHook)
+	s.handle(mux, "POST /api/traffic/hooks/{id}/toggle", perm.Admin, s.tamperToggleHook)
 	s.handle(mux, "GET /api/traffic/hooks/{id}/versions", perm.Authenticated, s.tamperListHookVersions)
-	s.handle(mux, "POST /api/traffic/hooks/{id}/rollback", perm.Authenticated, s.tamperRollbackHook)
-	s.handle(mux, "POST /api/traffic/hooks/dry-run", perm.Authenticated, s.tamperDryRunHook)
+	s.handle(mux, "POST /api/traffic/hooks/{id}/rollback", perm.Admin, s.tamperRollbackHook)
+	s.handle(mux, "POST /api/traffic/hooks/dry-run", perm.Admin, s.tamperDryRunHook)
 
 	// asset interception rule management (global blocklist: domains/IPs/URLs/CIDRs)
 	s.handle(mux, "GET /api/asset-intercept/rules", perm.Authenticated, s.assetInterceptListRules)
-	s.handle(mux, "POST /api/asset-intercept/rules", perm.Authenticated, s.assetInterceptCreateRule)
-	s.handle(mux, "PUT /api/asset-intercept/rules/{id}", perm.Authenticated, s.assetInterceptUpdateRule)
-	s.handle(mux, "DELETE /api/asset-intercept/rules/{id}", perm.Authenticated, s.assetInterceptDeleteRule)
-	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Authenticated, s.assetInterceptToggleRule)
+	s.handle(mux, "POST /api/asset-intercept/rules", perm.Admin, s.assetInterceptCreateRule)
+	s.handle(mux, "PUT /api/asset-intercept/rules/{id}", perm.Admin, s.assetInterceptUpdateRule)
+	s.handle(mux, "DELETE /api/asset-intercept/rules/{id}", perm.Admin, s.assetInterceptDeleteRule)
+	s.handle(mux, "POST /api/asset-intercept/rules/{id}/toggle", perm.Admin, s.assetInterceptToggleRule)
 
 	s.handle(mux, "GET /api/intercept/pending", perm.Authenticated, s.interceptListPending)
 	s.handle(mux, "GET /api/intercept/pending/{id}", perm.Authenticated, s.interceptGetOne)
 	s.handle(mux, "POST /api/intercept/pending/{id}/decide", perm.Authenticated, s.interceptDecide)
 	s.handle(mux, "POST /api/intercept/pending/batch-decide", perm.Authenticated, s.interceptBatchDecide)
-	s.handle(mux, "POST /api/intercept/pending/{id}/always-allow", perm.Authenticated, s.interceptAlwaysAllow) // creates an argv allow rule; the request stays pending
+	s.handle(mux, "POST /api/intercept/pending/{id}/always-allow", perm.Admin, s.interceptAlwaysAllow) // creates an argv allow rule; the request stays pending
 	s.handle(mux, "GET /api/intercept/history", perm.Authenticated, s.interceptHistory)
 	s.handle(mux, "GET /api/intercept/history/{id}", perm.Authenticated, s.interceptDetail)
 	s.handle(mux, "GET /api/intercept/history/{id}/execution", perm.Authenticated, s.interceptExecution)
 	s.handle(mux, "GET /api/intercept/task/{taskID}", perm.Authenticated, s.interceptListTaskItems)
 	s.handle(mux, "GET /api/intercept/task/{taskID}/pending-summary", perm.Authenticated, s.interceptTaskPendingSummary)
 	s.handle(mux, "GET /api/intercept/tool-config", perm.Authenticated, s.interceptGetToolConfig)
-	s.handle(mux, "PUT /api/intercept/tool-config", perm.Authenticated, s.interceptSetToolConfig)
+	s.handle(mux, "PUT /api/intercept/tool-config", perm.Admin, s.interceptSetToolConfig)
 	s.handle(mux, "GET /api/target-gate/exemptions", perm.Authenticated, s.targetGateGetExemptions)
-	s.handle(mux, "PUT /api/target-gate/exemptions", perm.Authenticated, s.targetGateSetExemptions)
+	s.handle(mux, "PUT /api/target-gate/exemptions", perm.Admin, s.targetGateSetExemptions)
 	s.handle(mux, "GET /api/target-gate/exemptions/history", perm.Authenticated, s.targetGateExemptionHistory)
 	s.handle(mux, "GET /api/target-gate/posture", perm.Authenticated, s.targetGatePosture)
 	s.handle(mux, "GET /api/intercept/judge", perm.Authenticated, s.interceptGetJudgeConfig)
-	s.handle(mux, "PUT /api/intercept/judge", perm.Authenticated, s.interceptSetJudgeConfig)
+	s.handle(mux, "PUT /api/intercept/judge", perm.Admin, s.interceptSetJudgeConfig)
 	s.handle(mux, "GET /api/intercept/judge/usage", perm.Authenticated, s.interceptJudgeUsage) // cumulative token usage of fallback approval
 
 	return mux
@@ -1270,8 +1302,11 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		out["isolation"] = s.isolation
 	}
 	// Opt-in only (ARTEX_UPDATE_CHECK); off, this returns "" without any request.
-	if latest := updates.newerVersion(r.Context(), time.Now(), BuildVersion); latest != "" {
-		out["latest_version"] = latest
+	// AutoAR ships its own copy, so the upstream releases never matter there.
+	if s.autoar == nil {
+		if latest := updates.newerVersion(r.Context(), time.Now(), BuildVersion); latest != "" {
+			out["latest_version"] = latest
+		}
 	}
 	writeJSON(w, 200, out)
 }
@@ -1449,8 +1484,11 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 	}
 	// resume the engine for the opened task (idempotent — no-op if already running).
 	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
+	// A task waiting for its start after a restart keeps waiting for it.
 	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		s.engine.Run(s.ctx, t)
+		if _, pending := s.pendingResume.Load(t.ID); !pending {
+			s.engine.Run(s.ctx, t)
+		}
 	}
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
@@ -1944,11 +1982,14 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	transport := s.modelTransport(guard, proxyURL)
 	defer transport.CloseIdleConnections()
 	cfg.HTTPTransport = transport
+	if s.autoar != nil && proxyURL == nil {
+		cfg.HTTPTransport = autoarTransport{mode: s.autoar, base: transport}
+	}
 	cfg.RedirectPolicy = guard
 	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
 	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
 	// is a runtime concern.
-	lat, reply, err := agent.TestConnection(r.Context(), cfg)
+	lat, reply, err := agent.TestConnection(s.chatModelCaller(withStarter(r.Context(), requestStarter(r)), ""), cfg)
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -2007,6 +2048,10 @@ type createTaskReq struct {
 	// Credentials: test accounts declared at creation (#3). An empty password means
 	// "agent generates": the agent registers that account and records it back.
 	Credentials []taskCredentialReq `json:"credentials,omitempty"`
+	// StartedBy and StartedByRole name the AutoAR user the task runs for. Read
+	// only from AutoAR itself (role service); for others it is the signed-in user.
+	StartedBy     string `json:"started_by,omitempty"`
+	StartedByRole string `json:"started_by_role,omitempty"`
 }
 
 type taskCredentialReq struct {
@@ -2020,6 +2065,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
+		return
+	}
+	by, err := starterFor(r, req.StartedBy, req.StartedByRole)
+	if err != nil {
+		writeErr(w, 400, err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
@@ -2086,6 +2136,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
+		StartedBy: by.User, StartedByRole: by.Role,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -3437,7 +3488,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(items), "cursor": cursor})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.secretMasker(r, t.ID), items)), "cursor": cursor})
 }
 
 // parseActivitySession maps a stable session key (main | plan | intent:<ID>) to a
@@ -3563,6 +3614,7 @@ func (s *Server) activityHistory(w http.ResponseWriter, r *http.Request) {
 			items[i].Inherited = true
 		}
 	}
+	items = maskActivities(s.secretMasker(r, t.ID), items)
 	earliest := before
 	if len(items) > 0 {
 		earliest = items[0].ID
@@ -3715,7 +3767,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
-	tok := extractToken(r) // checked again on every line and keep-alive
+	live := s.streamSession(r) // checked again on every line and keep-alive
 	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -3731,7 +3783,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	lines, cursor := logSink.recent(since, 1000)
 	for _, l := range lines {
-		if !s.sessionOK(tok) {
+		if !live() {
 			return
 		}
 		send(l)
@@ -3749,7 +3801,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case l, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !live() {
 				return
 			}
 			if l.Seq <= since {
@@ -3758,7 +3810,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
 			since = l.Seq
 			send(l)
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !live() {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -3772,7 +3824,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
-	tok := extractToken(r) // checked again on every event and keep-alive
+	live := s.streamSession(r) // checked again on every event and keep-alive
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
 		writeErr(w, 404, "task not found")
@@ -3820,6 +3872,8 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	// Emit a standard SSE id: line so the browser echoes it as Last-Event-ID on
 	// auto-reconnect (see cursor precedence above).
 	sendSSE := func(a db.Activity) {
+		// Read again for every event: the agent can add an account at any time.
+		a = maskActivities(s.secretMasker(r, t.ID), []db.Activity{a})[0]
 		b, _ := json.Marshal(activityDTO(a))
 		fmt.Fprintf(w, "id: %d\ndata: %s\n\n", a.ID, b)
 		flusher.Flush()
@@ -3840,7 +3894,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, a := range items {
-			if !s.sessionOK(tok) {
+			if !live() {
 				return
 			}
 			sendSSE(a)
@@ -3862,7 +3916,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case a, ok := <-ch:
-			if !ok || !s.sessionOK(tok) {
+			if !ok || !live() {
 				return
 			}
 			if a.ID <= since {
@@ -3874,7 +3928,7 @@ func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 			since = a.ID
 			sendSSE(a)
 		case <-ping.C:
-			if !s.sessionOK(tok) {
+			if !live() {
 				return
 			}
 			fmt.Fprint(w, ": ping\n\n")
@@ -3895,6 +3949,9 @@ func (s *Server) activityDetail(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if m := s.secretMasker(r, t.ID); m != nil {
+		d = m.Replace(d)
 	}
 	writeJSON(w, 200, map[string]any{"detail": d})
 }
@@ -4795,11 +4852,12 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	by := requestStarter(r)
 	agentMessage, ok := s.prepareChatMentionMessage(w, req.Message)
 	if !ok {
 		return
 	}
-	mode, reply, err := s.startTaskChat(t, taskChatTurn{Message: req.Message, AgentMessage: agentMessage, Attachments: req.Attachments, Seg: req.Seg})
+	mode, reply, err := s.startTaskChat(t, taskChatTurn{Message: req.Message, AgentMessage: agentMessage, Attachments: req.Attachments, Seg: req.Seg, By: by})
 	if err != nil {
 		writeErr(w, 409, err.Error())
 		return
@@ -4818,6 +4876,7 @@ type taskChatTurn struct {
 	AgentMessage string           // the text the agent receives (with mention snapshots); "" = Message
 	Attachments  []chatAttachment // files uploaded via method 1
 	Seg          *int             // target main-session segment; nil = newest segment
+	By           starter          // the AutoAR user who wrote the message
 	// Done, when set, is called once an LLM turn has ended and the task is
 	// free for the next message, with the agent's final answer or the reason
 	// the turn ended without one. Rule mode does not call it: startTaskChat
@@ -4852,7 +4911,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 		s.chatMu.Unlock()
 		return "", "", errTaskChatBusy
 	}
-	ctx, cancel := context.WithCancelCause(s.ctx)
+	ctx, cancel := context.WithCancelCause(withStarter(s.ctx, turn.By))
 	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel

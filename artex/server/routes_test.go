@@ -42,7 +42,7 @@ func TestEveryRouteHasPermission(t *testing.T) {
 		switch p {
 		case perm.Public:
 			public = append(public, pattern)
-		case perm.Authenticated:
+		case perm.Authenticated, perm.Admin:
 		default:
 			t.Errorf("%s: unknown permission %v", pattern, p)
 		}

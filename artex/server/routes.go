@@ -32,6 +32,8 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 // the pattern that would serve the request:
 //   - no recorded permission: 403, so a route added with a plain HandleFunc
 //     call is denied instead of served;
+//   - perm.Admin: like perm.Authenticated, and a principal without the admin
+//     permission (Principal.isAdmin) gets 403;
 //   - perm.Authenticated: needs the principal requireAuth resolved. The
 //     session is not checked a second time: a second store read could fail
 //     after the first passed. requireAuth exempts paths by prefix
@@ -45,14 +47,19 @@ func (s *Server) requirePerm(mux *apiMux) http.Handler {
 		if _, pattern := mux.Handler(r); pattern != "" {
 			switch p := mux.perms[pattern]; p {
 			case perm.Public:
-			case perm.Authenticated:
-				if _, ok := requestPrincipal(r); !ok {
-					pr, err := s.authenticate(r)
-					if err != nil {
+			case perm.Authenticated, perm.Admin:
+				pr, ok := requestPrincipal(r)
+				if !ok {
+					var err error
+					if pr, err = s.authenticate(r); err != nil {
 						writeAuthError(w, err)
 						return
 					}
 					r = withPrincipal(r, pr)
+				}
+				if p == perm.Admin && !pr.isAdmin() {
+					writeErr(w, 403, "Only an admin can do this")
+					return
 				}
 			default:
 				writeErr(w, 403, "Forbidden")

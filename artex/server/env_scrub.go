@@ -3,6 +3,7 @@ package server
 import "os"
 
 // secretEnv lists the credentials read from the environment only at startup:
+// AUTOAR_HUNT_SECRET by main (AutoARFromEnv),
 // ARTEX_PG_DSN and ARTEX_PG_PASSWORD by NewManager (the password is a separate
 // variable so Docker Compose does not paste it into a URL), ARTEX_SECRET_KEY,
 // and the LLM API keys and custom headers by agent.FromEnv inside New.
@@ -18,7 +19,7 @@ import "os"
 // credentials or config file, or from the instance metadata service, are not in
 // the environment: the scrub does not hide them from child processes.
 var secretEnv = []string{
-	"ARTEX_PG_DSN", "ARTEX_PG_PASSWORD", "ARTEX_SECRET_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+	AutoARSecretEnv, "ARTEX_PG_DSN", "ARTEX_PG_PASSWORD", "ARTEX_SECRET_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
 	"ARTEX_LLM_API_KEY", "ARTEX_LLM_CUSTOM_HEADERS",
 	"ARTEX_LLM_PROXY", "ARTEX_LLM_BASE_URL",
 	"ARTEX_ARCHIVE_S3_ACCESS_KEY_ID", "ARTEX_ARCHIVE_S3_SECRET_ACCESS_KEY", "ARTEX_ARCHIVE_S3_SESSION_TOKEN",
