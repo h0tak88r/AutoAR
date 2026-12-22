@@ -1259,6 +1259,7 @@ func TestClaudeReplyShapes(t *testing.T) {
 		"one call per tool": {claudeUses("", brain.StructuredOutput, `{"content":"a","tool_calls":[{"name":"note","arguments":{"n":1}}]}`,
 			`{"content":"","tool_calls":[{"name":"note","arguments":{"n":2}}]}`), "a", []string{`note {"n":1}`, `note {"n":2}`}},
 		"list as a string": {claudeAnswers("", `"[{\"name\":\"note\",\"arguments\":{}}]"`), "", []string{"note {}"}},
+		"list, then more":  {claudeAnswers("", `"[{\"name\":\"note\",\"arguments\":{}}],\"content\":\"Looking.\",\"finished\":false}]"`), "", []string{"note {}"}},
 		"own name only":    {outOfTurns(claudeUses("", "scan", `{"host":"example.com"}`)), "", []string{`scan {"host":"example.com"}`}},
 		"own name as well": {claudeEvents("{}", "tool_use", obj{"type": "tool_use", "name": "note", "input": obj{"arguments": "{}"}},
 			obj{"type": "tool_use", "name": brain.StructuredOutput, "input": json.RawMessage(`{"content":"","tool_calls":[{"name":"note","arguments":{}}]}`)}), "", []string{"note {}"}},
