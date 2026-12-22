@@ -115,6 +115,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
 				}
+				if agent.NetworkGuarded() && isSharedBrowserMCP(m) {
+					dial = guardedBrowserMCP(m)
+				}
 				var cl mcpClient
 				if shared {
 					// A prepared shared-browser MCP is a narrowly scoped panel-owned

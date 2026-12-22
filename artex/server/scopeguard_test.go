@@ -199,3 +199,20 @@ func TestEndedHuntReachesNothing(t *testing.T) {
 		t.Errorf("a finished hunt: %v", err)
 	}
 }
+
+// The recording proxy answers for every site with a certificate of its own.
+func TestGuardedBrowserAcceptsRecorderCertificate(t *testing.T) {
+	m := &db.MCPServer{Name: browserMCPName, Transport: "stdio", Command: "playwright-mcp",
+		Args: encodeJSON([]string{"--headless", "--proxy-server", "http://127.0.0.1:8788"}), Env: encodeJSON(map[string]string{"NODE_EXTRA_CA_CERTS": "/ca.pem"})}
+	got := guardedBrowserMCP(m)
+	if args := jsonStrSlice(got.Args); args[len(args)-1] != "--ignore-https-errors" {
+		t.Errorf("args = %q", args)
+	}
+	if strings.Contains(string(m.Args), "ignore-https-errors") {
+		t.Error("the stored server was changed")
+	}
+	m.Env = encodeJSON(map[string]string{})
+	if got := guardedBrowserMCP(m); strings.Contains(string(got.Args), "ignore-https-errors") {
+		t.Error("without the recording proxy the browser sees the site's own certificate and must check it")
+	}
+}
