@@ -333,7 +333,7 @@ func reason(err error) string {
 // Message is what an agent is told about a refusal.
 func Message(r Refusal) string {
 	if r.Unchecked {
-		return fmt.Sprintf("REFUSED: nothing was sent to %s: %s. This says nothing about the host or the scope.", r.Host, r.Reason)
+		return fmt.Sprintf("REFUSED: %s: %s. Nothing was sent to it. This says nothing about the host or the scope.", r.Host, r.Reason)
 	}
 	return fmt.Sprintf("REFUSED: %s is out of scope for this hunt: %s. Nothing was sent to it. Do not try again and do not look for another way to reach it: every program and every address is checked the same way.", r.Host, r.Reason)
 }
