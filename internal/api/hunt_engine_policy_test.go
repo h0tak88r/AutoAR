@@ -36,6 +36,13 @@ func TestHuntPolicyIdentity(t *testing.T) {
 		"User-Agent: acme-research (<handle>)":                                                        {agent("acme-research (hunter-7)"), ""},
 		"Either set `X-Bug-Bounty: <username>` or add `BugBounty` to your user-agent on all requests": {huntIdentity{Headers: []huntHeader{{"X-Bug-Bounty", "hunter-7"}}, UserAgent: "BugBounty"}, ""},
 
+		"Add the header `X-Bug-Bounty: <your_H1-username>` to your requests.":                                 {one("X-Bug-Bounty", "hunter-7"), ""},
+		"Send `X-Bug-Bounty: <username>@wearehackerone.com` with every request.":                              {one("X-Bug-Bounty", "hunter-7@wearehackerone.com"), ""},
+		"Set `X-Bug-Bounty: HackerOne-` followed by your username on every request.":                          {one("X-Bug-Bounty", "HackerOne-hunter-7"), ""},
+		"Every request: `X-Bug-Bounty: <username>` and `X-Scanner: <tool name>`, so we can identify traffic.": {huntIdentity{Headers: []huntHeader{{"X-Bug-Bounty", "hunter-7"}, {"X-Scanner", "AutoAR"}}}, ""},
+		"All testing must use the User-Agent `Mozilla/5.0 (X11; Linux) Safari/537.36 acme-bounty`.":           {agent("acme-bounty"), ""},
+		"| Header | Value |\n| X-Bug-Bounty | <your username> |":                                              {one("X-Bug-Bounty", "hunter-7"), ""},
+
 		// Nothing AutoAR could fill in: said, not made up.
 		"Send `X-Bug-Bounty-Email: <your-email>` with every request.": {huntIdentity{}, "X-Bug-Bounty-Email: <your-email>"},
 		"Add your username, for example `X-Bug-Bounty: johndoe`.":     {huntIdentity{}, "X-Bug-Bounty: johndoe"},
