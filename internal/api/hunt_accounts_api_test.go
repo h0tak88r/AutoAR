@@ -12,10 +12,8 @@ import (
 )
 
 // The Programs drawer's test-account routes, on the real auth chain wired as
-// api.go does. Not SetupAPI(): route registration starts the process-wide
-// triage worker, which would drain triageQ under TestTriagePollerWatermark.
-// That the routes are registered admin-only on the production table is
-// asserted by TestAdminOnlyRoutesRejectViewer.
+// api.go does. That the routes are registered admin-only on the production
+// table is asserted by TestAdminOnlyRoutesRejectViewer.
 func huntAccountsRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

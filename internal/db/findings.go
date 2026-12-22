@@ -35,9 +35,9 @@ type Finding struct {
 	FirstSeen int64   `json:"first_seen"`
 	UpdatedAt int64   `json:"updated_at"`
 
-	// Scan provenance. FKey is the scanner hit's stable identity (the same
-	// key the AI triage engine stores its verdict under), so one finding =
-	// one hit across every scan that sees it, and the AI label joins on it.
+	// Scan provenance. FKey is the scanner hit's stable identity (its judgement
+	// is stored under the same key, see triage.go), so one finding = one hit
+	// across every scan that sees it, and what was said about it joins on it.
 	FKey       string `json:"fkey,omitempty"`
 	ScanID     string `json:"scan_id,omitempty"`
 	Module     string `json:"module,omitempty"` // nuclei | zerodays | misconfig | dns-takeover | …
@@ -70,11 +70,7 @@ type Finding struct {
 	// (which account to submit from); not stored — the API fills it in.
 	ProgramAccounts []string `json:"program_accounts,omitempty"`
 
-	AI *FindingAI `json:"ai,omitempty"` // nil = never reviewed by the AI
-
-	// Validation is the AI agent's tool-backed check (finding_validations),
-	// attached by the API layer; nil = never sent to the agent.
-	Validation *FindingValidation `json:"validation,omitempty"`
+	AI *FindingAI `json:"ai,omitempty"` // nil = nobody judged it
 
 	// CommentCount is the number of thread comments, attached by the API layer
 	// for the list badge; 0 when none or not attached.
@@ -85,11 +81,12 @@ type Finding struct {
 	Collab *FindingCollab `json:"collab,omitempty"`
 }
 
-// FindingAI is the AI review of a finding (ai_triage row joined on FKey).
+// FindingAI is the stored judgement of a finding (its ai_triage row, joined on
+// FKey): the hunt's that found it, a person's, or an AI review's from before.
 type FindingAI struct {
 	Verdict      string `json:"verdict"` // true_positive | likely | needs_manual_review | false_positive
 	Confidence   int    `json:"confidence"`
-	Severity     string `json:"severity,omitempty"` // the model's assessed severity
+	Severity     string `json:"severity,omitempty"` // the reviewer's
 	Reason       string `json:"reason,omitempty"`
 	Status       string `json:"status"` // done | error | human
 	Error        string `json:"error,omitempty"`
@@ -104,7 +101,7 @@ type FindingAI struct {
 	ReplayStatus int    `json:"replay_status,omitempty"`
 	UpdatedAt    int64  `json:"updated_at,omitempty"`
 	HasReport    bool   `json:"has_report"`
-	ReportMD     string `json:"report_md,omitempty"` // the AI's draft; only on GetFinding
+	ReportMD     string `json:"report_md,omitempty"` // the AI review's draft; only on GetFinding
 }
 
 // FindingFilter narrows ListFindings.
@@ -138,6 +135,8 @@ type FindingFilter struct {
 	Q    string
 	FKey string // exact scan key (Discord deep links carry it)
 
+	Sort string // a column of findingSorts, "-" in front = descending; "" = newest activity first
+
 	// HideClosed leaves out rejected / duplicate / won't-fix findings unless
 	// Status or Stage asks for them (the dashboard's default view).
 	HideClosed bool
@@ -154,7 +153,7 @@ type FindingFilter struct {
 
 const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.owner, f.reproduction_count`
 
-// The AI review joined onto a finding. ai_triage is created alongside
+// The stored judgement joined onto a finding. ai_triage is created alongside
 // findings (see findingDB) so the join never meets a missing table.
 const findingAICols = `COALESCE(t.id, ''), COALESCE(t.verdict, ''), COALESCE(t.confidence, 0), COALESCE(t.ai_severity, ''),
 	COALESCE(t.reason, ''), COALESCE(t.status, ''), COALESCE(t.error, ''), COALESCE(t.reportable, 0), COALESCE(t.scope, ''),
@@ -167,9 +166,9 @@ const findingFrom = ` FROM findings f LEFT JOIN ai_triage t ON f.fkey <> '' AND 
 // findingEffectiveVerdict is one verdict per finding, the operator first:
 // an explicit label (human_verdict); else what the workflow status says — a
 // finding moved to validated … resolved, dup or wontfix is a confirmed bug,
-// rejected is not; else, for an untouched (discovered) finding, the model's
-// verdict. The AI filters, the counts and the row pill all use it, so a
-// submitted finding the AI never saw no longer sits under "Not reviewed".
+// rejected is not; else, for an untouched (discovered) finding, the hunt's or
+// the old AI review's verdict. The filters, the counts and the row pill all use
+// it, so a submitted finding nobody reviewed does not sit under "Not reviewed".
 const findingEffectiveVerdict = `CASE
 	WHEN COALESCE(t.human_verdict, '') <> '' THEN t.human_verdict
 	WHEN f.status IN ('validated', 'drafted', 'approved', 'submitted', 'resolved', 'dup', 'wontfix') THEN 'true_positive'
@@ -178,9 +177,10 @@ const findingEffectiveVerdict = `CASE
 
 // findingReportableCond is "confirmed and not yet filed": validated, drafted
 // or approved by the operator, or an untouched finding the AI judged
-// reportable — never one labelled a false positive.
+// reportable — never one labelled a false positive or put back to "not
+// reviewed" by hand.
 const findingReportableCond = `(` + findingEffectiveVerdict + `) NOT IN ('false_positive', 'needs_more_impact') AND (f.status IN ('validated', 'drafted', 'approved')
-	OR (f.status = 'discovered' AND COALESCE(t.reportable, 0) = 1))`
+	OR (f.status = 'discovered' AND COALESCE(t.reportable, 0) = 1 AND COALESCE(t.human_verdict, '') <> 'not_reviewed'))`
 
 // findingUnreviewedCond is an untouched finding no one has judged yet.
 const findingUnreviewedCond = `f.status = 'discovered' AND COALESCE(t.human_verdict, '') = ''
@@ -460,7 +460,7 @@ func GetFinding(id int64) (*Finding, error) {
 	return out, nil
 }
 
-// ListFindings returns filtered rows (newest activity first) plus the total.
+// ListFindings returns filtered rows (newest activity first, or by f.Sort) plus the total.
 func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 	c, _, err := findingDB()
 	if err != nil {
@@ -477,6 +477,12 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	// Without a sort the ORDER BY is rendered from the same expression as the index DDL, so
+	// the two cannot drift apart and silently lose the index. See findings_recency.go.
+	orderBy, err := findingOrderBy(f.Sort)
+	if err != nil {
+		return nil, 0, err
+	}
 	total := 0
 	if err := c.query(`SELECT COUNT(*)`+findingFrom+`WHERE `+wsql, func(r rowScanner) error {
 		return r.Scan(&total)
@@ -484,10 +490,8 @@ func ListFindings(f FindingFilter) ([]*Finding, int, error) {
 		return nil, 0, err
 	}
 	var out []*Finding
-	// The ORDER BY is rendered from the same expression as the index DDL, so the
-	// two cannot drift apart and silently lose the index. See findings_recency.go.
 	err = c.query(`SELECT `+findingCols+`, `+findingAICols+findingFrom+`WHERE `+wsql+
-		FindingRecencyOrderBy()+` LIMIT ? OFFSET ?`,
+		orderBy+` LIMIT ? OFFSET ?`,
 		func(r rowScanner) error {
 			rec, err := scanFinding(r, false)
 			if err != nil {
@@ -600,7 +604,7 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 		add("f.remind_at > 0")
 	}
 	if f.Severity != "" {
-		add(`LOWER(COALESCE(NULLIF(NULLIF(t.ai_severity, ''), 'unknown'), f.severity)) = ?`, strings.ToLower(f.Severity))
+		add(findingSeverityExpr+` = ?`, strings.ToLower(f.Severity))
 	}
 	for i, clause := range searchClauses {
 		add(clause, searchArgs[i]...)

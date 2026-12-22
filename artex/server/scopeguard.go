@@ -348,20 +348,6 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 	return buildScopePolicy(o.ID(), info, rules, pins, scopeAllowHosts(), never)
 }
 
-// guardedBrowserMCP is the browser MCP of one run behind the guard. While traffic is
-// recorded its browser meets the recording proxy's certificate on every site, as
-// playwright-cli's does (see the Dockerfile).
-func guardedBrowserMCP(m *db.MCPServer) *db.MCPServer {
-	const flag = "--ignore-https-errors"
-	args := jsonStrSlice(m.Args)
-	if _, ca := browserMCPProxy(args, jsonStrMap(m.Env)); ca == "" || slices.Contains(args, flag) {
-		return m
-	}
-	cp := *m
-	cp.Args = encodeJSON(append(args, flag))
-	return &cp
-}
-
 func scopeAllowHosts() []string {
 	var out []string
 	for h := range strings.SplitSeq(os.Getenv(envScopeAllowHosts), ",") {

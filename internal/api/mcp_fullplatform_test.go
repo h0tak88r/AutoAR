@@ -121,7 +121,7 @@ func TestMCPAdminSafeActions(t *testing.T) {
 // token can reach the hunting umbrellas but NOT money, settings, backup(admin)
 // or any secret-revealing tool.
 func TestMCPMemberGating(t *testing.T) {
-	allowed := []string{"monitor_targets", "tasks", "coverage", "corpus", "programs", "review_findings", "cves", "security_lab"}
+	allowed := []string{"monitor_targets", "tasks", "coverage", "corpus", "programs", "submissions", "cves", "security_lab"}
 	for _, name := range allowed {
 		if !mcpToolAllowed(mcpRoleMember, name) {
 			t.Errorf("member should be allowed to use %q", name)
@@ -146,10 +146,10 @@ func TestMCPSubmissionsRedaction(t *testing.T) {
 	setupCredsTestDB(t)
 	// Admin and member both list cleanly (empty set is fine); the point is the
 	// member path forces Bounty/Currency to zero — exercised here for coverage.
-	if res := mcpCallToolRole(mcpRoleMember, "list_submissions", map[string]any{}); res["isError"] == true {
+	if res := mcpCallToolRole(mcpRoleMember, "submissions", map[string]any{"action": "list"}); res["isError"] == true {
 		t.Errorf("member submissions errored: %v", res)
 	}
-	if res := mcpCallToolRole(mcpRoleAdmin, "list_submissions", map[string]any{}); res["isError"] == true {
+	if res := mcpCallToolRole(mcpRoleAdmin, "submissions", map[string]any{"action": "list"}); res["isError"] == true {
 		t.Errorf("admin submissions errored: %v", res)
 	}
 }

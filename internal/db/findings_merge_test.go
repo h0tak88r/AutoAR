@@ -646,3 +646,72 @@ func findingHideClosedContract(t *testing.T) {
 		t.Fatalf("all facets: %+v", all)
 	}
 }
+
+func TestNewScanFindingsSQLite(t *testing.T) {
+	t.Setenv("DB_TYPE", "sqlite")
+	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "newscan.db"))
+	newScanFindingsContract(t)
+}
+
+func TestNewScanFindingsPostgres(t *testing.T) {
+	url := os.Getenv("AUTOAR_TEST_PG_URL")
+	if url == "" {
+		t.Skip("AUTOAR_TEST_PG_URL not set")
+	}
+	t.Setenv("DB_TYPE", "postgresql")
+	t.Setenv("DB_HOST", url)
+	newScanFindingsContract(t)
+	if c, _, err := findingDB(); err == nil {
+		waitFindingSearchIndexBuild() // see TestFindingHideClosedPostgres
+		_ = c.exec(`DROP TABLE IF EXISTS findings`)
+		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
+	}
+}
+
+// What the Discord message of a finished scan lists.
+func newScanFindingsContract(t *testing.T) {
+	t.Helper()
+	t.Setenv("AUTOAR_SILENT", "true")
+	SetDB(nil)
+	t.Cleanup(func() { SetDB(nil) })
+	if err := Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitSchema(); err != nil {
+		t.Fatal(err)
+	}
+	record := func(key, scan, severity string) *Finding {
+		t.Helper()
+		f := &Finding{Title: key, Host: "app.acme.com", Severity: severity, Status: "discovered", Source: "scan:" + scan, FKey: key, ScanID: scan}
+		if _, err := RecordScanFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	record("ns-known", "s1", "high")
+	back := record("ns-back", "s1", "critical")
+	if err := SetFindingVerdict(back, "false_positive"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DeleteFindings([]int64{back.ID}); err != nil {
+		t.Fatal(err)
+	}
+	record("ns-known", "s2", "high")    // seen before
+	record("ns-back", "s2", "critical") // labelled "Not reportable" before
+	record("ns-medium", "s2", "medium")
+	record("ns-low", "s2", "low")
+	record("ns-critical", "s2", "critical")
+	record("ns-high", "s2", "high")
+	record("ns-medium", "s3", "medium") // a later scan sees it too
+
+	worst, total, last, err := NewScanFindings("s2", 0, 2)
+	if err != nil || total != 3 || len(worst) != 2 || worst[0].Title != "ns-critical" || worst[1].Title != "ns-high" || last != worst[1].ID {
+		t.Fatalf("total=%d worst=%+v last=%d err=%v", total, worst, last, err)
+	}
+	if worst, total, _, err := NewScanFindings("s2", worst[0].ID, 10); err != nil || total != 1 || len(worst) != 1 || worst[0].Title != "ns-high" {
+		t.Fatalf("after the critical one: total=%d worst=%+v err=%v", total, worst, err)
+	}
+	if worst, total, last, err := NewScanFindings("s3", 0, 10); err != nil || total != 0 || len(worst) != 0 || last != 0 {
+		t.Fatalf("nothing is new in s3: total=%d worst=%+v last=%d err=%v", total, worst, last, err)
+	}
+}

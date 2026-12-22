@@ -69,21 +69,15 @@ func TestMCPProtocol(t *testing.T) {
 		t.Errorf("serverInfo wrong: %v", res["serverInfo"])
 	}
 
-	// tools/list — the only submission-shaped tool allowed is submit_finding,
-	// and it must be admin-only and gated (classified in mcpAdminOnlyTools, never
-	// on the member allowlist; it refuses to file without confirm=true). Any
-	// OTHER submit/send_report/publish-named tool is still forbidden.
+	// tools/list — no tool files a report on a platform: a person submits.
 	_, out = mcpCall(t, r, tok, "tools/list", map[string]any{}, 2)
 	tools := out["result"].(map[string]any)["tools"].([]any)
 	if len(tools) < 10 {
 		t.Errorf("tools/list returned %d tools", len(tools))
 	}
-	if _, ok := mcpAdminOnlyTools["submit_finding"]; !ok || mcpMemberTools["submit_finding"] {
-		t.Errorf("submit_finding must be classified admin-only and kept off the member allowlist")
-	}
 	for _, tl := range tools {
 		name := tl.(map[string]any)["name"].(string)
-		if containsSubmit(name) && name != "submit_finding" {
+		if containsSubmit(name) {
 			t.Errorf("tool %q violates the no-submission rule", name)
 		}
 		// Strict clients (Claude Code) drop the whole list on one bad schema:
@@ -403,17 +397,16 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + captcha_bypass_test (CAPTCHA enforcement tester)
 	// + bulk_scan (per-platform docker sweep)
 	// + apk_recon (static APK recon)
-	// + submit_finding (gated one-click submission)
 	// + waf_bypass (WAF-bypass PoC helper)
 	// + rescan_digest_status (continuous re-scan + digest)
 	// + provision_accounts (gated+capped live test-account provisioning)
 	// + hunt_runs (hunts)
 	// + captcha_solve (auto-solve CAPTCHAs via third-party service)
 	// + stealth_profile (browser-like HTTP client profiles)
-	// + graph (asset map) = 60.
+	// + graph (asset map) = 59.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 60 {
-		t.Errorf("advertised tools = %d, want 60", len(mcpTools))
+	if len(mcpTools) != 59 {
+		t.Errorf("advertised tools = %d, want 59", len(mcpTools))
 	}
 }
 

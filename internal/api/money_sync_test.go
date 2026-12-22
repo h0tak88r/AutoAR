@@ -649,11 +649,8 @@ func TestMoneySyncThndr(t *testing.T) {
 // wired as api.go does): anonymous callers get 401, the read-only viewer role 403,
 // and an admin reaches the handler (an unconfigured source answers 400).
 //
-// This deliberately does NOT call SetupAPI(): route registration starts the
-// triage worker (a process-wide goroutine that drains triageQ), which would
-// leak into every test that runs after this file. That the routes really are
-// registered and admin-only on the production table is asserted by
-// TestAdminOnlyRoutesRejectViewer.
+// That the routes really are registered and admin-only on the production table
+// is asserted by TestAdminOnlyRoutesRejectViewer.
 func TestMoneySyncAuthGate(t *testing.T) {
 	setupUsersTestDB(t)
 	setMoneyEnv(t, false, false, false)

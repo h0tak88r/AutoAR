@@ -23,9 +23,8 @@
 //
 //   - GOVERNED — utils.NewPublicHTTPClient / NewPublicHTTPClientInsecureTLS (the
 //     SSRF-guarded client = the "http" hunt capability's client). This covers
-//     the triage PoC replayer (internal/triage), the subdomain/JS/API monitors
-//     (internal/scanner/monitor, jsmonitor, jsendpoints), and the API-docs
-//     scanner (internal/scanner/apidocs).
+//     the subdomain/JS/API monitors (internal/scanner/monitor, jsmonitor,
+//     jsendpoints), and the API-docs scanner (internal/scanner/apidocs).
 //   - GOVERNED — utils.GlobalHTTPClient, the shared pooled client, so any
 //     scanner that adopts it is governed automatically.
 //   - NOT GOVERNED YET — scanners that construct their own *http.Client with a

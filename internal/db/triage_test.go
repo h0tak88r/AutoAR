@@ -68,20 +68,11 @@ func triageRoundTrip(t *testing.T) {
 		t.Fatalf("after re-triage: %+v", got)
 	}
 
-	all, err := ListTriage(TriageFilter{})
+	all, err := ListTriage(10, 0)
 	if err != nil || len(all) != 2 || all[0].ID != "b" {
 		t.Fatalf("list newest-first: %v %+v", err, all)
 	}
-	rep, _ := ListTriage(TriageFilter{ReportableOnly: true})
-	if len(rep) != 1 || rep[0].ID != "a" {
-		t.Fatalf("reportable filter: %+v", rep)
-	}
-	byScan, _ := ListTriage(TriageFilter{ScanID: "s2"})
-	if len(byScan) != 1 || byScan[0].ID != "b" {
-		t.Fatalf("scan filter: %+v", byScan)
-	}
-	counts, err := TriageCounts()
-	if err != nil || counts["total"] != 2 || counts["reportable"] != 1 || counts["false_positive"] != 1 {
-		t.Fatalf("counts %v %v", counts, err)
+	if page, err := ListTriage(10, 1); err != nil || len(page) != 1 || page[0].ID != "a" {
+		t.Fatalf("second page: %v %+v", err, page)
 	}
 }

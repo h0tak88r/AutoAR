@@ -15,5 +15,5 @@ func RunTask(ctx context.Context, sessionID, system, userMsg string, maxIter int
 
 // ToolMenu is the shared tool protocol + list every agent persona is given. A
 // caller of RunTask embeds it in its own system prompt so the model calls the
-// same bash + platform tools the chat and validation agents use.
+// same bash + platform tools the chat agent uses.
 func ToolMenu() string { return toolMenu }

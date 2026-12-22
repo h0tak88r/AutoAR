@@ -79,7 +79,7 @@ func TestOneFailingDatabaseDoesNotLoseTheOther(t *testing.T) {
 
 	store := newMemStore()
 	m, err := newPair(store, good(), bad, now).BackupNow(ctx)
-	if err == nil || !strings.Contains(err.Error(), "hunt engine") || !strings.Contains(err.Error(), "boom") || m.Key == "" || m.Hunt != nil {
+	if err == nil || !strings.Contains(err.Error(), "Hunt's database: ") || !strings.Contains(err.Error(), "boom") || m.Key == "" || m.Hunt != nil {
 		t.Errorf("engine failed: %+v, %v", m, err)
 	}
 	if len(dumpsIn(store, keyPrefix)) != 1 || len(dumpsIn(store, huntKeyPrefix)) != 0 {

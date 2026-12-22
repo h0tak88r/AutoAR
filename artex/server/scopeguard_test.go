@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -286,20 +287,86 @@ func TestRetestHasTheScopeOfItsHunt(t *testing.T) {
 	reach(map[string]bool{"shop.acme.test": false, "pay.acme.test": false})
 }
 
-// The recording proxy answers for every site with a certificate of its own.
-func TestGuardedBrowserAcceptsRecorderCertificate(t *testing.T) {
-	m := &db.MCPServer{Name: browserMCPName, Transport: "stdio", Command: "playwright-mcp",
-		Args: encodeJSON([]string{"--headless", "--proxy-server", "http://127.0.0.1:8788"}), Env: encodeJSON(map[string]string{"NODE_EXTRA_CA_CERTS": "/ca.pem"})}
-	got := guardedBrowserMCP(m)
-	if args := jsonStrSlice(got.Args); args[len(args)-1] != "--ignore-https-errors" {
-		t.Errorf("args = %q", args)
+// What Turbo approved for an agent opens nothing behind the guard, and neither does an
+// allow rule: only what a person put into the scope does.
+func TestTurboScopeOpensNothingBehindTheGuard(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"turbo","goal":"`+gateTestGoal+`","target_gate":true,"turbo":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(string(m.Args), "ignore-https-errors") {
-		t.Error("the stored server was changed")
+	for _, host := range []string{"shop.acme.test", "pay.acme.test"} { // the program lists these two hosts, not what is below them
+		if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", `{"enabled":true,"action":"allow","kind":"exact_domain","pattern":"`+host+`"}`); code >= 300 {
+			t.Fatalf("rule: %d %v", code, out)
+		}
 	}
-	m.Env = encodeJSON(map[string]string{})
-	if got := guardedBrowserMCP(m); strings.Contains(string(got.Args), "ignore-https-errors") {
-		t.Error("without the recording proxy the browser sees the site's own certificate and must check it")
+	if ts, err := g.m.pg.Assets().AddAgentScope(n, "subdomain", "www.shop.acme.test", "seen", "agent"); err != nil || !ts.ApprovedByOperator || ts.Source != db.DecidedByTurbo {
+		t.Fatalf("Turbo did not approve it: %+v %v", ts, err)
+	}
+	p, err := g.s.scopePolicy(scopeguard.Owner{TaskID: n}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, ok := range map[string]bool{"shop.acme.test": true, "www.shop.acme.test": false, "pay.acme.test": false} {
+		if err := p.CheckName(t.Context(), host, 443); (err == nil) != ok {
+			t.Errorf("%s: %v, want allowed=%v", host, err, ok)
+		}
+	}
+	// Without the guard, in a sandbox of its own, they open their hosts as in the original.
+	info, err := taskSandboxRunInfoChecked(g.m.pg, g.m.dir, id)
+	if err != nil || !slices.Contains(info.ScopeDomains, "www.shop.acme.test") || !slices.Contains(info.ScopeDomains, "pay.acme.test") {
+		t.Errorf("the sandbox gets %v (%v)", info.ScopeDomains, err)
+	}
+}
+
+// A request of RawHTTP or RaceHTTP passes the recording proxy by, so it is checked like
+// one of the proxy's before it goes out.
+func TestCheckRaw(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"raw","goal":"`+gateTestGoal+`","target_gate":true,"turbo":false,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}],`+
+		`"identity":{"headers":[{"name":"X-Bug-Bounty","value":"hunter-7"}],"per_second":4}}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := g.do(t, "POST", "/api/tasks/"+id+"/intercept-rules", `{"enabled":true,"action":"block","kind":"fuzzy_url","pattern":"shop.acme.test/legal"}`); code >= 300 {
+		t.Fatalf("rule: %d %v", code, out)
+	}
+	owner := scopeguard.Owner{TaskID: n}
+	p, err := g.s.scopePolicy(owner, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+	}
+	intercept.SetIdentify(g.s.identify)
+	t.Cleanup(func() { intercept.SetIdentify(nil) })
+	for _, c := range []struct {
+		url, host string
+		total     int
+		refused   string // part of the reason, "" = sent
+	}{
+		{"https://shop.acme.test/a", "shop.acme.test", 1, ""},
+		{"https://shop.acme.test/a", "admin.internal", 4, ""}, // a virtual host of the same server
+		{"https://other.example/a", "other.example", 1, "other.example"},
+		{"https://shop.acme.test/legal/terms", "shop.acme.test", 1, "/legal/terms"},
+		{"https://shop.acme.test/a", "www.example.org", 1, "Host header"},
+		{"https://shop.acme.test/a", "shop.acme.test", 5, "4 requests a second"},
+	} {
+		h := http.Header{"Host": {c.host}}
+		err := g.s.checkRaw(t.Context(), owner, p, "GET", c.url, h, nil, c.total)
+		if c.refused == "" && (err != nil || h.Get("X-Bug-Bounty") != "hunter-7") {
+			t.Errorf("%+v: %v, headers %v", c, err, h)
+		}
+		if c.refused != "" && (err == nil || !strings.Contains(err.Error(), c.refused)) {
+			t.Errorf("%+v: %v", c, err)
+		}
 	}
 }
 

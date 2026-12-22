@@ -291,6 +291,25 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 			t.Errorf("%s: %d", name, status)
 		}
 	}
+	// A tool of the engine that sends past the proxy asks for the same.
+	makeAgain()
+	check := func(task, method, path, body string, h http.Header) bool {
+		u, _ := url.Parse("https://app.example" + path)
+		return tr.CheckRequest(task, method, u, h, []byte(body)) == ""
+	}
+	override := http.Header{"X-Http-Method-Override": {"DELETE"}}
+	for name, ok := range map[string]bool{
+		"its own note":            check("7", "DELETE", "/notes/66", "", nil),
+		"a read":                  check("7", "GET", "/notes/67", "", nil),
+		"a stranger's note":       !check("7", "delete", "/notes/67", "", nil),
+		"another hunt's note":     !check("8", "DELETE", "/notes/66", "", nil),
+		"a delete under a header": !check("7", "POST", "/notes/67", "", override),
+		"a delete in the body":    !check("7", "POST", "/notes/67", "_method=DELETE", http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}),
+	} {
+		if !ok {
+			t.Errorf("a raw request, %s: wrong answer", name)
+		}
+	}
 	// Traffic outside the scope guard is not touched.
 	plain := pinnedClient(t, tr, proxyURL, &pinRoutes{routes: map[string]string{"app.example:80": strings.TrimPrefix(srv.URL, "http://")}})
 	if status, _ := send(plain, "DELETE", "/api/items/9", ""); status != http.StatusOK {

@@ -1,6 +1,9 @@
 (() => {
  function navigateTo(view, opts) {
  opts = opts || {};
+ // A link can name one finding (/findings/12): the page reads the address, so
+ // it stays while the dashboard starts. The menu entry leads to the list.
+ if (view === 'findings' && !window.state._dashboardStarted && window.viewForPath(location.pathname) === view) opts = { noHistory: true };
  const state = window.state;
  // Admin-only views (MEMBER_HIDDEN_VIEWS: Settings, Money Management): keep
  // non-admins out even via a programmatic navigate or a deep link (the backend

@@ -2,13 +2,17 @@ package server
 
 import (
 	"context"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // What the program demands of every request comes with the hunt, is checked, and is
@@ -91,5 +95,43 @@ func linkRetest(t *testing.T, pg *db.DB, finding, conversation int64) {
 	t.Helper()
 	if _, err := pg.Exec(`INSERT INTO finding_retests(finding_id, conversation_id, snapshot) VALUES ($1,$2,'{}')`, finding, conversation); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The engine's own requests to a target carry it too: the fingerprint, also after a
+// redirect, and the check whether a target still answers.
+func TestOwnRequestsCarryTheIdentity(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path+" "+r.Header.Get("X-Bug-Bounty"))
+		if r.URL.Path == "/old" {
+			http.Redirect(w, r, "/new", http.StatusFound)
+		}
+	}))
+	defer srv.Close()
+	intercept.SetIdentify(func(_ context.Context, task string, _ int64, h http.Header) error {
+		h.Set("X-Bug-Bounty", "hunt "+task)
+		return nil
+	})
+	t.Cleanup(func() { intercept.SetIdentify(nil) })
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: "7"})
+
+	req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+"/old", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: &fingerprintProxyTransport{&http.Transport{}}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	dial := func(ctx context.Context, host string, port int) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	}
+	if !probeTargetLivenessWithDial(ctx, srv.Listener.Addr().String(), "http", dial, nil) {
+		t.Error("the target answers, but counts as gone")
+	}
+	if want := []string{"GET /old hunt 7", "GET /new hunt 7", "HEAD / hunt 7"}; !slices.Equal(seen, want) {
+		t.Errorf("the target saw %q, want %q", seen, want)
 	}
 }

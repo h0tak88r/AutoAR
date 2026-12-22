@@ -18,7 +18,7 @@ import (
 // Findings pipeline endpoints + the weekly bounty digest.
 
 // apiListFindings (GET /api/findings) — the merged Findings list: every
-// finding with its AI review joined. Filters: status, platform, program
+// finding with its verdict joined. Filters: status, platform, program
 // (handle, or "__none__"), report (1 = has a link, 0 = none), closed (0 =
 // leave out rejected / dup / wontfix unless status asks), ai, severity,
 // module, scan_id, target (one hunted domain and everything under it), q,
@@ -28,7 +28,7 @@ func apiListFindings(c *gin.Context) {
 	q := func(k string) string { return strings.TrimSpace(c.Query(k)) }
 	f := db.FindingFilter{Status: q("status"), Platform: q("platform"), AI: q("ai"), Stage: q("stage"), Severity: q("severity"),
 		Module: q("module"), ScanID: q("scan_id"), Target: q("target"), Q: q("q"), FKey: q("fkey"), Program: q("program"), Report: q("report"),
-		HideClosed: q("closed") == "0", ExcludePrivate: !requestIsAdmin(c)}
+		Sort: q("sort"), HideClosed: q("closed") == "0", ExcludePrivate: !requestIsAdmin(c)}
 	if q("remind") == "due" {
 		f.RemindDueBefore = time.Now().UTC().Unix()
 	}
@@ -44,7 +44,8 @@ func apiListFindings(c *gin.Context) {
 	rows, total, err := db.ListFindings(f)
 	if err != nil {
 		code := http.StatusInternalServerError
-		if strings.HasPrefix(err.Error(), "unknown AI filter") || strings.HasPrefix(err.Error(), "unknown stage filter") {
+		if strings.HasPrefix(err.Error(), "unknown AI filter") || strings.HasPrefix(err.Error(), "unknown stage filter") ||
+			strings.HasPrefix(err.Error(), "unknown sort") {
 			code = http.StatusBadRequest
 		}
 		c.JSON(code, gin.H{"error": err.Error()})
@@ -53,7 +54,6 @@ func apiListFindings(c *gin.Context) {
 	if rows == nil {
 		rows = []*db.Finding{}
 	}
-	attachValidations(rows...)
 	attachProgramURLs(rows...)
 	attachCommentCounts(rows...)
 	attachCollabs(rows...)
