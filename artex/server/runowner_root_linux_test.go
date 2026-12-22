@@ -196,18 +196,14 @@ func TestFoldersFromBeforeTheUpdate(t *testing.T) {
 			t.Fatal(err)
 		}
 		// A long path does not fit into a socket address.
-		if err := os.Chdir(work); err != nil {
-			t.Fatal(err)
-		}
+		t.Chdir(work)
 		ln, err := net.Listen("unix", "ctl.sock")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { ln.Close() })
 	}
-	if err := os.Chdir("/"); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir("/")
 	home := filepath.Join(r.data, runHomesDir, "1")
 	if err := os.MkdirAll(home, 0o770); err != nil {
 		t.Fatal(err)
