@@ -18,12 +18,12 @@ import (
 
 // Pages in scope load scripts, styles, fonts and images from other hosts, as
 // they do for every visitor. The slot of a hunt's browsers lets those through
-// from any public host, over https alone: only there does the browser say, in
-// the Fetch metadata headers no page can set, what a request is for. The
-// recording proxy ends the TLS connection, so each request is read before the
-// host is looked up or connected to. Everything else to such a host stays
-// refused: opening or framing it, forms, fetch and XHR, workers, media,
-// WebSockets.
+// from any public host the program does not exclude, over https alone: only there
+// does the browser say, in the Fetch metadata headers no page can set, what a
+// request is for. The recording proxy ends the TLS connection, so each request is
+// read before the host is looked up or connected to. Everything else to such a
+// host stays refused: opening or framing it, forms, fetch and XHR, workers,
+// media, WebSockets.
 //
 // The headers prove something only because a real browser sends them. That is
 // why the shell commands of a hunt are in another slot, and why its agents get
@@ -39,8 +39,8 @@ func (s *slot) mayGiveParts(r *http.Request, t target) bool {
 	if !s.owner.Browser || r.Method != http.MethodConnect || t.port != partsPort || s.recorder() == nil {
 		return false
 	}
-	if _, err := s.scope(); err != nil {
-		return false // the hunt is paused or over
+	if p, err := s.scope(); err != nil || p.Excluded(t.host, t.port) != nil {
+		return false // the hunt is paused or over, or its program excludes the host
 	}
 	_, err := netip.ParseAddr(t.host)
 	return err != nil && validHost(t.host) && strings.Contains(t.host, ".")

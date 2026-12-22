@@ -68,6 +68,9 @@ func TestBrowserPageParts(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
+	if got := part(t, s, "admin.wild.test", "GET /part", script...); !strings.HasPrefix(got, "403 REFUSED: admin.wild.test") {
+		t.Errorf("a host the program excludes: %q", got)
+	}
 	if w.dialed != nil {
 		t.Errorf("a refused request still made a connection to %v", w.dialed)
 	}

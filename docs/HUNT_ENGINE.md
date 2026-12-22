@@ -123,7 +123,7 @@ and hide the skill in the engine's settings; that choice stays.
   a call that takes longer than 60 seconds, or after 5 minutes without one. Its requests appear in the hunt's traffic.
 - One browser needs about 300 MB, three about 850 MB. At most 6 run at once: `AUTOAR_HUNT_MAX_BROWSERS` in `.env`
   changes that.
-- A page in scope may load scripts, styles, fonts and images from any other public host, as it does for a visitor. Only
+- A page in scope may load scripts, styles, fonts and images from any other public host the program does not exclude. Only
   over https on port 443, by GET, at most 20 MB each, at the same pace, without cookies or sign-in headers. This holds for the
   browser only, not for commands. These requests are not in the hunt's traffic or Coverage, only in the `egress.jsonl` above, as
   `page-part`.

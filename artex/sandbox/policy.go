@@ -258,12 +258,18 @@ func (p *EgressPolicy) checkLiteral(addr netip.Addr, port int) error {
 	return fmt.Errorf("egress denied: IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
 }
 
-// checkDomain checks a name: a block rule wins over any allowlist entry.
-func (p *EgressPolicy) checkDomain(h string, port int) error {
+// Excluded is the refusal of a name that a block rule covers, nil without one.
+// It says nothing about names the scope merely does not list.
+func (p *EgressPolicy) Excluded(h string, port int) error {
 	if r, hit := p.deniedDomain(h); hit {
 		return fmt.Errorf("egress denied: domain %q is %s", h, denyReason(r))
 	}
-	if err := p.blockedHost(h, port); err != nil {
+	return p.blockedHost(h, port)
+}
+
+// checkDomain checks a name: a block rule wins over any allowlist entry.
+func (p *EgressPolicy) checkDomain(h string, port int) error {
+	if err := p.Excluded(h, port); err != nil {
 		return err
 	}
 	if !p.domainAllowed(h) && !p.approved(h, port) {
