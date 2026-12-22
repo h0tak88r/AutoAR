@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -85,8 +87,8 @@ func RecordUsage(u Usage) { emitUsage(u) }
 const StructuredOutput = "StructuredOutput"
 
 // ClaudeCall is one completion for the claude CLI. Blocks are the text blocks of
-// a single user message: the plan's prompt cache matches whole blocks, so a
-// conversation that only gains blocks at the end is read from the cache.
+// a single user message, whole lines each. The last one ends the part the prompt
+// cache keeps, so a conversation that only gains blocks at the end is read from it.
 type ClaudeCall struct {
 	Model   string
 	System  string
@@ -136,12 +138,42 @@ func ClaudeCodeReady() error {
 // IsNoCLI reports whether err means the claude program is not installed.
 func IsNoCLI(err error) bool { return errors.Is(err, errNoCLI) }
 
+// claudeCacheTTL makes the CLI keep the system prompt for an hour, because hours
+// can lie between two rounds of a hunt, and the conversation for five minutes,
+// because its next call follows at once (a longer time costs more to write). The
+// API refuses a mark that asks for another time than the CLI's own marks around it.
+var claudeCacheTTL = []string{"CLAUDE_CODE_PROMPT_CACHE_TTL=1h", "CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL=5m"}
+
+// claudeNoMark is set once the API has refused our cache mark, for example because
+// a new CLI version sets more marks itself and the total is over the limit of 4.
+var claudeNoMark atomic.Bool
+
 // RunClaudeCode runs one completion on the admin's plan. ctx must carry the
 // WithAdmin mark.
 func RunClaudeCode(ctx context.Context, call ClaudeCall) (ClaudeReply, error) {
-	type block struct {
+	mark := !claudeNoMark.Load()
+	r, err := runClaudeBlocks(ctx, call, mark)
+	var ce *ClaudeError
+	if mark && errors.As(err, &ce) && strings.Contains(ce.msg, "cache_control") {
+		log.Printf("[claude] the prompt cache mark was refused, going on without it: %s", ce.msg)
+		claudeNoMark.Store(true)
+		r, err = runClaudeBlocks(ctx, call, false)
+	}
+	return r, err
+}
+
+// runClaudeBlocks is one run of the CLI. The CLI marks only the system prompt and
+// a note it adds after our message, which moves with every call; with mark, our
+// last block is marked as well, and the next call finds the conversation there.
+func runClaudeBlocks(ctx context.Context, call ClaudeCall, mark bool) (ClaudeReply, error) {
+	type cacheControl struct {
 		Type string `json:"type"`
-		Text string `json:"text"`
+		TTL  string `json:"ttl"`
+	}
+	type block struct {
+		Type  string        `json:"type"`
+		Text  string        `json:"text"`
+		Cache *cacheControl `json:"cache_control,omitempty"`
 	}
 	var msg struct {
 		Type    string `json:"type"`
@@ -151,8 +183,20 @@ func RunClaudeCode(ctx context.Context, call ClaudeCall) (ClaudeReply, error) {
 		} `json:"message"`
 	}
 	msg.Type, msg.Message.Role = "user", "user"
-	for _, b := range call.Blocks {
-		msg.Message.Content = append(msg.Message.Content, block{"text", b})
+	for i, b := range call.Blocks {
+		// The API cuts white space at the end of a message. A block that ended in a
+		// line break would lose it only while it is the last one, and the next call
+		// would not find it in the cache: the break goes to the block that follows.
+		b = strings.TrimRight(b, "\n")
+		if i > 0 {
+			b = "\n" + b
+		}
+		msg.Message.Content = append(msg.Message.Content, block{Type: "text", Text: b})
+	}
+	var env []string
+	if n := len(call.Blocks); mark && n > 0 {
+		msg.Message.Content[n-1].Cache = &cacheControl{"ephemeral", "5m"}
+		env = claudeCacheTTL
 	}
 	var in bytes.Buffer
 	enc := json.NewEncoder(&in)
@@ -162,7 +206,7 @@ func RunClaudeCode(ctx context.Context, call ClaudeCall) (ClaudeReply, error) {
 	}
 	p := claudeCodeProvider
 	res, out, err := p.runCLI(ctx, cliCall{model: call.Model, system: call.System, stdin: in.String(),
-		schema: call.Schema, feature: call.Feature, timeout: call.Timeout,
+		schema: call.Schema, feature: call.Feature, timeout: call.Timeout, env: env,
 		// Content blocks need stream-json input, which needs the same output
 		// format, which needs --verbose.
 		format: []string{"--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}})
