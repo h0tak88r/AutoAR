@@ -267,7 +267,7 @@ func TestPlannerProgressRoundTimeoutSchedulesRecovery(t *testing.T) {
 	p, s, id := progressFixture(t, stub)
 	deadlineProvider := &progressDeadlineProvider{}
 	p.prov = deadlineProvider
-	p.SetRunTimeout(100 * time.Millisecond)
+	p.SetRunTimeout(2 * time.Second) // the database work before the first call must fit in
 	p.settlementGrace = 50 * time.Millisecond
 	_, _, err := p.Plan(t.Context(), id, nil, s, "comparison", nil, nil, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || deadlineProvider.calls != 1 {
