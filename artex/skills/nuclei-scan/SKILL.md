@@ -12,7 +12,7 @@ match. The community templates are **baked into the image** at `/opt/nuclei-temp
 
 Use nuclei for **breadth** over known issues — a wide sweep that says "these template
 signatures fired on this host". Keep the single-purpose tools (httpx, the HTTP custom tool,
-curl in Bash) when you need exact control over one request, and use `bbot-recon` for
+curl in Bash) when you need exact control over one request, and use subfinder and httpx for
 discovery. nuclei tells you *where to look*; it does not confirm a vulnerability.
 
 ---
@@ -25,7 +25,7 @@ discovery. nuclei tells you *where to look*; it does not confirm a vulnerability
 2. **Program policy first — nuclei is active and loud.** Read the program rules, then choose:
    - **Scanner ban, "no automated scanning", or a rate limit you cannot honor** → **do not run
      nuclei.** Fall back to targeted single checks (httpx, HTTP custom tool, manual curl) or
-     passive `bbot-recon` Mode P. Record the decision as a fact.
+     passive recon (subfinder). Record the decision as a fact.
    - **Active scanning allowed** → use the **safe profile** (below): medium severity and up,
      dangerous tags excluded, OOB off, rate-limited.
    - **Loud/invasive** (`-dast` fuzzing, the `dos` / `intrusive` / `fts` / `brute-force` tags,
