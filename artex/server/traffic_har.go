@@ -120,6 +120,9 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if m := s.secretMasker(r, ""); m != nil {
+		payload = m.json(payload)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="artex-traffic.har"`)
 	w.Header().Set("X-ARTEX-HAR-Truncated", strconv.FormatBool(meta.Truncated))

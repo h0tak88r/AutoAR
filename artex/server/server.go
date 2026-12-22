@@ -1158,11 +1158,11 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/mcp/{id}/tools", perm.Admin, s.pgMCPTools)
 	s.handle(mux, "POST /api/mcp/{id}/refresh", perm.Admin, s.pgRefreshMCP)
 	// asset sync — ScopeSentry data source
-	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Admin, s.syncSSStatus)
+	s.handle(mux, "GET /api/sync/scopesentry/status", perm.Authenticated, s.syncSSStatus)
 	s.handle(mux, "POST /api/sync/scopesentry/datasource", perm.Admin, s.syncSSDatasource)
-	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Admin, s.syncSSProjects)
-	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Admin, s.syncSSTasks)
-	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Admin, s.syncSSRun)
+	s.handle(mux, "GET /api/sync/scopesentry/projects", perm.Authenticated, s.syncSSProjects)
+	s.handle(mux, "GET /api/sync/scopesentry/tasks", perm.Authenticated, s.syncSSTasks)
+	s.handle(mux, "POST /api/sync/scopesentry/sync", perm.Authenticated, s.syncSSRun)
 	// Skill CRUD (filesystem)
 	s.handle(mux, "GET /api/skills", perm.Authenticated, s.fsListSkills)
 	s.handle(mux, "POST /api/skills", perm.Admin, s.fsCreateSkill)
@@ -3999,7 +3999,7 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	if enabled {
 		proxy = tr.ProxyAddr()
 	}
-	writeJSON(w, 200, map[string]any{
+	s.writeMasked(w, r, "", map[string]any{
 		"enabled":   enabled, // reflect the capture toggle
 		"proxy":     proxy,
 		"count":     count,   // total recorded (unfiltered)
@@ -4138,7 +4138,7 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 	} else {
 		log.Printf("[traffic] metadata for %s: %v", id, merr)
 	}
-	writeJSON(w, 200, out)
+	s.writeMasked(w, r, "", out)
 }
 
 // getTrafficStream returns one page of a WebSocket/SSE exchange's messages in
@@ -4169,7 +4169,7 @@ func (s *Server) getTrafficStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, page)
+	s.writeMasked(w, r, "", page)
 }
 
 // maxReplayRequestBytes bounds the replay request body (JSON, with the payload
@@ -4266,10 +4266,15 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	body, size, err := maskBody(s.secretMasker(r, ""), f, size)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", hash+".bin"))
-	if _, err := io.Copy(w, f); err != nil {
+	if _, err := io.Copy(w, body); err != nil {
 		log.Printf("[traffic] blob %s download interrupted: %v", hash, err)
 	}
 }

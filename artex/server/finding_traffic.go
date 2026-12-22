@@ -156,7 +156,7 @@ func (s *Server) getFindingTraffic(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
-	writeJSON(w, 200, trafficSummary(out))
+	s.writeMasked(w, r, "", trafficSummary(out))
 }
 
 func (s *Server) bindFindingTraffic(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +180,7 @@ func (s *Server) bindFindingTraffic(w http.ResponseWriter, r *http.Request) {
 		evidenceError(w, err)
 		return
 	}
-	writeJSON(w, 200, trafficSummary(out))
+	s.writeMasked(w, r, "", trafficSummary(out))
 }
 
 func (s *Server) editFindingTraffic(w http.ResponseWriter, r *http.Request) {
@@ -239,18 +239,24 @@ type evidencePreview struct {
 	Binary     bool   `json:"binary"`
 }
 
-func readEvidencePreview(store *evidence.Store, snapshot db.TrafficEvidenceSnapshot, side string, offset, length int64) (out evidencePreview, err error) {
+// readEvidencePreview reads one part of a body. mask, nil for everybody but
+// members, applies to the whole body first, so no part shows half a password.
+func readEvidencePreview(store *evidence.Store, mask *textMasker, snapshot db.TrafficEvidenceSnapshot, side string, offset, length int64) (out evidencePreview, err error) {
 	if offset < 0 || length < 0 {
 		return out, errors.New("offset / length must not be negative")
 	}
 	if length == 0 || length > 8192 {
 		length = 8192
 	}
-	f, total, err := store.OpenBody(snapshot, side)
+	file, total, err := store.OpenBody(snapshot, side)
 	if err != nil {
 		return out, err
 	}
-	defer f.Close()
+	defer file.Close()
+	f, total, err := maskBody(mask, file, total)
+	if err != nil {
+		return out, err
+	}
 	if offset > total {
 		return out, errors.New("offset exceeds the body length")
 	}
@@ -293,13 +299,14 @@ func (s *Server) getFindingTrafficDetail(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	store := s.evidenceStore()
+	mask := s.secretMasker(r, "")
 	var result any
 	err = store.WithBinding(r.Context(), id, bid, func(b db.FindingTrafficBinding) error {
-		req, err := readEvidencePreview(store, b.Snapshot, "request", 0, 8192)
+		req, err := readEvidencePreview(store, mask, b.Snapshot, "request", 0, 8192)
 		if err != nil {
 			return err
 		}
-		resp, err := readEvidencePreview(store, b.Snapshot, "response", 0, 8192)
+		resp, err := readEvidencePreview(store, mask, b.Snapshot, "response", 0, 8192)
 		if err != nil {
 			return err
 		}
@@ -310,7 +317,7 @@ func (s *Server) getFindingTrafficDetail(w http.ResponseWriter, r *http.Request)
 		evidenceError(w, err)
 		return
 	}
-	writeJSON(w, 200, result)
+	s.writeMasked(w, r, "", result)
 }
 
 func (s *Server) getFindingTrafficBody(w http.ResponseWriter, r *http.Request) {
@@ -340,11 +347,16 @@ func (s *Server) getFindingTrafficBody(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
+		body, length, err := maskBody(s.secretMasker(r, ""), f, length)
+		if err != nil {
+			evidenceError(w, err)
+			return
+		}
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"evidence-%d-%s.bin\"", bid, side))
 		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
-		_, _ = io.Copy(w, f)
+		_, _ = io.Copy(w, body)
 		return
 	}
 	offset, length := int64(0), int64(8192)
@@ -358,7 +370,7 @@ func (s *Server) getFindingTrafficBody(w http.ResponseWriter, r *http.Request) {
 			*dst = v
 		}
 	}
-	preview, err := readEvidencePreview(store, b.Snapshot, side, offset, length)
+	preview, err := readEvidencePreview(store, s.secretMasker(r, ""), b.Snapshot, side, offset, length)
 	if err != nil {
 		evidenceError(w, err)
 		return
@@ -396,7 +408,7 @@ func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 			store := s.evidenceStore()
 			var result any
 			err := store.WithBinding(ctx, id, bid, func(b db.FindingTrafficBinding) error {
-				preview, err := readEvidencePreview(store, b.Snapshot, a.Side, a.Offset, a.Length)
+				preview, err := readEvidencePreview(store, nil, b.Snapshot, a.Side, a.Offset, a.Length)
 				if err != nil {
 					return err
 				}

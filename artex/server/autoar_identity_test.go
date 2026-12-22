@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/mcphttp"
 	"github.com/Autumn-27/artex/server/perm"
@@ -424,6 +425,81 @@ func TestConfigToolsNeedAnAdminChat(t *testing.T) {
 	} {
 		if got := probe(c.s, c.ctx); got != c.want {
 			t.Errorf("%s: ran=%v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// The admin's personal model plan is for the admin's own work: a member's chat
+// turn in the admin's task is the member's.
+func TestTaskChatRunsForItsAuthor(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	s := &Server{m: m, autoar: testAutoARMode("http://api:8000")}
+	task, _ := resumeTestTask(t, m)
+	for _, c := range []struct{ starter, author, want string }{
+		{"admin", "", "admin"}, {"admin", "member", "member"}, {"admin", "admin", "admin"},
+		{"member", "", "member"}, {"member", "admin", "admin"},
+	} {
+		task.StartedByRole = c.starter
+		ctx := context.Background()
+		if c.author != "" {
+			ctx = withStarter(ctx, starter{User: "x", Role: c.author, Direct: true})
+		}
+		req, _ := http.NewRequestWithContext(s.taskModelCaller(ctx, task.ID, "mainagent"), "POST", "http://api:8000/v1", nil)
+		if got := s.autoar.modelRequest(req).Header.Get("X-Autoar-Started-By-Role"); got != c.want {
+			t.Errorf("task of %s, turn of %q: %s, want %s", c.starter, c.author, got, c.want)
+		}
+	}
+}
+
+func TestMembersSyncAssetsWithoutTheAddress(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	s := &Server{m: m, autoar: testAutoARMode("")}
+	old, err := s.findMCPByName(scopeSentryMCPName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := db.MCPServer{Name: scopeSentryMCPName, Transport: "http"}
+	if old != nil {
+		src = *old
+	}
+	src.URL, src.Env, src.Enabled = "http://sync.invalid:8082/mcp", json.RawMessage(`{"X-API-Key":"ssk_test"}`), true
+	id, err := m.pg.SaveMCP(&src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if old != nil {
+			_, _ = m.pg.SaveMCP(old)
+		} else {
+			_ = m.pg.DeleteMCP(id)
+		}
+	})
+	call := func(role, method, path, body string) (int, string) {
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, signAs(httptest.NewRequest(method, "/api/sync/scopesentry/"+path, strings.NewReader(body)), "alice", role, time.Now()))
+		return w.Code, w.Body.String()
+	}
+	if code, body := call("admin", "GET", "status", ""); code != 200 || !strings.Contains(body, "sync.invalid") {
+		t.Fatalf("admin status: %d %s", code, body)
+	}
+	for _, c := range []struct {
+		method, path, body string
+		code               int
+	}{
+		{"GET", "status", "", 200}, {"GET", "projects", "", 502}, {"GET", "tasks", "", 502},
+		{"POST", "sync", `{"dimension":"project","targets":["x"]}`, 502}, {"POST", "datasource", `{"url":"http://x/"}`, 403},
+	} {
+		code, body := call("member", c.method, c.path, c.body)
+		if code != c.code || strings.Contains(body, "sync.invalid") || strings.Contains(body, "ssk_") {
+			t.Errorf("member %s %s: %d %s", c.method, c.path, code, body)
 		}
 	}
 }

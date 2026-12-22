@@ -2979,5 +2979,6 @@
   "Only an admin can do this ({request}).": "只有管理員可以執行此操作（{request}）。",
   "Finding #{id}": "漏洞 #{id}",
   "Graphite": "石墨",
-  "Midnight": "午夜"
+  "Midnight": "午夜",
+  "An admin sets up the data source.": "資料來源由管理員設定。"
 }

@@ -2979,5 +2979,6 @@
   "Only an admin can do this ({request}).": "Seul un administrateur peut faire cela ({request}).",
   "Finding #{id}": "Vulnérabilité #{id}",
   "Graphite": "Graphite",
-  "Midnight": "Minuit"
+  "Midnight": "Minuit",
+  "An admin sets up the data source.": "Un administrateur configure la source de données."
 }

@@ -13,8 +13,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { canOpen } from "@/lib/roles";
 import type { SSProject, SSTask } from "@/lib/types";
 
 import { type Dimension, initialSyncWorkbenchState, syncWorkbenchReducer } from "./_state/sync-workbench.reducer";
@@ -102,6 +104,9 @@ function DataSourceCard({
   const [url, setUrl] = React.useState("");
   const [apiKey, setApiKey] = React.useState("");
   const [busy, setBusy] = React.useState(false);
+  // The address and the key are settings: only an admin sees and changes them.
+  const { role } = useCurrentUser();
+  const mayConfigure = canOpen("/system/mcp", role);
 
   React.useEffect(() => {
     if (status?.url) setUrl(status.url);
@@ -147,7 +152,13 @@ function DataSourceCard({
         </Button>
       </CardHeader>
       <CardContent className="space-y-3">
-        {!status?.exists ? (
+        {!mayConfigure ? (
+          <p className="text-muted-foreground text-sm">
+            {status?.enabled && status.tools.length > 0
+              ? t("{count} tools discovered", { count: status.tools.length })
+              : t("An admin sets up the data source.")}
+          </p>
+        ) : !status?.exists ? (
           <div className="flex items-center justify-between gap-4">
             <p className="text-muted-foreground text-sm">
               {t("No ScopeSentry data source yet. Creating one adds a placeholder MCP (empty URL/key, disabled).")}

@@ -2979,5 +2979,6 @@
   "Only an admin can do this ({request}).": "Chỉ quản trị viên mới làm được việc này ({request}).",
   "Finding #{id}": "Phát hiện #{id}",
   "Graphite": "Than chì",
-  "Midnight": "Nửa đêm"
+  "Midnight": "Nửa đêm",
+  "An admin sets up the data source.": "Quản trị viên thiết lập nguồn dữ liệu."
 }

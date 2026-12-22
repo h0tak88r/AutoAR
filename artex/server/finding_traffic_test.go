@@ -422,7 +422,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 		var preview evidencePreview
 		err = s.evidenceStore().WithBinding(ctx, f.FindingID, list.Bindings[0].ID, func(b db.FindingTrafficBinding) error {
 			var e error
-			preview, e = readEvidencePreview(s.evidenceStore(), b.Snapshot, "response", offset, 8192)
+			preview, e = readEvidencePreview(s.evidenceStore(), nil, b.Snapshot, "response", offset, 8192)
 			return e
 		})
 		if err != nil {
