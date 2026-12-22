@@ -301,6 +301,11 @@ test('the router knows /hunts and everything below it', () => {
   assert.equal(h.window.viewForPath('/hunts'), 'hunt-engine');
   assert.equal(h.window.viewForPath('/hunts/function/tasks/detail/'), 'hunt-engine');
   assert.equal(h.window.viewForPath('/huntsman'), null);
+  // Links in search results and notifications start with /ui.
+  assert.equal(h.window.viewForPath('/ui/findings'), 'findings');
+  assert.equal(h.window.viewForPath('/ui/cve-radar/'), 'cve-radar');
+  assert.equal(h.window.viewForPath('/ui/'), 'overview');
+  assert.equal(h.window.viewForPath('/uifindings'), null);
   assert.equal(h.window.pathForView('hunt-engine'), '/hunts/function/tasks/');
 });
 

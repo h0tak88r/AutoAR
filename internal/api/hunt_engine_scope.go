@@ -205,7 +205,7 @@ func huntProgramList() []ProgramSummary {
 		if slices.ContainsFunc(list, func(p ProgramSummary) bool { return id.is(p.Platform, p.Handle) }) {
 			continue
 		}
-		list = append(list, ProgramSummary{Platform: platform, Handle: m.Handle, Name: m.Company, URL: m.URL, ScopeTargets: m.Domains})
+		list = append(list, ProgramSummary{Platform: platform, Handle: m.Handle, Name: m.Company, URL: m.URL, ScopeTargets: m.InScope})
 	}
 	return list
 }

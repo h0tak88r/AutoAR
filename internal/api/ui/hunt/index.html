@@ -724,7 +724,9 @@
   });
 
   // boot
-  show('runs');
+  // A notification links to one run: /ui/hunt?run=<id>.
+  const linkedRun = new URLSearchParams(location.search).get('run');
+  if (linkedRun) openRun(linkedRun); else show('runs');
 })();
 </script>
 </body>

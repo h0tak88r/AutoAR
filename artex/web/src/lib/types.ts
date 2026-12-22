@@ -882,6 +882,7 @@ export interface WorkingAgent {
   thinking: boolean; // waits for its model
   tool?: string; // tool of the latest step
   doing?: string; // the latest step
+  approval?: boolean; // a call of it waits for a person's approval
   since: string;
 }
 

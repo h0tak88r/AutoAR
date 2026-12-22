@@ -6,10 +6,12 @@ import {
   ArrowUpRightIcon,
   BotIcon,
   BrainIcon,
+  FileTextIcon,
   LightbulbIcon,
   type LucideIcon,
   MessageCircleQuestionIcon,
   RadioIcon,
+  RotateCcwIcon,
   ShieldCheckIcon,
   TargetIcon,
   UserIcon,
@@ -31,6 +33,8 @@ const roleLooks: Record<string, { icon: LucideIcon; tone: Tone }> = {
   dreamer: { icon: LightbulbIcon, tone: "amber" },
   worker: { icon: RadioIcon, tone: "blue" },
   judge: { icon: ShieldCheckIcon, tone: "red" },
+  reporter: { icon: FileTextIcon, tone: "green" },
+  retester: { icon: RotateCcwIcon, tone: "blue" },
   btw: { icon: MessageCircleQuestionIcon, tone: "slate" },
 };
 
@@ -132,6 +136,7 @@ function AgentCard({
         className={cn(
           "fade-in-0 mt-1 line-clamp-2 animate-in text-muted-foreground text-xs leading-4 duration-300 motion-reduce:animate-none",
           step.tool ? "break-all" : "break-words",
+          step.kind === "approval" && "font-medium text-amber-600 dark:text-amber-400",
         )}
         title={[step.tool, step.text].filter(Boolean).join(" ")}
       >

@@ -122,6 +122,20 @@ func TestWorkingAgents(t *testing.T) {
 	if w := agents("admin")[1]; w.Tool != "wait_for_lease" || w.Doing != "wait_for_lease {}" {
 		t.Fatalf("worker with one of two calls open = %+v", w)
 	}
+	// A call that needs a person's approval marks its agent, and only that one.
+	approve, err := m.pg.CreateInterceptPending(0, 0, task.ID, "work#1 · #"+strconv.FormatInt(intent, 10), "Bash", nil, "asks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := agents("member"); got[0].Approval || !got[1].Approval {
+		t.Fatalf("waiting for an approval = %+v", got)
+	}
+	if err := m.pg.DecideInterceptPending(approve, "allowed"); err != nil {
+		t.Fatal(err)
+	}
+	if got := agents("member"); got[1].Approval {
+		t.Fatalf("after the approval = %+v", got)
+	}
 	if _, err := task.Store.AppendActivity(db.Activity{NodeID: &intent, Worker: "work#1", Kind: "tool_result", Tool: "wait_for_lease", ToolUseID: "c1", Summary: "granted"}); err != nil {
 		t.Fatal(err)
 	}
