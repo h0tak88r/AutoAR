@@ -221,7 +221,9 @@ type keyMask struct {
 	own   typedkey.Own
 	lines *strings.Replacer // the lines keys were typed in
 	weak  *strings.Replacer // the keys of those lines, for the text behind nearKey
-	keys  *strings.Replacer // the others, and long ones
+	words map[string]bool   // the words among them
+	signs *strings.Replacer // and the rest: person does not hold the key per, x=a+b holds a+b
+	keys  *strings.Replacer // the other keys, and long ones
 }
 
 // nearKey is what a key is expected behind: the name of one, or a sign-in.
@@ -231,6 +233,10 @@ const (
 	nearBy  = 20 // how far behind nearKey a weak key can start
 	maxWeak = 40 // how long one can be
 )
+
+// aWord is a whole word, or what stands in front of one without a space: \nword, %22word,
+// -pword, a colour of a terminal.
+var aWord = regexp.MustCompile(`\\(?:[nrt]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%(?:25)*[0-9A-Fa-f]{2}|\[\d[\d;]*m|\B-p|[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*`)
 
 func newKeyMask(keys []typedkey.Key, own typedkey.Own) *keyMask {
 	if len(keys) == 0 {
@@ -243,7 +249,7 @@ func newKeyMask(keys []typedkey.Key, own typedkey.Own) *keyMask {
 	for _, k := range keys {
 		if forms := secretForms("", k.Value); k.Line == "" || len(k.Value) > maxWeak {
 			strong = append(strong, forms...)
-		} else {
+		} else if !own.Ordinary(k.Value) { // texts about keys are full of ARTEX's words
 			weak = append(weak, forms...)
 		}
 		if _, ok := shown[k.Line]; ok || len(k.Line) < 6 {
@@ -265,7 +271,12 @@ func newKeyMask(keys []typedkey.Key, own typedkey.Own) *keyMask {
 			lines[form] = masked[i]
 		}
 	}
-	return &keyMask{own: own, lines: longestFirst(lines), weak: hiding(weak), keys: hiding(strong)}
+	words := map[string]bool{}
+	signs := slices.DeleteFunc(slices.Clone(weak), func(k string) bool {
+		words[k] = aWord.FindString(k) == k
+		return words[k]
+	})
+	return &keyMask{own: own, lines: longestFirst(lines), weak: hiding(weak), words: words, signs: hiding(signs), keys: hiding(strong)}
 }
 
 // hiding returns what replaces secrets with secretMask.
@@ -324,7 +335,12 @@ func (m *keyMask) mask(text string) string {
 		}
 		to = min(to, len(text))
 		b.WriteString(text[done:from])
-		_, _ = m.weak.WriteString(&b, text[from:to])
+		b.WriteString(aWord.ReplaceAllStringFunc(m.signs.Replace(text[from:to]), func(word string) string {
+			if m.words[word] {
+				return secretMask
+			}
+			return word
+		}))
 		done = to
 	}
 	return m.keys.Replace(b.String() + text[done:])

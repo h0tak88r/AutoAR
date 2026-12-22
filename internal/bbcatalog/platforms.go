@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -108,6 +109,15 @@ func refused(err error, list bool) error {
 		return fmt.Errorf("%w: %v", ErrNotVisible, err)
 	}
 	return err
+}
+
+// anyProgram reports a failure that has nothing to do with the program asked for: no
+// answer at all, a request to slow down, or the page of a firewall.
+func anyProgram(err error) bool {
+	var none *url.Error
+	var api *bugcrowd.APIError
+	return errors.As(err, &none) || statusOf(err) == http.StatusTooManyRequests || errors.As(err, &api) && api.Code == "blocked" ||
+		errors.Is(err, hackerone.ErrFirewall) || errors.Is(err, intigriti.ErrFirewall) || errors.Is(err, yeswehack.ErrFirewall)
 }
 
 func h1Auth(a *accounts.Account) string {

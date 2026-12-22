@@ -33,6 +33,7 @@ type addProgramInput struct {
 	OutOfScope   []string
 	FindingID    int64
 	OffersBounty bool
+	Member       bool // is told nothing of the findings of private scans
 }
 
 // normalizeScopeEntry reduces a scope line as a program writes it — a URL, a
@@ -166,7 +167,7 @@ func mcpAddProgram(in addProgramInput) map[string]any {
 	// program just added stays invisible for that long.
 	invalidateHostProgramCache()
 
-	linked, hosts := relinkFindingsForScope(inScopeEntries)
+	linked, hosts := relinkFindingsForScope(inScopeEntries, in.Member)
 
 	total, _ := db.CatalogDomainsOf(id)
 	action := "created"
@@ -213,8 +214,9 @@ func mcpAddProgram(in addProgramInput) map[string]any {
 
 // relinkFindingsForScope fills in the program of findings that have none and
 // sit under one of the scope entries just added. Only findings with no program
-// are touched — db.SetFindingProgram will not overwrite one set by hand.
-func relinkFindingsForScope(entries []string) (int, []string) {
+// are touched — db.SetFindingProgram will not overwrite one set by hand. For a
+// member, a finding of a private scan is linked too but neither counted nor named.
+func relinkFindingsForScope(entries []string, member bool) (int, []string) {
 	done := map[int64]bool{}
 	hosts := map[string]bool{}
 	linked := 0
@@ -233,7 +235,7 @@ func relinkFindingsForScope(entries []string) (int, []string) {
 			if hp.Match == "" || hp.Program == "" {
 				continue
 			}
-			if db.SetFindingProgram(g.ID, hp.Platform, hp.Program, hp.Match) == nil {
+			if db.SetFindingProgram(g.ID, hp.Platform, hp.Program, hp.Match) == nil && !(member && db.FindingIsPrivate(g.ID)) {
 				linked++
 				hosts[g.Host] = true
 			}

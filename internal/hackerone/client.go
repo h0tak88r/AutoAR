@@ -65,6 +65,9 @@ type Error struct{ Status int }
 
 func (e *Error) Error() string { return fmt.Sprintf("HackerOne answered %d", e.Status) }
 
+// ErrFirewall is a page of a firewall in front of the API: it wants no requests at all.
+var ErrFirewall = errors.New("a firewall page answered instead of HackerOne's API")
+
 // Asset is one entry of a program's scope.
 type Asset struct {
 	Identifier  string
@@ -177,7 +180,7 @@ func get(auth, pageURL string, pace func()) ([]byte, error) {
 			backoff *= 2
 			continue
 		case resp.StatusCode == http.StatusForbidden && !gjson.ValidBytes(body):
-			return nil, errors.New("a firewall page answered instead of HackerOne's API")
+			return nil, ErrFirewall
 		case resp.StatusCode != http.StatusOK:
 			return nil, &Error{Status: resp.StatusCode}
 		}

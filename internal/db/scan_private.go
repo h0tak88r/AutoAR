@@ -135,6 +135,15 @@ func FindingIsPrivate(id int64) bool {
 
 // PrivateFindingIDs returns which of ids came from a private scan.
 func PrivateFindingIDs(ids []int64) (map[int64]bool, error) {
+	return findingIDsWhere(ids, privateScanFindingsCond)
+}
+
+// SharedFindingIDs returns which of ids are there and came from no private scan.
+func SharedFindingIDs(ids []int64) (map[int64]bool, error) {
+	return findingIDsWhere(ids, `NOT (`+privateScanFindingsCond+`)`)
+}
+
+func findingIDsWhere(ids []int64, cond string) (map[int64]bool, error) {
 	out := map[int64]bool{}
 	if len(ids) == 0 {
 		return out, nil
@@ -154,7 +163,7 @@ func PrivateFindingIDs(ids []int64) (map[int64]bool, error) {
 		for i, id := range chunk {
 			args[i] = id
 		}
-		if err := c.query(`SELECT f.id FROM findings f WHERE f.id IN (`+ph+`) AND `+privateScanFindingsCond,
+		if err := c.query(`SELECT f.id FROM findings f WHERE f.id IN (`+ph+`) AND `+cond,
 			func(r rowScanner) error {
 				var id int64
 				if err := r.Scan(&id); err != nil {

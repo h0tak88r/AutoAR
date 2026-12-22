@@ -51,6 +51,9 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("intigriti: HTTP %d", e.Status)
 }
 
+// ErrFirewall is a page of a firewall in front of the API: it wants no requests at all.
+var ErrFirewall = errors.New("intigriti: a firewall page answered instead of the API")
+
 // intigritiStatus maps the API's statusId to a human-readable status.
 func intigritiStatus(rec gjson.Result) string {
 	if v := rec.Get("status.value"); v.Exists() {
@@ -128,8 +131,9 @@ func List(token string) ([]Program, error) {
 		if !recs.IsArray() {
 			return out, errors.New("intigriti: the program list did not come back")
 		}
-		if len(recs.Array()) == 0 {
-			break
+		total = int(gjson.Get(body, "maxCount").Int())
+		if len(recs.Array()) == 0 && offset < total {
+			return out, fmt.Errorf("intigriti: the program list ended after %d of %d", offset, total)
 		}
 		for _, r := range recs.Array() {
 			if id := r.Get("id").String(); id != "" {
@@ -137,7 +141,6 @@ func List(token string) ([]Program, error) {
 			}
 		}
 		offset += len(recs.Array())
-		total = int(gjson.Get(body, "maxCount").Int())
 	}
 	return out, nil
 }
@@ -215,7 +218,7 @@ func get(token, path string) (string, error) {
 		}
 		switch {
 		case resp.StatusCode == http.StatusForbidden && !gjson.ValidBytes(raw):
-			return "", errors.New("intigriti: a firewall page answered instead of the API")
+			return "", ErrFirewall
 		case resp.StatusCode != http.StatusOK:
 			return "", &Error{Status: resp.StatusCode}
 		case err == nil && !gjson.ValidBytes(raw):

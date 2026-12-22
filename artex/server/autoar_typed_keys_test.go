@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -36,8 +37,8 @@ func TestShippedTextsStay(t *testing.T) {
 	if err != nil || files < 30 || len(texts) < 300 {
 		t.Fatalf("%d texts, %d skill files: %v", len(texts), files, err)
 	}
-	m := newTextMasker(nil, newKeyMask(own.In("password: reset\nthe token is session\nsecret: invalid"), own))
-	if got := m.Replace("a session token, invalid"); got != "a [hidden] token, [hidden]" {
+	m := newTextMasker(nil, newKeyMask(own.In("password: reset\nthe token is session\nsecret: sunshine"), own))
+	if got := m.Replace("password: reset, a session token, sunshine"); got != "password: [hidden], a session token, [hidden]" {
 		t.Errorf("the keys are not hidden: %s", got)
 	}
 	for _, text := range texts {
@@ -97,6 +98,11 @@ func TestTypedKeysAreFound(t *testing.T) {
 		"Tokens:\n- opensesame\n- hunter2":                   "hunter2",
 		"| User | Password |\n|---|---|\n| bob | sunshine |": "sunshine",
 		`| Token | qwerty12345 |`:                            "qwerty12345",
+		"| User | Password |\n|---|---|\n| bob | aB/cd_u9 |": "aB/cd_u9",
+		"API key:\naB/cd_u9":                                 "aB/cd_u9",
+		`The password for Acme is k$9!Lm/2`:                  "k$9!Lm/2",
+		`Use k$9!Lm#2 as the password.`:                      "k$9!Lm#2",
+		`Password: !@#$%^&`:                                  "!@#$%^&",
 		// In a sign-in.
 		`https://bot:s3cr3tpw@git.example.com/x.git`:    "s3cr3tpw",
 		`postgres://app:sunshine@db.example.com/shop`:   "sunshine",
@@ -128,7 +134,8 @@ func TestTypedKeysAreFound(t *testing.T) {
 		`the session-id parameter`, `keys: 24 of them`, `auth/login-v2.php`, `sort --key=2,2`, `2026-12-22T10:00:00Z`,
 		`["password", "passwd", "token"]`, `"required": ["token", "target"]`, `os.getenv("SERVICE_TOKEN", "")`, `login("bob", password)`, `getenv("API_KEY", "your-key")`, `auth=(user, password)`,
 		`http://localhost:8080/a@b`, `nuclei -u https://example.com:8443/a`, `httpx -u example.com:8443/login`, `ASSETS_RISK_WEAK_PASSWORD`,
-		`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9`,
+		`eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9`, `token: eyJ…`, `the token — …`, `"ExpiredToken": 403`, `nmap -p 8443 example.com`,
+		"| Token | Value |\n|---|---|\n| access | session |", "Secrets:\n- account\n- sessions.",
 	} {
 		if got := own.In(text); len(got) > 0 {
 			t.Errorf("%s: %q", text, got)
@@ -170,6 +177,47 @@ func TestTypedKeysAreHiddenElsewhere(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("%s:\n got %s\nwant %s", text, got, want)
+		}
+	}
+}
+
+// Skills speak about keys, and much in them looks like one. Other texts stay readable.
+func TestOrdinaryTextsStayReadable(t *testing.T) {
+	own := typedkey.NewOwn((&Server{m: &Manager{}, shippedSkills: "../skills"}).shippedTexts())
+	m := newTextMasker(nil, newKeyMask(own.In(`
+const token = await getToken()
+credentials: "include"
+if the user can not say what the secret is the
+hunt ends. The session token: new
+return {"input_tokens": input_tokens, "csrf_token": csrf_token}
+seed: int, password: str, token: rays, api_key: 403
+"curl -H 'Authorization: Bearer <token>' -w '%{http_code}' -p 8443" — the token → —
+| Key | Meaning |
+|---|---|
+| access | session |
+
+Secrets:
+- account
+- immediately.
+`), own))
+	for _, text := range []string{
+		"// ingest endpoint in batches. State lives in chrome.storage.session so the\n// popup and the service worker share one view",
+		`const { serverUrl = "", token = "" } = await chrome.storage.local.get(["serverUrl", "token"]);`,
+		`session = { ...session, capturing: true, requests: new Map() }; // the token of an account`,
+		`"input_tokens": 12, "csrf_token": "", x-rays, authors, arrays[key], passes the arrays`,
+		"curl -s -H 'Cookie: session=1' -o /dev/null -w '%{http_code}' https://example.com:8443/login -> 403",
+		"The login session ends immediately. An account without a password — or a new key — has access.",
+	} {
+		if got := m.Replace(text); got != text {
+			t.Errorf("%s:\n got %s", text, got)
+		}
+	}
+	for _, text := range []string{
+		`{"password":"rays"}`, `token=rays&x=1`, `"token: 1\nrays"`, `token%3D%22rays%22`, `password%253Drays`, `-u bob -prays`,
+		`\"token\":\u0022rays\u0022`, "password \x1b[31mrays\x1b[0m", `**token** _rays_`, "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("rays:")),
+	} {
+		if got := m.Replace(text); !strings.Contains(got, secretMask) || strings.Contains(got, "rays") {
+			t.Errorf("%s: %s", text, got)
 		}
 	}
 }

@@ -1327,7 +1327,8 @@ const TaskRow = React.memo(function TaskRow({
           "—"
         )}
       </TableCell>
-      <TableCell className="right-0 z-10 bg-card text-right sm:sticky shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-muted/50">
+      {/* The row's colour under the mouse, but solid: the columns behind must not shine through the buttons. */}
+      <TableCell className="right-0 z-10 bg-card text-right sm:sticky shadow-[-1px_0_0_0_hsl(var(--border))] group-hover:bg-[color-mix(in_oklab,var(--muted)_50%,var(--card))]">
         <div className="flex items-center justify-end gap-0.5">
           <Button
             size="icon"

@@ -132,8 +132,8 @@ An address you type under **Notifications** yourself stays.
 - **Members** use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals. They read
   Agent, Skill, Tools, Interception Rules and Asset Interception without changing them. A key an admin typed there is shown
   to them as `[hidden]` when the engine recognises it as one, as in `password: ...`; it cannot know every key.
-- **Admins only**: LLM, MCP, Notifications, Chat bot, Logs and System Settings, every stored secret, choosing test accounts
-  for a hunt, and the Claude plan.
+- **Admins only**: LLM, MCP, Notifications, Chat bot, Logs and System Settings, every stored secret, how a custom tool runs,
+  choosing the test accounts or the model of a hunt, the model of a chat, and the Claude plan.
   Passwords of test accounts are masked for members everywhere.
 - Nobody signs in to the engine directly. It publishes no port and accepts only requests signed by AutoAR.
 

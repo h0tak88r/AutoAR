@@ -271,7 +271,10 @@ func syncPlatform(code string, res *SyncResult) {
 
 const accountDone = 5
 
-// readListed reads a program's scope with the first account that can.
+// readListed reads a program's scope with the first account that can. Only a failure that
+// the next program would meet as well counts against the account: programs that can never
+// be read (terms to accept, a scope that is hidden) have the oldest scope of all and come
+// first in every sync, so they must not keep it from the others.
 func readListed(code string, l *Listed, fails map[*accounts.Account]int) (Program, bool) {
 	for _, s := range l.seenBy {
 		if fails[s.account] >= accountDone {
@@ -284,12 +287,13 @@ func readListed(code string, l *Listed, fails map[*accounts.Account]int) (Progra
 			return p, true
 		}
 		logger.GetLogger().Warnf("[CATALOG-SYNC] %s/%s %s: %v", code, visibilityName(*s.account), l.Handle, err)
-		if errors.Is(err, ErrNotVisible) {
-			continue
-		}
-		fails[s.account]++
-		if errors.Is(err, ErrToken) || errors.Is(err, bugcrowd.ErrWAF) {
+		switch {
+		case errors.Is(err, ErrToken) || errors.Is(err, bugcrowd.ErrWAF):
 			fails[s.account] = accountDone
+		case anyProgram(err):
+			fails[s.account]++
+		default:
+			fails[s.account] = 0
 		}
 		if fails[s.account] >= accountDone {
 			logger.GetLogger().Warnf("[CATALOG-SYNC] %s/%s: not asked again in this sync", code, visibilityName(*s.account))

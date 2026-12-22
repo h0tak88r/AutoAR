@@ -80,7 +80,7 @@ var platforms = []platformMeta{
 		// Notion integration token; the database id is a Settings key.
 		AuthFields:  []string{"token"},
 		EnvKeys:     []string{"NOTION_TOKEN"},
-		Description: "Fetch in-scope roots from the operator's Notion bugbounty.sa program database. bugbounty.sa publishes no API — set NOTION_TOKEN and BBSA_NOTION_DATABASE_ID in Settings.",
+		Description: "Fetch in-scope roots from the operator's Notion bugbounty.sa program database. bugbounty.sa publishes no API — set NOTION_TOKEN and BBSA_NOTION_DATABASE_ID in the server environment.",
 	},
 	{
 		ID:          "immunefi",

@@ -87,6 +87,29 @@ func TestCapturedTrafficMemberCannotReveal(t *testing.T) {
 		t.Fatalf("member reveal leaked the secret: %s", b)
 	}
 
+	// Attaching it to a finding of their own shows no more of it.
+	f := &db.Finding{Title: "their own", Platform: "other", Source: "test"}
+	if err := db.CreateFinding(f); err != nil {
+		t.Fatal(err)
+	}
+	full, err := db.AddCapturedExchange(db.CapturedExchange{Method: "POST", URL: "https://app.target.test/login",
+		ReqHeaders: map[string][]string{"X-Team-Key": {"typed-key-0001"}}, ReqBody: `{"password":"typed-password-0001"}`,
+		Status: 200, RespHeaders: map[string][]string{"X-Session": {"new-session-0001"}}, RespBody: `{"access_token":"new-token-0001"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = mcpCall(t, r, memberTok, "tools/call",
+		map[string]any{"name": "captured_traffic", "arguments": map[string]any{"action": "attach", "id": full, "finding_id": f.ID}}, 4)
+	got, err := db.GetFinding(f.ID)
+	if err != nil || !strings.Contains(got.Evidence, "https://app.target.test/login") {
+		t.Fatalf("member attach: %+v, %v", got, err)
+	}
+	for _, secret := range []string{"typed-key-0001", "typed-password-0001", "new-session-0001", "new-token-0001"} {
+		if strings.Contains(got.Evidence, secret) {
+			t.Errorf("member attach revealed %s: %s", secret, got.Evidence)
+		}
+	}
+
 	// Member delete is refused too.
 	_, out = mcpCall(t, r, memberTok, "tools/call",
 		map[string]any{"name": "captured_traffic", "arguments": map[string]any{"action": "delete", "id": float64(exID)}}, 3)

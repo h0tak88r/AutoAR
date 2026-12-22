@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -53,6 +54,9 @@ type ClientOptions struct {
 	Timeout      time.Duration
 	DialTimeout  time.Duration
 	MaxBodyBytes int
+	// DialControl, when set, sees every address before it is connected to
+	// (net.Dialer.Control) and can refuse it.
+	DialControl func(network, address string, c syscall.RawConn) error
 }
 
 func (o ClientOptions) withDefaults() ClientOptions {
@@ -157,7 +161,7 @@ func parseTarget(target string) (scheme, host, port, path string, err error) {
 
 // dial opens a raw TCP (or TLS) connection to the bound address.
 func (c *Client) dial(ctx context.Context) (net.Conn, error) {
-	d := net.Dialer{Timeout: c.opts.DialTimeout}
+	d := net.Dialer{Timeout: c.opts.DialTimeout, Control: c.opts.DialControl}
 	conn, err := d.DialContext(ctx, "tcp", c.addr)
 	if err != nil {
 		return nil, err

@@ -264,18 +264,35 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 	check("replaced")
 
 	// A change that is allowed does not show it either, and none writes the mask back.
-	change := func(path, body string) (int, string) {
+	template, err := m.pg.CreateTaskTemplate(db.TaskTemplateInput{Name: "log in " + task.ID, Description: quoted, Goal: quoted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.DeleteTaskTemplate(template.ID) })
+	rule, err := m.pg.Assets().CreateTaskInterceptRule(id, "block", "fuzzy_url", "shop.example/x", quoted, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := func(method, path, body string) (int, string) {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, signAs(httptest.NewRequest("PATCH", path, strings.NewReader(body)), "alice", "member", time.Now()))
+		h.ServeHTTP(w, signAs(httptest.NewRequest(method, path, strings.NewReader(body)), "alice", "member", time.Now()))
 		return w.Code, w.Body.String()
 	}
-	for path, body := range map[string]string{fmt.Sprintf("/api/exploration/findings/%d", finding): `{"severity":"high"}`, "/api/tasks/" + task.ID: `{"pinned":true}`} {
-		if code, answer := change(path, body); code != http.StatusOK || shows(answer) || !strings.Contains(answer, secretMask) {
+	templatePath := fmt.Sprintf("/api/task-templates/%d", template.ID)
+	for path, body := range map[string]string{fmt.Sprintf("/api/exploration/findings/%d", finding): `{"severity":"high"}`, "/api/tasks/" + task.ID: `{"pinned":true}`,
+		"/api/tasks/" + task.ID + "/category": `{"category_id":null}`, templatePath: `{"name":"renamed ` + task.ID + `"}`} {
+		if code, answer := change("PATCH", path, body); code != http.StatusOK || shows(answer) || !strings.Contains(answer, secretMask) {
 			t.Errorf("member PATCH %s: %d %.300s", path, code, answer)
 		}
 	}
-	if code, answer := change(fmt.Sprintf("/api/conversations/%d", conv.ID), `{"title":"log in with `+secretMask+`"}`); code != http.StatusConflict {
-		t.Errorf("a masked chat title was saved: %d %.300s", code, answer)
+	for _, c := range [][3]string{
+		{"PATCH", fmt.Sprintf("/api/conversations/%d", conv.ID), `{"title":"log in with ` + secretMask + `"}`},
+		{"PATCH", templatePath, `{"goal":"log in with ` + secretMask + `"}`},
+		{"PUT", fmt.Sprintf("/api/tasks/%s/intercept-rules/%d", task.ID, rule.ID), `{"action":"block","kind":"fuzzy_url","pattern":"shop.example/x","note":"` + secretMask + `","enabled":true}`},
+	} {
+		if code, answer := change(c[0], c[1], c[2]); code != http.StatusConflict {
+			t.Errorf("%s %s saved the mask: %d %.300s", c[0], c[1], code, answer)
+		}
 	}
 
 	// The archive of all findings: the texts are inside its files.

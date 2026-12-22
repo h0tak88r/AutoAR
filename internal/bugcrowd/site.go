@@ -62,9 +62,11 @@ func siteGet(session, path string) ([]byte, error) {
 }
 
 // SiteEngagements lists every engagement of a category ("bug_bounty", "vdp") the
-// session sees. With an error it returns the pages read before it.
+// session sees. With an error it returns the pages read before it. The order can change
+// between two pages: a program that is on both counts once, for another is then on none.
 func SiteEngagements(session, category string) ([]gjson.Result, error) {
 	var out []gjson.Result
+	seen := map[string]bool{}
 	for page := 1; ; page++ {
 		body, err := siteGet(session, "/engagements.json?category="+category+"&sort_by=promoted&sort_direction=desc&page="+strconv.Itoa(page))
 		if err != nil {
@@ -74,9 +76,17 @@ func SiteEngagements(session, category string) ([]gjson.Result, error) {
 		if !gjson.ValidBytes(body) || !list.IsArray() {
 			return out, errors.New("bugcrowd.com did not return its list of programs")
 		}
-		out = append(out, list.Array()...)
-		if len(list.Array()) == 0 || int64(len(out)) >= gjson.GetBytes(body, "paginationMeta.totalCount").Int() {
+		for _, e := range list.Array() {
+			if brief := e.Get("briefUrl").Str; !seen[brief] {
+				seen[brief] = true
+				out = append(out, e)
+			}
+		}
+		switch total := gjson.GetBytes(body, "paginationMeta.totalCount").Int(); {
+		case int64(len(out)) >= total:
 			return out, nil
+		case len(list.Array()) == 0:
+			return out, fmt.Errorf("bugcrowd.com's list ended after %d of %d programs", len(out), total)
 		}
 	}
 }

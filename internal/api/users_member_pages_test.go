@@ -118,7 +118,6 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 	// (the handler may still answer 400/404 for the empty test body).
 	for _, rt := range []struct{ method, path string }{
 		{http.MethodPatch, "/api/cves/CVE-2026-1234/run"},
-		{http.MethodGet, "/api/programs/accounts"},
 		{http.MethodGet, "/api/notifications"},
 		{http.MethodPost, "/api/r2/delete"},
 		{http.MethodPost, "/api/tasks/abc/delete"},

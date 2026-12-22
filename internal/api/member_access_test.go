@@ -37,7 +37,6 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"POST", "/api/bxss/payloads"},
 		{"POST", "/api/scope-autopilot/config"},
 		{"GET", "/api/notifications"},
-		{"GET", "/api/programs/accounts"},
 		{"POST", "/api/programs/intel"},
 		{"POST", "/api/scope/program-summaries"},
 		{"GET", "/api/settings"},

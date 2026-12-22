@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -201,6 +202,7 @@ func mcpWAFBypass(role, actor, _ string, args map[string]any) map[string]any {
 		Timeout:       wafBypassReqTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
+			DialContext:       (&net.Dialer{Control: mcpDialControl(role)}).DialContext,
 			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // bug-bounty targets often use self-signed/expired certs
 			DisableKeepAlives: true,
 		},

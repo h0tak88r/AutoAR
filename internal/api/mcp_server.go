@@ -886,6 +886,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			auditActor("mcp", "findings.delete", "", fmt.Sprintf("%d deleted by filter", n))
 			return mcpText(fmt.Sprintf("%d finding(s) deleted by filter", n))
 		}
+		if role != mcpRoleAdmin {
+			ids = slices.DeleteFunc(ids, db.FindingIsPrivate) // skipped like one that is not there, as on the dashboard
+		}
 		n, err := db.DeleteFindings(ids)
 		if err != nil {
 			return mcpErr(err)
@@ -1160,7 +1163,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpAddProgram(addProgramInput{
 			Handle: getStr("handle"), Platform: getStr("platform"), Company: getStr("company"),
 			URL: getStr("url"), Scope: getStrs("scope"), OutOfScope: getStrs("out_of_scope"),
-			FindingID: int64(getInt("finding_id", 0)), OffersBounty: bounty,
+			FindingID: int64(getInt("finding_id", 0)), OffersBounty: bounty, Member: role != mcpRoleAdmin,
 		})
 
 	case "program_accounts":

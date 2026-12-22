@@ -365,12 +365,20 @@ func TestMemberNotificationLinkToAFinding(t *testing.T) {
 	}
 	_ = db.SetScanPrivate("scan-p", "adm", true)
 	id := strconv.FormatInt(priv.ID, 10)
+	for last := priv.ID; last < priv.ID*10; { // a shared one whose number starts like the private one's
+		f := &db.Finding{Title: "s", Host: "s" + strconv.FormatInt(last, 10) + ".example.com", ScanID: "scan-s"}
+		if err := db.CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		last = f.ID
+	}
 	for link, shown := range map[string]bool{
 		"/hunts/function/tasks/detail/?id=" + id + "&tab=sessions&session=intent:9": true,
 		"/hunts/function/findings/detail/?id=" + id:                                 true,
 		"https://hackerone.com/acme?id=" + id:                                       true,
 		"/findings?view=submissions":                                                true,
 		"/findings?id=" + id + "0":                                                  true,
+		"/findings?id=" + id + "00":                                                 false, // deleted: it may have been private
 		"/findings?id=" + id:                                                        false,
 		"/ui/findings/?tab=notes&id=" + id:                                          false,
 		"/triage?id=" + id:                                                          false,

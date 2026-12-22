@@ -33,8 +33,16 @@ func NewOwn(texts []string) Own {
 
 func (o Own) HasLine(line string) bool { return o.lines[strings.TrimSpace(line)] }
 
+// Ordinary reports whether v is one word that ARTEX uses, such as access or csrf_token.
+func (o Own) Ordinary(v string) bool {
+	return oneWord.MatchString(v) && o.ordinary(strings.NewReplacer("_", " ", "-", " ").Replace(v))
+}
+
 // ordinary reports whether all words of v are ARTEX's.
 func (o Own) ordinary(v string) bool {
+	if mixed(v) {
+		return false
+	}
 	for _, w := range word.FindAllString(strings.ToLower(v), -1) {
 		if !o.words[w] && !o.words[strings.TrimSuffix(strings.TrimSuffix(w, "s"), "'")] {
 			return false
@@ -54,6 +62,7 @@ const (
 
 var (
 	word       = regexp.MustCompile(`[A-Za-z][A-Za-z0-9'_-]*|\d{4,}`)
+	oneWord    = regexp.MustCompile(`^[A-Za-z]+(?:[_-][A-Za-z]+)*$`)
 	names      = regexp.MustCompile(`(?:` + keyName + `)(?:\b|_)|connect\(|FTP\(|(?i:mot de passe|contraseña)|كلمة (?:السر|المرور)|密码|密钥|口令|令牌`)
 	secretOnly = regexp.MustCompile(`^(?:` + secretName + `)_?$|[^\x00-\x7f]`)
 	// direct is "password: x", apart "the key for Acme is x", next "the password x", before "x is the password".
@@ -79,10 +88,10 @@ var (
 	split      = regexp.MustCompile("[^\\s\"'`<>(){}\\[\\],;|\\\\]+")
 	piece      = regexp.MustCompile(`[A-Za-z0-9_-]+`)
 
-	// noKey stands in the place of a key: a variable, a placeholder, an option, a call, the
-	// password of every default account. Or it is the start all JWTs share.
-	noKey = regexp.MustCompile(`^(?:eyJ(?:hbGci|0eXAi|raWQi)[\w-]*|\$(?:[{(].*|[A-Za-z_]+)|%\w+%|\{.*|<.*|\[.*|--.*|[A-Z]+(?:_[A-Z]+)+|[\w.]+(?:\([^)]*|\(.*\)|\[["'].*)|(?i:none|null|nil|true|false|str|string|(?:your|xxx|example|dummy|sample)[\w-]*` +
-		`|admin|administrator|root|toor|guest|test|user|demo|default|changeme|password|passwd|pass|secret))$|\.\.\.`)
+	// noKey stands in the place of a key: a variable, a placeholder, an option, a call, a
+	// version, a dash, the password of every default account. Or it is the start all JWTs share.
+	noKey = regexp.MustCompile(`^(?:eyJ(?:\w{0,8}|(?:hbGci|0eXAi|raWQi)[\w-]*)|\$(?:[{(].*|[A-Za-z_]+)|%\w+%|%?[{(<\[].*|--.*|\d{1,3}(?:\.\d+)*|[-–—.*|=_]+|[A-Z]+(?:_[A-Z]+)+|[\w.]+(?:\([^)]*|\(.*\)|\[["'].*)|(?i:none|null|nil|true|false|str|string|(?:your|xxx|example|dummy|sample)[\w-]*` +
+		`|admin|administrator|root|toor|guest|test|user|demo|default|changeme|password|passwd|pass|secret))$|\.\.\.|…`)
 	address    = regexp.MustCompile(`(?i)^(?:(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?|[a-z]{2,5}-\d+(?:-\d+)*)$|/(?:.*[^=])?$`)
 	numbered   = regexp.MustCompile(`(?i)^(?:[a-z]+(?:-[a-z]+)*-?\d+(?:[-.:]\d+)*|v?\d[\d._:/-]*(?:t[\d:.]+)?[a-z]{0,3})$`)
 	wordYear   = regexp.MustCompile(`^[A-Za-z]{4,}\d{2,}$`)
@@ -113,8 +122,13 @@ func (o Own) In(text string) []Key {
 		named := func(v string) {
 			add(&found, v, letterAndDigit(v) && plainText.MatchString(v) && !o.ordinary(strings.TrimRight(v, "0123456789")))
 		}
+		alone := func(v string) {
+			if v = strings.TrimRight(v, "."); !o.ordinary(v) {
+				named(v)
+			}
+		}
 		unusual := func(v string) {
-			if v = strings.TrimRight(v, ".,;:?)\"'`"); !o.ordinary(v) && !address.MatchString(v) {
+			if v = strings.TrimRight(v, ".,;:?)\"'`"); !o.ordinary(v) && !place(v) {
 				named(v)
 			}
 		}
@@ -128,12 +142,12 @@ func (o Own) In(text string) []Key {
 				}
 			}
 		} else if column < len(cells) {
-			named(strings.Trim(cells[column], " \t`*:-"))
+			alone(strings.Trim(cells[column], " \t`*:-"))
 		}
 		if below && line != "" && !strings.HasPrefix(line, "```") {
 			v := listed.FindStringSubmatch(line)[1]
 			if below = len(strings.Fields(v)) == 1 && !strings.HasSuffix(v, ":"); below {
-				named(v)
+				alone(v)
 			}
 		}
 
@@ -176,7 +190,7 @@ func (o Own) In(text string) []Key {
 			for _, m := range re.FindAllStringSubmatch(line, -1) {
 				n, user, password := len(found), strings.Join(m[1:len(m)-1], ""), m[len(m)-1]
 				switch {
-				case port.MatchString(password) && strings.HasSuffix(m[0], ":"+password): // -u example.com:8443/x
+				case port.MatchString(password) && (len(m) == 2 || strings.HasSuffix(m[0], ":"+password)): // -p 8443, -u example.com:8443/x
 				case len(m) > 2 && (!o.ordinary(password) || strings.ContainsAny(password, " /")):
 					named(strings.TrimRight(password, ".,;:?)"))
 				case len(m) == 2:
@@ -237,9 +251,9 @@ func (o Own) valueOf(rest string, assigned, sure bool, add func(string)) {
 	if len(words) == 0 {
 		return
 	}
-	v, _, _ := strings.Cut(strings.TrimRight(words[0], ".,;\"'`*)]"), "<")
+	v, _, _ := strings.Cut(strings.TrimRight(words[0], ".,;\"'`*)]}"), "<")
 	if assigned || len(words) == 1 {
-		if sure || !o.ordinary(v) && !address.MatchString(v) {
+		if sure || !o.ordinary(v) && !place(v) {
 			add(v)
 			if i := strings.IndexAny(v, "&;,"); i > 0 {
 				add(v[:i])
@@ -250,7 +264,7 @@ func (o Own) valueOf(rest string, assigned, sure bool, add func(string)) {
 		}
 		return
 	}
-	if !o.ordinary(v) && !address.MatchString(v) {
+	if !o.ordinary(v) && !place(v) {
 		add(v)
 	}
 	if len(words) <= 6 && !o.ordinary(rest) {
@@ -329,6 +343,16 @@ func linesOf(text string) iter.Seq[string] {
 			}
 		}
 	}
+}
+
+// place reports whether v looks like a host, a path or a ticket.
+func place(v string) bool { return address.MatchString(v) && !mixed(v) && !random(v) }
+
+// mixed reports whether v mixes letters, digits and signs as a random password does.
+func mixed(v string) bool {
+	const signs = "!#$^&*+~?"
+	i := strings.IndexAny(v, signs)
+	return i >= 0 && strings.ContainsAny(v[i+1:], signs) && !strings.ContainsAny(v, " =") && letterAndDigit(v)
 }
 
 func letterAndDigit(v string) bool {

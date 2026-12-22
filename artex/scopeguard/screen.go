@@ -33,7 +33,8 @@ type screen struct {
 	stomp bool // a queue protocol whose "host" is no name of a server
 }
 
-const maxLine = 4 << 10
+// maxLine is more than a web server reads of one line: some take a megabyte of headers.
+const maxLine = 2 << 20
 
 // copy sends on what the client sends until one side ends or it is refused.
 func (sc *screen) copy(up net.Conn, c *peeked) (n int64, err error) {

@@ -85,8 +85,8 @@ func TestPublicDialControl(t *testing.T) {
 		"not-an-ip:80":              true,
 		"garbage":                   true,
 	} {
-		if err := publicDialControl("tcp", addr, nil); (err != nil) != wantErr {
-			t.Errorf("publicDialControl(%q) err=%v, wantErr=%v", addr, err, wantErr)
+		if err := PublicDialControl("tcp", addr, nil); (err != nil) != wantErr {
+			t.Errorf("PublicDialControl(%q) err=%v, wantErr=%v", addr, err, wantErr)
 		}
 	}
 }

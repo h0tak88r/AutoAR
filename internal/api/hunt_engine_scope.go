@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/scanner/scope"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -253,8 +254,9 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 // miscopied tells a row of a copy that says something else than the program does: an
 // asset the platform has removed since the copy was made, or an entry of the
 // catalog's copy ("manual:h1") that the program has in full. The catalog knows hosts
-// only: a page that is excluded became its whole host, and "api-*.acme.com" once
-// became "*.api-acme.com", which is somebody else's domain.
+// only: a page that is excluded became its whole host, a repository became all of
+// GitHub, and "api-*.acme.com" once became "*.api-acme.com", which is somebody else's
+// domain.
 func (p *huntProgram) miscopied(a db.ProgramScopeAsset) bool {
 	if removedSince(p.gone, a) {
 		return true
@@ -262,10 +264,10 @@ func (p *huntProgram) miscopied(a db.ProgramScopeAsset) bool {
 	if !strings.Contains(a.Platform, ":") {
 		return false
 	}
+	host, path, _, _ := huntAssetHost(a.Asset)
 	if a.InScope {
-		return p.wrong[strings.ToLower(strings.TrimSpace(a.Asset))]
+		return path == "" && scope.IsSharedSite(host) || p.wrong[strings.ToLower(strings.TrimSpace(a.Asset))]
 	}
-	_, path, _, _ := huntAssetHost(a.Asset)
 	return path == "" && p.pages[huntPageKey(a.Platform, a)]
 }
 
@@ -487,8 +489,15 @@ func huntAssetHost(asset string) (host, path string, wild, mid bool) {
 	return db.NormalizeCatalogHost(s), path, wild, false
 }
 
+// huntAssetIsWeb reports whether the entry says which hosts a hunt may or may not reach.
+// A page in scope on a site of many, such as a repository on GitHub, does not: the
+// scope guard opens hosts, so all of GitHub would be open to the hunt.
 func huntAssetIsWeb(a db.ProgramScopeAsset) bool {
-	return a.TypeClass == db.ProgramAssetWeb || a.TypeClass == "" || a.TypeClass == db.ProgramAssetAPI
+	if a.TypeClass != db.ProgramAssetWeb && a.TypeClass != "" && a.TypeClass != db.ProgramAssetAPI {
+		return false
+	}
+	host, path, _, mid := huntAssetHost(a.Asset)
+	return !a.InScope || mid || path == "" || !scope.IsSharedSite(host)
 }
 
 // verdict is scope_check for one program: "in", "out" or "unknown". Only this

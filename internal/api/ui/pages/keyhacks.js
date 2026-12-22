@@ -120,7 +120,7 @@
  const cmdsHtml = matched.map((t) => {
  const cmd = commandTemplateForToken(t, token);
  if (!cmd) return '';
- return `<div class="keyhack-cmd-section" style="margin-top:10px"><div class="keyhack-cmd-label">Validation command (${escapeHTML(t.Method || 'GET').toUpperCase()})</div><div class="keyhack-cmd-box"><pre class="keyhack-pre">${escapeHTML(cmd)}</pre><button class="keyhack-copy-btn" title="Copy to clipboard" data-cmd="${escAttr(cmd)}"><span style="font-size:14px"></span></button></div></div>`;
+ return `<div class="keyhack-cmd-section" style="margin-top:10px"><div class="keyhack-cmd-label">Validation command (${escapeHTML(t.Method || 'GET').toUpperCase()})</div><div class="keyhack-cmd-box"><pre class="keyhack-pre">${escapeHTML(cmd)}</pre><button class="keyhack-copy-btn" title="Copy to clipboard" data-cmd="${escAttr(cmd)}">${window.uiIcon('copy', 14)}</button></div></div>`;
  }).filter(Boolean).join('');
  return `<div class="card" style="margin:10px 0 0 0"><div class="card-header"><div class="card-title">${sevBadge(d.sev)} <span style="margin-left:8px">${escapeHTML(d.name)}</span></div></div><div class="card-body"><div style="margin-bottom:10px;color:var(--text-muted)">Matched pattern: <span style="font-family:ui-monospace,monospace">${escapeHTML(d.match)}</span></div>${cmdsHtml}</div></div>`;
  }).join('');
@@ -161,7 +161,7 @@
  const method = (t.Method || 'GET').toUpperCase();
  const cmd = t.CommandTemplate || '';
  const methodClass = method === 'POST' ? 'method-post' : 'method-get';
- html += `<div class="keyhack-card"><div class="keyhack-header"><div class="keyhack-title"><span class="nav-icon" style="font-size:14px"></span>${escapeHTML(t.Keyname)}</div><div class="keyhack-badge ${methodClass}">${method}</div></div><div class="keyhack-body"><div class="keyhack-desc">${escapeHTML(t.Description || 'No description available for this template.')}</div><div class="keyhack-cmd-section"><div class="keyhack-cmd-label">Validation Command Template</div><div class="keyhack-cmd-box"><pre class="keyhack-pre">${escapeHTML(cmd)}</pre><button class="keyhack-copy-btn" title="Copy to clipboard" data-cmd="${escAttr(cmd)}"><span style="font-size:14px"></span></button></div></div>${t.Notes ? `<div class="keyhack-notes"><div class="keyhack-notes-label"> Usage Notes</div><div class="keyhack-notes-text">${escapeHTML(t.Notes)}</div></div>` : ''}</div></div>`;
+ html += `<div class="keyhack-card"><div class="keyhack-header"><div class="keyhack-title"><span class="nav-icon" style="font-size:14px"></span>${escapeHTML(t.Keyname)}</div><div class="keyhack-badge ${methodClass}">${method}</div></div><div class="keyhack-body"><div class="keyhack-desc">${escapeHTML(t.Description || 'No description available for this template.')}</div><div class="keyhack-cmd-section"><div class="keyhack-cmd-label">Validation Command Template</div><div class="keyhack-cmd-box"><pre class="keyhack-pre">${escapeHTML(cmd)}</pre><button class="keyhack-copy-btn" title="Copy to clipboard" data-cmd="${escAttr(cmd)}">${window.uiIcon('copy', 14)}</button></div></div>${t.Notes ? `<div class="keyhack-notes"><div class="keyhack-notes-label"> Usage Notes</div><div class="keyhack-notes-text">${escapeHTML(t.Notes)}</div></div>` : ''}</div></div>`;
  });
 
  html += '</div>';

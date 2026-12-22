@@ -59,7 +59,7 @@ server's **`captured_traffic`** tool:
 | `get`    | member+   | one exchange, redacted                                                  |
 | `reveal` | **admin** | the raw request/response in full; **audited**                           |
 | `replay` | member+   | re-send a recorded request, store the new response (result redacted)    |
-| `attach` | member+   | fold an exchange onto a finding as a PoC (auth headers redacted in evidence) |
+| `attach` | member+   | fold an exchange onto a finding as a PoC (auth headers redacted in evidence; for a member as `get` shows it) |
 | `delete` | **admin** | remove one exchange; audited                                            |
 
 Secret-safe by design: listings never echo a token, `reveal` is admin-only and

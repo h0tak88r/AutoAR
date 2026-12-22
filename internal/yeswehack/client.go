@@ -26,6 +26,9 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("YesWeHack API returned %d", e.Status)
 }
 
+// ErrFirewall is a page of a firewall in front of the API: it wants no requests at all.
+var ErrFirewall = errors.New("a firewall page answered instead of the YesWeHack API")
+
 // Program is one entry of the program list.
 type Program struct {
 	Slug        string `json:"slug"`
@@ -57,6 +60,9 @@ func Programs(token string) ([]Program, error) {
 			return out, fmt.Errorf("YesWeHack parse: %w", err)
 		}
 		last = max(last, list.Pagination.NbPages)
+		if list.Items == nil || len(list.Items) == 0 && page < last {
+			return out, fmt.Errorf("YesWeHack returned no programs on page %d of %d", page, last)
+		}
 		for _, p := range list.Items {
 			if p.Slug != "" && !p.Disabled {
 				out = append(out, p)
@@ -107,7 +113,7 @@ func get(token, path string) ([]byte, error) {
 	body, err := io.ReadAll(resp.Body)
 	switch {
 	case resp.StatusCode == http.StatusForbidden && !json.Valid(body):
-		return nil, errors.New("a firewall page answered instead of the YesWeHack API")
+		return nil, ErrFirewall
 	case resp.StatusCode != http.StatusOK:
 		return nil, &Error{Status: resp.StatusCode}
 	}

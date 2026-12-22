@@ -265,7 +265,7 @@ func syncImportedCatalog(rec importedProgram, assets []db.ProgramScopeAsset) (ho
 			in = append(in, d.Domain)
 		}
 	}
-	linked, _ = relinkFindingsForScope(in)
+	linked, _ = relinkFindingsForScope(in, false)
 	return len(domains), linked, nil
 }
 

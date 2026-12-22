@@ -80,6 +80,8 @@ func TestOddRequestsKeepToTheRules(t *testing.T) {
 		{"GET /x HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\nDELETE /items/5 HTTP/1.1\r\nHost: shop.test\r\n\r\n", deletes},
 		{"GET /x HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\nGET /y HTTP/1.1\r\nHost: outside.test\r\n\r\n", "REFUSED: outside.test"},
 		{"GET http://shop.test/legal/terms HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\n", excluded},
+		{"GET /x HTTP/1.1\r\nno colon\r\nHost:" + strings.Repeat(" ", 7000) + "outside.test\r\n\r\n", "REFUSED: outside.test"},
+		{"GET /x HTTP/1.1\r\nno colon\r\n\r\nDELETE /items/5?" + strings.Repeat("a", 7000) + " HTTP/1.1\r\nHost: shop.test\r\n\r\n", deletes},
 	} {
 		s, w := newSlot(t, true)
 		k := addSink(t, s, w, "")

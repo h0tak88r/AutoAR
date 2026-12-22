@@ -207,6 +207,9 @@ func TestWAFBypassNoWAF(t *testing.T) {
 func TestWAFBypassMemberAllowed(t *testing.T) {
 	r, _ := mcpTestSetup(t)
 	_, memberTok := mcpMemberIssue(t, "waf-member")
+	was := mcpMemberDial
+	mcpMemberDial = nil // the test's server is on this machine
+	defer func() { mcpMemberDial = was }()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		val := req.URL.Query().Get("q")

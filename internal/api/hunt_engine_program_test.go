@@ -260,3 +260,59 @@ func TestHuntWildcardInsideAName(t *testing.T) {
 		t.Errorf("the engine may reach all below mid.example: %s", s)
 	}
 }
+
+// A repository, an app or a page on a site of many does not open that site to a hunt.
+// The catalog's copy, which knows hosts only, makes "github.com" of a repository.
+func TestHuntPageDoesNotOpenASharedSite(t *testing.T) {
+	huntTestDB(t)
+	rows := func(platform, handle string, assets ...string) (out []db.ProgramScopeAsset) {
+		for _, a := range assets {
+			out = append(out, db.ProgramScopeAsset{Platform: platform, Handle: handle, Asset: a, AssetType: "URL", InScope: true})
+		}
+		return out
+	}
+	repo, app := "https://github.com/tenant/*", "https://play.google.com/store/apps/details?id=example.tenant"
+	for _, list := range [][]db.ProgramScopeAsset{
+		rows("h1", "tenant", "app.tenant.example", "https://app.tenant.example/pay", "tenant.zendesk.com", repo, app, "https://marketplace.atlassian.com/apps/1/tenant"),
+		rows("h1", "forge", "github.com", "https://github.com/forge/app"), // its own site
+	} {
+		if err := db.ReplaceProgramScopeFor("h1", list[0].Handle, list); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.MergeProgramScopeInventory(rows("manual:h1", "tenant", "github.com", "zendesk.com", "www.tenant.example")); err != nil {
+		t.Fatal(err)
+	}
+	for handle, want := range map[string][]string{"tenant": {"app.tenant.example", "tenant.zendesk.com", "www.tenant.example"}, "forge": {"github.com"}} {
+		p, err := loadHuntProgram("h1", handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, grants, _ := p.engineScope()
+		var got []string
+		for _, g := range grants {
+			got = append(got, g.Value)
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) || len(rules) != len(want) {
+			t.Errorf("%s: a hunt may reach %v, want %v; rules %+v", handle, got, want, rules)
+		}
+	}
+	p, err := loadHuntProgram("h1", "tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, want := range map[string]string{"github.com": "unknown", "https://github.com/login": "unknown", repo: "in", app: "in", "tenant.zendesk.com": "in", "zendesk.com": "unknown"} {
+		if got := p.verdict(target); got != want {
+			t.Errorf("verdict(%s) = %s, want %s", target, got, want)
+		}
+	}
+	if p.opens("github.com") {
+		t.Error("a scope entry for github.com is taken as part of the program")
+	}
+	reach, _, rest := p.reachable(p.allowed())
+	if slices.Contains(reach, repo) || slices.Contains(reach, app) || !slices.Contains(rest, repo) || !slices.Contains(rest, app) || slices.Contains(append(reach, rest...), "github.com") {
+		t.Errorf("to test: %v; named only: %v", reach, rest)
+	}
+}

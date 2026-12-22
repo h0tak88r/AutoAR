@@ -631,7 +631,7 @@ export default function InterceptPage() {
 
       {/* ---- interception scope info bar (shared by rule matching and the model fallback: tools outside the scope are handled by neither) ---- */}
       <div
-        className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-2.5 ${
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-2.5 sm:flex-nowrap ${
           scopeKnown && scopeTools.length === 0
             ? "border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20"
             : "bg-muted/40"

@@ -158,6 +158,10 @@ func TestMCPFindingsTools(t *testing.T) {
 	if res["isError"] == true || text == "" {
 		t.Fatalf("create_finding failed: %v", res)
 	}
+	var id float64
+	if _, err := fmt.Sscanf(text, "created finding #%g", &id); err != nil {
+		t.Fatalf("create_finding names no finding: %q", text)
+	}
 
 	// list_findings sees it
 	_, out = mcpCall(t, r, tok, "tools/call", map[string]any{
@@ -171,7 +175,7 @@ func TestMCPFindingsTools(t *testing.T) {
 	// update to validated
 	_, out = mcpCall(t, r, tok, "tools/call", map[string]any{
 		"name":      "update_finding_status",
-		"arguments": map[string]any{"id": float64(1), "status": "validated"},
+		"arguments": map[string]any{"id": id, "status": "validated"},
 	}, 3)
 	if out["result"].(map[string]any)["isError"] == true {
 		t.Errorf("update failed: %v", out["result"])

@@ -21,8 +21,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   network access outside a task. Passwords of test accounts are masked in every answer to a member.
 - **Menu** (`web/src/app/(main)/layout.tsx`, `web/src/app/(main)/_components/sidebar`): all 23 pages of the original are entries of
   AutoAR's own menu; what is left at the top of a page is the company, the search and the language.
-- **Typed keys** (`server/autoar_typed_keys.go`): what looks like a key an admin typed into a tool, a skill or a prompt is shown to
-  members as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
+- **Typed keys** (`server/typedkey`, `server/autoar_typed_keys.go`): what looks like a key an admin typed into a tool, a skill or a
+  prompt is shown to members as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. AutoAR binds a model to the planner and the goals; every other
   agent, the summaries and the approvals use the default one, or what an admin chose for that task or chat. The Dreamer

@@ -257,6 +257,44 @@ func TestSyncPlatformFailedPrograms(t *testing.T) {
 	})
 }
 
+// Programs that never can be read (terms to accept, a scope that is hidden) have the
+// oldest scope of all, so they come first in every sync: the others are read all the
+// same. A firewall that answers for every program ends the asking.
+func TestSyncAsksOnAfterUnreadablePrograms(t *testing.T) {
+	for code, instead := range map[string]string{
+		"h1": `{"data":null}`, "it": `{"id":"x"}`, "ywh": `{"slug":"x"}`,
+		"bc": `{"data":{"in_scope":[{"type":"website","value":"REDACTED"}],"out_of_scope":[]}}`,
+	} {
+		t.Run(code, func(t *testing.T) {
+			fakeplatform.DBs(t, func(t *testing.T) {
+				f := fakeplatform.New(t)
+				main, asked := f.Account(t, code, "main"), 0
+				answer := func(status int, body string) http.HandlerFunc {
+					return func(w http.ResponseWriter, r *http.Request) { asked++; w.WriteHeader(status); fmt.Fprint(w, body) }
+				}
+				var handles []string
+				for i := range 7 {
+					handles = append(handles, fmt.Sprintf("terms%d", i))
+					f.Set(code+"|"+handles[i], hosts("nothing.example.com"), main)
+					f.Break(code+"|"+handles[i], answer(http.StatusOK, instead))
+				}
+				before(t, code, "acme", hosts("app.example.com", "left.example.com"), "main")
+				f.Set(code+"|acme", hosts("app.example.com"), main)
+				syncPlatform(code, newResult())
+				wantScope(t, code, "acme", "app.example.com")
+
+				asked = 0
+				for _, h := range append(handles, "acme") {
+					f.Break(code+"|"+h, answer(http.StatusForbidden, "<html>no</html>"))
+				}
+				if syncPlatform(code, newResult()); asked != accountDone {
+					t.Errorf("behind a firewall %d programs were asked for", asked)
+				}
+			})
+		})
+	}
+}
+
 // Every account's list decides who sees what. An account that cannot be read
 // keeps its labels, and then no program is taken for gone.
 func TestListProgramsAccounts(t *testing.T) {
@@ -303,6 +341,46 @@ func TestListProgramsAccounts(t *testing.T) {
 			t.Error("a list of HackerOne changed YesWeHack's labels")
 		}
 	})
+}
+
+// A list of programs that ends early is not complete: no program is taken for gone.
+func TestListThatEndsEarly(t *testing.T) {
+	programs := func(format string) string {
+		var out []string
+		for i := range 3 {
+			out = append(out, strings.ReplaceAll(format, "%", fmt.Sprintf("p%d", i)))
+		}
+		return strings.Join(out, ",")
+	}
+	for code, page := range map[string][2]string{
+		"it":  {`{"maxCount":5,"records":[` + programs(`{"id":"id-%","webLinks":{"detail":"/programs/acmecorp/%/detail"}}`) + `]}`, `{"maxCount":5,"records":[]}`},
+		"bc":  {`{"data":[` + programs(`{"id":"id-%","attributes":{"code":"%"}}`) + `],"pagination":{"has_more":true}}`, `{"data":[],"pagination":{"has_more":true}}`},
+		"ywh": {`{"items":[` + programs(`{"slug":"%"}`) + `],"pagination":{"nb_pages":2}}`, `{"message":"hello"}`},
+	} {
+		t.Run(code, func(t *testing.T) {
+			fakeplatform.DBs(t, func(t *testing.T) {
+				f := fakeplatform.New(t)
+				main := f.Account(t, code, "main")
+				for i := range 5 {
+					h := fmt.Sprintf("p%d", i)
+					before(t, code, h, hosts(h+".example.com"), "main")
+					f.Set(code+"|"+h, hosts(h+".example.com"), main)
+				}
+				f.Break(code+"|", func(w http.ResponseWriter, r *http.Request) {
+					if q := r.URL.Query(); q.Get("offset") == "3" || q.Get("page") == "2" {
+						fmt.Fprint(w, page[1])
+						return
+					}
+					fmt.Fprint(w, page[0])
+				})
+				res := newResult()
+				if syncPlatform(code, res); len(res.Errors) != 1 || len(res.News) > 0 || res.Sources[code] != 3 {
+					t.Errorf("result = %+v", res)
+				}
+				wantScope(t, code, "p4", "p4.example.com")
+			})
+		})
+	}
 }
 
 // A platform that suddenly answers with little is not believed; one program that

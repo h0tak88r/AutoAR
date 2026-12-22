@@ -207,9 +207,8 @@ func TestSaveProgramVisibilityTouchesOnlyItsOwnKey(t *testing.T) {
 	}
 }
 
-// The chip on the row must agree with the card behind it. Before this the row
-// read only the catalog-sync blob, so every finding showed a dead "?" account chip until a full
-// sync had completed even though the Programs page already knew the answer.
+// The accounts of a finding agree with what `programs action=accounts` says: a program
+// the catalog sync has not listed yet is known from the Programs page.
 func TestFindingRowsShowAccountsFromTheProgramsCache(t *testing.T) {
 	setupCredsTestDB(t)
 	invalidateProgramAccountsCache()

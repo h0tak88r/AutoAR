@@ -66,6 +66,14 @@ test('renders tiles, balance, chart and feature breakdown', () => {
   assert.match(els['ai-usage-meta'].textContent, /off-peak now: \$0\.15 in \/ \$0\.6 out per 1M/);
 });
 
+test('what a removed feature has cost counts as Other, not under its old code word', () => {
+  const { win, els } = load();
+  win.AIUsagePage.render({ ...BASE, by_feature: [{ key: 'hunt-planner', calls: 9, cost_usd: 0.9 }, { key: 'triage', calls: 2, cost_usd: 0.002 }, { key: 'cve-radar', calls: 4, cost_usd: 0.004 }, { key: 'validate', calls: 3, errors: 1, cost_usd: 0.003 }] });
+  const rows = [...els['ai-usage-body'].innerHTML.matchAll(/<td>([^<]*)<\/td>\s*<td class="au-num">(\d+)/g)].map((m) => `${m[1]} ${m[2]}`);
+  assert.deepEqual(rows.slice(-3), ['Hunt: planner 9', 'Other 5', 'CVE Radar 4']);
+  assert.doesNotMatch(els['ai-usage-body'].innerHTML, /triage|validate/);
+});
+
 test('hostile provider/balance/error strings stay inert', () => {
   const { win, els } = load();
   const evil = '<img src=x onerror=alert(1)>';

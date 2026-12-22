@@ -9,7 +9,7 @@ import (
 )
 
 func TestProgramsAndScopes(t *testing.T) {
-	broken := false
+	broken, second := false, `{"items":[{"slug":"vdp"}],"pagination":{"nb_pages":2}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Header.Get("Authorization") != "Bearer good":
@@ -19,7 +19,7 @@ func TestProgramsAndScopes(t *testing.T) {
 		case r.URL.Path == "/programs" && broken:
 			w.WriteHeader(http.StatusBadGateway)
 		case r.URL.Path == "/programs":
-			fmt.Fprint(w, `{"items":[{"slug":"vdp"}],"pagination":{"nb_pages":2}}`)
+			fmt.Fprint(w, second)
 		case r.URL.Path == "/programs/acme":
 			fmt.Fprint(w, `{"scopes":[{"scope":"www.example.com","scope_type":"web-application","asset_value":"HIGH"}],"rules":"Be kind"}`)
 		case r.URL.Path == "/programs/odd":
@@ -36,6 +36,10 @@ func TestProgramsAndScopes(t *testing.T) {
 	list, err := Programs("good")
 	if err != nil || len(list) != 2 || list[0].Slug != "acme" || !list[0].Bounty || list[1].Slug != "vdp" {
 		t.Fatalf("Programs = %+v, %v", list, err)
+	}
+	second = `{"message":"hello"}`
+	if list, err = Programs("good"); err == nil || len(list) != 1 {
+		t.Fatalf("a page without a list: %+v, %v; want the page before it and an error", list, err)
 	}
 	broken = true
 	if list, err = Programs("good"); err == nil || len(list) != 1 {

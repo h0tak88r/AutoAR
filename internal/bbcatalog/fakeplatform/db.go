@@ -1,6 +1,7 @@
 package fakeplatform
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -13,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// DBs runs fn on a new SQLite file and, when AUTOAR_TEST_DATABASE_URL names a
-// server, on a new Postgres database.
+// DBs runs fn on a new SQLite file and, when AUTOAR_TEST_PG_URL names a server, on
+// a new Postgres database. CI still has the older name.
 func DBs(t *testing.T, fn func(t *testing.T)) {
 	open := func(t *testing.T, kind, host string) {
 		t.Helper()
@@ -36,9 +37,9 @@ func DBs(t *testing.T, fn func(t *testing.T)) {
 	}
 	t.Run("sqlite", func(t *testing.T) { open(t, "sqlite", filepath.Join(t.TempDir(), "autoar.db")) })
 	t.Run("postgres", func(t *testing.T) {
-		server := os.Getenv("AUTOAR_TEST_DATABASE_URL")
+		server := cmp.Or(os.Getenv("AUTOAR_TEST_PG_URL"), os.Getenv("AUTOAR_TEST_DATABASE_URL"))
 		if server == "" {
-			t.Skip("AUTOAR_TEST_DATABASE_URL not set")
+			t.Skip("AUTOAR_TEST_PG_URL not set")
 		}
 		admin := func(q string) {
 			t.Helper()

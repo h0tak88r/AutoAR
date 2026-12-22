@@ -281,16 +281,19 @@ func ListEngagements(token string) ([]Engagement, error) {
 		if err := json.Unmarshal(body, &page); err != nil {
 			return out, fmt.Errorf("decode engagements: %w", err)
 		}
+		p := page.Pagination
+		if p == (apiPagination{}) {
+			p = page.Meta.Pagination
+		}
+		if page.Data == nil || len(page.Data) == 0 && p.HasMore {
+			return out, fmt.Errorf("the Bugcrowd API returned no programs after the first %d", offset)
+		}
 		for _, e := range page.Data {
 			if e.ID != "" && e.Attributes.Code != "" {
 				out = append(out, e.engagement())
 			}
 		}
-		p := page.Pagination
-		if p == (apiPagination{}) {
-			p = page.Meta.Pagination
-		}
-		if !p.HasMore || len(page.Data) == 0 {
+		if !p.HasMore {
 			return out, nil
 		}
 		offset += len(page.Data)

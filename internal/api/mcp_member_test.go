@@ -158,6 +158,88 @@ func TestMCPMemberStoreNotReachableViaSettings(t *testing.T) {
 	}
 }
 
+// A member deletes findings by number, but not one of an admin's private scan: it
+// is skipped like a number that does not exist.
+func TestMCPMemberDeletesNoPrivateFinding(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	if err := db.SetScanPrivate("p1", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int64{}
+	for _, scan := range []string{"p1", "s1"} {
+		f := &db.Finding{Title: "IDOR on orders", Host: scan + ".example.com", ScanID: scan}
+		if err := db.CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		ids[scan] = f.ID
+	}
+	del := func(token string, id ...int64) string {
+		_, out := mcpCall(t, r, token, "tools/call", map[string]any{"name": "delete_findings", "arguments": map[string]any{"ids": id}}, 1)
+		b, _ := json.Marshal(out)
+		return string(b)
+	}
+	there := func(scan string) bool { f, _ := db.GetFinding(ids[scan]); return f != nil }
+
+	if got, none := del(tok, ids["p1"]), del(tok, 99999); got != none || !there("p1") {
+		t.Errorf("private finding: %s (still there: %v), a number that does not exist: %s", got, there("p1"), none)
+	}
+	if got := del(tok, ids["p1"], ids["s1"]); !strings.Contains(got, "1 finding(s) deleted") || !there("p1") || there("s1") {
+		t.Errorf("private and shared together: %s", got)
+	}
+	if got := del(adminTok, ids["p1"]); !strings.Contains(got, "1 finding(s) deleted") || there("p1") {
+		t.Errorf("the admin: %s", got)
+	}
+}
+
+// Adding a program links the findings on its hosts; a member hears of the shared
+// ones only.
+func TestMCPMemberAddsProgramSeesNoPrivateHost(t *testing.T) {
+	r, _ := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	if err := db.SetScanPrivate("p2", "admin", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, scan := range []string{"p2", "s2"} {
+		if err := db.CreateFinding(&db.Finding{Title: "XSS", Host: scan + ".linked.example.org", ScanID: scan}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "programs", "arguments": map[string]any{
+		"action": "add", "platform": "h1", "handle": "linked", "scope": []string{"*.linked.example.org"}}}, 1)
+	text, isErr := mcpRPCText(t, out)
+	if isErr || !strings.Contains(text, `"findings_linked": 1`) || !strings.Contains(text, "s2.linked.example.org") || strings.Contains(text, "p2.linked") {
+		t.Errorf("a member is told: %s", text)
+	}
+}
+
+// A program added by hand can name AutoAR's own server. A member's requests go to
+// public addresses only, the admin's anywhere in scope.
+func TestMCPMemberRequestsStayOffTheServer(t *testing.T) {
+	r, adminTok := mcpTestSetup(t)
+	_, tok := mcpMemberIssue(t, "teammate")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "from the server itself") }))
+	defer srv.Close()
+	wafScopeIn(t, hostOf(t, srv.URL))
+	for tool, args := range map[string]map[string]any{
+		"raw_http":   {"url": srv.URL},
+		"race_http":  {"url": srv.URL, "parallel": 2},
+		"waf_bypass": {"url": srv.URL + "/", "param": "q", "payload": "x", "success_contains": "itself"},
+	} {
+		call := func(token string) string {
+			_, out := mcpCall(t, r, token, "tools/call", map[string]any{"name": tool, "arguments": args}, 1)
+			text, _ := mcpRPCText(t, out)
+			return text
+		}
+		if got := call(tok); strings.Contains(got, "from the server itself") || !strings.Contains(got, "non-public address") {
+			t.Errorf("%s as a member: %s", tool, got)
+		}
+		if got := call(adminTok); !strings.Contains(got, "from the server itself") {
+			t.Errorf("%s as the admin: %s", tool, got)
+		}
+	}
+}
+
 // A member's tools read the result files of shared scans on the server and no
 // other file: the environment and the database next to them hold every key.
 func TestMCPMemberReadsNoOtherFiles(t *testing.T) {
@@ -232,23 +314,6 @@ func TestMemberGetsNoProgramOfAPrivateFinding(t *testing.T) {
 		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "programs", "arguments": args}, 1)
 		if b, _ := json.Marshal(out); !strings.Contains(string(b), "not found") {
 			t.Errorf("programs %v: %s", args["action"], b)
-		}
-	}
-	for role, want := range map[string]int{roleAdmin: http.StatusOK, "member": http.StatusBadRequest} {
-		g := gin.New()
-		g.Use(func(c *gin.Context) { c.Set("auth_sub", "u"); c.Set("auth_role", role) })
-		g.GET("/accounts", apiProgramAccounts)
-		g.POST("/accounts/check", apiProgramAccountsCheck)
-		w := httptest.NewRecorder()
-		g.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/accounts?finding_id=%d", f.ID), nil))
-		if w.Code != want || strings.Contains(w.Body.String(), "hidden-program") != (role == roleAdmin) {
-			t.Errorf("%s: GET accounts = %d %s", role, w.Code, w.Body)
-		}
-		w = httptest.NewRecorder()
-		g.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/accounts/check", strings.NewReader(fmt.Sprintf(`{"finding_id":"%d"}`, f.ID))))
-		// A live check exists for HackerOne and YesWeHack only, so the admin's is refused after the lookup.
-		if seen := strings.Contains(w.Body.String(), "live check"); seen != (role == roleAdmin) {
-			t.Errorf("%s: POST check = %d %s", role, w.Code, w.Body)
 		}
 	}
 }

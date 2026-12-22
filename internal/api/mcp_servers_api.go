@@ -61,7 +61,7 @@ func mcpPassthroughList() string {
 		return "error: " + err.Error()
 	}
 	if len(servers) == 0 {
-		return "No MCP servers are enabled. An operator can import and enable them in Settings → MCP (/ui/mcp/)."
+		return "No MCP servers are enabled. An operator can import and enable them on the page /ui/mcp/."
 	}
 	var b strings.Builder
 	for _, s := range servers {

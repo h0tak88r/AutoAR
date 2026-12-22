@@ -864,11 +864,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/programs/decisions/export", apiExportProgramDecisions)
 		apiGroup.GET("/programs/intel", apiListProgramIntel)
 		apiGroup.POST("/programs/intel", apiSaveProgramIntel)
-		// Who can submit here — the accounts card on a finding. Admin-only: it names
-		// the operator's own accounts (and their emails), which the masked
-		// /accounts list is already gated on.
-		apiGroup.GET("/programs/accounts", apiProgramAccounts)
-		apiGroup.POST("/programs/accounts/check", apiProgramAccountsCheck)
 		apiGroup.POST("/scope/program-summaries", apiProgramScopeSummaries)
 		apiGroup.GET("/scope/watch-status", apiProgramWatchStatus)
 		apiGroup.GET("/scope/program-detail", apiProgramDetail)

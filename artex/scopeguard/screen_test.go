@@ -230,6 +230,18 @@ func TestConnectInsideATunnel(t *testing.T) {
 	}
 }
 
+// The recording proxy sends the handshake of a WebSocket on without its body, so the
+// delete rule must not wait for one.
+func TestWebSocketWithABodyDeletesNothing(t *testing.T) {
+	s, w := newSlot(t, true)
+	tc := tls.Client(connect(t, s, "203.0.113.10:443"), &tls.Config{ServerName: "shop.test", InsecureSkipVerify: true})
+	fmt.Fprint(tc, "GET /items/5/delete HTTP/1.1\r\nHost: shop.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"+
+		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nContent-Length: 1\r\n\r\nx")
+	if got := response(tc); !strings.HasPrefix(got, "403 REFUSED by the hunt engine") || len(w.requests()) != 0 {
+		t.Errorf("the target got %s, the client %q", w.requests(), got)
+	}
+}
+
 func TestPlainWebSocket(t *testing.T) {
 	s, w := newSlot(t, true)
 	intercept.SetIdentify(func(_ context.Context, _ string, _ int64, h http.Header) error {

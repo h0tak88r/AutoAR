@@ -254,8 +254,8 @@ var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:
 
 // notificationsFor is the notification feed of an admin or a member, for the
 // bell and for MCP. A member's has no money, credential or leaked key notices and
-// no reminders about findings from private scans. When it is not known which
-// findings are private, it has none about findings.
+// none about findings from private scans, nor about a deleted finding: nothing
+// says any more whether that one was private.
 func notificationsFor(admin bool) (db.NotificationView, error) {
 	if admin {
 		return db.NotificationView{}, nil
@@ -275,9 +275,9 @@ func notificationsFor(admin bool) (db.NotificationView, error) {
 			}
 		}
 	}
-	priv, err := db.PrivateFindingIDs(ids)
+	shared, err := db.SharedFindingIDs(ids)
 	for l, id := range byLink {
-		if err != nil || priv[id] {
+		if err != nil || !shared[id] {
 			v.HideLinks = append(v.HideLinks, l)
 		}
 	}

@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"strings"
 
 	"github.com/Autumn-27/artex/server/perm"
 )
@@ -26,7 +25,7 @@ func (s *Server) handle(mux *apiMux, pattern string, p perm.Perm, h http.Handler
 		panic("server: route " + pattern + " registered without a permission")
 	}
 	mux.perms[pattern] = p
-	if p == perm.Authenticated && strings.HasPrefix(pattern, "GET ") && !masksItself[pattern] {
+	if p == perm.Authenticated && !masksItself[pattern] { // the answer to a change quotes the record too
 		h = s.masked(h)
 	}
 	if next := h; typedRoutes.MatchString(pattern) {

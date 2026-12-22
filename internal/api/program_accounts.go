@@ -11,22 +11,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/accounts"
-	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/hackerone"
 )
 
-// The card behind the accounts chip on a finding: WHICH OF YOUR ACCOUNTS can see this
-// program — i.e. the account to submit the report from.
-//
-// The chip used to render bbp_program_accounts alone, a blob only the bbcatalog
-// sync writes, so until a platform's first sync every finding showed a dead "?"
-// account chip with no way to resolve it. Two stored sources are read here,
-// cheapest first, and a live per-account probe is available on demand — one HTTP
-// call per account against the program's own endpoint, whose answer is written
-// back to the same blob so the chip stays filled afterwards.
+// What MCP `programs action=accounts` answers: WHICH OF YOUR ACCOUNTS can see a
+// program, i.e. the account to submit the report from. Two stored sources are read,
+// cheapest first, and a live check is available on demand: one HTTP call per account
+// against the program's own endpoint. Its answer is stored, so the next question and
+// the findings list have it too.
 
 // programAccountRow is one of the operator's accounts, as the card shows it.
 // Secrets never appear: only whether a token is stored.
@@ -206,9 +200,9 @@ func buildProgramAccountsCard(platform, handle string, probe map[string]string) 
 	case out.Source == "live":
 		out.Note = "No account of yours can see this program — it may be a private invite you do not hold, or the handle may be wrong."
 	case len(rows) == 0:
-		out.Note = "No " + strings.ToUpper(platform) + " account is configured yet. Add one under Settings → Accounts."
+		out.Note = "No " + strings.ToUpper(platform) + " account is configured yet. Add one under Settings ▸ Platforms & Keys."
 	case out.CanProbe:
-		out.Note = "Not recorded yet. Check now asks each account whether it can see this program."
+		out.Note = "Not recorded yet. check=true asks each account whether it can see this program."
 	default:
 		out.Note = "Not recorded yet, and a live check is not available for this platform — run a Platforms catalog sync to fill it in."
 	}
@@ -342,80 +336,6 @@ func probeVerdict(code int) string {
 	default:
 		return fmt.Sprintf("unclear (HTTP %d)", code)
 	}
-}
-
-// GET /api/programs/accounts?platform=&handle=  — who can submit here.
-// GET /api/programs/accounts?...&finding_id=N   — takes both from the finding.
-func apiProgramAccounts(c *gin.Context) {
-	_ = db.Init()
-	platform, handle := strings.ToLower(strings.TrimSpace(c.Query("platform"))), strings.TrimSpace(c.Query("handle"))
-	if id := strings.TrimSpace(c.Query("finding_id")); id != "" && handle == "" {
-		p, h, err := findingProgramRef(id, requestIsAdmin(c))
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		platform, handle = p, h
-	}
-	if platform == "" || !validProgramHandle(handle) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "platform and a valid program handle are required"})
-		return
-	}
-	c.JSON(http.StatusOK, buildProgramAccountsCard(platform, handle, nil))
-}
-
-// POST /api/programs/accounts/check — live probe, then store the answer so the
-// chip is filled from then on.
-func apiProgramAccountsCheck(c *gin.Context) {
-	_ = db.Init()
-	var body struct {
-		Platform  string `json:"platform"`
-		Handle    string `json:"handle"`
-		FindingID string `json:"finding_id"`
-	}
-	_ = c.ShouldBindJSON(&body)
-	platform, handle := strings.ToLower(strings.TrimSpace(body.Platform)), strings.TrimSpace(body.Handle)
-	if body.FindingID != "" && handle == "" {
-		p, h, err := findingProgramRef(body.FindingID, requestIsAdmin(c))
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		platform, handle = p, h
-	}
-	if platform == "" || !validProgramHandle(handle) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "platform and a valid program handle are required"})
-		return
-	}
-	if !canProbeProgramVisibility(platform) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "a live check is only available for HackerOne and YesWeHack"})
-		return
-	}
-	probe := probeProgramVisibility(platform, handle)
-	if len(probe) == 0 {
-		c.JSON(http.StatusOK, buildProgramAccountsCard(platform, handle, nil))
-		return
-	}
-	// Only persist when at least one account answered cleanly. A platform-wide
-	// outage would otherwise overwrite a good list with "nobody".
-	var holders []string
-	answered := false
-	for label, verdict := range probe {
-		switch verdict {
-		case "yes":
-			answered = true
-			holders = append(holders, label)
-		case "no":
-			answered = true
-		}
-	}
-	if answered {
-		if err := bbcatalog.SaveProgramVisibility(platform, handle, holders); err == nil {
-			invalidateProgramAccountsCache()
-		}
-	}
-	audit(c, "programs.accounts.check", platform+"/"+handle, fmt.Sprintf("%d of %d account(s) can see it", len(holders), len(probe)))
-	c.JSON(http.StatusOK, buildProgramAccountsCard(platform, handle, probe))
 }
 
 // findingProgramRef reads a finding's platform + program handle. The

@@ -9,6 +9,7 @@ import (
 )
 
 func TestSiteProgramsAndScope(t *testing.T) {
+	twice := false
 	withSite(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Cookie") != "_bugcrowd_session=s1" {
 			w.WriteHeader(401)
@@ -20,8 +21,14 @@ func TestSiteProgramsAndScope(t *testing.T) {
 				fmt.Fprint(w, `{"engagements":[],"paginationMeta":{"totalCount":0}}`)
 				return
 			}
-			page := r.URL.Query().Get("page")
-			fmt.Fprintf(w, `{"engagements":[{"briefUrl":"/engagements/acme%s","name":"Acme"}],"paginationMeta":{"totalCount":2}}`, page)
+			switch page := r.URL.Query().Get("page"); {
+			case page == "3":
+				fmt.Fprint(w, `{"engagements":[],"paginationMeta":{"totalCount":2}}`)
+			case twice:
+				fmt.Fprint(w, `{"engagements":[{"briefUrl":"/engagements/acme1","name":"Acme"}],"paginationMeta":{"totalCount":2}}`)
+			default:
+				fmt.Fprintf(w, `{"engagements":[{"briefUrl":"/engagements/acme%s","name":"Acme"}],"paginationMeta":{"totalCount":2}}`, page)
+			}
 		case "/engagements/acme1":
 			fmt.Fprint(w, `<html><div data-react-class="ResearcherEngagementBrief" data-api-endpoints="{&quot;engagementBriefApi&quot;:{&quot;getBriefVersionDocument&quot;:&quot;/engagements/acme1/changelog/v7&quot;}}"></div></html>`)
 		case "/engagements/acme1/changelog/v7.json":
@@ -38,6 +45,10 @@ func TestSiteProgramsAndScope(t *testing.T) {
 	list, err := SiteEngagements("s1", "bug_bounty")
 	if err != nil || len(list) != 2 || list[1].Get("briefUrl").Str != "/engagements/acme2" {
 		t.Fatalf("list = %v, %v", list, err)
+	}
+	twice = true
+	if list, err := SiteEngagements("s1", "bug_bounty"); err == nil || len(list) != 1 {
+		t.Fatalf("the same program on both pages = %v, %v; want it once and that one is missing", list, err)
 	}
 	if list, err := SiteEngagements("s1", "vdp"); err != nil || len(list) != 0 {
 		t.Fatalf("an empty category = %v, %v", list, err)

@@ -58,8 +58,8 @@ func (g *deleteGuard) Requestheaders(f *mproxy.Flow) {
 	if raw := f.Request.Raw(); raw != nil {
 		size = raw.ContentLength
 	}
-	if size > 0 && size < libraryStreamBody {
-		return // Request sees it
+	if size > 0 && size < libraryStreamBody && !strings.EqualFold(f.Request.Header.Get("Upgrade"), "websocket") {
+		return // Request sees it, but nothing of a WebSocket handshake
 	}
 	g.check(f, nil, size != 0)
 }

@@ -90,6 +90,23 @@ func TestIntigritiPrograms(t *testing.T) {
 	}
 }
 
+func TestListEndsEarly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("offset") != "0" {
+			fmt.Fprint(w, `{"maxCount":2,"records":[]}`)
+			return
+		}
+		fmt.Fprint(w, `{"maxCount":2,"records":[{"id":"a","webLinks":{"detail":"/programs/acme/a/detail"}}]}`)
+	}))
+	defer srv.Close()
+	old := APIBase
+	APIBase = srv.URL
+	defer func() { APIBase = old }()
+	if list, err := List("token"); err == nil || len(list) != 1 {
+		t.Fatalf("list = %+v, %v; want the page before it and an error", list, err)
+	}
+}
+
 func TestIntigritiBadToken(t *testing.T) {
 	fakeIntigriti(t, "good")
 	if _, err := Programs("bad"); err == nil || !strings.Contains(err.Error(), "401") {
