@@ -62,8 +62,11 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	calls := map[string]llmrec.Live{}
 	for _, c := range llmrec.LiveCalls(t.ID) {
 		lane := strings.TrimPrefix(c.Session, prefix)
-		if c.Session == "" {
-			lane = c.Worker
+		if c.Session == "" || c.Worker == judgeWorkerLane {
+			lane = c.Worker // the judge's calls carry the session they check
+		}
+		if other, ok := calls[lane]; ok && (other.Running > 0 && c.Running == 0 || (other.Running > 0) == (c.Running > 0) && other.Changed.After(c.Changed)) {
+			continue
 		}
 		calls[lane] = c
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmrec"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -58,6 +59,7 @@ func (s *Server) taskModelCaller(ctx context.Context, taskID, agentKey string) c
 	if s.autoar == nil {
 		return ctx
 	}
+	ctx = llmrec.WithTaskID(ctx, taskID) // else the call counts for the task with the exploration's id
 	return withModelCaller(ctx, modelCaller{Task: taskID, Agent: agentKey, Role: s.taskStarter(taskID).Role})
 }
 

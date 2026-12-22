@@ -18,6 +18,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/chatbridge"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -231,7 +232,10 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	if ctx.Err() != nil || !valid() {
 		return
 	}
-	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(s.taskModelCaller(ctx, t.ID, "dreamer"), snapshot)
+	// Lists the pass among the agents at work. Its usage is in the pass itself, so nothing is stored here.
+	provider = llmrec.Wrap(provider, nil, cfg.Model, profile.Name, "", "", func() bool { return false })
+	call := llmrec.WithWorker(llmrec.WithTaskID(s.taskModelCaller(ctx, t.ID, "dreamer"), t.ID), "dreamer")
+	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(call, snapshot)
 	claim.InputTokens, claim.OutputTokens = used.InputTokens, used.OutputTokens
 	if ctx.Err() != nil || !valid() {
 		return

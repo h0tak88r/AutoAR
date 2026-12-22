@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -65,6 +66,9 @@ func TestDreamerGuardedProviderRequest(t *testing.T) {
 		}
 		if body["max_tokens"] != float64(4096) || body["stream"] == true || body["tools"] != nil {
 			t.Errorf("unexpected request limits: %v", body)
+		}
+		if live := llmrec.LiveCalls(task.ID); len(live) != 1 || live[0].Worker != "dreamer" || live[0].Running != 1 {
+			t.Errorf("the pass is not listed as at work: %+v", live)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"proposals\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":11,"completion_tokens":13}}`)
