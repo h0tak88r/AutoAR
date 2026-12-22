@@ -103,7 +103,7 @@ func TestAnnouncementsListReadAndPending(t *testing.T) {
 			t.Errorf("bodies are not cleaned: %q, %d runes", rows[2].Body, len([]rune(rows[1].Body)))
 		}
 		// Read marks are each user's own; an unknown id is ignored.
-		if err := MarkAnnouncementsRead("alice", []int64{rows[0].ID, rows[0].ID, 999999}, false); err != nil {
+		if err := MarkAnnouncementsRead("alice", []int64{rows[0].ID, rows[0].ID, 999999}, false, 0); err != nil {
 			t.Fatal(err)
 		}
 		if got := titles(AnnouncementFilter{User: "alice", Unread: true}); got != "New host" {
@@ -117,7 +117,7 @@ func TestAnnouncementsListReadAndPending(t *testing.T) {
 		}
 		unread("alice", 1) // history counts as read for everyone
 		unread("bob", 2)
-		if err := MarkAnnouncementsRead("alice", nil, true); err != nil {
+		if err := MarkAnnouncementsRead("alice", nil, true, 0); err != nil {
 			t.Fatal(err)
 		}
 		unread("alice", 0)

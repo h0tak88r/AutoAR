@@ -358,6 +358,7 @@ func TestAnnouncementsAPI(t *testing.T) {
 		Items         []db.Announcement
 		Total, Unread int
 		Programs      []db.AnnouncementProgram
+		Newest        int64
 	}
 	var l list
 	call("GET", "/api/announcements", "", 200, &l)
@@ -415,6 +416,14 @@ func TestAnnouncementsAPI(t *testing.T) {
 	call("GET", "/api/announcements?unread=1&limit=9999&offset=-4", "", 200, &l)
 	if l.Total != 1 || l.Items[0].Title != "Fourth" {
 		t.Errorf("unread = %+v", l)
+	}
+	fourth := l.Items[0].ID
+	if l.Newest < fourth {
+		t.Errorf("newest = %d, want at least %d", l.Newest, fourth)
+	}
+	call("POST", "/api/announcements/read", fmt.Sprintf(`{"all":true,"up_to":%d}`, fourth-1), 200, &l)
+	if l.Unread != 1 {
+		t.Errorf("unread = %d, want the one that came after the page was loaded", l.Unread)
 	}
 	call("POST", "/api/announcements/read", `{"all":true}`, 200, &l)
 	if l.Unread != 0 {

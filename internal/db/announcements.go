@@ -390,8 +390,20 @@ func ListAnnouncementPrograms() ([]AnnouncementProgram, error) {
 	return out, err
 }
 
-// MarkAnnouncementsRead marks ids read for user; all marks every one.
-func MarkAnnouncementsRead(user string, ids []int64, all bool) error {
+// NewestAnnouncement returns the highest announcement id, 0 without any.
+func NewestAnnouncement() (int64, error) {
+	c, err := announcementsDB()
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = c.query(`SELECT COALESCE(MAX(id), 0) FROM program_announcements`, func(r rowScanner) error { return r.Scan(&id) })
+	return id, err
+}
+
+// MarkAnnouncementsRead marks ids read for user; all marks every one, up to id
+// upTo when that is not 0.
+func MarkAnnouncementsRead(user string, ids []int64, all bool, upTo int64) error {
 	c, err := announcementsDB()
 	if err != nil {
 		return err
@@ -399,6 +411,9 @@ func MarkAnnouncementsRead(user string, ids []int64, all bool) error {
 	const q = `INSERT INTO program_announcement_reads (username, announcement_id, read_at)
 		SELECT CAST(? AS TEXT), a.id, CAST(? AS BIGINT) FROM program_announcements a WHERE %s ON CONFLICT (username, announcement_id) DO NOTHING`
 	now := time.Now().UTC().Unix()
+	if all && upTo > 0 {
+		return c.exec(fmt.Sprintf(q, "a.id <= ?"), user, now, upTo)
+	}
 	if all {
 		return c.exec(fmt.Sprintf(q, "1 = 1"), user, now)
 	}

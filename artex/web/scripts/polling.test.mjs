@@ -16,7 +16,7 @@ function moduleFor(name, globals = {}) {
   vm.runInNewContext(output, { exports, ...globals });
   return exports;
 }
-function setup(hidden = false) {
+function setup(hidden = false, frameElement = null) {
   let sequence = 0;
   const timers = new Map();
   const listeners = new Set();
@@ -27,6 +27,7 @@ function setup(hidden = false) {
   };
   const { setVisibleInterval } = moduleFor("polling", {
     document,
+    window: { frameElement },
     setTimeout: (callback) => {
       const id = ++sequence;
       timers.set(id, callback);
@@ -52,6 +53,25 @@ function setup(hidden = false) {
 async function settle() {
   for (let i = 0; i < 8; i++) await Promise.resolve();
 }
+test("a frame AutoAR has hidden makes no requests and goes on when it is shown", async () => {
+  let boxes = [];
+  const s = setup(false, { getClientRects: () => boxes });
+  let calls = 0;
+  const stop = s.setVisibleInterval(() => {
+    calls++;
+  }, 5000);
+  s.tick();
+  s.tick();
+  await settle();
+  assert.equal(calls, 0);
+  assert.equal(s.timers.size, 1);
+  boxes = [{}];
+  s.tick();
+  await settle();
+  assert.equal(calls, 1);
+  stop();
+  assert.equal(s.timers.size, 0);
+});
 test("hidden tabs make no scheduled requests; returning refreshes immediately and cleanup stops work", async () => {
   const s = setup(true);
   let calls = 0;

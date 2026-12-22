@@ -52,7 +52,7 @@ async function page({ items = [], status = {}, programs = [], failStatus = false
       if (server.fail) throw new Error(server.fail);
       if (hang) return new Promise(() => {});
       if (u === '/api/announcements/status') { if (server.failStatus) throw new Error('down'); return server.status; }
-      return { items, total: server.total || items.length, unread: items.filter((i) => !i.read).length, programs };
+      return { items, total: server.total || items.length, unread: items.filter((i) => !i.read).length, programs, newest: 7 };
     },
     apiPost: async (u, body) => {
       calls.push(['POST', u, JSON.stringify(body)]);
@@ -103,7 +103,7 @@ test('unread marker, mark one and mark all', async () => {
   const q = await page({ items: [item()] });
   q.byLabel('Mark all read').on.click();
   await settle();
-  assert.deepEqual(q.calls.at(-1), ['POST', '/api/announcements/read', '{"all":true}']);
+  assert.deepEqual(q.calls.at(-1), ['POST', '/api/announcements/read', '{"all":true,"up_to":7}']);
   assert.equal(q.byLabel('Mark all read').disabled, true);
 
   const r = await page({ items: [item()] });

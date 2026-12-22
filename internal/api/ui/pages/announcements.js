@@ -166,7 +166,7 @@
   // markRead marks one announcement, or every one when item is null.
   async function markRead(item) {
     try {
-      const r = await window.apiPost('/api/announcements/read', item ? { ids: [item.id] } : { all: true });
+      const r = await window.apiPost('/api/announcements/read', item ? { ids: [item.id] } : { all: true, up_to: (S.list && S.list.newest) || 0 });
       if (!S.list) return;
       (item ? [item] : S.list.items).forEach((a) => { a.read = true; });
       S.list.unread = Number(r.unread) || 0;
