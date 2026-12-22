@@ -181,3 +181,19 @@ func TestFeishuUntruncatedItemStaysWithinBodyLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramLongEscapedSummaryEndsWithEllipsis(t *testing.T) {
+	for pad := range 5 {
+		m := Message{
+			Items:  []Item{{Severity: "high", Name: "title", Summary: strings.Repeat("x", pad) + strings.Repeat("a&b ", 2000)}},
+			Limits: &Limits{},
+		}
+		text, _ := telegramHTML(m)
+		if n := utf8.RuneCountInString(text); n > telegramTextLimit {
+			t.Fatalf("pad=%d: text of %d characters exceeds the limit of %d", pad, n, telegramTextLimit)
+		}
+		if !strings.HasSuffix(text, ellipsis) {
+			t.Fatalf("pad=%d: a message cut at the Telegram limit must end with an ellipsis, got tail %q", pad, text[len(text)-20:])
+		}
+	}
+}

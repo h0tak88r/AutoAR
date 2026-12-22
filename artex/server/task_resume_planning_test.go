@@ -105,6 +105,17 @@ func TestResumePlanningPausedTaskTakesFullResume(t *testing.T) {
 func TestResumePlanningQueuedTaskKeepsAdmissionBarrier(t *testing.T) {
 	g := newGateServer(t)
 	defer restoreConcurrencySetting(t, g.m)()
+	// Hold the single concurrency slot so a background reconcileConcurrency
+	// tick cannot dequeue task before the resume_planning check runs.
+	if err := g.m.SetConcurrency(true, 1); err != nil {
+		t.Fatal(err)
+	}
+	holder := g.newTask(t, db.TaskCreateOptions{})
+	t.Cleanup(func() { g.s.engine.StopTask(holder.ID) })
+	if err := g.m.SetTaskStatus(holder.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	g.s.engine.started.Store(holder.ID, true)
 	task := g.newTask(t, db.TaskCreateOptions{})
 	t.Cleanup(func() { g.s.engine.StopTask(task.ID) })
 	if err := g.m.SetTaskStatus(task.ID, "running"); err != nil {

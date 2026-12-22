@@ -31,7 +31,7 @@ func (s *sink) partGate(f *mproxy.Flow) PartGate {
 
 // guardPart asks the gate about one request. What it lets through skips every
 // rule, hook and record of this proxy (Stream).
-func guardPart(f *mproxy.Flow, gate PartGate) {
+func (t *Traffic) guardPart(f *mproxy.Flow, gate PartGate) {
 	if f.Request.Method == http.MethodConnect {
 		// Answer the handshake here. Otherwise the host is dialled for its
 		// certificate before any request was looked at.
@@ -40,13 +40,13 @@ func guardPart(f *mproxy.Flow, gate PartGate) {
 	}
 	raw := f.Request.Raw()
 	if raw == nil {
-		refusePart(f, http.StatusForbidden, "REFUSED: the request cannot be read")
+		t.refuseRequest(f, http.StatusForbidden, "REFUSED: the request cannot be read")
 		return
 	}
 	ctx, cancel := context.WithCancel(raw.Context())
 	defer cancel()
 	if status, text := gate(ctx, raw); status != 0 {
-		refusePart(f, status, text)
+		t.refuseRequest(f, status, text)
 		return
 	}
 	for _, h := range []string{"Cookie", "Authorization"} {
@@ -55,21 +55,16 @@ func guardPart(f *mproxy.Flow, gate PartGate) {
 	f.Stream = true
 }
 
-func refusePart(f *mproxy.Flow, status int, text string) {
-	f.Response = &mproxy.Response{StatusCode: status, Body: []byte(text + "\n"),
-		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
-}
-
-// Responseheaders ends a part that is too large, or a stream, before its body.
-func (s *sink) Responseheaders(f *mproxy.Flow) {
+// partHeaders ends a part that is too large, or a stream, before its body.
+func (s *sink) partHeaders(f *mproxy.Flow) {
 	if f == nil || f.Request == nil || f.Response == nil || f.Request.Method == http.MethodConnect || s.partGate(f) == nil {
 		return
 	}
 	f.Response.Header.Del("Set-Cookie")
 	if n, _ := strconv.ParseInt(f.Response.Header.Get("Content-Length"), 10, 64); n > MaxPagePart {
-		refusePart(f, http.StatusBadGateway, "REFUSED: this part of the page is too large")
+		s.t.refuseRequest(f, http.StatusBadGateway, "REFUSED: this part of the page is too large")
 	} else if strings.Contains(strings.ToLower(f.Response.Header.Get("Content-Type")), "text/event-stream") {
-		refusePart(f, http.StatusBadGateway, "REFUSED: a stream is no part of a page")
+		s.t.refuseRequest(f, http.StatusBadGateway, "REFUSED: a stream is no part of a page")
 	}
 }
 

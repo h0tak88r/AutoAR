@@ -176,7 +176,7 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		if hunt == 0 {
 			// Little is approved beforehand here, and the guard refuses for good what
 			// nobody approved. So the command asks for the hosts it talks to.
-			guarded, seesURLs, text = false, false, addressed(toolName, text)
+			guarded, seesURLs = false, false
 			lets = i.guardLets(scope.ConversationID)
 		}
 	}

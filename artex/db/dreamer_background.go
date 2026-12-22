@@ -136,7 +136,7 @@ RETURNING s.revision,s.cursor_id`, taskID, c.Token, DreamerDailyPassLimit).Scan(
 // each candidate; publication inserts it only when the batch row was newly
 // inserted, so a repeated input window cannot duplicate nodes.
 type DreamerWriteback struct {
-	Kind    string // KindFact, KindIntent or KindHint
+	Kind    string // KindFact or KindIntent
 	Payload map[string]any
 }
 
@@ -151,7 +151,7 @@ func validateDreamerWritebacks(payload json.RawMessage, writebacks []DreamerWrit
 	}
 	for i, wb := range writebacks {
 		text, ok := wb.Payload["summary"].(string)
-		if (wb.Kind != KindFact && wb.Kind != KindIntent && wb.Kind != KindHint) || !ok || text == "" || text != batch.Proposals[i].Text {
+		if (wb.Kind != KindFact && wb.Kind != KindIntent) || !ok || text == "" || text != batch.Proposals[i].Text {
 			return errors.New("invalid Dreamer record attribution")
 		}
 	}
@@ -170,18 +170,8 @@ func insertDreamerWritebacks(ctx context.Context, tx *sql.Tx, expID int64, write
 			return err
 		}
 		state := "open"
-		switch wb.Kind {
-		case KindFact:
+		if wb.Kind == KindFact {
 			state = "confirmed"
-		case KindHint:
-			state = "active"
-			if i == 0 {
-				// The planner was told about the last pass's ideas when they came.
-				if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET state='consumed'
-WHERE exploration_id=$1 AND kind='hint' AND origin='dreamer' AND state='active'`, expID); err != nil {
-					return err
-				}
-			}
 		}
 		var node int64
 		if err := tx.QueryRowContext(ctx, `INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
@@ -320,47 +310,4 @@ WHERE task_id=$1 AND ($5<>'commit_unknown' OR lease_token=$4)`, c.TaskID, max(c.
 		return d.recordLateDreamerUsage(ctx, c.TaskID, max(c.InputTokens, 0), max(c.OutputTokens, 0))
 	}
 	return nil
-}
-
-// BrainstormNode is one record of a hunt as the brainstormer reads it.
-type BrainstormNode struct {
-	ID        int64
-	Label     string // what it is: "goal", "fact", "finding", "work done", "idea already given", …
-	Text      string
-	CreatedAt time.Time
-}
-
-// BrainstormNodes returns the goals, findings, newest facts, work and earlier
-// ideas of a hunt, or nothing when no worker recorded a fact or finding since the
-// last pass.
-func (d *DB) BrainstormNodes(ctx context.Context, taskID, expID int64) ([]BrainstormNode, error) {
-	return queryListContext(ctx, d, func(rows *sql.Rows) (BrainstormNode, error) {
-		var n BrainstormNode
-		err := rows.Scan(&n.ID, &n.Label, &n.Text, &n.CreatedAt)
-		return n, err
-	}, `WITH n AS (
- SELECT id,kind,state,created_at,COALESCE(payload->>'summary','') summary,COALESCE(payload->>'text','') txt,
-  COALESCE(payload->>'name','') name,COALESCE(payload->>'detail','') detail,
-  row_number() OVER (PARTITION BY kind ORDER BY id DESC) nr
- FROM exploration_nodes WHERE exploration_id=$1 AND kind IN ('goal','fact','finding','intent','hint')
-  AND NOT (kind='fact' AND COALESCE(origin,'')='dreamer') AND state<>'dismissed')
-SELECT id,
- CASE kind WHEN 'intent' THEN 'work '||state WHEN 'hint' THEN 'idea already given' ELSE kind END,
- CASE kind WHEN 'fact' THEN concat_ws(E'\n',summary,detail) WHEN 'finding' THEN left(concat_ws(E'\n',name,summary),300)
-  WHEN 'intent' THEN left(summary,260) ELSE left(COALESCE(NULLIF(txt,''),summary),400) END, created_at
-FROM n WHERE nr<=CASE kind WHEN 'fact' THEN 20 WHEN 'intent' THEN 20 WHEN 'hint' THEN 8 ELSE 12 END
- AND EXISTS (SELECT 1 FROM exploration_nodes w WHERE w.exploration_id=$1 AND w.kind IN ('fact','finding') AND w.origin LIKE 'work#%'
-  AND w.created_at>COALESCE((SELECT max(created_at) FROM task_dreamer_batches WHERE task_id=$2),'-infinity'))
-ORDER BY CASE kind WHEN 'goal' THEN 0 WHEN 'finding' THEN 1 WHEN 'hint' THEN 2 WHEN 'intent' THEN 3 ELSE 4 END, id DESC`, expID, taskID)
-}
-
-// UnseenDreamerActivity returns the activity records no pass has marked as read.
-func (d *DB) UnseenDreamerActivity(ctx context.Context, taskID, expID int64) ([]int64, error) {
-	return queryListContext(ctx, d, func(rows *sql.Rows) (int64, error) {
-		var id int64
-		err := rows.Scan(&id)
-		return id, err
-	}, `SELECT id FROM activity a WHERE exploration_id=$1 AND COALESCE(kind,'') NOT IN ('thinking','usage')
-AND COALESCE(worker,'')<>'dreamer' AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity s WHERE s.task_id=$2 AND s.activity_id=a.id)
-ORDER BY id`, expID, taskID)
 }

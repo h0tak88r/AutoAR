@@ -108,7 +108,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 JOIN tasks child ON child.id=relation.task_id AND child.deleted_at IS NULL
 WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
 	if err == nil {
-		return fmt.Errorf("%w: hunt %d", ErrTaskArchiveDependent, dependent)
+		return fmt.Errorf("%w: task %d", ErrTaskArchiveDependent, dependent)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -261,24 +261,24 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	// when the current instance still owns them; never recreate categories/profiles.
 	taskRows, err := decodeArchiveRows(snapshot.Tables["tasks"])
 	if err != nil || len(taskRows) != 1 {
-		return nil, fmt.Errorf("restore hunt row: expected one row: %w", err)
+		return nil, fmt.Errorf("restore task row: expected one row: %w", err)
 	}
 	taskRow := taskRows[0]
 	categoryID, _ := jsonInt64(taskRow["category_id"])
 	if categoryID > 0 && !rowExists(tx, "task_categories", categoryID) {
 		taskRow["category_id"] = nil
-		warnings = append(warnings, fmt.Sprintf("hunt category %d has been deleted; restored as uncategorized", categoryID))
+		warnings = append(warnings, fmt.Sprintf("task category %d has been deleted; restored as uncategorized", categoryID))
 	}
 	companyID, _ := jsonInt64(taskRow["company_id"])
 	if companyID > 0 && !rowExists(tx, "companies", companyID) {
 		taskRow["company_id"] = nil
-		warnings = append(warnings, fmt.Sprintf("hunt company %d has been deleted; company association skipped", companyID))
+		warnings = append(warnings, fmt.Sprintf("task company %d has been deleted; company association skipped", companyID))
 	}
 	for _, key := range []string{"llm_profile_id", "active_llm_profile_id"} {
 		profileID, _ := jsonInt64(taskRow[key])
 		if profileID > 0 && !rowExists(tx, "llm_profiles", profileID) {
 			taskRow[key] = nil
-			warnings = append(warnings, fmt.Sprintf("LLM profile %d has been deleted; removed from the hunt configuration", profileID))
+			warnings = append(warnings, fmt.Sprintf("LLM profile %d has been deleted; removed from the task configuration", profileID))
 		}
 	}
 	if err := restoreExplorationStub(tx, snapshot.Tables["explorations"], expID); err != nil {
@@ -387,8 +387,10 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
-	if err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
+	if warning, err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
 		return nil, err
+	} else {
+		warnings = append(warnings, warning...)
 	}
 	warningsRaw, _ := json.Marshal(warnings)
 	if _, err := tx.Exec(`UPDATE task_archives SET warnings=$2,phase='database_restored',progress=85,error='' WHERE id=$1`, archiveID, string(warningsRaw)); err != nil {
@@ -717,7 +719,7 @@ func restoreTaskRelations(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]stri
 	for _, row := range rows {
 		sourceID, ok := jsonInt64(row["source_task_id"])
 		if !ok || !liveTaskExists(tx, sourceID) {
-			warnings = append(warnings, fmt.Sprintf("source hunt %d is unavailable; inheritance skipped", sourceID))
+			warnings = append(warnings, fmt.Sprintf("source task %d is unavailable; inheritance skipped", sourceID))
 			continue
 		}
 		created, _ := row["created_at"].(string)
@@ -783,11 +785,15 @@ func restoreTaskLLMProfiles(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	return warnings, nil
 }
 
-func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
+func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	rows, err := decodeArchiveRows(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	warnings := []string{}
+	// Existence of each referenced rule/conversation is checked once, however
+	// many archived rows point at it, and each deleted reference warns once.
+	exists := map[string]bool{}
 	for _, row := range rows {
 		// Archives predating approval snapshots lack this NOT NULL column.
 		if source, _ := row["decision_source"].(string); source == "" {
@@ -806,24 +812,79 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
 		if status, _ := row["status"].(string); status == "pending" {
 			row["status"] = "timeout"
 			row["decided_by"] = "system"
-			row["reason"] = "approval timed out while the hunt was archived"
+			row["reason"] = "approval timed out while the task was archived"
 			row["decided_at"] = time.Now().UTC()
 			if audit, ok := row["audit"].(map[string]any); ok {
 				audit["effective_action"] = "deny"
-				audit["decision_reason"] = "approval timed out while the hunt was archived"
+				audit["decision_reason"] = "approval timed out while the task was archived"
 				audit["execution_status"] = "not_executed"
 			}
 		} else if audit, ok := row["audit"].(map[string]any); ok && audit["execution_status"] == "awaiting_result" {
 			// An archived run cannot resume its former result callback.
 			audit["execution_status"] = "unknown"
 		}
+		// A rule or conversation deleted while the task was archived leaves a
+		// stale foreign key in the snapshot: inserting it as-is fails the
+		// whole restore, and every retry replays the same insert. Null the
+		// reference instead, mirroring ON DELETE SET NULL for rule_id and
+		// preserving the audit row for conversation_id. This runs after the
+		// decision_source backfill so a legacy row still records that a rule
+		// made the decision even when that rule is gone.
+		for _, ref := range []struct{ key, table, label string }{
+			{"rule_id", "intercept_rules", "intercept rule"},
+			{"conversation_id", "conversations", "conversation"},
+		} {
+			id, ok := jsonInt64(row[ref.key])
+			if !ok || id <= 0 {
+				continue
+			}
+			cacheKey := ref.table + "/" + strconv.FormatInt(id, 10)
+			live, checked := exists[cacheKey]
+			if !checked {
+				var err error
+				live, err = lockArchivedReference(tx, ref.table, id)
+				if err != nil {
+					return nil, err
+				}
+				exists[cacheKey] = live
+				if !live {
+					warnings = append(warnings, fmt.Sprintf("%s %d has been deleted; restored approval history no longer references it", ref.label, id))
+				}
+			}
+			if !live {
+				row[ref.key] = nil
+			}
+		}
 	}
 	if len(rows) == 0 {
-		return nil
+		return warnings, nil
 	}
 	encoded, _ := json.Marshal(rows)
 	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
-	return err
+	return warnings, err
+}
+
+// lockArchivedReference reports whether an intercept_pending foreign key
+// parent (an intercept rule or a conversation) still exists, and holds it
+// for the rest of the restore transaction. FOR KEY SHARE keeps the parent
+// from being deleted between this check and the restore INSERT, which would
+// otherwise fail the whole restore with SQLSTATE 23503, while still allowing
+// concurrent shared access and non-key updates. Only sql.ErrNoRows means the
+// parent is gone; any other error is a genuine query failure and propagates
+// instead of being mistaken for a deleted parent.
+func lockArchivedReference(tx *sql.Tx, table string, id int64) (bool, error) {
+	if table != "intercept_rules" && table != "conversations" {
+		return false, fmt.Errorf("unsupported archived reference table %q", table)
+	}
+	var lockedID int64
+	err := tx.QueryRow(`SELECT id FROM `+table+` WHERE id=$1 FOR KEY SHARE`, id).Scan(&lockedID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func liveTaskExists(tx *sql.Tx, id int64) bool {
@@ -878,7 +939,7 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	var dependent int64
 	err = tx.QueryRow(`SELECT task_id FROM task_archives WHERE id<>$1 AND $2=ANY(source_task_ids) LIMIT 1`, archiveID, taskID).Scan(&dependent)
 	if err == nil {
-		return fmt.Errorf("%w: hunt %d", ErrTaskArchiveDeleteBlocked, dependent)
+		return fmt.Errorf("%w: task %d", ErrTaskArchiveDeleteBlocked, dependent)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err

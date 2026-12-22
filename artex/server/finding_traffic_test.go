@@ -72,9 +72,25 @@ func trafficEvidenceServer(t *testing.T) (*Server, *db.RecordedFinding, func(str
 	return s, f, request
 }
 
-func seedServerEvidenceFlow(t *testing.T, s *Server, id string, body []byte) {
+func findingTaskID(t *testing.T, s *Server, findingID int64) int64 {
 	t.Helper()
-	_, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,1,'evidence.local','POST','/','http://evidence.local/',200,'application/octet-stream',0,?,'')`, id, len(body))
+	f, err := s.m.pg.GetFinding(findingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f == nil || f.TaskID == nil {
+		t.Fatalf("finding %d has no owning task", findingID)
+	}
+	return *f.TaskID
+}
+
+func seedServerEvidenceFlow(t *testing.T, s *Server, taskID int64, id string, body []byte) {
+	t.Helper()
+	task := ""
+	if taskID > 0 {
+		task = strconv.FormatInt(taskID, 10)
+	}
+	_, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES(?,1,'evidence.local','POST','/','http://evidence.local/',200,'application/octet-stream',0,?,'',?)`, id, len(body), task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +167,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
 	body := bytes.Repeat([]byte{0, 255, 65, 66}, 5000)
 	for _, id := range []string{"a", "b", "c"} {
-		seedServerEvidenceFlow(t, s, id, body)
+		seedServerEvidenceFlow(t, s, findingTaskID(t, s, f.FindingID), id, body)
 	}
 	base := fmt.Sprintf("/api/exploration/findings/%d/traffic", f.FindingID)
 	w := req("POST", base, `{"traffic_refs":[{"traffic_id":"a","role":"baseline"},{"traffic_id":"b","role":"proof","note":"proof note"},{"traffic_id":"c"}]}`)
@@ -251,7 +267,7 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 		t.Fatalf("offline verification of the export: %+v", res)
 	}
 	// Reports can use snapshots with capture stopped and original rows gone.
-	result, err := s.toolGetFindingTraffic().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"finding_id":"%d"}`, f.FindingID)), nil)
+	result, err := s.toolGetFindingTraffic().Call(agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: findingTaskID(t, s, f.FindingID)}), json.RawMessage(fmt.Sprintf(`{"finding_id":"%d"}`, f.FindingID)), nil)
 	if err != nil || !strings.Contains(result.Flatten(), "proof note") {
 		t.Fatal(result, err)
 	}
@@ -271,7 +287,7 @@ func TestFindingTrafficArchiveV3RoundTripAndRetry(t *testing.T) {
 	ctx := context.Background()
 	s.ctx = ctx
 	body := []byte("evidence without original traffic\x00\xff")
-	seedServerEvidenceFlow(t, s, "original", body)
+	seedServerEvidenceFlow(t, s, findingTaskID(t, s, f.FindingID), "original", body)
 	list, err := s.evidenceStore().Bind(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "original", Role: "proof", Note: "keep note"}})
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +303,8 @@ func TestFindingTrafficArchiveV3RoundTripAndRetry(t *testing.T) {
 	}
 	sid, _ := strconv.ParseInt(sharedTask.ID, 10, 64)
 	defer s.m.pg.DeleteTask(sid)
-	shared, err := s.evidenceStore().Record(ctx, db.RecordFindingInput{TaskID: sid, ExplorationID: sharedTask.ExpID, Summary: "shared", Severity: "low"}, []db.TrafficRef{{TrafficID: "original"}})
+	seedServerEvidenceFlow(t, s, sid, "shared-original", body)
+	shared, err := s.evidenceStore().Record(ctx, db.RecordFindingInput{TaskID: sid, ExplorationID: sharedTask.ExpID, Summary: "shared", Severity: "low"}, []db.TrafficRef{{TrafficID: "shared-original"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +428,7 @@ func TestFindingTrafficUTF8SegmentsAndInheritedWrites(t *testing.T) {
 	s, f, req := trafficEvidenceServer(t)
 	ctx := context.Background()
 	text := strings.Repeat("multibyte evidence🙂", 2000)
-	seedServerEvidenceFlow(t, s, "unicode", []byte(text))
+	seedServerEvidenceFlow(t, s, findingTaskID(t, s, f.FindingID), "unicode", []byte(text))
 	list, err := s.evidenceStore().Bind(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "unicode"}})
 	if err != nil {
 		t.Fatal(err)

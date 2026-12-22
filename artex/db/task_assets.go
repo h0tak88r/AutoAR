@@ -17,8 +17,8 @@ const (
 )
 
 var (
-	ErrTaskAssetInvalid       = errors.New("invalid hunt asset association")
-	ErrTaskAssetTaskNotFound  = errors.New("hunt not found")
+	ErrTaskAssetInvalid       = errors.New("invalid task asset association")
+	ErrTaskAssetTaskNotFound  = errors.New("task not found")
 	ErrTaskAssetAssetNotFound = errors.New("asset not found")
 )
 
@@ -92,7 +92,7 @@ func normalizeTaskAssetSource(source, summary string) (string, string, error) {
 // existing task association. It never creates or deletes an asset.
 func (s *AssetStore) SetTaskAssetSource(taskID, assetID int64, source, summary string, sourceNodeID *int64) error {
 	if taskID <= 0 || assetID <= 0 {
-		return fmt.Errorf("%w: hunt and asset ids must be positive", ErrTaskAssetInvalid)
+		return fmt.Errorf("%w: task and asset ids must be positive", ErrTaskAssetInvalid)
 	}
 	source, summary, err := normalizeTaskAssetSource(source, summary)
 	if err != nil {
@@ -122,7 +122,7 @@ SET source=EXCLUDED.source,
 		return err
 	}
 	if rows == 0 {
-		return fmt.Errorf("%w: hunt or asset association does not exist", ErrTaskAssetInvalid)
+		return fmt.Errorf("%w: task or asset association does not exist", ErrTaskAssetInvalid)
 	}
 	return nil
 }
@@ -133,7 +133,7 @@ SET source=EXCLUDED.source,
 func (s *AssetStore) RegisterTaskAssetScopes(taskID int64, inputs []ScopeInput) (TaskAssetScopeMutation, error) {
 	mutation := TaskAssetScopeMutation{Requested: len(inputs)}
 	if taskID <= 0 {
-		return mutation, fmt.Errorf("%w: hunt id must be positive", ErrTaskAssetInvalid)
+		return mutation, fmt.Errorf("%w: task id must be positive", ErrTaskAssetInvalid)
 	}
 	if len(inputs) == 0 {
 		return mutation, fmt.Errorf("%w: scope is required", ErrTaskAssetInvalid)
@@ -320,7 +320,7 @@ SET source='manual', source_summary=EXCLUDED.source_summary, source_node_id=NULL
 // exploration anchors remain available for historical blackboard auditing.
 func (s *AssetStore) DetachAssetFromTask(taskID, assetID int64) (bool, error) {
 	if taskID <= 0 || assetID <= 0 {
-		return false, fmt.Errorf("%w: hunt and asset ids must be positive", ErrTaskAssetInvalid)
+		return false, fmt.Errorf("%w: task and asset ids must be positive", ErrTaskAssetInvalid)
 	}
 	var detachedID int64
 	err := s.db.QueryRow(`

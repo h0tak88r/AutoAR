@@ -3,6 +3,7 @@ package server
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestGoalGateCheck(t *testing.T) {
@@ -33,5 +34,19 @@ func TestGoalGateCheck(t *testing.T) {
 		if err := goalGateCheck(g); err == nil {
 			t.Errorf("%s: expected error, got none", name)
 		}
+	}
+}
+
+// The length floor is stated in characters ("min 80 chars"), so it must be
+// measured in characters: a goal written in a non-Latin script reaches 80 bytes
+// well before 80 characters and would otherwise clear the floor early.
+func TestGoalGateCheckCountsCharactersNotBytes(t *testing.T) {
+	goal := "检查 https://example.com 的接口安全性并给出报告" + strings.Repeat("测", 16)
+	if runes := utf8.RuneCountInString(goal); runes >= goalMinLen {
+		t.Fatalf("test goal must be shorter than %d characters, got %d", goalMinLen, runes)
+	}
+	if err := goalGateCheck(goal); err == nil {
+		t.Errorf("expected the length floor to reject a %d-character goal (floor is %d characters), got no error",
+			utf8.RuneCountInString(goal), goalMinLen)
 	}
 }

@@ -167,12 +167,12 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
-		wrTool("record_finding_retest_result", "Save the single conclusion for the current retest session; the original vulnerability evidence and report stay unchanged. When the session ends successfully with a fixed verdict, the system automatically sets the vulnerability status to Fixed; other verdicts keep the original status. Evidence from this actual check is required; when it cannot be confirmed, state the blocking reason. Include negative_control for reproduced and fixed verdicts to record the equivalent benign/baseline check.",
+		wrTool("record_finding_retest_result", "Save the single conclusion for the current retest session; the original vulnerability evidence and report stay unchanged. When the session ends successfully with a fixed verdict, the system automatically sets the vulnerability status to Fixed; other verdicts keep the original status. Evidence from this actual check is required; when it cannot be confirmed, state the blocking reason. negative_control is required for reproduced and fixed verdicts: record the equivalent benign/baseline check; without one the result is rejected, so use inconclusive when no control could be run.",
 			objSchema(map[string]any{
 				"verdict":          map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
 				"summary":          strParam("summary of this retest conclusion"),
 				"evidence":         strParam("Markdown: actual steps, observations, comparisons, and basis for the conclusion of this run; if unconfirmable, list what was checked and the blocking reason"),
-				"negative_control": strParam("optional (recommended for reproduced/fixed): exact equivalent benign/control request or command and its observed output distinguishing the vulnerability from a generic error or static response (max 4000 chars)"),
+				"negative_control": strParam("required for reproduced and fixed, optional for inconclusive: exact equivalent benign/control request or command and its observed output distinguishing the vulnerability from a generic error or static response (max 4000 chars)"),
 			}, "verdict", "summary", "evidence"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
 					Verdict         string `json:"verdict"`
@@ -186,21 +186,13 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				if strings.TrimSpace(a.Evidence) == "" {
 					return actool.Errorf("evidence is required"), nil
 				}
-				neg := strings.TrimSpace(a.NegativeControl)
-				if len([]rune(neg)) > 4000 {
-					return actool.Errorf("negative_control exceeds maximum length of 4000 characters"), nil
-				}
-				evidence := a.Evidence
-				if neg != "" {
-					evidence = strings.TrimRight(evidence, "\r\n") + "\n\n### Equivalent negative control\n" + neg
-				}
-				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, evidence); err != nil {
+				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence, a.NegativeControl); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
 				return jsonResult(map[string]any{
 					"saved":                     true,
 					"verdict":                   a.Verdict,
-					"negative_control_recorded": neg != "",
+					"negative_control_recorded": strings.TrimSpace(a.NegativeControl) != "",
 				})
 			}),
 	}

@@ -68,12 +68,20 @@ func workerFrom(ctx context.Context) string {
 }
 
 type usageSinkContextKey struct{}
+type profileUsageSinkContextKey struct{}
 
 // WithUsageSink attaches a callback that receives the usage of every metered
 // call made under ctx — the same value, at the same point, as the llm_usage row.
 // The task runtime uses it to meter run budgets.
 func WithUsageSink(ctx context.Context, sink func(llm.Usage)) context.Context {
 	return context.WithValue(ctx, usageSinkContextKey{}, sink)
+}
+
+// WithProfileUsageSink attaches a callback that receives the LLM profile name
+// and usage of every metered call made under ctx, at the same point as the
+// llm_usage row.
+func WithProfileUsageSink(ctx context.Context, sink func(profileName string, usage llm.Usage)) context.Context {
+	return context.WithValue(ctx, profileUsageSinkContextKey{}, sink)
 }
 
 type stopSinkContextKey struct{}
@@ -109,6 +117,7 @@ type Recorder struct {
 	thinkingType    string
 	reasoningEffort string
 	enabled         func() bool // reports whether recording is currently on; nil = always record
+	format          llm.Format  // provider wire format, for gen_ai.provider.name; see WithFormat
 }
 
 // Wrap returns a Provider that records calls to pg when enabled() reports true.
@@ -201,6 +210,9 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			streamErr   error
 			complete    bool // message_stop was seen
 		)
+		spanCtx, span := r.startSpan(ctx, session, taskID, worker)
+		captureText := recordBodies || captureContent(span)
+		captureThinking := recordBodies || captureReasoning(span)
 
 		finished := false
 		finish := func(err error) {
@@ -209,6 +221,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			}
 			finished = true
 			endCall(answer.get())
+			r.endSpan(span, usage, stopReason, textBuf.String(), thinkingBuf.String(), err)
 			status := "ok"
 			if err != nil {
 				status = "error"
@@ -226,7 +239,7 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 		}
 		defer func() { finish(ctx.Err()) }()
 
-		for ev, err := range fitStream(r.inner.Stream(ctx, req), req.Tools) {
+		for ev, err := range fitStream(r.inner.Stream(spanCtx, req), req.Tools) {
 			if err != nil {
 				streamErr = err
 				finish(streamErr)
@@ -235,7 +248,8 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 				}
 				return
 			}
-			// Always track usage (cheap); accumulate text/thinking only for bodies.
+			// Always track usage (cheap); accumulate text/thinking only for bodies
+			// or for a span that captures content.
 			// message_start carries the input side (input + cache) and is added.
 			// Since Norma v0.4.7 message_delta also echoes that input side next to the
 			// output, so it is folded with llm.Usage.MergeEcho (max on echoed fields,
@@ -243,11 +257,11 @@ func (r *Recorder) Stream(ctx context.Context, req llm.CompletionRequest) iter.S
 			// cache twice. An output-only delta folds the same either way.
 			switch ev.Type {
 			case llm.SETextDelta:
-				if recordBodies {
+				if captureText {
 					textBuf.WriteString(ev.Text)
 				}
 			case llm.SEThinkingDelta:
-				if recordBodies {
+				if captureThinking {
 					thinkingBuf.WriteString(ev.Text)
 				}
 			case llm.SEMessageStart:
@@ -314,9 +328,11 @@ func (r *Recorder) Complete(ctx context.Context, req llm.CompletionRequest) (llm
 	ctx, answer := withAnswered(ctx)
 	endCall := beginCall(session, taskID, worker, r.model)
 	defer endCall("") // also when the provider panics
-	msg, stopReason, usage, err := r.inner.Complete(ctx, req)
+	spanCtx, span := r.startSpan(ctx, session, taskID, worker)
+	msg, stopReason, usage, err := r.inner.Complete(spanCtx, req)
 	fitMessage(msg, req.Tools)
 	endCall(answer.get())
+	r.endCompleteSpan(span, msg, stopReason, usage, err)
 	status := "ok"
 	if err != nil {
 		status = "error"
@@ -354,6 +370,9 @@ func (r *Recorder) recordUsage(ctx context.Context, taskID string, expID int64, 
 	}
 	if sink, _ := ctx.Value(usageSinkContextKey{}).(func(llm.Usage)); sink != nil {
 		sink(usage)
+	}
+	if sink, _ := ctx.Value(profileUsageSinkContextKey{}).(func(string, llm.Usage)); sink != nil {
+		sink(r.prof, usage)
 	}
 	if r.pg == nil {
 		return

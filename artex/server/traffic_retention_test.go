@@ -46,7 +46,7 @@ func TestTrafficRetentionSettingsAndPrune(t *testing.T) {
 	}
 
 	// seedServerEvidenceFlow writes ts=1, far outside any retention window.
-	seedServerEvidenceFlow(t, s, "retention-old", []byte("old"))
+	seedServerEvidenceFlow(t, s, 0, "retention-old", []byte("old"))
 	if _, err := s.m.traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		"retention-new", time.Now().Unix(), "new.example.com", "GET", "/", "http://new.example.com/", 200, "text/plain", 0, 0, ""); err != nil {
 		t.Fatal(err)

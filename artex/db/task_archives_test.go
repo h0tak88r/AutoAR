@@ -351,7 +351,7 @@ VALUES ($1,repeat('a',64),'{"proposals":[{"text":"preserved note"}]}',ARRAY[9007
 	}
 	warningFound := false
 	for _, warning := range warnings {
-		if strings.Contains(warning, fmt.Sprintf("hunt company %d has been deleted", companyID)) {
+		if strings.Contains(warning, fmt.Sprintf("task company %d has been deleted", companyID)) {
 			warningFound = true
 		}
 	}

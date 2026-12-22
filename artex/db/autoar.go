@@ -5,13 +5,12 @@ import (
 	"time"
 )
 
-// EnsureDreamerAgent adds the agent row of the background reviewer, so its
-// model can be chosen like any other agent's. Without the row it runs on the
-// task's model.
+// EnsureDreamerAgent adds an agent row for the Dreamer, so its model can be chosen
+// like any other agent's. Without the row it runs on the task's model.
 func (d *DB) EnsureDreamerAgent() error {
 	_, err := d.Exec(`INSERT INTO agents(key,name,description,role,builtin,enabled)
-VALUES ('dreamer','Brainstormer','Reviews a running task in the background and suggests what was missed.','planner',true,true)
-ON CONFLICT (key) DO NOTHING`)
+VALUES ('dreamer','Dreamer','Goes over the records of a running task in the background and adds facts and open intents that were overlooked.','planner',true,true)
+ON CONFLICT (key) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description`)
 	return err
 }
 

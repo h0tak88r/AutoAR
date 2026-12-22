@@ -1,0 +1,43 @@
+# OrbStack overlay for macOS. Layer it over the base and Docker Desktop files:
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml -f docker-compose.orbstack.yml up -d --build
+services:
+  # Docker requires volume subpaths to exist before the runner can mount them.
+  # Reuse the base file's pinned postgres image for this one-shot, networkless setup.
+  artex-data-init:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /data/tasks /data/egress-audit"]
+    user: "0:0"
+    read_only: true
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    network_mode: none
+    volumes:
+      - data:/data
+    restart: "no"
+
+  artex-runner:
+    depends_on:
+      artex-data-init:
+        condition: service_completed_successfully
+    volumes:
+      - type: volume
+        source: data
+        target: /app/data/tasks
+        volume:
+          subpath: tasks
+      - type: volume
+        source: data
+        target: /app/data/egress-audit
+        volume:
+          subpath: egress-audit
+    environment:
+      ARTEX_HOST_WORKSPACE_ROOT: ${ARTEX_HOST_WORKSPACE_ROOT:-/var/lib/docker/volumes/${COMPOSE_PROJECT_NAME}_data/_data/tasks}
+      ARTEX_HOST_AUDIT_ROOT: ${ARTEX_HOST_AUDIT_ROOT:-/var/lib/docker/volumes/${COMPOSE_PROJECT_NAME}_data/_data/egress-audit}
+      ARTEX_HOST_KEYS_ROOT: ${ARTEX_HOST_KEYS_ROOT:-/var/lib/docker/volumes/${COMPOSE_PROJECT_NAME}_keys/_data}
+      ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-host.docker.internal:host-gateway}
+
+volumes:
+  data:

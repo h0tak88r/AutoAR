@@ -195,18 +195,32 @@ func TestPermissionMigrationInvalidationAsRoot(t *testing.T) {
 	}
 }
 
-func TestPermissionMigrationFailureCannotLeaveCompletionAsRoot(t *testing.T) {
+func TestPermissionMigrationHardLinkSkippedWithoutCompletionAsRoot(t *testing.T) {
 	f, file := permissionFixture(t)
 	alias := filepath.Join(f.work, "hardlink")
 	if err := os.Link(f.secret, alias); err != nil {
 		t.Fatal(err)
 	}
-	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err == nil {
-		t.Fatal("migration accepted a hard link")
+	// Created after the fixture shared its own file, so this sibling starts
+	// unshared: migration must still process it despite the skipped link.
+	sibling := filepath.Join(f.work, "sibling.txt")
+	if err := os.WriteFile(sibling, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A hard-linked file is left untouched and does not block startup, but the
+	// walk is incomplete, so no completion record may be kept for it.
+	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
+		t.Fatalf("migration blocked by a hard link: %v", err)
+	}
+	assertSharedPermissionFile(t, file, DefaultExecGID)
+	assertSharedPermissionFile(t, sibling, DefaultExecGID)
+	fi, err := os.Stat(f.secret)
+	if err != nil || fi.Mode().Perm() != 0o600 || fi.Sys().(*syscall.Stat_t).Gid == DefaultExecGID {
+		t.Fatalf("hard-linked secret was shared: %v, %v", fi, err)
 	}
 	entries, err := os.ReadDir(filepath.Join(f.data, execPermissionCacheDir))
 	if err != nil || len(entries) != 0 {
-		t.Fatalf("failed migration retained completion: %v, %v", entries, err)
+		t.Fatalf("incomplete migration retained completion: %v, %v", entries, err)
 	}
 	if err := os.Remove(alias); err != nil {
 		t.Fatal(err)
@@ -215,10 +229,55 @@ func TestPermissionMigrationFailureCannotLeaveCompletionAsRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSharedPermissionFile(t, file, DefaultExecGID)
-	fi, err := os.Stat(f.secret)
+	assertSharedPermissionFile(t, sibling, DefaultExecGID)
+	fi, err = os.Stat(f.secret)
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("secret permissions changed: %v, %v", fi, err)
 	}
+	// The completed retry records completion, unlike the skipped walk above.
+	entries, err = os.ReadDir(filepath.Join(f.data, execPermissionCacheDir))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("completed migration kept no completion record: %v, %v", entries, err)
+	}
+}
+
+// A regular file directly under a legacy task directory has no directory
+// signature, so it reaches the cache wrapper through a different branch than
+// a directory walk. The startup policy must be the same with the cache on:
+// the hard-linked file is skipped, its siblings are shared, startup proceeds.
+func TestPermissionMigrationHardLinkDirectlyUnderTaskRootAsRoot(t *testing.T) {
+	f, _ := permissionFixture(t)
+	task := filepath.Dir(f.work)
+	outside := filepath.Join(f.data, "outside.txt")
+	if err := os.WriteFile(outside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(task, "artifact")
+	if err := os.Link(outside, artifact); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(task, "notes.txt")
+	if err := os.WriteFile(notes, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
+		t.Fatalf("migration blocked by a hard link under the task root: %v", err)
+	}
+	assertSharedPermissionFile(t, notes, DefaultExecGID)
+	for _, path := range []string{artifact, outside} {
+		fi, err := os.Stat(path)
+		if err != nil || fi.Mode().Perm() != 0o600 || fi.Sys().(*syscall.Stat_t).Gid == DefaultExecGID {
+			t.Fatalf("hard-linked file was shared: %s %v, %v", path, fi, err)
+		}
+	}
+	// Once the other name is gone the retry shares the file itself.
+	if err := os.Remove(outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := shareRunDirs(f.data, DefaultExecUID, DefaultExecGID); err != nil {
+		t.Fatal(err)
+	}
+	assertSharedPermissionFile(t, artifact, DefaultExecGID)
 }
 
 func TestPermissionMigrationRestoreBypassesCacheAsRoot(t *testing.T) {

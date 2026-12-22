@@ -29,6 +29,7 @@ import (
 type captureDocker struct {
 	mu              sync.Mutex
 	proxies         [][]string // Env of each proxy create
+	proxyExtraHosts [][]string
 	workers         []captureWorker
 	removed         []string
 	connects        []string // network of each connect call
@@ -38,8 +39,9 @@ type captureDocker struct {
 }
 
 type captureWorker struct {
-	Binds  []string
-	Labels map[string]string
+	Binds      []string
+	Labels     map[string]string
+	ExtraHosts []string
 }
 
 func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +65,7 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/artex-task-"):
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"Internal": true,
-			"Labels":   map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/artex-task-")},
+			"Driver":   "bridge", "Options": fakeIsolatedBridgeOptions(), "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: strings.TrimPrefix(p, "/networks/artex-task-")},
 		})
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/networks/"):
 		_ = json.NewEncoder(w).Encode(map[string]any{"Internal": false, "Labels": map[string]string{}})
@@ -71,18 +73,22 @@ func (f *captureDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var spec struct {
 			Env        []string
 			Labels     map[string]string
-			HostConfig struct{ Binds []string }
+			HostConfig struct {
+				Binds      []string
+				ExtraHosts []string
+			}
 		}
 		_ = json.NewDecoder(r.Body).Decode(&spec)
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if strings.HasPrefix(r.URL.Query().Get("name"), "artex-worker-") {
-			f.workers = append(f.workers, captureWorker{Binds: spec.HostConfig.Binds, Labels: spec.Labels})
+			f.workers = append(f.workers, captureWorker{Binds: spec.HostConfig.Binds, Labels: spec.Labels, ExtraHosts: spec.HostConfig.ExtraHosts})
 			f.workerID++
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": "worker-" + string(rune('0'+f.workerID))})
 			return
 		}
 		f.proxies = append(f.proxies, spec.Env)
+		f.proxyExtraHosts = append(f.proxyExtraHosts, spec.HostConfig.ExtraHosts)
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "proxy-1"})
 	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
 		f.mu.Lock()
@@ -118,7 +124,7 @@ func envValue(env []string, name string) string {
 	return ""
 }
 
-func newCaptureBackend(t *testing.T, f *captureDocker, upstream string) (*DockerBackend, string) {
+func newCaptureBackend(t *testing.T, f http.Handler, upstream string) (*DockerBackend, string) {
 	t.Helper()
 	sock := filepath.Join(t.TempDir(), "docker.sock")
 	ln, err := net.Listen("unix", sock)
@@ -249,10 +255,10 @@ func TestDockerCaptureReplacesWorkerWithoutMount(t *testing.T) {
 
 func TestCaptureExecEnv(t *testing.T) {
 	in := map[string]string{"SSL_CERT_FILE": "/app/data/traffic/_ca/mitmproxy-ca-cert.pem", "NODE_EXTRA_CA_CERTS": "/app/x.pem", "FOO": "bar"}
-	if got := captureExecEnv(in, false, false, false); !mapsEqual(got, in) {
+	if got := captureExecEnv(in, false, false, false, "artex-egress-t1", ""); !mapsEqual(got, in) {
 		t.Fatalf("capture off changed the env: %v", got)
 	}
-	got := captureExecEnv(in, true, true, true)
+	got := captureExecEnv(in, true, true, true, "artex-egress-t1", "")
 	for _, k := range captureEnvNames {
 		if got[k] != WorkerCaptureDir+"/ca.pem" {
 			t.Fatalf("%s = %q, want the worker capture CA", k, got[k])
@@ -261,11 +267,25 @@ func TestCaptureExecEnv(t *testing.T) {
 	if got["FOO"] != "bar" || in["SSL_CERT_FILE"] != "/app/data/traffic/_ca/mitmproxy-ca-cert.pem" {
 		t.Fatalf("env = %v, input = %v", got, in)
 	}
-	got = captureExecEnv(in, true, false, false)
+	if _, ok := got["HTTP_PROXY"]; ok {
+		t.Fatalf("empty call token unexpectedly injected HTTP_PROXY: %v", got)
+	}
+	const callTok = "0123456789abcdef0123456789abcdef"
+	gotTok := captureExecEnv(in, true, true, true, "artex-egress-t1", callTok)
+	wantProxy := "http://artex-call:" + callTok + "@artex-egress-t1:3128"
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+		if gotTok[k] != wantProxy {
+			t.Fatalf("%s = %q, want %q", k, gotTok[k], wantProxy)
+		}
+	}
+	got = captureExecEnv(in, true, false, false, "artex-egress-t1", callTok)
 	for _, k := range captureEnvNames {
 		if _, ok := got[k]; ok {
 			t.Fatalf("unchained capture kept %s=%q", k, got[k])
 		}
+	}
+	if _, ok := got["HTTP_PROXY"]; ok {
+		t.Fatalf("unchained capture injected HTTP_PROXY: %v", got)
 	}
 }
 

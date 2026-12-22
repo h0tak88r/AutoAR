@@ -56,6 +56,8 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	// Observe each model call's stop reason, so a provider refusal is reported as
 	// one (terminalText) and is not answered with an idle-turn rerun (steerHooks).
 	ctx = WithStopTracker(ctx)
+	hookRefusals := newHookRefusalTracker()
+	ctx = withHookRefusalTracker(ctx, hookRefusals)
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
 		if r.Kind == "text" || r.Kind == "tool_result" {
@@ -65,8 +67,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			emit(r)
 		}
 	}
-	toolNames := map[string]string{}           // tool_use id -> name, to label results
-	toolInputs := map[string]json.RawMessage{} // tool_use id -> input, until its result
+	toolNames := map[string]string{} // tool_use id -> name, to label results
 
 	var tbuf strings.Builder
 	var tkind string
@@ -105,7 +106,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				rec(activityWithUsage(db.Activity{Kind: "result", IsError: false, Summary: firstLine(sum, 400), Detail: detail}, lastUsage))
 				return finalText, reason, ctx.Err()
 			}
-			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "execution error: " + PlainError(err.Error())}, lastUsage))
+			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "execution error: " + err.Error(), Detail: err.Error()}, lastUsage))
 			return finalText, reason, err
 		}
 		switch ev.Kind {
@@ -116,7 +117,6 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			intercept.TouchStatefulHeartbeat(ctx)
 			flush()
 			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
-			toolInputs[ev.ToolUse.ID] = ev.ToolUse.Input
 			in := string(ev.ToolUse.Input)
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
@@ -130,16 +130,21 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				continue
 			}
 			intercept.TouchStatefulHeartbeat(ctx)
-			if ev.ToolResult.IsError { // refused after the hooks let it through: no other hook runs then
-				intercept.EndStatefulCall(ctx, toolNames[ev.ToolResult.ToolUseID], toolInputs[ev.ToolResult.ToolUseID], "")
-			}
-			delete(toolInputs, ev.ToolResult.ToolUseID)
 			flush()
 			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
-			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(withoutFence(out), 200), Detail: out})
+			toolName := toolNames[ev.ToolResult.ToolUseID]
+			var meta json.RawMessage
+			if ev.ToolResult.IsError {
+				if hookRefusals.consume(toolName, out) {
+					meta = json.RawMessage(`{"hook_refused":true}`)
+				} else if refusal, ok := hookRefusals.consumePlatformRefusal(toolName, out); ok {
+					meta, _ = json.Marshal(map[string]any{"platform_refused": true, "platform_refusal": refusal})
+				}
+			}
+			rec(db.Activity{Kind: "tool_result", Tool: toolName, ToolUseID: ev.ToolResult.ToolUseID,
+				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out, Metadata: meta})
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {
@@ -197,11 +202,6 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text
 				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
 					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
-					if ev.Terminal.Reason == harness.ReasonModelError && ev.Terminal.Err != nil && RunInfoFrom(ctx).IntentID == 0 {
-						// The facts of terminalText are for the planner that reads a worker's run.
-						sum = "The model did not answer: " + PlainError(ev.Terminal.Err.Error())
-						detail = sum
-					}
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session
 				code, _, _, hasAbort := AbortReason(ctx)
@@ -247,14 +247,6 @@ func blocksText(blocks []llm.ContentBlock) string {
 }
 
 // firstLine returns a single-line, rune-capped preview for the summary column.
-// withoutFence drops the boundary line in front of a tool's output: as a summary it says nothing.
-func withoutFence(out string) string {
-	if head, rest, ok := strings.Cut(out, "\n"); ok && strings.HasPrefix(head, "<<<UNTRUSTED_OUTPUT ") {
-		return rest
-	}
-	return out
-}
-
 func firstLine(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if before, _, found := strings.Cut(s, "\n"); found {

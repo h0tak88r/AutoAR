@@ -131,6 +131,76 @@ func TestTelegramPackingCountsEscapedText(t *testing.T) {
 	}
 }
 
+func TestTelegramTruncationKeepsLinks(t *testing.T) {
+	// With summary truncation disabled, the final message limit is the only
+	// guard. A digest also keeps its first item even when it alone is too big.
+	long := strings.Repeat("界&", telegramTextLimit)
+	single := singleMsg()
+	single.Limits = &Limits{}
+	single.Items[0].Summary = long
+	single.Items[0].DetailURL = "https://example.com/详情?id=42&view=full"
+	digest := batchMsg(2)
+	digest.Items[0].Assets = []string{long}
+
+	for _, tc := range []struct {
+		name string
+		msg  Message
+		link string
+	}{
+		{"single", single, `<a href="https://example.com/详情?id=42&amp;view=full">View details</a>`},
+		{"digest", digest, `<a href="https://artex.local/function/findings">View all on the platform</a>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, kept := telegramHTML(tc.msg)
+			if kept != 1 || !strings.Contains(text, "界&amp;") {
+				t.Fatalf("expected part of the first item, kept %d", kept)
+			}
+			if n := utf8.RuneCountInString(text); n > telegramTextLimit {
+				t.Fatalf("message has %d characters, limit %d", n, telegramTextLimit)
+			}
+			body, ok := strings.CutSuffix(text, "\n\n"+tc.link)
+			if !ok {
+				t.Fatalf("missing complete link %q", tc.link)
+			}
+			if amp := strings.LastIndex(body, "&"); amp >= 0 && !strings.Contains(body[amp:], ";") {
+				t.Fatal("truncation split an HTML entity")
+			}
+		})
+	}
+}
+
+func TestTelegramTruncationBalancesBoldTags(t *testing.T) {
+	m := singleMsg()
+	m.Items[0].Severity = ""
+	// Move the cut through the title, its closing tag and the field labels.
+	const link = "\n\n" + `<a href="https://artex.local/function/findings/detail?id=42">View details</a>`
+	for n := 3900; n <= 4030; n++ {
+		m.Items[0].Name = strings.Repeat("界", n)
+		text, _ := telegramHTML(m)
+		body, ok := strings.CutSuffix(text, link)
+		if !ok || runeSize(text) > telegramTextLimit {
+			t.Fatalf("title length %d: link missing or message too long", n)
+		}
+		if !strings.Contains(body, "</b>") || strings.Count(body, "<b>") != strings.Count(body, "</b>") {
+			t.Errorf("title length %d: unbalanced bold tags", n)
+		}
+	}
+}
+
+func TestTelegramOmitsOversizedLink(t *testing.T) {
+	// The URL fits on its own, but the escaped link leaves no room for a header.
+	url := "https://example.com/" + strings.Repeat("x", telegramTextLimit-100)
+	for _, m := range []Message{singleMsg(), batchMsg(2)} {
+		m.Items[0].DetailURL, m.HomeURL = url, url
+		got, kept := telegramHTML(m)
+		m.Items[0].DetailURL, m.HomeURL = "", ""
+		want, count := telegramHTML(m)
+		if got != want || kept != count {
+			t.Errorf("batch=%t: oversized link changed the body or item count (%d, want %d)", m.Batch, kept, count)
+		}
+	}
+}
+
 func TestFeishuPackingReportsKept(t *testing.T) {
 	m := batchMsg(2000)
 	_, kept := feishuCard(m)

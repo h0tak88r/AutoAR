@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
-	"github.com/Autumn-27/artex/intercept"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
@@ -33,7 +32,7 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		return
 	}
 	if gate := s.partGate(f); gate != nil {
-		guardPart(f, gate)
+		s.t.guardPart(f, gate)
 		return
 	}
 	id := f.ConnContext.ClientConn.Id
@@ -60,62 +59,49 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		// The guard decided on the CONNECT that opened its connection. One inside
 		// that asks the target to connect to another host.
-		if s.t != nil && f.ConnContext.ServerConn != nil {
-			if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
-				guardRequest(f, gate)
-			}
+		if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil && f.ConnContext.ServerConn != nil {
+			s.t.guardRequest(f, gate)
 		}
 		return
 	}
 	if s.t != nil {
+		var r *upstreamRoute
+		if route, ok := s.t.routes.Load(id); ok {
+			r = route.(*upstreamRoute)
+			if err := r.tlsVerificationError(); err != nil {
+				// The recorder authenticated fingerprint TLS after its upstream
+				// handshake. Refuse before forwarding any HTTP bytes; the caller's
+				// synchronized error slot restores err instead of storing this 502.
+				f.Response = &mproxy.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header)}
+				return
+			}
+		}
+		if r != nil && !r.bypassRewrites && r.taskID != "" && r.bashCallToken != "" {
+			if g := s.t.bashLoopGuardIfSet(); g != nil {
+				if resp := g.PreemptResponse(r.taskID, r.bashCallToken, f.Request.Method, f.Request.URL); resp != nil {
+					f.Response = resp
+					return
+				}
+			}
+		}
+		s.t.rememberFingerprintFlow(f)
 		s.t.rememberFlowTask(f)
 	}
 	if otherUpstream(f) {
 		f.UseSeparateClient = true
 	}
-	if s.t != nil {
-		if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
-			guardRequest(f, gate)
+	if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
+		if !s.t.guardRequest(f, gate) {
 			return
 		}
-	}
-	if owner, ok := s.owners.Load(id); ok && !identifyRequest(f, owner.(string)) {
+	} else if owner, ok := s.owners.Load(id); ok && !s.t.identifyRequest(f, owner.(string)) {
 		return
-	}
-	if _, marked := s.paced.Load(id); marked {
+	} else if _, marked := s.paced.Load(id); marked {
 		pace(f)
 	}
-}
-
-// guardRequest asks the gate of a scope guard connection.
-func guardRequest(f *mproxy.Flow, gate RequestGate) {
-	ctx := context.Background()
-	if raw := f.Request.Raw(); raw != nil {
-		ctx = raw.Context()
+	if s.t != nil {
+		s.t.rememberFlowStart(f)
 	}
-	if status, text := gate(ctx, f.Request.URL, f.Request.Header); status != 0 {
-		refuseRequest(f, status, text)
-	}
-}
-
-func refuseRequest(f *mproxy.Flow, status int, text string) {
-	f.Response = &mproxy.Response{StatusCode: status, Body: []byte(text + "\n"),
-		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
-}
-
-// identifyRequest puts on a request of WebFetch what its hunt's program demands
-// (egress.OwnerProxyURL names the hunt). It reports whether the request may go out.
-func identifyRequest(f *mproxy.Flow, owner string) bool {
-	ctx := context.Background()
-	if raw := f.Request.Raw(); raw != nil {
-		ctx = raw.Context()
-	}
-	task, conversation := egress.ParseOwner(owner)
-	if err := intercept.Identify(ctx, task, conversation, f.Request.Header); err != nil {
-		refuseRequest(f, http.StatusTooManyRequests, err.Error())
-		return false
-	}
-	return true
 }
 
 // otherUpstream reports whether a plain-HTTP request names another host:port

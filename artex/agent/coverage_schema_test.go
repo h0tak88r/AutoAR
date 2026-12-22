@@ -38,7 +38,7 @@ func TestRecordCoveragePublishedContract(t *testing.T) {
 				t.Error("actor must remain optional")
 			}
 		}
-		for field, limit := range map[string]int{"surface": 200, "risk_area": 64, "evidence": 500, "reason": 500} {
+		for field, limit := range map[string]int{"surface": 200, "risk_area": 64, "vector": 64, "actor": 128, "evidence": 500, "reason": 500} {
 			p, _ := props[field].(map[string]any)
 			if p["maxLength"] != limit {
 				t.Errorf("%s maxLength = %v, want %d", field, p["maxLength"], limit)

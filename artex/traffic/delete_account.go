@@ -30,7 +30,7 @@ type accounts struct {
 func newAccounts(logins []string) accounts {
 	a := accounts{logins: map[string]owner{}, boxes: map[string]bool{}, found: map[string]string{}, ids: map[string]owner{}, makers: map[string]bool{}}
 	for _, l := range logins {
-		if l = loginName(l); l != "" {
+		if l = plainLogin(l); l != "" {
 			a.logins[l] = own
 			box, _ := mailbox(l)
 			a.boxes[box] = true
@@ -39,7 +39,7 @@ func newAccounts(logins []string) accounts {
 	return a
 }
 
-func loginName(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+func plainLogin(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
 // mailbox splits tester+hunt@example.com into tester@example.com and hunt.
 func mailbox(login string) (box, tag string) {
@@ -53,7 +53,7 @@ func mailbox(login string) (box, tag string) {
 // login says whose an address or a user name is. A hunt signs up further accounts
 // as tester+hunt@example.com, which are its own as well.
 func (a accounts) login(s string) owner {
-	s = loginName(s)
+	s = plainLogin(s)
 	if w, ok := a.logins[s]; ok || s == "" {
 		return w
 	}
@@ -71,7 +71,7 @@ func (a accounts) login(s string) owner {
 // nobody knows it.
 func (a accounts) loginOf(m map[string]any) (name string, w owner) {
 	for _, k := range []string{"email", "login", "username"} {
-		if s := loginName(scalarString(m[k])); s != "" {
+		if s := plainLogin(scalarString(m[k])); s != "" {
 			v := a.login(s)
 			if _, known := a.logins[s]; known || v != unknown {
 				return s, v
@@ -217,7 +217,7 @@ func (a accounts) learn(x *exchange) {
 	signedIn := ""
 	if (signs || x.writes() && place == "me") && !x.no && x.status < 400 {
 		for _, p := range x.sent {
-			l := loginName(p.value)
+			l := plainLogin(p.value)
 			box, tag := mailbox(l)
 			switch w := a.login(l); {
 			case signs && tag != "" && a.boxes[box]:

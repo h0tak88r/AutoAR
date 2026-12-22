@@ -35,6 +35,8 @@ func TestBuildCoverageLedgerGaps(t *testing.T) {
 			[]string{"unrecorded_risk_class idor", "needs_follow_up /b xss", "missing_evidence /c rce"}, []string{"idor"}},
 		{"no goals and no entries: no obligation, no gap", nil, nil, nil, nil},
 		{"reported closes the class", []CoverageEntry{e("/r", "sqli", OutcomeReported, "", "")}, []string{"sqli"}, nil, nil},
+		{"vector is preserved on gaps when non-empty", []CoverageEntry{{Surface: "com.example/.MainActivity", RiskArea: "authn_bypass", Vector: "deeplink", Outcome: OutcomeNeedsFollowUp}}, nil,
+			[]string{"needs_follow_up com.example/.MainActivity authn_bypass [vector=deeplink]"}, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -247,13 +249,17 @@ SELECT $1, '/s' || g, 'xss', 'needs_follow_up' FROM generate_series(1, $2::int) 
 // Every agent-reported field is folded to one line and length-checked before any
 // write; an over-long field is refused, never truncated.
 func TestNormalizeCoverageEntry(t *testing.T) {
-	e, err := normalizeCoverageEntry(CoverageEntry{
+	entries, err := normalizeCoverageEntries(CoverageEntry{
 		Surface: " /a\r\n\n\t[[x]]\x00\x7f\u0085 b  ", RiskArea: " SQLi\n", Outcome: OutcomeNoIssueFound,
 		Evidence: "fact\n\n12", Reason: "\tr\x1b[31m",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 entry, got %d: %+v", len(entries), entries)
+	}
+	e := entries[0]
 	if e.Surface != "/a [[x]] b" || e.RiskArea != "sqli" || e.Evidence != "fact 12" || e.Reason != "r [31m" {
 		t.Fatalf("normalised=%+v", e)
 	}
@@ -271,15 +277,15 @@ func TestNormalizeCoverageEntry(t *testing.T) {
 		at, over := ok, ok
 		c.edit(&at, c.max)
 		c.edit(&over, c.max+1)
-		if _, err := normalizeCoverageEntry(at); err != nil {
+		if _, err := normalizeCoverageEntries(at); err != nil {
 			t.Errorf("%s at the limit refused: %v", c.name, err)
 		}
 		want := c.name + " too long (max " + strconv.Itoa(c.max) + ")"
-		if _, err := normalizeCoverageEntry(over); err == nil || err.Error() != want {
+		if _, err := normalizeCoverageEntries(over); err == nil || err.Error() != want {
 			t.Errorf("%s over the limit: err=%v, want %q", c.name, err, want)
 		}
 	}
-	if _, err := normalizeCoverageEntry(CoverageEntry{Surface: "\n\t", RiskArea: "xss", Outcome: OutcomeReported}); err == nil {
+	if _, err := normalizeCoverageEntries(CoverageEntry{Surface: "\n\t", RiskArea: "xss", Outcome: OutcomeReported}); err == nil {
 		t.Fatal("blank surface accepted")
 	}
 }

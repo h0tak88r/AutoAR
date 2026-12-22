@@ -42,8 +42,8 @@ VERSIONS=(1.31.0 1.32.0 1.33.0 1.34.0 1.35.0 1.36.0 1.37.0)
 # yannh/kubernetes-json-schema, pinned to a commit.
 SCHEMAS=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/e62c03bd5a52fd34ff6ac28d083e2a300e0ae7c1
 # The value sets and their kubernetes Service IP (inside the set's CIDRs).
-SETS=(minimal full no-netpol public-ranges caps-ipv4 caps-ipv6)
-declare -A SERVICE_IP=([minimal]=10.43.0.1 [full]=10.43.0.1 [no-netpol]=10.96.0.1 [public-ranges]=34.118.224.1 [caps-ipv4]=35.1.0.1 [caps-ipv6]=34.0.0.1)
+SETS=(minimal full no-netpol public-ranges caps-ipv4 caps-ipv6 jepa jepa-weights)
+declare -A SERVICE_IP=([minimal]=10.43.0.1 [full]=10.43.0.1 [no-netpol]=10.96.0.1 [public-ranges]=34.118.224.1 [caps-ipv4]=35.1.0.1 [caps-ipv6]=34.0.0.1 [jepa]=10.43.0.1 [jepa-weights]=10.43.0.1)
 failed=0
 fail() { echo "FAIL: $*"; failed=$((failed + 1)); }
 render() { "$HELM" template rel "$CHART" -n artex "$@"; }
@@ -107,6 +107,12 @@ refuse denied-ipv6 'sandbox/proxyDeniedCIDRs/0' "${M[@]}" --set-json 'sandbox.pr
 refuse external-db-no-host 'postgres.external.host is required' "${M[@]}" --set postgres.enabled=false
 refuse env-secret-name "invalid propertyName 'FOO_TOKEN'" "${M[@]}" --set panel.env.FOO_TOKEN=x
 refuse env-chart-name "invalid propertyName 'ARTEX_PG_HOST'" "${M[@]}" --set panel.env.ARTEX_PG_HOST=x
+refuse env-jepa-name "invalid propertyName 'ARTEX_JEPA_URL'" "${M[@]}" --set panel.env.ARTEX_JEPA_URL=x
+refuse jepa-mode-off 'jepa/mode' -f "$VALUES/jepa.yaml" --set jepa.mode=off
+refuse jepa-weights-no-sha256 'jepa.weights needs both url and sha256' -f "$VALUES/jepa.yaml" --set-string jepa.weights.url=https://weights.example.com/model.safetensors
+refuse jepa-weights-no-url 'jepa.weights needs both url and sha256' -f "$VALUES/jepa-weights.yaml" --set-string jepa.weights.url=
+refuse jepa-weights-http 'jepa/weights/url' -f "$VALUES/jepa-weights.yaml" --set-string jepa.weights.url=http://weights.example.com/model.safetensors
+refuse jepa-weights-sha256 'jepa/weights/sha256' -f "$VALUES/jepa-weights.yaml" --set-string jepa.weights.sha256=0123456789abcdef
 refuse quote-in-repository 'images/worker/repository' "${M[@]}" --set "images.worker.repository=evil'repo"
 refuse quote-in-dns-label 'sandbox/dns/podLabels/k8s-app' "${M[@]}" --set "sandbox.dns.podLabels.k8s-app=a'b"
 refuse quote-in-cpu-limit 'sandbox/worker/cpuLimit' "${M[@]}" --set "sandbox.worker.cpuLimit=2'"

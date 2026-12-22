@@ -45,11 +45,11 @@ func TestAssessmentHTTPToolGatedRecordingProxyRedirect(t *testing.T) {
 	}
 	captureWasOn := g.m.TrafficEnabled()
 	t.Cleanup(func() {
-		if err := g.m.SetTrafficEnabled(captureWasOn); err != nil {
+		if _, err := g.m.SetTrafficEnabled(captureWasOn); err != nil {
 			t.Error(err)
 		}
 	})
-	if err := g.m.SetTrafficEnabled(true); err != nil {
+	if _, err := g.m.SetTrafficEnabled(true); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, "recording proxy", func() bool {

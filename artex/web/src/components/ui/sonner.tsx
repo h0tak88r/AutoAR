@@ -6,7 +6,7 @@ import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider"
 
 const Toaster = ({ ...props }: ToasterProps) => {
-  const theme = usePreferencesStore((s) => (s.theme === "light" ? "light" : "dark"))
+  const theme = usePreferencesStore((s) => s.resolvedThemeMode)
 
   return (
     <Sonner

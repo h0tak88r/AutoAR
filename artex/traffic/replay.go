@@ -339,7 +339,7 @@ func (t *Traffic) replayClient(dial PinDial) (*http.Client, func(), error) {
 			if err != nil {
 				return nil, err
 			}
-			release, err := t.PinUpstream(ctx, c.LocalAddr(), dial)
+			release, err := t.PinUpstream(ctx, c.LocalAddr(), "", dial)
 			if err != nil {
 				_ = c.Close()
 				return nil, err

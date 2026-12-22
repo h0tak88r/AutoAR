@@ -53,7 +53,7 @@ func evidenceFixture(t *testing.T) (*Store, db.RecordFindingInput, string) {
 	return store, in, dir
 }
 
-func seedExchange(t *testing.T, s *Store, id string, body []byte, spill bool) {
+func seedExchange(t *testing.T, s *Store, taskID int64, id string, body []byte, spill bool) {
 	t.Helper()
 	var blob any
 	inline := body
@@ -70,7 +70,11 @@ func seedExchange(t *testing.T, s *Store, id string, body []byte, spill bool) {
 		}
 		inline = []byte("TRUNCATED PREVIEW")
 	}
-	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES(?,?,'fixture.local','POST','/test',?,200,'application/octet-stream',2,?,'')`, id, time.Now().Unix(), "https://fixture.local/"+id, len(body))
+	task := ""
+	if taskID > 0 {
+		task = fmt.Sprint(taskID)
+	}
+	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES(?,?,'fixture.local','POST','/test',?,200,'application/octet-stream',2,?,'',?)`, id, time.Now().Unix(), "https://fixture.local/"+id, len(body), task)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +89,7 @@ func TestEvidenceBindingLifecycle(t *testing.T) {
 	ctx := context.Background()
 	large := bytes.Repeat([]byte{0, 1, 2, 255, 'a', 'b'}, 180000)
 	for i := 0; i < 3; i++ {
-		seedExchange(t, s, fmt.Sprint(i), large, i == 2)
+		seedExchange(t, s, in.TaskID, fmt.Sprint(i), large, i == 2)
 	}
 	refs := []db.TrafficRef{{TrafficID: "0", Role: "baseline", Note: "normal"}, {TrafficID: "1", Role: "proof", Note: "proof"}, {TrafficID: "2", Role: "verification", Note: "binary"}}
 	r, err := s.Record(ctx, in, refs)
@@ -176,10 +180,99 @@ func TestEvidenceBindingLifecycle(t *testing.T) {
 	}
 }
 
+func TestEvidenceManualBindAllowsUnownedButNotForeign(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	ctx := context.Background()
+	seedExchange(t, s, 0, "unowned", []byte("unowned body"), false)
+	seedExchange(t, s, in.TaskID+1, "foreign", []byte("foreign body"), false)
+	f, err := s.Record(ctx, in, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}); err != nil {
+		t.Fatalf("manual unowned bind: %v", err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "foreign", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("manual foreign bind = %v, want ownership refusal", err)
+	}
+	if _, err := s.Bind(ctx, f.FindingID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("strict unowned bind = %v, want ownership refusal", err)
+	}
+}
+
+func TestEvidenceManualBindUnassignedFinding(t *testing.T) {
+	s, in, _ := evidenceFixture(t)
+	ctx := context.Background()
+	seedExchange(t, s, 0, "unowned", []byte("unowned body"), false)
+	seedExchange(t, s, 0, "incomplete", []byte("partial body"), false)
+	if _, err := s.Traffic.DB().Exec(`UPDATE exchanges SET incomplete=1 WHERE id='incomplete'`); err != nil {
+		t.Fatal(err)
+	}
+	seedExchange(t, s, in.TaskID, "owned", []byte("task-owned body"), false)
+
+	unassignedID, err := s.DB.AddFinding(0, 0, "TEST", "Unassigned finding", "low", "manual finding", "", "operator", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.DB.DeleteFinding(unassignedID) })
+
+	if _, err := s.Bind(ctx, unassignedID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "finding has no owning task") {
+		t.Fatalf("strict bind on unassigned finding = %v, want owning task refusal", err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, unassignedID, []db.TrafficRef{{TrafficID: "owned", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("manual bind of task-owned exchange to unassigned finding = %v, want ownership refusal", err)
+	}
+	if _, err := s.BindAllowUnowned(ctx, unassignedID, []db.TrafficRef{{TrafficID: "incomplete", Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("manual bind of incomplete unowned exchange = %v, want ownership refusal", err)
+	}
+	got, err := s.BindAllowUnowned(ctx, unassignedID, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}})
+	if err != nil {
+		t.Fatalf("manual bind of unowned exchange to unassigned finding: %v", err)
+	}
+	if len(got.Bindings) != 1 || got.Bindings[0].Snapshot.SourceTrafficID != "unowned" {
+		t.Fatalf("bindings = %+v, want single unowned binding", got.Bindings)
+	}
+}
+
+func TestEvidencePrepareUnassignedOwnershipRules(t *testing.T) {
+	dir := t.TempDir()
+	tr, err := traffic.Open(filepath.Join(dir, "traffic"), ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tr.Close() })
+	s := New(nil, tr, filepath.Join(dir, "evidence"))
+	ctx := context.Background()
+
+	seedExchange(t, s, 0, "unowned", []byte("unowned body"), false)
+	seedExchange(t, s, 0, "incomplete", []byte("partial body"), false)
+	if _, err := s.Traffic.DB().Exec(`UPDATE exchanges SET incomplete=1 WHERE id='incomplete'`); err != nil {
+		t.Fatal(err)
+	}
+	seedExchange(t, s, 42, "owned", []byte("task-owned body"), false)
+
+	if _, err := s.prepare(ctx, 0, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}, false); err == nil || !strings.Contains(err.Error(), "requires a task owner") {
+		t.Fatalf("strict prepare with taskID=0 = %v, want task owner refusal", err)
+	}
+	if _, err := s.prepare(ctx, 0, []db.TrafficRef{{TrafficID: "owned", Role: "proof"}}, true); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("allowUnowned prepare with taskID=0 and task-owned exchange = %v, want ownership refusal", err)
+	}
+	if _, err := s.prepare(ctx, 0, []db.TrafficRef{{TrafficID: "incomplete", Role: "proof"}}, true); err == nil || !strings.Contains(err.Error(), "does not belong to this task") {
+		t.Fatalf("allowUnowned prepare with taskID=0 and incomplete exchange = %v, want ownership refusal", err)
+	}
+	prepared, err := s.prepare(ctx, 0, []db.TrafficRef{{TrafficID: "unowned", Role: "proof"}}, true)
+	if err != nil {
+		t.Fatalf("allowUnowned prepare with taskID=0 and unowned exchange: %v", err)
+	}
+	if len(prepared) != 1 || prepared[0].Snapshot.SourceTrafficID != "unowned" {
+		t.Fatalf("prepared = %+v, want single unowned snapshot", prepared)
+	}
+}
+
 func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 	s, in, dir := evidenceFixture(t)
 	ctx := context.Background()
-	seedExchange(t, s, "valid", []byte("OK"), false)
+	seedExchange(t, s, in.TaskID, "valid", []byte("OK"), false)
 	counts := func() (findings, nodes int) {
 		s.DB.QueryRow(`SELECT count(*) FROM findings WHERE task_id=$1`, in.TaskID).Scan(&findings)
 		s.DB.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='finding'`, in.ExplorationID).Scan(&nodes)
@@ -192,7 +285,7 @@ func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 			local := *s
 			switch kind {
 			case "missing_body":
-				seedExchange(t, s, "broken", []byte("more than preview"), false)
+				seedExchange(t, s, in.TaskID, "broken", []byte("more than preview"), false)
 				s.Traffic.DB().Exec(`UPDATE exchange_bodies SET resp_body=? WHERE id='broken'`, []byte("x"))
 				refs = []db.TrafficRef{{TrafficID: "valid"}, {TrafficID: "broken"}}
 			case "disk_failure":
@@ -217,7 +310,7 @@ func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 	os.MkdirAll(legacy, 0o700)
 	os.WriteFile(filepath.Join(legacy, "request.http"), []byte("GET / HTTP/1.1\nHost: old.local\n"), 0o600)
 	os.WriteFile(filepath.Join(legacy, "response.http"), []byte("HTTP 200\n\nlegacy body"), 0o600)
-	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path) VALUES('old',1,'old.local','GET','/','http://old.local/',200,'text/plain',0,11,'legacy')`)
+	_, err := s.Traffic.DB().Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id) VALUES('old',1,'old.local','GET','/','http://old.local/',200,'text/plain',0,11,'legacy',?)`, fmt.Sprint(in.TaskID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +325,7 @@ func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 func TestEvidenceConcurrentBindAndDelete(t *testing.T) {
 	s, in, _ := evidenceFixture(t)
 	ctx := context.Background()
-	seedExchange(t, s, "race", bytes.Repeat([]byte("large"), 90000), true)
+	seedExchange(t, s, in.TaskID, "race", bytes.Repeat([]byte("large"), 90000), true)
 	r, err := s.Record(ctx, in, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +374,7 @@ func TestEvidenceConcurrentBindAndDelete(t *testing.T) {
 func TestEvidenceGCGraceAndActiveRestore(t *testing.T) {
 	s, in, _ := evidenceFixture(t)
 	ctx := context.Background()
-	seedExchange(t, s, "gc", []byte("unique unreferenced gc body"), false)
+	seedExchange(t, s, in.TaskID, "gc", []byte("unique unreferenced gc body"), false)
 	f, err := s.Record(ctx, in, []db.TrafficRef{{TrafficID: "gc"}})
 	if err != nil {
 		t.Fatal(err)
@@ -441,6 +534,9 @@ func TestEvidenceBindingRewrittenExchange(t *testing.T) {
 	}
 	rewrittenID := exchangeID("/rewritten")
 	plainID := exchangeID("/plain")
+	if _, err := tr.DB().Exec(`UPDATE exchanges SET task_id=? WHERE id IN (?,?)`, task.ID, rewrittenID, plainID); err != nil {
+		t.Fatal(err)
+	}
 
 	store := New(pg, tr, filepath.Join(dir, "evidence"))
 	in := db.RecordFindingInput{
@@ -483,7 +579,7 @@ func TestEvidenceBindingRewrittenExchange(t *testing.T) {
 	if _, err := tr.DB().Exec(`DROP TABLE exchange_rewrites`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.prepare(ctx, []db.TrafficRef{{TrafficID: plainID, Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "rewrite provenance") {
+	if _, err := store.prepare(ctx, in.TaskID, []db.TrafficRef{{TrafficID: plainID, Role: "proof"}}); err == nil || !strings.Contains(err.Error(), "rewrite provenance") {
 		t.Fatalf("prepare with broken exchange_rewrites = %v, want rewrite provenance error", err)
 	}
 }

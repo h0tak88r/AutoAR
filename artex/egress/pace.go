@@ -33,28 +33,41 @@ func MarkProxyURL(raw string) string {
 	return u.String()
 }
 
-// ownerUser marks the proxy URL of a WebFetch with the hunt or chat it runs for: the
+// OwnerUser marks the proxy URL of a WebFetch with the hunt or chat it runs for: the
 // recording proxy then puts on its requests what the program demands (OwnerProxyURL).
-const ownerUser = "artex-owner"
+const OwnerUser = "artex-owner"
+
+// taskUser is traffic.TaskMarkerUser. Its password is "<task id>.<signature>".
+const taskUser = "artex-task"
 
 // OwnerProxyURL returns the recording proxy's URL raw with the hunt or chat that uses
-// it. raw is returned unchanged when neither is known.
+// it. A URL that carries the signed mark of a task keeps it, so that the exchange is
+// recorded for the task too. raw is returned unchanged when neither is known.
 func OwnerProxyURL(raw, taskID string, conversationID int64) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || taskID == "" && conversationID <= 0 {
+	if err != nil || u.Host == "" {
 		return raw
 	}
-	owner := "task-" + taskID
-	if taskID == "" {
+	var owner string
+	switch signed, _ := u.User.Password(); {
+	case u.User.Username() == taskUser:
+		owner = signed
+	case u.User != nil:
+	case taskID != "":
+		owner = "task-" + taskID
+	case conversationID > 0:
 		owner = "chat-" + strconv.FormatInt(conversationID, 10)
 	}
-	u.User = url.UserPassword(ownerUser, owner)
+	if owner == "" {
+		return raw
+	}
+	u.User = url.UserPassword(OwnerUser, owner)
 	return u.String()
 }
 
 // OwnerOf is the owner in the credentials of an OwnerProxyURL, or "".
 func OwnerOf(proxyAuthorization string) string {
-	if user, owner := markerOf(proxyAuthorization); user == ownerUser {
+	if user, owner := markerOf(proxyAuthorization); user == OwnerUser {
 		return owner
 	}
 	return ""
@@ -66,7 +79,8 @@ func ParseOwner(owner string) (taskID string, conversationID int64) {
 		conversationID, _ = strconv.ParseInt(raw, 10, 64)
 		return "", conversationID
 	}
-	return strings.TrimPrefix(owner, "task-"), 0
+	taskID, _, _ = strings.Cut(strings.TrimPrefix(owner, "task-"), ".")
+	return taskID, 0
 }
 
 // IsPaceMarker reports whether a Proxy-Authorization value is Basic

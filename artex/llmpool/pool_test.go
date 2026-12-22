@@ -4,13 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -507,4 +511,340 @@ func TestShouldFailoverContentPolicy(t *testing.T) {
 			t.Errorf("%s: shouldFailover=%v, want %v", c.name, got, c.want)
 		}
 	}
+}
+
+type stubTimeoutErr struct{ msg string }
+
+func (e stubTimeoutErr) Error() string   { return e.msg }
+func (e stubTimeoutErr) Timeout() bool   { return true }
+func (e stubTimeoutErr) Temporary() bool { return true }
+func (e stubTimeoutErr) Unwrap() error   { return context.DeadlineExceeded }
+
+// When the caller context is still live, a provider or transport timeout
+// (including errors wrapping context.DeadlineExceeded) must trigger failover
+// and record a soft failure on the stalled profile. When the caller context
+// itself has expired or been canceled, the pool must neither fail over nor
+// penalize the profile.
+func TestLLMPoolFailsOverOnProviderTimeoutWithLiveCallerCtx(t *testing.T) {
+	timeoutErrs := []struct {
+		name string
+		err  error
+	}{
+		{"bare DeadlineExceeded", context.DeadlineExceeded},
+		{"wrapped idle timeout", fmt.Errorf("llm stream idle timeout after 3m0s: %w", stubTimeoutErr{msg: "idle"})},
+	}
+
+	for _, tc := range timeoutErrs {
+		t.Run("stream fails over on "+tc.name, func(t *testing.T) {
+			a := &fakeProv{name: "a", errs: []error{tc.err}}
+			b := okProv("b", "fallback")
+			reg := NewRegistry(nil, nil)
+			p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+
+			got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+			if err != nil {
+				t.Fatalf("expected failover to succeed, got %v", err)
+			}
+			if got != "fallback" || a.calls != 1 || b.calls != 1 {
+				t.Fatalf("got=%q calls=(%d,%d), want fallback (1,1)", got, a.calls, b.calls)
+			}
+			if st := reg.Get(1); st.Fails != 1 || st.Trips != 0 {
+				t.Fatalf("profile 1 state = %+v, want 1 soft failure", st)
+			}
+		})
+
+		t.Run("complete fails over on "+tc.name, func(t *testing.T) {
+			a := &fakeProv{name: "a", errs: []error{tc.err}}
+			b := okProv("b", "fallback")
+			reg := NewRegistry(nil, nil)
+			p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+
+			msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
+			if err != nil {
+				t.Fatalf("expected Complete failover to succeed, got %v", err)
+			}
+			if msg.Text() != "fallback" || a.calls != 1 || b.calls != 1 {
+				t.Fatalf("text=%q calls=(%d,%d), want fallback (1,1)", msg.Text(), a.calls, b.calls)
+			}
+			if st := reg.Get(1); st.Fails != 1 || st.Trips != 0 {
+				t.Fatalf("profile 1 state = %+v, want 1 soft failure", st)
+			}
+		})
+	}
+
+	t.Run("expired caller deadline does not fail over or penalize", func(t *testing.T) {
+		dctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		a := &fakeProv{name: "a", errs: []error{context.DeadlineExceeded}}
+		b := okProv("b", "fallback")
+		reg := NewRegistry(nil, nil)
+		p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+
+		if _, err := drain(p.Stream(dctx, llm.CompletionRequest{})); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Stream err = %v, want context.DeadlineExceeded", err)
+		}
+		if b.calls != 0 || reg.Get(1).Fails != 0 {
+			t.Fatalf("Stream failed over or penalized on caller deadline: b.calls=%d state=%+v", b.calls, reg.Get(1))
+		}
+
+		if _, _, _, err := p.Complete(dctx, llm.CompletionRequest{}); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Complete err = %v, want context.DeadlineExceeded", err)
+		}
+		if b.calls != 0 || reg.Get(1).Fails != 0 {
+			t.Fatalf("Complete failed over or penalized on caller deadline: b.calls=%d state=%+v", b.calls, reg.Get(1))
+		}
+	})
+}
+
+type poolRoundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f poolRoundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type poolEOFOnCancelBody struct {
+	ctx       context.Context
+	prefix    []byte
+	prefixOut bool
+	onBlock   func()
+	once      sync.Once
+}
+
+func (b *poolEOFOnCancelBody) Read(p []byte) (int, error) {
+	if !b.prefixOut && len(b.prefix) > 0 {
+		b.prefixOut = true
+		return copy(p, b.prefix), nil
+	}
+	if b.onBlock != nil {
+		b.once.Do(b.onBlock)
+	}
+	<-b.ctx.Done()
+	return 0, io.EOF
+}
+
+func (b *poolEOFOnCancelBody) Close() error { return nil }
+
+type poolScriptedRead struct {
+	data []byte
+	err  error
+}
+
+type poolScriptedBody struct {
+	reads []poolScriptedRead
+	idx   int
+}
+
+func (b *poolScriptedBody) Read(p []byte) (int, error) {
+	if b.idx >= len(b.reads) {
+		return 0, io.EOF
+	}
+	r := b.reads[b.idx]
+	b.idx++
+	return copy(p, r.data), r.err
+}
+
+func (b *poolScriptedBody) Close() error { return nil }
+
+func newPoolCustomTransportProvider(t *testing.T, rt http.RoundTripper) llm.Provider {
+	t.Helper()
+	cfg := agent.ConfigFrom("openai", "gpt-4o", "http://llm.example.invalid/v1", "synthetic-key", "")
+	cfg.Retry.ConnectAttempts = -1
+	cfg.HTTPTransport = rt
+	prov, err := cfg.NewProvider()
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	return prov
+}
+
+func TestLLMPoolCustomRoundTripperEOFHandling(t *testing.T) {
+	const ssePartial = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"}}]}\n\n"
+	const sseOK = "data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"}}]}\n\n" +
+		"data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+
+	t.Run("idle timeout returning io.EOF records failure and preserves prior failure", func(t *testing.T) {
+		t.Setenv("ARTEX_LLM_RESPONSE_HEADER_TIMEOUT", "5s")
+		t.Setenv("ARTEX_LLM_STREAM_IDLE_TIMEOUT", "80ms")
+
+		t.Run("before first content fails over and increments failures", func(t *testing.T) {
+			provA := newPoolCustomTransportProvider(t, poolRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       &poolEOFOnCancelBody{ctx: req.Context()},
+					Request:    req,
+				}, nil
+			}))
+			b := okProv("b", "fallback")
+			reg := NewRegistry(nil, nil)
+			reg.Trip(1, "prior transient error", false)
+
+			p := New([]*Member{member(1, "a", 10, provA), member(2, "b", 5, b)}, reg)
+			got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{
+				Messages: []llm.Message{llm.UserText("ping")},
+			}))
+			if err != nil {
+				t.Fatalf("expected failover to succeed, got %v", err)
+			}
+			if got != "fallback" || b.calls != 1 {
+				t.Fatalf("got=%q b.calls=%d, want fallback / 1", got, b.calls)
+			}
+			if st := reg.Get(1); st.Fails != 2 || st.Trips != 0 {
+				t.Fatalf("profile 1 state = %+v, want Fails=2 Trips=0", st)
+			}
+		})
+
+		t.Run("single member returns idle timeout error and records failure", func(t *testing.T) {
+			provA := newPoolCustomTransportProvider(t, poolRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       &poolEOFOnCancelBody{ctx: req.Context()},
+					Request:    req,
+				}, nil
+			}))
+			reg := NewRegistry(nil, nil)
+			reg.Trip(1, "prior transient error", false)
+
+			p := New([]*Member{member(1, "a", 10, provA)}, reg)
+			_, err := drain(p.Stream(context.Background(), llm.CompletionRequest{
+				Messages: []llm.Message{llm.UserText("ping")},
+			}))
+			if !errors.Is(err, ErrExhausted) || !strings.Contains(err.Error(), agent.ErrLLMStreamIdleTimeout.Error()) {
+				t.Fatalf("err = %v, want ErrExhausted with %q", err, agent.ErrLLMStreamIdleTimeout.Error())
+			}
+			if st := reg.Get(1); st.Fails != 2 || st.Trips != 0 {
+				t.Fatalf("profile 1 state = %+v, want Fails=2 Trips=0", st)
+			}
+		})
+
+		t.Run("mid-stream stall returns error and does not clear prior failure", func(t *testing.T) {
+			provA := newPoolCustomTransportProvider(t, poolRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body: &poolEOFOnCancelBody{
+						ctx:    req.Context(),
+						prefix: []byte(ssePartial),
+					},
+					Request: req,
+				}, nil
+			}))
+			b := okProv("b", "fallback")
+			reg := NewRegistry(nil, nil)
+			reg.Trip(1, "prior transient error", false)
+
+			p := New([]*Member{member(1, "a", 10, provA), member(2, "b", 5, b)}, reg)
+			got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{
+				Messages: []llm.Message{llm.UserText("ping")},
+			}))
+			if got != "partial" {
+				t.Fatalf("got = %q, want partial", got)
+			}
+			if !errors.Is(err, agent.ErrLLMStreamIdleTimeout) {
+				t.Fatalf("err = %v, want ErrLLMStreamIdleTimeout", err)
+			}
+			if b.calls != 0 {
+				t.Fatalf("mid-stream stall must not fail over: b.calls=%d", b.calls)
+			}
+			if st := reg.Get(1); st.Fails != 1 || st.LastError != "prior transient error" {
+				t.Fatalf("profile 1 state = %+v, want prior failure preserved", st)
+			}
+		})
+	})
+
+	t.Run("parent cancel returning io.EOF preserves prior failure and does not blame profile", func(t *testing.T) {
+		t.Setenv("ARTEX_LLM_RESPONSE_HEADER_TIMEOUT", "5s")
+		t.Setenv("ARTEX_LLM_STREAM_IDLE_TIMEOUT", "5s")
+
+		blocking := make(chan struct{})
+		provA := newPoolCustomTransportProvider(t, poolRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body: &poolEOFOnCancelBody{
+					ctx:     req.Context(),
+					onBlock: func() { close(blocking) },
+				},
+				Request: req,
+			}, nil
+		}))
+		b := okProv("b", "fallback")
+		reg := NewRegistry(nil, nil)
+		reg.Trip(1, "prior transient error", false)
+
+		p := New([]*Member{member(1, "a", 10, provA), member(2, "b", 5, b)}, reg)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() {
+			<-blocking
+			cancel()
+		}()
+
+		_, err := drain(p.Stream(ctx, llm.CompletionRequest{
+			Messages: []llm.Message{llm.UserText("ping")},
+		}))
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		if errors.Is(err, agent.ErrLLMStreamIdleTimeout) {
+			t.Fatalf("err = %v, must not be idle timeout", err)
+		}
+		if b.calls != 0 {
+			t.Fatalf("caller cancel must not fail over: b.calls=%d", b.calls)
+		}
+		if st := reg.Get(1); st.Fails != 1 || st.Trips != 0 || st.LastError != "prior transient error" {
+			t.Fatalf("profile 1 state = %+v, want prior failure neither cleared nor incremented", st)
+		}
+	})
+
+	t.Run("normal EOF controls succeed and clear prior failure", func(t *testing.T) {
+		t.Setenv("ARTEX_LLM_RESPONSE_HEADER_TIMEOUT", "5s")
+		t.Setenv("ARTEX_LLM_STREAM_IDLE_TIMEOUT", "5s")
+
+		for _, tc := range []struct {
+			name  string
+			reads []poolScriptedRead
+		}{
+			{
+				name:  "n > 0 with io.EOF",
+				reads: []poolScriptedRead{{data: []byte(sseOK), err: io.EOF}},
+			},
+			{
+				name: "0 with io.EOF",
+				reads: []poolScriptedRead{
+					{data: []byte(sseOK), err: nil},
+					{data: nil, err: io.EOF},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				provA := newPoolCustomTransportProvider(t, poolRoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+						Body:       &poolScriptedBody{reads: tc.reads},
+						Request:    req,
+					}, nil
+				}))
+				b := okProv("b", "fallback")
+				reg := NewRegistry(nil, nil)
+				reg.Trip(1, "prior transient error", false)
+
+				p := New([]*Member{member(1, "a", 10, provA), member(2, "b", 5, b)}, reg)
+				got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{
+					Messages: []llm.Message{llm.UserText("ping")},
+				}))
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if got != "ok" || b.calls != 0 {
+					t.Fatalf("got=%q b.calls=%d, want ok / 0", got, b.calls)
+				}
+				if st := reg.Get(1); st.Fails != 0 || st.Trips != 0 {
+					t.Fatalf("profile 1 state = %+v, want cleared after normal EOF success", st)
+				}
+			})
+		}
+	})
 }

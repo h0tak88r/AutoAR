@@ -1,4 +1,4 @@
-import type { CoverageFrontierReport, CoverageProfile, FactObservationScope } from "@/lib/types";
+import type { CoverageFrontierReport, CoverageProfile, FactObservationScope, FrontierKey } from "@/lib/types";
 
 export const COVERAGE_PROFILES: Record<CoverageProfile, { riskClasses: readonly string[] }> = {
   web_api: {
@@ -9,6 +9,27 @@ export const COVERAGE_PROFILES: Record<CoverageProfile, { riskClasses: readonly 
   },
   recon_surface: {
     riskClasses: ["subdomain_asset", "port_service", "route_discovery", "js_static_secrets", "misconfig"],
+  },
+  android_apk: {
+    riskClasses: [
+      "exported_component",
+      "deeplink",
+      "provider_access",
+      "insecure_config",
+      "hardcoded_secret",
+      "insecure_logging",
+      "insecure_storage",
+      "weak_crypto",
+      "webview",
+      "native_code",
+      "route_discovery",
+      "authn_authz",
+      "idor_bola",
+      "injection",
+      "ssrf",
+      "business_logic",
+      "misconfig",
+    ],
   },
 };
 
@@ -119,4 +140,36 @@ export function frontierProgressPct(report: Pick<CoverageFrontierReport, "open_c
 export function canSubmitWaiver(reason: string): boolean {
   const trimmed = reason.trim();
   return trimmed.length > 0 && Array.from(trimmed).length <= MAX_WAIVER_REASON_LEN;
+}
+
+/**
+ * Builds a stable React key for a frontier cell including surface, risk_area, actor, and vector.
+ */
+export function frontierCellKey(cell: FrontierKey): string {
+  return `${cell.surface}|${cell.risk_area}|${cell.actor ?? ""}|${cell.vector ?? ""}`;
+}
+
+/**
+ * Compares two frontier keys across surface, risk_area, actor, and vector.
+ */
+export function isSameFrontierKey(a: FrontierKey | null | undefined, b: FrontierKey | null | undefined): boolean {
+  if (!a || !b) return false;
+  return (
+    a.surface === b.surface &&
+    a.risk_area === b.risk_area &&
+    (a.actor ?? "") === (b.actor ?? "") &&
+    (a.vector ?? "") === (b.vector ?? "")
+  );
+}
+
+/**
+ * Extracts the canonical waiver key payload (including optional vector and actor) for a frontier cell.
+ */
+export function frontierWaiveKey(cell: FrontierKey): FrontierKey {
+  return {
+    surface: cell.surface,
+    risk_area: cell.risk_area,
+    vector: cell.vector,
+    actor: cell.actor,
+  };
 }

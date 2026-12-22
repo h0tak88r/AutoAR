@@ -327,6 +327,39 @@ func TestUnreadableRuleStoreBlocksCalls(t *testing.T) {
 	}
 }
 
+// The built-in finding-status approval is outside the configurable tool list,
+// remains active in a target-only guard, and is marked human-only even when the
+// task scope has Turbo enabled.
+func TestFindingStatusApprovalSurvivesSavedToolsAndTargetOnly(t *testing.T) {
+	ic := intercept.New(nil)
+	ic.SetRulesForTest([]db.InterceptRule{{
+		ID: 1, Name: "[built-in] Finding triage status change", Enabled: true, Priority: 95,
+		MatchTarget: "tool_name", MatchType: "regex", Pattern: `^set_finding_status$`,
+		Action: "ask", Message: "approve finding status",
+	}}, "Bash")
+	if ic.IsToolEnabled(intercept.FindingStatusTool) {
+		t.Fatal("set_finding_status unexpectedly remained in the saved enabled-tools list")
+	}
+	dec, ok := ic.MatchFindingStatusApproval(intercept.FindingStatusTool, []byte(`{"finding_ids":[7],"status":"confirmed"}`))
+	if !ok || dec.Action != "ask" || !dec.HumanOnly {
+		t.Fatalf("decision = %+v, ok=%v; want human-only ask", dec, ok)
+	}
+	base, cancel := context.WithCancel(context.Background())
+	cancel()
+	ctx := intercept.WithTargetScope(intercept.WithTaskContext(base, "7", "worker", nil), intercept.TargetScope{
+		TaskID: "7", Turbo: func() bool { return true },
+	})
+	for name, g := range map[string]*Guard{
+		"full guard":        NewWithInterceptor(ic),
+		"target-only guard": NewTargetOnly(ic),
+	} {
+		block, msg := pre(g, ctx, intercept.FindingStatusTool, `{"finding_ids":[7],"status":"confirmed"}`)
+		if !block || !strings.Contains(msg, "work cancelled") {
+			t.Errorf("%s: block=%v msg=%q; want operator-approval block", name, block, msg)
+		}
+	}
+}
+
 // A deferred custom tool and every MCP tool run through ExecuteExtraTool: the
 // hook sees the wrapper, never the inner name. A deny rule keyed on the real
 // tool used to never apply (GHSA-f7fv).

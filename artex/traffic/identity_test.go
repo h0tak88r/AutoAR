@@ -46,8 +46,10 @@ func TestIdentityOfAnOwnedProxyURL(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	for _, address := range []string{plain.URL, strings.Replace(secure.URL, "127.0.0.1", "localhost", 1)} {
-		for proxy, want := range map[string]string{egress.OwnerProxyURL(proxyURL, "7", 0): "hunter 70", egress.OwnerProxyURL(proxyURL, "", 12): "hunter 12", proxyURL: "invented"} {
+	for i, address := range []string{plain.URL, strings.Replace(secure.URL, "127.0.0.1", "localhost", 1)} {
+		// With the signed mark of its task, the exchange is recorded for the task too.
+		signed := egress.OwnerProxyURL(tr.TaskProxyURL(proxyURL, "8", false), "8", 0)
+		for proxy, want := range map[string]string{egress.OwnerProxyURL(proxyURL, "7", 0): "hunter 70", egress.OwnerProxyURL(proxyURL, "", 12): "hunter 12", signed: "hunter 80", proxyURL: "invented"} {
 			seen = nil
 			agent := "norma acme/1"
 			if want == "invented" { // no hunt: nothing is touched
@@ -56,6 +58,9 @@ func TestIdentityOfAnOwnedProxyURL(t *testing.T) {
 			if code, _ := get(proxy, address); code != 200 || len(seen) != 1 || seen[0].Get("X-Bug-Bounty") != want || seen[0].Get("User-Agent") != agent || seen[0].Get("Proxy-Authorization") != "" {
 				t.Errorf("%s through %s: %d, the target saw %v", address, proxy, code, seen)
 			}
+		}
+		if _, n, err := tr.Page(PageQuery{TaskID: "8", RespMin: -1, RespMax: -1}, 0, 10); err != nil || n != i+1 {
+			t.Errorf("%s: %d exchanges are recorded for the task, %v", address, n, err)
 		}
 		seen = nil
 		if code, body := get(egress.OwnerProxyURL(proxyURL, "9", 0), address); code != 429 || !strings.Contains(body, "rate limit") || len(seen) != 0 {

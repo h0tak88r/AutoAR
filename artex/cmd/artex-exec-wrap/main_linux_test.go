@@ -1,0 +1,394 @@
+//go:build linux
+
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/landlock"
+)
+
+// testMainEnv makes the test binary act as artex-exec-wrap instead of running
+// the test suite, so the real command can be exercised without a build step.
+const testMainEnv = "ARTEX_EXECWRAP_TEST_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(testMainEnv) == "1" {
+		os.Exit(run())
+	}
+	os.Exit(m.Run())
+}
+
+// TestExecModeAppliesWorkerPolicy is the normal-path and denial-path check for
+// the supervised exec mode: a command that stays inside the policy runs, and a
+// write outside it fails with EACCES. It uses /dev/shm because it is writable
+// for the test user but neither writable nor executable in the worker policy.
+func TestExecModeAppliesWorkerPolicy(t *testing.T) {
+	requireLandlock(t)
+	shm := writableDevShmCanary(t)
+	out := runWrapped(t, landlockEnforce, `
+		if echo probe > "$SHM"; then echo SHM_WRITE_OK; else echo SHM_WRITE_DENIED; fi
+		if echo probe > "$TMPFILE"; then echo TMP_WRITE_OK; echo kept > "$TMPFILE"; else echo TMP_WRITE_DENIED; fi
+	`, map[string]string{"SHM": shm, "TMPFILE": writableTmpCanary(t)})
+	if !strings.Contains(out, "SHM_WRITE_DENIED") {
+		t.Fatalf("write outside the policy was allowed:\n%s", out)
+	}
+	if !strings.Contains(out, "TMP_WRITE_OK") {
+		t.Fatalf("write inside the policy was denied:\n%s", out)
+	}
+}
+
+// TestExecModeRequiredEnforces pins the strict mode: required denies the same
+// write, so an operator who asks for the policy gets the same domain.
+func TestExecModeRequiredEnforces(t *testing.T) {
+	requireLandlock(t)
+	shm := writableDevShmCanary(t)
+	out := runWrapped(t, landlockRequired, `if echo probe > "$SHM"; then echo SHM_WRITE_OK; else echo SHM_WRITE_DENIED; fi`, map[string]string{"SHM": shm})
+	if !strings.Contains(out, "SHM_WRITE_DENIED") {
+		t.Fatalf("required mode did not enforce the policy:\n%s", out)
+	}
+}
+
+// TestExecModeWithoutFlagKeepsLegacyBehaviour is the compatibility guarantee:
+// an invocation without the flag (an administrator's older MCP image, a
+// hand-run wrapper) behaves exactly like the pre-Landlock wrapper.
+func TestExecModeWithoutFlagKeepsLegacyBehaviour(t *testing.T) {
+	requireLandlock(t)
+	shm := writableDevShmCanary(t)
+	out := runWrapped(t, "", `echo probe > "$SHM" && echo SHM_WRITE_OK`, map[string]string{"SHM": shm})
+	if !strings.Contains(out, "SHM_WRITE_OK") {
+		t.Fatalf("a flag-less invocation must not confine the command:\n%s", out)
+	}
+}
+
+// TestExecModeOffSkipsThePolicy pins the operator escape hatch: with off, the
+// same write succeeds, so the flag is wired and not silently ignored.
+func TestExecModeOffSkipsThePolicy(t *testing.T) {
+	requireLandlock(t)
+	shm := writableDevShmCanary(t)
+	out := runWrapped(t, landlockOff, `echo probe > "$SHM" && echo SHM_WRITE_OK`, map[string]string{"SHM": shm})
+	if !strings.Contains(out, "SHM_WRITE_OK") {
+		t.Fatalf("write with the policy off was denied:\n%s", out)
+	}
+}
+
+// TestExecModePolicyIsInheritedByDetachedChild checks the property the policy
+// exists for: a child that leaves the process group and outlives its parent
+// keeps the domain. A retry cannot widen it because the restriction is part of
+// the process, not of the wrapper.
+func TestExecModePolicyIsInheritedByDetachedChild(t *testing.T) {
+	requireLandlock(t)
+	shm := writableDevShmCanary(t)
+	result := writableTmpCanary(t)
+	// Write to a temporary name and rename it into place, so the reader below
+	// never sees a half-written marker.
+	runWrapped(t, landlockEnforce, `
+		setsid bash -c 'sleep 0.3; if echo probe > "$SHM"; then echo WIDENED > "$RESULT.tmp"; else echo STILL_DENIED > "$RESULT.tmp"; fi; mv "$RESULT.tmp" "$RESULT"' </dev/null >/dev/null 2>&1 &
+		echo started
+	`, map[string]string{"SHM": shm, "RESULT": result})
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		body, err := os.ReadFile(result)
+		if err == nil {
+			if strings.TrimSpace(string(body)) != "STILL_DENIED" {
+				t.Fatalf("detached child result = %q, want STILL_DENIED", body)
+			}
+			return
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read the detached child result: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the detached child did not write its result")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// requireLandlock skips where the kernel cannot enforce a policy and fails when
+// the check is explicitly requested with ARTEX_LANDLOCK_TEST=1.
+func requireLandlock(t *testing.T) {
+	t.Helper()
+	if abi := landlock.ABI(); abi < 1 {
+		skipOrFail(t, "Landlock is unavailable on this kernel: %v", landlock.ErrUnsupported)
+	}
+}
+
+// skipOrFail skips an unavailable fixture, but fails when the check was
+// requested explicitly: ARTEX_LANDLOCK_TEST=1 means "this host must be able to
+// run every Landlock check", not "run the ones that happen to work".
+func skipOrFail(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("ARTEX_LANDLOCK_TEST") == "1" {
+		t.Fatalf(format+"; ARTEX_LANDLOCK_TEST=1 requires it", args...)
+	}
+	t.Skipf(format, args...)
+}
+
+// writableDevShmCanary returns a /dev/shm path the test user can write to
+// before the policy is applied, so the denial below is the policy and not the
+// filesystem.
+func writableDevShmCanary(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "artex-exec-wrap-test")
+	if err != nil {
+		skipOrFail(t, "/dev/shm is not writable here: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return filepath.Join(dir, "canary")
+}
+
+// writableTmpCanary returns a not-yet-existing path under /tmp, which the
+// worker policy keeps writable. t.TempDir follows $TMPDIR and may live outside
+// the policy in CI, so the path is built explicitly.
+func writableTmpCanary(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "artex-exec-wrap-test")
+	if err != nil {
+		skipOrFail(t, "no writable /tmp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return filepath.Join(dir, "canary")
+}
+
+// copyWrapper copies the test binary under /tmp (which the worker policy lets
+// execute) and returns the path.
+func copyWrapper(t *testing.T) string {
+	t.Helper()
+	src, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.CreateTemp("/tmp", "artex-exec-wrap-test")
+	if err != nil {
+		skipOrFail(t, "cannot place the wrapper under /tmp: %v", err)
+	}
+	self.Close()
+	t.Cleanup(func() { os.Remove(self.Name()) })
+	binary, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(self.Name(), binary, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// WriteFile keeps the 0600 mode of the file CreateTemp made.
+	if err := os.Chmod(self.Name(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A noexec /tmp would fail the supervisor itself before any policy is
+	// involved; detect that once so the failure is not blamed on the policy.
+	probe := exec.Command(self.Name(), "--landlock=off", "5000", "--", "true")
+	probe.Dir = "/tmp"
+	probe.Env = append(os.Environ(), testMainEnv+"=1")
+	if out, err := probe.CombinedOutput(); err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			skipOrFail(t, "/tmp is not executable for the wrapper fixture: %v", err)
+		}
+		t.Fatalf("wrapper fixture probe failed: %v\n%s", err, out)
+	}
+	return self.Name()
+}
+
+// runWrappedPrepared runs the wrapper copy with args and env.
+func runWrappedPrepared(t *testing.T, args []string, env map[string]string) string {
+	t.Helper()
+	self := copyWrapper(t)
+	cmd := exec.Command(self, args...)
+	cmd.Dir = "/tmp"
+	cmd.Env = []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HOME=/tmp",
+		testMainEnv + "=1",
+	}
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("artex-exec-wrap %v failed: %v\nstdout:\n%s\nstderr:\n%s", args, err, out, stderr.String())
+	}
+	return string(out) + stderr.String()
+}
+
+// runWrapped runs the wrapper with one policy mode and a bash script.
+func runWrapped(t *testing.T, mode, script string, env map[string]string) string {
+	t.Helper()
+	args := []string{}
+	if mode != "" {
+		args = append(args, "--landlock="+mode)
+	}
+	args = append(args, "30000", "--", "bash", "-c", script)
+	return runWrappedPrepared(t, args, env)
+}
+
+// runWrappedArgs runs the wrapper with extra leading flags before the timeout.
+func runWrappedArgs(t *testing.T, flags []string, timeoutMS int, script string, env map[string]string) string {
+	t.Helper()
+	args := append(append([]string{}, flags...), strconv.Itoa(timeoutMS), "--", "bash", "-c", script)
+	return runWrappedPrepared(t, args, env)
+}
+
+// runWrappedRaw returns the combined output and exit code of an invocation that
+// is expected to fail.
+func runWrappedRaw(t *testing.T, args []string) (string, int) {
+	t.Helper()
+	self := copyWrapper(t)
+	cmd := exec.Command(self, args...)
+	cmd.Dir = "/tmp"
+	cmd.Env = append(os.Environ(), testMainEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	code := 0
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		code = exit.ExitCode()
+	} else if err != nil {
+		t.Fatalf("wrapper %v: %v\n%s", args, err, out)
+	}
+	return string(out), code
+}
+
+func TestNoArgsPrintsUsage(t *testing.T) {
+	out, code := runWrappedRaw(t, nil)
+	if code != 2 || !strings.Contains(out, "usage: artex-exec-wrap") || strings.Contains(out, "panic:") {
+		t.Fatalf("no arguments: exit %d\n%s", code, out)
+	}
+}
+
+func TestInvalidDirectoryGrantFailsClosed(t *testing.T) {
+	requireLandlock(t)
+	// TMPDIR can be under a reserved root, which fails argument parsing first.
+	dir, err := os.MkdirTemp("/tmp", "artex-grant-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	file := filepath.Join(dir, "fixture")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("/proc", link); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{file, filepath.Join(file, "child"), filepath.Join(dir, "missing"), link, filepath.Join(link, "sys")}
+	for _, mode := range []string{"enforce", "required"} {
+		for _, path := range paths {
+			out, code := runWrappedRaw(t, []string{"--landlock=" + mode, "--allow-read=" + path, "5000", "--", "true"})
+			if code != 126 || !strings.Contains(out, "refusing to run the command: invalid filesystem grant") {
+				t.Errorf("%s with %s: exit %d\n%s", mode, path, code, out)
+			}
+		}
+	}
+}
+
+// /var/tmp is writable by ordinary users but read-only under the base policy.
+// A default t.TempDir under /tmp would already be writable under both policies.
+func TestExecModeGrantOpensAPath(t *testing.T) {
+	requireLandlock(t)
+	dir, err := os.MkdirTemp("/var/tmp", "artex-grant-test-")
+	if err != nil {
+		skipOrFail(t, "cannot create private grant fixture: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	file := filepath.Join(dir, "data.txt")
+	script := `printf granted > "$FILE" || echo WRITE_DENIED`
+	env := map[string]string{"FILE": file}
+	without := runWrapped(t, landlockRequired, script, env)
+	if _, err := os.Stat(file); !os.IsNotExist(err) || !strings.Contains(without, "WRITE_DENIED") {
+		t.Fatalf("expected denied write without a grant: %v\n%s", err, without)
+	}
+	readOnly := runWrappedArgs(t, []string{"--landlock=required", "--allow-read=" + dir}, 30000, script, env)
+	if _, err := os.Stat(file); !os.IsNotExist(err) || !strings.Contains(readOnly, "WRITE_DENIED") {
+		t.Fatalf("expected denied write with a read-only grant: %v\n%s", err, readOnly)
+	}
+	with := runWrappedArgs(t, []string{"--landlock=required", "--allow-write=" + dir}, 30000, script, env)
+	if data, err := os.ReadFile(file); err != nil || string(data) != "granted" {
+		t.Fatalf("expected write with a directory grant: %v\n%s", err, with)
+	}
+	// A refused path is a runner bug, refused before the policy is built.
+	out, code := runWrappedRaw(t, []string{"--landlock=" + landlockEnforce, "--allow-read=/data/panel", "30000", "--", "true"})
+	if code != 2 || !strings.Contains(out, "may not be granted") {
+		t.Fatalf("refused grant: exit %d\n%s", code, out)
+	}
+}
+
+func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {
+	self := copyWrapper(t)
+	const idA = "11111111111111112222222222222222"
+	const idB = "33333333333333334444444444444444"
+	markerA := writableTmpCanary(t)
+	markerB := writableTmpCanary(t)
+
+	cmdA := exec.Command(self, "--landlock=off", "--exec-id="+idA, "30000", "--", "bash", "-c", `echo partialA; trap '' TERM; touch "$M"; sleep 30`)
+	cmdA.Dir = "/tmp"
+	cmdA.Env = append(os.Environ(), testMainEnv+"=1", "M="+markerA)
+	var outA strings.Builder
+	cmdA.Stdout = &outA
+	cmdA.Stderr = &outA
+	if err := cmdA.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	cmdB := exec.Command(self, "--landlock=off", "--exec-id="+idB, "30000", "--", "bash", "-c", `touch "$M"; sleep 2.5; echo sibling_ok`)
+	cmdB.Dir = "/tmp"
+	cmdB.Env = append(os.Environ(), testMainEnv+"=1", "M="+markerB)
+	var outB strings.Builder
+	cmdB.Stdout = &outB
+	cmdB.Stderr = &outB
+	if err := cmdB.Start(); err != nil {
+		_ = cmdA.Process.Kill()
+		t.Fatal(err)
+	}
+
+	// Wait until both commands have started.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, errA := os.Stat(markerA)
+		_, errB := os.Stat(markerB)
+		if errA == nil && errB == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = cmdA.Process.Kill()
+			_ = cmdB.Process.Kill()
+			t.Fatal("timed out waiting for wrapped commands to start")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	killCmd := exec.Command(self, "--kill-exec", idA)
+	killCmd.Dir = "/tmp"
+	killCmd.Env = append(os.Environ(), testMainEnv+"=1")
+	if kout, err := killCmd.CombinedOutput(); err != nil {
+		_ = cmdA.Process.Kill()
+		_ = cmdB.Process.Kill()
+		t.Fatalf("--kill-exec failed: %v\n%s", err, kout)
+	}
+
+	errA := cmdA.Wait()
+	var exitA *exec.ExitError
+	if !errors.As(errA, &exitA) || exitA.ExitCode() != 143 {
+		t.Fatalf("command A wait = %v, want exit 143; out=%q", errA, outA.String())
+	}
+	if !strings.Contains(outA.String(), "partialA") {
+		t.Fatalf("command A lost partial output: %q", outA.String())
+	}
+
+	if errB := cmdB.Wait(); errB != nil {
+		t.Fatalf("sibling command B failed: %v; out=%q", errB, outB.String())
+	}
+	if !strings.Contains(outB.String(), "sibling_ok") {
+		t.Fatalf("sibling command B output = %q, want sibling_ok", outB.String())
+	}
+}

@@ -121,3 +121,17 @@ func TestSecretEnvCoversCredentialURLs(t *testing.T) {
 		t.Fatalf("a child process still sees the proxy or endpoint credentials:\n%s", out)
 	}
 }
+
+// The OTLP exporter's headers usually carry the collector credential
+// (Authorization=...). telemetry.Init reads them once at startup, so they are
+// startup secrets like the provider keys.
+func TestOTLPHeadersAreStartupSecrets(t *testing.T) {
+	env := withoutSecretEnv([]string{
+		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic czNjcjN0",
+		"OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer t0k3n",
+		"OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example:4318",
+	})
+	if len(env) != 1 || env[0] != "OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.example:4318" {
+		t.Fatalf("environment after sealing = %q, want only the endpoint", env)
+	}
+}

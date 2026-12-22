@@ -1,8 +1,7 @@
 "use client";
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 
-import { EngineCredit } from "@/components/engine-credit";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
@@ -21,7 +20,8 @@ import {
 } from "@/lib/preferences/layout-utils";
 import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
-import { saveTheme, THEME_OPTIONS, type Theme } from "@/lib/preferences/theme";
+import { THEME_PRESET_OPTIONS, type ThemeMode, type ThemePreset } from "@/lib/preferences/theme";
+import { applyThemePreset } from "@/lib/preferences/theme-utils";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 // The preferences panel. It has no button of its own: the sidebar profile menu
@@ -37,6 +37,7 @@ export function LayoutControls({
   readonly side?: "right" | "top";
   readonly children: ReactNode;
 }) {
+  const id = useId();
   const [version, setVersion] = useState("");
   useEffect(() => {
     if (!open || version) return;
@@ -51,8 +52,11 @@ export function LayoutControls({
       })
       .catch(() => setVersion(""));
   }, [open, version]);
-  const theme = usePreferencesStore((s) => s.theme);
-  const setTheme = usePreferencesStore((s) => s.setTheme);
+  const themeMode = usePreferencesStore((s) => s.themeMode);
+  const resolvedThemeMode = usePreferencesStore((s) => s.resolvedThemeMode);
+  const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
+  const themePreset = usePreferencesStore((s) => s.themePreset);
+  const setThemePreset = usePreferencesStore((s) => s.setThemePreset);
   const contentLayout = usePreferencesStore((s) => s.contentLayout);
   const setContentLayout = usePreferencesStore((s) => s.setContentLayout);
   const navbarStyle = usePreferencesStore((s) => s.navbarStyle);
@@ -64,10 +68,16 @@ export function LayoutControls({
   const font = usePreferencesStore((s) => s.font);
   const setFont = usePreferencesStore((s) => s.setFont);
 
-  const onThemeChange = (next: Theme | "") => {
-    if (!next) return;
-    setTheme(next);
-    saveTheme(next);
+  const onThemePresetChange = (preset: ThemePreset) => {
+    applyThemePreset(preset);
+    setThemePreset(preset);
+    void persistPreference("theme_preset", preset);
+  };
+
+  const onThemeModeChange = (mode: ThemeMode | "") => {
+    if (!mode) return;
+    setThemeMode(mode);
+    void persistPreference("theme_mode", mode);
   };
 
   const onContentLayoutChange = (layout: ContentLayout | "") => {
@@ -106,6 +116,8 @@ export function LayoutControls({
   };
 
   const handleRestore = () => {
+    onThemePresetChange(PREFERENCE_DEFAULTS.theme_preset);
+    onThemeModeChange(PREFERENCE_DEFAULTS.theme_mode);
     onContentLayoutChange(PREFERENCE_DEFAULTS.content_layout);
     onNavbarStyleChange(PREFERENCE_DEFAULTS.navbar_style);
     onSidebarStyleChange(PREFERENCE_DEFAULTS.sidebar_variant);
@@ -116,17 +128,30 @@ export function LayoutControls({
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverAnchor asChild>{children}</PopoverAnchor>
-      <PopoverContent side={side} align="end" sideOffset={16} className="max-h-[calc(100svh-1rem)] overflow-y-auto">
+      <PopoverContent
+        side={side}
+        align="end"
+        sideOffset={16}
+        className="max-h-[calc(100svh-1rem)] overflow-y-auto"
+        aria-labelledby={`${id}-title`}
+        aria-describedby={`${id}-description`}
+      >
         <div className="flex flex-col gap-5">
           <div className="space-y-1.5">
-            <h4 className="font-medium text-sm leading-none">{t("Preferences")}</h4>
-            <p className="text-muted-foreground text-xs">{t("Customize your dashboard layout preferences.")}</p>
+            <h4 id={`${id}-title`} className="font-medium text-sm leading-none">
+              {t("Preferences")}
+            </h4>
+            <p id={`${id}-description`} className="text-muted-foreground text-xs">
+              {t("Customize your dashboard layout preferences.")}
+            </p>
           </div>
           <div className="space-y-3 **:data-[slot=toggle-group]:w-full **:data-[slot=toggle-group-item]:flex-1 **:data-[slot=toggle-group-item]:text-xs">
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Language")}</Label>
+              <Label htmlFor={`${id}-language`} className="font-medium text-xs">
+                {t("Language")}
+              </Label>
               <Select value={locale} onValueChange={(v: string) => v && setLocale(v as Locale)}>
-                <SelectTrigger size="sm" className="w-full text-xs" aria-label={t("Language")}>
+                <SelectTrigger id={`${id}-language`} size="sm" className="w-full text-xs">
                   <SelectValue placeholder={t("Language")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -142,9 +167,38 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Fonts")}</Label>
+              <Label htmlFor={`${id}-preset`} className="font-medium text-xs">
+                {t("Theme Preset")}
+              </Label>
+              <Select value={themePreset} onValueChange={onThemePresetChange}>
+                <SelectTrigger id={`${id}-preset`} size="sm" className="w-full text-xs">
+                  <SelectValue placeholder={t("Preset")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {THEME_PRESET_OPTIONS.map((preset) => (
+                      <SelectItem key={preset.value} className="text-xs" value={preset.value}>
+                        <span
+                          className="size-2.5 rounded-full"
+                          style={{
+                            backgroundColor:
+                              (resolvedThemeMode ?? "light") === "dark" ? preset.primary.dark : preset.primary.light,
+                          }}
+                        />
+                        {preset.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1">
+              <Label htmlFor={`${id}-font`} className="font-medium text-xs">
+                {t("Fonts")}
+              </Label>
               <Select value={font} onValueChange={onFontChange}>
-                <SelectTrigger size="sm" className="w-full text-xs">
+                <SelectTrigger id={`${id}-font`} size="sm" className="w-full text-xs">
                   <SelectValue placeholder={t("Select font")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -160,26 +214,36 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Theme")}</Label>
+              <div id={`${id}-mode`} className="select-none font-medium text-xs leading-none">
+                {t("Theme Mode")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-mode`}
                 size="sm"
                 spacing={0}
                 variant="outline"
                 type="single"
-                value={theme}
-                onValueChange={onThemeChange}
+                value={themeMode}
+                onValueChange={onThemeModeChange}
               >
-                {THEME_OPTIONS.map(({ value, label }) => (
-                  <ToggleGroupItem key={value} value={value} aria-label={label}>
-                    {label}
-                  </ToggleGroupItem>
-                ))}
+                <ToggleGroupItem value="light" aria-label={t("Light")}>
+                  {t("Light")}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="dark" aria-label={t("Dark")}>
+                  {t("Dark")}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="system" aria-label={t("System")}>
+                  {t("System")}
+                </ToggleGroupItem>
               </ToggleGroup>
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Page Layout")}</Label>
+              <div id={`${id}-layout`} className="select-none font-medium text-xs leading-none">
+                {t("Page Layout")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-layout`}
                 size="sm"
                 spacing={0}
                 variant="outline"
@@ -197,8 +261,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Navbar Behavior")}</Label>
+              <div id={`${id}-navbar`} className="select-none font-medium text-xs leading-none">
+                {t("Navbar Behavior")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-navbar`}
                 size="sm"
                 spacing={0}
                 variant="outline"
@@ -216,8 +283,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Sidebar Style")}</Label>
+              <div id={`${id}-sidebar`} className="select-none font-medium text-xs leading-none">
+                {t("Sidebar Style")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-sidebar`}
                 size="sm"
                 spacing={0}
                 variant="outline"
@@ -238,8 +308,11 @@ export function LayoutControls({
             </div>
 
             <div className="space-y-1">
-              <Label className="font-medium text-xs">{t("Sidebar Collapse Mode")}</Label>
+              <div id={`${id}-collapse`} className="select-none font-medium text-xs leading-none">
+                {t("Sidebar Collapse Mode")}
+              </div>
               <ToggleGroup
+                aria-labelledby={`${id}-collapse`}
                 size="sm"
                 spacing={0}
                 variant="outline"
@@ -260,9 +333,8 @@ export function LayoutControls({
               {t("Restore Defaults")}
             </Button>
           </div>
-          <EngineCredit className="border-t pt-3 text-center" />
           {version && (
-            <p className="text-center font-medium text-muted-foreground text-xs tabular-nums">
+            <p className="border-t pt-3 text-center font-medium text-muted-foreground text-xs tabular-nums">
               {t("Version · {version}", { version })}
             </p>
           )}

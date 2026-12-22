@@ -170,6 +170,8 @@ spec:
               value: {{ .Values.sandbox.worker.cpuLimit | quote }}
             - name: ARTEX_KUBE_WORKER_MEMORY_LIMIT
               value: {{ .Values.sandbox.worker.memoryLimit | quote }}
+            - name: ARTEX_LANDLOCK
+              value: {{ .Values.sandbox.landlock | default "enforce" | quote }}
             - name: ARTEX_KUBE_DNS_NAMESPACE
               value: {{ .Values.sandbox.dns.namespace | quote }}
             - name: ARTEX_KUBE_DNS_LABELS

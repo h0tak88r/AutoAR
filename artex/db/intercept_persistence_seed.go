@@ -48,3 +48,23 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
 	}
 	return d.SetSetting("intercept_persistence_rules_v1", "done")
 }
+
+// seedFindingStatusApprovalRule installs the operator approval for agent-driven
+// triage changes. Its own one-shot flag ensures existing databases that already
+// completed the persistence v1 seed receive this newer rule exactly once.
+func (d *DB) seedFindingStatusApprovalRule() error {
+	const flag = "intercept_finding_status_rule_v1"
+	if v, _, _ := d.GetSetting(flag); v == "done" {
+		return nil
+	}
+	const name = "[built-in] Finding triage status change"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 95, 'tool_name', 'regex', '^set_finding_status$', 'ask', $2, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		name, "Approval needed: the agent asks to change the triage status of one or more findings. Approve only if the findings and requested disposition are correct.",
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", name, err)
+	}
+	return d.SetSetting(flag, "done")
+}

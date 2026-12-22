@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/Autumn-27/artex/internal/clihelp"
 	"io"
 	"os"
 
@@ -31,15 +32,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	limits := exportverify.DefaultLimits()
 	fs := flag.NewFlagSet("artex-evidence-verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	expected := fs.String("sha256", "", "SHA-256 of the ZIP the sender gave you through a channel you trust")
-	asJSON := fs.Bool("json", false, "print the result as JSON")
-	requireBindings := fs.Bool("require-bindings", false, "exit 3 when the export binds no traffic")
-	fs.Int64Var(&limits.MaxArchiveBytes, "max-archive-bytes", limits.MaxArchiveBytes, "refuse a ZIP file larger than this")
-	fs.IntVar(&limits.MaxEntries, "max-entries", limits.MaxEntries, fmt.Sprintf("refuse a ZIP with more entries than this (at most %d)", exportverify.MaxEntriesCeiling))
-	fs.Int64Var(&limits.MaxManifestBytes, "max-manifest-bytes", limits.MaxManifestBytes, "fail a binding whose manifest.json is larger than this")
-	fs.Int64Var(&limits.MaxExpandedBytes, "max-expanded-bytes", limits.MaxExpandedBytes, "refuse a ZIP whose entries expand past this in total")
+	expected := fs.String("sha256", "", clihelp.T("SHA-256 of the ZIP the sender gave you through a channel you trust", "SHA-256 dari ZIP yang diberikan pengirim melalui kanal yang Anda percayai"))
+	asJSON := fs.Bool("json", false, clihelp.T("print the result as JSON", "cetak hasil sebagai JSON"))
+	requireBindings := fs.Bool("require-bindings", false, clihelp.T("exit 3 when the export binds no traffic", "keluar dengan kode 3 jika ekspor tidak mengikat trafik apa pun"))
+	fs.Int64Var(&limits.MaxArchiveBytes, "max-archive-bytes", limits.MaxArchiveBytes, clihelp.T("refuse a ZIP file larger than this", "tolak berkas ZIP yang lebih besar dari nilai ini"))
+	fs.IntVar(&limits.MaxEntries, "max-entries", limits.MaxEntries, fmt.Sprintf(clihelp.T("refuse a ZIP with more entries than this (at most %d)", "tolak ZIP dengan entri lebih banyak dari nilai ini (maksimum %d)"), exportverify.MaxEntriesCeiling))
+	fs.Int64Var(&limits.MaxManifestBytes, "max-manifest-bytes", limits.MaxManifestBytes, clihelp.T("fail a binding whose manifest.json is larger than this", "gagalkan binding dengan manifest.json lebih besar dari nilai ini"))
+	fs.Int64Var(&limits.MaxExpandedBytes, "max-expanded-bytes", limits.MaxExpandedBytes, clihelp.T("refuse a ZIP whose entries expand past this in total", "tolak ZIP yang total ukuran entri setelah ekspansi melebihi nilai ini"))
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: artex-evidence-verify [flags] findings.zip")
+		fmt.Fprintln(stderr, clihelp.T("usage: artex-evidence-verify [flags] findings.zip", "penggunaan: artex-evidence-verify [flags] findings.zip"))
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {

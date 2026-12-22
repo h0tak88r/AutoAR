@@ -42,6 +42,14 @@ images:
     repository: ghcr.io/baarai/artex-egress-proxy
     tag: ""
     digest: ""
+  # World model sidecar, used only with jepa.enabled. Releases publish it from
+  # the first one that has the sidecar, and images.tag applies. For an older
+  # tag or your own build of Dockerfile.jepa, set a repository the nodes can
+  # pull from and a tag or digest here.
+  jepa:
+    repository: ghcr.io/baarai/artex-jepa
+    tag: ""
+    digest: ""
   pullPolicy: IfNotPresent
   # Pull secrets for the panel, runner and PostgreSQL pods. Task pods get none
   # (the admission policies refuse them): nodes must pull the worker and proxy
@@ -53,6 +61,8 @@ images:
 #   POSTGRES_PASSWORD   database password (bundled or external database)
 #   ARTEX_RUNNER_TOKEN  token the panel sends to the runner
 #   ANTHROPIC_API_KEY, OPENAI_API_KEY, ARTEX_SECRET_KEY  optional
+#   ARTEX_JEPA_TOKEN    with jepa.enabled: token the panel sends to the world
+#                       model sidecar (at least 16 characters)
 # Pods read it at start: restart them after a change.
 existingSecret: ""
 
@@ -95,10 +105,52 @@ runner:
   nodeSelector: {}
   tolerations: []
 
+# Optional world model sidecar (artex-jepa, docs/jepa.md): a scorer the panel
+# asks about the traffic its recording proxy captured for a task. Only the
+# panel reaches it, on 8790, and it reaches nothing. It runs on the panel's
+# node. Needs ARTEX_JEPA_TOKEN in existingSecret, images.jepa and
+# persistence.jepa. It starts untrained and the panel acts on nothing until a
+# model is trained on recorded transitions, or weights are downloaded.
+jepa:
+  enabled: false
+  # ARTEX_JEPA_MODE of the panel: shadow (compare only, act on nothing) or
+  # active (advisory hints and held WebFetch calls).
+  mode: shadow
+  # ARTEX_JEPA_RECORD of the panel: keep the transition archive the trainer
+  # reads, under /app/data/jepa.
+  record: true
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 2Gi
+  # Optional published checkpoint to start from. Both empty: nothing is
+  # downloaded. Both set: a one-off Job downloads url (https, port 443, at
+  # most 512 MiB) and installs it on the checkpoint volume only once its
+  # SHA-256 is sha256; the sidecar waits for the file before it starts. The
+  # Job runs in a pod of its own, with its own NetworkPolicy (DNS and TCP 443
+  # on public addresses only: no private, cluster or metadata address, so a
+  # checkpoint on a private address is out of its reach): the sidecar still
+  # reaches nothing. A checkpoint that is already on the volume is kept. The
+  # URL shows in the Job: no signed or secret URL.
+  weights:
+    url: ""
+    sha256: ""
+
 sandbox:
   # Optional RuntimeClass for task pods (gvisor, kata, ...). Its scheduling
   # (node selector, tolerations) is allowed on task pods.
   runtimeClassName: ""
+  # Worker filesystem policy (Linux Landlock, docs/SANDBOX.md). enforce (the
+  # default) confines every agent command and degrades to running it unconfined,
+  # with a warning on stderr, on a node whose kernel or runtime cannot enforce
+  # it; required fails such an exec closed with exit 126; off disables the
+  # policy. Nodes usually share a kernel version, but a mixed-version cluster or
+  # a RuntimeClass such as gvisor can differ per node, so the worker pod, not the
+  # runner, decides.
+  landlock: enforce
   # Name of the cluster's globalDefault PriorityClass, if it has one: the
   # Priority admission plugin adds it to task pods.
   globalDefaultPriorityClass: ""
@@ -159,6 +211,13 @@ persistence:
     size: 20Gi
     storageClass: ""
     accessMode: ReadWriteOnce
+  # Checkpoint of the world model sidecar (/data/jepa, read-only in its pod).
+  # Created only with jepa.enabled. Training or jepa.weights writes it: see
+  # docs/jepa.md.
+  jepa:
+    existingClaim: ""
+    size: 1Gi
+    storageClass: ""
 
 postgres:
   # Bundled single-instance PostgreSQL. Set false to use an external database

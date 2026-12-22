@@ -6,40 +6,15 @@ import (
 	"time"
 )
 
-// HuntRun is how far a hunt got since it was last stopped by a limit.
-type HuntRun struct {
-	Checks int // checks the planner or a person added
-	Idle   int // checks that finished after the last new fact, finding or coverage cell
-}
-
 // EndNote is the metadata of the activity a limit wrote when it ended a hunt. A
 // person who starts that hunt again gives it a fresh allowance.
 var EndNote = json.RawMessage(`{"hunt_end":true}`)
 
-func (s *ExplorationStore) HuntRun(ctx context.Context) (HuntRun, error) {
-	var out HuntRun
-	err := s.db.QueryRowContext(ctx, `
-WITH since AS (
-  SELECT COALESCE(max(created_at),'-infinity') AS at FROM activity WHERE exploration_id=$1 AND worker='system' AND metadata @> $2
-), result AS (
-  SELECT GREATEST((SELECT at FROM since),
-    (SELECT max(created_at) FROM exploration_nodes WHERE exploration_id=$1 AND kind IN ('fact','finding') AND COALESCE(origin,'')<>'planner'),
-    (SELECT max(first) FROM (SELECT min(h.recorded_at) AS first FROM coverage_ledger_history h JOIN tasks t ON t.id=h.task_id
-       WHERE t.exploration_id=$1 GROUP BY h.surface,h.risk_area) c)) AS at
-)
-SELECT count(*) FILTER (WHERE created_at>(SELECT at FROM since)),
-       count(*) FILTER (WHERE state IN ('done','exhausted','blocked','stopped') AND completed_at>(SELECT at FROM result))
-FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent'`, s.expID, string(EndNote)).Scan(&out.Checks, &out.Idle)
-	return out, err
-}
-
-// OpenPersonWork counts what of the hunt waits for a person: checks stopped for
-// one and approvals nobody decided yet.
-func (s *ExplorationStore) OpenPersonWork(ctx context.Context) (int, error) {
+// ChecksOfRun counts the checks that were added since a limit last ended the hunt.
+func (s *ExplorationStore) ChecksOfRun(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT
-  (SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent' AND state='paused')
-+ (SELECT count(*) FROM intercept_pending p JOIN tasks t ON t.id::text=p.task_id::text WHERE t.exploration_id=$1 AND p.status='pending')`, s.expID).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent'
+AND created_at>(SELECT COALESCE(max(created_at),'-infinity') FROM activity WHERE exploration_id=$1 AND worker='system' AND metadata @> $2)`, s.expID, string(EndNote)).Scan(&n)
 	return n, err
 }
 

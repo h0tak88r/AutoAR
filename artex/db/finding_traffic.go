@@ -423,6 +423,7 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	// ("High" -> "high"): the severity counters and the min_severity filter of
 	// the notification channels compare it exactly.
 	in.Severity = strings.ToLower(strings.TrimSpace(in.Severity))
+	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
@@ -705,24 +706,6 @@ ORDER BY b.position, b.id`, findingID)
 }
 
 func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, report string, version *int64) (n int64, err error) {
-	return d.SaveFindingReport(ctx, nodeID, report, version, nil)
-}
-
-// FindingVerdict is what SaveFindingReport stores with a report.
-type FindingVerdict struct {
-	Status  string
-	PoE     int
-	Note    string
-	Lead    bool  // the report is the one of a lead
-	ProofID int64 // the bound exchange the report quotes, 0 = none
-}
-
-// SaveFindingReport stores a report and, when given, its verdict in one step. A
-// report without its verdict would look finished and never be judged again.
-func (d *DB) SaveFindingReport(ctx context.Context, nodeID int64, report string, version *int64, v *FindingVerdict) (n int64, err error) {
-	if v != nil && (!ValidVerificationStatus(v.Status) || v.PoE < 0 || v.PoE > 4) {
-		return 0, fmt.Errorf("invalid verdict %q with POE level %d", v.Status, v.PoE)
-	}
 	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
 		var id int64
 		if err := tx.QueryRow(`SELECT id FROM findings WHERE node_id=$1`, nodeID).Scan(&id); err != nil {
@@ -738,11 +721,7 @@ func (d *DB) SaveFindingReport(ctx context.Context, nodeID int64, report string,
 		if err != nil {
 			return err
 		}
-		if n, err = res.RowsAffected(); err != nil || v == nil {
-			return err
-		}
-		_, err = tx.Exec(`UPDATE findings SET verification_status=$2, poe_level=$3, verification_note=$4, report_lead=$5, report_proof_id=NULLIF($6::bigint, 0) WHERE id=$1`,
-			id, v.Status, v.PoE, v.Note, v.Lead, v.ProofID)
+		n, err = res.RowsAffected()
 		return err
 	})
 	return

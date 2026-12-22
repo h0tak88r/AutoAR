@@ -20,6 +20,7 @@ import (
 type SandboxClient interface {
 	Health(ctx context.Context) (sandbox.HealthResponse, error)
 	Exec(ctx context.Context, taskID string, req sandbox.ExecRequest) (sandbox.ExecResponse, error)
+	CancelExec(ctx context.Context, taskID, execID string) error
 	Kill(ctx context.Context, taskID string) (sandbox.KillResponse, error)
 	Delete(ctx context.Context, taskID string) (sandbox.DeleteResponse, error)
 }
@@ -31,7 +32,14 @@ func (s *Server) pauseTaskForSandboxFailure(taskID string, runnerErr error) {
 	if !ok {
 		return
 	}
-	log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
+	if errors.Is(runnerErr, context.DeadlineExceeded) {
+		// A runner transport timeout says nothing about the task deadline:
+		// the caller skips this callback once the task context is done, so a
+		// deadline from the runner means the runner is unavailable.
+		log.Printf("[sandbox] runner transport timeout for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
+	} else {
+		log.Printf("[sandbox] runner unavailable for task %s (%v): pausing task (no local fallback)", taskID, runnerErr)
+	}
 	if _, err := s.applyTaskControlWithCause(task, "pause", agent.AbortSandboxUnavailable); err != nil {
 		log.Printf("[sandbox] task %s pause: %v", taskID, err)
 	}

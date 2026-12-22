@@ -1,0 +1,235 @@
+{{/* Pod of the Job that downloads jepa.weights. */}}
+{{- define "artex.jepaFetchPod" -}}
+{{- $full := include "artex.fullname" . -}}
+metadata:
+  labels:
+    {{- include "artex.labels" (list . "jepa-fetch") | nindent 4 }}
+spec:
+  {{- with include "artex.pullSecrets" . }}{{ . | nindent 2 }}{{ end }}
+  restartPolicy: Never
+  serviceAccountName: {{ $full }}-jepa
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsUser: 10002
+    runAsGroup: 10002
+    runAsNonRoot: true
+    fsGroup: 10002
+    seccompProfile:
+      type: RuntimeDefault
+  # On the node of the panel, where the sidecar runs: the checkpoint claim may
+  # be ReadWriteOnce.
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              {{- include "artex.selector" (list . "panel") | nindent 14 }}
+  containers:
+    - name: fetch
+      image: {{ include "artex.image" (list . .Values.images.jepa) | quote }}
+      imagePullPolicy: {{ .Values.images.pullPolicy }}
+      # https only, redirects included, at most 512 MiB, and the file is
+      # installed only once its SHA-256 matches. A checkpoint that is already
+      # on the volume is kept.
+      command: ["python", "-m", "jepa_service.fetch_weights"]
+      args:
+        - --url
+        - {{ .Values.jepa.weights.url | quote }}
+        - --sha256
+        - {{ .Values.jepa.weights.sha256 | quote }}
+        - --out
+        - /data/jepa/model.safetensors
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+      volumeMounts:
+        - name: checkpoint
+          mountPath: /data/jepa
+  volumes:
+    - name: checkpoint
+      persistentVolumeClaim:
+        claimName: {{ .Values.persistence.jepa.existingClaim | default (printf "%s-jepa" $full) }}
+{{- end -}}
+
+{{- if .Values.jepa.enabled }}
+{{- $full := include "artex.fullname" . }}
+{{- $weights := include "artex.jepaWeights" . }}
+# Optional world model sidecar (docs/jepa.md). Only the panel calls it; it
+# calls nothing, the Kubernetes API included.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $full }}-jepa
+  labels:
+    {{- include "artex.labels" (list . "jepa") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $full }}-jepa
+  labels:
+    {{- include "artex.labels" (list . "jepa") | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "artex.selector" (list . "jepa") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8790
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $full }}-jepa
+  labels:
+    {{- include "artex.labels" (list . "jepa") | nindent 4 }}
+spec:
+  # The checkpoint volume may be ReadWriteOnce: never two pods at once.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "artex.selector" (list . "jepa") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "artex.labels" (list . "jepa") | nindent 8 }}
+    spec:
+      {{- with include "artex.pullSecrets" . }}{{ . | nindent 6 }}{{ end }}
+      serviceAccountName: {{ $full }}-jepa
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        # The user of Dockerfile.jepa. fsGroup makes a checkpoint that the
+        # trainer wrote as root readable to it.
+        runAsUser: 10002
+        runAsGroup: 10002
+        runAsNonRoot: true
+        fsGroup: 10002
+        seccompProfile:
+          type: RuntimeDefault
+      # On the panel's node: each call has a deadline of a few milliseconds,
+      # and the trainer mounts the panel's data claim and this checkpoint
+      # claim together.
+      affinity:
+        podAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "artex.selector" (list . "panel") | nindent 18 }}
+      {{- if $weights }}
+      # jepa.weights: the Job below installs the checkpoint. The sidecar never
+      # downloads anything: this only waits for the file, so that the service
+      # starts with the weights loaded.
+      initContainers:
+        - name: wait-for-weights
+          image: {{ include "artex.image" (list . .Values.images.jepa) | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["sh", "-c", "until [ -f /data/jepa/model.safetensors ]; do sleep 2; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          volumeMounts:
+            - name: checkpoint
+              mountPath: /data/jepa
+              readOnly: true
+      {{- end }}
+      containers:
+        - name: jepa
+          image: {{ include "artex.image" (list . .Values.images.jepa) | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ARTEX_JEPA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "artex.secretName" . }}
+                  key: ARTEX_JEPA_TOKEN
+          ports:
+            - name: http
+              containerPort: 8790
+          # A TCP check: every HTTP route, health included, needs the token.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.jepa.resources | nindent 12 }}
+          volumeMounts:
+            - name: checkpoint
+              mountPath: /data/jepa
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: checkpoint
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.jepa.existingClaim | default (printf "%s-jepa" $full) }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- if not .Values.persistence.jepa.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $full }}-jepa
+  labels:
+    {{- include "artex.labels" (list . "jepa") | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.persistence.jepa.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.jepa.size }}
+{{- end }}
+{{- if $weights }}
+---
+# One-off download of jepa.weights, in a pod of its own: its NetworkPolicy
+# (networkpolicy.yaml) lets it reach DNS and TCP 443, and the sidecar keeps
+# none of that. A Job's pod cannot be changed, so the name carries a digest of
+# it: other weights or another image make a new Job, and Helm removes this one.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $full }}-jepa-fetch-{{ include "artex.jepaFetchPod" . | sha256sum | trunc 8 }}
+  labels:
+    {{- include "artex.labels" (list . "jepa-fetch") | nindent 4 }}
+spec:
+  backoffLimit: 3
+  template:
+    {{- include "artex.jepaFetchPod" . | nindent 4 }}
+{{- end }}
+{{- end }}

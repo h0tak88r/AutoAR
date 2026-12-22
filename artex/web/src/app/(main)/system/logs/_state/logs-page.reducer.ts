@@ -62,7 +62,25 @@ function withLines(state: LogsPageState, lines: LogLine[], historyHasMore?: bool
   return { ...state, lines, beforeId, hasMore };
 }
 
-function appendLive(state: LogsPageState, fresh: LogLine[]): LogsPageState {
+function appendLive(state: LogsPageState, incoming: LogLine[]): LogsPageState {
+  if (state.paused || !incoming.length) return state;
+  const seenSeq = new Set<number>();
+  const seenIds = new Set<number>();
+  for (const line of state.lines) {
+    seenSeq.add(line.seq);
+    if (line.db_id) seenIds.add(line.db_id);
+  }
+  const fresh: LogLine[] = [];
+  for (const line of incoming) {
+    // Persisted history uses synthetic seq values. A replay can carry the same
+    // row with its original seq, so compare persisted IDs as well.
+    if (seenSeq.has(line.seq) || (line.db_id && seenIds.has(line.db_id))) continue;
+    seenSeq.add(line.seq);
+    if (line.db_id) seenIds.add(line.db_id);
+    fresh.push(line);
+  }
+  if (!fresh.length) return state;
+
   // A user can load older rows before the live tail reaches its limit.
   const limit = state.historyLoaded ? HISTORY_LINES_MAX : LIVE_LINES_MAX;
   const merged = state.lines.concat(fresh);
@@ -91,19 +109,9 @@ export function logsPageReducer(state: LogsPageState, action: LogsPageAction): L
     case "linesReplaced":
       return withLines({ ...state, historyLoaded: false }, action.lines, true);
     case "lineReceived":
-      if (state.paused || state.lines.some((line) => line.seq === action.line.seq)) return state;
       return appendLive(state, [action.line]);
-    case "linesReceived": {
-      if (state.paused || !action.lines.length) return state;
-      const seen = new Set(state.lines.map((line) => line.seq));
-      const fresh: LogLine[] = [];
-      for (const line of action.lines) {
-        if (seen.has(line.seq)) continue;
-        seen.add(line.seq);
-        fresh.push(line);
-      }
-      return fresh.length ? appendLive(state, fresh) : state;
-    }
+    case "linesReceived":
+      return appendLive(state, action.lines);
     case "olderLoaded": {
       if (!action.items.length || state.lines.length >= HISTORY_LINES_MAX) return setSlice(state, "hasMore", false);
       return withLines({ ...state, historyLoaded: true }, prependOlder(state.lines, action.items), action.hasMore);

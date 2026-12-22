@@ -17,10 +17,7 @@ import {
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
-import { useCurrentUser } from "@/hooks/use-current-user";
 import { t } from "@/i18n";
-import { withBasePath } from "@/lib/base-path";
-import { canOpen } from "@/lib/roles";
 import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 
@@ -71,6 +68,12 @@ function getAvailableItems(items: SearchItem[]) {
   return items.filter((item) => !item.disabled && !item.url.includes("coming-soon"));
 }
 
+const recommendations = getAvailableItems(searchItems);
+
+function isSearchShortcut(e: KeyboardEvent) {
+  return e.key === "j" && (e.metaKey || e.ctrlKey) && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229;
+}
+
 function groupBy(items: SearchItem[]) {
   const groups = [...new Set(items.map((item) => item.group))];
   return groups.map((group) => ({
@@ -79,20 +82,20 @@ function groupBy(items: SearchItem[]) {
   }));
 }
 
-// trigger={false} leaves out the button; the keyboard shortcut still works.
-export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
-  const { role } = useCurrentUser();
-  const items = getAvailableItems(searchItems).filter((item) => canOpen(item.url, role));
+export function SearchDialog() {
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const router = useRouter();
 
   React.useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === "j" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        setOpen((prev) => !prev);
+      if (!isSearchShortcut(e) || e.repeat) return;
+      const target = e.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.matches("input, textarea, select"))) {
+        return;
       }
+      e.preventDefault();
+      setOpen(true);
     };
     document.addEventListener("keydown", down);
     return () => document.removeEventListener("keydown", down);
@@ -107,7 +110,7 @@ export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
     if (item.disabled) return;
     handleOpenChange(false);
     if (item.newTab) {
-      window.open(withBasePath(item.url), "_blank", "noopener,noreferrer");
+      window.open(item.url, "_blank", "noopener,noreferrer");
     } else {
       router.push(item.url);
     }
@@ -137,25 +140,30 @@ export function SearchDialog({ trigger = true }: { trigger?: boolean }) {
 
   return (
     <>
-      {trigger && (
-        <Button
-          onClick={() => handleOpenChange(true)}
-          variant="link"
-          className="px-0! font-normal text-muted-foreground hover:no-underline"
-        >
-          <Search data-icon="inline-start" />
-          {t("Search")}
-          <kbd className="inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
-            <span className="text-xs">⌘</span>J
-          </kbd>
-        </Button>
-      )}
+      <Button
+        onClick={() => handleOpenChange(true)}
+        variant="link"
+        className="px-0! font-normal text-muted-foreground hover:no-underline"
+      >
+        <Search data-icon="inline-start" />
+        {t("Search")}
+        <kbd className="inline-flex h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-medium text-[10px]">
+          <span className="text-xs">⌘</span>J
+        </kbd>
+      </Button>
       <CommandDialog open={open} onOpenChange={handleOpenChange}>
-        <Command>
+        <Command
+          onKeyDown={(e) => {
+            // Handle the shortcut before cmdk uses Ctrl+J to move the selection.
+            if (!isSearchShortcut(e.nativeEvent)) return;
+            e.preventDefault();
+            if (!e.repeat) handleOpenChange(false);
+          }}
+        >
           <CommandInput placeholder={t("Search dashboards, users, and more…")} value={query} onValueChange={setQuery} />
           <CommandList>
             <CommandEmpty>{t("No results found.")}</CommandEmpty>
-            {renderGroups(items)}
+            {query ? renderGroups(searchItems) : renderGroups(recommendations)}
           </CommandList>
         </Command>
       </CommandDialog>

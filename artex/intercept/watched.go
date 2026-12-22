@@ -1,8 +1,6 @@
 package intercept
 
 import (
-	"context"
-	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -104,42 +102,6 @@ func (i *Interceptor) guardDecides(toolName string) (hosts, urls bool) {
 	i.mu.RUnlock()
 	hosts = guarded != nil && slices.Contains(networkTools, toolName) && guarded()
 	return hosts, hosts && watched != nil && watched()
-}
-
-// ReleaseTurns gives back the write leases of the run on ctx: when it ends, and before
-// a call waits for a person. Others need them, and the call takes them again when it runs.
-func ReleaseTurns(ctx context.Context) {
-	if a, ok := StatefulActorFromContext(ctx); ok {
-		StatefulGuardFromContext(ctx).ReleaseIntent(a.TaskID, a.IntentID)
-	}
-}
-
-var (
-	// Values that are sent to a host and name others: headers, bodies and URLs in
-	// a parameter, on a command line or in a script.
-	sentValueRe = regexp.MustCompile(`(?:^|\s)(?:-H|--header|--referer|-d|--data[\w-]*|--json|-F|--form[\w-]*)[\s=]*(?:\$?'[^']*'|"(?:[^"\\]|\\.)*"|\S+)` +
-		`|(?:^|\s)-e[\s=]*["']?https?://[^\s"']+["']?` +
-		`|(?i)["'](?:origin|referer|x-forwarded-host|x-forwarded-for|x-original-url|x-host|forwarded)["']\s*[:,=]\s*["'][^"'\n]*["']`)
-	sentURLRe = regexp.MustCompile(`([?&][\w.\[\]-]+=)(?i:https?:)?//[^\s"'&]*`)
-)
-
-// addressed is a Bash call without the values it only sends, so that the hosts read
-// from it are the ones it talks to.
-func addressed(toolName string, input []byte) []byte {
-	if toolName != "Bash" {
-		return input
-	}
-	var in struct {
-		Command string `json:"command"`
-	}
-	if json.Unmarshal(input, &in) != nil {
-		return input
-	}
-	in.Command = sentURLRe.ReplaceAllString(sentValueRe.ReplaceAllString(in.Command, " "), "$1")
-	if out, err := json.Marshal(in); err == nil && len(ExtractTargets(toolName, out)) > 0 {
-		return out
-	}
-	return input
 }
 
 // rulesFor is rules without those the proxy makes unnecessary for toolName. A rule

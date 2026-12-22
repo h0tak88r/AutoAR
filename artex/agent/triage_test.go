@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -306,5 +307,15 @@ func TestSetTriageMinConfidenceZeroRestoresDefault(t *testing.T) {
 	}
 	if !triageDuplicateHit(DuplicateAnswer{DuplicateOf: 5, Confidence: 0.5}) {
 		t.Fatal("0.5 must hit at the restored default")
+	}
+}
+
+func TestTriageFirstLineRespectsUTF8RuneBoundary(t *testing.T) {
+	line := triageFirstLine([]byte(strings.Repeat("a", 199) + "€tail"))
+	if !utf8.ValidString(line) {
+		t.Fatalf("triageFirstLine produced invalid UTF-8: %q", line)
+	}
+	if line != strings.Repeat("a", 199) {
+		t.Fatalf("got %d bytes (%q), want 199 ASCII bytes", len(line), line)
 	}
 }

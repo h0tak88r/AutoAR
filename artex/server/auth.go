@@ -103,6 +103,19 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err == nil {
+		// keyDir is enforced 0700 above, but an existing key file may predate
+		// this check (restored from a backup, copied by hand) and still be
+		// group- or world-readable: tighten it to 0600 before using it.
+		// An owner-only file (0400 on a read-only mount, say) is already
+		// safe, and chmod would fail there with EROFS, so only change the
+		// mode when it actually exposes the key.
+		if fi, statErr := os.Stat(path); statErr != nil {
+			return nil, fmt.Errorf("stat jwt key: %w", statErr)
+		} else if perm := fi.Mode().Perm(); perm&0o077 != 0 || perm&0o400 == 0 {
+			if err := os.Chmod(path, 0o600); err != nil {
+				return nil, fmt.Errorf("chmod jwt key: %w", err)
+			}
+		}
 		key := strings.TrimSpace(string(data))
 		if len(key) < 32 {
 			return nil, fmt.Errorf("jwt key %s is shorter than 32 bytes; fix or remove it (it is never overwritten)", path)

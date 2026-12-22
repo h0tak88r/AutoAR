@@ -3,12 +3,15 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -166,4 +169,170 @@ func tailEgressLogN(dataDir, taskID string, maxEntries int) (written bool, size 
 		truncated = true
 	}
 	return
+}
+
+// egressAuditCursor tracks how much of one task's egress.jsonl has been read.
+// A cursor that first observes an existing file starts at its current end, so
+// a server restart never replays old audit lines as fresh target-health
+// failures. If the file was absent when first polled, it is a newly created
+// live log: it is read from offset zero as soon as the proxy creates it.
+type egressAuditCursor struct {
+	offset      int64
+	info        os.FileInfo
+	initialized bool
+	pendingNew  bool
+	// discard skips the rest of an oversized line whose prefix was already
+	// consumed, until its terminating newline, so a later suffix is never parsed.
+	discard bool
+}
+
+// newStartupEgressCursor captures the current end of an existing audit log
+// before a restored/startup task runs, so its first scan skips only history
+// that existed at startup and still reads every new record. A log absent at
+// startup stays pendingNew and is read from offset zero when created.
+func newStartupEgressCursor(dataDir, taskID string) *egressAuditCursor {
+	cur := &egressAuditCursor{}
+	if strings.TrimSpace(dataDir) == "" || strings.TrimSpace(taskID) == "" {
+		return cur
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return cur
+	}
+	defer root.Close()
+	rel := filepath.Join("egress-audit", taskID, "egress.jsonl")
+	lfi, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			cur.pendingNew = true
+		}
+		return cur
+	}
+	if !lfi.Mode().IsRegular() {
+		return cur
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return cur
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return cur
+	}
+	cur.info = fi
+	cur.offset = fi.Size()
+	cur.initialized = true
+	return cur
+}
+
+// readNewEgressLog reads complete JSONL records appended to
+// <dataDir>/egress-audit/<taskID>/egress.jsonl since cur.offset. A partial
+// trailing line stays unread until its newline arrives. The audit subtree is
+// writable by the worker container user, so the same Lstat + os.Root rules as
+// tailEgressLogN apply: links and non-regular files are refused.
+func readNewEgressLog(dataDir, taskID string, cur *egressAuditCursor) ([]sandbox.EgressLogEntry, error) {
+	if cur == nil {
+		return nil, errors.New("nil egress audit cursor")
+	}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	rel := filepath.Join("egress-audit", taskID, "egress.jsonl")
+	lfi, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// Known absent before any record: when the proxy creates this file,
+			// read it from offset zero instead of skipping the first poll window.
+			cur.initialized = false
+			cur.pendingNew = true
+			cur.offset = 0
+			cur.info = nil
+			cur.discard = false
+		}
+		return nil, err
+	}
+	if !lfi.Mode().IsRegular() {
+		return nil, errors.New("egress audit is not a regular file")
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("egress audit is not a regular file")
+	}
+	if !cur.initialized || cur.info == nil || !os.SameFile(cur.info, fi) || fi.Size() < cur.offset {
+		if cur.pendingNew || (cur.initialized && (cur.info == nil || !os.SameFile(cur.info, fi) || fi.Size() < cur.offset)) {
+			cur.offset = 0
+		} else {
+			// Existing historical file at startup: suppress records written before
+			// this reader existed.
+			cur.offset = fi.Size()
+		}
+		cur.discard = false
+		cur.info = fi
+		cur.initialized = true
+		cur.pendingNew = false
+		if cur.offset >= fi.Size() {
+			return nil, nil
+		}
+	}
+	cur.info = fi
+	if fi.Size() == cur.offset {
+		return nil, nil
+	}
+	if _, err := f.Seek(cur.offset, io.SeekStart); err != nil {
+		return nil, err
+	}
+	const maxScan = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(f, maxScan))
+	if err != nil {
+		return nil, err
+	}
+	if cur.discard {
+		i := bytes.IndexByte(raw, '\n')
+		if i < 0 {
+			cur.offset += int64(len(raw))
+			return nil, nil
+		}
+		cur.offset += int64(i + 1)
+		cur.discard = false
+		raw = raw[i+1:]
+	}
+	var entries []sandbox.EgressLogEntry
+	consumed := 0
+	for {
+		i := bytes.IndexByte(raw[consumed:], '\n')
+		if i < 0 {
+			break
+		}
+		line := raw[consumed : consumed+i]
+		consumed += i + 1
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var e sandbox.EgressLogEntry
+		if json.Unmarshal(line, &e) != nil {
+			continue
+		}
+		entries = append(entries, e)
+	}
+	if consumed == 0 && len(raw) == maxScan {
+		// A single line longer than the scan window must not stall the cursor
+		// forever: skip the oversized chunk and discard the rest of that line on
+		// the next poll instead of parsing its suffix as a new record.
+		cur.offset += int64(len(raw))
+		cur.discard = true
+		return entries, nil
+	}
+	cur.offset += int64(consumed)
+	return entries, nil
 }

@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// The built-in deny rules, rewritten for a web tester (v8 seed). The older texts
+// The built-in deny rules, rewritten for a web tester. The older texts
 // matched words: "reboot" in a grep over a script, "truncate the output" in a
 // comment, "/dev/null" sixty characters after an rm. These match what does harm:
 // a command where a command can stand, a statement with the object it destroys.
@@ -144,17 +144,20 @@ var BuiltinDeleteRules = map[string]string{
 // bulkClearPathPattern is the v1 text of the rule.
 const bulkClearPathPattern = `(?i)/(?:clear|wipe|flush|purge|truncate|drop|destroy|factory[-_]reset|reset[-_]all)(?:[/?#"'\s]|$)`
 
-// seedDefaultInterceptRulesV8 puts the patterns above in place of the older ones
-// and adds two rules. Like the seeds before it, it leaves a rule alone whose
-// pattern the operator edited, and never brings back a deleted one.
-func (d *DB) seedDefaultInterceptRulesV8() error {
+// seedAutoARInterceptRules puts the patterns above in place of ARTEX's own and
+// adds two rules. Like the seeds before it, it leaves a rule alone whose pattern
+// the operator edited, and never brings back a deleted one. It runs in front of
+// ARTEX's v8 seed and shares its flag: release 7.0.0 set that flag for these
+// updates. A later change of these patterns needs a flag of its own.
+func (d *DB) seedAutoARInterceptRules() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v8"); v == "done" {
 		return nil
 	}
 	for _, u := range []struct{ name, old, new, message string }{
 		{"[built-in] Recursive force delete rm -rf", recursiveForceDeletePattern, huntRecursiveDeletePattern,
 			"Recursive delete is allowed below your own work folder and below $TMPDIR only"},
-		{"[built-in] Delete critical system directories", `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`, huntSystemPathPattern, ""},
+		{"[built-in] Delete critical system directories", oldDeleteCriticalDirsPattern, huntSystemPathPattern, ""},
+		{"[built-in] Delete critical system directories", deleteCriticalDirsPattern, huntSystemPathPattern, ""},
 		{"[built-in] Overwrite disk device dd", `\bdd\b[^|\n]{0,100}\bof=\s*/dev/[a-zA-Z]`, huntDiskWritePattern, ""},
 		{"[built-in] Shutdown / reboot", `\b(?:shutdown|reboot|halt|poweroff|init\s+[06])\b`, huntShutdownPattern, ""},
 		{"[built-in] Destructive system commands", destructiveSystemCommandsPattern, huntDestructivePattern,
@@ -184,5 +187,5 @@ WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`, r.name, r.pat
 			return fmt.Errorf("rule %q: %w", r.name, err)
 		}
 	}
-	return d.SetSetting("intercept_default_rules_v8", "done")
+	return nil
 }

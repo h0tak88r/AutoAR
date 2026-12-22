@@ -17,6 +17,8 @@ func (r *countingRunner) Exec(context.Context, string, sandbox.ExecRequest) (san
 	return sandbox.ExecResponse{}, nil
 }
 
+func (r *countingRunner) CancelExec(context.Context, string, string) error { return nil }
+
 // When the block rules cannot be read, the run info is unavailable: not the
 // rules of the last read, not an empty list. Nothing runs and no panel-side
 // check passes until the rules can be read again.

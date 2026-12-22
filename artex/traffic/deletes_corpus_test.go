@@ -856,7 +856,7 @@ func playHistory(t *testing.T, tr *Traffic, task, seen string) {
 			rh.Set("Content-Type", "application/json")
 		}
 		tr.recordViews(requestView{method: method, url: u, proto: "HTTP/1.1", header: h, rawHost: u.Host, body: body},
-			responseView{status: status, header: rh, body: []byte(answer)}, nil, task)
+			responseView{status: status, header: rh, body: []byte(answer)}, nil, task, 0)
 	}
 }
 

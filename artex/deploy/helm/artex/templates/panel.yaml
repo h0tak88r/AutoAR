@@ -148,6 +148,19 @@ spec:
                 secretKeyRef:
                   name: {{ $secret }}
                   key: ARTEX_RUNNER_TOKEN
+            {{- if .Values.jepa.enabled }}
+            - name: ARTEX_JEPA_MODE
+              value: {{ .Values.jepa.mode | quote }}
+            - name: ARTEX_JEPA_URL
+              value: {{ printf "http://%s-jepa:8790" $full | quote }}
+            - name: ARTEX_JEPA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret }}
+                  key: ARTEX_JEPA_TOKEN
+            - name: ARTEX_JEPA_RECORD
+              value: {{ .Values.jepa.record | toString | quote }}
+            {{- end }}
             {{- range $k, $v := .Values.panel.env }}
             - name: {{ $k }}
               value: {{ $v | quote }}

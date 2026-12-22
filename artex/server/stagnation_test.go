@@ -1,0 +1,236 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/traffic"
+)
+
+func TestStagnationWarningIsDrainedInPreToolUse(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	e.WarnTask("7", "Endpoint GET /api repeated the same response structure 25 times (warning tier 25, archived exchange 1700000000-0001).")
+	h := steerHooks{warn: func() (string, bool) { return e.drainWarn(42) }}
+	blocked, msg, _ := h.PreToolUse(context.Background(), "Bash", nil)
+	if !blocked || !strings.HasPrefix(msg, "[Stagnation detector] ") || !strings.Contains(msg, "warning tier 25") {
+		t.Fatalf("PreToolUse = blocked=%v msg=%q", blocked, msg)
+	}
+	if blocked, _, _ := h.PreToolUse(context.Background(), "Bash", nil); blocked {
+		t.Fatal("warning drained twice")
+	}
+	e.detachWork(42)
+	e.WarnTask("7", "late")
+	if msg, ok := e.drainWarn(42); ok {
+		t.Fatalf("warning queued for finished work: %q", msg)
+	}
+}
+
+func TestTargetHealthWarningIsDrainedInPreToolUse(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	e.WarnTask("7", "[Target health] Target host app.example.test:80 returned 15 consecutive gateway/failure responses.")
+	h := steerHooks{warn: func() (string, bool) { return e.drainWarn(42) }}
+	blocked, msg, _ := h.PreToolUse(context.Background(), "Bash", nil)
+	if !blocked || !strings.HasPrefix(msg, "[Target health] ") || strings.HasPrefix(msg, "[Stagnation detector] ") {
+		t.Fatalf("PreToolUse = blocked=%v msg=%q", blocked, msg)
+	}
+	e.detachWork(42)
+}
+
+func TestStagnationObserverWarnsAtTierAndHonorsOracleChange(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	m := &Manager{}
+	m.engine.Store(e)
+	l := newStagnationLink(m, traffic.NewStagnationTracker(25))
+	t.Cleanup(l.stop)
+	obs := traffic.Observed{
+		ID: "1700000000-0001", TaskID: "7", Method: "GET",
+		URL: "http://app.example.test/api", Host: "app.example.test", Template: "/api", Status: 404,
+		RespHeader: http.Header{"Content-Type": []string{"application/json"}},
+		RespBody:   []byte(`{"error":"not found"}`),
+	}
+	for i := 0; i < 25; i++ {
+		l.observed(obs)
+	}
+	l.wait()
+	var msg string
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if m, ok := e.drainWarn(42); ok {
+			msg = m
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stagnation observer emitted no warning at tier 25")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(msg, "warning tier 25") || !strings.Contains(msg, "archived exchange 1700000000-0001") {
+		t.Fatalf("warning text = %q", msg)
+	}
+
+	// A 200 response whose scalar field changes is an oracle, not stagnation.
+	ok := traffic.Observed{
+		ID: "1700000000-0002", TaskID: "7", Method: "GET",
+		URL: "http://app.example.test/count", Host: "app.example.test", Template: "/count", Status: 200,
+		RespHeader: http.Header{"Content-Type": []string{"application/json"}},
+	}
+	for i := 2; i <= 40; i++ {
+		ok.ID = fmt.Sprintf("1700000000-%04d", i)
+		ok.RespBody = []byte(fmt.Sprintf(`{"count":%d}`, i))
+		l.observed(ok)
+	}
+	l.wait()
+	if msg, ok := e.drainWarn(42); ok {
+		t.Fatalf("changing 200 values raised a warning: %q", msg)
+	}
+}
+
+// Goal-mode tasks have no coverage_frontier rows, so MarkFrontierStalled
+// returns updated=0. The stagnation tier warning must still reach the worker.
+func TestStagnationObserverWarnsInGoalModeWithoutFrontier(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
+	if dsn == "" {
+		t.Skip("ARTEX_PG_DSN not set")
+	}
+	d, err := db.Open(dsn)
+	if err != nil {
+		t.Skipf("open test DB: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTask("goal-mode stagnation", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete task %d: %v", task.ID, err)
+		}
+	})
+	if _, err := d.Exec(`UPDATE tasks SET task_mode='goal', coverage_enabled=true WHERE id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	taskID := strconv.FormatInt(task.ID, 10)
+	e := NewEngine(nil)
+	e.registerWorkForTask(taskID, 42, func(error) {})
+	m := &Manager{assets: d.Assets()}
+	m.engine.Store(e)
+	l := newStagnationLink(m, traffic.NewStagnationTracker(25))
+	t.Cleanup(l.stop)
+	obs := traffic.Observed{
+		ID: "1700000000-0101", TaskID: taskID, Method: "GET",
+		URL: "http://app.example.test/api", Host: "app.example.test", Template: "/api", Status: 404,
+		RespHeader: http.Header{"Content-Type": []string{"application/json"}},
+		RespBody:   []byte(`{"error":"not found"}`),
+	}
+	for i := 0; i < 25; i++ {
+		l.observed(obs)
+	}
+	l.wait()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if msg, ok := e.drainWarn(42); ok {
+			if !strings.Contains(msg, "warning tier 25") {
+				t.Fatalf("warning text = %q", msg)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("goal-mode stagnation warning was silenced by updated=0")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTargetHealthObserverWarnsOnOutageAcrossRoutes(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	m := &Manager{}
+	m.engine.Store(e)
+	l := newStagnationLink(m, traffic.NewStagnationTracker(1000))
+	t.Cleanup(l.stop)
+
+	sample := traffic.Observed{
+		ID: "1700000000-0201", TaskID: "7", Method: "GET",
+		URL: "http://app.example.test:8080/login", Host: "app.example.test:8080", Template: "/login", Status: 200,
+		RespHeader: http.Header{"Content-Type": []string{"text/html"}},
+		RespBody:   []byte("<html>ok</html>"),
+	}
+	l.observed(sample)
+	for i := 0; i < 15; i++ {
+		s := sample
+		s.ID = fmt.Sprintf("1700000000-%04d", 300+i)
+		s.Status = 502
+		s.Template = "/login"
+		if i%2 == 1 {
+			s.Template = "/dashboard"
+		}
+		l.observed(s)
+	}
+	l.wait()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if msg, ok := e.drainWarn(42); ok {
+			for _, want := range []string{"[Target health]", "app.example.test:8080", "15 consecutive", "2 distinct routes"} {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("target health warning %q missing %q", msg, want)
+				}
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("target-health observer emitted no warning after outage")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestTargetHealthObserverWarnsOnTransportFailures(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("7", 42, func(error) {})
+	m := &Manager{}
+	m.engine.Store(e)
+	l := newStagnationLink(m, traffic.NewStagnationTracker(1000))
+	t.Cleanup(l.stop)
+
+	healthy := traffic.Observed{
+		ID: "1700000000-0401", TaskID: "7", Method: "GET",
+		URL: "http://app.example.test:8080/login", Host: "app.example.test:8080", Template: "/login", Status: 200,
+		RespHeader: http.Header{"Content-Type": []string{"text/html"}},
+		RespBody:   []byte("<html>ok</html>"),
+	}
+	l.observed(healthy)
+	for i := 0; i < 5; i++ {
+		tr := traffic.Observed{
+			ID: fmt.Sprintf("1700000000-%04d", 410+i), TaskID: "7", Method: "GET",
+			URL: "http://app.example.test:8080/login", Host: "app.example.test:8080", Template: "/login",
+			Status: 502, Transport: true, Source: "proxy",
+		}
+		l.observedTransport(tr)
+	}
+	l.wait()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if msg, ok := e.drainWarn(42); ok {
+			for _, want := range []string{"[Target health]", "app.example.test:8080", "5 transport failures", "30s", "HTTP 502"} {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("target health transport warning %q missing %q", msg, want)
+				}
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("target-health transport observer emitted no warning")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

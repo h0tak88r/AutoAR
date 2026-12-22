@@ -355,14 +355,14 @@ func TestRunIntentRotatesPinnedProfileWithCachedExecCtx(t *testing.T) {
 	if _, err := task.Store.AddIntent(map[string]any{"summary": "rolled back while paused"}, 1, nil, "planner"); err != nil {
 		t.Fatal(err)
 	}
-	pausedIntent, pausedToken := e.claimNext(task, "work#0")
+	pausedIntent, pausedToken, pausedAt := e.claimNext(task, "work#0")
 	if pausedIntent == nil {
 		t.Fatal("failed to claim intent for paused rollback check")
 	}
 	e.Pause(task.ID, agent.AbortPausedByUser)
 	probe := &pinCaptureProvider{}
 	worker := agent.NewWorker(probe, "test-model", m.dir, nil, 0, 2)
-	e.runIntent(context.Background(), task, "work#0", worker, pausedIntent, pausedToken, "", "")
+	e.runIntent(context.Background(), task, "work#0", worker, pausedIntent, pausedToken, pausedAt, "", "")
 	if len(probe.seen) != 0 {
 		t.Fatalf("paused runIntent called provider %d times, want 0", len(probe.seen))
 	}
@@ -376,13 +376,13 @@ func TestRunIntentRotatesPinnedProfileWithCachedExecCtx(t *testing.T) {
 	}
 	for i, wantID := range ids {
 		name := fmt.Sprintf("work#%d", i+1)
-		intent, token := e.claimNext(task, name)
+		intent, token, claimedAt := e.claimNext(task, name)
 		if intent == nil {
 			t.Fatalf("intent %d not claimed", i+1)
 		}
 		p := &pinCaptureProvider{}
 		w := agent.NewWorker(p, "test-model", m.dir, nil, 0, 2)
-		e.runIntent(context.Background(), task, name, w, intent, token, "", "")
+		e.runIntent(context.Background(), task, name, w, intent, token, claimedAt, "", "")
 		if len(p.seen) == 0 {
 			t.Fatalf("intent %d: provider was not called", i+1)
 		}
