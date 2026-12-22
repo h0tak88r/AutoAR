@@ -2479,7 +2479,7 @@ function SourceTaskPicker({
   return (
     <Combobox
       items={taskIDs}
-      itemToStringValue={(taskID) => {
+      itemToStringLabel={(taskID) => {
         const task = tasksByID.get(taskID);
         return task ? `${task.id} ${task.name || task.description} ${task.goal}` : taskID;
       }}
@@ -2593,7 +2593,7 @@ function CategoryPicker({
   return (
     <Combobox
       items={categoryIDs}
-      itemToStringValue={(id) => byID.get(id)?.name ?? id}
+      itemToStringLabel={(id) => byID.get(id)?.name ?? id}
       multiple
       value={selectedIDs}
       onValueChange={(next: string[]) => {
@@ -2692,7 +2692,7 @@ function CompanyPicker({
   return (
     <Combobox
       items={companyIDs}
-      itemToStringValue={(companyID) => {
+      itemToStringLabel={(companyID) => {
         const company = companiesByID.get(companyID);
         return company ? `${company.name} ${companyScopeSummary(company)}` : companyID;
       }}
