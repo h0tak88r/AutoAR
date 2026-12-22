@@ -44,23 +44,24 @@ const (
 )
 
 var (
-	reportFence        = regexp.MustCompile("(?s)```.*?(?:```|$)")
-	reportInlineCode   = regexp.MustCompile("`[^`\n]*`")
-	reportRequestLine  = regexp.MustCompile(`(?m)^\s*(?:[A-Z]{3,10} \S+ HTTP/[0-9.]+|curl\s)`)
-	reportResponseLine = regexp.MustCompile(`(?m)^\s*(?:<\s*)?HTTP(?:/[0-9.]+)? [1-5][0-9]{2}\b`)
-	reportTheory       = regexp.MustCompile(`(?:\b(?i:could|might|potentially|possibly|theoretically|hypothetically)\b(?: not\b)?)|\bmay (?:be|allow|lead|enable|let|also|have|result|cause|expose|permit)\b`)
-	reportScoreLine    = regexp.MustCompile(`(?im)^.*(?:CVSS|\bseverity\b\W*:).*\n?`)
-	reportSteps        = regexp.MustCompile(`(?im)^#{1,4}\s*steps to reproduce\b.*$`)
-	reportImpact       = regexp.MustCompile(`(?im)^#{1,4}\s*(?:impact|severity justification)\b`)
-	reportFix          = regexp.MustCompile(`(?im)^#{1,4}\s*(?:recommended fix|suggested fix|fix|remediation|recommendation)\b`)
-	reportTitleForm    = regexp.MustCompile(`(?i)\S.* (?:in|on|via) \S.* allows \S`)
-	reportEmail        = regexp.MustCompile(`[\w.+-]+@[\w-]+\.[\w.-]+`)
-	reportSecretHeader = regexp.MustCompile(`(?im)^([ \t>]*(?:-H\s*['"])?(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token)[ \t]*:[ \t]*)([^\r\n'"]+)`)
-	reportHostHolder   = regexp.MustCompile(`(?mi)^([ \t]*host:[ \t]*)[<\[{$][^\r\n]*`)
-	reportCookieValue  = regexp.MustCompile(`[^\s;=]+=[^;]*`)
-	reportPlaceholder  = regexp.MustCompile(`[<>$\[\]{}]|\.\.\.|…|\b[A-Z]{3,}_[A-Z_]+\b`)
-	reportJWT          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
-	reportPassword     = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|token|api_key|otp)"\s*:\s*)"([^"<$]{4,})"`)
+	reportFence         = regexp.MustCompile("(?s)```.*?(?:```|$)")
+	reportInlineCode    = regexp.MustCompile("`[^`\n]*`")
+	reportRequestLine   = regexp.MustCompile(`(?m)^\s*(?:[A-Z]{3,10} \S+ HTTP/[0-9.]+|curl\s)`)
+	reportResponseLine  = regexp.MustCompile(`(?m)^\s*(?:<\s*)?HTTP(?:/[0-9.]+)? [1-5][0-9]{2}\b`)
+	reportTheory        = regexp.MustCompile(`(?:\b(?i:could|might|potentially|possibly|theoretically|hypothetically)\b(?: not\b)?)|\bmay (?:be|allow|lead|enable|let|also|have|result|cause|expose|permit)\b`)
+	reportScoreLine     = regexp.MustCompile(`(?im)^.*(?:CVSS|\bseverity\b\W*:).*\n?`)
+	reportSteps         = regexp.MustCompile(`(?im)^#{1,4}\s*steps to reproduce\b.*$`)
+	reportImpact        = regexp.MustCompile(`(?im)^#{1,4}\s*(?:impact|severity justification)\b`)
+	reportFix           = regexp.MustCompile(`(?im)^#{1,4}\s*(?:recommended fix|suggested fix|fix|remediation|recommendation)\b`)
+	reportTitleForm     = regexp.MustCompile(`(?i)\S.* (?:in|on|via) \S.* allows \S`)
+	reportEmail         = regexp.MustCompile(`[\w.+-]+@[\w-]+\.[\w.-]+`)
+	reportSecretHeader  = regexp.MustCompile(`(?im)^([ \t>]*(?:-H\s*['"])?(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|api-key|x-auth-token|x-access-token|x-csrf-token|x-xsrf-token)[ \t]*:[ \t]*)([^\r\n'"]+)`)
+	reportRequestTarget = regexp.MustCompile(`(?m)^([A-Z]{3,10}) (\S+)( HTTP/[0-9.]+)`)
+	reportHostHolder    = regexp.MustCompile(`(?mi)^([ \t]*host:[ \t]*)[<\[{$][^\r\n]*`)
+	reportCookieValue   = regexp.MustCompile(`[^\s;=]+=[^;]*`)
+	reportPlaceholder   = regexp.MustCompile(`[<>$\[\]{}]|\.\.\.|…|\b[A-Z]{3,}_[A-Z_]+\b`)
+	reportJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)
+	reportPassword      = regexp.MustCompile(`(?i)("(?:password|passwd|pwd|secret|client_secret|access_token|refresh_token|id_token|token|api_key|otp)"\s*:\s*)"([^"<$]{4,})"`)
 
 	// neverSubmitClass matches what programs close when it stands on its own.
 	neverSubmitClass = regexp.MustCompile(`(?i)missing[\w\s-]*headers?|security headers?|\b(?:csp|hsts|x-frame-options|spf|dkim|dmarc)\b|cookie (?:flag|attribute)|httponly|(?:version|banner)[\w\s/-]*(?:disclos|leak|expos|reveal)|introspection|open[\s-]redirect|self[\s-]?xss|logout csrf|csrf (?:in|on) \S*logout|clickjack|tabnabbing|(?:missing|no|lack of|absent)[\w\s-]*rate[\s-]?limit|rate[\s-]?limit|(?:user|username|email|account)[\s-]enumeration|weak (?:ssl|tls|cipher)|stack trace|internal ip|autocomplete|session[\w\s]*(?:logout|log out)`)
@@ -273,9 +274,14 @@ func (s *Server) saveBountyReport(ctx context.Context, f *db.DBFinding, nodeID i
 	status, note := db.VerificationUnverified, leadNotePrefix+in.Reason
 	if !lead {
 		status, note = s.assessFindingVerification(ctx, f.ID, poe, quotes)
-		note = strings.TrimSpace(strings.TrimPrefix(note+". "+replay.note, ". "))
 	}
-	if err := save(report, status, note); err != nil {
+	// What came of the second request is for the person who submits the report: a
+	// model takes an ended session for a reason to withdraw it.
+	saved := note
+	if replay.note != "" {
+		saved = strings.TrimPrefix(note+". "+replay.note, ". ")
+	}
+	if err := save(report, status, saved); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	msg := fmt.Sprintf("finding %d report saved (%d words, CVSS %.1f %s)\nverification: %s", f.ID, len(strings.Fields(report)), score, rating, status)
@@ -366,7 +372,8 @@ func bountyReportProblems(in bountyReportInput, report string, f *db.DBFinding, 
 }
 
 // fixReportExchange puts right what a model gets wrong without meaning it: a
-// placeholder for the host, and the status line as the capture shortens it.
+// placeholder for the host, the status line as the capture shortens it, and a
+// request target that was encoded anew.
 func fixReportExchange(report string, bindings []db.FindingTrafficBinding) string {
 	host := ""
 	for _, b := range bindings {
@@ -376,6 +383,20 @@ func fixReportExchange(report string, bindings []db.FindingTrafficBinding) strin
 	}
 	return reportFence.ReplaceAllStringFunc(report, func(block string) string {
 		block = statusLine(block)
+		for _, b := range bindings {
+			u, err := url.Parse(b.Snapshot.URL)
+			if err != nil {
+				continue
+			}
+			want, _ := url.PathUnescape(u.RequestURI())
+			block = reportRequestTarget.ReplaceAllStringFunc(block, func(line string) string {
+				m := reportRequestTarget.FindStringSubmatch(line)
+				if got, err := url.PathUnescape(m[2]); err != nil || m[1] != b.Snapshot.Method || got != want {
+					return line
+				}
+				return m[1] + " " + u.RequestURI() + m[3]
+			})
+		}
 		if host == "" {
 			return block
 		}

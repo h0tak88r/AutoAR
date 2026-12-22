@@ -538,8 +538,8 @@ func compareReplay(want int, res traffic.ReplayResult, body string, quotes, secr
 	case res.Status == http.StatusTooManyRequests, res.Status >= 500:
 		return proofReplay{note: fmt.Sprintf("The proof request was sent again, but the target answered HTTP %d. Repeat it before you submit.", res.Status)}
 	}
-	return proofReplay{problem: fmt.Sprintf("the server sent the proof request again just now and the answer no longer shows the bug: HTTP %d instead of %d, body: %s. Quote a part of the proof that does not change with each answer, or use verdict lead",
-		res.Status, want, clipBytes(maskReportSecrets(strings.TrimSpace(body), secrets), 500))}
+	return proofReplay{problem: fmt.Sprintf("the server sent the proof request again just now and the answer no longer shows the bug: it was HTTP %d with the quoted evidence, now it is HTTP %d, body: %s. Quote a part of the proof that does not change with each answer, or use verdict lead",
+		want, res.Status, clipBytes(maskReportSecrets(strings.TrimSpace(body), secrets), 500))}
 }
 
 func replayLocation(res traffic.ReplayResult) string {

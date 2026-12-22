@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -575,7 +576,15 @@ func checkArguments(t toolDef, raw json.RawMessage) (string, error) {
 		return "", fmt.Errorf("the arguments of %s must be a JSON object", t.Name)
 	}
 	if schema := compileSchema(t.Parameters); schema != nil {
-		if err := schema.Validate(val); err != nil {
+		err := schema.Validate(val)
+		if err != nil && sameTypes(t.Parameters, val.(map[string]any)) && schema.Validate(val) == nil {
+			// "3" for 3, or an id the other way round: no reason to lose the agent's run.
+			err = nil
+			if raw, err = json.Marshal(val); err != nil {
+				return "", err
+			}
+		}
+		if err != nil {
 			msg := err.Error()
 			if _, detail, ok := strings.Cut(msg, "\n"); ok {
 				msg = detail // the first line only names the schema
@@ -588,6 +597,33 @@ func checkArguments(t toolDef, raw json.RawMessage) (string, error) {
 		return "", fmt.Errorf("the arguments of %s are not valid JSON", t.Name)
 	}
 	return out.String(), nil
+}
+
+// sameTypes turns whole numbers written as text into numbers where a parameter
+// wants a number, and an id written as a number into text where it wants text.
+// It reports whether it changed any.
+func sameTypes(parameters json.RawMessage, args map[string]any) (changed bool) {
+	var schema struct {
+		Properties map[string]struct {
+			Type any `json:"type"`
+		} `json:"properties"`
+	}
+	if json.Unmarshal(parameters, &schema) != nil {
+		return false
+	}
+	for name, p := range schema.Properties {
+		switch v := args[name].(type) {
+		case string:
+			if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); p.Type == "integer" && err == nil {
+				args[name], changed = json.Number(strconv.FormatInt(n, 10)), true
+			}
+		case json.Number:
+			if p.Type == "string" && (name == "id" || strings.HasSuffix(name, "_id")) {
+				args[name], changed = v.String(), true
+			}
+		}
+	}
+	return changed
 }
 
 // noLoader refuses every $ref that leaves the schema: a tool definition must not

@@ -20,12 +20,12 @@ func TestCompareReplay(t *testing.T) {
 		problem, note string
 	}{
 		"same":            {200, "", `{"email":  "b@acme.test", "time": 9}`, "", "the same answer, HTTP 200"},
-		"fixed":           {403, "", `{"error":"forbidden"}`, "HTTP 403 instead of 200", ""},
+		"fixed":           {403, "", `{"error":"forbidden"}`, "now it is HTTP 403", ""},
 		"other body":      {200, "", `{"error":"no such user"}`, "no longer shows the bug", ""},
-		"gone":            {404, "", "", "HTTP 404 instead of 200", ""},
+		"gone":            {404, "", "", "now it is HTTP 404", ""},
 		"session ended":   {401, "", "", "", "session has ended"},
 		"sent to login":   {302, "https://acme.test/login?next=/a", "", "", "session has ended"},
-		"other redirect":  {302, "https://acme.test/home", "", "HTTP 302 instead of 200", ""},
+		"other redirect":  {302, "https://acme.test/home", "", "now it is HTTP 302", ""},
 		"target down":     {503, "", "", "", "HTTP 503"},
 		"limited":         {429, "", "", "", "HTTP 429"},
 		"token is hidden": {403, "", "token SECRETVALUE", "body: token <TOKEN>", ""},
@@ -43,6 +43,16 @@ func TestFixReportExchange(t *testing.T) {
 	got := fixReportExchange("Host: <X> stays in text\n```http\nGET /a HTTP/1.1\nHost: <SHOP_HOST>\n```\n```http\nHTTP 200\n\nHTTP 200 is text\n```", bound)
 	want := "Host: <X> stays in text\n```http\nGET /a HTTP/1.1\nHost: shop.acme.test:8443\n```\n```http\nHTTP/1.1 200 OK\n\nHTTP 200 is text\n```"
 	if got != want {
+		t.Fatalf("got\n%s", got)
+	}
+}
+
+// The report shows the request as it was sent.
+func TestFixReportRequestTarget(t *testing.T) {
+	bound := []db.FindingTrafficBinding{{Role: "proof", Snapshot: db.TrafficEvidenceSnapshot{Method: "GET", URL: "https://a.test/w?name=%3Cscript%3Ea(1)%3C/script%3E"}}}
+	in := "```http\nGET /w?name=<script>a(1)%3C%2Fscript%3E HTTP/1.1\n```\n```http\nGET /w?name=other HTTP/1.1\n```"
+	want := "```http\nGET /w?name=%3Cscript%3Ea(1)%3C/script%3E HTTP/1.1\nHost: a.test\n```\n```http\nGET /w?name=other HTTP/1.1\n```"
+	if got := fixReportExchange(strings.Replace(in, "HTTP/1.1\n", "HTTP/1.1\nHost: <HOST>\n", 1), bound); got != want {
 		t.Fatalf("got\n%s", got)
 	}
 }
@@ -120,7 +130,7 @@ func TestProofOutOfScopeIsNotSentAgain(t *testing.T) {
 	}
 	msg, bad := updateReport(t, s, f.NodeID, bountyArgs("submit", bountyInput().Title, strings.NewReplacer("GET /a ", "GET / ").Replace(goodBountyReport), `,"poe_level":3,"evidence_quotes":["admin: x7"]`))
 	status, _, note, _ := storedVerification(t, s, f.FindingID)
-	if bad || status != db.VerificationVerified || !strings.Contains(note, "not sent again: it is not in the scope") {
+	if bad || status != db.VerificationVerified || !strings.HasPrefix(note, "The proof request was not sent again: it is not in the scope") || strings.Contains(msg, "again:") {
 		t.Fatalf("%s\n%s %q", msg, status, note)
 	}
 }
