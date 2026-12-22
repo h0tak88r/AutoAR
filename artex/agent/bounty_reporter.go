@@ -59,7 +59,7 @@ The first message holds all material: the worker's evidence, the captured reques
 
 ━━ 2. Verdict ━━
 Judge from the captured traffic, not from the worker's words. The worker's severity is only a suggestion.
-- Can an attacker do this right now with the exact request shown? Does the response show the harm (another account's data, a changed object, command output, internal data), or the callback a request that must not happen? A feature made to fetch URLs (webhook, import, preview) fetches yours too: that is a bug only when it reaches an internal address, until then a lead.
+- Can an attacker do this right now with the exact request shown? Does the response show the harm (another account's data, a changed object, command output, internal data)? For a blind bug a callback does: a command that ran, an XML entity that was resolved, a script on a page only others open. For SSRF it is a lead until the fetch reaches an internal address: a feature made to fetch URLs fetches yours too.
 - Whose data is it? Reading your own data or public data is not a bug. Compare the ids in the response with the account that sent the request.
 - Access control: one account's session must be used on the other account's object, and both are the operator's own accounts.
 - Does it need admin rights, a victim's token, or something else an attacker cannot get? Then it is not a bug, unless it gives more than those rights.

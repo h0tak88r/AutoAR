@@ -62,12 +62,12 @@ func TestCallbackGuidance(t *testing.T) {
 			t.Errorf("%s: %s", role, joined)
 		}
 	}
-	for _, want := range []string{"One address per place", "DNS lookup alone is not worth", "nothing beyond it", "Never use a public callback service", "-no-interactsh", "interactsh_disable=true"} {
+	for _, want := range []string{"One address per place", "DNS lookup alone is not worth", "nothing beyond it", "often out of scope: the bug is the input", "Never use a public callback service", "-no-interactsh", "interactsh_disable=true"} {
 		if !strings.Contains(callbackGuidance, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	if len(callbackGuidance) > 1100 {
+	if len(callbackGuidance) > 1200 {
 		t.Errorf("every call of every agent carries this text: %d bytes", len(callbackGuidance))
 	}
 }
