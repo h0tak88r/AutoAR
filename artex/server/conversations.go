@@ -591,6 +591,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			}
 			ctx = sandboxCtx
 			defer cleanup()
+			msg += s.retestAccounts(ctx)
 		}
 	}
 	if ctx.Err() != nil {

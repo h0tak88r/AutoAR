@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http/httptest"
@@ -62,11 +63,8 @@ func TestRetestHasTheAccountsOfItsHunt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, tool := range []string{"get_finding_retest_context", "list_task_credentials"} {
-		got, failed := chatTool(t, conv, tool, `{}`)
-		if failed || !strings.Contains(got, `"al-1"`) || !strings.Contains(got, `"session:alice@acme.test"`) || !strings.Contains(got, `"tok-old"`) {
-			t.Errorf("%s: failed=%v %s", tool, failed, got)
-		}
+	if got, failed := chatTool(t, conv, "list_task_credentials", `{}`); failed || !strings.Contains(got, `"al-1"`) || !strings.Contains(got, `"session:alice@acme.test"`) || !strings.Contains(got, `"tok-old"`) {
+		t.Errorf("list: failed=%v %s", failed, got)
 	}
 	if got, failed := chatTool(t, conv, "save_task_credential", `{"domain":"shop.acme.test","username":"session:alice@acme.test","password":"tok-new"}`); failed {
 		t.Errorf("save: %s", got)
@@ -92,8 +90,40 @@ func TestRetestHasTheAccountsOfItsHunt(t *testing.T) {
 	if got, failed := chatTool(t, conv, "list_task_credentials", `{}`); !failed || strings.Contains(got, "al-1") {
 		t.Errorf("after the hunt was deleted: failed=%v %s", failed, got)
 	}
-	if got, failed := chatTool(t, conv, "get_finding_retest_context", `{}`); failed || strings.Contains(got, "al-1") {
-		t.Errorf("after the hunt was deleted: failed=%v %s", failed, got)
+	if got := g.s.retestAccounts(intercept.WithConvID(t.Context(), conv.ID)); got != "" {
+		t.Errorf("accounts after the hunt was deleted: %s", got)
+	}
+}
+
+// The model reads the accounts in its first message, as a worker does. The answer of
+// a tool is kept as an activity, so no password is in one.
+func TestRetestReadsTheAccountsInItsFirstMessage(t *testing.T) {
+	g := newGateServer(t)
+	hunt, conv := g.retestOf(t)
+	for _, c := range []db.TaskCredentialInput{
+		{Domain: "shop.acme.test", Username: "alice@acme.test", Password: "al-pw-1", Source: "user"},
+		{Domain: "shop.acme.test", Username: "session:alice@acme.test", Password: "tok-old-1", Source: "agent"},
+	} {
+		if _, err := g.m.pg.UpsertTaskCredential(hunt, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var asked []string
+	setRetestProvider(g.s, retestProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		raw, _ := json.Marshal(req.Messages)
+		if asked = append(asked, string(raw)); len(asked) == 1 {
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "c1", Name: "get_finding_retest_context", Input: json.RawMessage(`{}`)}}}, "tool_use", llm.Usage{}, nil
+		}
+		return llm.Message{}, "", llm.Usage{}, errors.New("enough")
+	}})
+	ctx, cancel := context.WithCancelCause(intercept.WithConvID(t.Context(), conv.ID))
+	g.s.runConversationTurn(ctx, cancel, conv, "Please retest", g.s.convBusyKey(conv.ID))
+	if len(asked) < 2 || !strings.Contains(asked[0], "al-pw-1") || !strings.Contains(asked[0], "session:alice@acme.test") || !strings.Contains(asked[0], "tok-old-1") {
+		t.Errorf("first message to the model (%d calls): %.1500s", len(asked), append(asked, "")[0])
+	}
+	var steps, shown int
+	if err := g.m.pg.QueryRow(`SELECT count(*), count(*) FILTER (WHERE concat(summary,detail) ~ 'al-pw-1|tok-old-1') FROM conversation_activities WHERE conversation_id=$1`, conv.ID).Scan(&steps, &shown); err != nil || steps < 3 || shown != 0 {
+		t.Errorf("%d of %d activities hold a password (%v)", shown, steps, err)
 	}
 }
 
@@ -110,8 +140,13 @@ func TestRetestMessagesHideTheHuntsPasswords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ask, err := g.m.pg.CreateInterceptPending(0, conv.ID, "", conv.AgentKey, "Bash", []byte(`{"command":"curl -d pw=`+secret+`"}`), "a rule asks", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	base := "/api/conversations/" + strconv.FormatInt(conv.ID, 10) + "/messages"
-	for _, path := range []string{base, base + "?since=0", base + "/" + strconv.FormatInt(step, 10)} {
+	for _, path := range []string{base, base + "?since=0", base + "/" + strconv.FormatInt(step, 10),
+		"/api/intercept/pending/" + strconv.FormatInt(ask, 10), "/api/intercept/history/" + strconv.FormatInt(ask, 10)} {
 		for role, want := range map[string]bool{"admin": true, "member": false} {
 			w := httptest.NewRecorder()
 			g.s.Handler().ServeHTTP(w, signAs(httptest.NewRequest("GET", path, nil).WithContext(context.Background()), "bob", role, time.Now()))

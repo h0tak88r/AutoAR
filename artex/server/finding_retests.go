@@ -143,7 +143,7 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 // arguments cannot redirect a result into a different finding or conversation.
 func (s *Server) findingRetestTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		roTool("get_finding_retest_context", "Read the vulnerability evidence snapshot, retest status, supplementary notes, current task constraints, and test accounts associated with the current retest session. No parameters; only the current session can be read.",
+		roTool("get_finding_retest_context", "Read the vulnerability evidence snapshot, retest status, supplementary notes, and current task constraints associated with the current retest session. No parameters; only the current session can be read.",
 			objSchema(map[string]any{}), func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 				r, err := s.m.pg.FindingRetestForConversation(ctx, intercept.ConvIDFromContext(ctx))
 				if err != nil {
@@ -165,15 +165,7 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 						}
 					}
 				}
-				out := map[string]any{"retest": r, "current_constraints": constraints}
-				hunt, err := s.retestedHunt(ctx)
-				if err != nil {
-					return actool.Errorf(err.Error()), nil
-				}
-				if hunt != nil {
-					hunt.AddTaskCredentials(out)
-				}
-				return jsonResult(out)
+				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
 		wrTool("record_finding_retest_result", "Save the single conclusion for the current retest session; the original vulnerability evidence and report stay unchanged. When the session ends successfully with a fixed verdict, the system automatically sets the vulnerability status to Fixed; other verdicts keep the original status. Evidence from this actual check is required; when it cannot be confirmed, state the blocking reason. Include negative_control for reproduced and fixed verdicts to record the equivalent benign/baseline check.",
 			objSchema(map[string]any{

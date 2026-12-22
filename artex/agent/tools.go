@@ -577,7 +577,7 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	// program alias) plus accounts recorded by earlier runs. Surfaced every round so
 	// authenticated testing reuses them instead of re-registering, and so accounts
 	// this run registers get saved back (see save_task_credential).
-	t.AddTaskCredentials(out)
+	t.addTaskCredentials(out)
 	return out
 }
 

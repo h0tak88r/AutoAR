@@ -51,6 +51,19 @@ func (s *Server) addRetestAccounts(reg map[string]actool.CoreTool) {
 	}
 }
 
+// retestAccounts is the test accounts for the first message of a retest. A worker
+// reads them there too: the answer of a tool is kept in the activity, passwords and all.
+func (s *Server) retestAccounts(ctx context.Context) string {
+	hunt, err := s.retestedHunt(ctx)
+	if err != nil {
+		log.Printf("[autoar] the accounts for the retest of chat %d could not be read: %v", intercept.ConvIDFromContext(ctx), err)
+	}
+	if hunt == nil {
+		return ""
+	}
+	return hunt.TaskCredentialsMessage()
+}
+
 // chatMasker is secretMasker for the messages of a chat. A retest works with the
 // accounts of its hunt, so they are hidden as in that hunt.
 func (s *Server) chatMasker(r *http.Request, conversationID int64) *textMasker {
@@ -63,4 +76,15 @@ func (s *Server) chatMasker(r *http.Request, conversationID int64) *textMasker {
 		return &textMasker{}
 	}
 	return s.secretMasker(r, strconv.FormatInt(id, 10))
+}
+
+// huntOfRequest is the hunt whose accounts an approval request can quote: its own, or
+// for a retest the one that found the bug.
+func (s *Server) huntOfRequest(taskID *string, conversationID *int64) string {
+	if taskID == nil && conversationID != nil {
+		if id, err := s.m.PG().RetestSourceTask(*conversationID); err == nil && id > 0 {
+			return strconv.FormatInt(id, 10)
+		}
+	}
+	return optionalTask(taskID)
 }

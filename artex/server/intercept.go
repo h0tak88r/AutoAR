@@ -292,7 +292,7 @@ func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
-	s.writeMasked(w, r, optionalTask(p.TaskID), pendingDTO(*p))
+	s.writeMasked(w, r, s.huntOfRequest(p.TaskID, p.ConversationID), pendingDTO(*p))
 }
 
 func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) {
@@ -895,7 +895,7 @@ func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 			out.AlwaysAllowPrefix = strings.Join(prefix, " ")
 		}
 	}
-	s.writeMasked(w, r, optionalTask(detail.TaskID), out)
+	s.writeMasked(w, r, s.huntOfRequest(detail.TaskID, detail.ConversationID), out)
 }
 
 // The navigation endpoint returns only the original call and its paired result.
@@ -940,5 +940,5 @@ func (s *Server) interceptExecution(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "The approval record has been deleted or does not exist")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"conversation_id": target.ConversationID, "task_id": target.TaskID, "session": target.Session, "seq": target.Seq, "items": activityDTOs(maskActivities(s.secretMasker(r, optionalTask(target.TaskID)), target.Items))})
+	writeJSON(w, 200, map[string]any{"conversation_id": target.ConversationID, "task_id": target.TaskID, "session": target.Session, "seq": target.Seq, "items": activityDTOs(maskActivities(s.secretMasker(r, s.huntOfRequest(target.TaskID, target.ConversationID)), target.Items))})
 }
