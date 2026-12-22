@@ -88,8 +88,10 @@ type huntProgram struct {
 	Out      []db.ProgramScopeAsset
 	Notes    []string
 
-	policy    string // the policy's text
-	userAgent string // the platform's own field for it
+	pages     map[string]bool // hosts of which the program excludes a page only
+	wrong     map[string]bool // domains the catalog made of "api-*.acme.com"
+	policy    string          // the policy's text
+	userAgent string          // the platform's own field for it
 }
 
 var errHuntNoProgram = errors.New("program not found")
@@ -129,21 +131,14 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 		}
 		out = append(out, list...)
 	}
-	// The catalog knows hosts only: a page that a program excludes is there as its
-	// whole host, and so it is in the inventory's copy of the catalog ("manual:h1").
-	pageKey := func(source string, a db.ProgramScopeAsset) string {
-		own, _, _ := strings.Cut(strings.ToLower(source), ":")
-		a.InScope = true
-		return own + " " + db.ProgramScopeAssetKey(a)
-	}
-	pageOf := map[string]bool{}
+	p.pages = map[string]bool{}
 	for _, a := range out {
 		if _, path, _, _ := huntAssetHost(a.Asset); path != "" && huntAssetIsWeb(a) {
-			pageOf[pageKey(a.Platform, a)] = true
+			p.pages[huntPageKey(a.Platform, a)] = true
 		}
 	}
 	for _, a := range out {
-		if strings.Contains(a.Platform, ":") && pageOf[pageKey(a.Platform, a)] {
+		if p.miscopied(a) {
 			continue
 		}
 		add(&p.Out, seenOut, a)
@@ -169,23 +164,34 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 			a := db.ProgramScopeAsset{Platform: plat, Handle: r.Handle, Asset: d.Domain, AssetType: "url", TypeClass: db.ProgramAssetWeb, InScope: d.InScope}
 			if d.InScope {
 				catalogIn = append(catalogIn, a)
-			} else if !pageOf[pageKey(r.Source, a)] {
+			} else if !p.pages[huntPageKey(r.Source, a)] {
 				add(&p.Out, seenOut, a)
 			}
 		}
 	}
+	var in []db.ProgramScopeAsset
 	for _, plat := range id.platforms {
-		in, err := db.AllProgramInScopeAssets(plat, id.Handle)
+		list, err := db.AllProgramInScopeAssets(plat, id.Handle)
 		if err != nil {
 			return nil, err
 		}
-		for _, a := range in {
-			// Listed both ways: out of scope wins, as in scope_check.
-			if !seenOut[db.ProgramScopeAssetKey(a)] {
-				add(&p.In, seenIn, a)
-			}
-			p.Name, p.URL = firstNonEmptyStr(p.Name, a.ProgramName), firstNonEmptyStr(p.URL, a.ProgramURL)
+		in = append(in, list...)
+	}
+	p.wrong = map[string]bool{}
+	for _, a := range in {
+		if s := strings.ToLower(strings.TrimSpace(a.Asset)); huntAssetIsWeb(a) && normalizeScopeEntry(s) == "" {
+			p.wrong["*."+db.NormalizeCatalogHost(strings.ReplaceAll(s, "*.", ""))] = true
 		}
+	}
+	for _, a := range in {
+		if p.miscopied(a) {
+			continue
+		}
+		// Listed both ways: out of scope wins, as in scope_check.
+		if !seenOut[db.ProgramScopeAssetKey(a)] {
+			add(&p.In, seenIn, a)
+		}
+		p.Name, p.URL = firstNonEmptyStr(p.Name, a.ProgramName), firstNonEmptyStr(p.URL, a.ProgramURL)
 	}
 	// The public catalog only fills in for a program the inventory lacks.
 	if len(p.In) == 0 {
@@ -201,6 +207,27 @@ func loadHuntProgram(platform, handle string) (*huntProgram, error) {
 	p.Name = firstNonEmptyStr(p.Name, id.Handle)
 	p.readPolicy()
 	return p, nil
+}
+
+// miscopied tells a row of the inventory that is the catalog's copy ("manual:h1") of
+// an entry the program has in full, and says something else than that entry. The
+// catalog knows hosts only: a page that is excluded became its whole host, and
+// "api-*.acme.com" once became "*.api-acme.com", which is somebody else's domain.
+func (p *huntProgram) miscopied(a db.ProgramScopeAsset) bool {
+	if !strings.Contains(a.Platform, ":") {
+		return false
+	}
+	if a.InScope {
+		return p.wrong[strings.ToLower(strings.TrimSpace(a.Asset))]
+	}
+	_, path, _, _ := huntAssetHost(a.Asset)
+	return path == "" && p.pages[huntPageKey(a.Platform, a)]
+}
+
+func huntPageKey(source string, a db.ProgramScopeAsset) string {
+	own, _, _ := strings.Cut(strings.ToLower(source), ":")
+	a.InScope = true
+	return own + " " + db.ProgramScopeAssetKey(a)
 }
 
 func huntAssetNames(list []db.ProgramScopeAsset) []string {
@@ -526,7 +553,7 @@ func (p *huntProgram) judge(target string, inventory bool) string {
 	}
 	in := false
 	for _, r := range rows {
-		if !p.id.is(r.Platform, r.Handle) {
+		if !p.id.is(r.Platform, r.Handle) || p.miscopied(r) {
 			continue
 		}
 		if !r.InScope {

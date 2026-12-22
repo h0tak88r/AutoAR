@@ -36,6 +36,10 @@ func TestHuntExcludedPageKeepsItsHost(t *testing.T) {
 	if _, err := db.BackfillProgramScopeAssets(); err != nil {
 		t.Fatal(err)
 	}
+	// Copies of the catalog from before it was told about pages are still there.
+	if err := db.MergeProgramScopeInventory([]db.ProgramScopeAsset{{Platform: "manual:h1", Handle: "pages", Asset: "www.pages.example", AssetType: "URL"}}); err != nil {
+		t.Fatal(err)
+	}
 	for _, platform := range []string{"h1", "ywh"} {
 		p, err := loadHuntProgram(platform, "pages")
 		if err != nil {
@@ -207,5 +211,34 @@ func TestHuntReadsTheRulesOfYesWeHack(t *testing.T) {
 	}
 	if id, missing := p.identity(""); id.UserAgent != "-BugBounty-pages-31337" || len(missing) > 0 || !strings.Contains(strings.Join(p.Notes, "\n"), "Do not test the contact form.") {
 		t.Errorf("identity %+v, missing %q, notes %q", id, missing, p.Notes)
+	}
+}
+
+// "api-*.acme.example" is a name below acme.example, never the domain api-acme.example.
+func TestHuntWildcardInsideAName(t *testing.T) {
+	huntTestDB(t)
+	if res, err := importPrograms([]importProgramInput{{Name: "Mid", Handle: "mid", Platform: "HackerOne", Scope: []importScopeInput{
+		{Asset: "api-*.mid.example", Type: "WILDCARD"}, {Asset: "www.mid.example", Type: "URL"}}}}, "test"); err != nil || res[0].Error != "" {
+		t.Fatal(res, err)
+	}
+	// As earlier imports left it.
+	if _, _, err := db.AddManualCatalogProgram("h1", db.CatalogProgram{Handle: "mid"}, []db.CatalogDomain{{Domain: "*.api-mid.example", InScope: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.BackfillProgramScopeAssets(); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loadHuntProgram("h1", "mid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, want := range map[string]string{"api-eu.mid.example": "in", "www.mid.example": "in", "shop.api-mid.example": "unknown", "api-mid.example": "unknown", "blog.mid.example": "unknown"} {
+		if got := p.verdict(target); got != want {
+			t.Errorf("verdict(%s) = %s, want %s", target, got, want)
+		}
+	}
+	rules, grants, _ := p.engineScope()
+	if s := fmt.Sprint(rules, grants); strings.Contains(s, "api-mid.example") {
+		t.Errorf("the engine may reach another domain: %s", s)
 	}
 }

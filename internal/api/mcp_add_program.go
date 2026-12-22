@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	urlpkg "net/url"
+	"regexp"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -44,9 +45,10 @@ type addProgramInput struct {
 // which is the kind of mistake that gets a report closed as out of scope.
 func normalizeScopeEntry(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
-	wild := strings.Contains(s, "*.")
-	// NormalizeCatalogHost rejects anything still carrying a '*'.
-	h := db.NormalizeCatalogHost(strings.ReplaceAll(s, "*.", ""))
+	wild := scopeEntryWild.MatchString(s)
+	// NormalizeCatalogHost rejects anything still carrying a '*'. The catalog has no
+	// form for "api-*.acme.com": without the star it would be another domain.
+	h := db.NormalizeCatalogHost(scopeEntryWild.ReplaceAllString(s, "$1"))
 	if h == "" {
 		return ""
 	}
@@ -55,6 +57,8 @@ func normalizeScopeEntry(raw string) string {
 	}
 	return h
 }
+
+var scopeEntryWild = regexp.MustCompile(`^([a-z]+://)?(?:\*\.)+`)
 
 // scopeBase is the domain a scope entry concerns, wildcard or not — what to
 // look for findings under.
