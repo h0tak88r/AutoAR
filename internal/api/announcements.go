@@ -35,6 +35,10 @@ const (
 	announcementsGroupOver = 5              // more new ones than this at once share one notification
 	announcementsFresh     = 48 * time.Hour // on a program never read before, only this recent counts as news
 	announcementsMaxErrors = 3              // unreadable programs in a row before an account's run stops
+
+	// Marks the stored check of a program that refused its announcements. What it
+	// shows later was not seen before, but is not news either.
+	announcementsRefused = "refused "
 )
 
 // Seams for tests.
@@ -239,7 +243,7 @@ func syncBCAnnouncementsAPI(key string, a accounts.Account, done map[string]bool
 		case done[e.Code]:
 		case !announcementsFailed[e.Code].IsZero():
 			failed = append(failed, e)
-		case known && (k.ProgramUpdated != e.LastUpdatedAt || (had[e.Code] && ago >= announcementsRecheck)):
+		case known && (strings.TrimPrefix(k.ProgramUpdated, announcementsRefused) != e.LastUpdatedAt || (had[e.Code] && ago >= announcementsRecheck)):
 			first = append(first, e)
 		case !known || ago >= announcementsSweep:
 			rest = append(rest, e)
@@ -255,7 +259,8 @@ func syncBCAnnouncementsAPI(key string, a accounts.Account, done map[string]bool
 	var lastErr error
 	for _, e := range due {
 		setAnnouncementsState(key, st) // progress, for the page
-		_, known := checks[e.Code]
+		last, known := checks[e.Code]
+		known = known && !strings.HasPrefix(last.ProgramUpdated, announcementsRefused)
 		rows, err := announcementsBCRead(a.Token, e)
 		var ae *bugcrowd.APIError
 		refused := errors.As(err, &ae) && (ae.Status == http.StatusForbidden || ae.Status == http.StatusNotFound)
@@ -269,7 +274,11 @@ func syncBCAnnouncementsAPI(key string, a accounts.Account, done map[string]bool
 		added, serr := db.SaveAnnouncements(bcAnnouncements(rows, quiet))
 		st.Added += added
 		if serr == nil && (err == nil || refused) {
-			serr = db.SetAnnouncementCheck("bc", e.Code, db.AnnouncementCheck{ProgramUpdated: e.LastUpdatedAt, CheckedAt: announcementsNow().UTC().Unix()})
+			updated := e.LastUpdatedAt
+			if refused {
+				updated = announcementsRefused + updated
+			}
+			serr = db.SetAnnouncementCheck("bc", e.Code, db.AnnouncementCheck{ProgramUpdated: updated, CheckedAt: announcementsNow().UTC().Unix()})
 		}
 		if serr != nil {
 			st.Error = announcementsDBError(serr)
@@ -310,14 +319,15 @@ func syncBCAnnouncementsAPI(key string, a accounts.Account, done map[string]bool
 	}
 }
 
-// announcementsStop: the error is about the token, not about one program.
+// announcementsStop: the error is about the token or the network, not about
+// one program.
 func announcementsStop(err error) bool {
 	var ae *bugcrowd.APIError
 	if !errors.As(err, &ae) {
 		return false
 	}
 	switch ae.Code {
-	case "invalid_token", "token_revoked", "token_expired", "insufficient_scope", "hacker_api_disabled", "identity_not_verified", "user_banned", "rate_limited":
+	case "invalid_token", "token_revoked", "token_expired", "insufficient_scope", "hacker_api_disabled", "identity_not_verified", "user_banned", "rate_limited", "blocked":
 		return true
 	}
 	return ae.Status == http.StatusUnauthorized || ae.Status == http.StatusTooManyRequests

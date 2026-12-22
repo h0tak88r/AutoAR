@@ -155,6 +155,17 @@ test('members get every entry but the engine settings', async () => {
   assert.deepEqual(await shown('admin'), [...everyone, 'Models', 'Tools (MCP)', 'Skills', 'Agents', 'Engine settings']);
 });
 
+test('a pinned Hunt Runs entry leaves with the original, for members too', async () => {
+  for (const role of ['admin', 'member']) {
+    const h = harness({ role });
+    const seen = [];
+    h.window.SidebarCustomize = { renderPinned: () => seen.push(h.els['nav-huntruns-ext'].style.display) };
+    h.page.init();
+    await flush();
+    assert.equal(seen.at(-1), 'none', role);
+  }
+});
+
 test('a shared link opens that engine page', async () => {
   const h = await opened({ url: '/hunts/function/tasks/detail/?id=3' });
   assert.deepEqual(h.loads, ['/hunt/function/tasks/detail/?id=3']);
@@ -251,6 +262,17 @@ test('a stopped engine shows the reason and opens by itself once it is back', as
   await h.page.loadStatus();
   await flush();
   assert.deepEqual(h.loads, ['/hunt/chat/']);
+});
+
+test('a page that does not open is not titled after the one before it', async () => {
+  const h = await opened();
+  h.route('/function/findings/detail/?id=45', 'Finding #45');
+  h.item('Chat').click();
+  h.fire(4000);
+  h.frame.contentDocument.querySelector = () => ({ getAttribute: () => 'The hunt engine is not answering.' });
+  h.loaded();
+  assert.equal(h.document.title, 'Chat - AutoAR');
+  assert.equal(h.els['topbar-title'].textContent, 'Chat');
 });
 
 test('an AutoAR error page inside the frame becomes the error state', async () => {

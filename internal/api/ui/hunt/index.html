@@ -293,7 +293,7 @@
           <button type="button" class="active" data-view="run" aria-pressed="true">Recorded by this run</button>
           <button type="button" data-view="all" aria-pressed="false">Everything known about this target</button>
         </div>
-        <p class="hint"><span id="checks-hint"></span> <a href="/ui/coverage" class="muted">Open coverage map →</a></p>
+        <p class="hint"><span id="checks-hint"></span> <a href="/coverage" class="muted">Open coverage map →</a></p>
         <table id="checks-table"><thead>
           <tr><th>Host</th><th>Area</th><th>Class</th><th>Result</th><th>Times tested</th><th>Updated</th></tr>
         </thead><tbody></tbody></table>
@@ -302,7 +302,7 @@
 
       <!-- FINDINGS: the real findings linked to this run (no copy) -->
       <div class="board-panel hide" id="board-findings">
-        <p class="hint">The real findings this run produced — the same records as the global Findings tab, linked by id. <a href="/ui/findings" class="muted">Open Findings →</a></p>
+        <p class="hint">The real findings this run produced — the same records as the global Findings tab, linked by id. <a href="/findings" class="muted">Open Findings →</a></p>
         <table id="findings-table"><thead>
           <tr><th>Title</th><th>Severity</th><th>Status</th><th>Program</th><th>Host</th></tr>
         </thead><tbody></tbody></table>
@@ -599,7 +599,7 @@
     $('#ct-checks').textContent = rows.length;
   }
   function findingLink(c) {
-    if (c.finding_id) return ' <a href="/ui/findings?id=' + encodeURIComponent(c.finding_id) + '" target="_blank" rel="noopener">Open finding #' + esc(c.finding_id) + '</a>';
+    if (c.finding_id) return ' <a href="/findings?id=' + encodeURIComponent(c.finding_id) + '" target="_blank" rel="noopener">Open finding #' + esc(c.finding_id) + '</a>';
     if (c.candidate_id) return ' <a href="#" data-candidate="' + esc(c.candidate_id) + '">Open candidate</a>';
     return '';
   }
@@ -631,7 +631,7 @@
         '<td><span class="fx-stage">' + esc(f.status || '—') + '</span></td>' +
         '<td class="muted">' + esc(f.program || '—') + '</td>' +
         '<td class="muted">' + esc(f.host || '—') + '</td>';
-      tr.addEventListener('click', () => { window.open('/ui/findings?id=' + encodeURIComponent(f.id), '_blank', 'noopener'); });
+      tr.addEventListener('click', () => { window.open('/findings?id=' + encodeURIComponent(f.id), '_blank', 'noopener'); });
       tb.appendChild(tr);
     });
     $('#ct-findings').textContent = total;
