@@ -272,5 +272,5 @@ func readNewGoals(ts *db.ExplorationStore, before map[int64]struct{}) ([]GoalSpe
 // goalsSystem renders the prompt of the goal decomposition without the tails
 // that depend on its tools.
 func goalsSystem(dataDir string) string {
-	return renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()}) + huntingRulesBlock()
+	return renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()}) + huntRulesFor("goals")
 }
