@@ -2749,7 +2749,7 @@
   "This browser has ended.": "Browser ini sudah berakhir.",
   "{name} has control": "{name} yang mengendalikan",
   "Human check on this page: {kind}. Take over to deal with it.": "Pemeriksaan manusia di halaman ini: {kind}. Ambil alih untuk menanganinya.",
-  "The agent has closed this browser. The picture comes back when it opens it again.": "Agent telah menutup browser ini. Gambar muncul lagi saat agent membukanya kembali.",
+  "This browser is closed at the moment. The picture comes back when the agent opens it again.": "Browser ini sedang tertutup. Gambar muncul lagi saat agent membukanya kembali.",
   "Shared browser": "Browser bersama",
   "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.": "Browser yang dikendalikan agent Anda. Ambil alih untuk menyelesaikan CAPTCHA, memasukkan kode, atau masuk, lalu serahkan kembali; agent akan melanjutkan di tab yang sama.",
   "You have control": "Anda yang mengendalikan",

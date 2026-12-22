@@ -79,6 +79,9 @@ func newRealBrowsers(t *testing.T) *realBrowsers {
 		fmt.Fprintf(w, `<title>Page %s</title><body style="margin:0"><input id=i style="position:absolute;left:0;top:0;width:600px;height:100px"
 oninput="fetch('/typed',{method:'POST',body:this.value})">
 <a href="/linked" style="position:absolute;left:0;top:200px;width:600px;height:100px">further</a>`, req.URL.Path)
+		if req.URL.Path == "/check" {
+			io.WriteString(w, `<div class="g-recaptcha" style="position:absolute;left:0;top:400px;width:300px;height:80px"></div>`)
+		}
 	}))
 	t.Cleanup(site.Close)
 
@@ -308,6 +311,14 @@ func TestRealBrowsersWatchTakeOverAndHandBack(t *testing.T) {
 	if b.view.castSess != "" {
 		t.Error("the browser nobody watches sends its picture")
 	}
+
+	// They see a human check too. The agent's calls go through as before.
+	r.use(a, "navigate", `{"url":"`+realSite+`/check"}`)
+	eventually(t, "mona sees the human check", func() bool { _, st := mona.seen(); return st.Captcha != nil && st.Captcha.Kind == "reCAPTCHA" })
+	if out := r.use(a, "navigate", `{"url":"`+realSite+`/a"}`); !strings.Contains(out, "Page /a") {
+		t.Errorf("the agent on a page with a human check: %s", out)
+	}
+	eventually(t, "the human check is gone", func() bool { _, st := mona.seen(); return st.Captcha == nil })
 
 	// A call of the agent is under way when mona takes over.
 	call := make(chan string, 1)

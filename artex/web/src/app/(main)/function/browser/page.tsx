@@ -104,7 +104,7 @@ export default function BrowserPage() {
   return (
     <div className="flex flex-1 flex-col gap-3">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">{t("Browser")}</h1>
+        <h1 className="font-semibold text-xl tracking-tight">{t("Browser")}</h1>
         <p className="text-muted-foreground text-sm">
           {t("The browsers your agents have open. Choose one to watch it or to take over.")}
         </p>
@@ -286,7 +286,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
 
   const onMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
-    viewRef.current?.focus();
+    viewRef.current?.focus({ preventScroll: true }); // or the click lands beside its target
     pressed.current = true;
     send({
       kind: "mouse",
@@ -324,6 +324,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
     });
   };
   const onWheel = (e: React.WheelEvent) => {
+    if (!operatorRef.current) return; // scrolling on to the rest of the picture is not input
     send({ kind: "wheel", ...point(e), deltaX: e.deltaX, deltaY: e.deltaY, modifiers: modifiers(e) });
   };
   const onKey = (type: "keyDown" | "keyUp") => (e: React.KeyboardEvent) => {
@@ -367,7 +368,9 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
   } else if (status.running) {
     placeholder = <span>{t("Waiting for the first frame…")}</span>;
   } else if (id) {
-    placeholder = <span>{t("The agent has closed this browser. The picture comes back when it opens it again.")}</span>;
+    placeholder = (
+      <span>{t("This browser is closed at the moment. The picture comes back when the agent opens it again.")}</span>
+    );
   } else {
     placeholder = (
       <>

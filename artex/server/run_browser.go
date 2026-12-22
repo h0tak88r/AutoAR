@@ -119,6 +119,7 @@ type browserProc struct {
 // label name the run (browserRunHolder).
 func newRunBrowser(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, holder, label string) *runBrowser {
 	now := time.Now()
+	label = strings.Replace(label, "task ", "hunt ", 1) // the word of the pages, which alone show it
 	b := &runBrowser{m: m, owner: guardOwner(agent.RunInfoFrom(ctx)), id: rand.Text(), holder: holder, label: label, created: now,
 		noted: now, told: map[string]bool{}}
 	b.owner.Browser = true

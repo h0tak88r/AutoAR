@@ -2749,7 +2749,7 @@
   "This browser has ended.": "此浏览器已结束。",
   "{name} has control": "由 {name} 控制",
   "Human check on this page: {kind}. Take over to deal with it.": "此页面有人机验证：{kind}。请接管以处理。",
-  "The agent has closed this browser. The picture comes back when it opens it again.": "智能体已关闭此浏览器。再次打开后画面会恢复。",
+  "This browser is closed at the moment. The picture comes back when the agent opens it again.": "此浏览器目前已关闭。智能体再次打开后画面会恢复。",
   "Shared browser": "共享浏览器",
   "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.": "智能体正在使用的浏览器。接管它来完成验证码、输入验证码或登录，然后交还；智能体会在同一标签页中继续。",
   "You have control": "由您控制",

@@ -2749,7 +2749,7 @@
   "This browser has ended.": "Este navegador foi encerrado.",
   "{name} has control": "{name} está no controle",
   "Human check on this page: {kind}. Take over to deal with it.": "Verificação humana nesta página: {kind}. Assuma o controle para resolvê-la.",
-  "The agent has closed this browser. The picture comes back when it opens it again.": "O agente fechou este navegador. A imagem volta quando ele o abrir de novo.",
+  "This browser is closed at the moment. The picture comes back when the agent opens it again.": "Este navegador está fechado no momento. A imagem volta quando o agente o abrir de novo.",
   "Shared browser": "Shared browser",
   "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.": "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.",
   "You have control": "You have control",

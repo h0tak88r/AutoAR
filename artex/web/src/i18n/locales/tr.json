@@ -2749,7 +2749,7 @@
   "This browser has ended.": "Bu tarayıcı sona erdi.",
   "{name} has control": "Kontrol {name} kullanıcısında",
   "Human check on this page: {kind}. Take over to deal with it.": "Bu sayfada insan doğrulaması var: {kind}. İlgilenmek için kontrolü alın.",
-  "The agent has closed this browser. The picture comes back when it opens it again.": "Ajan bu tarayıcıyı kapattı. Yeniden açtığında görüntü geri gelir.",
+  "This browser is closed at the moment. The picture comes back when the agent opens it again.": "Bu tarayıcı şu anda kapalı. Ajan yeniden açtığında görüntü geri gelir.",
   "Shared browser": "Paylaşılan tarayıcı",
   "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.": "Ajanlarınızın kullandığı tarayıcı. CAPTCHA çözmek, kod girmek veya oturum açmak için kontrolü alın, sonra geri verin; ajan aynı sekmede devam eder.",
   "You have control": "Kontrol sizde",

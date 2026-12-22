@@ -2749,7 +2749,7 @@
   "This browser has ended.": "Trình duyệt này đã kết thúc.",
   "{name} has control": "{name} đang kiểm soát",
   "Human check on this page: {kind}. Take over to deal with it.": "Kiểm tra người thật trên trang này: {kind}. Tiếp quản để xử lý nó.",
-  "The agent has closed this browser. The picture comes back when it opens it again.": "Agent đã đóng trình duyệt này. Hình ảnh sẽ trở lại khi agent mở lại.",
+  "This browser is closed at the moment. The picture comes back when the agent opens it again.": "Trình duyệt này hiện đang đóng. Hình ảnh sẽ trở lại khi agent mở lại.",
   "Shared browser": "Trình duyệt dùng chung",
   "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.": "Trình duyệt các agent của bạn điều khiển. Tiếp quản để giải CAPTCHA, nhập mã hoặc đăng nhập, rồi trả lại; agent tiếp tục trong cùng tab.",
   "You have control": "Bạn đang kiểm soát",
