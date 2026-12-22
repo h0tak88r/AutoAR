@@ -132,7 +132,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
+				IsError: ev.ToolResult.IsError, Summary: firstLine(withoutFence(out), 200), Detail: out})
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {
@@ -235,6 +235,14 @@ func blocksText(blocks []llm.ContentBlock) string {
 }
 
 // firstLine returns a single-line, rune-capped preview for the summary column.
+// withoutFence drops the boundary line in front of a tool's output: as a summary it says nothing.
+func withoutFence(out string) string {
+	if head, rest, ok := strings.Cut(out, "\n"); ok && strings.HasPrefix(head, "<<<UNTRUSTED_OUTPUT ") {
+		return rest
+	}
+	return out
+}
+
 func firstLine(s string, max int) string {
 	s = strings.TrimSpace(s)
 	if before, _, found := strings.Cut(s, "\n"); found {

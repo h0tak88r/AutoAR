@@ -107,6 +107,42 @@ func TestWorkingAgents(t *testing.T) {
 	if w := agents("member")[1]; strings.Contains(w.Doing, "hunter2") || !strings.Contains(w.Doing, secretMask) {
 		t.Fatalf("a member sees the password of a test account: %q", w.Doing)
 	}
+	// Of several calls at once the one that still runs is shown, not the one that came back last.
+	for _, a := range []db.Activity{
+		{Kind: "tool_result", Tool: "Bash", Summary: "ok"},
+		{Kind: "tool_use", Tool: "wait_for_lease", ToolUseID: "c1", Summary: "wait_for_lease {}"},
+		{Kind: "tool_use", Tool: "traffic_get", ToolUseID: "c2", Summary: "traffic_get {}"},
+		{Kind: "tool_result", Tool: "traffic_get", ToolUseID: "c2", Summary: "HTTP/1.1 200 OK"},
+	} {
+		a.NodeID, a.Worker = &intent, "work#1"
+		if _, err := task.Store.AppendActivity(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := agents("admin")[1]; w.Tool != "wait_for_lease" || w.Doing != "wait_for_lease {}" {
+		t.Fatalf("worker with one of two calls open = %+v", w)
+	}
+	if _, err := task.Store.AppendActivity(db.Activity{NodeID: &intent, Worker: "work#1", Kind: "tool_result", Tool: "wait_for_lease", ToolUseID: "c1", Summary: "granted"}); err != nil {
+		t.Fatal(err)
+	}
+	if w := agents("admin")[1]; w.Tool != "wait_for_lease" || w.Doing != "granted" {
+		t.Fatalf("worker after its calls = %+v", w)
+	}
+	// A call that a crash cut off is not running once a later turn is over.
+	for _, a := range []db.Activity{
+		{Kind: "tool_use", Tool: "Bash", ToolUseID: "c3", Summary: "Bash cut off"},
+		{Kind: "tool_use", Tool: "Bash", ToolUseID: "c4", Summary: "Bash again"},
+		{Kind: "tool_result", Tool: "Bash", ToolUseID: "c4", Summary: "done"},
+		{Kind: "usage"},
+	} {
+		a.NodeID, a.Worker = &intent, "work#1"
+		if _, err := task.Store.AppendActivity(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := agents("admin")[1]; w.Doing != "done" {
+		t.Fatalf("worker after a crash = %+v", w)
+	}
 	close(plan.release)
 	<-done
 	if got := agents("admin"); len(got) != 2 || got[0].Model != "plan-model" || !got[0].Answered || got[0].Thinking {

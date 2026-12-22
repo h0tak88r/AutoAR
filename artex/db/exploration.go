@@ -919,8 +919,12 @@ WHERE exploration_id=$1 AND kind=$2 AND state=$3 ORDER BY id LIMIT $4`, s.expID,
 	return scanNodes(rows)
 }
 
-// LastStep returns the latest visible step of an intent's worker, or with a nil
-// nodeID of the named agent. It returns nil when there is none.
+// lastSteps is how far LastStep looks back: more than the calls an agent makes at once.
+const lastSteps = 40
+
+// LastStep returns the current step of an intent's worker, or with a nil nodeID of
+// the named agent: of several tool calls at once the newest that still runs, else the
+// latest visible step. It returns nil when there is none.
 func (s *ExplorationStore) LastStep(nodeID *int64, worker string) (*Activity, error) {
 	where, arg := "node_id=$2", any(worker)
 	if nodeID != nil {
@@ -928,17 +932,41 @@ func (s *ExplorationStore) LastStep(nodeID *int64, worker string) (*Activity, er
 	} else {
 		where = "worker=$2"
 	}
-	var a Activity
-	err := s.db.QueryRow(`SELECT id, COALESCE(kind,''), COALESCE(tool,''), is_error, COALESCE(summary,''), created_at FROM activity
-WHERE exploration_id=$1 AND `+where+` AND kind IN ('tool_use','tool_result','text','thinking','result') ORDER BY id DESC LIMIT 1`, s.expID, arg).
-		Scan(&a.ID, &a.Kind, &a.Tool, &a.IsError, &a.Summary, &a.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+	rows, err := s.db.Query(`SELECT id, COALESCE(kind,''), COALESCE(tool,''), COALESCE(tool_use_id,''), is_error, COALESCE(summary,''), created_at FROM activity
+WHERE exploration_id=$1 AND `+where+` AND kind IN ('tool_use','tool_result','text','thinking','result','usage') ORDER BY id DESC LIMIT $3`, s.expID, arg, lastSteps)
 	if err != nil {
 		return nil, err
 	}
-	return &a, nil
+	defer rows.Close()
+	var last *Activity
+	finished, turnOver := map[string]bool{}, false
+	for rows.Next() {
+		var a Activity
+		if err := rows.Scan(&a.ID, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		if a.Kind == "usage" { // written when all calls of a turn are back
+			if last != nil {
+				break
+			}
+			turnOver = true
+			continue
+		}
+		if last == nil {
+			last = &a
+		}
+		if a.Kind == "tool_result" && !turnOver {
+			finished[a.ToolUseID] = true
+			continue
+		}
+		if a.Kind != "tool_use" || turnOver {
+			break
+		}
+		if a.ToolUseID != "" && !finished[a.ToolUseID] {
+			return &a, nil
+		}
+	}
+	return last, rows.Err()
 }
 
 // ListByKindPage returns one newest-first page of nodes of a kind for reverse
