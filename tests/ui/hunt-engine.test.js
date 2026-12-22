@@ -264,6 +264,15 @@ test('a stopped engine shows the reason and opens by itself once it is back', as
   assert.deepEqual(h.loads, ['/hunt/chat/']);
 });
 
+test('an engine that is set up wrongly is not called missing', async () => {
+  const h = harness({ url: '/hunts/chat/', status: { enabled: false, reachable: false, error: "Check its URL and secret in AutoAR's environment." } });
+  h.page.init();
+  h.window.navigateTo('hunt-engine');
+  await flush();
+  assert.match(h.els['hunt-state'].innerHTML, /Check its URL and secret/);
+  assert.doesNotMatch(h.els['hunt-state'].innerHTML, /No hunt engine is configured/);
+});
+
 test('a page that does not open is not titled after the one before it', async () => {
   const h = await opened();
   h.route('/function/findings/detail/?id=45', 'Finding #45');

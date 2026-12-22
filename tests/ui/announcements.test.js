@@ -22,11 +22,14 @@ class Node {
   replaceChildren(...c) { this.children = []; c.forEach((x) => this.appendChild(x)); }
   all(fn, out = []) { this.children.forEach((c) => { if (fn(c)) out.push(c); c.all(fn, out); }); return out; }
   find(fn) { return this.all(fn)[0]; }
+  contains(n) { return n === this || this.children.some((c) => c.contains(n)); }
+  querySelector(tag) { return this.find((n) => n.tag === tag) || null; }
+  focus() { Node.document.activeElement = this; }
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
-async function page({ items = [], status = {}, programs = [] } = {}) {
+async function page({ items = [], status = {}, programs = [], failStatus = false, hang = false } = {}) {
   const view = new Node('div');
   const head = new Node('head');
   const calls = [];
@@ -36,8 +39,10 @@ async function page({ items = [], status = {}, programs = [] } = {}) {
     createElement: (tag) => new Node(tag),
     createTextNode: (t) => new Node('#text', t),
   };
+  Node.document = document;
   const toasts = [];
-  const server = { status: { accounts: [], last_sync: 1766361600, syncing: false, has_account: true, every_minutes: 30, ...status } };
+  const timers = []; // the long ones, run by hand
+  const server = { failStatus, status: { accounts: [], last_sync: 1766361600, syncing: false, has_account: true, every_minutes: 30, ...status } };
   const window = {
     state: { view: 'announcements' },
     timeAgo: () => '5m ago',
@@ -45,7 +50,8 @@ async function page({ items = [], status = {}, programs = [] } = {}) {
     apiFetch: async (u) => {
       calls.push(['GET', u]);
       if (server.fail) throw new Error(server.fail);
-      if (u === '/api/announcements/status') return server.status;
+      if (hang) return new Promise(() => {});
+      if (u === '/api/announcements/status') { if (server.failStatus) throw new Error('down'); return server.status; }
       return { items, total: server.total || items.length, unread: items.filter((i) => !i.read).length, programs };
     },
     apiPost: async (u, body) => {
@@ -54,10 +60,12 @@ async function page({ items = [], status = {}, programs = [] } = {}) {
       return { unread: 0, started: true };
     },
   };
-  vm.runInNewContext(src, { window, document, console, URLSearchParams, setTimeout: (fn, ms) => (ms < 1000 ? setTimeout(fn, 0) : 0), clearTimeout, Date });
-  await window.loadAnnouncementsPage();
+  vm.runInNewContext(src, { window, document, console, URLSearchParams, setTimeout: (fn, ms) => (ms < 1000 ? setTimeout(fn, 0) : timers.push(fn)), clearTimeout: (id) => { if (typeof id === 'number') delete timers[id - 1]; else clearTimeout(id); }, Date });
+  const loaded = window.loadAnnouncementsPage();
+  if (!hang) await loaded;
   return {
-    view, calls, window, server, toasts,
+    view, calls, window, server, toasts, document,
+    fire: () => timers.splice(0, timers.length, ...timers.map(() => undefined)).forEach((fn) => fn && fn()),
     byLabel: (label) => view.find((n) => n.tag === 'button' && n.textContent === label),
     articles: () => view.all((n) => n.tag === 'article'),
   };
@@ -167,6 +175,61 @@ test('sync button, last sync and account errors', async () => {
   const none = await page({ status: { has_account: false } });
   assert.ok(none.view.textContent.includes('No Bugcrowd account is saved'));
   assert.equal(none.byLabel('Sync now').disabled, true);
+});
+
+test('a lost connection during a sync does not leave the button stuck', async () => {
+  const p = await page({ status: { syncing: true } });
+  p.server.fail = 'Failed to fetch';
+  p.fire();
+  await settle();
+  assert.equal(p.byLabel('Syncing…').disabled, true);
+  p.server.fail = '';
+  p.server.status = { ...p.server.status, syncing: false };
+  p.fire();
+  await settle();
+  assert.equal(p.byLabel('Sync now').disabled, false, 'the page asked again once the server was back');
+});
+
+test('a status that never came is said and asked for again', async () => {
+  const p = await page({ items: [item()], failStatus: true });
+  assert.ok(p.view.textContent.includes('Could not read the sync status'));
+  p.server.failStatus = false;
+  p.fire();
+  await settle();
+  assert.ok(p.view.textContent.includes('Last sync 5m ago'));
+});
+
+test('the keyboard focus stays on the announcement it was on', async () => {
+  const p = await page({ items: [item({ id: 1 }), item({ id: 2, body: 'x'.repeat(600) })] });
+  const more = p.byLabel('Show more');
+  more.focus();
+  more.on.click();
+  await settle();
+  assert.equal(p.document.activeElement, p.byLabel('Show less'));
+  const read = p.articles()[0].find((n) => n.textContent === 'Mark read' && n.tag === 'button');
+  read.focus();
+  read.on.click();
+  await settle();
+  assert.equal(p.document.activeElement, p.articles()[0], 'its only button is gone, so the announcement itself');
+});
+
+test('the next user of the tab does not see the list of the one before', async () => {
+  const p = await page({ items: [item({ title: 'For the first user' })], status: { syncing: true } });
+  p.window.AnnouncementsPage.clearSessionState();
+  assert.ok(!p.view.textContent.includes('For the first user'));
+  const before = p.calls.length;
+  p.fire();
+  await settle();
+  assert.equal(p.calls.length, before, 'no request runs on behind the sign-in form');
+  p.server.fail = 'offline';
+  await p.window.loadAnnouncementsPage();
+  assert.ok(!p.view.textContent.includes('unread'));
+  assert.match(fs.readFileSync(path.join(ui, 'pages/dashboard-bootstrap.js'), 'utf8'), /AnnouncementsPage\.clearSessionState\(\)/);
+});
+
+test('a slow first load says that it is loading', async () => {
+  const p = await page({ hang: true });
+  assert.ok(p.view.textContent.includes('Loading'));
 });
 
 test('a failed load says why', async () => {
