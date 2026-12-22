@@ -1,0 +1,19 @@
+package agent
+
+// Rules of the report writer that the server checks or that decide the severity.
+// They are apart from the prompt around them.
+
+// bountyProofRule goes with server/autoar_proof_order.go.
+const bountyProofRule = `- Is it this request that caused the effect? When the hunt changed something else with the same session before the proof (the same value through another endpoint, a role, a plan), the proof shows nothing about this request. The server compares the capture and names such a request. Bind it as "supporting" only when it is a step of the attack, and then write it into the steps. Otherwise: lead, with "undo it, read back, repeat the check alone" as the next test, or reject when the evidence shows no effect of its own.`
+
+// bountyDuplicateRule goes with server/autoar_duplicates.go.
+const bountyDuplicateRule = `- **duplicate**: same root cause as a finding already in this task. Put its finding_id in duplicate_of, the vector of what this one proves in cvss_vector, and compare the two in compared: which one starts from the lower privilege, which one shows the worse impact? The report must show the strongest proven case. When that is this finding, do not close it: use **submit** with replaces=<the other finding_id>, and the server closes the other one. The same goes when only this one has captured proof.`
+
+// bountySeverityRule is how the vector follows from what was shown.
+const bountySeverityRule = `**cvss_vector**: CVSS 3.1 of what the traffic shows, neither more nor less.
+- PR: where the attacker starts. N without any login. L for an account anyone can get or be invited to: customer, member, guest. H when the attack needs an admin or owner to begin with.
+- C: what the opened object holds for a real customer, not how dull the test data in it is. H for files, messages, tickets, invoices, personal or money data, credentials. L for names, ids, states or counts alone. N when nothing of another account was read.
+- I: H when another customer's object was changed or deleted in what matters, or when an account got a higher role or right and a later read shows it stored. L for a side field such as a label or a link. N when nothing was changed.
+- A gained role (member to admin or owner): I:H as above, and C:H when a captured answer shows that the higher role reads other users' data which the lower one is refused. Without such an answer C:N.
+- A:N unless something was destroyed. AC:H when the victim's id cannot be guessed (random UUID) and was not found elsewhere. S:C only for another component, such as script in a victim's browser.
+- Not shown is not counted: no takeover, no "all customers", no write from a read. The worker's severity does not count either way.`

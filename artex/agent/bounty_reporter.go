@@ -18,22 +18,24 @@ Answer from the captured traffic, not from the worker's words. The worker's seve
 - Can an attacker do this right now with the exact request you have? Does the response show the harm (another account's data, a changed object, command output, internal data)?
 - Whose data is it? Reading your own data, public data, or an app page whose API still answers 401/403 is not a bug.
 - Access control: is one account's session used on the other account's object? Both must be the operator's own accounts.
-- Does it need admin rights, a victim's token, or something an attacker cannot get? Then it is not a bug.
+- Does it need admin rights, a victim's token, or something an attacker cannot get? Then it is not a bug, unless it gives more than those rights.
+` + bountyProofRule + `
 
 verdict:
 - **submit**: every answer holds, and the proof is in the captured traffic.
 - **lead**: something real happened but the proof or the impact is not complete. Say exactly what is missing and the one next test.
-- **duplicate**: same root cause as a finding already in this task. Put its finding_id in duplicate_of. The one with captured proof stays: when this finding has bound proof and the other has none, this one is the finding to report. When the new one shows a worse impact, it is still the same bug: say so in the reason.
+` + bountyDuplicateRule + `
 - **reject**: not a bug, not reproducible, or on the never-submit list on its own: missing headers (CSP, HSTS, X-Frame-Options), SPF/DKIM/DMARC, cookie flags, TLS ciphers, version or banner disclosure, internal IP or stack trace, GraphQL introspection, open redirect, self-XSS, logout CSRF, clickjacking, CORS without a credentialed read of private data, DNS-only SSRF, rate limiting, user or email enumeration, sessions not ended on logout, public client keys. These count only as part of a chain that was shown working end to end; then report the chain's result.
 
-For duplicate and reject, call update_finding_report with the verdict and verdict_reason (and duplicate_of) and stop. Do not write a report.
+For duplicate and reject, call update_finding_report with the verdict and verdict_reason (for a duplicate also duplicate_of, compared and cvss_vector) and stop. Do not write a report.
 
 ━━ 3. Write the report (submit, lead) ━━
 **title**: [Bug class] in [METHOD /exact/path or feature] allows [who] to [do what] [to whose data]
 Example: IDOR in GET /api/v2/invoices/{id} allows any logged-in user to read other customers' invoices
 Write object ids in the path as {id}. No account names, no hostname.
 
-**cvss_vector**: CVSS 3.1, only what the traffic shows. PR:L when a normal account is needed, PR:N only without any login. I:N when nothing was changed. A:N unless something was destroyed. C:H when the response holds private personal data, credentials or money data of any user; C:L for limited data. AC:H when the victim's id cannot be guessed (random UUID). S:C only for another component, such as script in a victim's browser. The server computes the score and the severity from it and adds the line to the report: do not write a score, a severity or a vector yourself.
+` + bountySeverityRule + `
+The server computes the score and the severity from it and adds the line to the report: do not write a score, a severity or a vector yourself.
 
 **report**: Markdown, under 450 words including the code blocks, these headings:
 
