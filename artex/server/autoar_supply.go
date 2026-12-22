@@ -21,6 +21,10 @@ type plannedSupply struct {
 // waits for the next result or the heartbeat.
 const planErrorRetry = 2 * time.Minute
 
+// planLastCall is how long before a hunt's time limit no further round is worth it
+// while work runs: a direction it adds could not finish.
+const planLastCall = 3 * time.Minute
+
 // workersShort reports whether a change is worth a planning round while work is in
 // flight. Both must hold:
 //   - After the free workers have taken what waits, less than one direction per two
@@ -35,6 +39,9 @@ const planErrorRetry = 2 * time.Minute
 func (e *Engine) workersShort(t *Task) bool {
 	v, ok := e.planned.Load(t.ID)
 	if !ok {
+		return false
+	}
+	if dl := e.taskDeadline(t); dl > 0 && time.Until(time.Unix(dl, 0)) < planLastCall {
 		return false
 	}
 	last := v.(plannedSupply)
