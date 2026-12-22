@@ -187,7 +187,11 @@ func (s *Server) workingAgents(w http.ResponseWriter, r *http.Request) {
 	for _, q := range open {
 		questions = append(questions, workerQuestion{Key: "intent:" + strconv.FormatInt(q.IntentID, 10), Text: hide(q.Question)})
 	}
-	writeJSON(w, 200, map[string]any{"agents": out, "status": status, "questions": questions})
+	answer := map[string]any{"agents": out, "status": status, "questions": questions}
+	if at := s.engine.modelRetryAt(t.ID); !halted && !at.IsZero() {
+		answer["model_retry_at"] = at
+	}
+	writeJSON(w, 200, answer)
 }
 
 // agentBefore orders the agents by role, and those of one role by the number in their key.

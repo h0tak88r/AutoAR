@@ -206,9 +206,9 @@
  </div>
  <div class="settings-section-body">
  <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Add Connector</div></div>
+ <div class="settings-label"><div class="settings-title" id="conn-form-title">Add Connector</div></div>
  <div class="settings-value">
- <select id="conn-kind" class="form-control premium-input" data-no-dirty="1" style="max-width:200px">
+ <select id="conn-kind" aria-labelledby="conn-form-title" class="form-control premium-input" data-no-dirty="1" style="max-width:200px">
    <option value="">Select type…</option>
    <option value="mcp_server">MCP Server</option>
  </select>
@@ -224,7 +224,7 @@
    <div class="settings-value"><input type="text" id="conn-endpoint" class="form-control premium-input" data-no-dirty="1" placeholder="e.g. http://localhost:8080"></div>
  </div>
  <div class="settings-item" id="conn-token-row">
-   <div class="settings-label"><div class="settings-title">Auth Token / API Key</div><div class="settings-hint">Authentication credential (stored encrypted)</div></div>
+   <div class="settings-label"><div class="settings-title">Auth Token / API Key</div><div class="settings-hint" id="conn-token-hint">Authentication credential (stored encrypted)</div></div>
    <div class="settings-value"><input type="password" id="conn-token" class="form-control premium-input" data-no-dirty="1" placeholder="Token or API key"></div>
  </div>
  <div class="settings-item">
@@ -234,6 +234,9 @@
  <div class="settings-item">
    <div class="settings-value">
      <button class="btn btn-primary" onclick="window.SettingsPage.saveConnector()">Save Connector</button>
+     <button class="btn btn-ghost" id="conn-test" onclick="window.SettingsPage.testConnectorForm()">Test</button>
+     <button class="btn btn-ghost" onclick="window.SettingsPage.closeConnectorForm()">Cancel</button>
+     <div id="conn-test-result" class="settings-hint" role="status" style="margin-top:8px"></div>
    </div>
  </div>
  </div>
@@ -2881,6 +2884,8 @@
  copyMCPMemberToken,
  loadConnectors,
  saveConnector,
+ testConnectorForm,
+ closeConnectorForm,
  deleteConnector,
  };
 
@@ -3036,12 +3041,15 @@
    if (sel) sel.addEventListener('change', connKindChanged);
  }
 
+ let connectors = []; // as last loaded
+ let editedConnector = null;
+
  async function loadConnectors() {
    try {
      const r = await window.apiFetch('/api/hunt/connectors');
      const list = document.getElementById('conn-list');
      if (!list) return;
-     const conns = r.connectors || [];
+     const conns = connectors = r.connectors || [];
      if (!conns.length) {
        list.innerHTML = '<span style="color:var(--text-muted);font-size:12px">No connectors configured yet. Add one above.</span>';
        return;
@@ -3050,37 +3058,103 @@
        const kind = CONN_KINDS[c.kind] || { label: c.kind, unused: true };
        const state = kind.unused ? 'Not used by hunts. Add its MCP server instead.'
          : c.sensitive ? (r.sensitive_allowed ? 'Every call needs an approval' : 'Off: AUTOAR_HUNT_ALLOW_SENSITIVE=1 is not set') : 'Used by hunts';
+       const id = escValue(c.id);
        return '<tr><td>' + escValue(c.label || c.id) + '</td><td>' + escValue(kind.label) +
-         '</td><td style="font-size:11px;color:var(--text-muted)">' + escValue(c.endpoint ? c.endpoint.substring(0, 40) : '—') +
+         '</td><td style="font-size:11px;color:var(--text-muted);overflow-wrap:anywhere" title="' + escValue(c.endpoint || '') + '">' + escValue(c.endpoint ? c.endpoint.substring(0, 40) : '—') +
          '</td><td>' + (c.auth_token ? '<span style="color:var(--accent-emerald);font-size:11px">configured</span>' : '<span style="color:var(--text-muted);font-size:11px">none</span>') +
-         '</td><td style="font-size:11px">' + escValue(state) +
-         '</td><td style="text-align:right"><button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + escValue(c.id) + '">Delete</button></td></tr>';
+         '</td><td style="font-size:11px">' + escValue(state) + '<div role="status" data-conn-result="' + id + '"></div>' +
+         '</td><td style="text-align:right;white-space:nowrap">' +
+         (kind.unused ? '' : '<button class="btn btn-ghost btn-sm" data-conn-test="' + id + '">Test</button><button class="btn btn-ghost btn-sm" data-conn-edit="' + id + '">Edit</button>') +
+         '<button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + id + '">Delete</button></td></tr>';
      }).join('');
-     list.innerHTML = '<table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Type</th><th>Endpoint</th><th>Auth</th><th>In hunts</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+     list.innerHTML = '<div style="overflow-x:auto"><table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Type</th><th>Endpoint</th><th>Auth</th><th>In hunts</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
      list.querySelectorAll('[data-conn-del]').forEach(b => b.addEventListener('click', () => deleteConnector(b.getAttribute('data-conn-del'))));
+     list.querySelectorAll('[data-conn-edit]').forEach(b => b.addEventListener('click', () => editConnector(b.getAttribute('data-conn-edit'))));
+     list.querySelectorAll('[data-conn-test]').forEach(b => b.addEventListener('click', () =>
+       testConnector({ id: b.getAttribute('data-conn-test') }, b, b.closest('tr').querySelector('[data-conn-result]'))));
    } catch (e) {
      const list = document.getElementById('conn-list');
      if (list) list.textContent = 'failed to load: ' + e.message;
    }
  }
 
- async function saveConnector() {
-   const kind = document.getElementById('conn-kind').value;
-   const label = (document.getElementById('conn-label').value || '').trim();
-   const endpoint = (document.getElementById('conn-endpoint').value || '').trim();
-   const token = (document.getElementById('conn-token').value || '').trim();
-   if (!kind) { window.showToast('error', 'Missing type', 'Select a connector type.'); return; }
-   if (!label) { window.showToast('error', 'Missing label', 'Give this connector a name.'); return; }
-   const id = kind + '_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, '');
+ // showConnectorForm fills the form with a saved connector, or empties and closes it.
+ function showConnectorForm(c) {
+   editedConnector = c || null;
+   const byId = id => document.getElementById(id);
+   byId('conn-kind').value = c ? c.kind : '';
+   byId('conn-kind').disabled = !!c;
+   connKindChanged();
+   byId('conn-label').value = c ? c.label || c.id : '';
+   byId('conn-endpoint').value = c ? c.endpoint || '' : '';
+   byId('conn-token').value = '';
+   byId('conn-sensitive').checked = !!(c && c.sensitive);
+   byId('conn-test-result').textContent = '';
+   byId('conn-form-title').textContent = c ? 'Edit ' + (c.label || c.id) : 'Add Connector';
+   const kept = !!(c && c.auth_token);
+   byId('conn-token-hint').textContent = kept ? 'Leave it empty to keep the saved one. With a new address, enter it again.' : 'Authentication credential (stored encrypted)';
+   if (kept) byId('conn-token').placeholder = 'Saved';
+ }
+
+ function closeConnectorForm() { showConnectorForm(null); }
+
+ function editConnector(id) {
+   const c = connectors.find(x => x.id === id);
+   if (!c) return;
+   showConnectorForm(c);
+   document.getElementById('conn-form-title').scrollIntoView({ block: 'center' });
+   document.getElementById('conn-label').focus({ preventScroll: true });
+ }
+
+ // connectorForm reads the form. A renamed connector keeps its id.
+ function connectorForm() {
+   const value = id => (document.getElementById(id).value || '').trim();
+   const kind = value('conn-kind');
+   const label = value('conn-label');
+   return {
+     id: editedConnector ? editedConnector.id : kind + '_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, ''),
+     kind, label, endpoint: value('conn-endpoint'), auth_token: value('conn-token'),
+     enabled: editedConnector ? editedConnector.enabled : true,
+     sensitive: document.getElementById('conn-sensitive').checked,
+     description: editedConnector ? editedConnector.description : undefined,
+   };
+ }
+
+ async function testConnector(body, button, out) {
+   button.disabled = true;
+   out.style.color = '';
+   out.textContent = 'Testing…';
    try {
-     await window.apiPost('/api/hunt/connectors', { id, kind, label, endpoint, auth_token: token, enabled: true, sensitive: document.getElementById('conn-sensitive').checked });
-     window.showToast('success', 'Saved', label + ' connector saved.');
-     document.getElementById('conn-label').value = '';
-     document.getElementById('conn-endpoint').value = '';
-     document.getElementById('conn-token').value = '';
-     document.getElementById('conn-sensitive').checked = false;
-     document.getElementById('conn-kind').value = '';
-     document.getElementById('conn-form').style.display = 'none';
+     const r = await window.apiPost('/api/hunt/connectors/test', body);
+     out.style.color = r.ok ? 'var(--accent-emerald)' : 'var(--accent-red)';
+     out.textContent = r.ok ? 'It works: ' + r.tools + (r.tools === 1 ? ' tool.' : ' tools.') : r.error;
+   } catch (e) {
+     out.style.color = 'var(--accent-red)';
+     out.textContent = e.message;
+   } finally {
+     button.disabled = false;
+   }
+ }
+
+ function testConnectorForm() {
+   const out = document.getElementById('conn-test-result');
+   const c = connectorForm();
+   if (!c.endpoint) { out.style.color = 'var(--accent-red)'; out.textContent = 'Enter the address first.'; return; }
+   testConnector({ id: editedConnector ? c.id : '', endpoint: c.endpoint, auth_token: c.auth_token }, document.getElementById('conn-test'), out);
+ }
+
+ async function saveConnector() {
+   const c = connectorForm();
+   if (!c.kind) { window.showToast('error', 'Missing type', 'Select a connector type.'); return; }
+   if (!c.label) { window.showToast('error', 'Missing label', 'Give this connector a name.'); return; }
+   if (!editedConnector && connectors.some(x => x.id === c.id)) {
+     window.showToast('error', 'Name in use', 'There is already a connector with this name. Edit that one, or choose another name.');
+     return;
+   }
+   try {
+     await window.apiPost('/api/hunt/connectors', c);
+     window.showToast('success', 'Saved', c.label + ' connector saved.');
+     closeConnectorForm();
      loadConnectors();
    } catch (e) {
      window.showToast('error', 'Save failed', e.message);
@@ -3088,10 +3162,12 @@
  }
 
  async function deleteConnector(id) {
-   if (!confirm('Delete connector ' + id + '?')) return;
+   const c = connectors.find(x => x.id === id);
+   if (!confirm('Delete the connector ' + ((c && c.label) || id) + '?')) return;
    try {
      await window.apiDelete('/api/hunt/connectors/' + id);
      window.showToast('success', 'Deleted', 'Connector removed.');
+     if (editedConnector && editedConnector.id === id) closeConnectorForm();
      loadConnectors();
    } catch (e) {
      window.showToast('error', 'Delete failed', e.message);

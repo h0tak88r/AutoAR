@@ -607,6 +607,15 @@ func TestHuntEngineTestAccountsAdminOnly(t *testing.T) {
 }
 
 // huntSent is a list of the create call as the engine got it.
+func TestBlindBriefWithoutRecords(t *testing.T) {
+	if got := (huntKnown{}).brief("acme", true); strings.Contains(got, "Nothing yet") || !strings.Contains(got, "left out on purpose") {
+		t.Errorf("a blind hunt without hosts reads: %s", got)
+	}
+	if got := (huntKnown{}).brief("acme", false); !strings.Contains(got, "Nothing yet") || strings.Contains(got, "blind") {
+		t.Errorf("a hunt without records reads: %s", got)
+	}
+}
+
 func huntSent(task map[string]any, key string) []map[string]any {
 	var out []map[string]any
 	list, _ := task[key].([]any)
@@ -742,7 +751,7 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 			t.Errorf("the blind hunt got %q", not)
 		}
 	}
-	if !strings.Contains(desc, "/api/v1/export") || !strings.Contains(rules, "this hunt is blind") {
+	if !strings.Contains(desc, "/api/v1/export") || !strings.Contains(desc, "This is a blind hunt: what AutoAR found and tested before was left out on purpose.") || strings.Contains(desc, "Nothing yet") || !strings.Contains(rules, "this hunt is blind") {
 		t.Errorf("blind hunt: %s %s", desc, rules)
 	}
 }
