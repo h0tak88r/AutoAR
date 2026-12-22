@@ -79,7 +79,11 @@ type pause struct {
 func (g *Gateway) pauseFor(id, key, reason string, d time.Duration) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.paused[id] = pause{until: g.now().Add(d), key: key, reason: reason}
+	until := g.now().Add(d)
+	if p := g.paused[id]; p.key == key && p.until.After(until) {
+		return
+	}
+	g.paused[id] = pause{until: until, key: key, reason: reason}
 }
 
 func (g *Gateway) pausedNow(id, key string) (pause, bool) {

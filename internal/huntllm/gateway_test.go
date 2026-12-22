@@ -328,6 +328,24 @@ func TestPauseLengths(t *testing.T) {
 	}
 }
 
+// Several calls are under way at once: one that fails later must not end the
+// long pause another one was told to make.
+func TestLaterFailureKeepsTheLongerPause(t *testing.T) {
+	g := New()
+	now := time.Now()
+	g.now = func() time.Time { return now }
+	g.pauseFor("deepseek", "k", "rate limited", 10*time.Minute)
+	g.pauseFor("deepseek", "k", "connection failed", pauseTransient)
+	now = now.Add(5 * time.Minute)
+	if p, ok := g.pausedNow("deepseek", "k"); !ok || p.reason != "rate limited" {
+		t.Errorf("after five of ten minutes: paused %v, %q", ok, p.reason)
+	}
+	g.pauseFor("deepseek", "new", "connection failed", pauseTransient) // a new key starts afresh
+	if p, _ := g.pausedNow("deepseek", "new"); p.reason != "connection failed" {
+		t.Errorf("new key: %q", p.reason)
+	}
+}
+
 func TestAllProvidersFail(t *testing.T) {
 	r := newRig(t, map[string]http.HandlerFunc{
 		"commandcode": status(401, `{"error":{"message":"bad key secr****code"}}`),
