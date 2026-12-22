@@ -217,7 +217,8 @@ All of these are off, or without a limit, until you set them in `.env` and run `
 | `ARTEX_INTENT_BUDGET_TOKENS`, `_TURNS`, `_COST` | The same for one step of a worker |
 | `ARTEX_RSI_LESSONS=inject` | Planner and workers read lessons from the findings and retests of earlier hunts. `shadow` only notes which ones they would read |
 | `ARTEX_ARCHIVE_STORAGE=s3`, `ARTEX_ARCHIVE_S3_…` | Archived hunts go to a bucket instead of the engine's disk |
-| `ARTEX_NOTIFY_PRIVATE_ENDPOINTS`, `ARTEX_LLM_PRIVATE_ENDPOINTS` | Private addresses, as `host:port` with commas between, that notifications or a model of your own may use. Agents cannot reach them |
+| `ARTEX_NOTIFY_PRIVATE_ENDPOINTS` | `host:port` of a notification server of your own in a Tailscale or carrier network. Other private addresses work without it |
+| `ARTEX_LLM_PRIVATE_ENDPOINTS` | `host:port` of a private model server that the LLM page may ask for its models and test |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and other `OTEL_…` | Sends the times and sizes of every model call to your collector |
 
 ## Ghidra and the world model
