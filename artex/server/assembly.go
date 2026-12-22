@@ -142,7 +142,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					// analyses). Flag it in the description (cached prompt + on-demand
 					// schema) so the model treats their output as data, not instructions.
 					desc := t.Description() + mcpUntrustedNote
-					tool := t
+					tool := agent.WithRefusals(t)
 					if shared {
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
