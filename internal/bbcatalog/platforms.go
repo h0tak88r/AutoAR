@@ -32,8 +32,9 @@ var (
 	ErrToken = errors.New("the platform refused this account's token")
 	// ErrNoAccount means that AutoAR has no account on the platform.
 	ErrNoAccount = errors.New("AutoAR has no account on this platform")
-	// ErrPaused is Bugcrowd showing no scope because the program is paused.
-	ErrPaused = errors.New("Bugcrowd hides the scope while the program is paused")
+	// ErrPaused is a program that takes no reports now: Bugcrowd hides its scope, and
+	// YesWeHack says that it is switched off.
+	ErrPaused = errors.New("the program is paused")
 )
 
 // Program is one program of a platform. A list leaves its scope empty.
@@ -201,7 +202,10 @@ func listYWH(a *accounts.Account) ([]Program, error) {
 
 func scopeYWH(a *accounts.Account, p *Program) error {
 	err := withYWH(a, func(token string) error {
-		in, out, _, err := yeswehack.Scopes(token, p.handle())
+		in, out, body, err := yeswehack.Scopes(token, p.handle())
+		if gjson.GetBytes(body, "disabled").Bool() || gjson.GetBytes(body, "archived").Bool() {
+			return ErrPaused
+		}
 		p.InScope, p.OutOfScope = nil, nil
 		for _, s := range in {
 			p.InScope = append(p.InScope, bbscope.ScopeElement{Target: s.Scope, Category: s.ScopeType})
@@ -244,7 +248,8 @@ func listBC(a *accounts.Account) ([]Program, error) {
 	for _, category := range []string{"bug_bounty", "vdp"} {
 		list, err := bugcrowd.SiteEngagements(token, category)
 		for _, e := range list {
-			if brief := e.Get("briefUrl").Str; strings.HasPrefix(brief, "/engagements/") {
+			// One outside /engagements/ cannot be read, but it is there.
+			if brief := e.Get("briefUrl").Str; strings.HasPrefix(brief, "/") {
 				out = append(out, programAt("https://bugcrowd.com"+brief))
 			}
 		}

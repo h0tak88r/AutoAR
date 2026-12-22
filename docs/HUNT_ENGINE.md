@@ -193,7 +193,8 @@ fonts and images from other public hosts; opening or posting to a host out of sc
 
 The page **Browser** lists the open ones. Choose one to watch it. **Take over** lets you use it yourself, to sign in or to pass
 a human check, and the agent's browser tools wait until **Hand back**. The scope holds for you as well, and the requests are
-recorded like the agent's. When an agent asks you for help, its browser stays open for 15 minutes.
+recorded like the agent's. When an agent asks you for help, or a chat ends its answer while you have control, the browser stays
+open for 15 minutes; the chat goes on with it at your next message.
 
 ## Callback addresses for blind bugs
 

@@ -168,7 +168,7 @@
  <div class="settings-hint">Rotating immediately revokes the previous token. The dashboard <strong>never shows an existing token again</strong> — copy it here before you leave the page, otherwise rotate a fresh one and update your clients.</div>
  </div>
  <div class="settings-control">
- <input type="text" id="mcp-token-out" readonly class="form-control premium-input" placeholder="rotate to issue a new token" style="font-family:monospace;font-size:12px">
+ <input type="text" id="mcp-token-out" readonly class="form-control premium-input" placeholder="rotate to issue a new token" style="font-family:var(--font-mono);font-size:12px">
  <button class="btn btn-secondary" id="mcp-token-copy" title="Copy the new token to the clipboard" onclick="window.SettingsPage.copyMCPToken()" disabled>Copy</button>
  <button class="btn btn-primary" onclick="window.SettingsPage.rotateMCP()">Rotate</button>
  </div>
@@ -189,7 +189,7 @@
  <div class="settings-hint">Copy it now — it is never shown again.</div>
  </div>
  <div class="settings-control">
- <input type="text" id="mcp-member-token-out" readonly class="form-control premium-input" style="font-family:monospace;font-size:12px">
+ <input type="text" id="mcp-member-token-out" readonly class="form-control premium-input" style="font-family:var(--font-mono);font-size:12px">
  <button class="btn btn-secondary" onclick="window.SettingsPage.copyMCPMemberToken()">Copy</button>
  </div>
  </div>
@@ -366,7 +366,7 @@
  <div class="settings-hint">One ProjectDiscovery Cloud key works for the <strong>Chaos</strong> lookup, subfinder's chaos source and the <strong>nuclei template watch</strong>. Add several, comma-separated or one per line: AutoAR rotates through them and skips a key that is refused or rate-limited. Get keys at <a href="https://cloud.projectdiscovery.io" target="_blank" rel="noopener">cloud.projectdiscovery.io</a>. ${(Number(cfg.pd_keys_count) || 0) > 0 ? `<span class="badge badge-done">${(Number(cfg.pd_keys_count) || 0)} key${(Number(cfg.pd_keys_count) || 0) === 1 ? '' : 's'} configured</span>` : '<span class="badge badge-failed">not set</span>'}</div>
  </div>
  <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <textarea id="pd-keys-input" rows="3" placeholder="${(Number(cfg.pd_keys_count) || 0) > 0 ? '••••••• (saved — paste keys to replace the whole list)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:monospace;"></textarea>
+ <textarea id="pd-keys-input" rows="3" placeholder="${(Number(cfg.pd_keys_count) || 0) > 0 ? '••••••• (saved — paste keys to replace the whole list)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:var(--font-mono);"></textarea>
  <div style="display:flex;gap:8px;flex-wrap:wrap;">
  <button class="btn btn-primary" onclick="window.SettingsPage.savePDKeys()">Save</button>
  ${(Number(cfg.pd_keys_count) || 0) > 0 ? '<button class="btn btn-secondary" id="pd-keys-test-btn" onclick="window.SettingsPage.testPDKeys()">Test keys</button><button class="btn btn-secondary" onclick="window.SettingsPage.clearPDKeys()">Clear all</button>' : ''}
@@ -393,7 +393,7 @@
  <div class="settings-hint">One or more Shodan keys — comma-separated or one per line. All keys are passed to subfinder for subdomain enumeration. Stored in the database. ${cfg.shodan_keys_set ? `<span class="badge badge-done">${cfg.shodan_keys_count} key(s) configured</span>` : '<span class="badge badge-failed">not set</span>'}</div>
  </div>
  <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <textarea id="shodan-keys-input" rows="3" placeholder="${cfg.shodan_keys_set ? '••••••• (saved — paste new keys to replace all)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:monospace;"></textarea>
+ <textarea id="shodan-keys-input" rows="3" placeholder="${cfg.shodan_keys_set ? '••••••• (saved — paste new keys to replace all)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:var(--font-mono);"></textarea>
  <div style="display:flex;gap:8px;">
  <button class="btn btn-primary" onclick="window.SettingsPage.saveShodanKeys()">Save</button>
  ${cfg.shodan_keys_set ? '<button class="btn btn-secondary" onclick="window.SettingsPage.clearShodanKeys()">Clear all</button>' : ''}
@@ -2389,7 +2389,7 @@
  for (const p of proxies) {
  html += `<tr>
  <td>${escValue(p.label || '—')}</td>
- <td style="font-family:monospace;font-size:12px;">${escValue(p.url)}</td>
+ <td style="font-family:var(--font-mono);font-size:12px;">${escValue(p.url)}</td>
  <td>${escValue(p.region || '—')}</td>
  <td>${statusBadge(p.status)}</td>
  <td>${p.latency_ms ? p.latency_ms + 'ms' : '—'}</td>

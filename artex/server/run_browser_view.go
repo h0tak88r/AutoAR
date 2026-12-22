@@ -68,10 +68,15 @@ func runBrowserAsks(holder string) bool {
 	return false
 }
 
-// wait reports whether the browser stays open for a person, now that its run is over.
+// wait reports whether the browser stays open for a person, now that its run is over. The
+// agent of a chat has no question to ask: it answers, and its run is over, while a person
+// signs in. The next message goes on in the same browser.
 func (b *runBrowser) wait() bool {
 	runBrowsers.Lock()
 	defer runBrowsers.Unlock()
+	if b.owner.ConversationID > 0 && b.view.held() {
+		b.asked = true
+	}
 	if b.asked && b.waits.IsZero() {
 		b.waits = time.Now()
 		b.view.AgentDone(b.holder)

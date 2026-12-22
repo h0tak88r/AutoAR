@@ -54,9 +54,9 @@
   const el = document.getElementById('view-blind-xss');
   if (!el) return;
   el.innerHTML = `
-   <div class="view-header" style="display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap">
-    <h2 style="margin:0;font-size:18px;font-weight:600">Blind XSS</h2>
-    <button class="btn btn-primary btn-sm" id="bxss-new-payload">+ New Payload</button>
+   <div class="view-header">
+    <h1 class="view-title">Blind XSS</h1>
+    <div class="view-head-actions"><button class="btn btn-primary btn-sm" id="bxss-new-payload">+ New Payload</button></div>
    </div>
    <div style="display:flex;flex-wrap:wrap;gap:16px;min-height:400px">
     <div style="flex:1 1 340px">

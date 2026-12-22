@@ -19,6 +19,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bbcatalog/fakeplatform"
 	"github.com/h0tak88r/AutoAR/internal/bbsa"
+	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	bbscope "github.com/sw33tLie/bbscope/pkg/scope"
@@ -609,6 +610,48 @@ func TestYWHTokenRenewed(t *testing.T) {
 		YWHLogin = func(a accounts.Account) (string, error) { return "", errors.New("wrong password") }
 		if err := RefreshProgram("ywh", "one"); !errors.Is(err, ErrToken) || !strings.Contains(err.Error(), "wrong password") {
 			t.Fatalf("a login that fails: %v", err)
+		}
+	})
+}
+
+// site is bugcrowd.com: the answer of each page, 404 for the others.
+type site map[string]string
+
+func (s site) RoundTrip(r *http.Request) (*http.Response, error) {
+	body, ok := s[r.URL.Path]
+	status := http.StatusOK
+	if !ok {
+		status = http.StatusNotFound
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+}
+
+// An account with a session is read from Bugcrowd's site. A program that has no page
+// under /engagements/ cannot be read there: it keeps its scope and is not taken for gone.
+func TestBugcrowdWithASession(t *testing.T) {
+	transport, pace := bugcrowd.Transport, bugcrowd.Pace
+	t.Cleanup(func() { bugcrowd.Transport, bugcrowd.Pace = transport, pace })
+	bugcrowd.Pace, bugcrowd.Transport = 0, site{
+		"/dashboard":        "signed in",
+		"/engagements.json": `{"engagements":[{"briefUrl":"/engagements/acme"},{"briefUrl":"/engagements/next"},{"briefUrl":"/old"},{"name":"No page"}],"paginationMeta":{"totalCount":4}}`,
+		"/engagements/acme": `<div data-api-endpoints='{"engagementBriefApi":{"getBriefVersionDocument":"/engagements/acme/changelog/v7"}}'></div>`,
+		"/engagements/acme/changelog/v7.json": `{"data":{"scope":[{"inScope":true,"targets":[{"name":"App","uri":"app.example.com","category":"website"}]},
+			{"inScope":false,"targets":[{"name":"blog.example.com","category":"website"}]}]}}`,
+	}
+	fakeplatform.DBs(t, func(t *testing.T) {
+		if _, err := db.UpsertBBPAccount(db.BBPAccount{Platform: "bc", Label: "main", Token: "s1", Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+		before(t, "bc", "acme", hosts("app.example.com", "left.example.com"), "main")
+		before(t, "bc", "old", hosts("old.example.com", "-blog.old.example.com"), "main")
+		before(t, "bc", "goes", hosts("goes.example.com"), "main")
+		log, res := captureLog(t), newResult()
+		syncPlatform("bc", res)
+		wantScope(t, "bc", "acme", "-blog.example.com", "app.example.com")
+		wantScope(t, "bc", "old", "-blog.old.example.com", "old.example.com")
+		wantScope(t, "bc", "goes")
+		if len(res.News) != 1 || !strings.Contains(log.String(), "bc/main old: ") || catalog(t, "bc", "bugcrowd.com") != nil {
+			t.Errorf("news %+v, log %s", res.News, log)
 		}
 	})
 }

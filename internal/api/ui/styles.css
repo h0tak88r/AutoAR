@@ -66,6 +66,7 @@
   --text-secondary: #a3a3a3;
   --text-muted: #8f8f8f; /* lightened for WCAG AA (~5.5:1 on the dark bg) */
   --text-accent: #3291ff;
+  --font-mono: 'JetBrains Mono', monospace;
 
   /* Sidebar */
   --sidebar-width: 240px;
@@ -705,7 +706,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 .view-header {
   margin-bottom: 24px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) fit-content(70%); /* many buttons wrap, the title does not */
   align-items: start;
   column-gap: 16px;
 }
@@ -4491,7 +4492,7 @@ select.input {
 
 
 /* ── Chips, pills and the side drawer, shared by several pages (.tri-*) ───── */
-.tri-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.tri-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 14px; }
 .tri-kpi-sub { margin-top: 10px; font-size: 12px; color: var(--text-muted); line-height: 1.4; }
 .tri-kpi-sub b { color: var(--text-secondary); font-weight: 600; }
 
@@ -5054,7 +5055,7 @@ button.cvr-run:focus-visible { outline: 2px solid var(--accent-cyan); outline-of
 .cvr-flag-box { border: 1px solid color-mix(in srgb, var(--verdict-error) 45%, transparent); border-radius: 8px; padding: 12px 14px; }
 
 /* A chip that is a switch (scope-autopilot.js, cve-radar.js) */
-button.tri-chip.fx-toggle { cursor: pointer; font: inherit; }
+button.tri-chip.fx-toggle { cursor: pointer; font-family: inherit; }
 button.tri-chip.fx-toggle:hover { border-color: var(--border-bright); }
 button.tri-chip.fx-toggle:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: 2px; }
 button.tri-chip.fx-toggle:disabled { opacity: 0.6; cursor: progress; }

@@ -116,8 +116,8 @@ func (f *Fake) Remove(program string) {
 	delete(f.scopes, program)
 }
 
-// Pause makes Intigriti list a program as suspended and Bugcrowd hide its scope, or
-// ends that.
+// Pause makes Intigriti list a program as suspended, Bugcrowd hide its scope and
+// YesWeHack say that it is disabled, or ends that.
 func (f *Fake) Pause(program string, on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -187,7 +187,8 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	scope, there := f.scopes[program]
-	if platform == "bc" && f.paused[program] {
+	off := f.paused[program]
+	if platform == "bc" && off {
 		scope = []Asset{{Name: "REDACTED", Type: "website"}}
 	}
 	there = there && sees[program]
@@ -206,7 +207,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case !there:
 		Status(http.StatusNotFound)(w, r)
 	default:
-		reply(w, f.answer(platform, program, scope, max(page, 1)))
+		reply(w, f.answer(platform, program, scope, max(page, 1), off))
 	}
 }
 
@@ -229,7 +230,7 @@ func list(platform string, handles []string, paused map[string]bool) any {
 			}
 			items = append(items, obj{"id": "id-" + h, "status": obj{"value": status}, "webLinks": obj{"detail": "/programs/acmecorp/" + h + "/detail"}})
 		case "ywh":
-			items = append(items, obj{"slug": h, "status": "V"})
+			items = append(items, obj{"slug": h, "status": "V", "disabled": paused[h]})
 		}
 	}
 	switch platform {
@@ -241,7 +242,7 @@ func list(platform string, handles []string, paused map[string]bool) any {
 	return obj{"data": items, "links": obj{}}
 }
 
-func (f *Fake) answer(platform, program string, scope []Asset, page int) any {
+func (f *Fake) answer(platform, program string, scope []Asset, page int, paused bool) any {
 	in, out := []obj{}, []any{}
 	for i, a := range scope {
 		var e obj
@@ -288,5 +289,5 @@ func (f *Fake) answer(platform, program string, scope []Asset, page int) any {
 	case "it":
 		return obj{"domains": obj{"content": in}}
 	}
-	return obj{"scopes": in, "out_of_scope": out}
+	return obj{"scopes": in, "out_of_scope": out, "disabled": paused}
 }

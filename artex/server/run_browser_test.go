@@ -94,7 +94,12 @@ func (noMCP) Close() error                                     { return nil }
 // openRunBrowser is the browser of a run with a page open, without the processes.
 func openRunBrowser(t *testing.T, task int64) (b *runBrowser, end func()) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: task, IntentID: 1}))
+	return openBrowserOf(t, agent.RunInfo{TaskID: task, IntentID: 1})
+}
+
+func openBrowserOf(t *testing.T, run agent.RunInfo) (b *runBrowser, end func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(agent.WithRunInfo(context.Background(), run))
 	holder, label := browserRunHolder(agent.RunInfoFrom(ctx), "worker")
 	b = newRunBrowser(ctx, &db.MCPServer{Name: "browser", Command: "/nonexistent/playwright-mcp"}, ExecPrivilege{}, holder, label)
 	if b.proc == nil {
@@ -141,6 +146,28 @@ func TestRunBrowserStaysForThePerson(t *testing.T) {
 		}
 		// Her hold ends after 15 minutes. The agent has another 15 to come back.
 		asks(b, end, 4*time.Minute, 26*time.Minute)
+
+		// The agent of a chat cannot ask. It answers while she signs in, and goes on with
+		// the browser in its next answer.
+		chat := agent.RunInfo{SessionID: "conv-7"}
+		b, end = openBrowserOf(t, chat)
+		if err := b.view.SetOperator("mona", true); err != nil {
+			t.Fatal(err)
+		}
+		end()
+		if time.Sleep(14 * time.Minute); gone(b) {
+			t.Fatal("it is closed under her hands")
+		}
+		if err := b.view.SetOperator("mona", false); err != nil {
+			t.Fatal(err)
+		}
+		again, end := openBrowserOf(t, chat)
+		if again.view != b.view {
+			t.Error("the next answer of the chat has another browser")
+		}
+		if end(); !gone(again) {
+			t.Error("nobody has it, and it stays open")
+		}
 	})
 }
 

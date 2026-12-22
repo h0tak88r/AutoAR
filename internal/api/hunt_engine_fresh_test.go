@@ -257,12 +257,12 @@ func TestHuntOnWhatOnlyTheWatchSaw(t *testing.T) {
 	})
 }
 
-// A program that its platform calls suspended (Intigriti), or hides the scope of because
-// it is paused (Bugcrowd), when its scope is read for the hunt: not hunted until it is
-// open again.
+// A program that its platform calls suspended (Intigriti) or switched off (YesWeHack), or
+// hides the scope of because it is paused (Bugcrowd), when its scope is read for the hunt:
+// not hunted until it is open again.
 func TestHuntOnAPausedProgram(t *testing.T) {
 	fakeplatform.DBs(t, func(t *testing.T) {
-		for _, code := range []string{"it", "bc"} {
+		for _, code := range []string{"it", "bc", "ywh"} {
 			f, e := freshHuntSetup(t)
 			main := f.Account(t, code, "main")
 			readAgo(t, code, "acme", 3*24*time.Hour, "app.acme.example")
@@ -272,11 +272,17 @@ func TestHuntOnAPausedProgram(t *testing.T) {
 				return status, raw
 			}
 			f.Pause(code+"|acme", true)
-			for range 2 { // read now, and with Intigriti read just before
+			for i := range 2 { // read now, and with Intigriti read just before
+				if code == "ywh" && i == 1 { // the other word for it
+					f.Break("ywh|acme", func(w http.ResponseWriter, _ *http.Request) {
+						fmt.Fprint(w, `{"archived":true,"scopes":[{"scope":"app.acme.example","scope_type":"web-application"}]}`)
+					})
+				}
 				if status, raw := hunt(); status != 409 || !strings.Contains(raw, "cme is paused right now, so it cannot be hunted.") {
 					t.Errorf("%s, a paused program: %d %s", code, status, raw)
 				}
 			}
+			f.Break(code+"|acme", nil)
 			f.Pause(code+"|acme", false)
 			if err := bbcatalog.RefreshProgram(code, "acme"); err != nil {
 				t.Fatal(err)
