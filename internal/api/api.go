@@ -457,7 +457,7 @@ func SetupAPI() *gin.Engine {
 	initRuntimeResourceLimits()
 
 	// Initialize DB once at startup — all scan goroutines share this connection.
-	// db.Init and db.EnsureSchema are idempotent (sync.Once internally).
+	// db.Init and db.EnsureSchema are idempotent (they work once).
 	if err := db.Init(); err != nil {
 		utils.GetLogger().Infof("[WARN] DB init at startup: %v", err)
 	} else if err := db.EnsureSchema(); err != nil {

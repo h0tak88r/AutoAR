@@ -61,7 +61,9 @@ func (p *PostgresDB) Init() error {
 
 	// Test connection
 	if err := p.pool.Ping(p.ctx); err != nil {
-		return fmt.Errorf("failed to ping database: %v", err)
+		p.pool.Close()
+		p.pool = nil
+		return fmt.Errorf("failed to ping database: %w", err)
 	}
 
 	if os.Getenv("AUTOAR_SILENT") != "true" {

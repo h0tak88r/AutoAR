@@ -6,35 +6,72 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
 	dbInstance DB
 	initMu     sync.Mutex
-	schemaOnce sync.Once
-	schemaErr  error
+
+	schemaMu   sync.Mutex
+	schemaDone atomic.Bool
+	schemaErr  error     // of the last try, while it is not done
+	schemaAt   time.Time // of the last try
 )
+
+// schemaRetry is the shortest time between two tries to set up the schema.
+const schemaRetry = 5 * time.Second
 
 // SetDB replaces the global DB instance. Use for test injection. The replaced
 // instance's EnsureSchema latch is reset too, so the next EnsureSchema call
 // initializes the schema of the instance that is actually in use.
 func SetDB(newDB DB) {
 	initMu.Lock()
-	defer initMu.Unlock()
 	dbInstance = newDB
-	schemaOnce = sync.Once{}
+	initMu.Unlock()
+	schemaMu.Lock()
+	defer schemaMu.Unlock()
+	schemaDone.Store(false)
 	schemaErr = nil
 }
 
-// EnsureSchema runs InitSchema at most once per process (avoids repeated migrations/logs on every API call).
+// EnsureSchema runs InitSchema until it worked once, and then never again in this
+// process. A database that was away when the first call came is set up by a later one.
 func EnsureSchema() error {
-	schemaOnce.Do(func() {
-		schemaErr = InitSchema()
-	})
+	if schemaDone.Load() {
+		return nil
+	}
+	schemaMu.Lock()
+	defer schemaMu.Unlock()
+	if schemaDone.Load() || schemaErr != nil && time.Since(schemaAt) < schemaRetry {
+		return schemaErr
+	}
+	schemaErr = InitSchema()
+	schemaAt = time.Now()
+	schemaDone.Store(schemaErr == nil)
 	return schemaErr
+}
+
+// Wait connects to the database and gives it up to limit to come up: after a reboot
+// of the server it starts at the same moment as AutoAR. A database that answers with
+// a refusal, such as a wrong password, is not waited for.
+func Wait(limit time.Duration) error {
+	const startingUp = "57P03"
+	for start, told := time.Now(), false; ; time.Sleep(time.Second) {
+		err := Init()
+		var answer *pgconn.PgError
+		if err == nil || errors.As(err, &answer) && answer.Code != startingUp || time.Since(start) >= limit {
+			return err
+		}
+		if !told {
+			told = true
+			logger.GetLogger().Infof("[INFO] The database does not answer yet, waiting up to %s: %v", limit, err)
+		}
+	}
 }
 
 // Init initializes the database connection based on DB_TYPE environment variable

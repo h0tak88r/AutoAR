@@ -51,7 +51,8 @@ func StartAPI() error {
 	// DB_HOST (see postgres.go), so it must enable the same boot steps.
 	dbConfigured := os.Getenv("DB_HOST") != "" || os.Getenv("DATABASE_URL") != ""
 	if dbConfigured {
-		if err := db.Init(); err != nil {
+		// Settings, users and interrupted scans are read once, right below.
+		if err := db.Wait(90 * time.Second); err != nil {
 			log.Printf("[WARN] Failed to initialize database: %v", err)
 		} else {
 			if err := db.InitSchema(); err != nil {
