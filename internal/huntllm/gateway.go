@@ -306,11 +306,12 @@ func feature(agent string) string {
 	return "hunt-" + clip(agent, 40)
 }
 
+// clip cuts s to n bytes. Postgres takes no text with half a character in it.
 func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
+	if len(s) > n {
+		s = s[:n]
 	}
-	return s[:n]
+	return strings.ToValidUTF8(s, "")
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

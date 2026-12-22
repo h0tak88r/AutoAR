@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/brain"
@@ -350,6 +351,20 @@ func TestAllProvidersFail(t *testing.T) {
 	}
 	if r.calls() != "commandcode,deepseek" {
 		t.Fatalf("calls = %s, want no second round during the cooldown", r.calls())
+	}
+}
+
+// Postgres refuses a row with half a character in it, so the call would be
+// missing on the usage page.
+func TestLongErrorKeepsWholeCharacters(t *testing.T) {
+	for pad := range 3 {
+		r := newRig(t, map[string]http.HandlerFunc{
+			"deepseek": status(500, `{"error":{"message":"`+strings.Repeat("x", pad)+strings.Repeat("模型错误", 200)+`"}}`),
+		})
+		r.post(t, "member", workerReq)
+		if u := r.nextUsage(t); u.Error == "" || !utf8.ValidString(u.Error) {
+			t.Fatalf("recorded error = %q", u.Error)
+		}
 	}
 }
 
