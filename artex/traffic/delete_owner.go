@@ -163,11 +163,11 @@ func (o *owned) find(id, collection string, rest []string) *thing {
 }
 
 func (o *owned) load() error {
-	logins := map[string]bool{}
+	acc := accounts{logins: map[string]bool{}, ids: map[string]map[string]bool{}}
 	if h := o.t.deleteHooks.Load(); h != nil && h.Logins != nil {
 		for _, l := range h.Logins(o.taskID) {
 			if l = strings.ToLower(strings.TrimSpace(l)); l != "" {
-				logins[l] = true
+				acc.logins[l] = true
 			}
 		}
 	}
@@ -179,6 +179,7 @@ WHERE lower(e.host)=? AND e.task_id=? AND e.status BETWEEN 200 AND 399 AND b.res
 		return err
 	}
 	defer rows.Close()
+	var seen []exchange
 	for rows.Next() {
 		var x exchange
 		var ts sql.NullInt64
@@ -206,10 +207,145 @@ WHERE lower(e.host)=? AND e.task_id=? AND e.status BETWEEN 200 AND 399 AND b.res
 			}
 		}
 		x.form, x.doc = readBody(storedHeader(reqHead, "Content-Type"), reqBody)
-		o.things = append(o.things, x.created()...)
-		o.things = append(o.things, x.belongs(logins)...)
+		acc.learn(&x)
+		seen = append(seen, x)
+	}
+	for i := range seen { // now that the accounts' ids are known
+		o.things = append(o.things, seen[i].created()...)
+		o.things = append(o.things, seen[i].belongs(acc)...)
 	}
 	return rows.Err()
+}
+
+// accounts are the hunt's test accounts on this host: their logins, and the ids
+// the host's answers gave them, by what it calls an account ("user" for /users/7,
+// /me and a sign-in, "customer" for /customers/7).
+type accounts struct {
+	logins map[string]bool
+	ids    map[string]map[string]bool
+}
+
+func isAccount(kind string) bool {
+	switch kind {
+	case "user", "profile", "customer", "member":
+		return true
+	}
+	return false
+}
+
+func (a accounts) isLogin(v any) bool { return a.logins[strings.ToLower(scalarString(v))] }
+
+var signInRe = regexp.MustCompile(`(?i)^(?:login|log-?in|sign-?in|sessions?|token|auth|authenticate|register|sign-?up)$`)
+
+// learn reads the ids of the test accounts from an answer: from an account that
+// has the login as its own, and from the answer to a sign-in with it.
+func (a accounts) learn(x *exchange) {
+	if len(a.logins) == 0 || x.answer == nil || x.status >= 300 {
+		return
+	}
+	segs, bad := segments(x.url)
+	if bad || len(segs) == 0 {
+		return
+	}
+	add := func(kind, id string) {
+		if id == "" {
+			return
+		}
+		if a.ids[kind] == nil {
+			a.ids[kind] = map[string]bool{}
+		}
+		a.ids[kind][id] = true
+	}
+	var walk func(v any, kind string, depth int)
+	walk = func(v any, kind string, depth int) {
+		if depth > maxDepth {
+			return
+		}
+		switch v := v.(type) {
+		case []any:
+			for _, c := range v {
+				walk(c, kind, depth+1)
+			}
+		case map[string]any:
+			if k := kindOf(kind); isAccount(k) && (a.isLogin(v["email"]) || a.isLogin(v["username"]) || a.isLogin(v["login"])) {
+				add(k, primaryID(v, k))
+			}
+			for k, c := range v {
+				if isWrapper(k) {
+					k = kind
+				}
+				walk(c, k, depth+1)
+			}
+		}
+	}
+	walk(x.answer, collectionOf(segs), 0)
+	if x.method != http.MethodPost || !signInRe.MatchString(segs[len(segs)-1]) {
+		return
+	}
+	if !slices.ContainsFunc(append(scalars(x.doc, "", 0), x.form...), func(p param) bool { return a.logins[strings.ToLower(p.value)] }) {
+		return
+	}
+	m, _ := x.answer.(map[string]any)
+	for _, o := range []any{m, m["data"], m["result"]} {
+		o, _ := o.(map[string]any)
+		for _, k := range []string{"user_id", "userId", "userID", "uid"} {
+			add("user", scalarString(o[k]))
+		}
+		if u, _ := o["user"].(map[string]any); u != nil {
+			add("user", primaryID(u, "user"))
+		}
+	}
+}
+
+// collectionOf is the collection an address names: its last segment, or the one
+// before an id.
+func collectionOf(segs []string) string {
+	coll := segs[len(segs)-1]
+	if len(segs) > 1 && looksLikeID(coll) {
+		coll = segs[len(segs)-2]
+	}
+	return coll
+}
+
+// ownerKey reports a field that names an object's owner by id, and what kind of
+// account that is. An account_id is not one: often it is the id of a company.
+func ownerKey(k string) (kind string, ok bool) {
+	switch strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(k)) {
+	case "user", "userid", "owner", "ownerid", "owneruserid", "creator", "creatorid", "createdby", "createdbyid", "createdbyuserid", "author", "authorid":
+		return "user", true
+	case "customer", "customerid":
+		return "customer", true
+	case "member", "memberid":
+		return "member", true
+	}
+	return "", false
+}
+
+// ownsByID reports an object that names a test account as its owner by id, and
+// nobody else. The account itself is not such an object: the hunt needs it.
+func (a accounts) ownsByID(m map[string]any, kind string) bool {
+	if len(a.ids) == 0 || isAccount(kind) {
+		return false
+	}
+	found := false
+	for k, v := range m {
+		owner, ok := ownerKey(k)
+		if !ok {
+			continue
+		}
+		id := scalarString(v)
+		if o, _ := v.(map[string]any); o != nil {
+			id = primaryID(o, owner)
+		}
+		if id == "" {
+			continue
+		}
+		if !a.ids[owner][id] {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func storedHeader(head, name string) string {
@@ -443,8 +579,8 @@ func (x *exchange) thing(m map[string]any, kinds, ids, path []string, sent []par
 }
 
 // belongs returns the objects of an answer that a test account owns: those that
-// name its login as their owner, and the lists below /me/.
-func (x *exchange) belongs(logins map[string]bool) []thing {
+// name its login or its id as their owner, and the lists below /me/.
+func (x *exchange) belongs(acc accounts) []thing {
 	if x.answer == nil || x.status >= 300 {
 		return nil
 	}
@@ -452,11 +588,7 @@ func (x *exchange) belongs(logins map[string]bool) []thing {
 	if bad || len(segs) == 0 {
 		return nil
 	}
-	// The collection the address names: the last segment, or the one before an id.
-	coll := segs[len(segs)-1]
-	if len(segs) > 1 && looksLikeID(coll) {
-		coll = segs[len(segs)-2]
-	}
+	coll := collectionOf(segs)
 	mine := false
 	if x.method == http.MethodGet && x.url.RawQuery == "" && !slices.ContainsFunc(segs, looksLikeID) {
 		for _, s := range segs[:len(segs)-1] {
@@ -475,7 +607,7 @@ func (x *exchange) belongs(logins map[string]bool) []thing {
 				walk(c, kind, depth+1, true)
 			}
 		case map[string]any:
-			if id := primaryID(v, kindOf(kind)); id != "" && (ownedBy(v, kindOf(kind), logins) || mine && list && kind == coll && kindOf(kind) != "user") {
+			if id := primaryID(v, kindOf(kind)); id != "" && (acc.ownsByLogin(v, kindOf(kind)) || acc.ownsByID(v, kindOf(kind)) || mine && list && kind == coll && kindOf(kind) != "user") {
 				out = append(out, x.thing(v, []string{kind}, idValues(v, id, nil), segs, nil))
 			}
 			for k, c := range v {
@@ -491,18 +623,17 @@ func (x *exchange) belongs(logins map[string]bool) []thing {
 	return out
 }
 
-// ownedBy reports an object whose owner is a test account. The account itself is
-// not such an object: the hunt needs it.
-func ownedBy(m map[string]any, kind string, logins map[string]bool) bool {
-	if len(logins) == 0 {
+// ownsByLogin is ownsByID for an object that names the login of its owner.
+func (a accounts) ownsByLogin(m map[string]any, kind string) bool {
+	if len(a.logins) == 0 {
 		return false
 	}
-	is := func(v any) bool { return logins[strings.ToLower(scalarString(v))] }
+	is := a.isLogin
 	for k, v := range m {
 		switch kindOf(k) {
 		case "owner", "owneremail", "ownername", "ownerusername", "createdby", "creator", "author", "authoremail", "useremail", "user":
 		case "email", "username", "login":
-			if kind == "user" || kind == "profile" || kind == "customer" || kind == "member" {
+			if isAccount(kind) {
 				continue
 			}
 		default:

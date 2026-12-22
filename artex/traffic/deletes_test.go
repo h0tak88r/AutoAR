@@ -54,6 +54,16 @@ func (a *deletingApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		answer(200, `[{"id":21,"country":{"id":49}}]`)
 	case "GET /api/users":
 		answer(200, `{"users":[{"id":1,"email":"tester@example.com"},{"id":2,"email":"victim@example.com"}]}`)
+	case "GET /api/orders": // the owner by id only: 1 is the test account
+		answer(200, `[{"id":41,"user_id":1},{"id":42,"user_id":2},{"id":43,"account_id":1},{"id":44,"owner_id":2,"user_id":1},{"id":45,"owner":{"id":1,"name":"Tess"}},{"id":46}]`)
+	case "POST /api/login":
+		if strings.Contains(string(body), "tester@example.com") {
+			answer(200, `{"token":"t","user_id":"u-7"}`)
+			return
+		}
+		answer(200, `{"token":"t","user_id":"u-8"}`)
+	case "GET /api/notes":
+		answer(200, `{"data":[{"id":51,"authorId":"u-7"},{"id":52,"authorId":"u-8"}]}`)
 	case "POST /graphql":
 		if strings.Contains(string(body), "createTag") {
 			answer(200, `{"data":{"createTag":{"tag":{"id":"8"}}}}`)
@@ -154,6 +164,10 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"GET", "/api/projects", ""},
 		{"GET", "/api/me/addresses", ""},
 		{"GET", "/api/users", ""},
+		{"GET", "/api/orders", ""},
+		{"GET", "/api/notes", ""},
+		{"POST", "/api/login", `{"email":"tester@example.com","password":"x"}`}, // after the list: the order does not matter
+		{"POST", "/api/login", `{"email":"victim@example.com","password":"x"}`},
 		{"POST", "/graphql", `{"query":"mutation($n:String!){createTag(name:$n){tag{id}}}","variables":{"n":"x"}}`},
 		{"POST", "/graphql", `{"query":"{tags{id}}"}`},
 	} {
@@ -183,6 +197,9 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"DELETE", "/api/buckets/mine", "", true, nil},
 		{"DELETE", "/api/projects/11", "", true, nil},
 		{"DELETE", "/api/me/addresses/21", "", true, nil},
+		{"DELETE", "/api/orders/41", "", true, nil},
+		{"DELETE", "/api/orders/45", "", true, nil},
+		{"DELETE", "/api/notes/51", "", true, nil},
 		{"DELETE", "/api/session", "", true, nil},
 		{"POST", "/cart/clear", "", true, nil},
 		{"POST", "/graphql", `{"query":"mutation($id:ID!){deleteTag(id:$id){ok}}","variables":{"id":"8"}}`, true, nil},
@@ -204,6 +221,11 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		{"DELETE", "/api/items/77", "", false, nil},
 		{"DELETE", "/api/items/31", "", false, nil},
 		{"DELETE", "/api/orders/900", "", false, nil},
+		{"DELETE", "/api/orders/42", "", false, nil},
+		{"DELETE", "/api/orders/43", "", false, nil}, // a company's
+		{"DELETE", "/api/orders/44", "", false, nil}, // somebody else's
+		{"DELETE", "/api/orders/46", "", false, nil},
+		{"DELETE", "/api/notes/52", "", false, nil},
 		{"DELETE", "/api/projects/12", "", false, nil},
 		{"DELETE", "/api/countries/49", "", false, nil},
 		{"DELETE", "/api/users/1", "", false, nil},

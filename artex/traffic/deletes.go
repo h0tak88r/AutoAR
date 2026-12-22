@@ -86,7 +86,8 @@ func (g *deleteGuard) check(f *mproxy.Flow, ds []deletion) {
 func (g *deleteGuard) refuse(f *mproxy.Flow, why string) {
 	taskID := g.t.taskIDForConn(f.ConnContext.ClientConn)
 	text := "REFUSED by the hunt engine, not by the target; nothing was sent. " + why +
-		". A hunt deletes only what it made itself: create one with a test account through this host's API, take the id from the answer, then delete that id."
+		". A hunt deletes only what it made itself or what its test accounts own. Read the object with its owner's session first, so that the engine sees whose it is;" +
+		" or create one with a test account through this host's API and delete the id from that answer."
 	f.Response = &mproxy.Response{StatusCode: http.StatusForbidden, Body: []byte(text + "\n"),
 		Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
 	g.t.forgetFlowTask(f)
