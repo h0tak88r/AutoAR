@@ -61,7 +61,7 @@ hunts stay in the `artex` database.
 |---|---|---|---|
 | Goal Decomposer | breaks the goal of a hunt into checkable sub-goals | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
 | Planner | decides what the workers do next | `claude-opus-5-6` | `HUNT_PLANNER_MODEL` |
-| Dreamer | reads the notes of a running hunt in the background and adds facts and open questions the others missed, no tests; no row of its own on the Agents page | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
+| Dreamer | off until you switch it on in a hunt (tab **Dreamer**): reads the notes of the running hunt in the background and adds facts and open questions the others missed, no tests | `claude-mythos-5-2` | `HUNT_BRAINSTORM_MODEL` |
 | Worker | takes one step with the tools and records facts and findings | `deepseek-v4.1-flash` | `HUNT_WORKER_MODEL` |
 | Main | the chat of a hunt | same | same |
 | Auto | manages hunts, assets, skills and tools from a chat | same | same |

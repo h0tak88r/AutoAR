@@ -2980,6 +2980,7 @@
   "Rules the agents get (out-of-scope assets: {count}, policy notes: {notes})": "Regras dadas aos agentes (ativos fora do escopo: {count}, notas de política: {notes})",
   "Could not load the test accounts: {error}": "Não foi possível carregar as contas de teste: {error}",
   "No test accounts saved for this program.": "Nenhuma conta de teste salva para este programa.",
+  "The agents sign in with the accounts you tick, so their passwords are sent to the AI models.": "Os agentes entram com as contas marcadas, portanto as senhas delas são enviadas aos modelos de IA.",
   "No connection. This is the last known state.": "Sem conexão. Este é o último estado conhecido.",
   "Agents at work": "Agentes trabalhando",
   "1 agent at work": "1 agente trabalhando",

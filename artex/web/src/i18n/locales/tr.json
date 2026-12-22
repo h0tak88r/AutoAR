@@ -2980,6 +2980,7 @@
   "Rules the agents get (out-of-scope assets: {count}, policy notes: {notes})": "Ajanlara verilen kurallar (kapsam dışı varlık: {count}, politika notu: {notes})",
   "Could not load the test accounts: {error}": "Test hesapları yüklenemedi: {error}",
   "No test accounts saved for this program.": "Bu program için kayıtlı test hesabı yok.",
+  "The agents sign in with the accounts you tick, so their passwords are sent to the AI models.": "Ajanlar işaretlediğiniz hesaplarla oturum açar, bu yüzden parolaları yapay zekâ modellerine gönderilir.",
   "No connection. This is the last known state.": "Bağlantı yok. Bu, bilinen son durum.",
   "Agents at work": "Çalışan ajanlar",
   "1 agent at work": "1 ajan çalışıyor",

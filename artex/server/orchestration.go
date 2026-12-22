@@ -383,6 +383,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				LLMProfileIDs:        llmIDs,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
+				PlanQuietMode:        s.planQuietMode(nil),
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
 				Turbo:                turbo,

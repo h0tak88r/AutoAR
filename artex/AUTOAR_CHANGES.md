@@ -26,9 +26,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. AutoAR binds a model to the planner and the goals; every other
   agent, the summaries and the approvals use the default one, or what an admin chose for that task or chat. The Dreamer
-  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`) and is on for every new task (`server/autoar_create.go`): ARTEX
-  leaves that to a switch on the task's page. A task that starts gets the status `running` (`server/goals.go`): ARTEX leaves it at
-  `created`, and its Dreamer works only on running tasks. Arguments a model wrote as text get the type of the tool's schema
+  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). A task that starts gets the status `running`
+  (`server/goals.go`): ARTEX leaves it at `created`, and its Dreamer works only on running tasks. The planner follows up after every
+  step: ARTEX's switch `plan_quiet_mode`, on in the original, is off for a new task (`server/autoar_create.go`). Arguments a model wrote as text get the type of the tool's schema
   (`llmrec/arguments.go`).
 - **Creating a task** (`server/autoar_create.go`): `POST /api/tasks` also takes `constraints`, `scope`, `credentials` and `identity` and
   stores them before the first agent starts. With `scope`, a host that only the goal names is not opened, and the first asset is
@@ -82,7 +82,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **bbot** (`Dockerfile`): the programs of its modules are linked into the home of the user who starts it, screenshots use the Chromium of
   Playwright, and the modules `legba` and `medusa`, which guess passwords, are left out.
 - **Recording proxy**: an answer without a body reaches the client before its connection ends (`traffic/last_answer.go`), and the proxy keeps
-  `Connection: close` to itself (`traffic/pace.go`).
+  `Connection: close` to itself (`traffic/pace.go`). A finding can cite a WebSocket or an event stream: its messages are the body of the
+  evidence (`traffic/stream_evidence.go`), where the original refuses such an exchange as incomplete.
 
 ## Database
 

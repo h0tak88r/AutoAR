@@ -2980,6 +2980,7 @@
   "Rules the agents get (out-of-scope assets: {count}, policy notes: {notes})": "提供给 Agent 的规则（范围外资产：{count}，政策说明：{notes}）",
   "Could not load the test accounts: {error}": "无法加载测试账号：{error}",
   "No test accounts saved for this program.": "该项目没有保存的测试账号。",
+  "The agents sign in with the accounts you tick, so their passwords are sent to the AI models.": "Agent 会用您勾选的账号登录，因此其密码会发送给 AI 模型。",
   "No connection. This is the last known state.": "连接中断。这是最后已知的状态。",
   "Agents at work": "正在工作的智能体",
   "1 agent at work": "1 个智能体正在工作",
