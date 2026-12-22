@@ -29,6 +29,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Copying to AutoAR** (`server/autoar_updates.go`, `db/autoar_updates.go`): `GET /api/autoar/updates` gives the coverage, the credentials agents
   wrote on assets, and the open questions. `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that
   answered a session last.
+- **Errors of an MCP server** (`mcphttp/client.go`) name its host, not its whole address: that can hold a key.
 - **Callbacks** (`server/autoar_callbacks.go`): without a DNSLog server of its own, the tool `dnslog` uses addresses of AutoAR.
 - **Connectors** (`server/autoar_connector.go`): `POST /api/mcp/test` tries an MCP server and never repeats its token. A call to one AutoAR
   marks sensitive needs an admin's approval, also in Turbo mode.
@@ -37,7 +38,6 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   paused. `start.sh` ends what a crashed engine left running. After a restart, and when a model answers again, the report writer starts
   once more, with ARTEX's own message, for findings of the last three days without a report (`server/autoar_reports.go`).
 - **Retention** (`server/autoar_retention.go`, `traffic/autoar_cap.go`): a cap on recorded traffic, and old working data of ended tasks.
-- **Errors of an MCP server** (`mcphttp/client.go`) name its host, not its whole address: that can hold a key.
 - **Wording**: pages, notes and errors a person reads say "hunt" where the original says "task".
 - The check for new ARTEX releases is off. The original's installers, compose files and benchmarks are not included.
 
