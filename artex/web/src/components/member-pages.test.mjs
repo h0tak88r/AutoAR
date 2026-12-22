@@ -1,0 +1,92 @@
+import { createElement } from "react";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+// Members read these pages. The server refuses them every change, so the pages must
+// not offer one: every button is either for reading, or for admins alone.
+const { queryKeys } = await import("@/lib/query/keys");
+const { AgentEditor } = await import("@/components/agent-editor");
+const page = async (path) => (await import(`@/app/(main)/system/${path}/page`)).default;
+
+const agent = { id: "9", key: "scout", name: "Scout", role: "worker", builtin: false, enabled: true };
+const detail = { agent, prompt: "Look around.", versions: [], variables: [], visibility: { mcp: [], skill: [] } };
+const tool = { key: "Bash", system: true, description: "", schema: {}, agents: [], enabled: true };
+const skill = { name: "recon", files: ["SKILL.md"], calls: 0, tasks: 0, usage_agents: [] };
+const rule = { id: 1, enabled: true, pattern: "x", action: "ask", match_target: "tool_name", match_type: "string" };
+
+function render(role, Page, props) {
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.me(), { username: "bob", role });
+  client.setQueryData(queryKeys.agents(), [agent]);
+  client.setQueryData(queryKeys.getAgent(agent.key), detail);
+  client.setQueryData(queryKeys.tools(), [tool]);
+  client.setQueryData(queryKeys.skills(), [skill]);
+  client.setQueryData(queryKeys.interceptRules(), [rule]);
+  client.setQueryData(queryKeys.assetInterceptRules(), [{ ...rule, kind: "cidr" }]);
+  return renderToStaticMarkup(createElement(QueryClientProvider, { client }, createElement(Page, props)));
+}
+
+// buttons names everything a person can press. A switch has no name here, only its role.
+function buttons(html) {
+  return [...html.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)]
+    .filter(([, attributes]) => !attributes.includes(' disabled=""'))
+    .map(
+      ([, attributes, body]) =>
+        /(?:title|aria-label)="([^"]*)"/.exec(attributes)?.[1] ??
+        (body.replace(/<[^>]*>/g, "").trim() || /role="(\w+)"/.exec(attributes)?.[1]),
+    );
+}
+
+for (const { name, Page, props, reading, admins } of [
+  { name: "Agent", Page: await page("agents"), reading: /^Scout/, admins: ["Create agent", "Delete agent"] },
+  {
+    name: "an agent",
+    Page: AgentEditor,
+    props: { agentKey: agent.key },
+    reading: /^(Config &amp; Prompt|Wrap-up Prompt|Skill|Tools|Triggers)$/,
+    admins: ["MCP", "combobox", "switch", "Render preview"],
+  },
+  { name: "Tools", Page: await page("tools"), reading: /^(System tools|Custom tools|Bash.*)$/, admins: [] },
+  {
+    name: "Skill",
+    Page: await page("skills"),
+    reading: /^recon$/,
+    admins: ["Create skill", "Upload a .zip archive containing SKILL.md", "New file", "New folder", "Delete skill"],
+  },
+  {
+    name: "Interception Rules",
+    Page: await page("intercept/rules"),
+    reading: /^(Interception rules|Model config)$/,
+    admins: ["Adjust scope", "Create rule", "switch"],
+  },
+  {
+    name: "Asset Interception",
+    Page: await page("intercept/assets"),
+    reading: /^$/,
+    admins: ["Create rule", "switch"],
+  },
+]) {
+  test(`${name}: members get no button only an admin may use`, () => {
+    const forMembers = buttons(render("member", Page, props));
+    const forAdmins = buttons(render("admin", Page, props));
+    assert.deepEqual(
+      forMembers.filter((button) => !reading.test(button)),
+      [],
+    );
+    assert.deepEqual(
+      forAdmins.filter((button) => !reading.test(button)),
+      admins,
+    );
+  });
+}
+
+test("members read a prompt and cannot change it", () => {
+  const prompt = (role) =>
+    /<textarea\b[^>]*>Look around\.<\/textarea>/.exec(render(role, AgentEditor, { agentKey: agent.key }))[0];
+  assert.match(prompt("member"), / readOnly=""/);
+  assert.doesNotMatch(prompt("admin"), / readOnly=""/);
+});

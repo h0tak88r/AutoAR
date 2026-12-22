@@ -21,7 +21,7 @@
     "test:bash": "node --test src/lib/bash-exit-status.test.mjs",
     "test:sse": "node --test scripts/sse.test.mjs",
     "test:auth": "node --test scripts/auth.test.mjs",
-    "test:autoar": "node --import ./scripts/register-alias.mjs --test scripts/base-path.test.mjs src/lib/autoar.test.mjs src/lib/roles.test.mjs src/lib/session-model.test.mjs src/lib/preferences/theme.test.mjs",
+    "test:autoar": "node --import ./scripts/register-alias.mjs --test scripts/base-path.test.mjs src/lib/autoar.test.mjs src/lib/roles.test.mjs src/lib/session-model.test.mjs src/lib/preferences/theme.test.mjs src/components/member-pages.test.mjs",
     "test:navigation": "node --import ./scripts/register-alias.mjs --test src/lib/navigation.test.mjs src/components/pagination-navigation.test.mjs",
     "test:chat-filter": "node --test src/lib/chat-agent-filter.test.mjs",
     "test:openai-compatible": "node --test src/lib/openai-compatible.test.mjs",
