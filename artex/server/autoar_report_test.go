@@ -215,7 +215,7 @@ func TestReportRetry(t *testing.T) {
 	var tries reportTries
 	at := now
 	for _, wait := range []time.Duration{reportRetryAfter, 2 * reportRetryAfter, 4 * reportRetryAfter} {
-		if !tries.due(1, at) || tries.due(1, at.Add(wait-time.Second)) {
+		if !tries.due(1, 0, at) || tries.due(1, 0, at.Add(wait-time.Second)) {
 			t.Fatalf("wrong wait %s", wait)
 		}
 		at = at.Add(wait)

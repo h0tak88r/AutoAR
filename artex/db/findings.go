@@ -765,7 +765,8 @@ func (d *DB) FindingStatsForCompany(company string) (*FindingStats, error) {
 }
 
 // FindingsWithoutReport returns the open findings registered in the given time
-// that have no report, or one written for older evidence, oldest first. A finding
+// that have no report, oldest first, and those since from whose report was written
+// for older evidence: the proof a lead missed can come at any time. A finding
 // that was rejected and then confirmed by a person or a retest needs a report
 // too, whatever its age: so far it only has the reason for the rejection. So does
 // one closed as a duplicate of a finding that was then rejected, or stayed a lead
@@ -776,7 +777,7 @@ func (d *DB) FindingsWithoutReport(from, to time.Time) ([]*DBFinding, error) {
 		JOIN tasks t ON f.task_id = t.id
 		WHERE f.node_id IS NOT NULL
 		  AND COALESCE(f.status, 'pending') IN ('pending', 'in_progress', 'confirmed')
-		  AND ((f.created_at BETWEEN $1 AND $2 AND (COALESCE(f.report, '') = '' OR f.report_evidence_version <> f.evidence_version))
+		  AND ((f.created_at >= $1 AND CASE WHEN COALESCE(f.report, '') = '' THEN f.created_at <= $2 ELSE f.report_evidence_version <> f.evidence_version END)
 		    OR ((f.report LIKE 'Not reported: %' OR f.report LIKE 'Duplicate: of finding %')
 		      AND (f.verification_status = 'verified' OR f.status = 'confirmed'))
 		    OR (f.report LIKE 'Duplicate: of finding %' AND f.verification_status = 'false_positive' AND f.status = 'pending' AND EXISTS (

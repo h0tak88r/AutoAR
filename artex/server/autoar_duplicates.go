@@ -154,7 +154,8 @@ func (s *Server) hintNextTest(f *db.DBFinding, reason string) {
 			return
 		}
 	}
-	text := fmt.Sprintf("Finding %d (%s) is not proven yet. The report writer says: %s Plan one intent for exactly this test, or drop it when it cannot be done.", f.ID, clipReportText(f.Name, 200), clipReportText(reason, 900))
+	text := fmt.Sprintf("Finding %d (%s) is not proven yet. The report writer says: %s Plan one intent for exactly this test, or drop it when it cannot be done. "+
+		"Its worker binds the proof with bind_finding_traffic(finding_id=%[1]d) and does not register the finding again; the report is then written anew.", f.ID, clipReportText(f.Name, 200), clipReportText(reason, 900))
 	if _, err := t.Store.AddNode(db.KindHint, map[string]any{"text": text, "lead_finding_id": f.ID}, 0, "active", leadHintOrigin, nil); err != nil {
 		log.Printf("[autoar] finding %d: hint for the next test: %v", f.ID, err)
 		return
