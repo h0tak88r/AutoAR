@@ -21,8 +21,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   network access outside a task. Passwords of test accounts are masked in every answer to a member.
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. Summaries and approvals use the default model. The Dreamer
-  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). Arguments a model wrote as text get the type of the tool's schema
-  (`llmrec/arguments.go`).
+  uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). A task that starts gets the status `running` (`server/goals.go`):
+  ARTEX leaves it at `created`, and its Dreamer works only on running tasks. Arguments a model wrote as text get the type of the tool's
+  schema (`llmrec/arguments.go`).
 - **Creating a task** (`server/autoar_create.go`): `POST /api/tasks` also takes `constraints`, `scope`, `credentials` and `identity` and
   stores them before the first agent starts.
 - **Copying to AutoAR** (`server/autoar_updates.go`, `db/autoar_updates.go`): `GET /api/autoar/updates` gives the coverage, the credentials agents
@@ -33,7 +34,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   marks sensitive needs an admin's approval, also in Turbo mode.
 - **End of a run** (`server/autoar_end.go`, `db/autoar_end.go`): 1000 checks, then a pause. While no model answers, hunts wait instead of failing.
 - **Restarts** (`server/autoar_resume.go`): running tasks resume one after the other; one that comes back three times without progress is
-  paused. `start.sh` ends what a crashed engine left running.
+  paused. `start.sh` ends what a crashed engine left running. After a restart, and when a model answers again, the report writer starts
+  once more, with ARTEX's own message, for findings of the last three days without a report (`server/autoar_reports.go`).
 - **Retention** (`server/autoar_retention.go`, `traffic/autoar_cap.go`): a cap on recorded traffic, and old working data of ended tasks.
 - **Wording**: pages, notes and errors a person reads say "hunt" where the original says "task".
 - The check for new ARTEX releases is off. The original's installers, compose files and benchmarks are not included.

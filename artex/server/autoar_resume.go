@@ -27,7 +27,7 @@ var (
 )
 
 // resumeTasksLater starts the tasks that ran when the server stopped, then those a
-// finished capture switch left paused.
+// finished capture switch left paused, then the report writers the stop cut off.
 func (s *Server) resumeTasksLater(tasks []*Task) {
 	for _, t := range tasks {
 		s.pendingResume.Store(t.ID, true)
@@ -47,6 +47,7 @@ func (s *Server) resumeTasksLater(tasks []*Task) {
 			s.autoResume(t, boot)
 		}
 		s.resumeRecorded() // when the server stopped between the switch and this
+		s.reportsAgain()
 	}()
 }
 

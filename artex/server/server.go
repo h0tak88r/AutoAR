@@ -65,6 +65,7 @@ type Server struct {
 
 	pendingResume sync.Map       // ids of tasks waiting for their start after a restart (autoar_resume.go)
 	resumeWG      sync.WaitGroup // the goroutine that starts them
+	reportsMu     sync.Mutex     // one search for findings without a report (autoar_reports.go)
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
