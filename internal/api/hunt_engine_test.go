@@ -69,6 +69,7 @@ func newFakeEngine(t *testing.T) *fakeEngine {
 	t.Setenv(huntengine.SecretEnv, huntTestSecret)
 	t.Setenv(huntengine.CallbackEnv, "http://autoar:8000")
 	huntStatusReset()
+	huntReady.Store(true) // TestHuntStartsOnlyWhenReady is about the other case
 	return e
 }
 
@@ -915,6 +916,39 @@ func (e *fakeEngine) agent(key string) int64 {
 }
 
 func (e *fakeEngine) profileID(name string) int64 { return huntJSONInt(e.profile(name)["id"]) }
+
+// A hunt created in the first seconds after a start waits for the models: without
+// them the engine takes the whole text as its only goal.
+func TestHuntStartsOnlyWhenReady(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntReady.Store(false)
+	in := map[string]any{"platform": "h1", "handle": "acme"}
+	e.fail["POST /api/llm/profiles"] = 500
+	if code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 502 || !strings.Contains(fmt.Sprint(out["error"]), "could not be set up") || len(e.created) != 0 {
+		t.Fatal(code, raw, len(e.created))
+	}
+	delete(e.fail, "POST /api/llm/profiles")
+	for range 2 {
+		if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != 201 {
+			t.Fatal(code, raw)
+		}
+	}
+	for _, a := range e.agents {
+		if a["llm_profile_id"] == nil {
+			t.Errorf("%s has no model", a["key"])
+		}
+	}
+	if e.settings["traffic_capture"] != true || len(e.created) != 2 || e.created[0]["llm_profile_ids"] == nil {
+		t.Errorf("settings %v, tasks %v", e.settings, e.created)
+	}
+	if n := e.hits["POST /api/llm/profiles"]; n != 1+3 { // refused once, then three models once
+		t.Errorf("%d models added", n)
+	}
+	if e.hits["POST /api/mcp"] != 0 {
+		t.Error("the hunt waited for the tool servers")
+	}
+}
 
 func TestHuntEngineSetup(t *testing.T) {
 	huntTestDB(t)

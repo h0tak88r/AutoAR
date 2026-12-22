@@ -144,13 +144,16 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if in.Workers > 0 {
 		body["workers"] = in.Workers
 	}
-	if id := huntBrainstormPin(); id > 0 {
-		body["llm_profile_ids"] = []int64{id}
-	}
 
 	// Not the request's context: a closed browser must not leave half a task.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), huntCreateBudget)
 	defer cancel()
+	if err := huntMakeReady(ctx, cl); err != nil {
+		return "", huntEngineFailure("The hunt was not started, because the hunt engine could not be set up", err, true)
+	}
+	if id := huntBrainstormPin(); id > 0 { // known only after the setup
+		body["llm_profile_ids"] = []int64{id}
+	}
 	var made struct {
 		ID string `json:"id"`
 	}

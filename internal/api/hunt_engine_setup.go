@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/hunt"
@@ -195,11 +196,33 @@ func (s huntEngineMCP) address() string {
 	return huntHash(strings.Join([]string{s.Transport, s.URL, s.Command, huntCompactJSON(s.Args)}, "\x00"))
 }
 
-// provisionHuntEngine brings the engine's configuration up to date. Each part is
-// saved as soon as it is done, so a failure later does not lose what was set.
+// huntReady is true once the engine that answers has AutoAR's models and
+// settings. After it was away it is false again: its database can be a new one.
+var huntReady atomic.Bool
+
+// huntMakeReady does the part of the setup a hunt needs from its first second. A
+// hunt that starts without it asks no model for its goals.
+func huntMakeReady(ctx context.Context, cl *huntengine.Client) error {
+	if huntReady.Load() {
+		return nil
+	}
+	return setUpHuntEngine(ctx, cl, true)
+}
+
+// provisionHuntEngine brings the engine's configuration up to date.
 func provisionHuntEngine(ctx context.Context, cl *huntengine.Client) error {
+	return setUpHuntEngine(ctx, cl, false)
+}
+
+// setUpHuntEngine saves each part as soon as it is done, so a failure later does
+// not lose what was set. startOnly leaves the tool servers for later: the engine
+// connects to each one when it is added.
+func setUpHuntEngine(ctx context.Context, cl *huntengine.Client, startOnly bool) error {
 	huntSetupMu.Lock()
 	defer huntSetupMu.Unlock()
+	if startOnly && huntReady.Load() { // done while this call waited
+		return nil
+	}
 	st, err := loadHuntSetup()
 	if err != nil {
 		return err
@@ -234,8 +257,13 @@ func provisionHuntEngine(ctx context.Context, cl *huntengine.Client) error {
 		}
 	}
 	step("models", huntSetProfiles(ctx, cl, &st, profiles.Profiles))
+	noModels := firstErr
 	step("agents", huntBindAgents(ctx, cl, &st))
 	step("settings", huntSetSettings(ctx, cl, &st))
+	huntReady.Store(firstErr == nil)
+	if startOnly {
+		return noModels // the rest is tried again by the bridge, which also logs it
+	}
 	sensitive := huntSetSensitiveRules(ctx, cl, servers.Servers)
 	step("tools", huntSetMCPServers(ctx, cl, &st, servers.Servers, sensitive == nil))
 	step("approvals", sensitive)
