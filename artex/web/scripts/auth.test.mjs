@@ -61,6 +61,7 @@ function browser(respond, env = {}) {
         document,
         FormData,
         URLSearchParams,
+        AbortSignal,
         URL: class extends URL {
           static createObjectURL() {
             return "blob:fixture";
@@ -276,6 +277,27 @@ test("other errors from http() are unchanged", async () => {
     return true;
   });
   assert.equal(b.window.top.location.href, "/hunts/tasks");
+});
+
+test("without a token the pages open only when AutoAR runs without a login", async () => {
+  const open = browser(() => ({ status: 200, body: '{"username":"","role":"admin"}' }));
+  open.storage.clear();
+  assert.equal(await open.mayEnter(), true);
+  assert.equal(open.requests[0].url, "/hunt/api/me");
+  assert.equal(open.window.top.location.href, "/hunts/tasks");
+
+  const signedOut = browser(() => ({ status: 401, body: '{"error":"missing token"}' }));
+  signedOut.storage.clear();
+  assert.equal(await signedOut.mayEnter(), false);
+
+  const signedIn = browser(() => assert.fail("no request expected"));
+  assert.equal(await signedIn.mayEnter(), true);
+});
+
+test("asking who is at work gives up, so a dead connection cannot stop the polling", async () => {
+  const b = browser(() => ({ status: 200, body: '{"status":"running","agents":null}' }));
+  assert.equal((await b.api.workingAgents("3")).agents.length, 0);
+  assert.ok(b.requests[0].init.signal instanceof AbortSignal);
 });
 
 test("openSSE reads the stream below /hunt with the token getter and the login redirect", () => {
