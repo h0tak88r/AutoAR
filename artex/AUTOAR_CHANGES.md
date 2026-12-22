@@ -53,7 +53,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   run gets one of its own behind the guard, with Playwright's tools and answers except `browser_run_code_unsafe`. A page may load
   scripts, styles, fonts and images from public hosts out of scope (`scopeguard/parts.go`, `traffic/page_part.go`).
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
-  made itself or a declared test account owns. Eleven built-in deny rules have other patterns, and two are new
+  made itself or a declared test account owns. The engine's own requests, such as an HTTP tool's or the probe of a new asset, do not come
+  through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in deny rules have other patterns, and two are new
   (`db/autoar_rules.go`).
 - **Identity** (`server/request_identity.go`, `intercept/identity.go`, `egress/window.go`): the header, User-Agent and rate a program demands,
   on every request of a task.

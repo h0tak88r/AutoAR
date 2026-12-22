@@ -1,14 +1,19 @@
 package server
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -80,6 +85,7 @@ func (s *Server) watchDeletes() *deleteRefusals {
 	tr := s.m.Traffic()
 	if tr == nil {
 		s.m.interceptor.SetRequestsWatched(nil)
+		intercept.SetRequestCheck(nil)
 		return nil
 	}
 	d := &deleteRefusals{}
@@ -114,5 +120,24 @@ func (s *Server) watchDeletes() *deleteRefusals {
 		},
 	})
 	s.m.interceptor.SetRequestsWatched(s.m.TrafficEnabled)
+	// What the engine itself sends does not come through the guard: the request of an HTTP
+	// tool, the probe of a new asset, the first look at a hunt's address.
+	intercept.SetRequestCheck(func(task string, conversationID int64, r *http.Request) error {
+		if task == "" { // a retest works with the records of the hunt that found the bug
+			if hunt := s.huntOf(scopeguard.Owner{ConversationID: conversationID}); hunt > 0 {
+				task = strconv.FormatInt(hunt, 10)
+			}
+		}
+		var body []byte
+		if r.GetBody != nil {
+			if b, err := r.GetBody(); err == nil {
+				body, _ = io.ReadAll(b)
+			}
+		}
+		if why := tr.CheckRequest(task, r.Method, r.URL, r.Header, body); why != "" {
+			return errors.New(why)
+		}
+		return nil
+	})
 	return d
 }

@@ -123,6 +123,7 @@ func (s *Server) startScopeGuard() {
 		egress.SetFallback(egress.Profile{})
 		s.m.interceptor.SetNetworkGuarded(nil)
 		s.m.interceptor.SetRequestsWatched(nil)
+		intercept.SetRequestCheck(nil)
 		return
 	}
 	// Bounty programs expect a limit. The setting can change it, not remove it, for
