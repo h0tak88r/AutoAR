@@ -51,6 +51,11 @@ func (p Provider) anthropicClient() (anthropic.Client, error) {
 	if key == "" {
 		return anthropic.Client{}, fmt.Errorf("%w: %s has no API key — add it in Settings ▸ AI Providers", errNotConfigured, p.Name)
 	}
+	// The SDK sends a key as a bearer token, so a plan token pasted here would
+	// reach the API too. A plan works only through the claude CLI.
+	if strings.HasPrefix(key, "sk-ant-oat") || key == claudeCodeProvider.Key() {
+		return anthropic.Client{}, fmt.Errorf("%s has a Claude Code token instead of an API key — create a key in the Claude Console", p.Name)
+	}
 	return anthropic.NewClient(
 		option.WithoutEnvironmentDefaults(), // only the saved key and the real endpoint
 		option.WithAPIKey(key),

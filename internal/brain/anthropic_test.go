@@ -122,6 +122,27 @@ func TestAnthropicServesOnlyAdminRequests(t *testing.T) {
 	}
 }
 
+// A Claude plan token works only through the claude CLI, also when it is pasted
+// into the API key field.
+func TestAnthropicNeverSendsThePlanToken(t *testing.T) {
+	got := fakeAnthropic(t, http.StatusOK, antStream(antStart, antText(0, "ok"), antEnd("end_turn"), antStop))
+	p, _ := ProviderByID(AnthropicID)
+	for key, planToken := range map[string]string{"sk-ant-oat01-fixture": "", "plan-token-fixture": "plan-token-fixture"} {
+		t.Setenv(AnthropicKeyEnv, key)
+		t.Setenv(ClaudeCodeTokenEnv, planToken)
+		_, chatErr := askAnthropic(Options{})
+		_, listErr := p.ListModels(context.Background())
+		for _, err := range []error{chatErr, listErr} {
+			if err == nil || !strings.Contains(err.Error(), "Claude Code token") || strings.Contains(err.Error(), "fixture") {
+				t.Errorf("%s: err = %v", key, err)
+			}
+		}
+	}
+	if len(*got) != 0 {
+		t.Fatalf("%d requests carried a plan token", len(*got))
+	}
+}
+
 func TestAnthropicIsNeverActiveOrFallback(t *testing.T) {
 	t.Setenv(ProviderEnv, AnthropicID)
 	t.Setenv(FallbackEnv, AnthropicID+",openrouter")
