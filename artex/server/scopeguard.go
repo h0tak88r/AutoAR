@@ -125,7 +125,7 @@ func (s *Server) startScopeGuard() {
 	// Bounty programs expect a limit. The setting can change it, not remove it, for
 	// commands and for the engine's own HTTP tools alike: they share one queue.
 	pace, _ := egress.ProfileByName("balanced")
-	pace.Burst, pace.CacheTTL, pace.MaxRetries = 1, 0, 0 // a steady limit and no more
+	pace.CacheTTL, pace.MaxRetries = 0, 0 // the limit and its burst for race tests, no more
 	egress.SetFallback(pace)
 	if egress.ConfiguredProfile().RPS <= 0 {
 		log.Print("[scope] no noise profile is set: the guard keeps to the rate of \"balanced\"")

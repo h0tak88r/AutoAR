@@ -172,7 +172,7 @@ services:
             - AUTOAR_URL=http://autoar-api:8000
             - AUTOAR_HUNT_SECRET=${AUTOAR_HUNT_SECRET:-}
             - ARTEX_PG_DSN=${AUTOAR_HUNT_DATABASE_URL:-}
-            # Agent commands run in this container as uid 10001, not in worker
+            # Agent commands run in this container, a user per hunt, not in worker
             # containers: those would need the Docker socket.
             - ARTEX_SANDBOX=off
             # "off" lets hunts run without the scope guard: not advised.
@@ -186,7 +186,7 @@ services:
             - hunt-keys:/app/keys
         security_opt:
             - no-new-privileges:true
-        # What the server needs to start agent commands as uid 10001, hand them
+        # What the server needs to start agent commands as a user per hunt, hand them
         # their files and stop them; the commands themselves hold no capability.
         cap_drop:
             - ALL

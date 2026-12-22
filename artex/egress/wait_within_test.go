@@ -29,3 +29,23 @@ func TestWaitWithinNeverSendsEarly(t *testing.T) {
 		t.Errorf("waited %v for a turn 1 s after the first", d)
 	}
 }
+
+// The requests of a race test get their turns at the same moment, then the rate holds.
+func TestWaitWithinPassesABurstAtOnce(t *testing.T) {
+	g := New(Profiles["balanced"])
+	start := time.Now()
+	for range g.p.Burst {
+		if err := g.WaitWithin(context.Background(), "a.test", time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("a burst was spread over %v", d)
+	}
+	if err := g.WaitWithin(context.Background(), "a.test", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 150*time.Millisecond {
+		t.Errorf("the next request went out after %v", d)
+	}
+}

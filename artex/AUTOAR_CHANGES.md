@@ -63,8 +63,12 @@ upstream v0.7.2.
   checks and paces every recorded request (`PinTask` in `traffic/capture.go`), and applies the same policy to WebFetch, HTTP
   tools and asset probes. A chat reaches only hosts approved in it. No hunt starts without
   the guard unless `ARTEX_SCOPE_GUARD=off`. This one applies without `AUTOAR_HUNT_SECRET` too. Bytes that are neither
-  proper HTTP nor TLS are searched for host names (`scopeguard/screen.go`). Every hunt has its own home directory
-  (`server/runhome.go`). While the noise profile is off, `egress.SetFallback` keeps the limit.
+  proper HTTP nor TLS are searched for host names (`scopeguard/screen.go`). While the noise
+  profile is off, `egress.SetFallback` keeps the limit. A burst passes without jitter, for race tests (`egress/pace.go`). In
+  AutoAR mode nothing starts or goes on while traffic capture is off (`server/scopecapture.go`).
+- **One user per hunt:** with the scope guard on, every hunt and chat runs under a uid of its own (from 268435456, by its id)
+  instead of the shared 10001, with its own home and `TMPDIR` (`server/runowner_unix.go`, `server/runhome.go`). Its folders
+  belong to a group with the same number. The image's `/tmp`, `/var/tmp` and `/run/lock` are closed to agents at the start.
 - **Browser:** each run of a hunt gets a Playwright MCP and Chromium of its own instead of the shared browser
   (`server/run_browser.go`). They start with the first call, in a second slot of the run's scope guard and a group of their
   own, by which all their processes are found and ended. Tools that run code beside the page or touch files are withheld. A
