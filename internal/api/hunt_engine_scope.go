@@ -33,7 +33,8 @@ func huntProgramIDOf(platform, handle string) huntProgramID {
 	for _, p := range loadImportedPrograms() {
 		if strings.EqualFold(p.Handle, handle) {
 			code = importedCatalogPlatform(p.Platform)
-			if platform == importedPlatform || (code != "" && code == platform) {
+			// "other" is how the catalog lists an import without a known platform.
+			if platform == importedPlatform || code == platform || (code == "" && platform == "other") {
 				id.platforms = appendUniqueStr(id.platforms, importedPlatform)
 			}
 			break
