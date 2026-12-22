@@ -1,12 +1,15 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/Autumn-27/artex/agent"
 )
 
 // Agent process privilege. The server keeps running as root (the Docker image does),
@@ -28,7 +31,7 @@ const (
 )
 
 // execDropArg is the argv marker of the MCP drop shim:
-// artex __artex-exec-drop <uid> <gid> -- <command> <args...>.
+// artex __artex-exec-drop <uid> <gid>[,<group>] -- <command> <args...>.
 const execDropArg = "__artex-exec-drop"
 
 // ExecPrivilege is the identity agent processes run under. The zero value is
@@ -42,6 +45,29 @@ type ExecPrivilege struct {
 	// PrepareExecPrivilege creates it and sets it: root-owned, outside the workspace
 	// tree the executor can write.
 	ScriptDir string
+	// NetGID, set by forRun under the scope guard, is the primary group of a
+	// process instead of GID, which it then keeps for access to files. It tells
+	// the guard which run a connection belongs to.
+	NetGID uint32
+}
+
+// forRun is p for a process of the run in ctx. Without a run, or when the guard
+// has no group for it, the process keeps GID, which reaches no network.
+func (p ExecPrivilege) forRun(ctx context.Context) ExecPrivilege {
+	if g := scopeGuardFor.Load(); g != nil && p.Enabled {
+		if gid, err := g.GID(guardOwner(agent.RunInfoFrom(ctx))); err == nil {
+			p.NetGID = gid
+		}
+	}
+	return p
+}
+
+// groups are the primary group and the supplementary groups of a process.
+func (p ExecPrivilege) groups() (uint32, []uint32) {
+	if p.NetGID == 0 {
+		return p.GID, []uint32{p.GID}
+	}
+	return p.NetGID, []uint32{p.NetGID, p.GID}
 }
 
 // ResolveExecPrivilege turns the -exec-uid and -exec-gid options into an
@@ -127,6 +153,10 @@ func execDropCommand(p ExecPrivilege, command string, args []string) (string, []
 	if err != nil {
 		return "", nil, fmt.Errorf("locate the server binary for the privilege drop: %w", err)
 	}
-	out := []string{execDropArg, execIDString(p.UID), execIDString(p.GID), "--", command}
+	gids := execIDString(p.GID)
+	if p.NetGID != 0 {
+		gids = execIDString(p.NetGID) + "," + gids
+	}
+	out := []string{execDropArg, execIDString(p.UID), gids, "--", command}
 	return self, append(out, args...), nil
 }

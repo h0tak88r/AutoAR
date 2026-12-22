@@ -1,0 +1,399 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/scopeguard"
+)
+
+// The scope guard (package scopeguard) lets every process of a hunt reach the
+// hosts of its scope and nothing else. This file tells it what the scope is and
+// passes its refusals on to the agents and the task's records.
+
+const (
+	// envScopeGuard=off turns the guard off: hunts then run without it.
+	envScopeGuard = "ARTEX_SCOPE_GUARD"
+	// envScopeAllowHosts replaces defaultScopeAllowHosts, comma-separated. A host
+	// covers its sub-domains; an empty value allows no host beyond the scope.
+	envScopeAllowHosts = "ARTEX_SCOPE_ALLOW_HOSTS"
+	// defaultScopeAllowHosts are the public interactsh servers, which nuclei and
+	// interactsh-client ask for callbacks from a target.
+	defaultScopeAllowHosts = "oast.pro,oast.live,oast.site,oast.online,oast.fun,oast.me"
+)
+
+// scopeGuardFor is the running guard, for the places that start agent processes.
+var scopeGuardFor atomic.Pointer[scopeguard.Guard]
+
+// StartScopeGuard installs the guard before the server starts. It returns no
+// guard when none is needed: under ARTEX_SANDBOX=required each task has a network
+// of its own, and ARTEX_SCOPE_GUARD=off is the operator's decision. problem says
+// why the guard is not up although it should be; no hunt may start then.
+func StartScopeGuard(sandboxMode string, p ExecPrivilege, proxyAddr string, ports ...string) (g *scopeguard.Guard, problem string) {
+	if sandboxMode == sandbox.ModeRequired {
+		return nil, ""
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv(envScopeGuard)), "off") {
+		log.Printf("[scope] WARNING: %s=off: agent commands can reach every host, in scope or not", envScopeGuard)
+		return nil, ""
+	}
+	cfg := scopeguard.Config{UID: p.UID, GID: p.GID}
+	for _, a := range ports {
+		if _, port, err := net.SplitHostPort(a); err == nil {
+			if n, err := strconv.ParseUint(port, 10, 16); err == nil {
+				cfg.Ports = append(cfg.Ports, uint16(n))
+			}
+		}
+	}
+	if proxyAddr == "" {
+		proxyAddr = "127.0.0.1:8788" // nobody listens there, the guard answers for it
+	}
+	host, port, _ := net.SplitHostPort(proxyAddr)
+	if host == "" || host == "localhost" {
+		host = "127.0.0.1"
+	}
+	addr, err := netip.ParseAddrPort(net.JoinHostPort(host, port))
+	if err == nil {
+		cfg.ProxyAddr = addr
+		if !p.Enabled {
+			err = errors.New("agent processes do not run as a user of their own")
+		} else {
+			g, err = scopeguard.Start(cfg)
+		}
+	}
+	if err != nil {
+		problem = fmt.Sprintf("the scope guard, which keeps the commands of a hunt inside its scope, could not be set up: %v. No hunt starts without it. To run hunts unprotected, set %s=off.", err, envScopeGuard)
+		log.Print("[scope] ERROR: " + problem)
+		return nil, problem
+	}
+	log.Print("[scope] the scope guard is on: agent commands reach the hosts of their hunt's scope only")
+	return g, ""
+}
+
+// WithScopeGuard passes on the result of StartScopeGuard.
+func WithScopeGuard(g *scopeguard.Guard, problem string) Option {
+	return func(s *Server) { s.scopeGuard, s.scopeGuardProblem = g, problem }
+}
+
+// guardOwner is the hunt or the chat of a run; the zero value for neither.
+func guardOwner(ri agent.RunInfo) scopeguard.Owner {
+	if ri.TaskID > 0 {
+		return scopeguard.Owner{TaskID: ri.TaskID}
+	}
+	if raw, ok := strings.CutPrefix(ri.SessionID, "conv-"); ok {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return scopeguard.Owner{ConversationID: id}
+		}
+	}
+	return scopeguard.Owner{}
+}
+
+// startScopeGuard connects the guard to the stores and the agents.
+func (s *Server) startScopeGuard() {
+	s.engine.scopeGuardProblem = s.scopeGuardProblem
+	g := s.scopeGuard
+	scopeGuardFor.Store(g)
+	if g == nil {
+		agent.SetNetworkGuard(nil)
+		return
+	}
+	if egress.CurrentProfile().RPS <= 0 {
+		// Bounty programs expect a limit. The setting can change it, not remove it.
+		log.Print("[scope] no noise profile is set: the guard keeps to the rate of \"balanced\"")
+	}
+	never := scopeguard.Never(s.ownAddrs()...)
+	g.SetHooks(scopeguard.Hooks{
+		Policy: func(o scopeguard.Owner) (*sandbox.EgressPolicy, error) { return s.scopePolicy(o, never) },
+		Recorder: func() scopeguard.Recorder {
+			if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
+				return tr
+			}
+			return nil
+		},
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if tr := s.m.Traffic(); tr != nil {
+				return tr.OpenUpstream(ctx, network, addr) // through the global proxy when one is set
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+		Pace: guardPace,
+		AuditPath: func(o scopeguard.Owner) string {
+			return filepath.Join(s.m.dir, "egress-audit", o.ID(), "egress.jsonl")
+		},
+		Refused: s.scopeRefused,
+	})
+	agent.SetNetworkGuard(&agent.NetworkGuard{
+		ShellEnv: func(ctx context.Context) []string {
+			o := guardOwner(agent.RunInfoFrom(ctx))
+			gid, err := g.GID(o)
+			if err != nil {
+				log.Printf("[scope] no network for the commands of %s: %v", o.ID(), err)
+				return nil
+			}
+			env := []string{envExecNetGID + "=" + execIDString(gid)}
+			if !s.m.TrafficEnabled() {
+				// Otherwise the variables name the recording proxy already.
+				for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"} {
+					env = append(env, k+"=http://"+g.ProxyAddr().String())
+				}
+			}
+			return env
+		},
+		Policy: func(ctx context.Context) *sandbox.EgressPolicy {
+			p, err := s.scopePolicy(guardOwner(agent.RunInfoFrom(ctx)), never)
+			if err != nil {
+				p, _ = sandbox.NewEgressPolicy("", nil, nil, nil) // allows nothing
+			}
+			return p
+		},
+		Refused: func(ctx context.Context, since time.Time) string {
+			return refusalNote(g.Refusals(guardOwner(agent.RunInfoFrom(ctx)), since))
+		},
+	})
+}
+
+// guardPaceLimit is how long a request may wait for its turn. Beyond it the
+// client gets a 429: it runs far more threads than the rate can serve.
+const guardPaceLimit = 30 * time.Second
+
+// fallbackPace is the rate while no noise profile is set.
+var fallbackPace = func() *egress.Governor {
+	p, _ := egress.ProfileByName("balanced")
+	return egress.New(p)
+}()
+
+func guardPace(ctx context.Context, host string) error {
+	if egress.CurrentProfile().RPS <= 0 {
+		return fallbackPace.WaitWithin(ctx, host, guardPaceLimit)
+	}
+	return egress.WaitWithin(ctx, host, guardPaceLimit)
+}
+
+// scopePolicy is what o may reach now: the scope the operator approved and the
+// hosts a person approved one by one, less every block rule. An allow rule opens
+// nothing by itself: it marks what may be approved.
+func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox.EgressPolicy, error) {
+	var info agent.SandboxRunInfo
+	var rules taskRules
+	ref := db.TargetScopeRef{ConversationID: o.ConversationID}
+	pg := s.m.PG()
+	taskID := o.TaskID
+	switch {
+	case o.TaskID > 0:
+		ref = db.TargetScopeRef{TaskID: o.TaskID}
+		id := strconv.FormatInt(o.TaskID, 10)
+		if _, ok := s.m.Task(id); !ok || s.engine.IsDeleting(id) {
+			return nil, errors.New("this hunt no longer exists")
+		}
+		if s.engine.IsPaused(id) {
+			return nil, errors.New("this hunt is paused")
+		}
+	case o.ConversationID > 0:
+		// A retest of a finding works in the scope of the hunt that found it.
+		var err error
+		if taskID, err = pg.RetestSourceTask(o.ConversationID); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("no hunt or chat")
+	}
+	var err error
+	if taskID > 0 {
+		info, rules, err = readTaskScope(pg, s.m.dir, strconv.FormatInt(taskID, 10), false)
+	} else {
+		rules.block, err = pg.ListAssetInterceptRules()
+		for _, r := range rules.block {
+			if r.Enabled {
+				info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: r.Kind, Pattern: r.Pattern})
+			}
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	pins, err := pg.ListTargetPins(ref)
+	if err != nil {
+		return nil, err
+	}
+	return buildScopePolicy(o.ID(), info, rules, pins, scopeAllowHosts(), never)
+}
+
+func scopeAllowHosts() []string {
+	raw, ok := os.LookupEnv(envScopeAllowHosts)
+	if !ok {
+		raw = defaultScopeAllowHosts
+	}
+	var out []string
+	for h := range strings.SplitSeq(raw, ",") {
+		if h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), "."); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// buildScopePolicy puts a policy together. A scope row covers its sub-domains,
+// except one that an exact_domain allow rule names: the program lists that host
+// alone.
+func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pins []*db.TargetPin, extra []string, never []netip.Prefix) (*sandbox.EgressPolicy, error) {
+	exact, suffix := map[string]bool{}, map[string]bool{}
+	for _, r := range rules.allow {
+		if !r.Enabled {
+			continue
+		}
+		h := strings.Trim(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(r.Pattern)), "*."), ".")
+		switch r.Kind {
+		case "exact_domain":
+			exact[h] = true
+		case "domain_suffix":
+			suffix[h] = true
+		}
+	}
+	domains, names := append([]string(nil), extra...), map[string]bool{}
+	for _, d := range info.ScopeDomains {
+		if exact[d] && !suffix[d] {
+			names[d] = true
+		} else {
+			domains = append(domains, d)
+		}
+	}
+	p, err := sandbox.NewEgressPolicy(id, domains, info.ScopeCIDRs, nil)
+	if err != nil {
+		return nil, err
+	}
+	var deny []sandbox.DenyRule
+	for _, r := range info.DenyRules {
+		if k := r.Kind; k != "exact_url" && k != "fuzzy_url" && k != "fuzzy_ip" {
+			deny = append(deny, r)
+		}
+	}
+	if err := p.SetDeny(deny); err != nil {
+		return nil, err
+	}
+	p.ExactDomains, p.Never = names, never
+	for _, pin := range pins {
+		// Turbo's own approvals are the model's, not a person's.
+		if pin.Status == "active" && pin.DecidedBy != db.DecidedByTurbo {
+			p.Approved = append(p.Approved, sandbox.HostPort{Host: strings.TrimSuffix(strings.ToLower(pin.Host), "."), Port: pin.Port})
+		}
+	}
+	// The rules a DenyRule cannot express. Those without a path (".host" and
+	// "://host", as AutoAR writes them) are about hosts and are matched on the
+	// host alone: an excluded host in a query string excludes nothing.
+	var hostRules, urlRules, ipRules []db.AssetInterceptRule
+	for _, r := range rules.block {
+		switch {
+		case !r.Enabled:
+		case r.Kind == "fuzzy_ip":
+			ipRules = append(ipRules, r)
+		case r.Kind == "fuzzy_url" && !strings.Contains(strings.Replace(r.Pattern, "://", "", 1), "/"):
+			hostRules = append(hostRules, r)
+		case r.Kind == "exact_url" || r.Kind == "fuzzy_url":
+			urlRules = append(urlRules, r)
+		}
+	}
+	p.BlockedHost = func(host string, port int) (string, bool) {
+		if _, err := netip.ParseAddr(host); err == nil {
+			_, _, hit := db.MatchAssetInterceptRules(ipRules, nil, []string{host}, nil)
+			return "out of scope for this program", hit
+		}
+		h := strings.ToLower(strings.TrimSuffix(host, "."))
+		urls := []string{"http://" + h + "/", "https://" + h + "/"}
+		if port > 0 {
+			hp := net.JoinHostPort(h, strconv.Itoa(port))
+			urls = append(urls, "http://"+hp+"/", "https://"+hp+"/")
+		}
+		_, _, hit := db.MatchAssetInterceptRules(hostRules, nil, nil, urls)
+		return "out of scope for this program", hit
+	}
+	if len(urlRules) > 0 {
+		p.BlockedURL = func(raw string) (string, bool) {
+			_, _, hit := db.MatchAssetInterceptRules(urlRules, nil, nil, []string{raw})
+			return "out of scope for this program", hit
+		}
+	}
+	return p, nil
+}
+
+// ownAddrs are the addresses of this container, its gateway, the database and
+// AutoAR. No scope opens them, even one that covers their network.
+func (s *Server) ownAddrs() []netip.Addr {
+	var out []netip.Addr
+	ifs, _ := net.InterfaceAddrs()
+	for _, a := range ifs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil {
+			out = append(out, p.Addr())
+			if p.Addr().Is4() && p.Bits() < 31 {
+				out = append(out, p.Masked().Addr().Next()) // where Docker puts the gateway
+			}
+		}
+	}
+	var pgAddr string
+	if err := s.m.PG().QueryRow(`SELECT COALESCE(host(inet_server_addr()),'')`).Scan(&pgAddr); err == nil {
+		if a, err := netip.ParseAddr(pgAddr); err == nil {
+			out = append(out, a)
+		}
+	}
+	hosts := []string{"host.docker.internal"}
+	if s.autoar != nil && s.autoar.origin != nil {
+		hosts = append(hosts, s.autoar.origin.Hostname())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, h := range hosts {
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", h)
+		if err == nil {
+			out = append(out, addrs...)
+		}
+	}
+	return out
+}
+
+// scopeRefused records the first refusal of a host in the hunt's activity.
+func (s *Server) scopeRefused(o scopeguard.Owner, r scopeguard.Refusal) {
+	log.Printf("[scope] %s: refused %s (%s)", o.ID(), net.JoinHostPort(r.Host, strconv.Itoa(r.Port)), r.Reason)
+	if o.TaskID <= 0 {
+		return
+	}
+	if t, ok := s.m.Task(strconv.FormatInt(o.TaskID, 10)); ok && t.Store != nil {
+		_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true,
+			Summary: "Out of scope: a command tried to reach " + r.Host + ". Nothing was sent (" + r.Reason + ")."})
+	}
+}
+
+// refusalNote is what the agent reads below the output of its command.
+func refusalNote(rs []scopeguard.Refusal) string {
+	if len(rs) == 0 {
+		return ""
+	}
+	seen := map[string]bool{}
+	var b strings.Builder
+	b.WriteString("\n[Scope guard] Refused while this ran, nothing was sent:\n")
+	for _, r := range rs {
+		if seen[r.Host] {
+			continue
+		}
+		if len(seen) == 20 {
+			b.WriteString("- and more\n")
+			break
+		}
+		seen[r.Host] = true
+		fmt.Fprintf(&b, "- %s is out of scope (%s)\n", r.Host, r.Reason)
+	}
+	b.WriteString("This is final. Do not try these hosts again, by any program or address. Go on with what is in scope.")
+	return b.String()
+}

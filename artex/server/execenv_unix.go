@@ -39,7 +39,7 @@ var executorEnvNames = nameSet(
 	"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "NODE_USE_ENV_PROXY",
 	"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS",
 	"PLAYWRIGHT_BROWSERS_PATH",
-	envExecBash, envExecUID, envExecGID, envExecHome,
+	envExecBash, envExecUID, envExecGID, envExecHome, envExecNetGID,
 	agent.ExecTaskEnv,
 )
 
