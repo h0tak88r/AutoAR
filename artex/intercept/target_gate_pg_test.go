@@ -480,3 +480,63 @@ func TestTargetBlockIsLoggedForConversation(t *testing.T) {
 		t.Fatalf("row = %+v audit=%+v", row.InterceptApprovalRow, row.Audit)
 	}
 }
+
+// A retest reaches what the hunt that found the bug may reach without asking, less
+// what that hunt's rules exclude, and nothing more. Without the hunt it asks.
+func TestRetestReachesWhatItsHuntReaches(t *testing.T) {
+	d := targetTestDB(t)
+	ic, res := pgGate(t, d)
+	for host, ip := range map[string]string{"shop.example.com": "203.0.113.7", "admin.shop.example.com": "203.0.113.8", "pay.example.net": "203.0.113.9"} {
+		res.set(host, ip)
+	}
+	hunt := taskScope(t, d, ic, time.Minute)
+	taskID := hunt.dbRef(t).TaskID
+	if _, err := d.Assets().AddOperatorScope(taskID, "subdomain", "shop.example.com", "the program"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Assets().CreateTaskInterceptRule(taskID, "block", "exact_domain", "admin.shop.example.com", "", true); err != nil {
+		t.Fatal(err)
+	}
+	pinURL(t, d, ic, hunt, "https://pay.example.net/")
+	fid, err := d.AddFinding(taskID, 0, "idor", "another account's order", "high", "summary", "evidence", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, conv, _, err := d.CreateFindingRetest(t.Context(), fid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, err := d.CreateConversationGated("auto", "no retest", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = d.DeleteConversation(conv.ID)
+		_ = d.DeleteConversation(chat.ID)
+		_, _ = d.DeleteFinding(fid)
+	})
+	scopeOf := func(id int64) TargetScope {
+		return TargetScope{ConversationID: id, Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: ic}
+	}
+	asks := func(what string, scope TargetScope, url string) {
+		t.Helper()
+		if reqs, res := ic.CheckTargets(t.Context(), scope, "WebFetch", fetchInput(url)); res.Code != "" || len(reqs) != 1 {
+			t.Errorf("%s: requests=%+v result=%+v, want one request", what, reqs, res)
+		}
+	}
+	retest := scopeOf(conv.ID)
+	mustPass(t, "the hunt's scope", ic, retest, "https://shop.example.com/api/orders/1")
+	mustPass(t, "a host a person approved in the hunt", ic, retest, "https://pay.example.net/")
+	if _, res := ic.CheckTargets(t.Context(), retest, "WebFetch", fetchInput("https://admin.shop.example.com/")); res.Code != TargetRuleBlocked {
+		t.Errorf("a host the hunt excludes: %+v", res)
+	}
+	asks("another port of an approved host", retest, "https://pay.example.net:8443/")
+	asks("a host the hunt never had", retest, "https://other.example.net/")
+	asks("a chat that retests nothing", scopeOf(chat.ID), "https://shop.example.com/")
+
+	if err := d.DeleteTask(taskID); err != nil {
+		t.Fatal(err)
+	}
+	asks("the scope of a deleted hunt", retest, "https://shop.example.com/api/orders/1")
+	asks("a host approved in a deleted hunt", retest, "https://pay.example.net/")
+}

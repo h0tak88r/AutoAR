@@ -213,6 +213,52 @@ func TestEndedHuntReachesNothing(t *testing.T) {
 	}
 }
 
+// A retest works in the scope of the hunt that found the bug, the hosts a person
+// approved there included, also when that hunt has ended. A deleted hunt gives none.
+func TestRetestHasTheScopeOfItsHunt(t *testing.T) {
+	g := newGateServer(t)
+	_, made := g.do(t, "POST", "/api/tasks", `{"description":"retest","goal":"`+gateTestGoal+`","target_gate":true,"scope":[{"kind":"subdomain","value":"shop.acme.test","reason":"program"}]}`)
+	id, _ := made["id"].(string)
+	g.cleanupTask(t, id)
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg := g.m.pg
+	if p, ok, err := pg.ResolveTargetRequest(openTargetRow(t, pg, db.TargetScopeRef{TaskID: n}, "pay.acme.test", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
+		t.Fatalf("approve: %+v %v %v", p, ok, err)
+	}
+	fid, err := pg.AddFinding(n, 0, "idor", "another account's order", "high", "", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, conv, _, err := pg.CreateFindingRetest(t.Context(), fid, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteConversation(conv.ID); _, _ = pg.DeleteFinding(fid) })
+	if err := g.m.SetTaskStatus(id, "done"); err != nil {
+		t.Fatal(err)
+	}
+	reach := func(want map[string]bool) {
+		t.Helper()
+		p, err := g.s.scopePolicy(scopeguard.Owner{ConversationID: conv.ID}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for host, ok := range want {
+			if err := p.CheckName(t.Context(), host, 443); (err == nil) != ok {
+				t.Errorf("%s: %v, want allowed=%v", host, err, ok)
+			}
+		}
+	}
+	reach(map[string]bool{"shop.acme.test": true, "pay.acme.test": true, "other.test": false})
+	if err := pg.DeleteTask(n); err != nil {
+		t.Fatal(err)
+	}
+	reach(map[string]bool{"shop.acme.test": false, "pay.acme.test": false})
+}
+
 // The recording proxy answers for every site with a certificate of its own.
 func TestGuardedBrowserAcceptsRecorderCertificate(t *testing.T) {
 	m := &db.MCPServer{Name: browserMCPName, Transport: "stdio", Command: "playwright-mcp",

@@ -264,7 +264,7 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 	if err != nil {
 		return unreadable(err)
 	}
-	pins, err := pg.ListTargetPins(ref)
+	pins, err := pg.ScopeTargetPins(ref)
 	if err != nil {
 		return unreadable(err)
 	}

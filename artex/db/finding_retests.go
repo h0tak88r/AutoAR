@@ -115,9 +115,10 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 		title = string(runes[:100])
 	}
 	// The retest conversation takes the target-gate opt-in of the finding's task.
-	// Pins are never copied: a pin belongs to the scope it was approved in.
+	// Without the task there is no scope either, so every target needs an approval.
+	// Pins are never copied: ScopeTargetPins reads those of the task.
 	c, err := scanConv(tx.QueryRowContext(ctx, `INSERT INTO conversations(agent_key,title,target_gate) VALUES ($1,$2,
-	COALESCE((SELECT t.target_gate FROM findings f JOIN tasks t ON t.id=f.task_id WHERE f.id=$3), false)) RETURNING `+convCols,
+	COALESCE((SELECT t.target_gate FROM findings f JOIN tasks t ON t.id=f.task_id WHERE f.id=$3), true)) RETURNING `+convCols,
 		FindingRetestAgentKey, fmt.Sprintf("Retest #%d · %s", findingID, title), findingID))
 	if err != nil {
 		return nil, nil, false, err
