@@ -133,8 +133,7 @@ func (f huntFinding) closedReason() string {
 	note := strings.TrimSpace(f.VerifyNote)
 	if m := huntDuplicateOf.FindStringSubmatch(note); m != nil {
 		of := "hunt finding " + m[1]
-		n, _ := strconv.ParseInt(m[1], 10, 64)
-		if id, err := db.HuntEngineFindingCopy(n); err == nil && id > 0 {
+		if id := f.keptCopy(); id > 0 {
 			of = "finding #" + strconv.FormatInt(id, 10)
 		}
 		return strings.TrimSpace("The same bug as " + of + ". " + m[2])
@@ -147,9 +146,31 @@ func (f huntFinding) closedReason() string {
 
 var huntDuplicateOf = regexp.MustCompile(`(?s)^` + huntDuplicateStart + `of finding ([0-9]+)\.?\s*(.*)$`)
 
+// keptCopy is the AutoAR finding of the one f is a duplicate of. 0 while it has
+// none, or is only a comment on the entry of f itself.
+func (f huntFinding) keptCopy() int64 {
+	m := huntDuplicateOf.FindStringSubmatch(strings.TrimSpace(f.VerifyNote))
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(m[1], 10, 64)
+	id, err := db.HuntEngineFindingCopy(n)
+	if err != nil {
+		return 0
+	}
+	if own, err := db.HuntEngineFindingCopy(f.id()); err != nil || own == id {
+		return 0
+	}
+	return id
+}
+
 // state is what the sync copies; a new value means there is something to update.
 func (f huntFinding) state() string {
-	return huntHash(strings.Join([]string{f.Name, f.Severity, f.Status, f.Verification, f.VerifyNote, strconv.FormatInt(f.EvidenceVer, 10), f.ReportHash}, "\x00"))
+	parts := []string{f.Name, f.Severity, f.Status, f.Verification, f.VerifyNote, strconv.FormatInt(f.EvidenceVer, 10), f.ReportHash}
+	if id := f.keptCopy(); id > 0 { // the reason names it
+		parts = append(parts, strconv.FormatInt(id, 10))
+	}
+	return huntHash(strings.Join(parts, "\x00"))
 }
 
 // syncHuntFindings copies new and changed findings. One finding that fails does
@@ -172,6 +193,11 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/exploration/findings?page=%d&limit=%d", page, huntFindingPage), nil, &out); err != nil {
 			return err
 		}
+		// The closed ones first: the finding that took the place of one must not
+		// become a comment on it.
+		slices.SortStableFunc(out.Items, func(a, b huntFinding) int {
+			return min(a.rank(), huntRankOpen) - min(b.rank(), huntRankOpen)
+		})
 		for _, f := range out.Items {
 			if f.id() <= 0 || f.Inherited {
 				continue
