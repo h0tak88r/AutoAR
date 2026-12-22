@@ -211,6 +211,21 @@ test('drawer shows evidence, AI reason and report as plain text', async () => {
   assert.match(overlay.innerHTML, /data-copy="s1" title="Copy scan id"/);
 });
 
+test('a finding of a hunt opens its page there, and only that page', async () => {
+  const drawer = async (notes, engine = true) => {
+    const { win, created } = load([{ ...HOSTILE, notes }]);
+    if (engine) win.HuntEnginePage = { open() {} };
+    await win.FindingsPage.openDetail(7);
+    return created.find((e) => e.innerHTML.includes('tri-drawer')).innerHTML;
+  };
+  const link = 'Found by AutoAR Hunt (task 1)\nOpen in AutoAR Hunt: /hunts/function/findings/detail/?id=3\n\nWhat it is';
+  assert.match(await drawer(link), /data-act="hunt">Open in hunt</);
+  assert.doesNotMatch(await drawer(link, false), /data-act="hunt"/, 'no engine pages here');
+  for (const notes of ['', 'Open in AutoAR Hunt: https://evil.example/?id=3', 'Open in AutoAR Hunt: /hunts/system/x?id=3', 'see Open in AutoAR Hunt: /hunts/function/findings/detail/?id=3x']) {
+    assert.doesNotMatch(await drawer(notes), /data-act="hunt"/, notes);
+  }
+});
+
 test('a finding with no report offers Draft report; the AI draft is offered when present', async () => {
   const noReport = { ...HOSTILE, report_md: '', ai: { ...HOSTILE.ai, report_md: '' } };
   let { win, created } = load([noReport]);
