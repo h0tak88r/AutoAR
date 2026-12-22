@@ -76,6 +76,7 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"GET", "/api/accounts/:id/totp"},
 		{"GET", "/api/config/reveal"},
 		{"GET", "/api/health/detailed"},
+		{"GET", "/api/system/heap"},
 		{"POST", "/api/notifications/test"},
 	}
 	for _, r := range adminOnly {

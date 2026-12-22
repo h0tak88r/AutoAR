@@ -18,6 +18,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/scanner/cf1016"
+	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -585,6 +586,7 @@ func runNucleiTakeoverSDK(targetFile, templateDir, outputFile string) error {
 	ne, err := nucleiSDK.NewNucleiEngineCtx(
 		utils.CurrentScanContext(),
 		nucleiSDK.DisableUpdateCheck(),
+		nucleiSDK.WithResponseReadSize(nuclei.MaxResponseRead),
 		nucleiSDK.WithVerbosity(nucleiSDK.VerbosityOptions{Silent: true}),
 		nucleiSDK.WithTemplatesOrWorkflows(nucleiSDK.TemplateSources{
 			Templates: []string{templateDir},

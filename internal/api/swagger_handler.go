@@ -215,6 +215,12 @@ func openapiSpecHandler(c *gin.Context) {
 					"responses": gin.H{"200": gin.H{"description": "Current system limits"}},
 				},
 			},
+			"/api/system/heap": gin.H{
+				"get": gin.H{
+					"summary":   "Memory profile of the API process (admin only), for go tool pprof",
+					"responses": gin.H{"200": gin.H{"description": "pprof heap profile, gzip-compressed"}},
+				},
+			},
 			"/scan/domain_run": gin.H{
 				"post": gin.H{
 					"summary": "Full domain scan",
