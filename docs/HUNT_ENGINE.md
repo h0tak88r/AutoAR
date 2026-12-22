@@ -11,7 +11,7 @@ page says how to set it up.
 
 ## Turn it on (Docker Compose)
 
-You need about 3 GB of disk for the image, more for the build and for captured traffic, and 4 to 6 GB of free memory
+You need about 4 GB of disk for the image, more for the build and for captured traffic, and 4 to 6 GB of free memory
 while hunts run.
 
 1. Create its database. It must be separate from AutoAR's; the same Postgres server is fine (version 16 or newer).
@@ -103,6 +103,13 @@ What comes back, within a minute:
   how many and where, without the values. Members do not see them. Read them with MCP `found_secrets` and an admin token.
 - **Questions.** When a hunt waits for an answer or an approval, one notification in the app and on the monitoring channel.
 
+## Notifications and the Telegram bot
+
+ARTEX's own **Notifications** (Slack, Teams, Telegram, mail, a webhook and others) and its **Chat bot** for Telegram send
+nothing until an admin adds a channel or a bot there. The links in their messages open AutoAR. For that the engine gets the
+address `https://<autoar>/hunts` from AutoAR, which knows its own from `AUTOAR_PUBLIC_URL` or from an admin who opened it there.
+An address you type under **Notifications** yourself stays.
+
 ## Who can see what
 
 - **Members** use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals.
@@ -153,6 +160,11 @@ original's MCP server `browser`, switched on. Each run has its own, which ends w
 One needs about 300 MB, and at most 6 run at once (`AUTOAR_HUNT_MAX_BROWSERS`). A page in scope may load scripts, styles,
 fonts and images from other public hosts; opening or posting to a host out of scope stays refused.
 
+**bbot.** The skill `bbot-recon` and its program are in the image. As in the original, no agent sees the skill until an admin
+turns it on for one on the Agents page. The sources it asks, such as `crt.sh` or `archive.org`, are outside of every scope: they
+answer "no response" and the run ends without them, unless you list them in `AUTOAR_HUNT_ALLOW_HOSTS`. Its two modules that guess
+passwords are not included, and its port scan needs rights an agent does not have.
+
 ## Callback addresses for blind bugs
 
 Blind SSRF, XXE, a command without output, or a script that runs only in an admin's browser show by a request from the
@@ -173,6 +185,72 @@ Add them under **Settings ▸ Hunt Connectors**, each with its token. Every agen
 server answers with this address and token. Tick **Sensitive** for phone numbers, mailboxes, account creation or payments:
 such a server is used only with `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an
 admin's approval, also in Turbo mode.
+
+## Your own browser
+
+**Record your browser** on the Traffic page has ARTEX's extension for Chrome, the steps, the address to type and a token. The
+extension copies the requests and answers of one tab into Traffic, from every host the tab talks to, while you work in it. It leaves
+out images, fonts and the cookies the browser adds by itself, and cuts bodies at 256 KB.
+
+The token signs in as you, with your rights, for 30 days. It ends earlier when you sign out, change your password or lose
+your account.
+
+## Your own AI program
+
+ARTEX's MCP server lets Claude Code or another program start hunts and read their findings, coverage and reports. Build it once
+with Go 1.26, and use a token from **Record your browser**:
+
+```bash
+(cd artex && go build -trimpath -o dist/artex-mcp-server ./cmd/artex-mcp-server)
+claude mcp add artex -e ARTEX_URL=https://<autoar>/hunt -e ARTEX_TOKEN=<token> -- "$PWD/artex/dist/artex-mcp-server"
+```
+
+## Switches of the original
+
+All of these are off, or without a limit, until you set them in `.env` and run `docker compose --profile hunt up -d`.
+[`env.example`](../env.example) has every name.
+
+| In `.env` | What it does |
+|---|---|
+| `ARTEX_TAMPER_HOOKS_ENABLED=true` | **Traffic ▸ Hooks**: small Go programs an admin writes change requests and answers on their way. What comes out must still be in scope and pass the delete guard |
+| `ARTEX_TASK_BUDGET_TOKENS`, `_TURNS`, `_COST` | The most one hunt may use. Close to it, no new step starts and the hunt sums up. `_COST` needs the prices on the LLM page |
+| `ARTEX_INTENT_BUDGET_TOKENS`, `_TURNS`, `_COST` | The same for one step of a worker |
+| `ARTEX_RSI_LESSONS=inject` | Planner and workers read lessons from the findings and retests of earlier hunts. `shadow` only notes which ones they would read |
+| `ARTEX_ARCHIVE_STORAGE=s3`, `ARTEX_ARCHIVE_S3_…` | Archived hunts go to a bucket instead of the engine's disk |
+| `ARTEX_NOTIFY_PRIVATE_ENDPOINTS`, `ARTEX_LLM_PRIVATE_ENDPOINTS` | Private addresses, as `host:port` with commas between, that notifications or a model of your own may use. Agents cannot reach them |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` and other `OTEL_…` | Sends the times and sizes of every model call to your collector |
+
+## Ghidra and the world model
+
+Two more containers of the original, each with a switch of its own. They publish no port, have no way out and no Docker socket.
+Only the engine talks to them; commands of agents cannot, as long as the scope guard is on.
+
+**Ghidra** takes programs apart: it gives workers the tools `ghidra_*`. It takes up to 4 GB of memory and runs on amd64 only. Put
+`ARTEX_GHIDRA_URL=http://ghidra:9090` in `.env`, then:
+
+```bash
+docker compose --profile hunt --profile ghidra up -d
+```
+
+**The world model** learns from the requests of your hunts which answer to expect, and shows on a hunt what surprised it. It takes
+up to 2 GB. Put `ARTEX_JEPA_TOKEN=` with the output of `openssl rand -hex 32` in `.env`, then:
+
+```bash
+docker compose --profile hunt --profile jepa up -d --build
+```
+
+It knows nothing until you train it on recorded requests, after some hunts:
+
+```bash
+docker compose run --rm jepa-train
+docker compose restart jepa
+```
+
+It only watches, until you set `ARTEX_JEPA_MODE=active`: then workers get its hints, and a WebFetch it expects nothing from is
+held back once.
+
+The original's third one, REA for reverse engineering, is not here: ARTEX starts it as a container for each task, through the
+Docker socket.
 
 ## When a hunt ends, and what is kept
 
