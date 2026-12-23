@@ -425,7 +425,7 @@ func TestChangePasswordRevokesThrottlesAudits(t *testing.T) {
 	}
 }
 
-// The token for the hunt engine's browser extension is a sign-in of its person: it
+// The token for the hunt engine's MCP server is a sign-in of its person: it
 // lasts a month, may do what the person may, and ends when their sessions end.
 func TestTokenForAnotherProgram(t *testing.T) {
 	setupUsersTestDB(t)

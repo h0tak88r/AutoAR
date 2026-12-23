@@ -84,7 +84,7 @@ func TestConnectorTest(t *testing.T) {
 		body map[string]any
 		want string
 	}{
-		"right":        {server(mcp.URL+"/mcp", token), `{"ok":true,"tools":2}`},
+		"right":        {server(mcp.URL+"/mcp", token), `{"ok":true,"tools":["a","b"]}`},
 		"wrong token":  {server(mcp.URL+"/mcp", "wrong-token"), "refused the token (HTTP 401)"},
 		"no token":     {server(mcp.URL+"/mcp", ""), "wants a token (HTTP 401)"},
 		"wrong path":   {server(mcp.URL+"/", token), "no MCP at this path (HTTP 404)"},

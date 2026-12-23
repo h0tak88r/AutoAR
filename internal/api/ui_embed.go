@@ -135,7 +135,6 @@ const (
 		"frame-ancestors 'self'; " +
 		"form-action 'self'"
 	cspSelfStyles  = "style-src 'self' 'unsafe-inline'; font-src 'self' data:"
-	cspGoogleFonts = "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com"
 	cspConnectSelf = "connect-src 'self'"
 	// Security Lab's JS-regex scanner and dependency checker fetch URLs the
 	// user pastes (target JS bundles, raw.githubusercontent.com manifests…), so
@@ -149,26 +148,23 @@ const (
 )
 
 // dashboardCSP returns the Content-Security-Policy for an embedded UI file.
-// The mobile/ADB auditors load Google Fonts; Security Lab needs arbitrary
-// fetches; everything else (the SPA itself) gets the strict policy.
+// The APK/IPA auditors are sandboxed; Security Lab needs arbitrary fetches;
+// everything else (the SPA itself) gets the strict policy.
 func dashboardCSP(filePath string) string {
 	top := filePath
 	if i := strings.IndexByte(top, '/'); i >= 0 {
 		top = top[:i]
 	}
-	styles, connect, extra := cspSelfStyles, cspConnectSelf, ""
+	connect, extra := cspConnectSelf, ""
 	switch top {
 	case "apkauditor", "ipaauditor":
-		styles = cspGoogleFonts
 		if strings.HasSuffix(filePath, ".html") {
 			extra = "; " + cspAuditorSandbox
 		}
-	case "adbauditor":
-		styles = cspGoogleFonts
 	case "securitylab":
 		connect = cspConnectAny
 	}
-	return cspBase + "; " + styles + "; " + connect + extra
+	return cspBase + "; " + cspSelfStyles + "; " + connect + extra
 }
 
 // setDashboardSecurityHeaders applies the browser hardening headers to every

@@ -51,6 +51,7 @@
  case 'scans': window.loadScans(); if (typeof window.loadDiscoveredAssets === 'function') window.loadDiscoveredAssets(); break;
  case 'assets': window.loadAssetsPage(); break;
  case 'securitylab': window.SecurityLabPage.load(); break;
+ case 'mobile': window.MobilePage.load(); break;
  case 'cve-radar': window.loadCVERadar(); break;
  case 'findings': window.loadFindingsPage(); break;
  case 'ai-agent': window.loadAgentPage(); break;

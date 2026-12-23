@@ -41,6 +41,10 @@ func TestSignupMail(t *testing.T) {
 	autoar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if r.URL.Path == browserSessionsPath {
+			_, _ = w.Write([]byte(`{"linked":false}`))
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+engineTokenVector || in["grant"] != "grant-one" || in["task"] != float64(hunt) {
 			t.Errorf("AutoAR cannot tell which hunt asks: %v %v", r.Header, in)
 		}

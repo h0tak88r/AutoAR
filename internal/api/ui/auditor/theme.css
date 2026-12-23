@@ -1,0 +1,105 @@
+/* The dashboard's colours and fonts for the three auditors, which are pages of their own and
+   cannot use styles.css. The values are those of styles.css and theme.css. Every auditor points
+   its own palette at these. --ink is what lightens (dark) or darkens (light) a surface, --shade
+   what sinks it; the -k factors keep faint lines visible on white and shadows soft. */
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: local('JetBrains Mono'), local('JetBrainsMono-Regular'), local('Menlo'), local('Menlo-Regular'),
+    local('Consolas'), local('DejaVu Sans Mono'), local('Liberation Mono');
+}
+
+:root { /* graphite */
+  color-scheme: dark;
+  --bg-base: #0a0a0a;
+  --bg-surface: #111111;
+  --bg-card: #171717;
+  --bg-card-hover: #1f1f1f;
+  --bg-glass: rgba(10, 10, 10, 0.94);
+  --border: rgba(255, 255, 255, 0.09);
+  --border-bright: rgba(255, 255, 255, 0.16);
+  --text-primary: #fafafa;
+  --text-secondary: #a3a3a3;
+  --text-muted: #8f8f8f;
+  --accent-primary: #3291ff;
+  --on-accent: #0a0a0a;
+  --accent-red: #f87171;
+  --accent-orange: #fb923c;
+  --accent-emerald: #34d399;
+  --accent-cyan: #22d3ee;
+  --accent-purple: #a78bfa;
+  --accent-rgb: 50, 145, 255;
+  --red-rgb: 248, 113, 113;
+  --orange-rgb: 251, 146, 60;
+  --emerald-rgb: 52, 211, 153;
+  --cyan-rgb: 34, 211, 238;
+  --purple-rgb: 167, 139, 250;
+  --ink: 255, 255, 255;
+  --ink-k: 1;
+  --shade: 0, 0, 0;
+  --shade-k: 1;
+  --font-body: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+:root[data-theme="midnight"] {
+  --bg-base: #030712;
+  --bg-surface: #0d1117;
+  --bg-card: #111827;
+  --bg-card-hover: #1a2234;
+  --bg-glass: rgba(3, 7, 18, 0.94);
+  --border: rgba(255, 255, 255, 0.07);
+  --border-bright: rgba(255, 255, 255, 0.12);
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-muted: #7d8da3;
+  --accent-primary: #06b6d4;
+  --on-accent: #030712;
+  --accent-purple: #818cf8;
+  --accent-rgb: 6, 182, 212;
+  --purple-rgb: 129, 140, 248;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-base: #eef2f7;
+  --bg-surface: #f8fafc;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f1f5f9;
+  --bg-glass: rgba(238, 242, 247, 0.94);
+  --border: rgba(15, 23, 42, 0.10);
+  --border-bright: rgba(15, 23, 42, 0.18);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #5c6b80;
+  --accent-primary: #1d4ed8;
+  --on-accent: #ffffff;
+  --accent-red: #b91c1c;
+  --accent-orange: #b23a0a;
+  --accent-emerald: #046c4e;
+  --accent-cyan: #0e6b85;
+  --accent-purple: #4f46e5;
+  --accent-rgb: 37, 99, 235;
+  --red-rgb: 220, 38, 38;
+  --orange-rgb: 194, 65, 12;
+  --emerald-rgb: 5, 150, 105;
+  --cyan-rgb: 14, 116, 144;
+  --purple-rgb: 79, 70, 229;
+  --ink: 15, 23, 42;
+  --ink-k: 1.4;
+  --shade: 15, 23, 42;
+  --shade-k: 0.15;
+}
+
+/* ── The start of every auditor: what it does, and the file (or the device) ── */
+.start { max-width: 760px; margin: 0 auto; padding: 16px; }
+.start-line { margin: 0 0 12px; font-size: 14px; color: var(--text-secondary); }
+.start-credit { margin: 12px 0 0; font-size: 11px; color: var(--text-muted); }
+.start-credit a { color: inherit; text-decoration: underline; }
+.start .dropzone { display: block; padding: 36px 20px; text-align: center; cursor: pointer; background: var(--bg-card); border: 1.5px dashed var(--border-bright); border-radius: 12px; }
+.start .dropzone:hover, .start .dropzone:focus-visible, .start .dropzone.drag-over { border-color: var(--accent-primary); background: var(--bg-card-hover); }
+.start .dropzone-icon { width: 40px; height: 40px; margin: 0 auto 10px; color: var(--accent-primary); }
+.start .dropzone-icon svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.start .dropzone-title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.start .dropzone-title code { font-family: var(--font-mono); font-size: 0.9em; }
+.start .dropzone-desc { font-size: 12.5px; color: var(--text-muted); }
+.file-input { display: none; }

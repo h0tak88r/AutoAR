@@ -43,7 +43,7 @@ func markH1SessionStatus(accountID int64, status, username, label string) {
 		Body:  fmt.Sprintf("%s — credential discovery and claiming are paused until a fresh web session is pasted.", who),
 		Link:  "/settings",
 	})
-	utils.SendCredentialsWebhook(fmt.Sprintf("[AUTH] **HackerOne session expired** — account **%s**. Credential discovery/claim is paused until you paste a fresh session (Settings ▸ Platforms & Keys).", who))
+	utils.SendCredentialsWebhook(fmt.Sprintf("[AUTH] **HackerOne session expired** — account **%s**. Credential discovery/claim is paused until you paste a fresh session (Settings ▸ Platforms).", who))
 }
 
 var h1KeepaliveOnce sync.Once
@@ -114,7 +114,7 @@ func h1AccountsWithSessions() []h1AcctSession {
 
 // h1CredEmail is the address submitted when claiming an inquiry-type credential.
 // It prefers the per-session override and otherwise falls back to the account's
-// own stored email, so adding the email once on the account (Settings ▸ Platforms & Keys)
+// own stored email, so adding the email once on the account (Settings ▸ Platforms)
 // is enough — no need to also retype it on every pasted session.
 func h1CredEmail(a accounts.Account, sess *db.H1WebSession) string {
 	if sess != nil {
@@ -278,7 +278,7 @@ func credentialProbeH1Program(a accounts.Account, sess *db.H1WebSession, slug, t
 			case credEmail == "" && reqDomain != "":
 				row.LastError = fmt.Sprintf("needs an @%s address — set a cred email on this H1 session, then claim", reqDomain)
 			case credEmail == "":
-				row.LastError = "no cred email for this account — add an Email on the account (Settings ▸ Platforms & Keys) or a cred email on its H1 session"
+				row.LastError = "no cred email for this account — add an Email on the account (Settings ▸ Platforms) or a cred email on its H1 session"
 			}
 		default:
 			row.Status = db.CredStatusAvailable

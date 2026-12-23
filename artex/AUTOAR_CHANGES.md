@@ -13,8 +13,8 @@ The texts of the agents are in the database. A start brings those of an earlier 
 also where ARTEX replaces a prompt once after an update (`seedOrchestrationTools`).
 
 What an agent can read of ours: a few lines about the network it is in (`agent/netguard.go`), the notes `[Scope guard]` and
-`[Delete check]` below the output of a command that was refused, the data of its task, and the tool `signup_mail` in a task that
-may sign up.
+`[Delete check]` below the output of a command that was refused, the data of its task, the tool `signup_mail` in a task that
+may sign up, and the tool `browser_session` in one with a linked browser.
 
 Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard has its own switch, `ARTEX_SCOPE_GUARD`.
 
@@ -46,6 +46,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   wrote on assets, the accounts they saved with `save_task_credential`, and the open questions, to AutoAR itself and to nobody else.
   A saved account is also kept in `task_credential_history`, where it stays when its hunt is deleted. `GET /api/exploration/agents` lists the agents at work, `GET /api/llm/answered` the model that
   answered a session last.
+- **Blockers** (`server/autoar_blockers.go`, `db/autoar_blockers.go`): `GET /api/tasks/{id}/blockers` lists what waits for a person: a
+  question of a worker, a check that ended with an error, and a fact with the outcome `blocked`. The tab Broadcast shows them on top and
+  takes the answer with `POST /api/tasks/{id}/blockers/{node}`. It goes to the worker as a message, or to the planner as a hint of a
+  person. A hunt that is paused, queued or over is not started by it: the worker gets the answer when its intent runs next.
 - **Assets shared with AutoAR** (`server/autoar_assets.go`, `db/autoar_assets.go`): what AutoAR knows about hosts is put into the assets of a
   task with the source `autoar`, with `known_hosts` when it is created or later with `POST /api/autoar/assets`. `GET /api/autoar/assets` gives
   what tasks recorded. The fields are in AutoAR's `docs/HUNT_ENGINE.md`. An asset that only AutoAR knows starts no work: coverage, the
@@ -59,18 +63,25 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Sign-ups** (`server/autoar_signup.go`, `db/autoar_signup.go`): the workers of a task with a `signup_grant` have one more tool,
   `signup_mail`. It asks AutoAR for an address to sign up with on the target, and for the mails to it; AutoAR decides on both. The tool
   is in no table and bound to no agent. The form has a box for it, which only an admin sees, once a Gmail is connected.
-- **Connectors** (`server/autoar_connector.go`, `intercept/autoar_connector.go`): `POST /api/mcp/test` tries an MCP server and never repeats
-  its token. A call to one AutoAR marks sensitive needs an admin's approval, whichever agent makes it and also in Turbo mode. The
+- **Connectors** (`server/autoar_connector.go`, `intercept/autoar_connector.go`): `POST /api/mcp/test` tries an MCP server, names its tools
+  and never repeats its token. A tested command runs as a user of its own that reaches only `AUTOAR_HUNT_ALLOW_HOSTS`. A call to one AutoAR marks sensitive needs an admin's approval, whichever agent makes it and also in Turbo mode. The
   rules also meet an MCP tool an agent calls by its own name instead of through `ExecuteExtraTool`.
+- **MCP servers** (`server/autoar_mcp.go`, migration `0062_mcp_description.sql`): the timeout of a server also holds for commands and SSE, one that does
+  not start is given up after a minute, and its description stands in the prompt of the agents that have it. A command behind the scope
+  guard trusts the certificate of the recording proxy.
 - **End of a run** (`server/autoar_end.go`, `db/autoar_end.go`): 1000 checks, then a pause. While no model answers, hunts wait instead of failing.
   ARTEX stops checking after a few rounds that could only wait; what the hunt asks a person stays open all the same (`db.WaitForPerson`).
 - **Restarts** (`server/autoar_resume.go`): running tasks resume one after the other; one that comes back three times without progress is
   paused, and one that the server stopped in before all its settings were stored is removed (`server/autoar_create.go`). `start.sh` ends what a crashed engine left running. After a restart, when a model answers again and when a hunt ends, the report
   writer starts once more, with ARTEX's own message, for findings of the last three days without a report (`server/autoar_reports.go`).
 - **Retention** (`server/autoar_retention.go`, `traffic/autoar_cap.go`): a cap on recorded traffic, and old working data of ended tasks.
-- **Browser extension** (`extension/`, `server/traffic_ingest.go`): `GET /api/traffic/extension` hands it out as a zip, and the Traffic
-  page has a button with the steps and a token. What it records is stored as in the original. It does not record AutoAR itself, whose
-  requests carry the sign-in; nothing is lost after Stop or a closed tab; its window keeps what is typed and shows why a start failed.
+- **Linked browser** (`server/autoar_session.go`, `db/autoar_session.go`): ARTEX's extension and its route are gone. AutoAR's own
+  extension links a browser to one hunt. AutoAR asks `POST /api/autoar/browser-scope` which hosts are in the scope of a hunt, as the
+  scope guard decides it, sends the traffic of a tab to `POST /api/traffic/ingest`, and leaves the planner one hint for each new site
+  with `POST /api/autoar/browser-hint`. The workers of that hunt have one more tool, `browser_session`: what the browser sends now to
+  a host in scope. It is in no table and bound to no agent. What it shows is hidden from members like the password of a test account,
+  and so are the cookies and the `Authorization` header of a recorded tab.
+  The page of a hunt links a browser under Credentials (`web/src/app/(main)/function/tasks/detail/_components/linked-browsers.tsx`).
 - **Uploads in parts** (`server/chunkupload.go`) keep the rules of an upload in one piece: a member writes only where he may, and a file
   that is there already stays the hunt's own.
 - **Wording**: pages, notes and errors a person reads say "hunt" where the original says "task".

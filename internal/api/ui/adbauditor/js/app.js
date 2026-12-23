@@ -86,222 +86,12 @@
         addDeviceMenu: document.getElementById('addDeviceMenu'),
         deviceListContainer: document.getElementById('deviceListContainer')
     };
-    function setAmbientActive(active) {
-        document.querySelectorAll('.ambient-orb').forEach(orb => {
-            orb.classList.toggle('active', active);
-        });
-    }
     const templates = {
         welcome: `
-            <div class="landing-page">
-                <section class="hero-section">
-                    <div class="hero-canvas">
-                        <div class="hero-glow glow-primary active"></div>
-                        <div class="hero-glow glow-secondary active"></div>
-                        <div class="hero-glow glow-tertiary active"></div>
-                        <div class="hero-grid"></div>
-                        <div class="hero-particles">
-                            <div class="particle"></div>
-                            <div class="particle"></div>
-                            <div class="particle"></div>
-                            <div class="particle"></div>
-                            <div class="particle"></div>
-                            <div class="particle"></div>
-                            <div class="particle"></div>
-                            <div class="particle"></div>
-                        </div>
-                    </div>
-                    <div class="hero-content">
-                        <h1 class="hero-title">
-                            <span class="title-line title-gradient">Android Security</span>
-                            <span class="title-line title-accent">Reimagined</span>
-                        </h1>
-                        <p class="hero-tagline">
-                            The most advanced <strong>client-side</strong> Android auditing platform. 
-                            Analyze apps, extract data, and perform deep security assessments, 
-                            all without your data ever leaving your device.
-                        </p>
-                        <div class="hero-trust">
-                            <div class="trust-item">
-                                <div class="trust-icon">
-                                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
-                                </div>
-                                <div class="trust-text">
-                                    <span class="trust-label">Privacy</span>
-                                    <span class="trust-value">100% Client-Side</span>
-                                </div>
-                            </div>
-                            <div class="trust-item">
-                                <div class="trust-icon">
-                                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"/></svg>
-                                </div>
-                                <div class="trust-text">
-                                    <span class="trust-label">Data Storage</span>
-                                    <span class="trust-value">Zero Upload</span>
-                                </div>
-                            </div>
-                            <div class="trust-item">
-                                <div class="trust-icon">
-                                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                                </div>
-                                <div class="trust-text">
-                                    <span class="trust-label">Protocol</span>
-                                    <span class="trust-value">WebUSB + ADB</span>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="hero-cta">
-                            <button class="btn-hero btn-hero-primary" onclick="document.getElementById('connectBtn').click()">
-                                <span>
-                                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                                    Connect Device
-                                </span>
-                            </button>
-                        </div>
-                    </div>
-                    <div class="hero-scroll" onclick="document.querySelector('.features-section').scrollIntoView({behavior:'smooth'})">
-                        <div class="scroll-indicator">
-                            <div class="scroll-dot"></div>
-                        </div>
-                        <span>Explore</span>
-                    </div>
-                </section>
-
-                <div class="section-divider"></div>
-
-                <section class="features-section">
-                    <div class="features-header">
-                        <span class="section-label">
-                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" width="14" height="14"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 3v4M3 5h4M6 17v4m-2-2h4m5-16l2.286 6.857L21 12l-5.714 2.143L13 21l-2.286-6.857L5 12l5.714-2.143L13 3z"/></svg>
-                            Capabilities
-                        </span>
-                        <h2 class="section-title">Powerful Security Tools</h2>
-                        <p class="section-desc">Everything you need for comprehensive Android security assessments, built right into your browser.</p>
-                    </div>
-                    <div class="features-grid">
-                        <div class="feature-card">
-                            <div class="feature-glow"></div>
-                            <div class="feature-icon">
-                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z"/></svg>
-                            </div>
-                            <h3>App Analysis</h3>
-                            <p>Deep dive into installed applications. Extract APKs, analyze permissions, signatures, and package metadata.</p>
-                        </div>
-                        <div class="feature-card">
-                            <div class="feature-glow"></div>
-                            <div class="feature-icon">
-                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"/></svg>
-                            </div>
-                            <h3>File System</h3>
-                            <p>Full filesystem access with root support. Navigate, upload, download, and manage device files securely.</p>
-                        </div>
-                        <div class="feature-card">
-                            <div class="feature-glow"></div>
-                            <div class="feature-icon">
-                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
-                            </div>
-                            <h3>Security Audit</h3>
-                            <p>OWASP MASTG aligned tests. Analyze storage, backup configs, exported components, and permissions.</p>
-                        </div>
-                        <div class="feature-card">
-                            <div class="feature-glow"></div>
-                            <div class="feature-icon">
-                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                            </div>
-                            <h3>Shell Access</h3>
-                            <p>Direct ADB shell with command history. Execute commands, scripts, and interact with the device in real-time.</p>
-                        </div>
-                        <div class="feature-card">
-                            <div class="feature-glow"></div>
-                            <div class="feature-icon">
-                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                            </div>
-                            <h3>Screenshot</h3>
-                            <p>Instant screen capture for documentation. Perfect for evidence collection and audit reporting.</p>
-                        </div>
-                        <div class="feature-card">
-                            <div class="feature-glow"></div>
-                            <div class="feature-icon">
-                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0"/></svg>
-                            </div>
-                            <h3>Multi-Device</h3>
-                            <p>Connect and manage multiple devices simultaneously. Switch between targets seamlessly during assessments.</p>
-                        </div>
-                    </div>
-                </section>
-
-                <section class="setup-section">
-                    <div class="setup-header">
-                        <span class="section-label">
-                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" width="14" height="14"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
-                            Quick Start
-                        </span>
-                        <h2 class="section-title">Ready in Seconds</h2>
-                        <p class="section-desc">No installation required. Connect your device and start auditing immediately.</p>
-                    </div>
-                    <div class="setup-steps">
-                        <div class="setup-step">
-                            <div class="step-number">1</div>
-                            <div class="step-content">
-                                <h4>Enable USB Debugging</h4>
-                                <p>Settings → Developer Options → USB Debugging</p>
-                            </div>
-                        </div>
-                        <div class="setup-step">
-                            <div class="step-number">2</div>
-                            <div class="step-content">
-                                <h4>Connect Device</h4>
-                                <p>Use a data-capable USB cable to connect</p>
-                            </div>
-                        </div>
-                        <div class="setup-step">
-                            <div class="step-number">3</div>
-                            <div class="step-content">
-                                <h4>Authorize Access</h4>
-                                <p>Accept the USB debugging prompt on device</p>
-                            </div>
-                        </div>
-                        <div class="setup-step">
-                            <div class="step-number">4</div>
-                            <div class="step-content">
-                                <h4>Start Auditing</h4>
-                                <p>Click Connect and select your device</p>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-
-                <section class="tech-section">
-                    <div class="tech-header">
-                        <span class="section-label">
-                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" width="14" height="14"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z"/></svg>
-                            Technology
-                        </span>
-                        <h2 class="section-title">Built Different</h2>
-                    </div>
-                    <div class="tech-grid">
-                        <div class="tech-item">
-                            <span class="tech-label">Protocol</span>
-                            <span class="tech-value">WebUSB + ADB</span>
-                        </div>
-                        <div class="tech-item">
-                            <span class="tech-label">Processing</span>
-                            <span class="tech-value">100% Browser</span>
-                        </div>
-                        <div class="tech-item">
-                            <span class="tech-label">Data Upload</span>
-                            <span class="tech-value">None</span>
-                        </div>
-                        <div class="tech-item">
-                            <span class="tech-label">Requirements</span>
-                            <span class="tech-value">Chrome / Edge</span>
-                        </div>
-                    </div>
-                </section>
-
-                <footer class="landing-footer">
-                    <span>© 2026 ADB Auditor</span>
-                </footer>
+            <div class="start">
+                <p class="start-line">Audit a connected Android device from this browser: apps, files, shell, screenshots and security checks. Nothing is uploaded.</p>
+                <p class="start-line">Turn on USB debugging on the device, plug it in, press Connect and accept the prompt. Needs Chrome or Edge (WebUSB).</p>
+                <p class="start-credit">Based on <a href="https://github.com/thecybersandeep/adbauditor" target="_blank" rel="noopener noreferrer">ADB Auditor</a> by Sandeep Wawdane (CC BY-NC-ND 4.0), changed for AutoAR.</p>
             </div>`,
         overview: `
             <div class="page">
@@ -662,30 +452,6 @@
         if (num < 1073741824) return (num / 1048576).toFixed(1) + ' MB';
         return (num / 1073741824).toFixed(1) + ' GB';
     }
-    function setupLandingInteractivity() {
-        const featureCards = document.querySelectorAll('.feature-card');
-        featureCards.forEach(card => {
-            card.addEventListener('mousemove', (e) => {
-                const rect = card.getBoundingClientRect();
-                const x = ((e.clientX - rect.left) / rect.width) * 100;
-                const y = ((e.clientY - rect.top) / rect.height) * 100;
-                card.style.setProperty('--mouse-x', x + '%');
-                card.style.setProperty('--mouse-y', y + '%');
-            });
-        });
-        const heroContent = document.querySelector('.hero-content');
-        if (heroContent) {
-            document.addEventListener('mousemove', (e) => {
-                const x = (e.clientX / window.innerWidth - 0.5) * 20;
-                const y = (e.clientY / window.innerHeight - 0.5) * 20;
-                const glows = document.querySelectorAll('.hero-glow');
-                glows.forEach((glow, i) => {
-                    const factor = (i + 1) * 0.5;
-                    glow.style.transform = `translate(${x * factor}px, ${y * factor}px)`;
-                });
-            });
-        }
-    }
     function navigate(section) {
         if (section !== 'overview' && !state.connected) return;
         state.currentSection = section;
@@ -693,22 +459,12 @@
             item.classList.toggle('active', item.dataset.section === section);
         });
         const dock = document.querySelector('.dock');
-        const main = document.querySelector('.main');
         if (!state.connected && section === 'overview') {
             el.contentArea.innerHTML = templates.welcome;
             if (dock) dock.style.display = 'none';
-            if (main) {
-                main.style.marginLeft = 'auto';
-                main.style.marginRight = 'auto';
-            }
-            setupLandingInteractivity();
             return;
         }
         if (dock) dock.style.display = '';
-        if (main) {
-            main.style.marginLeft = '';
-            main.style.marginRight = '';
-        }
         el.contentArea.innerHTML = templates[section] || templates.welcome;
         switch (section) {
             case 'overview': app.loadOverview(); break;
@@ -963,7 +719,6 @@
                 state.connected = false;
                 state.shellCwd = '';
                 state.shellRootMode = false;
-                setAmbientActive(false);
                 el.connectBtn.classList.remove('hidden');
                 el.disconnectBtn.classList.add('hidden');
                 el.statusDot.classList.remove('active');
@@ -1024,7 +779,6 @@
                     }
                 }
                 state.connected = true;
-                setAmbientActive(true);
                 if (adb.device?.serialNumber) {
                     state.selectedDeviceSerial = adb.device.serialNumber;
                 }
@@ -1057,7 +811,6 @@
             state.connected = false;
             state.shellCwd = '';
             state.shellRootMode = false;
-            setAmbientActive(false);
             el.connectBtn.classList.remove('hidden');
             el.disconnectBtn.classList.add('hidden');
             el.statusDot.classList.remove('active');
@@ -1889,11 +1642,11 @@
                     ['Last Updated', info.lastUpdate || '?']
                 ];
                 for (const [label, val] of rows) {
-                    html += `<div class="prop-row"><span class="prop-key">${escapeHtml(label)}</span><span class="prop-val" style="font-family:monospace;font-size:12px">${escapeHtml(val)}</span></div>`;
+                    html += `<div class="prop-row"><span class="prop-key">${escapeHtml(label)}</span><span class="prop-val" style="font-family:var(--font-mono);font-size:12px">${escapeHtml(val)}</span></div>`;
                 }
                 html += '</div>';
                 if (flagsHtml) {
-                    html += `<div style="margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.06)"><strong style="font-size:12px;color:var(--lum-50)">Flags</strong><div style="margin-top:6px">${flagsHtml}</div></div>`;
+                    html += `<div style="margin-top:12px;padding-top:12px;border-top:1px solid rgba(var(--ink), calc(0.06 * var(--ink-k)))"><strong style="font-size:12px;color:var(--lum-50)">Flags</strong><div style="margin-top:6px">${flagsHtml}</div></div>`;
                 }
                 html += '</div>';
                 results.innerHTML = html;
@@ -1920,10 +1673,10 @@
                 let html = '<div class="result-box" style="margin-top:12px">';
                 html += `<div class="result-header"><strong>Scan Report: ${escapeHtml(pkg)}</strong><span style="color:var(--lum-40);font-size:12px;margin-left:auto">${escapeHtml(scanResult.timestamp)}</span></div>`;
                 html += '<div style="display:flex;gap:12px;margin-top:12px;flex-wrap:wrap">';
-                html += `<div style="padding:8px 16px;border-radius:8px;background:rgba(76,175,80,0.1);text-align:center"><div style="font-size:20px;font-weight:700;color:var(--success)">${scanResult.summary.pass}</div><div style="font-size:11px;color:var(--lum-50)">Pass</div></div>`;
-                html += `<div style="padding:8px 16px;border-radius:8px;background:rgba(244,67,54,0.1);text-align:center"><div style="font-size:20px;font-weight:700;color:var(--danger)">${scanResult.summary.fail}</div><div style="font-size:11px;color:var(--lum-50)">Fail</div></div>`;
-                html += `<div style="padding:8px 16px;border-radius:8px;background:rgba(255,152,0,0.1);text-align:center"><div style="font-size:20px;font-weight:700;color:var(--warning)">${scanResult.summary.review}</div><div style="font-size:11px;color:var(--lum-50)">Review</div></div>`;
-                html += `<div style="padding:8px 16px;border-radius:8px;background:rgba(255,255,255,0.05);text-align:center"><div style="font-size:20px;font-weight:700;color:var(--lum-50)">${scanResult.summary.error}</div><div style="font-size:11px;color:var(--lum-50)">Error</div></div>`;
+                html += `<div style="padding:8px 16px;border-radius:8px;background:rgba(var(--emerald-rgb), 0.1);text-align:center"><div style="font-size:20px;font-weight:700;color:var(--success)">${scanResult.summary.pass}</div><div style="font-size:11px;color:var(--lum-50)">Pass</div></div>`;
+                html += `<div style="padding:8px 16px;border-radius:8px;background:rgba(var(--red-rgb), 0.1);text-align:center"><div style="font-size:20px;font-weight:700;color:var(--danger)">${scanResult.summary.fail}</div><div style="font-size:11px;color:var(--lum-50)">Fail</div></div>`;
+                html += `<div style="padding:8px 16px;border-radius:8px;background:rgba(var(--orange-rgb), 0.1);text-align:center"><div style="font-size:20px;font-weight:700;color:var(--warning)">${scanResult.summary.review}</div><div style="font-size:11px;color:var(--lum-50)">Review</div></div>`;
+                html += `<div style="padding:8px 16px;border-radius:8px;background:rgba(var(--ink), calc(0.05 * var(--ink-k)));text-align:center"><div style="font-size:20px;font-weight:700;color:var(--lum-50)">${scanResult.summary.error}</div><div style="font-size:11px;color:var(--lum-50)">Error</div></div>`;
                 html += '</div></div>';
                 for (const test of scanResult.tests) {
                     const badge = test.status === 'pass' ? 'pass' : test.status === 'fail' ? 'fail' : test.status === 'review' ? 'warning' : '';
@@ -2005,13 +1758,13 @@
                 if (existing) existing.remove();
                 const modal = document.createElement('div');
                 modal.id = 'fileViewModal';
-                modal.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.9);display:flex;align-items:center;justify-content:center;z-index:9999;padding:20px;';
+                modal.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(var(--shade), calc(0.9 * var(--shade-k)));display:flex;align-items:center;justify-content:center;z-index:9999;padding:20px;';
                 const inner = document.createElement('div');
-                inner.style.cssText = 'background:#0f1015;border:1px solid rgba(255,255,255,0.1);border-radius:16px;max-width:800px;width:100%;max-height:85vh;display:flex;flex-direction:column;';
+                inner.style.cssText = 'background:var(--bg-card);border:1px solid rgba(var(--ink), calc(0.1 * var(--ink-k)));border-radius:16px;max-width:800px;width:100%;max-height:85vh;display:flex;flex-direction:column;';
                 const header = document.createElement('div');
-                header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid rgba(255,255,255,0.06);';
+                header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid rgba(var(--ink), calc(0.06 * var(--ink-k)));';
                 const title = document.createElement('span');
-                title.style.cssText = 'font-weight:600;color:#fff;font-family:monospace;font-size:13px;';
+                title.style.cssText = 'font-weight:600;color:var(--lum-90);font-family:var(--font-mono);font-size:13px;';
                 title.textContent = fileName;
                 const pathEl = document.createElement('span');
                 pathEl.style.cssText = 'font-size:11px;color:var(--lum-40);margin-left:8px;';
@@ -2021,7 +1774,7 @@
                 headerLeft.appendChild(title);
                 headerLeft.appendChild(pathEl);
                 const closeBtn = document.createElement('button');
-                closeBtn.style.cssText = 'background:#1a1b24;border:none;width:32px;height:32px;border-radius:8px;cursor:pointer;color:#fff;font-size:18px;flex-shrink:0;';
+                closeBtn.style.cssText = 'background:var(--depth-5);border:none;width:32px;height:32px;border-radius:8px;cursor:pointer;color:var(--lum-90);font-size:18px;flex-shrink:0;';
                 closeBtn.textContent = '\u00d7';
                 closeBtn.onclick = function() { modal.remove(); };
                 header.appendChild(headerLeft);
@@ -2029,7 +1782,7 @@
                 const body = document.createElement('div');
                 body.style.cssText = 'padding:20px;overflow:auto;flex:1;';
                 const pre = document.createElement('pre');
-                pre.style.cssText = 'font-family:monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word;color:#a0a3b1;margin:0;';
+                pre.style.cssText = 'font-family:var(--font-mono);font-size:12px;line-height:1.6;white-space:pre-wrap;word-break:break-word;color:var(--lum-70);margin:0;';
                 pre.textContent = textContent || '[Empty file]';
                 body.appendChild(pre);
                 inner.appendChild(header);

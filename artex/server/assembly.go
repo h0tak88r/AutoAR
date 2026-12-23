@@ -65,6 +65,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// and manages skills/MCP through platform tools instead). ---
 		var reg *skill.Registry
 		var closers []io.Closer
+		var about []*db.MCPServer
 		serverTools := map[string][]string{} // server name → its tool names
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
@@ -169,7 +170,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
 					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
 				} else {
-					cl, err = connectMCP(ctx, dial, priv)
+					cl, err = connectMCPInTime(ctx, dial, priv)
 				}
 				if err != nil {
 					logMCPFailure(m.Name, "connect", err)
@@ -187,6 +188,9 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					ts = filterSharedBrowserTools(ts)
 				}
 				syncMCPToolCache(pg.SaveMCPTools, m, ts)
+				if directVisible && !skillGated {
+					about = append(about, m)
+				}
 				for _, t := range ts {
 					// MCP tools return target-influenced content (browser pages, remote
 					// analyses). Flag it in the description (cached prompt + on-demand
@@ -308,7 +312,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			GlobalNames:              globalNames,
 			Unlock:                   unlock,
 			UnlockSkill:              unlockSkill,
-			SkillIndex:               agent.SkillIndexBlock(skillNames),
+			SkillIndex:               agent.SkillIndexBlock(skillNames) + mcpAbout(about),
 		}
 		return extra, def, cleanup
 	})

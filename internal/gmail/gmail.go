@@ -1,7 +1,7 @@
 // Package gmail reads the mails sent to one given address of a Gmail its owner
-// connected. It knows the sign-in with OAuth, the address of the account, and the mails
-// to an address. Nothing else of a mailbox can be asked for here: no search, no list,
-// no attachments, no sending.
+// connected, with OAuth or with an app password (imap.go). It knows the sign-in, the
+// address of the account, and the mails to an address. Nothing else of a mailbox can be
+// asked for here: no search, no list, no attachments, no sending.
 package gmail
 
 import (
@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -178,41 +179,57 @@ func IsAlias(alias, address string) bool {
 	return ok && at && mailbox.MatchString(address) && tag != "" && strings.Trim(tag, "abcdefghijklmnopqrstuvwxyz234567") == ""
 }
 
-// Mails are the newest mails sent to alias since then, the newest first. Google's search
-// only finds candidates: whom a mail was sent to and when it came is checked here again.
-func Mails(ctx context.Context, access, address, alias string, since time.Time) ([]Mail, error) {
+// newest are the newest mails sent to alias since then, the newest first. Both ways to a
+// mailbox only find candidates, the newest first: whom a mail was sent to and when it came
+// is checked here, and nowhere else.
+func newest(alias, address string, since time.Time, found iter.Seq2[message, error]) ([]Mail, error) {
 	if !IsAlias(alias, address) {
 		return nil, ErrAddress
 	}
-	q := url.Values{"q": {fmt.Sprintf("{to:%[1]s deliveredto:%[1]s} after:%[2]d", alias, since.Unix()-1)},
-		"includeSpamTrash": {"true"}, "maxResults": {strconv.Itoa(mailsSeen)}}
-	var list struct {
-		Messages []struct {
-			ID string `json:"id"`
-		} `json:"messages"`
-	}
-	if err := call(ctx, http.MethodGet, At.API+"/messages?"+q.Encode(), nil, access, &list); err != nil {
-		return nil, err
-	}
 	out := []Mail{}
-	for _, found := range list.Messages {
-		if len(out) == mailsMost {
-			break
-		}
-		var m message
-		err := call(ctx, http.MethodGet, At.API+"/messages/"+url.PathEscape(found.ID)+"?format=full", nil, access, &m)
-		if errors.Is(err, errAnswer) || Is(err, "notFound") {
-			continue // one huge or deleted mail does not hide the others
-		}
+	for m, err := range found {
 		if err != nil {
 			return nil, err
 		}
 		if m.at().Before(since) || !m.sentTo(alias) {
 			continue
 		}
-		out = append(out, m.mail())
+		if out = append(out, m.mail()); len(out) == mailsMost {
+			break
+		}
 	}
 	return out, nil
+}
+
+// search is what Gmail is asked for. IsAlias makes sure that alias cannot change its meaning.
+func search(alias string, since time.Time) string {
+	return fmt.Sprintf("{to:%[1]s deliveredto:%[1]s} after:%[2]d", alias, since.Unix()-1)
+}
+
+// Mails are the newest mails sent to alias since then, the newest first.
+func Mails(ctx context.Context, access, address, alias string, since time.Time) ([]Mail, error) {
+	return newest(alias, address, since, func(yield func(message, error) bool) {
+		q := url.Values{"q": {search(alias, since)}, "includeSpamTrash": {"true"}, "maxResults": {strconv.Itoa(mailsSeen)}}
+		var list struct {
+			Messages []struct {
+				ID string `json:"id"`
+			} `json:"messages"`
+		}
+		if err := call(ctx, http.MethodGet, At.API+"/messages?"+q.Encode(), nil, access, &list); err != nil {
+			yield(message{}, err)
+			return
+		}
+		for _, found := range list.Messages {
+			var m message
+			err := call(ctx, http.MethodGet, At.API+"/messages/"+url.PathEscape(found.ID)+"?format=full", nil, access, &m)
+			if errors.Is(err, errAnswer) || Is(err, "notFound") {
+				continue // one huge or deleted mail does not hide the others
+			}
+			if !yield(m, err) {
+				return
+			}
+		}
+	})
 }
 
 // call sends a request to Google. Tokens go in the body or the header, never in the

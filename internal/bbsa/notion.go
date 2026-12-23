@@ -38,8 +38,7 @@ const (
 	// database and a guard against a cursor loop.
 	notionMaxPages = 10
 
-	// TokenEnvKey and DatabaseEnvKey are the setting names (Settings ▸
-	// Platforms & Keys), persisted to the DB and re-hydrated into the env.
+	// TokenEnvKey and DatabaseEnvKey are the setting names, persisted to the DB and re-hydrated into the env.
 	TokenEnvKey    = "NOTION_TOKEN"
 	DatabaseEnvKey = "BBSA_NOTION_DATABASE_ID"
 )

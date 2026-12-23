@@ -1,201 +1,111 @@
+// The order of the menu: every entry can be dragged to any place, and this browser remembers it.
 (() => {
- const PINS_KEY = 'autoar.sidebar.pins';
- const ORDER_KEY = 'autoar.sidebar.order';
- const PIN_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 2l-4 4-4-1.5L5.5 7 10 11.5l-5.5 7L6 20l7-5.5L17.5 19 20 16.5 18.5 12.5 22.5 8.5z"/></svg>';
- const PIN_SVG_FILLED = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M16 2l-4 4-4-1.5L5.5 7 10 11.5l-5.5 7L6 20l7-5.5L17.5 19 20 16.5 18.5 12.5 22.5 8.5z"/></svg>';
+  const ORDER_KEY = 'autoar.sidebar.order';
+  // Up to 7.4 the menu had groups with an order each, and entries pinned above them.
+  const PINS_KEY = 'autoar.sidebar.pins';
+  // Entries that are now a part of another one.
+  const MOVED = { 'nav-programs': 'nav-assets', 'nav-targets': 'nav-assets', 'nav-announcements': 'nav-assets', 'nav-keyhacks': 'nav-securitylab', 'nav-report-templates': 'nav-settings', 'nav-group-mobile': 'nav-mobile' };
 
- // Pages that are now a part of another one: whoever pinned them has that one pinned.
- const MOVED = { 'nav-programs': 'nav-assets', 'nav-targets': 'nav-assets', 'nav-announcements': 'nav-assets', 'nav-keyhacks': 'nav-securitylab', 'nav-report-templates': 'nav-settings' };
-
- function loadPins() {
-  try { return [...new Set(JSON.parse(localStorage.getItem(PINS_KEY) || '[]').map((id) => MOVED[id] || id))]; } catch { return []; }
- }
- function savePins(pins) {
-  try { localStorage.setItem(PINS_KEY, JSON.stringify(pins)); } catch { /* ignore */ }
- }
- function loadOrder() {
-  try { return JSON.parse(localStorage.getItem(ORDER_KEY) || '{}'); } catch { return {}; }
- }
- function saveOrder(order) {
-  try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)); } catch { /* ignore */ }
- }
-
- function isPinned(id) { return loadPins().includes(id); }
-
- function togglePin(id) {
-  const pins = loadPins();
-  const idx = pins.indexOf(id);
-  if (idx >= 0) pins.splice(idx, 1);
-  else pins.push(id);
-  savePins(pins);
-  renderPinned();
-  updatePinButtons();
- }
-
- function addPinButton(navItem) {
-  if (navItem.querySelector('.nav-pin-btn')) return;
-  if (navItem.classList.contains('nav-group-head')) return;
-  const id = navItem.id;
-  if (!id) return;
-  const btn = document.createElement('button');
-  btn.className = 'nav-pin-btn' + (isPinned(id) ? ' pinned' : '');
-  btn.setAttribute('aria-label', 'Pin to top');
-  btn.title = 'Pin to top';
-  btn.innerHTML = isPinned(id) ? PIN_SVG_FILLED : PIN_SVG;
-  btn.addEventListener('click', (e) => {
-   e.stopPropagation();
-   togglePin(id);
-  });
-  navItem.appendChild(btn);
- }
-
- function updatePinButtons() {
-  document.querySelectorAll('.sidebar-nav .nav-pin-btn').forEach((btn) => {
-   const item = btn.closest('.nav-item');
-   if (!item) return;
-   const pinned = isPinned(item.id);
-   btn.classList.toggle('pinned', pinned);
-   btn.innerHTML = pinned ? PIN_SVG_FILLED : PIN_SVG;
-  });
- }
-
- function renderPinned() {
-  const container = document.getElementById('nav-pinned');
-  if (!container) return;
-  const pins = loadPins();
-
-  // Remove old cloned pin items (keep the label).
-  container.querySelectorAll('.nav-item').forEach((el) => el.remove());
-
-  // An item the menu hides (Money for a member) keeps its pin but is not shown.
-  const shown = pins.map((id) => document.getElementById(id)).filter((el) => el && el.style.display !== 'none');
-  if (!shown.length) {
-   container.classList.remove('has-pins');
-   return;
+  function read(key) {
+    try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
   }
-  container.classList.add('has-pins');
-
-  shown.forEach((original) => {
-   const id = original.id;
-   const clone = original.cloneNode(true);
-   clone.id = id + '-pin';
-   clone.classList.remove('active');
-   clone.removeAttribute('tabindex');
-   // Remove pin button from clone.
-   const pinBtn = clone.querySelector('.nav-pin-btn');
-   if (pinBtn) pinBtn.remove();
-   // Add an unpin button instead.
-   const unpinBtn = document.createElement('button');
-   unpinBtn.className = 'nav-pin-btn pinned';
-   unpinBtn.setAttribute('aria-label', 'Unpin');
-   unpinBtn.title = 'Unpin';
-   unpinBtn.innerHTML = PIN_SVG_FILLED;
-   unpinBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    togglePin(id);
-   });
-   clone.appendChild(unpinBtn);
-   // Wire click to navigate.
-   clone.addEventListener('click', () => {
-    const viewName = id.replace(/^nav-/, '');
-    if (typeof window.navigateTo === 'function') window.navigateTo(viewName);
-   });
-   clone.setAttribute('tabindex', '0');
-   clone.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clone.click(); }
-   });
-   container.appendChild(clone);
-  });
- }
-
- // Drag-reorder within a nav-section (admin only).
- let dragSrc = null;
- function enableDragReorder(section) {
-  const items = section.querySelectorAll(':scope > .nav-item:not(.nav-group-head), :scope > .nav-group');
-  items.forEach((item) => {
-   item.setAttribute('draggable', 'true');
-   item.addEventListener('dragstart', (e) => {
-    dragSrc = item;
-    item.classList.add('dragging');
-    e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('text/plain', item.id || '');
-   });
-   item.addEventListener('dragend', () => {
-    item.classList.remove('dragging');
-    section.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
-    dragSrc = null;
-    persistOrder(section);
-   });
-   item.addEventListener('dragover', (e) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    if (item !== dragSrc) item.classList.add('drag-over');
-   });
-   item.addEventListener('dragleave', () => { item.classList.remove('drag-over'); });
-   item.addEventListener('drop', (e) => {
-    e.preventDefault();
-    item.classList.remove('drag-over');
-    if (dragSrc && dragSrc !== item && dragSrc.parentNode === item.parentNode) {
-     const parent = item.parentNode;
-     const children = Array.from(parent.children);
-     const fromIdx = children.indexOf(dragSrc);
-     const toIdx = children.indexOf(item);
-     if (fromIdx < toIdx) parent.insertBefore(dragSrc, item.nextSibling);
-     else parent.insertBefore(dragSrc, item);
-    }
-   });
-  });
- }
-
- function persistOrder(section) {
-  const sectionId = section.closest('.nav-section')?.querySelector('.nav-section-label')?.textContent?.trim() || 'unknown';
-  const ids = [];
-  section.querySelectorAll(':scope > .nav-item, :scope > .nav-group').forEach((el) => {
-   const id = el.id || el.querySelector('.nav-group-head')?.id;
-   if (id) ids.push(id);
-  });
-  const order = loadOrder();
-  order[sectionId] = ids;
-  saveOrder(order);
- }
-
- function restoreOrder() {
-  const order = loadOrder();
-  Object.entries(order).forEach(([sectionLabel, ids]) => {
-   const label = Array.from(document.querySelectorAll('.nav-section-label')).find((el) => el.textContent.trim() === sectionLabel);
-   if (!label) return;
-   const section = label.parentElement;
-   if (!section) return;
-   // Items added after the order was saved stay behind the one they follow.
-   const added = Array.from(section.querySelectorAll(':scope > .nav-item, :scope > .nav-group'))
-    .filter((el) => !ids.includes(el.id) && !ids.includes(el.querySelector('.nav-group-head')?.id))
-    .map((el) => [el, el.previousElementSibling]);
-   ids.forEach((id) => {
-    const el = document.getElementById(id) || section.querySelector(`#${CSS.escape(id)}`);
-    if (el) {
-     const movable = el.closest('.nav-group') || el;
-     if (movable.parentNode === section) section.appendChild(movable);
-    }
-   });
-   added.forEach(([el, prev]) => { if (prev && !prev.classList.contains('nav-section-label')) prev.after(el); });
-  });
- }
-
- function init() {
-  const isAdmin = typeof window.isAdminUser === 'function' ? window.isAdminUser() : true;
-
-  if (isAdmin) {
-   // Add pin buttons to all nav items.
-   document.querySelectorAll('.sidebar-nav .nav-item:not(.nav-group-head)').forEach(addPinButton);
-   renderPinned();
-
-   // Enable drag reorder on each section.
-   document.querySelectorAll('.nav-section').forEach((section) => {
-    enableDragReorder(section);
-   });
-   restoreOrder();
+  function write(order) {
+    try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)); } catch { /* the menu keeps it until the next load */ }
   }
- }
 
- window.SidebarCustomize = { init, renderPinned, togglePin, isPinned };
+  // merge returns the entries of the page in the saved order. One that the order does not
+  // know comes behind the entry it follows in the page.
+  function merge(page, saved) {
+    const out = [...new Set(saved)].filter((id) => page.includes(id));
+    page.forEach((id, i) => {
+      if (!out.includes(id)) out.splice(i ? out.indexOf(page[i - 1]) + 1 : 0, 0, id);
+    });
+    return out;
+  }
+
+  // fromGroups makes one order of what 7.4 saved: the pinned entries first, then the others,
+  // those of a group in the order they had there.
+  function fromGroups(page, groups, pins) {
+    const known = (ids) => [...new Set(ids.map((id) => MOVED[id] || id))].filter((id) => page.includes(id));
+    const out = [...page];
+    for (const group of Object.values(groups)) {
+      const ids = known(group);
+      const places = ids.map((id) => out.indexOf(id)).sort((a, b) => a - b);
+      ids.forEach((id, i) => { out[places[i]] = id; });
+    }
+    const first = known(pins);
+    return [...first, ...out.filter((id) => !first.includes(id))];
+  }
+
+  function restore(nav) {
+    const page = Array.from(nav.children, (el) => el.id);
+    const saved = read(ORDER_KEY);
+    let order;
+    if (Array.isArray(saved)) order = merge(page, saved);
+    else {
+      const pins = read(PINS_KEY) || [];
+      if (!saved && !pins.length) return;
+      order = fromGroups(page, saved || {}, pins);
+      write(order);
+    }
+    order.forEach((id) => nav.appendChild(document.getElementById(id)));
+  }
+
+  function wire(nav) {
+    let moving = null;
+    // Hunt is dragged by its head: its pages below open with a click.
+    for (const el of nav.children) (el.querySelector('.nav-group-head') || el).setAttribute('draggable', 'true');
+
+    // place returns the entry under the pointer and whether the dragged one goes behind it.
+    const place = (e) => {
+      const el = Array.from(nav.children).find((entry) => entry.contains(e.target));
+      if (!el) return [nav.lastElementChild, true];
+      const { top, height } = el.getBoundingClientRect();
+      return [el, e.clientY > top + height / 2];
+    };
+    const unmark = () => nav.querySelectorAll('.drop-before, .drop-after').forEach((el) => el.classList.remove('drop-before', 'drop-after'));
+
+    nav.addEventListener('dragstart', (e) => {
+      moving = Array.from(nav.children).find((entry) => entry.contains(e.target));
+      moving.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', moving.dataset.label || '');
+    });
+    nav.addEventListener('dragover', (e) => {
+      if (!moving) return; // a file or a text from elsewhere
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      const scroller = nav.parentElement;
+      const { top, bottom } = scroller.getBoundingClientRect();
+      if (e.clientY < top + 36) scroller.scrollTop -= 10;
+      if (e.clientY > bottom - 36) scroller.scrollTop += 10;
+      const [el, behind] = place(e);
+      unmark();
+      if (el !== moving) el.classList.add(behind ? 'drop-after' : 'drop-before');
+    });
+    nav.addEventListener('dragleave', (e) => { if (!nav.contains(e.relatedTarget)) unmark(); });
+    nav.addEventListener('drop', (e) => {
+      if (!moving) return;
+      e.preventDefault();
+      const [el, behind] = place(e);
+      if (el === moving) return;
+      if (behind) el.after(moving); else el.before(moving);
+      write(Array.from(nav.children, (entry) => entry.id));
+    });
+    nav.addEventListener('dragend', () => {
+      unmark();
+      moving?.classList.remove('dragging');
+      moving = null;
+    });
+  }
+
+  function init() {
+    const nav = document.getElementById('nav-list');
+    if (!nav || nav.dataset.wired) return;
+    nav.dataset.wired = '1';
+    restore(nav);
+    wire(nav);
+  }
+
+  window.SidebarCustomize = { init };
 })();

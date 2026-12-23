@@ -511,10 +511,24 @@ export interface ExplorationNodePage {
   assets: Record<string, FindingAsset[]>;
 }
 
+// "blocker" lists what is or was a blocker, and what people answered.
+export type BroadcastKind = ExploreKind | "blocker";
+
+// What stopped a check of a hunt until a person does something about it.
+export interface Blocker {
+  id: string; // of the intent or the fact
+  kind: "question" | "failed" | "fact";
+  text: string; // what the check asks, why it failed, or what it recorded
+  needs?: string;
+  since: string;
+  intent_id?: string;
+  intent?: string;
+}
+
 export interface ExplorationNodeQuery {
   page?: number;
   size?: number;
-  kinds?: ExploreKind[];
+  kinds?: BroadcastKind[];
   states?: string[];
   q?: string;
   order?: "asc" | "desc";
@@ -1476,6 +1490,7 @@ export interface MCPServer {
   last_connect_ok?: boolean | null; // outcome of the last connect attempt
   last_connect_err?: string | null; // failure reason when last_connect_ok is false
   tools?: string[]; // mcp_tools_cache (names only, for the count)
+  description?: string; // AutoAR: what it is for, the agents read it
 }
 
 export interface MCPTool {
@@ -2160,6 +2175,17 @@ export interface HuntTestAccount {
   login: string;
   role: string;
   note: string;
+}
+
+// A browser that its person linked to a hunt with AutoAR's extension: what it sent, never a value.
+export interface BrowserLink {
+  id: number | string;
+  name: string; // of the account it is signed in to
+  browser: string;
+  linked_at: string;
+  last_seen: string;
+  connected: boolean;
+  sites: { host: string; cookies: number; authorization: boolean; updated_at: string }[];
 }
 
 // What a hunt on a program has besides the fields of every hunt. Empty targets means

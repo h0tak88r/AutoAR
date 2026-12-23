@@ -26,6 +26,8 @@ import type {
   Audit,
   BatchCategoryItem,
   BatchControlItem,
+  Blocker,
+  BrowserLink,
   ChatAttachment,
   ChatBridge,
   ChatBridgeIdentity,
@@ -206,6 +208,7 @@ async function autoar<T>(path: string, init?: RequestInit): Promise<T> {
   if (typeof window !== "undefined" && path === "/hunt/engine/tasks") {
     window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
   }
+  if (r.status === 204) return undefined as T;
   return r.json();
 }
 
@@ -452,6 +455,31 @@ export const api = {
     autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/tasks/${id}/test-accounts`).then((r) => arr(r.accounts)),
   addSavedTaskAccount: (id: string, account: number) =>
     autoar(`/hunt/engine/tasks/${id}/test-accounts`, { method: "POST", body: JSON.stringify({ id: account }) }),
+  // The person's own browsers that keep the hunt signed in, and the extension that links them.
+  browserLinks: (task: string) =>
+    autoar<{ links: BrowserLink[] }>(`/hunt/engine/browser-links?${new URLSearchParams({ task })}`).then((r) =>
+      arr(r.links).map((link) => ({ ...link, sites: arr(link.sites) })),
+    ),
+  newBrowserLinkCode: (task: string) =>
+    autoar<{ code: string; expires_at: string }>("/hunt/engine/browser-links", {
+      method: "POST",
+      body: JSON.stringify({ task: Number(task) }),
+    }),
+  deleteBrowserLink: (id: BrowserLink["id"]) =>
+    autoar<void>(`/hunt/engine/browser-links/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  downloadBrowserLink: async () => {
+    if (MOCK) return;
+    const r = await autoarFetch("/browser-link/extension");
+    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "autoar-browser-link.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
   huntSignups: (signal?: AbortSignal) =>
     autoar<{ available: boolean }>("/hunt/engine/signups", { signal }).then((r) => r.available),
 
@@ -633,6 +661,14 @@ export const api = {
     post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/${intentId}/rerun`),
   // Batch-rerun every blocked intent of this task (one-click retry all when a single network/LLM outage blocked several).
   rerunBlocked: (taskId: string) => post<{ id: string; reopened: number }>(`/tasks/${taskId}/intents/rerun-blocked`),
+  taskBlockers: (taskId: string) =>
+    get<{ items: Blocker[] | null }>(`/tasks/${encodeURIComponent(taskId)}/blockers`).then((r) => arr(r.items)),
+  // What a person did about a blocker. saved = the hunt stands still and gets it with its next run.
+  answerBlocker: (taskId: string, node: string, answer: string, notNeeded: boolean) =>
+    post<{ id: string; saved: boolean }>(`/tasks/${encodeURIComponent(taskId)}/blockers/${encodeURIComponent(node)}`, {
+      answer,
+      not_needed: notNeeded,
+    }),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----
   stats: (task?: string) => get<Stats>(`/stats${tq(task)}`),
@@ -1261,21 +1297,6 @@ export const api = {
     URL.revokeObjectURL(objectUrl);
     return { exported, matched, truncated, truncatedReason };
   },
-  // The browser extension that records a tab into Traffic, and the token it signs in with.
-  downloadTrafficExtension: async () => {
-    if (MOCK) return;
-    const r = await apiFetch("/traffic/extension");
-    if (!r.ok) throw new Error(await errorMessage(r, t("Download failed: {error}", { error: r.status })));
-    const url = URL.createObjectURL(await r.blob());
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "artex-extension.zip";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  },
-  signInToken: () => autoar<{ token: string }>("/auth/token", { method: "POST" }),
   trafficHosts: () => get<{ hosts: TrafficHost[] }>(`/traffic/hosts`),
   trafficDeleteHost: (host: string) => del<{ deleted: number }>(`/traffic?host=${encodeURIComponent(host)}`),
   trafficDeleteHosts: (hosts: string[]) => del<{ deleted: number }>(`/traffic/hosts`, { hosts }),

@@ -232,13 +232,21 @@ Security Lab is one page with a tab for each tool. None of them starts a scan: K
 
 ### Mobile application auditors
 
-APK Auditor parses DEX files, Android manifests, signing certificates, trackers, and secrets. IPA Auditor inspects property lists and Mach-O strings with iOS security rules and secret signatures. ADB Auditor provides live device inspection through WebUSB and ADB. Local APK and IPA analysis runs in the browser.
+Mobile is one page with a tab for each auditor. APK Auditor parses DEX files, Android manifests, signing certificates, trackers, and secrets. IPA Auditor inspects property lists and Mach-O strings with iOS security rules and secret signatures. ADB Auditor provides live device inspection through WebUSB and ADB. Local APK and IPA analysis runs in the browser.
 
 <p align="center">
   <img src="docs/screenshots/apk-auditor.png" width="32%" alt="APK Auditor" />
   <img src="docs/screenshots/ipa-auditor.png" width="32%" alt="IPA Auditor" />
   <img src="docs/screenshots/adb-auditor.png" width="32%" alt="ADB Auditor" />
 </p>
+
+**Credits:** all three are the work of [Sandeep Wawdane](https://github.com/thecybersandeep). The originals, with their own sites:
+
+- [APK Auditor](https://github.com/thecybersandeep/apkauditor), [apkauditor.com](https://apkauditor.com)
+- [IPA Auditor](https://github.com/thecybersandeep/ipaauditor), [ipaauditor.com](https://ipaauditor.com)
+- [ADB Auditor](https://github.com/thecybersandeep/adbauditor), [adbauditor.com](https://adbauditor.com)
+
+They are licensed [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/), not under AutoAR's licence. The copies here were changed for AutoAR: the dashboard's look and themes, more secret patterns and a few fixes.
 
 ### Findings, reporting, and automation
 
@@ -549,7 +557,7 @@ API (and `run_scan` over MCP) rather than from the CLI:
 
 ### Mobile Application Analysis (APK Auditor)
 
-The **APK Auditor** is a fully browser-based static analysis tool available at `/ui/apkauditor/`.
+The **APK Auditor** is a fully browser-based static analysis tool, a tab of the Mobile page (`/mobile/apk`).
 
 **Drag & Drop Analysis (no server required):**
 - Drop any APK to instantly decompile DEX and run regex-based findings in the browser
@@ -566,7 +574,7 @@ The **APK Auditor** is a fully browser-based static analysis tool available at `
 
 ### Mobile Application Analysis (IPA Auditor)
 
-The **IPA Auditor** is a browser-based iOS static analysis tool available at `/ui/ipaauditor/`.
+The **IPA Auditor** is a browser-based iOS static analysis tool, a tab of the Mobile page (`/mobile/ipa`).
 
 **What it covers:**
 - IPA parsing in-browser (no upload required for local analysis)
@@ -584,7 +592,7 @@ Bugcrowd, Intigriti, YesWeHack, BI.ZONE or bugbounty.sa, or of the public progra
 domains or as the scope is written, and only of paying, private or public programs if you want. Copy the
 list, add its root domains to Assets all at once or one by one, or start a scan on one.
 
-It uses the account saved in **Settings → Platforms & Keys** or in the environment (`H1_USERNAME` and
+It uses the account saved in **Settings → Platforms** or in the environment (`H1_USERNAME` and
 `H1_TOKEN`, `BUGCROWD_TOKEN`, `YWH_TOKEN`, `INTIGRITI_TOKEN`). Without one it asks for a login, which it
 uses once and does not keep. There is no `autoar scope` command.
 
@@ -936,9 +944,9 @@ R2_BACKUP_BUCKET_NAME=autoar-backups
 
 All keys are optional but recommended. AutoAR uses whichever are provided.
 
-> Prefer the dashboard: **Settings → Platforms & Keys** manages these keys (several per provider, the `+`
-> adds one without replacing) and the bug-bounty platform accounts (several per platform). A stored value
-> wins over the variable of the same name.
+> Prefer the dashboard: **Settings → Keys** manages these keys (several per provider, **Add** keeps the
+> ones that are there) and **Settings → Platforms** the bug-bounty platform accounts (several per platform).
+> A stored value wins over the variable of the same name.
 
 ```env
 # Subdomain enumeration sources
@@ -1032,20 +1040,21 @@ The **Settings** page is the primary way to configure a running instance. Its ta
 
 | Tab | What you manage |
 | --- | --- |
-| **Platforms & Keys** | Bug-bounty accounts, several per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack, BI.ZONE, bugbounty.sa, Cantina), each with **Test / Edit / enable / delete**. The **Subfinder provider keys**, and the keys of HackAdvisor, ProjectDiscovery, Docker Hub, Shodan, Binance and Bybit. The proxy pool. |
+| **Platforms** | Bug-bounty accounts, several per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack, BI.ZONE, bugbounty.sa, Cantina), each with **Test**, **Edit** and a switch. |
+| **Keys** | The keys of ProjectDiscovery, Shodan, HackAdvisor and Docker Hub, the subfinder sources, and Binance and Bybit for Money. |
 | **AI Providers** | The active provider and the fallback order, keys and model of each provider, and the models of the hunt engine. |
 | **Notifications** | One webhook each for new scopes, scans and hits, monitoring, findings and test credentials, with mute and test, and the monitor webhook as their fallback. |
-| **Scans & Timeouts** | Parallel scans, the time limit of a whole scan, timeouts per phase, and nuclei threads (10–250, default 150). |
+| **Scans & Timeouts** | Parallel scans, the time limit of a whole scan, timeouts per phase, and nuclei threads (10–250, default 150). Your hunter ID and the proxies. |
 | **Report Templates** | Markdown templates for your reports. The only part that members see. |
-| **Users** | Dashboard accounts and passwords. |
-| **System** | The [backups](#database-backups-on-cloudflare-r2-recommended): Cloudflare R2 account, bucket, schedule, list and restore. System status and API endpoints. |
-| **Audit** | The activity log. |
+| **Users** | Dashboard accounts, passwords and the activity log. |
+| **System** | How the server is doing, and the [backups](#database-backups-on-cloudflare-r2-recommended): Cloudflare R2 account, bucket, schedule, list and restore. |
 | **MCP Server** | The admin's MCP token and the member tokens. |
 | **Hunt Connectors** | MCP servers for the hunts. |
-| **Gmail for sign-ups** | The Gmail whose addresses hunts sign up with. |
+| **Integrations** | The Gmail whose addresses hunts sign up with, and Browser Link, the extension that keeps a hunt signed in as you. |
 
-Secrets are masked and show only whether they are set; a blank field keeps the stored value. An admin's
-copy button gets a stored secret back, and each copy is in the activity log.
+**Edit** opens the fields of a row; switches and lists are saved at once. Secrets are masked and show only
+whether they are set; a blank field keeps the stored value. An admin's copy button gets a stored secret
+back, and each copy is in the activity log.
 
 </details>
 
@@ -1266,8 +1275,8 @@ Ensure:
 ### Program/Scope Fetches Fail with 401
 
 AutoAR logs `[PROGRAMS] Intigriti fetch failed: ... (401)` (or similar for other
-platforms) when a stored platform token expired or was rotated. Fix it in **Settings → Platforms &
-Keys** — edit the account, paste the fresh token, and use **Test** to verify. Stale-token failures
+platforms) when a stored platform token expired or was rotated. Fix it in **Settings →
+Platforms** — edit the account, paste the fresh token, and use **Test** to verify. Stale-token failures
 don't clear existing cached programs (last-known-good scope is preserved).
 
 ### Scan Results Missing After a Redeploy
@@ -1314,7 +1323,8 @@ The authors of AutoAR assume no liability for misuse of this tool.
 ## License
 
 GNU Affero General Public License v3.0 (AGPL-3.0) — see [LICENSE](LICENSE). The hunt engine in `artex/` is a
-modified copy of ARTEX, also AGPL-3.0; [NOTICE.md](NOTICE.md) lists the copyright holders. Releases up to v6.2.1 were
+modified copy of ARTEX, also AGPL-3.0. The [mobile auditors](#mobile-application-auditors) are Sandeep Wawdane's work
+under CC BY-NC-ND 4.0. [NOTICE.md](NOTICE.md) lists the copyright holders. Releases up to v6.2.1 were
 published under the MIT license and stay available under it.
 
 ---

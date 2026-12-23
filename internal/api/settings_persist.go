@@ -44,19 +44,18 @@ var persistedEnvKeys = []string{
 	"H1_USERNAME", "H1_TOKEN",
 	"BUGCROWD_TOKEN", "INTIGRITI_TOKEN", "YWH_TOKEN",
 	"HACKADVISOR_TOKEN", "HACKADVISOR_INCLUDE_NATIVE",
-	// bugbounty.sa (Settings ▸ Platforms & Keys). The platform publishes no
+	// bugbounty.sa. The platform publishes no
 	// API, so its programs are read from the operator's Notion database:
 	// NOTION_TOKEN is the integration token, BBSA_NOTION_DATABASE_ID the
 	// database holding the programs.
 	"NOTION_TOKEN", "BBSA_NOTION_DATABASE_ID",
-	// Binance read-only API keys — Settings ▸ Platforms & Keys → Money
-	// Management. Used by the /api/money/sync-binance endpoint to pull
+	// Binance read-only API keys (Settings ▸ Keys). Used by the /api/money/sync-binance endpoint to pull
 	// wallet balances.
 	"BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_API_BASE",
 	"BYBIT_API_KEY", "BYBIT_API_SECRET",
 	"CHAOS_API_KEY",
 	"SHODAN_API_KEY", "SHODAN_API_KEYS",
-	// Docker Hub account for the docker exposure scan (Settings ▸ Platforms &
+	// Docker Hub account for the docker exposure scan (Settings ▸
 	// Keys). A read-only personal access token raises the registry pull limit
 	// from the anonymous per-IP one to the account's.
 	"DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN",

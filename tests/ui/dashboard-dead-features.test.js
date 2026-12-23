@@ -125,18 +125,18 @@ test('a settings save the server refused (warnings) is reported as an error, not
   };
   const ctx = {
     window, console, setTimeout, clearTimeout,
-    document: { getElementById: (id) => (id === 'bc-token-input' ? input : null), querySelectorAll: () => [] },
-    fetch: async () => ({ ok: true, json: async () => ({ ok: true, warnings: ['BUGCROWD_TOKEN not saved: value looks like two tokens pasted together'] }) }),
+    document: { getElementById: (id) => (id === 'shodan-keys-input' ? input : null), querySelectorAll: () => [] },
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true, warnings: ['SHODAN_API_KEYS not saved: value looks like two tokens pasted together'] }) }),
   };
   vm.runInNewContext(source, ctx);
-  await window.SettingsPage.saveBugcrowdToken();
+  await window.SettingsPage.saveShodanKeys();
   assert.equal(toasts.length, 1);
   assert.equal(toasts[0].kind, 'error');
-  assert.match(toasts[0].msg, /BUGCROWD_TOKEN not saved/);
+  assert.match(toasts[0].msg, /SHODAN_API_KEYS not saved/);
 
   toasts.length = 0;
   ctx.fetch = async () => ({ ok: false, json: async () => ({ error: 'webhook URL must use https' }) });
-  await window.SettingsPage.saveBugcrowdToken();
+  await window.SettingsPage.saveShodanKeys();
   assert.match(toasts[0].msg, /webhook URL must use https/, 'the server reason is shown');
 });
 

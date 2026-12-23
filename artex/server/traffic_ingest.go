@@ -1,12 +1,11 @@
 package server
 
 import (
-	"archive/zip"
 	"encoding/json"
+	"log"
 	"net/http"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/artex/extension"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -20,8 +19,9 @@ const (
 )
 
 // ingestTraffic accepts exchanges captured outside the MITM proxy (currently
-// the browser extension) into the global traffic store, so operator-driven
-// authenticated browsing becomes evidence the same way proxy traffic is.
+// the browsers linked in AutoAR, internal/api/browser_link_api.go) into the global
+// traffic store, so operator-driven authenticated browsing becomes evidence the same
+// way proxy traffic is.
 func (s *Server) ingestTraffic(w http.ResponseWriter, r *http.Request) {
 	tr := s.m.Traffic()
 	if tr == nil {
@@ -30,6 +30,9 @@ func (s *Server) ingestTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Exchanges []traffic.ExternalExchange `json:"exchanges"`
+		// From AutoAR: the hunt and the account of the linked browser.
+		Task    int64  `json:"task"`
+		Account string `json:"account"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20)).Decode(&req); err != nil {
 		writeErr(w, 400, "bad json: "+err.Error())
@@ -44,6 +47,14 @@ func (s *Server) ingestTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if p, _ := requestPrincipal(r); p.Role == roleService && req.Task > 0 {
+		if err := s.hideRecorded(r.Context(), req.Task, req.Account, req.Exchanges); err != nil {
+			log.Printf("[autoar] hide the sign-in in recorded traffic: %v", err)
+			writeErr(w, 500, "the traffic could not be stored")
+			return
+		}
+	}
+
 	ingested, failed := 0, 0
 	for _, e := range req.Exchanges {
 		e.RequestBody = truncateBody(e.RequestBody)
@@ -55,15 +66,6 @@ func (s *Server) ingestTraffic(w http.ResponseWriter, r *http.Request) {
 		ingested++
 	}
 	writeJSON(w, 200, map[string]any{"ingested": ingested, "failed": failed})
-}
-
-// trafficExtension hands out the browser extension that sends to ingestTraffic.
-func (s *Server) trafficExtension(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", `attachment; filename="artex-extension.zip"`)
-	z := zip.NewWriter(w)
-	_ = z.AddFS(extension.Files)
-	_ = z.Close()
 }
 
 func truncateBody(s string) string {

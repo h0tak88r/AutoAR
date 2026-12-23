@@ -1,4 +1,4 @@
-// Settings → Gmail for sign-ups: how the admin connects it, what is shown of it, and what
+// Settings → Integrations → Gmail: how the admin connects it, what is shown of it, and what
 // happens to the code Google sends the browser back with.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,8 +11,8 @@ const source = fs.readFileSync(path.join(uiDir, 'settings.js'), 'utf8');
 const escapeSource = fs.readFileSync(path.join(uiDir, 'html-escape.js'), 'utf8');
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-const connected = { engine: true, allowed: true, client_id: 'app-1', secret_set: true, address: 'tester@example.com', ended: false, ends_at: 0, error: '' };
-const empty = { ...connected, client_id: '', secret_set: false, address: '' };
+const connected = { way: 'oauth', engine: true, allowed: true, client_id: 'app-1', secret_set: true, address: 'tester@example.com', ended: false, ends_at: 0, error: '' };
+const empty = { ...connected, way: '', client_id: '', secret_set: false, address: '' };
 const admin = { username: 'ann', role: 'admin', is_admin: true };
 
 // stub is an element of the page with what settings.js uses of one.
@@ -42,7 +42,7 @@ function open(address, answers = {}, extra = {}) {
     apiFetch: (p) => ask('GET ' + p),
     apiPost: (p, body) => ask('POST ' + p, body),
     apiDelete: (p) => ask('DELETE ' + p),
-    uiConfirm: async () => true, renderReportTemplates() {},
+    uiConfirm: async () => true, renderReportTemplates() {}, HuntConnectorsPage: { html: () => '', load() {} },
     uiIcon: () => '',
     ...extra,
   };
@@ -70,13 +70,13 @@ test('back from Google Settings opens on this card, and drawing it again loses n
     'POST /api/settings/gmail/finish': () => new Promise((resolve) => { given = () => { is = connected; resolve(is); }; }), 'GET /api/settings/gmail': () => is, 'GET /api/auth/me': admin });
   Object.assign(x.window.state, { view: 'settings', config: {}, _me: admin });
   x.page.renderSettings();
-  assert.equal(x.window.state._settingsTab, 'gmail');
+  assert.equal(x.window.state._settingsTab, 'integrations');
   x.page.renderSettings(); // as loadProviderHealth does
   await new Promise(setImmediate);
   given();
   await new Promise(setImmediate);
   assert.match(x.card(), /tester@example\.com/);
-  assert.equal(x.window.state._settingsTab, 'gmail');
+  assert.equal(x.window.state._settingsTab, 'integrations');
   assert.equal(x.seen.asked.filter(([route]) => route === 'POST /api/settings/gmail/finish').length, 1);
 
   const plainly = open('https://autoar.example.com/settings', { 'GET /api/auth/me': admin });
@@ -114,21 +114,41 @@ test('the card says how to make the client and which address to enter', async ()
   ]);
   assert.match(words(html), /set the app to "In production" under Audience: in "Testing" Google ends the connection after 7 days\. When you connect, Google warns that it has not verified the app, and lets you go on\./);
   assert.doesNotMatch(html, /Disconnect/);
-  const links = [...html.matchAll(/<a [^>]*>/g)].map((m) => m[0]);
+  const links = [...html.matchAll(/<a [^>]*>/g)].map((m) => m[0]).filter((l) => !l.includes('"https://myaccount.google.com/apppasswords"'));
   assert.ok(links.length >= 4);
-  for (const l of links) assert.match(l, /^<a href="https:\/\/console\.cloud\.google\.com\/[a-z./]+" target="_blank" rel="noopener noreferrer" style="color:var\(--accent-primary\)">$/);
+  for (const l of links) assert.match(l, /^<a href="https:\/\/console\.cloud\.google\.com\/[a-z./]+" target="_blank" rel="noopener noreferrer">$/);
 });
 
-test('at an address that Google refuses the card says so, and nothing is to be entered', () => {
-  const refused = /^<div class="settings-loose" role="alert"[^>]*>Google sends a browser back only to an https address with a domain name, or to localhost\. Open AutoAR there\.<\/div>$/;
+test('at an address that Google refuses the card says so, and only the app password is left', () => {
+  const refused = /Google sends a browser back only to an https address with a domain name, or to localhost\. Open AutoAR there\./;
   for (const [origin, ok] of [['http://autoar.example.com', false], ['https://192.0.2.1:8443', false], ['https://[2001:db8::1]', false], ['https://autoar', false], ['http://192.0.2.1:8000', false],
     ['https://autoar.example.com:8443', true], ['https://4.example.com', true], ['http://localhost:8000', true], ['http://127.0.0.1:8000', true], ['http://[::1]:8000', true], ['https://localhost', true]]) {
     const card = open(`${origin}/settings`).page.gmailCard(empty);
     assert.equal(refused.test(card), !ok, origin);
     assert.equal(card.includes(`value="${origin}/settings"`) && card.includes('connectGmail()'), ok, origin);
+    assert.match(card, /connectGmailPassword\(this\)/, 'an app password needs no address');
   }
   const { page } = open('http://autoar.example.com/settings');
   assert.match(page.gmailCard(connected), /Disconnect/, 'a connection is not lost by it');
+});
+
+test('an app password is sent once, and the card shows the connection or why not', async () => {
+  const byPassword = { ...connected, way: 'app_password', client_id: '', secret_set: false };
+  const x = open('https://autoar.example.com/settings', { 'POST /api/settings/gmail/password': byPassword });
+  x.element('gmail-address').value = ' tester@example.com ';
+  x.element('gmail-app-password').value = 'abcd efgh ijkl mnop';
+  await x.page.connectGmailPassword();
+  assert.deepEqual(x.seen.asked, [['POST /api/settings/gmail/password', { address: 'tester@example.com', password: 'abcd efgh ijkl mnop' }]]);
+  assert.match(x.card(), /tester@example\.com · with an app password/);
+  assert.doesNotMatch(x.card(), /abcd|<input/);
+
+  const no = open('https://autoar.example.com/settings', { 'POST /api/settings/gmail/password': new Error('Google refused the login.') });
+  await no.page.connectGmailPassword();
+  assert.deepEqual(no.seen.toasts, [['error', 'Not connected', 'Google refused the login.']]);
+
+  const ended = no.page.gmailCard({ ...byPassword, ended: true });
+  assert.match(ended, /no longer takes the app password of tester@example\.com/);
+  assert.doesNotMatch(ended.split('<details')[0], /Testing/);
 });
 
 test('connect sends the client and goes to Google', async () => {
@@ -153,8 +173,8 @@ test('connected it shows the address and Disconnect, which asks first', async ()
   await x.page.disconnectGmail();
   assert.deepEqual(x.seen.asked.at(-1), ['DELETE /api/settings/gmail']);
   assert.match(x.card(), /could not end it at Google/);
-  assert.match(x.card(), /id="gmail-client-id"[^>]*value="app-1"/);
-  assert.match(x.card(), /id="gmail-client-secret"[^>]*placeholder="Saved"/);
+  assert.match(x.card(), /value="app-1" id="gmail-client-id"/);
+  assert.match(x.card(), /id="gmail-client-secret"[^>]*placeholder="Saved, type to replace"/);
 
   const kept = open('https://autoar.example.com/settings', {}, { uiConfirm: async () => false });
   await kept.page.disconnectGmail();
@@ -169,7 +189,7 @@ test('what is missing is said: the switch, the engine, a connection that ended o
   assert.match(none, /no hunt engine/);
   assert.doesNotMatch(none, /<input|<button/);
   const ended = page.gmailCard({ ...connected, ended: true });
-  assert.match(ended.replace(/<[^>]*>/g, ''), /^Google ended the connection to tester@example\.com\. Press Connect to allow it again\. If this happens every 7 days, the app is in "Testing": set it to "In production" under Audience\./);
+  assert.match(ended.replace(/<[^>]*>/g, ''), /^\s*Google ended the connection to tester@example\.com\. Press Connect to allow it again\. If this happens every 7 days, the app is in "Testing": set it to "In production" under Audience\./);
   assert.match(ended, /connectGmail\(\)/);
   const ends = page.gmailCard({ ...connected, ends_at: Date.UTC(2026, 11, 29, 12) / 1000 });
   assert.match(ends, /Google ends this connection on [^<]*2026/);
@@ -197,7 +217,7 @@ function drawn(me, address = 'https://autoar.example.com/settings') {
 test('of Settings a member gets the report templates and nothing else', () => {
   const sections = (html) => [...new Set([...html.matchAll(/class="settings-section[^"]*" data-tab="(\w+)"/g)].map((m) => m[1]))];
   const all = drawn(admin);
-  assert.ok(sections(all.html).includes('gmail') && sections(all.html).includes('templates') && sections(all.html).length > 8, sections(all.html).join());
+  assert.ok(sections(all.html).includes('integrations') && sections(all.html).includes('templates') && sections(all.html).length > 8, sections(all.html).join());
   for (const me of [{ username: 'bob', role: 'member' }, {}, null]) {
     const x = drawn(me);
     assert.deepEqual([sections(x.html), x.asked], [['templates'], []]);

@@ -1523,7 +1523,7 @@ type h1EarningsPage struct {
 func apiMoneySyncH1(c *gin.Context) {
 	username, token := moneyH1Credentials()
 	if username == "" || token == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "No HackerOne account configured. Add one in Settings ▸ Platforms & Keys."})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "No HackerOne account configured. Add one in Settings ▸ Platforms."})
 		return
 	}
 
@@ -1851,7 +1851,7 @@ func moneyYWHBountyTx(accountKey string, share int, reportID, title, currency, d
 func moneyYWHRewardsTotal() (float64, int, error) {
 	ywhAccounts := accounts.For("ywh")
 	if len(ywhAccounts) == 0 {
-		return 0, 0, fmt.Errorf("no YesWeHack accounts configured — add one in Settings ▸ Platforms & Keys")
+		return 0, 0, fmt.Errorf("no YesWeHack accounts configured — add one in Settings ▸ Platforms")
 	}
 
 	totalEUR := 0.0

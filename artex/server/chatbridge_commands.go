@@ -309,6 +309,16 @@ func (s *Server) bridgeTaskSecrets(taskID string) []string {
 			out = append(out, c.Password)
 		}
 	}
+	// The sign-ins of a linked browser too, and passwords from before.
+	secrets, err := s.m.PG().TaskSecrets(context.Background())
+	if err != nil {
+		log.Printf("[chatbridge] read earlier secrets of task %s to mask them: %v", taskID, err)
+	}
+	for _, c := range secrets {
+		if c.TaskID == id {
+			out = append(out, c.Password)
+		}
+	}
 	return out
 }
 

@@ -1733,7 +1733,7 @@ func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker
 		return false
 	}
 	log.Printf("[worker %s] task %s claimed intent #%d", name, t.ID, intent.ID)
-	return e.runIntent(ctx, t, name, worker, intent, token, claimedAt, "", "")
+	return e.runWithAnswer(ctx, t, name, worker, intent, token, claimedAt)
 }
 
 // intentWorkContext resolves the cached per-task exec context and returns a
@@ -2154,7 +2154,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if err != nil {
 		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
 	}
-	if e.unattended && !hasChatMessage {
+	if e.unattended && (!hasChatMessage || strings.HasPrefix(requestID, savedAnswerID)) {
 		if !retryableWorkerModelError(reason, err) {
 			e.modelAnswered(t.ID)
 		} else if e.holdForModel(t, intent.ID, token, err) {

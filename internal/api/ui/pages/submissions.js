@@ -226,7 +226,7 @@
   function emptyHTML(d) {
     const none = (d.platforms || []).every((p) => !p.accounts);
     const msg = none && (d.platforms || []).length
-      ? 'Add a HackerOne token, a Bugcrowd API token or a YesWeHack login in <b>Settings → Platforms &amp; Keys</b>, then press <b>Sync now</b>.'
+      ? 'Add a HackerOne token, a Bugcrowd API token or a YesWeHack login in <b>Settings → Platforms</b>, then press <b>Sync now</b>.'
       : d.last_sync ? 'No submissions match these filters.' : 'The first sync runs a few minutes after AutoAR starts. Press <b>Sync now</b> to run it now.';
     return `<div class="empty-state"><div class="empty-title">No submissions</div><div class="empty-sub">${msg}</div></div>`;
   }

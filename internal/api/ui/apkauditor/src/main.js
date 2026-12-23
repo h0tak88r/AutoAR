@@ -126,6 +126,15 @@ function setupWorker() {
             console.warn('Worker error:', e.message);
             State.workerFailed = true;
         });
+        // The worker answers the ping once its scripts have loaded. Safari refuses them to a
+        // sandboxed page and says so later: a file sent before that answer would wait for ever.
+        w.ready = new Promise((resolve) => {
+            w.addEventListener('message', (e) => {
+                if (e.data.type === 'fatal') State.workerFailed = true;
+                resolve();
+            }, { once: true });
+            w.addEventListener('error', () => resolve(), { once: true });
+        });
         w.postMessage({ type: 'ping' });
         return w;
     } catch (e) {
@@ -144,6 +153,7 @@ async function analyzeFile(file) {
     const fileMeta = { name: file.name, size: file.size, lastModified: file.lastModified };
 
     if (!State.worker) State.worker = setupWorker();
+    if (State.worker) await State.worker.ready;
 
     let workerBuffer = arrayBuffer;
     if (State.worker && !State.workerFailed) {
@@ -253,12 +263,6 @@ function showApp() {
     window.scrollTo({ top: 0 });
 }
 
-function showLanding() {
-    $('#landingContent') && ($('#landingContent').style.display = '');
-    $('#appContainer') && $('#appContainer').classList.remove('active');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-
 function switchTab(name) {
     $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
     $$('.tab').forEach(t => t.setAttribute('aria-selected', t.dataset.tab === name ? 'true' : 'false'));
@@ -285,7 +289,7 @@ function renderHeader(r) {
     $('#bundleId').textContent = (r.appInfo && r.appInfo.packageName) || '';
     const ic = $('#appIcon');
     const letter = ((r.appInfo && (r.appInfo.appLabel || r.appInfo.packageName) || '?') + '').charAt(0).toUpperCase();
-    ic.innerHTML = '<span aria-hidden="true" style="font-size:24px;font-weight:700;color:#fff;">' + esc(letter) + '</span>';
+    ic.innerHTML = '<span aria-hidden="true" style="font-size:24px;font-weight:700;color:var(--on-accent);">' + esc(letter) + '</span>';
 }
 function updateBadges(r) {
     const s = r.summary || { issue: 0, info: 0, secure: 0 };
@@ -573,7 +577,7 @@ function renderFindings(r) {
                   ${raw(confBar)}
                   ${raw(entropy)}
                 </div>
-                ${inst.match ? raw('<div class="instance-match"><code>' + esc((inst.match || '').slice(0, 500)) + '</code><button class="copy-btn" data-copy="' + escAttr(inst.match || '') + '" title="Copy match" aria-label="Copy match value"></button></div>') : ''}
+                ${inst.match ? raw('<div class="instance-match"><code>' + esc((inst.match || '').slice(0, 500)) + '</code><button class="copy-btn" data-copy="' + escAttr(inst.match || '') + '" title="Copy match" aria-label="Copy match value">Copy</button></div>') : ''}
               </div>`;
         }).join('');
         return html`
@@ -1277,11 +1281,11 @@ function openBinaryViewer(viewer, path, bytes) {
                 '<div class="binary-info"><span class="info-badge">Binary</span><span class="info-badge">' + fmtSize(bytes.length) + '</span></div>' +
             '</div>' +
             '<div class="hex-controls">' +
-                '<button class="hex-nav" data-action="first" ' + (cur === 0 ? 'disabled' : '') + '></button>' +
-                '<button class="hex-nav" data-action="prev"  ' + (cur === 0 ? 'disabled' : '') + '></button>' +
+                '<button class="hex-nav" data-action="first" ' + (cur === 0 ? 'disabled' : '') + '>First</button>' +
+                '<button class="hex-nav" data-action="prev"  ' + (cur === 0 ? 'disabled' : '') + '>Previous</button>' +
                 '<span class="hex-page-info">Page ' + (cur + 1) + ' / ' + totalPages + ' · offset 0x' + off.toString(16) + '</span>' +
-                '<button class="hex-nav" data-action="next" ' + (cur >= totalPages - 1 ? 'disabled' : '') + '></button>' +
-                '<button class="hex-nav" data-action="last" ' + (cur >= totalPages - 1 ? 'disabled' : '') + '></button>' +
+                '<button class="hex-nav" data-action="next" ' + (cur >= totalPages - 1 ? 'disabled' : '') + '>Next</button>' +
+                '<button class="hex-nav" data-action="last" ' + (cur >= totalPages - 1 ? 'disabled' : '') + '>Last</button>' +
             '</div>' +
             '<div class="binary-body">' + renderHexLines(bytes, off) + '</div>' +
         '</div>';
@@ -1445,13 +1449,6 @@ function setupExport() {
     }));
 }
 
-function setupTheme() {
-    document.documentElement.dataset.theme = 'dark';
-    // Throws in a sandboxed (opaque-origin) frame — the dashboard embeds this
-    // tool sandboxed, so storage access must be optional.
-    try { localStorage.removeItem('theme'); } catch (_) { /* no storage */ }
-}
-
 function setupDragDrop() {
     const dropZone = $('#dropZone');
     const input    = $('#fileInput');
@@ -1498,82 +1495,6 @@ function setupGlobalErrors() {
     });
 }
 
-function setupCursorSpot() {
-    const hero = document.querySelector('.hero');
-    const spot = document.getElementById('cursorSpot');
-    if (!hero || !spot) return;
-    let rafId = 0;
-    let targetX = 0, targetY = 0;
-    let curX = 0, curY = 0;
-    hero.addEventListener('pointermove', (e) => {
-        const rect = hero.getBoundingClientRect();
-        targetX = e.clientX - rect.left;
-        targetY = e.clientY - rect.top;
-        if (!rafId) {
-            const tick = () => {
-                curX += (targetX - curX) * 0.18;
-                curY += (targetY - curY) * 0.18;
-                spot.style.left = curX + 'px';
-                spot.style.top  = curY + 'px';
-                if (Math.abs(targetX - curX) > 0.5 || Math.abs(targetY - curY) > 0.5) {
-                    rafId = requestAnimationFrame(tick);
-                } else {
-                    rafId = 0;
-                }
-            };
-            rafId = requestAnimationFrame(tick);
-        }
-    });
-}
-
-const PREVIEW_SAMPLES = [
-    { sev: 'ISSUE',   sevClass: 'preview-sev-high', title: 'Hardcoded API Key',
-      meta: ['CWE-798', 'OWASP M9', 'MASVS STORAGE-14'],
-      file: 'classes.dex · com/example/Config.java:14', conf: '95%', match: 'AKIA' + 'IOSFODNN7' + 'EXAMPLE' },
-    { sev: 'ISSUE',   sevClass: 'preview-sev-high', title: 'Debug Certificate',
-      meta: ['CWE-321', 'OWASP M9', 'MASVS CODE-1'],
-      file: 'META-INF/CERT.RSA', conf: '99%', match: 'CN=Android Debug, O=Android, C=US' },
-    { sev: 'ISSUE',   sevClass: 'preview-sev-high', title: 'Cleartext HTTP Allowed',
-      meta: ['CWE-319', 'OWASP M3', 'MASVS NETWORK-1'],
-      file: 'res/xml/network_security_config.xml', conf: '90%', match: 'cleartextTrafficPermitted="true"' },
-    { sev: 'ISSUE',   sevClass: 'preview-sev-high', title: 'Stripe Secret Key',
-      meta: ['CWE-798', 'OWASP M9', 'MASVS STORAGE-14'],
-      file: 'assets/config.json:12', conf: '95%', match: 'sk_' + 'live_' + '4eC39HqLyjWDarjtT1zdp7dc' },
-    { sev: 'ISSUE',   sevClass: 'preview-sev-warning', title: 'Exported Activity Without Permission',
-      meta: ['CWE-926', 'OWASP M1', 'MASVS PLATFORM-1'],
-      file: 'AndroidManifest.xml', conf: '80%', match: 'android:exported="true" without android:permission' },
-];
-
-function setupPreviewRotator() {
-    const card = document.getElementById('previewCard');
-    if (!card) return;
-    let idx = 0;
-    const apply = () => {
-        const s = PREVIEW_SAMPLES[idx];
-        const sevEl   = card.querySelector('[data-field="sev"]');
-        const titleEl = card.querySelector('[data-field="title"]');
-        const confEl  = card.querySelector('[data-field="conf"]');
-        const metaEl  = card.querySelector('[data-field="meta"]');
-        const fileEl  = card.querySelector('[data-field="file"]');
-        const matchEl = card.querySelector('[data-field="match"]');
-        if (sevEl) { sevEl.textContent = s.sev; sevEl.className = 'preview-sev ' + s.sevClass; }
-        if (titleEl) titleEl.textContent = s.title;
-        if (confEl)  confEl.textContent  = s.conf;
-        if (metaEl)  metaEl.innerHTML    = s.meta.map(t => '<span class="preview-tag">' + esc(t) + '</span>').join('');
-        if (fileEl)  fileEl.textContent  = s.file;
-        if (matchEl) matchEl.textContent = s.match;
-        card.style.borderLeftColor = s.sevClass === 'preview-sev-warning' ? 'var(--orange)' : 'var(--red)';
-    };
-    setInterval(() => {
-        card.classList.add('swapping');
-        setTimeout(() => {
-            idx = (idx + 1) % PREVIEW_SAMPLES.length;
-            apply();
-            card.classList.remove('swapping');
-        }, 400);
-    }, 3600);
-}
-
 function init() {
     setupGlobalErrors();
     // These getters throw SecurityError in a sandboxed (opaque-origin) frame.
@@ -1583,22 +1504,12 @@ function init() {
             if (window.caches) caches.keys().then(ks => ks.forEach(k => caches.delete(k))).catch(() => {});
         }
     } catch (_) { /* sandboxed: no service workers / CacheStorage */ }
-    setupTheme();
     setupTabs();
     setupFindingsFilters();
     setupExport();
     setupDragDrop();
-    setupCursorSpot();
-    setupPreviewRotator();
     $('#newScanBtn') && $('#newScanBtn').addEventListener('click', () => $('#fileInput').click());
-    $('#heroCta') && $('#heroCta').addEventListener('click', () => $('#fileInput').click());
     $('#downloadFileBtn') && $('#downloadFileBtn').addEventListener('click', downloadCurrentFile);
-    document.querySelectorAll('a.logo, .logo[href]').forEach(el => {
-        el.addEventListener('click', (e) => {
-            e.preventDefault();
-            showLanding();
-        });
-    });
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
