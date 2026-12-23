@@ -24,20 +24,20 @@ jobs:
       matrix:
         part: [api, rest]
     services:
-      # internal/db runs its contract tests twice — once on SQLite, once on
-      # Postgres, which is what prod runs. With no server here the Postgres
-      # half called t.Skip(), so 15 tests never ran and a SQL portability bug
-      # (an ESCAPE clause, an ON CONFLICT the two engines spell differently)
-      # would ship on SQLite-only green.
+      # The version of the live server, and of the runner's pg_dump and pg_restore
+      # (internal/dbbackup): a newer pg_restore cannot restore into an older server.
       #
-      # The tests DELETE and DROP their own tables, so this has to be a
-      # throwaway server — never the VPS's own autoar-pg container.
+      # Every test makes a database of its own and drops it (internal/db/pgtest), so
+      # this has to be a throwaway server — never the VPS's own autoar-pg container.
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: autoar_test
+          # Nothing here has to survive a crash, and new databases are quicker without
+          # waiting for the disk.
+          POSTGRES_INITDB_ARGS: -c fsync=off -c synchronous_commit=off -c full_page_writes=off
         # No fixed host port: the VPS already has Postgres bound on 5432, and a
         # 5432:5432 mapping would fail to bind. An empty mapping takes a free
         # port, read back below as job.services.postgres.ports['5432'].
@@ -96,17 +96,14 @@ jobs:
 
       - name: Test
         env:
-          # Unsets to "" on a runner without the service, which makes the
-          # Postgres tests skip again rather than fail — the old behaviour.
-          AUTOAR_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/autoar_test?sslmode=disable
-        # Packages share a temporary database and rename scope tables in tests.
-        # Serial package execution prevents cross-package cleanup interference.
+          # Without it the tests that need a database fail in CI.
+          AUTOAR_TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/autoar_test?sslmode=disable
         run: |
           case "${{ matrix.part }}" in
             api) packages=./internal/api ;;
             rest) packages=$(go list ./... | grep -v '/internal/api$') ;;
           esac
-          go test -p=1 $packages
+          go test $packages
 
       # The dashboard's JS has its own suite (tests/ui/*.test.js, run by
       # `npm run test:ui`). It was passing but nothing ran it in CI, so a

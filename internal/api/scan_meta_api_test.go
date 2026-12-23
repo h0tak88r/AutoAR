@@ -70,7 +70,7 @@ func patchScan(t *testing.T, id, body string) (*httptest.ResponseRecorder, map[s
 }
 
 func TestUpdateScanMetaEndpoint(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	now := time.Now()
 	if err := db.CreateScan(&db.ScanRecord{ScanID: "scan-a", ScanType: "nuclei", Target: "global-subdomains",
 		Status: "running", StartedAt: now, LastUpdate: now}); err != nil {
@@ -112,7 +112,7 @@ func TestUpdateScanMetaEndpoint(t *testing.T) {
 // An edit that lands before the runner writes the row must not be lost: it
 // is stashed and applied at CreateScan.
 func TestScanMetaBeforeRowExistsIsApplied(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	w, out := patchScan(t, "scan-early", `{"name":"Early title","description":"set before the row existed"}`)
 	if w.Code != http.StatusOK || out["status"] != "pending" {
 		t.Fatalf("early patch: %d %v", w.Code, out)

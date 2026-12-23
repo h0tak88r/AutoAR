@@ -65,12 +65,14 @@ func TestMemberReadsOpenedPages(t *testing.T) {
 		"/api/jsmonitor/targets",
 		"/api/r2/files",
 		"/api/programs/assets",
+		"/api/assets/counts",
+		"/api/assets?tab=subdomains",
+		"/api/assets/export?tab=domains",
 		"/api/report-templates",
 		"/api/report-templates/export",
 		"/api/bxss/payloads",
 		"/api/bxss/reports",
 		"/api/bxss/callbacks",
-		"/api/ports",
 		"/api/subdomains/discovered",
 		"/api/digest/preview",
 		"/api/scope-autopilot",
@@ -268,7 +270,7 @@ func TestMemberR2HidesPrivateScanKeys(t *testing.T) {
 		"new-results/secret.example.com/",         // the private workflow scan's host tree
 		"results/secret.example.com/urls/all.txt", // its files it never indexed
 		"new-results/misconfig/secret.example.com/x.json",
-		"20260101-120000/backups/sqlite-20260101.db",
+		"20260101-120000/backups/autoar-20260101.db",
 		"autoar-db/latest.dump",
 		"exports/dump.sql",
 	} {

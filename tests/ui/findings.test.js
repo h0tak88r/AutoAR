@@ -14,7 +14,7 @@ const shell = /<div class="view" id="view-findings">[\s\S]*?(?=<!-- \/view-findi
 
 // Just enough DOM: elements from HTML, found by simple selectors, with events
 // that travel up to the document.
-const VOID = /^(input|br|hr|path|circle|polyline|line|rect|img)$/;
+const VOID = /^(input|br|hr|col|path|circle|polyline|line|rect|img)$/;
 const plainText = (s) => s.replace(/&(lt|gt|quot|#39|#10|amp);/g, (_, n) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", '#10': '\n', amp: '&' }[n]));
 const camel = (s) => s.replace(/-(\w)/g, (_, c) => c.toUpperCase());
 const fits = (e, sel) => [...sel.matchAll(/([a-z]\w*)|#([\w-]+)|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:not\(\[([\w-]+)\]\)/gy)]
@@ -53,7 +53,7 @@ class El {
         if (!VOID.test(tag)) at = e;
       }
     }
-    assert.equal(at, this, `tags do not match up in: ${html}`);
+    assert.ok(at === this, `tags do not match up in: ${html}`);
   }
   get value() {
     if (this.set !== undefined) return this.set;
@@ -94,13 +94,14 @@ for (const name of ['hidden', 'disabled', 'checked', 'open', 'inert']) {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 2));
-const FACETS = { total: 15, stages: { not_reviewed: 9, reportable: 4, reported: 1200, not_reportable: 7 }, no_program: 2, programs: [{ platform: 'h1', program: 'acme', count: 3 }, { platform: 'ywh', program: 'acme shop', count: 1 }] };
-const STATUS = { not_reviewed: 'discovered', reportable: 'validated', reported: 'submitted', not_reportable: 'rejected' };
-const finding = (over = {}) => ({ id: 5, title: 'IDOR in orders', host: 'app.example.com', program: 'acme', platform: 'h1', severity: 'medium', status: 'discovered', first_seen: 1766361600, ...over });
+const FACETS = { total: 15, hunts: [{ id: 7, name: 'acme web', count: 4 }, { id: 8, name: '', count: 1 }], no_program: 2, programs: [{ platform: 'h1', program: 'acme', count: 3 }, { platform: 'ywh', program: 'acme shop', count: 1 }] };
+const COUNTS = { bug_status: { pending: 9, confirmed: 1200 }, report_state: { none: 4, submitted: 7 } };
+const FIRST = 'GET /api/findings?limit=50&offset=0&sort=-added&brief=1&counts=1&facets=1'; // the list as the page opens
+const finding = (over = {}) => ({ id: 5, title: 'IDOR in orders', host: 'app.example.com', program: 'acme', platform: 'h1', severity: 'medium', status: 'discovered', bug_status: 'pending', report_state: 'none', first_seen: 1766361600, ...over });
 
 // page opens the Findings page over a pretend server. answers replaces the
 // answer of a call ("POST /api/findings/5/notify"); an Error is thrown.
-async function page({ items = [finding()], at = '/findings', answers = {}, comments = [], collabs = {}, stored = {} } = {}) {
+async function page({ items = [finding()], at = '/findings', answers = {}, comments = [], collabs = {}, stored = {}, groups = [] } = {}) {
   const document = Object.assign(new El('document'), { getElementById: (id) => document.all().find((e) => e.attrs.id === id) || null, createElement: (tag) => new El(tag), activeElement: null });
   document.body = document.add(new El('body'));
   El.document = document;
@@ -115,13 +116,13 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
   const asked = [];
   const answer = (call, url, body) => {
     if (call in answers) return typeof answers[call] === 'function' ? answers[call](body) : answers[call];
-    if (url.startsWith('/api/findings?')) return { findings: items, total: items.length, facets: FACETS, collabs: 3 };
+    if (url.startsWith('/api/findings?')) return { findings: items, total: items.length, facets: FACETS, counts: COUNTS, collabs: 3 };
+    if (url.startsWith('/api/findings/groups?')) return { groups, total: groups.length };
     if (url === '/api/findings/collabs') return collabs;
     const [, id, what] = /^\/api\/findings\/(\d+)(?:\/(\w+))?/.exec(url) || [];
     const f = items.find((x) => x.id === Number(id));
     if (id && !f) return new Error('finding not found');
     if (what === 'comments') return call.startsWith('GET') ? { comments } : {};
-    if (what === 'stage') return { finding: Object.assign(f, { status: STATUS[body.stage], ai: null }) };
     if (id && call.startsWith('PATCH')) return { finding: Object.assign(f, body) };
     return id && !what ? { finding: { ...f } } : {};
   };
@@ -133,7 +134,7 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
     return a;
   };
   const [pathname, search = ''] = at.split('?');
-  const location = { pathname, search: search && `?${search}` };
+  const location = { origin: 'https://autoar.example.com', pathname, search: search && `?${search}` };
   const goTo = (url) => { [location.pathname, location.search] = [url.split('?')[0], url.includes('?') ? `?${url.split('?')[1]}` : '']; };
   const history = {
     state: null,
@@ -157,7 +158,7 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
     localStorage: { getItem: (k) => stored[k] ?? null, setItem: (k, v) => { stored[k] = v; } }, setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {} });
   for (const f of ['html-escape.js', 'ui-helpers.js', 'findings.js']) vm.runInContext(read(`pages/${f}`), ctx, { filename: f });
   window.esc = window.esc || window.HtmlEscapePage.esc;
-  Object.assign(window, { timeAgo: () => '2h ago', uiConfirm: async (q) => { asked.push(q); return p.confirm; } });
+  Object.assign(window, { timeAgo: () => '2h ago', uiConfirm: async (q) => { asked.push(q); return p.confirm; }, uiPrompt: async (q, o) => { asked.push(`${q}: ${o.value}`); } });
 
   const fire = async (target, type, more = {}) => {
     const e = { type, target, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...more };
@@ -182,23 +183,28 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
   await settle();
   return p;
 }
-const TAGS = /^(div|span|a|b|p|h1|h2|h3|h4|h5|h6|table|thead|tbody|tr|th|td|button|select|option|datalist|input|label|textarea|form|details|summary|aside|header|section|article|nav|svg|path|circle|polyline|line|rect|pre|code|strong|em|ul|ol|li|br|hr|blockquote)$/;
+const TAGS = /^(div|span|a|b|p|h1|h2|h3|h4|h5|h6|table|colgroup|col|thead|tbody|tr|th|td|button|select|option|optgroup|datalist|input|label|textarea|form|details|summary|aside|header|section|article|nav|svg|path|circle|polyline|line|rect|pre|code|strong|em|ul|ol|li|br|hr|blockquote)$/;
 function inert({ document }) {
   for (const e of document.body.all()) {
     assert.match(e.tag, TAGS, 'an element came out of the text');
     for (const [k, v] of Object.entries(e.attrs)) {
       assert.doesNotMatch(k, /^on/i, `${k} came out of the text`);
-      if (k === 'href') assert.match(v, /^(https?:\/\/|\/findings\/\d+$)/);
+      if (k === 'href') assert.match(v, /^(https?:\/\/|\/findings\/\d+$|\/scans\/[^"'<>\s]+$|\/hunts\/function\/tasks\/detail\/\?id=\d+$)/);
       if (k === 'data-sev') assert.match(v, /^(critical|high|medium|low|info|)$/);
-      if (k === 'data-stage') assert.match(v, /^(not_reviewed|reportable|reported|not_reportable)$/);
+      if (k === 'data-status') assert.match(v, /^(pending|confirmed|false_positive|ignored|fixed)$/);
+      if (k === 'data-report') assert.match(v, /^(none|ready|submitted|accepted|rejected|duplicate)$/);
     }
   }
 }
 
 const EVIL = '"><img src=x onerror=alert(1)><script>alert(2)</script>';
 const HOSTILE = {
-  ...finding(), title: EVIL, host: EVIL, program: EVIL, platform: EVIL, severity: EVIL, status: 'discovered', scan_id: EVIL, matched_at: EVIL,
+  ...finding(), bug_status: EVIL, report_state: EVIL, short: EVIL, module: EVIL, hunt_id: EVIL, hunt_name: EVIL, hunt_check: EVIL, title: EVIL, host: EVIL, program: EVIL, platform: EVIL, severity: EVIL, status: 'discovered', scan_id: EVIL, matched_at: EVIL,
   notes: `${EVIL} [x](javascript:alert(3)) <a href="javascript:alert(4)">y</a>`, evidence: JSON.stringify({ request: EVIL, response: EVIL }),
+  writeup: {
+    checked: true, verdict: EVIL, problem: EVIL, critical: [{ issue: EVIL, fix: `${EVIL}2`, by: 'operator' }], major: [{ issue: `[x](javascript:alert(6)) ${EVIL}`, by: EVIL }], minor: [{ issue: EVIL }],
+    duplicates: { near: [{ ref: EVIL, title: EVIL, url: 'javascript:alert(7)', finding: EVIL, state: EVIL, why: EVIL }] },
+  },
   report_ref: 'javascript:alert(5)', collab: { collaborators: [{ name: EVIL, split: 10 }], platform_status: EVIL }, ai: { verdict: EVIL, severity: EVIL },
 };
 
@@ -207,8 +213,12 @@ test('hostile text stays text in the list, the opened finding, its report, comme
     answers: { 'POST /api/findings/bulk-add': { total: 1, rows: [{ title: EVIL, host: EVIL }, { title: EVIL, error: EVIL }] } } });
   inert(p);
   assert.match(p.text('.fx-c-title a'), /<img src=x onerror=alert\(1\)>/);
-  await p.click('.fx-c-host');
-  await p.click('[data-fx-row="5"]');
+  assert.match(p.text('.fx-short'), /<script>/);
+  await p.click('[data-fx-edit="host"]');
+  inert(p);
+  assert.equal(p.$('[data-fx-cell="host"]').value, EVIL);
+  await p.fire(p.$('[data-fx-cell="host"]'), 'keydown', { key: 'Escape' });
+  await p.click('td.fx-c-added');
   inert(p);
   assert.match(p.text('#fx-report'), /\[x\]\(javascript:alert\(3\)\)/);
   assert.match(p.text('#fx-comments'), /<script>/);
@@ -218,6 +228,7 @@ test('hostile text stays text in the list, the opened finding, its report, comme
   await p.type('#fx-editor', `# ${EVIL}\n- ${EVIL}\n> ${EVIL}\n\n| ${EVIL} | b |\n|---|---|\n| ${EVIL} | c |\n\n\`\`\`${EVIL}\n${EVIL}\n\`\`\`\n![${EVIL}](https://example.com/${EVIL})\n[a](data:text/html,x)`);
   await p.click('[data-fx="save"]');
   assert.ok(p.$$('.fx-md table').length && p.$$('.fx-md li').length);
+  assert.equal(p.$$('.fx-ready li').length, 4);
   inert(p);
   await p.click('[data-fx="share"]');
   inert(p);
@@ -231,50 +242,227 @@ test('hostile text stays text in the list, the opened finding, its report, comme
   await p.click('[data-fx-tab="collabs"]');
   assert.equal(p.$$('.fx-c-with .eg-tag').length, 1);
   inert(p);
+
+  // The same in the filters, their tags and the lines of groups.
+  const evil = { total: 1, programs: [{ platform: EVIL, program: EVIL }], hunts: [{ id: 7, name: EVIL }] };
+  const g = await page({ at: `/findings?program=${encodeURIComponent(`h1|${EVIL}`)}&target=${encodeURIComponent(EVIL)}&finder=hunt:7&status=${encodeURIComponent(EVIL)}`,
+    stored: { 'fx.look': JSON.stringify({ group: 'hunt', sort: EVIL, hidden: [EVIL], widths: { host: EVIL } }) },
+    groups: [{ key: '7', name: EVIL, count: 1, severities: { high: 1, [EVIL]: 2 }, last: 1766361600 }], answers: { [FIRST]: { findings: [], total: 1, facets: evil } } });
+  inert(g);
+  assert.match(g.text('.fx-group-head b'), /<script>/);
+  assert.equal(g.lists().at(-1).bug_status, undefined);
+  await g.click('[data-fx-group="0"]');
+  inert(g);
 });
 
-test('the row and the tab agree on the status, as the server counts it', async () => {
-  const status = async (f) => { const p = await page({ items: [finding(f)] }); return [p.$('.fx-c-status .fx-pill').dataset.stage, p.$('.fx-c-status .fx-pill').kids[0]].join(' '); };
-  assert.equal(await status({}), 'not_reviewed New');
-  assert.equal(await status({ ai: { verdict: 'needs_manual_review' } }), 'not_reviewed New');
-  assert.equal(await status({ ai: { verdict: 'likely' } }), 'reportable Reportable');
-  assert.equal(await status({ ai: { reportable: true } }), 'reportable Reportable');
-  assert.equal(await status({ ai: { verdict: 'likely', reportable: true, human_verdict: 'not_reviewed' } }), 'not_reviewed New');
-  assert.equal(await status({ ai: { verdict: 'true_positive', human_verdict: 'false_positive' } }), 'not_reportable Not reportable');
-  assert.equal(await status({ status: 'drafted', ai: { verdict: 'false_positive' } }), 'reportable Reportable');
-  assert.equal(await status({ status: 'rejected' }), 'not_reportable Not reportable');
-  assert.equal(await status({ status: 'fixed' }), 'not_reportable Not reportable');
-  assert.equal(await status({ status: 'submitted', ai: { human_verdict: 'false_positive' } }), 'reported Reported');
-  assert.equal(await status({ status: 'submitted', collab: { platform_status: 'submitted' } }), 'reported Reported');
-  assert.equal(await status({ status: 'submitted', collab: { platform_status: 'triaged' } }), 'reported Triaged');
-  assert.equal(await status({ status: 'dup' }), 'reported Duplicate');
-});
-
-test('a row shows severity, program, report link and age; a report id is only text', async () => {
+test('Status and Report are two pills with the words of the server, and the platform\'s own word is a hint', async () => {
   const p = await page({ items: [
-    finding({ severity: 'low', ai: { severity: 'High' }, report_ref: 'https://hackerone.com/reports/1', first_seen: Date.now() / 1000 - 7200 }),
-    finding({ id: 6, severity: 'weird', platform: 'other', report_ref: 'YWH-PGM1-2', first_seen: 1700000000 }),
+    finding(),
+    finding({ id: 6, bug_status: 'confirmed', report_state: 'accepted', collab: { platform_status: 'paid', bounty: 900 }, report_ref: 'https://hackerone.com/reports/1' }),
+    finding({ id: 7, bug_status: 'false_positive', report_state: 'submitted', report_ref: 'YWH-PGM1-2' }),
+    finding({ id: 8, bug_status: 'ignored', report_state: 'rejected' }), finding({ id: 9, bug_status: 'fixed', report_state: 'duplicate' }),
   ] });
-  assert.deepEqual(p.$$('.fx-c-severity .fx-pill').map((e) => `${e.dataset.sev} ${e.kids[0]}`), ['high High', ' Not set']);
-  assert.deepEqual(p.$$('td.fx-c-program').map((e) => e.textContent), ['h1 acme', 'acme']);
-  assert.deepEqual(p.$$('td.fx-c-report').map((e) => e.textContent.trim()), ['Open', 'YWH-PGM1-2']);
-  assert.equal(p.$('td.fx-c-report a').attrs.rel, 'noopener noreferrer');
+  const words = (kind) => p.$$(`td.fx-c-${kind} .fx-pill`).map((e) => `${e.dataset[kind]} ${e.kids[0]}`);
+  assert.deepEqual(words('status'), ['pending Pending', 'confirmed Confirmed', 'false_positive False positive', 'ignored Ignored', 'fixed Fixed']);
+  assert.deepEqual(words('report'), ['none Not submitted', 'accepted Accepted', 'submitted Submitted', 'rejected Rejected', 'duplicate Duplicate']);
+  assert.deepEqual(p.$$('td.fx-c-report .fx-pill').map((e) => e.attrs.title), ['', 'The platform says: Paid', 'YWH-PGM1-2', '', '']);
+  assert.deepEqual(p.$$('td.fx-c-report a').map((e) => [e.attrs.href, e.attrs.rel]), [['https://hackerone.com/reports/1', 'noopener noreferrer']]);
+  assert.doesNotMatch(p.text('#view-findings'), /900|bounty|Reportable|Not reportable|\bNew\b/i);
+});
+
+test('a row shows its number, what was found, whether it is proven, who found it and its age', async () => {
+  const p = await page({ items: [
+    finding({ severity: 'low', ai: { severity: 'High' }, module: 'hunt', hunt_id: 7, hunt_name: 'acme web', hunt_check: 'verified', short: 'Reads any invoice', first_seen: Date.now() / 1000 - 7200 }),
+    finding({ id: 6, severity: 'weird', platform: 'other', module: 'hunt', hunt_id: 8, hunt_check: 'not_verified', first_seen: 1700000000 }),
+    finding({ id: 7, module: 'dns-takeover', scan_id: 'scan 1', hunt_check: 'verified' }),
+    finding({ id: 8, module: 'platform-report' }), finding({ id: 9 }), finding({ id: 10, scan_id: 's2' }), finding({ id: 11, module: 'nuclei' }),
+  ] });
+  assert.deepEqual(p.$$('.fx-tbl .eg-th').map((e) => e.textContent.replace(/[↓↑]/, '')), ['', 'Severity', 'Finding', 'Host', 'Status', 'Report', 'Program', 'Shared with', '', 'Found by', 'Added']);
+  assert.deepEqual(p.$$('.fx-c-severity .fx-pill').slice(0, 2).map((e) => `${e.dataset.sev} ${e.kids[0]}`), ['high High', ' Not set']);
+  assert.equal(p.text('[data-fx-row="5"] .fx-c-title'), '#5IDOR in orders VerifiedReads any invoice');
+  assert.deepEqual(p.$$('.fx-proof').map((e) => e.textContent), ['Verified', 'Not verified']);
   assert.equal(p.$('.fx-c-title a').attrs.title, 'IDOR in orders');
+  assert.deepEqual(p.$$('td.fx-c-program').slice(0, 2).map((e) => e.textContent), ['h1 acme', 'acme']);
+  assert.deepEqual(p.$$('td.fx-c-finder').map((e) => e.textContent), ['acme web', 'Hunt 8', 'Dns takeover', 'Report', 'Added by hand', 'Scan', 'Nuclei']);
+  assert.deepEqual(p.$$('td.fx-c-finder a').map((e) => e.attrs.href), ['/hunts/function/tasks/detail/?id=7', '/hunts/function/tasks/detail/?id=8', '/scans/scan%201', '/scans/s2']);
   assert.equal(p.$('td.fx-c-added').textContent, '2h ago');
   assert.match(p.$$('td.fx-c-added')[1].textContent, /2023/);
+  await p.click('[data-fx-hunt="7"]', { metaKey: true });
+  assert.deepEqual(p.went, []); // the browser opens a new tab
+  await p.click('[data-fx-hunt="7"]');
+  await p.click('[data-fx-scan="s2"]');
+  assert.deepEqual(p.went, ['hunt /function/tasks/detail/?id=7', 'scan s2']);
 });
 
-test('tabs show their counts and choose what is asked for', async () => {
+test('the page opens with all findings; Status and Report are filtered together, with counts and tags', async () => {
   const p = await page();
-  assert.deepEqual(p.$$('[data-fx-tab]').map((e) => e.textContent.replace(/(\D)(\d)/, '$1 $2')), ['New 9', 'Reportable 4', `Reported ${(1200).toLocaleString()}`, 'Not reportable 7', 'All 15', 'Submissions 140', 'Collabs 3']);
-  assert.deepEqual(p.lists().at(-1), { limit: '50', offset: '0', sort: '-added', facets: '1', stage: 'not_reviewed' });
-  await p.click('[data-fx-tab="reported"]');
-  assert.equal(p.lists().at(-1).stage, 'reported');
-  await p.click('[data-fx-tab=""]');
-  assert.equal('stage' in p.lists().at(-1), false);
+  assert.deepEqual(p.lists().at(-1), { limit: '50', offset: '0', sort: '-added', brief: '1', counts: '1', facets: '1' });
+  assert.deepEqual(p.$$('#fx-status-menu label').map((e) => e.textContent.trim()), ['Pending 9', `Confirmed ${(1200).toLocaleString()}`, 'False positive 0', 'Ignored 0', 'Fixed 0']);
+  assert.deepEqual(p.$$('#fx-report-menu label').map((e) => e.textContent.trim()), ['Not submitted 4', 'Ready to submit 0', 'Submitted 7', 'Accepted 0', 'Rejected 0', 'Duplicate 0']);
+  const tick = async (kind, value, on = true) => { const e = p.$(`[data-fx-only="${kind}"][data-value="${value}"]`); e.checked = on; await p.fire(e, 'change'); };
+  await tick('status', 'confirmed');
+  await tick('report', 'none');
+  await tick('status', 'pending');
+  const { bug_status: status, report_state: report } = p.lists().at(-1);
+  assert.deepEqual([status, report], ['confirmed,pending', 'none']);
+  assert.deepEqual(p.$$('#fx-tags .tri-chip').map((e) => e.textContent.trim()), ['Status: Confirmed', 'Status: Pending', 'Report: Not submitted']);
+  assert.equal(p.went.at(-1), 'replace /findings?status=confirmed,pending&report=none');
+  assert.deepEqual(JSON.parse(p.stored['fx.filters']).status, ['confirmed', 'pending']);
+  await p.click('[data-fx-untag="0"]');
+  assert.equal(p.lists().at(-1).bug_status, 'pending');
+  await tick('status', 'pending', false);
+  assert.equal(p.lists().at(-1).bug_status, undefined);
+
+  // The next visit starts with them, and an address counts more.
+  const again = await page({ stored: p.stored });
+  assert.deepEqual([again.lists().at(-1).report_state, again.went], ['none', ['replace /findings?report=none']]);
+  const link = await page({ stored: p.stored, at: '/findings?status=pending,nope&severity=high&program=ywh|acme+shop&finder=hunt:7&q=two+words&scan=s1' });
+  assert.deepEqual(link.lists().at(-1), { limit: '50', offset: '0', sort: '-added', q: 'two words', severity: 'high', platform: 'ywh', program: 'acme shop', bug_status: 'pending', finder: 'hunt:7', scan_id: 's1', brief: '1', counts: '1', facets: '1' });
+  assert.deepEqual(link.$$('#fx-tags .tri-chip').map((e) => e.textContent.trim()), ['Severity: High', 'Status: Pending', 'Program: ywh acme shop', 'Found by: acme web', 'Scan s1']);
+  await link.click('#fx-tags [data-fx="clear"]');
+  assert.equal(link.went.at(-1), 'replace /findings');
+  // Links with a label of before
+  for (const [stage, want] of Object.entries({ not_reviewed: 'pending ', reportable: 'confirmed none,ready', reported: ' submitted,accepted,rejected,duplicate', not_reportable: 'false_positive,ignored,fixed ' })) {
+    const { bug_status: b = '', report_state: r = '' } = (await page({ at: `/findings?stage=${stage}` })).lists().at(-1);
+    assert.equal(`${b} ${r}`, want);
+  }
+});
+
+test('Submissions and Collabs are two links, and lead back to the list', async () => {
+  const p = await page();
+  assert.deepEqual(p.$$('[data-fx-tab]').map((e) => e.textContent), ['Submissions 140', 'Collabs 3']);
   await p.click('[data-fx-tab="submissions"]');
   assert.match(p.text('#fx-results'), /Submissions here/);
-  assert.ok(p.$('#fx-bar').hidden && p.$('#fx-pager').hidden);
+  assert.ok(p.$('#fx-bar').hidden && p.$('#fx-filters').hidden && p.$('#fx-pager').hidden);
+  assert.equal(p.went.at(-1), 'replace /findings?view=submissions');
+  await p.click('[data-fx-tab=""]');
+  assert.equal(p.$$('.fx-list').length, 1);
+  assert.equal(p.went.at(-1), 'replace /findings');
+});
+
+test('grouped, each group is one line and opens as the same table with its own pages', async () => {
+  const items = Array.from({ length: 50 }, (_, i) => finding({ id: i + 1 }));
+  const groups = [{ key: '7', name: 'acme web', count: 120, severities: { high: 100, low: 20 }, last: Date.now() / 1000 - 7200 }, { key: '', name: '', count: 1, severities: {}, last: 0 }];
+  const one = { findings: items, total: 120, facets: FACETS };
+  const p = await page({ groups, answers: { 'GET /api/findings?limit=50&offset=0&sort=-added&brief=1&group_by=hunt&group=7': one, 'GET /api/findings?limit=50&offset=50&sort=-added&brief=1&group_by=hunt&group=7': one } });
+  await p.pick('#fx-group', 'hunt');
+  assert.ok(p.sent('GET /api/findings/groups?limit=50&offset=0&sort=-added&by=hunt').length);
+  assert.match(p.text('[data-fx-group="0"]'), /acme web ?120 100 High ?20 Low ?2h ago/);
+  assert.match(p.text('[data-fx-group="1"]'), /Not from a hunt ?1/);
+  assert.equal(p.$$('.fx-list').length, 0);
+  assert.match(p.text('#fx-pager'), /^1–2 of 2 groups/);
+  await p.click('[data-fx-group="0"]');
+  assert.equal(p.$('[data-fx-group="0"]').attrs['aria-expanded'], 'true');
+  assert.equal(p.$$('[data-fx-row]').length, 50);
+  await p.click('[data-fx-page="2"][data-fx-of="0"]');
+  assert.equal(p.lists().at(-1).offset, '50');
+  // Its rows change and are picked like any other.
+  await p.pick('[data-fx-row="3"] [data-fx-set="status"]', 'confirmed');
+  assert.deepEqual(p.sent('PATCH'), [['PATCH /api/findings/3', { bug_status: 'confirmed' }]]);
+  const all = p.$('[data-fx-check="all"]');
+  all.checked = true;
+  await p.fire(all, 'change');
+  assert.match(p.text('#fx-picked'), /^50 selected/);
+  await p.click('[data-fx="unpick"]');
+  await p.click('[data-fx-group="0"]');
+  assert.equal(p.$$('[data-fx-row]').length, 0);
+  assert.equal((await page({ stored: p.stored, groups })).$$('.fx-group').length, 2);
+});
+
+test('columns are hidden, shown and drawn wider, and stay that way in this browser', async () => {
+  const p = await page();
+  const heads = () => p.$$('.fx-list .eg-th').map((e) => e.textContent.replace(/[↓↑]/, '')).filter(Boolean);
+  const tick = async (key, on) => { const e = p.$(`[data-fx-column="${key}"]`); e.checked = on; await p.fire(e, 'change'); };
+  await tick('program', false);
+  await tick('host', false);
+  await tick('host', true);
+  assert.deepEqual(heads(), ['Severity', 'Finding', 'Host', 'Status', 'Report', 'Shared with', 'Found by', 'Added']);
+  assert.equal(p.$$('.fx-list tbody tr')[0].kids.filter((k) => k.tag).length, 10);
+  const drag = async (key, by) => {
+    p.$(`th.fx-c-${key}`).offsetWidth = 200;
+    await p.fire(p.$(`[data-fx-grip="${key}"]`), 'pointerdown', { clientX: 500 });
+    await p.fire(p.document.body, 'pointermove', { clientX: 500 + by });
+    await p.fire(p.document.body, 'pointerup');
+    await p.fire(p.document.body, 'pointermove', { clientX: 900 });
+  };
+  await drag('host', 60);
+  await drag('added', -190);
+  assert.equal(p.$('[data-fx-col="host"]').style.width, '260px');
+  await drag('title', 100);
+  assert.deepEqual(JSON.parse(p.stored['fx.look']), { sort: '-added', group: '', hidden: ['program'], widths: { host: 260, added: 60, title: 300 } });
+  const again = await page({ stored: p.stored });
+  assert.equal(again.$('[data-fx-col="host"]').attrs.style, 'width:260px');
+  assert.equal(again.$$('[data-fx-col="program"]').length, 0);
+  await again.click('[data-fx="reset-columns"]');
+  assert.equal(again.$$('[data-fx-col="program"]').length, 1);
+  assert.deepEqual(JSON.parse(again.stored['fx.look']).widths, {});
+});
+
+test('Host and Program are typed in their cell: Enter or leaving saves, Escape puts it back', async () => {
+  const p = await page({ items: [finding(), finding({ id: 6, host: '' })] });
+  const cell = (key, id = 5) => p.$(`[data-fx-cell="${key}"][data-id="${id}"]`);
+  const type = async (key, value, id = 5) => { await p.click(`[data-fx-edit="${key}"][data-id="${id}"]`); cell(key, id).value = value; };
+  await type('host', 'https://shop.example.com/a');
+  await p.fire(cell('host'), 'keydown', { key: 'Enter' });
+  await type('program', 'ywh New One');
+  await p.fire(cell('program'), 'focusout');
+  await type('host', 'new.example.com', 6);
+  await p.fire(cell('host', 6), 'keydown', { key: 'Escape' });
+  await type('host', ' ', 6);
+  await p.fire(cell('host', 6), 'focusout');
+  assert.deepEqual(p.sent('PATCH'), [['PATCH /api/findings/5', { host: 'shop.example.com' }], ['PATCH /api/findings/5', { platform: 'ywh', program: 'New One' }]]);
+  assert.deepEqual(p.$$('td.fx-c-host').map((e) => e.textContent), ['shop.example.com', '']);
+  assert.equal(p.$('td.fx-c-program').textContent, 'ywh New One');
+  assert.deepEqual(p.went, []); // the panel stays closed
+
+  // A list that arrives meanwhile leaves the box alone, and a refusal puts the text back.
+  const no = await page({ answers: { 'PATCH /api/findings/5': new Error('host is too long') } });
+  await no.click('[data-fx-edit="host"]');
+  const input = no.$('[data-fx-cell="host"]');
+  input.value = 'x.example.com';
+  await no.window.loadFindingsPage();
+  await settle();
+  assert.equal(no.$('[data-fx-cell="host"]'), input);
+  await no.fire(input, 'focusout');
+  assert.equal(no.toasts.at(-1), 'error | Not saved | host is too long');
+  assert.equal(no.$('td.fx-c-host').textContent, 'app.example.com');
+});
+
+test('the report link, the program\'s page, collaborators and comments are in the row', async () => {
+  const shared = { collaborators: [{ name: 'mia', split: 40 }, { name: 'noor', split: 10 }] };
+  const p = await page({ items: [
+    finding({ program_url: 'https://hackerone.com/acme' }),
+    finding({ id: 6, program: '', report_ref: 'https://hackerone.com/reports/1', report_state: 'submitted', collab: shared, comments: 3, program_url: 'javascript:alert(1)' }),
+  ] });
+  assert.deepEqual(p.$$('td.fx-c-program a').map((e) => e.attrs.href), ['https://hackerone.com/acme']);
+  assert.deepEqual(p.$$('td.fx-c-report a').map((e) => e.attrs.href), ['https://hackerone.com/reports/1']);
+  assert.deepEqual(p.$$('td.fx-c-mates').map((e) => e.textContent), ['', 'mia, noor']);
+  assert.deepEqual(p.$$('td.fx-c-mates button').map((e) => e.attrs['aria-label']), ['Add a collaborator', 'Shared with mia 40%, noor 10%']);
+  assert.deepEqual(p.$$('td.fx-c-comments button').map((e) => `${e.textContent}|${e.attrs['aria-label']}`), ['|Write a comment', '3|3 comments']);
+  assert.equal(p.$$('[data-fx-sort="mates"]').length + p.$$('[data-fx-sort="comments"]').length, 0); // the server does not sort by them
+
+  // The link is typed in the cell of the report, and its pill comes back.
+  await p.click('[data-fx-edit="report_ref"][data-id="5"]');
+  const box = p.$('[data-fx-cell="report_ref"]');
+  assert.equal(box.attrs['aria-label'], 'Report link');
+  box.value = ' https://hackerone.com/reports/2 ';
+  await p.fire(box, 'keydown', { key: 'Enter' });
+  assert.deepEqual(p.sent('PATCH'), [['PATCH /api/findings/5', { report_ref: 'https://hackerone.com/reports/2' }]]);
+  assert.deepEqual(p.$$('td.fx-c-report a').map((e) => e.attrs.href), ['https://hackerone.com/reports/2', 'https://hackerone.com/reports/1']);
+  assert.equal(p.$$('td.fx-c-report .fx-pill').length, 2);
+
+  // A collaborator is added without opening the finding.
+  await p.click('[data-fx-share="6"]');
+  assert.deepEqual(p.$$('.fx-mate [name="name"]').map((e) => e.attrs.value), ['mia', 'noor', '']);
+  p.$$('.fx-mate [name="name"]')[2].value = 'ali';
+  p.$$('.fx-mate [name="split"]')[2].value = '5';
+  await p.submit();
+  assert.deepEqual(p.sent('POST /api/findings/6/collab')[0][1].collaborators.at(-1), { name: 'ali', split: 5 });
+  assert.deepEqual(p.went, []);
+
+  await p.click('[data-fx-comments="6"]');
+  assert.deepEqual(p.went, ['push /findings/6']);
+  assert.equal(p.document.activeElement.id, 'fx-comment');
 });
 
 test('search, severity, program, sorting, pages and page size reach the server and start at page one', async () => {
@@ -283,13 +471,16 @@ test('search, severity, program, sorting, pages and page size reach the server a
   assert.equal(p.timers.at(-1).ms, 250);
   await p.timers.at(-1).fn();
   assert.equal(p.lists().at(-1).q, 'two words');
-  await p.pick('#fx-severity', 'high');
+  await p.click('[data-fx-severity="high"]');
   await p.pick('#fx-program', 'ywh|acme shop');
+  assert.deepEqual(p.$$('#fx-finder option').map((e) => `${e.attrs.value}=${e.textContent}`), ['=Found by anyone', 'hunts=Hunts', 'hunt:7=acme web', 'hunt:8=Hunt 8', 'scans=Scans', 'reports=Reports', 'manual=Added by hand']);
+  await p.pick('#fx-finder', 'hunt:7');
+  assert.equal(p.lists().at(-1).finder, 'hunt:7');
   const { q, severity, platform, program } = p.lists().at(-1);
   assert.deepEqual([q, severity, platform, program], ['two words', 'high', 'ywh', 'acme shop']);
   await p.pick('#fx-program', '__none__');
   assert.deepEqual([p.lists().at(-1).program, p.lists().at(-1).platform], ['__none__', undefined]);
-  for (const [key, want] of [['severity', '-severity'], ['severity', 'severity'], ['title', 'title'], ['title', '-title'], ['added', '-added']]) {
+  for (const [key, want] of [['severity', '-severity'], ['severity', 'severity'], ['title', 'title'], ['title', '-title'], ['finder', 'finder'], ['added', '-added']]) {
     await p.click(`[data-fx-sort="${key}"]`);
     assert.equal(p.lists().at(-1).sort, want);
   }
@@ -301,49 +492,46 @@ test('search, severity, program, sorting, pages and page size reach the server a
 });
 
 test('empty, filtered empty and failed lists say so in one sentence', async () => {
-  const none = { findings: [], total: 0, facets: { total: 0, stages: {} } };
-  const first = 'GET /api/findings?limit=50&offset=0&sort=-added&facets=1&stage=not_reviewed';
-  assert.match((await page({ answers: { [first]: none } })).text('#fx-results'), /^No findings yet\./);
-  assert.equal((await page({ answers: { [first]: { ...none, facets: FACETS } } })).text('#fx-results'), 'No new findings.');
-  const p = await page({ answers: { [first]: new Error('database is locked'), [`${first}&severity=low`]: { ...none, facets: FACETS } } });
+  const none = { findings: [], total: 0, facets: { total: 0 } };
+  assert.match((await page({ answers: { [FIRST]: none } })).text('#fx-results'), /^No findings yet\./);
+  const p = await page({ answers: { [FIRST]: new Error('database is locked'), [FIRST.replace('&brief', '&severity=low&brief')]: { ...none, facets: FACETS } } });
   assert.equal(p.text('#fx-results'), 'The findings could not be loaded: database is locked. Try again');
-  await p.pick('#fx-severity', 'low');
+  await p.click('[data-fx-severity="low"]');
   assert.equal(p.text('#fx-results'), 'No finding matches. Clear filters');
   await p.click('[data-fx="clear"]');
-  assert.equal(p.$('#fx-severity').value, '');
+  assert.equal(p.$('[data-fx-severity=""]').attrs['aria-pressed'], 'true');
 });
 
-test('a status or severity picked on a pill is saved, and a refusal is said in plain words', async () => {
+test('a severity, status or report picked on a pill is saved, and a refusal is said in plain words', async () => {
   const p = await page({ items: [finding(), finding({ id: 6 })] });
   await p.pick('[data-fx-row="5"] [data-fx-set="severity"]', 'low');
-  assert.deepEqual(p.sent('PATCH'), [['PATCH /api/findings/5', { severity: 'low' }]]);
+  await p.pick('[data-fx-row="5"] [data-fx-set="report"]', 'submitted');
+  await p.pick('[data-fx-row="5"] [data-fx-set="status"]', 'fixed');
+  assert.deepEqual(p.sent('PATCH').map((c) => c[1]), [{ severity: 'low' }, { report_state: 'submitted' }, { bug_status: 'fixed' }]);
   assert.equal(p.$('[data-fx-row="5"] .fx-c-severity .fx-pill').dataset.sev, 'low');
-  await p.pick('[data-fx-row="5"] [data-fx-set="status"]', 'reported');
-  assert.deepEqual(p.sent('POST'), [['POST /api/findings/5/stage', { stage: 'reported' }]]);
-  assert.equal(p.toasts.at(-1), 'success | Moved to Reported');
+  assert.equal(p.$('[data-fx-row="5"] .fx-c-report .fx-pill').dataset.report, 'submitted');
+  assert.equal(p.$('[data-fx-row="5"] .fx-c-status .fx-pill').dataset.status, 'fixed');
+  assert.equal(p.lists().length, 4); // the filters count anew after each
 
-  const refused = 'PoC required: high severity needs evidence';
-  const no = await page({ answers: { 'POST /api/findings/5/stage': { finding: finding(), warnings: [`status: ${refused}`] }, 'PATCH /api/findings/5': new Error(refused) } });
-  await no.pick('[data-fx-set="status"]', 'reportable');
-  assert.equal(no.toasts.at(-1), 'error | Not changed | Reportable, High and Critical need proof: write what you found in the report and save it.');
-  await no.pick('[data-fx-set="severity"]', 'high');
-  assert.equal(no.toasts.at(-1), 'error | Not saved | Reportable, High and Critical need proof: write what you found in the report and save it.');
-  assert.equal(no.$('[data-fx-set="severity"]').value, 'medium');
+  const no = await page({ answers: { 'PATCH /api/findings/5': new Error('PoC required: high severity needs evidence') } });
+  await no.pick('[data-fx-set="status"]', 'confirmed');
+  assert.equal(no.toasts.at(-1), 'error | Not changed | Confirmed, High and Critical need proof: write what you found in the report and save it.');
+  assert.equal(no.$('[data-fx-set="status"]').value, 'pending');
 });
 
 // slowly is an answer that comes when the test says so.
-const slowly = () => { const waiting = []; return { waiting, answer: (body) => new Promise((go) => waiting.push((a) => { go(a || { finding: finding(body.stage ? { status: STATUS[body.stage] } : body) }); return settle(); })) }; };
+const slowly = () => { const waiting = []; return { waiting, answer: (body) => new Promise((go) => waiting.push((a) => { go(a || { finding: finding(body) }); return settle(); })) }; };
 
 test('two quick changes go out one after the other, and what is typed meanwhile stays', async () => {
   const { waiting, answer } = slowly();
-  const p = await page({ at: '/findings/5', answers: { 'POST /api/findings/5/stage': answer, 'PATCH /api/findings/5': answer } });
-  await p.pick('#fx-p-status select', 'not_reportable');
-  await p.pick('#fx-p-status select', 'reported');
-  assert.equal(p.sent('POST').length, 1);
+  const p = await page({ at: '/findings/5', answers: { 'PATCH /api/findings/5': answer } });
+  await p.pick('#fx-p-status select', 'ignored');
+  await p.pick('#fx-p-status select', 'fixed');
+  assert.equal(p.sent('PATCH').length, 1);
   await waiting[0]();
   await waiting[1]();
-  assert.deepEqual(p.sent('POST').map((c) => c[1].stage), ['not_reportable', 'reported']);
-  assert.equal(p.$('#fx-p-status .fx-pill').dataset.stage, 'reported');
+  assert.deepEqual(p.sent('PATCH').map((c) => c[1].bug_status), ['ignored', 'fixed']);
+  assert.equal(p.$('#fx-p-status .fx-pill').dataset.status, 'fixed');
   await p.type('#fx-title', 'One');
   p.$('#fx-title').value = 'One and two';
   await waiting[2]();
@@ -359,10 +547,10 @@ test('two quick changes go out one after the other, and what is typed meanwhile 
 test('a list asked for before a change does not bring the old value back', async () => {
   const { waiting, answer } = slowly();
   const rows = (severity) => ({ findings: [finding({ severity })], total: 1, facets: FACETS });
-  const answers = { 'GET /api/findings?limit=50&offset=0&sort=-added&facets=1&stage=not_reviewed': rows('low') };
+  const answers = { [FIRST]: rows('low') };
   const p = await page({ answers });
-  answers[Object.keys(answers)[0]] = answer;
-  await p.click('[data-fx-tab="not_reviewed"]');
+  answers[FIRST] = answer;
+  await p.click('[data-fx-severity=""]');
   await p.pick('[data-fx-set="severity"]', 'info');
   await waiting[0](rows('low'));
   assert.equal(p.$('.fx-c-severity .fx-pill').dataset.sev, 'info');
@@ -379,7 +567,7 @@ test('an answer that comes late leaves alone what is open by then', async () => 
   await open(6);
   await p.click('[data-fx="edit"]');
   const editor = p.$('#fx-editor');
-  await waiting[0]({ source: 'ai', report_md: '# Of five' });
+  await waiting[0]({ writeup: { state: 'queued', ask: 'write' } });
   assert.equal(p.$('#fx-editor'), editor);
   await p.type('#fx-editor', 'mine');
   await p.click('[data-fx="save"]');
@@ -405,8 +593,12 @@ test('selected rows: one bar to set their status or delete them, after a questio
   await tick('[data-fx-check="7"]');
   assert.match(p.text('#fx-picked'), /^2 selected/);
   assert.ok(p.$('#fx-bar').hidden);
-  await p.pick('[data-fx-bulk]', 'not_reportable');
-  assert.deepEqual(p.sent('POST').map((c) => c[0]), ['POST /api/findings/5/stage', 'POST /api/findings/7/stage']);
+  await p.pick('[data-fx-bulk="report"]', 'submitted');
+  assert.deepEqual(p.sent('PATCH'), [5, 7].map((id) => [`PATCH /api/findings/${id}`, { report_state: 'submitted' }]));
+  assert.equal(p.toasts.at(-1), 'success | Report of 2 findings: Submitted');
+  await tick('[data-fx-check="6"]');
+  await p.pick('[data-fx-bulk="status"]', 'false_positive');
+  assert.deepEqual(p.sent('PATCH').at(-1), ['PATCH /api/findings/6', { bug_status: 'false_positive' }]);
   assert.ok(p.$('#fx-picked').hidden);
   await tick('[data-fx-check="all"]');
   p.confirm = false;
@@ -423,7 +615,7 @@ test('a click opens a finding with an address of its own; Escape, the backdrop a
   await p.click('[data-fx-row="5"] .fx-c-check label');
   await p.click('[data-fx-open="5"]', { metaKey: true });
   assert.deepEqual(p.went, []);
-  await p.click('[data-fx-row="5"] .fx-c-host');
+  await p.click('[data-fx-row="5"] td.fx-c-added');
   assert.deepEqual(p.went, ['push /findings/5']);
   assert.ok(p.$('#fx-root').inert);
   assert.equal(p.$('#fx-title').value, 'IDOR in orders');
@@ -453,6 +645,12 @@ test('old links, notifications, programs and coverage still lead here', async ()
   assert.equal(subs.text('[data-fx-tab="collabs"]'), 'Collabs'); // not "0" before it is known
   const gone = await page({ at: '/findings/99' });
   assert.equal(gone.toasts.at(-1), 'error | Finding not opened | finding not found');
+  // A private finding is the same to a member as one that is gone.
+  const hidden = await page({ at: '/findings/5', answers: { 'GET /api/findings/5': Object.assign(new Error('finding not found'), { status: 404 }) } });
+  assert.equal(hidden.toasts.at(-1), 'error | Finding not opened | It does not exist any more, or only admins can see it.');
+  // The address stays under the sign-in page, which leads back to it.
+  const out = await page({ at: '/findings/5', answers: { 'GET /api/findings/5': new Error('Session expired — sign in again') } });
+  assert.deepEqual([out.went, out.toasts], [[], []]);
   assert.deepEqual(gone.went, ['replace /findings']);
   const deleted = await page({ answers: { 'GET /api/findings/5': new Error('finding not found') } });
   await deleted.click('[data-fx-row="5"]');
@@ -460,13 +658,12 @@ test('old links, notifications, programs and coverage still lead here', async ()
   const p = await page();
   await p.window.FindingsPage.focusProgram('ywh', 'acme shop');
   await settle();
-  assert.deepEqual([p.lists().at(-1).platform, p.lists().at(-1).program, p.lists().at(-1).stage], ['ywh', 'acme shop', undefined]);
+  assert.deepEqual([p.lists().at(-1).platform, p.lists().at(-1).program, p.went.at(-1)], ['ywh', 'acme shop', 'replace /findings?program=ywh%7Cacme+shop']);
   await p.window.FindingsPage.focusTarget('example.com');
   await settle();
   assert.deepEqual([p.lists().at(-1).target, p.lists().at(-1).program], ['example.com', undefined]);
-  assert.equal(p.text('#fx-scope'), 'example.com');
-  assert.equal(p.$('#fx-scope').title, 'Remove the filter: example.com');
-  await p.click('#fx-scope');
+  assert.equal(p.text('#fx-tags'), 'example.com');
+  await p.click('[data-fx-untag="0"]');
   assert.equal(p.lists().at(-1).target, undefined);
 });
 
@@ -506,7 +703,7 @@ test('a finding without a report shows what was found, and never a platform reco
   assert.match(await shows({ evidence: '{"note":"Two accounts","request":"GET /b","saw":"internal banner"}' }), /Two accounts.*"saw": "internal banner".*RequestGET \/b$/s);
   assert.equal(await shows({ evidence: '{"note":"By an agent","curl":"curl -s x"}' }), 'ReportEditWrite report By an agentRequestcurl -s x');
   assert.match(await shows({ evidence: '{"matched":true}' }), /"matched": true/);
-  assert.equal(await shows({ module: 'platform-report', status: 'submitted', notes: 'Platform state: triaged · Bounty: 1500.00 USD · Program: Acme', evidence: '{"bounty_total":1500}' }), 'ReportEditWrite report Platform state: triaged · Program: Acme');
+  assert.equal(await shows({ module: 'platform-report', status: 'submitted', notes: 'Platform state: triaged · Bounty: 1500.00 USD · Program: Acme', evidence: '{"bounty_total":1500}' }), 'ReportEdit Platform state: triaged · Program: Acme');
 });
 
 test('Edit, Save and Cancel; the first text a person writes is also the proof', async () => {
@@ -533,15 +730,81 @@ test('Edit, Save and Cancel; the first text a person writes is also the proof', 
   assert.deepEqual(p.sent('PATCH')[1][1], { report_md: 'shorter' });
 });
 
-test('Write report shows the text the server wrote; without an AI what was found stays', async () => {
-  const p = await page({ at: '/findings/5', answers: { 'POST /api/findings/5/report': { report_md: '# Written', source: 'ai' } } });
+test('Write report asks the server and shows the text when it is there', async () => {
+  const f = finding({ notes: 'Seen by hand' });
+  const queued = () => { f.writeup = { state: 'queued', ask: 'write' }; return { writeup: f.writeup }; };
+  const p = await page({ at: '/findings/5', items: [f], answers: { 'POST /api/findings/5/report': queued } });
+  const looks = () => p.timers.filter((t) => t.ms === 4000);
+  assert.equal(looks().length, 0);
   await p.click('[data-fx="write"]');
+  assert.deepEqual(p.sent('POST'), [['POST /api/findings/5/report', { action: 'write' }]]);
+  assert.equal(p.text('#fx-report'), 'ReportEditWriting the report… Seen by hand');
+  await looks().at(-1).fn(); // not done yet: it looks again later
+  assert.equal(looks().length, 2);
+  Object.assign(f, { title: 'IDOR in GET /orders lets a buyer read all orders', report_md: '# Written', report_state: 'ready', writeup: { ready: true, checked: true, verdict: 'READY TO SUBMIT' } });
+  await looks().at(-1).fn();
+  assert.equal(looks().length, 2);
   assert.equal(p.text('.fx-md h4'), 'Written');
-  const no = await page({ at: '/findings/5', items: [finding({ notes: 'Seen by hand' })], answers: { 'POST /api/findings/5/report': { report_md: '## Title\n[NOT PROVIDED]', source: 'scaffold' } } });
+  assert.equal(p.text('.fx-ready summary'), 'Ready to submit');
+  assert.equal(p.$('#fx-title').value, f.title);
+  assert.equal(p.$('#fx-p-report .fx-pill').dataset.report, 'ready');
+  assert.deepEqual(p.$$('#fx-p-report option').map((e) => e.textContent), ['Ready to submit', 'Submitted', 'Accepted', 'Rejected', 'Duplicate']);
+
+  const no = await page({ at: '/findings/5', answers: { 'POST /api/findings/5/report': new Error('This report is with the platform already.') } });
   await no.click('[data-fx="write"]');
-  assert.deepEqual(no.sent('PATCH')[0][1], { report_md: '' });
-  assert.equal(no.text('.fx-md'), 'Seen by hand');
-  assert.match(no.toasts.at(-1), /^error \| No report written \| The AI did not answer\./);
+  assert.equal(no.toasts.at(-1), 'error | No report written | This report is with the platform already.');
+});
+
+test('one line says what a report still needs; the text is copied for its platform as it is', async () => {
+  const writeup = {
+    checked: true, verdict: 'NEEDS FIXES',
+    critical: [{ issue: 'The effect is not shown', fix: 'Read it back as the owner', by: 'operator' }],
+    major: [{ issue: 'The title names no impact', fix: 'The title names no impact', by: 'report' }],
+    minor: [{ issue: 'A long step', by: 'report' }],
+    duplicates: { near: [{ ref: 'finding 9', finding: 9, title: 'IDOR in carts', state: 'new' }, { ref: 'h1 4', url: 'https://hackerone.com/reports/4', title: 'Orders' }] },
+  };
+  const text = '# T\n\n```http\nGET / HTTP/1.1\nCookie: s=1\n```';
+  const asks = (ask) => ({ 'POST /api/findings/5/report': { writeup: { state: 'queued', ask } } });
+  const p = await page({ at: '/findings/5', items: [finding({ report_md: text, writeup })], answers: asks('write') });
+  assert.equal(p.text('.fx-ready summary'), '2 things to fix');
+  assert.deepEqual(p.$$('.fx-ready h5').map((e) => e.textContent), ['For you to do', 'To fix in the text', 'Small things', 'Similar reports']);
+  assert.deepEqual(p.$$('.fx-ready li').map((e) => e.textContent), ['The effect is not shown Read it back as the owner', 'The title names no impact', 'A long step', 'finding 9: IDOR in carts new', 'HackerOne #4: Orders']);
+  assert.deepEqual(p.$$('.fx-ready a').map((e) => e.attrs.href), ['/findings/9', 'https://hackerone.com/reports/4']);
+  assert.equal(p.text('[data-fx="copy"]'), 'Copy for HackerOne');
+  await p.click('[data-fx="copy"]');
+  assert.equal(p.went.at(-1), `copy ${text}`);
+  await p.click('.fx-ready [data-fx="write"]');
+  assert.equal(p.text('.fx-ready'), 'Writing the report…');
+
+  const line = async (w) => (await page({ at: '/findings/5', items: [finding({ report_md: text, writeup: w })] })).text('.fx-ready');
+  assert.match(await line({ checked: true, verdict: 'DO NOT SUBMIT', duplicates: { same: { ref: 'h1 4', title: 'Orders', why: 'the same missing check' } } }), /^Same bug as HackerOne #4.*The same bug.*HackerOne #4: Orders the same missing check/);
+  assert.match(await line({ checked: true, verdict: 'DO NOT SUBMIT', critical: [{ issue: 'Not a bug' }] }), /^Do not submit/);
+  assert.match(await line({ checked: false, secrets: true, problem: 'no AI is set up' }), /^Not checked yet.*no AI is set up.*Only admins see the passwords and tokens in this report\..*Write in full and check$/);
+
+  // A text of a person is replaced only after a question.
+  const own = await page({ at: '/findings/5', items: [finding({ platform: '', report_md: text, writeup: { ...writeup, own: true } })], answers: asks('check') });
+  assert.equal(own.text('[data-fx="copy"]'), 'Copy report');
+  own.confirm = false;
+  await own.click('[data-fx="rewrite"]');
+  assert.equal(own.asked.length, 1);
+  assert.equal(own.sent('POST').length, 0);
+  await own.click('[data-fx="check"]');
+  assert.deepEqual(own.sent('POST')[0][1], { action: 'check' });
+  assert.equal(own.text('.fx-ready'), 'Checking the report…');
+});
+
+test('an opened readiness line stays open, and a report that did not change is left alone', async () => {
+  const f = finding({ report_md: '# T', writeup: { checked: true, verdict: 'NEEDS FIXES', major: [{ issue: 'x' }] } });
+  const p = await page({ at: '/findings/5', items: [f] });
+  p.$('.fx-ready').open = true;
+  await p.click('.fx-md'); // to mark or read the text below
+  assert.equal(p.$('.fx-ready').open, true);
+
+  Object.assign(f, { writeup: { state: 'running', ask: 'check' } });
+  const run = await page({ at: '/findings/5', items: [f] });
+  const shown = run.$('.fx-md');
+  await run.timers.filter((t) => t.ms === 4000).at(-1).fn();
+  assert.equal(run.$('.fx-md'), shown);
 });
 
 test('Markdown becomes headings, lists, code, tables and links', async () => {
@@ -577,7 +840,7 @@ test('comments are added and deleted, an unsent one is kept', async () => {
 
 test('the menu of a finding: Discord, its scan or hunt, sharing and deleting', async () => {
   const p = await page({ at: '/findings/5', items: [finding({ scan_id: 's1', collab: { collaborators: [{ name: 'mia', split: 40 }] } })], answers: { 'POST /api/findings/5/notify': new Error('no findings webhook configured') } });
-  assert.deepEqual(p.$$('#fx-panel .eg-menu-item').map((e) => e.textContent), ['Open scan', 'Share with a collaborator', 'Delete']);
+  assert.deepEqual(p.$$('#fx-panel .eg-menu-item').map((e) => e.textContent), ['Copy link', 'Copy ID', 'Open scan', 'Share with a collaborator', 'Delete']);
   await p.click('[data-fx="discord"]');
   assert.equal(p.toasts.at(-1), 'error | Not sent | no findings webhook configured');
   await p.click('[data-fx="scan"]');
@@ -594,12 +857,24 @@ test('the menu of a finding: Discord, its scan or hunt, sharing and deleting', a
 
   const notes = 'Found by AutoAR Hunt (hunt 3)\nOpen in AutoAR Hunt: /hunts/function/findings/detail/?id=12\n\nText';
   const hunt = await page({ at: '/findings/5', items: [finding({ scan_id: 's1', notes })] });
-  assert.equal(hunt.$$('#fx-panel .eg-menu-item')[0].textContent, 'Open in hunt');
+  assert.equal(hunt.$$('#fx-panel .eg-menu-item')[2].textContent, 'Open in hunt');
   assert.doesNotMatch(hunt.text('#fx-report'), /Open in AutoAR Hunt/);
   await hunt.click('[data-fx="hunt"]');
   assert.equal(hunt.went.at(-1), 'hunt /function/findings/detail/?id=12');
   const odd = await page({ at: '/findings/5', items: [finding({ notes: notes.replace('/hunts/function', '//evil.example/function') })] });
-  assert.deepEqual(odd.$$('#fx-panel .eg-menu-item').map((e) => e.textContent), ['Share with a collaborator', 'Delete']);
+  assert.deepEqual(odd.$$('#fx-panel .eg-menu-item').map((e) => e.textContent), ['Copy link', 'Copy ID', 'Share with a collaborator', 'Delete']);
+});
+
+test('the link and the number of a finding are copied, and shown when the browser refuses', async () => {
+  const p = await page({ at: '/findings/5' });
+  await p.click('[data-fx="copy-link"]');
+  await p.click('[data-fx="copy-id"]');
+  await p.click('[data-fx-row="5"] [data-fx-copy="5"]');
+  assert.deepEqual(p.went, ['copy https://autoar.example.com/findings/5', 'copy 5', 'copy 5']); // and no row opened
+  assert.equal(p.toasts.at(-1), 'success | Copied | 5');
+  p.window.copyToClipboard = async () => { throw new Error('not allowed'); };
+  await p.click('[data-fx="copy-link"]');
+  assert.equal(p.asked.at(-1), 'Copy this: https://autoar.example.com/findings/5');
 });
 
 test('Add finding, Import scan, Bulk add and Sync reports send what was filled in', async () => {
@@ -613,7 +888,7 @@ test('Add finding, Import scan, Bulk add and Sync reports send what was filled i
   assert.ok(p.$('#view-findings').inert);
   p.fill({ title: ' SSRF ', host: 'https://app.example.com/x', program: 'h1 acme', severity: 'high', text: 'What I saw' });
   await p.submit();
-  assert.equal(p.text('.ff-err'), 'Reportable, High and Critical need proof: write what you found in the report and save it.');
+  assert.equal(p.text('.ff-err'), 'Confirmed, High and Critical need proof: write what you found in the report and save it.');
   refuse = false;
   await p.submit();
   assert.deepEqual(p.sent('POST /api/findings').at(-1)[1], { title: 'SSRF', host: 'app.example.com', platform: 'h1', program: 'acme', severity: 'high', status: 'discovered', source: 'manual', notes: 'What I saw', evidence: 'What I saw' });
@@ -628,7 +903,7 @@ test('Add finding, Import scan, Bulk add and Sync reports send what was filled i
   p.fill({ scan: 'scan-1' });
   await p.submit();
   assert.deepEqual(p.sent('POST /api/findings/import-scan')[0][1], { scan_id: 'scan-1', include_info: false });
-  assert.equal(p.text('#fx-scope'), 'Scan scan-1');
+  assert.equal(p.text('#fx-tags'), 'Scan scan-1');
 
   await p.click('[data-fx="bulk"]');
   p.fill({ text: '# One\n…', program: 'h1 acme' });
@@ -650,7 +925,7 @@ test('Add finding, Import scan, Bulk add and Sync reports send what was filled i
 
   await p.click('[data-fx="sync"]');
   assert.equal(p.toasts.at(-1), 'success | Reports synced | 2 new, 5 updated');
-  assert.equal(p.lists().at(-1).stage, 'reported');
+  assert.equal(p.lists().at(-1).report_state, 'submitted,accepted,rejected,duplicate');
 });
 
 test('Collabs lists who shares what, can be narrowed to one person and sets the platform status', async () => {
@@ -671,12 +946,11 @@ test('the page has the few things that were asked for and none of the old ones',
   const all = finding({ ai: { verdict: 'likely', confidence: 90, reason: 'because', model: 'm', provider: 'p' }, validation: { verdict: 'confirmed' }, cve: 'CVE-2026-1', cvss: 8, source: 'scan:s1', owner: 'mia',
     poc_ref: 'https://poc.example.com', remind_at: 1766361600, last_seen: 1766361600, report_md: 'Text', scan_id: 's1', module: 'nuclei', template_id: 't', collab: { bounty: 900 } });
   const p = await page({ at: '/findings/5', items: [all] });
-  assert.deepEqual(p.$$('.fx-tbl .eg-th').map((e) => e.textContent.replace(/[↓↑]/, '')), ['', 'Finding', 'Host', 'Severity', 'Status', 'Program', 'Report link', 'Added']);
   assert.deepEqual(p.$$('#fx-panel h3').map((e) => e.textContent), ['Report', 'Comments']);
-  assert.deepEqual(p.$$('.fx-fields span').map((e) => e.textContent).filter((t) => /^[A-Z][a-z]+( link)?$/.test(t)), ['Status', 'Severity', 'Program', 'Host', 'Report link']);
-  assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter(Boolean), ['Send to Discord', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy', 'Edit', 'Comment']);
+  assert.deepEqual(p.$$('.fx-fields span').map((e) => e.textContent).filter((t) => /^[A-Z][a-z]+( link)?$/.test(t)), ['Status', 'Report', 'Severity', 'Program', 'Host', 'Report link']);
+  assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter(Boolean), ['Send to Discord', 'Copy link', 'Copy ID', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy for HackerOne', 'Edit', 'Comment']);
   const words = /\b(submit\b|agent|validat|AI\b|verdict|evidence|traffic|track|source|reference|model|re-?check|remind|owner|PoC|seen|CVE|CVSS|fix PR|bounty|confidence)/i;
-  assert.doesNotMatch(p.$('#view-findings').textContent.replace('Submissions', ''), words);
+  assert.doesNotMatch(p.$('#view-findings').textContent.replace(/Submissions|Ready to submit/g, ''), words);
   for (const e of p.$('#view-findings').all()) assert.doesNotMatch([e.attrs.title, e.attrs.placeholder, e.attrs['aria-label']].join(' '), words);
   assert.doesNotMatch(read('pages/findings.js'), /isAdmin|_me\b/, 'members see the same page');
   assert.equal(p.window.triageScan, undefined);

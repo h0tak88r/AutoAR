@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -53,7 +52,7 @@ type CapturedExchange struct {
 // capture, not for archiving large downloads.
 const capturedBodyMax = 64 * 1024
 
-var capturedTrafficSchemaPG = []string{
+var capturedTrafficSchema = []string{
 	`CREATE TABLE IF NOT EXISTS captured_traffic (
 		id BIGSERIAL PRIMARY KEY,
 		created_at BIGINT NOT NULL DEFAULT 0,
@@ -78,61 +77,10 @@ var capturedTrafficSchemaPG = []string{
 	`CREATE INDEX IF NOT EXISTS idx_captured_traffic_host ON captured_traffic(host)`,
 }
 
-var capturedTrafficSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS captured_traffic (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		created_at BIGINT NOT NULL DEFAULT 0,
-		source TEXT NOT NULL DEFAULT '',
-		method TEXT NOT NULL DEFAULT '',
-		url TEXT NOT NULL DEFAULT '',
-		host TEXT NOT NULL DEFAULT '',
-		req_headers TEXT NOT NULL DEFAULT '',
-		req_body TEXT NOT NULL DEFAULT '',
-		status BIGINT NOT NULL DEFAULT 0,
-		resp_headers TEXT NOT NULL DEFAULT '',
-		resp_body TEXT NOT NULL DEFAULT '',
-		duration_ms BIGINT NOT NULL DEFAULT 0,
-		program TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		scan_id TEXT NOT NULL DEFAULT '',
-		fid BIGINT NOT NULL DEFAULT 0,
-		replay_of BIGINT NOT NULL DEFAULT 0,
-		note TEXT NOT NULL DEFAULT ''
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_captured_traffic_created ON captured_traffic(created_at)`,
-	`CREATE INDEX IF NOT EXISTS idx_captured_traffic_host ON captured_traffic(host)`,
-}
-
-var (
-	capturedTrafficMu      sync.Mutex
-	capturedTrafficReadyOn DB
-)
+var capturedTrafficReady lazyTables
 
 func capturedTrafficDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := capturedTrafficSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, capturedTrafficSchemaSQLite
-	default:
-		return nil, errors.New("captured traffic: unsupported backend")
-	}
-	capturedTrafficMu.Lock()
-	defer capturedTrafficMu.Unlock()
-	if capturedTrafficReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("captured traffic schema: %w", err)
-			}
-		}
-		capturedTrafficReadyOn = dbInstance
-	}
-	return c, nil
+	return capturedTrafficReady.open("captured traffic", capturedTrafficSchema)
 }
 
 const capturedTrafficCols = `id, created_at, source, method, url, host, req_headers, req_body, status, resp_headers, resp_body, duration_ms, program, platform, scan_id, fid, replay_of, note`

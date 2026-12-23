@@ -286,7 +286,7 @@ func TestCVERadarDropsFlagged(t *testing.T) {
 		t.Fatal("no flags: nothing dropped")
 	}
 
-	withTestSQLite(t)
+	withTestDB(t)
 	trackCVE(t, "CVE-2026-9305", "Network", 9.8)
 	trackCVE(t, "CVE-2026-9306", "Network", 9.8)
 	if _, err := db.FlagCVE("CVE-2026-9306", db.CVEFlagFalsePositive, "fake PoC", "tester"); err != nil {

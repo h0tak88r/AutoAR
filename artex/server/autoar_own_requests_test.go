@@ -89,8 +89,8 @@ func TestOwnRequestsKeepToTheRules(t *testing.T) {
 		Refused: func(context.Context, time.Time, string) string { return "" },
 	})
 	t.Cleanup(func() { agent.SetNetworkGuard(nil) })
-	for source, note := range map[string]string{"user": "account tenantA1b2c3d4e5f6", "agent": "account tenantC1b2c3d4e5f6"} {
-		if _, err := g.m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "app.example", Username: source, Password: "x", Note: note, Source: source}); err != nil {
+	for _, c := range [][3]string{{"maya", "user", "account tenantA1b2c3d4e5f6"}, {"maya", "agent", "account tenantC1b2c3d4e5f6"}, {"found", "agent", "account tenantC1b2c3d4e5f6"}} {
+		if _, err := g.m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "app.example", Username: c[0], Password: "x", Source: c[1], Note: c[2]}); err != nil {
 			t.Fatal(err)
 		}
 	}

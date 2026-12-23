@@ -13,13 +13,14 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // withSubmissionFakes points every platform at fakes and returns the
 // state changes the sync announced.
 func withSubmissionFakes(t *testing.T, h1, ywh http.HandlerFunc, accts map[string][]accounts.Account) *[]db.SubmissionChange {
 	t.Helper()
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	h1Srv := httptest.NewServer(h1)
 	ywhSrv := httptest.NewServer(ywh)
 	t.Cleanup(h1Srv.Close)
@@ -78,9 +79,24 @@ func TestSubmissionsSyncAllPlatforms(t *testing.T) {
 		return []bugcrowd.Engagement{{ID: "e1", Code: "example-bc", Name: "Example BC"}}, nil
 	}
 
+	finding := &db.Finding{Title: "IDOR", Severity: "low", Status: "submitted", Platform: "h1", ReportRef: "https://hackerone.com/reports/101"}
+	if err := db.CreateFinding(finding); err != nil {
+		t.Fatal(err)
+	}
+	answered := func(answer, report string) {
+		t.Helper()
+		f, err := db.GetFinding(finding.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attachCollabs(f); f.ReportState != report || f.Collab == nil || f.Collab.PlatformStatus != answer {
+			t.Errorf("the finding with that report is %s, %+v; want %s, %s", f.ReportState, f.Collab, report, answer)
+		}
+	}
 	if !runSubmissionsSync() {
 		t.Fatal("sync did not run")
 	}
+	answered("triaged", "accepted")
 	rows, err := db.ListPlatformSubmissions()
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("rows = %+v, %v; want h1, bc and ywh (the 0%% share account is not read)", rows, err)
@@ -105,10 +121,11 @@ func TestSubmissionsSyncAllPlatforms(t *testing.T) {
 
 	// The report moves on HackerOne: one announced change; the YesWeHack
 	// login is reused, not repeated.
-	h1State = "resolved"
+	h1State = "informative"
 	runSubmissionsSync()
-	if len(*changes) != 1 || (*changes)[0].From != "triaged" || (*changes)[0].Submission.State != "resolved" {
-		t.Fatalf("changes = %+v, want h1 triaged -> resolved", *changes)
+	answered("informative", "rejected")
+	if len(*changes) != 1 || (*changes)[0].From != "triaged" || (*changes)[0].Submission.State != "informative" {
+		t.Fatalf("changes = %+v, want h1 triaged -> informative", *changes)
 	}
 	if ywhCalls != 2 {
 		t.Errorf("ywh calls = %d, want one page per sync", ywhCalls)

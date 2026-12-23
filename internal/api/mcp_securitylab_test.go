@@ -167,7 +167,7 @@ func TestFofaDorkSubstitutesTheTarget(t *testing.T) {
 		}
 	}
 	if fofa == nil {
-		t.Skip("no fofa dork in the database")
+		t.Fatal("no fofa dork in the list")
 	}
 	if fofa.B64Query == "" {
 		t.Fatal("fofa dork has no b64query — the base64 is baked in again, so {T} can never be substituted")
@@ -298,7 +298,7 @@ func chdirRepoRoot(t *testing.T) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			t.Skip("module root not found")
+			t.Fatal("module root not found")
 		}
 		dir = parent
 	}
@@ -370,7 +370,7 @@ func TestTakeoverFingerprintsReportsMissingData(t *testing.T) {
 // An unseeded table must say so rather than return an empty list that reads
 // like a search miss — the catalog is seeded at API start-up, not on demand.
 func TestKeyhackSearchExplainsAnEmptyCatalog(t *testing.T) {
-	setupCredsTestDB(t) // throwaway sqlite, schema applied, deliberately NOT seeded
+	setupCredsTestDB(t) // schema applied, deliberately NOT seeded
 
 	for _, args := range []map[string]any{{}, {"q": "slack"}} {
 		got := slCall(t, "keyhack_search", args)

@@ -51,7 +51,7 @@ func dm(id int64, source, handle, entry string, in bool) db.CatalogDomainMatch {
 }
 
 func TestResolveHostProgram(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	fakeCatalog(t, map[string][]db.CatalogDomainMatch{
 		"*.acme.com":       {dm(1, "h1", "acme", "*.acme.com", true)},
 		"legacy.acme.com":  {dm(1, "h1", "acme", "legacy.acme.com", false)},
@@ -93,7 +93,7 @@ func TestResolveHostProgram(t *testing.T) {
 }
 
 func TestProgramLookupRootFallback(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	fakeCatalog(t, nil, []db.CatalogProgram{{ID: 1, Source: "h1", Handle: "aliexpress", Company: "AliExpress", OffersBounty: true}})
 	r := findingsRouter()
 	r.GET("/api/assets/program-lookup", apiProgramLookup)
@@ -113,7 +113,7 @@ func TestProgramLookupRootFallback(t *testing.T) {
 }
 
 func TestProgramLookupShowsAccounts(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	if _, err := db.UpsertCatalogProgram(db.CatalogProgram{Source: "h1", Handle: "datagrail", Company: "Datagrail",
 		URL: "https://hackerone.com/datagrail", OffersBounty: true}); err != nil {
 		t.Fatal(err)
@@ -140,7 +140,7 @@ func TestProgramLookupShowsAccounts(t *testing.T) {
 }
 
 func TestFindingProgramBackfill(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	fakeCatalog(t, map[string][]db.CatalogDomainMatch{
 		"aliexpress.com": {dm(2, "h1", "alibaba", "aliexpress.com", true)},
 	}, nil)
@@ -169,7 +169,7 @@ func TestFindingProgramBackfill(t *testing.T) {
 }
 
 func TestAttachProgramURLs(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, p := range []db.CatalogProgram{
 		{Source: "h1", Handle: "alibaba", URL: "https://hackerone.com/alibaba"},
 		{Source: "as93", Handle: "alibaba", URL: "https://security.alibaba.com/"},

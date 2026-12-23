@@ -1,30 +1,11 @@
 package db
 
 import (
-	"path/filepath"
 	"testing"
 )
 
-func mcpStoreSQLite(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "mcp.db"))
-	SetDB(nil)
-	t.Cleanup(func() {
-		Close()
-		SetDB(nil)
-	})
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMCPServerStore(t *testing.T) {
-	mcpStoreSQLite(t)
+	testDB(t)
 
 	// Insert a remote server with a secret reference (stored verbatim).
 	saved, err := UpsertMCPServer(MCPServer{
@@ -111,7 +92,7 @@ func TestMCPServerStore(t *testing.T) {
 // silently disable a server the operator has turned on. Enable/disable is only
 // SetMCPServerEnabled's job.
 func TestMCPServerUpsertPreservesEnabled(t *testing.T) {
-	mcpStoreSQLite(t)
+	testDB(t)
 
 	saved, err := UpsertMCPServer(MCPServer{Name: "asm", Transport: "remote", URL: "https://asm.example.com/mcp"})
 	if err != nil {
@@ -148,7 +129,7 @@ func TestMCPServerUpsertPreservesEnabled(t *testing.T) {
 }
 
 func TestMCPServerValidation(t *testing.T) {
-	mcpStoreSQLite(t)
+	testDB(t)
 	if _, err := UpsertMCPServer(MCPServer{Name: "", Transport: "remote", URL: "x"}); err == nil {
 		t.Error("empty name should fail")
 	}

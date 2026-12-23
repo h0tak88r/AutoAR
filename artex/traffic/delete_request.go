@@ -39,6 +39,8 @@ var (
 	// Parameters that reach further than the ids beside them.
 	moreKeyRe   = regexp.MustCompile(`(?i)^(?:select|delete|remove|apply)?[-_]?all(?:[-_](?:items|pages|records|rows|users))?$`)
 	exceptKeyRe = regexp.MustCompile(`(?i)^(?:exclud|except)|^(?:not|neq?|nin|gte?|lte?)$|^[$_](?:not|neq?|not_?in|nin|gte?|lte?|i?like|regex)$`)
+	// Fields whose value belongs to one thing only: the target may take it for one that is there.
+	refRe = regexp.MustCompile(`^(?:identifier|slug|key|code|handle|filename|email|username|login)$`)
 	// Words in front of what an account has for itself, and not of a thing that has a name.
 	settingRe = regexp.MustCompile(`(?i)^(?:account|billing|payments?|security|auth|oauth2?|connect|settings|preferences|integrations|features|notifications|providers|permissions|options|apps|plugins|modules|services|extensions|addons)$`)
 
@@ -164,17 +166,23 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 			}
 		}
 		d := deletion{what: describe(method, u), path: withoutVerbs(segs), ids: append(idParams(params), marked...), bad: bad, soft: !hard, tenants: x.tenants}
+		if hard || soft {
+			d.tenants = slices.Concat(d.tenants, placesOf(params))
+		}
 		if n := len(d.path); n > 0 { // POST /orders action=cancel&order=42, but not a coupon of the own cart
 			noun := kindOf(fileNameRe.ReplaceAllString(d.path[n-1], ""))
 			place, _ := ownPlace(d.path)
 			for _, p := range params {
-				if _, ok := idKind(p.key); !ok && kindOf(p.key) == noun && looksLikeID(p.value) && (place != "cart" || formOf(p.value) != "") {
+				if _, ok := idKind(p.key); !ok && kindOf(p.key) == noun && (looksLikeID(p.value) || hard && isOn(p.value) && p.value != "true") && (place != "cart" || formOf(p.value) != "") {
 					d.ids = append(d.ids, param{p.key + "_id", p.value})
 				}
 			}
 		}
-		if odd {
+		switch {
+		case odd:
 			d.bad = "its path can be read in more than one way"
+		case hard && x.file && d.bad == "":
+			d.bad = "its body is neither JSON nor a form, and may name more than the address does"
 		}
 		if hard || (soft || state && !(method == http.MethodPost && d.adds(top))) && d.names() || state && d.namesByID() {
 			out = append(out, d)
@@ -185,7 +193,7 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 			ids := slices.DeleteFunc(scalars(v, "id", 0), func(p param) bool { return !looksLikeID(p.value) })
 			segs, _ := segments(u)
 			if ids = idParams(ids); len(ids) > 0 {
-				out = append(out, deletion{what: describe(method, u), path: withoutVerbs(segs), ids: ids, tenants: x.tenants})
+				out = append(out, deletion{what: describe(method, u), path: withoutVerbs(segs), ids: ids, tenants: slices.Concat(x.tenants, placesOf(top))})
 			}
 		}
 	}
@@ -210,8 +218,16 @@ func (d deletion) adds(top []param) bool {
 	}
 	last := d.path[n-1]
 	return isPlural(last) && !looksLikeID(last) && !settingRe.MatchString(last) && !viewRe.MatchString(last) &&
-		(n == 1 || looksLikeID(d.path[n-2]) || !isPlural(d.path[n-2])) &&
-		slices.ContainsFunc(top, func(p param) bool { return namingRe.MatchString(plainKey(p.key)) && p.value != "" })
+		(n == 1 || looksLikeID(d.path[n-2]) || !isPlural(d.path[n-2]) && !tenantRe.MatchString(d.path[n-2])) && namesNew(top)
+}
+
+// namesNew reports the name of a thing that is not there yet. An address, or an
+// identifier without a number in it, can be somebody's: "prod_rule", and not "hunt_7f3a".
+func namesNew(top []param) bool {
+	return slices.ContainsFunc(top, func(p param) bool { return namingRe.MatchString(plainKey(p.key)) && p.value != "" }) &&
+		!slices.ContainsFunc(top, func(p param) bool {
+			return refRe.MatchString(plainKey(p.key)) && p.value != "" && (!looksLikeID(p.value) || strings.Contains(p.value, "@"))
+		})
 }
 
 // names reports whether the request says which thing it ends. "Cancel my
@@ -421,7 +437,7 @@ func idKind(key string) (kind string, ok bool) {
 		key = key[:i] // ids[], ids[0]
 	}
 	switch strings.ToLower(key) {
-	case "", "id", "ids", "_id", "uuid", "uuids", "guid", "identifier", "slug", "key", "keys", "name", "code":
+	case "", "id", "ids", "_id", "uuid", "uuids", "guid", "identifier", "identifiers", "slug", "slugs", "key", "keys", "name", "names", "code", "codes":
 		return "", true
 	case "user", "username", "login", "email", "account", "item", "items", "file", "filename", "path", "url":
 		return kindOf(key), true
@@ -430,6 +446,11 @@ func idKind(key string) (kind string, ok bool) {
 	}
 	for _, end := range []string{"_ids", "-ids", "Ids", "IDs", "_id", "-id", "Id", "ID", "_uuid", "Uuid"} {
 		if k, ok := strings.CutSuffix(key, end); ok {
+			return kindOf(k), true
+		}
+	}
+	for _, end := range []string{"Identifier", "_identifier", "Ref", "_ref"} {
+		if k, ok := strings.CutSuffix(strings.TrimSuffix(key, "s"), end); ok && !isPlaceKey(key) && !senderRe.MatchString(plainKey(k)) {
 			return kindOf(k), true
 		}
 	}
@@ -450,23 +471,32 @@ func idParams(ps []param) []param {
 	return out
 }
 
-// tenantRe finds the headers that say in which workspace a request works.
-var tenantRe = regexp.MustCompile(`(?i)(?:^|-)(?:org|organi[sz]ation|tenant|workspace|team|company|shop|store|project|account)(?:-(?:id|slug|name|key))?$`)
+// placeWords are the words for a workspace, or for a part of one.
+const placeWords = `(org|organi[sz]ation|tenant|workspace|team|company|shop|store|project|account)`
+
+var (
+	// tenantRe finds the headers that say in which workspace a request works.
+	tenantRe = regexp.MustCompile(`(?i)(?:^|-)` + placeWords + `(?:-?(?:id|slug|name|key|identifier))?$`)
+	// placeRe finds the parameters that do: org, workspace_id, projectKey, accountIdentifiers.
+	placeRe = regexp.MustCompile(`^x?` + placeWords + `(?:id|slug|name|key|identifier)?s?$`)
+	// Whoever sends the request gives itself or the request an identifier.
+	senderRe = regexp.MustCompile(`^(?:request|client|device|correlation|trace|idempotency)$`)
+)
 
 func tenantsOf(h http.Header) []param {
 	var out []param
 	for k, vs := range h {
-		if tenantRe.MatchString(k) {
+		if m := tenantRe.FindStringSubmatch(k); m != nil {
 			for _, v := range vs {
-				out = append(out, param{k, v})
+				out = append(out, param{"x-" + m[1], v})
 			}
 		}
 	}
 	return out
 }
 
-// placesOf returns the parameters such as accountIdentifier or projectIdentifier: they
-// say where the thing is that "identifier" names.
+// placesOf returns the parameters such as org or projectIdentifier: they say where the
+// thing is that "id" names.
 func placesOf(ps []param) []param {
 	var out []param
 	for _, p := range ps {
@@ -478,8 +508,8 @@ func placesOf(ps []param) []param {
 }
 
 func isPlaceKey(k string) bool {
-	k = plainKey(k)
-	return strings.HasSuffix(k, "identifier") && k != "identifier"
+	k, _, _ = strings.Cut(k, "[") // orgs[]
+	return placeRe.MatchString(plainKey(k))
 }
 
 // nested finds deletions inside a body: requests of a batch with the method
@@ -503,7 +533,7 @@ func nested(v any, key string, depth int) []deletion {
 						return append(out, deletion{what: "DELETE in a batch", bad: "its path cannot be read"})
 					}
 					sent := append(pairs(u.RawQuery), scalars(v["body"], "", 0)...)
-					d := deletion{what: describe("DELETE", u) + " in a batch", ids: idParams(sent), tenants: placesOf(sent)}
+					d := deletion{what: describe("DELETE", u) + " in a batch", ids: idParams(sent), tenants: placesOf(append(sent, scalars(v["headers"], "", 0)...))}
 					segs, odd := segments(u)
 					if d.path = withoutVerbs(segs); odd {
 						d.bad = "its path can be read in more than one way"
@@ -536,7 +566,8 @@ func rpcDeletes(u *url.URL, doc any) []deletion {
 		if m["jsonrpc"] == nil || !deleteNameRe.MatchString(name) && !endNameRe.MatchString(name) {
 			continue
 		}
-		d := deletion{what: clipName(name) + " at " + u.EscapedPath(), path: []string{name}, ids: idParams(scalars(m["params"], "id", 0)), soft: !deleteNameRe.MatchString(name)}
+		args := scalars(m["params"], "id", 0)
+		d := deletion{what: clipName(name) + " at " + u.EscapedPath(), path: []string{name}, ids: idParams(args), soft: !deleteNameRe.MatchString(name), tenants: placesOf(args)}
 		if !d.soft || len(d.ids) > 0 {
 			out = append(out, d)
 		}
@@ -551,10 +582,10 @@ func graphDeletes(u *url.URL, g *graphDoc) []deletion {
 	}
 	var out []deletion
 	for _, c := range g.calls {
-		d := deletion{what: "GraphQL " + clipName(c.name) + " at " + u.EscapedPath(), path: []string{c.name}, ids: idParams(c.args)}
+		d := deletion{what: "GraphQL " + clipName(c.name) + " at " + u.EscapedPath(), path: []string{c.name}, ids: idParams(c.args), tenants: placesOf(c.args)}
 		if d.soft = !graphDelRe.MatchString(c.name); d.soft {
 			if gone := slices.ContainsFunc(c.args, saysGone); gone {
-				d.path[0] = changeRe.ReplaceAllString(c.name, "$1")
+				d.path[0], d.tenants = changeRe.ReplaceAllString(c.name, "$1"), nil
 			} else if !endNameRe.MatchString(c.name) {
 				continue
 			}

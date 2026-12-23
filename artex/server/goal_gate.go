@@ -33,11 +33,11 @@ func goalGateCheck(goal string) error {
 		return nil
 	}
 	if utf8.RuneCountInString(g) < goalMinLen {
-		return errors.New("goal is too short to carry a testable objective (min 80 chars): name the target and what counts as success; add the literal marker [targetless] only for genuinely target-less analysis tasks")
+		return errors.New("goal is too short to carry a testable objective (min 80 chars): name the target and what counts as success; add the literal marker [targetless] only for genuinely target-less analysis hunts")
 	}
 	if goalURLRE.MatchString(g) || goalDomainRE.MatchString(g) ||
 		goalIPv4RE.MatchString(g) || goalLocalhostRE.MatchString(g) || goalPathRE.MatchString(g) {
 		return nil
 	}
-	return errors.New("goal names no target: include the URL/host/IP/path under test (or the literal marker [targetless] for target-less analysis tasks) so workers cannot be dispatched against an unrelated asset")
+	return errors.New("goal names no target: include the URL/host/IP/path under test (or the literal marker [targetless] for target-less analysis hunts) so workers cannot be dispatched against an unrelated asset")
 }

@@ -1,36 +1,8 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
-
-// The search box used to look at five columns, so a word living only in the
-// notes, the program, the scan id, the evidence or the AI's reason could not
-// be found at all. It now matches every text field.
-func TestFindingSearchAnyFieldSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "search.db"))
-	findingSearchContract(t)
-}
-
-// Prod runs Postgres, and the haystack is the one piece of this that is not
-// plain SQL: COALESCE over a LEFT JOIN, string concatenation with ||, and
-// LIKE ... ESCAPE. All three have to behave the same on both backends.
-func TestFindingSearchAnyFieldPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingSearchContract(t)
-	if c, _, err := findingDB(); err == nil {
-		_ = c.exec(`DELETE FROM findings`)
-		_ = c.exec(`DELETE FROM ai_triage`)
-	}
-}
 
 func searchIDs(t *testing.T, q string) map[int64]bool {
 	t.Helper()
@@ -45,21 +17,11 @@ func searchIDs(t *testing.T, q string) map[int64]bool {
 	return out
 }
 
-func findingSearchContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	if c, _, err := findingDB(); err == nil {
-		_ = c.exec(`DELETE FROM findings`)
-		_ = c.exec(`DELETE FROM ai_triage`)
-	}
+// The search box used to look at five columns, so a word living only in the
+// notes, the program, the scan id, the evidence or the AI's reason could not
+// be found at all. It now matches every text field.
+func TestFindingSearchAnyField(t *testing.T) {
+	testDB(t)
 
 	// Each finding hides the word "needle" in a different column, so a miss
 	// names the exact field the search stopped covering.

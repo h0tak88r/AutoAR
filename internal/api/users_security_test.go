@@ -140,6 +140,7 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 	// Admin-only: Settings, Money and stored secrets.
 	for _, rt := range []struct{ method, path string }{
 		{http.MethodGet, "/api/system/limits"},
+		{http.MethodGet, "/api/system/heap"},
 		{http.MethodPost, "/api/settings"},
 		{http.MethodGet, "/api/users"},
 		{http.MethodGet, "/api/credentials"},
@@ -179,6 +180,10 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 	}
 	if w := req(t, r, http.MethodGet, "/api/system/limits", adminTok, nil); w.Code != http.StatusOK {
 		t.Errorf("admin GET /api/system/limits = %d, want 200", w.Code)
+	}
+	w := req(t, r, http.MethodGet, "/api/system/heap", adminTok, nil)
+	if w.Code != http.StatusOK || !strings.HasPrefix(w.Body.String(), "\x1f\x8b") {
+		t.Errorf("admin GET /api/system/heap = %d (%d bytes), want 200 with a gzip-compressed profile", w.Code, w.Body.Len())
 	}
 }
 

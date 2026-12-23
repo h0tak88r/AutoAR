@@ -9,7 +9,7 @@ import (
 )
 
 func TestFindingReminderFlow(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	f := &db.Finding{Title: "nginx CVE", CVE: "CVE-2017-7529", Host: "h.example.com", Platform: "h1", Program: "acme",
 		Status: "drafted", FKey: "fk-rem"}
 	if err := db.CreateFinding(f); err != nil {

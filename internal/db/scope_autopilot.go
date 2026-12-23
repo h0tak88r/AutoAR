@@ -7,10 +7,7 @@ package db
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -48,31 +45,10 @@ type AutopilotRun struct {
 	UpdatedAt    int64  `json:"updated_at"`
 }
 
-var (
-	apMu      sync.Mutex
-	apReadyOn DB
-)
+var apReady lazyTables
 
 func autopilotDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	idCol := "id INTEGER PRIMARY KEY AUTOINCREMENT"
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c, idCol = pgTriage{p: d}, "id BIGSERIAL PRIMARY KEY"
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, errors.New("scope autopilot: unsupported backend")
-	}
-	apMu.Lock()
-	defer apMu.Unlock()
-	if apReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range []string{
+	return apReady.open("scope autopilot", []string{
 		`CREATE TABLE IF NOT EXISTS program_asset_snapshots (
 			program_key TEXT PRIMARY KEY,
 			assets TEXT NOT NULL DEFAULT '[]',
@@ -80,7 +56,7 @@ func autopilotDB() (triageConn, error) {
 			updated_at BIGINT NOT NULL DEFAULT 0
 		)`,
 		`CREATE TABLE IF NOT EXISTS scope_autopilot_runs (
-			` + idCol + `,
+			id BIGSERIAL PRIMARY KEY,
 			event_id TEXT NOT NULL DEFAULT '',
 			program_key TEXT NOT NULL DEFAULT '',
 			platform TEXT NOT NULL DEFAULT '',
@@ -107,13 +83,7 @@ func autopilotDB() (triageConn, error) {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_autopilot_status ON scope_autopilot_runs(status)`,
 		`CREATE INDEX IF NOT EXISTS idx_autopilot_event ON scope_autopilot_runs(event_id)`,
-	} {
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("scope autopilot schema: %w", err)
-		}
-	}
-	apReadyOn = dbInstance
-	return c, nil
+	})
 }
 
 // GetAssetSnapshot returns the stored asset list of a program (ok=false when

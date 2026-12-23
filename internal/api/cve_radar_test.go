@@ -225,7 +225,7 @@ func TestCVERadarAlertTextEscapes(t *testing.T) {
 }
 
 func TestCVERadarGHSAFetchFollowsCursorStopsAtFloor(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	now := time.Now().UTC()
 	adv := func(id string, age time.Duration) map[string]any {
 		return map[string]any{
@@ -268,7 +268,7 @@ func TestCVERadarGHSAFetchFollowsCursorStopsAtFloor(t *testing.T) {
 }
 
 func TestCVERadarGHSAFetchFirstPageFailure(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
@@ -290,7 +290,7 @@ func TestCVERadarGHSAFetchFirstPageFailure(t *testing.T) {
 // advanced past its stamp and it was permanently excluded. The 72h lookback
 // must admit it with a watermark only 15 minutes old.
 func TestCVERadarPollPicksUpLateVisibleGHSAAdvisory(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	nvd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"totalResults": 0, "vulnerabilities": []any{}})
 	}))

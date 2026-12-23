@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/projectdiscovery/goflags"
 	naaburesult "github.com/projectdiscovery/naabu/v2/pkg/result"
 	"github.com/projectdiscovery/naabu/v2/pkg/runner"
@@ -109,6 +110,7 @@ func ScanHosts(ctx context.Context, hosts []string, opt HostScanOptions) (*HostS
 
 	var mu sync.Mutex
 	found := make(map[string]PortOpen)
+	addresses := map[string][]string{}
 	onResult := func(hr *naaburesult.HostResult) {
 		if hr == nil {
 			return
@@ -122,6 +124,7 @@ func ScanHosts(ctx context.Context, hosts []string, opt HostScanOptions) (*HostS
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		addresses[host] = append(addresses[host], hr.IP)
 		for _, p := range hr.Ports {
 			if p == nil || p.Port <= 0 || p.Port > 65535 {
 				continue
@@ -151,6 +154,7 @@ func ScanHosts(ctx context.Context, hosts []string, opt HostScanOptions) (*HostS
 	defer r.Close()
 
 	runErr := r.RunEnumeration(ctx)
+	db.KeepAddresses(addresses)
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("naabu scan stopped: %w", ctx.Err())
 	}

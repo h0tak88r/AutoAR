@@ -109,8 +109,8 @@ func SetUserTokensValidAfter(id int64, unix int64) error {
 	return dbInstance.SetUserTokensValidAfter(id, unix)
 }
 
-// IsNoRows reports whether err means "no matching row" (SQLite or Postgres),
-// as opposed to a real database failure.
+// IsNoRows reports whether err means "no matching row", as opposed to a real
+// database failure.
 func IsNoRows(err error) bool {
 	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows)
 }

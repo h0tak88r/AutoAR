@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -158,4 +159,54 @@ func TestDeclaredAccountStaysDeclared(t *testing.T) {
 			t.Errorf("%s saved by %s: source %q %v, want %q", c.user, c.source, got.Source, err, c.want)
 		}
 	}
+}
+
+// The guard takes an id in the note of an account for a workspace of the hunt, but only when
+// a person wrote it. An agent does not replace that note, and what it writes is still known as
+// an agent's when AutoAR hands the account to the next hunt.
+func TestNotesOfAPersonStayApart(t *testing.T) {
+	g := newGateServer(t)
+	first, next := taskRef(t, g.newTask(t, db.TaskCreateOptions{})).TaskID, taskRef(t, g.newTask(t, db.TaskCreateOptions{})).TaskID
+	t.Cleanup(func() {
+		_, _ = g.m.pg.Exec(`DELETE FROM task_credential_history WHERE task_id IN ($1,$2)`, first, next)
+	})
+	save := func(task int64, user, source, note, want string) {
+		t.Helper()
+		got, err := g.m.pg.UpsertTaskCredential(task, db.TaskCredentialInput{Domain: "shop.acme.test", Username: user, Password: "x", Source: source, Note: note})
+		if err != nil || got.Note != want {
+			t.Errorf("%s saved by %s: note %q %v, want %q", user, source, got.Note, err, want)
+		}
+	}
+	trusted := func(task int64, want ...string) {
+		t.Helper()
+		got, err := g.m.pg.OperatorNotes(task)
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("trusted %q %v, want %q", got, err, want)
+		}
+	}
+	person := "Test account, role attacker. works in tenantA1\nsigned up by hand"
+	save(first, "maya", "user", person, person)
+	save(first, "maya", "agent", "works in tenantC1", person)
+	agents := "Saved by a hunt: made at /signup, works in tenantC2"
+	save(first, "found", "agent", "made at /signup,\nworks in tenantC2", agents)
+	save(first, "found", "user", "", agents)
+	trusted(first, "signed up by hand", "works in tenantA1")
+
+	// AutoAR puts what an agent wrote below the person's words, and an address it saved in front.
+	for user, note := range map[string]string{
+		"maya":  person + "\nSaved by a hunt: works in tenantC1",
+		"found": "Test account, role user, sign in at https://shop.acme.test/tenantC3/login. " + agents,
+		"other": "Test account, role user, sign in at https://shop.acme.test/tenantC3/login",
+	} {
+		save(next, user, "user", note, note)
+	}
+	trusted(next, "", "signed up by hand", "works in tenantA1")
+	// A hunt saved this one when its words had no mark yet.
+	if _, err := g.m.pg.Exec(`INSERT INTO task_credential_history (task_id, username, password, note) VALUES ($1, 'Old', '', $2)`, first, "made at /signup\nworks in tenantC4"); err != nil {
+		t.Fatal(err)
+	}
+	old := "Test account, role victim. made at /signup\nworks in tenantC4\nits account is tenantB1"
+	save(next, "old", "user", old, old)
+	trusted(next, "", "its account is tenantB1", "signed up by hand", "works in tenantA1")
 }

@@ -26,11 +26,7 @@ func InstanceCounts() (StateCounts, error) {
 		return StateCounts{}, err
 	}
 	// The findings table is made on first use, and a restore asks before that.
-	exists := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'findings'`
-	if _, ok := c.(pgTriage); ok {
-		exists = `SELECT COUNT(to_regclass('findings'))`
-	}
-	tables, err := count(exists)
+	tables, err := count(`SELECT COUNT(to_regclass('findings'))`)
 	if err != nil {
 		return StateCounts{}, err
 	}

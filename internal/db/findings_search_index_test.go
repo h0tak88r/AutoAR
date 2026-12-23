@@ -82,16 +82,10 @@ func TestSearchHaystackCoversEveryColumn(t *testing.T) {
 		if !strings.Contains(findingOwnHaystack, "f."+c+",") {
 			t.Errorf("findings column %q missing from the findings haystack", c)
 		}
-		if !strings.Contains(findingSearchHaystack, "f."+c+",") {
-			t.Errorf("findings column %q missing from the combined haystack", c)
-		}
 	}
 	for _, c := range triageSearchCols {
 		if !strings.Contains(triageOwnHaystack, "t2."+c+",") {
 			t.Errorf("ai_triage column %q missing from the triage haystack", c)
-		}
-		if !strings.Contains(findingSearchHaystack, "t."+c+",") {
-			t.Errorf("ai_triage column %q missing from the combined haystack", c)
 		}
 	}
 	for _, cols := range [][]string{findingSearchCols, triageSearchCols} {
@@ -115,7 +109,7 @@ func TestSearchHaystackCoversEveryColumn(t *testing.T) {
 // a whole SQL concatenation NULL, which would stop unreviewed findings from
 // matching anything at all.
 func TestSearchHaystackCoalescesEveryColumn(t *testing.T) {
-	for _, h := range []string{findingOwnHaystack, triageOwnHaystack, findingSearchHaystack, findingOwnHaystackDDL} {
+	for _, h := range []string{findingOwnHaystack, triageOwnHaystack, findingOwnHaystackDDL} {
 		if n := strings.Count(h, "COALESCE("); n != strings.Count(h, ",'')") {
 			t.Errorf("not every column is COALESCEd: %d COALESCE( vs %d ,'')\n%s", n, strings.Count(h, ",'')"), h)
 		}
@@ -126,46 +120,34 @@ func TestSearchHaystackCoalescesEveryColumn(t *testing.T) {
 }
 
 func TestSearchPlanClauseShapes(t *testing.T) {
-	// SQLite keeps the combined haystack: there is no trigram index to aim at.
-	sqlite := searchPlan{pg: false, terms: []string{"dji", "sso"}}
-	clauses, args := sqlite.termClauses()
-	if len(clauses) != 2 || len(args) != 2 {
-		t.Fatalf("sqlite: got %d clauses / %d args, want 2 / 2", len(clauses), len(args))
-	}
-	for _, c := range clauses {
-		if !strings.Contains(c, findingSearchHaystack) {
-			t.Error("sqlite clause does not use the combined haystack")
-		}
-	}
-
-	// Postgres, no term found in any review: the indexable half alone.
-	pgFast := searchPlan{pg: true, terms: []string{"dji"}, triageHits: [][]string{nil}}
-	clauses, args = pgFast.termClauses()
+	// No term found in any review: the indexable half alone.
+	fast := searchPlan{terms: []string{"dji"}, triageHits: [][]string{nil}}
+	clauses, args := fast.termClauses()
 	if len(clauses) != 1 || len(args) != 1 {
-		t.Fatalf("pg fast path: got %d clauses / %d args, want 1 / 1", len(clauses), len(args))
+		t.Fatalf("fast path: got %d clauses / %d args, want 1 / 1", len(clauses), len(args))
 	}
 	if strings.Contains(clauses[0], " OR ") {
-		t.Errorf("pg fast path must not OR anything in — that is what blocks the index: %s", clauses[0])
+		t.Errorf("fast path must not OR anything in — that is what blocks the index: %s", clauses[0])
 	}
 	if !strings.Contains(clauses[0], findingOwnHaystack) || strings.Contains(clauses[0], "t.verdict") {
-		t.Errorf("pg fast path should match the findings half only: %s", clauses[0])
+		t.Errorf("fast path should match the findings half only: %s", clauses[0])
 	}
 	if args[0] != "%dji%" {
 		t.Errorf("pattern = %v, want %%dji%%", args[0])
 	}
 
-	// Postgres, the term also appears in reviews: OR against resolved ids, so
+	// The term also appears in reviews: OR against resolved ids, so
 	// both sides stay indexed. A subquery here would force a scan.
-	pgOr := searchPlan{pg: true, terms: []string{"takeover"}, triageHits: [][]string{{"a", "b"}}}
-	clauses, args = pgOr.termClauses()
+	either := searchPlan{terms: []string{"takeover"}, triageHits: [][]string{{"a", "b"}}}
+	clauses, args = either.termClauses()
 	if len(clauses) != 1 || len(args) != 2 {
-		t.Fatalf("pg OR path: got %d clauses / %d args, want 1 / 2", len(clauses), len(args))
+		t.Fatalf("OR path: got %d clauses / %d args, want 1 / 2", len(clauses), len(args))
 	}
 	if !strings.Contains(clauses[0], "f.fkey = ANY(?)") {
-		t.Errorf("pg OR path must compare against a bound array: %s", clauses[0])
+		t.Errorf("OR path must compare against a bound array: %s", clauses[0])
 	}
 	if strings.Contains(clauses[0], "SELECT") {
-		t.Errorf("pg OR path must not embed a subquery: %s", clauses[0])
+		t.Errorf("OR path must not embed a subquery: %s", clauses[0])
 	}
 	if ids, ok := args[1].([]string); !ok || len(ids) != 2 {
 		t.Errorf("second arg = %#v, want the two resolved ids", args[1])
@@ -176,9 +158,8 @@ func TestSearchPlanClauseShapes(t *testing.T) {
 // counting placeholders, so the count per clause has to be right.
 func TestSearchPlanArgsMatchPlaceholders(t *testing.T) {
 	for _, p := range []searchPlan{
-		{pg: false, terms: []string{"a", "b", "c"}},
-		{pg: true, terms: []string{"a", "b"}, triageHits: [][]string{nil, {"x"}}},
-		{pg: true, terms: []string{"a", "b", "c"}, triageHits: [][]string{{"x"}, nil, {"y", "z"}}},
+		{terms: []string{"a", "b"}, triageHits: [][]string{nil, {"x"}}},
+		{terms: []string{"a", "b", "c"}, triageHits: [][]string{{"x"}, nil, {"y", "z"}}},
 	} {
 		clauses, args := p.termClauses()
 		total := 0
@@ -186,12 +167,12 @@ func TestSearchPlanArgsMatchPlaceholders(t *testing.T) {
 			total += strings.Count(c, "?")
 		}
 		if total != len(args) {
-			t.Errorf("pg=%v terms=%v: %d placeholders but %d args", p.pg, p.terms, total, len(args))
+			t.Errorf("terms=%v: %d placeholders but %d args", p.terms, total, len(args))
 		}
 	}
 
 	// An empty query contributes nothing.
-	clauses, args := searchPlan{pg: true}.termClauses()
+	clauses, args := searchPlan{}.termClauses()
 	if len(clauses) != 0 || len(args) != 0 {
 		t.Errorf("empty query produced %d clauses / %d args", len(clauses), len(args))
 	}

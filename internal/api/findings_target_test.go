@@ -39,7 +39,7 @@ func listFindings(t *testing.T, r http.Handler, query string) map[string]any {
 // GET /api/findings?target=… scopes the list to one hunted domain and
 // everything under it.
 func TestAPIFindingsTargetFilter(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedTargetFindings(t)
 	r := findingsRouter()
 
@@ -65,7 +65,7 @@ func TestAPIFindingsTargetFilter(t *testing.T) {
 
 // The MCP list_findings tool takes the same target.
 func TestMCPListFindingsTarget(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedTargetFindings(t)
 
 	var hasArg bool

@@ -896,7 +896,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       {/* Skill visibility */}
       <TabsContent value="skill" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <p className="text-muted-foreground mb-3 text-xs">{t("Check the Skills visible to this Agent.")}</p>
-        <div className="grid gap-2">
+        <div className="grid grid-cols-1 gap-2">
           {skills.map((s) => (
             <div key={s.name} className="flex items-center gap-2 rounded-md border p-2 text-sm">
               <Checkbox
@@ -905,7 +905,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
                 disabled={!admin || !agentFresh}
                 onCheckedChange={() => toggleVisibility("skill", s.name, s.name)}
               />
-              <span className="font-mono text-xs">{s.name}</span>
+              <span className="shrink-0 font-mono text-xs">{s.name}</span>
               {s.description && <span className="text-muted-foreground ms-auto truncate text-xs">{s.description}</span>}
             </div>
           ))}
@@ -922,7 +922,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       {/* Tools bindings */}
       <TabsContent value="tools" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <p className="text-muted-foreground mb-3 text-xs">{t("Check the built-in tools bound to this Agent.")}</p>
-        <div className="grid gap-2">
+        <div className="grid grid-cols-1 gap-2">
           {tools.map((tool) => {
             const isTraffic = TRAFFIC_TOOL_KEYS.has(tool.key);
             const gated = admin && isTraffic && !captureOn; // traffic tools need traffic capture on

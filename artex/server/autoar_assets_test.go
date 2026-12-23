@@ -207,7 +207,14 @@ func TestAutoARsHostsAreAssetsOfTheHunt(t *testing.T) {
 		}
 	}
 	// What an agent records too stays in the list, also when AutoAR heard of it later.
-	l.tool(id, "insert_assets", `{"assets":[{"type":"ip","ip":"198.51.100.9"},{"type":"subdomain","domain":"found.eu.ROOT"}]}`)
+	l.tool(id, "insert_assets", `{"assets":[{"type":"ip","ip":"198.51.100.9"},{"type":"subdomain","domain":"found.eu.ROOT"},{"type":"service","url":"https://found.eu.ROOT/","status_code":200}]}`)
+	// It finds what it has just recorded, and a hunt on something else does not.
+	if a := l.one(id, "service", "domain==found.eu.ROOT"); a.TaskSource != "agent" {
+		t.Errorf("%+v", a)
+	}
+	if _, us := l.hunt("", "subdomain", "us."+l.root); len(l.list(us, "", "domain=found.eu.ROOT")) != 0 {
+		t.Error("another hunt lists it")
+	}
 	l.add(id, `{"host":"found.eu.ROOT"}`)
 	if a, b := l.one(id, "ip", "ip==198.51.100.9"), l.one(id, "subdomain", "domain==found.eu.ROOT"); a.TaskSource != "agent" || b.TaskSource != "agent" || len(a.OpenPorts) != 2 {
 		t.Errorf("%+v %+v", a, b)
@@ -256,9 +263,16 @@ func TestAutoARsHostsKeepWhatHuntsFound(t *testing.T) {
 	if a := l.one(id, "subdomain", "domain==shop.ROOT AND record_type==A"); a.RecordValue[0] != "198.51.100.20" {
 		t.Errorf("%+v", a)
 	}
-	l.add(id, `{"host":"shop.ROOT","urls":[{"url":"https://shop.ROOT","status":200}]}`) // seen now
-	if shop = l.one(id, "service", "url==\"https://shop.ROOT\""); *shop.StatusCode != 200 || shop.PageTitle != "Sign in" {
+	// Also when AutoAR says that it saw something else since: the agents looked themselves.
+	l.add(id, `{"host":"shop.ROOT","urls":[{"url":"https://shop.ROOT","status":200,"title":"Old"}],"ips":["198.51.100.22"]}`) // seen now
+	if shop = l.one(id, "service", "url==\"https://shop.ROOT\""); *shop.StatusCode != 403 || shop.PageTitle != "Sign in" {
 		t.Errorf("%+v", shop)
+	}
+	// What only AutoAR knows follows AutoAR.
+	l.add(id, `{"host":"news.ROOT","seen_at":"2026-12-01T00:00:00Z","urls":[{"url":"https://news.ROOT","status":200,"title":"News"}]}`)
+	l.add(id, `{"host":"news.ROOT","urls":[{"url":"https://news.ROOT","status":503}]}`)
+	if news := l.one(id, "service", "url==\"https://news.ROOT\""); *news.StatusCode != 503 || news.PageTitle != "News" {
+		t.Errorf("%+v", news)
 	}
 }
 
@@ -324,6 +338,35 @@ func TestAutoARsHostsStartNothing(t *testing.T) {
 	}
 }
 
+// The check before a hunt finishes asks about the endpoints the hunt itself came across,
+// not about the list that AutoAR gave it.
+func TestAutoARsEndpointsAreNoGapOfTheHunt(t *testing.T) {
+	l := newAssetLab(t)
+	_, id := l.hunt("", "root_domain", l.root)
+	found := func() (urls []string) {
+		t.Helper()
+		list, err := l.m.assets.FoundInScope("endpoint", id, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range list {
+			urls = append(urls, a.URL)
+		}
+		return urls
+	}
+	l.add(id, `{"host":"a.ROOT","live":true,"endpoints":[{"method":"GET","url":"https://a.ROOT/orders/1"},{"method":"GET","url":"https://a.ROOT/items"}]}`)
+	if n := len(l.list(id, "endpoint", `domain="a.ROOT"`)); n != 2 {
+		t.Fatalf("the hunt sees %d endpoints", n)
+	}
+	if got := found(); len(got) != 0 {
+		t.Errorf("only AutoAR knows %q", got)
+	}
+	l.tool(id, "insert_assets", `{"assets":[{"type":"endpoint","method":"GET","url":"https://a.ROOT/items"}]}`)
+	if got := found(); len(got) != 1 || got[0] != "https://a."+l.root+"/items" {
+		t.Errorf("the hunt recorded one: %q", got)
+	}
+}
+
 // AutoAR reads what hunts recorded and never its own hosts, page by page, and misses nothing
 // that a slow transaction adds late.
 func TestAutoARReadsTheAssetsOfHunts(t *testing.T) {
@@ -373,6 +416,22 @@ func TestAutoARReadsTheAssetsOfHunts(t *testing.T) {
 {"type":"endpoint","method":"get","url":"https://shop.ROOT/api?x=1"},
 {"type":"ip","ip":"198.51.100.31","bound_domains":["shop.ROOT"],"open_ports":[{"port":26,"service":"unknown"},{"port":25,"service":"smtp"}]},
 {"type":"subdomain","domain":"*.ROOT"},{"type":"app","app_name":"acme-ROOT"}]}`)
+	// Before a hunt is deleted AutoAR does not wait for its newest assets.
+	atOnce, from := 0, start
+	for more := true; more; {
+		var page []db.AssetUpdate
+		if page, from, more, err = l.m.pg.AssetUpdates(t.Context(), from, 4, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range page {
+			if a.Root == l.root || strings.HasPrefix(a.Host, "198.51.100.") {
+				atOnce++
+			}
+		}
+	}
+	if atOnce != 10 {
+		t.Errorf("%d assets at once, want 10", atOnce)
+	}
 	time.Sleep(5200 * time.Millisecond)
 	if early, _ := read(start); len(early) != 0 {
 		t.Fatalf("read beyond a transaction that is still open: %+v", early)
@@ -417,7 +476,7 @@ func TestAutoARReadsTheAssetsOfHunts(t *testing.T) {
 	paged, after := 0, start
 	for more := true; more; {
 		var page []db.AssetUpdate
-		if page, after, more, err = l.m.pg.AssetUpdates(t.Context(), after, 3); err != nil || len(page) > 3 {
+		if page, after, more, err = l.m.pg.AssetUpdates(t.Context(), after, 3, false); err != nil || len(page) > 3 {
 			t.Fatal(err, len(page))
 		}
 		for _, a := range page {

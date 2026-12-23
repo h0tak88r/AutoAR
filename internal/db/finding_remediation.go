@@ -12,9 +12,7 @@ package db
 
 import (
 	"errors"
-	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -63,44 +61,10 @@ var findingRemediationSchema = []string{
 	)`,
 }
 
-// sqlite takes the same DDL (BIGINT PRIMARY KEY is accepted; no autoincrement
-// is wanted here — finding_id IS the key).
-var findingRemediationSchemaSQLite = findingRemediationSchema
-
-var (
-	frMu      sync.Mutex
-	frReadyOn DB
-)
+var frReady lazyTables
 
 func findingRemediationDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	_, isPG := dbInstance.(*PostgresDB)
-	schema := findingRemediationSchema
-	if !isPG {
-		schema = findingRemediationSchemaSQLite
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, errors.New("finding remediations: unsupported backend")
-	}
-	frMu.Lock()
-	defer frMu.Unlock()
-	if frReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("finding remediations schema: %w", err)
-			}
-		}
-		frReadyOn = dbInstance
-	}
-	return c, nil
+	return frReady.open("finding remediations", findingRemediationSchema)
 }
 
 const frCols = `finding_id, class, summary, patch, pr_state, repo, pr_url, created_by, created_at, updated_at`
@@ -135,7 +99,6 @@ func SaveFindingRemediation(rem *FindingRemediation) error {
 		rem.CreatedAt = now
 	}
 	rem.UpdatedAt = now
-	// Replace-in-place without relying on backend-specific upsert syntax.
 	if err := c.exec(`DELETE FROM finding_remediations WHERE finding_id = ?`, rem.FindingID); err != nil {
 		return err
 	}

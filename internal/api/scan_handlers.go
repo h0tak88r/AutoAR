@@ -1305,12 +1305,9 @@ var execCommand = exec.Command
 
 // runInProcessRescan re-runs an in-process scan (domain_run, subdomain_run, …)
 // using the correct Go module. command is the scan's stored Command string —
-// some scan types (nuclei) need extra parameters from it to replay. Returns the
-// new scan ID and true if the scan type is handled; returns "", false if the
-// scan type is not supported.
-func runInProcessRescan(scanType, target, command, createdBy string) (newScanID string, ok bool) {
-	newScanID = generateScanID(nil)
-	recordScanInitiator(newScanID, createdBy)
+// some scan types (nuclei) need extra parameters from it to replay. Returns false
+// if the scan type is not supported.
+func runInProcessRescan(newScanID, scanType, target, command string) bool {
 	st := strings.ToLower(strings.TrimSpace(scanType))
 	// Options recorded in the stored command are replayed, not dropped.
 	skipFFuf := commandFlag(command, "skip_ffuf")
@@ -1321,20 +1318,20 @@ func runInProcessRescan(scanType, target, command, createdBy string) (newScanID 
 			_, err := domainmod.RunDomain(domainmod.ScanOptions{Domain: target, SkipFFuf: skipFFuf})
 			return err
 		})
-		return newScanID, true
+		return true
 	case "subdomain_run":
 		cmd := inprocessCommand(scanType, target, boolOpt("skip_ffuf", skipFFuf))
 		go RunScanInProcessWithCommand(newScanID, scanType, target, cmd, func() error {
 			_, err := subdomainmod.RunSubdomainWithOptions(target, subdomainmod.RunOptions{SkipFFuf: skipFFuf})
 			return err
 		})
-		return newScanID, true
+		return true
 	case "mcp-discovery":
 		go RunScanInProcess(newScanID, "mcp-discovery", target, func() error {
 			_, err := mcpdiscovery.Run(mcpdiscovery.Options{Target: target, Threads: 15})
 			return err
 		})
-		return newScanID, true
+		return true
 	case "dns_cf1016", "dns-cf1016":
 		go RunScanInProcess(newScanID, "dns_cf1016", target, func() error {
 			clean := strings.TrimPrefix(strings.TrimPrefix(target, "https://"), "http://")
@@ -1371,21 +1368,21 @@ func runInProcessRescan(scanType, target, command, createdBy string) (newScanID 
 			})
 			return err
 		})
-		return newScanID, true
+		return true
 	case "firebase":
 		aggressive := commandFlag(command, "aggressive")
 		cmd := inprocessCommand("firebase", target, boolOpt("aggressive", aggressive))
 		go RunScanInProcessWithCommand(newScanID, "firebase", target, cmd, func() error {
 			return runFirebaseScan(target, aggressive)
 		})
-		return newScanID, true
+		return true
 	case "nuclei":
 		// Only plain global runs replay faithfully: a race pass targeted a capped,
 		// fingerprinted host list that is not stored, so runGlobalNucleiScan would
 		// turn it into a ~24h sweep of every live host (apiRescan explains why).
 		if isRacePassTarget(target) {
 			log.Printf("[rescan] nuclei race-pass scan cannot be replayed (host list not stored)")
-			return "", false
+			return false
 		}
 		// The template was stored in the command ("inprocess:nuclei target=…
 		// template=…") when the scan started; without it there is nothing to replay.
@@ -1395,7 +1392,7 @@ func runInProcessRescan(scanType, target, command, createdBy string) (newScanID 
 		}
 		if template == "" {
 			log.Printf("[rescan] nuclei scan %s has no template in its stored command — cannot rescan", target)
-			return "", false
+			return false
 		}
 		// Absolute paths are the per-scan persisted raw-YAML templates; if the file
 		// is gone the scan is not replayable. Relative values are template IDs/paths
@@ -1403,15 +1400,15 @@ func runInProcessRescan(scanType, target, command, createdBy string) (newScanID 
 		if filepath.IsAbs(template) {
 			if _, err := os.Stat(template); err != nil {
 				log.Printf("[rescan] nuclei template file %s no longer exists: %v", template, err)
-				return "", false
+				return false
 			}
 		}
 		go RunScanInProcessWithCommand(newScanID, "nuclei", target, command, func() error {
 			return runGlobalNucleiScan(newScanID, template)
 		})
-		return newScanID, true
+		return true
 	}
-	return "", false
+	return false
 }
 
 // isRacePassTarget reports whether a nuclei scan target is the race-pass label

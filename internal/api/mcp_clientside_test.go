@@ -76,7 +76,7 @@ func writeClientSideScan(t *testing.T, scanID string) {
 }
 
 func TestMCPClientSideResults(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	writeClientSideScan(t, "cs-1")
 
 	out := mcpOK(t, mcpCallTool("clientside_results", map[string]any{"scan_id": "cs-1"}))
@@ -130,7 +130,7 @@ func TestMCPClientSideResults(t *testing.T) {
 // Archives hold every build of a micro-frontend: one lead per file across
 // builds, framework runtime chunks below the app's own code, each secret once.
 func TestMCPClientSideResultsGroupsBuilds(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	dir := getScanResultsDir("cs-2")
 	_ = os.MkdirAll(dir, 0o755)
 	var rows []string

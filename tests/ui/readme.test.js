@@ -44,3 +44,13 @@ test('README local Markdown and HTML asset links resolve', () => {
     .filter((link) => !fs.existsSync(path.join(root, link)));
   assert.deepEqual(missing, [], `Missing README targets: ${missing.join(', ')}`);
 });
+
+test('the hunt engine gets every switch that env.example and its guide name', () => {
+  const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
+  const compose = read('docker-compose.yml');
+  const named = [...read('env.example').matchAll(/^# ((?:ARTEX|OTEL)_[A-Z0-9_]+)=/gm)].map((m) => m[1]);
+  // Without it an https:// proxy with a certificate of its own cannot be used.
+  assert.ok(named.includes('ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS') && read('docs/HUNT_ENGINE.md').includes('ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS'));
+  const lost = named.filter((name) => name !== 'ARTEX_JEPA_IMAGE' && !new RegExp(`^ +- ${name}(=|$)`, 'm').test(compose));
+  assert.deepEqual(lost, [], 'set in .env, but the container never sees it');
+});

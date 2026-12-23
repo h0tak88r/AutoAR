@@ -1,53 +1,12 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
-func TestBBPAccountMoneyShareSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "money_share.db"))
-	bbpAccountMoneyShareContract(t)
-}
-
-// Prod runs Postgres: the migration default, the scan column order and the
-// setter's not-found detection must hold there too.
-func TestBBPAccountMoneySharePostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	bbpAccountMoneyShareContract(t)
-}
-
-func bbpAccountMoneyShareContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	const label = "money-share-contract"
-	cleanup := func() {
-		rows, _ := ListBBPAccounts("ywh")
-		for _, r := range rows {
-			if r.Label == label {
-				_ = DeleteBBPAccount(r.ID)
-			}
-		}
-	}
-	cleanup()
-	t.Cleanup(cleanup)
-
-	account := BBPAccount{Platform: "ywh", Label: label, Email: "collab@example.test", Password: "pw", Enabled: true}
+func TestBBPAccountMoneyShare(t *testing.T) {
+	testDB(t)
+	account := BBPAccount{Platform: "ywh", Label: "collab", Email: "collab@example.test", Password: "pw", Enabled: true}
 	id, err := UpsertBBPAccount(account)
 	if err != nil {
 		t.Fatal(err)

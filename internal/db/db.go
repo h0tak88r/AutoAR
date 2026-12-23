@@ -58,8 +58,11 @@ func EnsureSchema() error {
 
 // Wait connects to the database and gives it up to limit to come up: after a reboot
 // of the server it starts at the same moment as AutoAR. A database that answers with
-// a refusal, such as a wrong password, is not waited for.
+// a refusal, such as a wrong password, is not waited for, nor is a wrong DB_TYPE.
 func Wait(limit time.Duration) error {
+	if err := CheckType(); err != nil {
+		return err
+	}
 	const startingUp = "57P03"
 	for start, told := time.Now(), false; ; time.Sleep(time.Second) {
 		err := Init()
@@ -74,7 +77,7 @@ func Wait(limit time.Duration) error {
 	}
 }
 
-// Init initializes the database connection based on DB_TYPE environment variable
+// Init connects to the PostgreSQL database that the DB_* environment variables name.
 func Init() error {
 	// Reuse a single pool / connection — calling Init() on every HTTP handler must not
 	// allocate new pools (Supabase and other hosts enforce max connections).
@@ -84,33 +87,30 @@ func Init() error {
 		return nil
 	}
 
-	dbType := getEnv("DB_TYPE", "postgresql")
+	if err := CheckType(); err != nil {
+		return err
+	}
+	pgDB := &PostgresDB{}
+	if err := pgDB.Init(); err != nil {
+		return err
+	}
+	dbInstance = pgDB
+	if os.Getenv("AUTOAR_SILENT") != "true" {
+		logger.GetLogger().Info("[INFO] Using PostgreSQL database")
+	}
+	return nil
+}
 
-	switch strings.ToLower(dbType) {
+// CheckType refuses a DB_TYPE that names another database than PostgreSQL. No later try
+// can heal that, so AutoAR does not start with it.
+func CheckType() error {
+	switch dbType := getEnv("DB_TYPE", "postgresql"); strings.ToLower(dbType) {
 	case "postgresql", "postgres":
-		pgDB := &PostgresDB{}
-		if err := pgDB.Init(); err != nil {
-			return err
-		}
-		dbInstance = pgDB
-		if os.Getenv("AUTOAR_SILENT") != "true" {
-			logger.GetLogger().Info("[INFO] Using PostgreSQL database")
-		}
 		return nil
-
 	case "sqlite", "sqlite3":
-		sqliteDB := &SQLiteDB{}
-		if err := sqliteDB.Init(); err != nil {
-			return err
-		}
-		dbInstance = sqliteDB
-		if os.Getenv("AUTOAR_SILENT") != "true" {
-			logger.GetLogger().Info("[INFO] Using SQLite database")
-		}
-		return nil
-
+		return errors.New("SQLite is no longer supported since AutoAR 7.3.0: set DB_TYPE=postgresql, and DB_HOST to the address of a PostgreSQL database")
 	default:
-		return fmt.Errorf("unsupported database type: %s (supported: postgresql, sqlite)", dbType)
+		return fmt.Errorf("unsupported database type: %s (supported: postgresql)", dbType)
 	}
 }
 
@@ -236,8 +236,7 @@ func LoadProgramScopes() (map[string]PersistedProgramScope, error) {
 
 // InsertKeyhackTemplate inserts or updates one keyhack validation template,
 // keyed on keyname. Restored for the catalog seeder (internal/api/keyhack_seed.go):
-// the backends have implemented this since the feature landed, but nothing
-// called it, so the table was always empty.
+// nothing called it, so the table was always empty.
 func InsertKeyhackTemplate(keyname, commandTemplate, method, url, header, body, notes, description string) error {
 	if dbInstance == nil {
 		if err := Init(); err != nil {
@@ -370,14 +369,14 @@ func ListLiveSubdomainURLs(domain string) ([]string, error) {
 	return out, nil
 }
 
-// ListAllSubdomainsPaginated returns a paginated global list of subdomains matching a search.
-func ListAllSubdomainsPaginated(search, techFilter, cnameFilter string, statusFilter int, liveOnly bool, limit, offset int) ([]GlobalSubdomain, int, error) {
+// ListAllSubdomainsPaginated returns one page of the subdomains of all domains.
+func ListAllSubdomainsPaginated(limit, offset int) ([]GlobalSubdomain, error) {
 	if dbInstance == nil {
 		if err := Init(); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	}
-	return dbInstance.ListAllSubdomainsPaginated(search, techFilter, cnameFilter, statusFilter, liveOnly, limit, offset)
+	return dbInstance.ListAllSubdomainsPaginated(limit, offset)
 }
 
 // UpdateSubdomainTech updates the technology stack string for a resolved subdomain
@@ -431,13 +430,20 @@ func CountSubdomains(domain string) (int, error) {
 }
 
 // DeleteDomain deletes a domain row (cascades subdomains, js_files), related scans + artifacts,
-// monitor history under that root, and the subdomain monitor target row when present.
+// monitor history under that root, its routes, scripts and addresses, and the subdomain
+// monitor target row when present.
 func DeleteDomain(domain string) error {
-	if dbInstance == nil {
-		if err := Init(); err != nil {
-			return err
-		}
+	if _, err := ensureAssetTables(); err != nil {
+		return err
 	}
+	if err := ensureHostPorts(); err != nil {
+		return err
+	}
+	if err := keepPrivateTargets(); err != nil {
+		return err
+	}
+	domainsMu.Lock()
+	defer domainsMu.Unlock()
 	if err := dbInstance.DeleteDomain(domain); err != nil {
 		return err
 	}
@@ -722,7 +728,7 @@ func CreateScan(scan *ScanRecord) error {
 var ErrScanNotResumable = errors.New("scan is not in a resumable state")
 
 // resumableScanStatusesSQL lists the (lowercase) statuses ReactivateScan may
-// re-open; shared by both dialects so they can't drift.
+// re-open.
 const resumableScanStatusesSQL = `'failed', 'timed_out', 'cancelled', 'stopped'`
 
 // ScanStatusQueued is a launched scan waiting for a free scan slot. The row is
@@ -897,6 +903,9 @@ func DeleteScan(scanID string) error {
 			return err
 		}
 	}
+	if err := keepPrivateTargets(); err != nil {
+		return err
+	}
 	if err := dbInstance.DeleteScan(scanID); err != nil {
 		return err
 	}
@@ -1048,7 +1057,10 @@ func UpsertJSMonitorFile(f JSMonitorFile) error {
 	if err := Init(); err != nil {
 		return err
 	}
-	return dbInstance.UpsertJSMonitorFile(f)
+	if err := dbInstance.UpsertJSMonitorFile(f); err != nil {
+		return err
+	}
+	return saveScriptFile(f)
 }
 
 func MarkJSMonitorFileSeen(id int64, status int) error {

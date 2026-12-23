@@ -110,11 +110,14 @@ WHERE n.kind='intent' AND n.state='paused' AND ($2::bigint=0 OR t.id=$2) ORDER B
 		return out, err
 	}
 	// The fingerprint stands for what the planner knew: checking again without news is
-	// the same question.
+	// the same question. A hunt that waits for a step a person paused asks once its last
+	// check is over, unless the step asks something itself: from then on nothing else would
+	// tell that it stands still.
 	waits, err := d.QueryContext(ctx, `SELECT t.id, t.name, p.reason, p.updated_at, left(p.fingerprint, 16) FROM planner_progress p
 JOIN tasks t ON t.exploration_id=p.exploration_id AND NOT t.paused AND t.deleted_at IS NULL AND t.archived_at IS NULL AND t.status NOT IN ('done','failed','timeout')
 WHERE p.state='waiting' AND ($1::bigint=0 OR t.id=$1) AND NOT EXISTS (SELECT 1 FROM exploration_nodes n
-  WHERE n.exploration_id=p.exploration_id AND n.kind='intent' AND n.state IN ('open','running','paused')) ORDER BY t.id LIMIT 200`, taskID)
+  WHERE n.exploration_id=p.exploration_id AND n.kind='intent' AND (n.state IN ('open','running') OR n.state='paused' AND (p.next_check_at IS NOT NULL
+    OR $2<>'' AND EXISTS (SELECT 1 FROM activity a WHERE a.exploration_id=n.exploration_id AND a.node_id=n.id AND starts_with(a.summary, $2))))) ORDER BY t.id LIMIT 200`, taskID, prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -268,4 +271,38 @@ func authField(a map[string]any, names ...string) string {
 		}
 	}
 	return ""
+}
+
+// AnswerFrame starts the summary of a tool's answer that is framed, so that an agent takes
+// it for data: the summary is the first line of the frame, not of the answer.
+const AnswerFrame = "<<<UNTRUSTED_OUTPUT "
+
+// FramedAnswers returns the start of the answers whose summary is only their frame.
+func (d *DB) FramedAnswers(ctx context.Context, items []Activity) (map[int64]string, error) {
+	var ids []int64
+	for _, a := range items {
+		if a.Kind == "tool_result" && strings.HasPrefix(a.Summary, AnswerFrame) {
+			ids = append(ids, a.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := d.QueryContext(ctx, `SELECT id, left(detail, 4000) FROM activity WHERE id=ANY($1) AND starts_with(detail, $2)`, ids, AnswerFrame)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var text string
+		if err := rows.Scan(&id, &text); err != nil {
+			return nil, err
+		}
+		if lines := strings.SplitN(text, "\n", 3); len(lines) == 3 { // the frame, what it means, the answer
+			out[id] = lines[2]
+		}
+	}
+	return out, rows.Err()
 }

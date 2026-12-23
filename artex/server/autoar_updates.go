@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -93,4 +94,27 @@ func openQuestions(ctx context.Context, pg *db.DB, taskID int64) ([]db.OperatorQ
 		questions[i].Question = q
 	}
 	return questions, err
+}
+
+// shownActivities prepares entries of the activity for a page: with the first line of a tool's
+// answer where only the frame around it was noted, and without what a member is not shown.
+func (s *Server) shownActivities(r *http.Request, taskID string, items []db.Activity) []db.Activity {
+	answers, err := s.m.pg.FramedAnswers(r.Context(), items)
+	if err != nil {
+		log.Printf("[activity] task=%s: the answers of tools: %v", taskID, err)
+	}
+	for i := range items {
+		if text, ok := answers[items[i].ID]; ok {
+			items[i].Summary = text
+		}
+	}
+	items = maskActivities(s.secretMasker(r, taskID), items)
+	for i := range items { // the cut can leave the start of a password: hide first, then cut
+		if _, ok := answers[items[i].ID]; ok {
+			text, _, _ := strings.Cut(items[i].Summary, "<<<END_UNTRUSTED_OUTPUT ")
+			line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+			items[i].Summary = preview(line, 200)
+		}
+	}
+	return items
 }

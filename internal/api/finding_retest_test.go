@@ -48,7 +48,7 @@ func TestDecideRetestVerdict(t *testing.T) {
 }
 
 func TestRetestFindingStillReproducible(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	useFakeRetestTarget(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("secret-token-ABC is still exposed"))
@@ -82,7 +82,7 @@ func TestRetestFindingStillReproducible(t *testing.T) {
 }
 
 func TestRetestFindingFixedAutoMoves(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	useFakeRetestTarget(t)
 	// The server no longer returns the matched token.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +118,7 @@ func TestRetestFindingFixedAutoMoves(t *testing.T) {
 // A fixed verdict on an already-filed finding records the retest but does not
 // rewrite its status.
 func TestRetestFindingFixedKeepsFiledStatus(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	useFakeRetestTarget(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("not found"))
@@ -142,7 +142,7 @@ func TestRetestFindingFixedKeepsFiledStatus(t *testing.T) {
 }
 
 func TestRetestFindingCannotConfirm(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	useFakeRetestTarget(t)
 
 	// No replayable request and no matched URL -> cannot confirm, no attempts.
@@ -180,7 +180,7 @@ func TestRetestFindingCannotConfirm(t *testing.T) {
 
 // The retester replays a POST captured as a curl, matching the stored status.
 func TestRetestFindingReplaysCurl(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	useFakeRetestTarget(t)
 	var gotMethod string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -209,7 +209,7 @@ func TestRetestFindingReplaysCurl(t *testing.T) {
 // PoC-gated severity at the create/transition entry points: High/Critical or
 // reportable without a PoC is refused; with evidence it is allowed.
 func TestPoCGateThroughHandlers(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 
 	// MCP create_finding, critical, no evidence -> blocked.
 	if res := mcpCallTool("create_finding", map[string]any{"title": "theoretical crit", "severity": "critical", "host": "x.example.com"}); res["isError"] != true {

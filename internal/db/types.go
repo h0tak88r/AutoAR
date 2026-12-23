@@ -55,10 +55,8 @@ type DB interface {
 	ListSubdomains(domain string) ([]string, error)
 	// ListSubdomainsWithStatus returns all subdomains with their status codes for a given domain
 	ListSubdomainsWithStatus(domain string) ([]SubdomainStatus, error)
-	// ListAllSubdomainsPaginated returns a paginated global list of subdomains matching a search and filters.
-	// statusFilter is 0 for any, a single digit 2-5 to match an HTTP status class (2xx-5xx), or a full code for an exact match.
-	// liveOnly restricts results to subdomains with is_live set.
-	ListAllSubdomainsPaginated(search, techFilter, cnameFilter string, statusFilter int, liveOnly bool, limit, offset int) ([]GlobalSubdomain, int, error)
+	// ListAllSubdomainsPaginated returns one page of the subdomains of all domains.
+	ListAllSubdomainsPaginated(limit, offset int) ([]GlobalSubdomain, error)
 
 	// UpdateSubdomainTech updates the technology stack string for a resolved subdomain
 	UpdateSubdomainTech(domain, subdomain, techs string) error
@@ -541,6 +539,10 @@ type SubdomainStatus struct {
 	IsLive      bool   `json:"is_live"`
 	Techs       string `json:"techs,omitempty"`
 	CNAMEs      string `json:"cnames,omitempty"`
+	Source      string `json:"source,omitempty"` // "hunt": a hunt found the name
+	// SeenBy is "hunt" while what is known about the host answering is a hunt's word:
+	// AutoAR itself has not looked, or had no answer.
+	SeenBy string `json:"-"`
 	// Host is the scheme-prefixed probed URL (https://sub.domain.com) for display
 	// and export. It is computed from the probe results via BestURL, not stored —
 	// the subdomain column stays a bare hostname (the unique dedup key). Populated

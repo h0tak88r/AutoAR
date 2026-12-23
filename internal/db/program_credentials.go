@@ -14,8 +14,6 @@ package db
 
 import (
 	"errors"
-	"fmt"
-	"sync"
 	"time"
 )
 
@@ -58,7 +56,7 @@ type CredentialWatch struct {
 	CreatedAt   int64  `json:"created_at"`
 }
 
-var progCredSchemaPG = []string{
+var progCredSchema = []string{
 	`CREATE TABLE IF NOT EXISTS program_credentials (
 		id BIGSERIAL PRIMARY KEY,
 		platform TEXT NOT NULL DEFAULT '',
@@ -98,78 +96,10 @@ var progCredSchemaPG = []string{
 	)`,
 }
 
-// SQLite: INTEGER PRIMARY KEY AUTOINCREMENT; auto_claim stored 0/1 on both
-// backends so there's no bool/int scan mismatch between PG and modernc SQLite.
-var progCredSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS program_credentials (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		platform TEXT NOT NULL DEFAULT '',
-		program_slug TEXT NOT NULL DEFAULT '',
-		program_title TEXT NOT NULL DEFAULT '',
-		account_id BIGINT NOT NULL DEFAULT 0,
-		account_label TEXT NOT NULL DEFAULT '',
-		pool_id TEXT NOT NULL DEFAULT '',
-		pool_name TEXT NOT NULL DEFAULT '',
-		status TEXT NOT NULL DEFAULT '',
-		login TEXT NOT NULL DEFAULT '',
-		secret TEXT NOT NULL DEFAULT '',
-		raw_json TEXT NOT NULL DEFAULT '',
-		last_error TEXT NOT NULL DEFAULT '',
-		claimed_at BIGINT NOT NULL DEFAULT 0,
-		last_attempt_at BIGINT NOT NULL DEFAULT 0,
-		revoked_at BIGINT NOT NULL DEFAULT 0,
-		created_at BIGINT NOT NULL DEFAULT 0,
-		updated_at BIGINT NOT NULL DEFAULT 0
-	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_prog_creds_key ON program_credentials(platform, program_slug, account_id, pool_id)`,
-	`CREATE TABLE IF NOT EXISTS credential_watch (
-		platform TEXT NOT NULL DEFAULT '',
-		program_slug TEXT NOT NULL DEFAULT '',
-		auto_claim INTEGER NOT NULL DEFAULT 0,
-		created_at BIGINT NOT NULL DEFAULT 0,
-		PRIMARY KEY (platform, program_slug)
-	)`,
-	`CREATE TABLE IF NOT EXISTS h1_web_sessions (
-		account_id INTEGER PRIMARY KEY,
-		session_cookie TEXT NOT NULL DEFAULT '',
-		csrf_token TEXT NOT NULL DEFAULT '',
-		cred_email TEXT NOT NULL DEFAULT '',
-		username TEXT NOT NULL DEFAULT '',
-		status TEXT NOT NULL DEFAULT '',
-		updated_at BIGINT NOT NULL DEFAULT 0
-	)`,
-}
-
-var (
-	progCredMu      sync.Mutex
-	progCredReadyOn DB
-)
+var progCredReady lazyTables
 
 func progCredDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := progCredSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, progCredSchemaSQLite
-	default:
-		return nil, errors.New("program credentials: unsupported backend")
-	}
-	progCredMu.Lock()
-	defer progCredMu.Unlock()
-	if progCredReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("program credentials schema: %w", err)
-			}
-		}
-		progCredReadyOn = dbInstance
-	}
-	return c, nil
+	return progCredReady.open("program credentials", progCredSchema)
 }
 
 const progCredCols = `id, platform, program_slug, program_title, account_id, account_label, pool_id, pool_name, status, login, secret, raw_json, last_error, claimed_at, last_attempt_at, revoked_at, created_at, updated_at`

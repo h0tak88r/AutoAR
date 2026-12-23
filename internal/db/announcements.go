@@ -6,7 +6,6 @@ package db
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -59,7 +58,7 @@ type AnnouncementProgram struct {
 
 var announcementTables = []string{
 	`CREATE TABLE IF NOT EXISTS program_announcements (
-		id %s,
+		id BIGSERIAL PRIMARY KEY,
 		platform TEXT NOT NULL,
 		external_id TEXT NOT NULL,
 		alt_id TEXT NOT NULL DEFAULT '',
@@ -95,39 +94,12 @@ var announcementTables = []string{
 }
 
 var (
-	announcementsMu      sync.Mutex
-	announcementsReadyOn DB
-	announcementsSaveMu  sync.Mutex // SaveAnnouncements looks for a row, then writes it
+	announcementsReady  lazyTables
+	announcementsSaveMu sync.Mutex // SaveAnnouncements looks for a row, then writes it
 )
 
 func announcementsDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	idType := "BIGSERIAL PRIMARY KEY"
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, idType = sqliteTriage{s: d}, "INTEGER PRIMARY KEY AUTOINCREMENT"
-	default:
-		return nil, errors.New("announcements: unsupported backend")
-	}
-	announcementsMu.Lock()
-	defer announcementsMu.Unlock()
-	if announcementsReadyOn != dbInstance {
-		for i, q := range announcementTables {
-			if i == 0 {
-				q = fmt.Sprintf(q, idType)
-			}
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("announcements schema: %w", err)
-			}
-		}
-		announcementsReadyOn = dbInstance
-	}
-	return c, nil
+	return announcementsReady.open("announcements", announcementTables)
 }
 
 const announcementCols = `a.id, a.platform, a.external_id, a.program_handle, a.program_name, a.title, a.body, a.author, a.url, a.published_at, a.first_seen_at`

@@ -62,7 +62,7 @@ func (s *Server) triggerReports(calls []db.TaskEvent) {
 		for _, tr := range activatedTriggers(triggers, e, func(tr *db.AgentTrigger) *time.Time { return tr.ToolCallEnabledAt }) {
 			if tr.AgentKey == reportAgent && tr.OnToolCall && containsFold(tr.ToolNames, e.Tool) {
 				log.Printf("[autoar] task %d: the report writer starts again for a finding without a report", e.TaskID)
-				s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Tool trigger · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+toolCallTriggerContext(e), e.TaskID, true, e.TaskDesc, e.TaskGoal)
+				s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Tool trigger · %s · hunt#%d", e.Tool, e.TaskID), tr.ToolCallMessage+toolCallTriggerContext(e), e.TaskID, true, e.TaskDesc, e.TaskGoal)
 			}
 		}
 	}

@@ -465,6 +465,9 @@ func (s *Server) restoreTaskRuntimes() {
 	// reload tasks persisted on disk so the task list survives a restart, and
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
+		if s.removeHalfMade(t) {
+			continue
+		}
 		if m.stagnation != nil {
 			m.stagnation.markStartupTask(t.ID)
 		}
@@ -4031,7 +4034,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"items": activityDTOs(maskActivities(s.secretMasker(r, t.ID), items)), "cursor": cursor})
+	writeJSON(w, 200, map[string]any{"items": activityDTOs(s.shownActivities(r, t.ID, items)), "cursor": cursor})
 }
 
 // parseActivitySession maps a stable session key (main | plan | intent:<ID>) to a

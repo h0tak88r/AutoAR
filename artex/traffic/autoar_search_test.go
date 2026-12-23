@@ -154,12 +154,12 @@ func TestMembersSearchIsBounded(t *testing.T) {
 	if !tr.fts {
 		t.Skip("driver does not have FTS5 enabled")
 	}
-	const secret = "eyJhbGciOiJIUzI1NiJ9.k3y"
+	const secret = "green-door.k3y"
 	n := 0
 	record := func(count int, name string) {
 		t.Helper()
 		for range count {
-			body := "a page with a yellow eyJ and k3y on it, " + strings.Repeat("and more text ", 100)
+			body := "a page with a yellow gre and k3y on it, " + strings.Repeat("and more text ", 100)
 			e := ExternalExchange{Method: "GET", URL: fmt.Sprintf("https://%s%d.example.com/", name, n), Status: 200, ResponseBody: body}
 			if n++; name != "plain" {
 				e.RequestHeaders = map[string]string{"Authorization": "Bearer " + secret}
@@ -173,7 +173,7 @@ func TestMembersSearchIsBounded(t *testing.T) {
 	check := func(when string, plain, least, most int) {
 		t.Helper()
 		var first []string
-		for _, word := range []string{"yellow", "eyJ", "EYJ and", "yellow eyJ", "k3y", "k3y on", "a page"} {
+		for _, word := range []string{"yellow", "gre", "GRE and", "yellow gre", "k3y", "k3y on", "a page"} {
 			for _, q := range []PageQuery{{Query: word, Hidden: h}, {Body: word, Hidden: h}} {
 				got := hostsWith(t, tr, q)
 				if first == nil {
@@ -187,7 +187,7 @@ func TestMembersSearchIsBounded(t *testing.T) {
 		if with := len(first) - plain; with < least || with > most {
 			t.Errorf("%s: %d exchanges with the key are searched, want %d to %d", when, with, least, most)
 		}
-		for _, word := range []string{"eyJhb", "bearer ey", "9.k3y", "iJIUzI1"} {
+		for _, word := range []string{"green", "bearer gr", "r.k3y", "een-doo"} {
 			if got := hostsWith(t, tr, PageQuery{Query: word, Hidden: h}); len(got) > 0 {
 				t.Errorf("%s: %q finds the key in %v", when, word, got)
 			}
@@ -215,9 +215,81 @@ func TestMembersSearchIsBounded(t *testing.T) {
 	}
 	check("after a deletion", 10, 8, 16)
 	h = hides("yellow")
-	if got := hostsWith(t, tr, PageQuery{Query: "eyJhb", Hidden: h}); len(got) < 8 || len(got) > 16 {
+	if got := hostsWith(t, tr, PageQuery{Query: "green-d", Hidden: h}); len(got) < 8 || len(got) > 16 {
 		t.Errorf("another key: %d exchanges", len(got))
 	}
+}
+
+// Which exchanges are behind searchedBytes is known without looking through all of them again.
+func TestOldExchangesAreLookedThroughOnce(t *testing.T) {
+	defer func(n int64) { searchedBytes = n }(searchedBytes)
+	searchedBytes = 40 << 10 // 11 of these exchanges
+	tr, _ := openTraffic(t)
+	if !tr.fts {
+		t.Skip("driver does not have FTS5 enabled")
+	}
+	exec := func(query string) {
+		t.Helper()
+		if _, err := tr.db.Exec(query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(count int, host, text string) {
+		t.Helper()
+		for range count {
+			if err := tr.RecordExternal(ExternalExchange{Method: "GET", URL: "https://" + host + ".example.com/", Status: 200, ResponseBody: text + strings.Repeat(" and more text", 100)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	remove := func(host string) {
+		t.Helper()
+		if _, err := tr.DeleteHost(host); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(when string, want ...int64) {
+		t.Helper()
+		got := []int64{}
+		if list, err := tr.tooOld([]string{"green-door"}); err != nil || json.Unmarshal([]byte(list), &got) != nil {
+			t.Fatal(list, err)
+		}
+		if slices.Sort(got); !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", when, got, want)
+		}
+	}
+	upTo := func(first, last int64) (rows []int64) {
+		for ; first <= last; first++ {
+			rows = append(rows, first)
+		}
+		return rows
+	}
+	check("nothing recorded")
+	record(10, "first", "green-door") // 1 to 10
+	check("all of them are new")
+	record(20, "second", "green-door") // 11 to 30
+	check("the newest 11 are searched", upTo(1, 19)...)
+	record(5, "second", "green-door") // 31 to 35
+	check("a few new ones wait", upTo(1, 19)...)
+	record(10, "second", "another text") // 36 to 45
+	record(5, "late", "green-door")      // 46 to 50
+	check("a part of them is searched", upTo(1, 29)...)
+	exec(`DELETE FROM ex_fts WHERE rowid=36`)
+	exec(`INSERT INTO ex_fts(rowid,content) VALUES(36,'green-door')`) // to see whether it is read again
+	remove("first")
+	record(10, "late", "green-door") // 51 to 60
+	check("only the new ones are looked through, and the oldest were deleted", append(upTo(11, 35), upTo(46, 49)...)...)
+	record(10, "late", "green-door") // 61 to 70
+	exec(`INSERT INTO ex_fts_pending SELECT rowid,id,'green-door' FROM exchanges WHERE rowid=63`)
+	exec(`DELETE FROM ex_fts WHERE rowid=63`)
+	check("one is not in the index yet", append(upTo(11, 35), upTo(46, 49)...)...)
+	exec(`INSERT INTO ex_fts(rowid,content) SELECT rowid,content FROM ex_fts_pending`)
+	exec(`DELETE FROM ex_fts_pending`)
+	check("now it is", append(upTo(11, 35), upTo(46, 59)...)...)
+	remove("late")
+	record(20, "third", "another text") // 46 to 65 again
+	record(3, "third", "green-door")
+	check("others have the numbers of the deleted, so all are looked through", upTo(11, 28)...)
 }
 
 func TestMembersSearchWithOddSecretsAndWords(t *testing.T) {

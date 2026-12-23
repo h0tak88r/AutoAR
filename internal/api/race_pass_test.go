@@ -87,8 +87,9 @@ func TestRaceHostOf(t *testing.T) {
 }
 
 func TestRaceProgramsForHostNoCatalog(t *testing.T) {
-	// Without a catalog in the test DB this returns nothing, but must not
-	// error or panic on multi-label hosts.
+	withTestDB(t)
+	// With an empty catalog this returns nothing, but must not error or panic on
+	// multi-label hosts.
 	if got := raceProgramsForHost("gitlab.erc.monash.edu"); len(got) != 0 {
 		t.Errorf("expected no matches in test env, got %+v", got)
 	}

@@ -250,7 +250,7 @@ export function FindingsTable({
           <TableHead className="w-28">{t("Status")}</TableHead>
           <TableHead className="w-36">{t("Report")}</TableHead>
           <TableHead className="w-32">{t("Hunt")}</TableHead>
-          <TableHead className="w-24">{t("Time")}</TableHead>
+          <TableHead className="w-28">{t("Time")}</TableHead>
           <TableHead className="end-0 z-10 w-58 bg-card shadow-[-1px_0_0_0_var(--border)] @5xl:sticky">
             {t("Actions")}
           </TableHead>

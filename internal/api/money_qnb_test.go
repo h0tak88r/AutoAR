@@ -30,7 +30,7 @@ import (
 //	01/09/2026 ETRANSFER_                             D  40
 //	01/09/2026 ETRANSFER_                             D  40   (same day, same amount)
 //
-// The path is resolved when the package loads: withTestSQLite changes into a
+// The path is resolved when the package loads: withTestDB changes into a
 // temporary directory.
 var qnbSamplePath, _ = filepath.Abs(filepath.Join("testdata", "qnb_statement_sample.xls"))
 
@@ -144,7 +144,7 @@ func TestMoneyQNBStatementEnd(t *testing.T) {
 }
 
 func TestMoneyQNBImportIsIdempotentAndKeepsBalance(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	// Another source's row with the same day and amount must not be touched.
 	other := MoneyTransaction{Entry: "Bybit deposit", Date: "2026-11-01", Type: "Deposit", Platform: "bybit", Account: "bybit",
 		Amount: 120, Currency: "USDT", Status: "Completed", ExternalID: "bybit:dep:1"}
@@ -200,7 +200,7 @@ func TestMoneyQNBImportIsIdempotentAndKeepsBalance(t *testing.T) {
 }
 
 func TestMoneyQNBImportFailureLeavesLedger(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	if err := db.SetSetting(moneyAccountsKey, "{not json"); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestMoneyQNBImportFailureLeavesLedger(t *testing.T) {
 }
 
 func TestMoneyQNBMonthlyReminder(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	countReminders := func() int {
 		list, _, err := db.ListNotifications(200)
@@ -292,7 +292,7 @@ func qnbUpload(t *testing.T, r *gin.Engine, name string, data []byte) (int, map[
 }
 
 func TestMoneyQNBImportEndpoint(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.POST("/api/money/import-qnb", apiMoneyImportQNB)
@@ -309,7 +309,7 @@ func TestMoneyQNBImportEndpoint(t *testing.T) {
 }
 
 func TestMCPMoneyQNBActions(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, action := range []string{"import_qnb_statement", "statement_status"} {
 		if mcpAliases["money"][action] == "" {
 			t.Fatalf("money action %s is not routed", action)

@@ -47,7 +47,7 @@ const moneyH1EarningsPage2 = `{"data":[
 ],"links":{}}`
 
 func TestMoneyH1ImportEarningsBuildsBountyHistory(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	var mu sync.Mutex
 	requests := 0
 	installMoneyH1Transport(t, func(req *http.Request) (*http.Response, error) {
@@ -117,7 +117,7 @@ func TestMoneyH1ImportEarningsBuildsBountyHistory(t *testing.T) {
 }
 
 func TestMoneyH1EarningsRefuseOffHostPagination(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	installMoneyH1Transport(t, func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "api.hackerone.com" {
 			t.Errorf("HackerOne credentials sent to %s", req.URL.Host)

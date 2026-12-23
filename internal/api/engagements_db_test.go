@@ -11,7 +11,7 @@ import (
 // A step's status, priority, owner and note change in place; done follows the
 // status; steps reorder; and a later checklist save keeps what it does not send.
 func TestEngagementStepUpdateAndMove(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	name, plat := "Acme", "h1"
 	e, err := taskCreate(taskPatch{Name: &name, Platform: &plat})
 	if err != nil {
@@ -79,7 +79,7 @@ func TestEngagementStepUpdateAndMove(t *testing.T) {
 // Won't do closes an open test for good; a later block from an agent does not
 // reopen it, and a concluded test cannot be skipped.
 func TestCoverageSkip(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	blocked := seedCoverage(t)
 	r := coverageRouter()
 	r.POST("/api/coverage/cells/:id/skip", apiCoverageSkip)
@@ -105,7 +105,7 @@ func TestCoverageSkip(t *testing.T) {
 // An agent that records coverage on a program gets the program's engagement
 // card made for it, and a blocked row with no reason is refused.
 func TestMCPCoverageMakesTheEngagementCard(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	var rec coverageRecordResult
 	mcpToolJSON(t, "coverage", map[string]any{
 		"action":   "record",
@@ -150,7 +150,7 @@ func TestMCPCoverageMakesTheEngagementCard(t *testing.T) {
 // The list says what blocked tests wait on and how many test accounts the
 // program has.
 func TestEngagementRowsCountBlockedAndAccounts(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedCoverage(t) // h1|acme: one blocked on a second account
 	if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme-corp.com", Program: "ACME", Platform: "h1", Login: "attacker@example.com"}); err != nil {
 		t.Fatal(err)

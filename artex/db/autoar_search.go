@@ -398,6 +398,23 @@ func (d *DB) shownDSL(node *astNode) (*astNode, error) {
 	return andNode([]*astNode{node, found}), nil
 }
 
+// shown returns the text of field as a member is shown it.
+func (d *DB) shown(field, text string) string {
+	if d.hidden == nil {
+		return text
+	}
+	return strings.ReplaceAll(d.hidden.Shown(field, text), HiddenMark, "[hidden]")
+}
+
+// shownStart returns the first letters of what a member is shown of text.
+func (d *DB) shownStart(field, text string, letters int) string {
+	if d.hidden == nil {
+		return text // the query has cut it
+	}
+	r := []rune(d.shown(field, text))
+	return string(r[:min(len(r), letters)])
+}
+
 // shownCells hides in cells what a member is not shown, before they are put in the order of
 // these texts and cut.
 func (d *DB) shownCells(cells []FrontierCell) []FrontierCell {
@@ -407,7 +424,7 @@ func (d *DB) shownCells(cells []FrontierCell) []FrontierCell {
 	for i := range cells {
 		c := &cells[i]
 		for field, text := range map[string]*string{"risk_area": &c.RiskArea, "surface": &c.Surface, "vector": &c.Vector, "actor": &c.Actor} {
-			*text = strings.ReplaceAll(d.hidden.Shown(field, *text), HiddenMark, "[hidden]")
+			*text = d.shown(field, *text)
 		}
 	}
 	slices.SortFunc(cells, func(a, b FrontierCell) int { // of those that look the same now

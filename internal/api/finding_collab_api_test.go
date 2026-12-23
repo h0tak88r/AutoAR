@@ -24,7 +24,7 @@ func collabRouter(role string) *gin.Engine {
 // on the finding, the list and the Collabs view; a member cannot see or edit
 // a private scan's finding.
 func TestFindingCollabAPI(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	pub := &db.Finding{Title: "IDOR in /api/invoices", Host: "app.example.com"}
 	priv := &db.Finding{Title: "Private one", Host: "app.example.com", ScanID: "scan-private"}
 	for _, f := range []*db.Finding{pub, priv} {
@@ -97,7 +97,7 @@ func TestFindingCollabAPI(t *testing.T) {
 // Report sync copies the platform's state and bounty onto the collab row and
 // never moves a paid finding back or touches the collaborators.
 func TestReportSyncFillsCollab(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	r := platformReport{Platform: "h1", ReportID: "123", Title: "SSRF", State: "triaged", Status: "submitted", Program: "acme", ReportURL: "https://hackerone.com/reports/123"}
 	if _, err := upsertPlatformReport(r); err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestReportSyncFillsCollab(t *testing.T) {
 
 // The MCP update_finding tool sets the collab fields too, alone or with others.
 func TestMCPUpdateFindingCollab(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	f := &db.Finding{Title: "IDOR", Host: "app.example.com"}
 	if err := db.CreateFinding(f); err != nil {
 		t.Fatal(err)

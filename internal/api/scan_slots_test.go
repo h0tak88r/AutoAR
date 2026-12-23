@@ -115,7 +115,7 @@ func TestScanSlotPoolCancel(t *testing.T) {
 // Saving Parallel scans from Settings resizes the running pool and persists
 // the value; out-of-range values are clamped.
 func TestParallelScansSettingAppliesLive(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv(maxConcurrentScansEnv, "")
 	t.Setenv("AUTOAR_API_AUTH_DISABLED", "true")
 	old := scanSlots.Limit()

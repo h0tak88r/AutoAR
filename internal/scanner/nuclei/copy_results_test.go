@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // TestCopyResultsCreatesScanFolder: a standalone nuclei scan's folder does not
@@ -14,11 +14,7 @@ func TestCopyResultsCreatesScanFolder(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("AUTOAR_RESULTS_DIR", "")
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(dir, "copy.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	t.Cleanup(func() { db.SetDB(nil) })
+	dbtest.Open(t)
 
 	src := filepath.Join(dir, "nuclei-public-http.json")
 	if err := os.WriteFile(src, []byte(`{"template-id":"x","matched-at":"https://example.com/"}`+"\n"), 0o644); err != nil {

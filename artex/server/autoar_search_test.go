@@ -477,7 +477,7 @@ func TestMembersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
 		}
 	}
 	// Keys that an admin typed: an ordinary word is hidden only next to the name of a key.
-	if code, body := s.send("admin", "POST", "/api/asset-intercept/rules", `{"kind":"exact_domain","pattern":"a.example.com","note":"The token is k3y-Of-Acme-81726354. The password is trumpets."}`); code != 200 {
+	if code, body := s.send("admin", "POST", "/api/asset-intercept/rules", `{"kind":"exact_domain","pattern":"a.example.com","note":"The token is k3y-of-acme-1111. The password is trumpets."}`); code != 200 {
 		t.Fatalf("%d %s", code, body)
 	}
 	t.Cleanup(func() {
@@ -496,7 +496,7 @@ func TestMembersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stored := append(textsWith(user, secret), "X-Token: k3y-Of-Acme-81726354 and home", "password: trumpets and home", "the trumpets sound", "a k3y-Of here")
+	stored := append(textsWith(user, secret), "X-Token: "+"k3y-of"+"-acme-1111 and home", "password: trumpets and home", "the trumpets sound", "a k3y-of here")
 	for _, text := range stored {
 		record(traffic.ExternalExchange{RequestBody: text})
 		record(traffic.ExternalExchange{ResponseBody: text})
@@ -507,7 +507,7 @@ func TestMembersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
 	for _, host := range []string{"stage-7731.example.com", "stage-77.example.com", "old-stage.example.com", "7731.example.com"} {
 		record(traffic.ExternalExchange{URL: "https://" + host + "/x"})
 	}
-	words := append(hiddenWords(user, secret), "k3y-Of", "k3y-Of-", "acme-8", "726354 and", "token: k3y", "trumpets", "trump", "umpets and", "word: tru", "the trum", "81726354")
+	words := append(hiddenWords(user, secret), "k3y-of", "k3y-of-", "acme-1", "111 and", "token: k3y", "trumpets", "trump", "umpets and", "word: tru", "the trum", "1111")
 	for n := range len("stage-7731") {
 		words = append(words, "stage-7731"[:n+1], "stage-7731"[n:], "-7731.exa", "old-st")
 	}
@@ -684,6 +684,28 @@ func TestMembersSeeNoOrderOfWhatIsHidden(t *testing.T) {
 	for _, list := range []string{`[{"by":"Zzzz","id":1},{"by":"Aaaa","id":2},{"by":"M"},{"by":"C"}]`, `[{"by":"Aaaa","id":2},{"by":"M"},{"by":"C"},{"by":"Zzzz","id":1}]`} {
 		if got := string(m.json([]byte(`{"n":9007199254740993,"in":`+list+`}`), "in.by", "no.such")); got != `{"in":[{"by":"M"},{"by":"C"},{"by":"[hidden]","id":1},{"by":"[hidden]","id":2}],"n":9007199254740993}` {
 			t.Error(got)
+		}
+	}
+}
+
+// A mention is cut after 160 letters: of a password that stands there a member sees nothing.
+func TestMentionsHidePasswordsBeforeTheCut(t *testing.T) {
+	s := newSearchTest(t)
+	const password = "Turtle-Lamp-4417"
+	id, _ := strconv.ParseInt(s.newTask(t, db.TaskCreateOptions{}).ID, 10, 64)
+	if _, err := s.m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "shop.example", Username: "jane", Password: password}); err != nil {
+		t.Fatal(err)
+	}
+	name := "zzcut " + strings.Repeat("a", 148) + " " + password + " and more"
+	var company int64
+	if err := s.m.pg.QueryRow(`INSERT INTO companies(name,nkey) VALUES($1,'zzcut') RETURNING id`, name).Scan(&company); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM companies WHERE id=$1`, company) })
+	for role, want := range map[string]string{"member": name[:155] + "[hidd", "admin": name[:160]} {
+		var page db.ChatMentionPage
+		if s.ask(role, "GET", "/api/chat/mentions?kind=company&q=zzcut", &page); len(page.Items) != 1 || page.Items[0].Label != want {
+			t.Errorf("%s: %+v, want %q", role, page.Items, want)
 		}
 	}
 }

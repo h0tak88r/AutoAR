@@ -69,7 +69,7 @@ func seedCoverage(t *testing.T) (blockedID int64) {
 
 // The map lists every live in-scope host, tested or not, with its cells.
 func TestCoverageMapForATarget(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedCoverage(t)
 	view, err := buildCoverageMap("", "", "acme-corp.com", false)
 	if err != nil {
@@ -103,7 +103,7 @@ func TestCoverageMapForATarget(t *testing.T) {
 
 // A program with no synced scope still shows the hosts its cells name.
 func TestCoverageMapForAProgram(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedCoverage(t)
 	view, err := buildCoverageMap("hackerone", "acme", "", false)
 	if err != nil {
@@ -122,7 +122,7 @@ func TestCoverageMapForAProgram(t *testing.T) {
 // Clearing a blocker turns it into retry, keeps why it was blocked, and the
 // MCP todo list hands it to agents first.
 func TestCoverageResolveBlockerForRetry(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	blocked := seedCoverage(t)
 	r := coverageRouter()
 	code, out := coverageDo(t, r, http.MethodPost, "/api/coverage/cells/"+itoa64(blocked)+"/resolve", map[string]any{"note": "second account added"})
@@ -153,7 +153,7 @@ func TestCoverageResolveBlockerForRetry(t *testing.T) {
 }
 
 func TestCoverageManualRecord(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedCoverage(t)
 	r := coverageRouter()
 	code, out := coverageDo(t, r, http.MethodPost, "/api/coverage/cells", map[string]any{
@@ -174,7 +174,7 @@ func TestCoverageManualRecord(t *testing.T) {
 // Add to my task puts a manual test on the program's card, making one (tied
 // to the program) the first time, and never adds the same step twice.
 func TestCoverageTodoGoesOnTheProgramCard(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedCoverage(t)
 	r := coverageRouter()
 	body := map[string]any{"platform": "h1", "program": "acme", "host": "pay.acme-corp.com", "class": "idor", "note": "use the second account"}

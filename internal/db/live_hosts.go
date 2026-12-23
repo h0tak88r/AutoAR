@@ -8,8 +8,7 @@ import (
 )
 
 // Fleet-wide live-host helpers for the global nuclei sweep and the race pass.
-// Kept in their own file (type switch on the two backends) so they stay
-// additive: no DB-interface change, identical semantics on SQLite and Postgres.
+// Kept in their own file so they stay additive: no DB-interface change.
 
 // ListLiveSubdomainsAfter returns up to limit live subdomains whose row id is
 // greater than afterID, ordered by id, plus the id to pass as the next cursor
@@ -29,77 +28,49 @@ func ListLivePHPSubdomainsAfter(afterID int64, limit int) ([]GlobalSubdomain, in
 }
 
 func listLiveSubdomainsAfter(afterID int64, limit int, phpOnly bool) ([]GlobalSubdomain, int64, error) {
-	if err := Init(); err != nil {
+	c, err := storeConn()
+	if err != nil {
 		return nil, 0, err
 	}
 	if limit <= 0 {
 		limit = 1000
 	}
-	const cols = `s.id, d.domain, s.subdomain,
+	ctx, cancel := context.WithTimeout(c.p.ctx, 30*time.Second)
+	defer cancel()
+	php := ""
+	if phpOnly {
+		php = " AND s.techs ILIKE '%php%'"
+	}
+	rows, err := c.p.pool.Query(ctx, `SELECT s.id, d.domain, s.subdomain,
 		       COALESCE(s.http_url, ''), COALESCE(s.https_url, ''),
 		       COALESCE(s.http_status, 0), COALESCE(s.https_status, 0),
 		       COALESCE(s.techs, ''), COALESCE(s.cnames, '')
 		FROM subdomains s
-		JOIN domains d ON s.domain_id = d.id`
-	type rowScanner interface {
-		Next() bool
-		Scan(dest ...any) error
-		Err() error
-	}
-	collect := func(rows rowScanner) ([]GlobalSubdomain, int64, error) {
-		var (
-			out  []GlobalSubdomain
-			last int64
-		)
-		for rows.Next() {
-			var g GlobalSubdomain
-			if err := rows.Scan(&last, &g.Domain, &g.Subdomain, &g.HTTPURL, &g.HTTPSURL,
-				&g.HTTPStatus, &g.HTTPSStatus, &g.Techs, &g.CNAMEs); err != nil {
-				return nil, 0, fmt.Errorf("scan live subdomain: %w", err)
-			}
-			g.IsLive = true
-			out = append(out, g)
-		}
-		if err := rows.Err(); err != nil {
-			return nil, 0, fmt.Errorf("iterate live subdomains: %w", err)
-		}
-		return out, last, nil
-	}
-
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
-		defer cancel()
-		php := ""
-		if phpOnly {
-			php = " AND s.techs ILIKE '%php%'"
-		}
-		rows, err := d.pool.Query(ctx, `SELECT `+cols+`
+		JOIN domains d ON s.domain_id = d.id
 		WHERE s.id > $1 AND s.is_live = true`+php+`
 		ORDER BY s.id
 		LIMIT $2`, afterID, limit)
-		if err != nil {
-			return nil, 0, fmt.Errorf("list live subdomains: %w", err)
-		}
-		defer rows.Close()
-		return collect(rows)
-	case *SQLiteDB:
-		php := ""
-		if phpOnly {
-			php = " AND LOWER(COALESCE(s.techs, '')) LIKE '%php%'"
-		}
-		rows, err := d.db.Query(`SELECT `+cols+`
-		WHERE s.id > ? AND COALESCE(s.is_live, 0) = 1`+php+`
-		ORDER BY s.id
-		LIMIT ?`, afterID, limit)
-		if err != nil {
-			return nil, 0, fmt.Errorf("list live subdomains: %w", err)
-		}
-		defer rows.Close()
-		return collect(rows)
-	default:
-		return nil, 0, fmt.Errorf("list live subdomains: unsupported DB backend %T", dbInstance)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list live subdomains: %w", err)
 	}
+	defer rows.Close()
+	var (
+		out  []GlobalSubdomain
+		last int64
+	)
+	for rows.Next() {
+		var g GlobalSubdomain
+		if err := rows.Scan(&last, &g.Domain, &g.Subdomain, &g.HTTPURL, &g.HTTPSURL,
+			&g.HTTPStatus, &g.HTTPSStatus, &g.Techs, &g.CNAMEs); err != nil {
+			return nil, 0, fmt.Errorf("scan live subdomain: %w", err)
+		}
+		g.IsLive = true
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("iterate live subdomains: %w", err)
+	}
+	return out, last, nil
 }
 
 // FilterLiveSubdomains returns the subset of hosts (bare hostnames; lowercased
@@ -112,7 +83,8 @@ func FilterLiveSubdomains(hosts []string) (map[string]bool, error) {
 	if len(hosts) == 0 {
 		return out, nil
 	}
-	if err := Init(); err != nil {
+	c, err := storeConn()
+	if err != nil {
 		return nil, err
 	}
 	norm := make([]string, 0, len(hosts))
@@ -124,51 +96,24 @@ func FilterLiveSubdomains(hosts []string) (map[string]bool, error) {
 	const chunk = 500
 	for start := 0; start < len(norm); start += chunk {
 		part := norm[start:min(start+chunk, len(norm))]
-		switch d := dbInstance.(type) {
-		case *PostgresDB:
-			ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
-			rows, err := d.pool.Query(ctx,
-				`SELECT subdomain FROM subdomains WHERE is_live = true AND subdomain = ANY($1)`, part)
-			if err != nil {
-				cancel()
-				return nil, fmt.Errorf("filter live subdomains: %w", err)
-			}
-			for rows.Next() {
-				var s string
-				if err := rows.Scan(&s); err == nil {
-					out[strings.ToLower(s)] = true
-				}
-			}
-			err = rows.Err()
-			rows.Close()
+		ctx, cancel := context.WithTimeout(c.p.ctx, 30*time.Second)
+		rows, err := c.p.pool.Query(ctx,
+			`SELECT subdomain FROM subdomains WHERE is_live = true AND subdomain = ANY($1)`, part)
+		if err != nil {
 			cancel()
-			if err != nil {
-				return nil, fmt.Errorf("filter live subdomains: %w", err)
+			return nil, fmt.Errorf("filter live subdomains: %w", err)
+		}
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err == nil {
+				out[strings.ToLower(s)] = true
 			}
-		case *SQLiteDB:
-			args := make([]any, len(part))
-			for i, h := range part {
-				args[i] = h
-			}
-			q := `SELECT subdomain FROM subdomains WHERE COALESCE(is_live, 0) = 1 AND subdomain IN (?` +
-				strings.Repeat(",?", len(part)-1) + `)`
-			rows, err := d.db.Query(q, args...)
-			if err != nil {
-				return nil, fmt.Errorf("filter live subdomains: %w", err)
-			}
-			for rows.Next() {
-				var s string
-				if err := rows.Scan(&s); err == nil {
-					out[strings.ToLower(s)] = true
-				}
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return nil, fmt.Errorf("filter live subdomains: %w", err)
-			}
-		default:
-			return nil, fmt.Errorf("filter live subdomains: unsupported DB backend %T", dbInstance)
+		}
+		err = rows.Err()
+		rows.Close()
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("filter live subdomains: %w", err)
 		}
 	}
 	return out, nil

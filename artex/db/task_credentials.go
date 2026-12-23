@@ -52,16 +52,25 @@ func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	if in.Domain == "" || in.Username == "" {
 		return in, ErrTaskCredentialInvalid
 	}
-	if in.Password == "" && in.Source == "agent" {
-		return in, errors.New("agent-recorded credentials need the password that was set")
+	if in.Source == "agent" {
+		if in.Password == "" {
+			return in, errors.New("agent-recorded credentials need the password that was set")
+		}
+		if in.Note = strings.Join(strings.Fields(in.Note), " "); in.Note != "" && !strings.HasPrefix(in.Note, agentNote) {
+			in.Note = agentNote + in.Note
+		}
 	}
 	return in, nil
 }
 
+// agentNote stands before what an agent writes about an account, in one line. AutoAR keeps it
+// when it copies the account, so OperatorNotes knows the line again in the next hunt.
+const agentNote = "Saved by a hunt: "
+
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
-// of piling up a second row. An account the user declared stays declared. What an
-// agent saves is also kept for AutoAR (SavedAccounts).
+// of piling up a second row. An account the user declared stays declared, with the
+// note the user gave it. What an agent saves is also kept for AutoAR (SavedAccounts).
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
 	return upsertTaskCredential(context.Background(), d, taskID, in)
 }
@@ -84,7 +93,7 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 		ON CONFLICT (task_id, domain, username) DO UPDATE
 		SET password = EXCLUDED.password,
 		    source   = CASE WHEN task_credentials.source = 'user' THEN 'user' ELSE EXCLUDED.source END,
-		    note     = CASE WHEN EXCLUDED.note = '' THEN task_credentials.note ELSE EXCLUDED.note END,
+		    note     = CASE WHEN EXCLUDED.note = '' OR task_credentials.source = 'user' AND EXCLUDED.source = 'agent' THEN task_credentials.note ELSE EXCLUDED.note END,
 		    updated_at = now()
 		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
 		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
@@ -117,6 +126,31 @@ func (d *DB) TaskCredentialsContext(ctx context.Context, taskID int64) ([]TaskCr
 			return nil, err
 		}
 		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// OperatorNotes returns the lines that a person wrote into the notes of a task's test accounts.
+// The delete guard takes an id in them for a workspace of the hunt, and an agent may write down
+// anybody's: in this hunt, in an earlier one before agentNote was there, or as part of the
+// address that AutoAR puts in front.
+func (d *DB) OperatorNotes(taskID int64) (out []string, err error) {
+	rows, err := d.Query(`
+		SELECT line FROM task_credentials c,
+			regexp_split_to_table(regexp_replace(c.note, '^Test account, role [\w-]*(, sign in at \S+|\.)\s*', ''), '\n') line
+		WHERE c.task_id = $1 AND c.source = 'user' AND strpos(line, $2) = 0 AND NOT EXISTS (
+			SELECT 1 FROM task_credential_history h, regexp_split_to_table(h.note, '\n') old
+			WHERE lower(h.username) = lower(c.username) AND old = line)`, taskID, agentNote)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		out = append(out, line)
 	}
 	return out, rows.Err()
 }

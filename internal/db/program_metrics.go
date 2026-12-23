@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -69,30 +68,10 @@ type ProgramAssetTerm struct {
 	MaxBounty   float64 `json:"max_bounty,omitempty"`
 }
 
-var (
-	programMetricsMu      sync.Mutex
-	programMetricsReadyOn DB
-)
+var programMetricsReady lazyTables
 
 func programMetricsDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, fmt.Errorf("program metrics: unsupported backend %T", dbInstance)
-	}
-	programMetricsMu.Lock()
-	defer programMetricsMu.Unlock()
-	if programMetricsReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range []string{
+	return programMetricsReady.open("program metrics", []string{
 		`CREATE TABLE IF NOT EXISTS program_metrics (
 			platform TEXT NOT NULL,
 			handle TEXT NOT NULL,
@@ -110,13 +89,7 @@ func programMetricsDB() (triageConn, error) {
 			updated_at BIGINT NOT NULL DEFAULT 0,
 			PRIMARY KEY (platform, handle, asset_key)
 		)`,
-	} {
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("program metrics schema: %w", err)
-		}
-	}
-	programMetricsReadyOn = dbInstance
-	return c, nil
+	})
 }
 
 func metricsKey(platform, handle string) (string, string) {

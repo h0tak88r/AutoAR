@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 func TestPlannedPassesMatchTheRunOrder(t *testing.T) {
@@ -51,14 +52,7 @@ func TestPassLabel(t *testing.T) {
 // A planned pass goes pending -> running -> completed; one the plan missed is
 // added after the plan; one that never ran ends as skipped.
 func TestScanStepsLifecycle(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "steps.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	t.Cleanup(func() { db.Close(); db.SetDB(nil) })
-	if err := db.Init(); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Open(t)
 	root := t.TempDir()
 	for _, d := range []string{"nuclei_templates/cves", "nuclei-templates/http/cves"} {
 		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {

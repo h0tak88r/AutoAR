@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -17,20 +18,7 @@ func liveResultsTestSetup(t *testing.T, scanID, status string) string {
 	t.Helper()
 	t.Chdir(t.TempDir())
 	t.Setenv("AUTOAR_RESULTS_DIR", "res")
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "live.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	t.Cleanup(func() {
-		db.Close()
-		db.SetDB(nil)
-	})
-	if err := db.Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Open(t)
 	if err := db.CreateScan(&db.ScanRecord{ScanID: scanID, ScanType: "nuclei-full", Target: "example.com", Status: status, StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}

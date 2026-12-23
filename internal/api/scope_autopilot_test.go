@@ -62,22 +62,26 @@ func TestAutopilotValidatePlan(t *testing.T) {
 	}
 }
 
+// holdAutopilotPlanner keeps planner events in apQueue until t ends. The worker that
+// takes them out would go on after the test, in the next one's database.
+func holdAutopilotPlanner(t *testing.T) {
+	t.Helper()
+	set := func(on bool) {
+		apQueueMu.Lock()
+		defer apQueueMu.Unlock()
+		apWorkerOn, apQueue = on, nil
+	}
+	set(true) // "a worker is on it"
+	t.Cleanup(func() { set(false) })
+}
+
 func TestScopeAutopilotObserveDiffs(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	apDigestMu.Lock()
 	apDigests, apDigestsReady = nil, false
 	apDigestMu.Unlock()
-	var mu sync.Mutex
 	var got [][]string
-	apQueueMu.Lock()
-	apQueue = nil
-	apQueueMu.Unlock()
-	// Capture planner events instead of running them.
-	orig := apWorkerOn
-	apQueueMu.Lock()
-	apWorkerOn = true // the queue fills, no worker starts
-	apQueueMu.Unlock()
-	t.Cleanup(func() { apQueueMu.Lock(); apWorkerOn = orig; apQueue = nil; apQueueMu.Unlock() })
+	holdAutopilotPlanner(t)
 	drain := func() {
 		apQueueMu.Lock()
 		defer apQueueMu.Unlock()
@@ -86,9 +90,7 @@ func TestScopeAutopilotObserveDiffs(t *testing.T) {
 			for _, a := range ev.Assets {
 				as = append(as, a.Asset)
 			}
-			mu.Lock()
 			got = append(got, as)
-			mu.Unlock()
 		}
 		apQueue = nil
 	}
@@ -126,7 +128,7 @@ func TestScopeAutopilotObserveDiffs(t *testing.T) {
 }
 
 func TestScopeAutopilotPlanLaunchReview(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv(brain.ProviderEnv, "deepseek")
 	t.Setenv("DEEPSEEK_API_KEY", "test-key")
 	var mu sync.Mutex

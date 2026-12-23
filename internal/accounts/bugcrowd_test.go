@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // fakeBC replaces the Bugcrowd check and sign-in: sessions in good are valid.
@@ -78,7 +79,7 @@ func storedToken(t *testing.T, id int64) string {
 }
 
 func TestBugcrowdSessionRenewsAndSaves(t *testing.T) {
-	freshAccountsDB(t)
+	dbtest.Open(t)
 	f := &fakeBC{good: map[string]bool{}, next: "a=1; _bugcrowd_session=NEW"}
 	f.install(t)
 	pw := fixturePW("bc")
@@ -126,7 +127,7 @@ func TestBugcrowdSessionRenewsAndSaves(t *testing.T) {
 }
 
 func TestBugcrowdSessionFailureBackoff(t *testing.T) {
-	freshAccountsDB(t)
+	dbtest.Open(t)
 	f := &fakeBC{good: map[string]bool{}, fail: errors.New("password rejected: Password is incorrect"), next: "s=1"}
 	f.install(t)
 	a := bcAccount(t, "old-session", "me@example.com", fixturePW("bc"))
@@ -163,7 +164,7 @@ func TestBugcrowdSessionFailureBackoff(t *testing.T) {
 }
 
 func TestBugcrowdSessionWithoutCredentials(t *testing.T) {
-	freshAccountsDB(t)
+	dbtest.Open(t)
 	f := &fakeBC{good: map[string]bool{"good": true}}
 	f.install(t)
 	a := bcAccount(t, "stale", "", "")
@@ -183,7 +184,7 @@ func TestBugcrowdSessionWithoutCredentials(t *testing.T) {
 // sign-in, even when email and password are stored, and a refused token is
 // never replaced by a session cookie.
 func TestBugcrowdSessionUsesTheAPIToken(t *testing.T) {
-	freshAccountsDB(t)
+	dbtest.Open(t)
 	f := &fakeBC{good: map[string]bool{}, next: "cookie"}
 	f.install(t)
 	apiTok := "Token " + strings.Repeat("k", 12) + ":" + strings.Repeat("s", 24)

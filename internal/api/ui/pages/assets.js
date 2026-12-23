@@ -1,0 +1,537 @@
+// Assets: everything AutoAR knows about its targets, in eight tabs from the program down
+// to the open port. One search box, one table, one menu with what can be done on the tab.
+// The address says what is shown, so a link, Back and a reload lead to the same rows.
+// Names, titles and addresses come from targets: they are escaped wherever they are
+// shown, and only http(s) links link.
+(() => {
+  const OLD = { '/domains': 'domains', '/subdomains': 'subdomains', '/ports': 'ports' }; // the pages this one replaced
+  const SIZES = [25, 50, 100, 200];
+  const PAUSE = 400; // ms without a key, then the search runs
+  const COPY_MOST = 100000; // a longer list is a file, not a clipboard
+
+  const state = { tab: 'subdomains', q: '', live: true, page: 1, size: 50, total: 0, counts: null, turn: 0, typing: 0, hints: [], picked: -1 };
+
+  const byId = (id) => document.getElementById(id);
+  const esc = (v) => window.esc(v);
+  const icon = (name, size) => window.uiIcon(name, size);
+  const num = (v) => Number(v) || 0;
+  const count = (v) => num(v).toLocaleString('en-US');
+  const toast = (...args) => window.showToast(...args);
+  const why = (e) => String((e && e.message) || e);
+  const say = (html) => `<div class="empty-state"><div class="empty-title">${html}</div></div>`;
+  const button = (act, name, cls = 'tri-link') => `<button type="button" class="${cls}" data-as="${act}">${name}</button>`;
+  const webLink = (v) => (/^https?:\/\/[^\s"'<>`]+$/i.test(String(v || '').trim()) ? String(v).trim() : '');
+
+  // ── Addresses ───────────────────────────────────────────────────────────
+  // address is the page's own address of a tab, a search and a page in it; read takes one apart.
+  function address({ tab, q = '', live = true, page = 1 }) {
+    const p = new URLSearchParams({ tab });
+    if (q) p.set('q', q);
+    if (tab === 'subdomains' && !live) p.set('live', '0');
+    if (page > 1) p.set('page', page);
+    return `/assets?${p}`;
+  }
+  function read(url) {
+    const p = new URLSearchParams(url.slice(url.indexOf('?') + 1));
+    return { tab: p.get('tab'), q: p.get('q') || '', live: p.get('live') !== '0', page: Math.max(1, Math.trunc(num(p.get('page')))) };
+  }
+  // is writes field==value. Spaces and brackets need quotes; a quote itself cannot be searched for.
+  const is = (field, v) => `${field}==${/^[\w.:-]+$/.test(v) ? v : `"${String(v).replaceAll('"', '')}"`}`;
+  const link = (tab, q, html, live = false) => `<a href="${esc(address({ tab, q, live }))}">${html}</a>`;
+
+  // ── Cells ───────────────────────────────────────────────────────────────
+  const NONE = '<span class="fx-muted">—</span>';
+  const PLATFORMS = { android: 'Android', ios: 'iOS' };
+  const SOURCES = { scan: 'Scan', js: 'JS scan', hunt: 'Hunt', traffic: 'Traffic' };
+  const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
+
+  const td = (html, title, cls) => `<td${cls ? ` class="${cls}"` : ''}${title ? ` title="${esc(title)}"` : ''}>${html || NONE}</td>`;
+  const text = (v, cls) => td(esc(v), v, cls);
+  const amount = (tab, q, n, live) => td(num(n) ? link(tab, q, count(n), live) : '0', '', 'as-n');
+  function out(url, name) {
+    const at = webLink(url);
+    return at ? `<a href="${esc(at)}" target="_blank" rel="noopener noreferrer">${esc(name)}</a>` : esc(name);
+  }
+  const tag = (name, title = name) => `<span class="eg-tag${String(name).length > 12 ? '' : ' short'}" title="${esc(title)}">${esc(name)}</span>`;
+  const time = (v) => new Date(typeof v === 'number' ? v * 1000 : v);
+  const ago = (v) => td(v && window.timeAgo(time(v)), v && time(v).toLocaleString());
+  const seen = (r) => [['First', r.first_seen], ['Last', r.last_seen]].filter(([, v]) => v).map(([name, v]) => `${name} seen ${window.timeAgo(time(v))}`).join(' · ');
+
+  const ofProgram = (p) => is('program', p.handle || p.name);
+  const programName = (p) => p.name || p.handle;
+  const programPage = (p) => `/programs?${new URLSearchParams({ platform: p.platform, handle: p.handle })}`; // pages/programs.js opens it
+  const programs = (list) => td((list || []).map((p) => link('domains', ofProgram(p), esc(programName(p)))).join(', '), (list || []).map(programName).join(', '));
+  const domain = (d) => td(d && link('subdomains', is('root_domain', d), esc(d)), d, 'as-mono');
+  const ip = (v) => td(v && link('subdomains', is('ip', v), esc(v)), v, 'as-mono');
+  const code = (n, name = '') => (num(n) ? `<span class="as-code" style="color:${window.UIHelpers.httpColor(num(n))}">${name && `<small>${name}</small> `}${num(n)}</span>` : '');
+  function method(v) {
+    const name = String(v || '').toUpperCase();
+    return td(name && `<span class="as-method" data-m="${METHODS.includes(name) ? name : ''}">${esc(name)}</span>`);
+  }
+  // file shows a script: its name, and behind it the folder it is in.
+  function file(url) {
+    const [, folder, name] = /^https?:\/\/[^/]+(.*\/)([^/]+)\/*$/i.exec(url) || [, '', url];
+    return td(`<b>${out(url, name)}</b> <span class="fx-muted">${esc(folder)}</span>`, url, 'as-mono');
+  }
+  // chips shows the first few; a click on "+4" opens the rest, one on "Less" folds it. The server sends only the
+  // first ones of a long list: what is beyond them is said by more.
+  function chips(list, total = list.length, more, few = 3) {
+    const rest = [...list.slice(few), total > list.length ? more(count(total - list.length)) : ''].join('');
+    return td(list.length && `<span class="as-chips">${list.slice(0, few).join('')}${rest && `<button type="button" class="as-more" data-as-more="${count(total - few)}" aria-expanded="false" aria-label="Show ${count(total - few)} more">+${count(total - few)}</button><span class="as-rest">${rest}</span>`}</span>`);
+  }
+
+  // ── Tabs ────────────────────────────────────────────────────────────────
+  // cols: heading, width in percent, cell. fields: what the search knows on this tab.
+  const LAUNCH = 'Launch a scan to find some.';
+  const TABS = {
+    programs: {
+      name: 'Programs', one: 'program', icon: 'building', width: 860,
+      fields: 'program platform domain root_domain'.split(' '), examples: ['program=bank', 'platform==h1', 'domain=shop'],
+      nothing: ['No programs yet', 'They come from the platforms: open Programs to load them.', 'Open Programs', 'programs'],
+      cols: [
+        ['Program', 34, (r) => td(`${link('domains', ofProgram(r), esc(programName(r)))} ${r.platform ? tag(r.platform) : ''}`, r.handle)],
+        ['Domains', 12, (r) => amount('domains', ofProgram(r), r.domains)],
+        ['Subdomains', 12, (r) => amount('subdomains', ofProgram(r), r.subdomains)],
+        ['Live', 10, (r) => amount('subdomains', ofProgram(r), r.live, true)],
+        ['Scope', 32, (r) => chips((r.scope || []).map((s) => tag(s)), r.scope_total, (n) => `<a href="${esc(programPage(r))}" title="The whole scope, on the page of the program">+${n}</a>`)],
+      ],
+    },
+    domains: {
+      name: 'Domains', one: 'domain', icon: 'globe', width: 860,
+      fields: 'domain program platform'.split(' '), examples: ['domain=shop', 'program=bank', 'domain=.io OR domain=.ai'],
+      nothing: ['No domains tracked', 'Launch a scan to start tracking domains — or add one from the Platforms page.'],
+      cols: [
+        ['Domain', 29, (r) => domain(r.domain)],
+        ['Program', 26, (r) => programs(r.programs)],
+        ['Subdomains', 11, (r) => amount('subdomains', is('root_domain', r.domain), r.subdomains)],
+        ['Live', 9, (r) => amount('subdomains', is('root_domain', r.domain), r.live, true)],
+        ['Endpoints', 10, (r) => amount('endpoints', is('root_domain', r.domain), r.endpoints)],
+        ['Added', 10, (r) => ago(r.added)],
+        ['', 5, (r) => td(r.domain ? `<button type="button" class="as-icon" data-as-delete="${esc(r.domain)}" aria-label="Delete ${esc(r.domain)}" title="Delete">${icon('trash', 14)}</button>` : ' ')],
+      ],
+    },
+    subdomains: {
+      name: 'Subdomains', one: 'subdomain', icon: 'globe', width: 1120,
+      fields: 'domain root_domain program status tech title cname record_type ip url'.split(' '), examples: ['tech=nginx AND status==200', 'status>=500', 'cname=cloudfront.net'],
+      nothing: ['No subdomains tracked', 'Launch a scan to enumerate subdomains for your domains.'],
+      cols: [
+        ['Subdomain', 28, (r) => td(`<span class="as-dot" data-live="${r.live ? 1 : 0}" role="img" aria-label="${r.live ? 'Live' : 'Dead'}" title="${r.live ? 'Live' : 'Dead'}"></span>${out(r.url, r.host)}`, r.host, 'as-mono')],
+        ['Root domain', 14, (r) => domain(r.domain)],
+        ['Status', 8, (r) => td(code(r.https_status, 'https') + code(r.http_status, 'http') || code(r.status) || (r.live ? '' : '<span class="fx-muted">Dead</span>'))],
+        ['Title', 10, (r) => td(r.title && `<span dir="auto">${esc(r.title)}</span>`, r.title)],
+        ['Technologies', 17, (r) => chips((r.tech || []).map((t) => tag(t)), undefined, null, 2)],
+        ['Record', 11, (r) => td(`${r.record_type ? `<span class="as-type">${esc(r.record_type)}</span> ` : ''}${esc((r.records || []).join(', '))}`, (r.records || []).join(', '), 'as-mono')],
+        ['IP', 12, (r) => ip(r.ip)],
+      ],
+    },
+    ips: {
+      name: 'IPs', one: 'address', icon: 'network', width: 900,
+      fields: 'ip port service domain root_domain program'.split(' '), examples: ['port==22', 'ip=192.168.', 'service==ssh AND domain=dev'],
+      nothing: ['No addresses yet', LAUNCH],
+      cols: [
+        ['IP', 17, (r) => ip(r.ip)],
+        ['C-segment', 17, (r) => text(r.net, 'as-mono')],
+        ['Hosts', 36, (r) => chips((r.hosts || []).map((h) => tag(h)), r.hosts_total, (n) => link('subdomains', is('ip', r.ip), `+${n}`))],
+        ['Open ports', 30, (r) => chips((r.ports || []).map((p) => tag([p.port, p.service].filter(Boolean).join(' '))), r.ports_total, (n) => link('ports', is('ip', r.ip), `+${n}`))],
+      ],
+    },
+    endpoints: {
+      name: 'Endpoints', one: 'endpoint', icon: 'link', width: 820,
+      fields: 'url method path param domain root_domain program source'.split(' '), examples: ['param=redirect', 'method==POST AND path=/api/', 'source==hunt'],
+      nothing: ['No endpoints yet', LAUNCH],
+      cols: [
+        ['Method', 9, (r) => method(r.method)],
+        ['URL', 57, (r) => text(r.url, 'as-mono')],
+        ['Params', 24, (r) => chips((r.params || []).map((p) => tag(p.name, [p.name, p.location].filter(Boolean).join(' in '))))],
+        ['Found by', 10, (r) => td(SOURCES[r.source] || esc(r.source))],
+      ],
+    },
+    js: {
+      name: 'JavaScript', one: 'file', icon: 'code', width: 860,
+      fields: 'url path domain root_domain program platform source'.split(' '), examples: ['url=admin', 'path=/static/', 'source==js'],
+      nothing: ['No JavaScript files yet', LAUNCH],
+      cols: [
+        ['File', 47, (r) => file(r.url)],
+        ['Host', 23, (r) => text(r.host, 'as-mono')],
+        ['Endpoints', 10, (r) => td(num(r.endpoints) ? count(r.endpoints) : '', '', 'as-n')],
+        ['Found by', 10, (r) => td(SOURCES[r.source] || esc(r.source))],
+        ['Last seen', 10, (r) => ago(r.last_seen)],
+      ],
+    },
+    ports: {
+      name: 'Open ports', one: 'open port', icon: 'plug', width: 820,
+      fields: 'port service domain root_domain ip program platform live'.split(' '), examples: ['port==22', 'service==mysql', 'port>=8000 AND live=true'],
+      nothing: ['No open ports yet', 'Scan for them on the Monitor page.', 'Open Monitor', 'monitor'],
+      cols: [
+        ['Host', 32, (r) => td(out(r.url, r.host), r.host, 'as-mono')],
+        ['Port', 9, (r) => td(num(r.port), '', 'as-mono')],
+        ['Service', 16, (r) => td(r.service && tag(r.service))],
+        ['IP', 17, (r) => ip(r.ip)],
+        ['First seen', 13, (r) => ago(r.first_seen)],
+        ['Last seen', 13, (r) => ago(r.last_seen)],
+      ],
+    },
+    apps: {
+      name: 'Apps', one: 'app', icon: 'phone', width: 820,
+      fields: 'app bundle_id platform program'.split(' '), examples: ['app=pay', 'platform==ios', 'platform==android AND app=bank'],
+      nothing: ['No apps yet', 'They come from the scope of the programs: open Programs to load it.', 'Open Programs', 'programs'],
+      cols: [
+        ['App', 28, (r) => td(out(r.url, r.name), r.name)],
+        ['Bundle ID', 30, (r) => text(r.bundle_id, 'as-mono')],
+        ['Platform', 10, (r) => td(PLATFORMS[r.platform] || esc(r.platform))],
+        ['Program', 20, (r) => programs(r.program ? [r.program] : [])],
+        ['Scope', 12, (r) => td(r.in_scope ? 'In scope' : '<span class="fx-muted">Out of scope</span>')],
+      ],
+    },
+  };
+
+  // ── The rows ────────────────────────────────────────────────────────────
+  function query(more) {
+    return new URLSearchParams({ tab: state.tab, ...(state.q && { q: state.q }), ...(state.tab === 'subdomains' && state.live && { live: 1 }), ...more });
+  }
+
+  async function load() {
+    wire();
+    const old = OLD[location.pathname.replace(/^\/ui(?=\/)/, '').replace(/\/$/, '')];
+    const at = read(location.search);
+    const tab = old || at.tab || localStorage.getItem('as.tab');
+    const size = num(localStorage.getItem('as.size'));
+    Object.assign(state, at, { tab: Object.hasOwn(TABS, tab) ? tab : 'subdomains', size: SIZES.includes(size) ? size : 50 });
+    const rows = show(true);
+    try {
+      state.counts = await window.apiFetch('/api/assets/counts');
+      localStorage.setItem('as.counts', JSON.stringify(state.counts));
+      paintBar();
+    } catch { /* the tabs do without their numbers */ }
+    await rows;
+  }
+
+  // go shows something else of the page. What is in the search box counts, searched for
+  // already or not. same: the address changes without a step for Back.
+  function go(change, same) {
+    Object.assign(state, { page: 1, q: byId('as-q').value.trim() }, change);
+    show(same);
+  }
+  const turnTo = (page, same) => go({ page, q: state.q }, same);
+
+  // keepPlace notes how far the list is scrolled in the step that Back leads to.
+  const keepPlace = () => history.replaceState({ top: byId('as-table').scrollTop }, '', location.pathname + location.search);
+
+  async function show(same) {
+    clearTimeout(state.typing);
+    const turn = ++state.turn;
+    const box = byId('as-table');
+    const at = address(state);
+    localStorage.setItem('as.tab', state.tab);
+    if (location.pathname + location.search !== at && !same) keepPlace();
+    if (location.pathname + location.search !== at) history[same ? 'replaceState' : 'pushState'](null, '', at);
+    if (byId('as-q').value.trim() !== state.q) byId('as-q').value = state.q;
+    paintBar();
+    if (box.dataset.tab !== state.tab) fill(say('Loading…'), 0);
+    box.classList.add('fx-busy');
+    try {
+      const d = await window.apiFetch(`/api/assets?${query({ page: state.page, size: state.size })}`);
+      if (turn !== state.turn) return;
+      const last = Math.max(1, Math.ceil(num(d.total) / state.size));
+      if (state.page > last) { turnTo(last, true); return; } // there are fewer than there were
+      fill(d.items.length ? tableHTML(d.items) : emptyHTML(), num(d.total));
+      byId('as-note').textContent = d.ignored && d.ignored.length ? `This tab does not know: ${d.ignored.join(', ')}` : '';
+      const { top = 0 } = history.state || {};
+      if (box.dataset.at !== at || top) box.scrollTo(0, top);
+      if (top) history.replaceState(null, '', at); // once: a Refresh stays where it is
+      Object.assign(box.dataset, { at, tab: state.tab });
+    } catch (e) {
+      if (turn !== state.turn) return;
+      const place = e.at >= 0 ? [...state.q].slice(e.at).join('') : ''; // "Write AND or OR before this": shop
+      fill(say(state.q && [400, 503].includes(e.status) // it cannot be read, or it takes the database too long
+        ? `${esc(why(e))}${place && `: <code>${esc(place)}</code>`}. ${button('clear', 'Clear the search')}`
+        : `The list could not be loaded: ${esc(why(e))}. ${button('retry', 'Try again')}`), 0);
+      byId('as-note').textContent = '';
+    }
+    box.classList.remove('fx-busy');
+  }
+
+  // fill writes the card: the rows, and under them which of how many.
+  function fill(html, total) {
+    byId('as-table').innerHTML = html;
+    state.total = total;
+    const from = (state.page - 1) * state.size;
+    const pages = Math.ceil(total / state.size);
+    byId('as-foot').hidden = !total;
+    byId('as-size').value = state.size;
+    byId('as-range').textContent = `${count(from + 1)}–${count(Math.min(from + state.size, total))} / ${count(total)}`;
+    byId('as-page').value = state.page;
+    byId('as-pages').textContent = `/ ${count(pages)}`;
+    byId('as-prev').disabled = state.page <= 1;
+    byId('as-next').disabled = state.page >= pages;
+  }
+
+  function tableHTML(rows) {
+    const { cols, width } = TABS[state.tab];
+    return `<table class="eg-tbl as-tbl" style="min-width:${width}px"><colgroup>${cols.map(([, w]) => `<col style="width:${w}%">`).join('')}</colgroup>
+      <thead><tr>${cols.map(([name]) => `<th scope="col" class="eg-th">${name}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map((r) => `<tr class="eg-tr" title="${esc(seen(r))}">${cols.map(([, , cell]) => cell(r)).join('')}</tr>`).join('')}</tbody></table>`;
+  }
+
+  function emptyHTML() {
+    const { one, nothing: [title, about, label = 'Launch a scan', view = 'scans'] } = TABS[state.tab];
+    const live = state.tab === 'subdomains' && state.live;
+    if (state.q) return say(`No ${live ? 'live ' : ''}${one} matches this search. ${button('clear', 'Clear the search')}`);
+    if (live && !(state.counts && !state.counts.subdomains)) return say(`No subdomain is live. ${button('dead', 'Show all')}`);
+    return window.UIHelpers.emptyState('', title, about, { label, onclick: `window.navigateTo('${view}')` });
+  }
+
+  // ── What is above them ──────────────────────────────────────────────────
+  function paintBar() {
+    const { examples } = TABS[state.tab];
+    const c = state.counts || JSON.parse(localStorage.getItem('as.counts')); // those of the last visit hold the tabs in place until the new ones are here
+    byId('as-total').textContent = c ? `${count(c.total)} assets in total` : '';
+    for (const tab of Object.keys(TABS)) {
+      const el = byId(`as-tab-${tab}`);
+      const on = tab === state.tab;
+      el.classList.toggle('on', on);
+      el.setAttribute('aria-selected', on);
+      el.tabIndex = on ? 0 : -1;
+      el.querySelector('.fx-n').textContent = c ? count(c[tab]) : '';
+    }
+    const strip = byId('as-tabs');
+    const chosen = byId(`as-tab-${state.tab}`);
+    const left = chosen.offsetLeft - strip.scrollLeft; // on a phone the strip is wider than the page
+    if (left < 0 || left + chosen.offsetWidth > strip.clientWidth) strip.scrollLeft = chosen.offsetLeft - (strip.clientWidth - chosen.offsetWidth) / 2;
+    byId('as-table').setAttribute('aria-labelledby', chosen.id);
+    byId('as-q').placeholder = `Search, or ${examples[0]}`;
+    byId('as-live').hidden = state.tab !== 'subdomains';
+    byId('as-live').querySelector('input').checked = state.live;
+    byId('as-help').innerHTML = `<p>Type a word to look everywhere, or a field and a value: <code>=</code> contains, <code>==</code> is, <code>!=</code> is not. Join them with <code>AND</code>, <code>OR</code> and brackets.</p>
+      ${examples.map((q) => `<button type="button" class="eg-menu-item as-mono" data-as-example>${esc(q)}</button>`).join('')}`;
+  }
+
+  // The menu is written when it opens: by then it is known how many rows there are, and
+  // whether this instance may start the scan over everything.
+  function paintMenu() {
+    const entries = {
+      subdomains: [['pipeline', 'Root pipeline'], !(window.state.config || {}).tenant && ['nuclei', 'Run nuclei template'], ['import', 'Import subdomains'], ['cnames', 'Resolve missing CNAMEs']],
+    }[state.tab] || [];
+    if (state.total && state.total <= COPY_MOST) entries.push(['copy', 'Copy all']);
+    if (state.total) entries.push(['download', 'Download']);
+    byId('as-menu').innerHTML = entries.filter(Boolean).map(([act, name]) => button(act, name, 'eg-menu-item')).join('') || '<p>Nothing to do here yet.</p>';
+  }
+
+  // ── The search box ──────────────────────────────────────────────────────
+  // It suggests like the one of the hunts' Assets page (artex/web, asset-dsl-search.tsx):
+  // the fields of the tab, then the signs a field takes, then AND and OR.
+  const FIELDS = {
+    app: 'Name of the app', bundle_id: 'Bundle ID', cname: 'Where a CNAME leads', domain: 'Host or root domain', ip: 'IP address', method: 'GET, POST, …',
+    param: 'Name of a parameter', path: 'Path of the URL', platform: 'Platform', port: 'Port', program: 'Name or handle of the program', record_type: 'A, CNAME, …',
+    root_domain: 'Root domain', service: 'https, ssh, …', source: 'scan, js, hunt or traffic', status: 'HTTP status', tech: 'Technology', title: 'Title of the page', url: 'Whole URL', live: 'true or false',
+  };
+  const SIGNS = [['=', 'contains'], ['==', 'is'], ['!=', 'is not']];
+  const NUMBER_SIGNS = [['==', 'is'], ['!=', 'is not'], ['>', 'more than'], ['>=', 'this or more'], ['<', 'less than'], ['<=', 'this or less']];
+  const JOINS = [['AND', 'both are true'], ['OR', 'one of them is true']];
+  // One word of a search: a quoted value or a run without spaces, with a field in front or
+  // not. Group 1 is the closing quote, empty while the value is still open.
+  const WORD = new RegExp(`(?:(?:${[...Object.keys(FIELDS), 'page_title', 'technology', 'status_code', 'app_name'].join('|')})(?:[=!<>]=|[=<>]))?(?:"[^"]*("?)|[^\\s()]+)`, 'gi');
+  const inQuotes = (before) => [...before.matchAll(WORD)].some((w) => w[1] === '');
+
+  function hintsAt(before) {
+    if (inQuotes(before)) return []; // a value is being written
+    const word = /[^\s()]*$/.exec(before)[0].toLowerCase();
+    const hints = (kind, list, end = '') => list.map(([put, about]) => ({ kind, put: put + end, about, over: word.length }));
+    const { fields } = TABS[state.tab];
+    if (fields.includes(word)) return hints('sign', (['port', 'status'].includes(word) ? NUMBER_SIGNS : SIGNS).map(([sign, about]) => [word + sign, about]));
+    const front = before.slice(0, before.length - word.length).trimEnd();
+    const joins = front && !/(?:\b(?:and|or)|\()$/i.test(front) ? JOINS.filter(([name]) => name.toLowerCase().startsWith(word)) : [];
+    return joins.length ? hints('join', joins, ' ') : hints('field', fields.filter((f) => f.startsWith(word)).map((f) => [f, FIELDS[f]]));
+  }
+
+  function paintHints(hints, picked = -1) {
+    const box = byId('as-q');
+    const list = byId('as-hints');
+    Object.assign(state, { hints, picked });
+    list.hidden = !hints.length;
+    box.setAttribute('aria-expanded', !!hints.length);
+    list.innerHTML = hints.map((h, i) => `<li role="option" id="as-hint-${i}" data-as-hint="${i}" data-kind="${h.kind}" aria-selected="${i === picked}"><b>${esc(h.put)}</b> ${esc(h.about)}</li>`).join('');
+    if (picked < 0) box.removeAttribute('aria-activedescendant');
+    else {
+      box.setAttribute('aria-activedescendant', `as-hint-${picked}`);
+      list.children[picked].scrollIntoView({ block: 'nearest' });
+    }
+  }
+  const suggest = () => paintHints(hintsAt(byId('as-q').value.slice(0, byId('as-q').selectionStart)));
+
+  // After a pause the search runs, unless its end is still missing: a field without its
+  // sign, a sign without its value, half an AND, AND without what follows. Enter searches at once.
+  function onType() {
+    suggest();
+    clearTimeout(state.typing);
+    const q = byId('as-q').value;
+    const [hint = {}] = state.hints;
+    const open = hint.kind === 'sign' || (hint.kind === 'join' && hint.over) || inQuotes(q) || /(?:[=!<>(]|\b(?:and|or))\s*$/i.test(q);
+    if (!open) state.typing = setTimeout(() => { if (q.trim() !== state.q) go({}, true); }, PAUSE);
+  }
+
+  function take({ put, over }) {
+    const box = byId('as-q');
+    const at = box.selectionStart;
+    box.setRangeText(put, at - over, at, 'end');
+    box.focus();
+    onType();
+  }
+
+  function onSearchKey(e) {
+    const { hints, picked } = state;
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (e.isComposing) return;
+    if (hints.length && step) {
+      e.preventDefault();
+      paintHints(hints, Math.min(Math.max(picked + step, 0), hints.length - 1));
+    } else if (hints.length && (picked >= 0 ? ['Enter', 'Tab'].includes(e.key) : e.key === 'Tab' && !e.shiftKey && hints[0].over)) {
+      e.preventDefault();
+      take(hints[Math.max(picked, 0)]);
+    } else if (e.key === 'Enter') {
+      paintHints([]);
+      go({}, true);
+    } else if (hints.length && e.key === 'Escape') {
+      e.preventDefault();
+      paintHints([]);
+    }
+  }
+
+  // ── What can be done ────────────────────────────────────────────────────
+  // everyName asks for all rows of the search, one name in a line.
+  async function everyName() {
+    const res = await fetch(`${window.API}/api/assets/export?${query()}`, { headers: await window.buildAuthHeaders() });
+    if (!res.ok) throw new Error(((await res.json().catch(() => null)) || {}).error || `HTTP ${res.status}`);
+    return res;
+  }
+  async function copy() {
+    try {
+      const names = everyName().then((r) => r.text());
+      await window.copyToClipboard(names); // the promise itself: Safari refuses what comes long after the click
+      toast('success', 'Copied', `${count((await names).trim().split('\n').length)} lines`);
+    } catch (e) { toast('error', 'Not copied', why(e)); }
+  }
+  async function download() {
+    const name = `${state.tab}.txt`;
+    if (state.total > COPY_MOST) toast('info', 'Preparing the file', 'A list this long takes a moment.');
+    try {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(await (await everyName()).blob());
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    } catch (e) { toast('error', 'Not downloaded', why(e)); }
+  }
+  async function removeDomain(name) {
+    if (!await window.uiConfirm(`Remove "${name}" from the database? This deletes subdomains, related scans (and their R2 artifacts), monitor history for this root, and the subdomain monitor target if present.`)) return;
+    try {
+      await window.apiDelete(`/api/domains/${encodeURIComponent(name)}`);
+      toast('success', 'Domain removed', name);
+      load();
+    } catch (e) { toast('error', 'Could not delete domain', why(e)); }
+  }
+
+  // ── Clicks, changes and keys ────────────────────────────────────────────
+  const ACTIONS = {
+    refresh: load, retry: () => show(true), clear: () => go({ q: '' }), dead: () => go({ live: false }),
+    pipeline: () => window.promptRootPipeline(), nuclei: () => window.promptRunGlobalNuclei(), import: () => window.promptImportSubdomains(), cnames: () => window.promptRetryCnames(),
+    copy, download,
+  };
+  function unfold(el) {
+    const open = el.parentElement.classList.toggle('open');
+    el.textContent = open ? 'Less' : `+${el.dataset.asMore}`;
+    el.setAttribute('aria-expanded', open);
+    el.setAttribute('aria-label', open ? 'Show less' : `Show ${el.dataset.asMore} more`);
+  }
+  function onClick(e) {
+    const hit = (sel) => e.target.closest(sel);
+    const plain = !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey); // else the browser opens the link somewhere else
+    let el;
+    if ((el = hit('[data-as]'))) {
+      if (hit('#as-menu')) byId('as-actions').querySelector('summary').focus(); // the entry is hidden by the time its dialog closes
+      ACTIONS[el.dataset.as]();
+    }
+    else if ((el = hit('[data-as-tab]'))) go({ tab: el.dataset.asTab });
+    else if ((el = hit('[data-as-more]'))) unfold(el);
+    else if ((el = hit('[data-as-delete]'))) removeDomain(el.dataset.asDelete);
+    else if ((el = hit('[data-as-example]'))) go({ q: el.textContent });
+    else if ((el = hit('#as-prev, #as-next'))) turnTo(state.page + (el.id === 'as-next' ? 1 : -1));
+    else if ((el = hit('a[href^="/assets?"]')) && plain) {
+      e.preventDefault();
+      go(read(el.getAttribute('href')));
+    } else if ((el = hit('a[href^="/programs?"]')) && plain) {
+      e.preventDefault();
+      keepPlace();
+      history.pushState(null, '', el.getAttribute('href'));
+      window.navigateTo('programs', { noHistory: true });
+    } else if (hit('#as-q')) suggest();
+  }
+  function onChange({ target: el }) {
+    if (el.id === 'as-size') {
+      localStorage.setItem('as.size', el.value);
+      go({ size: num(el.value) }, true);
+    } else if (el.id === 'as-page') {
+      const page = num(el.value.replace(/\D/g, ''));
+      if (page) turnTo(Math.min(page, Math.ceil(state.total / state.size)));
+      else el.value = state.page;
+    } else if (el.type === 'checkbox') go({ live: el.checked });
+  }
+  function onTabKey(e) {
+    const tabs = Object.keys(TABS);
+    const to = { ArrowRight: tabs.indexOf(state.tab) + 1, ArrowLeft: tabs.indexOf(state.tab) - 1, Home: 0, End: -1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    go({ tab: tabs.at(to % tabs.length) }, true);
+    byId(`as-tab-${state.tab}`).focus();
+  }
+  // Escape, a click next to an open menu and one on an entry close it.
+  function closeMenus(e) {
+    for (const menu of byId('view-assets').querySelectorAll('details[open]')) {
+      if (e.type === 'click' && menu.contains(e.target) && !e.target.closest('.eg-menu button')) continue;
+      if (e.type === 'keydown' && e.key !== 'Escape') continue;
+      menu.open = false;
+      if (e.type === 'keydown') menu.querySelector('summary').focus();
+    }
+  }
+  function wire() {
+    const view = byId('view-assets');
+    if (view.dataset.wired) return;
+    view.dataset.wired = '1';
+    byId('as-tabs').innerHTML = Object.entries(TABS).map(([tab, t]) => `<button type="button" class="eg-vtab" role="tab" id="as-tab-${tab}" data-as-tab="${tab}" aria-controls="as-table">${icon(t.icon, 14)}${t.name} <span class="fx-n"></span></button>`).join('');
+    view.addEventListener('click', onClick);
+    view.addEventListener('change', onChange);
+    byId('as-tabs').addEventListener('keydown', onTabKey);
+    byId('as-actions').addEventListener('toggle', paintMenu);
+    const box = byId('as-q');
+    box.addEventListener('input', onType);
+    box.addEventListener('keydown', onSearchKey);
+    box.addEventListener('keyup', (e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) suggest(); });
+    box.addEventListener('focus', suggest);
+    box.addEventListener('blur', () => paintHints([]));
+    byId('as-hints').addEventListener('mousedown', (e) => {
+      e.preventDefault(); // the box keeps the focus
+      const el = e.target.closest('[data-as-hint]');
+      if (el) take(state.hints[el.dataset.asHint]);
+    });
+    document.addEventListener('click', closeMenus);
+    document.addEventListener('keydown', closeMenus);
+  }
+
+  window.loadAssetsPage = load;
+  window.AssetsPage = {
+    // open leads here from another page. url: an address of this page, /assets?tab=…
+    open(url) {
+      history.pushState(null, '', url);
+      window.navigateTo('assets', { noHistory: true });
+    },
+    // clearSessionState forgets the rows when somebody signs out: the next one may see fewer.
+    clearSessionState() {
+      state.turn++;
+      state.counts = null;
+      localStorage.removeItem('as.counts');
+      if (!byId('view-assets').dataset.wired) return;
+      fill('', 0);
+      delete byId('as-table').dataset.tab;
+    },
+  };
+})();

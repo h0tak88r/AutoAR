@@ -16,7 +16,7 @@ import (
 
 func portMonitorRouter(t *testing.T) *gin.Engine {
 	t.Helper()
-	withTestSQLite(t)
+	withTestDB(t)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	registerPortMonitorRoutes(r.Group("/api"))

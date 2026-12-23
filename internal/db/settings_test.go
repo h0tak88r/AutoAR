@@ -1,27 +1,11 @@
 package db
 
 import (
-	"os"
 	"testing"
 )
 
-func TestReplaceSettingSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	replaceSettingContract(t)
-}
-
-func TestReplaceSettingPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	huntStoreInit(t)
-	replaceSettingContract(t)
-}
-
-func replaceSettingContract(t *testing.T) {
+func TestReplaceSetting(t *testing.T) {
+	testDB(t)
 	const key = "replace_setting_test"
 	set := func(v string) {
 		t.Helper()

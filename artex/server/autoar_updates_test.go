@@ -303,9 +303,9 @@ func TestAutoarUpdatesTellOfSavedAccounts(t *testing.T) {
 		have = append(have, fmt.Sprintf("%s %s %q %v", a.Username, a.Password, a.Note, a.Again))
 	}
 	if want := []string{
-		`attacker@example.test agent-pass-1 "attacker account, made at /signup" false`,
+		`attacker@example.test agent-pass-1 "Saved by a hunt: attacker account, made at /signup" false`,
 		`declared@example.test agent-pass-2 "" false`,
-		`attacker@example.test agent-pass-1 "holds order 7" true`,
+		`attacker@example.test agent-pass-1 "Saved by a hunt: holds order 7" true`,
 		`given@example.test given-pass-1 "" true`,
 		`attacker@example.test agent-pass-3 "" false`,
 	}; !slices.Equal(have, want) {

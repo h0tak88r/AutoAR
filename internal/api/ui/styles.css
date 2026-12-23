@@ -920,7 +920,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 }
 
 /* ── Tables ─────────────────────────────────────────────────────────────────── */
-/* .table/.table-wrap (Findings, Port Surface, two Bug Bounty views) were never
+/* .table/.table-wrap (Findings, two Bug Bounty views) were never
    defined, so those tables rendered as bare unstyled HTML. They share the
    .data-table look; the wrap is their card and horizontal scroller. */
 .table-wrap {
@@ -1119,7 +1119,7 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   margin-top: 6px;
 }
 
-/* ── Domain Browser ─────────────────────────────────────────────────────────── */
+/* ── The cards of Report Templates ──────────────────────────────────────────── */
 
 .domain-grid {
   display: grid;
@@ -1189,22 +1189,6 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   font-size: 11px;
   color: var(--text-muted);
 }
-
-/* ── Subdomain Table ─────────────────────────────────────────────────────────── */
-
-.back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--accent-cyan);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  margin-bottom: 20px;
-  transition: opacity var(--transition);
-}
-
-.back-btn:hover { opacity: 0.8; }
 
 /* ── Monitor Change Feed ──────────────────────────────────────────────────────── */
 
@@ -1983,10 +1967,9 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 
 /* ── Search / Filter bar ──────────────────────────────────────────────────────── */
 
-/* A filter bar is a surface, not a naked row of controls. On Domains, Ports
-   and Keyhacks the inputs floated on the page background with nothing tying
-   them together, so the page read as unfinished next to Settings' framed
-   rows. Wrapping is the default too — nearly every caller was repeating
+/* A filter bar is a surface, not a naked row of controls: inputs that float on
+   the page background with nothing tying them together read as unfinished next
+   to Settings' framed rows. Wrapping is the default too — nearly every caller was repeating
    flex-wrap and a gap inline. */
 .filter-bar {
   display: flex;
@@ -2006,17 +1989,6 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 .filter-bar select,
 .filter-bar input[type="text"],
 .filter-bar input[type="search"] { background: var(--bg-card); }
-
-/* A label in front of a control, so a filter row says what it filters. */
-.filter-field { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.filter-field > label {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.4px;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
 
 .search-input {
   flex: 1;
@@ -4892,7 +4864,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .sm-hint b { color: var(--text-secondary); font-weight: 600; }
 .sm-body { grid-template-columns: 1fr; }
 
-/* ── Pages of a long list (findings.js, ports.js) ────────────────────────── */
+/* ── Pages of a long list (findings.js) ────────────────────────── */
 .fx-pager { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--text-muted); }
 .fx-pager:empty { display: none; }
 .fx-pagecount { margin-right: auto; }
@@ -5668,10 +5640,18 @@ details.ap-card[open] .ap-chevron { transform: rotate(90deg); }
 .ai-prov-link { font-size: 11px; font-weight: 400; }
 .ai-prov-field { display: flex; gap: 4px; align-items: center; min-width: 0; }
 .ai-prov-field .btn, .ai-prov-top .btn, .ai-prov-actions .btn { padding: 4px 9px; }
+.ai-prov-keys { min-width: 0; }
+.ai-keys { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.ai-key { display: inline-flex; align-items: center; gap: 4px; padding: 1px 2px 1px 7px; border: 1px solid var(--border); border-radius: 5px; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.ai-key em { font-style: normal; white-space: nowrap; color: var(--text-primary); }
+.ai-key.is-resting em { color: var(--accent-amber, #d97706); }
+.ai-key button { border: 0; background: none; color: inherit; font-size: 13px; line-height: 1; padding: 3px 5px; cursor: pointer; border-radius: 4px; }
+.ai-key button:hover { color: var(--accent-red, #dc2626); }
 /* !important as in .premium-input, whose padding leaves no room for the text here. */
 .ai-prov-input { height: 30px; padding: 4px 8px !important; font-size: 12px; min-width: 0; flex: 1; }
 .ai-prov-top .ai-prov-input { flex: 0 1 260px; }
 @media (max-width: 1100px) { .ai-prov-head { display: none; } .ai-prov-row { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 640px) { .ai-prov-row { grid-template-columns: 1fr; } }
 
 /* Scan detail: the nuclei template a scan ran */
 .scan-tpl-body { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
@@ -6018,60 +5998,116 @@ button.r2-download-btn { cursor: pointer; padding: 0; font: inherit; }
 .scan-live-pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
 /* ── Findings (pages/findings.js) ──────────────────────────────────────────
-   The tabs, the table and the menus are the shared .eg-*, the panel is the one
-   of Tasks (.tk-*); this is what is different here. */
+   The table and the menus are the shared .eg-*, the panel is the one of Tasks
+   (.tk-*); this is what is different here. */
 /* No fade-in: while the view moves, a panel opened by its address (/findings/12)
    would sit inside the view and then jump to the edge of the window. */
 #view-findings { animation: none; }
 /* The dark themes leave checkboxes to the browser, which draws them white. */
-html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: dark; }
-#view-findings [hidden] { display: none; }
+html:not([data-theme="light"]) :is(#view-findings, .fx-check, #view-assets) { color-scheme: dark; }
+:is(#view-findings, #view-assets) [hidden] { display: none; }
 #fx-root { display: flex; flex-direction: column; gap: 14px; }
 #fx-root .view-header { margin-bottom: 0; }
 #fx-root .eg-toolbar { min-height: 34px; }
 #fx-results > .eg-toolbar { margin-bottom: 14px; }
 .fx-n { font-size: 12px; font-weight: 500; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-/* Always one line: the boxes give way, not the buttons. */
-#fx-bar { flex-wrap: nowrap; }
-#fx-bar > :is(.btn, details) { flex: none; }
-#fx-bar > #fx-search { min-width: 90px; }
-#fx-program { width: 220px; min-width: 90px; }
-#fx-scope { min-width: 0; cursor: pointer; font-family: inherit; }
-#fx-scope span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#fx-scope svg { flex: none; }
+#fx-root .view-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#fx-links { display: flex; gap: 14px; }
+.fx-link { border: 0; background: none; padding: 2px 0; font: inherit; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
+.fx-link:is(:hover, [aria-pressed="true"]) { color: var(--text-primary); text-decoration: underline; text-underline-offset: 3px; }
+#fx-program, #fx-finder { width: 170px; }
+#fx-tags { display: contents; }
+#fx-tags .tri-chip { max-width: 280px; cursor: pointer; font-family: inherit; }
+#fx-tags .tri-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#fx-tags .tri-chip svg { flex: none; }
+#fx-tags .tri-link { font-size: 12.5px; }
+.fx-seg { display: inline-flex; border: 1px solid var(--border-bright); border-radius: 8px; overflow: hidden; }
+.fx-seg button { min-height: 30px; padding: 0 11px; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--text-secondary); cursor: pointer; }
+.fx-seg button + button { border-left: 1px solid var(--border); }
+.fx-seg button:hover { background: var(--bg-card-hover); }
+.fx-seg button[aria-pressed="true"] { background: var(--accent-primary-dim); color: var(--text-primary); font-weight: 600; }
+.fx-seg button:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; }
+#fx-filters .eg-menu, #fx-columns-menu { min-width: 190px; }
+#fx-filters .eg-menu { left: 0; right: auto; }
+#fx-root .eg-menu .fx-n { margin-left: auto; }
 /* The shared toolbar takes away the arrow that menus have. */
 #view-findings .eg-toolbar select { background: var(--bg-input) var(--menu-arrow) no-repeat right 10px center; padding-right: 28px; }
 #fx-picked { font-size: 13px; }
 .fx-busy { opacity: .55; transition: opacity .15s .2s; }
-#view-findings summary { list-style: none; cursor: pointer; }
-#view-findings summary::-webkit-details-marker { display: none; }
-#view-findings .eg-menu-item { border: 0; background: none; color: inherit; font-family: inherit; text-align: left; }
-#view-findings .eg-menu-item:hover { background: var(--bg-card-hover); }
+:is(#view-findings, #view-assets) summary { list-style: none; cursor: pointer; }
+:is(#view-findings, #view-assets) summary::-webkit-details-marker { display: none; }
+:is(#view-findings, #view-assets) .eg-menu-item { border: 0; background: none; color: inherit; font-family: inherit; text-align: left; }
+:is(#view-findings, #view-assets) .eg-menu-item:hover { background: var(--bg-card-hover); }
 
 :is(.fx-tbl, .sb-tbl) :is(th, td) { height: 42px; border-right: 0; font-weight: 400; color: var(--text-secondary); }
-.fx-tbl .eg-open { text-decoration: none; }
 .fx-tbl .eg-tr { cursor: pointer; }
 .fx-tbl .fx-c-check { width: 40px; padding: 0; }
 .fx-c-check label { display: flex; align-items: center; justify-content: center; height: 100%; cursor: pointer; }
-.fx-c-host { width: 16%; }
 .fx-c-program { width: 13%; }
 .fx-c-with { width: 18%; }
 .fx-c-severity { width: 98px; }
 .fx-c-status { width: 132px; }
-.fx-c-report { width: 104px; }
 .fx-c-share { width: 96px; }
 .fx-c-added { width: 106px; }
-.fx-c-report a { color: var(--text-accent); text-decoration: none; }
-.fx-c-report a:hover { text-decoration: underline; }
 
 /* A pill is changed by a click: the browser's menu lies over it, unseen. */
 .fx-pill { position: relative; }
 .fx-pill:hover { background: color-mix(in srgb, var(--c) 22%, transparent); }
 .fx-pill:focus-within { outline: 2px solid var(--c); outline-offset: 1px; }
 .fx-pill select { position: absolute; inset: 0; width: 100%; padding: 0; opacity: 0; cursor: pointer; }
-.fx-pill[data-stage="not_reviewed"] { --c: var(--text-secondary); }
-.fx-pill[data-stage="reportable"] { --c: var(--accent-primary); }
-.fx-pill[data-stage="reported"] { --c: var(--accent-purple); }
+.fx-pill::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.fx-pill:is([data-status="pending"], [data-report="submitted"]) { --c: var(--accent-amber); }
+.fx-pill:is([data-status="confirmed"], [data-report="rejected"]) { --c: var(--accent-red); }
+.fx-pill:is([data-status="fixed"], [data-report="accepted"]) { --c: var(--accent-emerald); }
+.fx-pill[data-report="ready"] { --c: var(--accent-primary); }
+.fx-pill:is([data-status="false_positive"], [data-report="none"]) { --c: var(--text-secondary); }
+.fx-pill:is([data-status="ignored"], [data-report="duplicate"]) { --c: var(--text-muted); }
+
+/* The big table: two lines to a row, cells that are typed in, heads that are drawn wider */
+.fx-list :is(td, tbody th) { height: 54px; }
+.fx-tbl .fx-open { color: var(--text-primary); text-decoration: none; }
+.fx-tbl .fx-open:hover { text-decoration: underline; text-underline-offset: 2px; }
+.fx-line + .fx-line { margin-top: 3px; }
+.fx-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.fx-line > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.fx-id { flex: none; padding: 0 5px; border: 1px solid var(--border-bright); border-radius: 5px; font: 11px/16px 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; color: var(--text-muted); background: none; cursor: copy; }
+.fx-id:hover { color: var(--text-primary); background: var(--bg-raise); }
+.fx-short { font-size: 12px; color: var(--text-muted); }
+.fx-proof { flex: none; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 16px; color: var(--text-secondary); background: var(--bg-raise); border: 1px solid var(--border); }
+.fx-proof.ok { color: var(--accent-emerald); border-color: color-mix(in srgb, var(--accent-emerald) 35%, transparent); background: var(--accent-emerald-dim); }
+.fx-edit { display: flex; align-items: center; width: calc(100% + 12px); height: 32px; margin: 0 -6px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: none; font: inherit; color: inherit; text-align: left; cursor: text; }
+.fx-edit:hover { border-color: var(--border-bright); }
+.fx-edit:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -1px; }
+.fx-edit span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-chip { padding: 1px 7px; border-radius: 5px; background: var(--bg-raise); border: 1px solid var(--border); font: 11.5px/18px 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; }
+.fx-list .eg-cellin { width: calc(100% + 12px); margin: 0 -6px; }
+.fx-pair { display: flex; align-items: center; gap: 2px; }
+.fx-pair .tk-icon-btn { flex: none; width: 24px; height: 24px; }
+.fx-pair .fx-edit { flex: 1; min-width: 0; }
+.fx-list .fx-setref, .fx-edit > svg { opacity: .45; }
+.fx-list .fx-setref:is(:hover, :focus-visible), .fx-edit:is(:hover, :focus-visible) > svg { opacity: 1; }
+.fx-list .fx-c-comments { text-align: center; }
+.fx-c-comments .fx-edit { justify-content: center; font-variant-numeric: tabular-nums; }
+.fx-by { color: var(--text-secondary); text-decoration: none; }
+.fx-by:hover { color: var(--text-accent); text-decoration: underline; }
+.fx-list .eg-th { position: relative; }
+.fx-grip { position: absolute; top: 0; right: 0; width: 9px; height: 100%; cursor: col-resize; touch-action: none; }
+.fx-grip::after { content: ''; position: absolute; top: 9px; bottom: 9px; right: 0; width: 1px; background: var(--border-bright); }
+.fx-grip:hover::after { width: 2px; background: var(--accent-primary); }
+
+/* Grouped: a card for each group, closed to one line */
+.fx-group { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-card); overflow: hidden; }
+.fx-group + .fx-group { margin-top: 8px; }
+.fx-group-head { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 8px 14px; border: 0; background: none; font: inherit; font-size: 13px; color: var(--text-primary); text-align: left; cursor: pointer; }
+.fx-group-head:hover { background: var(--bg-card-hover); }
+.fx-group-head:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -2px; border-radius: 10px; }
+.fx-group-head b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-group-head > .fx-n { flex: none; }
+.fx-group-sev { flex: 1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.fx-chevron { flex: none; width: 12px; font-size: 17px; line-height: 1; color: var(--text-muted); text-align: center; transition: transform .12s; }
+[aria-expanded="true"] > .fx-chevron { transform: rotate(90deg); }
+.fx-group .fx-tbl { border-width: 1px 0 0; border-radius: 0; }
+.fx-group > :is(.fx-pager, .tk-muted) { margin: 0; padding: 8px 14px; border-top: 1px solid var(--border); }
 
 .fx-panel:focus { outline: none; }
 .fx-panel-head { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
@@ -6081,7 +6117,7 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 }
 .fx-title:hover { background: var(--bg-card-hover); }
 .fx-title:focus { outline: none; border-color: var(--accent-primary); background: var(--bg-input); }
-.fx-fields { display: grid; grid-template-columns: auto auto repeat(3, minmax(0, 1fr)); gap: 10px 14px; font-size: 12px; color: var(--text-muted); }
+.fx-fields { display: grid; grid-template-columns: repeat(3, auto) repeat(3, minmax(0, 1fr)); gap: 10px 14px; font-size: 12px; color: var(--text-muted); }
 .fx-fields > *, .fx-fields label { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .fx-fields .fx-pill { margin: 2px 0; }
 .fx-fields .eg-cellin { margin-left: -7px; }
@@ -6089,6 +6125,23 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 .fx-ref label { flex: 1; }
 .fx-report-head { display: flex; align-items: center; gap: 6px; }
 .fx-report-head h3 { flex: 1; }
+.fx-ready { margin: 0 0 14px; font-size: 13px; color: var(--text-secondary); }
+.fx-ready summary { display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer; list-style: none; font-weight: 550; color: var(--c, var(--text-secondary)); }
+.fx-ready summary::-webkit-details-marker { display: none; }
+.fx-ready summary::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.fx-ready summary::after { content: '›'; font-size: 16px; line-height: 1; color: var(--text-muted); transition: transform .12s; }
+.fx-ready[open] summary::after { transform: rotate(90deg); }
+.fx-ready summary:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 3px; border-radius: 4px; }
+.fx-ready [data-tone="ok"] { --c: var(--accent-emerald); }
+.fx-ready [data-tone="warn"] { --c: var(--accent-amber); }
+.fx-ready [data-tone="bad"] { --c: var(--accent-red); }
+.fx-ready > div { margin-top: 10px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
+.fx-ready h5 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.fx-ready ul { margin: 0 0 12px; padding-inline-start: 18px; }
+.fx-ready p { margin: 0 0 10px; }
+.fx-ready li span { display: block; color: var(--text-muted); }
+.fx-ready a { color: var(--text-accent); }
+.fx-ready-acts { display: flex; gap: 6px; }
 .fx-editor { min-height: 50vh; resize: vertical; font: 12.5px/1.6 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; }
 
 /* The report, from Markdown */
@@ -6102,7 +6155,7 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 .fx-md li > ul, .fx-md li > ol { margin: 3px 0; }
 .fx-md a { color: var(--text-accent); }
 .fx-md code, .fx-md pre { font-family: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; background: var(--bg-sunken); border: 1px solid var(--border); border-radius: 6px; }
-.fx-md code { padding: 1px 5px; }
+.fx-md code { padding: 1px 5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .fx-md pre { margin: 0 0 12px; padding: 10px 12px; max-height: 420px; overflow: auto; white-space: pre-wrap; }
 .fx-md blockquote { padding-inline-start: 12px; border-inline-start: 3px solid var(--border-bright); color: var(--text-secondary); }
 .fx-md table { display: block; overflow-x: auto; border-collapse: collapse; }
@@ -6117,24 +6170,21 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
 .ff-field .fx-mate input[type="number"] { width: 84px; }
 
 @media (max-width: 1180px) {
-  .fx-tbl .fx-c-added, .fx-tbl .fx-c-report { display: none; }
-  #fx-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  #fx-tabs .eg-vtab { flex: none; padding-inline: 6px; }
-  #fx-tabs .eg-vtab.on::after { bottom: -2px; }
+  .fx-tbl:not(.fx-list) .fx-c-added { display: none; }
 }
 @media (max-width: 900px) {
-  /* Search and the buttons on the first line, the filters below */
-  #fx-bar { flex-wrap: wrap; }
-  #fx-bar > * { order: 1; }
   #fx-bar > .eg-spacer { display: none; }
-  #fx-bar > #fx-search { order: 0; flex: 1 1 45%; }
-  #fx-bar > select { order: 2; flex: 1 1 40%; }
-  #fx-bar > #fx-scope { order: 3; }
+  #fx-bar > #fx-search { flex: 1 1 100%; }
+  #fx-program, #fx-finder { flex: 1 1 130px; width: auto; min-width: 0; }
 }
 @media (max-width: 700px) {
-  .fx-tbl :is(.fx-c-check, .fx-c-host, .fx-c-program, .fx-c-with, .fx-c-share) { display: none; }
-  .fx-c-severity { width: 88px; }
-  .fx-c-status { width: 124px; }
+  .fx-tbl:not(.fx-list) :is(.fx-c-check, .fx-c-program, .fx-c-with, .fx-c-share) { display: none; }
+  #fx-group { flex: 1 1 90px; width: auto; min-width: 0; }
+  .fx-seg { flex: 1 1 100%; overflow-x: auto; scrollbar-width: none; }
+  .fx-seg button { flex: 1 0 auto; padding: 0 9px; }
+  .fx-group-head { flex-wrap: wrap; }
+  .fx-group-head b { flex: 1; }
+  .fx-group-sev { order: 1; flex-basis: 100%; justify-content: flex-start; padding-left: 22px; }
   .fx-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fx-fields > .fx-ref { grid-column: 1 / -1; }
 }
@@ -6171,6 +6221,75 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check) { color-scheme: da
   .ta-tbl th.eg-th { width: 38%; }
   .ta-tbl th.ta-c-by { width: 24%; }
   .ta-more dl > .ta-phone { display: flex; }
+}
+
+/* ── Assets (pages/assets.js) ─────────────────────────────────────────────────
+   The view is as high as the window: the rows scroll inside their card, between a
+   head and a foot that stay. */
+#view-assets.active { display: flex; flex-direction: column; gap: 14px; height: 100%; min-height: 460px; }
+#view-assets .view-header { margin-bottom: 0; }
+#as-total { min-height: 1lh; } /* empty until the numbers are here */
+#view-assets code, .as-mono { font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+#as-tabs { position: relative; flex: none; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+#as-tabs .eg-vtab { flex: none; font-weight: 500; } /* the chosen one too: bold would move the others */
+#as-tabs .eg-vtab.on::after { bottom: -2px; }
+#as-search { position: relative; flex: 1 1 300px; max-width: 520px; }
+#as-search #as-q { width: 100%; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; }
+#as-hints { position: absolute; top: calc(100% + 4px); left: 0; z-index: 60; min-width: 100%; max-height: 320px; overflow-y: auto; margin: 0; padding: 4px; list-style: none; background: var(--bg-card); border: 1px solid var(--border-bright); border-radius: 8px; box-shadow: var(--shadow-card); font-size: 12px; color: var(--text-muted); }
+#as-hints li { padding: 5px 8px; border-radius: 5px; white-space: nowrap; cursor: pointer; }
+#as-hints li:hover, #as-hints [aria-selected="true"] { background: var(--bg-card-hover); }
+#as-hints b { display: inline-block; min-width: 104px; font-family: 'JetBrains Mono', monospace; font-weight: 600; color: var(--accent-cyan); }
+#as-hints [data-kind="sign"] b { color: var(--accent-amber); }
+#as-hints [data-kind="join"] b { color: var(--accent-emerald); }
+#as-help { width: 300px; max-width: 76vw; }
+.eg-menu > p { margin: 0; padding: 6px 8px; font-size: 12.5px; line-height: 1.6; color: var(--text-secondary); }
+#as-live { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
+
+#as-card { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; }
+#as-table { flex: 1; min-height: 0; overflow: auto; }
+#as-table:focus-visible { outline: 2px solid var(--accent-cyan); outline-offset: -2px; }
+.as-tbl { border: 0; border-radius: 0; }
+.as-tbl :is(th, td) { height: 40px; border-right: 0; color: var(--text-secondary); }
+/* --bg-sunken is only a tint: without the card's colour under it the rows shine through. */
+.as-tbl thead th { position: sticky; top: 0; z-index: 1; border-radius: 0 !important; background: linear-gradient(var(--bg-sunken), var(--bg-sunken)) var(--bg-card); }
+.as-tbl a { color: var(--text-accent); text-decoration: none; }
+.as-tbl a:hover { text-decoration: underline; }
+.as-n { font-variant-numeric: tabular-nums; }
+.as-dot { display: inline-block; width: 7px; height: 7px; margin-right: 8px; border-radius: 50%; border: 1px solid var(--text-muted); }
+.as-dot[data-live="1"] { background: var(--accent-emerald); border-color: var(--accent-emerald); }
+.as-code { display: block; font: 600 12px/16px 'JetBrains Mono', monospace; } /* https above http */
+.as-code small { display: inline-block; min-width: 32px; font-size: 10.5px; font-weight: 400; color: var(--text-muted); }
+.as-type { color: var(--text-muted); }
+.as-method { --c: var(--text-muted); padding: 2px 7px; border-radius: 5px; font: 600 11px 'JetBrains Mono', monospace; color: var(--c); background: color-mix(in srgb, var(--c) 13%, transparent); }
+.as-method[data-m="GET"] { --c: var(--accent-emerald); }
+.as-method[data-m="POST"] { --c: var(--accent-cyan); }
+.as-method[data-m="PUT"] { --c: var(--accent-amber); }
+.as-method[data-m="PATCH"] { --c: var(--sev-medium); }
+.as-method[data-m="DELETE"] { --c: var(--accent-red); }
+.as-method[data-m="HEAD"] { --c: var(--accent-purple); }
+/* Three chips share the width of the cell: long names give way first, "+4" never. Opened, they wrap. */
+.as-chips { display: flex; align-items: center; gap: 4px; }
+.as-chips .eg-tag { flex: 0 999999 auto; min-width: 44px; margin: 0; overflow: hidden; text-overflow: ellipsis; }
+.as-chips .short { flex-shrink: 1; min-width: 0; }
+.as-chips.open { flex-wrap: wrap; }
+.as-chips.open .eg-tag { max-width: 100%; }
+.as-rest { display: contents; }
+.as-chips:not(.open) .as-rest { display: none; }
+.as-chips.open .as-more { order: 1; } /* "Less" comes last */
+.as-tbl tr:has(.as-chips.open) td { padding-top: 11px; padding-bottom: 11px; vertical-align: top; }
+.as-more, .as-icon { flex: none; padding: 2px 5px; border: 0; border-radius: 5px; background: none; color: var(--text-muted); font: inherit; font-size: 12px; line-height: 1; cursor: pointer; }
+.as-more:hover { background: var(--bg-raise); color: var(--text-primary); }
+.as-icon:hover { background: var(--accent-red-dim); color: var(--accent-red); }
+#as-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+#as-foot :is(select, input) { min-height: 28px; padding: 3px 8px; font: inherit; color: var(--text-primary); background: var(--bg-input); border: 1px solid var(--border-bright); border-radius: 7px; }
+#as-foot select { padding-right: 26px; background: var(--bg-input) var(--menu-arrow) no-repeat right 9px center; appearance: none; }
+#as-page { width: 62px; text-align: center; }
+@media (max-width: 760px) {
+  #as-actions .eg-menu { left: 0; right: auto; } /* its button is on the left there */
+  #as-foot .eg-spacer { flex-basis: 100%; }      /* rows above, pages below */
+  #as-search #as-q, #as-foot :is(select, input) { font-size: 16px; } /* below that an iPhone zooms in */
+  #as-page { width: 76px; }
+  .as-more, .as-icon { padding: 10px; }
 }
 
 /* ── Findings → Submissions (platform reports, Notion-style database) ── */

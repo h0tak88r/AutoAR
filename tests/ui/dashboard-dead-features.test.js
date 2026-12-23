@@ -54,6 +54,16 @@ test('a discovered asset says whether it is live', async () => {
   assert.deepEqual(Array.from(box.innerHTML.matchAll(/>(Yes|No)</g), (m) => m[1]), ['Yes', 'No']);
 });
 
+test('a discovered asset says when a hunt found it, and nothing else about its source', async () => {
+  const box = {};
+  const created_at = Date.now() / 1000 - 7200;
+  const window = { esc, apiFetch: async () => ({ assets: [{ subdomain: 'a.example.com', created_at, source: 'hunt' }, { subdomain: 'b.example.com', created_at, source: '<img src=x>' }] }) };
+  const w = run({ console, Date, Math, String, window, document: { getElementById: () => box, addEventListener() {} } }, ['scans-page.js']);
+  await w.loadDiscoveredAssets();
+  assert.deepEqual(Array.from(box.innerHTML.matchAll(/>(2h ago[^<]*)</g), (m) => m[1]), ['2h ago, by a hunt', '2h ago']);
+  assert.doesNotMatch(box.innerHTML, /<img/);
+});
+
 test('members see and control every shared scan like the admin', () => {
   const done = { scan_id: 's1', scan_type: 'github', target: 'octo/repo', status: 'completed', started_at: new Date().toISOString(), created_by: 'alice' };
   const running = { ...done, scan_id: 's2', status: 'running' };

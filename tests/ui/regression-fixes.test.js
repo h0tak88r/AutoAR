@@ -21,7 +21,7 @@ test('role navigation is restored when an admin signs in after a member', () => 
   const nav = window.DashboardBootstrapPage.applyRoleNav;
   const shown = (id) => document.getElementById(id).style.display === '';
   // Every page but Settings and Money Management is open to members.
-  const memberPages = ['nav-targets', 'nav-cve-radar', 'nav-ports', 'nav-blind-xss', 'nav-tasks', 'nav-coverage',
+  const memberPages = ['nav-targets', 'nav-cve-radar', 'nav-blind-xss', 'nav-tasks', 'nav-coverage',
     'nav-monitor', 'nav-r2', 'nav-report-templates', 'nav-programs', 'nav-section-workspace', 'nav-group-system',
     'sidebar-metrics', 'discovered-assets-panel'];
   nav({ role: 'member' });
@@ -29,10 +29,10 @@ test('role navigation is restored when an admin signs in after a member', () => 
   assert.equal(document.getElementById('nav-money').style.display, 'none');
   assert.equal(document.getElementById('nav-settings').style.display, 'none', 'settings hidden from a member');
   // The actions on those pages are the member's too.
-  ['retry-cnames-btn', 'import-subs-btn', 'plookup-sync-btn', 'report-templates-import-btn',
+  ['plookup-sync-btn', 'report-templates-import-btn',
     'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => assert.ok(shown(id), `${id} hidden from a member`));
   nav({ role: 'admin' });
-  memberPages.concat(['nav-money', 'nav-settings', 'retry-cnames-btn', 'report-templates-add-btn']).forEach((id) => assert.ok(shown(id), `${id} hidden from an admin`));
+  memberPages.concat(['nav-money', 'nav-settings', 'report-templates-add-btn']).forEach((id) => assert.ok(shown(id), `${id} hidden from an admin`));
   nav({ role: 'member' });
   assert.equal(document.getElementById('nav-money').style.display, 'none');
   assert.equal(document.getElementById('nav-settings').style.display, 'none');

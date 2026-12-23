@@ -1,10 +1,10 @@
 package bbcatalog
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 func TestHasBountyFiltersVDPs(t *testing.T) {
@@ -44,13 +44,7 @@ func TestHandleFromURL(t *testing.T) {
 }
 
 func TestCatalogSearchInOutScope(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "cat.db")
-	t.Setenv("AUTOAR_SILENT", "true")
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", dbPath)
-	if err := db.EnsureSchema(); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
+	dbtest.Open(t)
 
 	// as93 program (keyword-only, no domains)
 	if _, err := db.UpsertCatalogProgram(db.CatalogProgram{Source: "as93", Company: "Acme Corp", Handle: "acme", URL: "https://acme.com/security", OffersBounty: true}); err != nil {

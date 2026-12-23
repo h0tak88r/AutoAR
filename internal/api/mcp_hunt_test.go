@@ -31,7 +31,7 @@ func mcpToolJSON(t *testing.T, name string, args map[string]any, into any) strin
 // back from get_finding — it used to be accepted by no tool at all, so an
 // agent's proof ended up squeezed into notes or lost.
 func TestMCPFindingEvidence(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 
 	// create_finding: text evidence.
 	text, isErr := mcpToolText(t, mcpCallTool("create_finding", map[string]any{
@@ -111,7 +111,7 @@ func TestMCPFindingEvidence(t *testing.T) {
 }
 
 func TestMCPCoverage(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 
 	// The corpus knows four live hosts and one dead one under example.com.
 	for _, h := range []string{"api.example.com", "app.example.com", "shop.example.com", "www.example.com"} {
@@ -216,7 +216,7 @@ func TestMCPCoverage(t *testing.T) {
 }
 
 func TestMCPFoundSecrets(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	const key = "AKIAIOSFODNN7EXAMPLEKEY"
 	const pass = "correct-horse-battery"
 
@@ -321,7 +321,7 @@ func TestMCPFoundSecrets(t *testing.T) {
 // An agent often writes the value into the name or the location too. Lists and
 // the audit log hide it there; reveal still shows where exactly it was.
 func TestMCPFoundSecretHiddenInEveryField(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	const key, pin = "fixture/value+not=a-real-key", "4711"
 	for _, in := range []map[string]any{
 		{"kind": "token", "name": "Reset token " + key, "host": "app.example.com", "secret": key,
@@ -364,7 +364,7 @@ func TestMCPFoundSecretHiddenInEveryField(t *testing.T) {
 // A list shows no value and no usable piece of one, however the text beside it
 // writes the value and wherever that text was cut.
 func TestMCPFoundSecretsListHidesEveryForm(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	odd := "Zm9v/YmFy+cX V4!" + strings.Repeat("q=", 8)
 	long := "eyJ" + strings.Repeat("Qx/9", 1100)
 	upper := url.QueryEscape(odd)
@@ -412,7 +412,7 @@ func TestMCPFoundSecretsListHidesEveryForm(t *testing.T) {
 
 // Who edits a text starts from the masked one. What the mask stands for is kept.
 func TestMCPFoundSecretEditKeepsWhatWasHidden(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	const mask = "<the value>"
 	words := "Sign in at /admin/ as admin, the admin panel is open"
 	odd := "Zm9v/YmFy+cXV4cXV4"

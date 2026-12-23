@@ -2,54 +2,10 @@ package db
 
 import (
 	"encoding/json"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
 )
-
-func setupProgramScopeAssetTestDB(t *testing.T) {
-	t.Helper()
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	SetDB(nil)
-	programAssetsReadyOn = nil
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	t.Setenv("AUTOAR_SILENT", "true")
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	c, err := programScopeAssetsDB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Snapshots have their own lazy schema in production. Create that source
-	// explicitly so this setup also works on a brand-new scratch database.
-	if _, err := autopilotDB(); err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{
-		`TRUNCATE program_scope_assets`,
-		`DELETE FROM bbp_catalog_domains`,
-		`DELETE FROM bbp_catalog_programs`,
-		`DELETE FROM program_asset_snapshots`,
-		`DELETE FROM settings WHERE key = 'bbp_program_accounts'`,
-	} {
-		if err := c.exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() {
-		SetDB(nil)
-		programAssetsReadyOn = nil
-	})
-}
 
 // replaceScopes stores the complete scope of every program of a platform; a
 // program that is not in assets loses its rows.
@@ -192,7 +148,7 @@ func TestNormalizeProgramAssetType(t *testing.T) {
 }
 
 func TestProgramScopeInventoryUpsertScopeFlipAndRemoval(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+	testDB(t)
 	initial := []ProgramScopeAsset{
 		{Platform: "H1", Handle: "Acme", ProgramName: "Acme", Asset: "API.Example.com", AssetType: "URL", InScope: true, Accounts: []string{"ops"}},
 		{Platform: "h1", Handle: "acme", ProgramName: "Acme", Asset: "old.example.com", AssetType: "URL", InScope: true},
@@ -248,7 +204,7 @@ func TestProgramScopeInventoryUpsertScopeFlipAndRemoval(t *testing.T) {
 }
 
 func TestProgramScopeInventoryMergesAccountLabels(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+	testDB(t)
 	err := replaceScopes("h1", []ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "com.acme.app", AssetType: "ANDROID", InScope: true, Accounts: []string{"Ops", "alice"}},
 		{Platform: "h1", Handle: "acme", Asset: "COM.ACME.APP", AssetType: "ANDROID", InScope: true, Accounts: []string{"ops", "Bob"}},
@@ -272,7 +228,7 @@ func TestProgramScopeInventoryMergesAccountLabels(t *testing.T) {
 }
 
 func TestProgramScopeInventoryBackfill(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+	testDB(t)
 	if err := SaveAssetSnapshot("h1|acme", "digest", []ScopeAsset{
 		{Asset: "com.acme.ios", Type: "APPLE_STORE_APP_ID"},
 		{Asset: "blocked.acme.com", Type: "URL"},
@@ -345,8 +301,8 @@ func TestProgramScopeInventoryBackfill(t *testing.T) {
 	}
 }
 
-func TestProgramScopeInventoryCanonicalWebIdentitySurvivesAuthoritativeSyncPostgres(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+func TestProgramScopeInventoryCanonicalWebIdentitySurvivesAuthoritativeSync(t *testing.T) {
+	testDB(t)
 	if err := SaveAssetSnapshot("h1|acme", "digest", []ScopeAsset{
 		{Asset: "https://API.Acme.com:8443/v1/status", Type: "URL"},
 	}); err != nil {
@@ -388,8 +344,8 @@ func TestProgramScopeInventoryCanonicalWebIdentitySurvivesAuthoritativeSyncPostg
 	}
 }
 
-func TestProgramScopeInventoryBackfillKeepsManualNamespacePostgres(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+func TestProgramScopeInventoryBackfillKeepsManualNamespace(t *testing.T) {
+	testDB(t)
 	if err := ReplaceCatalogSource("manual:h1", []CatalogSourceProgram{{
 		Program: CatalogProgram{Handle: "acme", Company: "Manual Acme"},
 		Domains: []CatalogDomain{{Domain: "manual.acme.com", InScope: true}},
@@ -415,8 +371,8 @@ func TestProgramScopeInventoryBackfillKeepsManualNamespacePostgres(t *testing.T)
 	}
 }
 
-func TestProgramScopeInventoryAuthoritativeUpsertPreservesCatalogNamePostgres(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+func TestProgramScopeInventoryAuthoritativeUpsertPreservesCatalogName(t *testing.T) {
+	testDB(t)
 	if err := ReplaceCatalogSource("h1", []CatalogSourceProgram{{
 		Program: CatalogProgram{Handle: "acme", Company: "Acme Corporation"},
 		Domains: []CatalogDomain{{Domain: "app.acme.com", InScope: true}},
@@ -457,8 +413,8 @@ func TestProgramScopeInventoryAuthoritativeUpsertPreservesCatalogNamePostgres(t 
 	}
 }
 
-func TestProgramScopeInventoryBackfillRepairsMissingTypeClassPostgres(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+func TestProgramScopeInventoryBackfillRepairsMissingTypeClass(t *testing.T) {
+	testDB(t)
 	asset := ProgramScopeAsset{
 		Platform: "h1", Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true,
 	}
@@ -484,7 +440,7 @@ func TestProgramScopeInventoryBackfillRepairsMissingTypeClassPostgres(t *testing
 }
 
 func TestProgramScopeInventoryFiltersAndFacets(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+	testDB(t)
 	h1 := []ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", ProgramName: "Acme", Asset: "app.acme.com", AssetType: "URL", InScope: true, Accounts: []string{"Ops", "second"}},
 		{Platform: "h1", Handle: "acme", ProgramName: "Acme", Asset: "com.acme.android", AssetType: "ANDROID", InScope: false, Accounts: []string{"mobile"}},
@@ -545,8 +501,8 @@ func TestProgramScopeInventoryFiltersAndFacets(t *testing.T) {
 	}
 }
 
-func TestProgramScopeInventoryAccountFacetsIgnoreSelectedAccountPostgres(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+func TestProgramScopeInventoryAccountFacetsIgnoreSelectedAccount(t *testing.T) {
+	testDB(t)
 	if err := replaceScopes("h1", []ProgramScopeAsset{
 		{Platform: "h1", Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true, Accounts: []string{"Ops"}},
 		{Platform: "h1", Handle: "acme", Asset: "admin.acme.com", AssetType: "URL", InScope: true, Accounts: []string{"Mobile"}},
@@ -569,8 +525,8 @@ func TestProgramScopeInventoryAccountFacetsIgnoreSelectedAccountPostgres(t *test
 	}
 }
 
-func TestProgramScopeInventoryPlatformFacetsIgnoreSelectedPlatformPostgres(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+func TestProgramScopeInventoryPlatformFacetsIgnoreSelectedPlatform(t *testing.T) {
+	testDB(t)
 	if err := replaceScopes("h1", []ProgramScopeAsset{{
 		Platform: "h1", Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true,
 	}}); err != nil {
@@ -594,8 +550,8 @@ func TestProgramScopeInventoryPlatformFacetsIgnoreSelectedPlatformPostgres(t *te
 	}
 }
 
-func TestProgramScopeInventoryRejectsUnknownPresentPostgres(t *testing.T) {
-	setupProgramScopeAssetTestDB(t)
+func TestProgramScopeInventoryRejectsUnknownPresent(t *testing.T) {
+	testDB(t)
 	if err := replaceScopes("h1", []ProgramScopeAsset{{
 		Platform: "h1", Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true,
 	}}); err != nil {
@@ -606,96 +562,59 @@ func TestProgramScopeInventoryRejectsUnknownPresentPostgres(t *testing.T) {
 	}
 }
 
-// Production uses PostgreSQL. Exercise the real upsert, scope/removal history,
-// backfill joins, JSON account facets and paginated filters against the scratch
-// server supplied by the isolated VPS gate; skip everywhere else.
-func TestProgramScopeInventoryPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	programAssetsReadyOn = nil
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	c, err := programScopeAssetsDB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cleanup := func() {
-		_ = c.exec(`DROP TABLE IF EXISTS program_scope_assets`)
-		_ = c.exec(`DELETE FROM bbp_catalog_domains`)
-		_ = c.exec(`DELETE FROM bbp_catalog_programs`)
-		_ = c.exec(`DELETE FROM program_asset_snapshots`)
-		programAssetsReadyOn = nil
-		SetDB(nil)
-	}
-	t.Cleanup(cleanup)
-	cleanup()
-	SetDB(nil)
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	c, err = programScopeAssetsDB()
-	if err != nil {
-		t.Fatal(err)
-	}
+// The real upsert, scope/removal history, backfill joins, JSON account facets and
+// paginated filters together.
+func TestProgramScopeInventory(t *testing.T) {
+	testDB(t)
 
-	if err := SaveAssetSnapshot("pgtest|acme", "digest", []ScopeAsset{
+	if err := SaveAssetSnapshot("h1|acme", "digest", []ScopeAsset{
 		{Asset: "com.acme.ios", Type: "APPLE_STORE_APP_ID"},
 		{Asset: "blocked.acme.com", Type: "URL"},
 		{Asset: "acme-setup.exe", Type: "DOWNLOADABLE_EXECUTABLES"},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceCatalogSource("pgtest", []CatalogSourceProgram{{
-		Program: CatalogProgram{Handle: "acme", Company: "Acme PG", URL: "https://example.com/acme"},
+	if err := ReplaceCatalogSource("h1", []CatalogSourceProgram{{
+		Program: CatalogProgram{Handle: "acme", Company: "Acme", URL: "https://example.com/acme"},
 		Domains: []CatalogDomain{{Domain: "app.acme.com", InScope: true}, {Domain: "blocked.acme.com", InScope: false}},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	visibility, _ := json.Marshal(map[string][]string{"pgtest|acme": {"label-a", "label-b"}})
+	visibility, _ := json.Marshal(map[string][]string{"h1|acme": {"label-a", "label-b"}})
 	if err := SetSetting("bbp_program_accounts", string(visibility)); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := BackfillProgramScopeAssets(); err != nil || n != 4 {
-		t.Fatalf("PostgreSQL backfill = %d, %v; want 4", n, err)
+		t.Fatalf("backfill = %d, %v; want 4", n, err)
 	}
-	backfilled := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "pgtest", Present: "all", Scope: "all"})
+	backfilled := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "h1", Present: "all", Scope: "all"})
 	if backfilled.Total != 4 || len(backfilled.Facets.Accounts) != 2 {
-		t.Fatalf("PostgreSQL backfill page = %+v", backfilled)
+		t.Fatalf("backfill page = %+v", backfilled)
 	}
-	if reads, err := ProgramScopeReads("pgtest"); err != nil || reads["acme"].Assets != 4 {
-		t.Fatalf("PostgreSQL current count after backfill = %+v, %v", reads, err)
+	if reads, err := ProgramScopeReads("h1"); err != nil || reads["acme"].Assets != 4 {
+		t.Fatalf("current count after backfill = %+v, %v", reads, err)
 	}
-	blocked := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "pgtest", Query: "blocked.acme.com"})
-	if blocked.Total != 1 || blocked.Assets[0].InScope || blocked.Assets[0].ProgramName != "Acme PG" {
-		t.Fatalf("PostgreSQL OOS backfill = %+v", blocked)
+	blocked := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "h1", Query: "blocked.acme.com"})
+	if blocked.Total != 1 || blocked.Assets[0].InScope || blocked.Assets[0].ProgramName != "Acme" {
+		t.Fatalf("OOS backfill = %+v", blocked)
 	}
 
-	if err := replaceScopes("pgtest", []ProgramScopeAsset{{
-		Platform: "pgtest", Handle: "acme", ProgramName: "Acme PG", ProgramURL: "https://example.com/acme",
+	if err := replaceScopes("h1", []ProgramScopeAsset{{
+		Platform: "h1", Handle: "acme", ProgramName: "Acme", ProgramURL: "https://example.com/acme",
 		Asset: "com.acme.ios", AssetType: "APPLE_STORE_APP_ID", InScope: false, Accounts: []string{"ops"},
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	current := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "pgtest", Type: "ios", Scope: "out", Account: "OPS"})
+	current := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "h1", Type: "ios", Scope: "out", Account: "OPS"})
 	if current.Total != 1 || len(current.Assets) != 1 || current.Assets[0].InScope || !current.Assets[0].Present {
-		t.Fatalf("PostgreSQL current/filter page = %+v", current)
+		t.Fatalf("current/filter page = %+v", current)
 	}
-	removed := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "pgtest", Present: "removed"})
+	removed := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "h1", Present: "removed"})
 	if removed.Total != 3 {
-		t.Fatalf("PostgreSQL removed total = %d, want 3", removed.Total)
+		t.Fatalf("removed total = %d, want 3", removed.Total)
 	}
-	page := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "pgtest", Present: "all", Limit: 2, Offset: 2})
+	page := listProgramScopeAssetsForTest(t, ProgramScopeAssetFilter{Platform: "h1", Present: "all", Limit: 2, Offset: 2})
 	if page.Total != 4 || len(page.Assets) != 2 || page.Limit != 2 || page.Offset != 2 {
-		t.Fatalf("PostgreSQL pagination = %+v", page)
+		t.Fatalf("pagination = %+v", page)
 	}
 }

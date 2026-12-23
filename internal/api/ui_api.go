@@ -484,6 +484,21 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		saveEnvSetting(envKey, val)
 	}
 
+	// An AI provider takes several keys, separated by commas (brain.SplitKeys).
+	saveAIKeys := func(envKey, val string) {
+		keys := brain.SplitKeys(val)
+		if strings.ContainsAny(val, "\r\n\x00") {
+			log.Printf("[settings] rejected %s: value contains a line break or NUL", envKey)
+			return
+		}
+		if len(keys) == 0 || slices.ContainsFunc(keys, func(k string) bool { return rejectGlued(envKey, k) }) {
+			return
+		}
+		aiKeysMu.Lock()
+		defer aiKeysMu.Unlock()
+		saveEnvSetting(envKey, strings.Join(keys, ","))
+	}
+
 	if body.MonitorWebhook != "" {
 		saveEnvSetting("MONITOR_WEBHOOK_URL", strings.TrimSpace(body.MonitorWebhook))
 	}
@@ -556,25 +571,25 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		}
 	}
 	if body.OpenRouterKey != "" {
-		saveSingleCred("OPENROUTER_API_KEY", body.OpenRouterKey)
+		saveAIKeys("OPENROUTER_API_KEY", body.OpenRouterKey)
 	}
 	if body.OpenCodeKey != "" {
-		saveSingleCred("OPENCODE_API_KEY", body.OpenCodeKey)
+		saveAIKeys("OPENCODE_API_KEY", body.OpenCodeKey)
 	}
 	if body.GeminiKey != "" {
-		saveSingleCred("GEMINI_API_KEY", body.GeminiKey)
+		saveAIKeys("GEMINI_API_KEY", body.GeminiKey)
 	}
 	if body.DeepSeekKey != "" {
-		saveSingleCred("DEEPSEEK_API_KEY", body.DeepSeekKey)
+		saveAIKeys("DEEPSEEK_API_KEY", body.DeepSeekKey)
 	}
 	if body.ZAIKey != "" {
-		saveSingleCred("ZHIPU_API_KEY", body.ZAIKey)
+		saveAIKeys("ZHIPU_API_KEY", body.ZAIKey)
 	}
 	if body.OpenCodeGoKey != "" {
-		saveSingleCred("OPENCODE_GO_API_KEY", body.OpenCodeGoKey)
+		saveAIKeys("OPENCODE_GO_API_KEY", body.OpenCodeGoKey)
 	}
 	if body.CommandCodeKey != "" {
-		saveSingleCred("COMMANDCODE_API_KEY", body.CommandCodeKey)
+		saveAIKeys("COMMANDCODE_API_KEY", body.CommandCodeKey)
 	}
 	if body.ClaudeCodeToken != "" {
 		saveSingleCred(brain.ClaudeCodeTokenEnv, body.ClaudeCodeToken)
@@ -825,7 +840,7 @@ func apiDashboardStats(c *gin.Context) {
 	_ = db.Init()
 	_ = db.EnsureSchema()
 
-	// One GROUP BY aggregate shared with /api/domains' 30s cache. The old loop
+	// One GROUP BY aggregate, kept for 30s. The old loop
 	// called ListSubdomainsWithStatus per domain (~4.5k queries, ~800k rows)
 	// on every viewer GET.
 	domains, _ := cachedDomainCounts()
@@ -887,8 +902,17 @@ func apiDashboardStats(c *gin.Context) {
 	c.JSON(http.StatusOK, stats)
 }
 
-// cachedDomainCounts returns ListDomainsWithCounts through the same short-TTL
-// cache /api/domains uses (counts only change when scans insert).
+// Counting takes about a second on the production database and the numbers only
+// change when scans insert, so they are kept for a moment.
+var (
+	domainCountsCache    []db.DomainWithCounts
+	domainCountsCachedAt time.Time
+	domainCountsCacheMu  sync.RWMutex
+)
+
+const domainCountsCacheTTL = 30 * time.Second
+
+// cachedDomainCounts returns ListDomainsWithCounts, at most domainCountsCacheTTL old.
 func cachedDomainCounts() ([]db.DomainWithCounts, error) {
 	domainCountsCacheMu.RLock()
 	cached, fresh := domainCountsCache, time.Since(domainCountsCachedAt) < domainCountsCacheTTL
@@ -904,50 +928,6 @@ func cachedDomainCounts() ([]db.DomainWithCounts, error) {
 	domainCountsCache, domainCountsCachedAt = result, time.Now()
 	domainCountsCacheMu.Unlock()
 	return result, nil
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// GET /api/domains — list tracked root domains
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Domain-count listing cache: the aggregate scans ~800k subdomain rows
-// (~0.9s on the production DB). Counts only change when scans insert, so a
-// short TTL turns repeat dashboard loads into an instant response while
-// keeping the data fresh enough for a dashboard listing.
-var (
-	domainCountsCache    []db.DomainWithCounts
-	domainCountsCachedAt time.Time
-	domainCountsCacheMu  sync.RWMutex
-)
-
-const domainCountsCacheTTL = 30 * time.Second
-
-func apiListDomains(c *gin.Context) {
-	_ = db.Init()
-	_ = db.EnsureSchema()
-
-	domainCountsCacheMu.RLock()
-	cached, fresh := domainCountsCache, time.Since(domainCountsCachedAt) < domainCountsCacheTTL
-	domainCountsCacheMu.RUnlock()
-	if fresh {
-		c.JSON(http.StatusOK, gin.H{"domains": cached, "total": len(cached)})
-		return
-	}
-
-	// Single aggregate query. The previous shape called ListSubdomainsWithStatus
-	// once per domain — 4.5k queries pulling all ~800k subdomain rows through
-	// Go just to count them (~13s on the production DB).
-	result, err := db.ListDomainsWithCounts()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	domainCountsCacheMu.Lock()
-	domainCountsCache, domainCountsCachedAt = result, time.Now()
-	domainCountsCacheMu.Unlock()
-
-	c.JSON(http.StatusOK, gin.H{"domains": result, "total": len(result)})
 }
 
 // POST /api/domains — add a single domain to the database
@@ -1016,85 +996,6 @@ func apiAddDomainsBulk(c *gin.Context) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// GET /api/domains/:domain/subdomains — list subdomains with status
-// ─────────────────────────────────────────────────────────────────────────────
-
-func apiListSubdomains(c *gin.Context) {
-	domain := c.Param("domain")
-	if domain == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "domain is required"})
-		return
-	}
-
-	_ = db.Init()
-	_ = db.EnsureSchema()
-
-	subs, err := db.ListSubdomainsWithStatus(domain)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	for i := range subs {
-		subs[i].Host = subs[i].BestURL()
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"domain":     domain,
-		"subdomains": subs,
-		"total":      len(subs),
-	})
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// GET /api/subdomains — globally fetch subdomains matching search with pagination
-// ─────────────────────────────────────────────────────────────────────────────
-
-func apiAllSubdomainsPaginated(c *gin.Context) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	if page < 1 {
-		page = 1
-	}
-	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-	if limit < 1 {
-		limit = 50
-	}
-	// Guard against accidental huge requests that can starve the dashboard.
-	if limit > 500 {
-		limit = 500
-	}
-	search := strings.TrimSpace(c.Query("search"))
-	techFilter := strings.TrimSpace(c.Query("tech"))
-	cnameFilter := strings.TrimSpace(c.Query("cname"))
-	statusFilter, _ := strconv.Atoi(c.Query("status"))
-	live := strings.TrimSpace(c.Query("live"))
-	liveOnly := live == "1" || strings.EqualFold(live, "true")
-
-	offset := (page - 1) * limit
-
-	_ = db.Init()
-	_ = db.EnsureSchema()
-
-	subs, total, err := db.ListAllSubdomainsPaginated(search, techFilter, cnameFilter, statusFilter, liveOnly, limit, offset)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if subs == nil {
-		subs = make([]db.GlobalSubdomain, 0)
-	}
-	for i := range subs {
-		subs[i].Host = subs[i].BestURL()
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"subdomains": subs,
-		"total":      total,
-		"page":       page,
-		"limit":      limit,
-	})
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // POST /api/subdomains/cnames/retry — Retry CNAME resolution
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1156,7 +1057,7 @@ func apiRetryCnames(c *gin.Context) {
 		var allSubs []db.GlobalSubdomain
 		limit := 10000
 		for offset := 0; ; offset += limit {
-			subs, _, err := db.ListAllSubdomainsPaginated("", "", "", 0, false, limit, offset)
+			subs, err := db.ListAllSubdomainsPaginated(limit, offset)
 			if err != nil {
 				log.Printf("[ERROR] Failed to fetch subdomains: %v", err)
 				break
@@ -2239,6 +2140,14 @@ func apiRescan(c *gin.Context) {
 		return
 	}
 
+	newScanID := generateScanID(c)
+	if db.IsScanPrivate(id) { // and so is what is started from it, before anybody can see it
+		if err := db.SetScanPrivate(newScanID, currentUsername(c), true); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+	}
+
 	// ── In-process scans (domain_run, subdomain_run, …) ──────────────────────
 	// These store "inprocess:<scanType> target=<target>" as their Command.
 	// There is no external binary to re-exec; delegate to runInProcessRescan.
@@ -2250,8 +2159,7 @@ func apiRescan(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "this nuclei scan predates template tracking — re-run the template from the Scans page instead"})
 			return
 		}
-		newScanID, ok := runInProcessRescan(record.ScanType, record.Target, record.Command, currentUsername(c))
-		if !ok {
+		if !runInProcessRescan(newScanID, record.ScanType, record.Target, record.Command) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "in-process scan type " + record.ScanType + " does not support rescan yet"})
 			return
 		}
@@ -2279,7 +2187,6 @@ func apiRescan(c *gin.Context) {
 	// Replace the binary path with the current binary to handle path changes.
 	parts[0] = utils.GetAutoarScriptPath()
 
-	newScanID := generateScanID(c)
 	go executeScan(newScanID, parts, record.ScanType)
 
 	log.Printf("[rescan] Re-running scan for %s (original: %s) → new scan ID: %s", record.Target, id, newScanID)

@@ -193,7 +193,7 @@ func loadHosts(opts Options) ([]string, error) {
 
 	// No file: fall back to the DB, then to live enumeration, for a bare `-d`.
 	if opts.Domain != "" {
-		if subs, err := db.ListSubdomains(opts.Domain); err == nil && len(subs) > 0 {
+		if subs, err := db.SearchedSubdomains(opts.Domain); err == nil && len(subs) > 0 {
 			return normalizeHosts(subs), nil
 		}
 		logger.GetLogger().Infof("[firebase] No stored hosts for %s — enumerating subdomains", opts.Domain)

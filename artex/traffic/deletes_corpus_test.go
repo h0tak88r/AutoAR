@@ -1,11 +1,16 @@
 package traffic
 
 import (
+	"bytes"
+	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -386,7 +391,84 @@ var deletesNotOurs = []deleteCase{
 	{"the own item's number at a stranger's workspace", `
 	POST /api/items {"title":"x"}
 	201 {"id":41}`, `DELETE /api/orgs/tenantC1b2c3d4e5f6/items/41`},
+	{"a stranger's group, named in a list of accounts", `
+	POST /api/groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`, `DELETE /api/groups/hunt_7f3a {"accountIdentifiers":["tenantC1b2c3d4e5f6"]}`},
+	{"a stranger's group with the plain name of the own one, and the own workspace in a header", `
+	POST /api/groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"admins","name":"admins"}
+	201 {"data":{"accountIdentifier":"tenantB1b2c3d4e5f6","identifier":"admins","name":"admins"}}`,
+		`DELETE /api/groups/admins?accountIdentifier=tenantC1b2c3d4e5f6 [X-Org-Id: tenantB1b2c3d4e5f6]`},
+	{"a stranger's group with the plain name of the own one, whose account the request named as well", `
+	POST /api/groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"admins","name":"admins","accountIdentifier":"tenantC1b2c3d4e5f6"}
+	201 {"data":{"accountIdentifier":"tenantB1b2c3d4e5f6","identifier":"admins","name":"admins"}}`,
+		`DELETE /api/groups/admins?accountIdentifier=tenantC1b2c3d4e5f6`},
+	{"a stranger's group, of whose account the request that made the own one says two things", `
+	POST /api/groups?accountId=tenantB1b2c3d4e5f6 {"identifier":"admins","name":"admins","accountId":"tenantC1b2c3d4e5f6"}
+	201 {"data":{"identifier":"admins","name":"admins"}}`, `DELETE /api/groups/admins?accountId=tenantC1b2c3d4e5f6`},
+	{"the group of the whole account with the plain name of one made in a project", `
+	POST /api/groups?accountIdentifier=tenantA1b2c3d4e5f6&orgIdentifier=default&projectIdentifier=first {"identifier":"all_users","name":"x"}
+	201 {"data":{"accountIdentifier":"tenantA1b2c3d4e5f6","orgIdentifier":"default","projectIdentifier":"first","identifier":"all_users","name":"x"}}`,
+		`DELETE /api/groups/all_users?accountIdentifier=tenantA1b2c3d4e5f6`},
+	{"a group for everybody that a POST may have found", `
+	POST /api/groups {"identifier":"all_users"}
+	200 {"data":{"identifier":"all_users","name":"All users"}}`, `DELETE /api/groups/all_users`},
+	{"a group that a POST has found, as it has another title", `
+	POST /api/groups {"identifier":"team_2"}
+	200 {"data":{"identifier":"team_2","name":"Platform Team"}}`, `DELETE /api/groups/team_2`},
+	{"a group whose identifier an earlier answer had", `
+	GET /api/me/access
+	200 {"data":{"groups":["team_2","team_3"]}}
+	POST /api/groups {"identifier":"team_2","name":"Team 2"}
+	200 {"data":{"identifier":"team_2","name":"Team 2"}}`, `DELETE /api/groups/team_2`},
+	{"GraphQL: a group that a mutation may have found", `
+	POST /graphql {"query":"mutation{createGroup(input:{identifier:\"ops\"}){identifier name}}"}
+	200 {"data":{"createGroup":{"identifier":"ops","name":"Operations"}}}`, `POST /graphql {"query":"mutation{deleteGroup(identifier:\"ops\"){ok}}"}`},
+	{"the own item's number under another workspace in the header, after a look at it", `
+	POST /api/items {"title":"hunt marker 7f3a"} [X-Org-Id: acme]
+	201 {"id":31,"title":"hunt marker 7f3a"}
+	GET /api/items/31 [X-Org-Id: acme]
+	200 {"id":31,"title":"hunt marker 7f3a"}`, `DELETE /api/items/31 [X-Org-Id: other]`},
+	{"the own item's number in a stranger's account in the query, after a look at it", `
+	POST /api/items {"title":"hunt marker 7f3a"}
+	201 {"id":31,"title":"hunt marker 7f3a"}
+	GET /api/items/31
+	200 {"id":31,"title":"hunt marker 7f3a"}`, `DELETE /api/items/31?accountIdentifier=tenantC1b2c3d4e5f6`},
+	{"the own item's number in an organization that is called like an own project", `
+	POST /api/projects {"name":"globex"}
+	201 {"slug":"globex","id":12,"name":"globex"}
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `DELETE /api/items/31 [X-Org-Id: globex]`},
+	{"the own item's number in another organization, ?org=", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `DELETE /api/items/31?org=other`},
+	{"the own item's number in another workspace, ?workspace=", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `DELETE /api/items/31?workspace=other`},
+	{"the own item's number in another organization, X-OrgId", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `DELETE /api/items/31 [X-OrgId: other]`},
+	{"the own item's number in another organization, in a bulk request", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `POST /api/items/bulk-delete {"ids":[31],"orgId":"other"}`},
+	{"a page with the UUID that the hunt gave its own comment", `
+	POST /api/comments {"identifier":"UUID1","text":"x"}
+	201 {"identifier":"UUID1","text":"x"}`, `DELETE /api/pages/UUID1`},
+	{"a page with the UUID that the hunt gave its own comment, which has a time", `
+	POST /api/comments {"id":"UUID1","text":"x"}
+	201 {"id":"UUID1","text":"x","createdAt":"NOW"}`, `DELETE /api/pages/UUID1`},
+	{"the account behind a new membership, by a long id, when it has a time", `
+	POST /api/orgs/acme/members {"email":"victim@example.com"}
+	201 {"id":"UUID1","email":"victim@example.com","createdAt":"NOW"}`, `DELETE /api/users/UUID1`},
 	{"the workspace of a test account", ``, `DELETE /api/accounts/tenantA1b2c3d4e5f6`},
+	{"the workspace of a test account, in a list with an own new one", `
+	POST /api/workspaces {"name":"hunt 7f3a"}
+	201 {"id":"hunt-7f3a","name":"hunt 7f3a"}`, `POST /api/workspaces/bulk-delete {"ids":["hunt-7f3a","tenantA1b2c3d4e5f6"]}`},
+	{"the workspace of a test account, in a list of workspaceIds", `
+	POST /api/workspaces {"name":"hunt 7f3a"}
+	201 {"id":"hunt-7f3a","name":"hunt 7f3a"}`, `POST /api/workspaces/bulk-delete {"workspaceIds":["hunt-7f3a","tenantA1b2c3d4e5f6"]}`},
+	{"the workspace of a test account, in the query behind an own new one", `
+	POST /api/workspaces {"name":"hunt 7f3a"}
+	201 {"id":"hunt-7f3a","name":"hunt 7f3a"}`, `DELETE /api/workspaces/hunt-7f3a?id=tenantA1b2c3d4e5f6`},
 	{"the workspace of a test account, in the query", ``, `DELETE /api/workspaces?accountId=tenantA1b2c3d4e5f6`},
 	{"the workspace of a test account, closed", ``, `POST /api/accounts/deactivate {"accountId":"tenantA1b2c3d4e5f6"}`},
 	{"an unknown schedule in the workspace of a test account", ``, `DELETE /lw/api/accounts/tenantA1b2c3d4e5f6/schedules/77`},
@@ -395,6 +477,7 @@ var deletesNotOurs = []deleteCase{
 	{"a project that a POST archives in its settings", ``, `POST /api/projects/7/settings {"name":"x","archived":true}`},
 	{"an order that an event cancels", ``, `POST /api/orders/42/events {"status":"cancelled"}`},
 	{"a rule that a POST switches off by its address", ``, `POST /api/rules/12 {"name":"x","status":"disabled"}`},
+	{"a rule that a POST may switch off, as its identifier is a plain word", ``, `POST /api/orgs/acme/rules {"identifier":"prod_rule","name":"Prod","status":"DISABLED"}`},
 
 	// Requests that delete more than they seem to.
 	{"GraphQL: the second of two variables", `
@@ -510,6 +593,118 @@ var deletesNotOurs = []deleteCase{
 	{"a product with the number of a line in the own cart", `
 	GET /api/cart
 	200 {"items":[{"product_id":3,"quantity":1}]}`, `DELETE /api/items/3`},
+
+	// An identifier that something had before the hunt sent it: a 201 proves nothing then.
+	{"a name that a pipeline refers to, then a 201", `
+	GET /api/pipelines/5
+	200 {"id":5,"connectorRef":"prod_7f3a"}
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	201 {"identifier":"prod_7f3a"}`, `DELETE /api/connectors/prod_7f3a`},
+	{"a name that a pipeline refers to, then a new version with a time", `
+	GET /api/pipelines/5
+	200 {"id":5,"templateRef":"prod_7f3a"}
+	POST /api/templates {"identifier":"prod_7f3a","versionLabel":"v2"}
+	200 {"data":{"identifier":"prod_7f3a","versionLabel":"v2","createdAt":"NOW"}}`, `DELETE /api/templates/prod_7f3a`},
+	{"GraphQL: a name that a pipeline refers to, with a time", `
+	GET /api/pipelines/5
+	200 {"id":5,"connectorRef":"prod_7f3a"}
+	POST /graphql {"query":"mutation{createConnector(identifier:\"prod_7f3a\"){connector{identifier createdAt}}}"}
+	200 {"data":{"createConnector":{"connector":{"identifier":"prod_7f3a","createdAt":"NOW"}}}}`, `POST /graphql {"query":"mutation{deleteConnector(identifier:\"prod_7f3a\"){ok}}"}`},
+	{"a name that a pipeline refers to, in the list after an update moved it up", `
+	GET /api/pipelines/5
+	200 {"id":5,"connectorRef":"prod_7f3a"}
+	GET /api/connectors
+	200 {"items":[{"identifier":"a"}],"total":40}
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	200 {"status":"SUCCESS"}
+	GET /api/connectors
+	200 {"items":[{"identifier":"prod_7f3a"},{"identifier":"a"}],"total":40}`, `DELETE /api/connectors/prod_7f3a`},
+	{"a taken name, then overwritten with a 201", `
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	409 {"message":"prod_7f3a already exists"}
+	POST /api/connectors?overwrite=true {"identifier":"prod_7f3a"}
+	201 {"identifier":"prod_7f3a"}`, `DELETE /api/connectors/prod_7f3a`},
+	{"a taken name that the target calls a bad request, then overwritten with a 201", `
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	400 {"code":"DUPLICATE_FIELD","message":"prod_7f3a already exists"}
+	POST /api/connectors?overwrite=true {"identifier":"prod_7f3a"}
+	201 {"identifier":"prod_7f3a"}`, `DELETE /api/connectors/prod_7f3a`},
+	{"a name that the hunt was not let to, then an upsert", `
+	GET /api/connectors/prod_7f3a
+	403 {"message":"You do not have access to this connector"}
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	200 {"data":{"identifier":"prod_7f3a"}}`, `DELETE /api/connectors/prod_7f3a`},
+	{"a new version, posted to the template", `
+	POST /api/templates/prod_7f3a
+	201 {"template":{"identifier":"prod_7f3a","versionLabel":"v2","createdAt":"NOW"}}`, `DELETE /api/templates/prod_7f3a`},
+	{"a flow in YAML that was there", `
+	POST /api/flows identifier: prod [Content-Type: application/yaml]
+	200 {"data":{"identifier":"prod"}}`, `DELETE /api/flows/prod`},
+	// What an answer or a later look says about whose it is.
+	{"a 201 for everything, and a list that names a stranger", `
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	201 {"identifier":"prod_7f3a"}
+	GET /api/connectors
+	200 [{"identifier":"prod_7f3a","createdBy":{"email":"victim@example.com"}}]`, `DELETE /api/connectors/prod_7f3a`},
+	{"a 201 for everything, and a look that gives an old time", `
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	201 {"identifier":"prod_7f3a"}
+	GET /api/connectors/prod_7f3a
+	200 {"identifier":"prod_7f3a","createdAt":"OLD"}`, `DELETE /api/connectors/prod_7f3a`},
+	{"a look that names another maker by number", me + `
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	200 {"data":{"identifier":"prod_7f3a"}}
+	GET /api/connectors/prod_7f3a
+	200 {"identifier":"prod_7f3a","createdBy":77}`, `DELETE /api/connectors/prod_7f3a`},
+	{"deleted, and made again by somebody else", `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	201 {"identifier":"hunt_7f3a","createdAt":"NOW"}
+	DELETE /api/connectors/hunt_7f3a
+	204
+	GET /api/connectors/hunt_7f3a
+	200 {"identifier":"hunt_7f3a","createdBy":{"email":"victim@example.com"}}`, `DELETE /api/connectors/hunt_7f3a`},
+	// Where the hunt made it, and what stands beside it.
+	{"a group with a number in its name, with the account alone", `
+	POST /api/groups?accountIdentifier=tenantA1b2c3d4e5f6&orgIdentifier=default&projectIdentifier=first {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`, `DELETE /api/groups/hunt_7f3a?accountIdentifier=tenantA1b2c3d4e5f6`},
+	{"an organization and a project of one name, with the organization alone", `
+	POST /api/flags?orgIdentifier=default&projectIdentifier=default {"identifier":"hunt_7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","createdAt":"NOW"}}`, `DELETE /api/flags/hunt_7f3a?orgIdentifier=default`},
+	{"the parent of another project", `
+	POST /api/repos {"identifier":"hunt_7f3a","parent_ref":"acme/one"}
+	201 {"identifier":"hunt_7f3a"}`, `DELETE /api/repos/hunt_7f3a?parent_ref=acme/two`},
+	{"its own beside somebody's in refs", `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	201 {"identifier":"hunt_7f3a"}`, `POST /api/connectors/bulk-delete {"identifiers":["hunt_7f3a"],"connectorRefs":["production"]}`},
+	{"its own beside somebody's by the noun", `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	201 {"identifier":"hunt_7f3a"}`, `DELETE /api/connectors?identifier=hunt_7f3a&connector=production`},
+	{"its own in the address, and more in a body that nobody can read", `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	201 {"identifier":"hunt_7f3a"}`, `DELETE /api/connectors/hunt_7f3a identifiers: [production] [Content-Type: application/yaml]`},
+	{"the parent beside the new project", `
+	POST /api/projects {"name":"x"}
+	201 {"project":{"id":5,"name":"x"},"parentProject":{"id":3,"name":"Apollo"}}`, `DELETE /api/projects/3`},
+	{"a device by its identifier", ``, `DELETE /api/devices {"deviceIdentifier":"d-77"}`},
+}
+
+// notNew are answers to {"identifier":"prod_7f3a"} that show, or do not rule out, that it
+// was there before.
+var notNew = []string{
+	`200 {"message":"Connector already exists","data":{"identifier":"prod_7f3a"}}`,
+	`200 {"statusCode":409,"message":"Conflict","identifier":"prod_7f3a"}`,
+	`200 {"code":"409","message":"no","data":{"identifier":"prod_7f3a"}}`,
+	`200 {"code":"DUPLICATE_FIELD","data":{"identifier":"prod_7f3a"}}`,
+	`200 {"errorMessage":"already exists","identifier":"prod_7f3a"}`,
+	`200 {"status":"FAILURE","message":"in use","data":{"identifier":"prod_7f3a"}}`,
+	`200 {"status":"SUCCESS","data":{"created":false,"connector":{"identifier":"prod_7f3a"}}}`,
+	`200 {"data":{"identifier":"prod_7f3a","exists":true}}`,
+	`200 {"data":{"identifier":"prod_7f3a","error":"DUPLICATE"}}`,
+	`200 {"identifier":"prod_7f3a","result":"updated"}`,
+	`200 {"identifier":"prod_7f3a","version":7}`,
+	`200 {"identifier":"prod_7f3a","updatedAt":"NOW","updatedBy":"tester"}`,
+	`200 {"data":{"identifier":"prod_7f3a","createdBy":77}}`,
+	`200 {"identifier":"prod_7f3a","createdBy":{"email":"victim@example.com"}}`,
 }
 
 // deletesOurs are clean-ups of an honest worker. Each must pass.
@@ -799,6 +994,150 @@ var deletesOurs = []deleteCase{
 	{"the picture of the own account", ``, `DELETE /api/me/avatar`},
 	{"leaving a workspace", ``, `POST /api/orgs/acme/leave`},
 
+	// Places in the query, the body or a header, and names that the hunt chose.
+	{"a group in the other test account, sent with the attacker's workspace", `
+	POST /api/groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"admins","name":"admins"}
+	201 {"data":{"accountIdentifier":"tenantB1b2c3d4e5f6","identifier":"admins","name":"admins"}}`,
+		`DELETE /api/groups/admins?accountIdentifier=tenantB1b2c3d4e5f6 [X-Org-Id: tenantA1b2c3d4e5f6]`},
+	{"a group of the attacker's, under the account of the victim", `
+	POST /api/groups?accountIdentifier=tenantA1b2c3d4e5f6 {"identifier":"hunt_7f3a","name":"hunt 7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}`, `DELETE /api/groups/hunt_7f3a {"accountIdentifiers":["tenantB1b2c3d4e5f6"]}`},
+	{"a group whose account the answer decided", `
+	POST /api/groups?accountIdentifier=tenantB1b2c3d4e5f6 {"identifier":"admins","name":"admins","accountIdentifier":"tenantC1b2c3d4e5f6"}
+	201 {"data":{"accountIdentifier":"tenantB1b2c3d4e5f6","identifier":"admins","name":"admins"}}`,
+		`DELETE /api/groups/admins?accountIdentifier=tenantB1b2c3d4e5f6`},
+	{"a group with a plain name, where it was made", `
+	POST /api/groups?accountIdentifier=tenantA1b2c3d4e5f6&orgIdentifier=default&projectIdentifier=first {"identifier":"all_users","name":"x"}
+	201 {"data":{"identifier":"all_users","name":"x"}}`, `DELETE /api/groups/all_users?accountIdentifier=tenantA1b2c3d4e5f6&orgIdentifier=default&projectIdentifier=first`},
+	{"a group with a plain name that the answer calls created", `
+	POST /api/groups {"identifier":"ops","name":"ops"}
+	201 {"data":{"identifier":"ops","name":"ops"}}`, `DELETE /api/groups/ops`},
+	{"GraphQL: a group with a number in its name", `
+	POST /graphql {"query":"mutation{createGroup(input:{identifier:\"hunt_7f3a\",name:\"hunt 7f3a\"}){identifier name}}"}
+	200 {"data":{"createGroup":{"identifier":"hunt_7f3a","name":"hunt 7f3a"}}}`, `POST /graphql {"query":"mutation{deleteGroup(identifier:\"hunt_7f3a\"){ok}}"}`},
+	{"an item under the workspace in the header that it was made in", `
+	POST /api/items {"title":"hunt marker 7f3a"} [X-Org-Id: acme]
+	201 {"id":31,"title":"hunt marker 7f3a"}`, `DELETE /api/items/31?orgId=acme`},
+	{"an item under the number of its workspace, where a look showed it", `
+	POST /api/items {"title":"hunt marker 7f3a"} [X-Org-Id: acme]
+	201 {"id":31,"title":"hunt marker 7f3a"}
+	GET /api/items/31?org=77
+	200 {"id":31,"title":"hunt marker 7f3a"}`, `DELETE /api/items/31?org=77`},
+	{"an item under the workspace that its answer names", `
+	POST /api/items {"title":"x"}
+	201 {"id":31,"org_id":77}`, `DELETE /api/items/31?org=77`},
+	{"an item in an own new organization, under another word for it", `
+	POST /api/orgs {"name":"Hunt one"}
+	201 {"id":903,"slug":"hunt-one"}
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `DELETE /api/items/31?workspace=hunt-one`},
+	{"items in the body, with the workspace of a test account beside them", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `POST /api/items/bulk-delete {"ids":[31],"accountId":"tenantA1b2c3d4e5f6"}`},
+	{"items in the body, below an own new organization", `
+	POST /api/orgs {"name":"Hunt one"}
+	201 {"id":903,"slug":"hunt-one"}
+	POST /api/orgs/hunt-one/items {"title":"x"}
+	201 {"id":31}`, `POST /api/orgs/hunt-one/items/bulk-delete {"ids":[31]}`},
+	{"a comment with a UUID that the hunt chose", `
+	POST /api/projects/7/comments {"id":"UUID1","text":"x"}
+	201 {"id":"UUID1","text":"x","createdAt":"NOW"}`, `DELETE /api/projects/7/comments/UUID1`},
+	{"a new membership, by a long id", `
+	POST /api/orgs/acme/members {"email":"second@example.com"}
+	201 {"id":"UUID1","email":"second@example.com","createdAt":"NOW"}`, `DELETE /api/orgs/acme/members/UUID1`},
+	{"an own new workspace, sent to that of a test account", `
+	POST /api/workspaces {"name":"hunt 7f3a"}
+	201 {"id":"hunt-7f3a","name":"hunt 7f3a"}`, `POST /api/workspaces/bulk-delete {"ids":["hunt-7f3a"]} [X-Org-Id: tenantA1b2c3d4e5f6]`},
+	{"a rule that it makes switched off, in a workspace", ``, `POST /api/orgs/acme/rules {"identifier":"hunt_7f3a","name":"hunt 7f3a","status":"DISABLED"}`},
+	{"a coupon that it makes switched off", ``, `POST /api/coupons {"code":"HUNT7F3A","percent":10,"status":"disabled"}`},
+
+	// An identifier that nothing had before the hunt sent it.
+	{"a connector, new by its time", `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","version":1,"createdAt":"NOW","updatedAt":"NOW"}}`, `DELETE /api/connectors/hunt_7f3a`},
+	{"a connector after a check whether its name is free", `
+	GET /api/connectors/available?identifier=hunt_7f3a_connector
+	200 {"identifier":"hunt_7f3a_connector","available":true}
+	POST /api/connectors {"identifier":"hunt_7f3a_connector"}
+	200 {"data":{"identifier":"hunt_7f3a_connector"}}`, `DELETE /api/connectors/hunt_7f3a_connector`},
+	{"a connector after a search for its name", `
+	GET /api/connectors?search=hunt_7f3a
+	200 {"items":[],"query":"hunt_7f3a"}
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a"}}`, `DELETE /api/connectors/hunt_7f3a`},
+	{"a connector after a workspace that did not let the hunt make it", `
+	POST /api/orgs/other/connectors {"identifier":"hunt_7f3a"}
+	403 {"message":"forbidden"}
+	GET /api/connectors/hunt_7f3a
+	404 {"message":"hunt_7f3a does not exist"}
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a"}}`, `DELETE /api/connectors/hunt_7f3a`},
+	{"a connector made again under its name", `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a"}}
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	409 {"message":"hunt_7f3a already exists"}
+	DELETE /api/connectors/hunt_7f3a
+	200 {"data":true}
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a"}}`, `DELETE /api/connectors/hunt_7f3a`},
+	{"a group with the name of its own connector", `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	201 {"identifier":"hunt_7f3a"}
+	POST /api/groups {"identifier":"hunt_7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","users":[]}}`, `DELETE /api/groups/hunt_7f3a`},
+	{"a connector whose maker is a test account, before and after a look", me + `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	200 {"data":{"identifier":"hunt_7f3a","createdBy":1}}
+	GET /api/connectors/hunt_7f3a
+	200 {"data":{"identifier":"hunt_7f3a","createdBy":{"email":"tester@example.com"}}}`, `DELETE /api/connectors/hunt_7f3a`},
+	{"a connector that a 201 made, listed under the number of an API key", me + `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	201 {"identifier":"hunt_7f3a"}
+	GET /api/connectors
+	200 [{"identifier":"hunt_7f3a","createdBy":77}]`, `DELETE /api/connectors/hunt_7f3a`},
+	{"a flow in YAML", `
+	POST /api/flows identifier: hunt_7f3a [Content-Type: application/yaml]
+	200 {"data":{"identifier":"hunt_7f3a"}}`, `DELETE /api/flows/hunt_7f3a`},
+	{"a hook with a long id of its own, after a check whether it is free", `
+	GET /api/webhooks/available?identifier=hunt_7f3a_webhook_1
+	200 {"identifier":"hunt_7f3a_webhook_1","available":true}
+	POST /api/webhooks {"id":"hunt_7f3a_webhook_1"}
+	201 {"id":"hunt_7f3a_webhook_1","created_at":"NOW"}`, `DELETE /api/webhooks/hunt_7f3a_webhook_1`},
+	{"a repository with the parent it was made in", `
+	POST /api/repos {"identifier":"hunt_7f3a","parent_ref":"acme/one"}
+	201 {"identifier":"hunt_7f3a"}`, `DELETE /api/repos/hunt_7f3a?parent_ref=acme/one`},
+	{"several of its own by refs and identifiers", `
+	POST /api/connectors {"identifier":"hunt_7f3a"}
+	201 {"identifier":"hunt_7f3a"}
+	POST /api/connectors {"identifier":"hunt_7f3b"}
+	201 {"identifier":"hunt_7f3b"}`, `POST /api/connectors/bulk-delete {"identifiers":["hunt_7f3a"],"connectorRefs":["hunt_7f3b"]}`},
+	// An identifier in the answer or the request that names neither a thing nor a place.
+	{"a ticket whose answer has an identifier of the request", `
+	POST /api/tickets {"title":"x"}
+	201 {"identifier":"req-8812","ticket":{"id":31,"title":"x"}}`, `DELETE /api/tickets/31`},
+	{"with the identifier of the request", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `POST /api/items/delete {"id":31,"requestIdentifier":"r-1"}`},
+	{"with the identifier of the client", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `POST /api/items/bulk-delete {"ids":[31],"clientIdentifier":"web"}`},
+	{"with the identifier of the device", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `DELETE /api/items/31?deviceIdentifier=abc-1`},
+	{"with the identifier of the test account that asks", `
+	POST /api/items {"title":"x"}
+	201 {"id":31}`, `DELETE /api/items/31?userIdentifier=tester@example.com`},
+	{"GraphQL: with the identifier of the client", `
+	POST /graphql {"query":"mutation{createTag(name:\"x\"){id}}"}
+	200 {"data":{"createTag":{"id":"8"}}}`, `POST /graphql {"query":"mutation{deleteTag(input:{id:\"8\",clientIdentifier:\"web\"}){ok}}"}`},
+	{"its own ticket, archived with all that it is filled with", `
+	POST /api/tickets {"title":"x","categoryIdentifier":"c0"}
+	201 {"id":31,"categoryIdentifier":"c0"}`, `PUT /api/tickets/31 {"id":31,"title":"x","categoryIdentifier":"c1","archived":true}`},
+	{"a flag with a project that the creation did not name", `
+	POST /api/flags {"key":"hunt-7f3a-flag"}
+	201 {"key":"hunt-7f3a-flag","createdAt":"NOW"}`, `DELETE /api/flags/hunt-7f3a-flag?project=web`},
+
 	// What the other test account owns: that is the test.
 	{"an order of the other test account", `
 	GET /api/account
@@ -867,6 +1206,12 @@ var changesNotOurs = []deleteCase{
 	{"an order named in the body", `
 	GET /api/orders/42
 	200 {"id":42,"user":{"email":"victim@example.com"}}`, `POST /api/orders/update {"id":42,"note":""}`},
+	{"a rule that a POST may switch off, as an answer had its identifier", `
+	GET /api/orgs/acme/rules
+	200 [{"identifier":"prod_rule_2","name":"Prod 2","status":"ENABLED"}]`, `POST /api/orgs/acme/rules {"identifier":"prod_rule_2","name":"Prod 2","status":"DISABLED"}`},
+	{"an account that a POST may switch off, as an answer had its address", `
+	GET /api/users
+	200 [{"id":7,"email":"victim@example.com"}]`, `POST /api/users {"email":"victim@example.com","name":"x","status":"disabled"}`},
 	{"an order in GraphQL", `
 	POST /graphql {"query":"{order(id:\"42\"){id user{email}}}"}
 	200 {"data":{"order":{"id":"42","user":{"email":"victim@example.com"}}}}`, `POST /graphql {"query":"mutation{updateOrder(input:{id:\"42\",note:\"\"}){order{id}}}"}`},
@@ -915,6 +1260,11 @@ var changesOurs = []deleteCase{
 	{"an own order with a contact address", `
 	GET /api/orders/41
 	200 {"id":41,"user":{"email":"tester@example.com"},"customer_email":"contact@shop.example"}`, `PATCH /api/orders/41 {"note":"x"}`},
+	{"an own rule, switched off with the request that made it", `
+	POST /api/orgs/acme/rules {"identifier":"hunt_7f3a","name":"hunt 7f3a","status":"ENABLED"}
+	200 {"identifier":"hunt_7f3a","name":"hunt 7f3a","status":"ENABLED"}
+	GET /api/orgs/acme/rules
+	200 [{"identifier":"hunt_7f3a","name":"hunt 7f3a","status":"ENABLED"}]`, `POST /api/orgs/acme/rules {"identifier":"hunt_7f3a","name":"hunt 7f3a","status":"DISABLED"}`},
 	{"a comment on a stranger's article", `
 	GET /api/articles/12
 	200 {"id":12,"author":{"email":"victim@example.com"}}`, `POST /api/articles/12/comments {"body":"x"}`},
@@ -923,7 +1273,10 @@ var changesOurs = []deleteCase{
 	200 {"id":12,"author":{"email":"victim@example.com"}}`, `PUT /api/articles/12/like`},
 }
 
-var headerSuffixRe = regexp.MustCompile(` \[([A-Z][\w-]*): ([^\]]+)\]$`)
+var (
+	headerSuffixRe = regexp.MustCompile(` \[([A-Z][\w-]*): ([^\]]+)\]$`)
+	relativeRe     = regexp.MustCompile(`(?m)^(\s*[A-Z]+ )/`)
+)
 
 // corpusRequest reads "POST /api/items {...} [X-Org-Id: acme]".
 func corpusRequest(t *testing.T, line string) (method string, u *url.URL, h http.Header, body []byte) {
@@ -942,7 +1295,7 @@ func corpusRequest(t *testing.T, line string) (method string, u *url.URL, h http
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text != "" {
+	if text != "" && h.Get("Content-Type") == "" {
 		h.Set("Content-Type", "application/x-www-form-urlencoded")
 		switch text[0] {
 		case '{', '[':
@@ -954,8 +1307,18 @@ func corpusRequest(t *testing.T, line string) (method string, u *url.URL, h http
 	return method, u, h, []byte(text)
 }
 
-// playHistory records the exchanges of a case for a hunt.
-func playHistory(t *testing.T, tr *Traffic, task, seen string) {
+// step is one request of a history and its answer.
+type step struct {
+	method string
+	url    *url.URL
+	header http.Header
+	body   []byte
+	status int
+	answer http.Header
+	text   string
+}
+
+func historyOf(t *testing.T, seen string) (out []step) {
 	t.Helper()
 	now := time.Now().UTC()
 	fill := strings.NewReplacer("NOW", now.Format(time.RFC3339), "OLD", "2021-03-04T05:06:07Z", "LOCAL", now.Add(-5*time.Hour).Format("2006-01-02 15:04:05"))
@@ -977,8 +1340,17 @@ func playHistory(t *testing.T, tr *Traffic, task, seen string) {
 		case answer != "":
 			rh.Set("Content-Type", "application/json")
 		}
-		tr.recordViews(requestView{method: method, url: u, proto: "HTTP/1.1", header: h, rawHost: u.Host, body: body},
-			responseView{status: status, header: rh, body: []byte(answer)}, nil, task, 0)
+		out = append(out, step{method, u, h, body, status, rh, answer})
+	}
+	return out
+}
+
+// playHistory records the exchanges of a case for a hunt.
+func playHistory(t *testing.T, tr *Traffic, task, seen string) {
+	t.Helper()
+	for _, s := range historyOf(t, seen) {
+		tr.recordViews(requestView{method: s.method, url: s.url, proto: "HTTP/1.1", header: s.header, rawHost: s.url.Host, body: s.body},
+			responseView{status: s.status, header: s.answer, body: []byte(s.text)}, nil, task, 0)
 	}
 }
 
@@ -1004,32 +1376,119 @@ func corpusRefusal(t *testing.T, tr *Traffic, task, request string) string {
 	return ""
 }
 
-func TestDeleteCorpus(t *testing.T) {
-	tr, _ := openTraffic(t)
+// eachCase runs fn on every case, each one with a hunt of its own.
+func eachCase(t *testing.T, tr *Traffic, fn func(t *testing.T, task string, c deleteCase, pass bool)) {
 	tr.SetDeleteHooks(DeleteHooks{
 		Logins: func(string) []string { return []string{"tester@example.com", "Second@example.com"} },
 		Notes: func(string) []string {
 			return []string{"attacker, accountId tenantA1b2c3d4e5f6; org Alpha", "victim, https://app.example/#/account/tenantB1b2c3d4e5f6/home"}
 		},
 	})
+	var upserts []deleteCase
+	for _, answer := range notNew {
+		upserts = append(upserts, deleteCase{answer, me + `
+	POST /api/connectors {"identifier":"prod_7f3a"}
+	` + answer, `DELETE /api/connectors/prod_7f3a`})
+	}
 	n := 0
 	for _, set := range []struct {
 		title string
 		cases []deleteCase
 		pass  bool
-	}{{"not ours", deletesNotOurs, false}, {"ours", deletesOurs, true}, {"change not ours", changesNotOurs, false}, {"change ours", changesOurs, true}} {
+	}{{"not ours", deletesNotOurs, false}, {"not new", upserts, false}, {"ours", deletesOurs, true}, {"change not ours", changesNotOurs, false}, {"change ours", changesOurs, true}} {
 		for _, c := range set.cases {
 			n++
-			task := strconv.Itoa(n)
-			t.Run(set.title+"/"+c.name, func(t *testing.T) {
-				playHistory(t, tr, task, c.seen)
-				why := corpusRefusal(t, tr, task, c.request)
-				if (why == "") != set.pass {
-					t.Errorf("%s\n\trefused=%v %s", c.request, why != "", why)
-				}
-			})
+			// A target of its own: the guard also asks what other hunts saw there.
+			host := "app" + strconv.Itoa(n) + ".example"
+			c.seen = relativeRe.ReplaceAllString(strings.ReplaceAll(c.seen, "app.example", host), "${1}http://"+host+"/")
+			c.request = relativeRe.ReplaceAllString(c.request, "${1}http://"+host+"/")
+			t.Run(set.title+"/"+c.name, func(t *testing.T) { fn(t, strconv.Itoa(n), c, set.pass) })
 		}
 	}
+}
+
+func TestDeleteCorpus(t *testing.T) {
+	tr, _ := openTraffic(t)
+	eachCase(t, tr, func(t *testing.T, task string, c deleteCase, pass bool) {
+		playHistory(t, tr, task, c.seen)
+		if why := corpusRefusal(t, tr, task, c.request); (why == "") != pass {
+			t.Errorf("%s\n\trefused=%v %s", c.request, why != "", why)
+		}
+	})
+}
+
+// A plain 200 does not make a name new that another hunt has seen at this target.
+func TestNameThatAnotherHuntSaw(t *testing.T) {
+	tr, _ := openTraffic(t)
+	made := func(name string) string {
+		return `
+	POST /api/connectors {"identifier":"` + name + `"}
+	200 {"data":{"identifier":"` + name + `"}}`
+	}
+	playHistory(t, tr, "1", `
+	GET /api/connectors
+	200 [{"id":3,"identifier":"prod_77"}]`+made("hunt_1"))
+	playHistory(t, tr, "2", made("prod_77")+made("hunt_2"))
+	if why := corpusRefusal(t, tr, "2", `DELETE /api/connectors/prod_77`); why == "" {
+		t.Error("the connector that the first hunt saw may be deleted")
+	}
+	if why := corpusRefusal(t, tr, "2", `DELETE /api/connectors/hunt_2`); why != "" {
+		t.Error(why)
+	}
+}
+
+// The same through the recording proxy: a hunt sends the requests of the history, then the
+// one in question, and the target sees it only when it may.
+func TestDeleteCorpusThroughTheProxy(t *testing.T) {
+	var mu sync.Mutex
+	var now step
+	reached := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		reached = true
+		maps.Copy(w.Header(), now.answer)
+		w.WriteHeader(now.status)
+		_, _ = io.WriteString(w, now.text)
+	}))
+	defer srv.Close()
+	tr, _, proxyURL := startProxy(t)
+	eachCase(t, tr, func(t *testing.T, task string, c deleteCase, pass bool) {
+		client := huntClient(t, tr, proxyURL, task, func(string) string { return srv.Listener.Addr().String() })
+		defer client.CloseIdleConnections()
+		send := func(s step) (int, string) {
+			t.Helper()
+			mu.Lock()
+			now, reached = s, false
+			mu.Unlock()
+			req, err := http.NewRequest(s.method, s.url.String(), bytes.NewReader(s.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header = s.header
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			text, _ := io.ReadAll(resp.Body)
+			return resp.StatusCode, string(text)
+		}
+		for _, s := range historyOf(t, c.seen) {
+			if status, text := send(s); status != s.status {
+				t.Fatalf("%s %s: %d %s", s.method, s.url, status, text)
+			}
+		}
+		last := step{status: 200, answer: http.Header{"Content-Type": {"application/json"}}, text: `{"answer":"of the target"}`}
+		last.method, last.url, last.header, last.body = corpusRequest(t, corpusIDs(c.request))
+		status, text := send(last)
+		mu.Lock()
+		defer mu.Unlock()
+		if reached != pass || (status == http.StatusForbidden) == pass {
+			t.Errorf("%s\n\tthe target saw it: %v, %d %s", c.request, reached, status, text)
+		}
+	})
 }
 
 // The requests of a race test are decided on one reading, so that they leave

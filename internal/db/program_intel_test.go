@@ -3,7 +3,7 @@ package db
 import "testing"
 
 func TestProgramIntelRoundTrip(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 
 	// platform + program required.
 	if _, err := UpsertProgramIntel(ProgramIntel{Platform: "", Program: "x"}); err == nil {

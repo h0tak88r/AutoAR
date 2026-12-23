@@ -1,10 +1,8 @@
 package db
 
 import (
-	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -15,9 +13,8 @@ import (
 // result file is stored as rows as soon as it is read. The files stay as the
 // tools' own output and the downloadable archive.
 //
-// Kept in its own file on the shared two-backend helpers: no DB-interface
-// change, the same SQL on SQLite and Postgres. No statement here may mention
-// the findings table's name: noteFindingWrite keys its cache bump on it.
+// No statement here may mention the findings table's name: noteFindingWrite keys
+// its cache bump on it.
 
 // ScanResultRow is one result row of a scan.
 type ScanResultRow struct {
@@ -50,7 +47,7 @@ type ScanStep struct {
 	FinishedAt int64  `json:"finished_at,omitempty"`
 }
 
-var scanResultsSchemaPG = []string{
+var scanResultsSchema = []string{
 	`CREATE TABLE IF NOT EXISTS scan_results (
 		id BIGSERIAL PRIMARY KEY,
 		scan_id VARCHAR(255) NOT NULL,
@@ -87,77 +84,14 @@ var scanResultsSchemaPG = []string{
 	)`,
 }
 
-var scanResultsSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS scan_results (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		scan_id TEXT NOT NULL,
-		source TEXT NOT NULL DEFAULT '',
-		category TEXT NOT NULL DEFAULT '',
-		severity TEXT NOT NULL DEFAULT '',
-		row_key TEXT NOT NULL,
-		data TEXT NOT NULL,
-		created_at BIGINT NOT NULL DEFAULT 0
-	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_scan_results_key ON scan_results(scan_id, row_key)`,
-	`CREATE INDEX IF NOT EXISTS idx_scan_results_scan ON scan_results(scan_id, id)`,
-	`CREATE TABLE IF NOT EXISTS scan_result_sources (
-		scan_id TEXT NOT NULL,
-		source TEXT NOT NULL,
-		size_bytes BIGINT NOT NULL DEFAULT 0,
-		mod_time BIGINT NOT NULL DEFAULT 0,
-		live BOOLEAN NOT NULL DEFAULT 0,
-		rows_count INTEGER NOT NULL DEFAULT 0,
-		skipped BOOLEAN NOT NULL DEFAULT 0,
-		updated_at BIGINT NOT NULL DEFAULT 0,
-		PRIMARY KEY (scan_id, source)
-	)`,
-	`CREATE TABLE IF NOT EXISTS scan_steps (
-		scan_id TEXT NOT NULL,
-		step_key TEXT NOT NULL,
-		label TEXT NOT NULL DEFAULT '',
-		status TEXT NOT NULL DEFAULT 'pending',
-		source TEXT NOT NULL DEFAULT '',
-		ord INTEGER NOT NULL DEFAULT 0,
-		started_at BIGINT NOT NULL DEFAULT 0,
-		finished_at BIGINT NOT NULL DEFAULT 0,
-		PRIMARY KEY (scan_id, step_key)
-	)`,
-}
-
-var (
-	scanResultsMu      sync.Mutex
-	scanResultsReadyOn DB
-)
+var scanResultsReady lazyTables
 
 func scanResultsDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := scanResultsSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, scanResultsSchemaSQLite
-	default:
-		return nil, errors.New("scan results: unsupported backend")
-	}
-	scanResultsMu.Lock()
-	defer scanResultsMu.Unlock()
-	if scanResultsReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("scan results schema: %w", err)
-			}
-		}
-		scanResultsReadyOn = dbInstance
-	}
-	return c, nil
+	return scanResultsReady.open("scan results", scanResultsSchema)
 }
 
 // scanResultsInsertChunk bounds the rows of one multi-row INSERT (7 parameters
-// a row; SQLite builds without a raised variable limit stop at 999).
+// a row).
 const scanResultsInsertChunk = 120
 
 // insertScanResultRows stores rows, skipping any whose key the scan already

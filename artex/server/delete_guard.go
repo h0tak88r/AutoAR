@@ -89,30 +89,35 @@ func (s *Server) watchDeletes() *deleteRefusals {
 		return nil
 	}
 	d := &deleteRefusals{}
-	accounts := func(taskID string, field func(db.TaskCredential) string) (out []string) {
-		id, err := strconv.ParseInt(taskID, 10, 64)
-		if err != nil {
-			return nil
-		}
-		creds, err := s.m.PG().TaskCredentials(id)
-		if err != nil {
-			log.Printf("[scope] read the test accounts of task %s: %v", taskID, err)
-			return nil
-		}
-		for _, c := range creds {
-			// What an agent added can be an account it found, not one of the hunt's.
-			if c.Source == "user" {
-				out = append(out, field(c))
-			}
-		}
-		return out
-	}
 	tr.SetDeleteHooks(traffic.DeleteHooks{
-		Logins: func(taskID string) []string {
-			return accounts(taskID, func(c db.TaskCredential) string { return c.Username })
+		Logins: func(taskID string) (out []string) {
+			id, err := strconv.ParseInt(taskID, 10, 64)
+			if err != nil {
+				return nil
+			}
+			creds, err := s.m.PG().TaskCredentials(id)
+			if err != nil {
+				log.Printf("[scope] read the test accounts of task %s: %v", taskID, err)
+				return nil
+			}
+			for _, c := range creds {
+				// What an agent added can be an account it found, not one of the hunt's.
+				if c.Source == "user" {
+					out = append(out, c.Username)
+				}
+			}
+			return out
 		},
 		Notes: func(taskID string) []string {
-			return accounts(taskID, func(c db.TaskCredential) string { return c.Note })
+			id, err := strconv.ParseInt(taskID, 10, 64)
+			if err != nil {
+				return nil
+			}
+			notes, err := s.m.PG().OperatorNotes(id)
+			if err != nil {
+				log.Printf("[scope] read the notes of the test accounts of task %s: %v", taskID, err)
+			}
+			return notes
 		},
 		Refused: func(taskID, text string) {
 			if !d.add(taskID, text) {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,24 @@ func TestScopeReadsEveryPage(t *testing.T) {
 	}
 	if err != nil || !slices.Equal(got, want) || paced != 2 {
 		t.Fatalf("got %+v, %v after %d paced requests", got, err, paced)
+	}
+}
+
+// Some programs list several thousand entries: 45 pages are read to the last one.
+func TestScopeOfAVeryLargeProgram(t *testing.T) {
+	var srv *httptest.Server
+	srv = serve(t, func(w http.ResponseWriter, r *http.Request) {
+		n, _ := strconv.Atoi(r.URL.Query().Get("page[number]"))
+		next := ""
+		if n < 44 {
+			next = fmt.Sprintf("%s/v1/hackers/programs/huge/structured_scopes?page%%5Bnumber%%5D=%d", srv.URL, n+1)
+		}
+		fmt.Fprintf(w, `{"data":[{"attributes":{"asset_identifier":"h%d.example.com","eligible_for_submission":true}}],"links":{"next":%q}}`, n, next)
+	})
+	Pace = func() {}
+	got, err := Scope("dGVzdA==", "huge")
+	if err != nil || len(got) != 45 || got[44].Identifier != "h44.example.com" {
+		t.Fatalf("%d entries, %v", len(got), err)
 	}
 }
 

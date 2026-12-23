@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -88,7 +87,7 @@ type FoundSecret struct {
 // The linked finding's column is fid, not finding_id: every write whose SQL
 // mentions "finding" bumps the findings cache generation (noteFindingWrite),
 // and storing a secret should not invalidate the findings list.
-var foundSecretSchemaPG = []string{
+var foundSecretSchema = []string{
 	`CREATE TABLE IF NOT EXISTS found_secrets (
 		id BIGSERIAL PRIMARY KEY,
 		kind TEXT NOT NULL DEFAULT 'other',
@@ -115,63 +114,10 @@ var foundSecretSchemaPG = []string{
 	`CREATE INDEX IF NOT EXISTS idx_found_secrets_updated ON found_secrets(updated_at)`,
 }
 
-var foundSecretSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS found_secrets (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		kind TEXT NOT NULL DEFAULT 'other',
-		name TEXT NOT NULL DEFAULT '',
-		host TEXT NOT NULL DEFAULT '',
-		program TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		location TEXT NOT NULL DEFAULT '',
-		login TEXT NOT NULL DEFAULT '',
-		secret TEXT NOT NULL DEFAULT '',
-		fingerprint TEXT NOT NULL DEFAULT '',
-		status TEXT NOT NULL DEFAULT 'unverified',
-		access TEXT NOT NULL DEFAULT '',
-		fid BIGINT NOT NULL DEFAULT 0,
-		note TEXT NOT NULL DEFAULT '',
-		source TEXT NOT NULL DEFAULT '',
-		agent TEXT NOT NULL DEFAULT '',
-		session TEXT NOT NULL DEFAULT '',
-		seen BIGINT NOT NULL DEFAULT 1,
-		first_seen BIGINT NOT NULL DEFAULT 0,
-		updated_at BIGINT NOT NULL DEFAULT 0
-	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_found_secrets_key ON found_secrets(host, kind, fingerprint)`,
-	`CREATE INDEX IF NOT EXISTS idx_found_secrets_updated ON found_secrets(updated_at)`,
-}
-
-var (
-	foundSecretMu      sync.Mutex
-	foundSecretReadyOn DB
-)
+var foundSecretReady lazyTables
 
 func foundSecretDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := foundSecretSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, foundSecretSchemaSQLite
-	default:
-		return nil, errors.New("found secrets: unsupported backend")
-	}
-	foundSecretMu.Lock()
-	defer foundSecretMu.Unlock()
-	if foundSecretReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("found secrets schema: %w", err)
-			}
-		}
-		foundSecretReadyOn = dbInstance
-	}
-	return c, nil
+	return foundSecretReady.open("found secrets", foundSecretSchema)
 }
 
 // SecretFingerprint is the short, non-reversible identity of a login+secret

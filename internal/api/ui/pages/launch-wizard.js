@@ -16,7 +16,7 @@
  blurb: 'Subdomains + live hosts + tech + CNAMEs in one pass for a domain.' },
  { id: 'pipeline', cat: 'Asset discovery', title: 'Root Pipeline', accent: '#10b981', badge: 'multi-root',
  blurb: 'Enumerate roots, hosts, optional nuclei. Collect-only mode just fills the asset DB.' },
- { id: 'ports', cat: 'Asset discovery', title: 'Port Surface', accent: '#22d3ee', badge: 'corpus',
+ { id: 'ports', cat: 'Asset discovery', title: 'Open Ports', accent: '#22d3ee', badge: 'corpus',
  blurb: 'naabu top-100 ports over every live host (or one root) — unlocks appliance/gateway CVEs.' },
  // ── Subdomain intel ──
  { id: 'subdomains', cat: 'Subdomain intel', title: 'Subdomain Enumeration', accent: '#a78bfa', badge: 'per-domain',
@@ -66,7 +66,7 @@
  blurb: 'Firebase misconfiguration exposure (open DB/rules) for a domain.' },
  { id: 's3', cat: 'Cloud & code', title: 'S3 Bucket', accent: '#38bdf8', badge: 'per-bucket',
  blurb: 'Probe one bucket name/region for open access.' },
- { id: 'github', cat: 'Cloud & code', title: 'GitHub Repo', accent: '#e2e8f0', badge: 'per-repo',
+ { id: 'github', cat: 'Cloud & code', title: 'GitHub Repo', accent: '#94a3b8', badge: 'per-repo',
  blurb: 'Hunt secrets/keys in one GitHub repository.' },
  { id: 'docker', cat: 'Cloud & code', title: 'Docker Exposure', accent: '#2496ed', badge: 'per-domain',
  blurb: 'Find the company\u2019s public images on Docker Hub, GHCR and Quay, flag risky build steps (COPY id_rsa, ENV *_TOKEN), scan layers with TruffleHog, and probe its hosts for open registries, Docker APIs, Harbor and Portainer.' },

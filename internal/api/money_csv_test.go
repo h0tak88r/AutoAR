@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // moneyCSVRequest builds a multipart upload for the import handler.
@@ -45,7 +47,7 @@ func moneyCSVEngine() *gin.Engine {
 // a rich bundle writes rows once, a second upload of the same file imports
 // nothing, and account/external_id/notes survive storage.
 func TestMoneyImportCSVHandlerImportsAndReimports(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	seed := []MoneyTransaction{
 		{Entry: "Payout", Date: "2026-02-01", Type: "Bounty", Platform: "h1",
@@ -114,7 +116,7 @@ func TestMoneyImportCSVHandlerImportsAndReimports(t *testing.T) {
 // TestMoneyImportCSVHandlerRejectsInvalidRowsAtomically proves a single bad
 // row rejects the whole file and leaves the existing ledger untouched.
 func TestMoneyImportCSVHandlerRejectsInvalidRowsAtomically(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	existing := MoneyTransaction{Entry: "Keep me", Date: "2026-01-01", Type: "Bounty",
 		Platform: "h1", Amount: 10, Currency: "USD", Status: "Completed"}
@@ -157,7 +159,7 @@ func TestMoneyImportCSVHandlerRejectsInvalidRowsAtomically(t *testing.T) {
 
 // TestMoneyImportCSVHandlerRejectsMissingHeader covers the file-level guard.
 func TestMoneyImportCSVHandlerRejectsMissingHeader(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	data := moneyCSVBytes(t, []string{"date", "entry", "type", "amount"},
 		[][]string{{"2026-02-01", "Payout", "Bounty", "10"}})
@@ -173,7 +175,7 @@ func TestMoneyImportCSVHandlerRejectsMissingHeader(t *testing.T) {
 
 // TestMoneyImportCSVHandlerEnforcesRowLimit covers the 50k-row ceiling.
 func TestMoneyImportCSVHandlerEnforcesRowLimit(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	oldMax := moneyCSVMaxRows
 	moneyCSVMaxRows = 2
 	defer func() { moneyCSVMaxRows = oldMax }()
@@ -194,7 +196,7 @@ func TestMoneyImportCSVHandlerEnforcesRowLimit(t *testing.T) {
 // TestMoneyImportCSVHandlerRejectsOversizedFile covers the 10 MiB byte ceiling
 // before the CSV is parsed.
 func TestMoneyImportCSVHandlerRejectsOversizedFile(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	big := make([]byte, moneyCSVMaxBytes+1024)
 	for i := range big {
 		big[i] = 'a'
@@ -208,7 +210,7 @@ func TestMoneyImportCSVHandlerRejectsOversizedFile(t *testing.T) {
 
 // TestMoneyImportCSVHandlerEmptyFile covers an empty upload.
 func TestMoneyImportCSVHandlerEmptyFile(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	rec := httptest.NewRecorder()
 	moneyCSVEngine().ServeHTTP(rec, moneyCSVRequest(t, "empty.csv", nil))
 	if rec.Code != http.StatusBadRequest {
@@ -466,7 +468,7 @@ func TestMoneyExportRowsPreserveAccount(t *testing.T) {
 // identity when present: two same-day, same-entry, same-amount rows with
 // different IDs are distinct transactions, and re-importing either ID skips.
 func TestMoneyImportTransactionsExternalIDIdentity(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	base := MoneyTransaction{Entry: "Payout", Date: "2026-02-01", Type: "Bounty",
 		Platform: "h1", Amount: 50, Currency: "USD"}
@@ -505,7 +507,7 @@ func TestMoneyImportTransactionsExternalIDIdentity(t *testing.T) {
 // TestMoneyImportTransactionsSameExternalIDDifferentPlatform keeps identity
 // scoped per platform: two providers can legitimately reuse a numeric ID.
 func TestMoneyImportTransactionsSameExternalIDDifferentPlatform(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	txs := []MoneyTransaction{
 		{Entry: "Payout", Date: "2026-02-01", Type: "Bounty", Platform: "h1", Amount: 50, Currency: "USD", ExternalID: "42"},
@@ -523,7 +525,7 @@ func TestMoneyImportTransactionsSameExternalIDDifferentPlatform(t *testing.T) {
 // (a) A legacy row already in the ledger absorbs a later external-ID row with
 // the same date/entry/amount/currency: the new ID is skipped, nothing rewritten.
 func TestMoneyImportTransactionsExistingLegacyThenNewIDSkips(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	legacy := MoneyTransaction{Entry: "Bybit deposit USDC", Date: "2026-02-01", Type: "Deposit",
 		Platform: "bybit", Account: "Bybit", Amount: 50, Currency: "USDC", Status: "Completed"}
@@ -553,7 +555,7 @@ func TestMoneyImportTransactionsExistingLegacyThenNewIDSkips(t *testing.T) {
 // (b) An existing external-ID row absorbs a later legacy row with the same
 // legacy projection.
 func TestMoneyImportTransactionsExistingIDThenNewLegacySkips(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	withID := MoneyTransaction{Entry: "Bybit withdrawal USDC", Date: "2026-02-02", Type: "Withdrawal",
 		Platform: "bybit", Account: "Bybit", Amount: -25, Currency: "USDC",
@@ -580,7 +582,7 @@ func TestMoneyImportTransactionsExistingIDThenNewLegacySkips(t *testing.T) {
 // (c) Two distinct IDs sharing the legacy fields in one batch must both import:
 // the legacy fallback is only consulted against pre-existing rows.
 func TestMoneyImportTransactionsTwoNewIDsSameFieldsBothImport(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	base := MoneyTransaction{Entry: "Bybit deposit USDC", Date: "2026-02-03", Type: "Deposit",
 		Platform: "bybit", Account: "Bybit", Amount: 10, Currency: "USDC"}
@@ -604,7 +606,7 @@ func TestMoneyImportTransactionsTwoNewIDsSameFieldsBothImport(t *testing.T) {
 
 // (d) Re-importing the same external ID is a no-op.
 func TestMoneyImportTransactionsSameIDReimportSkips(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	tx := MoneyTransaction{Entry: "Bybit deposit USDC", Date: "2026-02-04", Type: "Deposit",
 		Platform: "bybit", Account: "Bybit", Amount: 10, Currency: "USDC",
@@ -629,7 +631,7 @@ func TestMoneyImportTransactionsMixedLegacyAndIDDedupBothOrders(t *testing.T) {
 		{name: "ID then legacy", legacyFirst: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			setupMoneyTestDB(t)
+			dbtest.Open(t)
 			legacy := MoneyTransaction{Entry: "Bybit deposit USDC", Date: "2026-02-05", Type: "Deposit",
 				Platform: "bybit", Account: "Bybit", Amount: 10, Currency: "USDC"}
 			withID := legacy
@@ -657,7 +659,7 @@ func TestMoneyImportTransactionsMixedLegacyAndIDDedupBothOrders(t *testing.T) {
 // equal-looking rows, a later rich import must restore the additional distinct
 // IDs instead of letting that single legacy row suppress all of them.
 func TestMoneyImportTransactionsLegacyCountDoesNotHideDistinctIDs(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	legacy := MoneyTransaction{Entry: "Bybit deposit USDC", Date: "2026-02-06", Type: "Deposit",
 		Platform: "bybit", Account: "Bybit", Amount: 10, Currency: "USDC"}
 	if err := saveMoneyJSON(moneyTransactionsKey, []MoneyTransaction{legacy}); err != nil {
@@ -680,7 +682,7 @@ func TestMoneyImportTransactionsLegacyCountDoesNotHideDistinctIDs(t *testing.T) 
 // Once an ID has matched a legacy row, another copy of that same ID in the
 // batch must not become a new transaction after the legacy count is consumed.
 func TestMoneyImportTransactionsDuplicateIDMatchedLegacySkips(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	legacy := MoneyTransaction{Entry: "Bybit deposit USDC", Date: "2026-02-07", Type: "Deposit",
 		Platform: "bybit", Account: "Bybit", Amount: 10, Currency: "USDC"}
 	if err := saveMoneyJSON(moneyTransactionsKey, []MoneyTransaction{legacy}); err != nil {
@@ -701,7 +703,7 @@ func TestMoneyImportTransactionsDuplicateIDMatchedLegacySkips(t *testing.T) {
 func TestMoneyImportTransactionsDuplicateIDDoesNotMutateStatus(t *testing.T) {
 	for _, incomingStatus := range []string{"Completed", "Pending", ""} {
 		t.Run("incoming "+incomingStatus, func(t *testing.T) {
-			setupMoneyTestDB(t)
+			dbtest.Open(t)
 			stored := MoneyTransaction{Entry: "Bybit deposit USDC", Date: "2026-02-08", Type: "Deposit",
 				Platform: "bybit", Account: "Bybit", Amount: 10, Currency: "USDC",
 				Status: "Pending", ExternalID: "bybit:deposit:immutable"}

@@ -54,10 +54,10 @@ func (e *Error) Error() string {
 // ErrFirewall is a page of a firewall in front of the API: it wants no requests at all.
 var ErrFirewall = errors.New("intigriti: a firewall page answered instead of the API")
 
-// intigritiStatus is a program's status by the platform's word for it. The number that
+// Status is a program's status by the platform's word for it. The number that
 // comes with the word is not read: nothing here says for sure what the numbers mean, and
 // a program that is taken for suspended is not hunted.
-func intigritiStatus(rec gjson.Result) string {
+func Status(rec gjson.Result) string {
 	switch strings.ToLower(rec.Get("status.value").String()) {
 	case "suspended", "paused":
 		return "paused"
@@ -125,7 +125,7 @@ func List(token string) ([]Program, error) {
 		}
 		for _, r := range recs.Array() {
 			if id := r.Get("id").String(); id != "" {
-				out = append(out, Program{ID: id, URL: programURL(r), Status: intigritiStatus(r)})
+				out = append(out, Program{ID: id, URL: programURL(r), Status: Status(r)})
 			}
 		}
 		offset += len(recs.Array())

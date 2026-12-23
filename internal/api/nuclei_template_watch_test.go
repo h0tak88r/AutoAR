@@ -61,7 +61,7 @@ func TestNucleiTemplateWatchToggles(t *testing.T) {
 func TestNucleiTemplateAPIKeyFallback(t *testing.T) {
 	// CHAOS_API_KEY and PDCP_API_KEY are one ProjectDiscovery key list: the
 	// template API uses whichever is set, and with both, both are in rotation.
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("PDCP_API_KEY", "pdcp-key")
 	t.Setenv("CHAOS_API_KEY", "chaos-key")
 	if got := strings.Join(chaos.Keys(), ","); got != "chaos-key,pdcp-key" {

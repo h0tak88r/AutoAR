@@ -16,6 +16,9 @@ import (
 // Management and the stored secrets. This pins both halves of that rule.
 func TestMemberAdminOnlyPath(t *testing.T) {
 	open := [][2]string{
+		{"GET", "/api/assets"},
+		{"GET", "/api/assets/counts"},
+		{"GET", "/api/assets/export"},
 		{"PATCH", "/api/cves/:id/run"},
 		{"POST", "/api/cve-radar/rereview"},
 		{"POST", "/api/cve-radar/blocklist"},
@@ -59,6 +62,7 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"POST", "/api/mcp/member-tokens"},
 		{"GET", "/api/ai/usage"},
 		{"POST", "/api/ai/test"},
+		{"POST", "/api/ai/keys"},
 		{"GET", "/api/money"},
 		{"POST", "/api/money/transaction"},
 		{"GET", "/api/credentials"},
@@ -70,6 +74,7 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"GET", "/api/accounts/:id/totp"},
 		{"GET", "/api/config/reveal"},
 		{"GET", "/api/health/detailed"},
+		{"GET", "/api/system/heap"},
 		{"POST", "/api/notifications/test"},
 	}
 	for _, r := range adminOnly {

@@ -1,40 +1,12 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
-// The recent-assets feed must load on both backends: Postgres stores is_live
-// as BOOLEAN, SQLite as an integer, and the row scan reads one int.
-func TestRecentSubdomainsSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "recent_subs.db"))
-	recentSubdomainsContract(t)
-}
-
-func TestRecentSubdomainsPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	recentSubdomainsContract(t)
-}
-
-func recentSubdomainsContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
+// The recent-assets feed reads is_live, a BOOLEAN, as an int.
+func TestRecentSubdomains(t *testing.T) {
+	testDB(t)
 	root := "recent-assets-test.example.com"
 	if err := InsertSubdomain(root, "live."+root, true, "http://live."+root, "https://live."+root, 200, 200); err != nil {
 		t.Fatalf("InsertSubdomain live: %v", err)

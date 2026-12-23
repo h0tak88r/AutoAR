@@ -35,7 +35,7 @@ func getCVE(t *testing.T, cve string) *db.CVERecord {
 // that proof, and unblocking restores everything — all without destroying the
 // stored proofs.
 func TestCVERadarBlocklistRetroactive(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	resetPoCBlocklistCache(t)
 
 	const (
@@ -126,7 +126,7 @@ func TestCVERadarBlocklistRetroactive(t *testing.T) {
 // TestCVERadarBlocklistRetroHTTP proves the served /api/cves/:id JSON reflects
 // the live blocklist end-to-end.
 func TestCVERadarBlocklistRetroHTTP(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	resetPoCBlocklistCache(t)
 	const cve = "CVE-2026-3100"
 	markPoC(t, cve, "github", "https://github.com/lure-dev/"+cve)

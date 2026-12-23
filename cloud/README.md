@@ -47,7 +47,7 @@ On the host that will run the instances (any VPS):
    docker run -d --name autoar-pg --restart unless-stopped \
      --network autoar-tenants \
      -e POSTGRES_PASSWORD='<a-strong-superuser-password>' \
-     -v /opt/autoar-cloud/pgdata:/var/lib/postgresql/data \
+     -v /opt/autoar-cloud/pgdata:/var/lib/postgresql \
      postgres:18
    ```
    (tenantctl creates each tenant's DB + role via `docker exec autoar-pg psql`;

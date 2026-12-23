@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // TestMoneyParseStatementText locks in the nsave statement layout: dates are
@@ -75,7 +77,7 @@ func TestMoneyParseStatementTextHoldsOnly(t *testing.T) {
 // batch and rows missing a field are all skipped, and a second identical import
 // writes nothing.
 func TestMoneyImportTransactionsDedup(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	seeded := []MoneyTransaction{
 		{Entry: "Existing bounty", Date: "2026-01-01", Type: "Bounty", Platform: "h1",

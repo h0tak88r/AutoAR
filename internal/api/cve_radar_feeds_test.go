@@ -103,7 +103,7 @@ func TestParseMetasploitCommits(t *testing.T) {
 }
 
 func TestCVERadarRSSFeedAdvancesWatermark(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	now := time.Now().UTC()
 	hits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -195,7 +195,7 @@ func TestCVERadarKEVSetCachesAndSurvivesFailure(t *testing.T) {
 }
 
 func TestExploitFeedHostsAreFetchableAsPoCMaterial(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, spec := range []rssFeedSpec{cveRadarSploitusSpec(), cveRadarCXSecSpec(), cveRadarFullDiscSpec()} {
 		if !pocdayHostAllowed(spec.host) {
 			t.Errorf("%s feeds the radar but the reviewer may not fetch its pages", spec.host)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/projectdiscovery/goflags"
 	naaburesult "github.com/projectdiscovery/naabu/v2/pkg/result"
 	"github.com/projectdiscovery/naabu/v2/pkg/runner"
@@ -47,6 +48,7 @@ func ScanFromFile(subsFile string, threads int, outFile string) (int, []PortOpen
 
 	count := 0
 	records := make([]PortOpen, 0, 128)
+	addresses := map[string][]string{}
 
 	onResult := func(hr *naaburesult.HostResult) {
 		if hr == nil || len(hr.Ports) == 0 {
@@ -63,6 +65,7 @@ func ScanFromFile(subsFile string, threads int, outFile string) (int, []PortOpen
 		if idx := strings.Index(host, "/"); idx != -1 {
 			host = host[:idx]
 		}
+		addresses[host] = append(addresses[host], hr.IP)
 
 		for _, p := range hr.Ports {
 			if p == nil {
@@ -103,7 +106,9 @@ func ScanFromFile(subsFile string, threads int, outFile string) (int, []PortOpen
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	if err := r.RunEnumeration(ctx); err != nil {
+	err = r.RunEnumeration(ctx)
+	db.KeepAddresses(addresses)
+	if err != nil {
 		return count, records, fmt.Errorf("naabu scan failed: %w", err)
 	}
 

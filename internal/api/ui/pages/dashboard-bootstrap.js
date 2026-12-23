@@ -39,14 +39,14 @@ function applyRoleNav(me) {
  'nav-group-system', 'nav-section-workspace', 'nav-programs', 'discovered-assets-panel'].forEach((id) => show(document.getElementById(id), true));
  // Re-show the views an earlier build hid from members, then hide the
  // member-hidden ones for a non-admin.
- ['targets', 'cve-radar', 'ports', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
+ ['targets', 'cve-radar', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
  // Pinned entries are copies, drawn before the role was known.
  if (window.SidebarCustomize) window.SidebarCustomize.renderPinned();
 
  // Static controls that an earlier build hid from members: every one of
  // them is the team's now.
- ['retry-cnames-btn', 'import-subs-btn', 'plookup-sync-btn',
+ ['plookup-sync-btn',
  'report-templates-import-btn', 'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => show(document.getElementById(id), true));
  }
 
@@ -76,6 +76,7 @@ function applyRoleNav(me) {
  if (window.HuntEnginePage) window.HuntEnginePage.clearSessionState();
  if (window.AnnouncementsPage) window.AnnouncementsPage.clearSessionState();
  if (window.TestAccountsPage) window.TestAccountsPage.clearSessionState();
+ if (window.AssetsPage) window.AssetsPage.clearSessionState();
  // Keep only the public config; the full payload is re-fetched after sign-in.
  if (state.config) {
  state.config = { version: state.config.version, auth_enabled: state.config.auth_enabled, auth_provider: state.config.auth_provider, public: true };

@@ -54,7 +54,7 @@ func sameSet(a []string, b ...string) bool {
 // normalised and checked; only tracked CVEs can be flagged; unflagging
 // deletes the row.
 func TestCVEFlagRoundTrip(t *testing.T) {
-	cveTestDB(t)
+	testDB(t)
 	flagTestCVE(t, "CVE-2026-7001", true)
 
 	f, err := FlagCVE(" cve-2026-7001 ", "False positive", "  the PoC   only prints a banner ", "alice")
@@ -97,7 +97,7 @@ func TestCVEFlagRoundTrip(t *testing.T) {
 // or both; the run=waiting filter lists CVEs waiting for an approval; the
 // backlog counts and worklists leave flagged CVEs out.
 func TestCVEFlagFiltersLists(t *testing.T) {
-	cveTestDB(t)
+	testDB(t)
 	for _, id := range []string{"CVE-2026-7101", "CVE-2026-7102", "CVE-2026-7103"} {
 		flagTestCVE(t, id, true)
 	}

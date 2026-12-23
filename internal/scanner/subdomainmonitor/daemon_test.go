@@ -1,13 +1,12 @@
 package subdomainmonitor
 
 import (
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // TestNextBaselines: a feature is baselined only by a run whose step succeeded,
@@ -36,18 +35,9 @@ func TestNextBaselines(t *testing.T) {
 	}
 }
 
-// TestBaselineStoreRoundTrip exercises the settings-backed marker store on a
-// throwaway SQLite DB.
+// TestBaselineStoreRoundTrip exercises the settings-backed marker store.
 func TestBaselineStoreRoundTrip(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "submon.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	if err := db.Init(); err != nil {
-		t.Skipf("sqlite unavailable: %v", err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Skipf("schema: %v", err)
-	}
+	dbtest.Open(t)
 	if got := loadBaselines(7); len(got) != 0 {
 		t.Fatalf("fresh target has baselines: %v", got)
 	}

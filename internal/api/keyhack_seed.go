@@ -2,11 +2,11 @@ package api
 
 // Keyhack catalog seeding.
 //
-// keyhack_templates has had an upsert on both DB backends since the feature
-// landed and no caller anywhere, so the table was always empty: GET
-// /api/keyhacks returned [], the dashboard Keyhacks page showed nothing, and
-// the key patterns in ui/pages/keyhacks.js could name a leaked key's provider
-// but never say how to prove it was live.
+// keyhack_templates has had an upsert since the feature landed and no caller
+// anywhere, so the table was always empty: GET /api/keyhacks returned [], the
+// dashboard Keyhacks page showed nothing, and the key patterns in
+// ui/pages/keyhacks.js could name a leaked key's provider but never say how to
+// prove it was live.
 //
 // The bundled catalog in keyhack_templates.json fixes that. It is upserted on
 // keyname at boot, so edits to the file ship with a release while any template

@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -16,13 +17,14 @@ import (
 // others do not would not be part of a password.
 var searchedBytes int64 = 64 << 20
 
-// hiddenRows are the exchanges behind searchedBytes, as a JSON list.
+// hiddenRows are the exchanges in which something hidden was found, as JSON lists.
 type hiddenRows struct {
 	sync.Mutex
 	texts  []string // what is hidden
-	gen    uint64   // changes with a deletion
-	newest int64    // the newest exchange the list knows
-	old    string
+	newest int64    // the newest exchange that was looked through,
+	id     string   // and its name
+	all    string
+	old    string // those behind searchedBytes
 }
 
 const (
@@ -207,17 +209,24 @@ func indexedText(head string, body []byte, contentType string) string {
 	return head + "\n" + wireIndexText(header.Get("Content-Type"), header, body)
 }
 
-// tooOld returns the exchanges with one of texts that are behind searchedBytes.
+// tooOld returns the exchanges with one of texts that are behind searchedBytes. It looks only
+// through what is new and in the index, and lets that wait while it is little.
 func (t *Traffic) tooOld(texts []string) (string, error) {
 	c := &t.hiddenRows
 	c.Lock()
 	defer c.Unlock()
-	if gen := t.causalGen.Load(); c.old == "" || c.gen != gen || !slices.Equal(c.texts, texts) {
-		c.texts, c.gen, c.newest, c.old = texts, gen, 0, "[]"
+	var known bool // while this one is there, no other exchange got the number of a deleted one
+	if err := t.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM exchanges WHERE rowid=? AND id=?)`, c.newest, c.id).Scan(&known); err != nil {
+		return "", err
+	}
+	if !known || !slices.Equal(c.texts, texts) {
+		c.texts, c.newest, c.id, c.all, c.old = texts, 0, "", "[]", "[]"
 	}
 	const size = `(COALESCE(req_len,0)+COALESCE(resp_len,0)+2048)`
 	var newest, more int64
-	err := t.db.QueryRow(`SELECT COALESCE(max(rowid),0),COALESCE(sum(`+size+`),0) FROM exchanges WHERE rowid>?`, c.newest).Scan(&newest, &more)
+	var id, all, old string
+	err := t.db.QueryRow(`SELECT COALESCE(max(rowid),0),COALESCE(id,''),COALESCE(sum(`+size+`),0) FROM exchanges
+WHERE rowid>? AND rowid<(SELECT COALESCE(min(rowid),?) FROM ex_fts_pending)`, c.newest, math.MaxInt64).Scan(&newest, &id, &more)
 	if err != nil || more <= searchedBytes/2 {
 		return c.old, err
 	}
@@ -228,12 +237,12 @@ func (t *Traffic) tooOld(texts []string) (string, error) {
 		}
 		quoted[i] = ftsQuote(text)
 	}
-	var old string
-	if err := t.db.QueryRow(`SELECT json_group_array(rowid) FROM (SELECT rowid,sum(`+size+`) OVER (ORDER BY rowid DESC) AS newer FROM exchanges WHERE `+matching+`) WHERE newer>?`,
-		strings.Join(quoted, " OR "), searchedBytes).Scan(&old); err != nil {
+	if err := t.db.QueryRow(`SELECT json_group_array(rowid),json_group_array(rowid) FILTER (WHERE newer>?) FROM (
+SELECT rowid,sum(`+size+`) OVER (ORDER BY rowid DESC) AS newer FROM exchanges WHERE rowid IN (SELECT rowid FROM ex_fts WHERE ex_fts MATCH ? AND rowid>?) OR `+listed+`)`,
+		searchedBytes, strings.Join(quoted, " OR "), c.newest, c.all).Scan(&all, &old); err != nil {
 		return "", err
 	}
-	c.newest, c.old = newest, old
+	c.newest, c.id, c.all, c.old = newest, id, all, old
 	return old, nil
 }
 

@@ -84,6 +84,9 @@ DeepSeek answers only while the plan is at its limit.
 An OpenCode Go plan has the same model; tick **Use my OpenCode Go plan** there and it is asked first. It is off because
 OpenCode [describes the plan](https://opencode.ai/docs/console/go) as made for coding agents, and a hunt is not one.
 
+A provider can have several keys on that page. When one is refused or at its limit, the same call goes on with the next key,
+and the provider counts as failing only when all of its keys are.
+
 A provider without credit, or one that refuses its key, is left alone for 30 minutes and then tried again. The bell tells
 an admin once which one it is and what to do, and again when no model answers and the hunts wait. A new key is used at once;
 after you added credit, press **Test** there.
@@ -118,8 +121,22 @@ beyond the scope.
 
 ### What AutoAR and a hunt copy from each other
 
-A hunt has among its assets what AutoAR's scans know about its hosts, and AutoAR gets the hosts that the hunt finds. AutoAR makes
-three calls to the engine for this. The last two are closed to members.
+A hunt has among its assets what AutoAR's scans know about its hosts, and AutoAR gets the hosts that the hunt finds.
+
+A new hunt starts with the hosts that its program has in scope and its targets cover: names, status, title, technologies, CNAME,
+open ports and API endpoints. It gets up to 5,000 hosts, the live ones first. Its text says how many AutoAR knows below each domain,
+how many of them are live and when AutoAR last searched there or found a name, so that the agents enumerate again only where that is
+worth it. The date of a private scan is not in it. A blind hunt has the same hosts, it is not told of findings and tests. While
+the hunt runs, AutoAR adds every five minutes what a scan or a monitor found since. What a hunt records comes back within a minute,
+up to 10,000 assets at a time, see **Hosts** below.
+
+With its live hosts come the endpoints that AutoAR collected from scans, scripts, web archives and captured traffic: up to 200
+of a host, 50 when the hunt has many hosts, and never more than 20,000 assets together. Those of an API, with an id or with
+parameters come first. What a scan saw is given with the names of its parameters, not their values. What only a private scan saw
+is left out, because every member can open a hunt. An endpoint that nobody but AutoAR knows is there to be looked up: the check
+before a hunt finishes does not ask about it.
+
+AutoAR makes three calls to the engine for this. The last two are closed to members.
 
 | Call | |
 |---|---|
@@ -148,8 +165,8 @@ To the hunt:
   a model. A host that the hunt's rules forbid is refused, the others are taken. Agents find them with their tool `list_assets`. They
   count as work once an agent records one of them or an intent is about it.
 - The same call again changes nothing, as long as it says `seen_at`: after an error or a timeout, send it again. A later one adds and
-  updates. It deletes nothing and replaces nothing by an empty value. Of an asset that a hunt recorded itself, the later observation
-  counts, and its ports and technologies stay.
+  updates. It deletes nothing and replaces nothing by an empty value. What a hunt recorded itself stays as it is and gets only what
+  it lacks, however new `seen_at` is.
 
 From the hunt:
 
@@ -162,15 +179,20 @@ From the hunt:
 - A page has up to 500 assets, the oldest change first. Without a cursor it begins with the first asset of all, and with `more` the
   next page is there already. Store `next` once the page is copied: after a crash the page comes again. An asset also comes again
   whenever it is written again, so copying it twice has to change nothing. The last five seconds are left for the next call.
+- With `now=1` they are not. AutoAR asks so before it passes on a request to delete or archive a hunt, or to delete assets or a company,
+  and does not store the cursor of that look. When it cannot copy the assets, it refuses the request with 503.
 - What only AutoAR knows is not in it. Neither are apps, credentials and parameters.
 
 What comes back, within a minute:
 
-- **Findings.** Each finding is copied with its report, request and response, and stays **New** until ARTEX has checked its
-  proof or a person confirmed it there. Then it is **Reportable** and you get one notification. What the hunt rejects,
-  closes as a duplicate or finds fixed becomes **Not reportable**, with the reason. A label you set in AutoAR stays. A bug
-  AutoAR already has from a scan, a person or another hunt gets a comment instead of a second entry, if its class and address
-  leave no doubt. Two findings of one hunt always stay two: the agents compare them before they write one down.
+- **Findings.** Each finding is copied with its hunt, its report, request and response, and stays **Pending** until ARTEX has
+  checked its proof or a person confirmed it there. Then it is **Confirmed** and you get one notification. What the hunt rejects
+  becomes **False positive**, what it closes as a duplicate or an accepted risk **Ignored**, with the reason, and what it finds
+  fixed **Fixed**. What you set in AutoAR stays. A bug AutoAR already has from a scan, a person or another hunt gets a comment
+  instead of a second entry, if its class and address leave no doubt. Two findings of one hunt always stay two: the agents compare
+  them before they write one down.
+- **Reports.** AutoAR writes its own [report to submit](REPORTS.md) from the hunt's report and the requests linked to the finding: a draft at once, the full
+  one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it.
 - **Coverage.** What the workers recorded as tested, with their evidence.
 - **Found Secrets.** Credentials the agents wrote on an asset of the target, one row per value and host. One message says
   how many and where, without the values. Members do not see them. Read them with MCP `found_secrets` and an admin token.
@@ -178,35 +200,57 @@ What comes back, within a minute:
   deleted, and nothing in it is cleaned up: you can sign in later and show what the hunt made. An older password never
   replaces one that you changed in AutoAR. When a hunt saves a newer one, **Show** has the one before it too, under **Before**.
   An account you saved for another program stays as it is.
+- **Hosts.** A subdomain that the agents recorded, with its status, title, technologies and CNAME, its open ports and its API
+  endpoints are stored where a scan stores them. They show on the same pages and in the MCP tools, and **Recently discovered assets**
+  on the Scans page says that a hunt found them. AutoAR takes hosts that the hunt's program has in scope and those below a domain that
+  a person or a scan added. Below a site that many companies share, such as `zendesk.com`, only the scope counts. Status and title are
+  those of the site itself: a page on another path or port only makes the host live.
+  What a scan saw stays: a hunt adds what is missing, and a host counts as live when only the hunt had an answer from it. A scan of a
+  domain that only has hosts from hunts still searches for names and live hosts itself.
+  Nothing is removed when a hunt or an asset is deleted. There is no message about them, and a subdomain monitor takes its first look
+  at them without an alert. AutoAR has no place for the addresses of a name, so those stay in the hunt.
 - **Questions.** When a hunt waits for an answer or an approval, one notification in the app and on the monitoring channel.
 
-What is said about a finding in AutoAR goes to the hunt's own pages, within a minute too. It can be said on the Findings page, for one
-or for many, with the MCP tools, or by the platform (tab **Collabs**).
+The columns **Status** and **Report** of the Findings page and the same two on the hunt's own pages follow each other, within a
+minute too. A change on one side, in the table, with the MCP tools, by the platform or by a click in the hunt, changes the same
+column on the other side and never the second column.
 
-| In AutoAR | Status in the hunt | Report stage in the hunt |
+| Status in AutoAR | Status in the hunt |
+|---|---|
+| **Pending** | Pending (In progress stays) |
+| **Confirmed** | Confirmed (Resolved stays) |
+| **False positive** | False positive |
+| **Ignored** | Ignored (Duplicate and Risk accepted stay) |
+| **Fixed** | Fixed |
+
+**Report** has the same words on both sides: Not submitted, Submitted, Accepted, Rejected, Duplicate. AutoAR has one more, **Ready to submit**,
+for a confirmed bug whose [report is checked and complete](REPORTS.md). The hunt shows it as Not submitted, and nobody sets it by hand.
+
+The MCP tools and older entries say it in other words. They are read like this:
+
+| Stored in AutoAR | Status | Report |
 |---|---|---|
-| **New**, when somebody sets it (`discovered`, `not_reviewed`, `needs_manual_review`) | Pending | Not submitted |
-| **Reportable** (`validated`, `drafted`, `approved`, `true_positive`, `likely`) | Confirmed | Not submitted |
-| **Reported** (`submitted`) | Confirmed | Submitted |
-| `resolved` | Resolved | Accepted |
-| `dup` | Confirmed, for the bug is real | Duplicate report |
-| `wontfix` | Risk accepted | Rejected |
-| **Not reportable** (`rejected`, `false_positive`) | False positive | Not submitted |
+| `discovered`, `not_reviewed`, `needs_manual_review` | Pending | Not submitted |
+| `validated`, `drafted`, `approved`, `true_positive`, `likely` | Confirmed | Not submitted |
+| `rejected`, `false_positive` | False positive | Not submitted |
 | `needs_more_impact` | Ignored | Not submitted |
-| `fixed` | Fixed | |
+| `fixed` | Fixed | Not submitted |
+| `submitted` | Confirmed | Submitted |
+| `resolved` | Confirmed | Accepted |
+| `wontfix` | Confirmed | Rejected |
+| `dup` | Confirmed, for the bug is real | Duplicate |
 | The platform's answer: `submitted`, `needs_info` | | Submitted |
 | `triaged`, `resolved`, `paid` | | Accepted |
-| `duplicate` | | Duplicate report |
 | `informative`, `na` | | Rejected |
+| `duplicate` | | Duplicate |
 
-An empty field stays as it is in the hunt. The platform's answer counts before the report stage of the other lines, and when a status
-and a label do not fit, the one counts that the Findings page shows.
+The platform's answer counts before the report of the other lines, and a person's verdict before the status. What these words
+cannot say together, such as a submitted finding that is still Pending, AutoAR stores in a column of its own.
 
-- **Who wins.** On the hunt's pages the last word: what AutoAR says goes there once, and what a person changes there later stays until
-  somebody says something else in AutoAR. In AutoAR a person's label stays, whatever the hunt says. The report stage of the
-  hunt's pages is not copied to AutoAR.
-- What the copy or an AI review wrote in AutoAR is nobody's word and is not sent. The first time, for a finding from before v7.2 or a
-  bug AutoAR had before the hunt, it fills in only what is still **Pending** or **Not submitted** there.
+- **Who wins.** The last word. When both sides changed since the last look, AutoAR's counts.
+- What the copy or an AI review wrote in AutoAR is nobody's word and is not sent. The first time, for a finding from before v7.3 or
+  a bug AutoAR had before the hunt, each side fills in only what is still **Pending** or **Not submitted** on the other, and a bug
+  AutoAR had before takes nothing over.
 - A finding in AutoAR that stands for those of several hunts goes to all of them, and to a hunt in the archive when it is back.
 - No work starts in a hunt that has ended. The engine writes a missing report later, for findings of the last three days, so one without
   a report that is closed in such a hunt is opened again only after these days, or when the hunt runs.
@@ -259,9 +303,10 @@ On a program they then keep the target gate on and Turbo off.
 that host show that the hunt made the object itself, or that a declared test account owns it. A change (another owner, role,
 password) is refused when the last answer names a stranger as the owner. In doubt it refuses, the target sees nothing, and
 the agent is told why. Write the workspace or account id of a test account into its note: then a hunt may also try the
-objects of one test account under the id of the other, and the guard knows both ids as yours. This needs traffic capture, so without it (**System Settings ▸ Traffic capture**) no hunt runs. It
-cannot see a deletion that looks like an ordinary change, a WebSocket message, or a body above 5 MB. Of plain HTTP that is
-not valid it reads the first line only.
+objects of one test account under the id of the other, and the guard knows both ids as yours. Only your own words count: an
+agent cannot change your note, and a line that begins with `Saved by a hunt:` is an agent's. This needs traffic capture, so
+without it (**System Settings ▸ Traffic capture**) no hunt runs. It cannot see a deletion that looks like an ordinary change,
+a WebSocket message, or a body above 5 MB. Of plain HTTP that is not valid it reads the first line only.
 
 **Pace.** All hunts together send 5 requests per second to one host, 10 at the same moment after a pause. The noise profile
 `quiet` (2) or `aggressive` (20) in System Settings changes that. A noise profile also writes scanning rules into the agents'
@@ -377,6 +422,7 @@ All of these are off, or without a limit, until you set them in `.env` and run `
 | `ARTEX_ARCHIVE_STORAGE=s3`, `ARTEX_ARCHIVE_S3_…` | Archived hunts go to a bucket instead of the engine's disk |
 | `ARTEX_NOTIFY_PRIVATE_ENDPOINTS` | `host:port` of a notification server of your own in a Tailscale or carrier network. Other private addresses work without it |
 | `ARTEX_LLM_PRIVATE_ENDPOINTS` | `host:port` of a private model server that the LLM page may ask for its models and test |
+| `ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS=1` | The **Global proxy** of System Settings may be an `https://` one whose certificate no known authority signed. Since v7.2.0 it is refused without this |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and other `OTEL_…` | Sends the times and sizes of every model call to your collector |
 
 ## Ghidra and the world model
@@ -417,6 +463,7 @@ A hunt ends when its goals are reached or its time limit is over, as in ARTEX. A
 
 - after 1000 checks it pauses. Resume it for another 1000;
 - while no model answers it waits, 30 minutes at most between two tries, and goes on when one does. After 24 hours it pauses;
+- when planning runs out of time 10 times in a row it pauses;
 - hunts that were running go on by themselves after a restart or an update, and so do reports that were being written;
 - a report that failed is written again when the hunt ends.
 
@@ -462,6 +509,20 @@ database at start, and an older version refuses a newer database, so make a dump
 
 Paused hunts stay paused. Agents, prompts and skills you changed are kept, untouched ones follow the new version. The first
 start after v7.0.0 also puts back what that version had changed in ARTEX's agents.
+
+To go back, the older version needs that dump. Put it into a new database and swap the two; what hunts did since the update
+stays in `artex_newer`:
+
+```bash
+docker compose --profile hunt stop hunt autoar-api
+docker compose exec -T postgres psql -U autoar -d postgres -c 'CREATE DATABASE artex_older OWNER artex'
+docker compose exec -T postgres pg_restore -U autoar -d artex_older --exit-on-error < artex.dump
+docker compose exec -T postgres psql -U autoar -d postgres \
+  -c 'ALTER DATABASE artex RENAME TO artex_newer' -c 'ALTER DATABASE artex_older RENAME TO artex'
+git checkout v<older version> && docker compose --profile hunt up -d --build
+```
+
+Keep the dump of every update until the new version has proven itself: the next dump is one of the newer database.
 
 ## Troubleshooting
 

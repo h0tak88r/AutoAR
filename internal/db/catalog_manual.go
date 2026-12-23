@@ -148,9 +148,6 @@ func CatalogDomainsOf(programID int64) ([]CatalogDomain, error) {
 	err = c.query(`SELECT domain, in_scope FROM bbp_catalog_domains WHERE program_id = ? ORDER BY domain`,
 		func(r rowScanner) error {
 			var d CatalogDomain
-			// in_scope is BOOLEAN on Postgres and INTEGER on SQLite, so it is
-			// scanned loosely rather than into a typed destination one of the
-			// two backends would reject.
 			var raw any
 			if err := r.Scan(&d.Domain, &raw); err != nil {
 				return err
@@ -162,8 +159,8 @@ func CatalogDomainsOf(programID int64) ([]CatalogDomain, error) {
 	return out, err
 }
 
-// truthy reads a SQL boolean that may arrive as a bool (Postgres) or a 0/1
-// integer (SQLite).
+// truthy reads a yes or no from a BOOLEAN column or from an INTEGER one with 0 and 1;
+// NULL is no.
 func truthy(v any) bool {
 	switch t := v.(type) {
 	case bool:
@@ -215,7 +212,7 @@ func catalogProgramAt(source, handle string) (*CatalogProgram, error) {
 // The merge matters. ReplaceCatalogDomains — the only writer the sync path uses
 // — DELETEs every row for the program first, so calling it with one host would
 // silently throw away the rest of that program's scope. Reading the current set
-// and writing the union back keeps the per-backend transactional writer while
+// and writing the union back keeps the transactional writer while
 // making the operation additive.
 //
 // Returns the program id and how many scope entries were new.

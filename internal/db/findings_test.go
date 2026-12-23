@@ -1,29 +1,13 @@
 package db
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-func findingsTestDB(t *testing.T) {
-	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "findings.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
-	dbInstance = s
-}
-
 func TestFindingLifecycle(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	f := &Finding{Title: "Session leak over a WebSocket", Host: "dev.example.com", Platform: "h1",
 		Program: "acme_bbp", Severity: "critical", CVSS: 9.8, Source: "verifier", Status: "submitted",
 		ReportRef: "https://hackerone.com/reports/1234567"}
@@ -60,7 +44,7 @@ func TestFindingLifecycle(t *testing.T) {
 }
 
 func TestHostPorts(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	if err := UpsertHostPort("gw.example.com", 8291, "tcp", 1000); err != nil {
 		t.Fatalf("UpsertHostPort: %v", err)
 	}
@@ -81,7 +65,7 @@ func TestHostPorts(t *testing.T) {
 }
 
 func TestFindingReportRoundTrip(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	f := &Finding{Title: "report test", Platform: "h1"}
 	if err := CreateFinding(f); err != nil {
 		t.Fatalf("CreateFinding: %v", err)
@@ -98,7 +82,7 @@ func TestFindingReportRoundTrip(t *testing.T) {
 // Every finding lands in exactly one lifecycle stage, in priority order, and
 // the facet counts partition the list. Mirrors the client's labelOf().
 func TestFindingStagePartition(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	now := time.Now().UTC().Unix()
 	// (fkey, status, triage, remind_at) → want label. Exactly four labels, and
 	// they partition the table: every seed lands in one, and the counts add up
@@ -178,49 +162,6 @@ func TestFindingStagePartition(t *testing.T) {
 	}
 }
 
-// Findings the operator marked false positive are removed once the mark is
-// older than the cutoff; fresh FPs, reported FPs, and non-FPs are kept.
-func TestDeleteStaleFalsePositives(t *testing.T) {
-	findingsTestDB(t)
-	now := time.Now().UTC().Unix()
-	mk := func(key, verdict string, markAt int64, reportRef string) int64 {
-		f := &Finding{Title: "fp " + key, FKey: key, ReportRef: reportRef, Severity: "low"}
-		if err := CreateFinding(f); err != nil {
-			t.Fatal(err)
-		}
-		if verdict != "" {
-			if err := UpsertTriage(&TriageRecord{ID: key, Status: "human", HumanVerdict: verdict, CreatedAt: markAt, UpdatedAt: markAt}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return f.ID
-	}
-	stale := mk("k-stale", "false_positive", now-2*86400, "")                      // marked 2d ago → delete
-	fresh := mk("k-fresh", "false_positive", now-3600, "")                         // marked 1h ago → keep
-	reported := mk("k-rep", "false_positive", now-2*86400, "https://h1/reports/1") // FP but filed → keep
-	tp := mk("k-tp", "true_positive", now-2*86400, "")                             // not FP → keep
-
-	ids, err := DeleteStaleFalsePositives(now - 86400)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ids) != 1 || ids[0] != stale {
-		t.Fatalf("deleted %v, want [%d]", ids, stale)
-	}
-	if g, _ := GetFinding(stale); g != nil {
-		t.Error("stale false positive was not deleted")
-	}
-	for _, id := range []int64{fresh, reported, tp} {
-		if g, _ := GetFinding(id); g == nil {
-			t.Errorf("finding %d should have been kept", id)
-		}
-	}
-	// The cached human verdict survives the deletion (so a re-scan re-labels it).
-	if tr, _ := GetTriage("k-stale"); tr == nil || tr.HumanVerdict != "false_positive" {
-		t.Error("human verdict should stay cached after the finding is removed")
-	}
-}
-
 func hasFinding(rows []*Finding, id int64) bool {
 	for _, r := range rows {
 		if r.ID == id {
@@ -233,7 +174,7 @@ func hasFinding(rows []*Finding, id int64) bool {
 // Deleting by filter must hit exactly the rows the same filter lists, and it
 // must refuse a filter that would take the whole table.
 func TestDeleteFindingsByFilter(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	seed := func(title, status, module, severity string) int64 {
 		f := &Finding{Title: title, Status: status, Module: module, Severity: severity}
 		if err := CreateFinding(f); err != nil {

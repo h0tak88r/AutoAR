@@ -101,9 +101,6 @@ func (t pgTools) Restore(ctx context.Context, dumpPath string) error {
 // private bucket configured, or one that is the public artifact bucket, there
 // is no service and therefore no way to upload a dump to the wrong place.
 func NewService(bucket string) (*Service, error) {
-	if t := strings.ToLower(strings.TrimSpace(os.Getenv("DB_TYPE"))); t == "sqlite" || t == "sqlite3" {
-		return nil, fmt.Errorf("database backups to R2 support PostgreSQL only (DB_TYPE=%s)", t)
-	}
 	if err := ValidateBucket(bucket); err != nil {
 		return nil, err
 	}

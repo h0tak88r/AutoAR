@@ -18,6 +18,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/scanner/cf1016"
+	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
@@ -46,8 +47,8 @@ func ensureSubdomains(domain string) (domainDir string, subsFile string, cleanup
 
 	// Step 1: Check database first
 	if dbErr := db.Init(); dbErr == nil {
-		_ = db.InitSchema()
-		if dbSubs, dbErr := db.ListSubdomains(domain); dbErr == nil && len(dbSubs) > 0 {
+		_ = db.EnsureSchema()
+		if dbSubs, dbErr := db.SearchedSubdomains(domain); dbErr == nil && len(dbSubs) > 0 {
 			logger.GetLogger().Infof("[INFO] Found %d subdomains in database for %s (dns module)", len(dbSubs), domain)
 			subs = dbSubs
 		}
@@ -585,6 +586,7 @@ func runNucleiTakeoverSDK(targetFile, templateDir, outputFile string) error {
 	ne, err := nucleiSDK.NewNucleiEngineCtx(
 		utils.CurrentScanContext(),
 		nucleiSDK.DisableUpdateCheck(),
+		nucleiSDK.WithResponseReadSize(nuclei.MaxResponseRead),
 		nucleiSDK.WithVerbosity(nucleiSDK.VerbosityOptions{Silent: true}),
 		nucleiSDK.WithTemplatesOrWorkflows(nucleiSDK.TemplateSources{
 			Templates: []string{templateDir},
@@ -851,39 +853,31 @@ func checkDanglingIPs(domainDir, findingsDir, subsFile string) error {
 	ipStatus := make(map[string]string) // "active", "inactive", "unknown"
 
 	var danglingCandidates []string
-	totalIPs := 0
+	skippedIPs := 0
 	checkedIPs := 0
 
-	// Step 1: Collect all A and AAAA records
+	// Step 1: Collect the public addresses of all A and AAAA records
 	for _, target := range targets {
 		result, err := dnsClient.QueryOne(target)
 		if err != nil {
 			continue
 		}
 
-		// Collect IPv4 addresses
-		if result != nil && len(result.A) > 0 {
-			for _, ip := range result.A {
-				ipToSubdomains[ip] = append(ipToSubdomains[ip], target)
-				totalIPs++
-			}
-		}
-
-		// Collect IPv6 addresses
-		if result != nil && len(result.AAAA) > 0 {
-			for _, ip := range result.AAAA {
-				ipToSubdomains[ip] = append(ipToSubdomains[ip], target)
-				totalIPs++
-			}
+		if result != nil {
+			skippedIPs += addPublicIPs(ipToSubdomains, target, result.A)
+			skippedIPs += addPublicIPs(ipToSubdomains, target, result.AAAA)
 		}
 	}
 
-	if totalIPs == 0 {
-		logger.GetLogger().Infof("[INFO] No IP addresses found in DNS records")
+	if skippedIPs > 0 {
+		logger.GetLogger().Infof("[INFO] Skipped %d DNS records on private or reserved addresses, which nobody can claim", skippedIPs)
+	}
+	if len(ipToSubdomains) == 0 {
+		logger.GetLogger().Infof("[INFO] No public IP addresses found in DNS records")
 		return nil
 	}
 
-	logger.GetLogger().Infof("[INFO] Found %d unique IP addresses, checking if they're active...", len(ipToSubdomains))
+	logger.GetLogger().Infof("[INFO] Found %d unique public IP addresses, checking if they're active...", len(ipToSubdomains))
 
 	// Step 2: Check if IPs are still active using standard net/http and net packages natively
 	client := &http.Client{

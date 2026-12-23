@@ -77,7 +77,7 @@ func asStrings(v any) []string {
 // out-of-scope assets and paused programs are skipped, and several assets under
 // one root collapse to a single scan.
 func TestBulkScanEnqueuesInScopeSkipsOutAndPaused(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	got := stubDockerScan(t)
 
 	asset := func(handle, a, typ string, in bool) db.ProgramScopeAsset {
@@ -126,7 +126,7 @@ func TestBulkScanEnqueuesInScopeSkipsOutAndPaused(t *testing.T) {
 
 // A program handle narrows the batch to that one program's in-scope targets.
 func TestBulkScanProgramFilter(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	got := stubDockerScan(t)
 
 	if err := replaceProgramScopes("h1", []db.ProgramScopeAsset{
@@ -150,7 +150,7 @@ func TestBulkScanProgramFilter(t *testing.T) {
 // in-scope targets exist, and records the overflow (so it does not flood the
 // shared scan queue).
 func TestBulkScanRespectsConcurrencyCap(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	got := stubDockerScan(t)
 
 	orig := bulkScanMaxTargets
@@ -194,7 +194,7 @@ func TestBulkScanRespectsConcurrencyCap(t *testing.T) {
 
 // An unknown platform is a clear tool error, not a silent empty batch.
 func TestBulkScanUnknownPlatform(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	stubDockerScan(t)
 
 	res := mcpCallTool("bulk_scan", map[string]any{"platform": "notaplatform"})
@@ -209,7 +209,7 @@ func TestBulkScanUnknownPlatform(t *testing.T) {
 
 // No in-scope targets is a clean, non-error result with a helpful note.
 func TestBulkScanNoTargets(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	stubDockerScan(t)
 	setPauseState(t)
 

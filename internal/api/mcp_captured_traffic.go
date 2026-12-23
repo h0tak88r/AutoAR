@@ -378,13 +378,14 @@ func mcpAttachExchange(role, actor string, id, findingID int64, note string) map
 	} else if strings.TrimSpace(note) != "" {
 		updArgs["evidence"] = note
 	}
-	res := mcpCallToolRole(role, "update_finding", updArgs)
-	if isErr, _ := res["isError"].(bool); isErr {
-		return res
-	}
-	if err := db.SetCapturedExchangeFinding(id, findingID); err != nil {
+	if err := db.SetCapturedExchangeFinding(id, findingID); err != nil { // first: the report takes the whole request from there
 		return mcpErr(err)
 	}
+	res := mcpCallToolRole(role, "update_finding", updArgs)
+	if isErr, _ := res["isError"].(bool); isErr {
+		_ = db.SetCapturedExchangeFinding(id, e.FindingID)
+		return res
+	}
 	auditActor(actor, "captured_traffic.attach", fmt.Sprintf("#%d", id), fmt.Sprintf("finding #%d", findingID))
-	return mcpText(fmt.Sprintf("attached captured exchange #%d to finding #%d as a replayable PoC (auth headers redacted in evidence)", id, findingID))
+	return mcpText(fmt.Sprintf("attached captured exchange #%d to finding #%d as a replayable PoC (auth headers redacted in evidence, whole in the report that an admin copies)", id, findingID))
 }

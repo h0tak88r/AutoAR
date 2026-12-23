@@ -24,7 +24,7 @@ import (
 // already fully populated; a stale cache is served immediately and refreshed
 // behind the request (stale-while-revalidate).
 //
-// Stored in `settings` (TEXT, both Postgres and SQLite) — no schema changes.
+// Stored in `settings` (TEXT) — no schema changes.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const (
@@ -291,14 +291,19 @@ func refreshProgramsCache() bool {
 
 	start := time.Now()
 	payload := buildProgramsPayload()
-
-	// Never clobber a good cache with an empty result (e.g. tokens missing or
-	// upstream errored) — keep serving the last good payload.
-	if len(payload.Programs) == 0 {
-		if _, ok := loadProgramsCache(); ok {
-			log.Printf("[PROGRAMS] refresh produced 0 programs; keeping previous cache")
-			return false
+	last, ok := loadProgramsCache()
+	// A platform that did not answer keeps the programs of its last answer.
+	for _, p := range last.Programs {
+		if _, failed := payload.Failed[p.Platform]; failed {
+			payload.Programs = append(payload.Programs, p)
 		}
+	}
+
+	// Never clobber a good cache with an empty result (e.g. tokens missing) —
+	// keep serving the last good payload.
+	if len(payload.Programs) == 0 && ok {
+		log.Printf("[PROGRAMS] refresh produced 0 programs; keeping previous cache")
+		return false
 	}
 
 	saveProgramsCache(payload)

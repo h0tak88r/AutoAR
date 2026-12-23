@@ -1,10 +1,10 @@
 # AutoAR — Docker Compose
-# Copy env.example to .env and set secrets before first run:  cp env.example .env
+# Before the first run: cp env.example .env, and set DASHBOARD_USER and DASHBOARD_PASSWORD in it.
 #
-# Optional local Postgres (profile: localdb — autoar-api has no profile, so it
-# always starts):
-#   docker compose --profile localdb up -d postgres autoar-api
-#   Set in .env: DB_TYPE=postgresql  DB_HOST=postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable
+# AutoAR needs a PostgreSQL database. One is in this file (profile: localdb), and
+# DB_HOST in env.example is its address:
+#   docker compose --profile localdb up -d --build
+# With a server of your own, set DB_HOST in .env and leave the profile out.
 #
 # Optional hunt engine (profile: hunt) — needs its own database and three settings
 # in .env first, see docs/HUNT_ENGINE.md:
@@ -105,9 +105,7 @@ services:
             - YWH_TOKEN=${YWH_TOKEN:-}
 
             # Database Configuration
-            # Database Type: "postgresql" or "sqlite"
-            # For PostgreSQL: Set DB_HOST to connection string or use individual variables
-            # For SQLite: Set DB_TYPE=sqlite and DB_HOST to file path (e.g., ./bughunt.db)
+            # PostgreSQL: DB_HOST is a connection string, or a host name with the other variables
             - SAVE_TO_DB=${SAVE_TO_DB:-true}
             - DB_TYPE=${DB_TYPE:-postgresql}
             - DB_HOST=${DB_HOST:-}
@@ -215,6 +213,7 @@ services:
             - ARTEX_RSI_LESSONS
             - ARTEX_NOTIFY_PRIVATE_ENDPOINTS
             - ARTEX_LLM_PRIVATE_ENDPOINTS
+            - ARTEX_GLOBAL_EGRESS_PROXY_INSECURE_TLS
             - ARTEX_ARCHIVE_STORAGE
             - ARTEX_ARCHIVE_S3_ENDPOINT
             - ARTEX_ARCHIVE_S3_REGION
@@ -361,7 +360,7 @@ services:
         mem_limit: 512m
         cpus: 1.0
 
-    # Optional PostgreSQL for self-hosted stacks (use with --profile localdb)
+    # PostgreSQL for installations without a server of their own (use with --profile localdb)
     postgres:
         image: postgres:16-alpine
         container_name: autoar-postgres
@@ -405,12 +404,12 @@ volumes:
     jepa-model:
 # Usage Examples:
 #
-# 1. Run API Server (default):
-#    docker-compose up -d
-#    Access API docs at: http://localhost:8000/docs
+# 1. Run AutoAR and its PostgreSQL:
+#    docker compose --profile localdb up -d
+#    Dashboard: http://localhost:8000/ui/  API docs: http://localhost:8000/docs
 #
 # 2. Stop all services:
-#    docker-compose down
+#    docker compose --profile localdb down
 #
 # 3. View logs:
-#    docker-compose logs -f [service-name]
+#    docker compose logs -f [service-name]

@@ -126,6 +126,10 @@ func (p *PostgresDB) InitSchema() error {
 		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='domains' AND column_name='updated_at') THEN
 			ALTER TABLE domains ADD COLUMN updated_at TIMESTAMP DEFAULT NOW();
 		END IF;
+		-- 'hunt' while only hunts have found hosts below the domain (see OwnDomains).
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='domains' AND column_name='source') THEN
+			ALTER TABLE domains ADD COLUMN source TEXT NOT NULL DEFAULT '';
+		END IF;
 	END $$;
 	
 	-- Create subdomains table with proper constraints
@@ -154,6 +158,15 @@ func (p *PostgresDB) InitSchema() error {
 		ALTER TABLE subdomains ADD COLUMN cnames TEXT DEFAULT '';
 	EXCEPTION WHEN duplicate_column THEN END;
 	$$;
+
+	-- source: 'hunt' when a hunt found the name. seen_by: 'hunt' while a hunt's word
+	-- is all there is on the host being live (see SubdomainStatus).
+	DO $$
+	BEGIN
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='subdomains' AND column_name='seen_by') THEN
+			ALTER TABLE subdomains ADD COLUMN source TEXT NOT NULL DEFAULT '', ADD COLUMN seen_by TEXT NOT NULL DEFAULT '';
+		END IF;
+	END $$;
 	
 	-- Create unique index if it doesn't exist, handling duplicates
 	DO $$ 
@@ -570,11 +583,11 @@ func (p *PostgresDB) InitSchema() error {
 	// elsewhere), s.* would shift `host`'s position and CREATE OR REPLACE would
 	// fail with "cannot change name of view column" — breaking InitSchema and
 	// the whole boot. Dropping first sidesteps that; the view is a leaf nothing
-	// depends on, so a plain DROP (no CASCADE) is safe.
-	if _, err = p.pool.Exec(p.ctx, `DROP VIEW IF EXISTS subdomain_hosts`); err != nil {
-		return fmt.Errorf("failed to drop subdomain_hosts view: %v", err)
-	}
+	// depends on, so a plain DROP (no CASCADE) is safe. The three statements are one
+	// transaction: nobody finds the view missing, and two processes take turns.
 	_, err = p.pool.Exec(p.ctx, `
+		SELECT pg_advisory_xact_lock(hashtext('subdomain_hosts'));
+		DROP VIEW IF EXISTS subdomain_hosts;
 		CREATE VIEW subdomain_hosts AS
 		SELECT s.*,
 		       COALESCE(NULLIF(s.https_url, ''), NULLIF(s.http_url, ''), 'https://' || s.subdomain) AS host
@@ -587,9 +600,8 @@ func (p *PostgresDB) InitSchema() error {
 	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE scans ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT ''`)
 	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE scans ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''`)
 	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE scans ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''`)
-	// scans.target was VARCHAR(255) on Postgres only (TEXT on SQLite), so a long
-	// URL target failed CreateScan on PG — after the client had been told
-	// "started". varchar→text is binary-compatible (no table rewrite, the
+	// scans.target was VARCHAR(255), so a long URL target failed CreateScan,
+	// after the client had been told "started". varchar→text is binary-compatible (no table rewrite, the
 	// target index stays valid); check first so boots don't take the ALTER lock
 	// when there is nothing to do.
 	var targetType string
@@ -645,17 +657,22 @@ func (p *PostgresDB) InitSchema() error {
 	return nil
 }
 
-// InsertOrGetDomain inserts a domain or returns existing domain ID
+// InsertOrGetDomain inserts a domain or returns existing domain ID. A domain that only
+// a hunt had brought in is AutoAR's own from then on.
 func (p *PostgresDB) InsertOrGetDomain(domain string) (int, error) {
 	// First, try to get existing domain
 	var domainID int
+	var source string
 	err := p.pool.QueryRow(p.ctx, `
-		SELECT id FROM domains WHERE domain = $1 LIMIT 1;
-	`, domain).Scan(&domainID)
+		SELECT id, source FROM domains WHERE domain = $1 LIMIT 1;
+	`, domain).Scan(&domainID, &source)
 
 	if err == nil {
 		// Domain exists, return its ID
-		return domainID, nil
+		if source != "" {
+			_, err = p.pool.Exec(p.ctx, `UPDATE domains SET source = '' WHERE id = $1;`, domainID)
+		}
+		return domainID, err
 	}
 
 	if err != pgx.ErrNoRows {
@@ -705,7 +722,7 @@ func (p *PostgresDB) BatchInsertSubdomains(domain string, subdomains []string, i
 		INSERT INTO subdomains (domain_id, subdomain, is_live, http_url, https_url, http_status, https_status)
 		VALUES ($1, $2, $3, '', '', 0, 0)
 		ON CONFLICT (subdomain) DO UPDATE SET
-			updated_at = $4,
+			updated_at = CASE WHEN NOT EXCLUDED.is_live AND ` + hadAnswer + ` THEN subdomains.updated_at ELSE $4 END,
 			domain_id  = EXCLUDED.domain_id,
 			-- Never downgrade is_live from true→false; only upgrade false→true
 			is_live    = CASE WHEN EXCLUDED.is_live = true THEN true ELSE subdomains.is_live END;
@@ -765,6 +782,7 @@ func (p *PostgresDB) InsertSubdomain(domain, subdomain string, isLive bool, http
 				https_url = $3,
 				http_status = $4,
 				https_status = $5,
+				seen_by = '',
 				updated_at = NOW()
 			WHERE id = $6;
 		`, isLive, httpURL, httpsURL, httpStatus, httpsStatus, existingID)
@@ -1274,7 +1292,8 @@ func (p *PostgresDB) ListSubdomainsWithStatus(domain string) ([]SubdomainStatus,
 		       COALESCE(s.https_status, 0),
 		       COALESCE(s.is_live, false),
 		       COALESCE(s.techs, ''),
-		       COALESCE(s.cnames, '')
+		       COALESCE(s.cnames, ''),
+		       s.source, s.seen_by
 		FROM subdomains s
 		JOIN domains d ON s.domain_id = d.id
 		WHERE d.domain = $1
@@ -1288,7 +1307,7 @@ func (p *PostgresDB) ListSubdomainsWithStatus(domain string) ([]SubdomainStatus,
 	var subs []SubdomainStatus
 	for rows.Next() {
 		var s SubdomainStatus
-		if err := rows.Scan(&s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &s.IsLive, &s.Techs, &s.CNAMEs); err != nil {
+		if err := rows.Scan(&s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &s.IsLive, &s.Techs, &s.CNAMEs, &s.Source, &s.SeenBy); err != nil {
 			return nil, fmt.Errorf("failed to scan subdomain status: %v", err)
 		}
 		subs = append(subs, s)
@@ -1299,45 +1318,10 @@ func (p *PostgresDB) ListSubdomainsWithStatus(domain string) ([]SubdomainStatus,
 	return subs, nil
 }
 
-// ListAllSubdomainsPaginated returns a subset of all tracked subdomains across all domains.
-func (p *PostgresDB) ListAllSubdomainsPaginated(search, techFilter, cnameFilter string, statusFilter int, liveOnly bool, limit, offset int) ([]GlobalSubdomain, int, error) {
-	if limit <= 0 {
-		limit = 50
-	}
-	if offset < 0 {
-		offset = 0
-	}
-
-	searchStr := "%" + search + "%"
-	techStr := "%" + techFilter + "%"
-	cnameStr := "%" + cnameFilter + "%"
-	liveInt := 0
-	if liveOnly {
-		liveInt = 1
-	}
-
+// ListAllSubdomainsPaginated returns one page of the subdomains of all domains.
+func (p *PostgresDB) ListAllSubdomainsPaginated(limit, offset int) ([]GlobalSubdomain, error) {
 	ctx, cancel := context.WithTimeout(p.ctx, 6*time.Second)
 	defer cancel()
-	// $4 handles both exact codes (e.g. 200) and single-digit class buckets (2 = 2xx …);
-	// HTTP codes are always >= 100 so the two interpretations never collide.
-	var total int
-	err := p.pool.QueryRow(ctx, `
-		SELECT COUNT(s.id)
-		FROM subdomains s
-		JOIN domains d ON s.domain_id = d.id
-		WHERE ($1 = '%%' OR s.subdomain ILIKE $1 OR d.domain ILIKE $1)
-		  AND ($2 = '%%' OR s.techs ILIKE $2)
-		  AND ($3 = '%%' OR s.cnames ILIKE $3)
-		  AND ($4 = 0
-		       OR COALESCE(s.http_status, 0) = $4 OR COALESCE(s.http_status, 0) / 100 = $4
-		       OR COALESCE(s.https_status, 0) = $4 OR COALESCE(s.https_status, 0) / 100 = $4)
-		  AND ($5 = 0 OR COALESCE(s.is_live, false) = true)
-	`, searchStr, techStr, cnameStr, statusFilter, liveInt).Scan(&total)
-
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to count global subdomains: %v", err)
-	}
-
 	rows, err := p.pool.Query(ctx, `
 		SELECT d.domain, s.subdomain,
 		       COALESCE(s.http_url, ''),
@@ -1349,19 +1333,11 @@ func (p *PostgresDB) ListAllSubdomainsPaginated(search, techFilter, cnameFilter 
 		       COALESCE(s.cnames, '')
 		FROM subdomains s
 		JOIN domains d ON s.domain_id = d.id
-		WHERE ($1 = '%%' OR s.subdomain ILIKE $1 OR d.domain ILIKE $1)
-		  AND ($2 = '%%' OR s.techs ILIKE $2)
-		  AND ($3 = '%%' OR s.cnames ILIKE $3)
-		  AND ($4 = 0
-		       OR COALESCE(s.http_status, 0) = $4 OR COALESCE(s.http_status, 0) / 100 = $4
-		       OR COALESCE(s.https_status, 0) = $4 OR COALESCE(s.https_status, 0) / 100 = $4)
-		  AND ($5 = 0 OR COALESCE(s.is_live, false) = true)
 		ORDER BY d.domain ASC, s.subdomain ASC
-		LIMIT $6 OFFSET $7;
-	`, searchStr, techStr, cnameStr, statusFilter, liveInt, limit, offset)
-
+		LIMIT $1 OFFSET $2;
+	`, limit, offset)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to query global subdomains paginated: %v", err)
+		return nil, fmt.Errorf("failed to query global subdomains paginated: %v", err)
 	}
 	defer rows.Close()
 
@@ -1369,15 +1345,15 @@ func (p *PostgresDB) ListAllSubdomainsPaginated(search, techFilter, cnameFilter 
 	for rows.Next() {
 		var s GlobalSubdomain
 		if err := rows.Scan(&s.Domain, &s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &s.IsLive, &s.Techs, &s.CNAMEs); err != nil {
-			return nil, 0, fmt.Errorf("failed to scan global subdomain: %v", err)
+			return nil, fmt.Errorf("failed to scan global subdomain: %v", err)
 		}
 		subs = append(subs, s)
 	}
 
 	if rows.Err() != nil {
-		return nil, 0, fmt.Errorf("failed to iterate global subdomains: %v", rows.Err())
+		return nil, fmt.Errorf("failed to iterate global subdomains: %v", rows.Err())
 	}
-	return subs, total, nil
+	return subs, nil
 }
 
 // ListLiveSubdomains returns only live subdomains (is_live=true) with their URLs for a given domain.
@@ -1389,7 +1365,8 @@ func (p *PostgresDB) ListLiveSubdomains(domain string) ([]SubdomainStatus, error
 		       COALESCE(s.http_status, 0), 
 		       COALESCE(s.https_status, 0),
 		       COALESCE(s.is_live, false),
-		       COALESCE(s.techs, '')
+		       COALESCE(s.techs, ''),
+		       s.source, s.seen_by
 		FROM subdomains s
 		JOIN domains d ON s.domain_id = d.id
 		WHERE d.domain = $1 AND s.is_live = true
@@ -1403,7 +1380,7 @@ func (p *PostgresDB) ListLiveSubdomains(domain string) ([]SubdomainStatus, error
 	var subs []SubdomainStatus
 	for rows.Next() {
 		var s SubdomainStatus
-		if err := rows.Scan(&s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &s.IsLive, &s.Techs); err != nil {
+		if err := rows.Scan(&s.Subdomain, &s.HTTPURL, &s.HTTPSURL, &s.HTTPStatus, &s.HTTPSStatus, &s.IsLive, &s.Techs, &s.Source, &s.SeenBy); err != nil {
 			return nil, fmt.Errorf("failed to scan live subdomain status: %v", err)
 		}
 		subs = append(subs, s)
@@ -1451,6 +1428,9 @@ func (p *PostgresDB) DeleteDomain(domain string) error {
 	}
 	if _, err := tx.Exec(p.ctx, `DELETE FROM subdomain_monitor_targets WHERE domain = $1;`, domain); err != nil {
 		return fmt.Errorf("failed to delete subdomain monitor target: %v", err)
+	}
+	if err := deleteAssetsOf(pgProgramAssetsTx{p: p, tx: tx}, domain); err != nil {
+		return fmt.Errorf("failed to delete assets of domain %s: %v", domain, err)
 	}
 	cmdTag, err := tx.Exec(p.ctx, `DELETE FROM domains WHERE domain = $1;`, domain)
 	if err != nil {
@@ -1901,7 +1881,9 @@ func (p *PostgresDB) CreateScan(scan *ScanRecord) error {
 	return nil
 }
 
-// StartQueuedScan moves a queued scan to running (see the SQLite twin).
+// StartQueuedScan moves a queued scan to running once it holds a scan slot,
+// stamping started_at with the real start. Only a row still queued is flipped:
+// a scan cancelled or deleted while it waited reports false and never runs.
 func (p *PostgresDB) StartQueuedScan(scanID string) (bool, error) {
 	now := time.Now()
 	tag, err := p.pool.Exec(p.ctx, `UPDATE scans SET status = 'running', started_at = $2, last_update = $2, completed_at = NULL, updated_at = NOW() WHERE scan_id = $1 AND status = 'queued'`, scanID, now)
@@ -1911,7 +1893,11 @@ func (p *PostgresDB) StartQueuedScan(scanID string) (bool, error) {
 	return tag.RowsAffected() == 1, nil
 }
 
-// ReactivateScan re-opens an existing scan for a phase-resume (see the SQLite twin).
+// ReactivateScan re-opens an existing scan for a phase-resume: sets status
+// running and clears failed_phases while KEEPING completed_phases so finished
+// phases are skipped on the resumed run. Only a row still in a resumable state
+// is flipped (ErrScanNotResumable otherwise), so two racing resumes can't both
+// win and a running scan is never "reactivated" underneath its worker.
 func (p *PostgresDB) ReactivateScan(scanID string) error {
 	tag, err := p.pool.Exec(p.ctx, `UPDATE scans SET status = 'running', failed_phases = '[]'::jsonb, completed_at = NULL, last_update = $2, updated_at = NOW() WHERE scan_id = $1 AND LOWER(status) IN (`+resumableScanStatusesSQL+`)`, scanID, time.Now())
 	if err != nil {
@@ -2428,7 +2414,7 @@ func (p *PostgresDB) UpdateSubdomainCNAME(domain, subdomain, cnames string) erro
 
 	_, err = p.pool.Exec(p.ctx, `
 		UPDATE subdomains 
-		SET cnames = $1, updated_at = NOW() 
+		SET cnames = $1, updated_at = CASE WHEN `+hadAnswer+` THEN updated_at ELSE NOW() END
 		WHERE domain_id = $2 AND subdomain = $3
 	`, cnames, domainID, subdomain)
 	return err
@@ -2784,8 +2770,8 @@ const catalogSyncAdvisoryKey int32 = 0x41415201 // "AAR" + 0x01
 
 // tryCatalogSyncLock takes a session-level advisory lock on a dedicated pool
 // connection held until release. If the holder process dies, its session —
-// and the lock — end with it; nothing to expire (ttl unused).
-func (p *PostgresDB) tryCatalogSyncLock(source, owner string, ttl time.Duration) (func(), bool, error) {
+// and the lock — end with it.
+func (p *PostgresDB) tryCatalogSyncLock(source string) (func(), bool, error) {
 	conn, err := p.pool.Acquire(p.ctx)
 	if err != nil {
 		return nil, false, err

@@ -14,7 +14,7 @@ import (
 )
 
 func TestFindingSetStage(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	f := &db.Finding{Title: "stage me", FKey: "k-stage", Status: "discovered", Severity: "high",
 		Evidence: `{"request":"GET /x HTTP/1.1","response":"HTTP/1.1 200 OK"}`}
 	if err := db.CreateFinding(f); err != nil {

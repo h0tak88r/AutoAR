@@ -23,6 +23,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/hackerone"
+	"github.com/h0tak88r/AutoAR/internal/intigriti"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/tidwall/gjson"
 )
@@ -1198,7 +1199,7 @@ func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 	offset, total := 0, 0
 
 	for {
-		listURL := fmt.Sprintf("%s/programs?statusId=3&limit=500&offset=%d", intigritiAPIBase, offset)
+		listURL := fmt.Sprintf("%s/programs?limit=500&offset=%d", intigritiAPIBase, offset)
 		req, err := http.NewRequest("GET", listURL, nil)
 		if err != nil {
 			return allPrograms, err
@@ -1234,7 +1235,7 @@ func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 
 		for _, rec := range records {
 			maxBounty := rec.Get("maxBounty.value").Int()
-			if bbpOnly && maxBounty == 0 {
+			if bbpOnly && maxBounty == 0 || intigriti.Status(rec) != "active" {
 				continue
 			}
 			id := rec.Get("id").String()

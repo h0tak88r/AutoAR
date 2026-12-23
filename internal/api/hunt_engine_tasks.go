@@ -53,7 +53,7 @@ type huntTaskInput struct {
 	Credentials    []huntCredential `json:"credentials"` // test accounts typed by hand
 	Workers        int              `json:"workers"`
 	TimeoutMinutes int              `json:"timeout_minutes"` // or timeout_seconds
-	Blind          bool             `json:"blind"`           // the agents are not told what AutoAR already found or tested
+	Blind          bool             `json:"blind"`           // the agents are not told which findings and tests AutoAR already has
 	Signups        bool             `json:"signups"`         // the hunt may sign up with the connected Gmail
 	// Limits are what the agents must not do, one per entry. nil = huntLimits.
 	Limits []string `json:"limits"`
@@ -70,6 +70,7 @@ type huntTask struct {
 	Rules       []huntRule       `json:"intercept_rules"`
 	Constraints []huntConstraint `json:"constraints"`
 	Scope       []huntGrant      `json:"scope"` // never null: the engine would look for a host in the goal
+	KnownHosts  []huntHost       `json:"known_hosts,omitempty"`
 	Credentials []huntCredential `json:"credentials"`
 	SignupGrant string           `json:"signup_grant,omitempty"` // what the hunt shows AutoAR to sign up
 	StartedBy   string           `json:"started_by"`
@@ -189,6 +190,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		// With the call, not after it: the first agents start at once.
 		Constraints: p.constraints(in, identity, words, known.Reported),
 		Scope:       append([]huntGrant{}, grants...),
+		KnownHosts:  known.Hosts,
 		Credentials: append(huntCredentials(accounts), in.Credentials...),
 		StartedBy:   user,
 		StartedRole: role,
@@ -233,7 +235,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if id <= 0 {
 		return "", "", huntRefuse(http.StatusBadGateway, "The hunt was not started: the hunt engine's answer had no task number.")
 	}
-	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: id, Platform: p.id.Platform, Handle: p.id.Handle, StartedBy: user}); err != nil {
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: id, Platform: p.id.Platform, Handle: p.id.Handle, StartedBy: user, StartedRole: role, Targets: targets}); err != nil {
 		log.Printf("[hunt-engine] remember program of task %s: %v", made.ID, err)
 	}
 	for _, a := range accounts {
@@ -250,7 +252,8 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	return made.ID, note, nil
 }
 
-// huntCredentials are the test accounts as the engine's agents get them.
+// huntCredentials are the test accounts as the engine's agents get them. The engine's delete
+// guard knows the words in front of the note and cuts them off (OperatorNotes).
 func huntCredentials(accounts []*db.TargetTestAccount) []huntCredential {
 	out := make([]huntCredential, 0, len(accounts))
 	for _, a := range accounts {

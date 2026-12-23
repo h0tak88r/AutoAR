@@ -154,9 +154,7 @@
  <div class="nav-subitem" id="nav-programs" data-label="Programs" role="menuitem">Programs</div>
  <div class="nav-subitem" id="nav-targets" data-label="Platforms" role="menuitem">Platforms</div>
  <div class="nav-subitem" id="nav-announcements" data-label="Announcements" role="menuitem">Announcements</div>
- <div class="nav-subitem" id="nav-domains" data-label="Domains" role="menuitem">Domains</div>
- <div class="nav-subitem" id="nav-subdomains" data-label="Subdomains" role="menuitem">Subdomains<span class="nav-badge" id="subdomains-badge" style="display:none"></span></div>
- <div class="nav-subitem" id="nav-ports" data-label="Port Surface" role="menuitem">Port Surface</div>
+ <div class="nav-subitem" id="nav-assets" data-label="Assets" role="menuitem">Assets</div>
  </div>
  </div>
 
@@ -434,75 +432,43 @@
 
 
  <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: Domains -->
+ <!-- VIEW: Assets (pages/assets.js) -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-domains">
-
- <div class="view-header">
- <h1 class="view-title">Domains</h1>
- <div class="view-subtitle">Click a domain to browse its subdomains</div>
- </div>
-
- <div class="filter-bar" id="filter-bar-domains">
- <input class="search-input" id="domain-search" placeholder="Search domains…" autocomplete="off" />
- <!-- A count on the right: the bar held one small box and read as an empty band. -->
- <span id="domains-count" style="margin-left:auto;font-size:12px;color:var(--text-muted)"></span>
- </div>
-
- <div id="domains-container">
- <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
- </div>
-
- </div><!-- /view-domains -->
-
-
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: Subdomains -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-subdomains">
+ <div class="view" id="view-assets">
  <div class="view-header">
  <div class="view-head-main">
- <h1 class="view-title">Subdomains</h1>
- <div class="view-subtitle">All discovered subdomains across every domain</div>
+ <h1 class="view-title">Assets</h1>
+ <div class="view-subtitle" id="as-total"></div>
  </div>
- <!-- One primary (the pipeline is the headline job); the rest are ghosts.
-      They used to be four primaries, each tinted a different colour inline,
-      which read as four equally important and unrelated actions. -->
  <div class="view-head-actions">
- <div id="cnames-progress" style="display:none;align-items:center;font-size:12px;color:var(--text-muted);font-family:'JetBrains Mono',monospace">
- ... <span id="cnames-progress-text">0/0</span>
- </div>
- <button id="copy-all-subs-btn" class="btn btn-ghost btn-sm">Copy all</button>
- <button id="retry-cnames-btn" class="btn btn-ghost btn-sm" onclick="promptRetryCnames()">Resolve missing CNAMEs</button>
- <button id="run-nuclei-btn" class="btn btn-ghost btn-sm" onclick="promptRunGlobalNuclei()">Run nuclei template</button>
- <button id="import-subs-btn" class="btn btn-ghost btn-sm" onclick="promptImportSubdomains()">Import subdomains</button>
- <button id="root-pipeline-btn" class="btn btn-primary btn-sm" onclick="promptRootPipeline()">Root pipeline</button>
+ <div class="fx-n" id="cnames-progress" style="display:none">Resolving CNAMEs:&nbsp;<span id="cnames-progress-text">0/0</span></div>
+ <button type="button" class="btn btn-ghost btn-sm" data-as="refresh">Refresh</button>
+ <details class="eg-menu-wrap" id="as-actions"><summary class="btn btn-primary btn-sm">Actions <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="eg-menu" id="as-menu"></div></details>
  </div>
  </div>
- <div class="filter-bar" id="filter-bar-subdomains">
- <input class="search-input" id="subdomains-search" placeholder="Search by subdomain or root…" autocomplete="off" style="flex:2;min-width:200px" />
- <select class="search-input" id="subdomains-status-filter" style="flex:1;min-width:140px;cursor:pointer">
- <option value="0" selected>Any Status</option>
- <option value="2">2xx Success</option>
- <option value="3">3xx Redirect</option>
- <option value="4">4xx Client Error</option>
- <option value="5">5xx Server Error</option>
- <option value="200">200 OK</option>
- <option value="401">401 Unauthorized</option>
- <option value="403">403 Forbidden</option>
- <option value="404">404 Not Found</option>
- </select>
- <input class="search-input" id="subdomains-tech-filter" placeholder="Filter Tech (e.g. React)…" autocomplete="off" style="flex:1;min-width:140px" />
- <input class="search-input" id="subdomains-cname-filter" placeholder="Filter CNAME…" autocomplete="off" style="flex:1;min-width:140px" />
- <label for="subdomains-live-only" title="Show only subdomains that responded (is_live). Uncheck to include dead hosts." style="display:flex;align-items:center;gap:7px;font-size:13px;color:var(--text-secondary);white-space:nowrap;cursor:pointer;padding:0 6px;user-select:none">
- <input type="checkbox" id="subdomains-live-only" checked style="cursor:pointer;width:15px;height:15px;accent-color:#10b981" />
- <span style="display:inline-flex;align-items:center;gap:5px"><span style="width:7px;height:7px;border-radius:50%;background:#10b981;box-shadow:0 0 5px #10b981"></span>Live only</span>
- </label>
+ <div class="eg-views" id="as-tabs" role="tablist" aria-label="Assets"></div>
+ <div class="eg-toolbar">
+ <div id="as-search">
+ <input type="search" id="as-q" aria-label="Search assets" role="combobox" aria-expanded="false" aria-controls="as-hints" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false">
+ <ul id="as-hints" role="listbox" aria-label="Suggestions" hidden></ul>
  </div>
- <div id="subdomains-container">
- <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
+ <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm" aria-label="How to search" title="How to search">?</summary><div class="eg-menu" id="as-help"></div></details>
+ <label id="as-live"><input type="checkbox"> Live only</label>
+ <span class="fx-n" id="as-note" role="status"></span>
  </div>
- </div><!-- /view-subdomains -->
+ <div id="as-card">
+ <div id="as-table" role="tabpanel" tabindex="0"></div>
+ <div id="as-foot" hidden>
+ <select id="as-size" aria-label="Rows on a page"><option value="25">25 / page</option><option value="50">50 / page</option><option value="100">100 / page</option><option value="200">200 / page</option></select>
+ <span id="as-range"></span>
+ <span class="eg-spacer"></span>
+ <button type="button" class="btn btn-ghost btn-sm" id="as-prev" aria-label="Page before">‹</button>
+ <input id="as-page" inputmode="numeric" autocomplete="off" aria-label="Page">
+ <span id="as-pages"></span>
+ <button type="button" class="btn btn-ghost btn-sm" id="as-next" aria-label="Next page">›</button>
+ </div>
+ </div>
+ </div><!-- /view-assets -->
 
 
  <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -762,17 +728,13 @@
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-findings">
  <div id="fx-root">
- <div class="view-header"><h1 class="view-title">Findings</h1></div>
- <div class="eg-views" id="fx-tabs" role="group" aria-label="Show"></div>
+ <div class="view-header"><h1 class="view-title">Findings</h1><div id="fx-links"></div></div>
  <div class="eg-toolbar" id="fx-bar">
  <input type="search" id="fx-search" placeholder="Search" aria-label="Search findings" autocomplete="off" spellcheck="false">
- <select id="fx-severity" aria-label="Severity">
- <option value="">Any severity</option><option value="critical">Critical</option><option value="high">High</option>
- <option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option>
- </select>
- <select id="fx-program" aria-label="Program"><option value="">All programs</option></select>
- <button type="button" class="tri-chip" id="fx-scope" data-fx="unscope" hidden></button>
+ <div class="fx-seg" id="fx-severity" role="group" aria-label="Severity"></div>
  <span class="eg-spacer"></span>
+ <select id="fx-group" aria-label="Group by"><option value="">No groups</option><option value="hunt">By hunt</option><option value="program">By program</option><option value="host">By host</option><option value="severity">By severity</option><option value="status">By status</option><option value="report">By report</option></select>
+ <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm">Columns <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="eg-menu" id="fx-columns-menu"></div></details>
  <button type="button" class="btn btn-primary btn-sm" data-fx="add">Add finding</button>
  <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm" aria-label="More"><svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></summary>
  <div class="eg-menu">
@@ -781,6 +743,13 @@
  <button type="button" class="eg-menu-item" data-fx="bulk">Bulk add</button>
  </div></details>
  </div>
+ <div class="eg-toolbar" id="fx-filters">
+ <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm">Status <span class="fx-n" id="fx-status-n"></span><svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="eg-menu" id="fx-status-menu"></div></details>
+ <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm">Report <span class="fx-n" id="fx-report-n"></span><svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="eg-menu" id="fx-report-menu"></div></details>
+ <select id="fx-program" aria-label="Program"><option value="">All programs</option></select>
+ <select id="fx-finder" aria-label="Found by"><option value="">Found by anyone</option></select>
+ <div id="fx-tags"></div>
+ </div>
  <div class="eg-toolbar" id="fx-picked" hidden></div>
  <div id="fx-results"><div class="empty-state"><div class="empty-title"><span class="t-shimmer" data-text="Loading…">Loading…</span></div></div></div>
  <div class="fx-pager" id="fx-pager" hidden></div>
@@ -788,46 +757,6 @@
  <div id="fx-layer"></div>
  <datalist id="fx-programs"></datalist>
  </div><!-- /view-findings -->
-
-
-
- <!-- VIEW: Port surface -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-ports">
- <div class="view-header">
- <div class="view-head-main">
- <h1 class="view-title">Port Surface</h1>
- <div class="view-subtitle">Open ports across the corpus — unlocks network/appliance CVEs (NetScaler, WinBox, consoles)</div>
- </div>
- <div class="view-head-actions">
- <button class="btn btn-ghost btn-sm" onclick="window.openPortMonitor()" title="Watch a domain, host or IP for opened and closed ports">Watch in Port Monitor</button>
- <button class="btn btn-primary btn-sm" onclick="window.startPortSurfaceScan()">Scan corpus</button>
- </div>
- </div>
- <!-- The filters used to sit in the header as two unlabelled boxes beside the
-      scan button, so a destructive-looking corpus scan shared a cluster with
-      a text filter. They are a labelled bar of their own now. -->
- <div class="filter-bar">
- <div class="filter-field" style="flex:1;min-width:200px">
- <label for="ports-host-filter">Host</label>
- <input id="ports-host-filter" class="search-input" placeholder="Any host…" autocomplete="off" />
- </div>
- <div class="filter-field">
- <label for="ports-port-filter">Port</label>
- <input id="ports-port-filter" class="search-input" placeholder="Any" style="width:90px;flex:none" autocomplete="off" />
- </div>
- <button class="btn btn-ghost btn-sm" onclick="window.loadPortsSurface()">Apply</button>
- <span style="margin-left:auto;font-size:12px;color:var(--text-muted)"><b id="ports-count">0</b> open port(s) recorded</span>
- </div>
- <div id="ports-note" style="margin:0 0 10px;font-size:12px;color:var(--text-muted)"></div>
- <div class="table-wrap">
- <table class="table">
- <thead><tr><th style="width:30%">Host</th><th>Open ports</th><th>First seen</th><th>Last seen</th></tr></thead>
- <tbody id="ports-rows"><tr><td colspan="4" style="color:var(--text-muted)">No port data yet — run a port-surface scan (top-100 ports over all live hosts).</td></tr></tbody>
- </table>
- </div>
- <div class="fx-pager" id="ports-pager"></div>
- </div><!-- /view-ports -->
 
 
 
@@ -1059,6 +988,7 @@
  <input type="checkbox" id="monitor-ports-autostart" checked /> Start now
  </label>
  <button type="button" class="btn btn-primary" style="padding:8px 16px;font-size:13px" onclick="window.MonitorPage.quickAddPortMonitor()">Add monitor</button>
+ <button type="button" class="btn btn-ghost" style="padding:8px 16px;font-size:13px" onclick="window.MonitorPage.scanAllPorts()">Scan all live hosts now</button>
  </div>
  <div style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.45">A domain covers itself plus the live subdomains AutoAR already has (up to 500 hosts; nothing new is enumerated). Each run is a polite naabu connect scan of the top ports, one port-monitor scan at a time. The first run records what is open as the baseline without alerting; later runs flag opened and closed ports here, in the bell and on the Discord monitor webhook.</div>
  </div></div></div>
@@ -1485,7 +1415,7 @@
 <script defer src="/ui/pages/submissions.js"></script>
 <script defer src="/ui/pages/findings.js"></script>
 <script defer src="/ui/pages/ai-agent.js"></script>
-<script defer src="/ui/pages/ports.js"></script>
+<script defer src="/ui/pages/assets.js"></script>
 <script defer src="/ui/pages/theme.js"></script>
 <script defer src="/ui/pages/keyhacks.js"></script>
 <script defer src="/ui/pages/report-templates.js"></script>
@@ -1504,7 +1434,6 @@
 <script defer src="/ui/pages/scan-detail.js"></script>
 <script defer src="/ui/pages/scan-template.js"></script>
 <script defer src="/ui/pages/scan-log.js"></script>
-<script defer src="/ui/pages/domains.js"></script>
 <script defer src="/ui/pages/ops-tools.js"></script>
 <script defer src="/ui/pages/launcher.js"></script>
 <script defer src="/ui/pages/ui-helpers.js"></script>

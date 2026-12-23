@@ -69,10 +69,14 @@ func (d *DB) SearchChatMentionsPage(ctx context.Context, kind, query, cursor str
 	if err != nil {
 		return page, err
 	}
+	cut := func(text string, letters int) string { return fmt.Sprintf("left(%s, %d)", text, letters) }
+	if d.hidden != nil { // the cut can leave the start of a password: hide first, then cut
+		cut = func(text string, _ int) string { return text }
+	}
 	rows, err := d.QueryContext(ctx, `
-SELECT kind, id, left(label, 160), left(description, 240) FROM (
+SELECT kind, id, `+cut("label", 160)+`, `+cut("description", 240)+` FROM (
  (SELECT 'finding' AS kind, id, COALESCE(NULLIF(name,''), vulnclass) AS label,
-         concat_ws(' · ', severity, status, left(summary, 160)) AS description
+         concat_ws(' · ', severity, status, `+cut("summary", 160)+`) AS description
   FROM findings WHERE ($1='' OR $1='finding') AND
     ($2='' OR id::text=$2 OR `+match[0]+`)
     AND ($4::bigint=0 OR (id::text=$2)<$6 OR ((id::text=$2)=$6 AND (id<$4 OR (id=$4 AND 'finding'>$5))))
@@ -101,6 +105,7 @@ SELECT kind, id, left(label, 160), left(description, 240) FROM (
 		if err := rows.Scan(&item.Kind, &item.ID, &item.Label, &item.Description); err != nil {
 			return page, err
 		}
+		item.Label, item.Description = d.shownStart("label", item.Label, 160), d.shownStart("description", item.Description, 240)
 		page.Items = append(page.Items, item)
 	}
 	if err := rows.Err(); err != nil {

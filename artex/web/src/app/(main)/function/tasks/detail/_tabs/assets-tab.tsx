@@ -44,7 +44,7 @@ import { parseCompanyScopeText } from "@/lib/company-scope";
 import { formatBytes } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { httpStatusTone } from "@/lib/status";
-import { taskAssetSourceLabel } from "@/lib/task-assets";
+import { serviceAddress, taskAssetSourceLabel } from "@/lib/task-assets";
 import type { Asset, NewAssetType } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -603,10 +603,7 @@ export function AssetsTab({ taskId }: { taskId: string }) {
             {...commonCardProps}
           >
             {rows.map((asset) => {
-              const isHttp = asset.service_type === "http";
-              const address = isHttp
-                ? asset.url || ""
-                : asset.service_name || [asset.ip || asset.domain, asset.port].filter(Boolean).join(":");
+              const address = serviceAddress(asset);
               return (
                 <TableRow key={asset.id}>
                   <TableCell className="max-w-xs truncate font-mono text-xs" title={address}>

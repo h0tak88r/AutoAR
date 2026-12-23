@@ -10,9 +10,7 @@ package db
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -51,37 +49,9 @@ var mcpServersSchema = []string{
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_mcp_servers_name ON mcp_servers(name)`,
 }
 
-var (
-	mcpServersMu      sync.Mutex
-	mcpServersReadyOn DB
-)
+var mcpServersReady lazyTables
 
-func mcpServersDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, fmt.Errorf("mcp servers: unsupported backend %T", dbInstance)
-	}
-	mcpServersMu.Lock()
-	defer mcpServersMu.Unlock()
-	if mcpServersReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range mcpServersSchema {
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("mcp servers schema: %w", err)
-		}
-	}
-	mcpServersReadyOn = dbInstance
-	return c, nil
-}
+func mcpServersDB() (triageConn, error) { return mcpServersReady.open("mcp servers", mcpServersSchema) }
 
 const mcpServerCols = `id, name, transport, command, env, url, headers, enabled, created_at, updated_at`
 

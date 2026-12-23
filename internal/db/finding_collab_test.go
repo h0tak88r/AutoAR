@@ -10,7 +10,7 @@ import (
 // leaves out unshared and (for members) private-scan findings; totals split
 // paid bounties by share.
 func TestFindingCollabRoundTrip(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	a := &Finding{Title: "IDOR in /api/invoices", Host: "app.example.com"}
 	b := &Finding{Title: "Stored XSS in bio", Host: "app.example.com", ScanID: "scan-private"}
 	c := &Finding{Title: "Open redirect", Host: "app.example.com"}

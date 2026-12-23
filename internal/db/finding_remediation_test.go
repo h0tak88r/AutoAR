@@ -3,7 +3,7 @@ package db
 import "testing"
 
 func TestFindingRemediationRoundTrip(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 
 	f := &Finding{Title: "IDOR in /api/invoices", Host: "app.example.com", Status: "discovered"}
 	if err := CreateFinding(f); err != nil {

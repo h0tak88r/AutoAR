@@ -13,7 +13,7 @@ import (
 
 	"github.com/projectdiscovery/nuclei/v3/pkg/types"
 
-	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 func resumeTestSetup(t *testing.T, scanID string) {
@@ -21,14 +21,7 @@ func resumeTestSetup(t *testing.T, scanID string) {
 	t.Chdir(t.TempDir())
 	t.Setenv("AUTOAR_RESULTS_DIR", "res")
 	t.Setenv("AUTOAR_CURRENT_SCAN_ID", scanID)
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "resume.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	t.Cleanup(func() { db.Close(); db.SetDB(nil) })
-	if err := db.Init(); err != nil {
-		t.Fatal(err)
-	}
+	dbtest.Open(t)
 }
 
 func inFlight(idx ...uint32) map[uint32]struct{} {

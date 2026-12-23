@@ -1,33 +1,19 @@
 package api
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
-
-func graphTestDB(t *testing.T) {
-	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "graph.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &db.SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
-}
 
 func graphText(res map[string]any) string {
 	return res["content"].([]map[string]any)[0]["text"].(string)
 }
 
 func TestMCPGraphAssetCRUD(t *testing.T) {
-	graphTestDB(t)
+	dbtest.Open(t)
 
 	res := mcpGraph("admin", "test", "", map[string]any{
 		"action":  "add_asset",
@@ -74,7 +60,7 @@ func TestMCPGraphAssetCRUD(t *testing.T) {
 }
 
 func TestMCPGraphAssetEdges(t *testing.T) {
-	graphTestDB(t)
+	dbtest.Open(t)
 
 	n1, err := db.UpsertAssetNode(db.AssetNode{Type: "domain", Value: "example.com", Program: "acme"})
 	if err != nil {
@@ -116,7 +102,7 @@ func TestMCPGraphAssetEdges(t *testing.T) {
 }
 
 func TestMCPGraphUpsertIdempotent(t *testing.T) {
-	graphTestDB(t)
+	dbtest.Open(t)
 
 	n1, err := db.UpsertAssetNode(db.AssetNode{Type: "domain", Value: "example.com", Program: "acme", Label: "v1"})
 	if err != nil {

@@ -21,22 +21,7 @@
  window.showToast('info', 'R2', `Opened ${chosen}`);
  }
 
- async function loadDomainSubdomains(domain) {
- window.state.selectedDomain = domain;
- window.state.loading.subdomains = true;
- try {
- const data = await window.apiFetch(`/api/domains/${encodeURIComponent(domain)}/subdomains`);
- window.state.subdomains = data.subdomains || [];
- window.renderSubdomainView(domain);
- } catch (e) {
- window.showToast('error', 'Failed to load subdomains', e.message);
- } finally {
- window.state.loading.subdomains = false;
- }
- }
-
  window.DomainR2ActionsPage = {
  browseR2ForScan,
- loadDomainSubdomains,
  };
 })();

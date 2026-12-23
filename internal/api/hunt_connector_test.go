@@ -1,12 +1,10 @@
 package api
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
@@ -23,7 +22,6 @@ func TestSaveHuntConnector(t *testing.T) {
 	r := gin.New()
 	r.POST("/api/hunt/connectors", apiHuntSaveConnector)
 	const id = "mcp_server_save_test"
-	t.Cleanup(func() { _ = db.SetSetting(connectorSettingPrefix+id, "") })
 	post := func(endpoint, token string) *httptest.ResponseRecorder {
 		t.Helper()
 		return req(t, r, http.MethodPost, "/api/hunt/connectors", env.admin, map[string]any{
@@ -131,12 +129,9 @@ func TestPlainHuntConnectorsAreSealed(t *testing.T) {
 		t.Fatalf("without a key: %s", stored(name))
 	}
 	t.Setenv(huntengine.SecretEnv, huntTestSecret)
-	raw, err := sql.Open("sqlite", os.Getenv("DB_HOST"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
-	if _, err := raw.Exec(`CREATE TRIGGER full BEFORE UPDATE ON settings BEGIN SELECT RAISE(FAIL, 'disk full'); END`); err != nil {
+	raw := dbtest.SQL(t)
+	if _, err := raw.Exec(`CREATE FUNCTION disk_full() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$;
+		CREATE TRIGGER disk_full BEFORE UPDATE ON settings FOR EACH ROW EXECUTE FUNCTION disk_full()`); err != nil {
 		t.Fatal(err)
 	}
 	b = huntBridge{}
@@ -144,7 +139,7 @@ func TestPlainHuntConnectorsAreSealed(t *testing.T) {
 	if stored(name) != plain {
 		t.Fatalf("a write that failed changed it: %s", stored(name))
 	}
-	if _, err := raw.Exec(`DROP TRIGGER full`); err != nil {
+	if _, err := raw.Exec(`DROP TRIGGER disk_full ON settings`); err != nil {
 		t.Fatal(err)
 	}
 	b.round(time.Now())
@@ -175,7 +170,6 @@ func TestTestHuntConnector(t *testing.T) {
 	if err := db.SetSetting(connectorSettingPrefix+id, string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.SetSetting(connectorSettingPrefix+id, "") })
 	test := func(token string, body map[string]any) (int, string) {
 		t.Helper()
 		w := req(t, r, http.MethodPost, "/api/hunt/connectors/test", token, body)
@@ -237,5 +231,20 @@ func TestTestHuntConnector(t *testing.T) {
 	}
 	if w := req(t, r, http.MethodGet, "/api/hunt/connectors", env.admin, nil); strings.Contains(w.Body.String(), "saved-") {
 		t.Errorf("the list shows a secret: %s", w.Body)
+	}
+}
+
+// Whoever has the address of a webhook can post there, so the tool shows its start only.
+func TestSettingsToolHidesWebhookAddresses(t *testing.T) {
+	for key, want := range map[string]string{
+		"MONITOR_WEBHOOK_URL": "http…(32 chars)", "WEBHOOK_SCANS": "http…(32 chars)",
+		"WEBHOOK_MUTE_ALL": "https://hooks.example.com/abcdef", "THEME": "https://hooks.example.com/abcdef",
+	} {
+		if got := mcpMask(key, "https://hooks.example.com/abcdef"); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if got := mcpMask("WEBHOOK_SCANS", ""); got != "" {
+		t.Errorf("an empty setting reads %q", got)
 	}
 }

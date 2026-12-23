@@ -1,75 +1,12 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// The hunt stores (hunt_coverage, found_secrets) run the same contract on both
-// backends: SQLite always, Postgres — what prod runs — when a throwaway server
-// is given in AUTOAR_TEST_PG_URL.
-
-func huntStoreSQLite(t *testing.T) {
-	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "hunt.db"))
-	huntStoreInit(t)
-}
-
-func huntStorePostgres(t *testing.T) {
-	t.Helper()
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	huntStoreInit(t)
-	drop := func() {
-		if c, err := huntCoverageDB(); err == nil {
-			_ = c.exec(`DROP TABLE IF EXISTS hunt_coverage`)
-			_ = c.exec(`DROP TABLE IF EXISTS found_secrets`)
-		}
-		// The next Init must recreate what was dropped.
-		huntCoverageReadyOn, foundSecretReadyOn = nil, nil
-	}
-	drop() // rows a failed earlier run left behind
-	t.Cleanup(drop)
-}
-
-func huntStoreInit(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	// Close what this test opened: a Postgres pool that is only dropped keeps
-	// its connections for the life of the test binary, and the package has
-	// enough Postgres tests to run the server out of them.
-	t.Cleanup(func() {
-		Close()
-		SetDB(nil)
-	})
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestHuntCoverageSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	huntCoverageContract(t)
-}
-
-func TestHuntCoveragePostgres(t *testing.T) {
-	huntStorePostgres(t)
-	huntCoverageContract(t)
-}
-
-func huntCoverageContract(t *testing.T) {
-	t.Helper()
+func TestHuntCoverage(t *testing.T) {
+	testDB(t)
 	rec := func(host, area, class, result, detail string) (*HuntCoverage, bool) {
 		t.Helper()
 		reason := ""
@@ -182,18 +119,8 @@ func TestNormalizeCoverageClass(t *testing.T) {
 	}
 }
 
-func TestFoundSecretsSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	foundSecretsContract(t)
-}
-
-func TestFoundSecretsPostgres(t *testing.T) {
-	huntStorePostgres(t)
-	foundSecretsContract(t)
-}
-
-func foundSecretsContract(t *testing.T) {
-	t.Helper()
+func TestFoundSecrets(t *testing.T) {
+	testDB(t)
 	const key = "fixture-value-not-a-real-key-0001"
 
 	// Validation: a value and a name are required; an unknown status is refused.

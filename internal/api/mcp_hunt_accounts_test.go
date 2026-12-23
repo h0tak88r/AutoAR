@@ -11,7 +11,7 @@ import (
 // time: passwords never show in add or list output, reveal is by id, and
 // every add / reveal / delete is in the audit log without the password.
 func TestMCPTestAccounts(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	pass := "fixture-" + strings.Repeat("p", 6) + "-41" // built at runtime: not a real credential
 
 	text, isErr := mcpToolText(t, mcpCallTool("test_accounts", map[string]any{

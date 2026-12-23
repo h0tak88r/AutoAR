@@ -14,6 +14,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // fakeAnnouncements is a Bugcrowd with programs, their announcements and a
@@ -38,7 +39,7 @@ func bcToken() string { return strings.Repeat("k", 10) + ":" + strings.Repeat("x
 
 func newFakeAnnouncements(t *testing.T) *fakeAnnouncements {
 	t.Helper()
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	f := &fakeAnnouncements{
 		accounts: []accounts.Account{{ID: 1, Label: "main", Token: bcToken()}},
 		engs:     []bugcrowd.Engagement{{ID: "e1", Code: "acme", Name: "Acme", LastUpdatedAt: "1"}, {ID: "e2", Code: "beta", Name: "Beta", LastUpdatedAt: "1"}},

@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -109,11 +108,7 @@ func TestRunFindsGHCRAndQuayImages(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("AUTOAR_RESULTS_DIR", "")
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(dir, "oci.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	t.Cleanup(func() { db.SetDB(nil) })
+	dbtest.Open(t)
 	srv, auths := fakeOCI(t)
 	pointRegistriesAt(t, srv.URL)
 	utils.SetGoroutineScanID("oci-test")

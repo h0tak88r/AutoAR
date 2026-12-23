@@ -56,7 +56,7 @@ func taskIsInputErr(err error) bool {
 }
 
 func TestTaskCreateDefaultsAndStatusDates(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	today := taskNow().Format("2006-01-02")
 
 	if _, err := taskCreate(taskPatch{}); !taskIsInputErr(err) {
@@ -97,7 +97,7 @@ func TestTaskCreateDefaultsAndStatusDates(t *testing.T) {
 }
 
 func TestTaskValidationLeavesStoredCardUnchanged(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	e := taskMustCreate(t, taskPatch{Name: taskStr("Gamma"), ProgramURL: taskStr("https://hackerone.com/gamma")})
 	tooMany := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}
 	for name, p := range map[string]taskPatch{
@@ -144,7 +144,7 @@ func TestTaskValidationLeavesStoredCardUnchanged(t *testing.T) {
 }
 
 func TestTaskFindingsResolveLive(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	high := taskFinding(t, "IDOR on invoices", "high", "validated")
 	low := taskFinding(t, "Verbose error", "low", "submitted")
 
@@ -180,7 +180,7 @@ func TestTaskFindingsResolveLive(t *testing.T) {
 }
 
 func TestTaskNotesTimeline(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	e := taskMustCreate(t, taskPatch{Name: taskStr("Epsilon")})
 	if _, err := taskAddNote(e.ID, "   "); !taskIsInputErr(err) {
 		t.Fatalf("empty note = %v", err)
@@ -234,7 +234,7 @@ func TestTaskNotesTimeline(t *testing.T) {
 }
 
 func TestTaskViewsBadgesStatsAndOrder(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	now := taskNow()
 	old := now.Add(-8 * 24 * time.Hour).Format(time.RFC3339)
 	yesterday := now.Add(-24 * time.Hour).Format("2006-01-02")
@@ -289,7 +289,7 @@ func taskDo(t *testing.T, r *gin.Engine, method, path, body string) (int, map[st
 }
 
 func TestTaskHTTPFlow(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	r := taskRouter()
 	code, out := taskDo(t, r, http.MethodPost, "/api/tasks", `{"name":"Zeta","platform":"ywh","program_url":"https://yeswehack.com/programs/zeta","status":"in_progress"}`)
 	if code != http.StatusOK {
@@ -334,7 +334,7 @@ func TestTaskHTTPFlow(t *testing.T) {
 }
 
 func TestTaskProgramSuggestions(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	r := taskRouter()
 	if code, out := taskDo(t, r, http.MethodGet, "/api/tasks/programs?q=ac", ``); code != http.StatusOK || len(out["programs"].([]any)) != 0 {
 		t.Fatalf("no cache = %d %v", code, out)
@@ -355,7 +355,7 @@ func TestTaskProgramSuggestions(t *testing.T) {
 }
 
 func TestMCPTasksUmbrella(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	fid := taskFinding(t, "SSRF in webhook", "critical", "discovered")
 	text := func(res map[string]any) string {
 		content, _ := res["content"].([]map[string]any)
@@ -408,7 +408,7 @@ func TestMCPTasksUmbrella(t *testing.T) {
 }
 
 func TestMCPTasksChecklist(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	call := func(args map[string]any) (map[string]any, bool) {
 		t.Helper()
 		res := mcpCallTool("tasks", args)

@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 )
@@ -45,49 +44,23 @@ var huntSignupSchema = []string{
 		allowed_by TEXT NOT NULL,
 		created_at BIGINT NOT NULL
 	)`,
-	`CREATE TABLE IF NOT EXISTS hunt_signup_addresses (
+	fmt.Sprintf(`CREATE TABLE IF NOT EXISTS hunt_signup_addresses (
 		signups TEXT NOT NULL,
 		slot INTEGER NOT NULL CHECK (slot BETWEEN 1 AND %d),
 		address TEXT NOT NULL UNIQUE,
 		host TEXT NOT NULL,
 		created_at BIGINT NOT NULL,
 		PRIMARY KEY (signups, slot)
-	)`,
+	)`, HuntSignupsMax),
 }
 
 var (
-	huntSignupMu      sync.Mutex
-	huntSignupReadyOn DB
+	huntSignupReady lazyTables
+	huntSignupMu    sync.Mutex // AddHuntSignup counts the addresses, then writes one
 )
 
 func huntSignupDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, fmt.Errorf("hunt sign-ups: unsupported backend %T", dbInstance)
-	}
-	huntSignupMu.Lock()
-	defer huntSignupMu.Unlock()
-	if huntSignupReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range huntSignupSchema {
-		if strings.Contains(q, "%d") {
-			q = fmt.Sprintf(q, HuntSignupsMax)
-		}
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("hunt sign-ups schema: %w", err)
-		}
-	}
-	huntSignupReadyOn = dbInstance
-	return c, nil
+	return huntSignupReady.open("hunt sign-ups", huntSignupSchema)
 }
 
 // AllowHuntSignups gives a new hunt on the program the permission. by is the admin.

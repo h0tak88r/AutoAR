@@ -43,7 +43,7 @@ func TestMCPCSPGadgetScanType(t *testing.T) {
 }
 
 func TestMCPRunCSPGadgetNeedsTargetOrCorpus(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	res := mcpCallTool("run_scan", map[string]any{"type": "csp_gadget"})
 	text := res["content"].([]map[string]any)[0]["text"].(string)
 	if res["isError"] != true || !strings.Contains(text, "needs a target") {
@@ -96,7 +96,7 @@ func writeCSPGadgetScan(t *testing.T, scanID string) {
 }
 
 func TestMCPScanResultsReadsCSPGadgetCandidates(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	writeCSPGadgetScan(t, "csp-1")
 
 	res := mcpCallTool("scan_results", map[string]any{"scan_id": "csp-1"})

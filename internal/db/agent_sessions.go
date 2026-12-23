@@ -6,9 +6,6 @@ package db
 // on reset) — only the conversation is durable.
 
 import (
-	"errors"
-	"fmt"
-	"strings"
 	"time"
 )
 
@@ -43,45 +40,9 @@ type AgentSessionInfo struct {
 	Preview   string `json:"preview"`
 }
 
-var (
-	agentReadyOn   DB
-	agentReadyOnce bool
-)
+var agentReady lazyTables
 
-func agentDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	if !agentReadyOnce || agentReadyOn != dbInstance {
-		var c triageConn
-		switch d := dbInstance.(type) {
-		case *PostgresDB:
-			c = pgTriage{p: d}
-		case *SQLiteDB:
-			c = sqliteTriage{s: d}
-		default:
-			return nil, errors.New("agent msgs: unsupported backend")
-		}
-		for _, q := range agentSchema {
-			if err := c.exec(q); err != nil {
-				// SQLite says "already exists", PG says "duplicate table" —
-				// both wordings mean the object is there (cves lesson).
-				low := strings.ToLower(err.Error())
-				if !strings.Contains(low, "already exists") && !strings.Contains(low, "duplicate table") {
-					return nil, fmt.Errorf("agent msgs schema: %w", err)
-				}
-			}
-		}
-		agentReadyOn, agentReadyOnce = dbInstance, true
-	}
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		return pgTriage{p: d}, nil
-	case *SQLiteDB:
-		return sqliteTriage{s: d}, nil
-	}
-	return nil, errors.New("agent msgs: unsupported backend")
-}
+func agentDB() (triageConn, error) { return agentReady.open("agent msgs", agentSchema) }
 
 // SaveAgentMessage appends one turn of a conversation.
 func SaveAgentMessage(sessionID, role, content string) error {

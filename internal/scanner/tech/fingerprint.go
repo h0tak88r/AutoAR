@@ -2,9 +2,11 @@ package tech
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/projectdiscovery/httpx/runner"
 )
 
@@ -27,7 +29,7 @@ type FingerprintOptions struct {
 
 // FingerprintHosts probes targets once each (same-host redirects followed)
 // and reports tech stack, title and server header. Hosts that do not answer
-// are simply absent from the result.
+// are simply absent from the result. The addresses it met are kept.
 func FingerprintHosts(targets []string, o FingerprintOptions) ([]Fingerprint, error) {
 	if len(targets) == 0 {
 		return nil, nil
@@ -42,8 +44,9 @@ func FingerprintHosts(targets []string, o FingerprintOptions) ([]Fingerprint, er
 		o.Timeout = 8
 	}
 	var (
-		mu  sync.Mutex
-		out []Fingerprint
+		mu        sync.Mutex
+		out       []Fingerprint
+		addresses = map[string][]string{}
 	)
 	options := runner.Options{
 		InputTargetHost:     targets,
@@ -71,6 +74,9 @@ func FingerprintHosts(targets []string, o FingerprintOptions) ([]Fingerprint, er
 			}
 			mu.Lock()
 			out = append(out, fp)
+			if u, err := url.Parse(r.URL); err == nil {
+				addresses[u.Hostname()] = append(r.A, r.AAAA...)
+			}
 			mu.Unlock()
 		},
 	}
@@ -83,5 +89,6 @@ func FingerprintHosts(targets []string, o FingerprintOptions) ([]Fingerprint, er
 	}
 	defer r.Close()
 	r.RunEnumeration()
+	db.KeepAddresses(addresses)
 	return out, nil
 }

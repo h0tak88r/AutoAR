@@ -630,7 +630,7 @@ func (c *targetCheck) exemptUsed(ct *checkedTarget, digest string) {
 	if _, seen := c.i.firstUse.LoadOrStore(key, true); seen {
 		return
 	}
-	c.log("allowed", fmt.Sprintf("Target %s is exempt from target approval for %s.", ct.Target, c.scope.scopeName()),
+	c.log("allowed", fmt.Sprintf("Target %s is exempt from target approval for %s.", ct.Target, c.scope.readName()),
 		digest, ct.audit("exempt"))
 }
 
@@ -643,7 +643,7 @@ func (c *targetCheck) pinUsed(ct *checkedTarget, pin *db.TargetPin, nameOnly boo
 	}
 	t := ct.audit("pin_match")
 	t.PinID, t.PinVersion, t.PinnedIPs, t.NameOnlyEffective = pin.ID, pin.Version, pin.PinnedIPs, nameOnly
-	c.log("allowed", fmt.Sprintf("Target %s is covered by pin v%d of %s.", ct.Target, pin.Version, c.scope.scopeName()), "", t)
+	c.log("allowed", fmt.Sprintf("Target %s is covered by pin v%d of %s.", ct.Target, pin.Version, c.scope.readName()), "", t)
 }
 
 // scopeGrantCover reports whether an operator-approved egress grant covers the
@@ -741,7 +741,7 @@ func (c *targetCheck) scopeGrantUsed(ct *checkedTarget, digest string) {
 	if _, seen := c.i.firstUse.LoadOrStore(key, true); seen {
 		return
 	}
-	c.log("allowed", fmt.Sprintf("Target %s is covered by an operator-approved egress grant for %s.", ct.Target, c.scope.scopeName()), digest, ct.audit("scope_grant"))
+	c.log("allowed", fmt.Sprintf("Target %s is covered by an operator-approved egress grant for %s.", ct.Target, c.scope.readName()), digest, ct.audit("scope_grant"))
 }
 
 // blockRule matches the asset block rules against a target: its name, and its

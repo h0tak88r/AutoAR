@@ -304,7 +304,7 @@ var percentEscape = regexp.MustCompile(`%[0-9A-F]{2}`)
 // replacer hides every text, because the secrets are not known.
 type textMasker struct {
 	hides    []string // the forms replacer replaces
-	replacer *strings.Replacer
+	replacer *hider
 	typed    *keyMask
 }
 
