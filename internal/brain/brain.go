@@ -161,7 +161,7 @@ var providers = []Provider{
 		Name:         "OpenCode Go",
 		KeyEnv:       "OPENCODE_GO_API_KEY",
 		ModelEnv:     "OPENCODE_GO_MODEL",
-		DefaultModel: "subq-savant-1.4-free",
+		DefaultModel: "subq-savant-1.5",
 		KeyURL:       "https://opencode.ai/go",
 		endpoint:     "https://opencode.ai/zen/go/v1/chat/completions",
 		modelsURL:    "https://opencode.ai/zen/go/v1/models",

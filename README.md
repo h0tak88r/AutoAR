@@ -735,7 +735,7 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | ------------------------ | --- | -------------- | ------------- |
 | `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-flash` |
 | `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4.1-flash-free` |
-| `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` | `subq-savant-1.4-free` |
+| `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` | `subq-savant-1.5` |
 | `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `recursive/flint-v1.1:free` |
 | `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
