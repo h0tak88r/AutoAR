@@ -228,7 +228,7 @@ func list(platform string, handles []string, paused map[string]bool) any {
 			if paused[h] {
 				status = "Suspended"
 			}
-			items = append(items, obj{"id": "id-" + h, "status": obj{"value": status}, "webLinks": obj{"detail": "/programs/acmecorp/" + h + "/detail"}})
+			items = append(items, obj{"id": "id-" + h, "status": obj{"value": status}, "webLinks": obj{"detail": "https://app.intigriti.com/auth/dashboard?redirect=/programs/acmecorp/" + h + "/detail"}})
 		case "ywh":
 			items = append(items, obj{"slug": h, "status": "V", "disabled": paused[h]})
 		}

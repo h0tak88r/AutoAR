@@ -129,3 +129,42 @@ func TestIntigritiBadToken(t *testing.T) {
 		t.Fatal("empty token should error")
 	}
 }
+
+// Intigriti gives the page of a program in several forms. Each has to lead to the
+// program: the last part of a login link is the same for all of them.
+func TestProgramURL(t *testing.T) {
+	const page = "https://app.intigriti.com/researcher/programs/acme/acmeprogram/detail"
+	for link, want := range map[string]string{
+		"/programs/acme/acmeprogram/detail":                                                             page,
+		"https://app.intigriti.com/auth/dashboard?redirect=/programs/acme/acmeprogram/detail":           page,
+		"https://app.intigriti.com/auth/dashboard?redirect=%2Fprograms%2Facme%2Facmeprogram%2Fdetail":   page,
+		"https://app.intigriti.com/auth/dashboard?x=1&redirect=/programs/acme/acmeprogram/detail?tab=1": page,
+		"/auth/dashboard?redirect=/programs/acme/acmeprogram/detail":                                    page,
+		"https://app.intigriti.com/programs/acme/acmeprogram/detail":                                    "https://app.intigriti.com/programs/acme/acmeprogram/detail",
+		"https://app.intigriti.com/auth/dashboard":                                                      "",
+		"": "",
+	} {
+		rec := gjson.Parse(`{"webLinks":{"detail":"` + link + `"}}`)
+		if got := programURL(rec); got != want {
+			t.Errorf("%s: %q, want %q", link, got, want)
+		}
+	}
+}
+
+// A program whose link cannot be read makes the list incomplete, so the sync removes nothing.
+func TestListReportsUnknownLinks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"maxCount":2,"records":[
+			{"id":"a","webLinks":{"detail":"https://app.intigriti.com/auth/dashboard?redirect=/programs/acme/a/detail"}},
+			{"id":"b","webLinks":{"detail":"https://app.intigriti.com/auth/dashboard"}}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	u, _ := url.Parse(srv.URL)
+	oB, oT := APIBase, Transport
+	APIBase, Transport = srv.URL, rewrite{u}
+	t.Cleanup(func() { APIBase, Transport = oB, oT })
+	list, err := List("tok")
+	if err == nil || len(list) != 1 || list[0].ID != "a" {
+		t.Fatalf("got %v, %v; want program a and an error", list, err)
+	}
+}
