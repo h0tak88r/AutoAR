@@ -12,7 +12,6 @@ package db
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -20,42 +19,25 @@ import (
 const privateScansSchema = `CREATE TABLE IF NOT EXISTS private_scans (
 	scan_id TEXT PRIMARY KEY,
 	set_by TEXT NOT NULL DEFAULT '',
-	set_at BIGINT NOT NULL DEFAULT 0
+	set_at BIGINT NOT NULL DEFAULT 0,
+	target TEXT NOT NULL DEFAULT ''
 )`
 
 // privateScanFindingsCond is true for a finding (alias f) that came from a
 // private scan. The table is tiny (a handful of private scans), so the
-// subquery is cheap on both backends.
+// subquery is cheap.
 const privateScanFindingsCond = `f.scan_id IN (SELECT scan_id FROM private_scans)`
 
-var (
-	privateReadyOn   DB
-	privateReadyOnce bool
-)
+var privateReady lazyTables
 
 func privateScansDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, errors.New("private scans: unsupported backend")
-	}
-	if !privateReadyOnce || privateReadyOn != dbInstance {
-		if err := c.exec(privateScansSchema); err != nil {
-			low := strings.ToLower(err.Error())
-			if !strings.Contains(low, "already exists") && !strings.Contains(low, "duplicate table") {
-				return nil, fmt.Errorf("private scans schema: %w", err)
-			}
+	return privateReady.open("private scans", []string{privateScansSchema}, func(c triageConn) error {
+		none := func(rowScanner) error { return nil }
+		if c.query(`SELECT target FROM private_scans WHERE scan_id = ''`, none) != nil { // from before 7.3
+			return c.exec(`ALTER TABLE private_scans ADD COLUMN target TEXT NOT NULL DEFAULT ''`)
 		}
-		privateReadyOn, privateReadyOnce = dbInstance, true
-	}
-	return c, nil
+		return nil
+	})
 }
 
 // SetScanPrivate marks a scan private (or shared again). It works before the
@@ -122,6 +104,35 @@ func PrivateScanIDs() (map[string]bool, error) {
 		}
 		out[id] = true
 		return nil
+	})
+	return out, err
+}
+
+// keepPrivateTargets writes down what the private scans were started on. It is called before
+// scans are deleted: what they found stays, and stays private.
+func keepPrivateTargets() error {
+	c, err := privateScansDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE private_scans SET target = scans.target FROM scans
+		WHERE scans.scan_id = private_scans.scan_id AND private_scans.target <> scans.target`)
+}
+
+// PrivateScanTargets returns what the private scans were started on, also those that were
+// deleted.
+func PrivateScanTargets() ([]string, error) {
+	c, err := privateScansDB()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	err = c.query(`SELECT target FROM scans WHERE scan_id IN (SELECT scan_id FROM private_scans)
+		UNION SELECT target FROM private_scans WHERE target <> ''`, func(r rowScanner) error {
+		var target string
+		err := r.Scan(&target)
+		out = append(out, target)
+		return err
 	})
 	return out, err
 }

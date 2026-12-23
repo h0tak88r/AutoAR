@@ -2,36 +2,11 @@ package api
 
 import (
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
-
-// withTestSQLite points the db package at a throwaway SQLite file and runs the
-// test from a temp dir (results land under ./new-results there).
-func withTestSQLite(t *testing.T) {
-	t.Helper()
-	dir := t.TempDir()
-	t.Chdir(dir)
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(dir, "scans.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	t.Setenv("AUTOAR_RESULTS_DIR", "")
-	s := &db.SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("sqlite Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("sqlite InitSchema: %v", err)
-	}
-	db.SetDB(s)
-	t.Cleanup(func() {
-		db.SetDB(nil)
-		s.Close()
-	})
-}
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -79,7 +54,7 @@ func TestClaimScanRunIsExclusive(t *testing.T) {
 // ScanIsActiveInMemory says inactive) while fn is still running. Resume must be
 // refused until that worker really exits, and must then work exactly once.
 func TestResumeRefusedWhileWorkerWindsDown(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	old := scanStopAckWait
 	scanStopAckWait = 50 * time.Millisecond
 	t.Cleanup(func() { scanStopAckWait = old })

@@ -25,6 +25,9 @@ import (
 func StartAPI() error {
 	fmt.Println("Starting AutoAR API Server...")
 
+	// Before .env is loaded: Go reads GOMEMLIMIT only from the real environment.
+	api.LimitMemory()
+
 	// Load .env file if it exists
 	if err := envloader.LoadEnv(); err != nil {
 		log.Printf("[WARN] Failed to load .env file: %v", err)
@@ -47,6 +50,10 @@ func StartAPI() error {
 		log.Printf("[INFO] API Logger initialized")
 	}
 
+	if err := db.CheckType(); err != nil { // .env can have set it
+		return err
+	}
+
 	// Initialize database if configured. DATABASE_URL is an accepted alias for
 	// DB_HOST (see postgres.go), so it must enable the same boot steps.
 	dbConfigured := os.Getenv("DB_HOST") != "" || os.Getenv("DATABASE_URL") != ""
@@ -55,7 +62,7 @@ func StartAPI() error {
 		if err := db.Wait(90 * time.Second); err != nil {
 			log.Printf("[WARN] Failed to initialize database: %v", err)
 		} else {
-			if err := db.InitSchema(); err != nil {
+			if err := db.EnsureSchema(); err != nil {
 				log.Printf("[WARN] Failed to initialize database schema: %v", err)
 			}
 		}
@@ -131,7 +138,7 @@ func StartAPI() error {
 	resumeMonitorsOnStartup()
 
 	// Port monitor scheduler: scans due port-monitor targets one at a time
-	// (both DB backends; targets and schedule live in the DB).
+	// (targets and schedule live in the DB).
 	api.StartPortMonitor()
 
 	// Finished scans go into Findings.
@@ -155,6 +162,15 @@ func StartAPI() error {
 	// findings into AutoAR. Does nothing while no engine is configured.
 	if dbConfigured {
 		api.StartHuntEngineBridge()
+
+		// The Assets page: routes and scripts from what the scans, the hunts and
+		// the proxy found, and the programs of the root domains.
+		api.StartAssetFill()
+
+		// The addresses of the live hosts, from DNS (disable: ASSET_ADDRESSES=off).
+		api.StartAssetAddresses()
+
+		api.StartFindingWriteups() // the reports of findings, one at a time
 	}
 	if os.Getenv("DB_HOST") != "" {
 		// Scheduled database backups to the private R2 bucket (no-op until
@@ -258,10 +274,6 @@ func StartAPI() error {
 
 		// "Remind me later" on findings: post due reminders to Discord daily.
 		api.StartFindingReminders()
-
-		// Findings the operator marked false positive are auto-removed after
-		// fp_auto_remove_days (default 1; set the setting to 0 to disable).
-		api.StartFalsePositiveCleanup()
 
 		// Scope autopilot: new in-scope assets (H1/BC/YWH) get AI-planned
 		// scans and an AI review of their results on Discord.

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // A scan's finding counter (scan list badge, Discord "scan complete") counts
@@ -14,18 +15,8 @@ import (
 // ({"items": [homepage]}) was counted.
 func TestScanFindingCounterSkipsRecon(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(dir, "count.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
 	t.Setenv("AUTOAR_RESULTS_DIR", filepath.Join(dir, "results"))
-	db.SetDB(nil)
-	t.Cleanup(func() { db.SetDB(nil) })
-	if err := db.Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Fatal(err)
-	}
 	const id = "count-1"
 	if err := db.CreateScan(&db.ScanRecord{ScanID: id, ScanType: "js", Target: "www.acme.com", Status: "running", StartedAt: time.Now()}); err != nil {
 		t.Fatal(err)

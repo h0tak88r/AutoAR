@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
@@ -157,5 +159,97 @@ func TestSettingsSaveFreeProvidersAndFallback(t *testing.T) {
 	}
 	if v, _ := db.GetSetting("AI_FALLBACK"); v != "" {
 		t.Fatalf("AI_FALLBACK not cleared: %q", v)
+	}
+}
+
+// TestAIKeys covers several keys for one provider: they are added and removed one by
+// one, shown masked, and Test asks each of them.
+func TestAIKeys(t *testing.T) {
+	setupUsersTestDB(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("ZHIPU_API_KEY", "")
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/settings", apiUpdateSettingsHandler)
+	r.GET("/api/ai/providers", apiAIProviders)
+	r.POST("/api/ai/keys", apiAIKeys)
+	send := func(path, body string, want int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)))
+		if w.Code != want {
+			t.Fatalf("%s %s: status %d, want %d: %s", path, body, w.Code, want, w.Body)
+		}
+		return w.Body.String()
+	}
+	saved := func(want string) {
+		t.Helper()
+		if v, err := db.GetSetting("ZHIPU_API_KEY"); err != nil || v != want || os.Getenv("ZHIPU_API_KEY") != want {
+			t.Fatalf("saved = %q (%v), want %q", v, err, want)
+		}
+	}
+
+	send("/api/ai/keys", `{"provider":"zai","add":" unit-key-aaaa "}`, 200)
+	if s := send("/api/ai/keys", `{"provider":"zai","add":"unit-key-bbbb,unit-key-aaaa\nunit-key-cccc"}`, 200); strings.Contains(s, "unit-key") {
+		t.Fatalf("the answer holds a key: %s", s)
+	}
+	saved("unit-key-aaaa,unit-key-bbbb,unit-key-cccc")
+	send("/api/ai/keys", `{"provider":"zai","add":"unit-key-bbbb"}`, 400)
+	send("/api/ai/keys", `{"provider":"zai","add":"sk-onesk-two"}`, 400)
+	send("/api/ai/keys", `{"provider":"zai","add":"unit-\u0000-key"}`, 400)
+	send("/api/ai/keys", `{"provider":"zai"}`, 400)
+	send("/api/ai/keys", `{"provider":"claudecode","add":"x"}`, 400)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/ai/providers", nil))
+	var got struct {
+		Providers []aiProviderView `json:"providers"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || strings.Contains(w.Body.String(), "unit-key") {
+		t.Fatalf("listing: %v, or it leaks a key", err)
+	}
+	for _, p := range got.Providers {
+		if p.ID == "zai" && (len(p.Keys) != 3 || p.Keys[1].Mask != "••••bbbb" || !p.Keys[0].InUse || p.Keys[1].InUse) {
+			t.Fatalf("keys = %+v", p.Keys)
+		}
+	}
+
+	send("/api/ai/keys", `{"provider":"zai","remove":2,"mask":"••••aaaa"}`, 409) // another key has this number now
+	send("/api/ai/keys", `{"provider":"zai","remove":4,"mask":"••••cccc"}`, 409)
+	send("/api/ai/keys", `{"provider":"zai","remove":2,"mask":"••••bbbb"}`, 200)
+	saved("unit-key-aaaa,unit-key-cccc")
+	send("/api/settings", `{"zai_key":"sk-one, sk-two"}`, 200)
+	saved("sk-one,sk-two")
+	if s := send("/api/settings", `{"zai_key":"sk-one,sk-twosk-three"}`, 200); !strings.Contains(s, "pasted together") {
+		t.Fatalf("answer = %s", s)
+	}
+	saved("sk-one,sk-two")
+	send("/api/ai/keys", `{"provider":"zai","remove":1,"mask":"••••-one"}`, 200)
+	send("/api/ai/keys", `{"provider":"zai","remove":1,"mask":"••••-two"}`, 200)
+	saved("")
+}
+
+func TestAITestAsksEveryKey(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if q.Header.Get("Authorization") != "Bearer unit-good" {
+			w.WriteHeader(http.StatusPaymentRequired)
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"pong"}}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	p, _ := brain.ProviderByID("zai")
+	p = p.WithEndpoint(srv.URL)
+	t.Setenv("ZHIPU_API_KEY", "unit-empty,unit-good")
+	res, err, keys := testKeys(t.Context(), p)
+	if err != nil || res.Reply != "pong" || len(keys) != 2 || keys[0].OK || !strings.Contains(keys[0].Error, "402") || !keys[1].OK {
+		t.Fatalf("%+v, %v, %+v", res, err, keys)
+	}
+	if v := aiKeys(p); v[0].Rest == nil || v[0].Rest.Kind != brain.NoCredit || !v[1].InUse {
+		t.Fatalf("keys = %+v", v)
+	}
+	t.Setenv("ZHIPU_API_KEY", "unit-good")
+	if _, err, keys := testKeys(t.Context(), p); err != nil || keys != nil {
+		t.Fatalf("one key: %v, %+v", err, keys)
 	}
 }

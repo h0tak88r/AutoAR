@@ -301,20 +301,25 @@ func cancelQueuedScan(scanID string) bool {
 	return ok
 }
 
-// waitForScanSlot blocks a queued scan until it gets a scan slot (true; the
-// row is then running and the caller holds the slot) or is cancelled or
-// deleted while it waits (false; nothing holds a slot).
-func waitForScanSlot(scanID, scanType string) bool {
+// joinScanQueue makes a scan that has no slot known as queued until leave is called;
+// ctx ends when the scan is cancelled while it waits.
+func joinScanQueue(scanID string) (ctx context.Context, leave func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	queuedScansMu.Lock()
 	queuedScans[scanID] = cancel
 	queuedScansMu.Unlock()
-	defer func() {
+	return ctx, func() {
 		queuedScansMu.Lock()
 		delete(queuedScans, scanID)
 		queuedScansMu.Unlock()
 		cancel()
-	}()
+	}
+}
+
+// waitForScanSlot blocks a queued scan until it gets a scan slot (true; the
+// row is then running and the caller holds the slot) or is cancelled or
+// deleted while it waits (false; nothing holds a slot).
+func waitForScanSlot(ctx context.Context, scanID, scanType string) bool {
 	log.Printf("[runner] scan %s (%s) queued: all %d scan slots are busy", scanID, scanType, scanSlots.Limit())
 
 	got := scanSlots.Acquire(ctx)
@@ -370,6 +375,12 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 		// were held in memory with no row — scan_detail said "not found", the
 		// lists and the deploy check could not see them, and a restart lost them.
 		holding = scanSlots.TryAcquire()
+		queue, leave := context.Background(), func() {}
+		if !holding {
+			// Before its row exists: who sees a queued scan can cancel it.
+			queue, leave = joinScanQueue(scanID)
+			defer leave()
+		}
 		if takeScanReplay(scanID) {
 			// A restart starts this scan again: reuse its row (scan_replay.go).
 			if !requeueReplayedScan(scanID, scanType, holding) {
@@ -385,10 +396,11 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 			}
 		}
 		if !holding {
-			if !waitForScanSlot(scanID, scanType) {
+			holding = waitForScanSlot(queue, scanID, scanType)
+			leave()
+			if !holding {
 				return
 			}
-			holding = true
 			startedAt = time.Now()
 		}
 	}

@@ -26,8 +26,8 @@ import (
 const (
 	defaultRPM = 40
 	maxRPM     = 45
-	// maxPages bounds a paginated answer (100 entries per page).
-	maxPages = 30
+	// maxPages stops an answer that never ends (100 entries per page). Some programs list more than 3,000 assets.
+	maxPages = 300
 )
 
 // Seams for tests.

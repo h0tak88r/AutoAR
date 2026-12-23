@@ -110,6 +110,11 @@ func runSubmissionsSync() bool {
 		submissionsState[p.key] = st
 		submissionsStateMu.Unlock()
 	}
+	if n, err := db.AnswerFindings(); err != nil {
+		log.Printf("[submissions] the answers did not reach the findings: %v", err)
+	} else if n > 0 {
+		log.Printf("[submissions] %d findings have a new answer of their platform", n)
+	}
 	submissionsStateMu.Lock()
 	submissionsLastRun = time.Now().UTC().Unix()
 	submissionsStateMu.Unlock()

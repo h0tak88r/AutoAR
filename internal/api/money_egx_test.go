@@ -128,7 +128,7 @@ func TestMoneyRepriceHoldings(t *testing.T) {
 }
 
 func TestMoneyRefreshEGXPricesEndToEnd(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	holdings := []MoneyHolding{
 		{Ticker: "ABUK", Shares: 100, Value: 7300, PnlEgp: -100, Weight: 83.5},
 		{Ticker: "ETEL", Shares: 10, Value: 1339, PnlEgp: 50, Weight: 15.3},
@@ -217,7 +217,7 @@ func TestMoneyRefreshEGXPricesEndToEnd(t *testing.T) {
 }
 
 func TestMoneyEGXNoHoldingsSkipsUpstream(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	calls := egxUpstream(t, nil, nil)
 	if err := saveMoneyJSON(moneyHoldingsKey, []MoneyHolding{{Ticker: "bad ticker!", Shares: 3, Value: 10}, {Ticker: "ABUK", Value: 5}}); err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func TestMoneyEGXNoHoldingsSkipsUpstream(t *testing.T) {
 }
 
 func TestMoneyThndrValueCarriesCash(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, tc := range []struct {
 		name               string
 		balance, old, next float64
@@ -255,7 +255,7 @@ func TestMoneyThndrValueCarriesCash(t *testing.T) {
 // When the Thndr balance cannot be updated, the repriced holdings must not
 // stay behind: the next refresh would treat the price move as cash.
 func TestMoneyEGXAccountFailureRestoresHoldings(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	holdings := []MoneyHolding{{Ticker: "ABUK", Shares: 100, Value: 7300, PnlEgp: -100, Weight: 100}}
 	if err := saveMoneyJSON(moneyHoldingsKey, holdings); err != nil {
 		t.Fatal(err)

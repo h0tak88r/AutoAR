@@ -109,6 +109,7 @@ type Provider struct {
 	modelsURL string            // OpenAI-style GET /models listing ("" = unsupported)
 	headers   map[string]string // extra request headers
 	model     string            // asked for instead of the setting (WithModel)
+	key       string            // used instead of the saved ones (WithKey)
 	maxOutput int               // ceiling for max_tokens (0 = never send max_tokens)
 	jsonMode  bool              // accepts response_format {"type":"json_object"}
 	tools     bool              // native function calling (OpenAI "tools")
@@ -289,9 +290,6 @@ func NormalizeFallback(list string) (string, error) {
 	return strings.Join(ids, ","), nil
 }
 
-// Key returns the provider's configured API key ("" when unset).
-func (p Provider) Key() string { return strings.TrimSpace(os.Getenv(p.KeyEnv)) }
-
 // Model returns the configured model override, or the provider default.
 func (p Provider) Model() string {
 	if p.model != "" {
@@ -463,11 +461,20 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 	// One retry on transient upstream trouble (rate limit / overloaded), which
 	// DeepSeek in particular returns under load.
 	var raw []byte
+	others := len(p.Keys()) - 1
 	for attempt := 0; ; attempt++ {
 		var status int
 		raw, status, err = p.post(ctx, endpoint, key, body)
 		if err == nil {
+			p.worked(key)
 			break
+		}
+		if rest, ok := refusal(status, err); ok {
+			if next := p.Refused(key, rest); next != "" && others > 0 {
+				key, attempt = next, -1
+				others--
+				continue
+			}
 		}
 		// A model that does not take native tools answers 400/422: remember it
 		// and resend once with the prompt's text protocol instead.

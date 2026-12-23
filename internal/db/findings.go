@@ -72,9 +72,25 @@ type Finding struct {
 
 	AI *FindingAI `json:"ai,omitempty"` // nil = nobody judged it
 
+	// The columns Status and Report of the Findings page (finding_state.go), one of
+	// BugStatuses and one of ReportStates. Computed on every read.
+	BugStatus    string `json:"bug_status,omitempty"`
+	ReportState  string `json:"report_state,omitempty"`
+	BugStatusSet bool   `json:"-"` // said in that column, not read from the old fields
+
+	// The hunt that found it (finding_finders.go). HuntCheck: its own check of the proof,
+	// verified, not_verified or "".
+	HuntID    int64  `json:"hunt_id,omitempty"`
+	HuntName  string `json:"hunt_name,omitempty"`
+	HuntCheck string `json:"hunt_check,omitempty"`
+	// Short is the start of what was found, in one line; not stored.
+	Short string `json:"short,omitempty"`
+
 	// Collab is the platform status, bounty and collaborators' split
 	// (finding_collab), attached by the API layer; nil = none set.
 	Collab *FindingCollab `json:"collab,omitempty"`
+	// Comments is how many it has, attached by the API layer.
+	Comments int `json:"comments,omitempty"`
 }
 
 // FindingAI is the stored judgement of a finding (its ai_triage row, joined on
@@ -123,13 +139,19 @@ type FindingFilter struct {
 	Target string
 
 	// Q is free text matched against every text field of the finding and its
-	// AI review (see findingSearchHaystack) — title, host, program, notes,
+	// AI review (see findings_search.go) — title, host, program, notes,
 	// scan id, the model's reason, the drafted report, and the rest. Raw
 	// scanner evidence is excluded; it is mostly random tokens that short
 	// queries match by accident. Whitespace separates terms and all of them
 	// must appear, each one in any field.
 	Q    string
 	FKey string // exact scan key (Discord deep links carry it)
+
+	BugStatus   []string // any of BugStatuses: the column Status
+	ReportState []string // any of ReportStates: the column Report
+	Finder      string   // hunts, hunt:<id>, scans, reports or manual
+	GroupBy     string   // with GroupKey: only one group of ListFindingGroups
+	GroupKey    string
 
 	Sort string // a column of findingSorts, "-" in front = descending; "" = newest activity first
 
@@ -147,7 +169,7 @@ type FindingFilter struct {
 	ExcludePrivate bool
 }
 
-const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.owner, f.reproduction_count`
+const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.severity, f.cvss, f.source, f.status, f.report_ref, f.poc_ref, f.notes, f.report_md, f.first_seen, f.updated_at, f.fkey, f.scan_id, f.module, f.template_id, f.matched_at, f.last_seen, f.program_match, f.remind_at, f.owner, f.reproduction_count, f.bug_status, f.hunt_id, f.hunt_name, f.hunt_check`
 
 // The stored judgement joined onto a finding. ai_triage is created alongside
 // findings (see findingDB) so the join never meets a missing table.
@@ -155,9 +177,9 @@ const findingAICols = `COALESCE(t.id, ''), COALESCE(t.verdict, ''), COALESCE(t.c
 	COALESCE(t.reason, ''), COALESCE(t.status, ''), COALESCE(t.error, ''), COALESCE(t.reportable, 0), COALESCE(t.scope, ''),
 	COALESCE(t.scope_program, ''), COALESCE(t.human_verdict, ''), COALESCE(t.notified_at, 0), COALESCE(t.notify_note, ''),
 	COALESCE(t.provider, ''), COALESCE(t.model, ''), COALESCE(t.replay_status, 0), COALESCE(t.updated_at, 0),
-	CASE WHEN COALESCE(t.report_md, '') = '' THEN 0 ELSE 1 END`
+	CASE WHEN COALESCE(t.report_md, '') = '' THEN 0 ELSE 1 END, ` + findingBugStatusExpr + `, ` + findingReportStateExpr
 
-const findingFrom = ` FROM findings f LEFT JOIN ai_triage t ON f.fkey <> '' AND t.id = f.fkey `
+const findingFrom = ` FROM findings f LEFT JOIN ai_triage t ON f.fkey <> '' AND t.id = f.fkey LEFT JOIN finding_collab c ON c.finding_id = f.id LEFT JOIN finding_writeups w ON w.finding_id = f.id `
 
 // findingEffectiveVerdict is one verdict per finding, the operator first:
 // an explicit label (human_verdict); else what the workflow status says — a
@@ -192,7 +214,7 @@ const closedStatusList = `'rejected','dup','wontfix','fixed'`
 // findingAIErrorCond is an untouched finding whose AI review failed.
 const findingAIErrorCond = `f.status = 'discovered' AND t.status = 'error' AND COALESCE(t.human_verdict, '') = ''`
 
-// FindingStages are the four labels the Findings page puts on every finding —
+// FindingStages are the four labels AutoAR puts on every finding for scripts and the MCP tools —
 // one each, in display order. The top filter bar, the counts and the row pill
 // all use the same vocabulary (see findingStageExpr). Four and only four: a
 // finding is either unjudged, worth filing, filed, or not worth filing.
@@ -260,106 +282,54 @@ var findingSchema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_findings_updated ON findings(updated_at)`,
 }
 
-var (
-	findingReadyOn   DB
-	findingReadyOnce bool
-)
+var findingReady lazyTables
 
-// sqlite has no BIGSERIAL: INTEGER PRIMARY KEY autoincrements equivalently.
-var findingSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS findings (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		title TEXT NOT NULL,
-		cve TEXT NOT NULL DEFAULT '',
-		host TEXT NOT NULL DEFAULT '',
-		program TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		severity TEXT NOT NULL DEFAULT '',
-		cvss REAL NOT NULL DEFAULT 0,
-		source TEXT NOT NULL DEFAULT '',
-		status TEXT NOT NULL DEFAULT 'discovered',
-		report_ref TEXT NOT NULL DEFAULT '',
-		poc_ref TEXT NOT NULL DEFAULT '',
-		notes TEXT NOT NULL DEFAULT '',
-		report_md TEXT NOT NULL DEFAULT '',
-		first_seen BIGINT NOT NULL DEFAULT 0,
-		updated_at BIGINT NOT NULL DEFAULT 0,
-		fkey TEXT NOT NULL DEFAULT '',
-		scan_id TEXT NOT NULL DEFAULT '',
-		module TEXT NOT NULL DEFAULT '',
-		template_id TEXT NOT NULL DEFAULT '',
-		matched_at TEXT NOT NULL DEFAULT '',
-		evidence TEXT NOT NULL DEFAULT '',
-		last_seen BIGINT NOT NULL DEFAULT 0,
-		remind_at BIGINT NOT NULL DEFAULT 0,
-		reproduction_count BIGINT NOT NULL DEFAULT 0
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_findings_status ON findings(status)`,
-	`CREATE INDEX IF NOT EXISTS idx_findings_updated ON findings(updated_at)`,
-}
-
-func findingsMigrate(c triageConn) {
-	// CREATE TABLE IF NOT EXISTS does not extend an existing findings table;
-	// "already exists" errors on re-runs are expected and ignored.
-	_ = c.exec(`ALTER TABLE findings ADD COLUMN report_md TEXT NOT NULL DEFAULT ''`)
+func findingsMigrate(c triageConn) error {
+	// CREATE TABLE IF NOT EXISTS does not extend an existing findings table.
+	columns := []string{`report_md TEXT NOT NULL DEFAULT ''`}
 	for _, col := range []string{"fkey", "scan_id", "module", "template_id", "matched_at", "evidence", "program_match", "poc_ref"} {
-		_ = c.exec(`ALTER TABLE findings ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`)
+		columns = append(columns, col+` TEXT NOT NULL DEFAULT ''`)
 	}
-	_ = c.exec(`ALTER TABLE findings ADD COLUMN last_seen BIGINT NOT NULL DEFAULT 0`)
-	_ = c.exec(`ALTER TABLE findings ADD COLUMN remind_at BIGINT NOT NULL DEFAULT 0`)
-	_ = c.exec(`ALTER TABLE findings ADD COLUMN owner TEXT NOT NULL DEFAULT ''`)
-	_ = c.exec(`ALTER TABLE findings ADD COLUMN reproduction_count BIGINT NOT NULL DEFAULT 0`)
+	if err := addColumns(c, "findings", append(columns,
+		`last_seen BIGINT NOT NULL DEFAULT 0`,
+		`remind_at BIGINT NOT NULL DEFAULT 0`,
+		`owner TEXT NOT NULL DEFAULT ''`,
+		`reproduction_count BIGINT NOT NULL DEFAULT 0`,
+		`bug_status TEXT NOT NULL DEFAULT ''`,
+		`hunt_id BIGINT NOT NULL DEFAULT 0`,
+		`hunt_name TEXT NOT NULL DEFAULT ''`,
+		`hunt_check TEXT NOT NULL DEFAULT ''`)...); err != nil {
+		return err
+	}
+	fillFindingHunts(c)
 	// One finding per scanner hit; manual findings (fkey '') are exempt.
 	_ = c.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_findings_fkey ON findings(fkey) WHERE fkey <> ''`)
 	_ = c.exec(`CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id)`)
 	// Member reads filter on it, so it must exist before the first one.
 	_ = c.exec(privateScansSchema)
+	// Every read joins the platform's answer.
+	for _, q := range append(findingCollabSchema, findingWriteupSchema...) {
+		_ = c.exec(q)
+	}
+	return nil
 }
 
 func findingDB() (triageConn, []string, error) {
-	if err := Init(); err != nil {
-		return nil, nil, err
-	}
-	_, isPG := dbInstance.(*PostgresDB)
-	schema := findingSchema
-	if !isPG {
-		schema = findingSchemaSQLite
-	}
-	if !findingReadyOnce || findingReadyOn != dbInstance {
-		var c triageConn
-		switch d := dbInstance.(type) {
-		case *PostgresDB:
-			c = pgTriage{p: d}
-		case *SQLiteDB:
-			c = sqliteTriage{s: d}
-		default:
-			return nil, nil, errors.New("findings: unsupported backend")
+	c, err := findingReady.open("findings", findingSchema, func(c triageConn) error {
+		if err := findingsMigrate(c); err != nil {
+			return err
 		}
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, nil, fmt.Errorf("findings schema: %w", err)
-			}
-		}
-		findingsMigrate(c)
 		// The AI-review table is joined on every read.
 		if _, err := triageDB(); err != nil {
-			return nil, nil, fmt.Errorf("findings: ai_triage: %w", err)
+			return err
 		}
-		if isPG {
-			// Off the request path: the first build on a large table takes
-			// tens of seconds.
-			startFindingSearchIndexBuild(c)
-			startFindingRecencyIndexBuild(c)
-		}
-		findingReadyOn, findingReadyOnce = dbInstance, true
-	}
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		return pgTriage{p: d}, schema, nil
-	case *SQLiteDB:
-		return sqliteTriage{s: d}, schema, nil
-	}
-	return nil, nil, errors.New("findings: unsupported backend")
+		// Off the request path: the first build on a large table takes
+		// tens of seconds.
+		startFindingSearchIndexBuild(c)
+		startFindingRecencyIndexBuild(c)
+		return nil
+	})
+	return c, findingSchema, err
 }
 
 var ValidFindingStatuses = map[string]bool{
@@ -388,16 +358,15 @@ func CreateFinding(f *Finding) error {
 	if f.Status == "" || !ValidFindingStatuses[f.Status] {
 		f.Status = "discovered"
 	}
-	// RETURNING id works as a result query on both Postgres and modernc SQLite.
 	if f.LastSeen == 0 {
 		f.LastSeen = f.FirstSeen
 	}
 	return c.query(`INSERT INTO findings (title, cve, host, program, platform, severity, cvss, source, status, report_ref, notes, first_seen, updated_at,
-		fkey, scan_id, module, template_id, matched_at, evidence, last_seen, program_match)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, func(r rowScanner) error {
+		fkey, scan_id, module, template_id, matched_at, evidence, last_seen, program_match, hunt_id, hunt_name, hunt_check)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`, func(r rowScanner) error {
 		return r.Scan(&f.ID)
 	}, f.Title, f.CVE, f.Host, f.Program, f.Platform, f.Severity, f.CVSS, f.Source, f.Status, f.ReportRef, f.Notes, f.FirstSeen, f.UpdatedAt,
-		f.FKey, f.ScanID, f.Module, f.TemplateID, f.MatchedAt, clipText(f.Evidence, MaxFindingEvidence), f.LastSeen, f.ProgramMatch)
+		f.FKey, f.ScanID, f.Module, f.TemplateID, f.MatchedAt, clipText(f.Evidence, MaxFindingEvidence), f.LastSeen, f.ProgramMatch, f.HuntID, f.HuntName, f.HuntCheck)
 }
 
 // UpdateFindingStatus transitions a finding and stamps updated_at.
@@ -422,11 +391,16 @@ func UpdateFindingStatus(id int64, status, reportRef, notes string) error {
 	if err != nil {
 		return err
 	}
-	return c.exec(`UPDATE findings SET status = ?,
+	// bug_status goes: what is said the old way is read the old way.
+	err = c.exec(`UPDATE findings SET status = ?, bug_status = '',
 		report_ref = CASE WHEN ? <> '' THEN ? ELSE report_ref END,
 		notes = CASE WHEN ? <> '' THEN ? ELSE notes END,
 		updated_at = ? WHERE id = ?`,
 		status, reportRef, reportRef, notes, notes, time.Now().UTC().Unix(), id)
+	if err == nil && reportRef != "" {
+		reportLinked(id)
+	}
+	return err
 }
 
 // ErrFindingNotFound is returned for unknown ids.
@@ -458,18 +432,10 @@ func GetFinding(id int64) (*Finding, error) {
 
 // ListFindings returns filtered rows (newest activity first, or by f.Sort) plus the total.
 func ListFindings(f FindingFilter) ([]*Finding, int, error) {
-	c, _, err := findingDB()
-	if err != nil {
-		return nil, 0, err
-	}
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 100
 	}
-	plan, err := resolveSearchPlan(c, isPostgres(), f.Q)
-	if err != nil {
-		return nil, 0, err
-	}
-	wsql, args, err := findingWhere(f, plan)
+	c, wsql, args, err := findingQuery(f)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -599,6 +565,37 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 	case f.RemindSet:
 		add("f.remind_at > 0")
 	}
+	for _, in := range []struct {
+		expr        string
+		chosen, all []string
+		name        string
+	}{{findingBugStatusExpr, f.BugStatus, BugStatuses, "bug_status"}, {findingReportStateExpr, f.ReportState, ReportStates, "report_state"}} {
+		if len(in.chosen) == 0 {
+			continue
+		}
+		marks, vals := make([]string, len(in.chosen)), make([]any, len(in.chosen))
+		for i, v := range in.chosen {
+			if !slices.Contains(in.all, v) {
+				return "", nil, fmt.Errorf("unknown %s %q", in.name, v)
+			}
+			marks[i], vals[i] = "?", v
+		}
+		add("("+in.expr+") IN ("+strings.Join(marks, ",")+")", vals...)
+	}
+	if f.Finder != "" {
+		cond, vals, err := findingFinderCond(f.Finder)
+		if err != nil {
+			return "", nil, err
+		}
+		add(cond, vals...)
+	}
+	if f.GroupBy != "" {
+		key, ok := findingGroupKeys[f.GroupBy]
+		if !ok {
+			return "", nil, fmt.Errorf("unknown group %q", f.GroupBy)
+		}
+		add("("+key+") = ?", f.GroupKey)
+	}
 	if f.Severity != "" {
 		add(findingSeverityExpr+` = ?`, strings.ToLower(f.Severity))
 	}
@@ -632,12 +629,13 @@ func scanFinding(r rowScanner, detail bool) (*Finding, error) {
 	var ai FindingAI
 	var aiID string
 	var reportable, hasReport int64
+	var bugStatus string
 	dest := []any{&f.ID, &f.Title, &f.CVE, &f.Host, &f.Program, &f.Platform,
 		&f.Severity, &f.CVSS, &f.Source, &f.Status, &f.ReportRef, &f.PocRef, &f.Notes, &f.ReportMD,
 		&f.FirstSeen, &f.UpdatedAt, &f.FKey, &f.ScanID, &f.Module, &f.TemplateID, &f.MatchedAt, &f.LastSeen,
-		&f.ProgramMatch, &f.RemindAt, &f.Owner, &f.ReproductionCount, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
+		&f.ProgramMatch, &f.RemindAt, &f.Owner, &f.ReproductionCount, &bugStatus, &f.HuntID, &f.HuntName, &f.HuntCheck, &aiID, &ai.Verdict, &ai.Confidence, &ai.Severity, &ai.Reason, &ai.Status, &ai.Error, &reportable,
 		&ai.Scope, &ai.ScopeProgram, &ai.HumanVerdict, &ai.NotifiedAt, &ai.NotifyNote, &ai.Provider, &ai.Model,
-		&ai.ReplayStatus, &ai.UpdatedAt, &hasReport}
+		&ai.ReplayStatus, &ai.UpdatedAt, &hasReport, &f.BugStatus, &f.ReportState}
 	if detail {
 		dest = append(dest, &f.Evidence, &ai.ReportMD)
 	}
@@ -648,6 +646,7 @@ func scanFinding(r rowScanner, detail bool) (*Finding, error) {
 		ai.Reportable, ai.HasReport = reportable == 1, hasReport == 1
 		f.AI = &ai
 	}
+	f.BugStatusSet, f.Short = bugStatus != "", findingShort(&f)
 	return &f, nil
 }
 
@@ -676,23 +675,14 @@ var hostPortSchema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_host_ports_port ON host_ports(port)`,
 }
 
-var hostPortReadyOnce bool
+var hostPortReady lazyTables
 
 func ensureHostPorts() error {
-	c, _, err := findingDB()
-	if err != nil {
+	if _, _, err := findingDB(); err != nil {
 		return err
 	}
-	if hostPortReadyOnce {
-		return nil
-	}
-	for _, q := range hostPortSchema {
-		if err := c.exec(q); err != nil {
-			return fmt.Errorf("host_ports schema: %w", err)
-		}
-	}
-	hostPortReadyOnce = true
-	return nil
+	_, err := hostPortReady.open("host_ports", hostPortSchema)
+	return err
 }
 
 // UpsertHostPort records an open port, refreshing last_seen.
@@ -707,10 +697,16 @@ func UpsertHostPort(host string, port int, protocol string, now int64) error {
 	if err != nil {
 		return err
 	}
-	return c.exec(`INSERT INTO host_ports (host, port, protocol, first_seen, last_seen)
+	if err := c.exec(`INSERT INTO host_ports (host, port, protocol, first_seen, last_seen)
 		VALUES (?,?,?,?,?)
-		ON CONFLICT (host, port) DO UPDATE SET last_seen = excluded.last_seen`,
-		host, port, protocol, now, now)
+		ON CONFLICT (host, port) DO UPDATE SET last_seen = excluded.last_seen WHERE excluded.last_seen > host_ports.last_seen`,
+		host, port, protocol, now, now); err != nil {
+		return err
+	}
+	if assetIP(host) != "" {
+		return SaveAddresses(map[string][]string{"": {host}}, now)
+	}
+	return nil
 }
 
 // ListHostPorts queries the port surface (newest last_seen first).
@@ -764,8 +760,11 @@ func UpdateFindingReport(id int64, reportMD string) error {
 	if err != nil {
 		return err
 	}
-	return c.exec(`UPDATE findings SET report_md = ?, updated_at = ? WHERE id = ?`,
-		clipText(reportMD, 100000), time.Now().UTC().Unix(), id)
+	if err := c.exec(`UPDATE findings SET report_md = ?, updated_at = ? WHERE id = ?`,
+		clipText(reportMD, MaxFindingReport), time.Now().UTC().Unix(), id); err != nil {
+		return err
+	}
+	return reportChanged(c, id)
 }
 
 // clipText cuts s to at most n bytes, never in the middle of a UTF-8

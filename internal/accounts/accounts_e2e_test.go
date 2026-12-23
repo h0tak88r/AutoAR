@@ -1,27 +1,19 @@
 package accounts
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // TestMultiAccountEndToEnd exercises the real DB CRUD path + the For() merge and
-// legacy-env fallback against a throwaway SQLite database.
+// legacy-env fallback against a database of its own.
 func TestMultiAccountEndToEnd(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "acct_test.db")
-	t.Setenv("AUTOAR_SILENT", "true")
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", dbPath)
+	dbtest.Open(t)
 	// Ensure a clean env for the platform under test.
 	t.Setenv("H1_USERNAME", "")
 	t.Setenv("H1_TOKEN", "")
-
-	if err := db.EnsureSchema(); err != nil {
-		t.Fatalf("EnsureSchema: %v", err)
-	}
 
 	// Insert two H1 accounts.
 	if _, err := db.UpsertBBPAccount(db.BBPAccount{Platform: "h1", Label: "main", Username: "u1", Token: "TOK1", Enabled: true}); err != nil {
@@ -79,6 +71,4 @@ func TestMultiAccountEndToEnd(t *testing.T) {
 	if got := For("immunefi"); len(got) != 1 {
 		t.Fatalf("For(immunefi) = %d; want 1", len(got))
 	}
-
-	_ = os.Remove(dbPath)
 }

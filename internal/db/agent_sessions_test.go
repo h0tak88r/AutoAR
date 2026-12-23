@@ -3,7 +3,7 @@ package db
 import "testing"
 
 func TestDeleteAllAgentSessions(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 
 	// Two separate conversations, each with a couple of turns.
 	for _, sid := range []string{"sA", "sB"} {

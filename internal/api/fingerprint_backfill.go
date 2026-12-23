@@ -51,11 +51,15 @@ var (
 	fpOnce  sync.Once
 )
 
-func fingerprintBackfillEnabled() bool {
-	if v, _ := db.GetSetting("FINGERPRINT_BACKFILL"); strings.EqualFold(strings.TrimSpace(v), "off") {
+func fingerprintBackfillEnabled() bool { return passEnabled("FINGERPRINT_BACKFILL") }
+
+// passEnabled reports whether a background pass runs: its switch is not "off", neither in the
+// settings nor in the environment.
+func passEnabled(name string) bool {
+	if v, _ := db.GetSetting(name); strings.EqualFold(strings.TrimSpace(v), "off") {
 		return false
 	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("FINGERPRINT_BACKFILL")), "off")
+	return !strings.EqualFold(strings.TrimSpace(os.Getenv(name)), "off")
 }
 
 func fpIntSetting(key string, def, min, max int) int {

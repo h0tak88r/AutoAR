@@ -130,3 +130,29 @@ test('uiPrompt: submit resolves the text, Escape and Cancel resolve null, values
   s.win.uiPrompt('y', { type: 'javascript' });
   assert.ok(s.getOverlay().innerHTML.includes('type="text"'), 'unknown types fall back to text');
 });
+
+test('Escape closes an open dialog as its Cancel does', () => {
+  const s = setup();
+  let closed = 0;
+  const wizard = { style: { display: 'flex' }, querySelector: (sel) => (sel.includes('[onclick^="close"]') ? { click() { closed++; } } : null) };
+  s.doc.getElementById = (id) => (id === 'launch-wizard-modal' ? wizard : null);
+  s.listeners.keydown({ key: 'a' });
+  assert.equal(closed, 0);
+  s.listeners.keydown({ key: 'Escape' });
+  assert.equal(closed, 1);
+  wizard.style.display = 'none';
+  s.listeners.keydown({ key: 'Escape' });
+  assert.equal(closed, 1, 'a closed dialog stays as it is');
+});
+
+test('every dialog that Escape closes has a Cancel to press', () => {
+  const read = (rel) => fs.readFileSync(path.join(repoRoot, 'internal/api/ui', rel), 'utf8');
+  const html = read('index.html');
+  const ids = read('pages/ui-helpers.js').match(/const DIALOGS = \[(.*?)\]/)[1].match(/[\w-]+/g);
+  for (const id of ids.filter((v) => v !== 'bxss-modal-overlay')) {
+    const from = html.indexOf(`id="${id}"`);
+    assert.ok(from > 0, `${id} is in index.html`);
+    assert.match(html.slice(from, html.indexOf('<!--', from)), /onclick="close\w+\(\)"/, id);
+  }
+  assert.match(read('pages/blind-xss.js'), /id="bxss-modal-cancel"/);
+});

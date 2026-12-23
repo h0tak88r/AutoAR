@@ -9,7 +9,7 @@ import (
 )
 
 func TestFetchBCProgramsWithAPIToken(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	tok := "Token " + strings.Repeat("p", 12) + ":" + strings.Repeat("q", 24)
 	oL, oS := bcListEngagements, bcEngagementScope
 	t.Cleanup(func() { bcListEngagements, bcEngagementScope = oL, oS })

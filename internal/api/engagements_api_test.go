@@ -38,7 +38,7 @@ func engagementList(t *testing.T, r *gin.Engine) []map[string]any {
 // Programs the agents tested and the board's engagement cards make one list:
 // a program with a card shows on its card's row, one without still gets a row.
 func TestEngagementsJoinCardsAndCoverage(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedCoverage(t) // h1|acme: three cells
 	name, plat, url := "Beta corp", "ywh", "https://yeswehack.com/programs/beta-bbp"
 	beta, err := taskCreate(taskPatch{Name: &name, Platform: &plat, ProgramURL: &url})
@@ -130,7 +130,7 @@ func TestEngagementsJoinCardsAndCoverage(t *testing.T) {
 // returns the card, its checklist and the coverage still open; add_step,
 // note and check take the id or platform|program.
 func TestMCPTasksContinueAnEngagement(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedCoverage(t)
 	text := func(res map[string]any) string {
 		content, _ := res["content"].([]map[string]any)
@@ -202,7 +202,7 @@ func TestMCPTasksContinueAnEngagement(t *testing.T) {
 // Remove deletes the card and the program's cells (all spellings) but no other
 // program's.
 func TestEngagementRemoveAndPlatformlessFold(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seedCoverage(t) // h1|acme: three cells
 	for _, c := range []db.HuntCoverage{
 		{Host: "www.acme-corp.com", Class: "xss", Result: db.CoverageClean, Program: "acme"},                   // no platform
@@ -262,7 +262,7 @@ func TestEngagementRemoveAndPlatformlessFold(t *testing.T) {
 // The list sends a summary of each card (counts, no checklist, notes or
 // findings); GET /api/engagements/card sends the whole card.
 func TestEngagementListIsLightAndCardLoadsWhole(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	name, plat := "Gamma", "h1"
 	e, err := taskCreate(taskPatch{Name: &name, Platform: &plat})
 	if err != nil {

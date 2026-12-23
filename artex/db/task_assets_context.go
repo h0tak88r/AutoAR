@@ -80,8 +80,9 @@ tested AS (
 // from an earlier run, so an ip/cidr/domain rule alone must never surface
 // another company's assets in this task's asset library.
 //
-// Assets of these tasks that AutoAR told about belong to them too: a wildcard below a
-// registrable domain (*.eu.example.com) has no scope row that matches the names under it.
+// A wildcard below a registrable domain (*.eu.example.com) has the scope row of the name
+// eu.example.com. What the agents recorded below such a name belongs to the task too, and so
+// does what AutoAR told about.
 const scopeTargetCTE = `
 context_tasks AS (
   SELECT t.id AS task_id
@@ -131,7 +132,8 @@ scope_matches AS (
   UNION
   SELECT a.id, a.company_id
   FROM context_tasks ctx JOIN task_asset_links k ON k.task_id=ctx.task_id JOIN assets a ON a.id=k.asset_id
-  WHERE a.extra ? 'autoar'
+  WHERE a.extra ? 'autoar' OR EXISTS (SELECT 1 FROM scope_rows ts
+    WHERE ts.kind='subdomain' AND right(a.domain, length(ts.domain)+1) = '.'||ts.domain)
 ),
 target AS (
   SELECT a.id

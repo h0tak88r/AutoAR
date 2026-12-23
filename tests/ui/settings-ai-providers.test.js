@@ -101,6 +101,31 @@ test('the Claude Code row takes a setup-token token and says it is admin only', 
   assert.match(source, /claudecode: 'claude_code_model'/);
 });
 
+test('several keys: which is in use, why one rests, and a button to remove each', async () => {
+  const row = { id: 'commandcode', name: 'Command Code', key_set: true, model: 'm', default_model: 'm', keys: [
+    { n: 1, mask: '••••aaaa', in_use: false, rest: { kind: 'credit', reason: 'HTTP 402 <b>', until: '2099-01-01T10:20:00Z' } },
+    { n: 2, mask: '••••bbbb', in_use: true },
+    { n: 3, mask: '••••cccc', in_use: false },
+  ] };
+  const html = await renderPanel({ ...providers, providers: [row] });
+  assert.match(html, /title="HTTP 402 &lt;b&gt;">1\. ••••aaaa <em>no credit until [^<]+<\/em>/);
+  assert.match(html, />2\. ••••bbbb <em>in use<\/em>/);
+  assert.match(html, />3\. ••••cccc<button/);
+  assert.equal((html.match(/data-ai-remove-key="commandcode"/g) || []).length, 3);
+  assert.match(html, /placeholder="Add another key"/);
+  const one = await renderPanel({ ...providers, providers: [{ ...row, keys: [{ n: 1, mask: '••••aaaa', in_use: true }] }] });
+  assert.match(one, />••••aaaa<button/, 'a single key has no number and no state');
+});
+
+test('Test says which of several keys does not work', async () => {
+  const result = { name: 'OpenRouter', model: 'free', latency_ms: 5, reply: 'pong' };
+  const keys = [{ n: 1, ok: false, error: 'no credit' }, { n: 2, ok: true }];
+  assert.equal((await renderPanel(providers, { ok: true, result, keys })).toast,
+    'warning | OpenRouter works | 1 of 2 keys work. free replied in 5 ms: "pong". Key 1: no credit.');
+  assert.equal((await renderPanel(providers, { ok: false, result, error: 'no credit', keys: [keys[0], { n: 2, ok: false, error: 'refused' }] })).toast,
+    'error | OpenRouter failed | 0 of 2 keys work. Key 1: no credit. Key 2: refused.');
+});
+
 test('the hunt models show the default as a placeholder and a changed one as text', async () => {
   const html = await renderPanel();
   assert.match(html, /id="ai-hunt_planner_model"[^>]*value="" placeholder="claude-opus-5-6"/);

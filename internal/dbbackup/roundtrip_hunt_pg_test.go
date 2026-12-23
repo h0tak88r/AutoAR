@@ -2,29 +2,18 @@ package dbbackup
 
 import (
 	"context"
-	"os"
-	"os/exec"
 	"testing"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db/pgtest"
 	"github.com/jackc/pgx/v5"
 )
 
 // The two databases of one job against a real server: each backup goes back
-// into the database it came from. AUTOAR_TEST_PG_URL and
-// AUTOAR_TEST_HUNT_PG_URL name two scratch databases; see roundtrip_pg_test.go.
+// into the database it came from.
 func TestRealPostgresRoundTripOfBothDatabases(t *testing.T) {
-	mainURL, huntURL := os.Getenv("AUTOAR_TEST_PG_URL"), os.Getenv("AUTOAR_TEST_HUNT_PG_URL")
-	if mainURL == "" || huntURL == "" {
-		t.Skip("set AUTOAR_TEST_PG_URL and AUTOAR_TEST_HUNT_PG_URL to two scratch databases to run this test")
-	}
-	for _, tool := range []string{"pg_dump", "pg_restore"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not on PATH", tool)
-		}
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", mainURL)
+	huntURL, mainURL := pgtest.New(t, nil), pgtest.New(t, nil) // the last one is AutoAR's
+	needPGTools(t)
 	t.Setenv(HuntDSNEnv, huntURL)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -35,10 +24,7 @@ func TestRealPostgresRoundTripOfBothDatabases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
-		t.Cleanup(func() {
-			_, _ = c.Exec(context.Background(), `DROP TABLE IF EXISTS dbbackup_pair`)
-			_ = c.Close(context.Background())
-		})
+		t.Cleanup(func() { c.Close(context.Background()) })
 		return c
 	}
 	set := func(c *pgx.Conn, v string) {

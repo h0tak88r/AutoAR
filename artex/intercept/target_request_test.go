@@ -380,7 +380,7 @@ func TestMergedRequestSettledWhenCreatorLeaves(t *testing.T) {
 		t.Fatalf("merged row = %+v, %v; want the rule and the target on one row", detail, err)
 	}
 	if !strings.Contains(detail.Reason, "rule requires approval") || !strings.Contains(detail.Reason, "app.example.com:443") ||
-		!strings.Contains(detail.Reason, "203.0.113.7") || !strings.Contains(detail.Reason, "Approving pins these addresses for task "+scope.TaskID+" until revoked.") {
+		!strings.Contains(detail.Reason, "203.0.113.7") || !strings.Contains(detail.Reason, "Approving pins these addresses for hunt "+scope.TaskID+" until revoked.") {
 		t.Fatalf("merged reason does not name both the ask and the target: %q", detail.Reason)
 	}
 	eventually(t, "the creating call to wait", func() bool { return waiters(ic, id) == 1 })

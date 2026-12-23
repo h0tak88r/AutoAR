@@ -2,40 +2,11 @@ package db
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 )
 
-func TestTriageStoreRoundTripSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "triage.db"))
-	triageRoundTrip(t)
-}
-
-// TestTriageStoreRoundTripPostgres runs the same contract against a real
-// Postgres when AUTOAR_TEST_PG_URL is set (e.g. postgres://postgres@127.0.0.1:5432/test).
-func TestTriageStoreRoundTripPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	triageRoundTrip(t)
-	if c, err := triageDB(); err == nil {
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-}
-
-func triageRoundTrip(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if c, err := triageDB(); err == nil {
-		_ = c.exec(`DELETE FROM ai_triage`)
-	}
+func TestTriageStoreRoundTrip(t *testing.T) {
+	testDB(t)
 
 	if _, err := GetTriage("missing"); !errors.Is(err, ErrTriageNotFound) {
 		t.Fatalf("missing: %v", err)

@@ -9,11 +9,11 @@ package db
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -39,11 +39,13 @@ type HuntEngineFinding struct {
 
 // HuntEngineTask records the program an engine task was created for.
 type HuntEngineTask struct {
-	TaskID    int64
-	Platform  string
-	Handle    string
-	StartedBy string
-	CreatedAt int64
+	TaskID      int64
+	Platform    string
+	Handle      string
+	StartedBy   string
+	StartedRole string // admin or member; "" for a hunt from before v7.3
+	CreatedAt   int64
+	Targets     []string // none for a hunt from before AutoAR kept them
 }
 
 var huntEngineSchema = []string{
@@ -65,43 +67,21 @@ var huntEngineSchema = []string{
 		platform TEXT NOT NULL DEFAULT '',
 		handle TEXT NOT NULL DEFAULT '',
 		started_by TEXT NOT NULL DEFAULT '',
-		created_at BIGINT NOT NULL DEFAULT 0
+		created_at BIGINT NOT NULL DEFAULT 0,
+		targets TEXT NOT NULL DEFAULT ''
 	)`,
 }
 
-var (
-	huntEngineMu      sync.Mutex
-	huntEngineReadyOn DB
-)
+var huntEngineReady lazyTables
 
 func huntEngineDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, fmt.Errorf("hunt engine: unsupported backend %T", dbInstance)
-	}
-	huntEngineMu.Lock()
-	defer huntEngineMu.Unlock()
-	if huntEngineReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range huntEngineSchema {
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("hunt engine schema: %w", err)
+	return huntEngineReady.open("hunt engine", huntEngineSchema, func(c triageConn) error {
+		// For hunt_finding_states.go: said and sent since v7.2, seen since v7.3.
+		if err := addColumns(c, "hunt_engine_findings", `said TEXT NOT NULL DEFAULT ''`, `sent TEXT NOT NULL DEFAULT ''`, `seen TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
 		}
-	}
-	// For hunt_finding_states.go, since v7.2; "already exists" is expected and ignored.
-	_ = c.exec(`ALTER TABLE hunt_engine_findings ADD COLUMN said TEXT NOT NULL DEFAULT ''`)
-	_ = c.exec(`ALTER TABLE hunt_engine_findings ADD COLUMN sent TEXT NOT NULL DEFAULT ''`)
-	huntEngineReadyOn = dbInstance
-	return c, nil
+		return addColumns(c, "hunt_engine_tasks", `started_role TEXT NOT NULL DEFAULT ''`, `targets TEXT NOT NULL DEFAULT ''`) // since v7.3
+	})
 }
 
 // HuntEngineFindings returns every link, keyed by HuntEngineFindingKey.
@@ -132,7 +112,7 @@ func HuntEngineFindingKey(engineID int64, created string) string {
 	return "hunt-engine:" + strconv.FormatInt(engineID, 10) + ":" + created
 }
 
-// SaveHuntEngineFinding inserts or replaces one link, except Sent (SaveHuntFindingWord).
+// SaveHuntEngineFinding inserts or replaces one link, except Sent (SaveHuntFindingState).
 func SaveHuntEngineFinding(m HuntEngineFinding) error {
 	if m.EngineID <= 0 {
 		return errors.New("hunt engine: a finding link needs the engine's id")
@@ -157,10 +137,14 @@ func SaveHuntEngineTask(t HuntEngineTask) error {
 	if err != nil {
 		return err
 	}
-	return c.exec(`INSERT INTO hunt_engine_tasks (task_id, platform, handle, started_by, created_at) VALUES (?,?,?,?,?)
+	targets, err := json.Marshal(t.Targets)
+	if err != nil {
+		return err
+	}
+	return c.exec(`INSERT INTO hunt_engine_tasks (task_id, platform, handle, started_by, started_role, created_at, targets) VALUES (?,?,?,?,?,?,?)
 		ON CONFLICT (task_id) DO UPDATE SET platform = excluded.platform, handle = excluded.handle,
-			started_by = excluded.started_by, created_at = excluded.created_at`,
-		t.TaskID, t.Platform, t.Handle, t.StartedBy, time.Now().UTC().Unix())
+			started_by = excluded.started_by, started_role = excluded.started_role, created_at = excluded.created_at, targets = excluded.targets`,
+		t.TaskID, t.Platform, t.Handle, t.StartedBy, t.StartedRole, time.Now().UTC().Unix(), string(targets))
 }
 
 // GetHuntEngineTask returns the recorded program of a task; ok is false for a
@@ -170,11 +154,13 @@ func GetHuntEngineTask(id int64) (t HuntEngineTask, ok bool, err error) {
 	if err != nil {
 		return t, false, err
 	}
-	err = c.query(`SELECT task_id, platform, handle, started_by, created_at FROM hunt_engine_tasks WHERE task_id = ?`,
+	var targets string
+	err = c.query(`SELECT task_id, platform, handle, started_by, started_role, created_at, targets FROM hunt_engine_tasks WHERE task_id = ?`,
 		func(r rowScanner) error {
 			ok = true
-			return r.Scan(&t.TaskID, &t.Platform, &t.Handle, &t.StartedBy, &t.CreatedAt)
+			return r.Scan(&t.TaskID, &t.Platform, &t.Handle, &t.StartedBy, &t.StartedRole, &t.CreatedAt, &targets)
 		}, id)
+	_ = json.Unmarshal([]byte(targets), &t.Targets)
 	return t, ok, err
 }
 

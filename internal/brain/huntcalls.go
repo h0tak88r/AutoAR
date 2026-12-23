@@ -86,10 +86,12 @@ func (p Provider) ReplyError(status int, raw []byte) (err error, billing bool) {
 	return errors.New(strings.Join(strings.Fields(p.Scrub(err.Error())), " ")), billing
 }
 
-// Scrub removes the provider's key and anything that looks like one.
+// Scrub removes the provider's keys and anything that looks like one.
 func (p Provider) Scrub(s string) string {
-	if key := p.Key(); key != "" {
-		s = strings.ReplaceAll(s, key, "[redacted]")
+	for _, key := range append(p.Keys(), p.key) {
+		if key != "" {
+			s = strings.ReplaceAll(s, key, "[redacted]")
+		}
 	}
 	return keyLike.ReplaceAllString(s, "[redacted]")
 }

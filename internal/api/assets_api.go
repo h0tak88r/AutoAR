@@ -4,16 +4,202 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/logger"
 )
+
+// The Assets page: eight lists over everything AutoAR knows (see db.AssetTabs). Members see
+// what admins see, without the endpoints and scripts that only private scans found.
+
+// foundAssets is one page of a list.
+type foundAssets struct {
+	Tab     string   `json:"tab"`
+	Total   int      `json:"total"`
+	Page    int      `json:"page"`
+	Size    int      `json:"size"`
+	Items   []any    `json:"items"`
+	Ignored []string `json:"ignored,omitempty"` // fields of the search that the list does not have
+}
+
+func findAssets(tab, q string, live, admin bool, page, size int) (foundAssets, error) {
+	out := foundAssets{Tab: tab, Page: page, Size: size, Items: []any{}}
+	search, err := db.NewAssetSearch(tab, q, live, admin)
+	if err != nil {
+		return out, err
+	}
+	out.Ignored = search.Ignored
+	if out.Total, err = countAssets(search); err != nil || page > (out.Total+size-1)/size {
+		return out, err
+	}
+	items, err := search.Rows(out.Total, size, (page-1)*size)
+	out.Items = append(out.Items, items...)
+	return out, err
+}
+
+type assetTotal struct {
+	at    time.Time
+	count func() (int, error)
+}
+
+var (
+	assetTotalsMu sync.Mutex
+	assetTotals   = map[string]assetTotal{}
+)
+
+// countAssets keeps the exact number of a search for a minute. Who asks for a number that is
+// being counted waits for it instead of starting the same count again.
+func countAssets(search *db.AssetSearch) (int, error) {
+	key := search.Key()
+	assetTotalsMu.Lock()
+	total, ok := assetTotals[key]
+	if !ok || time.Since(total.at) > time.Minute {
+		if len(assetTotals) >= 1000 {
+			clear(assetTotals)
+		}
+		total = assetTotal{time.Now(), sync.OnceValues(search.Count)}
+		assetTotals[key] = total
+	}
+	assetTotalsMu.Unlock()
+	n, err := total.count()
+	if err != nil { // the next one tries again
+		assetTotalsMu.Lock()
+		delete(assetTotals, key)
+		assetTotalsMu.Unlock()
+	}
+	return n, err
+}
+
+func failAssets(c *gin.Context, err error) {
+	var unreadable *db.AssetSearchError
+	switch {
+	case errors.As(err, &unreadable):
+		c.JSON(http.StatusBadRequest, gin.H{"error": unreadable.Message, "at": unreadable.At})
+	case errors.Is(err, db.ErrAssetsSlow):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+	default:
+		logger.GetLogger().Warnf("[ASSETS] %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "The assets could not be read"})
+	}
+}
+
+// apiAssets — GET /api/assets?tab=&q=&live=1&page=1&size=50
+func apiAssets(c *gin.Context) {
+	_ = db.Init()
+	_ = db.EnsureSchema()
+	page, _ := strconv.Atoi(c.Query("page"))
+	size, _ := strconv.Atoi(c.Query("size"))
+	if !slices.Contains([]int{25, 50, 100, 200}, size) {
+		size = 50
+	}
+	found, err := findAssets(c.Query("tab"), c.Query("q"), c.Query("live") == "1", requestIsAdmin(c), max(page, 1), size)
+	if err != nil {
+		failAssets(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, found)
+}
+
+// apiAssetCounts — GET /api/assets/counts
+func apiAssetCounts(c *gin.Context) {
+	_ = db.Init()
+	_ = db.EnsureSchema()
+	counts, total := gin.H{}, 0
+	for _, tab := range db.AssetTabs {
+		search, err := db.NewAssetSearch(tab, "", false, requestIsAdmin(c))
+		n := 0
+		if err == nil {
+			n, err = countAssets(search)
+		}
+		if err != nil {
+			failAssets(c, err)
+			return
+		}
+		counts[tab] = n
+		total += n
+	}
+	counts["total"] = total
+	c.JSON(http.StatusOK, counts)
+}
+
+// mcpSearchAssets is the search of the MCP tool corpus.
+func mcpSearchAssets(role, tab, q string, limit int) map[string]any {
+	_ = db.EnsureSchema()
+	found, err := findAssets(tab, q, false, role == mcpRoleAdmin, 1, min(max(limit, 1), 200))
+	if unreadable := (*db.AssetSearchError)(nil); errors.As(err, &unreadable) {
+		err = fmt.Errorf("%s (at character %d)", unreadable.Message, unreadable.At)
+	}
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(found))
+}
+
+// assetExportMu lets one export read at a time: it goes through a whole list.
+var assetExportMu sync.Mutex
+
+// apiAssetExport — GET /api/assets/export?tab=&q=&live=1
+// One name per line, everything that matches. The names go into a file first: so the
+// database is not kept busy by a slow download, and a list is whole or not there at all.
+func apiAssetExport(c *gin.Context) {
+	_ = db.Init()
+	_ = db.EnsureSchema()
+	search, err := db.NewAssetSearch(c.Query("tab"), c.Query("q"), c.Query("live") == "1", requestIsAdmin(c))
+	if err != nil {
+		failAssets(c, err)
+		return
+	}
+	file, err := os.CreateTemp("", "autoar-assets-*")
+	if err != nil {
+		failAssets(c, err)
+		return
+	}
+	defer file.Close()
+	_ = os.Remove(file.Name()) // open until the end of this download, and gone after it
+	size, err := writeAssetNames(file, search)
+	if err != nil {
+		failAssets(c, err)
+		return
+	}
+	// Who stops reading must not keep the file for good.
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+	c.DataFromReader(http.StatusOK, size, "text/plain; charset=utf-8", file,
+		map[string]string{"Content-Disposition": `attachment; filename="` + c.Query("tab") + `.txt"`})
+}
+
+// writeAssetNames fills file and leaves it at its start.
+func writeAssetNames(file *os.File, search *db.AssetSearch) (size int64, err error) {
+	assetExportMu.Lock()
+	defer assetExportMu.Unlock()
+	w := bufio.NewWriter(file)
+	if err = search.Names(func(name string) error {
+		_, err := w.WriteString(name + "\n")
+		return err
+	}); err != nil {
+		return 0, err
+	}
+	if err = w.Flush(); err != nil {
+		return 0, err
+	}
+	if size, err = file.Seek(0, io.SeekCurrent); err != nil {
+		return 0, err
+	}
+	_, err = file.Seek(0, io.SeekStart)
+	return size, err
+}
 
 // AssetEntry is one discovered host with enriched recon data.
 type AssetEntry struct {

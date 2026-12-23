@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -94,11 +94,7 @@ func TestRunFindsLinkedNamespaceAndRiskyHistory(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	t.Setenv("AUTOAR_RESULTS_DIR", "")
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(dir, "docker.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	t.Cleanup(func() { db.SetDB(nil) })
+	dbtest.Open(t)
 	srv := fakeHub(t)
 	pointRegistriesAt(t, srv.URL)
 

@@ -39,19 +39,17 @@ func enumerateSubdomains(domain string, threads int, useCache bool) ([]string, e
 		threads = 50
 	}
 	// Step 1: Check database first
+	var fromHunts []string
 	if useCache && (os.Getenv("DB_HOST") != "" || os.Getenv("SAVE_TO_DB") == "true") {
 		if err := db.Init(); err == nil {
-			_ = db.InitSchema()
-			count, err := db.CountSubdomains(domain)
-			if err == nil && count > 0 {
-				logger.GetLogger().Infof("[INFO] Found %d subdomains in database for %s, using them", count, domain)
-				// Load subdomains from database
-				subs, err := db.ListSubdomains(domain)
-				if err == nil && len(subs) > 0 {
-					logger.GetLogger().Infof("[OK] Using %d subdomains from database for %s", len(subs), domain)
-					return subs, nil
-				}
+			_ = db.EnsureSchema()
+			subs, err := db.SearchedSubdomains(domain)
+			if err == nil && len(subs) > 0 {
+				logger.GetLogger().Infof("[OK] Using %d subdomains from database for %s", len(subs), domain)
+				return subs, nil
 			}
+			// Nobody searched yet: what is there comes from hunts and is part of the result.
+			fromHunts, _ = db.ListSubdomains(domain)
 		}
 	}
 
@@ -72,6 +70,10 @@ func enumerateSubdomains(domain string, threads int, useCache bool) ([]string, e
 		}
 	}
 
+	for _, subdomain := range fromHunts {
+		addSubdomain(subdomain)
+	}
+
 	// 2. Get subdomains from API sources (lightweight, fast)
 	logger.GetLogger().Infof("[INFO] Collecting subdomains from API sources for %s", domain)
 	apiResults := getSubdomainsFromAPIs(domain)
@@ -82,7 +84,7 @@ func enumerateSubdomains(domain string, threads int, useCache bool) ([]string, e
 
 	// 3. Get subdomains from subfinder library
 	logger.GetLogger().Infof("[INFO] Collecting subdomains using subfinder library for %s", domain)
-	subfinderResults, err := getSubdomainsFromSubfinder(domain, threads)
+	subfinderResults, err := subfinderSearch(domain, threads)
 	if err != nil {
 		utils.RecordScanWarning(utils.GetCurrentScanID(), "subfinder enumeration failed for %s: %v (passive API results kept)", domain, err)
 	} else {
@@ -125,9 +127,9 @@ func enumerateSubdomains(domain string, threads int, useCache bool) ([]string, e
 	}
 
 	// Save to database if a DB is clearly available
-	if os.Getenv("DB_HOST") != "" || os.Getenv("DATABASE_URL") != "" || os.Getenv("SAVE_TO_DB") == "true" || os.Getenv("DB_TYPE") == "sqlite" {
+	if os.Getenv("DB_HOST") != "" || os.Getenv("DATABASE_URL") != "" || os.Getenv("SAVE_TO_DB") == "true" {
 		if err := db.Init(); err == nil {
-			_ = db.InitSchema()
+			_ = db.EnsureSchema()
 			// Ensure the domain row exists first — BatchInsertSubdomains requires it.
 			if _, domainErr := db.InsertOrGetDomain(domain); domainErr != nil {
 				logger.GetLogger().Infof("[WARN] Failed to upsert domain %s before saving subdomains: %v", domain, domainErr)
@@ -416,6 +418,9 @@ func getSubdomainsFromAPIs(domain string) []string {
 	wg.Wait()
 	return results
 }
+
+// subfinderSearch is swapped by tests.
+var subfinderSearch = getSubdomainsFromSubfinder
 
 // getSubdomainsFromSubfinder collects subdomains using subfinder library
 func getSubdomainsFromSubfinder(domain string, threads int) ([]string, error) {

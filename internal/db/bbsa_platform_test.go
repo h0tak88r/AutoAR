@@ -18,7 +18,7 @@ func TestProgramOfBBSA(t *testing.T) {
 // CatalogProgramsOfSource answers "what did the last refresh of this source
 // produce?" — it must return only that source's rows, with their scope size.
 func TestCatalogProgramsOfSource(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 
 	if err := ReplaceCatalogSource("sa", []CatalogSourceProgram{
 		{

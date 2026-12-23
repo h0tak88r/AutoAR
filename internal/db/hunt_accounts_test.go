@@ -10,44 +10,10 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// Same contract on both backends: SQLite always, Postgres (what prod runs)
-// when AUTOAR_TEST_PG_URL names a throwaway server.
-
-func TestTargetTestAccountsSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	testAccountReadyOn = nil
-	targetTestAccountsContract(t)
-}
-
-func TestTargetTestAccountsPostgres(t *testing.T) {
-	huntStorePostgres(t)
-	drop := func() {
-		if c, err := testAccountDB(); err == nil {
-			_ = c.exec(`DROP TABLE IF EXISTS target_test_accounts`)
-		}
-		testAccountReadyOn = nil
-	}
-	drop()
-	t.Cleanup(drop)
-	targetTestAccountsContract(t)
-	drop()
-	copyTestAccountsContract(t)
-	drop()
-	oldTestAccountsContract(t)
-	drop()
-	sealedTestAccountsContract(t)
-}
-
-func TestTargetTestAccountsAreSealedSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	testAccountReadyOn = nil
-	sealedTestAccountsContract(t)
-}
-
 // The database never holds a password in clear text once the server has a key, also not
 // one from before it had. Another key opens nothing, and nothing is lost by it.
-func sealedTestAccountsContract(t *testing.T) {
-	t.Helper()
+func TestTargetTestAccountsAreSealed(t *testing.T) {
+	testDB(t)
 	const at = "app.example.com"
 	t.Setenv(huntengine.SecretEnv, "")
 	old, _, err := SaveTargetTestAccount(TargetTestAccount{Host: at, Login: "old@example.com", Secret: "fixture-old"})
@@ -76,7 +42,7 @@ func sealedTestAccountsContract(t *testing.T) {
 	key := strings.Repeat("k", 40)
 	t.Setenv(huntengine.SecretEnv, key)
 	t.Setenv(huntengine.URLEnv, "") // the engine is turned off, the passwords open all the same
-	testAccountReadyOn = nil
+	testAccountReady.on = nil
 	saved, _, err := SaveTargetTestAccount(TargetTestAccount{Host: at, Login: "new@example.com", Secret: "fixture-new"})
 	if err != nil {
 		t.Fatal(err)
@@ -126,22 +92,10 @@ func sealedTestAccountsContract(t *testing.T) {
 	}
 }
 
-func TestCopyTargetTestAccountsSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	testAccountReadyOn = nil
-	copyTestAccountsContract(t)
-}
-
-func TestTargetTestAccountsFromBeforeSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	testAccountReadyOn = nil
-	oldTestAccountsContract(t)
-}
-
 // What a hunt's agents saved is copied here. It adds, and it never takes anything of a
 // person's away.
-func copyTestAccountsContract(t *testing.T) {
-	t.Helper()
+func TestCopyTargetTestAccounts(t *testing.T) {
+	testDB(t)
 	t.Setenv(huntengine.SecretEnv, strings.Repeat("k", 40))
 	pw := func(s string) string { return "fixture-" + s + "-" + strings.Repeat("x", 4) } // built at runtime: no real credential
 	now := time.Now().UnixMicro()
@@ -277,8 +231,8 @@ func copyTestAccountsContract(t *testing.T) {
 }
 
 // A table from before a password had a time of its own.
-func oldTestAccountsContract(t *testing.T) {
-	t.Helper()
+func TestTargetTestAccountsFromBefore(t *testing.T) {
+	testDB(t)
 	c, err := testAccountDB()
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +249,7 @@ func oldTestAccountsContract(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	testAccountReadyOn = nil
+	testAccountReady.on = nil
 	copyAt := func(secret string, at time.Time) string {
 		t.Helper()
 		id, _, _, err := CopyTargetTestAccount(TargetTestAccount{Host: "app.example.com", Login: "a@example.com", Secret: secret}, at.UnixMicro(), false)
@@ -316,8 +270,8 @@ func oldTestAccountsContract(t *testing.T) {
 	}
 }
 
-func targetTestAccountsContract(t *testing.T) {
-	t.Helper()
+func TestTargetTestAccounts(t *testing.T) {
+	testDB(t)
 	// Built at runtime so no fixture looks like a stored credential.
 	pw := func(s string) string { return "fixture-" + s + "-" + strings.Repeat("x", 4) }
 

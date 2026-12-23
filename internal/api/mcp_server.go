@@ -24,6 +24,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/scanner/cspgadget"
 	"github.com/h0tak88r/AutoAR/internal/utils"
+	"github.com/h0tak88r/AutoAR/internal/writeup"
 )
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -127,7 +128,7 @@ func mcpFitArgs(name string, args map[string]any) error {
 // declared a string because some model providers refuse a tool whose schema
 // has an untyped or multi-typed property; the handlers still accept an object
 // or array from a client that sends one (see mcpEvidenceArg).
-var mcpEvidenceProp = strProp("what was observed that proves it: the exact request, the response excerpt, the differential between two accounts. Plain text or JSON text. Kept on the finding (get_finding returns it; the dashboard shows it until the finding has a report), capped at 60000 bytes. No personal data beyond what the PoC needs, and no live secrets — those go to found_secrets")
+var mcpEvidenceProp = strProp("what was observed that proves it: the exact request, the response excerpt, the differential between two accounts. Plain text or JSON text. Kept on the finding (get_finding returns it; the dashboard shows it until the finding has a report); over 60000 bytes its longest bodies are shortened. No personal data beyond what the PoC needs, and no live secrets of others — those go to found_secrets; the tokens of your own test accounts stay in, a triager needs them. Several requests: JSON {\"exchanges\": [{\"kind\": \"setup|login|before|exploit|readback|control|cleanup\", \"shows\": \"what it proves\", \"request\": \"raw request\", \"response\": \"raw response\"}]} — a report needs the exploit, a control and, for a write, the owner's read-back")
 
 // Captured traffic: the request/response that proves a finding, what
 // retest_finding replays. Sent alongside evidence; folded into the same stored
@@ -138,7 +139,7 @@ var mcpCurlProp = strProp("a ready-to-run curl that reproduces the finding; rete
 
 var mcpTools = []mcpTool{
 	{Name: "list_findings",
-		Description: "List findings (the Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/..., what hunts found, and manual ones). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_label. Finer detail lives on its own axis: the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix). `ai` on a finding is a stored judgement: the hunt's that found it, a person's (human_verdict), or an old AI review's.",
+		Description: "List findings (the Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/..., what hunts found, and manual ones). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_label. Finer detail lives on its own axis: the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix). `ai` on a finding is a stored judgement: the hunt's that found it, a person's (human_verdict), or an old AI review's. The rows leave out report_md and evidence: get_finding has them.",
 		InputSchema: obj(map[string]any{
 			"stage":    strProp("label: not_reviewed | reportable | reported | not_reportable (the four partition the list)"),
 			"status":   strProp("filter by raw workflow status"),
@@ -164,7 +165,7 @@ var mcpTools = []mcpTool{
 		Description: "Continuous re-scan + periodic digest (an extension of the Monitor page). The re-scan re-runs a subdomain monitor target's scan on a configurable interval and/or when the monitor finds a new asset (reusing the normal scan path under a concurrency cap); the digest posts a periodic summary of new findings, monitor status changes and newly-covered hunt cells to the monitoring Discord channel. Both OFF by default. Returns the config, per-target re-scan state and when the next digest is due. Read-only — configure it on the dashboard.",
 		InputSchema: obj(nil)},
 	{Name: "get_finding",
-		Description: "Load one finding by id, with its evidence and report.",
+		Description: "Load one finding by id, with its evidence, its report and the report's readiness check.",
 		InputSchema: obj(map[string]any{"id": intProp("finding id")}, "id")},
 	{Name: "retest_finding",
 		Description: "Re-run a finding's stored PoC: replay its captured request / curl (falling back to the matched URL as a GET), compare the new response against the stored evidence signal (the extracted match tokens, else the stored status code), and record a timestamped verdict — still_reproducible | fixed | cannot_confirm — with a reproduction count (attempts N, reproduced M). The original evidence is never overwritten; each retest is appended to the finding's retest history, and reproduction_count accrues the reproduced count. A finding that no longer reproduces from an active state is auto-moved to the fixed state. Use after a program says it patched, or before re-submitting a stale finding. Replays go through the SSRF-guarded client; attempts are capped.",
@@ -250,11 +251,15 @@ var mcpTools = []mcpTool{
 		Description: "Is a host in scope, and for which program? (in/out/paused/unknown).",
 		InputSchema: obj(map[string]any{"host": strProp("hostname or URL")}, "host")},
 	{Name: "write_finding_report",
-		Description: "Return a finding's report, or write one with AI ONLY from platform evidence (gaps stay [NOT PROVIDED]). regenerate=true writes a fresh one. Editing/saving via the Findings page; the platform never submits.",
+		Description: "The report of a finding, ready to paste into the platform, with its readiness check. Written on the first call: impact-first title, CVSS 4.0 and 3.1, the test accounts, numbered steps and the captured requests and responses in full, then checked with the triage skill, corrected and checked again. A finding can only be called reportable when the check says READY TO SUBMIT. The check also looks for reports with the same root cause. Takes a few minutes: when it is still at work, call it again with the same id. Nothing is ever submitted.",
 		InputSchema: obj(map[string]any{
-			"id":         intProp("finding id"),
-			"regenerate": map[string]any{"type": "boolean", "description": "ignore the stored report"},
-		}, "id")},
+			"id":     intProp("finding id"),
+			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "instead of id: queue many reports (max 200) and return at once"},
+			"action": map[string]any{"type": "string", "enum": []string{"write", "check", "rewrite"}, "description": "write = write it anew from the evidence; a text that a person or an agent saved is only checked. rewrite = replace such a text too. check = only check the text there is, after you changed it. Left out: the stored report, written now if there is none"},
+			"requests": map[string]any{"type": "array", "description": "further captured requests that belong in the report, by their traffic id in the hunts",
+				"items": map[string]any{"type": "object", "properties": map[string]any{"id": strProp("traffic id"), "shows": strProp("what it proves, one sentence"),
+					"kind": map[string]any{"type": "string", "enum": writeup.Kinds()}}, "required": []string{"id"}}},
+		})},
 	{Name: "clientside_results",
 		Description: "What a client-side scan (run_scan type=clientside) found: JS files ranked as leads (a DOM XSS source and sink in the same file first, third-party hosts flagged), masked JS secrets, counts per pattern class (DOM XSS sources/sinks/flows, open-redirect sinks, postMessage listeners and '*' targets, prototype pollution, eval/new Function, credentials in storage), then the rows. Candidates only — trace each flow in the JS before calling it a bug.",
 		InputSchema: obj(map[string]any{
@@ -476,11 +481,13 @@ var mcpTools = []mcpTool{
 			"offset":   intProp("rows to skip (action=list)"),
 		}, "action")},
 	{Name: "corpus",
-		Description: "The recon corpus. action=assets (newest discovered assets in the last N hours — hours default 168, limit) | ports (open ports known for a host — host substring) | filter (live hosts matching a tech/URL substring, the PoC-runner target selector — pattern like joomla/splunk//com_os_cck/, limit; returns urls + fingerprints) | domains (root domains with subdomain/live counts) | subdomains (all known subdomains of a domain; live=true returns live hosts with status).",
+		Description: "The recon corpus. action=search (the lists of the Assets page, over everything the scans and hunts found: subdomains, ips, endpoints of a host, js files, open ports, apps, root domains, programs — tab, q, limit; total says how many match) | assets (newest discovered assets in the last N hours — hours default 168, limit) | ports (open ports known for a host — host substring) | filter (live hosts matching a tech/URL substring, the PoC-runner target selector — pattern like joomla/splunk//com_os_cck/, limit; returns urls + fingerprints) | domains (root domains with subdomain/live counts) | subdomains (all known subdomains of a domain; live=true returns live hosts with status).",
 		InputSchema: obj(map[string]any{
-			"action":  strProp("assets | ports | filter | domains | subdomains"),
+			"action":  strProp("search | assets | ports | filter | domains | subdomains"),
+			"tab":     map[string]any{"type": "string", "enum": db.AssetTabs, "description": "the list to search (action=search)"},
+			"q":       strProp("what to look for (action=search), like: root_domain==example.com AND status>=200 AND status<300. = holds, == is, != does not hold, > >= < <= for status and port; AND, OR, brackets; a bare word looks everywhere. Fields: domain (the host or its root domain), root_domain, ip, url, title, tech, status, port, service, cname, record_type, method, path, param, app, bundle_id, platform, program, source, live"),
 			"hours":   intProp("lookback window (action=assets; default 168)"),
-			"limit":   intProp("max rows"),
+			"limit":   intProp("max rows (action=search: at most 200)"),
 			"host":    strProp("hostname substring (action=ports)"),
 			"pattern": strProp("tech/URL substring (action=filter)"),
 			"domain":  strProp("root domain (action=subdomains)"),
@@ -581,6 +588,23 @@ func mcpJSON(v any) string {
 // findingVerdicts are the judgements set_finding_label takes besides the labels.
 var findingVerdicts = []string{"true_positive", "likely", "needs_manual_review", "needs_more_impact", "false_positive"}
 
+// mcpConfirms tells whether one of the words an agent gives a finding, a status, verdict,
+// label or bug status, calls it a confirmed bug that can be reported: the ones that
+// findingBugStatusExpr and findingStageExpr (internal/db) read so. An agent may say that
+// only of a finding whose report is ready (mcpNotReady). submitted, resolved, dup, wontfix
+// and the label reported are not among them: they note down what happened on the platform.
+func mcpConfirms(words ...string) bool {
+	return slices.ContainsFunc(words, func(w string) bool {
+		w = strings.ToLower(strings.TrimSpace(w))
+		return slices.Contains(reportableStatus, w) || slices.Contains([]string{"confirmed", "reportable", "true_positive", "likely"}, w)
+	})
+}
+
+// mcpNewNotReady refuses such a word for a finding that is only being added.
+func mcpNewNotReady(status string) error {
+	return fmt.Errorf("create it with the status discovered, then call write_finding_report: a finding is %s when its report is ready to submit", strings.TrimSpace(status))
+}
+
 // mcpAliases collapses a family of single-purpose tools into one
 // action-dispatched tool. The handler bodies below are unchanged and still
 // keyed by their original names — only the ADVERTISED surface shrinks, so a
@@ -616,7 +640,7 @@ var mcpAliases = map[string]map[string]string{
 		"lookup": "cve_lookup", "list": "list_cves", "actionable": "actionable_cves", "mark": "mark_cve",
 	},
 	"corpus": {
-		"assets": "discovered_assets", "ports": "port_lookup", "filter": "corpus_filter",
+		"search": "search_assets", "assets": "discovered_assets", "ports": "port_lookup", "filter": "corpus_filter",
 		"domains": "list_domains", "subdomains": "list_subdomains",
 	},
 	"coverage": {
@@ -731,6 +755,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		attachProgramURLs(rows...)
+		hideFromMembers(role == mcpRoleAdmin, rows...)
+		for _, f := range rows {
+			f.ReportMD, f.Evidence = "", "" // a report is up to 400 KB
+		}
 		return mcpText(fmt.Sprintf("%d finding(s) (total %d):\n%s", len(rows), total, mcpJSON(rows)))
 
 	case "get_finding":
@@ -739,7 +767,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		attachProgramURLs(f)
-		return mcpText(mcpJSON(f))
+		hideFromMembers(role == mcpRoleAdmin, f)
+		return mcpText(mcpJSON(withReport(f, role == mcpRoleAdmin)))
 	case "retest_finding":
 		id := int64(getInt("id", 0))
 		if id == 0 {
@@ -750,6 +779,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		auditActor("mcp", "finding.retest", fmt.Sprintf("#%d", id), fmt.Sprintf("%s %d/%d", rec.Verdict, rec.Reproduced, rec.Attempts))
+		if role != mcpRoleAdmin {
+			hide := memberMask() // the retest repeats what it looked for and what came back
+			rec.Summary, rec.Evidence = hide(rec.Summary), hideInEvidence(rec.Evidence, hide)
+		}
+		hideFromMembers(role == mcpRoleAdmin, f)
 		return mcpText(mcpJSON(map[string]any{"retest": rec, "finding": f}))
 	case "scope_autopilot_status":
 		runs, err := db.ListAutopilotRuns(getInt("limit", 30))
@@ -764,10 +798,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(rescanDigestStatus()))
 
 	case "create_finding":
+		evidence, note := clipEvidence(mcpTrafficEvidence(args))
 		f := &db.Finding{Title: getStr("title"), Platform: getStr("platform"), Severity: strings.ToLower(getStr("severity")),
 			Host: getStr("host"), Program: getStr("program"), CVE: strings.ToUpper(getStr("cve")), Status: getStr("status"),
 			MatchedAt: getStr("matched_at"), Notes: getStr("notes"), ReportRef: getStr("report_ref"), Source: "mcp",
-			Evidence: clipEvidence(mcpTrafficEvidence(args))}
+			Evidence: evidence}
 		if f.Title == "" {
 			return mcpErr(fmt.Errorf("title is required"))
 		}
@@ -777,6 +812,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if f.Platform == "" {
 			f.Platform = "other"
 		}
+		if mcpConfirms(f.Status) {
+			return mcpErr(mcpNewNotReady(f.Status))
+		}
 		// PoC-gated severity: a High/Critical or reportable finding needs a PoC.
 		if err := db.CheckPoCGate(f.Severity, f.Status, f.Evidence, f.PocRef); err != nil {
 			return mcpErr(err)
@@ -785,9 +823,13 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		if md, _ := args["report_md"].(string); strings.TrimSpace(md) != "" {
-			_ = db.UpdateFindingReport(f.ID, md)
+			if err := bulkAttachReport(f.ID, bulkFindingIn{ReportMD: md}, role == mcpRoleAdmin); err != nil {
+				return mcpErr(fmt.Errorf("created finding #%d, but its report did not save: %w", f.ID, err))
+			}
+		} else if list, _ := storedExchanges(f); len(list) > 0 {
+			_ = askWriteup(f.ID, db.WriteupDraft, role == mcpRoleAdmin)
 		}
-		return mcpText("created finding #" + fmt.Sprint(f.ID))
+		return mcpText(strings.TrimSpace(fmt.Sprintf("created finding #%d\n%s", f.ID, note)))
 
 	case "update_finding":
 		id := int64(getInt("id", 0))
@@ -802,11 +844,33 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		e.Severity, e.Status, e.Notes, e.ReportRef = strField("severity"), strField("status"), strField("notes"), strField("report_ref")
 		e.MatchedAt, e.ReportMD = strField("matched_at"), strField("report_md")
 		if _, ok := args["evidence"]; ok || mcpHasTraffic(args) {
-			ev := clipEvidence(mcpTrafficEvidence(args))
+			ev := mcpTrafficEvidence(args)
 			e.Evidence = &ev
 		}
 		if v, ok := args["cvss"].(float64); ok {
 			e.CVSS = &v
+		}
+		before, _ := db.GetFinding(id)
+		if e.Status != nil && mcpConfirms(*e.Status) {
+			if e.ReportMD != nil && before != nil && *e.ReportMD != before.ReportMD {
+				return mcpErr(fmt.Errorf("nothing was changed: the readiness check knows only the report there is now. Save report_md first, without a status, wait for its check (write_finding_report with the id shows it), then set the status"))
+			}
+			if err := mcpNotReady(id); err != nil {
+				return mcpErr(err)
+			}
+		}
+		if before != nil && role != mcpRoleAdmin {
+			if err := keepHidden(before, &e); err != nil {
+				return mcpErr(err)
+			}
+		}
+		note := ""
+		if e.Evidence != nil {
+			*e.Evidence, note = clipEvidence(*e.Evidence)
+		}
+		if e.ReportMD != nil && before != nil {
+			text := keepWriteupSecrets(id, *e.ReportMD)
+			e.ReportMD = &text
 		}
 		cp, hasCollab, err := mcpCollabPatch(args)
 		if err != nil {
@@ -816,6 +880,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			if err := db.UpdateFindingFields(id, e); err != nil {
 				return mcpErr(err)
 			}
+			afterFindingEdit(id, e, before, role == mcpRoleAdmin)
 		}
 		if hasCollab {
 			if _, err := db.SetFindingCollab(id, cp, "agent"); err != nil {
@@ -824,13 +889,23 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		f, _ := db.GetFinding(id)
 		attachCollabs(f)
-		return mcpText(mcpJSON(f))
+		hideFromMembers(role == mcpRoleAdmin, f)
+		out := []map[string]any{{"type": "text", "text": mcpJSON(withReport(f, role == mcpRoleAdmin))}}
+		if note != "" {
+			out = append(out, map[string]any{"type": "text", "text": note})
+		}
+		return map[string]any{"content": out}
 
 	case "bulk_update_findings":
 		ids := mcpIDs(args["ids"])
 		st := getStr("status")
 		if len(ids) == 0 || len(ids) > 1000 {
 			return mcpErr(fmt.Errorf("ids: 1-1000 finding ids"))
+		}
+		if mcpConfirms(st) {
+			if err := mcpNotReady(ids...); err != nil {
+				return mcpErr(err)
+			}
 		}
 		n := 0
 		for _, id := range ids {
@@ -861,6 +936,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		label, status, verdict := getStr("label"), getStr("status"), getStr("verdict")
 		if label == "" && status == "" && verdict == "" {
 			return mcpErr(fmt.Errorf("give label (%s), or a raw status / verdict", strings.Join(db.FindingStages, " | ")))
+		}
+		if mcpConfirms(label, status, verdict) {
+			if err := mcpNotReady(ids...); err != nil {
+				return mcpErr(err)
+			}
 		}
 		done, warns := 0, []string{}
 		for _, id := range ids {
@@ -942,12 +1022,22 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(fmt.Sprintf("sent finding #%d to Discord at %d", f.ID, at))
 
 	case "update_finding_status":
+		if mcpConfirms(getStr("status")) {
+			if err := mcpNotReady(int64(getInt("id", 0))); err != nil {
+				return mcpErr(err)
+			}
+		}
 		if err := db.UpdateFindingStatus(int64(getInt("id", 0)), getStr("status"), getStr("report_ref"), getStr("notes")); err != nil {
 			return mcpErr(err)
 		}
 		return mcpText("updated")
 
 	case "set_finding_stage":
+		if mcpConfirms(getStr("stage")) {
+			if err := mcpNotReady(int64(getInt("id", 0))); err != nil {
+				return mcpErr(err)
+			}
+		}
 		out, warns, err := applyFindingStage(int64(getInt("id", 0)), getStr("stage"))
 		if err != nil {
 			return mcpErr(err)
@@ -956,6 +1046,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if len(warns) > 0 {
 			msg += " (" + strings.Join(warns, "; ") + ")"
 		}
+		hideFromMembers(role == mcpRoleAdmin, out)
 		return mcpText(msg + ":\n" + mcpJSON(out))
 
 	case "set_finding_reminder":
@@ -1075,28 +1166,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(fmt.Sprintf("%d asset(s):\n%s", len(rows), mcpJSON(rows)))
 
 	case "write_finding_report":
-		id := int64(getInt("id", 0))
-		f, err := db.GetFinding(id)
-		if err != nil {
-			return mcpErr(err)
-		}
-		regenerate, _ := args["regenerate"].(bool)
-		if !regenerate && strings.TrimSpace(f.ReportMD) != "" {
-			return mcpText(f.ReportMD)
-		}
-		if !regenerate && f.AI != nil && strings.TrimSpace(f.AI.ReportMD) != "" {
-			_ = db.UpdateFindingReport(id, f.AI.ReportMD)
-			return mcpText(f.AI.ReportMD)
-		}
-		evidence := buildEvidencePack(f)
-		reply, cerr := brainComplete(reportSpecSystem, evidence)
-		if cerr == nil && strings.TrimSpace(reply) != "" {
-			_ = db.UpdateFindingReport(id, reply)
-			return mcpText(reply)
-		}
-		sc := reportScaffold(f, evidence)
-		_ = db.UpdateFindingReport(id, sc)
-		return mcpText(sc)
+		return mcpWriteReport(role, args)
 	case "list_settings", "get_setting", "set_setting":
 		return mcpSettingTool(name, getStr("key"), getStr("value"))
 
@@ -1124,6 +1194,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpCoverageResolve(getStr, getInt)
 	case "coverage_skip":
 		return mcpCoverageSkip(getStr, getInt)
+	case "search_assets":
+		return mcpSearchAssets(role, getStr("tab"), getStr("q"), getInt("limit", 50))
 	case "list_domains":
 		return mcpListDomains()
 	case "list_subdomains":
@@ -1252,6 +1324,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		var defaults bulkFindingIn
 		if d, ok := args["defaults"].(map[string]any); ok {
 			defaults = mcpBulkFindingRow(d)
+		}
+		for i, row := range rows { // before the first one is written
+			if status := applyBulkDefaults(row, defaults).Status; mcpConfirms(status) {
+				return mcpErr(fmt.Errorf("nothing was added, finding %d (%s): %w", i+1, clipStr(row.Title, 80), mcpNewNotReady(status)))
+			}
 		}
 		dry, _ := args["dry_run"].(bool)
 		dupes, _ := args["allow_duplicates"].(bool)
@@ -1824,6 +1901,10 @@ var mcpDeniedSettings = map[string]bool{
 // in listings/reads so secrets never flow through an AI context window).
 func mcpSecretKeyShape(key string) bool {
 	k := strings.ToUpper(key)
+	// Whoever has the address of a webhook can post there.
+	if strings.Contains(k, "WEBHOOK") && !strings.Contains(k, "MUTE") {
+		return true
+	}
 	for _, p := range []string{"TOKEN", "SECRET", "PASSWORD", "API_KEY"} {
 		if strings.Contains(k, p) {
 			return true
@@ -1836,6 +1917,9 @@ func mcpSecretKeyShape(key string) bool {
 func mcpMask(key, v string) string {
 	if !mcpSecretKeyShape(key) {
 		return v
+	}
+	if v == "" {
+		return ""
 	}
 	if len(v) <= 4 {
 		return "••••"

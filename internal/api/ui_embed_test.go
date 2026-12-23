@@ -28,7 +28,8 @@ func getDashboardUI(t *testing.T, target string) *httptest.ResponseRecorder {
 func TestOldPageLinksServeTheDashboard(t *testing.T) {
 	newMemberPagesEnv(t)
 	r := SetupAPI()
-	for _, p := range []string{"/hunt-runs", "/ui/hunt", "/ui/hunt/?run=run_1", "/ui/graph/", "/leaked-keys", "/leaked-keys?id=2"} {
+	for _, p := range []string{"/hunt-runs", "/ui/hunt", "/ui/hunt/?run=run_1", "/ui/graph/", "/leaked-keys", "/leaked-keys?id=2",
+		"/assets?tab=services", "/domains", "/ui/domains?domain=example.com", "/subdomains", "/ports"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="view-hunt-engine"`) {

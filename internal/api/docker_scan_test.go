@@ -50,7 +50,7 @@ func TestMCPDockerScanBody(t *testing.T) {
 
 // The handler rejects what it cannot scan before a scan row exists.
 func TestMCPDockerScanValidation(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, tc := range []struct {
 		args map[string]any
 		want string
@@ -69,7 +69,7 @@ func TestMCPDockerScanValidation(t *testing.T) {
 
 // A docker target may be a registry-prefixed namespace; other paths are refused.
 func TestMCPDockerRegistryTargets(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	res := mcpCallTool("run_scan", map[string]any{"type": "docker", "target": "acme.com/app"})
 	text := res["content"].([]map[string]any)[0]["text"].(string)
 	if res["isError"] != true || !strings.Contains(text, "invalid target") {

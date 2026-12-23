@@ -5,15 +5,12 @@ package db
 // login, not only on Discord. Global to the operator (not per-user).
 
 import (
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
-var notifSchemaPG = []string{
+var notifSchema = []string{
 	`CREATE TABLE IF NOT EXISTS notifications (
 		id BIGSERIAL PRIMARY KEY,
 		kind TEXT NOT NULL DEFAULT '',
@@ -25,50 +22,9 @@ var notifSchemaPG = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC)`,
 }
-var notifSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS notifications (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		kind TEXT NOT NULL DEFAULT '',
-		title TEXT NOT NULL,
-		body TEXT NOT NULL DEFAULT '',
-		link TEXT NOT NULL DEFAULT '',
-		created_at BIGINT NOT NULL,
-		read_at BIGINT NOT NULL DEFAULT 0
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC)`,
-}
+var notifReady lazyTables
 
-var (
-	notifMu      sync.Mutex
-	notifReadyOn DB
-)
-
-func notifDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := notifSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, notifSchemaSQLite
-	default:
-		return nil, errors.New("notifications: unsupported backend")
-	}
-	notifMu.Lock()
-	defer notifMu.Unlock()
-	if notifReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("notifications schema: %w", err)
-			}
-		}
-		notifReadyOn = dbInstance
-	}
-	return c, nil
-}
+func notifDB() (triageConn, error) { return notifReady.open("notifications", notifSchema) }
 
 // Notification is one in-app alert in the dashboard bell.
 type Notification struct {

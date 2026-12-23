@@ -6,9 +6,7 @@ package db
 // drawer and the "policy mentions" filter work without a live platform call.
 
 import (
-	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -19,40 +17,16 @@ type ProgramPolicy struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
-var (
-	programPoliciesMu      sync.Mutex
-	programPoliciesReadyOn DB
-)
+var programPoliciesReady lazyTables
 
 func programPoliciesDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, fmt.Errorf("program policies: unsupported backend %T", dbInstance)
-	}
-	programPoliciesMu.Lock()
-	defer programPoliciesMu.Unlock()
-	if programPoliciesReadyOn == dbInstance {
-		return c, nil
-	}
-	if err := c.exec(`CREATE TABLE IF NOT EXISTS program_policies (
+	return programPoliciesReady.open("program policies", []string{`CREATE TABLE IF NOT EXISTS program_policies (
 		platform TEXT NOT NULL,
 		handle TEXT NOT NULL,
 		policy TEXT NOT NULL DEFAULT '',
 		updated_at BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (platform, handle)
-	)`); err != nil {
-		return nil, fmt.Errorf("program policies schema: %w", err)
-	}
-	programPoliciesReadyOn = dbInstance
-	return c, nil
+	)`})
 }
 
 // SaveProgramPolicies upserts policy text; rows whose text did not change are

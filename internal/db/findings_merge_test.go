@@ -2,57 +2,12 @@ package db
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"strconv"
 	"testing"
 )
 
-func TestFindingsMergeSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "merge.db"))
-	findingsMergeContract(t)
-}
-
-// Prod runs Postgres: the joined list, facet SUMs and the partial unique
-// index must hold there too.
-func TestFindingsMergePostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingsMergeContract(t)
-	if c, _, err := findingDB(); err == nil {
-		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
-		// and the DROP's error is discarded — a silent failure here leaves this
-		// test's rows behind for the next Postgres test to trip over.
-		waitFindingSearchIndexBuild()
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-	_ = SetSetting(findingsMergedKey, "")
-}
-
-func findingsMergeContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	c, _, err := findingDB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = c.exec(`DELETE FROM findings`)
-	_ = c.exec(`DELETE FROM ai_triage`)
-	_ = SetSetting(findingsMergedKey, "")
+func TestFindingsMerge(t *testing.T) {
+	testDB(t)
 
 	// Two AI verdicts; the first was already promoted by hand from the old page.
 	for _, r := range []*TriageRecord{
@@ -128,62 +83,56 @@ func findingsMergeContract(t *testing.T) {
 	}
 }
 
-// Prod already has a findings table in the old shape; the new columns and the
-// partial unique index must be added in place without losing rows.
-func TestFindingsLegacyTableSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "legacy.db"))
-	findingsLegacyContract(t)
-}
-
-func TestFindingsLegacyTablePostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingsLegacyContract(t)
-	if c, _, err := findingDB(); err == nil {
-		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
-		// and the DROP's error is discarded — a silent failure here leaves this
-		// test's rows behind for the next Postgres test to trip over.
-		waitFindingSearchIndexBuild()
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-	}
-}
-
-func findingsLegacyContract(t *testing.T) {
+// legacyFindings makes the findings table in its old shape.
+func legacyFindings(t *testing.T) triageConn {
 	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
+	raw, err := storeConn()
+	if err != nil {
 		t.Fatal(err)
 	}
-	var raw triageConn
-	idCol := "id INTEGER PRIMARY KEY AUTOINCREMENT"
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		raw, idCol = pgTriage{p: d}, "id BIGSERIAL PRIMARY KEY"
-	case *SQLiteDB:
-		raw = sqliteTriage{s: d}
-	}
-	// Same reason as the cleanups below: an in-flight CREATE INDEX CONCURRENTLY
-	// holds a lock that makes this DROP fail silently, leaving the old table.
-	waitFindingSearchIndexBuild()
-	_ = raw.exec(`DROP TABLE IF EXISTS findings`)
-	if err := raw.exec(`CREATE TABLE findings (` + idCol + `, title TEXT NOT NULL, cve TEXT NOT NULL DEFAULT '',
+	if err := raw.exec(`CREATE TABLE findings (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, cve TEXT NOT NULL DEFAULT '',
 		host TEXT NOT NULL DEFAULT '', program TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
 		severity TEXT NOT NULL DEFAULT '', cvss REAL NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'discovered', report_ref TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
 		report_md TEXT NOT NULL DEFAULT '', first_seen BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0)`); err != nil {
 		t.Fatal(err)
 	}
+	return raw
+}
+
+// A column that could not be added, because somebody else used the table, is added by the
+// next call. Until then nothing works: every read names all columns.
+func TestFindingColumnsAreTriedAgain(t *testing.T) {
+	d := testDB(t)
+	if err := legacyFindings(t).exec(`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET lock_timeout = 200', current_database()); END $$`); err != nil {
+		t.Fatal(err)
+	}
+	d.pool.Reset() // the limit is for new connections
+	reader, err := d.pool.Begin(d.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = reader.Exec(d.ctx, `SELECT FROM findings`)
+	_, _, busy := ListFindings(FindingFilter{})
+	if e := reader.Rollback(d.ctx); err != nil || e != nil {
+		t.Fatal(err, e)
+	}
+	if busy == nil {
+		t.Fatal("the table was in use, and nobody is told")
+	}
+	if _, _, err := ListFindings(FindingFilter{}); err != nil {
+		t.Fatalf("the table is free again: %v", err)
+	}
+}
+
+// Prod already has a findings table in the old shape; the new columns and the
+// partial unique index must be added in place without losing rows.
+func TestFindingsLegacyTable(t *testing.T) {
+	testDB(t)
+	raw := legacyFindings(t)
 	if err := raw.exec(`INSERT INTO findings (title, host, status, updated_at) VALUES ('legacy row', 'old.acme.com', 'submitted', 5)`); err != nil {
 		t.Fatal(err)
 	}
-	findingReadyOn, findingReadyOnce = nil, false // force the migration on this instance
 
 	rows, total, err := ListFindings(FindingFilter{})
 	if err != nil || total != 1 || rows[0].Title != "legacy row" || rows[0].FKey != "" || rows[0].AI != nil {
@@ -206,47 +155,8 @@ func findingsLegacyContract(t *testing.T) {
 // 11 validated/drafted/submitted/resolved findings without an AI review sat
 // under "Not reviewed", an approved one under "Needs review", and "True
 // positive" / "Reportable" showed 0.
-func TestFindingVerdictFollowsWorkflowSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "wf.db"))
-	findingWorkflowContract(t)
-}
-
-func TestFindingVerdictFollowsWorkflowPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingWorkflowContract(t)
-	if c, _, err := findingDB(); err == nil {
-		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
-		// and the DROP's error is discarded — a silent failure here leaves this
-		// test's rows behind for the next Postgres test to trip over.
-		waitFindingSearchIndexBuild()
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-}
-
-func findingWorkflowContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	c, _, err := findingDB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = c.exec(`DELETE FROM findings`)
-	_ = c.exec(`DELETE FROM ai_triage`)
+func TestFindingVerdictFollowsWorkflow(t *testing.T) {
+	testDB(t)
 	mk := func(title, status, fkey string) {
 		t.Helper()
 		if err := CreateFinding(&Finding{Title: title, Status: status, FKey: fkey}); err != nil {
@@ -287,41 +197,8 @@ func findingWorkflowContract(t *testing.T) {
 	}
 }
 
-func TestUpdateFindingFieldsSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "edit.db"))
-	findingEditContract(t)
-}
-
-func TestUpdateFindingFieldsPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingEditContract(t)
-	if c, _, err := findingDB(); err == nil {
-		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
-		// and the DROP's error is discarded — a silent failure here leaves this
-		// test's rows behind for the next Postgres test to trip over.
-		waitFindingSearchIndexBuild()
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-}
-
-func findingEditContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+func TestUpdateFindingFields(t *testing.T) {
+	testDB(t)
 	f := &Finding{Title: "XSS", Host: "a.acme.com", Severity: "medium", Status: "discovered", Notes: "n1",
 		Evidence: `{"request":"GET /x HTTP/1.1","response":"HTTP/1.1 200 OK\n\n<script>alert(1)</script>"}`}
 	if err := CreateFinding(f); err != nil {
@@ -355,44 +232,11 @@ func findingEditContract(t *testing.T) {
 	}
 }
 
-func TestFindingProgramMatchSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "prog.db"))
-	findingProgramContract(t)
-}
-
-func TestFindingProgramMatchPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingProgramContract(t)
-	if c, _, err := findingDB(); err == nil {
-		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
-		// and the DROP's error is discarded — a silent failure here leaves this
-		// test's rows behind for the next Postgres test to trip over.
-		waitFindingSearchIndexBuild()
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-}
-
 // Findings carry how their program was found; a hit seen again fills a
 // missing program but never replaces one; the backfill helpers only touch
 // findings without a program.
-func findingProgramContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+func TestFindingProgramMatch(t *testing.T) {
+	testDB(t)
 	a := &Finding{Title: "a", Host: "888kiss.aliexpress.com", FKey: "fk-a", ScanID: "s1", Platform: "h1", Program: "alibaba", ProgramMatch: "related"}
 	if _, err := RecordScanFinding(a); err != nil {
 		t.Fatal(err)
@@ -471,42 +315,9 @@ func findingProgramContract(t *testing.T) {
 	}
 }
 
-func TestFindingProgramFiltersSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "pf.db"))
-	findingProgramFilterContract(t)
-}
-
-func TestFindingProgramFiltersPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingProgramFilterContract(t)
-	if c, _, err := findingDB(); err == nil {
-		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
-		// and the DROP's error is discarded — a silent failure here leaves this
-		// test's rows behind for the next Postgres test to trip over.
-		waitFindingSearchIndexBuild()
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-}
-
 // Program / platform / report-link filters, and the counts per program.
-func findingProgramFilterContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+func TestFindingProgramFilters(t *testing.T) {
+	testDB(t)
 	for i, f := range []*Finding{
 		{Title: "a1", Platform: "h1", Program: "alibaba", ReportRef: "https://hackerone.com/reports/1"},
 		{Title: "a2", Platform: "h1", Program: "alibaba"},
@@ -565,43 +376,10 @@ func TestValidReportRef(t *testing.T) {
 	}
 }
 
-func TestFindingHideClosedSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "closed.db"))
-	findingHideClosedContract(t)
-}
-
-func TestFindingHideClosedPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingHideClosedContract(t)
-	if c, _, err := findingDB(); err == nil {
-		// CREATE INDEX CONCURRENTLY holds a lock the DROP would collide with,
-		// and the DROP's error is discarded — a silent failure here leaves this
-		// test's rows behind for the next Postgres test to trip over.
-		waitFindingSearchIndexBuild()
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-}
-
 // Rejected / dup / wontfix findings can be left out (of the list and the
 // counts) but stay stored; asking for the status shows them.
-func findingHideClosedContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+func TestFindingHideClosed(t *testing.T) {
+	testDB(t)
 	for i, st := range []string{"discovered", "discovered", "validated", "rejected", "rejected", "rejected", "dup", "wontfix", "submitted"} {
 		if err := CreateFinding(&Finding{Title: "f" + strconv.Itoa(i), Status: st, FKey: "hc" + strconv.Itoa(i)}); err != nil {
 			t.Fatal(err)
@@ -637,39 +415,9 @@ func findingHideClosedContract(t *testing.T) {
 	}
 }
 
-func TestNewScanFindingsSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "newscan.db"))
-	newScanFindingsContract(t)
-}
-
-func TestNewScanFindingsPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	newScanFindingsContract(t)
-	if c, _, err := findingDB(); err == nil {
-		waitFindingSearchIndexBuild() // see TestFindingHideClosedPostgres
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-}
-
 // What the Discord message of a finished scan lists.
-func newScanFindingsContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+func TestNewScanFindings(t *testing.T) {
+	testDB(t)
 	record := func(key, scan, severity string) *Finding {
 		t.Helper()
 		f := &Finding{Title: key, Host: "app.acme.com", Severity: severity, Status: "discovered", Source: "scan:" + scan, FKey: key, ScanID: scan}

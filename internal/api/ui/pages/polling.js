@@ -47,12 +47,12 @@
  function refreshCurrentView() {
  const state = window.state;
  switch (state.view) {
- case 'overview': window.loadStats(); window.loadDomains(); window.loadScans(); if (window.loadAIUsage) window.loadAIUsage(); break;
+ case 'overview': window.loadStats(); window.loadScans(); if (window.loadAIUsage) window.loadAIUsage(); break;
  case 'scans': window.loadScans(); if (typeof window.loadDiscoveredAssets === 'function') window.loadDiscoveredAssets(); break;
- case 'domains': window.loadDomains(); break;
- case 'subdomains': window.loadSubdomains(); break;
+ case 'assets': window.loadAssetsPage(); break;
  case 'targets': window.loadTargetsPlatforms(); break;
  case 'programs':
+ window.ProgramsPage.openFromAddress();
  // Manual Refresh on Programs should actually pull fresh scope from the
  // platforms — not just re-read the cached payload. refreshNow() triggers a
  // backend warmer rebuild, then re-renders the table once it's done.
@@ -64,7 +64,6 @@
  break;
  case 'cve-radar': window.loadCVERadar(); break;
  case 'findings': window.loadFindingsPage(); break;
- case 'ports': window.loadPortsSurface(); break;
  case 'ai-agent': window.loadAgentPage(); break;
  case 'monitor': window.loadMonitor(); break;
  case 'keyhacks': window.loadKeyhacks(); break;

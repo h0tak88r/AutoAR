@@ -204,7 +204,7 @@ func init() {
 // Helper to ensure database is initialized for standalone CLI runs
 func ensureDB() {
 	_ = db.Init()
-	_ = db.InitSchema()
+	_ = db.EnsureSchema()
 }
 
 // setupCurrentScanManaged creates/reuses a current scan and returns a finalizer.

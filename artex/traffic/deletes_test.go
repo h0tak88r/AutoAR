@@ -77,6 +77,28 @@ func (a *deletingApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// huntClient sends through the recording proxy as a hunt's programs do. at says where a
+// host is.
+func huntClient(t *testing.T, tr *Traffic, proxyURL, task string, at func(to string) string) *http.Client {
+	c := proxyClient(t, tr, proxyURL)
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	c.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		release, err := tr.PinTask(ctx, conn.LocalAddr(), task, "", func(ctx context.Context, network, to string, open DialFunc) (net.Conn, error) {
+			return open(ctx, network, at(to))
+		}, func(context.Context, *url.URL, http.Header) (int, string) { return 0, "" })
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		return &releasingConn{Conn: conn, release: release}, nil
+	}
+	return c
+}
+
 func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 	app := &deletingApp{}
 	srv := httptest.NewServer(app)
@@ -95,26 +117,12 @@ func TestHuntDeletesOnlyWhatItMade(t *testing.T) {
 		},
 	})
 	client := func(task string) *http.Client {
-		c := proxyClient(t, tr, proxyURL)
-		c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		c.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
+		return huntClient(t, tr, proxyURL, task, func(to string) string {
+			if strings.HasSuffix(to, ":443") {
+				return strings.TrimPrefix(secure.URL, "https://")
 			}
-			release, err := tr.PinTask(ctx, conn.LocalAddr(), task, "", func(ctx context.Context, network, to string, open DialFunc) (net.Conn, error) {
-				if strings.HasSuffix(to, ":443") {
-					return open(ctx, network, strings.TrimPrefix(secure.URL, "https://"))
-				}
-				return open(ctx, network, strings.TrimPrefix(srv.URL, "http://"))
-			}, func(context.Context, *url.URL, http.Header) (int, string) { return 0, "" })
-			if err != nil {
-				conn.Close()
-				return nil, err
-			}
-			return &releasingConn{Conn: conn, release: release}, nil
-		}
-		return c
+			return strings.TrimPrefix(srv.URL, "http://")
+		})
 	}
 	hunt, other, chat := client("7"), client("8"), client("")
 	send := func(c *http.Client, method, path, body string, header ...string) (int, string) {

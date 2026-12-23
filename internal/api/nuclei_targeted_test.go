@@ -59,7 +59,7 @@ func TestBatchesFromHosts(t *testing.T) {
 }
 
 func TestFingerprintedHostURLs(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, h := range []struct{ sub, techs string }{
 		{"wp1.example.com", "WordPress,PHP"},
 		{"wp2.example.com", "nginx,WordPress"},

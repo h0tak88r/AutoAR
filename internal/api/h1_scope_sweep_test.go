@@ -61,82 +61,81 @@ func storedScope(t *testing.T, platform, handle string) (assets, labels []string
 // are skipped; those that are not on the Programs page come in portions and never
 // reach the watch.
 func TestH1ScopeSweep(t *testing.T) {
-	fakeplatform.DBs(t, func(t *testing.T) {
-		f := fakeplatform.New(t)
-		resetH1Sweep(t)
-		one, two := f.Account(t, "h1", "one"), f.Account(t, "h1", "two")
-		scopeOf := func(handle string) []fakeplatform.Asset {
-			return []fakeplatform.Asset{{Name: handle + ".example.com", Type: "URL"}, {Name: "out." + handle + ".example.com", Type: "URL", Out: true}}
+	fakeplatform.OpenDB(t)
+	f := fakeplatform.New(t)
+	resetH1Sweep(t)
+	one, two := f.Account(t, "h1", "one"), f.Account(t, "h1", "two")
+	scopeOf := func(handle string) []fakeplatform.Asset {
+		return []fakeplatform.Asset{{Name: handle + ".example.com", Type: "URL"}, {Name: "out." + handle + ".example.com", Type: "URL", Out: true}}
+	}
+	var progs []ProgramSummary
+	for i := range 31 {
+		h := fmt.Sprintf("Prog%d", i)
+		progs = append(progs, ProgramSummary{Platform: "h1", Handle: h, Name: fmt.Sprintf("Program %d", i)})
+		if i == 7 { // only the second account sees it
+			f.Set("h1|"+h, scopeOf(h), two)
+			continue
 		}
-		var progs []ProgramSummary
-		for i := range 31 {
-			h := fmt.Sprintf("Prog%d", i)
-			progs = append(progs, ProgramSummary{Platform: "h1", Handle: h, Name: fmt.Sprintf("Program %d", i)})
-			if i == 7 { // only the second account sees it
-				f.Set("h1|"+h, scopeOf(h), two)
-				continue
-			}
-			f.Set("h1|"+h, scopeOf(h), one, two)
-		}
-		f.Break("h1|Prog30", fakeplatform.Status(http.StatusInternalServerError))
-		for i := range 5 {
-			h := fmt.Sprintf("vdp%d", i)
-			f.Set("h1|"+h, scopeOf(h), one)
-		}
-		h1OthersPerPass = 3
-		h1SweepPrograms = func() []ProgramSummary { return progs }
-		var batches [][]ProgramSummary
-		h1SweepWatch = func(b []ProgramSummary) { batches = append(batches, slices.Clone(b)) }
+		f.Set("h1|"+h, scopeOf(h), one, two)
+	}
+	f.Break("h1|Prog30", fakeplatform.Status(http.StatusInternalServerError))
+	for i := range 5 {
+		h := fmt.Sprintf("vdp%d", i)
+		f.Set("h1|"+h, scopeOf(h), one)
+	}
+	h1OthersPerPass = 3
+	h1SweepPrograms = func() []ProgramSummary { return progs }
+	var batches [][]ProgramSummary
+	h1SweepWatch = func(b []ProgramSummary) { batches = append(batches, slices.Clone(b)) }
 
-		if st := h1ScopeSweepOnce(); st != (h1SweepStats{Programs: 31, Read: 30, Failed: 1, Others: 3}) {
-			t.Fatalf("stats = %+v", st)
+	if st := h1ScopeSweepOnce(); st != (h1SweepStats{Programs: 31, Read: 30, Failed: 1, Others: 3}) {
+		t.Fatalf("stats = %+v", st)
+	}
+	if len(batches) != 2 || len(batches[0]) != h1ScopeSweepBatch || len(batches[1]) != 5 {
+		t.Fatalf("batches = %v", batches)
+	}
+	p7 := batches[0][7]
+	if p7.Handle != "Prog7" || p7.LatestTarget != "Prog7.example.com" || p7.Name != "Program 7" || p7.ScopeTargets != 1 || !slices.Equal(p7.Assets, []string{"Prog7.example.com"}) {
+		t.Fatalf("Prog7 is not carried with its cached fields: %+v", p7)
+	}
+	for handle, want := range map[string][]string{"Prog0": {"one", "two"}, "Prog7": {"two"}, "vdp0": {"one"}} {
+		assets, labels := storedScope(t, "h1", handle)
+		if !slices.Equal(assets, []string{"-out." + handle + ".example.com", handle + ".example.com"}) || !slices.Equal(labels, want) {
+			t.Errorf("%s: stored %v, seen by %v; want seen by %v", handle, assets, labels, want)
 		}
-		if len(batches) != 2 || len(batches[0]) != h1ScopeSweepBatch || len(batches[1]) != 5 {
-			t.Fatalf("batches = %v", batches)
-		}
-		p7 := batches[0][7]
-		if p7.Handle != "Prog7" || p7.LatestTarget != "Prog7.example.com" || p7.Name != "Program 7" || p7.ScopeTargets != 1 || !slices.Equal(p7.Assets, []string{"Prog7.example.com"}) {
-			t.Fatalf("Prog7 is not carried with its cached fields: %+v", p7)
-		}
-		for handle, want := range map[string][]string{"Prog0": {"one", "two"}, "Prog7": {"two"}, "vdp0": {"one"}} {
-			assets, labels := storedScope(t, "h1", handle)
-			if !slices.Equal(assets, []string{"-out." + handle + ".example.com", handle + ".example.com"}) || !slices.Equal(labels, want) {
-				t.Errorf("%s: stored %v, seen by %v; want seen by %v", handle, assets, labels, want)
-			}
-		}
-		if assets, _ := storedScope(t, "h1", "Prog30"); len(assets) > 0 {
-			t.Errorf("a program that cannot be read was stored: %v", assets)
-		}
+	}
+	if assets, _ := storedScope(t, "h1", "Prog30"); len(assets) > 0 {
+		t.Errorf("a program that cannot be read was stored: %v", assets)
+	}
 
-		// Straight away again: what was read is fresh, only the failed one and the
-		// rest of the others are asked for.
-		batches = nil
-		if st := h1ScopeSweepOnce(); st != (h1SweepStats{Programs: 31, Failed: 1, Skipped: 30, Others: 2}) || len(batches) != 0 {
-			t.Fatalf("second pass: %+v, %d batches", st, len(batches))
-		}
-		if st := h1ScopeSweepOnce(); st.Others != 0 || f.Reads("h1|") != 2 {
-			t.Fatalf("third pass: %+v; the lists were read %d times, want once per account", st, f.Reads("h1|"))
-		}
-		// An account that is added is asked at once, and a program that is gone from
-		// every list leaves the inventory.
-		f.Remove("h1|vdp0")
-		f.Set("h1|Prog0", scopeOf("Prog0"), f.Account(t, "h1", "three"))
-		if h1ScopeSweepOnce(); f.Reads("h1|") != 5 {
-			t.Fatalf("the lists were read %d times after a third account came", f.Reads("h1|"))
-		}
-		if _, labels := storedScope(t, "h1", "Prog0"); !slices.Equal(labels, []string{"one", "three", "two"}) {
-			t.Errorf("Prog0 is seen by %v", labels)
-		}
-		if assets, _ := storedScope(t, "h1", "vdp0"); len(assets) > 0 {
-			t.Errorf("a program that is in no list any more still has %v", assets)
-		}
-	})
+	// Straight away again: what was read is fresh, only the failed one and the
+	// rest of the others are asked for.
+	batches = nil
+	if st := h1ScopeSweepOnce(); st != (h1SweepStats{Programs: 31, Failed: 1, Skipped: 30, Others: 2}) || len(batches) != 0 {
+		t.Fatalf("second pass: %+v, %d batches", st, len(batches))
+	}
+	if st := h1ScopeSweepOnce(); st.Others != 0 || f.Reads("h1|") != 2 {
+		t.Fatalf("third pass: %+v; the lists were read %d times, want once per account", st, f.Reads("h1|"))
+	}
+	// An account that is added is asked at once, and a program that is gone from
+	// every list leaves the inventory.
+	f.Remove("h1|vdp0")
+	f.Set("h1|Prog0", scopeOf("Prog0"), f.Account(t, "h1", "three"))
+	if h1ScopeSweepOnce(); f.Reads("h1|") != 5 {
+		t.Fatalf("the lists were read %d times after a third account came", f.Reads("h1|"))
+	}
+	if _, labels := storedScope(t, "h1", "Prog0"); !slices.Equal(labels, []string{"one", "three", "two"}) {
+		t.Errorf("Prog0 is seen by %v", labels)
+	}
+	if assets, _ := storedScope(t, "h1", "vdp0"); len(assets) > 0 {
+		t.Errorf("a program that is in no list any more still has %v", assets)
+	}
 }
 
 // The summary has what is in scope, and the newest of it; what is stored has the
 // exclusions too. A page that fails, or an empty answer, changes neither.
 func TestH1ScopeSummaryStores(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	page2 := `{"data":[{"attributes":{"asset_identifier":"new.example.com","asset_type":"URL","eligible_for_submission":true,"instruction":null,"updated_at":"2026-12-01T10:00:00.000Z"}},
 		{"attributes":{"asset_identifier":"out.example.com","asset_type":"URL","eligible_for_submission":false,"updated_at":"2026-12-02T10:00:00.000Z"}}],"links":{}}`
 	empty := false
@@ -188,7 +187,7 @@ func TestH1ScopeSummaryStores(t *testing.T) {
 // The warmer reuses a recent sweep read instead of calling H1 again, and
 // remembers what it reads itself.
 func TestEnrichH1ScopeReusesSweepReads(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	resetH1Sweep(t)
 	t.Setenv("H1_SCOPE_WATCH", "")
 	f := fakeplatform.New(t)
@@ -231,62 +230,61 @@ func TestFirstGoodPassIsQuiet(t *testing.T) {
 	intro := programWatchIntroSent
 	programWatchIntroSent = true
 	t.Cleanup(func() { programWatchIntroSent = intro })
-	fakeplatform.DBs(t, func(t *testing.T) {
-		f := fakeplatform.New(t)
-		resetH1Sweep(t)
-		if err := saveAutopilotConfig(autopilotConfig{Enabled: true}.normalize()); err != nil {
-			t.Fatal(err)
-		}
-		main := f.Account(t, "h1", "main")
-		var cache programsCachePayload
-		for i := range 300 {
-			h := fmt.Sprintf("prog%d", i)
-			at := h + ".example.com"
-			if i%3 != 0 { // the others are new
-				readAgo(t, "h1", h, 65*24*time.Hour, "app."+at, "moved."+at, "left."+at)
-				if err := db.SaveCatalogProgram(db.CatalogProgram{Source: "h1", Handle: h, Company: h}, []db.CatalogDomain{{Domain: "left." + at, InScope: true}}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if i%3 == 1 { // gone
-				continue
-			}
-			f.Set("h1|"+h, []fakeplatform.Asset{{Name: "app." + at, Type: "URL"}, {Name: "new." + at, Type: "URL"}, {Name: "moved." + at, Type: "URL", Out: true}}, main)
-			if i%2 == 0 { // the rest pays no bounty and is not on the Programs page
-				cache.Programs = append(cache.Programs, ProgramSummary{Platform: "h1", Handle: h, Name: h, SubmissionState: "open", OffersBounties: true,
-					ScopeTargets: 2, LatestTarget: "app." + at, LatestTargetUpdatedAt: "2026-12-01T10:00:00.000Z", Assets: []string{"app." + at, "new." + at}, AssetTypes: []string{"URL", "URL"}})
+	fakeplatform.OpenDB(t)
+	f := fakeplatform.New(t)
+	resetH1Sweep(t)
+	if err := saveAutopilotConfig(autopilotConfig{Enabled: true}.normalize()); err != nil {
+		t.Fatal(err)
+	}
+	main := f.Account(t, "h1", "main")
+	var cache programsCachePayload
+	for i := range 300 {
+		h := fmt.Sprintf("prog%d", i)
+		at := h + ".example.com"
+		if i%3 != 0 { // the others are new
+			readAgo(t, "h1", h, 65*24*time.Hour, "app."+at, "moved."+at, "left."+at)
+			if err := db.SaveCatalogProgram(db.CatalogProgram{Source: "h1", Handle: h, Company: h}, []db.CatalogDomain{{Domain: "left." + at, InScope: true}}); err != nil {
+				t.Fatal(err)
 			}
 		}
-		saveProgramsCache(cache)
-		programWatchFastCheck(cache.Programs) // what the watch knows, from its own reads
-		ProgramWatchOnRefresh(cache.Programs)
+		if i%3 == 1 { // gone
+			continue
+		}
+		f.Set("h1|"+h, []fakeplatform.Asset{{Name: "app." + at, Type: "URL"}, {Name: "new." + at, Type: "URL"}, {Name: "moved." + at, Type: "URL", Out: true}}, main)
+		if i%2 == 0 { // the rest pays no bounty and is not on the Programs page
+			cache.Programs = append(cache.Programs, ProgramSummary{Platform: "h1", Handle: h, Name: h, SubmissionState: "open", OffersBounties: true,
+				ScopeTargets: 2, LatestTarget: "app." + at, LatestTargetUpdatedAt: "2026-12-01T10:00:00.000Z", Assets: []string{"app." + at, "new." + at}, AssetTypes: []string{"URL", "URL"}})
+		}
+	}
+	saveProgramsCache(cache)
+	programWatchFastCheck(cache.Programs) // what the watch knows, from its own reads
+	ProgramWatchOnRefresh(cache.Programs)
 
-		if st := h1ScopeSweepOnce(); st != (h1SweepStats{Programs: 100, Read: 100, Others: 100}) {
-			t.Fatalf("stats = %+v", st)
+	if st := h1ScopeSweepOnce(); st != (h1SweepStats{Programs: 100, Read: 100, Others: 100}) {
+		t.Fatalf("stats = %+v", st)
+	}
+	for h, want := range map[string]int{"prog0": 3, "prog1": 0, "prog2": 3} {
+		if assets, _ := storedScope(t, "h1", h); len(assets) != want {
+			t.Errorf("%s has %v", h, assets)
 		}
-		for h, want := range map[string]int{"prog0": 3, "prog1": 0, "prog2": 3} {
-			if assets, _ := storedScope(t, "h1", h); len(assets) != want {
-				t.Errorf("%s has %v", h, assets)
-			}
-		}
-		scans, err := db.ListRecentScans(10)
-		if err != nil || len(scans) > 0 {
-			t.Errorf("scans: %d %v", len(scans), err)
-		}
-		apQueueMu.Lock()
-		planning := apWorkerOn || len(apQueue) > 0
-		apQueueMu.Unlock()
-		if runs, err := db.ListAutopilotRuns(10); err != nil || len(runs) > 0 || planning {
-			t.Errorf("autopilot: %d %v, planning %v", len(runs), err, planning)
-		}
-		if notices, _, err := db.ListNotifications(10); err != nil || len(notices) > 0 {
-			t.Errorf("notifications: %v %v", notices, err)
-		}
-		if cards, err := loadTasks(); err != nil || len(cards) > 0 {
-			t.Errorf("cards: %d %v", len(cards), err)
-		}
-		if n := messages.Load(); n > 0 {
-			t.Errorf("%d messages", n)
-		}
-	})
+	}
+	scans, err := db.ListRecentScans(10)
+	if err != nil || len(scans) > 0 {
+		t.Errorf("scans: %d %v", len(scans), err)
+	}
+	apQueueMu.Lock()
+	planning := apWorkerOn || len(apQueue) > 0
+	apQueueMu.Unlock()
+	if runs, err := db.ListAutopilotRuns(10); err != nil || len(runs) > 0 || planning {
+		t.Errorf("autopilot: %d %v, planning %v", len(runs), err, planning)
+	}
+	if notices, _, err := db.ListNotifications(10); err != nil || len(notices) > 0 {
+		t.Errorf("notifications: %v %v", notices, err)
+	}
+	if cards, err := loadTasks(); err != nil || len(cards) > 0 {
+		t.Errorf("cards: %d %v", len(cards), err)
+	}
+	if n := messages.Load(); n > 0 {
+		t.Errorf("%d messages", n)
+	}
 }

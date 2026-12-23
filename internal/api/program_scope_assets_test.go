@@ -1,37 +1,17 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/jackc/pgx/v5"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
-
-func setupProgramAssetsAPITestDB(t *testing.T) {
-	t.Helper()
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	db.SetDB(nil)
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	t.Setenv("AUTOAR_SILENT", "true")
-	if err := db.EnsureSchema(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.SetDB(nil) })
-}
 
 // replaceProgramScopes makes assets all that a platform has, as a sync of every
 // program does.
@@ -83,8 +63,8 @@ func getProgramAssets(t *testing.T, r *gin.Engine, query string) (int, db.Progra
 }
 
 func TestProgramAssetsAPIFiltersAndPagination(t *testing.T) {
-	setupProgramAssetsAPITestDB(t)
-	platform := fmt.Sprintf("pg-api-%d", time.Now().UnixNano())
+	dbtest.Open(t)
+	const platform = "h1"
 	if err := replaceProgramScopes(platform, []db.ProgramScopeAsset{
 		{Platform: platform, Handle: "acme", ProgramName: "Acme", ProgramURL: "https://hackerone.com/acme", Asset: "app.acme.com", AssetType: "URL", InScope: true, Accounts: []string{"ops"}},
 		{Platform: platform, Handle: "acme", ProgramName: "Acme", ProgramURL: "https://hackerone.com/acme", Asset: "com.acme.ios", AssetType: "APPLE_STORE_APP_ID", InScope: false, Accounts: []string{"mobile"}},
@@ -117,7 +97,7 @@ func TestProgramAssetsAPIFiltersAndPagination(t *testing.T) {
 // The asset inventory is open to every signed-in user (v5.59.0: members see
 // every page but Money Management).
 func TestProgramAssetsAPIOpenToMembers(t *testing.T) {
-	setupProgramAssetsAPITestDB(t)
+	dbtest.Open(t)
 	for _, role := range []string{roleAdmin, roleMember, roleViewer} {
 		if status, _ := getProgramAssets(t, programAssetsTestEngine(role), "?scope=all&present=all"); status != http.StatusOK {
 			t.Errorf("role %q status = %d, want 200", role, status)
@@ -126,35 +106,22 @@ func TestProgramAssetsAPIOpenToMembers(t *testing.T) {
 }
 
 func TestProgramAssetsAPIInternalErrorIsGenericPostgres(t *testing.T) {
-	setupProgramAssetsAPITestDB(t)
-	platform := fmt.Sprintf("pg-api-error-%d", time.Now().UnixNano())
-	if err := replaceProgramScopes(platform, []db.ProgramScopeAsset{{
-		Platform: platform, Handle: "acme", Asset: "app.acme.com", AssetType: "URL", InScope: true,
-	}}); err != nil {
+	dbtest.Open(t)
+	r := programAssetsTestEngine(roleAdmin)
+	if status, _ := getProgramAssets(t, r, ""); status != http.StatusOK { // makes the table
+		t.Fatalf("status = %d before the table is gone", status)
+	}
+	if _, err := dbtest.SQL(t).Exec(`ALTER TABLE program_scope_assets RENAME TO hidden`); err != nil {
 		t.Fatal(err)
 	}
-
-	conn, err := pgx.Connect(context.Background(), os.Getenv("AUTOAR_TEST_PG_URL"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	hiddenTable := fmt.Sprintf("program_scope_assets_hidden_%d", time.Now().UnixNano())
-	if _, err := conn.Exec(context.Background(), `ALTER TABLE program_scope_assets RENAME TO `+hiddenTable); err != nil {
-		_ = conn.Close(context.Background())
-		t.Fatal(err)
-	}
-	defer func() {
-		_, _ = conn.Exec(context.Background(), `ALTER TABLE `+hiddenTable+` RENAME TO program_scope_assets`)
-		_ = conn.Close(context.Background())
-	}()
 
 	var logs strings.Builder
 	previousLogOutput := log.Writer()
 	log.SetOutput(&logs)
 	defer log.SetOutput(previousLogOutput)
-	req := httptest.NewRequest(http.MethodGet, "/api/programs/assets?platform="+platform, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/programs/assets", nil)
 	w := httptest.NewRecorder()
-	programAssetsTestEngine(roleAdmin).ServeHTTP(w, req)
+	r.ServeHTTP(w, req)
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500; body=%s", w.Code, w.Body.String())
 	}

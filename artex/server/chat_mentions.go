@@ -65,7 +65,7 @@ func (s *Server) searchChatMentions(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	page, err := pg.SearchChatMentionsPage(r.Context(), kind, query, r.URL.Query().Get("cursor"))
+	page, err := s.searchDB(r).SearchChatMentionsPage(r.Context(), kind, query, r.URL.Query().Get("cursor"))
 	if err != nil {
 		if errors.Is(err, db.ErrInvalidChatMentionCursor) {
 			writeErr(w, 400, err.Error())

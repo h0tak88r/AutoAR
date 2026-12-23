@@ -69,6 +69,10 @@ type failure struct {
 
 func (f *failure) Error() string { return f.reason }
 
+// ofKey tells a failure that another key of the provider may not have. A 403 is one even
+// when its text does not name the key.
+func (f *failure) ofKey() bool { return f.kind != Down || strings.HasPrefix(f.reason, "HTTP 403") }
+
 // passing is a failure that is over in a moment.
 func passing(reason string) *failure { return &failure{reason, pauseTransient, Down} }
 
@@ -113,7 +117,7 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 			reasons = append(reasons, fmt.Sprintf("%s: skipped for %s after %s", p.Name, max(wait, time.Second).Round(time.Second), off.reason))
 		} else {
 			tried = true
-			err := g.try(ctx, p, s.model, req, out)
+			key, err = g.tryKeys(ctx, p, key, s.model, req, out)
 			var f *failure
 			var ce *callError
 			if errors.As(err, &ce) && ce.status < 500 {
@@ -133,8 +137,8 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 				}
 				return tried, err // answered, cancelled, or cut off halfway
 			}
-			wait = f.pause
-			off = g.pauseFor(p.ID, key, f)
+			off = g.setAside(p, key, f)
+			wait = off.until.Sub(g.now())
 			reasons = append(reasons, p.Name+": "+f.reason)
 		}
 		lost = append(lost, stopped{p.ID, p.Name, off})
@@ -161,6 +165,38 @@ func (g *Gateway) chain(ctx context.Context, req *request, out *output) (tried b
 
 // noModel is all the engine hears about an outage.
 const noModel = "No AI model is available right now. An admin sees why in Settings, AI Providers."
+
+// tryKeys asks one provider, with key and then with its other keys for as long as it
+// refuses them. used is the last one.
+func (g *Gateway) tryKeys(ctx context.Context, p brain.Provider, key, model string, req *request, out *output) (used string, err error) {
+	for others := len(p.Keys()) - 1; ; others-- {
+		err = g.try(ctx, p.WithKey(key), model, req, out)
+		var f *failure
+		if !errors.As(err, &f) || !f.ofKey() {
+			return key, err
+		}
+		next := p.Refused(key, g.rest(f))
+		if next == "" || others <= 0 {
+			return key, err
+		}
+		key = next
+	}
+}
+
+func (g *Gateway) rest(f *failure) brain.Rest {
+	return brain.Rest{Kind: f.kind, Reason: f.reason, Until: g.now().Add(f.pause)}
+}
+
+// setAside pauses a provider that failed with key. When all its keys rest, the pause
+// ends with the first of these rests.
+func (g *Gateway) setAside(p brain.Provider, key string, f *failure) pause {
+	if first := p.Key(); f.ofKey() && first != key {
+		if r, ok := p.Resting(first); ok {
+			key, f = first, &failure{r.Reason, r.Until.Sub(g.now()), r.Kind}
+		}
+	}
+	return g.pauseFor(p.ID, key, f)
+}
 
 // try sends the request to one provider. It returns nil when the answer was
 // sent, a *failure when the next provider should be tried, a *callError when
@@ -294,7 +330,9 @@ func (g *Gateway) forwardStream(p brain.Provider, model string, resp *http.Respo
 		if !errors.As(err, &f) {
 			return err
 		}
-		g.pauseFor(p.ID, p.Key(), f)
+		if key := p.Key(); !f.ofKey() || p.WithKey("").Refused(key, g.rest(f)) == "" {
+			g.setAside(p.WithKey(""), key, f)
+		}
 		return &callError{status: http.StatusBadGateway, msg: "the model's answer broke off", detail: p.Name + " failed during its answer: " + f.reason}
 	}
 	var idle *time.Timer

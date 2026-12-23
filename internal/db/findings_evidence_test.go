@@ -30,29 +30,14 @@ func TestClipTextNeverSplitsACharacter(t *testing.T) {
 
 // Evidence over the cap whose cut lands inside a character must still be
 // stored. Postgres rejected the whole INSERT for it ("invalid byte sequence
-// for encoding UTF8"), so the finding was lost; SQLite stored the broken bytes.
-func TestFindingEvidenceOverCapSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	findingEvidenceOverCapContract(t)
-}
-
-func TestFindingEvidenceOverCapPostgres(t *testing.T) {
-	huntStorePostgres(t)
-	findingEvidenceOverCapContract(t)
-}
-
-func findingEvidenceOverCapContract(t *testing.T) {
-	t.Helper()
+// for encoding UTF8"), so the finding was lost.
+func TestFindingEvidenceOverCap(t *testing.T) {
+	testDB(t)
 	ev := "a" + strings.Repeat("é", MaxFindingEvidence) // the cap lands mid-character
 	f := &Finding{Title: "evidence over the cap", Host: "cap.example.com", Evidence: ev}
 	if err := CreateFinding(f); err != nil {
 		t.Fatalf("CreateFinding refused oversized multi-byte evidence: %v", err)
 	}
-	t.Cleanup(func() {
-		if c, _, err := findingDB(); err == nil {
-			_ = c.exec(`DELETE FROM findings WHERE id = ?`, f.ID)
-		}
-	})
 	check := func(step string) {
 		t.Helper()
 		got, err := GetFinding(f.ID)

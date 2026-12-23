@@ -1,47 +1,12 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"sort"
 	"testing"
 )
 
-func TestProgramPoliciesAndTypeCountsSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "policies.db"))
-	programPoliciesContract(t)
-}
-
-func TestProgramPoliciesAndTypeCountsPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	programPoliciesContract(t)
-}
-
-func programPoliciesContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	programPoliciesReadyOn, programAssetsReadyOn = nil, nil
-	t.Cleanup(func() { SetDB(nil); programPoliciesReadyOn, programAssetsReadyOn = nil, nil })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	pc, err := programPoliciesDB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ac, err := programScopeAssetsDB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = pc.exec(`DELETE FROM program_policies`)
-	_ = ac.exec(`DELETE FROM program_scope_assets`)
+func TestProgramPoliciesAndTypeCounts(t *testing.T) {
+	testDB(t)
 
 	n, err := SaveProgramPolicies([]ProgramPolicy{
 		{Platform: "h1", Handle: "Acme", Policy: "Mobile apps in scope. 100% of iOS reports welcome."},
@@ -114,46 +79,8 @@ func programPoliciesContract(t *testing.T) {
 	}
 }
 
-func TestProgramMetricsAndAssetTermsSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "metrics.db"))
-	programMetricsContract(t)
-}
-
-func TestProgramMetricsAndAssetTermsPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	programMetricsContract(t)
-}
-
-func programMetricsContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	programMetricsReadyOn, programAssetsReadyOn = nil, nil
-	t.Cleanup(func() { SetDB(nil); programMetricsReadyOn, programAssetsReadyOn = nil, nil })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	mc, err := programMetricsDB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ac, err := programScopeAssetsDB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{`DELETE FROM program_metrics`, `DELETE FROM program_asset_terms`, `DELETE FROM program_scope_assets`} {
-		if err := mc.exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = ac
-
+func TestProgramMetricsAndAssetTerms(t *testing.T) {
+	testDB(t)
 	eff, first := 99.0, 2.0
 	resolved := 1050
 	if err := SaveProgramMetrics(ProgramMetrics{Platform: "H1", Handle: "Acme", Source: "h1-graphql", Currency: "USD",

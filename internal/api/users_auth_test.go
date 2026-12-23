@@ -5,40 +5,26 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strconv"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
-// setupUsersTestDB points the DB layer at a throwaway SQLite file, creates the
-// schema directly (bypassing the once-gated EnsureSchema so each test is clean),
-// resets the users-exist latch, and pins a fixed JWT secret so issue/verify are
-// deterministic without DB access.
+// setupUsersTestDB opens a database of its own for t, resets the users-exist latch, and
+// pins a fixed JWT secret so issue/verify are deterministic.
 func setupUsersTestDB(t *testing.T) {
 	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "users_test.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
 	t.Setenv("AUTOAR_JWT_SECRET", "unit-test-secret-key-please-ignore")
 	t.Setenv("AUTOAR_API_AUTH_DISABLED", "")
 	t.Setenv("DASHBOARD_USER", "")
 	t.Setenv("DASHBOARD_PASSWORD", "")
 
-	db.SetDB(nil) // drop any instance a prior test created
-	if err := db.Init(); err != nil {
-		t.Fatalf("db.Init: %v", err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Fatalf("db.InitSchema: %v", err)
-	}
 	resetAuthStateForTest()
-	t.Cleanup(func() {
-		db.SetDB(nil)
-		resetAuthStateForTest()
-	})
+	t.Cleanup(resetAuthStateForTest)
 }
 
 // resetAuthStateForTest clears every process-global piece of auth state (users
@@ -233,7 +219,7 @@ func buildAuthEngine() *gin.Engine {
 		apiGroup.POST("/subdomains/nuclei/run", ok)
 		apiGroup.POST("/php2shell/run", ok)
 		apiGroup.POST("/ports/run", ok)
-		apiGroup.GET("/ports", ok) // every page but Money is open to members
+		apiGroup.GET("/assets", ok) // every page but Money is open to members
 		apiGroup.POST("/scans/:id/cancel", ok)
 		apiGroup.POST("/scans/bulk-delete", ok) // scan launch/control is allowed; bulk delete is not
 		apiGroup.POST("/findings", ok)          // shared Findings tab: members may add
@@ -328,9 +314,9 @@ func TestMemberCanLaunchScans(t *testing.T) {
 			t.Errorf("member POST %s = 403, want it open", path)
 		}
 	}
-	// Port scans run, and the port listing (Port Surface page) is readable.
-	if w := req(t, r, http.MethodGet, "/api/ports", memberTok, nil); w.Code != http.StatusOK {
-		t.Errorf("member GET /api/ports = %d, want 200", w.Code)
+	// Port scans run, and what they find is readable (the Assets page).
+	if w := req(t, r, http.MethodGet, "/api/assets", memberTok, nil); w.Code != http.StatusOK {
+		t.Errorf("member GET /api/assets = %d, want 200", w.Code)
 	}
 }
 

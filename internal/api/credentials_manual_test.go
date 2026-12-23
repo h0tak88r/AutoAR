@@ -1,28 +1,12 @@
 package api
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
-
-// manualCredTestDB points the package's DB helpers at a throwaway SQLite file.
-func manualCredTestDB(t *testing.T) {
-	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "creds.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	if err := db.Init(); err != nil {
-		t.Fatalf("db.Init: %v", err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Fatalf("db.InitSchema: %v", err)
-	}
-	t.Cleanup(func() { db.SetDB(nil) })
-}
 
 func TestUpsertManualCredentialRejectsBadInput(t *testing.T) {
 	cases := []struct {
@@ -39,7 +23,7 @@ func TestUpsertManualCredentialRejectsBadInput(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.in.AccountID != 0 {
-				manualCredTestDB(t) // the account lookup reads the DB
+				dbtest.Open(t) // the account lookup reads the DB
 			}
 			_, _, err := upsertManualCredential(tc.in)
 			if err == nil {
@@ -56,7 +40,7 @@ func TestUpsertManualCredentialRejectsBadInput(t *testing.T) {
 }
 
 func TestUpsertManualCredentialStoresAndEdits(t *testing.T) {
-	manualCredTestDB(t)
+	dbtest.Open(t)
 
 	id, label, err := upsertManualCredential(manualCredentialInput{
 		Platform:    "bugbounty.sa", // an alias must canonicalise to "sa"

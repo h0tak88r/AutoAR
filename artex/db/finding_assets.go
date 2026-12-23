@@ -752,6 +752,10 @@ func assetIDContainments(ids []int64) []string {
 // An unknown or non-numeric id sets companyMiss, so the query matches nothing.
 func (d *DB) resolveCompany(f FindingFilter) (FindingFilter, error) {
 	f.companyID, f.companyAssetIDs, f.companyMiss = 0, nil, false
+	f, err := d.shownFindings(f)
+	if err != nil {
+		return f, err
+	}
 	raw := strings.TrimSpace(f.Company)
 	if raw == "" {
 		return f, nil

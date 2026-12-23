@@ -86,6 +86,7 @@
           setTimeout(() => window.FindingsPage.openDetail(finding[1]), 120);
           return;
         }
+        if (link.startsWith('/assets?')) { window.AssetsPage.open(link); return; }
         const view = link.replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
         window.navigateTo(view);
       });

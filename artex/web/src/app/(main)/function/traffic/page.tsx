@@ -757,7 +757,7 @@ export default function TrafficPage() {
               value={filters.status}
               onValueChange={(status) => dispatch({ type: "statusFilterChanged", status })}
             >
-              <SelectTrigger size="sm" className="w-28">
+              <SelectTrigger size="sm" className="min-w-28">
                 <SelectValue placeholder={t("Status")} />
               </SelectTrigger>
               <SelectContent>
@@ -814,7 +814,7 @@ export default function TrafficPage() {
                   if (e.target.validity.valid)
                     dispatch({ type: "filterInputChanged", field: "since", value: e.target.value });
                 }}
-                className="h-8 w-auto"
+                className={cn("h-8 w-auto", filters.input.since ? "text-foreground" : "text-muted-foreground/70")}
               />
             </label>
             <label htmlFor="traffic-until" className="flex flex-wrap items-center gap-1 text-muted-foreground text-xs">
@@ -829,7 +829,7 @@ export default function TrafficPage() {
                   if (e.target.validity.valid)
                     dispatch({ type: "filterInputChanged", field: "until", value: e.target.value });
                 }}
-                className="h-8 w-auto"
+                className={cn("h-8 w-auto", filters.input.until ? "text-foreground" : "text-muted-foreground/70")}
               />
             </label>
             {hasAdvancedFilter ? (

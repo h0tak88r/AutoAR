@@ -13,7 +13,7 @@ import (
 // The search finds what the Findings list shows: a finding of an admin's private
 // scan is there for an admin only.
 func TestGlobalSearchHidesPrivateScans(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	pub := &db.Finding{Title: "Quokka IDOR in /api/invoices", Host: "app.example.com"}
 	priv := &db.Finding{Title: "Quokka SSRF in /api/import", Host: "app.example.com", ScanID: "scan-private"}
 	for _, f := range []*db.Finding{pub, priv} {
@@ -45,5 +45,20 @@ func TestGlobalSearchHidesPrivateScans(t *testing.T) {
 				t.Errorf("%s does not find %s: %v", role, l, got)
 			}
 		}
+	}
+}
+
+// A root domain opens its subdomains on the Assets page, dead ones too.
+func TestGlobalSearchOpensADomainOnTheAssetsPage(t *testing.T) {
+	setupUsersTestDB(t)
+	if _, err := db.InsertOrGetDomain("quokka.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.GET("/api/search", apiGlobalSearch)
+	_, out := coverageDo(t, r, http.MethodGet, "/api/search?q=quokka", nil)
+	got := out["results"].([]any)[0].(map[string]any)
+	if want := "/assets?tab=subdomains&live=0&q=root_domain%3D%3Dquokka.example.com"; got["kind"] != "domain" || got["link"] != want {
+		t.Errorf("search result = %v, want the link %s", got, want)
 	}
 }

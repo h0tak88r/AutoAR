@@ -1,48 +1,13 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
 // A target scopes the list to one hunted domain and everything under it —
 // across every scan that ever hit it, which is what scan_id can't do.
-func TestFindingTargetFilterSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "target.db"))
-	findingTargetContract(t)
-}
-
-// Prod runs Postgres: the suffix match and its ESCAPE clause must hold there
-// too (LIKE ... ESCAPE is the one bit of this filter that is not plain SQL).
-func TestFindingTargetFilterPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingTargetContract(t)
-	if c, _, err := findingDB(); err == nil {
-		_ = c.exec(`DELETE FROM findings`)
-	}
-}
-
-func findingTargetContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	if c, _, err := findingDB(); err == nil {
-		_ = c.exec(`DELETE FROM findings`)
-	}
+func TestFindingTargetFilter(t *testing.T) {
+	testDB(t)
 	hosts := []string{
 		"example.com",
 		"api.example.com",
@@ -110,9 +75,7 @@ func findingTargetContract(t *testing.T) {
 // % and _ are legal in a DNS label, so the suffix LIKE must treat them as
 // literals — otherwise a target carrying one matches hosts it does not cover.
 func TestFindingTargetWildcardsAreLiteral(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "wild.db"))
-	findingsTargetSQLite(t)
+	testDB(t)
 	for _, h := range []string{"a_b.example.com", "axb.example.com", "sub.a_b.example.com"} {
 		if err := CreateFinding(&Finding{Title: h, Host: h, Status: "discovered"}); err != nil {
 			t.Fatal(err)
@@ -152,18 +115,5 @@ func TestNormalizeTarget(t *testing.T) {
 		if got := NormalizeTarget(in); got != want {
 			t.Errorf("NormalizeTarget(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func findingsTargetSQLite(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
 	}
 }

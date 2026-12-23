@@ -3,7 +3,7 @@ package db
 import "testing"
 
 func TestFindingCommentsRoundTrip(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 
 	f := &Finding{Title: "IDOR in /api/invoices", Host: "app.example.com", Status: "discovered"}
 	if err := CreateFinding(f); err != nil {
@@ -47,6 +47,10 @@ func TestFindingCommentsRoundTrip(t *testing.T) {
 	}
 	if list[0].Author != "sallam" || list[1].Author != "" {
 		t.Fatalf("authors wrong: %q, %q", list[0].Author, list[1].Author)
+	}
+
+	if n, err := FindingCommentCounts([]int64{f.ID, f.ID + 1}); err != nil || len(n) != 1 || n[f.ID] != 2 {
+		t.Fatalf("counts = %v, %v", n, err)
 	}
 
 	// Deleting with a mismatched finding id removes nothing.

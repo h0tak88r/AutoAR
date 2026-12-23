@@ -174,6 +174,19 @@
  });
  }
 
+ // One port scan over every live host, now.
+ async function scanAllPorts() {
+ const name = await window.uiPrompt('Scan name (optional)', { okLabel: 'Start scan' });
+ if (name === null) return;
+ try {
+ await window.apiPost('/api/ports/run', { name });
+ window.showToast('success', 'Port scan started', 'What it finds is on the Assets page, under Open ports.');
+ setTimeout(() => window.navigateTo('scans'), 1200);
+ } catch (e) {
+ window.showToast('error', 'Could not start the port scan', e.message);
+ }
+ }
+
  // Seconds since/until a unix time, as "3h ago" / "in 9h".
  function pmRel(ts, now) {
  if (!ts) return '—';
@@ -975,6 +988,7 @@
  resumeHunterMonitor,
  deleteHunterMonitor,
  quickAddPortMonitor,
+ scanAllPorts,
  scanPortMonitor,
  pausePortMonitor,
  resumePortMonitor,

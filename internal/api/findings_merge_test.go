@@ -31,7 +31,7 @@ func writeScanFile(t *testing.T, scanID, name, body string) string {
 }
 
 func TestIngestScanFindingsAcrossModules(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	const scanID = "scan-ing-1"
 	now := time.Now()
 	if err := db.CreateScan(&db.ScanRecord{ScanID: scanID, ScanType: "domain_run", Target: "acme.com",
@@ -107,7 +107,7 @@ func doJSON(r *gin.Engine, method, path, body string) (*httptest.ResponseRecorde
 // What an AI review stored before still sorts and filters the findings, and so
 // does a person's judgement.
 func TestFindingFiltersAndDelete(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	reviewed := &db.Finding{Title: "Verbose error page", Host: "app.acme.com", Severity: "info", Source: "manual", Status: "discovered", FKey: "fk-reviewed"}
 	if err := db.CreateFinding(reviewed); err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func idStr(n int64) string {
 // The dashboard PATCH edits any field; the old {status, report_ref, notes}
 // form keeps its "empty = keep" meaning.
 func TestPatchFindingFields(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	f := &db.Finding{Title: "XSS", Host: "a.acme.com", Status: "discovered", Notes: "keep me", ReportRef: "H1#1",
 		Evidence: `{"request":"GET /x HTTP/1.1","response":"HTTP/1.1 200 OK"}`}
 	if err := db.CreateFinding(f); err != nil {
@@ -200,7 +200,7 @@ func TestPatchFindingFields(t *testing.T) {
 // http(s) URL or a platform id is accepted (the dashboard renders it as a
 // link).
 func TestPatchFindingReportLink(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	f := &db.Finding{Title: "XSS", Host: "a.acme.com", Status: "submitted"}
 	if err := db.CreateFinding(f); err != nil {
 		t.Fatal(err)
@@ -214,6 +214,13 @@ func TestPatchFindingReportLink(t *testing.T) {
 	}
 	if got, _ := db.GetFinding(f.ID); got.ReportRef != "https://hackerone.com/reports/2401337" || got.Status != "submitted" {
 		t.Fatalf("added: %+v", got)
+	}
+	// The link of a report the sync knows: the answer to the page has the platform's word already.
+	if _, err := db.UpsertPlatformSubmissions([]db.PlatformSubmission{{Platform: "h1", ReportID: "2401338", State: "duplicate"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, out := doJSON(r, http.MethodPatch, path, `{"report_ref":"https://hackerone.com/reports/2401338"}`); out["finding"].(map[string]any)["report_state"] != "duplicate" {
+		t.Fatalf("answer to the page: %v", out["finding"])
 	}
 	if w, _ := doJSON(r, http.MethodPatch, path, `{"report_ref":"javascript:alert(document.cookie)"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("javascript: link accepted: %d", w.Code)
@@ -239,7 +246,7 @@ func TestPatchFindingReportLink(t *testing.T) {
 // closed=0 leaves rejected / dup / wontfix out of the list and the counts; the
 // API without it returns everything.
 func TestListFindingsHidesClosed(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for i, st := range []string{"discovered", "rejected", "rejected", "dup", "validated"} {
 		if err := db.CreateFinding(&db.Finding{Title: "f", Status: st, FKey: "lc" + idStr(int64(i))}); err != nil {
 			t.Fatal(err)

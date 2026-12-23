@@ -5,7 +5,7 @@ import "testing"
 // A blocked test must say what it waits on, the reason is normalized, a later
 // result clears it, and the per-program stats count blocked tests by reason.
 func TestCoverageBlockedNeedsAReason(t *testing.T) {
-	huntStoreSQLite(t)
+	testDB(t)
 	base := HuntCoverage{Host: "app.example.com", Class: "idor", Result: CoverageBlocked, Program: "acme", Platform: "h1", Source: "test"}
 
 	if _, _, err := RecordHuntCoverage(base); err == nil {

@@ -210,7 +210,7 @@ func TestPocdayApprovalGatesTheFullSweep(t *testing.T) {
 }
 
 func TestCVEScanApprovalSwitches(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("CVE_SCAN_APPROVAL", "")
 	t.Setenv("NUCLEI_TEMPLATE_AUTORUN", "")
 	if !cveScanApprovalRequired() || nucleiAutoRunAllowed() {

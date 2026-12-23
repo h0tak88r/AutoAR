@@ -5,16 +5,11 @@ package api
 import (
 	"strings"
 	"testing"
-
-	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
 func TestHuntRunsMCPOldCallers(t *testing.T) {
 	r, tok := mcpTestSetup(t)
-	huntTestDB(t)
-	if err := db.SetSetting("mcp_token", tok); err != nil {
-		t.Fatal(err)
-	}
+	huntTestPrograms(t)
 	e := newFakeEngine(t)
 	call := func(args map[string]any) (string, bool) {
 		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "hunt_runs", "arguments": args}, 1)

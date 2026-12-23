@@ -38,7 +38,7 @@ func StartDaemon() error {
 	if err := db.Init(); err != nil {
 		return fmt.Errorf("failed to initialize database: %w", err)
 	}
-	if err := db.InitSchema(); err != nil {
+	if err := db.EnsureSchema(); err != nil {
 		return fmt.Errorf("failed to initialize schema: %w", err)
 	}
 

@@ -3,7 +3,7 @@ package db
 import "testing"
 
 func TestPlatformSubmissionsUpsert(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	first := []PlatformSubmission{
 		{Platform: "h1", ReportID: "100", Title: "IDOR on example.com", State: "new", Bounty: 0, SubmittedAt: 10, LastActivityAt: 20},
 		{Platform: "bc", ReportID: "uuid-1", Title: "XSS", State: "triaged", SubmittedAt: 30},

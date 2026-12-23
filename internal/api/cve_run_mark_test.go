@@ -15,7 +15,7 @@ import (
 // Admins and members mark a CVE ran or not run from the CVE Radar or over MCP,
 // and the mark changes the run state everything else reads.
 func TestCVERunMark(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	if err := db.UpsertCVE(db.CVERecord{CVEID: "CVE-2026-8101", CVSSScore: 9, AttackVector: "Network"}); err != nil {
 		t.Fatal(err)
 	}

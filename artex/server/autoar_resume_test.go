@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -143,6 +144,80 @@ func TestRestartResumesRunningTasks(t *testing.T) {
 		if state := got.lifecycleSnapshot(); !state.Paused || state.PauseReason != "" || !s.engine.IsPaused(id) {
 			t.Errorf("%s: %+v", name, state)
 		}
+	}
+}
+
+// The server stopped while a hunt was being made: rules or hosts of it are missing, and
+// AutoAR was told that it did not start.
+func TestRestartRemovesAHalfMadeTask(t *testing.T) {
+	m, boot := autoarResumeServer(t)
+	made := func(change string) (string, int64) {
+		t.Helper()
+		task, id := resumeTestTask(t, m)
+		if _, err := m.pg.Exec(`UPDATE tasks SET status='created'`+change+` WHERE id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		return task.ID, id
+	}
+	half, halfID := made("")
+	if _, err := m.pg.Exec(`DELETE FROM exploration_nodes WHERE exploration_id=(SELECT exploration_id FROM tasks WHERE id=$1)`, halfID); err != nil {
+		t.Fatal(err)
+	}
+	host := fmt.Sprintf("a.half%d.test", halfID)
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM assets WHERE domain=$1`, host) })
+	if got, err := m.Assets().AddKnownHosts(halfID, []db.KnownHost{{Host: host, SeenAt: time.Now()}}); err != nil || got.Added != 1 {
+		t.Fatal(got, err)
+	}
+	queued, _ := made(", queued=true, queued_at=now(), queue_mode='bootstrap'")
+	paused, _ := made(", paused=true")
+	old, _ := made("") // it has a goal: from a version that left the status of a running task alone
+
+	s, stop := boot()
+	defer stop()
+	s.resumeWG.Wait()
+	if _, there := m.Task(half); there || s.engine.Started(half) {
+		t.Errorf("the half-made hunt is there: %v, runs: %v", there, s.engine.Started(half))
+	}
+	if row, err := m.pg.GetTask(halfID); err != nil || row != nil {
+		t.Errorf("its row: %+v %v", row, err)
+	}
+	var kept int
+	if err := m.pg.QueryRow(`SELECT count(*) FROM assets WHERE domain=$1`, host).Scan(&kept); err != nil || kept != 1 {
+		t.Errorf("%d of its host left (%v)", kept, err)
+	}
+	for name, id := range map[string]string{"queued": queued, "paused": paused, "old": old} {
+		if _, there := m.Task(id); !there {
+			t.Errorf("the %s hunt is gone", name)
+		}
+	}
+	if !s.engine.Started(old) {
+		t.Error("the old hunt did not resume")
+	}
+}
+
+// AutoAR was told that this hunt is there, so a restart must not take it away.
+func TestAHuntThatCouldNotStartStays(t *testing.T) {
+	m, boot := autoarResumeServer(t)
+	s, stop := boot()
+	s.scopeGuardProblem = "the scope guard is not ready."
+	task, id := resumeTestTask(t, m)
+	if _, err := m.pg.Exec(`UPDATE tasks SET status='created' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.Exec(`DELETE FROM exploration_nodes WHERE exploration_id=(SELECT exploration_id FROM tasks WHERE id=$1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	s.launchTask(task, "goal", false)
+	want := "Paused: the hunt did not start (cannot start task: the scope guard is not ready). Resume it to try again."
+	if l := task.lifecycleSnapshot(); !l.Paused || l.PauseReason != want {
+		t.Errorf("paused %v: %q", l.Paused, l.PauseReason)
+	}
+	stop()
+	s, stop = boot()
+	defer stop()
+	s.resumeWG.Wait()
+	if again, there := m.Task(task.ID); !there || !again.lifecycleSnapshot().Paused {
+		t.Fatalf("after a restart: there %v", there)
 	}
 }
 

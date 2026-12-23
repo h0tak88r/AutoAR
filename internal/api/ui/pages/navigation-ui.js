@@ -1,11 +1,11 @@
 (() => {
  function viewTitle(v) {
  return {
- overview: 'Overview', scans: 'Scans', 'ai-agent': 'AI Agent', domains: 'Domains', subdomains: 'Subdomains',
+ overview: 'Overview', scans: 'Scans', 'ai-agent': 'AI Agent', assets: 'Assets',
  targets: 'Platforms',
  programs: 'Programs',
  'cve-radar': 'CVE Radar',
- 'findings': 'Findings', 'ports': 'Port Surface',
+ 'findings': 'Findings',
  keyhacks: 'Keyhacks',
  'blind-xss': 'Blind XSS',
  announcements: 'Announcements',

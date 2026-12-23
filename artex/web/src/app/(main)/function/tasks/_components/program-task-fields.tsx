@@ -74,7 +74,7 @@ export function ProgramScope({ state, dispatch }: Props) {
         <span>
           {t("Blind hunt")}
           <span className="block text-muted-foreground text-xs">
-            {t("The agents are not told what AutoAR already found or tested on this program.")}
+            {t("The agents are not told which findings and tests AutoAR already has on this program.")}
           </span>
         </span>
       </label>

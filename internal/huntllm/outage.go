@@ -12,10 +12,10 @@ import (
 
 // The kinds of an Outage. The first two last until a person does something.
 const (
-	NoCredit = "credit" // the account is empty
-	BadKey   = "key"    // the key or the Claude token is refused
-	Limited  = "limit"  // a rate limit, or the usage limit of the Claude plan
-	Down     = "down"   // any other failure
+	NoCredit = brain.NoCredit // the account is empty
+	BadKey   = brain.BadKey   // the key or the Claude token is refused
+	Limited  = brain.Limited  // a rate limit, or the usage limit of the Claude plan
+	Down     = "down"         // any other failure
 )
 
 // Outage is why hunts leave a provider alone, and until when.

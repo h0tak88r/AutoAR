@@ -525,7 +525,7 @@ func validateArchivePath(dataDir, candidate string) error {
 func (s *Server) listTaskArchives(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
-	result, err := s.m.pg.ListTaskArchives(r.URL.Query().Get("q"), r.URL.Query().Get("state"), page, size)
+	result, err := s.searchDB(r).ListTaskArchives(r.URL.Query().Get("q"), r.URL.Query().Get("state"), page, size)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

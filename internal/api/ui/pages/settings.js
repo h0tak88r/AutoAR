@@ -79,8 +79,6 @@
  // Health is a second call so a slow or failing one never blocks the page.
  // It is for the admin only; at the start of the app the role is not known yet.
  if (window.state._me && window.state._me.role !== 'member') loadProviderHealth();
- // Hide operator-only controls (the global Nuclei sweep) on tenant instances.
- if (typeof window.applyTenantUI === 'function') window.applyTenantUI();
  // Update status dot if it exists
  if (typeof window.updateStatusDot === 'function') window.updateStatusDot();
  } catch (e) {
@@ -1669,7 +1667,7 @@
  // Rendered from GET /api/ai/providers (admin-only). Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
- const AI_KEY_FIELD = { deepseek: 'deepseek_key', opencode: 'opencode_key', 'opencode-go': 'opencode_go_key', commandcode: 'commandcode_key', openrouter: 'openrouter_key', zai: 'zai_key', gemini: 'gemini_key', claudecode: 'claude_code_token' };
+ const AI_TOKEN_FIELD = { claudecode: 'claude_code_token' }; // one token; every other provider takes several keys
  const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', claudecode: 'claude_code_model' };
 
  async function loadAIProviders() {
@@ -1691,6 +1689,18 @@
  if (!o) return '';
  const next = new Date(o.until) > new Date() ? `at ${new Date(o.until).toLocaleString()}` : 'with the next call';
  return `<span class="badge badge-failed" id="ai-out-${escValue(p.id)}" title="${escValue(`${o.reason}. Hunts try it again ${next}, or at once after a successful Test.`)}">${OUTAGES[o.kind] || OUTAGES.down}</span>`;
+ }
+
+ // The saved keys of a provider: which one is in use, and why another one rests.
+ function aiKeyList(p) {
+ const keys = p.admin_only || !Array.isArray(p.keys) ? [] : p.keys;
+ if (!keys.length) return '';
+ const many = keys.length > 1;
+ return `<div class="ai-keys">${keys.map((k) => {
+ const until = k.rest && new Date(k.rest.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+ const state = k.rest ? `${OUTAGES[k.rest.kind] || OUTAGES.down} until ${until}` : (many && k.in_use ? 'in use' : '');
+ return `<span class="ai-key${k.rest ? ' is-resting' : ''}"${k.rest ? ` title="${escValue(k.rest.reason)}"` : ''}>${many ? `${Number(k.n)}. ` : ''}${escValue(k.mask)}${state ? ` <em>${escValue(state)}</em>` : ''}<button type="button" title="Remove this key" aria-label="Remove key ${Number(k.n)} of ${escValue(p.name)}" data-ai-remove-key="${escValue(p.id)}" data-n="${Number(k.n)}" data-mask="${escValue(k.mask)}">×</button></span>`;
+ }).join('')}</div>`;
  }
 
  function renderAIProviders(host, data) {
@@ -1720,9 +1730,12 @@
  <span>${escValue(p.name)}</span> ${tags}
  ${p.key_url ? `<a class="ai-prov-link" href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">${p.admin_only ? 'get token' : 'get key'}</a>` : ''}
  </div>
+ <div class="ai-prov-keys">
  <div class="ai-prov-field">
- <input type="password" id="ai-key-${id}" value="" autocomplete="off" placeholder="${p.key_set ? '•••• saved' : (p.admin_only ? 'claude setup-token' : 'API key')}" class="form-control premium-input ai-prov-input">
- <button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">Save</button>
+ <input type="password" id="ai-key-${id}" value="" autocomplete="off" placeholder="${p.admin_only ? (p.key_set ? '•••• saved' : 'claude setup-token') : (p.key_set ? 'Add another key' : 'API key')}" class="form-control premium-input ai-prov-input">
+ <button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">${p.admin_only ? 'Save' : 'Add'}</button>
+ </div>
+ ${aiKeyList(p)}
  </div>
  <div class="ai-prov-field">
  <input type="text" id="ai-model-${id}" list="ai-models-${id}" value="${escValue(p.model === p.default_model ? '' : p.model)}" placeholder="${escValue(p.default_model)}" class="form-control premium-input ai-prov-input">
@@ -1750,9 +1763,17 @@
  </div>
  <div class="ai-prov-head"><span>Provider</span><span>API key</span><span>Model (blank = default)</span><span></span></div>
  ${rows}
- <div class="ai-prov-hint" style="padding:6px 16px 10px">"key" only means a key is stored — press <em>Test</em> to check the provider accepts it.${list.some((p) => p.admin_only) ? ' <strong>Claude Code</strong> runs on your own Claude plan (token from <code>claude setup-token</code>), with no tools: it answers AI you start yourself as an admin first, then falls back to the active provider. Members, MCP and background jobs never use it.' : ''}</div>`;
+ <div class="ai-prov-hint" style="padding:6px 16px 10px">"key" only means a key is stored — press <em>Test</em> to check the provider accepts it. A provider can have several keys: when one is refused or reaches its limit, AutoAR goes on with the next at once.${list.some((p) => p.admin_only) ? ' <strong>Claude Code</strong> runs on your own Claude plan (token from <code>claude setup-token</code>), with no tools: it answers AI you start yourself as an admin first, then falls back to the active provider. Members, MCP and background jobs never use it.' : ''}</div>`;
 
  host.querySelectorAll('[data-ai-save-key]').forEach((b) => b.addEventListener('click', () => saveAIKey(b.dataset.aiSaveKey, b)));
+ host.querySelectorAll('[data-ai-remove-key]').forEach((b) => b.addEventListener('click', () => removeAIKey(b.dataset)));
+ // A field of one line drops the line breaks of a pasted list and would join its keys.
+ host.querySelectorAll('.ai-prov-keys input').forEach((el) => el.addEventListener('paste', (e) => {
+ const lines = (e.clipboardData ? e.clipboardData.getData('text') : '').trim().split(/\s*[\r\n]+\s*/);
+ if (lines.length < 2) return;
+ e.preventDefault();
+ el.setRangeText(lines.join(','), el.selectionStart, el.selectionEnd, 'end');
+ }));
  host.querySelectorAll('[data-ai-save-model]').forEach((b) => b.addEventListener('click', () => saveAIModel(b.dataset.aiSaveModel, b)));
  host.querySelectorAll('[data-ai-load-models]').forEach((b) => b.addEventListener('click', () => loadAIModels(b.dataset.aiLoadModels, b)));
  host.querySelectorAll('[data-ai-test]').forEach((b) => b.addEventListener('click', () => testAIProvider(b.dataset.aiTest, b)));
@@ -1840,6 +1861,10 @@
  const res = await window.apiPost('/api/settings', payload);
  const refused = settingsRefused(res);
  if (refused) throw new Error(refused);
+ await reloadAI();
+ }
+
+ async function reloadAI() {
  try { window.state.config = await window.apiFetch('/api/config'); } catch (_) { /* non-fatal */ }
  await loadAIProviders();
  updateDirtyBar(); // the rows are new, and none of them is marked as changed
@@ -1847,17 +1872,31 @@
 
  async function saveAIKey(id, btn) {
  const input = document.getElementById(`ai-key-${id}`);
- const field = AI_KEY_FIELD[id];
- if (!input || !field) return;
+ if (!input) return;
+ const field = AI_TOKEN_FIELD[id];
  const key = input.value.trim();
  if (!key) { window.showToast('error', 'Empty key', 'Paste an API key before saving.'); return; }
  try {
- await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: key }));
- input.value = '';
- window.showToast('success', 'Saved', 'API key stored in the database.');
+ await withBusy(btn, 'Saving…', async () => {
+ if (field) return saveAISetting({ [field]: key });
+ await window.apiPost('/api/ai/keys', { provider: id, add: key });
+ await reloadAI();
+ });
+ window.showToast('success', 'Saved', field ? 'Token stored in the database.' : 'API key stored in the database.');
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
  }
+ }
+
+ async function removeAIKey({ aiRemoveKey: provider, n, mask }) {
+ if (!await window.uiConfirm(`Remove the key ${mask}? AutoAR stops using it at once.`)) return;
+ try {
+ await window.apiPost('/api/ai/keys', { provider, remove: Number(n), mask });
+ window.showToast('success', 'Removed', `The key ${mask} is no longer used.`);
+ } catch (e) {
+ window.showToast('error', 'Not removed', e.message || String(e));
+ }
+ await reloadAI();
  }
 
  async function saveAIModel(id, btn) {
@@ -1918,9 +1957,13 @@
  if (forHunts) document.getElementById(`ai-out-${id}`)?.remove(); // hunts use it again too
  const title = ok === forHunts ? `${name} ${ok ? 'works' : 'failed'}` : `${name} works${ok ? ', but not for the hunts' : ' for the hunts only'}`;
  const dot = (text) => String(text || 'Unknown error').replace(/\.?\s*$/, '.');
- const own = ok ? `${r.model} replied in ${r.latency_ms} ms: "${r.reply}".` : dot(res && res.error);
+ const keys = (res && res.keys) || [], dead = keys.filter((k) => !k.ok); // set when there are several
+ const count = keys.length ? `${keys.length - dead.length} of ${keys.length} keys work. ` : '';
+ const why = dead.map((k) => ` Key ${k.n}: ${dot(k.error)}`).join('');
+ const own = count + (ok ? `${r.model} replied in ${r.latency_ms} ms: "${r.reply}".${why}` : why.trim() || dot(res && res.error));
  const theirs = hunts ? ` Hunts use ${hunts.model}: ${hunts.ok ? 'it replied.' : dot(hunts.error)}` : '';
- window.showToast(ok && forHunts ? 'success' : ok || forHunts ? 'warning' : 'error', title, own + theirs);
+ window.showToast(ok && forHunts && !dead.length ? 'success' : ok || forHunts ? 'warning' : 'error', title, own + theirs);
+ if (keys.length) await loadAIProviders(); // a key that failed rests now, one that works is free again
  } catch (e) {
  window.showToast('error', 'Test failed', e.message || String(e));
  }
@@ -2147,7 +2190,7 @@
 
  const problemList = problems.length
  ? `<ul style="margin:6px 0 0 16px;padding:0;font-size:12px;">` +
- problems.map((r) => `<li><strong>${r.source}</strong> — ${r.detail}</li>`).join('') +
+ problems.map((r) => `<li><strong>${escValue(r.source)}</strong> — ${escValue(r.detail)}</li>`).join('') +
  `</ul>`
  : `<div style="font-size:12px;color:var(--text-muted);margin-top:6px;">No configured provider is failing.</div>`;
 

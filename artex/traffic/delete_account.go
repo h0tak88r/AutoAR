@@ -25,10 +25,20 @@ type accounts struct {
 	found  map[string]string // the id an answer gave to a login: "user 7" or "profile 7"
 	ids    map[string]owner  // "user 7", "customer 7", "user tess": what the first answer says counts
 	makers map[string]bool   // users an answer named as the owner of what the hunt had just made
+	spaces map[string]bool   // the long ids in the operator's notes: the workspaces of the test accounts
 }
 
-func newAccounts(logins []string) accounts {
-	a := accounts{logins: map[string]owner{}, boxes: map[string]bool{}, found: map[string]string{}, ids: map[string]owner{}, makers: map[string]bool{}}
+var noteIDRe = regexp.MustCompile(`[\w-]+`)
+
+func newAccounts(logins, notes []string) accounts {
+	a := accounts{logins: map[string]owner{}, boxes: map[string]bool{}, found: map[string]string{}, ids: map[string]owner{}, makers: map[string]bool{}, spaces: map[string]bool{}}
+	for _, note := range notes {
+		for _, w := range noteIDRe.FindAllString(note, -1) {
+			if isLongID(w) {
+				a.spaces[w] = true
+			}
+		}
+	}
 	for _, l := range logins {
 		if l = plainLogin(l); l != "" {
 			a.logins[l] = own

@@ -79,22 +79,22 @@ func (s *Server) sendWorkerMessage(w http.ResponseWriter, r *http.Request) {
 	// instead of a silent no-op. The intent itself must be paused: the UI flow is
 	// interrupt (pause) first, then send.
 	if s.engine.IsDeleting(t.ID) {
-		writeErr(w, http.StatusConflict, "Task is being deleted; cannot send a message to the Worker")
+		writeErr(w, http.StatusConflict, "Hunt is being deleted; cannot send a message to the Worker")
 		return
 	}
 	lifecycle := t.lifecycleSnapshot()
 	switch {
 	case lifecycle.Paused || s.engine.IsPaused(t.ID):
-		writeErr(w, http.StatusConflict, "Task is paused; resume the task before sending a message to the Worker")
+		writeErr(w, http.StatusConflict, "Hunt is paused; resume the hunt before sending a message to the Worker")
 		return
 	case lifecycle.Queued:
-		writeErr(w, http.StatusConflict, "A queued task cannot receive Worker messages")
+		writeErr(w, http.StatusConflict, "A queued hunt cannot receive Worker messages")
 		return
 	case isTerminalStatus(lifecycle.Status):
-		writeErr(w, http.StatusConflict, "A terminal task cannot receive Worker messages")
+		writeErr(w, http.StatusConflict, "A terminal hunt cannot receive Worker messages")
 		return
 	case s.engine.isSettling(t.ID):
-		writeErr(w, http.StatusConflict, "Task is settling; cannot send a message to the Worker")
+		writeErr(w, http.StatusConflict, "Hunt is settling; cannot send a message to the Worker")
 		return
 	}
 

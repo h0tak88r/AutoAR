@@ -1,8 +1,6 @@
 package db
 
 import (
-	"fmt"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,30 +19,10 @@ type Proxy struct {
 	UpdatedAt int64  `json:"updated_at"`
 }
 
-var (
-	proxyPoolMu      sync.Mutex
-	proxyPoolReadyOn DB
-)
+var proxyPoolReady lazyTables
 
 func proxyPoolDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, fmt.Errorf("proxy pool: unsupported backend %T", dbInstance)
-	}
-	proxyPoolMu.Lock()
-	defer proxyPoolMu.Unlock()
-	if proxyPoolReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range []string{
+	return proxyPoolReady.open("proxy pool", []string{
 		`CREATE TABLE IF NOT EXISTS proxy_pool (
 			id TEXT PRIMARY KEY,
 			label TEXT NOT NULL DEFAULT '',
@@ -57,13 +35,7 @@ func proxyPoolDB() (triageConn, error) {
 			created_at BIGINT NOT NULL DEFAULT 0,
 			updated_at BIGINT NOT NULL DEFAULT 0
 		)`,
-	} {
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("proxy pool schema: %w", err)
-		}
-	}
-	proxyPoolReadyOn = dbInstance
-	return c, nil
+	})
 }
 
 func SaveProxy(p *Proxy) error {

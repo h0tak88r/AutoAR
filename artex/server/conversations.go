@@ -836,7 +836,7 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 	}
 	return triggeredRun{
 		agentKey:      first.agentKey,
-		title:         fmt.Sprintf("Merged triggers · task#%d · %d items", first.taskID, len(items)),
+		title:         fmt.Sprintf("Merged triggers · hunt#%d · %d items", first.taskID, len(items)),
 		message:       b.String(),
 		taskID:        first.taskID,
 		mergeable:     true,

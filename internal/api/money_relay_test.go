@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 func moneyRelayTestArgs() map[string]any {
@@ -38,7 +39,7 @@ func moneyRelayTestTransactions(args map[string]any) []any {
 }
 
 func TestMCPMoneyImportRelaySuccess(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	args := moneyRelayTestArgs()
 	withdrawal := map[string]any{
 		"entry": "Binance withdrawal BTC", "date": "2026-12-02", "type": "Withdrawal",
@@ -106,7 +107,7 @@ func TestMCPMoneyImportRelaySuccess(t *testing.T) {
 }
 
 func TestMCPMoneyImportRelayIdempotentReplay(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	args := moneyRelayTestArgs()
 	first := mcpCallTool("money", args)
 	if first["isError"] == true {
@@ -194,7 +195,7 @@ func TestMCPMoneyImportRelayRejectsInvalidSourceSignAndExternalID(t *testing.T) 
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			setupMoneyTestDB(t)
+			dbtest.Open(t)
 			args := moneyRelayTestArgs()
 			tc.mutate(args)
 			result := mcpCallTool("money", args)
@@ -220,7 +221,7 @@ func TestMCPMoneyImportRelayRejectsInvalidSourceSignAndExternalID(t *testing.T) 
 }
 
 func TestMCPMoneyImportRelayCorruptLedgerDoesNotCreateAccount(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	const corrupt = "{not-json"
 	if err := db.SetSetting(moneyTransactionsKey, corrupt); err != nil {
 		t.Fatal(err)
@@ -246,7 +247,7 @@ func TestMCPMoneyImportRelayCorruptLedgerDoesNotCreateAccount(t *testing.T) {
 }
 
 func TestMCPMoneyImportRelayCorruptAccountDoesNotImportHistory(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	if err := db.SetSetting(moneyAccountsKey, "{not-json"); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +265,7 @@ func TestMCPMoneyImportRelayCorruptAccountDoesNotImportHistory(t *testing.T) {
 }
 
 func TestMCPMoneyImportRelayReplayUpdatesPendingStatus(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	args := moneyRelayTestArgs()
 	tx := moneyRelayTestTransactions(args)[0].(map[string]any)
 	tx["status"] = "Pending"
@@ -291,7 +292,7 @@ func TestMCPMoneyImportRelayReplayUpdatesPendingStatus(t *testing.T) {
 
 func TestMCPMoneyImportRelayStalePendingCannotReverseSettlement(t *testing.T) {
 	t.Run("existing row", func(t *testing.T) {
-		setupMoneyTestDB(t)
+		dbtest.Open(t)
 		args := moneyRelayTestArgs()
 		tx := moneyRelayTestTransactions(args)[0].(map[string]any)
 		tx["status"] = "Completed"
@@ -309,7 +310,7 @@ func TestMCPMoneyImportRelayStalePendingCannotReverseSettlement(t *testing.T) {
 	})
 
 	t.Run("same batch", func(t *testing.T) {
-		setupMoneyTestDB(t)
+		dbtest.Open(t)
 		args := moneyRelayTestArgs()
 		transactions := moneyRelayTestTransactions(args)
 		completed := transactions[0].(map[string]any)
@@ -331,7 +332,7 @@ func TestMCPMoneyImportRelayStalePendingCannotReverseSettlement(t *testing.T) {
 }
 
 func TestMCPMoneyImportRelaySameBatchDuplicateUsesLatestStatus(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	args := moneyRelayTestArgs()
 	transactions := moneyRelayTestTransactions(args)
 	pending := transactions[0].(map[string]any)
@@ -361,7 +362,7 @@ func TestMCPMoneyImportRelaySameBatchDuplicateUsesLatestStatus(t *testing.T) {
 }
 
 func TestMCPMoneyImportRelaySettlesAndIdentifiesLegacyRow(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	args := moneyRelayTestArgs()
 	tx := moneyRelayTestTransactions(args)[0].(map[string]any)
 	moneyRelayTestPayload(args)["transactions"] = []any{tx}
@@ -433,7 +434,7 @@ func TestMCPMoneyImportRelayCapsPayloadFields(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			setupMoneyTestDB(t)
+			dbtest.Open(t)
 			args := moneyRelayTestArgs()
 			tc.mutate(args)
 			if result := mcpCallTool("money", args); result["isError"] != true {
@@ -444,7 +445,7 @@ func TestMCPMoneyImportRelayCapsPayloadFields(t *testing.T) {
 }
 
 func TestMCPMoneyImportRelayAcceptsDetailedWalletNotes(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 	args := moneyRelayTestArgs()
 	moneyRelayTestPayload(args)["account"].(map[string]any)["notes"] = strings.Repeat("asset detail ", 400)
 	result := mcpCallTool("money", args)

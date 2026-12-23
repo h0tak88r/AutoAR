@@ -88,27 +88,54 @@ func TestAutoarUpdates(t *testing.T) {
 	if _, err := m.pg.Exec(`UPDATE tasks SET task_mode='coverage' WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range []db.CoverageEntry{
-		{Surface: "https://a.example.test/one", RiskArea: "ssrf", Outcome: db.OutcomeNoIssueFound, Evidence: "looked at it"},
-		{Surface: "https://a.example.test/two", RiskArea: "ssrf", Outcome: db.OutcomeNoIssueFound, Evidence: "traffic 7", Proven: true},
-		{Surface: "https://a.example.test/three", RiskArea: "ssrf", Outcome: db.OutcomeNeedsFollowUp},
-		{Surface: "https://a.example.test/four", RiskArea: "ssrf", Outcome: db.OutcomeReported, Evidence: "a finding"},
-	} {
-		if err := m.assets.RecordCoverage(id, e); err != nil {
+	record := func(entries ...db.CoverageEntry) {
+		t.Helper()
+		for _, e := range entries {
+			e.Surface, e.RiskArea = "https://a.example.test/"+e.Surface, "ssrf"
+			if err := m.assets.RecordCoverage(id, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := m.pg.Exec(q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := m.pg.Exec(`UPDATE coverage_ledger_history SET recorded_at=now()-interval '1 minute' WHERE task_id=$1`, id); err != nil {
-		t.Fatal(err)
-	}
-	var unproven []string
-	for _, u := range get(got.Next).Coverage {
-		if u.TaskID == id && u.Unproven {
-			unproven = append(unproven, path.Base(u.Surface))
+	unproven := func() string {
+		t.Helper()
+		var names []string
+		for _, u := range get(got.Next).Coverage {
+			if u.TaskID == id && u.Unproven {
+				names = append(names, path.Base(u.Surface))
+			}
 		}
+		return fmt.Sprint(names)
 	}
-	if fmt.Sprint(unproven) != "[one four]" {
-		t.Errorf("results without a proof: %v", unproven)
+	exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area, state, waiver_reason, waived_by)
+SELECT $1, 'https://a.example.test/' || s, 'ssrf', 'waived', 'accepted', 'tester' FROM unnest(ARRAY['waived','waived-shown']) s`, id)
+	record(
+		db.CoverageEntry{Surface: "one", Outcome: db.OutcomeNoIssueFound, Evidence: "looked at it"},
+		db.CoverageEntry{Surface: "two", Outcome: db.OutcomeNoIssueFound, Evidence: "traffic 7", Proven: true},
+		db.CoverageEntry{Surface: "two", Outcome: db.OutcomeNoIssueFound, Evidence: "as before"},
+		db.CoverageEntry{Surface: "three", Outcome: db.OutcomeNeedsFollowUp},
+		db.CoverageEntry{Surface: "four", Outcome: db.OutcomeReported, Evidence: "a finding"},
+		db.CoverageEntry{Surface: "waived", Outcome: db.OutcomeNoIssueFound, Evidence: "looked at it"},
+		db.CoverageEntry{Surface: "waived-shown", Outcome: db.OutcomeNoIssueFound, Evidence: "traffic 7", Proven: true})
+	// Past the cap a result gets no cell of its own.
+	exec(`INSERT INTO coverage_frontier(task_id, surface, risk_area) SELECT $1, 'fill ' || g, 'ssrf' FROM generate_series(1,$2::int) g`, id, db.MaxFrontierCellsPerTask)
+	record(
+		db.CoverageEntry{Surface: "late", Outcome: db.OutcomeNoIssueFound, Evidence: "looked at it"},
+		db.CoverageEntry{Surface: "late-shown", Outcome: db.OutcomeReported, Evidence: "finding 9", Proven: true})
+	exec(`UPDATE coverage_ledger_history SET recorded_at=now()-interval '1 minute' WHERE task_id=$1`, id)
+	if names := unproven(); names != "[one four waived late]" {
+		t.Errorf("results without a proof: %v", names)
+	}
+	// Rows from an older engine do not say: their cell is all there is to go by.
+	exec(`UPDATE coverage_ledger_history SET proven=NULL WHERE task_id=$1`, id)
+	if names := unproven(); names != "[one four late late-shown]" {
+		t.Errorf("old results without a proof: %v", names)
 	}
 	// The id of another database is ahead of this one.
 	if again := get(got.Next + 1_000_000); len(again.Coverage) == 0 {
@@ -276,9 +303,9 @@ func TestAutoarUpdatesTellOfSavedAccounts(t *testing.T) {
 		have = append(have, fmt.Sprintf("%s %s %q %v", a.Username, a.Password, a.Note, a.Again))
 	}
 	if want := []string{
-		`attacker@example.test agent-pass-1 "attacker account, made at /signup" false`,
+		`attacker@example.test agent-pass-1 "Saved by a hunt: attacker account, made at /signup" false`,
 		`declared@example.test agent-pass-2 "" false`,
-		`attacker@example.test agent-pass-1 "holds order 7" true`,
+		`attacker@example.test agent-pass-1 "Saved by a hunt: holds order 7" true`,
 		`given@example.test given-pass-1 "" true`,
 		`attacker@example.test agent-pass-3 "" false`,
 	}; !slices.Equal(have, want) {

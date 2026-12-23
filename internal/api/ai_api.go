@@ -1,9 +1,12 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/brain"
@@ -26,7 +29,31 @@ type aiProviderView struct {
 	DefaultChoice bool   `json:"default_choice"`
 	AdminOnly     bool   `json:"admin_only"` // serves only AI calls an admin starts
 
+	Keys []aiKeyView `json:"keys,omitempty"`
+
 	HuntOutage *huntllm.Outage `json:"hunt_outage,omitempty"` // why hunts leave it alone
+}
+
+// aiKeyView is one saved key of a provider, masked.
+type aiKeyView struct {
+	N     int         `json:"n"`
+	Mask  string      `json:"mask"`
+	InUse bool        `json:"in_use"`
+	Rest  *brain.Rest `json:"rest,omitempty"` // why it is left alone for now
+}
+
+func aiKeys(p brain.Provider) []aiKeyView {
+	var out []aiKeyView
+	now := p.Key()
+	for i, k := range p.Keys() {
+		v := aiKeyView{N: i + 1, Mask: maskSecret(k), InUse: k == now}
+		if r, ok := p.Resting(k); ok {
+			r.Reason = p.Scrub(r.Reason)
+			v.Rest = &r
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // huntModelView is one model of the hunt engine in the same panel, or the limit
@@ -67,6 +94,7 @@ func apiAIProviders(c *gin.Context) {
 			Fallback:      isFallback[p.ID],
 			DefaultChoice: p.ID == brain.DefaultProviderID,
 			AdminOnly:     p.AdminOnly(),
+			Keys:          aiKeys(p),
 		})
 		if o, ok := outages[p.ID]; ok {
 			out[len(out)-1].HuntOutage = &o
@@ -108,6 +136,100 @@ func providerModel(id string) string {
 	return p.Model()
 }
 
+// aiKeyTest is what one of several keys answered to a test.
+type aiKeyTest struct {
+	N     int    `json:"n"`
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+// testKeys tests every key of the provider. One that answers is enough for err to be
+// nil; keys says which ones do, and is nil when there is only one.
+func testKeys(ctx context.Context, p brain.Provider) (res brain.TestResult, err error, keys []aiKeyTest) {
+	saved := p.Keys()
+	if len(saved) < 2 {
+		res, err = p.Test(ctx)
+		return res, err, nil
+	}
+	results, errs := make([]brain.TestResult, len(saved)), make([]error, len(saved))
+	var wg sync.WaitGroup
+	for i, k := range saved {
+		wg.Go(func() { results[i], errs[i] = p.WithKey(k).Test(ctx) })
+	}
+	wg.Wait()
+	res, err = results[0], errs[0]
+	for i, e := range errs {
+		t := aiKeyTest{N: i + 1, OK: e == nil}
+		if e != nil {
+			t.Error = p.Scrub(e.Error())
+		} else if err != nil {
+			res, err = results[i], nil
+		}
+		keys = append(keys, t)
+	}
+	return res, err, keys
+}
+
+var aiKeysMu sync.Mutex
+
+// POST /api/ai/keys (admin) adds keys to a provider ("add", one or several) or removes
+// one: "remove" is its number and "mask" what the page showed for it, so a list that
+// changed meanwhile does not lose another key.
+func apiAIKeys(c *gin.Context) {
+	var body struct {
+		Provider string `json:"provider"`
+		Add      string `json:"add"`
+		Remove   int    `json:"remove"`
+		Mask     string `json:"mask"`
+	}
+	bad := func(msg string) { c.JSON(http.StatusBadRequest, gin.H{"error": msg}) }
+	p, ok := brain.Provider{}, false
+	if c.ShouldBindJSON(&body) == nil {
+		p, ok = brain.ProviderByID(body.Provider)
+	}
+	if !ok || p.AdminOnly() {
+		bad("unknown provider")
+		return
+	}
+	aiKeysMu.Lock()
+	defer aiKeysMu.Unlock()
+	keys := p.Keys()
+	action := "ai.key.add"
+	if body.Remove != 0 {
+		n := body.Remove - 1
+		if n < 0 || n >= len(keys) || maskSecret(keys[n]) != body.Mask {
+			c.JSON(http.StatusConflict, gin.H{"error": "the keys have changed, reload the page"})
+			return
+		}
+		keys, action = slices.Delete(keys, n, n+1), "ai.key.remove"
+	} else {
+		had := len(keys)
+		for _, k := range brain.SplitKeys(body.Add) {
+			if strings.ContainsFunc(k, func(r rune) bool { return r <= ' ' || r > '~' || r == '"' }) {
+				bad("this is not an API key")
+				return
+			}
+			if countTokenPrefixes(k) > 1 {
+				bad("this looks like two keys pasted together: put a comma between them")
+				return
+			}
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+		if len(keys) == had {
+			bad("no new key: it is empty or saved already")
+			return
+		}
+	}
+	saveEnvSetting(p.KeyEnv, strings.Join(keys, ","))
+	audit(c, action, p.ID, strconv.Itoa(len(keys))+" saved now")
+	if body.Remove == 0 {
+		go huntsGoOn() // those that wait for a model try the new key at once
+	}
+	c.JSON(http.StatusOK, gin.H{"provider": p.ID, "keys": aiKeys(p)})
+}
+
 // POST /api/ai/test (admin) — sends a one-word prompt to prove key + model work.
 func apiAITest(c *gin.Context) {
 	var body struct {
@@ -118,8 +240,11 @@ func apiAITest(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := p.Test(c.Request.Context())
+	res, err, keys := testKeys(c.Request.Context(), p)
 	out := gin.H{"ok": err == nil, "result": res}
+	if keys != nil {
+		out["keys"] = keys
+	}
 	if err != nil {
 		out["error"] = err.Error()
 	}

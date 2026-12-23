@@ -32,8 +32,12 @@ arguments for that action/kind.
   `delete_findings` — the finding store.
 - `bulk_add_findings` — many at once. `set_finding_label` — status/label in
   bulk. `set_finding_reminder`, `send_finding_to_discord`.
-- `write_finding_report` — generate (or return) a finding's Markdown report;
-  `regenerate=true` forces a rewrite.
+- `write_finding_report` — the report of a finding, ready to paste, with its
+  readiness check. `action=write` writes it anew, `action=check` checks a text
+  you changed, `action=rewrite` replaces a text of a person or an agent too,
+  `requests=[…]` adds captured requests, `ids=[…]` queues many.
+  `status=validated` and `label=reportable` are refused until it says READY TO
+  SUBMIT. Nothing is ever submitted.
 - `import_scan_findings` — pull a scan's parsed results in as findings.
 - `submissions` — `action=list` (tracked platform submissions;
   `platform`/`status` filters; **members never see the bounty amount**),
@@ -77,6 +81,15 @@ filter) `| add_decision` ({platform, program, decision, reason, …}) `| intel`
 ({platform, program, labels[], note}).
 
 ## Recon corpus — `corpus`
+
+`action=search` (`tab`, `q`, `limit` up to 200) searches everything AutoAR
+knows, `total` says how many match. `tab` is `subdomains`, `endpoints`,
+`js` (JavaScript files), `ports` (open ports), `ips`, `domains`, `apps` or
+`programs`. Examples for `q`:
+`domain==api.example.com` with `tab=endpoints` (the known endpoints of a host),
+`root_domain==example.com AND status>=200 AND status<300 AND tech=nginx`,
+`program==acme AND param==redirect_uri`. `=` contains, `==` is exactly, `!=`
+does not contain, a bare word looks everywhere.
 
 `action=assets` (newest discovered, `hours`/`limit`) `| ports` (`host`
 substring) `| filter` (live hosts by tech/URL `pattern` — the PoC-runner
@@ -135,7 +148,7 @@ Control the whole ASM instance:
 ## Typical workflows
 
 1. **Hunt a program**: `programs action=info` → `run_scan type=discover` →
-   `corpus action=subdomains`/`filter` → test → `coverage action=record` each
+   `corpus action=search`/`subdomains`/`filter` → test → `coverage action=record` each
    cell → `create_finding` / `bulk_add_findings` → `write_finding_report` →
    `tasks` to track, `programs add_decision` to log the call.
 2. **Stand up monitoring**: `monitor_targets kind=subdomain|port|js add` for the

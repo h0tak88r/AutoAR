@@ -1,17 +1,22 @@
 package nuclei
 
 import (
+	"compress/gzip"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	nucleiSDK "github.com/projectdiscovery/nuclei/v3/lib"
 	nucleiOutput "github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 )
 
 func TestSanitizeNucleiTarget(t *testing.T) {
@@ -321,5 +326,102 @@ func TestBuildEngineExcludesInfoTemplates(t *testing.T) {
 	}
 	if id := tmpls[0].ID; id != "autoar-high-tpl" {
 		t.Fatalf("compiled template id = %q, want the high one (info leaked through)", id)
+	}
+}
+
+// TestBuildEngineBoundsOASTCache: every engine keeps at most oastCacheSize sent
+// callback requests (each one pins its full response), and nothing else about
+// the SDK's interactsh setup changes.
+func TestBuildEngineBoundsOASTCache(t *testing.T) {
+	want := *interactsh.DefaultOptions(nil, nil, nil)
+	if oastCacheSize >= want.CacheSize {
+		t.Fatalf("oastCacheSize = %d, not below the SDK default %d", oastCacheSize, want.CacheSize)
+	}
+	want.CacheSize = oastCacheSize
+	if got := interactsh.Options(oastOptions()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("interactsh options = %+v, want the SDK defaults with the smaller cache %+v", got, want)
+	}
+
+	if testing.Short() {
+		t.Skip("builds a real nuclei engine")
+	}
+	dir := t.TempDir()
+	tpl := "id: autoar-oast-tpl\ninfo:\n  name: oast\n  author: autoar\n  severity: high\n" +
+		"http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/?u={{interactsh-url}}\"\n    matchers:\n      - type: word\n        part: interactsh_protocol\n        words:\n          - \"dns\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "oast.yaml"), []byte(tpl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := buildEngine(context.Background(), dir,
+		nucleiSDK.DisableUpdateCheck(),
+		nucleiSDK.WithVerbosity(nucleiSDK.VerbosityOptions{Silent: true}),
+		nucleiSDK.WithTemplatesOrWorkflows(nucleiSDK.TemplateSources{Templates: []string{dir}}),
+	)
+	if err != nil {
+		t.Fatalf("buildEngine: %v", err)
+	}
+	defer engine.Close()
+	// The client keeps its options private; reading them is enough here.
+	o := reflect.ValueOf(engine.GetExecuterOptions().Interactsh).Elem().FieldByName("options").Elem()
+	if got := o.FieldByName("CacheSize").Int(); got != oastCacheSize {
+		t.Fatalf("engine keeps %d callback requests, want %d", got, oastCacheSize)
+	}
+	if got := o.FieldByName("ServerURL").String(); got != want.ServerURL {
+		t.Fatalf("engine uses interactsh server %q, want the SDK default %q", got, want.ServerURL)
+	}
+	for _, f := range []string{"Output", "Progress", "IssuesClient"} {
+		if o.FieldByName(f).IsNil() {
+			t.Errorf("interactsh option %s is not set: callback matches would be lost", f)
+		}
+	}
+}
+
+// TestBuildEngineCapsResponseSize: a scan reads at most MaxResponseRead of a
+// page, counted after decompression, so a small compressed answer cannot put
+// 10 MB in memory. A match before that point is still found.
+func TestBuildEngineCapsResponseSize(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a real nuclei engine")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		zw := gzip.NewWriter(w)
+		filler := strings.Repeat("a", MaxResponseRead/2)
+		_, _ = io.WriteString(zw, "autoar-start"+filler+"autoar-middle"+filler+"autoar-end")
+		_ = zw.Close()
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	tpl := "id: autoar-size-tpl\ninfo:\n  name: size\n  author: autoar\n  severity: high\n" +
+		"http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n    matchers:\n"
+	for _, m := range []string{"start", "middle", "end"} {
+		tpl += "      - type: word\n        name: " + m + "\n        words:\n          - \"autoar-" + m + "\"\n"
+	}
+	if err := os.WriteFile(filepath.Join(dir, "size.yaml"), []byte(tpl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := buildEngine(context.Background(), dir,
+		nucleiSDK.DisableUpdateCheck(),
+		nucleiSDK.WithVerbosity(nucleiSDK.VerbosityOptions{Silent: true}),
+		nucleiSDK.WithTemplatesOrWorkflows(nucleiSDK.TemplateSources{Templates: []string{dir}}),
+	)
+	if err != nil {
+		t.Fatalf("buildEngine: %v", err)
+	}
+	defer engine.Close()
+	engine.LoadTargets([]string{srv.URL}, false)
+	var mu sync.Mutex
+	matched := map[string]bool{}
+	if err := engine.ExecuteWithCallback(func(e *nucleiOutput.ResultEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		matched[e.MatcherName] = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := map[string]bool{"start": true, "middle": true}; !reflect.DeepEqual(matched, want) {
+		t.Fatalf("matched %v, want %v: reading must stop at %d decompressed bytes", matched, want, MaxResponseRead)
 	}
 }

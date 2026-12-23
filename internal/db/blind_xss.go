@@ -2,9 +2,7 @@ package db
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,30 +47,10 @@ type BlindXSSReport struct {
 	CreatedAt      int64  `json:"created_at"`
 }
 
-var (
-	blindXSSMu      sync.Mutex
-	blindXSSReadyOn DB
-)
+var blindXSSReady lazyTables
 
 func blindXSSDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, fmt.Errorf("blind xss: unsupported backend %T", dbInstance)
-	}
-	blindXSSMu.Lock()
-	defer blindXSSMu.Unlock()
-	if blindXSSReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range []string{
+	return blindXSSReady.open("blind xss", []string{
 		`CREATE TABLE IF NOT EXISTS blind_xss_payloads (
 			id TEXT PRIMARY KEY,
 			name TEXT NOT NULL DEFAULT '',
@@ -88,13 +66,7 @@ func blindXSSDB() (triageConn, error) {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_bxss_reports_payload ON blind_xss_reports (payload_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_bxss_reports_created ON blind_xss_reports (created_at DESC)`,
-	} {
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("blind xss schema: %w", err)
-		}
-	}
-	blindXSSReadyOn = dbInstance
-	return c, nil
+	})
 }
 
 func SaveBlindXSSPayload(p *BlindXSSPayload) error {

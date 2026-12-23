@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
 )
 
 // endTestHunt is a running hunt with one open goal on an unattended engine.
@@ -93,6 +97,11 @@ func TestHuntPlansAgainWhenTheModelWorks(t *testing.T) {
 		{name: "down for an hour", reason: "503 unavailable", failures: 5, state: "retrying"},
 		{name: "down for a day", reason: "503 unavailable", failures: 51, state: "needs_attention", paused: "Paused: planning has failed for 24 hours. Last error: 503 unavailable."},
 		{name: "no ideas", reason: stalled, failures: 3, state: "needs_attention"},
+		{name: "no ideas, and a tool that ran out of time", reason: stalled + "open_goals=1; terminal=completed. Tool failures: timeout", failures: 3, state: "needs_attention"},
+		{name: "cut off by its time budget", reason: stalled + "open_goals=1; terminal=timeout. No valid wait", failures: 4, state: "retrying"},
+		{name: "cut off by its time budget, the last try", reason: stalled + "open_goals=1; terminal=timeout. No valid wait", failures: 9, state: "retrying"},
+		{name: "cut off by its time budget again and again", reason: stalled + "open_goals=1; terminal=timeout. No valid wait", failures: 10, state: "needs_attention", paused: "Paused: planning ran out of time 10 times in a row."},
+		{name: "refused", reason: stalled + "provider refused the request; do not automatically retry. terminal=timeout.", failures: 1, state: "needs_attention"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, task, _ := endTestHunt(t)
@@ -113,6 +122,60 @@ func TestHuntPlansAgainWhenTheModelWorks(t *testing.T) {
 				t.Fatalf("no later try: %+v", p)
 			}
 		})
+	}
+}
+
+// slowPlannerModel answers every call late: it reads the goals, one call after the
+// other, and has not come to add a step when the round's time is over.
+type slowPlannerModel struct {
+	calls int
+	wait  time.Duration
+}
+
+func (p *slowPlannerModel) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	p.calls++
+	if len(req.Tools) == 0 {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockText, Text: "Not finished: the time is over."}}}, "end_turn", llm.Usage{}, nil
+	}
+	select {
+	case <-time.After(p.wait):
+	case <-ctx.Done():
+		return llm.Message{}, "", llm.Usage{}, ctx.Err()
+	}
+	raw, _ := json.Marshal(map[string]any{"page": p.calls})
+	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{{Type: llm.BlockToolUse, ID: "call-" + strconv.Itoa(p.calls), Name: "list_goals", Input: raw}}}, "tool_use", llm.Usage{}, nil
+}
+
+func (p *slowPlannerModel) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) { yield(llm.StreamEvent{}, context.Canceled) }
+}
+
+// A planning round has a time budget (agents.run_seconds, 20 minutes). When slow answers cut off four rounds in a
+// row, the hunt does not wait for a person: the models are the cause, as in an outage.
+func TestSlowPlanningRoundsAreTriedAgain(t *testing.T) {
+	ctx := context.Background()
+	e, task, id := endTestHunt(t)
+	model := &slowPlannerModel{wait: 60 * time.Millisecond}
+	p := agent.NewPlanner(model, "slow", t.TempDir(), nil, 100000, 50)
+	p.SetNonStreaming(func() bool { return true })
+	p.SetRunTimeout(200 * time.Millisecond)
+	for round := 1; round <= db.MaxPlanningFailures+1; round++ {
+		_, _, err := p.Plan(ctx, id, nil, task.Store, "Compare the records", nil, nil, nil)
+		var empty *agent.PlanningNoProgressError
+		if !errors.As(err, &empty) || !empty.TimedOut {
+			t.Fatalf("round %d was to end by its time budget: %v", round, err)
+		}
+	}
+	if got, err := task.Store.PlanningProgress(ctx); err != nil || got.State != "needs_attention" || got.NextCheck != nil {
+		t.Fatalf("the original no longer gives up after %d rounds: %+v %v", db.MaxPlanningFailures+1, got, err)
+	}
+	e.huntStuck(ctx, task)
+	got, err := task.Store.PlanningProgress(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "retrying" || got.NextCheck == nil {
+		t.Fatalf("after huntStuck the hunt is still parked: state %s, next check %v, reason %q", got.State, got.NextCheck, got.Reason)
 	}
 }
 
@@ -404,6 +467,27 @@ func TestAutoarUpdatesTellWhatAHuntWaitsFor(t *testing.T) {
 	wait("The billing sign-in has a captcha.")
 	if q := asked(0); len(q) != 1 || q[0].ID == first[0].ID {
 		t.Fatalf("a new wait is not told: %+v", q)
+	}
+	// A step that a person paused: the hunt asks when it no longer checks by itself, and only
+	// once when the step has a question of its own.
+	if _, err := e.m.pg.Exec(`UPDATE exploration_nodes SET state='paused' WHERE id=$1`, intent); err != nil {
+		t.Fatal(err)
+	}
+	wait("The step about the orders is paused.")
+	if q := asked(0); len(q) != 0 {
+		t.Fatalf("the hunt still checks again by itself: %+v", q)
+	}
+	if _, err := e.m.pg.Exec(`UPDATE planner_progress SET next_check_at=NULL WHERE exploration_id=$1`, task.ExpID); err != nil {
+		t.Fatal(err)
+	}
+	if q := asked(0); len(q) != 1 || q[0].Question != "The step about the orders is paused." || q[0].IntentID != 0 {
+		t.Fatalf("the hunt waits for good and does not say so: %+v", q)
+	}
+	ask := userActivityWithAttachments("worker", operatorQuestionLead+"Which account?", nil)
+	ask.NodeID = &intent
+	e.emitActivity(task, ask)
+	if q := asked(0); len(q) != 1 || q[0].IntentID != intent {
+		t.Fatalf("questions %+v, want only that of the step", q)
 	}
 	if err := e.m.SetTaskStatus(task.ID, "timeout"); err != nil {
 		t.Fatal(err)

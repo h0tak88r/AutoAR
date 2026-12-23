@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -73,6 +76,8 @@ type bulkAddRow struct {
 	ReportChars int    `json:"report_chars,omitempty"`
 	// EvidenceChars is how much evidence will be / was stored (after the cap).
 	EvidenceChars int `json:"evidence_chars,omitempty"`
+	// EvidenceNote says when it was too long to be stored whole.
+	EvidenceNote string `json:"evidence_note,omitempty"`
 	// Action: ready (dry run) | created | duplicate | error.
 	Action      string `json:"action"`
 	ID          int64  `json:"id,omitempty"`
@@ -130,6 +135,7 @@ func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes
 			Severity: in.Severity, Status: in.Status, ReportRef: in.ReportRef, PocRef: in.PocRef,
 			ReportChars: len(in.ReportMD),
 		}
+		in.Evidence, row.EvidenceNote = clipEvidence(in.Evidence)
 		f, err := bulkFindingToDB(in)
 		if err != nil {
 			row.Action, row.Error = "error", err.Error()
@@ -182,7 +188,7 @@ func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes
 		// report and the PoC link go in as a follow-up edit. A failure here
 		// leaves a real finding with a missing report rather than nothing, so
 		// it is reported on the row instead of discarding the row.
-		if err := bulkAttachReport(f.ID, in); err != nil {
+		if err := bulkAttachReport(f.ID, in, !member); err != nil {
 			row.Error = "created, but the report/PoC did not save: " + err.Error()
 		}
 		row.Action, row.ID = "created", f.ID
@@ -192,9 +198,10 @@ func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes
 	return out
 }
 
-func bulkAttachReport(id int64, in bulkFindingIn) error {
+func bulkAttachReport(id int64, in bulkFindingIn, admin bool) error {
 	var e db.FindingEdit
 	if md := strings.TrimSpace(in.ReportMD); md != "" {
+		md = keepWriteupSecrets(id, md)
 		e.ReportMD = &md
 	}
 	if poc := strings.TrimSpace(in.PocRef); poc != "" {
@@ -203,7 +210,10 @@ func bulkAttachReport(id int64, in bulkFindingIn) error {
 	if e.Empty() {
 		return nil
 	}
-	return db.UpdateFindingFields(id, e)
+	if err := db.UpdateFindingFields(id, e); err != nil || e.ReportMD == nil {
+		return err
+	}
+	return checkWriteup(id, admin)
 }
 
 func applyBulkDefaults(in, d bulkFindingIn) bulkFindingIn {
@@ -282,7 +292,7 @@ func bulkFindingToDB(in bulkFindingIn) (*db.Finding, error) {
 		Severity: sev, CVSS: in.CVSS, CVE: strings.ToUpper(strings.TrimSpace(in.CVE)),
 		Status: status, MatchedAt: strings.TrimSpace(in.MatchedAt), Notes: strings.TrimSpace(in.Notes),
 		ReportRef: strings.TrimSpace(in.ReportRef), Source: source,
-		Evidence: clipEvidence(in.Evidence),
+		Evidence: in.Evidence,
 	}, nil
 }
 
@@ -342,10 +352,102 @@ func mcpBulkFindingRow(m map[string]any) bulkFindingIn {
 	}
 }
 
-// clipEvidence trims evidence and cuts it to what a finding stores, so the
-// preview reports the stored length rather than the pasted one.
-func clipEvidence(s string) string {
-	return db.ClipFindingEvidence(s)
+// clipEvidence trims evidence and shortens it to what a finding stores; note says so. JSON
+// stays JSON, or the report would find none of the requests in it: the longest bodies are
+// shortened, never the heads.
+func clipEvidence(s string) (text, note string) {
+	if s = strings.TrimSpace(s); len(s) <= db.MaxFindingEvidence {
+		return s, ""
+	}
+	if v, ok := evidenceJSON(s); ok {
+		for _, all := range []bool{false, true} { // the bodies, and only if that is not enough every long text
+			short := func(n int) string { return evidenceText(shortenEvidence(v, "", n, all)) }
+			fits := func(n int) bool { return len(short(n)) <= db.MaxFindingEvidence }
+			if !fits(0) {
+				continue
+			}
+			n := sort.Search(db.MaxFindingEvidence, func(n int) bool { return !fits(n + 1) })
+			if n == db.MaxFindingEvidence {
+				return short(n), "" // it was only written in a longer way
+			}
+			return short(n), fmt.Sprintf("The evidence was over %d bytes: its longest bodies were shortened, each one says how long it was.", db.MaxFindingEvidence)
+		}
+	}
+	return db.ClipFindingEvidence(s), fmt.Sprintf("The evidence was over %d bytes: what came after them is not stored.", db.MaxFindingEvidence)
+}
+
+// shortenEvidence is v with every body cut to n bytes, and with all every other text too.
+func shortenEvidence(v any, key string, n int, all bool) any {
+	switch v := v.(type) {
+	case string:
+		head := 0
+		if key == "request" || key == "response" {
+			head = evidenceHead(v)
+		} else if !all {
+			return v
+		}
+		body := v[head:]
+		mark := fmt.Sprintf("... (truncated, %d bytes total)", len(body))
+		if len(body) <= n+len(mark) {
+			return v
+		}
+		return v[:head] + strings.ToValidUTF8(body[:n], "") + mark
+	case []any:
+		out := make([]any, len(v))
+		for i := range v {
+			out[i] = shortenEvidence(v[i], key, n, all)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k := range v {
+			out[k] = shortenEvidence(v[k], k, n, all)
+		}
+		return out
+	}
+	return v
+}
+
+// evidenceHead is where the body of a raw request or response begins.
+func evidenceHead(s string) int {
+	start := len(s) - len(strings.TrimLeft(s, "\r\n \t"))
+	end := len(s)
+	for _, blank := range []string{"\r\n\r\n", "\n\n"} {
+		if i := strings.Index(s[start:], blank); i >= 0 {
+			end = min(end, start+i+len(blank))
+		}
+	}
+	first, _, _ := strings.Cut(s[start:], "\n")
+	if first = strings.TrimSpace(first); !rawRequestLine.MatchString(first) && !strings.HasPrefix(first, "HTTP/") {
+		return 0 // only a body
+	}
+	return end
+}
+
+// evidenceJSON reads evidence that is a JSON object or list.
+func evidenceJSON(s string) (v any, ok bool) {
+	d := json.NewDecoder(strings.NewReader(s))
+	d.UseNumber() // long ids keep their digits
+	if d.Decode(&v) != nil {
+		return nil, false
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, false
+	}
+	switch v.(type) {
+	case map[string]any, []any:
+		return v, true
+	}
+	return nil, false
+}
+
+// evidenceText writes it back, with < and > as they are.
+func evidenceText(v any) string {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	_ = e.Encode(v)
+	return strings.TrimSpace(b.String())
 }
 
 // mcpTrafficEvidence folds the optional request / response / curl capture of a

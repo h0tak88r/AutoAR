@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"html"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -33,6 +34,7 @@ type owned struct {
 	at           map[string]*thing   // by an address that is surely its own
 	marks        map[string]mark     // by kind and id
 	strange      map[string]bool     // by address: whether the last answer names only strangers there
+	names        map[string]bool     // those the hunt gave a thing, and whether an answer had shown one before
 	begun        time.Time
 	readAt       time.Time
 	last         int64 // the rowid of the newest exchange read
@@ -47,6 +49,10 @@ type thing struct {
 	made   bool            // by the hunt; otherwise a test account owns it
 	kinds  []string        // what it may be called: invitation, for /invitations and {"invitation":{...}}
 	ids    []string        // its id, and its slug or name
+	sent   map[string]bool // those the hunt chose, and whether something else may be called so: "admins"
+	places []param         // where it was made: project 4
+	asked  time.Time       // when the hunt asked for it
+	echoed bool            // the answer to that only repeats the identifier
 	long   bool            // a long id of it counts at every collection
 	known  map[string]bool // what its address may pass through: "org", "acme", "project 4"
 	within string          // what its address must pass through: "cart", "how-to" for a comment there
@@ -67,6 +73,7 @@ const (
 	written                  // the hunt wrote to it when it was not known as its own
 	deleted                  // the hunt deleted it
 	runs                     // a test account is its owner by role, so what is inside is its own
+	found                    // the hunt asked for it, and may have been given one that was there
 )
 
 const (
@@ -81,7 +88,7 @@ var (
 	changeRe   = regexp.MustCompile(`^(?i:update|edit|save|change|set|modify|patch|rename|move|merge|reset|transfer|assign|reassign|role|roles|password|email|owner)(?:$|[-_.:])|^(?:update|edit|save|change|set|modify|patch|rename|move|merge|reset|transfer|assign|reassign)([A-Z])`)
 	transferRe = regexp.MustCompile(`(?i)transfer|reassign|hand-?over|owner`)
 	// Fields that name a new thing and do not refer to one.
-	namingRe = regexp.MustCompile(`^(?:name|title|subject|label|slug|key|code|handle|filename)$`)
+	namingRe = regexp.MustCompile(`^(?:name|title|subject|label|identifier|slug|key|code|handle|filename)$`)
 	// What a test account does to somebody's object and takes back: DELETE /articles/how-to/like.
 	toggleRe  = regexp.MustCompile(`(?i)^(?:like|favou?rite|star|follow|bookmark|watch|vote|upvote|reaction)$`)
 	pictureRe = regexp.MustCompile(`(?i)^(?:avatar|photo|picture|image|cover|banner)$`)
@@ -92,6 +99,10 @@ var (
 	// The tag "news" is one for everybody: a POST may have found it.
 	sharedRe = regexp.MustCompile(`^(?:hashtag|tag|topic|label|keyword|category|skill|interest)$`)
 	wordRe   = regexp.MustCompile(`^\pL+$`)
+	// A name without a number, which something else may have as well: "all_users".
+	plainRe = regexp.MustCompile(`^[\pL\s_.-]+$`)
+	// The kinds that are a whole workspace. The tenant "acme" is the organization "acme".
+	spaceKinds = []string{"organization", "workspace", "tenant", "company"}
 
 	currentRe = regexp.MustCompile(`(?i)^(?:is_?)?current(?:_?session)?$`)
 )
@@ -125,51 +136,76 @@ func (o *owned) objection(d deletion) string {
 	if o.taskID == "" {
 		return "a chat has no record of what it made, so it deletes nothing"
 	}
-	const nothing = "nothing that this hunt created on this host or that is known to belong to one of its test accounts"
-	in, _ := o.byPath(path, d.tenants)
+	in, part := o.byPath(path, d.tenants)
 	switch {
 	case in != nil:
+	case n > 0 && o.acc.spaces[path[n-1]]:
+		return quoted(path[n-1]) + " is a test account's own workspace, which the rest of the hunt needs"
 	case n == 0 && len(d.ids) == 0:
-		return "it names " + nothing
+		return "it names " + notOwn
 	case n > 0 && looksLikeID(path[n-1]), len(d.ids) == 0:
-		return quoted(path[n-1]) + " is " + nothing + o.doubt(path[max(n-2, 0)], path[n-1])
+		return quoted(path[n-1]) + " is " + o.doubt(path[max(n-2, 0)], path[n-1])
 	}
-	for _, p := range d.ids {
-		if in != nil && in.knows(p) {
-			continue
-		}
-		if o.byParam(p, d, in) == nil {
-			coll, _ := idKind(p.key)
-			if coll == "" && n > 0 {
-				coll = path[n-1]
+	var named []*thing
+	if in != nil {
+		named = append(named, in)
+	}
+	space, ids := "", slices.DeleteFunc(slices.Clone(d.ids), func(p param) bool { return isPlaceKey(p.key) })
+	for _, p := range append(ids, placesOf(d.ids)...) { // which ones it names, and then where they are
+		kind, _ := idKind(p.key)
+		th := o.byParam(p, d, in != nil && !part)
+		switch {
+		case slices.ContainsFunc(named, func(th *thing) bool { return th.knows(p) }):
+		case len(named) > 0 && !strings.HasSuffix(plainKey(p.key), "id") && kind == "user" && o.acc.login(p.value) == own: // who asks
+		case in != nil && !part && d.soft && strings.HasSuffix(plainKey(p.key), "identifier") && kind != "": // what it is filled with
+		case o.acc.spaces[p.value]:
+			if kind == "" || n > 0 && placeKind(p.key) == spaceKind(path[n-1]) {
+				return quoted(p.value) + " is a test account's own workspace, which the rest of the hunt needs"
 			}
-			return quoted(p.value) + " (" + clipName(p.key) + ") is " + nothing + o.doubt(coll, p.value)
+			space = quoted(p.value) + " (" + clipName(p.key) + ")" // says where the thing is, and not which one it is
+		case th != nil:
+			named = append(named, th)
+		case len(named) > 0 && isPlaceKey(p.key) && o.ours(placeKind(p.key), p.value):
+		default:
+			if kind == "" && n > 0 {
+				kind = path[n-1]
+			}
+			return quoted(p.value) + " (" + clipName(p.key) + ") is " + o.doubt(kind, p.value)
 		}
+	}
+	if len(named) == 0 {
+		return space + " is a test account's own workspace, and nothing that this hunt created in it is named"
 	}
 	return ""
 }
+
+const notOwn = "nothing that this hunt created on this host or that is known to belong to one of its test accounts"
 
 // doubt says what speaks against an object, for the worker that asked.
 func (o *owned) doubt(coll, id string) string {
 	switch m := o.marks[markKey(kindOf(coll), id)]; {
 	case m&foreign != 0:
-		return ": an answer names somebody else as its owner"
+		return notOwn + ": an answer names somebody else as its owner"
 	case m&deleted != 0:
-		return ": the hunt deleted it already, and its number may be somebody else's by now"
+		return notOwn + ": the hunt deleted it already, and its number may be somebody else's by now"
 	case m&claimed != 0:
-		return ": the hunt wrote its owner itself"
+		return notOwn + ": the hunt wrote its owner itself"
 	case m&unsure != 0:
-		return ": no answer has shown yet that the account it belongs to is a test account. Read /me or the profile with the owner's session"
+		return notOwn + ": no answer has shown yet that the account it belongs to is a test account. Read /me or the profile with the owner's session"
+	case m&found != 0:
+		return notOwn + ": there may have been one with this name before the hunt asked for it, as the answers do not say that it is new. Make one with a new name that has a number in it"
+	case slices.ContainsFunc(o.things[id], func(th *thing) bool { return !th.gone && slices.Contains(th.kinds, kindOf(coll)) }):
+		return "not known at this place: the hunt has one of this name somewhere else. Name the workspace or project that it was made in, as that request did"
 	}
-	return ""
+	return notOwn
 }
 
 // byPath returns the thing a path names: /items/5, or /items/5/avatar, which is a
 // part of it.
-func (o *owned) byPath(path, tenants []string) (th *thing, part bool) {
+func (o *owned) byPath(path []string, tenants []param) (th *thing, part bool) {
 	o.load()
 	n := len(path)
-	if th := o.at[address(path)]; th != nil && !th.gone {
+	if th := o.at[address(path)]; n > 0 && th != nil && !th.gone && (th.anywhere(path[n-1]) || o.placed(path[n-1], path[:n-1], tenants, th)) {
 		return th, false
 	}
 	if n >= 2 {
@@ -183,11 +219,12 @@ func (o *owned) byPath(path, tenants []string) (th *thing, part bool) {
 	return nil, false
 }
 
-// byParam returns the thing a parameter names. in is what the path names already.
-func (o *owned) byParam(p param, d deletion, in *thing) *thing {
+// byParam returns the thing a parameter names. in says that the path names one already,
+// and not just the workspace or the order it is a part of.
+func (o *owned) byParam(p param, d deletion, in bool) *thing {
 	kind, _ := idKind(p.key)
 	coll, rest := "", []string(nil)
-	if n := len(d.path); n > 0 && in == nil {
+	if n := len(d.path); n > 0 && !in {
 		coll, rest = d.path[n-1], d.path[:n-1]
 	}
 	if c := kindOf(coll); kind == "" || kind == c || kind == "user" && isMembership(c) {
@@ -198,7 +235,15 @@ func (o *owned) byParam(p param, d deletion, in *thing) *thing {
 
 func (th *thing) knows(p param) bool {
 	kind, _ := idKind(p.key)
-	return kind == "" && slices.Contains(th.ids, p.value) || kind != "" && th.known[kind+" "+p.value]
+	return kind == "" && slices.Contains(th.ids, p.value) || kind != "" && (th.known[kind+" "+p.value] ||
+		isPlaceKey(p.key) && formOf(p.value) != "number" && th.known["in "+p.value])
+}
+
+// anywhere reports an id that names the thing at every collection: a long one that the
+// target gave out. One that the hunt sent may be that of the page it wrote a comment on.
+func (th *thing) anywhere(id string) bool {
+	_, sent := th.sent[id]
+	return th.long && !sent && isLongID(id)
 }
 
 func address(path []string) string {
@@ -231,9 +276,16 @@ func addressOf(rest []string, coll, id string) string {
 // not make it. An owner nobody knows is no reason, so a test between two test
 // accounts always goes on.
 func (o *owned) overwrites(x *exchange) string {
+	ends := x.method == http.MethodPost && slices.ContainsFunc(x.sent, saysGone)
 	for _, t := range x.targets() {
-		if o.load(); t.clear && o.strange[addressOf(t.rest, t.coll, t.id)] && o.find(t.id, t.coll, t.rest, x.tenants) == nil {
+		if o.load(); !t.clear || o.find(t.id, t.coll, t.rest, x.tenants) != nil {
+			continue
+		}
+		if o.strange[addressOf(t.rest, t.coll, t.id)] {
 			return quoted(t.id) + " belongs to somebody who is not one of this hunt's test accounts, as an answer of this host says"
+		}
+		if ends && o.marks[markKey(kindOf(t.coll), t.id)]&shown != 0 {
+			return quoted(t.id) + " was there before, as an answer of this host shows, and this may switch it off. No answer says that it belongs to a test account"
 		}
 	}
 	return ""
@@ -241,18 +293,17 @@ func (o *owned) overwrites(x *exchange) string {
 
 // find returns the thing with this id in this collection. rest is the path in
 // front of the collection.
-func (o *owned) find(id, collection string, rest, tenants []string) *thing {
+func (o *owned) find(id, collection string, rest []string, tenants []param) *thing {
 	o.load()
 	kind := kindOf(collection)
 	for _, th := range o.things[id] {
-		long := th.long && isLongID(id)
-		if th.gone || !long && !slices.Contains(th.kinds, kind) {
+		if th.gone || !th.anywhere(id) && !slices.Contains(th.kinds, kind) {
 			continue
 		}
 		if !th.made && slices.ContainsFunc(th.kinds, func(k string) bool { return o.marks[markKey(k, id)]&(foreign|claimed) != 0 }) {
 			continue
 		}
-		if o.leads(rest, tenants, th, long) {
+		if o.leads(id, rest, tenants, th) {
 			return th
 		}
 	}
@@ -261,24 +312,112 @@ func (o *owned) find(id, collection string, rest, tenants []string) *thing {
 
 // leads reports whether a path may stand in front of a thing. It may not pass
 // through a workspace or an object the thing has nothing to do with, as a short
-// number names another thing there; a test account's own workspace is no matter.
-func (o *owned) leads(rest, tenants []string, th *thing, long bool) bool {
-	inside := th.within == "" || slices.Contains(rest, th.within)
+// number names another thing there; a test account's own workspace is no matter: one
+// it runs, or one that the operator's note on the account names.
+func (o *owned) leads(id string, rest []string, tenants []param, th *thing) bool {
+	inside, long := th.within == "" || slices.Contains(rest, th.within), th.anywhere(id)
 	for i, s := range rest {
-		prev := ""
+		if o.isSpace(rest, i) {
+			inside = true
+			continue
+		}
+		prev, isID := "", looksLikeID(s)
 		if i > 0 {
 			prev = kindOf(rest[i-1])
 		}
-		id := looksLikeID(s)
-		if isVersion(rest, i) || long && !id || th.known[prev+" "+s] || !id && (th.known[s] || th.known[kindOf(s)]) {
+		if isVersion(rest, i) || long && !isID || th.known[prev+" "+s] || !isID && (th.known[s] || th.known[kindOf(s)]) || o.isSpace(rest, i+1) {
 			continue
 		}
-		if i == 0 || o.marks[markKey(prev, s)]&runs == 0 && (len(o.things[s]) == 0 || o.find(s, rest[i-1], rest[:i-1], tenants) == nil) {
+		if i == 0 || len(o.things[s]) == 0 || o.find(s, rest[i-1], rest[:i-1], tenants) == nil {
 			return false
 		}
 		inside = true
 	}
-	return inside && (long || !slices.ContainsFunc(tenants, func(t string) bool { return !th.known["in "+t] }))
+	return inside && (long || o.placed(id, rest, tenants, th))
+}
+
+// isSpace reports a segment that is the workspace of a test account or one that the hunt made.
+func (o *owned) isSpace(path []string, i int) bool {
+	return i < len(path) && (o.acc.spaces[path[i]] || i > 0 && (o.runsIt(spaceKind(path[i-1]), path[i]) || isPlaceKey(path[i-1]) && o.ours(spaceKind(path[i-1]), path[i])))
+}
+
+// placed reports whether a request looks for a thing where it is. Every place it names
+// must be one that the thing is known to be in, or one of the hunt's own. A name that
+// something else may have needs all the places it was given in.
+func (o *owned) placed(id string, rest []string, tenants []param, th *thing) bool {
+	var says []param // by kind
+	for i, s := range rest {
+		says = append(says, param{spaceKind(rest[max(i-1, 0)]), s})
+	}
+	for _, t := range tenants {
+		says = append(says, param{placeKind(t.key), t.value})
+	}
+	own := map[string]bool{} // the kinds that name a test account's workspace
+	for _, s := range says {
+		own[s.key] = own[s.key] || o.acc.spaces[s.value]
+	}
+	if th.sent[id] && slices.ContainsFunc(th.places, func(p param) bool {
+		return !slices.ContainsFunc(says, func(s param) bool { // the organization "default" is not the project "default"
+			return s.key == p.key || s.value == p.value && !slices.ContainsFunc(th.places, func(q param) bool { return q.key == s.key })
+		})
+	}) {
+		return false
+	}
+	return !slices.ContainsFunc(tenants, func(t param) bool { // a place that speaks against it
+		kind := placeKind(t.key)
+		switch {
+		case th.known["in "+t.value], th.known[kindOf(kind)+" "+t.value], o.acc.spaces[t.value], o.ours(kind, t.value),
+			slices.Contains(th.kinds, kindOf(kind)) && slices.Contains(th.ids, t.value): // the thing itself
+			return false
+		case !strings.HasPrefix(t.key, "x-") && !th.sent[id] && !th.known["at "+kind] && kind != "account" && !slices.Contains(spaceKinds, kind):
+			return false // the request that made it named no project, so this one says nothing
+		case !slices.Contains(slices.Collect(maps.Values(own)), true), own[kind], strings.HasPrefix(t.key, "x-"), kind == "account", kind == "tenant", isAccount(kind):
+			return true
+		}
+		return formOf(t.value) != "" || isLongID(t.value) // but not project=default inside an own account
+	})
+}
+
+// ours reports a place that the hunt made, or that a test account owns.
+func (o *owned) ours(kind, name string) bool {
+	return o.runsIt(kind, name) || slices.ContainsFunc(kindsOf(kind, name), func(k string) bool {
+		return slices.ContainsFunc(o.things[name], func(th *thing) bool {
+			return !th.gone && slices.Contains(th.kinds, k) && (th.made || o.marks[markKey(k, name)]&(foreign|claimed) == 0)
+		})
+	})
+}
+
+// runsIt reports a workspace that a test account is the owner of by its role.
+func (o *owned) runsIt(kind, name string) bool {
+	return slices.ContainsFunc(kindsOf(kind, name), func(k string) bool { return o.marks[markKey(k, name)]&runs != 0 })
+}
+
+// kindsOf lists what a place of this name may be called elsewhere. A number says nothing
+// without its own word.
+func kindsOf(kind, name string) []string {
+	if formOf(name) == "" && (kind == "account" || slices.Contains(spaceKinds, kind)) {
+		return append([]string{kindOf(kind)}, spaceKinds...)
+	}
+	return []string{kindOf(kind)}
+}
+
+// placeKind is what a parameter or a header names: X-Org-Id and orgIdentifiers[] an
+// organization.
+func placeKind(key string) string {
+	k, _, _ := strings.Cut(key, "[")
+	k = strings.TrimPrefix(strings.TrimSuffix(plainKey(k), "s"), "x")
+	for _, end := range []string{"identifier", "id", "slug", "name", "key"} {
+		k = strings.TrimSuffix(k, end)
+	}
+	return spaceKind(k)
+}
+
+// spaceKind is kindOf where an account is a workspace, and no user.
+func spaceKind(word string) string {
+	if strings.TrimSuffix(plainKey(stripVerb(word)), "s") == "account" {
+		return "account"
+	}
+	return kindOf(word)
 }
 
 // load reads the exchanges, once.
@@ -287,12 +426,17 @@ func (o *owned) load() {
 		return
 	}
 	o.readAt = time.Now()
-	o.things, o.at, o.marks, o.strange = map[string][]*thing{}, map[string]*thing{}, map[string]mark{}, map[string]bool{}
-	var logins []string
-	if h := o.t.deleteHooks.Load(); h != nil && h.Logins != nil {
-		logins = h.Logins(o.taskID)
+	o.things, o.at, o.marks, o.strange, o.names = map[string][]*thing{}, map[string]*thing{}, map[string]mark{}, map[string]bool{}, map[string]bool{}
+	var logins, notes []string
+	if h := o.t.deleteHooks.Load(); h != nil {
+		if h.Logins != nil {
+			logins = h.Logins(o.taskID)
+		}
+		if h.Notes != nil {
+			notes = h.Notes(o.taskID)
+		}
 	}
-	o.acc = newAccounts(logins)
+	o.acc = newAccounts(logins, notes)
 	o.readMore()
 }
 
@@ -313,6 +457,11 @@ func (o *owned) replay(seen []*exchange) {
 	}
 	for _, x := range seen { // whose the ids are can show later than the objects
 		o.acc.learn(x)
+		for _, p := range x.sent {
+			if _, ok := o.names[p.value]; !ok && x.writes() && namingRe.MatchString(plainKey(p.key)) {
+				o.names[p.value] = false
+			}
+		}
 	}
 	for i, x := range seen {
 		if x.writes() || len(x.deletes) > 0 {
@@ -321,13 +470,41 @@ func (o *owned) replay(seen []*exchange) {
 			if made == nil {
 				made = o.later(seen, i)
 			}
+			// With orgIdentifier and projectIdentifier each place has names of its own.
+			each := slices.ContainsFunc(x.tenants, func(p param) bool { return strings.Contains(plainKey(p.key), "identifier") })
 			for _, th := range made {
+				for _, id := range th.ids {
+					if x.sends(id) || slices.Contains(x.path, id) {
+						th.sent[id] = each || plainRe.MatchString(id) || o.names[id]
+					}
+				}
 				o.add(th)
 			}
 		}
-		if x.answer != nil && x.status < 300 {
+		if x.answer != nil && x.status < 300 && !x.saysFree() {
 			o.see(x)
+			eachText(x.answer, "", func(k, s string) {
+				if _, ok := o.names[s]; ok {
+					_, id := idKind(k)
+					o.names[s] = o.names[s] || id || !x.sends(s) // but not the "query" of a search
+				}
+			})
 		}
+	}
+}
+
+func eachText(v any, key string, fn func(key, s string)) {
+	switch v := v.(type) {
+	case map[string]any:
+		for k, c := range v {
+			eachText(c, k, fn)
+		}
+	case []any:
+		for _, c := range v {
+			eachText(c, key, fn)
+		}
+	case string:
+		fn(key, v)
 	}
 }
 
@@ -399,7 +576,7 @@ func (o *owned) add(th *thing) {
 	if th.made {
 		for _, k := range th.kinds {
 			for _, id := range th.ids {
-				o.marks[markKey(k, id)] &^= foreign | claimed | deleted
+				o.marks[markKey(k, id)] &^= foreign | claimed | deleted | written | found
 			}
 		}
 	} else {
@@ -429,7 +606,7 @@ func (o *owned) changed(x *exchange) {
 			o.drop(th, deleted)
 		}
 		for i := 0; i < len(d.ids) && in == nil; i++ {
-			for th := o.byParam(d.ids[i], d, nil); th != nil; th = o.byParam(d.ids[i], d, nil) {
+			for th := o.byParam(d.ids[i], d, false); th != nil; th = o.byParam(d.ids[i], d, false) {
 				o.drop(th, deleted)
 			}
 		}
@@ -500,6 +677,16 @@ func (x *exchange) targets() (out []target) {
 	}
 	path, n := x.path, len(x.path)
 	posts := x.method == http.MethodPost
+	if posts && n > 0 && slices.ContainsFunc(x.sent, saysGone) { // POST /orgs/acme/rules {"identifier":"prod_2","status":"disabled"}
+		for _, p := range x.sent {
+			if refRe.MatchString(plainKey(p.key)) {
+				out = append(out, target{path[n-1], p.value, path[:n-1], true})
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
 	if n > 2 && !looksLikeID(path[n-1]) && (looksLikeID(path[n-2]) || isPlural(path[n-3])) {
 		return []target{{path[n-3], path[n-2], path[:n-3], changeRe.MatchString(path[n-1]) || !posts && isPlural(path[n-1])}}
 	}
@@ -509,7 +696,7 @@ func (x *exchange) targets() (out []target) {
 	for i := n - 1; i >= 0; i-- { // POST /orders/update {"id":42}
 		if isPlural(path[i]) {
 			for _, p := range x.sent {
-				if k := plainKey(p.key); k == "id" || k == "uuid" {
+				if k := plainKey(p.key); k == "id" || k == "uuid" || k == "identifier" {
 					out = append(out, target{path[i], p.value, path[:i], !posts || changeRe.MatchString(x.last)})
 				}
 			}
@@ -663,7 +850,10 @@ func (o *owned) fromAnswer(x *exchange, v any, coll string, path []string, creat
 		return nil
 	case age == ageUnknown && (!fits || len(ids) < len(idValues(obj, id))):
 		return nil
-	case age == ageUnknown && x.graph == nil && x.status != http.StatusCreated && sharedRe.MatchString(kind) && wordRe.MatchString(scalarString(obj["name"])):
+	case age == ageUnknown && x.status != http.StatusCreated && x.graph == nil && sharedRe.MatchString(kind) && wordRe.MatchString(scalarString(obj["name"])):
+		return nil
+	case o.mayBeOld(x, obj, kind, id):
+		o.marks[markKey(kind, id)] |= found
 		return nil
 	}
 	kinds := []string{name}
@@ -671,11 +861,12 @@ func (o *owned) fromAnswer(x *exchange, v any, coll string, path []string, creat
 		kinds = append(kinds, coll)
 	}
 	th := x.thing(obj, kinds, ids, append(slices.Clone(path), coll))
-	th.made, th.born = true, bornAt(obj)
+	th.made, th.born, th.echoed = true, bornAt(obj), x.status != http.StatusCreated
 	if age == ageUnknown {
 		th.within = parentOf(path, th, obj)
 	}
-	th.long = age == ageNew || th.within == "" && (path == nil || isPlural(coll)) && !x.identifies(obj) && !toggleRe.MatchString(kind) && !isMembership(kind)
+	// An id that the hunt chose names nothing anywhere else, and that of a member may be the user's.
+	th.long = !x.sends(id) && !isMembership(kind) && (age == ageNew || th.within == "" && (path == nil || isPlural(coll)) && !x.identifies(obj) && !toggleRe.MatchString(kind))
 	place := address(append(slices.Clone(path), coll))
 	for _, k := range []string{"iid", "number"} { // GitLab: /projects/7/issues/3 is the third one there
 		if s := scalarString(obj[k]); s != "" {
@@ -691,6 +882,42 @@ func (o *owned) fromAnswer(x *exchange, v any, coll string, path []string, creat
 		}
 	}
 	return th
+}
+
+// mayBeOld reports an answer that may show what had the identifier before. The hunt chose
+// it, and a target that updates somebody's object under it answers just the same.
+func (o *owned) mayBeOld(x *exchange, obj map[string]any, kind, id string) bool {
+	name, title := scalarString(obj["identifier"]), scalarString(obj["name"])
+	if inPath := slices.Contains(x.path, name); name == "" || inPath || !x.sends(name) {
+		return inPath
+	}
+	sure := x.status == http.StatusCreated || x.age(obj) == ageNew
+	if !o.invented(name) && (o.names[name] || o.recorded(x, name, sure)) {
+		return true
+	}
+	who := o.acc.whose(kind, obj)
+	return !sure && (plainRe.MatchString(name) || x.saysThere() || who == other || who == unknown || title != "" && !x.sends(title) && plainKey(title) != plainKey(name))
+}
+
+// invented reports a name that the hunt made something with before any answer had shown it.
+func (o *owned) invented(name string) bool {
+	return slices.ContainsFunc(o.things[name], func(th *thing) bool { return th.made })
+}
+
+// recorded reports a name that something had before the hunt sent it in x: the target
+// called it taken. When its answer to x is not sure, a name also counts that nobody was
+// let to, or that another hunt had seen.
+func (o *owned) recorded(x *exchange, name string, sure bool) bool {
+	cond, arg, ok := o.t.ftsFilter(name)
+	if !ok {
+		return !sure // too short to look for
+	}
+	found := true
+	err := o.t.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM exchanges e JOIN exchange_bodies b ON b.id=e.id
+WHERE e.`+cond+` AND e.rowid<? AND lower(e.host)=? AND (e.status=409 OR e.status IN (400,422) AND instr(lower(CAST(b.resp_body AS TEXT)),'already')>0
+OR ? AND (e.status=403 AND e.method<>'POST' OR e.status<300 AND e.task_id<>? AND instr(e.url,?)=0 AND COALESCE(instr(b.req_body,?),0)=0)))`,
+		arg, x.row, strings.ToLower(o.host), !sure, o.taskID, name, name).Scan(&found)
+	return err != nil || found
 }
 
 // parentOf is what an object belongs to that was made below something else, when
@@ -764,22 +991,26 @@ func (x *exchange) titled(slug string) bool {
 }
 
 func (x *exchange) thing(m map[string]any, kinds, ids, path []string) *thing {
-	th := &thing{ids: ids, known: map[string]bool{}, texts: x.texts(), owners: map[string]string{}}
+	th := &thing{ids: ids, sent: map[string]bool{}, asked: x.at, known: map[string]bool{}, texts: x.texts(), owners: map[string]string{}}
 	for _, k := range kinds {
 		if k = kindOf(k); k != "" && !slices.Contains(th.kinds, k) {
 			th.kinds = append(th.kinds, k)
 		}
 	}
 	prev := ""
-	for _, s := range path {
+	for i, s := range path {
+		if i > 0 && !isVersion(path, i) && (looksLikeID(s) || isPlural(path[i-1])) {
+			th.places = append(th.places, param{spaceKind(path[i-1]), s})
+		}
 		if th.known[prev+" "+s] = true; !looksLikeID(s) {
 			th.known[s], th.known[kindOf(s)] = true, true
 		}
 		prev = kindOf(s)
 	}
 	for _, t := range x.tenants {
-		th.known["in "+t] = true
+		th.places = append(th.places, param{placeKind(t.key), t.value})
 	}
+	th.stands(x, m)
 	told := map[string]bool{} // by the answer, which counts more than the request
 	for k, v := range m {
 		if c, _ := v.(map[string]any); c != nil {
@@ -794,11 +1025,43 @@ func (x *exchange) thing(m map[string]any, kinds, ids, path []string) *thing {
 		}
 	}
 	for _, p := range x.sent {
-		if kind, ok := idKind(p.key); ok && kind != "" && !told[kind] {
+		kind, ok := idKind(p.key)
+		if !ok || kind == "" {
+			continue
+		}
+		if isPlaceKey(p.key) {
+			th.places = append(th.places, param{placeKind(p.key), p.value})
+		}
+		if !told[kind] && !(isPlaceKey(p.key) && x.namesOther(p)) {
 			th.known[kind+" "+p.value] = true
 		}
 	}
 	return th
+}
+
+// stands notes in which places a request and its answer say that a thing is. The answer
+// counts more.
+func (th *thing) stands(x *exchange, m map[string]any) {
+	said := map[string]bool{}
+	for k, v := range m {
+		if s := scalarString(v); s != "" && isPlaceKey(k) {
+			th.known["in "+s], th.known["at "+placeKind(k)], said[placeKind(k)] = true, true, true
+		}
+	}
+	for _, t := range slices.Concat(x.tenants, placesOf(x.sent)) {
+		th.known["at "+placeKind(t.key)] = true
+		if !said[placeKind(t.key)] && !x.namesOther(t) {
+			th.known["in "+t.value] = true
+		}
+	}
+}
+
+// namesOther reports a request that names another place of the same kind as well: nobody
+// knows which one the target took.
+func (x *exchange) namesOther(p param) bool {
+	return slices.ContainsFunc(slices.Concat(x.tenants, placesOf(x.sent)), func(t param) bool {
+		return t.value != p.value && placeKind(t.key) == placeKind(p.key)
+	})
 }
 
 // see reads whose the objects of an answer are.
@@ -828,7 +1091,7 @@ func (o *owned) see(x *exchange) {
 		for _, th := range o.things[id] {
 			// The same number, and the same second or the text the hunt wrote.
 			same := born != "" && th.born == born || o.marks[key]&written == 0 && hasText(m, th.texts)
-			if th.made && same && th.gone && o.marks[key]&deleted != 0 && slices.Contains(th.kinds, kind) {
+			if th.made && same && th.gone && who != other && o.marks[key]&deleted != 0 && slices.Contains(th.kinds, kind) {
 				th.gone = false // the deletion did nothing, or it can be undone
 				o.marks[key] &^= deleted
 			}
@@ -839,12 +1102,18 @@ func (o *owned) see(x *exchange) {
 				if i := slices.Index(x.path, id); i > 0 && main {
 					o.at[address(x.path[:i+1])] = th
 				}
+				// It is in this place too, when the second is the same or the text has a number in it.
+				if main && (th.born == born && strings.Count(born, ":") > 1 || o.marks[key]&written == 0 && hasText(m, th.rare())) {
+					th.stands(x, m)
+				}
 			}
 		}
-		o.marks[key] |= shown
+		for _, v := range append(idValues(m, id), scalarString(m["email"])) {
+			o.marks[markKey(kind, v)] |= shown
+		}
 		th := o.find(id, kind, front, x.tenants)
 		if th != nil && th.made {
-			if o.changedHands(th, m) {
+			if o.changedHands(th, m) || scalarString(m["identifier"]) == id && th.isOther(m, who) {
 				o.drop(th, foreign|shown)
 			}
 			return
@@ -886,6 +1155,13 @@ func (o *owned) see(x *exchange) {
 			o.add(x.thing(m, []string{kind}, idValues(m, id), append(slices.Clone(x.rest), x.coll)))
 		}
 	})
+}
+
+// isOther reports a look at a thing whose maker gave no time, and which shows now that it
+// is somebody's, or older: a target may call it created when it only updated it.
+func (th *thing) isOther(m map[string]any, who owner) bool {
+	at, zoned, ok := parseTime(bornAt(m))
+	return th.born == "" && (who == other || who == unknown && th.echoed || ok && zoned && at.Before(th.asked.Add(-15*time.Minute)))
 }
 
 // changedHands reports that a field of a thing the hunt made names another owner
@@ -1014,7 +1290,7 @@ func (o *owned) later(seen []*exchange, i int) []*thing {
 		var out []*thing
 		y.objects(func(m map[string]any, kind string, main bool) {
 			id := primaryID(m, kind)
-			if !main || !hasText(m, texts) || x.refersTo(id) {
+			if !main || !hasText(m, texts) || x.refersTo(id) || o.names[id] && !o.invented(id) {
 				return
 			}
 			at, zoned, ok := parseTime(bornAt(m))
@@ -1044,6 +1320,13 @@ func (x *exchange) texts() map[string]bool {
 			out[v] = true
 		}
 	}
+	return out
+}
+
+// rare are those of its texts that surely nobody else writes: "hunt 7f3a", not "Operations".
+func (th *thing) rare() map[string]bool {
+	out := maps.Clone(th.texts)
+	maps.DeleteFunc(out, func(s string, _ bool) bool { return !looksLikeID(s) })
 	return out
 }
 

@@ -2,11 +2,11 @@ package api
 
 import (
 	"net/http"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // Shapes taken from a live public TeamMetrics response (values trimmed).
@@ -104,11 +104,7 @@ func TestH1HandlesDueForMetrics(t *testing.T) {
 }
 
 func TestFetchH1ProgramMetricsFallsBackToSession(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "m.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	t.Cleanup(func() { db.SetDB(nil) })
+	dbtest.Open(t)
 	prevAnon, prevSess := h1MetricsAnonPost, h1MetricsSessionPost
 	t.Cleanup(func() { h1MetricsAnonPost, h1MetricsSessionPost = prevAnon, prevSess })
 	sessionCalls := 0

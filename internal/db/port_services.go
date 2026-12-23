@@ -1,9 +1,9 @@
-package portmonitor
+package db
 
 // naabu's library does not fingerprint services (its service discovery is
-// not implemented), so the monitor labels a port with the service usually
+// not implemented), so AutoAR labels a port with the service usually
 // found on it. The dashboard shows this as a hint, not as a detected banner.
-var wellKnownServices = map[int]string{
+var portServices = map[int]string{
 	21: "ftp", 22: "ssh", 23: "telnet", 25: "smtp", 53: "dns", 79: "finger",
 	80: "http", 81: "http-alt", 88: "kerberos", 106: "pop3pw", 110: "pop3",
 	111: "rpcbind", 113: "ident", 119: "nntp", 135: "msrpc", 139: "netbios-ssn",
@@ -30,5 +30,5 @@ var wellKnownServices = map[int]string{
 
 // ServiceName is the service usually found on port ("" when unknown).
 func ServiceName(port int) string {
-	return wellKnownServices[port]
+	return portServices[port]
 }

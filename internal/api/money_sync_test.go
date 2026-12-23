@@ -202,7 +202,7 @@ func TestMoneyWithinCooldown(t *testing.T) {
 }
 
 func TestMoneySyncAllowed(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 
 	// No accounts at all: allowed, nothing cached.
 	if ok, cached := moneySyncAllowed("Binance", false); !ok || cached != nil {
@@ -249,7 +249,7 @@ func TestMoneySyncEndpointsCooldown(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			withTestSQLite(t)
+			withTestDB(t)
 			setMoneyEnv(t, true, true, true)
 			up := installFakeUpstream(t)
 			r := moneyTestRouter()
@@ -319,7 +319,7 @@ func TestMoneySyncEndpointsCooldown(t *testing.T) {
 }
 
 func TestMoneySyncUpstreamFailureKeepsAccount(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	setMoneyEnv(t, true, false, false)
 	up := installFakeUpstream(t)
 	up.fail["api.binance.com"] = true
@@ -336,7 +336,7 @@ func TestMoneySyncUpstreamFailureKeepsAccount(t *testing.T) {
 
 func TestRunMoneySyncAll(t *testing.T) {
 	t.Run("only stale configured sources are synced", func(t *testing.T) {
-		withTestSQLite(t)
+		withTestDB(t)
 		setMoneyEnv(t, true, true, true)
 		up := installFakeUpstream(t)
 		moneySeedAccounts(t,
@@ -369,7 +369,7 @@ func TestRunMoneySyncAll(t *testing.T) {
 	})
 
 	t.Run("unconfigured sources are skipped silently", func(t *testing.T) {
-		withTestSQLite(t)
+		withTestDB(t)
 		setMoneyEnv(t, false, false, false)
 		up := installFakeUpstream(t)
 		runMoneySyncAll()
@@ -388,7 +388,7 @@ func TestRunMoneySyncAll(t *testing.T) {
 	})
 
 	t.Run("a failing source does not stop the others", func(t *testing.T) {
-		withTestSQLite(t)
+		withTestDB(t)
 		setMoneyEnv(t, true, true, true)
 		up := installFakeUpstream(t)
 		up.fail["api.binance.com"] = true
@@ -408,7 +408,7 @@ func TestRunMoneySyncAll(t *testing.T) {
 	})
 
 	t.Run("a panicking source does not stop the others", func(t *testing.T) {
-		withTestSQLite(t)
+		withTestDB(t)
 		setMoneyEnv(t, true, true, true)
 		up := installFakeUpstream(t)
 		up.boom["api.hackerone.com"] = true
@@ -430,7 +430,7 @@ func TestRunMoneySyncAll(t *testing.T) {
 // The scheduler and the handlers write the same JSON blob; the store helper
 // must not lose updates when they race.
 func TestMoneyStoreAccountConcurrent(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	const n = 24
 	var wg sync.WaitGroup
 	for i := 0; i < n; i++ {
@@ -481,7 +481,7 @@ const thndrReference = `{"holdings":[
  {"ticker":"ISPH","shares":300,"value":1776,"pnl_pct":40}]}`
 
 func TestMoneySyncThndr(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	r := moneyTestRouter()
 	post := func(body string) (int, map[string]any) {
 		return moneyDo(t, r, http.MethodPost, "/api/money/sync-thndr", body)

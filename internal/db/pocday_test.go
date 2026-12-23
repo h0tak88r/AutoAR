@@ -1,52 +1,12 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestPocdayAndFingerprintsSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "pocday.db"))
-	pocdayFingerprintContract(t)
-}
-
-// Prod runs Postgres: the partial index (CREATE INDEX CONCURRENTLY), the
-// boolean is_live, the CASE/|| URL expression and the upsert must hold there.
-func TestPocdayAndFingerprintsPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	pocdayFingerprintContract(t)
-	if c, _, err := fingerprintDB(); err == nil {
-		_ = c.exec(`DROP TABLE IF EXISTS pocday_runs`)
-		_ = c.exec(`DELETE FROM subdomains`)
-		_ = c.exec(`DELETE FROM domains`)
-	}
-}
-
-func pocdayFingerprintContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	fpReadyOn, pocdayReadyOn = nil, nil
-	if c, _, err := fingerprintDB(); err == nil {
-		_ = c.exec(`DELETE FROM subdomains`)
-	} else {
-		t.Fatal(err)
-	}
+func TestPocdayAndFingerprints(t *testing.T) {
+	testDB(t)
 
 	// ── fingerprints ──
 	for _, h := range []struct {
@@ -136,35 +96,8 @@ func pocdayFingerprintContract(t *testing.T) {
 	}
 }
 
-func TestScopeAutopilotStoreSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "ap.db"))
-	autopilotStoreContract(t)
-}
-
-func TestScopeAutopilotStorePostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	autopilotStoreContract(t)
-	if c, err := autopilotDB(); err == nil {
-		_ = c.exec(`DROP TABLE IF EXISTS scope_autopilot_runs`)
-		_ = c.exec(`DROP TABLE IF EXISTS program_asset_snapshots`)
-	}
-}
-
-func autopilotStoreContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	apReadyOn = nil
+func TestScopeAutopilotStore(t *testing.T) {
+	testDB(t)
 	if _, _, ok, err := GetAssetSnapshot("h1|acme"); err != nil || ok {
 		t.Fatalf("empty snapshot: ok=%v err=%v", ok, err)
 	}

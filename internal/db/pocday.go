@@ -8,9 +8,7 @@ package db
 
 import (
 	"errors"
-	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -80,53 +78,19 @@ var pocdaySchema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_pocday_status ON pocday_runs(status)`,
 }
 
-var (
-	pocdayMu      sync.Mutex
-	pocdayReadyOn DB
-)
+var pocdayReady lazyTables
 
 func pocdayDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, errors.New("pocday: unsupported backend")
-	}
-	pocdayMu.Lock()
-	defer pocdayMu.Unlock()
-	if pocdayReadyOn != dbInstance {
-		for _, q := range pocdaySchema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("pocday schema: %w", err)
-			}
-		}
-		// Older tables predate the AI attempt and approval columns; CREATE IF
-		// NOT EXISTS does not add them ("duplicate column" on SQLite /
-		// "already exists" on Postgres = already there).
-		for _, col := range []string{
+	return pocdayReady.open("pocday", pocdaySchema, func(c triageConn) error {
+		// Older tables predate the AI attempt and approval columns.
+		return addColumns(c, "pocday_runs",
 			"ai_tried INTEGER NOT NULL DEFAULT 0",
 			"ai_declined INTEGER NOT NULL DEFAULT 0",
 			"pending_sha TEXT NOT NULL DEFAULT ''",
 			"approved_sha TEXT NOT NULL DEFAULT ''",
 			"approved_by TEXT NOT NULL DEFAULT ''",
-			"approved_at BIGINT NOT NULL DEFAULT 0",
-		} {
-			if err := c.exec(`ALTER TABLE pocday_runs ADD COLUMN ` + col); err != nil {
-				low := strings.ToLower(err.Error())
-				if !strings.Contains(low, "duplicate column") && !strings.Contains(low, "already exists") {
-					return nil, fmt.Errorf("pocday migration (%s): %w", col, err)
-				}
-			}
-		}
-		pocdayReadyOn = dbInstance
-	}
-	return c, nil
+			"approved_at BIGINT NOT NULL DEFAULT 0")
+	})
 }
 
 const pocdayCols = `cve_id, status, template_source, template_id, template_path, keywords, hosts,

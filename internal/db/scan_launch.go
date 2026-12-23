@@ -35,34 +35,10 @@ type ScanLaunchSpec struct {
 	Body   string
 }
 
-var (
-	launchReadyOn   DB
-	launchReadyOnce bool
-)
+var launchReady lazyTables
 
 func scanLaunchDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, errors.New("scan launch specs: unsupported backend")
-	}
-	if !launchReadyOnce || launchReadyOn != dbInstance {
-		if err := c.exec(scanLaunchSpecsSchema); err != nil {
-			low := strings.ToLower(err.Error())
-			if !strings.Contains(low, "already exists") && !strings.Contains(low, "duplicate table") {
-				return nil, fmt.Errorf("scan launch specs schema: %w", err)
-			}
-		}
-		launchReadyOn, launchReadyOnce = dbInstance, true
-	}
-	return c, nil
+	return launchReady.open("scan launch specs", []string{scanLaunchSpecsSchema})
 }
 
 // SaveScanLaunchSpec stores (or replaces) how a scan was started.

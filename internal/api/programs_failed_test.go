@@ -133,3 +133,18 @@ func TestBugcrowdListThatFailsIsAnError(t *testing.T) {
 		}
 	}
 }
+
+// The programs of a platform that does not answer stay in the stored list, those of a
+// platform without an account go.
+func TestRefreshKeepsTheProgramsOfASilentPlatform(t *testing.T) {
+	programsFrom(t, func() (*http.Response, error) { return nil, context.DeadlineExceeded })
+	setupWatchTestDB(t)
+	saveProgramsCache(programsCachePayload{Programs: []ProgramSummary{{Platform: "h1", Handle: "acme"}, {Platform: "ywh", Handle: "gone"}}})
+	if !refreshProgramsCache() {
+		t.Fatal("the refresh saved nothing")
+	}
+	got, _ := loadProgramsCache()
+	if len(got.Programs) != 1 || got.Programs[0].Handle != "acme" || got.Failed["h1"] != "timeout" {
+		t.Fatalf("stored = %+v", got)
+	}
+}

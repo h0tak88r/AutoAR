@@ -14,7 +14,7 @@ import (
 // and the RESCAN_DIGEST=off kill switch force-disables both even when the DB
 // config turned them on.
 func TestRescanDigestOffByDefault(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	cfg := loadRescanDigestConfig()
 	if cfg.RescanEnabled || cfg.DigestEnabled {
 		t.Fatalf("both jobs must be OFF by default, got %+v", cfg)
@@ -188,7 +188,7 @@ func TestAssembleDigest(t *testing.T) {
 // concurrency cap holds, and a target whose re-scan is still running is not
 // re-launched.
 func TestRunContinuousRescan(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	var mu sync.Mutex
 	var launched []string
 	nextStatus := map[string]string{}
@@ -278,7 +278,7 @@ func TestRunContinuousRescan(t *testing.T) {
 // fires only once the monitor records a new asset, and then not again until the
 // next new asset.
 func TestRunContinuousRescanNewAsset(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	var mu sync.Mutex
 	var launched int
 	oldLaunch := rescanLaunchFn
@@ -336,7 +336,7 @@ func TestRunContinuousRescanNewAsset(t *testing.T) {
 // then a tick past the interval sends exactly one digest through the fake sink,
 // built from the real DB rows — and no live network is touched.
 func TestRunPeriodicDigest(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	var mu sync.Mutex
 	var sent []string
 	oldSend := rescanDigestSend
@@ -399,7 +399,7 @@ func TestRunPeriodicDigest(t *testing.T) {
 // TestRunPeriodicDigestRetriesOnSendFailure: a failed Discord delivery keeps
 // the watermark so the window is retried, not lost.
 func TestRunPeriodicDigestRetriesOnSendFailure(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	oldSend := rescanDigestSend
 	t.Cleanup(func() { rescanDigestSend = oldSend })
 	rescanDigestSend = func(string) error { return fmt.Errorf("discord down") }

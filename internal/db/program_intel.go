@@ -16,7 +16,6 @@ package db
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -75,57 +74,10 @@ var programIntelSchema = []string{
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_program_intel_prog ON program_intel(platform, program)`,
 }
 
-var programIntelSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS program_intel (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		platform TEXT NOT NULL,
-		program TEXT NOT NULL,
-		program_name TEXT NOT NULL DEFAULT '',
-		labels TEXT NOT NULL DEFAULT '[]',
-		note TEXT NOT NULL DEFAULT '',
-		evidence TEXT NOT NULL DEFAULT '[]',
-		updated_by TEXT NOT NULL DEFAULT '',
-		updated_at BIGINT NOT NULL DEFAULT 0
-	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_program_intel_prog ON program_intel(platform, program)`,
-}
-
-var (
-	programIntelReadyOn   DB
-	programIntelReadyOnce bool
-)
+var programIntelReady lazyTables
 
 func programIntelDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	adapter := func() (triageConn, error) {
-		switch d := dbInstance.(type) {
-		case *PostgresDB:
-			return pgTriage{p: d}, nil
-		case *SQLiteDB:
-			return sqliteTriage{s: d}, nil
-		}
-		return nil, errors.New("program_intel: unsupported backend")
-	}
-	if !programIntelReadyOnce || programIntelReadyOn != dbInstance {
-		c, err := adapter()
-		if err != nil {
-			return nil, err
-		}
-		schema := programIntelSchema
-		if _, isPG := dbInstance.(*PostgresDB); !isPG {
-			schema = programIntelSchemaSQLite
-		}
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("program_intel schema: %w", err)
-			}
-		}
-		programIntelReadyOn, programIntelReadyOnce = dbInstance, true
-		return c, nil
-	}
-	return adapter()
+	return programIntelReady.open("program_intel", programIntelSchema)
 }
 
 // normalizeLabels lowercases, trims, drops blanks, and dedupes while keeping
@@ -253,8 +205,8 @@ func ListProgramIntel() ([]ProgramIntel, error) {
 }
 
 // ProgramsWithLabel returns the programs carrying label. The intel table holds
-// one row per labeled program (a tiny set), so filtering in Go keeps it
-// dialect-agnostic instead of matching inside a JSON column.
+// one row per labeled program (a tiny set), so it is filtered in Go
+// instead of matching inside a JSON column.
 func ProgramsWithLabel(label string) ([]ProgramIntel, error) {
 	all, err := ListProgramIntel()
 	if err != nil {

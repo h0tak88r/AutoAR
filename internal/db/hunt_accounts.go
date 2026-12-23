@@ -78,7 +78,7 @@ type TargetTestAccount struct {
 
 // login_key is the login lowercased: the same account named Alice@x.test and
 // alice@x.test on one host is one row.
-var testAccountSchemaPG = []string{
+var testAccountSchema = []string{
 	`CREATE TABLE IF NOT EXISTS target_test_accounts (
 		id BIGSERIAL PRIMARY KEY,
 		host TEXT NOT NULL DEFAULT '',
@@ -103,73 +103,19 @@ var testAccountSchemaPG = []string{
 	`CREATE INDEX IF NOT EXISTS idx_target_test_accounts_updated ON target_test_accounts(updated_at)`,
 }
 
-var testAccountSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS target_test_accounts (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		host TEXT NOT NULL DEFAULT '',
-		program TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		role TEXT NOT NULL DEFAULT 'user',
-		login TEXT NOT NULL DEFAULT '',
-		login_key TEXT NOT NULL DEFAULT '',
-		secret TEXT NOT NULL DEFAULT '',
-		login_url TEXT NOT NULL DEFAULT '',
-		note TEXT NOT NULL DEFAULT '',
-		source TEXT NOT NULL DEFAULT '',
-		agent TEXT NOT NULL DEFAULT '',
-		session TEXT NOT NULL DEFAULT '',
-		created_at BIGINT NOT NULL DEFAULT 0,
-		updated_at BIGINT NOT NULL DEFAULT 0,
-		secret_at BIGINT NOT NULL DEFAULT 0,
-		replaced TEXT NOT NULL DEFAULT '',
-		former TEXT NOT NULL DEFAULT ''
-	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_target_test_accounts_key ON target_test_accounts(host, login_key)`,
-	`CREATE INDEX IF NOT EXISTS idx_target_test_accounts_updated ON target_test_accounts(updated_at)`,
-}
-
-var (
-	testAccountMu      sync.Mutex
-	testAccountReadyOn DB
-)
+var testAccountReady lazyTables
 
 func testAccountDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := testAccountSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, testAccountSchemaSQLite
-	default:
-		return nil, errors.New("target test accounts: unsupported backend")
-	}
-	testAccountMu.Lock()
-	defer testAccountMu.Unlock()
-	if testAccountReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("target test accounts schema: %w", err)
-			}
-		}
+	return testAccountReady.open("target test accounts", testAccountSchema, func(c triageConn) error {
 		// Added after the table shipped.
-		for _, col := range []string{`secret_at BIGINT NOT NULL DEFAULT 0`, `replaced TEXT NOT NULL DEFAULT ''`, `former TEXT NOT NULL DEFAULT ''`} {
-			if err := c.exec(`ALTER TABLE target_test_accounts ADD COLUMN ` + col); err != nil {
-				low := strings.ToLower(err.Error())
-				if !strings.Contains(low, "duplicate column") && !strings.Contains(low, "already exists") {
-					return nil, fmt.Errorf("target test accounts migration: %w", err)
-				}
-			}
+		if err := addColumns(c, "target_test_accounts", `secret_at BIGINT NOT NULL DEFAULT 0`, `replaced TEXT NOT NULL DEFAULT ''`, `former TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
 		}
 		if err := sealOldTestAccounts(c); err != nil {
 			log.Printf("[db] test accounts: the old passwords are not encrypted yet: %v", err)
 		}
-		testAccountReadyOn = dbInstance
-	}
-	return c, nil
+		return nil
+	})
 }
 
 const testAccountCols = `id, host, program, platform, role, login, secret, login_url, note, source, agent, session, created_at, updated_at, secret_at, replaced, former`

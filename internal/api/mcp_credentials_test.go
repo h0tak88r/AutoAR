@@ -19,7 +19,7 @@ func mcpToolText(t *testing.T, res map[string]any) (string, bool) {
 }
 
 func TestMCPRevealSetting(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("GITHUB_TOKEN", "ghp_testvalue123")
 
 	// happy path: allowlisted, secret-shaped key comes back UNMASKED
@@ -41,7 +41,7 @@ func TestMCPRevealSetting(t *testing.T) {
 }
 
 func TestMCPAccountTools(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	id, err := db.UpsertBBPAccount(db.BBPAccount{
 		Platform: "yeswehack", Label: "main", Username: "hunter",
 		Email: "h@example.com", Token: "ywh-secret-token", Password: "pw123", TOTPSecret: "BASE32SEED", Enabled: true,
@@ -81,7 +81,7 @@ func TestMCPAccountTools(t *testing.T) {
 }
 
 func TestMCPCredentialTools(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	if _, err := db.UpsertProgramCredential(db.ProgramCredential{
 		Platform: "yeswehack", ProgramSlug: "acme", ProgramTitle: "Acme Corp",
 		AccountLabel: "main", Status: db.CredStatusClaimed, Login: "test@acme.example", Secret: "tester-pass",

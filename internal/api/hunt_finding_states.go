@@ -14,14 +14,15 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// What a person or a platform says about a finding in AutoAR goes to the hunt's own
-// pages too. The round that copies the findings (hunt_engine_sync.go) sends it at its
-// end, for the findings where it changed.
+// Status and Report of a finding are the same two things in AutoAR and on the hunt's own
+// pages, and a change on one side goes to the other. The round that copies the findings
+// (hunt_engine_sync.go) compares them at its end.
 
 // huntState is the status of a finding on the hunt's pages and the stage of its report.
 type huntState [2]string
 
-// huntUntouched is a finding nobody has said anything about there.
+// huntUntouched is a finding nobody has said anything about there. The two words are the
+// same in AutoAR.
 var huntUntouched = huntState{"pending", "none"}
 
 func (s huntState) String() string {
@@ -31,35 +32,21 @@ func (s huntState) String() string {
 	return s[0] + "/" + s[1]
 }
 
-// huntStates is what a status and a person's label in AutoAR are there. "" leaves the
-// stage as it is. docs/HUNT_ENGINE.md has the same table.
-var huntStates = map[string]huntState{
-	// the status
-	"discovered": {"pending", "none"},
-	"validated":  {"confirmed", "none"},
-	"drafted":    {"confirmed", "none"},
-	"approved":   {"confirmed", "none"},
-	"submitted":  {"confirmed", "submitted"},
-	"resolved":   {"resolved", "accepted"},
-	"dup":        {"confirmed", "duplicate"}, // a real bug that somebody else reported first
-	"wontfix":    {"risk_accepted", "rejected"},
-	"rejected":   {"false_positive", "none"},
-	"fixed":      {"fixed", ""},
-	// the label
-	"not_reviewed":        {"pending", "none"},
-	"needs_manual_review": {"pending", "none"},
-	"true_positive":       {"confirmed", "none"},
-	"likely":              {"confirmed", "none"},
-	"needs_more_impact":   {"ignored", "none"},
-	"false_positive":      {"false_positive", "none"},
+func readHuntState(s string) huntState {
+	status, stage, _ := strings.Cut(s, "/")
+	return huntState{status, stage}
 }
 
-// huntStages is the stage of a report the platform has answered.
-var huntStages = map[string]string{
-	"submitted": "submitted", "needs_info": "submitted",
-	"triaged": "accepted", "resolved": "accepted", "paid": "accepted",
-	"duplicate":   "duplicate",
-	"informative": "rejected", "na": "rejected",
+// huntBugStatus is what a status of the hunts' pages is in AutoAR, which has fewer: the
+// closer word there stays when both mean the same here. The words of AutoAR are all words
+// of the hunts too, and the stages of a report are the same. docs/HUNT_ENGINE.md has the
+// same table.
+var huntBugStatus = map[string]string{
+	"pending": "pending", "in_progress": "pending",
+	"confirmed": "confirmed", "resolved": "confirmed",
+	"false_positive": "false_positive",
+	"ignored":        "ignored", "duplicate": "ignored", "risk_accepted": "ignored",
+	"fixed": "fixed",
 }
 
 // huntReportsAgain is how long the engine starts the report writer again for an open
@@ -69,7 +56,7 @@ const huntReportsAgain = 3 * 24 * time.Hour
 // huntStateWait bounds one call: a hunt on its way into the archive locks every finding.
 var huntStateWait = 10 * time.Second // changed by tests
 
-// listedState is what sendHuntStates needs of a finding.
+// listedState is what syncHuntStates needs of a finding.
 func (f huntFinding) listedState() huntFinding {
 	return huntFinding{Status: f.Status, ReportState: f.ReportState, Verification: f.Verification,
 		ReportHash: f.ReportHash, TaskID: f.TaskID, Created: f.Created}
@@ -92,22 +79,22 @@ func huntHasFromAutoAR(sent string, i int, now string) bool {
 	})
 }
 
-// sendHuntStates tells the hunts what AutoAR says about their findings by now. A finding
-// that is not listed was deleted there or is in the archive, and is told when it is back.
+// syncHuntStates brings Status and Report of the hunts' findings together. A finding that
+// is not listed was deleted there or is in the archive, and has its turn when it is back.
 // One that fails comes again with the next round and does not stop the others.
-func sendHuntStates(ctx context.Context, cl *huntengine.Client, listed map[string]huntFinding) error {
-	words, err := db.ChangedHuntFindingWords()
+func syncHuntStates(ctx context.Context, cl *huntengine.Client, listed map[string]huntFinding) error {
+	states, err := db.HuntFindingStates()
 	if err != nil {
 		return err
 	}
 	var firstErr error
-	for _, w := range words {
-		f, ok := listed[db.HuntEngineFindingKey(w.EngineID, w.EngineCreated)]
+	for _, s := range states {
+		f, ok := listed[db.HuntEngineFindingKey(s.EngineID, s.EngineCreated)]
 		if !ok {
 			continue
 		}
-		if err := sendHuntState(ctx, cl, w, f); err != nil {
-			err = fmt.Errorf("state of finding %d: %w", w.EngineID, err)
+		if err := syncHuntState(ctx, cl, s, f); err != nil {
+			err = fmt.Errorf("state of finding %d: %w", s.EngineID, err)
 			if ae := (*huntengine.APIError)(nil); !errors.As(err, &ae) || ae.Status == http.StatusGatewayTimeout {
 				return err
 			}
@@ -119,27 +106,37 @@ func sendHuntStates(ctx context.Context, cl *huntengine.Client, listed map[strin
 	return firstErr
 }
 
-func sendHuntState(ctx context.Context, cl *huntengine.Client, w db.HuntFindingWord, f huntFinding) error {
-	want, err := huntStateOf(w, f.own(w.Sent))
-	if errors.Is(err, db.ErrFindingNotFound) {
-		return nil // deleted a moment ago
-	}
-	if err != nil {
-		return err
-	}
-	now, sent, change := huntState{f.Status, f.ReportState}, huntState{}, map[string]string{}
+// syncHuntState compares both sides with what they were the last time. The side that
+// changed counts, and AutoAR when both did. The engine's own check of the proof is no word
+// about the status: the copy goes by it as long as nobody has said anything in AutoAR.
+func syncHuntState(ctx context.Context, cl *huntengine.Client, s db.HuntFindingState, f huntFinding) error {
+	here, there := huntState{s.Status, s.Report}, huntState{f.Status, firstNonEmptyStr(f.ReportState, huntUntouched[1])}
+	means := huntState{huntBugStatus[there[0]], there[1]} // what there is, in AutoAR's words
+	said, seen, first := readHuntState(s.Said), readHuntState(s.Seen), s.Seen == ""
+	var pull [2]*string
+	sent, change := huntState{}, map[string]string{}
 	for i, field := range []string{"status", "report_state"} {
-		to, ours := want[i], huntHasFromAutoAR(w.Sent, i, now[i])
-		switch {
-		case ours && want[0] == "" && to == "":
-			to = huntUntouched[i] // AutoAR takes its word back
-		case w.Said == "" && !ours && now[i] != huntUntouched[i]:
-			to = "" // the first time nobody can tell which word is the later one: the hunt's stays
+		ours := huntHasFromAutoAR(s.Sent, i, there[i])
+		if ours {
+			sent[i] = there[i]
 		}
-		if to != "" && to != now[i] {
-			change[field], sent[i] = to, to
-		} else if ours {
-			sent[i] = now[i]
+		untouched := ours || there[i] == huntUntouched[i]
+		push := false
+		switch {
+		case means[i] == "" || here[i] == means[i]:
+		case i == 0 && !s.Spoken && here[0] == f.bugStatus(): // the copy of the hunt's own check
+		case first: // nobody can tell which word is the later one: it goes where nothing is said yet
+			push = untouched && s.Spoken
+			if !push && !s.Linked && here[i] == huntUntouched[i] {
+				pull[i] = &means[i]
+			}
+		case here[i] != said[i]:
+			push = true
+		case there[i] != seen[i]:
+			pull[i] = &means[i]
+		}
+		if push {
+			change[field], sent[i] = here[i], here[i]
 		}
 	}
 	if len(change) > 0 {
@@ -147,15 +144,15 @@ func sendHuntState(ctx context.Context, cl *huntengine.Client, w db.HuntFindingW
 			return nil
 		}
 		// Noted first: whatever happens on the way, it is not taken for the hunt's own word.
-		if !slices.Contains(strings.Fields(w.Sent), sent.String()) {
-			w.Sent = strings.TrimSpace(w.Sent + " " + sent.String())
-			if err := db.SaveHuntFindingWord(w); err != nil {
+		if !slices.Contains(strings.Fields(s.Sent), sent.String()) {
+			s.Sent = strings.TrimSpace(s.Sent + " " + sent.String())
+			if err := db.SaveHuntFindingState(s); err != nil {
 				return err
 			}
 		}
 		call, cancel := context.WithTimeout(ctx, huntStateWait)
 		defer cancel()
-		err := cl.JSONAs(call, "autoar", huntengine.RoleMember, http.MethodPatch, "/api/exploration/findings/"+strconv.FormatInt(w.EngineID, 10), change, nil)
+		err := cl.JSONAs(call, "autoar", huntengine.RoleMember, http.MethodPatch, "/api/exploration/findings/"+strconv.FormatInt(s.EngineID, 10), change, nil)
 		if ae := (*huntengine.APIError)(nil); errors.As(err, &ae) && ae.Status == http.StatusNotFound {
 			return nil // deleted there a moment ago
 		}
@@ -165,56 +162,26 @@ func sendHuntState(ctx context.Context, cl *huntengine.Client, w db.HuntFindingW
 		if err != nil {
 			return err
 		}
+		there = huntState{firstNonEmptyStr(change["status"], there[0]), firstNonEmptyStr(change["report_state"], there[1])}
 	}
-	w.Said, w.Sent = w.String(), sent.String()
-	return db.SaveHuntFindingWord(w)
-}
-
-// huntStateOf is what the hunt should say, "" for what nobody has said in AutoAR.
-func huntStateOf(w db.HuntFindingWord, f huntFinding) (huntState, error) {
-	state := huntStates[w.Label]
-	if !huntLabelCounts(w.Status, w.Label) {
-		cur, err := db.GetFinding(w.FindingID)
-		if err != nil {
-			return state, err
+	if pull != [2]*string{} {
+		if err := db.CopyFindingState(s.FindingID, pull[0], pull[1]); errors.Is(err, db.ErrFindingNotFound) {
+			return nil // deleted here a moment ago
+		} else if err != nil {
+			return err
 		}
-		state = huntState{}
-		if huntStatusIsSaid(cur, w.Fields, f) {
-			state = huntStates[cur.Status]
+		auditActor("autoar-hunt", "finding.state", strconv.FormatInt(s.FindingID, 10), means.String())
+		for i, to := range pull {
+			if to != nil {
+				here[i] = *to
+			}
 		}
 	}
-	if stage := huntStages[w.Answer]; stage != "" {
-		state[1] = stage
+	if s.Said == here.String() && s.Seen == there.String() && s.Sent == sent.String() {
+		return nil
 	}
-	return state, nil
-}
-
-// huntLabelCounts reports whether a person's label says more than the status, which is
-// the order of the Findings page (findingStageExpr in internal/db).
-func huntLabelCounts(status, label string) bool {
-	switch status {
-	case "submitted", "resolved", "dup", "wontfix", "fixed":
-		return false
-	case "validated", "drafted", "approved":
-		return label == "false_positive" || label == "needs_more_impact"
-	}
-	return label != ""
-}
-
-// huntStatusIsSaid reports whether somebody in AutoAR gave the finding its status. The copy
-// of what the hunt says gives it one too, and that is nobody's word. fields is what the
-// copy left there, "" for a finding AutoAR had already.
-func huntStatusIsSaid(cur *db.Finding, fields string, f huntFinding) bool {
-	switch cur.Status {
-	case "discovered", "rejected", "fixed":
-	default:
-		return true // the copy never writes it
-	}
-	written, ok := huntWrittenStatus(cur, fields)
-	if !ok { // its text was changed as well
-		return cur.Status != "discovered" && cur.Status != huntClosedStatus(f)
-	}
-	return cur.Status != written
+	s.Said, s.Seen, s.Sent = here.String(), there.String(), sent.String()
+	return db.SaveHuntFindingState(s)
 }
 
 // huntWakesReportWriter reports whether this status would start paid work in a hunt that

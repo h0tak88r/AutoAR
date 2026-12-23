@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { intlLocale, t } from "@/i18n";
 import { http } from "@/lib/api";
 import { ApiError } from "@/lib/api-fetch";
+import { updateQuery } from "@/lib/navigation";
 
 interface DreamerSettingsValue {
   enabled: boolean;
@@ -152,7 +153,15 @@ export function DreamerSettings({ taskId }: { taskId: string }) {
           <Button variant="outline" onClick={() => sync()} disabled={!!pending}>
             {t("Reload")}
           </Button>
-          <Link prefetch={false} className="text-sm underline" href={`/function/tasks/detail/?id=${id}&tab=broadcast`}>
+          <Link
+            prefetch={false}
+            className="text-sm underline"
+            href={`/function/tasks/detail/?id=${id}&tab=broadcast`}
+            onNavigate={(event) => {
+              event.preventDefault(); // the page is this one: only its tab changes
+              updateQuery({ tab: "broadcast" });
+            }}
+          >
             {t("View Dreamer candidates")}
           </Link>
         </div>

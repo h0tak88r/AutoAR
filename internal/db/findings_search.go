@@ -36,7 +36,7 @@ import (
 // here belongs at the end.
 //
 // Two columns are deliberately absent. cvss is a REAL and would need a
-// per-backend cast to contribute nothing anyone searches for. evidence is raw
+// cast to contribute nothing anyone searches for. evidence is raw
 // scanner output — challenge pages, base64, long random tokens — and a short
 // query hits those by chance: with it in the haystack, "dji sso" returned
 // MLflow and Shiro findings whose only connection was those three letters
@@ -90,12 +90,6 @@ var (
 	triageOwnHaystack = searchHaystackExpr(triageSearchCols, "t2")
 	// triageOwnHaystackDDL is the AI-review half as its own index declares it.
 	triageOwnHaystackDDL = searchHaystackExpr(triageSearchCols, "")
-
-	// findingSearchHaystack is both halves in one expression, the shape the
-	// SQLite backend still uses: SQLite has no trigram index to aim at, and a
-	// local database is small enough that the scan does not matter.
-	findingSearchHaystack = searchHaystackExpr(findingSearchCols, "f") +
-		"||' '||" + searchHaystackExpr(triageSearchCols, "t")
 )
 
 // A trigram index only helps while the query's expression is the one it was
@@ -149,10 +143,9 @@ func (s searchIndex) createDDL() string {
 }
 
 // searchPlan carries what the WHERE builder needs to know about one search:
-// which backend it is building for, and — on Postgres — which AI-review rows
-// each term matched, resolved up front by resolveSearchPlan.
+// its terms, and which AI-review rows each term matched, resolved up front by
+// resolveSearchPlan.
 type searchPlan struct {
-	pg    bool
 	terms []string
 	// triageHits[i] holds the ai_triage ids whose own review text contains
 	// terms[i]. Empty is the common case and the fast one: the term's
@@ -164,14 +157,10 @@ type searchPlan struct {
 // text contains it. One scan of the small ai_triage table per term, which its
 // own trigram index reduces to a lookup.
 //
-// On SQLite it resolves nothing: that backend keeps the combined haystack.
 // A failed lookup is not fatal — it is reported, because silently dropping
 // the triage half would quietly hide findings the operator searched for.
-func resolveSearchPlan(c triageConn, pg bool, q string) (searchPlan, error) {
-	p := searchPlan{pg: pg, terms: searchTerms(q)}
-	if !pg || len(p.terms) == 0 {
-		return p, nil
-	}
+func resolveSearchPlan(c triageConn, q string) (searchPlan, error) {
+	p := searchPlan{terms: searchTerms(q)}
 	p.triageHits = make([][]string, len(p.terms))
 	for i, term := range p.terms {
 		var ids []string
@@ -201,11 +190,6 @@ func (p searchPlan) termClauses() ([]string, []any) {
 	var args []any
 	for i, term := range p.terms {
 		pattern := "%" + likeEscape(term) + "%"
-		if !p.pg {
-			clauses = append(clauses, findingSearchHaystack+" LIKE ? ESCAPE '!'")
-			args = append(args, pattern)
-			continue
-		}
 		// The findings half alone, which the trigram index serves.
 		if len(p.triageHits[i]) == 0 {
 			clauses = append(clauses, findingOwnHaystack+" LIKE ? ESCAPE '!'")
@@ -221,14 +205,6 @@ func (p searchPlan) termClauses() ([]string, []any) {
 		args = append(args, pattern, p.triageHits[i])
 	}
 	return clauses, args
-}
-
-// isPostgres reports whether the active backend is Postgres. Only the shape
-// of the search predicate depends on it: SQLite has no trigram index, so it
-// keeps the combined haystack and the scan that goes with it.
-func isPostgres() bool {
-	_, pg := dbInstance.(*PostgresDB)
-	return pg
 }
 
 // startFindingSearchIndexBuild builds the trigram indexes once per process,

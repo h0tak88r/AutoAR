@@ -32,7 +32,7 @@ var mcpHuntRunsTool = mcpTool{
 		"instructions":     strProp("instructions for the agents (action=create; with action=start or resume they replace the ones the hunt has)"),
 		"limits":           strArrProp("what the agents must not do, one entry each (action=create; default: " + strings.Join(huntLimits, " ") + ")"),
 		"test_account_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts the agents sign in with, ids from test_accounts action=list (action=create, the admin's token only; their passwords go to the AI models)"},
-		"blind":            boolProp("do not tell the agents what AutoAR already found or tested on the program (action=create; default false)"),
+		"blind":            boolProp("do not tell the agents which findings and tests AutoAR already has on the program (action=create; default false)"),
 		"timeout_minutes":  intProp("time limit, 0=none (action=create)"),
 		"mode":             strProp("goal: ends when the goals are reached | coverage: goes on until everything is tested for the risks of the profile (action=create; default goal)"),
 		"profile":          strProp("risks of the coverage mode: web_api | auth_access | recon_surface | android_apk (action=create; default web_api)"),

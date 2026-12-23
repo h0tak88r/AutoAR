@@ -1,28 +1,17 @@
 package accounts
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // TestMigrateEnvAccounts verifies the one-shot env→DB import: legacy env
 // credentials become "default" DB accounts, For() then serves them from the DB
 // without also injecting the env account (no duplicate), and re-running is a no-op.
 func TestMigrateEnvAccounts(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "acct_test.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	if err := db.Init(); err != nil {
-		t.Fatalf("db.Init: %v", err)
-	}
-	if err := db.EnsureSchema(); err != nil {
-		t.Fatalf("db.EnsureSchema: %v", err)
-	}
-
-	// Use a distinct platform (Intigriti) + unique token so the assertions are
-	// robust even though db.Init caches one global instance across tests.
+	dbtest.Open(t)
 	t.Setenv("INTIGRITI_TOKEN", "it-secret-xyz")
 
 	MigrateEnvAccounts()

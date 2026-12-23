@@ -2,11 +2,8 @@ package db
 
 import (
 	"maps"
-	"os"
 	"sort"
-	"strconv"
 	"strings"
-	"time"
 )
 
 // Package-level wrappers for the bug-bounty program catalog.
@@ -235,18 +232,14 @@ type CatalogSourceProgram struct {
 	Domains []CatalogDomain
 }
 
-var (
-	_ catalogSourceStore = (*SQLiteDB)(nil)
-	_ catalogSourceStore = (*PostgresDB)(nil)
-)
+var _ catalogSourceStore = (*PostgresDB)(nil)
 
-// catalogSourceStore is implemented by the SQLite and Postgres backends: an
-// atomic per-source replace, the per-source program count, and a
-// cross-process sync lock.
+// catalogSourceStore is what PostgresDB has beyond the DB interface: an atomic
+// per-source replace, the per-source program count, and a cross-process sync lock.
 type catalogSourceStore interface {
 	replaceCatalogSource(source string, progs []CatalogSourceProgram) error
 	catalogSourceCount(source string) (int, error)
-	tryCatalogSyncLock(source, owner string, ttl time.Duration) (release func(), ok bool, err error)
+	tryCatalogSyncLock(source string) (release func(), ok bool, err error)
 }
 
 // ReplaceCatalogSource atomically swaps every row of one catalog source
@@ -351,20 +344,15 @@ func CatalogSourceCount(source string) (int, error) {
 	return 0, nil
 }
 
-const catalogSyncLockKey = "catalog_sync_lock:"
-
 // TryCatalogSyncLock takes the cross-process sync lock of one catalog source: a
-// session advisory lock on Postgres (released automatically if the holder dies),
-// a settings-row lease expiring after ttl on SQLite. ok=false means another
-// process is syncing that source. release must be called when done.
-func TryCatalogSyncLock(source string, ttl time.Duration) (release func(), ok bool, err error) {
+// session advisory lock, released automatically if the holder dies. ok=false means
+// another process is syncing that source. release must be called when done.
+func TryCatalogSyncLock(source string) (release func(), ok bool, err error) {
 	if err := Init(); err != nil {
 		return nil, false, err
 	}
 	if s, isStore := dbInstance.(catalogSourceStore); isStore {
-		host, _ := os.Hostname()
-		owner := host + ":" + strconv.Itoa(os.Getpid()) + ":" + strconv.FormatInt(time.Now().UnixNano(), 10)
-		return s.tryCatalogSyncLock(source, owner, ttl)
+		return s.tryCatalogSyncLock(source)
 	}
 	return func() {}, true, nil
 }

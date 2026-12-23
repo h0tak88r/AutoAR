@@ -38,12 +38,17 @@ func TestSecretFormsAreMasked(t *testing.T) {
 		}
 	}
 	// A password of digits must not break a document's numbers or fields.
-	m = &textMasker{replacer: strings.NewReplacer("123456", secretMask)}
+	m = newTextMasker([]string{"123456"}, nil)
 	if got := string(m.json([]byte(`{"123456":123456,"status":"123456","x":["a123456"]}`))); got != `{"123456":123456,"status":"123456","x":["a[hidden]"]}` {
 		t.Errorf("json = %s", got)
 	}
 	if got := newTextMasker([]string{"hunter2", "hunter2-long"}, nil).Replace("a hunter2-long b"); got != "a [hidden] b" {
 		t.Errorf("one password begins with another: %q", got)
+	}
+	// A password that runs into the next one, as a member can add it to a test account.
+	m = newTextMasker([]string{"word=h", "hunter2", "hunter2-long", "2-long, and"}, nil)
+	if got := m.Replace("password=hunter2-long, and word=hunter2, hunter2hunter2"); got != "pass[hidden] [hidden], [hidden][hidden]" {
+		t.Errorf("passwords that overlap: %q", got)
 	}
 	if got := (&textMasker{}).Replace("text"); got != secretMask {
 		t.Errorf("unknown secrets: %q", got)

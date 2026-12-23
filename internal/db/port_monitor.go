@@ -8,43 +8,13 @@ package db
 
 import (
 	"errors"
-	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
-var portMonitorSchemaPG = []string{
+var portMonitorSchema = []string{
 	`CREATE TABLE IF NOT EXISTS port_monitor_targets (
 		id BIGSERIAL PRIMARY KEY,
-		target TEXT NOT NULL UNIQUE,
-		kind TEXT NOT NULL DEFAULT 'domain',
-		include_subdomains INTEGER NOT NULL DEFAULT 1,
-		top_ports TEXT NOT NULL DEFAULT '100',
-		interval_seconds INTEGER NOT NULL DEFAULT 43200,
-		is_running INTEGER NOT NULL DEFAULT 1,
-		created_at BIGINT NOT NULL DEFAULT 0,
-		created_by TEXT NOT NULL DEFAULT '',
-		last_run_at BIGINT NOT NULL DEFAULT 0,
-		next_run_at BIGINT NOT NULL DEFAULT 0,
-		last_duration_sec INTEGER NOT NULL DEFAULT 0,
-		runs INTEGER NOT NULL DEFAULT 0,
-		hosts_total INTEGER NOT NULL DEFAULT 0,
-		hosts_scanned INTEGER NOT NULL DEFAULT 0,
-		host_cap_hit INTEGER NOT NULL DEFAULT 0,
-		last_opened INTEGER NOT NULL DEFAULT 0,
-		last_closed INTEGER NOT NULL DEFAULT 0,
-		last_error TEXT NOT NULL DEFAULT '',
-		last_error_at BIGINT NOT NULL DEFAULT 0
-	)`,
-	portMonitorPortsSchema,
-	`CREATE INDEX IF NOT EXISTS idx_port_monitor_ports_target ON port_monitor_ports(target_id, closed_at)`,
-}
-
-// sqlite has no BIGSERIAL: INTEGER PRIMARY KEY autoincrements equivalently.
-var portMonitorSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS port_monitor_targets (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		target TEXT NOT NULL UNIQUE,
 		kind TEXT NOT NULL DEFAULT 'domain',
 		include_subdomains INTEGER NOT NULL DEFAULT 1,
@@ -82,36 +52,10 @@ const portMonitorPortsSchema = `CREATE TABLE IF NOT EXISTS port_monitor_ports (
 		PRIMARY KEY (target_id, host, port)
 	)`
 
-var (
-	portMonitorMu      sync.Mutex
-	portMonitorReadyOn DB
-)
+var portMonitorReady lazyTables
 
 func portMonitorDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := portMonitorSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, portMonitorSchemaSQLite
-	default:
-		return nil, errors.New("port monitor: unsupported backend")
-	}
-	portMonitorMu.Lock()
-	defer portMonitorMu.Unlock()
-	if portMonitorReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("port monitor schema: %w", err)
-			}
-		}
-		portMonitorReadyOn = dbInstance
-	}
-	return c, nil
+	return portMonitorReady.open("port monitor", portMonitorSchema)
 }
 
 // ErrPortMonitorNotFound is returned for an unknown port-monitor target id.

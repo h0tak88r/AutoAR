@@ -22,7 +22,7 @@ http:
 `
 
 func TestNucleiWatchHoldReason(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("NUCLEI_TEMPLATE_AUTORUN_DRAFTS", "")
 	t.Setenv("NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY", "")
 	t.Setenv("CVE_SCAN_APPROVAL", "")
@@ -124,7 +124,7 @@ func reviewCards(t *testing.T, kind string) []TaskEngagement {
 }
 
 func TestReviewQueueAdd(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("REVIEW_QUEUE", "")
 	day := taskNow().Format("2006-01-02")
 	a := reviewItem{Key: "tpl:a", Text: "a · A [LOW]", Priority: "low", Note: "low severity · https://example.com/a"}
@@ -187,7 +187,7 @@ func TestReviewQueueAdd(t *testing.T) {
 }
 
 func TestReviewQueueOverflowsToSibling(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	items := make([]reviewItem, tasksMaxChecklist+5)
 	for i := range items {
 		items[i] = reviewItem{Key: "tpl:" + strings.Repeat("x", i+1), Text: "step"}
@@ -202,7 +202,7 @@ func TestReviewQueueOverflowsToSibling(t *testing.T) {
 }
 
 func TestCVERadarQueueVerified(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	items := []cveRadarItem{
 		{ID: "CVE-2026-0001", CVSS: 9.8, Desc: "Acme RCE", Proof: "github: https://github.com/example/poc-1",
 			Tags: cveRadarTags{Surface: "web", PoC: "exploit", AI: true, Note: "sends the payload and reads the output"}},
@@ -237,7 +237,7 @@ func TestCVERadarQueueVerified(t *testing.T) {
 // One watcher cycle: merged medium+ templates are the sweep's, the rest land
 // in Tasks, and a re-read of the same batch queues nothing twice.
 func TestNucleiWatchCycleQueuesHeldTemplates(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("NUCLEI_TEMPLATE_AUTORUN", "")
 	t.Setenv("NUCLEI_TEMPLATE_IGNORE", "ignored-one")
 	t.Setenv("CVE_SCAN_APPROVAL", "")
@@ -319,7 +319,7 @@ func withPDCPDocs(t *testing.T, docs []map[string]any) *[][]string {
 // An is_early document is a template merged into main but not in a release
 // yet: it runs like any merged template. Only is_draft documents are PRs.
 func TestNucleiWatchRunsEarlyTemplates(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("NUCLEI_TEMPLATE_AUTORUN", "")
 	t.Setenv("CVE_SCAN_APPROVAL", "")
 	t.Setenv("RACE_PASS", "off")
@@ -351,7 +351,7 @@ func TestNucleiWatchRunsEarlyTemplates(t *testing.T) {
 // The one-time catch-up sweeps the early templates the old rule held as pull
 // requests (below the watermark by now), and nothing else; it runs once.
 func TestNucleiWatchEarlyCatchupRunsOnce(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("NUCLEI_TEMPLATE_AUTORUN", "")
 	t.Setenv("CVE_SCAN_APPROVAL", "")
 	t.Setenv("RACE_PASS", "off")

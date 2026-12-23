@@ -54,39 +54,20 @@ var findingRetestSchema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_finding_retests_finding ON finding_retests(finding_id)`,
 }
 
-// sqlite has no BIGSERIAL.
-var findingRetestSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS finding_retests (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		finding_id BIGINT NOT NULL,
-		verdict TEXT NOT NULL DEFAULT '',
-		attempts INTEGER NOT NULL DEFAULT 0,
-		reproduced INTEGER NOT NULL DEFAULT 0,
-		summary TEXT NOT NULL DEFAULT '',
-		evidence TEXT NOT NULL DEFAULT '',
-		created_at BIGINT NOT NULL DEFAULT 0
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_finding_retests_finding ON finding_retests(finding_id)`,
-}
-
 var (
 	findingRetestMu      sync.Mutex
 	findingRetestReadyOn DB
 )
 
 func findingRetestDB() (triageConn, error) {
-	c, _, err := findingDB() // reuse the findings backend + ensure findings table exists
+	c, _, err := findingDB() // makes the findings table too
 	if err != nil {
 		return nil, err
-	}
-	schema := findingRetestSchema
-	if !isPostgres() {
-		schema = findingRetestSchemaSQLite
 	}
 	findingRetestMu.Lock()
 	defer findingRetestMu.Unlock()
 	if findingRetestReadyOn != dbInstance {
-		for _, q := range schema {
+		for _, q := range findingRetestSchema {
 			if err := c.exec(q); err != nil {
 				return nil, fmt.Errorf("finding retests schema: %w", err)
 			}

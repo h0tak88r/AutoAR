@@ -2,36 +2,19 @@ package dbbackup
 
 // End-to-end check against a REAL Postgres with the REAL pg_dump / pg_restore:
 // what the fake-tool unit tests cannot prove.
-//
-//	AUTOAR_TEST_PG_URL=postgresql://user:pw@host:5432/scratchdb?sslmode=disable \
-//	    go test ./internal/dbbackup/ -run RealPostgres -v
-//
-// The database must be a scratch one, and pg_dump/pg_restore (>= the server's
-// major version) must be on PATH. Skipped otherwise, like the repo's other
-// AUTOAR_TEST_PG_URL contract tests.
 
 import (
 	"context"
-	"os"
-	"os/exec"
 	"testing"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db/pgtest"
 	"github.com/jackc/pgx/v5"
 )
 
 func TestRealPostgresRoundTrip(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("set AUTOAR_TEST_PG_URL to a scratch Postgres to run this test")
-	}
-	for _, tool := range []string{"pg_dump", "pg_restore"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not on PATH", tool)
-		}
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
+	url := pgtest.New(t, nil)
+	needPGTools(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -56,10 +39,8 @@ func TestRealPostgresRoundTrip(t *testing.T) {
 		return s
 	}
 
-	mustExec(`DROP TABLE IF EXISTS dbbackup_rt`)
 	mustExec(`CREATE TABLE dbbackup_rt (id int PRIMARY KEY, v text NOT NULL)`)
 	mustExec(`INSERT INTO dbbackup_rt VALUES (1,'alpha'),(2,'bravo'),(3,'charlie')`)
-	defer conn.Exec(context.Background(), `DROP TABLE IF EXISTS dbbackup_rt`)
 	const original = "1=alpha,2=bravo,3=charlie"
 	if got := snapshot(); got != original {
 		t.Fatalf("setup: %q", got)

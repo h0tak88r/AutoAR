@@ -1062,10 +1062,23 @@
  for (let i = 0; i < 40; i++) {
  const hit = (programsData || []).find((p) => programKey(p) === want);
  if (hit) { openProgramDetail(hit); return true; }
+ if (!loading) break; // the list is here, without it
  await new Promise((r) => setTimeout(r, 250));
  }
  if (window.showToast) window.showToast('info', 'Program not found', `${handle} isn't in the loaded program list.`);
  return false;
+ }
+
+ // openFromAddress opens the program that the address names: /programs?platform=h1&handle=acme.
+ function openFromAddress() {
+ const at = new URLSearchParams(location.search);
+ if (!at.get('handle')) return;
+ history.replaceState(null, '', location.pathname); // once: a Refresh does not open it again
+ // The program is looked for in the list: that one loads on its own tab only, and all of it for all platforms.
+ window.ProgramAssetsPage?.showPrograms();
+ const platform = document.getElementById('programs-platform-filter');
+ if (platform) platform.value = 'all';
+ setTimeout(() => openByHandle(at.get('platform'), at.get('handle'))); // refreshNow begins to load first
  }
 
  async function openProgramDetail(p) {
@@ -1286,9 +1299,10 @@
  sec.hidden = false;
  })();
 
- const close = () => { document.removeEventListener('keydown', onKey, true); overlay.remove(); if (opener && opener.focus && document.contains(opener)) opener.focus(); };
+ const close = () => { document.removeEventListener('keydown', onKey, true); window.removeEventListener('popstate', close); overlay.remove(); if (opener && opener.focus && document.contains(opener)) opener.focus(); };
  function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } }
  document.addEventListener('keydown', onKey, true);
+ window.addEventListener('popstate', close); // Back leaves the page it belongs to
  overlay.addEventListener('click', (e) => {
  if (e.target === overlay) { close(); return; }
  const btn = e.target.closest ? e.target.closest('[data-act]') : null;
@@ -1437,5 +1451,5 @@
  if (p) openProgramDetail(p);
  });
 
- window.ProgramsPage = { loadPrograms, renderPrograms, onSearch, onPolicySearch, toggleType, toggleFlag, setPayout, toggleSpeed, togglePaidOnly, clearFacets, showMore, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
+ window.ProgramsPage = { openFromAddress, loadPrograms, renderPrograms, onSearch, onPolicySearch, toggleType, toggleFlag, setPayout, toggleSpeed, togglePaidOnly, clearFacets, showMore, setSort, refreshNow, forceRefresh, testWatch, killProgram, loadDecisions, loadIntel, loadCredentials, toggleCredsOnly, setCredsFilter, scanCreds, openProgramDetail, openByHandle };
 })();

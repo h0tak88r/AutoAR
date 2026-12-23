@@ -36,7 +36,7 @@ function load(routes, opts = {}) {
   };
   const calls = { fetch: [], post: [], del: [], toast: [], confirm: [] };
   const context = {
-    console, Date, Map, Math, Number, Object, Promise, Set, String, encodeURIComponent,
+    console, Date, Map, Math, Number, Object, Promise, Set, String, encodeURIComponent, setTimeout: (fn) => fn(),
     document: {
       getElementById: (id) => els[id] || null,
       querySelectorAll: () => [],
@@ -127,6 +127,22 @@ test('the index page carries the port monitor card with its form', () => {
   assert.deepEqual([...select.matchAll(/value="(\d+)"/g)].map((m) => m[1]), ['21600', '43200', '86400']);
   assert.match(select, /value="43200" selected/, '12 hours is the default');
   assert.match(html, /window\.MonitorPage\.quickAddPortMonitor\(\)/);
+  assert.match(html, /window\.MonitorPage\.scanAllPorts\(\)">Scan all live hosts now</);
+});
+
+test('all live hosts are scanned after the question for a name', async () => {
+  const { win, calls } = load({});
+  const went = [];
+  win.navigateTo = (view) => went.push(view);
+  win.uiPrompt = async (text) => { calls.confirm.push(text); return null; };
+  await win.MonitorPage.scanAllPorts();
+  assert.deepEqual([calls.confirm, calls.post], [['Scan name (optional)'], []]);
+  win.uiPrompt = async () => 'weekly';
+  await win.MonitorPage.scanAllPorts();
+  assert.deepEqual([calls.post, went, calls.toast[0].slice(0, 2)], [[['/api/ports/run', { name: 'weekly' }]], ['scans'], ['success', 'Port scan started']]);
+  win.apiPost = async () => { throw new Error('busy'); };
+  await win.MonitorPage.scanAllPorts();
+  assert.deepEqual(calls.toast[1], ['error', 'Could not start the port scan', 'busy']);
 });
 
 test('a target shows its summary, host chips, new and closed ports, and the host cap', async () => {

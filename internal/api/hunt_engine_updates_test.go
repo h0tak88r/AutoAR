@@ -2,8 +2,6 @@ package api
 
 import (
 	"context"
-	"database/sql"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +9,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
@@ -192,17 +191,13 @@ func TestHuntLeakedSecretSurvivesADatabaseError(t *testing.T) {
 	if _, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 1}); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := sql.Open("sqlite", os.Getenv("DB_HOST"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
+	raw := dbtest.SQL(t)
 	if _, err := raw.Exec(`ALTER TABLE found_secrets RENAME TO away`); err != nil {
 		t.Fatal(err)
 	}
 	e.secrets = []map[string]any{huntSecret(7, "https://shop.example/app.js", "leaked-value-1234")}
 	cl, _ := huntengine.NewClient()
-	err = syncHuntUpdates(context.Background(), cl)
+	err := syncHuntUpdates(context.Background(), cl)
 	if err == nil {
 		t.Error("the failure is not reported")
 	} else if strings.Contains(err.Error(), "leaked-value") {
@@ -237,11 +232,7 @@ func TestHuntWaitingIsAnnouncedWhenARowFails(t *testing.T) {
 			if _, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 1}); err != nil {
 				t.Fatal(err)
 			}
-			raw, err := sql.Open("sqlite", os.Getenv("DB_HOST"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer raw.Close()
+			raw := dbtest.SQL(t)
 			if _, err := raw.Exec(`ALTER TABLE ` + table + ` RENAME TO away`); err != nil {
 				t.Fatal(err)
 			}

@@ -11,16 +11,7 @@ import (
 // path-based, so two scans of one target index the same object and deleting
 // one scan must keep the objects the other still references.
 func TestListR2KeysReferencedByOtherScans(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "shared_keys.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
+	s := testDB(t)
 	now := time.Now()
 	add := func(scanID, key string) {
 		t.Helper()

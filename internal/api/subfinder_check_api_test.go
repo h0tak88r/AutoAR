@@ -10,7 +10,7 @@ import (
 )
 
 func TestCheckSubfinderKeysMapsEnvsAndStoresTheResult(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	var asked map[string]bool
 	orig := subfinderCheckAll
 	t.Cleanup(func() { subfinderCheckAll = orig })

@@ -17,9 +17,10 @@ type Expr struct {
 
 // astNode is a node in the parsed DSL expression tree.
 type astNode struct {
-	kind     string // "and", "or", "leaf"
+	kind     string // "and", "or", "leaf"; from shownDSL also "ids", "other ids"
 	children []*astNode
-	expr     *Expr // only for "leaf"
+	expr     *Expr   // only for "leaf"
+	ids      []int64 // only for "ids" and "other ids"
 }
 
 func andNode(cs []*astNode) *astNode { return &astNode{kind: "and", children: cs} }
@@ -305,6 +306,10 @@ func (b *whereBuilder) build(node *astNode) (string, error) {
 		return "(" + strings.Join(parts, " OR ") + ")", nil
 	case "leaf":
 		return b.buildLeaf(*node.expr)
+	case "ids":
+		return "id = ANY(" + b.next(node.ids) + "::bigint[])", nil
+	case "other ids":
+		return "id <> ALL(" + b.next(node.ids) + "::bigint[])", nil
 	}
 	return "", fmt.Errorf("unknown node kind: %s", node.kind)
 }
@@ -527,7 +532,7 @@ func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
 // CountDSLForCompany is CountDSL narrowed to one company's assets (companyID > 0).
 // The company clause is ANDed outside the compiled DSL, so no DSL text can escape it.
 func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64) (int, error) {
-	where, args, err := dslFilter(dsl, typ, taskID, companyID)
+	where, args, err := s.dslFilter(dsl, typ, taskID, companyID)
 	if err != nil {
 		return 0, err
 	}
@@ -536,9 +541,12 @@ func (s *AssetStore) CountDSLForCompany(dsl, typ string, taskID, companyID int64
 	return n, err
 }
 
-func dslFilter(dsl, typ string, taskID, companyID int64) (string, []any, error) {
+func (s *AssetStore) dslFilter(dsl, typ string, taskID, companyID int64) (string, []any, error) {
 	node, err := ParseDSL(dsl)
 	if err != nil {
+		return "", nil, err
+	}
+	if node, err = s.db.shownDSL(node); err != nil {
 		return "", nil, err
 	}
 	where, args, err := buildDSLWhere(node)
@@ -577,7 +585,7 @@ func (s *AssetStore) QueryDSLForCompany(dsl, typ string, taskID, companyID int64
 	if offset < 0 {
 		offset = 0
 	}
-	where, args, err := dslFilter(dsl, typ, taskID, companyID)
+	where, args, err := s.dslFilter(dsl, typ, taskID, companyID)
 	if err != nil {
 		return nil, err
 	}

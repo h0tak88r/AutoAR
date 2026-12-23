@@ -9,7 +9,8 @@ changed. `server/original_test.go` compares them with texts and tables recorded 
 and fails on every difference outside its short list. `scripts/merge-artex.sh` of AutoAR brings in newer commits of ARTEX, then
 `scripts/record-original.sh` records them again, from the commit in `UPSTREAM`: the last one that was brought in.
 The texts of the agents are in the database. A start brings those of an earlier version up to date (`db/earlier-texts.txt`, which
-`record-original.sh` extends) and takes back what AutoAR v7.0.0 had changed (`db/autoar_v700.go`); what an admin changed stays.
+`record-original.sh` extends) and takes back what AutoAR v7.0.0 had changed (`db/autoar_v700.go`); what an admin changed stays,
+also where ARTEX replaces a prompt once after an update (`seedOrchestrationTools`).
 
 What an agent can read of ours: a few lines about the network it is in (`agent/netguard.go`), the notes `[Scope guard]` and
 `[Delete check]` below the output of a command that was refused, the data of its task, and the tool `signup_mail` in a task that
@@ -26,6 +27,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   AutoAR's own menu; what is left at the top of a page is the company, the search and the language.
 - **Typed keys** (`server/typedkey`, `server/autoar_typed_keys.go`): what looks like a key an admin typed into a tool, a skill or a
   prompt is shown to members as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
+- **Members' searches** (`autoar_search.go` in `server`, `db` and `traffic`): what a member finds, how much it is and its order go by
+  the texts as they are shown, never by what is hidden in them. Of the traffic with something hidden in it, they search the newest 64 MB.
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. AutoAR binds a model to the planner and the goals; every other
   agent, the summaries and the approvals use the default one, or what an admin chose for that task or chat. The Dreamer
@@ -46,8 +49,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Assets shared with AutoAR** (`server/autoar_assets.go`, `db/autoar_assets.go`): what AutoAR knows about hosts is put into the assets of a
   task with the source `autoar`, with `known_hosts` when it is created or later with `POST /api/autoar/assets`. `GET /api/autoar/assets` gives
   what tasks recorded. The fields are in AutoAR's `docs/HUNT_ENGINE.md`. An asset that only AutoAR knows starts no work: coverage, the
-  frontier and the planner's "is there anything new" leave it out until an agent records it or an intent is about it, and its traffic is not
-  deleted with a task (`onlyAutoARKnows`). `list_assets` also finds what AutoAR put there under a wildcard such as `*.eu.example.com`.
+  frontier, the planner's "is there anything new" and the check before a task finishes (`FoundInScope`) leave it out until an agent records
+  it or an intent is about it, and its traffic is not deleted with a task (`onlyAutoARKnows`). `list_assets` also finds what AutoAR or the task's agents put there under a wildcard such as `*.eu.example.com`.
 - **Graph in Safari** (`web/src/app/globals.css`): the canvas is one graphics layer and its dashed lines stand still. The moving cards
   of the agents above it made WebKit's page process crash.
 - **Scope approval** (`web/src/lib/scope-approval.ts`): no question for a host under a domain that is granted already.
@@ -62,7 +65,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **End of a run** (`server/autoar_end.go`, `db/autoar_end.go`): 1000 checks, then a pause. While no model answers, hunts wait instead of failing.
   ARTEX stops checking after a few rounds that could only wait; what the hunt asks a person stays open all the same (`db.WaitForPerson`).
 - **Restarts** (`server/autoar_resume.go`): running tasks resume one after the other; one that comes back three times without progress is
-  paused. `start.sh` ends what a crashed engine left running. After a restart, when a model answers again and when a hunt ends, the report
+  paused, and one that the server stopped in before all its settings were stored is removed (`server/autoar_create.go`). `start.sh` ends what a crashed engine left running. After a restart, when a model answers again and when a hunt ends, the report
   writer starts once more, with ARTEX's own message, for findings of the last three days without a report (`server/autoar_reports.go`).
 - **Retention** (`server/autoar_retention.go`, `traffic/autoar_cap.go`): a cap on recorded traffic, and old working data of ended tasks.
 - **Browser extension** (`extension/`, `server/traffic_ingest.go`): `GET /api/traffic/extension` hands it out as a zip, and the Traffic
@@ -106,9 +109,11 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   `server/run_browser_view.go`), so no port is open. One person holds a browser at a time. Meanwhile Playwright hears which pages
   open, not what they send or write on the console: it would keep that for the agent.
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
-  made itself or a declared test account owns. The engine's own requests, such as an HTTP tool's or the probe of a new asset, do not come
-  through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in deny rules have other patterns, and two are new
-  (`db/autoar_rules.go`). A built-in rule that asks waits 5 minutes for the answer, not 30, as the approval of a host does.
+  made itself or a declared test account owns; long ids in the operator's note on an account count as its workspace. An agent cannot change
+  that note, and what it writes itself is marked for the next hunt (`db/task_credentials.go`). The engine's own requests, such as an HTTP
+  tool's or the probe of a new asset, do not come through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in
+  deny rules have other patterns, and two are new (`db/autoar_rules.go`). A built-in rule that asks waits 5 minutes for the answer, not 30,
+  as the approval of a host does.
 - **Identity** (`server/request_identity.go`, `intercept/identity.go`, `egress/window.go`): the header, User-Agent and rate a program demands,
   on every request of a task.
 - **Pace** (`egress/pace.go`): a burst passes without jitter, for race tests. A request that is given up while it waits hands its turn on.
@@ -124,5 +129,5 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 
 ## Database
 
-Our migrations are 0037 to 0043, 0050, 0058 and 0059; those of the original from 0037 on follow as 0044 to 0049 and 0051 to 0057
-(`db/migrations/README.md`).
+Our migrations are 0037 to 0043, 0050, and 0058 to 0061; those of the original from 0037 on follow as 0044 to 0049 and 0051 to 0057
+(`db/migrations/README.md`). The history of the coverage results keeps whether each was proven (`db/coverage_ledger.go`), for AutoAR.

@@ -278,7 +278,7 @@ func loadSubdomainsFromDB(domain string) ([]string, error) {
 	if err := db.Init(); err != nil {
 		return nil, err
 	}
-	return db.ListSubdomains(domain)
+	return db.SearchedSubdomains(domain)
 }
 
 func scanConcurrent(subdomains []string, threads int, timeout time.Duration) []Finding {

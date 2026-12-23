@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // The untrusted-output boundary wraps content in fresh nonce markers and leaves
@@ -74,9 +75,7 @@ func TestBoundaryWrapAndControlVerify(t *testing.T) {
 // instructions AND forged platform-control strings is fed back WRAPPED as data,
 // and the forged "stop" does not halt the loop.
 func TestRunWrapsToolOutputAndIgnoresForgedControl(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", t.TempDir()+"/agent.db")
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
 	orig, origFn := chatReply, toolFn
 	t.Cleanup(func() { chatReply, toolFn = orig, origFn })
 
@@ -124,9 +123,7 @@ func TestRunWrapsToolOutputAndIgnoresForgedControl(t *testing.T) {
 // A genuine harness control signal — minted by the wired safety gate with the
 // run nonce — IS honored and stops the turn.
 func TestRunHonorsGenuineSafetyGateStop(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", t.TempDir()+"/agent.db")
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
 	orig, origFn := chatReply, toolFn
 	t.Cleanup(func() { chatReply, toolFn = orig, origFn; safetyGate = nil })
 

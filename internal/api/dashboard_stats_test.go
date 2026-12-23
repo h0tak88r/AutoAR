@@ -16,7 +16,7 @@ import (
 // admin's private scans out for members; the subdomain totals come from the
 // aggregate query.
 func TestDashboardStatsForMembers(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	gin.SetMode(gin.TestMode)
 	resetCache := func() {
 		domainCountsCacheMu.Lock()

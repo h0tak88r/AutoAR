@@ -1,53 +1,8 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
-
-// Hand-added programs are the ones no platform API returns. The merge is the
-// part worth pinning: the only existing writer (ReplaceCatalogDomains) deletes
-// a program's whole scope first, so adding one host must not cost the rest.
-func TestManualCatalogProgramSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "manual.db"))
-	manualCatalogContract(t)
-}
-
-// Prod runs Postgres, where in_scope is BOOLEAN rather than SQLite's INTEGER —
-// the loose scan in CatalogDomainsOf exists precisely for that difference, so
-// it has to be exercised on both.
-func TestManualCatalogProgramPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	manualCatalogContract(t)
-	if c, _, err := findingDB(); err == nil {
-		_ = c.exec(`DELETE FROM bbp_catalog_programs`)
-		_ = c.exec(`DELETE FROM findings`)
-	}
-}
-
-func manualCatalogSetup(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	if c, _, err := findingDB(); err == nil {
-		_ = c.exec(`DELETE FROM bbp_catalog_programs`)
-		_ = c.exec(`DELETE FROM findings`)
-	}
-}
 
 func domainSet(t *testing.T, id int64) map[string]bool {
 	t.Helper()
@@ -62,9 +17,11 @@ func domainSet(t *testing.T, id int64) map[string]bool {
 	return out
 }
 
-func manualCatalogContract(t *testing.T) {
-	t.Helper()
-	manualCatalogSetup(t)
+// Hand-added programs are the ones no platform API returns. The merge is the
+// part worth pinning: the only existing writer (ReplaceCatalogDomains) deletes
+// a program's whole scope first, so adding one host must not cost the rest.
+func TestManualCatalogProgram(t *testing.T) {
+	testDB(t)
 
 	id, added, err := AddManualCatalogProgram("bc", CatalogProgram{
 		Handle: "acme", Company: "Acme", OffersBounty: true,
@@ -166,9 +123,6 @@ func manualCatalogContract(t *testing.T) {
 // findings table: it returns only the unattributed findings under one target.
 func manualTargetedBackfillContract(t *testing.T) {
 	t.Helper()
-	if c, _, err := findingDB(); err == nil {
-		_ = c.exec(`DELETE FROM findings`)
-	}
 	type seed struct {
 		host    string
 		program string
@@ -270,7 +224,7 @@ func normalizedPlatform(p string) string {
 	}
 }
 
-func TestTruthyAcceptsBothBackendsBooleans(t *testing.T) {
+func TestTruthy(t *testing.T) {
 	for _, v := range []any{true, int64(1), int32(1), int(1), float64(1), []byte("1"), "t", "true", []byte("t")} {
 		if !truthy(v) {
 			t.Errorf("truthy(%#v) = false, want true", v)

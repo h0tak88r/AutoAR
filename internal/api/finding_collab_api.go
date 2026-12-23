@@ -16,8 +16,8 @@ import (
 // split. Admins and members both use it; a member never sees or edits a
 // finding from a private scan.
 
-// attachCollabs fills Collab on each finding, in one batch query.
-// Best-effort: a failure leaves it nil.
+// attachCollabs fills Collab and Comments on each finding, in one batch query each.
+// Best-effort: a failure leaves them empty.
 func attachCollabs(fs ...*db.Finding) {
 	ids := make([]int64, 0, len(fs))
 	for _, f := range fs {
@@ -26,13 +26,15 @@ func attachCollabs(fs ...*db.Finding) {
 		}
 	}
 	m, err := db.FindingCollabs(ids)
-	if err != nil {
-		return
-	}
+	n, _ := db.FindingCommentCounts(ids)
 	for _, f := range fs {
-		if f != nil {
+		if f == nil {
+			continue
+		}
+		if err == nil {
 			f.Collab = m[f.ID]
 		}
+		f.Comments = n[f.ID]
 	}
 }
 
@@ -97,6 +99,7 @@ func apiListCollabFindings(c *gin.Context) {
 	}
 	attachCollabs(out...)
 	attachProgramURLs(out...)
+	hideFromMembers(requestIsAdmin(c), out...)
 	rows := make([]*db.FindingCollab, 0, len(out))
 	for _, f := range out {
 		rows = append(rows, f.Collab)

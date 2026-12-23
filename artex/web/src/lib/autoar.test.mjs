@@ -1,5 +1,5 @@
 import { appPath, routePath } from "./autoar.ts";
-import { taskAssetSourceLabel } from "./task-assets.ts";
+import { serviceAddress, taskAssetSourceLabel } from "./task-assets.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -40,4 +40,17 @@ test("appPath refuses anything that could leave the origin", () => {
 
 test("an asset of a hunt that AutoAR knew says so", () => {
   assert.equal(taskAssetSourceLabel("autoar"), "AutoAR");
+});
+
+test("a service shows where it is, and its name only when it is known", () => {
+  const port = { service_type: "other", domain: "app.acme.example", port: 22 };
+  // AutoAR knows open ports and not what listens there.
+  assert.equal(serviceAddress({ ...port, service_name: "unknown" }), "app.acme.example:22");
+  assert.equal(serviceAddress(port), "app.acme.example:22");
+  assert.equal(serviceAddress({ ...port, ip: "192.0.2.7", service_name: "ssh" }), "192.0.2.7:22 (ssh)");
+  assert.equal(serviceAddress({ service_type: "other", service_name: "ssh" }), "ssh");
+  assert.equal(
+    serviceAddress({ service_type: "http", url: "https://app.acme.example", service_name: "https" }),
+    "https://app.acme.example",
+  );
 });

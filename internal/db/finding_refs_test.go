@@ -1,49 +1,17 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 )
 
-func TestFindingRefsSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "finding_refs.db"))
-	findingRefsContract(t)
-}
-
-// Prod runs Postgres: the IN list placeholders, the triage join and the
-// stage expression must hold there too.
-func TestFindingRefsPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	findingRefsContract(t)
-}
-
-func findingRefsContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	var made []int64
-	t.Cleanup(func() { _, _ = DeleteFindings(made) })
+func TestFindingRefs(t *testing.T) {
+	testDB(t)
 	add := func(title, severity, status string) int64 {
 		t.Helper()
 		f := &Finding{Title: title, Severity: severity, Status: status, Host: "refs.example.test", Program: "refs-contract", Platform: "h1"}
 		if err := CreateFinding(f); err != nil {
 			t.Fatal(err)
 		}
-		made = append(made, f.ID)
 		return f.ID
 	}
 	validated := add("refs: validated", "medium", "validated")

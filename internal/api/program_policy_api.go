@@ -37,21 +37,29 @@ func apiProgramPolicy(c *gin.Context) {
 	switch platform {
 	case "h1":
 		out["url"] = "https://hackerone.com/" + handle + "/policy"
+	case "ywh":
+		out["url"] = "https://yeswehack.com/programs/" + handle
+	}
+	if txt := liveProgramPolicy(platform, handle); txt != "" {
+		out["text"] = txt
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// liveProgramPolicy asks the platform. Bugcrowd / Intigriti / external (HackAdvisor): no
+// policy API wired yet, the card just links out.
+func liveProgramPolicy(platform, handle string) string {
+	switch platform {
+	case "h1":
 		if sess := firstH1PolicySession(); sess != nil {
 			if txt, err := h1GetPolicy(sess, handle); err == nil && strings.TrimSpace(txt) != "" {
-				out["text"] = txt
+				return txt
 			}
 		}
 	case "ywh":
-		out["url"] = "https://yeswehack.com/programs/" + handle
-		if txt := ywhFirstProgramRules(handle); txt != "" {
-			out["text"] = txt
-		}
-	default:
-		// Bugcrowd / Intigriti / external (HackAdvisor): no policy API wired yet —
-		// the card just links out (url left empty; frontend falls back gracefully).
+		return ywhFirstProgramRules(handle)
 	}
-	c.JSON(http.StatusOK, out)
+	return ""
 }
 
 // firstH1PolicySession returns any stored H1 web session (policy is program-public,

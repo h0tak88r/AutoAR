@@ -27,6 +27,16 @@ import (
 const onlyAutoARKnows = `(a.extra->'autoar' IS NOT DISTINCT FROM to_jsonb(extract(epoch FROM a.last_seen))
   AND NOT EXISTS (SELECT 1 FROM task_asset_links k WHERE k.asset_id=a.id AND k.source NOT IN ('autoar','company')))`
 
+// FoundInScope returns the newest assets of a type in a hunt's scope without those that only
+// AutoAR knows: the finish check asks whether the hunt left something of its own open.
+func (s *AssetStore) FoundInScope(typ string, taskID int64, limit int) ([]*Asset, error) {
+	return s.queryTaskAssets(taskID, `WITH `+scopeTargetCTE+` `+assetSelectCols+`
+WHERE type=$3 AND id IN (SELECT id FROM target) AND NOT EXISTS (
+  SELECT 1 FROM assets a WHERE a.id=assets.id AND `+onlyAutoARKnows+`
+    AND NOT EXISTS (SELECT 1 FROM exploration_anchors x WHERE x.asset_id=a.id))
+ORDER BY last_seen DESC, id DESC LIMIT $2`, taskID, limit, typ)
+}
+
 // The most that one call of AddKnownHosts takes: hosts, and assets they become.
 const (
 	KnownHostsMax  = 5000
@@ -111,10 +121,10 @@ type knownRow struct {
 // AddKnownHosts puts hosts into the assets of a hunt, where its agents and its page look
 // them up. It writes assets and their association with the hunt and nothing else: no scope,
 // no coverage, no step, and it sends nothing to a target. A host that the rules of the hunt
-// forbid is refused. Sending a host again changes only what is new. Of an asset the engine
-// has, the later observation counts, nothing is replaced by nothing, and its technologies
-// are kept. Ports are always kept. Hosts seen at the same time are listed in the order they
-// come in.
+// forbid is refused. Sending a host again changes only what is new. What a hunt recorded
+// stays: it gets only what it lacks. Of an asset that comes from AutoAR the later observation
+// counts, and nothing is replaced by nothing. Ports are always kept. Hosts seen at the same
+// time are listed in the order they come in.
 func (s *AssetStore) AddKnownHosts(taskID int64, hosts []KnownHost) (KnownHostsResult, error) {
 	out := KnownHostsResult{Reasons: []string{}}
 	if len(hosts) > KnownHostsMax {
@@ -319,10 +329,10 @@ ORDER BY n ON CONFLICT DO NOTHING`, string(raw)); err != nil {
   FROM r
 ), v AS (
   SELECT a.id, r.summary,
-    CASE WHEN later THEN COALESCE(r.ip,a.ip) ELSE COALESCE(NULLIF(a.ip,''),r.ip) END AS ip,
-    CASE WHEN later THEN COALESCE(r.c_segment,a.c_segment) ELSE COALESCE(a.c_segment,r.c_segment) END AS c_segment,
-    CASE WHEN later THEN COALESCE(r.status_code,a.status_code) ELSE COALESCE(a.status_code,r.status_code) END AS status_code,
-    CASE WHEN later THEN COALESCE(r.page_title,a.page_title) ELSE COALESCE(NULLIF(a.page_title,''),r.page_title) END AS page_title,
+    CASE WHEN mine AND later THEN COALESCE(r.ip,a.ip) ELSE COALESCE(NULLIF(a.ip,''),r.ip) END AS ip,
+    CASE WHEN mine AND later THEN COALESCE(r.c_segment,a.c_segment) ELSE COALESCE(a.c_segment,r.c_segment) END AS c_segment,
+    CASE WHEN mine AND later THEN COALESCE(r.status_code,a.status_code) ELSE COALESCE(a.status_code,r.status_code) END AS status_code,
+    CASE WHEN mine AND later THEN COALESCE(r.page_title,a.page_title) ELSE COALESCE(NULLIF(a.page_title,''),r.page_title) END AS page_title,
     CASE WHEN mine AND r.record_type<>'' THEN r.record_type ELSE a.record_type END AS record_type,
     CASE WHEN mine AND r.record_type<>'' THEN r.record_value ELSE a.record_value END AS record_value,
     CASE WHEN mine THEN COALESCE(r.technologies,a.technologies)
@@ -372,8 +382,10 @@ ORDER BY a.updated_at, a.id LIMIT $4`
 // AssetUpdates lists up to limit assets that were recorded or changed after the cursor
 // after, oldest first, and the cursor to continue from. Without one it starts at the
 // first asset. more is set when limit was reached. An asset comes again whenever it is
-// written again. Apps, and what only AutoAR knows, are left out.
-func (d *DB) AssetUpdates(ctx context.Context, after string, limit int) (out []AssetUpdate, next string, more bool, err error) {
+// written again. Apps, and what only AutoAR knows, are left out. With now it does not wait
+// for the newest ones to settle, for a look before assets are deleted: it can miss what is
+// just being written, and next is good for that look only.
+func (d *DB) AssetUpdates(ctx context.Context, after string, limit int, now bool) (out []AssetUpdate, next string, more bool, err error) {
 	out = []AssetUpdate{}
 	var at, id, until int64
 	if n, _ := fmt.Sscanf(after, "%d-%d", &at, &id); n != 2 {
@@ -385,6 +397,9 @@ func (d *DB) AssetUpdates(ctx context.Context, after string, limit int) (out []A
   GREATEST(min(xact_start),now()-interval '10 minutes')))*1000000)::bigint
 FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client backend'`).Scan(&until); err != nil {
 		return nil, "", false, err
+	}
+	if now {
+		until = time.Now().Add(time.Hour).UnixMicro()
 	}
 	rows, err := d.QueryContext(ctx, assetUpdatesSQL, at, id, until, limit)
 	if err != nil {
@@ -409,7 +424,7 @@ FROM pg_stat_activity WHERE datname=current_database() AND backend_type='client 
 	if err := rows.Err(); err != nil {
 		return nil, "", false, err
 	}
-	if n < limit && at < until { // nothing else is there
+	if n < limit && at < until && !now { // nothing else is there
 		at, id = until, 0
 	}
 	return out, fmt.Sprintf("%d-%d", at, id), n == limit, nil

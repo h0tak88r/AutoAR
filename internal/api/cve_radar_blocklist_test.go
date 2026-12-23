@@ -51,7 +51,7 @@ func TestParsePoCBlockInput(t *testing.T) {
 }
 
 func TestPoCBlocklistFiltersPoCs(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	resetPoCBlocklistCache(t)
 	now := time.Now()
 	repo := func(owner string) cveRadarGHRepo {
@@ -140,7 +140,7 @@ func TestPoCBlocklistMCPRoles(t *testing.T) {
 }
 
 func TestPoCBlocklistHTTP(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	resetPoCBlocklistCache(t)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

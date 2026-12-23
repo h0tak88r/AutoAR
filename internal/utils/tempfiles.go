@@ -29,8 +29,8 @@ func WriteTempHostFile(domain string) (path string, cleanup func(), err error) {
 
 	// Primary: query DB for live subdomains
 	if dbErr := db.Init(); dbErr == nil {
-		_ = db.InitSchema()
-		if subs, dbErr := db.ListLiveSubdomains(domain); dbErr == nil && len(subs) > 0 {
+		_ = db.EnsureSchema()
+		if subs, dbErr := db.AnsweredSubdomains(domain); dbErr == nil && len(subs) > 0 {
 			for _, sub := range subs {
 				url := sub.HTTPSURL
 				if url == "" {
@@ -95,8 +95,8 @@ func WriteTempSubsFile(domain string) (path string, cleanup func(), err error) {
 
 	// Primary: query DB
 	if dbErr := db.Init(); dbErr == nil {
-		_ = db.InitSchema()
-		if subs, dbErr := db.ListSubdomains(domain); dbErr == nil && len(subs) > 0 {
+		_ = db.EnsureSchema()
+		if subs, dbErr := db.SearchedSubdomains(domain); dbErr == nil && len(subs) > 0 {
 			lines = subs
 		}
 	}

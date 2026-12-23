@@ -10,9 +10,9 @@
  // /scans/:id via openScanResultsPage/pathScanId. The server serves the SPA for
  // each of these paths (see the per-view routes in api.go).
  const VIEW_PATHS = {
- overview: '/ui', scans: '/scans', 'ai-agent': '/ai-agent', monitor: '/monitor', domains: '/domains',
- subdomains: '/subdomains', targets: '/targets', programs: '/programs',
- 'cve-radar': '/cve-radar', 'findings': '/findings', 'ports': '/ports', keyhacks: '/keyhacks', r2: '/r2',
+ overview: '/ui', scans: '/scans', 'ai-agent': '/ai-agent', monitor: '/monitor', assets: '/assets',
+ targets: '/targets', programs: '/programs',
+ 'cve-radar': '/cve-radar', 'findings': '/findings', keyhacks: '/keyhacks', r2: '/r2',
  settings: '/settings', 'report-templates': '/report-templates', money: '/money', tasks: '/tasks', coverage: '/coverage', 'test-accounts': '/test-accounts', 'blind-xss': '/blind-xss',
  announcements: '/announcements',
  };
@@ -27,6 +27,7 @@
  if (p === '/' || p === '/ui') return 'overview';
  if (p === '/hunts' || p.startsWith('/hunts/')) return 'hunt-engine';
  if (['/hunt', '/hunt-runs', '/graph', '/leaked-keys'].includes(p)) return 'hunt-engine'; // pages that are gone: Hunt Runs (/ui/hunt, /ui/graph), Leaked keys
+ if (['/domains', '/subdomains', '/ports'].includes(p)) return 'assets'; // the three pages are tabs of Assets, which reads the address
  if (p === '/triage') return 'findings'; // AI Triage merged into Findings
  if (p === '/credentials') return 'programs'; // Credentials merged into Programs (v4.88.0)
  if (p === '/program-lookup') { window.__programsOpenTab = 'lookup'; return 'programs'; } // Program Lookup merged into Programs

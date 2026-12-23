@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,7 +87,7 @@ func apiGlobalSearch(c *gin.Context) {
 					Kind:  "domain",
 					Title: d,
 					Sub:   "domain",
-					Link:  "/ui/domains?domain=" + d,
+					Link:  "/assets?tab=subdomains&live=0&q=" + url.QueryEscape("root_domain=="+d),
 					Score: matchScore(ql, d),
 				})
 			}

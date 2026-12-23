@@ -90,6 +90,7 @@ func apiFindingSetStage(c *gin.Context) {
 		return
 	}
 	audit(c, "finding.stage", fmt.Sprintf("#%d", id), body.Stage)
+	hideFromMembers(requestIsAdmin(c), out)
 	resp := gin.H{"status": "ok", "stage": body.Stage, "finding": out}
 	if len(warns) > 0 {
 		resp["warnings"] = warns
