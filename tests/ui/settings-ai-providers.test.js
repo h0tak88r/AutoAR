@@ -148,7 +148,7 @@ test('the hunt models show the default as a placeholder and a changed one as tex
 
 // What a line of quotas shows, each with its hint: "58 (Week / 58% used)".
 const hints = (html) => [...html.matchAll(/<span class="ai-hint ([^"]*)"[^>]*data-hint="([^"]*)">([\s\S]*?)<\/span>/g)]
-  .map(([, cls, hint, inner]) => `${inner.replace(/<[^>]+>/g, '')} (${hint.split('\n').join(' / ')})${/is-(out|low|used)/.test(cls) ? ` ${cls.match(/is-(?:out|low|used)/)[0]}` : ''}`);
+  .map(([, cls, hint, inner]) => `${inner.split(/<[^>]+>/).join('')} (${hint.split('\n').join(' / ')})${/is-(out|low|used)/.test(cls) ? ` ${cls.match(/is-(?:out|low|used)/)[0]}` : ''}`);
 
 test('each key shows circles for its limits; what they are is in the hint', async () => {
   const later = Math.floor(Date.now() / 1000) + 40 * 86400, at = Math.floor(Date.now() / 1000);
