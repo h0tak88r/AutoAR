@@ -372,6 +372,13 @@ type FindingFacets struct {
 	Programs  []ProgramFacet `json:"programs"`   // most findings first, at most 300
 	NoProgram int            `json:"no_program"` // findings without a program
 	Hunts     []HuntFacet    `json:"hunts"`      // the latest first
+	Reporters []NameFacet    `json:"reporters"`  // who sent the reports, most findings first
+}
+
+// NameFacet is a person and how many findings they have.
+type NameFacet struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
 }
 
 // ProgramFacet is one program and how many findings it has.
@@ -397,8 +404,8 @@ func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error)
 // GetFindingFacetsView is GetFindingFacetsOpts that can also leave out the
 // findings of private scans (a member's view).
 func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (FindingFacets, error) {
-	out := FindingFacets{Stages: map[string]int{}, Programs: []ProgramFacet{}, Hunts: []HuntFacet{}}
-	c, _, err := findingDB()
+	out := FindingFacets{Stages: map[string]int{}, Programs: []ProgramFacet{}, Hunts: []HuntFacet{}, Reporters: []NameFacet{}}
+	c, err := findingCollabDB()
 	if err != nil {
 		return out, err
 	}
@@ -464,6 +471,16 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 		var h HuntFacet
 		err := r.Scan(&h.ID, &h.Name, &h.Count)
 		out.Hunts = append(out.Hunts, h)
+		return err
+	}, args...)
+	if err != nil {
+		return out, err
+	}
+	err = c.query(`SELECT MIN(p.reporter), COUNT(*) FROM findings f JOIN finding_collab p ON p.finding_id = f.id WHERE `+where+`
+		AND p.reporter <> '' GROUP BY LOWER(p.reporter) ORDER BY COUNT(*) DESC, LOWER(p.reporter) LIMIT 100`, func(r rowScanner) error {
+		var n NameFacet
+		err := r.Scan(&n.Name, &n.Count)
+		out.Reporters = append(out.Reporters, n)
 		return err
 	}, args...)
 	return out, err
@@ -807,16 +824,4 @@ func GetFindingByFKey(fkey string) (*Finding, error) {
 		return nil, nil
 	}
 	return rows[0], nil
-}
-
-// UpdateFindingPlatformSync refreshes the mutable fields of a finding
-// imported from a platform report (status, severity, notes, evidence, etc.)
-// without overwriting the operator's report markdown or AI verdicts.
-func UpdateFindingPlatformSync(id int64, status, severity string, cvss float64, notes, evidence, reportRef string, lastSeen int64) error {
-	c, _, err := findingDB()
-	if err != nil {
-		return err
-	}
-	return c.exec(`UPDATE findings SET status=?, severity=?, cvss=?, notes=?, evidence=?, report_ref=?, last_seen=?, updated_at=? WHERE id=?`,
-		status, severity, cvss, notes, evidence, reportRef, lastSeen, time.Now().UTC().Unix(), id)
 }

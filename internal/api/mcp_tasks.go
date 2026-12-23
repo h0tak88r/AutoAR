@@ -1,37 +1,76 @@
 package api
 
-// The `tasks` MCP umbrella: the same Tasks board the dashboard shows, so an
-// agent working a program can log notes, move the engagement along and link
-// the findings it files.
+// The `engagements` MCP umbrella: the same engagements the dashboard shows, so
+// an agent working a program records what it tested, noticed and proved, logs
+// notes, moves the engagement along and links the findings it files.
 
 import (
 	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-var mcpTasksTool = mcpTool{Name: "tasks",
-	Description: "Tasks board: plain to-do tasks (kind=task) and hunting engagements (kind=engagement: a program you work, with platform, program URL and a methodology checklist). Both have status, notes and linked findings. action=list (compact board; optional kind=task|engagement, status=not_started|in_progress|on_hold|done, q=text) | get (one engagement to continue: id = the engagement id, or platform|program such as h1|acme; returns the card with its notes timeline, checklist and resolved findings, plus coverage: the cells still open — retry, blocked, in progress — and the live hosts nobody tested) | add_step (id or platform|program + text, or checklist[] for several: append steps to the checklist, keeping the rest; makes the program's card if it has none) | add (name required; kind defaults to engagement — pass kind=task for a to-do, which starts with no checklist; optional platform, program_url, status, priority, due_date, tags, finding_ids, checklist) | update (id + any of name, platform, program_url, status, priority, start_date, due_date, tags, finding_ids, checklist — finding_ids and checklist replace the list; steps kept by text stay ticked) | note (id or platform|program, text: append a note; makes the program's card if it has none) | link (id, ids: link more findings, keeping existing links) | check (id or platform|program, item = step number, id or text; done=false unticks) | delete (id: remove a task or engagement card for good). Continuing an engagement from another session: get it, work the unticked steps and the open cells, record each test with coverage action=record, tick steps with check, add what you plan with add_step and log progress with note.",
+// mcpRetiredTools still answer a client that knows them, with the actions they
+// had; the tool named here has all of them.
+var mcpRetiredTools = map[string]string{"tasks": "engagements", "coverage": "engagements"}
+
+// mcpEngagementCoverageActions are the actions about tests: for them the
+// engagement's id stands for its program.
+var mcpEngagementCoverageActions = map[string]bool{"record": true, "todo": true, "cells": true, "summary": true, "map": true}
+
+var mcpEngagementsTool = mcpTool{Name: "engagements",
+	Description: `Engagements: one per program you hunt, with everything known about the work on it; the operator watches it live on the dashboard's Engagements page. This one tool replaces the former tasks and coverage tools. Every action takes id = the engagement id, or platform|program such as h1|acme (the first thing you write makes the engagement if the program has none).
+To continue one: get it, work the unticked steps and the open tests, and write down everything as you go.
+READ: list (optional status, q) | get (details, steps, notes, linked findings, facts and observations, plus coverage: the tests still open — retry, blocked, in progress — and the live hosts nobody tested) | facts (all observations and facts; optional kind).
+KNOW: observe (text, optional host, finding_ids: something you noticed that is not proven yet, e.g. "the export takes a raw account id") | fact (text, optional host, finding_ids: something a request proved, e.g. "a member token gets 200 on GET /admin/export"; or observation = the number of an observation that is now proven, which turns it into a fact). Write one statement each; the same text twice is one entry. No passwords or tokens in them.
+TEST: record (rows[], max 300: one row is host + area + class with a result: clean | finding | partial (started) | blocked (give reason, the rest in detail). Record a test as partial when you start it and its result when you finish, also what came back clean; partial and blocked never replace a stored clean or finding) | todo (tests that need work: retry first, then partial, then blocked) | cells (the recorded tests, latest first; filters target, host, class, result, session) | summary (per host: the classes tested and how each went) | gaps (target = a root domain in the corpus: its live hosts without any test, and for each class in classes[] the hosts without a clean/finding) | map (all hosts and tests) | resolve (cell: the blocker is gone, test it again; optional note) | skip (cell: do not test it; optional note).
+WORK: note (text) | add_step (text, or checklist[] for several) | check (item = step number, id or text; done=false unticks) | link (ids: finding ids to link) | add (name; optional platform, program_url, status, priority, due_date, tags, finding_ids, checklist) | update (any of those; finding_ids and checklist replace the list, steps kept by text stay ticked) | delete (the engagement's card for good).`,
 	InputSchema: obj(map[string]any{
-		"action":      strProp("list | get | add | update | note | link | check | add_step | delete"),
-		"kind":        strProp("task | engagement (add, update; filter for list)"),
-		"id":          strProp("engagement id (get, update, note, link, check, add_step); get, note, check and add_step also take platform|program, e.g. h1|acme"),
-		"q":           strProp("text filter on name, platform, URL and tags (action=list)"),
+		"action":      strProp("list | get | facts | observe | fact | record | todo | cells | summary | gaps | map | resolve | skip | note | add_step | check | link | add | update | delete"),
+		"id":          strProp("engagement id, or platform|program, e.g. h1|acme (every action but list, add, gaps, resolve and skip)"),
+		"text":        strProp("what you noticed (observe) or proved (fact), at most 2000 characters; the note (note), at most 5000; the step (add_step)"),
+		"host":        strProp("host it is about (observe, fact); exact host (cells, summary, todo)"),
+		"observation": intProp("number of the observation that is now proven (fact)"),
+		"agent":       strProp("your name: model or skill (observe, fact, record)"),
+		"session":     strProp("hunt session id (observe, fact, record); filter for cells and summary"),
+		"rows": map[string]any{"type": "array", "description": "tests to record (record)",
+			"items": obj(map[string]any{
+				"host":   strProp("host that was tested (a URL is reduced to its hostname)"),
+				"area":   strProp("endpoint or feature, e.g. /v2/invoices/{id} or \"password reset\"; omit for the host as a whole"),
+				"class":  strProp("what was tested, as a short slug: idor, sqli, xss, ssrf, auth-bypass, race, business-logic, recon, ..."),
+				"result": strProp("clean | finding | partial | blocked (retry and skipped are set by the operator)"),
+				"reason": strProp("required when result=blocked — what it waits on: account (needs an account) | second-account (needs a 2nd account) | mfa (2FA/OTP/verification) | waf (WAF/bot protection/rate limit) | captcha | payment (payment/paid plan/KYC) | operator (needs info or a decision from the operator) | tool (tool or environment error) | other"),
+				"detail": strProp("one line: what was tried and what came back, or why it was blocked"),
+			}, "host", "class", "result")},
+		"defaults": obj(map[string]any{"host": strProp("host for rows that name none"), "program": strProp("program handle"), "platform": strProp("h1/bc/ywh/it/bizone/other"),
+			"source": strProp("who records it (default mcp)"), "agent": strProp("model or skill that did the testing"), "session": strProp("hunt session id")}),
+		"cell":        intProp("number of the test (resolve, skip)"),
+		"note":        strProp("why it is unblocked, or why it is not tested (resolve, skip)"),
+		"target":      strProp("a domain and everything under it (cells, summary, todo, map), or the root domain to find gaps in (gaps)"),
+		"class":       strProp("class filter (cells, summary)"),
+		"result":      strProp("result filter (cells, summary)"),
+		"program":     strProp("program handle (cells, summary, todo, map), instead of id"),
+		"classes":     strArrProp("classes to check every live host for (gaps)"),
+		"limit":       intProp("most rows or hosts to return (cells, todo and gaps; default 200)"),
+		"offset":      intProp("rows to skip (cells)"),
+		"q":           strProp("text filter on name, platform, URL and tags (list)"),
+		"kind":        strProp("observation | fact (facts); engagement | task (list: task = a plain to-do)"),
 		"name":        strProp("engagement name, usually the program (add, update)"),
-		"platform":    strProp("h1 | ywh | bc | it | sa | bizone | private | other (add, update)"),
+		"platform":    strProp("h1 | ywh | bc | it | sa | bizone | private | other (add, update; map with program)"),
 		"program_url": strProp("program page URL, http(s) (add, update)"),
 		"status":      strProp("not_started | in_progress | on_hold | done (add, update; filter for list)"),
 		"priority":    strProp("low | normal | high (add, update)"),
 		"start_date":  strProp("YYYY-MM-DD (update; set automatically when work starts)"),
 		"due_date":    strProp("YYYY-MM-DD, empty clears (add, update)"),
 		"tags":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "tags, at most 8 (add, update)"},
-		"finding_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids; must exist (add, update)"},
-		"ids":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids to link (action=link)"},
-		"text":        strProp("note text, at most 5000 characters (action=note); the step to add (action=add_step)"),
-		"checklist":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "checklist steps in order, at most 200 (add, update: replaces the checklist; a step whose text is kept stays ticked; add_step: appended)"},
-		"item":        strProp("checklist step to tick: 1-based number, step id, or text (exact, or a unique part of it) (action=check)"),
-		"done":        map[string]any{"type": "boolean", "description": "tick (default true) or untick the step (action=check)"},
+		"finding_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids; must exist (observe, fact, add, update)"},
+		"ids":         map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "finding ids to link (link)"},
+		"checklist":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "steps in order, at most 200 (add, update: replaces the steps; add_step: appended)"},
+		"item":        strProp("step to tick: 1-based number, step id, or text (exact, or a unique part of it) (check)"),
+		"done":        map[string]any{"type": "boolean", "description": "tick (default true) or untick the step (check)"},
 	}, "action")}
 
 // mcpEngagementCardID resolves a card id or "platform|program" to a card id,
@@ -241,8 +280,12 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 			if cov == nil {
 				return mcpErr(errTaskNotFound)
 			}
-			return mcpText(mcpJSON(map[string]any{"id": plat + "|" + prog, "card": nil, "coverage": cov,
-				"hint": "this program has no card yet: tasks action=add_step id=" + plat + "|" + prog + " (or note) makes one"}))
+			out := map[string]any{"id": plat + "|" + prog, "card": nil, "coverage": cov,
+				"hint": "this program has no card yet: engagements action=add_step id=" + plat + "|" + prog + " (or note, observe, fact) makes one"}
+			if err := engagementFactsBrief(db.EngagementScope{Platform: plat, Program: prog}, !hide, out); err != nil {
+				return mcpErr(err)
+			}
+			return mcpText(mcpJSON(out))
 		}
 		// The card's own fields stay at the top level, as before; coverage is
 		// added beside them.
@@ -251,6 +294,9 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 			_ = json.Unmarshal(b, &out)
 		}
 		out["coverage"] = cov
+		if err := engagementFactsBrief(engagementScope(*card), !hide, out); err != nil {
+			return mcpErr(err)
+		}
 		return mcpText(mcpJSON(out))
 	case "tasks_add_step":
 		steps, _ := mcpChecklistArg(args["checklist"])
@@ -391,5 +437,5 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 		}
 		return mcpText(mcpJSON(map[string]any{"ok": true, "id": id, "deleted": true}))
 	}
-	return mcpErr(taskBad("unknown tasks action"))
+	return mcpErr(taskBad("unknown engagements action"))
 }

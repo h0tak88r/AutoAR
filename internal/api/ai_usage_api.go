@@ -2,14 +2,12 @@ package api
 
 // AI spend analytics for the Overview page: what every model call cost,
 // metered from the provider's own token counts (see brain/usage.go), plus the
-// live account balance where the provider exposes one (DeepSeek).
+// quota that is left where the provider tells it.
 
 import (
-	"context"
 	"log"
 	"net/http"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -32,41 +30,21 @@ func init() {
 	})
 }
 
-// Balance lookups are cached briefly: the Overview refreshes often and the
-// number only moves when calls are billed.
-var balanceCache struct {
-	sync.Mutex
-	provider string
-	at       time.Time
-	val      *brain.Balance
-	err      string
-}
-
-func cachedBalance(ctx context.Context, p brain.Provider) (*brain.Balance, string) {
-	balanceCache.Lock()
-	defer balanceCache.Unlock()
-	if balanceCache.provider == p.ID && time.Since(balanceCache.at) < 60*time.Second {
-		return balanceCache.val, balanceCache.err
-	}
-	b, err := p.Balance(ctx)
-	msg := ""
-	if err != nil {
-		msg = err.Error()
-	}
-	balanceCache.provider, balanceCache.at, balanceCache.val, balanceCache.err = p.ID, time.Now(), b, msg
-	return b, msg
-}
-
-// apiAIUsage (GET /api/ai/usage?tz=<JS getTimezoneOffset minutes>).
-func apiAIUsage(c *gin.Context) {
-	// JS getTimezoneOffset is minutes WEST of UTC (Cairo summer = -180).
+// today is when the viewer's day began and their offset east of UTC, in seconds.
+// JS getTimezoneOffset (?tz=) is minutes WEST of UTC (Cairo summer = -180).
+func today(c *gin.Context, now time.Time) (start, tz int64) {
 	tzMin, _ := strconv.Atoi(c.DefaultQuery("tz", "0"))
 	if tzMin < -14*60 || tzMin > 14*60 {
 		tzMin = 0
 	}
-	tz := int64(-tzMin) * 60
+	tz = int64(-tzMin) * 60
+	return ((now.Unix()+tz)/86400)*86400 - tz, tz
+}
+
+// apiAIUsage (GET /api/ai/usage?tz=<JS getTimezoneOffset minutes>).
+func apiAIUsage(c *gin.Context) {
 	now := time.Now()
-	todayStart := ((now.Unix()+tz)/86400)*86400 - tz
+	todayStart, tz := today(c, now)
 
 	windows := map[string]int64{
 		"today": todayStart,
@@ -110,8 +88,7 @@ func apiAIUsage(c *gin.Context) {
 		resp["pricing"] = pricing
 	}
 	if p.Configured() {
-		b, errMsg := cachedBalance(c.Request.Context(), p)
-		resp["balance"], resp["balance_error"] = b, errMsg
+		resp["quota"] = quotaOf(c.Request.Context(), p)
 	}
 	c.JSON(http.StatusOK, resp)
 }

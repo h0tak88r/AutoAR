@@ -11,7 +11,8 @@ import (
 	"strings"
 )
 
-// findingFinderCond is the filter "Found by": hunts, hunt:<id>, scans, reports or manual.
+// findingFinderCond is the filter "Found by": hunts, hunt:<id>, scans, reports, manual or
+// reporter:<username>, who sent the report.
 func findingFinderCond(v string) (string, []any, error) {
 	switch v {
 	case "hunts":
@@ -23,10 +24,13 @@ func findingFinderCond(v string) (string, []any, error) {
 	case "manual":
 		return `f.module = '' AND f.scan_id = ''`, nil, nil
 	}
+	if name, ok := strings.CutPrefix(v, "reporter:"); ok && name != "" {
+		return `f.id IN (SELECT finding_id FROM finding_collab WHERE LOWER(reporter) = LOWER(?))`, []any{name}, nil
+	}
 	if id, err := strconv.ParseInt(strings.TrimPrefix(v, "hunt:"), 10, 64); err == nil && strings.HasPrefix(v, "hunt:") {
 		return `f.module = 'hunt' AND f.hunt_id = ?`, []any{id}, nil
 	}
-	return "", nil, fmt.Errorf("unknown finder %q (want hunts, hunt:<id>, scans, reports or manual)", v)
+	return "", nil, fmt.Errorf("unknown finder %q (want hunts, hunt:<id>, scans, reports, manual or reporter:<username>)", v)
 }
 
 // findingGroupKeys are what the page groups by; "" is the group of those without one.

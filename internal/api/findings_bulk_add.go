@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // Bulk add: put a batch of hand-written findings into the pipeline in one go,
@@ -47,6 +50,8 @@ type bulkFindingIn struct {
 	// differential), as text or JSON. It is stored on the finding and shown
 	// in its detail view; unlike Notes it is kept out of the list and search.
 	Evidence string `json:"evidence"`
+	// report is the platform's id of the report that the row is only a link to.
+	report string
 }
 
 type bulkAddRequest struct {
@@ -121,6 +126,12 @@ func apiFindingsBulkAdd(c *gin.Context) {
 	}
 	res := runBulkAdd(rows, req.Defaults, req.DryRun, req.AllowDuplicates, !requestIsAdmin(c))
 	if !req.DryRun && res.Created > 0 {
+		if slices.ContainsFunc(rows, func(in bulkFindingIn) bool { return in.report != "" }) {
+			go func() {
+				defer utils.RecoverPanic("submissions-sync:links")
+				runSubmissionsSync()
+			}()
+		}
 		audit(c, "findings.bulk-add", "", fmt.Sprintf("%d created, %d duplicate, %d failed", res.Created, res.Duplicates, res.Errors))
 	}
 	c.JSON(http.StatusOK, res)
@@ -164,6 +175,19 @@ func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes
 		row.EvidenceChars = len(f.Evidence)
 		if row.Status == "" {
 			row.Status = "discovered" // what CreateFinding will default it to
+		}
+		if in.report != "" {
+			linked, err := db.LinkedReports(f.Platform)
+			if err != nil {
+				log.Printf("[findings] is report %s here already: %v", in.report, err)
+			}
+			if ids := linked[in.report]; len(ids) > 0 {
+				row.Action, row.DuplicateOf = "duplicate", ids[0]
+				out.Duplicates++
+				out.Rows = append(out.Rows, row)
+				continue
+			}
+			db.MarkReportFinding(f, in.report)
 		}
 		if !allowDupes {
 			if id, err := db.FindingIDByTitleHost(f.Title, f.Host, member); err == nil && id > 0 {

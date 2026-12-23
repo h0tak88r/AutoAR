@@ -359,7 +359,7 @@ func taskApply(e *TaskEngagement, p taskPatch, now time.Time) error {
 		e.DueDate = v
 	}
 	if p.Checklist != nil {
-		// A client that knows only text and done (the Tasks board, an agent)
+		// A client that knows only text and done (an agent)
 		// keeps the columns it did not send: they carry over by id, or by text.
 		oldByID, oldByText := map[string]TaskCheckItem{}, map[string]TaskCheckItem{}
 		for _, it := range e.Checklist {
@@ -605,7 +605,11 @@ func taskDelete(id string) error {
 	if i < 0 {
 		return errTaskNotFound
 	}
-	return saveTasks(append(list[:i], list[i+1:]...))
+	gone := list[i]
+	if err := saveTasks(append(list[:i], list[i+1:]...)); err != nil {
+		return err
+	}
+	return db.LeaveEngagementCard(engagementScope(gone))
 }
 
 // taskView is an engagement as the board shows it: the stored card plus its

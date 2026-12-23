@@ -94,45 +94,6 @@ func TestFindingCollabAPI(t *testing.T) {
 	}
 }
 
-// Report sync copies the platform's state and bounty onto the collab row and
-// never moves a paid finding back or touches the collaborators.
-func TestReportSyncFillsCollab(t *testing.T) {
-	withTestDB(t)
-	r := platformReport{Platform: "h1", ReportID: "123", Title: "SSRF", State: "triaged", Status: "submitted", Program: "acme", ReportURL: "https://hackerone.com/reports/123"}
-	if _, err := upsertPlatformReport(r); err != nil {
-		t.Fatal(err)
-	}
-	f, err := db.GetFindingByFKey(r.fkey())
-	if err != nil || f == nil {
-		t.Fatalf("synced finding: %v", err)
-	}
-	people := []db.Collaborator{{Name: "bob", Split: 25}}
-	if _, err := db.SetFindingCollab(f.ID, db.FindingCollabPatch{Collaborators: &people}, "sallam"); err != nil {
-		t.Fatal(err)
-	}
-	get := func() *db.FindingCollab {
-		m, _ := db.FindingCollabs([]int64{f.ID})
-		return m[f.ID]
-	}
-	if fc := get(); fc.PlatformStatus != "triaged" {
-		t.Fatalf("after first sync: %+v", fc)
-	}
-	r.State, r.Status, r.BountyTotal, r.Currency = "resolved", "resolved", 750, "usd"
-	if _, err := upsertPlatformReport(r); err != nil {
-		t.Fatal(err)
-	}
-	if fc := get(); fc.PlatformStatus != "paid" || fc.Bounty != 750 || fc.Currency != "USD" || len(fc.Collaborators) != 1 {
-		t.Fatalf("after the bounty: %+v", fc)
-	}
-	r.BountyTotal = 0 // a later read without the bounty
-	if _, err := upsertPlatformReport(r); err != nil {
-		t.Fatal(err)
-	}
-	if fc := get(); fc.PlatformStatus != "paid" || fc.Bounty != 750 {
-		t.Fatalf("a sync moved a paid finding back: %+v", fc)
-	}
-}
-
 // The MCP update_finding tool sets the collab fields too, alone or with others.
 func TestMCPUpdateFindingCollab(t *testing.T) {
 	withTestDB(t)

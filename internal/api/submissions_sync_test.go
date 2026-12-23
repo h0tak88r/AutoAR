@@ -55,7 +55,7 @@ func TestSubmissionsAnnounceLinksTheFinding(t *testing.T) {
 // The people on a report and the reports of teammates come from the single reports.
 func TestSubmissionsReadSingleReports(t *testing.T) {
 	const listed = `{"id":"%s","type":"report","attributes":{"title":"IDOR","state":"triaged","created_at":"2026-01-01T10:00:00Z","last_activity_at":"%s"},
-		"relationships":{"severity":{"data":{"attributes":{"rating":"high"}}}}}`
+		"relationships":{"reporter":{"data":{"type":"user","attributes":{"username":"hunter0"}}},"severity":{"data":{"attributes":{"rating":"high"}}}}}`
 	person := func(name string) string {
 		return `{"data":{"type":"user","attributes":{"username":"` + name + `"}}}`
 	}
@@ -64,7 +64,7 @@ func TestSubmissionsReadSingleReports(t *testing.T) {
 	}
 	activity, friendState, asked := "2026-01-02T10:00:00Z", "new", []string{}
 	h1 := func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/hackers/me/reports" && r.URL.Path != "/v1/hackers/me" {
+		if strings.HasPrefix(r.URL.Path, "/v1/hackers/reports/") {
 			asked = append(asked, strings.TrimPrefix(r.URL.Path, "/v1/hackers/reports/"))
 		}
 		switch r.URL.Path {
@@ -72,6 +72,14 @@ func TestSubmissionsReadSingleReports(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"data":[`+listed+`,`+listed+`],"links":{}}`, "1000001", activity, "1000002", "2026-01-02T10:00:00Z")
 		case "/v1/hackers/me":
 			_, _ = w.Write([]byte(person("Hunter0")))
+		case "/v1/hackers/payments/earnings":
+			earning := func(kind, report string) string {
+				return `{"type":"` + kind + `","relationships":{"bounty":{"data":{"relationships":{"report":{"data":{"id":"` + report + `","type":"report"}}}}}}}`
+			}
+			_, _ = w.Write([]byte(`{"data":[` + earning("earning-bounty-earned", "1000001") + `,` + earning("earning-bounty-earned", "1000005") + `,` + earning("earning-retest-completed", "1000009") + `]}`))
+		case "/v1/hackers/reports/1000005": // a teammate's with a bounty, that nothing here has a link to
+			_, _ = w.Write([]byte(`{"data":{"id":"1000005","attributes":{"title":"RCE","state":"resolved","created_at":"2026-01-01T10:00:00Z"},"relationships":{"reporter":` + person("noor") + `,
+				"program":{"data":{"attributes":{"handle":"example"}}},"activities":{"data":[` + joined("2026-01-02T00:00:00Z", "hunter0") + `,` + joined("2026-01-02T00:00:00Z", "mia") + `]}}}}`))
 		case "/v1/hackers/reports/1000001":
 			_, _ = w.Write([]byte(`{"data":{"id":"1000001","attributes":{"title":"IDOR","state":"triaged"},"relationships":{"reporter":` + person("hunter0") + `,"activities":{"data":[` +
 				joined("2026-01-03T00:00:00Z", "noor") + `,` + joined("2026-01-02T00:00:00Z", "mia") + `,` + joined("2026-01-04T00:00:00Z", "MIA") + `,
@@ -122,7 +130,22 @@ func TestSubmissionsReadSingleReports(t *testing.T) {
 			t.Errorf("read the reports %v, want %v", asked, want)
 		}
 	}
-	sync("1000003", "1000004", "1000001", "1000002") // the teammates' and the linked ones first
+	sync("1000003", "1000004", "1000005", "1000002", "1000001") // the teammates' first
+	made, _, err := db.ListFindings(db.FindingFilter{Finder: "reports"})
+	if err != nil || len(made) != 2 {
+		t.Fatalf("findings made of reports: %d, %v; want 1000002 and 1000005", len(made), err)
+	}
+	for _, f := range made {
+		attachCollabs(f)
+		got := fmt.Sprintf("%s %s %s %s by %s, we are %s, with %v", f.Title, f.Status, f.Program, f.Collab.PlatformStatus, f.Collab.Reporter, f.Collab.Me, f.Collab.Collaborators)
+		want := map[string]string{
+			"https://hackerone.com/reports/1000002": "IDOR submitted  triaged by hunter0, we are hunter0, with []",
+			"https://hackerone.com/reports/1000005": "RCE resolved example resolved by noor, we are Hunter0, with [{noor 0} {mia 0}]",
+		}[f.ReportRef]
+		if !strings.EqualFold(got, want) {
+			t.Errorf("%s is %q, want %q", f.ReportRef, got, want)
+		}
+	}
 	is(mine, "high triaged mia noor")
 	is(friends, "critical submitted mia")
 	is(secret, "low")
@@ -179,6 +202,8 @@ func TestSubmissionsGoOnPastTrouble(t *testing.T) {
 			_, _ = w.Write([]byte(list))
 		case r.URL.Path == "/v1/hackers/me":
 			_, _ = w.Write([]byte(`{"data":{"attributes":{"username":"me"}}}`))
+		case r.URL.Path == "/v1/hackers/payments/earnings":
+			_, _ = w.Write([]byte(`{"data":[]}`))
 		case broken[id]:
 			asked = append(asked, id)
 			http.Error(w, "trouble", http.StatusInternalServerError)
@@ -271,7 +296,11 @@ func TestSubmissionsSyncAllPlatforms(t *testing.T) {
 			http.Error(w, "no", 401)
 			return
 		}
-		_, _ = w.Write([]byte(`{"items":[{"id":555,"title":"SSRF","status":{"workflow_state":"accepted"},"reward":15000,"currency":"eur",
+		if r.URL.Path == "/user" {
+			_, _ = w.Write([]byte(`{"username":"hunter-me"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":555,"title":"SSRF","hunter":{"username":"mia"},"status":{"workflow_state":"accepted"},"reward":15000,"currency":"eur",
 			"program":{"title":"Example YWH","slug":"example-ywh"},"cvss":{"criticity":"medium"},"bug_type":{"name":"SSRF"},
 			"created_at":"2026-10-01T00:00:00+00:00"}],"pagination":{"nb_pages":1}}`))
 	}
@@ -321,7 +350,8 @@ func TestSubmissionsSyncAllPlatforms(t *testing.T) {
 	if b := by["bc"]; b.Status != "triaged" || b.Program != "Example BC" || b.Severity != "P3" || !b.NeedsAction || b.LastActivityAt == 0 {
 		t.Errorf("bc row = %+v", b)
 	}
-	if y := by["ywh"]; y.State != "accepted" || y.Status != "triaged" || y.Bounty != 150 || y.Currency != "EUR" || y.Program != "Example YWH" || y.Severity != "medium" {
+	if y := by["ywh"]; y.State != "accepted" || y.Status != "triaged" || y.Bounty != 150 || y.Currency != "EUR" || y.Program != "Example YWH" || y.Severity != "medium" ||
+		y.Reporter != "mia" || y.Me != "hunter-me" || !slices.Equal(y.People, []string{"mia"}) {
 		t.Errorf("ywh row = %+v", y)
 	}
 	if len(*changes) != 0 {
@@ -336,8 +366,8 @@ func TestSubmissionsSyncAllPlatforms(t *testing.T) {
 	if len(*changes) != 1 || (*changes)[0].From != "triaged" || (*changes)[0].Submission.State != "informative" {
 		t.Fatalf("changes = %+v, want h1 triaged -> informative", *changes)
 	}
-	if ywhCalls != 2 {
-		t.Errorf("ywh calls = %d, want one page per sync", ywhCalls)
+	if ywhCalls != 4 {
+		t.Errorf("ywh calls = %d, want whose account it is and one page per sync", ywhCalls)
 	}
 }
 
@@ -396,6 +426,25 @@ func TestMapCantinaSubmissionState(t *testing.T) {
 // TestFetchCantinaSubmissions walks the repos → me → findings path and checks
 // the reviewer filter (a repo where the account is only a client is skipped)
 // and the author filter (another participant's finding is not imported).
+func TestParseCantinaReward(t *testing.T) {
+	cases := map[string]float64{
+		"":          0,
+		"1500":      1500,
+		"1,500":     1500,
+		"$2,000.50": 2000.50,
+		"1.5 ETH":   1.5,
+		"500 USDC":  500,
+		"USDC 750":  750,
+		"n/a":       0, // no number → 0, not a number
+		"pending":   0,
+	}
+	for in, want := range cases {
+		if got := parseCantinaReward(in); got != want {
+			t.Errorf("parseCantinaReward(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 func TestFetchCantinaSubmissions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer ct-key" {

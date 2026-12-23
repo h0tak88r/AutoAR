@@ -144,7 +144,7 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 	}
 }
 
-// Members work the Tasks board and the Coverage Map with the team.
+// Members work the engagements with the team.
 func TestMemberTaskAndCoverageWrites(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := SetupAPI()

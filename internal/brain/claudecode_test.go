@@ -123,7 +123,7 @@ func TestClaudeCodeRunsSandboxed(t *testing.T) {
 	if args[0] != "-p" {
 		t.Fatalf("first arg = %q, want -p", args[0])
 	}
-	for flag, want := range map[string]string{"--tools": "", "--disallowedTools": "mcp__*", "--model": "opus", "--output-format": "json", "--max-turns": "1"} {
+	for flag, want := range map[string]string{"--tools": "", "--disallowedTools": "mcp__*", "--model": "opus", "--output-format": "stream-json", "--max-turns": "1"} {
 		if got, ok := argAfter(flag); !ok || got != want {
 			t.Errorf("%s = %q (present %v), want %q", flag, got, ok, want)
 		}

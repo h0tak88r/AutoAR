@@ -4,7 +4,8 @@ package api
 // YesWeHack and Cantina, read with the accounts in Settings every 15 minutes
 // so the Findings tab shows where each report stands. When a report's state or
 // severity changes or a bounty is awarded, one bell notification and one Discord
-// message say so (never the amount: members read both).
+// message say so (never the amount: members read both). A report that no finding
+// has a link to gets a finding of its own.
 
 import (
 	"encoding/json"
@@ -37,7 +38,7 @@ var (
 	submissionsHTTP        = &http.Client{Timeout: 30 * time.Second}
 	submissionsH1Base      = "https://api.hackerone.com"
 	submissionsYWHBase     = "https://api.yeswehack.com"
-	submissionsCantinaBase = cantinaAPIBase
+	submissionsCantinaBase = "https://cantina.xyz/api/v0"
 	submissionsYWHLogin    = ywhReauth
 	submissionsBCList      = bugcrowd.ListSubmissions
 	submissionsBCEngs      = bugcrowd.ListEngagements
@@ -137,6 +138,11 @@ func runSubmissionsSync() bool {
 
 // submissionsTell takes what is new to the findings with those reports, then to the people.
 func submissionsTell(changes []db.SubmissionChange) {
+	if n, err := db.AddReportFindings(); err != nil {
+		log.Printf("[submissions] not every report has a finding: %v", err)
+	} else if n > 0 {
+		log.Printf("[submissions] %d findings made of reports", n)
+	}
 	if n, err := db.AnswerFindings(); err != nil {
 		log.Printf("[submissions] the answers did not reach the findings: %v", err)
 	} else if n > 0 {
@@ -247,6 +253,7 @@ type h1Rel struct {
 
 type h1ReportDoc struct {
 	ID         string                     `json:"id"`
+	Type       string                     `json:"type"`
 	Attributes map[string]json.RawMessage `json:"attributes"`
 	Relations  map[string]h1Rel           `json:"relationships"`
 }
@@ -312,7 +319,10 @@ func fetchH1Submissions() ([]db.PlatformSubmission, map[string]bool, int, error)
 					continue
 				}
 				seen[d.ID] = true
-				out = append(out, h1Submission(d, a.label))
+				s := h1Submission(d, a.label)
+				s.Reporter = firstStr(s.Reporter, a.user)
+				s.Me = s.Reporter
+				out = append(out, s)
 			}
 			next = strings.TrimSpace(doc.Links.Next)
 			if len(doc.Data) < 100 {
@@ -354,6 +364,9 @@ func h1Submission(d h1ReportDoc, label string) db.PlatformSubmission {
 	if p := h1RelAttrs(d, "program"); p != nil {
 		s.ProgramHandle = h1Str(p, "handle")
 		s.Program = h1Str(p, "name", "handle")
+	}
+	if r := h1RelAttrs(d, "reporter"); r != nil {
+		s.Reporter = h1Str(r, "username")
 	}
 	if sev := h1RelAttrs(d, "severity"); sev != nil {
 		s.Severity = h1Str(sev, "rating")
@@ -423,6 +436,7 @@ func fetchBCSubmissions() ([]db.PlatformSubmission, int, error) {
 			s := db.PlatformSubmission{
 				Platform: "bc", ReportID: sub.ID, Account: a.Label, Title: sub.Title, State: sub.State,
 				Severity: bcSeverityLabel(sub.Severity), NeedsAction: sub.NeedsAction, URL: sub.URL,
+				Reporter: a.Label, Me: a.Label, // the list has only what the account sent
 			}
 			if !sub.LastActivityAt.IsZero() {
 				s.LastActivityAt = sub.LastActivityAt.UTC().Unix()
@@ -482,7 +496,7 @@ func ywhSubmissionsJWT(a accounts.Account, fresh bool) (string, error) {
 func fetchYWHSubmissions() ([]db.PlatformSubmission, int, error) {
 	var out []db.PlatformSubmission
 	var errs []error
-	seen := map[string]bool{}
+	seen, at := map[string]bool{}, map[string]int{}
 	n := 0
 	for _, a := range submissionsAccounts("ywh") {
 		if moneyYWHShare(a) == 0 || strings.TrimSpace(a.Email) == "" || seen["acct:"+a.Email] {
@@ -495,9 +509,17 @@ func fetchYWHSubmissions() ([]db.PlatformSubmission, int, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", a.Label, err))
 		}
 		for _, r := range rows {
-			if !seen[r.ReportID] {
-				seen[r.ReportID] = true
+			i, known := at[r.ReportID]
+			if !known {
+				i = len(out)
+				at[r.ReportID] = i
 				out = append(out, r)
+			}
+			// A report that several accounts have is shared between them.
+			for _, name := range []string{r.Reporter, r.Me} {
+				if name != "" && !strings.EqualFold(name, out[i].Me) && !slices.ContainsFunc(out[i].People, func(n string) bool { return strings.EqualFold(n, name) }) {
+					out[i].People = append(out[i].People, name)
+				}
 			}
 		}
 	}
@@ -510,6 +532,12 @@ func ywhAccountReports(a accounts.Account) ([]db.PlatformSubmission, error) {
 	jwt, err := ywhSubmissionsJWT(a, false)
 	if err != nil {
 		return nil, err
+	}
+	var me struct {
+		Username string `json:"username"`
+	}
+	if err := submissionsGetJSON(submissionsYWHBase+"/user", http.Header{"Authorization": {"Bearer " + jwt}}, &me); err != nil {
+		log.Printf("[submissions] ywh: %s: whose account it is: %v", a.Label, err)
 	}
 	var out []db.PlatformSubmission
 	for page, retried := 1, false; page <= 50; page++ {
@@ -537,8 +565,13 @@ func ywhAccountReports(a accounts.Account) ([]db.PlatformSubmission, error) {
 		if len(doc.Items) > 0 {
 			ywhFieldsLog.Do(func() {
 				keys := make([]string, 0, len(doc.Items[0]))
-				for k := range doc.Items[0] {
+				for k, v := range doc.Items[0] {
 					keys = append(keys, k)
+					if in, ok := v.(map[string]any); ok && k == "hunter" {
+						for name := range in {
+							keys = append(keys, k+"."+name)
+						}
+					}
 				}
 				sort.Strings(keys)
 				log.Printf("[submissions] ywh report fields: %s", strings.Join(keys, ","))
@@ -546,6 +579,8 @@ func ywhAccountReports(a accounts.Account) ([]db.PlatformSubmission, error) {
 		}
 		for _, it := range doc.Items {
 			if s, ok := ywhSubmission(it, a.Label); ok {
+				s.Me = me.Username
+				s.Reporter = firstStr(s.Reporter, s.Me)
 				out = append(out, s)
 			}
 		}
@@ -607,6 +642,7 @@ func ywhSubmission(it map[string]any, label string) (db.PlatformSubmission, bool
 		SubmittedAt:    unixOf(anyStr(it, "submitted_at"), anyStr(it, "created_at")),
 		LastActivityAt: unixOf(anyStr(it, "last_update"), anyStr(it, "updated_at"), anyStr(it, "last_activity_at"), anyStr(it, "changed_at"), anyStr(it, "status_updated_at")),
 		URL:            "https://yeswehack.com/user/reports/" + url.PathEscape(id),
+		Reporter:       firstStr(anyStr(it, "hunter", "username"), anyStr(it, "hunter")),
 	}
 	if r, err := strconv.ParseFloat(anyStr(it, "reward"), 64); err == nil && r > 0 {
 		// YesWeHack sends the reward in cents.
@@ -619,10 +655,8 @@ func ywhSubmission(it map[string]any, label string) (db.PlatformSubmission, bool
 // ── Cantina ──────────────────────────────────────────────────────────────────
 
 // mapCantinaSubmissionState maps a Cantina FindingStatus to one of
-// db.PlatformStatuses (the vocabulary the Submissions view uses). This is a
-// different, coarser mapping than report_sync's mapCantinaStatus, which targets
-// the findings-pipeline statuses. An unknown status returns "" so the stored
-// raw state is still shown.
+// db.PlatformStatuses. An unknown status returns "" so the stored raw state is
+// still shown.
 func mapCantinaSubmissionState(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "new":
@@ -667,6 +701,24 @@ func fetchCantinaSubmissions() ([]db.PlatformSubmission, int, error) {
 		out = append(out, rows...)
 	}
 	return out, n, errors.Join(errs...)
+}
+
+// parseCantinaReward extracts a numeric amount from Cantina's reward value. The
+// API documents `reward` only as a free-form string (no format), so we strip
+// everything but digits and a decimal point and parse what remains, returning 0
+// when the value is not an unambiguous number. The currency is the repository's currencyCode, not guessed.
+func parseCantinaReward(s string) float64 {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(s) {
+		if (r >= '0' && r <= '9') || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	f, err := strconv.ParseFloat(b.String(), 64)
+	if err != nil {
+		return 0
+	}
+	return f
 }
 
 func cantinaAccountSubmissions(a accounts.Account, seen map[string]bool) ([]db.PlatformSubmission, error) {
@@ -749,6 +801,8 @@ func cantinaAccountSubmissions(a accounts.Account, seen map[string]bool) ([]db.P
 					Status:        mapCantinaSubmissionState(f.Status),
 					Severity:      strings.ToLower(strings.TrimSpace(f.Severity)),
 					Bounty:        parseCantinaReward(f.Reward),
+					Reporter:      a.Label,
+					Me:            a.Label,
 					Currency:      currency,
 					// Cantina exposes only createdAt on a finding; no updatedAt is
 					// documented, so last-activity tracks the creation time.

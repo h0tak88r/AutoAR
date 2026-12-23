@@ -80,6 +80,9 @@ func boolProp(desc string) map[string]any {
 // number, a yes or a list as text, for example while they still hold an older schema.
 // What cannot be read is refused: a hunt that ignores its test accounts is worse.
 func mcpFitArgs(name string, args map[string]any) error {
+	if now := mcpRetiredTools[name]; now != "" {
+		name = now
+	}
 	i := slices.IndexFunc(mcpTools, func(t mcpTool) bool { return t.Name == name })
 	if i < 0 {
 		return nil
@@ -148,7 +151,7 @@ var mcpTools = []mcpTool{
 			"scan_id":  strProp("only findings from this scan"),
 			"target":   strProp("host filter: one host or domain and everything under it — \"example.com\" also returns findings on api.example.com. A URL, *.example.com or host:port is reduced to the hostname"),
 			"host":     strProp("alias of target"),
-			"q":        strProp("free text matched against every field of the finding — title, host, program, platform, status, module, template, CVE, matched URL, notes, scan id, the people it is shared with, the stored judgement and the report (raw scanner evidence is excluded — short queries match its random tokens by accident). Several words all have to appear, but each may be in a different field"),
+			"q":        strProp("free text matched against every field of the finding — title, host, program, platform, status, module, template, CVE, matched URL, notes, scan id, who sent the report and the people it is shared with, the stored judgement and the report (raw scanner evidence is excluded — short queries match its random tokens by accident). Several words all have to appear, but each may be in a different field"),
 			"severity": strProp("critical | high | medium | low | info"),
 			"platform": strProp("h1 | bc | ywh | it | bizone | sa | other"),
 			"program":  strProp("program handle (e.g. alibaba, or \"h1 alibaba\"), case-insensitive; __none__ = findings with no program. Each row's program / platform / program_match (in, out, paused, related, guess) says which program the host belongs to"),
@@ -352,7 +355,7 @@ var mcpTools = []mcpTool{
 			"notes":      strProp("free note"),
 		})},
 	{Name: "submissions",
-		Description: "Your reports on the platforms. action=list: the tracked submissions (optional platform, status filters; members do not see bounty amounts). action=sync: pull submitted reports from all configured H1/YWH accounts and import them as findings (no args needed).",
+		Description: "Your reports on the platforms. action=list: the tracked submissions (optional platform, status filters; members do not see bounty amounts). action=sync: read the reports of all accounts now (it also happens every 15 minutes); one that no finding has a link to gets a finding of its own.",
 		InputSchema: obj(map[string]any{
 			"action":   strProp("list | sync"),
 			"platform": strProp("h1 | bc | ywh filter (action=list)"),
@@ -376,7 +379,7 @@ var mcpTools = []mcpTool{
 			"balance":        map[string]any{"type": "number", "description": "account balance (action=add_account)"},
 			"acct_type":      strProp("account type: bounty | crypto | stocks | cash (action=add_account)"),
 		}, "action")},
-	mcpTasksTool,
+	mcpEngagementsTool,
 	{Name: "scan_control",
 		Description: "Control a running or paused scan by scan_id. action=cancel | pause | resume | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
 		InputSchema: obj(map[string]any{
@@ -492,35 +495,6 @@ var mcpTools = []mcpTool{
 			"pattern": strProp("tech/URL substring (action=filter)"),
 			"domain":  strProp("root domain (action=subdomains)"),
 			"live":    boolProp("only live hosts, with status (action=subdomains)"),
-		}, "action")},
-	{Name: "coverage",
-		Description: "Hunt coverage — what has been tested where, so work is not repeated and gaps are visible; the operator watches it live on the dashboard's Coverage map. One cell is (host, area, class) with a result: clean (tested, nothing there) | finding | partial (started, not finished) | blocked (give reason, one of account | second-account | mfa | waf | captcha | payment | operator | tool | other, and the rest in detail — a blocked row without a reason is refused) | retry (the operator cleared the blocker: test it again) | skipped (the operator decided not to test it: leave it alone). action=record (rows[], max 300 — record a cell as partial when you start it and its result when you finish, including what came back clean; reporting a cell again counts a run, and partial/blocked never replace a stored clean/finding) | todo (cells that need work for a target or program: retry first, then partial, then blocked) | list (cells, most recent first; filters target, host, class, result, program, session) | summary (per host: which classes were tested and how each went; same filters) | gaps (target = a root domain in the corpus: its live hosts nothing was tested on, plus for each class in classes[] the hosts with no clean/finding cell) | map (the Coverage-map view for a program: platform + handle, or target) | resolve (clear a blocked cell by id so agents retry it; optional note) | skip (mark an open cell won't-do by id; optional note).",
-		InputSchema: obj(map[string]any{
-			"action":   strProp("record | list | summary | gaps | todo | map | resolve | skip"),
-			"id":       intProp("cell id (action=resolve/skip)"),
-			"note":     strProp("why unblocked / won't-do (action=resolve/skip)"),
-			"platform": strProp("program platform (action=map)"),
-			"handle":   strProp("program handle (action=map)"),
-			"rows": map[string]any{"type": "array", "description": "cells to record (action=record)",
-				"items": obj(map[string]any{
-					"host":   strProp("host that was tested (a URL is reduced to its hostname)"),
-					"area":   strProp("endpoint or feature, e.g. /v2/invoices/{id} or \"password reset\"; omit for the host as a whole"),
-					"class":  strProp("what was tested, as a short slug: idor, sqli, xss, ssrf, auth-bypass, race, business-logic, recon, ..."),
-					"result": strProp("clean | finding | partial | blocked (retry and skipped are set by the operator)"),
-					"reason": strProp("required when result=blocked — what it waits on: account (needs an account) | second-account (needs a 2nd account) | mfa (2FA/OTP/verification) | waf (WAF/bot protection/rate limit) | captcha | payment (payment/paid plan/KYC) | operator (needs info or a decision from the operator) | tool (tool or environment error) | other"),
-					"detail": strProp("one line: what was tried and what came back, or why it was blocked"),
-				}, "host", "class", "result")},
-			"defaults": obj(map[string]any{"host": strProp("host for rows that name none"), "program": strProp("program handle"), "platform": strProp("h1/bc/ywh/it/bizone/other"),
-				"source": strProp("who records it (default mcp)"), "agent": strProp("model or skill that did the testing"), "session": strProp("hunt session id")}),
-			"target":  strProp("a domain and everything under it (list/summary), or the root domain to find gaps in (action=gaps)"),
-			"host":    strProp("exact host (list/summary)"),
-			"class":   strProp("class filter (list/summary)"),
-			"result":  strProp("result filter (list/summary)"),
-			"program": strProp("program handle filter (list/summary)"),
-			"session": strProp("hunt session filter (list/summary)"),
-			"classes": strArrProp("classes to check every live host for (action=gaps)"),
-			"limit":   intProp("max rows / hosts (list default 200; gaps default 200)"),
-			"offset":  intProp("rows to skip (action=list)"),
 		}, "action")},
 	{Name: "apk_recon",
 		Description: "Static APK recon for an operator-supplied Android app — the same static analysis the dashboard's APK auditor does, shaped for the agent instead of the browser. Give ONE of path (an absolute .apk/.xapk/.apkm on the AutoAR host) or base64 (the APK bytes inline). Unzips and parses the binary AndroidManifest, dex string pools and text resources and returns: package/version/min+targetSdk, debuggable/allowBackup, permissions + the dangerous subset, components (activities/services/receivers/providers) with exported inference (explicit android:exported, or implicit when an intent-filter is present) and their permissions, deep-link handlers (scheme/host/path per exported component — the injectable entry points), embedded endpoints (every http(s) URL), and embedded secrets (AWS/Google/Stripe/GitHub/SendGrid/Mailgun/Slack/JWT/private-key/hardcoded password|token) REDACTED to a prefix + length. Static only — no device automation and no live ADB (a follow-up); nothing in the APK is executed and the APK is treated as untrusted data. To verify a redacted secret, read its raw value from the named file. Use it to map a mobile target's attack surface: exported components, deep links and leaked keys the web app never exposes.",
@@ -667,6 +641,14 @@ var mcpAliases = map[string]map[string]string{
 		"import_relay": "money_import_relay", "import_qnb_statement": "money_import_qnb_statement",
 		"statement_status": "money_statement_status",
 	},
+	"engagements": {
+		"list": "tasks_list", "get": "tasks_get", "add": "tasks_add", "update": "tasks_update", "delete": "tasks_delete",
+		"note": "tasks_note", "add_step": "tasks_add_step", "check": "tasks_check", "link": "tasks_link_findings",
+		"observe": "engagement_observe", "fact": "engagement_fact", "facts": "engagement_facts",
+		"record": "record_coverage", "todo": "coverage_todo", "cells": "list_coverage", "summary": "coverage_summary", "gaps": "coverage_gaps",
+		"map": "coverage_map", "resolve": "coverage_resolve", "skip": "coverage_skip",
+	},
+	// The two below are in mcpRetiredTools.
 	"tasks": {
 		"list": "tasks_list", "get": "tasks_get", "add": "tasks_add",
 		"update": "tasks_update", "note": "tasks_note", "link": "tasks_link_findings", "check": "tasks_check",
@@ -725,6 +707,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		target, ok := actions[act]
 		if !ok {
 			return mcpErr(fmt.Errorf("%s: action must be one of %s", name, strings.Join(mcpAliasActions(name), " | ")))
+		}
+		if name == "engagements" && mcpEngagementCoverageActions[act] {
+			if err := mcpEngagementArgs(args); err != nil {
+				return mcpErr(err)
+			}
 		}
 		return mcpCallToolRole(role, target, args)
 	}
@@ -1191,9 +1178,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "coverage_map":
 		return mcpCoverageMap(role, getStr)
 	case "coverage_resolve":
-		return mcpCoverageResolve(getStr, getInt)
+		return mcpCoverageResolve(args, getStr("note"))
 	case "coverage_skip":
-		return mcpCoverageSkip(getStr, getInt)
+		return mcpCoverageSkip(args, getStr("note"))
 	case "search_assets":
 		return mcpSearchAssets(role, getStr("tab"), getStr("q"), getInt("limit", 50))
 	case "list_domains":
@@ -1400,8 +1387,11 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		queueScanImport(scanImport{ScanID: id, Reason: "mcp import", IncludeInfo: info}, true)
 		return mcpText(fmt.Sprintf("queued import of %s (include_info=%v)", id, info))
 	case "sync_platform_reports":
-		results := syncPlatformReports()
-		return mcpText(mcpJSON(results))
+		go func() {
+			defer utils.RecoverPanic("submissions-sync:mcp")
+			runSubmissionsSync()
+		}()
+		return mcpText("reading the reports of all platforms now; one that no finding has a link to gets a finding")
 	case "money_import_relay":
 		return mcpMoneyImportRelay(args["payload"])
 	case "money_import_qnb_statement":
@@ -1418,6 +1408,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(map[string]any{"qnb": moneyQNBStatus(time.Now().UTC())}))
 	case "tasks_list", "tasks_get", "tasks_add", "tasks_update", "tasks_note", "tasks_link_findings", "tasks_check", "tasks_add_step", "tasks_delete":
 		return mcpTasksCallRole(role, name, args)
+	case "engagement_observe", "engagement_fact", "engagement_facts":
+		return mcpEngagementFacts(role, name, args)
 	case "report_templates":
 		return mcpReportTemplates(getStr("action"), args)
 	case "admin":

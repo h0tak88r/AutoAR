@@ -21,7 +21,7 @@ test('role navigation is restored when an admin signs in after a member', () => 
   const nav = window.DashboardBootstrapPage.applyRoleNav;
   const shown = (id) => document.getElementById(id).style.display !== 'none';
   // Every page but Money is open to members; Settings gives them the report templates only.
-  const memberPages = ['nav-assets', 'nav-cve-radar', 'nav-blind-xss', 'nav-securitylab', 'nav-tasks', 'nav-coverage',
+  const memberPages = ['nav-assets', 'nav-cve-radar', 'nav-blind-xss', 'nav-securitylab', 'nav-engagements',
     'nav-monitor', 'nav-settings', 'nav-mobile'];
   nav({ role: 'member' });
   memberPages.forEach((id) => assert.ok(shown(id), `${id} hidden from a member`));

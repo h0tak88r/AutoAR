@@ -60,7 +60,7 @@ func TestEngagementStepUpdateAndMove(t *testing.T) {
 		t.Fatalf("order after move: %s, %s", steps[0].ID, steps[1].ID)
 	}
 
-	// The Tasks board saves the whole checklist without the new fields: they stay.
+	// A client that saves the whole checklist without the new fields: they stay.
 	plain := make([]map[string]any, 0, len(steps))
 	for _, s := range steps {
 		plain = append(plain, map[string]any{"id": s.ID, "text": s.Text, "done": s.Done})

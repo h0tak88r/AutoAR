@@ -6,7 +6,7 @@
  // bare `hidden` attribute does not.
  // Member-restricted view: Money Management. Members see every other page and use
 // every feature on it — scans (they stop, edit and delete any), Findings, Assets,
-// CVE Radar, Monitor, Tasks, Coverage, Blind XSS (captured cookies and storage
+// CVE Radar, Monitor, Engagements, Blind XSS (captured cookies and storage
 // masked) and the AI agent. An admin's private scans, and everything that came
 // from them, never reach a member. Of Settings a member gets the report templates
 // and nothing else (renderSettings); stored keys and platform logins stay the admin's.

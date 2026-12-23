@@ -151,13 +151,13 @@ type searchPlan struct {
 	// terms[i]. Empty is the common case and the fast one: the term's
 	// predicate is then the indexable findings half alone.
 	triageHits [][]string
-	// sharedHits[i] holds the findings shared with somebody whose name contains terms[i].
+	// sharedHits[i] holds the findings shared with or reported by somebody whose name contains terms[i].
 	// Few findings are shared, so this is looked up like the reviews.
 	sharedHits [][]int64
 }
 
 // resolveSearchPlan looks up, for each search term, the AI reviews whose own
-// text contains it and the findings shared with somebody of that name. One scan
+// text contains it and the findings shared with or reported by somebody of that name. One scan
 // of the small ai_triage table per term, which its own trigram index reduces to
 // a lookup.
 //
@@ -186,14 +186,14 @@ func resolveSearchPlan(c triageConn, q string) (searchPlan, error) {
 		}
 		p.triageHits[i] = ids
 		var shared []int64
-		if err := c.query(`SELECT finding_id FROM finding_collab WHERE EXISTS (
+		if err := c.query(`SELECT finding_id FROM finding_collab WHERE LOWER(reporter) LIKE ? ESCAPE '!' OR EXISTS (
 				SELECT 1 FROM json_array_elements(CAST(NULLIF(collaborators, '') AS json)) p WHERE LOWER(p->>'name') LIKE ? ESCAPE '!')`,
 			func(r rowScanner) error {
 				var id int64
 				err := r.Scan(&id)
 				shared = append(shared, id)
 				return err
-			}, "%"+likeEscape(term)+"%"); err != nil {
+			}, "%"+likeEscape(term)+"%", "%"+likeEscape(term)+"%"); err != nil {
 			return searchPlan{}, err
 		}
 		p.sharedHits[i] = shared

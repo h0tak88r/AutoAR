@@ -244,7 +244,12 @@ func TestHuntStateFromEveryPlace(t *testing.T) {
 			mcp("set_finding_label", map[string]any{"id": ids[2], "status": "discovered", "verdict": "needs_more_impact"})
 		}, "confirmed/accepted", "ignored/none"},
 		{func() { huntSetStage(t, ids[2], "not_reviewed") }, "confirmed/accepted", "pending/none"},
-		{func() { syncReportCollab(ids[2], platformReport{State: "duplicate"}) }, "confirmed/accepted", "pending/duplicate"},
+		{func() {
+			duplicate := "duplicate"
+			if _, err := db.SetFindingCollab(ids[2], db.FindingCollabPatch{PlatformStatus: &duplicate}, "platform"); err != nil {
+				t.Fatal(err)
+			}
+		}, "confirmed/accepted", "pending/duplicate"},
 	} {
 		step.say()
 		huntSync(t)
@@ -412,16 +417,23 @@ func TestHuntStateTheFirstTime(t *testing.T) {
 	huntWantPage(t, e, 2, "false_positive/none")
 }
 
+// huntPlatformSays is a sync in which a platform has our report in that state.
+func huntPlatformSays(t *testing.T, state string) {
+	t.Helper()
+	_, err := db.UpsertPlatformSubmissions([]db.PlatformSubmission{{Platform: "h1", ReportID: "7700", Title: "IDOR on invoices", State: state, Severity: "medium", URL: "https://hackerone.com/reports/7700"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	submissionsTell(nil)
+}
+
 // huntReportedElsewhere is a finding AutoAR has from a report on a platform.
 func huntReportedElsewhere(t *testing.T, at string) int64 {
 	t.Helper()
-	r := platformReport{Platform: "h1", ReportID: at, Title: "IDOR on invoices", State: "new", Status: "submitted", Severity: "medium"}
-	if _, err := upsertPlatformReport(r); err != nil {
-		t.Fatal(err)
-	}
-	f, err := db.GetFindingByFKey(r.fkey())
-	if err != nil {
-		t.Fatal(err)
+	huntPlatformSays(t, "new")
+	f, err := db.GetFindingByFKey("h1:report:7700")
+	if err != nil || f == nil {
+		t.Fatal(f, err)
 	}
 	host := "app.acme.example"
 	if err := db.UpdateFindingFields(f.ID, db.FindingEdit{Host: &host, MatchedAt: &at}); err != nil {
@@ -440,14 +452,12 @@ func TestHuntStateOfMergedFindings(t *testing.T) {
 	if ids := huntCopied(t); ids[1] != id || ids[2] != id || len(ids) != 2 {
 		t.Fatalf("findings = %v, want 1 and 2 behind %d", ids, id)
 	}
-	for _, answer := range []struct{ state, status, want string }{
-		{"new", "submitted", "confirmed/submitted"},
-		{"triaged", "submitted", "confirmed/accepted"},
-		{"duplicate", "dup", "confirmed/duplicate"},
+	for _, answer := range []struct{ state, want string }{
+		{"new", "confirmed/submitted"},
+		{"triaged", "confirmed/accepted"},
+		{"duplicate", "confirmed/duplicate"},
 	} {
-		if _, err := upsertPlatformReport(platformReport{Platform: "h1", ReportID: at, Title: "IDOR on invoices", State: answer.state, Status: answer.status}); err != nil {
-			t.Fatal(err)
-		}
+		huntPlatformSays(t, answer.state)
 		huntSync(t)
 		huntWantPage(t, e, 1, answer.want)
 		huntWantPage(t, e, 2, answer.want)

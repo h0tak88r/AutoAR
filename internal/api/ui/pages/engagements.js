@@ -1,27 +1,28 @@
-// Coverage Map: every engagement as a row of a database, like a Notion
-// table. A row is a program you work or that agents tested: its Tasks card
-// (status, priority, steps, notes, findings) joined with what the coverage
-// map holds for it (GET /api/engagements).
+// Engagements: one per program you hunt, as a row of a database, like a Notion
+// table. A row is its card (status, priority, steps, notes, findings) joined
+// with the tests the agents recorded on the program and with what was seen and
+// proven there (GET /api/engagements).
 //
-//   Views     Active, All, Needs you (blocked tests), By platform, Board, and
-//             any view you save (filters, sort, grouping, layout), kept in
-//             this browser
+//   Views     Active, All, Needs you (blocked tests), By platform, Board, any
+//             view you save (filters, sort, grouping, layout), kept in this
+//             browser, and To-dos: the cards that belong to no program
 //   Cells     status, priority and due date are edited in place; the
 //             Properties menu shows and hides columns
 //   Blocked   every blocked test says what it waits on (a second account, a
 //             WAF, 2FA…): the Blocked on column counts them
 //   Open      a row opens as a page in a side panel: its fields, what needs
-//             you, the steps table (status, priority, who, note, findings per
-//             step) with the agents' tests under it, notes, hosts, findings
+//             you, observations (noticed, not proven yet), facts (proven by a
+//             request), findings, the steps table with the agents' tests under
+//             it, notes and hosts
 //
-// An agent continues an engagement from its id: MCP tasks action=get returns
-// the card, the steps and the coverage still open.
+// An agent works an engagement over MCP with the engagements tool; action=get
+// returns all of this from its id.
 //
 // The list is light: each row carries a summary of its card (counts in place
 // of the steps, notes and findings). Opening a row loads its whole card
-// (GET /api/engagements/card) and its coverage map, once; a refresh reloads
-// them only when the row's summary says they changed. Search, filters,
-// sorting and grouping run in the browser on the summaries.
+// (GET /api/engagements/card), its tests and its observations and facts, once;
+// a refresh reloads them only when the row's summary says they changed.
+// Search, filters, sorting and grouping run in the browser on the summaries.
 (() => {
   const RESULT_LABELS = {
     finding: 'Finding', clean: 'Clean', partial: 'In progress', retry: 'To retry', blocked: 'Blocked', skipped: "Won't do", untested: 'Not tested',
@@ -35,6 +36,7 @@
     h1: 'HackerOne', ywh: 'YesWeHack', bc: 'Bugcrowd', it: 'Intigriti', sa: 'bugbounty.sa', cantina: 'Cantina', bizone: 'BI.ZONE',
     ha: 'HackAdvisor', private: 'Private', other: 'Other', manual: 'Imported',
   };
+  const CARD_PLATFORMS = ['h1', 'ywh', 'bc', 'it', 'sa', 'bizone', 'private', 'other']; // those a card may have
   const STATUSES = { not_started: 'Not started', in_progress: 'In progress', on_hold: 'On hold', done: 'Done' };
   const PRIORITIES = { high: 'High', normal: 'Normal', low: 'Low' };
   const STEP_STATUSES = { todo: 'To do', doing: 'Doing', blocked: 'Blocked', done: 'Done' };
@@ -63,6 +65,7 @@
     { key: 'tags', label: 'Tags', width: 170, hidden: true },
     { key: 'updated', label: 'Updated', width: 104 },
   ];
+  const TODO_COLUMNS = ['status', 'priority', 'progress', 'findings', 'due', 'tags', 'updated'];
   const NAME_WIDTH = 280;
   // Built-in views. A view is a filter, a sort, a grouping and a layout.
   const VIEWS = [
@@ -71,6 +74,7 @@
     { id: 'needs', name: 'Needs you', status: 'open', needs: true, sort: { key: 'blocked', dir: 'desc' } },
     { id: 'platform', name: 'By platform', status: 'open', group: 'platform', sort: { key: 'updated', dir: 'desc' } },
     { id: 'board', name: 'Board', status: 'all', layout: 'board', sort: { key: 'updated', dir: 'desc' } },
+    { id: 'todos', name: 'To-dos', status: 'open', todos: true, sort: { key: 'updated', dir: 'desc' } },
   ];
   const LIST_ROWS = 150;
   const DETAIL_CLAMP = 240;
@@ -80,9 +84,10 @@
 
   const state = {
     rows: [], loaded: false, loading: false, error: '',
-    view: 'active', q: '', platform: 'all', status: 'open', needs: false, sort: { key: 'updated', dir: 'desc' }, group: '', layout: 'table',
+    view: 'active', q: '', platform: 'all', status: 'open', needs: false, todos: false, sort: { key: 'updated', dir: 'desc' }, group: '', layout: 'table',
     cols: null, saved: [], menu: '', peek: '', sections: new Set(), testFilter: {},
     maps: {}, mapErr: {}, mapAt: {}, more: new Set(),
+    facts: {}, factsErr: {}, factsAt: {}, // observations and facts by row
     cards: {}, cardErr: {}, // whole cards by id, loaded when a row is opened
     live: true, timer: null, seq: 0, focusKey: '', drag: null,
     hunts: false, // this server has a hunt engine
@@ -90,7 +95,7 @@
 
   const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const icon = (name, size) => (typeof window.uiIcon === 'function' ? window.uiIcon(name, size || 13) : '');
-  const root = () => document.getElementById('view-coverage');
+  const root = () => document.getElementById('view-engagements');
   const toast = (msg, kind) => { if (window.showToast) window.showToast(kind || 'success', msg); };
   const store = {
     get(k, d) { try { const v = window.localStorage && window.localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (_) { return d; } },
@@ -104,6 +109,9 @@
     for (const r of HOST_ORDER) if (cells.some((c) => c.result === r)) return r;
     return 'clean';
   }
+
+  // isTodo: a card that belongs to no program (a plain to-do), not an engagement.
+  const isTodo = (row) => !!(row && row.card && row.card.kind === 'task');
 
   // testedCounts reads a row's coverage: done (clean or finding), open (in
   // progress or to retry), blocked and won't-do tests.
@@ -152,7 +160,7 @@
   // summary, so the row's counts follow the edit without reloading the list.
   function summaryOf(card) {
     return {
-      id: card.id, name: card.name, platform: card.platform, program_url: card.program_url || '', status: card.status,
+      id: card.id, kind: card.kind, name: card.name, platform: card.platform, program_url: card.program_url || '', status: card.status,
       priority: card.priority, tags: card.tags || [], start_date: card.start_date || '', due_date: card.due_date || '',
       updated_at: card.updated_at, checklist_done: checklistCounts(card).done, checklist_total: (card.checklist || []).length,
       notes: notesCount(card), findings_count: findingsCount(card),
@@ -160,9 +168,10 @@
   }
 
   function filterRows(rows, f) {
-    const o = { q: '', platform: 'all', status: 'open', needs: false, ...(f || {}) };
+    const o = { q: '', platform: 'all', status: 'open', needs: false, todos: false, ...(f || {}) };
     const needle = String(o.q || '').trim().toLowerCase();
     return (rows || []).filter((r) => {
+      if (isTodo(r) !== !!o.todos) return false;
       const st = statusOf(r);
       if (o.status === 'open' && st === 'done') return false;
       if (o.status !== 'open' && o.status !== 'all' && st !== o.status) return false;
@@ -226,19 +235,57 @@
     return out;
   }
 
-  // removeText is the confirm dialog for removing an engagement: what goes and
-  // what stays.
+  // mapPlatform turns a programs-list platform into the one a card has.
+  function mapPlatform(p) {
+    const v = String(p || '').toLowerCase();
+    const long = { hackerone: 'h1', bugcrowd: 'bc', intigriti: 'it', yeswehack: 'ywh' }[v] || v;
+    return CARD_PLATFORMS.includes(long) ? long : 'other';
+  }
+
+  // cardOnProgram finds the engagement a program already has, from the
+  // program's page address.
+  function cardOnProgram(rows, platform, url) {
+    const handle = String(url || '').replace(/[?#].*$/, '').replace(/\/+$/, '').split('/').pop().toLowerCase();
+    if (!handle) return null;
+    return (rows || []).find((x) => x.card && !isTodo(x) && x.platform === platform && String(x.program || '').toLowerCase() === handle) || null;
+  }
+
+  // A note, an observation or a fact is plain text: URLs become links and
+  // "#123" links finding 123. Each piece is escaped on its own, so it can never
+  // inject markup.
+  function noteHTML(text) {
+    const parts = String(text || '').split(/(https?:\/\/[^\s<>"']+)/g);
+    return parts.map((part, i) => {
+      if (i % 2 === 1) {
+        const href = esc(part);
+        return `<a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a>`;
+      }
+      return esc(part).replace(/(^|[\s(])#(\d{1,9})\b/g, (m, pre, id) => `${pre}<a href="/findings?id=${id}">#${id}</a>`);
+    }).join('');
+  }
+
+  // noteLink is the first http(s) link in a step note (the review queue puts
+  // the template or PoC link there), so the row can offer it as a link.
+  function noteLink(note) {
+    const m = /https?:\/\/[^\s<>"'`]+/.exec(note || '');
+    return m ? m[0].replace(/[.,;)]+$/, '') : '';
+  }
+
+  const idsOf = (text) => [...new Set(String(text || '').split(/[\s,#]+/).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+  // removeText is the confirm dialog for removing a row: what goes and what
+  // stays.
   function removeText(row) {
     const parts = [];
     const c = row.card;
-    if (c) {
-      const steps = checklistCounts(c).total;
-      const notes = notesCount(c);
-      parts.push(`its Tasks card (${steps} step${steps === 1 ? '' : 's'}, ${notes} note${notes === 1 ? '' : 's'})`);
-    }
-    if (row.cells) parts.push(`the ${row.cells} test${row.cells === 1 ? '' : 's'} the agents recorded on ${row.program}`);
-    const what = parts.length ? `This deletes ${parts.join(' and ')}.` : 'This removes it from the list.';
-    return `Remove ${row.name || row.program || row.key}?\n${what} Findings stay. This can't be undone. If an agent records a test on this program later, it shows up here again.`;
+    const known = [row.observations ? plural(row.observations, 'observation') : '', row.facts ? plural(row.facts, 'fact') : ''].filter(Boolean).join(' and ');
+    if (c) parts.push(`${plural(checklistCounts(c).total, 'step')} and ${plural(notesCount(c), 'note')}`);
+    if (row.cells) parts.push(`the ${plural(row.cells, 'test')} the agents recorded on ${row.program}`);
+    if (known && !row.program) parts.push(`its ${known}`);
+    const what = parts.length ? `This deletes ${parts.join(', and ')}.` : 'This removes it from the list.';
+    const stays = known && row.program ? `Findings stay, and so do its ${known}: they are there again if ${row.program} gets an engagement later.` : 'Findings stay.';
+    return `Remove ${row.name || row.program || row.key}?\n${what} ${stays} This can't be undone.${row.program ? ' If an agent records a test on this program later, it shows up here again.' : ''}`;
   }
 
   // agentHandoff is what you paste to an agent in another session so it picks
@@ -246,13 +293,18 @@
   function agentHandoff(row, origin) {
     const ref = row.card ? row.card.id : row.key;
     const where = [PLATFORMS[row.platform] || row.platform, row.program].filter(Boolean).join(' ');
-    const lines = [
+    const lines = isTodo(row) ? [
+      `Work the AutoAR to-do "${row.name}". Id: ${ref}`,
+      `1. Read it over the AutoAR MCP: engagements action=get id=${ref} (steps, notes, findings).`,
+      `2. Tick steps with engagements action=check id=${ref} item=<number>, and log progress with engagements action=note id=${ref}.`,
+    ] : [
       `Continue the AutoAR engagement "${row.name}"${where ? ` (${where})` : ''}. Engagement id: ${ref}`,
-      `1. Read it over the AutoAR MCP: tasks action=get id=${ref} (details, notes, the steps, and the coverage still open: retry, blocked, in progress, and the live hosts nobody tested).`,
-      `2. Work the open steps and the open coverage first. Record every test with coverage action=record${row.program ? ` (platform=${row.platform}, program=${row.program})` : ''}: partial when you start, then clean, finding or blocked. A blocked test needs a reason (account, second-account, mfa, waf, captcha, payment, operator, tool, other) and the rest in detail.`,
-      `3. Tick steps with tasks action=check id=${ref} item=<number>, add the steps you plan with tasks action=add_step id=${ref}, and log progress with tasks action=note id=${ref}.`,
+      `1. Read it over the AutoAR MCP: engagements action=get id=${ref} (details, facts, observations, notes, the steps, and the tests still open: retry, blocked, in progress, and the live hosts nobody tested).`,
+      `2. Work the open steps and the open tests first. Record every test with engagements action=record id=${ref}: partial when you start, then clean, finding or blocked. A blocked test needs a reason (account, second-account, mfa, waf, captcha, payment, operator, tool, other) and the rest in detail.`,
+      `3. Write down what you learn: engagements action=observe id=${ref} for what you noticed and have not proven, action=fact id=${ref} for what a request proved.`,
+      `4. Tick steps with engagements action=check id=${ref} item=<number>, add the steps you plan with action=add_step, log progress with action=note, and link the findings you file with action=link.`,
     ];
-    if (origin) lines.push(`Dashboard: ${origin}/coverage?e=${encodeURIComponent(ref)}`);
+    if (origin) lines.push(`Dashboard: ${origin}/engagements?e=${encodeURIComponent(ref)}`);
     return lines.join('\n');
   }
 
@@ -263,9 +315,10 @@
   }
   const agoISO = (iso) => (iso ? (typeof window.timeAgo === 'function' ? window.timeAgo(iso) : String(iso).slice(0, 10)) : '');
 
+  const possibleCols = () => (state.todos ? COLUMNS.filter((c) => TODO_COLUMNS.includes(c.key)) : COLUMNS);
   function visibleCols() {
     const on = state.cols || COLUMNS.filter((c) => !c.hidden).map((c) => c.key);
-    return COLUMNS.filter((c) => on.includes(c.key));
+    return possibleCols().filter((c) => on.includes(c.key));
   }
 
   // ── rendering: pieces ───────────────────────────────────────────────────
@@ -382,27 +435,28 @@
   function viewsHTML() {
     const tab = (v, custom) => `<span class="eg-vtab-wrap"><button type="button" role="tab" class="eg-vtab${state.view === v.id ? ' on' : ''}" aria-selected="${state.view === v.id}" data-eg="view" data-v="${esc(v.id)}">
       ${icon(v.layout === 'board' ? 'board' : 'table', 13)}${esc(v.name)}</button>${custom ? `<button type="button" class="eg-vdel" data-eg="del-view" data-v="${esc(v.id)}" aria-label="Delete the view ${esc(v.name)}" title="Delete this view">${icon('close', 11)}</button>` : ''}</span>`;
-    return `<div class="eg-views" role="tablist" aria-label="Views">${VIEWS.map((v) => tab(v, false)).join('')}${state.saved.map((v) => tab(v, true)).join('')}
+    return `<div class="eg-views" role="tablist" aria-label="Views">${VIEWS.filter((v) => !v.todos || state.rows.some(isTodo)).map((v) => tab(v, false)).join('')}${state.saved.map((v) => tab(v, true)).join('')}
       <button type="button" class="eg-vadd" data-eg="save-view" title="Save the current filters, sort and grouping as a view">${icon('plus', 13)} Save view</button></div>`;
   }
 
   function toolbarHTML(rows) {
-    const plats = Array.from(new Set(state.rows.map((r) => r.platform).filter(Boolean))).sort();
-    const counts = { open: 0, all: state.rows.length };
-    for (const r of state.rows) { const s = statusOf(r); counts[s] = (counts[s] || 0) + 1; if (s !== 'done') counts.open++; }
+    const all = state.rows.filter((r) => isTodo(r) === state.todos);
+    const plats = Array.from(new Set(all.map((r) => r.platform).filter(Boolean))).sort();
+    const counts = { open: 0, all: all.length };
+    for (const r of all) { const s = statusOf(r); counts[s] = (counts[s] || 0) + 1; if (s !== 'done') counts.open++; }
     const stOpts = [['open', 'Not done'], ['all', 'Any status'], ['in_progress', 'In progress'], ['not_started', 'Not started'], ['on_hold', 'On hold'], ['done', 'Done']]
       .map(([k, l]) => `<option value="${k}"${state.status === k ? ' selected' : ''}>${esc(l)} (${counts[k] || 0})</option>`).join('');
     const colMenu = state.menu === 'cols' ? `<div class="eg-menu" role="menu" aria-label="Properties">
         <div class="eg-menu-title">Properties</div>
-        ${COLUMNS.map((c) => `<label class="eg-menu-item"><input type="checkbox" data-eg-col="${c.key}"${visibleCols().some((v) => v.key === c.key) ? ' checked' : ''}> ${esc(c.label)}</label>`).join('')}
+        ${possibleCols().map((c) => `<label class="eg-menu-item"><input type="checkbox" data-eg-col="${c.key}"${visibleCols().some((v) => v.key === c.key) ? ' checked' : ''}> ${esc(c.label)}</label>`).join('')}
         <button type="button" class="eg-menu-reset" data-eg="cols-reset">Reset columns</button></div>` : '';
     return `<div class="eg-toolbar">
-      <input id="eg-q" type="search" placeholder="Search" value="${esc(state.q)}" aria-label="Search engagements">
-      <select id="eg-platform" aria-label="Platform"><option value="all">All platforms</option>${plats.map((p) => `<option value="${esc(p)}"${state.platform === p ? ' selected' : ''}>${esc(PLATFORMS[p] || p)}</option>`).join('')}</select>
+      <input id="eg-q" type="search" placeholder="Search" value="${esc(state.q)}" aria-label="Search">
+      ${state.todos ? '' : `<select id="eg-platform" aria-label="Platform"><option value="all">All platforms</option>${plats.map((p) => `<option value="${esc(p)}"${state.platform === p ? ' selected' : ''}>${esc(PLATFORMS[p] || p)}</option>`).join('')}</select>`}
       <select id="eg-status" aria-label="Status">${stOpts}</select>
-      ${state.layout === 'table' ? `<select id="eg-group" aria-label="Group by"><option value="">No grouping</option><option value="platform"${state.group === 'platform' ? ' selected' : ''}>Group by platform</option><option value="status"${state.group === 'status' ? ' selected' : ''}>Group by status</option></select>` : ''}
-      <label class="eg-needs"><input type="checkbox" id="eg-needs"${state.needs ? ' checked' : ''}> Blocked only</label>
-      <span class="eg-count">${rows.length} of ${state.rows.length}</span>
+      ${state.layout === 'table' && !state.todos ? `<select id="eg-group" aria-label="Group by"><option value="">No grouping</option><option value="platform"${state.group === 'platform' ? ' selected' : ''}>Group by platform</option><option value="status"${state.group === 'status' ? ' selected' : ''}>Group by status</option></select>` : ''}
+      ${state.todos ? '' : `<label class="eg-needs"><input type="checkbox" id="eg-needs"${state.needs ? ' checked' : ''}> Blocked only</label>`}
+      <span class="eg-count">${rows.length} of ${all.length}</span>
       <span class="eg-spacer"></span>
       ${state.layout === 'table' ? `<span class="eg-menu-wrap"><button type="button" class="btn btn-ghost btn-sm" data-eg="menu-cols" aria-expanded="${state.menu === 'cols'}">${icon('sliders', 13)} Properties</button>${colMenu}</span>` : ''}
       <label class="cv-live"><input type="checkbox" id="eg-live"${state.live ? ' checked' : ''}> Live</label>
@@ -440,19 +494,47 @@
 
   function propsHTML(r) {
     const c = fullCard(r) || r.card || null;
-    const link = c && c.program_url ? `<a href="${esc(c.program_url)}" target="_blank" rel="noopener noreferrer">${esc(c.program_url)} ${icon('external', 12)}</a>` : '';
-    const ref = c ? c.id : r.key;
+    const url = (c && c.program_url) || '';
+    const field = (name, value, placeholder, label, extra) => `<input class="eg-cellin" data-eg-field="${name}" data-key="${esc(r.key)}" value="${esc(value)}" placeholder="${placeholder}" aria-label="${label}"${extra || ''}>`;
+    const engagement = isTodo(r) ? '' : `
+      ${prop('Platform', c
+        ? `<select class="eg-cellin eg-psel" data-eg-field="platform" data-key="${esc(r.key)}" aria-label="Platform">${opts(Object.fromEntries([...new Set([...CARD_PLATFORMS, r.platform || 'other'])].map((k) => [k, PLATFORMS[k] || k])), r.platform || 'other')}</select>`
+        : `<span class="eg-pchip" data-p="${esc(r.platform)}">${esc(PLATFORMS[r.platform] || r.platform || '—')}</span>`)}
+      ${prop('Program', `${r.program ? `<code>${esc(r.program)}</code> ` : ''}${c ? field('program_url', url, 'https://hackerone.com/program', 'Program page address', ' type="url" maxlength="500"') : ''}${url ? `<a class="tk-note-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open the program page" aria-label="Open the program page">${icon('external', 12)}</a>` : ''}`)}`;
     return `<div class="eg-props">
       ${prop('Status', statusSelect(r))}
-      ${prop('Priority', prioritySelect(r))}
-      ${prop('Platform', `<span class="eg-pchip" data-p="${esc(r.platform)}">${esc(PLATFORMS[r.platform] || r.platform || '—')}</span>`)}
-      ${prop('Program', `${r.program ? `<code>${esc(r.program)}</code> ` : ''}${link}${!r.program && !link ? '<span class="eg-dim">—</span>' : ''}`)}
+      ${prop('Priority', prioritySelect(r))}${engagement}
       ${prop('Due', dateInput(r, 'due_date', c && c.due_date, 'Due date'))}
       ${prop('Started', dateInput(r, 'start_date', c && c.start_date, 'Start date'))}
-      ${prop('Tags', `<input class="eg-cellin" data-eg-field="tags" data-key="${esc(r.key)}" value="${esc(((c && c.tags) || []).join(', '))}" placeholder="Empty" aria-label="Tags, comma separated">`)}
-      ${prop('Test accounts', r.accounts ? `${r.accounts} saved <button type="button" class="eg-link" data-eg="accounts">Open</button>` : '<span class="eg-dim">None saved. Agents save the ones they make with test_accounts.</span>')}
-      ${prop('Engagement id', `<code class="eg-id">${esc(ref)}</code>`)}
+      ${prop('Tags', field('tags', ((c && c.tags) || []).join(', '), 'Empty', 'Tags, comma separated'))}
+      ${isTodo(r) ? '' : prop('Test accounts', r.accounts ? `${r.accounts} saved <button type="button" class="eg-link" data-eg="accounts">Open</button>` : '<span class="eg-dim">None saved. Agents save the ones they make with test_accounts.</span>')}
+      ${prop(isTodo(r) ? 'Id' : 'Engagement id', `<code class="eg-id">${esc(c ? c.id : r.key)}</code>`)}
     </div>`;
+  }
+
+  // factsOf is a row's observations and facts, null until they are loaded.
+  function factsOf(r) { return (r.observations || 0) + (r.facts || 0) ? state.facts[r.key] || null : []; }
+
+  // factsHTML lists the observations or the facts, the latest first.
+  function factsHTML(r, kind) {
+    const all = factsOf(r);
+    const fact = kind === 'fact';
+    const add = `<form class="eg-add" data-eg-form="fact" data-kind="${kind}" data-key="${esc(r.key)}">
+        <input name="text" maxlength="2000" placeholder="${fact ? 'Something a request proved, e.g. a member token gets 200 on GET /admin/export' : 'Something you noticed, e.g. the export takes a raw account id'}" aria-label="${fact ? 'New fact' : 'New observation'}">
+        <input name="host" class="eg-add-host" maxlength="253" placeholder="host (optional)" aria-label="Host">
+        <button type="submit" class="btn btn-ghost btn-sm">${icon('plus', 12)} Add</button></form>`;
+    if (!all) return state.factsErr[r.key] ? `<div class="cv-error">${esc(state.factsErr[r.key])}</div>` : '<div class="eg-dim eg-pad">Loading…</div>';
+    const list = all.filter((f) => f.kind === kind);
+    const lines = list.slice(0, LIST_ROWS).map((f) => {
+      const about = [f.host ? `<span class="eg-host">${esc(f.host)}</span>` : '',
+        (f.finding_ids || []).map((id) => `<a href="/findings?id=${Number(id)}">#${Number(id)}</a>`).join(' '),
+        esc(f.agent || ''), esc(ago(f.updated_at))].filter(Boolean).join(' · ');
+      return `<li class="eg-fact"><div class="eg-note-text">${noteHTML(f.text)}</div>
+        <div class="eg-fact-foot"><span class="cv-meta">${about}</span>
+          ${fact ? '' : `<button type="button" class="eg-link" data-eg="prove" data-fact="${Number(f.id)}" title="A request proved it">Make it a fact</button>`}
+          <button type="button" class="eg-x" data-eg="del-fact" data-fact="${Number(f.id)}" data-kind="${kind}" aria-label="Remove this ${kind}" title="Remove this ${kind}">${icon('close', 12)}</button></div></li>`;
+    }).join('');
+    return `${add}${lines ? `<ul class="eg-notes">${lines}</ul>` : `<div class="eg-dim eg-pad">${fact ? 'No facts yet.' : 'No observations yet.'}</div>`}${list.length > LIST_ROWS ? `<div class="eg-dim eg-pad">and ${list.length - LIST_ROWS} older</div>` : ''}`;
   }
 
   // needsHTML is what is waiting on you: the blocked tests by what they wait on.
@@ -482,11 +564,11 @@
     const fx = (it.finding_ids || []).length;
     return `<tr class="eg-step${it.done ? ' done' : ''}" draggable="true" data-item="${esc(it.id)}" data-id="${esc(c.id)}">
       <td class="eg-st-grip"><span class="eg-grip" title="Drag to reorder" aria-hidden="true">${icon('grip', 12)}</span><input type="checkbox" data-eg="tick" data-id="${esc(c.id)}" data-item="${esc(it.id)}"${it.done ? ' checked' : ''} aria-label="Done"></td>
-      <td><input class="eg-cellin eg-step-text" data-step-field="text" data-id="${esc(c.id)}" data-item="${esc(it.id)}" value="${esc(it.text)}" maxlength="300" aria-label="Step"></td>
+      <td><textarea class="eg-cellin eg-step-text" rows="1" data-step-field="text" data-id="${esc(c.id)}" data-item="${esc(it.id)}" maxlength="300" aria-label="Step">${esc(it.text)}</textarea></td>
       <td><label class="eg-schip eg-sstep" data-s="${esc(st)}"><span class="cv-sr">Step status</span><select data-step-field="status" data-id="${esc(c.id)}" data-item="${esc(it.id)}">${opts(STEP_STATUSES, st)}</select></label></td>
       <td><label class="eg-pri" data-p="${esc(it.priority || '')}"><span class="cv-sr">Step priority</span><select data-step-field="priority" data-id="${esc(c.id)}" data-item="${esc(it.id)}">${opts(PRIORITIES, it.priority || '', '—')}</select></label></td>
       <td><input class="eg-cellin" data-step-field="who" data-id="${esc(c.id)}" data-item="${esc(it.id)}" value="${esc(it.who || '')}" placeholder="—" maxlength="60" aria-label="Who works it"></td>
-      <td><input class="eg-cellin" data-step-field="note" data-id="${esc(c.id)}" data-item="${esc(it.id)}" value="${esc(it.note || '')}" placeholder="—" maxlength="300" aria-label="Note"></td>
+      <td><div class="tk-stepnote"><input class="eg-cellin" data-step-field="note" data-id="${esc(c.id)}" data-item="${esc(it.id)}" value="${esc(it.note || '')}" title="${esc(it.note || '')}" placeholder="—" maxlength="300" aria-label="Note">${noteLink(it.note) ? `<a class="tk-note-link" href="${esc(noteLink(it.note))}" target="_blank" rel="noopener noreferrer" title="Open the link in this note" aria-label="Open the link in this note">${icon('external', 12)}</a>` : ''}</div></td>
       <td><button type="button" class="eg-link" data-eg="step-findings" data-id="${esc(c.id)}" data-item="${esc(it.id)}" data-ids="${esc((it.finding_ids || []).join(', '))}" title="Link findings to this step">${fx ? `<span class="eg-fxn">${fx}</span>` : '<span class="eg-dim">+</span>'}</button></td>
       <td><button type="button" class="eg-x" data-eg="del-step" data-id="${esc(c.id)}" data-item="${esc(it.id)}" aria-label="Remove this step" title="Remove this step">${icon('close', 12)}</button></td>
     </tr>`;
@@ -539,7 +621,7 @@
         + (items.map((it) => stepRowHTML(full, it)).join('') || '<tr><td></td><td colspan="7" class="eg-dim eg-pad">No steps yet.</td></tr>');
     }
     const add = `<tr class="eg-addrow"><td></td><td colspan="7"><form class="eg-add" data-eg-form="step" data-key="${esc(r.key)}">
-        <input name="text" placeholder="New step, e.g. IDOR on /api/v2/orders with two accounts" maxlength="300" aria-label="New step">
+        <input name="text" placeholder="${isTodo(r) ? 'New step' : 'New step, e.g. IDOR on /api/v2/orders with two accounts'}" maxlength="300" aria-label="New step">
         <button type="submit" class="btn btn-ghost btn-sm">${icon('plus', 12)} Add</button></form></td></tr>`;
     let tests = '';
     if (r.program) {
@@ -565,12 +647,13 @@
   function notesHTML(r) {
     const full = fullCard(r);
     const entries = ((full && full.entries) || []).slice().sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))); // newest first
-    const list = entries.slice(0, 40).map((e) => `<li class="eg-note${e.kind === 'event' ? ' event' : ''}">
-        <div class="eg-note-text">${esc(e.text)}</div><div class="cv-meta">${esc(e.kind === 'event' ? 'AutoAR' : 'Note')} · ${esc(agoISO(e.at))}</div></li>`).join('');
+    const all = state.more.has(`notes:${r.key}`);
+    const list = entries.slice(0, all ? entries.length : 40).map((e) => `<li class="eg-note${e.kind === 'event' ? ' event' : ''}">
+        <div class="eg-note-text">${noteHTML(e.text)}</div><div class="eg-fact-foot"><span class="cv-meta">${esc(e.kind === 'event' ? 'AutoAR' : 'Note')} · ${esc(agoISO(e.at))}</span>${e.kind === 'event' ? '' : `<button type="button" class="eg-x" data-eg="del-note" data-note="${esc(e.id)}" aria-label="Delete this note" title="Delete this note">${icon('close', 12)}</button>`}</div></li>`).join('');
     return `<form class="eg-add eg-add-note" data-eg-form="note" data-key="${esc(r.key)}">
-        <textarea name="text" rows="2" maxlength="5000" placeholder="Add a note: what you tried, what to try next, who has which account…" aria-label="New note"></textarea>
+        <textarea name="text" rows="2" maxlength="5000" placeholder="Add a note: what you tried, what to try next…" aria-label="New note"></textarea>
         <button type="submit" class="btn btn-ghost btn-sm">Add note</button></form>
-      ${r.card && !full ? cardPendingHTML(r, 'the notes') : list ? `<ul class="eg-notes">${list}</ul>${entries.length > 40 ? `<div class="eg-dim eg-pad">and ${entries.length - 40} older on the Tasks board</div>` : ''}` : '<div class="eg-dim eg-pad">No notes yet.</div>'}`;
+      ${r.card && !full ? cardPendingHTML(r, 'the notes') : list ? `<ul class="eg-notes">${list}</ul>${!all && entries.length > 40 ? `<button type="button" class="cv-more" data-eg="more" data-id="notes:${esc(r.key)}">Show ${entries.length - 40} older</button>` : ''}` : '<div class="eg-dim eg-pad">No notes yet.</div>'}`;
   }
 
   function hostsHTML(r, map) {
@@ -610,13 +693,21 @@
   }
 
   function findingsHTML(r) {
-    if (r.card && !fullCard(r) && findingsCount(r.card)) return cardPendingHTML(r, 'the findings');
+    if (r.card && !fullCard(r)) return cardPendingHTML(r, 'the findings');
     const list = (fullCard(r) && fullCard(r).findings) || [];
-    if (!list.length) {
-      return `<div class="eg-dim eg-pad">No findings linked to this engagement${(r.by_result || {}).finding ? `, though the agents marked ${(r.by_result || {}).finding} test(s) as a finding` : ''}.</div>${r.program ? `<div class="eg-acts"><button type="button" class="btn btn-ghost btn-sm" data-eg="findings" data-q="${esc(r.program)}">Search Findings for ${esc(r.program)}</button></div>` : ''}`;
-    }
-    return `<ul class="eg-fx-list">${list.map((f) => `<li><span class="eg-sev" data-sev="${esc(String(f.severity || '').toLowerCase())}">${esc(f.severity || '—')}</span>
-      <span class="cv-meta">#${esc(String(f.id))}</span><span class="eg-fx-title">${esc(f.title || `#${f.id}`)}</span><span class="eg-host">${esc(f.host || '')}</span>${f.missing ? '<span class="eg-dim">(deleted)</span>' : `<span class="cv-meta">${esc(f.stage || '')}</span>`}</li>`).join('')}</ul>`;
+    const marked = (r.by_result || {}).finding || 0;
+    const lines = list.map((f) => {
+      const id = Number(f.id);
+      const about = f.missing ? '<span class="eg-fx-title eg-dim">no longer exists</span>'
+        : `<a class="eg-fx-title" href="/findings?id=${id}">${esc(f.title || `#${id}`)}</a><span class="eg-host">${esc(f.host || '')}</span><span class="cv-meta">${esc(String(f.stage || '').replace(/_/g, ' '))}</span>`;
+      return `<li>${f.missing ? '' : `<span class="eg-sev" data-sev="${esc(String(f.severity || '').toLowerCase())}">${esc(f.severity || '—')}</span>`}<span class="cv-meta">#${id}</span>${about}
+        <button type="button" class="eg-x" data-eg="unlink" data-f="${id}" aria-label="Unlink finding ${id}" title="Unlink it: the finding itself stays">${icon('close', 12)}</button></li>`;
+    }).join('');
+    return `<form class="eg-add" data-eg-form="link" data-key="${esc(r.key)}">
+        <input name="ids" placeholder="Finding numbers, e.g. 412, 415" aria-label="Findings to link">
+        <button type="submit" class="btn btn-ghost btn-sm">Link</button></form>
+      ${lines ? `<ul class="eg-fx-list">${lines}</ul>` : `<div class="eg-dim eg-pad">No findings linked yet${marked ? `, though the agents marked ${plural(marked, 'test')} as a finding` : ''}.</div>`}
+      ${r.program ? `<div class="eg-acts"><button type="button" class="btn btn-ghost btn-sm" data-eg="findings" data-q="${esc(r.program)}">Search Findings for ${esc(r.program)}</button></div>` : ''}`;
   }
 
   function peekHTML(r) {
@@ -634,22 +725,24 @@
     return `<div class="eg-peek-back" data-eg="close"></div>
       <aside class="eg-peek" tabindex="-1" role="dialog" aria-modal="false" aria-label="${esc(r.name || r.program || r.key)}" data-key="${esc(r.key)}">
         <div class="eg-peek-bar">
-          <span class="eg-crumb">Coverage Map <span aria-hidden="true">/</span> ${esc(r.name || r.program || r.key)}</span>
+          <span class="eg-crumb">Engagements <span aria-hidden="true">/</span> ${esc(r.name || r.program || r.key)}</span>
           <span class="eg-spacer"></span>
-          <button type="button" class="btn btn-primary btn-sm" data-eg="handoff" data-key="${esc(r.key)}" title="A few lines to paste to an agent in another session: it reads this engagement over MCP and continues from the steps">${icon('copy', 13)} Copy for an agent</button>
+          <button type="button" class="btn btn-primary btn-sm" data-eg="handoff" data-key="${esc(r.key)}" title="A few lines to paste to an agent in another session: it reads this over MCP and continues">${icon('copy', 13)} Copy for an agent</button>
           ${state.hunts && r.program && r.platform ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="new-hunt" data-key="${esc(r.key)}" title="Start a hunt on this program">New hunt</button>` : ''}
           <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-link" data-ref="${esc(ref)}">Copy link</button>
-          <button type="button" class="btn btn-ghost btn-sm eg-remove" data-eg="remove" data-key="${esc(r.key)}" title="Remove this engagement: its Tasks card and the tests the agents recorded on it" aria-label="Remove">${icon('trash', 13)}</button>
+          <button type="button" class="btn btn-ghost btn-sm eg-remove" data-eg="remove" data-key="${esc(r.key)}" title="Remove it" aria-label="Remove">${icon('trash', 13)}</button>
           <button type="button" class="btn btn-ghost btn-sm" data-eg="close" aria-label="Close">${icon('close', 14)}</button>
         </div>
         <div class="eg-peek-body">
           ${title}
           ${propsHTML(r)}
           ${needsHTML(r, map)}
-          ${section(r, 'work', 'Steps and tests', `${ck.total ? `${ck.done}/${ck.total} steps` : 'no steps'}${t.total ? ` · ${t.done}/${t.total} tests done` : ''}`, () => workHTML(r, map))}
+          ${isTodo(r) ? '' : section(r, 'observations', 'Observations', r.observations ? String(r.observations) : '', () => factsHTML(r, 'observation'))
+            + section(r, 'facts', 'Facts', r.facts ? String(r.facts) : '', () => factsHTML(r, 'fact'))}
+          ${section(r, 'findings', 'Findings', fx ? String(fx) : '', () => findingsHTML(r))}
+          ${section(r, 'work', isTodo(r) ? 'Steps' : 'Steps and tests', `${ck.total ? `${ck.done}/${ck.total} steps` : 'no steps'}${t.total ? ` · ${t.done}/${t.total} tests done` : ''}`, () => workHTML(r, map))}
           ${section(r, 'notes', 'Notes', notes ? String(notes) : '', () => notesHTML(r))}
           ${r.program ? section(r, 'hosts', 'Hosts', esc(hostsMeta), () => hostsHTML(r, map)) : ''}
-          ${section(r, 'findings', 'Findings', fx ? String(fx) : '', () => findingsHTML(r))}
         </div>
       </aside>`;
   }
@@ -661,16 +754,17 @@
     const focusSel = active && el.contains(active) ? focusKeyOf(active) : '';
     const scroller = el.querySelector('.eg-peek-body');
     const peekScroll = scroller ? scroller.scrollTop : 0;
-    const rows = sortRows(filterRows(state.rows, { q: state.q, platform: state.platform, status: state.status, needs: state.needs }), state.sort);
+    const rows = sortRows(filterRows(state.rows, { q: state.q, platform: state.platform, status: state.status, needs: state.needs, todos: state.todos }), state.sort);
     let body;
     if (!state.loaded) body = `<div class="empty-state"><div class="empty-title">${state.loading ? 'Loading…' : ''}</div></div>`;
     else if (!state.rows.length) {
       body = `<div class="empty-state"><div class="empty-title">No engagements yet</div>
-        <div class="empty-sub">An engagement shows up here when you add a program card on the Tasks board, or when an agent records coverage on a program through MCP.</div></div>`;
+        <div class="empty-sub">Start one with New engagement. An agent that records its tests on a program over MCP starts one too.</div></div>`;
     } else body = state.layout === 'board' ? boardHTML(rows) : tableHTML(rows);
     const peekRow = state.peek ? state.rows.find((x) => x.key === state.peek) : null;
     el.innerHTML = `<div class="cv-page${peekRow ? ' eg-peeking' : ''}">
-      <div class="eg-pagehead"><div><h2>Coverage Map</h2><div class="cv-meta">Every engagement you work or the agents tested. Click a cell to change it; open a row for its steps, the tests, notes, hosts and findings.</div></div></div>
+      <div class="eg-pagehead"><div><h2>Engagements</h2><div class="cv-meta">One per program you hunt. Open one for its observations, facts, findings, steps, tests, notes and hosts.</div></div>
+        <button type="button" class="btn btn-primary btn-sm" data-eg="new">${icon('plus', 13)} New engagement</button></div>
       ${state.error ? `<div class="cv-error">${esc(state.error)}</div>` : ''}
       ${state.loaded && state.rows.length ? viewsHTML() + toolbarHTML(rows) : ''}
       ${body}
@@ -683,6 +777,9 @@
         if (btn && btn.dataset.eg === 'more') btn.remove();
       }
     });
+    if (!(window.CSS && CSS.supports && CSS.supports('field-sizing', 'content'))) {
+      el.querySelectorAll('textarea.eg-step-text').forEach((t) => { t.style.height = `${t.scrollHeight}px`; });
+    }
     const nb = el.querySelector('.eg-peek-body');
     if (nb && peekScroll) nb.scrollTop = peekScroll;
     if (focusSel) {
@@ -710,6 +807,7 @@
     state.platform = v.platform || 'all';
     state.q = v.q || '';
     state.needs = !!v.needs;
+    state.todos = !!v.todos;
     state.sort = { ...(v.sort || { key: 'updated', dir: 'desc' }) };
     state.group = v.group || '';
     state.layout = v.layout || 'table';
@@ -724,7 +822,7 @@
     if (!name || !String(name).trim()) return;
     const v = {
       id: `v${Date.now().toString(36)}`, name: String(name).trim().slice(0, 40), status: state.status, platform: state.platform, q: state.q,
-      needs: state.needs, sort: { ...state.sort }, group: state.group, layout: state.layout,
+      needs: state.needs, todos: state.todos, sort: { ...state.sort }, group: state.group, layout: state.layout,
     };
     state.saved = [...state.saved, v];
     store.set(STORE.views, state.saved);
@@ -764,13 +862,17 @@
     await refreshOpen();
   }
 
+  const factsStamp = (r) => `${r.facts_at || 0}/${r.observations || 0}/${r.facts || 0}`;
+
   // staleParts says what an open row needs loaded: its whole card when it has
-  // none or the summary is newer, its coverage map when the coverage changed.
+  // none or the summary is newer, its coverage map when the coverage changed,
+  // its observations and facts when their count or date did.
   function staleParts(r) {
     const full = fullCard(r);
     return {
       card: !!r.card && (!full || full.updated_at !== r.card.updated_at),
       map: !!r.program && (!state.maps[r.key] || state.mapAt[r.key] !== r.coverage_at),
+      facts: !factsOf(r) || (!!factsOf(r).length && state.factsAt[r.key] !== factsStamp(r)),
     };
   }
 
@@ -782,6 +884,7 @@
     const jobs = [];
     if (st.card) jobs.push(loadCard(r.card.id));
     if (st.map) jobs.push(loadMap(r.key));
+    if (st.facts) jobs.push(loadFacts(r));
     if (!jobs.length) return;
     await Promise.all(jobs);
     render();
@@ -807,9 +910,24 @@
     }
   }
 
+  async function loadFacts(r) {
+    const stamp = factsStamp(r);
+    try {
+      const d = await window.apiFetch(`/api/engagements/facts?id=${encodeURIComponent(refOf(r))}`);
+      state.facts[r.key] = (d && d.facts) || []; state.factsAt[r.key] = stamp; delete state.factsErr[r.key];
+    } catch (e) {
+      state.factsErr[r.key] = (e && e.message) || 'Could not load the observations and facts';
+    }
+  }
+
+  // refOf names the engagement to the server: its card, or the program before
+  // there is one.
+  function refOf(r) { return r.card ? r.card.id : r.key; }
+
   function openPeek(key) {
     state.peek = key;
-    for (const s of DEFAULT_SECTIONS) state.sections.add(`${key}:${s}`);
+    const row = state.rows.find((x) => x.key === key) || {};
+    for (const s of [...DEFAULT_SECTIONS, ...(row.observations ? ['observations'] : []), ...(row.facts ? ['facts'] : [])]) state.sections.add(`${key}:${s}`);
     render();
     const p = root() && root().querySelector('.eg-peek');
     if (p && p.focus) p.focus();
@@ -833,7 +951,7 @@
   function schedule() {
     clearTimeout(state.timer);
     state.timer = setTimeout(async () => {
-      if (window.state && window.state.view !== 'coverage') return; // left the page: stop
+      if (window.state && window.state.view !== 'engagements') return; // left the page: stop
       if (state.live && !document.hidden && !busy()) await loadRows(true);
       schedule();
     }, LIVE_MS);
@@ -858,10 +976,11 @@
     if (!res || !res.id) return '';
     if (res.card) state.cards[res.id] = res.card;
     const newKey = res.id;
-    for (const s of ['needs', 'work', 'notes', 'hosts', 'findings']) {
+    for (const s of ['needs', 'observations', 'facts', 'findings', 'work', 'notes', 'hosts']) {
       if (state.sections.has(`${r.key}:${s}`)) state.sections.add(`${newKey}:${s}`);
     }
     if (state.maps[r.key]) { state.maps[newKey] = state.maps[r.key]; state.mapAt[newKey] = state.mapAt[r.key]; }
+    if (state.facts[r.key]) { state.facts[newKey] = state.facts[r.key]; state.factsAt[newKey] = state.factsAt[r.key]; }
     if (state.testFilter[r.key]) state.testFilter[newKey] = state.testFilter[r.key];
     if (state.peek === r.key) state.peek = newKey;
     r.key = newKey;
@@ -896,7 +1015,106 @@
     if (field === 'tags') v = String(value || '').split(',').map((t) => t.trim()).filter(Boolean);
     const res = await post(`/api/tasks/${encodeURIComponent(id)}`, { [field]: v }, 'Saved');
     if (res && res.task) applyCard(res.task);
+    if (res && (field === 'platform' || field === 'program_url')) { await loadRows(true); return; } // it may be on another program now
     render();
+  }
+
+  // setFindings saves which findings are linked to the row.
+  async function setFindings(r, change) {
+    const id = await cardFor(r);
+    if (!id) return false;
+    const have = (state.cards[id] && state.cards[id].finding_ids) || [];
+    const res = await post(`/api/tasks/${encodeURIComponent(id)}`, { finding_ids: change(have) }, 'Saved');
+    if (res && res.task) applyCard(res.task);
+    render();
+    return !!res;
+  }
+
+  // ── new engagement ──────────────────────────────────────────────────────
+
+  // The dialog lies outside the page's element: a refresh redraws that one.
+  function openNew() {
+    const back = document.activeElement;
+    const layer = document.createElement('div');
+    layer.innerHTML = `
+      <div class="tk-backdrop" data-close></div>
+      <form class="tk-dialog" role="dialog" aria-modal="true" aria-labelledby="eg-new-title">
+        <h2 id="eg-new-title">New engagement</h2>
+        <label>Program
+          <span class="tk-suggest-wrap">
+            <input name="name" required maxlength="120" class="form-control premium-input" placeholder="Start typing a program name" autocomplete="off"
+              role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="eg-suggest">
+            <span class="tk-suggest" id="eg-suggest" role="listbox" hidden></span>
+          </span>
+        </label>
+        <div class="tk-fields">
+          <label>Platform<select name="platform" class="form-control premium-input">${opts(Object.fromEntries(CARD_PLATFORMS.map((k) => [k, PLATFORMS[k]])), 'h1')}</select></label>
+          <label>Status<select name="status" class="form-control premium-input">${opts(STATUSES, 'not_started')}</select></label>
+          <label>Priority<select name="priority" class="form-control premium-input">${opts(PRIORITIES, 'normal')}</select></label>
+          <label>Due<input name="due_date" type="date" class="form-control premium-input tk-due-empty"></label>
+        </div>
+        <label>Program URL<input name="program_url" type="url" class="form-control premium-input" placeholder="https://hackerone.com/program"></label>
+        <div class="tk-dialog-actions">
+          <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">Create</button>
+        </div>
+      </form>`;
+    document.body.appendChild(layer);
+    const due = layer.querySelector('[name="due_date"]');
+    due.addEventListener('input', () => due.classList.toggle('tk-due-empty', !due.value));
+    const form = layer.querySelector('form');
+    const f = form.elements;
+    const close = () => { layer.remove(); if (back && back.isConnected) back.focus(); };
+    layer.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
+    layer.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
+    f.name.addEventListener('input', () => suggest(form, layer.querySelector('.tk-suggest')));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const url = f.program_url.value.trim();
+      const have = cardOnProgram(state.rows, f.platform.value, url);
+      if (have) { close(); toast(`${have.name} is already here`); openPeek(have.key); return; }
+      const body = { kind: 'engagement', name: f.name.value, platform: f.platform.value, status: f.status.value, priority: f.priority.value };
+      if (f.due_date.value) body.due_date = f.due_date.value;
+      if (url) body.program_url = url;
+      const res = await post('/api/tasks', body);
+      if (!res || !res.task) return;
+      close();
+      state.cards[res.task.id] = res.task;
+      await loadRows(true);
+      openPeek(res.task.id);
+    });
+    f.name.focus();
+  }
+
+  // suggest offers the programs of your platforms while you type.
+  let suggestTimer = null;
+  let suggestSeq = 0;
+  function suggest(form, box) {
+    const input = form.elements.name;
+    const q = input.value.trim();
+    const seq = ++suggestSeq;
+    const show = (on) => { box.hidden = !on; input.setAttribute('aria-expanded', String(on)); };
+    clearTimeout(suggestTimer);
+    if (q.length < 2) { show(false); return; }
+    suggestTimer = setTimeout(async () => {
+      let programs = [];
+      try { programs = (await window.apiFetch(`/api/tasks/programs?q=${encodeURIComponent(q)}`)).programs || []; } catch (e) { programs = []; }
+      if (seq !== suggestSeq) return;
+      if (!programs.length) { show(false); return; }
+      box.innerHTML = programs.map((p, i) => `<button type="button" role="option" class="tk-suggest-item" data-i="${i}">
+        <span>${esc(p.name)}</span><span class="tk-muted">${esc(PLATFORMS[mapPlatform(p.platform)])}</span></button>`).join('');
+      show(true);
+      box.onclick = (e) => {
+        const b = e.target.closest('[data-i]');
+        if (!b) return;
+        const p = programs[Number(b.dataset.i)];
+        input.value = p.name;
+        form.elements.platform.value = mapPlatform(p.platform);
+        if (p.url) form.elements.program_url.value = p.url;
+        show(false);
+        form.elements.status.focus();
+      };
+    }, 200);
   }
 
   async function setStep(id, item, field, value) {
@@ -931,7 +1149,7 @@
         return;
       }
       // Enter in a cell saves it (change fires) and leaves the cell.
-      if (e.key === 'Enter' && e.target.matches && e.target.matches('input.eg-cellin, input.eg-ptitle')) { e.preventDefault(); e.target.blur(); }
+      if (e.key === 'Enter' && e.target.matches && e.target.matches('input.eg-cellin, input.eg-ptitle, textarea.eg-step-text')) { e.preventDefault(); e.target.blur(); }
     });
     el.addEventListener('change', async (e) => {
       const t = e.target;
@@ -943,7 +1161,9 @@
       if (t.dataset.egCol) {
         const on = new Set(visibleCols().map((c) => c.key));
         if (t.checked) on.add(t.dataset.egCol); else on.delete(t.dataset.egCol);
-        state.cols = COLUMNS.map((c) => c.key).filter((k) => on.has(k));
+        const here = possibleCols();
+        const kept = new Set((state.cols || COLUMNS.filter((c) => !c.hidden).map((c) => c.key)).filter((k) => !here.some((c) => c.key === k)));
+        state.cols = COLUMNS.map((c) => c.key).filter((k) => on.has(k) || kept.has(k));
         store.set(STORE.cols, state.cols);
         render();
         return;
@@ -983,6 +1203,11 @@
         if (ok) { delete state.mapAt[r.key]; await loadRows(true); } // reload its map even if the counts did not move
         return;
       }
+      if (kind === 'link') {
+        const ids = idsOf(f.get('ids'));
+        if (ids.length) await setFindings(r, (have) => [...new Set([...have, ...ids])]);
+        return;
+      }
       const text = String(f.get('text') || '').trim();
       if (!text) return;
       const id = await cardFor(r);
@@ -990,6 +1215,17 @@
       if (kind === 'step') {
         const res = await post('/api/engagements/step', { id, text });
         if (res && res.card) { applyCard(res.card); render(); const inp = root() && root().querySelector('[data-eg-form="step"] input'); if (inp) inp.focus(); }
+        return;
+      }
+      if (kind === 'fact') {
+        const what = form.dataset.kind;
+        const res = await post('/api/engagements/fact', { id, kind: what, text, host: f.get('host') });
+        if (!res) return;
+        if (!res.new) toast(res.fact.kind === what ? 'It is already here' : 'It is already here as a fact');
+        document.activeElement.blur();
+        await loadRows(true);
+        const inp = root() && root().querySelector(`[data-eg-form="fact"][data-kind="${what}"] input`);
+        if (inp) inp.focus();
         return;
       }
       if (await post(`/api/tasks/${encodeURIComponent(id)}/notes`, { text }, 'Note added')) await loadRows(true);
@@ -1021,7 +1257,27 @@
         }
         case 'menu-cols': state.menu = state.menu === 'cols' ? '' : 'cols'; render(); break;
         case 'cols-reset': state.cols = null; store.set(STORE.cols, null); render(); break;
-        case 'refresh': state.maps = {}; state.mapAt = {}; state.cards = {}; await loadRows(); break;
+        case 'refresh': state.maps = {}; state.mapAt = {}; state.cards = {}; state.factsAt = {}; await loadRows(); break;
+        case 'new': openNew(); break;
+        case 'prove':
+          if (await post('/api/engagements/fact/update', { id: refOf(r), fact: Number(a.dataset.fact), kind: 'fact' })) {
+            state.sections.add(`${r.key}:facts`);
+            await loadRows(true);
+          }
+          break;
+        case 'del-fact': {
+          const ok = typeof window.uiConfirm === 'function' ? await window.uiConfirm(`Remove this ${a.dataset.kind}? This can't be undone.`, { confirmLabel: 'Remove', danger: true }) : false;
+          if (ok && await post('/api/engagements/fact/delete', { id: refOf(r), fact: Number(a.dataset.fact) })) await loadRows(true);
+          break;
+        }
+        case 'del-note': {
+          const ok = typeof window.uiConfirm === 'function' ? await window.uiConfirm("Delete this note? This can't be undone.", { confirmLabel: 'Delete', danger: true }) : false;
+          if (!ok) return;
+          const res = await post(`/api/tasks/${encodeURIComponent(r.card.id)}/notes/${encodeURIComponent(a.dataset.note)}/delete`, {});
+          if (res && res.task) { applyCard(res.task); render(); }
+          break;
+        }
+        case 'unlink': await setFindings(r, (have) => have.filter((id) => id !== Number(a.dataset.f))); break;
         case 'test-filter': state.testFilter[a.dataset.key] = a.dataset.f; render(); break;
         case 'more': {
           const id = a.dataset.id;
@@ -1030,7 +1286,7 @@
           break;
         }
         case 'handoff': if (r) await copy(agentHandoff(r, location.origin), 'Copied: paste it to the agent'); break;
-        case 'copy-link': await copy(`${location.origin}/coverage?e=${encodeURIComponent(a.dataset.ref)}`, 'Link copied'); break;
+        case 'copy-link': await copy(`${location.origin}/engagements?e=${encodeURIComponent(a.dataset.ref)}`, 'Link copied'); break;
         case 'accounts': window.TestAccountsPage.open(r.platform, r.program); break;
         case 'remove': {
           if (!r) return;
@@ -1060,8 +1316,7 @@
             ? await window.uiPrompt('Findings for this step', { label: 'Finding ids, comma separated', placeholder: 'e.g. 412, 415', okLabel: 'Save', value: a.dataset.ids || '' })
             : null;
           if (v === null) return;
-          const ids = String(v).split(/[\s,]+/).map((x) => parseInt(x.replace(/^#/, ''), 10)).filter((n) => n > 0);
-          await setStep(a.dataset.id, a.dataset.item, 'finding_ids', ids);
+          await setStep(a.dataset.id, a.dataset.item, 'finding_ids', idsOf(v));
           break;
         }
         case 'resolve': {
@@ -1095,7 +1350,7 @@
       const stepEl = e.target.closest && e.target.closest('tr.eg-step');
       if (cardEl) state.drag = { kind: 'row', key: cardEl.dataset.key };
       else if (stepEl) {
-        if (/INPUT|SELECT|BUTTON/.test(e.target.tagName)) { e.preventDefault(); return; }
+        if (/INPUT|SELECT|BUTTON|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); return; }
         state.drag = { kind: 'step', id: stepEl.dataset.id, item: stepEl.dataset.item };
       } else return;
       if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', state.drag.key || state.drag.item); } catch (_) { /* old browsers */ } }
@@ -1132,15 +1387,15 @@
     });
   }
 
-  // open(platform, program) shows one program's engagement, e.g. from a Tasks card.
+  // open(platform, program) shows one program's engagement.
   async function open(platform, program) {
     state.focusKey = `${platform || ''}|${String(program || '').toLowerCase()}`;
     const hit = state.rows.find((r) => r.platform === platform && String(r.program || '').toLowerCase() === String(program || '').toLowerCase());
     if (hit) state.focusKey = hit.key;
-    if (window.navigateTo) window.navigateTo('coverage');
+    if (window.navigateTo) window.navigateTo('engagements');
   }
 
-  async function loadCoveragePage() {
+  async function loadEngagementsPage() {
     const el = root();
     if (!el) return;
     if (!el.dataset.egWired) {
@@ -1160,10 +1415,10 @@
     schedule();
   }
 
-  window.loadCoveragePage = loadCoveragePage;
-  window.CoveragePage = {
-    loadCoveragePage, open, stateOf, testedCounts, blockedOf, checklistCounts, statusOf, filterRows, sortRows, groupRows, cellsOf,
-    agentHandoff, removeText, rowHTML, tableHTML, boardHTML, peekHTML, workHTML, needsHTML, summaryOf, staleParts, applyView,
+  window.loadEngagementsPage = loadEngagementsPage;
+  window.EngagementsPage = {
+    loadEngagementsPage, open, stateOf, testedCounts, blockedOf, checklistCounts, statusOf, filterRows, sortRows, groupRows, cellsOf,
+    agentHandoff, removeText, mapPlatform, cardOnProgram, noteHTML, noteLink, factsHTML, findingsHTML, notesHTML, isTodo, rowHTML, tableHTML, boardHTML, peekHTML, workHTML, needsHTML, summaryOf, staleParts, applyView,
     REASONS, COLUMNS, VIEWS,
     _state: state,
   };

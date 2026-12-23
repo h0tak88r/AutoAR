@@ -127,7 +127,7 @@
   }
 
   // Members' agent has the platform tools a member may use and no shell.
-  const MEMBER_SUB = 'Drives the platform tools you can use (findings, scans, programs, CVEs, coverage, tasks), reads skill guides and can post to Discord. No shell in your chats. Your chats are private to you; every turn is saved.';
+  const MEMBER_SUB = 'Drives the platform tools you can use (findings, scans, programs, CVEs, engagements), reads skill guides and can post to Discord. No shell in your chats. Your chats are private to you; every turn is saved.';
 
   // exportName mirrors the server's download name when the header is missing.
   function exportName(id, ext) {

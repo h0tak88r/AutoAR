@@ -51,8 +51,8 @@ func TestEngagementsJoinCardsAndCoverage(t *testing.T) {
 	}
 	r := engagementsRouter("admin")
 	rows := engagementList(t, r)
-	if len(rows) != 2 {
-		t.Fatalf("%d rows, want 2 (plain to-do tasks are not engagements): %v", len(rows), rows)
+	if len(rows) != 3 {
+		t.Fatalf("%d rows, want acme, beta and the to-do: %v", len(rows), rows)
 	}
 	byKey := map[string]map[string]any{}
 	for _, row := range rows {
@@ -67,6 +67,19 @@ func TestEngagementsJoinCardsAndCoverage(t *testing.T) {
 		t.Fatalf("beta row: %v", b)
 	}
 
+	kinds := map[any]int{}
+	for _, row := range rows {
+		if c, ok := row["card"].(map[string]any); ok {
+			kinds[c["kind"]]++
+			if c["kind"] == "task" && (row["program"] != nil || row["name"] != todo) {
+				t.Fatalf("a to-do belongs to no program: %v", row)
+			}
+		}
+	}
+	if kinds["task"] != 1 || kinds["engagement"] != 1 {
+		t.Fatalf("kinds of the cards: %v", kinds)
+	}
+
 	// Adding a step to acme makes its card, tied to the program, once.
 	for i := 0; i < 2; i++ {
 		code, out := coverageDo(t, r, http.MethodPost, "/api/engagements/card", map[string]any{"platform": "h1", "program": "acme"})
@@ -75,8 +88,8 @@ func TestEngagementsJoinCardsAndCoverage(t *testing.T) {
 		}
 	}
 	rows = engagementList(t, r)
-	if len(rows) != 2 {
-		t.Fatalf("%d rows after the card was made, want 2", len(rows))
+	if len(rows) != 3 {
+		t.Fatalf("%d rows after the card was made, want 3", len(rows))
 	}
 	var id string
 	for _, row := range rows {
@@ -129,7 +142,7 @@ func TestEngagementsJoinCardsAndCoverage(t *testing.T) {
 // An agent in another session continues an engagement from its id: get
 // returns the card, its checklist and the coverage still open; add_step,
 // note and check take the id or platform|program.
-func TestMCPTasksContinueAnEngagement(t *testing.T) {
+func TestMCPContinueAnEngagement(t *testing.T) {
 	withTestDB(t)
 	seedCoverage(t)
 	text := func(res map[string]any) string {
@@ -142,7 +155,7 @@ func TestMCPTasksContinueAnEngagement(t *testing.T) {
 	}
 	call := func(args map[string]any) map[string]any {
 		t.Helper()
-		res := mcpCallTool("tasks", args)
+		res := mcpCallTool("engagements", args)
 		if res["isError"] == true {
 			t.Fatalf("%v: %s", args, text(res))
 		}
@@ -163,7 +176,7 @@ func TestMCPTasksContinueAnEngagement(t *testing.T) {
 	if len(open) != 2 || open[0].(map[string]any)["result"] != "blocked" {
 		t.Fatalf("open cells (blocked first, then in progress): %v", open)
 	}
-	if res := mcpCallTool("tasks", map[string]any{"action": "check", "id": "h1|acme", "item": "1"}); res["isError"] != true {
+	if res := mcpCallTool("engagements", map[string]any{"action": "check", "id": "h1|acme", "item": "1"}); res["isError"] != true {
 		t.Fatal("check on a program with no card should fail")
 	}
 
@@ -193,7 +206,7 @@ func TestMCPTasksContinueAnEngagement(t *testing.T) {
 	if out["notes"].(float64) != 1 {
 		t.Fatalf("notes: %v", out["notes"])
 	}
-	if res := mcpCallTool("tasks", map[string]any{"action": "get", "id": "h1|nobody"}); res["isError"] != true {
+	if res := mcpCallTool("engagements", map[string]any{"action": "get", "id": "h1|nobody"}); res["isError"] != true {
 		t.Fatal("get on an unknown program should fail")
 	}
 }

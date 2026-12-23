@@ -485,7 +485,7 @@
  help: 'Your portal login, kept here so it is with your other accounts. Nothing is fetched with it: the programs are added through the ASM MCP programs tool.' },
  { id: 'cantina', name: 'Cantina', fields: ['token'],
  labels: { token: 'API key (Bearer)' },
- help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). Sync reports pulls the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list API, so only report sync uses this key.' },
+ help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). AutoAR reads the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list API, so only that uses this key.' },
  ];
  const ACCT_FIELD_LABELS = {
  username: 'Username', token: 'Token', email: 'Email', password: 'Password',
@@ -1002,6 +1002,57 @@
  return `<span class="st-chip bad" id="ai-out-${escValue(p.id)}" title="${escValue(`${o.reason}. Hunts try it again ${next}, or at once after a successful Test.`)}">${OUTAGES[o.kind] || OUTAGES.down}</span>`;
  }
 
+ // What is left at a provider, for each key. It comes after the list, so a slow provider holds up
+ // nothing; what was read last stays on the page until then.
+ const quotaShown = new Map();
+ async function loadQuota(id, fresh) {
+ let html;
+ try {
+ html = quotaHTML(await window.apiFetch(`/api/ai/quota?provider=${encodeURIComponent(id)}&tz=${new Date().getTimezoneOffset()}${fresh ? '&refresh=1' : ''}`));
+ } catch (e) {
+ html = `<div class="is-bad">Quota not read: ${escValue(e.message || String(e))}</div>`;
+ }
+ quotaShown.set(id, html);
+ const box = document.getElementById(`ai-quota-${id}`);
+ if (box) box.innerHTML = html;
+ }
+
+ // One line for each key: a circle for a limit, the amount for a balance. What they are is in
+ // the hint, which a touch opens too.
+ function quotaHTML(q) {
+ const keys = (q && q.keys) || [];
+ return keys.map((k) => `<div class="ai-line">${keys.length > 1 ? keyName(k) : ''}${(k.parts || []).map((part) => quotaPart(part, k)).join('')}${k.parts ? '' : quotaMissing(q, k)}</div>`).join('');
+ }
+
+ // hinted is something small with a hint of several lines.
+ const hinted = (cls, lines, html) => {
+ const text = lines.filter(Boolean);
+ return `<span class="ai-hint ${cls}" tabindex="0" role="img" aria-label="${escValue(text.join(', '))}" data-hint="${escValue(text.join('\n'))}">${html}</span>`;
+ };
+
+ function keyName(k) {
+ const rest = k.rest && `${OUTAGES[k.rest.kind] || OUTAGES.down} until ${new Date(k.rest.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+ return hinted(`ai-who${rest ? ' is-low' : k.in_use ? ' is-used' : ''}`, [`Key ${Number(k.n)}`, rest || (k.in_use ? 'In use now' : 'Next when the one in use fails')], escValue(k.mask));
+ }
+
+ function quotaPart(q, k) {
+ const when = q.resets_at * 1000 > Date.now() ? `Resets ${window.AIUsagePage.resets(q.resets_at)}` : '';
+ const old = Date.now() / 1000 - k.at > 300 ? `As of ${new Date(k.at * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
+ const plan = k.plan ? `Plan ${k.plan}` : '';
+ if (q.used === undefined) return hinted(`ai-sum${q.out ? ' is-out' : ''}`, [q.name, q.text, q.note, plan, old], escValue(String(q.text).replace(/ left$/, '')));
+ const used = Math.min(100, Math.max(0, Number(q.used) || 0));
+ return hinted(`ai-ring${q.out ? ' is-out' : used >= 80 ? ' is-low' : ''}`, [q.name, `${Math.round(used)}% used`, q.text, when, plan, old],
+ `<i><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.9155"/><circle cx="18" cy="18" r="15.9155" stroke-dasharray="${used} 100"/></svg>${Math.round(used)}</i>`);
+ }
+
+ function quotaMissing(q, k) {
+ if (k.waiting) return hinted('ai-ring is-none', ['Quota comes with the next answer', 'Test asks for one'], '–');
+ if (!k.none) return hinted('ai-ring is-none is-out', ['Quota not read', k.error || 'No answer'], '!');
+ const t = q.today || {}, page = window.AIUsagePage;
+ const used = t.calls ? `${Number(t.calls)} call${t.calls === 1 ? '' : 's'}, ${page.compact(t.prompt_tokens + t.completion_tokens)} tokens${t.cost_usd ? `, ${page.usd(t.cost_usd)}` : ''}` : 'nothing';
+ return hinted('ai-ring is-none', ['It does not tell what is left', `AutoAR used today: ${used}`], '–');
+ }
+
  // The saved keys of a provider: which one is in use, and why another one rests.
  function aiKeyList(p) {
  const keys = p.admin_only || !Array.isArray(p.keys) ? [] : p.keys;
@@ -1025,25 +1076,27 @@
 
  const rows = list.map((p) => {
  const id = escValue(p.id);
- const keys = p.admin_only || !Array.isArray(p.keys) ? 0 : p.keys.length;
+ const whose = 'Your own Claude plan, for AI you start yourself. Members, MCP and background jobs never use it.';
+ // Claude Code has one token; every other provider takes as many keys as there are.
+ const add = p.admin_only && p.key_set ? '' : `<button class="ai-add" type="button" title="${p.key_set ? 'Add another API key' : p.admin_only ? 'Add the token' : 'Add an API key'}" aria-label="Add a key of ${escValue(p.name)}" data-ai-add="${id}">+</button>`;
  return row({
  key: `ai-${id}`, tile: escValue(p.name.slice(0, 1)), name: escValue(p.name),
  chips: [
  p.active ? chip('active', 'ok') : '',
  p.fallback ? chip(`fallback ${fallbackIds.indexOf(p.id) + 1}`) : '',
- p.admin_only ? chip('admin only') : '',
- p.key_set ? (keys > 1 ? chip(`${keys} keys`) : '') : chip('no key'),
+ p.admin_only ? `<span class="st-chip" title="${whose}">admin only</span>` : '',
+ p.key_set ? '' : chip('no key'),
  outageTag(p),
  ].join(' '),
- about: `${escValue(p.model)}${p.admin_only ? '. Your own Claude plan, for AI you start yourself. Members, MCP and background jobs never use it.' : ''}`,
- act: `<button class="btn btn-ghost btn-sm" type="button" data-ai-test="${id}">Test</button>`,
+ about: escValue(p.model),
+ act: `<div class="ai-quota" id="ai-quota-${id}">${p.key_set ? quotaShown.get(p.id) || '' : ''}</div>${add}<button class="btn btn-ghost btn-sm" type="button" data-ai-test="${id}">Test</button>`,
  edit: fields(
  `<div class="ai-prov-keys">${field({
  id: `ai-key-${id}`, label: `${p.admin_only ? 'Token' : 'API key'}${p.key_url ? ` · ${link(escValue(p.key_url), p.admin_only ? 'get token' : 'get key')}` : ''}`,
  type: 'password', hint: p.admin_only ? (p.key_set ? 'Saved, type to replace' : 'claude setup-token') : (p.key_set ? 'Add another key' : ''),
  copy: p.key_env && !p.admin_only ? copyEnv(p.key_env, p.key_set) : '',
  after: `<button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">${p.admin_only ? 'Save' : 'Add'}</button>`,
- })}${aiKeyList(p)}</div>`,
+ })}${aiKeyList(p)}${p.admin_only ? '' : note('AutoAR changes to the next key when one is refused or at its limit.')}</div>`,
  `<div class="st-field"><label for="ai-model-${id}">Model</label><div class="st-in">
  <input type="text" id="ai-model-${id}" list="ai-models-${id}" value="${escValue(p.model === p.default_model ? '' : p.model)}" placeholder="${escValue(p.default_model)}" autocomplete="off" class="form-control premium-input">
  <datalist id="ai-models-${id}"></datalist>
@@ -1061,8 +1114,17 @@
  + `<p class="st-note"><span>IDs: ${shared.map((p) => `<code>${escValue(p.id)}</code>`).join(' ')}</span>. Empty: no fallback. One without a key is left out.</p>`
  + actions('<button class="btn btn-primary btn-sm" type="button" data-ai-save-fallback="1">Save</button>'),
  })}`)}
- ${group('Providers', card(rows), { about: 'With several keys AutoAR changes to the next when one is refused or at its limit.' })}`);
+ ${group('Providers', card(rows, 'has-hints'), { act: '<button class="btn btn-ghost btn-sm" type="button" title="Read the quota of every key again" data-ai-quota="1">Refresh</button>' })}`);
+ const loadQuotas = (fresh) => Promise.all(list.filter((p) => p.key_set).map((p) => loadQuota(p.id, fresh)));
+ loadQuotas();
+ const again = host.querySelector('[data-ai-quota]');
+ if (again) again.addEventListener('click', () => withBusy(again, 'Reading…', () => loadQuotas(true)));
 
+ host.querySelectorAll('[data-ai-add]').forEach((b) => b.addEventListener('click', () => {
+ const key = `ai-${b.dataset.aiAdd}`;
+ if (!openEditors.has(key)) toggleEditor(key);
+ document.getElementById(`ai-key-${b.dataset.aiAdd}`)?.focus();
+ }));
  host.querySelectorAll('[data-ai-save-key]').forEach((b) => b.addEventListener('click', () => saveAIKey(b.dataset.aiSaveKey, b)));
  host.querySelectorAll('[data-ai-remove-key]').forEach((b) => b.addEventListener('click', () => removeAIKey(b.dataset)));
  // A field of one line drops the line breaks of a pasted list and would join its keys.
@@ -1259,6 +1321,7 @@
  const theirs = hunts ? ` Hunts use ${hunts.model}: ${hunts.ok ? 'it replied.' : dot(hunts.error)}` : '';
  window.showToast(ok && forHunts && !dead.length ? 'success' : ok || forHunts ? 'warning' : 'error', title, own + theirs);
  if (keys.length) await loadAIProviders(); // a key that failed rests now, one that works is free again
+ else await loadQuota(id); // Claude's comes with an answer
  } catch (e) {
  window.showToast('error', 'Test failed', e.message || String(e));
  }

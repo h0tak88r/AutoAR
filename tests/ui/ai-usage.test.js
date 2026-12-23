@@ -38,7 +38,7 @@ const BASE = {
   by_feature: [{ key: 'agent', calls: 30, errors: 2, prompt_tokens: 30000, cache_hit_tokens: 15000, completion_tokens: 6000, cost_usd: 0.025 }],
   tracking_since: 1792195200,
   pricing: { source: 'x', checked: '2026-10-17', peak_now: false, now: { cache_hit: 0.003, cache_miss: 0.15, output: 0.6 } },
-  balance: { available: true, infos: [{ currency: 'USD', total: '9.87', granted: '0.00', topped_up: '9.87' }] },
+  quota: { at: 1792195200, parts: [{ name: 'Balance', text: '$9.87 left', note: 'Topped up $9.87, granted $0.00' }] },
 };
 
 test('money keeps small amounts visible instead of rounding to $0.00', () => {
@@ -58,8 +58,6 @@ test('renders tiles, balance, chart and feature breakdown', () => {
   assert.ok(html.includes('$0.0021'), 'today');
   assert.ok(html.includes('$0.0315'), '30 days');
   assert.ok(html.includes('$9.87'), 'live balance');
-  win.AIUsagePage.render({ ...BASE, balance: { available: false, infos: [{ currency: 'USD', total: '-0.00', granted: '0.00', topped_up: '-0.00' }] } });
-  assert.match(els['ai-usage-body'].innerHTML, /au-tile-value">\$0\.00</, 'no money is not less than no money');
   assert.ok(html.includes('AI Agent') && html.includes('(2 failed)'));
   assert.equal((html.match(/class="au-col"/g) || []).length, 2, 'one hover column per day');
   assert.ok(html.includes('<details class="au-details"><summary>Daily table'), 'table view exists');
@@ -80,7 +78,7 @@ test('hostile provider/balance/error strings stay inert', () => {
   win.AIUsagePage.render({
     ...BASE,
     provider: { id: 'deepseek', name: evil, model: evil },
-    balance: { available: false, infos: [{ currency: evil, total: evil, granted: evil, topped_up: evil }] },
+    quota: { parts: [{ name: evil, text: evil, note: evil, out: true }] },
     by_feature: [{ key: evil, calls: 1 }],
   });
   const html = els['ai-usage-body'].innerHTML;
@@ -88,8 +86,31 @@ test('hostile provider/balance/error strings stay inert', () => {
   assert.ok(html.includes('Too low for API calls'), 'unavailable balance is flagged');
   assert.equal(els['ai-usage-meta'].innerHTML, '', 'meta is set via textContent, never innerHTML');
 
-  win.AIUsagePage.render({ ...BASE, balance: null, balance_error: evil });
+  win.AIUsagePage.render({ ...BASE, quota: { error: evil } });
   assert.doesNotMatch(els['ai-usage-body'].innerHTML, /<img/i);
+});
+
+test('the quota tile shows the limit that is nearest, or why there is no number', () => {
+  const { win, els } = load();
+  const tile = (quota) => {
+    win.AIUsagePage.render({ ...BASE, provider: { id: 'x', name: 'Go' }, quota });
+    return els['ai-usage-body'].innerHTML.match(/<div class="au-tile [^>]*>\s*<div class="au-tile-label">(?:Go:|Quota)[\s\S]*?<\/div><\/div>/)[0].replace(/<[^>]+>/g, '|').replace(/[|\s]*\|[|\s]*/g, '|');
+  };
+  const later = Math.floor(Date.now() / 1000) + 30 * 86400;
+  assert.match(tile({ parts: [{ name: '5 hours', used: 12.4 }, { name: 'Week', used: 58.6, resets_at: later }] }), /^\|Go: Week\|59% used\|resets \w+ \d+\|$/);
+  assert.equal(tile({ parts: [{ name: '5 hours', used: 100, out: true }, { name: 'Week', used: 100 }] }), '|Go: 5 hours|100% used|Used up|');
+  assert.equal(tile({ parts: [{ name: 'Balance', text: '$0.00 left', out: true }] }), '|Go: Balance|$0.00|Too low for API calls: top up|');
+  assert.equal(tile({ none: true }), '|Quota left|—|Go does not report it|');
+  assert.equal(tile({ waiting: true }), '|Quota left|—|Shown after its next answer|');
+  assert.equal(tile(undefined), '|Quota left|—|No API key configured|');
+});
+
+test('a reset is a time today, a day this week and a date after that', () => {
+  const { win } = load();
+  const now = new Date(2026, 11, 23, 9, 0), at = (...d) => win.AIUsagePage.resets(new Date(...d).getTime() / 1000, now);
+  assert.match(at(2026, 11, 23, 15, 0), /^0?3:00.PM$|^15:00$/);
+  assert.match(at(2026, 11, 25, 15, 0), /^Fri/);
+  assert.match(at(2027, 0, 3, 15, 0), /^Jan 3$|^3 Jan$/);
 });
 
 test('unpriced calls are called out, not silently dropped', () => {

@@ -10,7 +10,7 @@ const sidebarMatch = html.match(/<nav class="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>
 assert.ok(sidebarMatch, 'sidebar navigation exists');
 const sidebar = sidebarMatch[1];
 
-const PAGE = ['overview', 'scans', 'findings', 'ai-agent', 'hunt-section', 'monitor', 'assets', 'cve-radar', 'blind-xss', 'mobile', 'securitylab', 'money', 'tasks', 'coverage', 'settings'].map((id) => `nav-${id}`);
+const PAGE = ['overview', 'scans', 'findings', 'ai-agent', 'hunt-section', 'monitor', 'assets', 'cve-radar', 'blind-xss', 'mobile', 'securitylab', 'money', 'engagements', 'settings'].map((id) => `nav-${id}`);
 
 // menu runs the script on a stand-in of the list: entries 30 high, one below the other.
 function menu(saved = {}) {
@@ -80,11 +80,11 @@ test('an entry goes to any place, and the browser remembers the order', () => {
   const m = menu();
   for (const el of m.nav.children) assert.equal((el.head || el).attrs.draggable, 'true', el.id);
   assert.deepEqual(m.drag('nav-money', 'nav-overview', 'upper'), ['nav-overview drop-before']);
-  assert.deepEqual(m.drag('nav-tasks', 'nav-money', 'lower'), ['nav-money drop-after']);
-  m.drag('nav-scans', 'nav-tasks', 'lower');
+  assert.deepEqual(m.drag('nav-engagements', 'nav-money', 'lower'), ['nav-money drop-after']);
+  m.drag('nav-scans', 'nav-engagements', 'lower');
   m.drag('nav-hunt-section', null);
   m.drag('nav-overview', 'nav-findings', 'lower');
-  const mine = ['nav-money', 'nav-tasks', 'nav-scans', 'nav-findings', 'nav-overview'];
+  const mine = ['nav-money', 'nav-engagements', 'nav-scans', 'nav-findings', 'nav-overview'];
   assert.deepEqual(m.order().slice(0, 5), mine);
   assert.equal(m.order().at(-1), 'nav-hunt-section');
   assert.deepEqual(m.saved(), m.order());
@@ -95,7 +95,7 @@ test('an entry goes to any place, and the browser remembers the order', () => {
 
 test('a file dragged over the menu is not taken for an entry', () => {
   const m = menu();
-  const event = { target: m.get('nav-tasks'), clientY: 0, preventDefault() { assert.fail('taken'); } };
+  const event = { target: m.get('nav-engagements'), clientY: 0, preventDefault() { assert.fail('taken'); } };
   m.on.dragover(event);
   m.on.drop(event);
   assert.deepEqual([m.order(), m.saved()], [PAGE, null]);
@@ -110,6 +110,13 @@ test('the order survives a new entry, one that is gone and a broken record', () 
   for (const broken of ['{', 'null', '7', '[]', '{}']) assert.deepEqual([...menu({ 'autoar.sidebar.order': broken }).order()].sort(), [...PAGE].sort(), broken);
 });
 
+test('Engagements keeps the place its two former entries had', () => {
+  const mine = ['nav-coverage', 'nav-findings', 'nav-tasks', ...PAGE.filter((id) => !['nav-findings', 'nav-engagements'].includes(id))];
+  const order = menu({ 'autoar.sidebar.order': mine }).order();
+  assert.deepEqual(order.slice(0, 2), ['nav-engagements', 'nav-findings']);
+  assert.deepEqual([...order].sort(), [...PAGE].sort());
+});
+
 test('the order of the groups and the pins of 7.4 become one order', () => {
   const m = menu({
     'autoar.sidebar.order': {
@@ -120,9 +127,9 @@ test('the order of the groups and the pins of 7.4 become one order', () => {
     'autoar.sidebar.pins': ['nav-money', 'nav-programs', 'nav-targets', 'nav-r2'],
   });
   assert.deepEqual(m.order(), ['nav-money', 'nav-assets', 'nav-findings', 'nav-overview', 'nav-scans', 'nav-ai-agent', 'nav-hunt-section', 'nav-monitor',
-    'nav-cve-radar', 'nav-blind-xss', 'nav-securitylab', 'nav-mobile', 'nav-tasks', 'nav-coverage', 'nav-settings']);
+    'nav-cve-radar', 'nav-blind-xss', 'nav-securitylab', 'nav-mobile', 'nav-engagements', 'nav-settings']);
   assert.deepEqual(m.saved(), m.order(), 'the pins count once');
-  m.drag('nav-money', 'nav-tasks', 'lower');
+  m.drag('nav-money', 'nav-engagements', 'lower');
   assert.deepEqual(menu(m.store).order(), m.order());
 });
 
