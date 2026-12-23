@@ -9,20 +9,23 @@
  const btn = document.getElementById('theme-toggle-btn');
  if (btn) btn.textContent = theme.charAt(0).toUpperCase() + theme.slice(1);
  }
- // Security Lab runs in a same-origin iframe with its own copy of this logic.
- // It picks the choice up from the storage event, which fires in every other
- // document of this origin; this message is the fallback for a browser where
- // localStorage is unavailable (private mode, blocked site data).
- function broadcast(theme) {
- document.querySelectorAll('iframe').forEach((f) => {
- try { f.contentWindow.postMessage({ type: 'autoar-theme', theme }, window.location.origin); }
- catch (e) { /* sandboxed (opaque origin) or not loaded yet */ }
- });
+ // Security Lab and the auditors run in frames with their own copy of this logic.
+ // The same-origin ones also pick the choice up from the storage event, which fires
+ // in every other document of this origin; this message is the fallback for a browser
+ // where localStorage is unavailable (private mode, blocked site data). A sandboxed
+ // frame (the APK and IPA auditors) has no storage and an opaque origin, which only
+ // '*' reaches; the message holds the name of the theme and nothing else.
+ function tell(frame) {
+ const to = frame.hasAttribute('sandbox') ? '*' : window.location.origin;
+ try { frame.contentWindow.postMessage({ type: 'autoar-theme', theme: current() }, to); }
+ catch (e) { /* not loaded yet */ }
  }
  function current() {
  const v = document.documentElement.getAttribute('data-theme');
  return v === 'light' || v === 'midnight' ? v : 'graphite';
  }
+ window.currentTheme = current;
+ window.tellFrameTheme = tell;
  window.toggleTheme = () => {
  const next = THEMES[(THEMES.indexOf(current()) + 1) % THEMES.length];
  try { localStorage.setItem('autoar_theme', next); } catch (e) { /* ignore */ }
@@ -33,7 +36,7 @@
  guard.append(document.createTextNode('*,*::before,*::after{transition:none !important}'));
  document.head.append(guard);
  apply(next);
- broadcast(next);
+ document.querySelectorAll('iframe').forEach(tell);
  void document.body.offsetHeight; // force a synchronous style flush
  requestAnimationFrame(() => { requestAnimationFrame(() => guard.remove()); });
  };

@@ -1,4 +1,4 @@
-// Settings → Platforms & Keys: the verdicts on the subfinder keys arrive after the page
+// Settings → Keys: the verdicts on the subfinder keys arrive after the page
 // was drawn. They are put into it as it stands, so what was typed meanwhile stays.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');

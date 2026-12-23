@@ -57,31 +57,24 @@
  </div>
 
  <nav class="sidebar-nav" aria-label="Primary navigation">
- <div class="nav-pinned" id="nav-pinned">
- <div class="nav-section-label"><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M16 2l-4 4-4-1.5L5.5 7 10 11.5l-5.5 7L6 20l7-5.5L17.5 19 20 16.5 18.5 12.5 22.5 8.5z"/></svg> Pinned</div>
- </div>
- <div class="nav-section">
- <div class="nav-section-label">Command center</div>
+ <!-- One flat list: a person drags the entries into an order of their own (pages/sidebar-customize.js). -->
+ <div id="nav-list">
  <div class="nav-item active" id="nav-overview" data-label="Overview">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg></span>
  <span>Overview</span>
  </div>
-
  <div class="nav-item" id="nav-scans" data-label="Scans">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg></span>
  <span>Scans</span>
  </div>
-
  <div class="nav-item" id="nav-findings" data-label="Findings">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3z"/><path d="m9 12 2 2 4-4"/></svg></span>
  <span>Findings</span>
  </div>
-
  <div class="nav-item" id="nav-ai-agent" data-label="AI Agent">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
  <span>AI Agent</span>
  </div>
-
  <!-- Hunt: the pages of the hunt engine in its own order and groups (pages/hunt-engine.js); Test accounts is AutoAR's own. -->
  <div class="nav-group" id="nav-hunt-section">
  <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="Hunt" aria-expanded="false">
@@ -135,54 +128,30 @@
  </div>
  </div>
  </div>
-
  <div class="nav-item" id="nav-monitor" data-label="Monitor">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></span>
  <span>Monitor</span>
  </div>
- </div>
-
- <div class="nav-section">
- <div class="nav-section-label">Bug bounty</div>
  <div class="nav-item" id="nav-assets" data-label="Assets">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
  <span>Assets</span>
  </div>
-
  <div class="nav-item" id="nav-cve-radar" data-label="CVE Radar">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg></span>
  <span>CVE Radar</span>
  </div>
-
  <div class="nav-item" id="nav-blind-xss" data-label="Blind XSS">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
  <span>Blind XSS</span>
  </div>
- </div>
-
- <div class="nav-section">
- <div class="nav-section-label">Toolbox</div>
- <div class="nav-group">
- <div class="nav-item nav-group-head" id="nav-group-mobile" data-label="Mobile" aria-expanded="false">
+ <div class="nav-item" id="nav-mobile" data-label="Mobile">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></span>
  <span>Mobile</span>
- <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
- <div class="nav-subitems" id="mobile-subnav" role="menu">
- <div class="nav-subitem" id="nav-apkauditor" data-label="APK Auditor" role="menuitem">APK Auditor</div>
- <div class="nav-subitem" id="nav-ipaauditor" data-label="IPA Auditor" role="menuitem">IPA Auditor</div>
- <div class="nav-subitem" id="nav-adbauditor" data-label="ADB Auditor" role="menuitem">ADB Auditor</div>
- </div>
- </div>
-
  <div class="nav-item" id="nav-securitylab" data-label="Security Lab">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2v17.5c0 1.4-1.1 2.5-2.5 2.5h0c-1.4 0-2.5-1.1-2.5-2.5V2"/><path d="M8.5 2h7"/><path d="M14.5 16h-5"/></svg></span>
  <span>Security Lab</span>
  </div>
- </div>
-
- <div class="nav-section" id="nav-section-workspace">
- <div class="nav-section-label">Workspace</div>
  <div class="nav-item" id="nav-money" data-label="Money Management">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M16 15h2"/></svg></span>
  <span>Money Management</span>
@@ -195,7 +164,6 @@
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12h9M7 11l9.6-5M7 13l9.6 5"/></svg></span>
  <span>Coverage Map</span>
  </div>
-
  <div class="nav-item" id="nav-settings" data-label="Settings">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span>
  <span>Settings</span>
@@ -826,10 +794,6 @@
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-settings">
 
- <div class="view-header">
- <h1 class="view-title">Settings</h1>
- </div>
-
  <div id="settings-container">
  <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
@@ -846,32 +810,13 @@
  Security Lab and the ADB auditor stay same-origin: Security Lab calls
  /api/jwt/brute with the autoar_token cookie, and the ADB auditor needs
  WebUSB + localStorage, which an opaque origin cannot use. -->
- <div class="view" id="view-apkauditor" style="padding:0;height:100%;display:none;flex-direction:column">
- <iframe
- id="apkauditor-frame"
- style="flex:1;width:100%;height:100%;border:none;min-height:calc(100vh - 60px)"
- title="APK Auditor"
- allow="clipboard-write"
- sandbox="allow-scripts allow-downloads allow-forms allow-popups"
- ></iframe>
- </div><!-- /view-apkauditor -->
- <div class="view" id="view-ipaauditor" style="padding:0;height:100%;display:none;flex-direction:column">
- <iframe
- id="ipaauditor-frame"
- style="flex:1;width:100%;height:100%;border:none;min-height:calc(100vh - 60px)"
- title="IPA Auditor"
- allow="clipboard-write"
- sandbox="allow-scripts allow-downloads allow-forms allow-popups allow-modals"
- ></iframe>
- </div><!-- /view-ipaauditor -->
- <div class="view" id="view-adbauditor" style="padding:0;height:100%;display:none;flex-direction:column">
- <iframe
- id="adbauditor-frame"
- style="flex:1;width:100%;height:100%;border:none;min-height:calc(100vh - 60px)"
- title="ADB Auditor"
- allow="clipboard-write"
- ></iframe>
- </div><!-- /view-adbauditor -->
+ <div class="view" id="view-mobile">
+ <div class="view-header"><h1 class="view-title">Mobile</h1></div>
+ <div class="eg-views" id="mb-tabs" role="tablist" aria-label="Mobile"></div>
+ <iframe id="apkauditor-frame" title="APK Auditor" allow="clipboard-write" sandbox="allow-scripts allow-downloads allow-forms allow-popups" hidden></iframe>
+ <iframe id="ipaauditor-frame" title="IPA Auditor" allow="clipboard-write" sandbox="allow-scripts allow-downloads allow-forms allow-popups allow-modals" hidden></iframe>
+ <iframe id="adbauditor-frame" title="ADB Auditor" allow="clipboard-write" hidden></iframe>
+ </div><!-- /view-mobile -->
  <!-- VIEW: Security Lab (pages/security-lab.js): Keyhacks is drawn here, the other tools in the frame -->
  <div class="view" id="view-securitylab">
  <div class="view-header"><h1 class="view-title">Security Lab</h1></div>
@@ -1106,8 +1051,10 @@
 <script defer src="/ui/pages/theme.js"></script>
 <script defer src="/ui/pages/keyhacks.js"></script>
 <script defer src="/ui/pages/security-lab.js"></script>
+<script defer src="/ui/pages/mobile.js"></script>
 <script defer src="/ui/pages/report-templates.js"></script>
 <script defer src="/ui/pages/monitor.js"></script>
+<script defer src="/ui/pages/hunt-connectors.js"></script>
 <script defer src="/ui/pages/settings.js"></script>
 <script defer src="/ui/pages/money.js"></script>
 <script defer src="/ui/pages/tasks.js"></script>

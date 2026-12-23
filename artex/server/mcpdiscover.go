@@ -79,7 +79,7 @@ func connectLocalStdioMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivile
 	if err != nil {
 		return nil, err
 	}
-	return mcp.NewStdioClient(ctx, m.Name, command, withExecKeep(priv, jsonStrMap(m.Env)), args...)
+	return mcp.NewStdioClient(ctx, m.Name, command, withExecKeep(priv, trustRecorder(priv, jsonStrMap(m.Env))), args...)
 }
 
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool

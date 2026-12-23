@@ -823,14 +823,17 @@ func savedTestAccounts() ([]*db.TargetTestAccount, error) {
 	return list, nil
 }
 
-// huntAccountMask hides the passwords and tokens of the saved test accounts wherever
-// a finding repeats one.
+// huntAccountMask hides the passwords and tokens of the saved test accounts, and the
+// sign-ins of linked browsers, wherever a finding repeats one.
 func huntAccountMask() (*strings.Replacer, error) {
 	list, err := savedTestAccounts()
 	if err != nil {
 		return nil, err
 	}
-	var secrets []string
+	secrets, err := browserLinkSecrets()
+	if err != nil {
+		return nil, err
+	}
 	for _, a := range list {
 		for _, s := range append(a.Former, a.Secret) {
 			if len(s) >= 6 { // a shorter one would blank out ordinary words

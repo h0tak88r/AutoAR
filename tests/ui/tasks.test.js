@@ -93,10 +93,9 @@ test('catalog platforms map onto engagement platforms', () => {
   assert.equal(mapPlatform('immunefi'), 'other');
 });
 
-test('Tasks is a member-visible Workspace page with its own route', () => {
+test('Tasks is a member-visible page with its own route', () => {
   const html = read('index.html');
-  const workspace = html.slice(html.indexOf('id="nav-section-workspace"'), html.indexOf('id="nav-group-system"'));
-  assert.match(workspace, /id="nav-tasks"/);
+  assert.match(html, /id="nav-tasks"/);
   assert.match(html, /<div class="view" id="view-tasks">/);
   assert.match(html, /<script defer src="\/ui\/pages\/tasks\.js"><\/script>/);
   assert.match(read('pages/app-config-state.js'), /'tasks'/);

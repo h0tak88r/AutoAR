@@ -90,10 +90,15 @@ func (s *Server) autoarModelsBack(w http.ResponseWriter, r *http.Request) {
 func openQuestions(ctx context.Context, pg *db.DB, taskID int64) ([]db.OperatorQuestion, error) {
 	questions, err := pg.OperatorQuestions(ctx, operatorQuestionLead, taskID)
 	for i := range questions {
-		q, _, _ := strings.Cut(strings.TrimPrefix(questions[i].Question, operatorQuestionLead), " (this intent is pausing;")
-		questions[i].Question = q
+		questions[i].Question = questionText(questions[i].Question)
 	}
 	return questions, err
+}
+
+// questionText is a question without what ask_operator writes around it.
+func questionText(s string) string {
+	q, _, _ := strings.Cut(strings.TrimPrefix(s, operatorQuestionLead), " (this intent is pausing;")
+	return q
 }
 
 // shownActivities prepares entries of the activity for a page: with the first line of a tool's

@@ -45,6 +45,8 @@ const mockInterceptHistory = structuredClone(D.interceptHistory);
 const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
+let mockBrowserLinks = structuredClone(D.browserLinks);
+let mockBrowserLinkAt = Number.POSITIVE_INFINITY;
 
 export function getMockTargetGatePosture(
   tasks: readonly (Pick<Task, "status" | "target_gate" | "turbo"> & { target_gate_opt_out?: boolean })[],
@@ -234,6 +236,7 @@ function stopMockRetest(conversationID: number) {
   }
 }
 const mockIntents = structuredClone(D.intents);
+const mockAnsweredBlockers = new Set<string>();
 const mockCompanies = structuredClone(D.companies);
 const mockAssets = structuredClone(D.assets);
 const mockActivity = structuredClone(D.activity);
@@ -1140,7 +1143,21 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { accounts: D.huntTestAccounts };
   }
   if (path === "/autoar/hunt/engine/signups") return { available: true };
-  if (path === "/autoar/auth/token") return { token: "mock-demo" };
+  if (path === "/autoar/hunt/engine/browser-links" && m === "POST") {
+    mockBrowserLinkAt = Date.now() + 15_000;
+    return { code: "K7QD-M2XR", expires_at: new Date(Date.now() + 600_000).toISOString() };
+  }
+  if (path === "/autoar/hunt/engine/browser-links") {
+    if (Date.now() > mockBrowserLinkAt) {
+      mockBrowserLinks = [...mockBrowserLinks, D.newBrowserLink()];
+      mockBrowserLinkAt = Number.POSITIVE_INFINITY;
+    }
+    return { links: mockBrowserLinks };
+  }
+  if (path.startsWith("/autoar/hunt/engine/browser-links/") && m === "DELETE") {
+    mockBrowserLinks = mockBrowserLinks.filter((link) => String(link.id) !== seg[4]);
+    return;
+  }
   if (path === "/autoar/hunt/engine/tasks" && m === "POST") {
     const created = route("POST", "/tasks", ["tasks"], new URLSearchParams(), {
       name: b.name,
@@ -1622,6 +1639,15 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       accepted: true,
       request_id: result.requestId ?? "",
     };
+  }
+  if (seg[0] === "tasks" && seg[2] === "blockers") {
+    const done = (id: string) => mockAnsweredBlockers.has(`${seg[1]}/${id}`);
+    if (m === "GET") return { items: D.blockers.filter((item) => !done(item.id)) };
+    if (!D.blockers.some((item) => item.id === seg[3]) || done(seg[3])) {
+      throw new ApiError("this blocker is not open any more", 409);
+    }
+    mockAnsweredBlockers.add(`${seg[1]}/${seg[3]}`);
+    return { id: seg[3], saved: mockTasks.find((item) => item.id === seg[1])?.status !== "running" };
   }
   if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "control" && m === "POST") {
     const action = b.action === "resume" ? "resume" : "pause";
@@ -2369,13 +2395,15 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const all = D.explorationGraph.nodes;
     const kinds = new Set((q.get("kind") ?? "").split(",").filter(Boolean));
     const states = new Set((q.get("state") ?? "").split(",").filter(Boolean));
+    const blocked = new Set(D.blockers.map((item) => item.id));
     const needle = (q.get("q") ?? "").trim().toLowerCase();
     const asc = q.get("order") === "asc";
     const page = Math.max(1, Number(q.get("page") ?? 1));
     const size = Math.min(200, Math.max(1, Number(q.get("size") ?? 20)));
     const rank = (id: string) => all.findIndex((n) => n.id === id);
     const matched = all
-      .filter((n) => (kinds.size === 0 || kinds.has(n.type)) && (states.size === 0 || states.has(n.state)))
+      .filter((n) => kinds.size === 0 || kinds.has(n.type) || (kinds.has("blocker") && blocked.has(n.id)))
+      .filter((n) => states.size === 0 || states.has(n.state))
       .filter(
         (n) =>
           !needle ||

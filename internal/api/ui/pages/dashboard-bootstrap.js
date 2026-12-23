@@ -33,8 +33,6 @@ function applyRoleNav(me) {
  // Every page but MEMBER_HIDDEN_VIEWS is open to members. Reset on each login, so
  // a member signing in after an admin (or the other way round) gets the right nav.
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
- // Pinned entries are copies, drawn before the role was known.
- if (window.SidebarCustomize) window.SidebarCustomize.renderPinned();
  }
 
  // Drop everything the previous session loaded that a different user must not
@@ -60,6 +58,7 @@ function applyRoleNav(me) {
  if (window.ProgramAssetsPage && typeof window.ProgramAssetsPage.clearSessionState === 'function') {
  window.ProgramAssetsPage.clearSessionState();
  }
+ if (window.SettingsPage) window.SettingsPage.clearSessionState();
  if (window.HuntEnginePage) window.HuntEnginePage.clearSessionState();
  if (window.AnnouncementsPage) window.AnnouncementsPage.clearSessionState();
  if (window.TestAccountsPage) window.TestAccountsPage.clearSessionState();

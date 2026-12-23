@@ -18,13 +18,13 @@
  }
 
  container.innerHTML = templates.map((name) => `
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">${window.esc(name)}</div></div>
- <div class="settings-control">
+ <div class="st-item"><div class="st-row">
+ <div class="st-main"><div class="st-name">${window.esc(name)}</div></div>
+ <div class="st-act">
  <button type="button" class="btn btn-ghost btn-sm" data-template-action="edit" data-template-name="${window.esc(name)}">Edit</button>
  <button type="button" class="btn btn-ghost btn-sm is-danger" data-template-action="delete" data-template-name="${window.esc(name)}">Delete</button>
  </div>
- </div>`).join('');
+ </div></div>`).join('');
  // Template names (possibly from an imported pack) are read back from
  // data-template-name — never spliced into inline-handler JS, where
  // encodeURIComponent leaves ' intact and HTML escaping is decoded first.

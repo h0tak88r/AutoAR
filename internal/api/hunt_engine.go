@@ -6,10 +6,11 @@ import "github.com/gin-gonic/gin"
 // hunt engine (artex/, a separate service; see internal/huntengine). Every part
 // answers sensibly while no engine is configured.
 func registerHuntEngineRoutes(r *gin.Engine, auth gin.HandlerFunc) {
-	registerHuntProxyRoutes(r, auth)  // the engine's pages and API under /hunt
-	registerHuntGatewayRoutes(r)      // the models the engine's agents run on
-	registerHuntCallbackRoutes(r)     // addresses that prove blind bugs
-	registerGmailRoutes(r, auth)      // the Gmail for sign-ups, in Settings
-	registerHuntSignupRoutes(r, auth) // addresses of it for a hunt, and their mails
-	registerHuntBridgeRoutes(r, auth) // status, programs, new hunts
+	registerHuntProxyRoutes(r, auth)   // the engine's pages and API under /hunt
+	registerHuntGatewayRoutes(r)       // the models the engine's agents run on
+	registerHuntCallbackRoutes(r)      // addresses that prove blind bugs
+	registerGmailRoutes(r, auth)       // the Gmail for sign-ups, in Settings
+	registerHuntSignupRoutes(r, auth)  // addresses of it for a hunt, and their mails
+	registerBrowserLinkRoutes(r, auth) // the operator's own browser, linked to a hunt
+	registerHuntBridgeRoutes(r, auth)  // status, programs, new hunts
 }

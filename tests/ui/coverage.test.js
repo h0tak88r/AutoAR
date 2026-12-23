@@ -259,10 +259,9 @@ test('the page has no program picker or matrix, and its rows are a table', () =>
   assert.match(css, /\.cv-r-skipped/);
 });
 
-test('Coverage Map is a member-visible Workspace page with its own route', () => {
+test('Coverage Map is a member-visible page with its own route', () => {
   const html = read('index.html');
-  const workspace = html.slice(html.indexOf('id="nav-section-workspace"'), html.indexOf('id="nav-group-system"'));
-  assert.match(workspace, /id="nav-coverage"/);
+  assert.match(html, /id="nav-coverage"/);
   assert.match(html, /<div class="view" id="view-coverage">/);
   assert.match(html, /<script defer src="\/ui\/pages\/coverage\.js"><\/script>/);
   assert.match(read('pages/app-config-state.js'), /'coverage'/);

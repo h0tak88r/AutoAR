@@ -508,12 +508,13 @@ func SetupAPI() *gin.Engine {
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js, whose
 	// viewForPath also knows the addresses of pages that are gone.
-	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts", "securitylab"} {
+	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts", "securitylab", "mobile"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
 	r.GET("/hunts/*path", serveDashboardUI)
 	r.GET("/securitylab/:tool", serveDashboardUI)
+	r.GET("/mobile/:tool", serveDashboardUI)
 	// One finding, opened: /findings/<id>.
 	r.GET("/findings/:id", serveDashboardUI)
 
@@ -624,6 +625,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/hunt/connectors", auth, apiHuntListConnectors)
 		apiGroup.POST("/hunt/connectors", auth, requireAdmin(), apiHuntSaveConnector)
 		apiGroup.POST("/hunt/connectors/test", auth, requireAdmin(), apiHuntTestConnector)
+		apiGroup.PATCH("/hunt/connectors/:id/enabled", auth, requireAdmin(), apiHuntEnableConnector)
 		apiGroup.DELETE("/hunt/connectors/:id", auth, requireAdmin(), apiHuntDeleteConnector)
 		// External MCP servers the agent may use (admin-only management; the
 		// agent passthrough is gated by each server's enabled flag).

@@ -27,6 +27,19 @@ The directory [`artex/`](artex/) and the container image `autoar-hunt` hold a mo
 Its web app is built on a dashboard template, copyright (c) 2024 Mohammed Arham Khan, MIT license, see
 [`artex/web/LICENSE`](artex/web/LICENSE).
 
+## Mobile auditors
+
+The three tabs of the Mobile page are changed copies of tools by
+[Sandeep Wawdane](https://github.com/thecybersandeep):
+
+- [APK Auditor](https://github.com/thecybersandeep/apkauditor), in [`internal/api/ui/apkauditor/`](internal/api/ui/apkauditor/)
+- [IPA Auditor](https://github.com/thecybersandeep/ipaauditor), in [`internal/api/ui/ipaauditor/`](internal/api/ui/ipaauditor/)
+- [ADB Auditor](https://github.com/thecybersandeep/adbauditor), in [`internal/api/ui/adbauditor/`](internal/api/ui/adbauditor/)
+
+Copyright (c) 2026 Sandeep Wawdane. License: CC BY-NC-ND 4.0, see the `LICENSE` file in each directory; AutoAR's
+AGPL-3.0 does not cover them. Changed for AutoAR: the dashboard's look and themes, more secret patterns
+and a few fixes, without the stand-alone web sites around them.
+
 ## Norma
 
 The hunt engine uses [Norma](https://github.com/BaaRai/Norma), an agent runtime by Autumn-27 and

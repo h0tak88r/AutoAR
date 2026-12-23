@@ -244,21 +244,8 @@ worker remains confined to the intent it claimed.
   request/response evidence can be bound to a finding. In sandbox mode a worker's proxied HTTP(S)
   traffic is recorded too: the task's egress proxy checks each request against the task scope, then
   hands it to the recording proxy ([docs/SANDBOX.md](docs/SANDBOX.md#traffic-capture-of-worker-commands)).
-- **Browser extension** (`extension/`) for authenticated targets: log in once (captcha, email OTP,
-  2FA included), capture the session, and the requests/responses land in the same traffic store.
-
-  <details>
-  <summary>Using the traffic capture extension</summary>
-
-  - Load the unpacked extension from `extension/` (Chrome/Edge: Developer Mode → Load unpacked);
-  - In the popup, set your ARTEX URL and token, then press **Start capture** on the tab you are
-    browsing;
-  - Use the site normally; text requests/responses are batched to `POST /api/traffic/ingest`
-    (authenticated). Binary bodies (images, fonts) are skipped, bodies are truncated at 256 KiB,
-    batches are capped at 50 entries;
-  - Press **Stop** when done. Everything stays in your local traffic store.
-
-  </details>
+- **Browser extension** for authenticated targets: in AutoAR it is AutoAR Browser Link, which records a tab into the same traffic
+  store and lends the browser's sign-in to a hunt ([docs/HUNT_ENGINE.md](../docs/HUNT_ENGINE.md#your-own-browser)).
 - **Opt-in shared browser with live view and take-over** (Function → Browser): disabled by default
   (each agent run launches its own private headless browser). Opt in with `-shared-browser` or
   `ARTEX_SHARED_BROWSER=true` to view the browser live and intervene on CAPTCHAs, email/SMS codes, 2FA,

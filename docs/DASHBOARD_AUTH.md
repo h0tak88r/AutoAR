@@ -48,7 +48,8 @@ If no users exist and the env pair is **not** set, the dashboard runs without lo
 - **Sign out** ends all sessions of *your* account only (every device). Other users are unaffected.
 - Changing your password ends your other sessions; the dashboard receives a fresh token and stays signed in.
 - An admin resetting a password, disabling a user or changing their role ends that user's sessions.
-- The hunt engine's browser extension and MCP server sign in with a token of your account. `POST /api/auth/token` makes one (Hunts ▸ Traffic ▸ Record your browser does it for you): your role, 30 days, and it ends with your other sessions. A new one needs a sign-in: a token cannot make the next.
+- The hunt engine's MCP server signs in with a token of your account. `POST /api/auth/token` makes one: your role, 30 days, and it ends with your other sessions. A new one needs a sign-in: a token cannot make the next.
+- A linked browser (Hunts ▸ a hunt ▸ Credentials) has a token of its own that opens nothing but its link to that one hunt.
 - Revocation is stored per user (`users.tokens_valid_after`, unix seconds) and survives restarts. Precision is one second: a token issued in the same second as the revocation stays valid.
 - Tokens obtained while no login was configured ("open" mode) stop working as soon as authentication is turned on.
 
@@ -73,7 +74,7 @@ The server refuses to start on a non-loopback `API_HOST` (e.g. `0.0.0.0`) when n
 
 ## Audit log
 
-Admins can read the activity log in Settings ▸ Audit. It records sign-ins (and failures), sign-outs, password changes, user changes (which fields changed), settings saves (the setting **keys** changed, never values), platform-account saves/toggles/deletes, and every secret reveal (the key or account name only, never the value).
+Admins can read the activity log in Settings ▸ Users. It records sign-ins (and failures), sign-outs, password changes, user changes (which fields changed), settings saves (the setting **keys** changed, never values), platform-account saves/toggles/deletes, and every secret reveal (the key or account name only, never the value).
 
 ## Local Development
 

@@ -354,10 +354,12 @@ and one for a script tag. When a DNSLog server is set in the engine's settings, 
 A hunt can make its own test accounts on the target, with addresses of a Gmail you connect. It is off until you do three things:
 
 1. Set `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in `.env` and run `docker compose up -d autoar-api`.
-2. Open **Settings ▸ Gmail for sign-ups**. The card says how to make an OAuth client in your own Google account and which redirect
-   address it needs. Paste its ID and secret before you close Google's window, which shows the secret only once. Press **Connect** and
-   allow it at Google. In a project you already have, set the app to "In production" there: in "Testing" Google ends the connection
-   after 7 days.
+2. Open **Settings ▸ Integrations ▸ Gmail** and connect it in one of two ways. Connecting one replaces the other.
+   - **App password**, the short way: make one at <https://myaccount.google.com/apppasswords> and enter it with the address of the Gmail.
+     The account needs 2-Step Verification; Advanced Protection and some companies do not allow app passwords.
+   - **OAuth client**: the card says how to make one in your own Google account and which redirect address it needs. Paste its ID and
+     secret before you close Google's window, which shows the secret only once. Press **Connect** and allow it at Google. In a project
+     you already have, set the app to "In production" there: in "Testing" Google ends the connection after 7 days.
 3. Tick **Let this hunt sign up with my Gmail (at most 5 accounts)** in **New hunt**, for each hunt again. Only an admin sees the box,
    and MCP `hunt_runs` does not have it.
 
@@ -375,30 +377,70 @@ AutoAR solves no CAPTCHA and no phone check. The agent asks you, and you take ov
 plus, or drop what comes after it; the agent sees no mail then and asks you too. Some send the confirmation link through a host of
 their mail service. The scope guard keeps that host closed, so the agent asks you to open the link from the mailbox.
 
-AutoAR asks Google for the permission `gmail.readonly` only. The client's secret and Google's token are encrypted in the database with a
-key that is made from `AUTOAR_HUNT_SECRET`; when you change that, connect again. **Disconnect** ends the permission at Google as well.
+With an OAuth client AutoAR has Google's permission `gmail.readonly` only. An app password opens the whole mailbox at Google, for writing
+too: that AutoAR only reads is up to AutoAR. It reads over IMAP (`imap.gmail.com`, port 993, which the server has to reach), opens the
+folders for reading only and leaves mails unread. It looks in All Mail and in Spam.
+
+The app password, the client's secret and Google's token are encrypted in the database with a key that is made from `AUTOAR_HUNT_SECRET`;
+when you change that, connect again. **Disconnect** ends the OAuth permission at Google as well. It deletes the app password in AutoAR,
+but only you can delete it at Google, on the page where you made it.
 
 ## Your own MCP servers
 
-Add them under **Settings ▸ Hunt Connectors**, each with its token. Every agent but Auto gets their tools. **Test** says whether the
-server answers with this address and token. Tick **Sensitive** for phone numbers, mailboxes, account creation or payments:
-such a server is used only with `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an
-admin's approval, also in Turbo mode.
+Add them under **Settings ▸ Hunt Connectors**. Every agent but Auto gets the tools of the ones that are on, and reads what you wrote
+under **What it is for**.
+
+| Type | Give | Where it runs |
+|---|---|---|
+| Command | the command, its arguments one per line, environment variables | in the hunt engine's container, as the hunt's own user and behind the scope guard: it reaches the hosts of the hunt and those in `AUTOAR_HUNT_ALLOW_HOSTS` |
+| Remote (HTTP) | the address and its headers (MCP over streamable HTTP) | elsewhere; the engine itself calls it |
+| Remote (SSE) | the address and its headers (the older transport of MCP) | elsewhere; the engine itself calls it |
+
+The image has Node.js and Python. `npx` loads a package when it starts, so it needs `registry.npmjs.org` in `AUTOAR_HUNT_ALLOW_HOSTS`.
+
+Values of variables and headers are stored encrypted and never shown again; an empty value keeps the saved one as long as the address
+or the command stays the same. Arguments are shown, so give a key as a variable. **Test** starts or calls the server and lists its tools;
+a tested command belongs to no hunt and reaches only `AUTOAR_HUNT_ALLOW_HOSTS`. The timeout is for one call of a tool.
+
+Tick **Sensitive** for phone numbers, mailboxes, account creation or payments: such a server is used only with
+`AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode.
 
 ## Your own browser
 
-**Record your browser** on the Traffic page has ARTEX's extension for Chrome, the steps, the address to type and a token. The
-extension copies the requests and answers of one tab into Traffic while you work in it, whatever host they go to. Passwords and
-tokens the page sends are among them, and everybody with an account here can read them. It leaves out cookies, the content of images
-and fonts, frames of another site, and AutoAR itself, and cuts bodies at 256 KB.
+**Linked browsers**, in the **Credentials** tab of a hunt, lets a Chrome, Brave or Edge of yours work for that hunt.
+**Connect browser** has the extension, AutoAR Browser Link, and a code that works once and for ten minutes. The extension asks
+Chrome for one entry of the hunt's scope at a time, when you press a button on a page of it, and for nothing outside the scope:
 
-The token signs in as you, with your rights, for 30 days. It ends earlier when you sign out, change your password or lose
-your account.
+- **Keep signed in** sends the site's sign-in to the hunt: its cookies, also those that scripts cannot read, and the latest
+  `Authorization` header of its pages. While the browser is open, changes follow within seconds. The agents test with it as that
+  user, so it goes to the AI models.
+- **Record this tab** copies the requests and answers of the tab into Traffic until you press **Stop**, with the `Cookie` and
+  `Set-Cookie` headers as they were sent. Everybody with an account here can read them, but for members the values of these cookies
+  and of the `Authorization` header are hidden. Passwords that the page sends are not. Hosts outside the scope and AutoAR itself are
+  never recorded. The content of images and fonts, of answers that the page itself does not read,
+  and frames of another site are left out, and bodies are cut at 256 KB.
+
+A second account is a second browser profile, linked with its own name, such as attacker and victim. A hunt has at most 5 linked
+browsers with 25 sites each. Who may add a test account to a hunt may link a browser to it. When pages of `app.example.org` call an API on
+`api.example.org` and the scope has no wildcard for both, open the API in a tab once and keep it signed in too: until then Chrome does
+not show the extension its `Authorization` header.
+
+A **!** on the extension's icon means that AutoAR cannot be reached, or that the cookies of the sign-in are gone. **Remove** deletes
+what was sent for a site, **Disconnect**, in the extension or on the hunt's page, all of it.
+
+The sign-ins are stored encrypted, with a key made from `AUTOAR_HUNT_SECRET`, and no page shows them. AutoAR deletes them when you
+remove the link or a site, when a site leaves the scope, when the hunt ends, and after 7 days without use. What an agent has read stays in the recordings of its
+run, where it is hidden from members like the password of a test account.
 
 ## Your own AI program
 
 ARTEX's MCP server lets Claude Code or another program start hunts and read their findings, coverage and reports. Build it once
-with Go 1.26, and use a token from **Record your browser**:
+with Go 1.26, and use a token of your account. This makes one, typed into the console of the browser in which you are signed in to
+the dashboard. It has your rights, for 30 days, and ends earlier when you sign out, change your password or lose your account.
+
+```js
+fetch('/api/auth/token', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.autoar_local_token } }).then(r => r.json()).then(r => console.log(r.token))
+```
 
 ```bash
 (cd artex && go build -trimpath -o dist/artex-mcp-server ./cmd/artex-mcp-server)

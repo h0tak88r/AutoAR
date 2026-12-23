@@ -1,10 +1,10 @@
 (() => {
  function navigateTo(view, opts) {
  opts = opts || {};
- // A link can name one finding (/findings/12), a tab of Assets, a tool of Security Lab or a
- // part of Settings: the page reads the address, so it stays while the dashboard starts.
+ // A link can name one finding (/findings/12), a tab of Assets, a tool of Security Lab or
+ // Mobile or a part of Settings: the page reads the address, so it stays while the dashboard starts.
  // The menu entry leads to the page itself.
- if (['findings', 'assets', 'securitylab', 'settings'].includes(view) && !window.state._dashboardStarted && window.viewForPath(location.pathname) === view) opts = { noHistory: true };
+ if (['findings', 'assets', 'securitylab', 'mobile', 'settings'].includes(view) && !window.state._dashboardStarted && window.viewForPath(location.pathname) === view) opts = { noHistory: true };
  const state = window.state;
  // Admin-only views (MEMBER_HIDDEN_VIEWS: Money Management): keep non-admins out
  // even via a programmatic navigate or a deep link (the backend also 403s the
@@ -31,28 +31,6 @@
  }
  }
 
- if (['apkauditor', 'ipaauditor', 'adbauditor'].includes(view)) {
- const tok = state._authAccessToken || window.localTokenGet();
- if (typeof window.setAuditorTokenCookies === 'function') window.setAuditorTokenCookies(tok);
- const modeMap = { apkauditor: 'android', ipaauditor: 'ios', adbauditor: 'adb' };
- const auditorPathMap = {
- apkauditor: '/ui/apkauditor/?mode=android',
- ipaauditor: '/ui/ipaauditor/?mode=ios',
- adbauditor: '/ui/adbauditor/?mode=adb',
- };
- const frame = document.getElementById(`${view}-frame`);
- if (frame && !frame.getAttribute('data-loaded')) {
- frame.setAttribute('data-loaded', '1');
- setTimeout(() => {
- try { frame.src = auditorPathMap[view] || `/ui/apkauditor/?mode=${modeMap[view]}`; }
- catch (e) {
- // Keep SPA navigation alive even if iframe init fails in a browser/extension edge case.
- console.warn('[router] auditor iframe init failed', e);
- }
- }, 30);
- }
- }
-
  if (view !== 'hunt-engine' && window.HuntEnginePage) window.HuntEnginePage.leave();
 
  // Reset group-head "contains the active view" markers; recomputed in the loop below.
@@ -61,18 +39,12 @@
  (window.VIEWS || []).forEach((v) => {
  const el = document.getElementById(`view-${v}`);
  const nav = document.getElementById(`nav-${v}`);
- if (el) {
- const isActive = v === view;
- el.classList.toggle('active', isActive);
- if (['apkauditor', 'ipaauditor', 'adbauditor'].includes(v)) {
- el.style.display = isActive ? 'flex' : 'none';
- }
- }
+ if (el) el.classList.toggle('active', v === view);
  if (nav) {
  const navActive = v === view;
  nav.classList.toggle('active', navActive);
- // If the active view lives inside a collapsible group (Mobile, Hunt),
- // expand that group so the highlighted item is visible. Hunt has groups inside.
+ // A page of AutoAR's own below Hunt (Test accounts): unfold Hunt and the part it
+ // is in, so that the highlighted item is visible.
  if (navActive && nav.classList.contains('nav-subitem')) {
  for (const head of [nav.closest('.nav-group')?.querySelector('.nav-group-head'), nav.parentElement?.previousElementSibling]) {
  if (!head) continue;
@@ -86,7 +58,7 @@
  });
 
  document.getElementById('topbar-title').textContent = window.viewTitle(view);
- if (!['apkauditor', 'ipaauditor', 'adbauditor'].includes(view)) window.refreshCurrentView();
+ window.refreshCurrentView();
  window.startPolling();
  }
 

@@ -59,6 +59,5 @@ for (const bad of [0, 51, 2.5, '']) {
 }
 
 test('the field shows the live limit, 1 to 50', () => {
-  assert.match(source, /id="parallel-scans-input" type="number" min="1" max="50"/);
-  assert.match(source, /cfg\.max_concurrent_scans \?\? 8/);
+  assert.match(source, /number\('parallel-scans-input', 'Parallel scans', cfg\.max_concurrent_scans \?\? 8, '1 to 50', 'min="1" max="50" step="1"'\)/);
 });

@@ -46,7 +46,6 @@ var masksItself = map[string]bool{
 	"GET /api/side-questions/{requestID}/events": true,
 	"GET /api/traffic/blob":                      true,
 	"GET /api/traffic/export/har":                true,
-	"GET /api/traffic/extension":                 true, // our own files, the same for everybody
 }
 
 // requirePerm runs after requireAuth and applies the permission recorded for

@@ -10,9 +10,7 @@
     tasks: 'Tasks',
     coverage: 'Coverage Map',
  'test-accounts': 'Test accounts',
- apkauditor: 'APK Auditor',
- ipaauditor: 'IPA Auditor',
- adbauditor: 'ADB Auditor',
+ mobile: 'Mobile',
  securitylab: 'Security Lab',
  'hunt-engine': 'Hunt',
  }[v] || v;

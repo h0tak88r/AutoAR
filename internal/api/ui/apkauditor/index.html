@@ -3,128 +3,26 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="color-scheme" content="dark">
     <title>APK Auditor — AutoAR</title>
     <meta name="description" content="Android APK static security scanner. DEX parsing, AXML manifest, signing certificate, entropy-aware secret detection. 100% client-side.">
-    <meta name="theme-color" content="#000000">
     <link rel="icon" type="image/svg+xml" href="icons/icon-192.svg">
+    <script src="../auditor/theme.js"></script>
+    <link rel="stylesheet" href="../auditor/theme.css">
     <link rel="stylesheet" href="src/styles.css">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 </head>
 <body>
     <a class="skip-link" href="#main">Skip to content</a>
 
-    <div class="noise-overlay" aria-hidden="true"></div>
-    <div class="ambient" aria-hidden="true">
-        <div class="ambient-orb active orb-1"></div>
-        <div class="ambient-orb orb-2"></div>
-        <div class="ambient-orb orb-3"></div>
-    </div>
-
-    <header class="site-header" role="banner">
-        <div class="site-header-inner">
-            <a href="#" class="logo" aria-label="APK Auditor home">
-                <div class="logo-icon" aria-hidden="true">
-                    <svg viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-                        <rect x="3" y="3" width="30" height="30" rx="8.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/>
-                        <rect x="9" y="10" width="17" height="2.6" rx="1.3" fill="#818cf8"/>
-                        <rect x="9" y="15.5" width="13" height="2.6" rx="1.3" fill="currentColor" opacity="0.42"/>
-                        <rect x="9" y="21" width="9"  height="2.6" rx="1.3" fill="currentColor" opacity="0.22"/>
-                        <circle cx="27.5" cy="11.3" r="1.9" fill="#818cf8"/>
-                    </svg>
-                </div>
-                <div class="logo-text"><span class="logo-prefix">APK</span><span class="logo-suffix">Auditor</span></div>
-            </a>
-        </div>
-    </header>
-
     <main id="main">
-    <section class="hero" id="landingContent">
-        <div class="hero-grid" aria-hidden="true"></div>
-        <div class="hero-glow glow-1" aria-hidden="true"></div>
-        <div class="hero-glow glow-2" aria-hidden="true"></div>
-        <div class="hero-glow glow-3" aria-hidden="true"></div>
-
-        <div class="hero-inner">
-            <div class="hero-text">
-                <span class="hero-tag">
-                    <span class="hero-tag-dot"></span>
-                    Static analysis · Android · v3
-                </span>
-                <h1 class="hero-title">
-                    Ship safer<br>
-                    <span class="hero-title-accent">Android apps.</span>
-                </h1>
-                <p class="hero-subtitle">A static security scanner for <code>.apk</code> files (also accepts <code>.apks</code> bundletool sets and <code>.xapk</code> — the base APK is extracted automatically). Real DEX parsing, AXML manifest, signing certificate, entropy-aware secrets. All running in your browser. Nothing leaves the tab.</p>
-
-                <div class="hero-cta">
-                    <button class="btn btn-primary btn-lg" id="heroCta" type="button">
-                        Pick an .apk
-                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-                    </button>
-                    <span class="hero-cta-hint">or drop a file anywhere on the page</span>
-                </div>
-
-                <div class="hero-checks">
-                    <span class="hero-check"><span class="hero-check-dot"></span>100% client-side</span>
-                    <span class="hero-check"><span class="hero-check-dot"></span>No upload, no telemetry</span>
-                    <span class="hero-check"><span class="hero-check-dot"></span>Browser-based, no install</span>
-                </div>
-            </div>
-
-            <div class="hero-visual">
-                <div class="dropzone" id="dropZone" role="button" tabindex="0" aria-label="Drop APK file or click to select">
-                    <div class="dropzone-toprow">
-                        <span class="dropzone-traffic"><i></i><i></i><i></i></span>
-                        <span class="dropzone-file mono">~/Downloads/MyApp.apk</span>
-                        <span class="dropzone-status"><span class="dropzone-status-dot"></span>READY</span>
-                    </div>
-                    <div class="dropzone-body">
-                        <div class="dropzone-icon" aria-hidden="true">
-                            <svg viewBox="0 0 64 64" fill="none">
-                                <rect x="10" y="10" width="44" height="44" rx="11" fill="none" stroke="currentColor" stroke-width="2"/>
-                                <rect x="20" y="22" width="24" height="3" rx="1.5" fill="currentColor"/>
-                                <rect x="20" y="30" width="18" height="3" rx="1.5" fill="currentColor" opacity="0.55"/>
-                                <rect x="20" y="38" width="12" height="3" rx="1.5" fill="currentColor" opacity="0.30"/>
-                                <circle cx="46" cy="23.5" r="2.5" fill="#818cf8"/>
-                            </svg>
-                        </div>
-                        <div class="dropzone-title">Drop <code>.apk</code>, <code>.apks</code> or <code>.xapk</code> to scan</div>
-                        <div class="dropzone-desc">or click to select · max 1 GB</div>
-                    </div>
-                </div>
-
-                <div class="preview-card" id="previewCard" aria-hidden="true">
-                    <div class="preview-card-head">
-                        <span class="preview-sev preview-sev-high" data-field="sev">ISSUE</span>
-                        <span class="preview-title" data-field="title">Hardcoded API Key</span>
-                        <span class="preview-conf" data-field="conf">95%</span>
-                    </div>
-                    <div class="preview-meta" data-field="meta">
-                        <span class="preview-tag">CWE-798</span>
-                        <span class="preview-tag">OWASP M9</span>
-                        <span class="preview-tag">MASVS STORAGE-14</span>
-                    </div>
-                    <div class="preview-instance">
-                        <span class="preview-instance-num">#1</span>
-                        <code class="preview-file" data-field="file">classes.dex · com/example/Config.java:14</code>
-                    </div>
-                    <code class="preview-match" data-field="match">&#65;KIA&#73;OSFODNN7EXAMPLE</code>
-                </div>
-            </div>
-
-            <input type="file" id="fileInput" class="file-input" accept=".apk,.apks,.xapk,.zip" aria-label="Select APK file">
+    <section class="start" id="landingContent">
+        <p class="start-line">Static scan of an Android app in this browser: manifest, permissions, DEX code, signing certificate and secrets. The file is not uploaded.</p>
+        <div class="dropzone" id="dropZone" role="button" tabindex="0" aria-label="Drop APK file or click to select">
+            <div class="dropzone-icon" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></div>
+            <div class="dropzone-title">Drop <code>.apk</code>, <code>.apks</code> or <code>.xapk</code> to scan</div>
+            <div class="dropzone-desc">or click to select, max 1 GB</div>
         </div>
-
-        <div class="hero-feats-row">
-            <div class="hero-feat"><span class="hero-feat-key">DEX</span><span class="hero-feat-val">Header · Strings · Classes · Methods · Bytecode</span></div>
-            <div class="hero-feat"><span class="hero-feat-key">Manifest</span><span class="hero-feat-val">Permissions · Activities · Services · Intent Filters</span></div>
-            <div class="hero-feat"><span class="hero-feat-key">Cert</span><span class="hero-feat-val">Subject · Issuer · Sig Alg · v1/v2 · Debug · Expiry</span></div>
-            <div class="hero-feat"><span class="hero-feat-key">Secrets</span><span class="hero-feat-val">AWS · Stripe · JWT · PEM · Entropy</span></div>
-        </div>
-
+        <input type="file" id="fileInput" class="file-input" accept=".apk,.apks,.xapk,.zip" aria-label="Select APK file">
+        <p class="start-credit">Based on <a href="https://github.com/thecybersandeep/apkauditor" target="_blank" rel="noopener noreferrer">APK Auditor</a> by Sandeep Wawdane (CC BY-NC-ND 4.0), changed for AutoAR.</p>
     </section>
 
     <div class="app-container" id="appContainer">
@@ -325,14 +223,6 @@
         </section>
     </div>
     </main>
-
-    <footer class="site-footer">
-        <div class="site-footer-inner">
-            <div class="footer-brand">
-                <span>APK Auditor — AutoAR</span>
-            </div>
-        </div>
-    </footer>
 
     <div class="loading-overlay" id="loadingOverlay" role="alertdialog" aria-live="polite" aria-labelledby="loadingText">
         <div class="loader" aria-hidden="true"></div>

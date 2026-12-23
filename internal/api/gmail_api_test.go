@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -203,7 +205,7 @@ func TestGmailConnect(t *testing.T) {
 func TestGmailIsTheAdmins(t *testing.T) {
 	x := newGmailTest(t)
 	x.connect()
-	for _, route := range []string{"GET /api/settings/gmail", "POST /api/settings/gmail/connect", "POST /api/settings/gmail/finish", "DELETE /api/settings/gmail", "GET /api/hunt/engine/signups"} {
+	for _, route := range []string{"GET /api/settings/gmail", "POST /api/settings/gmail/connect", "POST /api/settings/gmail/finish", "POST /api/settings/gmail/password", "DELETE /api/settings/gmail", "GET /api/hunt/engine/signups"} {
 		method, path, _ := strings.Cut(route, " ")
 		if code, out := x.do("s1", method, path, map[string]string{}, "X-Role", roleMember); code != http.StatusForbidden || len(out) != 1 {
 			t.Errorf("%s as a member: %d %v", route, code, out)
@@ -291,5 +293,125 @@ func TestGmailEnds(t *testing.T) {
 	}
 	if code, _ := x.do("s1", "POST", "/api/settings/gmail/connect", map[string]string{"client_id": "a", "client_secret": "s", "redirect": gmailPage}); code != http.StatusConflict {
 		t.Errorf("connect without an engine: %d", code)
+	}
+}
+
+// password connects the pretend Gmail with its app password, as Google shows it.
+func (x *gmailTest) password(m *fakegoogle.IMAP) (int, map[string]any) {
+	x.t.Helper()
+	p := m.Password
+	return x.do("s1", "POST", "/api/settings/gmail/password", map[string]string{"address": " Tester@Example.com ", "password": p[:4] + " " + p[4:8] + "\u00a0" + p[8:12] + " " + p[12:] + "\n"})
+}
+
+func TestGmailAppPassword(t *testing.T) {
+	var logged bytes.Buffer
+	was := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(was) })
+	x := newGmailTest(t)
+	m := fakegoogle.NewIMAP(t)
+	stored := func() gmailLink {
+		t.Helper()
+		l, err := loadGmail()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+
+	// Google is asked first. What it refuses, or what cannot be right, is not saved.
+	refused := func(what, address, password string, status int, says string) {
+		t.Helper()
+		code, out := x.do("s1", "POST", "/api/settings/gmail/password", map[string]string{"address": address, "password": password})
+		if code != status || !strings.Contains(fmt.Sprint(out["error"]), says) || len(out) != 1 || stored() != (gmailLink{}) {
+			t.Errorf("%s: %d %v, stored %+v", what, code, out, stored())
+		}
+	}
+	refused("no address", "", m.Password, http.StatusBadRequest, "whole address")
+	refused("half an address", "tester", m.Password, http.StatusBadRequest, "whole address")
+	refused("an address with a plus", "tester+a@example.com", m.Password, http.StatusBadRequest, "without a plus")
+	refused("a long address", strings.Repeat("a", 300)+"@example.com", m.Password, http.StatusBadRequest, "whole address")
+	refused("the password of the account", m.Address, "Not-An-App-Password", http.StatusBadRequest, "has 16 letters")
+	refused("no password", m.Address, "", http.StatusBadRequest, "has 16 letters")
+	if asked := m.Commands(); len(asked) != 0 {
+		t.Errorf("Gmail was asked: %q", asked)
+	}
+	refused("a wrong password", m.Address, strings.Repeat("nope", 4), http.StatusConflict, "https://myaccount.google.com/apppasswords")
+	m.Change(func() { m.Refuse = "[ALERT] IMAP access is disabled for your domain. (Failure)" })
+	refused("no IMAP", m.Address, m.Password, http.StatusConflict, "IMAP is turned off")
+	m.Change(func() { m.Refuse = "[ALERT] Too many simultaneous connections. (Failure)" })
+	refused("too many connections", m.Address, m.Password, http.StatusBadGateway, "in a few minutes")
+	m.Change(func() { m.Say = func(string, string) (string, bool) { return fakegoogle.Cut, true } })
+	refused("no answer", m.Address, m.Password, http.StatusBadGateway, "does not answer")
+	m.Change(func() { m.Refuse, m.Say = "", nil })
+
+	if code, out := x.password(m); code != http.StatusOK || out["way"] != "app_password" || out["address"] != m.Address || out["warning"] != nil || out["ends_at"] != 0.0 {
+		t.Fatalf("connect: %d %v", code, out)
+	}
+	if s := x.status(); s["way"] != "app_password" || s["address"] != m.Address || s["ended"] != false || m.Logins != 1 {
+		t.Fatalf("connected: %v, %d logins", s, m.Logins)
+	}
+	sealed, err := db.GetSetting(gmailSettingKey)
+	if err != nil || !huntengine.IsSealed(sealed) || strings.Contains(sealed, m.Password) || stored().Password != m.Password {
+		t.Fatalf("stored: %q %v", sealed, err)
+	}
+	if listed := fmt.Sprint(mcpSettingTool("list_settings", "", ""), mcpSettingTool("get_setting", gmailSettingKey, "")); strings.Contains(listed, m.Password) || strings.Contains(listed, sealed) {
+		t.Errorf("MCP shows it: %s", listed)
+	}
+
+	// One way replaces the other, and only once it works.
+	back := x.begin()
+	if s := x.status(); s["way"] != "app_password" || s["address"] != m.Address || s["client_id"] != x.g.App.ID {
+		t.Errorf("before Google's consent: %v", s)
+	}
+	if code, out := x.finish(back); code != http.StatusOK || out["way"] != "oauth" || !strings.Contains(fmt.Sprint(out["warning"]), "https://myaccount.google.com/apppasswords") || stored().Password != "" {
+		t.Fatalf("OAuth instead: %d %v", code, out)
+	}
+	if code, out := x.password(m); code != http.StatusOK || out["way"] != "app_password" || out["warning"] != nil || out["secret_set"] != true || x.g.Live() != 0 || stored().Refresh != "" {
+		t.Fatalf("an app password instead: %d %v, %d left at Google", code, out, x.g.Live())
+	}
+	x.finish(x.begin())
+	x.g.Down = true
+	if code, out := x.password(m); code != http.StatusOK || !strings.Contains(fmt.Sprint(out["warning"]), "https://myaccount.google.com/connections") {
+		t.Errorf("Google does not end the old one: %d %v", code, out)
+	}
+	x.g.Down = false
+
+	// The owner deletes it at Google.
+	good := m.Password
+	m.Change(func() { m.Password = strings.Repeat("gone", 4) })
+	if s := x.status(); s["ended"] != false {
+		t.Errorf("a login that went well counts for an hour: %v", s)
+	}
+	gmailNow.token.Until = time.Now()
+	for range 2 {
+		n := len(m.Commands())
+		if s := x.status(); s["ended"] != true || s["address"] != m.Address {
+			t.Fatalf("ended: %v", s)
+		}
+		if _, _, err := gmailAccess(t.Context(), true); err != errGmailEnded || len(m.Commands()) > n+1 {
+			t.Errorf("tried again with a password Google refused: %v", err)
+		}
+	}
+	if code, out := x.password(m); code != http.StatusOK || out["ended"] != false || !strings.Contains(fmt.Sprint(out["warning"]), "apppasswords") {
+		t.Errorf("a new app password: %d %v", code, out)
+	}
+
+	code, s := x.do("s1", "DELETE", "/api/settings/gmail", nil)
+	if code != http.StatusOK || s["way"] != "" || s["address"] != "" || !strings.Contains(fmt.Sprint(s["warning"]), "Delete it at https://myaccount.google.com/apppasswords") || stored().Password != "" {
+		t.Fatalf("disconnect: %d %v", code, s)
+	}
+	if _, _, err := gmailAccess(t.Context(), false); err != errGmailOff {
+		t.Errorf("still connected: %v", err)
+	}
+
+	all := x.seen.String() + logged.String() + strings.Join(x.audited("gmail."), "\n")
+	for _, hidden := range []string{good, m.Password, "Not-An-App-Password", strings.Repeat("nope", 4), "refresh-"} {
+		if strings.Contains(all, hidden) {
+			t.Errorf("an answer or a log holds %q", hidden)
+		}
+	}
+	if !strings.Contains(all, "tester@example.com | for the sign-ups of hunts, with an app password") || !strings.Contains(logged.String(), "[gmail] app password: ") {
+		t.Errorf("logged:\n%s", all)
 	}
 }

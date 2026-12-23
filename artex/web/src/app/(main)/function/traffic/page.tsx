@@ -58,7 +58,6 @@ import type { TrafficExchange } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
-import { RecordBrowserDialog } from "./_components/record-browser-dialog";
 import { ReplayPanel } from "./_components/replay-panel";
 import { StreamMessagesPanel } from "./_components/stream-messages";
 import { TamperHooksPanel } from "./_components/tamper-hooks-panel";
@@ -412,6 +411,9 @@ export default function TrafficPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">{t("Traffic")}</h1>
           <p className="text-muted-foreground text-sm">{t("Global recording proxy · all HTTP traffic")}</p>
+          <p className="text-muted-foreground text-xs">
+            {t("To record a tab of your own browser, link it to a hunt: Credentials, then Connect browser.")}
+          </p>
         </div>
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-4 text-sm">
           <span
@@ -433,7 +435,6 @@ export default function TrafficPage() {
           <span className="whitespace-nowrap text-xs text-muted-foreground tabular-nums">
             {t("{count} records", { count: traffic?.count ?? 0 })}
           </span>
-          <RecordBrowserDialog />
           <input
             ref={harInputRef}
             type="file"

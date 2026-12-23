@@ -99,7 +99,7 @@ type huntSetMCP struct {
 	ID      int64  `json:"id"`
 	Address string `json:"address"` // huntEngineMCP.address
 	Enabled bool   `json:"enabled"`
-	KeyHash string `json:"key_hash,omitempty"`
+	KeyHash string `json:"key_hash,omitempty"` // huntWantedMCP.restHash
 }
 
 var huntSetupMu sync.Mutex
@@ -535,39 +535,32 @@ func huntSetSettings(ctx context.Context, cl *huntengine.Client, st *huntSetupSt
 
 // huntWantedMCP is one tool server the engine should have.
 type huntWantedMCP struct {
-	name      string
-	transport string
-	url       string
-	command   string
-	args      []string
-	token     string
-	extra     map[string]string // more headers, or the environment of a local command
-	enabled   bool
-	sensitive bool // a person approves every call
+	name        string
+	transport   string
+	url         string
+	command     string
+	args        []string
+	env         map[string]string // the HTTP headers, or the variables of a command
+	timeout     int
+	description string
+	enabled     bool
+	sensitive   bool // a person approves every call
 }
 
-// env is what the engine stores as the server's environment: the HTTP headers,
-// or the variables of a local command.
-func (w huntWantedMCP) env() map[string]string {
-	env := map[string]string{}
-	for k, v := range w.extra {
-		if k = strings.TrimSpace(k); k != "" {
-			env[k] = v
-		}
+// body is what the engine saves and tests.
+func (w huntWantedMCP) body() map[string]any {
+	env := w.env
+	if env == nil {
+		env = map[string]string{}
 	}
-	if w.token != "" {
-		if w.transport == "stdio" {
-			env["AUTH_TOKEN"] = w.token
-		} else {
-			env["Authorization"] = "Bearer " + w.token
-		}
-	}
-	return env
+	return map[string]any{"name": w.name, "transport": w.transport, "url": w.url, "command": w.command,
+		"args": json.RawMessage(w.argsJSON()), "env": env, "timeout_seconds": w.timeout, "description": w.description}
 }
 
-// secretHash changes when anything in env changes.
-func (w huntWantedMCP) secretHash() string {
-	b, _ := json.Marshal(w.env()) // map keys are sorted
+// restHash changes when anything beside the address and the switch changes. The engine
+// does not show the values it has, so AutoAR remembers this.
+func (w huntWantedMCP) restHash() string {
+	b, _ := json.Marshal([]any{w.env, w.timeout, w.description}) // map keys are sorted
 	return huntHash(string(b))
 }
 
@@ -611,7 +604,7 @@ func huntConnectors() ([]ConnectorConfig, error) {
 		c, err := readConnector(k, v)
 		if err != nil {
 			log.Printf("[hunt-engine] connector %s is left out: %v", c.ID, err)
-		} else if c.Kind == "mcp_server" {
+		} else if c.Kind == connectorKind {
 			out = append(out, c)
 		}
 	}
@@ -619,30 +612,22 @@ func huntConnectors() ([]ConnectorConfig, error) {
 	return out, nil
 }
 
+// huntConnectorName is what the engine calls the connector saved under id. The agents
+// see it in the names of its tools.
+func huntConnectorName(id string) string { return huntConnMCPPrefix + db.NormalizeCoverageClass(id) }
+
 func huntConnectorMCP(c ConnectorConfig) (huntWantedMCP, bool) {
-	w := huntWantedMCP{name: huntConnMCPPrefix + db.NormalizeCoverageClass(c.ID), token: strings.TrimSpace(c.AuthToken), extra: c.Extra,
+	w := huntWantedMCP{name: huntConnectorName(c.ID), transport: c.Transport, url: c.Endpoint, command: c.Command, args: c.Args,
+		env: c.Env, timeout: c.Timeout, description: c.Description,
 		enabled: c.Enabled && (!c.Sensitive || huntSensitiveAllowed()), sensitive: c.Sensitive}
-	ep := strings.TrimSpace(c.Endpoint)
-	if w.name == huntConnMCPPrefix || ep == "" {
+	if w.name == huntConnMCPPrefix {
 		return w, false
 	}
-	if cmd, ok := strings.CutPrefix(ep, "stdio:"); ok {
-		f := strings.Fields(cmd)
-		if len(f) == 0 {
-			return w, false
-		}
-		w.transport, w.command, w.args = "stdio", f[0], f[1:]
-		return w, true
+	if w.transport == "stdio" {
+		return w, w.command != ""
 	}
-	u, err := url.Parse(ep)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return w, false
-	}
-	w.transport, w.url = "http", ep
-	if strings.HasSuffix(strings.TrimRight(u.Path, "/"), "/sse") {
-		w.transport = "sse"
-	}
-	return w, true
+	u, err := url.Parse(w.url)
+	return w, err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 const allowSensitiveEnv = "AUTOAR_HUNT_ALLOW_SENSITIVE"
@@ -775,7 +760,7 @@ func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetup
 		if !exists && !w.enabled {
 			continue // the engine gets a connector's token only once it is switched on
 		}
-		set := huntSetMCP{ID: cur.ID, Address: w.address(), Enabled: w.enabled, KeyHash: w.secretHash()}
+		set := huntSetMCP{ID: cur.ID, Address: w.address(), Enabled: w.enabled, KeyHash: w.restHash()}
 		if exists {
 			// The address and its token belong together: once an admin changed
 			// the address, neither is touched.
@@ -798,14 +783,18 @@ func huntSetMCPServers(ctx context.Context, cl *huntengine.Client, st *huntSetup
 		var saved struct {
 			ID int64 `json:"id"`
 		}
-		if err := cl.JSON(ctx, http.MethodPost, "/api/mcp", map[string]any{"id": cur.ID, "name": w.name, "transport": w.transport,
-			"url": w.url, "command": w.command, "args": json.RawMessage(w.argsJSON()), "env": w.env(), "enabled": set.Enabled,
-			"timeout_seconds": 120}, &saved); err != nil {
+		body := w.body()
+		body["id"], body["enabled"] = cur.ID, set.Enabled
+		if err := cl.JSON(ctx, http.MethodPost, "/api/mcp", body, &saved); err != nil {
 			fail(w.name, err)
 			continue
 		}
 		if saved.ID > 0 {
 			set.ID = saved.ID
+		}
+		if exists && set.Enabled && set.Address != last.Address {
+			// The engine asks only a new server for its tools.
+			_ = cl.JSON(ctx, http.MethodPost, "/api/mcp/"+strconv.FormatInt(cur.ID, 10)+"/refresh", nil, nil)
 		}
 		if exists && cur.Enabled != last.Enabled {
 			set.Enabled = last.Enabled // keeps differing, see above
@@ -870,7 +859,7 @@ func huntSetupFingerprint(cfg huntengine.Config) string {
 	servers, _ := huntWantedServers()
 	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback, huntLinkBase()}
 	for _, s := range servers {
-		parts = append(parts, s.name, s.transport, s.url, s.command, s.argsJSON(), s.secretHash(), strconv.FormatBool(s.enabled), strconv.FormatBool(s.sensitive))
+		parts = append(parts, s.name, s.transport, s.url, s.command, s.argsJSON(), s.restHash(), strconv.FormatBool(s.enabled), strconv.FormatBool(s.sensitive))
 	}
 	return huntHash(strings.Join(parts, "\x00"))
 }

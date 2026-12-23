@@ -10,49 +10,131 @@ const sidebarMatch = html.match(/<nav class="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>
 assert.ok(sidebarMatch, 'sidebar navigation exists');
 const sidebar = sidebarMatch[1];
 
-test('sidebar uses explicit workflow categories in reading order', () => {
-  const labels = Array.from(sidebar.matchAll(/<div class="nav-section-label">([^<]+)<\/div>/g), (match) => match[1]);
-  assert.deepEqual(labels, ['Command center', 'Bug bounty', 'Toolbox', 'Workspace']);
-});
+const PAGE = ['overview', 'scans', 'findings', 'ai-agent', 'hunt-section', 'monitor', 'assets', 'cve-radar', 'blind-xss', 'mobile', 'securitylab', 'money', 'tasks', 'coverage', 'settings'].map((id) => `nav-${id}`);
 
-function section(label) {
-  const marker = `<div class="nav-section-label">${label}</div>`;
-  const start = sidebar.indexOf(marker);
-  assert.notEqual(start, -1, `${label} section exists`);
-  const next = sidebar.indexOf('<div class="nav-section"', start + marker.length);
-  return sidebar.slice(start, next === -1 ? sidebar.length : next);
-}
-
-test('one entry for what belongs together, and no group with one page in it', () => {
-  const entries = (label) => Array.from(section(label).matchAll(/<div class="nav-item[^"]*" id="nav-([^"]+)"/g), (m) => m[1]);
-  assert.deepEqual(entries('Bug bounty'), ['assets', 'cve-radar', 'blind-xss']);
-  assert.deepEqual(entries('Toolbox'), ['group-mobile', 'securitylab']);
-  assert.deepEqual(entries('Workspace'), ['money', 'tasks', 'coverage', 'settings']);
-});
-
-test('a page that is a part of another one now stays pinned as that one, once', () => {
-  const saved = { 'autoar.sidebar.pins': '["nav-programs","nav-targets","nav-r2","nav-keyhacks","nav-money"]' };
-  const window = { state: {} };
-  const pinned = { style: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, setAttribute() {}, children: [], querySelectorAll: () => [], appendChild(el) { this.children.push(el.id); } };
-  const entry = (id) => ({ id, dataset: {}, style: {}, classList: { add() {}, remove() {}, contains: () => false, toggle() {} }, cloneNode() { return entry(id); }, querySelector: () => null, querySelectorAll: () => [], appendChild() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {} });
+// menu runs the script on a stand-in of the list: entries 30 high, one below the other.
+function menu(saved = {}) {
+  const store = Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+  const on = {};
+  const entry = (id) => {
+    const classes = new Set();
+    return {
+      id, attrs: {}, classes, dataset: { label: id },
+      head: id === 'nav-hunt-section' ? { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } } : null,
+      classList: { add: (c) => classes.add(c), remove: (...c) => c.forEach((x) => classes.delete(x)) },
+      querySelector() { return this.head; },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      contains(el) { return el === this || (!!el && el === this.head); },
+      getBoundingClientRect() { return { top: nav.children.indexOf(this) * 30, height: 30 }; },
+      after(el) { nav.place(el, () => nav.children.indexOf(this) + 1); },
+      before(el) { nav.place(el, () => nav.children.indexOf(this)); },
+    };
+  };
+  const nav = {
+    dataset: {}, children: PAGE.map(entry), parentElement: { scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 1000 }) },
+    get lastElementChild() { return this.children.at(-1); },
+    place(el, at) { this.children.splice(this.children.indexOf(el), 1); this.children.splice(at(), 0, el); },
+    appendChild(el) { this.place(el, () => this.children.length); },
+    contains(el) { return this.children.some((c) => c.contains(el)); },
+    querySelectorAll() { return this.children.filter((c) => c.classes.has('drop-before') || c.classes.has('drop-after')); },
+    addEventListener(type, fn) { on[type] = fn; },
+  };
+  const window = {};
+  const get = (id) => nav.children.find((el) => el.id === id);
   vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/sidebar-customize.js'), 'utf8'), {
-    window, console,
-    document: { getElementById: (id) => (id === 'nav-pinned' ? pinned : sidebar.includes(`id="${id}"`) ? entry(id) : null), querySelectorAll: () => [], createElement: () => entry('') },
-    localStorage: { getItem: (k) => saved[k] ?? null, setItem() {} },
+    window, document: { getElementById: (id) => (id === 'nav-list' ? nav : get(id)) },
+    localStorage: { getItem: (k) => store[k] ?? null, setItem(k, v) { store[k] = v; } },
   });
   window.SidebarCustomize.init();
-  assert.deepEqual(pinned.children.filter(Boolean), ['nav-assets-pin', 'nav-securitylab-pin', 'nav-money-pin']);
+  const order = () => nav.children.map((el) => el.id);
+  // drag takes one entry over another, to its upper or lower half, or into the empty space below.
+  const drag = (id, to, half) => {
+    const el = get(id);
+    const over = to ? get(to) : nav;
+    const event = { target: over, clientY: to ? order().indexOf(to) * 30 + (half === 'lower' ? 25 : 5) : 900, dataTransfer: { setData() {} }, preventDefault() { this.kept = true; } };
+    on.dragstart({ target: el.head || el, dataTransfer: event.dataTransfer });
+    on.dragover(event);
+    const marks = nav.children.filter((c) => c.classes.has('drop-before') || c.classes.has('drop-after')).map((c) => `${c.id} ${[...c.classes].filter((x) => x.startsWith('drop')).join()}`);
+    on.drop(event);
+    on.dragend({});
+    assert.ok(nav.children.every((c) => c.classes.size === 0), 'no mark is left');
+    return marks;
+  };
+  return { nav, on, store, order, drag, get, saved: () => JSON.parse(store['autoar.sidebar.order'] || 'null') };
+}
+
+test('the menu is one flat list without groups', () => {
+  assert.deepEqual(menu().order(), PAGE);
+  assert.doesNotMatch(sidebar, /nav-section|nav-pinned/);
+  const list = sidebar.slice(sidebar.indexOf('<div id="nav-list">') + '<div id="nav-list">'.length);
+  const top = [];
+  let depth = 0;
+  for (const [tag, id] of list.matchAll(/<div(?:[^>]*? id="([^"]+)")?[^>]*>|<\/div>/g)) {
+    if (tag === '</div>') depth -= 1;
+    else { if (depth === 0) top.push(id); depth += 1; }
+  }
+  assert.deepEqual(top, PAGE);
+});
+
+test('an entry goes to any place, and the browser remembers the order', () => {
+  const m = menu();
+  for (const el of m.nav.children) assert.equal((el.head || el).attrs.draggable, 'true', el.id);
+  assert.deepEqual(m.drag('nav-money', 'nav-overview', 'upper'), ['nav-overview drop-before']);
+  assert.deepEqual(m.drag('nav-tasks', 'nav-money', 'lower'), ['nav-money drop-after']);
+  m.drag('nav-scans', 'nav-tasks', 'lower');
+  m.drag('nav-hunt-section', null);
+  m.drag('nav-overview', 'nav-findings', 'lower');
+  const mine = ['nav-money', 'nav-tasks', 'nav-scans', 'nav-findings', 'nav-overview'];
+  assert.deepEqual(m.order().slice(0, 5), mine);
+  assert.equal(m.order().at(-1), 'nav-hunt-section');
+  assert.deepEqual(m.saved(), m.order());
+  assert.deepEqual(menu(m.store).order(), m.order(), 'after a reload');
+  assert.deepEqual(m.drag('nav-money', 'nav-money', 'lower'), [], 'dropped on itself');
+  assert.deepEqual(m.order().slice(0, 5), mine);
+});
+
+test('a file dragged over the menu is not taken for an entry', () => {
+  const m = menu();
+  const event = { target: m.get('nav-tasks'), clientY: 0, preventDefault() { assert.fail('taken'); } };
+  m.on.dragover(event);
+  m.on.drop(event);
+  assert.deepEqual([m.order(), m.saved()], [PAGE, null]);
+});
+
+test('the order survives a new entry, one that is gone and a broken record', () => {
+  const mine = ['nav-money', 'nav-gone', 'nav-settings', ...PAGE.filter((id) => !['nav-money', 'nav-settings', 'nav-mobile', 'nav-overview'].includes(id))];
+  const order = menu({ 'autoar.sidebar.order': mine }).order();
+  assert.deepEqual(order.slice(0, 3), ['nav-overview', 'nav-money', 'nav-settings'], 'a new first one is first');
+  assert.equal(order[order.indexOf('nav-blind-xss') + 1], 'nav-mobile', 'a new one is behind the one it follows');
+  assert.deepEqual([...order].sort(), [...PAGE].sort());
+  for (const broken of ['{', 'null', '7', '[]', '{}']) assert.deepEqual([...menu({ 'autoar.sidebar.order': broken }).order()].sort(), [...PAGE].sort(), broken);
+});
+
+test('the order of the groups and the pins of 7.4 become one order', () => {
+  const m = menu({
+    'autoar.sidebar.order': {
+      'Command center': ['nav-findings', 'nav-overview', 'nav-scans', 'nav-ai-agent', 'nav-hunt-section', 'nav-monitor'],
+      Toolbox: ['nav-securitylab', 'nav-group-mobile'],
+      System: ['nav-r2', 'nav-settings'],
+    },
+    'autoar.sidebar.pins': ['nav-money', 'nav-programs', 'nav-targets', 'nav-r2'],
+  });
+  assert.deepEqual(m.order(), ['nav-money', 'nav-assets', 'nav-findings', 'nav-overview', 'nav-scans', 'nav-ai-agent', 'nav-hunt-section', 'nav-monitor',
+    'nav-cve-radar', 'nav-blind-xss', 'nav-securitylab', 'nav-mobile', 'nav-tasks', 'nav-coverage', 'nav-settings']);
+  assert.deepEqual(m.saved(), m.order(), 'the pins count once');
+  m.drag('nav-money', 'nav-tasks', 'lower');
+  assert.deepEqual(menu(m.store).order(), m.order());
 });
 
 test('the bar above a page names it as the menu does', () => {
   const window = {};
   vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/navigation-ui.js'), 'utf8'), { window });
   const items = Array.from(sidebar.matchAll(/<div class="nav-(?:item|subitem)[^"]*" id="nav-(?!group-)([^"]+)" data-label="([^"]+)"/g));
-  assert.ok(items.length > 15, `${items.length} entries`);
+  assert.equal(items.length, PAGE.length, 'every entry but Hunt, and Test accounts below it');
   for (const [, view, label] of items) assert.equal(window.NavigationUIPage.viewTitle(view), label);
 });
 
-test('sidebar navigation IDs remain unique after regrouping', () => {
+test('sidebar navigation IDs are unique', () => {
   const ids = Array.from(sidebar.matchAll(/\bid="([^"]+)"/g), (match) => match[1]);
   assert.equal(new Set(ids).size, ids.length);
 });
@@ -82,7 +164,7 @@ test('a group stays as a person left it, and starts as the page has it', () => {
     return { store, heads, open: () => Object.values(heads).filter((h) => h.classList.contains('expanded')).map((h) => h.id) };
   };
   const first = start({});
-  assert.equal(Object.keys(first.heads).length, 2 + 6, 'Hunt with its six groups, and Mobile');
+  assert.equal(Object.keys(first.heads).length, 1 + 6, 'Hunt with its six groups');
   assert.deepEqual(first.open(), ['hunt-group-overview', 'hunt-group-engagements']);
   first.heads['hunt-group-overview'].listeners.click();
   const evidence = first.heads['hunt-group-evidence'];

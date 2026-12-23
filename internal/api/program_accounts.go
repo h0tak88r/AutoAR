@@ -200,7 +200,7 @@ func buildProgramAccountsCard(platform, handle string, probe map[string]string) 
 	case out.Source == "live":
 		out.Note = "No account of yours can see this program — it may be a private invite you do not hold, or the handle may be wrong."
 	case len(rows) == 0:
-		out.Note = "No " + strings.ToUpper(platform) + " account is configured yet. Add one under Settings ▸ Platforms & Keys."
+		out.Note = "No " + strings.ToUpper(platform) + " account is configured yet. Add one under Settings ▸ Platforms."
 	case out.CanProbe:
 		out.Note = "Not recorded yet. check=true asks each account whether it can see this program."
 	default:

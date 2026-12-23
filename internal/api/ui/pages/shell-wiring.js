@@ -22,7 +22,7 @@
  }
  });
 
- // Expandable nav groups (Hunt with the ones inside it, and Mobile): the head toggles its submenu, and that choice is remembered across
+ // Hunt and the parts inside it unfold: the head toggles its submenu, and that choice is remembered across
  // reloads. A group nobody touched starts as index.html has it.
  const GROUPS_KEY = 'autoar.sidebar.groups';
  let savedGroups = {};

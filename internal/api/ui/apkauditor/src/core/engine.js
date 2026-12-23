@@ -3354,8 +3354,8 @@ async function analyzeAPK(arrayBuffer, fileMeta, opts) {
     for (const g of ruleGroups.values()) {
         const sum = g.instances.reduce((acc, i) => acc + (i.confidence != null ? i.confidence : 70), 0);
         g.avgConfidence = Math.round(sum / Math.max(1, g.instances.length));
-        const sev = grouped[g.severity] ? g.severity : 'issue';
-        grouped[sev].push(g);
+        if (!grouped[g.severity]) g.severity = 'issue'; // some rules say high or warning; the list, its colours and the exports know these three
+        grouped[g.severity].push(g);
     }
     for (const k of Object.keys(grouped)) {
         grouped[k].sort((a, b) => (b.avgConfidence - a.avgConfidence) || (b.instances.length - a.instances.length));

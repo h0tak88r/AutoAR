@@ -7,14 +7,14 @@ import {
   toFirstPage,
 } from "@/lib/reducers/pagination";
 import { setSlice } from "@/lib/reducers/slice";
-import type { Edge, ExploreKind, FindingAsset, TaskNode } from "@/lib/types";
+import type { BroadcastKind, Edge, FindingAsset, TaskNode } from "@/lib/types";
 
 export const DEFAULT_PAGE_SIZE = 20;
 
 export type BroadcastOrder = "asc" | "desc";
 
 export type BroadcastFilters = {
-  kinds: ExploreKind[];
+  kinds: BroadcastKind[];
   /** Raw search box value, updated on every keystroke. */
   queryInput: string;
   /** Debounced query actually sent to the API. */
@@ -54,7 +54,7 @@ export type BroadcastTabAction =
   | PaginationAction
   | { type: "queryInputChanged"; queryInput: string }
   | { type: "queryDebounced" }
-  | { type: "kindToggled"; kind: ExploreKind }
+  | { type: "kindToggled"; kind: BroadcastKind }
   | { type: "kindsCleared" }
   | { type: "orderToggled" }
   | { type: "previousPage" }

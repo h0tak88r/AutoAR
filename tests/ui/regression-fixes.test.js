@@ -22,7 +22,7 @@ test('role navigation is restored when an admin signs in after a member', () => 
   const shown = (id) => document.getElementById(id).style.display !== 'none';
   // Every page but Money is open to members; Settings gives them the report templates only.
   const memberPages = ['nav-assets', 'nav-cve-radar', 'nav-blind-xss', 'nav-securitylab', 'nav-tasks', 'nav-coverage',
-    'nav-monitor', 'nav-settings', 'nav-section-workspace'];
+    'nav-monitor', 'nav-settings', 'nav-mobile'];
   nav({ role: 'member' });
   memberPages.forEach((id) => assert.ok(shown(id), `${id} hidden from a member`));
   assert.equal(document.getElementById('nav-money').style.display, 'none');
@@ -40,34 +40,6 @@ test('the member-hidden view list is exactly Money', () => {
   // when the bootstrap has not run.
   const router = load('router-navigation.js');
   assert.match(router, /const memberHidden = window\.MEMBER_HIDDEN_VIEWS \|\| \['money'\];/);
-});
-
-// A menu entry that an admin pinned is a copy of it, drawn before the role of
-// the person signing in is known.
-test('a member does not see a pinned entry of the admin either', () => {
-  class El {
-    constructor(id) { this.id = id; this.style = { display: '' }; this.dataset = {}; this.children = []; this.className = ''; }
-    get classList() { return { add: () => {}, remove: () => {}, contains: () => false, toggle: () => {} }; }
-    cloneNode() { return new El(this.id); }
-    querySelector() { return null; }
-    querySelectorAll() { return this.children.map((c) => Object.assign(c, { remove: () => { this.children = this.children.filter((x) => x !== c); } })); }
-    appendChild(c) { this.children.push(c); return c; }
-    setAttribute() {} removeAttribute() {} addEventListener() {}
-  }
-  const els = {};
-  const document = { getElementById: (id) => (els[id] = els[id] || new El(id)), querySelectorAll: () => [], createElement: () => new El('') };
-  const localStorage = { getItem: (k) => (k === 'autoar.sidebar.pins' ? '["nav-findings","nav-money"]' : null), setItem() {} };
-  const window = { state: {} };
-  const ctx = { window, document, localStorage, console };
-  vm.runInNewContext(load('sidebar-customize.js'), ctx);
-  vm.runInNewContext(load('dashboard-bootstrap.js'), ctx);
-  const pinned = () => document.getElementById('nav-pinned').children.map((c) => c.id);
-  window.SidebarCustomize.init();
-  assert.deepEqual(pinned(), ['nav-findings-pin', 'nav-money-pin']);
-  window.DashboardBootstrapPage.applyRoleNav({ role: 'member' });
-  assert.deepEqual(pinned(), ['nav-findings-pin']);
-  window.DashboardBootstrapPage.applyRoleNav({ role: 'admin' });
-  assert.deepEqual(pinned(), ['nav-findings-pin', 'nav-money-pin']);
 });
 
 test('canControlScan: everyone controls every scan they can see', () => {
@@ -117,55 +89,6 @@ test('file preview uses a delegated listener instead of executable filename HTML
   assert.equal(typeof listeners.grid, 'function');
   listeners.grid({ target: { closest: () => ({ dataset: { fileName: payload } }) } });
   assert.deepEqual(previews, [['scan-1', payload]]);
-});
-
-test('Settings Save all restores values after each section re-renders', async () => {
-  const ids = ['setting-one', 'setting-two'];
-  const saved = [];
-  let rows = [];
-  const inputs = new Map();
-  const document = {
-    getElementById(id) {
-      if (id === 'settings-container') return root;
-      if (id === 'settings-dirty-save') return saveAllButton;
-      return inputs.get(id) || null;
-    },
-  };
-  const saveAllButton = { disabled: false, textContent: 'Save all' };
-  const root = { querySelectorAll: () => rows.filter((row) => row.isDirty) };
-
-  function render(values) {
-    rows = [];
-    inputs.clear();
-    ids.forEach((id, index) => {
-      const row = {
-        isDirty: values[index] !== null,
-        querySelectorAll: () => [input],
-        querySelector: () => saveButton,
-      };
-      const input = {
-        id, value: values[index] || '', type: 'text', readOnly: false,
-        closest: () => row,
-      };
-      const saveButton = {
-        click() {
-          saved.push(document.getElementById(id).value);
-          // Reproduce the Settings handlers that replace the entire DOM after
-          // every successful save; the second row must still retain its value.
-          const next = ids.map((other) => other === id ? null : '');
-          render(next);
-        },
-      };
-      rows.push(row);
-      inputs.set(id, input);
-    });
-  }
-  render(['first value', 'second value']);
-  const window = {};
-  vm.runInNewContext(load('settings.js'), { window, document, console, setTimeout, clearTimeout });
-  await window.SettingsPage.saveAllDirty();
-  assert.deepEqual(saved, ['first value', 'second value']);
-  assert.equal(saveAllButton.disabled, false);
 });
 
 test('Money stat subtitle primitives are HTML escaped', () => {
