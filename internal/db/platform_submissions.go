@@ -1,7 +1,9 @@
 package db
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,12 +32,57 @@ type PlatformSubmission struct {
 	StatusChangedAt int64   `json:"status_changed_at,omitempty"`
 	PrevState       string  `json:"prev_state,omitempty"`
 	SyncedAt        int64   `json:"synced_at,omitempty"`
+	// AwardedAt says that there is a bounty, without the amount. A sync hands over the
+	// platform's date; stored is when AutoAR learned of it, or that date for an old one.
+	AwardedAt int64 `json:"awarded_at,omitempty"`
+	// People are the usernames of everybody else on the report. Lists do not have them:
+	// SetSubmissionPeople keeps them, PeopleReadAt is when.
+	People       []string `json:"people,omitempty"`
+	PeopleReadAt int64    `json:"-"`
 }
 
-// SubmissionChange is a report whose platform state moved since the last sync.
+// Open tells whether something can still happen to the report.
+func (s PlatformSubmission) Open() bool {
+	return s.Status == "" || s.Status == "submitted" || s.Status == "triaged" || s.Status == "needs_info"
+}
+
+// answer is what a finding with this report says: one of PlatformStatuses, or "". A bounty
+// makes it paid, but for a report that was closed as a duplicate or as no bug: there it is
+// a thank-you.
+func (s PlatformSubmission) answer() string {
+	if (s.AwardedAt > 0 || s.Bounty > 0) && (s.Open() || s.Status == "resolved") {
+		return "paid"
+	}
+	return s.Status
+}
+
+// ReportSeverity is a platform's severity in the words of the findings: "none", "n" and "P5"
+// are info. "" when the platform gave none.
+func ReportSeverity(s string) string {
+	switch s = strings.ToLower(strings.TrimSpace(s)); s {
+	case "critical", "c", "p1":
+		return "critical"
+	case "high", "h", "p2":
+		return "high"
+	case "medium", "m", "p3":
+		return "medium"
+	case "low", "l", "p4":
+		return "low"
+	case "info", "informational", "none", "n", "p5":
+		return "info"
+	}
+	return ""
+}
+
+// SubmissionChange is what a platform did with a report since the last sync: another state,
+// another severity, a bounty, or more than one of them.
 type SubmissionChange struct {
-	Submission PlatformSubmission
-	From       string
+	Submission   PlatformSubmission
+	Moved        bool
+	From         string // the state before
+	Rated        bool
+	FromSeverity string // the severity before, "" if there was none
+	Awarded      bool
 }
 
 var platformSubmissionsSchema = []string{
@@ -62,6 +109,9 @@ var platformSubmissionsSchema = []string{
 		PRIMARY KEY (platform, report_id)
 	)`,
 	widenReal("platform_submissions", "bounty"),
+	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS awarded_at BIGINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS people TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS people_read_at BIGINT NOT NULL DEFAULT 0`,
 }
 
 var (
@@ -87,15 +137,17 @@ func platformSubmissionsDB() (triageConn, error) {
 	return c, nil
 }
 
-const platformSubmissionCols = `platform, report_id, account, title, program, program_handle, state, status, severity, weakness, bounty, currency, url, needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at`
+const platformSubmissionCols = `platform, report_id, account, title, program, program_handle, state, status, severity, weakness, bounty, currency, url, needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at, awarded_at, people, people_read_at`
 
 func scanPlatformSubmission(r rowScanner) (PlatformSubmission, error) {
 	var s PlatformSubmission
 	var needs int64
+	var people string
 	err := r.Scan(&s.Platform, &s.ReportID, &s.Account, &s.Title, &s.Program, &s.ProgramHandle, &s.State, &s.Status,
 		&s.Severity, &s.Weakness, &s.Bounty, &s.Currency, &s.URL, &needs, &s.SubmittedAt, &s.LastActivityAt,
-		&s.StatusChangedAt, &s.PrevState, &s.SyncedAt)
+		&s.StatusChangedAt, &s.PrevState, &s.SyncedAt, &s.AwardedAt, &people, &s.PeopleReadAt)
 	s.NeedsAction = needs != 0
+	s.People = splitNames(people)
 	return s, err
 }
 
@@ -117,10 +169,50 @@ func ListPlatformSubmissions() ([]PlatformSubmission, error) {
 	return out, err
 }
 
-// UpsertPlatformSubmissions stores what a platform says now. A report whose
-// state differs from the stored one is returned as a change (a report seen
-// for the first time is not). Bounty 0 never erases a known bounty: some
-// list endpoints leave the amount out.
+// The usernames on a report, stored one per line.
+func joinNames(names []string) string { return strings.Join(names, "\n") }
+
+func splitNames(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == '\n' })
+}
+
+// hasName compares usernames the way the platforms do.
+func hasName(names []string, name string) bool {
+	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
+}
+
+// SetSubmissionPeople keeps who else is on a report. It tells whether that is news.
+func SetSubmissionPeople(platform, reportID string, people []string) (bool, error) {
+	c, err := platformSubmissionsDB()
+	if err != nil {
+		return false, err
+	}
+	var names []string
+	for _, n := range people {
+		if n = truncateRunes(strings.Join(strings.Fields(n), " "), 60); n != "" && !hasName(names, n) {
+			names = append(names, n)
+		}
+	}
+	list, before, found := joinNames(names), "", false
+	if err := c.query(`SELECT people FROM platform_submissions WHERE platform = ? AND report_id = ?`,
+		func(r rowScanner) error { found = true; return r.Scan(&before) }, platform, reportID); err != nil || !found {
+		return false, err
+	}
+	return before != list, c.exec(`UPDATE platform_submissions SET people = ?, people_read_at = ? WHERE platform = ? AND report_id = ?`,
+		list, time.Now().UTC().Unix(), platform, reportID)
+}
+
+// What counts as new when AutoAR sees it for the first time: the sync was off for a while,
+// or the report was closed before the first look at it. Older things are history.
+const (
+	submissionNewFor = 2 * 24 * 3600
+	awardNewFor      = 24 * 3600
+)
+
+// UpsertPlatformSubmissions stores what a platform says now and returns what is different
+// from the last time. A report seen for the first time counts when it was sent in the last
+// days and already has an answer. Bounty 0 never erases a known bounty, nor an empty
+// severity a known one: some list endpoints leave them out.
 func UpsertPlatformSubmissions(rows []PlatformSubmission) ([]SubmissionChange, error) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -163,26 +255,50 @@ func UpsertPlatformSubmissions(rows []PlatformSubmission) ([]SubmissionChange, e
 		if found && s.Bounty == 0 && cur.Bounty > 0 {
 			s.Bounty, s.Currency = cur.Bounty, cur.Currency
 		}
-		if found && !strings.EqualFold(cur.State, s.State) && s.State != "" {
+		if ReportSeverity(s.Severity) == "" && cur.Severity != "" {
+			s.Severity = cur.Severity
+		}
+		change := SubmissionChange{From: cur.State, FromSeverity: cur.Severity}
+		if found {
+			change.Moved = !strings.EqualFold(cur.State, s.State) && s.State != ""
+			change.Rated = ReportSeverity(s.Severity) != ReportSeverity(cur.Severity)
+		} else if s.SubmittedAt > now-submissionNewFor && s.Status != "submitted" && s.Status != "" {
+			change.Moved = true
+		}
+		if found && change.Moved {
 			s.StatusChangedAt, s.PrevState = now, cur.State
-			changes = append(changes, SubmissionChange{Submission: s, From: cur.State})
 		}
 		if !found && s.StatusChangedAt == 0 {
 			s.StatusChangedAt = s.LastActivityAt
+		}
+		if awarded := s.AwardedAt; cur.AwardedAt > 0 {
+			s.AwardedAt = cur.AwardedAt
+		} else if awarded > 0 || s.Bounty > 0 {
+			since := cur.SyncedAt
+			if !found {
+				since = now
+			}
+			change.Awarded = awarded > since-awardNewFor || awarded == 0 && found && cur.Bounty == 0
+			if s.AwardedAt = now; !change.Awarded {
+				s.AwardedAt = cmp.Or(awarded, s.StatusChangedAt, 1)
+			}
+		}
+		if change.Submission = s; change.Moved || change.Rated || change.Awarded {
+			changes = append(changes, change)
 		}
 		needs := 0
 		if s.NeedsAction {
 			needs = 1
 		}
 		args := []any{s.Account, s.Title, s.Program, s.ProgramHandle, s.State, s.Status, s.Severity, s.Weakness,
-			s.Bounty, s.Currency, s.URL, needs, s.SubmittedAt, s.LastActivityAt, s.StatusChangedAt, s.PrevState, s.SyncedAt}
+			s.Bounty, s.Currency, s.URL, needs, s.SubmittedAt, s.LastActivityAt, s.StatusChangedAt, s.PrevState, s.SyncedAt, s.AwardedAt}
 		if found {
 			err = c.exec(`UPDATE platform_submissions SET account = ?, title = ?, program = ?, program_handle = ?, state = ?, status = ?,
 				severity = ?, weakness = ?, bounty = ?, currency = ?, url = ?, needs_action = ?, submitted_at = ?, last_activity_at = ?,
-				status_changed_at = ?, prev_state = ?, synced_at = ? WHERE platform = ? AND report_id = ?`,
+				status_changed_at = ?, prev_state = ?, synced_at = ?, awarded_at = ? WHERE platform = ? AND report_id = ?`,
 				append(args, s.Platform, s.ReportID)...)
 		} else {
-			err = c.exec(`INSERT INTO platform_submissions (`+platformSubmissionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			err = c.exec(`INSERT INTO platform_submissions (`+platformSubmissionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0)`,
 				append([]any{s.Platform, s.ReportID}, args...)...)
 		}
 		if err != nil {

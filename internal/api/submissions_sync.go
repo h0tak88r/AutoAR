@@ -2,19 +2,20 @@ package api
 
 // Platform submissions: the operator's own reports on HackerOne, Bugcrowd,
 // YesWeHack and Cantina, read with the accounts in Settings every 15 minutes
-// so the Findings tab shows where each report stands. When a report's state
-// moves, one bell notification and one Discord message say so (never the
-// bounty: members read both).
+// so the Findings tab shows where each report stands. When a report's state or
+// severity changes or a bounty is awarded, one bell notification and one Discord
+// message say so (never the amount: members read both).
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,10 +84,19 @@ func runSubmissionsSync() bool {
 		return false
 	}
 	defer submissionsRunning.Store(false)
+	var changes []db.SubmissionChange
+	list, saved := h1List{reports: map[string]bool{}}, true
+	fetchH1 := func() (rows []db.PlatformSubmission, n int, err error) {
+		rows, list.read, n, err = fetchH1Submissions()
+		for _, r := range rows {
+			list.reports[r.ReportID] = true
+		}
+		return rows, n, err
+	}
 	for _, p := range []struct {
 		key   string
 		fetch func() ([]db.PlatformSubmission, int, error)
-	}{{"h1", fetchH1Submissions}, {"bc", fetchBCSubmissions}, {"ywh", fetchYWHSubmissions}, {"cantina", fetchCantinaSubmissions}} {
+	}{{"h1", fetchH1}, {"bc", fetchBCSubmissions}, {"ywh", fetchYWHSubmissions}, {"cantina", fetchCantinaSubmissions}} {
 		var rows []db.PlatformSubmission
 		var n int
 		var err error
@@ -97,28 +107,44 @@ func runSubmissionsSync() bool {
 			log.Printf("[submissions] %s: %v", p.key, err)
 		}
 		if len(rows) > 0 {
-			changes, uerr := db.UpsertPlatformSubmissions(rows)
+			news, uerr := db.UpsertPlatformSubmissions(rows)
+			changes = append(changes, news...)
 			if uerr != nil {
 				log.Printf("[submissions] %s: save failed: %v", p.key, uerr)
 				st.Error = "save failed"
-			}
-			for _, c := range changes {
-				submissionsNotify(c)
+				saved = saved && p.key != "h1"
 			}
 		}
 		submissionsStateMu.Lock()
 		submissionsState[p.key] = st
 		submissionsStateMu.Unlock()
 	}
-	if n, err := db.AnswerFindings(); err != nil {
-		log.Printf("[submissions] the answers did not reach the findings: %v", err)
-	} else if n > 0 {
-		log.Printf("[submissions] %d findings have a new answer of their platform", n)
+	submissionsTell(changes)
+	if saved && slices.Contains(slices.Collect(maps.Values(list.read)), true) {
+		utils.GuardedRun("submissions-sync:h1-reports", func() {
+			changes, err := readH1Reports(list)
+			if err != nil {
+				log.Printf("[submissions] h1: single reports: %v", err)
+			}
+			submissionsTell(changes)
+		})
 	}
 	submissionsStateMu.Lock()
 	submissionsLastRun = time.Now().UTC().Unix()
 	submissionsStateMu.Unlock()
 	return true
+}
+
+// submissionsTell takes what is new to the findings with those reports, then to the people.
+func submissionsTell(changes []db.SubmissionChange) {
+	if n, err := db.AnswerFindings(); err != nil {
+		log.Printf("[submissions] the answers did not reach the findings: %v", err)
+	} else if n > 0 {
+		log.Printf("[submissions] %d findings follow their report", n)
+	}
+	for _, c := range changes {
+		submissionsNotify(c)
+	}
 }
 
 func submissionsErrText(err error) string {
@@ -134,17 +160,48 @@ func submissionsErrText(err error) string {
 
 var submissionsPlatformNames = map[string]string{"h1": "HackerOne", "bc": "Bugcrowd", "ywh": "YesWeHack", "cantina": "Cantina"}
 
+// submissionsNews says what happened to a report: "new → triaged (high)", "severity medium →
+// high", "triaged → resolved (high), bounty awarded".
+func submissionsNews(c db.SubmissionChange, bold string) string {
+	words := func(s string) string { return strings.NewReplacer("_", " ", "-", " ").Replace(s) }
+	move := func(from, to string) string {
+		if to = bold + words(to) + bold; from == "" {
+			return to
+		}
+		return words(from) + " → " + to
+	}
+	var news []string
+	if c.Moved {
+		n := move(c.From, c.Submission.State)
+		if c.Submission.Severity != "" && !c.Rated {
+			n += " (" + c.Submission.Severity + ")"
+		}
+		news = append(news, n)
+	}
+	if c.Rated {
+		news = append(news, "severity "+move(c.FromSeverity, c.Submission.Severity))
+	}
+	if c.Awarded {
+		news = append(news, bold+"bounty awarded"+bold)
+	}
+	return strings.Join(news, ", ")
+}
+
 func submissionsAnnounce(c db.SubmissionChange) {
 	s := c.Submission
 	name := submissionsPlatformNames[s.Platform]
-	from, to := strings.ReplaceAll(c.From, "_", " "), strings.ReplaceAll(s.State, "_", " ")
-	title := fmt.Sprintf("%s report %s → %s", name, from, to)
 	body := s.Title
 	if s.Program != "" {
 		body = s.Program + " · " + body
 	}
-	_ = db.CreateNotification(db.Notification{Kind: "submission", Title: title, Body: body, Link: "/findings?view=submissions"})
-	utils.SendMonitorWebhook(fmt.Sprintf("[REPORT] **%s** %s → **%s** — %s", name, from, to, body))
+	link := "/findings?view=submissions"
+	if linked, err := db.LinkedReports(s.Platform); err != nil {
+		log.Printf("[submissions] findings with report %s: %v", s.ReportID, err)
+	} else if ids := linked[strings.ToLower(s.ReportID)]; len(ids) > 0 {
+		link = fmt.Sprintf("/findings?id=%d", ids[0])
+	}
+	_ = db.CreateNotification(db.Notification{Kind: "submission", Title: name + " report: " + submissionsNews(c, ""), Body: body, Link: link})
+	utils.SendMonitorWebhook(fmt.Sprintf("[REPORT] **%s** %s — %s", name, submissionsNews(c, "**"), body))
 }
 
 func submissionsGetJSON(u string, header http.Header, out any) error {
@@ -227,20 +284,14 @@ func h1Amount(raw json.RawMessage) float64 {
 	return f
 }
 
-// fetchH1Submissions reads /v1/hackers/me/reports for each HackerOne account.
-func fetchH1Submissions() ([]db.PlatformSubmission, int, error) {
-	seen := map[string]bool{}
+// fetchH1Submissions reads /v1/hackers/me/reports for each HackerOne account, and says by
+// label which lists it has to the end.
+func fetchH1Submissions() ([]db.PlatformSubmission, map[string]bool, int, error) {
+	seen, read := map[string]bool{}, map[string]bool{}
 	var out []db.PlatformSubmission
 	var errs []error
-	n := 0
-	for _, a := range submissionsAccounts("h1") {
-		if a.Username == "" || a.Token == "" || seen["acct:"+a.Username] {
-			continue
-		}
-		seen["acct:"+a.Username] = true
-		n++
-		h := http.Header{}
-		h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(a.Username+":"+a.Token)))
+	accts := h1Accounts()
+	for _, a := range accts {
 		next := submissionsH1Base + "/v1/hackers/me/reports?page%5Bsize%5D=100&page%5Bnumber%5D=1"
 		for page := 0; page < 50 && next != ""; page++ {
 			var doc struct {
@@ -249,8 +300,8 @@ func fetchH1Submissions() ([]db.PlatformSubmission, int, error) {
 					Next string `json:"next"`
 				} `json:"links"`
 			}
-			if err := submissionsGetJSON(next, h, &doc); err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", a.Label, err))
+			if err := submissionsGetJSON(next, a.head.Clone(), &doc); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", a.label, err))
 				break
 			}
 			if len(doc.Data) > 0 {
@@ -261,15 +312,17 @@ func fetchH1Submissions() ([]db.PlatformSubmission, int, error) {
 					continue
 				}
 				seen[d.ID] = true
-				out = append(out, h1Submission(d, a.Label))
+				out = append(out, h1Submission(d, a.label))
 			}
 			next = strings.TrimSpace(doc.Links.Next)
 			if len(doc.Data) < 100 {
 				next = ""
 			}
 		}
+		before, twice := read[a.label] // two accounts can have one label
+		read[a.label] = next == "" && (before || !twice)
 	}
-	return out, n, errors.Join(errs...)
+	return out, read, len(accts), errors.Join(errs...)
 }
 
 // logH1Fields records which fields HackerOne sends (names only) once a run.
@@ -295,6 +348,7 @@ func h1Submission(d h1ReportDoc, label string) db.PlatformSubmission {
 		State:          h1Str(at, "substate", "state"),
 		SubmittedAt:    unixOf(h1Str(at, "submitted_at"), h1Str(at, "created_at")),
 		LastActivityAt: unixOf(h1Str(at, "last_activity_at"), h1Str(at, "last_program_activity_at"), h1Str(at, "last_reporter_activity_at")),
+		AwardedAt:      unixOf(h1Str(at, "bounty_awarded_at")),
 		URL:            "https://hackerone.com/reports/" + url.PathEscape(d.ID),
 	}
 	if p := h1RelAttrs(d, "program"); p != nil {
@@ -548,10 +602,10 @@ func ywhSubmission(it map[string]any, label string) (db.PlatformSubmission, bool
 		State:          firstStr(anyStr(it, "status"), anyStr(it, "workflow_state"), anyStr(it, "state"), "new"),
 		Program:        firstStr(anyStr(it, "program", "title"), anyStr(it, "program", "name")),
 		ProgramHandle:  anyStr(it, "program", "slug"),
-		Severity:       firstStr(anyStr(it, "cvss", "criticity"), anyStr(it, "criticity"), anyStr(it, "severity")),
+		Severity:       db.ReportSeverity(firstStr(anyStr(it, "cvss", "criticity"), anyStr(it, "criticity"), anyStr(it, "severity"))),
 		Weakness:       anyStr(it, "bug_type"),
 		SubmittedAt:    unixOf(anyStr(it, "submitted_at"), anyStr(it, "created_at")),
-		LastActivityAt: unixOf(anyStr(it, "last_update"), anyStr(it, "updated_at"), anyStr(it, "last_activity_at"), anyStr(it, "status_updated_at")),
+		LastActivityAt: unixOf(anyStr(it, "last_update"), anyStr(it, "updated_at"), anyStr(it, "last_activity_at"), anyStr(it, "changed_at"), anyStr(it, "status_updated_at")),
 		URL:            "https://yeswehack.com/user/reports/" + url.PathEscape(id),
 	}
 	if r, err := strconv.ParseFloat(anyStr(it, "reward"), 64); err == nil && r > 0 {

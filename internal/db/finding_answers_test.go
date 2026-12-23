@@ -34,6 +34,246 @@ func TestReportNames(t *testing.T) {
 	}
 }
 
+// A finding takes over its report's severity, that a bounty was awarded, and who else is on
+// it. What somebody changes afterwards stays, until the report says something new.
+func TestReportsReachTheFindings(t *testing.T) {
+	testDB(t)
+	const h1 = "https://hackerone.com/reports/"
+	report := func(id, state, severity string, awarded int64, people ...string) {
+		t.Helper()
+		if _, err := UpsertPlatformSubmissions([]PlatformSubmission{{Platform: "h1", ReportID: id, Title: "IDOR", State: state, Severity: severity, AwardedAt: awarded}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SetSubmissionPeople("h1", id, people); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync := func() {
+		t.Helper()
+		if _, err := AnswerFindings(); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := AnswerFindings(); err != nil || n != 0 {
+			t.Fatalf("a second time changed %d, %v", n, err)
+		}
+	}
+	add := func(title, severity, fkey, ref string) int64 {
+		t.Helper()
+		f := &Finding{Title: title, Severity: severity, FKey: fkey, Status: "submitted", Platform: "h1", ReportRef: ref}
+		if err := CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		return f.ID
+	}
+	is := func(id int64, want string) {
+		t.Helper()
+		f, err := GetFinding(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := FindingCollabs([]int64{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		severity := f.Severity
+		if f.AI != nil && f.AI.Severity != "" {
+			severity += "/" + f.AI.Severity
+		}
+		got := severity
+		if fc := all[id]; fc != nil {
+			got += " " + fc.PlatformStatus
+			for _, p := range fc.Collaborators {
+				got += " " + p.Name + "=" + strconv.FormatFloat(p.Split, 'f', -1, 64)
+			}
+		}
+		if got != want {
+			t.Fatalf("finding %d is %q, want %q", id, got, want)
+		}
+	}
+	set := func(id int64, e FindingEdit) {
+		t.Helper()
+		if err := UpdateFindingFields(id, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	people := func(id int64, list ...Collaborator) {
+		t.Helper()
+		if _, err := SetFindingCollab(id, FindingCollabPatch{Collaborators: &list}, "jane"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	report("1000001", "triaged", "medium", 0, "Mia", "noor")
+	a, b := add("a", "high", "scan|a", h1+"1000001"), add("b", "", "", "H1#1000001")
+	if err := UpsertTriage(&TriageRecord{ID: "scan|a", Title: "a", Severity: "high", AISeverity: "critical", Verdict: "likely"}); err != nil {
+		t.Fatal(err)
+	}
+	people(a, Collaborator{Name: "mia", Split: 40}, Collaborator{Name: "bob"})
+	sync()
+	is(a, "medium/medium triaged mia=40 bob=0 noor=0") // the share and the spelling of the finding stay
+	is(b, "medium triaged Mia=0 noor=0")
+
+	// The program says high, and pays.
+	report("1000001", "triaged", "high", 5, "Mia", "noor")
+	sync()
+	is(a, "high/high paid mia=40 bob=0 noor=0")
+	is(b, "high paid Mia=0 noor=0")
+
+	// Changed by hand: it stays, also when somebody else joins.
+	low := "low"
+	set(b, FindingEdit{Severity: &low})
+	people(b, Collaborator{Name: "Mia"})
+	sync()
+	is(b, "low paid Mia=0")
+	report("1000001", "resolved", "high", 5, "Mia", "noor", "zoe")
+	sync()
+	is(b, "low paid Mia=0 zoe=0")
+	report("1000001", "resolved", "none", 5, "Mia", "noor", "zoe")
+	sync()
+	is(b, "info paid Mia=0 zoe=0")
+
+	// Another report: at once, and the people of the old one go unless they have a share.
+	report("1000002", "duplicate", "", 5, "kim")
+	other, none := h1+"1000002", ""
+	set(a, FindingEdit{ReportRef: &other})
+	is(a, "info/info duplicate mia=40 bob=0 kim=0") // a bonus for a duplicate does not make it a paid bug
+	set(a, FindingEdit{ReportRef: &none})
+	is(a, "info/info  mia=40 bob=0")
+
+	links, err := LinkedReports("h1")
+	if err != nil || len(links["1000001"]) != 1 || links["1000001"][0] != b || len(links["1000002"]) != 0 {
+		t.Fatalf("linked reports: %v, %v", links, err)
+	}
+
+	// The search finds a finding by the people on it, and by nothing else of theirs.
+	find := func(q string, want ...int64) {
+		t.Helper()
+		rows, _, err := ListFindings(FindingFilter{Q: q, Limit: 10, Sort: "added"})
+		var ids []int64
+		for _, f := range rows {
+			ids = append(ids, f.ID)
+		}
+		slices.Sort(ids)
+		if err != nil || !slices.Equal(ids, want) {
+			t.Errorf("search %q: %v, %v; want %v", q, ids, err, want)
+		}
+	}
+	find("MIA", a, b)
+	find("zo", b)
+	find("mia zoe", b)
+	find("mia nobody")
+	find("split")
+	find("%")
+	status, _, err := FindingStateCounts(FindingFilter{Q: "zoe"})
+	if err != nil || status["confirmed"] != 1 {
+		t.Errorf("counts for a name: %v, %v", status, err)
+	}
+}
+
+// Nothing a person wrote or chose goes because of the sync.
+func TestReportsTakeNothingFromPeople(t *testing.T) {
+	testDB(t)
+	const h1 = "https://hackerone.com/reports/"
+	now, high, low, none := time.Now().Unix(), "high", "low", ""
+	report := func(id, state string, awarded int64, people ...string) {
+		t.Helper()
+		if _, err := UpsertPlatformSubmissions([]PlatformSubmission{{Platform: "h1", ReportID: id, Title: "IDOR", State: state, Severity: high, AwardedAt: awarded, LastActivityAt: now - 300*86400}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SetSubmissionPeople("h1", id, people); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(id string) int64 {
+		t.Helper()
+		f := &Finding{Title: "bug " + id, Severity: "medium", Status: "submitted", Platform: "h1", ReportRef: h1 + id}
+		if err := CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		return f.ID
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	share := func(id int64, list ...Collaborator) {
+		t.Helper()
+		_, err := SetFindingCollab(id, FindingCollabPatch{Collaborators: &list}, "jane")
+		must(err)
+	}
+	sync := func() { t.Helper(); _, err := AnswerFindings(); must(err) }
+	is := func(id int64, want string) {
+		t.Helper()
+		f, err := GetFinding(id)
+		must(err)
+		all, err := FindingCollabs([]int64{id})
+		must(err)
+		got := f.Severity
+		if fc := all[id]; fc != nil {
+			got += " " + fc.PlatformStatus + "/" + fc.UpdatedBy
+			for _, p := range fc.Collaborators {
+				got += " " + p.Name
+			}
+		}
+		if got != want {
+			t.Fatalf("finding %d is %q, want %q", id, got, want)
+		}
+	}
+
+	// Somebody typed without a share, who is on the report too, stays without the report.
+	report("1000001", "triaged", 0, "mia", "noor")
+	a := add("1000001")
+	share(a, Collaborator{Name: "mia"})
+	sync()
+	is(a, "high triaged/platform mia noor")
+	must(UpdateFindingFields(a, FindingEdit{ReportRef: &none}))
+	is(a, "high /platform mia")
+
+	// The same link once more is not another report.
+	b := add("1000001")
+	sync()
+	must(UpdateFindingFields(b, FindingEdit{Severity: &low}))
+	share(b, Collaborator{Name: "mia"})
+	must(UpdateFindingStatus(b, "submitted", h1+"1000001", ""))
+	is(b, "low triaged/platform mia")
+	must(UpdateFindingStatus(b, "submitted", "", "a note"))
+	is(b, "low triaged/platform mia")
+
+	// A share says nothing about the answer: a wrong "paid" still goes with its report.
+	report("1000002", "resolved", now, "mia")
+	report("1000003", "duplicate", 0)
+	c, d := add("1000002"), add("1000002")
+	sync()
+	share(c, Collaborator{Name: "mia", Split: 50})
+	share(d, Collaborator{Name: "mia", Split: 50})
+	is(c, "high paid/platform mia")
+	other := h1 + "1000003"
+	must(UpdateFindingFields(c, FindingEdit{ReportRef: &other}))
+	is(c, "high duplicate/platform mia")
+	report("1000002", "duplicate", now, "mia")
+	sync()
+	is(d, "high duplicate/platform mia")
+	rejected := "rejected"
+	must(SetFindingState(d, nil, &rejected))
+	share(d, Collaborator{Name: "mia", Split: 20})
+	is(d, "high informative/ mia")
+
+	// A bounty from long ago, which this version is the first to know of, is no news.
+	report("1000004", "resolved", 0)
+	e := add("1000004")
+	sync()
+	must(SetFindingState(e, nil, &rejected))
+	is(e, "high informative/")
+	report("1000004", "resolved", now-200*86400)
+	sync()
+	is(e, "high informative/")
+	f := add("1000004") // but a finding without a word of its own says it
+	sync()
+	is(f, "high paid/platform")
+}
+
 // The Report column follows the platform: at the sync, and at once when a link is put in. A
 // choice made by hand stays until the platform changes its answer.
 func TestAnswersReachTheFindings(t *testing.T) {

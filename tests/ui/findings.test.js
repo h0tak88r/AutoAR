@@ -258,14 +258,16 @@ test('hostile text stays text in the list, the opened finding, its report, comme
 test('Status and Report are two pills with the words of the server, and the platform\'s own word is a hint', async () => {
   const p = await page({ items: [
     finding(),
-    finding({ id: 6, bug_status: 'confirmed', report_state: 'accepted', collab: { platform_status: 'paid', bounty: 900 }, report_ref: 'https://hackerone.com/reports/1' }),
+    finding({ id: 6, bug_status: 'confirmed', report_state: 'accepted', collab: { platform_status: 'paid', bounty: 900, updated_by: 'platform' }, report_ref: 'https://hackerone.com/reports/1' }),
     finding({ id: 7, bug_status: 'false_positive', report_state: 'submitted', report_ref: 'YWH-PGM1-2' }),
     finding({ id: 8, bug_status: 'ignored', report_state: 'rejected' }), finding({ id: 9, bug_status: 'fixed', report_state: 'duplicate' }),
+    finding({ id: 10, report_state: 'accepted', collab: { platform_status: 'triaged', updated_by: 'platform' } }),
+    finding({ id: 11, report_state: 'accepted', collab: { platform_status: 'resolved' } }), // picked here
   ] });
   const words = (kind) => p.$$(`td.fx-c-${kind} .fx-pill`).map((e) => `${e.dataset[kind]} ${e.kids[0]}`);
-  assert.deepEqual(words('status'), ['pending Pending', 'confirmed Confirmed', 'false_positive False positive', 'ignored Ignored', 'fixed Fixed']);
-  assert.deepEqual(words('report'), ['none Not submitted', 'accepted Accepted', 'submitted Submitted', 'rejected Rejected', 'duplicate Duplicate']);
-  assert.deepEqual(p.$$('td.fx-c-report .fx-pill').map((e) => e.attrs.title), ['', 'The platform says: Paid', 'YWH-PGM1-2', '', '']);
+  assert.deepEqual(words('status'), ['pending Pending', 'confirmed Confirmed', 'false_positive False positive', 'ignored Ignored', 'fixed Fixed', 'pending Pending', 'pending Pending']);
+  assert.deepEqual(words('report'), ['none Not submitted', 'accepted Paid', 'submitted Submitted', 'rejected Rejected', 'duplicate Duplicate', 'accepted Triaged', 'accepted Accepted']);
+  assert.deepEqual(p.$$('td.fx-c-report .fx-pill').map((e) => e.attrs.title), ['', 'The platform says: Paid', 'YWH-PGM1-2', '', '', 'The platform says: Triaged', 'The platform says: Resolved']);
   assert.deepEqual(p.$$('td.fx-c-report a').map((e) => [e.attrs.href, e.attrs.rel]), [['https://hackerone.com/reports/1', 'noopener noreferrer']]);
   assert.doesNotMatch(p.text('#view-findings'), /900|bounty|Reportable|Not reportable|\bNew\b/i);
 });
@@ -429,7 +431,7 @@ test('Host and Program are typed in their cell: Enter or leaving saves, Escape p
 });
 
 test('the report link, the program\'s page, collaborators and comments are in the row', async () => {
-  const shared = { collaborators: [{ name: 'mia', split: 40 }, { name: 'noor', split: 10 }] };
+  const shared = { collaborators: [{ name: 'mia', split: 40 }, { name: 'noor', split: 0 }] };
   const p = await page({ items: [
     finding({ program_url: 'https://hackerone.com/acme' }),
     finding({ id: 6, program: '', report_ref: 'https://hackerone.com/reports/1', report_state: 'submitted', collab: shared, comments: 3, program_url: 'javascript:alert(1)' }),
@@ -437,7 +439,7 @@ test('the report link, the program\'s page, collaborators and comments are in th
   assert.deepEqual(p.$$('td.fx-c-program a').map((e) => e.attrs.href), ['https://hackerone.com/acme']);
   assert.deepEqual(p.$$('td.fx-c-report a').map((e) => e.attrs.href), ['https://hackerone.com/reports/1']);
   assert.deepEqual(p.$$('td.fx-c-mates').map((e) => e.textContent), ['', 'mia, noor']);
-  assert.deepEqual(p.$$('td.fx-c-mates button').map((e) => e.attrs['aria-label']), ['Add a collaborator', 'Shared with mia 40%, noor 10%']);
+  assert.deepEqual(p.$$('td.fx-c-mates button').map((e) => e.attrs['aria-label']), ['Add a collaborator', 'Shared with mia 40%, noor']);
   assert.deepEqual(p.$$('td.fx-c-comments button').map((e) => `${e.textContent}|${e.attrs['aria-label']}`), ['|Write a comment', '3|3 comments']);
   assert.equal(p.$$('[data-fx-sort="mates"]').length + p.$$('[data-fx-sort="comments"]').length, 0); // the server does not sort by them
 
@@ -934,12 +936,20 @@ test('Collabs lists who shares what, can be narrowed to one person and sets the 
     findings: [shared(5, [{ name: 'mia', split: 40 }]), shared(6, [{ name: 'mia', split: 20 }, { name: 'noor', split: 30 }])] } });
   await p.click('[data-fx-tab="collabs"]');
   assert.deepEqual(p.$$('td.fx-c-share').map((e) => e.textContent), ['60%', '50%']);
+  assert.deepEqual(p.$$('td.fx-c-with').map((e) => e.textContent), ['mia 40%', 'mia 20%noor 30%']);
   assert.deepEqual(p.$$('[data-fx-mate] option').map((e) => e.textContent), ['Everyone', 'Mia (2)', 'noor (1)']);
   assert.doesNotMatch(p.text('#fx-results'), /900|bounty/i);
   await p.pick('[data-fx-mate]', 'noor');
   assert.equal(p.$$('[data-fx-row]').length, 1);
   await p.pick('[data-fx-answer="6"]', 'resolved');
   assert.deepEqual(p.sent('POST')[0], ['POST /api/findings/6/collab', { platform_status: 'resolved' }]);
+});
+
+test('an open finding says who else is on its report', async () => {
+  const p = await page({ at: '/findings/5', items: [finding({ collab: { collaborators: [{ name: EVIL, split: 0 }, { name: 'noor', split: 30 }] } })] });
+  assert.deepEqual(p.$$('#fx-p-mates .eg-tag').map((e) => e.textContent), [EVIL, 'noor 30%']);
+  const alone = await page({ at: '/findings/5', items: [finding()] });
+  assert.equal(alone.$('#fx-p-mates').textContent, '');
 });
 
 test('the page has the few things that were asked for and none of the old ones', async () => {

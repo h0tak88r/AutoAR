@@ -83,6 +83,9 @@ func autopilotDB() (triageConn, error) {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_autopilot_status ON scope_autopilot_runs(status)`,
 		`CREATE INDEX IF NOT EXISTS idx_autopilot_event ON scope_autopilot_runs(event_id)`,
+		// Until v7.6 an Intigriti program with "&" in its name had "%26" here.
+		`UPDATE program_asset_snapshots s SET program_key = REPLACE(program_key, '%26', '&') WHERE program_key LIKE 'it|%!%26%' ESCAPE '!'
+			AND NOT EXISTS (SELECT 1 FROM program_asset_snapshots o WHERE o.program_key = REPLACE(s.program_key, '%26', '&'))`,
 	})
 }
 

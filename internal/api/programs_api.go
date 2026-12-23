@@ -1188,6 +1188,27 @@ func fetchITPrograms(bbpOnly, includeScope bool) ([]ProgramSummary, error) {
 	return merged, nil
 }
 
+// itProgramPath reads webLinks.detail, ".../programs/<company>/<handle>?...": the path after
+// '=' (or the raw value) is the researcher-facing one, and the handle is its last part. A
+// "/detail" after it is no handle: with it every program had the same, which collided in one
+// program_assets bucket and flooded the scope monitor. The handle is decoded, as the program
+// catalog has it: "a&b", not "a%26b".
+func itProgramPath(detail string) (path, handle string) {
+	path = detail
+	if i := strings.Index(detail, "="); i >= 0 && i+1 < len(detail) {
+		path = detail[i+1:]
+	}
+	handle = strings.TrimSuffix(strings.TrimRight(path, "/"), "/detail")
+	return path, itPlainHandle(handle[strings.LastIndex(handle, "/")+1:])
+}
+
+func itPlainHandle(handle string) string {
+	if plain, err := url.PathUnescape(handle); err == nil {
+		return plain
+	}
+	return handle
+}
+
 func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]ProgramSummary, error) {
 	if token == "" {
 		// No token — return empty gracefully (mirrors Bugcrowd behavior).
@@ -1242,25 +1263,7 @@ func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 			if id == "" {
 				continue
 			}
-			// webLinks.detail looks like ".../programs/<company>/<handle>?..."; the
-			// path after '=' (or the raw value) is the researcher-facing path.
-			detail := rec.Get("webLinks.detail").String()
-			programPath := detail
-			if i := strings.Index(detail, "="); i >= 0 && i+1 < len(detail) {
-				programPath = detail[i+1:]
-			}
-			// Intigriti's webLinks.detail paths look like
-			//   ".../programs/<company>/<program-handle>/detail"
-			// — the LAST segment is the literal word "detail", not the handle.
-			// Strip a trailing "/detail" first, then take the last segment.
-			// (Without this every IT program gets handle="detail", which collides
-			// into a single program_assets bucket and floods the scope monitor.)
-			handlePath := strings.TrimRight(programPath, "/")
-			handlePath = strings.TrimSuffix(handlePath, "/detail")
-			handle := handlePath
-			if i := strings.LastIndex(handlePath, "/"); i >= 0 {
-				handle = handlePath[i+1:]
-			}
+			programPath, handle := itProgramPath(rec.Get("webLinks.detail").String())
 			name := strings.TrimSpace(rec.Get("name").Str)
 			if name == "" {
 				name = handle

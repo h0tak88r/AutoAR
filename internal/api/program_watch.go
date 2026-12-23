@@ -262,6 +262,21 @@ type watchLastSeen struct {
 	Baselines map[string]int64 `json:"baselines"`
 }
 
+// plainWatchKeys gives the programs of a state from before v7.6 their name of today: it had
+// "it|a%26b" for "it|a&b", which would be announced as a new program.
+func plainWatchKeys[V any](m map[string]V) {
+	for k, v := range m {
+		plain, err := url.PathUnescape(k)
+		if err != nil || plain == k || !strings.HasPrefix(k, "it|") {
+			continue
+		}
+		delete(m, k)
+		if _, ok := m[plain]; !ok {
+			m[plain] = v
+		}
+	}
+}
+
 func loadWatchLastSeen() *watchLastSeen {
 	st := &watchLastSeen{}
 	if v, _ := db.GetSetting(programWatchLastSeenKey); v != "" {
@@ -273,6 +288,7 @@ func loadWatchLastSeen() *watchLastSeen {
 	if st.Baselines == nil {
 		st.Baselines = map[string]int64{}
 	}
+	plainWatchKeys(st.Programs)
 	return st
 }
 
@@ -583,6 +599,7 @@ func loadPauseStore(now time.Time) *pauseStore {
 	if st.Baselined == nil {
 		st.Baselined = map[string]bool{}
 	}
+	plainWatchKeys(st.Programs)
 	return st
 }
 
@@ -939,6 +956,7 @@ func programWatchLoadFPs() map[string]string {
 	if v, _ := db.GetSetting(programWatchFPKey); v != "" {
 		_ = json.Unmarshal([]byte(v), &m)
 	}
+	plainWatchKeys(m)
 	return m
 }
 

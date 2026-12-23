@@ -192,7 +192,7 @@ flowchart TD
   submitted -->|"platform's answer,<br/>every 15 minutes"| answer["Accepted, Rejected<br/>or Duplicate"]
 ```
 
-AutoAR never submits a report by itself. It reads the platform's answer through the link of the report, on HackerOne, Bugcrowd, YesWeHack and Cantina.
+AutoAR never submits a report by itself. It reads the platform's answer through the link of the report, on HackerOne, Bugcrowd, YesWeHack and Cantina: the finding takes over the state, the severity and that a bounty was awarded, and the bell and Discord say when one of them changes (never the amount). On HackerOne it also takes over the usernames of the collaborators, and follows the reports teammates share with you. The search box of Findings finds them by name.
 
 ## Feature highlights
 
