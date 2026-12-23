@@ -2985,7 +2985,7 @@
   "Workers (optional)": "Workers (facultatif)",
   "Empty = default": "Vide = valeur par défaut",
   "Blind hunt": "Hunt à l'aveugle",
-  "The agents are not told what AutoAR already found or tested on this program.": "Les agents ne savent pas ce qu'AutoAR a déjà trouvé ou testé sur ce programme.",
+  "The agents are not told which findings and tests AutoAR already has on this program.": "Les agents ne savent pas quels constats et quels tests AutoAR a déjà sur ce programme.",
   "This program has no in-scope assets in AutoAR, so there is nothing to test. Sync its scope first.": "Ce programme n'a aucun actif dans le périmètre dans AutoAR, il n'y a donc rien à tester. Synchronisez d'abord son périmètre.",
   "Assets to test": "Actifs à tester",
   "{count} of {total} ticked": "{count} sur {total} cochés",

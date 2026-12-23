@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/envloader"
 	aemmod "github.com/h0tak88r/AutoAR/internal/scanner/aem"
 	"github.com/h0tak88r/AutoAR/internal/scanner/backup"
@@ -52,6 +53,9 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 	}
 
 	_ = envloader.LoadEnv()
+	if err := db.CheckType(); err != nil {
+		return nil, err
+	}
 
 	// Initialize metrics
 	metrics := utils.InitMetrics()

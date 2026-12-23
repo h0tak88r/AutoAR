@@ -1,43 +1,35 @@
 package api
 
 import (
-	"fmt"
 	"log"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // What AutoAR already has on a program goes into the text of its hunt, so the
 // hunt starts from there: no bug is reported twice, no clean check is repeated,
 // and the first agent does not search for hosts AutoAR has probed. Every agent
-// call carries this text, so each list is short.
+// call carries this text, so each list is short. The hosts themselves are in the
+// hunt's assets, the text counts them.
 
 const (
 	huntKnownFindingsMax  = 40
 	huntKnownCoverageMax  = 40
-	huntKnownHostsMax     = 30
 	huntKnownEndpointsMax = 40
 	huntKnownRootsMax     = 10
-	huntAlikeHosts        = 8 // so many live hosts with one page title are one page
 	// A clean result this old says little about today's application.
 	huntKnownCoverageAge = 120 * 24 * time.Hour
-	// Checking every host of a big program against a long scope takes many
-	// seconds. The list is a help, so it stops with what it has by then.
-	huntKnownHostsTime = 2 * time.Second
 )
 
-// huntKnown is the record of one program, as lines of text.
+// huntKnown is the record of one program, mostly as lines of text.
 type huntKnown struct {
-	Reported  []string // findings AutoAR has, whatever became of them
-	Clean     []string // checks that found nothing
-	Open      []string // checks that were not finished
-	Hosts     []string
-	Endpoints []string
+	Reported []string // findings AutoAR has, whatever became of them
+	Clean    []string // checks that found nothing
+	Open     []string // checks that were not finished
+	huntAssets
 }
 
 // known reads it. A hunt also starts without it, so a failed read is only logged.
@@ -89,74 +81,12 @@ func (p *huntProgram) known(targets []string) huntKnown {
 		}
 	}
 
-	var roots []string
-	for _, t := range targets {
-		if host, _, _, _ := huntAssetHost(t); host != "" {
-			if r := utils.RootDomain(strings.TrimPrefix(host, "*.")); r != "" && len(roots) < huntKnownRootsMax {
-				roots = appendUniqueStr(roots, r)
-			}
-		}
-	}
-	named := map[string]bool{}
-	for _, a := range p.In {
-		if h, _, wild, mid := huntAssetHost(a.Asset); h != "" && !wild && !mid {
-			named[h] = true
-		}
-	}
-	until := time.Now().Add(huntKnownHostsTime)
-	for _, root := range roots {
-		subs, err := db.ListLiveSubdomains(root)
-		note("hosts", err)
-		titles, err := db.LiveHostTitles(root)
-		note("page titles", err)
-		alike := map[string]int{}
-		for _, s := range subs {
-			alike[titles[s.Subdomain]]++
-		}
-		// First the hosts the program names itself, then answers with a page: a wall of
-		// 403 and 404 hosts is the least use.
-		rank := func(s db.SubdomainStatus) int {
-			if named[strings.ToLower(s.Subdomain)] {
-				return -1
-			}
-			return huntHostRank(s)
-		}
-		slices.SortStableFunc(subs, func(a, b db.SubdomainStatus) int { return rank(a) - rank(b) })
-		shown := map[string]int{}
-		for _, s := range subs {
-			if len(k.Hosts) >= huntKnownHostsMax || time.Now().After(until) {
-				break
-			}
-			// A wildcard name shows one page under every name: two of them are enough.
-			title := titles[s.Subdomain]
-			same := title != "" && alike[title] >= huntAlikeHosts && rank(s) >= 0
-			if same && shown[title] >= 2 {
-				continue
-			}
-			if p.verdict(s.Subdomain) != "in" || !huntTargetsCover(targets, s.Subdomain) {
-				continue
-			}
-			line := s.Subdomain
-			if same {
-				if shown[title]++; shown[title] == 2 {
-					line += fmt.Sprintf(" (one of %d hosts with the same page, \"%s\")", alike[title], huntKnownText(title, 60))
-				}
-			}
-			if st := max(s.HTTPSStatus, s.HTTPStatus); st > 0 {
-				line += fmt.Sprintf(" %d", st)
-			}
-			if tech := huntKnownText(s.Techs, 90); tech != "" {
-				line += " [" + tech + "]"
-			}
-			k.Hosts = appendUniqueStr(k.Hosts, line)
-		}
-		paths, err := db.ListJSEndpoints(root)
-		note("script endpoints", err)
-		for _, e := range paths {
-			if len(k.Endpoints) < huntKnownEndpointsMax && huntAPIPath.MatchString(e) {
-				k.Endpoints = appendUniqueStr(k.Endpoints, e)
-			}
-		}
+	k.huntAssets, err = p.knownHosts(targets, 0)
+	note("hosts", err)
+	for i := range k.Roots[:min(len(k.Roots), huntKnownRootsMax)] {
+		r := &k.Roots[i]
+		r.Searched, err = db.LastDiscovery(r.Domain)
+		note("discovery scans", err)
 	}
 	return k
 }
@@ -178,16 +108,6 @@ func huntHostRank(s db.SubdomainStatus) int {
 		return 3
 	}
 	return 4
-}
-
-// huntTargetsCover reports whether the hunt was given host, by name or wildcard.
-func huntTargetsCover(targets []string, host string) bool {
-	for _, t := range targets {
-		if h, _, wild, mid := huntAssetHost(t); h != "" && !mid && huntPatternCovers(h, wild, strings.ToLower(host), false) {
-			return true
-		}
-	}
-	return false
 }
 
 func huntKnownPath(at string) string {
@@ -220,7 +140,7 @@ func huntKnownText(s string, max int) string {
 }
 
 // brief is the part for the task's description, "" when there is nothing to tell. A
-// blind hunt is told that earlier results were left out.
+// blind hunt is told that earlier findings and tests were left out.
 func (k huntKnown) brief(blind bool) string {
 	var b strings.Builder
 	list := func(head string, items []string) {
@@ -228,12 +148,12 @@ func (k huntKnown) brief(blind bool) string {
 			b.WriteString("\n- " + head + strings.Join(items, "; "))
 		}
 	}
-	list("Live hosts (status, technologies): ", k.Hosts)
-	list("Paths seen in the target's scripts: ", k.Endpoints)
+	list("", k.huntAssets.lines())
+	list("Paths seen in the target's scripts: ", k.Paths)
 	list("Tested clean before: ", k.Clean)
 	list("Started before and not finished: ", k.Open)
 	if blind {
-		b.WriteString("\n- This is a blind hunt: what AutoAR found and tested before was left out on purpose.")
+		b.WriteString("\n- This is a blind hunt: AutoAR's earlier findings and tests were left out on purpose.")
 	}
 	if b.Len() == 0 {
 		return ""

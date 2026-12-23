@@ -79,7 +79,7 @@ func TestVersionOnlyBlockedForLabeled(t *testing.T) {
 }
 
 func TestVersionOnlyLabeledPass(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 
 	// A labeled program with concrete scope hosts, and an UNLABELED program whose
 	// host must never be touched.
@@ -139,7 +139,7 @@ func TestVersionOnlyLabeledPass(t *testing.T) {
 }
 
 func TestVersionOnlyLabeledPassNoLabeledPrograms(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	// A program WITH hosts but WITHOUT the label contributes nothing.
 	if _, _, err := db.RecordProgramScopeAssets("h1:unlabeled", []string{"host.example"}); err != nil {
 		t.Fatalf("seed: %v", err)

@@ -92,7 +92,7 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	fmt.Fprintf(b, "- **Status**: %s\n", nz(f.Status, "pending"))
 	fmt.Fprintf(b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
-		fmt.Fprintf(b, "- **Task**: %s\n", desc)
+		fmt.Fprintf(b, "- **Hunt**: %s\n", desc)
 	}
 	fmt.Fprintf(b, "- **Found at**: %s\n", reportTime(f.CreatedAt))
 	if single {
@@ -196,7 +196,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Task", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"})
+	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Hunt", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs"})
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),

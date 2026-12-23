@@ -148,12 +148,13 @@ var findingCollabSchema = []string{
 	`CREATE TABLE IF NOT EXISTS finding_collab (
 		finding_id BIGINT PRIMARY KEY,
 		platform_status TEXT NOT NULL DEFAULT '',
-		bounty REAL NOT NULL DEFAULT 0,
+		bounty DOUBLE PRECISION NOT NULL DEFAULT 0,
 		currency TEXT NOT NULL DEFAULT '',
 		collaborators TEXT NOT NULL DEFAULT '',
 		updated_at BIGINT NOT NULL DEFAULT 0,
 		updated_by TEXT NOT NULL DEFAULT ''
 	)`,
+	widenReal("finding_collab", "bounty"),
 }
 
 var (

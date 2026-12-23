@@ -4,16 +4,13 @@ package db
 // hunt that found it, a person's (human_verdict), and what the AI review said
 // while AutoAR had one (ai_triage is its name from then). A finding's label is
 // computed from it, see findings.go. The table is created lazily on first use
-// rather than in InitSchema, and both backends are implemented here with
-// portable SQL (TEXT/INTEGER/BIGINT, ON CONFLICT upserts).
+// rather than in InitSchema.
 
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -86,7 +83,7 @@ var triageSchema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_ai_triage_created ON ai_triage(created_at)`,
 }
 
-// triageConn adapts the two backends to the handful of calls the store needs.
+// triageConn is what the stores need of a connection or a transaction.
 type triageConn interface {
 	exec(q string, args ...any) error
 	query(q string, scan func(rowScanner) error, args ...any) error
@@ -138,61 +135,9 @@ func (c pgTriage) query(q string, scan func(rowScanner) error, args ...any) erro
 	return rows.Err()
 }
 
-type sqliteTriage struct{ s *SQLiteDB }
+var triageReady lazyTables
 
-func (c sqliteTriage) exec(q string, args ...any) error {
-	_, err := c.s.db.Exec(q, args...)
-	if err == nil {
-		noteFindingWrite(q)
-	}
-	return err
-}
-
-func (c sqliteTriage) query(q string, scan func(rowScanner) error, args ...any) error {
-	defer noteFindingWrite(q)
-	rows, err := c.s.db.Query(q, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
-var (
-	triageMu      sync.Mutex
-	triageReadyOn DB // instance the schema was last ensured on (tests swap instances)
-)
-
-func triageDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{d}
-	case *SQLiteDB:
-		c = sqliteTriage{d}
-	default:
-		return nil, fmt.Errorf("ai triage: unsupported database backend %T", dbInstance)
-	}
-	triageMu.Lock()
-	defer triageMu.Unlock()
-	if triageReadyOn != dbInstance {
-		for _, stmt := range triageSchema {
-			if err := c.exec(stmt); err != nil {
-				return nil, fmt.Errorf("ai triage schema: %w", err)
-			}
-		}
-		triageReadyOn = dbInstance
-	}
-	return c, nil
-}
+func triageDB() (triageConn, error) { return triageReady.open("ai triage", triageSchema) }
 
 func scanTriage(r rowScanner) (*TriageRecord, error) {
 	var t TriageRecord

@@ -22,6 +22,7 @@ const (
 	huntMaxChecks = 1000           // checks of one run; days of work for several workers
 	huntOutageMax = 24 * time.Hour // without a model
 	huntPlanRetry = 30 * time.Minute
+	huntSlowPlans = 6 // more planning rounds that run out of time; each one costs a whole round of the model
 
 	// planStalled starts the reason of a planning round that added nothing (agent.PlanningNoProgressError).
 	planStalled = "planning made no dispatchable progress: "
@@ -220,17 +221,27 @@ func (e *Engine) huntOver(ctx context.Context, t *Task) bool {
 	return true
 }
 
-// huntStuck keeps planning alive while no model answers. Upstream gives up after a
-// few failed rounds and waits for a person; a round that only added nothing
-// (planStalled) still does.
+// deadEnd reports whether planning gave up because a round added nothing. One that its
+// time budget (agents.run_seconds) cut off is none: slow answers did that, not a lack of ideas.
+func deadEnd(reason string) bool {
+	why, empty := strings.CutPrefix(reason, planStalled)
+	return empty && (strings.HasPrefix(why, "provider refused") || !strings.Contains(why, "terminal="+string(harness.ReasonTimeout)+"."))
+}
+
+// huntStuck keeps planning alive while no model answers, or none in time. Upstream gives
+// up after a few failed rounds and waits for a person; after a deadEnd a hunt still does.
 func (e *Engine) huntStuck(ctx context.Context, t *Task) {
 	p, err := t.Store.PlanningProgress(ctx)
-	if err != nil || p.State != "needs_attention" || strings.HasPrefix(p.Reason, planStalled) ||
+	if err != nil || p.State != "needs_attention" || deadEnd(p.Reason) ||
 		e.IsPaused(t.ID) || e.IsDeleting(t.ID) || isTerminalStatus(t.lifecycleSnapshot().Status) {
 		return
 	}
 	if time.Duration(p.Failures-db.MaxPlanningFailures)*huntPlanRetry >= huntOutageMax {
 		e.pauseHunt(t, "Paused: planning has failed for 24 hours. Last error: "+huntError(errors.New(p.Reason))+" Resume the hunt when the models work again.")
+		return
+	}
+	if strings.HasPrefix(p.Reason, planStalled) && p.Failures-db.MaxPlanningFailures > huntSlowPlans {
+		e.pauseHunt(t, fmt.Sprintf("Paused: planning ran out of time %d times in a row. Resume the hunt to try again, or give the planner a faster model first.", p.Failures))
 		return
 	}
 	if err := t.Store.RetryPlanningAt(ctx, time.Now().Add(huntPlanRetry)); err != nil {

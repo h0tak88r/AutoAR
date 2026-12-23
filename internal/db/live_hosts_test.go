@@ -1,24 +1,11 @@
 package db
 
 import (
-	"path/filepath"
 	"testing"
 )
 
-func TestLiveHostHelpersSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "live.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
-	prev := dbInstance
-	SetDB(s)
-	t.Cleanup(func() { SetDB(prev) })
+func TestLiveHostHelpers(t *testing.T) {
+	s := testDB(t)
 
 	for _, h := range []struct {
 		sub  string
@@ -70,19 +57,7 @@ func TestLiveHostHelpersSQLite(t *testing.T) {
 }
 
 func TestListLivePHPSubdomains(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "php.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
-	prev := dbInstance
-	SetDB(s)
-	t.Cleanup(func() { SetDB(prev) })
+	s := testDB(t)
 
 	for _, h := range []struct {
 		sub, techs string

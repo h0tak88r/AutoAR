@@ -264,6 +264,18 @@ func SetFindingFKey(id int64, fkey string) error {
 // without a judgement get a minimal row (status "human") so the label joins like
 // any other.
 func SetFindingVerdict(f *Finding, verdict string) error {
+	if err := saveHumanVerdict(f, verdict); err != nil {
+		return err
+	}
+	c, _, err := findingDB()
+	if err != nil {
+		return err
+	}
+	// What is said the old way is read the old way (finding_state.go).
+	return c.exec(`UPDATE findings SET bug_status = '' WHERE id = ? AND bug_status <> ''`, f.ID)
+}
+
+func saveHumanVerdict(f *Finding, verdict string) error {
 	if f.FKey == "" {
 		return fmt.Errorf("finding %d has no scan key", f.ID)
 	}
@@ -298,6 +310,9 @@ func DeleteFindings(ids []int64) (int, error) {
 		}
 		if got != 0 {
 			n++
+			if err := c.exec(`DELETE FROM finding_writeups WHERE finding_id = ?`, id); err != nil {
+				return n, err
+			}
 		}
 	}
 	return n, nil
@@ -317,7 +332,7 @@ func DeleteFindingsByFilter(f FindingFilter) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	plan, err := resolveSearchPlan(c, isPostgres(), f.Q)
+	plan, err := resolveSearchPlan(c, f.Q)
 	if err != nil {
 		return 0, err
 	}
@@ -346,33 +361,7 @@ func DeleteFindingsByFilter(f FindingFilter) (int, error) {
 func (f FindingFilter) isEmpty() bool {
 	return f.Status == "" && f.Platform == "" && f.AI == "" && f.Stage == "" && f.Severity == "" &&
 		f.Module == "" && f.ScanID == "" && f.Target == "" && f.Q == "" && f.FKey == "" &&
-		f.Program == "" && f.Report == "" && f.MinAgeH == 0 && f.RemindDueBefore == 0 && !f.RemindSet
-}
-
-// DeleteStaleFalsePositives removes findings the operator explicitly marked a
-// false positive (ai_triage.human_verdict='false_positive') whose mark is at or
-// before `before`, and that have no filed report link. The human verdict stays
-// cached in ai_triage (it is keyed by fkey, not deleted here), so a later scan
-// that re-sees the hit is re-labelled a false positive and cleaned up again
-// rather than resurfacing as a new finding. Returns the deleted finding ids.
-func DeleteStaleFalsePositives(before int64) ([]int64, error) {
-	c, _, err := findingDB()
-	if err != nil {
-		return nil, err
-	}
-	var ids []int64
-	err = c.query(`DELETE FROM findings WHERE report_ref = '' AND fkey <> '' AND EXISTS (
-		SELECT 1 FROM ai_triage t WHERE t.id = findings.fkey
-		  AND t.human_verdict = 'false_positive' AND t.updated_at > 0 AND t.updated_at <= ?
-	) RETURNING id`, func(r rowScanner) error {
-		var id int64
-		if err := r.Scan(&id); err != nil {
-			return err
-		}
-		ids = append(ids, id)
-		return nil
-	}, before)
-	return ids, err
+		f.Program == "" && f.Report == "" && len(f.BugStatus) == 0 && len(f.ReportState) == 0 && f.Finder == "" && f.GroupBy == "" && f.MinAgeH == 0 && f.RemindDueBefore == 0 && !f.RemindSet
 }
 
 // FindingFacets counts findings for the tabs and the program filter of the
@@ -382,6 +371,7 @@ type FindingFacets struct {
 	Stages    map[string]int `json:"stages"`     // the four Findings labels, closed findings included
 	Programs  []ProgramFacet `json:"programs"`   // most findings first, at most 300
 	NoProgram int            `json:"no_program"` // findings without a program
+	Hunts     []HuntFacet    `json:"hunts"`      // the latest first
 }
 
 // ProgramFacet is one program and how many findings it has.
@@ -407,7 +397,7 @@ func GetFindingFacetsOpts(scanID string, hideClosed bool) (FindingFacets, error)
 // GetFindingFacetsView is GetFindingFacetsOpts that can also leave out the
 // findings of private scans (a member's view).
 func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (FindingFacets, error) {
-	out := FindingFacets{Stages: map[string]int{}, Programs: []ProgramFacet{}}
+	out := FindingFacets{Stages: map[string]int{}, Programs: []ProgramFacet{}, Hunts: []HuntFacet{}}
 	c, _, err := findingDB()
 	if err != nil {
 		return out, err
@@ -465,6 +455,16 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 			out.Programs = append(out.Programs, ProgramFacet{Platform: platform, Program: program, Count: int(n)})
 		}
 		return nil
+	}, args...)
+	if err != nil {
+		return out, err
+	}
+	err = c.query(`SELECT f.hunt_id, MAX(f.hunt_name), COUNT(*) FROM findings f WHERE `+where+`
+		AND f.module = 'hunt' AND f.hunt_id > 0 GROUP BY f.hunt_id ORDER BY f.hunt_id DESC LIMIT 300`, func(r rowScanner) error {
+		var h HuntFacet
+		err := r.Scan(&h.ID, &h.Name, &h.Count)
+		out.Hunts = append(out.Hunts, h)
+		return err
 	}, args...)
 	return out, err
 }
@@ -644,13 +644,16 @@ type FindingEdit struct {
 	// Evidence replaces the stored evidence (what was observed: the request, the
 	// response excerpt, the differential). Free text or JSON.
 	Evidence *string `json:"evidence"`
+	// The columns Status and Report of the Findings page: see SetFindingState.
+	BugStatus   *string `json:"bug_status"`
+	ReportState *string `json:"report_state"`
 }
 
 var validFindingSeverities = map[string]bool{"": true, "critical": true, "high": true, "medium": true, "low": true, "info": true}
 
 // Empty reports whether the edit changes nothing.
 func (e FindingEdit) Empty() bool {
-	return e.Title == nil && e.CVE == nil && e.Host == nil && e.Program == nil && e.Platform == nil &&
+	return e.BugStatus == nil && e.ReportState == nil && e.Title == nil && e.CVE == nil && e.Host == nil && e.Program == nil && e.Platform == nil &&
 		e.Severity == nil && e.CVSS == nil && e.Status == nil && e.ReportRef == nil && e.PocRef == nil && e.Notes == nil &&
 		e.MatchedAt == nil && e.Owner == nil && e.ReportMD == nil && e.Evidence == nil
 }
@@ -660,6 +663,18 @@ func (e FindingEdit) Empty() bool {
 func UpdateFindingFields(id int64, e FindingEdit) error {
 	if e.Empty() {
 		return errors.New("nothing to change")
+	}
+	if e.BugStatus != nil || e.ReportState != nil {
+		if err := validFindingState(e.BugStatus, e.ReportState); err != nil {
+			return err
+		}
+		bug, report := e.BugStatus, e.ReportState
+		if e.BugStatus, e.ReportState = nil, nil; !e.Empty() {
+			if err := UpdateFindingFields(id, e); err != nil {
+				return err
+			}
+		}
+		return SetFindingState(id, bug, report)
 	}
 	var sets []string
 	var args []any
@@ -688,6 +703,7 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 			return fmt.Errorf("invalid status %q", v)
 		}
 		set("status", v)
+		set("bug_status", "") // said the old way, read the old way
 	}
 	if e.CVSS != nil {
 		if *e.CVSS < 0 || *e.CVSS > 10 {
@@ -720,7 +736,7 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 	text("matched_at", e.MatchedAt, 2000)
 	text("owner", e.Owner, 200)
 	if e.ReportMD != nil {
-		set("report_md", clipText(*e.ReportMD, 100000))
+		set("report_md", clipText(*e.ReportMD, MaxFindingReport))
 	}
 	if e.Evidence != nil {
 		set("evidence", ClipFindingEvidence(*e.Evidence))
@@ -765,7 +781,16 @@ func UpdateFindingFields(id int64, e FindingEdit) error {
 	}
 	set("updated_at", time.Now().UTC().Unix())
 	args = append(args, id)
-	return c.exec(`UPDATE findings SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...)
+	if err := c.exec(`UPDATE findings SET `+strings.Join(sets, ", ")+` WHERE id = ?`, args...); err != nil {
+		return err
+	}
+	if e.ReportRef != nil && strings.TrimSpace(*e.ReportRef) != cur.ReportRef {
+		reportLinked(id)
+	}
+	if e.ReportMD != nil && *e.ReportMD != cur.ReportMD {
+		return reportChanged(c, id)
+	}
+	return nil
 }
 
 // GetFindingByFKey looks up a finding by its unique fingerprint key.

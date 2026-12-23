@@ -16,7 +16,7 @@ import (
 // The key test reports each key by its last four characters with a verdict;
 // the key itself never appears in the response.
 func TestAPITestPDKeys(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("CHAOS_API_KEY", "good-aaaa1111,revoked-bbbb2222")
 	t.Setenv("PDCP_API_KEY", "slow-cccc3333,down-dddd4444")
 	orig := pdKeyCheck
@@ -55,7 +55,7 @@ func TestAPITestPDKeys(t *testing.T) {
 // Saving the ProjectDiscovery list stores every key in CHAOS_API_KEY and folds
 // the legacy PDCP_API_KEY in, so one list is left to manage.
 func TestSavePDKeysReplacesTheWholeList(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Chdir(t.TempDir()) // saveEnvSetting also writes ./.env
 	t.Setenv("CHAOS_API_KEY", "")
 	t.Setenv("PDCP_API_KEY", "")

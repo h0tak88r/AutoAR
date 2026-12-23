@@ -20,6 +20,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	nucleiSDK "github.com/projectdiscovery/nuclei/v3/lib"
 	nucleiOutput "github.com/projectdiscovery/nuclei/v3/pkg/output"
+	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 )
 
 // ScanMode represents the nuclei scan mode
@@ -37,6 +38,29 @@ const (
 // through buildEngine. The operator hunts low+ only; info templates are pure
 // noise in Results. CSV of info/low/medium/high/critical.
 const excludedNucleiSeverities = "info"
+
+// MaxResponseRead is how much of one response a scan reads, after decompression.
+// Every response is held two to three times while it is matched, and hundreds
+// are in flight at once. At the SDK's own 10 MB, 750 compressed pages (25 MB
+// received) took 15 GB in 6 seconds in a local test. The price: a match that
+// starts past the first 2 MB of a page is missed.
+const MaxResponseRead = 2 << 20
+
+// oastCacheSize is how many sent callback (interactsh) requests an engine keeps
+// while it waits for a hit. Each one holds its whole response, twice, and is
+// not freed when its 60s are over: only newer entries push it out. The SDK's
+// default of 5000 held 5 GB with 400 KB pages. At the SDK's 150 requests/s,
+// 1000 leaves a callback about 20s in the densest stretch of the public
+// templates and over 30s in most of them.
+const oastCacheSize = 1000
+
+// oastOptions are the SDK's own interactsh defaults with the smaller cache.
+// The SDK takes these options whole, so start from its defaults, not from zero.
+func oastOptions() nucleiSDK.InteractshOpts {
+	o := interactsh.DefaultOptions(nil, nil, nil)
+	o.CacheSize = oastCacheSize
+	return nucleiSDK.InteractshOpts(*o)
+}
 
 // Options holds nuclei scan options
 type Options struct {
@@ -945,6 +969,8 @@ func buildEngine(ctx context.Context, templateSrc string, opts ...nucleiSDK.Nucl
 	// is entirely info now compiles to zero templates and the caller skips it.
 	opts = append([]nucleiSDK.NucleiSDKOptions{
 		nucleiSDK.WithTemplateFilters(nucleiSDK.TemplateFilters{ExcludeSeverities: excludedNucleiSeverities}),
+		nucleiSDK.WithResponseReadSize(MaxResponseRead),
+		nucleiSDK.WithInteractshOptions(oastOptions()),
 	}, opts...)
 	engine, err := newNucleiEngine(ctx, opts...)
 	if err != nil {

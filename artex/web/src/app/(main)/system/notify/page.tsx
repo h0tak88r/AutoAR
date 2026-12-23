@@ -519,7 +519,7 @@ export default function NotifyPage() {
       </Tabs>
 
       <Sheet open={open} onOpenChange={(next) => dispatch({ type: "editorOpenChanged", open: next })}>
-        <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-lg">
+        <SheetContent side="right" className="data-[side=right]:w-full data-[side=right]:sm:max-w-lg">
           <SheetHeader>
             <SheetTitle>{editing ? editing.name : t("Add notification channel")}</SheetTitle>
             <SheetDescription>

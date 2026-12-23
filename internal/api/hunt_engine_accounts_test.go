@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"log"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
@@ -184,11 +184,7 @@ func TestHuntAccountSurvivesADatabaseError(t *testing.T) {
 	e := newFakeEngine(t)
 	e.pending = nil
 	testAccounts(t) // creates the table
-	raw, err := sql.Open("sqlite", os.Getenv("DB_HOST"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.Close()
+	raw := dbtest.SQL(t)
 	if _, err := raw.Exec(`ALTER TABLE target_test_accounts RENAME TO away`); err != nil {
 		t.Fatal(err)
 	}

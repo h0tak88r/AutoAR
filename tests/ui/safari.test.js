@@ -54,33 +54,55 @@ test('hidden labels stay inside their table', () => {
   }
 });
 
-test('Copy all on Subdomains hands the list to the clipboard before it has loaded', async () => {
-  // Safari refuses what a page writes long after the click: 41,000 names load for a minute.
+test('an empty date of the Traffic filter does not look like a set one', () => {
+  // Safari writes the time of day into an empty date field, in a darker colour than a set value has.
+  const page = fs.readFileSync(path.resolve(__dirname, '../../artex/web/src/app/(main)/function/traffic/page.tsx'), 'utf8');
+  const fields = page.split('<Input').map((p) => p.slice(0, p.indexOf('/>'))).filter((p) => p.includes('type="datetime-local"'));
+  assert.equal(fields.length, 2);
+  for (const field of fields) {
+    const value = field.match(/value=\{([\w.]+)\}/)[1];
+    assert.ok(field.includes(`${value} ? "text-foreground" : "text-muted-foreground/70"`), `${value} is pale while it is empty`);
+  }
+});
+
+test('the skills and the tools of an agent stay inside the page', () => {
+  // A column without a width grows with its longest line: the rows of the skills were 3,190 pixels wide.
+  const page = fs.readFileSync(path.resolve(__dirname, '../../artex/web/src/components/agent-editor.tsx'), 'utf8');
+  for (const tab of ['skill', 'tools']) {
+    const start = page.indexOf(`<TabsContent value="${tab}"`);
+    const list = page.slice(start, page.indexOf('</TabsContent>', start));
+    assert.match(list, /className="grid grid-cols-1 gap-2"/, tab);
+    assert.doesNotMatch(list, /className="grid gap-2"/, tab);
+  }
+});
+
+test('Copy all on Assets hands the list to the clipboard before it has loaded', async () => {
+  // Safari refuses what a page writes long after the click: 41,000 names load for a while.
   const events = [], toasts = [];
   const clipboard = {
     writeText: async () => { throw new Error('NotAllowedError'); },
     write: async ([item]) => { events.push('handed over'); events.push(await (await item['text/plain']).text()); },
   };
-  const window = {
-    state: { subdomainsSearch: 'api' },
-    showToast: (...args) => toasts.push(args),
-    apiFetch: async (url) => {
-      await new Promise((done) => setTimeout(done, 5));
-      events.push('page ' + new URL(url, 'https://autoar.example').searchParams.get('page'));
-      return { total: 2, subdomains: [{ host: url.includes('page=1&') ? 'a.example.com' : 'b.example.com' }] };
-    },
+  const window = { API: '', buildAuthHeaders: async () => ({}), showToast: (...args) => toasts.push(args) };
+  const parts = {};
+  const part = (id) => (parts[id] ||= { dataset: {}, on: {}, value: '', addEventListener(type, fn) { this.on[type] = fn; }, querySelector: () => part('any'), classList: { contains: () => true, add() {}, remove() {}, toggle() {} }, setAttribute() {}, removeAttribute() {} });
+  let text = 'a.example.com\nb.example.com\n';
+  const context = vm.createContext({
+    window, navigator: { clipboard }, ClipboardItem: function (data) { return data; }, Blob, console, URLSearchParams, setTimeout, clearTimeout,
+    document: { getElementById: part, addEventListener() {} }, location: { pathname: '/assets', search: '' }, history: { replaceState() {} }, localStorage: { getItem: () => null, setItem() {} },
+    fetch: async () => { await new Promise((done) => setTimeout(done, 5)); events.push('loaded'); return text === null ? { ok: false, status: 500, json: async () => ({}) } : { ok: true, text: async () => text }; },
+  });
+  for (const f of ['clipboard-utils.js', 'html-escape.js', 'ui-helpers.js', 'assets.js']) vm.runInContext(ui(`pages/${f}`), context);
+  Object.assign(window, { esc: String, uiIcon: () => '', copyToClipboard: window.ClipboardUtilsPage.copyToClipboard, apiFetch: async () => ({ total: 0, items: [] }) });
+  await window.loadAssetsPage();
+  const copy = async () => {
+    part('view-assets').on.click({ target: { closest: (sel) => (sel === '[data-as]' ? { dataset: { as: 'copy' } } : null) } });
+    await new Promise((done) => setTimeout(done, 20));
   };
-  const context = vm.createContext({ window, navigator: { clipboard }, ClipboardItem: function (data) { return data; }, Blob, console });
-  vm.runInContext(ui('pages/clipboard-utils.js'), context);
-  vm.runInContext(ui('pages/domains.js'), context);
-  window.copyToClipboard = window.ClipboardUtilsPage.copyToClipboard;
-  await window.DomainsPage.copyAllSubdomainsMatching();
-  assert.deepEqual(events, ['handed over', 'page 1', 'page 2', 'a.example.com\nb.example.com']);
+  await copy();
+  assert.deepEqual(events, ['handed over', 'loaded', 'a.example.com\nb.example.com\n']);
   assert.deepEqual(toasts.map((t) => t[0]), ['success']);
-
-  window.apiFetch = async () => ({ total: 0, subdomains: [] });
-  toasts.length = 0;
-  await window.DomainsPage.copyAllSubdomainsMatching();
-  assert.equal(toasts[0][0], 'error');
-  assert.match(toasts[0][2], /No subdomains match/);
+  text = null;
+  await copy();
+  assert.deepEqual(toasts.at(-1), ['error', 'Not copied', 'HTTP 500']);
 });

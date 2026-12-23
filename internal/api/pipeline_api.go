@@ -133,6 +133,16 @@ func pipelineStopped(scanID string) error {
 	return nil
 }
 
+// pipelineStored gives the live URLs of a root that need no new look and the number of its
+// names. Both are empty while only hunts have found something there.
+func pipelineStored(root string) (urls []string, names int) {
+	names, live, err := db.Collected(root)
+	if err == nil && live > 0 {
+		urls, _ = db.ListLiveSubdomainURLs(root)
+	}
+	return urls, names
+}
+
 func runRootPipeline(scanID, template string, newOnly bool, threads, maxRoots int, collectOnly bool) error {
 	stdLog(scanID, "[INFO] Gathering root domains from all bug-bounty platforms…")
 	utils.SendMonitorWebhook(" **Root Pipeline started** — gathering root domains from all platforms…")
@@ -192,7 +202,8 @@ launch:
 			// Fast path: if this root already has probed live URLs stored, reuse them
 			// and skip enumeration + httpx entirely — the schemes were resolved when
 			// the subdomains were first probed, so nuclei can target them directly.
-			if stored, serr := db.ListLiveSubdomainURLs(root); serr == nil && len(stored) > 0 {
+			stored, names := pipelineStored(root)
+			if len(stored) > 0 {
 				mu.Lock()
 				done++
 				allSubs = append(allSubs, stored...)
@@ -204,14 +215,12 @@ launch:
 			// newOnly: skip roots that already have subdomains but no live URLs —
 			// they were partially enumerated before; don't redo the expensive work.
 			// (Reusable roots were already handled by the fast path above.)
-			if newOnly {
-				if n, cerr := db.CountSubdomains(root); cerr == nil && n > 0 {
-					mu.Lock()
-					skipped++
-					stdLog(scanID, "[SKIP] %s already has %d subs, no live URLs — new-roots-only", root, n)
-					mu.Unlock()
-					return
-				}
+			if newOnly && names > 0 {
+				mu.Lock()
+				skipped++
+				stdLog(scanID, "[SKIP] %s already has %d subs, no live URLs — new-roots-only", root, names)
+				mu.Unlock()
+				return
 			}
 
 			subs, err := subdomains.EnumerateSubdomains(root, threads)
@@ -397,7 +406,7 @@ func gatherAllPlatformRoots() []string {
 	}
 	roots := scopemod.ScopeElementRoots(elems)
 	// Union with roots already tracked (covers manually-added domains / imports).
-	if existing, err := db.ListDomains(); err == nil {
+	if existing, err := db.OwnDomains(); err == nil {
 		roots = append(roots, existing...)
 	}
 	return utils.UniqueStrings(roots)

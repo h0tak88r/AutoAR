@@ -6,14 +6,13 @@ import (
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // A member's turn has no shell or workspace files: the tools are not offered,
 // a call to one is refused, and platform calls carry the member caller.
 func TestMemberCallerHasNoShell(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", t.TempDir()+"/agent.db")
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
 	orig, origFn := chatReply, toolFn
 	t.Cleanup(func() { chatReply, toolFn = orig, origFn })
 

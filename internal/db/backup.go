@@ -2,7 +2,6 @@ package db
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,74 +17,11 @@ import (
 // used to upload to the public artifact bucket, which left database dumps
 // downloadable by anyone with the URL.)
 func BackupDatabase() (string, error) {
-	dbType := getEnv("DB_TYPE", "postgresql")
-
-	var (
-		backupPath string
-		err        error
-	)
-	switch strings.ToLower(dbType) {
-	case "sqlite", "sqlite3":
-		backupPath, err = backupSQLite()
-	case "postgresql", "postgres":
-		backupPath, err = backupPostgreSQL()
-	default:
-		return "", fmt.Errorf("unsupported database type: %s", dbType)
-	}
+	path, err := backupPostgreSQL()
 	if err != nil {
 		return "", fmt.Errorf("failed to create database backup: %w", err)
 	}
-	return backupPath, nil
-}
-
-// backupSQLite creates a backup of SQLite database
-func backupSQLite() (string, error) {
-	dbPath := getEnv("DB_HOST", "./bughunt.db")
-
-	// Expand user home directory if path starts with ~
-	if strings.HasPrefix(dbPath, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("failed to get home directory: %v", err)
-		}
-		dbPath = filepath.Join(home, dbPath[2:])
-	}
-
-	// Check if database file exists
-	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
-		return "", fmt.Errorf("database file not found: %s", dbPath)
-	}
-
-	// Create backup directory
-	backupDir := filepath.Join(filepath.Dir(dbPath), "backups")
-	if err := os.MkdirAll(backupDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create backup directory: %w", err)
-	}
-
-	// Create backup filename with timestamp
-	timestamp := time.Now().Format("20060102-150405")
-	backupPath := filepath.Join(backupDir, fmt.Sprintf("bughunt-%s.db", timestamp))
-
-	// Copy database file
-	sourceFile, err := os.Open(dbPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to open database file: %w", err)
-	}
-	defer sourceFile.Close()
-
-	destFile, err := os.Create(backupPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to create backup file: %w", err)
-	}
-	defer destFile.Close()
-
-	_, err = io.Copy(destFile, sourceFile)
-	if err != nil {
-		return "", fmt.Errorf("failed to copy database file: %w", err)
-	}
-
-	logger.GetLogger().Infof("[DB] [ + ]SQLite backup created: %s", backupPath)
-	return backupPath, nil
+	return path, nil
 }
 
 // backupPostgreSQL dumps the database with pg_dump (custom format, compressed).

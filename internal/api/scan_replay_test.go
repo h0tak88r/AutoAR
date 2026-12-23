@@ -103,7 +103,7 @@ func simulateRestart(t *testing.T) (resumed, restarted, failed []string) {
 // A scan with no checkpoint that a deploy cut off starts again from the
 // beginning under the same id, with the same settings and owner.
 func TestScanRestartsFromTheBeginningAfterARestart(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	runs := replayTestRoute(t, nil)
 
 	id := launchReplayTest(t, "alice", map[string]any{"domain": "acme.com", "deep": true})
@@ -143,7 +143,7 @@ func TestScanRestartsFromTheBeginningAfterARestart(t *testing.T) {
 // A scan still waiting for a slot when AutoAR stopped is queued again and
 // starts when a slot frees.
 func TestQueuedScanRestartsInTheQueue(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	runs := replayTestRoute(t, nil)
 	now := time.Now()
 	if err := db.CreateScan(&db.ScanRecord{ScanID: "rq-1", ScanType: "replay-test", Target: "acme.com", Status: db.ScanStatusQueued,
@@ -174,7 +174,7 @@ func TestQueuedScanRestartsInTheQueue(t *testing.T) {
 
 // run_scan stores its type and body, and a restart goes back through it.
 func TestMCPLaunchStoresItsSpec(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	runs := replayTestRoute(t, nil)
 	mcpScanTypes["replay_test"] = mcpScanType{handler: scanRouteHandlers["replay-test"], field: "domain", help: "test"}
 	t.Cleanup(func() { delete(mcpScanTypes, "replay_test") })
@@ -198,7 +198,7 @@ func TestMCPLaunchStoresItsSpec(t *testing.T) {
 }
 
 func TestRestartRefusals(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, c := range []struct {
 		rec  db.ScanRecord
 		want string

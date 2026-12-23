@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -12,15 +13,26 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 func agentTestDB(t *testing.T) {
 	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", t.TempDir()+"/agent.db")
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
 	orig, origFn := chatReply, toolFn
 	t.Cleanup(func() { chatReply, toolFn = orig, origFn })
+}
+
+// newWorkspace makes a workspace straight under the temp dir, as production
+// does: t.TempDir() nests it in a root-only directory nobody cannot enter.
+func newWorkspace(t *testing.T) string {
+	t.Helper()
+	ws, err := os.MkdirTemp("", "agent-ws-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(ws) })
+	return ws
 }
 
 // Chats and RunTask share the session store (run with -race).
@@ -113,7 +125,7 @@ func TestCancelEndsTheRunningCommand(t *testing.T) {
 		t.Fatalf("log = %+v", log)
 	}
 	pid := strings.Fields(log[0].Output)[0]
-	if out := runBash(context.Background(), t.TempDir(), "sleep 0.2; kill -0 "+pid+" 2>/dev/null && echo alive || echo gone"); !strings.Contains(out, "gone") {
+	if out := runBash(context.Background(), newWorkspace(t), "sleep 0.2; kill -0 "+pid+" 2>/dev/null && echo alive || echo gone"); !strings.Contains(out, "gone") {
 		t.Errorf("a child of the command is still running: %s", out)
 	}
 	Cleanup("cancel-test")
@@ -122,18 +134,18 @@ func TestCancelEndsTheRunningCommand(t *testing.T) {
 // Output of jobs left in the background is still collected, and Stop ends them
 // even when the shell itself is long gone.
 func TestBashBackgroundJobs(t *testing.T) {
-	out := runBash(context.Background(), t.TempDir(), "(sleep 1; echo late) & echo early")
+	out := runBash(context.Background(), newWorkspace(t), "(sleep 1; echo late) & echo early")
 	if !strings.Contains(out, "early") || !strings.Contains(out, "late") {
 		t.Errorf("output = %q", out)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // a busy machine starts bash slowly
 	defer cancel()
 	start := time.Now()
-	out = runBash(ctx, t.TempDir(), "sleep 60 & echo started")
+	out = runBash(ctx, newWorkspace(t), "sleep 60 & echo started")
 	if d := time.Since(start); d > 6*time.Second || !strings.Contains(out, "started") || !strings.Contains(out, "[exit:") {
 		t.Errorf("after %s: %q", d, out)
 	}
-	if out := runBash(context.Background(), t.TempDir(), "echo no; exit 3"); !strings.Contains(out, "no") || !strings.Contains(out, "exit status 3") {
+	if out := runBash(context.Background(), newWorkspace(t), "echo no; exit 3"); !strings.Contains(out, "no") || !strings.Contains(out, "exit status 3") {
 		t.Errorf("failed command = %q", out)
 	}
 }
@@ -143,7 +155,7 @@ func TestBashBackgroundJobs(t *testing.T) {
 func TestBashOutputIsBounded(t *testing.T) {
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	out := runBash(context.Background(), t.TempDir(), "echo first; yes | head -c 50000000; echo end >&2")
+	out := runBash(context.Background(), newWorkspace(t), "echo first; yes | head -c 50000000; echo end >&2")
 	runtime.ReadMemStats(&after)
 	if !strings.HasPrefix(out, "first\ny\ny") || len(out) > outputCap+100 || !strings.Contains(out, "truncated") {
 		t.Errorf("%d bytes: %.40q", len(out), out)

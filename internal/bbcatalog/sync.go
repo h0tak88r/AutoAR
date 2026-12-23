@@ -211,7 +211,7 @@ func Sync(name string) (SyncResult, error) {
 			continue
 		}
 		known = true
-		release, ok, err := db.TryCatalogSyncLock(s.name, s.limit+5*time.Minute)
+		release, ok, err := db.TryCatalogSyncLock(s.name)
 		if err != nil {
 			return res, fmt.Errorf("catalog sync lock: %w", err)
 		}

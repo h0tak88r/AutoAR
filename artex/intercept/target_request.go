@@ -108,6 +108,9 @@ func (s TargetScope) scopeName() string {
 	return "conversation " + strconv.FormatInt(s.ConversationID, 10)
 }
 
+// readName is scopeName in a text for people, who know a task as a hunt.
+func (s TargetScope) readName() string { return strings.Replace(s.scopeName(), "task ", "hunt ", 1) }
+
 // targetWaiter is one request row a call waits on.
 type targetWaiter struct {
 	target  TargetRequest
@@ -591,7 +594,7 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 	if t.RedirectFrom != "" {
 		fmt.Fprintf(&b, "A redirect from %s leads to this target; the redirect was not followed. ", t.RedirectFrom)
 	}
-	name, bound := targetName(t), scope.scopeName()
+	name, bound := targetName(t), scope.readName()
 	if t.Port == 0 {
 		name += " (port not declared: every port)"
 	}

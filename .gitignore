@@ -76,6 +76,11 @@ test-*
 # rule above would ignore the whole package — re-include its source.
 !internal/captchatest/
 !internal/captchatest/*.go
+# The databases of the tests.
+!internal/db/pgtest/
+!internal/db/pgtest/*.go
+!internal/db/dbtest/
+!internal/db/dbtest/*.go
 tmp_*
 
 # Secrets and API keys (but allow keyhack module and scripts)
@@ -113,6 +118,7 @@ keyhack_templates/  # Cloned in Docker from KeysKit repo
 *.md
 !skills/**/SKILL.md
 !skills/**/*.md
+!internal/writeup/skills/**/*.md
 !README.md
 !docs/**/*.md
 # Built-in copy of can-i-take-over-dns the NS takeover check embeds.

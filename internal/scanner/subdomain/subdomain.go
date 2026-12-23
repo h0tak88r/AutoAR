@@ -12,6 +12,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/logger"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/envloader"
 	aemmod "github.com/h0tak88r/AutoAR/internal/scanner/aem"
 	"github.com/h0tak88r/AutoAR/internal/scanner/backup"
@@ -54,6 +55,9 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 	// Load .env file
 	if err := envloader.LoadEnv(); err != nil {
 		logger.GetLogger().Infof("[WARN] Failed to load .env file: %v", err)
+	}
+	if err := db.CheckType(); err != nil {
+		return nil, err
 	}
 
 	// Initialize logger if not already initialized

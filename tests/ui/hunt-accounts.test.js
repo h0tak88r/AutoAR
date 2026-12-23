@@ -33,6 +33,7 @@ async function page({ role = 'admin', rows = [account()], at = '/test-accounts',
     return dialog;
   };
   const document = {
+    addEventListener() {},
     getElementById: byId, activeElement: null, body: { appendChild() {} }, createElement: newDialog,
     querySelector: (sel) => (sel === '.ta-dialog' ? dialog : null),
   };

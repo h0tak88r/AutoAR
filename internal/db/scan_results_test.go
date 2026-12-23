@@ -4,31 +4,8 @@ import (
 	"testing"
 )
 
-// The scan results store runs the same contract on both backends: SQLite
-// always, Postgres — what prod runs — when AUTOAR_TEST_PG_URL is set.
-
-func TestScanResultsStoreSQLite(t *testing.T) {
-	huntStoreSQLite(t)
-	scanResultsContract(t)
-}
-
-func TestScanResultsStorePostgres(t *testing.T) {
-	huntStorePostgres(t)
-	drop := func() {
-		if c, err := scanResultsDB(); err == nil {
-			for _, tbl := range []string{"scan_results", "scan_result_sources", "scan_steps"} {
-				_ = c.exec(`DROP TABLE IF EXISTS ` + tbl)
-			}
-		}
-		scanResultsReadyOn = nil
-	}
-	drop()
-	t.Cleanup(drop)
-	scanResultsContract(t)
-}
-
-func scanResultsContract(t *testing.T) {
-	t.Helper()
+func TestScanResultsStore(t *testing.T) {
+	testDB(t)
 	const scan = "scan-store-1"
 	row := func(key, sev string) ScanResultRow {
 		return ScanResultRow{Source: "nuclei-public-http.json", Category: "vulnerability", Severity: sev, RowKey: key, Data: `{"k":"` + key + `"}`}

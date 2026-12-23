@@ -64,7 +64,7 @@ func TestFinishedScansAreQueuedOnce(t *testing.T) {
 // A finished scan is one message with all its new findings of medium severity
 // and up. Imports while it runs, a scan without news and an empty webhook are none.
 func TestFinishedScanIsOneDiscordMessage(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar.example.com")
 	t.Setenv("MONITOR_WEBHOOK_URL", "")
 	var posts []string

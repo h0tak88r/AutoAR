@@ -60,7 +60,7 @@ func moneyYWHLedger(t *testing.T) map[string]MoneyTransaction {
 }
 
 func TestMoneyYWHReconcileFollowsAccountShares(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	seed := []MoneyTransaction{
 		// Rows written before per-account attribution: one is the operator's,
 		// one belongs to a friend's account. Neither can be attributed.
@@ -149,7 +149,7 @@ func TestMoneyYWHReconcileFollowsAccountShares(t *testing.T) {
 }
 
 func TestAccountMoneyShareEndpoint(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, k := range []string{"YWH_TOKEN", "YWH_EMAIL", "YWH_PASSWORD", "YWH_TOTP_SECRET"} {
 		t.Setenv(k, "")
 	}
@@ -259,7 +259,7 @@ func TestMoneyYWHSkippedAccountsKeepLegacyRows(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withTestSQLite(t)
+			withTestDB(t)
 			for _, k := range []string{"YWH_TOKEN", "YWH_EMAIL", "YWH_PASSWORD", "YWH_TOTP_SECRET", "YWH_MONEY_LABEL"} {
 				t.Setenv(k, "")
 			}

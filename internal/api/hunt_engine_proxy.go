@@ -86,6 +86,13 @@ func huntProxy(c *gin.Context, auth gin.HandlerFunc) {
 		if c.GetString("auth_role") == roleAdmin {
 			role = huntengine.RoleAdmin
 		}
+		if huntRemovesAssets.MatchString(c.Request.Method + " " + path) {
+			if err := keepHuntAssets(c.Request.Context()); err != nil {
+				utils.GetLogger().Warnf("[HUNT] copy the newest assets before %s %s: %v", c.Request.Method, path, err)
+				huntProxyFail(c, true, http.StatusServiceUnavailable, "Nothing was removed, because AutoAR has not copied the newest assets of the hunts yet. Try again in a minute.")
+				return
+			}
+		}
 	} else if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead {
 		huntProxyFail(c, false, http.StatusMethodNotAllowed, "Method not allowed.")
 		return

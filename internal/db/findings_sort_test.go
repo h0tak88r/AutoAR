@@ -1,47 +1,14 @@
 package db
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestFindingSortSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "sort.db"))
-	findingSortContract(t)
-}
-
-func TestFindingSortPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	waitFindingSearchIndexBuild() // one that an earlier test left behind can deadlock with the schema
-	findingSortContract(t)
-	if c, _, err := findingDB(); err == nil {
-		waitFindingSearchIndexBuild() // its lock would make the DROPs fail silently
-		_ = c.exec(`DROP TABLE IF EXISTS findings`)
-		_ = c.exec(`DROP TABLE IF EXISTS ai_triage`)
-	}
-}
-
 // Every column sorts over the whole list in both directions, with the empty
 // values last and pages that neither repeat nor skip a row.
-func findingSortContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+func TestFindingSort(t *testing.T) {
+	testDB(t)
 	for _, f := range []*Finding{
 		{Title: "a", Host: "z.example.com", Program: "Zeta", Severity: "low", Status: "submitted", ReportRef: "https://example.com/2", FirstSeen: 100},
 		{Title: "B", Host: "a.example.com", Program: "acme", Severity: "critical", Status: "discovered", Evidence: "seen", FirstSeen: 300},
@@ -70,7 +37,7 @@ func findingSortContract(t *testing.T) {
 		"severity": "aDBc", "-severity": "BDac",
 		"status": "DBac", "-status": "caDB",
 		"program": "DBac", "-program": "aDBc",
-		"report": "DacB", "-report": "aDcB",
+		"report": "DcBa", "-report": "aDcB",
 		"added": "acBD", "-added": "DBca",
 	} {
 		if got := list(FindingFilter{Sort: sort}); got != want {

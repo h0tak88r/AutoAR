@@ -887,7 +887,7 @@ function AssetCard({
       {total > 0 && (
         <div className="flex shrink-0 items-center gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
           <Select value={String(size)} onValueChange={(v) => onSize(Number(v))}>
-            <SelectTrigger size="sm" className="h-7 w-24">
+            <SelectTrigger size="sm" className="h-7 min-w-24">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

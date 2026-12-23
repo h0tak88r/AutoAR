@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -74,7 +73,7 @@ type AssetEdge struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
-var assetGraphSchemaPG = []string{
+var assetGraphSchema = []string{
 	`CREATE TABLE IF NOT EXISTS asset_nodes (
 		id TEXT PRIMARY KEY,
 		type TEXT NOT NULL DEFAULT '',
@@ -102,72 +101,15 @@ var assetGraphSchemaPG = []string{
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_edges_uniq ON asset_edges(from_id, to_id, type)`,
 }
 
-var assetGraphSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS asset_nodes (
-		id TEXT PRIMARY KEY,
-		type TEXT NOT NULL DEFAULT '',
-		value TEXT NOT NULL DEFAULT '',
-		label TEXT NOT NULL DEFAULT '',
-		program TEXT NOT NULL DEFAULT '',
-		meta TEXT NOT NULL DEFAULT '',
-		source TEXT NOT NULL DEFAULT '',
-		created_at INTEGER NOT NULL DEFAULT 0,
-		updated_at INTEGER NOT NULL DEFAULT 0
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_asset_nodes_type ON asset_nodes(type)`,
-	`CREATE INDEX IF NOT EXISTS idx_asset_nodes_program ON asset_nodes(program)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_nodes_uniq ON asset_nodes(type, value, program)`,
-	`CREATE TABLE IF NOT EXISTS asset_edges (
-		id TEXT PRIMARY KEY,
-		from_id TEXT NOT NULL DEFAULT '',
-		to_id TEXT NOT NULL DEFAULT '',
-		type TEXT NOT NULL DEFAULT '',
-		label TEXT NOT NULL DEFAULT '',
-		created_at INTEGER NOT NULL DEFAULT 0
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_asset_edges_from ON asset_edges(from_id)`,
-	`CREATE INDEX IF NOT EXISTS idx_asset_edges_to ON asset_edges(to_id)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_edges_uniq ON asset_edges(from_id, to_id, type)`,
-}
+var assetGraphReady lazyTables
 
-var (
-	assetGraphMu      sync.Mutex
-	assetGraphReadyOn DB
-)
-
-func assetGraphDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := assetGraphSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, assetGraphSchemaSQLite
-	default:
-		return nil, errors.New("asset graph: unsupported backend")
-	}
-	assetGraphMu.Lock()
-	defer assetGraphMu.Unlock()
-	if assetGraphReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("asset graph schema: %w", err)
-			}
-		}
-		assetGraphReadyOn = dbInstance
-	}
-	return c, nil
-}
+func assetGraphDB() (triageConn, error) { return assetGraphReady.open("asset graph", assetGraphSchema) }
 
 // idSeq orders ids made within the same nanosecond.
 var idSeq uint64
 
 // randID returns a unique id that sorts by creation time: the prefix, the time
-// in nanoseconds, a sequence number and random bytes. It is made here because
-// the two backends return a new row's id in different ways.
+// in nanoseconds, a sequence number and random bytes.
 func randID(prefix string) string {
 	var ns, seq [8]byte
 	binary.BigEndian.PutUint64(ns[:], uint64(time.Now().UnixNano()))

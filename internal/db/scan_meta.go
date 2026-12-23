@@ -12,20 +12,12 @@ import (
 // row exists yet (a tracked scan's row is written just after launch), so the
 // caller can hold the values until it is created.
 func UpdateScanMeta(scanID string, name, description *string) (found bool, err error) {
-	if err := Init(); err != nil {
-		return false, err
-	}
 	if name == nil && description == nil {
 		return false, errors.New("nothing to update")
 	}
-	var c triageConn
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return false, errors.New("scan meta: unsupported backend")
+	c, err := storeConn()
+	if err != nil {
+		return false, err
 	}
 	var sets []string
 	var args []any
@@ -36,7 +28,7 @@ func UpdateScanMeta(scanID string, name, description *string) (found bool, err e
 		sets, args = append(sets, "description = ?"), append(args, *description)
 	}
 	args = append(args, scanID)
-	// RETURNING reports whether the row exists on both Postgres and SQLite.
+	// RETURNING reports whether the row exists.
 	err = c.query(`UPDATE scans SET `+strings.Join(sets, ", ")+` WHERE scan_id = ? RETURNING scan_id`,
 		func(r rowScanner) error {
 			var id string

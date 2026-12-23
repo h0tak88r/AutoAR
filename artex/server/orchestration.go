@@ -638,11 +638,17 @@ func (s *Server) seedOrchestrationTools() {
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
-	s.reseedGoalsPrompt()             // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
-	s.reseedMainAgentPrompt()         // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
-	s.reseedAutoPrompt()              // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
-	s.reseedPlannerPrompt()           // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
-	s.reseedWorkerPrompt()            // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
+	refresh := func(key string, reseed func()) { // AutoAR: a prompt that a person wrote stays
+		if !s.m.pg.PromptTyped(key) {
+			reseed()
+		}
+	}
+	refresh("goals", s.reseedGoalsPrompt)         // goals prompt gains the "extract operation constraints" step → old DBs append a new default version (one-time)
+	refresh("mainagent", s.reseedMainAgentPrompt) // mainagent prompt updated to orchestration-only (no shell/file/HTTP tools) → old DBs append a new default version (one-time)
+	refresh("auto", s.reseedAutoPrompt)           // auto prompt hardened with explicit spawn_task(seed_first_intent=true) dispatch rules (one-time)
+	refresh("planner", s.reseedPlannerPrompt)     // planner prompt: rewrites the "zero intents" justification rules + adds quantitative acceptance checks (one-time)
+	refresh("worker", s.reseedWorkerPrompt)       // worker prompt: evidence quotes output lines only, the command goes in detail (one-time)
+
 	s.seedReporterAgent()             // seeds the "report writer" agent + tool bindings + finding trigger (one-time)
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config

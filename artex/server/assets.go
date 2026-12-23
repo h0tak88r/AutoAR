@@ -381,6 +381,7 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		// SQL clauses next to the compiled DSL, never pasted into the DSL text.
 		taskID, _ := strconv.ParseInt(q.Get("task_id"), 10, 64)
 		companyID, _ := strconv.ParseInt(q.Get("company_id"), 10, 64)
+		as := s.searchDB(r).Assets()
 		total, err = as.CountDSLForCompany(dsl, typ, taskID, companyID)
 		if err == nil && offset < total {
 			assets, err = as.QueryDSLForCompany(dsl, typ, taskID, companyID, limit, offset)

@@ -23,7 +23,7 @@ type reviewSeams struct {
 
 func stubReview(t *testing.T) *reviewSeams {
 	t.Helper()
-	withTestSQLite(t)
+	withTestDB(t)
 	s := &reviewSeams{sources: []pocdaySource{{URL: "https://github.com/a/b", Kind: "repo", Text: "README: checks the version banner"}}}
 	oldC, oldA, oldG, oldK := cveRadarComplete, cveRadarAIAvailable, cveRadarGatherSources, cveRadarKEVLookup
 	t.Cleanup(func() {

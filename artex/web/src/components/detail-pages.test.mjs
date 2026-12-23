@@ -82,3 +82,44 @@ test("Cancel locate leaves the person in the chat a link to an approval opened",
     state.list = empty;
   }
 });
+
+test("the link to Dreamer's candidates opens their tab on the hunt that is shown", async () => {
+  const { DreamerSettings } = await import("@/components/dreamer-settings");
+  const { NAVIGATION_EVENT } = await import("@/lib/navigation");
+  let link;
+  const find = (node) => {
+    if (Array.isArray(node)) node.forEach(find);
+    else if (node?.props?.href?.includes("tab=broadcast")) link = node.props;
+    else if (node?.props) find(node.props.children);
+  };
+  renderToStaticMarkup(
+    createElement(function Probe() {
+      find(DreamerSettings({ taskId: "7" }));
+      return null;
+    }),
+  );
+  const events = [];
+  globalThis.window = {
+    location: { href: "http://localhost/function/tasks/detail/?id=7&tab=settings" },
+    history: { pushState: (_state, _title, url) => events.push(url.search) },
+    dispatchEvent: (event) => events.push(event.type),
+  };
+  try {
+    link.onNavigate?.({ preventDefault: () => events.push("stays on the page") });
+  } finally {
+    delete globalThis.window;
+  }
+  assert.deepEqual(events, ["stays on the page", "?id=7&tab=broadcast", NAVIGATION_EVENT]);
+});
+
+test("texts have the room they need, on a phone too", () => {
+  const page = (file) => readFileSync(new URL(`../app/(main)/${file}`, import.meta.url), "utf8");
+  const dashboard = page("dashboard/page.tsx");
+  // The table of hunts scrolls in its card, and the longest kind of asset stays on its line.
+  assert.match(dashboard, /<div className="overflow-x-auto">\s*<table className="w-full border-collapse text-xs">/);
+  assert.match(dashboard, /<span className="w-20 [^"]*">\s*\{ASSET_TYPE_LABELS\[type\]/);
+  // "Dec 22, 11:40 PM" is 93 pixels wide.
+  assert.match(page("function/findings/_components/findings-table.tsx"), /className="w-28">\{t\("Time"\)\}/);
+  // The sheet's own width for its side wins over a plain w-full.
+  assert.match(page("system/notify/page.tsx"), /<SheetContent side="right" className="data-\[side=right\]:w-full /);
+});

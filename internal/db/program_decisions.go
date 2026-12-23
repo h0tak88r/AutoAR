@@ -1,7 +1,6 @@
 package db
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -59,64 +58,10 @@ var programDecisionSchema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_program_decisions_decided ON program_decisions(decided_at)`,
 }
 
-var programDecisionSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS program_decisions (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		platform TEXT NOT NULL,
-		program TEXT NOT NULL,
-		program_name TEXT NOT NULL DEFAULT '',
-		decision TEXT NOT NULL,
-		reason_code TEXT NOT NULL DEFAULT '',
-		reason TEXT NOT NULL DEFAULT '',
-		evidence TEXT NOT NULL DEFAULT '',
-		outcome TEXT NOT NULL DEFAULT '',
-		decided_by TEXT NOT NULL DEFAULT '',
-		decided_at BIGINT NOT NULL DEFAULT 0,
-		source TEXT NOT NULL DEFAULT ''
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_program_decisions_prog ON program_decisions(platform, program)`,
-	`CREATE INDEX IF NOT EXISTS idx_program_decisions_decided ON program_decisions(decided_at)`,
-}
-
-var (
-	programDecisionsReadyOn   DB
-	programDecisionsReadyOnce bool
-)
+var programDecisionsReady lazyTables
 
 func programDecisionsDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	if !programDecisionsReadyOnce || programDecisionsReadyOn != dbInstance {
-		var c triageConn
-		switch d := dbInstance.(type) {
-		case *PostgresDB:
-			c = pgTriage{p: d}
-		case *SQLiteDB:
-			c = sqliteTriage{s: d}
-		default:
-			return nil, errors.New("program_decisions: unsupported backend")
-		}
-		schema := programDecisionSchema
-		if _, isPG := dbInstance.(*PostgresDB); !isPG {
-			schema = programDecisionSchemaSQLite
-		}
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("program_decisions schema: %w", err)
-			}
-		}
-		programDecisionsReadyOn, programDecisionsReadyOnce = dbInstance, true
-		return c, nil
-	}
-	// Ready path: still need the right adapter for this instance.
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		return pgTriage{p: d}, nil
-	case *SQLiteDB:
-		return sqliteTriage{s: d}, nil
-	}
-	return nil, errors.New("program_decisions: unsupported backend")
+	return programDecisionsReady.open("program_decisions", programDecisionSchema)
 }
 
 // ValidProgramDecision reports whether d is a known decision value.

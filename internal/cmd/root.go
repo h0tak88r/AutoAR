@@ -3,6 +3,7 @@ package cmd
 import (
 	"os"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/observability"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/h0tak88r/AutoAR/internal/version"
@@ -15,6 +16,8 @@ var rootCmd = &cobra.Command{
 	Long: `AutoAR is a powerful, automated security scanning and reconnaissance tool 
 designed for advanced attack surface discovery and vulnerability detection.`,
 	Version: version.Version,
+	// A scan without its database would lose what it finds.
+	PersistentPreRunE: func(*cobra.Command, []string) error { return db.CheckType() },
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.

@@ -45,7 +45,7 @@ func TestSavedAccountsFromBeforeTheUpdate(t *testing.T) {
 		t.Fatalf("%+v %v %v", list, more, err)
 	}
 	a := list[0]
-	if a.TaskID != task.ID || a.Domain != "shop.acme.test" || a.Username != "victim@example.test" || a.Password != "agent-pass-1" || a.Note != "made at /signup" || a.At != next {
+	if a.TaskID != task.ID || a.Domain != "shop.acme.test" || a.Username != "victim@example.test" || a.Password != "agent-pass-1" || a.Note != "Saved by a hunt: made at /signup" || a.At != next {
 		t.Errorf("%+v, continue from %d", a, next)
 	}
 	if ago := time.Since(time.UnixMicro(a.At)); ago < 23*time.Hour || ago > 25*time.Hour {

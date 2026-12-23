@@ -5,14 +5,12 @@ package db
 // force for that call, so a later price change never rewrites history.
 
 import (
-	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
-var aiUsageSchemaPG = []string{
+var aiUsageSchema = []string{
 	`CREATE TABLE IF NOT EXISTS ai_usage (
 		id BIGSERIAL PRIMARY KEY,
 		ts BIGINT NOT NULL,
@@ -32,57 +30,9 @@ var aiUsageSchemaPG = []string{
 	`CREATE INDEX IF NOT EXISTS idx_ai_usage_ts ON ai_usage(ts)`,
 }
 
-var aiUsageSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS ai_usage (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		ts BIGINT NOT NULL,
-		provider TEXT NOT NULL DEFAULT '',
-		model TEXT NOT NULL DEFAULT '',
-		feature TEXT NOT NULL DEFAULT '',
-		prompt_tokens BIGINT NOT NULL DEFAULT 0,
-		cache_hit_tokens BIGINT NOT NULL DEFAULT 0,
-		completion_tokens BIGINT NOT NULL DEFAULT 0,
-		reasoning_tokens BIGINT NOT NULL DEFAULT 0,
-		latency_ms BIGINT NOT NULL DEFAULT 0,
-		ok INTEGER NOT NULL DEFAULT 1,
-		error TEXT NOT NULL DEFAULT '',
-		cost_usd REAL NOT NULL DEFAULT 0,
-		priced INTEGER NOT NULL DEFAULT 0
-	)`,
-	`CREATE INDEX IF NOT EXISTS idx_ai_usage_ts ON ai_usage(ts)`,
-}
+var aiUsageReady lazyTables
 
-var (
-	aiUsageMu      sync.Mutex
-	aiUsageReadyOn DB
-)
-
-func aiUsageDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := aiUsageSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, aiUsageSchemaSQLite
-	default:
-		return nil, errors.New("ai usage: unsupported backend")
-	}
-	aiUsageMu.Lock()
-	defer aiUsageMu.Unlock()
-	if aiUsageReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("ai usage schema: %w", err)
-			}
-		}
-		aiUsageReadyOn = dbInstance
-	}
-	return c, nil
-}
+func aiUsageDB() (triageConn, error) { return aiUsageReady.open("ai usage", aiUsageSchema) }
 
 // AIUsageRow is one metered model call.
 type AIUsageRow struct {

@@ -51,7 +51,10 @@ type ToolStat struct {
 // ListCommands takes. Unpaginated on purpose: the tally describes the whole
 // filtered set, not the page currently on screen.
 func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
-	where, args, _ := commandFilter(expID, q)
+	where, args, _, err := d.commandFilter(expID, q)
+	if err != nil {
+		return nil, err
+	}
 
 	rows, err := d.Query(`
 SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool, COUNT(*) AS total,
@@ -89,7 +92,10 @@ func (d *DB) ListCommands(expID *int64, q string, page, size int) ([]CommandReco
 	}
 	offset := page * size
 
-	where, args, argN := commandFilter(expID, q)
+	where, args, argN, err := d.commandFilter(expID, q)
+	if err != nil {
+		return nil, 0, err
+	}
 
 	// count
 	var total int

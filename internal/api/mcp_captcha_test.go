@@ -60,7 +60,7 @@ func TestMCPCaptchaArgValidation(t *testing.T) {
 
 // The scope gate refuses a host that is not in scope — no request is sent.
 func TestMCPCaptchaScopeGate(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	// A host with no catalog match resolves to scope "unknown" → refused.
 	res := mcpCaptchaBypassTest(mcpRoleMember, "test", "", map[string]any{
 		"url":         "https://not-a-real-scope-example.test/login",

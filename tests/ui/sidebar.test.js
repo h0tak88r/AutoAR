@@ -25,9 +25,7 @@ test('sidebar uses explicit workflow categories in reading order', () => {
 
 test('program discovery and every resulting asset view share one group', () => {
   const assets = group('nav-group-assets');
-  for (const id of ['nav-programs', 'nav-targets', 'nav-domains', 'nav-subdomains', 'nav-ports']) {
-    assert.ok(assets.includes(`id="${id}"`), `${id} belongs to Programs & Assets`);
-  }
+  assert.deepEqual(Array.from(assets.matchAll(/<div class="nav-subitem" id="nav-([^"]+)" data-label="([^"]+)"/g), (m) => m[2]), ['Programs', 'Platforms', 'Announcements', 'Assets']);
   // Program Lookup is the Programs page's "Find program" tab, not its own entry.
   assert.equal(sidebar.includes('id="nav-program-lookup"'), false, 'Program Lookup has no sidebar entry of its own');
   assert.match(assets, /data-label="Programs &amp; Assets"/);
@@ -103,9 +101,10 @@ test('the search finds the pages of Hunt that the person may open, and opens the
   const opened = [];
   const window = {
     esc: String,
-    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/findings/7' }, { kind: 'domain', title: 'example.com', link: '/ui/domains?domain=example.com' }] }),
+    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/findings/7' }, { kind: 'domain', title: 'example.com', link: '/assets?tab=subdomains&q=x' }] }),
     navigateTo: (view) => opened.push(view),
     FindingsPage: { openDetail: (id) => opened.push(`finding ${id}`) },
+    AssetsPage: { open: (link) => opened.push(link) },
     HuntEnginePage: { open: (p) => opened.push(p), pages: () => [
       { url: '/hunts/system/intercept/rules/', title: 'Interception Rules', group: 'Guardrails' },
       { url: '/hunts/function/traffic/', title: 'Traffic', group: 'Evidence' }] },
@@ -121,12 +120,12 @@ test('the search finds the pages of Hunt that the person may open, and opens the
     await new Promise((r) => setImmediate(r));
     return list.querySelectorAll().map((a) => a.getAttribute());
   };
-  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/findings/7', '/ui/domains?domain=example.com']);
+  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/findings/7', '/assets?tab=subdomains&q=x']);
   list.links.forEach((a) => a.click());
-  assert.deepEqual(opened.splice(0), ['/system/intercept/rules/', 'findings', 'finding 7', 'domains']);
+  assert.deepEqual(opened.splice(0), ['/system/intercept/rules/', 'findings', 'finding 7', '/assets?tab=subdomains&q=x']);
   input.keydown({ key: 'Enter', preventDefault() {} });
   assert.deepEqual(opened, ['/system/intercept/rules/'], 'Enter opens the first one');
-  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/ui/domains?domain=example.com']);
+  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/assets?tab=subdomains&q=x']);
   window.apiFetch = async () => { throw new Error('offline'); };
   assert.deepEqual(await find('traffic'), ['/hunts/function/traffic/']);
   for (const q of ['accounts', 'test accounts', 'engagements', 'hunt']) assert.equal((await find(q)).at(-1), '/ui/test-accounts', `${q}: the entry of the Hunt menu that is AutoAR's own`);

@@ -35,7 +35,7 @@ func resText(res map[string]any) string {
 // one: scan_detail said "not found" and list_scans could not see it. Its row
 // is now written at once as queued, and it starts on its own when a slot frees.
 func TestQueuedScanIsVisibleAndStartsWhenASlotFrees(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	freeOne := fillScanSlots(t)
 
 	const id = "queued-scan-1"
@@ -84,7 +84,7 @@ func TestQueuedScanIsVisibleAndStartsWhenASlotFrees(t *testing.T) {
 }
 
 func TestQueuedScanCancelLeavesTheQueue(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	freeOne := fillScanSlots(t)
 
 	const id = "queued-scan-cancel"
@@ -113,7 +113,7 @@ func TestQueuedScanCancelLeavesTheQueue(t *testing.T) {
 
 // run_scan tells the caller the scan is queued instead of only "started".
 func TestMCPRunScanReportsQueued(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	fillScanSlots(t)
 
 	res := mcpCallToolRole(mcpRoleMember, "run_scan", map[string]any{"type": "tech", "target": "example.com"})
@@ -148,7 +148,7 @@ func TestInterruptedQueuedScanNotResumed(t *testing.T) {
 }
 
 func TestMCPNucleiTypeRouting(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	// No template + a target is nuclei_target (its handler rejects this mode,
 	// which proves the routing without starting a scan).
 	res := mcpCallTool("run_scan", map[string]any{"type": "nuclei", "target": "admin.example.com", "mode": "everything"})
@@ -167,7 +167,7 @@ func TestMCPNucleiTypeRouting(t *testing.T) {
 }
 
 func TestMCPListScansLimitAndStatus(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for i := 0; i < 30; i++ {
 		id := "done-" + strings.Repeat("x", i%3) + string(rune('a'+i%26)) + string(rune('a'+i/26))
 		if err := db.CreateScan(&db.ScanRecord{ScanID: id, ScanType: "tech", Target: "example.com", Status: "completed"}); err != nil {

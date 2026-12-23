@@ -385,7 +385,7 @@ func alert(t *db.PortMonitorTarget, d DiffResult, hostsScanned int) {
 				return
 			}
 			detail, _ := json.Marshal(map[string]any{
-				"target": t.Target, "host": p.Host, "port": p.Port, "service": ServiceName(p.Port),
+				"target": t.Target, "host": p.Host, "port": p.Port, "service": db.ServiceName(p.Port),
 			})
 			if err := db.InsertMonitorChange(&db.MonitorChange{
 				TargetType: "ports", TargetID: int(t.ID), Domain: p.Host,
@@ -411,7 +411,7 @@ func alert(t *db.PortMonitorTarget, d DiffResult, hostsScanned int) {
 
 func portLabel(p db.PortMonitorPort) string {
 	s := fmt.Sprintf("%s:%d", p.Host, p.Port)
-	if svc := ServiceName(p.Port); svc != "" {
+	if svc := db.ServiceName(p.Port); svc != "" {
 		s += " (" + svc + ")"
 	}
 	return s

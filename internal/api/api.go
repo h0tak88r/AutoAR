@@ -545,7 +545,7 @@ func SetupAPI() *gin.Engine {
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js, whose
 	// viewForPath also knows the addresses of pages that are gone.
-	for _, v := range []string{"monitor", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts"} {
+	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
@@ -601,22 +601,23 @@ func SetupAPI() *gin.Engine {
 
 		apiGroup.GET("/dashboard/stats", apiDashboardStats)
 		apiGroup.GET("/search", apiGlobalSearch)
-		apiGroup.GET("/domains", apiListDomains)
+		apiGroup.GET("/assets", apiAssets)
+		apiGroup.GET("/assets/counts", apiAssetCounts)
+		apiGroup.GET("/assets/export", apiAssetExport)
 		apiGroup.POST("/domains", apiAddDomain)           // single add
 		apiGroup.POST("/domains/bulk", apiAddDomainsBulk) // batch add
 		apiGroup.DELETE("/domains/:domain", apiDeleteDomain)
-		apiGroup.GET("/domains/:domain/subdomains", apiListSubdomains)
-		apiGroup.GET("/subdomains", apiAllSubdomainsPaginated)
 		apiGroup.POST("/subdomains/cnames/retry", apiRetryCnames)
 		apiGroup.GET("/subdomains/cnames/progress", apiRetryCnamesProgress)
 		apiGroup.POST("/subdomains/nuclei/run", apiRunGlobalNuclei)
 		apiGroup.POST("/subdomains/discover", apiRunAssetDiscovery)
 		apiGroup.GET("/subdomains/discovered", apiDiscoveredAssets)
 		apiGroup.GET("/findings", apiListFindings)
+		apiGroup.GET("/findings/groups", apiFindingGroups)
 		apiGroup.GET("/findings/collabs", apiListCollabFindings)
 		apiGroup.POST("/findings", apiCreateFinding)
 		apiGroup.PATCH("/findings/:id", apiUpdateFinding)
-		apiGroup.POST("/findings/:id/report", apiGenerateFindingReport)
+		apiGroup.POST("/findings/:id/report", apiWriteFindingReport)
 		apiGroup.GET("/findings/:id", apiGetFinding)
 		apiGroup.POST("/findings/:id/notify", apiFindingNotify)
 		apiGroup.POST("/findings/:id/remind", apiFindingRemind)
@@ -733,7 +734,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/digest/preview", apiDigestPreview)
 		apiGroup.POST("/digest/send", apiDigestSend)
 		apiGroup.POST("/ports/run", apiRunPortSurface)
-		apiGroup.GET("/ports", apiListHostPorts)
 		apiGroup.POST("/mcp/rotate-token", requireAdmin(), apiMCPRotateToken)
 		apiGroup.GET("/mcp/status", requireAdmin(), apiMCPStatus)
 		apiGroup.GET("/mcp/member-tokens", requireAdmin(), apiMCPMemberTokenList)
@@ -883,6 +883,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/ai/providers", requireAdmin(), apiAIProviders)
 		apiGroup.GET("/ai/models", requireAdmin(), apiAIModels)
 		apiGroup.POST("/ai/test", requireAdmin(), apiAITest)
+		apiGroup.POST("/ai/keys", requireAdmin(), apiAIKeys)
 		apiGroup.GET("/ai/usage", requireAdmin(), apiAIUsage)
 
 		apiGroup.POST("/findings/report", apiReportFinding)
@@ -893,6 +894,7 @@ func SetupAPI() *gin.Engine {
 		// System & Templates
 		apiGroup.GET("/system/metrics", apiGetSystemMetrics)
 		apiGroup.GET("/system/limits", requireAdmin(), apiGetRuntimeLimits)
+		apiGroup.GET("/system/heap", requireAdmin(), apiHeapProfile)
 		apiGroup.GET("/nuclei/templates", apiListNucleiTemplates)
 		// Security Lab — JWT HMAC secret brute-force (client-side analyzer calls this)
 		apiGroup.POST("/jwt/brute", apiJWTBrute)

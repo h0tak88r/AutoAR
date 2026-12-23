@@ -44,7 +44,7 @@ func TestMCPRunScanAdvertisesEveryType(t *testing.T) {
 // The real /scan handlers validate the target before anything starts, and
 // those errors reach the MCP caller.
 func TestMCPRunScanUsesHandlerValidation(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, tc := range []struct {
 		args map[string]any
 		want string
@@ -111,7 +111,7 @@ func TestMCPScanBodyOptions(t *testing.T) {
 // A launch records the MCP as initiator and stashes name + description for
 // the runner, exactly like a dashboard launch followed by an edit.
 func TestMCPRunScanLaunchesThroughHandler(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	var got ScanRequest
 	orig := mcpScanTypes["subdomain_run"]
 	t.Cleanup(func() { mcpScanTypes["subdomain_run"] = orig })

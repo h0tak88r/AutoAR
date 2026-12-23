@@ -1,0 +1,61 @@
+# Reports that are ready to submit
+
+AutoAR writes the report of a finding, checks it and says what is still missing. You read it, copy it and submit it
+yourself: AutoAR never sends, comments on or closes a report.
+
+## On the page
+
+Open a finding. Over its report stands one line:
+
+| Line | Meaning |
+|---|---|
+| **Ready to submit** | every point below is met; the **Report** column says so too |
+| **3 things to fix** | click it: what you have to do, what the text needs, and similar reports |
+| **Same bug as …** | the same root cause is reported already |
+| **Do not submit** | the check says this is no bug for this program |
+| **Not checked yet** | a draft put together from the captured requests, without an AI |
+
+- **Copy for HackerOne** (or the finding's platform) copies the whole text as it is.
+- **Fix and check again** writes it anew from the evidence, checks it, corrects it and checks it again, up to three rounds.
+- **Edit** changes the text yourself. Your text is checked, never replaced; **Rewrite it** asks first.
+
+A report is written when a hunt proves a finding, when somebody sets a finding to **Confirmed**, or when you press **Write report**.
+A finding that is still pending gets the draft only. Reports are written one after the other, a few minutes each.
+
+## What stands in it
+
+Title, severity line with CVSS 4.0 and 3.1, Description, Impact, Preconditions & testing accounts, Evidence, Proof of concept,
+Recommendation, and under Captured evidence every request and response that proves the bug, in full. AutoAR takes these from what
+a hunt recorded, or from the request and response of a finding, and never from an AI. The AI writes only the sentences around them.
+
+- **Long answers** are cut after about 10 KB, those that prove the bug after 20 KB, with a note of their full size.
+- **Test accounts** come from the Test accounts page: login, password, login address, role and ids, and which session was used
+  in which request. An expired session is named with its end.
+- **Nothing is redacted.** Passwords, tokens and cookies stand in the report as they were used. They are stored encrypted beside
+  it (that needs `AUTOAR_HUNT_SECRET`), and only an admin sees them on the page and in the copied text. A member, a member's MCP token and
+  Discord get `{{secret-1}}` in their place, in the finding's evidence too.
+- **Objects left in the test accounts** are listed with their ids and how to remove them. They are no reason to hold a report back.
+- **Nothing internal**: no evidence, traffic or step numbers, no worker's paths, no links into AutoAR.
+
+## When it is ready
+
+1. The title names the bug, the place and the impact.
+2. The bug itself is there as a full request and response, and with it a control: the same request where it must be refused.
+3. The accounts used are there with their exact credentials, or the report says that none is needed.
+4. The severity has a reason, both CVSS vectors, and follows the program's own guide where it has one.
+5. Your own reports, the program's disclosed ones on HackerOne and the other findings in AutoAR were looked through for the same root cause.
+6. Nothing internal is in the text.
+7. The triage has nothing left that is critical or major. It follows the skills in `internal/writeup/skills` with the operator's
+   rules (`operator.md`) on top.
+
+Through MCP a finding cannot be set to validated or reportable before that. A person can set **Confirmed** at any time.
+
+## MCP
+
+`write_finding_report id=12` writes the report or returns the one there is, with the check.
+
+- `action=check` checks a text you changed with `update_finding`.
+- `action=write` writes it anew. A text that a person or an agent saved is only checked.
+- `action=rewrite` replaces such a text too.
+- `requests=[{"id": "…", "kind": "control", "shows": "…"}]` adds further captured requests by their traffic id.
+- `ids=[…]` queues up to 200 findings.

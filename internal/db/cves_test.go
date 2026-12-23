@@ -2,8 +2,6 @@ package db
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,23 +9,8 @@ import (
 	"time"
 )
 
-func cveTestDB(t *testing.T) {
-	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "cves.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
-	dbInstance = s
-}
-
 func TestCVEUpsertAndTrackState(t *testing.T) {
-	cveTestDB(t)
+	testDB(t)
 
 	// Radar upsert with full NVD data.
 	if err := UpsertCVE(CVERecord{
@@ -91,7 +74,7 @@ func TestCVEUpsertAndTrackState(t *testing.T) {
 }
 
 func TestListCVEsFilters(t *testing.T) {
-	cveTestDB(t)
+	testDB(t)
 	seed := []CVERecord{
 		{CVEID: "CVE-2026-A", CVSSScore: 9.8, AttackVector: "Network"},
 		{CVEID: "CVE-2026-B", CVSSScore: 7.0, AttackVector: "Local"},
@@ -123,6 +106,19 @@ func TestListCVEsFilters(t *testing.T) {
 	if total != 2 {
 		t.Errorf("min_score filter: total=%d", total)
 	}
+	// The column is a REAL, and 8.2 has no exact value there: the limit itself still counts.
+	for _, score := range []float64{7.1, 8.2} {
+		if err := UpsertCVE(CVERecord{CVEID: "CVE-2026-D", CVSSScore: score, AttackVector: "Network"}); err != nil {
+			t.Fatal(err)
+		}
+		_ = MarkCVEPoC("CVE-2026-D", score, "github", "https://x/d", 2)
+		if _, total, err := ListCVEs(CVEFilter{MinScore: score}); err != nil || total != 2 {
+			t.Errorf("min_score %v: total=%d, %v", score, total, err)
+		}
+		if _, total, err := ListUnracedPoCCVEs(0, score); err != nil || total != 2 {
+			t.Errorf("floor %v of the PoC day: total=%d, %v", score, total, err)
+		}
+	}
 	rows, total, _ = ListCVEs(CVEFilter{Q: "wordpress"})
 	if total != 1 || rows[0].CVEID != "CVE-2026-C" {
 		t.Errorf("q filter: total=%d", total)
@@ -146,44 +142,10 @@ func TestAttackVectorFromCVSS(t *testing.T) {
 	}
 }
 
-func TestCVERunStatesSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "runstate.db"))
-	cveRunStateContract(t)
-}
-
-func TestCVERunStatesPostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	cveRunStateContract(t)
-	if c, err := cveDB(); err == nil {
-		_ = c.exec(`DROP TABLE IF EXISTS cves`)
-		_ = c.exec(`DROP TABLE IF EXISTS pocday_runs`)
-	}
-}
-
 // Run states ("has anything run against this CVE?") and the auto-race
-// worklist — the same SQL on both backends.
-func cveRunStateContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
-	c, _ := cveDB()
-	_ = c.exec(`DELETE FROM cves`)
-	if p, err := pocdayDB(); err == nil {
-		_ = p.exec(`DELETE FROM pocday_runs`)
-	}
+// worklist.
+func TestCVERunStates(t *testing.T) {
+	testDB(t)
 	base := time.Now().Add(-10 * time.Hour).Unix()
 	track := func(id, av string, cvss float64, pocHoursAgo int) {
 		t.Helper()
@@ -275,9 +237,12 @@ func cveRunStateContract(t *testing.T) {
 // A pocday_runs table from the first v4.21 builds (no AI attempt columns)
 // is migrated in place.
 func TestPocdayRunsMigratesOldTable(t *testing.T) {
-	cveTestDB(t)
-	s := dbInstance.(*SQLiteDB)
-	if _, err := s.db.Exec(`CREATE TABLE pocday_runs (cve_id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'queued',
+	testDB(t)
+	c, err := storeConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.exec(`CREATE TABLE pocday_runs (cve_id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'queued',
 		template_source TEXT NOT NULL DEFAULT '', template_id TEXT NOT NULL DEFAULT '', template_path TEXT NOT NULL DEFAULT '',
 		keywords TEXT NOT NULL DEFAULT '', hosts INTEGER NOT NULL DEFAULT 0, hosts_matched INTEGER NOT NULL DEFAULT 0,
 		hits INTEGER NOT NULL DEFAULT 0, scan_id TEXT NOT NULL DEFAULT '', sweep_scan_id TEXT NOT NULL DEFAULT '',
@@ -286,9 +251,6 @@ func TestPocdayRunsMigratesOldTable(t *testing.T) {
 		started_at BIGINT NOT NULL DEFAULT 0, finished_at BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL DEFAULT 0)`); err != nil {
 		t.Fatal(err)
 	}
-	pocdayMu.Lock()
-	pocdayReadyOn = nil
-	pocdayMu.Unlock()
 	if err := SavePocdayRun(&PocdayRun{CVEID: "CVE-2026-1", Status: "no_template", AITried: 2, AIDeclined: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -296,9 +258,7 @@ func TestPocdayRunsMigratesOldTable(t *testing.T) {
 	if err != nil || run == nil || run.AITried != 2 || !run.AIDeclined {
 		t.Fatalf("migrated row: %+v %v", run, err)
 	}
-	pocdayMu.Lock()
-	pocdayReadyOn = nil
-	pocdayMu.Unlock()
+	pocdayReady.on = nil // as after a start
 	if _, err := GetPocdayRun("CVE-2026-1"); err != nil {
 		t.Fatalf("second migration pass: %v", err)
 	}
@@ -307,18 +267,8 @@ func TestPocdayRunsMigratesOldTable(t *testing.T) {
 // An operator's ran / never mark overrides the computed run state in Go and in
 // SQL alike, except that a run in progress stays active; clearing it goes back
 // to the computed state.
-func TestCVERunMarkSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "runmark.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if err := Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+func TestCVERunMark(t *testing.T) {
+	testDB(t)
 	track := func(id string) {
 		t.Helper()
 		if err := UpsertCVE(CVERecord{CVEID: id, Description: "d", CVSSScore: 9, AttackVector: "Network", FirstSeenAt: 1}); err != nil {

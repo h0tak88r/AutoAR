@@ -14,18 +14,6 @@ import (
 	"testing"
 )
 
-// newWorkspace makes a workspace straight under the temp dir, as production
-// does: t.TempDir() nests it in a root-only directory nobody cannot enter.
-func newWorkspace(t *testing.T) string {
-	t.Helper()
-	ws, err := os.MkdirTemp("", "agent-ws-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(ws) })
-	return ws
-}
-
 // fakeRoot makes sandbox() believe AutoAR runs as root and records chowns.
 func fakeRoot(t *testing.T, chownErr error) *[]string {
 	t.Helper()

@@ -1,41 +1,12 @@
 package api
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
-
-// setupMoneyTestDB points the db layer at a throwaway SQLite file with the
-// schema applied, so ledger reads/writes in these tests hit a real store.
-func setupMoneyTestDB(t *testing.T) {
-	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	// Not t.TempDir: a goroutine left over from another test can reopen this
-	// file through db's lazy Init while the cleanup runs (DB_HOST still points
-	// here) and recreate its -shm, which fails t.TempDir's strict RemoveAll.
-	dir, err := os.MkdirTemp("", "money-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("DB_HOST", filepath.Join(dir, "money_categorize_test.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	if err := db.Init(); err != nil {
-		t.Fatalf("db.Init: %v", err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Fatalf("db.InitSchema: %v", err)
-	}
-	t.Cleanup(func() {
-		db.Close()
-		db.SetDB(nil)
-		_ = os.RemoveAll(dir) // best effort, see above
-	})
-}
 
 // TestMoneyCategorizeTransaction locks in the nsave heuristics: HackerOne
 // payouts (direct or via ACH) become h1 bounties, cashback is plain income,
@@ -115,7 +86,7 @@ func TestMoneyCategorizeTransaction(t *testing.T) {
 // TestMoneyRecategorizeAllBackfillsLegacyRows covers the API path: rows stored
 // before the rules existed are rewritten in place and a re-run is a no-op.
 func TestMoneyRecategorizeAllBackfillsLegacyRows(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	legacy := []MoneyTransaction{
 		{Entry: "Deposit from ACH Deposit", Date: "2026-11-30", Type: "Deposit", Platform: "nsave", Account: "nsave", Amount: 1000, Currency: "USD", Status: "Completed"},
@@ -157,7 +128,7 @@ func TestMoneyRecategorizeAllBackfillsLegacyRows(t *testing.T) {
 // TestMoneyImportCategorizesNSaveRows checks the import hook: a statement row
 // is stored already categorised, so the income charts see it immediately.
 func TestMoneyImportCategorizesNSaveRows(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	batch := []MoneyTransaction{
 		{Entry: "Deposit from ACH Deposit", Date: "2026-11-30", Type: "Deposit", Platform: "nsave", Account: "nsave", Amount: 1000, Currency: "USD", Status: "Completed"},
@@ -177,7 +148,7 @@ func TestMoneyImportCategorizesNSaveRows(t *testing.T) {
 
 // TestMoneyMigrateCategorization runs once per rule version.
 func TestMoneyMigrateCategorization(t *testing.T) {
-	setupMoneyTestDB(t)
+	dbtest.Open(t)
 
 	if err := saveMoneyJSON(moneyTransactionsKey, []MoneyTransaction{
 		{Entry: "Deposit from nsave cashback", Date: "2026-11-01", Type: "Deposit", Platform: "nsave", Account: "nsave", Amount: 2, Currency: "USD", Status: "Completed"},

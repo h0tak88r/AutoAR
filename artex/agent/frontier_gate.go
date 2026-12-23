@@ -657,7 +657,7 @@ func collectEndpointsForFrontierGate(as *db.AssetStore, taskID int64) []Frontier
 	if as == nil || taskID <= 0 {
 		return nil
 	}
-	assets, err := as.QueryDSLInScope("", "endpoint", taskID, frontierGateMaxEndpoints, 0)
+	assets, err := as.FoundInScope("endpoint", taskID, frontierGateMaxEndpoints)
 	if err != nil || len(assets) == 0 {
 		return nil
 	}

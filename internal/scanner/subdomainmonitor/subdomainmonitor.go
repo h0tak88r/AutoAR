@@ -1,6 +1,7 @@
 package subdomainmonitor
 
 import (
+	"cmp"
 	"fmt"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"strings"
@@ -92,7 +93,7 @@ func MonitorSubdomains(opts MonitorOptions) (*MonitorResult, error) {
 	if err := db.Init(); err != nil {
 		return nil, fmt.Errorf("failed to initialize database: %w", err)
 	}
-	if err := db.InitSchema(); err != nil {
+	if err := db.EnsureSchema(); err != nil {
 		return nil, fmt.Errorf("failed to initialize schema: %w", err)
 	}
 
@@ -272,10 +273,35 @@ func MonitorSubdomains(opts MonitorOptions) (*MonitorResult, error) {
 	// any httpx errors here, do not overwrite the accumulated changes.
 	result.TotalChecked = len(existingSubs)
 	result.Errors = append(result.Errors, errors...)
+	result.compare(opts, existingSubs, currentStatus)
 
+	// Check for completely new subdomains (not in database at all)
+	// This would require re-enumeration, which we'll skip for now to keep it focused on status monitoring
+
+	logger.GetLogger().Infof("[OK] Monitoring complete: %d checked, %d new, %d status changes, %d became live, %d became dead",
+		result.TotalChecked, len(result.NewSubdomains), len(result.StatusChanges), len(result.BecameLive), len(result.BecameDead))
+
+	return result, nil
+}
+
+// compare notes what the known hosts answer differently now, and stores it.
+func (result *MonitorResult) compare(opts MonitorOptions, existingSubs []db.SubdomainStatus, currentStatus map[string]SubdomainStatus) {
 	// Check each existing subdomain for changes
 	for _, existing := range existingSubs {
 		current, exists := currentStatus[existing.Subdomain]
+		if existing.SeenBy == db.SourceHunt {
+			if !exists {
+				if err := db.HadNoAnswer(existing.Subdomain); err != nil {
+					logger.GetLogger().Infof("[WARN] Failed to update subdomain %s in database: %v", existing.Subdomain, err)
+				}
+			}
+			// A hunt saw it live. The monitor itself had no answer before, or never asked.
+			var before SubdomainStatus
+			if existing.Source == db.SourceHunt {
+				before = current // the first answer of a name that a hunt brought in is no news
+			}
+			existing.IsLive, existing.HTTPStatus, existing.HTTPSStatus = before.IsLive, before.HTTPStatus, before.HTTPSStatus
+		}
 		if !exists {
 			// Subdomain not found in current check (might be dead now)
 			// Check if it was previously live
@@ -395,15 +421,9 @@ func MonitorSubdomains(opts MonitorOptions) (*MonitorResult, error) {
 			logger.GetLogger().Infof("[WARN] Failed to update subdomain %s in database: %v", current.Subdomain, err)
 		}
 	}
-
-	// Check for completely new subdomains (not in database at all)
-	// This would require re-enumeration, which we'll skip for now to keep it focused on status monitoring
-
-	logger.GetLogger().Infof("[OK] Monitoring complete: %d checked, %d new, %d status changes, %d became live, %d became dead",
-		result.TotalChecked, len(result.NewSubdomains), len(result.StatusChanges), len(result.BecameLive), len(result.BecameDead))
-
-	return result, nil
 }
+
+var collectEndpoints = jsendpoints.CollectEndpointsForHosts // swapped in tests
 
 // diffJSEndpoints crawls the domain's live hosts' current JS bundles, extracts API
 // endpoints, and diffs them against the js_endpoints table. Newly-appearing endpoints
@@ -422,19 +442,30 @@ func diffJSEndpoints(domain string, threads int, suppressBaseline bool, result *
 		return false
 	}
 
-	hosts := make([]string, 0, len(liveSubs))
+	var hosts, first []string
 	for _, s := range liveSubs {
-		switch {
-		case s.HTTPSURL != "":
-			hosts = append(hosts, s.HTTPSURL)
-		case s.HTTPURL != "":
-			hosts = append(hosts, s.HTTPURL)
-		default:
-			hosts = append(hosts, s.Subdomain)
+		at := cmp.Or(s.HTTPSURL, s.HTTPURL, s.Subdomain)
+		if s.SeenBy == db.SourceHunt && s.Source == db.SourceHunt {
+			first = append(first, at)
+		} else {
+			hosts = append(hosts, at)
+		}
+	}
+	if len(first) > 0 { // a hunt brought them in: what the first look finds there is no news
+		eps, err := collectEndpoints(first, threads)
+		var rows []db.JSEndpoint
+		for _, ep := range eps {
+			rows = append(rows, db.JSEndpoint{Endpoint: ep.Path, SourceJS: ep.Source})
+		}
+		if err == nil {
+			err = db.InsertJSEndpoints(domain, rows)
+		}
+		if err != nil {
+			logger.GetLogger().Infof("[WARN] JS diff: hosts of a hunt below %s: %v", domain, err)
 		}
 	}
 
-	eps, err := jsendpoints.CollectEndpointsForHosts(hosts, threads)
+	eps, err := collectEndpoints(hosts, threads)
 	if err != nil {
 		logger.GetLogger().Infof("[WARN] JS diff: endpoint extraction failed for %s: %v", domain, err)
 		return false

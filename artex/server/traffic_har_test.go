@@ -370,7 +370,7 @@ func TestTrafficHARExportNearCapReimportsThroughHTTPHandler(t *testing.T) {
 
 // What is no text goes out as base64: a body in a HAR, a message of a WebSocket.
 func TestBase64HidesPasswordsToo(t *testing.T) {
-	m := &textMasker{replacer: strings.NewReplacer("hunter2-long", secretMask)}
+	m := &textMasker{replacer: hiding([]string{"hunter2-long"})}
 	for _, field := range []string{"text", "payload"} {
 		doc, _ := json.Marshal(map[string]any{"items": []any{map[string]any{
 			"encoding": "base64", field: base64.StdEncoding.EncodeToString([]byte("\x00\xffpw=hunter2-long\x00"))}}})

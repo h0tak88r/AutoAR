@@ -114,7 +114,7 @@ func TestIntigritiStatus(t *testing.T) {
 		`{"status":{"id":3,"value":"Open"}}`: "active", `{"status":{"id":4,"value":"Suspended"}}`: "paused",
 		`{"status":{"value":"Closed"}}`: "closed", `{"statusId":3}`: "active", `{}`: "active",
 	} {
-		if got := intigritiStatus(gjson.Parse(rec)); got != want {
+		if got := Status(gjson.Parse(rec)); got != want {
 			t.Errorf("%s = %q, want %q", rec, got, want)
 		}
 	}

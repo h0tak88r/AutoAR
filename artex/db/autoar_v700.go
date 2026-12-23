@@ -38,6 +38,12 @@ var (
 	}
 )
 
+// PromptTyped reports whether a person wrote the prompt that an agent uses now.
+func (d *DB) PromptTyped(key string) (typed bool) {
+	err := d.QueryRow(`SELECT p.updated_by IS DISTINCT FROM 'system' FROM agents a JOIN agent_prompts p ON p.id=a.current_prompt_id WHERE a.key=$1`, key).Scan(&typed)
+	return err == nil && typed
+}
+
 // SetUpAutoAR prepares the agents for AutoAR: their prompts are up to date, and once per
 // database the browser is switched on and what v7.0.0 left is removed. prompts are the
 // built-in prompts by agent key.

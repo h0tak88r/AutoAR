@@ -50,7 +50,7 @@ var platformSubmissionsSchema = []string{
 		status TEXT NOT NULL DEFAULT '',
 		severity TEXT NOT NULL DEFAULT '',
 		weakness TEXT NOT NULL DEFAULT '',
-		bounty REAL NOT NULL DEFAULT 0,
+		bounty DOUBLE PRECISION NOT NULL DEFAULT 0,
 		currency TEXT NOT NULL DEFAULT '',
 		url TEXT NOT NULL DEFAULT '',
 		needs_action INTEGER NOT NULL DEFAULT 0,
@@ -61,6 +61,7 @@ var platformSubmissionsSchema = []string{
 		synced_at BIGINT NOT NULL DEFAULT 0,
 		PRIMARY KEY (platform, report_id)
 	)`,
+	widenReal("platform_submissions", "bounty"),
 }
 
 var (

@@ -2,7 +2,6 @@ package db
 
 import (
 	"errors"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -10,16 +9,7 @@ import (
 // TestReactivateScan verifies resume semantics: status→running, failed_phases
 // cleared, completed_phases KEPT (so finished phases skip on the resumed run).
 func TestReactivateScan(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "reactivate.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
+	s := testDB(t)
 	now := time.Now()
 	rec := &ScanRecord{
 		ScanID: "resume-1", ScanType: "domain_run", Target: "x.com", Status: "failed",
@@ -70,16 +60,7 @@ func TestReactivateScan(t *testing.T) {
 // inserts no timestamps): a zero started_at/last_update made the orphan reaper
 // see a running CLI scan as idle since year 1 and close it within minutes.
 func TestCreateScanDefaultsTimestamps(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "defaults.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
+	s := testDB(t)
 	if err := s.CreateScan(&ScanRecord{ScanID: "cli-1", ScanType: "dns_cf1016", Target: "x.com", Status: "running"}); err != nil {
 		t.Fatalf("CreateScan: %v", err)
 	}
@@ -95,7 +76,7 @@ func TestCreateScanDefaultsTimestamps(t *testing.T) {
 	}
 
 	// Legacy rows written with zero timestamps are backfilled from created_at.
-	if _, err := s.db.Exec(`UPDATE scans SET started_at = ?, last_update = ? WHERE scan_id = ?`, time.Time{}, time.Time{}, "cli-1"); err != nil {
+	if err := (pgTriage{p: s}).exec(`UPDATE scans SET started_at = ?, last_update = ? WHERE scan_id = ?`, time.Time{}, time.Time{}, "cli-1"); err != nil {
 		t.Fatalf("zero timestamps: %v", err)
 	}
 	active, err = s.ListActiveScans()

@@ -29,7 +29,7 @@ func TestIsPurgeableTargetHost(t *testing.T) {
 // the only www.example.com scan keeps example.com's tree while example.com
 // scans exist.
 func TestCountOtherScansForHostNormalizes(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	now := time.Now()
 	for id, target := range map[string]string{
 		"del-www":   "www.example.com",

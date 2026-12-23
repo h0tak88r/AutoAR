@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -115,7 +114,7 @@ type HuntCoverage struct {
 }
 
 // The class column is named vclass: "class" is a keyword in Postgres.
-var huntCoverageSchemaPG = []string{
+var huntCoverageSchema = []string{
 	`CREATE TABLE IF NOT EXISTS hunt_coverage (
 		id BIGSERIAL PRIMARY KEY,
 		host TEXT NOT NULL DEFAULT '',
@@ -136,59 +135,12 @@ var huntCoverageSchemaPG = []string{
 	`CREATE INDEX IF NOT EXISTS idx_hunt_coverage_updated ON hunt_coverage(updated_at)`,
 }
 
-var huntCoverageSchemaSQLite = []string{
-	`CREATE TABLE IF NOT EXISTS hunt_coverage (
-		id INTEGER PRIMARY KEY AUTOINCREMENT,
-		host TEXT NOT NULL DEFAULT '',
-		area TEXT NOT NULL DEFAULT '',
-		vclass TEXT NOT NULL DEFAULT '',
-		result TEXT NOT NULL DEFAULT '',
-		detail TEXT NOT NULL DEFAULT '',
-		program TEXT NOT NULL DEFAULT '',
-		platform TEXT NOT NULL DEFAULT '',
-		source TEXT NOT NULL DEFAULT '',
-		agent TEXT NOT NULL DEFAULT '',
-		session TEXT NOT NULL DEFAULT '',
-		runs BIGINT NOT NULL DEFAULT 1,
-		first_at BIGINT NOT NULL DEFAULT 0,
-		updated_at BIGINT NOT NULL DEFAULT 0
-	)`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_hunt_coverage_key ON hunt_coverage(host, area, vclass)`,
-	`CREATE INDEX IF NOT EXISTS idx_hunt_coverage_updated ON hunt_coverage(updated_at)`,
-}
-
-var (
-	huntCoverageMu      sync.Mutex
-	huntCoverageReadyOn DB
-)
+var huntCoverageReady lazyTables
 
 func huntCoverageDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	schema := huntCoverageSchemaPG
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, schema = sqliteTriage{s: d}, huntCoverageSchemaSQLite
-	default:
-		return nil, errors.New("hunt coverage: unsupported backend")
-	}
-	huntCoverageMu.Lock()
-	defer huntCoverageMu.Unlock()
-	if huntCoverageReadyOn != dbInstance {
-		for _, q := range schema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("hunt coverage schema: %w", err)
-			}
-		}
-		// Added after the table shipped; fails harmlessly once the column is there.
-		_ = c.exec(`ALTER TABLE hunt_coverage ADD COLUMN reason TEXT NOT NULL DEFAULT ''`)
-		huntCoverageReadyOn = dbInstance
-	}
-	return c, nil
+	return huntCoverageReady.open("hunt coverage", huntCoverageSchema, func(c triageConn) error {
+		return addColumns(c, "hunt_coverage", `reason TEXT NOT NULL DEFAULT ''`) // added after the table shipped
+	})
 }
 
 // NormalizeCoverageClass reduces a class as an agent writes it ("Auth Bypass",

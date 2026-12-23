@@ -96,25 +96,25 @@ func TestHuntStateOfEveryWord(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	words := []struct{ status, label, answer, want string }{
-		{"discovered", "", "", "in_progress/submitted"}, // nobody has said anything
+		{"discovered", "", "", "in_progress/none"}, // nobody has said anything
 		{"validated", "", "", "confirmed/none"},
 		{"drafted", "", "", "confirmed/none"},
 		{"approved", "", "", "confirmed/none"},
 		{"submitted", "", "", "confirmed/submitted"},
-		{"resolved", "", "", "resolved/accepted"},
+		{"resolved", "", "", "confirmed/accepted"},
 		{"dup", "", "", "confirmed/duplicate"},
-		{"wontfix", "", "", "risk_accepted/rejected"},
+		{"wontfix", "", "", "confirmed/rejected"},
 		{"rejected", "", "", "false_positive/none"},
-		{"fixed", "", "", "fixed/submitted"},
+		{"fixed", "", "", "fixed/none"},
 
-		{"", "not_reviewed", "", "pending/none"},
-		{"", "needs_manual_review", "", "pending/none"},
+		{"", "not_reviewed", "", "in_progress/none"}, // both are Pending in AutoAR
+		{"", "needs_manual_review", "", "in_progress/none"},
 		{"", "true_positive", "", "confirmed/none"},
 		{"", "likely", "", "confirmed/none"},
 		{"", "needs_more_impact", "", "ignored/none"},
 		{"", "false_positive", "", "false_positive/none"},
 		{"rejected", "true_positive", "", "confirmed/none"}, // as on the Findings page
-		{"submitted", "false_positive", "", "confirmed/submitted"},
+		{"submitted", "false_positive", "", "false_positive/submitted"},
 
 		{"submitted", "", "submitted", "confirmed/submitted"},
 		{"submitted", "", "needs_info", "confirmed/submitted"},
@@ -125,10 +125,10 @@ func TestHuntStateOfEveryWord(t *testing.T) {
 		{"submitted", "", "informative", "confirmed/rejected"},
 		{"submitted", "", "na", "confirmed/rejected"},
 		{"fixed", "", "paid", "fixed/accepted"},
-		{"", "", "triaged", "in_progress/accepted"}, // only the platform has
+		{"", "", "triaged", "confirmed/accepted"}, // only the platform has
 	}
 	for i := range words {
-		e.findings = append(e.findings, huntTestFinding(i+1, "assets", huntAt(fmt.Sprint("p", i)), "status", "in_progress", "report_state", "submitted"))
+		e.findings = append(e.findings, huntTestFinding(i+1, "assets", huntAt(fmt.Sprint("p", i)), "status", "in_progress"))
 	}
 	ids, seen := huntCopied(t), map[string]bool{}
 	for i, w := range words {
@@ -201,18 +201,13 @@ func TestHuntStateFitsTheFindingsPage(t *testing.T) {
 	}
 	huntSync(t)
 	for i, w := range words {
-		refs, err := db.FindingRefs([]int64{ids[i+1]})
+		f, err := db.GetFinding(ids[i+1])
 		if err != nil {
 			t.Fatal(err)
 		}
-		stage := refs[ids[i+1]].Stage
-		if got := huntPage(e, i+1); !slices.Contains(map[string][]string{
-			"not_reviewed":   {"pending/none"},
-			"reportable":     {"confirmed/none"},
-			"reported":       {"confirmed/submitted", "resolved/accepted", "confirmed/duplicate", "risk_accepted/rejected"},
-			"not_reportable": {"false_positive/none", "ignored/none", "fixed/none"},
-		}[stage], got) {
-			t.Errorf("%+v is %s on the Findings page and %s on the hunt's", w, stage, got)
+		status, report, _ := strings.Cut(huntPage(e, i+1), "/")
+		if huntBugStatus[status] != f.BugStatus || report != f.ReportState {
+			t.Errorf("%+v is %s/%s on the Findings page and %s/%s on the hunt's", w, f.BugStatus, f.ReportState, status, report)
 		}
 	}
 }
@@ -244,12 +239,12 @@ func TestHuntStateFromEveryPlace(t *testing.T) {
 		{func() { huntSetStage(t, ids[1], "reportable") }, "confirmed/none", "pending/none"},
 		{func() { mcp("set_finding_label", map[string]any{"ids": both, "label": "reported"}) }, "confirmed/submitted", "confirmed/submitted"},
 		{func() { mcp("update_finding", map[string]any{"id": ids[1], "platform_status": "triaged"}) }, "confirmed/accepted", "confirmed/submitted"},
-		{func() { mcp("update_finding", map[string]any{"id": ids[1], "status": "resolved"}) }, "resolved/accepted", "confirmed/submitted"},
+		{func() { mcp("update_finding", map[string]any{"id": ids[1], "status": "resolved"}) }, "confirmed/accepted", "confirmed/submitted"},
 		{func() {
 			mcp("set_finding_label", map[string]any{"id": ids[2], "status": "discovered", "verdict": "needs_more_impact"})
-		}, "resolved/accepted", "ignored/none"},
-		{func() { huntSetStage(t, ids[2], "not_reviewed") }, "resolved/accepted", "pending/none"},
-		{func() { syncReportCollab(ids[2], platformReport{State: "duplicate"}) }, "resolved/accepted", "pending/duplicate"},
+		}, "confirmed/accepted", "ignored/none"},
+		{func() { huntSetStage(t, ids[2], "not_reviewed") }, "confirmed/accepted", "pending/none"},
+		{func() { syncReportCollab(ids[2], platformReport{State: "duplicate"}) }, "confirmed/accepted", "pending/duplicate"},
 	} {
 		step.say()
 		huntSync(t)
@@ -371,11 +366,11 @@ func TestHuntStateTheLaterWordCounts(t *testing.T) {
 	rounds("confirmed/submitted")
 	click("fixed", "accepted") // on the hunt's page, afterwards
 	rounds("fixed/accepted")
-	if f, err := db.GetFinding(id); err != nil || f.Status != "submitted" {
+	if f, err := db.GetFinding(id); err != nil || f.BugStatus != "fixed" || f.ReportState != "accepted" || f.Status != "resolved" {
 		t.Fatalf("finding = %+v, %v", f, err)
 	}
 	status("wontfix")
-	rounds("risk_accepted/rejected")
+	rounds("confirmed/rejected")
 	status("discovered") // nobody says anything any more
 	rounds("pending/none")
 	status("validated")
@@ -400,7 +395,7 @@ func TestHuntStateTheFirstTime(t *testing.T) {
 		huntSetStage(t, ids[i+1], "reported")
 	}
 	for i := range 4 { // as the old version left them
-		if err := db.SaveHuntFindingWord(db.HuntFindingWord{EngineID: int64(i + 1), EngineCreated: e.findings[i]["ts"].(string)}); err != nil {
+		if err := db.SaveHuntFindingState(db.HuntFindingState{EngineID: int64(i + 1), EngineCreated: e.findings[i]["ts"].(string)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -412,9 +407,9 @@ func TestHuntStateTheFirstTime(t *testing.T) {
 	for i, want := range []string{"confirmed/submitted", "ignored/submitted", "confirmed/accepted", "pending/none", "confirmed/submitted"} {
 		huntWantPage(t, e, i+1, want)
 	}
-	huntSetStage(t, ids[2], "reportable") // from now on the later word counts
+	huntSetStage(t, ids[2], "not_reportable") // from now on the later word counts
 	huntSync(t)
-	huntWantPage(t, e, 2, "confirmed/none")
+	huntWantPage(t, e, 2, "false_positive/none")
 }
 
 // huntReportedElsewhere is a finding AutoAR has from a report on a platform.
@@ -590,7 +585,7 @@ func TestHuntStateOfAPrivateScanStaysThere(t *testing.T) {
 	}
 	// Before the copy has given the hunt's finding an entry of its own, and after.
 	listed := map[string]huntFinding{db.HuntEngineFindingKey(1, e.findings[0]["ts"].(string)): {Status: "pending", ReportState: "none"}}
-	if err := sendHuntStates(context.Background(), cl, listed); err != nil {
+	if err := syncHuntStates(context.Background(), cl, listed); err != nil {
 		t.Fatal(err)
 	}
 	huntSync(t)
@@ -632,11 +627,120 @@ func TestHuntStateStartsNoWorkInAnEndedHunt(t *testing.T) {
 			huntWantPage(t, e, i+1, w)
 		}
 	}
-	no, sent := "false_positive/none", "confirmed/submitted"
+	no, sent := "false_positive/none", "confirmed/none"
 	all("reportable", slices.Repeat([]string{"confirmed/none"}, 7)...) // it was open before
 	all("not_reportable", slices.Repeat([]string{no}, 7)...)
-	all("reported", no, no, no, sent, sent, sent, sent)
+	all("reportable", no, no, no, sent, sent, sent, sent)
 	e.tasks[2]["paused"] = false
 	e.findings[0]["report_hash"] = "r2"
 	all("", sent, sent, no, sent, sent, sent, sent)
+}
+
+// Status and Report go both ways, each for itself: a click on one side changes the same
+// thing on the other and leaves the second thing alone.
+func TestHuntStateGoesBothWays(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntCatchNotifications(t)
+	e.findings = []map[string]any{huntTestFinding(1)}
+	id := huntCopied(t)[1]
+	reports := slices.DeleteFunc(slices.Clone(db.ReportStates), func(s string) bool { return s == "ready" }) // nobody sets that
+	for _, report := range reports {
+		for _, status := range db.BugStatuses {
+			want := status + "/" + report
+			for _, step := range []struct {
+				name string
+				do   func() error
+			}{
+				{"the hunt's page", func() error {
+					e.findings[0]["status"], e.findings[0]["report_state"] = status, report
+					return nil
+				}},
+				{"another status in AutoAR", func() error {
+					other := db.BugStatuses[(slices.Index(db.BugStatuses, status)+1)%len(db.BugStatuses)]
+					return db.CopyFindingState(id, &other, nil)
+				}},
+				{"back in AutoAR", func() error { return db.CopyFindingState(id, &status, nil) }},
+				{"another report in AutoAR", func() error {
+					other := reports[(slices.Index(reports, report)+1)%len(reports)]
+					return db.CopyFindingState(id, nil, &other)
+				}},
+				{"that back in AutoAR", func() error { return db.CopyFindingState(id, nil, &report) }},
+			} {
+				if err := step.do(); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					huntSync(t)
+					f, err := db.GetFinding(id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := f.BugStatus + "/" + f.ReportState; got != huntPage(e, 1) || !strings.HasPrefix(step.name, "another") && got != want {
+						t.Fatalf("%s after %s: AutoAR says %s, the hunt %s", want, step.name, got, huntPage(e, 1))
+					}
+				}
+			}
+		}
+	}
+}
+
+// The first round after the update takes over what was clicked on the hunt's page before.
+func TestHuntReportStageOfOlderFindingsIsTakenOver(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntCatchNotifications(t)
+	e.findings = []map[string]any{huntTestFinding(1, "report_state", "accepted", "status", "confirmed"), huntTestFinding(2, "assets", huntAt("b"))}
+	ids := huntCopied(t)
+	for n, want := range map[int]string{1: "confirmed/accepted", 2: "pending/none"} {
+		f, err := db.GetFinding(ids[n])
+		if err != nil || f.BugStatus+"/"+f.ReportState != want {
+			t.Fatalf("finding %d = %+v, %v, want %s", n, f, err, want)
+		}
+		huntWantPage(t, e, n, want)
+	}
+	if n := huntTold(e); n != 0 {
+		t.Fatalf("%d states were sent back: %v", n, e.posts)
+	}
+}
+
+// Every finding of a hunt is in the table with its hunt, and says whether it is proven.
+func TestHuntFindingsNameTheirHunt(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntCatchNotifications(t)
+	e.findings = []map[string]any{
+		huntTestFinding(1, "task_id", "7", "task_name", "acme web", "verification_status", ""),
+		huntTestFinding(2, "task_id", "7", "task_name", "acme web", "assets", huntAt("b"), "verification_status", "unverified"),
+		huntTestFinding(3, "task_id", "8", "task_name", "acme api", "assets", huntAt("c")),
+	}
+	huntVerify(e.findings[2])
+	ids := huntCopied(t)
+	want := func(n int, hunt int64, name, check string) {
+		t.Helper()
+		f, err := db.GetFinding(ids[n])
+		if err != nil || f.HuntID != hunt || f.HuntName != name || f.HuntCheck != check {
+			t.Fatalf("finding %d = %+v, %v, want hunt %d %s, %q", n, f, err, hunt, name, check)
+		}
+	}
+	want(1, 7, "acme web", "")
+	want(2, 7, "acme web", "not_verified")
+	want(3, 8, "acme api", "verified")
+	before, _ := db.GetFinding(ids[1])
+	// As an older version left it, a hunt with a new name, and one that was deleted.
+	if err := db.SetFindingHunt(ids[1], db.FindingHunt{}); err != nil {
+		t.Fatal(err)
+	}
+	e.findings[1]["task_name"], e.findings[1]["verification_status"] = "acme shop", "verified"
+	e.findings[2]["task_id"], e.findings[2]["task_name"] = "", ""
+	huntSync(t)
+	want(1, 7, "acme web", "")
+	want(2, 7, "acme shop", "verified")
+	want(3, 8, "acme api", "verified")
+	if f, _ := db.GetFinding(ids[1]); f.UpdatedAt != before.UpdatedAt {
+		t.Fatal("the name of the hunt is no change to the finding")
+	}
+	if rows, n, err := db.ListFindings(db.FindingFilter{Finder: "hunts"}); err != nil || n != 3 || len(rows) != 3 {
+		t.Fatalf("%d findings of hunts, %v, want all three", n, err)
+	}
 }

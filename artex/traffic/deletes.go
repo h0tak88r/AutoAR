@@ -37,6 +37,9 @@ type deleteGuard struct {
 type DeleteHooks struct {
 	// Logins are the user names of the test accounts the operator gave a task.
 	Logins func(taskID string) []string
+	// Notes are what the operator wrote about these accounts. A long id in one names the
+	// account's own workspace.
+	Notes func(taskID string) []string
 	// Refused is told of each refused request.
 	Refused func(taskID, text string)
 }
@@ -156,7 +159,7 @@ type deletion struct {
 	what    string   // for the refusal: method and path
 	path    []string // the path without the words that say "delete"
 	ids     []param  // what the query and the body name
-	tenants []string // the workspaces its headers name
+	tenants []param  // the workspaces it says it works in
 	bad     string   // why nobody can say what it deletes
 	soft    bool     // it ends the thing, which stays there: archive, cancel, revoke
 }

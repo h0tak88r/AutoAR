@@ -2985,7 +2985,7 @@
   "Workers (optional)": "Worker sayısı (isteğe bağlı)",
   "Empty = default": "Boş = varsayılan",
   "Blind hunt": "Kör av",
-  "The agents are not told what AutoAR already found or tested on this program.": "Ajanlara AutoAR'ın bu programda daha önce ne bulduğu veya test ettiği söylenmez.",
+  "The agents are not told which findings and tests AutoAR already has on this program.": "Ajanlara AutoAR'ın bu programda hangi bulgulara ve testlere sahip olduğu söylenmez.",
   "This program has no in-scope assets in AutoAR, so there is nothing to test. Sync its scope first.": "Bu programın AutoAR'da kapsam içi varlığı yok, yani test edilecek bir şey yok. Önce kapsamını eşitleyin.",
   "Assets to test": "Test edilecek varlıklar",
   "{count} of {total} ticked": "{total} içinden {count} işaretli",

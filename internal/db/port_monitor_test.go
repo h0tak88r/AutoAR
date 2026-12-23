@@ -8,7 +8,7 @@ import (
 )
 
 func TestPortMonitorTargetCRUD(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	tgt, created, err := AddPortMonitorTarget(PortMonitorTarget{Target: "example.com", Kind: "domain", IncludeSubdomains: true,
 		TopPorts: "100", IntervalSeconds: 43200, IsRunning: true, CreatedBy: "alice"})
 	if err != nil || !created || tgt.ID == 0 {
@@ -62,7 +62,7 @@ func TestPortMonitorTargetCRUD(t *testing.T) {
 }
 
 func TestSavePortMonitorRun(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	tgt, _, err := AddPortMonitorTarget(PortMonitorTarget{Target: "example.com", Kind: "domain", TopPorts: "100", IntervalSeconds: 43200, IsRunning: true})
 	if err != nil {
 		t.Fatal(err)

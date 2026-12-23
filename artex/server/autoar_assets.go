@@ -50,7 +50,8 @@ func (s *Server) autoarAssets(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	assets, next, more, err := pg.AssetUpdates(r.Context(), r.URL.Query().Get("after"), autoarAssetsMax)
+	q := r.URL.Query()
+	assets, next, more, err := pg.AssetUpdates(r.Context(), q.Get("after"), autoarAssetsMax, q.Get("now") == "1")
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

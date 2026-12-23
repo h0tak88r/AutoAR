@@ -2,8 +2,7 @@ package db
 
 // Normalized, cross-account bug-bounty asset inventory. This store is additive:
 // the web catalog and the autopilot/watch snapshots remain independent sources
-// of truth. The table is lazily created here, like the triage/autopilot stores,
-// using portable SQL for SQLite and PostgreSQL.
+// of truth. The table is lazily created here, like the triage/autopilot stores.
 
 import (
 	"database/sql"
@@ -14,7 +13,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	scopemod "github.com/h0tak88r/AutoAR/internal/scanner/scope"
@@ -147,33 +145,12 @@ type ProgramScopeAssetPage struct {
 const programScopeAssetCols = `id, platform, handle, program_name, program_url, asset, asset_type,
 	type_class, in_scope, present, accounts, first_seen_at, last_seen_at, updated_at`
 
-var (
-	programAssetsMu      sync.Mutex
-	programAssetsReadyOn DB
-)
+var programAssetsReady lazyTables
 
 func programScopeAssetsDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	idCol := "id INTEGER PRIMARY KEY AUTOINCREMENT"
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c, idCol = pgTriage{p: d}, "id BIGSERIAL PRIMARY KEY"
-	case *SQLiteDB:
-		c = sqliteTriage{s: d}
-	default:
-		return nil, fmt.Errorf("program scope assets: unsupported backend %T", dbInstance)
-	}
-	programAssetsMu.Lock()
-	defer programAssetsMu.Unlock()
-	if programAssetsReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range []string{
+	return programAssetsReady.open("program scope assets", []string{
 		`CREATE TABLE IF NOT EXISTS program_scope_assets (
-			` + idCol + `,
+			id BIGSERIAL PRIMARY KEY,
 			platform TEXT NOT NULL,
 			handle TEXT NOT NULL,
 			program_name TEXT NOT NULL DEFAULT '',
@@ -193,13 +170,7 @@ func programScopeAssetsDB() (triageConn, error) {
 		`CREATE INDEX IF NOT EXISTS idx_program_scope_assets_updated ON program_scope_assets(updated_at, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_program_scope_assets_filter ON program_scope_assets(platform, type_class, in_scope, present)`,
 		`CREATE INDEX IF NOT EXISTS idx_program_scope_assets_key ON program_scope_assets(asset_key)`,
-	} {
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("program scope assets schema: %w", err)
-		}
-	}
-	programAssetsReadyOn = dbInstance
-	return c, nil
+	})
 }
 
 func programAssetKey(asset string) string {
@@ -388,68 +359,39 @@ func (c pgProgramAssetsTx) query(q string, scan func(rowScanner) error, args ...
 	return rows.Err()
 }
 
-type sqliteProgramAssetsTx struct{ tx *sql.Tx }
-
-func (c sqliteProgramAssetsTx) exec(q string, args ...any) error {
-	_, err := c.tx.Exec(q, args...)
-	return err
-}
-
-func (c sqliteProgramAssetsTx) query(q string, scan func(rowScanner) error, args ...any) error {
-	rows, err := c.tx.Query(q, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
 // programAssetsWriteKey is the pg_advisory_xact_lock id for inventory writes.
 const programAssetsWriteKey int64 = 0x4175746f415202 // "AutoAR" + 0x02
 
 // withProgramAssetsTx runs fn in a transaction that waits for any other writer
 // of the inventory first: fn reads rows and then writes what changed, and two
-// reads of one program must not mix. (A SQLite transaction that reads before it
-// writes also fails when another connection wrote in between.)
+// reads of one program must not mix.
 func withProgramAssetsTx(fn func(triageConn) error) error {
 	if _, err := programScopeAssetsDB(); err != nil {
 		return err
 	}
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		tx, err := d.pool.Begin(d.ctx)
-		if err != nil {
+	return inTx(func(tx triageConn) error {
+		if err := tx.exec(fmt.Sprintf(`SELECT pg_advisory_xact_lock(%d)`, programAssetsWriteKey)); err != nil {
 			return err
 		}
-		defer tx.Rollback(d.ctx)
-		if _, err := tx.Exec(d.ctx, `SELECT pg_advisory_xact_lock($1)`, programAssetsWriteKey); err != nil {
-			return err
-		}
-		if err := fn(pgProgramAssetsTx{p: d, tx: tx}); err != nil {
-			return err
-		}
-		return tx.Commit(d.ctx)
-	case *SQLiteDB:
-		tx, err := d.db.Begin()
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if _, err := tx.Exec(`DELETE FROM program_scope_assets WHERE 0`); err != nil { // takes the write lock
-			return err
-		}
-		if err := fn(sqliteProgramAssetsTx{tx: tx}); err != nil {
-			return err
-		}
-		return tx.Commit()
-	default:
-		return fmt.Errorf("program scope assets: unsupported backend %T", dbInstance)
+		return fn(tx)
+	})
+}
+
+// inTx runs fn in a transaction, which is rolled back when fn fails.
+func inTx(fn func(triageConn) error) error {
+	c, err := storeConn()
+	if err != nil {
+		return err
 	}
+	tx, err := c.p.pool.Begin(c.p.ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(c.p.ctx)
+	if err := fn(pgProgramAssetsTx{p: c.p, tx: tx}); err != nil {
+		return err
+	}
+	return tx.Commit(c.p.ctx)
 }
 
 const upsertProgramScopeAssetSQL = `INSERT INTO program_scope_assets (
@@ -900,7 +842,7 @@ func BackfillProgramScopeAssets() (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	// Ensure the snapshot source exists on a fresh SQLite installation too.
+	// Ensure the snapshot source exists on a fresh installation too.
 	if _, err := autopilotDB(); err != nil {
 		return 0, err
 	}
@@ -1014,6 +956,8 @@ func BackfillProgramScopeAssets() (int, error) {
 
 func programAssetSQLTime(v any) int64 {
 	switch t := v.(type) {
+	case int64:
+		return t
 	case time.Time:
 		return t.Unix()
 	case *time.Time:
@@ -1094,6 +1038,15 @@ func midLabelPatternRE(key string) *regexp.Regexp {
 		return nil
 	}
 	return re
+}
+
+// ScopePattern matches the names that a scope entry with a "*" inside a name covers
+// ("boards.*.example.com"). It is nil for every other entry.
+func ScopePattern(asset string) *regexp.Regexp {
+	if !midLabelWildcard(asset) {
+		return nil
+	}
+	return midLabelPatternRE(strings.TrimSpace(asset))
 }
 
 // ProgramScopeAssetsCoveringHost returns the present web inventory rows that

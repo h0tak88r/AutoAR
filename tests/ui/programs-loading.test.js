@@ -11,7 +11,7 @@ const TOKENS = { has_h1_token: true, has_bc_token: true, has_it_token: true, has
 const settled = () => new Promise((r) => setImmediate(r));
 
 // open loads the page; answer is what /api/scope/programs gives.
-function open(answer, platform = 'all') {
+function open(answer, platform = 'all', more = {}) {
   const elements = {};
   ['programs-container', 'programs-stats-bar', 'programs-search', 'programs-policy-search', 'programs-platform-filter']
     .forEach((id) => { elements[id] = { id, value: '', innerHTML: '', style: {} }; });
@@ -24,8 +24,10 @@ function open(answer, platform = 'all') {
     uiIcon: () => '',
     apiFetch: async (url) => (url.startsWith('/api/scope/programs?') ? answer() : { credentials: [] }),
   };
-  vm.runInNewContext(fs.readFileSync(FILE, 'utf8'), { console, URL, URLSearchParams, setTimeout, clearTimeout, window, document });
+  vm.runInNewContext(fs.readFileSync(FILE, 'utf8'), { console, URL, URLSearchParams, setTimeout, clearTimeout, window, document, ...more });
   return {
+    window,
+    filter: elements['programs-platform-filter'],
     page: window.ProgramsPage,
     list: () => elements['programs-container'].innerHTML,
     stats: () => elements['programs-stats-bar'].innerHTML,
@@ -78,4 +80,22 @@ test('a list that failed to load says so until the next one', async () => {
   await page.loadPrograms();
   page.toggleFlag('bounty');
   assert.match(list(), /Failed to load.*HTTP 502/s);
+});
+
+test('an address that names a program opens it once, out of the whole list', async () => {
+  const location = { pathname: '/programs', search: '?platform=it&handle=acme%26co' };
+  const history = { replaceState: (_, __, url) => { location.search = ''; assert.equal(url, '/programs'); } };
+  const p = open(async () => ({ programs: [ACME, { ...ACME, handle: 'acme&co' }], scope_included: true, ...TOKENS }), 'h1', { location, history });
+  const asked = [], said = [];
+  const fetch = p.window.apiFetch;
+  p.window.apiFetch = (url) => { if (!url.startsWith('/api/scope/program-detail?')) return fetch(url); asked.push(url); return Promise.reject(new Error('busy')); };
+  p.window.showToast = (...a) => said.push(a.join(' | '));
+  const visit = async () => { p.page.openFromAddress(); p.page.refreshNow(); await new Promise((r) => setTimeout(r, 300)); };
+  await visit();
+  assert.deepEqual([asked, said, p.filter.value], [['/api/scope/program-detail?platform=it&handle=acme%26co&name=Acme'], ['error | Program detail | busy'], 'all']);
+  await visit();
+  assert.equal(asked.length, 1, 'a Refresh does not open it again');
+  location.search = '?platform=it&handle=gone';
+  await visit();
+  assert.match(said.at(-1), /Program not found/, 'said as soon as the list is here');
 });

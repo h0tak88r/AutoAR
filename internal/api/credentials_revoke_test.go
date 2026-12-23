@@ -1,31 +1,21 @@
 package api
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
-// setupCredsTestDB points the DB layer at a throwaway SQLite file. The webhook
+// setupCredsTestDB opens a database of its own for t. The webhook
 // URL is deliberately unreachable: notifyCredentialRevoked's Discord post is
 // fire-and-forget, and the DB notification is what we assert on.
 func setupCredsTestDB(t *testing.T) {
 	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "creds_test.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
 	t.Setenv("CREDENTIALS_WEBHOOK_URL", "")
 	t.Setenv("MONITOR_WEBHOOK_URL", "")
-	db.SetDB(nil)
-	if err := db.Init(); err != nil {
-		t.Fatalf("db.Init: %v", err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Fatalf("db.InitSchema: %v", err)
-	}
-	t.Cleanup(func() { db.SetDB(nil) })
 }
 
 // A claimed row the upstream list stops mentioning is a set we no longer hold.

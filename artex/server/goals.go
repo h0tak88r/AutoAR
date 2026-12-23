@@ -38,6 +38,7 @@ func (s *Server) launchTask(t *Task, seedText string, seedFirstIntent bool) {
 	s.engine.decInflight(t.ID)
 	if _, err := s.admitTask(t, "bootstrap"); err != nil {
 		log.Printf("[concurrency] task %s failed to start: %v", t.ID, err)
+		s.pauseNotStarted(t, err)
 	}
 }
 

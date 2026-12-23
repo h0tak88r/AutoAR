@@ -1,31 +1,12 @@
 package db
 
 import (
-	"path/filepath"
 	"testing"
-	"time"
 )
 
-func newCatalogTestDB(t *testing.T) *SQLiteDB {
-	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "catalog.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
-	return s
-}
-
-// C10: on the ON CONFLICT DO UPDATE path SQLite's LastInsertId is the
-// connection's previous insert — re-upserting alpha used to return beta's id.
-func TestSQLiteUpsertsReturnOwnID(t *testing.T) {
-	s := newCatalogTestDB(t)
-	s.db.SetMaxOpenConns(1) // one connection: LastInsertId staleness is deterministic
+// C10: writing alpha again used to return the id of beta, which was inserted after it.
+func TestUpsertsReturnOwnID(t *testing.T) {
+	s := testDB(t)
 	a, _ := s.UpsertCatalogProgram(CatalogProgram{Source: "h1", Handle: "alpha"})
 	b, _ := s.UpsertCatalogProgram(CatalogProgram{Source: "h1", Handle: "beta"})
 	again, err := s.UpsertCatalogProgram(CatalogProgram{Source: "h1", Handle: "alpha", Company: "Alpha"})
@@ -49,9 +30,7 @@ func TestSQLiteUpsertsReturnOwnID(t *testing.T) {
 }
 
 func TestCatalogDomainSearchExactAndWildcard(t *testing.T) {
-	s := newCatalogTestDB(t)
-	SetDB(s)
-	t.Cleanup(func() { SetDB(nil) })
+	testDB(t)
 
 	err := ReplaceCatalogSource("h1", []CatalogSourceProgram{
 		{Program: CatalogProgram{Handle: "acme", Company: "Acme"}, Domains: []CatalogDomain{
@@ -120,12 +99,9 @@ func TestCatalogDomainSearchExactAndWildcard(t *testing.T) {
 	}
 }
 
-// Infra-11 / C8 plumbing: a source replace is atomic and counted, and the
-// cross-process lease admits one holder at a time.
-func TestCatalogSourceReplaceAndLock(t *testing.T) {
-	s := newCatalogTestDB(t)
-	SetDB(s)
-	t.Cleanup(func() { SetDB(nil) })
+// Infra-11: a source replace is atomic and counted.
+func TestCatalogSourceReplace(t *testing.T) {
+	s := testDB(t)
 
 	if err := ReplaceCatalogSource("ywh", []CatalogSourceProgram{
 		{Program: CatalogProgram{Handle: "a"}, Domains: []CatalogDomain{{Domain: "a.com", InScope: true}}},
@@ -147,16 +123,6 @@ func TestCatalogSourceReplaceAndLock(t *testing.T) {
 	if _, doms, _ := s.CatalogCounts(); doms != 1 {
 		t.Fatalf("domains after replace = %d, want 1 (cascade)", doms)
 	}
-
-	// An expired lease (a killed sync's) is taken over.
-	if _, ok, _ := TryCatalogSyncLock("ywh", -time.Second); !ok {
-		t.Fatal("lock with negative ttl")
-	}
-	rel, ok, err := TryCatalogSyncLock("ywh", time.Hour)
-	if err != nil || !ok {
-		t.Fatalf("expired lease must be taken over: ok=%v err=%v", ok, err)
-	}
-	rel()
 }
 
 func TestClassifyCatalogMatchesRelatedAndPrecedence(t *testing.T) {

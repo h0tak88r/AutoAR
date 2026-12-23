@@ -33,6 +33,7 @@
  const body = await res.json().catch(() => null);
  const err = new Error((body && body.error) || `HTTP ${res.status}`);
  err.status = res.status;
+ err.at = body && body.at; // where a search of the Assets page stops being readable
  throw err;
  }
  return res.json();

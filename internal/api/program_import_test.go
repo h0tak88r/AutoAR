@@ -253,40 +253,39 @@ func TestScopeCheckMergesImportedCopyWithSyncedProgram(t *testing.T) {
 // A program imported again with less has less: what was left out is not hunted and not in
 // scope any more, also when a start came in between or the program moved to another platform.
 func TestImportAgainWithLess(t *testing.T) {
-	fakeplatform.DBs(t, func(t *testing.T) {
-		_, e := freshHuntSetup(t)
-		for _, step := range []struct {
-			platform string
-			hosts    []string
-		}{
-			{"HackerOne", []string{"app.acme.example", "old.acme.example"}}, {"HackerOne", []string{"app.acme.example"}},
-			{"Bugcrowd", []string{"app.acme.example", "new.acme.example"}}, {"Self-hosted", []string{"new.acme.example"}},
-		} {
-			p := importProgramInput{Name: "Acme", Handle: "acme", Platform: step.platform}
-			want := ""
-			for _, h := range step.hosts {
-				p.Scope = append(p.Scope, importScopeInput{Asset: h, Type: "URL"})
-				want += "allow exact_domain " + h + "\n"
-			}
-			if res, err := importPrograms([]importProgramInput{p}, "test"); err != nil || res[0].Error != "" {
-				t.Fatal(res, err)
-			}
-			for _, h := range []string{"app.acme.example", "old.acme.example", "new.acme.example"} {
-				if sc := triageScopeFor(h); (sc.Status == "in") != slices.Contains(step.hosts, h) {
-					t.Errorf("%+v: scope check of %s = %+v", step, h, sc)
-				}
-			}
-			if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "manual", "handle": "acme"}); code != 201 {
-				t.Fatalf("%+v: %d %s", step, code, raw)
-			}
-			if got := huntRules(e.created[len(e.created)-1]); got != want {
-				t.Errorf("%+v: the hunt's rules are %q", step, got)
-			}
-			if _, err := db.BackfillProgramScopeAssets(); err != nil { // as every start does
-				t.Fatal(err)
+	fakeplatform.OpenDB(t)
+	_, e := freshHuntSetup(t)
+	for _, step := range []struct {
+		platform string
+		hosts    []string
+	}{
+		{"HackerOne", []string{"app.acme.example", "old.acme.example"}}, {"HackerOne", []string{"app.acme.example"}},
+		{"Bugcrowd", []string{"app.acme.example", "new.acme.example"}}, {"Self-hosted", []string{"new.acme.example"}},
+	} {
+		p := importProgramInput{Name: "Acme", Handle: "acme", Platform: step.platform}
+		want := ""
+		for _, h := range step.hosts {
+			p.Scope = append(p.Scope, importScopeInput{Asset: h, Type: "URL"})
+			want += "allow exact_domain " + h + "\n"
+		}
+		if res, err := importPrograms([]importProgramInput{p}, "test"); err != nil || res[0].Error != "" {
+			t.Fatal(res, err)
+		}
+		for _, h := range []string{"app.acme.example", "old.acme.example", "new.acme.example"} {
+			if sc := triageScopeFor(h); (sc.Status == "in") != slices.Contains(step.hosts, h) {
+				t.Errorf("%+v: scope check of %s = %+v", step, h, sc)
 			}
 		}
-	})
+		if code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "manual", "handle": "acme"}); code != 201 {
+			t.Fatalf("%+v: %d %s", step, code, raw)
+		}
+		if got := huntRules(e.created[len(e.created)-1]); got != want {
+			t.Errorf("%+v: the hunt's rules are %q", step, got)
+		}
+		if _, err := db.BackfillProgramScopeAssets(); err != nil { // as every start does
+			t.Fatal(err)
+		}
+	}
 }
 
 // A mid-label wildcard (boards.*.example) next to a leading wildcard used to

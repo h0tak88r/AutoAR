@@ -14,7 +14,7 @@ import (
 // A private H1 program's scope lives in the synced inventory; the drawer and
 // the MCP must show all of it, not the few assets the public catalog lists.
 func TestProgramScopeAssetsFromInventory(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	h := "Acme_Private_Program"
 	asset := func(a, typ string, in bool) db.ProgramScopeAsset {
 		return db.ProgramScopeAsset{Platform: "h1", Handle: h, Asset: a, AssetType: typ, InScope: in}
@@ -75,7 +75,7 @@ func TestProgramScopeAssetsFromInventory(t *testing.T) {
 // The drawer lists the program's findings with the label Findings gives them. A
 // member gets it too, without what an admin's private scan found.
 func TestProgramDetailFindings(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	pub := &db.Finding{Title: "Stored XSS in profile", Program: "Acme Program", Platform: "ywh", Severity: "high"}
 	priv := &db.Finding{Title: "SSRF in import", Program: "Acme Program", Platform: "ywh", Severity: "high", ScanID: "scan-private"}
 	for _, f := range []*db.Finding{pub, priv} {

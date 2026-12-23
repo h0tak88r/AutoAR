@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 func TestNormalizeTarget(t *testing.T) {
@@ -164,26 +164,7 @@ func TestDiffWaitsForASilentHostBeforeClosing(t *testing.T) {
 	}
 }
 
-// ── runs against a real (SQLite) store ───────────────────────────────────────
-
-func testDB(t *testing.T) {
-	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "portmonitor.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &db.SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("sqlite Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("sqlite InitSchema: %v", err)
-	}
-	db.SetDB(s)
-	t.Cleanup(func() {
-		db.SetDB(nil)
-		s.Close()
-	})
-}
+// ── runs against a real store ────────────────────────────────────────────────
 
 type fakeEnv struct {
 	mu       sync.Mutex
@@ -196,7 +177,7 @@ type fakeEnv struct {
 
 func newFakeEnv(t *testing.T) *fakeEnv {
 	t.Helper()
-	testDB(t)
+	dbtest.Open(t)
 	// Ahead of the wall clock, so targets added during the test are already due.
 	f := &fakeEnv{clock: time.Now().Add(time.Minute).Truncate(time.Second)}
 	oldScan, oldLive, oldHook, oldNow, oldCorpus := scanFunc, liveHostsFunc, webhookFunc, nowFunc, corpusPortFunc
@@ -454,7 +435,7 @@ func TestRunRecordsTheHostCap(t *testing.T) {
 }
 
 func TestKnownLiveHostsReusesStoredSubdomains(t *testing.T) {
-	testDB(t)
+	dbtest.Open(t)
 	if err := db.BatchInsertSubdomains("example.com", []string{"www.example.com", "api.corp.example.com"}, true); err != nil {
 		t.Fatal(err)
 	}

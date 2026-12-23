@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,19 +134,15 @@ func ensureSubdomains(domain string, threads int, subsFile string) (int, error) 
 	// Step 1: Check database first
 	if os.Getenv("DB_HOST") != "" || os.Getenv("SAVE_TO_DB") == "true" {
 		if err := db.Init(); err == nil {
-			_ = db.InitSchema()
-			count, err := db.CountSubdomains(domain)
-			if err == nil && count > 0 {
-				logger.GetLogger().Infof("[INFO] Found %d subdomains in database for %s, using them", count, domain)
-				// Load subdomains from database and write to file
-				subs, err := db.ListSubdomains(domain)
-				if err == nil && len(subs) > 0 {
-					// Write to file for compatibility
-					if err := writeLines(subsFile, subs); err != nil {
-						logger.GetLogger().Infof("[WARN] Failed to write subdomains from DB to file: %v", err)
-					}
-					return len(subs), nil
+			_ = db.EnsureSchema()
+			subs, err := db.SearchedSubdomains(domain)
+			if err == nil && len(subs) > 0 {
+				logger.GetLogger().Infof("[INFO] Found %d subdomains in database for %s, using them", len(subs), domain)
+				// Write to file for compatibility
+				if err := writeLines(subsFile, subs); err != nil {
+					logger.GetLogger().Infof("[WARN] Failed to write subdomains from DB to file: %v", err)
 				}
+				return len(subs), nil
 			}
 		}
 	}
@@ -181,7 +178,7 @@ func ensureSubdomains(domain string, threads int, subsFile string) (int, error) 
 	// Save to database if configured (EnumerateSubdomains already does this, but keep for compatibility)
 	if os.Getenv("DB_HOST") != "" {
 		if err := db.Init(); err == nil {
-			_ = db.InitSchema()
+			_ = db.EnsureSchema()
 			if err := db.BatchInsertSubdomains(domain, results, false); err != nil {
 				logger.GetLogger().Infof("[WARN] Failed to save subdomains to database: %v", err)
 			}
@@ -240,6 +237,7 @@ func runHTTPX(domain string, threads int, subsFile, liveFile string) (int, []Liv
 	// Collect live hosts with their details
 	var liveHosts []string
 	var liveHostResults []LiveHostResult // Store all results to handle both http and https per host
+	addresses := map[string][]string{}
 	var mu sync.Mutex
 
 	// Configure httpx options with callback
@@ -284,6 +282,9 @@ func runHTTPX(domain string, threads int, subsFile, liveFile string) (int, []Liv
 					Scheme:     scheme,
 					Host:       host,
 				})
+				if u, err := url.Parse(result.URL); err == nil {
+					addresses[u.Hostname()] = append(result.A, result.AAAA...)
+				}
 				mu.Unlock()
 			}
 		},
@@ -303,6 +304,7 @@ func runHTTPX(domain string, threads int, subsFile, liveFile string) (int, []Liv
 
 	// Run enumeration
 	httpxRunner.RunEnumeration()
+	db.KeepAddresses(addresses)
 
 	// Write results to file
 	outFile, err := os.Create(liveFile)
@@ -334,7 +336,7 @@ func updateDatabaseFromMap(domain string, liveHostResults []LiveHostResult) erro
 		return err
 	}
 
-	if err := db.InitSchema(); err != nil {
+	if err := db.EnsureSchema(); err != nil {
 		return err
 	}
 
@@ -462,12 +464,12 @@ func GetLiveHostsFile(domain string) (string, error) {
 	if err := db.Init(); err != nil {
 		return "", fmt.Errorf("failed to initialize database: %v", err)
 	}
-	if err := db.InitSchema(); err != nil {
+	if err := db.EnsureSchema(); err != nil {
 		return "", fmt.Errorf("failed to initialize database schema: %v", err)
 	}
 
 	// Query live subdomains from database
-	liveSubs, err := db.ListLiveSubdomains(domain)
+	liveSubs, err := db.AnsweredSubdomains(domain)
 	if err != nil {
 		return "", fmt.Errorf("failed to query live subdomains from database: %v", err)
 	}

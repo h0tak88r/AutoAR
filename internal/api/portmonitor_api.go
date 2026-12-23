@@ -192,7 +192,7 @@ func groupPortMonitorHosts(ports []db.PortMonitorPort, lastRunAt int64) []portMo
 			order = append(order, p.Host)
 		}
 		pv := portMonitorPortView{
-			Port: p.Port, Protocol: p.Protocol, Service: portmonitor.ServiceName(p.Port),
+			Port: p.Port, Protocol: p.Protocol, Service: db.ServiceName(p.Port),
 			FirstSeen: p.FirstSeen, LastSeen: p.LastSeen, ClosedAt: p.ClosedAt, New: p.IsNew && p.ClosedAt == 0,
 		}
 		if p.ClosedAt != 0 {

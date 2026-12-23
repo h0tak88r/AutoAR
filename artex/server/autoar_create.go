@@ -57,6 +57,36 @@ func (s *Server) prepareTask(t *Task, in taskStartReq) error {
 	return err
 }
 
+// pauseNotStarted keeps a new hunt that could not start: whoever made it has been told that
+// it is there. Without the pause nobody would see why it stands still, and removeHalfMade
+// would take it for one that was never complete.
+func (s *Server) pauseNotStarted(t *Task, err error) {
+	if s.autoar == nil || s.engine.IsDeleting(t.ID) {
+		return
+	}
+	reason := "Paused: the hunt did not start (" + strings.TrimRight(preview(err.Error(), 240), ". ") + "). Resume it to try again."
+	if s.captureMissing() {
+		reason = captureOffPause
+	}
+	s.engine.pauseHunt(t, reason)
+}
+
+// removeHalfMade does the same for a task that the server stopped in while prepareTask
+// worked on it: rules or hosts of it are missing, and whoever asked for it was told that
+// it did not start. launchTask makes a task running or queued.
+func (s *Server) removeHalfMade(t *Task) bool {
+	lifecycle := t.lifecycleSnapshot()
+	if s.autoar == nil || lifecycle.Status != "created" || lifecycle.Queued || lifecycle.Paused || hasWork(t) {
+		return false
+	}
+	if _, err := s.m.DeleteTask(t.ID, DeleteTaskOptions{}); err != nil {
+		log.Printf("[task] remove the half-made task #%s: %v", t.ID, err)
+		return false
+	}
+	log.Printf("[task] removed task #%s: the server stopped before it was complete", t.ID)
+	return true
+}
+
 func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 	id, err := strconv.ParseInt(t.ID, 10, 64)
 	if err != nil {

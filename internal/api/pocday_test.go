@@ -157,7 +157,7 @@ func TestPocdayRankFiles(t *testing.T) {
 }
 
 func TestPocdaySafeFetchRefusals(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, u := range []string{"http://labs.watchtowr.com/x", "https://evil.example/x", "https://127.0.0.1/x", "file:///etc/passwd"} {
 		if _, err := pocdaySafeFetch(u); err == nil {
 			t.Errorf("%s fetched", u)
@@ -182,7 +182,7 @@ type pocdayFakes struct {
 
 func setupPocday(t *testing.T, tpl *pocdayTemplate, note string, hosts []db.FingerprintHost, matches int) *pocdayFakes {
 	t.Helper()
-	withTestSQLite(t)
+	withTestDB(t)
 	// These tests cover the pipeline itself; the human-approval gate (on by
 	// default) has its own tests in pocday_approval_test.go.
 	t.Setenv("CVE_SCAN_APPROVAL", "off")
@@ -333,7 +333,7 @@ func TestPocdayKeywords(t *testing.T) {
 }
 
 func TestPocdayEnqueueDedupes(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	t.Setenv("POCDAY", "off")
 	if pocdayEnqueue("CVE-2026-7001", "x", false) {
 		t.Fatal("POCDAY=off must not queue")
@@ -347,7 +347,7 @@ func TestPocdayEnqueueDedupes(t *testing.T) {
 // ── GitHub template source ───────────────────────────────────────────────────
 
 func TestGithubTemplatesForCVEFromPR(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	const cve = "CVE-2026-52715"
 	prYAML := strings.Replace(goodAITemplate, "id: whatever", "id: "+cve, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -390,7 +390,7 @@ func TestGithubTemplatesForCVEFromPR(t *testing.T) {
 // ── MCP + launcher ───────────────────────────────────────────────────────────
 
 func TestMCPRunScanNucleiHostsAndSweepGuard(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	var got []any
 	orig := mcpLaunchTargeted
 	t.Cleanup(func() { mcpLaunchTargeted = orig })
@@ -412,7 +412,7 @@ func TestMCPRunScanNucleiHostsAndSweepGuard(t *testing.T) {
 }
 
 func TestLaunchTargetedNuclei(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	if err := db.InsertSubdomain("acme.com", "zm.acme.com", true, "", "https://zm.acme.com", 0, 200); err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestLaunchTargetedNuclei(t *testing.T) {
 }
 
 func TestMCPPocdayTools(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	out := mcpOK(t, mcpCallTool("pocday_status", map[string]any{}))
 	for _, k := range []string{`"fingerprints"`, `"firehose"`, `"metrics"`} {
 		if !strings.Contains(out, k) {
@@ -466,7 +466,7 @@ func TestMCPPocdayTools(t *testing.T) {
 // ── fingerprint backfill ─────────────────────────────────────────────────────
 
 func TestFingerprintBackfillBatch(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, h := range []string{"a.acme.com", "b.acme.com"} {
 		if err := db.InsertSubdomain("acme.com", h, true, "", "https://"+h, 0, 200); err != nil {
 			t.Fatal(err)
@@ -541,7 +541,7 @@ func TestPocdayLinkClasses(t *testing.T) {
 // used to be read as a "PoC repo", the vendor README's `curl | bash` installer
 // tripped the fake-PoC screen, and the whole CVE was flagged.
 func TestPocdayGatherVendorLinksAreNotFakePoCs(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	oGH, oRaw := pocdayGitHubGet, pocdayRawGet
 	t.Cleanup(func() { pocdayGitHubGet, pocdayRawGet = oGH, oRaw })
 	pocdayGitHubGet = func(u string) ([]byte, error) {
@@ -583,7 +583,7 @@ func TestPocdayGatherVendorLinksAreNotFakePoCs(t *testing.T) {
 }
 
 func TestPocdayBlobSourceQuotesReferencedLines(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	oRaw := pocdayRawGet
 	t.Cleanup(func() { pocdayRawGet = oRaw })
 	var got string
@@ -630,7 +630,7 @@ func trackPoC(t *testing.T, id, av string, cvss float64, pocAgo time.Duration) {
 }
 
 func TestAPIListCVEsRunFilter(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	trackPoC(t, "CVE-2026-8301", "Network", 9.1, time.Hour)
 	trackPoC(t, "CVE-2026-8302", "Network", 9.1, time.Hour)
 	_ = db.SavePocdayRun(&db.PocdayRun{CVEID: "CVE-2026-8302", Status: pocdayDone, ScanID: "race-cve-2026-8302-1", Hits: 2})
@@ -660,7 +660,7 @@ func TestAPIListCVEsRunFilter(t *testing.T) {
 // Scheduled auto-race and the agent's validation of race hits are gone: their
 // old switches are no longer accepted.
 func TestPocdaySettingsOnlyApproval(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	r := findingsRouter()
 	r.PUT("/api/pocday/settings", apiPocdaySettings)
 	for _, body := range []string{`{"auto_race":true}`, `{"auto_validate":true}`, `{}`} {
@@ -676,7 +676,7 @@ func TestPocdaySettingsOnlyApproval(t *testing.T) {
 
 // "CVE race passes" in the Findings source filter.
 func TestFindingsRaceSourceFilter(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	for _, f := range []*db.Finding{
 		{Title: "race hit", Host: "a.acme.com", ScanID: "race-cve-2026-1-1", Module: "nuclei", FKey: "k1"},
 		{Title: "sweep hit", Host: "b.acme.com", ScanID: "scan-9", Module: "nuclei", FKey: "k2"},

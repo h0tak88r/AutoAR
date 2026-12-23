@@ -41,7 +41,7 @@ func waitScanDeleteIdle(t *testing.T) *scanDeleteJob {
 // The bulk delete answers at once and works in the background, so a long
 // "Clear all" can no longer die behind the proxy's 504 halfway through.
 func TestScanDeleteJobRunsInBackground(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	release := make(chan struct{})
 	var seen []string
 	withFakeScanDelete(t, func(id string) (int, error) {

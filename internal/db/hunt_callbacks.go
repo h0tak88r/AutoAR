@@ -10,7 +10,6 @@ import (
 	"encoding/base32"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -97,7 +96,7 @@ var huntCallbackSchema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_hunt_callbacks_owner ON hunt_callbacks(owner)`,
 	`CREATE INDEX IF NOT EXISTS idx_hunt_callbacks_last_hit ON hunt_callbacks(last_hit)`,
 	`CREATE TABLE IF NOT EXISTS hunt_callback_hits (
-		id %s,
+		id BIGSERIAL PRIMARY KEY,
 		callback_id TEXT NOT NULL,
 		at BIGINT NOT NULL,
 		kind TEXT NOT NULL,
@@ -109,42 +108,14 @@ var huntCallbackSchema = []string{
 }
 
 var (
-	huntCallbackMu      sync.Mutex
-	huntCallbackReadyOn DB
+	huntCallbackReady lazyTables
 	// huntHitMu lets one hit in at a time: the counts stay exact and a flood takes
 	// one database connection, not all.
 	huntHitMu sync.Mutex
 )
 
 func huntCallbackDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	var c triageConn
-	idType := "BIGSERIAL PRIMARY KEY"
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		c = pgTriage{p: d}
-	case *SQLiteDB:
-		c, idType = sqliteTriage{s: d}, "INTEGER PRIMARY KEY AUTOINCREMENT"
-	default:
-		return nil, fmt.Errorf("hunt callbacks: unsupported backend %T", dbInstance)
-	}
-	huntCallbackMu.Lock()
-	defer huntCallbackMu.Unlock()
-	if huntCallbackReadyOn == dbInstance {
-		return c, nil
-	}
-	for _, q := range huntCallbackSchema {
-		if strings.Contains(q, "%s") {
-			q = fmt.Sprintf(q, idType)
-		}
-		if err := c.exec(q); err != nil {
-			return nil, fmt.Errorf("hunt callbacks schema: %w", err)
-		}
-	}
-	huntCallbackReadyOn = dbInstance
-	return c, nil
+	return huntCallbackReady.open("hunt callbacks", huntCallbackSchema)
 }
 
 func newHuntCallbackID() string {

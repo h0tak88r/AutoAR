@@ -2985,7 +2985,7 @@
   "Workers (optional)": "Số worker (tùy chọn)",
   "Empty = default": "Trống = mặc định",
   "Blind hunt": "Hunt mù",
-  "The agents are not told what AutoAR already found or tested on this program.": "Các agent không được biết AutoAR đã tìm thấy hoặc kiểm thử gì trên chương trình này.",
+  "The agents are not told which findings and tests AutoAR already has on this program.": "Các agent không được biết AutoAR đã có những phát hiện và kiểm thử nào trên chương trình này.",
   "This program has no in-scope assets in AutoAR, so there is nothing to test. Sync its scope first.": "Chương trình này không có tài sản trong phạm vi trên AutoAR nên không có gì để kiểm thử. Hãy đồng bộ phạm vi trước.",
   "Assets to test": "Tài sản cần kiểm thử",
   "{count} of {total} ticked": "Đã chọn {count}/{total}",

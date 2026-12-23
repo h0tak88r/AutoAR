@@ -2,11 +2,11 @@ package api
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // TestHydrateEnvFromDB verifies the redeploy-survival contract: a value written
@@ -14,17 +14,7 @@ import (
 // env by HydrateEnvFromDB, while a key that was never persisted keeps whatever
 // the container env provided.
 func TestHydrateEnvFromDB(t *testing.T) {
-	// Point the DB layer at a throwaway SQLite file for this test.
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "settings_test.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-
-	if err := db.Init(); err != nil {
-		t.Fatalf("db.Init: %v", err)
-	}
-	if err := db.EnsureSchema(); err != nil {
-		t.Fatalf("db.EnsureSchema: %v", err)
-	}
+	dbtest.Open(t)
 
 	// Simulate a UI save landing in the DB (the DB half of saveEnvSetting).
 	if err := db.SetSetting("H1_TOKEN", "secret-token-123"); err != nil {

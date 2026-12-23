@@ -6,27 +6,18 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 func mcpTestSetup(t *testing.T) (*gin.Engine, string) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "mcp.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	s := &db.SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
+	dbtest.Open(t)
 	r := gin.New()
 	r.POST("/mcp", mcpHandle)
 	tok := "mcp_test_token_123"
@@ -172,7 +163,8 @@ func TestMCPFindingsTools(t *testing.T) {
 		t.Errorf("list_findings missing the created finding: %.200s", text)
 	}
 
-	// update to validated
+	// update to validated, once the report is ready
+	reportReady(t, int64(id))
 	_, out = mcpCall(t, r, tok, "tools/call", map[string]any{
 		"name":      "update_finding_status",
 		"arguments": map[string]any{"id": id, "status": "validated"},
@@ -355,6 +347,7 @@ func TestMCPBulkAddAndProgramAccountsAreCallable(t *testing.T) {
 // The umbrella tools shrink the ADVERTISED surface without dropping any
 // capability: every retired tool must still run, via its umbrella's action.
 func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
+	setupCredsTestDB(t)
 	advertised := map[string]bool{}
 	for i := range mcpTools {
 		advertised[mcpTools[i].Name] = true
@@ -379,7 +372,6 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 		}
 	}
 	// A representative read-only dispatch actually reaches its handler.
-	setupCredsTestDB(t)
 	if res := mcpCallTool("settings", map[string]any{"action": "list"}); res["isError"] == true {
 		t.Errorf("settings action=list errored: %v", res)
 	}
@@ -436,6 +428,7 @@ func TestMCPSetFindingLabel(t *testing.T) {
 		}
 	}
 	// Raw-status escape hatch: reach a state the four labels don't expose.
+	reportReady(t, a)
 	if res := mcpCallTool("set_finding_label", map[string]any{"id": float64(a), "status": "drafted"}); res["isError"] == true {
 		t.Fatalf("raw status errored: %v", res)
 	}

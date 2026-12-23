@@ -1,14 +1,14 @@
 package db
 
 import (
-	"cmp"
 	"errors"
 	"io"
 	"net"
 	"net/url"
-	"os"
 	"testing"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/db/pgtest"
 )
 
 type lateSchema struct {
@@ -48,11 +48,7 @@ func TestSchemaIsTriedAgainAfterAFailure(t *testing.T) {
 
 // After a reboot of the server Postgres comes up later than AutoAR.
 func TestWaitForALateDatabase(t *testing.T) {
-	dsn := cmp.Or(os.Getenv("AUTOAR_TEST_PG_URL"), os.Getenv("AUTOAR_TEST_DATABASE_URL"))
-	if dsn == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	u, err := url.Parse(dsn)
+	u, err := url.Parse(pgtest.New(t, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,12 +59,13 @@ func TestWaitForALateDatabase(t *testing.T) {
 	}
 	u.Host = ln.Addr().String()
 	ln.Close()
-	t.Setenv("DB_TYPE", "postgresql")
 	t.Setenv("DB_HOST", "")
 	t.Setenv("DATABASE_URL", u.String())
-	old := dbInstance
 	SetDB(nil)
-	t.Cleanup(func() { SetDB(old) })
+	t.Cleanup(func() {
+		Close()
+		SetDB(nil)
+	})
 	if err := Wait(0); err == nil {
 		t.Fatal("connected to nothing")
 	}

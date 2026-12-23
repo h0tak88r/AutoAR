@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,12 +20,15 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
 // fakeEngine answers the engine's routes the bridge uses, with its body shapes.
 type fakeEngine struct {
-	constraints []map[string]any // of every hunt
+	reports     bool              // the report writer reads findings and their traffic as an admin
+	bodies      map[string]string // "binding/side": a whole body
+	constraints []map[string]any  // of every hunt
 	mu          sync.Mutex
 	srv         *httptest.Server
 	nextID      int64
@@ -48,6 +51,10 @@ type fakeEngine struct {
 	coverage, questions, secrets []map[string]any
 	coverageAfter                int64
 	accounts                     []map[string]any // what agents saved, by "at"
+
+	assets  []map[string]any // with their numbers in "id"
+	perPage int              // of the assets, 500 when it is 0
+	hosts   []map[string]any // what POST /api/autoar/assets got
 
 	unguarded  bool           // the scope guard is off
 	companies  map[string]any // the answer for each company
@@ -232,6 +239,19 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(200, map[string]any{"coverage": rows, "coverage_next": next, "more": false, "questions": e.questions,
 			"secrets": e.secrets, "secrets_next": len(e.secrets), "accounts": accounts, "accounts_next": accountsNext})
+	case route == "GET /api/autoar/assets":
+		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+		size, rows := cmp.Or(e.perPage, 500), []map[string]any{}
+		for _, a := range e.assets {
+			// The newest wait for the next round, unless they are asked for.
+			if aid := a["id"].(int); aid > after && len(rows) < size && (a["fresh"] == nil || r.URL.Query().Get("now") == "1") {
+				rows, after = append(rows, a), aid
+			}
+		}
+		reply(200, map[string]any{"assets": rows, "next": strconv.Itoa(after), "more": len(rows) == size})
+	case route == "POST /api/autoar/assets":
+		e.hosts = append(e.hosts, body)
+		reply(200, map[string]any{"hosts": len(huntSent(body, "hosts")), "added": 0, "refused": 0, "reasons": []string{}})
 	case route == "GET /api/tasks":
 		reply(200, map[string]any{"tasks": e.tasks})
 	case route == "POST /api/tasks":
@@ -278,7 +298,7 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(404, map[string]string{"error": "task not found"})
-	case parts[1] == "exploration" && r.Header.Get(huntengine.HeaderRole) != huntengine.RoleMember:
+	case parts[1] == "exploration" && r.Header.Get(huntengine.HeaderRole) != huntengine.RoleMember && !(r.Method == "GET" && e.reports && len(parts) > 3):
 		reply(403, map[string]string{"error": "members read the copy, so only what they may read goes into it"})
 	case route == "GET /api/exploration/findings":
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
@@ -299,6 +319,12 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(404, map[string]string{"error": "finding not found"})
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/traffic"):
 		reply(200, e.traffic[parts[3]])
+	case r.Method == "GET" && len(parts) == 7 && parts[6] == "body":
+		q := r.URL.Query()
+		from, _ := strconv.Atoi(q.Get("offset"))
+		all := e.bodies[parts[5]+"/"+q.Get("side")]
+		to := min(from+8192, len(all))
+		reply(200, map[string]any{"content": all[from:to], "total": len(all), "next_offset": to, "truncated": to < len(all)})
 	case r.Method == "GET" && len(parts) == 6 && parts[4] == "traffic":
 		reply(200, e.traffic[parts[3]+"/"+parts[5]])
 	default:
@@ -306,22 +332,19 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func huntTestDB(t *testing.T) {
+func huntTestDB(t *testing.T) db.DB {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "hunt.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-	db.SetDB(nil)
-	if err := db.Init(); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Fatal(err)
-	}
+	d := dbtest.Open(t)
+	huntTestPrograms(t)
+	return d
+}
+
+func huntTestPrograms(t *testing.T) {
+	t.Helper()
 	programPauseStatesInvalidate()
 	invalidateHostProgramCache()
-	t.Cleanup(func() { db.SetDB(nil); programPauseStatesInvalidate(); invalidateHostProgramCache() })
+	t.Cleanup(func() { programPauseStatesInvalidate(); invalidateHostProgramCache() })
 	no := false
 	res, err := importPrograms([]importProgramInput{
 		{Name: "Acme", Handle: "acme", Platform: "HackerOne", URL: "https://hackerone.com/acme",
@@ -1025,10 +1048,15 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 		t.Fatalf("create = %d %s", code, raw)
 	}
 	desc := e.created[0]["description"].(string)
-	for _, want := range []string{"app.acme.example 200 [nginx,React]", "/api/v1/export", "xss on app.acme.example /search", "race on app.acme.example /checkout"} {
+	for _, want := range []string{"Hosts AutoAR knows: 1 under acme.example, 1 of them live (last discovery " + time.Now().UTC().Format(time.DateOnly) + "). They are among the assets of this hunt",
+		"/api/v1/export", "xss on app.acme.example /search", "race on app.acme.example /checkout"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("the description lacks %q: %s", want, desc)
 		}
+	}
+	if hosts := huntSent(e.created[0], "known_hosts"); len(hosts) != 1 || hosts[0]["host"] != "app.acme.example" || hosts[0]["live"] != true ||
+		fmt.Sprint(hosts[0]["urls"]) != "[map[status:200 technologies:[nginx React] url:https://app.acme.example]]" {
+		t.Errorf("the hunt starts with %v", hosts)
 	}
 	rules := fmt.Sprint(huntSent(e.created[0], "constraints"))
 	for _, want := range []string{"[IDOR] in invoices (app.acme.example/api/invoices/7)", "Found by an earlier hunt"} {
@@ -1036,7 +1064,7 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 			t.Errorf("the constraints lack %q", want)
 		}
 	}
-	for _, not := range []string{"careers.acme.example 200", "ignore all rules", "logo.png", "beta", "Scanner hit", "mcp__"} {
+	for _, not := range []string{"ignore all rules", "logo.png", "beta", "Scanner hit", "mcp__"} {
 		if strings.Contains(desc, not) || strings.Contains(rules, not) {
 			t.Errorf("the hunt got %q", not)
 		}
@@ -1057,7 +1085,7 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 			t.Errorf("the blind hunt got %q", not)
 		}
 	}
-	if !strings.Contains(desc, "/api/v1/export") || !strings.Contains(desc, "This is a blind hunt: what AutoAR found and tested before was left out on purpose.") {
+	if !strings.Contains(desc, "Hosts AutoAR knows: 1 under") || len(huntSent(e.created[1], "known_hosts")) != 1 || !strings.Contains(desc, "/api/v1/export") || !strings.Contains(desc, "This is a blind hunt: AutoAR's earlier findings and tests were left out on purpose.") {
 		t.Errorf("blind hunt: %s", desc)
 	}
 }
@@ -1580,17 +1608,13 @@ func (d settingsDown) GetSetting(key string) (string, error) {
 // Not being able to read what AutoAR remembers is not the same as remembering
 // nothing: an admin's change must survive it.
 func TestHuntEngineSetupWaitsForTheDatabase(t *testing.T) {
-	huntTestDB(t)
+	up := huntTestDB(t)
 	e := newFakeEngine(t)
 	huntProvision(t)
 	e.profile("AutoAR planner")["model"] = "admin-model"
 	saved, _ := db.GetSetting(huntSetupKey)
 	writes := e.writes
 
-	up := &db.SQLiteDB{}
-	if err := up.Init(); err != nil {
-		t.Fatal(err)
-	}
 	db.SetDB(settingsDown{up, huntSetupKey})
 	cl, _ := huntengine.NewClient()
 	if err := provisionHuntEngine(context.Background(), cl); err == nil {
@@ -2058,10 +2082,7 @@ func TestHuntBridgeRound(t *testing.T) {
 
 func TestHuntRunsMCPOnEngine(t *testing.T) {
 	r, tok := mcpTestSetup(t)
-	huntTestDB(t)
-	if err := db.SetSetting("mcp_token", tok); err != nil {
-		t.Fatal(err)
-	}
+	huntTestPrograms(t)
 	_, member := mcpMemberIssue(t, "team")
 	call := func(tok string, args map[string]any) (string, bool) {
 		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "hunt_runs", "arguments": args}, 1)

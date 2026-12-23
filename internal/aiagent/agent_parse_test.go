@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/brain"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
 // Regression: deepseek-flash replies can carry a valid JSON action followed by
@@ -84,9 +85,7 @@ func TestNativeToolCallIsDecoded(t *testing.T) {
 // The loop asks again on garbage (transiently — the nudge is not saved in
 // the owner's history), runs the tool, and returns the real answer.
 func TestRunRecoversFromGarbageReply(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", t.TempDir()+"/agent.db")
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
 	orig := chatReply
 	t.Cleanup(func() { chatReply = orig })
 	Wire(func(name string, args map[string]any) string { return "finding #12: passwordselfservice.mtn.co.za" })

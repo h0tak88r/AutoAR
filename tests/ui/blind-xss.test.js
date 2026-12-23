@@ -8,10 +8,13 @@ const vm = require('node:vm');
 
 const src = fs.readFileSync(path.resolve(__dirname, '../../internal/api/ui/pages/blind-xss.js'), 'utf8');
 
-async function renderPage(role, reportDetail, hunts) {
-  const view = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+const form = { innerHTML: '' }; // what Edit of the last payload opened
+
+async function renderPage(role, reportDetail, hunts, payload) {
+  const payloads = [{ id: 'p1', name: 'support form', fire_count: 2, paused: false, ...payload }];
+  const edit = payloads.map((p) => ({ dataset: { id: p.id }, addEventListener: (_, click) => click({ stopPropagation() {} }) }));
+  const view = { innerHTML: '', querySelector: () => null, querySelectorAll: (selector) => (selector === '.bxss-edit' ? edit : []) };
   const detail = { style: {}, innerHTML: '' };
-  const payloads = [{ id: 'p1', name: 'support form', fire_count: 2, paused: false }];
   const reports = [{ id: 'r1', payload_id: 'p1', uri: 'https://app.example.com/x" onmouseover="alert(1)', created_at: 1765760400 }];
   const escFn = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const window = {
@@ -27,7 +30,7 @@ async function renderPage(role, reportDetail, hunts) {
     showToast() {},
   };
   const document = {
-    getElementById: (id) => (id === 'view-blind-xss' ? view : id === 'bxss-report-detail' ? detail : null),
+    getElementById: (id) => ({ 'view-blind-xss': view, 'bxss-report-detail': detail, 'bxss-modal-overlay': { style: {} }, 'bxss-modal': form })[id] || null,
   };
   vm.runInNewContext(src, { window, document, location: { origin: 'https://asm.example.com' }, console, setTimeout, esc: escFn });
   await window.loadBlindXSSPage();
@@ -71,4 +74,11 @@ test('what arrived for a hunt is listed with a link to it, own tests marked', as
   assert.equal(html.split('>Own test<').length - 1, 1, 'only the address nobody else opened');
   assert.ok(html.includes('3+ hits') && html.includes('1 hit<'));
   assert.ok((await renderPage('member')).includes('Nothing has arrived for a hunt yet.'));
+});
+
+test('what somebody typed into a payload stays text in the form that edits it', async () => {
+  const typed = '"></textarea><img src=x onerror=alert(1)>';
+  await renderPage('admin', undefined, undefined, { id: typed, allow_origins: ['https://a.example', typed], deny_origins: [typed], dedup_on: ['uri', typed] });
+  assert.ok(form.innerHTML.includes('https://a.example\n&quot;&gt;&lt;/textarea&gt;'), 'the form was not opened');
+  assert.ok(!form.innerHTML.includes('<img'), form.innerHTML);
 });

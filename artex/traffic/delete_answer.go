@@ -72,6 +72,8 @@ func spell(s string) string {
 	switch s {
 	case "invite":
 		return "invitation"
+	case "org", "organisation":
+		return "organization"
 	case "register", "registration", "signup", "account", "me", "people":
 		return "user"
 	}
@@ -187,6 +189,14 @@ func primaryID(m map[string]any, kind string) string {
 		}
 	}
 	for k, v := range m {
+		if c, _ := v.(map[string]any); (isWrapper(k) || kind != "" && kindOf(k) == kind) && c != nil && primaryID(c, kind) != "" {
+			return "" // {"identifier":"req-1","ticket":{"id":31}} is about the ticket
+		}
+	}
+	if s := scalarString(m["identifier"]); s != "" {
+		return s
+	}
+	for k, v := range m {
 		if own, ok := idKind(k); ok && own != "" && (own == kind || own == "user" && isMembership(kind)) && k != own {
 			if s := scalarString(v); s != "" {
 				return s
@@ -200,7 +210,7 @@ func primaryID(m map[string]any, kind string) string {
 // name "42" of an object with the id 41.
 func idValues(m map[string]any, id string) []string {
 	out := []string{id}
-	for i, k := range []string{"id", "_id", "uuid", "guid", "slug", "key", "code", "token", "username", "name"} {
+	for i, k := range []string{"id", "_id", "uuid", "guid", "identifier", "slug", "key", "code", "token", "username", "name"} {
 		if s := scalarString(m[k]); s != "" && !slices.Contains(out, s) && (i < 4 || formOf(s) == "" || formOf(s) != formOf(id)) {
 			out = append(out, s)
 		}
@@ -218,11 +228,12 @@ type exchange struct {
 	last     string   // the last word of the path as it was sent
 	coll     string   // the collection it is about, and the path in front of that
 	rest     []string
-	odd      bool // the path can be read in more than one way
-	tenants  []string
+	odd      bool    // the path can be read in more than one way
+	tenants  []param // the workspaces the request says it works in
 	form     []param
 	doc      any
 	file     bool    // the body is neither JSON nor a form
+	text     string  // that body, when it is not long: YAML
 	sent     []param // every value of the request
 	graph    *graphDoc
 	deletes  []deletion
@@ -237,6 +248,9 @@ func (x *exchange) read(header http.Header, body []byte, answer any, location st
 	x.answer = answer
 	x.form, x.doc = readBody(header.Get("Content-Type"), body)
 	x.file = len(body) > 0 && x.doc == nil && !(strings.Contains(header.Get("Content-Type"), "form") && bytes.ContainsRune(body, '='))
+	if x.file && len(body) < 64<<10 {
+		x.text = string(body)
+	}
 	query := pairs(x.url.RawQuery)
 	x.sent = slices.Concat(query, x.form, scalars(x.doc, "", 0))
 	segs, odd := segments(x.url)
@@ -244,13 +258,15 @@ func (x *exchange) read(header http.Header, body []byte, answer any, location st
 	if len(segs) > 0 {
 		x.last = segs[len(segs)-1]
 	}
-	x.tenants = tenantsOf(header)
 	x.graph = readGraph(x.doc, x.form, query)
 	if x.graph != nil {
 		for _, c := range x.graph.calls {
 			x.sent = append(x.sent, c.args...)
 		}
 	}
+	// In a body, org or project_id mostly is what the thing gets: only a deletion reads it as a place.
+	inBody := slices.DeleteFunc(placesOf(x.sent), func(p param) bool { return !strings.Contains(plainKey(p.key), "identifier") })
+	x.tenants = slices.Concat(tenantsOf(header), placesOf(query), inBody)
 	x.deletes = x.findDeletes(header, body)
 	x.coll, x.rest = x.collection()
 	if l, err := x.url.Parse(location); err == nil && location != "" && strings.EqualFold(l.Hostname(), x.url.Hostname()) {
@@ -262,7 +278,27 @@ func (x *exchange) read(header http.Header, body []byte, answer any, location st
 func (x *exchange) writes() bool { return !isRead(x.method) }
 
 func (x *exchange) sends(v string) bool {
-	return slices.ContainsFunc(x.sent, func(p param) bool { return p.value == v })
+	return slices.ContainsFunc(x.sent, func(p param) bool { return p.value == v }) || v != "" && strings.Contains(x.text, v)
+}
+
+// thereRe finds what an answer says when the thing was there already: {"result":"updated"},
+// {"version":7}, {"created":false}, {"code":"409"}, {"message":"it already exists"}.
+var thereRe = regexp.MustCompile(`(?i)^(?:created|isnew|success|ok)=false$|^(?:exist|duplicate|updated|overwritten)\w*=true$|^(?:version|revision)=(?:[2-9]|\d\d)|` +
+	`^(?:last)?(?:updated|modified)(?:at|on|date|time)=.|^(?:result|action|operation)=(?:updated|unchanged|replaced|noop)|` +
+	`^(?:status|\w*code|error\w*|message|msg|reason|result)=(?:[45]\d\d$|.*(?:already|exist|duplicate|taken|in use|conflict|fail|error))`)
+
+func (x *exchange) saysThere() bool {
+	return slices.ContainsFunc(scalars(x.answer, "", 0), func(p param) bool { return thereRe.MatchString(plainKey(p.key) + "=" + p.value) })
+}
+
+var freeRe = regexp.MustCompile(`(?i)^(?:is)?(?:available|unique|free)=true$|^(?:exists|taken|used)=false$`)
+
+// saysFree reports the answer to the question whether a name is free. It repeats the
+// name, and shows nothing that is there.
+func (x *exchange) saysFree() bool {
+	said := scalars(x.answer, "", 0)
+	return slices.ContainsFunc(said, func(p param) bool { return freeRe.MatchString(plainKey(p.key) + "=" + p.value) }) &&
+		!slices.ContainsFunc(said, func(p param) bool { return p.value != "true" && p.value != "false" && !x.sends(p.value) })
 }
 
 // saysNo reports an answer that calls itself an error whatever its status is, and
@@ -403,7 +439,9 @@ func mainObject(v any, kind string) (obj map[string]any, name string) {
 			o, _ := c.(map[string]any)
 			switch {
 			case o == nil:
-			case strings.HasSuffix(kindOf(strings.TrimSuffix(k, "Edge")), kind):
+			case kindOf(k) == kind: // and not the "parentProject" beside the "project"
+				next, found = k, 101
+			case found < 101 && strings.HasSuffix(kindOf(strings.TrimSuffix(k, "Edge")), kind):
 				next, found = k, 100
 			case found < 100 && isWrapper(k):
 				next, found = k, 99

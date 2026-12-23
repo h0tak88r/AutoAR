@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/version"
 )
 
@@ -121,6 +122,39 @@ func openapiSpecHandler(c *gin.Context) {
 					},
 				},
 			},
+			"/api/assets": gin.H{
+				"get": gin.H{
+					"summary": "One page of a list of the Assets page",
+					"parameters": []gin.H{
+						{"name": "tab", "in": "query", "required": true, "schema": gin.H{"type": "string", "enum": db.AssetTabs}},
+						{"name": "q", "in": "query", "description": "e.g. tech=nginx AND status==200", "schema": gin.H{"type": "string"}},
+						{"name": "live", "in": "query", "description": "1 = only live hosts", "schema": gin.H{"type": "string"}},
+						{"name": "page", "in": "query", "schema": gin.H{"type": "integer"}},
+						{"name": "size", "in": "query", "schema": gin.H{"type": "integer", "enum": []int{25, 50, 100, 200}}},
+					},
+					"responses": gin.H{
+						"200": gin.H{"description": "The rows and the exact total"},
+						"400": gin.H{"description": "The search cannot be read; at is the place of the mistake"},
+					},
+				},
+			},
+			"/api/assets/counts": gin.H{
+				"get": gin.H{
+					"summary":   "The size of every list of the Assets page",
+					"responses": gin.H{"200": gin.H{"description": "One number per list and the total"}},
+				},
+			},
+			"/api/assets/export": gin.H{
+				"get": gin.H{
+					"summary": "Everything a search finds, one name per line",
+					"parameters": []gin.H{
+						{"name": "tab", "in": "query", "required": true, "schema": gin.H{"type": "string", "enum": db.AssetTabs}},
+						{"name": "q", "in": "query", "schema": gin.H{"type": "string"}},
+						{"name": "live", "in": "query", "schema": gin.H{"type": "string"}},
+					},
+					"responses": gin.H{"200": gin.H{"description": "Plain text"}},
+				},
+			},
 			"/api/dashboard/stats": gin.H{
 				"get": gin.H{
 					"summary":   "Dashboard statistics",
@@ -128,10 +162,6 @@ func openapiSpecHandler(c *gin.Context) {
 				},
 			},
 			"/api/domains": gin.H{
-				"get": gin.H{
-					"summary":   "List domains",
-					"responses": gin.H{"200": gin.H{"description": "Domain list"}},
-				},
 				"post": gin.H{
 					"summary": "Add domain",
 					"requestBody": gin.H{
@@ -155,25 +185,6 @@ func openapiSpecHandler(c *gin.Context) {
 						{"name": "domain", "in": "path", "required": true, "schema": gin.H{"type": "string"}},
 					},
 					"responses": gin.H{"200": gin.H{"description": "Domain deleted"}},
-				},
-			},
-			"/api/domains/{domain}/subdomains": gin.H{
-				"get": gin.H{
-					"summary": "List subdomains for domain",
-					"parameters": []gin.H{
-						{"name": "domain", "in": "path", "required": true, "schema": gin.H{"type": "string"}},
-					},
-					"responses": gin.H{"200": gin.H{"description": "Subdomain list"}},
-				},
-			},
-			"/api/subdomains": gin.H{
-				"get": gin.H{
-					"summary": "All subdomains (paginated)",
-					"parameters": []gin.H{
-						{"name": "page", "in": "query", "schema": gin.H{"type": "integer"}},
-						{"name": "per_page", "in": "query", "schema": gin.H{"type": "integer"}},
-					},
-					"responses": gin.H{"200": gin.H{"description": "Paginated subdomains"}},
 				},
 			},
 			"/api/scans": gin.H{
@@ -213,6 +224,12 @@ func openapiSpecHandler(c *gin.Context) {
 				"get": gin.H{
 					"summary":   "Runtime resource limits",
 					"responses": gin.H{"200": gin.H{"description": "Current system limits"}},
+				},
+			},
+			"/api/system/heap": gin.H{
+				"get": gin.H{
+					"summary":   "Memory profile of the API process (admin only), for go tool pprof",
+					"responses": gin.H{"200": gin.H{"description": "pprof heap profile, gzip-compressed"}},
 				},
 			},
 			"/scan/domain_run": gin.H{

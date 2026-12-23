@@ -89,51 +89,12 @@ var cveSchema = []string{
 	`CREATE INDEX IF NOT EXISTS idx_cves_poc ON cves(poc_published)`,
 }
 
-var (
-	cveReadyOn   DB
-	cveReadyOnce bool
-)
+var cveReady lazyTables
 
 func cveDB() (triageConn, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	if !cveReadyOnce || cveReadyOn != dbInstance {
-		var c triageConn
-		switch d := dbInstance.(type) {
-		case *PostgresDB:
-			c = pgTriage{p: d}
-		case *SQLiteDB:
-			c = sqliteTriage{s: d}
-		default:
-			return nil, errors.New("cves: unsupported backend")
-		}
-		for _, q := range cveSchema {
-			if err := c.exec(q); err != nil {
-				return nil, fmt.Errorf("cves schema: %w", err)
-			}
-		}
-		// CREATE IF NOT EXISTS does not extend a pre-existing table; duplicate
-		// errors on new installs are expected. SQLite says "duplicate column",
-		// Postgres says "already exists" — both wordings mean the column is
-		// there, so neither may fail the boot.
-		for _, col := range []string{"label", "run_mark"} {
-			if err := c.exec(`ALTER TABLE cves ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
-				low := strings.ToLower(err.Error())
-				if !strings.Contains(low, "duplicate column") && !strings.Contains(low, "already exists") {
-					return nil, errors.New("cves " + col + " migration: " + err.Error())
-				}
-			}
-		}
-		cveReadyOn, cveReadyOnce = dbInstance, true
-	}
-	switch d := dbInstance.(type) {
-	case *PostgresDB:
-		return pgTriage{p: d}, nil
-	case *SQLiteDB:
-		return sqliteTriage{s: d}, nil
-	}
-	return nil, errors.New("cves: unsupported backend")
+	return cveReady.open("cves", cveSchema, func(c triageConn) error {
+		return addColumns(c, "cves", `label TEXT NOT NULL DEFAULT ''`, `run_mark TEXT NOT NULL DEFAULT ''`)
+	})
 }
 
 // UpsertCVE refreshes a row from radar data. Descriptive fields overwrite;
@@ -459,13 +420,14 @@ type DiscoveredSubdomain struct {
 	IsLive    bool   `json:"is_live"`
 	HTTPSURL  string `json:"https_url,omitempty"`
 	HTTPURL   string `json:"http_url,omitempty"`
-	CreatedAt int64  `json:"created_at"` // unix seconds
+	CreatedAt int64  `json:"created_at"`       // unix seconds
+	Source    string `json:"source,omitempty"` // "hunt": a hunt found it
 }
 
 // ListRecentlyDiscoveredSubdomains returns the newest subdomains (by
 // first-seen created_at) within the last `hours`, newest first.
 func ListRecentlyDiscoveredSubdomains(limit, hours int) ([]*DiscoveredSubdomain, error) {
-	c, err := cveDB() // shared dual-backend conn; only needs exec/query
+	c, err := cveDB()
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +439,7 @@ func ListRecentlyDiscoveredSubdomains(limit, hours int) ([]*DiscoveredSubdomain,
 		var a DiscoveredSubdomain
 		var live int
 		var created string
-		if err := r.Scan(&a.Subdomain, &a.Domain, &live, &a.HTTPSURL, &a.HTTPURL, &created); err != nil {
+		if err := r.Scan(&a.Subdomain, &a.Domain, &live, &a.HTTPSURL, &a.HTTPURL, &created, &a.Source); err != nil {
 			return err
 		}
 		a.IsLive = live != 0
@@ -490,23 +452,11 @@ func ListRecentlyDiscoveredSubdomains(limit, hours int) ([]*DiscoveredSubdomain,
 		out = append(out, &a)
 		return nil
 	}
-	// Dialect split: SQLite and Postgres spell "created in the last N hours"
-	// differently; everything else is portable.
-	if _, isPG := dbInstance.(*PostgresDB); isPG {
-		// is_live is BOOLEAN on Postgres; return 0/1 so both backends scan
-		// into the same int.
-		err = c.query(`SELECT s.subdomain, COALESCE(d.domain, ''), CASE WHEN COALESCE(s.is_live, false) THEN 1 ELSE 0 END,
-			COALESCE(s.https_url, ''), COALESCE(s.http_url, ''), to_char(s.created_at, 'YYYY-MM-DD HH24:MI:SS')
+	err = c.query(`SELECT s.subdomain, COALESCE(d.domain, ''), CASE WHEN COALESCE(s.is_live, false) THEN 1 ELSE 0 END,
+			COALESCE(s.https_url, ''), COALESCE(s.http_url, ''), to_char(s.created_at, 'YYYY-MM-DD HH24:MI:SS'), s.source
 			FROM subdomains s LEFT JOIN domains d ON s.domain_id = d.id
 			WHERE s.created_at > now() - make_interval(hours => ?)
 			ORDER BY s.created_at DESC LIMIT ?`, scanRow, hours, limit)
-	} else {
-		err = c.query(`SELECT s.subdomain, COALESCE(d.domain, ''), COALESCE(s.is_live, 0),
-			COALESCE(s.https_url, ''), COALESCE(s.http_url, ''), strftime('%Y-%m-%d %H:%M:%S', s.created_at)
-			FROM subdomains s LEFT JOIN domains d ON s.domain_id = d.id
-			WHERE s.created_at > datetime('now', ?)
-			ORDER BY s.created_at DESC LIMIT ?`, scanRow, fmt.Sprintf("-%d hours", hours), limit)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -518,7 +468,7 @@ func ListRecentlyDiscoveredSubdomains(limit, hours int) ([]*DiscoveredSubdomain,
 // PoC-runner's target selector: only hosts that look like the affected product
 // get the PoC.
 func FilterLiveHosts(pattern string, limit int) ([]map[string]string, int, error) {
-	c, pg, err := fingerprintDB()
+	c, err := fingerprintDB()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -530,7 +480,7 @@ func FilterLiveHosts(pattern string, limit int) ([]map[string]string, int, error
 		return nil, 0, fmt.Errorf("pattern is required (tech, title or url substring, e.g. joomla, splunk, /com_os_cck)")
 	}
 	like := "%" + pattern + "%"
-	where := liveCond(pg) + ` AND (LOWER(COALESCE(techs,'')) LIKE ? OR LOWER(fp_title) LIKE ? OR LOWER(fp_server) LIKE ?
+	where := liveCond + ` AND (LOWER(COALESCE(techs,'')) LIKE ? OR LOWER(fp_title) LIKE ? OR LOWER(fp_server) LIKE ?
 		OR LOWER(COALESCE(https_url,'')) LIKE ? OR LOWER(COALESCE(http_url,'')) LIKE ?)`
 	args := []any{like, like, like, like, like}
 	total := 0

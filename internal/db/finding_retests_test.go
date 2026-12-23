@@ -9,7 +9,7 @@ import (
 // finding's reproduction_count accrues each run's reproduced count, and the
 // history reads newest-first.
 func TestFindingRetestRecords(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	const origEvidence = `{"request":"GET /x HTTP/1.1","response":"HTTP/1.1 200 OK","extracted":["needle"]}`
 	f := &Finding{Title: "IDOR", Severity: "high", Status: "validated", Evidence: origEvidence}
 	if err := CreateFinding(f); err != nil {
@@ -58,7 +58,7 @@ func TestFindingRetestRecords(t *testing.T) {
 
 // SaveFindingRetest rejects malformed records.
 func TestFindingRetestValidation(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	f := &Finding{Title: "x", Evidence: `{"request":"GET /"}`}
 	if err := CreateFinding(f); err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestCheckPoCGate(t *testing.T) {
 
 // A fixed finding is hidden from the default view and labeled not_reportable.
 func TestFixedStatusClosedAndStage(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 	f := &Finding{Title: "patched bug", Severity: "high", Status: "discovered", Evidence: `{"request":"GET /"}`}
 	if err := CreateFinding(f); err != nil {
 		t.Fatal(err)

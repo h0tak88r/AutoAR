@@ -139,7 +139,7 @@ func TestMCPBinaryReconAdvertisedAndRouted(t *testing.T) {
 		t.Error("binary_recon should be member-allowed")
 	}
 	// Dispatch through mcpCallTool (admin path) to prove the tail routing works.
-	// mcpTestSetup points db at a temp sqlite file so the db.Init() inside
+	// mcpTestSetup points db at a database of its own so the db.Init() inside
 	// mcpCallToolRole does not fall back to a (missing) Postgres.
 	mcpTestSetup(t)
 	path := writeMiniELF(t)

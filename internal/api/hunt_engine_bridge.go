@@ -300,8 +300,8 @@ const (
 
 var huntBridgeOnce sync.Once
 
-// StartHuntEngineBridge keeps the engine configured and copies its findings and coverage
-// into AutoAR.
+// StartHuntEngineBridge keeps the engine configured, copies its findings, coverage and
+// assets into AutoAR, and tells running hunts of new hosts.
 func StartHuntEngineBridge() {
 	huntBridgeOnce.Do(func() {
 		go func() {
@@ -322,6 +322,8 @@ type huntBridge struct {
 	print   string // settings the last setup used
 	setupAt time.Time
 	syncAt  time.Time
+	hostsAt time.Time
+	given   map[int64]map[string]uint64 // by running hunt and host, what the hunt was told of it
 	lastErr string
 }
 
@@ -378,6 +380,17 @@ func (b *huntBridge) round(now time.Time) {
 		}
 		if err := syncHuntUpdates(ctx, cl); err != nil {
 			b.report("coverage", err)
+		}
+		if err := syncHuntAssets(ctx, cl); err != nil {
+			b.report("assets", err)
+		}
+		cancel()
+	}
+	if now.Sub(b.hostsAt) >= huntHostsEvery {
+		b.hostsAt = now
+		ctx, cancel := context.WithTimeout(context.Background(), huntSyncTimeout)
+		if err := b.giveHosts(ctx, cl); err != nil {
+			b.report("known hosts", err)
 		}
 		cancel()
 	}

@@ -15,9 +15,10 @@ var findingSorts = map[string]string{
 	"title":    `LOWER(f.title)`,
 	"host":     `NULLIF(LOWER(f.host), '')`,
 	"severity": `CASE ` + findingSeverityExpr + ` WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 WHEN 'info' THEN 1 END`,
-	"status":   `CASE (` + findingStageExpr() + `) WHEN 'not_reviewed' THEN 1 WHEN 'reportable' THEN 2 WHEN 'reported' THEN 3 ELSE 4 END`,
+	"status":   `CASE (` + findingBugStatusExpr + `) WHEN 'pending' THEN 1 WHEN 'confirmed' THEN 2 WHEN 'false_positive' THEN 3 WHEN 'ignored' THEN 4 ELSE 5 END`,
 	"program":  `NULLIF(LOWER(f.program), '')`,
-	"report":   `NULLIF(LOWER(f.report_ref), '')`,
+	"report":   `CASE (` + findingReportStateExpr + `) WHEN 'none' THEN 1 WHEN 'ready' THEN 0 WHEN 'submitted' THEN 2 WHEN 'accepted' THEN 3 WHEN 'rejected' THEN 4 ELSE 5 END`,
+	"finder":   `NULLIF(LOWER(CASE WHEN f.module = 'hunt' THEN f.hunt_name ELSE f.module END), '')`,
 	"added":    `NULLIF(f.first_seen, 0)`,
 }
 

@@ -219,11 +219,12 @@ func searchable(file []byte) bool {
 // keyMask hides typed keys.
 type keyMask struct {
 	own   typedkey.Own
+	hides []string          // the keys in every form
 	lines *strings.Replacer // the lines keys were typed in
-	weak  *strings.Replacer // the keys of those lines, for the text behind nearKey
+	weak  *hider            // the keys of those lines, for the text behind nearKey
 	words map[string]bool   // the words among them
-	signs *strings.Replacer // and the rest: person does not hold the key per, x=a+b holds a+b
-	keys  *strings.Replacer // the other keys, and long ones
+	signs *hider            // and the rest: person does not hold the key per, x=a+b holds a+b
+	keys  *hider            // the other keys, and long ones
 }
 
 // nearKey is what a key is expected behind: the name of one, or a sign-in.
@@ -242,12 +243,14 @@ func newKeyMask(keys []typedkey.Key, own typedkey.Own) *keyMask {
 	if len(keys) == 0 {
 		return nil
 	}
-	var strong, weak []string
+	var strong, weak, all []string
 	shown := map[string]string{} // what a line up to and with a key becomes
 	keys = slices.Clone(keys)
 	slices.SortStableFunc(keys, func(a, b typedkey.Key) int { return cmp.Compare(len(a.Line), len(b.Line)) })
 	for _, k := range keys {
-		if forms := secretForms("", k.Value); k.Line == "" || len(k.Value) > maxWeak {
+		forms := secretForms("", k.Value)
+		all = append(all, forms...)
+		if k.Line == "" || len(k.Value) > maxWeak {
 			strong = append(strong, forms...)
 		} else if !own.Ordinary(k.Value) { // texts about keys are full of ARTEX's words
 			weak = append(weak, forms...)
@@ -276,19 +279,49 @@ func newKeyMask(keys []typedkey.Key, own typedkey.Own) *keyMask {
 		words[k] = aWord.FindString(k) == k
 		return words[k]
 	})
-	return &keyMask{own: own, lines: longestFirst(lines), weak: hiding(weak), words: words, signs: hiding(signs), keys: hiding(strong)}
+	return &keyMask{own: own, hides: all, lines: longestFirst(lines), weak: hiding(weak), words: words, signs: hiding(signs), keys: hiding(strong)}
 }
 
-// hiding returns what replaces secrets with secretMask.
-func hiding(secrets []string) *strings.Replacer {
-	becomes := map[string]string{}
+// hider replaces secrets with secretMask, by their first letter. Secrets that run into each
+// other become one: with a password of their own that ends in the first letter of another, a
+// member would read the rest of it.
+type hider [256][]string
+
+func hiding(secrets []string) *hider {
+	var h hider
 	for _, s := range secrets {
-		becomes[s] = secretMask
+		if s != "" && !slices.Contains(h[s[0]], s) {
+			h[s[0]] = append(h[s[0]], s)
+		}
 	}
-	return longestFirst(becomes)
+	for _, same := range h {
+		slices.SortFunc(same, func(a, b string) int { return len(b) - len(a) })
+	}
+	return &h
 }
 
-// longestFirst replaces the longest text first: one password can begin with another.
+func (h *hider) Replace(text string) string {
+	var b strings.Builder
+	end := 0 // of the last secret
+	for i := range len(text) {
+		for _, s := range h[text[i]] { // the longest first
+			if !strings.HasPrefix(text[i:], s) {
+				continue
+			}
+			if i >= end {
+				b.WriteString(text[end:i] + secretMask)
+			}
+			end = max(end, i+len(s))
+			break
+		}
+	}
+	if end == 0 {
+		return text
+	}
+	return b.String() + text[end:]
+}
+
+// longestFirst replaces the longest text first: one line can begin with another.
 func longestFirst(becomes map[string]string) *strings.Replacer {
 	texts := make([]string, 0, len(becomes))
 	for text := range becomes {

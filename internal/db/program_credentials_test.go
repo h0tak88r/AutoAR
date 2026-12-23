@@ -3,7 +3,7 @@ package db
 import "testing"
 
 func TestProgramCredentialsRoundTrip(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 
 	// Insert needs platform + slug.
 	if _, err := UpsertProgramCredential(ProgramCredential{Platform: "", ProgramSlug: "x"}); err == nil {
@@ -76,7 +76,7 @@ func TestProgramCredentialsRoundTrip(t *testing.T) {
 }
 
 func TestCredentialWatch(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 
 	if err := SetCredentialWatch("ywh", "acme", true); err != nil {
 		t.Fatalf("SetCredentialWatch on: %v", err)

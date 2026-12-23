@@ -5,14 +5,8 @@ import (
 	"testing"
 )
 
-func capturedTrafficSetup(t *testing.T) {
-	t.Helper()
-	capturedTrafficReadyOn = nil
-	huntStoreSQLite(t)
-}
-
 func TestCapturedTrafficRoundTrip(t *testing.T) {
-	capturedTrafficSetup(t)
+	testDB(t)
 
 	in := CapturedExchange{
 		Source: "proxy", Method: "post", URL: "https://app.target.test/api/login", Host: "",
@@ -52,7 +46,7 @@ func TestCapturedTrafficRoundTrip(t *testing.T) {
 }
 
 func TestCapturedTrafficListFilterAndLink(t *testing.T) {
-	capturedTrafficSetup(t)
+	testDB(t)
 
 	for _, u := range []string{
 		"https://a.target.test/1", "https://b.target.test/2", "https://other.example/3",
@@ -91,7 +85,7 @@ func TestCapturedTrafficListFilterAndLink(t *testing.T) {
 }
 
 func TestCapturedTrafficClampsBody(t *testing.T) {
-	capturedTrafficSetup(t)
+	testDB(t)
 
 	big := strings.Repeat("x", capturedBodyMax+500)
 	id, err := AddCapturedExchange(CapturedExchange{Method: "GET", URL: "https://c.target.test/", RespBody: big})

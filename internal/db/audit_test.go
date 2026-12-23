@@ -1,22 +1,11 @@
 package db
 
 import (
-	"path/filepath"
 	"testing"
 )
 
 func TestAuditEventRoundTrip(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "audit.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
-
-	s := &SQLiteDB{}
-	if err := s.Init(); err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if err := s.InitSchema(); err != nil {
-		t.Fatalf("InitSchema: %v", err)
-	}
+	s := testDB(t)
 
 	if err := s.InsertAuditEvent(AuditEvent{Actor: "alice", Action: "scan.launch", Target: "example.com", Detail: "nuclei", IP: "1.2.3.4"}); err != nil {
 		t.Fatalf("insert1: %v", err)

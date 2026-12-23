@@ -3,7 +3,7 @@ package db
 import "testing"
 
 func TestH1WebSessionRoundTrip(t *testing.T) {
-	findingsTestDB(t)
+	testDB(t)
 
 	if err := SetH1WebSession(0, "c", "x", ""); err == nil {
 		t.Fatal("account_id 0 should be rejected")

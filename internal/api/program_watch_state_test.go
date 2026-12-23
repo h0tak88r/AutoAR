@@ -2,32 +2,23 @@ package api
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
 
-// setupWatchTestDB points the DB layer at a throwaway SQLite file and swaps
-// the Discord sender for a recorder.
+// setupWatchTestDB opens a database of its own for t, swaps the Discord sender for a
+// recorder and leaves the scope autopilot's events unplanned.
 func setupWatchTestDB(t *testing.T) *[]string {
 	t.Helper()
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "watch_test.db"))
-	t.Setenv("AUTOAR_SILENT", "true")
+	dbtest.Open(t)
+	holdAutopilotPlanner(t)
 	t.Setenv("MONITOR_WEBHOOK_URL", "http://127.0.0.1:9/unused")
 	t.Setenv("PROGRAM_MONITOR", "")
 	t.Setenv("PROGRAM_MONITOR_PLATFORMS", "")
 	t.Setenv("PROGRAM_WATCH_ASSET_TOUCH", "")
-	db.SetDB(nil)
-	if err := db.Init(); err != nil {
-		t.Fatalf("db.Init: %v", err)
-	}
-	if err := db.InitSchema(); err != nil {
-		t.Fatalf("db.InitSchema: %v", err)
-	}
 	var sent []string
 	prevSend, prevIntro := programWatchSend, programWatchIntroSent
 	programWatchSend = func(msg string) error { sent = append(sent, msg); return nil }
@@ -36,7 +27,6 @@ func setupWatchTestDB(t *testing.T) *[]string {
 	t.Cleanup(func() {
 		programWatchSend, programWatchIntroSent = prevSend, prevIntro
 		programPauseStatesInvalidate()
-		db.SetDB(nil)
 	})
 	return &sent
 }

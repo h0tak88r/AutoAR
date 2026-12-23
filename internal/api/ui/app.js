@@ -140,10 +140,6 @@ async function deleteScansNoFindings() {
   return callPageMethod('ScanActionsPage', 'deleteScansNoFindings');
 }
 
-async function deleteDomainRecord(domain) {
-  return callPageMethod('DomainActionsPage', 'deleteDomainRecord', [domain]);
-}
-
 async function pauseScan(scanID) {
   return callPageMethod('ScanActionsPage', 'pauseScan', [scanID]);
 }
@@ -176,18 +172,6 @@ async function startDashboard() {
 
 async function loadStats() {
   return callPageMethod('DashboardDataPage', 'loadStats');
-}
-
-async function loadDomains() {
-  return callPageMethod('DashboardDataPage', 'loadDomains');
-}
-
-async function loadSubdomains(page = 1, search = '') {
-  return callPageMethod('DashboardDataPage', 'loadSubdomains', [page, search]);
-}
-
-async function copyAllSubdomainsMatching() {
-  return callPageMethod('DomainsPage', 'copyAllSubdomainsMatching');
 }
 
 async function loadScans() {
@@ -238,10 +222,6 @@ function r2PrefixesForScan(target, scanType, scanId) {
 /** Jump to R2 view and open the first prefix that has objects for this scan type + target. */
 async function browseR2ForScan(target, scanType, scanId) {
   return callPageMethod('DomainR2ActionsPage', 'browseR2ForScan', [target, scanType, scanId]);
-}
-
-async function loadDomainSubdomains(domain) {
-  return callPageMethod('DomainR2ActionsPage', 'loadDomainSubdomains', [domain]);
 }
 
 // ── Polling ───────────────────────────────────────────────────────────────────
@@ -487,19 +467,6 @@ function scheduleScanDetailRefresh(scanId, ms) {
 function refreshScanDetailIfRunning(scanId) {
   return callPageMethod('ScanDetailPage', 'doScanDetailRefresh', [scanId]);
 }
-function renderDomainGrid() {
-  return callPageMethod('DomainsPage', 'renderDomainGrid');
-}
-function renderSubdomainView(domain) {
-  return callPageMethod('DomainsPage', 'renderSubdomainView', [domain]);
-}
-function renderSubdomainsPage() {
-  return callPageMethod('DomainsPage', 'renderSubdomainsPage');
-}
-function backToDomains() {
-  return callPageMethod('DomainsPage', 'backToDomains');
-}
-
 
 function syncMonitorUrlPatternVisibility() {
   return callPageMethod('MonitorPage', 'syncMonitorUrlPatternVisibility');

@@ -183,7 +183,7 @@ func TestStagedTemplateRevs(t *testing.T) {
 // A scan a restart cut off: the startup reconcile marks it failed, the
 // resume flips it back to running under the same id and it completes.
 func TestResumeAfterRestart(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	now := time.Now()
 	for _, r := range []*db.ScanRecord{
 		{ScanID: "rs-old", ScanType: "domain_run", Target: "dflow.net", Status: "running", StartedAt: now.Add(-2 * time.Hour), LastUpdate: now, Command: "inprocess:domain_run target=dflow.net"},

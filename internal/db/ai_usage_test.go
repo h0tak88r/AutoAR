@@ -2,44 +2,12 @@ package db
 
 import (
 	"math"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
 
-func TestAIUsageSQLite(t *testing.T) {
-	t.Setenv("DB_TYPE", "sqlite")
-	t.Setenv("DB_HOST", filepath.Join(t.TempDir(), "usage.db"))
-	aiUsageContract(t)
-}
-
-// Postgres is what prod runs: SUM(bigint) is numeric there and GROUP BY
-// expressions must match exactly, so the same contract runs against a real
-// server when AUTOAR_TEST_PG_URL is set.
-func TestAIUsagePostgres(t *testing.T) {
-	url := os.Getenv("AUTOAR_TEST_PG_URL")
-	if url == "" {
-		t.Skip("AUTOAR_TEST_PG_URL not set")
-	}
-	t.Setenv("DB_TYPE", "postgresql")
-	t.Setenv("DB_HOST", url)
-	aiUsageContract(t)
-	if c, err := aiUsageDB(); err == nil {
-		_ = c.exec(`DROP TABLE IF EXISTS ai_usage`)
-	}
-}
-
-func aiUsageContract(t *testing.T) {
-	t.Helper()
-	t.Setenv("AUTOAR_SILENT", "true")
-	SetDB(nil)
-	t.Cleanup(func() { SetDB(nil) })
-	if c, err := aiUsageDB(); err == nil {
-		_ = c.exec(`DELETE FROM ai_usage`)
-	} else {
-		t.Fatalf("db: %v", err)
-	}
+func TestAIUsage(t *testing.T) {
+	testDB(t)
 	tz := int64(3 * 3600) // Cairo summer
 	now := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	rows := []AIUsageRow{

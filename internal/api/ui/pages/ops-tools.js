@@ -111,6 +111,19 @@
  }
  }
 
+ // showDialog opens a dialog with the focus in its first field, hideDialog gives the focus back.
+ let opener = null;
+ function showDialog(id, field) {
+ opener = document.activeElement;
+ document.getElementById(id).style.display = 'flex';
+ document.getElementById(field).focus();
+ }
+ function hideDialog(id) {
+ document.getElementById(id).style.display = 'none';
+ opener?.focus();
+ opener = null;
+ }
+
  let cnamesPollInterval = null;
 
  async function startCnamesProgressPolling() {
@@ -163,21 +176,11 @@
  const priv = document.getElementById('nuclei-private');
  if (priv) priv.checked = false;
  if (privRow) privRow.style.display = (!window.isAdminUser || window.isAdminUser()) ? 'flex' : 'none';
- document.getElementById('nuclei-modal').style.display = 'flex';
+ showDialog('nuclei-modal', 'nuclei-template-input');
  }
-
- // Hide operator-only controls on tenant instances (called from loadConfig once
- // the tenant flag is known). The button is static in the DOM, so hiding it once
- // persists across SPA view switches.
- function applyTenantUI() {
- const tenant = !!window.state?.config?.tenant;
- const btn = document.getElementById('run-nuclei-btn');
- if (btn) btn.style.display = tenant ? 'none' : '';
- }
- window.applyTenantUI = applyTenantUI;
 
  function closeNucleiModal() {
- document.getElementById('nuclei-modal').style.display = 'none';
+ hideDialog('nuclei-modal');
  }
 
  async function submitNucleiModal() {
@@ -209,11 +212,11 @@
  const n = document.getElementById('discover-name-input');
  if (r) r.value = '';
  if (n) n.value = '';
- document.getElementById('discover-modal').style.display = 'flex';
+ showDialog('discover-modal', 'discover-root-input');
  }
 
  function closeDiscoverModal() {
- document.getElementById('discover-modal').style.display = 'none';
+ hideDialog('discover-modal');
  }
 
  async function submitDiscoverModal() {
@@ -235,11 +238,11 @@
 
  function promptImportSubdomains() {
  document.getElementById('subdomain-import-input').value = '';
- document.getElementById('subdomain-import-modal').style.display = 'flex';
+ showDialog('subdomain-import-modal', 'subdomain-import-input');
  }
 
  function closeImportSubdomainsModal() {
- document.getElementById('subdomain-import-modal').style.display = 'none';
+ hideDialog('subdomain-import-modal');
  }
 
  async function submitImportSubdomains() {
@@ -253,9 +256,7 @@
  closeImportSubdomainsModal();
  if (data.imported > 0) {
  window.showToast('success', 'Imported', `${data.imported} subdomains across ${data.domains} domains` + (data.skipped ? ` (${data.skipped} skipped)` : ''));
- if (typeof window.loadSubdomains === 'function') {
- window.loadSubdomains(1, '');
- }
+ if (window.state.view === 'assets') window.loadAssetsPage();
  } else {
  window.showToast('warning', 'Nothing imported', data.message || 'No valid domains found');
  }
@@ -265,11 +266,11 @@
  }
 
  function promptRootPipeline() {
- document.getElementById('root-pipeline-modal').style.display = 'flex';
+ showDialog('root-pipeline-modal', 'pipeline-template-input');
  }
 
  function closeRootPipelineModal() {
- document.getElementById('root-pipeline-modal').style.display = 'none';
+ hideDialog('root-pipeline-modal');
  }
 
  async function submitRootPipeline() {

@@ -1176,7 +1176,10 @@ func (s *ExplorationStore) NodesPage(f NodeFilter, page, size int) ([]*Node, int
 		}
 		conds = append(conds, "("+strings.Join(ors, " OR ")+")")
 	}
-	where := " WHERE " + strings.Join(conds, " AND ")
+	where, args, err := s.shownNodes(" WHERE "+strings.Join(conds, " AND "), args, f.Query)
+	if err != nil {
+		return nil, 0, err
+	}
 
 	var total int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM exploration_nodes`+where, args...).Scan(&total); err != nil {

@@ -43,7 +43,7 @@ func TestPageBoundsNeverPanics(t *testing.T) {
 }
 
 func TestResultFileEndpointsBoundedReads(t *testing.T) {
-	withTestSQLite(t)
+	withTestDB(t)
 	gin.SetMode(gin.TestMode)
 	const scanID = "bounds-scan"
 	now := time.Now()
