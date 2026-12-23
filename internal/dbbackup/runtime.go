@@ -98,7 +98,7 @@ func (t pgTools) Restore(ctx context.Context, dumpPath string) error {
 
 // NewService builds the production service: the private bucket, the real
 // pg_dump/pg_restore and the live row counts. It fails closed — with no
-// private bucket configured, or one that is the public artifact bucket, there
+// private bucket configured, or the one that served result files, there
 // is no service and therefore no way to upload a dump to the wrong place.
 func NewService(bucket string) (*Service, error) {
 	if err := ValidateBucket(bucket); err != nil {

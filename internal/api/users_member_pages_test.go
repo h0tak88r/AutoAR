@@ -63,7 +63,6 @@ func TestMemberReadsOpenedPages(t *testing.T) {
 		"/api/monitor/changes",
 		"/api/monitor/hunter-targets",
 		"/api/jsmonitor/targets",
-		"/api/r2/files",
 		"/api/programs/assets",
 		"/api/assets/counts",
 		"/api/assets?tab=subdomains",
@@ -121,7 +120,6 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 	for _, rt := range []struct{ method, path string }{
 		{http.MethodPatch, "/api/cves/CVE-2026-1234/run"},
 		{http.MethodGet, "/api/notifications"},
-		{http.MethodPost, "/api/r2/delete"},
 		{http.MethodPost, "/api/tasks/abc/delete"},
 		{http.MethodPost, "/api/tasks/abc/notes/def/delete"},
 		{http.MethodPost, "/api/cve-radar/rereview"},
@@ -245,21 +243,20 @@ func TestMemberTaskHidesPrivateFindings(t *testing.T) {
 	}
 }
 
-// A member's R2 listing hides a private scan's objects (by the scan-id path
-// segment and by the keys the scan indexed) and anything shaped like a
-// database backup.
-func TestMemberR2HidesPrivateScanKeys(t *testing.T) {
+// A member may not name a private scan's files (by the scan-id path segment, by
+// the files the scan lists and by the tree of its host) nor a database backup.
+func TestMemberHiddenFile(t *testing.T) {
 	newMemberPagesEnv(t)
 	if err := db.CreateScan(&db.ScanRecord{ScanID: "scan-private", Target: "secret.example.com", ScanType: "domain_run", Status: "done"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AppendScanArtifact(&db.ScanArtifact{ScanID: "scan-private", FileName: "live.txt", R2Key: "new-results/secret.example.com/live.txt"}); err != nil {
+	if err := db.AppendScanArtifact(&db.ScanArtifact{ScanID: "scan-private", FileName: "live.txt", Key: "new-results/secret.example.com/live.txt"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.SetScanPrivate("scan-private", "adm", true); err != nil {
 		t.Fatal(err)
 	}
-	hidden, err := r2MemberHidden()
+	hidden, err := memberHiddenFile()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,8 +264,8 @@ func TestMemberR2HidesPrivateScanKeys(t *testing.T) {
 		"new-results/scan-private/nuclei.json",
 		"new-results/scan-private/",
 		"new-results/secret.example.com/live.txt",
-		"new-results/secret.example.com/",         // the private workflow scan's host tree
-		"results/secret.example.com/urls/all.txt", // its files it never indexed
+		"new-results/secret.example.com/",             // the private workflow scan's host tree
+		"new-results/secret.example.com/urls/all.txt", // its files it never listed
 		"new-results/misconfig/secret.example.com/x.json",
 		"20260101-120000/backups/autoar-20260101.db",
 		"autoar-db/latest.dump",
@@ -281,9 +278,8 @@ func TestMemberR2HidesPrivateScanKeys(t *testing.T) {
 	for _, k := range []string{
 		"new-results/scan-shared/nuclei.json",
 		"new-results/app.example.com/live.txt",
-		"results/app.example.com/",
+		"new-results/app.example.com/",
 		"new-results/",
-		"results/",
 	} {
 		if hidden(k) {
 			t.Errorf("member should see %q", k)

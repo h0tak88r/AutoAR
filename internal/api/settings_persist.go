@@ -66,9 +66,11 @@ var persistedEnvKeys = []string{
 	// Nuclei template blocklist (comma-separated IDs) for templates with
 	// known-broken matchers — see nucleiTemplateBlocked.
 	"NUCLEI_TEMPLATE_IGNORE",
-	// Cloudflare R2 storage — managed from Settings ▸ System ▸ Cloudflare R2.
+	// Cloudflare R2, for the database backups. R2_BUCKET_NAME is the bucket that
+	// held the result files up to 7.3: they are read from it once
+	// (scan_files_store.go), and no backup may go there.
 	"USE_R2_STORAGE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_KEY",
-	"R2_BUCKET_NAME", "R2_PUBLIC_URL",
+	"R2_BUCKET_NAME",
 	// Database backups (internal/dbbackup). R2_BACKUP_BUCKET_NAME must be a
 	// PRIVATE bucket distinct from R2_BUCKET_NAME — backups hold every secret.
 	"R2_BACKUP_BUCKET_NAME", "AUTOAR_BACKUP_ENABLED", "AUTOAR_BACKUP_INTERVAL_HOURS",

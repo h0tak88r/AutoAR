@@ -94,11 +94,37 @@
  return isSet ? '<span class="badge badge-done">configured</span>' : '<span class="badge badge-failed">fallback monitor</span>';
  }
 
+ // The report templates (pages/report-templates.js fills the list).
+ const reportTemplatesSection = `
+ <div class="settings-section" data-tab="templates">
+ <div class="settings-section-header">Report Templates</div>
+ <div class="settings-section-body">
+ <div class="settings-loose rt-tools">
+ <input type="search" class="form-control premium-input" id="report-templates-search" data-no-dirty="1" placeholder="Search templates" aria-label="Search templates" autocomplete="off" oninput="renderReportTemplates(this.value.trim())">
+ <button type="button" class="btn btn-ghost btn-sm" onclick="exportReportTemplates()">Export JSON</button>
+ <button type="button" class="btn btn-ghost btn-sm" onclick="triggerImportReportTemplates()">Import JSON</button>
+ <button type="button" class="btn btn-primary btn-sm" onclick="openReportTemplateModal()">Add template</button>
+ <input id="report-templates-import-file" type="file" accept="application/json,.json" hidden data-no-dirty="1" onchange="handleImportReportTemplatesFile(event)">
+ </div>
+ <div id="report-templates-container"></div>
+ </div>
+ </div>`;
+
  function renderSettings() {
  const cfg = window.state.config;
- const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
  const el = document.getElementById('settings-container');
  if (!el || !cfg) return;
+ // The templates were a page of their own.
+ if (/^(\/ui)?\/report-templates\/?$/.test(window.location.pathname)) {
+ window.state._settingsTab = 'templates';
+ window.history.replaceState(null, '', '/settings');
+ }
+ // Of Settings a member gets the report templates and nothing else.
+ if (!(window.state._me && window.state._me.role === 'admin')) {
+ el.innerHTML = `<div class="settings-container-premium">${reportTemplatesSection}</div>`;
+ window.renderReportTemplates();
+ return;
+ }
 
  const item = (label, value, hint = '', cls = '') => `
  <div class="settings-item">
@@ -149,17 +175,17 @@
  ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
  ${navBtn('notifications', 'Notifications', 'Discord channels &amp; mute')}
  ${navBtn('timeouts', 'Scans & Timeouts', 'Parallel scans, phase ceilings')}
+ ${navBtn('templates', 'Report Templates', 'Markdown for your reports')}
  ${navBtn('users', 'Users', 'Dashboard accounts &amp; password')}
  ${navBtn('status', 'System', 'Version, storage &amp; backups')}
  ${navBtn('audit', 'Audit', 'Activity log')}
- ${isAdmin ? navBtn('mcp', 'MCP Server', 'AI control surface token') : ''}
- ${isAdmin ? navBtn('connectors', 'Hunt Connectors', 'MCPs, browser, interceptor, SMS') : ''}
- ${isAdmin ? navBtn('gmail', 'Gmail for sign-ups', 'Addresses for test accounts') : ''}
+ ${navBtn('mcp', 'MCP Server', 'AI control surface token')}
+ ${navBtn('connectors', 'Hunt Connectors', 'MCPs, browser, interceptor, SMS')}
+ ${navBtn('gmail', 'Gmail for sign-ups', 'Addresses for test accounts')}
  </nav>
  </aside>
  <div class="settings-panes">
  <div class="settings-search-empty" id="settings-search-empty" hidden></div>
- ${isAdmin ? `
  <div class="settings-section" data-tab="mcp">
  <div class="settings-section-header"> MCP Server</div>
  <div class="settings-section-body">
@@ -205,8 +231,7 @@
  <div class="settings-value" id="mcp-member-list" style="width:100%">loading…</div>
  </div>
  </div>
- </div>` : ''}
- ${isAdmin ? `
+ </div>
  <div class="settings-section" data-tab="connectors">
  <div class="settings-section-header">Hunt Connectors</div>
  <div class="settings-section-description">
@@ -253,15 +278,14 @@
  <div id="conn-list" style="width:100%;font-size:13px">Loading…</div>
  </div>
  </div>
- </div>` : ''}
- ${isAdmin ? `
+ </div>
  <div class="settings-section" data-tab="gmail">
  <div class="settings-section-header">Gmail for sign-ups</div>
  <div class="settings-section-description">
  A hunt with your permission signs up on its target with addresses of your Gmail (name+something@gmail.com), at most 5. It reads the mails to those addresses and no other mail.
  </div>
  <div class="settings-section-body" id="gmail-card"><div class="settings-loose settings-hint">Loading…</div></div>
- </div>` : ''}
+ </div>
  <div class="settings-section" data-tab="status">
  <div class="settings-section-header"> System Health</div>
  <div class="settings-section-description">
@@ -648,15 +672,15 @@
  </div>
 
  <div class="settings-section" data-tab="status">
- <div class="settings-section-header"> Cloudflare R2 Storage</div>
+ <div class="settings-section-header"> Backup storage (Cloudflare R2)</div>
  <div class="settings-section-body">
  <div class="settings-item">
  <div class="settings-label">
- <div class="settings-title">Enable R2 storage</div>
- <div class="settings-hint">Store scan artifacts in Cloudflare R2. All fields below are stored in the database and survive redeploys — no R2 env vars required. ${cfg.r2_enabled ? '<span class="badge badge-done">connected</span>' : '<span class="badge badge-failed">not configured</span>'}</div>
+ <div class="settings-title">Use the account below</div>
+ <div class="settings-hint">The database backups are kept there. The fields are stored in the database and survive redeploys. ${cfg.r2_enabled ? '<span class="badge badge-done">connected</span>' : '<span class="badge badge-failed">not configured</span>'}</div>
  </div>
  <div class="settings-control">
- <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-secondary);cursor:pointer;user-select:none"><input type="checkbox" id="r2-enabled-input" ${cfg.r2_enabled ? 'checked' : ''}/> Use R2</label>
+ <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-secondary);cursor:pointer;user-select:none"><input type="checkbox" id="r2-enabled-input" ${cfg.r2_enabled ? 'checked' : ''}/> Use it</label>
  </div>
  </div>
  <div class="settings-item">
@@ -672,16 +696,8 @@
  <div class="settings-control"><input type="password" id="r2-secret-key-input" value="" placeholder="${cfg.r2_secret_key_set ? 'Leave blank to keep current' : 'R2 secret access key'}" class="form-control premium-input"></div>
  </div>
  <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Bucket</div><div class="settings-hint">Target R2 bucket name.</div></div>
- <div class="settings-control"><input type="text" id="r2-bucket-input" value="${escValue(cfg.r2_bucket || '')}" placeholder="autoar" class="form-control premium-input"></div>
- </div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Public URL</div><div class="settings-hint">Base public URL for served artifacts (r2.dev or a custom domain).</div></div>
- <div class="settings-control"><input type="text" id="r2-public-url-input" value="${escValue(cfg.r2_public_url || '')}" placeholder="https://pub-....r2.dev" class="form-control premium-input"></div>
- </div>
- <div class="settings-item">
  <div class="settings-label"><div class="settings-hint">Enter the Access Key ID and Secret together when first setting up or rotating. Changes apply immediately — no redeploy.</div></div>
- <div class="settings-control"><button class="btn btn-primary" onclick="window.SettingsPage.saveR2Settings()">Save R2 settings</button></div>
+ <div class="settings-control"><button class="btn btn-primary" onclick="window.SettingsPage.saveR2Settings()">Save</button></div>
  </div>
  </div>
  </div>
@@ -689,7 +705,7 @@
  <div class="settings-section" data-tab="status">
  <div class="settings-section-header"> Database Backups</div>
  <div class="settings-section-description">
- AutoAR keeps off-box copies of its whole database (findings, scans, settings, accounts) in a <strong>private</strong> R2 bucket, so losing the server means a restore, not data loss. Use a bucket that is <strong>not</strong> the public artifact bucket above: a backup contains every secret AutoAR stores. Backups use the R2 keys above.
+ AutoAR keeps off-box copies of its whole database (findings, scans, settings, accounts) in a <strong>private</strong> R2 bucket, so losing the server means a restore, not data loss. A backup contains every secret AutoAR stores: keep Public Access off. Backups use the account above.
  </div>
  <div class="settings-section-body" id="backup-card"></div>
  </div>
@@ -726,6 +742,8 @@
  </div>
  </div>
 
+ ${reportTemplatesSection}
+
  <div class="settings-section" data-tab="audit">
  <div class="settings-section-header"> Activity Log</div>
  <div class="settings-section-body">
@@ -759,13 +777,14 @@
  // Populate the multi-account manager (async — fills the placeholder in-place).
  loadSettingsAccounts();
  loadProxyPool();
- if (window.BackupUI && isAdmin) window.BackupUI.renderCard('backup-card');
+ if (window.BackupUI) window.BackupUI.renderCard('backup-card');
  loadMCPStatus();
  loadConnectors();
  wireConnectorForm();
  loadGmail();
  // Populate the Users tab (identity + admin-only user manager), async.
  loadUsersPanel();
+ window.renderReportTemplates();
  // Populate the admin-only Audit activity log, async.
  loadAuditLog();
  // Populate the AI Providers tab (admin-only provider registry), async.
@@ -1325,7 +1344,7 @@
  }
 
  // Search spans every section at once, which is the point: the operator knows
- // the setting's name ("mute", "R2", "timeout"), not which tab it lives under.
+ // the setting's name ("mute", "backup", "timeout"), not which tab it lives under.
  // A section whose header matches shows in full, including the panels that are
  // filled asynchronously (users, audit, AI) and hold no .settings-item rows.
  function settingsSearch(raw) {
@@ -2106,7 +2125,7 @@
  }
  }
 
- // Save the Cloudflare R2 storage settings. Non-secret fields are always sent
+ // Save the Cloudflare R2 account the backups use. Non-secret fields are always sent
  // (set/clear); the two API keys are sent only when non-blank so a blank submit
  // keeps the stored secret. The server persists everything to the DB and reloads
  // the R2 client so the change applies without a redeploy.
@@ -2115,13 +2134,11 @@
  const payload = {
  use_r2: !!document.getElementById('r2-enabled-input')?.checked,
  r2_account_id: val('r2-account-id-input'),
- r2_bucket: val('r2-bucket-input'),
- r2_public_url: val('r2-public-url-input'),
  r2_access_key: val('r2-access-key-input'),
  r2_secret_key: val('r2-secret-key-input'),
  };
  try {
- await postSettings(payload, 'R2 storage settings saved.');
+ await postSettings(payload, 'Backup storage saved.');
  } catch (e) {
  window.showToast('error', 'Error', e.message);
  }
@@ -2554,8 +2571,6 @@
  // ── Dashboard users (multi-user auth) ─────────────────────────────────────
  // The Users tab: current identity + change-own-password (everyone) and the
  // admin-only user manager (list / add / role / disable / reset / delete).
- // Non-admins reach Settings only for this tab, so every other tab is removed
- // from the DOM for them.
  async function loadUsersPanel() {
  let me = null;
  try { me = await window.apiFetch('/api/auth/me'); } catch (e) { /* not signed in / no auth */ }
@@ -2563,7 +2578,7 @@
  me = me || window.state._me || { username: '', role: 'member', is_admin: false, auth_enforced: true };
  window.state._me = me;
 
- if (!me.is_admin) restrictSettingsToUsersTab();
+ if (me.role !== 'admin') { renderSettings(); return; } // the account became a member's while the page was open
 
  const label = document.getElementById('settings-me-label');
  if (label) {
@@ -2577,10 +2592,6 @@
 
  const host = document.getElementById('settings-users-manager');
  if (!host) return;
- if (!me.is_admin) {
- host.innerHTML = `<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Only admins can manage users. Ask an administrator to create or change accounts. You can still change your own password below.</div>`;
- return;
- }
  let users = [];
  try {
  const data = await window.apiFetch('/api/users');
@@ -2591,16 +2602,6 @@
  }
  window.state._users = users;
  renderUsersManager(host, users, me);
- }
-
- // Non-admin view of Settings: drop every tab/section except Users (their
- // content is admin data and the server 403s it anyway) and select Users.
- function restrictSettingsToUsersTab() {
- const root = document.getElementById('settings-container');
- if (!root) return;
- root.querySelectorAll('.settings-tab').forEach((b) => { if (b.dataset.tab !== 'users') b.remove(); });
- root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => { if (sec.dataset.tab !== 'users') sec.remove(); });
- settingsTab('users');
  }
 
  function userNameById(id) {

@@ -32,7 +32,7 @@ var dbBackupCmd = &cobra.Command{
 	Long: `Without flags, writes a local pg_dump file under ./backups.
 
 With --upload-r2 the dump is uploaded to the PRIVATE bucket named by
-R2_BACKUP_BUCKET_NAME (never the public artifact bucket) and old backups beyond
+R2_BACKUP_BUCKET_NAME and old backups beyond
 AUTOAR_BACKUP_KEEP are pruned. With AUTOAR_HUNT_PG_DSN set, the hunt engine's
 database is uploaded too, as its own file.`,
 	RunE: func(cmd *cobra.Command, args []string) error {

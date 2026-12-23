@@ -42,7 +42,7 @@ function open(address, answers = {}, extra = {}) {
     apiFetch: (p) => ask('GET ' + p),
     apiPost: (p, body) => ask('POST ' + p, body),
     apiDelete: (p) => ask('DELETE ' + p),
-    uiConfirm: async () => true,
+    uiConfirm: async () => true, renderReportTemplates() {},
     uiIcon: () => '',
     ...extra,
   };
@@ -184,7 +184,37 @@ test('nothing from outside becomes markup', () => {
   }
 });
 
-test('only the admin has the tab', () => {
-  assert.match(source, /\$\{isAdmin \? navBtn\('gmail',/);
-  assert.match(source, /\$\{isAdmin \? `\s*<div class="settings-section" data-tab="gmail">/);
+// What Settings shows to whom. A member gets the report templates and nothing else.
+function drawn(me, address = 'https://autoar.example.com/settings') {
+  const x = open(address);
+  let html = '';
+  Object.defineProperty(x.element('settings-container'), 'innerHTML', { get: () => html, set: (v) => { html = v; } });
+  Object.assign(x.window.state, { view: 'settings', config: {}, _me: me });
+  x.page.renderSettings();
+  return { html, tab: x.window.state._settingsTab, history: x.seen.history, asked: x.seen.asked.flat() };
+}
+
+test('of Settings a member gets the report templates and nothing else', () => {
+  const sections = (html) => [...new Set([...html.matchAll(/class="settings-section[^"]*" data-tab="(\w+)"/g)].map((m) => m[1]))];
+  const all = drawn(admin);
+  assert.ok(sections(all.html).includes('gmail') && sections(all.html).includes('templates') && sections(all.html).length > 8, sections(all.html).join());
+  for (const me of [{ username: 'bob', role: 'member' }, {}, null]) {
+    const x = drawn(me);
+    assert.deepEqual([sections(x.html), x.asked], [['templates'], []]);
+    assert.doesNotMatch(x.html, /type="password"|settings-nav|gmail|backup/i);
+  }
+});
+
+test('the page of the report templates is a section of Settings now', () => {
+  for (const at of ['/report-templates', '/ui/report-templates/']) {
+    const x = drawn(admin, `https://autoar.example.com${at}`);
+    assert.deepEqual([x.tab, x.history], ['templates', ['/settings']], at);
+  }
+});
+
+test('Settings asks for the storage of the backups, not for a bucket of scan results', () => {
+  const { html } = drawn(admin);
+  for (const id of ['r2-enabled-input', 'r2-account-id-input', 'r2-access-key-input', 'r2-secret-key-input']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.doesNotMatch(html, /r2-bucket|public-url|R2_BUCKET_NAME|R2_PUBLIC_URL/i);
+  assert.doesNotMatch(source, /r2_bucket\b|r2_public_url/);
 });

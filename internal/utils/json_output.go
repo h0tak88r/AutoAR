@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/r2storage"
 )
 
 // GetScanResultsDir returns the local directory for a scan's results: <resultsDir>/{scanID}/
@@ -18,19 +17,8 @@ func GetScanResultsDir(scanID string) string {
 	return filepath.Join(GetResultsDir(), scanID)
 }
 
-// toScanR2Key converts a local file path to an R2 object key, preserving directory structure.
-// Produces keys like: new-results/<scanID>/<fileName>
-// Falls back to stripping leading slash if "new-results/" prefix not found.
-func toScanR2Key(localPath string) string {
-	if idx := strings.Index(localPath, "new-results/"); idx >= 0 {
-		return localPath[idx:]
-	}
-	return strings.TrimPrefix(localPath, "/")
-}
-
-// WriteJSONToScanDir writes structured JSON data to a scan's local results directory,
-// uploads to R2 under the correct path (new-results/<scanID>/<fileName>), and indexes
-// the artifact in the DB so the dashboard can find it.
+// WriteJSONToScanDir writes data as JSON to the scan's results directory, stores
+// it in the database and lists it with the scan.
 func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 	scanDir := GetScanResultsDir(scanID)
 	if err := os.MkdirAll(scanDir, 0755); err != nil {
@@ -91,19 +79,10 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 		CreatedAt:   time.Now().UTC(),
 	}
 
-	// Upload to R2 under the correct domain-scoped path
-	if r2storage.IsEnabled() {
-		artifact.R2Key = toScanR2Key(filePath)
-		artifact.PublicURL = r2storage.UploadResultFileAndLog(filePath, artifact.R2Key)
-		GetLogger().Infof("[JSON] Uploaded %s → R2:%s", fileName, artifact.R2Key)
+	if err := saveScanFile(artifact, db.ContentOf(raw)); err != nil {
+		GetLogger().Errorf("[JSON] %v", err)
 	}
-
-	// Index in DB so dashboard /results/summary can find it
 	if artifact.ScanID != "" {
-		if err := db.AppendScanArtifact(artifact); err != nil {
-			GetLogger().Errorf("[JSON] failed to index artifact %s for scan %s: %v", fileName, scanID, err)
-		}
-
 		// Increment the scan findings counter so the Recent Scans listing shows a badge.
 		// Blocklist approach: skip known recon/pipeline input files; count everything else.
 		// This ensures new scanners (dalfox, nuclei, custom tools) work without any code change.
@@ -174,7 +153,8 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 	return nil
 }
 
-// WriteTextToScanDir writes raw text/bytes to a scan's local results directory and uploads to R2.
+// WriteTextToScanDir writes text or bytes to the scan's results directory, stores
+// them in the database and lists the file with the scan.
 func WriteTextToScanDir(scanID, fileName string, content []byte) error {
 	scanDir := GetScanResultsDir(scanID)
 	if err := os.MkdirAll(scanDir, 0755); err != nil {
@@ -196,16 +176,8 @@ func WriteTextToScanDir(scanID, fileName string, content []byte) error {
 		CreatedAt:   time.Now().UTC(),
 	}
 
-	if len(content) > 0 && r2storage.IsEnabled() {
-		artifact.R2Key = toScanR2Key(filePath)
-		artifact.PublicURL = r2storage.UploadResultFileAndLog(filePath, artifact.R2Key)
-		GetLogger().Infof("[JSON] Uploaded %s → R2:%s", fileName, artifact.R2Key)
-	}
-
-	if artifact.ScanID != "" {
-		if err := db.AppendScanArtifact(artifact); err != nil {
-			GetLogger().Errorf("[JSON] failed to index artifact %s for scan %s: %v", fileName, scanID, err)
-		}
+	if err := saveScanFile(artifact, db.ContentOf(content)); err != nil {
+		GetLogger().Errorf("[JSON] %v", err)
 	}
 
 	GetLogger().Infof("[JSON] Wrote %s (%d bytes) for scan %s", fileName, len(content), scanID)

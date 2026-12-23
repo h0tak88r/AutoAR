@@ -1,16 +1,16 @@
 (() => {
  function navigateTo(view, opts) {
  opts = opts || {};
- // A link can name one finding (/findings/12) or a tab of Assets: the page reads the
- // address, so it stays while the dashboard starts. The menu entry leads to the list.
- if (['findings', 'assets'].includes(view) && !window.state._dashboardStarted && window.viewForPath(location.pathname) === view) opts = { noHistory: true };
+ // A link can name one finding (/findings/12), a tab of Assets, a tool of Security Lab or a
+ // part of Settings: the page reads the address, so it stays while the dashboard starts.
+ // The menu entry leads to the page itself.
+ if (['findings', 'assets', 'securitylab', 'settings'].includes(view) && !window.state._dashboardStarted && window.viewForPath(location.pathname) === view) opts = { noHistory: true };
  const state = window.state;
- // Admin-only views (MEMBER_HIDDEN_VIEWS: Settings, Money Management): keep
- // non-admins out even via a programmatic navigate or a deep link (the backend
- // also 403s the endpoints — this is the UX half). An unknown identity counts
- // as a member. Settings is admin-only; members are redirected to overview.
+ // Admin-only views (MEMBER_HIDDEN_VIEWS: Money Management): keep non-admins out
+ // even via a programmatic navigate or a deep link (the backend also 403s the
+ // endpoints — this is the UX half). An unknown identity counts as a member.
  const isAdmin = !!(state._me && state._me.role === 'admin');
- const memberHidden = window.MEMBER_HIDDEN_VIEWS || ['money', 'settings'];
+ const memberHidden = window.MEMBER_HIDDEN_VIEWS || ['money'];
  if (memberHidden.includes(view) && !isAdmin) {
  if (typeof window.showToast === 'function') window.showToast('error', 'Admins only', 'That section is restricted to administrators.');
  view = 'overview';
@@ -31,7 +31,7 @@
  }
  }
 
- if (['apkauditor', 'ipaauditor', 'adbauditor', 'securitylab'].includes(view)) {
+ if (['apkauditor', 'ipaauditor', 'adbauditor'].includes(view)) {
  const tok = state._authAccessToken || window.localTokenGet();
  if (typeof window.setAuditorTokenCookies === 'function') window.setAuditorTokenCookies(tok);
  const modeMap = { apkauditor: 'android', ipaauditor: 'ios', adbauditor: 'adb' };
@@ -41,22 +41,7 @@
  adbauditor: '/ui/adbauditor/?mode=adb',
  };
  const frame = document.getElementById(`${view}-frame`);
- if (view === 'securitylab') {
- // Deep-link a specific tool when chosen from the sidebar submenu.
- const slTab = state._securityLabTab;
- state._securityLabTab = null;
  if (frame && !frame.getAttribute('data-loaded')) {
- frame.setAttribute('data-loaded', '1');
- setTimeout(() => {
- try { frame.src = '/ui/securitylab/' + (slTab ? '#' + slTab : ''); }
- catch (e) { console.warn('[router] securitylab iframe init failed', e); }
- }, 30);
- } else if (frame && slTab) {
- // Already loaded — switch tab in place, no reload.
- try { frame.contentWindow.postMessage({ type: 'securitylab-tab', tab: slTab }, '*'); }
- catch (e) { /* ignore cross-frame edge cases */ }
- }
- } else if (frame && !frame.getAttribute('data-loaded')) {
  frame.setAttribute('data-loaded', '1');
  setTimeout(() => {
  try { frame.src = auditorPathMap[view] || `/ui/apkauditor/?mode=${modeMap[view]}`; }
@@ -73,27 +58,20 @@
  // Reset group-head "contains the active view" markers; recomputed in the loop below.
  document.querySelectorAll('.nav-group-head').forEach((h) => h.classList.remove('has-active-child'));
 
- // Security Lab tool tabs (data-sltab) aren't views — clear their highlight whenever
- // we leave the Security Lab view, so its dropdown never shows two active items
- // (e.g. Keyhacks active + a stale tool still highlighted).
- if (view !== 'securitylab') {
- document.querySelectorAll('#securitylab-subnav .nav-subitem[data-sltab].active').forEach((x) => x.classList.remove('active'));
- }
-
  (window.VIEWS || []).forEach((v) => {
  const el = document.getElementById(`view-${v}`);
  const nav = document.getElementById(`nav-${v}`);
  if (el) {
  const isActive = v === view;
  el.classList.toggle('active', isActive);
- if (['apkauditor', 'ipaauditor', 'adbauditor', 'securitylab'].includes(v)) {
+ if (['apkauditor', 'ipaauditor', 'adbauditor'].includes(v)) {
  el.style.display = isActive ? 'flex' : 'none';
  }
  }
  if (nav) {
  const navActive = v === view;
  nav.classList.toggle('active', navActive);
- // If the active view lives inside a collapsible group (Mobile / Asset Management),
+ // If the active view lives inside a collapsible group (Mobile, Hunt),
  // expand that group so the highlighted item is visible. Hunt has groups inside.
  if (navActive && nav.classList.contains('nav-subitem')) {
  for (const head of [nav.closest('.nav-group')?.querySelector('.nav-group-head'), nav.parentElement?.previousElementSibling]) {
@@ -108,7 +86,7 @@
  });
 
  document.getElementById('topbar-title').textContent = window.viewTitle(view);
- if (!['apkauditor', 'ipaauditor', 'adbauditor', 'securitylab'].includes(view)) window.refreshCurrentView();
+ if (!['apkauditor', 'ipaauditor', 'adbauditor'].includes(view)) window.refreshCurrentView();
  window.startPolling();
  }
 

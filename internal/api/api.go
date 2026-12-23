@@ -20,7 +20,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/h0tak88r/AutoAR/internal/version"
 )
@@ -217,8 +216,6 @@ type scanOutputCapture struct {
 	mu        sync.Mutex
 	maxBytes  int
 	buf       bytes.Buffer
-	lineBuf   string
-	resultURL string
 	truncated bool
 }
 
@@ -245,22 +242,6 @@ func (s *scanOutputCapture) Write(p []byte) (int, error) {
 	} else {
 		s.truncated = true
 	}
-
-	// Parse line-by-line for R2 URLs without storing full output.
-	s.lineBuf += string(p)
-	for {
-		idx := strings.IndexByte(s.lineBuf, '\n')
-		if idx < 0 {
-			break
-		}
-		line := strings.TrimSpace(s.lineBuf[:idx])
-		s.lineBuf = s.lineBuf[idx+1:]
-		if s.resultURL == "" && (strings.Contains(line, "Results zip uploaded:") || strings.Contains(line, "Zip file uploaded:")) {
-			if u := utils.ExtractFirstHTTPURL(line); u != "" {
-				s.resultURL = u
-			}
-		}
-	}
 	return len(p), nil
 }
 
@@ -272,24 +253,6 @@ func (s *scanOutputCapture) OutputString() string {
 		out += "\n[output truncated for memory safety]\n"
 	}
 	return out
-}
-
-func (s *scanOutputCapture) ResultURL() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.resultURL != "" {
-		return s.resultURL
-	}
-	// Best-effort: inspect trailing buffered partial line.
-	if s.lineBuf != "" {
-		line := strings.TrimSpace(s.lineBuf)
-		if strings.Contains(line, "Results zip uploaded:") || strings.Contains(line, "Zip file uploaded:") {
-			if u := utils.ExtractFirstHTTPURL(line); u != "" {
-				s.resultURL = u
-			}
-		}
-	}
-	return s.resultURL
 }
 
 type moduleExecutionEntry struct {
@@ -545,11 +508,12 @@ func SetupAPI() *gin.Engine {
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js, whose
 	// viewForPath also knows the addresses of pages that are gone.
-	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts"} {
+	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts", "securitylab"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
 	r.GET("/hunts/*path", serveDashboardUI)
+	r.GET("/securitylab/:tool", serveDashboardUI)
 	// One finding, opened: /findings/<id>.
 	r.GET("/findings/:id", serveDashboardUI)
 
@@ -826,12 +790,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/monitor/hunter-targets/:id/resume", apiResumeHunterMonitorTarget)
 		// Port monitor (members too): /monitor/port-targets, see portmonitor_api.go.
 		registerPortMonitorRoutes(apiGroup)
-		// R2 browsing: members list the artifact bucket minus private scans'
-		// objects and anything that looks like a database backup (r2_member.go);
-		// deleting stays the admin's.
-		apiGroup.GET("/r2/files", apiR2Files)
-		apiGroup.GET("/r2/link", apiR2Link)
-		apiGroup.POST("/r2/delete", apiR2Delete)
 		// Bug bounty scope / target fetch endpoints
 		apiGroup.POST("/scope/fetch", apiFetchScope)
 		apiGroup.POST("/chaos/subdomains", apiChaosSubdomains) // Chaos dataset subdomain lookup
@@ -947,9 +905,6 @@ func SetupAPI() *gin.Engine {
 		keyhack.POST("/search", keyhackSearch)
 		keyhack.POST("/validate", keyhackValidate)
 	}
-
-	// Utility endpoints
-	r.POST("/cleanup", auth, cleanupHandler)
 
 	return r
 }
@@ -1100,24 +1055,6 @@ func healthHandler(c *gin.Context) {
 func metricsHandler(c *gin.Context) {
 	snapshot := getMetricsSnapshot()
 	c.JSON(http.StatusOK, snapshot)
-}
-
-func cleanupHandler(c *gin.Context) {
-	// Execute cleanup via CLI command to avoid import cycle
-	scanID := generateScanID(c)
-	command := []string{
-		utils.GetAutoarScriptPath(),
-		"cleanup",
-	}
-
-	go executeScan(scanID, command, "cleanup")
-
-	c.JSON(http.StatusOK, gin.H{
-		"scan_id": scanID,
-		"status":  "started",
-		"message": "Cleanup started",
-		"command": strings.Join(command, " "),
-	})
 }
 
 func getScanStatus(c *gin.Context) {
@@ -1467,17 +1404,7 @@ func executeScan(scanID string, command []string, scanType string) {
 		utils.GetLogger().Infof("[executeScan] Scan %s (%s) failed: %v", scanID, scanType, err)
 	}
 
-	// Extract R2 result URL from output if any
-	resultURL := capture.ResultURL()
-	if resultURL == "" {
-		resultURL = utils.ExtractR2ZipURLFromOutput(string(output))
-	}
-	if resultURL != "" {
-		utils.GetLogger().Infof("[executeScan] Extracted result URL for scan %s: %s", scanID, resultURL)
-	}
-
-	// Update DB status and result URL
-	if dbErr := db.UpdateScanResult(scanID, finalStatus, resultURL); dbErr != nil {
+	if dbErr := db.UpdateScanResult(scanID, finalStatus, ""); dbErr != nil {
 		utils.GetLogger().Infof("[executeScan] Failed to update DB status for %s: %v", scanID, dbErr)
 	}
 
@@ -1558,8 +1485,6 @@ func executeScan(scanID string, command []string, scanType string) {
 
 	// Index any final tool-generated artifacts (nuclei/ffuf/gf/tech/etc) that bypass wrappers.
 	indexScanArtifacts(scanID, scanType, target, startedAt)
-	// domain_run / subdomain_run delete local results after upload — backfill from R2 for the UI table.
-	IndexWorkflowArtifactsFromR2(scanID, scanType, target)
 	outputFiles := collectScanOutputFiles(scanID)
 	durationMS := completedAt.Sub(startedAt).Milliseconds()
 	writeScanManifest(scanID, scanType, target, startedAt, completedAt, moduleExecutionEntry{
@@ -1652,7 +1577,6 @@ func indexScanArtifacts(scanID, scanType, target string, since time.Time) {
 				}
 			}
 
-			// Legacy: still index for backward compat
 			if _, idxErr := utils.IndexExistingResultFile(scanID, path); idxErr != nil {
 				utils.GetLogger().Infof("[executeScan] index artifact failed (%s): %v", path, idxErr)
 			}
@@ -1664,9 +1588,9 @@ func indexScanArtifacts(scanID, scanType, target string, since time.Time) {
 // artifactIndexRoots returns the result directories indexScanArtifacts walks for
 // a scan. Targets go through utils.SanitizeTargetSegment exactly like the
 // scanners that write these trees: joining the raw target let a crafted one
-// ({"domain":"../../../../app"}) walk — and copy into the viewer-readable,
-// R2-uploaded scan dir — anything on the box, and missed real output whenever
-// sanitizing changes the name (scheme, port, owner/repo).
+// ({"domain":"../../../../app"}) walk — and copy into the viewer-readable scan
+// dir — anything on the box, and missed real output whenever sanitizing changes
+// the name (scheme, port, owner/repo).
 func artifactIndexRoots(resultsDir, scanType, target string) []string {
 	if strings.TrimSpace(target) == "" {
 		return nil
@@ -1734,178 +1658,6 @@ func pathWithin(base, p string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
-// targetHostForR2Prefixes mirrors the UI r2PrefixesForScan hostname normalization (app.js).
-func targetHostForR2Prefixes(target string) string {
-	t := strings.TrimSpace(target)
-	t = strings.TrimPrefix(strings.TrimPrefix(t, "http://"), "https://")
-	if i := strings.Index(t, "/"); i >= 0 {
-		t = t[:i]
-	}
-	t = strings.TrimPrefix(strings.ToLower(t), "www.")
-	return t
-}
-
-// scanOwnsTargetR2Tree reports whether a scan type owns the per-host R2 tree
-// (new-results/<host>/ …) so deleting its last scan may purge that tree.
-func scanOwnsTargetR2Tree(scanType string) bool {
-	switch strings.ToLower(strings.TrimSpace(scanType)) {
-	case "domain_run", "subdomain_run":
-		return true
-	}
-	return false
-}
-
-// sharedR2Trees are result trees written by many scans at once (global nuclei,
-// watcher, race passes, root pipeline …) or by per-module layouts. A scan
-// delete must never purge them wholesale — only that scan's indexed keys.
-var sharedR2Trees = map[string]bool{
-	"global-subdomains": true, "nuclei-templates-watch": true, "race-pass": true,
-	"root-pipeline": true, "root-collect": true, "misconfig": true, "s3": true,
-	"github": true, "templates": true, "results": true, "new-results": true,
-}
-
-// isPurgeableTargetHost reports whether host (already normalized by
-// targetHostForR2Prefixes) names a single target's own tree: a dotted
-// hostname that isn't one of the shared trees.
-func isPurgeableTargetHost(host string) bool {
-	if host == "" || sharedR2Trees[host] || !strings.Contains(host, ".") {
-		return false
-	}
-	return validateScanTarget(host) == nil
-}
-
-// countOtherScansForHost counts scans other than scanID whose target
-// normalizes (targetHostForR2Prefixes) to host — i.e. that share its R2 tree.
-func countOtherScansForHost(scanID, host string) (int, error) {
-	targets, err := db.ListScanTargetsContaining(scanID, host)
-	if err != nil {
-		return 0, err
-	}
-	n := 0
-	for _, t := range targets {
-		if targetHostForR2Prefixes(t) == host {
-			n++
-		}
-	}
-	return n, nil
-}
-
-// workflowScanR2Prefixes returns R2 key prefixes used for domain_run / subdomain_run (matches app.js default branch).
-func workflowScanR2Prefixes(target string) []string {
-	h := targetHostForR2Prefixes(target)
-	if h == "" {
-		return nil
-	}
-	seen := map[string]struct{}{}
-	var out []string
-	add := func(p string) {
-		if p == "" {
-			return
-		}
-		if _, ok := seen[p]; ok {
-			return
-		}
-		seen[p] = struct{}{}
-		out = append(out, p)
-	}
-	add("new-results/" + h + "/")
-	add("results/" + h + "/")
-	add("new-results/misconfig/" + h + "/")
-	add("misconfig/" + h + "/")
-	return out
-}
-
-// isR2KeyIndexableArtifact matches shouldSkipArtifact extension rules for workflow backfill.
-func isR2KeyIndexableArtifact(key string) bool {
-	name := strings.ToLower(filepath.Base(key))
-	if name == "scan-manifest.json" || name == "cache_info.json" || name == "report-table.json" {
-		return false
-	}
-	if strings.HasPrefix(name, ".lite-uploads-") {
-		return false
-	}
-	if strings.HasPrefix(name, "temp-") || strings.Contains(name, "dangling-ip-temp") {
-		return false
-	}
-	if strings.EqualFold(name, "temp-url.txt") {
-		return false
-	}
-	ext := strings.ToLower(filepath.Ext(name))
-	switch ext {
-	case ".txt", ".json", ".log", ".csv", ".html", ".md", ".bin", ".xml":
-		return true
-	default:
-		return false
-	}
-}
-
-// indexWorkflowArtifactsFromR2 populates scan_artifacts from R2 listings for domain_run / subdomain_run.
-// These scan types delete local result dirs on completion, so post-scan
-// filesystem indexing finds nothing; uploads still land in R2. Backfilling here makes the scan modal
-// use the same indexed-artifact table as other scans instead of the raw R2 fallback.
-func IndexWorkflowArtifactsFromR2(scanID, scanType, target string) {
-	st := strings.ToLower(strings.TrimSpace(scanType))
-
-	var r2Prefixes []string
-	switch st {
-	case "domain_run", "subdomain_run":
-		r2Prefixes = workflowScanR2Prefixes(target)
-	case "github", "github_org":
-		slug := target
-		if strings.Contains(target, "/") {
-			parts := strings.Split(target, "/")
-			slug = parts[len(parts)-1]
-		}
-		r2Prefixes = []string{
-			"new-results/" + scanID + "/",
-			"new-results/" + scanID + "/github-secrets.json",
-			"new-results/github/repos/" + slug + "/",
-			"new-results/github/repos/" + target + "/",
-			"new-results/github/orgs/" + target + "/",
-		}
-		utils.GetLogger().Infof("[indexWorkflowArtifactsFromR2] github scan: scanID=%s target=%s slug=%s", scanID, target, slug)
-	}
-
-	if len(r2Prefixes) == 0 || strings.TrimSpace(scanID) == "" || !r2storage.IsEnabled() {
-		return
-	}
-	seenKey := map[string]struct{}{}
-	for _, prefix := range r2Prefixes {
-		objs, err := r2storage.ListObjectsRecursive(prefix)
-		if err != nil {
-			utils.GetLogger().Infof("[indexWorkflowArtifactsFromR2] list prefix %q: %v", prefix, err)
-			continue
-		}
-		for _, o := range objs {
-			if o.Size == 0 {
-				continue
-			}
-			if !isR2KeyIndexableArtifact(o.Key) {
-				continue
-			}
-			if _, dup := seenKey[o.Key]; dup {
-				continue
-			}
-			seenKey[o.Key] = struct{}{}
-			pub := r2storage.PublicURLForKey(o.Key)
-			if pub == "" {
-				continue
-			}
-			art := &db.ScanArtifact{
-				ScanID:    scanID,
-				FileName:  filepath.Base(o.Key),
-				R2Key:     o.Key,
-				PublicURL: pub,
-				SizeBytes: o.Size,
-				CreatedAt: o.LastModified,
-			}
-			if err := db.AppendScanArtifact(art); err != nil {
-				utils.GetLogger().Infof("[indexWorkflowArtifactsFromR2] append %s: %v", o.Key, err)
-			}
-		}
-	}
 }
 
 func shouldSkipArtifact(path string) bool {

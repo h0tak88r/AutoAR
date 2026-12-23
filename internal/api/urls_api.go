@@ -19,8 +19,8 @@ package api
 //
 //  3. Scan-scoped plain-text fallbacks (older scans before JSON was added).
 //
-//  R2 fallback is attempted for both scan-scoped and domain-scoped files
-//  when local files are absent.
+//  When the files are no longer on the disk, the scan's copies in the database
+//  are read.
 //
 // Query params:
 //   page    int    (default 1)
@@ -40,7 +40,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -181,7 +180,7 @@ func collectAllURLEntries(scanID string) []URLEntry {
 		}
 	}
 
-	// readScanFile reads from the scan directory or R2 via the artifact index.
+	// readScanFile reads from the scan directory or the database.
 	readScanFile := func(fileName string, isJS, isInteresting bool) {
 		raw, _, err := loadFileContent(scanID, fileName)
 		if err != nil || len(raw) == 0 {
@@ -206,12 +205,9 @@ func collectAllURLEntries(scanID string) []URLEntry {
 			parseAndAdd(raw, isJS, isInteresting)
 			return
 		}
-		// Fall back to R2 using the domain-level object key.
-		if r2storage.IsEnabled() {
-			r2Key := "new-results/" + domain + "/urls/" + fileName
-			if raw, err := r2storage.GetObjectBytes(r2Key); err == nil && len(raw) > 0 {
-				parseAndAdd(raw, isJS, isInteresting)
-			}
+		// The workflow has cleaned up: the scan's own copy.
+		if raw, _, err := loadFileContent(scanID, fileName); err == nil && len(raw) > 0 {
+			parseAndAdd(raw, isJS, isInteresting)
 		}
 	}
 

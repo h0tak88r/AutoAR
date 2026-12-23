@@ -16,11 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	awsconfig "github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
@@ -151,8 +146,6 @@ func buildConfigPayload() gin.H {
 		"subfinder_key_counts": subfinderKeyCounts,
 		"version":              version.Version,
 		"r2_enabled":           r2storage.IsEnabled(),
-		"r2_public_url":        os.Getenv("R2_PUBLIC_URL"),
-		"r2_bucket":            os.Getenv("R2_BUCKET_NAME"),
 		// R2 account ID is an identifier (appears in the endpoint URL), safe to echo so
 		// the field prefills; the two API keys are secrets — only their set-state is returned.
 		"r2_account_id":     os.Getenv("R2_ACCOUNT_ID"),
@@ -347,8 +340,6 @@ type UpdateSettingsBody struct {
 	// two API keys are plain strings where "" = keep the stored value (masked edit).
 	UseR2       *bool   `json:"use_r2,omitempty"`
 	R2AccountID *string `json:"r2_account_id,omitempty"`
-	R2Bucket    *string `json:"r2_bucket,omitempty"`
-	R2PublicURL *string `json:"r2_public_url,omitempty"`
 	R2AccessKey string  `json:"r2_access_key"`
 	R2SecretKey string  `json:"r2_secret_key"`
 	// Global wall-clock ceilings in HOURS (0 = reset to the 24h default).
@@ -797,14 +788,6 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	if body.R2AccountID != nil {
 		saveEnvSetting("R2_ACCOUNT_ID", strings.TrimSpace(*body.R2AccountID))
-		r2Changed = true
-	}
-	if body.R2Bucket != nil {
-		saveEnvSetting("R2_BUCKET_NAME", strings.TrimSpace(*body.R2Bucket))
-		r2Changed = true
-	}
-	if body.R2PublicURL != nil {
-		saveEnvSetting("R2_PUBLIC_URL", strings.TrimSpace(*body.R2PublicURL))
 		r2Changed = true
 	}
 	if strings.TrimSpace(body.R2AccessKey) != "" {
@@ -1666,7 +1649,7 @@ func apiImportSubdomains(c *gin.Context) {
 	})
 }
 
-// DELETE /api/domains/:domain — remove domain row, subdomains, related scans/artifacts, monitor rows, subdomain monitor target; R2 cleanup for those scans.
+// DELETE /api/domains/:domain — remove domain row, subdomains, related scans/artifacts, monitor rows, subdomain monitor target.
 func apiDeleteDomain(c *gin.Context) {
 	_ = db.Init()
 	_ = db.EnsureSchema()
@@ -1702,28 +1685,17 @@ func apiDeleteDomain(c *gin.Context) {
 	}
 	ScansMutex.RUnlock()
 
-	keySet := make(map[string]struct{})
-	for _, id := range scanIDs {
-		mergeR2KeysForScanInto(id, keySet)
-	}
-	mergeWorkflowPrefixesIntoKeySet(domain, keySet)
-	keys := r2KeySetToSlice(keySet)
-	if err := r2storage.DeleteObjects(keys); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
 	if err := db.DeleteDomain(domain); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	purgeScanMemoryByIDs(scanIDs)
 
-	audit(c, "domain.delete", domain, fmt.Sprintf("%d scan(s), %d R2 object(s)", len(scanIDs), len(keys)))
+	audit(c, "domain.delete", domain, fmt.Sprintf("%d scan(s)", len(scanIDs)))
 	c.JSON(http.StatusOK, gin.H{
-		"ok":              true,
-		"domain":          domain,
-		"deleted_scans":   len(scanIDs),
-		"deleted_r2_keys": len(keys),
+		"ok":            true,
+		"domain":        domain,
+		"deleted_scans": len(scanIDs),
 	})
 }
 
@@ -1800,138 +1772,6 @@ func apiListScanArtifacts(c *gin.Context) {
 	})
 }
 
-func mergeR2KeysForScanInto(scanID string, keySet map[string]struct{}) {
-	scan, _ := db.GetScan(scanID)
-	artifacts, _ := db.ListScanArtifacts(scanID)
-	for _, a := range artifacts {
-		if a == nil {
-			continue
-		}
-		if a.R2Key != "" {
-			keySet[a.R2Key] = struct{}{}
-		} else if a.PublicURL != "" {
-			if k := r2storage.ExtractObjectKeyFromPublicURL(a.PublicURL); k != "" {
-				keySet[k] = struct{}{}
-			}
-		}
-	}
-	if scan != nil && scan.ResultURL != "" {
-		if k := r2storage.ExtractObjectKeyFromPublicURL(scan.ResultURL); k != "" {
-			keySet[k] = struct{}{}
-		}
-	}
-}
-
-func r2KeySetToSlice(keySet map[string]struct{}) []string {
-	if len(keySet) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(keySet))
-	for k := range keySet {
-		out = append(out, k)
-	}
-	return out
-}
-
-// mergeWorkflowTargetR2TreeIntoKeySet adds all R2 keys under workflow layout prefixes for target
-// when no other scan row still references the same target (so shared domains are not wiped).
-//
-// Only domain_run / subdomain_run scans own a per-host tree; every other scan
-// type (nuclei, pipeline, race passes, watcher runs …) writes into shared
-// trees such as new-results/global-subdomains/, where only the scan's own
-// indexed keys (mergeR2KeysForScanInto) may be deleted. "Other scans" are
-// matched on the normalized host the prefixes are built from — an exact
-// target match let deleting the only www.example.com scan purge
-// new-results/example.com/ while example.com scans still existed.
-func mergeWorkflowTargetR2TreeIntoKeySet(scanID string, scan *db.ScanRecord, keySet map[string]struct{}) {
-	if !r2storage.IsEnabled() || scan == nil || keySet == nil {
-		return
-	}
-	if !scanOwnsTargetR2Tree(scan.ScanType) {
-		return
-	}
-	target := strings.TrimSpace(scan.Target)
-	if target == "" || strings.HasPrefix(target, "[") {
-		return
-	}
-	host := targetHostForR2Prefixes(target)
-	if !isPurgeableTargetHost(host) {
-		log.Printf("[scan-delete] target %q maps to shared R2 tree %q; kept (only this scan's indexed keys)", target, host)
-		return
-	}
-	others, err := countOtherScansForHost(scanID, host)
-	if err != nil {
-		log.Printf("[scan-delete] count scans for target %q: %v — skipping R2 prefix tree delete", target, err)
-		return
-	}
-	if others > 0 {
-		log.Printf("[scan-delete] host %q still referenced by %d other scan(s); R2 prefix tree kept (only this scan's indexed keys)", host, others)
-		return
-	}
-	for _, prefix := range workflowScanR2Prefixes(target) {
-		keys, err := r2storage.ListObjectKeysUnderPrefix(prefix)
-		if err != nil {
-			log.Printf("[scan-delete] list R2 prefix %q: %v", prefix, err)
-			continue
-		}
-		for _, k := range keys {
-			if k != "" {
-				keySet[k] = struct{}{}
-			}
-		}
-	}
-	log.Printf("[scan-delete] queued full R2 workflow tree delete for target %q (last scan row for this target)", target)
-}
-
-// keepUnsharedR2Keys drops the keys another scan's artifacts still index:
-// artifact keys are path-based, so scans of one target share objects, and
-// deleting one scan used to delete them from under the scans that remain. On a
-// lookup error nothing is deleted from R2 (best-effort cleanup; the DB delete
-// still proceeds).
-func keepUnsharedR2Keys(scanID string, keys []string) []string {
-	if len(keys) == 0 || !r2storage.IsEnabled() {
-		return keys
-	}
-	shared, err := db.ListR2KeysReferencedByOtherScans(scanID, keys)
-	if err != nil {
-		log.Printf("[scan-delete] shared-key check for %s failed: %v — keeping its R2 objects", scanID, err)
-		return nil
-	}
-	out := keys[:0]
-	for _, k := range keys {
-		if !shared[k] {
-			out = append(out, k)
-		}
-	}
-	if kept := len(keys) - len(out); kept > 0 {
-		log.Printf("[scan-delete] %s: kept %d R2 object(s) still indexed by other scans", scanID, kept)
-	}
-	return out
-}
-
-// mergeWorkflowPrefixesIntoKeySet lists every key under workflow prefixes for a hostname (domain delete).
-func mergeWorkflowPrefixesIntoKeySet(host string, keySet map[string]struct{}) {
-	if !r2storage.IsEnabled() || keySet == nil {
-		return
-	}
-	h := strings.TrimSpace(host)
-	if h == "" || !isPurgeableTargetHost(targetHostForR2Prefixes(h)) {
-		return
-	}
-	for _, prefix := range workflowScanR2Prefixes(h) {
-		keys, err := r2storage.ListObjectKeysUnderPrefix(prefix)
-		if err != nil {
-			log.Printf("[domain-delete] list R2 prefix %q: %v", prefix, err)
-			continue
-		}
-		for _, k := range keys {
-			if k != "" {
-				keySet[k] = struct{}{}
-			}
-		}
-	}
-}
-
 func purgeScanMemoryByIDs(ids []string) {
 	if len(ids) == 0 {
 		return
@@ -1948,22 +1788,11 @@ func purgeScanMemoryByIDs(ids []string) {
 	apiScansMutex.Unlock()
 }
 
-// performScanDelete removes R2 objects and the scan row; clears API result cache. Caller must ensure the scan is not active in memory.
-func performScanDelete(scanID string) (int, error) {
-	keySet := make(map[string]struct{})
-	mergeR2KeysForScanInto(scanID, keySet)
-	if scan, err := db.GetScan(scanID); err == nil && scan != nil {
-		mergeWorkflowTargetR2TreeIntoKeySet(scanID, scan, keySet)
-	}
-	keys := keepUnsharedR2Keys(scanID, r2KeySetToSlice(keySet))
-	// Best-effort R2 cleanup: a transient R2 error must NOT abort the delete and
-	// strand the DB row + local dir (which makes the scan reappear with dangling
-	// state and remain undeletable). Log and proceed to the authoritative deletes.
-	if err := r2storage.DeleteObjects(keys); err != nil {
-		log.Printf("[WARN] R2 cleanup for scan %s incomplete (continuing with DB/local delete): %v", scanID, err)
-	}
+// performScanDelete removes a scan with its files and clears the API's result
+// cache. The caller must ensure the scan is not active in memory.
+func performScanDelete(scanID string) error {
 	if err := db.DeleteScan(scanID); err != nil {
-		return 0, err
+		return err
 	}
 
 	// Delete the local scan directory (new-results/<scanID>/).
@@ -1979,10 +1808,10 @@ func performScanDelete(scanID string) (int, error) {
 	}
 
 	purgeScanMemoryByIDs([]string{scanID})
-	return len(keys), nil
+	return nil
 }
 
-// DELETE /api/scans/:id — delete scan record and indexed R2 artifacts
+// DELETE /api/scans/:id — delete a scan and its files
 func apiDeleteScan(c *gin.Context) {
 	_ = db.Init()
 	_ = db.EnsureSchema()
@@ -1998,17 +1827,15 @@ func apiDeleteScan(c *gin.Context) {
 		return
 	}
 
-	nKeys, err := performScanDelete(id)
-	if err != nil {
+	if err := performScanDelete(id); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
 	audit(c, "scan.delete", id, "")
 	c.JSON(http.StatusOK, gin.H{
-		"ok":              true,
-		"scan_id":         id,
-		"deleted_r2_keys": nKeys,
+		"ok":      true,
+		"scan_id": id,
 	})
 }
 
@@ -2738,391 +2565,6 @@ func apiResumeMonitorSubdomainTarget(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": true, "running": true})
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// GET /api/r2/files — proxy R2 bucket object listing
-// ─────────────────────────────────────────────────────────────────────────────
-
-// R2FileInfo represents a single object in the R2 bucket
-type R2FileInfo struct {
-	Key          string    `json:"key"`
-	Size         int64     `json:"size"`
-	LastModified time.Time `json:"last_modified"`
-	PublicURL    string    `json:"public_url"`
-}
-
-// apiR2Link returns a signed, short-lived download link for one object
-// (GET /api/r2/link?key=). A member gets none for a private scan's object or a
-// database backup, the same objects their listing leaves out.
-func apiR2Link(c *gin.Context) {
-	key := strings.TrimPrefix(strings.TrimSpace(c.Query("key")), "/")
-	if key == "" || strings.Contains(key, "..") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "key required"})
-		return
-	}
-	if !r2storage.IsEnabled() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 storage is not enabled"})
-		return
-	}
-	if !requestIsAdmin(c) {
-		hidden, err := r2MemberHidden()
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check private scans"})
-			return
-		}
-		if hidden(key) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-			return
-		}
-	}
-	const ttl = 5 * time.Minute
-	u, err := r2storage.PresignGetURL(key, ttl)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not sign the link"})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"url": u, "expires_in": int(ttl.Seconds())})
-}
-
-func apiR2Files(c *gin.Context) {
-	if !r2storage.IsEnabled() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 storage is not enabled"})
-		return
-	}
-
-	prefix := strings.TrimPrefix(c.Query("prefix"), "/")
-	bucketName := os.Getenv("R2_BUCKET_NAME")
-	accountID := os.Getenv("R2_ACCOUNT_ID")
-	accessKey := os.Getenv("R2_ACCESS_KEY_ID")
-	secretKey := os.Getenv("R2_SECRET_KEY")
-
-	client, err := buildR2Client(accountID, accessKey, secretKey)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to init R2 client: %v", err)})
-		return
-	}
-
-	// Build list request — delimiter "/" for folder UI; omit delimiter when recursive=1
-	// so nested keys (e.g. new-results/domain/urls/file.txt) are included.
-	listPrefix := prefix
-	if listPrefix != "" && !strings.HasSuffix(listPrefix, "/") {
-		listPrefix += "/"
-	}
-
-	recursive := c.Query("recursive") == "1" || strings.EqualFold(c.Query("recursive"), "true")
-
-	// A member's listing leaves out private scans' objects and database
-	// backups (r2_member.go); it fails closed.
-	hidden := func(string) bool { return false }
-	if !requestIsAdmin(c) {
-		h, err := r2MemberHidden()
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check private scans"})
-			return
-		}
-		hidden = h
-	}
-
-	input := &s3.ListObjectsV2Input{
-		Bucket: aws.String(bucketName),
-	}
-	if listPrefix != "" {
-		input.Prefix = aws.String(listPrefix)
-	}
-	if !recursive {
-		input.Delimiter = aws.String("/")
-	}
-
-	var files []R2FileInfo
-	var dirs []string
-
-	paginator := s3.NewListObjectsV2Paginator(client, input)
-	for paginator.HasMorePages() {
-		page, err := paginator.NextPage(context.TODO())
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to list R2: %v", err)})
-			return
-		}
-
-		for _, cp := range page.CommonPrefixes {
-			if cp.Prefix != nil && !hidden(*cp.Prefix) {
-				dirs = append(dirs, *cp.Prefix)
-			}
-		}
-
-		for _, obj := range page.Contents {
-			key := aws.ToString(obj.Key)
-			if listPrefix != "" && key == listPrefix {
-				continue // skip the virtual "dir" itself
-			}
-			if hidden(key) {
-				continue
-			}
-			size := int64(0)
-			if obj.Size != nil {
-				size = *obj.Size
-			}
-			lastMod := time.Time{}
-			if obj.LastModified != nil {
-				lastMod = *obj.LastModified
-			}
-			files = append(files, R2FileInfo{
-				Key:          key,
-				Size:         size,
-				LastModified: lastMod,
-				// No public link: the browser asks /api/r2/link for a signed one.
-				PublicURL: "",
-			})
-		}
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"prefix": prefix,
-		"dirs":   dirs,
-		"files":  files,
-		"total":  len(files),
-	})
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// POST /api/r2/delete — delete one object by key or all objects under a prefix
-// ─────────────────────────────────────────────────────────────────────────────
-
-// r2ListAllKeysUnderPrefix lists every object key under prefix (recursive, no delimiter).
-// Matches the browser listing bucket/client (same env vars as GET /api/r2/files).
-func r2ListAllKeysUnderPrefix(ctx context.Context, client *s3.Client, bucket, prefix string) ([]string, error) {
-	listPrefix := strings.TrimPrefix(strings.TrimSpace(prefix), "/")
-	if listPrefix != "" && !strings.HasSuffix(listPrefix, "/") {
-		listPrefix += "/"
-	}
-	input := &s3.ListObjectsV2Input{
-		Bucket: aws.String(bucket),
-	}
-	if listPrefix != "" {
-		input.Prefix = aws.String(listPrefix)
-	}
-	var keys []string
-	paginator := s3.NewListObjectsV2Paginator(client, input)
-	for paginator.HasMorePages() {
-		page, err := paginator.NextPage(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, obj := range page.Contents {
-			k := aws.ToString(obj.Key)
-			if listPrefix != "" && k == listPrefix {
-				continue
-			}
-			if k != "" {
-				keys = append(keys, k)
-			}
-		}
-	}
-	return keys, nil
-}
-
-// r2DeleteKeys removes objects via S3 DeleteObjects in batches of 1000.
-func r2DeleteKeys(ctx context.Context, client *s3.Client, bucket string, keys []string) error {
-	uniq := make(map[string]struct{}, len(keys))
-	for _, k := range keys {
-		k = strings.TrimSpace(strings.TrimPrefix(k, "/"))
-		if k == "" {
-			continue
-		}
-		uniq[k] = struct{}{}
-	}
-	if len(uniq) == 0 {
-		return nil
-	}
-	const batchSize = 1000
-	batch := make([]string, 0, batchSize)
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		objs := make([]types.ObjectIdentifier, len(batch))
-		for i, k := range batch {
-			objs[i] = types.ObjectIdentifier{Key: aws.String(k)}
-		}
-		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-			Bucket: aws.String(bucket),
-			Delete: &types.Delete{
-				Objects: objs,
-				Quiet:   aws.Bool(true),
-			},
-		})
-		if err != nil {
-			return err
-		}
-		if len(out.Errors) > 0 {
-			e := out.Errors[0]
-			return fmt.Errorf("delete %s: %s (%s)", aws.ToString(e.Key), aws.ToString(e.Code), aws.ToString(e.Message))
-		}
-		batch = batch[:0]
-		return nil
-	}
-	for k := range uniq {
-		batch = append(batch, k)
-		if len(batch) >= batchSize {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-	}
-	return flush()
-}
-
-func validateR2ObjectKey(key string) error {
-	key = strings.TrimPrefix(strings.TrimSpace(key), "/")
-	if key == "" {
-		return fmt.Errorf("empty key")
-	}
-	if strings.Contains(key, "..") {
-		return fmt.Errorf("invalid key")
-	}
-	return nil
-}
-
-func validateR2DeletePrefix(prefix string) error {
-	prefix = strings.TrimPrefix(strings.TrimSpace(prefix), "/")
-	if prefix == "" {
-		return fmt.Errorf("empty prefix")
-	}
-	if strings.Contains(prefix, "..") {
-		return fmt.Errorf("invalid prefix")
-	}
-	return nil
-}
-
-func apiR2Delete(c *gin.Context) {
-	if !r2storage.IsEnabled() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 storage is not enabled"})
-		return
-	}
-
-	bucketName := strings.TrimSpace(os.Getenv("R2_BUCKET_NAME"))
-	accountID := os.Getenv("R2_ACCOUNT_ID")
-	accessKey := os.Getenv("R2_ACCESS_KEY_ID")
-	secretKey := os.Getenv("R2_SECRET_KEY")
-	if bucketName == "" {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 bucket is not configured"})
-		return
-	}
-	client, err := buildR2Client(accountID, accessKey, secretKey)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to init R2 client: %v", err)})
-		return
-	}
-	ctx := c.Request.Context()
-	// A member never deletes what their listing hides: private scans' objects
-	// and database backups (r2_member.go). Fails closed.
-	hidden := func(string) bool { return false }
-	if !requestIsAdmin(c) {
-		h, err := r2MemberHidden()
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not check private scans"})
-			return
-		}
-		hidden = h
-	}
-
-	var body struct {
-		Prefix string `json:"prefix"`
-		Key    string `json:"key"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	key := strings.TrimSpace(body.Key)
-	prefix := strings.TrimPrefix(strings.TrimSpace(body.Prefix), "/")
-
-	if key != "" && prefix != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "provide either key or prefix, not both"})
-		return
-	}
-	if key == "" && prefix == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "prefix or key required"})
-		return
-	}
-
-	if key != "" {
-		if err := validateR2ObjectKey(key); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-		objKey := strings.TrimPrefix(strings.TrimSpace(key), "/")
-		if hidden(objKey) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-			return
-		}
-		_, delErr := client.DeleteObject(ctx, &s3.DeleteObjectInput{
-			Bucket: aws.String(bucketName),
-			Key:    aws.String(objKey),
-		})
-		if delErr != nil {
-			low := strings.ToLower(delErr.Error())
-			if !strings.Contains(low, "nosuchkey") && !strings.Contains(low, "notfound") && !strings.Contains(low, "404") {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": delErr.Error()})
-				return
-			}
-		}
-		audit(c, "r2.delete", objKey, "")
-		c.JSON(http.StatusOK, gin.H{"ok": true, "deleted": 1})
-		return
-	}
-
-	if err := validateR2DeletePrefix(prefix); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	keys, err := r2ListAllKeysUnderPrefix(ctx, client, bucketName, prefix)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	keys = slices.DeleteFunc(keys, hidden)
-	if len(keys) == 0 {
-		log.Printf("[API] R2 delete prefix %q: listed 0 objects (bucket=%s)", prefix, bucketName)
-		audit(c, "r2.delete_prefix", prefix, "0 object(s)")
-		c.JSON(http.StatusOK, gin.H{"ok": true, "deleted": 0, "prefix": prefix})
-		return
-	}
-	if err := r2DeleteKeys(ctx, client, bucketName, keys); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	log.Printf("[API] R2 deleted %d object(s) under prefix %q (bucket=%s)", len(keys), prefix, bucketName)
-	audit(c, "r2.delete_prefix", prefix, fmt.Sprintf("%d object(s)", len(keys)))
-	c.JSON(http.StatusOK, gin.H{"ok": true, "deleted": len(keys), "prefix": prefix})
-}
-
-// buildR2Client constructs an S3-compatible client pointing at Cloudflare R2
-func buildR2Client(accountID, accessKey, secretKey string) (*s3.Client, error) {
-	endpoint := fmt.Sprintf("https://%s.r2.cloudflarestorage.com", accountID)
-
-	resolver := aws.EndpointResolverWithOptionsFunc(func(service, region string, opts ...interface{}) (aws.Endpoint, error) {
-		if service == s3.ServiceID {
-			return aws.Endpoint{URL: endpoint, SigningRegion: "auto"}, nil
-		}
-		return aws.Endpoint{}, fmt.Errorf("unknown endpoint: %s", service)
-	})
-
-	cfg, err := awsconfig.LoadDefaultConfig(context.TODO(),
-		awsconfig.WithEndpointResolverWithOptions(resolver),
-		awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKey, secretKey, "")),
-		awsconfig.WithRegion("auto"),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	return s3.NewFromConfig(cfg, func(o *s3.Options) {
-		o.UsePathStyle = true
-	}), nil
 }
 
 // aiChat sends a system+user prompt to the AI provider selected in Settings ▸

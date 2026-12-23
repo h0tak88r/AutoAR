@@ -126,13 +126,13 @@ func newSvc(store Store, tools Tools, now time.Time) *Service {
 
 var t0 = time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 
-func TestValidateBucketRefusesThePublicBucket(t *testing.T) {
+func TestValidateBucketRefusesTheResultsBucket(t *testing.T) {
 	t.Setenv("R2_BUCKET_NAME", "asm")
 	if err := ValidateBucket(""); err == nil {
 		t.Fatal("empty bucket must be refused")
 	}
-	if err := ValidateBucket("asm"); err == nil || !strings.Contains(err.Error(), "public") {
-		t.Fatalf("the public artifact bucket must be refused, got %v", err)
+	if err := ValidateBucket("asm"); err == nil || !strings.Contains(err.Error(), "R2_BUCKET_NAME") {
+		t.Fatalf("the bucket of the result files must be refused, got %v", err)
 	}
 	if err := ValidateBucket("ASM"); err == nil {
 		t.Fatal("bucket comparison must be case-insensitive")

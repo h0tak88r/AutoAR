@@ -121,7 +121,7 @@ func Run(opts Options) (*Result, error) {
 	findings := scanConcurrent(subdomains, opts.Threads, opts.Timeout)
 
 	// Write structured JSON results for the dashboard.
-	// WriteJSONToScanDir writes, uploads to R2, and indexes in the DB so the
+	// WriteJSONToScanDir writes and stores them, so the
 	// findings table can discover cf1016-vulnerabilities.json automatically.
 	if scanID := utils.GetCurrentScanID(); scanID != "" {
 		if len(findings) > 0 {

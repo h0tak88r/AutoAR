@@ -207,7 +207,6 @@
  const startedAt = s.started_at || s.StartedAt || '';
  const completedAt = s.completed_at || s.CompletedAt || '';
  const pct = totalPhases > 0 ? Math.round((currentPhase / totalPhases) * 100) : 0;
- const resultURL = s.result_url || s.ResultURL || '';
  const done = ['completed', 'done'].includes(statusLc);
  const compPhases = s.completed_phases || s.CompletedPhases || [];
  const failPhases = s.failed_phases || s.FailedPhases || [];
@@ -239,23 +238,20 @@
  const label = isFindingType ? 'findings' : 'files';
  const icon = isFindingType ? '' : '';
  const badgeHtml = filesUploaded > 0 ? `<span class="badge badge-running" style="font-size:10px;padding:2px 6px;margin-bottom:4px;display:inline-block;background:rgba(6,182,212,0.15);border:1px solid rgba(6,182,212,0.3);color:var(--accent-cyan);cursor:help" title="${filesUploaded} ${label} identified">${icon} ${filesUploaded} ${label}</span><br/>` : '';
- const resultsCell = resultURL
- ? `${badgeHtml}<a href="${window.esc(resultURL)}" target="_blank" onclick="event.stopPropagation()" class="scan-result-link">Download</a>`
- : `${badgeHtml}<button type="button" class="scan-control-btn-r2" data-scan-action="browse-r2" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}" data-scan-type="${window.esc(scanType)}">Browse R2</button>`;
  const running = ['queued', 'running', 'starting', 'paused'].includes(statusLc);
  const rescanBtn = control && !running
- ? `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(52,211,153,.35);color:var(--accent-emerald)" data-scan-action="rescan" data-scan-id="${window.esc(scanID)}" title="Re-run with same command"> Rescan</button>`
+ ? `<button type="button" class="scan-control-btn" style="margin-left:6px;border-color:rgba(52,211,153,.35);color:var(--accent-emerald)" data-scan-action="rescan" data-scan-id="${window.esc(scanID)}" title="Re-run with same command"> Rescan</button>`
  : '';
  const cloneBtn = !running
- ? `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(34,211,238,.35);color:var(--accent-cyan)" data-scan-action="clone" data-scan-type="${window.esc(scanType)}" data-scan-target="${window.esc(target)}" title="Prefill the launcher to re-run with edits">Clone</button>`
+ ? `<button type="button" class="scan-control-btn" style="margin-left:6px;border-color:rgba(34,211,238,.35);color:var(--accent-cyan)" data-scan-action="clone" data-scan-type="${window.esc(scanType)}" data-scan-target="${window.esc(target)}" title="Prefill the launcher to re-run with edits">Clone</button>`
  : '';
  // Resume: only failed/timed-out/cancelled workflow scans (domain_run / subdomain_run)
  // can continue from their last completed phase; other types must Rescan from scratch.
  const resumable = control && !running && ['failed', 'timed_out', 'cancelled', 'stopped'].includes(statusLc) && ['domain_run', 'subdomain_run'].includes(scanType);
  const resumeBtn = resumable
- ? `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(52,211,153,.45);color:var(--accent-emerald)" data-scan-action="resume" data-scan-id="${window.esc(scanID)}" title="Resume from the last completed phase"> Resume</button>`
+ ? `<button type="button" class="scan-control-btn" style="margin-left:6px;border-color:rgba(52,211,153,.45);color:var(--accent-emerald)" data-scan-action="resume" data-scan-id="${window.esc(scanID)}" title="Resume from the last completed phase"> Resume</button>`
  : '';
- const deleteBtn = !control ? '' : `<button type="button" class="scan-control-btn-r2" style="margin-left:6px;border-color:rgba(248,113,113,.35);color:var(--accent-red)" data-scan-action="delete" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}">Delete</button>`;
+ const deleteBtn = !control ? '' : `<button type="button" class="scan-control-btn" style="margin-left:6px;border-color:rgba(248,113,113,.35);color:var(--accent-red)" data-scan-action="delete" data-scan-id="${window.esc(scanID)}" data-scan-target="${window.esc(target)}">Delete</button>`;
  const rowSelect = `<input type="checkbox" class="scan-row-select" data-scan-id="${window.esc(scanID)}" aria-label="Select scan" />`;
  const createdBy = s.created_by || s.CreatedBy || '';
  const byCell = createdBy
@@ -271,7 +267,7 @@
  <td>${phaseCol}</td>
  <td style="font-size:11px;color:var(--text-muted)">${window.fmtDate(startedAt)}</td>
  <td style="font-size:11px;font-family:'JetBrains Mono',monospace;color:var(--text-muted)">${elapsed}</td>
- <td data-scan-stop="1">${resultsCell}${resumeBtn}${rescanBtn}${cloneBtn}${deleteBtn}</td>
+ <td data-scan-stop="1">${badgeHtml}${resumeBtn}${rescanBtn}${cloneBtn}${deleteBtn}</td>
  </tr>`;
  }
 
@@ -439,7 +435,6 @@
  pause: (d) => window.pauseScan(d.scanId),
  'resume-paused': (d) => window.resumePausedScan(d.scanId),
  cancel: (d) => window.cancelScan(d.scanId),
- 'browse-r2': (d) => window.browseR2ForScan(d.scanTarget || '', d.scanType || '', d.scanId || ''),
  rescan: (d) => window.rescanScan(d.scanId),
  clone: (d) => window.cloneScanToLauncher(d.scanType || '', d.scanTarget || ''),
  resume: (d) => window.resumeScan(d.scanId),

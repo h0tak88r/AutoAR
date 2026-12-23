@@ -121,7 +121,7 @@ func Run(opts Options) (*Result, error) {
 
 	findings := scanAll(hosts, opts.Threads, opts.Timeout, opts.Aggressive)
 
-	// Persist structured JSON for the dashboard (R2 + DB indexing are automatic).
+	// Persist structured JSON for the dashboard (it is stored and listed by itself).
 	if scanID := utils.GetCurrentScanID(); scanID != "" {
 		if len(findings) > 0 {
 			if err := utils.WriteJSONToScanDir(scanID, "firebase-vulnerabilities.json", toJSON(findings)); err != nil {

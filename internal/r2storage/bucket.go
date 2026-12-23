@@ -5,20 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// Bucket is a handle to ONE named bucket on the configured R2 account.
-//
-// It reuses the endpoint and credentials of the main client but lets the
-// caller pick the bucket. The reason this exists: the artifact bucket
-// (R2_BUCKET_NAME) has Public Access on, so everything in it is world-readable
-// to anyone holding the URL. Database backups contain every secret the app
-// stores and must therefore live in a different, private bucket.
+// Bucket is a handle to one named bucket of the configured R2 account.
 type Bucket struct {
 	client *s3.Client
 	name   string
@@ -64,7 +60,8 @@ func (b *Bucket) Put(ctx context.Context, key string, body io.Reader, size int64
 	return nil
 }
 
-// Get opens an object for streaming. The caller must Close the result.
+// Get opens an object for streaming. The caller must Close the result. The error
+// is an os.ErrNotExist when the bucket has no such object, and only then.
 func (b *Bucket) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	key = cleanKey(key)
 	if key == "" {
@@ -74,10 +71,21 @@ func (b *Bucket) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 		Bucket: aws.String(b.name),
 		Key:    aws.String(key),
 	})
+	var absent *types.NoSuchKey
+	if errors.As(err, &absent) {
+		return nil, fmt.Errorf("get %s/%s: %w", b.name, key, os.ErrNotExist)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("get %s/%s: %w", b.name, key, err)
 	}
 	return out.Body, nil
+}
+
+// ListedObject is one object of a bucket.
+type ListedObject struct {
+	Key          string
+	Size         int64
+	LastModified time.Time
 }
 
 // List returns every object under prefix, following pagination.

@@ -106,7 +106,6 @@ func ScanPorts(domain string, threads int) (*Result, error) {
 	}
 
 	// Send result files to the webhook for standalone CLI runs only.
-	// For tracked API scans (AUTOAR_CURRENT_SCAN_ID is set), the API handles R2 upload and the result link.
 	if utils.GetCurrentScanID() == "" {
 		utils.SendPhaseFiles("ports", domain, []string{outFile})
 	}

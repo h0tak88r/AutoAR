@@ -28,7 +28,7 @@
  throw new Error('Session expired — sign in again');
  }
  if (!res.ok) {
- // Surface the server's own message ("R2 storage is not enabled") instead
+ // Surface the server's own message ("scan not found") instead
  // of a bare status, and keep the code for callers that branch on it.
  const body = await res.json().catch(() => null);
  const err = new Error((body && body.error) || `HTTP ${res.status}`);
