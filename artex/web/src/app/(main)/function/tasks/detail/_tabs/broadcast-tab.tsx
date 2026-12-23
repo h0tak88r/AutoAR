@@ -15,6 +15,7 @@ import {
   LayersIcon,
   LightbulbIcon,
   type LucideIcon,
+  OctagonAlertIcon,
   PauseIcon,
   PlayIcon,
   SearchIcon,
@@ -33,12 +34,14 @@ import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatFactScopeChips, parseFactScope } from "@/lib/coverage-frontier";
 import { isUnverifiedFact } from "@/lib/dreamer";
+import { relTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { type Tone, toneClasses, toneDot } from "@/lib/status";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
-import type { Edge, ExploreKind, FindingAsset, NewAssetType, TaskNode } from "@/lib/types";
+import type { Blocker, BroadcastKind, Edge, FindingAsset, NewAssetType, TaskNode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { Blockers } from "../_components/blockers";
 import {
   type BroadcastFeedContent,
   broadcastTabReducer,
@@ -101,10 +104,17 @@ const KIND_META: Record<string, KindMeta> = {
     dot: "bg-teal-500",
     chip: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
   },
+  // No kind of node: a filter, and a mark on the intents and facts it finds.
+  blocker: {
+    label: t("Blocker"),
+    icon: OctagonAlertIcon,
+    dot: "bg-orange-500",
+    chip: "bg-orange-500/15 text-orange-700 dark:text-orange-400",
+  },
 };
 
 // Filterable kinds. The start (fact/state=origin) is not listed separately; it is filtered together with "Fact".
-const FILTER_KINDS: ExploreKind[] = ["goal", "intent", "fact", "finding", "hint", "digest"];
+const FILTER_KINDS: BroadcastKind[] = ["goal", "intent", "fact", "finding", "hint", "digest", "blocker"];
 
 const REL_LABEL: Record<string, string> = {
   spawns: t("Spawns"),
@@ -142,6 +152,16 @@ function viewKind(n: TaskNode): string {
   return n.type === "fact" && n.state === "origin" ? "begin" : n.type;
 }
 
+function isBlocker(n: TaskNode): boolean {
+  if (n.type === "intent") return n.state === "blocked";
+  if (n.type !== "fact") return false;
+  try {
+    return JSON.parse(n.payload ?? "")?.outcome === "blocked";
+  } catch {
+    return false;
+  }
+}
+
 const SUMMARY_FIELDS: Record<string, string[]> = {
   begin: ["summary", "description"],
   task: ["summary", "description"],
@@ -177,15 +197,6 @@ function prettyPayload(raw?: string): string {
   } catch {
     return raw;
   }
-}
-
-function relTime(ts: number, now: number): string {
-  if (!now || !ts) return "";
-  const sec = Math.max(0, (now - ts) / 1000);
-  if (sec < 60) return t("just now");
-  if (sec < 3600) return t("{count} minutes ago", { count: Math.floor(sec / 60) });
-  if (sec < 86400) return t("{count} hours ago", { count: Math.floor(sec / 3600) });
-  return t("{count} days ago", { count: Math.floor(sec / 86400) });
 }
 
 const dayFmt = new Intl.DateTimeFormat(intlLocale, { month: "long", day: "numeric", weekday: "short" });
@@ -397,6 +408,7 @@ function BroadcastRow({
               <KindChip kind={kind} />
               <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">#{node.id}</code>
               <NodeStateBadge node={node} />
+              {isBlocker(node) && <KindChip kind="blocker" />}
               {node.priority > 0 && (kind === "goal" || kind === "intent") && (
                 <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">P{node.priority}</span>
               )}
@@ -467,7 +479,17 @@ function BroadcastRow({
   );
 }
 
-export function BroadcastTab({ taskId }: { taskId: string }) {
+export function BroadcastTab({
+  taskId,
+  blockers,
+  standsStill,
+  onBlockersChanged,
+}: {
+  taskId: string;
+  blockers: Blocker[];
+  standsStill: boolean;
+  onBlockersChanged: () => Promise<void>;
+}) {
   const [state, dispatch] = React.useReducer(broadcastTabReducer, initialBroadcastTabState);
   const { filters, pagination, live, feed, now } = state;
   const { kinds, queryInput, query, order } = filters;
@@ -574,8 +596,21 @@ export function BroadcastTab({ taskId }: { taskId: string }) {
     else groups.push({ day, rows: [node] });
   }
 
+  const showNode = (id: string) => {
+    dispatch({ type: "kindsCleared" });
+    dispatch({ type: "queryInputChanged", queryInput: `#${id}` });
+  };
+
   return (
     <Card className="overflow-hidden py-0">
+      <Blockers
+        taskId={taskId}
+        blockers={blockers}
+        standsStill={standsStill}
+        now={now}
+        onChanged={onBlockersChanged}
+        onShow={showNode}
+      />
       {/* Toolbar */}
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
         <div className="relative w-full sm:w-64">

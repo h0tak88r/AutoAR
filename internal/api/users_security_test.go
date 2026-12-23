@@ -425,7 +425,7 @@ func TestChangePasswordRevokesThrottlesAudits(t *testing.T) {
 	}
 }
 
-// The token for the hunt engine's browser extension is a sign-in of its person: it
+// The token for the hunt engine's MCP server is a sign-in of its person: it
 // lasts a month, may do what the person may, and ends when their sessions end.
 func TestTokenForAnotherProgram(t *testing.T) {
 	setupUsersTestDB(t)
@@ -635,14 +635,14 @@ func TestConfigPublicPayloadWithoutToken(t *testing.T) {
 		w := req(t, r, http.MethodGet, "/api/config", bearer, nil)
 		var m map[string]any
 		_ = json.Unmarshal(w.Body.Bytes(), &m)
-		if _, leaked := m["r2_bucket"]; leaked || m["auth_enabled"] != true || len(m) > 4 {
+		if _, leaked := m["r2_account_id"]; leaked || m["auth_enabled"] != true || len(m) > 4 {
 			t.Errorf("unauthenticated /api/config (bearer=%q) leaked fields: %v", bearer, m)
 		}
 	}
 	w := req(t, r, http.MethodGet, "/api/config", tok, nil)
 	var m map[string]any
 	_ = json.Unmarshal(w.Body.Bytes(), &m)
-	if _, ok := m["r2_bucket"]; !ok || m["public"] != nil {
+	if _, ok := m["r2_account_id"]; !ok || m["public"] != nil {
 		t.Errorf("authenticated /api/config should return the full payload: %v", m)
 	}
 }

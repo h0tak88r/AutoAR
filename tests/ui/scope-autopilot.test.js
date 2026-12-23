@@ -8,15 +8,14 @@ const repoRoot = path.resolve(__dirname, '../..');
 const EVIL = '<img src=x onerror=alert(1)>';
 
 function load(data, role = 'admin') {
-  const el = { innerHTML: '' };
+  const el = { innerHTML: '', on: {}, addEventListener(type, fn) { this.on[type] = fn; } }; // the body of its dialog
   const posts = [];
   const context = {
     console, Date, Map, Math, Number, String,
-    document: { getElementById: (id) => (id === 'programs-autopilot' ? el : null), addEventListener() {} },
     window: {},
   };
   context.window = {
-    state: { _me: { role } },
+    state: { _me: { role } }, AssetsPage: { dialog: () => el },
     esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
     apiFetch: async () => data,
     apiPost: async (p, b) => { posts.push([p, b]); return {}; },
@@ -45,28 +44,34 @@ const DATA = {
   ],
 };
 
-test('the panel groups runs per asset and keeps hostile text inert', async () => {
+test('the dialog groups runs per asset and keeps hostile text inert', async () => {
   const { win, el } = load(DATA);
-  await win.loadScopeAutopilot();
+  await win.ScopeAutopilot.open();
   const html = el.innerHTML;
   assertInert(html);
-  assert.match(html, /HackerOne · bounty/);
-  assert.match(html, /3\/12 scans today/);
+  assert.match(html, /HackerOne, pays bounties/);
+  assert.match(html, /3 of 12 scans today/);
   assert.equal((html.match(/class="ap-scans"/g) || []).length, 2, 'two events (one per asset)');
   for (const v of [...html.matchAll(/data-ap="([^"]*)"/g)].map((m) => m[1])) {
     assert.ok(['', 'planned', 'launched', 'finished', 'reviewed', 'failed', 'skipped'].includes(v), `data-ap="${v}"`);
   }
-  assert.match(html, /data-ap-toggle="1" aria-pressed="true"/);
+  assert.match(html, /data-ap-toggle aria-pressed="true"/);
+  const click = (sel, hit) => el.on.click({ target: { closest: (s) => (s === sel ? hit : null) } });
+  assert.doesNotMatch(html, /<pre>/);
+  click('[data-ap-open]', { dataset: { apOpen: 'e1' } });
+  assert.match(el.innerHTML, /<pre>Grafana &lt;img/);
+  assertInert(el.innerHTML);
 });
 
 test('members flip the autopilot too', async () => {
-  const { win, el } = load(DATA, 'member');
-  await win.loadScopeAutopilot();
-  assert.match(el.innerHTML, /data-ap-toggle="1"/);
+  const { win, el, posts } = load(DATA, 'member');
+  await win.ScopeAutopilot.open();
+  el.on.click({ target: { closest: (s) => (s === '[data-ap-toggle]' ? {} : null) } });
+  assert.deepEqual(JSON.parse(JSON.stringify(posts)), [['/api/scope-autopilot/config', { enabled: false }]]);
 });
 
 test('an empty history explains what will appear', async () => {
   const { win, el } = load({ ...DATA, runs: [] });
-  await win.loadScopeAutopilot();
-  assert.match(el.innerHTML, /No new assets since the autopilot started/);
+  await win.ScopeAutopilot.open();
+  assert.match(el.innerHTML, /No new assets since it started/);
 });

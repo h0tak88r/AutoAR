@@ -1,0 +1,120 @@
+import { press } from './press.js';
+
+const $ = (id) => document.getElementById(id);
+const STATES = { running: 'Running', paused: 'Paused', over: 'Over' };
+let tab; // the one the popup was opened on
+let state;
+let listed; // the rows as they are, so that a poll does not take the focus from them
+
+const ask = async (type, more) => show(await chrome.runtime.sendMessage({ type, url: tab?.url, ...more }));
+
+function ago(time) {
+  const minutes = Math.floor((Date.now() - time) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  return new Date(time).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function text(id, value, bad = false) {
+  $(id).textContent = value;
+  $(id).classList.toggle('bad', bad);
+}
+
+function show(next) {
+  state = next;
+  const { link, sites, recording } = state;
+  // AutoAR puts its address into the zip that it hands out.
+  const unknown = !state.server && 'This copy does not know your AutoAR. Download it from the hunt’s page.';
+  const notice = state.error || state.notice || unknown;
+  $('notice').hidden = !notice;
+  $('notice').textContent = notice || '';
+  $('connect').hidden = Boolean(link);
+  $('linked').hidden = !link;
+  if (link) {
+    $('code').value = ''; // it works only once
+    complete();
+    text('hunt', link.hunt.name);
+    text('hunt-state', STATES[link.hunt.state] ?? '');
+    $('hunt-state').hidden = !STATES[link.hunt.state];
+    text('account', link.name);
+    showTab(state.tab, sites, recording);
+  }
+  $('kept').hidden = !sites.length;
+  const now = JSON.stringify([sites, sites.map((s) => ago(s.sent))]);
+  if (now !== listed) $('sites').replaceChildren(...sites.map(row));
+  listed = now;
+}
+
+function showTab({ host, own, origin }, sites, recording) {
+  const kept = sites.some((s) => s.host === host && !s.leaving);
+  text('tab-host', host || 'This tab');
+  $('keep').checked = kept;
+  $('keep').disabled = !kept && !origin;
+  if (own) text('keep-hint', 'This is AutoAR itself.');
+  else if (!host) text('keep-hint', 'Go to a page of the target first.');
+  else if (!origin) text('keep-hint', 'This site is outside the hunt’s scope.');
+  else text('keep-hint', 'The hunt’s agents use this sign-in.');
+
+  const on = recording.tabId !== null;
+  const here = recording.tabId === tab?.id;
+  text('record-label', on && !here ? `Recording ${recording.host}` : on ? 'Recording this tab' : 'Record this tab');
+  text('record', on ? 'Stop' : 'Record');
+  $('record').disabled = !on && (own || !host);
+  const sent = recording.ingested;
+  if (recording.error) text('record-hint', recording.error, true);
+  else if (on || sent) text('record-hint', `${sent} ${sent === 1 ? 'request' : 'requests'} sent`);
+  else text('record-hint', 'Only hosts in scope go to Traffic.');
+}
+
+function row({ host, cookies, authorization, sent, gone, error, leaving }) {
+  const li = document.createElement('li');
+  const about = document.createElement('div');
+  const name = document.createElement('b');
+  const hint = document.createElement('p');
+  const button = document.createElement('button');
+  name.textContent = host;
+  hint.className = error || gone ? 'hint bad' : 'hint';
+  const what = [`${cookies} ${cookies === 1 ? 'cookie' : 'cookies'}`, authorization && 'Authorization', ago(sent)];
+  if (error) hint.textContent = leaving ? `${error} Not removed there yet.` : error;
+  else if (gone) hint.textContent = 'The cookies of the sign-in are gone. Sign in again.';
+  else hint.textContent = sent ? what.filter(Boolean).join(' · ') : 'Sending…';
+  button.className = 'quiet';
+  button.textContent = 'Remove';
+  button.setAttribute('aria-label', `Remove ${host}`);
+  button.addEventListener('click', () => ask('remove', { host }));
+  about.append(name, hint);
+  li.append(about, button);
+  return li;
+}
+
+const letters = () => $('code').value.replace(/[^a-z0-9]/gi, '');
+const complete = () => {
+  $('connect-button').disabled = !state?.server || letters().length !== 8 || !$('name').value.trim();
+};
+$('code').addEventListener('input', complete);
+$('name').addEventListener('input', complete);
+
+$('connect').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('connect-button').disabled = true;
+  await press(chrome, { type: 'connect', code: letters(), name: $('name').value }, [`${state.server}/*`]);
+  await ask('state');
+  complete();
+});
+
+$('keep').addEventListener('change', async (event) => {
+  const { host, origin } = state.tab;
+  if (!event.target.checked) return ask('remove', { host });
+  await press(chrome, { type: 'keep', host }, [origin]);
+  await ask('state');
+});
+
+$('record').addEventListener('click', () => ask(state.recording.tabId === null ? 'record' : 'stop', { tabId: tab.id }));
+$('disconnect').addEventListener('click', () => ask('disconnect'));
+
+[tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+await ask('state');
+complete();
+if (!state.link) $('code').focus();
+await ask('refresh');
+setInterval(() => ask('state'), 1500);

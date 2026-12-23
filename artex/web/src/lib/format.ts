@@ -1,7 +1,7 @@
 // Shared display formatters (sizes, token counts, durations, timestamps), so every
 // page renders the same value the same way.
 
-import { intlLocale } from "@/i18n";
+import { intlLocale, t } from "@/i18n";
 
 const BYTE_UNITS = ["B", "KB", "MB", "GB"] as const;
 
@@ -16,6 +16,16 @@ export function formatBytes(bytes: number | null | undefined, { empty = "0 B" }:
     unit++;
   }
   return unit === 0 ? `${value} B` : `${value.toFixed(1)} ${BYTE_UNITS[unit]}`;
+}
+
+/** How long ago ts was, in words; empty when either time is not known. */
+export function relTime(ts: number, now: number): string {
+  if (!now || !ts) return "";
+  const sec = Math.max(0, (now - ts) / 1000);
+  if (sec < 60) return t("just now");
+  if (sec < 3600) return t("{count} minutes ago", { count: Math.floor(sec / 60) });
+  if (sec < 86400) return t("{count} hours ago", { count: Math.floor(sec / 3600) });
+  return t("{count} days ago", { count: Math.floor(sec / 86400) });
 }
 
 /** Compact token count: 950, 1.2k, 25k, 123.5k, 12.5M (one decimal, a trailing ".0" dropped). */

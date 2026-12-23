@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -333,6 +335,9 @@ func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
 	}
 	return false
 }
+
+// ExactHosts are the names allowed without their sub-domains, sorted.
+func (p *EgressPolicy) ExactHosts() []string { return slices.Sorted(maps.Keys(p.exactSet)) }
 
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {

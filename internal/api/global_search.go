@@ -69,7 +69,7 @@ func apiGlobalSearch(c *gin.Context) {
 				Kind:  "program",
 				Title: coalesce(p.Company, p.Handle),
 				Sub:   p.Source + " · " + p.URL,
-				Link:  "/ui/programs?program=" + p.Handle,
+				Link:  programLink(p),
 				Score: matchScore(ql, p.Company, p.Handle, p.Source),
 			})
 		}
@@ -150,4 +150,17 @@ func coalesce(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// programLink opens a program of the catalog on the Assets page, or on its own page when
+// it is on no platform that AutoAR reads.
+func programLink(p db.CatalogProgram) string {
+	switch platform, handle := catalogPlatform(p.Source, p.Handle, p.URL); {
+	case platform != "other" && platform != "immunefi" && handle != "":
+		return "/assets?" + url.Values{"tab": {"programs"}, "platform": {platform}, "handle": {handle}}.Encode()
+	case strings.HasPrefix(p.URL, "https://"):
+		return p.URL
+	default:
+		return "/assets?tab=programs"
+	}
 }

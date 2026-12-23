@@ -24,12 +24,14 @@ func getDashboardUI(t *testing.T, target string) *httptest.ResponseRecorder {
 }
 
 // A link to a page that is gone serves the dashboard, whose router
-// (viewForPath in ui/pages/router-core.js) opens what replaced it.
+// (viewForPath in ui/pages/router-core.js) opens what replaced it; so do the
+// addresses of the tools of Security Lab and Mobile.
 func TestOldPageLinksServeTheDashboard(t *testing.T) {
 	newMemberPagesEnv(t)
 	r := SetupAPI()
 	for _, p := range []string{"/hunt-runs", "/ui/hunt", "/ui/hunt/?run=run_1", "/ui/graph/", "/leaked-keys", "/leaked-keys?id=2",
-		"/assets?tab=services", "/domains", "/ui/domains?domain=example.com", "/subdomains", "/ports"} {
+		"/assets?tab=services", "/domains", "/ui/domains?domain=example.com", "/subdomains", "/ports", "/programs?program=acme",
+		"/targets", "/announcements", "/credentials", "/program-lookup", "/keyhacks", "/report-templates", "/r2", "/securitylab", "/securitylab/jwt", "/mobile", "/mobile/ipa"} {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, p, nil))
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="view-hunt-engine"`) {
@@ -66,8 +68,11 @@ func TestDashboardCSPPerTool(t *testing.T) {
 	if !strings.Contains(apk, "sandbox allow-scripts") || strings.Contains(apk, "allow-same-origin") {
 		t.Errorf("APK auditor page must be sandboxed without allow-same-origin: %s", apk)
 	}
-	if !strings.Contains(apk, "https://fonts.googleapis.com") {
-		t.Errorf("APK auditor CSP must allow Google Fonts: %s", apk)
+	// The auditors use the dashboard's fonts: nothing is loaded from elsewhere.
+	for _, p := range []string{"apkauditor", "ipaauditor", "adbauditor"} {
+		if csp := getDashboardUI(t, "/ui/"+p+"/").Header().Get("Content-Security-Policy"); strings.Contains(csp, "https:") {
+			t.Errorf("%s CSP allows another host: %s", p, csp)
+		}
 	}
 	// The worker script is not a document; it must not carry the sandbox flag.
 	if wk := getDashboardUI(t, "/ui/apkauditor/src/analyzer.worker.js").Header().Get("Content-Security-Policy"); strings.Contains(wk, "sandbox") {

@@ -1126,6 +1126,8 @@ type NodeFilter struct {
 	States []string // exploration_nodes.state
 	Query  string   // case-insensitive substring over payload text / origin
 	Asc    bool     // true = oldest first (replay); default newest first (broadcast)
+
+	Blockers string // not empty: also what is or was a blocker; ask of Blockers (autoar_blockers.go)
 }
 
 // NodesPage returns one 1-based page of this exploration's nodes plus the total
@@ -1159,6 +1161,14 @@ func (s *ExplorationStore) NodesPage(f NodeFilter, page, size int) ([]*Node, int
 		conds = append(conds, column+" IN ("+strings.Join(marks, ",")+")")
 	}
 	addIn("kind", f.Kinds)
+	if f.Blockers != "" {
+		args = append(args, f.Blockers)
+		kind := fmt.Sprintf(blockerNodes, len(args))
+		if len(f.Kinds) > 0 {
+			kind = "(" + conds[1] + " OR " + kind + ")"
+		}
+		conds = append(conds[:1], kind)
+	}
 	addIn("state", f.States)
 	if q := strings.TrimSpace(f.Query); q != "" {
 		args = append(args, likeContainsJSON(q), likeContains(q))

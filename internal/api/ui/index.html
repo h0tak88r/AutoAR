@@ -4,7 +4,7 @@
  <meta charset="UTF-8" />
  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
  <title>AutoAR Dashboard</title>
- <meta name="description" content="AutoAR — Automated Attack Surface Recon dashboard. Monitor domains, scans, R2 files and change events in real time." />
+ <meta name="description" content="AutoAR — Automated Attack Surface Recon dashboard. Monitor domains, scans and change events in real time." />
 
  <script>
  // Anti-flash: apply the stored theme before first paint. Light is the
@@ -57,31 +57,24 @@
  </div>
 
  <nav class="sidebar-nav" aria-label="Primary navigation">
- <div class="nav-pinned" id="nav-pinned">
- <div class="nav-section-label"><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M16 2l-4 4-4-1.5L5.5 7 10 11.5l-5.5 7L6 20l7-5.5L17.5 19 20 16.5 18.5 12.5 22.5 8.5z"/></svg> Pinned</div>
- </div>
- <div class="nav-section">
- <div class="nav-section-label">Command center</div>
+ <!-- One flat list: a person drags the entries into an order of their own (pages/sidebar-customize.js). -->
+ <div id="nav-list">
  <div class="nav-item active" id="nav-overview" data-label="Overview">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg></span>
  <span>Overview</span>
  </div>
-
  <div class="nav-item" id="nav-scans" data-label="Scans">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg></span>
  <span>Scans</span>
  </div>
-
  <div class="nav-item" id="nav-findings" data-label="Findings">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3z"/><path d="m9 12 2 2 4-4"/></svg></span>
  <span>Findings</span>
  </div>
-
  <div class="nav-item" id="nav-ai-agent" data-label="AI Agent">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
  <span>AI Agent</span>
  </div>
-
  <!-- Hunt: the pages of the hunt engine in its own order and groups (pages/hunt-engine.js); Test accounts is AutoAR's own. -->
  <div class="nav-group" id="nav-hunt-section">
  <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="Hunt" aria-expanded="false">
@@ -135,76 +128,30 @@
  </div>
  </div>
  </div>
-
  <div class="nav-item" id="nav-monitor" data-label="Monitor">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></span>
  <span>Monitor</span>
  </div>
- </div>
-
- <div class="nav-section">
- <div class="nav-section-label">Bug bounty</div>
- <div class="nav-group">
- <div class="nav-item nav-group-head" id="nav-group-assets" data-label="Programs &amp; Assets" aria-expanded="false">
+ <div class="nav-item" id="nav-assets" data-label="Assets">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg></span>
- <span>Programs &amp; Assets</span>
- <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+ <span>Assets</span>
  </div>
- <div class="nav-subitems" id="assets-subnav" role="menu">
- <div class="nav-subitem" id="nav-programs" data-label="Programs" role="menuitem">Programs</div>
- <div class="nav-subitem" id="nav-targets" data-label="Platforms" role="menuitem">Platforms</div>
- <div class="nav-subitem" id="nav-announcements" data-label="Announcements" role="menuitem">Announcements</div>
- <div class="nav-subitem" id="nav-assets" data-label="Assets" role="menuitem">Assets</div>
- </div>
- </div>
-
  <div class="nav-item" id="nav-cve-radar" data-label="CVE Radar">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/></svg></span>
  <span>CVE Radar</span>
  </div>
-
  <div class="nav-item" id="nav-blind-xss" data-label="Blind XSS">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg></span>
  <span>Blind XSS</span>
  </div>
- </div>
-
- <div class="nav-section">
- <div class="nav-section-label">Toolbox</div>
- <div class="nav-group">
- <div class="nav-item nav-group-head" id="nav-group-mobile" data-label="Mobile" aria-expanded="false">
+ <div class="nav-item" id="nav-mobile" data-label="Mobile">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg></span>
  <span>Mobile</span>
- <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
- <div class="nav-subitems" id="mobile-subnav" role="menu">
- <div class="nav-subitem" id="nav-apkauditor" data-label="APK Auditor" role="menuitem">APK Auditor</div>
- <div class="nav-subitem" id="nav-ipaauditor" data-label="IPA Auditor" role="menuitem">IPA Auditor</div>
- <div class="nav-subitem" id="nav-adbauditor" data-label="ADB Auditor" role="menuitem">ADB Auditor</div>
- </div>
- </div>
-
- <div class="nav-group">
- <div class="nav-item nav-group-head" id="nav-securitylab" data-label="Security Lab" aria-expanded="false">
+ <div class="nav-item" id="nav-securitylab" data-label="Security Lab">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2v17.5c0 1.4-1.1 2.5-2.5 2.5h0c-1.4 0-2.5-1.1-2.5-2.5V2"/><path d="M8.5 2h7"/><path d="M14.5 16h-5"/></svg></span>
  <span>Security Lab</span>
- <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
- <div class="nav-subitems" id="securitylab-subnav" role="menu">
- <div class="nav-subitem" id="nav-keyhacks" data-label="Keyhacks" role="menuitem">Keyhacks</div>
- <div class="nav-subitem" data-sltab="jwt" role="menuitem">JWT Analyzer</div>
- <div class="nav-subitem" data-sltab="regex" role="menuitem">Regex Workbench</div>
- <div class="nav-subitem" data-sltab="depconf" role="menuitem">Dependency Confusion</div>
- <div class="nav-subitem" data-sltab="ssrf" role="menuitem">SSRF Payloads</div>
- <div class="nav-subitem" data-sltab="xss" role="menuitem">XSS Cheat Sheet</div>
- <div class="nav-subitem" data-sltab="dorks" role="menuitem">Recon Dorks</div>
- <div class="nav-subitem" data-sltab="takeover" role="menuitem">Takeover Reference</div>
- </div>
- </div>
- </div>
-
- <div class="nav-section" id="nav-section-workspace">
- <div class="nav-section-label">Workspace</div>
  <div class="nav-item" id="nav-money" data-label="Money Management">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M16 15h2"/></svg></span>
  <span>Money Management</span>
@@ -217,18 +164,9 @@
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12h9M7 11l9.6-5M7 13l9.6 5"/></svg></span>
  <span>Coverage Map</span>
  </div>
-
- <div class="nav-group">
- <div class="nav-item nav-group-head" id="nav-group-system" data-label="System" aria-expanded="false">
- <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg></span>
- <span>System</span>
- <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
- </div>
- <div class="nav-subitems" id="system-subnav" role="menu">
- <div class="nav-subitem" id="nav-r2" data-label="R2 Browser" role="menuitem">R2 Browser</div>
- <div class="nav-subitem" id="nav-report-templates" data-label="Report Templates" role="menuitem">Report Templates</div>
- <div class="nav-subitem" id="nav-settings" data-label="Settings" role="menuitem">Settings</div>
- </div>
+ <div class="nav-item" id="nav-settings" data-label="Settings">
+ <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span>
+ <span>Settings</span>
  </div>
  </div>
  </nav>
@@ -366,7 +304,6 @@
 
  </div><!-- /view-overview -->
 
-
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: Scans -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -404,7 +341,6 @@
 
  </div><!-- /view-scans -->
 
-
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: Scan results (deep link /scans/:id) -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -420,7 +356,6 @@
  <!-- Colour is reserved for the destructive one. -->
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-edit-btn" style="display:none" title="Edit title and description">Edit</button>
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-export-csv-btn">Export CSV</button>
- <button type="button" class="scan-control-btn-r2" id="scan-detail-r2-btn" style="display:none;min-width:108px">Browse R2</button>
  <button type="button" class="btn btn-ghost btn-sm" id="scan-detail-rescan-btn" style="display:none" onclick="document.getElementById('scan-detail-rescan-btn')._rescan && document.getElementById('scan-detail-rescan-btn')._rescan()">Rescan</button>
  <button type="button" class="btn btn-ghost btn-sm is-danger" id="scan-detail-delete-btn">Delete</button>
  </div>
@@ -429,7 +364,6 @@
  <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
  </div><!-- /view-scan-detail -->
-
 
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: Assets (pages/assets.js) -->
@@ -452,7 +386,9 @@
  <input type="search" id="as-q" aria-label="Search assets" role="combobox" aria-expanded="false" aria-controls="as-hints" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false">
  <ul id="as-hints" role="listbox" aria-label="Suggestions" hidden></ul>
  </div>
- <details class="eg-menu-wrap"><summary class="btn btn-ghost btn-sm" aria-label="How to search" title="How to search">?</summary><div class="eg-menu" id="as-help"></div></details>
+ <details class="eg-menu-wrap" id="as-how"><summary class="btn btn-ghost btn-sm" aria-label="How to search" title="How to search">?</summary><div class="eg-menu" id="as-help"></div></details>
+ <select id="as-platform" data-as-filter="platform" aria-label="Platform" hidden></select>
+ <details class="eg-menu-wrap" id="as-filters" hidden><summary class="btn btn-ghost btn-sm">Filters <span class="fx-n" id="as-filters-n"></span> <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="eg-menu" id="as-filter-menu"></div></details>
  <label id="as-live"><input type="checkbox"> Live only</label>
  <span class="fx-n" id="as-note" role="status"></span>
  </div>
@@ -469,189 +405,6 @@
  </div>
  </div>
  </div><!-- /view-assets -->
-
-
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: Bug Bounty Targets -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-targets">
- <div class="view-header">
- <h1 class="view-title">Platforms</h1>
- <div class="view-subtitle">Pull in-scope root domains from HackerOne, Bugcrowd, YesWeHack, Intigriti &amp; Immunefi — or a domain's subdomains from Chaos.</div>
- </div>
-
- <!-- Chaos subdomain lookup (ProjectDiscovery dataset) -->
- <div class="card" id="targets-chaos-card" style="margin-bottom:24px;padding:16px 20px;">
- <div class="card-title">
- <span>Chaos Subdomains</span>
- <span id="targets-chaos-status" style="font-size:11px;font-weight:400;margin-left:10px;"></span>
- </div>
- <div style="font-size:12px;color:var(--text-muted);margin:6px 0 12px;">
- Pull a root domain's known subdomains from ProjectDiscovery's Chaos dataset — instant, no full recon. Uses <code>CHAOS_API_KEY</code>.
- </div>
- <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
- <input class="search-input" id="targets-chaos-domain" placeholder="example.com" autocomplete="off"
- onkeydown="if(event.key==='Enter'){window.TargetsPage.chaosFetch();}" style="flex:1;min-width:220px;" />
- <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
- <input type="checkbox" id="targets-chaos-save" checked /> Save to Subdomains DB
- </label>
- <button class="btn btn-primary" id="targets-chaos-btn" onclick="window.TargetsPage.chaosFetch()">Get Subdomains</button>
- </div>
- <div id="targets-chaos-results" style="margin-top:14px;"></div>
- </div>
-
- <!-- Platform Cards -->
- <div id="targets-platforms-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px;margin-bottom:28px;"></div>
-
- <!-- Fetch Controls -->
- <div class="card" id="targets-fetch-card" style="margin-bottom:20px;padding:16px 20px;display:none;">
- <div class="card-title"><span id="targets-fetch-card-title">Fetch Options</span></div>
- <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;padding-top:8px;">
- <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);">
- <input type="checkbox" id="targets-bbp-only"> BBP Only
- </label>
- <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);">
- <input type="checkbox" id="targets-pvt-only"> Private Only
- </label>
- <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);">
- <input type="checkbox" id="targets-public-only"> Public Only
- </label>
- <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);">
- <input type="checkbox" id="targets-include-oos"> Include OOS
- </label>
- <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);">
- <input type="checkbox" id="targets-extract-roots" checked> Extract root domains
- </label>
- <button class="btn btn-primary" id="targets-fetch-btn" onclick="targetsDoFetch()" style="margin-left:auto;">
- Fetch Targets
- </button>
- </div>
- </div>
-
- <!-- Results -->
- <div class="card" id="targets-results-card" style="padding:16px 20px;display:none;">
- <div class="card-title" style="justify-content:space-between;">
- <span id="targets-result-header">Results</span>
- <div style="display:flex;gap:8px;">
- <input type="text" id="targets-filter-input" placeholder="Filter domains…" oninput="targetsApplyFilter()"
- style="background:var(--bg-secondary);border:1px solid var(--border);border-radius:8px;padding:6px 12px;color:var(--text-primary);font-size:13px;width:220px;">
- <button class="btn btn-primary" id="targets-add-all-btn" onclick="targetsAddAllDomains()" style="font-size:12px;padding:6px 14px;">
- + Add All to Domains DB
- </button>
- <button class="btn" id="targets-copy-btn" onclick="targetsCopyAll()" style="font-size:12px;padding:6px 14px;background:var(--bg-tertiary);">
- Copy List
- </button>
- </div>
- </div>
- <div id="targets-domain-list" style="margin-top:12px;max-height:520px;overflow-y:auto;"></div>
- </div>
- </div><!-- /view-targets -->
-
-
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: Programs -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-programs">
- <div class="view-header">
- <h1 class="view-title">Programs</h1>
- <div class="view-subtitle">Bug bounty program monitor across platforms</div>
- </div>
-
- <div style="display:flex;gap:6px;margin-bottom:12px;" role="group" aria-label="Programs view">
- <button id="programs-tab-programs" class="btn btn-primary btn-sm" type="button" aria-pressed="true" onclick="window.ProgramAssetsPage.showPrograms()">Programs</button>
- <button id="programs-tab-assets" class="btn btn-ghost btn-sm" type="button" aria-pressed="false" onclick="window.ProgramAssetsPage.showAssets()">Asset Inventory</button>
- <button id="programs-tab-lookup" class="btn btn-ghost btn-sm" type="button" aria-pressed="false" onclick="window.ProgramAssetsPage.showLookup()" title="Find the program for a keyword or domain across your accounts and the public aggregator">Find program</button>
- </div>
-
- <!-- Program Lookup (merged into Programs): find the program for a keyword or domain. -->
- <div id="programs-lookup-panel" style="display:none">
- <div class="view-subtitle" style="margin-bottom:8px">Find the program for a keyword or domain — your accounts (bounty + vulnerability-disclosure) + public aggregator</div>
- <div class="filter-bar">
- <input class="search-input" id="plookup-search" placeholder="Company keyword or domain (e.g. acme, api.acme.com)…" autocomplete="off"
- onkeydown="if(event.key==='Enter'){window.programLookupSearch();}" style="flex:1;min-width:260px;" />
- <button class="btn btn-primary" onclick="window.programLookupSearch()">Search</button>
- <button class="btn btn-ghost" id="plookup-sync-btn" onclick="window.programLookupSync()" title="Rebuild the catalog from your accounts + the as93 aggregator">⟳ Sync catalog</button>
- </div>
-
- <div id="plookup-status" style="margin-bottom:12px;font-size:12px;color:var(--text-muted);"></div>
- <div id="plookup-results">
- <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Search a keyword or domain to find its bug-bounty program</div></div>
- </div>
- </div>
-
- <div id="programs-main-panel">
- <div id="programs-watch-status" style="margin-bottom:8px;"></div>
- <div id="programs-halloffame" style="margin-bottom:8px;"></div>
- <div id="programs-autopilot" style="margin-bottom:8px;"></div>
- <div class="filter-bar">
- <!-- The inline white-alpha fill and border left this select all but
-      invisible on the light theme; it takes the shared control chrome. -->
- <select id="programs-platform-filter" class="search-input" onchange="window.ProgramsPage.loadPrograms()" style="flex:none">
- <option value="all">All Platforms</option>
- <option value="h1">HackerOne</option>
- <option value="bc">Bugcrowd</option>
- <option value="it">Intigriti</option>
- <option value="ywh">YesWeHack</option>
- <option value="sa">bugbounty.sa</option>
- <option value="cantina">Cantina</option>
- <option value="ha">HackAdvisor (external)</option>
- <option value="manual">Imported</option>
- </select>
- <input class="search-input" id="programs-search" placeholder="Search programs or targets…" autocomplete="off" oninput="window.ProgramsPage.onSearch()" />
- <input class="search-input" id="programs-policy-search" placeholder="Policy mentions… e.g. ios, no scanners" title="Search inside program policies (stored from HackerOne's program listing; all words must appear)" autocomplete="off" oninput="window.ProgramsPage.onPolicySearch()" style="max-width:260px;" />
- <select class="filter-select" id="programs-creds-filter" style="display:none;" onchange="window.ProgramsPage.setCredsFilter(this.value)" title="Filter by test-credential state">
-            <option value="">All programs</option>
-            <option value="any">Has credentials</option>
-            <option value="claimed">Claimed — usable now</option>
-            <option value="pending">Requested / pending</option>
-          </select>
- <!-- .btn-secondary does not exist in the sheet, so this rendered as a bare
-      .btn with no chrome at all. -->
- <button type="button" id="programs-scan-creds" class="btn btn-ghost btn-sm" style="display:none" onclick="window.ProgramsPage.scanCreds(this)" title="Discover + refresh test credentials across your accounts">Sync credentials</button>
- </div>
-
- <div id="programs-facets" style="margin-bottom:8px;"></div>
- <div id="programs-stats-bar" style="display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;margin-bottom:8px;font-size:11px;color:var(--text-muted);"></div>
- <div id="programs-container">
- <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading programs…</div></div>
- </div>
- </div><!-- /programs-main-panel -->
-
- <div id="programs-assets-panel" style="display:none;">
- <div class="filter-bar" style="margin-bottom:12px;">
- <input class="search-input" id="program-assets-search" style="flex:1;min-width:220px;" placeholder="Search asset, program or account…" autocomplete="off" aria-label="Search asset inventory" oninput="window.ProgramAssetsPage.onSearch()" />
- <select id="program-assets-platform-filter" class="filter-select" aria-label="Filter assets by platform" onchange="window.ProgramAssetsPage.setFilter()">
- <option value="all">All platforms</option><option value="h1">HackerOne</option><option value="ywh">YesWeHack</option><option value="bc">Bugcrowd</option><option value="it">Intigriti</option><option value="cantina">Cantina</option>
- </select>
- <select id="program-assets-scope-filter" class="filter-select" aria-label="Filter assets by scope" onchange="window.ProgramAssetsPage.setFilter()">
- <option value="all">All scope</option><option value="in">In scope</option><option value="out">Out of scope</option>
- </select>
- <select id="program-assets-type-filter" class="filter-select" aria-label="Filter assets by type" onchange="window.ProgramAssetsPage.setFilter()">
- <option value="all">All asset types</option><option value="web">Web</option><option value="ios">iOS</option><option value="android">Android</option><option value="desktop">Desktop</option><option value="api">API</option><option value="source_code">Source Code</option><option value="smart_contract">Smart Contract</option><option value="hardware">Hardware</option><option value="ai_model">AI Model</option><option value="ip_range">IP / CIDR</option><option value="other">Other</option>
- </select>
- <select id="program-assets-account-filter" class="filter-select" aria-label="Filter assets by account" onchange="window.ProgramAssetsPage.setFilter()"><option value="all">All accounts</option></select>
- <select id="program-assets-present-filter" class="filter-select" aria-label="Filter current or removed assets" onchange="window.ProgramAssetsPage.setFilter()">
- <option value="current">Current assets</option><option value="all">Current + removed</option><option value="removed">Removed only</option>
- </select>
- <button type="button" class="btn btn-ghost btn-sm" onclick="window.ProgramAssetsPage.setFilter()">Reload</button>
- <button type="button" class="btn btn-ghost btn-sm" onclick="window.ProgramAssetsPage.resetFilters()">Reset</button>
- </div>
- <div id="program-assets-summary" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:12px;font-size:12px;color:var(--text-muted);">Cross-account typed assets, including mobile, desktop and OOS scope</div>
- <div id="program-assets-container" style="min-height:180px;" aria-live="polite">
- <div class="empty-state"><div class="empty-title">Loading assets…</div></div>
- </div>
- <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;">
- <span id="program-assets-page-status" style="font-size:11px;color:var(--text-muted);">0–0 of 0</span>
- <div style="display:flex;gap:6px;">
- <button id="program-assets-prev" type="button" class="btn btn-ghost btn-sm" disabled onclick="window.ProgramAssetsPage.prevPage()">Previous</button>
- <button id="program-assets-next" type="button" class="btn btn-ghost btn-sm" disabled onclick="window.ProgramAssetsPage.nextPage()">Next</button>
- </div>
- </div>
- <div style="margin-top:8px;font-size:11px;color:var(--text-faint);">Inventory reloads are read-only. Use Find program → Sync catalog to pull the latest platform scope.</div>
- </div>
- </div><!-- /view-programs -->
-
-
 
  <!-- VIEW: CVE Radar -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -758,10 +511,6 @@
  <datalist id="fx-programs"></datalist>
  </div><!-- /view-findings -->
 
-
-
-
-
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: AI Agent — chat history left, conversation right -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -794,26 +543,6 @@
  </section>
  </div>
  </div><!-- /view-ai-agent -->
-
-
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: Keyhacks -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-keyhacks">
- <div class="view-header">
- <h1 class="view-title">Keyhacks</h1>
- <div class="view-subtitle">API key validation templates and usage guides</div>
- </div>
-
- <div class="filter-bar">
- <input class="search-input" id="keyhacks-search" placeholder="Search templates (e.g. AWS, SendGrid)…" autocomplete="off" />
- </div>
-
- <div id="keyhacks-container">
- <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
- </div>
- </div><!-- /view-keyhacks -->
-
 
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: Monitor -->
@@ -1060,64 +789,16 @@
 
  </div><!-- /view-monitor -->
 
-
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: R2 Storage -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-r2">
-
- <div class="view-header">
- <h1 class="view-title">R2 Browser</h1>
- <div class="view-subtitle">
- Browse Cloudflare R2 bucket:
- <span id="r2-path" style="font-family:'JetBrains Mono',monospace;color:var(--accent-cyan)">/</span>
- </div>
- </div>
-
- <div id="r2-loading" style="display:none;margin-bottom:12px;font-size:13px;color:var(--text-muted)">
- ... Loading files…
- </div>
-
- <div class="r2-browser">
- <div class="r2-tree">
- <div class="r2-tree-header">Folders</div>
- <div id="r2-tree-list">
- <div class="r2-tree-item active"><span></span><span>root</span></div>
- </div>
- </div>
-
- <div class="r2-files-panel">
- <div class="card-header">
- <div class="card-title">Files</div>
- <button type="button" id="r2-delete-selected" class="btn btn-ghost" style="display:none"> Delete selected</button>
- </div>
- <div id="r2-files-list">
- <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
- </div>
- </div>
- </div>
-
- </div><!-- /view-r2 -->
-
-
-
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: Settings -->
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <div class="view" id="view-settings">
-
- <div class="view-header">
- <h1 class="view-title">Settings</h1>
- <div class="view-subtitle">Connection status and configuration</div>
- </div>
 
  <div id="settings-container">
  <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
 
  </div><!-- /view-settings -->
-
-
 
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: APK Auditor -->
@@ -1129,39 +810,22 @@
  Security Lab and the ADB auditor stay same-origin: Security Lab calls
  /api/jwt/brute with the autoar_token cookie, and the ADB auditor needs
  WebUSB + localStorage, which an opaque origin cannot use. -->
- <div class="view" id="view-apkauditor" style="padding:0;height:100%;display:none;flex-direction:column">
- <iframe
- id="apkauditor-frame"
- style="flex:1;width:100%;height:100%;border:none;min-height:calc(100vh - 60px)"
- title="APK Auditor"
- allow="clipboard-write"
- sandbox="allow-scripts allow-downloads allow-forms allow-popups"
- ></iframe>
- </div><!-- /view-apkauditor -->
- <div class="view" id="view-ipaauditor" style="padding:0;height:100%;display:none;flex-direction:column">
- <iframe
- id="ipaauditor-frame"
- style="flex:1;width:100%;height:100%;border:none;min-height:calc(100vh - 60px)"
- title="IPA Auditor"
- allow="clipboard-write"
- sandbox="allow-scripts allow-downloads allow-forms allow-popups allow-modals"
- ></iframe>
- </div><!-- /view-ipaauditor -->
- <div class="view" id="view-adbauditor" style="padding:0;height:100%;display:none;flex-direction:column">
- <iframe
- id="adbauditor-frame"
- style="flex:1;width:100%;height:100%;border:none;min-height:calc(100vh - 60px)"
- title="ADB Auditor"
- allow="clipboard-write"
- ></iframe>
- </div><!-- /view-adbauditor -->
- <div class="view" id="view-securitylab" style="padding:0;height:100%;display:none;flex-direction:column">
- <iframe
- id="securitylab-frame"
- style="flex:1;width:100%;height:100%;border:none;min-height:calc(100vh - 60px)"
- title="Security Lab"
- allow="clipboard-write"
- ></iframe>
+ <div class="view" id="view-mobile">
+ <div class="view-header"><h1 class="view-title">Mobile</h1></div>
+ <div class="eg-views" id="mb-tabs" role="tablist" aria-label="Mobile"></div>
+ <iframe id="apkauditor-frame" title="APK Auditor" allow="clipboard-write" sandbox="allow-scripts allow-downloads allow-forms allow-popups" hidden></iframe>
+ <iframe id="ipaauditor-frame" title="IPA Auditor" allow="clipboard-write" sandbox="allow-scripts allow-downloads allow-forms allow-popups allow-modals" hidden></iframe>
+ <iframe id="adbauditor-frame" title="ADB Auditor" allow="clipboard-write" hidden></iframe>
+ </div><!-- /view-mobile -->
+ <!-- VIEW: Security Lab (pages/security-lab.js): Keyhacks is drawn here, the other tools in the frame -->
+ <div class="view" id="view-securitylab">
+ <div class="view-header"><h1 class="view-title">Security Lab</h1></div>
+ <div class="eg-views" id="sl-tabs" role="tablist" aria-label="Security Lab"></div>
+ <div id="sl-keyhacks" role="tabpanel" aria-labelledby="sl-tab-keyhacks">
+ <input type="search" class="search-input" id="keyhacks-search" placeholder="Search templates (e.g. AWS, SendGrid)" aria-label="Search templates" autocomplete="off">
+ <div id="keyhacks-container"><div class="empty-state"><div class="empty-title">Loading…</div></div></div>
+ </div>
+ <iframe id="securitylab-frame" title="Security Lab" allow="clipboard-write" hidden></iframe>
  </div><!-- /view-securitylab -->
 
  <!-- VIEW: Hunt engine pages. The frame is made on first use (pages/hunt-engine.js). -->
@@ -1169,35 +833,6 @@
  <div class="hunt-models" id="hunt-models" role="status" hidden></div>
  <div class="hunt-state" id="hunt-state" role="status" aria-live="polite" hidden></div>
  </div>
-
-
-
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <!-- VIEW: Report Templates -->
- <!-- ══════════════════════════════════════════════════════════════════ -->
- <div class="view" id="view-report-templates">
- <!-- The three buttons used to be rendered by the page script in a row of
-      their own between the filter bar and the list, at a different height
-      from every other page's actions. -->
- <div class="view-header">
- <div class="view-head-main">
- <h1 class="view-title">Report Templates</h1>
- <div class="view-subtitle">Manage and generate report templates</div>
- </div>
- <div class="view-head-actions">
- <button class="btn btn-ghost btn-sm" onclick="exportReportTemplates()">Export JSON</button>
- <button class="btn btn-ghost btn-sm" id="report-templates-import-btn" onclick="triggerImportReportTemplates()">Import JSON</button>
- <button class="btn btn-primary btn-sm" id="report-templates-add-btn" onclick="openReportTemplateModal()">Add template</button>
- </div>
- </div>
- <div class="filter-bar">
- <input class="search-input" id="report-templates-search" placeholder="Search templates…" autocomplete="off" />
- </div>
- <input id="report-templates-import-file" type="file" accept="application/json,.json" style="display:none" onchange="handleImportReportTemplatesFile(event)" />
- <div id="report-templates-container">
- <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
- </div>
- </div><!-- /view-report-templates -->
 
  <!-- ══════════════════════════════════════════════════════════════════ -->
  <!-- VIEW: Money Management -->
@@ -1233,10 +868,6 @@
  <div class="view" id="view-blind-xss">
  <div class="empty-state"><div class="empty-title">Loading…</div></div>
  </div><!-- /view-blind-xss -->
-
- <div class="view" id="view-announcements">
- <div class="empty-state"><div class="empty-title">Loading…</div></div>
- </div><!-- /view-announcements -->
 
  </div><!-- /content -->
  </div><!-- /main -->
@@ -1405,29 +1036,31 @@
 <!-- Page modules -->
 <script defer src="/ui/pages/app-config-state.js"></script>
 <script defer src="/ui/pages/html-escape.js"></script>
-<script defer src="/ui/pages/targets.js"></script>
-<script defer src="/ui/pages/programs.js"></script>
-<script defer src="/ui/pages/program-assets.js"></script>
-<script defer src="/ui/pages/scope-autopilot.js"></script>
-<script defer src="/ui/pages/program-lookup.js"></script>
 <script defer src="/ui/pages/cve-radar.js"></script>
 <script defer src="/ui/pages/launch-wizard.js"></script>
 <script defer src="/ui/pages/submissions.js"></script>
 <script defer src="/ui/pages/findings.js"></script>
 <script defer src="/ui/pages/ai-agent.js"></script>
 <script defer src="/ui/pages/assets.js"></script>
+<script defer src="/ui/pages/programs.js"></script>
+<script defer src="/ui/pages/program-lookup.js"></script>
+<script defer src="/ui/pages/scope-autopilot.js"></script>
+<script defer src="/ui/pages/program-assets.js"></script>
+<script defer src="/ui/pages/announcements.js"></script>
+<script defer src="/ui/pages/asset-import.js"></script>
 <script defer src="/ui/pages/theme.js"></script>
 <script defer src="/ui/pages/keyhacks.js"></script>
+<script defer src="/ui/pages/security-lab.js"></script>
+<script defer src="/ui/pages/mobile.js"></script>
 <script defer src="/ui/pages/report-templates.js"></script>
 <script defer src="/ui/pages/monitor.js"></script>
-<script defer src="/ui/pages/r2.js"></script>
+<script defer src="/ui/pages/hunt-connectors.js"></script>
 <script defer src="/ui/pages/settings.js"></script>
 <script defer src="/ui/pages/money.js"></script>
 <script defer src="/ui/pages/tasks.js"></script>
 <script defer src="/ui/pages/coverage.js"></script>
 <script defer src="/ui/pages/hunt-accounts.js"></script>
 <script defer src="/ui/pages/blind-xss.js"></script>
-<script defer src="/ui/pages/announcements.js"></script>
 <script defer src="/ui/pages/backup-ui.js"></script>
 <script defer src="/ui/pages/scan-detail-manifest.js"></script>
 <script defer src="/ui/pages/scan-detail-assets.js"></script>
@@ -1447,11 +1080,9 @@
 <script defer src="/ui/pages/dashboard-data.js"></script>
 <script defer src="/ui/pages/auth-session.js"></script>
 <script defer src="/ui/pages/api-client.js"></script>
-<script defer src="/ui/pages/r2-prefixes.js"></script>
 <script defer src="/ui/pages/shell-wiring.js"></script>
 <script defer src="/ui/pages/polling.js"></script>
 <script defer src="/ui/pages/dashboard-bootstrap.js"></script>
-<script defer src="/ui/pages/domain-r2-actions.js"></script>
 <script defer src="/ui/pages/scan-results-utils.js"></script>
 <script defer src="/ui/pages/format-utils.js"></script>
 <script defer src="/ui/pages/navigation-ui.js"></script>

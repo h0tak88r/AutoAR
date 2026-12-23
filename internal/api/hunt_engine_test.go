@@ -51,6 +51,7 @@ type fakeEngine struct {
 	coverage, questions, secrets []map[string]any
 	coverageAfter                int64
 	accounts                     []map[string]any // what agents saved, by "at"
+	hints, ingested              []map[string]any // of linked browsers
 
 	assets  []map[string]any // with their numbers in "id"
 	perPage int              // of the assets, 500 when it is 0
@@ -252,6 +253,14 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "POST /api/autoar/assets":
 		e.hosts = append(e.hosts, body)
 		reply(200, map[string]any{"hosts": len(huntSent(body, "hosts")), "added": 0, "refused": 0, "reasons": []string{}})
+	case route == "POST /api/autoar/browser-scope":
+		reply(e.browserScope(body))
+	case route == "POST /api/autoar/browser-hint":
+		e.hints = append(e.hints, body)
+		reply(200, map[string]any{"ok": true})
+	case route == "POST /api/traffic/ingest":
+		e.ingested = append(e.ingested, body)
+		reply(200, map[string]any{"ingested": len(huntSent(body, "exchanges")), "failed": 0})
 	case route == "GET /api/tasks":
 		reply(200, map[string]any{"tasks": e.tasks})
 	case route == "POST /api/tasks":
@@ -1180,6 +1189,55 @@ func huntProvision(t *testing.T) {
 	}
 	if err := provisionHuntEngine(context.Background(), cl); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Every type of server reaches the engine with all the admin entered, and so does a change.
+func TestHuntConnectorsReachTheEngine(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	save := func(c ConnectorConfig) {
+		t.Helper()
+		c.Name, c.Enabled = c.ID, true
+		if err := c.complete(ConnectorConfig{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := storeConnector(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := ConnectorConfig{ID: "files", Transport: "stdio", Command: "npx", Args: []string{"-y", "/my files"}, Env: map[string]string{"KEY": "v"}, Timeout: 300, Description: "Reads files."}
+	save(command)
+	save(ConnectorConfig{ID: "web", Transport: "http", Endpoint: "https://mcp.example.com/sse", Env: map[string]string{"X-Key": "h"}})
+	save(ConnectorConfig{ID: "events", Transport: "sse", Endpoint: "https://mcp.example.com/mcp"})
+	huntProvision(t)
+	s := e.server("hunt-files")
+	if s == nil || s["transport"] != "stdio" || s["command"] != "npx" || fmt.Sprint(s["args"]) != "[-y /my files]" || len(s["args"].([]any)) != 2 ||
+		s["timeout_seconds"] != 300.0 || s["description"] != "Reads files." || e.mcpEnv[huntJSONInt(s["id"])]["KEY"] != "v" {
+		t.Fatalf("command = %v", s)
+	}
+	// The type is the one that was chosen, whatever the address looks like.
+	if s := e.server("hunt-web"); s == nil || s["transport"] != "http" || s["timeout_seconds"] != 120.0 || e.mcpEnv[huntJSONInt(s["id"])]["X-Key"] != "h" {
+		t.Errorf("http = %v", s)
+	}
+	if s := e.server("hunt-events"); s == nil || s["transport"] != "sse" {
+		t.Errorf("sse = %v", s)
+	}
+	cfg, _ := huntengine.Load()
+	for _, change := range []func(){func() { command.Timeout = 60 }, func() { command.Description = "Writes files." }, func() { command.Args = []string{"/b"} }} {
+		before := huntSetupFingerprint(cfg)
+		change()
+		save(command)
+		if huntSetupFingerprint(cfg) == before {
+			t.Errorf("nothing would tell the engine of %+v", command)
+		}
+		huntProvision(t)
+	}
+	if s := e.server("hunt-files"); s["timeout_seconds"] != 60.0 || s["description"] != "Writes files." || fmt.Sprint(s["args"]) != "[/b]" {
+		t.Errorf("after the changes = %v", s)
+	}
+	if n := e.hits["POST /api/mcp/"+fmt.Sprint(e.server("hunt-files")["id"])+"/refresh"]; n != 1 {
+		t.Errorf("asked %d times for the tools of the other command", n)
 	}
 }
 

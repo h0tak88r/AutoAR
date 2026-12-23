@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -21,15 +22,21 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// The Gmail the admin connects for the sign-ups of hunts: Settings, "Gmail for sign-ups".
-// What a hunt gets of it is in hunt_signups.go, and nothing else reads mails.
+// The Gmail the admin connects for the sign-ups of hunts: Settings, Integrations.
+// There are two ways, and one is connected at a time: its address with an app password, or
+// an OAuth client of the admin's own. What a hunt gets of it is in hunt_signups.go, and
+// nothing else reads mails.
 
 const (
 	// gmailSettingKey holds the connection. Its name says secret, so that what lists
 	// settings hides it; the value is sealed anyway.
 	gmailSettingKey = "gmail_signup_secret"
 	gmailSignInTime = 10 * time.Minute // at Google's pages
+	gmailLoginGood  = time.Hour        // a login with the app password is tried again after that
 	gmailFieldMax   = 300
+
+	gmailWayPassword = "app_password"
+	gmailWayOAuth    = "oauth"
 )
 
 // gmailLink is what is stored, sealed as a whole.
@@ -37,13 +44,26 @@ type gmailLink struct {
 	ClientID     string    `json:"client_id"`
 	ClientSecret string    `json:"client_secret"`
 	Refresh      string    `json:"refresh,omitempty"`
+	Password     string    `json:"password,omitempty"` // the app password; then there is no Refresh
 	Address      string    `json:"address,omitempty"`
 	Ends         time.Time `json:"ends,omitzero"`   // when Google said it ends by itself
 	Ended        bool      `json:"ended,omitempty"` // Google ended it
 }
 
 func (l gmailLink) app() gmail.App { return gmail.App{ID: l.ClientID, Secret: l.ClientSecret} }
-func (l gmailLink) live() bool     { return l.Refresh != "" && !l.Ended }
+func (l gmailLink) box() gmail.Box { return gmail.Box{Address: l.Address, Password: l.Password} }
+func (l gmailLink) live() bool     { return l.way() != "" && !l.Ended }
+
+// way is how the Gmail is connected, "" when it is not.
+func (l gmailLink) way() string {
+	switch {
+	case l.Password != "":
+		return gmailWayPassword
+	case l.Refresh != "":
+		return gmailWayOAuth
+	}
+	return ""
+}
 
 // gmailSignIn is a sign-in at Google that was begun. Only the session that began it can
 // finish it: a link somebody else sends the admin connects nothing.
@@ -56,13 +76,14 @@ type gmailSignIn struct {
 var gmailNow struct {
 	sync.Mutex // around the stored connection too
 	signIn     *gmailSignIn
-	token      gmail.Token // an access token of the connection
-	of         string      // the refresh token it came from
+	token      gmail.Token // an access token of the connection; with an app password only Until, for a login that went well
+	of         string      // the refresh token or app password it came from
 }
 
 var (
 	errGmailOff   = errors.New("no Gmail is connected")
 	errGmailEnded = errors.New("Google ended the connection to the Gmail")
+	errGmailOther = errors.New("the address belongs to another Gmail")
 )
 
 func loadGmail() (l gmailLink, err error) {
@@ -97,37 +118,66 @@ func saveGmail(l gmailLink) error {
 	return db.SetSetting(gmailSettingKey, sealed)
 }
 
-// gmailAccess is an access token for the connected mailbox, and its address. fresh asks
-// for a new one: Google did not take the last.
-func gmailAccess(ctx context.Context, fresh bool) (access, address string, err error) {
+// gmailRead reads the mails to one address made of the connected mailbox.
+type gmailRead func(ctx context.Context, alias string, since time.Time) ([]gmail.Mail, error)
+
+// gmailAccess is the way to the mails of the connected mailbox, and its address. fresh asks
+// for a new token or login: Google did not take the last.
+func gmailAccess(ctx context.Context, fresh bool) (read gmailRead, address string, err error) {
 	gmailNow.Lock()
 	defer gmailNow.Unlock()
 	l, err := loadGmail()
 	switch {
 	case err != nil:
-		return "", "", err
+		return nil, "", err
 	case l.Ended:
-		return "", "", errGmailEnded
+		return nil, "", errGmailEnded
 	case !l.live():
-		return "", "", errGmailOff
+		return nil, "", errGmailOff
 	}
-	if t := gmailNow.token; !fresh && gmailNow.of == l.Refresh && time.Until(t.Until) > time.Minute {
-		return t.Access, l.Address, nil
-	}
-	t, err := l.app().Renew(ctx, l.Refresh)
-	if gmail.Is(err, "invalid_grant") {
-		l.Ended = true
-		if err := saveGmail(l); err != nil {
-			log.Printf("[gmail] save: %v", err)
+	t, of := gmailNow.token, l.Refresh+l.Password // one of them
+	if fresh || gmailNow.of != of || time.Until(t.Until) <= time.Minute {
+		if l.way() == gmailWayPassword {
+			t, err = gmail.Token{Until: time.Now().Add(gmailLoginGood)}, l.box().Check(ctx)
+		} else {
+			t, err = l.app().Renew(ctx, l.Refresh)
 		}
-		auditActor(huntAuditActor, "gmail.ended", l.Address, "Google no longer accepts the connection")
-		return "", "", errGmailEnded
+		if gmail.Is(err, "invalid_grant") || errors.Is(err, gmail.ErrPassword) {
+			l.Ended = true
+			if err := saveGmail(l); err != nil {
+				log.Printf("[gmail] save: %v", err)
+			}
+			auditActor(huntAuditActor, "gmail.ended", l.Address, "Google no longer accepts the connection")
+			return nil, "", errGmailEnded
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		gmailNow.token, gmailNow.of = t, of
 	}
-	if err != nil {
-		return "", "", err
+	if l.way() == gmailWayPassword {
+		return l.box().Mails, l.Address, nil
 	}
-	gmailNow.token, gmailNow.of = t, l.Refresh
-	return t.Access, l.Address, nil
+	return func(ctx context.Context, alias string, since time.Time) ([]gmail.Mail, error) {
+		return gmail.Mails(ctx, t.Access, l.Address, alias, since)
+	}, l.Address, nil
+}
+
+// gmailMails are the mails to alias since then, whichever way the Gmail is connected.
+func gmailMails(ctx context.Context, alias string, since time.Time) ([]gmail.Mail, error) {
+	for again := false; ; again = true {
+		read, address, err := gmailAccess(ctx, again)
+		if err != nil {
+			return nil, err
+		}
+		if !gmail.IsAlias(alias, address) {
+			return nil, errGmailOther
+		}
+		mails, err := read(ctx, alias, since)
+		if again || !gmail.Is(err, "authError") && !errors.Is(err, gmail.ErrPassword) {
+			return mails, err
+		}
+	}
 }
 
 func registerGmailRoutes(r *gin.Engine, auth gin.HandlerFunc) {
@@ -135,15 +185,17 @@ func registerGmailRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g.GET("", apiGmailStatus)
 	g.POST("/connect", apiGmailConnect)
 	g.POST("/finish", apiGmailFinish)
+	g.POST("/password", apiGmailPassword)
 	g.DELETE("", apiGmailDisconnect)
 }
 
-// gmailStatus is what the card shows: never the client's secret, never a token.
+// gmailStatus is what the card shows: never the client's secret, a token or a password.
 type gmailStatus struct {
 	Engine    bool   `json:"engine"`  // this AutoAR runs hunts
 	Allowed   bool   `json:"allowed"` // the main switch on the server
 	ClientID  string `json:"client_id"`
 	SecretSet bool   `json:"secret_set"`
+	Way       string `json:"way"`     // "app_password", "oauth", or "" = not connected
 	Address   string `json:"address"` // "" = not connected
 	Ended     bool   `json:"ended"`
 	EndsAt    int64  `json:"ends_at"` // 0 = Google named no end
@@ -155,7 +207,7 @@ func gmailStatusNow() gmailStatus {
 	_, engineErr := huntengine.Load()
 	l, err := loadGmail()
 	s := gmailStatus{Engine: engineErr == nil, Allowed: huntSensitiveAllowed(), ClientID: l.ClientID, SecretSet: l.ClientSecret != "",
-		Address: l.Address, Ended: l.Ended}
+		Way: l.way(), Address: l.Address, Ended: l.Ended}
 	if !l.Ends.IsZero() {
 		s.EndsAt = l.Ends.Unix()
 	}
@@ -206,11 +258,14 @@ func apiGmailConnect(c *gin.Context) {
 	if err != nil {
 		l = gmailLink{} // sealed with another secret: replaced
 	}
-	if l.live() {
+	if l.live() && l.way() == gmailWayOAuth {
 		c.JSON(http.StatusConflict, gin.H{"error": "A Gmail is connected already. Disconnect it first."})
 		return
 	}
 	next := gmailLink{ClientID: strings.TrimSpace(in.ClientID), ClientSecret: strings.TrimSpace(in.ClientSecret)}
+	if l.way() == gmailWayPassword { // it stays connected until Google's consent
+		next.Password, next.Address, next.Ended = l.Password, l.Address, l.Ended
+	}
 	if next.ClientSecret == "" && next.ClientID == l.ClientID {
 		next.ClientSecret = l.ClientSecret
 	}
@@ -288,11 +343,17 @@ func apiGmailFinish(c *gin.Context) {
 		l.Address, err = gmail.Address(ctx, t.Access)
 	}
 	if err == nil {
-		l.Refresh, l.Ends, l.Ended = t.Refresh, t.Ends, false
+		warning := ""
+		if l.Password != "" {
+			warning = gmailPasswordLeft
+		}
+		l.Refresh, l.Ends, l.Ended, l.Password = t.Refresh, t.Ends, false, ""
 		if err = saveGmail(l); err == nil {
 			gmailNow.token, gmailNow.of = t, t.Refresh
 			audit(c, "gmail.connect", l.Address, "for the sign-ups of hunts")
-			c.JSON(http.StatusOK, gmailStatusNow())
+			s := gmailStatusNow()
+			s.Warning = warning
+			c.JSON(http.StatusOK, s)
 			return
 		}
 	}
@@ -305,19 +366,101 @@ func apiGmailFinish(c *gin.Context) {
 	c.JSON(http.StatusBadGateway, gin.H{"error": gmailWords(err)})
 }
 
+// apiGmailPassword connects the Gmail with its address and an app password. Google is asked
+// before anything is saved, and what was connected before is replaced.
+func apiGmailPassword(c *gin.Context) {
+	var in struct {
+		Address  string `json:"address"`
+		Password string `json:"password"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<16)
+	if err := c.ShouldBindJSON(&in); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "The request is not valid."})
+		return
+	}
+	if _, err := huntengine.Load(); err != nil {
+		c.JSON(http.StatusConflict, gin.H{"error": "This AutoAR has no hunt engine, so there is nothing that signs up."})
+		return
+	}
+	next := gmailLink{Address: strings.ToLower(strings.TrimSpace(in.Address)), Password: strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) { // Google shows it in four groups
+			return -1
+		}
+		return r
+	}, in.Password)}
+	err := gmail.ErrAddress
+	if len(next.Address) <= gmailFieldMax {
+		err = next.box().Check(c.Request.Context())
+	}
+	switch {
+	case errors.Is(err, gmail.ErrAddress):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Type the whole address of the Gmail, such as name@gmail.com, without a plus."})
+		return
+	case errors.Is(err, gmail.ErrAppPassword):
+		c.JSON(http.StatusBadRequest, gin.H{"error": gmailWords(err)})
+		return
+	case err != nil:
+		log.Printf("[gmail] app password: %v", err)
+		status := http.StatusBadGateway
+		if errors.Is(err, gmail.ErrPassword) || errors.Is(err, gmail.ErrIMAP) || errors.Is(err, gmail.ErrBrowser) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, gin.H{"error": gmailWords(err)})
+		return
+	}
+	gmailNow.Lock()
+	defer gmailNow.Unlock()
+	was, err := loadGmail()
+	if err != nil {
+		was = gmailLink{} // sealed with another secret: replaced
+	}
+	next.ClientID, next.ClientSecret = was.ClientID, was.ClientSecret
+	if err := saveGmail(next); err != nil {
+		log.Printf("[gmail] save: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "The app password could not be saved."})
+		return
+	}
+	gmailNow.token, gmailNow.of, gmailNow.signIn = gmail.Token{Until: time.Now().Add(gmailLoginGood)}, next.Password, nil
+	audit(c, "gmail.connect", next.Address, "for the sign-ups of hunts, with an app password")
+	s := gmailStatusNow()
+	if was.Password != next.Password {
+		s.Warning = gmailEnd(c.Request.Context(), was)
+	}
+	c.JSON(http.StatusOK, s)
+}
+
+const (
+	gmailPasswordLeft = "AutoAR has deleted the app password, but it still works at Google. Delete it at https://myaccount.google.com/apppasswords."
+	gmailOAuthLeft    = "AutoAR has forgotten the connection, but could not end it at Google. Remove it at https://myaccount.google.com/connections."
+)
+
+// gmailEnd ends at Google what AutoAR had there. It returns what is left for the admin to
+// do: only the owner can delete an app password.
+func gmailEnd(ctx context.Context, l gmailLink) (warning string) {
+	if l.way() == gmailWayPassword {
+		return gmailPasswordLeft
+	}
+	if l.live() {
+		if err := gmail.Revoke(context.WithoutCancel(ctx), l.Refresh); err != nil {
+			log.Printf("[gmail] revoke: %v", err)
+			return gmailOAuthLeft
+		}
+	}
+	return ""
+}
+
 // apiGmailDisconnect ends the permission at Google and forgets it here, also when Google
-// does not answer. The client stays for the next Connect.
+// does not answer. The client stays for the next Connect, an app password does not.
 func apiGmailDisconnect(c *gin.Context) {
 	gmailNow.Lock()
 	defer gmailNow.Unlock()
 	l, err := loadGmail()
 	was, warning := l, ""
-	if err == nil && l.live() {
-		err = gmail.Revoke(context.WithoutCancel(c.Request.Context()), l.Refresh)
-	}
 	if err != nil {
 		log.Printf("[gmail] disconnect: %v", err)
-		warning = "AutoAR has forgotten the connection, but could not end it at Google. Remove it at https://myaccount.google.com/connections."
+		warning = gmailOAuthLeft + " An app password is deleted at https://myaccount.google.com/apppasswords."
+	} else {
+		warning = gmailEnd(c.Request.Context(), l)
 	}
 	if l = (gmailLink{ClientID: l.ClientID, ClientSecret: l.ClientSecret}); l.ClientID == "" {
 		err = db.SetSetting(gmailSettingKey, "")
@@ -343,6 +486,19 @@ func gmailWords(err error) string {
 		return "No Gmail is connected. The admin does that in AutoAR's settings."
 	case errors.Is(err, errGmailEnded):
 		return "Google ended the connection to the Gmail. The admin has to connect it again in AutoAR's settings."
+	case errors.Is(err, errGmailOther):
+		return "The Gmail of that address is no longer connected."
+	case errors.Is(err, gmail.ErrPassword):
+		return "Google did not accept this address with this app password. Check the address, and make a new app password at https://myaccount.google.com/apppasswords. " +
+			"If Google has no such page for the account, turn on 2-Step Verification first; Advanced Protection and some companies do not allow app passwords."
+	case errors.Is(err, gmail.ErrAppPassword):
+		return "This is not an app password. An app password has 16 letters and is made at https://myaccount.google.com/apppasswords. The password of the Google account does not work here."
+	case errors.Is(err, gmail.ErrIMAP):
+		return "IMAP is turned off for this mailbox. Turn it on in Gmail's settings under Forwarding and POP/IMAP, or ask the admin of your company's Google account."
+	case errors.Is(err, gmail.ErrBrowser):
+		return "Google wants you to sign in to this Gmail with a browser first. Do that, then try again."
+	case errors.Is(err, gmail.ErrBusy):
+		return "Gmail refuses the connection over IMAP right now. Try again in a few minutes."
 	case errors.Is(err, gmail.ErrScope):
 		return "The permission to read mails was not given. Press Connect again and leave it ticked at Google."
 	case errors.Is(err, gmail.ErrAddress):

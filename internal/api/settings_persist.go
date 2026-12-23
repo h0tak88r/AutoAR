@@ -44,19 +44,18 @@ var persistedEnvKeys = []string{
 	"H1_USERNAME", "H1_TOKEN",
 	"BUGCROWD_TOKEN", "INTIGRITI_TOKEN", "YWH_TOKEN",
 	"HACKADVISOR_TOKEN", "HACKADVISOR_INCLUDE_NATIVE",
-	// bugbounty.sa (Settings ▸ Platforms & Keys). The platform publishes no
+	// bugbounty.sa. The platform publishes no
 	// API, so its programs are read from the operator's Notion database:
 	// NOTION_TOKEN is the integration token, BBSA_NOTION_DATABASE_ID the
 	// database holding the programs.
 	"NOTION_TOKEN", "BBSA_NOTION_DATABASE_ID",
-	// Binance read-only API keys — Settings ▸ Platforms & Keys → Money
-	// Management. Used by the /api/money/sync-binance endpoint to pull
+	// Binance read-only API keys (Settings ▸ Keys). Used by the /api/money/sync-binance endpoint to pull
 	// wallet balances.
 	"BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_API_BASE",
 	"BYBIT_API_KEY", "BYBIT_API_SECRET",
 	"CHAOS_API_KEY",
 	"SHODAN_API_KEY", "SHODAN_API_KEYS",
-	// Docker Hub account for the docker exposure scan (Settings ▸ Platforms &
+	// Docker Hub account for the docker exposure scan (Settings ▸
 	// Keys). A read-only personal access token raises the registry pull limit
 	// from the anonymous per-IP one to the account's.
 	"DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN",
@@ -66,9 +65,11 @@ var persistedEnvKeys = []string{
 	// Nuclei template blocklist (comma-separated IDs) for templates with
 	// known-broken matchers — see nucleiTemplateBlocked.
 	"NUCLEI_TEMPLATE_IGNORE",
-	// Cloudflare R2 storage — managed from Settings ▸ System ▸ Cloudflare R2.
+	// Cloudflare R2, for the database backups. R2_BUCKET_NAME is the bucket that
+	// held the result files up to 7.3: they are read from it once
+	// (scan_files_store.go), and no backup may go there.
 	"USE_R2_STORAGE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_KEY",
-	"R2_BUCKET_NAME", "R2_PUBLIC_URL",
+	"R2_BUCKET_NAME",
 	// Database backups (internal/dbbackup). R2_BACKUP_BUCKET_NAME must be a
 	// PRIVATE bucket distinct from R2_BUCKET_NAME — backups hold every secret.
 	"R2_BACKUP_BUCKET_NAME", "AUTOAR_BACKUP_ENABLED", "AUTOAR_BACKUP_INTERVAL_HOURS",

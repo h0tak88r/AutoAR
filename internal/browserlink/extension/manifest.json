@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "AutoAR Browser Link",
+  "version": "1.0.0",
+  "description": "Links this browser to one hunt in your AutoAR: its agents test with your sign-in, and a tab you record lands in the hunt's traffic.",
+  "minimum_chrome_version": "120",
+  "incognito": "not_allowed",
+  "permissions": ["activeTab", "alarms", "cookies", "debugger", "storage", "webRequest"],
+  "optional_host_permissions": ["*://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AutoAR Browser Link",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }
+  },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+}

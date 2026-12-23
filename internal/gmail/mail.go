@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/charset"
 )
 
 // Anybody can write such a mail. It is cut to a size an agent can read, and what comes
@@ -58,6 +59,7 @@ type part struct {
 		Data         string `json:"data"`
 	} `json:"body"`
 	Parts []part `json:"parts"`
+	text  string // of a mail read over IMAP, instead of Body.Data
 }
 
 type message struct {
@@ -98,7 +100,7 @@ func (m message) mail() Mail {
 	out := Mail{Time: m.at().UTC().Format(time.RFC3339), Links: []Link{}}
 	first := func(name string) string {
 		for _, v := range m.Payload.header(name) {
-			if words, err := new(mime.WordDecoder).DecodeHeader(v); err == nil {
+			if words, err := (&mime.WordDecoder{CharsetReader: charset.NewReaderLabel}).DecodeHeader(v); err == nil {
 				v = words
 			}
 			return cut(strings.Join(strings.Fields(lines(v)), " "), lineMax)
@@ -106,23 +108,27 @@ func (m message) mail() Mail {
 		return ""
 	}
 	out.From, out.Subject = first("From"), first("Subject")
-	var plain, shown string
+	var plain, shown strings.Builder
 	var links []Link
 	m.Payload.texts(0, func(p part) {
-		b, _ := base64.RawURLEncoding.DecodeString(strings.TrimRight(p.Body.Data, "="))
+		if p.text == "" {
+			b, _ := base64.RawURLEncoding.DecodeString(strings.TrimRight(p.Body.Data, "="))
+			p.text = string(b)
+		}
 		if p.MimeType == "text/plain" {
-			plain += string(b) + "\n"
+			plain.WriteString(p.text + "\n")
 			return
 		}
-		text, found := fromHTML(string(b))
-		shown, links = shown+text+"\n", append(links, found...)
+		text, found := fromHTML(p.text)
+		shown.WriteString(text + "\n")
+		links = append(links, found...)
 	})
-	out.Text = lines(shown) // as the mail looks; the plain part often only says "see the HTML"
+	out.Text = lines(shown.String()) // as the mail looks; the plain part often only says "see the HTML"
 	if out.Text == "" {
-		out.Text = lines(plain)
+		out.Text = lines(plain.String())
 	}
 	out.Text = cut(out.Text, textMax)
-	for _, u := range webAddress.FindAllString(plain+shown, -1) {
+	for _, u := range webAddress.FindAllString(plain.String()+shown.String(), -1) {
 		links = append(links, Link{URL: strings.TrimRight(u, `.,;:!?)]}'*_`)})
 	}
 	room := linksSum

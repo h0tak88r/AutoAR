@@ -9,6 +9,8 @@ import type {
   AgentDetail,
   Asset,
   Audit,
+  Blocker,
+  BrowserLink,
   Company,
   Conversation,
   ConvTokenSummary,
@@ -1265,6 +1267,40 @@ export const explorationGraph: { nodes: TaskNode[]; edges: Edge[] } = {
       origin: "mainagent",
       ts: T("2026-11-13T23:10:00Z"),
     },
+
+    // ── Blockers (see blockers below) ──
+    {
+      id: "i14",
+      type: "intent",
+      payload: P({ summary: "Sign in to shop.acme.com with a second account" }),
+      priority: 8,
+      state: "paused",
+      origin: "planner",
+      ts: T("2026-11-14T03:40:00Z"),
+    },
+    {
+      id: "i15",
+      type: "intent",
+      payload: P({ summary: "Read the order export of the admin console" }),
+      priority: 6,
+      state: "blocked",
+      origin: "planner",
+      ts: T("2026-11-14T02:10:00Z"),
+    },
+    {
+      id: "fa11",
+      type: "fact",
+      payload: P({
+        summary:
+          "The change of the payout address on shop.acme.com could not be checked: the test shop has no paid order",
+        outcome: "blocked",
+        revisit_condition: "one paid order in the test shop",
+      }),
+      priority: 0,
+      state: "confirmed",
+      origin: "worker",
+      ts: T("2026-11-14T01:20:00Z"),
+    },
   ],
   edges: [
     // Root → goal
@@ -1287,12 +1323,15 @@ export const explorationGraph: { nodes: TaskNode[]; edges: Edge[] } = {
     { src: "g4", dst: "i11", rel: "spawns" },
     { src: "g4", dst: "i12", rel: "spawns" },
     { src: "g4", dst: "i13", rel: "spawns" },
+    { src: "g2", dst: "i14", rel: "spawns" },
+    { src: "g2", dst: "i15", rel: "spawns" },
     // Intent → fact / finding (yields)
     { src: "i1", dst: "fa1", rel: "yields" },
     { src: "i4", dst: "fa2", rel: "yields" },
     { src: "i2", dst: "fi1", rel: "yields" },
     { src: "i4", dst: "fi2", rel: "yields" },
     { src: "i5", dst: "fi3", rel: "yields" },
+    { src: "i5", dst: "fa11", rel: "yields" },
     { src: "ig", dst: "faGit", rel: "yields" },
     { src: "ig", dst: "faCreds", rel: "yields" },
     { src: "ig", dst: "fiSrc", rel: "yields" },
@@ -1328,6 +1367,34 @@ export const explorationGraph: { nodes: TaskNode[]; edges: Edge[] } = {
     { src: "fiDC", dst: "g4", rel: "proves" },
   ],
 };
+
+export const blockers: Blocker[] = [
+  {
+    id: "i14",
+    kind: "question",
+    text: "The sign-in of shop.acme.com sends a code to buyer2@example.com. Which code arrived?",
+    since: T("2026-11-14T03:52:00Z"),
+    intent_id: "i14",
+    intent: "Sign in to shop.acme.com with a second account",
+  },
+  {
+    id: "i15",
+    kind: "failed",
+    text: "execution error: model request failed: status 503",
+    since: T("2026-11-14T02:24:00Z"),
+    intent_id: "i15",
+    intent: "Read the order export of the admin console",
+  },
+  {
+    id: "fa11",
+    kind: "fact",
+    text: "The change of the payout address on shop.acme.com could not be checked: the test shop has no paid order",
+    needs: "one paid order in the test shop",
+    since: T("2026-11-14T01:20:00Z"),
+    intent_id: "i5",
+    intent: "Authorization bypass (IDOR) testing on the api.acme.com order API",
+  },
+];
 
 export const intents: TaskNode[] = explorationGraph.nodes.filter((n) => n.type === "intent");
 export const frontier: TaskNode[] = explorationGraph.nodes.filter(
@@ -4629,3 +4696,40 @@ export const huntTestAccounts: HuntTestAccount[] = [
   { id: 1, host: "app.acme.example.com", login: "hunter+a", role: "user", note: "attacker" },
   { id: 2, host: "app.acme.example.com", login: "hunter+b", role: "user", note: "victim" },
 ];
+
+const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+
+export const browserLinks: BrowserLink[] = [
+  {
+    id: 1,
+    name: "attacker",
+    browser: "Chrome 142 on macOS",
+    linked_at: minutesAgo(95),
+    last_seen: minutesAgo(1),
+    connected: true,
+    sites: [
+      { host: "app.acme.example.com", cookies: 14, authorization: true, updated_at: minutesAgo(1) },
+      { host: "admin.acme.example.com", cookies: 1, authorization: false, updated_at: minutesAgo(4) },
+    ],
+  },
+  {
+    id: 2,
+    name: "victim",
+    browser: "Brave 142 on macOS",
+    linked_at: minutesAgo(80),
+    last_seen: minutesAgo(62),
+    connected: false,
+    sites: [],
+  },
+];
+
+// The browser that the demo's code links a few seconds after the dialog has opened.
+export const newBrowserLink = (): BrowserLink => ({
+  id: Date.now(),
+  name: "second attacker",
+  browser: "Edge 142 on Windows",
+  linked_at: minutesAgo(0),
+  last_seen: minutesAgo(0),
+  connected: true,
+  sites: [],
+});

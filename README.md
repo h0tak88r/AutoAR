@@ -9,56 +9,244 @@
 
 AutoAR is a Go platform for bug bounty hunters and penetration testers. It connects reconnaissance, vulnerability scanning, asset inventory, findings, report drafting, and result storage in one CLI and web dashboard.
 
-The pipeline covers subdomain enumeration, live-host detection, DNS takeover checks, nuclei scanning, JavaScript analysis, GitHub exposure, mobile application analysis, and continuous monitoring. Non-empty result files can be uploaded directly to Cloudflare R2.
+The pipeline covers subdomain enumeration, live-host detection, DNS takeover checks, nuclei scanning, JavaScript analysis, GitHub exposure, mobile application analysis, and continuous monitoring.
 
-AutoAR keeps its data in PostgreSQL; the Docker Compose file brings one. The dashboard uses native Go JWT authentication, Supabase is not required. See [Dashboard authentication](docs/DASHBOARD_AUTH.md).
+AutoAR keeps its data, the result files of the scans included, in PostgreSQL; the Docker Compose file brings one. Cloudflare R2 is optional and takes only the database backups. The dashboard uses native Go JWT authentication, Supabase is not required. See [Dashboard authentication](docs/DASHBOARD_AUTH.md).
 
 ![AutoAR overview dashboard with attack-surface metrics and AI usage tracking](image.png)
+
+## How AutoAR works
+
+AutoAR is one Go program with a PostgreSQL database. It serves the dashboard and the API, runs the scans and watches your programs. A second, optional container runs hunts with AI agents.
+
+### The big picture
+
+```mermaid
+flowchart LR
+  you["You<br/>dashboard in the browser"]
+  mcp["Your AI assistant<br/>over MCP"]
+  cli["Command line<br/>autoar ..."]
+
+  subgraph app["AutoAR (port 8000)"]
+    http["Dashboard, API<br/>and MCP server"]
+    agent["AI agent"]
+    jobs["Scans, monitors<br/>and schedulers"]
+  end
+
+  subgraph optional["Hunt engine (optional)"]
+    hunt["AI agents, recording proxy<br/>and scope guard"]
+  end
+
+  db[("PostgreSQL<br/>assets, findings, results")]
+  hdb[("PostgreSQL<br/>hunts")]
+  targets["Targets"]
+  platforms["Bug bounty platforms"]
+  ai["AI providers"]
+  discord["Discord"]
+  r2[("Private R2 bucket<br/>optional backups")]
+
+  you --> http
+  mcp --> http
+  cli --> db
+  cli --> targets
+  http --> agent
+  http --> jobs
+  http -->|"signed requests"| hunt
+  hunt -->|"asks for AI models"| http
+  http --> db
+  http --> ai
+  jobs --> db
+  jobs --> targets
+  jobs --> platforms
+  jobs --> discord
+  jobs -->|"daily dump"| r2
+  hunt --> hdb
+  hunt --> targets
+```
+
+- The browser never talks to the hunt engine directly: its pages come through AutoAR, behind the same login.
+- By default the hunt engine asks AutoAR for its AI models, so the provider keys stay in AutoAR.
+- The command line is the same program. It runs scans and reads the database without the API in between.
+- A hunt is held to the scope of its program. A scan you start yourself goes to the target you give it.
+
+### One scan, from start to finding
+
+```mermaid
+flowchart TD
+  ui["Dashboard or API"] --> check["Check the request<br/>and give it a scan ID"]
+  mcp["MCP: run_scan"] --> check
+  auto["Schedulers: new scope,<br/>new nuclei templates"] --> slot
+  check --> slot{"Scan slot free?<br/>default 8"}
+  slot -->|"no"| queue["Queued"]
+  queue --> run
+  slot -->|"yes"| run["Running"]
+  run -->|"nuclei hits, live"| rows[("Result rows")]
+  run -->|"result files"| files[("Files on disk<br/>and in PostgreSQL")]
+  files -->|"read into rows"| rows
+  rows --> page["Scan page<br/>results, progress, log"]
+  run --> done["Finished"]
+  done -->|"completed or timed out,<br/>checked every minute"| import["Import vulnerability hits<br/>without duplicates"]
+  import --> findings["Findings<br/>as Pending"]
+  done --> discord["Discord"]
+  import -->|"new, medium and up"| discord
+  restart["AutoAR restarts"] -->|"resume or start again<br/>with the same scan ID"| slot
+```
+
+### A full domain scan
+
+`domain_run` works through four phases. The steps inside a phase run side by side, as many at once as the setting for parallel scans allows, and each phase waits for the one before it.
+
+```mermaid
+flowchart TD
+  start(["domain_run example.com"]) --> subs["Phase 1: Subdomains<br/>passive sources, subfinder"]
+  subs --> cnames["CNAME records<br/>dnsx"]
+  subs --> live["Live hosts<br/>httpx"]
+  cnames --> two(["Phase 2 done"])
+  live --> two
+  two --> map["Technologies<br/>and open ports"]
+  two --> urls["URLs, JavaScript<br/>secrets and sinks"]
+  two --> dns["DNS takeover<br/>and S3 buckets"]
+  two --> apps["AEM, WordPress<br/>and MCP servers"]
+  two --> files["Backup files,<br/>dependency confusion,<br/>cloud misconfig"]
+  map --> three(["Phase 3 done"])
+  urls --> three
+  dns --> three
+  apps --> three
+  files --> three
+  three --> refl["Reflected<br/>parameters"]
+  three --> gf["GF patterns"]
+  three --> nuclei["Nuclei"]
+  three --> ffuf["FFuf, 403 bypass<br/>can be skipped"]
+  refl --> done(["Results and findings"])
+  gf --> done
+  nuclei --> done
+  ffuf --> done
+```
+
+`subdomain_run` runs these steps for one host, without the subdomain search and the 403 bypass. It adds zero-day checks, a Katana crawl, JavaScript endpoints and Dalfox.
+
+### A hunt
+
+```mermaid
+flowchart TD
+  new["New hunt<br/>program, goal, test accounts"] --> scope["AutoAR checks the scope"]
+  assets["Known assets<br/>hosts, ports, endpoints"] --> scope
+  scope --> goals["Goal Decomposer<br/>splits the goal"]
+  goals --> plan["Planner<br/>decides the next steps"]
+  dream["Dreamer (optional)<br/>new ideas"] -.-> plan
+  plan -->|"steps"| work["Workers<br/>test the target"]
+  work -->|"what they learned"| plan
+  work -->|"every tool call"| rules{"Rules"}
+  rules <-->|"asks"| person["You approve"]
+  rules --> guard["Scope guard"]
+  guard --> proxy["Recording proxy<br/>keeps the pace and<br/>every web request"]
+  proxy --> target["Target"]
+  work -->|"a finding"| report["Report writer"]
+  report --> proof["Proof check"]
+  proxy -->|"recorded traffic"| proof
+  work -->|"within a minute"| findings["Findings in AutoAR<br/>as Pending"]
+  proof -->|"proven"| confirmed["Confirmed"]
+  findings --> confirmed
+  plan -->|"goals reached"| done(["Hunt finished"])
+```
+
+In-scope hosts, ports and endpoints that a hunt discovers go to your Assets, and the next hunt on that program starts with them.
+
+### What runs by itself
+
+```mermaid
+flowchart TD
+  platforms["Bug bounty<br/>platforms"] --> scope["Scope watch<br/>5 minutes to 2 hours,<br/>by platform"]
+  platforms --> sync["Account sync<br/>reports, rewards"]
+  feeds["CVE and<br/>exploit feeds"] --> radar["CVE Radar<br/>every 5 minutes"]
+  templates["Nuclei<br/>templates"] --> watch["Template watch<br/>every 30 minutes"]
+  monitored["Targets<br/>you monitor"] --> monitors["Monitors: subdomains,<br/>URLs, JavaScript, ports"]
+  scope -->|"new assets"| pilot["Scope autopilot"]
+  pilot --> scans["Scans"]
+  radar -->|"after you approve"| scans
+  watch -->|"merged,<br/>medium and up"| scans
+  scans -->|"every minute"| findings["Findings"]
+  sync --> db[("Database")]
+  monitors --> db
+  findings --> db
+  db -->|"daily, optional"| backup[("Private<br/>R2 bucket")]
+```
+
+### The life of a finding
+
+```mermaid
+flowchart TD
+  sources["Scans, hunts, MCP agents<br/>and entries you add"] --> pending["Pending<br/>repeats are merged"]
+  pending -->|"not a bug"| no["False positive<br/>or Ignored"]
+  pending -->|"proven by a hunt or by you"| confirmed["Confirmed"]
+  pending -->|"retest: gone"| fixed["Fixed"]
+  confirmed -->|"retest: gone"| fixed
+  pending -.->|"draft, or when you ask"| write["Report is written from<br/>the recorded requests"]
+  confirmed --> write
+  write --> check{"Report check<br/>evidence, wording,<br/>duplicates"}
+  check -->|"needs fixes,<br/>up to 3 rounds"| write
+  check -->|"duplicate or no bug"| stop["Do not submit"]
+  check -->|"passed"| ready["Ready to submit"]
+  ready -->|"you submit it"| submitted["Submitted"]
+  platform["Reports from<br/>your platforms"] --> submitted
+  submitted -->|"platform's answer,<br/>every 15 minutes"| answer["Accepted, Rejected<br/>or Duplicate"]
+```
+
+AutoAR never submits a report by itself. It reads the platform's answer through the link of the report, on HackerOne, Bugcrowd, YesWeHack and Cantina.
 
 ## Feature highlights
 
 | Area | Capabilities |
 | --- | --- |
 | Reconnaissance | Subdomain enumeration from 15+ sources, live-host detection, technology fingerprinting, port scanning, URL collection, and CNAME discovery |
-| Vulnerability scanning | Nuclei, technology-aware CVE scans, XSS and SQL injection tooling, GF patterns, Firebase checks, S3 exposure, backup discovery, and 100+ service misconfiguration checks |
+| Vulnerability scanning | Nuclei, technology-aware CVE scans, XSS and SQL injection tooling, GF patterns, Firebase checks, S3 exposure, backup discovery, public Docker images of a target, CSP gadget chains, and checks for misconfigured services |
 | DNS takeover | CNAME, NS, Azure/AWS, DNSReaper, dangling-IP, and Cloudflare CF-1016 dangling-record detection |
 | Client-side analysis | JavaScript secrets and endpoints plus candidates for DOM XSS, postMessage, open redirects, prototype pollution, and unsafe storage |
-| Programs and platforms | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources, with payout, response speed and per-asset bounty terms, asset-type filters and policy search |
-| Asset Inventory | A read-only, cross-account inventory of web, API, mobile, desktop, source-code, smart-contract, hardware, and other program assets, with scope and current/removed filters |
-| Assets | Everything AutoAR knows about its targets on one page: programs, domains, subdomains, IPs, endpoints, JavaScript files, open ports and apps, each list with its number. One search (`tech=nginx AND status==200`) works in every list, a click leads from a program down to its endpoints, and any list can be copied or downloaded |
+| Assets | Everything AutoAR knows about its targets on one page: programs, scope, domains, subdomains, IPs, endpoints, JavaScript files, open ports and announcements, each list with its number. A search like `tech=nginx AND status==200`, links from a program down to its endpoints, and every list can be copied or downloaded |
+| Programs and scope | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources, with payout, response speed and per-asset bounty terms, asset-type filters and policy search. The scope of all accounts is one read-only list: web, API, mobile, desktop, source code, smart contracts, hardware and other assets, in or out of scope, current or removed |
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts. A blocklist drops fake-PoC publishers and exploit advertisers |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
 | Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, platform report synchronization, and Discord delivery. Shared with team members |
 | Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
-| Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications |
+| Test accounts | The logins on targets that people added or hunts registered, in one table under **Hunt → Test accounts**. Only an admin sees the passwords |
+| Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications (**Assets → Announcements**) |
 | Tasks | One board for to-do tasks and hunting engagements: status columns, checklists, a notes timeline and linked findings, also driven over MCP |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
 | Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track the keys targets leaked, over MCP, until they are shown to work |
-| Monitoring | Subdomain and URL change tracking with persistent history and webhook notifications |
-| Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts; informational templates remain alert-only |
-| Security Lab | Search dorks, SSRF payloads, XSS references, JWT analysis, regex tooling, dependency-confusion triage, and takeover references |
+| Monitoring | Watches subdomains, URLs, open ports, JavaScript files and HackerOne hunters, and sends changes to a webhook |
+| Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts. Templates below medium severity or not merged yet wait in Tasks for your review |
+| Security Lab | Reference and analysis tools for testing by hand, from checks for leaked API keys to search dorks |
 | Mobile auditors | Browser-based APK, IPA, and ADB analysis with manifest, binary, certificate, tracker, secret, and MASVS-oriented checks |
 | Money Management | Accounts, holdings, stock P&L, cash flow, bounty analytics, transaction imports, currency conversion, and exchange or platform synchronization |
 | MCP Integration | Read-only stdio exploration plus an authenticated HTTP API for findings, programs, scans, scope checks, and whitelisted automation |
-| Storage and settings | Cloudflare R2 result uploads, database backups, persistent dashboard settings, multi-key providers, and scan timeouts |
+| Search | Ctrl+K finds programs, domains, findings and CVEs from every page |
+| Storage and settings | Result files in the database, backups on Cloudflare R2, persistent dashboard settings, multi-key providers, and scan timeouts |
 
 ### Security Lab
 
-Security Lab provides browser-based references and analysis tools without starting a scan. It includes recon dorks, SSRF payloads, an XSS cheat sheet, JWT analysis, a regex workbench, dependency-confusion triage, and DNS takeover references.
+Security Lab is one page with a tab for each tool. None of them starts a scan: Keyhacks (how to check whether a leaked API key works, per provider), JWT Analyzer, Regex Workbench, Dependency Confusion, SSRF Payloads, XSS Cheat Sheet, Recon Dorks and Takeover Reference.
 
 ![AutoAR Security Lab recon dorks](docs/screenshots/security-lab-dorks.png)
 
 ### Mobile application auditors
 
-APK Auditor parses DEX files, Android manifests, signing certificates, trackers, and secrets. IPA Auditor inspects property lists and Mach-O strings with iOS security rules and secret signatures. ADB Auditor provides live device inspection through WebUSB and ADB. Local APK and IPA analysis runs in the browser.
+Mobile is one page with a tab for each auditor. APK Auditor parses DEX files, Android manifests, signing certificates, trackers, and secrets. IPA Auditor inspects property lists and Mach-O strings with iOS security rules and secret signatures. ADB Auditor provides live device inspection through WebUSB and ADB. Local APK and IPA analysis runs in the browser.
 
 <p align="center">
   <img src="docs/screenshots/apk-auditor.png" width="32%" alt="APK Auditor" />
   <img src="docs/screenshots/ipa-auditor.png" width="32%" alt="IPA Auditor" />
   <img src="docs/screenshots/adb-auditor.png" width="32%" alt="ADB Auditor" />
 </p>
+
+**Credits:** all three are the work of [Sandeep Wawdane](https://github.com/thecybersandeep). The originals, with their own sites:
+
+- [APK Auditor](https://github.com/thecybersandeep/apkauditor), [apkauditor.com](https://apkauditor.com)
+- [IPA Auditor](https://github.com/thecybersandeep/ipaauditor), [ipaauditor.com](https://ipaauditor.com)
+- [ADB Auditor](https://github.com/thecybersandeep/adbauditor), [adbauditor.com](https://adbauditor.com)
+
+They are licensed [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/), not under AutoAR's licence. The copies here were changed for AutoAR: the dashboard's look and themes, more secret patterns and a few fixes.
 
 ### Findings, reporting, and automation
 
@@ -68,11 +256,11 @@ Findings are shared by the team. Members add, edit, label and delete findings, c
 
 When a scan finishes, its vulnerability hits go into Findings. The new ones of medium severity and up are posted to the **Findings** Discord webhook (`WEBHOOK_FINDINGS`, falling back to the monitor webhook) in one message per scan: severity, title, host and link, the worst first. **Send to Discord** on a finding posts that one, with its report as a file. Links need the public address of AutoAR: `AUTOAR_PUBLIC_URL`, or the one an admin last opened it at. To stop all of it, mute the channel in **Settings → Notifications**.
 
-Scope Autopilot can plan and launch capped scans when program assets change. HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` leaves HackerOne to the two-hourly catalog sync), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. The same sweep stores what each program has in and out of scope, which hunts and the scope check go by; the catalog sync does that for the other platforms, each in a process of its own with its own time limit. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. The **Ran before** column says whether anything ran against each CVE. Admins can click it to mark a CVE **Ran** (you tested it yourself, and it leaves the auto-race worklist), **Not run**, or **Auto** to go back to what the runs say. The mark also drives the filter and the counts, and agents can set it with MCP `cves action=mark`. Nuclei Template Watch announces new templates and can run eligible templates automatically.
+Scope Autopilot can plan and launch capped scans when program assets change (**Assets → Programs → Actions**). HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` leaves HackerOne to the two-hourly catalog sync), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. The same sweep stores what each program has in and out of scope, which hunts and the scope check go by; the catalog sync does that for the other platforms, each in a process of its own with its own time limit. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. With `CVE_SCAN_APPROVAL` on (the default) a race sends nothing until an admin has approved its template on the CVE Radar page; agents cannot approve. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. The **Ran before** column says whether anything ran against each CVE. Admins can click it to mark a CVE **Ran** (you tested it yourself, and it leaves the auto-race worklist), **Not run**, or **Auto** to go back to what the runs say. The mark also drives the filter and the counts, and agents can set it with MCP `cves action=mark`. New nuclei templates are announced and run by the [Nuclei Template Watch](#nuclei-template-watch-pdcp).
 
 ### Assets
 
-The **Assets** page lists everything AutoAR knows about its targets: what scans and hunts found and what the programs' scopes name. One search works in every list:
+The **Assets** page lists everything AutoAR knows about its targets: what scans and hunts found and what the programs' scopes name. Its tabs are Programs, Scope, Domains, Subdomains, IPs, Endpoints, JavaScript, Open ports and Announcements. Programs, Scope and Announcements have a word search and filters; the search of the others reads:
 
 | Search | Finds |
 |---|---|
@@ -84,30 +272,32 @@ Fields: `domain` (with `==` also everything below a root domain), `root_domain`,
 
 | Request | Answer |
 |---|---|
-| `GET /api/assets?tab=subdomains&q=…&live=1&page=1&size=50` | One page, newest first, with the exact total. `tab` is `programs`, `domains`, `subdomains`, `ips`, `endpoints`, `js`, `ports` or `apps`; `size` is 25, 50, 100 or 200. A search that cannot be read answers 400 with `error` and `at`, the place of the mistake |
+| `GET /api/assets?tab=subdomains&q=…&live=1&page=1&size=50` | One page, newest first, with the exact total. `tab` is `programs`, `domains`, `subdomains`, `ips`, `endpoints`, `js`, `ports` or `apps` (the mobile apps in the scopes); `size` is 25, 50, 100 or 200. A search that cannot be read answers 400 with `error` and `at`, the place of the mistake |
 | `GET /api/assets/counts` | The size of every list, at most a minute old |
 | `GET /api/assets/export?tab=…&q=…` | Every match as plain text, one per line |
 
 Agents search the same lists with MCP `corpus action=search`. Members get what admins get, without endpoints and JavaScript files that only private scans found.
 
+The **Actions** menu of a tab holds what you can do there. Programs: find a program by name or domain, sync the catalog, scan for test credentials, the scope watch, Scope Autopilot and the Hall of Fame. Domains: [import from a platform](#bug-bounty-platform-scope-fetching). Subdomains: import a list, or get the subdomains that ProjectDiscovery's Chaos knows of a domain.
+
 The open ports are the ones that port scans and hunts found. Scans of ports start on the **Monitor** page, in the card Port Monitor: watch a target, or **Scan all live hosts now**.
 
 ### Team access and private scans
 
-AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**, and Settings shows them only the Users tab, to change their own password.
+AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**. Of **Settings** they see only the report templates.
 
-- **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and R2 files, and launch, stop, pause, resume, rescan, edit and delete scans.
-- **Everything else is shared too.** Findings, Hunts, the AI agent, Tasks, the Coverage Map, Programs, Test accounts (without the passwords), CVE Radar and PoC-day, Monitor, the R2 Browser, Report Templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
+- **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and files, and launch, stop, pause, resume, rescan, edit and delete scans.
+- **Everything else is shared too.** Findings, Hunts, the AI agent, Tasks, the Coverage Map, Assets, Test accounts (without the passwords), CVE Radar and PoC-day, Monitor, Security Lab, the report templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
 - **Admin only.** Money Management, every setting (users, backups, the audit log, AI providers and MCP tokens among them) and the stored secrets: API keys, platform accounts (password reveal, TOTP), program credentials, the passwords of test accounts, found secrets and outbound proxies. The same holds through a member MCP token, which also cannot edit report templates or delete tasks.
 - **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
 
-An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), the R2 Browser (the scan's objects), Coverage Map finding counts, findings on Tasks cards, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
+An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), Coverage Map finding counts, findings on Tasks cards, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
 
 ### AI agent
 
-The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, coverage, tasks. It reads the bundled skill guides and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
+The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, coverage, tasks. It reads the skill guides you mount at `/app/skills/<name>/SKILL.md` (the image has none) and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
 
-An admin's agent also has a shell and workspace files. Its commands run in a scratch workspace as an unprivileged user without the server's secrets in their environment. A member's agent has no shell or files: only the platform tools a member MCP token may use, and nothing from private scans.
+An admin's agent also has a shell, workspace files and the external MCP servers you add with `POST /api/mcp/servers`. Its commands run in a scratch workspace as an unprivileged user without the server's secrets in their environment. A member's agent has no shell or files: only the platform tools a member MCP token may use, and nothing from private scans.
 
 ### Hunt engine
 
@@ -132,10 +322,10 @@ findings and the last activity. Search and filter by platform or status; the pag
 itself while it's open. Agents fill in the coverage through the MCP `coverage` tool: AutoAR hunt
 mode, or any agent connected to the ASM MCP (OpenCode, Claude Code).
 
-Open a row for its toggles:
+Open a row for its fields (status, priority, platform, program link, dates, tags, test accounts and
+the engagement id) and these sections:
 
-- **Details**: platform, program link, status, priority, dates and the engagement id.
-- **Checklist**: the card's steps with checkboxes (the methodology, yours, the agents'), a box to
+- **Steps and tests**: the card's steps with checkboxes (the methodology, yours, the agents'), a box to
   add a step, and every test the agents recorded, open work first. A blocked test shows the
   agent's reason: fix it (an account, a WAF allowance), press **Cleared it**, and it becomes
   *retry*, which agents pick up first in `coverage action=todo`.
@@ -145,7 +335,7 @@ Open a row for its toggles:
 - **Findings**: the findings linked to the card.
 
 Tests an agent recorded without a platform show on the program's row when only one platform has
-that program. **Remove** (in Details) deletes the engagement: its Tasks card and the tests the
+that program. **Remove** (the bin at the top) deletes the engagement: its Tasks card and the tests the
 agents recorded on its program. Findings stay. A program the agents tested but that has no card yet
 gets one the first time you add a step or a note. **Copy for an agent** copies a few lines to paste to an agent in another session: it reads
 the engagement with `tasks action=get id=<engagement id>` (the card, its checklist and notes, the
@@ -179,7 +369,7 @@ AutoAR provides two MCP interfaces for different use cases.
 
 | Tool | Purpose |
 | --- | --- |
-| `list_scans` | Scans, active first: queued (waiting for a free scan slot, starts on its own), running, paused; then finished ones. Filter with `status` |
+| `list_scans` | Finished scans (completed, failed, cancelled, timed out), newest first; `limit` is 20 unless given, at most 100 |
 | `get_scan` | Read one scan |
 | `list_scan_files` | List result files for a scan |
 | `get_file_content` | Read a paginated text or JSON result file |
@@ -207,11 +397,13 @@ Example client configuration:
 
 ### Authenticated dashboard server
 
-The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, Security Lab, Money Management, whitelisted scan launches, and an `admin` tool for database backups, the bounty digest, AI providers, runtime metrics and MCP token management. `scan_detail` returns the nuclei template a scan ran.
+The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, Security Lab, Money Management, whitelisted scan launches, hunts (`hunt_runs`: create, list, start, stop, resume), and an `admin` tool for database backups, the bounty digest, AI providers, runtime metrics and MCP token management. `scan_detail` returns the nuclei template a scan ran.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, programs, CVEs, corpus incl. the search over all assets, coverage, monitor targets, tasks, notifications, Security Lab, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, edit) every shared scan.
+Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` and `binary_recon` look into apps and binaries without running them, `graph` is the map of a target's assets, and `knowledge_pack` has a test checklist per bug class.
 
-An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory (the dashboard's own AI agent reads skills from `/app/skills/<name>/SKILL.md`).
+An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, hunts, programs, CVEs, corpus incl. the search over all assets, coverage, monitor targets, tasks, notifications, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, edit) every shared scan.
+
+An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory.
 
 This interface deliberately has no shell tool and no report-submission tool. Intrusive options such as denial-of-service checks, arbitrary write tests, and server file-path inputs are not exposed.
 
@@ -240,7 +432,9 @@ autoar domain run      -d <domain>           Full end-to-end workflow, in order:
 autoar subdomain       -s <subdomain>        Focused deep-dive on a single subdomain: live check →
                        [--skip-ffuf]         CNAMEs → tech → ports → URLs → JS secrets → AEM → DNS →
                                              S3 → backup → MCP discovery → zerodays → WordPress
-                                             confusion → dependency confusion → katana → Dalfox XSS
+                                             confusion → dependency confusion → misconfig → katana →
+                                             GF patterns → JS endpoints → reflection → FFUF →
+                                             nuclei → Dalfox XSS
 
 autoar recon run       -d <domain>           Unified recon only: subdomains → live hosts → tech → CNAMEs
 ```
@@ -251,7 +445,8 @@ autoar recon run       -d <domain>           Unified recon only: subdomains → 
 autoar recon subdomains -d <domain>          Enumerate subdomains (passive sources + Subfinder)
 autoar recon livehosts  -d <domain>          Detect live hosts via httpx
 autoar recon cnames     -d <domain>          Collect all CNAME records
-autoar recon urls       -d <domain>          Collect URLs and JS files (Wayback, gau, katana)
+autoar recon urls       -d <domain>          Collect URLs and JS files (Wayback, Common Crawl, OTX,
+                                             URLScan, VirusTotal)
 autoar recon tech       -d <domain>          Detect web technologies
 autoar recon ports      -d <domain>          Port scan with naabu
 
@@ -268,7 +463,7 @@ autoar vuln reflection  -d <domain>          Scan for XSS/injection reflection p
 autoar vuln dalfox      -d <domain>          Advanced XSS scanning with Dalfox
 autoar vuln sqlmap      -d <domain>          SQL injection testing with SQLMap
 autoar vuln gf          -d <domain>          Grep for interesting patterns (SQLi, SSTI, LFI, etc.)
-autoar vuln misconfig   -d <domain>          Service misconfiguration checks (100+)
+autoar vuln misconfig   -d <domain>          Check for misconfigured services (templates/services.json)
 
 autoar firebase scan    -d <domain>          Fingerprint Firebase on live hosts and test Realtime DB /
                         -s <subdomain>       Firestore / Storage for unauthenticated exposure
@@ -295,7 +490,8 @@ autoar dns takeover    -d <domain>           Comprehensive DNS takeover scan (al
 autoar dns cnames      -d <domain>           CNAME takeover detection
 autoar dns ns          -d <domain>           Nameserver takeover detection
 autoar dns azure-aws   -d <domain>           Azure/AWS cloud service takeover
-autoar dns dnsreaper   -d <domain>           DNSReaper-based detection (requires Docker)
+autoar dns dnsreaper   -d <domain>           DNSReaper-based detection (needs Docker on the host;
+                                             skipped inside the AutoAR container)
 autoar dns dangling-ip -d <domain>           Dangling IP detection
 autoar dns cf1016      -d <domain>           Cloudflare 1016 Dangling DNS — auto-enumerates subdomains,
                                              then scans all for CF-1016 dangling records. Saves
@@ -304,7 +500,7 @@ autoar dns cf1016      -d <domain>           Cloudflare 1016 Dangling DNS — au
                        [-t <threads>]        Thread count (default: 100)
 ```
 
-### Client-side Scanning (formerly "JavaScript scan")
+### Client-side Scanning
 
 Collects a target's JavaScript and runs the JS-secrets and client-side source/sink patterns over it
 (DOM XSS sources/sinks/flows, open-redirect sinks, postMessage listeners, prototype pollution, eval,
@@ -344,22 +540,24 @@ API (and `run_scan` over MCP) rather than from the CLI:
 | Feature | Where it runs |
 |---|---|
 | **ASR** — high-depth recon modes | Dashboard scan type / `POST /scan/asr` |
-| **FFUF fuzzing** | Dashboard scan type; also an automatic phase of `autoar domain run` |
-| **GitHub secret scanning** (repo + org) | Dashboard scan type / `POST /scan/github` |
-| **AEM discovery and scanning** | Phase of `autoar domain run` and `autoar subdomain`; dashboard scan type |
-| **Dependency confusion** + WordPress variant | Phase of `autoar domain run` and `autoar subdomain`; dashboard scan type |
-| **Misconfig service list / template update** | Dashboard Misconfigs page / REST API |
-| **Keyhack** — API key validation templates | Dashboard / `GET /api/keyhack/*` |
-| **S3 bucket permutation enumeration** | Phase of `autoar domain run` (the CLI exposes only `s3 scan` for one bucket) |
-| **Monitors** — subdomain + URL change daemons | Dashboard Monitors page / REST API |
-| **Platform scope fetching** | Dashboard Platforms page / REST API |
-| **Results-directory cleanup** | Dashboard / `POST /scan/cleanup` |
+| **Discover Assets** and **Root Pipeline** — enumerate one or many root domains, optionally with nuclei | Dashboard scan types |
+| **Port scan of every live host** | Dashboard scan type Open Ports |
+| **FFUF fuzzing** | Dashboard scan type; also an automatic phase of `autoar domain run` and `autoar subdomain` |
+| **JS endpoints** — API paths in a domain's JavaScript | Dashboard scan type / `POST /scan/js-endpoints`; phase of `autoar subdomain` |
+| **MCP discovery** — exposed MCP servers | Dashboard scan type / `POST /scan/mcp-discovery`; phase of `autoar domain run` and `autoar subdomain` |
+| **GitHub secret scanning** | One repository: dashboard scan type / `POST /scan/github`. An organization: `POST /scan/github_org` |
+| **Docker exposure** — a target's public images on Docker Hub, GHCR and Quay, searched for secrets | Dashboard scan type / `POST /scan/docker`; every target of a platform with MCP `bulk_scan` |
+| **AEM discovery and scanning** | Phase of `autoar domain run` and `autoar subdomain` |
+| **Dependency confusion** (npm, PyPI and RubyGems manifests on live hosts) + WordPress plugins and themes | Phases of `autoar domain run` and `autoar subdomain`; by hand in Security Lab → Dependency Confusion |
+| **S3 bucket permutation enumeration** | Phase of `autoar domain run` and `autoar subdomain`; `POST /scan/s3` with a `domain` (the CLI exposes only `s3 scan` for one bucket) |
+| **Keyhacks** — how to validate an API key | Security Lab → Keyhacks / `GET /api/keyhacks`, `GET /api/keyhacks/search`, `POST /keyhack/validate` |
 | **JWT analysis** | Security Lab → JWT Analyzer |
-| **Lite workflow** | Removed — use `autoar recon run` or `autoar domain run` |
+| **[Monitors](#monitoring)** | Dashboard Monitor page / REST API |
+| **[Platform scope fetching](#bug-bounty-platform-scope-fetching)** | Assets → Domains → Actions → Import from a platform / `POST /api/scope/fetch` |
 
 ### Mobile Application Analysis (APK Auditor)
 
-The **APK Auditor** is a fully browser-based static analysis tool available at `/ui/apkauditor/`.
+The **APK Auditor** is a fully browser-based static analysis tool, a tab of the Mobile page (`/mobile/apk`).
 
 **Drag & Drop Analysis (no server required):**
 - Drop any APK to instantly decompile DEX and run regex-based findings in the browser
@@ -376,74 +574,66 @@ The **APK Auditor** is a fully browser-based static analysis tool available at `
 
 ### Mobile Application Analysis (IPA Auditor)
 
-The **IPA Auditor** is a browser-based iOS static analysis tool available at `/ui/ipaauditor/`.
+The **IPA Auditor** is a browser-based iOS static analysis tool, a tab of the Mobile page (`/mobile/ipa`).
 
 **What it covers:**
 - IPA parsing in-browser (no upload required for local analysis)
 - Info.plist extraction, URL schemes, entitlement/permission indicators
 - Mach-O binary string extraction with security pattern matching
-- Findings tab generated from:
-  - native iOS security rules (ATS, storage, crypto, webview/runtime checks)
-  - regex preset secret scans
-  - imported APX regex signatures from APK Auditor (200 patterns)
-- Combined findings coverage is now 200+ regex signatures plus core iOS rules
+- Findings from 43 iOS rules (ATS, storage, crypto, webview and runtime checks) and about 220 secret patterns, 200 of them shared with the APK Auditor
 - Explorer mode for source/resources with line-level finding navigation
 
 > **Important:** Auditor findings are signatures for triage and manual validation, not guaranteed exploitability.
 
-### Dependency Confusion
-
-Dependency-confusion checks (npm/PyPI/RubyGems manifests pulled from live hosts) and the
-WordPress plugin/theme variant run as phases inside `autoar domain run` and
-`autoar subdomain`, and as scan types from the dashboard and REST API. They have no
-standalone CLI command.
-
 ### Bug Bounty Platform Scope Fetching
 
-Scope is fetched from the **dashboard (Platforms page)** and the REST API, which run the
-fetch in a child process so a platform-side error can't take the server down. There is
-no user-facing `autoar scope` command.
+**Assets → Domains → Actions → Import from a platform** fetches the scope of your programs on HackerOne,
+Bugcrowd, Intigriti, YesWeHack, BI.ZONE or bugbounty.sa, or of the public programs on Immunefi: as root
+domains or as the scope is written, and only of paying, private or public programs if you want. Copy the
+list, add its root domains to Assets all at once or one by one, or start a scan on one.
 
-**Dashboard — Platforms page:**
+It uses the account saved in **Settings → Platforms** or in the environment (`H1_USERNAME` and
+`H1_TOKEN`, `BUGCROWD_TOKEN`, `YWH_TOKEN`, `INTIGRITI_TOKEN`). Without one it asks for a login, which it
+uses once and does not keep. There is no `autoar scope` command.
 
-The web dashboard includes a dedicated **Platforms** page (sidebar → Programs & Assets → Platforms) that:
-- Shows color-coded cards for each platform with credential status
-- Lets you paste credentials or relies on env vars (`H1_TOKEN`, `BUGCROWD_TOKEN`, `YWH_TOKEN`, `INTIGRITI_TOKEN`)
-- Fetches all in-scope root domains with one click
-- Provides per-domain **+ Add** (saves it as a root domain on the **Assets** page) and **> Scan** (opens new scan)
-- **+ Add All** saves all domains in one bulk request
-- **Copy List** copies to clipboard (works on both HTTP and HTTPS)
+### Monitoring
 
-### Subdomain & URL Monitoring
-
-The monitoring daemons use a dedicated `last_run_at` DB column, persist every detected
-change to `monitor_changes` for history, and send webhook alerts automatically. Set
-`MONITOR_WEBHOOK_URL` in your `.env` to any webhook endpoint (Discord webhook URLs work
-out of the box).
-
-Monitors are managed from the **dashboard (Monitors page)** and the REST API — adding,
-starting and stopping targets goes through there, which is also what owns the daemons'
-running state. There is no `autoar monitor` CLI command; the daemons start automatically
-with `autoar api` for every target already marked running.
+The **Monitor** page watches subdomains, URLs, open ports, JavaScript files and HackerOne hunters (their
+reputation and resolved reports). Changes go to the Monitoring channel of the
+[notifications](#notification-webhooks-optional); those of subdomains, URLs and ports also stay on the page
+as a history. Add and remove targets there, over the REST API or with MCP `monitor_targets`; there is no
+`autoar monitor` command. The monitors run inside `autoar api` and go on after a restart.
 
 ### Nuclei Template Watch (PDCP)
 
 A daemon (started automatically in API mode when a PDCP key is configured) polls the
 ProjectDiscovery Cloud Platform API every 30 minutes for **newly published nuclei templates**:
 
-- **Alerts** to `MONITOR_WEBHOOK_URL` (Discord) with template name, severity, CVE IDs and a GitHub link.
-- **Auto-runs** new templates against **all live hosts** in the DB (same engine as *Run Nuclei Template*).
-  Runs appear on the Scans page as `nuclei-watch-<timestamp>`. Info-severity templates (panels,
-  tech-detects) are **alert-only** and never auto-run.
+- **Alerts** go to the Monitoring channel with template name, severity, CVE IDs and a GitHub link.
+- **Auto-runs** new templates against **all live hosts** in the DB (same engine as *Run Nuclei Template*)
+  when they are merged into nuclei-templates, of medium severity or higher, and pass a safety check.
+  Runs appear on the Scans page as `nuclei-watch-<timestamp>`.
+- **The others** (low and info, pull requests not merged yet, held by the safety check) become steps on
+  a **Tasks** card for you to review.
 - Watermark is persisted in the settings DB — restarts don't re-announce old templates. The first
   run baselines silently. Each batch is deduped by template ID (the API returns public + draft
   revisions) and capped at 10 templates staged/run per cycle.
 
 ```env
-PDCP_API_KEY=...                          # required; same ProjectDiscovery key list as CHAOS_API_KEY
-NUCLEI_TEMPLATE_WATCH_INTERVAL_MINUTES=30 # floor 5
-NUCLEI_TEMPLATE_AUTORUN=off               # "off" = notify only, never auto-run
-NUCLEI_TEMPLATE_WATCH=off                 # "off" = disable the watcher entirely
+# Required; the same list of ProjectDiscovery keys as CHAOS_API_KEY
+PDCP_API_KEY=...
+# Minutes between two looks, at least 5
+NUCLEI_TEMPLATE_WATCH_INTERVAL_MINUTES=30
+# off = announce only, never run by itself
+NUCLEI_TEMPLATE_AUTORUN=on
+# The lowest severity that runs by itself: info, low, medium, high or critical
+NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY=medium
+# on = pull requests that are not merged yet run too; needs CVE_SCAN_APPROVAL=off
+NUCLEI_TEMPLATE_AUTORUN_DRAFTS=off
+# off = no cards in Tasks for what waits for a review
+REVIEW_QUEUE=on
+# off = no watch at all
+NUCLEI_TEMPLATE_WATCH=on
 ```
 
 > The key can also be stored from the dashboard (Settings) — it's DB-backed and survives redeploys.
@@ -451,14 +641,18 @@ NUCLEI_TEMPLATE_WATCH=off                 # "off" = disable the watcher entirely
 ### Database & Results
 
 ```
-autoar db backup                               Create a database backup
-                       [--upload-r2]           Also upload the backup to Cloudflare R2
+autoar db backup                               Write a dump of the database to ./backups
+                       [--upload-r2]           Upload it to the private R2 bucket
+                                               (R2_BACKUP_BUCKET_NAME) instead
+autoar db backups                              List the backups in that bucket, newest first
+autoar db restore      --yes                   Replace the database with the newest backup
+                       [--key <key>]           Take this backup instead of the newest
+                       [--force]               Also when the database already holds scans or findings
 ```
 
-> Schedule this (cron / Dokploy schedule) on any deployment you care about — see
-> [Backups & growth](#backups--growth-production). Domain/subdomain listing and
-> deletion, and clearing the results directory, are available from the dashboard
-> and the REST API rather than the CLI.
+> With R2 set up AutoAR makes the backups by itself, see
+> [Backups & growth](#backups--growth-production). Listing and deleting domains and subdomains is
+> done in the dashboard and the REST API rather than the CLI.
 
 ### Utilities
 
@@ -467,13 +661,17 @@ autoar check-tools         Verify all required tools are installed
 autoar setup               Install all AutoAR dependencies
 autoar completion <shell>  Generate a shell completion script
 autoar help                Show help
+
+For every command:
+  -l, --log-level <level>  debug, info, warn or error (default: info)
+  -v, --version            Show the version
 ```
 
 ### Server Mode
 
 ```
 autoar api                 Start the REST API server + web dashboard
-autoar mcp                 Start the MCP server (scan/finding exploration for AI assistants)
+autoar mcp                 Start the MCP server (read scans and findings with an AI assistant)
 autoar catalog-sync        Run one program-catalog sync pass
                        [--source <name>]  Only this source: as93, sa, it, ywh, bc or h1
                        [--out <file>]  Write the JSON summary to a file instead of stdout
@@ -492,27 +690,32 @@ AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.dee
 | Feature | Where |
 | ------- | ----- |
 | Dashboard AI Agent with platform tools, per-user chats and chat export | AI Agent page |
-| AI vulnerability reports for selected findings (one or many) | Scan detail → select rows → **AI report** |
+| AI vulnerability reports for selected findings (one or many) | Scan detail → select rows → **Report selected (AI)** |
 | [Report of a finding](docs/REPORTS.md), written, checked and corrected until it is ready to submit | Finding → **Write report**, `POST /api/findings/:id/report`, MCP `write_finding_report` |
 | Report endpoints for scan results | `POST /api/findings/report`, `/api/findings/report-batch` |
-| Ranking of release/changelog pages to monitor | Monitor → **Suggest from domain** |
+| Ranking of release/changelog pages to monitor | Monitor → URL Monitor Targets → **AI-assisted URLs** |
+| Reading the public PoCs of new CVEs | CVE Radar |
+| The agents of the [hunt engine](docs/HUNT_ENGINE.md#the-agents-and-their-models) | Hunt |
 
 Scan evidence sent to the model is treated as untrusted (it comes from the target), and the prompts tell the model never to follow instructions inside it.
 
 ### Setting it up (dashboard — recommended)
 
 1. Create a key at [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys).
-2. Open **Settings → AI Providers**, paste it into **DeepSeek (official)** and click **Save key**. The key is stored in the database (it survives redeploys) and is never sent back to the browser.
-3. Click **Test connection** — it sends a one-word prompt and shows the model, latency and reply.
-4. Optional: change the model (**Load models** lists what your key can use), or pick a different **Active provider**.
+2. Open **Settings → AI Providers**, paste it into **DeepSeek (official)** and click **Add**. The key is stored in the database (it survives redeploys) and is never sent back to the browser.
+3. Click **Test** — it sends a one-word prompt and shows the model, latency and reply.
+4. Optional: change the model (**List** loads what your key can use), or pick another provider under **Active** and click **Use**.
 
 ### Setting it up (env seed)
 
 ```env
-AI_PROVIDER=deepseek        # deepseek | opencode | opencode-go | commandcode | openrouter | zai | gemini
-AI_FALLBACK=                # optional, e.g. commandcode,opencode-go — tried in order when the active provider fails
+# deepseek | opencode | opencode-go | commandcode | openrouter | zai | gemini
+AI_PROVIDER=deepseek
 DEEPSEEK_API_KEY=sk-...
-DEEPSEEK_MODEL=             # optional; defaults to deepseek-flash
+# Optional; defaults to deepseek-flash
+DEEPSEEK_MODEL=
+# Optional, e.g. commandcode,opencode-go: tried in order when the active provider fails
+AI_FALLBACK=
 ```
 
 Env values are copied into the settings DB on first boot; after that the DB (i.e. the dashboard) is the source of truth.
@@ -526,24 +729,23 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
-| `claudecode` (admin-only) | `CLAUDE_CODE_OAUTH_TOKEN` | `CLAUDE_CODE_MODEL` | the CLI's default |
+| `claudecode` (admin-only) | `CLAUDE_CODE_OAUTH_TOKEN` | `CLAUDE_CODE_MODEL` | `opus` |
 
-**Claude Code.** The `claudecode` provider runs the `claude` CLI on the operator's own Claude plan, with the token `claude setup-token` prints (paste it in **Settings → AI Providers → Claude Code**). Because the plan is one person's, it serves only AI calls an admin started from the dashboard. Members, MCP clients and background jobs use the normal provider chain, and Claude Code is never the active provider or a fallback.
+**Claude Code.** The `claudecode` provider runs the `claude` CLI on the operator's own Claude plan, with the token `claude setup-token` prints (paste it in **Settings → AI Providers → Claude Code**). Because the plan is one person's, it serves only AI calls an admin started from the dashboard, and hunts an admin started. Members, MCP clients and background jobs use the normal provider chain, and Claude Code is never the active provider or a fallback.
 
-**Several keys per provider.** Add as many keys as you like to a provider in **Settings → AI Providers** (in an env seed: `COMMANDCODE_API_KEY=key1,key2`). AutoAR stays with one key until the provider refuses it (HTTP 401, 402, 403 or 429, or a message that the credit is used up), then sends the same call with the next key at once. The key that failed rests: 30 minutes without credit or when it is rejected, less for a rate limit. Hunts do the same. The page shows which key is in use and why another rests, and **Test** tries every key.
+**Hunt models.** **Settings → AI Providers → Hunt models** sets the models of the hunt agents: planner, Dreamer and workers, and how many planning calls a hunt may make on the Claude plan (500 by default). See [The agents and their models](docs/HUNT_ENGINE.md#the-agents-and-their-models).
 
-**Fallback.** By default a failed AI call (rejected key, quota, outage) is reported and nothing else is tried. To keep the AI features running when the active provider fails, list other providers in **Settings → AI Providers → Fallback providers** (`AI_FALLBACK`, comma-separated IDs). They are tried in that order, providers without a key are skipped, and the error of a call that fails everywhere names every provider's failure. OpenCode Zen's free models answer only inside the OpenCode app (HTTP 429 from other clients); use an OpenCode Go key or Command Code's `:free` models for free calls from AutoAR.
+**Several keys per provider.** Add as many keys as you like to a provider in **Settings → AI Providers** (in an env seed: `COMMANDCODE_API_KEY=key1,key2`). AutoAR stays with one key until the provider refuses it (HTTP 401, 402, 403 or 429, or a message that the credit is used up), then sends the same call with the next key at once. The key that failed rests: 30 minutes without credit or after HTTP 401, 5 minutes after 403, one minute after a rate limit. Hunts do the same. The page shows which key is in use and why another rests, and **Test** tries every key.
+
+**Fallback.** By default a failed AI call (rejected key, quota, outage) is reported and nothing else is tried. To keep the AI features running when the active provider fails, list other providers in **Settings → AI Providers → Fallback** (`AI_FALLBACK`, comma-separated IDs). They are tried in that order, providers without a key are skipped, and the error of a call that fails everywhere names every provider's failure. OpenCode Zen's free models answer only inside the OpenCode app (HTTP 429 from other clients); use an OpenCode Go key or Command Code's `:free` models for free calls from AutoAR.
 
 ---
 
 ## Installation
 
-<details>
-<summary><b>Open Docker, Dokploy, manual-build, and Go-install instructions</b></summary>
+### Option 1 — Docker (recommended)
 
-### Option 1 — Docker (Primary & Recommended)
-
-The easiest way to run AutoAR with all dependencies (Go, Nuclei, FFUF, APK Auditor tools, etc.) pre-installed. Requires [Docker](https://docs.docker.com/get-docker/) and [Docker Compose V2](https://docs.docker.com/compose/).
+The image has everything AutoAR needs: Nuclei, FFUF, TruffleHog, sqlmap, nmap, templates and wordlists. Requires [Docker](https://docs.docker.com/get-docker/) and [Docker Compose V2](https://docs.docker.com/compose/).
 
 1. **Clone & Configure:**
    ```bash
@@ -564,11 +766,19 @@ The easiest way to run AutoAR with all dependencies (Go, Nuclei, FFUF, APK Audit
 
 4. **Open** `http://localhost:8000/ui/` and sign in.
 
+5. **Scan** from the dashboard, or on the command line:
+   ```bash
+   docker compose exec autoar-api autoar domain run -d example.com
+   ```
+
 To use a PostgreSQL server of your own instead, set `DB_HOST` in `.env` to its address and leave out `--profile localdb`:
 
 ```env
 DB_HOST=postgresql://username:password@host:5432/bughunt
 ```
+
+<details>
+<summary><b>Open Dokploy and manual-build instructions</b></summary>
 
 ### Option 1b — Dokploy (VPS deployment with Traefik)
 
@@ -586,7 +796,8 @@ Setup outline:
    application env. Schema init happens automatically on boot.
 3. Attach your domain (e.g. `autoar.example.com`) — Traefik gets a Let's Encrypt cert and adds an
    HTTP→HTTPS redirect.
-4. Set `DASHBOARD_USER` / `DASHBOARD_PASSWORD` / `AUTOAR_JWT_SECRET` in the app env — the server
+4. Set `DASHBOARD_USER` / `DASHBOARD_PASSWORD` / `AUTOAR_JWT_SECRET` and `AUTOAR_PUBLIC_URL` (the
+   address of step 3, used in links and callback addresses) in the app env — the server
    refuses to start with a public bind and no auth.
 
 Production checklist (things to get right on a public VPS):
@@ -595,17 +806,14 @@ Production checklist (things to get right on a public VPS):
   reachable over plain HTTP on the raw VPS IP, bypassing Traefik's TLS. Let Traefik reach the
   service over the internal network instead.
 - **Persist results.** Mount a volume at `/app/new-results` (or a host bind) if you want scan
-  output files and rescan template files to survive redeploys. Without a volume, container
-  rebuilds wipe local files — R2 uploads and DB rows survive either way.
-- **Back up the database.** Dokploy's volume backups are opt-in. Either enable them for the
-  Postgres volume or schedule `autoar db backup --upload-r2` (uploads a DB dump to your R2 bucket).
-  Do one of these — Postgres holds all scans, subdomains, settings and monitor history.
+  output files and rescan template files on the disk to survive redeploys. The results of the scans
+  are in the database and survive either way.
+- **Back up the database.** Postgres holds all scans, subdomains, settings and monitor history. Set up
+  the [backups to R2](#database-backups-on-cloudflare-r2-recommended), or enable Dokploy's own volume
+  backups for the Postgres volume, which are opt-in.
 - **Set `POSTGRES_PASSWORD`** (don't rely on defaults) and keep the Postgres port unpublished.
 - **Add resource limits** (`deploy.resources.limits`) — nuclei/ffuf bursts can otherwise starve
   other stacks on the box.
-
-
-
 ### Option 2 — Manual Build
 
 ```bash
@@ -614,6 +822,11 @@ cd AutoAR
 
 # Install Go dependencies
 go mod tidy
+
+# Templates and wordlists
+git clone --depth 1 https://github.com/h0tak88r/nuclei_templates.git nuclei_templates
+git clone --depth 1 https://github.com/h0tak88r/Wordlists.git Wordlists
+git clone --depth 1 https://github.com/projectdiscovery/nuclei-templates.git nuclei-templates
 
 # Build the binary
 go build -tags netgo -o autoar ./cmd/autoar/
@@ -630,7 +843,8 @@ DB_HOST=postgresql://autoar:autoar@127.0.0.1:5432/bughunt?sslmode=disable
 AUTOAR_RESULTS_DIR=./new-results
 ```
 
-`./autoar api` starts the API and the dashboard.
+`./autoar api` starts the API and the dashboard. `./autoar check-tools` says which tools are missing. Backups
+and restores need `pg_dump` and `pg_restore`, not older than the PostgreSQL server.
 
 </details>
 
@@ -641,21 +855,22 @@ AUTOAR_RESULTS_DIR=./new-results
 <details>
 <summary><b>Open environment, provider, storage, and dashboard configuration</b></summary>
 
-> **Dashboard-first (recommended).** Most settings below can be set from the web dashboard
-> **Settings** page instead of `.env` — platform accounts, subfinder/recon provider keys, the
-> monitor webhook, Cloudflare R2 storage, AI keys/models, and scan timeouts. Anything set there is
-> **stored in the database and survives redeploys**, so the matching environment variables become
-> optional. On boot AutoAR seeds any env-only value into the DB once (so you can then drop it from
-> your deployment) and the DB value wins thereafter. Truly required in `.env`: the database
-> connection (`DB_TYPE`/`DB_HOST`), server bind (`API_HOST`/`API_PORT`), dashboard login
-> (`DASHBOARD_USER`/`DASHBOARD_PASSWORD`, `AUTOAR_JWT_SECRET`), and runtime paths — these bootstrap
-> the app before the DB exists. See [Dashboard Settings](#dashboard-settings) below.
+> **Dashboard-first (recommended).** Most settings below can be set on the dashboard's **Settings**
+> page instead of `.env`: platform accounts, recon keys, webhooks, Cloudflare R2, AI keys and models, and
+> scan timeouts. They are **stored in the database and survive redeploys**. On boot AutoAR copies a value
+> that is only in the environment into the database once; after that the database wins, and you can drop
+> the variable. `.env` needs only the database (`DB_HOST`) and, for the first start, the login of the
+> first admin (`DASHBOARD_USER`/`DASHBOARD_PASSWORD`). `API_HOST` (0.0.0.0), `API_PORT` (8000) and
+> `DB_TYPE` (postgresql) have defaults. Without `AUTOAR_JWT_SECRET` (at least 32 characters) AutoAR makes
+> a secret and keeps it in the database. See [Dashboard Settings](#dashboard-settings) below.
 
 Copy `env.example` to `.env` and fill in your values (or configure via the dashboard):
 
 ```bash
 cp env.example .env
 ```
+
+Without Docker, write comments in `.env` on lines of their own: AutoAR takes everything behind the `=` as the value.
 
 ### Core Config
 
@@ -669,60 +884,80 @@ AUTOAR_RESULTS_DIR=./new-results
 # PostgreSQL database
 DB_TYPE=postgresql
 DB_HOST=postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable
+
+# Where AutoAR is reached from the internet: for links, Blind XSS payloads and hunt callbacks
+# AUTOAR_PUBLIC_URL=https://autoar.example.com
 ```
 
-### Monitor Webhook (Optional)
+### Notification Webhooks (Optional)
 
-The monitoring daemon posts change alerts to a webhook of your choice. Leave it unset to disable notifications.
+AutoAR posts its alerts to webhooks; Discord webhook URLs work as they are. Each purpose can have a channel
+of its own, and one without falls back to `MONITOR_WEBHOOK_URL`. Leave all of them unset for no notifications.
 
 ```env
-# Any webhook endpoint — Discord webhook URLs work out of the box (payload is {"content": "..."})
 MONITOR_WEBHOOK_URL=https://discord.com/api/webhooks/...
+# Scans and hits, Blind XSS fires
+WEBHOOK_SCANS=
+# New programs and scopes
+WEBHOOK_NEW_SCOPES=
+# Monitors and the template watch
+WEBHOOK_MONITORING=
+# New findings
+WEBHOOK_FINDINGS=
+# Test credentials of programs
+WEBHOOK_CREDENTIALS=
 ```
 
-> Or set it in **Settings → Notifications** — it's stored in the DB and survives redeploys, so the env var isn't required.
+> Or set them in **Settings → Notifications**, where each channel can also be tested and muted. An address
+> saved there must be a public `https` one.
 
-### Cloudflare R2 Storage (Highly Recommended)
+### Database Backups on Cloudflare R2 (Recommended)
 
-AutoAR automatically uploads every non-empty result file to R2 and prints a public URL in the scan output. AI assistants can see and share these links directly.
+The results of the scans, whole files included, are in the PostgreSQL database: open or download them
+from the scan's page. What you need outside the server is a backup of that database. With these values set,
+AutoAR uploads one every 24 hours and keeps the newest 14:
 
 ```env
 USE_R2_STORAGE=true
-R2_BUCKET_NAME=autoar
 R2_ACCOUNT_ID=your_cloudflare_account_id
 R2_ACCESS_KEY_ID=your_r2_access_key_id
 R2_SECRET_KEY=your_r2_secret_key
-R2_PUBLIC_URL=https://pub-xxxx.r2.dev   # Your bucket's public URL
+# A private bucket, used for nothing else
+R2_BACKUP_BUCKET_NAME=autoar-backups
+# Optional: hours between two backups, and how many to keep
+# AUTOAR_BACKUP_INTERVAL_HOURS=24
+# AUTOAR_BACKUP_KEEP=14
 ```
 
-Creating R2 Credentials:
-
-1. Cloudflare dashboard → R2 → Create Bucket
+1. Cloudflare dashboard → R2 → Create Bucket, and leave its public access off: a backup holds every
+   secret that AutoAR stores
 2. Account Settings → API Tokens → Create R2 Token (read+write)
-3. Enable public access: Bucket Settings → Public Access → Allow
 
-> Or configure all of the above in **Settings → System → Cloudflare R2** — the fields are DB-backed
-> (survive redeploys) and applied live on save, so you can switch buckets or rotate keys without a
-> redeploy and without setting any `R2_*` env vars.
+> Or enter all of it in **Settings → System**; a change applies at once. How to restore:
+> [Backups & growth](#backups--growth-production).
+
+> **Coming from 7.3 or older with a bucket for results (`R2_BUCKET_NAME`)?** At its first start AutoAR
+> brings those files into the database; keep the variable until then. It deletes nothing in the bucket
+> and uploads nothing to it any more. The backups need another bucket than this one.
 
 ### API Keys for Maximum Subdomain Coverage
 
 All keys are optional but recommended. AutoAR uses whichever are provided.
 
-> Prefer the dashboard: **Settings → Platforms & Keys** manages the recon/subfinder provider keys
-> (multiple keys per provider, add without replacing via the `+` action) and the bug-bounty platform
-> accounts (multiple accounts per platform, each with **Test / Edit / enable / delete**). Everything
-> is DB-backed and survives redeploys — a stored value overrides the env of the same name. The env
-> vars below are just an alternative / initial seed.
+> Prefer the dashboard: **Settings → Keys** manages these keys (several per provider, **Add** keeps the
+> ones that are there) and **Settings → Platforms** the bug-bounty platform accounts (several per platform).
+> A stored value wins over the variable of the same name.
 
 ```env
 # Subdomain enumeration sources
 GITHUB_TOKEN=...
 SECURITYTRAILS_API_KEY=...
+# Several Shodan keys: SHODAN_API_KEYS=key1,key2
 SHODAN_API_KEY=...
 VIRUSTOTAL_API_KEY=...
 CERTSPOTTER_API_KEY=...
-CHAOS_API_KEY=key1,key2,...               # ProjectDiscovery keys (Chaos + PDCP are one list): requests rotate, a 401/403/429 key fails over
+# ProjectDiscovery keys (Chaos and PDCP are one list): requests rotate, a key that answers 401, 403 or 429 is skipped
+CHAOS_API_KEY=key1,key2,...
 FOFA_EMAIL=...
 FOFA_KEY=...
 URLSCAN_API_KEY=...
@@ -731,57 +966,62 @@ WHOISXMLAPI_API_KEY=...
 ZOOMEYEAPI_API_KEY=...
 QUAKE_API_KEY=...
 FULLHUNT_API_KEY=...
-INTELX_API_KEY=...        # free accounts only work on the free instance
-# INTELX_HOST=            # paid IntelX instance; blank = free.intelx.io
+THREATBOOK_API_KEY=...
+# Free accounts work only on free.intelx.io, the default; a paid one names its own host
+INTELX_API_KEY=...
+# INTELX_HOST=
 
-# Bug bounty platforms (Programs page + Platforms page)
-H1_USERNAME=...          # HackerOne
-H1_TOKEN=...             # HackerOne API token
-BUGCROWD_TOKEN=...       # Bugcrowd _crowdcontrol_session_key cookie
-INTIGRITI_TOKEN=...      # Intigriti researcher API token (INTIGRITI_API_KEY also accepted)
-YWH_TOKEN=...            # YesWeHack JWT
+# Bug bounty platforms
+# HackerOne: user name and API token
+H1_USERNAME=...
+H1_TOKEN=...
+# Bugcrowd: the _crowdcontrol_session_key cookie
+BUGCROWD_TOKEN=...
+# Intigriti: researcher API token (INTIGRITI_API_KEY is accepted too)
+INTIGRITI_TOKEN=...
+# YesWeHack: JWT
+YWH_TOKEN=...
+# HackAdvisor: programs of further platforms
+HACKADVISOR_TOKEN=...
+# bugbounty.sa has no API: its programs are read from a Notion database of yours
+NOTION_TOKEN=...
+BBSA_NOTION_DATABASE_ID=...
 
-# AI analysis — only ONE key is needed
-#  Recommended (free): OpenCode Zen (no credit card required)
-#    Sign up at https://opencode.ai/zen · uses deepseek-v4.1-flash-free automatically
-DEEPSEEK_API_KEY=sk-...   # Default AI provider (official DeepSeek API); or set it in Settings ▸ AI Providers
-# OPENCODE_MODEL=         # Optional override; see https://opencode.ai/zen/v1/models
-
-# Optional: OpenRouter for premium / alternative models
-OPENROUTER_API_KEY=...
-# OPENROUTER_MODEL=        # Optional override; defaults to z-ai/glm-5.3:free
-
-# Optional fallback: direct Gemini API
-GEMINI_API_KEY=...
+# Docker Hub account for the Docker exposure scan: a higher pull limit
+DOCKERHUB_USERNAME=...
+DOCKERHUB_TOKEN=...
 ```
+
+The keys of the AI providers are in [AI-assisted security workflows](#ai-assisted-security-workflows).
 
 ### Scan Tuning
 
-Rates and thread counts are options of each scan. Timeouts of the scan phases:
+Rates and thread counts are options of each scan. Timeouts:
 
 ```env
-# Seconds, 0 = no timeout
+# One phase, in seconds; 0 = no timeout. When unset: misconfig 1800, nuclei 1200
 AUTOAR_TIMEOUT_MISCONFIG=1800
 AUTOAR_TIMEOUT_NUCLEI=0
+# A whole scan and a whole root pipeline, 24h when unset
+AUTOAR_SCAN_TIMEOUT=24h
+AUTOAR_PIPELINE_TIMEOUT=24h
 ```
 
-> Per-phase scan timeouts are also editable in **Settings → Scan Timeouts** (DB-backed as
-> `timeout_<phase>`; the DB value wins over `AUTOAR_TIMEOUT_<PHASE>`).
+> All of them are also in **Settings → Scans & Timeouts**, and what is saved there wins.
 
 **Restarts and deploys don't lose scans.** When AutoAR restarts, scans with a checkpoint
 (domain and subdomain workflows, global nuclei and php2shell sweeps) continue where they
 stopped. Every other scan that was running or waiting for a slot starts again from the
 beginning, with the same scan id, settings and owner; queued ones go back in the queue.
 AutoAR saves how each scan was launched so it can do this. A scan stays failed only when
-someone had paused or was stopping it, or when its settings weren't saved (scans started
-before v5.57.0 restart with default options when the target was their only setting). The
+someone had paused or was stopping it, or when its settings weren't saved. The
 Discord monitor channel lists what was resumed, restarted, or left failed.
 
 **Parallel scans.** Settings ▸ Scans & Timeouts ▸ **Parallel scans** sets how many scans run at
 once (1–50, default 8); the rest wait in the queue and start in order as slots free up. A
-change applies at once without a restart: raising it starts queued scans now, lowering it
+change applies at once without a restart: raising it starts queued scans, lowering it
 lets the running ones finish. It is stored as `AUTOAR_MAX_CONCURRENT_SCANS` (also settable
-with the MCP `settings` tool). `AUTOAR_SMALL_VPS` no longer lowers it.
+with the MCP `settings` tool).
 
 **What fills the Assets page.** The scans, the hunts, the JS monitor and the captured traffic. A
 worker in the background collects the endpoints and script files they found, within a minute or
@@ -796,78 +1036,61 @@ questions, and without it they go on where they were.
 <a id="dashboard-settings"></a>
 ### Dashboard Settings
 
-The web dashboard **Settings** page is the primary way to configure a running instance. Every value
-here is written to the database (so it survives container/Dokploy redeploys that reset `.env`); the
-matching env var becomes an optional seed. Tabs:
+The **Settings** page is the primary way to configure a running instance. Its tabs:
 
 | Tab | What you manage |
 | --- | --- |
-| **Platforms & Keys** | Bug-bounty accounts — multiple per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack), each with **Test / Edit / enable / delete** (editing keeps a stored secret when the field is left blank). External aggregator keys (Shodan, Chaos) and the **Subfinder provider keys** (multi-key, `+` to append without replacing). |
-| **AI Providers** | OpenRouter / OpenCode / Gemini keys and the two model overrides — masked, blank keeps the saved value. |
-| **Scan Timeouts** | Per-phase timeouts (nuclei, misconfig, katana, xss, …). |
-| **Notifications** | Monitor webhook URL (Discord-compatible). |
-| **System** | **Cloudflare R2 storage** (account ID, keys, bucket, public URL, enable toggle — applied live on save), plus system status and API endpoints. |
+| **Platforms** | Bug-bounty accounts, several per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack, BI.ZONE, bugbounty.sa, Cantina), each with **Test**, **Edit** and a switch. |
+| **Keys** | The keys of ProjectDiscovery, Shodan, HackAdvisor and Docker Hub, the subfinder sources, and Binance and Bybit for Money. |
+| **AI Providers** | The active provider and the fallback order, keys and model of each provider, and the models of the hunt engine. |
+| **Notifications** | One webhook each for new scopes, scans and hits, monitoring, findings and test credentials, with mute and test, and the monitor webhook as their fallback. |
+| **Scans & Timeouts** | Parallel scans, the time limit of a whole scan, timeouts per phase, and nuclei threads (10–250, default 150). Your hunter ID and the proxies. |
+| **Report Templates** | Markdown templates for your reports. The only part that members see. |
+| **Users** | Dashboard accounts, passwords and the activity log. |
+| **System** | How the server is doing, and the [backups](#database-backups-on-cloudflare-r2-recommended): Cloudflare R2 account, bucket, schedule, list and restore. |
+| **MCP Server** | The admin's MCP token and the member tokens. |
+| **Hunt Connectors** | MCP servers for the hunts. |
+| **Integrations** | The Gmail whose addresses hunts sign up with, and Browser Link, the extension that keeps a hunt signed in as you. |
 
-Secrets are never returned by the API — inputs render masked and show a "set / not set" badge; submit
-a blank field to keep the stored value or a new value to overwrite.
+**Edit** opens the fields of a row; switches and lists are saved at once. Secrets are masked and show only
+whether they are set; a blank field keeps the stored value. An admin's copy button gets a stored secret
+back, and each copy is in the activity log.
 
 </details>
 
 ---
 
-## Quick start with Docker
-
-```bash
-# 1. Setup
-git clone https://github.com/h0tak88r/AutoAR.git && cd AutoAR
-cp env.example .env
-# Edit .env: set DASHBOARD_USER and DASHBOARD_PASSWORD
-
-# 2. Start the stack (API + Dashboard + Postgres)
-docker compose --profile localdb up -d --build
-
-# 3. Run a scan via Docker
-docker compose exec autoar-api autoar domain run -d example.com
-
-# 4. Access the Dashboard
-# Open http://localhost:8000/ui/ in your browser
-```
-
----
-
 ## Results Directory Structure
 
-All scan results are saved to `./new-results/` and automatically uploaded to R2 if configured:
+The tools write to `./new-results/`:
 
 ```
 new-results/
 ├── <domain>/
 │   ├── subs/
-│   │   ├── subdomains.txt          All discovered subdomains
+│   │   ├── all-subs.txt            All discovered subdomains
 │   │   └── live-subs.txt           Alive hosts
 │   ├── ports/
-│   │   └── port-scan.txt           Open ports per host
-│   ├── nuclei/
-│   │   └── nuclei-results.txt      Vulnerability findings
-│   ├── js/
-│   │   └── js-endpoints.txt        Extracted JS endpoints & secrets
+│   │   └── ports.txt               Open ports per host
 │   ├── urls/
 │   │   └── all-urls.txt            Collected URLs
+│   ├── vulnerabilities/
+│   │   ├── nuclei-*.json           Nuclei findings
+│   │   ├── js/                     js-endpoints.txt, js-secrets.txt, js-clientside.txt
+│   │   └── dns-takeover/           Takeover candidates
 │   ├── misconfig/
 │   │   └── misconfig-scan-results.txt
 │   ├── backup/
-│   │   └── backup-files.txt        Discovered backup files
+│   │   └── fuzzuli-results.txt     Discovered backup files
 │   └── wp-confusion/               WordPress confusion results
 ├── s3/<domain>/                    S3 bucket scan results
-└── github/<owner>/                 GitHub scan results
+├── github/repos/<repo>/            GitHub scan of a repository
+├── github/orgs/<org>/              GitHub scan of an organization
+└── <scan id>/                      JSON results of one scan
 ```
 
-When **R2 is enabled**, each file is uploaded immediately after writing and the URL is printed:
-
-```
- R2 Result: new-results/example.com/subs/subdomains.txt
-   URL: https://pub-xxxx.r2.dev/new-results/example.com/subs/subdomains.txt
-```
+Each file is stored in the database right after it is written, compressed, and the same content only
+once. The scan's page and the download read it from there when the folder is gone.
 
 ---
 
@@ -876,13 +1099,12 @@ When **R2 is enabled**, each file is uploaded immediately after writing and the 
 MCP-compatible AI assistants can control the authorized reconnaissance pipeline through natural language:
 
 > *"Scan all subdomains of example.com and check for DNS takeovers"*
-> *"Run a full domain scan on target.com and share me the results"*
+> *"Run a full domain scan on example.com and share me the results"*
 > *"Check if api.example.com has any JavaScript secrets"*
 
-The AI automatically calls the right AutoAR commands, waits for results, and shares R2 links directly in your chat.
-
-The integration runs over AutoAR's MCP server — start it with `autoar mcp` (see
-[Server Mode](#server-mode)) and point your assistant at it.
+For this, connect the assistant to the dashboard's MCP server, `POST /mcp`, with a token from **Settings → MCP
+Server** (see [Authenticated dashboard server](#authenticated-dashboard-server)). `autoar mcp` only reads the
+results that are there and starts no scan.
 
 ---
 
@@ -893,16 +1115,24 @@ The integration runs over AutoAR's MCP server — start it with `autoar mcp` (se
 
 ### Architecture and internal structure
 
-AutoAR follows a strictly decoupled, package-based architecture designed for enterprise scaling and clean dependency management:
+[How AutoAR works](#how-autoar-works) shows the parts and how they work together. In the code they are here:
 
-- **`cmd/autoar/`**: The main entry point. All binaries and commands start here.
-- **`internal/api/`**: The core backend source of truth. Manages all scan states (`ActiveScans`), database operations, REST endpoints, and orchestration. The web dashboard UI is served from here.
-- **`internal/cmd/`**: The Cobra command layer — every `autoar` CLI subcommand is registered here.
-- **`internal/utils/`**: Centralized, shared logic (binary paths, helper functions, logging, env loading). This acts as the foundational layer to strictly prevent circular imports between packages.
+| Folder | What is in it |
+| --- | --- |
+| `cmd/autoar/` | The entry point of the one binary |
+| `internal/cmd/` | The commands of the CLI |
+| `internal/api/` | The API, the dashboard (`ui/`), the MCP server, scan handling and the background jobs |
+| `internal/scanner/` | The scanners and the two full workflows, `domain` and `subdomain` |
+| `internal/db/` | Everything that is read from and written to PostgreSQL |
+| `internal/aiagent/`, `internal/brain/` | The dashboard's AI agent and the AI providers |
+| `internal/huntengine/` | The connection to the hunt engine |
+| `internal/dbbackup/`, `internal/r2storage/` | The database backups |
+| `internal/utils/` | Shared helpers |
+| `artex/` | The hunt engine, a Go module of its own with its own pages |
 
 ---
 
-The repository includes a multi-stage **Dockerfile** and a **docker-compose.yml** that manages the API server (which also serves the Dashboard UI) and an optional PostgreSQL container.
+The repository includes a multi-stage **Dockerfile** and a **docker-compose.yml** that manages the API server (which also serves the Dashboard UI) and, as optional containers, PostgreSQL and the hunt engine with its helpers.
 
 ### Environment Variables in Docker
 
@@ -942,20 +1172,10 @@ docker compose --profile localdb up -d
 `docker-compose.yml` mounts into the `autoar-api` container:
 - the `results-data` Docker volume at `/app/new-results` (scan outputs)
 - `./regexes` at `/app/regexes`, read-only
-- the Docker socket, which the dnsreaper scanner needs
+- the Docker socket, meant for DNSReaper. AutoAR skips DNSReaper inside the container, so you can remove
+  this mount
 
 The Nuclei templates and wordlists are part of the image.
-
-### Typical `.env` for Docker Full Stack
-
-```env
-AUTOAR_MODE=api
-AUTOAR_RESULTS_DIR=/app/new-results
-DB_TYPE=postgresql
-DB_HOST=postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable
-USE_R2_STORAGE=true
-DEEPSEEK_API_KEY=sk-...   # or pick another provider in Settings ▸ AI Providers
-```
 
 </details>
 
@@ -973,7 +1193,8 @@ DB_TYPE=postgresql
 DB_HOST=postgresql://username:password@host:5432/bughunt
 ```
 
-The Docker Compose file has one (`--profile localdb`), see [Installation](#installation).
+The Docker Compose file has one (`--profile localdb`), see [Installation](#installation). `DATABASE_URL` works in place of
+`DB_HOST`, and `DB_HOST` can be a host name with `DB_PORT`, `DB_USER`, `DB_PASSWORD` and `DB_NAME` beside it.
 
 ### Using Supabase (Free Cloud Postgres)
 
@@ -986,14 +1207,17 @@ The Docker Compose file has one (`--profile localdb`), see [Installation](#insta
 
 ### Backups & growth (production)
 
-- **Backups:** `autoar db backup --upload-r2` creates a DB dump and (optionally) uploads it to your
-  R2 bucket. Schedule it (cron / Dokploy schedule) on any deployment you care about — scan history,
-  subdomains, settings and monitor state all live in the DB. With `AUTOAR_HUNT_PG_DSN` set, the hunt
-  engine's database is backed up in the same job as its own file; stop the engine and restore it with
+- **Backups:** with the [R2 values](#database-backups-on-cloudflare-r2-recommended) set, AutoAR uploads a dump
+  to your private bucket every 24 hours and keeps the newest 14. **Back up now** in **Settings → System** or
+  `autoar db backup --upload-r2` makes one at once. With `AUTOAR_HUNT_PG_DSN` set, the hunt engine's database
+  is backed up in the same job as its own file.
+- **Restore:** a new, empty AutoAR with the same R2 values offers the newest backup in the dashboard, and takes
+  it by itself at the start with `AUTOAR_AUTO_RESTORE=true`. On the command line `autoar db restore --yes` does
+  it; restart AutoAR afterwards. Stop the hunt engine before you restore its database with
   `autoar db restore --key autoar-hunt-db/<name>/<time>.dump --yes --force`.
-- **Growth:** `subdomains`, `scan_artifacts` and `monitor_changes` grow without bound by design.
-  On long-running instances, prune old rows periodically (e.g. delete scans older than N months and
-  run `VACUUM`/`pg_repack` on Postgres) — 800k+ subdomain rows are normal for active targets.
+- **Growth:** `subdomains`, `scan_artifacts`, `scan_files` and `monitor_changes` grow without bound by design.
+  On long-running instances, delete old scans periodically and run `VACUUM`/`pg_repack` on Postgres —
+  800k+ subdomain rows are normal for active targets.
 
 </details>
 
@@ -1006,11 +1230,12 @@ The Docker Compose file has one (`--profile localdb`), see [Installation](#insta
 
 ### No terminal logs?
 
-The API server logs to `api.log` by default. To see live output:
+Without `LOG_JSON` the API server logs as JSON, and only to a file (`LOG_FILE`, default `api.log`).
+`LOG_JSON=false`, as in `env.example`, also prints the log to the terminal:
 
 ```bash
-tail -f api.log
-# or set LOG_LEVEL=debug in your .env
+# With Docker; LOG_LEVEL=debug in .env shows more
+docker compose logs -f autoar-api
 ```
 
 ### Missing Tools?
@@ -1032,12 +1257,12 @@ sudo yum install -y libpcap-devel     # RHEL/CentOS
 brew install libpcap                  # macOS
 ```
 
-### R2 Uploads Not Working?
+### Backups to R2 Not Working?
 
-1. Verify `USE_R2_STORAGE=true` in `.env`
-2. Check `R2_BUCKET_NAME`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_KEY` are all set
-3. Ensure your bucket has **public access enabled** in Cloudflare R2 settings
-4. Check the bucket allows the access key's permissions (object read/write)
+1. Check that `USE_R2_STORAGE=true` and `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_KEY`,
+   `R2_BACKUP_BUCKET_NAME` are set
+2. Check that the access key may read and write objects in that bucket
+3. `R2_BACKUP_BUCKET_NAME` must not be the bucket in `R2_BUCKET_NAME`: AutoAR refuses that one
 
 ### Database Connection Refused
 
@@ -1049,16 +1274,15 @@ Ensure:
 
 ### Program/Scope Fetches Fail with 401
 
-The Programs page refresh logs `[PROGRAMS] Intigriti fetch failed: ... (401)` (or similar for other
-platforms) when a stored platform token expired or was rotated. Fix it in **Settings → Platforms &
-Keys** — edit the account, paste the fresh token, and use **Test** to verify. Stale-token failures
+AutoAR logs `[PROGRAMS] Intigriti fetch failed: ... (401)` (or similar for other
+platforms) when a stored platform token expired or was rotated. Fix it in **Settings →
+Platforms** — edit the account, paste the fresh token, and use **Test** to verify. Stale-token failures
 don't clear existing cached programs (last-known-good scope is preserved).
 
 ### Scan Results Missing After a Redeploy
 
-Scan output files live under `/app/new-results` inside the container. If no volume is mounted
-there, a container rebuild wipes them (DB records and R2 uploads survive). Mount a volume at
-`/app/new-results` to keep files across redeploys — see the Dokploy checklist above.
+The results and files of the scans are in the database: check that PostgreSQL has a persistent volume.
+The copies on the disk, under `/app/new-results` in the container, survive only with a volume of their own.
 
 </details>
 
@@ -1073,7 +1297,7 @@ The application version is defined in [internal/version/version.go](internal/ver
 
 The script pushes the current branch and an annotated tag. The [release workflow](.github/workflows/release.yml) builds Linux binaries, attaches archives, generates release notes, and publishes `ghcr.io/<owner>/autoar` and `ghcr.io/<owner>/autoar-hunt` for the tag.
 
-To rebuild the image for an existing tag after a failed Docker job, run the **Release** workflow manually with that tag. This does not move the tag or recreate the GitHub release.
+To rebuild both images for an existing tag after a failed Docker job, run the **Release** workflow manually with that tag. This does not move the tag or recreate the GitHub release.
 
 ---
 
@@ -1099,12 +1323,10 @@ The authors of AutoAR assume no liability for misuse of this tool.
 ## License
 
 GNU Affero General Public License v3.0 (AGPL-3.0) — see [LICENSE](LICENSE). The hunt engine in `artex/` is a
-modified copy of ARTEX, also AGPL-3.0; [NOTICE.md](NOTICE.md) lists the copyright holders. Releases up to v6.2.1 were
+modified copy of ARTEX, also AGPL-3.0. The [mobile auditors](#mobile-application-auditors) are Sandeep Wawdane's work
+under CC BY-NC-ND 4.0. [NOTICE.md](NOTICE.md) lists the copyright holders. Releases up to v6.2.1 were
 published under the MIT license and stay available under it.
 
 ---
-
-
-
 [GitHub repository](https://github.com/h0tak88r/AutoAR)
 

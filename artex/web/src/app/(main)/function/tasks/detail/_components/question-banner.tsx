@@ -14,7 +14,15 @@ import { cn } from "@/lib/utils";
 
 // QuestionBanner shows what workers asked a person, or what the whole hunt waits for. Such
 // a worker stands still, and often the whole hunt with it, until someone answers in its session.
-export function QuestionBanner({ taskId, openSession }: { taskId: string; openSession: string }) {
+export function QuestionBanner({
+  taskId,
+  openSession,
+  blockersShown,
+}: {
+  taskId: string;
+  openSession: string;
+  blockersShown: boolean;
+}) {
   const questions = useOpenQuestions(taskId);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: openSession is an explicit reload trigger.
@@ -24,19 +32,21 @@ export function QuestionBanner({ taskId, openSession }: { taskId: string; openSe
     return setVisibleInterval(load, 10_000);
   }, [taskId, openSession]);
 
-  return <QuestionList questions={questions} openSession={openSession} />;
+  return <QuestionList questions={questions} openSession={openSession} blockersShown={blockersShown} />;
 }
 
 export function QuestionList({
   questions,
   openSession,
+  blockersShown = false,
 }: {
   questions: readonly WorkerQuestion[];
   openSession: string;
+  blockersShown?: boolean;
 }) {
-  // A worker's question stands in its own session. What the hunt waits for stands only here,
-  // so it stays, in full, while its answer is written.
-  const shown = questions.filter((q) => q.key !== openSession || !q.key.startsWith("intent:"));
+  // A worker's question stands in its own session, and among the blockers. What the hunt waits
+  // for stands only here, so it stays, in full, while its answer is written.
+  const shown = questions.filter((q) => !q.key.startsWith("intent:") || (q.key !== openSession && !blockersShown));
   if (shown.length === 0) return null;
   return (
     <div

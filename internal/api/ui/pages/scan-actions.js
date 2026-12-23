@@ -13,7 +13,7 @@
 
  async function deleteScan(scanID, target = '') {
  const label = target ? ` for ${target}` : '';
- if (!await window.uiConfirm(`Delete this scan record${label} and remove its R2 indexed artifacts?`)) return false;
+ if (!await window.uiConfirm(`Delete this scan record${label} and its files?`)) return false;
  try {
  await window.apiDelete(`/api/scans/${encodeURIComponent(scanID)}`);
  window.showToast('success', 'Scan deleted', '');
@@ -151,13 +151,13 @@
  window.showToast('error', 'No scans selected', 'Check the rows you want to remove.');
  return;
  }
- if (!await window.uiConfirm(`Delete ${ids.length} scan record(s) and remove their indexed R2 artifacts?`)) return;
+ if (!await window.uiConfirm(`Delete ${ids.length} scan record(s) and their files?`)) return;
  await startScanDelete('/api/scans/bulk-delete', { scan_ids: ids }, 'Delete selected');
  }
 
  async function clearAllScans() {
  if (isDeleteRunning()) return;
- if (!await window.uiConfirm('Delete all scan history? Active scans stay; finished scans are removed with their indexed R2 objects. Findings are kept.')) return;
+ if (!await window.uiConfirm('Delete all scan history? Active scans stay; finished scans are removed with their files. Findings are kept.')) return;
  await startScanDelete('/api/scans/clear-all', {}, 'Clear all');
  }
 

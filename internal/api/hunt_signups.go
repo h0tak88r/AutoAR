@@ -169,20 +169,7 @@ func huntSignupMails(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), huntSignupsWait)
 	defer cancel()
-	var mails []gmail.Mail
-	for _, again := range []bool{false, true} {
-		var access, mailbox string
-		if access, mailbox, err = gmailAccess(ctx, again); err != nil {
-			break
-		}
-		if !gmail.IsAlias(given.Address, mailbox) {
-			refuseSignup(c, s, http.StatusConflict, "The Gmail of that address is no longer connected.")
-			return
-		}
-		if mails, err = gmail.Mails(ctx, access, mailbox, given.Address, given.At); !gmail.Is(err, "authError") {
-			break
-		}
-	}
+	mails, err := gmailMails(ctx, given.Address, given.At)
 	if err != nil {
 		log.Printf("[hunt-signups] mails: %v", err)
 		refuseSignup(c, s, http.StatusConflict, gmailWords(err))

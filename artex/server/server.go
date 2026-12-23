@@ -89,6 +89,9 @@ type Server struct {
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
+	neverOnce sync.Once
+	never     []netip.Prefix // see neverAddrs
+
 	scopeGuard        *scopeguard.Guard // keeps agent processes in scope; nil when it is off or not up
 	scopeGuardProblem string            // why no hunt may start: the guard is on and not up
 	execPriv          ExecPrivilege     // identity agent processes run under; zero keeps the server's own
@@ -1190,6 +1193,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/messages", perm.Authenticated, s.sendWorkerMessage)
 	s.handle(mux, "POST /api/tasks/{id}/intents/{iid}/rerun", perm.Authenticated, s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
 	s.handle(mux, "POST /api/tasks/{id}/intents/rerun-blocked", perm.Authenticated, s.rerunBlocked) // batch-rerun all blocked intents of this task
+	s.handle(mux, "GET /api/tasks/{id}/blockers", perm.Authenticated, s.masked(s.taskBlockers))
+	s.handle(mux, "POST /api/tasks/{id}/blockers/{node}", perm.Authenticated, s.answerBlocker)
 	s.handle(mux, "POST /api/active", perm.Authenticated, s.setActive)
 
 	s.handle(mux, "GET /api/llm", perm.Admin, s.getLLM)
@@ -1244,6 +1249,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/autoar/assets", perm.Admin, s.autoarAssets)
 	s.handle(mux, "POST /api/autoar/assets", perm.Admin, s.autoarAddAssets)
 	s.handle(mux, "POST /api/autoar/models-back", perm.Admin, s.autoarModelsBack)
+	s.handle(mux, "POST /api/autoar/browser-scope", perm.Admin, s.autoarBrowserScope)
+	s.handle(mux, "POST /api/autoar/browser-hint", perm.Admin, s.autoarBrowserHint)
 	s.handle(mux, "GET /api/tokens/daily", perm.Authenticated, s.tokenDailyStats)
 	s.handle(mux, "GET /api/tokens/conversations", perm.Authenticated, s.conversationTokens)
 	s.handle(mux, "GET /api/tokens/usage", perm.Authenticated, s.pgUsageStats) // global llm_usage aggregation (new dashboard view)
@@ -1260,7 +1267,6 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/traffic/stream", perm.Authenticated, s.getTrafficStream)
 	s.handle(mux, "GET /api/traffic/blob", perm.Authenticated, s.getTrafficBlob)
 	s.handle(mux, "POST /api/traffic/ingest", perm.Authenticated, s.ingestTraffic)
-	s.handle(mux, "GET /api/traffic/extension", perm.Authenticated, s.trafficExtension)
 	s.handle(mux, "POST /api/traffic/replay", perm.Authenticated, s.replayTraffic)
 	s.handle(mux, "POST /api/traffic/import/har", perm.Authenticated, s.importTrafficHAR)
 	s.handle(mux, "GET /api/traffic/export/har", perm.Authenticated, s.exportTrafficHAR)
@@ -3919,6 +3925,9 @@ func (s *Server) explorationNodes(w http.ResponseWriter, r *http.Request) {
 		States: csvValues(q.Get("state")),
 		Query:  q.Get("q"),
 		Asc:    q.Get("order") == "asc",
+	}
+	if i := slices.Index(filter.Kinds, "blocker"); i >= 0 {
+		filter.Kinds, filter.Blockers = slices.Delete(filter.Kinds, i, i+1), operatorQuestionLead
 	}
 	nodes, total, err := s.searchDB(r).Exploration(t.Store.ID()).NodesPage(filter, page, size)
 	if err != nil {

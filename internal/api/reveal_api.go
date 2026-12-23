@@ -23,7 +23,7 @@ var revealDenyKeys = map[string]bool{
 	huntllm.OpenCodeGoEnv:        true,
 	"BB_HUNTER_ID":               true,
 	"HACKADVISOR_INCLUDE_NATIVE": true, "USE_R2_STORAGE": true,
-	"R2_ACCOUNT_ID": true, "R2_BUCKET_NAME": true, "R2_PUBLIC_URL": true,
+	"R2_ACCOUNT_ID": true, "R2_BUCKET_NAME": true,
 	"H1_USERNAME": true, "DOCKERHUB_USERNAME": true,
 }
 

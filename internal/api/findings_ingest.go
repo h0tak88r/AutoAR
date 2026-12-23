@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/triage"
 )
 
@@ -141,8 +140,8 @@ func isNucleiResultFile(a *db.ScanArtifact) bool {
 	return strings.Contains(name, "nuclei") || strings.EqualFold(a.Module, "nuclei")
 }
 
-// openArtifact returns a reader for an indexed result file: the local copy
-// when present, else the R2 object (size-capped).
+// openArtifact opens a listed result file: the copy on the disk, else the one in
+// the database.
 func openArtifact(scanID string, a *db.ScanArtifact) (io.ReadCloser, error) {
 	for _, p := range []string{a.LocalPath, filepath.Join(getScanResultsDir(scanID), filepath.Base(a.FileName))} {
 		if p == "" {
@@ -152,17 +151,11 @@ func openArtifact(scanID string, a *db.ScanArtifact) (io.ReadCloser, error) {
 			return f, nil
 		}
 	}
-	if a.R2Key == "" || !r2storage.IsEnabled() {
-		return nil, fmt.Errorf("%s: not available locally or in R2", a.FileName)
-	}
-	if a.SizeBytes > 512<<20 {
-		return nil, fmt.Errorf("%s: too large to read from R2 (%d bytes)", a.FileName, a.SizeBytes)
-	}
-	b, err := r2storage.GetObjectBytes(a.R2Key)
+	f, err := db.OpenScanFile(scanID, a.FileName)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", a.FileName, err)
 	}
-	return io.NopCloser(bytes.NewReader(b)), nil
+	return io.NopCloser(f), nil
 }
 
 // collectScanFindings streams a scan's nuclei result files (JSONL or a JSON

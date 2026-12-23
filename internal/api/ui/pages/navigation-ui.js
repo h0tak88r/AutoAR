@@ -2,22 +2,15 @@
  function viewTitle(v) {
  return {
  overview: 'Overview', scans: 'Scans', 'ai-agent': 'AI Agent', assets: 'Assets',
- targets: 'Platforms',
- programs: 'Programs',
  'cve-radar': 'CVE Radar',
  'findings': 'Findings',
- keyhacks: 'Keyhacks',
  'blind-xss': 'Blind XSS',
- announcements: 'Announcements',
- monitor: 'Monitor',    r2: 'R2 Browser', settings: 'Settings',
-    'report-templates': 'Report Templates',
-    money: 'Money Management',
+ monitor: 'Monitor', settings: 'Settings',
+       money: 'Money Management',
     tasks: 'Tasks',
     coverage: 'Coverage Map',
  'test-accounts': 'Test accounts',
- apkauditor: 'APK Auditor',
- ipaauditor: 'IPA Auditor',
- adbauditor: 'ADB Auditor',
+ mobile: 'Mobile',
  securitylab: 'Security Lab',
  'hunt-engine': 'Hunt',
  }[v] || v;
@@ -45,7 +38,7 @@
 
  function openAuditorInNewTab(view) {
  const tok = window.state._authAccessToken || window.localTokenGet();
- const pathMap = { apkauditor: '/ui/apkauditor/', ipaauditor: '/ui/ipaauditor/', adbauditor: '/ui/adbauditor/', securitylab: '/ui/securitylab/' };
+ const pathMap = { apkauditor: '/ui/apkauditor/', ipaauditor: '/ui/ipaauditor/', adbauditor: '/ui/adbauditor/' };
  const targetPath = pathMap[view] || '/ui/apkauditor/';
 
  setAuditorTokenCookies(tok);

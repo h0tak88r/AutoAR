@@ -1,7 +1,7 @@
 /**
  * AutoAR Dashboard — app.js
  * Vanilla JS SPA: router, data fetching, component rendering
- * Bundle: v4.0 — dashboard UI; scan merge, R2, monitors, auth
+ * Bundle: v4.0 — dashboard UI; scan merge, monitors, auth
  */
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -180,48 +180,6 @@ async function loadScans() {
 
 async function loadMonitor() {
   return callPageMethod('MonitorPage', 'loadMonitor');
-}
-
-async function loadR2(prefix = '') {
-  return callPageMethod('R2Page', 'loadR2', [prefix]);
-}
-
-function wireR2BrowserOnce() {
-  return callPageMethod('R2Page', 'wireR2BrowserOnce');
-}
-
-function r2UpdateDeleteSelectedVisibility() {
-  return callPageMethod('R2Page', 'r2UpdateDeleteSelectedVisibility');
-}
-function r2DeletePrefixInteractive(prefix) {
-  return callPageMethod('R2Page', 'r2DeletePrefixInteractive', [prefix]);
-}
-function r2DeleteKeyInteractive(key) {
-  return callPageMethod('R2Page', 'r2DeleteKeyInteractive', [key]);
-}
-function r2DeleteSelected() {
-  return callPageMethod('R2Page', 'r2DeleteSelected');
-}
-
-/** Strip protocol/path for R2 prefixes (results/, new-results/, lite/). */
-function targetToHostname(target) {
-  return callPageMethod('R2PrefixesPage', 'targetToHostname', [target], '');
-}
-
-function uniquePrefixList(prefixes) {
-  return callPageMethod('R2PrefixesPage', 'uniquePrefixList', [prefixes], []);
-}
-
-/**
- * R2 key prefixes to search per scan type (mirrors local new-results/ layout + UploadResultsDirectory results/).
- */
-function r2PrefixesForScan(target, scanType, scanId) {
-  return callPageMethod('R2PrefixesPage', 'r2PrefixesForScan', [target, scanType, scanId], []);
-}
-
-/** Jump to R2 view and open the first prefix that has objects for this scan type + target. */
-async function browseR2ForScan(target, scanType, scanId) {
-  return callPageMethod('DomainR2ActionsPage', 'browseR2ForScan', [target, scanType, scanId]);
 }
 
 // ── Polling ───────────────────────────────────────────────────────────────────
@@ -511,10 +469,6 @@ function renderMonitor() {
   return callPageMethod('MonitorPage', 'renderMonitor');
 }
 
-function renderR2() {
-  return callPageMethod('R2Page', 'renderR2');
-}
-
 function renderSettings() {
   return callPageMethod('SettingsPage', 'renderSettings');
 }
@@ -630,68 +584,6 @@ async function boot() {
 
 document.addEventListener('DOMContentLoaded', boot);
 
-// ══════════════════════════════════════════════════════════════════════════════
-// Bug Bounty Targets Page
-// ══════════════════════════════════════════════════════════════════════════════
-
-async function loadTargetsPlatforms() {
-  return callPageMethod('TargetsPage', 'loadTargetsPlatforms');
-}
-function renderTargetsPlatforms() {
-  return callPageMethod('TargetsPage', 'renderTargetsPlatforms');
-}
-function renderPlatformCredFields(p, colors) {
-  return callPageMethod('TargetsPage', 'renderPlatformCredFields', [p, colors], '');
-}
-function escapeSafe(s) {
-  return callPageMethod('TargetsPage', 'escapeSafe', [s], escFallback(s));
-}
-function targetsUpdateCred(platformId, field, value) {
-  return callPageMethod('TargetsPage', 'targetsUpdateCred', [platformId, field, value]);
-}
-function targetsSelectPlatform(id) {
-  return callPageMethod('TargetsPage', 'targetsSelectPlatform', [id]);
-}
-async function targetsDoFetch() {
-  return callPageMethod('TargetsPage', 'targetsDoFetch');
-}
-function targetsApplyFilter() {
-  return callPageMethod('TargetsPage', 'targetsApplyFilter');
-}
-function targetsRenderDomainList(domains) {
-  return callPageMethod('TargetsPage', 'targetsRenderDomainList', [domains]);
-}
-async function targetsAddDomain(domain) {
-  return callPageMethod('TargetsPage', 'targetsAddDomain', [domain]);
-}
-async function targetsAddAllDomains() {
-  return callPageMethod('TargetsPage', 'targetsAddAllDomains');
-}
-function targetsLaunchScan(domain) {
-  return callPageMethod('TargetsPage', 'targetsLaunchScan', [domain]);
-}
-async function targetsCopyAll() {
-  return callPageMethod('TargetsPage', 'targetsCopyAll');
-}
-async function targetsCopyOne(value) {
-  return callPageMethod('TargetsPage', 'targetsCopyOne', [value]);
-}
-async function targetsManageAccounts(platformId) {
-  return callPageMethod('TargetsPage', 'targetsManageAccounts', [platformId]);
-}
-function targetsCloseAccountsModal() {
-  return callPageMethod('TargetsPage', 'targetsCloseAccountsModal');
-}
-async function targetsAddAccount(platformId) {
-  return callPageMethod('TargetsPage', 'targetsAddAccount', [platformId]);
-}
-async function targetsToggleAccount(id, enabled, platformId) {
-  return callPageMethod('TargetsPage', 'targetsToggleAccount', [id, enabled, platformId]);
-}
-async function targetsDeleteAccount(id, platformId) {
-  return callPageMethod('TargetsPage', 'targetsDeleteAccount', [id, platformId]);
-}
-
 // ── Keyhacks ─────────────────────────────────────────────────────────────────
 
 async function loadKeyhacks(query = '') {
@@ -723,9 +615,6 @@ async function generateScanReport(scanId) {
 async function renderReportTemplates(search = '') {
   return callPageMethod('ReportTemplatesPage', 'renderReportTemplates', [search]);
 }
-function openReportTemplateModalByName(encodedName) {
-  return callPageMethod('ReportTemplatesPage', 'openReportTemplateModalByName', [encodedName]);
-}
 async function openReportTemplateModal(name = '') {
   return callPageMethod('ReportTemplatesPage', 'openReportTemplateModal', [name]);
 }
@@ -737,9 +626,6 @@ function closeReportTemplateModal() {
 }
 async function saveReportTemplate() {
   return callPageMethod('ReportTemplatesPage', 'saveReportTemplate');
-}
-function deleteReportTemplateByName(encodedName) {
-  return callPageMethod('ReportTemplatesPage', 'deleteReportTemplateByName', [encodedName]);
 }
 async function exportReportTemplates() {
   return callPageMethod('ReportTemplatesPage', 'exportReportTemplates');

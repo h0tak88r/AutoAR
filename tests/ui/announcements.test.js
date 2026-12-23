@@ -1,13 +1,10 @@
-// Announcements page: other people's titles and bodies are only ever text, and
-// the filters, read marks and sync button talk to the API.
+// The tab Announcements of Assets: other people's titles and bodies are only ever text,
+// and the filters, read marks and the sync talk to the API.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
+const { page: open, read } = require('./assets-page.js');
 
-const ui = path.resolve(__dirname, '../../internal/api/ui');
-const src = fs.readFileSync(path.join(ui, 'pages/announcements.js'), 'utf8');
+const src = read('pages/announcements.js');
 
 // Just enough DOM for a page that builds its own nodes. There is no innerHTML:
 // setting it throws.
@@ -23,51 +20,51 @@ class Node {
   all(fn, out = []) { this.children.forEach((c) => { if (fn(c)) out.push(c); c.all(fn, out); }); return out; }
   find(fn) { return this.all(fn)[0]; }
   contains(n) { return n === this || this.children.some((c) => c.contains(n)); }
-  querySelector(tag) { return this.find((n) => n.tag === tag) || null; }
+  querySelector(sel) { return this.find((n) => sel.slice(1, -1) in n.attrs) || null; }
+  get dataset() { return { key: this.attrs['data-key'] }; }
+  matches(sel) { return sel.slice(1, -1) in this.attrs; }
+  closest() { for (let n = this; n; n = n.parentNode) if (n.tag === 'article') return n; return null; }
   focus() { Node.document.activeElement = this; }
 }
 
-const settle = () => new Promise((r) => setTimeout(r, 5));
+const settle = () => new Promise((r) => setTimeout(r, 12));
 
-async function page({ items = [], status = {}, programs = [], failStatus = false, hang = false } = {}) {
+// page opens the tab over a pretend server. view: what stands in the place of the table.
+async function page({ items = [], status = {}, programs = [], failStatus = false, at = '/assets?tab=announcements', ...more } = {}) {
   const view = new Node('div');
-  const head = new Node('head');
-  const calls = [];
-  const document = {
-    head,
-    getElementById: (id) => (id === 'view-announcements' ? view : head.children.find((c) => c.id === id) || null),
-    createElement: (tag) => new Node(tag),
-    createTextNode: (t) => new Node('#text', t),
-  };
-  Node.document = document;
   const toasts = [];
   const timers = []; // the long ones, run by hand
+  const document = { activeElement: null, querySelector: (sel) => view.find((n) => n.tag === 'article' && sel.includes(`"${n.attrs['data-key']}"`)) || null };
+  Node.document = document;
   const server = { failStatus, status: { accounts: [], last_sync: 1766361600, syncing: false, has_account: true, every_minutes: 30, ...status } };
-  const window = {
-    state: { view: 'announcements' },
-    timeAgo: () => '5m ago',
-    showToast: (...a) => toasts.push(a),
-    apiFetch: async (u) => {
-      calls.push(['GET', u]);
-      if (server.fail) throw new Error(server.fail);
-      if (hang) return new Promise(() => {});
-      if (u === '/api/announcements/status') { if (server.failStatus) throw new Error('down'); return server.status; }
-      return { items, total: server.total || items.length, unread: items.filter((i) => !i.read).length, programs, newest: 7 };
+  const p = await open({
+    at, files: ['announcements.js'], ...more,
+    api: {
+      '/api/announcements/status': () => { if (server.fail || server.failStatus) throw new Error('down'); return server.status; },
+      '/api/announcements?': () => {
+        if (server.fail) throw new Error(server.fail);
+        return { items, total: server.total || items.length, unread: items.filter((i) => !i.read).length, programs, newest: 7 };
+      },
+      'POST /api/announcements/read': () => { if (server.fail) throw new Error(server.fail); return { unread: 0 }; },
+      'POST /api/announcements/sync': () => { if (server.fail) throw new Error(server.fail); return { started: true }; },
     },
-    apiPost: async (u, body) => {
-      calls.push(['POST', u, JSON.stringify(body)]);
-      if (server.fail) throw new Error(server.fail);
-      return { unread: 0, started: true };
+    setup: (q, ctx) => {
+      const wait = ctx.setTimeout;
+      Object.assign(ctx, { setTimeout: (fn, ms) => (ms < 4000 ? wait(fn, ms) : timers.push(fn)), clearTimeout: (id) => { if (typeof id === 'number') delete timers[id - 1]; else clearTimeout(id); } });
+      Object.assign(ctx.document, { createElement: (tag) => new Node(tag), createTextNode: (t) => new Node('#text', t), querySelector: document.querySelector });
+      Object.defineProperty(ctx.document, 'activeElement', { get: () => document.activeElement });
+      q.window.timeAgo = () => '5m ago';
+      q.window.showToast = (...a) => toasts.push(a);
+      q.part('as-table').replaceChildren = (...nodes) => view.replaceChildren(...nodes);
     },
-  };
-  vm.runInNewContext(src, { window, document, console, URLSearchParams, setTimeout: (fn, ms) => (ms < 1000 ? setTimeout(fn, 0) : timers.push(fn)), clearTimeout: (id) => { if (typeof id === 'number') delete timers[id - 1]; else clearTimeout(id); }, Date });
-  const loaded = window.loadAnnouncementsPage();
-  if (!hang) await loaded;
+  });
+  await settle();
   return {
-    view, calls, window, server, toasts, document,
+    ...p, view, server, toasts, document, note: () => p.part('as-note').textContent,
     fire: () => timers.splice(0, timers.length, ...timers.map(() => undefined)).forEach((fn) => fn && fn()),
     byLabel: (label) => view.find((n) => n.tag === 'button' && n.textContent === label),
     articles: () => view.all((n) => n.tag === 'article'),
+    asked: () => new URLSearchParams(p.calls.filter((c) => c.startsWith('/api/announcements?')).at(-1).split('?')[1]),
   };
 }
 
@@ -97,14 +94,14 @@ test('unread marker, mark one and mark all', async () => {
   assert.ok(!b.className.includes('unread'));
   p.byLabel('Mark read').on.click();
   await settle();
-  assert.deepEqual(p.calls.at(-1), ['POST', '/api/announcements/read', '{"ids":[1]}']);
+  assert.equal(p.calls.at(-1), 'POST /api/announcements/read {"ids":[1]}');
   assert.ok(!p.articles()[0].className.includes('unread'));
 
   const q = await page({ items: [item()] });
-  q.byLabel('Mark all read').on.click();
-  await settle();
-  assert.deepEqual(q.calls.at(-1), ['POST', '/api/announcements/read', '{"all":true,"up_to":7}']);
-  assert.equal(q.byLabel('Mark all read').disabled, true);
+  assert.deepEqual([q.menu(), q.note()], [['Mark all read', 'Sync now'], '1 unread. Last sync 5m ago.']);
+  await q.act('read');
+  assert.equal(q.calls.at(-1), 'POST /api/announcements/read {"all":true,"up_to":7}');
+  assert.deepEqual([q.menu(), q.note()], [['Sync now'], '0 unread. Last sync 5m ago.']);
 
   const r = await page({ items: [item()] });
   r.server.fail = 'nope';
@@ -120,74 +117,69 @@ test('a long body starts folded; opening it marks it read', async () => {
   p.byLabel('Show more').on.click();
   await settle();
   assert.ok(p.articles()[0].textContent.includes('END'));
-  assert.deepEqual(p.calls.at(-1), ['POST', '/api/announcements/read', '{"ids":[1]}']);
+  assert.equal(p.calls.at(-1), 'POST /api/announcements/read {"ids":[1]}');
   assert.ok(p.byLabel('Show less'));
 });
 
 test('search, program, unread and paging reach the API', async () => {
   const p = await page({ items: [item()], programs: [{ platform: 'bc', program: 'acme', name: 'Acme', count: 1 }] });
-  const last = () => new URL(p.calls.filter((c) => c[1].startsWith('/api/announcements?')).at(-1)[1], 'https://x.example').searchParams;
   p.server.total = 120;
-  p.view.find((n) => n.attrs.type === 'search').on.input({ target: { value: ' a&b ' } });
-  await settle();
-  assert.equal(last().get('q'), 'a&b');
-  const program = p.view.find((n) => n.tag === 'select' && n.attrs['aria-label'] === 'Program');
-  assert.ok(program.textContent.includes('Acme (1)'));
-  program.on.change({ target: { value: 'bc/acme' } });
-  await settle();
-  assert.equal(last().get('platform'), 'bc');
-  assert.equal(last().get('program'), 'acme');
-  p.byLabel('Older').on.click();
-  await settle();
-  assert.equal(last().get('offset'), '50');
-  p.view.find((n) => n.attrs.type === 'checkbox').on.change({ target: { checked: true } });
-  await settle();
-  assert.equal(last().get('unread'), '1');
-  assert.equal(last().get('offset'), '0', 'a new filter starts at the first page');
+  p.type(' a&b ');
+  await p.key('Enter');
+  assert.equal(p.asked().get('q'), 'a&b');
+  assert.equal(p.text('as-filter-menu'), 'Program All programs Acme (1) Show Unread only');
+  await p.set('program', 'bc/acme');
+  assert.deepEqual([p.asked().get('platform'), p.asked().get('program')], ['bc', 'acme']);
+  await p.turn('as-next');
+  assert.equal(p.asked().get('offset'), '50');
+  await p.set('unread', '1', true);
+  assert.deepEqual([p.asked().get('unread'), p.asked().get('offset')], ['1', '0'], 'a new filter starts at the first page');
+  assert.equal(p.url(), '/assets?tab=announcements&program=bc%2Facme&unread=1&q=a%26b');
+  await p.set('platform', 'h1');
+  assert.deepEqual([p.asked().get('platform'), p.asked().get('program')], ['h1', null], 'a program of one platform is not one of another');
 });
 
 test('reading some of the unread ones does not make the next page skip others', async () => {
-  const p = await page({ items: Array.from({ length: 50 }, (_, i) => item({ id: i + 1 })) });
-  const offset = () => new URL(p.calls.filter((c) => c[1].startsWith('/api/announcements?')).at(-1)[1], 'https://x.example').searchParams.get('offset');
+  const p = await page({ items: Array.from({ length: 50 }, (_, i) => item({ id: i + 1 })), at: '/assets?tab=announcements&unread=1' });
   p.server.total = 120;
-  p.view.find((n) => n.attrs.type === 'checkbox').on.change({ target: { checked: true } });
-  await settle();
+  await p.act('refresh');
   for (let i = 0; i < 3; i++) { p.byLabel('Mark read').on.click(); await settle(); }
-  p.byLabel('Older').on.click();
-  await settle();
-  assert.equal(offset(), '47', 'three left the unread list, so the next one is at 47');
+  p.server.total = 117;
+  await p.turn('as-next');
+  assert.equal(p.asked().get('offset'), '47', 'three left the unread list, so the next one is at 47');
+  assert.equal(p.part('as-range').textContent, '51–100 / 120');
 });
 
-test('sync button, last sync and account errors', async () => {
+test('the sync, when it was last and what went wrong with an account', async () => {
   const p = await page({ items: [item()], status: { accounts: [
     { platform: 'bc', account: 'main', source: 'api', error: 'this API token was revoked' },
     { platform: 'bc', account: 'second', source: 'session', next_at: Date.now() / 1000 + 900 }] } });
-  assert.ok(p.view.textContent.includes('Last sync 5m ago'));
   assert.ok(p.view.textContent.includes('Bugcrowd main: this API token was revoked'));
   assert.ok(p.view.textContent.includes('Bugcrowd second has no API token'));
   p.server.status = { ...p.server.status, syncing: true, accounts: [{ platform: 'bc', account: 'main', source: 'api', due: 500, checked: 12 }] };
-  p.byLabel('Sync now').on.click();
-  await settle();
-  assert.ok(p.calls.some((c) => c[0] === 'POST' && c[1] === '/api/announcements/sync'));
-  assert.equal(p.byLabel('Syncing…').disabled, true);
+  p.menu();
+  await p.act('sync');
+  assert.ok(p.calls.includes('POST /api/announcements/sync {}'));
+  assert.deepEqual([p.note(), p.menu()], ['1 unread. Reading the platforms now.', ['Mark all read']], 'no second one while it runs');
   assert.ok(p.view.textContent.includes('read 12 of 500 programs'));
-
-  const none = await page({ status: { has_account: false } });
+  const none = await page({ items: [item()], status: { has_account: false } });
   assert.ok(none.view.textContent.includes('No Bugcrowd account is saved'));
-  assert.equal(none.byLabel('Sync now').disabled, true);
+  assert.deepEqual(none.menu(), ['Mark all read']);
+  assert.match((await page({ status: { has_account: false } })).text(), /^No announcements yet They come from a Bugcrowd account, which an admin adds in Settings\.$/);
 });
 
-test('a lost connection during a sync does not leave the button stuck', async () => {
-  const p = await page({ status: { syncing: true } });
+test('a lost connection during a sync does not end the asking', async () => {
+  const p = await page({ items: [item()], status: { syncing: true } });
   p.server.fail = 'Failed to fetch';
   p.fire();
   await settle();
-  assert.equal(p.byLabel('Syncing…').disabled, true);
+  assert.ok(p.view.textContent.includes('Could not read the sync status'));
   p.server.fail = '';
   p.server.status = { ...p.server.status, syncing: false };
   p.fire();
   await settle();
-  assert.equal(p.byLabel('Sync now').disabled, false, 'the page asked again once the server was back');
+  await settle();
+  assert.ok(p.menu().includes('Sync now'), 'the page asked again once the server was back');
 });
 
 test('a status that never came is said and asked for again', async () => {
@@ -196,7 +188,7 @@ test('a status that never came is said and asked for again', async () => {
   p.server.failStatus = false;
   p.fire();
   await settle();
-  assert.ok(p.view.textContent.includes('Last sync 5m ago'));
+  assert.match(p.note(), /Last sync 5m ago/);
 });
 
 test('the keyboard focus stays on the announcement it was on', async () => {
@@ -216,37 +208,22 @@ test('the keyboard focus stays on the announcement it was on', async () => {
 test('the next user of the tab does not see the list of the one before', async () => {
   const p = await page({ items: [item({ title: 'For the first user' })], status: { syncing: true } });
   p.window.AnnouncementsPage.clearSessionState();
-  assert.ok(!p.view.textContent.includes('For the first user'));
+  p.window.AssetsPage.clearSessionState();
+  assert.equal(p.html(), '');
   const before = p.calls.length;
   p.fire();
   await settle();
   assert.equal(p.calls.length, before, 'no request runs on behind the sign-in form');
   p.server.fail = 'offline';
-  await p.window.loadAnnouncementsPage();
-  assert.ok(!p.view.textContent.includes('unread'));
-  assert.match(fs.readFileSync(path.join(ui, 'pages/dashboard-bootstrap.js'), 'utf8'), /AnnouncementsPage\.clearSessionState\(\)/);
+  await p.window.loadAssetsPage();
+  assert.equal(p.note(), '');
+  assert.match(read('pages/dashboard-bootstrap.js'), /AnnouncementsPage\.clearSessionState\(\)/);
 });
 
-test('a slow first load says that it is loading', async () => {
-  const p = await page({ hang: true });
-  assert.ok(p.view.textContent.includes('Loading'));
-});
-
-test('a failed load says why', async () => {
-  const p = await page();
+test('a failed load says why, and the old address leads here', async () => {
+  const p = await page({ at: '/announcements', items: [item()] });
+  assert.equal(p.url(), '/assets?tab=announcements');
   p.server.fail = 'database is down';
-  await p.window.loadAnnouncementsPage();
-  assert.ok(p.view.textContent.includes('database is down'));
-});
-
-test('the page is wired into the menu, the router and the server paths', () => {
-  const read = (f) => fs.readFileSync(path.join(ui, f), 'utf8');
-  const html = read('index.html');
-  const assets = html.slice(html.indexOf('id="assets-subnav"'), html.indexOf('id="nav-cve-radar"'));
-  assert.ok(assets.includes('id="nav-announcements"'), 'in Programs & Assets');
-  assert.ok(html.includes('id="view-announcements"') && html.includes('/ui/pages/announcements.js'));
-  assert.ok(read('pages/router-core.js').includes("announcements: '/announcements'"));
-  assert.ok(read('pages/app-config-state.js').includes("'announcements'"));
-  assert.ok(read('pages/polling.js').includes("case 'announcements'"));
-  assert.match(fs.readFileSync(path.join(ui, '../api.go'), 'utf8'), /range \[\]string\{[^}]*"announcements"/);
+  await p.act('refresh');
+  assert.match(p.text(), /could not be loaded: database is down\. Try again/);
 });

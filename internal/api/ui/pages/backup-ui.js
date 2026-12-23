@@ -1,6 +1,6 @@
 // Database backups: the Settings ▸ System card and the "found a backup" banner.
 //
-// Backups live in a PRIVATE R2 bucket (never the public artifact bucket); see
+// Backups live in a PRIVATE R2 bucket (Public Access off); see
 // internal/dbbackup. Restoring replaces the whole database, so it always goes
 // through one flow that makes the operator type RESTORE.
 (() => {
@@ -95,10 +95,11 @@
   async function renderCard(id) {
     const el = document.getElementById(id);
     if (!el) return;
-    el.innerHTML = '<div class="settings-item"><div class="settings-hint">Loading backup status…</div></div>';
+    const { row, field, fields, checkBox, chip, actions, draw, saved } = window.SettingsPage.parts;
+    const failed = (text) => { el.innerHTML = row({ key: 'backup', name: 'Database', chips: chip('not working', 'bad'), about: e(text) }); };
     let st;
     try { st = await window.apiFetch('/api/backup/status'); } catch (err) {
-      el.innerHTML = `<div class="settings-item"><div class="settings-hint">Could not load backup status: ${e(err.message)}</div></div>`;
+      failed(`Could not load the backup status: ${err.message}`);
       return;
     }
     let list = [];
@@ -107,60 +108,28 @@
     }
     el._status = st;
 
-    const badge = st.problem ? '<span class="badge badge-failed">not working</span>'
-      : st.enabled ? '<span class="badge badge-done">on</span>' : '<span class="badge badge-failed">off</span>';
-    const latest = st.latest
-      ? `Newest: ${e(fmtTime(st.latest.created_at))} · ${e(countsText(st.latest.counts))} · ${e(fmtBytes(st.latest.size_bytes))}`
-      : 'No backup yet.';
-
-    const rows = list.map((m) =>
-      `<div style="display:flex;gap:12px;align-items:center;padding:6px 0;border-top:1px solid var(--border);font-size:12px;flex-wrap:wrap;">` +
-      `<span style="min-width:170px;">${e(fmtTime(m.created_at))}</span>` +
-      `<span style="min-width:80px;color:var(--text-muted);">${e(fmtBytes(m.size_bytes))}</span>` +
-      `<span style="flex:1;color:var(--text-secondary);">${m.kind === 'hunt-engine' ? 'Hunt database' : e(countsText(m.counts))} · v${e(m.autoar_version || '?')}</span>` +
+    const rows = list.map((m) => `<li><span>${e(fmtTime(m.created_at))}</span><span>${e(fmtBytes(m.size_bytes))}</span>` +
+      `<span>${m.kind === 'hunt-engine' ? 'Hunt database' : e(countsText(m.counts))} · v${e(m.autoar_version || '?')}</span>` +
       (m.kind === 'hunt-engine'
-        ? `<code style="user-select:all;overflow-wrap:anywhere;">autoar db restore --key ${e(m.key)} --yes --force</code></div>`
-        : `<button class="btn btn-secondary" data-restore-key="${e(m.key)}">Restore…</button></div>`)).join('');
+        ? `<code>autoar db restore --key ${e(m.key)} --yes --force</code></li>`
+        : `<button type="button" class="btn btn-ghost btn-sm" data-restore-key="${e(m.key)}">Restore…</button></li>`)).join('');
 
-    el.innerHTML = `
-      <div class="settings-item">
-        <div class="settings-label">
-          <div class="settings-title">Status ${badge}</div>
-          <div class="settings-hint">${st.problem ? e(st.problem) : latest}</div>
-        </div>
-        <div class="settings-control">
-          <button class="btn btn-primary" id="backup-run-btn" ${st.problem ? 'disabled' : ''}>Back up now</button>
-        </div>
-      </div>
-      <div class="settings-item">
-        <div class="settings-label">
-          <div class="settings-title">Private backup bucket</div>
-          <div class="settings-hint">An R2 bucket with <strong>Public Access off</strong>, different from the artifact bucket (${e(window.state?.config?.r2_bucket || '—')}). The R2 keys above must be allowed to use it.</div>
-        </div>
-        <div class="settings-control"><input type="text" id="backup-bucket-input" value="${e(st.bucket || '')}" placeholder="autoar-backups" class="form-control premium-input"></div>
-      </div>
-      <div class="settings-item">
-        <div class="settings-label"><div class="settings-title">Schedule</div>
-          <div class="settings-hint">Back up every N hours, keep the newest M. Survives restarts: the schedule follows the newest backup's timestamp.</div></div>
-        <div class="settings-control" style="gap:8px;flex-wrap:wrap;">
-          <label style="display:flex;gap:6px;align-items:center;font-size:13px;"><input type="checkbox" id="backup-enabled-input" ${st.enabled ? 'checked' : ''}> enabled</label>
-          <input type="number" min="1" max="720" id="backup-interval-input" value="${e(st.interval_hours || 24)}" class="form-control premium-input" style="width:90px;" title="hours between backups">
-          <input type="number" min="1" max="365" id="backup-keep-input" value="${e(st.keep || 14)}" class="form-control premium-input" style="width:90px;" title="backups to keep">
-        </div>
-      </div>
-      <div class="settings-item">
-        <div class="settings-label"><div class="settings-title">Restore automatically on a fresh server</div>
-          <div class="settings-hint">Off by default: an empty instance only <em>offers</em> the restore (banner above the dashboard). Turn on for unattended provisioning: a brand-new instance with no scans or findings restores the newest backup at boot.</div></div>
-        <div class="settings-control"><label style="display:flex;gap:6px;align-items:center;font-size:13px;"><input type="checkbox" id="backup-autorestore-input" ${st.auto_restore ? 'checked' : ''}> auto-restore</label></div>
-      </div>
-      <div class="settings-item">
-        <div class="settings-label"><div class="settings-hint">Backups contain every secret AutoAR stores. Keep the bucket private.</div></div>
-        <div class="settings-control"><button class="btn btn-primary" id="backup-save-btn">Save backup settings</button></div>
-      </div>
-      <div class="settings-loose">
-        <div class="settings-title">Backups in the bucket</div>
-        ${rows || '<div class="settings-hint">None yet.</div>'}
-      </div>`;
+    draw(el, row({
+      key: 'backup', name: 'Database', chips: st.problem ? chip('not working', 'bad') : st.enabled ? chip('On', 'ok') : chip('Off', 'warn'),
+      about: st.problem ? e(st.problem) : st.latest
+        ? `Newest: ${e(fmtTime(st.latest.created_at))} · ${e(countsText(st.latest.counts))} · ${e(fmtBytes(st.latest.size_bytes))}` : 'None yet.',
+      act: `<button type="button" class="btn btn-primary btn-sm" id="backup-run-btn" ${st.problem ? 'disabled' : ''}>Back up now</button>`,
+      open: `Show ${list.length}`, edit: rows && `<ul class="st-list">${rows}</ul>`,
+    }) + row({
+      key: 'backup-plan', name: 'Schedule and bucket',
+      about: `Every ${e(st.interval_hours || 24)} hours, the newest ${e(st.keep || 14)} are kept${st.bucket ? ` in <code>${e(st.bucket)}</code>` : ''}.`,
+      edit: checkBox('backup-enabled-input', 'Back up on this schedule', st.enabled) + fields(
+        field({ id: 'backup-interval-input', label: 'Hours between two backups, 1 to 720', type: 'number', value: st.interval_hours || 24 }),
+        field({ id: 'backup-keep-input', label: 'Backups to keep, 1 to 365', type: 'number', value: st.keep || 14 }),
+        field({ id: 'backup-bucket-input', label: 'R2 bucket', value: st.bucket || '', hint: 'autoar-backups' }))
+        + checkBox('backup-autorestore-input', 'A new server without scans and findings restores the newest backup by itself, without asking', st.auto_restore)
+        + actions('<button type="button" class="btn btn-primary btn-sm" id="backup-save-btn">Save</button>'),
+    }));
 
     el.querySelector('#backup-save-btn').onclick = async () => {
       try {
@@ -172,6 +141,7 @@
           auto_restore: el.querySelector('#backup-autorestore-input').checked,
         });
         window.showToast('success', 'Saved', 'Backup settings saved.');
+        saved('backup-bucket-input');
         renderCard(id);
       } catch (err) { window.showToast('error', 'Not saved', err.message); }
     };

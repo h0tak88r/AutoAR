@@ -3,7 +3,7 @@
  const jm = f.is_json ? 'OK' : '—';
  const fnAttr = encodeURIComponent(f.file_name);
  const rkAttr = fnAttr;
- return `<tr class="scan-file-row" data-r2="${rkAttr}" style="cursor:pointer">
+ return `<tr class="scan-file-row" data-file="${rkAttr}" style="cursor:pointer">
  <td class="mono scan-asm-fname">${window.esc(f.file_name)}</td>
  <td>${window.fmtSize(f.size_bytes)}</td>
  <td><span class="scan-asm-src">${window.esc(f.source)}</span></td>
@@ -119,7 +119,7 @@
  container.querySelectorAll('.scan-file-row').forEach((row) => {
  row.addEventListener('click', (e) => {
  if (e.target.closest('button')) return;
- const raw = row.getAttribute('data-r2');
+ const raw = row.getAttribute('data-file');
  const k = raw ? decodeURIComponent(raw) : '';
  if (k) window.loadScanFilePreview(scanId, k);
  });
@@ -128,7 +128,7 @@
  btn.addEventListener('click', (e) => {
  e.stopPropagation();
  const row = e.target.closest('.scan-file-row');
- const raw = row && row.getAttribute('data-r2');
+ const raw = row && row.getAttribute('data-file');
  const k = raw ? decodeURIComponent(raw) : '';
  if (k) window.loadScanFilePreview(scanId, k);
  });

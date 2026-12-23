@@ -30,7 +30,7 @@ func apiChaosSubdomains(c *gin.Context) {
 		return
 	}
 	if !chaos.Configured() {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "CHAOS_API_KEY is not set — add it in Settings ▸ Platforms & Keys"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "CHAOS_API_KEY is not set — add it in Settings ▸ Keys"})
 		return
 	}
 

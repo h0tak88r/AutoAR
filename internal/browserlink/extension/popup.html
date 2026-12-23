@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>AutoAR Browser Link</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="icons/32.png" alt="" width="20" height="20">
+    <h1>AutoAR Browser Link</h1>
+  </header>
+  <p id="notice" class="alert" role="alert" hidden></p>
+
+  <form id="connect" hidden>
+    <label for="code">Code</label>
+    <input id="code" class="code" placeholder="XXXX-XXXX" maxlength="12" autocomplete="off" spellcheck="false">
+    <p class="hint">On the hunt’s page: Credentials, Connect browser</p>
+    <label for="name">Name of this account</label>
+    <input id="name" placeholder="attacker" maxlength="40" autocomplete="off" spellcheck="false">
+    <button id="connect-button" class="primary">Connect</button>
+  </form>
+
+  <main id="linked" hidden>
+    <div class="hunt">
+      <strong id="hunt"></strong>
+      <span id="hunt-state" class="chip"></span>
+      <p class="hint">Linked as <span id="account"></span></p>
+    </div>
+
+    <section>
+      <h2 id="tab-host"></h2>
+      <div class="row">
+        <div>
+          <label for="keep">Keep signed in</label>
+          <p id="keep-hint" class="hint"></p>
+        </div>
+        <input id="keep" type="checkbox" role="switch" aria-describedby="keep-hint">
+      </div>
+      <div class="row">
+        <div>
+          <span id="record-label">Record this tab</span>
+          <p id="record-hint" class="hint"></p>
+        </div>
+        <button id="record" aria-labelledby="record record-label"></button>
+      </div>
+    </section>
+
+    <section id="kept" hidden>
+      <h2>Kept signed in</h2>
+      <ul id="sites"></ul>
+    </section>
+
+    <footer><button id="disconnect" class="quiet">Disconnect</button></footer>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

@@ -150,8 +150,9 @@ func (s *Server) startScopeGuard() {
 		log.Printf("[scope] close the connection logs to agents: %v", err)
 	}
 	removeLeftBrowserDirs() // the guard's start has ended their processes
-	never, asked := scopeguard.Never(s.ownAddrs()...), &scopeAsks{}
+	never, asked := s.neverAddrs(), &scopeAsks{}
 	sourceHunt.Store(s.m.PG().RetestSourceTask)
+	recorderCA.Store(s.m.ProxyCACert)
 	g.SetHooks(scopeguard.Hooks{
 		Policy: func(o scopeguard.Owner) (*sandbox.EgressPolicy, error) { return s.scopePolicy(o, never) },
 		Recorder: func() scopeguard.Recorder {
@@ -318,21 +319,10 @@ func publicName(host string) bool {
 // hosts a person approved one by one, less every block rule. An allow rule opens
 // nothing by itself: it marks what may be approved.
 func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox.EgressPolicy, error) {
-	unreadable := func(err error) (*sandbox.EgressPolicy, error) {
-		log.Printf("[scope] read the scope of %s: %v", o.ID(), err)
-		return nil, errors.New("the scope cannot be read right now")
-	}
 	if s.captureMissing() {
 		return nil, errors.New("traffic capture is off") // also what a chat left running
 	}
-	var info agent.SandboxRunInfo
-	var rules taskRules
-	ref := db.TargetScopeRef{ConversationID: o.ConversationID}
-	pg := s.m.PG()
-	taskID := o.TaskID
-	switch {
-	case o.TaskID > 0:
-		ref = db.TargetScopeRef{TaskID: o.TaskID}
+	if o.TaskID > 0 {
 		id := strconv.FormatInt(o.TaskID, 10)
 		t, ok := s.m.Task(id)
 		switch {
@@ -343,6 +333,24 @@ func (s *Server) scopePolicy(o scopeguard.Owner, never []netip.Prefix) (*sandbox
 		case db.IsTerminal(t.lifecycleSnapshot().Status):
 			return nil, errors.New("this hunt has ended")
 		}
+	}
+	return s.scopeOf(o, never)
+}
+
+// scopeOf is scopePolicy whether or not anything of o may run now.
+func (s *Server) scopeOf(o scopeguard.Owner, never []netip.Prefix) (*sandbox.EgressPolicy, error) {
+	unreadable := func(err error) (*sandbox.EgressPolicy, error) {
+		log.Printf("[scope] read the scope of %s: %v", o.ID(), err)
+		return nil, errors.New("the scope cannot be read right now")
+	}
+	var info agent.SandboxRunInfo
+	var rules taskRules
+	ref := db.TargetScopeRef{ConversationID: o.ConversationID}
+	pg := s.m.PG()
+	taskID := o.TaskID
+	switch {
+	case o.TaskID > 0:
+		ref = db.TargetScopeRef{TaskID: o.TaskID}
 	case o.ConversationID > 0:
 		// A retest of a finding works in the scope of the hunt that found it.
 		var err error
@@ -489,6 +497,12 @@ func plainURL(raw string) string {
 		at += "?" + u.RawQuery
 	}
 	return u.Scheme + "://" + host + at
+}
+
+// neverAddrs are the networks no scope opens. They are looked up once.
+func (s *Server) neverAddrs() []netip.Prefix {
+	s.neverOnce.Do(func() { s.never = scopeguard.Never(s.ownAddrs()...) })
+	return s.never
 }
 
 // ownAddrs are the addresses of this container, its gateway, the database, AutoAR and

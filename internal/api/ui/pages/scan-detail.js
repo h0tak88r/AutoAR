@@ -140,31 +140,10 @@
  if (scan.private) sub.insertAdjacentHTML('beforeend', ' <span class="badge scan-private-badge" title="Private: only admins see this scan and its findings">private</span>');
  }
  if (apiA) apiA.style.display = 'none';
- const r2DetailBtn = document.getElementById('scan-detail-r2-btn');
  // Members read, rescan, edit and delete every shared scan.
  const detailControl = typeof window.canControlScan === 'function'
  ? window.canControlScan(scan)
  : (!window.isAdminUser || window.isAdminUser());
- if (r2DetailBtn) {
- if (st) {
- r2DetailBtn.style.display = 'inline-flex';
- if (target) {
- r2DetailBtn.disabled = false;
- r2DetailBtn.title = 'Browse scan artifacts in R2';
- r2DetailBtn.onclick = () => window.browseR2ForScan(target, st, scanId);
- } else {
- r2DetailBtn.disabled = true;
- r2DetailBtn.title = 'Target is unavailable for this scan record';
- r2DetailBtn.onclick = null;
- }
- } else {
- r2DetailBtn.style.display = 'none';
- r2DetailBtn.disabled = false;
- r2DetailBtn.title = '';
- r2DetailBtn.onclick = null;
- }
- }
-
  const rescanDetailBtn = document.getElementById('scan-detail-rescan-btn');
  if (rescanDetailBtn) {
  const isActive = /running|starting|paused|cancelling/i.test(stat);
@@ -207,19 +186,6 @@
  const stillRunning = /^(running|pending|queued|active|in_progress|starting)$/i.test(statNorm);
  const failedish = /fail|error|cancel/i.test(statNorm);
 
- const zipURL = scan.result_url || scan.ResultURL || '';
- const zipBanner = zipURL
- ? `<div class="modern-card" style="padding:18px">
- <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
- <div>
- <div style="font-size:14px;font-weight:600;color:var(--text-primary);margin-bottom:4px"> Full Scan Archive</div>
- <div style="font-size:12px;color:var(--text-muted)">Download complete scan results as ZIP</div>
- </div>
- <a href="${esc(zipURL)}" target="_blank" rel="noopener" class="btn btn-primary">Download ZIP</a>
- </div>
- </div>`
- : '';
-
  const manifestCard = renderScanManifestCard(manifestResp?.manifest || null, scan, manifestResp);
  // Results stored so far: a running scan has rows before it has files.
  const liveTotal = Number(manifestResp?.results?.total || 0);
@@ -246,7 +212,6 @@
  if (!showResults) {
  html = `
  <div class="scan-detail-modern">
- ${zipBanner}
  ${manifestCard}
  ${emptyBanner}
  <div class="modern-card" style="padding:20px">
@@ -256,7 +221,6 @@
  } else {
  html = `
  <div class="scan-detail-modern">
- ${zipBanner}
  ${manifestCard}
  ${emptyBanner}
 
@@ -266,6 +230,7 @@
  <div style="display:flex;align-items:center;gap:8px">
  <button type="button" class="scan-live-pill" id="scan-live-pill" title="Show the results that arrived since the table was drawn">new results</button>
  <span class="badge badge-running" id="unified-parsed-badge">${total} files</span>
+ ${files.length ? `<details class="eg-menu-wrap" id="scan-files"><summary class="btn btn-ghost btn-sm">Download</summary><div class="eg-menu">${files.map((f) => `<button type="button" class="eg-menu-item" data-scan-file="${esc(f.file_name)}">${esc(f.file_name)} <span class="fx-n">${esc(window.fmtSize(f.size_bytes))}</span></button>`).join('')}</div></details>` : ''}
  </div>
  </div>
  <div id="unified-parsed-results" style="padding:16px">
@@ -287,6 +252,12 @@
  // The scan's own log: what it probed, what it found, what went wrong.
  if (window.ScanLog) window.ScanLog.mount(scanId, scan, container);
 
+ container.querySelector('#scan-files')?.addEventListener('click', (e) => {
+ const el = e.target.closest('[data-scan-file]');
+ if (!el) return;
+ e.currentTarget.open = false;
+ downloadScanFile(scanId, el.dataset.scanFile);
+ });
  window.wireScanFileRows(container, scanId);
  window.wireScanDetailFilters(scanId, files);
  wireLiveResults(scanId, files, scan);
@@ -312,6 +283,19 @@
  resetScanDetailExportCsv('This scan could not be loaded, so there is nothing to export.');
  container.innerHTML = `<div class="modern-card" style="padding:20px;border-color:var(--accent-red)"><div style="color:var(--accent-red)">${esc(e.message || String(e))}</div></div>`;
  }
+ }
+
+ // downloadScanFile saves one result file as it is stored.
+ async function downloadScanFile(scanId, file) {
+ try {
+ const res = await fetch(`${window.API}/api/scans/${encodeURIComponent(scanId)}/results/download?file=${encodeURIComponent(file)}`, { headers: await window.buildAuthHeaders() });
+ if (!res.ok) throw new Error(((await res.json().catch(() => null)) || {}).error || `HTTP ${res.status}`);
+ const a = document.createElement('a');
+ a.href = URL.createObjectURL(await res.blob());
+ a.download = file.split('/').pop();
+ a.click();
+ setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+ } catch (e) { window.showToast('error', 'Not downloaded', e.message || String(e)); }
  }
 
  // Live results: while the scan runs, new rows redraw the table on their own

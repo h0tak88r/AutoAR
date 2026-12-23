@@ -43,10 +43,9 @@
  function keyCheckLine(row) {
  const chk = row && row.check;
  if (!chk || !(chk.keys || []).length) return '';
- const color = { valid: 'var(--accent-emerald)', rejected: 'var(--accent-red, #e5484d)' };
- const label = { valid: 'valid', rejected: 'rejected', no_results: 'no results', unverified: 'not verifiable' };
+ const kind = { valid: 'ok', rejected: 'bad' };
  const when = chk.at ? new Date(chk.at).toLocaleTimeString() : '';
- return `<div style="font-size:11px;margin-top:4px;line-height:1.5;color:var(--text-muted)">${chk.keys.map((k) => `<div><code>${escValue(k.key)}</code> <strong style="color:${color[k.status] || 'inherit'}">${escValue(label[k.status] || k.status)}</strong>${k.status === 'valid' ? ` — ${Number(k.results) || 0} subdomains of ${escValue(chk.domain)}` : (k.detail ? ' — ' + escValue(k.detail) : '')}</div>`).join('')}${when ? `<div>checked ${escValue(when)}</div>` : ''}</div>`;
+ return chk.keys.map((k) => `<div><code>${escValue(k.key)}</code> ${chip(escValue(CHECK_STATUS[k.status] || k.status), kind[k.status])} ${k.status === 'valid' ? `${Number(k.results) || 0} subdomains of ${escValue(chk.domain)}` : escValue(k.detail || '')}</div>`).join('') + (when ? `<div>checked ${escValue(when)}</div>` : '');
  }
 
  // healthBadge turns one verdict into a chip. Only states that need the
@@ -55,21 +54,143 @@
  function healthBadge(row) {
  if (!row || !row.health) return '';
  const map = {
- working: ['badge-done', 'working'],
- failing: ['badge-failed', 'failing'],
- missing: ['badge-failed', 'not a subfinder source'],
- skipped: ['badge-failed', 'skipped'],
- quiet: ['badge-muted', 'no results yet'],
- unknown: ['badge-muted', 'not run yet'],
- unverified: ['badge-muted', 'not verifiable'],
- checking: ['badge-starting', 'checking…'],
- unconfigured: ['', ''],
+ working: ['ok', 'working'],
+ failing: ['bad', 'failing'],
+ missing: ['bad', 'not a subfinder source'],
+ skipped: ['bad', 'skipped'],
+ quiet: ['', 'no results yet'],
+ unknown: ['', 'not run yet'],
+ unverified: ['', 'not verifiable'],
+ checking: ['', 'checking…'],
  };
  const [cls, text] = map[row.health] || ['', ''];
  if (!text) return '';
  const perKey = (row.check && row.check.keys || []).map((k) => `\n${k.key}: ${k.status}${k.detail ? ' — ' + k.detail : ''}`).join('');
  const title = (row.detail || '') + (row.runs ? ` — ${row.results_total} subdomain(s) over ${row.runs} run(s)` : '') + perKey;
- return `<span class="badge ${cls}" title="${title.replace(/"/g, '&quot;')}">${text}</span>`;
+ return `<span class="st-chip ${cls}" title="${escValue(title)}">${text}</span>`;
+ }
+
+ // ── The parts of the page ──────────────────────────────────────────────────
+ // A setting is a row: what it is, a chip that says how it stands, its buttons at the
+ // right. Edit opens the editor below the row, and an editor ends with its Save.
+ // Switches and lists to choose from are saved at once.
+ const icon = (name, size) => (typeof window.uiIcon === 'function' ? window.uiIcon(name, size || 17) : '');
+ const chip = (text, kind) => `<span class="st-chip ${kind || ''}">${text}</span>`;
+ const setChip = (isSet, text) => (isSet ? chip(text || 'Set', 'ok') : chip('Not set'));
+ const button = (text, run, cls = 'btn-ghost') => `<button type="button" class="btn ${cls} btn-sm" onclick="window.SettingsPage.${run}">${text}</button>`;
+ const saveButton = (run, text = 'Save') => button(text, run, 'btn-primary');
+ const editButton = (key, text = 'Edit') => `<button type="button" class="btn btn-ghost btn-sm" data-edit="${key}" aria-expanded="false" aria-controls="edit-${key}">${text}</button>`;
+ const editor = (key, html) => `<div class="st-edit" id="edit-${key}" hidden>${html}</div>`;
+ const link = (url, text) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`;
+ const switchBox = (label, on, run, more = '') => `<input type="checkbox" role="switch" class="st-switch" aria-label="${label}" ${on ? 'checked' : ''} onchange="window.SettingsPage.${run}" ${more}>`;
+ const checkBox = (id, label, on) => `<label class="st-check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${label}</label>`;
+
+ // field is one input of an editor. secret: never filled in, says that one is saved.
+ // copy is what its Copy button runs; after is what else stands in its line.
+ function field({ id, label, value = '', hint = '', secret, saved, type, lines, copy, after = '', auto = 'off' }) {
+ const text = secret && saved ? 'Saved, type to replace' : hint;
+ const attrs = `id="${id}" placeholder="${escValue(text)}" autocomplete="${auto}" class="form-control premium-input"`;
+ const input = lines ? `<textarea ${attrs} rows="${lines}"></textarea>` : `<input type="${type || (secret ? 'password' : 'text')}" value="${escValue(value)}" ${attrs}>`;
+ return `<div class="st-field"><label for="${id}">${label}</label><div class="st-in">${input}${copy ? button('Copy', copy) : ''}${after}</div></div>`;
+ }
+ const copyEnv = (key, isSet) => (isSet ? `copyEnvSecret('${key}', this)` : '');
+
+ // row puts them together. act stands before the Edit button, end after it.
+ function row({ key, tile, name, chips = '', about = '', act = '', end = '', edit, open }) {
+ return `<div class="st-item"><div class="st-row">${tile ? `<div class="st-ico">${tile}</div>` : ''}
+ <div class="st-main"><div class="st-name">${name} ${chips}</div>${about ? `<div class="st-desc">${about}</div>` : ''}</div>
+ <div class="st-act">${act}${edit ? editButton(key, open) : ''}${end}</div></div>${edit ? editor(key, edit) : ''}</div>`;
+ }
+ const card = (html, cls = '') => `<div class="st-card ${cls}">${html}</div>`;
+ const fields = (...html) => `<div class="st-fields">${html.join('')}</div>`;
+ const actions = (...html) => `<div class="st-save">${html.join('')}</div>`;
+ const note = (html) => `<p class="st-note">${html}</p>`;
+ const group = (title, html, { act = '', about = '' } = {}) => `<div data-group><div class="st-bar" data-title><h2 class="st-h">${title}</h2>${act}</div>${about ? note(about) : ''}${html}</div>`;
+ const section = (tab, title, about, html, act = '') => `
+ <div class="settings-section" data-tab="${tab}">
+ <div class="st-head"><div><h1 class="view-title">${title}</h1>${about}</div>${act}</div>
+ ${html}
+ </div>`;
+ const about = (text) => `<p class="st-about">${text}</p>`;
+
+ // What the user is in the middle of: the open editors and the text typed into them. A save
+ // draws the page again, and restore puts them back.
+ const openEditors = new Set();
+ const typed = new Map();
+ // box is missing while its list loads or when that failed.
+ const fieldsOf = (box) => (box ? Array.from(box.querySelectorAll('input[id], textarea[id], select[id]')) : []);
+
+ function draw(host, html) {
+ host.innerHTML = html;
+ restore();
+ }
+
+ function restore() {
+ openEditors.forEach((key) => showEditor(key, true));
+ typed.forEach((value, id) => {
+ const el = document.getElementById(id);
+ if (el && el.type === 'checkbox') el.checked = value;
+ else if (el) el.value = value;
+ });
+ }
+
+ function showEditor(key, on) {
+ const box = document.getElementById('edit-' + key);
+ const btn = document.querySelector(`[data-edit="${key}"]`);
+ if (!box || !btn) return;
+ box.hidden = !on;
+ btn.dataset.text = btn.dataset.text || btn.textContent;
+ btn.textContent = on ? 'Close' : btn.dataset.text;
+ btn.setAttribute('aria-expanded', String(on));
+ }
+
+ function toggleEditor(key) {
+ if (openEditors.has(key)) {
+ const box = document.getElementById('edit-' + key);
+ fieldsOf(box).forEach((el) => {
+ if (el.type === 'checkbox') el.checked = el.defaultChecked;
+ else if (el.tagName === 'SELECT') el.selectedIndex = Math.max(0, Array.from(el.options).findIndex((o) => o.defaultSelected));
+ else el.value = el.defaultValue;
+ });
+ forget(box);
+ openEditors.delete(key);
+ showEditor(key, false);
+ return;
+ }
+ openEditors.add(key);
+ showEditor(key, true);
+ const first = document.querySelector(`#edit-${key} :is(input, textarea, select)`);
+ if (first) first.focus();
+ }
+
+ // The next user must not find what this one typed.
+ function clearSessionState() { openEditors.clear(); typed.clear(); }
+
+ const forget = (box) => fieldsOf(box).forEach((el) => typed.delete(el.id));
+
+ // saved closes the editor of a field that was saved.
+ function saved(id) {
+ const el = document.getElementById(id);
+ const box = el && el.closest && el.closest('.st-edit[id], .st-nums');
+ if (!box) return;
+ forget(box);
+ if (box.id) { openEditors.delete(box.id.slice(5)); showEditor(box.id.slice(5), false); }
+ }
+
+ // Bound once on the container, so that what is drawn later is covered too.
+ function wireEditors(root) {
+ if (root.dataset.wired) return;
+ root.dataset.wired = '1';
+ root.addEventListener('click', (e) => {
+ const btn = e.target.closest('[data-edit]');
+ if (btn) toggleEditor(btn.dataset.edit);
+ });
+ const keep = (e) => {
+ const el = e.target;
+ if (el.id && el.closest('.st-edit[id], .st-nums')) typed.set(el.id, el.type === 'checkbox' ? el.checked : el.value);
+ };
+ root.addEventListener('input', keep);
+ root.addEventListener('change', keep);
  }
 
  async function loadConfig() {
@@ -87,694 +208,262 @@
  }
  }
 
- // whBadge renders a purpose webhook's state: muted (silenced, no fallback) wins
- // over the configured/fallback distinction so a muted channel reads clearly.
- function whBadge(muted, isSet) {
- if (muted) return '<span class="badge badge-muted">muted</span>';
- return isSet ? '<span class="badge badge-done">configured</span>' : '<span class="badge badge-failed">fallback monitor</span>';
+ // The report templates (pages/report-templates.js fills the list).
+ const reportTemplatesSection = section('templates', 'Report templates', about('Markdown for your reports.'), `
+ <div class="st-tools">
+ <input type="search" class="form-control premium-input" id="report-templates-search" placeholder="Search templates" aria-label="Search templates" autocomplete="off" oninput="renderReportTemplates(this.value.trim())">
+ <button type="button" class="btn btn-ghost btn-sm" onclick="exportReportTemplates()">Export</button>
+ <button type="button" class="btn btn-ghost btn-sm" onclick="triggerImportReportTemplates()">Import</button>
+ <button type="button" class="btn btn-primary btn-sm" onclick="openReportTemplateModal()">Add template</button>
+ <input id="report-templates-import-file" type="file" accept="application/json,.json" hidden onchange="handleImportReportTemplatesFile(event)">
+ </div>
+ <div class="st-card" id="report-templates-container"></div>`);
+
+ const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', connectors: 'plug', integrations: 'link' };
+
+ // The Discord channels: what each one gets.
+ const CHANNELS = [
+ { id: 'new_scopes', name: 'New scopes', about: 'New programs and changes of their scope.' },
+ { id: 'scans', name: 'Scans and hits', about: 'Start and end of scans, nuclei hits, Blind XSS and API audits.' },
+ { id: 'monitoring', name: 'Monitoring', about: 'Changes of subdomains, URLs and JavaScript, new nuclei templates.' },
+ { id: 'findings', name: 'Findings', about: 'New findings from medium up, once per scan; reminders and what you send yourself.' },
+ { id: 'credentials', name: 'Test credentials', about: 'Program credentials claimed or revoked, HackerOne sessions that ended.' },
+ ];
+
+ function channelRow(cfg, c) {
+ const isSet = cfg[`webhook_${c.id}_set`];
+ const muted = cfg.webhook_mute_all || cfg[`webhook_${c.id}_muted`];
+ const input = `webhook-${c.id.replace('_', '-')}-input`;
+ return row({
+ key: `webhook-${c.id}`, name: c.name, about: c.about,
+ chips: muted ? chip('Muted', 'warn') : isSet ? chip('Set', 'ok') : chip('Uses the fallback'),
+ act: button('Test', `sendWebhookTest('${c.id}', '${c.name}', this)`),
+ end: switchBox(`Post to ${c.name}`, !cfg[`webhook_${c.id}_muted`], `saveWebhookMute('webhook_${c.id}_muted', !this.checked, '${c.name}')`, cfg.webhook_mute_all ? 'disabled' : ''),
+ edit: fields(field({ id: input, label: 'Discord webhook', secret: true, type: 'text', saved: isSet, hint: 'https://discord.com/api/webhooks/…' }))
+ + actions(saveButton(`saveWebhookField('webhook_${c.id}', '${input}', '${c.name}')`)),
+ });
  }
+
+ function exchangeRow(cfg, id, name, url, permission) {
+ const keySet = cfg[`${id}_key_set`], secretSet = cfg[`${id}_secret_set`];
+ const env = id.toUpperCase();
+ return row({
+ key: id, tile: icon('money'), name, about: 'Balances for the Money page, read-only.',
+ chips: keySet && secretSet ? chip('Set', 'ok') : keySet || secretSet ? chip(keySet ? 'Secret missing' : 'Key missing', 'warn') : chip('Not set'),
+ edit: fields(
+ field({ id: `${id}-key-input`, label: 'API key', secret: true, saved: keySet, copy: copyEnv(`${env}_API_KEY`, keySet) }),
+ field({ id: `${id}-secret-input`, label: 'API secret', secret: true, saved: secretSet, copy: copyEnv(`${env}_API_SECRET`, secretSet) }))
+ + note(`Make the key in ${link(url, `${name} API management`)} with <b>${permission}</b> only: no trading, no withdrawals. ${name} blocks the server's network: the Mac relay does the daily sync, and this key serves a sync by hand from a network it accepts.`)
+ + actions(saveButton(id === 'binance' ? 'saveBinanceKeys()' : 'saveBybitKeys()')),
+ });
+ }
+
+ // One subfinder source. Most take several keys; a login or a host is one value.
+ function subfinderRow(cfg, p) {
+ const n = (cfg.subfinder_key_counts || {})[p.env] || 0;
+ return row({
+ key: `sf-row-${p.env}`, name: p.label,
+ chips: `${setChip(n > 0, p.single ? 'Set' : `${n} key${n > 1 ? 's' : ''}`)} <span data-key-health="${p.env}">${healthBadge(providerHealth.byEnv[p.env])}</span>`,
+ edit: fields(field({ id: `sf-${p.env}`, label: p.hint || (p.single ? 'Value' : n > 0 ? 'Another key' : 'Key'), secret: true, saved: p.single && n > 0, copy: copyEnv(p.env, n > 0) }))
+ + `<div class="st-note" data-key-check="${p.env}">${keyCheckLine(providerHealth.byEnv[p.env])}</div>`
+ + actions(
+ p.single ? saveButton(`setSubfinderKey('${p.env}')`) : saveButton(`addSubfinderKey('${p.env}')`, 'Add'),
+ !p.single && n > 0 ? button('Replace all', `setSubfinderKey('${p.env}')`) : '',
+ !p.single && n > 0 ? button('Remove all', `clearSubfinderKey('${p.env}')`, 'btn-ghost is-danger') : ''),
+ });
+ }
+
+ const number = (id, label, value, unit, limits = 'min="0"') => `<label class="st-num" data-row><span>${label}</span><input id="${id}" type="number" ${limits} class="form-control premium-input" value="${escValue(String(value))}"><em>${unit}</em></label>`;
 
  function renderSettings() {
  const cfg = window.state.config;
- const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
  const el = document.getElementById('settings-container');
  if (!el || !cfg) return;
+ // The templates were a page of their own.
+ if (/^(\/ui)?\/report-templates\/?$/.test(window.location.pathname)) {
+ window.state._settingsTab = 'templates';
+ window.history.replaceState(null, '', '/settings');
+ }
+ // Of Settings a member gets the report templates and nothing else.
+ if (!(window.state._me && window.state._me.role === 'admin')) {
+ el.innerHTML = `<div class="settings-shell is-single">${reportTemplatesSection}</div>`;
+ window.renderReportTemplates();
+ return;
+ }
 
- const item = (label, value, hint = '', cls = '') => `
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">${label}</div>
- ${hint ? `<div class="settings-hint">${hint}</div>` : ''}
- </div>
- <div class="settings-value ${cls}">${escValue(String(value ?? '—'))}</div>
- </div>`;
+ const pdKeys = Number(cfg.pd_keys_count) || 0;
+ const shodanKeys = cfg.shodan_keys_set ? Number(cfg.shodan_keys_count) || 1 : 0;
+ const keysChip = (n) => setChip(n > 0, `${n} key${n === 1 ? '' : 's'}`);
 
- // Masked secret-token row: password input (never pre-filled), placeholder shows
- // whether a value is already saved, Save button calls the given handler.
- const tokenRow = (title, hint, inputId, saveFn, placeholder, isSet) => `
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">${title}</div>
- <div class="settings-hint">${hint} ${isSet ? '<span class="badge badge-done">configured</span>' : '<span class="badge badge-failed">not set</span>'}</div>
- </div>
- <div class="settings-control">
- <input type="password" id="${inputId}" value="" placeholder="${isSet ? '••••••• (saved)' : escValue(placeholder)}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="${saveFn}">Save</button>
- </div>
- </div>`;
-
- // One side-nav entry. Keeps the .settings-tab class and data-tab attribute so
- // settingsTab() and anything else keyed on them works unchanged.
+ // One entry of the list at the left.
  const navBtn = (tab, label, sub) => `
- <button class="settings-tab" data-tab="${tab}" role="tab" onclick="window.SettingsPage.settingsTab('${tab}')">
- <span class="settings-tab-label">${label}</span>
- <span class="settings-tab-sub">${sub}</span>
- </button>`;
+ <button class="settings-tab" data-tab="${tab}" role="tab" title="${sub}" onclick="window.SettingsPage.settingsTab('${tab}')">${icon(TAB_ICONS[tab], 15)}<span>${label}</span></button>`;
 
- el.innerHTML = `
- <div class="settings-container-premium settings-shell">
+ draw(el, `
+ <div class="settings-shell">
  <aside class="settings-side">
- <div class="settings-search-row">
- <input type="search" id="settings-search" class="settings-search" placeholder="Search settings…"
+ <input type="search" id="settings-search" class="form-control premium-input" placeholder="Search settings"
  autocomplete="off" spellcheck="false" aria-label="Search all settings"
  oninput="window.SettingsPage.settingsSearch(this.value)">
- <div class="settings-toolbar">
- <button type="button" class="settings-tool" id="settings-expand-all" onclick="window.SettingsPage.expandAllSections()" title="Open every section on this page">Expand all</button>
- <button type="button" class="settings-tool" id="settings-collapse-all" onclick="window.SettingsPage.collapseAllSections()" title="Collapse every section">Collapse</button>
- <button type="button" class="settings-tool" id="settings-advanced-toggle" aria-pressed="false" onclick="window.SettingsPage.toggleAdvanced()" title="Show rarely-used and risky settings">Advanced</button>
- </div>
- </div>
  <nav class="settings-nav" role="tablist" aria-label="Settings sections">
- ${navBtn('platforms', 'Platforms &amp; Keys', 'Accounts, recon &amp; provider keys')}
+ ${navBtn('platforms', 'Platforms', 'Your bug bounty accounts')}
+ ${navBtn('keys', 'Keys', 'Recon sources and exchanges')}
  ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
- ${navBtn('notifications', 'Notifications', 'Discord channels &amp; mute')}
- ${navBtn('timeouts', 'Scans & Timeouts', 'Parallel scans, phase ceilings')}
- ${navBtn('users', 'Users', 'Dashboard accounts &amp; password')}
- ${navBtn('status', 'System', 'Version, storage &amp; backups')}
- ${navBtn('audit', 'Audit', 'Activity log')}
- ${isAdmin ? navBtn('mcp', 'MCP Server', 'AI control surface token') : ''}
- ${isAdmin ? navBtn('connectors', 'Hunt Connectors', 'MCPs, browser, interceptor, SMS') : ''}
- ${isAdmin ? navBtn('gmail', 'Gmail for sign-ups', 'Addresses for test accounts') : ''}
+ ${navBtn('notifications', 'Notifications', 'Discord channels')}
+ ${navBtn('timeouts', 'Scans &amp; Timeouts', 'Limits, header, proxies')}
+ ${navBtn('templates', 'Report Templates', 'Markdown for your reports')}
+ ${navBtn('users', 'Users', 'Accounts, password, activity')}
+ ${navBtn('status', 'System', 'Health &amp; backups')}
+ ${navBtn('mcp', 'MCP Server', 'AI control surface token')}
+ ${navBtn('connectors', 'Hunt Connectors', 'MCP servers for hunts')}
+ ${navBtn('integrations', 'Integrations', 'Gmail and your browser')}
  </nav>
  </aside>
  <div class="settings-panes">
  <div class="settings-search-empty" id="settings-search-empty" hidden></div>
- ${isAdmin ? `
- <div class="settings-section" data-tab="mcp">
- <div class="settings-section-header"> MCP Server</div>
- <div class="settings-section-body">
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">AI control surface</div>
- <div class="settings-hint">External AI clients drive AutoAR through POST /mcp (findings, scans, settings, monitors — never submissions). Token is admin-only and shown once at rotation.</div>
- </div>
- <div class="settings-value" id="mcp-status-line">loading…</div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">MCP token</div>
- <div class="settings-hint">Rotating immediately revokes the previous token. The dashboard <strong>never shows an existing token again</strong> — copy it here before you leave the page, otherwise rotate a fresh one and update your clients.</div>
- </div>
- <div class="settings-control">
- <input type="text" id="mcp-token-out" readonly class="form-control premium-input" placeholder="rotate to issue a new token" style="font-family:var(--font-mono);font-size:12px">
- <button class="btn btn-secondary" id="mcp-token-copy" title="Copy the new token to the clipboard" onclick="window.SettingsPage.copyMCPToken()" disabled>Copy</button>
- <button class="btn btn-primary" onclick="window.SettingsPage.rotateMCP()">Rotate</button>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Member tokens</div>
- <div class="settings-hint">Limited MCP access for another agent or a teammate: findings, scans, programs, recon, CVEs and coverage only. A member token <strong>cannot</strong> list, read or change settings, API keys, platform accounts, test credentials, leaked secrets or money. It can delete findings, but none of a private scan. Each token is shown once, stored hashed, and can be revoked on its own.</div>
- </div>
- <div class="settings-control">
- <input type="text" id="mcp-member-label" data-no-dirty="1" maxlength="64" class="form-control premium-input" placeholder="label — who or what uses it">
- <button class="btn btn-primary" onclick="window.SettingsPage.createMCPMember()">Create</button>
- </div>
- </div>
- <div class="settings-item" id="mcp-member-new" hidden>
- <div class="settings-label">
- <div class="settings-title">New member token</div>
- <div class="settings-hint">Copy it now — it is never shown again.</div>
- </div>
- <div class="settings-control">
- <input type="text" id="mcp-member-token-out" readonly class="form-control premium-input" style="font-family:var(--font-mono);font-size:12px">
- <button class="btn btn-secondary" onclick="window.SettingsPage.copyMCPMemberToken()">Copy</button>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-value" id="mcp-member-list" style="width:100%">loading…</div>
- </div>
- </div>
- </div>` : ''}
- ${isAdmin ? `
- <div class="settings-section" data-tab="connectors">
- <div class="settings-section-header">Hunt Connectors</div>
- <div class="settings-section-description">
- MCP servers the hunt agents may use, each with its token: your proxy (Caido, Burp), a browser, an SMS or mail service. Every hunt gets them.
- </div>
- <div class="settings-section-body">
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title" id="conn-form-title">Add Connector</div></div>
- <div class="settings-value">
- <select id="conn-kind" aria-labelledby="conn-form-title" class="form-control premium-input" data-no-dirty="1" style="max-width:200px">
-   <option value="">Select type…</option>
-   <option value="mcp_server">MCP Server</option>
- </select>
- </div>
- </div>
- <div id="conn-form" style="display:none">
- <div class="settings-item">
-   <div class="settings-label"><div class="settings-title">Label</div><div class="settings-hint">A short name for this connector</div></div>
-   <div class="settings-value"><input type="text" id="conn-label" class="form-control premium-input" data-no-dirty="1" placeholder="e.g. My Caido proxy"></div>
- </div>
- <div class="settings-item" id="conn-endpoint-row">
-   <div class="settings-label"><div class="settings-title">Endpoint / URL</div><div class="settings-hint">Server address or connection URL</div></div>
-   <div class="settings-value"><input type="text" id="conn-endpoint" class="form-control premium-input" data-no-dirty="1" placeholder="e.g. http://localhost:8080"></div>
- </div>
- <div class="settings-item" id="conn-token-row">
-   <div class="settings-label"><div class="settings-title">Auth Token / API Key</div><div class="settings-hint" id="conn-token-hint">Authentication credential (stored encrypted)</div></div>
-   <div class="settings-value"><input type="password" id="conn-token" class="form-control premium-input" data-no-dirty="1" placeholder="Token or API key"></div>
- </div>
- <div class="settings-item">
-   <div class="settings-label"><div class="settings-title">Sensitive</div><div class="settings-hint">Tick this for phone numbers, mailboxes, account creation or payments. Hunts get it only when AutoAR runs with AUTOAR_HUNT_ALLOW_SENSITIVE=1, and every call waits for an approval.</div></div>
-   <div class="settings-value"><input type="checkbox" id="conn-sensitive" data-no-dirty="1" aria-label="Sensitive"></div>
- </div>
- <div class="settings-item">
-   <div class="settings-value">
-     <button class="btn btn-primary" onclick="window.SettingsPage.saveConnector()">Save Connector</button>
-     <button class="btn btn-ghost" id="conn-test" onclick="window.SettingsPage.testConnectorForm()">Test</button>
-     <button class="btn btn-ghost" onclick="window.SettingsPage.closeConnectorForm()">Cancel</button>
-     <div id="conn-test-result" class="settings-hint" role="status" style="margin-top:8px"></div>
-   </div>
- </div>
- </div>
- <div class="settings-item" style="display:block">
- <div class="settings-label"><div class="settings-title">Configured Connectors</div></div>
- <div id="conn-list" style="width:100%;font-size:13px">Loading…</div>
- </div>
- </div>
- </div>` : ''}
- ${isAdmin ? `
- <div class="settings-section" data-tab="gmail">
- <div class="settings-section-header">Gmail for sign-ups</div>
- <div class="settings-section-description">
- A hunt with your permission signs up on its target with addresses of your Gmail (name+something@gmail.com), at most 5. It reads the mails to those addresses and no other mail.
- </div>
- <div class="settings-section-body" id="gmail-card"><div class="settings-loose settings-hint">Loading…</div></div>
- </div>` : ''}
- <div class="settings-section" data-tab="status">
- <div class="settings-section-header"> System Health</div>
- <div class="settings-section-description">
- Live self-check: database reachability, free disk and memory pressure, sampled every few minutes by the server. The server alerts Discord (at most once an hour) when the database is unreachable, disk drops under 1&nbsp;GB, or memory passes 90%.
- </div>
- <div class="settings-section-body">
- <div id="settings-health-panel">
- <div class="settings-hint" style="padding:12px">Loading health…</div>
- </div>
- </div>
- </div>
+ ${section('mcp', 'MCP server', about('Your AI programs work AutoAR through <code>POST /mcp</code>: findings, scans, settings and monitors. They never submit a report.'), `
+ ${card(`${row({
+ key: 'mcp-token', tile: icon('key'), name: 'Admin token', chips: '<span id="mcp-status-chip"></span>', about: '<span id="mcp-status-line">Loading…</span>',
+ act: button('Rotate', 'rotateMCP()'),
+ })}
+ <div class="st-item" id="mcp-token-new" hidden><div class="st-edit">${fields(`<div class="st-field"><label for="mcp-token-out">New admin token. Copy it now, it is not shown again.</label><div class="st-in"><input type="text" id="mcp-token-out" readonly class="form-control premium-input is-mono">${button('Copy', 'copyMCPToken()')}</div></div>`)}</div></div>`)}
+ ${group('Member tokens', card(`
+ ${editor('mcp-member', fields(field({ id: 'mcp-member-label', label: 'Who or what uses it' })) + actions(saveButton('createMCPMember()', 'Create')))}
+ <div class="st-item" id="mcp-member-new" hidden><div class="st-edit">${fields(`<div class="st-field"><label for="mcp-member-token-out">New member token. Copy it now, it is not shown again.</label><div class="st-in"><input type="text" id="mcp-member-token-out" readonly class="form-control premium-input is-mono">${button('Copy', 'copyMCPMemberToken()')}</div></div>`)}</div></div>
+ <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: findings, scans, programs, recon, CVEs and coverage. No settings, keys, accounts, secrets or money. It can delete findings, but none of a private scan.' })}`)}
+ <div class="settings-section" data-tab="connectors">${window.HuntConnectorsPage.html()}</div>
+ ${section('integrations', 'Integrations', about('What hunts may use of yours: a mailbox for their test accounts, and your own signed-in browser.'), `
+ <div class="st-card" id="gmail-card">${note('Loading…')}</div>
+ ${card(row({
+ key: 'browser-link', tile: icon('globe'), name: 'Browser Link',
+ about: 'An extension for Chrome and Brave. It keeps a hunt signed in as you and records a tab for it.',
+ act: button('Download', 'downloadBrowserLink()'), open: 'How to install',
+ edit: `<ol class="st-steps">
+ <li>Unzip the file into a folder that stays: the browser reads it from there.</li>
+ <li>Open <code>chrome://extensions</code>, turn on Developer mode, press Load unpacked and choose the folder.</li>
+ <li>Open a hunt, go to its Credentials tab and press Connect browser. Enter the code it shows in the extension.</li>
+ </ol>`,
+ }), 'st-next')}`)}
+ ${section('status', 'System', about('How this server is doing, and the backups of its database.'), `
+ <div id="settings-health-panel">${card(note('Checking…'))}</div>
+ ${group('Backups', card(`
+ <div id="backup-card"></div>
+ ${row({
+ key: 'r2', name: 'Storage account', chips: cfg.r2_enabled ? chip('Connected', 'ok') : chip('Not connected', 'warn'), about: 'Cloudflare R2, where the backups go.',
+ edit: fields(
+ field({ id: 'r2-account-id-input', label: 'Account ID', value: cfg.r2_account_id || '', hint: 'Cloudflare account ID' }),
+ field({ id: 'r2-access-key-input', label: 'Access key ID', secret: true, saved: cfg.r2_access_key_set, copy: copyEnv('R2_ACCESS_KEY_ID', cfg.r2_access_key_set) }),
+ field({ id: 'r2-secret-key-input', label: 'Secret access key', secret: true, saved: cfg.r2_secret_key_set, copy: copyEnv('R2_SECRET_KEY', cfg.r2_secret_key_set) }))
+ + checkBox('r2-enabled-input', 'Use this account', cfg.r2_enabled)
+ + note('Enter the key ID and the secret together.')
+ + actions(saveButton('saveR2Settings()')),
+ })}`), { about: 'A copy of the whole database, with every secret in it. Give it a bucket of its own, with Public Access off.' })}`)}
 
- <div class="settings-section" data-tab="status">
- <div class="settings-section-header"> System Status</div>
- <div class="settings-section-body">
- ${item('Version', cfg.version)}
- ${item('Deployment Mode', cfg.mode, 'Current operational profile')}
- ${item('Database Type', cfg.db_type, 'Backend persistence engine')}
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Authentication</div>
- <div class="settings-hint">Dashboard API security status</div>
- </div>
- <div class="settings-value">
- <span class="badge ${cfg.auth_enabled ? 'badge-done' : 'badge-failed'}">
- ${cfg.auth_enabled ? ' Active' : ' Public (Warning)'}
- </span>
- </div>
- </div>
- </div>
- </div>
+ ${section('ai', 'AI providers', about('One provider answers every AI feature. The fallbacks step in when it fails.'), `
+ <div id="ai-providers-panel">${card(note('Loading…'))}</div>`)}
 
- <div class="settings-section" data-tab="ai">
- <div class="settings-section-header"> AI Providers</div>
- <div class="settings-section-description">
- One provider handles every AI feature (the AI agent, reports, CVE Radar, monitor suggestions).
- The official <strong>DeepSeek API</strong> is the default; the others are optional alternatives.
- Keys are stored in the database; only the copy button brings one back.
- </div>
- <div class="settings-section-body" id="ai-providers-panel">
- <div class="settings-hint" style="padding:12px">Loading AI providers…</div>
- </div>
- </div>
+ ${section('platforms', 'Platforms', about('Every account that is on is asked for its programs and their scope.'), `
+ <div id="settings-accounts-manager">${card(note('Loading…'))}</div>`, button('Test all', 'checkAllAccounts()'))}
 
- <div class="settings-section" data-tab="platforms">
- <div class="settings-section-header"> Scanner Identity</div>
- <div class="settings-section-description">
- Sent as <code>X-Bug-Bounty-Hunter</code> on every outgoing scan request so target providers know the traffic is authorized testing.
- </div>
- <div class="settings-section-body">
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Hunter ID</div>
- <div class="settings-hint">Your platform username (e.g. your HackerOne handle). ${cfg.bb_hunter_id ? '<span class="badge badge-done">' + escValue(cfg.bb_hunter_id) + '</span>' : '<span class="badge badge-failed">not set</span>'}</div>
- </div>
- <div class="settings-control">
- <input type="text" id="bb-hunter-id-input" value="" placeholder="${cfg.bb_hunter_id ? escValue(cfg.bb_hunter_id) : 'e.g. 0x88'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveBBHunterID()">Save</button>
- </div>
- </div>
- </div>
- </div>
+ ${section('keys', 'Keys', about('A saved key is not shown again. Copy puts it on the clipboard.'), `
+ ${group('Recon', card(`
+ ${row({
+ key: 'pd', tile: icon('key'), name: 'ProjectDiscovery', chips: keysChip(pdKeys), about: 'Chaos lookups, subfinder and the watch for new nuclei templates.',
+ edit: fields(field({ id: 'pd-keys-input', label: `Keys from ${link('https://cloud.projectdiscovery.io', 'cloud.projectdiscovery.io')}`, secret: true, lines: 2, saved: pdKeys > 0, hint: 'key1, key2', copy: copyEnv('CHAOS_API_KEY', pdKeys > 0) }))
+ + note('Several keys with commas or one per line. Saving replaces the whole list. AutoAR changes to the next key when one is refused or at its limit.')
+ + '<div id="pd-keys-test" class="st-note" aria-live="polite"></div>'
+ + actions(saveButton('savePDKeys()'), pdKeys > 0 ? button('Test', 'testPDKeys(this)') + button('Remove all', 'clearPDKeys()', 'btn-ghost is-danger') : ''),
+ })}
+ ${row({
+ key: 'shodan', tile: icon('key'), name: 'Shodan', chips: keysChip(shodanKeys), about: 'Subdomains, through subfinder.',
+ edit: fields(field({ id: 'shodan-keys-input', label: 'Keys', secret: true, lines: 2, saved: shodanKeys > 0, hint: 'key1, key2', copy: copyEnv('SHODAN_API_KEYS', shodanKeys > 0) }))
+ + note('Several keys with commas or one per line. Saving replaces the whole list.')
+ + actions(saveButton('saveShodanKeys()'), shodanKeys > 0 ? button('Remove all', 'clearShodanKeys()', 'btn-ghost is-danger') : ''),
+ })}
+ ${row({
+ key: 'hackadvisor', tile: icon('key'), name: 'HackAdvisor', chips: setChip(cfg.ha_token_set), about: 'More programs: Immunefi, Standoff365, BI.ZONE, YesWeHack and self-hosted ones.',
+ edit: fields(field({ id: 'ha-token-input', label: `Token from ${link('https://hackadvisor.io/api-docs', 'hackadvisor.io/api-docs')}`, secret: true, saved: cfg.ha_token_set, hint: 'ha_…', copy: copyEnv('HACKADVISOR_TOKEN', cfg.ha_token_set) }))
+ + checkBox('ha-include-native-input', 'Also its HackerOne, Bugcrowd and Intigriti programs (they can come up twice)', cfg.ha_include_native)
+ + actions(saveButton('saveHackAdvisorCreds()')),
+ })}
+ ${row({
+ key: 'dockerhub', tile: icon('key'), name: 'Docker Hub', chips: setChip(cfg.dockerhub_token_set), about: 'Pulls images for the Docker exposure scan. Without it their limit stops the scan early.',
+ edit: fields(
+ field({ id: 'dockerhub-username-input', label: 'Username', value: cfg.dockerhub_username || '' }),
+ field({ id: 'dockerhub-token-input', label: `${link('https://app.docker.com/settings/personal-access-tokens', 'Access token')}, Public Repo Read-only`, secret: true, saved: cfg.dockerhub_token_set, hint: 'dckr_pat_…', copy: copyEnv('DOCKERHUB_TOKEN', cfg.dockerhub_token_set) }))
+ + actions(saveButton('saveDockerHub()')),
+ })}`))}
+ ${group('Subfinder sources', `${card(SUBFINDER_PROVIDERS.map((p) => subfinderRow(cfg, p)).join(''), 'is-grid')}
+ <div id="provider-health">${renderProviderHealthPanel()}</div>`, { act: button('Check all', 'checkSubfinderEnvs([])') })}
+ ${group('Exchanges', card(
+ exchangeRow(cfg, 'binance', 'Binance', 'https://www.binance.com/en/my/settings/api-management', 'Read Info')
+ + exchangeRow(cfg, 'bybit', 'Bybit', 'https://www.bybit.com/app/user/api-management', 'Read-Only')))}`)}
 
- <div class="settings-section" data-tab="platforms">
- <div class="settings-section-header"> Proxy Pool</div>
- <div class="settings-section-description">
- Route scan traffic through SOCKS5/HTTP proxies to bypass geo-restrictions and IP bans.
- Proxies are health-checked every 5 minutes; a Discord alert fires when all enabled proxies die.
- </div>
- <div class="settings-section-body">
- <div id="proxy-pool-panel" style="padding:8px 24px 16px;">
- <div style="color:var(--text-muted);font-size:13px;">Loading proxies…</div>
- </div>
- </div>
- </div>
+ ${section('timeouts', 'Scans &amp; timeouts', about('How much runs at once, how long it may take, and how the traffic goes out.'), `
+ ${card(`<div class="st-nums">
+ ${number('parallel-scans-input', 'Parallel scans', cfg.max_concurrent_scans ?? 8, '1 to 50', 'min="1" max="50" step="1"')}
+ ${number('nuclei-threads-input', 'Nuclei threads', cfg.nuclei_threads ?? 150, '10 to 250', 'min="10" max="250"')}
+ ${number('timeout-scan-ceiling-input', 'Whole scan', cfg.scan_timeout_hours ?? 24, 'hours')}
+ ${number('timeout-pipeline-input', 'Pipeline', cfg.pipeline_timeout_hours ?? 24, 'hours')}
+ ${number('timeout-zerodays-input', 'Zerodays', cfg.timeout_zerodays ?? 600, 'seconds')}
+ ${number('timeout-nuclei-input', 'Nuclei', cfg.timeout_nuclei ?? 1200, 'seconds')}
+ ${number('timeout-backup-input', 'Backup files (fuzzuli)', cfg.timeout_backup ?? 600, 'seconds')}
+ ${number('timeout-misconfig-input', 'Misconfig', cfg.timeout_misconfig ?? 1800, 'seconds')}
+ ${number('timeout-katana-input', 'Katana crawler', cfg.timeout_katana ?? 600, 'seconds')}
+ ${number('timeout-xss-input', 'Dalfox XSS', cfg.timeout_xss ?? 1200, 'seconds')}
+ <div class="st-save"><button type="button" class="btn btn-primary btn-sm" id="timeout-save-btn" onclick="window.SettingsPage.saveTimeoutSettings()">Save</button>
+ <span class="st-note">0 is no limit; for the whole scan and the pipeline it is 24 hours.</span></div>
+ </div>`)}
+ ${group('Traffic', card(row({
+ key: 'hunter-id', tile: icon('user'), name: 'Hunter ID', chips: cfg.bb_hunter_id ? chip(escValue(cfg.bb_hunter_id), 'ok') : chip('Not set'),
+ about: 'Sent as <code>X-Bug-Bounty-Hunter</code> with every scan request, so that a program knows who tests.',
+ edit: fields(field({ id: 'bb-hunter-id-input', label: 'Your name at the platforms', hint: cfg.bb_hunter_id || 'e.g. your HackerOne handle' })) + actions(saveButton('saveBBHunterID()')),
+ })))}
+ ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}`)}
 
- <div class="settings-section" data-tab="platforms">
- <div class="settings-section-header"> Bug Bounty Platform Accounts</div>
- <div class="settings-section-description">
- Every platform login in one place, stored in the database. Add one or more accounts per
- platform: every <strong>enabled</strong> account is queried and its programs and scope are
- merged. Each account shows a live <strong>validity</strong> tag, and each platform says what
- its login is used for. Secrets are never shown; leave a secret blank when editing to keep it.
- </div>
- <div class="settings-section-body">
- <div id="settings-accounts-manager" style="padding:8px 24px 16px;">
- <div style="color:var(--text-muted);font-size:13px;">Loading accounts…</div>
- </div>
- </div>
- </div>
+ ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `
+ ${card(row({
+ key: 'notify', tile: icon('bell'), name: 'All notifications', chips: cfg.webhook_mute_all ? chip('Muted', 'warn') : '', about: 'Off: nothing is posted anywhere. The switches below stay as they are.',
+ end: switchBox('Post notifications', !cfg.webhook_mute_all, "saveWebhookMute('webhook_mute_all', !this.checked, 'All notifications')"),
+ }))}
+ ${group('Channels', card(CHANNELS.map((c) => channelRow(cfg, c)).join('') + row({
+ key: 'webhook-monitor', name: 'Fallback', chips: setChip(cfg.monitor_webhook_set), about: 'Gets the messages of every kind without a channel of its own.',
+ edit: fields(field({ id: 'monitor-webhook-input', label: 'Discord webhook', secret: true, type: 'text', saved: cfg.monitor_webhook_set, hint: 'https://discord.com/api/webhooks/…' })) + actions(saveButton('saveWebhookSettings()')),
+ })))}`)}
 
- <div class="settings-section" data-tab="platforms">
- <div class="settings-section-header"> External Aggregators &amp; Recon Keys</div>
- <div class="settings-section-description">
- Single-value service keys (not per-account) — an aggregator that pulls extra external
- programs, and a recon dataset key. Saved to the database; leave a field blank to keep
- the current value.
- </div>
- <div class="settings-section-body">
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">HackAdvisor <span style="font-size:10px;color:var(--accent-purple);font-weight:600;">external targets</span></div>
- <div class="settings-hint">Bearer token from <a href="https://hackadvisor.io/api-docs" target="_blank" rel="noopener">hackadvisor.io/api-docs</a> — adds Immunefi, Standoff365, BI.ZONE, YesWeHack &amp; self-hosted programs. ${cfg.ha_token_set ? '<span class="badge badge-done">configured</span>' : '<span class="badge badge-failed">not set</span>'}</div>
- </div>
- <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <div style="display:flex;gap:8px;">
- <input type="password" id="ha-token-input" value="" placeholder="${cfg.ha_token_set ? '••••••• (saved)' : 'ha_...'}" class="form-control premium-input" style="flex:1;">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveHackAdvisorCreds()">Save</button>
- </div>
- <label style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;cursor:pointer;">
- <input type="checkbox" id="ha-include-native-input" ${cfg.ha_include_native ? 'checked' : ''}> Also include its HackerOne/Bugcrowd/Intigriti listings (off = external only, avoids duplicates)
- </label>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">ProjectDiscovery API Keys <span style="font-size:11px;color:var(--text-muted);font-weight:500">Chaos + PDCP</span></div>
- <div class="settings-hint">One ProjectDiscovery Cloud key works for the <strong>Chaos</strong> lookup, subfinder's chaos source and the <strong>nuclei template watch</strong>. Add several, comma-separated or one per line: AutoAR rotates through them and skips a key that is refused or rate-limited. Get keys at <a href="https://cloud.projectdiscovery.io" target="_blank" rel="noopener">cloud.projectdiscovery.io</a>. ${(Number(cfg.pd_keys_count) || 0) > 0 ? `<span class="badge badge-done">${(Number(cfg.pd_keys_count) || 0)} key${(Number(cfg.pd_keys_count) || 0) === 1 ? '' : 's'} configured</span>` : '<span class="badge badge-failed">not set</span>'}</div>
- </div>
- <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <textarea id="pd-keys-input" rows="3" placeholder="${(Number(cfg.pd_keys_count) || 0) > 0 ? '••••••• (saved — paste keys to replace the whole list)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:var(--font-mono);"></textarea>
- <div style="display:flex;gap:8px;flex-wrap:wrap;">
- <button class="btn btn-primary" onclick="window.SettingsPage.savePDKeys()">Save</button>
- ${(Number(cfg.pd_keys_count) || 0) > 0 ? '<button class="btn btn-secondary" id="pd-keys-test-btn" onclick="window.SettingsPage.testPDKeys()">Test keys</button><button class="btn btn-secondary" onclick="window.SettingsPage.clearPDKeys()">Clear all</button>' : ''}
- </div>
- <div id="pd-keys-test" class="pd-keys-test" aria-live="polite"></div>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Docker Hub</div>
- <div class="settings-hint">Used by the Docker exposure scan to pull public images for layer scanning. Without it pulls are anonymous and Docker Hub's per-IP pull limit stops the scan early. Create a <strong>Public Repo Read-only</strong> personal access token at <a href="https://app.docker.com/settings/personal-access-tokens" target="_blank" rel="noopener">Docker account settings</a>. ${cfg.dockerhub_token_set ? '<span class="badge badge-done">token set</span>' : '<span class="badge badge-failed">not set</span>'}</div>
- </div>
- <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <input id="dockerhub-username-input" class="form-control premium-input" style="flex:none" placeholder="Docker Hub username" value="${escValue(cfg.dockerhub_username || '')}" />
- <input id="dockerhub-token-input" type="password" autocomplete="off" class="form-control premium-input" style="flex:none" placeholder="${cfg.dockerhub_token_set ? '••••••• (saved — enter a new token to replace it)' : 'dckr_pat_…'}" />
- <div style="display:flex;gap:8px;">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveDockerHub()">Save</button>
- </div>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Shodan API Keys</div>
- <div class="settings-hint">One or more Shodan keys — comma-separated or one per line. All keys are passed to subfinder for subdomain enumeration. Stored in the database. ${cfg.shodan_keys_set ? `<span class="badge badge-done">${cfg.shodan_keys_count} key(s) configured</span>` : '<span class="badge badge-failed">not set</span>'}</div>
- </div>
- <div class="settings-control" style="flex-direction:column;align-items:stretch;gap:6px;">
- <textarea id="shodan-keys-input" rows="3" placeholder="${cfg.shodan_keys_set ? '••••••• (saved — paste new keys to replace all)' : 'key1, key2, key3'}" class="form-control premium-input" style="resize:vertical;font-family:var(--font-mono);"></textarea>
- <div style="display:flex;gap:8px;">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveShodanKeys()">Save</button>
- ${cfg.shodan_keys_set ? '<button class="btn btn-secondary" onclick="window.SettingsPage.clearShodanKeys()">Clear all</button>' : ''}
- </div>
- </div>
- </div>
- </div>
- </div>
+ ${section('users', 'Users', '<p class="st-about" id="settings-me-label"></p>', `
+ <div id="settings-users-manager">${card(note('Loading…'))}</div>
+ ${group('My password', card(row({
+ key: 'password', tile: icon('key'), name: 'Password', about: 'Changing it signs out your other sessions.', open: 'Change',
+ edit: fields(
+ field({ id: 'chpw-old', label: 'Current password', type: 'password', auto: 'current-password' }),
+ field({ id: 'chpw-new', label: 'New password, at least 8 characters', type: 'password', auto: 'new-password' }))
+ + actions(saveButton('changeMyPassword()')),
+ })))}
+ ${group('Activity', `<div id="settings-audit-log">${card(note('Loading…'))}</div>`)}`, editButton('newuser', 'Add user'))}
 
- <div class="settings-section" data-tab="platforms">
- <div class="settings-section-header">${window.uiIcon('money', 16)} Money Management — Exchange APIs</div>
- <div class="settings-section-description">
- Read-only API keys for the <a href="/money">Money Management</a> page. Create them with
- read permissions only (no trading, no withdrawals):
- <a href="https://www.binance.com/en/my/settings/api-management" target="_blank" rel="noopener">Binance API Management</a>
- (<strong>Read Info</strong>) and
- <a href="https://www.bybit.com/app/user/api-management" target="_blank" rel="noopener">Bybit API Management</a>
- (<strong>Read-Only</strong>). Both exchanges block the server's network, so the Mac relay
- does the daily sync; the keys here serve manual syncs from a network they accept.
+ ${reportTemplatesSection}
  </div>
- <div class="settings-section-body">
- ${tokenRow('Binance API Key', 'The API key (not the secret). Enable Read Info permission only.', 'binance-key-input', 'window.SettingsPage.saveBinanceKeys()', 'your api key', cfg.binance_key_set)}
- ${tokenRow('Binance API Secret', 'The HMAC secret for signing requests.', 'binance-secret-input', 'window.SettingsPage.saveBinanceKeys()', 'your api secret', cfg.binance_secret_set)}
- ${tokenRow('Bybit API Key', 'The API key from Bybit API Management.', 'bybit-key-input', 'window.SettingsPage.saveBybitKeys()', 'your api key', cfg.bybit_key_set)}
- ${tokenRow('Bybit API Secret', 'The HMAC secret for signing requests.', 'bybit-secret-input', 'window.SettingsPage.saveBybitKeys()', 'your api secret', cfg.bybit_secret_set)}
- </div>
- </div>
+ </div>`);
 
- <div class="settings-section" data-tab="platforms" data-advanced="1">
- <div class="settings-section-header"> Subfinder Provider Keys</div>
- <div class="settings-section-description">
- Passive-source API keys for subdomain enumeration. Saved to the database and used
- by subfinder on its next run — a stored key overrides the container env of the same
- name; leave a field blank to keep the current value. Chaos and Shodan are configured above.
- </div>
- <div class="settings-section-body">
- <div class="settings-timeout-grid">
- ${SUBFINDER_PROVIDERS.map((p) => {
- const n = (cfg.subfinder_key_counts || {})[p.env] || 0;
- // Single-valued fields (credential pairs, usernames) are set/replaced,
- // not appended — appending would make a bogus "old,new" 2-item list.
- const badge = p.single
- ? (n > 0 ? '<span class="badge badge-done">set</span>' : '')
- : (n > 0 ? `<span class="badge badge-done">${n} key${n > 1 ? 's' : ''}</span>` : '');
- // List providers need all three: + adds, Replace swaps the whole list (what a
- // rotation needs — the burned key must not survive next to the new one), close unsets.
- const btn = p.single
- ? `<button class="btn btn-secondary" title="Set this value (replaces)"
- onclick="window.SettingsPage.setSubfinderKey('${p.env}')">Set</button>`
- : `<button class="btn btn-secondary" title="Add this key, keeping the stored one(s)"
- onclick="window.SettingsPage.addSubfinderKey('${p.env}')">+</button>
- <button class="btn btn-secondary" title="Replace every stored key with this one"
- onclick="window.SettingsPage.setSubfinderKey('${p.env}')">Replace</button>` +
- (n > 0 ? `<button class="btn btn-secondary" aria-label="Remove every stored key for this provider" title="Remove every stored key for this provider"
- onclick="window.SettingsPage.clearSubfinderKey('${p.env}')">${window.uiIcon('close', 12)}</button>` : '');
- return `<div class="timeout-field">
- <label>${p.label} ${badge} <span data-key-health="${p.env}">${healthBadge(providerHealth.byEnv[p.env])}</span></label>
- <div style="display:flex;gap:6px;">
- <input type="password" id="sf-${p.env}" data-sf-env="${p.env}" data-sf-single="${p.single ? 1 : 0}" value=""
- placeholder="${n > 0 ? (p.single ? '••••••• (saved)' : 'add another key') : (p.ph || p.env)}"
- class="form-control premium-input" autocomplete="off" style="flex:1;" />
- ${btn}
- </div>
- <div data-key-check="${p.env}">${keyCheckLine(providerHealth.byEnv[p.env])}</div>
- </div>`;
- }).join('')}
- </div>
- <div class="settings-loose" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveSubfinderKeys()">Save all filled fields</button>
- <button class="btn btn-secondary" title="Run every stored key through subfinder now, against one domain" onclick="window.SettingsPage.checkSubfinderEnvs([])">Check all keys now</button>
- <span style="font-size:11px;color:var(--text-muted);">+ adds a key and keeps the stored ones; <strong>Replace</strong> swaps the whole list (use this when rotating — it drops the old key); the remove button clears every key. Credential/username fields always replace (Set). "Save all filled fields" appends for list providers.</span>
- </div>
- <div id="provider-health">${renderProviderHealthPanel()}</div>
- </div>
- </div>
-
- <div class="settings-section" data-tab="timeouts">
- <div class="settings-section-header"> Scans &amp; Timeouts</div>
- <div class="settings-section-description">
- <strong>Parallel scans</strong> is how many scans run at the same time; the rest wait in the queue and start in order as slots free up. A change applies at once, no restart: raising it starts queued scans now, lowering it lets running scans finish.
- For the timeouts, set <strong>0</strong> for unlimited.
- Stored in DB, persists across redeployments.
- </div>
- <div class="settings-section-body">
- <div class="settings-timeout-grid">
- <div class="timeout-field">
- <label for="parallel-scans-input"> Parallel scans</label>
- <input id="parallel-scans-input" type="number" min="1" max="50" step="1" class="form-control premium-input" value="${escValue(String(cfg.max_concurrent_scans ?? 8))}" />
- <span>scans at once (1–50, default 8)</span>
- </div>
- <div class="timeout-field">
- <label> Global Scan Ceiling</label>
- <input id="timeout-scan-ceiling-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.scan_timeout_hours ?? 24))}" />
- <span>hours (0 = 24h default)</span>
- </div>
- <div class="timeout-field">
- <label> Pipeline Ceiling</label>
- <input id="timeout-pipeline-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.pipeline_timeout_hours ?? 24))}" />
- <span>hours (0 = 24h default)</span>
- </div>
- <div class="timeout-field">
- <label> Zerodays</label>
- <input id="timeout-zerodays-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.timeout_zerodays ?? 600))}" />
- <span>seconds</span>
- </div>
- <div class="timeout-field">
- <label> Nuclei</label>
- <input id="timeout-nuclei-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.timeout_nuclei ?? 1200))}" />
- <span>seconds</span>
- </div>
- <div class="timeout-field">
- <label> Backup / Fuzzuli</label>
- <input id="timeout-backup-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.timeout_backup ?? 600))}" />
- <span>seconds</span>
- </div>
- <div class="timeout-field">
- <label> Misconfig</label>
- <input id="timeout-misconfig-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.timeout_misconfig ?? 1800))}" />
- <span>seconds</span>
- </div>
- <div class="timeout-field">
- <label> Katana Crawler</label>
- <input id="timeout-katana-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.timeout_katana ?? 600))}" />
- <span>seconds</span>
- </div>
- <div class="timeout-field">
- <label> Dalfox XSS</label>
- <input id="timeout-xss-input" type="number" min="0" class="form-control premium-input" value="${escValue(String(cfg.timeout_xss ?? 1200))}" />
- <span>seconds</span>
- </div>
- <div class="timeout-field">
- <label> Nuclei Threads</label>
- <input id="nuclei-threads-input" type="number" min="10" max="250" class="form-control premium-input" value="${escValue(String(cfg.nuclei_threads ?? 150))}" />
- <span>host concurrency (10-250; higher = faster sweeps)</span>
- </div>
- </div>
- <div class="settings-loose" style="display: flex; align-items: center; gap: 15px;">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveTimeoutSettings()" id="timeout-save-btn"> Save</button>
- <div id="timeout-save-note" style="font-size:11px; color:var(--text-muted);"></div>
- </div>
- </div>
- </div>
-
- <div class="settings-section" data-tab="notifications">
- <div class="settings-section-header"> Notifications</div>
- <div class="settings-section-description">
- Route alerts to separate Discord channels: scans &amp; hits, monitoring, new scopes, and findings. Each falls back to the Monitor Webhook below when unset. Tick <strong>Mute</strong> to silence a channel completely — no posts, and no fallback.
- </div>
- <div class="settings-section-body">
- ${cfg.webhook_mute_all ? `
- <div class="settings-callout settings-callout-warn">
- <strong>Everything is muted.</strong> Nothing is posted to any Discord channel, and the
- per-channel switches below are inactive until you turn <em>Mute all</em> off. Their saved
- settings are untouched and take over again the moment you do.
- </div>` : ''}
- <div class="settings-item" id="notify-mute-all-item">
- <div class="settings-label">
- <div class="settings-title">Mute all notifications ${cfg.webhook_mute_all ? '<span class="badge badge-muted">all muted</span>' : ''}</div>
- <div class="settings-hint">Kill switch for every Discord channel at once — nothing is posted anywhere while this is on. Per-channel settings below are kept and take over again when you turn it off.</div>
- </div>
- <div class="settings-control"><label class="mute-toggle" title="Silence every channel"><input type="checkbox" ${cfg.webhook_mute_all ? 'checked' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_mute_all', this.checked, 'All notifications')"> Mute all</label></div>
- </div>
- <div class="settings-subgroup">Channel routing</div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title"> New Scopes Webhook</div>
- <div class="settings-hint">New programs &amp; scope-watch announcements. ${whBadge(cfg.webhook_new_scopes_muted || cfg.webhook_mute_all, cfg.webhook_new_scopes_set)}</div>
- </div>
- <div class="settings-control">
- <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_new_scopes_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_new_scopes_muted', this.checked, 'New-scopes')"> Mute</label>
- <input type="text" id="webhook-new-scopes-input" value="" placeholder="${cfg.webhook_new_scopes_set ? 'Configured — enter a new URL to replace it' : 'https://discord.com/api/webhooks/...'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_new_scopes', 'webhook-new-scopes-input', 'New-scopes webhook')">Save</button>
- <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('new_scopes', 'New-scopes', this)">Test</button>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title"> Scans &amp; Hits Webhook</div>
- <div class="settings-hint">Scan start/finish events, live nuclei hits, Blind XSS fires, and unauth API-audit summaries. ${whBadge(cfg.webhook_scans_muted || cfg.webhook_mute_all, cfg.webhook_scans_set)}</div>
- </div>
- <div class="settings-control">
- <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_scans_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_scans_muted', this.checked, 'Scans &amp; hits')"> Mute</label>
- <input type="text" id="webhook-scans-input" value="" placeholder="${cfg.webhook_scans_set ? 'Configured — enter a new URL to replace it' : 'https://discord.com/api/webhooks/...'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_scans', 'webhook-scans-input', 'Scans &amp; hits webhook')">Save</button>
- <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('scans', 'Scans &amp; hits', this)">Test</button>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title"> Monitoring Webhook</div>
- <div class="settings-hint">All monitoring purposes: hunter/subdomain/URL/JS monitors, template-watch announcements. ${whBadge(cfg.webhook_monitoring_muted || cfg.webhook_mute_all, cfg.webhook_monitoring_set)}</div>
- </div>
- <div class="settings-control">
- <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_monitoring_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_monitoring_muted', this.checked, 'Monitoring')"> Mute</label>
- <input type="text" id="webhook-monitoring-input" value="" placeholder="${cfg.webhook_monitoring_set ? 'Configured — enter a new URL to replace it' : 'https://discord.com/api/webhooks/...'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_monitoring', 'webhook-monitoring-input', 'Monitoring webhook')">Save</button>
- <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('monitoring', 'Monitoring', this)">Test</button>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title"> Findings Webhook</div>
- <div class="settings-hint">One message per finished scan with its new findings of medium severity and up, reminders, and the findings you send yourself. ${whBadge(cfg.webhook_findings_muted || cfg.webhook_mute_all, cfg.webhook_findings_set)}</div>
- </div>
- <div class="settings-control">
- <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_findings_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_findings_muted', this.checked, 'Findings')"> Mute</label>
- <input type="text" id="webhook-findings-input" value="" placeholder="${cfg.webhook_findings_set ? 'Configured — enter a new URL to replace it' : 'https://discord.com/api/webhooks/...'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_findings', 'webhook-findings-input', 'Findings webhook')">Save</button>
- <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('findings', 'Findings', this)">Test</button>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title"> Test Credentials Webhook</div>
- <div class="settings-hint">Claimed / revoked program test credentials and expired HackerOne sessions. ${whBadge(cfg.webhook_credentials_muted || cfg.webhook_mute_all, cfg.webhook_credentials_set)}</div>
- </div>
- <div class="settings-control">
- <label class="mute-toggle" title="${cfg.webhook_mute_all ? 'Global mute is on — all channels are silenced' : 'Silence this channel completely'}" style="${cfg.webhook_mute_all ? 'opacity:.5' : ''}"><input type="checkbox" ${cfg.webhook_credentials_muted ? 'checked' : ''} ${cfg.webhook_mute_all ? 'disabled' : ''} onchange="window.SettingsPage.saveWebhookMute('webhook_credentials_muted', this.checked, 'Test-credentials')"> Mute</label>
- <input type="text" id="webhook-credentials-input" value="" placeholder="${cfg.webhook_credentials_set ? 'Configured — enter a new URL to replace it' : 'https://discord.com/api/webhooks/...'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookField('webhook_credentials', 'webhook-credentials-input', 'Test-credentials webhook')">Save</button>
- <button class="btn btn-ghost" title="Send a test message to this channel now (bypasses mute)" onclick="window.SettingsPage.sendWebhookTest('credentials', 'Test-credentials', this)">Test</button>
- </div>
- </div>
- <div class="settings-subgroup">Fallback</div>
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Monitor Webhook (fallback)</div>
- <div class="settings-hint">Where alerts are sent when a purpose channel above is unset. Discord webhook URLs work out of the box. Stored in the database and survives redeploys — no <code>MONITOR_WEBHOOK_URL</code> env var required. ${cfg.monitor_webhook_set ? '<span class="badge badge-done">configured</span>' : '<span class="badge badge-failed">not set</span>'}</div>
- </div>
- <div class="settings-control">
- <input type="text" id="monitor-webhook-input" value="" placeholder="${cfg.monitor_webhook_set ? 'Configured — enter a new URL to replace it' : 'https://discord.com/api/webhooks/...'}" class="form-control premium-input">
- <button class="btn btn-primary" onclick="window.SettingsPage.saveWebhookSettings()">Save</button>
- </div>
- </div>
- </div>
- </div>
-
- <div class="settings-section" data-tab="status">
- <div class="settings-section-header"> Cloudflare R2 Storage</div>
- <div class="settings-section-body">
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">Enable R2 storage</div>
- <div class="settings-hint">Store scan artifacts in Cloudflare R2. All fields below are stored in the database and survive redeploys — no R2 env vars required. ${cfg.r2_enabled ? '<span class="badge badge-done">connected</span>' : '<span class="badge badge-failed">not configured</span>'}</div>
- </div>
- <div class="settings-control">
- <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text-secondary);cursor:pointer;user-select:none"><input type="checkbox" id="r2-enabled-input" ${cfg.r2_enabled ? 'checked' : ''}/> Use R2</label>
- </div>
- </div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Account ID</div><div class="settings-hint">Cloudflare account ID — used to build the R2 endpoint.</div></div>
- <div class="settings-control"><input type="text" id="r2-account-id-input" value="${escValue(cfg.r2_account_id || '')}" placeholder="Cloudflare account ID" class="form-control premium-input"></div>
- </div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Access Key ID</div><div class="settings-hint">R2 API token access key. ${cfg.r2_access_key_set ? '<span class="badge badge-done">set</span>' : '<span class="badge badge-failed">not set</span>'}</div></div>
- <div class="settings-control"><input type="password" id="r2-access-key-input" value="" placeholder="${cfg.r2_access_key_set ? 'Leave blank to keep current' : 'R2 access key ID'}" class="form-control premium-input"></div>
- </div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Secret Access Key</div><div class="settings-hint">R2 API token secret. ${cfg.r2_secret_key_set ? '<span class="badge badge-done">set</span>' : '<span class="badge badge-failed">not set</span>'}</div></div>
- <div class="settings-control"><input type="password" id="r2-secret-key-input" value="" placeholder="${cfg.r2_secret_key_set ? 'Leave blank to keep current' : 'R2 secret access key'}" class="form-control premium-input"></div>
- </div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Bucket</div><div class="settings-hint">Target R2 bucket name.</div></div>
- <div class="settings-control"><input type="text" id="r2-bucket-input" value="${escValue(cfg.r2_bucket || '')}" placeholder="autoar" class="form-control premium-input"></div>
- </div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Public URL</div><div class="settings-hint">Base public URL for served artifacts (r2.dev or a custom domain).</div></div>
- <div class="settings-control"><input type="text" id="r2-public-url-input" value="${escValue(cfg.r2_public_url || '')}" placeholder="https://pub-....r2.dev" class="form-control premium-input"></div>
- </div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-hint">Enter the Access Key ID and Secret together when first setting up or rotating. Changes apply immediately — no redeploy.</div></div>
- <div class="settings-control"><button class="btn btn-primary" onclick="window.SettingsPage.saveR2Settings()">Save R2 settings</button></div>
- </div>
- </div>
- </div>
-
- <div class="settings-section" data-tab="status">
- <div class="settings-section-header"> Database Backups</div>
- <div class="settings-section-description">
- AutoAR keeps off-box copies of its whole database (findings, scans, settings, accounts) in a <strong>private</strong> R2 bucket, so losing the server means a restore, not data loss. Use a bucket that is <strong>not</strong> the public artifact bucket above: a backup contains every secret AutoAR stores. Backups use the R2 keys above.
- </div>
- <div class="settings-section-body" id="backup-card"></div>
- </div>
-
- <div class="settings-section" data-tab="status" data-advanced="1">
- <div class="settings-section-header"> API Endpoints</div>
- <div class="settings-section-body">
- ${item('API Gateway', window.location.origin + '/api', 'Base endpoint for all requests')}
- ${item('Health Check', window.location.origin + '/health', 'Service status monitor')}
- </div>
- </div>
-
- <div class="settings-section" data-tab="users">
- <div class="settings-section-header"> Dashboard Users</div>
- <div class="settings-section-body">
- <div id="settings-users-manager">
- <div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Loading users…</div>
- </div>
- </div>
- <div class="settings-section-header"> Change My Password</div>
- <div class="settings-section-body">
- <div class="settings-hint settings-loose" id="settings-me-label"></div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Current password</div></div>
- <div class="settings-control"><input type="password" id="chpw-old" class="form-control premium-input" placeholder="Current password"></div>
- </div>
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">New password</div><div class="settings-hint">At least 8 characters</div></div>
- <div class="settings-control">
- <input type="password" id="chpw-new" class="form-control premium-input" placeholder="New password">
- <button class="btn btn-primary" onclick="window.SettingsPage.changeMyPassword()">Update</button>
- </div>
- </div>
- </div>
- </div>
-
- <div class="settings-section" data-tab="audit">
- <div class="settings-section-header"> Activity Log</div>
- <div class="settings-section-body">
- <div id="settings-audit-log">
- <div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Loading activity…</div>
- </div>
- </div>
- </div>
- </div>
- <div class="settings-dirty-bar" id="settings-dirty-bar" hidden role="status">
- <div class="settings-dirty-text">
- <strong id="settings-dirty-count"></strong>
- <span id="settings-dirty-note" class="settings-dirty-note"></span>
- </div>
- <button class="btn btn-ghost" onclick="window.SettingsPage.discardDirty()">Discard</button>
- <button class="btn btn-primary" id="settings-dirty-save" onclick="window.SettingsPage.saveAllDirty()">Save all</button>
- </div>
- </div>`;
-
- // Wire the disclosure headers / summaries / advanced gate before the first
- // tab is selected, so the initial paint is already collapsed.
- enhanceSections(el);
- // Restore last-active tab (default: Platforms & Keys — the most-used surface, or
- // the one Google sent the browser back to).
- settingsTab(window.state._settingsTab || (gmailBack ? 'gmail' : 'platforms'));
- // ⧉ copy buttons for every stored key field on this page.
- attachCopyButtons();
- // Track typed-but-unsaved rows and show the bar at the bottom.
- wireDirtyTracking();
- updateDirtyBar();
- // Populate the multi-account manager (async — fills the placeholder in-place).
+ wireEditors(el);
+ // The section that was open last, or the one Google sent the browser back to.
+ settingsTab(window.state._settingsTab || (gmailBack ? 'integrations' : 'platforms'));
+ // What comes with requests of its own is filled in when it is there.
  loadSettingsAccounts();
  loadProxyPool();
- if (window.BackupUI && isAdmin) window.BackupUI.renderCard('backup-card');
+ if (window.BackupUI) window.BackupUI.renderCard('backup-card');
  loadMCPStatus();
- loadConnectors();
- wireConnectorForm();
+ window.HuntConnectorsPage.load();
  loadGmail();
- // Populate the Users tab (identity + admin-only user manager), async.
  loadUsersPanel();
- // Populate the admin-only Audit activity log, async.
+ window.renderReportTemplates();
  loadAuditLog();
- // Populate the AI Providers tab (admin-only provider registry), async.
  loadAIProviders();
- // Live system health (System tab) — its own call so a slow probe never blocks.
  loadHealthPanel();
  }
 
- // ── Multi-account manager (Platforms & Keys tab) ──────────────────────────
+ // ── Accounts at the platforms ─────────────────────────────────────────────
  // Lets the user store several credentials per platform. Every enabled account
  // is queried when fetching programs/scope (see accounts.For on the server) and
  // the results are merged — so one dashboard pulls from all your accounts.
@@ -798,12 +487,11 @@
  labels: { token: 'API key (Bearer)' },
  help: 'Paste a Cantina API key (cantina.xyz → Settings → API keys). Sync reports pulls the findings you submitted in each contest/bounty you review, with their status and reward. Cantina has no program-list API, so only report sync uses this key.' },
  ];
- // Friendly placeholders for account fields. Kept short: a long placeholder is
- // cut off in the narrow add-form inputs (the "optional" used to be hidden).
  const ACCT_FIELD_LABELS = {
  username: 'Username', token: 'Token', email: 'Email', password: 'Password',
  totp_secret: '2FA secret (optional)',
  };
+ const ACCT_SECRETS = ['password', 'token', 'totp_secret'];
 
  function acctFieldLabel(p, f) {
  return (p.labels && p.labels[f]) || ACCT_FIELD_LABELS[f] || (f.charAt(0).toUpperCase() + f.slice(1));
@@ -840,13 +528,12 @@
  const opts = presets.sort((x, y) => y - x)
  .map((v) => `<option value="${v}"${v === share ? ' selected' : ''}>${v === 0 ? 'Money 0% (not mine)' : `Money ${v}%`}</option>`)
  .join('');
- return `<select class="acct-share" aria-label="Share of ${escValue(a.label)} bounties counted in Money" title="Share of this account's bounties counted in Money: 100% own, 50% shared, 0% someone else's" onchange="window.SettingsPage.setAccountMoneyShare(${a.id}, this.value, this)">${opts}</select>`;
+ return `<div class="st-field"><label for="acct-share-${a.id}">Your share of its bounties</label><div class="st-in"><select id="acct-share-${a.id}" onchange="window.SettingsPage.setAccountMoneyShare(${a.id}, this.value, this)">${opts}</select></div></div>`;
  }
 
- // HackerOne web session, shown inside each enabled HackerOne account row (it
- // used to be a second list repeating the same accounts). The session is
- // optional: only credential discovery and claims use it, the API token does
- // everything else. Reuses /api/credentials/h1-session*.
+ // HackerOne web session, in the editor of each HackerOne account that is on. The
+ // session is optional: only credential discovery and claims use it, the API token
+ // does everything else.
  function h1SessionStrip(a, s) {
  const sess = s || {};
  const has = !!sess.has_session;
@@ -865,13 +552,13 @@
  <span class="acct-session-name">Web session</span>
  <span class="acct-session-state ${state[0]}">${state[1]}</span>
  <span class="acct-session-note">${notes.join(' · ')}</span>
- <button type="button" class="acct-test" data-h1s-edit="${id}" aria-controls="h1sform-${id}">${has ? 'Update' : 'Add session'}</button>
- ${has ? `<button type="button" class="acct-test" data-h1s-clear="${id}">Clear</button>` : ''}
+ <button type="button" class="btn btn-ghost btn-sm" data-h1s-edit="${id}" aria-controls="h1sform-${id}">${has ? 'Update' : 'Add session'}</button>
+ ${has ? `<button type="button" class="btn btn-ghost btn-sm" data-h1s-clear="${id}">Clear</button>` : ''}
  <div class="acct-session-form" id="h1sform-${id}" hidden>
  <textarea data-h1s-cookie rows="2" class="form-control premium-input" aria-label="HackerOne session" placeholder="Paste “Copy as cURL” of any hackerone.com/graphql request (or just the __Host-session value)"></textarea>
  <input data-h1s-csrf class="form-control premium-input" aria-label="x-csrf-token" placeholder="x-csrf-token (not needed with a full cURL paste)">
  <input data-h1s-email class="form-control premium-input" aria-label="Claims email" value="${escValue(sess.cred_email || '')}" placeholder="Claims email (optional, defaults to ${accountEmail})">
- <button type="button" class="btn btn-primary acct-add-btn" data-h1s-save="${id}">Save session</button>
+ <button type="button" class="btn btn-primary btn-sm" data-h1s-save="${id}">Save session</button>
  </div>
  </div>`;
  }
@@ -942,35 +629,27 @@
  const data = await window.apiFetch('/api/accounts'); // "" platform = all
  accts = data.accounts || [];
  } catch (e) {
- host.innerHTML = `<div style="color:var(--accent-amber);font-size:13px;">Failed to load accounts: ${escValue(e.message || String(e))}</div>`;
+ host.innerHTML = card(note(`Failed to load accounts: ${escValue(e.message || String(e))}`));
  return;
  }
  const sessions = {};
  const sd = await sessionsReq;
  for (const row of (sd && sd.sessions) || []) sessions[row.account_id] = row;
  window.state._h1Sessions = sessions;
- // Cache for in-place re-render (e.g. entering/leaving edit mode) without refetch.
  window.state._accounts = accts;
  renderSettingsAccounts(host, accts);
- }
-
- // Re-render the accounts manager from the cached list (used when toggling a row
- // into/out of edit mode, so we don't refetch or lose cached test statuses).
- function rerenderAccounts() {
- const host = document.getElementById('settings-accounts-manager');
- if (host) renderSettingsAccounts(host, window.state._accounts || []);
  }
 
  // Status-tag presentation for a credential-validity state.
  function acctStatusMeta(status) {
  switch (status) {
- case 'valid': return { cls: 'valid', label: 'Valid' };
- case 'invalid': return { cls: 'invalid', label: 'Invalid' };
- case 'blocked': return { cls: 'blocked', label: 'Blocked' };
- case 'checking': return { cls: 'checking', label: 'Checking…' };
- case 'error': return { cls: 'error', label: 'Error' };
- case 'unsupported': return { cls: 'muted', label: 'N/A' };
- default: return { cls: 'muted', label: 'Untested' };
+ case 'valid': return { cls: 'ok', label: 'Valid' };
+ case 'invalid': return { cls: 'bad', label: 'Invalid' };
+ case 'blocked': return { cls: 'warn', label: 'Blocked' };
+ case 'checking': return { cls: '', label: 'Checking…' };
+ case 'error': return { cls: 'warn', label: 'Error' };
+ case 'unsupported': return { cls: '', label: 'N/A' };
+ default: return { cls: '', label: 'Untested' };
  }
  }
 
@@ -1005,7 +684,7 @@
  const d = await window.apiFetch('/api/config/reveal?key=' + encodeURIComponent(key));
  if (!d || !d.set) { window.showToast('error', 'Nothing to copy', key + ' is not set.'); return; }
  await copyToClipboard(d.value);
- flashBtn(btn, '');
+ flashBtn(btn, 'Copied');
  window.showToast('success', 'Copied', key + ' copied to clipboard.');
  } catch (e) {
  window.showToast('error', 'Copy failed', e.message || String(e));
@@ -1019,7 +698,7 @@
  const v = a ? (a[field] || '') : '';
  if (!v) { window.showToast('error', 'Nothing to copy', 'No ' + field.replace('_', ' ') + ' stored.'); return; }
  await copyToClipboard(v);
- flashBtn(btn, '');
+ flashBtn(btn, 'Copied');
  window.showToast('success', 'Copied', field.replace('_', ' ') + ' copied to clipboard.');
  } catch (e) {
  window.showToast('error', 'Copy failed', e.message || String(e));
@@ -1034,57 +713,11 @@
  const r = await window.apiFetch('/api/accounts/' + id + '/totp');
  if (!r || !r.code) { window.showToast('error', 'No code', 'Could not generate a 2FA code.'); return; }
  await copyToClipboard(r.code);
- flashBtn(btn, '');
+ flashBtn(btn, 'Copied');
  window.showToast('success', `Code ${r.code}`, `Copied — valid for ${r.expires_in}s.`);
  } catch (e) {
  window.showToast('error', '2FA code failed', e.message || String(e));
  }
- }
-
- // Input IDs on this page whose stored secret can be revealed server-side.
- const REVEAL_INPUTS = {
- 'ai-key-deepseek': 'DEEPSEEK_API_KEY',
- 'ai-key-opencode': 'OPENCODE_API_KEY',
- 'ai-key-opencode-go': 'OPENCODE_GO_API_KEY',
- 'ai-key-commandcode': 'COMMANDCODE_API_KEY',
- 'ai-key-openrouter': 'OPENROUTER_API_KEY',
- 'ai-key-zai': 'ZHIPU_API_KEY',
- 'ai-key-gemini': 'GEMINI_API_KEY',
- 'ha-token-input': 'HACKADVISOR_TOKEN',
- 'pd-keys-input': 'CHAOS_API_KEY',
- 'r2-access-key-input': 'R2_ACCESS_KEY_ID',
- 'r2-secret-key-input': 'R2_SECRET_KEY',
- 'shodan-keys-input': 'SHODAN_API_KEYS',
- 'dockerhub-token-input': 'DOCKERHUB_TOKEN',
- 'h1-token-input': 'H1_TOKEN',
- 'bc-token-input': 'BUGCROWD_TOKEN',
- 'it-token-input': 'INTIGRITI_TOKEN',
- 'ywh-token-input': 'YWH_TOKEN',
- 'binance-key-input': 'BINANCE_API_KEY',
- 'binance-secret-input': 'BINANCE_API_SECRET',
- 'bybit-key-input': 'BYBIT_API_KEY',
- 'bybit-secret-input': 'BYBIT_API_SECRET',
- };
-
- // Attach a small ⧉ copy button next to every revealable key input
- // (idempotent — safe on every re-render).
- function attachCopyButtons() {
- document.querySelectorAll('input[id], textarea[id]').forEach((el) => {
- const key = REVEAL_INPUTS[el.id] || (el.id && el.id.indexOf('sf-') === 0 ? el.id.slice(3) : null);
- if (!key || el.dataset.copyBtn) return;
- el.dataset.copyBtn = '1';
- const btn = document.createElement('button');
- btn.className = 'btn btn-secondary';
- btn.type = 'button';
- btn.title = 'Copy stored value to clipboard';
- btn.textContent = '⧉';
- btn.style.padding = '4px 10px';
- btn.onclick = () => copyEnvSecret(key, btn);
- // Fields one below the other: the button joins the row of Save, on its own it is as wide as they are.
- const row = el.nextElementSibling;
- if (row && row.tagName === 'DIV') row.appendChild(btn);
- else el.after(btn);
- });
  }
 
  function renderSettingsAccounts(host, accts) {
@@ -1092,66 +725,40 @@
  for (const a of accts) (byPlatform[a.platform] = byPlatform[a.platform] || []).push(a);
  const statuses = window.state._acctStatus || {};
 
- const platformsHTML = ACCT_PLATFORMS.map((p) => {
- const list = byPlatform[p.id] || [];
- const rows = list.length
- ? list.map((a) => {
- if (window.state._editingAcct === a.id) return renderAccountEditForm(p, a);
- const st = statuses[a.id];
- const m = acctStatusMeta(st ? st.status : 'untested');
- return `
- <div class="acct-row">
- <div class="acct-meta">
- <div class="acct-label">${escValue(a.label)}${a.enabled ? '' : ' <span class="acct-disabled">(disabled)</span>'}</div>
- <div class="acct-sub">${acctSubline(a)}</div>
- </div>
- <span class="acct-status ${m.cls}" data-acct="${a.id}" title="${escValue(st ? st.detail : 'Not yet tested')}">${m.label}</span>
- <button class="acct-edit" onclick="window.SettingsPage.editAccount(${a.id})" title="Edit this account">Edit</button>
- <button class="acct-test" onclick="window.SettingsPage.checkAccount(${a.id}, true)" title="Test this credential${a.platform === 'bc' && a.password_set && a.token_kind !== 'api' ? ' (signs in again if the session expired)' : ''}">Test</button>
- ${a.token_set
- ? `<button class="acct-copy" onclick="window.SettingsPage.copyAccountField(${a.id}, 'token', this)" title="Copy token to clipboard">⧉ Token</button>`
- : (a.password_set
- ? `<button class="acct-copy" onclick="window.SettingsPage.copyAccountField(${a.id}, 'password', this)" title="Copy password to clipboard">⧉ Pass</button>`
- : '')}
- ${a.totp_set ? `<button class="acct-copy" onclick="window.SettingsPage.copyAccountTOTP(${a.id}, this)" title="Generate the current 2FA code and copy it">⧉ 2FA code</button>` : ''}
- ${acctMoneyShareControl(a)}
- <button class="acct-toggle ${a.enabled ? 'on' : 'off'}" onclick="window.SettingsPage.toggleAccount(${a.id}, ${a.enabled ? 'false' : 'true'})">${a.enabled ? 'On' : 'Off'}</button>
- <button class="acct-del" title="Delete" onclick="window.SettingsPage.deleteAccount(${a.id})">Del</button>
- ${p.id === 'h1' && a.enabled ? h1SessionStrip(a, (window.state._h1Sessions || {})[a.id]) : ''}
- </div>`;
- }).join('')
- : `<div class="acct-empty">No account yet.</div>`;
- const addFields = p.fields.map((f) => {
- const isSecret = f === 'password' || f === 'token' || f === 'totp_secret';
- const ph = acctFieldLabel(p, f);
- return `<input id="acct-${p.id}-${f}" type="${isSecret ? 'password' : 'text'}" placeholder="${ph}" class="form-control premium-input acct-input">`;
- }).join('');
- return `
- <div class="acct-platform">
- <div class="acct-platform-head">${escValue(p.name)}${list.length ? ` <span class="acct-count">${list.length}</span>` : ''}</div>
- ${p.help ? `<div class="acct-help">${escValue(p.help)}</div>` : ''}
- <div class="acct-list">${rows}</div>
- <details class="acct-add-wrap"${list.length ? '' : ' open'}>
- <summary class="acct-add-toggle">Add ${escValue(p.name)} account</summary>
- <div class="acct-add">
- <input id="acct-${p.id}-label" type="text" placeholder="Label (e.g. main, alt)" class="form-control premium-input acct-input">
- ${addFields}
- <button class="btn btn-primary acct-add-btn" onclick="window.SettingsPage.addAccount('${p.id}')">Add</button>
- </div>
- </details>
- </div>`;
- }).join('');
-
- const anyAccounts = accts.length > 0;
- host.innerHTML = `
- ${anyAccounts ? `<div class="acct-toolbar"><button class="acct-testall" onclick="window.SettingsPage.checkAllAccounts()"> Test all credentials</button></div>` : ''}
- ${platformsHTML}`;
+ draw(host, ACCT_PLATFORMS.map((p) => `<div class="st-card" data-group>${row({
+ key: `acct-${p.id}`, tile: p.id.slice(0, 2).toUpperCase(), name: `<span data-title>${escValue(p.name)}</span>`, open: 'Add account',
+ edit: (p.help ? note(escValue(p.help)) : '')
+ + fields(field({ id: `acct-${p.id}-label`, label: 'Name', hint: 'e.g. main' }), ...p.fields.map((f) => field({ id: `acct-${p.id}-${f}`, label: acctFieldLabel(p, f), secret: ACCT_SECRETS.includes(f) })))
+ + actions(saveButton(`addAccount('${p.id}')`)),
+ })}${(byPlatform[p.id] || []).map((a) => accountRow(p, a, statuses[a.id])).join('')}</div>`).join(''));
 
  // Auto-test any account we haven't checked yet this session (first load and
  // newly-added accounts). Already-checked accounts keep their cached tag so a
  // re-render (toggle/add) doesn't re-hit the platforms.
  const untested = accts.map((a) => a.id).filter((id) => !statuses[id]);
  untested.forEach((id) => checkAccount(id));
+ }
+
+ // A stored account. The name is its identity on the server, so it cannot be edited; a
+ // secret left empty stays as it is.
+ function accountRow(p, a, st) {
+ const isSet = { token: a.token_set, password: a.password_set, totp_secret: a.totp_set };
+ const m = acctStatusMeta(st ? st.status : 'untested');
+ const session = p.id === 'h1' && a.enabled ? (window.state._h1Sessions || {})[a.id] || {} : null;
+ return row({
+ key: `acct-${a.id}`, tile: icon('user'), name: escValue(a.label), about: acctSubline(a),
+ chips: `<span class="st-chip ${m.cls}" data-acct="${a.id}" title="${escValue(st ? st.detail : 'Not yet tested')}">${m.label}</span>${a.enabled ? '' : chip('Off')}${session && session.has_session && session.status === 'expired' ? chip('Web session expired', 'warn') : ''}`,
+ act: (a.totp_set ? button('2FA code', `copyAccountTOTP(${a.id}, this)`) : '') + button('Test', `checkAccount(${a.id}, true)`),
+ end: switchBox(`Use ${escValue(a.label)}`, a.enabled, `toggleAccount(${a.id}, this.checked)`),
+ edit: fields(
+ ...p.fields.map((f) => field({
+ id: `acct-edit-${a.id}-${f}`, label: acctFieldLabel(p, f), secret: ACCT_SECRETS.includes(f), saved: isSet[f], value: ACCT_SECRETS.includes(f) ? '' : a[f] || '',
+ copy: isSet[f] && f !== 'totp_secret' ? `copyAccountField(${a.id}, '${f}', this)` : '',
+ })),
+ acctMoneyShareControl(a))
+ + actions(saveButton(`saveEditAccount(${a.id})`), button('Delete account', `deleteAccount(${a.id})`, 'btn-ghost is-danger'))
+ + (session ? h1SessionStrip(a, session) : ''),
+ });
  }
 
  // force (the Test buttons) retries a Bugcrowd sign-in that failed lately;
@@ -1171,19 +778,17 @@
  function setAcctStatus(id, status, detail) {
  window.state._acctStatus = window.state._acctStatus || {};
  window.state._acctStatus[id] = { status, detail: detail || '' };
- const el = document.querySelector(`.acct-status[data-acct="${id}"]`);
+ const el = document.querySelector(`[data-acct="${id}"]`);
  if (el) {
  const m = acctStatusMeta(status);
- el.className = `acct-status ${m.cls}`;
+ el.className = `st-chip ${m.cls}`;
  el.textContent = m.label;
  el.title = detail || '';
  }
  }
 
  async function checkAllAccounts() {
- const ids = Array.from(document.querySelectorAll('.acct-status[data-acct]'))
- .map((e) => parseInt(e.dataset.acct, 10))
- .filter((n) => !Number.isNaN(n));
+ const ids = (window.state._accounts || []).map((a) => a.id);
  await Promise.all(ids.map((id) => checkAccount(id, true)));
  }
 
@@ -1196,6 +801,7 @@
  for (const f of p.fields) body[f] = (document.getElementById(`acct-${platformId}-${f}`)?.value || '').trim();
  try {
  await window.apiPost('/api/accounts', body);
+ saved(`acct-${platformId}-label`);
  window.showToast('success', 'Account added', `${label} saved — programs will refresh in the background.`);
  await loadSettingsAccounts();
  } catch (e) {
@@ -1203,55 +809,18 @@
  }
  }
 
- // Inline edit form for one stored account. The label is the account's identity
- // (accounts are keyed by platform+label on the server), so it's read-only here —
- // rename by delete + re-add. Secret fields render empty with a "keep current"
- // hint: the server preserves a stored secret when the field is submitted blank,
- // so editing a username/email never wipes the token.
- function renderAccountEditForm(p, a) {
- const inputs = p.fields.map((f) => {
- const isSecret = f === 'password' || f === 'token' || f === 'totp_secret';
- const setFlag = f === 'token' ? a.token_set : f === 'password' ? a.password_set : f === 'totp_secret' ? a.totp_set : false;
- const baseLabel = acctFieldLabel(p, f);
- const ph = isSecret ? (setFlag ? 'Leave blank to keep current' : baseLabel) : baseLabel;
- const val = isSecret ? '' : escValue(a[f] || '');
- return `<input id="acct-edit-${a.id}-${f}" type="${isSecret ? 'password' : 'text'}" value="${val}" placeholder="${ph}" class="form-control premium-input acct-input">`;
- }).join('');
- return `
- <div class="acct-row">
- <div class="acct-edit-form">
- <input type="text" value="${escValue(a.label)}" readonly title="Label is the account's identity — delete & re-add to rename" class="form-control premium-input acct-input acct-input-readonly">
- ${inputs}
- <button class="btn btn-primary acct-add-btn" onclick="window.SettingsPage.saveEditAccount(${a.id})">Save</button>
- <button class="acct-test" onclick="window.SettingsPage.cancelEditAccount()">Cancel</button>
- </div>
- </div>`;
- }
-
- function editAccount(id) {
- window.state._editingAcct = id;
- rerenderAccounts();
- }
-
- function cancelEditAccount() {
- window.state._editingAcct = null;
- rerenderAccounts();
- }
-
  async function saveEditAccount(id) {
  const a = (window.state._accounts || []).find((x) => x.id === id);
- if (!a) { window.state._editingAcct = null; rerenderAccounts(); return; }
+ if (!a) return;
  const p = ACCT_PLATFORMS.find((x) => x.id === a.platform);
  if (!p) return;
  // Keep the label (identity); submit updated fields. Blank secrets are preserved
  // server-side, so only non-empty values overwrite what's stored.
  const body = { platform: a.platform, label: a.label, enabled: a.enabled };
- for (const f of p.fields) {
- body[f] = (document.getElementById(`acct-edit-${id}-${f}`)?.value || '').trim();
- }
+ for (const f of p.fields) body[f] = (document.getElementById(`acct-edit-${id}-${f}`)?.value || '').trim();
  try {
  await window.apiPost('/api/accounts', body);
- window.state._editingAcct = null;
+ saved(`acct-edit-${id}-${p.fields[0]}`);
  window.showToast('success', 'Account updated', `${a.label} saved.`);
  // Drop the cached test status so the edited credential re-tests on reload.
  if (window.state._acctStatus) delete window.state._acctStatus[id];
@@ -1267,6 +836,7 @@
  await loadSettingsAccounts();
  } catch (e) {
  window.showToast('error', 'Toggle failed', e.message);
+ await loadSettingsAccounts(); // the switch shows what is saved
  }
  }
 
@@ -1274,6 +844,8 @@
  const share = Math.min(100, Math.max(0, parseInt(value, 10)));
  if (Number.isNaN(share)) return;
  if (el) el.disabled = true;
+ // It saves at once: the redraw shows what the server has, not what was picked.
+ typed.delete(`acct-share-${id}`);
  try {
  await window.apiPost(`/api/accounts/${id}/money-share`, { money_share: share });
  window.showToast('success', 'Money share saved', share === 0
@@ -1298,224 +870,62 @@
  }
  }
 
- // Show only the sections belonging to the chosen tab; highlight the active pill.
+ // Show only the section that was chosen, and mark it in the list.
  function settingsTab(id) {
  window.state._settingsTab = id;
  const root = document.getElementById('settings-container');
  if (!root) return;
- // Picking a section leaves search mode, so the rows search hid come back.
+ // Picking a section ends a search: what it hid comes back.
  const search = root.querySelector('#settings-search');
- if (search && search.value) search.value = '';
- root.classList.remove('settings-searching');
+ if (search) search.value = '';
  const empty = root.querySelector('#settings-search-empty');
  if (empty) empty.hidden = true;
- root.querySelectorAll('.settings-item').forEach((r) => { r.style.display = ''; });
+ root.querySelectorAll('.st-miss').forEach((r) => r.classList.remove('st-miss'));
  root.querySelectorAll('.settings-tab').forEach((b) => {
- b.classList.toggle('active', b.dataset.tab === id);
+ const on = b.dataset.tab === id;
+ b.classList.toggle('active', on);
+ b.setAttribute('aria-selected', String(on));
+ // On a phone the list is a line that scrolls.
+ if (on && b.parentElement.scrollWidth > b.parentElement.clientWidth) b.parentElement.scrollLeft = b.offsetLeft - 40;
  });
- const own = Array.from(root.querySelectorAll('.settings-section[data-tab]')).filter((s) => {
- s.style.display = s.dataset.tab === id ? '' : 'none';
- return s.dataset.tab === id;
- });
- // Expand, collapse and Advanced have nothing to act on beside a single section.
- const tools = root.querySelector('.settings-toolbar');
- if (tools) tools.style.display = own.length > 1 ? '' : 'none';
- // Re-apply the collapse/advanced state to the sections just revealed.
- applySectionState();
+ root.querySelectorAll('.settings-section[data-tab]').forEach((s) => { s.style.display = s.dataset.tab === id ? '' : 'none'; });
  }
 
- // Search spans every section at once, which is the point: the operator knows
- // the setting's name ("mute", "R2", "timeout"), not which tab it lives under.
- // A section whose header matches shows in full, including the panels that are
- // filled asynchronously (users, audit, AI) and hold no .settings-item rows.
+ // Search goes through every section at once: one knows the name of a setting ("mute",
+ // "backup"), not where it is. A title that matches shows all that is under it.
  function settingsSearch(raw) {
  const root = document.getElementById('settings-container');
  if (!root) return;
  const q = (raw || '').trim().toLowerCase();
- const empty = root.querySelector('#settings-search-empty');
- if (!q) {
- root.classList.remove('settings-searching');
- if (empty) empty.hidden = true;
- root.querySelectorAll('.settings-item').forEach((r) => { r.style.display = ''; });
- settingsTab(window.state._settingsTab || 'platforms');
- return;
- }
- root.classList.add('settings-searching');
+ if (!q) { settingsTab(window.state._settingsTab || 'platforms'); return; }
+ const has = (el) => !!el && el.textContent.toLowerCase().includes(q);
+ const named = (el) => { const g = el.closest('[data-group]'); return !!g && has(g.querySelector('[data-title]')); };
+ const rows = '.st-item, [data-row]';
  let hits = 0;
+ root.querySelectorAll('.settings-tab').forEach((b) => b.classList.remove('active'));
  root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
- const header = (sec.querySelector('.settings-section-header') || {}).textContent || '';
- const desc = (sec.querySelector('.settings-section-description') || {}).textContent || '';
- const wholeSection = (header + ' ' + desc).toLowerCase().includes(q);
- const rows = sec.querySelectorAll('.settings-item');
- let shown = 0;
- rows.forEach((row) => {
- const match = wholeSection || row.textContent.toLowerCase().includes(q);
- row.style.display = match ? '' : 'none';
- if (match) shown++;
+ const all = has(sec.querySelector('.view-title'));
+ let found = all;
+ sec.querySelectorAll(rows).forEach((r) => {
+ const show = all || has(r) || named(r);
+ r.classList.toggle('st-miss', !show);
+ found = found || show;
  });
- const visible = shown > 0 || (wholeSection && rows.length === 0);
- sec.style.display = visible ? '' : 'none';
- hits += shown || (visible ? 1 : 0);
+ sec.querySelectorAll('[data-group], .st-card').forEach((g) => { // none stays without a row
+ const show = all || named(g) || (g.querySelector(rows) ? Array.from(g.querySelectorAll(rows)).some((r) => !r.classList.contains('st-miss')) : has(g));
+ g.classList.toggle('st-miss', !show);
+ const head = show && g.querySelector('.st-item [data-title]'); // an account needs the name of its platform
+ if (head) head.closest('.st-item').classList.remove('st-miss');
+ found = found || show;
  });
- // Matches are useless inside a collapsed card: open every section with a hit
- // (and bypass the Advanced gate) while the query is active.
- applySectionState();
+ sec.style.display = found ? '' : 'none';
+ if (found) hits++;
+ });
+ const empty = root.querySelector('#settings-search-empty');
  if (empty) {
  empty.hidden = hits > 0;
  empty.textContent = hits > 0 ? '' : `No setting matches “${raw.trim()}”.`;
  }
- }
-
- // ── Collapsible sections, summaries & advanced toggle ──────────────────────
- // The page used to show every field of every section at once. Where a tab has
- // several sections they start collapsed with a one-line summary ("12 configured ·
- // 3 not set"), expand on click, and keep their state across re-renders so
- // switching tabs and coming back does not re-collapse the one you were working
- // in. The only section of a tab stands open. Rarely-used groups (raw provider
- // keys, API endpoints) sit behind "Advanced".
- const SECTION_OPEN_KEY = 'autoar.settings.openSections';
- const _openSections = new Set();
- let _advancedOpen = false;
- (function restoreOpenSections() {
- try {
- const raw = (window.localStorage && window.localStorage.getItem(SECTION_OPEN_KEY)) || '';
- if (raw) JSON.parse(raw).forEach((k) => _openSections.add(String(k)));
- } catch (e) { /* private mode / storage unavailable — in-memory default */ }
- }());
-
- function persistOpenSections() {
- try {
- if (window.localStorage) window.localStorage.setItem(SECTION_OPEN_KEY, JSON.stringify(Array.from(_openSections)));
- } catch (e) { /* ignore quota / private mode */ }
- }
-
- // sectionKeyOf is the stable identity of a section: its tab plus its position
- // among that tab's sections (the header text changes with the summary chip).
- function sectionKeyOf(sec) {
- if (sec.dataset.skey) return sec.dataset.skey;
- const tab = sec.dataset.tab || '';
- const peers = Array.from(document.querySelectorAll(`.settings-section[data-tab="${tab}"]`));
- const idx = Math.max(0, peers.indexOf(sec));
- sec.dataset.skey = `${tab}#${idx}`;
- return sec.dataset.skey;
- }
-
- function isOnlySection(sec) {
- return document.querySelectorAll(`.settings-section[data-tab="${sec.dataset.tab}"]`).length === 1;
- }
-
- // refreshSectionSummary fills the collapsed one-liner from the badges beside the
- // keys, so it can never disagree with what expanding shows. Other badges
- // (system health, backups) say something else and are not counted.
- function refreshSectionSummary(sec) {
- const el = sec.querySelector('[data-section-summary]');
- if (!el) return;
- // Subfinder's keys are grid cells (.timeout-field) instead of rows, and carry a second badge once used.
- const configured = sec.querySelectorAll('.settings-hint .badge-done, .timeout-field:has(.badge-done)').length;
- const missing = sec.querySelectorAll('.settings-hint .badge-failed').length;
- const next = [configured && `${configured} configured`, missing && `${missing} not set`].filter(Boolean).join(' · ');
- if (el.textContent !== next) el.textContent = next;
- }
-
- // enhanceSections turns the header of each .settings-section that has neighbours
- // into a disclosure button and wires its summary. Idempotent — renderSettings
- // may run more than once.
- function enhanceSections(root) {
- if (!root) return;
- root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
- const header = sec.querySelector('.settings-section-header');
- if (!header || header.dataset.enhanced === '1') return;
- header.dataset.enhanced = '1';
- // Sections with a second header ("Change My Password" under Users) keep it as
- // a plain sub-heading — only the first header is the disclosure toggle.
- sec.querySelectorAll('.settings-section-header').forEach((extra) => {
- if (extra !== header) extra.classList.add('settings-section-header-sub');
- });
- if (isOnlySection(sec)) return;
- const title = (header.textContent || '').trim();
- header.dataset.title = title;
- header.innerHTML = `<span class="settings-caret" aria-hidden="true"></span>`
- + `<span class="settings-section-title">${escValue(title)}</span>`
- + `<span class="settings-section-summary" data-section-summary></span>`
- + `${sec.dataset.advanced === '1' ? '<span class="settings-section-adv">advanced</span>' : ''}`;
- header.setAttribute('role', 'button');
- header.setAttribute('tabindex', '0');
- header.addEventListener('click', () => toggleSection(sec));
- header.addEventListener('keydown', (e) => {
- if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSection(sec); }
- });
- refreshSectionSummary(sec);
- });
- applySectionState();
- watchSectionContent(root);
- }
-
- // Async panels (accounts, AI providers, users, audit, health) fill their rows
- // after the first paint, so the summaries are refreshed whenever the pane
- // content changes. refreshSectionSummary only writes when the text differs,
- // so its own update cannot re-trigger this observer.
- let _sectionObserver = null;
- function watchSectionContent(root) {
- if (typeof MutationObserver !== 'function') return;
- const panes = root.querySelector('.settings-panes') || root;
- if (_sectionObserver) _sectionObserver.disconnect();
- // No setTimeout debounce here: a background tab throttles timers, so the
- // summary would never catch up. Updates only write when the text changes,
- // which makes this safe to run straight from the observer callback.
- _sectionObserver = new MutationObserver(() => {
- document.querySelectorAll('.settings-section[data-tab]').forEach(refreshSectionSummary);
- });
- _sectionObserver.observe(panes, { childList: true, subtree: true });
- }
-
- // applySectionState re-derives collapsed/advanced visibility from the two
- // switches. While searching, everything visible stays open.
- function applySectionState() {
- const root = document.getElementById('settings-container');
- if (!root) return;
- const searching = root.classList.contains('settings-searching');
- root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
- const key = sectionKeyOf(sec);
- const only = isOnlySection(sec);
- const collapsed = !searching && !only && !_openSections.has(key);
- sec.classList.toggle('is-collapsed', collapsed);
- const header = sec.querySelector('.settings-section-header');
- if (header && !only) header.setAttribute('aria-expanded', String(!collapsed));
- const hideAdvanced = sec.dataset.advanced === '1' && !_advancedOpen && !searching;
- sec.classList.toggle('is-advanced-hidden', hideAdvanced);
- });
- const btn = root.querySelector('#settings-advanced-toggle');
- if (btn) {
- btn.setAttribute('aria-pressed', String(_advancedOpen));
- btn.classList.toggle('active', _advancedOpen);
- }
- }
-
- function toggleSection(sec) {
- const key = sectionKeyOf(sec);
- if (_openSections.has(key)) _openSections.delete(key);
- else _openSections.add(key);
- persistOpenSections();
- applySectionState();
- }
-
- function toggleAdvanced() {
- _advancedOpen = !_advancedOpen;
- applySectionState();
- }
-
- function expandAllSections() {
- document.querySelectorAll('.settings-section[data-tab]').forEach((sec) => {
- _openSections.add(sectionKeyOf(sec));
- });
- persistOpenSections();
- applySectionState();
- }
-
- function collapseAllSections() {
- _openSections.clear();
- persistOpenSections();
- applySectionState();
  }
 
  // ── System health (Settings ▸ System) ─────────────────────────────────────
@@ -1532,138 +942,39 @@
  async function loadHealthPanel() {
  const host = document.getElementById('settings-health-panel');
  if (!host) return;
- host.innerHTML = '<div class="settings-hint" style="padding:12px">Checking system health…</div>';
- let h;
+ const cfg = window.state.config || {};
+ let h = {}, problem = '';
  try {
- h = await window.apiFetch('/api/health/detailed');
+ h = await window.apiFetch('/api/health/detailed') || {};
  } catch (e) {
- host.innerHTML = `<div class="settings-hint" style="padding:12px">Health check unavailable: ${escValue((e && e.message) || String(e))}</div>`;
- return;
+ problem = `Health check unavailable: ${(e && e.message) || String(e)}`;
  }
  const state = String(h.status || 'unknown');
- const badgeCls = state === 'healthy' ? 'badge-done' : state === 'degraded' ? 'badge-muted' : 'badge-failed';
- const row = (label, valueHtml, hint = '') => `
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">${label}</div>${hint ? `<div class="settings-hint">${hint}</div>` : ''}</div>
- <div class="settings-value">${valueHtml}</div>
- </div>`;
- const ok = (good, text) => `<span class="badge ${good ? 'badge-done' : 'badge-failed'}">${escValue(text)}</span>`;
- const diskFree = Number(h.disk_free_gb || 0);
- const diskTotal = Number(h.disk_total_gb || 0);
- const memPct = Number(h.memory_used_pct || 0);
  const warns = Array.isArray(h.warnings) ? h.warnings : [];
-
- host.innerHTML = `
- ${row('Overall', `<span class="badge ${badgeCls}">${escValue(state)}</span>`, warns.length ? escValue(warns.join('; ')) : 'All checks passing')}
- ${row('Database', ok(h.db_connected, h.db_connected ? 'connected' : 'unreachable'))}
- ${row('Disk free', `<span class="money-mono">${escValue(diskFree.toFixed(2))} GB</span>${diskTotal ? ` <span class="settings-hint">of ${escValue(diskTotal.toFixed(2))} GB</span>` : ''}`, diskFree > 0 && diskFree < 1 ? 'Below the 1 GB floor — the server alerts Discord' : '')}
- ${row('Memory used', `<span class="money-mono">${escValue(memPct.toFixed(1))}%</span>`, memPct > 90 ? 'Above 90% — the server alerts Discord' : '')}
- ${row('Uptime', `<span class="money-mono">${escValue(fmtUptimeShort(h.uptime_seconds))}</span>`)}
- ${row('Version', `<span class="money-mono">${escValue(h.version || '—')}</span>`, h.checked_at ? `checked ${escValue(h.checked_at)}` : '')}
- <div class="settings-item">
- <div class="settings-label"><div class="settings-hint">Sampled every 5 minutes. Alerts post to Discord at most once an hour.</div></div>
- <div class="settings-control"><button class="btn btn-ghost" type="button" onclick="window.SettingsPage.refreshHealth()">Re-check</button></div>
- </div>`;
+ const free = Number(h.disk_free_gb || 0), total = Number(h.disk_total_gb || 0), memory = Number(h.memory_used_pct || 0);
+ const fact = (label, value, bad) => `<div class="st-fact" data-row><span>${label}</span><b${bad ? ' class="is-bad"' : ''}>${escValue(value || '—')}</b></div>`;
+ host.innerHTML = card(row({
+ key: 'health', tile: icon('server'), name: 'Server', chips: chip(escValue(state), state === 'healthy' ? 'ok' : state === 'degraded' ? 'warn' : 'bad'),
+ about: escValue(problem || warns.join('; ') || 'All checks pass. Discord gets a message when the database, the disk or the memory is in trouble.'),
+ act: button('Check again', 'refreshHealth()'),
+ }) + `<div class="st-facts">${[
+ fact('Database', h.db_connected ? 'connected' : 'unreachable', !h.db_connected),
+ fact('Database type', cfg.db_type),
+ fact('Disk free', `${free.toFixed(1)}${total ? ` of ${total.toFixed(1)}` : ''} GB`, free < 1),
+ fact('Memory used', `${memory.toFixed(1)}%`, memory > 90),
+ fact('Uptime', fmtUptimeShort(h.uptime_seconds)),
+ fact('Checked', h.checked_at ? new Date(h.checked_at).toLocaleTimeString() : ''),
+ fact('Version', h.version || cfg.version),
+ fact('Mode', cfg.mode),
+ fact('Sign-in', cfg.auth_enabled ? 'required' : 'off, open to everyone', !cfg.auth_enabled),
+ fact('API', window.location.origin + '/api'),
+ fact('Health address', window.location.origin + '/health'),
+ ].join('')}</div>`);
  }
 
  function refreshHealth() { loadHealthPanel(); }
 
- // ── Unsaved-changes bar ───────────────────────────────────────────────────
- // Each row saves itself, which is easy to miss: you type in a field, switch
- // section, and the edit is silently gone. This tracks touched rows and offers
- // "Save all", which CLICKS each row's own Save button — the existing handler
- // and endpoint run, nothing is re-implemented here, so a row can never be
- // saved through the wrong call.
- function dirtyRows() {
- const root = document.getElementById('settings-container');
- return root ? Array.from(root.querySelectorAll('.settings-item.is-dirty')) : [];
- }
-
- function updateDirtyBar() {
- const bar = document.getElementById('settings-dirty-bar');
- if (!bar) return;
- const rows = dirtyRows();
- const savable = rows.filter((r) => r.querySelector('button.btn-primary')).length;
- bar.hidden = rows.length === 0;
- const label = bar.querySelector('#settings-dirty-count');
- if (label) {
- label.textContent = rows.length === 1 ? '1 unsaved change' : `${rows.length} unsaved changes`;
- }
- const note = bar.querySelector('#settings-dirty-note');
- if (note) {
- const manual = rows.length - savable;
- note.textContent = manual > 0
- ? `${manual} of them has no Save of its own — use the button in that row.`
- : '';
- }
- const btn = bar.querySelector('#settings-dirty-save');
- if (btn) btn.disabled = savable === 0;
- }
-
- async function saveAllDirty() {
- // Snapshot VALUES, not row elements: a successful save may re-render the
- // entire Settings DOM. Before each subsequent save, restore that row's values
- // into the newly rendered inputs and click the NEW row's Save button.
- const queue = dirtyRows()
- .filter((r) => r.querySelector('button.btn-primary'))
- .map((row) => Array.from(row.querySelectorAll('input[id], textarea[id]'))
- .filter((el) => !el.readOnly && el.type !== 'checkbox' && el.type !== 'radio')
- .map((el) => ({ id: el.id, value: el.value })));
- const btn = document.getElementById('settings-dirty-save');
- if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
- try {
- for (const fields of queue) {
- let anchor = null;
- fields.forEach((field) => {
- const input = document.getElementById(field.id);
- if (!input) return;
- input.value = field.value;
- if (!anchor) anchor = input;
- });
- const row = anchor && anchor.closest('.settings-item');
- const save = row && row.querySelector('button.btn-primary');
- if (!save) continue;
- save.click();
- // Handlers are async and several re-render the page; give each one a beat
- // so its request completes before the next row is restored and saved.
- await new Promise((resolve) => setTimeout(resolve, 450));
- }
- } finally {
- if (btn) { btn.disabled = false; btn.textContent = 'Save all'; }
- updateDirtyBar();
- }
- }
-
- function discardDirty() {
- dirtyRows().forEach((row) => {
- row.querySelectorAll('input, textarea').forEach((el) => {
- if (el.type !== 'checkbox' && el.type !== 'radio' && !el.readOnly) el.value = '';
- });
- row.classList.remove('is-dirty');
- });
- updateDirtyBar();
- }
-
- // Bound once on the container, so rows rendered later are covered too.
- function wireDirtyTracking() {
- const root = document.getElementById('settings-container');
- if (!root || root.dataset.dirtyWired === '1') return;
- root.dataset.dirtyWired = '1';
- root.addEventListener('input', (ev) => {
- const el = ev.target;
- if (!el || !el.tagName) return;
- if (el.id === 'settings-search') return;
- if (el.dataset && el.dataset.noDirty === '1') return; // action inputs, not stored settings
- if (!/^(INPUT|TEXTAREA)$/.test(el.tagName)) return;
- if (el.readOnly || el.type === 'checkbox' || el.type === 'radio') return;
- const row = el.closest('.settings-item');
- if (!row) return;
- row.classList.add('is-dirty');
- updateDirtyBar();
- });
- }
-
- // ── AI Providers tab ──────────────────────────────────────────────────────
+ // ── AI providers ──────────────────────────────────────────────────────────
  // Rendered from GET /api/ai/providers (admin-only). Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
@@ -1678,7 +989,7 @@
  renderAIProviders(host, data || {});
  renderHuntModels(host, data && data.hunt_models, data && data.hunt_opencode_go);
  } catch (e) {
- host.innerHTML = `<div class="settings-hint" style="padding:12px">Could not load AI providers: ${escValue(e.message || String(e))}</div>`;
+ host.innerHTML = card(note(`Could not load AI providers: ${escValue(e.message || String(e))}`));
  }
  }
 
@@ -1688,7 +999,7 @@
  const o = p.hunt_outage;
  if (!o) return '';
  const next = new Date(o.until) > new Date() ? `at ${new Date(o.until).toLocaleString()}` : 'with the next call';
- return `<span class="badge badge-failed" id="ai-out-${escValue(p.id)}" title="${escValue(`${o.reason}. Hunts try it again ${next}, or at once after a successful Test.`)}">${OUTAGES[o.kind] || OUTAGES.down}</span>`;
+ return `<span class="st-chip bad" id="ai-out-${escValue(p.id)}" title="${escValue(`${o.reason}. Hunts try it again ${next}, or at once after a successful Test.`)}">${OUTAGES[o.kind] || OUTAGES.down}</span>`;
  }
 
  // The saved keys of a provider: which one is in use, and why another one rests.
@@ -1708,62 +1019,49 @@
  // Admin-only providers (Claude Code on the admin's own plan) serve only AI
  // calls an admin starts, so they are never offered as active or fallback.
  const shared = list.filter((p) => !p.admin_only);
- const badge = (ok, yes, no) => ok ? `<span class="badge badge-done">${yes}</span>` : `<span class="badge badge-failed">${no}</span>`;
- const options = shared.map((p) => `<option value="${escValue(p.id)}" ${p.active ? 'selected' : ''}>${escValue(p.name)}${p.default_choice ? ' — default' : ''}${p.key_set ? '' : ' (no key)'}</option>`).join('');
- const active = list.find((p) => p.active) || {};
+ const options = shared.map((p) => `<option value="${escValue(p.id)}" ${p.active ? 'selected' : ''}>${escValue(p.name)}${p.key_set ? '' : ' (no key)'}</option>`).join('');
  const fallbackIds = String(data.fallback || '').split(',').filter(Boolean);
+ const nameOf = (id) => (list.find((p) => p.id === id) || { name: id }).name;
 
- // Compact layout: one grid row per provider (name+status | key | model |
- // actions), with the active-provider and fallback controls on two short rows.
  const rows = list.map((p) => {
  const id = escValue(p.id);
- const tags = [
- p.active ? '<span class="badge badge-done">active</span>' : '',
- p.admin_only ? '<span class="badge badge-running" title="Used only for AI you start yourself as an admin: reports and the agent chat. Members, MCP and background jobs keep the providers above.">admin only</span>' : '',
- p.fallback ? `<span class="badge badge-running">fb ${fallbackIds.indexOf(p.id) + 1}</span>` : '',
- badge(p.key_set, 'key', 'no key'),
+ const keys = p.admin_only || !Array.isArray(p.keys) ? 0 : p.keys.length;
+ return row({
+ key: `ai-${id}`, tile: escValue(p.name.slice(0, 1)), name: escValue(p.name),
+ chips: [
+ p.active ? chip('active', 'ok') : '',
+ p.fallback ? chip(`fallback ${fallbackIds.indexOf(p.id) + 1}`) : '',
+ p.admin_only ? chip('admin only') : '',
+ p.key_set ? (keys > 1 ? chip(`${keys} keys`) : '') : chip('no key'),
  outageTag(p),
- ].join(' ');
- return `
- <div class="ai-prov-row">
- <div class="ai-prov-name" title="${escValue(p.name)} — model ${escValue(p.model)}">
- <span>${escValue(p.name)}</span> ${tags}
- ${p.key_url ? `<a class="ai-prov-link" href="${escValue(p.key_url)}" target="_blank" rel="noopener noreferrer">${p.admin_only ? 'get token' : 'get key'}</a>` : ''}
- </div>
- <div class="ai-prov-keys">
- <div class="ai-prov-field">
- <input type="password" id="ai-key-${id}" value="" autocomplete="off" placeholder="${p.admin_only ? (p.key_set ? '•••• saved' : 'claude setup-token') : (p.key_set ? 'Add another key' : 'API key')}" class="form-control premium-input ai-prov-input">
- <button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">${p.admin_only ? 'Save' : 'Add'}</button>
- </div>
- ${aiKeyList(p)}
- </div>
- <div class="ai-prov-field">
- <input type="text" id="ai-model-${id}" list="ai-models-${id}" value="${escValue(p.model === p.default_model ? '' : p.model)}" placeholder="${escValue(p.default_model)}" class="form-control premium-input ai-prov-input">
+ ].join(' '),
+ about: `${escValue(p.model)}${p.admin_only ? '. Your own Claude plan, for AI you start yourself. Members, MCP and background jobs never use it.' : ''}`,
+ act: `<button class="btn btn-ghost btn-sm" type="button" data-ai-test="${id}">Test</button>`,
+ edit: fields(
+ `<div class="ai-prov-keys">${field({
+ id: `ai-key-${id}`, label: `${p.admin_only ? 'Token' : 'API key'}${p.key_url ? ` · ${link(escValue(p.key_url), p.admin_only ? 'get token' : 'get key')}` : ''}`,
+ type: 'password', hint: p.admin_only ? (p.key_set ? 'Saved, type to replace' : 'claude setup-token') : (p.key_set ? 'Add another key' : ''),
+ copy: p.key_env && !p.admin_only ? copyEnv(p.key_env, p.key_set) : '',
+ after: `<button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">${p.admin_only ? 'Save' : 'Add'}</button>`,
+ })}${aiKeyList(p)}</div>`,
+ `<div class="st-field"><label for="ai-model-${id}">Model</label><div class="st-in">
+ <input type="text" id="ai-model-${id}" list="ai-models-${id}" value="${escValue(p.model === p.default_model ? '' : p.model)}" placeholder="${escValue(p.default_model)}" autocomplete="off" class="form-control premium-input">
  <datalist id="ai-models-${id}"></datalist>
- ${p.lists_models ? `<button class="btn btn-secondary btn-sm" type="button" title="Load the provider's model list" data-ai-load-models="${id}">List</button>` : ''}
- <button class="btn btn-primary btn-sm" type="button" data-ai-save-model="${id}">Save</button>
- </div>
- <div class="ai-prov-actions"><button class="btn btn-secondary btn-sm" type="button" data-ai-test="${id}">Test</button></div>
- </div>`;
+ ${p.lists_models ? `<button class="btn btn-ghost btn-sm" type="button" title="Load the provider's model list" data-ai-load-models="${id}">List</button>` : ''}
+ <button class="btn btn-primary btn-sm" type="button" data-ai-save-model="${id}">Save</button></div></div>`),
+ });
  }).join('');
 
- host.innerHTML = `
- <div class="ai-prov-top">
- <label class="ai-prov-label">Active</label>
- <select id="ai-provider-select" class="form-control premium-input ai-prov-input">${options}</select>
- <button class="btn btn-primary btn-sm" type="button" data-ai-activate="1">Use</button>
- <button class="btn btn-secondary btn-sm" type="button" data-ai-test="${escValue(active.id || '')}">Test</button>
- ${data.available ? badge(true, 'key saved', '') : badge(false, '', 'no key')}
- </div>
- <div class="ai-prov-top">
- <label class="ai-prov-label" title="Provider IDs tried in order when the active provider fails. Empty = no fallback. Providers without a key are skipped.">Fallback</label>
- <input type="text" id="ai-fallback-input" value="${escValue(data.fallback || '')}" placeholder="${escValue(shared.filter((p) => !p.active).map((p) => p.id).slice(0, 2).join(',') || 'commandcode,opencode-go')}" autocomplete="off" class="form-control premium-input ai-prov-input">
- <button class="btn btn-primary btn-sm" type="button" data-ai-save-fallback="1">Save</button>
- <span class="ai-prov-hint">IDs: ${shared.map((p) => `<code>${escValue(p.id)}</code>`).join(' ')}</span>
- </div>
- <div class="ai-prov-head"><span>Provider</span><span>API key</span><span>Model (blank = default)</span><span></span></div>
- ${rows}
- <div class="ai-prov-hint" style="padding:6px 16px 10px">"key" only means a key is stored — press <em>Test</em> to check the provider accepts it. A provider can have several keys: when one is refused or reaches its limit, AutoAR goes on with the next at once.${list.some((p) => p.admin_only) ? ' <strong>Claude Code</strong> runs on your own Claude plan (token from <code>claude setup-token</code>), with no tools: it answers AI you start yourself as an admin first, then falls back to the active provider. Members, MCP and background jobs never use it.' : ''}</div>`;
+ draw(host, `${card(`${row({
+ key: 'ai-active', tile: icon('zap'), name: 'Active provider', chips: data.available ? '' : chip('no key', 'warn'), about: 'The AI agent, reports, CVE Radar and monitor suggestions.',
+ act: `<select id="ai-provider-select" aria-label="Active provider">${options}</select>`,
+ })}${row({
+ key: 'ai-fallback', tile: icon('link'), name: 'Fallback', chips: fallbackIds.length ? '' : chip('Off'), about: escValue(fallbackIds.map(nameOf).join(', then ')),
+ edit: fields(field({ id: 'ai-fallback-input', label: 'Provider IDs in the order to try', value: data.fallback || '', hint: shared.filter((p) => !p.active).map((p) => p.id).slice(0, 2).join(',') }))
+ + `<p class="st-note"><span>IDs: ${shared.map((p) => `<code>${escValue(p.id)}</code>`).join(' ')}</span>. Empty: no fallback. One without a key is left out.</p>`
+ + actions('<button class="btn btn-primary btn-sm" type="button" data-ai-save-fallback="1">Save</button>'),
+ })}`)}
+ ${group('Providers', card(rows), { about: 'With several keys AutoAR changes to the next when one is refused or at its limit.' })}`);
 
  host.querySelectorAll('[data-ai-save-key]').forEach((b) => b.addEventListener('click', () => saveAIKey(b.dataset.aiSaveKey, b)));
  host.querySelectorAll('[data-ai-remove-key]').forEach((b) => b.addEventListener('click', () => removeAIKey(b.dataset)));
@@ -1777,11 +1075,10 @@
  host.querySelectorAll('[data-ai-save-model]').forEach((b) => b.addEventListener('click', () => saveAIModel(b.dataset.aiSaveModel, b)));
  host.querySelectorAll('[data-ai-load-models]').forEach((b) => b.addEventListener('click', () => loadAIModels(b.dataset.aiLoadModels, b)));
  host.querySelectorAll('[data-ai-test]').forEach((b) => b.addEventListener('click', () => testAIProvider(b.dataset.aiTest, b)));
- const act = host.querySelector('[data-ai-activate]');
- if (act) act.addEventListener('click', () => activateAIProvider(act));
+ const active = host.querySelector('#ai-provider-select');
+ if (active) active.addEventListener('change', () => activateAIProvider(active));
  const fb = host.querySelector('[data-ai-save-fallback]');
  if (fb) fb.addEventListener('click', () => saveAIFallback(fb));
- attachCopyButtons();
  }
 
  // Models of the hunt engine's agents — appended under the provider rows.
@@ -1794,27 +1091,24 @@
  function renderHuntModels(host, models, goPlan) {
  const rows = (Array.isArray(models) ? models : []).filter((m) => HUNT_MODELS[m.field]);
  if (!rows.length) return;
- const section = document.createElement('div');
- section.id = 'ai-hunt-models';
- section.innerHTML = `
- <div class="settings-section-header" style="margin-top:18px"> Hunt models</div>
- <div class="settings-section-description">What the agents on the Hunts page run on. <code>claude-*</code> models use your Claude plan and answer only in hunts an admin started. Any other name runs DeepSeek V4.1 Flash on the first of OpenRouter, CommandCode, OpenCode and DeepSeek that has a working key; this also takes over while the Claude plan is at its limit. Each hunt shows the model that really answered.</div>
- ${rows.map((m) => `
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">${HUNT_MODELS[m.field][0]}</div><div class="settings-hint">${HUNT_MODELS[m.field][1]}</div></div>
- <div class="settings-control ai-prov-field">
- <input type="text" id="ai-${m.field}" aria-label="${HUNT_MODELS[m.field][0]}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input ai-prov-input">
- <button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>
- </div>
- </div>`).join('')}
- <div class="settings-item">
- <div class="settings-label"><div class="settings-title">Use my OpenCode Go plan</div><div class="settings-hint">The workers then ask the plan first, and the providers that bill every call only when it does not answer. OpenCode describes the plan as made for <a href="https://opencode.ai/docs/console/go" target="_blank" rel="noopener noreferrer">coding agents</a>, so this is your decision.</div></div>
- <div class="settings-control"><input type="checkbox" id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" ${goPlan ? 'checked' : ''}></div>
- </div>`;
- host.appendChild(section);
- const go = section.querySelector('#ai-hunt-opencode-go');
+ const part = document.createElement('div');
+ part.id = 'ai-hunt-models';
+ part.innerHTML = group('Hunt models', card(`${rows.map((m) => {
+ const [name, text] = HUNT_MODELS[m.field];
+ return row({
+ key: `ai-${m.field}`, name, about: text, chips: chip(escValue(m.model)),
+ edit: fields(`<div class="st-in"><input type="text" id="ai-${m.field}" aria-label="${name}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input"></div>`)
+ + actions(`<button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>`),
+ });
+ }).join('')}${row({
+ key: 'ai-go', name: 'Use my OpenCode Go plan', about: `The workers ask the plan first, and providers that bill every call only when it does not answer. OpenCode made it for ${link('https://opencode.ai/docs/console/go', 'coding agents')}, so this is your decision.`,
+ end: `<input type="checkbox" role="switch" class="st-switch" id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" ${goPlan ? 'checked' : ''}>`,
+ })}`), { about: '<code>claude-*</code> runs on your Claude plan, and only in hunts an admin started. Any other name runs DeepSeek V4.1 Flash on the first of OpenRouter, CommandCode, OpenCode and DeepSeek with a working key; so do all hunts while the Claude plan is at its limit.' });
+ host.appendChild(part);
+ restore();
+ const go = part.querySelector('#ai-hunt-opencode-go');
  if (go) go.addEventListener('change', () => saveHuntGoPlan(go));
- section.querySelectorAll('[data-hunt-model]').forEach((b) => b.addEventListener('click', () => saveHuntModel(b.dataset.huntModel, b)));
+ part.querySelectorAll('[data-hunt-model]').forEach((b) => b.addEventListener('click', () => saveHuntModel(b.dataset.huntModel, b)));
  }
 
  async function saveHuntModel(field, btn) {
@@ -1822,7 +1116,7 @@
  if (!input) return;
  const model = input.value.trim();
  try {
- await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }));
+ await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }, `ai-${field}`));
  window.showToast('success', 'Saved', `${HUNT_MODELS[field][0]}: ${model || 'default'}. New hunts use it within a minute.`);
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
@@ -1857,17 +1151,17 @@
  return w.length ? w.join('; ') : '';
  }
 
- async function saveAISetting(payload) {
+ async function saveAISetting(payload, inputId) {
  const res = await window.apiPost('/api/settings', payload);
  const refused = settingsRefused(res);
  if (refused) throw new Error(refused);
+ saved(inputId);
  await reloadAI();
  }
 
  async function reloadAI() {
  try { window.state.config = await window.apiFetch('/api/config'); } catch (_) { /* non-fatal */ }
  await loadAIProviders();
- updateDirtyBar(); // the rows are new, and none of them is marked as changed
  }
 
  async function saveAIKey(id, btn) {
@@ -1878,8 +1172,9 @@
  if (!key) { window.showToast('error', 'Empty key', 'Paste an API key before saving.'); return; }
  try {
  await withBusy(btn, 'Saving…', async () => {
- if (field) return saveAISetting({ [field]: key });
+ if (field) return saveAISetting({ [field]: key }, `ai-key-${id}`);
  await window.apiPost('/api/ai/keys', { provider: id, add: key });
+ typed.delete(`ai-key-${id}`); // the editor stays open: there can be another key to add
  await reloadAI();
  });
  window.showToast('success', 'Saved', field ? 'Token stored in the database.' : 'API key stored in the database.');
@@ -1905,20 +1200,20 @@
  if (!input || !field) return;
  const model = input.value.trim();
  try {
- await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }));
+ await withBusy(btn, 'Saving…', () => saveAISetting({ [field]: model }, `ai-model-${id}`));
  window.showToast('success', 'Saved', model ? `Model set to "${model}".` : 'Model reset to the default.');
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
  }
  }
 
- async function activateAIProvider(btn) {
- const sel = document.getElementById('ai-provider-select');
- if (!sel) return;
+ async function activateAIProvider(sel) {
+ sel.disabled = true;
  try {
- await withBusy(btn, 'Saving…', () => saveAISetting({ ai_provider: sel.value }));
+ await saveAISetting({ ai_provider: sel.value });
  window.showToast('success', 'Saved', 'Active AI provider updated.');
  } catch (e) {
+ await loadAIProviders(); // the list shows what is saved
  window.showToast('error', 'Save failed', e.message || String(e));
  }
  }
@@ -1928,7 +1223,7 @@
  if (!input) return;
  const value = input.value.trim();
  try {
- await withBusy(btn, 'Saving…', () => saveAISetting({ ai_fallback: value }));
+ await withBusy(btn, 'Saving…', () => saveAISetting({ ai_fallback: value }, 'ai-fallback-input'));
  window.showToast('success', 'Saved', value ? `Fallback order: ${value}.` : 'Fallback turned off.');
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
@@ -1981,7 +1276,6 @@
  const thInput = document.getElementById('nuclei-threads-input');
  const psInput = document.getElementById('parallel-scans-input');
  const btn = document.getElementById('timeout-save-btn');
- const note = document.getElementById('timeout-save-note');
  if (!scInput || !plInput || !zdInput || !nuInput || !buInput || !mcInput || !kaInput || !xsInput) return;
  const scVal = parseInt(scInput.value, 10);
  const plVal = parseInt(plInput.value, 10);
@@ -2025,12 +1319,12 @@
  });
  if (!res.ok) throw new Error('Failed to update timeout settings');
  window.showToast('success', 'Saved!', `${psInput ? `Parallel scans ${psVal} · ` : ''}Ceilings: scan ${scVal}h · pipeline ${plVal}h · Phases: ZD ${zdVal}s · Nuclei ${nuVal}s · Backup ${buVal}s · Misconfig ${mcVal}s · Katana ${kaVal}s · XSS ${xsVal}s · Threads ${thVal}`);
- if (note) note.textContent = `Saved at ${new Date().toLocaleTimeString()}`;
+ saved('timeout-save-btn');
  try { window.state.config = await window.apiFetch('/api/config'); } catch(_) {}
  } catch (e) {
  window.showToast('error', 'Error', e.message);
  }
- if (btn) { btn.disabled = false; btn.textContent = ' Save'; }
+ if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
  }
 
  async function saveWebhookField(field, inputId, label) {
@@ -2043,7 +1337,7 @@
  const res = await fetch('/api/settings', { method: 'POST', headers, body: JSON.stringify({ [field]: webhook }) });
  if (!res.ok) throw new Error('Failed to update webhook');
  window.showToast('success', 'Saved!', label + ' updated.');
- input.value = '';
+ saved(inputId);
  try { window.state.config = await window.apiFetch('/api/config'); renderSettings(); } catch(_) {}
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
@@ -2100,13 +1394,14 @@
  });
  if (!res.ok) throw new Error('Failed to update webhook');
  window.showToast('success', 'Saved!', 'Notification webhook updated.');
- try { window.state.config = await window.apiFetch('/api/config'); } catch(_) {}
+ saved('monitor-webhook-input');
+ try { window.state.config = await window.apiFetch('/api/config'); renderSettings(); } catch(_) {}
  } catch (e) {
  window.showToast('error', 'Error', e.message);
  }
  }
 
- // Save the Cloudflare R2 storage settings. Non-secret fields are always sent
+ // Save the Cloudflare R2 account the backups use. Non-secret fields are always sent
  // (set/clear); the two API keys are sent only when non-blank so a blank submit
  // keeps the stored secret. The server persists everything to the DB and reloads
  // the R2 client so the change applies without a redeploy.
@@ -2115,20 +1410,19 @@
  const payload = {
  use_r2: !!document.getElementById('r2-enabled-input')?.checked,
  r2_account_id: val('r2-account-id-input'),
- r2_bucket: val('r2-bucket-input'),
- r2_public_url: val('r2-public-url-input'),
  r2_access_key: val('r2-access-key-input'),
  r2_secret_key: val('r2-secret-key-input'),
  };
  try {
- await postSettings(payload, 'R2 storage settings saved.');
+ await postSettings(payload, 'Backup storage saved.', 'r2-account-id-input');
  } catch (e) {
  window.showToast('error', 'Error', e.message);
  }
  }
 
- // postSettings sends a partial settings body and reloads the config on success.
- async function postSettings(payload, successMsg) {
+ // postSettings sends a partial settings body; on success it closes the editor of the
+ // field and reloads the config.
+ async function postSettings(payload, successMsg, inputId) {
  const headers = await window.buildAuthHeaders({ 'Content-Type': 'application/json' });
  const res = await fetch('/api/settings', { method: 'POST', headers, body: JSON.stringify(payload) });
  const body = await res.json().catch(() => null);
@@ -2136,18 +1430,8 @@
  const refused = settingsRefused(body);
  if (refused) throw new Error(refused);
  window.showToast('success', 'Saved!', successMsg);
+ saved(inputId);
  try { window.state.config = await window.apiFetch('/api/config'); renderSettings(); } catch (_) {}
- }
-
- // Generic single-token save (Bugcrowd / Intigriti / YesWeHack). Empty = no change.
- async function savePlatformToken(field, inputId, label) {
- const input = document.getElementById(inputId);
- if (!input) return;
- const val = input.value.trim();
- if (!val) { window.showToast('info', 'No change', `Enter a ${label} value to set or replace it.`); return; }
- try {
- await postSettings({ [field]: val }, `${label} saved. Programs will refresh shortly.`);
- } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
  // Subfinder passive-source providers exposed in Settings. env must match the
@@ -2165,7 +1449,7 @@
  { env: 'INTELX_API_KEY', label: 'IntelX' },
  // IntelX keys are only valid on the instance that issued them; blank means the
  // free one (free.intelx.io). Paid accounts put their instance host here.
- { env: 'INTELX_HOST', label: 'IntelX host (blank = free.intelx.io)', single: true },
+ { env: 'INTELX_HOST', label: 'IntelX host', hint: 'Host of a paid account. Empty is free.intelx.io.', single: true },
  { env: 'URLSCAN_API_KEY', label: 'urlscan.io' },
  { env: 'WHOISXMLAPI_API_KEY', label: 'WhoisXML API' },
  { env: 'THREATBOOK_API_KEY', label: 'ThreatBook' },
@@ -2189,55 +1473,37 @@
  const working = all.filter((r) => r.health === 'working');
 
  const problemList = problems.length
- ? `<ul style="margin:6px 0 0 16px;padding:0;font-size:12px;">` +
+ ? `<ul>` +
  problems.map((r) => `<li><strong>${escValue(r.source)}</strong> — ${escValue(r.detail)}</li>`).join('') +
  `</ul>`
- : `<div style="font-size:12px;color:var(--text-muted);margin-top:6px;">No configured provider is failing.</div>`;
-
- const avail = providerHealth.available.length
- ? `<details style="margin-top:10px;">
- <summary style="cursor:pointer;font-size:12px;">${providerHealth.available.length} more source(s) subfinder supports but AutoAR has no field for</summary>
- <div style="font-size:12px;color:var(--text-muted);margin-top:6px;line-height:1.7;">
- ${providerHealth.available.map((a) => `<code>${a.source}</code>`).join(' ')}
- </div>
- </details>`
  : '';
 
- return `<div style="margin:14px 24px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;">
- <div style="font-size:12px;font-weight:600;">
- Provider health
- <span class="badge badge-done">${working.length} working</span>
- ${problems.length ? `<span class="badge badge-failed">${problems.length} need attention</span>` : ''}
- </div>
- <div style="font-size:11px;color:var(--text-muted);margin-top:4px;">
- Measured from what each source returned on real enumerations — not a live probe.
- A provider shows here only once a scan has used it.
- </div>
- ${problemList}
- ${avail}
- </div>`;
+ const avail = providerHealth.available.length
+ ? `<details><summary>${providerHealth.available.length} more sources of subfinder have no field here</summary>
+ ${providerHealth.available.map((a) => `<code>${a.source}</code>`).join(' ')}</details>`
+ : '';
+
+ return `<div class="st-note">In scans so far: ${working.length} working${problems.length ? `, ${problems.length} without results` : ''}.${problemList}${avail}</div>`;
  }
 
- // Append one list-provider's key without replacing its existing list (the "+").
+ // Append one list-provider's key without replacing its existing list.
  async function addSubfinderKey(env) {
  const el = document.getElementById('sf-' + env);
  const v = el ? el.value.trim() : '';
  if (!v) { window.showToast('info', 'Nothing to add', 'Enter a key first.'); return; }
  try {
- await postSettings({ subfinder_keys_append: { [env]: v } }, `Key added to ${env}.`);
- if (el) el.value = '';
+ await postSettings({ subfinder_keys_append: { [env]: v } }, `Key added to ${env}.`, 'sf-' + env);
  checkSubfinderEnvs([env]);
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
- // Replace a single-valued field (credential / username) — no append.
+ // Replace what is stored: a login or a host, or every key of a list.
  async function setSubfinderKey(env) {
  const el = document.getElementById('sf-' + env);
  const v = el ? el.value.trim() : '';
  if (!v) { window.showToast('info', 'Nothing to set', 'Enter a value first.'); return; }
  try {
- await postSettings({ subfinder_keys: { [env]: v } }, `${env} set.`);
- if (el) el.value = '';
+ await postSettings({ subfinder_keys: { [env]: v } }, `${env} set.`, 'sf-' + env);
  checkSubfinderEnvs([env]);
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
@@ -2249,28 +1515,8 @@
   const label = provider ? provider.label : env;
   if (!window.confirm(`Remove every stored ${label} key? Subfinder will stop using this provider until you add one.`)) return;
   try {
-  await postSettings({ subfinder_keys_clear: [env] }, `${label} keys removed.`);
+  await postSettings({ subfinder_keys_clear: [env] }, `${label} keys removed.`, 'sf-' + env);
   } catch (e) { window.showToast('error', 'Error', e.message); }
- }
-
- // Save every filled field: list fields append, single fields replace.
- async function saveSubfinderKeys() {
- const append = {}, replace = {};
- document.querySelectorAll('input[data-sf-env]').forEach((el) => {
- const v = el.value.trim();
- if (!v) return;
- const env = el.getAttribute('data-sf-env');
- if (el.getAttribute('data-sf-single') === '1') replace[env] = v; else append[env] = v;
- });
- const total = Object.keys(append).length + Object.keys(replace).length;
- if (total === 0) { window.showToast('info', 'No change', 'Fill at least one field.'); return; }
- const body = {};
- if (Object.keys(append).length) body.subfinder_keys_append = append;
- if (Object.keys(replace).length) body.subfinder_keys = replace;
- try {
- await postSettings(body, `${total} subfinder field(s) saved.`);
- checkSubfinderEnvs([...Object.keys(append), ...Object.keys(replace)]);
- } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
  // Live key check: runs subfinder's own source with each stored key against one
@@ -2298,38 +1544,33 @@
  await loadProviderHealth();
  }
 
-
- function saveBugcrowdToken() { return savePlatformToken('bc_token', 'bc-token-input', 'Bugcrowd token'); }
- function saveIntigritiToken() { return savePlatformToken('it_token', 'it-token-input', 'Intigriti token'); }
- function saveYWHToken() { return savePlatformToken('ywh_token', 'ywh-token-input', 'YesWeHack token'); }
  // ProjectDiscovery key list (Chaos + PDCP): the textarea replaces the list.
  async function savePDKeys() {
  const input = document.getElementById('pd-keys-input');
  if (!input) return;
  const val = input.value.trim();
  if (!val) { window.showToast('info', 'No change', 'Paste one or more ProjectDiscovery keys (comma-separated or one per line), or use Clear all.'); return; }
- try { await postSettings({ pd_keys: val }, 'ProjectDiscovery API keys saved.'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ try { await postSettings({ pd_keys: val }, 'ProjectDiscovery API keys saved.', 'pd-keys-input'); } catch (e) { window.showToast('error', 'Error', e.message); }
  }
  async function clearPDKeys() {
  if (!await window.uiConfirm('Remove every stored ProjectDiscovery API key? Chaos lookups and the nuclei template watch stop until you add one.')) return;
- try { await postSettings({ pd_keys: '' }, 'ProjectDiscovery API keys cleared.'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ try { await postSettings({ pd_keys: '' }, 'ProjectDiscovery API keys cleared.', 'pd-keys-input'); } catch (e) { window.showToast('error', 'Error', e.message); }
  }
  const PD_STATUS = {
- valid: ['badge-done', 'valid'], invalid: ['badge-failed', 'invalid'], rate_limited: ['badge-starting', 'rate limited'],
- unreachable: ['badge-failed', 'unreachable'], error: ['badge-failed', 'error'],
+ valid: ['ok', 'valid'], invalid: ['bad', 'invalid'], rate_limited: ['warn', 'rate limited'],
+ unreachable: ['bad', 'unreachable'], error: ['bad', 'error'],
  };
- async function testPDKeys() {
+ async function testPDKeys(btn) {
  const out = document.getElementById('pd-keys-test');
- const btn = document.getElementById('pd-keys-test-btn');
  if (btn) btn.disabled = true;
  if (out) out.textContent = 'Testing…';
  try {
  const r = await window.apiPost('/api/settings/pd-keys/test', {});
  const rows = (r.keys || []).map((k) => {
  const [cls, label] = PD_STATUS[k.status] || PD_STATUS.error;
- return `<div class="pd-key-row"><code>${escValue(k.key)}</code> <span class="badge ${cls}">${escValue(label)}${k.code ? ' ' + (Number(k.code) || 0) : ''}</span>${k.error ? ` <span style="color:var(--text-muted)">${escValue(k.error)}</span>` : ''}</div>`;
+ return `<div><code>${escValue(k.key)}</code> ${chip(escValue(label) + (k.code ? ' ' + (Number(k.code) || 0) : ''), cls)} ${escValue(k.error || '')}</div>`;
  });
- if (out) out.innerHTML = `<div style="font-size:12px;margin-bottom:4px">${(Number(r.valid) || 0)} of ${(Number(r.total) || 0)} key${(Number(r.total) || 0) === 1 ? '' : 's'} valid</div>${rows.join('')}`;
+ if (out) out.innerHTML = `${(Number(r.valid) || 0)} of ${(Number(r.total) || 0)} key${(Number(r.total) || 0) === 1 ? '' : 's'} valid${rows.join('')}`;
  } catch (e) {
  if (out) out.textContent = '';
  window.showToast('error', 'Key test failed', e.message || String(e));
@@ -2342,7 +1583,7 @@
  if (keyInput && keyInput.value.trim()) body.binance_key = keyInput.value.trim();
  if (secretInput && secretInput.value.trim()) body.binance_secret = secretInput.value.trim();
  if (!Object.keys(body).length) { window.showToast('info', 'No change', 'Enter at least one value.'); return; }
- try { await postSettings(body, 'Binance API keys saved.'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ try { await postSettings(body, 'Binance API keys saved.', 'binance-key-input'); } catch (e) { window.showToast('error', 'Error', e.message); }
  }
  async function saveBybitKeys() {
  const keyInput = document.getElementById('bybit-key-input');
@@ -2351,7 +1592,7 @@
  if (keyInput && keyInput.value.trim()) body.bybit_key = keyInput.value.trim();
  if (secretInput && secretInput.value.trim()) body.bybit_secret = secretInput.value.trim();
  if (!Object.keys(body).length) { window.showToast('info', 'No change', 'Enter at least one value.'); return; }
- try { await postSettings(body, 'Bybit API keys saved.'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ try { await postSettings(body, 'Bybit API keys saved.', 'bybit-key-input'); } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
  // Docker Hub account for the docker exposure scan. The username is sent as
@@ -2362,7 +1603,7 @@
  const body = { dockerhub_username: u ? u.value.trim() : '' };
  const token = t ? t.value.trim() : '';
  if (token) body.dockerhub_token = token;
- try { await postSettings(body, 'Docker Hub account saved.'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ try { await postSettings(body, 'Docker Hub account saved.', 'dockerhub-token-input'); } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
  // Shodan multi-key list — the whole textarea replaces the stored list
@@ -2373,31 +1614,14 @@
  const val = input.value.trim();
  if (!val) { window.showToast('info', 'No change', 'Paste one or more Shodan keys (comma-separated or one per line), or use Clear all.'); return; }
  try {
- await postSettings({ shodan_keys: val }, 'Shodan API keys saved.');
+ await postSettings({ shodan_keys: val }, 'Shodan API keys saved.', 'shodan-keys-input');
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
  async function clearShodanKeys() {
  if (!await window.uiConfirm('Remove all stored Shodan API keys?')) return;
  try {
- await postSettings({ shodan_keys: '' }, 'Shodan API keys cleared.');
- } catch (e) { window.showToast('error', 'Error', e.message); }
- }
-
- async function saveH1Creds() {
- const u = document.getElementById('h1-username-input');
- const t = document.getElementById('h1-token-input');
- const username = u ? u.value.trim() : '';
- const token = t ? t.value.trim() : '';
- if (!username && !token) { window.showToast('info', 'No change', 'Enter a HackerOne username and/or token.'); return; }
- // Empty = keep current (the username is no longer pre-filled, so a blank field
- // must NOT clear it — only send when the user typed something).
- const body = {};
- if (username) body.h1_username = username;
- if (token) body.h1_token = token;
- try {
- await postSettings(body, 'HackerOne credentials saved. Programs will refresh shortly.');
- if (t) t.value = '';
+ await postSettings({ shodan_keys: '' }, 'Shodan API keys cleared.', 'shodan-keys-input');
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
@@ -2406,8 +1630,7 @@
  const val = el ? el.value.trim() : '';
  if (!val) { window.showToast('info', 'No change', 'Enter your hunter ID.'); return; }
  try {
- await postSettings({ bb_hunter_id: val }, 'Hunter ID saved — outgoing requests will include X-Bug-Bounty-Hunter: ' + val);
- el.value = '';
+ await postSettings({ bb_hunter_id: val }, 'Hunter ID saved — outgoing requests will include X-Bug-Bounty-Hunter: ' + val, 'bb-hunter-id-input');
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
@@ -2423,68 +1646,42 @@
  const proxies = await res.json();
  renderProxyPool(panel, proxies);
  } catch (e) {
- panel.innerHTML = `<div style="color:var(--accent-red);padding:8px;">Failed to load proxies: ${escValue(e.message)}</div>`;
+ panel.innerHTML = card(note(`Failed to load proxies: ${escValue(e.message)}`));
  }
  }
 
  function renderProxyPool(panel, proxies) {
- const statusBadge = (s) => {
- const cls = s === 'healthy' ? 'badge-done' : s === 'dead' ? 'badge-failed' : 'badge-pending';
- return `<span class="badge ${cls}">${escValue(s)}</span>`;
- };
  const ago = (ts) => {
- if (!ts) return 'never';
+ if (!ts) return 'never checked';
  const d = Math.floor((Date.now() / 1000 - ts) / 60);
- if (d < 1) return 'just now';
- if (d < 60) return d + 'm ago';
- return Math.floor(d / 60) + 'h ago';
+ if (d < 1) return 'checked just now';
+ return `checked ${d < 60 ? d + 'm' : Math.floor(d / 60) + 'h'} ago`;
  };
- let html = `<div style="display:flex;gap:8px;margin-bottom:12px;">
- <button class="btn btn-primary" onclick="window.SettingsPage.showProxyForm()">Add Proxy</button>
- </div>`;
- html += `<div id="proxy-form-slot"></div>`;
- if (proxies.length === 0) {
- html += `<div style="color:var(--text-muted);font-size:13px;padding:8px 0;">No proxies configured. Add a SOCKS5 or HTTP proxy to route scan traffic.</div>`;
- } else {
- html += `<table class="data-table" style="width:100%;font-size:13px;"><thead><tr>
- <th>Label</th><th>URL</th><th>Region</th><th>Status</th><th>Latency</th><th>Checked</th><th>Enabled</th><th></th>
- </tr></thead><tbody>`;
- for (const p of proxies) {
- html += `<tr>
- <td>${escValue(p.label || '—')}</td>
- <td style="font-family:var(--font-mono);font-size:12px;">${escValue(p.url)}</td>
- <td>${escValue(p.region || '—')}</td>
- <td>${statusBadge(p.status)}</td>
- <td>${p.latency_ms ? p.latency_ms + 'ms' : '—'}</td>
- <td>${ago(p.last_check)}</td>
- <td>${p.enabled ? 'On' : 'Off'}</td>
- <td style="white-space:nowrap;">
- <button class="btn btn-ghost" style="font-size:11px;" onclick="window.SettingsPage.testProxyItem('${p.id}', this)">Test</button>
- <button class="btn btn-ghost" style="font-size:11px;" onclick="window.SettingsPage.editProxyItem('${p.id}')">Edit</button>
- <button class="btn btn-ghost" style="font-size:11px;color:var(--accent-red);" onclick="window.SettingsPage.deleteProxyItem('${p.id}')">Del</button>
- </td></tr>`;
- }
- html += '</tbody></table>';
- }
- panel.innerHTML = html;
+ panel.innerHTML = card(`<div id="proxy-form-slot"></div>${proxies.map((p) => row({
+ key: `proxy-${escValue(p.id)}`, tile: icon('globe'), name: escValue(p.label || p.url),
+ chips: chip(escValue(p.status), p.status === 'healthy' ? 'ok' : p.status === 'dead' ? 'bad' : '') + (p.enabled ? '' : chip('Off')),
+ about: [`<code>${escValue(p.url)}</code>`, escValue(p.region), p.latency_ms ? `${Number(p.latency_ms)} ms` : '', ago(p.last_check)].filter(Boolean).join(' · '),
+ act: button('Test', `testProxyItem('${p.id}', this)`) + button('Edit', `editProxyItem('${p.id}')`) + button('Delete', `deleteProxyItem('${p.id}')`, 'btn-ghost is-danger'),
+ })).join('') || note('None: scans go out from the address of this server.')}`);
  }
 
+ // The one form for a new proxy and for a saved one, at the top of the list.
  function showProxyForm(editData) {
  const slot = document.getElementById('proxy-form-slot');
  if (!slot) return;
  _proxyEditId = editData ? editData.id : null;
- slot.innerHTML = `<div style="background:var(--bg-secondary);border-radius:8px;padding:12px;margin-bottom:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px;">
- <div><label style="font-size:11px;color:var(--text-muted);">Label</label><input type="text" id="proxy-label" class="form-control premium-input" value="${escValue(editData?.label || '')}" placeholder="US residential"></div>
- <div><label style="font-size:11px;color:var(--text-muted);">Region</label><input type="text" id="proxy-region" class="form-control premium-input" value="${escValue(editData?.region || '')}" placeholder="us, eu, asia…"></div>
- <div style="grid-column:1/-1;"><label style="font-size:11px;color:var(--text-muted);">Proxy URL</label><input type="text" id="proxy-url" class="form-control premium-input" value="${escValue(editData?.url || '')}" placeholder="socks5://user:pass@host:port or http://host:port"></div>
- <div style="display:flex;align-items:center;gap:8px;">
- <label style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:6px;"><input type="checkbox" id="proxy-enabled" ${editData?.enabled !== false ? 'checked' : ''}> Enabled</label>
- </div>
- <div style="display:flex;gap:8px;justify-content:flex-end;">
- <button class="btn btn-ghost" onclick="document.getElementById('proxy-form-slot').innerHTML='';">Cancel</button>
- <button class="btn btn-primary" onclick="window.SettingsPage.saveProxyForm()">${_proxyEditId ? 'Update' : 'Add'}</button>
- </div>
- </div>`;
+ slot.innerHTML = `<div class="st-edit">${fields(
+ field({ id: 'proxy-url', label: 'Address', value: editData?.url || '', hint: 'socks5://user:pass@host:port' }),
+ field({ id: 'proxy-label', label: 'Name', value: editData?.label || '', hint: 'US residential' }),
+ field({ id: 'proxy-region', label: 'Region', value: editData?.region || '', hint: 'us, eu, asia…' }))
+ }${checkBox('proxy-enabled', 'Use it for scans', editData?.enabled !== false)
+ }${actions(saveButton('saveProxyForm()'), button('Close', 'closeProxyForm()'))}</div>`;
+ document.getElementById('proxy-url')?.focus();
+ }
+
+ function closeProxyForm() {
+ const slot = document.getElementById('proxy-form-slot');
+ if (slot) slot.innerHTML = '';
  }
 
  async function saveProxyForm() {
@@ -2546,16 +1743,11 @@
  if (n) body.ha_include_native = n.checked; // bool always sent so the toggle persists
  if (!token && !n) { window.showToast('info', 'No change', 'Enter a HackAdvisor token.'); return; }
  try {
- await postSettings(body, 'HackAdvisor saved — external targets will load on the next Programs refresh.');
- if (t) t.value = '';
+ await postSettings(body, 'HackAdvisor saved — external targets will load on the next Programs refresh.', 'ha-token-input');
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
  // ── Dashboard users (multi-user auth) ─────────────────────────────────────
- // The Users tab: current identity + change-own-password (everyone) and the
- // admin-only user manager (list / add / role / disable / reset / delete).
- // Non-admins reach Settings only for this tab, so every other tab is removed
- // from the DOM for them.
  async function loadUsersPanel() {
  let me = null;
  try { me = await window.apiFetch('/api/auth/me'); } catch (e) { /* not signed in / no auth */ }
@@ -2563,13 +1755,12 @@
  me = me || window.state._me || { username: '', role: 'member', is_admin: false, auth_enforced: true };
  window.state._me = me;
 
- if (!me.is_admin) restrictSettingsToUsersTab();
+ if (me.role !== 'admin') { renderSettings(); return; } // the account became a member's while the page was open
 
  const label = document.getElementById('settings-me-label');
  if (label) {
  if (me.username) {
- const badge = me.role === 'admin' ? 'badge-done' : 'badge-neutral';
- label.innerHTML = `Signed in as <strong>${escValue(me.username)}</strong> <span class="badge ${badge}">${escValue(me.role || 'user')}</span>`;
+ label.innerHTML = `Signed in as <strong>${escValue(me.username)}</strong>, ${escValue(me.role || 'user')}.`;
  } else {
  label.textContent = me.auth_enforced ? '' : 'Authentication is disabled — set DASHBOARD_USER / DASHBOARD_PASSWORD, or add users below to require login.';
  }
@@ -2577,30 +1768,16 @@
 
  const host = document.getElementById('settings-users-manager');
  if (!host) return;
- if (!me.is_admin) {
- host.innerHTML = `<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">Only admins can manage users. Ask an administrator to create or change accounts. You can still change your own password below.</div>`;
- return;
- }
  let users = [];
  try {
  const data = await window.apiFetch('/api/users');
  users = data.users || [];
  } catch (e) {
- host.innerHTML = `<div class="settings-loose" style="color:var(--accent-amber);font-size:13px;">Failed to load users: ${escValue(e.message || String(e))}</div>`;
+ host.innerHTML = card(note(`Failed to load users: ${escValue(e.message || String(e))}`));
  return;
  }
  window.state._users = users;
  renderUsersManager(host, users, me);
- }
-
- // Non-admin view of Settings: drop every tab/section except Users (their
- // content is admin data and the server 403s it anyway) and select Users.
- function restrictSettingsToUsersTab() {
- const root = document.getElementById('settings-container');
- if (!root) return;
- root.querySelectorAll('.settings-tab').forEach((b) => { if (b.dataset.tab !== 'users') b.remove(); });
- root.querySelectorAll('.settings-section[data-tab]').forEach((sec) => { if (sec.dataset.tab !== 'users') sec.remove(); });
- settingsTab('users');
  }
 
  function userNameById(id) {
@@ -2612,44 +1789,25 @@
  // wired with addEventListener — a username never lands inside an inline JS
  // handler (HTML-escaping alone doesn't make that safe).
  function renderUsersManager(host, users, me) {
- const rows = (users || []).map((u) => {
- const id = Number(u.id) || 0;
- const isSelf = me && u.username === me.username;
- const last = u.last_login_at ? new Date(u.last_login_at).toLocaleString() : 'never';
- return `
- <div class="settings-item">
- <div class="settings-label">
- <div class="settings-title">${escValue(u.username)}${isSelf ? ' <span class="badge badge-neutral">you</span>' : ''}${u.disabled ? ' <span class="badge badge-failed">disabled</span>' : ''}</div>
- <div class="settings-hint">last login: ${escValue(last)}</div>
- </div>
- <div class="settings-control" style="flex-wrap:wrap;gap:6px;">
- <select class="form-control premium-input" data-user-action="role" data-user-id="${id}">
- <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>admin</option>
- <option value="member" ${u.role === 'member' || u.role === 'viewer' ? 'selected' : ''}>member</option>
- </select>
- <button class="btn btn-secondary" data-user-action="toggle" data-user-id="${id}" data-user-disabled="${u.disabled ? '1' : '0'}">${u.disabled ? 'Enable' : 'Disable'}</button>
- <button class="btn btn-secondary" data-user-action="reset" data-user-id="${id}">Reset password</button>
- <button class="btn btn-secondary" style="color:#e5484d" data-user-action="delete" data-user-id="${id}">Delete</button>
- </div>
- </div>`;
- }).join('');
-
  // With no users yet the first account must be an admin (the server forces it).
  const noUsers = !(users || []).length;
- host.innerHTML = `
- ${rows || '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">No users yet — the first user is created as an admin and turns on login.</div>'}
- <div class="settings-item" style="margin-top:10px;border-top:1px solid var(--border);padding-top:12px;">
- <div class="settings-label"><div class="settings-title">Add user</div><div class="settings-hint">Username: letters, digits, . _ @ - (max 64). Password: 8–72 characters.</div></div>
- <div class="settings-control" style="flex-wrap:wrap;gap:6px;">
- <input id="newuser-name" class="form-control premium-input" placeholder="username" maxlength="64">
- <input id="newuser-pass" type="password" class="form-control premium-input" placeholder="password">
- <select id="newuser-role" class="form-control premium-input">
- <option value="member" ${noUsers ? '' : 'selected'}>member</option>
- <option value="admin" ${noUsers ? 'selected' : ''}>admin</option>
- </select>
- <button class="btn btn-primary" data-user-action="add">Add</button>
- </div>
- </div>`;
+ const roles = (role) => `<option value="member" ${role === 'admin' ? '' : 'selected'}>member</option><option value="admin" ${role === 'admin' ? 'selected' : ''}>admin</option>`;
+ draw(host, card(`${editor('newuser', fields(
+ field({ id: 'newuser-name', label: 'Username', hint: 'letters, digits, . _ @ -' }),
+ field({ id: 'newuser-pass', label: 'Password, 8 to 72 characters', type: 'password', auto: 'new-password' }),
+ `<div class="st-field"><label for="newuser-role">Role</label><div class="st-in"><select id="newuser-role">${roles(noUsers ? 'admin' : 'member')}</select></div></div>`)
+ + actions('<button type="button" class="btn btn-primary btn-sm" data-user-action="add">Save</button>'))}${(users || []).map((u) => {
+ const id = Number(u.id) || 0;
+ const last = u.last_login_at ? new Date(u.last_login_at).toLocaleString() : 'never';
+ const act = (action, text, cls = '') => `<button type="button" class="btn btn-ghost btn-sm ${cls}" data-user-action="${action}" data-user-id="${id}" data-user-disabled="${u.disabled ? '1' : '0'}">${text}</button>`;
+ return row({
+ key: `user-${id}`, tile: icon('user'), name: escValue(u.username),
+ chips: (me && u.username === me.username ? chip('you') : '') + (u.disabled ? chip('disabled', 'warn') : ''),
+ about: `Last sign-in: ${escValue(last)}`,
+ act: `<select aria-label="Role of ${escValue(u.username)}" data-user-action="role" data-user-id="${id}">${roles(u.role)}</select>`,
+ edit: actions(act('reset', 'Reset password'), act('toggle', u.disabled ? 'Enable' : 'Disable'), act('delete', 'Delete', 'is-danger')),
+ });
+ }).join('') || note('Nobody yet. The first user becomes an admin and turns on sign-in.')}`));
 
  host.querySelectorAll('[data-user-action]').forEach((el) => {
  const action = el.dataset.userAction;
@@ -2672,8 +1830,9 @@
  try {
  const created = await window.apiPost('/api/users', { username: name, password: pass, role });
  const finalRole = (created && created.role) || role;
- const note = created && created.role_forced ? ' (made admin — there was no other admin)' : '';
- window.showToast('success', 'User created', `${name} added as ${finalRole}${note}.`);
+ const forced = created && created.role_forced ? ' (made admin — there was no other admin)' : '';
+ window.showToast('success', 'User created', `${name} added as ${finalRole}${forced}.`);
+ saved('newuser-name');
  loadUsersPanel();
  } catch (e) { window.showToast('error', 'Create failed', e.message || String(e)); }
  }
@@ -2731,8 +1890,8 @@
  } else {
  window.showToast('success', 'Password changed', 'Sign in again with your new password.');
  }
- const o = document.getElementById('chpw-old'); if (o) o.value = '';
- const n = document.getElementById('chpw-new'); if (n) n.value = '';
+ for (const id of ['chpw-old', 'chpw-new']) { const el = document.getElementById(id); if (el) el.value = ''; }
+ saved('chpw-old');
  } catch (e) { window.showToast('error', 'Change failed', e.message || String(e)); }
  }
 
@@ -2760,7 +1919,7 @@
  try { me = await window.apiFetch('/api/auth/me'); window.state._me = me; } catch (e) { me = null; }
  }
  if (!me || !me.is_admin) {
- host.innerHTML = '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">The activity log is visible to admins only.</div>';
+ host.innerHTML = card(note('The activity log is visible to admins only.'));
  return;
  }
  let events = [];
@@ -2768,11 +1927,11 @@
  const data = await window.apiFetch('/api/audit?limit=200');
  events = data.events || [];
  } catch (e) {
- host.innerHTML = `<div class="settings-loose" style="color:var(--accent-amber);font-size:13px;">Failed to load activity: ${escValue(e.message || String(e))}</div>`;
+ host.innerHTML = card(note(`Failed to load activity: ${escValue(e.message || String(e))}`));
  return;
  }
  if (!events.length) {
- host.innerHTML = '<div class="settings-loose" style="color:var(--text-secondary);font-size:13px;">No activity recorded yet.</div>';
+ host.innerHTML = card(note('No activity recorded yet.'));
  return;
  }
  const rows = events.map((ev) => {
@@ -2780,33 +1939,22 @@
  const action = AUDIT_ACTION_LABELS[ev.action] || ev.action;
  const failed = ev.action === 'auth.login_failed';
  const detail = [ev.target, ev.detail].filter(Boolean).map(escValue).join(' — ');
- return `<tr>
- <td style="font-size:11px;color:var(--text-muted);white-space:nowrap">${escValue(when)}</td>
- <td style="font-size:12px;font-weight:600">${escValue(ev.actor || '—')}</td>
- <td style="font-size:12px;${failed ? 'color:var(--accent-red)' : ''}">${escValue(action)}</td>
- <td style="font-size:12px;color:var(--text-secondary)">${detail || ''}</td>
- <td style="font-size:11px;font-family:'JetBrains Mono',monospace;color:var(--text-muted)">${escValue(ev.ip || '')}</td>
- </tr>`;
+ return `<tr><td>${escValue(when)}</td><td><b>${escValue(ev.actor || '—')}</b></td><td${failed ? ' class="is-bad"' : ''}>${escValue(action)}</td><td>${detail || ''}</td><td>${escValue(ev.ip || '')}</td></tr>`;
  }).join('');
- host.innerHTML = `
- <div style="overflow-x:auto">
- <table class="data-table" style="width:100%">
- <thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead>
- <tbody>${rows}</tbody>
- </table>
- </div>
- <div class="settings-loose" style="font-size:11px;color:var(--text-muted)">Showing the ${events.length} most recent events.</div>`;
+ host.innerHTML = `${card(`<table class="st-log"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Detail</th><th>IP</th></tr></thead><tbody>${rows}</tbody></table>`)}
+ ${note(`The last ${events.length} events.`)}`;
  }
 
  window.SettingsPage = {
+ // What the card of the backups (pages/backup-ui.js) is made of.
+ parts: { row, field, fields, checkBox, chip, actions, draw, saved },
+ clearSessionState,
  loadConfig,
  loadProviderHealth,
  renderSettings,
  settingsTab,
  loadSettingsAccounts,
  addAccount,
- editAccount,
- cancelEditAccount,
  saveEditAccount,
  toggleAccount,
  setAccountMoneyShare,
@@ -2823,14 +1971,11 @@
  saveTimeoutSettings,
  saveWebhookSettings,
  saveR2Settings,
- saveH1Creds,
- saveBugcrowdToken,
- saveIntigritiToken,
- saveYWHToken,
  saveBBHunterID,
  loadProxyPool,
  showProxyForm,
  saveProxyForm,
+ closeProxyForm,
  editProxyItem,
  deleteProxyItem,
  testProxyItem,
@@ -2847,7 +1992,6 @@
  saveShodanKeys,
  saveDockerHub,
  clearShodanKeys,
- saveSubfinderKeys,
  addSubfinderKey,
  setSubfinderKey,
  clearSubfinderKey,
@@ -2861,12 +2005,7 @@
  changeMyPassword,
  loadAuditLog,
  settingsSearch,
- expandAllSections,
- collapseAllSections,
- toggleAdvanced,
  refreshHealth,
- saveAllDirty,
- discardDirty,
  // The MCP handlers are declared below; function declarations hoist, so listing
  // them here is what actually puts them on window.SettingsPage. They were left
  // outside the IIFE and unexported, which made the Rotate button a no-op.
@@ -2877,19 +2016,16 @@
  createMCPMember,
  revokeMCPMember,
  copyMCPMemberToken,
- loadConnectors,
- saveConnector,
- testConnectorForm,
- closeConnectorForm,
- deleteConnector,
  loadGmail,
  gmailCard,
  connectGmail,
+ connectGmailPassword,
+ downloadBrowserLink,
  disconnectGmail,
  copyGmailRedirect,
  };
 
- // ── MCP Server tab (admin-only) ──────────────────────────────────────────
+ // ── MCP server (admin-only) ──────────────────────────────────────────────
  async function loadMCPStatus() {
  const line = document.getElementById('mcp-status-line');
  if (!line) return;
@@ -2898,7 +2034,9 @@
  try {
  const st = await window.apiFetch('/api/mcp/status');
  const last = st.last_used && st.last_used !== '1970-01-01T00:00:00Z' ? new Date(st.last_used).toLocaleString() : 'never';
- line.innerHTML = 'Endpoint: <b>POST /mcp</b> · tools: <b>' + st.tools + '</b> · token: <b>' + (st.enabled ? 'active' : 'none') + '</b> · last used: <b>' + last + '</b>' + (st.member_tools != null ? ' · member tokens: <b>' + st.member_tokens + '</b> (' + st.member_tools + ' tools)' : '');
+ line.textContent = `${st.tools} tools${st.member_tools != null ? `, ${st.member_tools} of them with a member token` : ''}. Last used: ${last}.`;
+ const state = document.getElementById('mcp-status-chip');
+ if (state) state.innerHTML = st.enabled ? chip('Active', 'ok') : chip('None');
  loadMCPMembers();
  } catch (e) {
  line.textContent = 'status unavailable: ' + e.message;
@@ -2912,8 +2050,7 @@
  try {
  const r = await window.apiPost('/api/mcp/rotate-token', {});
  out.value = r.token || '';
- const copyBtn = document.getElementById('mcp-token-copy');
- if (copyBtn) copyBtn.disabled = !r.token;
+ document.getElementById('mcp-token-new').hidden = false;
  out.focus();
  out.select(); // so ⌘C works straight away, not only the Copy button
  window.showToast('success', 'Rotated', 'New token issued — copy it now, it is shown only here');
@@ -2924,8 +2061,7 @@
  }
 
  // Copies what is in the box — the token just issued. There is deliberately no
- // way to read an existing token back out of the server, so this is client-side
- // only and does nothing until a rotation has filled the field.
+ // way to read an existing token back out of the server.
  async function copyMCPToken() {
  const out = document.getElementById('mcp-token-out');
  const token = out && out.value.trim();
@@ -2952,12 +2088,11 @@
  if (!box) return;
  try {
  const r = await window.apiFetch('/api/mcp/member-tokens');
- const rows = (r.tokens || []).map(m =>
- '<tr><td>' + escValue(m.label) + '</td><td>' + escValue(mcpWhen(m.created)) + (m.created_by ? ' · ' + escValue(m.created_by) : '') + '</td><td>' + escValue(mcpWhen(m.last_used)) +
- '</td><td style="text-align:right"><button class="btn btn-ghost btn-sm" data-mcp-revoke="' + escValue(m.id) + '">Revoke</button></td></tr>').join('');
- box.innerHTML = rows
- ? '<table class="table" style="width:100%;font-size:12px"><thead><tr><th>Label</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
- : '<span style="color:var(--text-muted);font-size:12px">No member tokens.</span>';
+ box.innerHTML = (r.tokens || []).map((m) => row({
+ key: `mcp-${escValue(m.id)}`, tile: icon('key'), name: escValue(m.label),
+ about: escValue(`Last used: ${mcpWhen(m.last_used)}. Created ${mcpWhen(m.created)}${m.created_by ? ' by ' + m.created_by : ''}.`),
+ act: `<button type="button" class="btn btn-ghost btn-sm is-danger" data-mcp-revoke="${escValue(m.id)}">Revoke</button>`,
+ })).join('') || note('None yet.');
  box.querySelectorAll('[data-mcp-revoke]').forEach(b => b.addEventListener('click', () => revokeMCPMember(b.getAttribute('data-mcp-revoke'))));
  } catch (e) {
  box.textContent = 'member tokens unavailable: ' + e.message;
@@ -2978,6 +2113,7 @@
  if (wrap) wrap.hidden = false;
  if (out) { out.value = r.token || ''; out.focus(); out.select(); }
  if (input) input.value = '';
+ saved('mcp-member-label');
  window.showToast('success', 'Member token created', 'Copy it now — it is shown only here');
  loadMCPStatus();
  } catch (e) {
@@ -3009,174 +2145,7 @@
  }
  }
 
- // ── Hunt Connectors ──
-
- const CONN_KINDS = {
-   mcp_server: { label: 'MCP Server', fields: ['endpoint', 'token'], placeholders: { endpoint: 'stdio:command or http://host:port/sse', token: 'Bearer token or API key' } },
-   // Saved by older versions. The hunt engine takes MCP servers only.
-   chrome_extension: { label: 'Chrome Extension', unused: true },
-   interceptor: { label: 'Interceptor', unused: true },
-   temp_phone: { label: 'Temp Phone / SMS', unused: true },
-   gmail: { label: 'Gmail', unused: true },
-   custom: { label: 'Custom', unused: true },
- };
-
- function connKindChanged() {
-   const kind = document.getElementById('conn-kind').value;
-   const form = document.getElementById('conn-form');
-   if (!kind) { form.style.display = 'none'; return; }
-   form.style.display = '';
-   const cfg = CONN_KINDS[kind];
-   const ep = document.getElementById('conn-endpoint-row');
-   const tk = document.getElementById('conn-token-row');
-   ep.style.display = cfg.fields.includes('endpoint') ? '' : 'none';
-   tk.style.display = cfg.fields.includes('token') ? '' : 'none';
-   if (cfg.placeholders.endpoint) document.getElementById('conn-endpoint').placeholder = cfg.placeholders.endpoint;
-   if (cfg.placeholders.token) document.getElementById('conn-token').placeholder = cfg.placeholders.token;
- }
-
- // Wire the select change after render.
- function wireConnectorForm() {
-   const sel = document.getElementById('conn-kind');
-   if (sel) sel.addEventListener('change', connKindChanged);
- }
-
- let connectors = []; // as last loaded
- let editedConnector = null;
-
- async function loadConnectors() {
-   try {
-     const r = await window.apiFetch('/api/hunt/connectors');
-     const list = document.getElementById('conn-list');
-     if (!list) return;
-     const conns = connectors = r.connectors || [];
-     if (!conns.length) {
-       list.innerHTML = '<span style="color:var(--text-muted);font-size:12px">No connectors configured yet. Add one above.</span>';
-       return;
-     }
-     const rows = conns.map(c => {
-       const kind = CONN_KINDS[c.kind] || { label: c.kind, unused: true };
-       const state = kind.unused ? 'Not used by hunts. Add its MCP server instead.'
-         : !c.enabled ? 'Not used by hunts until you save it again'
-         : c.sensitive ? (r.sensitive_allowed ? 'Every call needs an approval' : 'Off: AUTOAR_HUNT_ALLOW_SENSITIVE=1 is not set') : 'Used by hunts';
-       const id = escValue(c.id);
-       const about = [kind.label, c.auth_token ? 'token saved' : 'no token', state].map(escValue).join(' · ');
-       return '<div data-conn style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 0;border-top:1px solid var(--border)">' +
-         '<div style="flex:1 1 260px;min-width:0"><div style="font-weight:600">' + escValue(c.label || c.id) + '</div>' +
-         '<div style="color:var(--text-muted);font-size:12px;overflow-wrap:anywhere">' + escValue(c.endpoint || c.description || '') + '</div>' +
-         '<div style="color:var(--text-muted);font-size:12px">' + about + '</div>' +
-         '<div role="status" data-conn-result style="font-size:12px"></div></div>' +
-         '<div style="display:flex;gap:6px">' +
-         (kind.unused ? '' : '<button class="btn btn-ghost btn-sm" data-conn-test="' + id + '">Test</button><button class="btn btn-ghost btn-sm" data-conn-edit="' + id + '">Edit</button>') +
-         '<button class="btn btn-ghost btn-sm" style="color:var(--accent-red)" data-conn-del="' + id + '">Delete</button></div></div>';
-     }).join('');
-     list.innerHTML = rows;
-     list.querySelectorAll('[data-conn-del]').forEach(b => b.addEventListener('click', () => deleteConnector(b.getAttribute('data-conn-del'))));
-     list.querySelectorAll('[data-conn-edit]').forEach(b => b.addEventListener('click', () => editConnector(b.getAttribute('data-conn-edit'))));
-     list.querySelectorAll('[data-conn-test]').forEach(b => b.addEventListener('click', () =>
-       testConnector({ id: b.getAttribute('data-conn-test') }, b, b.closest('[data-conn]').querySelector('[data-conn-result]'))));
-   } catch (e) {
-     const list = document.getElementById('conn-list');
-     if (list) list.textContent = 'failed to load: ' + e.message;
-   }
- }
-
- // showConnectorForm fills the form with a saved connector, or empties and closes it.
- function showConnectorForm(c) {
-   editedConnector = c || null;
-   const byId = id => document.getElementById(id);
-   byId('conn-kind').value = c ? c.kind : '';
-   byId('conn-kind').disabled = !!c;
-   connKindChanged();
-   byId('conn-label').value = c ? c.label || c.id : '';
-   byId('conn-endpoint').value = c ? c.endpoint || '' : '';
-   byId('conn-token').value = '';
-   byId('conn-sensitive').checked = !!(c && c.sensitive);
-   byId('conn-test-result').textContent = '';
-   byId('conn-form-title').textContent = c ? 'Edit ' + (c.label || c.id) : 'Add Connector';
-   const kept = !!(c && c.auth_token);
-   byId('conn-token-hint').textContent = kept ? 'Leave it empty to keep the saved one. With a new address, enter it again.' : 'Authentication credential (stored encrypted)';
-   if (kept) byId('conn-token').placeholder = 'Saved';
- }
-
- function closeConnectorForm() { showConnectorForm(null); }
-
- function editConnector(id) {
-   const c = connectors.find(x => x.id === id);
-   if (!c) return;
-   showConnectorForm(c);
-   document.getElementById('conn-form-title').scrollIntoView({ block: 'center' });
-   document.getElementById('conn-label').focus({ preventScroll: true });
- }
-
- // connectorForm reads the form. A renamed connector keeps its id.
- function connectorForm() {
-   const value = id => (document.getElementById(id).value || '').trim();
-   const kind = value('conn-kind');
-   const label = value('conn-label');
-   return {
-     id: editedConnector ? editedConnector.id : kind + '_' + label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_+$/, ''),
-     kind, label, endpoint: value('conn-endpoint'), auth_token: value('conn-token'),
-     enabled: true, // the page has no switch: what is saved here is used
-     sensitive: document.getElementById('conn-sensitive').checked,
-     description: editedConnector && editedConnector.endpoint ? editedConnector.description : undefined,
-   };
- }
-
- async function testConnector(body, button, out) {
-   button.disabled = true;
-   out.style.color = '';
-   out.textContent = 'Testing…';
-   try {
-     const r = await window.apiPost('/api/hunt/connectors/test', body);
-     out.style.color = r.ok ? 'var(--accent-emerald)' : 'var(--accent-red)';
-     out.textContent = r.ok ? 'It works: ' + r.tools + (r.tools === 1 ? ' tool.' : ' tools.') : r.error;
-   } catch (e) {
-     out.style.color = 'var(--accent-red)';
-     out.textContent = e.message;
-   } finally {
-     button.disabled = false;
-   }
- }
-
- function testConnectorForm() {
-   const out = document.getElementById('conn-test-result');
-   const c = connectorForm();
-   if (!c.endpoint) { out.style.color = 'var(--accent-red)'; out.textContent = 'Enter the address first.'; return; }
-   testConnector({ id: editedConnector ? c.id : '', endpoint: c.endpoint, auth_token: c.auth_token }, document.getElementById('conn-test'), out);
- }
-
- async function saveConnector() {
-   const c = connectorForm();
-   if (!c.kind) { window.showToast('error', 'Missing type', 'Select a connector type.'); return; }
-   if (!c.label) { window.showToast('error', 'Missing label', 'Give this connector a name.'); return; }
-   if (!editedConnector && connectors.some(x => x.id === c.id)) {
-     window.showToast('error', 'Name in use', 'There is already a connector with this name. Edit that one, or choose another name.');
-     return;
-   }
-   try {
-     await window.apiPost('/api/hunt/connectors', c);
-     window.showToast('success', 'Saved', c.label + ' connector saved.');
-     closeConnectorForm();
-     loadConnectors();
-   } catch (e) {
-     window.showToast('error', 'Save failed', e.message);
-   }
- }
-
- async function deleteConnector(id) {
-   const c = connectors.find(x => x.id === id);
-   if (!confirm('Delete the connector ' + ((c && c.label) || id) + '?')) return;
-   try {
-     await window.apiDelete('/api/hunt/connectors/' + id);
-     window.showToast('success', 'Deleted', 'Connector removed.');
-     if (editedConnector && editedConnector.id === id) closeConnectorForm();
-     loadConnectors();
-   } catch (e) {
-     window.showToast('error', 'Delete failed', e.message);
-   }
- }
- // ── Gmail for sign-ups ──
+ // ── Integrations: the Gmail for sign-ups, and Browser Link ──
 
  // Google sends the browser back to this page with a state and a code. They leave the
  // address at once, so that no history and no bookmark keeps them.
@@ -3199,30 +2168,40 @@
  };
 
  function gmailCard(s, problem) {
-   const page = (url, text) => `<a href="https://console.cloud.google.com/${url}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary)">${text}</a>`;
-   const note = (text, color) => `<div class="settings-loose"${color ? ' role="alert"' : ''} style="font-size:13px${color ? `;color:var(--accent-${color})` : ''}">${text}</div>`;
-   const row = (title, hint, control) => `<div class="settings-item"><div class="settings-label"><div class="settings-title">${title}</div><div class="settings-hint">${hint}</div></div><div class="settings-control">${control}</div></div>`;
-   const audience = page('auth/audience', 'Audience');
-   if (!s.engine) return note('This AutoAR has no hunt engine, so there is nothing that signs up.');
-   let out = [problem, s.error, s.warning].filter(Boolean).map(t => note(escValue(t), 'red')).join('');
-   if (!s.allowed) out += note('Hunts cannot use it yet. Set AUTOAR_HUNT_ALLOW_SENSITIVE=1 in .env and run docker compose up -d. A restart alone does not load it.', 'amber');
-   if (s.address && !s.ended) {
-     return out + row(escValue(s.address), s.ends_at ? `Google ends this connection on ${escValue(new Date(s.ends_at * 1000).toLocaleDateString())}. In "Testing" Google ends the connection after 7 days: set the app to "In production" under ${audience}, then connect again.` : 'Connected',
-       '<button class="btn btn-secondary" onclick="window.SettingsPage.disconnectGmail()">Disconnect</button>');
-   }
-   if (s.ended) out += note(`Google ended the connection to ${escValue(s.address)}. Press Connect to allow it again. If this happens every 7 days, the app is in "Testing": set it to "In production" under ${audience}.`, 'red');
-   if (!gmailRedirectOK()) return out + note('Google sends a browser back only to an https address with a domain name, or to localhost. Open AutoAR there.', 'amber');
-   return out + `<div class="settings-loose settings-hint">
-     <ol style="margin:0 0 8px;padding-left:20px">
-     <li>Open ${page('auth/overview/personal', "Google's page for a personal app")} with the Gmail you want to use, and make a client of the type "Web application" with the redirect address below. Google shows its secret only once: paste the client ID and the secret below before you close that window.</li>
-     <li>Enable the ${page('apis/library/gmail.googleapis.com', 'Gmail API')} in the same project.</li>
-     <li>Press Connect, and allow it at Google.</li>
-     </ol>
-     With a project you already have: make the client under ${page('auth/clients', 'Clients')}, and set the app to "In production" under ${audience}: in "Testing" Google ends the connection after 7 days. When you connect, Google warns that it has not verified the app, and lets you go on.
-     </div>`
-     + row('Redirect address', 'Enter it at Google exactly like this', `<input type="text" id="gmail-redirect" class="form-control premium-input" data-no-dirty="1" readonly value="${escValue(gmailRedirect())}" aria-label="Redirect address"><button class="btn btn-secondary" onclick="window.SettingsPage.copyGmailRedirect()">Copy</button>`)
-     + row('Client ID', '', `<input type="text" id="gmail-client-id" class="form-control premium-input" data-no-dirty="1" autocomplete="off" value="${escValue(s.client_id)}" aria-label="Client ID">`)
-     + row('Client secret', '', `<input type="password" id="gmail-client-secret" class="form-control premium-input" data-no-dirty="1" autocomplete="off" placeholder="${s.secret_set ? 'Saved' : ''}" aria-label="Client secret"><button class="btn btn-primary" onclick="window.SettingsPage.connectGmail()">Connect</button>`);
+ const google = (path, text) => link(`https://console.cloud.google.com/${path}`, text);
+ const alert = (html, kind) => `<p class="st-note is-${kind}" role="alert">${html}</p>`;
+ const audience = google('auth/audience', 'Audience');
+ const what = 'Hunts sign up on their target with addresses of it (name+something@gmail.com), at most 5, and read the mails to those addresses only.';
+ const gmail = (r) => row({ key: 'gmail', tile: icon('mail'), name: 'Gmail', ...r });
+ if (!s.engine) return gmail({ about: 'This AutoAR has no hunt engine, so there is nothing that signs up.' });
+ let out = [problem, s.error, s.warning].filter(Boolean).map((t) => alert(escValue(t), 'bad')).join('');
+ if (!s.allowed) out += alert('Hunts cannot use it yet. Set AUTOAR_HUNT_ALLOW_SENSITIVE=1 in .env and run docker compose up -d. A restart alone does not load it.', 'warn');
+ const oauth = s.way !== 'app_password';
+ if (s.address && !s.ended) {
+ const ends = s.ends_at ? `<br>Google ends this connection on ${escValue(new Date(s.ends_at * 1000).toLocaleDateString())}. In "Testing" Google ends the connection after 7 days: set the app to "In production" under ${audience}, then connect again.` : '';
+ return out + gmail({ chips: chip('Connected', 'ok'), about: `${escValue(s.address)} · ${oauth ? 'with Google sign-in, read-only' : 'with an app password'}${ends}`, end: button('Disconnect', 'disconnectGmail()') });
+ }
+ if (s.ended && !oauth) out += alert(`Google no longer takes the app password of ${escValue(s.address)}. Make a new one and connect again.`, 'bad');
+ else if (s.ended) out += alert(`Google ended the connection to ${escValue(s.address)}. Press Connect to allow it again. If this happens every 7 days, the app is in "Testing": set it to "In production" under ${audience}.`, 'bad');
+ const own = !gmailRedirectOK() ? note('Google sends a browser back only to an https address with a domain name, or to localhost. Open AutoAR there.') : `
+ <ol class="st-steps">
+ <li>Open ${google('auth/overview/personal', "Google's page for a personal app")} with the Gmail you want to use, and make a client of the type "Web application" with the redirect address below. Google shows its secret only once: paste the client ID and the secret below before you close that window.</li>
+ <li>Enable the ${google('apis/library/gmail.googleapis.com', 'Gmail API')} in the same project.</li>
+ <li>Press Connect, and allow it at Google.</li>
+ </ol>
+ ${note(`With a project you already have: make the client under ${google('auth/clients', 'Clients')}, and set the app to "In production" under ${audience}: in "Testing" Google ends the connection after 7 days. When you connect, Google warns that it has not verified the app, and lets you go on.`)}
+ <div class="st-field"><label for="gmail-redirect">Redirect address, enter it at Google exactly like this</label><div class="st-in"><input type="text" id="gmail-redirect" class="form-control premium-input" readonly value="${escValue(gmailRedirect())}">${button('Copy', 'copyGmailRedirect()')}</div></div>
+ ${fields(field({ id: 'gmail-client-id', label: 'Client ID', value: s.client_id }), field({ id: 'gmail-client-secret', label: 'Client secret', secret: true, saved: s.secret_set }))}
+ ${actions(saveButton('connectGmail()', 'Connect at Google'))}`;
+ return out + gmail({
+ chips: s.ended ? chip('Ended', 'bad') : chip('Not connected'), about: what, open: 'Connect',
+ edit: fields(
+ field({ id: 'gmail-address', label: 'Gmail address', type: 'email', value: s.address }),
+ field({ id: 'gmail-app-password', label: 'App password', secret: true, hint: '16 letters', auto: 'new-password' }))
+ + note(`Make the password at ${link('https://myaccount.google.com/apppasswords', 'Google ▸ App passwords')}; the account needs 2-Step Verification. It opens the whole mailbox, so use a Gmail only for test accounts. AutoAR only reads.`)
+ + actions(saveButton('connectGmailPassword(this)', 'Connect'))
+ + `<details class="st-more" ${s.client_id ? 'open' : ''}><summary>Or sign in at Google, for a read-only permission</summary><div>${own}</div></details>`,
+ });
  }
 
  // The page is drawn more than once while it loads: each time waits for the one answer,
@@ -3238,10 +2217,37 @@
      const problem = await gmailFinished;
      html = gmailCard(await window.apiFetch('/api/settings/gmail'), problem);
    } catch (e) {
-     html = `<div class="settings-loose" role="alert" style="font-size:13px">Failed to load: ${escValue(e.message)}</div>`;
+     html = `<p class="st-note is-bad" role="alert">Failed to load: ${escValue(e.message)}</p>`;
    }
    const card = document.getElementById('gmail-card');
-   if (card) card.innerHTML = html;
+   if (card) draw(card, html);
+ }
+
+ async function connectGmailPassword(button) {
+   const value = id => document.getElementById(id).value.trim();
+   if (button) { button.disabled = true; button.textContent = 'Connecting…'; }
+   try {
+     const s = await window.apiPost('/api/settings/gmail/password', { address: value('gmail-address'), password: value('gmail-app-password') });
+     saved('gmail-app-password');
+     draw(document.getElementById('gmail-card'), gmailCard(s));
+   } catch (e) {
+     window.showToast('error', 'Not connected', e.message);
+   }
+   if (button) { button.disabled = false; button.textContent = 'Connect'; }
+ }
+
+ async function downloadBrowserLink() {
+   try {
+     const res = await fetch(`${window.API}/api/browser-link/extension`, { headers: await window.buildAuthHeaders() });
+     if (!res.ok) throw new Error(((await res.json().catch(() => null)) || {}).error || `HTTP ${res.status}`);
+     const a = document.createElement('a');
+     a.href = URL.createObjectURL(await res.blob());
+     a.download = 'autoar-browser-link.zip';
+     a.click();
+     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+   } catch (e) {
+     window.showToast('error', 'Not downloaded', e.message);
+   }
  }
 
  async function connectGmail() {
@@ -3257,7 +2263,7 @@
  async function disconnectGmail() {
    if (!await window.uiConfirm('Disconnect this Gmail? Hunts can no longer read the mails to their addresses.', { confirmLabel: 'Disconnect', danger: true })) return;
    try {
-     document.getElementById('gmail-card').innerHTML = gmailCard(await window.apiDelete('/api/settings/gmail'));
+     draw(document.getElementById('gmail-card'), gmailCard(await window.apiDelete('/api/settings/gmail')));
    } catch (e) {
      window.showToast('error', 'Not disconnected', e.message);
    }

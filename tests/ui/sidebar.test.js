@@ -10,51 +10,131 @@ const sidebarMatch = html.match(/<nav class="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>
 assert.ok(sidebarMatch, 'sidebar navigation exists');
 const sidebar = sidebarMatch[1];
 
-function group(id) {
-  const head = sidebar.indexOf(`id="${id}"`);
-  assert.notEqual(head, -1, `${id} exists`);
-  const start = sidebar.lastIndexOf('<div class="nav-group">', head);
-  const next = sidebar.indexOf('\n <div class="nav-group">', head + 1);
-  return sidebar.slice(start, next === -1 ? sidebar.length : next);
+const PAGE = ['overview', 'scans', 'findings', 'ai-agent', 'hunt-section', 'monitor', 'assets', 'cve-radar', 'blind-xss', 'mobile', 'securitylab', 'money', 'tasks', 'coverage', 'settings'].map((id) => `nav-${id}`);
+
+// menu runs the script on a stand-in of the list: entries 30 high, one below the other.
+function menu(saved = {}) {
+  const store = Object.fromEntries(Object.entries(saved).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+  const on = {};
+  const entry = (id) => {
+    const classes = new Set();
+    return {
+      id, attrs: {}, classes, dataset: { label: id },
+      head: id === 'nav-hunt-section' ? { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } } : null,
+      classList: { add: (c) => classes.add(c), remove: (...c) => c.forEach((x) => classes.delete(x)) },
+      querySelector() { return this.head; },
+      setAttribute(k, v) { this.attrs[k] = v; },
+      contains(el) { return el === this || (!!el && el === this.head); },
+      getBoundingClientRect() { return { top: nav.children.indexOf(this) * 30, height: 30 }; },
+      after(el) { nav.place(el, () => nav.children.indexOf(this) + 1); },
+      before(el) { nav.place(el, () => nav.children.indexOf(this)); },
+    };
+  };
+  const nav = {
+    dataset: {}, children: PAGE.map(entry), parentElement: { scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 1000 }) },
+    get lastElementChild() { return this.children.at(-1); },
+    place(el, at) { this.children.splice(this.children.indexOf(el), 1); this.children.splice(at(), 0, el); },
+    appendChild(el) { this.place(el, () => this.children.length); },
+    contains(el) { return this.children.some((c) => c.contains(el)); },
+    querySelectorAll() { return this.children.filter((c) => c.classes.has('drop-before') || c.classes.has('drop-after')); },
+    addEventListener(type, fn) { on[type] = fn; },
+  };
+  const window = {};
+  const get = (id) => nav.children.find((el) => el.id === id);
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/sidebar-customize.js'), 'utf8'), {
+    window, document: { getElementById: (id) => (id === 'nav-list' ? nav : get(id)) },
+    localStorage: { getItem: (k) => store[k] ?? null, setItem(k, v) { store[k] = v; } },
+  });
+  window.SidebarCustomize.init();
+  const order = () => nav.children.map((el) => el.id);
+  // drag takes one entry over another, to its upper or lower half, or into the empty space below.
+  const drag = (id, to, half) => {
+    const el = get(id);
+    const over = to ? get(to) : nav;
+    const event = { target: over, clientY: to ? order().indexOf(to) * 30 + (half === 'lower' ? 25 : 5) : 900, dataTransfer: { setData() {} }, preventDefault() { this.kept = true; } };
+    on.dragstart({ target: el.head || el, dataTransfer: event.dataTransfer });
+    on.dragover(event);
+    const marks = nav.children.filter((c) => c.classes.has('drop-before') || c.classes.has('drop-after')).map((c) => `${c.id} ${[...c.classes].filter((x) => x.startsWith('drop')).join()}`);
+    on.drop(event);
+    on.dragend({});
+    assert.ok(nav.children.every((c) => c.classes.size === 0), 'no mark is left');
+    return marks;
+  };
+  return { nav, on, store, order, drag, get, saved: () => JSON.parse(store['autoar.sidebar.order'] || 'null') };
 }
 
-test('sidebar uses explicit workflow categories in reading order', () => {
-  const labels = Array.from(sidebar.matchAll(/<div class="nav-section-label">([^<]+)<\/div>/g), (match) => match[1]);
-  assert.deepEqual(labels, ['Command center', 'Bug bounty', 'Toolbox', 'Workspace']);
+test('the menu is one flat list without groups', () => {
+  assert.deepEqual(menu().order(), PAGE);
+  assert.doesNotMatch(sidebar, /nav-section|nav-pinned/);
+  const list = sidebar.slice(sidebar.indexOf('<div id="nav-list">') + '<div id="nav-list">'.length);
+  const top = [];
+  let depth = 0;
+  for (const [tag, id] of list.matchAll(/<div(?:[^>]*? id="([^"]+)")?[^>]*>|<\/div>/g)) {
+    if (tag === '</div>') depth -= 1;
+    else { if (depth === 0) top.push(id); depth += 1; }
+  }
+  assert.deepEqual(top, PAGE);
 });
 
-test('program discovery and every resulting asset view share one group', () => {
-  const assets = group('nav-group-assets');
-  assert.deepEqual(Array.from(assets.matchAll(/<div class="nav-subitem" id="nav-([^"]+)" data-label="([^"]+)"/g), (m) => m[2]), ['Programs', 'Platforms', 'Announcements', 'Assets']);
-  // Program Lookup is the Programs page's "Find program" tab, not its own entry.
-  assert.equal(sidebar.includes('id="nav-program-lookup"'), false, 'Program Lookup has no sidebar entry of its own');
-  assert.match(assets, /data-label="Programs &amp; Assets"/);
-  assert.equal(sidebar.includes('id="nav-group-bb"'), false, 'the overlapping Bug Bounty group is removed');
+test('an entry goes to any place, and the browser remembers the order', () => {
+  const m = menu();
+  for (const el of m.nav.children) assert.equal((el.head || el).attrs.draggable, 'true', el.id);
+  assert.deepEqual(m.drag('nav-money', 'nav-overview', 'upper'), ['nav-overview drop-before']);
+  assert.deepEqual(m.drag('nav-tasks', 'nav-money', 'lower'), ['nav-money drop-after']);
+  m.drag('nav-scans', 'nav-tasks', 'lower');
+  m.drag('nav-hunt-section', null);
+  m.drag('nav-overview', 'nav-findings', 'lower');
+  const mine = ['nav-money', 'nav-tasks', 'nav-scans', 'nav-findings', 'nav-overview'];
+  assert.deepEqual(m.order().slice(0, 5), mine);
+  assert.equal(m.order().at(-1), 'nav-hunt-section');
+  assert.deepEqual(m.saved(), m.order());
+  assert.deepEqual(menu(m.store).order(), m.order(), 'after a reload');
+  assert.deepEqual(m.drag('nav-money', 'nav-money', 'lower'), [], 'dropped on itself');
+  assert.deepEqual(m.order().slice(0, 5), mine);
 });
 
-function section(label) {
-  const marker = `<div class="nav-section-label">${label}</div>`;
-  const start = sidebar.indexOf(marker);
-  assert.notEqual(start, -1, `${label} section exists`);
-  const next = sidebar.indexOf('<div class="nav-section"', start + marker.length);
-  return sidebar.slice(start, next === -1 ? sidebar.length : next);
-}
+test('a file dragged over the menu is not taken for an entry', () => {
+  const m = menu();
+  const event = { target: m.get('nav-tasks'), clientY: 0, preventDefault() { assert.fail('taken'); } };
+  m.on.dragover(event);
+  m.on.drop(event);
+  assert.deepEqual([m.order(), m.saved()], [PAGE, null]);
+});
 
-test('CVE Radar and Money are direct destinations in their intended sections', () => {
-  assert.match(section('Bug bounty'), /<div class="nav-item" id="nav-cve-radar"/);
-  assert.match(section('Workspace'), /<div class="nav-item" id="nav-money"/);
-  assert.equal(group('nav-group-system').includes('id="nav-money"'), false);
+test('the order survives a new entry, one that is gone and a broken record', () => {
+  const mine = ['nav-money', 'nav-gone', 'nav-settings', ...PAGE.filter((id) => !['nav-money', 'nav-settings', 'nav-mobile', 'nav-overview'].includes(id))];
+  const order = menu({ 'autoar.sidebar.order': mine }).order();
+  assert.deepEqual(order.slice(0, 3), ['nav-overview', 'nav-money', 'nav-settings'], 'a new first one is first');
+  assert.equal(order[order.indexOf('nav-blind-xss') + 1], 'nav-mobile', 'a new one is behind the one it follows');
+  assert.deepEqual([...order].sort(), [...PAGE].sort());
+  for (const broken of ['{', 'null', '7', '[]', '{}']) assert.deepEqual([...menu({ 'autoar.sidebar.order': broken }).order()].sort(), [...PAGE].sort(), broken);
+});
+
+test('the order of the groups and the pins of 7.4 become one order', () => {
+  const m = menu({
+    'autoar.sidebar.order': {
+      'Command center': ['nav-findings', 'nav-overview', 'nav-scans', 'nav-ai-agent', 'nav-hunt-section', 'nav-monitor'],
+      Toolbox: ['nav-securitylab', 'nav-group-mobile'],
+      System: ['nav-r2', 'nav-settings'],
+    },
+    'autoar.sidebar.pins': ['nav-money', 'nav-programs', 'nav-targets', 'nav-r2'],
+  });
+  assert.deepEqual(m.order(), ['nav-money', 'nav-assets', 'nav-findings', 'nav-overview', 'nav-scans', 'nav-ai-agent', 'nav-hunt-section', 'nav-monitor',
+    'nav-cve-radar', 'nav-blind-xss', 'nav-securitylab', 'nav-mobile', 'nav-tasks', 'nav-coverage', 'nav-settings']);
+  assert.deepEqual(m.saved(), m.order(), 'the pins count once');
+  m.drag('nav-money', 'nav-tasks', 'lower');
+  assert.deepEqual(menu(m.store).order(), m.order());
 });
 
 test('the bar above a page names it as the menu does', () => {
   const window = {};
   vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/navigation-ui.js'), 'utf8'), { window });
   const items = Array.from(sidebar.matchAll(/<div class="nav-(?:item|subitem)[^"]*" id="nav-(?!group-)([^"]+)" data-label="([^"]+)"/g));
-  assert.ok(items.length > 20, `${items.length} entries`);
+  assert.equal(items.length, PAGE.length, 'every entry but Hunt, and Test accounts below it');
   for (const [, view, label] of items) assert.equal(window.NavigationUIPage.viewTitle(view), label);
 });
 
-test('sidebar navigation IDs remain unique after regrouping', () => {
+test('sidebar navigation IDs are unique', () => {
   const ids = Array.from(sidebar.matchAll(/\bid="([^"]+)"/g), (match) => match[1]);
   assert.equal(new Set(ids).size, ids.length);
 });
@@ -74,7 +154,7 @@ test('a group stays as a person left it, and starts as the page has it', () => {
       };
     }
     const store = { ...saved };
-    const window = { state: {}, syncMonitorUrlPatternVisibility() {}, wireR2BrowserOnce() {} };
+    const window = { state: {}, syncMonitorUrlPatternVisibility() {} };
     vm.runInNewContext(src, {
       window,
       document: { getElementById: () => null, querySelector: () => null, querySelectorAll: (sel) => (sel === '.nav-group-head' ? Object.values(heads) : []) },
@@ -84,7 +164,7 @@ test('a group stays as a person left it, and starts as the page has it', () => {
     return { store, heads, open: () => Object.values(heads).filter((h) => h.classList.contains('expanded')).map((h) => h.id) };
   };
   const first = start({});
-  assert.equal(Object.keys(first.heads).length, 5 + 6);
+  assert.equal(Object.keys(first.heads).length, 1 + 6, 'Hunt with its six groups');
   assert.deepEqual(first.open(), ['hunt-group-overview', 'hunt-group-engagements']);
   first.heads['hunt-group-overview'].listeners.click();
   const evidence = first.heads['hunt-group-evidence'];
@@ -101,8 +181,9 @@ test('the search finds the pages of Hunt that the person may open, and opens the
   const opened = [];
   const window = {
     esc: String,
-    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/findings/7' }, { kind: 'domain', title: 'example.com', link: '/assets?tab=subdomains&q=x' }] }),
+    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/findings/7' }, { kind: 'domain', title: 'example.com', link: '/assets?tab=subdomains&q=x' }, { kind: 'program', title: 'Acme', link: '/ui/programs?program=acme' }] }),
     navigateTo: (view) => opened.push(view),
+    viewForPath: (at) => ({ '/assets': 'assets', '/programs': 'assets', '/test-accounts': 'test-accounts' })[at],
     FindingsPage: { openDetail: (id) => opened.push(`finding ${id}`) },
     AssetsPage: { open: (link) => opened.push(link) },
     HuntEnginePage: { open: (p) => opened.push(p), pages: () => [
@@ -120,12 +201,12 @@ test('the search finds the pages of Hunt that the person may open, and opens the
     await new Promise((r) => setImmediate(r));
     return list.querySelectorAll().map((a) => a.getAttribute());
   };
-  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/findings/7', '/assets?tab=subdomains&q=x']);
+  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/findings/7', '/assets?tab=subdomains&q=x', '/ui/programs?program=acme']);
   list.links.forEach((a) => a.click());
-  assert.deepEqual(opened.splice(0), ['/system/intercept/rules/', 'findings', 'finding 7', '/assets?tab=subdomains&q=x']);
+  assert.deepEqual(opened.splice(0), ['/system/intercept/rules/', 'findings', 'finding 7', '/assets?tab=subdomains&q=x', '/programs?program=acme']);
   input.keydown({ key: 'Enter', preventDefault() {} });
   assert.deepEqual(opened, ['/system/intercept/rules/'], 'Enter opens the first one');
-  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/assets?tab=subdomains&q=x']);
+  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/assets?tab=subdomains&q=x', '/ui/programs?program=acme']);
   window.apiFetch = async () => { throw new Error('offline'); };
   assert.deepEqual(await find('traffic'), ['/hunts/function/traffic/']);
   for (const q of ['accounts', 'test accounts', 'engagements', 'hunt']) assert.equal((await find(q)).at(-1), '/ui/test-accounts', `${q}: the entry of the Hunt menu that is AutoAR's own`);

@@ -222,6 +222,8 @@ export default function MCPPage() {
       ...(editing ? { id: editing.id } : {}),
       name: form.name.trim(),
       enabled: current ? current.enabled : true,
+      description: current?.description, // AutoAR sets it, and the limit of a command
+      timeout_seconds: current?.timeout_seconds,
       ...base,
     });
   }

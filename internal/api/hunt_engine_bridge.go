@@ -311,6 +311,9 @@ func StartHuntEngineBridge() {
 				if err := tellHuntCallbacks(time.Now()); err != nil {
 					b.report("callbacks", err)
 				}
+				if err := endBrowserLinks(time.Now()); err != nil {
+					b.report("linked browsers", err)
+				}
 				time.Sleep(huntTick)
 			}
 		}()

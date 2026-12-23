@@ -46,6 +46,7 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useBlockers } from "@/hooks/use-blockers";
 import { useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
@@ -265,7 +266,8 @@ function TaskDetailInner() {
     TABS.map((tab) => tab.value),
   );
   const { pendingSummary, profiles } = state;
-  const interceptPendingCount = pendingSummary.total;
+  const { blockers, reload: reloadBlockers } = useBlockers(id);
+  const waiting: Record<string, number> = { intercept: pendingSummary.total, broadcast: blockers.length };
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
 
@@ -557,7 +559,11 @@ function TaskDetailInner() {
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         <StopReason task={task} />
-        <QuestionBanner taskId={id} openSession={tab === "sessions" ? linkedSession(session).key : ""} />
+        <QuestionBanner
+          taskId={id}
+          openSession={tab === "sessions" ? linkedSession(session).key : ""}
+          blockersShown={tab === "broadcast"}
+        />
         <ScopeApprovalBanner key={id} taskId={id} />
         {/* Tabs */}
         <div ref={tabsRef} className="no-scrollbar min-w-0 overflow-x-auto">
@@ -565,9 +571,9 @@ function TaskDetailInner() {
             {TABS.map((tabItem) => (
               <TabsTrigger key={tabItem.value} value={tabItem.value}>
                 {tabItem.label}
-                {tabItem.value === "intercept" && interceptPendingCount > 0 && (
+                {waiting[tabItem.value] > 0 && (
                   <span className="ms-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
-                    {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
+                    {waiting[tabItem.value] > 99 ? "99+" : waiting[tabItem.value]}
                   </span>
                 )}
               </TabsTrigger>
@@ -593,7 +599,12 @@ function TaskDetailInner() {
           />
         </TabsContent>
         <TabsContent value="broadcast" className="mt-0">
-          <BroadcastTab taskId={id} />
+          <BroadcastTab
+            taskId={id}
+            blockers={blockers}
+            standsStill={paused || terminal || Boolean(task.queued)}
+            onBlockersChanged={reloadBlockers}
+          />
         </TabsContent>
         <TabsContent value="dreamer" className="mt-0">
           <DreamerSettings key={id} taskId={id} />
@@ -608,7 +619,7 @@ function TaskDetailInner() {
           <AssetsTab taskId={id} />
         </TabsContent>
         <TabsContent value="credentials" className="mt-0">
-          <CredentialsTab taskId={id} offerSaved={admin && !terminal} />
+          <CredentialsTab taskId={id} offerSaved={admin && !terminal} over={terminal} />
         </TabsContent>
         <TabsContent value="coverage" className="mt-0">
           <CoverageGraphTab taskId={id} coverageEnabled={task?.coverage_enabled !== false} />

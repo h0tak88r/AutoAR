@@ -146,18 +146,16 @@ func (p *PostgresDB) InitSchema() error {
 		updated_at TIMESTAMP DEFAULT NOW()
 	);
 
-	-- Safely migrate techs and cnames columns if they don't exist
+	-- Asked for first: ALTER TABLE waits for a backup that is reading the table.
 	DO $$
 	BEGIN
-		ALTER TABLE subdomains ADD COLUMN techs TEXT DEFAULT '';
-	EXCEPTION WHEN duplicate_column THEN END;
-	$$;
-
-	DO $$
-	BEGIN
-		ALTER TABLE subdomains ADD COLUMN cnames TEXT DEFAULT '';
-	EXCEPTION WHEN duplicate_column THEN END;
-	$$;
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='subdomains' AND column_name='techs') THEN
+			ALTER TABLE subdomains ADD COLUMN IF NOT EXISTS techs TEXT DEFAULT '';
+		END IF;
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='subdomains' AND column_name='cnames') THEN
+			ALTER TABLE subdomains ADD COLUMN IF NOT EXISTS cnames TEXT DEFAULT '';
+		END IF;
+	END $$;
 
 	-- source: 'hunt' when a hunt found the name. seen_by: 'hunt' while a hunt's word
 	-- is all there is on the host being live (see SubdomainStatus).
@@ -458,7 +456,9 @@ func (p *PostgresDB) InitSchema() error {
 		updated_at TIMESTAMP DEFAULT NOW()
 	);
 
-	-- Create scan_artifacts table for R2 indexed outputs
+	-- The result files of the scans; scan_files.go holds what is in them.
+	-- r2_key is the path of the file below the results directory; public_url is
+	-- of the time when the files were on R2.
 	CREATE TABLE IF NOT EXISTS scan_artifacts (
 		id SERIAL PRIMARY KEY,
 		scan_id VARCHAR(255) NOT NULL,
@@ -597,9 +597,9 @@ func (p *PostgresDB) InitSchema() error {
 	}
 
 	// Migrate legacy DBs: CREATE TABLE IF NOT EXISTS does not add new columns to existing scans tables.
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE scans ADD COLUMN IF NOT EXISTS created_by TEXT NOT NULL DEFAULT ''`)
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE scans ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''`)
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE scans ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT ''`)
+	_ = p.addColumn("scans", "created_by", `TEXT NOT NULL DEFAULT ''`)
+	_ = p.addColumn("scans", "name", `TEXT NOT NULL DEFAULT ''`)
+	_ = p.addColumn("scans", "description", `TEXT NOT NULL DEFAULT ''`)
 	// scans.target was VARCHAR(255), so a long URL target failed CreateScan,
 	// after the client had been told "started". varchar→text is binary-compatible (no table rewrite, the
 	// target index stays valid); check first so boots don't take the ALTER lock
@@ -612,24 +612,24 @@ func (p *PostgresDB) InitSchema() error {
 			logger.GetLogger().Warnf("[WARN] Could not widen scans.target to TEXT: %v", aerr)
 		}
 	}
-	_, err = p.pool.Exec(p.ctx, `ALTER TABLE scans ADD COLUMN IF NOT EXISTS result_url TEXT`)
+	err = p.addColumn("scans", "result_url", `TEXT`)
 	if err != nil {
 		return fmt.Errorf("failed to migrate scans.result_url: %v", err)
 	}
 
 	// Migrate scan_artifacts table: add module and category columns
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE scan_artifacts ADD COLUMN IF NOT EXISTS module TEXT`)
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE scan_artifacts ADD COLUMN IF NOT EXISTS category TEXT`)
+	_ = p.addColumn("scan_artifacts", "module", `TEXT`)
+	_ = p.addColumn("scan_artifacts", "category", `TEXT`)
 
 	// Migrate bbp_accounts: totp_secret for YWH auto-reauth (email+password+2FA).
 	_, _ = p.pool.Exec(p.ctx, `UPDATE users SET role = 'member' WHERE role = 'viewer'`)
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_accounts ADD COLUMN IF NOT EXISTS totp_secret TEXT NOT NULL DEFAULT ''`)
+	_ = p.addColumn("bbp_accounts", "totp_secret", `TEXT NOT NULL DEFAULT ''`)
 	// Migrate bbp_accounts: share of the account's bounties counted in Money.
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_accounts ADD COLUMN IF NOT EXISTS money_share INTEGER NOT NULL DEFAULT 100`)
+	_ = p.addColumn("bbp_accounts", "money_share", `INTEGER NOT NULL DEFAULT 100`)
 	// Migrate users: per-user session revocation cutoff (unix seconds).
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE users ADD COLUMN IF NOT EXISTS tokens_valid_after BIGINT NOT NULL DEFAULT 0`)
+	_ = p.addColumn("users", "tokens_valid_after", `BIGINT NOT NULL DEFAULT 0`)
 	// Migrate bbp_catalog_programs: add status column for pause/unpause tracking.
-	_, _ = p.pool.Exec(p.ctx, `ALTER TABLE bbp_catalog_programs ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'`)
+	_ = p.addColumn("bbp_catalog_programs", "status", `TEXT NOT NULL DEFAULT 'active'`)
 
 	// Deduplicate legacy artifact rows before enforcing uniqueness.
 	_, _ = p.pool.Exec(p.ctx, `
@@ -645,12 +645,6 @@ func (p *PostgresDB) InitSchema() error {
 	`); idxErr != nil {
 		logger.GetLogger().Warnf("[WARN] Could not enforce unique scan artifact index: %v", idxErr)
 	}
-	// Scan delete checks whether another scan still indexes an R2 key before
-	// deleting the object (ListR2KeysReferencedByOtherScans).
-	if _, idxErr := p.pool.Exec(p.ctx, `CREATE INDEX IF NOT EXISTS idx_scan_artifacts_r2_key ON scan_artifacts(r2_key)`); idxErr != nil {
-		logger.GetLogger().Warnf("[WARN] Could not create scan artifact r2_key index: %v", idxErr)
-	}
-
 	if os.Getenv("AUTOAR_SILENT") != "true" {
 		logger.GetLogger().Info("[OK] Database schema initialized")
 	}
@@ -2189,38 +2183,15 @@ func (p *PostgresDB) ListRecentScans(limit int) ([]*ScanRecord, error) {
 	return scans, nil
 }
 
-// AppendScanArtifact stores a scan output artifact.
-func (p *PostgresDB) AppendScanArtifact(artifact *ScanArtifact) error {
-	if artifact == nil {
-		return fmt.Errorf("artifact is nil")
-	}
-	_, err := p.pool.Exec(p.ctx, `
-		INSERT INTO scan_artifacts (
-			scan_id, file_name, local_path, r2_key, public_url, size_bytes, line_count, content_type, module, category
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		ON CONFLICT (scan_id, r2_key) DO UPDATE SET
-			file_name=EXCLUDED.file_name,
-			local_path=EXCLUDED.local_path,
-			public_url=EXCLUDED.public_url,
-			size_bytes=EXCLUDED.size_bytes,
-			line_count=EXCLUDED.line_count,
-			content_type=EXCLUDED.content_type,
-			module=EXCLUDED.module,
-			category=EXCLUDED.category,
-			created_at=NOW()
-	`, artifact.ScanID, artifact.FileName, artifact.LocalPath, artifact.R2Key, artifact.PublicURL, artifact.SizeBytes, artifact.LineCount, artifact.ContentType, artifact.Module, artifact.Category)
-	if err != nil {
-		return fmt.Errorf("failed to append scan artifact: %v", err)
-	}
-	return nil
-}
-
 // ListScanArtifacts returns artifacts for a scan, newest first.
 func (p *PostgresDB) ListScanArtifacts(scanID string) ([]*ScanArtifact, error) {
+	if _, err := scanFilesDB(); err != nil { // makes file_hash
+		return nil, err
+	}
 	rows, err := p.pool.Query(p.ctx, `
-		SELECT id, scan_id, COALESCE(file_name, ''), COALESCE(local_path, ''), COALESCE(r2_key, ''),
-			COALESCE(public_url, ''), COALESCE(size_bytes, 0), COALESCE(line_count, 0),
-			COALESCE(content_type, ''), COALESCE(module, ''), COALESCE(category, ''), created_at
+		SELECT id, scan_id, COALESCE(file_name, ''), COALESCE(local_path, ''), r2_key,
+			COALESCE(size_bytes, 0), COALESCE(line_count, 0),
+			COALESCE(content_type, ''), COALESCE(module, ''), COALESCE(category, ''), created_at, file_hash IS NOT NULL
 		FROM scan_artifacts
 		WHERE scan_id = $1
 		ORDER BY created_at DESC, id DESC
@@ -2233,7 +2204,7 @@ func (p *PostgresDB) ListScanArtifacts(scanID string) ([]*ScanArtifact, error) {
 	var out []*ScanArtifact
 	for rows.Next() {
 		var a ScanArtifact
-		if err := rows.Scan(&a.ID, &a.ScanID, &a.FileName, &a.LocalPath, &a.R2Key, &a.PublicURL, &a.SizeBytes, &a.LineCount, &a.ContentType, &a.Module, &a.Category, &a.CreatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.ScanID, &a.FileName, &a.LocalPath, &a.Key, &a.SizeBytes, &a.LineCount, &a.ContentType, &a.Module, &a.Category, &a.CreatedAt, &a.Stored); err != nil {
 			return nil, fmt.Errorf("failed to scan artifact row: %v", err)
 		}
 		out = append(out, &a)
@@ -2242,6 +2213,20 @@ func (p *PostgresDB) ListScanArtifacts(scanID string) ([]*ScanArtifact, error) {
 		return nil, fmt.Errorf("failed to iterate scan artifacts: %v", rows.Err())
 	}
 	return out, nil
+}
+
+// addColumn gives a table from before the column that column. ALTER TABLE is not
+// even sent when it is there: with IF NOT EXISTS too it waits for a backup that is
+// reading the table, and everybody else then waits behind it.
+func (p *PostgresDB) addColumn(table, column, definition string) error {
+	var there bool
+	err := p.pool.QueryRow(p.ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2)`, table, column).Scan(&there)
+	if err != nil || there {
+		return err
+	}
+	_, err = p.pool.Exec(p.ctx, `ALTER TABLE `+table+` ADD COLUMN IF NOT EXISTS `+column+` `+definition)
+	return err
 }
 
 // DeleteScan deletes a scan record
@@ -2262,74 +2247,6 @@ func (p *PostgresDB) DeleteScan(scanID string) error {
 		return fmt.Errorf("failed to commit delete scan: %v", err)
 	}
 	return nil
-}
-
-// CountScansWithTargetExcluding returns how many scans share this target besides excludeScanID.
-func (p *PostgresDB) CountScansWithTargetExcluding(excludeScanID, target string) (int, error) {
-	var n int
-	err := p.pool.QueryRow(p.ctx,
-		`SELECT COUNT(*)::int FROM scans WHERE target = $1 AND scan_id != $2`,
-		target, excludeScanID,
-	).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("count scans by target: %v", err)
-	}
-	return n, nil
-}
-
-// ListR2KeysReferencedByOtherScans returns which of keys another scan's
-// artifacts still reference.
-func (p *PostgresDB) ListR2KeysReferencedByOtherScans(scanID string, keys []string) (map[string]bool, error) {
-	out := make(map[string]bool)
-	for start := 0; start < len(keys); start += r2KeyQueryChunk {
-		end := start + r2KeyQueryChunk
-		if end > len(keys) {
-			end = len(keys)
-		}
-		rows, err := p.pool.Query(p.ctx,
-			`SELECT DISTINCT r2_key FROM scan_artifacts WHERE scan_id != $1 AND r2_key = ANY($2)`,
-			scanID, keys[start:end],
-		)
-		if err != nil {
-			return nil, fmt.Errorf("list shared artifact keys: %v", err)
-		}
-		for rows.Next() {
-			var k string
-			if err := rows.Scan(&k); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("list shared artifact keys: %v", err)
-			}
-			out[k] = true
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, fmt.Errorf("list shared artifact keys: %v", err)
-		}
-	}
-	return out, nil
-}
-
-// ListScanTargetsContaining returns other scans' targets whose lowercased value
-// contains needle (strpos, not LIKE, so '_' / '%' in needle stay literal).
-func (p *PostgresDB) ListScanTargetsContaining(excludeScanID, needle string) ([]string, error) {
-	rows, err := p.pool.Query(p.ctx,
-		`SELECT target FROM scans WHERE scan_id != $1 AND strpos(LOWER(target), $2) > 0`,
-		excludeScanID, strings.ToLower(needle),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list scan targets: %v", err)
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var t string
-		if err := rows.Scan(&t); err != nil {
-			return nil, fmt.Errorf("list scan targets: %v", err)
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
 }
 
 // ListVulnerableDNSProviders returns all vulnerable DNS providers from the database

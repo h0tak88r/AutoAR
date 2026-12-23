@@ -9,9 +9,8 @@
 // Two rules the design is built around:
 //
 //  1. Backups hold every secret the app stores (platform tokens, the JWT
-//     secret, account credentials). They must never go to the public artifact
-//     bucket (R2_BUCKET_NAME); the backup bucket is configured separately and
-//     refused if it is the same bucket.
+//     secret, account credentials). Their bucket must be private. The one that
+//     served result files up to 7.3 (R2_BUCKET_NAME) was not, and is refused.
 //  2. Restoring replaces the database, so it is never automatic unless the
 //     operator opts in (AUTOAR_AUTO_RESTORE), and by default it is only
 //     offered while the instance holds no scans and no findings.
@@ -108,7 +107,7 @@ type Tools interface {
 // Config is the operator-facing configuration, read from the environment so
 // the dashboard Settings page (which hydrates env) and a plain .env both work.
 type Config struct {
-	Bucket      string        // R2_BACKUP_BUCKET_NAME — must NOT be the public bucket
+	Bucket      string        // R2_BACKUP_BUCKET_NAME, a private bucket
 	Enabled     bool          // AUTOAR_BACKUP_ENABLED (default: on when a bucket is set)
 	Interval    time.Duration // AUTOAR_BACKUP_INTERVAL_HOURS (default 24)
 	Keep        int           // AUTOAR_BACKUP_KEEP (default 14)
@@ -128,14 +127,14 @@ func LoadConfig() Config {
 }
 
 // ValidateBucket refuses a bucket that would expose backups: empty, or the
-// same bucket the app serves public artifact links from.
+// one that served result files up to 7.3.
 func ValidateBucket(bucket string) error {
 	bucket = strings.TrimSpace(bucket)
 	if bucket == "" {
 		return errors.New("no backup bucket configured: set R2_BACKUP_BUCKET_NAME to a PRIVATE R2 bucket")
 	}
 	if pub := strings.TrimSpace(os.Getenv("R2_BUCKET_NAME")); pub != "" && strings.EqualFold(pub, bucket) {
-		return fmt.Errorf("backup bucket %q is the public artifact bucket (R2_BUCKET_NAME); database backups contain every secret and must go to a separate private bucket", bucket)
+		return fmt.Errorf("backup bucket %q is the one that served result files (R2_BUCKET_NAME); database backups contain every secret and must go to a separate private bucket", bucket)
 	}
 	return nil
 }

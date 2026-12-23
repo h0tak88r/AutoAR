@@ -13,9 +13,7 @@ import (
 
 // BackupDatabase writes a LOCAL backup file of the database and returns its
 // path. It deliberately never uploads anywhere: durable off-box copies go
-// through internal/dbbackup, which targets a private R2 bucket. (This function
-// used to upload to the public artifact bucket, which left database dumps
-// downloadable by anyone with the URL.)
+// through internal/dbbackup, which targets a private R2 bucket.
 func BackupDatabase() (string, error) {
 	path, err := backupPostgreSQL()
 	if err != nil {

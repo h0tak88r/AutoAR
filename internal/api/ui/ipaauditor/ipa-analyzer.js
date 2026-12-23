@@ -47,7 +47,7 @@ async function loadApxRegexFindingRules() {
     if (Array.isArray(APX_FINDING_RULES_CACHE)) return APX_FINDING_RULES_CACHE;
 
     try {
-        const resp = await fetch('../apkauditor/apk-analyzer.js', { cache: 'no-store' });
+        const resp = await fetch('../apkauditor/src/core/engine.js', { cache: 'no-store' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const source = await resp.text();
 

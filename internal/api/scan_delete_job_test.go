@@ -10,7 +10,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-func withFakeScanDelete(t *testing.T, del func(string) (int, error), active func(string) bool) {
+func withFakeScanDelete(t *testing.T, del func(string) error, active func(string) bool) {
 	t.Helper()
 	oDel, oActive := scanDeleteFn, scanDeleteActive
 	scanDeleteFn, scanDeleteActive = del, active
@@ -44,15 +44,15 @@ func TestScanDeleteJobRunsInBackground(t *testing.T) {
 	withTestDB(t)
 	release := make(chan struct{})
 	var seen []string
-	withFakeScanDelete(t, func(id string) (int, error) {
+	withFakeScanDelete(t, func(id string) error {
 		if id == "scan-a" {
 			<-release // the first delete is slow
 		}
 		seen = append(seen, id)
 		if id == "scan-bad" {
-			return 0, errors.New("r2 unavailable")
+			return errors.New("the database is away")
 		}
-		return 1, nil
+		return nil
 	}, func(id string) bool { return id == "scan-live" })
 
 	r := findingsRouter()
@@ -79,7 +79,7 @@ func TestScanDeleteJobRunsInBackground(t *testing.T) {
 	}
 	close(release)
 	job := waitScanDeleteIdle(t)
-	if job.Done != 4 || job.Deleted != 2 || job.SkippedActive != 1 || job.Failed != 1 || !strings.Contains(job.Error, "r2 unavailable") || job.FinishedAt == 0 {
+	if job.Done != 4 || job.Deleted != 2 || job.SkippedActive != 1 || job.Failed != 1 || !strings.Contains(job.Error, "the database is away") || job.FinishedAt == 0 {
 		t.Fatalf("final job: %+v", job)
 	}
 	if strings.Join(seen, ",") != "scan-a,scan-b,scan-bad" {

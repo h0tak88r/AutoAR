@@ -3,8 +3,8 @@
 //
 // AutoAR serves the engine's pages under /hunt behind its own login, signs every
 // request it forwards (Sign), and gives the engine a token (EngineToken) for the
-// things it calls back: the model gateway, the MCP server, the callback addresses
-// and the addresses for sign-ups.
+// things it calls back: the model gateway, the MCP server, the callback addresses,
+// the addresses for sign-ups and the sign-ins of linked browsers.
 package huntengine
 
 import (
@@ -39,6 +39,8 @@ const (
 	CallbacksPath = "/internal/hunt/callbacks"
 	// SignupsPath is where the engine asks for addresses for sign-ups and their mails.
 	SignupsPath = "/internal/hunt/signups"
+	// BrowserSessionsPath is where the engine asks for the sign-ins of a linked browser.
+	BrowserSessionsPath = "/internal/hunt/browser-sessions"
 	// OwnHitHeader marks a request to a callback address as one of the engine's own
 	// browsers (IsOwnHit).
 	OwnHitHeader = "X-Autoar-Own-Hit"

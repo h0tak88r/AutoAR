@@ -71,7 +71,7 @@ func upsertManualCredential(in manualCredentialInput) (int64, string, error) {
 			}
 		}
 		if !found {
-			return 0, "", errBadRequest("no enabled " + platform + " account with that id — list them in Settings ▸ Platforms & Keys, or omit account_id")
+			return 0, "", errBadRequest("no enabled " + platform + " account with that id — list them in Settings ▸ Platforms, or omit account_id")
 		}
 	}
 

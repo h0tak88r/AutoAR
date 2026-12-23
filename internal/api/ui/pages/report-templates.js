@@ -12,33 +12,19 @@
  templates = templates.filter((name) => name.toLowerCase().includes(q));
  }
 
- // Export / Import / Add moved into the page header in index.html, so they
- // line up with every other view's actions.
-
  if (!templates || templates.length === 0) {
- container.innerHTML = window.emptyState('', 'No templates found', 'Create your first markdown report template.', { label: 'Add template', onclick: 'openReportTemplateModal()' });
+ container.innerHTML = window.emptyState('', 'No templates found', search ? 'No name has these letters.' : 'Create your first markdown report template.');
  return;
  }
 
- container.innerHTML = `
- <div class="domain-grid">
- ${templates.map((name) => `
- <div class="domain-card" data-template-action="edit" data-template-name="${window.esc(name)}">
- <div class="domain-name"> ${window.esc(name)}</div>
- <div class="domain-stats">
- <div class="domain-stat">
- <div class="domain-stat-label">Format</div>
- <div class="domain-stat-value" style="font-size: 14px;">Markdown</div>
+ container.innerHTML = templates.map((name) => `
+ <div class="st-item"><div class="st-row">
+ <div class="st-main"><div class="st-name">${window.esc(name)}</div></div>
+ <div class="st-act">
+ <button type="button" class="btn btn-ghost btn-sm" data-template-action="edit" data-template-name="${window.esc(name)}">Edit</button>
+ <button type="button" class="btn btn-ghost btn-sm is-danger" data-template-action="delete" data-template-name="${window.esc(name)}">Delete</button>
  </div>
- </div>
- <div style="margin-top: 16px; display: flex; gap: 8px;">
- <button type="button" class="btn btn-ghost btn-sm" data-template-action="edit" data-template-name="${window.esc(name)}"> Edit</button>
- <button type="button" class="btn btn-ghost btn-sm" style="color: var(--accent-red);" data-template-action="delete" data-template-name="${window.esc(name)}"> Delete</button>
- </div>
- </div>
- `).join('')}
- </div>
- `;
+ </div></div>`).join('');
  // Template names (possibly from an imported pack) are read back from
  // data-template-name — never spliced into inline-handler JS, where
  // encodeURIComponent leaves ' intact and HTML escaping is decoded first.
@@ -53,10 +39,6 @@
  } catch (err) {
  container.innerHTML = `<div class="error-state"> ${window.esc(err.message)}</div>`;
  }
- }
-
- function openReportTemplateModalByName(encodedName) {
- openReportTemplateModal(decodeURIComponent(encodedName || ''));
  }
 
  async function openReportTemplateModal(name = '') {
@@ -132,10 +114,6 @@
  }
  }
 
- function deleteReportTemplateByName(encodedName) {
- deleteReportTemplate(decodeURIComponent(encodedName || ''));
- }
-
  async function exportReportTemplates() {
  try {
  const headers = await window.buildAuthHeaders();
@@ -209,12 +187,10 @@
 
  window.ReportTemplatesPage = {
  renderReportTemplates,
- openReportTemplateModalByName,
  openReportTemplateModal,
  updateTemplatePreview,
  closeReportTemplateModal,
  saveReportTemplate,
- deleteReportTemplateByName,
  exportReportTemplates,
  triggerImportReportTemplates,
  handleImportReportTemplatesFile,

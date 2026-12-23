@@ -50,32 +50,18 @@
  case 'overview': window.loadStats(); window.loadScans(); if (window.loadAIUsage) window.loadAIUsage(); break;
  case 'scans': window.loadScans(); if (typeof window.loadDiscoveredAssets === 'function') window.loadDiscoveredAssets(); break;
  case 'assets': window.loadAssetsPage(); break;
- case 'targets': window.loadTargetsPlatforms(); break;
- case 'programs':
- window.ProgramsPage.openFromAddress();
- // Manual Refresh on Programs should actually pull fresh scope from the
- // platforms — not just re-read the cached payload. refreshNow() triggers a
- // backend warmer rebuild, then re-renders the table once it's done.
- window.ProgramsPage.refreshNow();
- if (window.__programsOpenTab && window.ProgramAssetsPage) {
- const tab = window.__programsOpenTab; window.__programsOpenTab = '';
- if (tab === 'lookup') window.ProgramAssetsPage.showLookup();
- }
- break;
+ case 'securitylab': window.SecurityLabPage.load(); break;
+ case 'mobile': window.MobilePage.load(); break;
  case 'cve-radar': window.loadCVERadar(); break;
  case 'findings': window.loadFindingsPage(); break;
  case 'ai-agent': window.loadAgentPage(); break;
  case 'monitor': window.loadMonitor(); break;
- case 'keyhacks': window.loadKeyhacks(); break;
- case 'report-templates': window.renderReportTemplates(); break;
  case 'money': window.loadMoneyPage(); break;
  case 'tasks': window.loadTasksPage(); break;
  case 'coverage': window.loadCoveragePage(); break;
  case 'test-accounts': window.loadTestAccountsPage(); break;
  case 'blind-xss': window.loadBlindXSSPage(); break;
  case 'hunt-engine': window.HuntEnginePage.show(); break;
- case 'announcements': window.loadAnnouncementsPage(); break;
- case 'r2': window.loadR2(state.r2.prefix); break;
  case 'settings': window.loadConfig(); break;
  case 'scan-detail':
  if (state.scanDetailId) {

@@ -350,3 +350,56 @@ func TestHuntSignupMails(t *testing.T) {
 		}
 	}
 }
+
+// With an app password a hunt gets the same, and as little.
+func TestHuntSignupMailsOverIMAP(t *testing.T) {
+	x := newSignupTest(t)
+	m := fakegoogle.NewIMAP(t)
+	if code, out := x.password(m); code != http.StatusOK {
+		t.Fatalf("connect: %d %v", code, out)
+	}
+	if _, out := x.do("s1", "GET", "/api/hunt/engine/signups", nil); out["available"] != true {
+		t.Errorf("not offered: %v", out)
+	}
+	hunt, other := x.hunt(), x.hunt()
+	mine, theirs := x.address(hunt, "app.acme.example"), x.address(other, "app.acme.example")
+	now := time.Now()
+	m.Add(`\All`, fakegoogle.RawMail{Raw: fakegoogle.Raw(m.Address, "Private", "the balance "+mine), At: now},
+		fakegoogle.RawMail{Raw: fakegoogle.Raw(theirs, "Theirs", "code 222222"), At: now},
+		fakegoogle.RawMail{Raw: fakegoogle.Raw(mine, "Before", "older than the address"), At: now.Add(-time.Hour)})
+	m.Add(`\Junk`, fakegoogle.RawMail{Raw: fakegoogle.Raw(mine, "Confirm", "Your code is 111111\nhttps://app.acme.example/c?t=1&u=2\nhttps://careers.acme.example/c"), At: now})
+	code, out := x.ask("mails", hunt.asks("address", mine))
+	mails, _ := out["mails"].([]any)
+	if code != http.StatusOK || len(mails) != 1 || !strings.Contains(fmt.Sprint(mails), "111111") ||
+		!strings.Contains(x.seen.String(), `"links":[{"url":"https://app.acme.example/c?t=1&u=2"},{"url":"https://careers.acme.example/c","out_of_scope":true}]`) {
+		t.Fatalf("mails: %d %v", code, out)
+	}
+	for _, hidden := range []string{"Private", "balance", "222222", "Before"} {
+		if strings.Contains(fmt.Sprint(out), hidden) {
+			t.Errorf("the hunt reads %q", hidden)
+		}
+	}
+	asked := len(m.Commands())
+	for _, address := range []string{m.Address, theirs, "", mine + `" ALL`} {
+		if code, out := x.ask("mails", hunt.asks("address", address)); code != http.StatusNotFound || out["mails"] != nil {
+			t.Errorf("mails to %q: %d %v", address, code, out)
+		}
+	}
+	if more := m.Commands()[asked:]; len(more) != 0 {
+		t.Errorf("Gmail was asked: %q", more)
+	}
+
+	password := m.Password
+	m.Change(func() { m.Password = strings.Repeat("gone", 4) }) // the owner deleted the app password
+	for range 2 {
+		if code, out := x.ask("mails", hunt.asks("address", mine)); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "Google ended the connection") {
+			t.Errorf("without the app password: %d %v", code, out)
+		}
+	}
+	if s := x.status(); s["ended"] != true {
+		t.Errorf("status: %v", s)
+	}
+	if strings.Contains(x.seen.String(), password) {
+		t.Error("an answer holds the app password")
+	}
+}

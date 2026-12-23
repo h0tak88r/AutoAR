@@ -83,9 +83,9 @@ test('Copy all on Assets hands the list to the clipboard before it has loaded', 
     writeText: async () => { throw new Error('NotAllowedError'); },
     write: async ([item]) => { events.push('handed over'); events.push(await (await item['text/plain']).text()); },
   };
-  const window = { API: '', buildAuthHeaders: async () => ({}), showToast: (...args) => toasts.push(args) };
+  const window = { API: '', state: { view: 'assets' }, buildAuthHeaders: async () => ({}), showToast: (...args) => toasts.push(args) };
   const parts = {};
-  const part = (id) => (parts[id] ||= { dataset: {}, on: {}, value: '', addEventListener(type, fn) { this.on[type] = fn; }, querySelector: () => part('any'), classList: { contains: () => true, add() {}, remove() {}, toggle() {} }, setAttribute() {}, removeAttribute() {} });
+  const part = (id) => (parts[id] ||= { dataset: {}, on: {}, value: '', addEventListener(type, fn) { this.on[type] = fn; }, querySelector: () => part('any'), classList: { contains: () => true, add() {}, remove() {}, toggle() {} }, setAttribute() {}, removeAttribute() {}, scrollTo() {} });
   let text = 'a.example.com\nb.example.com\n';
   const context = vm.createContext({
     window, navigator: { clipboard }, ClipboardItem: function (data) { return data; }, Blob, console, URLSearchParams, setTimeout, clearTimeout,
@@ -93,8 +93,9 @@ test('Copy all on Assets hands the list to the clipboard before it has loaded', 
     fetch: async () => { await new Promise((done) => setTimeout(done, 5)); events.push('loaded'); return text === null ? { ok: false, status: 500, json: async () => ({}) } : { ok: true, text: async () => text }; },
   });
   for (const f of ['clipboard-utils.js', 'html-escape.js', 'ui-helpers.js', 'assets.js']) vm.runInContext(ui(`pages/${f}`), context);
-  Object.assign(window, { esc: String, uiIcon: () => '', copyToClipboard: window.ClipboardUtilsPage.copyToClipboard, apiFetch: async () => ({ total: 0, items: [] }) });
+  Object.assign(window, { esc: String, uiIcon: () => '', copyToClipboard: window.ClipboardUtilsPage.copyToClipboard, apiFetch: async () => ({ total: 2, items: [] }) });
   await window.loadAssetsPage();
+  part('as-actions').on.toggle();
   const copy = async () => {
     part('view-assets').on.click({ target: { closest: (sel) => (sel === '[data-as]' ? { dataset: { as: 'copy' } } : null) } });
     await new Promise((done) => setTimeout(done, 20));

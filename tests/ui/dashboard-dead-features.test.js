@@ -1,6 +1,5 @@
 // Dashboard controls that looked present but did nothing, or always failed:
-// Browse R2 on GitHub scans threw, members saw delete/R2/edit buttons the
-// server refuses, a cancelled scan-detail Delete left the page anyway, a
+// members saw delete and edit buttons the server refuses, a cancelled scan-detail Delete left the page anyway, a
 // refused API key was reported as saved, and the scan wizard sent options the
 // handlers do not take.
 const assert = require('node:assert/strict');
@@ -19,17 +18,6 @@ function run(context, files) {
   for (const rel of files) vm.runInContext(read(rel), context, { filename: rel });
   return context.window;
 }
-
-test('Browse R2 prefixes for GitHub scans use the scan id and never throw without one', () => {
-  const w = run({ console, URL, Set, String, window: {} }, ['r2-prefixes.js']);
-  const { r2PrefixesForScan } = w.R2PrefixesPage;
-  const gh = Array.from(r2PrefixesForScan('octo/repo', 'github', 'scan-42'));
-  assert.equal(gh[0], 'new-results/scan-42/');
-  assert.ok(gh.includes('new-results/github/repos/octo/repo/'));
-  const org = Array.from(r2PrefixesForScan('octo', 'github_org', ''));
-  assert.deepEqual(org, ['new-results/github/orgs/octo/', 'github/orgs/octo/']);
-  assert.ok(!org.some((p) => p.includes('undefined')));
-});
 
 function loadScansPage(role, username) {
   return run({
@@ -77,7 +65,6 @@ test('members see and control every shared scan like the admin', () => {
     assert.match(row, /data-scan-action="delete"/);
     assert.match(row, /class="scan-row-select"/, 'bulk selection');
   }
-  assert.match(admin.ScansPage.scanRowHtml(done), /data-scan-action="browse-r2" data-scan-id="s1"/, 'Browse R2 carries the scan id');
   assert.match(admin.ScansPage.scanItemHtml(othersRunning), /data-scan-action="edit"/);
   assert.match(admin.ScansPage.scanItemHtml(othersRunning), /data-scan-action="cancel"/);
 
@@ -85,7 +72,6 @@ test('members see and control every shared scan like the admin', () => {
   const own = member.ScansPage.scanRowHtml(done);
   assert.match(own, /data-scan-action="delete"/, 'a member deletes their own scan');
   assert.match(own, /data-scan-action="rescan"/, 'members rescan their own scans');
-  assert.match(own, /browse-r2/, 'members browse R2');
   assert.match(own, /class="scan-row-select"/, 'members bulk-select too');
   assert.match(member.ScansPage.scanItemHtml(running), /data-scan-action="cancel"/);
   assert.match(member.ScansPage.scanItemHtml(running), /data-scan-action="edit"/);
@@ -93,7 +79,6 @@ test('members see and control every shared scan like the admin', () => {
     const row = member.ScansPage.scanRowHtml(s);
     assert.match(row, /data-scan-action="delete"/);
     assert.match(row, /data-scan-action="rescan"/);
-    assert.match(row, /browse-r2/);
     assert.match(row, /data-scan-action="open"/, 'every shared scan opens');
   }
   const theirs = member.ScansPage.scanItemHtml(othersRunning);
@@ -140,18 +125,18 @@ test('a settings save the server refused (warnings) is reported as an error, not
   };
   const ctx = {
     window, console, setTimeout, clearTimeout,
-    document: { getElementById: (id) => (id === 'bc-token-input' ? input : null), querySelectorAll: () => [] },
-    fetch: async () => ({ ok: true, json: async () => ({ ok: true, warnings: ['BUGCROWD_TOKEN not saved: value looks like two tokens pasted together'] }) }),
+    document: { getElementById: (id) => (id === 'shodan-keys-input' ? input : null), querySelectorAll: () => [] },
+    fetch: async () => ({ ok: true, json: async () => ({ ok: true, warnings: ['SHODAN_API_KEYS not saved: value looks like two tokens pasted together'] }) }),
   };
   vm.runInNewContext(source, ctx);
-  await window.SettingsPage.saveBugcrowdToken();
+  await window.SettingsPage.saveShodanKeys();
   assert.equal(toasts.length, 1);
   assert.equal(toasts[0].kind, 'error');
-  assert.match(toasts[0].msg, /BUGCROWD_TOKEN not saved/);
+  assert.match(toasts[0].msg, /SHODAN_API_KEYS not saved/);
 
   toasts.length = 0;
   ctx.fetch = async () => ({ ok: false, json: async () => ({ error: 'webhook URL must use https' }) });
-  await window.SettingsPage.saveBugcrowdToken();
+  await window.SettingsPage.saveShodanKeys();
   assert.match(toasts[0].msg, /webhook URL must use https/, 'the server reason is shown');
 });
 
