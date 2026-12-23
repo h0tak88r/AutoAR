@@ -121,7 +121,7 @@ func TestSearchHaystackCoalescesEveryColumn(t *testing.T) {
 
 func TestSearchPlanClauseShapes(t *testing.T) {
 	// No term found in any review: the indexable half alone.
-	fast := searchPlan{terms: []string{"dji"}, triageHits: [][]string{nil}}
+	fast := searchPlan{terms: []string{"dji"}, triageHits: [][]string{nil}, sharedHits: [][]int64{nil}}
 	clauses, args := fast.termClauses()
 	if len(clauses) != 1 || len(args) != 1 {
 		t.Fatalf("fast path: got %d clauses / %d args, want 1 / 1", len(clauses), len(args))
@@ -138,7 +138,7 @@ func TestSearchPlanClauseShapes(t *testing.T) {
 
 	// The term also appears in reviews: OR against resolved ids, so
 	// both sides stay indexed. A subquery here would force a scan.
-	either := searchPlan{terms: []string{"takeover"}, triageHits: [][]string{{"a", "b"}}}
+	either := searchPlan{terms: []string{"takeover"}, triageHits: [][]string{{"a", "b"}}, sharedHits: [][]int64{nil}}
 	clauses, args = either.termClauses()
 	if len(clauses) != 1 || len(args) != 2 {
 		t.Fatalf("OR path: got %d clauses / %d args, want 1 / 2", len(clauses), len(args))
@@ -158,8 +158,8 @@ func TestSearchPlanClauseShapes(t *testing.T) {
 // counting placeholders, so the count per clause has to be right.
 func TestSearchPlanArgsMatchPlaceholders(t *testing.T) {
 	for _, p := range []searchPlan{
-		{terms: []string{"a", "b"}, triageHits: [][]string{nil, {"x"}}},
-		{terms: []string{"a", "b", "c"}, triageHits: [][]string{{"x"}, nil, {"y", "z"}}},
+		{terms: []string{"a", "b"}, triageHits: [][]string{nil, {"x"}}, sharedHits: [][]int64{{7}, nil}},
+		{terms: []string{"a", "b", "c"}, triageHits: [][]string{{"x"}, nil, {"y", "z"}}, sharedHits: [][]int64{nil, nil, {7, 8}}},
 	} {
 		clauses, args := p.termClauses()
 		total := 0

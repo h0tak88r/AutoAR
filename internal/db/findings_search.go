@@ -151,17 +151,22 @@ type searchPlan struct {
 	// terms[i]. Empty is the common case and the fast one: the term's
 	// predicate is then the indexable findings half alone.
 	triageHits [][]string
+	// sharedHits[i] holds the findings shared with somebody whose name contains terms[i].
+	// Few findings are shared, so this is looked up like the reviews.
+	sharedHits [][]int64
 }
 
 // resolveSearchPlan looks up, for each search term, the AI reviews whose own
-// text contains it. One scan of the small ai_triage table per term, which its
-// own trigram index reduces to a lookup.
+// text contains it and the findings shared with somebody of that name. One scan
+// of the small ai_triage table per term, which its own trigram index reduces to
+// a lookup.
 //
 // A failed lookup is not fatal — it is reported, because silently dropping
 // the triage half would quietly hide findings the operator searched for.
 func resolveSearchPlan(c triageConn, q string) (searchPlan, error) {
 	p := searchPlan{terms: searchTerms(q)}
 	p.triageHits = make([][]string, len(p.terms))
+	p.sharedHits = make([][]int64, len(p.terms))
 	for i, term := range p.terms {
 		var ids []string
 		err := c.query(
@@ -180,6 +185,18 @@ func resolveSearchPlan(c triageConn, q string) (searchPlan, error) {
 			return searchPlan{}, err
 		}
 		p.triageHits[i] = ids
+		var shared []int64
+		if err := c.query(`SELECT finding_id FROM finding_collab WHERE EXISTS (
+				SELECT 1 FROM json_array_elements(CAST(NULLIF(collaborators, '') AS json)) p WHERE LOWER(p->>'name') LIKE ? ESCAPE '!')`,
+			func(r rowScanner) error {
+				var id int64
+				err := r.Scan(&id)
+				shared = append(shared, id)
+				return err
+			}, "%"+likeEscape(term)+"%"); err != nil {
+			return searchPlan{}, err
+		}
+		p.sharedHits[i] = shared
 	}
 	return p, nil
 }
@@ -191,18 +208,26 @@ func (p searchPlan) termClauses() ([]string, []any) {
 	for i, term := range p.terms {
 		pattern := "%" + likeEscape(term) + "%"
 		// The findings half alone, which the trigram index serves.
-		if len(p.triageHits[i]) == 0 {
+		if len(p.triageHits[i]) == 0 && len(p.sharedHits[i]) == 0 {
 			clauses = append(clauses, findingOwnHaystack+" LIKE ? ESCAPE '!'")
 			args = append(args, pattern)
 			continue
 		}
-		// The term also appears in some reviews. ORing against a resolved
-		// list of ids keeps both sides indexed — Postgres bitmap-ORs the
-		// trigram index with idx_findings_fkey. ORing against a subquery
-		// instead would force a sequential scan and undo the whole point.
-		clauses = append(clauses,
-			"("+findingOwnHaystack+" LIKE ? ESCAPE '!' OR (f.fkey <> '' AND f.fkey = ANY(?)))")
-		args = append(args, pattern, p.triageHits[i])
+		// The term also appears in some reviews or names. ORing against resolved
+		// lists of ids keeps every side indexed — Postgres bitmap-ORs the
+		// trigram index with idx_findings_fkey and the primary key. ORing against
+		// a subquery instead would force a sequential scan and undo the whole point.
+		clause := "(" + findingOwnHaystack + " LIKE ? ESCAPE '!'"
+		args = append(args, pattern)
+		if len(p.triageHits[i]) > 0 {
+			clause += " OR (f.fkey <> '' AND f.fkey = ANY(?))"
+			args = append(args, p.triageHits[i])
+		}
+		if len(p.sharedHits[i]) > 0 {
+			clause += " OR f.id = ANY(?)"
+			args = append(args, p.sharedHits[i])
+		}
+		clauses = append(clauses, clause+")")
 	}
 	return clauses, args
 }

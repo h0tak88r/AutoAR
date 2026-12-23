@@ -5058,6 +5058,9 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check, #view-assets) { co
 .fx-fields .fx-pill { margin: 2px 0; }
 .fx-fields .eg-cellin { margin-left: -7px; }
 .fx-fields > .fx-ref { flex-direction: row; align-items: flex-end; }
+.fx-fields > .fx-with { grid-column: 1 / -1; }
+.fx-fields > .fx-with:empty { display: none; }
+.fx-names { display: flex; flex-wrap: wrap; gap: 4px; }
 .fx-ref label { flex: 1; }
 .fx-report-head { display: flex; align-items: center; gap: 6px; }
 .fx-report-head h3 { flex: 1; }

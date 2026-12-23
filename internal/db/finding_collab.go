@@ -22,7 +22,7 @@ type FindingCollab struct {
 	Currency       string         `json:"currency,omitempty"` // ISO code, e.g. USD, EUR
 	Collaborators  []Collaborator `json:"collaborators,omitempty"`
 	UpdatedAt      int64          `json:"updated_at,omitempty"`
-	UpdatedBy      string         `json:"updated_by,omitempty"`
+	UpdatedBy      string         `json:"updated_by,omitempty"` // who set PlatformStatus
 }
 
 // Collaborator is someone the finding is shared with and their share of the
@@ -155,6 +155,11 @@ var findingCollabSchema = []string{
 		updated_by TEXT NOT NULL DEFAULT ''
 	)`,
 	widenReal("finding_collab", "bounty"),
+	// What the finding took over from its report the last time (finding_answers.go).
+	`ALTER TABLE finding_collab ADD COLUMN IF NOT EXISTS seen_severity TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE finding_collab ADD COLUMN IF NOT EXISTS seen_people TEXT NOT NULL DEFAULT ''`,
+	// Those of them the sync put on the finding, until somebody saves the list.
+	`ALTER TABLE finding_collab ADD COLUMN IF NOT EXISTS added_people TEXT NOT NULL DEFAULT ''`,
 }
 
 var (
@@ -188,10 +193,25 @@ func scanFindingCollab(r rowScanner) (*FindingCollab, error) {
 	if err := r.Scan(&fc.FindingID, &fc.PlatformStatus, &fc.Bounty, &fc.Currency, &people, &fc.UpdatedAt, &fc.UpdatedBy); err != nil {
 		return nil, err
 	}
-	if people != "" {
-		_ = json.Unmarshal([]byte(people), &fc.Collaborators)
-	}
+	fc.Collaborators = parseCollaborators(people)
 	return &fc, nil
+}
+
+// The collaborators as finding_collab.collaborators holds them.
+func parseCollaborators(s string) []Collaborator {
+	var out []Collaborator
+	if s != "" {
+		_ = json.Unmarshal([]byte(s), &out)
+	}
+	return out
+}
+
+func collaboratorsJSON(people []Collaborator) string {
+	if len(people) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(people)
+	return string(b)
 }
 
 // FindingCollabs returns the collab rows of the given findings, by id. A
@@ -226,7 +246,8 @@ func FindingCollabs(ids []int64) (map[int64]*FindingCollab, error) {
 }
 
 // SetFindingCollab changes a finding's collab row: the fields the patch sets,
-// the rest as they were. The finding must exist.
+// the rest as they were, also when the sync writes to them in the same moment.
+// The finding must exist.
 func SetFindingCollab(findingID int64, p FindingCollabPatch, by string) (*FindingCollab, error) {
 	if findingID <= 0 {
 		return nil, errors.New("invalid finding id")
@@ -245,11 +266,10 @@ func SetFindingCollab(findingID int64, p FindingCollabPatch, by string) (*Findin
 	findingCollabMu.Lock()
 	defer findingCollabMu.Unlock()
 	cur := &FindingCollab{FindingID: findingID}
-	found := false
 	if err := c.query(`SELECT `+findingCollabCols+` FROM finding_collab WHERE finding_id = ?`, func(r rowScanner) error {
 		fc, err := scanFindingCollab(r)
 		if err == nil {
-			cur, found = fc, true
+			cur = fc
 		}
 		return err
 	}, findingID); err != nil {
@@ -258,21 +278,22 @@ func SetFindingCollab(findingID int64, p FindingCollabPatch, by string) (*Findin
 	if err := p.apply(cur); err != nil {
 		return nil, err
 	}
-	people := ""
-	if len(cur.Collaborators) > 0 {
-		b, _ := json.Marshal(cur.Collaborators)
-		people = string(b)
-	}
 	cur.UpdatedAt = time.Now().UTC().Unix()
-	cur.UpdatedBy = truncateRunes(strings.TrimSpace(by), 60)
-	if found {
-		err = c.exec(`UPDATE finding_collab SET platform_status = ?, bounty = ?, currency = ?, collaborators = ?, updated_at = ?, updated_by = ? WHERE finding_id = ?`,
-			cur.PlatformStatus, cur.Bounty, cur.Currency, people, cur.UpdatedAt, cur.UpdatedBy, findingID)
-	} else {
-		err = c.exec(`INSERT INTO finding_collab (`+findingCollabCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			findingID, cur.PlatformStatus, cur.Bounty, cur.Currency, people, cur.UpdatedAt, cur.UpdatedBy)
+	sets, args := "updated_at = ?", []any{cur.UpdatedAt}
+	if p.PlatformStatus != nil {
+		cur.UpdatedBy = truncateRunes(strings.TrimSpace(by), 60)
+		sets, args = sets+", platform_status = ?, updated_by = ?", append(args, cur.PlatformStatus, cur.UpdatedBy)
 	}
-	if err != nil {
+	if p.Bounty != nil || p.Currency != nil {
+		sets, args = sets+", bounty = ?, currency = ?", append(args, cur.Bounty, cur.Currency)
+	}
+	if p.Collaborators != nil {
+		sets, args = sets+", collaborators = ?, added_people = ''", append(args, collaboratorsJSON(cur.Collaborators))
+	}
+	if err := c.exec(`INSERT INTO finding_collab (finding_id) VALUES (?) ON CONFLICT (finding_id) DO NOTHING`, findingID); err != nil {
+		return nil, err
+	}
+	if err := c.exec(`UPDATE finding_collab SET `+sets+` WHERE finding_id = ?`, append(args, findingID)...); err != nil {
 		return nil, err
 	}
 	return cur, nil

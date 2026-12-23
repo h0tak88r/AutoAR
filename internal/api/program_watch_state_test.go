@@ -326,3 +326,30 @@ func TestProgramWatchOldCatchUpIsSilent(t *testing.T) {
 		t.Fatal("a cutoff under 1h must fall back to 72h")
 	}
 }
+
+// An Intigriti program with "&" in its name has the same name on the Programs page as in the
+// program catalog, and the watcher does not take it for a new one.
+func TestIntigritiNamesAreDecoded(t *testing.T) {
+	for detail, want := range map[string][2]string{
+		"https://app.intigriti.com/auth/dashboard?redirect=/programs/acme/acme%26sons/detail": {"/programs/acme/acme%26sons/detail", "acme&sons"},
+		"https://app.intigriti.com/auth/dashboard?redirect=/programs/acme/acme-web/detail":    {"/programs/acme/acme-web/detail", "acme-web"},
+		"/programs/acme/acme-web": {"/programs/acme/acme-web", "acme-web"},
+		"/programs/acme/50%off":   {"/programs/acme/50%off", "50%off"},
+		"":                        {"", ""},
+	} {
+		if path, handle := itProgramPath(detail); path != want[0] || handle != want[1] {
+			t.Errorf("%s: %q, %q; want %q", detail, path, handle, want)
+		}
+	}
+	known := map[string]string{"it|acme%26sons": "old", "it|acme-web": "a", "h1|x%26y": "b", "it|50%off": "c", "it|c%26d": "old", "it|c&d": "new"}
+	plainWatchKeys(known)
+	if len(known) != 5 || known["it|acme&sons"] != "old" || known["h1|x%26y"] != "b" || known["it|50%off"] != "c" || known["it|c&d"] != "new" {
+		t.Errorf("known programs: %v", known)
+	}
+
+	dbtest.Open(t)
+	saveProgramsCache(programsCachePayload{Programs: []ProgramSummary{{Platform: "it", Handle: "acme%26sons"}, {Platform: "h1", Handle: "x%26y"}}})
+	if stored, ok := loadProgramsCache(); !ok || stored.Programs[0].Handle != "acme&sons" || stored.Programs[1].Handle != "x%26y" {
+		t.Errorf("the stored list: %+v", stored.Programs)
+	}
+}

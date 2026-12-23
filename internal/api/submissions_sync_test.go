@@ -2,8 +2,10 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,210 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 )
+
+func TestSubmissionsNews(t *testing.T) {
+	s := db.PlatformSubmission{State: "needs-more-info", Severity: "high"}
+	for want, c := range map[string]db.SubmissionChange{
+		"new → *needs more info* (high)": {Submission: s, Moved: true, From: "new", FromSeverity: "high"},
+		"*needs more info* (high)":       {Submission: s, Moved: true},
+		"severity medium → *high*":       {Submission: s, Rated: true, From: "new", FromSeverity: "medium"},
+		"severity *high*":                {Submission: s, Rated: true, From: "new"},
+		"pending program review → *needs more info*, severity medium → *high*, *bounty awarded*": {Submission: s, Moved: true, Rated: true, Awarded: true, From: "pending_program_review", FromSeverity: "medium"},
+	} {
+		if got := submissionsNews(c, "*"); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// A message leads to the finding with the report, and names no amount.
+func TestSubmissionsAnnounceLinksTheFinding(t *testing.T) {
+	dbtest.Open(t)
+	f := &db.Finding{Title: "IDOR", Severity: "low", Status: "submitted", ReportRef: "https://hackerone.com/reports/2401337"}
+	if err := db.CreateFinding(f); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ id, link string }{{"2401337", fmt.Sprintf("/findings?id=%d", f.ID)}, {"2401338", "/findings?view=submissions"}} {
+		submissionsAnnounce(db.SubmissionChange{Awarded: true, Submission: db.PlatformSubmission{Platform: "h1", ReportID: c.id, Title: "IDOR in orders", Program: "Example", State: "triaged", Bounty: 777, Currency: "USD"}})
+		list, _, err := db.ListNotifications(1)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("%v, %v", list, err)
+		}
+		if n := list[0]; n.Link != c.link || n.Title != "HackerOne report: bounty awarded" || n.Body != "Example · IDOR in orders" {
+			t.Errorf("message %+v, want the link %s", n, c.link)
+		}
+	}
+}
+
+// The people on a report and the reports of teammates come from the single reports.
+func TestSubmissionsReadSingleReports(t *testing.T) {
+	const listed = `{"id":"%s","type":"report","attributes":{"title":"IDOR","state":"triaged","created_at":"2026-01-01T10:00:00Z","last_activity_at":"%s"},
+		"relationships":{"severity":{"data":{"attributes":{"rating":"high"}}}}}`
+	person := func(name string) string {
+		return `{"data":{"type":"user","attributes":{"username":"` + name + `"}}}`
+	}
+	joined := func(at, name string) string {
+		return `{"type":"activity-report-collaborator-joined","attributes":{"created_at":"` + at + `"},"relationships":{"actor":` + person(name) + `}}`
+	}
+	activity, friendState, asked := "2026-01-02T10:00:00Z", "new", []string{}
+	h1 := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/hackers/me/reports" && r.URL.Path != "/v1/hackers/me" {
+			asked = append(asked, strings.TrimPrefix(r.URL.Path, "/v1/hackers/reports/"))
+		}
+		switch r.URL.Path {
+		case "/v1/hackers/me/reports":
+			_, _ = fmt.Fprintf(w, `{"data":[`+listed+`,`+listed+`],"links":{}}`, "1000001", activity, "1000002", "2026-01-02T10:00:00Z")
+		case "/v1/hackers/me":
+			_, _ = w.Write([]byte(person("Hunter0")))
+		case "/v1/hackers/reports/1000001":
+			_, _ = w.Write([]byte(`{"data":{"id":"1000001","attributes":{"title":"IDOR","state":"triaged"},"relationships":{"reporter":` + person("hunter0") + `,"activities":{"data":[` +
+				joined("2026-01-03T00:00:00Z", "noor") + `,` + joined("2026-01-02T00:00:00Z", "mia") + `,` + joined("2026-01-04T00:00:00Z", "MIA") + `,
+				{"type":"activity-report-collaborator-invited","relationships":{"actor":` + person("hunter0") + `}},{"type":"activity-comment","relationships":{"actor":` + person("triager") + `}}]}}}}`))
+		case "/v1/hackers/reports/1000002":
+			_, _ = w.Write([]byte(`{"data":{"id":"1000002","attributes":{"title":"IDOR","state":"triaged"},"relationships":{"reporter":` + person("hunter0") + `}}}`))
+		case "/v1/hackers/reports/1000003": // a teammate's
+			_, _ = w.Write([]byte(`{"data":{"id":"1000003","attributes":{"title":"SSRF","state":"` + friendState + `","created_at":"2026-01-01T10:00:00Z"},"relationships":{"reporter":` + person("mia") + `,
+				"severity":{"data":{"attributes":{"rating":"critical"}}},"activities":{"data":[` + joined("2026-01-02T00:00:00Z", "hunter0") + `]}}}}`))
+		default:
+			http.Error(w, "no", http.StatusNotFound)
+		}
+	}
+	changes := withSubmissionFakes(t, h1, http.NotFound, map[string][]accounts.Account{"h1": {{Label: "main", Username: "api-name", Token: "tok"}}})
+	finding := func(report string) int64 {
+		t.Helper()
+		f := &db.Finding{Title: "bug " + report, Severity: "low", Status: "submitted", Platform: "h1", ReportRef: "https://hackerone.com/reports/" + report}
+		if err := db.CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		return f.ID
+	}
+	mine, friends, secret := finding("1000001"), finding("1000003"), finding("1000004")
+	is := func(id int64, want string) {
+		t.Helper()
+		f, err := db.GetFinding(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := f.Severity
+		if attachCollabs(f); f.Collab != nil {
+			got += " " + f.Collab.PlatformStatus
+			for _, p := range f.Collab.Collaborators {
+				got += " " + p.Name
+			}
+		}
+		if got != want {
+			t.Errorf("%s is %q, want %q", f.Title, got, want)
+		}
+	}
+	sync := func(want ...string) {
+		t.Helper()
+		asked = nil
+		if !runSubmissionsSync() {
+			t.Fatal("no sync")
+		}
+		if !slices.Equal(asked, want) {
+			t.Errorf("read the reports %v, want %v", asked, want)
+		}
+	}
+	sync("1000003", "1000004", "1000001", "1000002") // the teammates' and the linked ones first
+	is(mine, "high triaged mia noor")
+	is(friends, "critical submitted mia")
+	is(secret, "low")
+	if len(*changes) != 0 {
+		t.Fatalf("old reports announced: %+v", *changes)
+	}
+
+	friendState = "resolved" // the list never says this
+	sync("1000003")
+	is(friends, "critical resolved mia")
+	if len(*changes) != 1 || !(*changes)[0].Moved || (*changes)[0].Submission.ReportID != "1000003" || (*changes)[0].From != "new" {
+		t.Fatalf("changes = %+v", *changes)
+	}
+	sync() // a closed one is not asked again so soon
+
+	activity = time.Now().Add(time.Hour).UTC().Format(time.RFC3339) // something happened in it
+	sync("1000001")
+	is(mine, "high triaged mia noor")
+}
+
+// HackerOne asking to slow down ends the reading, the next sync goes on.
+func TestSubmissionsStopWhenHackerOneIsBusy(t *testing.T) {
+	asked := 0
+	h1 := func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/hackers/me/reports":
+			_, _ = w.Write([]byte(`{"data":[{"id":"1000001","attributes":{"title":"a","state":"new"}},{"id":"1000002","attributes":{"title":"b","state":"new"}}],"links":{}}`))
+		case "/v1/hackers/me":
+			_, _ = w.Write([]byte(`{"data":{"attributes":{"username":"me"}}}`))
+		default:
+			asked++
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+		}
+	}
+	withSubmissionFakes(t, h1, http.NotFound, map[string][]accounts.Account{"h1": {{Label: "main", Username: "me", Token: "tok"}}})
+	runSubmissionsSync()
+	runSubmissionsSync()
+	if asked != 2 {
+		t.Errorf("asked %d times in two syncs, want once in each", asked)
+	}
+}
+
+// One report HackerOne has trouble with, or one account that fails, does not hold up the rest.
+func TestSubmissionsGoOnPastTrouble(t *testing.T) {
+	broken, asked := map[string]bool{"2000001": true}, []string{}
+	list := `{"data":[{"id":"1000001","attributes":{"title":"a","state":"new"}}],"links":{}}`
+	h1 := func(w http.ResponseWriter, r *http.Request) {
+		user, _, _ := r.BasicAuth()
+		id := strings.TrimPrefix(r.URL.Path, "/v1/hackers/reports/")
+		switch {
+		case user == "gone":
+			http.Error(w, "no", http.StatusUnauthorized)
+		case r.URL.Path == "/v1/hackers/me/reports":
+			_, _ = w.Write([]byte(list))
+		case r.URL.Path == "/v1/hackers/me":
+			_, _ = w.Write([]byte(`{"data":{"attributes":{"username":"me"}}}`))
+		case broken[id]:
+			asked = append(asked, id)
+			http.Error(w, "trouble", http.StatusInternalServerError)
+		default:
+			asked = append(asked, id)
+			_, _ = fmt.Fprintf(w, `{"data":{"id":"%s","attributes":{"title":"b","state":"triaged"},"relationships":{"reporter":{"data":{"attributes":{"username":"mia"}}}}}}`, id)
+		}
+	}
+	withSubmissionFakes(t, h1, http.NotFound, map[string][]accounts.Account{"h1": {{Label: "old", Username: "gone", Token: "t"}, {Label: "main", Username: "me", Token: "t"}}})
+	// A report of the account that fails now, from when it worked: nobody else's.
+	if _, err := db.UpsertPlatformSubmissions([]db.PlatformSubmission{{Platform: "h1", ReportID: "3000001", Account: "old", Title: "c", State: "new"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, report := range []string{"2000001", "2000002", "3000001"} {
+		if err := db.CreateFinding(&db.Finding{Title: "bug " + report, Severity: "low", Status: "submitted", Platform: "h1", ReportRef: "https://hackerone.com/reports/" + report}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync := func(want ...string) {
+		t.Helper()
+		asked = nil
+		runSubmissionsSync()
+		if !slices.Equal(asked, want) {
+			t.Errorf("read the reports %v, want %v", asked, want)
+		}
+	}
+	sync("2000001", "2000002", "1000001")
+	sync("2000002") // the broken one rests; an open one of a teammate is read every time
+
+	// Without a report of one's own the teammates' are read too. And trouble with
+	// everything is HackerOne's.
+	list = `{"data":[],"links":{}}`
+	h1NotBefore = map[string]time.Time{}
+	sync("1000001", "2000001", "2000002")
+	broken = map[string]bool{"1000001": true, "2000001": true, "2000002": true, "2000003": true}
+	if err := db.CreateFinding(&db.Finding{Title: "bug", Severity: "low", Status: "submitted", Platform: "h1", ReportRef: "https://hackerone.com/reports/2000003"}); err != nil {
+		t.Fatal(err)
+	}
+	h1NotBefore = map[string]time.Time{}
+	sync("1000001", "2000001", "2000002")
+	sync("2000003")
+}
 
 // withSubmissionFakes points every platform at fakes and returns the
 // state changes the sync announced.
@@ -32,10 +238,13 @@ func withSubmissionFakes(t *testing.T, h1, ywh http.HandlerFunc, accts map[strin
 	submissionsAccounts = func(p string) []accounts.Account { return accts[p] }
 	var changes []db.SubmissionChange
 	submissionsNotify = func(c db.SubmissionChange) { changes = append(changes, c) }
+	oldPause := submissionsH1Pause
+	submissionsH1Pause, h1NotBefore = 0, map[string]time.Time{}
 	ywhJWTMu.Lock()
 	ywhJWTCache = map[string]ywhJWT{}
 	ywhJWTMu.Unlock()
 	t.Cleanup(func() {
+		submissionsH1Pause = oldPause
 		submissionsH1Base, submissionsYWHBase, submissionsYWHLogin, submissionsAccounts, submissionsNotify = oldH1, oldYWH, oldLogin, oldAcc, oldNotify
 		submissionsBCList, submissionsBCEngs = oldList, oldEngs
 	})
@@ -96,7 +305,7 @@ func TestSubmissionsSyncAllPlatforms(t *testing.T) {
 	if !runSubmissionsSync() {
 		t.Fatal("sync did not run")
 	}
-	answered("triaged", "accepted")
+	answered("paid", "accepted") // there is a bounty
 	rows, err := db.ListPlatformSubmissions()
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("rows = %+v, %v; want h1, bc and ywh (the 0%% share account is not read)", rows, err)

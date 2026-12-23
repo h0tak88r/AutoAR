@@ -391,13 +391,17 @@ func UpdateFindingStatus(id int64, status, reportRef, notes string) error {
 	if err != nil {
 		return err
 	}
+	before := reportRef
+	if err := c.query(`SELECT report_ref FROM findings WHERE id = ?`, func(r rowScanner) error { return r.Scan(&before) }, id); err != nil {
+		return err
+	}
 	// bug_status goes: what is said the old way is read the old way.
 	err = c.exec(`UPDATE findings SET status = ?, bug_status = '',
 		report_ref = CASE WHEN ? <> '' THEN ? ELSE report_ref END,
 		notes = CASE WHEN ? <> '' THEN ? ELSE notes END,
 		updated_at = ? WHERE id = ?`,
 		status, reportRef, reportRef, notes, notes, time.Now().UTC().Unix(), id)
-	if err == nil && reportRef != "" {
+	if err == nil && reportRef != "" && strings.TrimSpace(reportRef) != strings.TrimSpace(before) {
 		reportLinked(id)
 	}
 	return err

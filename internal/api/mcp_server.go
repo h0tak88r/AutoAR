@@ -148,7 +148,7 @@ var mcpTools = []mcpTool{
 			"scan_id":  strProp("only findings from this scan"),
 			"target":   strProp("host filter: one host or domain and everything under it — \"example.com\" also returns findings on api.example.com. A URL, *.example.com or host:port is reduced to the hostname"),
 			"host":     strProp("alias of target"),
-			"q":        strProp("free text matched against every field of the finding — title, host, program, platform, status, module, template, CVE, matched URL, notes, scan id, the stored judgement and the report (raw scanner evidence is excluded — short queries match its random tokens by accident). Several words all have to appear, but each may be in a different field"),
+			"q":        strProp("free text matched against every field of the finding — title, host, program, platform, status, module, template, CVE, matched URL, notes, scan id, the people it is shared with, the stored judgement and the report (raw scanner evidence is excluded — short queries match its random tokens by accident). Several words all have to appear, but each may be in a different field"),
 			"severity": strProp("critical | high | medium | low | info"),
 			"platform": strProp("h1 | bc | ywh | it | bizone | sa | other"),
 			"program":  strProp("program handle (e.g. alibaba, or \"h1 alibaba\"), case-insensitive; __none__ = findings with no program. Each row's program / platform / program_match (in, out, paused, related, guess) says which program the host belongs to"),

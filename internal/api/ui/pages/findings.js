@@ -118,11 +118,20 @@
     const answer = f.collab && f.collab.platform_status;
     return [has(ANSWERS, answer) && `The platform says: ${ANSWERS[answer][0]}`, !webLink(f.report_ref) && f.report_ref].filter(Boolean).join(' · ');
   }
+  // The report's pill has the platform's own word when that is where its state is from, and
+  // the plain one when somebody chose it here.
+  function reportWord(f) {
+    const { platform_status: answer, updated_by: by } = f.collab || {};
+    return PILLS.report.of(f) !== 'none' && by && has(ANSWERS, answer) ? ANSWERS[answer][0] : '';
+  }
+  // A share nobody has set is no 0%.
+  const mateName = (p) => (num(p.split) ? `${p.name} ${num(p.split)}%` : p.name);
+  const mates = (f) => (f.collab && f.collab.collaborators) || [];
   // pill is a coloured word with the browser's own menu over it.
   function pill(kind, f) {
     const { name, words, of } = PILLS[kind];
     const cur = of(f);
-    return `<span class="tri-pill fx-pill" data-${kind === 'severity' ? 'sev' : kind}="${cur}"${kind === 'report' ? ` title="${esc(reportHint(f))}"` : ''}>${words[cur] || 'Not set'}`
+    return `<span class="tri-pill fx-pill" data-${kind === 'severity' ? 'sev' : kind}="${cur}"${kind === 'report' ? ` title="${esc(reportHint(f))}"` : ''}>${(kind === 'report' && reportWord(f)) || words[cur] || 'Not set'}`
       + `<select data-fx-set="${kind}" data-id="${num(f.id)}" aria-label="${name}">${cur ? '' : '<option value="" selected>Not set</option>'}${options(choices(kind, cur), cur)}</select></span>`;
   }
   const programLabel = (p) => [p.platform === 'other' ? '' : p.platform, p.program].filter(Boolean).join(' ');
@@ -390,9 +399,8 @@
     report: (f) => `<td class="fx-c-report" data-fx-box="report_ref">${boxHTML(f, 'report_ref')}</td>`,
     program: (f) => `<td class="fx-c-program" data-fx-box="program">${boxHTML(f, 'program')}</td>`,
     mates: (f) => {
-      const people = (f.collab && f.collab.collaborators) || [];
-      const names = people.map((p) => p.name).join(', ');
-      const all = people.map((p) => `${p.name} ${num(p.split)}%`).join(', ');
+      const names = mates(f).map((p) => p.name).join(', ');
+      const all = mates(f).map(mateName).join(', ');
       return `<td class="fx-c-mates"><button type="button" class="fx-edit" data-fx-share="${num(f.id)}" title="${esc(all || 'Add a collaborator')}" aria-label="${esc(all ? `Shared with ${all}` : 'Add a collaborator')}">${names ? `<span dir="auto">${esc(names)}</span>` : icon('plus', 13)}</button></td>`;
     },
     comments: (f) => {
@@ -594,6 +602,8 @@
   const huntPath = (f) => (window.HuntEnginePage ? (HUNT_LINK.exec(f.notes || '') || [])[1] : '');
   const fieldText = (f, key) => (key === 'program' ? programLabel(f) : String(f[key] || ''));
 
+  const matesHTML = (f) => (mates(f).length ? `<span>Shared with</span><span class="fx-names">${mates(f).map((p) => `<span class="eg-tag" dir="auto">${esc(mateName(p))}</span>`).join('')}</span>` : '');
+
   function panelHTML(f) {
     const item = (act, name) => `<button type="button" class="eg-menu-item" data-fx="${act}">${name}</button>`;
     const field = (key, name, hint, attrs = '') => `<label><span>${name}</span><input class="eg-cellin" data-fx-field="${key}" value="${esc(fieldText(f, key))}" placeholder="${hint}" autocomplete="off" spellcheck="false" ${attrs}></label>`;
@@ -614,6 +624,7 @@
           <div class="fx-ref">${field('program', 'Program', 'h1 acme', 'list="fx-programs"')}<span id="fx-program-open">${pageLink(f.program_url, 'Open the program')}</span></div>
           ${field('host', 'Host', 'app.example.com')}
           <div class="fx-ref">${field('report_ref', 'Report link', 'https://')}<span id="fx-ref-open">${refLink(f)}</span></div>
+          <div class="fx-with" id="fx-p-mates">${matesHTML(f)}</div>
         </div>
         <section class="tk-section" id="fx-report">${drawReport(f)}</section>
         <section class="tk-section"><h3>Comments</h3>
@@ -1050,7 +1061,10 @@
       const splits = data.getAll('split');
       const collaborators = data.getAll('name').map((name, i) => ({ name: name.trim(), split: num(splits[i]) })).filter((p) => p.name);
       const res = await window.apiPost(`/api/findings/${id}/collab`, { collaborators });
-      if (isOpen(id)) state.open.collab = res.collab;
+      if (isOpen(id)) {
+        state.open.collab = res.collab;
+        paint(byId('fx-p-mates'), matesHTML(state.open));
+      }
       toast('success', 'Saved');
       load();
     });
@@ -1072,25 +1086,24 @@
   function collabsHTML() {
     const all = state.shared.findings || [];
     if (!all.length) return say('No shared findings yet. Open one and share it from its menu.');
-    const mates = (state.shared.people || []).filter((p) => p.name !== 'You');
+    const everyone = (state.shared.people || []).filter((p) => p.name !== 'You');
     const same = (p) => p.name.toLowerCase() === state.mate.toLowerCase();
-    if (!mates.some(same)) state.mate = '';
-    const people = (f) => (f.collab && f.collab.collaborators) || [];
+    if (!everyone.some(same)) state.mate = '';
     const row = (f) => {
       const { platform_status: answer = '', updated_at: updated } = f.collab || {};
-      const mine = 100 - people(f).reduce((sum, p) => sum + num(p.split), 0);
+      const mine = 100 - mates(f).reduce((sum, p) => sum + num(p.split), 0);
       return `<tr class="eg-tr" data-fx-row="${num(f.id)}">
         ${titleCell(f)}<td class="fx-c-program" title="${esc([PLATFORMS[f.platform], f.program].filter(Boolean).join(' · '))}">${esc(programLabel(f))}</td>
         <td class="fx-c-status"><label class="eg-schip" data-s="${(ANSWERS[answer] || ['', 'none'])[1]}"><select data-fx-answer="${num(f.id)}" aria-label="Platform status"><option value="">Not reported</option>${options(Object.fromEntries(Object.entries(ANSWERS).map(([k, [name]]) => [k, name])), answer)}</select></label></td>
-        <td class="fx-c-with">${people(f).map((p) => `<span class="eg-tag">${esc(p.name)} ${num(p.split)}%</span>`).join('')}</td>
+        <td class="fx-c-with">${mates(f).map((p) => `<span class="eg-tag" dir="auto">${esc(mateName(p))}</span>`).join('')}</td>
         <td class="fx-c-share">${Math.max(0, Math.round(mine * 100) / 100)}%</td>
         <td class="fx-c-added" title="${esc(fullTime(updated))}">${esc(when(updated))}</td>
       </tr>`;
     };
     const head = { title: 'Finding', program: 'Program', status: 'Platform status', with: 'Shared with', share: 'Your share', added: 'Updated' };
-    return `<div class="eg-toolbar"><select data-fx-mate aria-label="Collaborator"><option value="">Everyone</option>${mates.map((p) => `<option value="${esc(p.name)}"${same(p) ? ' selected' : ''}>${esc(p.name)} (${num(p.findings)})</option>`).join('')}</select></div>
+    return `<div class="eg-toolbar"><select data-fx-mate aria-label="Collaborator"><option value="">Everyone</option>${everyone.map((p) => `<option value="${esc(p.name)}"${same(p) ? ' selected' : ''}>${esc(p.name)} (${num(p.findings)})</option>`).join('')}</select></div>
       <table class="eg-tbl fx-tbl"><thead><tr>${Object.entries(head).map(([key, name]) => `<th scope="col" class="eg-th fx-c-${key}">${name}</th>`).join('')}</tr></thead>
-      <tbody>${all.filter((f) => !state.mate || people(f).some(same)).map(row).join('')}</tbody></table>`;
+      <tbody>${all.filter((f) => !state.mate || mates(f).some(same)).map(row).join('')}</tbody></table>`;
   }
   const saveAnswer = inTurn(async (id, answer) => {
     try { await window.apiPost(`/api/findings/${id}/collab`, { platform_status: answer }); } catch (e) { toast('error', 'Not saved', plain(e)); }

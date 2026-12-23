@@ -88,6 +88,11 @@ func loadProgramsCache() (programsCachePayload, bool) {
 	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
 		return programsCachePayload{}, false
 	}
+	for i, p := range payload.Programs { // a list from before v7.6
+		if p.Platform == "it" {
+			payload.Programs[i].Handle = itPlainHandle(p.Handle)
+		}
+	}
 	return payload, true
 }
 
