@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/api"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/dbbackup"
 	"github.com/spf13/cobra"
@@ -26,6 +27,18 @@ var (
 	dbRestoreForce   bool
 )
 
+// openBackups opens the backup bucket as the server does: with the R2 keys and the bucket
+// saved in the dashboard's settings, which are in the database and not in the environment.
+func openBackups() (*dbbackup.Service, dbbackup.Config, error) {
+	if err := db.Init(); err != nil {
+		return nil, dbbackup.Config{}, fmt.Errorf("failed to initialize database: %w", err)
+	}
+	api.HydrateEnvFromDB()
+	cfg := dbbackup.LoadConfig()
+	svc, err := dbbackup.NewService(cfg.Bucket)
+	return svc, cfg, err
+}
+
 var dbBackupCmd = &cobra.Command{
 	Use:   "backup",
 	Short: "Dump the database (locally, or with --upload-r2 to the private backup bucket)",
@@ -36,10 +49,10 @@ R2_BACKUP_BUCKET_NAME and old backups beyond
 AUTOAR_BACKUP_KEEP are pruned. With AUTOAR_HUNT_PG_DSN set, the hunt engine's
 database is uploaded too, as its own file.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := db.Init(); err != nil {
-			return fmt.Errorf("failed to initialize database: %w", err)
-		}
 		if !dbBackupUploadR2 {
+			if err := db.Init(); err != nil {
+				return fmt.Errorf("failed to initialize database: %w", err)
+			}
 			path, err := db.BackupDatabase()
 			if err != nil {
 				return err
@@ -47,8 +60,7 @@ database is uploaded too, as its own file.`,
 			fmt.Printf("Backup created: %s\n", path)
 			return nil
 		}
-		cfg := dbbackup.LoadConfig()
-		svc, err := dbbackup.NewService(cfg.Bucket)
+		svc, cfg, err := openBackups()
 		if err != nil {
 			return err
 		}
@@ -76,7 +88,7 @@ var dbBackupsCmd = &cobra.Command{
 	Use:   "backups",
 	Short: "List backups in the private backup bucket, newest first",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		svc, err := dbbackup.NewService(dbbackup.LoadConfig().Bucket)
+		svc, _, err := openBackups()
 		if err != nil {
 			return err
 		}
@@ -116,10 +128,7 @@ Stop the engine first:
 
   autoar db restore --key autoar-hunt-db/<name>/<time>.dump --yes --force`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := db.Init(); err != nil {
-			return fmt.Errorf("failed to initialize database: %w", err)
-		}
-		svc, err := dbbackup.NewService(dbbackup.LoadConfig().Bucket)
+		svc, _, err := openBackups()
 		if err != nil {
 			return err
 		}

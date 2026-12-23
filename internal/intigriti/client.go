@@ -110,6 +110,7 @@ func List(token string) ([]Program, error) {
 		return nil, errors.New("intigriti: empty token")
 	}
 	var out []Program
+	unnamed := 0
 	for offset, total := 0, 1; offset < total; {
 		body, err := get(token, fmt.Sprintf("/external/researcher/v1/programs?limit=500&offset=%d", offset))
 		if err != nil {
@@ -124,11 +125,19 @@ func List(token string) ([]Program, error) {
 			return out, fmt.Errorf("intigriti: the program list ended after %d of %d", offset, total)
 		}
 		for _, r := range recs.Array() {
-			if id := r.Get("id").String(); id != "" {
-				out = append(out, Program{ID: id, URL: programURL(r), Status: Status(r)})
+			id, page := r.Get("id").String(), programURL(r)
+			if id != "" && page == "" && r.Get("webLinks.detail").String() != "" {
+				unnamed++
+				continue
+			}
+			if id != "" {
+				out = append(out, Program{ID: id, URL: page, Status: Status(r)})
 			}
 		}
 		offset += len(recs.Array())
+	}
+	if unnamed > 0 { // an error, so that nobody takes them for programs that are gone
+		return out, fmt.Errorf("intigriti: the links of %d program(s) have a form AutoAR does not know", unnamed)
 	}
 	return out, nil
 }
@@ -165,20 +174,30 @@ func Scope(token, id string) (scope.ProgramData, error) {
 	return pd, nil
 }
 
-// programURL resolves a record's program page URL from webLinks.detail, which
-// may be a full URL or a "/programs/..." path (optionally behind a "?x=" query).
+// programURL is the address of a record's program page. webLinks.detail holds it as a
+// full address, as a "/programs/<company>/<program>/detail" path, or as a login page
+// that has this path in its query ("/auth/dashboard?redirect=/programs/..."). A link
+// without such a path gives "": its last part would name every program alike.
 func programURL(rec gjson.Result) string {
-	d := strings.TrimSpace(rec.Get("webLinks.detail").String())
-	if d == "" {
+	u, err := url.Parse(strings.TrimSpace(rec.Get("webLinks.detail").String()))
+	if err != nil {
 		return ""
 	}
-	if strings.HasPrefix(d, "http://") || strings.HasPrefix(d, "https://") {
-		return d
+	if strings.Contains(u.Path, "/programs/") && u.Host != "" {
+		u.RawQuery, u.Fragment = "", ""
+		return u.String()
 	}
-	if i := strings.Index(d, "/programs/"); i >= 0 {
-		return "https://app.intigriti.com/researcher" + d[i:]
+	links := []string{u.Path}
+	for _, values := range u.Query() {
+		links = append(links, values...)
 	}
-	return "https://app.intigriti.com/researcher" + d
+	for _, l := range links {
+		if i := strings.Index(l, "/programs/"); i >= 0 {
+			path, _, _ := strings.Cut(l[i:], "?")
+			return "https://app.intigriti.com/researcher" + path
+		}
+	}
+	return ""
 }
 
 // get reads one page, trying again when Intigriti asks to slow down.
