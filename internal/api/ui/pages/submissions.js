@@ -17,7 +17,7 @@
   const PLATFORM = { h1: 'HackerOne', bc: 'Bugcrowd', ywh: 'YesWeHack', cantina: 'Cantina' };
   const PLATFORM_SHORT = { h1: 'H1', bc: 'BC', ywh: 'YWH', cantina: 'Cantina' };
   // Normalised status (db.PlatformStatuses) → label and the chip tone the
-  // Tasks/Coverage status chips use.
+  // engagements' status chips use.
   const STATUS = {
     submitted: ['New', 'not_started'],
     needs_info: ['Needs info', 'on_hold'],

@@ -28,9 +28,9 @@
     not_reviewed: { status: ['pending'] }, reportable: { status: ['confirmed'], report: ['none', 'ready'] },
     reported: { report: ['submitted', 'accepted', 'rejected', 'duplicate'] }, not_reportable: { status: ['false_positive', 'ignored', 'fixed'] },
   };
-  const COLUMNS = { severity: 'Severity', title: 'Finding', host: 'Host', status: 'Status', report: 'Report', program: 'Program', mates: 'Shared with', comments: 'Comments', finder: 'Found by', added: 'Added' };
+  const COLUMNS = { severity: 'Severity', title: 'Finding', host: 'Host', status: 'Status', report: 'Report', program: 'Program', finder: 'Found by', mates: 'Shared with', comments: 'Comments', added: 'Added' };
   const NO_SORT = ['mates', 'comments'];
-  const WIDTHS = { severity: 100, host: 136, status: 132, report: 170, program: 118, mates: 100, comments: 46, finder: 100, added: 76 }; // the finding gets the rest
+  const WIDTHS = { severity: 100, host: 136, status: 132, report: 170, program: 118, finder: 100, mates: 100, comments: 46, added: 76 }; // the finding gets the rest
   const PAGE_SIZES = [25, 50, 100, 200];
   const NO_PROGRAM = '__none__';
   const NO_FILTER = { q: '', severity: '', platform: '', program: '', status: [], report: [], finder: '', target: '', scanId: '' };
@@ -50,7 +50,7 @@
     return {
       q: text(f.q), platform: text(f.platform), program: text(f.program), target: text(f.target), scanId: text(f.scanId),
       severity: has(SEVERITIES, f.severity) ? f.severity : '', status: only(f.status, STATUSES), report: only(f.report, REPORTS),
-      finder: has(FINDERS, f.finder) || /^hunt:\d+$/.test(f.finder) ? f.finder : '',
+      finder: has(FINDERS, f.finder) || /^(hunt:\d+|reporter:.+)$/.test(f.finder) ? f.finder : '',
     };
   }
   const look = stored('fx.look');
@@ -127,6 +127,14 @@
   // A share nobody has set is no 0%.
   const mateName = (p) => (num(p.split) ? `${p.name} ${num(p.split)}%` : p.name);
   const mates = (f) => (f.collab && f.collab.collaborators) || [];
+  // sharedWith is who is on a report beside the one who sent it: we too, when that is
+  // somebody else.
+  function sharedWith(f) {
+    const { reporter = '', me = '' } = f.collab || {};
+    const is = (a, b) => a.toLowerCase() === b.toLowerCase();
+    const others = mates(f).filter((p) => !reporter || !is(p.name, reporter));
+    return reporter && me && !is(me, reporter) && !others.some((p) => is(p.name, me)) ? [{ name: me }, ...others] : others;
+  }
   // pill is a coloured word with the browser's own menu over it.
   function pill(kind, f) {
     const { name, words, of } = PILLS[kind];
@@ -143,7 +151,10 @@
       const id = num(f.hunt_id);
       return id && window.HuntEnginePage ? link(`/hunts/function/tasks/detail/?id=${id}`, `data-fx-hunt="${id}"`, huntName(id, f.hunt_name)) : esc(f.hunt_name || 'Hunt');
     }
-    if (f.module === 'platform-report') return 'Report';
+    const by = (f.collab && f.collab.reporter) || '';
+    const name = by && `<span dir="auto" title="${esc(`Reported by ${by}`)}">${esc(by)}</span>`;
+    if (f.module === 'platform-report') return name || 'Report';
+    if (name) return !f.module && !f.scan_id ? name : `${name} · ${finder({ ...f, collab: null })}`;
     if (!f.module && !f.scan_id) return 'Added by hand';
     const kind = String(f.module || 'scan').replace(/[-_]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
     return f.scan_id ? link(`/scans/${esc(encodeURIComponent(f.scan_id))}`, `data-fx-scan="${esc(f.scan_id)}"`, kind) : esc(kind);
@@ -277,7 +288,7 @@
       state.severity && [`Severity: ${SEVERITIES[state.severity]}`, { severity: '' }],
       ...many('status'), ...many('report'),
       state.program && [`Program: ${state.program === NO_PROGRAM ? 'None' : programLabel(state)}`, { platform: '', program: '' }],
-      state.finder && [`Found by: ${hunt ? huntName(hunt, (state.facets.hunts || []).find((h) => h.id === hunt)?.name) : FINDERS[state.finder]}`, { finder: '' }],
+      state.finder && [`Found by: ${hunt ? huntName(hunt, (state.facets.hunts || []).find((h) => h.id === hunt)?.name) : FINDERS[state.finder] || state.finder.replace(/^reporter:/, '')}`, { finder: '' }],
       // Another page can open the list for one target, and an import for one scan.
       state.target && [state.target, { target: '' }],
       state.scanId && [`Scan ${state.scanId}`, { scanId: '' }],
@@ -320,8 +331,10 @@
     byId('fx-programs').innerHTML = known.map((p) => `<option value="${esc(programLabel(p))}"></option>`).join('');
     const hunts = Object.fromEntries((state.facets.hunts || []).map((h) => [`hunt:${num(h.id)}`, huntName(h.id, h.name)]));
     if (/^hunt:/.test(state.finder) && !has(hunts, state.finder)) hunts[state.finder] = huntName(state.finder.slice(5));
+    const people = Object.fromEntries((state.facets.reporters || []).map((p) => [`reporter:${p.name}`, p.name]));
+    if (/^reporter:/.test(state.finder) && !has(people, state.finder)) people[state.finder] = state.finder.slice(9);
     const { hunts: all, ...others } = FINDERS;
-    byId('fx-finder').innerHTML = `<option value="">Found by anyone</option><option value="hunts">${all}</option>${Object.keys(hunts).length ? `<optgroup label="One hunt">${options(hunts)}</optgroup>` : ''}${options(others)}`;
+    byId('fx-finder').innerHTML = `<option value="">Found by anyone</option><option value="hunts">${all}</option>${Object.keys(hunts).length ? `<optgroup label="One hunt">${options(hunts)}</optgroup>` : ''}${Object.keys(people).length ? `<optgroup label="One person">${options(people)}</optgroup>` : ''}${options(others)}`;
     byId('fx-finder').value = state.finder;
   }
   // Pages: first, last, and two on either side of the current one. of is the whole list, or
@@ -399,8 +412,8 @@
     report: (f) => `<td class="fx-c-report" data-fx-box="report_ref">${boxHTML(f, 'report_ref')}</td>`,
     program: (f) => `<td class="fx-c-program" data-fx-box="program">${boxHTML(f, 'program')}</td>`,
     mates: (f) => {
-      const names = mates(f).map((p) => p.name).join(', ');
-      const all = mates(f).map(mateName).join(', ');
+      const names = sharedWith(f).map((p) => p.name).join(', ');
+      const all = sharedWith(f).map(mateName).join(', ');
       return `<td class="fx-c-mates"><button type="button" class="fx-edit" data-fx-share="${num(f.id)}" title="${esc(all || 'Add a collaborator')}" aria-label="${esc(all ? `Shared with ${all}` : 'Add a collaborator')}">${names ? `<span dir="auto">${esc(names)}</span>` : icon('plus', 13)}</button></td>`;
     },
     comments: (f) => {
@@ -602,7 +615,12 @@
   const huntPath = (f) => (window.HuntEnginePage ? (HUNT_LINK.exec(f.notes || '') || [])[1] : '');
   const fieldText = (f, key) => (key === 'program' ? programLabel(f) : String(f[key] || ''));
 
-  const matesHTML = (f) => (mates(f).length ? `<span>Shared with</span><span class="fx-names">${mates(f).map((p) => `<span class="eg-tag" dir="auto">${esc(mateName(p))}</span>`).join('')}</span>` : '');
+  // Who sent the report and who else is on it.
+  function matesHTML(f) {
+    const people = (label, list) => (list.length ? `<div><span>${label}</span><span class="fx-names">${list.map((p) => `<span class="eg-tag" dir="auto">${esc(mateName(p))}</span>`).join('')}</span></div>` : '');
+    const { reporter } = f.collab || {};
+    return people('Found by', reporter ? [mates(f).find((p) => p.name.toLowerCase() === reporter.toLowerCase()) || { name: reporter }] : []) + people('Shared with', sharedWith(f));
+  }
 
   function panelHTML(f) {
     const item = (act, name) => `<button type="button" class="eg-menu-item" data-fx="${act}">${name}</button>`;
@@ -1030,7 +1048,7 @@
   // The first press shows what would be added, the second adds it.
   function bulkAdd() {
     let checked = false;
-    const form = dialog('Bulk add', `<p class="fx-help">Paste your write-ups in Markdown, one finding under each heading: the text becomes its report. A JSON list of findings works too.</p>
+    const form = dialog('Bulk add', `<p class="fx-help">Paste your write-ups in Markdown, one finding under each heading: the text becomes its report. A JSON list of findings works too, and so do links of reports, one per line: AutoAR fills those in from the platform.</p>
       <label class="ff-field ff-wide"><textarea name="text" rows="12" required spellcheck="false" aria-label="Write-ups" placeholder="# Stored XSS in the guest portal&#10;Host: app.example.com&#10;Program: h1 acme&#10;Severity: high&#10;Report: https://hackerone.com/reports/1&#10;&#10;## Steps to reproduce&#10;1. …"></textarea></label>
       ${input('program', 'Program, where none is named', 'placeholder="h1 acme" list="fx-programs" spellcheck="false"')}
       <label class="ff-field"><span>Status</span><select name="status"><option value="discovered">Pending</option><option value="drafted" selected>Confirmed</option><option value="submitted">Submitted</option></select></label>
@@ -1071,10 +1089,9 @@
   }
   async function syncReports(button) {
     button.disabled = true;
-    toast('info', 'Syncing reports', 'This can take a minute.');
     try {
-      const { total = {}, warnings } = await window.apiPost('/api/findings/sync-reports', {});
-      toast(warnings ? 'warning' : 'success', 'Reports synced', [`${num(total.created)} new, ${num(total.updated)} updated`, ...(warnings || [])].join('\n'));
+      await window.apiPost('/api/submissions/sync', {});
+      toast('info', 'Reading your reports', 'New ones appear here in a few minutes. This also happens by itself every 15 minutes.');
       filter({ ...NO_FILTER, tab: '', ...STAGES.reported });
     } catch (e) { toast('error', 'Reports not synced', plain(e)); }
     button.disabled = false;

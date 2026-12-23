@@ -4,7 +4,7 @@
   // Up to 7.4 the menu had groups with an order each, and entries pinned above them.
   const PINS_KEY = 'autoar.sidebar.pins';
   // Entries that are now a part of another one.
-  const MOVED = { 'nav-programs': 'nav-assets', 'nav-targets': 'nav-assets', 'nav-announcements': 'nav-assets', 'nav-keyhacks': 'nav-securitylab', 'nav-report-templates': 'nav-settings', 'nav-group-mobile': 'nav-mobile' };
+  const MOVED = { 'nav-programs': 'nav-assets', 'nav-targets': 'nav-assets', 'nav-announcements': 'nav-assets', 'nav-keyhacks': 'nav-securitylab', 'nav-report-templates': 'nav-settings', 'nav-group-mobile': 'nav-mobile', 'nav-coverage': 'nav-engagements', 'nav-tasks': 'nav-engagements' };
 
   function read(key) {
     try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
@@ -16,7 +16,7 @@
   // merge returns the entries of the page in the saved order. One that the order does not
   // know comes behind the entry it follows in the page.
   function merge(page, saved) {
-    const out = [...new Set(saved)].filter((id) => page.includes(id));
+    const out = [...new Set(saved.map((id) => (page.includes(id) ? id : MOVED[id])))].filter((id) => page.includes(id));
     page.forEach((id, i) => {
       if (!out.includes(id)) out.splice(i ? out.indexOf(page[i - 1]) + 1 : 0, 0, id);
     });

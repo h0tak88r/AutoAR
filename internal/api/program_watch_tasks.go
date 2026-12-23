@@ -1,14 +1,14 @@
 package api
 
 // New programs become Tasks: every "New program" alert the program watch posts
-// to Discord also adds an engagement card to the Tasks board (Not started,
+// to Discord also adds an engagement (Not started,
 // methodology checklist, program link, tags new-program + bounty/vdp; bounty
 // programs start at high priority). A program that already has a card (same
 // source key or program URL) gets no second one. The watch announces a program
 // once, so a card you delete stays deleted.
 //
 // The card leaves out which of the operator's platform accounts can see the
-// program: members read the Tasks board, and accounts are admin-only.
+// program: members read the engagements, and accounts are admin-only.
 //
 // PROGRAM_TASKS=off (setting or env) stops it; the Discord alert is unchanged.
 
@@ -118,7 +118,7 @@ func addProgramTasks(progs []ProgramSummary, now time.Time) (int, error) {
 			continue
 		}
 		if len(list) >= tasksMaxEngagement {
-			logger.GetLogger().Infof("[PROGRAM-WATCH] Tasks board is full (%d cards): no card for new program %s", tasksMaxEngagement, src)
+			logger.GetLogger().Infof("[PROGRAM-WATCH] the engagements are full (%d cards): no card for new program %s", tasksMaxEngagement, src)
 			break
 		}
 		e, err := newProgramTask(p, now)

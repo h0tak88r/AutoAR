@@ -2,17 +2,19 @@ package api
 
 // HackerOne's list of my reports leaves two things out: who else is on a report, and the
 // reports a teammate sent and shares with me. Both are in the single report, which is read
-// here: when something happened in it, and for the reports findings have a link to first.
+// here when something happened in it, the teammates' first.
 
 import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -65,12 +67,12 @@ func h1Accounts() []h1Account {
 	return out
 }
 
-// h1Wanted lists the reports to read now, the most useful first: teammates' reports that a
+// h1Wanted lists the reports to read now: teammates' reports that a bounty of ours names or a
 // finding has a link to, then the ones whose people are not known or can have changed.
-func h1Wanted(rows []db.PlatformSubmission, linked map[string][]int64, list h1List, now int64) (wanted []string, shared map[string]bool) {
+func h1Wanted(rows []db.PlatformSubmission, linked map[string][]int64, earned []string, list h1List, now int64) (wanted []string, shared map[string]bool) {
 	shared = map[string]bool{}
 	known := map[string]bool{}
-	var first, rest []string
+	var rest []string
 	for _, r := range rows {
 		if r.Platform != "h1" {
 			continue
@@ -84,14 +86,10 @@ func h1Wanted(rows []db.PlatformSubmission, linked map[string][]int64, list h1Li
 				shared[r.ReportID] = true
 			}
 		case r.PeopleReadAt == 0, r.PeopleReadAt < r.LastActivityAt, r.Open() && r.PeopleReadAt < now-h1PeopleAgain:
-			if len(linked[r.ReportID]) > 0 {
-				first = append(first, r.ReportID)
-			} else {
-				rest = append(rest, r.ReportID)
-			}
+			rest = append(rest, r.ReportID)
 		}
 	}
-	for id := range linked {
+	for _, id := range slices.AppendSeq(slices.Clone(earned), maps.Keys(linked)) {
 		if !known[id] && h1ReportNumber.MatchString(id) {
 			shared[id] = true
 		}
@@ -100,7 +98,7 @@ func h1Wanted(rows []db.PlatformSubmission, linked map[string][]int64, list h1Li
 		wanted = append(wanted, id)
 	}
 	slices.Sort(wanted)
-	return append(append(wanted, first...), rest...), shared
+	return append(wanted, rest...), shared
 }
 
 // readH1Reports reads the reports h1Wanted lists and returns what is new in the ones the
@@ -118,7 +116,11 @@ func readH1Reports(list h1List) ([]db.SubmissionChange, error) {
 	if err != nil {
 		return nil, err
 	}
-	wanted, shared := h1Wanted(rows, linked, list, time.Now().UTC().Unix())
+	earned, err := h1Earned(accts, list.reports)
+	if err != nil {
+		return nil, err
+	}
+	wanted, shared := h1Wanted(rows, linked, earned, list, time.Now().UTC().Unix())
 	wanted = slices.DeleteFunc(wanted, func(id string) bool { return time.Now().Before(h1NotBefore[id]) })
 	if len(wanted) == 0 {
 		return nil, nil
@@ -167,7 +169,9 @@ func readH1Reports(list h1List) ([]db.SubmissionChange, error) {
 		}
 		trouble = 0
 		if shared[id] {
-			news, err := db.UpsertPlatformSubmissions([]db.PlatformSubmission{h1Submission(doc, acct.label)})
+			s := h1Submission(doc, acct.label)
+			s.Me = firstStr(own[acct.user][1], acct.user)
+			news, err := db.UpsertPlatformSubmissions([]db.PlatformSubmission{s})
 			if err != nil {
 				return changes, err
 			}
@@ -178,6 +182,44 @@ func readH1Reports(list h1List) ([]db.SubmissionChange, error) {
 		}
 	}
 	return changes, nil
+}
+
+// h1Earned lists the reports that our bounties are for and that are not in the lists: those
+// a teammate sent and shares with us. No list has the ones without a bounty. An account that
+// fails is left out; an error means that HackerOne is busy.
+func h1Earned(accts []h1Account, listed map[string]bool) ([]string, error) {
+	var out []string
+	for _, a := range accts {
+		path := "/v1/hackers/payments/earnings?page%5Bsize%5D=100&page%5Bnumber%5D="
+		for page := 1; page <= 50; page++ {
+			var doc struct {
+				Data []h1ReportDoc `json:"data"`
+			}
+			if err := a.get(path+strconv.Itoa(page), &doc); err != nil {
+				var he *submissionsHTTPError
+				if errors.As(err, &he) && he.Status == h1ManyRequests {
+					return nil, err
+				}
+				log.Printf("[submissions] h1: %s: earnings: %v", a.label, err)
+				break
+			}
+			for _, d := range doc.Data {
+				var bounty, report h1ReportDoc
+				if d.Type != "earning-bounty-earned" { // a retest is of somebody else's report
+					continue
+				}
+				_ = json.Unmarshal(d.Relations["bounty"].Data, &bounty)
+				_ = json.Unmarshal(bounty.Relations["report"].Data, &report)
+				if report.ID != "" && !listed[report.ID] && !slices.Contains(out, report.ID) {
+					out = append(out, report.ID)
+				}
+			}
+			if len(doc.Data) < 100 {
+				break
+			}
+		}
+	}
+	return out, nil
 }
 
 // h1Report reads one report with the first account that may see it.

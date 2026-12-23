@@ -39,6 +39,11 @@ type PlatformSubmission struct {
 	// SetSubmissionPeople keeps them, PeopleReadAt is when.
 	People       []string `json:"people,omitempty"`
 	PeopleReadAt int64    `json:"-"`
+	// Reporter sent it. Me is our own username there, "" when it is not known.
+	Reporter string `json:"reporter,omitempty"`
+	Me       string `json:"me,omitempty"`
+	// FindingAt is when a finding was made of it (finding_reports.go).
+	FindingAt int64 `json:"-"`
 }
 
 // Open tells whether something can still happen to the report.
@@ -112,6 +117,9 @@ var platformSubmissionsSchema = []string{
 	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS awarded_at BIGINT NOT NULL DEFAULT 0`,
 	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS people TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS people_read_at BIGINT NOT NULL DEFAULT 0`,
+	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS reporter TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS me TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE platform_submissions ADD COLUMN IF NOT EXISTS finding_at BIGINT NOT NULL DEFAULT 0`,
 }
 
 var (
@@ -137,7 +145,7 @@ func platformSubmissionsDB() (triageConn, error) {
 	return c, nil
 }
 
-const platformSubmissionCols = `platform, report_id, account, title, program, program_handle, state, status, severity, weakness, bounty, currency, url, needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at, awarded_at, people, people_read_at`
+const platformSubmissionCols = `platform, report_id, account, title, program, program_handle, state, status, severity, weakness, bounty, currency, url, needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at, awarded_at, people, people_read_at, reporter, me, finding_at`
 
 func scanPlatformSubmission(r rowScanner) (PlatformSubmission, error) {
 	var s PlatformSubmission
@@ -145,7 +153,7 @@ func scanPlatformSubmission(r rowScanner) (PlatformSubmission, error) {
 	var people string
 	err := r.Scan(&s.Platform, &s.ReportID, &s.Account, &s.Title, &s.Program, &s.ProgramHandle, &s.State, &s.Status,
 		&s.Severity, &s.Weakness, &s.Bounty, &s.Currency, &s.URL, &needs, &s.SubmittedAt, &s.LastActivityAt,
-		&s.StatusChangedAt, &s.PrevState, &s.SyncedAt, &s.AwardedAt, &people, &s.PeopleReadAt)
+		&s.StatusChangedAt, &s.PrevState, &s.SyncedAt, &s.AwardedAt, &people, &s.PeopleReadAt, &s.Reporter, &s.Me, &s.FindingAt)
 	s.NeedsAction = needs != 0
 	s.People = splitNames(people)
 	return s, err
@@ -181,6 +189,9 @@ func hasName(names []string, name string) bool {
 	return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
 }
 
+// submissionName is a username as it is stored: one line.
+func submissionName(s string) string { return truncateRunes(strings.Join(strings.Fields(s), " "), 60) }
+
 // SetSubmissionPeople keeps who else is on a report. It tells whether that is news.
 func SetSubmissionPeople(platform, reportID string, people []string) (bool, error) {
 	c, err := platformSubmissionsDB()
@@ -189,7 +200,7 @@ func SetSubmissionPeople(platform, reportID string, people []string) (bool, erro
 	}
 	var names []string
 	for _, n := range people {
-		if n = truncateRunes(strings.Join(strings.Fields(n), " "), 60); n != "" && !hasName(names, n) {
+		if n = submissionName(n); n != "" && !hasName(names, n) {
 			names = append(names, n)
 		}
 	}
@@ -212,7 +223,7 @@ const (
 // UpsertPlatformSubmissions stores what a platform says now and returns what is different
 // from the last time. A report seen for the first time counts when it was sent in the last
 // days and already has an answer. Bounty 0 never erases a known bounty, nor an empty
-// severity a known one: some list endpoints leave them out.
+// severity a known one, nor empty names known ones: some list endpoints leave them out.
 func UpsertPlatformSubmissions(rows []PlatformSubmission) ([]SubmissionChange, error) {
 	if len(rows) == 0 {
 		return nil, nil
@@ -258,6 +269,10 @@ func UpsertPlatformSubmissions(rows []PlatformSubmission) ([]SubmissionChange, e
 		if ReportSeverity(s.Severity) == "" && cur.Severity != "" {
 			s.Severity = cur.Severity
 		}
+		s.Reporter, s.Me = cmp.Or(submissionName(s.Reporter), cur.Reporter), cmp.Or(submissionName(s.Me), cur.Me)
+		if len(s.People) == 0 {
+			s.People = cur.People
+		}
 		change := SubmissionChange{From: cur.State, FromSeverity: cur.Severity}
 		if found {
 			change.Moved = !strings.EqualFold(cur.State, s.State) && s.State != ""
@@ -291,14 +306,16 @@ func UpsertPlatformSubmissions(rows []PlatformSubmission) ([]SubmissionChange, e
 			needs = 1
 		}
 		args := []any{s.Account, s.Title, s.Program, s.ProgramHandle, s.State, s.Status, s.Severity, s.Weakness,
-			s.Bounty, s.Currency, s.URL, needs, s.SubmittedAt, s.LastActivityAt, s.StatusChangedAt, s.PrevState, s.SyncedAt, s.AwardedAt}
+			s.Bounty, s.Currency, s.URL, needs, s.SubmittedAt, s.LastActivityAt, s.StatusChangedAt, s.PrevState, s.SyncedAt, s.AwardedAt, joinNames(s.People), s.Reporter, s.Me}
 		if found {
 			err = c.exec(`UPDATE platform_submissions SET account = ?, title = ?, program = ?, program_handle = ?, state = ?, status = ?,
 				severity = ?, weakness = ?, bounty = ?, currency = ?, url = ?, needs_action = ?, submitted_at = ?, last_activity_at = ?,
-				status_changed_at = ?, prev_state = ?, synced_at = ?, awarded_at = ? WHERE platform = ? AND report_id = ?`,
+				status_changed_at = ?, prev_state = ?, synced_at = ?, awarded_at = ?, people = ?, reporter = ?, me = ? WHERE platform = ? AND report_id = ?`,
 				append(args, s.Platform, s.ReportID)...)
 		} else {
-			err = c.exec(`INSERT INTO platform_submissions (`+platformSubmissionCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0)`,
+			err = c.exec(`INSERT INTO platform_submissions (platform, report_id, account, title, program, program_handle, state, status, severity, weakness, bounty, currency, url,
+				needs_action, submitted_at, last_activity_at, status_changed_at, prev_state, synced_at, awarded_at, people, reporter, me)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				append([]any{s.Platform, s.ReportID}, args...)...)
 		}
 		if err != nil {

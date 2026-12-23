@@ -6,7 +6,7 @@ package api
 // MCP coverage tool (hunt mode, OpenCode, Claude Code — anything on the ASM
 // MCP); the operator works the rest here: marks a host or class as tested by
 // hand, clears a blocker so the agents retry it, or puts a manual test on the
-// program's Tasks card. Hosts link to Findings, and the program to its card.
+// program's engagement card. Hosts link to Findings, and the program to its card.
 
 import (
 	"errors"
@@ -328,7 +328,7 @@ type coverageProgramOption struct {
 }
 
 // GET /api/coverage/programs — the programs to pick from: those with coverage,
-// then the program cards on the Tasks board.
+// then the programs of the engagement cards.
 func apiCoveragePrograms(c *gin.Context) {
 	stats, err := db.CoveragePrograms()
 	if err != nil {
@@ -511,7 +511,7 @@ func coverageTodoText(r coverageTodoReq) string {
 	return taskClip(what, 300)
 }
 
-// POST /api/coverage/todo — put a manual test on the program's Tasks card
+// POST /api/coverage/todo — put a manual test on the program's engagement
 // (made if the program has none).
 func apiCoverageTodo(c *gin.Context) {
 	var req coverageTodoReq

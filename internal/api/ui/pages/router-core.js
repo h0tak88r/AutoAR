@@ -11,12 +11,12 @@
  // each of these paths (see the per-view routes in api.go).
  const VIEW_PATHS = {
  overview: '/ui', scans: '/scans', 'ai-agent': '/ai-agent', monitor: '/monitor', assets: '/assets', securitylab: '/securitylab', mobile: '/mobile',
- 'cve-radar': '/cve-radar', 'findings': '/findings', settings: '/settings', money: '/money', tasks: '/tasks', coverage: '/coverage', 'test-accounts': '/test-accounts', 'blind-xss': '/blind-xss',
+ 'cve-radar': '/cve-radar', 'findings': '/findings', settings: '/settings', money: '/money', engagements: '/engagements', 'test-accounts': '/test-accounts', 'blind-xss': '/blind-xss',
  };
  // Pages that became a tab of another one, which reads the rest out of the address, and pages that are gone.
  const OLD_PATHS = {
  '/domains': 'assets', '/subdomains': 'assets', '/ports': 'assets', '/programs': 'assets', '/program-lookup': 'assets', '/targets': 'assets', '/announcements': 'assets', '/credentials': 'assets',
- '/keyhacks': 'securitylab', '/report-templates': 'settings', '/r2': 'scans', '/triage': 'findings',
+ '/tasks': 'engagements', '/coverage': 'engagements', '/keyhacks': 'securitylab', '/report-templates': 'settings', '/r2': 'scans', '/triage': 'findings',
  };
  // The hunt engine's pages are /hunts + the engine's own path (pages/hunt-engine.js).
  function pathForView(view) {

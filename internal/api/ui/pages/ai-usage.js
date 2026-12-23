@@ -37,23 +37,26 @@
       <div class="au-tile-value">${value}</div><div class="au-tile-sub">${sub}</div></div>`;
   }
 
-  function balanceTile(d) {
-    const b = d.balance;
-    if (!b || !Array.isArray(b.infos) || !b.infos.length) {
-      const why = d.provider && d.provider.id !== 'deepseek'
-        ? `${esc(d.provider.name)} has no balance API`
-        : esc(d.balance_error || 'No API key configured');
-      return tile('Account balance', '—', why);
+  // resets is when a limit starts anew: "15:00" today, "Fri 15:00" this week, else "Jan 3".
+  function resets(ts, now = new Date()) {
+    const at = new Date(ts * 1000), time = { hour: '2-digit', minute: '2-digit' };
+    if (at.toDateString() === now.toDateString()) return at.toLocaleTimeString([], time);
+    return at - now < 6 * 864e5 ? at.toLocaleString([], { weekday: 'short', ...time }) : at.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  }
+
+  // What is left at the provider in use: its balance, or the limit that is nearest.
+  function quotaTile(d) {
+    const q = d.quota, name = esc(d.provider ? d.provider.name : '');
+    if (!q || !Array.isArray(q.parts) || !q.parts.length) {
+      const why = !q ? 'No API key configured' : q.none ? `${name} does not report it` : q.waiting ? 'Shown after its next answer' : esc(q.error || 'Not read');
+      return tile('Quota left', '—', why);
     }
-    // Prefer USD; DeepSeek can hold a CNY balance too.
-    const i = b.infos.find((x) => x.currency === 'USD') || b.infos[0];
-    const sym = i.currency === 'USD' ? '$' : '';
-    const unit = i.currency === 'USD' ? '' : ` ${esc(i.currency)}`;
-    const value = `${sym}${esc(String(i.total).replace(/^-(?=[0.]*$)/, ''))}${unit}`; // DeepSeek writes -0.00 too
-    const sub = b.available
-      ? `Topped up ${sym}${esc(i.topped_up)} · granted ${sym}${esc(i.granted)}`
-      : '<span class="au-warn">Too low for API calls: top up</span>';
-    return tile('DeepSeek balance', value, sub, b.available ? '' : 'au-tile-warn');
+    const near = q.parts.reduce((a, b) => (!!b.out > !!a.out || (!!b.out === !!a.out && num(b.used) > num(a.used)) ? b : a));
+    const balance = near.used === undefined;
+    const out = balance ? 'Too low for API calls: top up' : 'Used up';
+    const when = near.resets_at ? `resets ${esc(resets(near.resets_at))}` : '';
+    const sub = [near.out ? `<span class="au-warn">${out}</span>` : esc(balance ? near.note || '' : near.text || ''), when].filter(Boolean).join(' · ');
+    return tile(`${name}: ${esc(near.name)}`, balance ? esc(String(near.text).replace(/ left$/, '')) : `${Math.round(num(near.used))}% used`, sub, near.out ? 'au-tile-warn' : '');
   }
 
   // ── Daily chart: one series, so bars in the accent colour, no legend; the
@@ -205,7 +208,7 @@
         ${tile('Spent today', usd(today.cost_usd), `${num(today.calls)} call${num(today.calls) === 1 ? '' : 's'} · ${compact(tokens(today))} tokens`)}
         ${tile('Last 30 days', usd(d30.cost_usd), `${num(d30.calls)} calls · ${cacheRate(d30)}% input cached${num(d30.errors) ? ` · <span class="au-err">${num(d30.errors)} failed</span>` : ''}`)}
         ${tile('Since tracking began', usd(all.cost_usd), since ? `since ${esc(sinceTxt)} · ${compact(tokens(all))} tokens` : 'no calls recorded yet')}
-        ${balanceTile(d)}
+        ${quotaTile(d)}
       </div>
       <div class="au-section-title">${metric === 'cost' ? 'Daily spend' : 'Daily tokens (this provider has no list price)'} · last 30 days</div>
       ${chart(daily, metric, body.clientWidth - 40)}
@@ -248,5 +251,5 @@
   }
 
   window.loadAIUsage = loadAIUsage;
-  window.AIUsagePage = { loadAIUsage, usd, compact, render };
+  window.AIUsagePage = { loadAIUsage, usd, compact, render, resets };
 })();

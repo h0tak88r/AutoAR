@@ -508,7 +508,7 @@ func SetupAPI() *gin.Engine {
 	// router selects the view from the pathname). Overview stays at /ui; scans is
 	// handled above. Kept in sync with VIEW_PATHS in ui/pages/router-core.js, whose
 	// viewForPath also knows the addresses of pages that are gone.
-	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts", "securitylab", "mobile"} {
+	for _, v := range []string{"monitor", "assets", "domains", "subdomains", "targets", "programs", "program-lookup", "keyhacks", "r2", "settings", "report-templates", "triage", "cve-radar", "findings", "ai-agent", "ports", "credentials", "money", "engagements", "tasks", "coverage", "test-accounts", "blind-xss", "announcements", "hunt-runs", "leaked-keys", "hunts", "securitylab", "mobile"} {
 		r.GET("/"+v, serveDashboardUI)
 	}
 	// The hunt engine's pages inside the dashboard: /hunts + the engine's path.
@@ -588,7 +588,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/findings/:id/remind", apiFindingRemind)
 		apiGroup.POST("/findings/:id/stage", apiFindingSetStage)
 		apiGroup.POST("/findings/:id/collab", apiSetFindingCollab)
-		apiGroup.POST("/findings/sync-reports", apiSyncPlatformReports)
 		// Platform submissions (H1 / Bugcrowd / YWH): members see them too,
 		// without bounty amounts.
 		apiGroup.GET("/submissions", apiListSubmissions)
@@ -657,7 +656,8 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/money/transaction", requireAdmin(), apiMoneyAddTransaction)
 		apiGroup.POST("/money/import-statement", requireAdmin(), apiMoneyImportStatement)
 		apiGroup.POST("/money/import-qnb", requireAdmin(), apiMoneyImportQNB)
-		// Tasks board (hunting engagements): shared team work, members included.
+		// The cards of the engagements and the plain to-dos: shared team work,
+		// members included.
 		apiGroup.GET("/tasks", apiListTasks)
 		apiGroup.POST("/tasks", apiCreateTask)
 		apiGroup.GET("/tasks/programs", apiTaskProgramSuggest)
@@ -683,6 +683,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/engagements/step/update", apiUpdateEngagementStep)
 		apiGroup.POST("/engagements/step/move", apiMoveEngagementStep)
 		apiGroup.POST("/engagements/remove", apiRemoveEngagement)
+		apiGroup.GET("/engagements/facts", apiListEngagementFacts)
+		apiGroup.POST("/engagements/fact", apiAddEngagementFact)
+		apiGroup.POST("/engagements/fact/update", apiUpdateEngagementFact)
+		apiGroup.POST("/engagements/fact/delete", apiDeleteEngagementFact)
 		apiGroup.POST("/money/import-csv", requireAdmin(), apiMoneyImportCSV)
 		apiGroup.POST("/money/recategorize", requireAdmin(), apiMoneyRecategorize)
 		apiGroup.POST("/money/account", requireAdmin(), apiMoneyUpsertAccount)
@@ -845,6 +849,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/ai/test", requireAdmin(), apiAITest)
 		apiGroup.POST("/ai/keys", requireAdmin(), apiAIKeys)
 		apiGroup.GET("/ai/usage", requireAdmin(), apiAIUsage)
+		apiGroup.GET("/ai/quota", requireAdmin(), apiAIQuota)
 
 		apiGroup.POST("/findings/report", apiReportFinding)
 		apiGroup.POST("/findings/report-batch", apiReportFindingsBatch)

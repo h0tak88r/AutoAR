@@ -5,12 +5,7 @@ package brain
 // from the provider's own usage block, never from estimating prompt length.
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -167,69 +162,4 @@ func cost(u Usage) (float64, bool) {
 	miss := u.PromptTokens - hit
 	usd := (float64(hit)*p.CacheHit + float64(miss)*p.CacheMiss + float64(u.CompletionTokens)*p.Output) / 1e6
 	return usd, true
-}
-
-// Balance is the provider account's remaining credit.
-type Balance struct {
-	Available bool          `json:"available"`
-	Infos     []BalanceInfo `json:"infos"`
-}
-
-// BalanceInfo is one currency's balance, as decimal strings from the provider.
-type BalanceInfo struct {
-	Currency string `json:"currency"`
-	Total    string `json:"total"`
-	Granted  string `json:"granted"`
-	ToppedUp string `json:"topped_up"`
-}
-
-// ErrNoBalanceAPI means the provider has no balance endpoint we support.
-var ErrNoBalanceAPI = errors.New("provider has no balance API")
-
-// Balance reads the account balance (DeepSeek GET /user/balance).
-func (p Provider) Balance(ctx context.Context) (*Balance, error) {
-	if p.ID != "deepseek" {
-		return nil, ErrNoBalanceAPI
-	}
-	key := p.Key()
-	if key == "" {
-		return nil, fmt.Errorf("%w: %s has no API key", errNotConfigured, p.Name)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.deepseek.com/user/balance", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Accept", "application/json")
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, scrubKey(err, key)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, statusError(resp.StatusCode, raw)
-	}
-	var r struct {
-		IsAvailable  bool `json:"is_available"`
-		BalanceInfos []struct {
-			Currency        string `json:"currency"`
-			TotalBalance    string `json:"total_balance"`
-			GrantedBalance  string `json:"granted_balance"`
-			ToppedUpBalance string `json:"topped_up_balance"`
-		} `json:"balance_infos"`
-	}
-	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, fmt.Errorf("unreadable balance response: %w", err)
-	}
-	b := &Balance{Available: r.IsAvailable}
-	for _, i := range r.BalanceInfos {
-		b.Infos = append(b.Infos, BalanceInfo{Currency: i.Currency, Total: i.TotalBalance, Granted: i.GrantedBalance, ToppedUp: i.ToppedUpBalance})
-	}
-	return b, nil
 }

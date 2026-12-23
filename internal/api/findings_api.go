@@ -24,7 +24,7 @@ import (
 // min_age_hours; facets=1 adds the counts per label and per program.
 // The Findings page's own filters: bug_status and report_state (its columns
 // Status and Report, several with commas), finder (hunts, hunt:<id>, scans,
-// reports, manual) and group_by with group (one group of /findings/groups).
+// reports, manual, reporter:<username>) and group_by with group (one group of /findings/groups).
 // counts=1 adds what each option of the two columns would show, brief=1 leaves
 // out the long texts.
 func apiListFindings(c *gin.Context) {

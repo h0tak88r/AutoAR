@@ -31,7 +31,7 @@ const (
 
 var claudeCodeProvider = Provider{
 	ID:           ClaudeCodeID,
-	Name:         "Claude Code (your plan, admin only)",
+	Name:         "Claude Code (your plan)",
 	KeyEnv:       ClaudeCodeTokenEnv,
 	ModelEnv:     ClaudeCodeModelEnv,
 	DefaultModel: "opus",
@@ -103,7 +103,8 @@ func (p Provider) claudeCodeReply(ctx context.Context, system string, messages [
 		system = strings.TrimSpace(system + "\n\nReply with one JSON object only: no prose and no code fences.")
 	}
 	res, _, err := p.runCLI(ctx, cliCall{model: p.Model(), system: system, stdin: flattenForCLI(messages),
-		feature: opt.Feature, format: []string{"--output-format", "json"}, timeout: opt.Timeout})
+		// stream-json, unlike json, also says how much of the plan is used.
+		feature: opt.Feature, format: []string{"--output-format", "stream-json", "--verbose"}, timeout: opt.Timeout})
 	if err != nil {
 		return Reply{}, err
 	}
@@ -207,6 +208,7 @@ func (p Provider) runCLI(ctx context.Context, call cliCall) (claudeCodeResult, [
 
 	start := time.Now()
 	runErr := cmd.Run()
+	claudePlan.note(token, stdout.Bytes(), time.Now())
 	res, parseErr := parseClaudeCodeResult(stdout.Bytes())
 	if parseErr == nil && call.schema != "" && res.Subtype == "error_max_turns" {
 		// Claude did not call StructuredOutput, or the CLI did not accept the

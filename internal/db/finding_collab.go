@@ -23,6 +23,8 @@ type FindingCollab struct {
 	Collaborators  []Collaborator `json:"collaborators,omitempty"`
 	UpdatedAt      int64          `json:"updated_at,omitempty"`
 	UpdatedBy      string         `json:"updated_by,omitempty"` // who set PlatformStatus
+	Reporter       string         `json:"reporter,omitempty"`   // who sent the report, by its username there
+	Me             string         `json:"me,omitempty"`         // our own username there
 }
 
 // Collaborator is someone the finding is shared with and their share of the
@@ -57,7 +59,7 @@ func NormalizePlatformStatus(s string) string {
 		return "duplicate"
 	case "informative", "informational", "info", "wont_fix", "wontfix":
 		return "informative"
-	case "na", "n_a", "not_applicable", "spam", "invalid", "out_of_scope", "rejected", "not_reproducible":
+	case "na", "n_a", "rtfs", "auto_close", "not_applicable", "spam", "invalid", "out_of_scope", "rejected", "not_reproducible":
 		return "na"
 	case "resolved", "fixed":
 		return "resolved"
@@ -160,6 +162,8 @@ var findingCollabSchema = []string{
 	`ALTER TABLE finding_collab ADD COLUMN IF NOT EXISTS seen_people TEXT NOT NULL DEFAULT ''`,
 	// Those of them the sync put on the finding, until somebody saves the list.
 	`ALTER TABLE finding_collab ADD COLUMN IF NOT EXISTS added_people TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE finding_collab ADD COLUMN IF NOT EXISTS reporter TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE finding_collab ADD COLUMN IF NOT EXISTS me TEXT NOT NULL DEFAULT ''`,
 }
 
 var (
@@ -187,10 +191,13 @@ func findingCollabDB() (triageConn, error) {
 
 const findingCollabCols = `finding_id, platform_status, bounty, currency, collaborators, updated_at, updated_by`
 
+// What scanFindingCollab reads.
+const findingCollabRead = findingCollabCols + `, reporter, me`
+
 func scanFindingCollab(r rowScanner) (*FindingCollab, error) {
 	var fc FindingCollab
 	var people string
-	if err := r.Scan(&fc.FindingID, &fc.PlatformStatus, &fc.Bounty, &fc.Currency, &people, &fc.UpdatedAt, &fc.UpdatedBy); err != nil {
+	if err := r.Scan(&fc.FindingID, &fc.PlatformStatus, &fc.Bounty, &fc.Currency, &people, &fc.UpdatedAt, &fc.UpdatedBy, &fc.Reporter, &fc.Me); err != nil {
 		return nil, err
 	}
 	fc.Collaborators = parseCollaborators(people)
@@ -231,7 +238,7 @@ func FindingCollabs(ids []int64) (map[int64]*FindingCollab, error) {
 		for _, id := range ids[start:end] {
 			args = append(args, id)
 		}
-		q := `SELECT ` + findingCollabCols + ` FROM finding_collab WHERE finding_id IN (?` + strings.Repeat(",?", len(args)-1) + `)`
+		q := `SELECT ` + findingCollabRead + ` FROM finding_collab WHERE finding_id IN (?` + strings.Repeat(",?", len(args)-1) + `)`
 		if err := c.query(q, func(r rowScanner) error {
 			fc, err := scanFindingCollab(r)
 			if err == nil {
@@ -266,7 +273,7 @@ func SetFindingCollab(findingID int64, p FindingCollabPatch, by string) (*Findin
 	findingCollabMu.Lock()
 	defer findingCollabMu.Unlock()
 	cur := &FindingCollab{FindingID: findingID}
-	if err := c.query(`SELECT `+findingCollabCols+` FROM finding_collab WHERE finding_id = ?`, func(r rowScanner) error {
+	if err := c.query(`SELECT `+findingCollabRead+` FROM finding_collab WHERE finding_id = ?`, func(r rowScanner) error {
 		fc, err := scanFindingCollab(r)
 		if err == nil {
 			cur = fc

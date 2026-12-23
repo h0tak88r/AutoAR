@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const uiDir = path.resolve(__dirname, '../../internal/api/ui/pages');
 const source = fs.readFileSync(path.join(uiDir, 'settings.js'), 'utf8');
 const escapeSource = fs.readFileSync(path.join(uiDir, 'html-escape.js'), 'utf8');
+const usageSource = fs.readFileSync(path.join(uiDir, 'ai-usage.js'), 'utf8');
 
 const providers = {
   active: 'deepseek',
@@ -24,13 +25,14 @@ const providers = {
     { id: 'deepseek', name: 'DeepSeek', key_set: true, model: 'deepseek-chat', default_model: 'deepseek-chat', active: true, default_choice: true },
     { id: 'openrouter', name: 'OpenRouter', key_set: true, model: 'm', default_model: 'm', fallback: true,
       hunt_outage: { kind: 'credit', reason: 'HTTP 402: "empty" <b>', until: '2020-01-01T00:00:00Z' } },
-    { id: 'claudecode', name: 'Claude Code (your plan, admin only)', key_set: false, model: 'opus', default_model: 'opus',
+    { id: 'claudecode', name: 'Claude Code (your plan)', key_set: false, model: 'opus', default_model: 'opus',
       key_url: 'https://code.claude.com/docs/en/authentication#generate-a-long-lived-token', admin_only: true },
   ],
 };
 
 // answer is what a click on a Test button gets; the panel then returns the toast.
-async function renderPanel(data = providers, answer) {
+// quota(provider id) is what the provider says is left; its boxes come back in shown.
+async function renderPanel(data = providers, answer, quota, shown = {}) {
   const element = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
   let press, toast, badge = true;
   const button = { dataset: { aiTest: 'openrouter' }, addEventListener: (_, fn) => { press = fn; } };
@@ -38,11 +40,17 @@ async function renderPanel(data = providers, answer) {
   const window = {
     state: {},
     showToast: (...args) => { toast = args; },
-    apiFetch: async (url) => (url === '/api/ai/providers' ? data : null),
+    addEventListener: () => {},
+    apiFetch: async (url) => {
+      const id = (url.match(/^\/api\/ai\/quota\?provider=([\w-]+)&tz=-?\d+$/) || [])[1];
+      if (id && quota) (shown.asked ||= []).push(id);
+      return url === '/api/ai/providers' ? data : id && quota ? quota(id) : null;
+    },
     apiPost: async () => answer,
   };
   const document = {
-    getElementById: (id) => (id === 'ai-providers-panel' ? host : id === 'ai-out-openrouter' ? { remove: () => { badge = false; } } : null),
+    getElementById: (id) => (id === 'ai-providers-panel' ? host : id === 'ai-out-openrouter' ? { remove: () => { badge = false; } }
+      : id.startsWith('ai-quota-') ? { set innerHTML(html) { shown[id.slice(9)] = html; } } : null),
     querySelectorAll: () => [],
     createElement: element,
   };
@@ -50,6 +58,7 @@ async function renderPanel(data = providers, answer) {
   vm.runInNewContext(escapeSource, ctx);
   window.esc = window.HtmlEscapePage.esc;
   vm.runInNewContext(source, ctx);
+  vm.runInNewContext(usageSource, ctx);
   if (answer) host.querySelectorAll = (sel) => (sel === '[data-ai-test]' ? [button] : []);
   await window.SettingsPage.loadAIProviders();
   if (answer) {
@@ -137,3 +146,59 @@ test('the hunt models show the default as a placeholder and a changed one as tex
   assert.match(await renderPanel({ ...providers, hunt_opencode_go: true }), /id="ai-hunt-opencode-go"[^>]* checked>/);
 });
 
+// What a line of quotas shows, each with its hint: "58 (Week / 58% used)".
+const hints = (html) => [...html.matchAll(/<span class="ai-hint ([^"]*)"[^>]*data-hint="([^"]*)">([\s\S]*?)<\/span>/g)]
+  .map(([, cls, hint, inner]) => `${inner.replace(/<[^>]+>/g, '')} (${hint.split('\n').join(' / ')})${/is-(out|low|used)/.test(cls) ? ` ${cls.match(/is-(?:out|low|used)/)[0]}` : ''}`);
+
+test('each key shows circles for its limits; what they are is in the hint', async () => {
+  const later = Math.floor(Date.now() / 1000) + 40 * 86400, at = Math.floor(Date.now() / 1000);
+  const answers = {
+    deepseek: { keys: [{ n: 1, mask: '••••aaaa', in_use: true, at, parts: [{ name: 'Balance', text: '$9.87 left', note: 'Topped up "$9.87"' }] }] },
+    openrouter: { keys: [
+      { n: 1, mask: '••••aaaa', in_use: false, at, plan: 'pro', rest: { kind: 'limit', until: '2099-01-01T10:20:00Z' }, parts: [{ name: '5 hours', used: 100, out: true, resets_at: later }, { name: 'Week', used: 81.6, text: '$1.84 of $10.00 left' }, { name: 'Month', used: 0 }] },
+      { n: 2, mask: '••••bbbb', in_use: true, error: 'HTTP 401 <b>' },
+      { n: 3, mask: '••••cccc', in_use: false, none: true },
+    ], today: { calls: 0 } },
+  };
+  const shown = {};
+  const html = await renderPanel(providers, undefined, (id) => answers[id], shown);
+  await new Promise(setImmediate);
+  assert.deepEqual([...shown.asked], ['deepseek', 'openrouter'], 'one without a key is not asked');
+  assert.match(html, /data-ai-quota="1">Refresh</);
+  assert.deepEqual(hints(shown.deepseek), ['$9.87 (Balance / $9.87 left / Topped up &quot;$9.87&quot;)'], 'one key needs no name');
+  const got = hints(shown.openrouter);
+  assert.match(got[0], /^••••aaaa \(Key 1 \/ limit reached until [^)]+\) is-low$/);
+  assert.match(got[1], /^100 \(5 hours \/ 100% used \/ Resets \w+ \d+ \/ Plan pro\) is-out$/);
+  assert.deepEqual(got.slice(2), [
+    '82 (Week / 82% used / $1.84 of $10.00 left / Plan pro) is-low',
+    '0 (Month / 0% used / Plan pro)',
+    '••••bbbb (Key 2 / In use now) is-used',
+    '! (Quota not read / HTTP 401 &lt;b&gt;) is-out',
+    '••••cccc (Key 3 / Next when the one in use fails)',
+    '– (It does not tell what is left / AutoAR used today: nothing)',
+  ]);
+  assert.match(shown.openrouter, /stroke-dasharray="81.6 100"/);
+  assert.match(shown.openrouter, /tabindex="0" role="img" aria-label="Week, 82% used, \$1\.84 of \$10\.00 left, Plan pro"/, 'the hint is read out and opens by touch');
+});
+
+test('a provider that does not tell its quota says what AutoAR used, and Claude waits for an answer', async () => {
+  const one = (id, admin) => ({ id, name: id, key_set: true, model: 'm', default_model: 'm', admin_only: admin });
+  const answers = {
+    gemini: { keys: [{ n: 1, none: true }], today: { calls: 12, prompt_tokens: 1200000, completion_tokens: 300000, cost_usd: 0.25 } },
+    claudecode: { keys: [{ n: 1, waiting: true }] },
+    zai: { keys: [{ n: 1, at: 1792195200, parts: [{ name: 'Week', used: 10 }] }] },
+  };
+  const shown = {};
+  await renderPanel({ ...providers, providers: Object.keys(answers).map((id) => one(id, id === 'claudecode')) }, undefined, (id) => answers[id], shown);
+  await new Promise(setImmediate);
+  assert.deepEqual(hints(shown.gemini), ['– (It does not tell what is left / AutoAR used today: 12 calls, 1.5M tokens, $0.250)']);
+  assert.deepEqual(hints(shown.claudecode), ['– (Quota comes with the next answer / Test asks for one)']);
+  assert.match(hints(shown.zai)[0], /^10 \(Week \/ 10% used \/ As of [^)]+\)$/, 'an old number says how old it is');
+});
+
+test('every provider has a + for one more key; Claude Code has one token', async () => {
+  const add = (html) => [...html.matchAll(/title="([^"]*)" aria-label="[^"]*" data-ai-add="([^"]*)"/g)].map((m) => `${m[2]}: ${m[1]}`);
+  assert.deepEqual(add(await renderPanel()), ['deepseek: Add another API key', 'openrouter: Add another API key', 'claudecode: Add the token']);
+  const set = providers.providers.map((p) => ({ ...p, key_set: p.admin_only }));
+  assert.deepEqual(add(await renderPanel({ ...providers, providers: set })), ['deepseek: Add an API key', 'openrouter: Add an API key']);
+});

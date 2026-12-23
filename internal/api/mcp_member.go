@@ -63,7 +63,7 @@ var mcpMemberTools = map[string]bool{
 	"apk_recon": true,
 	// pipelines and intel
 	"pocday_status": true, "pocday_run": true, "scope_autopilot_status": true, "rescan_digest_status": true,
-	"programs": true, "cves": true, "corpus": true, "coverage": true,
+	"programs": true, "cves": true, "corpus": true, "engagements": true, "coverage": true,
 	"monitor_targets": true, "notifications": true, "security_lab": true, "tasks": true,
 	"knowledge_pack": true,
 	// static binary recon: reads the result files of scans (mcpMemberFile)

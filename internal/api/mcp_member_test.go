@@ -29,7 +29,7 @@ func TestMCPEveryToolClassified(t *testing.T) {
 		}
 	}
 	for name := range mcpMemberTools {
-		if !advertised[name] {
+		if !advertised[name] && mcpRetiredTools[name] == "" { // a former name still answers
 			t.Errorf("member allowlist names %q, which is not an advertised tool", name)
 		}
 	}

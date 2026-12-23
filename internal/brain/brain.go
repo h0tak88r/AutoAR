@@ -107,6 +107,7 @@ type Provider struct {
 
 	endpoint  string            // chat endpoint; for Gemini a format string taking the model
 	modelsURL string            // OpenAI-style GET /models listing ("" = unsupported)
+	quotaURL  string            // tells what is left for a key ("" = the provider does not say)
 	headers   map[string]string // extra request headers
 	model     string            // asked for instead of the setting (WithModel)
 	key       string            // used instead of the saved ones (WithKey)
@@ -132,6 +133,7 @@ var providers = []Provider{
 		KeyURL:       "https://platform.deepseek.com/api_keys",
 		endpoint:     "https://api.deepseek.com/chat/completions",
 		modelsURL:    "https://api.deepseek.com/models",
+		quotaURL:     "https://api.deepseek.com/user/balance",
 		maxOutput:    8192,
 		jsonMode:     true,
 		// DeepSeek emits its native tool-call markup (DSML) when a prompt
@@ -163,6 +165,7 @@ var providers = []Provider{
 		KeyURL:       "https://opencode.ai/go",
 		endpoint:     "https://opencode.ai/zen/go/v1/chat/completions",
 		modelsURL:    "https://opencode.ai/zen/go/v1/models",
+		quotaURL:     "https://opencode.ai/inference/go/v1/usage",
 		headers:      map[string]string{sessionHeader: "autoar-" + randomHex(8), "User-Agent": "AutoAR/" + version.Version},
 	},
 	{
@@ -176,6 +179,7 @@ var providers = []Provider{
 		KeyURL:       "https://commandcode.ai",
 		endpoint:     "https://api.commandcode.ai/provider/v1/chat/completions",
 		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
+		quotaURL:     "https://api.commandcode.ai/alpha/billing/credits",
 	},
 	{
 		ID:           "openrouter",
@@ -186,6 +190,7 @@ var providers = []Provider{
 		KeyURL:       "https://openrouter.ai/keys",
 		endpoint:     "https://openrouter.ai/api/v1/chat/completions",
 		modelsURL:    "https://openrouter.ai/api/v1/models",
+		quotaURL:     "https://openrouter.ai/api/v1/key",
 		headers: map[string]string{
 			"HTTP-Referer": "https://github.com/h0tak88r/AutoAR",
 			"X-Title":      "AutoAR",
@@ -199,6 +204,7 @@ var providers = []Provider{
 		DefaultModel: "glm-4.5-air",
 		KeyURL:       "https://z.ai/manage-apikey/apikey-list",
 		endpoint:     "https://api.z.ai/api/coding/paas/v4/chat/completions",
+		quotaURL:     "https://api.z.ai/api/monitor/usage/quota/limit",
 	},
 	{
 		ID:           "gemini",

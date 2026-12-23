@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,26 +54,36 @@ func mcpCoverageMap(role string, getStr func(string) string) map[string]any {
 	return mcpText(mcpJSON(view))
 }
 
+// mcpCoverageCell is the test that resolve and skip are about: cell, or the
+// number in id that the former coverage tool took.
+func mcpCoverageCell(args map[string]any) (*db.HuntCoverage, error) {
+	id := argInt(args, "cell", argInt(args, "id", 0))
+	if s, ok := args["id"].(string); ok && id == 0 {
+		id, _ = strconv.Atoi(strings.TrimSpace(s))
+	}
+	if id <= 0 {
+		return nil, fmt.Errorf("cell is required: the number of the test")
+	}
+	cell, err := db.GetHuntCoverage(int64(id))
+	if err == nil && cell == nil {
+		err = fmt.Errorf("cell %d not found", id)
+	}
+	return cell, err
+}
+
 // mcpCoverageResolve clears a blocked cell (agents then retry it); mcpCoverageSkip
 // marks an open cell won't-do. Both mirror the coverage_map_api handlers.
-func mcpCoverageResolve(getStr func(string) string, getInt func(string, int) int) map[string]any {
-	id := int64(getInt("id", 0))
-	if id <= 0 {
-		return mcpErr(fmt.Errorf("id is required (coverage resolve)"))
-	}
-	cell, err := db.GetHuntCoverage(id)
+func mcpCoverageResolve(args map[string]any, note string) map[string]any {
+	cell, err := mcpCoverageCell(args)
 	if err != nil {
 		return mcpErr(err)
-	}
-	if cell == nil {
-		return mcpErr(fmt.Errorf("cell %d not found", id))
 	}
 	if cell.Result != db.CoverageBlocked {
 		return mcpErr(fmt.Errorf("only a blocked cell can be resolved (this one is %s)", cell.Result))
 	}
 	detail := "Unblocked by mcp"
-	if n := getStr("note"); n != "" {
-		detail += ": " + n
+	if note != "" {
+		detail += ": " + note
 	}
 	if cell.Detail != "" {
 		detail += " (was blocked: " + cell.Detail + ")"
@@ -87,17 +98,10 @@ func mcpCoverageResolve(getStr func(string) string, getInt func(string, int) int
 	return mcpText(mcpJSON(row))
 }
 
-func mcpCoverageSkip(getStr func(string) string, getInt func(string, int) int) map[string]any {
-	id := int64(getInt("id", 0))
-	if id <= 0 {
-		return mcpErr(fmt.Errorf("id is required (coverage skip)"))
-	}
-	cell, err := db.GetHuntCoverage(id)
+func mcpCoverageSkip(args map[string]any, note string) map[string]any {
+	cell, err := mcpCoverageCell(args)
 	if err != nil {
 		return mcpErr(err)
-	}
-	if cell == nil {
-		return mcpErr(fmt.Errorf("cell %d not found", id))
 	}
 	switch cell.Result {
 	case db.CoverageBlocked, db.CoverageRetry, db.CoveragePartial:
@@ -105,8 +109,8 @@ func mcpCoverageSkip(getStr func(string) string, getInt func(string, int) int) m
 		return mcpErr(fmt.Errorf("only an open cell (blocked, retry, in progress) can be skipped (this one is %s)", cell.Result))
 	}
 	detail := "Won't do — mcp"
-	if n := getStr("note"); n != "" {
-		detail += ": " + n
+	if note != "" {
+		detail += ": " + note
 	}
 	if cell.Detail != "" {
 		detail += " (was " + cell.Result + ": " + cell.Detail + ")"

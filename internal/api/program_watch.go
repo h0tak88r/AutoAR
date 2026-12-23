@@ -716,7 +716,7 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 	seenPairs := map[string]bool{}
 
 	var alerts []string
-	var newPrograms []ProgramSummary // announced as new: each gets a Tasks card
+	var newPrograms []ProgramSummary // announced as new: each gets an engagement
 	dropped := 0
 	for i := range programs {
 		p := programs[i]

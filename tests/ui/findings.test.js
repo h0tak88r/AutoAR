@@ -279,7 +279,7 @@ test('a row shows its number, what was found, whether it is proven, who found it
     finding({ id: 7, module: 'dns-takeover', scan_id: 'scan 1', hunt_check: 'verified' }),
     finding({ id: 8, module: 'platform-report' }), finding({ id: 9 }), finding({ id: 10, scan_id: 's2' }), finding({ id: 11, module: 'nuclei' }),
   ] });
-  assert.deepEqual(p.$$('.fx-tbl .eg-th').map((e) => e.textContent.replace(/[↓↑]/, '')), ['', 'Severity', 'Finding', 'Host', 'Status', 'Report', 'Program', 'Shared with', '', 'Found by', 'Added']);
+  assert.deepEqual(p.$$('.fx-tbl .eg-th').map((e) => e.textContent.replace(/[↓↑]/, '')), ['', 'Severity', 'Finding', 'Host', 'Status', 'Report', 'Program', 'Found by', 'Shared with', '', 'Added']);
   assert.deepEqual(p.$$('.fx-c-severity .fx-pill').slice(0, 2).map((e) => `${e.dataset.sev} ${e.kids[0]}`), ['high High', ' Not set']);
   assert.equal(p.text('[data-fx-row="5"] .fx-c-title'), '#5IDOR in orders VerifiedReads any invoice');
   assert.deepEqual(p.$$('.fx-proof').map((e) => e.textContent), ['Verified', 'Not verified']);
@@ -378,7 +378,7 @@ test('columns are hidden, shown and drawn wider, and stay that way in this brows
   await tick('program', false);
   await tick('host', false);
   await tick('host', true);
-  assert.deepEqual(heads(), ['Severity', 'Finding', 'Host', 'Status', 'Report', 'Shared with', 'Found by', 'Added']);
+  assert.deepEqual(heads(), ['Severity', 'Finding', 'Host', 'Status', 'Report', 'Found by', 'Shared with', 'Added']);
   assert.equal(p.$$('.fx-list tbody tr')[0].kids.filter((k) => k.tag).length, 10);
   const drag = async (key, by) => {
     p.$(`th.fx-c-${key}`).offsetWidth = 200;
@@ -884,7 +884,7 @@ test('Add finding, Import scan, Bulk add and Sync reports send what was filled i
   const p = await page({ answers: {
     'POST /api/findings': () => (refuse ? new Error('PoC required: high severity') : {}),
     'POST /api/findings/bulk-add': (b) => (b.dry_run ? { total: 3, duplicates: 1, errors: 1, rows: [{ title: 'One', severity: 'low', host: 'a.example.com', program: 'acme', platform: 'h1' }, { title: 'Two', duplicate_of: 4 }, { title: 'Three', error: 'no title' }] } : { created: 1 }),
-    'POST /api/findings/sync-reports': { total: { created: 2, updated: 5 } },
+    'POST /api/submissions/sync': { started: true, syncing: true },
   } });
   await p.click('[data-fx="add"]');
   assert.ok(p.$('#view-findings').inert);
@@ -926,7 +926,7 @@ test('Add finding, Import scan, Bulk add and Sync reports send what was filled i
   assert.equal(p.$$('.ff-dialog').length, 0);
 
   await p.click('[data-fx="sync"]');
-  assert.equal(p.toasts.at(-1), 'success | Reports synced | 2 new, 5 updated');
+  assert.equal(p.toasts.at(-1), 'info | Reading your reports | New ones appear here in a few minutes. This also happens by itself every 15 minutes.');
   assert.equal(p.lists().at(-1).report_state, 'submitted,accepted,rejected,duplicate');
 });
 
@@ -979,6 +979,29 @@ test('a link to one finding survives the start, and the menu leads back to the l
   };
   for (const at of ['/findings', '/findings/12', '/ui/findings/12']) assert.deepEqual(goes(at, false), ['findings'], at);
   assert.deepEqual(goes('/findings/12', true, 'findings'), ['findings', '/findings']);
-  assert.deepEqual(goes('/tasks', true, 'findings'), ['findings', '/findings']);
+  assert.deepEqual(goes('/engagements', true, 'findings'), ['findings', '/findings']);
   assert.deepEqual(goes('/scans/s1', false, 'findings'), ['findings', '/findings'], 'a click while the start still loads a scan');
+});
+
+test('Found by names who sent the report, Shared with everybody else on it', async () => {
+  const collab = (reporter, me, ...names) => ({ reporter, me, collaborators: names.map((name) => ({ name, split: 0 })) });
+  const items = [
+    finding({ id: 1, module: 'platform-report', scan_id: '', collab: collab('sam', 'Sam', 'noor') }), // ours
+    finding({ id: 2, module: 'platform-report', scan_id: '', collab: collab('mia', 'sam', 'Mia', 'noor') }), // mia's, shared with us
+    finding({ id: 3, module: 'platform-report', scan_id: '', collab: collab('mia', '', 'mia') }), // nobody knows who we are there
+    finding({ id: 4, module: '', scan_id: '', collab: collab('sam', 'sam') }),
+    finding({ id: 5, module: 'nuclei', scan_id: 's1', collab: collab('sam', 'sam') }),
+    finding({ id: 6, module: 'platform-report', scan_id: '', collab: collab('<b>x</b>', '') }),
+    finding({ id: 7, module: '', scan_id: '', collab: null }),
+  ];
+  const reporters = [{ name: 'Sam', count: 4 }, { name: 'mia', count: 2 }];
+  const p = await page({ at: '/findings?finder=reporter%3Amia', items, answers: { [FIRST.replace('&brief', '&finder=reporter%3Amia&brief')]: { findings: items, total: 7, facets: { ...FACETS, reporters } } } });
+  assert.deepEqual(p.$$('td.fx-c-finder').map((e) => e.textContent), ['sam', 'mia', 'mia', 'sam', 'sam · Nuclei', '<b>x</b>', 'Added by hand']);
+  assert.deepEqual(p.$$('td.fx-c-mates').map((e) => e.textContent), ['noor', 'sam, noor', '', '', '', '', '']);
+  assert.equal(p.lists().at(-1).finder, 'reporter:mia');
+  assert.equal(p.$('#fx-finder').value, 'reporter:mia');
+  assert.ok(p.$$('#fx-tags .tri-chip').some((e) => e.textContent.trim() === 'Found by: mia'));
+  await p.click('[data-fx-open="2"]');
+  assert.equal(p.$('#fx-p-mates').textContent, 'Found byMiaShared withsamnoor');
+  assert.deepEqual(p.$$('#fx-finder option').map((e) => e.attrs.value).filter((v) => /^reporter/.test(v)), ['reporter:Sam', 'reporter:mia']);
 });

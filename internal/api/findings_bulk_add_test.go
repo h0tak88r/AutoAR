@@ -333,3 +333,32 @@ func TestBulkAddKeepsPrivateFindingsToTheAdmin(t *testing.T) {
 		t.Errorf("a member's token: %s", b)
 	}
 }
+
+// Links of reports, one per line, are findings that the submissions sync fills in.
+func TestBulkAddTakesReportLinks(t *testing.T) {
+	setupCredsTestDB(t)
+	text := "https://hackerone.com/reports/7001\n https://hackerone.com/reports/7002#activity-9 \n\nhttps://hackerone.com/reports/7001\n"
+	rows, err := parseFindingBatch(text)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("parsed %+v, %v", rows, err)
+	}
+	if dry := runBulkAdd(rows, bulkFindingIn{Status: "drafted"}, true, false, false); dry.Total != 2 || dry.Created+dry.Duplicates+dry.Errors != 0 {
+		t.Fatalf("preview: %+v", dry)
+	}
+	res := runBulkAdd(rows, bulkFindingIn{Status: "drafted"}, false, false, false)
+	if res.Created != 2 || res.Errors != 0 {
+		t.Fatalf("added: %+v", res)
+	}
+	f, err := db.GetFinding(res.Rows[1].ID)
+	if err != nil || f.Title != "Report 7002" || f.Platform != "h1" || f.Status != "submitted" || f.Module != "platform-report" || f.ReportRef != "https://hackerone.com/reports/7002#activity-9" {
+		t.Errorf("stored %+v, %v", f, err)
+	}
+	if again := runBulkAdd(rows, bulkFindingIn{}, false, false, false); again.Created != 0 || again.Duplicates != 2 || again.Rows[0].DuplicateOf != res.Rows[0].ID {
+		t.Errorf("a second time: %+v", again)
+	}
+	for _, other := range []string{"", "see https://hackerone.com/reports/7001", "https://example.com/reports/7001", "https://hackerone.com/acme", "# Bug\nReport: https://hackerone.com/reports/7001"} {
+		if got := parseReportLinks(other); got != nil {
+			t.Errorf("%q read as links: %+v", other, got)
+		}
+	}
+}

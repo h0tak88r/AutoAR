@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
 // parseFindingBatch turns the markdown document a batch of write-ups already
@@ -46,7 +48,28 @@ var bulkMetaKeys = map[string]string{
 // block would start reading the report's prose.
 const bulkMetaScanLines = 25
 
+// parseReportLinks reads a text that is nothing but links of reports: each is a finding that
+// the submissions sync fills in. nil for any other text.
+func parseReportLinks(text string) []bulkFindingIn {
+	var out []bulkFindingIn
+	seen := map[string]bool{}
+	for _, link := range strings.Fields(text) {
+		site, ids := db.ReportNames(link, "")
+		if site == "" || !strings.HasPrefix(strings.ToLower(link), "https://") || !strings.ContainsAny(ids[0], "0123456789") {
+			return nil
+		}
+		if !seen[site+ids[0]] {
+			seen[site+ids[0]] = true
+			out = append(out, bulkFindingIn{Title: db.ReportTitle(ids[0]), Platform: site, Status: "submitted", ReportRef: link, Source: "platform-import", report: ids[0]})
+		}
+	}
+	return out
+}
+
 func parseFindingBatch(text string) ([]bulkFindingIn, error) {
+	if links := parseReportLinks(text); links != nil {
+		return links, nil
+	}
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	blocks := splitFindingBlocks(lines)
 	if len(blocks) == 0 {

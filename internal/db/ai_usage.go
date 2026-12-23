@@ -114,9 +114,9 @@ type AIUsageGroup struct {
 	AIUsageTotals
 }
 
-// AIUsageBy breaks totals since `since` down by "feature" or "model".
+// AIUsageBy breaks totals since `since` down by "feature", "model" or "provider".
 func AIUsageBy(dim string, since int64) ([]AIUsageGroup, error) {
-	col := map[string]string{"feature": "feature", "model": "model"}[dim]
+	col := map[string]string{"feature": "feature", "model": "model", "provider": "provider"}[dim]
 	if col == "" {
 		return nil, fmt.Errorf("ai usage: unknown dimension %q", dim)
 	}

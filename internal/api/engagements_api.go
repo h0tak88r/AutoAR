@@ -1,15 +1,17 @@
 package api
 
-// Engagements: the Coverage page's list, one row per program you work or that
-// agents tested — its Tasks card (details, checklist, notes, findings) joined
-// with what the coverage map holds for it. A program agents tested but nobody
+// Engagements: the page's list, one row per program you work or that agents
+// tested — its card (details, checklist, notes, findings) joined with what the
+// coverage map holds for it and with its observations and facts
+// (engagement_facts_api.go). A program agents tested but nobody
 // made a card for still gets a row; the card is made the first time you add a
 // step or a note to it (engagementEnsureCard), tied to the program so the
 // coverage map and the agents find it again.
 //
 // An agent in another session continues an engagement from its id (the card
-// id, or "platform|program" before there is a card): MCP tasks action=get
-// returns the card, its checklist and the coverage that is still open.
+// id, or "platform|program" before there is a card): MCP engagements
+// action=get returns the card, its checklist, its observations and facts, and
+// the coverage that is still open.
 
 import (
 	"fmt"
@@ -37,9 +39,12 @@ type engagementRow struct {
 	// recorded before reasons were required).
 	Blocked map[string]int `json:"blocked"`
 	// Accounts is how many test accounts are saved for the program.
-	Accounts   int   `json:"accounts"`
-	CoverageAt int64 `json:"coverage_at,omitempty"`
-	ActivityAt int64 `json:"activity_at"`
+	Accounts     int   `json:"accounts"`
+	Observations int   `json:"observations"`
+	Facts        int   `json:"facts"`
+	FactsAt      int64 `json:"facts_at,omitempty"`
+	CoverageAt   int64 `json:"coverage_at,omitempty"`
+	ActivityAt   int64 `json:"activity_at"`
 
 	platforms []string // the platform spellings its cells were recorded under ("" included)
 }
@@ -50,6 +55,7 @@ type engagementRow struct {
 // whole card when a row is opened.
 type engagementCard struct {
 	ID             string   `json:"id"`
+	Kind           string   `json:"kind"` // engagement, or task for a plain to-do
 	Name           string   `json:"name"`
 	Platform       string   `json:"platform"`
 	ProgramURL     string   `json:"program_url"`
@@ -66,7 +72,7 @@ type engagementCard struct {
 }
 
 func engagementCardOf(e TaskEngagement) *engagementCard {
-	c := &engagementCard{ID: e.ID, Name: e.Name, Platform: e.Platform, ProgramURL: e.ProgramURL, Status: e.Status,
+	c := &engagementCard{ID: e.ID, Kind: e.Kind, Name: e.Name, Platform: e.Platform, ProgramURL: e.ProgramURL, Status: e.Status,
 		Priority: e.Priority, Tags: e.Tags, StartDate: e.StartDate, DueDate: e.DueDate, UpdatedAt: e.UpdatedAt,
 		ChecklistTotal: len(e.Checklist), FindingsCount: len(e.FindingIDs)}
 	if c.Tags == nil {
@@ -87,8 +93,11 @@ func engagementCardOf(e TaskEngagement) *engagementCard {
 
 // engagementProgramOf names the program a card is for: the program a
 // new-program alert or the coverage map tied it to, else the last segment of
-// its program URL.
+// its program URL. A plain to-do has none.
 func engagementProgramOf(e TaskEngagement) (platform, program string) {
+	if e.Kind == "task" {
+		return "", ""
+	}
 	if rest, ok := strings.CutPrefix(e.Source, "program:"); ok {
 		if p, h, ok := strings.Cut(rest, "|"); ok && h != "" {
 			return p, h
@@ -118,10 +127,10 @@ func taskUnix(s string) int64 {
 	return 0
 }
 
-// engagementRows joins the board's engagement cards with the coverage stats.
-// list is the board as the caller may see it (a member's cards without the
+// engagementRows joins the cards with the coverage and the observations and
+// facts. list is the cards as the caller may see them (a member's without the
 // findings from private scans).
-func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat) []engagementRow {
+func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat, facts []db.EngagementFactStat) []engagementRow {
 	cardByID := map[string]*engagementCard{}
 	for _, e := range list {
 		cardByID[e.ID] = engagementCardOf(e)
@@ -189,7 +198,7 @@ func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat) []eng
 		rows = append(rows, r)
 	}
 	for _, e := range list {
-		if e.Kind == "task" || used[e.ID] {
+		if used[e.ID] {
 			continue
 		}
 		plat, prog := engagementProgramOf(e)
@@ -197,7 +206,14 @@ func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat) []eng
 	}
 	for i := range rows {
 		r := &rows[i]
-		r.ActivityAt = r.CoverageAt
+		for _, f := range facts {
+			if (r.Card != nil && f.Card == r.Card.ID) || (r.Program != "" && f.Program == strings.ToLower(r.Program) && f.Platform == r.Platform) {
+				r.Observations += f.Observations
+				r.Facts += f.Facts
+				r.FactsAt = max(r.FactsAt, f.UpdatedAt)
+			}
+		}
+		r.ActivityAt = max(r.CoverageAt, r.FactsAt)
 		if r.Card != nil {
 			if t := taskUnix(r.Card.UpdatedAt); t > r.ActivityAt {
 				r.ActivityAt = t
@@ -216,7 +232,7 @@ func engagementRows(list []TaskEngagement, stats []db.CoverageProgramStat) []eng
 
 // GET /api/engagements — every engagement card and every program with
 // coverage, as one list (admins and members; a member's cards leave out
-// findings from private scans, as on the board).
+// findings from private scans).
 func apiListEngagements(c *gin.Context) {
 	stats, err := db.CoveragePrograms()
 	if err != nil {
@@ -230,7 +246,12 @@ func apiListEngagements(c *gin.Context) {
 		taskRespondErr(c, err)
 		return
 	}
-	rows := engagementRows(taskListHidePrivate(list, !requestIsAdmin(c)), stats)
+	facts, err := db.EngagementFactStats()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	rows := engagementRows(taskListHidePrivate(list, !requestIsAdmin(c)), stats, facts)
 	if accounts, err := db.TestAccountCountsByProgram(); err == nil {
 		for i := range rows {
 			rows[i].Accounts = accounts[strings.ToLower(rows[i].Program)]
@@ -243,7 +264,7 @@ func apiListEngagements(c *gin.Context) {
 	})
 }
 
-// engagementEnsureCard returns the program's Tasks card, making one (with the
+// engagementEnsureCard returns the program's card, making one (with the
 // default checklist, tied to the program) if it has none.
 func engagementEnsureCard(platform, program string) (TaskEngagement, bool, error) {
 	program = strings.TrimSpace(program)
@@ -374,8 +395,7 @@ func engagementCoverageBrief(platform, program string, hidePrivate bool) map[str
 }
 
 // One checklist step at a time, so ticking a box in the browser never
-// overwrites a step an agent added in the meantime (the board's update sends
-// the whole list).
+// overwrites a step an agent added in the meantime.
 
 type engagementStepReq struct {
 	ID   string `json:"id"`   // card id
@@ -473,8 +493,9 @@ func apiDeleteEngagementStep(c *gin.Context) {
 	engagementStepReply(c, e, err)
 }
 
-// POST /api/engagements/remove {key} — remove an engagement: its Tasks card
-// and the tests the agents recorded on its program. Findings stay.
+// POST /api/engagements/remove {key} — remove an engagement: its card and the
+// tests the agents recorded on its program. Findings stay, and so do the
+// observations and facts of a program: its next card has them again.
 func apiRemoveEngagement(c *gin.Context) {
 	var req struct {
 		Key string `json:"key"`
@@ -496,7 +517,7 @@ func apiRemoveEngagement(c *gin.Context) {
 		return
 	}
 	var row *engagementRow
-	for _, r := range engagementRows(list, stats) {
+	for _, r := range engagementRows(list, stats, nil) {
 		if r.Key == strings.TrimSpace(req.Key) {
 			row = &r
 			break

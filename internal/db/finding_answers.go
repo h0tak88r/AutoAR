@@ -63,16 +63,18 @@ type linkedFinding struct {
 	severity, people   string   // finding_collab.seen_severity and seen_people
 	added              string   // finding_collab.added_people
 	collaborators, own string   // the collaborators as stored, and the finding's severity
+	module, title      string
+	reporter, me       string // finding_collab's
 }
 
 func linkedFindings(c triageConn, only int64) ([]linkedFinding, error) {
 	var out []linkedFinding
-	err := c.query(`SELECT f.id, f.report_ref, f.platform, f.fkey, f.severity, COALESCE(c.seen_severity, ''), COALESCE(c.seen_people, ''), COALESCE(c.added_people, ''), COALESCE(c.collaborators, '')
+	err := c.query(`SELECT f.id, f.report_ref, f.platform, f.fkey, f.severity, COALESCE(c.seen_severity, ''), COALESCE(c.seen_people, ''), COALESCE(c.added_people, ''), COALESCE(c.collaborators, ''), f.module, f.title, COALESCE(c.reporter, ''), COALESCE(c.me, '')
 		FROM findings f LEFT JOIN finding_collab c ON c.finding_id = f.id
 		WHERE f.report_ref <> '' AND (f.id = ? OR ? = 0) ORDER BY f.id DESC`, func(r rowScanner) error {
 		var f linkedFinding
 		var platform string
-		if err := r.Scan(&f.id, &f.ref, &platform, &f.fkey, &f.own, &f.severity, &f.people, &f.added, &f.collaborators); err != nil {
+		if err := r.Scan(&f.id, &f.ref, &platform, &f.fkey, &f.own, &f.severity, &f.people, &f.added, &f.collaborators, &f.module, &f.title, &f.reporter, &f.me); err != nil {
 			return err
 		}
 		if f.site, f.reportIDs = ReportNames(f.ref, platform); f.site != "" {
@@ -118,6 +120,12 @@ func reportLinked(id int64) {
 	if err == nil {
 		_, err = answerFindings(id)
 	}
+	if err == nil {
+		var reports []PlatformSubmission
+		if reports, err = ListPlatformSubmissions(); err == nil {
+			err = dropDoubleReports(c, knownReports(reports))
+		}
+	}
 	if err != nil {
 		log.Printf("[submissions] the answer for finding %d: %v", id, err)
 	}
@@ -136,7 +144,7 @@ func forgetReport(c triageConn, id int64) error {
 	}
 	people := slices.DeleteFunc(parseCollaborators(stored), func(p Collaborator) bool { return hasName(splitNames(added), p.Name) })
 	return c.exec(`UPDATE finding_collab SET collaborators = CASE WHEN collaborators = ? THEN CAST(? AS TEXT) ELSE collaborators END,
-		added_people = '', seen_people = '', seen_severity = '' WHERE finding_id = ?`, stored, collaboratorsJSON(people), id)
+		added_people = '', seen_people = '', seen_severity = '', reporter = '', me = '' WHERE finding_id = ?`, stored, collaboratorsJSON(people), id)
 }
 
 func answerFindings(only int64) (int, error) {
@@ -144,11 +152,7 @@ func answerFindings(only int64) (int, error) {
 	if err != nil || len(reports) == 0 {
 		return 0, err
 	}
-	known := make(map[string]*PlatformSubmission, len(reports))
-	for i := range reports {
-		s := &reports[i]
-		known[s.Platform+" "+strings.ToLower(s.ReportID)] = s
-	}
+	known := knownReports(reports)
 	c, err := findingCollabDB()
 	if err != nil {
 		return 0, err
@@ -159,22 +163,41 @@ func answerFindings(only int64) (int, error) {
 	}
 	changed := 0
 	for _, f := range findings {
-		for _, id := range f.reportIDs {
-			s := known[f.site+" "+id]
-			if s == nil {
-				continue
-			}
-			news, err := answerFinding(c, f, s, only != 0)
-			if err != nil {
-				return changed, err
-			}
-			if news {
-				changed++
-			}
-			break
+		s := f.report(known)
+		if s == nil {
+			continue
+		}
+		if err := nameReportFinding(c, f, s); err != nil {
+			return changed, err
+		}
+		news, err := answerFinding(c, f, s, only != 0)
+		if err != nil {
+			return changed, err
+		}
+		if news {
+			changed++
 		}
 	}
 	return changed, nil
+}
+
+// knownReports finds a report by its platform and id.
+func knownReports(reports []PlatformSubmission) map[string]*PlatformSubmission {
+	known := make(map[string]*PlatformSubmission, len(reports))
+	for i := range reports {
+		known[reports[i].Platform+" "+strings.ToLower(reports[i].ReportID)] = &reports[i]
+	}
+	return known
+}
+
+// report is the one the finding's link names, nil when no platform has told us of it.
+func (f linkedFinding) report(known map[string]*PlatformSubmission) *PlatformSubmission {
+	for _, id := range f.reportIDs {
+		if s := known[f.site+" "+id]; s != nil {
+			return s
+		}
+	}
+	return nil
 }
 
 // answerFinding writes what is new in the report to one finding.
@@ -194,6 +217,17 @@ func answerFinding(c triageConn, f linkedFinding, s *PlatformSubmission, linkedN
 				(cur.updated_by = excluded.updated_by OR (cur.platform_status <> 'paid' AND cur.updated_at <= ?)))
 			RETURNING finding_id`,
 			func(r rowScanner) error { news = true; return r.Scan(new(int64)) }, answer, now, answeredBy, f.id, f.ref, since); err != nil {
+			return news, err
+		}
+	}
+	if news && f.module == reportModule {
+		if err := c.exec(`UPDATE findings SET status = ? WHERE id = ? AND report_ref = ? AND status <> ?`, findingStatusOfReport(s.Status), f.id, f.ref, findingStatusOfReport(s.Status)); err != nil {
+			return news, err
+		}
+	}
+	if f.reporter != s.Reporter || f.me != s.Me {
+		if err := c.exec(`INSERT INTO finding_collab (finding_id, reporter, me) SELECT id, CAST(? AS TEXT), CAST(? AS TEXT) FROM findings WHERE id = ? AND report_ref = ?
+			ON CONFLICT (finding_id) DO UPDATE SET reporter = excluded.reporter, me = excluded.me`, s.Reporter, s.Me, f.id, f.ref); err != nil {
 			return news, err
 		}
 	}

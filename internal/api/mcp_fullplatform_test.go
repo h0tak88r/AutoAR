@@ -121,7 +121,7 @@ func TestMCPAdminSafeActions(t *testing.T) {
 // token can reach the hunting umbrellas but NOT money, settings, backup(admin)
 // or any secret-revealing tool.
 func TestMCPMemberGating(t *testing.T) {
-	allowed := []string{"monitor_targets", "tasks", "coverage", "corpus", "programs", "submissions", "cves", "security_lab"}
+	allowed := []string{"monitor_targets", "engagements", "tasks", "coverage", "corpus", "programs", "submissions", "cves", "security_lab"}
 	for _, name := range allowed {
 		if !mcpToolAllowed(mcpRoleMember, name) {
 			t.Errorf("member should be allowed to use %q", name)

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -356,7 +358,16 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// is NOT itself advertised any more (so the surface actually shrank).
 	seenTargets := map[string]bool{}
 	for umbrella, actions := range mcpAliases {
-		if !advertised[umbrella] {
+		if now := mcpRetiredTools[umbrella]; now != "" {
+			if advertised[umbrella] || !advertised[now] {
+				t.Errorf("%q gave way to %q: only that one is advertised", umbrella, now)
+			}
+			for act, target := range actions {
+				if !slices.Contains(slices.Collect(maps.Values(mcpAliases[now])), target) {
+					t.Errorf("%s=%s has no action in %q", umbrella, act, now)
+				}
+			}
+		} else if !advertised[umbrella] {
 			t.Errorf("umbrella %q is dispatched but not advertised", umbrella)
 		}
 		for act, target := range actions {
@@ -398,10 +409,11 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + hunt_runs (hunts)
 	// + captcha_solve (auto-solve CAPTCHAs via third-party service)
 	// + stealth_profile (browser-like HTTP client profiles)
-	// + graph (asset map) = 58.
+	// + graph (asset map) = 58,
+	// then tasks + coverage became engagements = 57.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 58 {
-		t.Errorf("advertised tools = %d, want 58", len(mcpTools))
+	if len(mcpTools) != 57 {
+		t.Errorf("advertised tools = %d, want 57", len(mcpTools))
 	}
 }
 

@@ -206,17 +206,17 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Programs and scope | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources, with payout, response speed and per-asset bounty terms, asset-type filters and policy search. The scope of all accounts is one read-only list: web, API, mobile, desktop, source code, smart contracts, hardware and other assets, in or out of scope, current or removed |
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts. A blocklist drops fake-PoC publishers and exploit advertisers |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
-| Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, platform report synchronization, and Discord delivery. Shared with team members |
+| Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, a finding for every report you sent to a platform, and Discord delivery. Shared with team members |
 | Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
 | Test accounts | The logins on targets that people added or hunts registered, in one table under **Hunt → Test accounts**. Only an admin sees the passwords |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications (**Assets → Announcements**) |
-| Tasks | One board for to-do tasks and hunting engagements: status columns, checklists, a notes timeline and linked findings, also driven over MCP |
+| Engagements | One page per program you hunt: what was tested, noticed and proven, its steps, notes, hosts and linked findings. Your own agent works it over MCP with one tool |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
-| Hunt coverage and leaked secrets | Record which host, area and bug class were tested and how it went, list the gaps, and track the keys targets leaked, over MCP, until they are shown to work |
+| Leaked secrets | Track the keys targets leaked, over MCP, until they are shown to work |
 | Monitoring | Watches subdomains, URLs, open ports, JavaScript files and HackerOne hunters, and sends changes to a webhook |
-| Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts. Templates below medium severity or not merged yet wait in Tasks for your review |
+| Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts. Templates below medium severity or not merged yet wait in Engagements' To-dos for your review |
 | Security Lab | Reference and analysis tools for testing by hand, from checks for leaked API keys to search dorks |
 | Mobile auditors | Browser-based APK, IPA, and ADB analysis with manifest, binary, certificate, tracker, secret, and MASVS-oriented checks |
 | Money Management | Accounts, holdings, stock P&L, cash flow, bounty analytics, transaction imports, currency conversion, and exchange or platform synchronization |
@@ -250,7 +250,7 @@ They are licensed [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-n
 
 ### Findings, reporting, and automation
 
-Findings combines scanner output, what hunts found, manual findings, and synchronized platform reports in one list. Each finding has a label, a severity, a program, a report and comments. AutoAR writes the report with the captured requests in full, checks it, and says when it is [ready to submit](docs/REPORTS.md). It does not submit reports to bug bounty platforms.
+Findings combines scanner output, what hunts found, manual findings, and your reports on HackerOne, Bugcrowd, YesWeHack and Cantina in one list. The reports are read every 15 minutes. One that no finding has a link to gets a finding of its own; Found by names who sent it, Shared with everybody else on it. HackerOne names a report that a teammate sent only when you got a bounty for it; for the others, paste the links of the reports into Bulk add, one per line. Each finding has a label, a severity, a program, a report and comments. AutoAR writes the report with the captured requests in full, checks it, and says when it is [ready to submit](docs/REPORTS.md). It does not submit reports to bug bounty platforms.
 
 Findings are shared by the team. Members add, edit, label and delete findings, comment, write reports, sync platform reports and send findings to Discord. They do not see bounty amounts.
 
@@ -287,15 +287,15 @@ The open ports are the ones that port scans and hunts found. Scans of ports star
 AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**. Of **Settings** they see only the report templates.
 
 - **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and files, and launch, stop, pause, resume, rescan, edit and delete scans.
-- **Everything else is shared too.** Findings, Hunts, the AI agent, Tasks, the Coverage Map, Assets, Test accounts (without the passwords), CVE Radar and PoC-day, Monitor, Security Lab, the report templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
+- **Everything else is shared too.** Findings, Hunts, the AI agent, Engagements, Assets, Test accounts (without the passwords), CVE Radar and PoC-day, Monitor, Security Lab, the report templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
 - **Admin only.** Money Management, every setting (users, backups, the audit log, AI providers and MCP tokens among them) and the stored secrets: API keys, platform accounts (password reveal, TOTP), program credentials, the passwords of test accounts, found secrets and outbound proxies. The same holds through a member MCP token, which also cannot edit report templates or delete tasks.
 - **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
 
-An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), Coverage Map finding counts, findings on Tasks cards, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
+An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), the finding counts and linked findings of Engagements, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
 
 ### AI agent
 
-The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, coverage, tasks. It reads the skill guides you mount at `/app/skills/<name>/SKILL.md` (the image has none) and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
+The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, engagements. It reads the skill guides you mount at `/app/skills/<name>/SKILL.md` (the image has none) and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
 
 An admin's agent also has a shell, workspace files and the external MCP servers you add with `POST /api/mcp/servers`. Its commands run in a scratch workspace as an unprivileged user without the server's secrets in their environment. A member's agent has no shell or files: only the platform tools a member MCP token may use, and nothing from private scans.
 
@@ -307,43 +307,54 @@ responses. A hunt starts with the hosts the scans know, and the ones it finds ar
 container and is off by default. It is a modified copy of
 [ARTEX](https://github.com/BaaRai/ARTEX). Setup, models, access and backups: [docs/HUNT_ENGINE.md](docs/HUNT_ENGINE.md).
 
-### Tasks
+### Engagements
 
-**Tasks** is one board for plain to-do tasks and hunting engagements. A task is a to-do: a title, status, priority, due date, tags, optional steps and notes. An engagement is a program you hunt: platform, program URL, and a methodology checklist it starts with. Both move through Not started, In progress, On hold and Done, keep a notes timeline and can link findings. Filter the board by type, platform or text. Agents read and update the same board with the MCP `tasks` tool (`kind=task|engagement`).
-
-Every **New program** alert the program watch posts to Discord also adds an engagement card for that program: Not started, the methodology checklist, the program link, tags `new-program` and `bounty` or `vdp`, and High priority for a bounty program. A program that already has a card (same program URL) gets no second one. The card does not name which of your platform accounts can see the program. Set `PROGRAM_TASKS=off` (setting or env) to keep the alerts without the cards.
-
-### Coverage Map
-
-**Workspace → Coverage Map** lists every engagement as one compact row, like a database view:
-each program you have a Tasks card for, and each program the agents recorded coverage on. A row
-shows the platform, status, checklist progress, what the agents tested (done, open, blocked),
-findings and the last activity. Search and filter by platform or status; the page refreshes
-itself while it's open. Agents fill in the coverage through the MCP `coverage` tool: AutoAR hunt
-mode, or any agent connected to the ASM MCP (OpenCode, Claude Code).
+**Engagements** has one row per program you hunt: those you add with **New engagement**, and those an
+agent recorded a test on. A row shows the platform, status, steps done, what was tested (done, open,
+blocked), findings and the last activity. Click a cell to change it; search, filter, group, show it as
+a board, and save views of your own. The page refreshes itself while it's open.
 
 Open a row for its fields (status, priority, platform, program link, dates, tags, test accounts and
 the engagement id) and these sections:
 
-- **Steps and tests**: the card's steps with checkboxes (the methodology, yours, the agents'), a box to
+- **Observations**: what somebody noticed and nobody has proven yet. **Make it a fact** once a request
+  proved it.
+- **Facts**: what a request proved. The same text is kept once.
+- **Findings**: the findings linked to it. Link and unlink them by number.
+- **Steps and tests**: the steps with checkboxes (the methodology, yours, the agents'), a box to
   add a step, and every test the agents recorded, open work first. A blocked test shows the
   agent's reason: fix it (an account, a WAF allowance), press **Cleared it**, and it becomes
-  *retry*, which agents pick up first in `coverage action=todo`.
-- **Notes**: the card's timeline and a box to add a note.
+  *retry*, which agents pick up first.
+- **Notes**: the timeline and a box to add a note.
 - **Hosts**: each host with the classes tested on it, the hosts nobody tested yet, and a form to
   record a test you did by hand.
-- **Findings**: the findings linked to the card.
+
+**Your own agent** (Claude Code, OpenCode or any MCP client) works an engagement with one tool,
+`engagements`. **Copy for an agent** copies the few lines to paste into it:
+
+| What the agent does | Call |
+| --- | --- |
+| Reads everything about it, and what is still open | `action=get id=<engagement id>` |
+| Notes something it has not proven | `action=observe id=… text=…` |
+| Notes something a request proved | `action=fact id=… text=…`, or `observation=<number>` for one that is now proven |
+| Records its tests, clean ones too | `action=record id=… rows=[{host, area, class, result, detail}]` |
+| Ticks and adds steps, logs progress | `action=check`, `action=add_step`, `action=note` |
+| Links the findings it filed | `action=link id=… ids=[…]` |
+
+`platform|program` (e.g. `h1|acme`) works as the id too, and the first thing written makes the
+engagement if the program has none. The former `tasks` and `coverage` tools still answer an agent that
+knows them, but are no longer listed. Members use the page and the tool like admins; deleting an
+engagement over MCP is for admins.
 
 Tests an agent recorded without a platform show on the program's row when only one platform has
-that program. **Remove** (the bin at the top) deletes the engagement: its Tasks card and the tests the
-agents recorded on its program. Findings stay. A program the agents tested but that has no card yet
-gets one the first time you add a step or a note. **Copy for an agent** copies a few lines to paste to an agent in another session: it reads
-the engagement with `tasks action=get id=<engagement id>` (the card, its checklist and notes, the
-coverage still open and the live hosts nobody tested), works the unticked steps, records each test
-with `coverage action=record`, ticks steps with `tasks action=check`, adds the steps it plans with
-`tasks action=add_step` and logs progress with `tasks action=note`. Before a program has a card,
-`platform|program` (e.g. `h1|acme`) works as the id. Members use the page like admins, and also
-read and record coverage through the MCP.
+that program. **Remove** (the bin at the top) deletes the engagement's steps, its notes and the tests the
+agents recorded on its program. Findings stay, and so do a program's observations and facts: they are
+there again when the program gets an engagement later.
+
+Every **New program** alert the program watch posts to Discord also adds an engagement for that program: Not started, the methodology checklist, the program link, tags `new-program` and `bounty` or `vdp`, and High priority for a bounty program. A program that already has one (same program URL) gets no second one. It does not name which of your platform accounts can see the program. Set `PROGRAM_TASKS=off` (setting or env) to keep the alerts without the engagements.
+
+The **To-dos** view holds the cards that belong to no program, such as the nuclei templates that wait
+for your review.
 
 ### Money Management
 
@@ -401,7 +412,7 @@ The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bea
 
 Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` and `binary_recon` look into apps and binaries without running them, `graph` is the map of a target's assets, and `knowledge_pack` has a test checklist per bug class.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, hunts, programs, CVEs, corpus incl. the search over all assets, coverage, monitor targets, tasks, notifications, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, edit) every shared scan.
+An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, hunts, programs, CVEs, corpus incl. the search over all assets, monitor targets, engagements, notifications, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, edit) every shared scan.
 
 An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory.
 
@@ -614,7 +625,7 @@ ProjectDiscovery Cloud Platform API every 30 minutes for **newly published nucle
   when they are merged into nuclei-templates, of medium severity or higher, and pass a safety check.
   Runs appear on the Scans page as `nuclei-watch-<timestamp>`.
 - **The others** (low and info, pull requests not merged yet, held by the safety check) become steps on
-  a **Tasks** card for you to review.
+  a to-do under **Engagements → To-dos** for you to review.
 - Watermark is persisted in the settings DB — restarts don't re-announce old templates. The first
   run baselines silently. Each batch is deduped by template ID (the API returns public + draft
   revisions) and capped at 10 templates staged/run per cycle.
@@ -630,7 +641,7 @@ NUCLEI_TEMPLATE_AUTORUN=on
 NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY=medium
 # on = pull requests that are not merged yet run too; needs CVE_SCAN_APPROVAL=off
 NUCLEI_TEMPLATE_AUTORUN_DRAFTS=off
-# off = no cards in Tasks for what waits for a review
+# off = no to-dos for what waits for a review
 REVIEW_QUEUE=on
 # off = no watch at all
 NUCLEI_TEMPLATE_WATCH=on
@@ -735,7 +746,9 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 
 **Hunt models.** **Settings → AI Providers → Hunt models** sets the models of the hunt agents: planner, Dreamer and workers, and how many planning calls a hunt may make on the Claude plan (500 by default). See [The agents and their models](docs/HUNT_ENGINE.md#the-agents-and-their-models).
 
-**Several keys per provider.** Add as many keys as you like to a provider in **Settings → AI Providers** (in an env seed: `COMMANDCODE_API_KEY=key1,key2`). AutoAR stays with one key until the provider refuses it (HTTP 401, 402, 403 or 429, or a message that the credit is used up), then sends the same call with the next key at once. The key that failed rests: 30 minutes without credit or after HTTP 401, 5 minutes after 403, one minute after a rate limit. Hunts do the same. The page shows which key is in use and why another rests, and **Test** tries every key.
+**Several keys per provider.** Add as many keys as you like to a provider in **Settings → AI Providers** with its **+** (in an env seed: `COMMANDCODE_API_KEY=key1,key2`). AutoAR stays with one key until the provider refuses it (HTTP 401, 402, 403 or 429, or a message that the credit is used up), then sends the same call with the next key at once. The key that failed rests: 30 minutes without credit or after HTTP 401, 5 minutes after 403, one minute after a rate limit. Hunts do the same. The page shows which key is in use and why another rests, and **Test** tries every key.
+
+**Quota.** **Settings → AI Providers** shows for every key how much is used: a circle for each limit and the amount of a balance. Point at one (or tap it) to see which limit it is, what is left and when it starts anew. It is read from the provider when the page opens, and **Refresh** reads it again: the balance at DeepSeek; the 5-hour, weekly and monthly limits at OpenCode Go, Command Code and Z.ai; the credit and the key's own limit at OpenRouter, which tells the account's credit only to a management key. For Claude Code it is the 5-hour and weekly limits of the plan as the CLI reported them with its last answer, so they show after the first call since AutoAR started. OpenCode Zen and Gemini do not tell an API key what is left: the page shows what AutoAR used there today.
 
 **Fallback.** By default a failed AI call (rejected key, quota, outage) is reported and nothing else is tried. To keep the AI features running when the active provider fails, list other providers in **Settings → AI Providers → Fallback** (`AI_FALLBACK`, comma-separated IDs). They are tried in that order, providers without a key are skipped, and the error of a call that fails everywhere names every provider's failure. OpenCode Zen's free models answer only inside the OpenCode app (HTTP 429 from other clients); use an OpenCode Go key or Command Code's `:free` models for free calls from AutoAR.
 
@@ -1042,7 +1055,7 @@ The **Settings** page is the primary way to configure a running instance. Its ta
 | --- | --- |
 | **Platforms** | Bug-bounty accounts, several per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack, BI.ZONE, bugbounty.sa, Cantina), each with **Test**, **Edit** and a switch. |
 | **Keys** | The keys of ProjectDiscovery, Shodan, HackAdvisor and Docker Hub, the subfinder sources, and Binance and Bybit for Money. |
-| **AI Providers** | The active provider and the fallback order, keys and model of each provider, and the models of the hunt engine. |
+| **AI Providers** | The active provider and the fallback order, keys, model and quota of each provider, and the models of the hunt engine. |
 | **Notifications** | One webhook each for new scopes, scans and hits, monitoring, findings and test credentials, with mute and test, and the monitor webhook as their fallback. |
 | **Scans & Timeouts** | Parallel scans, the time limit of a whole scan, timeouts per phase, and nuclei threads (10–250, default 150). Your hunter ID and the proxies. |
 | **Report Templates** | Markdown templates for your reports. The only part that members see. |
