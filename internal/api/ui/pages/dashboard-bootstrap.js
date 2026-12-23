@@ -4,14 +4,13 @@
  // full nav back. An unknown identity is treated as a viewer (UX only — the
  // server enforces roles). Inline display wins over the .nav-item CSS, which a
  // bare `hidden` attribute does not.
- // Member-restricted views: Settings and Money Management. Members see every
-// other page and use every feature on it — scans (they stop, edit and delete
-// any), Findings, Programs, Platforms, assets, CVE Radar, Monitor, R2,
-// Report Templates, Tasks, Coverage, Blind XSS (captured cookies and storage
-// masked) and the AI agent. An admin's private scans, and everything that
-// came from them, never reach a member. Settings is hidden from members
-// entirely; stored keys and platform logins stay the admin's.
-const MEMBER_HIDDEN_VIEWS = ['money', 'settings'];
+ // Member-restricted view: Money Management. Members see every other page and use
+// every feature on it — scans (they stop, edit and delete any), Findings, Assets,
+// CVE Radar, Monitor, Tasks, Coverage, Blind XSS (captured cookies and storage
+// masked) and the AI agent. An admin's private scans, and everything that came
+// from them, never reach a member. Of Settings a member gets the report templates
+// and nothing else (renderSettings); stored keys and platform logins stay the admin's.
+const MEMBER_HIDDEN_VIEWS = ['money'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 // isAdminUser: true for admins and for open (no-auth) mode, where _me is not
@@ -31,23 +30,11 @@ window.canControlScan = (s) => !!s;
 function applyRoleNav(me) {
  const isAdmin = !!(me && me.role === 'admin');
  const show = (el, on) => { if (el) el.style.display = on ? '' : 'none'; };
- // Every page but MEMBER_HIDDEN_VIEWS is open to members. Reset
- // every role-controlled item on each login, so a member signing in after an
- // admin (or the other way round) gets the right nav in place. Settings is
- // admin-only (hidden from members via MEMBER_HIDDEN_VIEWS below).
- ['nav-monitor', 'nav-r2', 'nav-report-templates', 'sidebar-metrics',
- 'nav-group-system', 'nav-section-workspace', 'nav-programs', 'discovered-assets-panel'].forEach((id) => show(document.getElementById(id), true));
- // Re-show the views an earlier build hid from members, then hide the
- // member-hidden ones for a non-admin.
- ['targets', 'cve-radar', 'tasks', 'coverage', 'blind-xss'].forEach((v) => show(document.getElementById('nav-' + v), true));
+ // Every page but MEMBER_HIDDEN_VIEWS is open to members. Reset on each login, so
+ // a member signing in after an admin (or the other way round) gets the right nav.
  MEMBER_HIDDEN_VIEWS.forEach((v) => show(document.getElementById('nav-' + v), isAdmin));
  // Pinned entries are copies, drawn before the role was known.
  if (window.SidebarCustomize) window.SidebarCustomize.renderPinned();
-
- // Static controls that an earlier build hid from members: every one of
- // them is the team's now.
- ['plookup-sync-btn',
- 'report-templates-import-btn', 'report-templates-add-btn', 'report-template-save-btn'].forEach((id) => show(document.getElementById(id), true));
  }
 
  // Drop everything the previous session loaded that a different user must not
@@ -76,6 +63,7 @@ function applyRoleNav(me) {
  if (window.HuntEnginePage) window.HuntEnginePage.clearSessionState();
  if (window.AnnouncementsPage) window.AnnouncementsPage.clearSessionState();
  if (window.TestAccountsPage) window.TestAccountsPage.clearSessionState();
+ if (window.ProgramsPage) window.ProgramsPage.clearSessionState();
  if (window.AssetsPage) window.AssetsPage.clearSessionState();
  // Keep only the public config; the full payload is re-fetched after sign-in.
  if (state.config) {
@@ -172,9 +160,8 @@ function applyRoleNav(me) {
  }
  await statsReady;
  // Load the current user's role up front so we can gate admin-only surfaces
- // (Monitor / R2 Browser / Report Templates; Settings shows only Users to
- // non-admins) before the first view renders (avoids a flash of the
- // restricted nav). If /api/auth/me fails the identity is unknown viewer.
+ // (Money; Settings shows a member the report templates only) before the first
+ // view renders (avoids a flash of the restricted nav). If /api/auth/me fails the identity is unknown viewer.
  const me = await meReady;
  window.state._me = me || { username: '', role: 'member', is_admin: false, auth_enforced: true };
  applyRoleNav(window.state._me);

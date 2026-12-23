@@ -1,232 +1,61 @@
+// The tab Scope of Assets: what the platforms list, over all accounts.
+const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const test = require('node:test');
-const vm = require('node:vm');
+const { page, read, EVIL, now } = require('./assets-page.js');
 
-const repoRoot = path.resolve(__dirname, '../..');
-function load(overrides) {
-  const context = Object.assign({
-    console,
-    URL,
-    URLSearchParams,
-    setTimeout,
-    clearTimeout,
-    document: {},
-    window: {},
-  }, overrides || {});
-  vm.createContext(context);
-  const rel = 'internal/api/ui/pages/program-assets.js';
-  vm.runInContext(fs.readFileSync(path.join(repoRoot, rel), 'utf8'), context, { filename: rel });
-  return context.window.ProgramAssetsPage;
+const APP = { platform: 'ywh', handle: 'acme', program_name: 'Acme', url: 'https://example.com/programs/acme', asset: 'com.example.app', asset_type: 'GOOGLE_PLAY_APP_ID', type_class: 'android', in_scope: true, present: true, accounts: ['main', 'second'], updated_at: now - 7200 };
+const FACETS = { platforms: [{ value: 'ywh', count: 3 }, { value: 'manual:h1', count: 2 }], types: [{ value: 'android', count: 4 }, { value: 'ip_range', count: 1 }], accounts: [{ value: 'main', count: 5 }] };
+
+function open({ at = '/assets?tab=scope', assets = [APP], total = 5, facets = FACETS, ...more } = {}) {
+  return page({ at, files: ['program-assets.js'], api: { '/api/programs/assets?': { assets, total, facets } }, ...more });
 }
+const asked = (p) => p.calls.filter((c) => c.startsWith('/api/programs/assets?')).map((c) => decodeURIComponent(c.split('?')[1]));
 
-function domFixture(values) {
-  const ids = [
-    'program-assets-platform-filter', 'program-assets-scope-filter', 'program-assets-type-filter',
-    'program-assets-account-filter', 'program-assets-present-filter', 'program-assets-search',
-    'program-assets-container', 'program-assets-summary', 'program-assets-page-status',
-    'program-assets-prev', 'program-assets-next', 'programs-tab-assets',
-  ];
-  const elements = {};
-  ids.forEach((id) => {
-    let value = String(values && values[id] !== undefined ? values[id] : (id.includes('present-filter') ? 'current' : (id.includes('search') || id.includes('container') || id.includes('summary') || id.includes('status') ? '' : 'all')));
-    const el = {
-      id, style: {}, disabled: false, innerHTML: '', textContent: '', className: '',
-      setAttribute(name, val) { this[name] = String(val); },
-    };
-    Object.defineProperty(el, 'value', {
-      get() { return value; },
-      set(next) {
-        const text = String(next);
-        if (el.innerHTML && !el.innerHTML.includes(`value="${text}"`)) value = '';
-        else value = text;
-      },
-    });
-    elements[id] = el;
-  });
-  return { document: { getElementById: (id) => elements[id] || null }, elements };
-}
-
-function assetResponse(overrides) {
-  return Object.assign({ assets: [], total: 0, limit: 100, offset: 0, facets: {} }, overrides || {});
-}
-
-test('asset query carries every cross-account inventory filter and bounded pagination', () => {
-  const api = load();
-  const query = api.buildAssetQuery({
-    platform: 'h1', scope: 'out', type: 'ios', account: 'main', q: 'com.example.app',
-    present: 'all', limit: 100, offset: 200,
-  });
-  assert.equal(query, 'platform=h1&scope=out&type=ios&account=main&q=com.example.app&present=all&limit=100&offset=200');
-  assert.equal(api.buildAssetQuery({}), 'limit=100&offset=0');
-  assert.equal(api.buildAssetQuery({ limit: 99999, offset: -5 }), 'limit=500&offset=0');
+test('every asset with its type, its program and the accounts that see it', async () => {
+  const p = await open();
+  assert.equal(p.text(), 'Asset Type Scope Program Platform Accounts Updated com.example.app Android In scope Acme YesWeHack main, second 2h ago');
+  assert.match(p.html(), /<a href="https:\/\/example\.com\/programs\/acme" target="_blank" rel="noopener noreferrer" aria-label="Open on the platform"/);
+  assert.match(p.html(), /href="\/assets\?tab=programs&amp;platform=ywh&amp;handle=acme"/);
+  const gone = await open({ assets: [{ ...APP, in_scope: false, present: false, accounts: [], type_class: 'ip_range', url: '' }] });
+  assert.match(gone.text(), /com\.example\.app IP \/ CIDR Out of scope Removed Acme YesWeHack — 2h ago$/);
 });
 
-test('asset type labels cover mobile, desktop and infrastructure classes', () => {
-  const api = load();
-  assert.equal(api.typeLabel('ios'), 'iOS');
-  assert.equal(api.typeLabel('android'), 'Android');
-  assert.equal(api.typeLabel('desktop'), 'Desktop');
-  assert.equal(api.typeLabel('source_code'), 'Source Code');
-  assert.equal(api.typeLabel('ip_range'), 'IP / CIDR');
-  assert.equal(api.typeLabel('other'), 'Other');
+test('its filters, the search and the pages reach the API and the address', async () => {
+  const p = await open({ total: 120 });
+  assert.deepEqual(asked(p), ['limit=50&offset=0']);
+  assert.equal(p.text('as-platform'), 'All platforms YesWeHack (3) HackerOne (2)');
+  assert.equal(p.text('as-filter-menu'), 'Type All types Android (4) IP / CIDR (1) Scope In and out of scope In scope Out of scope Account All accounts main (5) Removed assets Leave out Show too Only these');
+  for (const [key, value] of [['platform', 'ywh'], ['type', 'ios'], ['scope', 'out'], ['account', 'main'], ['present', 'all']]) await p.set(key, value);
+  p.type('com.example');
+  await p.key('Enter');
+  await p.turn('as-next');
+  assert.equal(asked(p).at(-1), 'platform=ywh&type=ios&scope=out&account=main&present=all&q=com.example&limit=50&offset=50');
+  assert.equal(p.url(), '/assets?tab=scope&platform=ywh&type=ios&scope=out&account=main&present=all&q=com.example&page=2');
+  assert.match(p.part('as-filter-menu').innerHTML, /<option value="ios" selected>iOS \(0\)/, 'a choice that is set stays in its list');
+  const again = await open({ at: p.url(), total: 120 });
+  assert.equal(asked(again)[0], asked(p).at(-1));
 });
 
-test('asset rows escape every untrusted field and reject javascript program links', () => {
-  const api = load();
-  const html = api.assetRowHTML({
-    platform: 'h1', handle: 'acme<script>', program_name: '<img src=x onerror=alert(1)>',
-    url: 'javascript:alert(1)', asset: '<svg onload=alert(1)>', asset_type: 'iOS"><script>alert(1)</script>',
-    type_class: 'ios', in_scope: false, present: true, accounts: ['main<button>'],
-    updated_at: '2026-12-03T09:00:00Z',
-  });
-  assert.ok(!html.includes('<img src=x'));
-  assert.ok(!html.includes('<svg onload'));
-  assert.ok(!html.includes('<script>alert'));
-  assert.ok(!html.includes('href="javascript:'));
-  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
-  assert.ok(html.includes('main&lt;button&gt;'));
-  assert.ok(html.includes('>OOS<'));
-});
-
-test('asset rows allow only http(s) program links and expose removed state', () => {
-  const api = load();
-  const html = api.assetRowHTML({
-    platform: 'ywh', handle: 'acme', program_name: 'Acme', url: 'https://yeswehack.com/programs/acme',
-    asset: 'com.acme.app', asset_type: 'GOOGLE_PLAY_APP_ID', type_class: 'android',
-    in_scope: true, present: false, accounts: [], updated_at: Date.UTC(2026, 11, 3, 9, 0, 0) / 1000,
-  });
-  assert.ok(html.includes('href="https://yeswehack.com/programs/acme"'));
-  assert.ok(html.includes('rel="noopener noreferrer"'));
-  assert.ok(html.includes('>Removed<'));
-  assert.ok(html.includes('>IN<'));
-  assert.ok(html.includes('2026-12-03 09:00Z'), 'Unix seconds must not render as a 1970 date');
-});
-
-test('pagination state is deterministic at first, middle and final pages', () => {
-  const api = load();
-  const plain = (v) => JSON.parse(JSON.stringify(v));
-  assert.deepEqual(plain(api.paginationState(250, 100, 0)), { start: 1, end: 100, prev: false, next: true });
-  assert.deepEqual(plain(api.paginationState(250, 100, 100)), { start: 101, end: 200, prev: true, next: true });
-  assert.deepEqual(plain(api.paginationState(250, 100, 200)), { start: 201, end: 250, prev: true, next: false });
-  assert.deepEqual(plain(api.paginationState(0, 100, 0)), { start: 0, end: 0, prev: false, next: false });
-});
-
-test('members open the raw inventory tab like admins', () => {
-  const { document, elements } = domFixture();
-  let fetches = 0;
-  let toast = '';
-  const api = load({ document, window: {
-    state: { _me: { role: 'member', username: 'mbr' } },
-    apiFetch: async () => { fetches += 1; return assetResponse(); },
-    showToast: (...args) => { toast = args.join(' '); },
-  } });
-  assert.equal(api.syncAccess(), true);
-  assert.equal(elements['programs-tab-assets'].style.display, '');
-  api.showAssets();
-  assert.equal(toast, '');
-  assert.equal(api.isActive(), true);
-  assert.ok(fetches >= 1, 'the member view loads the inventory');
-});
-
-test('Programs view integrates the inventory without duplicate or non-deferred modules', () => {
-  const html = fs.readFileSync(path.join(repoRoot, 'internal/api/ui/index.html'), 'utf8');
-  for (const name of ['targets', 'programs', 'program-assets', 'program-lookup']) {
-    const tag = `<script defer src="/ui/pages/${name}.js"></script>`;
-    assert.equal(html.split(tag).length - 1, 1, `${name} must load exactly once with defer`);
+test('a member sees it like an admin; while nobody knows who is looking, nobody does', async () => {
+  const member = await open({ me: { role: 'member' } });
+  assert.deepEqual([asked(member).length, member.part('as-tab-scope').hidden], [1, false]);
+  for (const me of [undefined, null, {}, { username: 'x' }]) {
+    const p = await open({ setup: (q) => { q.window.state._me = me; } });
+    assert.deepEqual([asked(p), p.part('as-tab-scope').hidden, p.url()], [[], true, '/assets?tab=subdomains']);
   }
-  const view = html.slice(html.indexOf('<div class="view" id="view-programs">'), html.indexOf('<!-- /view-programs -->'));
-  const mainEnd = view.indexOf('<!-- /programs-main-panel -->');
-  const assetsStart = view.indexOf('<div id="programs-assets-panel"');
-  assert.ok(mainEnd > 0 && assetsStart > mainEnd, 'asset panel must be a sibling of the Programs panel');
-  assert.ok(view.slice(0, mainEnd).includes('id="programs-container"'));
-  for (const id of ['program-assets-platform-filter', 'program-assets-scope-filter', 'program-assets-type-filter', 'program-assets-account-filter', 'program-assets-present-filter']) {
-    assert.ok(view.includes(`id="${id}"`), id);
-  }
-  // Program Lookup lives in the Programs view as the "Find program" tab.
-  for (const id of ['programs-tab-lookup', 'programs-lookup-panel', 'plookup-search', 'plookup-results']) {
-    assert.ok(view.includes(`id="${id}"`), `${id} is in the Programs view`);
-  }
-  assert.equal(html.includes('id="view-program-lookup"'), false, 'no separate Program Lookup view');
+  assert.match(read('pages/dashboard-bootstrap.js'), /ProgramAssetsPage\.clearSessionState\(\)/);
 });
 
-test('Programs navigation and global Refresh stay read-only on the inventory tab', () => {
-  const source = fs.readFileSync(path.join(repoRoot, 'internal/api/ui/pages/programs.js'), 'utf8');
-  assert.ok(source.includes('window.ProgramAssetsPage.syncAccess();'));
-  assert.ok(/async function loadPrograms\(force = false\) \{[\s\S]{0,180}if \(window\.ProgramAssetsPage\?\.isActive\(\)\) return window\.ProgramAssetsPage\.loadAssets\(\);/.test(source));
-  assert.match(source, /function refreshNow\(\) \{\s*if \(window\.ProgramAssetsPage\) window\.ProgramAssetsPage\.syncAccess\(\);\s*if \(window\.ProgramAssetsPage\?\.isActive\(\)\) return window\.ProgramAssetsPage\.loadAssets\(\);/);
+test('what platforms wrote stays text, and the mobile apps are a filter of it', async () => {
+  const p = await open({ assets: [{ ...APP, asset: EVIL, handle: `a${EVIL}`, program_name: EVIL, platform: EVIL, asset_type: EVIL, type_class: EVIL, accounts: [EVIL], url: 'javascript:alert(1)' }], facets: { types: [{ value: EVIL, count: 1 }], platforms: [{ value: EVIL, count: 1 }], accounts: [{ value: EVIL, count: 1 }] } });
+  for (const id of ['as-table', 'as-platform', 'as-filter-menu']) assert.doesNotMatch(p.part(id).innerHTML, /<img|href="javascript/, id);
+  assert.equal((await open({ at: '/assets?tab=apps' })).url(), '/assets?tab=scope');
 });
 
-test('an out-of-range page refetches the last valid page and honors the server limit', async () => {
-  const { document, elements } = domFixture();
-  const calls = [];
-  const responses = [
-    assetResponse({ total: 50, offset: 100 }),
-    assetResponse({ total: 50, limit: 50, assets: [{
-      platform: 'h1', handle: 'acme', program_name: 'Acme', asset: 'app.acme.com',
-      asset_type: 'URL', type_class: 'web', in_scope: true, present: true, accounts: [], updated_at: 1,
-    }] }),
-  ];
-  const api = load({ document, window: {
-    state: { _me: { role: 'admin' } },
-    apiFetch: async (url) => { calls.push(url); return responses.shift(); },
-  } });
-  await api.nextPage();
-  assert.equal(calls.length, 2, 'an empty out-of-range response must trigger one corrected request');
-  assert.match(calls[0], /limit=100&offset=100/);
-  assert.match(calls[1], /limit=100&offset=0/);
-  assert.equal(elements['program-assets-page-status'].textContent, '1–50 of 50');
-  const plain = (v) => JSON.parse(JSON.stringify(v));
-  assert.deepEqual(plain(api.paginationState(50, 100, 100)), { start: 1, end: 50, prev: false, next: false });
-
-  responses.push(assetResponse({ total: 120, limit: 50 }), assetResponse({ total: 120, limit: 50, offset: 50 }));
-  await api.loadAssets();
-  await api.nextPage();
-  assert.match(calls.at(-1), /limit=50&offset=50/, 'pagination must use the limit returned by the server');
-});
-
-test('facets retain the selected account and expose dynamic platforms without a refetch mismatch', async () => {
-  const { document, elements } = domFixture({ 'program-assets-account-filter': 'main' });
-  const calls = [];
-  const response = assetResponse({ facets: {
-    accounts: [], platforms: [{ value: 'manual:h1', count: 2 }], scopes: [], types: [],
-  } });
-  const api = load({ document, window: {
-    state: { _me: { role: 'admin' } },
-    apiFetch: async (url) => { calls.push(url); return response; },
-  } });
-  await api.loadAssets();
-  await api.loadAssets();
-  assert.equal(calls.length, 2);
-  calls.forEach((url) => assert.match(url, /account=main/));
-  assert.equal(elements['program-assets-account-filter'].value, 'main');
-  assert.match(elements['program-assets-account-filter'].innerHTML, /value="main"[^>]*>main \(0\)/);
-  assert.match(elements['program-assets-platform-filter'].innerHTML, /value="manual:h1"/);
-});
-
-test('unknown sessions fail closed and clear cached admin inventory', () => {
-  const { document, elements } = domFixture();
-  elements['program-assets-container'].innerHTML = 'cached private rows';
-  let fetches = 0;
-  const api = load({ document, window: {
-    state: {},
-    apiFetch: async () => { fetches += 1; return assetResponse(); },
-    showToast() {},
-  } });
-  assert.equal(api.syncAccess(), false);
-  assert.equal(elements['programs-tab-assets'].style.display, 'none');
-  assert.equal(elements['program-assets-container'].innerHTML, '');
-  api.showAssets();
-  assert.equal(fetches, 0);
-  assert.equal(api.isActive(), false);
-});
-
-// A height-capped column flex list shrinks overflow:hidden rows to nothing
-// unless they opt out: 78 scope assets rendered as an empty box.
-test('program drawer list rows never shrink to zero height', () => {
-  const src = require('node:fs').readFileSync(require('node:path').resolve(__dirname, '../../internal/api/ui/pages/programs.js'), 'utf8');
-  for (const v of ['assets', 'discSample']) {
-    assert.match(src, new RegExp('\\$\\{' + v + '\\.map\\(\\(\\w\\) => `<div style="flex-shrink:0;'));
+test('each part of Assets is loaded once, and after the page it belongs to', () => {
+  const scripts = [...read('index.html').matchAll(/<script defer src="\/ui\/pages\/([\w-]+)\.js"><\/script>/g)].map((m) => m[1]);
+  for (const name of ['assets', 'programs', 'program-assets', 'announcements', 'program-lookup', 'scope-autopilot', 'asset-import']) {
+    assert.equal(scripts.filter((s) => s === name).length, 1, name);
+    assert.ok(scripts.indexOf(name) >= scripts.indexOf('assets'), name);
   }
 });

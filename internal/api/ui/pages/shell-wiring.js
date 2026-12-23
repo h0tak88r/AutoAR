@@ -17,16 +17,12 @@
 
  (window.VIEWS || []).forEach((v) => {
  const el = document.getElementById(`nav-${v}`);
- // A group head that is also a view (Security Lab) must NOT navigate on click —
- // it only opens its submenu (handled below); binding navigate here too would
- // double-fire. Its sub-items do the navigating.
- if (el && !el.classList.contains('nav-group-head')) {
+ if (el) {
  bindActivate(el, () => window.navigateTo(v));
  }
  });
 
- // Expandable nav groups (Programs & Assets, Mobile, Security Lab, System, and the ones
- // inside Hunt): the head toggles its submenu, and that choice is remembered across
+ // Expandable nav groups (Hunt with the ones inside it, and Mobile): the head toggles its submenu, and that choice is remembered across
  // reloads. A group nobody touched starts as index.html has it.
  const GROUPS_KEY = 'autoar.sidebar.groups';
  let savedGroups = {};
@@ -50,19 +46,6 @@
  savedGroups[head.id] = collapsed || !head.classList.contains('expanded');
  setExpanded(head, savedGroups[head.id]);
  try { localStorage.setItem(GROUPS_KEY, JSON.stringify(savedGroups)); } catch (e) { /* ignore */ }
- });
- });
-
- // Security Lab tool tabs (data-sltab) deep-link into the single Security Lab view.
- // (Keyhacks also lives in this submenu but is a real view, so it's wired by the
- // VIEWS loop above — exclude it here via the [data-sltab] filter.)
- document.querySelectorAll('#securitylab-subnav .nav-subitem[data-sltab]').forEach((el) => {
- bindActivate(el, () => {
- const tab = el.dataset.sltab;
- document.querySelectorAll('#securitylab-subnav .nav-subitem[data-sltab]').forEach((x) => x.classList.remove('active'));
- el.classList.add('active');
- window.state._securityLabTab = tab;
- window.navigateTo('securitylab');
  });
  });
 
@@ -96,26 +79,6 @@
  }
  });
  }
- const khSearch = document.getElementById('keyhacks-search');
- if (khSearch) {
- let khDebounce;
- khSearch.addEventListener('input', (e) => {
- clearTimeout(khDebounce);
- khDebounce = setTimeout(() => window.loadKeyhacks(e.target.value.trim()), 300);
- });
- }
-
- const rtSearch = document.getElementById('report-templates-search');
- if (rtSearch) {
- let rtDebounce;
- rtSearch.addEventListener('input', (e) => {
- clearTimeout(rtDebounce);
- rtDebounce = setTimeout(() => window.renderReportTemplates(e.target.value.trim()), 300);
- });
- }
-
- window.wireR2BrowserOnce();
-
  // Mobile sidebar hamburger
  const menuBtn = document.getElementById('mobile-menu-btn');
  const scrim = document.getElementById('sidebar-scrim');

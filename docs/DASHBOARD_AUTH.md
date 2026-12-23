@@ -38,7 +38,7 @@ If no users exist and the env pair is **not** set, the dashboard runs without lo
 ### Roles
 
 - Only the exact role `admin` may change settings and open admin-only data (users, audit log, backups, platform accounts, secret reveals, money).
-- Every other role is a **member**, also the old `viewer`: every other feature, admins' private scans left out. The README lists it under [Team access](../README.md#team-access-and-private-scans). Settings ▸ Users is the only Settings tab a member sees, to change their own password.
+- Every other role is a **member**, also the old `viewer`: every other feature, admins' private scans left out. The README lists it under [Team access](../README.md#team-access-and-private-scans). Of Settings a member sees the report templates only; an admin sets a member's password under **Settings → Users**.
 - There is always at least one enabled admin: the first user is created as an admin whatever role was requested, and demoting, disabling or deleting the last enabled admin is refused.
 - Adding the first DB user while running on the `DASHBOARD_USER`/`DASHBOARD_PASSWORD` pair migrates that env admin into the users table first, so it isn't locked out.
 - Usernames: letters, digits, `.`, `_`, `@`, `-` (1–64). Passwords: 8–72 bytes.

@@ -1,0 +1,244 @@
+// The tab Programs of Assets: the programs of all platforms in one list, with what our
+// database has of them, and one menu of filters.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { page, read, EVIL } = require('./assets-page.js');
+
+const DAY = 86400000;
+const LISTED = [
+  { platform: 'h1', handle: 'acme', name: 'Acme', url: 'https://example.com/acme', state: 'public_mode', submission_state: 'open', offers_bounties: true, currency: 'usd', latest_target: 'api.example.com', latest_target_updated_at: '2026-12-01T00:00:00Z',
+    open_scope: true, started_at: new Date(Date.now() - 10 * DAY).toISOString(), type_counts: { web: 4, ios: 2, android: 1 }, paid_counts: { web: 4, ios: 0, android: 1 }, type_max_severity: { android: 'high' },
+    metrics: { currency: 'USD', bounty_min: 100, bounty_max: 15000, response_efficiency: 99, first_response_hours: 2, bounty_hours: 1905 } },
+  { platform: 'h1', handle: 'deskco', name: 'DeskCo', state: 'public_mode', submission_state: 'paused', offers_bounties: true, currency: 'usd', type_counts: { desktop: 3 },
+    metrics: { currency: 'USD', bounty_max: 2000, response_efficiency: 70, first_response_hours: 72, bounty_hours: 200 } },
+  { platform: 'ywh', handle: 'webonly', name: 'WebOnly', state: 'open', offers_bounties: false, type_counts: { web: 9 } },
+];
+const STORED = [
+  { platform: 'h1', handle: 'acme', name: 'Acme', domains: 4, subdomains: 91234, live: 120, scope_total: 7 },
+  { platform: 'it', handle: 'gone', name: 'Gone', domains: 1, subdomains: 0, live: 0, scope_total: 2 },
+];
+const answer = (more) => ({ programs: LISTED, scope_included: true, warm: true, ...more });
+
+// open shows the tab. more.api replaces what the server says.
+function open({ at = '/assets?tab=programs', api = {}, ...more } = {}) {
+  return page({
+    at, files: ['programs.js'],
+    api: {
+      '/api/scope/programs?': answer(), '/api/assets?tab=programs': { items: STORED, total: STORED.length }, '/api/scope/program-policy-search': { keys: ['ywh|webonly'] },
+      '/api/credentials': { credentials: [{ platform: 'h1', program_slug: 'deskco', status: 'claimed', account_label: 'main' }] },
+      '/api/programs/decisions': { decisions: [{ platform: 'ywh', handle: 'webonly', decision: 'refused', reason: 'no bounty' }] }, '/api/programs/intel': { programs: [] }, ...api,
+    },
+    ...more,
+  });
+}
+// The programs of the table, by their handles.
+const shown = (p) => [...p.html().matchAll(/<a href="\/assets\?tab=programs&amp;platform=\w+&amp;handle=([\w-]+)">/g)].map((m) => m[1]);
+const filters = (p) => p.text('as-filter-menu');
+
+test('one list: the platforms\' programs, with our domains and subdomains, and those only we still have', async () => {
+  const p = await open();
+  await p.rest();
+  assert.deepEqual(shown(p), ['acme', 'deskco', 'gone', 'webonly'], 'the newest asset first, then by name');
+  assert.match(p.text(), /^Program State Assets Domains Subdomains Live Newest asset ↓ Payout Speed Acme H1 New Public 7 iOS 2 Android 1 4 91,234 120 \S+ ago api\.example\.com \$100– \$15k 99% · 2h/);
+  assert.match(p.text(), /DeskCo H1 1 creds Paused 3 Desktop 3 — — — — \$2k 70% · 3d/);
+  assert.match(p.text(), /WebOnly YWH Refused Open 9 — — — — — —/);
+  assert.match(p.text(), /Gone IT — 2 1 0 0 — — —/);
+  assert.match(p.html(), /title="1 Android in scope: 1 pay a bounty, max severity high"/);
+  assert.equal(p.part('as-tab-programs').querySelector('.fx-n').textContent, '4');
+  for (const href of ['/assets?tab=domains&q=program%3D%3Dacme', '/assets?tab=subdomains&q=program%3D%3Dacme&live=0', '/assets?tab=subdomains&q=program%3D%3Dacme']) assert.ok(p.html().includes(`href="${p.window.esc(href)}"`), href);
+  await p.link('/assets?tab=domains&q=program%3D%3Dacme');
+  assert.equal(p.url(), '/assets?tab=domains&q=program%3D%3Dacme');
+});
+
+test('a click on a heading sorts, a second one turns it around, and the address knows', async () => {
+  const p = await open();
+  await p.sort('name');
+  assert.deepEqual(shown(p), ['acme', 'deskco', 'gone', 'webonly']);
+  await p.sort('-name');
+  assert.deepEqual([shown(p), p.url()], [['webonly', 'gone', 'deskco', 'acme'], '/assets?tab=programs&sort=-name']);
+  await p.sort('-payout');
+  assert.deepEqual(shown(p).slice(0, 2), ['acme', 'deskco']);
+  assert.match(p.html(), /aria-sort="descending"><button type="button" data-as-sort="payout">Payout/);
+});
+
+test('every filter is in the one menu, says how many it would leave, and is in the address', async () => {
+  const p = await open();
+  await p.rest();
+  assert.equal(filters(p), 'Assets Web 2 API 0 iOS 1 Android 1 Desktop 1 Source code 0 Hardware 0 Smart contract 0 AI model 0 IP / CIDR 0 Other 0 '
+    + 'Program Pays bounties 2 Accepts reports 2 Open scope 1 Safe harbor 0 Fast payments 0 New in the last 90 days 1 Speed Answers 90% or more 1 First reply in a day 1 Bounty in 30 days 1 '
+    + 'Count Only assets that pay Top bounty Any 1k or more (2) 5k or more (1) 10k or more (1) 25k or more (0) Words in the policy Test credentials All programs Has credentials Claimed, usable now Requested, pending');
+  assert.equal(p.text('as-platform'), 'All platforms HackerOne (2) Intigriti (1) YesWeHack (1)');
+  assert.equal(p.part('as-filters-n').textContent, '');
+  await p.set('type', 'ios', true);
+  assert.deepEqual(shown(p), ['acme']);
+  await p.set('type', 'desktop', true); // any of the chosen types
+  assert.deepEqual(shown(p), ['acme', 'deskco']);
+  await p.set('flag', 'open', true); // DeskCo is paused
+  assert.deepEqual([shown(p), p.part('as-filters-n').textContent, p.url()], [['acme'], 2, '/assets?tab=programs&type=ios%2Cdesktop&flag=open']);
+  assert.equal(p.visited.length, 1, 'filters are no steps for Back');
+  await p.set('platform', 'ywh');
+  assert.equal(p.text(), 'No program matches these filters. Clear them');
+  await p.act('unfilter');
+  assert.deepEqual([shown(p), p.url()], [['webonly'], '/assets?tab=programs&platform=ywh'], 'the platform beside the search box stays');
+  await p.set('platform', '');
+  assert.equal(shown(p).length, 4);
+  const again = await open({ at: '/assets?tab=programs&type=ios%2Cdesktop&flag=open' });
+  assert.deepEqual(shown(again), ['acme']);
+  assert.match(again.part('as-filter-menu').innerHTML, /value="ios" checked/);
+});
+
+test('payout, speed, credentials and "only assets that pay"', async () => {
+  const p = await open();
+  await p.set('payout', '5000');
+  assert.deepEqual(shown(p), ['acme']);
+  await p.set('payout', '');
+  await p.set('speed', 'fast_bounty', true);
+  assert.deepEqual(shown(p), ['deskco']);
+  await p.set('speed', 'fast_bounty', false);
+  await p.set('creds', 'claimed');
+  assert.deepEqual(shown(p), ['deskco']);
+  await p.set('creds', '');
+  await p.set('type', 'ios', true);
+  await p.set('paid', '1', true); // acme's iOS apps are not worth a bounty
+  assert.deepEqual(shown(p), []);
+  await p.set('type', 'ios', false);
+  await p.set('type', 'android', true);
+  assert.deepEqual(shown(p), ['acme']);
+  await p.set('type', 'android', false);
+  await p.set('type', 'desktop', true); // no terms per asset: every asset of a bounty program counts
+  assert.deepEqual(shown(p), ['deskco']);
+  await p.set('type', 'desktop', false);
+  await p.set('type', 'web', true); // WebOnly pays no bounty at all
+  assert.deepEqual(shown(p), ['acme']);
+});
+
+test('words in the policy are looked for by the server', async () => {
+  const p = await open();
+  await p.set('policy', ' no scanners ');
+  assert.ok(p.calls.includes('/api/scope/program-policy-search?q=no%20scanners'));
+  assert.deepEqual(shown(p), ['webonly']);
+  await p.sort('name');
+  assert.equal(p.calls.filter((c) => c.includes('policy-search')).length, 1, 'once for the same words');
+});
+
+test('a list that is not there yet is loading; after a moment our own programs are shown', async () => {
+  let come;
+  const p = await open({ api: { '/api/scope/programs?': () => new Promise((r) => { come = r; }), '/api/assets?tab=programs': () => new Promise(() => {}) }, setup: (q, ctx) => { ctx.window.loadAssetsPage = ((load) => () => { load(); })(ctx.window.loadAssetsPage); } });
+  await p.rest();
+  assert.equal(p.text(), 'Loading…');
+  come(answer());
+  await p.rest();
+  assert.deepEqual(shown(p).length, 3);
+  const own = await open({ api: { '/api/scope/programs?': () => new Promise(() => {}) } });
+  assert.deepEqual(shown(own), ['acme', 'gone']);
+});
+
+test('a platform that gave nothing is named, the credentials are not blamed', async () => {
+  const failed = { h1: 'timeout', bc: 'error' };
+  const nobody = { '/api/assets?tab=programs': { items: [], total: 0 } };
+  const none = await open({ api: { ...nobody, '/api/scope/programs?': answer({ programs: [], failed }) } });
+  assert.equal(none.text(), 'No programs loaded HackerOne did not answer in time. Bugcrowd could not be read. Try again in a few minutes.');
+  const some = await open({ api: { '/api/scope/programs?': answer({ failed }) } });
+  assert.equal(some.part('as-note').textContent, 'HackerOne did not answer in time. Bugcrowd could not be read.');
+  await some.set('platform', 'ywh');
+  assert.equal(some.part('as-note').textContent, '');
+  const empty = await open({ api: { ...nobody, '/api/scope/programs?': answer({ programs: [] }) } });
+  assert.match(empty.text(), /^No programs yet They come from your accounts on the platforms\. Open Settings$/);
+  const member = await open({ me: { role: 'member' }, api: { ...nobody, '/api/scope/programs?': answer({ programs: [] }) } });
+  assert.match(member.text(), /which an admin adds\.$/, 'Settings is not theirs');
+});
+
+test('without the platforms our own programs are listed; without both it says why', async () => {
+  const down = () => { throw new Error('HTTP 502'); };
+  const p = await open({ api: { '/api/scope/programs?': down } });
+  assert.deepEqual([shown(p), p.part('as-note').textContent], [['acme', 'gone'], 'The platforms could not be read: HTTP 502.']);
+  const both = await open({ api: { '/api/scope/programs?': down, '/api/assets?tab=programs': down } });
+  assert.match(both.text(), /could not be loaded: HTTP 502\. Try again/);
+});
+
+test('the old addresses lead here, and one that names a program opens it once', async () => {
+  const detail = () => { throw new Error('busy'); };
+  const p = await open({ at: '/programs?platform=h1&handle=acme', api: { '/api/scope/program-detail?': detail } });
+  await p.rest();
+  const asked = () => p.calls.filter((c) => c.startsWith('/api/scope/program-detail?'));
+  assert.deepEqual([asked(), p.url(), shown(p).length], [['/api/scope/program-detail?platform=h1&handle=acme&name=Acme'], '/assets?tab=programs', 4], 'out of the whole list');
+  assert.match(p.toasts.join(), /error \| Program detail \| busy/);
+  await p.window.loadAssetsPage();
+  assert.equal(asked().length, 1, 'a Refresh does not open it again');
+  const gone = await open({ at: '/assets?tab=programs&platform=it&handle=nobody' });
+  await gone.rest();
+  assert.match(gone.toasts.join(), /Program not found/);
+  const claimed = await open({ at: '/credentials' });
+  assert.deepEqual([claimed.url(), shown(claimed)], ['/assets?tab=programs&creds=claimed', ['deskco']]);
+  const found = await open({ at: '/ui/programs?program=webonly' });
+  assert.deepEqual([found.url(), shown(found)], ['/assets?tab=programs&q=webonly', ['webonly']]);
+});
+
+test('the tools of the page are in its menu; stored credentials are the admin\'s', async () => {
+  const tools = ['Find a program', 'Sync catalog', 'Scan credentials', 'Scope watch', 'Scope autopilot', 'Hall of Fame', 'Copy all', 'Download'];
+  const p = await open();
+  assert.deepEqual(p.menu(), tools);
+  await p.set('platform', 'h1');
+  await p.act('copy');
+  assert.deepEqual(p.went, ['copy acme\ndeskco']);
+  const opened = [];
+  const old = await open({ at: '/program-lookup', setup: (_, ctx) => { ctx.window.ProgramLookup = { open: () => opened.push('lookup') }; } });
+  assert.deepEqual([old.url(), opened], ['/assets?tab=programs', ['lookup']], 'the page of the search is a dialog now');
+  const member = await open({ me: { role: 'member' } });
+  assert.deepEqual(member.menu(), tools.filter((name) => name !== 'Scan credentials'));
+  assert.doesNotMatch(filters(member), /credentials/);
+  assert.equal(member.calls.includes('/api/credentials'), false);
+});
+
+test('what platforms wrote stays text', async () => {
+  const bad = { platform: 'h1', handle: `a${EVIL}`, name: `Acme${EVIL}`, url: 'javascript:alert(1)', state: EVIL, latest_target: EVIL, type_counts: { ios: 1 }, metrics: { bounty_max: 5, currency: EVIL } };
+  const p = await open({ api: { '/api/scope/programs?': answer({ programs: [bad] }), '/api/assets?tab=programs': { items: [], total: 0 }, '/api/programs/decisions': { decisions: [{ ...bad, decision: EVIL, reason: EVIL }] } } });
+  await p.rest();
+  assert.ok(p.text().includes('&lt;img'));
+  assert.doesNotMatch(p.html(), /<img|href="javascript/);
+});
+
+// A height-capped column flex list shrinks overflow:hidden rows to nothing
+// unless they opt out: 78 scope assets rendered as an empty box.
+test('the drawer\'s list rows never shrink to zero height', () => {
+  for (const v of ['assets', 'discSample']) assert.match(read('pages/programs.js'), new RegExp('\\$\\{' + v + '\\.map\\(\\(\\w\\) => `<div style="flex-shrink:0;'));
+});
+
+test('a link to a program does not wait for slow platforms, and opens nothing over another page', async () => {
+  for (const view of ['assets', 'scans']) {
+    const details = [];
+    let state;
+    await open({
+      at: '/assets?tab=programs&platform=it&handle=gone', setup: (q) => { state = q.window.state; },
+      api: { '/api/scope/programs?': () => new Promise(() => { setTimeout(() => { state.view = view; }, 1); }), '/api/scope/program-detail': (url) => { details.push(url); throw new Error('seen'); } },
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(details.length, view === 'assets' ? 1 : 0, view);
+  }
+});
+
+test('one letter in the policy search is not asked for, and two are', async () => {
+  const p = await open();
+  await p.set('policy', 'x');
+  assert.equal(p.calls.filter((c) => c.includes('policy-search')).length, 0);
+  assert.equal(shown(p).length, 4, 'the list stays');
+  await p.set('policy', 'xy');
+  assert.equal(p.calls.filter((c) => c.includes('policy-search')).length, 1);
+});
+
+test('words are only words where a tab has no fields', async () => {
+  const p = await open();
+  assert.equal(p.type('acme o'), '');
+});
+
+test('a platform without an account is named', async () => {
+  const p = await open({ api: { '/api/scope/programs?': answer({ has_h1_token: true, has_bc_token: false, has_it_token: false }) } });
+  await p.rest();
+  assert.match(p.part('as-note').textContent, /No account: Bugcrowd, Intigriti\./);
+});
+
+test('the filter for credentials is an admin\'s', async () => {
+  const member = await open({ at: '/credentials', me: { role: 'member' } });
+  assert.doesNotMatch(member.url(), /creds/);
+  assert.match((await open({ at: '/credentials' })).url(), /creds=claimed/);
+});

@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,9 +12,15 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
+
+func tooLarge(size int64) string {
+	return fmt.Sprintf("File too large: %.1f MB. Download from the web UI.", float64(size)/1024/1024)
+}
+
+// maxFileInAnswer is the biggest result file whose text a tool returns.
+const maxFileInAnswer = 5 << 20
 
 type mcpFinding struct {
 	Severity    string
@@ -326,13 +333,16 @@ func (s *Server) listScanFiles(args map[string]interface{}) (string, error) {
 			continue
 		}
 		base := filepath.Base(a.FileName)
-		src := "db"
-		if a.PublicURL != "" {
-			src = "r2"
+		source := "db"
+		if !a.Stored {
+			if _, here := merged[base]; here {
+				continue
+			}
+			source = "missing"
 		}
 		merged[base] = fi{
 			Name: base, Size: a.SizeBytes,
-			Module: a.Module, Source: src,
+			Module: a.Module, Source: source,
 		}
 	}
 
@@ -392,33 +402,23 @@ func (s *Server) getFileContent(args map[string]interface{}) (string, error) {
 
 	raw, err := os.ReadFile(filePath)
 	if err != nil {
-		artifacts, _ := db.ListScanArtifacts(scanID)
-		for _, a := range artifacts {
-			if a == nil {
-				continue
-			}
-			if filepath.Base(a.FileName) != fileName {
-				continue
-			}
-			key := a.R2Key
-			if key == "" {
-				key = r2storage.ExtractObjectKeyFromPublicURL(a.PublicURL)
-			}
-			if key != "" {
-				// A signed link: the bucket is not public.
-				if u, err := r2storage.PresignGetURL(key, time.Hour); err == nil {
-					return fmt.Sprintf("File is in R2 (signed link, valid 1 hour):\n%s", u), nil
-				}
-			}
+		f, err := db.OpenScanFile(scanID, fileName)
+		if err != nil {
+			return "", fmt.Errorf("file not found: %s", fileName)
 		}
-		return "", fmt.Errorf("file not found: %s", fileName)
+		if f.Size > maxFileInAnswer {
+			return tooLarge(f.Size), nil
+		}
+		if raw, err = io.ReadAll(f); err != nil {
+			return "", err
+		}
 	}
 
 	if len(raw) == 0 {
 		return "(empty file)", nil
 	}
-	if len(raw) > 5*1024*1024 {
-		return fmt.Sprintf("File too large: %.1f MB. Download from the web UI.", float64(len(raw))/1024/1024), nil
+	if len(raw) > maxFileInAnswer {
+		return tooLarge(int64(len(raw))), nil
 	}
 
 	if json.Valid(raw) && (raw[0] == '{' || raw[0] == '[') {

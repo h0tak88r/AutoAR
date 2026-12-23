@@ -47,12 +47,6 @@
       setTimeout(() => window.FindingsPage.openDetail(m[1]), 120);
       return;
     }
-    const pm = /\/programs\?platform=([^&]+)&handle=([^&]+)/.exec(link || '');
-    if (pm && window.navigateTo && window.ProgramsPage && window.ProgramsPage.openByHandle) {
-      window.navigateTo('programs');
-      setTimeout(() => window.ProgramsPage.openByHandle(decodeURIComponent(pm[1]), decodeURIComponent(pm[2])), 150);
-      return;
-    }
     // An absolute link is the program's page on its platform (hackerone.com,
     // yeswehack.com) — credential notifications point there. New tab so the
     // dashboard stays put behind it.
@@ -60,18 +54,8 @@
       try { window.open(link, '_blank', 'noopener,noreferrer'); } catch (_) { /* ignore */ }
       return;
     }
-    // Legacy: notifications queued before v5.1.0 linked to /credentials, a tab
-    // retired in v4.88.0 and merged into Programs. Land on the merged view
-    // filtered to the claimed sets rather than on a dead page.
-    if (/^\/credentials\b/.test(link || '') && window.navigateTo) {
-      window.navigateTo('programs');
-      setTimeout(() => {
-        const sel = document.getElementById('programs-creds-filter');
-        if (sel) { sel.value = 'claimed'; sel.dispatchEvent(new Event('change', { bubbles: true })); }
-        else if (window.ProgramsPage && window.ProgramsPage.setCredsFilter) window.ProgramsPage.setCredsFilter('claimed');
-      }, 150);
-      return;
-    }
+    // Programs, announcements and domains are tabs of Assets, which knows its old addresses too.
+    if (link && window.viewForPath(link.split('?')[0]) === 'assets') { window.AssetsPage.open(link); return; }
     if (link) { try { window.location.href = link; } catch (_) { /* ignore */ } }
   }
 

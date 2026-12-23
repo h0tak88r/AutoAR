@@ -1,6 +1,6 @@
 // Database backups: the Settings ▸ System card and the "found a backup" banner.
 //
-// Backups live in a PRIVATE R2 bucket (never the public artifact bucket); see
+// Backups live in a PRIVATE R2 bucket (Public Access off); see
 // internal/dbbackup. Restoring replaces the whole database, so it always goes
 // through one flow that makes the operator type RESTORE.
 (() => {
@@ -135,7 +135,7 @@
       <div class="settings-item">
         <div class="settings-label">
           <div class="settings-title">Private backup bucket</div>
-          <div class="settings-hint">An R2 bucket with <strong>Public Access off</strong>, different from the artifact bucket (${e(window.state?.config?.r2_bucket || '—')}). The R2 keys above must be allowed to use it.</div>
+          <div class="settings-hint">An R2 bucket with <strong>Public Access off</strong>, used for nothing else. The keys above must be allowed to use it.</div>
         </div>
         <div class="settings-control"><input type="text" id="backup-bucket-input" value="${e(st.bucket || '')}" placeholder="autoar-backups" class="form-control premium-input"></div>
       </div>

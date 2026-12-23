@@ -78,7 +78,7 @@ const maxScanTargetLen = 2048
 // scanner or the artifact indexer joins them into a filesystem path — parent-dir
 // references, backslashes, NUL/control characters, whitespace and absolute
 // paths. A {"domain":"../../../../app"} subdomain scan used to make the indexer
-// copy /app/.env and DB dumps into the (viewer-readable, R2-uploaded) scan dir.
+// copy /app/.env and DB dumps into the viewer-readable scan dir.
 // Legit targets — hosts, URLs, owner/repo, bucket names — never need these.
 func validateScanTarget(target string) error {
 	t := target // not trimmed: handlers pass the raw value on to the scanners

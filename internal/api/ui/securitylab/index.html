@@ -17,29 +17,8 @@
       --bad: #f87171;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: Inter, system-ui, sans-serif; background: var(--bg); color: var(--text); }
-    .wrap { max-width: 1200px; margin: 0 auto; padding: 20px; }
-    .title { font-size: 24px; font-weight: 800; margin: 0 0 4px; }
-    .sub { color: var(--muted); margin: 0 0 18px; }
-    .tabs { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 20px; }
-    .tab { 
-      background: rgba(21, 26, 51, 0.6); 
-      color: var(--muted); 
-      border: 1px solid var(--border); 
-      padding: 10px 16px; 
-      border-radius: 12px; 
-      cursor: pointer; 
-      font-weight: 600; 
-      transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-      backdrop-filter: blur(8px);
-    }
-    .tab:hover { background: rgba(123, 139, 255, 0.1); color: var(--text); border-color: rgba(123, 139, 255, 0.4); }
-    .tab.active { 
-      color: #fff; 
-      border-color: var(--accent); 
-      background: linear-gradient(135deg, rgba(123, 139, 255, 0.25), rgba(123, 139, 255, 0.1)); 
-      box-shadow: 0 4px 15px rgba(123, 139, 255, 0.15);
-    }
+    body { margin: 0; font-family: Inter, system-ui, sans-serif; background: transparent; color: var(--text); }
+    .wrap { padding: 2px 2px 20px; }
     .panel { display: none; }
     .panel.active { display: block; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
@@ -216,19 +195,16 @@
       --warn: #b45309;
       --bad: #dc2626;
     }
-    html[data-theme="light"] .tab,
     html[data-theme="light"] .xss-toggle,
     html[data-theme="light"] .tref-tab,
     html[data-theme="light"] .dork-sev-btn,
     html[data-theme="light"] .xss-copy-btn,
     html[data-theme="light"] .btn.ghost,
     html[data-theme="light"] .dork-copy { background: #f1f5f9; border-color: var(--border); color: var(--muted); }
-    html[data-theme="light"] .tab:hover,
     html[data-theme="light"] .tref-tab:hover,
     html[data-theme="light"] .dork-sev-btn:hover,
     html[data-theme="light"] .xss-copy-btn:hover,
     html[data-theme="light"] .dork-copy:hover { background: rgba(37,99,235,.08); color: var(--text); border-color: rgba(37,99,235,.35); }
-    html[data-theme="light"] .tab.active,
     html[data-theme="light"] .tref-tab.active,
     html[data-theme="light"] .xss-toggle.on,
     html[data-theme="light"] .dork-sev-btn.active,
@@ -312,19 +288,6 @@
 </head>
 <body>
   <div class="wrap">
-    <h1 class="title">Security Lab</h1>
-    <p class="sub">Browser-first tools for JWT analysis, API key inspection, regex workbench, and dependency confusion triage.</p>
-
-    <div class="tabs">
-      <button class="tab active" data-tab="jwt">JWT Analyzer</button>
-      <button class="tab" data-tab="regex">Regex Workbench</button>
-      <button class="tab" data-tab="depconf">Dependency Confusion</button>
-      <button class="tab" data-tab="ssrf">SSRF Payloads</button>
-      <button class="tab" data-tab="xss">XSS Cheat Sheet</button>
-      <button class="tab" data-tab="dorks">Recon Dorks</button>
-      <button class="tab" data-tab="takeover">Takeover Reference</button>
-    </div>
-
     <section class="panel active" id="panel-jwt">
       <div class="card">
         <div class="k">JWT Token</div>
@@ -608,31 +571,17 @@
   <script>
     const $ = (id) => document.getElementById(id);
 
-    document.querySelectorAll('.tab').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
-        document.querySelectorAll('.panel').forEach(x => x.classList.remove('active'));
-        btn.classList.add('active');
-        $('panel-' + btn.dataset.tab).classList.add('active');
-      });
+    // The tabs are the dashboard's (pages/security-lab.js): the first tool comes in the
+    // address (#ssrf), the next ones as messages.
+    function openTab(name) {
+      const panel = /^\w+$/.test(name) && $('panel-' + name);
+      if (!panel) return;
+      document.querySelectorAll('.panel').forEach(x => x.classList.toggle('active', x === panel));
+    }
+    openTab(location.hash.slice(1));
+    window.addEventListener('message', (e) => {
+      if (e.origin === location.origin && e.data && e.data.type === 'securitylab-tab') openTab(String(e.data.tab));
     });
-
-    // Deep-linking: the parent dashboard can open a specific tool either via the URL
-    // hash on first load (#ssrf) or via postMessage once the iframe is already loaded.
-    // We click the tab button so any lazy initialization (e.g. XSS) also runs.
-    (function () {
-      function openTab(name) {
-        if (!name) return;
-        const btn = document.querySelector('.tab[data-tab="' + name + '"]');
-        if (btn) btn.click();
-      }
-      openTab((location.hash || '').replace(/^#/, ''));
-      window.addEventListener('hashchange', () => openTab((location.hash || '').replace(/^#/, '')));
-      window.addEventListener('message', (e) => {
-        const d = e.data;
-        if (d && d.type === 'securitylab-tab' && typeof d.tab === 'string') openTab(d.tab);
-      });
-    })();
 
     function pretty(v) { try { return JSON.stringify(v, null, 2); } catch { return String(v); } }
     function b64urlDecode(str) {
@@ -1966,15 +1915,6 @@
       });
     });
 
-    // Init XSS when tab is activated
-    document.querySelectorAll('.tab').forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.tab === 'xss' && window.XSS_PAYLOADS && !$('xssTagFilter').children.length > 1) {
-          initXSS();
-        }
-      });
-    });
-    // Pre-init on load
     if (window.XSS_PAYLOADS) initXSS();
   </script>
   <script src="takeover-reference.js"></script>

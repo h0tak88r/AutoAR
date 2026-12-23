@@ -10,26 +10,9 @@ const sidebarMatch = html.match(/<nav class="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>
 assert.ok(sidebarMatch, 'sidebar navigation exists');
 const sidebar = sidebarMatch[1];
 
-function group(id) {
-  const head = sidebar.indexOf(`id="${id}"`);
-  assert.notEqual(head, -1, `${id} exists`);
-  const start = sidebar.lastIndexOf('<div class="nav-group">', head);
-  const next = sidebar.indexOf('\n <div class="nav-group">', head + 1);
-  return sidebar.slice(start, next === -1 ? sidebar.length : next);
-}
-
 test('sidebar uses explicit workflow categories in reading order', () => {
   const labels = Array.from(sidebar.matchAll(/<div class="nav-section-label">([^<]+)<\/div>/g), (match) => match[1]);
   assert.deepEqual(labels, ['Command center', 'Bug bounty', 'Toolbox', 'Workspace']);
-});
-
-test('program discovery and every resulting asset view share one group', () => {
-  const assets = group('nav-group-assets');
-  assert.deepEqual(Array.from(assets.matchAll(/<div class="nav-subitem" id="nav-([^"]+)" data-label="([^"]+)"/g), (m) => m[2]), ['Programs', 'Platforms', 'Announcements', 'Assets']);
-  // Program Lookup is the Programs page's "Find program" tab, not its own entry.
-  assert.equal(sidebar.includes('id="nav-program-lookup"'), false, 'Program Lookup has no sidebar entry of its own');
-  assert.match(assets, /data-label="Programs &amp; Assets"/);
-  assert.equal(sidebar.includes('id="nav-group-bb"'), false, 'the overlapping Bug Bounty group is removed');
 });
 
 function section(label) {
@@ -40,17 +23,32 @@ function section(label) {
   return sidebar.slice(start, next === -1 ? sidebar.length : next);
 }
 
-test('CVE Radar and Money are direct destinations in their intended sections', () => {
-  assert.match(section('Bug bounty'), /<div class="nav-item" id="nav-cve-radar"/);
-  assert.match(section('Workspace'), /<div class="nav-item" id="nav-money"/);
-  assert.equal(group('nav-group-system').includes('id="nav-money"'), false);
+test('one entry for what belongs together, and no group with one page in it', () => {
+  const entries = (label) => Array.from(section(label).matchAll(/<div class="nav-item[^"]*" id="nav-([^"]+)"/g), (m) => m[1]);
+  assert.deepEqual(entries('Bug bounty'), ['assets', 'cve-radar', 'blind-xss']);
+  assert.deepEqual(entries('Toolbox'), ['group-mobile', 'securitylab']);
+  assert.deepEqual(entries('Workspace'), ['money', 'tasks', 'coverage', 'settings']);
+});
+
+test('a page that is a part of another one now stays pinned as that one, once', () => {
+  const saved = { 'autoar.sidebar.pins': '["nav-programs","nav-targets","nav-r2","nav-keyhacks","nav-money"]' };
+  const window = { state: {} };
+  const pinned = { style: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, setAttribute() {}, children: [], querySelectorAll: () => [], appendChild(el) { this.children.push(el.id); } };
+  const entry = (id) => ({ id, dataset: {}, style: {}, classList: { add() {}, remove() {}, contains: () => false, toggle() {} }, cloneNode() { return entry(id); }, querySelector: () => null, querySelectorAll: () => [], appendChild() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {} });
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/sidebar-customize.js'), 'utf8'), {
+    window, console,
+    document: { getElementById: (id) => (id === 'nav-pinned' ? pinned : sidebar.includes(`id="${id}"`) ? entry(id) : null), querySelectorAll: () => [], createElement: () => entry('') },
+    localStorage: { getItem: (k) => saved[k] ?? null, setItem() {} },
+  });
+  window.SidebarCustomize.init();
+  assert.deepEqual(pinned.children.filter(Boolean), ['nav-assets-pin', 'nav-securitylab-pin', 'nav-money-pin']);
 });
 
 test('the bar above a page names it as the menu does', () => {
   const window = {};
   vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/navigation-ui.js'), 'utf8'), { window });
   const items = Array.from(sidebar.matchAll(/<div class="nav-(?:item|subitem)[^"]*" id="nav-(?!group-)([^"]+)" data-label="([^"]+)"/g));
-  assert.ok(items.length > 20, `${items.length} entries`);
+  assert.ok(items.length > 15, `${items.length} entries`);
   for (const [, view, label] of items) assert.equal(window.NavigationUIPage.viewTitle(view), label);
 });
 
@@ -74,7 +72,7 @@ test('a group stays as a person left it, and starts as the page has it', () => {
       };
     }
     const store = { ...saved };
-    const window = { state: {}, syncMonitorUrlPatternVisibility() {}, wireR2BrowserOnce() {} };
+    const window = { state: {}, syncMonitorUrlPatternVisibility() {} };
     vm.runInNewContext(src, {
       window,
       document: { getElementById: () => null, querySelector: () => null, querySelectorAll: (sel) => (sel === '.nav-group-head' ? Object.values(heads) : []) },
@@ -84,7 +82,7 @@ test('a group stays as a person left it, and starts as the page has it', () => {
     return { store, heads, open: () => Object.values(heads).filter((h) => h.classList.contains('expanded')).map((h) => h.id) };
   };
   const first = start({});
-  assert.equal(Object.keys(first.heads).length, 5 + 6);
+  assert.equal(Object.keys(first.heads).length, 2 + 6, 'Hunt with its six groups, and Mobile');
   assert.deepEqual(first.open(), ['hunt-group-overview', 'hunt-group-engagements']);
   first.heads['hunt-group-overview'].listeners.click();
   const evidence = first.heads['hunt-group-evidence'];
@@ -101,8 +99,9 @@ test('the search finds the pages of Hunt that the person may open, and opens the
   const opened = [];
   const window = {
     esc: String,
-    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/findings/7' }, { kind: 'domain', title: 'example.com', link: '/assets?tab=subdomains&q=x' }] }),
+    apiFetch: async () => ({ results: [{ kind: 'finding', title: 'A bug', link: '/findings/7' }, { kind: 'domain', title: 'example.com', link: '/assets?tab=subdomains&q=x' }, { kind: 'program', title: 'Acme', link: '/ui/programs?program=acme' }] }),
     navigateTo: (view) => opened.push(view),
+    viewForPath: (at) => ({ '/assets': 'assets', '/programs': 'assets', '/test-accounts': 'test-accounts' })[at],
     FindingsPage: { openDetail: (id) => opened.push(`finding ${id}`) },
     AssetsPage: { open: (link) => opened.push(link) },
     HuntEnginePage: { open: (p) => opened.push(p), pages: () => [
@@ -120,12 +119,12 @@ test('the search finds the pages of Hunt that the person may open, and opens the
     await new Promise((r) => setImmediate(r));
     return list.querySelectorAll().map((a) => a.getAttribute());
   };
-  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/findings/7', '/assets?tab=subdomains&q=x']);
+  assert.deepEqual(await find('rules'), ['/hunts/system/intercept/rules/', '/findings/7', '/assets?tab=subdomains&q=x', '/ui/programs?program=acme']);
   list.links.forEach((a) => a.click());
-  assert.deepEqual(opened.splice(0), ['/system/intercept/rules/', 'findings', 'finding 7', '/assets?tab=subdomains&q=x']);
+  assert.deepEqual(opened.splice(0), ['/system/intercept/rules/', 'findings', 'finding 7', '/assets?tab=subdomains&q=x', '/programs?program=acme']);
   input.keydown({ key: 'Enter', preventDefault() {} });
   assert.deepEqual(opened, ['/system/intercept/rules/'], 'Enter opens the first one');
-  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/assets?tab=subdomains&q=x']);
+  assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/assets?tab=subdomains&q=x', '/ui/programs?program=acme']);
   window.apiFetch = async () => { throw new Error('offline'); };
   assert.deepEqual(await find('traffic'), ['/hunts/function/traffic/']);
   for (const q of ['accounts', 'test accounts', 'engagements', 'hunt']) assert.equal((await find(q)).at(-1), '/ui/test-accounts', `${q}: the entry of the Hunt menu that is AutoAR's own`);

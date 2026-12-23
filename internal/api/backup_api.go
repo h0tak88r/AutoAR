@@ -278,7 +278,7 @@ func apiBackupDismiss(c *gin.Context) {
 
 // apiBackupConfig saves the backup settings. Each field is optional; only the
 // ones present are changed. The bucket is validated server-side so the UI can
-// never point backups at the public artifact bucket.
+// never point backups at the bucket that served result files.
 func apiBackupConfig(c *gin.Context) {
 	var body struct {
 		Bucket        *string `json:"bucket"`

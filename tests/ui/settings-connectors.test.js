@@ -27,7 +27,7 @@ async function open(connectors) {
   const window = {
     state: { view: 'settings', config: {}, _me: { username: 'ann', role: 'admin', is_admin: true } },
     location: { pathname: '/settings', search: '' },
-    showToast() {},
+    showToast() {}, renderReportTemplates() {},
     uiIcon: () => '',
     apiFetch: async (route) => (route === '/api/hunt/connectors' ? { connectors, sensitive_allowed: false } : {}),
     apiPost: async (_, body) => { saved.push(plain(body)); },

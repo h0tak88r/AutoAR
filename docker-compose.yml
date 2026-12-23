@@ -129,17 +129,17 @@ services:
             - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
             - AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION:-us-east-1}
 
-            # R2 result storage — pass through from .env.
+            # Cloudflare R2, for database backups — pass through from .env.
             # (The SUPABASE_* passthroughs were dropped: dashboard auth is native
             # Go JWT + DB-backed users now — see docs/DASHBOARD_AUTH.md — and no
             # code read them. Using Supabase as the Postgres host still works, via
             # DB_HOST above.)
             - USE_R2_STORAGE=${USE_R2_STORAGE:-}
+            # Up to 7.3 the result files were in this bucket; they are read from it once.
             - R2_BUCKET_NAME=${R2_BUCKET_NAME:-}
             - R2_ACCOUNT_ID=${R2_ACCOUNT_ID:-}
             - R2_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-}
             - R2_SECRET_KEY=${R2_SECRET_KEY:-}
-            - R2_PUBLIC_URL=${R2_PUBLIC_URL:-}
             # AI / LLM providers — optional seeds; normally set in Settings ▸ AI Providers.
             # AI_PROVIDER picks the active one (default: deepseek).
             - AI_PROVIDER=${AI_PROVIDER:-}

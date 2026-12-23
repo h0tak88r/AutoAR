@@ -573,7 +573,7 @@ func emitSecretFindings(scanID, domain, secretsFile string) {
 						continue
 					}
 					seen[key] = struct{}{}
-					// This artifact feeds the dashboard/DB/R2: mask the value
+					// This artifact feeds the dashboard/DB: mask the value
 					// (detector + first/last 4 chars). The full value stays only
 					// in the local js-secrets.txt for manual validation.
 					maskedLine, masked := maskSecretInLine(line, secretValue)

@@ -202,7 +202,7 @@ func Run(opts Options) (*Result, error) {
 				if err := json.Unmarshal([]byte(line), &native); err != nil {
 					continue
 				}
-				stripPlaintextSecrets(native) // github-secrets.json → dashboard/DB/R2
+				stripPlaintextSecrets(native) // github-secrets.json → dashboard/DB
 				var secret TruffleHogSecret
 				if err := json.Unmarshal([]byte(line), &secret); err != nil {
 					continue
@@ -251,7 +251,7 @@ func Run(opts Options) (*Result, error) {
 
 // plaintextSecretFields are the TruffleHog result fields that carry the secret
 // itself. They are dropped before anything is persisted (secrets.json in the
-// results tree, github-secrets.json → dashboard/DB/R2); detector, location,
+// results tree, github-secrets.json → dashboard/DB); detector, location,
 // Verified and Redacted (or a masked stand-in) are kept.
 var plaintextSecretFields = []string{"Raw", "RawV2"}
 

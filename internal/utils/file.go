@@ -12,21 +12,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/r2storage"
 )
 
-// WriteLines writes lines to a file (one per line)
-// Creates parent directories if they don't exist.
-// After writing, if R2 storage is enabled and the file is non-empty,
-// it automatically uploads the file and prints the public URL.
+// WriteLines writes lines to a file, one per line, and lists it with the running scan.
 func WriteLines(path string, lines []string) error {
 	_, err := WriteResultText(path, lines)
 	return err
 }
 
-// WriteFile writes raw bytes to a file.
-// After writing, if R2 storage is enabled and the file is non-empty,
-// it automatically uploads the file to R2 using the same key rules as WriteLines.
+// WriteFile writes raw bytes to a file and lists it with the running scan.
 func WriteFile(path string, data []byte) error {
 	_, err := WriteResultBytes(path, data)
 	return err
@@ -57,8 +51,26 @@ func WriteResultBytes(path string, data []byte) (*db.ScanArtifact, error) {
 	return writeAndIndexResult(path, data, lineCount, contentType)
 }
 
-// IndexExistingResultFile uploads and indexes an already-written result file.
-// Useful for tool outputs that were produced outside WriteResult* wrappers.
+// saveScanFile stores a result file in the database under its scan. The copy on
+// the disk is the tools' own: it goes when a workflow cleans up behind itself.
+func saveScanFile(artifact *db.ScanArtifact, content db.FileContent) error {
+	if artifact.ScanID == "" {
+		return nil
+	}
+	artifact.Key = resultKey(artifact.LocalPath)
+	return db.SaveScanFile(artifact, content)
+}
+
+// resultKey is the path of a result file from new-results/ on.
+func resultKey(path string) string {
+	if idx := strings.Index(path, "new-results/"); idx >= 0 {
+		return path[idx:]
+	}
+	return strings.TrimPrefix(path, "/")
+}
+
+// IndexExistingResultFile stores and lists a result file that a tool wrote
+// itself, without WriteResult*.
 func IndexExistingResultFile(scanID, path string) (*db.ScanArtifact, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -86,14 +98,8 @@ func IndexExistingResultFile(scanID, path string) (*db.ScanArtifact, error) {
 		ContentType: contentType,
 		CreatedAt:   info.ModTime().UTC(),
 	}
-	if r2storage.IsEnabled() {
-		artifact.R2Key = toR2Key(path)
-		artifact.PublicURL = r2storage.UploadResultFileAndLog(path, artifact.R2Key)
-	}
-	if artifact.ScanID != "" {
-		if err := db.AppendScanArtifact(artifact); err != nil {
-			return nil, err
-		}
+	if err := saveScanFile(artifact, db.ContentOf(data)); err != nil {
+		return nil, err
 	}
 	notifyResultFile(artifact.ScanID, path)
 	return artifact, nil
@@ -126,29 +132,11 @@ func writeAndIndexResult(path string, data []byte, lineCount int, contentType st
 		CreatedAt:   modified,
 	}
 
-	if len(data) > 0 && r2storage.IsEnabled() {
-		artifact.R2Key = toR2Key(path)
-		artifact.PublicURL = r2storage.UploadResultFileAndLog(path, artifact.R2Key)
-	}
-
-	// Persist artifact index for scan UI when scan id and uploaded URL are available.
-	if scanID != "" {
-		if err := db.AppendScanArtifact(artifact); err != nil {
-			GetLogger().Infof("[R2] failed to index artifact for scan %s: %v", scanID, err)
-		}
+	if err := saveScanFile(artifact, db.ContentOf(data)); err != nil {
+		GetLogger().Errorf("[results] %v", err)
 	}
 
 	return artifact, nil
-}
-
-func toR2Key(path string) string {
-	r2Key := path
-	if idx := strings.Index(path, "new-results/"); idx >= 0 {
-		r2Key = path[idx:]
-	} else {
-		r2Key = strings.TrimPrefix(r2Key, "/")
-	}
-	return r2Key
 }
 
 func detectContentType(path string, data []byte) string {

@@ -4,8 +4,11 @@
  const PIN_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 2l-4 4-4-1.5L5.5 7 10 11.5l-5.5 7L6 20l7-5.5L17.5 19 20 16.5 18.5 12.5 22.5 8.5z"/></svg>';
  const PIN_SVG_FILLED = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M16 2l-4 4-4-1.5L5.5 7 10 11.5l-5.5 7L6 20l7-5.5L17.5 19 20 16.5 18.5 12.5 22.5 8.5z"/></svg>';
 
+ // Pages that are now a part of another one: whoever pinned them has that one pinned.
+ const MOVED = { 'nav-programs': 'nav-assets', 'nav-targets': 'nav-assets', 'nav-announcements': 'nav-assets', 'nav-keyhacks': 'nav-securitylab', 'nav-report-templates': 'nav-settings' };
+
  function loadPins() {
-  try { return JSON.parse(localStorage.getItem(PINS_KEY) || '[]'); } catch { return []; }
+  try { return [...new Set(JSON.parse(localStorage.getItem(PINS_KEY) || '[]').map((id) => MOVED[id] || id))]; } catch { return []; }
  }
  function savePins(pins) {
   try { localStorage.setItem(PINS_KEY, JSON.stringify(pins)); } catch { /* ignore */ }

@@ -166,6 +166,7 @@ func StartAPI() error {
 		// The Assets page: routes and scripts from what the scans, the hunts and
 		// the proxy found, and the programs of the root domains.
 		api.StartAssetFill()
+		api.StartStoringScanFiles()
 
 		// The addresses of the live hosts, from DNS (disable: ASSET_ADDRESSES=off).
 		api.StartAssetAddresses()

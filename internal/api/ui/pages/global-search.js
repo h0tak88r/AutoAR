@@ -79,6 +79,7 @@
         e.preventDefault();
         close();
         const link = el.getAttribute('href');
+        if (link.startsWith('https://')) { window.open(link, '_blank', 'noopener,noreferrer'); return; }
         if (link.startsWith('/hunts/')) { window.HuntEnginePage.open(link.slice('/hunts'.length)); return; }
         const finding = /^\/findings\/(\d+)$/.exec(link);
         if (finding) {
@@ -86,9 +87,10 @@
           setTimeout(() => window.FindingsPage.openDetail(finding[1]), 120);
           return;
         }
-        if (link.startsWith('/assets?')) { window.AssetsPage.open(link); return; }
-        const view = link.replace(/^\/ui\//, '').replace(/\?.*$/, '').replace(/-/g, '-');
-        window.navigateTo(view);
+        const page = link.replace(/^\/ui(?=\/)/, ''); // /ui/programs?program=acme is /programs?program=acme
+        const view = window.viewForPath(page.split('?')[0]);
+        if (view === 'assets') window.AssetsPage.open(page); // the address says which tab, and what is in it
+        else window.navigateTo(view || 'overview');
       });
     });
   }

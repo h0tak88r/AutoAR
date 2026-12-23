@@ -202,20 +202,10 @@ type DB interface {
 	GetScan(scanID string) (*ScanRecord, error)
 	ListActiveScans() ([]*ScanRecord, error)
 	ListRecentScans(limit int) ([]*ScanRecord, error)
-	AppendScanArtifact(artifact *ScanArtifact) error
 	ListScanArtifacts(scanID string) ([]*ScanArtifact, error)
 	// FailStaleActiveScans marks running/starting/paused/cancelling scans as failed (e.g. after API restart).
 	FailStaleActiveScans() (int64, error)
 	DeleteScan(scanID string) error
-	// CountScansWithTargetExcluding counts rows with the same target excluding one scan_id.
-	CountScansWithTargetExcluding(excludeScanID, target string) (int, error)
-	// ListScanTargetsContaining returns the targets of every scan except
-	// excludeScanID whose lowercased target contains needle (a cheap pre-filter;
-	// callers normalize and compare the targets themselves).
-	ListScanTargetsContaining(excludeScanID, needle string) ([]string, error)
-	// ListR2KeysReferencedByOtherScans returns which of keys are still indexed
-	// (scan_artifacts.r2_key) by a scan other than scanID.
-	ListR2KeysReferencedByOtherScans(scanID string, keys []string) (map[string]bool, error)
 	// AppendScanPhase atomically appends a phase name to completed_phases or failed_phases.
 	AppendScanPhase(scanID, phaseName string, failed bool) error
 	// ListAllScanIDs returns every scan_id in the scans table (newest first).
@@ -391,20 +381,20 @@ type ScanRecord struct {
 	Private bool `json:"private,omitempty"`
 }
 
-// ScanArtifact represents an output artifact produced by a scan and stored in R2.
+// ScanArtifact is a result file of a scan; scan_files.go holds its content.
 type ScanArtifact struct {
 	ID          int       `json:"id"`
 	ScanID      string    `json:"scan_id"`
 	FileName    string    `json:"file_name"`
 	LocalPath   string    `json:"local_path,omitempty"`
-	R2Key       string    `json:"r2_key"`
-	PublicURL   string    `json:"public_url"`
+	Key         string    `json:"key"` // the path below the results directory; unique within the scan
 	SizeBytes   int64     `json:"size_bytes"`
 	LineCount   int       `json:"line_count"`
 	ContentType string    `json:"content_type,omitempty"`
 	Module      string    `json:"module,omitempty"`   // The module that produced this artifact (e.g., "nuclei", "subfinder", "httpx")
 	Category    string    `json:"category,omitempty"` // Artifact category (e.g., "vulnerability", "recon", "config")
 	CreatedAt   time.Time `json:"created_at"`
+	Stored      bool      `json:"stored"` // the database holds its content
 }
 
 // ScanProgress represents progress update for a scan

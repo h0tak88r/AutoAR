@@ -30,9 +30,9 @@ var mcpFindingIDTools = map[string]bool{
 // mcpFileTools read the file on AutoAR's own server that "path" names.
 var mcpFileTools = map[string]bool{"apk_recon": true, "binary_recon": true}
 
-// mcpMemberFile reports whether a member's tool may read path: a result file the
-// member also finds in the file browser. The environment and the database next to
-// those files hold every stored key.
+// mcpMemberFile reports whether a member's tool may read path: a result file of a
+// scan the member sees (member_files.go). The environment and the database next
+// to those files hold every stored key.
 func mcpMemberFile(path string) bool {
 	root, err := filepath.Abs(utils.GetResultsDir())
 	if err == nil {
@@ -51,7 +51,7 @@ func mcpMemberFile(path string) bool {
 	if err != nil || !filepath.IsLocal(rel) {
 		return false
 	}
-	hidden, err := r2MemberHidden()
+	hidden, err := memberHiddenFile()
 	return err == nil && !hidden("new-results/"+filepath.ToSlash(rel))
 }
 

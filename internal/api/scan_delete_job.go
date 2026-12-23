@@ -1,8 +1,7 @@
 package api
 
-// Bulk scan deletes run as a background job. Deleting one scan lists and
-// removes its R2 objects, its row and its local folder; 800 of them take ~10
-// minutes, far past the reverse proxy's 60s timeout — the request used to
+// Bulk scan deletes run as a background job. Deleting one scan removes
+// its row, its files and its local folder; hundreds of them take minutes, far past the reverse proxy's 60s timeout — the request used to
 // die with a 504 while the server kept deleting, so "Clear all" looked broken
 // and then finished silently. Now the POST returns at once with a job the UI
 // polls (GET /api/scans/delete-job) for progress. One job at a time.
@@ -83,14 +82,11 @@ func runScanDeleteJob(job *scanDeleteJob, ip string, ids []string) {
 			scanDeleteMu.Unlock()
 		}
 	}()
-	// Sequential on purpose: performScanDelete keeps R2 objects another scan
-	// still indexes, and two concurrent deletes of scans sharing objects
-	// would each see the other and leak them.
 	for _, id := range ids {
 		var err error
 		active := scanDeleteActive(id)
 		if !active {
-			_, err = scanDeleteFn(id)
+			err = scanDeleteFn(id)
 		}
 		scanDeleteMu.Lock()
 		job.Done++

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +20,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/r2storage"
 	"github.com/h0tak88r/AutoAR/internal/scanner/dockerhunt"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/h0tak88r/AutoAR/internal/version"
@@ -166,8 +166,7 @@ type fileEntry struct {
 	LineCount int    `json:"line_count,omitempty"`
 	Module    string `json:"module,omitempty"`
 	Category  string `json:"category,omitempty"`
-	Source    string `json:"source,omitempty"` // "local", "db", "r2"
-	PublicURL string `json:"public_url,omitempty"`
+	Source    string `json:"source,omitempty"` // "local", "db"
 }
 
 type workflowPhaseSpec struct {
@@ -586,17 +585,16 @@ func listLocalFiles(scanID string) ([]fileEntry, error) {
 		})
 	}
 
-	// Always merge with DB-indexed artifacts to get R2 URLs
+	// The files that are only in the database: the workflows clean up behind themselves.
 	artifacts, _ := db.ListScanArtifacts(scanID)
 	if len(artifacts) == 0 {
 		return localEntries, nil
 	}
 
-	// Merge logic: prefer DB entry if available because it has the R2 PublicURL
 	merged := []fileEntry{}
-	seenLocal := make(map[string]int)
-	for i, entry := range localEntries {
-		seenLocal[entry.FileName] = i
+	seen := make(map[string]bool)
+	for _, entry := range localEntries {
+		seen[entry.FileName] = true
 	}
 
 	for _, a := range artifacts {
@@ -610,31 +608,21 @@ func listLocalFiles(scanID string) ([]fileEntry, error) {
 			LocalPath: a.LocalPath,
 			SizeBytes: a.SizeBytes,
 			LineCount: a.LineCount,
-			PublicURL: a.PublicURL,
 			Source:    "db",
 		}
-		if a.PublicURL != "" {
-			entry.Source = "r2"
+		if !a.Stored {
+			entry.Source = "missing" // neither here nor in the database
 		}
 		entry.IsJSON = strings.HasSuffix(strings.ToLower(base), ".json")
 		entry.Module = inferModuleFromFileName(base)
 		entry.Category = inferCategoryFromFileName(base)
 
-		if idx, found := seenLocal[base]; found {
-			// Update local entry with R2 info
-			localEntries[idx].PublicURL = a.PublicURL
-			if a.PublicURL != "" {
-				localEntries[idx].Source = "r2"
-			}
-		} else {
-			// Add DB-only entry (e.g. if file was deleted locally after upload)
+		if !seen[base] {
 			merged = append(merged, entry)
 		}
 	}
 
-	// Combine local entries (updated) and DB-only entries
-	finalResults := append(localEntries, merged...)
-	return finalResults, nil
+	return append(localEntries, merged...), nil
 }
 
 // resultFileTooLargeError reports a result file over the read cap. It carries
@@ -664,17 +652,17 @@ func localScanResultFile(scanID, fileName string) (path string, info os.FileInfo
 	return path, info, true
 }
 
-// loadFileContent loads content from local file first, then R2, refusing files
-// over scanResultMaxBody (see loadFileContentMax).
+// loadFileContent loads a scan's result file, refusing files over
+// scanResultMaxBody (see loadFileContentMax).
 func loadFileContent(scanID, fileName string) ([]byte, string, error) {
 	return loadFileContentMax(scanID, fileName, scanResultMaxBody)
 }
 
-// loadFileContentMax loads content from local file first, then R2. Files larger
-// than maxBytes are NOT read: the size is checked first (os.Stat / the indexed
-// artifact size / a bounded R2 read) and a *resultFileTooLargeError returned.
-// Reading whole files before the cap let a viewer looping GET /results/parsed
-// on a multi-hundred-MB JSONL buffer it on every request and OOM the box.
+// loadFileContentMax loads a result file from the disk, else from the database.
+// Files larger than maxBytes are NOT read: the size is checked first and a
+// *resultFileTooLargeError returned. Reading whole files before the cap let a
+// viewer looping GET /results/parsed on a multi-hundred-MB JSONL buffer it on
+// every request and OOM the box.
 func loadFileContentMax(scanID, fileName string, maxBytes int64) ([]byte, string, error) {
 	fileName = filepath.Base(fileName)
 
@@ -688,64 +676,18 @@ func loadFileContentMax(scanID, fileName string, maxBytes int64) ([]byte, string
 		}
 	}
 
-	// Not available locally. Try R2 using the indexed artifact R2 key.
-	if !r2storage.IsEnabled() {
-		return nil, "", fmt.Errorf("file not found: %s", fileName)
-	}
-
-	// Look up the correct R2 key from the scan_artifacts table (most reliable).
-	r2Key := ""
-	var indexedSize int64
-	if artifacts, err := db.ListScanArtifacts(scanID); err == nil {
-		base := filepath.Base(fileName)
-		for _, a := range artifacts {
-			if a == nil {
-				continue
-			}
-			if filepath.Base(a.FileName) == base || a.FileName == fileName {
-				if a.R2Key != "" {
-					r2Key, indexedSize = a.R2Key, a.SizeBytes
-					break
-				}
-				// Derive key from public URL if R2Key wasn't stored
-				if a.PublicURL != "" {
-					if k := r2storage.ExtractObjectKeyFromPublicURL(a.PublicURL); k != "" {
-						r2Key, indexedSize = k, a.SizeBytes
-						break
-					}
-				}
-			}
-		}
-	}
-
-	// Fall back to bare filename if no artifact record found.
-	// IMPORTANT: Only use a bare key if we have a scan-scoped prefix to avoid
-	// returning files from other scans/domains (e.g. "all-subs.txt" globally).
-	if r2Key == "" {
-		// No indexed artifact — do NOT fall back to bare filename; that would
-		// return the last file uploaded globally under that name, which can
-		// cross-contaminate scans from different domains.
-		return nil, "", fmt.Errorf("file not found in scan artifacts: %s", fileName)
-	}
-
-	if indexedSize > maxBytes {
-		return nil, "r2", &resultFileTooLargeError{Size: indexedSize}
-	}
-	data, err := r2storage.GetObjectBytesMax(r2Key, maxBytes)
-	if errors.Is(err, r2storage.ErrObjectTooLarge) {
-		return nil, "r2", &resultFileTooLargeError{Size: indexedSize}
-	}
+	f, err := db.OpenScanFile(scanID, fileName)
 	if err != nil {
-		// Also try bare filename as final fallback if a structured key was tried
-		if r2Key != fileName {
-			if data2, err2 := r2storage.GetObjectBytesMax(fileName, maxBytes); err2 == nil {
-				return data2, "r2", nil
-			}
-		}
-		return nil, "", fmt.Errorf("file not found: %s (tried local and R2)", fileName)
+		return nil, "", fmt.Errorf("%s: %w", fileName, err)
 	}
-
-	return data, "r2", nil
+	if f.Size > maxBytes {
+		return nil, "db", &resultFileTooLargeError{Size: f.Size}
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", fileName, err)
+	}
+	return data, "db", nil
 }
 
 // Line counts for listLocalFiles, memoized by path + size + mtime: every
@@ -910,7 +852,7 @@ func apiScanResultFiles(c *gin.Context) {
 	})
 }
 
-// GET /api/scans/:id/results/file — load from local file or R2
+// GET /api/scans/:id/results/file — a page of a file's text
 func apiScanResultFileContent(c *gin.Context) {
 	_ = db.Init()
 	_ = db.EnsureSchema()
@@ -1024,26 +966,6 @@ func apiScanResultFileContent(c *gin.Context) {
 	})
 }
 
-// scanArtifactR2Key returns the R2 key of a scan's indexed file, or "".
-func scanArtifactR2Key(scanID, fileName string) string {
-	if !r2storage.IsEnabled() {
-		return ""
-	}
-	artifacts, _ := db.ListScanArtifacts(scanID)
-	for _, a := range artifacts {
-		if a == nil || filepath.Base(a.FileName) != filepath.Base(fileName) {
-			continue
-		}
-		if a.R2Key != "" {
-			return a.R2Key
-		}
-		if k := r2storage.ExtractObjectKeyFromPublicURL(a.PublicURL); k != "" {
-			return k
-		}
-	}
-	return ""
-}
-
 // GET /api/scans/:id/results/download — raw binary download
 func apiScanResultFileDownload(c *gin.Context) {
 	_ = db.Init()
@@ -1074,29 +996,18 @@ func apiScanResultFileDownload(c *gin.Context) {
 		return
 	}
 
-	// Then R2, streamed through this authenticated handler. It used to
-	// redirect to the object's public bucket URL, which only works while the
-	// bucket is public to everyone.
-	if key := scanArtifactR2Key(scanID, fileName); key != "" {
-		if body, size, err := r2storage.OpenObject(key); err == nil {
-			defer body.Close()
-			c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(fileName)))
-			c.DataFromReader(http.StatusOK, size, "application/octet-stream", body, nil)
-			return
-		}
-	}
-	// R2 object without a public URL: bounded read.
-	raw, _, err := loadFileContentMax(scanID, fileName, r2storage.MaxGetObjectBytes)
+	// Then the database, part by part.
+	f, err := db.OpenScanFile(scanID, fileName)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("file not found: %v", err)})
+		status := http.StatusInternalServerError
+		if errors.Is(err, db.ErrNoScanFile) {
+			status = http.StatusNotFound
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
-
-	c.Header("Content-Description", "File Transfer")
-	c.Header("Content-Transfer-Encoding", "binary")
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%s", filepath.Base(fileName)))
-	c.Header("Content-Type", "application/octet-stream")
-	c.Data(http.StatusOK, "application/octet-stream", raw)
+	c.DataFromReader(http.StatusOK, f.Size, "application/octet-stream", f,
+		map[string]string{"Content-Disposition": mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(fileName)})})
 }
 
 func buildJSONPreview(raw []byte, page, perPage int) gin.H {

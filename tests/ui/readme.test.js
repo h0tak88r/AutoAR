@@ -20,7 +20,7 @@ test('README shows the dashboard, Security Lab, and all mobile auditors', () => 
 });
 
 test('README covers the current public application and collapsible reference sections', () => {
-  for (const feature of ['Asset Inventory', 'Money Management', 'AI Agent', 'CVE Radar', 'MCP Integration']) {
+  for (const feature of ['How AutoAR works', '### Assets', 'Money Management', 'AI Agent', 'CVE Radar', 'MCP Integration']) {
     assert.ok(readme.includes(feature), `${feature} is documented`);
   }
   assert.ok((readme.match(/<details>/g) || []).length >= 6, 'long reference sections are collapsible');

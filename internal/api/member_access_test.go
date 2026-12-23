@@ -33,7 +33,6 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"POST", "/api/monitor/url-targets"},
 		{"DELETE", "/api/monitor/subdomain-targets/:id"},
 		{"POST", "/api/jsmonitor/targets"},
-		{"POST", "/api/r2/delete"},
 		{"POST", "/api/scans/bulk-delete"},
 		{"POST", "/api/scans/clear-all"},
 		{"POST", "/api/report-templates"},

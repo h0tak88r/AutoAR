@@ -1124,7 +1124,7 @@ func writeLinesToFile(path string, lines []string) error {
 }
 
 func writeLines(path string, lines []string) error {
-	// Use shared writer so non-empty outputs auto-upload to R2.
+	// The shared writer stores the file with the scan.
 	return utils.WriteLines(path, lines)
 }
 

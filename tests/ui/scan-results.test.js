@@ -149,3 +149,11 @@ test('on a phone the results stand below the list of views, not beside it', () =
   const css = read('styles.css');
   assert.match(css.slice(css.indexOf('.recon-views {')), /^[^}]*240px 1fr[^}]*\}\s*@media \(max-width: 700px\) \{\s*\.recon-views \{ grid-template-columns: minmax\(0, 1fr\);/);
 });
+
+test('the files of a scan come from its own address, with the sign-in, and nothing leads to a bucket', () => {
+  const read = (file) => fs.readFileSync(path.join(repoRoot, 'internal/api/ui', file), 'utf8');
+  const src = read('pages/scan-detail.js');
+  assert.match(src, /fetch\(`\$\{window\.API\}\/api\/scans\/\$\{encodeURIComponent\(scanId\)\}\/results\/download\?file=\$\{encodeURIComponent\(file\)\}`, \{ headers: await window\.buildAuthHeaders\(\) \}\)/);
+  assert.match(src, /data-scan-file="\$\{esc\(f\.file_name\)\}"/);
+  for (const file of fs.readdirSync(path.join(repoRoot, 'internal/api/ui/pages'))) assert.doesNotMatch(read(`pages/${file}`), /\/api\/r2\/|result_url|r2_public_url/, file);
+});
