@@ -36,7 +36,7 @@ var mcpHuntRunsTool = mcpTool{
 		"entry":   intProp("seq of one entry, to read all of it (action=activity)"),
 		"before":  intProp("only entries older than this seq (action=activity)"),
 		"page":    intProp("page, from 1 (action=observations)"),
-		"limit":   intProp("max rows (default 50, max 200)"),
+		"limit":   intProp("max rows (default 20, max 200)"),
 	}, "action"),
 }
 
@@ -64,9 +64,9 @@ func mcpHuntRuns(role, actor, _ string, args map[string]any) map[string]any {
 	if n, err := strconv.ParseInt(id, 10, 64); action != "list" && (err != nil || n <= 0) {
 		return mcpErr(fmt.Errorf("there is no hunt %q; action=list shows the number of each hunt", id))
 	}
-	limit := argInt(args, "limit", 50)
+	limit := argInt(args, "limit", 20) // one note can have 2 KB
 	if limit <= 0 || limit > 200 {
-		limit = 50
+		limit = 20
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

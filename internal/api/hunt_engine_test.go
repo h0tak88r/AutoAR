@@ -2221,8 +2221,8 @@ func TestHuntRunsMCPReadsAHunt(t *testing.T) {
 		{map[string]any{"action": "blockers"}, []string{"1 open", "Which plan"}, "error", nil},
 		{map[string]any{"action": "coverage", "limit": 2}, []string{`"entries_total": 3`, `"surface": "b"`}, `"surface": "c"`, nil},
 		{map[string]any{"action": "observations", "q": "export & more", "page": 2, "limit": 5}, []string{"2 of 7, page 2", `"summary": "The export needs no sign-in"`, "plain words"}, "edges", []string{"kind=fact", "page=2", "size=5", "task=3", "q=export+%26+more"}},
-		{map[string]any{"action": "observations", "kind": "intent"}, nil, "error", []string{"kind=intent", "size=50"}},
-		{map[string]any{"action": "activity", "session": "intent:12", "before": 9}, []string{"2 entries, older ones: true", "first"}, "error", []string{"session=intent%3A12", "before=9", "limit=50"}},
+		{map[string]any{"action": "observations", "kind": "intent"}, nil, "error", []string{"kind=intent", "size=20"}},
+		{map[string]any{"action": "activity", "session": "intent:12", "before": 9}, []string{"2 entries, older ones: true", "first"}, "error", []string{"session=intent%3A12", "before=9", "limit=20"}},
 		{map[string]any{"action": "activity", "entry": 2}, []string{"all of the second"}, "error", []string{"task=3"}},
 	} {
 		c.args["id"], asked = "3", nil
