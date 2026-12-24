@@ -60,6 +60,7 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"POST", "/api/mcp/member-tokens"},
 		{"GET", "/api/ai/usage"},
 		{"GET", "/api/ai/quota?provider=deepseek"},
+		{"GET", "/api/ai/free"},
 		{"POST", "/api/ai/test"},
 		{"POST", "/api/ai/keys"},
 		{"GET", "/api/money"},

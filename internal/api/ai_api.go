@@ -28,6 +28,7 @@ type aiProviderView struct {
 	Fallback      bool   `json:"fallback"` // listed in AI_FALLBACK
 	DefaultChoice bool   `json:"default_choice"`
 	AdminOnly     bool   `json:"admin_only"` // serves only AI calls an admin starts
+	Free          bool   `json:"free"`       // switches between the others' free models
 
 	Keys []aiKeyView `json:"keys,omitempty"`
 
@@ -94,6 +95,7 @@ func apiAIProviders(c *gin.Context) {
 			Fallback:      isFallback[p.ID],
 			DefaultChoice: p.ID == brain.DefaultProviderID,
 			AdminOnly:     p.AdminOnly(),
+			Free:          p.Free(),
 			Keys:          aiKeys(p),
 		})
 		if o, ok := outages[p.ID]; ok {
@@ -187,7 +189,7 @@ func apiAIKeys(c *gin.Context) {
 	if c.ShouldBindJSON(&body) == nil {
 		p, ok = brain.ProviderByID(body.Provider)
 	}
-	if !ok || p.AdminOnly() {
+	if !ok || p.AdminOnly() || p.Free() {
 		bad("unknown provider")
 		return
 	}
@@ -223,6 +225,7 @@ func apiAIKeys(c *gin.Context) {
 		}
 	}
 	saveEnvSetting(p.KeyEnv, strings.Join(keys, ","))
+	brain.WakeFree()
 	audit(c, action, p.ID, strconv.Itoa(len(keys))+" saved now")
 	if body.Remove == 0 {
 		go huntsGoOn() // those that wait for a model try the new key at once
@@ -261,6 +264,16 @@ func apiAITest(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, out)
+}
+
+// GET /api/ai/free (admin): the free models in the order they are asked, which one is
+// next and why others rest.
+func apiAIFree(c *gin.Context) {
+	models := brain.FreeModels(c.Request.Context())
+	if models == nil {
+		models = []brain.FreeModel{}
+	}
+	c.JSON(http.StatusOK, gin.H{"training": brain.FreeTraining(), "models": models})
 }
 
 // GET /api/ai/models?provider=ID (admin) — model IDs the provider offers.

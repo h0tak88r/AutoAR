@@ -35,6 +35,7 @@ var persistedEnvKeys = []string{
 	// order tried when the active provider fails.
 	"OPENCODE_GO_API_KEY", "OPENCODE_GO_MODEL", "COMMANDCODE_API_KEY", "COMMANDCODE_MODEL",
 	"AI_FALLBACK",
+	"AI_FREE_TRAINING",
 	// Claude Code on the admin's own plan (token from `claude setup-token`):
 	// serves only AI calls an admin starts — see brain.WithAdmin.
 	"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MODEL",

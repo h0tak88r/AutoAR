@@ -5764,6 +5764,10 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check, #view-assets) { co
 .ai-sum { padding: 0 12px; border: 1px solid var(--border); font-weight: 600; line-height: 30px; color: var(--text-primary); }
 .ai-sum.is-out { border-color: var(--tone); color: var(--tone); }
 .ai-hint:is(:hover, :focus)::after { content: attr(data-hint); position: absolute; bottom: calc(100% + 7px); left: 50%; z-index: 20; width: max-content; max-width: 260px; padding: 7px 11px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-card); box-shadow: var(--shadow-card); color: var(--text-primary); font-size: 12px; font-weight: 500; line-height: 1.5; text-align: center; white-space: pre-line; overflow-wrap: anywhere; transform: translateX(-50%); pointer-events: none; }
+.ai-free { display: grid; grid-template-columns: 120px 1fr; align-items: baseline; padding: 6px 0; font-size: 12px; }
+.ai-free .ai-keys { margin: 0; font-size: 12px; }
+.ai-free-train { display: flex; align-items: center; gap: 12px; margin-top: 8px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 13px; cursor: pointer; }
+.ai-free-train small { display: block; margin-top: 2px; font-size: 12px; color: var(--text-muted); }
 .ai-add { display: grid; place-items: center; width: 28px; height: 28px; padding: 0 0 2px; border: 1px dashed var(--border-strong); border-radius: 50%; background: none; color: var(--text-secondary); font-size: 17px; line-height: 1; cursor: pointer; }
 .ai-add:hover { border-color: var(--accent-primary); color: var(--accent-primary); }
 .st-card.has-hints { overflow: visible; } /* the hints reach over its edge */

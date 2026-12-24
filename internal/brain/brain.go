@@ -6,7 +6,8 @@
 // is no silent fallback: a request goes to the provider the operator chose,
 // and only when the operator lists fallback providers in AI_FALLBACK (empty by
 // default) is a failed request retried on those, in that order. Every failure
-// in the chain is reported, so a dead key is never hidden by a fallback.
+// in the chain is reported, so a dead key is never hidden by a fallback. The
+// provider "free" is the one that switches by itself (see free.go).
 //
 // Keys and models live in the process env, which the API hydrates from the
 // settings DB table at boot (see api.HydrateEnvFromDB), so a key saved from the
@@ -15,6 +16,7 @@ package brain
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -79,6 +81,7 @@ type ToolCall struct {
 type Reply struct {
 	Text      string
 	ToolCalls []ToolCall
+	Model     string // the model that answered, where the provider can choose one
 }
 
 const (
@@ -117,6 +120,10 @@ type Provider struct {
 	gemini    bool              // Gemini generateContent wire format instead of OpenAI chat
 	adminOnly bool              // serves only calls an admin started; never active or a fallback
 	cli       bool              // runs the local claude CLI instead of an HTTP API
+
+	free       bool // no API of its own: the free models of the others, in turn
+	once       bool // no second try at the same model, the caller has others
+	noTraining bool // tell OpenRouter to leave out hosts that train on what they get
 }
 
 // sessionHeader names the conversation for OpenCode Go.
@@ -216,6 +223,7 @@ var providers = []Provider{
 		endpoint:     "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent",
 		gemini:       true,
 	},
+	{ID: FreeProviderID, Name: "Free models", free: true},
 	claudeCodeProvider,
 }
 
@@ -301,14 +309,23 @@ func (p Provider) Model() string {
 	if p.model != "" {
 		return p.model
 	}
+	if p.free {
+		return freeModel()
+	}
 	if m := strings.TrimSpace(os.Getenv(p.ModelEnv)); m != "" {
 		return m
 	}
 	return p.DefaultModel
 }
 
-// Configured reports whether the provider has an API key.
-func (p Provider) Configured() bool { return p.Key() != "" }
+// Configured reports whether the provider has an API key; the free models use the
+// others' keys.
+func (p Provider) Configured() bool {
+	if p.free {
+		return len(freeSources()) > 0
+	}
+	return p.Key() != ""
+}
 
 // SupportsModelList reports whether ListModels works for this provider.
 func (p Provider) SupportsModelList() bool { return p.modelsURL != "" }
@@ -427,6 +444,9 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 	if p.cli {
 		return p.claudeCodeReply(ctx, system, messages, opt)
 	}
+	if p.free {
+		return p.freeReply(ctx, system, messages, opt)
+	}
 	key := p.Key()
 	if key == "" {
 		return Reply{}, fmt.Errorf("%w: %s has no API key — add it in Settings ▸ AI Providers", errNotConfigured, p.Name)
@@ -493,7 +513,7 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 			attempt--
 			continue
 		}
-		if attempt > 0 || !retryable(status) || errors.Is(err, errNotBilled) {
+		if attempt > 0 || p.once || !retryable(status) || errors.Is(err, errNotBilled) {
 			meter(nil, err)
 			if errors.Is(err, errNotBilled) && p.ID == "zai" {
 				err = fmt.Errorf("%w — a Z.ai Coding Plan key only covers Z.ai's supported coding tools; calls from AutoAR are billed to the pay-as-you-go balance", err)
@@ -514,6 +534,7 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 	if err != nil {
 		return Reply{}, fmt.Errorf("%s (%s): %w", p.Name, model, err)
 	}
+	reply.Model = model
 	return reply, nil
 }
 
@@ -567,6 +588,9 @@ func (p Provider) buildRequest(model, system string, messages []Message, opt Opt
 	type responseFormat struct {
 		Type string `json:"type"`
 	}
+	type routing struct {
+		DataCollection string `json:"data_collection"`
+	}
 	type toolSpec struct {
 		Type     string  `json:"type"`
 		Function ToolDef `json:"function"`
@@ -578,8 +602,12 @@ func (p Provider) buildRequest(model, system string, messages []Message, opt Opt
 		ResponseFormat *responseFormat `json:"response_format,omitempty"`
 		Tools          []toolSpec      `json:"tools,omitempty"`
 		ToolChoice     string          `json:"tool_choice,omitempty"`
+		Provider       *routing        `json:"provider,omitempty"`
 		Stream         bool            `json:"stream"`
 	}{Model: model, Messages: msgs, Stream: false}
+	if p.noTraining && p.ID == "openrouter" {
+		req.Provider = &routing{DataCollection: "deny"}
+	}
 	if p.maxOutput > 0 {
 		req.MaxTokens = maxTokens
 	}
@@ -731,19 +759,45 @@ type TestResult struct {
 // Test sends a tiny prompt to the provider to prove the key and model work.
 func (p Provider) Test(ctx context.Context) (TestResult, error) {
 	start := time.Now()
-	reply, err := p.Chat(ctx, "You are a connectivity check. Answer with one word.",
+	if p.free {
+		WakeFree()
+	}
+	reply, err := p.ChatReply(ctx, "You are a connectivity check. Answer with one word.",
 		[]Message{{Role: "user", Content: "Reply with the single word: pong"}},
 		Options{Timeout: 60 * time.Second, Feature: "test"})
-	res := TestResult{Provider: p.ID, Name: p.Name, Model: p.Model(), LatencyMS: time.Since(start).Milliseconds()}
+	res := TestResult{Provider: p.ID, Name: p.Name, Model: cmp.Or(reply.Model, p.Model()), LatencyMS: time.Since(start).Milliseconds()}
 	if err != nil {
 		return res, err
 	}
-	res.Reply = truncate(reply, 200)
+	res.Reply = truncate(reply.Text, 200)
 	return res, nil
 }
 
 // ListModels returns the model IDs the provider offers (OpenAI-style /models).
 func (p Provider) ListModels(ctx context.Context) ([]string, error) {
+	listed, err := p.models(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(listed))
+	for _, m := range listed {
+		out = append(out, m.ID)
+	}
+	sort.Strings(out)
+	if len(out) > 1000 {
+		out = out[:1000]
+	}
+	return out, nil
+}
+
+// listedModel is one entry of a provider's model list.
+type listedModel struct {
+	ID        string   `json:"id"`
+	Endpoints []string `json:"supported_endpoints"` // Command Code
+}
+
+// models reads the provider's model list, in its order.
+func (p Provider) models(ctx context.Context) ([]listedModel, error) {
 	if p.modelsURL == "" {
 		return nil, fmt.Errorf("%s does not expose a model list — type the model name instead", p.Name)
 	}
@@ -770,22 +824,16 @@ func (p Provider) ListModels(ctx context.Context) ([]string, error) {
 		return nil, statusError(resp.StatusCode, raw)
 	}
 	var r struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
+		Data []listedModel `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, fmt.Errorf("unreadable model list: %w", err)
 	}
-	out := make([]string, 0, len(r.Data))
+	out := make([]listedModel, 0, len(r.Data))
 	for _, m := range r.Data {
-		if id := strings.TrimSpace(m.ID); id != "" {
-			out = append(out, id)
+		if m.ID = strings.TrimSpace(m.ID); m.ID != "" {
+			out = append(out, m)
 		}
-	}
-	sort.Strings(out)
-	if len(out) > 1000 {
-		out = out[:1000]
 	}
 	return out, nil
 }
@@ -860,21 +908,22 @@ func statusError(status int, raw []byte) error {
 	if detail != "" {
 		msg += ": " + detail
 	}
-	if billing {
-		return notBilledError{msg}
-	}
-	return errors.New(msg)
+	return statusErr{msg, status, billing}
 }
 
 // errNotBilled marks a call the provider refused to charge (no credit, or a
 // plan that doesn't cover it). Waiting doesn't help, so it is never retried.
 var errNotBilled = errors.New("provider refused to bill the call")
 
-// notBilledError reads like any status error but matches errNotBilled.
-type notBilledError struct{ msg string }
+// statusErr is a provider's error reply. One about credit matches errNotBilled.
+type statusErr struct {
+	msg     string
+	status  int
+	billing bool
+}
 
-func (e notBilledError) Error() string        { return e.msg }
-func (e notBilledError) Is(target error) bool { return target == errNotBilled }
+func (e statusErr) Error() string        { return e.msg }
+func (e statusErr) Is(target error) bool { return e.billing && target == errNotBilled }
 
 // billingRefusalRE recognises "no credit / not in your plan" replies, whatever
 // status code carries them (Z.ai's 1113 comes as HTTP 429). Plain "quota" is

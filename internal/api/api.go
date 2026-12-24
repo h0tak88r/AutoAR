@@ -850,6 +850,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/ai/keys", requireAdmin(), apiAIKeys)
 		apiGroup.GET("/ai/usage", requireAdmin(), apiAIUsage)
 		apiGroup.GET("/ai/quota", requireAdmin(), apiAIQuota)
+		apiGroup.GET("/ai/free", requireAdmin(), apiAIFree)
 
 		apiGroup.POST("/findings/report", apiReportFinding)
 		apiGroup.POST("/findings/report-batch", apiReportFindingsBatch)

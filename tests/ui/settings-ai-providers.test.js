@@ -44,12 +44,13 @@ async function renderPanel(data = providers, answer, quota, shown = {}) {
     apiFetch: async (url) => {
       const id = (url.match(/^\/api\/ai\/quota\?provider=([\w-]+)&tz=-?\d+$/) || [])[1];
       if (id && quota) (shown.asked ||= []).push(id);
-      return url === '/api/ai/providers' ? data : id && quota ? quota(id) : null;
+      return url === '/api/ai/providers' ? data : url === '/api/ai/free' ? shown.free : id && quota ? quota(id) : null;
     },
     apiPost: async () => answer,
   };
   const document = {
     getElementById: (id) => (id === 'ai-providers-panel' ? host : id === 'ai-out-openrouter' ? { remove: () => { badge = false; } }
+      : id === 'ai-free-list' ? { set innerHTML(html) { shown.list = html; } } : id === 'ai-free-now' ? { set textContent(text) { shown.now = text; } }
       : id.startsWith('ai-quota-') ? { set innerHTML(html) { shown[id.slice(9)] = html; } } : null),
     querySelectorAll: () => [],
     createElement: element,
@@ -201,4 +202,45 @@ test('every provider has a + for one more key; Claude Code has one token', async
   assert.deepEqual(add(await renderPanel()), ['deepseek: Add another API key', 'openrouter: Add another API key', 'claudecode: Add the token']);
   const set = providers.providers.map((p) => ({ ...p, key_set: p.admin_only }));
   assert.deepEqual(add(await renderPanel({ ...providers, providers: set })), ['deepseek: Add an API key', 'openrouter: Add an API key']);
+});
+
+const freeProvider = { id: 'free', name: 'Free models', key_set: true, model: 'free models', default_model: '', free: true };
+const withFree = (more) => ({ ...providers, providers: [...providers.providers, { ...freeProvider, ...more }] });
+const freeModel = (provider_name, model, more) => ({ provider: 'x', provider_name, model, trains: false, in_use: false, ...more });
+
+test('free models are one choice for the active provider, without a key of their own', async () => {
+  const html = await renderPanel(withFree({ active: true }), null, null, { free: { training: false, models: [] } });
+  const select = html.match(/<select id="ai-provider-select"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.match(select, /value="free" selected>Free models</);
+  assert.match(html, /data-ai-test="free"/);
+  assert.doesNotMatch(html, /data-ai-add="free"|ai-key-free|ai-model-free/);
+  const none = await renderPanel(withFree({ key_set: false }));
+  assert.match(none, /value="free" >Free models \(no key\)</);
+  assert.match(none, /Needs a key of OpenCode, Command Code or OpenRouter\./);
+  assert.doesNotMatch(none, /data-ai-test="free"/);
+});
+
+test('the free models show which one is next, why others rest, and which ones train', async () => {
+  const models = [
+    freeModel('OpenCode Zen', 'private-free', { rest: { kind: 'limit', reason: 'HTTP 429: "limit" <b>', until: '2030-01-01T10:00:00Z' } }),
+    freeModel('OpenRouter', 'next:free', { in_use: true }),
+    freeModel('OpenCode Go', 'beam-contributor', { trains: true }),
+  ];
+  const shown = { free: { training: false, models } };
+  await renderPanel(withFree(), null, null, shown);
+  assert.equal(shown.now, 'Now next:free, then the next one when it fails.');
+  assert.match(shown.list, /is-low"[^>]*data-hint="At its limit, tried again at [^"]*HTTP 429: &quot;limit&quot; &lt;b&gt;"[^>]*>private-free</);
+  assert.match(shown.list, /is-used"[^>]*data-hint="In use now"[^>]*>next:free</);
+  assert.doesNotMatch(shown.list, /beam-contributor/);
+  assert.match(shown.list, /id="ai-free-training" >[\s\S]*<b>1 more<\/b>/);
+
+  shown.free = { training: true, models };
+  await renderPanel(withFree(), null, null, shown);
+  assert.match(shown.list, /data-hint="Ready\nTrains on what you send"[^>]*>beam-contributor</);
+  assert.match(shown.list, /id="ai-free-training" checked>/);
+  assert.doesNotMatch(shown.list, /more<\/b>/);
+
+  shown.free = { training: false, models: [models[2]] };
+  await renderPanel(withFree(), null, null, shown);
+  assert.equal(shown.now, 'None that keeps your data private.');
 });

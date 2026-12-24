@@ -694,7 +694,7 @@ autoar catalog-sync        Run one program-catalog sync pass
 
 ## AI-assisted security workflows
 
-AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-flash`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
+AutoAR's AI layer defaults to the **official [DeepSeek API](https://platform.deepseek.com)** (`deepseek-flash`). One provider is active at a time; OpenCode Zen, OpenCode Go, Command Code, OpenRouter, Z.ai (GLM) and Google Gemini are optional alternatives you can switch to from the dashboard. **Free models** is a choice of its own that switches between everything they offer for free. There is no silent fallback — requests go to the provider you picked, and only providers you list as fallbacks are tried after it (see **Fallback** below); every failure is reported.
 
 ### What the AI powers
 
@@ -720,13 +720,15 @@ Scan evidence sent to the model is treated as untrusted (it comes from the targe
 ### Setting it up (env seed)
 
 ```env
-# deepseek | opencode | opencode-go | commandcode | openrouter | zai | gemini
+# deepseek | opencode | opencode-go | commandcode | openrouter | zai | gemini | free
 AI_PROVIDER=deepseek
 DEEPSEEK_API_KEY=sk-...
 # Optional; defaults to deepseek-flash
 DEEPSEEK_MODEL=
 # Optional, e.g. commandcode,opencode-go: tried in order when the active provider fails
 AI_FALLBACK=
+# Optional: 1 lets AI_PROVIDER=free use models that train on what they get
+AI_FREE_TRAINING=
 ```
 
 Env values are copied into the settings DB on first boot; after that the DB (i.e. the dashboard) is the source of truth.
@@ -740,6 +742,7 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
+| `free` | the keys above | — | every free model of `opencode-go`, `commandcode`, `openrouter` and `opencode` |
 | `claudecode` (admin-only) | `CLAUDE_CODE_OAUTH_TOKEN` | `CLAUDE_CODE_MODEL` | `opus` |
 
 **Claude Code.** The `claudecode` provider runs the `claude` CLI on the operator's own Claude plan, with the token `claude setup-token` prints (paste it in **Settings → AI Providers → Claude Code**). Because the plan is one person's, it serves only AI calls an admin started from the dashboard, and hunts an admin started. Members, MCP clients and background jobs use the normal provider chain, and Claude Code is never the active provider or a fallback.
@@ -748,9 +751,13 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 
 **Several keys per provider.** Add as many keys as you like to a provider in **Settings → AI Providers** with its **+** (in an env seed: `COMMANDCODE_API_KEY=key1,key2`). AutoAR stays with one key until the provider refuses it (HTTP 401, 402, 403 or 429, or a message that the credit is used up), then sends the same call with the next key at once. The key that failed rests: 30 minutes without credit or after HTTP 401, 5 minutes after 403, one minute after a rate limit. Hunts do the same. The page shows which key is in use and why another rests, and **Test** tries every key.
 
+**Free models.** Choose **Free models** as the active provider (`AI_PROVIDER=free`), or list `free` as a fallback, and AutoAR works through the free models of OpenCode Go, Command Code, OpenRouter and OpenCode Zen, whichever you have a key for. The providers' own model lists say which there are, read again every hour, so a new one is used and a retired one is dropped without an update. When a model is at its limit, retired or not answering, the same call goes to the next one at once. The one that failed rests: a minute, twice as long after each further failure up to an hour, and six hours when it was retired. **Settings → AI Providers → Free models** shows which one is in use and why others rest, and **Test** tries them all again. Models too small to write a report are left out.
+
+Most free models are free because their makers train on what they get, the "Contributor" ones among them, and AutoAR sends reports with raw requests, tokens and program names. They are therefore off until you switch on **Also use models that train on what you send** (`AI_FREE_TRAINING=1`). Without it AutoAR uses only models whose provider says that it does not train on them, and tells OpenRouter to leave out hosts that collect data. With it, those still come first.
+
 **Quota.** **Settings → AI Providers** shows for every key how much is used: a circle for each limit and the amount of a balance. Point at one (or tap it) to see which limit it is, what is left and when it starts anew. It is read from the provider when the page opens, and **Refresh** reads it again: the balance at DeepSeek; the 5-hour, weekly and monthly limits at OpenCode Go, Command Code and Z.ai; the credit and the key's own limit at OpenRouter, which tells the account's credit only to a management key. For Claude Code it is the 5-hour and weekly limits of the plan as the CLI reported them with its last answer, so they show after the first call since AutoAR started. OpenCode Zen and Gemini do not tell an API key what is left: the page shows what AutoAR used there today.
 
-**Fallback.** By default a failed AI call (rejected key, quota, outage) is reported and nothing else is tried. To keep the AI features running when the active provider fails, list other providers in **Settings → AI Providers → Fallback** (`AI_FALLBACK`, comma-separated IDs). They are tried in that order, providers without a key are skipped, and the error of a call that fails everywhere names every provider's failure. OpenCode Zen's free models answer only inside the OpenCode app (HTTP 429 from other clients); use an OpenCode Go key or Command Code's `:free` models for free calls from AutoAR.
+**Fallback.** By default a failed AI call (rejected key, quota, outage) is reported and nothing else is tried. To keep the AI features running when the active provider fails, list other providers in **Settings → AI Providers → Fallback** (`AI_FALLBACK`, comma-separated IDs). They are tried in that order, providers without a key are skipped, and the error of a call that fails everywhere names every provider's failure. OpenCode Zen's free models mostly answer inside the OpenCode app only (HTTP 429 from other clients).
 
 ---
 
