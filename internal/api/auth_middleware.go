@@ -78,7 +78,12 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		}
 		c.Set("auth_sub", sub)
 		c.Set("auth_role", role)
-		c.Set("auth_program", madeForProgram(raw))
+		// What a person makes for another program only reads: an AI agent that holds it
+		// starts no hunt and changes nothing.
+		if m := c.Request.Method; madeForProgram(raw) && m != http.MethodGet && m != http.MethodHead {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "this token only reads; sign in to the dashboard to change something or to start a hunt"})
+			return
+		}
 		if role == roleAdmin {
 			// AI calls made while serving this request may use the admin's own
 			// Claude Code plan (brain.WithAdmin). Open no-auth mode never does.

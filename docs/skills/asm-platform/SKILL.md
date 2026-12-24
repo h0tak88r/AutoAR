@@ -97,6 +97,13 @@ substring) `| filter` (live hosts by tech/URL `pattern` — the PoC-runner
 selector) `| domains` (roots with counts) `| subdomains` (`domain`; `live=true`
 for live hosts with status).
 
+## Hunts of the dashboard — `hunt_runs`
+
+Reading only: `action=list | status | observations | coverage | activity |
+blockers`; findings with `list_findings finder=hunt:<id>`. Only the operator
+starts, stops or answers a hunt, in the dashboard, because it uses up a paid
+plan. When you are told to hunt a program, test it yourself with your own tools.
+
 ## Tasks and engagements — `tasks`
 
 The operator's work list, watched live on the Tasks page. A **task** is a plain

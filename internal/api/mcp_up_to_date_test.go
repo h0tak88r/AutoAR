@@ -2,15 +2,12 @@ package api
 
 import (
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/huntengine"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -169,36 +166,5 @@ func TestScanToolsShowTheLogAndRunAgain(t *testing.T) {
 	}
 	if got := mcpErrText(mcpCallTool("scan_control", map[string]any{"action": "rescan", "scan_id": "gone"})); !strings.Contains(got, "not found") {
 		t.Errorf("a scan that is gone: %q", got)
-	}
-}
-
-func TestHuntRunsReadsAndAnswersBlockers(t *testing.T) {
-	setupUsersTestDB(t)
-	var asked []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b := make([]byte, r.ContentLength+1)
-		n, _ := r.Body.Read(b)
-		asked = append(asked, r.Method+" "+r.URL.Path+" "+string(b[:n]))
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			fmt.Fprint(w, `{"items":[{"id":"41","kind":"question","text":"Which plan has the second account?"}]}`)
-			return
-		}
-		fmt.Fprint(w, `{"id":"41","saved":true}`)
-	}))
-	defer srv.Close()
-	newFakeEngine(t)
-	t.Setenv(huntengine.URLEnv, srv.URL)
-	if text, isErr := mcpToolText(t, mcpCallTool("hunt_runs", map[string]any{"action": "blockers", "id": "3"})); isErr || !strings.Contains(text, "Which plan") {
-		t.Fatalf("blockers: %s", text)
-	}
-	if got := mcpErrText(mcpCallTool("hunt_runs", map[string]any{"action": "answer", "id": "3", "blocker": "41"})); !strings.Contains(got, "give an answer") {
-		t.Errorf("an empty answer: %q", got)
-	}
-	if text, isErr := mcpToolText(t, mcpCallTool("hunt_runs", map[string]any{"action": "answer", "id": "3", "blocker": "41", "answer": "the free one"})); isErr || !strings.Contains(text, "answer kept") {
-		t.Fatalf("answer: %s", text)
-	}
-	if last := asked[len(asked)-1]; !strings.HasPrefix(last, "POST /api/tasks/3/blockers/41 ") || !strings.Contains(last, `"answer":"the free one"`) {
-		t.Errorf("sent %q", last)
 	}
 }

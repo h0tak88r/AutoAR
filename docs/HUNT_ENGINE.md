@@ -99,8 +99,11 @@ after you added credit, press **Test** there.
 ## A hunt on a program
 
 Choose a program in **New hunt** and AutoAR fills in what it knows: the scope and what is excluded, saved test accounts,
-the instructions, and what the policy demands of every request. MCP `hunt_runs action=create` takes the same, and
-`action=resume` with `instructions` gives a paused hunt other ones.
+the instructions, and what the policy demands of every request.
+
+**Only a person starts, stops, answers or deletes a hunt, in the dashboard.** An agent on AutoAR's MCP server reads them with
+`hunt_runs`: the list, one hunt with its goals, what its agents noted and did, the coverage, and what it waits for. Its findings are
+in `list_findings finder=hunt:<id>`. So an agent of yours that is told to hunt a program does not start one here by mistake.
 
 **Test accounts** are on a page of their own in the menu: the ones you save, and the ones hunts registered. Tick those a hunt may
 use when you start it. While it runs or is paused, the tab **Credentials** on its page gives it one more: **Add a saved
@@ -360,8 +363,7 @@ A hunt can make its own test accounts on the target, with addresses of the Gmail
 
 1. Set `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in `.env` and run `docker compose up -d autoar-api`.
 2. Open **Settings ▸ Integrations**, press **Connect with Google** at **Gmail** and allow it at Google. **Add another** connects more, up to 10.
-3. Tick **Let this hunt sign up with my Gmail (at most 5 accounts)** in **New hunt**, for each hunt again. Only an admin sees the box,
-   and MCP `hunt_runs` does not have it.
+3. Tick **Let this hunt sign up with my Gmail (at most 5 accounts)** in **New hunt**, for each hunt again. Only an admin sees the box.
 
 Before the first account the button asks for a client ID and a client secret, once: Google wants every site that reads Gmail registered
 by its owner. The form says how to make the client in your own Google account and which redirect address it needs. Google shows the secret
@@ -437,9 +439,10 @@ run, where it is hidden from members like the password of a test account.
 
 ## Your own AI program
 
-ARTEX's MCP server lets Claude Code or another program start hunts and read their findings, coverage and reports. Build it once
+ARTEX's MCP server lets Claude Code or another program read the hunts, their findings, coverage and reports. Build it once
 with Go 1.26, and use a token of your account. This makes one, typed into the console of the browser in which you are signed in to
-the dashboard. It has your rights, for 30 days, and ends earlier when you sign out, change your password or lose your account.
+the dashboard. It reads what you may read, for 30 days, and ends earlier when you sign out, change your password or lose your account.
+It changes nothing: the tools that start a hunt or a retest answer that the token only reads.
 
 ```js
 fetch('/api/auth/token', { method: 'POST', headers: { Authorization: 'Bearer ' + localStorage.autoar_local_token } }).then(r => r.json()).then(r => console.log(r.token))
@@ -449,9 +452,6 @@ fetch('/api/auth/token', { method: 'POST', headers: { Authorization: 'Bearer ' +
 (cd artex && go build -trimpath -o dist/artex-mcp-server ./cmd/artex-mcp-server)
 claude mcp add artex -e ARTEX_URL=https://<autoar>/hunt -e ARTEX_TOKEN=<token> -- "$PWD/artex/dist/artex-mcp-server"
 ```
-
-A hunt it starts may reach the hosts its text names, with their sub-domains, and knows no program: not what one excludes, demands or
-forbids. For a hunt on a program use AutoAR's own MCP server, `hunt_runs action=create`.
 
 ## Switches of the original
 

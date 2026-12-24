@@ -425,8 +425,8 @@ func TestChangePasswordRevokesThrottlesAudits(t *testing.T) {
 	}
 }
 
-// The token for the hunt engine's MCP server is a sign-in of its person: it
-// lasts a month, may do what the person may, and ends when their sessions end.
+// The token for the hunt engine's MCP server is a sign-in of its person that only reads:
+// it lasts a month, sees what the person may see, and ends when their sessions end.
 func TestTokenForAnotherProgram(t *testing.T) {
 	setupUsersTestDB(t)
 	mustCreateUser(t, "adm", "adm-pass-12", roleAdmin)

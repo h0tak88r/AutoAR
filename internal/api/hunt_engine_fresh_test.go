@@ -223,9 +223,6 @@ func TestHuntOnScopeNobodyCanRead(t *testing.T) {
 			t.Errorf("%s, what the form shows: %d %s, want %s", program, code, raw, want)
 		}
 	}
-	if said := fmt.Sprint(mcpHuntEngineRuns(mcpRoleAdmin, "mcp", "create", "", map[string]any{"program": "bizone zone"})); !strings.Contains(said, "created and started") || !strings.Contains(said, "was last read from BI.ZONE on ") {
-		t.Errorf("MCP: %s", said)
-	}
 }
 
 // What the program watch noted of a program is what is in scope there, not what is
