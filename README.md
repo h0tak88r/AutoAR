@@ -212,11 +212,11 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
 | Test accounts | The logins on targets that people added or hunts registered, in one table under **Hunt → Test accounts**. Only an admin sees the passwords |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications (**Assets → Announcements**) |
-| Engagements | One page per program you hunt: what was tested, noticed and proven, its steps, notes, hosts and linked findings. Your own agent works it over MCP with one tool |
+| Tasks | Your to-dos, and an engagement for each program you hunt: what was tested, noticed and proven, its steps, notes, hosts and linked findings. Your own agent works them over MCP with one tool |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
 | Leaked secrets | Track the keys targets leaked, over MCP, until they are shown to work |
 | Monitoring | Watches subdomains, URLs, open ports, JavaScript files and HackerOne hunters, and sends changes to a webhook |
-| Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts. Templates below medium severity or not merged yet wait in Engagements' To-dos for your review |
+| Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts. Templates below medium severity or not merged yet wait in a task for your review |
 | Security Lab | Reference and analysis tools for testing by hand, from checks for leaked API keys to search dorks |
 | Mobile auditors | Browser-based APK, IPA, and ADB analysis with manifest, binary, certificate, tracker, secret, and MASVS-oriented checks |
 | Money Management | Accounts, holdings, stock P&L, cash flow, bounty analytics, transaction imports, currency conversion, and exchange or platform synchronization |
@@ -287,7 +287,7 @@ The open ports are the ones that port scans and hunts found. Scans of ports star
 AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**. Of **Settings** they see only the report templates.
 
 - **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and files, and launch, stop, pause, resume, rescan, edit and delete scans.
-- **Everything else is shared too.** Findings, Hunts, the AI agent, Engagements, Assets, Test accounts (without the passwords), CVE Radar and PoC-day, Monitor, Security Lab, the report templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
+- **Everything else is shared too.** Findings, Hunts, the AI agent, Tasks, Assets, Test accounts (without the passwords), CVE Radar and PoC-day, Monitor, Security Lab, the report templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
 - **Admin only.** Money Management, every setting (users, backups, the audit log, AI providers and MCP tokens among them) and the stored secrets: API keys, platform accounts (password reveal, TOTP), program credentials, the passwords of test accounts, found secrets and outbound proxies. The same holds through a member MCP token, which also cannot edit report templates or delete tasks.
 - **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
 
@@ -295,7 +295,7 @@ An admin can make a scan **private** with the **Private** switch when launching 
 
 ### AI agent
 
-The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, engagements. It reads the skill guides you mount at `/app/skills/<name>/SKILL.md` (the image has none) and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
+The **AI Agent** page is a chat with an agent that calls AutoAR's platform tools: findings, scans, programs, scope checks, CVEs, tasks. It reads the skill guides you mount at `/app/skills/<name>/SKILL.md` (the image has none) and can post to Discord. Each chat belongs to the user who started it. **Export .md** downloads a readable transcript (your messages, the agent's answers, every tool call with its arguments and the tool results). **.json** downloads the same turns as structured data. The API is `GET /api/ai/agent/session/:id/export?format=md|json`.
 
 An admin's agent also has a shell, workspace files and the external MCP servers you add with `POST /api/mcp/servers`. Its commands run in a scratch workspace as an unprivileged user without the server's secrets in their environment. A member's agent has no shell or files: only the platform tools a member MCP token may use, and nothing from private scans.
 
@@ -307,34 +307,36 @@ responses. A hunt starts with the hosts the scans know, and the ones it finds ar
 container and is off by default. It is a modified copy of
 [ARTEX](https://github.com/BaaRai/ARTEX). Setup, models, access and backups: [docs/HUNT_ENGINE.md](docs/HUNT_ENGINE.md).
 
-### Engagements
+### Tasks
 
-**Engagements** has one row per program you hunt: those you add with **New engagement**, and those an
-agent recorded a test on. A row shows the platform, status, steps done, what was tested (done, open,
-blocked), findings and the last activity. Click a cell to change it; search, filter, group, show it as
-a board, and save views of your own. The page refreshes itself while it's open.
+**Tasks** has your to-dos and the programs you hunt in one table. A **task** is anything you want to
+do: type its title in the last line of the table, or press **New task** for a due date, tags and a
+note. An **engagement** is one program: those you add with **New engagement**, and those an agent
+recorded a test on. A row shows the type, platform, status, steps done, what was tested (done, open,
+blocked), findings and the last activity. Click a cell to change it; search, filter by type, group,
+show it as a board, and save views of your own. The page refreshes itself while it's open.
 
-Open a row for its fields (status, priority, platform, program link, dates, tags, test accounts and
-the engagement id) and these sections:
+A task opens as one short page: its steps, notes and findings, with its fields (status, priority,
+dates, tags) at the side. An engagement also has its platform, program link and test accounts there,
+and these tabs:
 
-- **Observations**: what somebody noticed and nobody has proven yet. **Make it a fact** once a request
-  proved it.
-- **Facts**: what a request proved. The same text is kept once.
+- **Overview**: what waits on you, the steps (the methodology, yours, the agents') and the notes. A
+  blocked test shows the agent's reason: fix it (an account, a WAF allowance), press **Cleared it**,
+  and it becomes *retry*, which agents pick up first.
+- **Tests**: every test the agents recorded, open work first, and **Record a test** for one you did
+  by hand.
+- **Observations and facts**: what somebody noticed and nobody has proven yet, and what a request
+  proved. **Make it a fact** moves one over. The same text is kept once.
 - **Findings**: the findings linked to it. Link and unlink them by number.
-- **Steps and tests**: the steps with checkboxes (the methodology, yours, the agents'), a box to
-  add a step, and every test the agents recorded, open work first. A blocked test shows the
-  agent's reason: fix it (an account, a WAF allowance), press **Cleared it**, and it becomes
-  *retry*, which agents pick up first.
-- **Notes**: the timeline and a box to add a note.
-- **Hosts**: each host with the classes tested on it, the hosts nobody tested yet, and a form to
-  record a test you did by hand.
+- **Hosts**: each host with the classes tested on it, and the hosts nobody tested yet.
 
-**Your own agent** (Claude Code, OpenCode or any MCP client) works an engagement with one tool,
-`engagements`. **Copy for an agent** copies the few lines to paste into it:
+**Your own agent** (Claude Code, OpenCode or any MCP client) works a task or an engagement with one tool,
+`tasks`. **Copy for an agent** copies the few lines to paste into it:
 
 | What the agent does | Call |
 | --- | --- |
-| Reads everything about it, and what is still open | `action=get id=<engagement id>` |
+| Adds a to-do | `action=add name=…` |
+| Reads everything about a card, and what is still open | `action=get id=<its id>` |
 | Notes something it has not proven | `action=observe id=… text=…` |
 | Notes something a request proved | `action=fact id=… text=…`, or `observation=<number>` for one that is now proven |
 | Records its tests, clean ones too | `action=record id=… rows=[{host, area, class, result, detail}]` |
@@ -342,9 +344,9 @@ the engagement id) and these sections:
 | Links the findings it filed | `action=link id=… ids=[…]` |
 
 `platform|program` (e.g. `h1|acme`) works as the id too, and the first thing written makes the
-engagement if the program has none. The former `tasks` and `coverage` tools still answer an agent that
-knows them, but are no longer listed. Members use the page and the tool like admins; deleting an
-engagement over MCP is for admins.
+engagement if the program has none. `engagements` and `coverage`, the tool's former names, still answer
+an agent that knows them, but are no longer listed. Members use the page and the tool like admins;
+deleting a card over MCP is for admins.
 
 Tests an agent recorded without a platform show on the program's row when only one platform has
 that program. **Remove** (the bin at the top) deletes the engagement's steps, its notes and the tests the
@@ -353,8 +355,6 @@ there again when the program gets an engagement later.
 
 Every **New program** alert the program watch posts to Discord also adds an engagement for that program: Not started, the methodology checklist, the program link, tags `new-program` and `bounty` or `vdp`, and High priority for a bounty program. A program that already has one (same program URL) gets no second one. It does not name which of your platform accounts can see the program. Set `PROGRAM_TASKS=off` (setting or env) to keep the alerts without the engagements.
 
-The **To-dos** view holds the cards that belong to no program, such as the nuclei templates that wait
-for your review.
 
 ### Money Management
 
@@ -408,11 +408,11 @@ Example client configuration:
 
 ### Authenticated dashboard server
 
-The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, Security Lab, Money Management, whitelisted scan launches, hunts (`hunt_runs`: create, list, start, stop, resume), and an `admin` tool for database backups, the bounty digest, AI providers, runtime metrics and MCP token management. `scan_detail` returns the nuclei template a scan ran.
+The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, Security Lab, Money Management, whitelisted scan launches, hunts (`hunt_runs`: create, list, start, stop, resume, and answer what a hunt waits for), and an `admin` tool for database backups, the bounty digest, AI providers, runtime metrics and MCP token management. `scan_detail` returns the nuclei template a scan ran.
 
-Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` and `binary_recon` look into apps and binaries without running them, `graph` is the map of a target's assets, and `knowledge_pack` has a test checklist per bug class.
+Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` and `binary_recon` look into apps and binaries without running them, `graph` is a map of a target's assets that agents draw, and `knowledge_pack` has a test checklist per bug class.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, hunts, programs, CVEs, corpus incl. the search over all assets, monitor targets, engagements, notifications, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, edit) every shared scan.
+An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, hunts, programs, CVEs, corpus incl. the search over all assets, monitor targets, tasks and engagements, notifications, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, run again, edit) every shared scan.
 
 An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory.
 
@@ -625,7 +625,7 @@ ProjectDiscovery Cloud Platform API every 30 minutes for **newly published nucle
   when they are merged into nuclei-templates, of medium severity or higher, and pass a safety check.
   Runs appear on the Scans page as `nuclei-watch-<timestamp>`.
 - **The others** (low and info, pull requests not merged yet, held by the safety check) become steps on
-  a to-do under **Engagements → To-dos** for you to review.
+  a task under **Tasks** for you to review.
 - Watermark is persisted in the settings DB — restarts don't re-announce old templates. The first
   run baselines silently. Each batch is deduped by template ID (the API returns public + draft
   revisions) and capped at 10 templates staged/run per cycle.

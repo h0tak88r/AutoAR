@@ -15,12 +15,16 @@ var mcpHuntRunsTool = mcpTool{
 	Description: "Hunts: agents that test one program within its scope, as in the dashboard under Hunt. " +
 		"action=create (needs platform + program; every target is checked against that program's scope; the hunt starts at once) " +
 		"| list (id, state, goals, findings and page of each hunt) | status (one hunt by id) " +
-		"| start or resume (go on with a paused hunt) | stop (pause it, resumable). " +
-		"A hunt that needs a person says so under Hunt, Approval Records.",
+		"| start or resume (go on with a paused hunt) | stop (pause it, resumable) " +
+		"| blockers (what the hunt needs from a person: questions, tests that cannot go on, failed checks) | answer (blocker, and answer or not_needed=true). " +
+		"Read what a hunt found with list_findings finder=hunt:<id>. Requests to approve wait under Hunt, Approval Records.",
 	InputSchema: obj(map[string]any{
-		"action":           strProp("create | list | status | start | stop | resume"),
-		"id":               strProp("number of the hunt (status | start | stop | resume)"),
+		"action":           strProp("create | list | status | start | stop | resume | blockers | answer"),
+		"id":               strProp("number of the hunt (every action but create and list)"),
 		"limit":            intProp("max rows (action=list; default 50, max 200)"),
+		"blocker":          strProp("id of the blocker, from action=blockers (action=answer)"),
+		"answer":           strProp("the answer, or what was done about it, at most 4000 characters (action=answer)"),
+		"not_needed":       boolProp("the hunt goes on without it (action=answer)"),
 		"platform":         strProp("platform: h1, bc, ywh, it, sa (action=create; required)"),
 		"program":          strProp("program handle (action=create; required)"),
 		"name":             strProp("name of the hunt (action=create)"),

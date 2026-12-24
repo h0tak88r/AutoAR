@@ -1,7 +1,7 @@
 package api
 
 // The observations and facts of an engagement, for its page and for agents
-// (MCP engagements action=observe | fact | facts). See db/engagement_facts.go.
+// (MCP tasks action=observe | fact | facts). See db/engagement_facts.go.
 
 import (
 	"errors"
@@ -278,7 +278,7 @@ func mcpEngagementFacts(role, name string, args map[string]any) map[string]any {
 	return mcpText(mcpJSON(map[string]any{"ok": true, "new": created, row.Kind: row}))
 }
 
-// mcpEngagementArgs lets the coverage actions of the engagements tool take the
+// mcpEngagementArgs lets the coverage actions of the tasks tool take the
 // engagement's id like the others: it names the program for them. agent and
 // session count for every row of a record.
 func mcpEngagementArgs(args map[string]any) error {
@@ -297,7 +297,7 @@ func mcpEngagementArgs(args map[string]any) error {
 			return err
 		}
 		if scope.Program == "" {
-			return taskBad("this engagement has no program: set its program_url first (action=update), or pass target")
+			return taskBad("this card has no program, so it holds no tests: give the engagement its program_url (action=update), or pass target")
 		}
 		for _, m := range []map[string]any{args, defaults} {
 			fill(m, "platform", scope.Platform)

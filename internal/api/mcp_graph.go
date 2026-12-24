@@ -14,7 +14,7 @@ import (
 
 var mcpGraphTool = mcpTool{
 	Name: "graph",
-	Description: `The target's asset map. ` +
+	Description: `A map that agents draw by hand: which assets of a program relate to which. Scans and hunts do not fill it; for the known subdomains, hosts, endpoints and ports use corpus action=search. ` +
 		`action=add_asset (upsert an asset node: type + value + program, optional label/meta/source) ` +
 		`| add_asset_edge (link two asset nodes: from_id + to_id + type, optional label) ` +
 		`| list_assets (filter by type/program/value substring; returns nodes + counts) ` +

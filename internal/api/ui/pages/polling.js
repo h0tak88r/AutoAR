@@ -57,7 +57,7 @@
  case 'ai-agent': window.loadAgentPage(); break;
  case 'monitor': window.loadMonitor(); break;
  case 'money': window.loadMoneyPage(); break;
- case 'engagements': window.loadEngagementsPage(); break;
+ case 'tasks': window.loadTasksPage(); break;
  case 'test-accounts': window.loadTestAccountsPage(); break;
  case 'blind-xss': window.loadBlindXSSPage(); break;
  case 'hunt-engine': window.HuntEnginePage.show(); break;

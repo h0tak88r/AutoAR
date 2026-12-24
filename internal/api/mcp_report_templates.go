@@ -7,11 +7,11 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// The `report_templates` MCP umbrella: the Markdown report templates the
-// report writer fills in. Admin-only (dashboard policy: report template edits
+// The `report_templates` MCP umbrella: the Markdown report templates a
+// person copies from. Admin-only (dashboard policy: report template edits
 // are an admin action, and the same holds through a member MCP token).
 var mcpReportTemplatesTool = mcpTool{Name: "report_templates",
-	Description: "Report templates (Markdown scaffolds the report writer fills); admin only. action=list (every template, name + content) | get (one by name) | save (name + content; creates or overwrites) | delete (name). The 'default' template is the fallback and cannot be deleted.",
+	Description: "Report templates saved under Settings (Markdown), for a person to copy; admin only. write_finding_report does not use them. action=list (every template, name + content) | get (one by name) | save (name + content; creates or overwrites) | delete (name; 'default' cannot be deleted).",
 	InputSchema: obj(map[string]any{
 		"action":  strProp("list | get | save | delete"),
 		"name":    strProp("template name (get, save, delete)"),

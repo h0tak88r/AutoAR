@@ -1,8 +1,7 @@
-// Engagements: one database row per program you hunt (its card joined with what
-// the agents tested, noticed and proved) with cells you edit in place, views, a
-// board, and a side panel with the properties, what is blocked and why,
-// observations, facts, findings, the step table, notes and hosts. To-dos have a
-// view of their own. The page escapes everything it draws.
+// Tasks: one table of the to-dos and of the programs you hunt (engagements: a card
+// joined with what the agents tested, noticed and proved), with cells you edit in
+// place, a line to add a task, views and a board. A row opens a page in a side
+// panel: its fields at the side, the rest in tabs. The page escapes everything it draws.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,8 +17,8 @@ function load() {
   const ctx = { window, document, console, setTimeout, clearTimeout, URL, URLSearchParams, Map, Set };
   vm.runInNewContext(read('pages/html-escape.js'), ctx);
   window.esc = window.HtmlEscapePage.esc;
-  vm.runInNewContext(read('pages/engagements.js'), ctx);
-  return window.EngagementsPage;
+  vm.runInNewContext(read('pages/tasks.js'), ctx);
+  return window.TasksPage;
 }
 
 const plain = (v) => JSON.parse(JSON.stringify(v)); // values from the page's realm
@@ -84,15 +83,15 @@ test('the hand-off tells an agent how to continue from the checklist', () => {
   const { agentHandoff } = load();
   const text = agentHandoff(rows[0], 'https://asm.example.com');
   assert.match(text, /Engagement id: k1/);
-  for (const a of ['get', 'record', 'observe', 'check']) assert.match(text, new RegExp(`engagements action=${a} id=k1`));
+  for (const a of ['get', 'record', 'observe', 'check']) assert.match(text, new RegExp(`tasks action=${a} id=k1`));
   assert.match(text, /action=fact id=k1/);
   assert.match(text, /action=add_step/);
-  assert.doesNotMatch(text, /(tasks|coverage) action=/, 'the tools it replaced');
-  assert.match(text, /https:\/\/asm\.example\.com\/engagements\?e=k1/);
+  assert.doesNotMatch(text, /(engagements|coverage) action=/, 'their old names');
+  assert.match(text, /https:\/\/asm\.example\.com\/tasks\?e=k1/);
   // A program with no card yet is handed off by platform|program.
-  assert.match(agentHandoff(rows[1], ''), /engagements action=get id=ywh\|beta/);
+  assert.match(agentHandoff(rows[1], ''), /tasks action=get id=ywh\|beta/);
   const todo = agentHandoff({ key: 't1', name: 'Renew VPS', platform: '', program: '', card: card({ id: 't1', kind: 'task' }) }, '');
-  assert.match(todo, /engagements action=get id=t1/);
+  assert.match(todo, /tasks action=get id=t1/);
   assert.doesNotMatch(todo, /observe|record/, 'a to-do has no target');
 });
 
@@ -108,7 +107,7 @@ test('a row is one table line with cells you change in place, and it escapes wha
   assert.match(html, />1\/2</, 'checklist progress');
   assert.match(html, /HackerOne/);
   assert.match(html, /2nd account <b>1<\/b>/, 'Blocked on says why');
-  assert.match(html, /3 done/);
+  assert.match(html, /<span class="cv-sr"> done \(clean or finding\)/, 'the dots say what they count');
   const nocard = rowHTML(rows[1]);
   assert.doesNotMatch(nocard, /No card/i);
   assert.match(nocard, /data-s="not_started"/);
@@ -134,10 +133,9 @@ test('views set the filters, sort, grouping and layout', () => {
   assert.match(page.boardHTML(rows), /data-drop="done"/);
 });
 
-test('the side panel shows properties, what needs you, and the step table', () => {
+test('an engagement opens as a page: its fields at the side, the rest in tabs', () => {
   const page = load();
   page._state.peek = 'k1';
-  ['needs', 'work', 'notes', 'hosts'].forEach((s) => page._state.sections.add(`k1:${s}`));
   const full = card({ entries: [{ id: 'n1', kind: 'note', text: '<b>hi</b>', at: '2026-12-01T00:00:00Z' }],
     checklist: [{ id: 's1', text: 'Map the app', done: true }, { id: 's2', text: '<i>IDOR</i>', done: false, status: 'blocked', priority: 'high', who: 'claude', note: 'needs 2nd org', finding_ids: [7] }] });
   const row = { ...rows[0], card: plain(page.summaryOf(full)) };
@@ -148,23 +146,33 @@ test('the side panel shows properties, what needs you, and the step table', () =
     { id: 9, class: 'idor', area: '/api/orders', result: 'blocked', reason: 'second-account', detail: 'needs a <b>second</b> account', updated_at: 5 },
     { id: 10, class: 'xss', result: 'clean', updated_at: 4 }] }] };
   const html = page.peekHTML(row);
-  for (const t of ['Needs you: 1 blocked test', 'Observations', 'Facts', 'Findings', 'Steps and tests', 'Notes', 'Hosts']) assert.match(html, new RegExp(`eg-sec-title">${t}<`));
+  assert.deepEqual(plain(page.tabsOf(row).map((t) => t.name)), ['Overview', 'Tests', 'Observations and facts', 'Findings', 'Hosts']);
+  assert.match(html, /role="tab" class="eg-vtab on" aria-selected="true" data-eg="tab" data-t="overview"/);
+  for (const t of ['Needs you', 'Steps', 'Notes']) assert.match(html, new RegExp(`<h3>${t}`));
+  assert.doesNotMatch(html, /<details|<summary/, 'nothing to fold open');
   assert.match(html, /data-eg-field="name" data-key="k1"/, 'the title is editable');
-  assert.match(html, /data-eg-field="due_date"/);
-  assert.match(html, /2 saved/, 'test accounts');
+  assert.match(html, /<aside class="eg-props"[^]*data-eg-field="due_date"[^]*2 saved[^]*data-eg="copy-id"[^]*<\/aside>/, 'the fields stand at the side');
   assert.match(html, /Needs a 2nd account/);
   assert.match(html, /data-eg="resolve" data-id="9"/);
   assert.match(html, /data-eg="skip" data-id="9"/);
-  assert.match(html, /data-eg="tick" data-id="k1" data-item="s1" checked/);
+  assert.match(html, /data-eg="tick" data-id="k1" data-item="s1"[^>]* checked/);
   assert.match(html, /data-step-field="status" data-id="k1" data-item="s2"/);
   assert.match(html, /data-s="blocked"/);
   assert.match(html, /value="needs 2nd org"/);
   assert.match(html, /data-eg="step-findings" data-id="k1" data-item="s2" data-ids="7"/);
   assert.match(html, /data-eg-form="step"/);
   assert.match(html, /data-eg="handoff"/);
-  assert.match(html, /<code class="eg-id">k1<\/code>/);
-  assert.match(html, /name="reason"/, 'the record form asks why a test is blocked');
   assert.doesNotMatch(html, /<b>hi<\/b>|<i>IDOR<\/i>|<b>second<\/b>/);
+  // The other tabs: one at a time.
+  page._state.tab = 'tests';
+  const tests = page.peekHTML(row);
+  assert.match(tests, /data-eg="record"/);
+  assert.match(tests, /data-eg="resolve" data-id="9"/);
+  assert.doesNotMatch(tests, /data-eg-form="step"|data-eg-form="note"/);
+  page._state.tab = 'facts';
+  assert.match(page.peekHTML(row), /<h3>Observations[^]*<h3>Facts/);
+  page._state.tab = 'hosts';
+  assert.match(page.peekHTML(row), /a\.acme\.com/);
 });
 
 test('the list carries summaries: counts in place of the checklist, notes and findings', () => {
@@ -227,7 +235,7 @@ test('an engagement without dates shows none: Safari fills an empty field with t
 test('the open panel can take the focus again after a redraw, so Escape closes it', () => {
   const page = load();
   page._state.peek = 'k1';
-  assert.match(page.peekHTML(rows[0]), /<aside class="eg-peek" tabindex="-1"/);
+  assert.match(page.peekHTML(rows[0]), /class="eg-peek" tabindex="-1"/);
 });
 
 test('a toast says what happened, in the colour of the outcome', async () => {
@@ -236,14 +244,14 @@ test('a toast says what happened, in the colour of the outcome', async () => {
   const el = { dataset: {}, innerHTML: '', contains: () => false, querySelector: () => null, querySelectorAll: () => [], addEventListener: (ev, fn) => { on[ev] = fn; } };
   const answers = [null, new Error('the server is away')];
   const window = {
-    state: { view: 'engagements' }, showToast: (...a) => toasts.push(a), uiConfirm: async () => true,
+    state: { view: 'tasks' }, showToast: (...a) => toasts.push(a), uiConfirm: async () => true,
     apiFetch: async () => ({ engagements: rows }),
     apiPost: async () => { const a = answers.shift(); if (a) throw a; return {}; },
   };
-  const document = { hidden: false, getElementById: (id) => (id === 'view-engagements' ? el : null), addEventListener() {} };
-  vm.runInNewContext(read('pages/engagements.js'), { window, document, console, setTimeout: () => 0, clearTimeout, URL, URLSearchParams, Map, Set,
-    location: { origin: 'https://autoar.example', search: '', pathname: '/engagements' }, navigator: { clipboard: { writeText: async () => {} } } });
-  await window.loadEngagementsPage();
+  const document = { hidden: false, getElementById: (id) => (id === 'view-tasks' ? el : null), addEventListener() {} };
+  vm.runInNewContext(read('pages/tasks.js'), { window, document, console, setTimeout: () => 0, clearTimeout, URL, URLSearchParams, Map, Set,
+    location: { origin: 'https://autoar.example', search: '', pathname: '/tasks' }, navigator: { clipboard: { writeText: async () => {} } } });
+  await window.loadTasksPage();
   const press = (data) => {
     const b = { dataset: data, matches: () => false, closest: (s) => (s.includes('data-eg') ? b : null) };
     return on.click({ target: b, preventDefault() {}, stopPropagation() {} });
@@ -255,7 +263,7 @@ test('a toast says what happened, in the colour of the outcome', async () => {
 });
 
 test('the page has no program picker or matrix, and its rows are a table', () => {
-  const js = read('pages/engagements.js');
+  const js = read('pages/tasks.js');
   assert.doesNotMatch(js, /cv-program|matrixHTML|cv-matrix/);
   assert.match(js, /\/api\/engagements/);
   assert.match(js, /\/api\/engagements\/step\/check/, 'one step at a time, not the whole list');
@@ -267,24 +275,24 @@ test('the page has no program picker or matrix, and its rows are a table', () =>
   assert.match(css, /\.eg-tbl \{/);
   assert.match(css, /\.eg-namecell \{[^}]*position: sticky/);
   assert.match(css, /\.eg-peek \{/);
-  assert.match(css, /\.eg-sec > summary/);
+  assert.doesNotMatch(css + js, /eg-sec|<details/, 'nothing on it folds');
   assert.match(css, /\.cv-r-skipped/);
 });
 
-test('Engagements is one member-visible page, and the addresses of the two it replaced lead to it', () => {
+test('Tasks is one member-visible page, and the addresses of the pages it replaced lead to it', () => {
   const html = read('index.html');
-  assert.match(html, /id="nav-engagements" data-label="Engagements"/);
-  assert.match(html, /<div class="view" id="view-engagements">/);
-  assert.match(html, /<script defer src="\/ui\/pages\/engagements\.js"><\/script>/);
-  assert.doesNotMatch(html, /nav-tasks|nav-coverage|view-tasks|view-coverage|pages\/(tasks|coverage)\.js/);
-  assert.match(read('pages/polling.js'), /case 'engagements': window\.loadEngagementsPage\(\)/);
-  assert.doesNotMatch(read('pages/dashboard-bootstrap.js'), /MEMBER_HIDDEN_VIEWS = \[[^\]]*'engagements'[^\]]*\]/);
+  assert.match(html, /id="nav-tasks" data-label="Tasks"/);
+  assert.match(html, /<div class="view" id="view-tasks">/);
+  assert.match(html, /<script defer src="\/ui\/pages\/tasks\.js"><\/script>/);
+  assert.doesNotMatch(html, /nav-engagements|nav-coverage|view-engagements|view-coverage|pages\/(engagements|coverage)\.js/);
+  assert.match(read('pages/polling.js'), /case 'tasks': window\.loadTasksPage\(\)/);
+  assert.doesNotMatch(read('pages/dashboard-bootstrap.js'), /MEMBER_HIDDEN_VIEWS = \[[^\]]*'tasks'[^\]]*\]/);
   const window = { addEventListener() {} };
   const ctx = vm.createContext({ window, console, location: { pathname: '/' } });
   for (const f of ['app-config-state.js', 'router-core.js']) vm.runInContext(read(`pages/${f}`), ctx);
-  assert.ok(window.AppConfigState.VIEWS.includes('engagements'));
-  assert.deepEqual(['/engagements', '/tasks', '/coverage', '/ui/coverage'].map(window.viewForPath), Array(4).fill('engagements'));
-  assert.equal(window.pathForView('engagements'), '/engagements');
+  assert.ok(window.AppConfigState.VIEWS.includes('tasks'));
+  assert.deepEqual(['/tasks', '/engagements', '/coverage', '/ui/engagements'].map(window.viewForPath), Array(4).fill('tasks'));
+  assert.equal(window.pathForView('tasks'), '/tasks');
 });
 
 test('observations and facts: listed apart, linked, and an observation becomes a fact', () => {
@@ -337,28 +345,61 @@ test('notes link http(s) URLs and #finding ids, and nothing else', () => {
   assert.equal(noteHTML('issue#9'), 'issue#9');
 });
 
-test('to-dos have a view of their own, with steps, notes and findings and no program', () => {
+test('plain tasks and engagements stand in one list, told apart by their type', () => {
   const page = load();
   const todo = { key: 't1', name: 'Renew VPS', platform: 'other', program: '', activity_at: 40,
-    card: card({ id: 't1', kind: 'task', name: 'Renew VPS', checklist: [
+    card: card({ id: 't1', kind: 'task', name: 'Renew VPS', due_date: '2020-01-02', checklist: [
       { id: 's1', text: 'CVE-2026-1 · Acme [LOW]', note: 'low severity · https://example.com/a?b=1&c="2"' }, { id: 's2', text: 'No link', note: 'just text' }] }) };
   const all = [...rows, todo];
-  assert.deepEqual(page.filterRows(all, { status: 'all' }).map((r) => r.key), ['k1', 'ywh|beta', 'k3']);
-  page.applyView('todos');
-  assert.deepEqual(page.filterRows(all, { status: page._state.status, todos: page._state.todos }).map((r) => r.key), ['t1']);
-  assert.doesNotMatch(page.rowHTML(todo), /eg-c-(platform|tests|blocked|accounts)/);
+  const keys = (f) => page.filterRows(all, { status: 'all', ...f }).map((r) => r.key);
+  assert.deepEqual(keys({}), ['k1', 'ywh|beta', 'k3', 't1']);
+  assert.deepEqual(keys({ kind: 'task' }), ['t1']);
+  assert.deepEqual(keys({ kind: 'engagement' }), ['k1', 'ywh|beta', 'k3']);
+  assert.deepEqual(plain(page.groupRows(all, 'kind').map((g) => [g.label, g.rows.length])), [['Engagements', 3], ['Tasks', 1]]);
+  assert.match(page.rowHTML(todo), /class="eg-kind" data-k="task">Task</);
+  assert.match(page.rowHTML(todo), /class="eg-due late"[^>]*>2 Jan</, 'a passed date is red beside the name');
+  assert.match(page.rowHTML(rows[1]), /data-k="engagement">Engagement</, 'also a program that only agents tested');
   page._state.cards.t1 = todo.card;
-  ['work', 'notes', 'findings'].forEach((s) => page._state.sections.add(`t1:${s}`));
   const html = page.peekHTML(todo);
-  for (const t of ['Findings', 'Steps', 'Notes']) assert.match(html, new RegExp(`eg-sec-title">${t}<`));
-  assert.doesNotMatch(html, /eg-sec-title">(Observations|Facts|Hosts)<|data-eg-field="platform"|Test accounts/);
+  assert.deepEqual(plain(page.tabsOf(todo)), [], 'a task is one short page');
+  for (const t of ['Steps', 'Notes', 'Findings']) assert.match(html, new RegExp(`<h3>${t}`));
+  assert.doesNotMatch(html, /<h3>(Observations|Facts|Needs you)|data-eg-field="platform"|Test accounts|role="tab"/);
   // A link in a step note opens from the row, and only http(s) links do.
   assert.match(html, /class="tk-note-link" href="https:\/\/example\.com\/a\?b=1&amp;c=" target="_blank" rel="noopener noreferrer"/);
   assert.equal((html.match(/tk-note-link/g) || []).length, 1);
   assert.equal(page.noteLink('PoC: https://example.com/x).'), 'https://example.com/x');
   assert.equal(page.noteLink('javascript:alert(1)'), '');
+});
+
+test('a task is added from the list by its title, or with details, and views saved before keep their meaning', async () => {
+  const page = load();
+  page._state.rows = rows;
+  assert.match(page.tableHTML(rows), /<form class="eg-quick" data-eg-form="quick" data-status=""/);
+  assert.match(page.boardHTML(rows), /data-eg-form="quick" data-status="on_hold"/, 'under every column of the board');
+  page._state.kind = 'engagement';
+  assert.doesNotMatch(page.tableHTML(rows), /data-eg-form="quick"/, 'a new task would not be in this list');
+  page._state.saved = [{ id: 'u1', name: 'Mine', todos: true, status: 'all', sort: { key: 'activity', dir: 'desc' } }, { id: 'u2', name: 'Old', todos: false, status: 'all', sort: { key: 'activity', dir: 'desc' } }];
+  page.applyView('u1');
+  assert.equal(page._state.kind, 'task');
+  page.applyView('u2');
+  assert.equal(page._state.kind, 'engagement');
   page.applyView('active');
-  assert.equal(page._state.todos, false);
+  assert.equal(page._state.kind, 'all');
+
+  // The line in the table sends a plain task.
+  const sent = [];
+  const on = {};
+  const el = { dataset: {}, innerHTML: '', contains: () => false, querySelector: () => null, querySelectorAll: () => [], addEventListener: (ev, fn) => { on[ev] = fn; } };
+  const window = { state: { view: 'tasks' }, showToast() {}, apiFetch: async () => ({ engagements: rows }), apiPost: async (url, body) => { sent.push([url, plain(body)]); return { ok: true, task: card() }; } };
+  const document = { hidden: false, getElementById: (id) => (id === 'view-tasks' ? el : null), addEventListener() {} };
+  class FormData { constructor(f) { this.f = f; } get(k) { return this.f.values[k]; } }
+  vm.runInNewContext(read('pages/tasks.js'), { window, document, console, FormData, setTimeout: () => 0, clearTimeout, URL, URLSearchParams, Map, Set,
+    location: { origin: 'https://autoar.example', search: '', pathname: '/tasks' }, navigator: {} });
+  await window.loadTasksPage();
+  assert.match(el.innerHTML, /data-eg="new"[^]*New engagement[^]*data-eg="new-task"[^]*New task/);
+  const form = { dataset: { egForm: 'quick', status: 'on_hold' }, values: { name: '  Renew the VPN ' }, reset() {}, closest(s) { return s.includes('eg-form') ? form : null; }, matches: () => true };
+  await on.submit({ target: form, preventDefault() {} });
+  assert.deepEqual(sent, [['/api/tasks', { kind: 'task', name: 'Renew the VPN', status: 'on_hold' }]]);
 });
 
 test('New engagement takes a program of the list and opens the one it already has', () => {
@@ -368,23 +409,23 @@ test('New engagement takes a program of the list and opens the one it already ha
   assert.equal(cardOnProgram(rows, 'bc', 'https://hackerone.com/acme'), null, 'another platform');
   assert.equal(cardOnProgram(rows, 'ywh', 'https://yeswehack.com/programs/beta'), null, 'tested, but no card yet: it gets this one');
   assert.equal(cardOnProgram(rows, 'h1', ''), null);
-  const js = read('pages/engagements.js');
+  const js = read('pages/tasks.js');
   assert.match(js, /data-eg="new"/);
   assert.match(js, /\/api\/tasks\/programs\?q=/);
 });
 
 test('a test a hunt recorded opens that hunt', () => {
   const page = load();
-  const src = read('pages/engagements.js');
+  const src = read('pages/tasks.js');
   const window = { HuntEnginePage: {} };
   const ctx = { window, document: { getElementById: () => null }, console, setTimeout, clearTimeout, URL, URLSearchParams, Map, Set };
   vm.runInNewContext(read('pages/html-escape.js'), ctx);
   window.esc = window.HtmlEscapePage.esc;
   vm.runInNewContext(src, ctx);
   const cell = { id: 1, class: 'idor', area: '/api/orders/{id}', result: 'finding', agent: 'AutoAR Hunt', updated_at: 1 };
-  const html = (p, session) => p.workHTML(rows[1], { hosts: [{ host: 'a.example.com', cells: [{ ...cell, session }] }] });
-  assert.match(html(window.EngagementsPage, 'hunt 12'), /data-eg="hunt" data-id="12"/);
-  assert.doesNotMatch(html(window.EngagementsPage, 'hunt x"12'), /data-eg="hunt"/);
+  const html = (p, session) => p.testsTabHTML(rows[1], { hosts: [{ host: 'a.example.com', cells: [{ ...cell, session }] }] });
+  assert.match(html(window.TasksPage, 'hunt 12'), /data-eg="hunt" data-id="12"/);
+  assert.doesNotMatch(html(window.TasksPage, 'hunt x"12'), /data-eg="hunt"/);
   assert.doesNotMatch(html(page, 'hunt 12'), /data-eg="hunt"/, 'no hunt pages on this server');
 });
 

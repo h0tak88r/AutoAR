@@ -57,13 +57,13 @@ func mcpSetCredential(in manualCredentialInput) map[string]any {
 		"platform":      platform,
 		"program_slug":  slug,
 		"account_label": label,
-		"note":          "reveal it with reveal_credential; the value is never echoed here",
+		"note":          "reveal it with credentials action=reveal and this id; the value is never echoed here",
 	}
 	// Tell the operator when the credential names a program the catalog does
 	// not know, because then a finding on its hosts will still show no
 	// program — that is add_program's job, not this tool's.
 	if rows, e := db.CatalogProgramsNamed(slug); e == nil && len(rows) == 0 {
-		out["warning"] = fmt.Sprintf("no program %q is in the catalog — the credential is stored, but findings on its hosts stay unattributed until the program is added (add_program, or sa_refresh_programs for a %s program)", slug, bbsa.PlatformName)
+		out["warning"] = fmt.Sprintf("no program %q is in the catalog — the credential is stored, but findings on its hosts stay unattributed until the program is added (programs action=add, or programs action=refresh_sa for a %s program)", slug, bbsa.PlatformName)
 	}
 	return mcpText(mcpJSON(out))
 }

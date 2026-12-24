@@ -1,22 +1,22 @@
-// Engagements: one per program you hunt, as a row of a database, like a Notion
-// table. A row is its card (status, priority, steps, notes, findings) joined
-// with the tests the agents recorded on the program and with what was seen and
-// proven there (GET /api/engagements).
+// Tasks: plain to-dos, and engagements (one per program you hunt), as rows of
+// one database, like a Notion table. An engagement's row is its card (status,
+// priority, steps, notes, findings) joined with the tests the agents recorded
+// on the program and with what was seen and proven there
+// (GET /api/engagements).
 //
-//   Views     Active, All, Needs you (blocked tests), By platform, Board, any
-//             view you save (filters, sort, grouping, layout), kept in this
-//             browser, and To-dos: the cards that belong to no program
-//   Cells     status, priority and due date are edited in place; the
-//             Properties menu shows and hides columns
-//   Blocked   every blocked test says what it waits on (a second account, a
-//             WAF, 2FA…): the Blocked on column counts them
-//   Open      a row opens as a page in a side panel: its fields, what needs
-//             you, observations (noticed, not proven yet), facts (proven by a
-//             request), findings, the steps table with the agents' tests under
-//             it, notes and hosts
+//   Add       New task and New engagement; or type a task's name in the last
+//             row of the table, or under a column of the board
+//   Views     Active, All, Needs you (blocked tests), By platform, Board, and
+//             any view you save (filters, sort, grouping, layout), kept in
+//             this browser; the Type filter shows tasks or engagements alone
+//   Cells     status and priority are edited in place; the Properties menu
+//             shows and hides columns
+//   Open      a row opens as a page: its fields at the side, the steps and
+//             notes, and for an engagement tabs for its tests, observations
+//             and facts, findings and hosts
 //
-// An agent works an engagement over MCP with the engagements tool; action=get
-// returns all of this from its id.
+// An agent works a row over MCP with the tasks tool; action=get returns all of
+// this from its id.
 //
 // The list is light: each row carries a summary of its card (counts in place
 // of the steps, notes and findings). Opening a row loads its whole card
@@ -37,6 +37,7 @@
     ha: 'HackAdvisor', private: 'Private', other: 'Other', manual: 'Imported',
   };
   const CARD_PLATFORMS = ['h1', 'ywh', 'bc', 'it', 'sa', 'bizone', 'private', 'other']; // those a card may have
+  const KINDS = { task: 'Task', engagement: 'Engagement' };
   const STATUSES = { not_started: 'Not started', in_progress: 'In progress', on_hold: 'On hold', done: 'Done' };
   const PRIORITIES = { high: 'High', normal: 'Normal', low: 'Low' };
   const STEP_STATUSES = { todo: 'To do', doing: 'Doing', blocked: 'Blocked', done: 'Done' };
@@ -52,40 +53,39 @@
   const COMMON_CLASSES = ['idor', 'auth-bypass', 'xss', 'sqli', 'ssrf', 'business-logic', 'race', 'file-upload'];
   // The table's columns after the name. hidden: off until shown from Properties.
   const COLUMNS = [
+    { key: 'kind', label: 'Type', width: 118 },
     { key: 'platform', label: 'Platform', width: 108 },
-    { key: 'status', label: 'Status', width: 134 },
-    { key: 'priority', label: 'Priority', width: 104 },
-    { key: 'progress', label: 'Steps', width: 124 },
-    { key: 'tests', label: 'Tests', width: 244 },
-    { key: 'blocked', label: 'Blocked on', width: 196 },
-    { key: 'accounts', label: 'Accounts', width: 92 },
-    { key: 'findings', label: 'Findings', width: 84 },
+    { key: 'status', label: 'Status', width: 116 },
+    { key: 'priority', label: 'Priority', width: 80 },
+    { key: 'progress', label: 'Steps', width: 96 },
+    { key: 'tests', label: 'Tests', width: 104 },
+    { key: 'blocked', label: 'Blocked on', width: 134 },
+    { key: 'findings', label: 'Findings', width: 72 },
+    { key: 'accounts', label: 'Accounts', width: 92, hidden: true },
     { key: 'due', label: 'Due', width: 140, hidden: true },
     { key: 'hosts', label: 'Hosts', width: 76, hidden: true },
     { key: 'tags', label: 'Tags', width: 170, hidden: true },
-    { key: 'updated', label: 'Updated', width: 104 },
+    { key: 'updated', label: 'Updated', width: 78 },
   ];
-  const TODO_COLUMNS = ['status', 'priority', 'progress', 'findings', 'due', 'tags', 'updated'];
-  const NAME_WIDTH = 280;
+  const NAME_WIDTH = 238;
   // Built-in views. A view is a filter, a sort, a grouping and a layout.
   const VIEWS = [
     { id: 'active', name: 'Active', status: 'open', sort: { key: 'updated', dir: 'desc' } },
     { id: 'all', name: 'All', status: 'all', sort: { key: 'updated', dir: 'desc' } },
     { id: 'needs', name: 'Needs you', status: 'open', needs: true, sort: { key: 'blocked', dir: 'desc' } },
-    { id: 'platform', name: 'By platform', status: 'open', group: 'platform', sort: { key: 'updated', dir: 'desc' } },
+    { id: 'platform', name: 'By platform', status: 'open', kind: 'engagement', group: 'platform', sort: { key: 'updated', dir: 'desc' } },
     { id: 'board', name: 'Board', status: 'all', layout: 'board', sort: { key: 'updated', dir: 'desc' } },
-    { id: 'todos', name: 'To-dos', status: 'open', todos: true, sort: { key: 'updated', dir: 'desc' } },
   ];
   const LIST_ROWS = 150;
   const DETAIL_CLAMP = 240;
   const LIVE_MS = 20000;
-  const DEFAULT_SECTIONS = ['needs', 'work'];
-  const STORE = { views: 'autoar.coverage.views', cols: 'autoar.coverage.cols', view: 'autoar.coverage.view' };
+  const NEEDS_SHOWN = 3; // blocked tests the overview lists; the Tests tab has all
+  const STORE = { views: 'autoar.coverage.views', cols: 'autoar.tasks.cols', oldCols: 'autoar.coverage.cols', view: 'autoar.coverage.view' };
 
   const state = {
     rows: [], loaded: false, loading: false, error: '',
-    view: 'active', q: '', platform: 'all', status: 'open', needs: false, todos: false, sort: { key: 'updated', dir: 'desc' }, group: '', layout: 'table',
-    cols: null, saved: [], menu: '', peek: '', sections: new Set(), testFilter: {},
+    view: 'active', q: '', platform: 'all', status: 'open', needs: false, kind: 'all', sort: { key: 'updated', dir: 'desc' }, group: '', layout: 'table',
+    cols: null, saved: [], menu: '', peek: '', tab: 'overview', noteFor: '', testFilter: {}, drafts: {},
     maps: {}, mapErr: {}, mapAt: {}, more: new Set(),
     facts: {}, factsErr: {}, factsAt: {}, // observations and facts by row
     cards: {}, cardErr: {}, // whole cards by id, loaded when a row is opened
@@ -95,7 +95,7 @@
 
   const esc = window.esc || ((v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const icon = (name, size) => (typeof window.uiIcon === 'function' ? window.uiIcon(name, size || 13) : '');
-  const root = () => document.getElementById('view-engagements');
+  const root = () => document.getElementById('view-tasks');
   const toast = (msg, kind) => { if (window.showToast) window.showToast(kind || 'success', msg); };
   const store = {
     get(k, d) { try { const v = window.localStorage && window.localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (_) { return d; } },
@@ -110,8 +110,9 @@
     return 'clean';
   }
 
-  // isTodo: a card that belongs to no program (a plain to-do), not an engagement.
+  // isTodo: a plain task, a card that belongs to no program.
   const isTodo = (row) => !!(row && row.card && row.card.kind === 'task');
+  const kindOf = (row) => (isTodo(row) ? 'task' : 'engagement');
 
   // testedCounts reads a row's coverage: done (clean or finding), open (in
   // progress or to retry), blocked and won't-do tests.
@@ -168,10 +169,10 @@
   }
 
   function filterRows(rows, f) {
-    const o = { q: '', platform: 'all', status: 'open', needs: false, todos: false, ...(f || {}) };
+    const o = { q: '', platform: 'all', status: 'open', needs: false, kind: 'all', ...(f || {}) };
     const needle = String(o.q || '').trim().toLowerCase();
     return (rows || []).filter((r) => {
-      if (isTodo(r) !== !!o.todos) return false;
+      if (o.kind !== 'all' && kindOf(r) !== o.kind) return false;
       const st = statusOf(r);
       if (o.status === 'open' && st === 'done') return false;
       if (o.status !== 'open' && o.status !== 'all' && st !== o.status) return false;
@@ -191,6 +192,7 @@
     const c = r.card || {};
     switch (key) {
       case 'name': return String(r.name || r.program || '').toLowerCase();
+      case 'kind': return kindOf(r);
       case 'platform': return String(PLATFORMS[r.platform] || r.platform || '').toLowerCase();
       case 'status': return STATUS_RANK[statusOf(r)] ?? 9;
       case 'priority': return PRIORITY_RANK[c.priority || 'normal'] ?? 9;
@@ -216,14 +218,13 @@
     });
   }
 
-  // groupRows splits rows by platform or status, in a fixed order.
+  // groupRows splits rows by type, platform or status, in a fixed order.
   function groupRows(rows, by) {
     if (!by) return [{ key: '', label: '', rows }];
-    const order = by === 'status' ? Object.keys(STATUSES) : Array.from(new Set(rows.map((r) => r.platform || ''))).sort((a, b) => String(PLATFORMS[a] || a).localeCompare(String(PLATFORMS[b] || b)));
-    const groups = order.map((k) => ({
-      key: k, label: by === 'status' ? STATUSES[k] : (PLATFORMS[k] || k || 'No platform'),
-      rows: rows.filter((r) => (by === 'status' ? statusOf(r) : (r.platform || '')) === k),
-    }));
+    const fixed = { status: STATUSES, kind: { engagement: 'Engagements', task: 'Tasks' } }[by];
+    const of = by === 'status' ? statusOf : by === 'kind' ? kindOf : (r) => r.platform || '';
+    const order = fixed ? Object.keys(fixed) : Array.from(new Set(rows.map(of))).sort((a, b) => String(PLATFORMS[a] || a).localeCompare(String(PLATFORMS[b] || b)));
+    const groups = order.map((k) => ({ key: k, label: fixed ? fixed[k] : (PLATFORMS[k] || k || 'No platform'), rows: rows.filter((r) => of(r) === k) }));
     return by === 'status' ? groups : groups.filter((g) => g.rows.length);
   }
 
@@ -294,17 +295,17 @@
     const ref = row.card ? row.card.id : row.key;
     const where = [PLATFORMS[row.platform] || row.platform, row.program].filter(Boolean).join(' ');
     const lines = isTodo(row) ? [
-      `Work the AutoAR to-do "${row.name}". Id: ${ref}`,
-      `1. Read it over the AutoAR MCP: engagements action=get id=${ref} (steps, notes, findings).`,
-      `2. Tick steps with engagements action=check id=${ref} item=<number>, and log progress with engagements action=note id=${ref}.`,
+      `Work the AutoAR task "${row.name}". Id: ${ref}`,
+      `1. Read it over the AutoAR MCP: tasks action=get id=${ref} (steps, notes, findings).`,
+      `2. Tick steps with tasks action=check id=${ref} item=<number>, log progress with tasks action=note id=${ref}, and set status=done with tasks action=update when it is finished.`,
     ] : [
       `Continue the AutoAR engagement "${row.name}"${where ? ` (${where})` : ''}. Engagement id: ${ref}`,
-      `1. Read it over the AutoAR MCP: engagements action=get id=${ref} (details, facts, observations, notes, the steps, and the tests still open: retry, blocked, in progress, and the live hosts nobody tested).`,
-      `2. Work the open steps and the open tests first. Record every test with engagements action=record id=${ref}: partial when you start, then clean, finding or blocked. A blocked test needs a reason (account, second-account, mfa, waf, captcha, payment, operator, tool, other) and the rest in detail.`,
-      `3. Write down what you learn: engagements action=observe id=${ref} for what you noticed and have not proven, action=fact id=${ref} for what a request proved.`,
-      `4. Tick steps with engagements action=check id=${ref} item=<number>, add the steps you plan with action=add_step, log progress with action=note, and link the findings you file with action=link.`,
+      `1. Read it over the AutoAR MCP: tasks action=get id=${ref} (details, facts, observations, notes, the steps, and the tests still open: retry, blocked, in progress, and the live hosts nobody tested).`,
+      `2. Work the open steps and the open tests first. Record every test with tasks action=record id=${ref}: partial when you start, then clean, finding or blocked. A blocked test needs a reason (account, second-account, mfa, waf, captcha, payment, operator, tool, other) and the rest in detail.`,
+      `3. Write down what you learn: tasks action=observe id=${ref} for what you noticed and have not proven, action=fact id=${ref} for what a request proved.`,
+      `4. Tick steps with tasks action=check id=${ref} item=<number>, add the steps you plan with action=add_step, log progress with action=note, and link the findings you file with action=link.`,
     ];
-    if (origin) lines.push(`Dashboard: ${origin}/engagements?e=${encodeURIComponent(ref)}`);
+    if (origin) lines.push(`Dashboard: ${origin}/tasks?e=${encodeURIComponent(ref)}`);
     return lines.join('\n');
   }
 
@@ -315,10 +316,19 @@
   }
   const agoISO = (iso) => (iso ? (typeof window.timeAgo === 'function' ? window.timeAgo(iso) : String(iso).slice(0, 10)) : '');
 
-  const possibleCols = () => (state.todos ? COLUMNS.filter((c) => TODO_COLUMNS.includes(c.key)) : COLUMNS);
   function visibleCols() {
     const on = state.cols || COLUMNS.filter((c) => !c.hidden).map((c) => c.key);
-    return possibleCols().filter((c) => on.includes(c.key));
+    return COLUMNS.filter((c) => on.includes(c.key));
+  }
+
+  // dueHTML is the due date beside a name: red once it has passed.
+  function dueHTML(r) {
+    const due = r.card && r.card.due_date;
+    if (!due || statusOf(r) === 'done') return '';
+    const late = due < new Date().toISOString().slice(0, 10);
+    const day = new Date(`${due}T00:00:00Z`);
+    const text = Number.isNaN(day.getTime()) ? due : day.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    return `<span class="eg-due${late ? ' late' : ''}" title="${late ? 'Was due' : 'Due'} ${esc(due)}">${esc(text)}</span>`;
   }
 
   // ── rendering: pieces ───────────────────────────────────────────────────
@@ -346,14 +356,13 @@
       <select data-eg-field="priority" data-key="${esc(r.key)}">${opts(PRIORITIES, p)}</select></label>`;
   }
 
-  function testsWords(r) {
+  // testsHTML is a row's tests in numbers: a dot per result, named on hover.
+  function testsHTML(r) {
     const t = testedCounts(r);
-    if (!t.total) return '<span class="eg-dim">Not tested</span>';
-    const part = (cls, n, word, title) => (n ? `<span class="eg-tw" title="${esc(title)}"><span class="eg-dot cv-r-${cls}" aria-hidden="true"></span>${n} ${word}</span>` : '');
-    return part('clean', t.done, 'done', 'clean or finding')
-      + part('partial', t.open, 'open', 'in progress or to retry')
-      + part('blocked', t.blocked, 'blocked', 'waiting on something: see Blocked on')
-      + (!t.done && !t.open && !t.blocked ? part('skipped', t.skipped, "won't do", "you decided not to test these") : '');
+    if (!t.total) return '<span class="eg-dim">—</span>';
+    const part = (cls, n, title) => (n ? `<span class="eg-tw" title="${n} ${esc(title)}"><span class="eg-dot cv-r-${cls}" aria-hidden="true"></span>${n}<span class="cv-sr"> ${esc(title)}</span></span>` : '');
+    return part('clean', t.done, 'done (clean or finding)') + part('partial', t.open, 'open (in progress or to retry)') + part('blocked', t.blocked, 'blocked')
+      + (!t.done && !t.open && !t.blocked ? part('skipped', t.skipped, 'you decided not to test') : '');
   }
 
   function blockedChips(r, max) {
@@ -364,20 +373,28 @@
     return shown + (rest > 0 ? `<span class="eg-dim eg-more-n">+${rest}</span>` : '');
   }
 
+  // A task names a platform only when it was given one.
+  function platformChip(r) {
+    if (isTodo(r) && (!r.card.platform || r.card.platform === 'other')) return '<span class="eg-dim">—</span>';
+    const p = isTodo(r) ? r.card.platform : r.platform;
+    return `<span class="eg-pchip" data-p="${esc(p)}">${esc(PLATFORMS[p] || p || '—')}</span>`;
+  }
+
   function cellHTML(r, col) {
     const c = r.card || {};
     switch (col.key) {
-      case 'platform': return `<span class="eg-pchip" data-p="${esc(r.platform)}">${esc(PLATFORMS[r.platform] || r.platform || '—')}</span>`;
+      case 'kind': return `<span class="eg-kind" data-k="${kindOf(r)}">${esc(KINDS[kindOf(r)])}</span>`;
+      case 'platform': return platformChip(r);
       case 'status': return statusSelect(r);
       case 'priority': return prioritySelect(r);
       case 'progress': {
         const ck = checklistCounts(r.card);
         return ck.total ? `${bar(ck.done, ck.total)}<span class="eg-num">${ck.done}/${ck.total}</span>` : '<span class="eg-dim">—</span>';
       }
-      case 'tests': return testsWords(r);
-      case 'blocked': return blockedChips(r, 2);
-      case 'accounts': return r.accounts ? `<span class="eg-acc">${icon('user', 12)}${r.accounts}</span>` : '<span class="eg-dim">none</span>';
-      case 'findings': { const n = findingsCount(r.card); return n ? `<span class="eg-fxn">${n}</span>` : '<span class="eg-dim">0</span>'; }
+      case 'tests': return testsHTML(r);
+      case 'blocked': return blockedChips(r, 1);
+      case 'accounts': return r.accounts ? `<span class="eg-acc">${icon('user', 12)}${r.accounts}</span>` : '<span class="eg-dim">—</span>';
+      case 'findings': { const n = findingsCount(r.card); return n ? `<span class="eg-fxn">${n}</span>` : '<span class="eg-dim">—</span>'; }
       case 'due': return dateInput(r, 'due_date', c.due_date, 'Due date');
       case 'hosts': return r.hosts ? `<span class="eg-num">${r.hosts}</span>` : '<span class="eg-dim">—</span>';
       case 'tags': return (c.tags || []).length ? (c.tags || []).map((t) => `<span class="eg-tag">${esc(t)}</span>`).join('') : '<span class="eg-dim">—</span>';
@@ -391,7 +408,7 @@
     return `<tr class="eg-tr${open ? ' open' : ''}" data-key="${esc(r.key)}">
       <th scope="row" class="eg-td eg-namecell">
         <button type="button" class="eg-open" data-eg="open" data-key="${esc(r.key)}" aria-haspopup="dialog">
-          <span class="eg-title">${esc(r.name || r.program || r.key)}</span>${r.program && r.program !== r.name ? `<span class="eg-handle">${esc(r.program)}</span>` : ''}
+          <span class="eg-title">${esc(r.name || r.program || r.key)}</span>${r.program && r.program !== r.name ? `<span class="eg-handle">${esc(r.program)}</span>` : ''}${dueHTML(r)}
           <span class="eg-openhint" aria-hidden="true">${icon('panel', 12)} Open</span>
         </button></th>
       ${visibleCols().map((col) => `<td class="eg-td eg-c-${col.key}">${cellHTML(r, col)}</td>`).join('')}
@@ -408,9 +425,17 @@
     const groups = groupRows(rows, state.group);
     const body = groups.map((g) => (g.label ? `<tr class="eg-grp"><th colspan="${cols.length + 1}" scope="rowgroup"><span>${esc(g.label)}</span><span class="eg-grp-n">${g.rows.length}</span></th></tr>` : '')
       + g.rows.map(rowHTML).join('')).join('');
+    const add = canQuickAdd() ? `<tr class="eg-newrow"><td colspan="${cols.length + 1}">${quickAddHTML('')}</td></tr>` : '';
     return `<div class="eg-scroll"><table class="eg-tbl" style="min-width:${width}px">
       <colgroup><col style="width:${NAME_WIDTH}px">${cols.map((c) => `<col style="width:${c.width}px">`).join('')}</colgroup>
-      <thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols.length + 1}" class="eg-dim eg-pad">Nothing matches these filters.</td></tr>`}</tbody></table></div>`;
+      <thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols.length + 1}" class="eg-dim eg-pad">Nothing matches these filters.</td></tr>`}${add}</tbody></table></div>`;
+  }
+
+  // quickAddHTML adds a plain task from its name alone. A view that would not
+  // show the new task has none.
+  const canQuickAdd = () => state.kind !== 'engagement' && !state.needs && state.platform === 'all' && !state.q;
+  function quickAddHTML(status) {
+    return `<form class="eg-quick" data-eg-form="quick" data-status="${esc(status)}">${icon('plus', 13)}<input name="name" maxlength="120" placeholder="Add a task" aria-label="${esc(status ? `Add a task to ${STATUSES[status]}` : 'Add a task: type a name and press Enter')}" autocomplete="off"></form>`;
   }
 
   function boardCardHTML(r) {
@@ -419,9 +444,9 @@
     return `<li class="eg-bcard" draggable="true" data-key="${esc(r.key)}">
       <button type="button" class="eg-bcard-open" data-eg="open" data-key="${esc(r.key)}" aria-haspopup="dialog">
         <span class="eg-title">${esc(r.name || r.program || r.key)}</span>
-        <span class="eg-bmeta"><span class="eg-pchip" data-p="${esc(r.platform)}">${esc(PLATFORMS[r.platform] || r.platform || '—')}</span>${fx ? `<span class="eg-fxn" title="findings">${fx}</span>` : ''}</span>
+        <span class="eg-bmeta"><span class="eg-kind" data-k="${kindOf(r)}">${esc(KINDS[kindOf(r)])}</span>${isTodo(r) ? '' : platformChip(r)}${dueHTML(r)}${fx ? `<span class="eg-fxn" title="findings">${fx}</span>` : ''}</span>
         ${ck.total ? `<span class="eg-bline">${bar(ck.done, ck.total)}<span class="eg-num">${ck.done}/${ck.total} steps</span></span>` : ''}
-        <span class="eg-bline eg-tests">${testsWords(r)}</span>
+        ${testedCounts(r).total ? `<span class="eg-bline eg-tests">${testsHTML(r)}</span>` : ''}
         ${testedCounts(r).blocked ? `<span class="eg-bline">${blockedChips(r, 3)}</span>` : ''}
       </button></li>`;
   }
@@ -429,18 +454,18 @@
   function boardHTML(rows) {
     return `<div class="eg-board">${groupRows(rows, 'status').map((g) => `<section class="eg-bcol" data-drop="${esc(g.key)}" aria-label="${esc(g.label)}">
       <header><span class="eg-schip" data-s="${esc(g.key)}">${esc(g.label)}</span><span class="eg-grp-n">${g.rows.length}</span></header>
-      <ul>${g.rows.map(boardCardHTML).join('') || '<li class="eg-dim eg-bempty">Drop an engagement here</li>'}</ul></section>`).join('')}</div>`;
+      <ul>${g.rows.map(boardCardHTML).join('') || '<li class="eg-dim eg-bempty">Drop a card here</li>'}</ul>${canQuickAdd() ? quickAddHTML(g.key) : ''}</section>`).join('')}</div>`;
   }
 
   function viewsHTML() {
     const tab = (v, custom) => `<span class="eg-vtab-wrap"><button type="button" role="tab" class="eg-vtab${state.view === v.id ? ' on' : ''}" aria-selected="${state.view === v.id}" data-eg="view" data-v="${esc(v.id)}">
       ${icon(v.layout === 'board' ? 'board' : 'table', 13)}${esc(v.name)}</button>${custom ? `<button type="button" class="eg-vdel" data-eg="del-view" data-v="${esc(v.id)}" aria-label="Delete the view ${esc(v.name)}" title="Delete this view">${icon('close', 11)}</button>` : ''}</span>`;
-    return `<div class="eg-views" role="tablist" aria-label="Views">${VIEWS.filter((v) => !v.todos || state.rows.some(isTodo)).map((v) => tab(v, false)).join('')}${state.saved.map((v) => tab(v, true)).join('')}
+    return `<div class="eg-views" role="tablist" aria-label="Views">${VIEWS.map((v) => tab(v, false)).join('')}${state.saved.map((v) => tab(v, true)).join('')}
       <button type="button" class="eg-vadd" data-eg="save-view" title="Save the current filters, sort and grouping as a view">${icon('plus', 13)} Save view</button></div>`;
   }
 
   function toolbarHTML(rows) {
-    const all = state.rows.filter((r) => isTodo(r) === state.todos);
+    const all = state.rows.filter((r) => state.kind === 'all' || kindOf(r) === state.kind);
     const plats = Array.from(new Set(all.map((r) => r.platform).filter(Boolean))).sort();
     const counts = { open: 0, all: all.length };
     for (const r of all) { const s = statusOf(r); counts[s] = (counts[s] || 0) + 1; if (s !== 'done') counts.open++; }
@@ -448,23 +473,23 @@
       .map(([k, l]) => `<option value="${k}"${state.status === k ? ' selected' : ''}>${esc(l)} (${counts[k] || 0})</option>`).join('');
     const colMenu = state.menu === 'cols' ? `<div class="eg-menu" role="menu" aria-label="Properties">
         <div class="eg-menu-title">Properties</div>
-        ${possibleCols().map((c) => `<label class="eg-menu-item"><input type="checkbox" data-eg-col="${c.key}"${visibleCols().some((v) => v.key === c.key) ? ' checked' : ''}> ${esc(c.label)}</label>`).join('')}
+        ${COLUMNS.map((c) => `<label class="eg-menu-item"><input type="checkbox" data-eg-col="${c.key}"${visibleCols().some((v) => v.key === c.key) ? ' checked' : ''}> ${esc(c.label)}</label>`).join('')}
         <button type="button" class="eg-menu-reset" data-eg="cols-reset">Reset columns</button></div>` : '';
     return `<div class="eg-toolbar">
       <input id="eg-q" type="search" placeholder="Search" value="${esc(state.q)}" aria-label="Search">
-      ${state.todos ? '' : `<select id="eg-platform" aria-label="Platform"><option value="all">All platforms</option>${plats.map((p) => `<option value="${esc(p)}"${state.platform === p ? ' selected' : ''}>${esc(PLATFORMS[p] || p)}</option>`).join('')}</select>`}
+      <select id="eg-kind" aria-label="Type"><option value="all">Tasks and engagements</option><option value="task"${state.kind === 'task' ? ' selected' : ''}>Tasks</option><option value="engagement"${state.kind === 'engagement' ? ' selected' : ''}>Engagements</option></select>
+      ${state.kind === 'task' ? '' : `<select id="eg-platform" aria-label="Platform"><option value="all">All platforms</option>${plats.map((p) => `<option value="${esc(p)}"${state.platform === p ? ' selected' : ''}>${esc(PLATFORMS[p] || p)}</option>`).join('')}</select>`}
       <select id="eg-status" aria-label="Status">${stOpts}</select>
-      ${state.layout === 'table' && !state.todos ? `<select id="eg-group" aria-label="Group by"><option value="">No grouping</option><option value="platform"${state.group === 'platform' ? ' selected' : ''}>Group by platform</option><option value="status"${state.group === 'status' ? ' selected' : ''}>Group by status</option></select>` : ''}
-      ${state.todos ? '' : `<label class="eg-needs"><input type="checkbox" id="eg-needs"${state.needs ? ' checked' : ''}> Blocked only</label>`}
+      ${state.layout === 'table' ? `<select id="eg-group" aria-label="Group by"><option value="">No grouping</option><option value="kind"${state.group === 'kind' ? ' selected' : ''}>Group by type</option><option value="platform"${state.group === 'platform' ? ' selected' : ''}>Group by platform</option><option value="status"${state.group === 'status' ? ' selected' : ''}>Group by status</option></select>` : ''}
+      ${state.kind === 'task' ? '' : `<label class="eg-needs"><input type="checkbox" id="eg-needs"${state.needs ? ' checked' : ''}> Blocked only</label>`}
       <span class="eg-count">${rows.length} of ${all.length}</span>
       <span class="eg-spacer"></span>
       ${state.layout === 'table' ? `<span class="eg-menu-wrap"><button type="button" class="btn btn-ghost btn-sm" data-eg="menu-cols" aria-expanded="${state.menu === 'cols'}">${icon('sliders', 13)} Properties</button>${colMenu}</span>` : ''}
       <label class="cv-live"><input type="checkbox" id="eg-live"${state.live ? ' checked' : ''}> Live</label>
-      <button type="button" class="btn btn-ghost btn-sm" data-eg="refresh">Refresh</button>
     </div>`;
   }
 
-  // ── rendering: the opened engagement (side panel) ───────────────────────
+  // ── rendering: the opened row, as a page ────────────────────────────────
 
   // fullCard is the row's whole card once its row was opened and it loaded.
   function fullCard(r) { return r.card ? state.cards[r.card.id] || null : null; }
@@ -474,12 +499,9 @@
     return err ? `<div class="cv-error">${esc(err)}</div>` : `<div class="eg-dim eg-pad">Loading ${esc(what)}…</div>`;
   }
 
-  function section(r, key, title, meta, inner) {
-    const id = `${r.key}:${key}`;
-    const open = state.sections.has(id);
-    return `<details class="eg-sec" data-sec="${esc(id)}"${open ? ' open' : ''}>
-      <summary><span class="eg-sec-caret" aria-hidden="true">▸</span><span class="eg-sec-title">${esc(title)}</span>${meta ? `<span class="eg-sec-meta">${meta}</span>` : ''}</summary>
-      <div class="eg-sec-body">${open ? inner() : ''}</div></details>`;
+  // block is a titled part of the page.
+  function block(title, meta, inner, cls) {
+    return `<section class="eg-block${cls ? ` ${cls}` : ''}"><h3>${esc(title)}${meta ? `<span class="eg-block-meta">${meta}</span>` : ''}</h3>${inner}</section>`;
   }
 
   // dateInput stays blank until it is used while it has no date: Safari shows today's
@@ -492,24 +514,27 @@
     return `<div class="eg-prop"><div class="eg-prop-k">${esc(label)}</div><div class="eg-prop-v">${value}</div></div>`;
   }
 
+  // propsHTML is the fields at the side of the page.
   function propsHTML(r) {
     const c = fullCard(r) || r.card || null;
     const url = (c && c.program_url) || '';
     const field = (name, value, placeholder, label, extra) => `<input class="eg-cellin" data-eg-field="${name}" data-key="${esc(r.key)}" value="${esc(value)}" placeholder="${placeholder}" aria-label="${label}"${extra || ''}>`;
+    const pick = (name, map, cur, label) => `<select class="eg-cellin eg-psel" data-eg-field="${name}" data-key="${esc(r.key)}" aria-label="${label}">${opts(map, cur)}</select>`;
     const engagement = isTodo(r) ? '' : `
       ${prop('Platform', c
-        ? `<select class="eg-cellin eg-psel" data-eg-field="platform" data-key="${esc(r.key)}" aria-label="Platform">${opts(Object.fromEntries([...new Set([...CARD_PLATFORMS, r.platform || 'other'])].map((k) => [k, PLATFORMS[k] || k])), r.platform || 'other')}</select>`
-        : `<span class="eg-pchip" data-p="${esc(r.platform)}">${esc(PLATFORMS[r.platform] || r.platform || '—')}</span>`)}
-      ${prop('Program', `${r.program ? `<code>${esc(r.program)}</code> ` : ''}${c ? field('program_url', url, 'https://hackerone.com/program', 'Program page address', ' type="url" maxlength="500"') : ''}${url ? `<a class="tk-note-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open the program page" aria-label="Open the program page">${icon('external', 12)}</a>` : ''}`)}`;
-    return `<div class="eg-props">
+        ? pick('platform', Object.fromEntries([...new Set([...CARD_PLATFORMS, r.platform || 'other'])].map((k) => [k, PLATFORMS[k] || k])), r.platform || 'other', 'Platform')
+        : platformChip(r))}
+      ${c ? prop('Program', `${field('program_url', url, 'Program page', 'Program page address', ' type="url" maxlength="500"')}${url ? `<a class="tk-note-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open the program page" aria-label="Open the program page">${icon('external', 12)}</a>` : ''}`) : ''}`;
+    return `<aside class="eg-props" aria-label="Details">
       ${prop('Status', statusSelect(r))}
-      ${prop('Priority', prioritySelect(r))}${engagement}
+      ${prop('Priority', prioritySelect(r))}
+      ${c ? prop('Type', pick('kind', KINDS, kindOf(r), 'Type')) : ''}${engagement}
       ${prop('Due', dateInput(r, 'due_date', c && c.due_date, 'Due date'))}
       ${prop('Started', dateInput(r, 'start_date', c && c.start_date, 'Start date'))}
-      ${prop('Tags', field('tags', ((c && c.tags) || []).join(', '), 'Empty', 'Tags, comma separated'))}
-      ${isTodo(r) ? '' : prop('Test accounts', r.accounts ? `${r.accounts} saved <button type="button" class="eg-link" data-eg="accounts">Open</button>` : '<span class="eg-dim">None saved. Agents save the ones they make with test_accounts.</span>')}
-      ${prop(isTodo(r) ? 'Id' : 'Engagement id', `<code class="eg-id">${esc(c ? c.id : r.key)}</code>`)}
-    </div>`;
+      ${prop('Tags', field('tags', ((c && c.tags) || []).join(', '), 'Add tags', 'Tags, comma separated'))}
+      ${isTodo(r) ? '' : prop('Test accounts', `<button type="button" class="eg-link" data-eg="accounts">${r.accounts ? `${r.accounts} saved` : 'None yet'}</button>`)}
+      ${prop('Id', `<button type="button" class="eg-id" data-eg="copy-id" data-ref="${esc(refOf(r))}" title="Copy the id">${esc(refOf(r))}</button>`)}
+    </aside>`;
   }
 
   // factsOf is a row's observations and facts, null until they are loaded.
@@ -520,8 +545,8 @@
     const all = factsOf(r);
     const fact = kind === 'fact';
     const add = `<form class="eg-add" data-eg-form="fact" data-kind="${kind}" data-key="${esc(r.key)}">
-        <input name="text" maxlength="2000" placeholder="${fact ? 'Something a request proved, e.g. a member token gets 200 on GET /admin/export' : 'Something you noticed, e.g. the export takes a raw account id'}" aria-label="${fact ? 'New fact' : 'New observation'}">
-        <input name="host" class="eg-add-host" maxlength="253" placeholder="host (optional)" aria-label="Host">
+        <input name="text" maxlength="2000" placeholder="${fact ? 'What a request proved' : 'What you noticed'}" aria-label="${fact ? 'New fact' : 'New observation'}">
+        <input name="host" class="eg-add-host" maxlength="253" placeholder="Host" aria-label="Host (optional)">
         <button type="submit" class="btn btn-ghost btn-sm">${icon('plus', 12)} Add</button></form>`;
     if (!all) return state.factsErr[r.key] ? `<div class="cv-error">${esc(state.factsErr[r.key])}</div>` : '<div class="eg-dim eg-pad">Loading…</div>';
     const list = all.filter((f) => f.kind === kind);
@@ -537,41 +562,54 @@
     return `${add}${lines ? `<ul class="eg-notes">${lines}</ul>` : `<div class="eg-dim eg-pad">${fact ? 'No facts yet.' : 'No observations yet.'}</div>`}${list.length > LIST_ROWS ? `<div class="eg-dim eg-pad">and ${list.length - LIST_ROWS} older</div>` : ''}`;
   }
 
-  // needsHTML is what is waiting on you: the blocked tests by what they wait on.
+  // needsHTML is what waits on you: the first blocked tests, by what they wait on.
   function needsHTML(r, map) {
-    const list = blockedOf(r);
-    if (!list.length) return '';
-    let detail = '';
+    const total = blockedOf(r).reduce((a, b) => a + b.n, 0);
+    if (!total) return '';
+    let list;
     if (map) {
-      const cells = cellsOf(map).filter((x) => x.result === 'blocked');
-      const by = new Map();
-      for (const x of cells) { const k = x.reason || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(x); }
-      detail = [...by.entries()].sort((a, b) => b[1].length - a[1].length).map(([k, xs]) => `<div class="eg-need">
-          <div class="eg-need-head"><span class="eg-why" data-why="${esc(k)}">${esc(REASONS[k] || k)}</span><span class="eg-dim">${xs.length} test${xs.length === 1 ? '' : 's'}</span></div>
-          <ul class="eg-need-list">${xs.slice(0, 30).map((x) => `<li><span class="eg-need-what"><strong>${esc(x.class)}</strong> <span class="eg-dim">on</span> <span class="eg-host">${esc(x.host)}</span>${x.area ? ` <code class="cv-area">${esc(x.area)}</code>` : ''}${x.detail ? `<span class="eg-need-detail">${esc(x.detail)}</span>` : ''}</span>
-            <span class="eg-need-acts"><button type="button" class="btn btn-primary btn-sm" data-eg="resolve" data-id="${esc(String(x.id))}" title="You fixed what blocked it: the agents test it again">Cleared it</button>
-            <button type="button" class="btn btn-ghost btn-sm" data-eg="skip" data-id="${esc(String(x.id))}" title="Don't test this: the agents leave it alone">Won't do</button></span></li>`).join('')}
-            ${xs.length > 30 ? `<li class="eg-dim">and ${xs.length - 30} more</li>` : ''}</ul></div>`).join('');
-    } else {
-      detail = state.mapErr[r.key] ? `<div class="cv-error">${esc(state.mapErr[r.key])}</div>` : '<div class="eg-dim eg-pad">Loading the blocked tests…</div>';
-    }
-    const total = list.reduce((a, b) => a + b.n, 0);
-    return `<div class="eg-needs-box">${section(r, 'needs', `Needs you: ${total} blocked test${total === 1 ? '' : 's'}`, blockedChips(r, 4), () => detail)}</div>`;
+      const order = blockedOf(r).map((b) => b.reason);
+      const cells = cellsOf(map).filter((x) => x.result === 'blocked').sort((a, b) => order.indexOf(a.reason || '') - order.indexOf(b.reason || ''));
+      list = `<ul class="eg-need-list">${cells.slice(0, NEEDS_SHOWN).map((x) => `<li>
+          <div class="eg-need-what"><span class="eg-why" data-why="${esc(x.reason || '')}">${esc(REASONS[x.reason || ''] || x.reason)}</span>
+            <div>${testName(x)}</div>${x.detail ? `<div class="eg-need-detail">${esc(x.detail)}</div>` : ''}</div>
+          <div class="eg-need-acts">${testActs(x, 'btn btn-ghost btn-sm')}</div></li>`).join('')}</ul>
+        ${cells.length > NEEDS_SHOWN ? `<button type="button" class="eg-link" data-eg="all-blocked" data-key="${esc(r.key)}">Show all ${cells.length}</button>` : ''}`;
+    } else list = state.mapErr[r.key] ? `<div class="cv-error">${esc(state.mapErr[r.key])}</div>` : '<div class="eg-dim eg-pad">Loading the blocked tests…</div>';
+    return block('Needs you', `${total} blocked test${total === 1 ? '' : 's'}`, list, 'eg-needs-box');
   }
 
-  function stepRowHTML(c, it) {
+  // A step is one line: what is set on it stays in sight, the rest shows when
+  // the line is pointed at or has the focus.
+  function stepHTML(c, it) {
     const st = it.done ? 'done' : (it.status || 'todo');
     const fx = (it.finding_ids || []).length;
-    return `<tr class="eg-step${it.done ? ' done' : ''}" draggable="true" data-item="${esc(it.id)}" data-id="${esc(c.id)}">
-      <td class="eg-st-grip"><span class="eg-grip" title="Drag to reorder" aria-hidden="true">${icon('grip', 12)}</span><input type="checkbox" data-eg="tick" data-id="${esc(c.id)}" data-item="${esc(it.id)}"${it.done ? ' checked' : ''} aria-label="Done"></td>
-      <td><textarea class="eg-cellin eg-step-text" rows="1" data-step-field="text" data-id="${esc(c.id)}" data-item="${esc(it.id)}" maxlength="300" aria-label="Step">${esc(it.text)}</textarea></td>
-      <td><label class="eg-schip eg-sstep" data-s="${esc(st)}"><span class="cv-sr">Step status</span><select data-step-field="status" data-id="${esc(c.id)}" data-item="${esc(it.id)}">${opts(STEP_STATUSES, st)}</select></label></td>
-      <td><label class="eg-pri" data-p="${esc(it.priority || '')}"><span class="cv-sr">Step priority</span><select data-step-field="priority" data-id="${esc(c.id)}" data-item="${esc(it.id)}">${opts(PRIORITIES, it.priority || '', '—')}</select></label></td>
-      <td><input class="eg-cellin" data-step-field="who" data-id="${esc(c.id)}" data-item="${esc(it.id)}" value="${esc(it.who || '')}" placeholder="—" maxlength="60" aria-label="Who works it"></td>
-      <td><div class="tk-stepnote"><input class="eg-cellin" data-step-field="note" data-id="${esc(c.id)}" data-item="${esc(it.id)}" value="${esc(it.note || '')}" title="${esc(it.note || '')}" placeholder="—" maxlength="300" aria-label="Note">${noteLink(it.note) ? `<a class="tk-note-link" href="${esc(noteLink(it.note))}" target="_blank" rel="noopener noreferrer" title="Open the link in this note" aria-label="Open the link in this note">${icon('external', 12)}</a>` : ''}</div></td>
-      <td><button type="button" class="eg-link" data-eg="step-findings" data-id="${esc(c.id)}" data-item="${esc(it.id)}" data-ids="${esc((it.finding_ids || []).join(', '))}" title="Link findings to this step">${fx ? `<span class="eg-fxn">${fx}</span>` : '<span class="eg-dim">+</span>'}</button></td>
-      <td><button type="button" class="eg-x" data-eg="del-step" data-id="${esc(c.id)}" data-item="${esc(it.id)}" aria-label="Remove this step" title="Remove this step">${icon('close', 12)}</button></td>
-    </tr>`;
+    const at = `data-id="${esc(c.id)}" data-item="${esc(it.id)}"`;
+    const quiet = (on) => (on ? ' eg-quiet' : '');
+    const url = noteLink(it.note);
+    const note = it.note || state.noteFor === it.id ? `<div class="tk-stepnote"><input class="eg-cellin" data-step-field="note" ${at} value="${esc(it.note || '')}" title="${esc(it.note || '')}" placeholder="Note" maxlength="300" aria-label="Note">${url ? `<a class="tk-note-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open the link in this note" aria-label="Open the link in this note">${icon('external', 12)}</a>` : ''}</div>` : '';
+    return `<li class="eg-step${it.done ? ' done' : ''}" draggable="true" ${at}>
+      <span class="eg-grip" title="Drag to reorder" aria-hidden="true">${icon('grip', 12)}</span>
+      <input type="checkbox" data-eg="tick" ${at}${it.done ? ' checked' : ''} aria-label="Done">
+      <div class="eg-step-main"><textarea class="eg-cellin eg-step-text" rows="1" data-step-field="text" ${at} maxlength="300" aria-label="Step">${esc(it.text)}</textarea>${note}</div>
+      <div class="eg-step-side">
+        ${note ? '' : `<button type="button" class="eg-x eg-quiet" data-eg="step-note" ${at} aria-label="Add a note" title="Add a note">${icon('comment', 13)}</button>`}
+        <input class="eg-cellin eg-step-who${quiet(!it.who)}" data-step-field="who" ${at} value="${esc(it.who || '')}" placeholder="Who" maxlength="60" aria-label="Who works it">
+        <button type="button" class="eg-link${quiet(!fx)}" data-eg="step-findings" ${at} data-ids="${esc((it.finding_ids || []).join(', '))}" title="Link findings to this step">${fx ? `<span class="eg-fxn">${fx}</span>` : 'Findings'}</button>
+        <label class="eg-pri${quiet(!it.priority)}" data-p="${esc(it.priority || '')}"><span class="cv-sr">Step priority</span><select data-step-field="priority" ${at}>${opts(PRIORITIES, it.priority || '', 'Priority')}</select></label>
+        <label class="eg-schip eg-sstep${quiet(st === 'todo' || st === 'done')}" data-s="${esc(st)}"><span class="cv-sr">Step status</span><select data-step-field="status" ${at}>${opts(STEP_STATUSES, st)}</select></label>
+        <button type="button" class="eg-x eg-quiet" data-eg="del-step" ${at} aria-label="Remove this step" title="Remove this step">${icon('close', 12)}</button>
+      </div></li>`;
+  }
+
+  // stepsHTML is the checklist, with a line to add a step.
+  function stepsHTML(r) {
+    const full = fullCard(r);
+    if (r.card && !full) return block('Steps', '', cardPendingHTML(r, 'the steps'));
+    const items = (full && full.checklist) || [];
+    const ck = checklistCounts(full);
+    return block('Steps', ck.total ? `${bar(ck.done, ck.total)} ${ck.done} of ${ck.total}` : '', `${items.length ? `<ul class="eg-steps">${items.map((it) => stepHTML(full, it)).join('')}</ul>` : ''}
+      <form class="eg-quick" data-eg-form="step" data-key="${esc(r.key)}">${icon('plus', 13)}<input name="text" placeholder="Add a step" maxlength="300" aria-label="Add a step: type it and press Enter" autocomplete="off"></form>`);
   }
 
   const TEST_FILTERS = { open: 'Open', blocked: 'Blocked', done: 'Done', skipped: "Won't do", all: 'All' };
@@ -585,63 +623,42 @@
     }
   }
 
+  const testName = (x) => `<strong>${esc(x.class)}</strong> <span class="eg-dim">on</span> <span class="eg-host">${esc(x.host)}</span>${x.area ? ` <code class="cv-area">${esc(x.area)}</code>` : ''}`;
+  function testActs(x, cls) {
+    if (x.result !== 'blocked' && x.result !== 'retry' && x.result !== 'partial') return '';
+    return `${x.result === 'blocked' ? `<button type="button" class="${cls}" data-eg="resolve" data-id="${esc(String(x.id))}" title="You fixed what blocked it: the agents test it again">Cleared it</button>` : ''}
+      <button type="button" class="${cls}" data-eg="skip" data-id="${esc(String(x.id))}" title="Don't test this: the agents leave it alone">Won't do</button>`;
+  }
+
   function testRowHTML(x) {
     const who = [x.agent, x.source].filter(Boolean).join(' via ');
     const detail = String(x.detail || '');
     const long = detail.length > DETAIL_CLAMP;
     const opened = state.more.has(String(x.id));
     const hunt = window.HuntEnginePage ? (/^hunt (\d+)$/.exec(x.session || '') || [])[1] : '';
-    const acts = x.result === 'blocked' || x.result === 'retry' || x.result === 'partial'
-      ? `${x.result === 'blocked' ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="resolve" data-id="${esc(String(x.id))}" title="You fixed what blocked it: the agents test it again">Cleared it</button>` : ''}
-         <button type="button" class="btn btn-ghost btn-sm" data-eg="skip" data-id="${esc(String(x.id))}" title="Don't test this: the agents leave it alone">Won't do</button>`
-      : '';
-    return `<tr class="eg-test cv-r-${esc(x.result)}">
-      <td class="eg-st-grip"><span class="eg-cbox cv-r-${esc(x.result)}" aria-hidden="true">${GLYPHS[x.result] || ''}</span></td>
-      <td><div class="eg-test-what"><strong>${esc(x.class)}</strong> <span class="eg-dim">on</span> <span class="eg-host">${esc(x.host)}</span>${x.area ? ` <code class="cv-area">${esc(x.area)}</code>` : ''}</div></td>
-      <td><span class="eg-rchip cv-r-${esc(x.result)}">${esc(RESULT_LABELS[x.result] || x.result)}</span></td>
-      <td>${x.result === 'blocked' ? `<span class="eg-why" data-why="${esc(x.reason || '')}">${esc(REASON_SHORT[x.reason || ''] || x.reason)}</span>` : ''}</td>
-      <td class="eg-dim eg-small eg-who" title="${esc(who)}"><div>${hunt ? `<button type="button" class="cv-more" data-eg="hunt" data-id="${hunt}" title="Open the hunt that tested it">Hunt ${hunt}</button>` : esc(x.agent || x.source || '')}</div><div>${esc(ago(x.updated_at))}${x.runs > 1 ? ` · ${x.runs} runs` : ''}</div></td>
-      <td colspan="3">${detail ? `<p class="eg-detail${long && !opened ? ' cv-clamp' : ''}">${esc(detail)}</p>${long ? `<button type="button" class="cv-more" data-eg="more" data-id="${esc(String(x.id))}">${opened ? 'Less' : 'More'}</button>` : ''}` : ''}
-        ${acts ? `<div class="eg-test-acts">${acts}</div>` : ''}</td>
-    </tr>`;
+    const acts = testActs(x, 'eg-link');
+    return `<li class="eg-test cv-r-${esc(x.result)}">
+      <span class="eg-rchip cv-r-${esc(x.result)}">${esc(RESULT_LABELS[x.result] || x.result)}</span>
+      <div class="eg-test-what"><div>${testName(x)}${x.result === 'blocked' ? ` <span class="eg-why" data-why="${esc(x.reason || '')}">${esc(REASON_SHORT[x.reason || ''] || x.reason)}</span>` : ''}</div>
+        ${detail ? `<p class="eg-detail${long && !opened ? ' cv-clamp' : ''}">${esc(detail)}</p>${long ? `<button type="button" class="cv-more" data-eg="more" data-id="${esc(String(x.id))}">${opened ? 'Less' : 'More'}</button>` : ''}` : ''}
+        ${acts ? `<div class="eg-test-acts">${acts}</div>` : ''}</div>
+      <div class="eg-who" title="${esc(who)}"><div>${hunt ? `<button type="button" class="cv-more" data-eg="hunt" data-id="${hunt}" title="Open the hunt that tested it">Hunt ${hunt}</button>` : esc(x.agent || x.source || '')}</div><div>${esc(ago(x.updated_at))}${x.runs > 1 ? ` · ${x.runs} runs` : ''}</div></div></li>`;
   }
 
-  // workHTML is the step table: your steps (editable) and, under them, every
-  // test the agents recorded on the program.
-  function workHTML(r, map) {
-    const full = fullCard(r);
-    const head = '<thead><tr><th class="eg-st-grip"><span class="cv-sr">Done</span></th><th>Step</th><th>Status</th><th>Priority</th><th>Who</th><th>Note</th><th>Findings</th><th><span class="cv-sr">Actions</span></th></tr></thead>';
-    const cols = '<colgroup><col style="width:48px"><col><col style="width:110px"><col style="width:86px"><col style="width:96px"><col style="width:176px"><col style="width:60px"><col style="width:36px"></colgroup>';
-    let steps;
-    if (r.card && !full) steps = `<tr><td colspan="8">${cardPendingHTML(r, 'the steps')}</td></tr>`;
-    else {
-      const items = (full && full.checklist) || [];
-      const ck = checklistCounts(full);
-      steps = `<tr class="eg-grp"><th colspan="8" scope="rowgroup"><span>Steps</span>${ck.total ? `<span class="eg-grp-meta">${bar(ck.done, ck.total)} ${ck.done}/${ck.total}</span>` : ''}</th></tr>`
-        + (items.map((it) => stepRowHTML(full, it)).join('') || '<tr><td></td><td colspan="7" class="eg-dim eg-pad">No steps yet.</td></tr>');
-    }
-    const add = `<tr class="eg-addrow"><td></td><td colspan="7"><form class="eg-add" data-eg-form="step" data-key="${esc(r.key)}">
-        <input name="text" placeholder="${isTodo(r) ? 'New step' : 'New step, e.g. IDOR on /api/v2/orders with two accounts'}" maxlength="300" aria-label="New step">
-        <button type="submit" class="btn btn-ghost btn-sm">${icon('plus', 12)} Add</button></form></td></tr>`;
-    let tests = '';
-    if (r.program) {
-      if (!map) {
-        tests = `<tr><td colspan="8">${state.mapErr[r.key] ? `<div class="cv-error">${esc(state.mapErr[r.key])}</div>` : '<div class="eg-dim eg-pad">Loading what the agents tested…</div>'}</td></tr>`;
-      } else {
-        const cells = cellsOf(map);
-        const counts = {};
-        for (const f of Object.keys(TEST_FILTERS)) counts[f] = cells.filter((x) => testMatches(x, f)).length;
-        let f = state.testFilter[r.key] || (counts.open ? 'open' : 'all');
-        if (!TEST_FILTERS[f]) f = 'all';
-        const shown = cells.filter((x) => testMatches(x, f));
-        const chips = Object.entries(TEST_FILTERS).map(([k, l]) => `<button type="button" class="eg-fchip${f === k ? ' on' : ''}" data-eg="test-filter" data-key="${esc(r.key)}" data-f="${k}" aria-pressed="${f === k}">${esc(l)} <span>${counts[k]}</span></button>`).join('');
-        tests = `<tr class="eg-grp"><th colspan="8" scope="rowgroup"><span>Tests the agents recorded</span><span class="eg-fchips">${chips}</span></th></tr>`
-          + (shown.length ? '<tr class="eg-subth"><th></th><th>Test</th><th>Result</th><th>Blocked on</th><th>Who</th><th colspan="3">What came back</th></tr>' : '')
-          + (shown.slice(0, LIST_ROWS).map(testRowHTML).join('') || `<tr><td></td><td colspan="7" class="eg-dim eg-pad">${cells.length ? 'None here.' : 'The agents have not recorded a test on this program yet.'}</td></tr>`)
-          + (shown.length > LIST_ROWS ? `<tr><td></td><td colspan="7" class="eg-dim eg-pad">and ${shown.length - LIST_ROWS} more</td></tr>` : '');
-      }
-    }
-    return `<div class="eg-scroll"><table class="eg-stbl">${cols}${head}<tbody>${steps}${add}${tests}</tbody></table></div>`;
+  // testsTabHTML is every test the agents recorded on the program, open work first.
+  function testsTabHTML(r, map) {
+    if (!map) return state.mapErr[r.key] ? `<div class="cv-error">${esc(state.mapErr[r.key])}</div>` : '<div class="eg-dim eg-pad">Loading what the agents tested…</div>';
+    const cells = cellsOf(map);
+    const counts = {};
+    for (const f of Object.keys(TEST_FILTERS)) counts[f] = cells.filter((x) => testMatches(x, f)).length;
+    let f = state.testFilter[r.key] || (counts.open ? 'open' : 'all');
+    if (!TEST_FILTERS[f]) f = 'all';
+    const shown = cells.filter((x) => testMatches(x, f));
+    const chips = Object.entries(TEST_FILTERS).map(([k, l]) => `<button type="button" class="eg-fchip${f === k ? ' on' : ''}" data-eg="test-filter" data-key="${esc(r.key)}" data-f="${k}" aria-pressed="${f === k}">${esc(l)} <span>${counts[k]}</span></button>`).join('');
+    return `<div class="eg-tabbar">${cells.length ? `<div class="eg-fchips">${chips}</div>` : ''}<span class="eg-spacer"></span>
+        <button type="button" class="btn btn-ghost btn-sm" data-eg="record" data-key="${esc(r.key)}" title="Record a test you did by hand">${icon('plus', 12)} Record a test</button></div>
+      ${shown.length ? `<ul class="eg-tests-list">${shown.slice(0, LIST_ROWS).map(testRowHTML).join('')}</ul>` : `<div class="eg-dim eg-pad">${cells.length ? 'None here.' : 'The agents have not recorded a test on this program yet.'}</div>`}
+      ${shown.length > LIST_ROWS ? `<div class="eg-dim eg-pad">and ${shown.length - LIST_ROWS} more</div>` : ''}`;
   }
 
   function notesHTML(r) {
@@ -651,9 +668,9 @@
     const list = entries.slice(0, all ? entries.length : 40).map((e) => `<li class="eg-note${e.kind === 'event' ? ' event' : ''}">
         <div class="eg-note-text">${noteHTML(e.text)}</div><div class="eg-fact-foot"><span class="cv-meta">${esc(e.kind === 'event' ? 'AutoAR' : 'Note')} · ${esc(agoISO(e.at))}</span>${e.kind === 'event' ? '' : `<button type="button" class="eg-x" data-eg="del-note" data-note="${esc(e.id)}" aria-label="Delete this note" title="Delete this note">${icon('close', 12)}</button>`}</div></li>`).join('');
     return `<form class="eg-add eg-add-note" data-eg-form="note" data-key="${esc(r.key)}">
-        <textarea name="text" rows="2" maxlength="5000" placeholder="Add a note: what you tried, what to try next…" aria-label="New note"></textarea>
+        <textarea name="text" rows="2" maxlength="5000" placeholder="Write a note" aria-label="New note"></textarea>
         <button type="submit" class="btn btn-ghost btn-sm">Add note</button></form>
-      ${r.card && !full ? cardPendingHTML(r, 'the notes') : list ? `<ul class="eg-notes">${list}</ul>${!all && entries.length > 40 ? `<button type="button" class="cv-more" data-eg="more" data-id="notes:${esc(r.key)}">Show ${entries.length - 40} older</button>` : ''}` : '<div class="eg-dim eg-pad">No notes yet.</div>'}`;
+      ${r.card && !full ? cardPendingHTML(r, 'the notes') : list ? `<ul class="eg-notes">${list}</ul>${!all && entries.length > 40 ? `<button type="button" class="cv-more" data-eg="more" data-id="notes:${esc(r.key)}">Show ${entries.length - 40} older</button>` : ''}` : ''}`;
   }
 
   function hostsHTML(r, map) {
@@ -673,23 +690,9 @@
         <span class="eg-host">${esc(h.host)}</span>${h.findings ? `<span class="eg-fxn" title="findings on this host">${h.findings}</span>` : ''}${h.live === false ? '<span class="cv-tag">not live</span>' : ''}
         <span class="eg-cchips">${chips}</span></li>`;
     }).join('');
-    const known = Array.from(new Set([...(map.classes || []), ...COMMON_CLASSES])).sort();
-    const listId = `eg-hosts-${String(r.key).replace(/[^a-z0-9]/gi, '')}`;
     return `<div class="eg-legend">${['clean', 'finding', 'partial', 'retry', 'blocked', 'skipped'].map((k) => `<span><span class="eg-dot cv-r-${k}" aria-hidden="true"></span>${esc(RESULT_LABELS[k])}</span>`).join('')}</div>
       ${lines ? `<ul class="eg-hosts">${lines}</ul>` : '<div class="eg-dim eg-pad">No host has a test yet.</div>'}
-      ${untested.length ? `<div class="eg-untested"><span class="eg-dim">Not tested (${untested.length}):</span> ${untested.slice(0, 60).map((h) => `<span class="eg-uhost">${esc(h.host)}${h.live === false ? ' <span class="eg-dim">(not live)</span>' : ''}</span>`).join('')}${untested.length > 60 ? ` <span class="eg-dim">and ${untested.length - 60} more</span>` : ''}</div>` : ''}
-      <form class="eg-record" data-eg-form="record" data-key="${esc(r.key)}">
-        <div class="eg-record-title">Record a test you did by hand</div>
-        <datalist id="${listId}">${hosts.slice(0, 500).map((h) => `<option value="${esc(h.host)}"></option>`).join('')}</datalist>
-        <datalist id="${listId}-c">${known.map((cl) => `<option value="${esc(cl)}"></option>`).join('')}</datalist>
-        <input name="host" list="${listId}" placeholder="host" required maxlength="253" aria-label="Host">
-        <input name="class" list="${listId}-c" placeholder="class (idor, xss…)" required maxlength="60" aria-label="Class">
-        <input name="area" placeholder="endpoint or feature (optional)" maxlength="300" aria-label="Area">
-        <select name="result" aria-label="Result"><option value="clean">Clean</option><option value="finding">Finding</option><option value="partial">In progress</option><option value="blocked">Blocked</option></select>
-        <select name="reason" aria-label="Blocked on (when blocked)"><option value="">Blocked on…</option>${Object.entries(REASONS).filter(([k]) => k).map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>
-        <input name="detail" placeholder="what you tried / why blocked" maxlength="2000" aria-label="Detail">
-        <button type="submit" class="btn btn-ghost btn-sm">Record</button>
-      </form>`;
+      ${untested.length ? `<div class="eg-untested"><span class="eg-dim">Not tested (${untested.length}):</span> ${untested.slice(0, 60).map((h) => `<span class="eg-uhost">${esc(h.host)}${h.live === false ? ' <span class="eg-dim">(not live)</span>' : ''}</span>`).join('')}${untested.length > 60 ? ` <span class="eg-dim">and ${untested.length - 60} more</span>` : ''}</div>` : ''}`;
   }
 
   function findingsHTML(r) {
@@ -710,66 +713,103 @@
       ${r.program ? `<div class="eg-acts"><button type="button" class="btn btn-ghost btn-sm" data-eg="findings" data-q="${esc(r.program)}">Search Findings for ${esc(r.program)}</button></div>` : ''}`;
   }
 
+  // tabsOf are the parts of an engagement's page; a plain task has one page.
+  function tabsOf(r) {
+    if (isTodo(r)) return [];
+    const known = (r.observations || 0) + (r.facts || 0);
+    return [
+      { id: 'overview', name: 'Overview' },
+      ...(r.program ? [{ id: 'tests', name: 'Tests', n: testedCounts(r).total }] : []),
+      { id: 'facts', name: 'Observations and facts', n: known },
+      { id: 'findings', name: 'Findings', n: findingsCount(r.card) },
+      ...(r.program ? [{ id: 'hosts', name: 'Hosts', n: r.hosts }] : []),
+    ];
+  }
+
   function peekHTML(r) {
     const map = r.program ? state.maps[r.key] : null;
-    const c = fullCard(r) || r.card;
-    const ck = checklistCounts(c);
-    const t = testedCounts(r);
-    const notes = notesCount(r.card);
-    const fx = findingsCount(r.card);
-    const hostsMeta = map ? `${(map.summary || {}).tested_hosts || 0} of ${(map.summary || {}).hosts || 0} worked on` : (r.hosts ? `${r.hosts} worked on` : '');
-    const ref = r.card ? r.card.id : r.key;
+    const name = r.name || r.program || r.key;
+    const tabs = tabsOf(r);
+    const tab = tabs.some((t) => t.id === state.tab) ? state.tab : 'overview';
+    const notes = block('Notes', notesCount(r.card) ? String(notesCount(r.card)) : '', notesHTML(r));
+    let main;
+    if (isTodo(r)) main = stepsHTML(r) + notes + block('Findings', findingsCount(r.card) ? String(findingsCount(r.card)) : '', findingsHTML(r));
+    else {
+      main = {
+        overview: () => needsHTML(r, map) + stepsHTML(r) + notes,
+        tests: () => testsTabHTML(r, map),
+        facts: () => `<div class="eg-know">${block('Observations', 'noticed, not proven yet', factsHTML(r, 'observation'))}${block('Facts', 'proven by a request', factsHTML(r, 'fact'))}</div>`,
+        findings: () => findingsHTML(r),
+        hosts: () => hostsHTML(r, map),
+      }[tab]();
+    }
     const title = r.card
-      ? `<input class="eg-ptitle" data-eg-field="name" data-key="${esc(r.key)}" value="${esc(r.name || '')}" maxlength="120" aria-label="Engagement name">`
-      : `<h2 class="eg-ptitle-h">${esc(r.name || r.program || r.key)}</h2>`;
+      ? `<input class="eg-ptitle" data-eg-field="name" data-key="${esc(r.key)}" value="${esc(r.name || '')}" maxlength="120" aria-label="Name">`
+      : `<h2 class="eg-ptitle-h">${esc(name)}</h2>`;
     return `<div class="eg-peek-back" data-eg="close"></div>
-      <aside class="eg-peek" tabindex="-1" role="dialog" aria-modal="false" aria-label="${esc(r.name || r.program || r.key)}" data-key="${esc(r.key)}">
+      <div class="eg-peek" tabindex="-1" role="dialog" aria-modal="false" aria-label="${esc(name)}" data-key="${esc(r.key)}">
         <div class="eg-peek-bar">
-          <span class="eg-crumb">Engagements <span aria-hidden="true">/</span> ${esc(r.name || r.program || r.key)}</span>
+          <span class="eg-crumb">Tasks <span aria-hidden="true">/</span> ${esc(name)}</span>
           <span class="eg-spacer"></span>
-          <button type="button" class="btn btn-primary btn-sm" data-eg="handoff" data-key="${esc(r.key)}" title="A few lines to paste to an agent in another session: it reads this over MCP and continues">${icon('copy', 13)} Copy for an agent</button>
           ${state.hunts && r.program && r.platform ? `<button type="button" class="btn btn-ghost btn-sm" data-eg="new-hunt" data-key="${esc(r.key)}" title="Start a hunt on this program">New hunt</button>` : ''}
-          <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-link" data-ref="${esc(ref)}">Copy link</button>
-          <button type="button" class="btn btn-ghost btn-sm eg-remove" data-eg="remove" data-key="${esc(r.key)}" title="Remove it" aria-label="Remove">${icon('trash', 13)}</button>
-          <button type="button" class="btn btn-ghost btn-sm" data-eg="close" aria-label="Close">${icon('close', 14)}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-eg="handoff" data-key="${esc(r.key)}" title="A few lines to paste to an agent in another session: it reads this over MCP and continues">${icon('copy', 13)} Copy for an agent</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-eg="copy-link" data-ref="${esc(refOf(r))}" aria-label="Copy link" title="Copy link">${icon('link', 14)}</button>
+          <button type="button" class="btn btn-ghost btn-sm eg-remove" data-eg="remove" data-key="${esc(r.key)}" title="Remove it" aria-label="Remove">${icon('trash', 14)}</button>
+          <button type="button" class="btn btn-ghost btn-sm" data-eg="close" aria-label="Close" title="Close">${icon('close', 14)}</button>
         </div>
         <div class="eg-peek-body">
-          ${title}
+          <div class="eg-phead">${title}</div>
           ${propsHTML(r)}
-          ${needsHTML(r, map)}
-          ${isTodo(r) ? '' : section(r, 'observations', 'Observations', r.observations ? String(r.observations) : '', () => factsHTML(r, 'observation'))
-            + section(r, 'facts', 'Facts', r.facts ? String(r.facts) : '', () => factsHTML(r, 'fact'))}
-          ${section(r, 'findings', 'Findings', fx ? String(fx) : '', () => findingsHTML(r))}
-          ${section(r, 'work', isTodo(r) ? 'Steps' : 'Steps and tests', `${ck.total ? `${ck.done}/${ck.total} steps` : 'no steps'}${t.total ? ` · ${t.done}/${t.total} tests done` : ''}`, () => workHTML(r, map))}
-          ${section(r, 'notes', 'Notes', notes ? String(notes) : '', () => notesHTML(r))}
-          ${r.program ? section(r, 'hosts', 'Hosts', esc(hostsMeta), () => hostsHTML(r, map)) : ''}
+          <div class="eg-pmain">
+            ${tabs.length ? `<div class="eg-views" role="tablist" aria-label="Parts of ${esc(name)}">${tabs.map((t) => `<button type="button" role="tab" class="eg-vtab${tab === t.id ? ' on' : ''}" aria-selected="${tab === t.id}" data-eg="tab" data-t="${t.id}">${esc(t.name)}${t.n ? ` <span class="eg-tabn">${t.n}</span>` : ''}</button>`).join('')}</div>` : ''}
+            <div class="eg-tabbody"${tabs.length ? ' role="tabpanel"' : ''}>${main}</div>
+          </div>
         </div>
-      </aside>`;
+      </div>`;
+  }
+
+  // What somebody typed into a form and has not sent outlives a redraw, another
+  // tab and closing the page.
+  const draftKey = (form) => ['egForm', 'key', 'kind', 'status'].map((k) => form.dataset[k] || '').join('|');
+  function keepDrafts(el) {
+    el.querySelectorAll('[data-eg-form]').forEach((form) => {
+      const typed = form.dataset.sent ? [] : [...form.querySelectorAll('[name]')].filter((x) => x.value).map((x) => [x.name, x.value]);
+      if (typed.length) state.drafts[draftKey(form)] = typed;
+      else delete state.drafts[draftKey(form)];
+    });
+  }
+  function putDrafts(el) {
+    el.querySelectorAll('[data-eg-form]').forEach((form) => {
+      (state.drafts[draftKey(form)] || []).forEach(([name, value]) => { form.querySelector(`[name="${name}"]`).value = value; });
+    });
   }
 
   function render() {
     const el = root();
     if (!el) return;
+    keepDrafts(el);
     const active = document.activeElement;
     const focusSel = active && el.contains(active) ? focusKeyOf(active) : '';
     const scroller = el.querySelector('.eg-peek-body');
     const peekScroll = scroller ? scroller.scrollTop : 0;
-    const rows = sortRows(filterRows(state.rows, { q: state.q, platform: state.platform, status: state.status, needs: state.needs, todos: state.todos }), state.sort);
+    const rows = sortRows(filterRows(state.rows, { q: state.q, platform: state.platform, status: state.status, needs: state.needs, kind: state.kind }), state.sort);
     let body;
     if (!state.loaded) body = `<div class="empty-state"><div class="empty-title">${state.loading ? 'Loading…' : ''}</div></div>`;
     else if (!state.rows.length) {
-      body = `<div class="empty-state"><div class="empty-title">No engagements yet</div>
-        <div class="empty-sub">Start one with New engagement. An agent that records its tests on a program over MCP starts one too.</div></div>`;
+      body = `<div class="empty-state"><div class="empty-title">No tasks yet</div>
+        <div class="empty-sub">Add a task, or an engagement for a program you hunt. An agent that records its tests on a program over MCP starts one too.</div></div>`;
     } else body = state.layout === 'board' ? boardHTML(rows) : tableHTML(rows);
     const peekRow = state.peek ? state.rows.find((x) => x.key === state.peek) : null;
     el.innerHTML = `<div class="cv-page${peekRow ? ' eg-peeking' : ''}">
-      <div class="eg-pagehead"><div><h2>Engagements</h2><div class="cv-meta">One per program you hunt. Open one for its observations, facts, findings, steps, tests, notes and hosts.</div></div>
-        <button type="button" class="btn btn-primary btn-sm" data-eg="new">${icon('plus', 13)} New engagement</button></div>
+      <div class="eg-pagehead"><div><h2>Tasks</h2><div class="cv-meta">Your to-dos, and an engagement for each program you hunt.</div></div>
+        <div class="eg-headacts"><button type="button" class="btn btn-ghost btn-sm" data-eg="new">${icon('plus', 13)} New engagement</button>
+          <button type="button" class="btn btn-primary btn-sm" data-eg="new-task">${icon('plus', 13)} New task</button></div></div>
       ${state.error ? `<div class="cv-error">${esc(state.error)}</div>` : ''}
       ${state.loaded && state.rows.length ? viewsHTML() + toolbarHTML(rows) : ''}
       ${body}
       ${peekRow ? peekHTML(peekRow) : ''}
     </div>`;
+    putDrafts(el);
     el.querySelectorAll('.cv-clamp').forEach((p) => {
       if (p.scrollHeight <= p.clientHeight + 1) {
         const btn = p.nextElementSibling;
@@ -791,10 +831,10 @@
   // focusKeyOf names a control so a redraw can put the focus back on it.
   function focusKeyOf(node) {
     if (node.id) return `#${CSS.escape(node.id)}`;
-    const attrs = ['data-eg-field', 'data-step-field', 'data-item', 'data-key', 'data-eg', 'data-v', 'data-k', 'data-eg-col', 'name'];
+    const attrs = ['data-eg-field', 'data-step-field', 'data-item', 'data-key', 'data-eg', 'data-v', 'data-k', 'data-t', 'data-eg-col', 'name'];
     const parts = attrs.filter((a) => node.hasAttribute && node.hasAttribute(a)).map((a) => `[${a}="${CSS.escape(node.getAttribute(a))}"]`);
     const form = node.closest && node.closest('[data-eg-form]');
-    const scope = form ? `[data-eg-form="${CSS.escape(form.dataset.egForm)}"] ` : '';
+    const scope = form ? `[data-eg-form="${CSS.escape(form.dataset.egForm)}"]${['status', 'kind'].filter((k) => k in form.dataset).map((k) => `[data-${k}="${CSS.escape(form.dataset[k])}"]`).join('')} ` : '';
     return parts.length ? `${scope}${node.tagName.toLowerCase()}${parts.join('')}` : '';
   }
 
@@ -807,7 +847,7 @@
     state.platform = v.platform || 'all';
     state.q = v.q || '';
     state.needs = !!v.needs;
-    state.todos = !!v.todos;
+    state.kind = v.kind || (v.todos === undefined ? 'all' : v.todos ? 'task' : 'engagement'); // todos: a view saved before 7.10
     state.sort = { ...(v.sort || { key: 'updated', dir: 'desc' }) };
     state.group = v.group || '';
     state.layout = v.layout || 'table';
@@ -822,7 +862,7 @@
     if (!name || !String(name).trim()) return;
     const v = {
       id: `v${Date.now().toString(36)}`, name: String(name).trim().slice(0, 40), status: state.status, platform: state.platform, q: state.q,
-      needs: state.needs, todos: state.todos, sort: { ...state.sort }, group: state.group, layout: state.layout,
+      needs: state.needs, kind: state.kind, sort: { ...state.sort }, group: state.group, layout: state.layout,
     };
     state.saved = [...state.saved, v];
     store.set(STORE.views, state.saved);
@@ -848,7 +888,7 @@
       state.loaded = true;
     } catch (e) {
       if (seq !== state.seq) return;
-      state.error = (e && e.message) || 'Could not load the engagements';
+      state.error = (e && e.message) || 'Could not load the tasks';
       state.loaded = true;
     }
     state.loading = false;
@@ -925,9 +965,8 @@
   function refOf(r) { return r.card ? r.card.id : r.key; }
 
   function openPeek(key) {
+    if (state.peek !== key) { state.tab = 'overview'; state.noteFor = ''; }
     state.peek = key;
-    const row = state.rows.find((x) => x.key === key) || {};
-    for (const s of [...DEFAULT_SECTIONS, ...(row.observations ? ['observations'] : []), ...(row.facts ? ['facts'] : [])]) state.sections.add(`${key}:${s}`);
     render();
     const p = root() && root().querySelector('.eg-peek');
     if (p && p.focus) p.focus();
@@ -951,7 +990,7 @@
   function schedule() {
     clearTimeout(state.timer);
     state.timer = setTimeout(async () => {
-      if (window.state && window.state.view !== 'engagements') return; // left the page: stop
+      if (window.state && window.state.view !== 'tasks') return; // left the page: stop
       if (state.live && !document.hidden && !busy()) await loadRows(true);
       schedule();
     }, LIVE_MS);
@@ -976,9 +1015,6 @@
     if (!res || !res.id) return '';
     if (res.card) state.cards[res.id] = res.card;
     const newKey = res.id;
-    for (const s of ['needs', 'observations', 'facts', 'findings', 'work', 'notes', 'hosts']) {
-      if (state.sections.has(`${r.key}:${s}`)) state.sections.add(`${newKey}:${s}`);
-    }
     if (state.maps[r.key]) { state.maps[newKey] = state.maps[r.key]; state.mapAt[newKey] = state.mapAt[r.key]; }
     if (state.facts[r.key]) { state.facts[newKey] = state.facts[r.key]; state.factsAt[newKey] = state.factsAt[r.key]; }
     if (state.testFilter[r.key]) state.testFilter[newKey] = state.testFilter[r.key];
@@ -1015,7 +1051,7 @@
     if (field === 'tags') v = String(value || '').split(',').map((t) => t.trim()).filter(Boolean);
     const res = await post(`/api/tasks/${encodeURIComponent(id)}`, { [field]: v }, 'Saved');
     if (res && res.task) applyCard(res.task);
-    if (res && (field === 'platform' || field === 'program_url')) { await loadRows(true); return; } // it may be on another program now
+    if (res && ['platform', 'program_url', 'kind'].includes(field)) { await loadRows(true); return; } // it may be on another program now
     render();
   }
 
@@ -1030,16 +1066,73 @@
     return !!res;
   }
 
-  // ── new engagement ──────────────────────────────────────────────────────
+  // ── dialogs ─────────────────────────────────────────────────────────────
 
-  // The dialog lies outside the page's element: a refresh redraws that one.
-  function openNew() {
+  // dialog shows a form over the page. It lies outside the page's element,
+  // since a refresh redraws that one. send gets the form's fields and closes
+  // it by returning true.
+  function dialog(title, ok, fields, send) {
     const back = document.activeElement;
     const layer = document.createElement('div');
     layer.innerHTML = `
       <div class="tk-backdrop" data-close></div>
       <form class="tk-dialog" role="dialog" aria-modal="true" aria-labelledby="eg-new-title">
-        <h2 id="eg-new-title">New engagement</h2>
+        <h2 id="eg-new-title">${esc(title)}</h2>
+        ${fields}
+        <div class="tk-dialog-actions">
+          <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+          <button type="submit" class="btn btn-primary">${esc(ok)}</button>
+        </div>
+      </form>`;
+    document.body.appendChild(layer);
+    const form = layer.querySelector('form');
+    const due = layer.querySelector('[name="due_date"]');
+    if (due) due.addEventListener('input', () => due.classList.toggle('tk-due-empty', !due.value));
+    const close = () => { layer.remove(); if (back && back.isConnected) back.focus(); };
+    layer.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
+    layer.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (await send(form.elements, close)) close();
+    });
+    return { layer, form };
+  }
+  const DUE = '<label>Due<input name="due_date" type="date" class="form-control premium-input tk-due-empty"></label>';
+  const PLAN = () => `<label>Status<select name="status" class="form-control premium-input">${opts(STATUSES, 'not_started')}</select></label>
+          <label>Priority<select name="priority" class="form-control premium-input">${opts(PRIORITIES, 'normal')}</select></label>`;
+
+  // made shows a card that was just added.
+  async function made(card) {
+    state.cards[card.id] = card;
+    await loadRows(true);
+    openPeek(card.id);
+  }
+
+  function openNewTask() {
+    const d = dialog('New task', 'Create', `
+        <label>Title<input name="name" required maxlength="120" class="form-control premium-input" placeholder="What needs doing?" autocomplete="off"></label>
+        <div class="tk-fields">
+          ${PLAN()}
+          ${DUE}
+          <label>Tags<input name="tags" class="form-control premium-input" placeholder="recon, writeup" autocomplete="off"></label>
+        </div>
+        <label>Note<textarea name="note" rows="3" maxlength="5000" class="form-control premium-input" placeholder="Details, links"></textarea></label>`, async (f, close) => {
+      const body = { kind: 'task', name: f.name.value, status: f.status.value, priority: f.priority.value, tags: f.tags.value.split(',').map((t) => t.trim()).filter(Boolean) };
+      if (f.due_date.value) body.due_date = f.due_date.value;
+      const res = await post('/api/tasks', body);
+      if (!res || !res.task) return false;
+      close();
+      let card = res.task;
+      const note = f.note.value.trim();
+      if (note) { const n = await post(`/api/tasks/${encodeURIComponent(card.id)}/notes`, { text: note }); if (n && n.task) card = n.task; }
+      await made(card);
+      return false;
+    });
+    d.form.elements.name.focus();
+  }
+
+  function openNew() {
+    const d = dialog('New engagement', 'Create', `
         <label>Program
           <span class="tk-suggest-wrap">
             <input name="name" required maxlength="120" class="form-control premium-input" placeholder="Start typing a program name" autocomplete="off"
@@ -1049,41 +1142,51 @@
         </label>
         <div class="tk-fields">
           <label>Platform<select name="platform" class="form-control premium-input">${opts(Object.fromEntries(CARD_PLATFORMS.map((k) => [k, PLATFORMS[k]])), 'h1')}</select></label>
-          <label>Status<select name="status" class="form-control premium-input">${opts(STATUSES, 'not_started')}</select></label>
-          <label>Priority<select name="priority" class="form-control premium-input">${opts(PRIORITIES, 'normal')}</select></label>
-          <label>Due<input name="due_date" type="date" class="form-control premium-input tk-due-empty"></label>
+          ${PLAN()}
+          ${DUE}
         </div>
-        <label>Program URL<input name="program_url" type="url" class="form-control premium-input" placeholder="https://hackerone.com/program"></label>
-        <div class="tk-dialog-actions">
-          <button type="button" class="btn btn-ghost" data-close>Cancel</button>
-          <button type="submit" class="btn btn-primary">Create</button>
-        </div>
-      </form>`;
-    document.body.appendChild(layer);
-    const due = layer.querySelector('[name="due_date"]');
-    due.addEventListener('input', () => due.classList.toggle('tk-due-empty', !due.value));
-    const form = layer.querySelector('form');
-    const f = form.elements;
-    const close = () => { layer.remove(); if (back && back.isConnected) back.focus(); };
-    layer.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
-    layer.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
-    f.name.addEventListener('input', () => suggest(form, layer.querySelector('.tk-suggest')));
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
+        <label>Program URL<input name="program_url" type="url" class="form-control premium-input" placeholder="https://hackerone.com/program"></label>`, async (f, close) => {
       const url = f.program_url.value.trim();
       const have = cardOnProgram(state.rows, f.platform.value, url);
-      if (have) { close(); toast(`${have.name} is already here`); openPeek(have.key); return; }
+      if (have) { close(); toast(`${have.name} is already here`); openPeek(have.key); return false; }
       const body = { kind: 'engagement', name: f.name.value, platform: f.platform.value, status: f.status.value, priority: f.priority.value };
       if (f.due_date.value) body.due_date = f.due_date.value;
       if (url) body.program_url = url;
       const res = await post('/api/tasks', body);
-      if (!res || !res.task) return;
+      if (!res || !res.task) return false;
       close();
-      state.cards[res.task.id] = res.task;
-      await loadRows(true);
-      openPeek(res.task.id);
+      await made(res.task);
+      return false;
     });
-    f.name.focus();
+    d.form.elements.name.addEventListener('input', () => suggest(d.form, d.layer.querySelector('.tk-suggest')));
+    d.form.elements.name.focus();
+  }
+
+  // openRecord notes a test you did by hand on the row's program.
+  function openRecord(r) {
+    const map = state.maps[r.key] || {};
+    const list = (id, items) => `<datalist id="${id}">${items.map((v) => `<option value="${esc(v)}"></option>`).join('')}</datalist>`;
+    const input = (name, placeholder, extra) => `<input name="${name}" class="form-control premium-input" placeholder="${placeholder}" autocomplete="off"${extra || ''}>`;
+    const d = dialog('Record a test', 'Record', `
+        ${list('eg-rec-hosts', (map.hosts || []).slice(0, 500).map((h) => h.host))}${list('eg-rec-classes', Array.from(new Set([...(map.classes || []), ...COMMON_CLASSES])).sort())}
+        <div class="tk-fields">
+          <label>Host${input('host', 'api.example.com', ' list="eg-rec-hosts" required maxlength="253"')}</label>
+          <label>Class${input('class', 'idor, xss…', ' list="eg-rec-classes" required maxlength="60"')}</label>
+          <label>Result<select name="result" class="form-control premium-input"><option value="clean">Clean</option><option value="finding">Finding</option><option value="partial">In progress</option><option value="blocked">Blocked</option></select></label>
+          <label hidden>Blocked on<select name="reason" class="form-control premium-input">${opts(Object.fromEntries(Object.entries(REASONS).filter(([k]) => k)), '', 'Choose…')}</select></label>
+        </div>
+        <label>Endpoint or feature${input('area', 'Optional', ' maxlength="300"')}</label>
+        <label>What you tried<textarea name="detail" rows="2" maxlength="2000" class="form-control premium-input" placeholder="Optional"></textarea></label>`, async (f) => {
+      const ok = await post('/api/coverage/cells', {
+        host: f.host.value, class: f.class.value, area: f.area.value, result: f.result.value, reason: f.result.value === 'blocked' ? f.reason.value : '', detail: f.detail.value,
+        platform: r.platform, program: r.program,
+      }, 'Recorded');
+      if (ok) { delete state.mapAt[r.key]; loadRows(true); } // reload its map even if the counts did not move
+      return !!ok;
+    });
+    const f = d.form.elements;
+    f.result.addEventListener('change', () => { f.reason.closest('label').hidden = f.result.value !== 'blocked'; f.reason.required = f.result.value === 'blocked'; });
+    f.host.focus();
   }
 
   // suggest offers the programs of your platforms while you type.
@@ -1128,15 +1231,6 @@
   function wire(el) {
     if (el.dataset.egWired) return;
     el.dataset.egWired = '1';
-    el.addEventListener('toggle', (e) => {
-      const d = e.target;
-      if (!d.matches || !d.matches('details[data-sec]')) return;
-      const id = d.dataset.sec;
-      const was = state.sections.has(id);
-      if (d.open === was) return;
-      if (d.open) state.sections.add(id); else state.sections.delete(id);
-      render();
-    }, true);
     el.addEventListener('input', (e) => {
       if (e.target.id !== 'eg-q') return;
       state.q = e.target.value;
@@ -1155,15 +1249,14 @@
       const t = e.target;
       if (t.id === 'eg-platform') { state.platform = t.value; render(); return; }
       if (t.id === 'eg-status') { state.status = t.value; render(); return; }
+      if (t.id === 'eg-kind') { state.kind = t.value; if (t.value === 'task') { state.platform = 'all'; state.needs = false; } render(); return; }
       if (t.id === 'eg-group') { state.group = t.value; render(); return; }
       if (t.id === 'eg-needs') { state.needs = t.checked; render(); return; }
       if (t.id === 'eg-live') { state.live = t.checked; return; }
       if (t.dataset.egCol) {
         const on = new Set(visibleCols().map((c) => c.key));
         if (t.checked) on.add(t.dataset.egCol); else on.delete(t.dataset.egCol);
-        const here = possibleCols();
-        const kept = new Set((state.cols || COLUMNS.filter((c) => !c.hidden).map((c) => c.key)).filter((k) => !here.some((c) => c.key === k)));
-        state.cols = COLUMNS.map((c) => c.key).filter((k) => on.has(k) || kept.has(k));
+        state.cols = COLUMNS.map((c) => c.key).filter((k) => on.has(k));
         store.set(STORE.cols, state.cols);
         render();
         return;
@@ -1191,36 +1284,35 @@
       const form = e.target.closest('[data-eg-form]');
       if (!form) return;
       e.preventDefault();
-      const r = state.rows.find((x) => x.key === form.dataset.key);
-      if (!r) return;
       const f = new FormData(form);
       const kind = form.dataset.egForm;
-      if (kind === 'record') {
-        const ok = await post('/api/coverage/cells', {
-          host: f.get('host'), class: f.get('class'), area: f.get('area'), result: f.get('result'), reason: f.get('reason'), detail: f.get('detail'),
-          platform: r.platform, program: r.program,
-        }, 'Recorded');
-        if (ok) { delete state.mapAt[r.key]; await loadRows(true); } // reload its map even if the counts did not move
+      form.dataset.sent = '1';
+      const failed = () => { delete form.dataset.sent; };
+      if (kind === 'quick') {
+        const name = String(f.get('name') || '').trim();
+        if (!name || !(await post('/api/tasks', { kind: 'task', name, status: form.dataset.status || 'not_started' }))) { failed(); return; }
+        await loadRows(true);
         return;
       }
+      const r = state.rows.find((x) => x.key === form.dataset.key);
+      if (!r) return;
       if (kind === 'link') {
         const ids = idsOf(f.get('ids'));
         if (ids.length) await setFindings(r, (have) => [...new Set([...have, ...ids])]);
         return;
       }
       const text = String(f.get('text') || '').trim();
-      if (!text) return;
-      const id = await cardFor(r);
-      if (!id) return;
+      const id = text && await cardFor(r);
+      if (!id) { failed(); return; }
       if (kind === 'step') {
         const res = await post('/api/engagements/step', { id, text });
-        if (res && res.card) { applyCard(res.card); render(); const inp = root() && root().querySelector('[data-eg-form="step"] input'); if (inp) inp.focus(); }
+        if (res && res.card) { applyCard(res.card); render(); const inp = root() && root().querySelector('[data-eg-form="step"] input'); if (inp) inp.focus(); } else failed();
         return;
       }
       if (kind === 'fact') {
         const what = form.dataset.kind;
         const res = await post('/api/engagements/fact', { id, kind: what, text, host: f.get('host') });
-        if (!res) return;
+        if (!res) { failed(); return; }
         if (!res.new) toast(res.fact.kind === what ? 'It is already here' : 'It is already here as a fact');
         document.activeElement.blur();
         await loadRows(true);
@@ -1229,6 +1321,7 @@
         return;
       }
       if (await post(`/api/tasks/${encodeURIComponent(id)}/notes`, { text }, 'Note added')) await loadRows(true);
+      else failed();
     });
     el.addEventListener('click', async (e) => {
       if (state.menu && !e.target.closest('.eg-menu-wrap')) { state.menu = ''; render(); }
@@ -1257,11 +1350,20 @@
         }
         case 'menu-cols': state.menu = state.menu === 'cols' ? '' : 'cols'; render(); break;
         case 'cols-reset': state.cols = null; store.set(STORE.cols, null); render(); break;
-        case 'refresh': state.maps = {}; state.mapAt = {}; state.cards = {}; state.factsAt = {}; await loadRows(); break;
         case 'new': openNew(); break;
+        case 'new-task': openNewTask(); break;
+        case 'record': openRecord(r); break;
+        case 'tab': state.tab = a.dataset.t; render(); break;
+        case 'all-blocked': state.tab = 'tests'; state.testFilter[r.key] = 'blocked'; render(); break;
+        case 'step-note': {
+          state.noteFor = a.dataset.item;
+          render();
+          const inp = root().querySelector(`[data-step-field="note"][data-item="${CSS.escape(a.dataset.item)}"]`);
+          if (inp) inp.focus();
+          break;
+        }
         case 'prove':
           if (await post('/api/engagements/fact/update', { id: refOf(r), fact: Number(a.dataset.fact), kind: 'fact' })) {
-            state.sections.add(`${r.key}:facts`);
             await loadRows(true);
           }
           break;
@@ -1286,7 +1388,8 @@
           break;
         }
         case 'handoff': if (r) await copy(agentHandoff(r, location.origin), 'Copied: paste it to the agent'); break;
-        case 'copy-link': await copy(`${location.origin}/engagements?e=${encodeURIComponent(a.dataset.ref)}`, 'Link copied'); break;
+        case 'copy-link': await copy(`${location.origin}/tasks?e=${encodeURIComponent(a.dataset.ref)}`, 'Link copied'); break;
+        case 'copy-id': await copy(a.dataset.ref, 'Id copied'); break;
         case 'accounts': window.TestAccountsPage.open(r.platform, r.program); break;
         case 'remove': {
           if (!r) return;
@@ -1347,7 +1450,7 @@
     // Drag: a board card onto a status column, or a step to a new place.
     el.addEventListener('dragstart', (e) => {
       const cardEl = e.target.closest && e.target.closest('.eg-bcard');
-      const stepEl = e.target.closest && e.target.closest('tr.eg-step');
+      const stepEl = e.target.closest && e.target.closest('.eg-step');
       if (cardEl) state.drag = { kind: 'row', key: cardEl.dataset.key };
       else if (stepEl) {
         if (/INPUT|SELECT|BUTTON|TEXTAREA/.test(e.target.tagName)) { e.preventDefault(); return; }
@@ -1357,7 +1460,7 @@
     });
     el.addEventListener('dragover', (e) => {
       if (!state.drag) return;
-      const over = state.drag.kind === 'row' ? e.target.closest('[data-drop]') : e.target.closest('tr.eg-step');
+      const over = state.drag.kind === 'row' ? e.target.closest('[data-drop]') : e.target.closest('.eg-step');
       if (!over) return;
       e.preventDefault();
       el.querySelectorAll('.eg-dropping').forEach((n) => { if (n !== over) n.classList.remove('eg-dropping'); });
@@ -1376,7 +1479,7 @@
         else render();
         return;
       }
-      const tr = e.target.closest('tr.eg-step');
+      const tr = e.target.closest('.eg-step');
       const card = state.cards[d.id];
       if (!tr || !card || tr.dataset.item === d.item) { render(); return; }
       const to = (card.checklist || []).findIndex((it) => it.id === tr.dataset.item);
@@ -1392,15 +1495,17 @@
     state.focusKey = `${platform || ''}|${String(program || '').toLowerCase()}`;
     const hit = state.rows.find((r) => r.platform === platform && String(r.program || '').toLowerCase() === String(program || '').toLowerCase());
     if (hit) state.focusKey = hit.key;
-    if (window.navigateTo) window.navigateTo('engagements');
+    if (window.navigateTo) window.navigateTo('tasks');
   }
 
-  async function loadEngagementsPage() {
+  async function loadTasksPage() {
     const el = root();
     if (!el) return;
     if (!el.dataset.egWired) {
       state.saved = store.get(STORE.views, []) || [];
       state.cols = store.get(STORE.cols, null);
+      const old = state.cols ? null : store.get(STORE.oldCols, null);
+      if (Array.isArray(old)) state.cols = ['kind', ...old]; // chosen before the table had a Type column
       applyView(store.get(STORE.view, 'active'));
     }
     wire(el);
@@ -1415,10 +1520,10 @@
     schedule();
   }
 
-  window.loadEngagementsPage = loadEngagementsPage;
-  window.EngagementsPage = {
-    loadEngagementsPage, open, stateOf, testedCounts, blockedOf, checklistCounts, statusOf, filterRows, sortRows, groupRows, cellsOf,
-    agentHandoff, removeText, mapPlatform, cardOnProgram, noteHTML, noteLink, factsHTML, findingsHTML, notesHTML, isTodo, rowHTML, tableHTML, boardHTML, peekHTML, workHTML, needsHTML, summaryOf, staleParts, applyView,
+  window.loadTasksPage = loadTasksPage;
+  window.TasksPage = {
+    loadTasksPage, open, stateOf, testedCounts, blockedOf, checklistCounts, statusOf, filterRows, sortRows, groupRows, cellsOf,
+    agentHandoff, removeText, mapPlatform, cardOnProgram, noteHTML, noteLink, factsHTML, findingsHTML, notesHTML, isTodo, kindOf, rowHTML, tableHTML, boardHTML, peekHTML, stepsHTML, testsTabHTML, needsHTML, tabsOf, summaryOf, staleParts, applyView,
     REASONS, COLUMNS, VIEWS,
     _state: state,
   };

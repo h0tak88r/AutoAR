@@ -7,7 +7,7 @@
  'blind-xss': 'Blind XSS',
  monitor: 'Monitor', settings: 'Settings',
        money: 'Money Management',
-    engagements: 'Engagements',
+ tasks: 'Tasks',
  'test-accounts': 'Test accounts',
  mobile: 'Mobile',
  securitylab: 'Security Lab',

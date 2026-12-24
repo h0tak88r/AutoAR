@@ -240,7 +240,7 @@ func mcpMonitorSubdomain(action string, start bool, getStr func(string) string, 
 		}
 		return mcpText(fmt.Sprintf("subdomain monitor target %d resumed", id))
 	}
-	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume"))
+	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run and files need kind=js, changes takes any kind)"))
 }
 
 func mcpMonitorPort(action string, start bool, getStr func(string) string, getInt func(string, int) int, getBool func(string) (bool, bool)) map[string]any {
@@ -323,7 +323,7 @@ func mcpMonitorPort(action string, start bool, getStr func(string) string, getIn
 		portmonitor.Kick()
 		return mcpText(fmt.Sprintf("port monitor target %d resumed", id))
 	}
-	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume"))
+	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run and files need kind=js, changes takes any kind)"))
 }
 
 func mcpMonitorHunter(action string, start bool, getStr func(string) string, getInt func(string, int) int) map[string]any {
@@ -393,7 +393,7 @@ func mcpMonitorHunter(action string, start bool, getStr func(string) string, get
 		}
 		return mcpText(fmt.Sprintf("hunter monitor target %d resumed", id))
 	}
-	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume"))
+	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run and files need kind=js, changes takes any kind)"))
 }
 
 func mcpMonitorURL(action string, start bool, getStr func(string) string, getInt func(string, int) int) map[string]any {
@@ -482,5 +482,5 @@ func mcpMonitorURL(action string, start bool, getStr func(string) string, getInt
 		monitor.StartURLMonitorDaemon()
 		return mcpText(fmt.Sprintf("url monitor target %d resumed", id))
 	}
-	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume"))
+	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run and files need kind=js, changes takes any kind)"))
 }

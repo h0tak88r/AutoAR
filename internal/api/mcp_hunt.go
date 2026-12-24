@@ -230,7 +230,7 @@ func mcpCoverageGaps(args map[string]any) map[string]any {
 		return mcpErr(err)
 	}
 	if len(live) == 0 {
-		return mcpText(fmt.Sprintf("no live hosts are stored under %s — it is not a root domain in the corpus, or it has not been scanned. engagements action=cells target=%s still shows what was tested.", target, target))
+		return mcpText(fmt.Sprintf("no live hosts are stored under %s — it is not a root domain in the corpus, or it has not been scanned. tasks action=cells target=%s still shows what was tested.", target, target))
 	}
 	rows, total, err := db.ListHuntCoverage(db.HuntCoverageFilter{Target: target, Limit: coverageSummaryCap})
 	if err != nil {
@@ -571,7 +571,7 @@ func mcpCoverageTodo(args map[string]any) map[string]any {
 }
 
 // coverageEnsureCards gives each program that was just tested its engagement
-// card, so every row on the Engagements page has a status to set. A failure
+// card, so every row on the Tasks page has a status to set. A failure
 // only costs the card, never the record.
 func coverageEnsureCards(programs map[string][2]string) {
 	for _, pp := range programs {

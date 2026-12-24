@@ -77,9 +77,9 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 		}
 		return mcpText(text)
 
-	case "list", "status", "start", "resume", "stop":
+	case "list", "status", "start", "resume", "stop", "blockers", "answer":
 	default:
-		return mcpErr(fmt.Errorf("hunt_runs: action must be one of create | list | status | start | stop | resume"))
+		return mcpErr(fmt.Errorf("hunt_runs: action must be one of create | list | status | start | stop | resume | blockers | answer"))
 	}
 
 	cl, err := huntengine.NewClient()
@@ -119,6 +119,36 @@ func mcpHuntEngineRuns(role, actor, action, id string, args map[string]any) map[
 			return mcpErr(huntEngineFailure("Hunt "+id+" could not be read", err, true))
 		}
 		return mcpText(mcpJSON(mcpHuntRow(t)))
+	}
+	switch action {
+	case "blockers":
+		var out struct {
+			Items []map[string]any `json:"items"`
+		}
+		if err := cl.JSONAs(ctx, actor, engineRole, http.MethodGet, path+"/blockers", nil, &out); err != nil {
+			return mcpErr(huntEngineFailure("What hunt "+id+" waits for could not be read", err, true))
+		}
+		return mcpText(fmt.Sprintf("%d open:\n%s", len(out.Items), mcpJSON(out.Items)))
+	case "answer":
+		node, err := strconv.ParseInt(strings.TrimSpace(argStr(args, "blocker")), 10, 64)
+		if err != nil || node <= 0 {
+			return mcpErr(fmt.Errorf("blocker is required: its id from action=blockers"))
+		}
+		in := map[string]any{"answer": strings.TrimSpace(argStr(args, "answer")), "not_needed": argBool(args, "not_needed")}
+		if in["answer"] == "" && in["not_needed"] == false {
+			return mcpErr(fmt.Errorf("give an answer, or not_needed=true"))
+		}
+		var out struct {
+			Saved bool `json:"saved"`
+		}
+		if err := cl.JSONAs(ctx, actor, engineRole, http.MethodPost, fmt.Sprintf("%s/blockers/%d", path, node), in, &out); err != nil {
+			return mcpErr(huntEngineFailure("The answer was not taken", err, true))
+		}
+		auditActor(actor, "hunt.engine.answer", id, fmt.Sprintf("blocker %d", node))
+		if out.Saved {
+			return mcpText("answer kept: the hunt stands still and reads it when it goes on")
+		}
+		return mcpText("answered: the hunt goes on with it")
 	}
 	control, verb := "resume", "resumed"
 	if action == "stop" {

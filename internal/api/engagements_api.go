@@ -1,6 +1,6 @@
 package api
 
-// Engagements: the page's list, one row per program you work or that agents
+// Tasks: the page's list, one row per to-do and per program you work or that agents
 // tested — its card (details, checklist, notes, findings) joined with what the
 // coverage map holds for it and with its observations and facts
 // (engagement_facts_api.go). A program agents tested but nobody
@@ -9,7 +9,7 @@ package api
 // coverage map and the agents find it again.
 //
 // An agent in another session continues an engagement from its id (the card
-// id, or "platform|program" before there is a card): MCP engagements
+// id, or "platform|program" before there is a card): MCP tasks
 // action=get returns the card, its checklist, its observations and facts, and
 // the coverage that is still open.
 
@@ -327,7 +327,7 @@ func apiEnsureEngagementCard(c *gin.Context) {
 func engagementRef(list []TaskEngagement, ref string) (card *TaskEngagement, platform, program string, err error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
-		return nil, "", "", taskBad("id is required: the engagement id, or platform|program")
+		return nil, "", "", taskBad("id is required: the card's id, or platform|program for an engagement")
 	}
 	if i := taskFind(list, ref); i >= 0 {
 		p, h := engagementProgramOf(list[i])

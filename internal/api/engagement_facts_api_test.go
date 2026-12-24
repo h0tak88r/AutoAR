@@ -192,7 +192,7 @@ func TestEngagementFactsForMembers(t *testing.T) {
 	args := func() map[string]any {
 		return map[string]any{"action": "fact", "id": "h1|acme", "text": "attacker@example.com signs in with Tr0ub4dor-example", "finding_ids": []any{float64(pub.ID), float64(priv.ID)}}
 	}
-	if text, isErr := mcpToolText(t, mcpCallTool("engagements", args())); isErr || !strings.Contains(text, "Tr0ub4dor-example") {
+	if text, isErr := mcpToolText(t, mcpCallTool("tasks", args())); isErr || !strings.Contains(text, "Tr0ub4dor-example") {
 		t.Fatalf("admin: %s", text)
 	}
 	admin := engagementFactRows(t, engagementFactsRouter("admin"), "h1|acme")
@@ -203,11 +203,11 @@ func TestEngagementFactsForMembers(t *testing.T) {
 	if len(member) != 1 || !slices.Equal(member[0].Findings, []int64{pub.ID}) || strings.Contains(member[0].Text, "Tr0ub4dor-example") {
 		t.Fatalf("member sees %+v", member)
 	}
-	text, _ := mcpToolText(t, mcpCallToolRole(mcpRoleMember, "engagements", map[string]any{"action": "get", "id": "h1|acme"}))
+	text, _ := mcpToolText(t, mcpCallToolRole(mcpRoleMember, "tasks", map[string]any{"action": "get", "id": "h1|acme"}))
 	if strings.Contains(text, "Tr0ub4dor-example") || !strings.Contains(text, "signs in with") {
 		t.Fatalf("member's get: %s", text)
 	}
-	if res := mcpCallToolRole(mcpRoleMember, "engagements", args()); res["isError"] != true {
+	if res := mcpCallToolRole(mcpRoleMember, "tasks", args()); res["isError"] != true {
 		t.Fatal("a member names a private finding")
 	}
 }
@@ -222,40 +222,40 @@ func TestMCPEngagementsTool(t *testing.T) {
 		mcpToolJSON(t, tool, args, &out)
 		return out
 	}
-	out := call("engagements", map[string]any{"action": "observe", "id": "h1|acme", "text": "Invoices load by number", "host": "api.acme-corp.com", "agent": "model-a", "session": "s1"})
+	out := call("tasks", map[string]any{"action": "observe", "id": "h1|acme", "text": "Invoices load by number", "host": "api.acme-corp.com", "agent": "model-a", "session": "s1"})
 	seen, _ := out["observation"].(map[string]any)
 	if out["new"] != true || seen["agent"] != "model-a" || seen["session"] != "s1" {
 		t.Fatalf("observe: %v", out)
 	}
 	id := engagementList(t, engagementsRouter("admin"))[0]["key"].(string)
-	call("engagements", map[string]any{"action": "observe", "id": id, "text": "Rate limits differ per host"})
+	call("tasks", map[string]any{"action": "observe", "id": id, "text": "Rate limits differ per host"})
 	bug := &db.Finding{Title: "IDOR in invoices", Host: "api.acme-corp.com"}
 	if err := db.CreateFinding(bug); err != nil {
 		t.Fatal(err)
 	}
-	out = call("engagements", map[string]any{"action": "fact", "id": id, "observation": seen["id"], "text": "Any member reads any invoice by number", "finding_ids": []any{float64(bug.ID)}})
+	out = call("tasks", map[string]any{"action": "fact", "id": id, "observation": seen["id"], "text": "Any member reads any invoice by number", "finding_ids": []any{float64(bug.ID)}})
 	if f, _ := out["fact"].(map[string]any); len(f["finding_ids"].([]any)) != 1 || f["id"] != seen["id"] || f["kind"] != "fact" || f["text"] != "Any member reads any invoice by number" {
 		t.Fatalf("fact from an observation: %v", out)
 	}
-	out = call("engagements", map[string]any{"action": "get", "id": id})
+	out = call("tasks", map[string]any{"action": "get", "id": id})
 	if facts, obs := out["facts"].([]any), out["observations"].([]any); len(facts) != 1 || len(obs) != 1 || out["coverage"] == nil {
 		t.Fatalf("get: %v", out)
 	}
-	if out = call("engagements", map[string]any{"action": "facts", "id": id, "kind": "observation"}); out["total"] != float64(1) {
+	if out = call("tasks", map[string]any{"action": "facts", "id": id, "kind": "observation"}); out["total"] != float64(1) {
 		t.Fatalf("facts kind=observation: %v", out)
 	}
 
 	// record takes the program from the id, and agent for every row.
-	call("engagements", map[string]any{"action": "record", "id": id, "agent": "model-a",
+	call("tasks", map[string]any{"action": "record", "id": id, "agent": "model-a",
 		"rows": []any{map[string]any{"host": "new.example.net", "class": "race", "result": "clean"}}})
 	cells, _, err := db.ListHuntCoverage(db.HuntCoverageFilter{Host: "new.example.net"})
 	if err != nil || len(cells) != 1 || cells[0].Program != "acme" || cells[0].Platform != "h1" || cells[0].Agent != "model-a" {
 		t.Fatalf("recorded: %+v %v", cells, err)
 	}
-	if text, isErr := mcpToolText(t, mcpCallTool("engagements", map[string]any{"action": "todo", "id": id})); isErr || !strings.HasPrefix(text, "2 cell(s)") {
+	if text, isErr := mcpToolText(t, mcpCallTool("tasks", map[string]any{"action": "todo", "id": id})); isErr || !strings.HasPrefix(text, "2 cell(s)") {
 		t.Fatalf("todo: %s", text)
 	}
-	if text, isErr := mcpToolText(t, mcpCallTool("engagements", map[string]any{"action": "resolve", "cell": float64(blocked), "note": "second org added"})); isErr {
+	if text, isErr := mcpToolText(t, mcpCallTool("tasks", map[string]any{"action": "resolve", "cell": float64(blocked), "note": "second org added"})); isErr {
 		t.Fatalf("resolve: %s", text)
 	}
 	if cell, _ := db.GetHuntCoverage(blocked); cell.Result != db.CoverageRetry {
@@ -266,7 +266,7 @@ func TestMCPEngagementsTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, isErr := mcpToolText(t, mcpCallTool("engagements", map[string]any{"action": "record", "id": alone.ID,
+	if text, isErr := mcpToolText(t, mcpCallTool("tasks", map[string]any{"action": "record", "id": alone.ID,
 		"rows": []any{map[string]any{"host": "new.example.net", "class": "xss", "result": "clean"}}})); !isErr || !strings.Contains(text, "program_url") {
 		t.Fatalf("record on an engagement without a program: %s", text)
 	}

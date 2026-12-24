@@ -132,7 +132,7 @@ func mcpProgramDecisions(getStr func(string) string) map[string]any {
 	if err != nil {
 		return mcpErr(err)
 	}
-	platform, program := strings.TrimSpace(strings.ToLower(getStr("platform"))), strings.TrimSpace(getStr("program"))
+	platform, program := mcpProgramRef(strings.ToLower(getStr("platform")), getStr("handle"), getStr("program"))
 	if platform != "" || program != "" {
 		filtered := rows[:0]
 		for _, d := range rows {
@@ -150,14 +150,14 @@ func mcpProgramDecisions(getStr func(string) string) map[string]any {
 }
 
 func mcpProgramAddDecision(getStr func(string) string) map[string]any {
-	platform, program := strings.TrimSpace(strings.ToLower(getStr("platform"))), strings.TrimSpace(getStr("program"))
+	platform, program := mcpProgramRef(strings.ToLower(getStr("platform")), getStr("handle"), getStr("program"))
 	decision := strings.TrimSpace(strings.ToLower(getStr("decision")))
 	reason := strings.TrimSpace(getStr("reason"))
 	if platform == "" || program == "" {
-		return mcpErr(fmt.Errorf("platform and program are required (programs add_decision)"))
+		return mcpErr(fmt.Errorf("platform and handle are required (programs add_decision)"))
 	}
 	if !db.ValidProgramDecision(decision) {
-		return mcpErr(fmt.Errorf("decision is invalid (programs add_decision)"))
+		return mcpErr(fmt.Errorf("decision must be chosen, refused, killed or hold (programs add_decision)"))
 	}
 	if reason == "" {
 		return mcpErr(fmt.Errorf("reason is required (programs add_decision): one honest sentence"))
@@ -175,7 +175,7 @@ func mcpProgramAddDecision(getStr func(string) string) map[string]any {
 }
 
 func mcpProgramIntel(getStr func(string) string) map[string]any {
-	platform, program := strings.TrimSpace(strings.ToLower(getStr("platform"))), strings.TrimSpace(getStr("program"))
+	platform, program := mcpProgramRef(strings.ToLower(getStr("platform")), getStr("handle"), getStr("program"))
 	if platform != "" && program != "" {
 		pi, err := db.GetProgramIntel(platform, program)
 		if err != nil {
@@ -191,9 +191,9 @@ func mcpProgramIntel(getStr func(string) string) map[string]any {
 }
 
 func mcpProgramSetIntel(getStr func(string) string, args map[string]any) map[string]any {
-	platform, program := strings.TrimSpace(strings.ToLower(getStr("platform"))), strings.TrimSpace(getStr("program"))
+	platform, program := mcpProgramRef(strings.ToLower(getStr("platform")), getStr("handle"), getStr("program"))
 	if platform == "" || program == "" {
-		return mcpErr(fmt.Errorf("platform and program are required (programs set_intel)"))
+		return mcpErr(fmt.Errorf("platform and handle are required (programs set_intel)"))
 	}
 	labels := []string{}
 	if raw, ok := args["labels"].([]any); ok {
@@ -207,11 +207,25 @@ func mcpProgramSetIntel(getStr func(string) string, args map[string]any) map[str
 		Platform: platform, Program: program, ProgramName: getStr("program_name"),
 		Labels: labels, Note: getStr("note"), UpdatedBy: "mcp",
 	}
+	// What the call leaves out stays.
+	old, err := db.GetProgramIntel(platform, program)
+	if err != nil {
+		return mcpErr(err)
+	}
+	if old != nil {
+		if _, set := args["labels"]; !set {
+			pi.Labels = old.Labels
+		}
+		if _, set := args["note"]; !set {
+			pi.Note = old.Note
+		}
+		pi.ProgramName, pi.Evidence = firstNonEmptyStr(pi.ProgramName, old.ProgramName), old.Evidence
+	}
 	if _, err := db.UpsertProgramIntel(pi); err != nil {
 		return mcpErr(err)
 	}
-	mcpAudit("program_set_intel", platform+"|"+program, strings.Join(labels, ","))
-	return mcpText(fmt.Sprintf("intel saved: %s|%s (labels: %s)", platform, program, strings.Join(labels, ", ")))
+	mcpAudit("program_set_intel", platform+"|"+program, strings.Join(pi.Labels, ","))
+	return mcpText(fmt.Sprintf("intel saved: %s|%s (labels: %s)", platform, program, strings.Join(pi.Labels, ", ")))
 }
 
 // ───────────────────────── submissions ──────────────────────────────────────
