@@ -1070,11 +1070,13 @@
  // Admin-only providers (Claude Code on the admin's own plan) serve only AI
  // calls an admin starts, so they are never offered as active or fallback.
  const shared = list.filter((p) => !p.admin_only);
+ const free = list.find((p) => p.free);
  const options = shared.map((p) => `<option value="${escValue(p.id)}" ${p.active ? 'selected' : ''}>${escValue(p.name)}${p.key_set ? '' : ' (no key)'}</option>`).join('');
  const fallbackIds = String(data.fallback || '').split(',').filter(Boolean);
  const nameOf = (id) => (list.find((p) => p.id === id) || { name: id }).name;
 
- const rows = list.map((p) => {
+ const inChain = (p) => `${p.active ? chip('active', 'ok') : ''} ${p.fallback ? chip(`fallback ${fallbackIds.indexOf(p.id) + 1}`) : ''}`;
+ const rows = list.filter((p) => !p.free).map((p) => {
  const id = escValue(p.id);
  const whose = 'Your own Claude plan, for AI you start yourself. Members, MCP and background jobs never use it.';
  // Claude Code has one token; every other provider takes as many keys as there are.
@@ -1082,8 +1084,7 @@
  return row({
  key: `ai-${id}`, tile: escValue(p.name.slice(0, 1)), name: escValue(p.name),
  chips: [
- p.active ? chip('active', 'ok') : '',
- p.fallback ? chip(`fallback ${fallbackIds.indexOf(p.id) + 1}`) : '',
+ inChain(p),
  p.admin_only ? `<span class="st-chip" title="${whose}">admin only</span>` : '',
  p.key_set ? '' : chip('no key'),
  outageTag(p),
@@ -1113,10 +1114,16 @@
  edit: fields(field({ id: 'ai-fallback-input', label: 'Provider IDs in the order to try', value: data.fallback || '', hint: shared.filter((p) => !p.active).map((p) => p.id).slice(0, 2).join(',') }))
  + `<p class="st-note"><span>IDs: ${shared.map((p) => `<code>${escValue(p.id)}</code>`).join(' ')}</span>. Empty: no fallback. One without a key is left out.</p>`
  + actions('<button class="btn btn-primary btn-sm" type="button" data-ai-save-fallback="1">Save</button>'),
- })}`)}
+ })}${free ? row({
+ key: 'ai-free', tile: icon('gem'), name: 'Free models', chips: inChain(free),
+ about: free.key_set ? '<span id="ai-free-now">Switches to the next one when a model fails.</span>' : 'Needs a key of OpenCode, Command Code or OpenRouter.',
+ act: free.key_set ? '<button class="btn btn-ghost btn-sm" type="button" data-ai-test="free">Test</button>' : '',
+ edit: free.key_set ? '<div id="ai-free-list"></div>' : '', open: 'Models',
+ }) : ''}`)}
  ${group('Providers', card(rows, 'has-hints'), { act: '<button class="btn btn-ghost btn-sm" type="button" title="Read the quota of every key again" data-ai-quota="1">Refresh</button>' })}`);
  const loadQuotas = (fresh) => Promise.all(list.filter((p) => p.key_set).map((p) => loadQuota(p.id, fresh)));
  loadQuotas();
+ if (free && free.key_set) loadFreeModels();
  const again = host.querySelector('[data-ai-quota]');
  if (again) again.addEventListener('click', () => withBusy(again, 'Reading…', () => loadQuotas(true)));
 
@@ -1141,6 +1148,48 @@
  if (active) active.addEventListener('change', () => activateAIProvider(active));
  const fb = host.querySelector('[data-ai-save-fallback]');
  if (fb) fb.addEventListener('click', () => saveAIFallback(fb));
+ }
+
+ // The free models of all providers, in the order they are asked. The one in use is green.
+ async function loadFreeModels() {
+ let html, now = '';
+ try {
+ const d = await window.apiFetch('/api/ai/free');
+ const all = (d && d.models) || [], used = all.filter((m) => d.training || !m.trains);
+ const next = used.find((m) => m.in_use);
+ now = next ? `Now ${next.model}, then the next one when it fails.` : used.length ? 'All of them are resting.' : 'None that keeps your data private.';
+ const names = [...new Set(used.map((m) => m.provider_name))];
+ const others = all.length - used.length;
+ html = names.map((name) => `<div class="ai-free"><span>${escValue(name)}</span><div class="ai-keys">${used.filter((m) => m.provider_name === name).map(freeTag).join('')}</div></div>`).join('')
+ + `<label class="ai-free-train"><input type="checkbox" role="switch" class="st-switch" id="ai-free-training" ${d.training ? 'checked' : ''}><span>Also use models that train on what you send${others ? ` <b>${others} more</b>` : ''}<small>Your reports with their requests, tokens and program names become training data.</small></span></label>`;
+ } catch (e) {
+ html = note(`Could not read the free models: ${escValue(e.message || String(e))}`);
+ }
+ const box = document.getElementById('ai-free-list'), line = document.getElementById('ai-free-now');
+ if (box) box.innerHTML = html;
+ if (line && now) line.textContent = now;
+ const train = document.getElementById('ai-free-training');
+ if (train) train.addEventListener('change', () => saveFreeTraining(train));
+ }
+
+ const RESTS = { limit: 'At its limit', credit: 'Not free for this account', key: 'Key refused', gone: 'Retired or not offered to you', down: 'No answer' };
+ function freeTag(m) {
+ const until = m.rest && new Date(m.rest.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+ const lines = m.rest ? [`${RESTS[m.rest.kind] || RESTS.down}, tried again at ${until}`, m.rest.reason] : [m.in_use ? 'In use now' : 'Ready', m.trains ? 'Trains on what you send' : ''];
+ return hinted(`ai-who${m.rest ? ' is-low' : m.in_use ? ' is-used' : ''}`, lines, escValue(m.model));
+ }
+
+ async function saveFreeTraining(box) {
+ const on = box.checked;
+ box.disabled = true;
+ try {
+ await saveAISetting({ ai_free_training: on });
+ window.showToast('success', 'Saved', on ? 'Models that train on what you send are used too.' : 'Only models that do not train on what you send are used.');
+ } catch (e) {
+ box.checked = !on;
+ box.disabled = false;
+ window.showToast('error', 'Save failed', e.message || String(e));
+ }
  }
 
  // Models of the hunt engine's agents — appended under the provider rows.
@@ -1320,7 +1369,8 @@
  const own = count + (ok ? `${r.model} replied in ${r.latency_ms} ms: "${r.reply}".${why}` : why.trim() || dot(res && res.error));
  const theirs = hunts ? ` Hunts use ${hunts.model}: ${hunts.ok ? 'it replied.' : dot(hunts.error)}` : '';
  window.showToast(ok && forHunts && !dead.length ? 'success' : ok || forHunts ? 'warning' : 'error', title, own + theirs);
- if (keys.length) await loadAIProviders(); // a key that failed rests now, one that works is free again
+ if (id === 'free') await loadFreeModels();
+ else if (keys.length) await loadAIProviders(); // a key that failed rests now, one that works is free again
  else await loadQuota(id); // Claude's comes with an answer
  } catch (e) {
  window.showToast('error', 'Test failed', e.message || String(e));

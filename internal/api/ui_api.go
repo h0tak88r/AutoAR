@@ -317,6 +317,7 @@ type UpdateSettingsBody struct {
 	OpenCodeGoModel  *string `json:"opencode_go_model,omitempty"`
 	CommandCodeModel *string `json:"commandcode_model,omitempty"`
 	AIFallback       *string `json:"ai_fallback,omitempty"`
+	AIFreeTraining   *bool   `json:"ai_free_training,omitempty"` // free models that train on what they get
 	// Claude Code (admin-only): the `claude setup-token` token and model alias.
 	ClaudeCodeToken string  `json:"claude_code_token"`
 	ClaudeCodeModel *string `json:"claude_code_model,omitempty"`
@@ -590,6 +591,13 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	if body.AIFallback != nil {
 		saveEnvSetting(brain.FallbackEnv, aiFallback)
+	}
+	if v := body.AIFreeTraining; v != nil {
+		on := ""
+		if *v {
+			on = "1"
+		}
+		saveEnvSetting(brain.FreeTrainingEnv, on)
 	}
 	if body.AIProvider != nil {
 		p, _ := brain.ProviderByID(*body.AIProvider)

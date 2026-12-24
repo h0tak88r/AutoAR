@@ -199,6 +199,7 @@ func TestAIKeys(t *testing.T) {
 	send("/api/ai/keys", `{"provider":"zai","add":"unit-\u0000-key"}`, 400)
 	send("/api/ai/keys", `{"provider":"zai"}`, 400)
 	send("/api/ai/keys", `{"provider":"claudecode","add":"x"}`, 400)
+	send("/api/ai/keys", `{"provider":"free","add":"x"}`, 400)
 
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/ai/providers", nil))
@@ -251,5 +252,48 @@ func TestAITestAsksEveryKey(t *testing.T) {
 	t.Setenv("ZHIPU_API_KEY", "unit-good")
 	if _, err, keys := testKeys(t.Context(), p); err != nil || keys != nil {
 		t.Fatalf("one key: %v, %+v", err, keys)
+	}
+}
+
+// The free models can be the active provider, and those that train on what they get are
+// off until the switch is on.
+func TestFreeModelsSettings(t *testing.T) {
+	setupUsersTestDB(t)
+	t.Chdir(t.TempDir())
+	for _, k := range []string{"AI_PROVIDER", "AI_FALLBACK", "AI_FREE_TRAINING", "OPENCODE_API_KEY", "OPENCODE_GO_API_KEY", "COMMANDCODE_API_KEY", "OPENROUTER_API_KEY"} {
+		t.Setenv(k, "")
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.POST("/api/settings", apiUpdateSettingsHandler)
+	r.GET("/api/ai/free", apiAIFree)
+	r.GET("/api/ai/providers", apiAIProviders)
+	send := func(method, path, body string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	if got := send("GET", "/api/ai/free", ""); got != `{"models":[],"training":false}` {
+		t.Fatalf("without a key: %s", got)
+	}
+	send("POST", "/api/settings", `{"ai_provider":"free","ai_free_training":true}`)
+	if v, _ := db.GetSetting("AI_PROVIDER"); v != "free" || brain.Active().ID != brain.FreeProviderID {
+		t.Fatalf("active provider %q", v)
+	}
+	if v, _ := db.GetSetting("AI_FREE_TRAINING"); v != "1" || !brain.FreeTraining() {
+		t.Fatalf("AI_FREE_TRAINING %q", v)
+	}
+	if got := send("GET", "/api/ai/providers", ""); !strings.Contains(got, `"id":"free","name":"Free models","key_set":false`) || !strings.Contains(got, `"available":false`) {
+		t.Fatalf("providers: %s", got)
+	}
+	send("POST", "/api/settings", `{"ai_free_training":false}`)
+	if v, _ := db.GetSetting("AI_FREE_TRAINING"); v != "" || brain.FreeTraining() {
+		t.Fatalf("still on: %q", v)
 	}
 }
