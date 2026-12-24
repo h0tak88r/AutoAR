@@ -77,7 +77,7 @@ func mcpCaptchaSolve(role, actor, base string, args map[string]any) map[string]a
 		_, apiKey = solverFromSettings()
 	}
 	if apiKey == "" {
-		return mcpErr(fmt.Errorf("no CAPTCHA solver API key configured — set captcha_solver_backend and captcha_solver_api_key in settings (admin-only)"))
+		return mcpErr(fmt.Errorf("no CAPTCHA solver key is set: an admin sets CAPTCHA_SOLVER_BACKEND (2captcha | anticaptcha | capsolver) and CAPTCHA_SOLVER_API_KEY with settings action=set"))
 	}
 
 	ct := captchasolver.ChallengeType(getStr("type"))
@@ -117,8 +117,8 @@ func mcpCaptchaSolve(role, actor, base string, args map[string]any) map[string]a
 
 // solverFromSettings reads the captcha solver config from AutoAR settings.
 func solverFromSettings() (captchasolver.Backend, string) {
-	backend := db.GetSettingOr("captcha_solver_backend", "")
-	apiKey := db.GetSettingOr("captcha_solver_api_key", "")
+	backend := db.GetSettingOr("CAPTCHA_SOLVER_BACKEND", db.GetSettingOr("captcha_solver_backend", ""))
+	apiKey := db.GetSettingOr("CAPTCHA_SOLVER_API_KEY", db.GetSettingOr("captcha_solver_api_key", ""))
 	return captchasolver.Backend(backend), apiKey
 }
 

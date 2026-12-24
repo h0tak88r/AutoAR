@@ -4,7 +4,7 @@
   // Up to 7.4 the menu had groups with an order each, and entries pinned above them.
   const PINS_KEY = 'autoar.sidebar.pins';
   // Entries that are now a part of another one.
-  const MOVED = { 'nav-programs': 'nav-assets', 'nav-targets': 'nav-assets', 'nav-announcements': 'nav-assets', 'nav-keyhacks': 'nav-securitylab', 'nav-report-templates': 'nav-settings', 'nav-group-mobile': 'nav-mobile', 'nav-coverage': 'nav-engagements', 'nav-tasks': 'nav-engagements' };
+  const MOVED = { 'nav-programs': 'nav-assets', 'nav-targets': 'nav-assets', 'nav-announcements': 'nav-assets', 'nav-keyhacks': 'nav-securitylab', 'nav-report-templates': 'nav-settings', 'nav-group-mobile': 'nav-mobile', 'nav-coverage': 'nav-tasks', 'nav-engagements': 'nav-tasks' };
 
   function read(key) {
     try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }

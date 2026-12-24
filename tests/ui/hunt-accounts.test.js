@@ -292,7 +292,7 @@ test('the page is in the menu under Hunt, for members too, and other pages lead 
   p.window.TestAccountsPage.open('h1', 'acme & co');
   assert.deepEqual(p.went, ['test-accounts {"noHistory":true} at /test-accounts?platform=h1&program=acme+%26+co']);
   assert.match(read('pages/programs.js'), /if \(act === 'test-accounts'\) \{ close\(\); window\.TestAccountsPage\.open\(p\.platform, p\.handle\); return; \}/);
-  assert.match(read('pages/engagements.js'), /case 'accounts': window\.TestAccountsPage\.open\(r\.platform, r\.program\); break;/);
+  assert.match(read('pages/tasks.js'), /case 'accounts': window\.TestAccountsPage\.open\(r\.platform, r\.program\); break;/);
 });
 
 test('a page inside a group of the Hunt menu opens both groups, and then its entry is in sight', () => {
@@ -308,7 +308,7 @@ test('a page inside a group of the Hunt menu opens both groups, and then its ent
   const inSight = [];
   const nav = make({ parentElement: { previousElementSibling: inside }, closest: () => ({ querySelector: () => hunt }), scrollIntoView: (o) => inSight.push(o.block) });
   nav.classes.add('nav-subitem');
-  const window = { state: {}, VIEWS: ['test-accounts'], viewTitle: () => '', refreshCurrentView() {}, startPolling() {} };
+  const window = { state: {}, VIEWS: ['test-accounts'], viewForPath: () => 'overview', viewTitle: () => '', refreshCurrentView() {}, startPolling() {} };
   vm.runInNewContext(read('pages/router-navigation.js'), { window, console, location: { pathname: '/' }, history: { pushState() {} }, setTimeout: (fn, ms) => later.push([ms, fn]),
     document: { getElementById: (id) => (id === 'nav-test-accounts' ? nav : make()), querySelectorAll: () => [] } });
   window.RouterNavigationPage.navigateTo('test-accounts');

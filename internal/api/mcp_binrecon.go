@@ -27,7 +27,7 @@ var binaryReconMCPTools = []mcpTool{
 	{Name: "binary_recon",
 		Description: "Static, read-only recon of an operator-supplied binary (MVP). Give a filesystem `path`; the tool NEVER executes the file — it only parses it. Returns: detected format (elf | macho | pe | unknown) and architecture; the section list (name, size, address); imported libraries and imported symbols where the format exposes them (ELF DT_NEEDED + dynsym, Mach-O dylibs + undefined symbols, PE import table); printable strings (min length configurable) with a total count; and the interesting strings flagged by category — `url` (http/https), `secret` (AWS/GitHub/Slack/Google/OpenAI keys, JWTs, PEM private keys, and key=value shapes like api_key=..., \"password\": ...), `path` (absolute Unix/Windows paths). A fat/universal Mach-O is summarised per architecture. A file whose magic matches but whose body is corrupt still returns strings, with the parse problem in `parse_warnings`. No disassembly/decompilation here — that is a follow-up.",
 		InputSchema: obj(map[string]any{
-			"path":           strProp("filesystem path to the binary to analyze (operator-supplied; read-only, never executed)"),
+			"path":           strProp("absolute path of the file on the AutoAR server, not on your machine (read-only, never executed; member tokens: only result files of scans)"),
 			"min_string_len": intProp("shortest printable run reported as a string (default 4)"),
 			"max_strings":    intProp("cap on returned strings — the full count is still reported in strings_total (default 500)"),
 		}, "path")},

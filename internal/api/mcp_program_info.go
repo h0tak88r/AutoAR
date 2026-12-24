@@ -68,7 +68,7 @@ func mcpProgramNamed(platform, handle, program string) (string, string) {
 // mcpProgramInfo returns everything a hunting agent needs about one program:
 // scope assets, discovered corpus subdomains, recent findings, Hall-of-Fame
 // intel/labels, this operator's test credentials for it (REDACTED — secrets come
-// from reveal_credential), and the live program policy/rules text. Mirrors the
+// from credentials action=reveal), and the live program policy/rules text. Mirrors the
 // program-detail + program-policy endpoints, formatted for an agent.
 func mcpProgramInfo(platform, handle string) map[string]any {
 	return mcpProgramInfoView(platform, handle, false)
@@ -91,6 +91,13 @@ func mcpProgramInfoView(platform, handle string, hidePrivate bool) map[string]an
 	}
 	out["scope_assets"] = assets
 	out["scope_targets"] = len(assets)
+	if list, err := db.ListProgramOutOfScopeAssets(platform, handle); err == nil && len(list) > 0 {
+		excluded := make([]string, 0, len(list))
+		for _, a := range list {
+			excluded = append(excluded, a.Asset)
+		}
+		out["out_of_scope"] = excluded
+	}
 
 	// Discovered subdomains from the corpus, under this program's scope roots.
 	total := 0

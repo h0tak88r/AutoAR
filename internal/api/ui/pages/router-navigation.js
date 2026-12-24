@@ -26,7 +26,12 @@
  // Inside /hunts the frame's own history moves the address, not this.
  const here = view === 'hunt-engine' && window.viewForPath(location.pathname) === view;
  if (!here && location.pathname !== target) {
- try { history.pushState({ view }, '', target); } catch (e) { /* ignore */ }
+ // A saved link with a page's old address becomes the new one and keeps what it names (?e=…).
+ const old = !window.state._dashboardStarted && window.viewForPath(location.pathname) === view;
+ try {
+ if (old) history.replaceState({ view }, '', target + location.search);
+ else history.pushState({ view }, '', target);
+ } catch (e) { /* ignore */ }
  }
  }
  }

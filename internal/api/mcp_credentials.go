@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
@@ -58,7 +59,7 @@ func mcpRevealSetting(key string) map[string]any {
 
 // mcpListAccounts lists stored platform accounts with no secrets.
 func mcpListAccounts(platform string) map[string]any {
-	rows, err := db.ListBBPAccounts(strings.ToLower(strings.TrimSpace(platform)))
+	rows, err := db.ListBBPAccounts(accounts.Canonical(platform))
 	if err != nil {
 		return mcpErr(err)
 	}
@@ -101,7 +102,7 @@ func mcpRevealAccount(id int64) map[string]any {
 
 // mcpListCredentials lists claimed per-program test credentials, redacted.
 func mcpListCredentials(platform, program string) map[string]any {
-	rows, err := db.ListProgramCredentials(strings.ToLower(strings.TrimSpace(platform)))
+	rows, err := db.ListProgramCredentials(accounts.Canonical(platform))
 	if err != nil {
 		return mcpErr(err)
 	}
@@ -143,7 +144,7 @@ func mcpRevealCredential(id int64, platform, program string) map[string]any {
 		if program == "" {
 			return mcpErr(fmt.Errorf("give an id or a program"))
 		}
-		rows, err := db.ListProgramCredentials(strings.ToLower(strings.TrimSpace(platform)))
+		rows, err := db.ListProgramCredentials(accounts.Canonical(platform))
 		if err != nil {
 			return mcpErr(err)
 		}

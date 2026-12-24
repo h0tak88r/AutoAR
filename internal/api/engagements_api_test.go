@@ -155,7 +155,7 @@ func TestMCPContinueAnEngagement(t *testing.T) {
 	}
 	call := func(args map[string]any) map[string]any {
 		t.Helper()
-		res := mcpCallTool("engagements", args)
+		res := mcpCallTool("tasks", args)
 		if res["isError"] == true {
 			t.Fatalf("%v: %s", args, text(res))
 		}
@@ -176,7 +176,7 @@ func TestMCPContinueAnEngagement(t *testing.T) {
 	if len(open) != 2 || open[0].(map[string]any)["result"] != "blocked" {
 		t.Fatalf("open cells (blocked first, then in progress): %v", open)
 	}
-	if res := mcpCallTool("engagements", map[string]any{"action": "check", "id": "h1|acme", "item": "1"}); res["isError"] != true {
+	if res := mcpCallTool("tasks", map[string]any{"action": "check", "id": "h1|acme", "item": "1"}); res["isError"] != true {
 		t.Fatal("check on a program with no card should fail")
 	}
 
@@ -206,7 +206,7 @@ func TestMCPContinueAnEngagement(t *testing.T) {
 	if out["notes"].(float64) != 1 {
 		t.Fatalf("notes: %v", out["notes"])
 	}
-	if res := mcpCallTool("engagements", map[string]any{"action": "get", "id": "h1|nobody"}); res["isError"] != true {
+	if res := mcpCallTool("tasks", map[string]any{"action": "get", "id": "h1|nobody"}); res["isError"] != true {
 		t.Fatal("get on an unknown program should fail")
 	}
 }

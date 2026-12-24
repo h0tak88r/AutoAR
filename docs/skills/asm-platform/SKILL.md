@@ -1,6 +1,6 @@
 ---
 name: asm-platform
-description: Drive the whole AutoAR (ASM) platform over its MCP — findings, scans, monitors, programs, engagements, money and admin — through a few action-dispatched umbrella tools.
+description: Drive the whole AutoAR (ASM) platform over its MCP — findings, scans, monitors, programs, tasks and engagements, money and admin — through a few action-dispatched umbrella tools.
 ---
 
 # ASM Platform Control (AutoAR MCP)
@@ -19,7 +19,7 @@ Two token roles exist:
   `money`, `settings`, `admin` (backups / digest / AI providers / runtime /
   MCP tokens), `report_templates`, or any secret-revealing tool
   (`credentials`, `accounts`, `found_secrets`, `test_accounts`). It also cannot
-  `engagements action=delete`. It never sees private scans or bounty amounts. Do not
+  `tasks action=delete`. It never sees private scans or bounty amounts. Do not
   attempt those on a member token — they are hidden or rejected.
 
 Keep the tool count small: prefer the umbrella + `action` over expecting a
@@ -47,7 +47,8 @@ arguments for that action/kind.
 
 - `run_scan` — launch (`type=discover|ports|nuclei|clientside|csp_gadget`, …).
 - `list_scans` / `scan_detail` / `scan_results` / `clientside_results`.
-- `scan_control` — `action=cancel|pause|resume|edit`. A member controls every
+- `scan_control` — `action=cancel|pause|resume|rescan|resume_run|edit`
+  (`rescan`: only the types its description names; else `run_scan` again). A member controls every
   scan that is not private.
 - `scope_check`, `scope_autopilot_status`.
 - `pocday_status` / `pocday_run` — the CVE PoC-day worklist.
@@ -76,8 +77,8 @@ arguments for that action/kind.
 findings, intel, redacted creds, live policy — `platform`+`handle`) `| add`
 (hand-add so findings resolve) `| accounts` (which of your accounts can submit)
 `| refresh_sa` `| decisions` (hunt/skip log, optional `platform`+`program`
-filter) `| add_decision` ({platform, program, decision, reason, …}) `| intel`
-(labels/notes; one with `platform`+`program`, else all) `| set_intel`
+filter) `| add_decision` ({platform, handle, decision, reason, …}) `| intel`
+(labels/notes; one with `platform`+`handle`, else all) `| set_intel`
 ({platform, program, labels[], note}).
 
 ## Recon corpus — `corpus`
@@ -96,25 +97,35 @@ substring) `| filter` (live hosts by tech/URL `pattern` — the PoC-runner
 selector) `| domains` (roots with counts) `| subdomains` (`domain`; `live=true`
 for live hosts with status).
 
-## Engagements — `engagements`
+## Hunts of the dashboard — `hunt_runs`
 
-One per program you hunt, and where everything about the work on it goes; the
-operator watches it live. Every action takes `id` = the engagement id or
-`platform|program` (e.g. `h1|acme`); the first thing you write makes the
-engagement if the program has none.
+Reading only: `action=list | status | observations | coverage | activity |
+blockers`; findings with `list_findings finder=hunt:<id>`. Only the operator
+starts, stops or answers a hunt, in the dashboard, because it uses up a paid
+plan. When you are told to hunt a program, test it yourself with your own tools.
 
-- Read: `action=list | get | facts`. Continue one by `get`: work the unticked
-  steps and the open tests.
-- Know: `observe` (`text`, optional `host`, `finding_ids`: noticed, not proven)
-  `| fact` (proven by a request; `observation`=number turns one into a fact).
-  One statement each, no passwords or tokens.
-- Test: `record` (`rows[]` — a test as `partial` when you start and its result
-  when you finish, clean ones too) `| todo | cells | summary | gaps`
+## Tasks and engagements — `tasks`
+
+The operator's work list, watched live on the Tasks page. A **task** is a plain
+to-do; an **engagement** is one program you hunt, with everything about the work
+on it. Every action takes `id` = the card's id, or `platform|program` for an
+engagement (e.g. `h1|acme`); the first thing you write makes the engagement if
+the program has none.
+
+- Read: `action=list` (`kind`=task or engagement, `status`, `q`) `| get | facts`.
+  Continue one by `get`: work the unticked steps and the open tests.
+- Work, both kinds: `add` (`name`; an engagement when `platform` or
+  `program_url` is given, else a task) `| update | note | add_step | check |
+  link` (`ids`) `| delete`.
+- Know, engagements: `observe` (`text`, optional `host`, `finding_ids`: noticed,
+  not proven) `| fact` (proven by a request; `observation`=number turns one into
+  a fact). One statement each, no passwords or tokens.
+- Test, engagements: `record` (`rows[]` — a test as `partial` when you start and
+  its result when you finish, clean ones too) `| todo | cells | summary | gaps`
   (`target`=root domain) `| map | resolve | skip` (`cell`=number of the test).
-- Work: `note | add_step | check | link` (`ids`) `| add | update | delete`.
 
-`tasks` and `coverage` are the former names of parts of this tool. They still
-answer, but use `engagements`.
+`engagements` and `coverage` are former names of this tool. They still answer,
+but use `tasks`.
 
 ## Reference libraries
 
@@ -150,15 +161,15 @@ Control the whole ASM instance:
 ## Typical workflows
 
 1. **Hunt a program**: `programs action=info` → `run_scan type=discover` →
-   `corpus action=search`/`subdomains`/`filter` → `engagements action=get` → test →
-   `engagements action=record` each test, `observe` / `fact` what you learn →
-   `create_finding` / `bulk_add_findings`, `engagements action=link` →
+   `corpus action=search`/`subdomains`/`filter` → `tasks action=get` → test →
+   `tasks action=record` each test, `observe` / `fact` what you learn →
+   `create_finding` / `bulk_add_findings`, `tasks action=link` →
    `write_finding_report` → `programs add_decision` to log the call.
 2. **Stand up monitoring**: `monitor_targets kind=subdomain|port|js add` for the
    domain, `kind=hunter add` for a rival's H1 handle, `kind=url add` for a
    changelog page; check `action=changes` for movement.
 3. **Review the pipeline** (admin): `submissions action=list`,
-   `engagements action=list`, `admin action=backup_status`,
+   `tasks action=list`, `admin action=backup_status`,
    `admin action=system_metrics`.
 
 Record what you do (tests, facts, notes, decisions) so the operator and the next

@@ -139,7 +139,7 @@ func TestTestsAreRecordedAsAgentsGiveThem(t *testing.T) {
 		t.Helper()
 		args["action"] = "record"
 		var out coverageRecordResult
-		mcpToolJSON(t, "engagements", args, &out)
+		mcpToolJSON(t, "tasks", args, &out)
 		return out
 	}
 	// One test without a list.
@@ -175,11 +175,11 @@ func TestTestsAreRecordedAsAgentsGiveThem(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("blocked tests = %q", got)
 	}
-	if res := mcpCallTool("engagements", map[string]any{"action": "record"}); !strings.Contains(mcpErrText(res), "rows is required") {
+	if res := mcpCallTool("tasks", map[string]any{"action": "record"}); !strings.Contains(mcpErrText(res), "rows is required") {
 		t.Errorf("nothing to record: %v", res)
 	}
 	for _, tool := range mcpTools {
-		if tool.Name != "engagements" {
+		if tool.Name != "tasks" {
 			continue
 		}
 		rows := tool.InputSchema["properties"].(map[string]any)["rows"].(map[string]any)["items"].(map[string]any)

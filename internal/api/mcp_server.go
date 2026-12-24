@@ -142,12 +142,13 @@ var mcpCurlProp = strProp("a ready-to-run curl that reproduces the finding; rete
 
 var mcpTools = []mcpTool{
 	{Name: "list_findings",
-		Description: "List findings (the Findings tab: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/..., what hunts found, and manual ones). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_label. Finer detail lives on its own axis: the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix). `ai` on a finding is a stored judgement: the hunt's that found it, a person's (human_verdict), or an old AI review's. The rows leave out report_md and evidence: get_finding has them.",
+		Description: "List findings (the Findings page: every scan hit from nuclei/zerodays/misconfig/takeover/secrets/..., what hunts found (module hunt), one for every report on the platforms (module platform-report), and manual ones). Every finding carries exactly one of four labels in `stage`: not_reviewed (nobody judged it) | reportable (confirmed, not filed) | reported (filed: submitted/resolved/dup/wontfix) | not_reportable (false positive, rejected, or too low-impact). Filter by it with `stage`, set it with set_finding_label. Finer detail lives on its own axis: the raw workflow status (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix, and fixed: a retest no longer reproduces it). `collab` on a finding is where its report stands on the platform, who sent it and who shares it. `ai` on a finding is a stored judgement: the hunt's that found it, a person's (human_verdict), or an old AI review's. The rows leave out report_md and evidence: get_finding has them.",
 		InputSchema: obj(map[string]any{
 			"stage":    strProp("label: not_reviewed | reportable | reported | not_reportable (the four partition the list)"),
 			"status":   strProp("filter by raw workflow status"),
 			"ai":       strProp("stored judgement (`ai`): reportable | true_positive | likely | needs_manual_review | false_positive | unreviewed | error"),
-			"module":   strProp("source module: nuclei, zerodays, misconfig, dns-takeover, exposure, ..."),
+			"module":   strProp("source module: hunt, platform-report, nuclei, zerodays, misconfig, dns-takeover, exposure, ..."),
+			"finder":   strProp("who found it: hunts | hunt:<id> (one hunt) | scans | reports (from the platforms) | manual | reporter:<username> (who sent the report)"),
 			"scan_id":  strProp("only findings from this scan"),
 			"target":   strProp("host filter: one host or domain and everything under it — \"example.com\" also returns findings on api.example.com. A URL, *.example.com or host:port is reduced to the hostname"),
 			"host":     strProp("alias of target"),
@@ -157,7 +158,7 @@ var mcpTools = []mcpTool{
 			"program":  strProp("program handle (e.g. alibaba, or \"h1 alibaba\"), case-insensitive; __none__ = findings with no program. Each row's program / platform / program_match (in, out, paused, related, guess) says which program the host belongs to"),
 			"report":   strProp("1 = only findings with a report link, 0 = only findings without one"),
 			"hide_closed": map[string]any{"type": "boolean",
-				"description": "leave out rejected / dup / wontfix findings; ignored when status is set"},
+				"description": "leave out rejected / dup / wontfix / fixed findings; ignored when status is set"},
 			"limit":  intProp("max rows (default 50, max 500)"),
 			"offset": intProp("skip this many rows (paging)"),
 		})},
@@ -183,12 +184,12 @@ var mcpTools = []mcpTool{
 			"include_info": map[string]any{"type": "boolean", "description": "also import info-level detections"},
 		}, "scan_id")},
 	{Name: "create_finding",
-		Description: "Add a finding to the pipeline. No submission — bookkeeping only. Capture the proving traffic with request/response/curl so the finding carries a replayable PoC.",
+		Description: "Add a finding (a candidate bug). Bookkeeping only, nothing is submitted. Look with list_findings first, so that one bug is one finding. Give the proof in the same call: evidence, or request/response/curl; high and critical are refused without it. It starts as discovered; write_finding_report makes it reportable. For several at once: bulk_add_findings.",
 		InputSchema: obj(map[string]any{
-			"title": strProp("short title"), "platform": strProp("h1/bc/ywh/bizone/other"),
+			"title": strProp("short title"), "platform": strProp("h1/bc/ywh/it/bizone/sa/other"),
 			"severity": strProp("critical/high/medium/low/info"), "host": strProp("affected host"),
 			"program": strProp("program handle"), "cve": strProp("CVE id if any"),
-			"status": strProp("initial status (default discovered)"), "cvss": cvssProp,
+			"status": strProp("leave it out (discovered). submitted/resolved/dup/rejected/wontfix only for one already reported or closed; validated/drafted/approved are refused"), "cvss": cvssProp,
 			"matched_at": strProp("exact URL/endpoint"), "notes": strProp("free notes"),
 			"report_md": strProp("report draft (markdown)"), "report_ref": strProp("platform report id/URL"),
 			"evidence": mcpEvidenceProp, "request": mcpRequestProp, "response": mcpResponseProp, "curl": mcpCurlProp,
@@ -197,9 +198,9 @@ var mcpTools = []mcpTool{
 		Description: "Edit any field of a finding (only the fields you pass change; \"\" clears a text field): title, host, cve, program, platform, severity, cvss, status, notes, report_ref, matched_at, report_md, evidence (replaces the stored evidence), and the captured traffic request/response/curl (folded into the stored evidence). After it is reported: platform_status, bounty, currency, and collaborators (who shares it and their % of the bounty; the list replaces the old one, your share is what is left).",
 		InputSchema: obj(map[string]any{
 			"id": intProp("finding id"), "title": strProp("title"), "host": strProp("host"), "cve": strProp("CVE id"),
-			"program": strProp("program handle"), "platform": strProp("h1/bc/ywh/bizone/other"),
+			"program": strProp("program handle"), "platform": strProp("h1/bc/ywh/it/bizone/sa/other"),
 			"severity": strProp("critical/high/medium/low/info"), "cvss": cvssProp,
-			"status": strProp("discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix"),
+			"status": strProp("discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix/fixed"),
 			"notes":  strProp("notes"), "report_ref": strProp("platform report id/URL"), "matched_at": strProp("exact URL"),
 			"report_md":       strProp("full report markdown (replaces the stored report)"),
 			"evidence":        mcpEvidenceProp,
@@ -241,14 +242,14 @@ var mcpTools = []mcpTool{
 			"status": strProp("active | finished | queued | running | paused | completed | failed | cancelled | timed_out"),
 		})},
 	{Name: "scan_detail",
-		Description: "One scan row by scan_id (status, command, timestamps). A queued scan carries `queue` (its position and the slot count). Nuclei scans also carry the template(s) they ran: id, name, severity and the YAML source.",
-		InputSchema: obj(map[string]any{"scan_id": strProp("scan id")}, "scan_id")},
+		Description: "One scan row by scan_id (status, command, timestamps). A queued scan carries `queue` (its position and the slot count). log=true adds the scan's own log, which says why it failed. Nuclei scans also carry the template(s) they ran: id, name, severity and the YAML source.",
+		InputSchema: obj(map[string]any{"scan_id": strProp("scan id"), "log": boolProp("also its last 200 log lines")}, "scan_id")},
 	{Name: "scan_results",
 		Description: "A scan's results, including a running scan's results so far (nuclei findings are stored the moment they match). Global sweeps read their on-disk JSONL hits; other scans return their stored result rows with severity, module and source file, plus the scan status. Optional template substring filter (template id/name, or finding text); returns capped rows + total count. For a csp_gadget scan: hosts ranked top/high/medium/low with the CSP line, matched script URLs, gadget probe responses and a hunt_hint (template filters on tier, host or signal) — candidates, not findings.",
 		InputSchema: obj(map[string]any{
 			"scan_id":  strProp("scan id"),
 			"template": strProp("optional substring filter on template id/name"),
-			"limit":    intProp("max rows to return (default 20, max 100)"),
+			"limit":    intProp("max rows to return (default 20, max 100; there is no paging: narrow with template)"),
 		}, "scan_id")},
 	{Name: "scope_check",
 		Description: "Is a host in scope, and for which program? (in/out/paused/unknown).",
@@ -259,7 +260,7 @@ var mcpTools = []mcpTool{
 			"id":     intProp("finding id"),
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "instead of id: queue many reports (max 200) and return at once"},
 			"action": map[string]any{"type": "string", "enum": []string{"write", "check", "rewrite"}, "description": "write = write it anew from the evidence; a text that a person or an agent saved is only checked. rewrite = replace such a text too. check = only check the text there is, after you changed it. Left out: the stored report, written now if there is none"},
-			"requests": map[string]any{"type": "array", "description": "further captured requests that belong in the report, by their traffic id in the hunts",
+			"requests": map[string]any{"type": "array", "description": "further captured requests of a hunt that belong in the report, by the traffic id shown under Hunt, Traffic. Not an id from captured_traffic: put those into the finding with captured_traffic action=attach",
 				"items": map[string]any{"type": "object", "properties": map[string]any{"id": strProp("traffic id"), "shows": strProp("what it proves, one sentence"),
 					"kind": map[string]any{"type": "string", "enum": writeup.Kinds()}}, "required": []string{"id"}}},
 		})},
@@ -291,7 +292,7 @@ var mcpTools = []mcpTool{
 		Description: "Launch a whitelisted scan and get its scan id. Types — " + mcpScanTypeHelp() + ". Dashboard spellings (dns-takeover, js-endpoints) work too. Per-target types run the dashboard's own /scan handlers with the same target validation. Intrusive options (DoS tests, write tests, server file paths) are not exposed. No submissions, no shell.",
 		InputSchema: obj(map[string]any{
 			"type":        map[string]any{"type": "string", "enum": mcpScanTypeNames(), "description": "scan type"},
-			"target":      strProp("domain, host, URL, bucket, owner/repo or org — whatever the type takes (blank ports = whole corpus)"),
+			"target":      strProp("domain, host, URL, bucket, owner/repo or org — whatever the type takes (ports and csp_gadget: blank only with corpus=true)"),
 			"root":        strProp("alias of target (older clients)"),
 			"template":    strProp("nuclei template path/ID or raw YAML (type=nuclei)"),
 			"hosts":       strProp("type=nuclei: comma-separated product words (e.g. 'gitlab' or 'zoneminder,zm') — runs only on live hosts whose tech/title/server fingerprint matches, in minutes, outside the full-sweep queue. Prefer this over a full sweep."),
@@ -299,7 +300,7 @@ var mcpTools = []mcpTool{
 			"private":     map[string]any{"type": "boolean", "description": "admin token only: make the scan private — it and its findings are hidden from members"},
 			"targeted":    map[string]any{"type": "boolean", "description": "type=nuclei: auto-target by the template's own technology tags — run only on live hosts whose fingerprint matches (minutes, outside the full-sweep queue). Use when you don't want to name the product yourself."},
 			"queue":       map[string]any{"type": "boolean", "description": "type=nuclei without hosts: wait behind a running full-corpus sweep instead of failing"},
-			"corpus":      map[string]any{"type": "boolean", "description": "type=ports with a blank target: confirm a scan of EVERY live host of EVERY program in the database (it has no scope filter). Omit it and give a root domain in target to stay in one program's scope"},
+			"corpus":      map[string]any{"type": "boolean", "description": "type=ports or csp_gadget with a blank target: confirm a scan of EVERY live host of EVERY program in the database (it has no scope filter). Omit it and give a root domain in target to stay in one program's scope"},
 			"mode":        strProp("nuclei_target: full | cves | panels | default-logins | vulnerabilities; asr: 1-5"),
 			"skip_ffuf":   map[string]any{"type": "boolean", "description": "domain_run / subdomain_run: skip the FFuf phase"},
 			"cves":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "zerodays: only these CVE checks"},
@@ -318,20 +319,20 @@ var mcpTools = []mcpTool{
 			"no_verify": boolProp("docker: never let TruffleHog test found keys against their provider (for programs that forbid using leaked credentials) — applied to every enqueued scan"),
 		}, "platform")},
 	{Name: "pocday_status",
-		Description: "PoC-day pipeline state: recent runs (CVE → template source official/PR/AI → hosts targeted → hits, with PoC→result timing), queue, host-fingerprint coverage, PoC firehose stats and the AI template budget.",
+		Description: "PoC-day pipeline state: recent runs (CVE → template source → hosts targeted → hits, with PoC→result timing), queue, runs that wait for the operator's approval, host-fingerprint coverage and PoC firehose stats.",
 		InputSchema: obj(map[string]any{"limit": intProp("max runs (default 20)")})},
 	{Name: "pocday_run",
 		Description: "Race one radar-tracked CVE now: resolve an official or community template (PDCP, GitHub nuclei-templates PRs — AutoAR writes no templates itself), match fingerprinted hosts, run a targeted pass. With CVE scan approval on (the default) the run stops at awaiting_approval before anything is sent, until the operator approves the exact template on the CVE Radar page — agents cannot approve. Results land in Findings; nothing is submitted.",
 		InputSchema: obj(map[string]any{"cve": strProp("CVE id, e.g. CVE-2026-12345")}, "cve")},
 	{Name: "bulk_add_findings",
-		Description: "Add many findings at once, each complete with its program, its links and its full report — the batch version of create_finding. Give findings[] (one object per finding) and/or text: a markdown document holding several write-ups, split on its shallowest heading level, where each block's whole markdown becomes that finding's report and \"Host:\" / \"Program:\" / \"Severity:\" / \"Report:\" / \"PoC:\" lines under the heading fill the fields. defaults fills anything a row left empty (one program for the whole batch), and a row that still names no program gets the one its host resolves to. A row whose title+host already exists is reported as a duplicate and NOT written, unless allow_duplicates is set. Use dry_run:true first to see exactly what would be created.",
+		Description: "Add many findings at once, each complete with its program, its links and its full report — the batch version of create_finding. Give findings[] (one object per finding) and/or text: a markdown document holding several write-ups, split on its shallowest heading level, where each block's whole markdown becomes that finding's report and \"Host:\" / \"Program:\" / \"Severity:\" / \"Report:\" / \"PoC:\" lines under the heading fill the fields. defaults fills anything a row left empty (one program for the whole batch), and a row that still names no program gets the one its host resolves to. A row whose title+host already exists is reported as a duplicate and NOT written, unless allow_duplicates is set. high and critical need their proof in the row (evidence); one row with a status that a new finding may not have (validated/drafted/approved) refuses the whole batch. Use dry_run:true first to see exactly what would be created.",
 		InputSchema: obj(map[string]any{
 			"findings": map[string]any{"type": "array", "description": "findings to add (max 200). Fields per row: title (required), host, program, platform, severity, cvss, cve, status, matched_at, notes, evidence, report_ref, poc_ref, report_md",
 				"items": obj(map[string]any{
 					"title": strProp("short title"), "host": strProp("affected host"),
-					"program": strProp("program handle, or the label form \"ywh acme\""), "platform": strProp("h1/bc/ywh/it/bizone/other"),
+					"program": strProp("program handle, or the label form \"ywh acme\""), "platform": strProp("h1/bc/ywh/it/bizone/sa/other"),
 					"severity": strProp("critical/high/medium/low/info"), "cvss": cvssProp,
-					"cve": strProp("CVE id"), "status": strProp("pipeline status (default discovered)"),
+					"cve": strProp("CVE id"), "status": strProp("leave it out (discovered); submitted/resolved/dup/rejected/wontfix only for one already reported or closed"),
 					"matched_at": strProp("exact URL/endpoint"), "notes": strProp("short free note (searchable)"),
 					"evidence":   mcpEvidenceProp,
 					"report_ref": strProp("platform report id/URL"), "poc_ref": strProp("PoC/repro URL"),
@@ -344,7 +345,7 @@ var mcpTools = []mcpTool{
 		})},
 
 	{Name: "set_finding_label",
-		Description: "Move one or many findings. Normal use is `label` — the four the dashboard shows: not_reviewed | reportable | reported | not_reportable. For the states the labels don't expose, set the raw `status` (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix) and/or the `verdict` (true_positive|likely|needs_manual_review|needs_more_impact|false_positive) directly. The reminder is a separate axis (set_finding_reminder). Replaces set_finding_stage / update_finding_status / set_finding_verdict / bulk_update_findings.",
+		Description: "Move one or many findings. Normal use is `label` — the four the dashboard shows: not_reviewed | reportable | reported | not_reportable. For the states the labels don't expose, set the raw `status` (discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix/fixed) and/or the `verdict` (true_positive|likely|needs_manual_review|needs_more_impact|false_positive) directly. reportable (also validated/drafted/approved, true_positive and likely) is refused until write_finding_report says the report is ready. The reminder is a separate axis (set_finding_reminder).",
 		InputSchema: obj(map[string]any{
 			"id":         intProp("one finding id"),
 			"ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "many finding ids (max 1000)"},
@@ -367,7 +368,7 @@ var mcpTools = []mcpTool{
 			"action":         strProp("overview | sync | accounts | add_transaction | add_account | import_relay | import_qnb_statement | statement_status"),
 			"source":         strProp("sync source: binance | bybit | h1 | ywh | egx | all (action=sync)"),
 			"payload":        map[string]any{"type": "object", "description": "local relay payload: source=binance|bybit, canonical USDT crypto account, and normalized transactions with stable external_id values (action=import_relay)"},
-			"content_base64": strProp("the QNB Bebasata account statement (.xls) base64-encoded, at most 5 MB (action=import_qnb_statement)"),
+			"content_base64": strProp("the QNB Bebasata account statement (.xls) base64-encoded, at most about 700 KB (action=import_qnb_statement)"),
 			"entry":          strProp("transaction description (action=add_transaction)"),
 			"type":           strProp("transaction type: Bounty | Crypto | Stocks | Transfer | Expense (action=add_transaction)"),
 			"amount":         map[string]any{"type": "number", "description": "signed or unsigned amount; expense/withdrawal types are always stored negative (action=add_transaction)"},
@@ -379,11 +380,11 @@ var mcpTools = []mcpTool{
 			"balance":        map[string]any{"type": "number", "description": "account balance (action=add_account)"},
 			"acct_type":      strProp("account type: bounty | crypto | stocks | cash (action=add_account)"),
 		}, "action")},
-	mcpEngagementsTool,
+	mcpTasksTool,
 	{Name: "scan_control",
-		Description: "Control a running or paused scan by scan_id. action=cancel | pause | resume | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
+		Description: "Control one scan by scan_id. action=cancel | pause | resume (go on with a paused one) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
 		InputSchema: obj(map[string]any{
-			"action":      strProp("cancel | pause | resume | edit"),
+			"action":      strProp("cancel | pause | resume | rescan | resume_run | edit"),
 			"scan_id":     strProp("scan id"),
 			"name":        strProp("new title (action=edit)"),
 			"description": strProp("new description (action=edit)"),
@@ -396,17 +397,17 @@ var mcpTools = []mcpTool{
 			"value":  strProp("new value for action=set (empty clears)"),
 		}, "action")},
 	{Name: "accounts",
-		Description: "Stored bug-bounty platform accounts (YesWeHack / HackerOne / Bugcrowd / Cantina). action=list (no secrets: id, platform, label, username, email, enabled; optional platform filter) | reveal (full UNMASKED credentials for one account id — username, email, token, password, totp_secret; audited).",
+		Description: "Stored bug-bounty platform accounts (HackerOne, Bugcrowd, YesWeHack, Intigriti, BI.ZONE, bugbounty.sa, Cantina). action=list (no secrets: id, platform, label, username, email, enabled; optional platform filter) | reveal (full UNMASKED credentials for one account id — username, email, token, password, totp_secret; audited).",
 		InputSchema: obj(map[string]any{
 			"action":   strProp("list | reveal"),
-			"platform": strProp("optional platform filter (action=list): yeswehack | hackerone | bugcrowd | cantina"),
+			"platform": strProp("optional platform filter (action=list): h1 | bc | ywh | it | bizone | sa | cantina"),
 			"id":       intProp("account id (action=reveal)"),
 		}, "action")},
 	{Name: "credentials",
 		Description: "Program test credentials in the Credentials Manager. action=list (claimed rows, REDACTED; filter by platform/program) | set (store a credential you were GIVEN — platform, program_slug, program_title, login, secret, optional account_id/pool_name/note; audited, value never echoed) | reveal (full UNMASKED login+secret for one row id OR program slug; audited). Does NOT add the program to the catalog — use programs action=add for that.",
 		InputSchema: obj(map[string]any{
 			"action":        strProp("list | set | reveal"),
-			"platform":      strProp("platform filter / the credential's platform"),
+			"platform":      strProp("h1 | bc | ywh | it | bizone | sa: filter of list and reveal; the credential's platform for set"),
 			"program":       strProp("program slug/handle (list filter, or reveal-by-program)"),
 			"program_slug":  strProp("program handle the credential is for (action=set)"),
 			"program_title": strProp("human program name (action=set)"),
@@ -431,7 +432,7 @@ var mcpTools = []mcpTool{
 	{Name: "monitor_targets",
 		Description: "Monitor page, all five daemons. kind=subdomain (default) | port | hunter (track a HackerOne username's new resolved reports + reputation) | url (page-change watch) | js (JS-file watch per domain). action=list | add | remove | pause | resume | run (js) | files (js) | changes (kind-independent recent-change feed, optional domain + limit). add/resume mark the target running and start its daemon unless start=false. add args by kind: subdomain{domain, interval_seconds=86400, monitor_js}; port{target, interval_seconds=43200 (6/12/24h only), include_subdomains, top_ports}; hunter{username, interval_seconds=3600}; url{url, strategy=hash|regex, pattern}; js{domain, interval_seconds=86400, threads}. remove: subdomain by domain or id, url by url or id, port/hunter/js by id. pause/resume: by id (not js).",
 		InputSchema: obj(map[string]any{
-			"action":             strProp("list | add | remove | pause | resume | run | files | changes"),
+			"action":             strProp("list | add | remove | pause | resume | run | files (both kind=js only) | changes"),
 			"kind":               strProp("subdomain (default) | port | hunter | url | js"),
 			"id":                 intProp("target id (remove/pause/resume/run/files; port, hunter & js always use id)"),
 			"domain":             strProp("root domain (kind=subdomain/js add; kind=subdomain remove; action=changes filter)"),
@@ -446,15 +447,15 @@ var mcpTools = []mcpTool{
 			"include_subdomains": boolProp("scan subdomains too (kind=port add)"),
 			"top_ports":          strProp("naabu top-ports spec (kind=port add)"),
 			"start":              boolProp("add/resume: start the daemon now (default true)"),
-			"limit":              intProp("max rows (action=list/changes)"),
+			"limit":              intProp("max rows (action=changes; default 50)"),
 		}, "action")},
 	{Name: "programs",
-		Description: "Bug-bounty programs in the catalog. action=info (everything to hunt one program: scope, corpus subdomains, recent findings, HoF intel, your test creds redacted, live policy — platform h1|bc|ywh|it|sa + handle) | add (add a program by hand so findings on its hosts resolve — handle, platform, scope/out_of_scope are LITERAL, optional finding_id/company/url/offers_bounty) | accounts (which of your accounts can submit to a program — platform+handle or finding_id; check=true probes live on h1/ywh) | refresh_sa (re-import bugbounty.sa programs from Notion) | decisions (hunt/skip decisions, optional platform+program filter) | add_decision (record one: platform, program, decision, reason; optional reason_code/evidence/program_name) | intel (program intel labels/notes; platform+program for one, else all) | set_intel (platform, program, labels[], note).",
+		Description: "Bug-bounty programs in the catalog. action=info (one program: its scope with what is out of it, corpus subdomains, recent findings, HoF intel, your test creds redacted, and the policy text on h1 and ywh; on the others read the program page — platform h1|bc|ywh|it|sa + handle) | add (add a program by hand so findings on its hosts resolve — handle, platform, scope/out_of_scope are LITERAL, optional finding_id/company/url/offers_bounty) | accounts (which of your accounts can submit to a program — platform+handle or finding_id; check=true probes live on h1/ywh) | refresh_sa (re-import bugbounty.sa programs from Notion) | decisions (which programs we hunt or skip and why; optional platform+handle filter) | add_decision (record one: platform, handle, decision, reason; optional reason_code/evidence/program_name) | intel (labels and note kept on a program; platform+handle for one, else all) | set_intel (platform, handle, and labels[] and/or note: what you leave out stays; both empty deletes it).",
 		InputSchema: obj(map[string]any{
 			"action":        strProp("info | add | accounts | refresh_sa | decisions | add_decision | intel | set_intel"),
 			"platform":      strProp("h1 | bc | ywh | it | sa"),
 			"handle":        strProp("program handle/slug"),
-			"program":       strProp("instead of platform+handle: \"h1 <handle>\" (the label findings show), or the handle with platform set"),
+			"program":       strProp("instead of platform+handle: \"h1 <handle>\", the label findings show"),
 			"finding_id":    intProp("take platform+program (or an in-scope host) from this finding"),
 			"company":       strProp("company name (action=add)"),
 			"url":           strProp("program page URL (action=add)"),
@@ -462,7 +463,7 @@ var mcpTools = []mcpTool{
 			"out_of_scope":  strArrProp("excluded entries (action=add)"),
 			"offers_bounty": boolProp("paid program, default true (action=add)"),
 			"check":         boolProp("probe each account live and persist (action=accounts; h1/ywh only)"),
-			"decision":      strProp("the decision slug (action=add_decision)"),
+			"decision":      strProp("chosen (we hunt it) | refused (its scope or policy) | killed (dropped) | hold (later) (action=add_decision)"),
 			"reason":        strProp("one honest sentence (action=add_decision)"),
 			"reason_code":   strProp("machine class, e.g. vdp_no_bounty (action=add_decision)"),
 			"evidence":      strProp("finding ids / report refs / URLs (action=add_decision)"),
@@ -471,14 +472,14 @@ var mcpTools = []mcpTool{
 			"note":          strProp("intel note (action=set_intel)"),
 		}, "action")},
 	{Name: "cves",
-		Description: "The CVE radar. action=lookup (one tracked CVE: CVSS, vector, CWE, PoC links, template/sweep state — cve) | list (tracked CVEs newest-first; filters q, poc, run=never|active|tried|ran, min_cvss, limit, offset) | actionable (PoC-confirmed web-reachable CVEs with no template and no sweep yet — the PoC-runner worklist; limit) | mark (admin: set a CVE's run state by hand — cve, mark=ran after you tested it yourself, never to put it back on the worklist, auto to go back to what the runs say).",
+		Description: "The CVE radar. action=lookup (one tracked CVE: CVSS, vector, CWE, PoC links, template/sweep state — cve) | list (tracked CVEs newest-first; filters q, poc, run=never|active|waiting|tried|ran, min_cvss, limit, offset) | actionable (PoC-confirmed web-reachable CVEs with no template and no sweep yet — the PoC-runner worklist; limit) | mark (admin: set a CVE's run state by hand — cve, mark=ran after you tested it yourself, never to put it back on the worklist, auto to go back to what the runs say).",
 		InputSchema: obj(map[string]any{
 			"action":   strProp("lookup | list | actionable | mark"),
 			"cve":      strProp("CVE id (action=lookup | mark)"),
 			"mark":     map[string]any{"type": "string", "enum": []string{"ran", "never", "auto"}, "description": "run state to set by hand (action=mark)"},
 			"q":        strProp("substring of CVE id/description (action=list)"),
 			"poc":      boolProp("true = public PoC only, false = none (action=list)"),
-			"run":      map[string]any{"type": "string", "enum": []string{"never", "active", "tried", "ran"}, "description": "run-history filter (action=list)"},
+			"run":      map[string]any{"type": "string", "enum": []string{"never", "active", "waiting", "tried", "ran"}, "description": "run-history filter (action=list); waiting: a template was found and the operator has to approve it"},
 			"min_cvss": map[string]any{"type": "number", "description": "minimum CVSS (action=list)"},
 			"limit":    intProp("max rows"),
 			"offset":   intProp("rows to skip (action=list)"),
@@ -490,7 +491,7 @@ var mcpTools = []mcpTool{
 			"tab":     map[string]any{"type": "string", "enum": db.AssetTabs, "description": "the list to search (action=search)"},
 			"q":       strProp("what to look for (action=search), like: root_domain==example.com AND status>=200 AND status<300. = holds, == is, != does not hold, > >= < <= for status and port; AND, OR, brackets; a bare word looks everywhere. Fields: domain (the host or its root domain), root_domain, ip, url, title, tech, status, port, service, cname, record_type, method, path, param, app, bundle_id, platform, program, source, live"),
 			"hours":   intProp("lookback window (action=assets; default 168)"),
-			"limit":   intProp("max rows (action=search: at most 200)"),
+			"limit":   intProp("max rows: search 50, at most 200; assets 25, at most 500; ports 100, at most 1000; filter 500, at most 5000. domains and subdomains give all"),
 			"host":    strProp("hostname substring (action=ports)"),
 			"pattern": strProp("tech/URL substring (action=filter)"),
 			"domain":  strProp("root domain (action=subdomains)"),
@@ -500,7 +501,7 @@ var mcpTools = []mcpTool{
 		Description: "Static APK recon for an operator-supplied Android app — the same static analysis the dashboard's APK auditor does, shaped for the agent instead of the browser. Give ONE of path (an absolute .apk/.xapk/.apkm on the AutoAR host) or base64 (the APK bytes inline). Unzips and parses the binary AndroidManifest, dex string pools and text resources and returns: package/version/min+targetSdk, debuggable/allowBackup, permissions + the dangerous subset, components (activities/services/receivers/providers) with exported inference (explicit android:exported, or implicit when an intent-filter is present) and their permissions, deep-link handlers (scheme/host/path per exported component — the injectable entry points), embedded endpoints (every http(s) URL), and embedded secrets (AWS/Google/Stripe/GitHub/SendGrid/Mailgun/Slack/JWT/private-key/hardcoded password|token) REDACTED to a prefix + length. Static only — no device automation and no live ADB (a follow-up); nothing in the APK is executed and the APK is treated as untrusted data. To verify a redacted secret, read its raw value from the named file. Use it to map a mobile target's attack surface: exported components, deep links and leaked keys the web app never exposes.",
 		InputSchema: obj(map[string]any{
 			"path":   strProp("absolute path to a .apk / .xapk / .apkm / .apks on the host running AutoAR"),
-			"base64": strProp("the APK bytes inline, base64-encoded (a data: URL prefix and whitespace are tolerated) — use when the file is not on the host"),
+			"base64": strProp("the APK bytes inline, base64-encoded (a data: URL prefix and whitespace are tolerated) — only for a file up to about 700 KB, because one call may have 1 MB. A larger APK has to be on the AutoAR host: use path"),
 			"name":   strProp("optional display name for the app/file (defaults to the path's base name or upload.apk)"),
 		})},
 	{Name: "found_secrets",
@@ -588,6 +589,7 @@ func mcpNewNotReady(status string) error {
 var mcpAliases = map[string]map[string]string{
 	"scan_control": {
 		"cancel": "cancel_scan", "pause": "pause_scan", "resume": "resume_scan", "edit": "edit_scan",
+		"rescan": "rescan_scan", "resume_run": "resume_scan_run",
 	},
 	"settings": {
 		"list": "list_settings", "get": "get_setting", "set": "set_setting", "reveal": "reveal_setting",
@@ -641,19 +643,16 @@ var mcpAliases = map[string]map[string]string{
 		"import_relay": "money_import_relay", "import_qnb_statement": "money_import_qnb_statement",
 		"statement_status": "money_statement_status",
 	},
-	"engagements": {
-		"list": "tasks_list", "get": "tasks_get", "add": "tasks_add", "update": "tasks_update", "delete": "tasks_delete",
-		"note": "tasks_note", "add_step": "tasks_add_step", "check": "tasks_check", "link": "tasks_link_findings",
-		"observe": "engagement_observe", "fact": "engagement_fact", "facts": "engagement_facts",
-		"record": "record_coverage", "todo": "coverage_todo", "cells": "list_coverage", "summary": "coverage_summary", "gaps": "coverage_gaps",
-		"map": "coverage_map", "resolve": "coverage_resolve", "skip": "coverage_skip",
-	},
-	// The two below are in mcpRetiredTools.
-	"tasks": {
-		"list": "tasks_list", "get": "tasks_get", "add": "tasks_add",
-		"update": "tasks_update", "note": "tasks_note", "link": "tasks_link_findings", "check": "tasks_check",
-		"add_step": "tasks_add_step", "delete": "tasks_delete",
-	},
+	"tasks":       mcpTaskActions,
+	"engagements": mcpTaskActions, // its name from 7.7 to 7.9 (mcpRetiredTools)
+}
+
+var mcpTaskActions = map[string]string{
+	"list": "tasks_list", "get": "tasks_get", "add": "tasks_add", "update": "tasks_update", "delete": "tasks_delete",
+	"note": "tasks_note", "add_step": "tasks_add_step", "check": "tasks_check", "link": "tasks_link_findings",
+	"observe": "engagement_observe", "fact": "engagement_fact", "facts": "engagement_facts",
+	"record": "record_coverage", "todo": "coverage_todo", "cells": "list_coverage", "summary": "coverage_summary", "gaps": "coverage_gaps",
+	"map": "coverage_map", "resolve": "coverage_resolve", "skip": "coverage_skip",
 }
 
 // mcpAliasActions lists an umbrella tool's actions, sorted, for its schema and
@@ -708,10 +707,13 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if !ok {
 			return mcpErr(fmt.Errorf("%s: action must be one of %s", name, strings.Join(mcpAliasActions(name), " | ")))
 		}
-		if name == "engagements" && mcpEngagementCoverageActions[act] {
+		if (name == "tasks" || name == "engagements") && mcpTaskCoverageActions[act] {
 			if err := mcpEngagementArgs(args); err != nil {
 				return mcpErr(err)
 			}
+		}
+		if name == "engagements" && act == "add" && getStr("kind") == "" {
+			args["kind"] = "engagement"
 		}
 		return mcpCallToolRole(role, target, args)
 	}
@@ -734,7 +736,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(fmt.Errorf("report must be 1 or 0"))
 		}
 		hideClosed, _ := args["hide_closed"].(bool)
-		rows, total, err := db.ListFindings(db.FindingFilter{Stage: getStr("stage"), Status: getStr("status"), AI: getStr("ai"), Module: getStr("module"),
+		rows, total, err := db.ListFindings(db.FindingFilter{Stage: getStr("stage"), Status: getStr("status"), AI: getStr("ai"), Module: getStr("module"), Finder: getStr("finder"),
 			ScanID: getStr("scan_id"), Target: firstNonEmptyStr(getStr("target"), getStr("host")), Q: getStr("q"), Severity: getStr("severity"), Platform: platform,
 			Program: program, Report: report, HideClosed: hideClosed, ExcludePrivate: role != mcpRoleAdmin,
 			Limit: limit, Offset: getInt("offset", 0)})
@@ -742,8 +744,12 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		attachProgramURLs(rows...)
+		attachCollabs(rows...)
 		hideFromMembers(role == mcpRoleAdmin, rows...)
 		for _, f := range rows {
+			if f.Collab != nil {
+				f.Collab.Bounty, f.Collab.Currency = 0, ""
+			}
 			f.ReportMD, f.Evidence = "", "" // a report is up to 400 KB
 		}
 		return mcpText(fmt.Sprintf("%d finding(s) (total %d):\n%s", len(rows), total, mcpJSON(rows)))
@@ -754,6 +760,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		attachProgramURLs(f)
+		attachCollabs(f)
+		if role != mcpRoleAdmin && f.Collab != nil {
+			f.Collab.Bounty, f.Collab.Currency = 0, ""
+		}
 		hideFromMembers(role == mcpRoleAdmin, f)
 		return mcpText(mcpJSON(withReport(f, role == mcpRoleAdmin)))
 	case "retest_finding":
@@ -1117,6 +1127,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if err != nil || rec == nil {
 			return mcpErr(fmt.Errorf("scan not found"))
 		}
+		if withLog, _ := args["log"].(bool); withLog {
+			return mcpText(mcpJSON(map[string]any{"scan": mcpScanDetail(rec), "log": mcpScanLog(rec.ScanID)}))
+		}
 		return mcpText(mcpJSON(mcpScanDetail(rec)))
 
 	case "scan_results":
@@ -1144,7 +1157,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(rec))
 
 	case "port_lookup":
-		rows, total, err := db.ListHostPorts(getStr("host"), 0, 100)
+		rows, total, err := db.ListHostPorts(getStr("host"), 0, getInt("limit", 100))
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -1364,6 +1377,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		return mcpText("resumed")
+	case "rescan_scan":
+		return mcpScanPageAction(apiRescan, getStr("scan_id"), role)
+	case "resume_scan_run":
+		return mcpScanPageAction(apiResumeScanFromCheckpoint, getStr("scan_id"), role)
 	case "edit_scan":
 		id := getStr("scan_id")
 		if id == "" || strings.ContainsAny(id, " /\\") {

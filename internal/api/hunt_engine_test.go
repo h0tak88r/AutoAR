@@ -799,6 +799,10 @@ func TestHuntEngineCreateTask(t *testing.T) {
 		!strings.Contains(task["goal"].(string), "*.acme.example") || strings.Contains(task["goal"].(string), "careers") {
 		t.Fatalf("member create = %d %s %v", code, raw, task)
 	}
+	_, out, _ = huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/acme", nil)
+	if list, _ := out["hunts"].([]any); len(list) != 2 || list[1].(map[string]any)["path"] != huntTaskPath(id) {
+		t.Errorf("hunts of the program: %v", out["hunts"])
+	}
 }
 
 // A hunt on a program has every option of the engine's own form.
@@ -2138,7 +2142,8 @@ func TestHuntBridgeRound(t *testing.T) {
 	}
 }
 
-func TestHuntRunsMCPOnEngine(t *testing.T) {
+// A hunt costs money, so no token starts, stops or changes one over MCP.
+func TestHuntRunsMCPOnlyReads(t *testing.T) {
 	r, tok := mcpTestSetup(t)
 	huntTestPrograms(t)
 	_, member := mcpMemberIssue(t, "team")
@@ -2147,111 +2152,107 @@ func TestHuntRunsMCPOnEngine(t *testing.T) {
 		return mcpRPCText(t, out)
 	}
 	t.Setenv(huntengine.URLEnv, "")
-	for _, action := range []string{"create", "list", "status"} {
-		if text, isErr := call(tok, map[string]any{"action": action, "program": "acme", "platform": "h1"}); !isErr || !strings.Contains(text, "not set up") {
+	for _, action := range []string{"list", "status"} {
+		if text, isErr := call(tok, map[string]any{"action": action, "id": "1"}); !isErr || !strings.Contains(text, "not set up") {
 			t.Fatalf("off, %s: %s", action, text)
 		}
 	}
 	e := newFakeEngine(t)
-	const oldRun = "run_187d1f0c2a5b3c001" // the id of a run from before this engine
-	for _, args := range []map[string]any{
-		{"action": "create", "target": "app.acme.example"},
-		{"action": "create", "program": "h1 acme", "target": "careers.acme.example"},
-		{"action": "status"}, {"action": "status", "id": "77"}, {"action": "nope"},
-		{"action": "status", "id": oldRun}, {"action": "start", "id": oldRun}, {"action": "stop", "id": oldRun}, {"action": "resume", "id": oldRun},
-	} {
+	if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"}); code != 201 {
+		t.Fatalf("the dashboard starts a hunt: %d %s", code, raw)
+	}
+	id, writes := e.tasks[0]["id"].(string), e.writes
+	for _, token := range []string{tok, member} {
+		for _, action := range []string{"create", "start", "resume", "stop", "answer"} {
+			args := map[string]any{"action": action, "id": id, "program": "acme", "platform": "h1", "instructions": "x", "blocker": "1", "answer": "x", "turbo": true}
+			if text, isErr := call(token, args); !isErr || !strings.Contains(text, "only a person can "+action) {
+				t.Errorf("%s: %s", action, text)
+			}
+		}
+		if text, isErr := call(token, map[string]any{"action": "list"}); isErr || !strings.Contains(text, "/hunts/function/tasks/detail/?id="+id) {
+			t.Errorf("list: %s", text)
+		}
+	}
+	for _, args := range []map[string]any{{"action": "nope"}, {"action": "status"}, {"action": "status", "id": "77"}, {"action": "status", "id": "../settings"}, {"action": "coverage", "id": "run_187d1f0c2a5b3c001"}} {
 		if text, isErr := call(tok, args); !isErr {
 			t.Errorf("%v accepted: %s", args, text)
 		}
 	}
-	if len(e.created) != 0 {
-		t.Fatal("a refused hunt reached the engine")
+	if len(e.created) != 1 || e.writes != writes {
+		t.Fatalf("a call over MCP changed the engine: %d hunts, %d writes", len(e.created), e.writes-writes)
 	}
-	text, isErr := call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", "target": "app.acme.example", "goals": `["IDOR"]`})
-	if isErr || len(e.created) != 1 || e.created[0]["_role"] != "admin" || !strings.Contains(e.created[0]["goal"].(string), "IDOR") {
-		t.Fatalf("create: %s", text)
+}
+
+// What the engine is asked for, and what the agent gets of it.
+func TestHuntRunsMCPReadsAHunt(t *testing.T) {
+	r, tok := mcpTestSetup(t)
+	_, member := mcpMemberIssue(t, "team")
+	call := func(tok string, args map[string]any) (string, bool) {
+		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "hunt_runs", "arguments": args}, 1)
+		return mcpRPCText(t, out)
 	}
-	acc := huntTestAccount(t, "app.acme.example", "acme")
-	args := map[string]any{"action": "create", "program": "acme", "platform": "h1"}
-	if text, isErr := call(tok, args); isErr || !strings.Contains(text, "1 test account(s) are saved") {
-		t.Errorf("create without accounts: %s", text)
+	answers := map[string]string{
+		"/api/tasks/3":                      `{"id":"3","name":"acme web","status":"running","goals_total":2,"goals_met":1}`,
+		"/api/tasks/3/goals":                `{"goals":[{"id":"9","text":"Find an IDOR","state":"open"}]}`,
+		"/api/tasks/3/constraints":          `{"constraints":[{"id":"4","kind":"deny","text":"Load tests."}]}`,
+		"/api/tasks/3/outcome":              `{"tool_calls":17}`,
+		"/api/tasks/3/blockers":             `{"items":[{"id":"41","kind":"question","text":"Which plan has the second account?"}]}`,
+		"/api/tasks/3/coverage":             `{"enabled":true,"entries":[{"surface":"a"},{"surface":"b"},{"surface":"c"}],"gaps":[]}`,
+		"/api/exploration/nodes":            `{"items":[{"id":"12","type":"fact","state":"open","ts":"2026-12-24T00:00:00Z","payload":"{\"summary\":\"The export needs no sign-in\"}"},{"id":"11","type":"fact","payload":"plain words"}],"total":7,"edges":[{"from":"1"}]}`,
+		"/api/exploration/activity/history": `{"items":[{"seq":1,"summary":"first"},{"seq":2,"summary":"second"}],"has_more":true}`,
+		"/api/exploration/activity/2":       `{"detail":"all of the second"}`,
 	}
-	args["test_account_ids"] = []any{acc}
-	text, isErr = call(tok, args)
-	last := e.tasks[len(e.tasks)-1]["id"].(string)
-	if creds := huntSent(e.created[len(e.created)-1], "credentials"); isErr || strings.Contains(text, "are saved") || len(creds) != 1 || creds[0]["username"] != "tester1" {
-		t.Errorf("create with accounts: %s, sent %v", text, creds)
-	}
-	if text, isErr := call(member, args); !isErr {
-		t.Errorf("a member used the admin's test accounts: %s", text)
-	}
-	// A client that still holds the tool's old schema sends lists, numbers and yes as text.
-	text, isErr = call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", "blind": "true", "timeout_minutes": "90",
-		"test_account_ids": fmt.Sprintf("[%v]", acc), "targets": `["app.acme.example"]`})
-	if sent := e.created[len(e.created)-1]; isErr || len(huntSent(sent, "credentials")) != 1 || fmt.Sprint(sent["timeout_seconds"]) != "5400" {
-		t.Errorf("create with arguments as text: %s, sent %v", text, sent)
-	}
-	for key, val := range map[string]any{"test_account_ids": "one and two", "timeout_minutes": "soon", "blind": "maybe"} {
-		n := len(e.created)
-		if text, isErr := call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", key: val}); !isErr || !strings.Contains(text, key) || len(e.created) != n {
-			t.Errorf("%s %v: %s", key, val, text)
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Method+" "+r.URL.Path+"?"+r.URL.Query().Encode()+" "+r.Header.Get(huntengine.HeaderRole))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, answers[r.URL.Path])
+	}))
+	defer srv.Close()
+	newFakeEngine(t)
+	t.Setenv(huntengine.URLEnv, srv.URL)
+	for _, c := range []struct {
+		args   map[string]any
+		has    []string
+		hasNot string
+		query  []string
+	}{
+		{map[string]any{"action": "status"}, []string{`"acme web"`, "Find an IDOR", "Load tests.", `"tool_calls": 17`}, "error", nil},
+		{map[string]any{"action": "blockers"}, []string{"1 open", "Which plan"}, "error", nil},
+		{map[string]any{"action": "coverage", "limit": 2}, []string{`"entries_total": 3`, `"surface": "b"`}, `"surface": "c"`, nil},
+		{map[string]any{"action": "observations", "q": "export & more", "page": 2, "limit": 5}, []string{"2 of 7, page 2", `"summary": "The export needs no sign-in"`, "plain words"}, "edges", []string{"kind=fact", "page=2", "size=5", "task=3", "q=export+%26+more"}},
+		{map[string]any{"action": "observations", "kind": "intent"}, nil, "error", []string{"kind=intent", "size=20"}},
+		{map[string]any{"action": "activity", "session": "intent:12", "before": 9}, []string{"2 entries, older ones: true", "first"}, "error", []string{"session=intent%3A12", "before=9", "limit=20"}},
+		{map[string]any{"action": "activity", "entry": 2}, []string{"all of the second"}, "error", []string{"task=3"}},
+	} {
+		c.args["id"], asked = "3", nil
+		text, isErr := call(tok, c.args)
+		if isErr || strings.Contains(text, c.hasNot) {
+			t.Errorf("%v: %s", c.args, text)
+		}
+		for _, want := range c.has {
+			if !strings.Contains(text, want) {
+				t.Errorf("%v lacks %q: %s", c.args, want, text)
+			}
+		}
+		for _, a := range asked {
+			if !strings.HasPrefix(a, "GET ") || !strings.HasSuffix(a, " admin") {
+				t.Errorf("%v asked %q", c.args, a)
+			}
+		}
+		for _, want := range c.query {
+			if !strings.Contains(asked[0], want) {
+				t.Errorf("%v asked %q, not %s", c.args, asked[0], want)
+			}
 		}
 	}
-	e.tasks = e.tasks[:len(e.tasks)-1]
-	if _, out, _ := huntReq(t, "member", "GET", "/api/hunt/engine/programs/h1/acme", nil); len(out["hunts"].([]any)) != 3 ||
-		out["hunts"].([]any)[0].(map[string]any)["path"] != huntTaskPath(last) {
-		t.Errorf("hunts of the program: %v", out["hunts"])
+	if text, _ := call(tok, map[string]any{"action": "activity", "id": "3"}); strings.Index(text, "second") > strings.Index(text, "first") {
+		t.Errorf("the latest comes first: %s", text)
 	}
-	e.categories, e.scopes = []map[string]any{{"id": 6, "name": "Web"}}, map[string]any{"7": []any{}, "8": []any{}}
-	args = map[string]any{"action": "create", "program": "acme", "platform": "h1", "mode": "coverage", "profile": "auth_access",
-		"linked_hunts": []any{7, "8"}, "category": "web", "heartbeat": 20, "workers": 6, "turbo": true}
-	if text, isErr := call(member, args); isErr {
-		t.Errorf("create with options: %s", text)
-	}
-	sent := e.created[len(e.created)-1]
-	for k, want := range map[string]any{"task_mode": "coverage", "coverage_profile": "auth_access", "source_task_ids": "[7 8]", "category_id": 6, "plan_heartbeat_seconds": 1200, "workers": 6, "turbo": true, "target_gate": true} {
-		if fmt.Sprint(sent[k]) != fmt.Sprint(want) {
-			t.Errorf("%s = %v, want %v", k, sent[k], want)
-		}
-	}
-	for k, v := range map[string]any{"category": "mobile", "linked_hunts": []any{"x"}} {
-		if text, isErr := call(tok, map[string]any{"action": "create", "program": "acme", "platform": "h1", k: v}); !isErr {
-			t.Errorf("%s %v accepted: %s", k, v, text)
-		}
-	}
-	made := len(e.created)
-	id := e.tasks[0]["id"].(string)
-	for _, c := range [][2]string{{"stop", "pause"}, {"resume", "resume"}, {"start", "resume"}} {
-		if text, isErr := call(tok, map[string]any{"action": c[0], "id": id}); isErr {
-			t.Fatalf("%s: %s", c[0], text)
-		}
-		p := e.posts[id+"/control"]
-		if p[len(p)-1]["action"] != c[1] {
-			t.Errorf("%s sent %v", c[0], p)
-		}
-	}
-	// Other instructions go in before the hunt goes on, in the place of the ones it has.
-	again := map[string]any{"action": "resume", "id": id, "instructions": "Leave the test objects."}
-	want := map[string]any{"kind": "allow", "text": "Instructions from the operator: Leave the test objects."}
-	if text, isErr := call(tok, again); isErr || fmt.Sprint(e.posts[id+"/constraints"]) != fmt.Sprint([]map[string]any{want}) {
-		t.Errorf("first instructions: %s, sent %v", text, e.posts[id+"/constraints"])
-	}
-	e.constraints = []map[string]any{{"id": "4", "kind": "deny", "text": "Load tests."}, {"id": "9", "kind": "allow", "text": "Instructions from the operator: Remove the test objects."}}
-	if text, isErr := call(tok, again); isErr || fmt.Sprint(e.posts[id+"/constraints/9"]) != fmt.Sprint([]map[string]any{want}) || len(e.posts[id+"/constraints"]) != 1 {
-		t.Errorf("other instructions: %s, sent %v", text, e.posts)
-	}
-	before := len(e.posts[id+"/control"])
-	e.fail["PATCH /api/tasks/"+id+"/constraints/9"] = 500
-	if text, isErr := call(tok, again); !isErr || len(e.posts[id+"/control"]) != before {
-		t.Errorf("resumed without its instructions: %s", text)
-	}
-	delete(e.fail, "PATCH /api/tasks/"+id+"/constraints/9")
-	if text, isErr := call(tok, map[string]any{"action": "list"}); isErr || !strings.Contains(text, "/hunts/function/tasks/detail/?id="+id) {
-		t.Errorf("list: %s", text)
-	}
-	// A member's token works as a member.
-	if text, isErr := call(member, map[string]any{"action": "create", "program": "acme", "platform": "h1"}); isErr || e.created[made]["_role"] != "member" {
-		t.Errorf("member create: %s", text)
+	// The engine hides passwords and keys from a member, so it must know that one asks.
+	asked = nil
+	if text, isErr := call(member, map[string]any{"action": "observations", "id": "3"}); isErr || len(asked) != 1 || !strings.HasSuffix(asked[0], " member") {
+		t.Errorf("a member's token asked %q: %s", asked, text)
 	}
 }
 

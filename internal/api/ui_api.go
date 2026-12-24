@@ -2004,7 +2004,7 @@ func apiRescan(c *gin.Context) {
 			return
 		}
 		if !runInProcessRescan(newScanID, record.ScanType, record.Target, record.Command) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "in-process scan type " + record.ScanType + " does not support rescan yet"})
+			c.JSON(http.StatusBadRequest, gin.H{"error": "in-process scan type " + record.ScanType + " does not support rescan yet: start it again as a new scan"})
 			return
 		}
 		log.Printf("[rescan] Re-running in-process scan for %s (original: %s) → new scan ID: %s", record.Target, id, newScanID)

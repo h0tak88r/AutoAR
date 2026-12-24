@@ -156,9 +156,9 @@
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M16 15h2"/></svg></span>
  <span>Money Management</span>
  </div>
- <div class="nav-item" id="nav-engagements" data-label="Engagements">
- <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="2.5"/><circle cx="19" cy="5" r="2.5"/><circle cx="19" cy="12" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M7.5 12h9M7 11l9.6-5M7 13l9.6 5"/></svg></span>
- <span>Engagements</span>
+ <div class="nav-item" id="nav-tasks" data-label="Tasks">
+ <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5l1.5 1.5L8 5.5M4 12.5l1.5 1.5L8 11.5M4 18.5l1.5 1.5L8 17.5M12 7h8M12 13h8M12 19h8"/></svg></span>
+ <span>Tasks</span>
  </div>
  <div class="nav-item" id="nav-settings" data-label="Settings">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></span>
@@ -837,10 +837,10 @@
  <div class="empty-state"><div class="empty-icon"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/></svg></div><div class="empty-title">Loading…</div></div>
  </div><!-- /view-money -->
 
- <!-- VIEW: Engagements (one per program: steps, tests, observations, facts, findings, notes) -->
- <div class="view" id="view-engagements">
+ <!-- VIEW: Tasks (to-dos, and engagements: one per program, with steps, tests, observations, facts, findings, notes) -->
+ <div class="view" id="view-tasks">
  <div class="empty-state"><div class="empty-title">Loading…</div></div>
- </div><!-- /view-engagements -->
+ </div><!-- /view-tasks -->
 
  <!-- VIEW: Test accounts (accounts on targets, from people and from hunts) -->
  <div class="view" id="view-test-accounts">
@@ -1046,7 +1046,7 @@
 <script defer src="/ui/pages/hunt-connectors.js"></script>
 <script defer src="/ui/pages/settings.js"></script>
 <script defer src="/ui/pages/money.js"></script>
-<script defer src="/ui/pages/engagements.js"></script>
+<script defer src="/ui/pages/tasks.js"></script>
 <script defer src="/ui/pages/hunt-accounts.js"></script>
 <script defer src="/ui/pages/blind-xss.js"></script>
 <script defer src="/ui/pages/backup-ui.js"></script>

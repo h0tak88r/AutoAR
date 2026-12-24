@@ -279,10 +279,13 @@ func buildCoverageMap(platform, handle, target string, excludePrivate bool) (*co
 }
 
 // coverageTaskFor finds the program's engagement card: the one a new-program
-// alert added, or one whose program URL ends in the handle.
+// alert added, or one whose program URL names the handle. A handle belongs to
+// different programs on different platforms, so a card of another one is not it.
 func coverageTaskFor(list []TaskEngagement, platform, handle string) *TaskEngagement {
 	handle = strings.ToLower(strings.TrimSpace(handle))
-	src := "program:" + canonicalWatchPlatform(platform) + "|" + handle
+	platform = canonicalWatchPlatform(platform)
+	src := "program:" + platform + "|" + handle
+	known := func(p string) bool { return p != "" && p != "other" && p != "private" }
 	for i := range list {
 		if list[i].Source == src {
 			return &list[i]
@@ -291,6 +294,9 @@ func coverageTaskFor(list []TaskEngagement, platform, handle string) *TaskEngage
 	for i := range list {
 		e := &list[i]
 		if e.Kind == "task" || e.ProgramURL == "" {
+			continue
+		}
+		if p, _ := engagementProgramOf(*e); known(platform) && known(p) && canonicalWatchPlatform(p) != platform {
 			continue
 		}
 		u, err := url.Parse(e.ProgramURL)

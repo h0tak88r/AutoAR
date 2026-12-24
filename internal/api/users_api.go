@@ -298,14 +298,10 @@ func apiAuthMe(c *gin.Context) {
 }
 
 // POST /api/auth/token — a sign-in token of the caller for a program that cannot sign in
-// by itself: the hunt engine's MCP server. It has the caller's role, lasts a month and ends
-// with the other sessions. It cannot make the next one, or whoever got hold of it could keep
-// it alive for ever.
+// by itself: the hunt engine's MCP server. It reads what the caller may read, lasts a month
+// and ends with the other sessions. supabaseJWTAuth lets it change nothing, so it
+// cannot make the next one either, or whoever got hold of it could keep it alive for ever.
 func apiAuthToken(c *gin.Context) {
-	if c.GetBool("auth_program") {
-		c.JSON(http.StatusForbidden, gin.H{"error": "a token cannot make another one, sign in to AutoAR for that"})
-		return
-	}
 	sub := currentUsername(c)
 	tok, err := issueLocalJWTTTL(sub, c.GetString("auth_role"), tokenModeProgram, rememberTokenTTL)
 	if err != nil {
