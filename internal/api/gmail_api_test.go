@@ -1,10 +1,8 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -34,8 +32,9 @@ func newGmailTest(t *testing.T) *gmailTest {
 	huntTestDB(t)
 	newFakeEngine(t)
 	t.Setenv(allowSensitiveEnv, "1")
-	gmailNow.token, gmailNow.of, gmailNow.signIn = gmail.Token{}, "", nil
 	x := &gmailTest{t: t, g: fakegoogle.New(t), r: gin.New()}
+	x.forget()
+	gmailNow.signIn = nil
 	registerHuntEngineRoutes(x.r, func(c *gin.Context) {
 		role := firstNonEmptyStr(c.GetHeader("X-Role"), roleAdmin)
 		c.Set("auth_sub", "ann-"+role)
@@ -61,9 +60,22 @@ func (x *gmailTest) do(session, method, path string, in any, headers ...string) 
 	return w.Code, out
 }
 
+// forget is the end of every access token AutoAR has.
+func (x *gmailTest) forget() { gmailNow.tokens = map[string]gmail.Token{} }
+
+// begin presses Connect. The client is typed only when none is saved.
 func (x *gmailTest) begin() *url.URL {
 	x.t.Helper()
-	code, out := x.do("s1", "POST", "/api/settings/gmail/connect", map[string]string{"client_id": x.g.App.ID, "client_secret": x.g.App.Secret, "redirect": gmailPage})
+	in := map[string]string{"redirect": gmailPage}
+	if l, _ := loadGmail(); l.ClientID == "" {
+		in["client_id"], in["client_secret"] = x.g.App.ID, x.g.App.Secret
+	}
+	return x.beginWith(in)
+}
+
+func (x *gmailTest) beginWith(in map[string]string) *url.URL {
+	x.t.Helper()
+	code, out := x.do("s1", "POST", "/api/settings/gmail/connect", in)
 	if code != http.StatusOK {
 		x.t.Fatalf("connect: %d %v", code, out)
 	}
@@ -75,11 +87,37 @@ func (x *gmailTest) finish(back *url.URL) (int, map[string]any) {
 	return x.do("s1", "POST", "/api/settings/gmail/finish", map[string]string{"state": q.Get("state"), "code": q.Get("code"), "error": q.Get("error")})
 }
 
+// connect connects the account x.g.Address.
 func (x *gmailTest) connect() {
 	x.t.Helper()
-	if code, out := x.finish(x.begin()); code != http.StatusOK || out["address"] != x.g.Address {
+	if code, out := x.finish(x.begin()); code != http.StatusOK || !strings.Contains(gmailsOf(out), x.g.Address+" works") {
 		x.t.Fatalf("finish: %d %v", code, out)
 	}
+}
+
+func (x *gmailTest) connectAs(address string) {
+	x.t.Helper()
+	x.g.Address = address
+	x.connect()
+}
+
+func (x *gmailTest) disconnect(address string) (int, map[string]any) {
+	x.t.Helper()
+	return x.do("s1", "DELETE", "/api/settings/gmail?address="+url.QueryEscape(address), nil)
+}
+
+// gmailsOf are the accounts of a status, such as "a@example.com works, b@example.com ended".
+func gmailsOf(status map[string]any) string {
+	var out []string
+	list, _ := status["accounts"].([]any)
+	for _, v := range list {
+		a, is := v.(map[string]any), " works"
+		if a["ended"] == true {
+			is = " ended"
+		}
+		out = append(out, fmt.Sprint(a["address"], is))
+	}
+	return strings.Join(out, ", ")
 }
 
 func (x *gmailTest) status() map[string]any {
@@ -108,7 +146,7 @@ func (x *gmailTest) audited(prefix string) (out []string) {
 
 func TestGmailConnect(t *testing.T) {
 	x := newGmailTest(t)
-	if s := x.status(); s["engine"] != true || s["allowed"] != true || s["address"] != "" || s["secret_set"] != false || s["error"] != "" {
+	if s := x.status(); s["engine"] != true || s["allowed"] != true || fmt.Sprint(s["accounts"]) != "[]" || s["client_set"] != false || s["error"] != "" {
 		t.Fatalf("at first: %v", s)
 	}
 
@@ -126,9 +164,15 @@ func TestGmailConnect(t *testing.T) {
 			t.Errorf("connect %v: %d %v", in, code, out)
 		}
 	}
+	if code, out := x.do("s1", "POST", "/api/settings/gmail/connect", map[string]string{"redirect": gmailPage}); code != http.StatusBadRequest || out["error"] != "Enter the client ID and the client secret of your Google app first." {
+		t.Errorf("connect without a client: %d %v", code, out)
+	}
+	if s := x.status(); s["client_set"] != false {
+		t.Errorf("a client that was refused is saved: %v", s)
+	}
 
 	back := x.begin()
-	if s := x.status(); s["address"] != "" || s["client_id"] != x.g.App.ID || s["secret_set"] != true {
+	if s := x.status(); gmailsOf(s) != "" || s["client_id"] != x.g.App.ID || s["client_set"] != true {
 		t.Fatalf("before the consent: %v", s)
 	}
 	// Only the session that began it, and only with its state. Then once.
@@ -139,17 +183,14 @@ func TestGmailConnect(t *testing.T) {
 	if code, out := x.do("s1", "POST", "/api/settings/gmail/finish", map[string]string{"state": "x", "code": in["code"]}); code != http.StatusConflict {
 		t.Fatalf("another state finishes the sign-in: %d %v", code, out)
 	}
-	if code, out := x.do("s1", "POST", "/api/settings/gmail/finish", in); code != http.StatusOK || out["address"] != x.g.Address || out["ended"] != false {
+	if code, out := x.do("s1", "POST", "/api/settings/gmail/finish", in); code != http.StatusOK || gmailsOf(out) != "tester@example.com works" {
 		t.Fatalf("finish: %d %v", code, out)
 	}
 	if code, out := x.do("s1", "POST", "/api/settings/gmail/finish", in); code != http.StatusConflict {
 		t.Fatalf("a second time: %d %v", code, out)
 	}
-	if s := x.status(); s["address"] != x.g.Address || s["ends_at"] != 0.0 {
+	if s := x.status(); fmt.Sprint(s["accounts"]) != "[map[address:tester@example.com ended:false ends_at:0]]" {
 		t.Fatalf("connected: %v", s)
-	}
-	if code, out := x.do("s1", "POST", "/api/settings/gmail/connect", map[string]string{"client_id": "app-2", "client_secret": "s", "redirect": gmailPage}); code != http.StatusConflict {
-		t.Fatalf("connected twice: %d %v", code, out)
 	}
 
 	// In the database and over MCP there is nothing to read.
@@ -158,11 +199,12 @@ func TestGmailConnect(t *testing.T) {
 		t.Fatalf("stored: %q %v", stored, err)
 	}
 	l, err := loadGmail()
-	if err != nil || !strings.HasPrefix(l.Refresh, "refresh-") {
+	if err != nil || len(l.Boxes) != 1 || !strings.HasPrefix(l.Boxes[0].Refresh, "refresh-") {
 		t.Fatalf("load: %+v %v", l, err)
 	}
+	refresh := l.Boxes[0].Refresh
 	listed := fmt.Sprint(mcpSettingTool("list_settings", "", ""), mcpSettingTool("get_setting", gmailSettingKey, ""), mcpSettingTool("set_setting", gmailSettingKey, "x"))
-	for _, hidden := range []string{x.g.App.Secret, l.Refresh, x.g.Address, gmailNow.token.Access} {
+	for _, hidden := range []string{x.g.App.Secret, refresh, x.g.Address, gmailNow.tokens[refresh].Access} {
 		if strings.Contains(stored, hidden) {
 			t.Errorf("the database holds %q in clear text", hidden)
 		}
@@ -175,19 +217,15 @@ func TestGmailConnect(t *testing.T) {
 	}
 
 	// Disconnect ends it at Google too. The client stays: its secret is shown only once.
-	if code, s := x.do("s1", "DELETE", "/api/settings/gmail", nil); code != http.StatusOK || s["address"] != "" || s["warning"] != nil || x.g.Live() != 0 {
+	if code, s := x.disconnect(x.g.Address); code != http.StatusOK || gmailsOf(s) != "" || s["client_set"] != true || s["warning"] != nil || x.g.Live() != 0 {
 		t.Fatalf("disconnect: %d %v, %d left at Google", code, s, x.g.Live())
 	}
-	if _, _, err := gmailAccess(t.Context(), false); err != errGmailOff {
+	if _, err := gmailMailbox(t.Context(), nil); err != errGmailOff || len(gmailNow.tokens) != 0 {
 		t.Fatalf("still an access token: %v", err)
 	}
-	code, out := x.do("s1", "POST", "/api/settings/gmail/connect", map[string]string{"client_id": x.g.App.ID, "redirect": gmailPage})
-	if code != http.StatusOK {
-		t.Fatalf("connect with the saved secret: %d %v", code, out)
-	}
-	x.finish(x.g.Consent(fmt.Sprint(out["url"])))
+	x.finish(x.beginWith(map[string]string{"client_id": x.g.App.ID, "redirect": gmailPage})) // the secret is the saved one
 	x.g.Down = true
-	if _, s := x.do("s1", "DELETE", "/api/settings/gmail", nil); s["address"] != "" || !strings.Contains(fmt.Sprint(s["warning"]), "https://myaccount.google.com/connections") {
+	if _, s := x.disconnect(x.g.Address); gmailsOf(s) != "" || !strings.Contains(fmt.Sprint(s["warning"]), "https://myaccount.google.com/connections") {
 		t.Fatalf("disconnect while Google does not answer: %v", s)
 	}
 
@@ -205,7 +243,7 @@ func TestGmailConnect(t *testing.T) {
 func TestGmailIsTheAdmins(t *testing.T) {
 	x := newGmailTest(t)
 	x.connect()
-	for _, route := range []string{"GET /api/settings/gmail", "POST /api/settings/gmail/connect", "POST /api/settings/gmail/finish", "POST /api/settings/gmail/password", "DELETE /api/settings/gmail", "GET /api/hunt/engine/signups"} {
+	for _, route := range []string{"GET /api/settings/gmail", "POST /api/settings/gmail/connect", "POST /api/settings/gmail/finish", "DELETE /api/settings/gmail", "GET /api/hunt/engine/signups"} {
 		method, path, _ := strings.Cut(route, " ")
 		if code, out := x.do("s1", method, path, map[string]string{}, "X-Role", roleMember); code != http.StatusForbidden || len(out) != 1 {
 			t.Errorf("%s as a member: %d %v", route, code, out)
@@ -243,7 +281,7 @@ func TestGmailSignInFails(t *testing.T) {
 			t.Errorf("%s: the permission is still there at Google", what)
 			x.g.End()
 		}
-		if s := x.status(); s["address"] != "" || s["client_id"] != x.g.App.ID {
+		if s := x.status(); gmailsOf(s) != "" || s["client_id"] != x.g.App.ID {
 			t.Errorf("%s: %v", what, s)
 		}
 	}
@@ -257,14 +295,14 @@ func TestGmailEnds(t *testing.T) {
 	x := newGmailTest(t)
 	x.g.EndsIn = 604799
 	x.connect()
-	if s := x.status(); s["ends_at"].(float64) < float64(time.Now().Add(6*24*time.Hour).Unix()) {
+	if s := x.status(); s["accounts"].([]any)[0].(map[string]any)["ends_at"].(float64) < float64(time.Now().Add(6*24*time.Hour).Unix()) {
 		t.Fatalf("Google named the end: %v", s)
 	}
 	x.g.End()
 	x.status() // the access token in hand is still thought good
-	gmailNow.token.Until = time.Now()
+	x.forget()
 	for range 2 {
-		if s := x.status(); s["ended"] != true || s["address"] != x.g.Address {
+		if s := x.status(); gmailsOf(s) != "tester@example.com ended" {
 			t.Fatalf("ended: %v", s)
 		}
 	}
@@ -278,7 +316,7 @@ func TestGmailEnds(t *testing.T) {
 
 	// With another shared secret the connection is lost, and Connect works.
 	t.Setenv(huntengine.SecretEnv, strings.Repeat("another secret ", 3))
-	if s := x.status(); s["address"] != "" || !strings.Contains(fmt.Sprint(s["error"]), huntengine.SecretEnv) {
+	if s := x.status(); gmailsOf(s) != "" || s["client_set"] != false || !strings.Contains(fmt.Sprint(s["error"]), huntengine.SecretEnv) {
 		t.Fatalf("another shared secret: %v", s)
 	}
 	x.connect()
@@ -296,122 +334,151 @@ func TestGmailEnds(t *testing.T) {
 	}
 }
 
-// password connects the pretend Gmail with its app password, as Google shows it.
-func (x *gmailTest) password(m *fakegoogle.IMAP) (int, map[string]any) {
-	x.t.Helper()
-	p := m.Password
-	return x.do("s1", "POST", "/api/settings/gmail/password", map[string]string{"address": " Tester@Example.com ", "password": p[:4] + " " + p[4:8] + "\u00a0" + p[8:12] + " " + p[12:] + "\n"})
-}
-
-func TestGmailAppPassword(t *testing.T) {
-	var logged bytes.Buffer
-	was := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(was) })
+func TestGmailAccounts(t *testing.T) {
 	x := newGmailTest(t)
-	m := fakegoogle.NewIMAP(t)
-	stored := func() gmailLink {
+	x.connect()
+	x.connectAs("second@example.com")
+	const both = "tester@example.com works, second@example.com works"
+	if s := x.status(); gmailsOf(s) != both {
+		t.Fatalf("a second account: %v", s)
+	}
+
+	// The same account again is renewed. Its address stays as hunts know it.
+	first := func() gmailBox {
 		t.Helper()
 		l, err := loadGmail()
+		if err != nil || len(l.Boxes) == 0 {
+			t.Fatalf("load: %+v %v", l, err)
+		}
+		return l.Boxes[0]
+	}
+	was := first()
+	x.g.Address = "Tester@Example.com"
+	if code, out := x.finish(x.begin()); code != http.StatusOK || gmailsOf(out) != both || out["warning"] != nil {
+		t.Fatalf("the same account again: %d %v", code, out)
+	}
+	x.forget()
+	if s := x.status(); gmailsOf(s) != both || first().Refresh == was.Refresh {
+		t.Fatalf("renewed: %v", s)
+	}
+
+	// Another client is for new accounts. The others go on with their own.
+	x.g.App = gmail.App{ID: "other-2", Secret: "other-secret-value"}
+	x.g.Address = "third@example.com"
+	typed := map[string]string{"client_id": x.g.App.ID, "client_secret": x.g.App.Secret, "redirect": gmailPage}
+	if code, out := x.finish(x.beginWith(typed)); code != http.StatusOK || gmailsOf(out) != both+", third@example.com works" || out["client_id"] != "other-2" {
+		t.Fatalf("with another client: %d %v", code, out)
+	}
+	x.forget()
+	if s := x.status(); gmailsOf(s) != both+", third@example.com works" {
+		t.Fatalf("another client broke older accounts: %v", s)
+	}
+	// An account that moves to it leaves no permission with the old one.
+	x.g.End("second@example.com", "third@example.com", "Tester@Example.com")
+	for _, address := range []string{"second@example.com", "third@example.com"} {
+		if x.disconnect(address); strings.Contains(gmailsOf(x.status()), address) {
+			t.Fatalf("%s is still there", address)
+		}
+	}
+	x.g.App = gmail.App{ID: "app-1", Secret: "app-secret-value"}
+	x.g.Address = "tester@example.com"
+	x.finish(x.beginWith(map[string]string{"client_id": "app-1", "client_secret": x.g.App.Secret, "redirect": gmailPage}))
+	x.g.App = gmail.App{ID: "other-2", Secret: "other-secret-value"}
+	if code, out := x.finish(x.beginWith(typed)); code != http.StatusOK || gmailsOf(out) != "tester@example.com works" || x.g.Live() != 1 {
+		t.Fatalf("moved to another client: %d %v, %d permissions at Google", code, out, x.g.Live())
+	}
+
+	// Google ends one, the other works.
+	x.connectAs("second@example.com")
+	x.g.End("tester@example.com")
+	x.forget()
+	if s := x.status(); gmailsOf(s) != "tester@example.com ended, second@example.com works" {
+		t.Fatalf("one ended: %v", s)
+	}
+	if _, out := x.do("s1", "GET", "/api/hunt/engine/signups", nil); out["available"] != true {
+		t.Errorf("not offered, though one account works: %v", out)
+	}
+	if log := x.audited("gmail.ended"); len(log) != 1 || !strings.Contains(log[0], "tester@example.com") {
+		t.Errorf("audited: %v", log)
+	}
+
+	// Disconnect is for one.
+	for _, address := range []string{"", "nobody@example.com"} {
+		if code, out := x.disconnect(address); code != http.StatusNotFound || x.g.Live() != 1 {
+			t.Errorf("disconnect %q: %d %v", address, code, out)
+		}
+	}
+	x.connectAs("tester@example.com")
+	if code, out := x.disconnect("second@example.com"); code != http.StatusOK || gmailsOf(out) != "tester@example.com works" || x.g.Live() != 1 {
+		t.Fatalf("disconnect one of two: %d %v, %d permissions at Google", code, out, x.g.Live())
+	}
+
+	// A client that is gone at Google never works again for its accounts.
+	l, err := loadGmail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Boxes[0].ClientSecret = "an old secret"
+	if err := saveGmail(l); err != nil {
+		t.Fatal(err)
+	}
+	x.forget()
+	if s := x.status(); gmailsOf(s) != "tester@example.com ended" {
+		t.Errorf("the client is gone: %v", s)
+	}
+}
+
+func TestGmailTakesTenAccounts(t *testing.T) {
+	x := newGmailTest(t)
+	for i := range gmailBoxesMax {
+		x.connectAs(fmt.Sprintf("box%d@example.com", i))
+	}
+	x.g.Address = "eleventh@example.com"
+	if code, out := x.finish(x.begin()); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "at most 10") || x.g.Live() != gmailBoxesMax {
+		t.Errorf("an eleventh: %d %v, %d permissions at Google", code, out, x.g.Live())
+	}
+	x.connectAs("box3@example.com") // one of the ten can be connected again
+	if s := x.status(); strings.Count(gmailsOf(s), " works") != gmailBoxesMax || strings.Contains(gmailsOf(s), "eleventh") {
+		t.Errorf("accounts: %v", s)
+	}
+}
+
+// What AutoAR stored when it knew one Gmail, connected in one of two ways.
+func TestGmailStoredBefore(t *testing.T) {
+	x := newGmailTest(t)
+	x.connect()
+	l, err := loadGmail()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refresh := l.Boxes[0].Refresh
+	const client = `"client_id":"app-1","client_secret":"app-secret-value"`
+	for stored, want := range map[string]string{
+		`{` + client + `}`: "",
+		`{` + client + `,"refresh":"` + refresh + `","address":"tester@example.com"}`:              "tester@example.com works",
+		`{` + client + `,"refresh":"` + refresh + `","address":"tester@example.com","ended":true}`: "tester@example.com ended",
+		`{` + client + `,"password":"abcdefghijklmnop","address":"tester@example.com"}`:            "",
+	} {
+		keys, err := huntengine.Keys()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return l
-	}
-
-	// Google is asked first. What it refuses, or what cannot be right, is not saved.
-	refused := func(what, address, password string, status int, says string) {
-		t.Helper()
-		code, out := x.do("s1", "POST", "/api/settings/gmail/password", map[string]string{"address": address, "password": password})
-		if code != status || !strings.Contains(fmt.Sprint(out["error"]), says) || len(out) != 1 || stored() != (gmailLink{}) {
-			t.Errorf("%s: %d %v, stored %+v", what, code, out, stored())
+		sealed, err := keys.Seal(gmailSettingKey, stored)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	refused("no address", "", m.Password, http.StatusBadRequest, "whole address")
-	refused("half an address", "tester", m.Password, http.StatusBadRequest, "whole address")
-	refused("an address with a plus", "tester+a@example.com", m.Password, http.StatusBadRequest, "without a plus")
-	refused("a long address", strings.Repeat("a", 300)+"@example.com", m.Password, http.StatusBadRequest, "whole address")
-	refused("the password of the account", m.Address, "Not-An-App-Password", http.StatusBadRequest, "has 16 letters")
-	refused("no password", m.Address, "", http.StatusBadRequest, "has 16 letters")
-	if asked := m.Commands(); len(asked) != 0 {
-		t.Errorf("Gmail was asked: %q", asked)
-	}
-	refused("a wrong password", m.Address, strings.Repeat("nope", 4), http.StatusConflict, "https://myaccount.google.com/apppasswords")
-	m.Change(func() { m.Refuse = "[ALERT] IMAP access is disabled for your domain. (Failure)" })
-	refused("no IMAP", m.Address, m.Password, http.StatusConflict, "IMAP is turned off")
-	m.Change(func() { m.Refuse = "[ALERT] Too many simultaneous connections. (Failure)" })
-	refused("too many connections", m.Address, m.Password, http.StatusBadGateway, "in a few minutes")
-	m.Change(func() { m.Say = func(string, string) (string, bool) { return fakegoogle.Cut, true } })
-	refused("no answer", m.Address, m.Password, http.StatusBadGateway, "does not answer")
-	m.Change(func() { m.Refuse, m.Say = "", nil })
-
-	if code, out := x.password(m); code != http.StatusOK || out["way"] != "app_password" || out["address"] != m.Address || out["warning"] != nil || out["ends_at"] != 0.0 {
-		t.Fatalf("connect: %d %v", code, out)
-	}
-	if s := x.status(); s["way"] != "app_password" || s["address"] != m.Address || s["ended"] != false || m.Logins != 1 {
-		t.Fatalf("connected: %v, %d logins", s, m.Logins)
-	}
-	sealed, err := db.GetSetting(gmailSettingKey)
-	if err != nil || !huntengine.IsSealed(sealed) || strings.Contains(sealed, m.Password) || stored().Password != m.Password {
-		t.Fatalf("stored: %q %v", sealed, err)
-	}
-	if listed := fmt.Sprint(mcpSettingTool("list_settings", "", ""), mcpSettingTool("get_setting", gmailSettingKey, "")); strings.Contains(listed, m.Password) || strings.Contains(listed, sealed) {
-		t.Errorf("MCP shows it: %s", listed)
-	}
-
-	// One way replaces the other, and only once it works.
-	back := x.begin()
-	if s := x.status(); s["way"] != "app_password" || s["address"] != m.Address || s["client_id"] != x.g.App.ID {
-		t.Errorf("before Google's consent: %v", s)
-	}
-	if code, out := x.finish(back); code != http.StatusOK || out["way"] != "oauth" || !strings.Contains(fmt.Sprint(out["warning"]), "https://myaccount.google.com/apppasswords") || stored().Password != "" {
-		t.Fatalf("OAuth instead: %d %v", code, out)
-	}
-	if code, out := x.password(m); code != http.StatusOK || out["way"] != "app_password" || out["warning"] != nil || out["secret_set"] != true || x.g.Live() != 0 || stored().Refresh != "" {
-		t.Fatalf("an app password instead: %d %v, %d left at Google", code, out, x.g.Live())
-	}
-	x.finish(x.begin())
-	x.g.Down = true
-	if code, out := x.password(m); code != http.StatusOK || !strings.Contains(fmt.Sprint(out["warning"]), "https://myaccount.google.com/connections") {
-		t.Errorf("Google does not end the old one: %d %v", code, out)
-	}
-	x.g.Down = false
-
-	// The owner deletes it at Google.
-	good := m.Password
-	m.Change(func() { m.Password = strings.Repeat("gone", 4) })
-	if s := x.status(); s["ended"] != false {
-		t.Errorf("a login that went well counts for an hour: %v", s)
-	}
-	gmailNow.token.Until = time.Now()
-	for range 2 {
-		n := len(m.Commands())
-		if s := x.status(); s["ended"] != true || s["address"] != m.Address {
-			t.Fatalf("ended: %v", s)
+		if err := db.SetSetting(gmailSettingKey, sealed); err != nil {
+			t.Fatal(err)
 		}
-		if _, _, err := gmailAccess(t.Context(), true); err != errGmailEnded || len(m.Commands()) > n+1 {
-			t.Errorf("tried again with a password Google refused: %v", err)
+		x.forget()
+		if s := x.status(); gmailsOf(s) != want || s["client_set"] != true || s["client_id"] != "app-1" || s["error"] != "" {
+			t.Errorf("%s: %v", stored, s)
 		}
-	}
-	if code, out := x.password(m); code != http.StatusOK || out["ended"] != false || !strings.Contains(fmt.Sprint(out["warning"]), "apppasswords") {
-		t.Errorf("a new app password: %d %v", code, out)
-	}
-
-	code, s := x.do("s1", "DELETE", "/api/settings/gmail", nil)
-	if code != http.StatusOK || s["way"] != "" || s["address"] != "" || !strings.Contains(fmt.Sprint(s["warning"]), "Delete it at https://myaccount.google.com/apppasswords") || stored().Password != "" {
-		t.Fatalf("disconnect: %d %v", code, s)
-	}
-	if _, _, err := gmailAccess(t.Context(), false); err != errGmailOff {
-		t.Errorf("still connected: %v", err)
-	}
-
-	all := x.seen.String() + logged.String() + strings.Join(x.audited("gmail."), "\n")
-	for _, hidden := range []string{good, m.Password, "Not-An-App-Password", strings.Repeat("nope", 4), "refresh-"} {
-		if strings.Contains(all, hidden) {
-			t.Errorf("an answer or a log holds %q", hidden)
+		// It is one of several from now on, and the client is not asked for again.
+		x.connectAs("second@example.com")
+		if s := x.status(); gmailsOf(s) != strings.TrimPrefix(want+", second@example.com works", ", ") {
+			t.Errorf("%s, and a second account: %v", stored, s)
 		}
-	}
-	if !strings.Contains(all, "tester@example.com | for the sign-ups of hunts, with an app password") || !strings.Contains(logged.String(), "[gmail] app password: ") {
-		t.Errorf("logged:\n%s", all)
+		x.g.Address = "tester@example.com"
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
+	"github.com/h0tak88r/AutoAR/internal/huntllm"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/h0tak88r/AutoAR/internal/writeup"
 )
@@ -394,22 +395,21 @@ func gatherWriteup(ctx context.Context, f *db.Finding, w *db.FindingWriteup) (wr
 		}
 		p.secrets.learn()
 	}
-	p.in = writeup.Input{ID: f.ID, Title: hide(f.Title), Class: firstNonEmptyStr(f.TemplateID, f.CVE), Severity: f.Severity,
+	p.in = writeup.Input{ID: f.ID, Title: hide(f.Title), Class: firstNonEmptyStr(f.TemplateID, f.CVE), Severity: f.Severity, CVSS: f.CVSS,
 		Notes: hide(strings.TrimSpace(strings.Join([]string{own, firstNonEmptyStr(source, writeupOwnNotes(f)), notes}, "\n\n")))}
 	p.facts = hide(strings.TrimSpace(firstNonEmptyStr(source, writeupOwnNotes(f)) + "\n\n" + notes))
 	if f.Module != "hunt" {
 		p.in.Class = "" // the name of a scan's template
 	}
-	mailbox := ""
-	if l, err := loadGmail(); err == nil && l.live() {
-		mailbox = strings.ToLower(l.Address)
-	}
+	l, _ := loadGmail()
+	mailboxes := l.live()
 	for _, a := range accounts {
 		note := hide(writeup.AccountNote(a.Note))
 		if noteNamesSecret(writeupRef.ReplaceAllString(note, "")) { // only an admin sees it on the page Test accounts too
 			note = p.secrets.put(writeup.AccountNote(a.Note))
 		}
-		acc := writeup.Account{ID: a.ID, Role: a.Role, Login: a.Login, LoginURL: a.LoginURL, Note: note, Mailbox: sameMailbox(mailbox, a.Login)}
+		acc := writeup.Account{ID: a.ID, Role: a.Role, Login: a.Login, LoginURL: a.LoginURL, Note: note,
+			Mailbox: slices.ContainsFunc(mailboxes, func(m string) bool { return sameMailbox(m, a.Login) })}
 		if a.Secret != "" {
 			acc.Password = p.secrets.put(a.Secret)
 		}
@@ -452,7 +452,7 @@ func writeupOwnNotes(f *db.Finding) string {
 	return strings.TrimSpace(f.MatchedAt + "\n\n" + strings.Join(out, "\n"))
 }
 
-// sameMailbox tells whether mail to login arrives in the connected Gmail: dots and what is
+// sameMailbox tells whether mail to login arrives in that connected Gmail: dots and what is
 // behind a plus sign do not count there.
 func sameMailbox(mailbox, login string) bool {
 	plain := func(s string) string {
@@ -537,6 +537,15 @@ func askWriteup(id int64, ask string, byAdmin bool) error {
 	return nil
 }
 
+// askHuntWriteup queues a report that nobody asked for.
+func askHuntWriteup(id int64, ask string, adminHunt bool) error {
+	if err := db.QueueHuntWriteup(id, ask, adminHunt); err != nil {
+		return err
+	}
+	wakeWriteups()
+	return nil
+}
+
 // checkWriteup has a text that somebody just wrote looked at.
 func checkWriteup(id int64, byAdmin bool) error {
 	if err := db.QueueFindingCheck(id, byAdmin); err != nil {
@@ -562,7 +571,7 @@ func runFindingWriteup(w *db.FindingWriteup) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), writeupTurn)
 	defer cancel()
-	if w.ByAdmin {
+	if claudeMayWrite(w) {
 		ctx = brain.WithAdmin(ctx)
 	}
 	err := writeFindingReport(ctx, w)
@@ -581,6 +590,12 @@ func runFindingWriteup(w *db.FindingWriteup) {
 	}
 }
 
+// claudeMayWrite tells whether the admin's Claude plan may answer for this report. While the
+// hunts run on OpenCode Go or Command Code it does so only for one the admin asked for.
+func claudeMayWrite(w *db.FindingWriteup) bool {
+	return w.ByAdmin && !(w.ForHunt && huntllm.DeepSeekOnly())
+}
+
 // writeupAgain repeats a turn whose text was changed while it ran: by a person, then theirs
 // is only looked at, or by the sync of the hunts, then with the new facts.
 func writeupAgain(w *db.FindingWriteup) error {
@@ -592,7 +607,11 @@ func writeupAgain(w *db.FindingWriteup) error {
 	if err != nil {
 		return err
 	}
-	if !own {
+	switch {
+	case own:
+	case w.ForHunt:
+		return askHuntWriteup(w.FindingID, w.Ask, true)
+	default:
 		return askWriteup(w.FindingID, w.Ask, w.ByAdmin)
 	}
 	return checkWriteup(w.FindingID, w.ByAdmin)
@@ -665,6 +684,46 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 	return nil
 }
 
+// writeupEdit is what a newly written report changes on its finding, so that both say the
+// same. f is the finding the AI wrote about and now the one there is: what a person changed
+// in between stays.
+func writeupEdit(w *db.FindingWriteup, f, now *db.Finding, res writeup.Result) (e db.FindingEdit) {
+	if w.Ask != db.WriteupWrite && w.Ask != db.WriteupRewrite || res.NoAI != "" {
+		return e
+	}
+	if title := clipRunes(strings.TrimSpace(res.Draft.Title), 490); title != "" && title != f.Title && now.Title == f.Title {
+		e.Title = &title
+	}
+	if sev := res.Draft.Severity; sev != "" && sev != f.Severity && now.Severity == f.Severity && db.CheckPoCGate(sev, now.Status, now.Evidence, now.PocRef) == nil {
+		e.Severity = &sev
+	}
+	if score, err := writeup.ParseCVSS(res.Draft.CVSS31); err == nil && score.Score != f.CVSS && now.CVSS == f.CVSS {
+		if v4, err := writeup.ParseCVSS(res.Draft.CVSS40); err != nil || v4.Score != f.CVSS { // recorded by the other version
+			e.CVSS = &score.Score
+		}
+	}
+	return e
+}
+
+// writeupChanges names the values of the finding that e replaces, so that nobody has to find
+// out that a title or a score is another one now.
+func writeupChanges(f *db.Finding, e db.FindingEdit, why string) []string {
+	var out []string
+	if e.Title != nil && f.Title != "" {
+		out = append(out, fmt.Sprintf("title, before: %s", f.Title))
+	}
+	if e.Severity != nil && f.Severity != "" {
+		out = append(out, fmt.Sprintf("severity %s → %s", f.Severity, *e.Severity))
+	}
+	if e.CVSS != nil && f.CVSS > 0 {
+		out = append(out, fmt.Sprintf("CVSS %.1f → %.1f", f.CVSS, *e.CVSS))
+	}
+	if why = strings.TrimSpace(why); why != "" && len(out) > 0 {
+		out = append(out, "why: "+clipRunes(why, 600))
+	}
+	return out
+}
+
 func storeWriteup(w *db.FindingWriteup, f *db.Finding, res writeup.Result, parts writeupParts, before string) error {
 	// The sync goes on updating a finding nobody edited: what is written here is no edit. It
 	// can have brought something new since this turn began.
@@ -683,6 +742,7 @@ func storeWriteup(w *db.FindingWriteup, f *db.Finding, res writeup.Result, parts
 		_, unedited = huntWrittenStatus(cur, link.Fields)
 	}
 	raw := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+	res.Changed = writeupChanges(f, writeupEdit(w, f, cur, res), res.Draft.WhyChanged)
 	next := *w
 	next.Draft, next.Material, next.Verdict, next.Ready, next.Error = raw(res.Draft), raw(res.Material), res.Verdict, false, ""
 	next.Secrets = parts.secrets.vault.Values
@@ -710,18 +770,16 @@ func storeWriteup(w *db.FindingWriteup, f *db.Finding, res writeup.Result, parts
 	if err != nil {
 		return err
 	}
-	as, edit := *cur, db.FindingEdit{} // what a person changed while the AI wrote stays
+	as, edit := *cur, writeupEdit(w, f, now, res)
 	as.ReportMD = now.ReportMD
-	if (w.Ask == db.WriteupWrite || w.Ask == db.WriteupRewrite) && res.NoAI == "" {
-		if title := clipRunes(strings.TrimSpace(res.Draft.Title), 490); title != "" && title != f.Title && now.Title == f.Title {
-			edit.Title, as.Title = &title, title
-		}
-		if sev := res.Draft.Severity; sev != "" && sev != f.Severity && now.Severity == f.Severity && db.CheckPoCGate(sev, now.Status, now.Evidence, now.PocRef) == nil {
-			edit.Severity, as.Severity = &sev, sev
-		}
-		if score, err := writeup.ParseCVSS(res.Draft.CVSS31); err == nil && score.Score != f.CVSS && now.CVSS == f.CVSS {
-			edit.CVSS, as.CVSS = &score.Score, score.Score
-		}
+	if edit.Title != nil {
+		as.Title = *edit.Title
+	}
+	if edit.Severity != nil {
+		as.Severity = *edit.Severity
+	}
+	if edit.CVSS != nil {
+		as.CVSS = *edit.CVSS
 	}
 	if w.Ask != db.WriteupDraft {
 		if notes := withDuplicateNote(now.Notes, res.Dedup, time.Now()); notes != now.Notes {
@@ -755,6 +813,7 @@ type writeupView struct {
 	Minor    []writeup.Issue `json:"minor,omitempty"`
 	Good     []string        `json:"good,omitempty"`
 	Dedup    *writeup.Dedup  `json:"duplicates,omitempty"`
+	Changed  []string        `json:"changed,omitempty"` // what writing it changed on the finding
 	Problem  string          `json:"problem,omitempty"` // why it was not written or checked
 	Own      bool            `json:"own,omitempty"`     // a person wrote the text there is now
 	Checked  bool            `json:"checked"`           // the check is about the text there is now
@@ -778,6 +837,7 @@ func fillWriteup(f *db.Finding, admin bool) *writeupView {
 	if w.Checked != "" && json.Unmarshal([]byte(w.Checked), &res) == nil {
 		v.Checked = true
 		v.Points, v.Critical, v.Major, v.Minor, v.Good, v.Dedup = res.Points, res.Critical, res.Major, res.Minor, res.Good, &res.Dedup
+		v.Changed = res.Changed
 		v.Problem = firstNonEmptyStr(v.Problem, res.NoAI)
 	}
 	if admin && v.Secrets && len(w.Secrets) > 0 {

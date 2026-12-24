@@ -405,21 +405,32 @@ func TestAvailableThroughFallback(t *testing.T) {
 	}
 }
 
-func TestOpenCodeGoSendsSessionHeader(t *testing.T) {
-	var session string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		session = r.Header.Get("x-opencode-session")
-		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
-	}))
-	defer srv.Close()
-	withProvider(t, "opencode-go", func(p *Provider) { p.endpoint = srv.URL })
-	t.Setenv(ProviderEnv, "opencode-go")
-	t.Setenv("OPENCODE_GO_API_KEY", "go-key")
-	if _, err := Complete(context.Background(), "", "x", Options{}); err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	if !strings.HasPrefix(session, "autoar-") || len(session) < 10 {
-		t.Fatalf("x-opencode-session = %q", session)
+func TestProvidersThatAskForASessionGetOne(t *testing.T) {
+	for _, c := range []struct{ id, keyEnv, header string }{
+		{"opencode-go", "OPENCODE_GO_API_KEY", "x-opencode-session"},
+		{"commandcode", "COMMANDCODE_API_KEY", "CommandCode-Session-Id"},
+	} {
+		t.Run(c.id, func(t *testing.T) {
+			var session string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				session = r.Header.Get(c.header)
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+			}))
+			defer srv.Close()
+			withProvider(t, c.id, func(p *Provider) { p.endpoint = srv.URL })
+			t.Setenv(ProviderEnv, c.id)
+			t.Setenv(c.keyEnv, "a-key")
+			if _, err := Complete(context.Background(), "", "x", Options{}); err != nil {
+				t.Fatalf("Complete: %v", err)
+			}
+			if !strings.HasPrefix(session, "autoar-") || len(session) < 10 {
+				t.Fatalf("%s = %q", c.header, session)
+			}
+			p, _ := ProviderByID(c.id)
+			if q := p.WithSession("autoar-hunt"); q.headers[c.header] != "autoar-hunt" || p.headers[c.header] == "autoar-hunt" {
+				t.Fatalf("a conversation's own name: %v, then %v", q.headers, p.headers)
+			}
+		})
 	}
 }
 

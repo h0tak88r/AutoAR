@@ -126,8 +126,14 @@ type Provider struct {
 	noTraining bool // tell OpenRouter to leave out hosts that train on what they get
 }
 
-// sessionHeader names the conversation for OpenCode Go.
-const sessionHeader = "x-opencode-session"
+// The headers that name the conversation, for the providers that refuse a call without.
+const (
+	sessionHeader            = "x-opencode-session"
+	commandCodeSessionHeader = "CommandCode-Session-Id"
+)
+
+// processSession is the name for calls that are no hunt's conversation.
+var processSession = "autoar-" + randomHex(8)
 
 // providers is the registry, in the order the Settings page lists them.
 var providers = []Provider{
@@ -168,25 +174,27 @@ var providers = []Provider{
 		Name:         "OpenCode Go",
 		KeyEnv:       "OPENCODE_GO_API_KEY",
 		ModelEnv:     "OPENCODE_GO_MODEL",
-		DefaultModel: "subq-savant-1.5",
+		DefaultModel: "deepseek-v4.1-flash",
 		KeyURL:       "https://opencode.ai/go",
 		endpoint:     "https://opencode.ai/zen/go/v1/chat/completions",
 		modelsURL:    "https://opencode.ai/zen/go/v1/models",
 		quotaURL:     "https://opencode.ai/inference/go/v1/usage",
-		headers:      map[string]string{sessionHeader: "autoar-" + randomHex(8), "User-Agent": "AutoAR/" + version.Version},
+		headers:      map[string]string{sessionHeader: processSession, "User-Agent": "AutoAR/" + version.Version},
 	},
 	{
 		// Command Code's OpenAI-compatible provider API; ids ending in ":free"
-		// are its free models.
+		// are its free models. Its plans answer 400 session_id_required to a call
+		// that does not name its conversation (since 2026-12-23).
 		ID:           "commandcode",
 		Name:         "Command Code",
 		KeyEnv:       "COMMANDCODE_API_KEY",
 		ModelEnv:     "COMMANDCODE_MODEL",
-		DefaultModel: "recursive/flint-v1.1:free",
+		DefaultModel: "deepseek/deepseek-v4.1-flash",
 		KeyURL:       "https://commandcode.ai",
 		endpoint:     "https://api.commandcode.ai/provider/v1/chat/completions",
 		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
 		quotaURL:     "https://api.commandcode.ai/alpha/billing/credits",
+		headers:      map[string]string{commandCodeSessionHeader: processSession},
 	},
 	{
 		ID:           "openrouter",

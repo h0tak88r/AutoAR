@@ -57,6 +57,9 @@ var (
 	// Free ones whose name does not say so.
 	freeByName = map[string]bool{"beam-contributor": true, "big-pickle": true}
 
+	// One of each that is asked while the provider's list cannot be read.
+	freeUnlisted = map[string]string{"opencode-go": "iceman-contributor-free", "commandcode": "recursive/flint-v1.1:free"}
+
 	// Those the provider's documentation (opencode.ai/docs/zen, December 2026) says are not
 	// trained on what they get. Every other one counts as training.
 	freePrivate = map[string]bool{
@@ -156,7 +159,7 @@ func readFreeLists(ctx context.Context, sources []Provider) {
 				log.Printf("[ai] free models of %s: %s", p.Name, p.Scrub(err.Error()))
 				next = freeList{old.models, time.Now().Add(freeListWait)}
 				if len(next.models) == 0 {
-					next.models = freeOf(p, []listedModel{{ID: p.Model()}, {ID: p.DefaultModel}})
+					next.models = freeOf(p, []listedModel{{ID: p.Model()}, {ID: p.DefaultModel}, {ID: freeUnlisted[p.ID]}})
 				}
 			}
 			free.Lock()

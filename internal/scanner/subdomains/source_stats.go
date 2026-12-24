@@ -49,6 +49,16 @@ type SourceStat struct {
 	// can tell "quiet on this domain" from "has never returned anything".
 	Runs         int `json:"runs"`
 	ResultsTotal int `json:"results_total"`
+	// WorkedAt is when a run last got something, or ended without an error.
+	WorkedAt string `json:"worked_at,omitempty"`
+}
+
+// Worked is when the source last worked, "" when no run says so.
+func (s SourceStat) Worked() string {
+	if s.Results > 0 || s.Errors == 0 && !s.Skipped && s.Requests > 0 {
+		return s.At
+	}
+	return s.WorkedAt
 }
 
 // recordSourceStats merges one enumeration's per-source statistics into the
@@ -65,7 +75,7 @@ func recordSourceStats(domain string, stats map[string]subscraping.Statistics) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	for name, s := range stats {
 		prev := all[name]
-		all[name] = SourceStat{
+		one := SourceStat{
 			Results:      s.Results,
 			Errors:       s.Errors,
 			Requests:     s.Requests,
@@ -74,7 +84,10 @@ func recordSourceStats(domain string, stats map[string]subscraping.Statistics) {
 			At:           now,
 			Runs:         prev.Runs + 1,
 			ResultsTotal: prev.ResultsTotal + s.Results,
+			WorkedAt:     prev.Worked(),
 		}
+		one.WorkedAt = one.Worked()
+		all[name] = one
 	}
 	blob, err := json.Marshal(all)
 	if err != nil {

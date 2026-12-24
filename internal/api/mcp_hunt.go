@@ -84,11 +84,19 @@ func coverageRowFromArgs(m, defaults map[string]any) db.HuntCoverage {
 	if h.Source == "" {
 		h.Source = "mcp"
 	}
+	// A blocked test is kept also when it does not say in our words what it waits on.
+	if strings.EqualFold(strings.TrimSpace(h.Result), db.CoverageBlocked) && db.NormalizeBlockReason(h.Reason) == "" && h.Reason+h.Detail != "" {
+		h.Detail = strings.Trim(h.Reason+": "+h.Detail, ": ")
+		h.Reason = "other"
+	}
 	return h
 }
 
 func mcpRecordCoverage(args map[string]any) map[string]any {
 	list, ok := args["rows"].([]any)
+	if args["rows"] == nil && argStr(args, "result") != "" { // one test, given without a list
+		list, ok = []any{args}, true
+	}
 	if !ok || len(list) == 0 {
 		return mcpErr(fmt.Errorf("rows is required: an array of {host, class, result, area?, detail?}"))
 	}

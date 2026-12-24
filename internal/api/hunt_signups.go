@@ -15,7 +15,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// Sign-ups of a hunt with the connected Gmail. A target can write mails with any text,
+// Sign-ups of a hunt with the connected Gmail accounts. A target can write mails with any text,
 // and an agent can be talked into things, so a hunt can do two things and nothing else:
 // get a fresh address for a sign-up on a host in its scope, at most db.HuntSignupsMax
 // times, and read the mails to such an address. Which mails those are is decided here
@@ -33,7 +33,7 @@ const (
 // huntSignupsReady reports whether the admin can let a hunt sign up now.
 func huntSignupsReady() bool {
 	l, err := loadGmail()
-	return err == nil && l.live() && huntSensitiveAllowed()
+	return err == nil && len(l.live()) > 0 && huntSensitiveAllowed()
 }
 
 // checkHuntSignups refuses a new hunt with sign-ups when they would not work.
@@ -41,7 +41,7 @@ func checkHuntSignups(ctx context.Context) *huntError {
 	if !huntSensitiveAllowed() {
 		return huntRefuse(http.StatusConflict, "The hunt was not started: sign-ups need %s=1 in AutoAR's environment.", allowSensitiveEnv)
 	}
-	if _, _, err := gmailAccess(ctx, false); err != nil {
+	if _, err := gmailMailbox(ctx, nil); err != nil {
 		log.Printf("[hunt-signups] check: %v", err)
 		return huntRefuse(http.StatusConflict, "The hunt was not started, because it could not sign up: %s", gmailWords(err))
 	}
@@ -129,7 +129,13 @@ func huntSignupAddress(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), huntSignupsWait)
 	defer cancel()
-	_, mailbox, err := gmailAccess(ctx, false) // an address nobody can read is of no use
+	given, err := db.HuntSignupAddresses(s.ID)
+	if err != nil {
+		log.Printf("[hunt-signups] read: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "AutoAR could not read the addresses of this hunt."})
+		return
+	}
+	mailbox, err := gmailMailbox(ctx, given) // an address nobody can read is of no use
 	if err != nil {
 		log.Printf("[hunt-signups] gmail: %v", err)
 		refuseSignup(c, s, http.StatusConflict, gmailWords(err))

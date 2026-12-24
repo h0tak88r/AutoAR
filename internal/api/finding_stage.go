@@ -33,8 +33,7 @@ var settableStages = map[string]stageMutation{
 
 // applyFindingStage moves a finding to one of the four labels, mapping it to
 // the stored status/verdict. Shared by the HTTP handler and the MCP tool.
-// Returns the updated finding and any non-fatal warnings (e.g. a manual
-// finding with no scan key can't carry a human verdict).
+// Returns the updated finding and any non-fatal warnings.
 func applyFindingStage(id int64, stage string) (*db.Finding, []string, error) {
 	_ = db.Init()
 	m, ok := settableStages[stage]

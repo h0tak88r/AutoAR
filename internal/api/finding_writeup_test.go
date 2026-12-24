@@ -16,6 +16,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntllm"
 	"github.com/h0tak88r/AutoAR/internal/writeup"
 )
 
@@ -116,7 +117,7 @@ func writeupAI(t *testing.T, triage ...string) *[]string {
 				"affected": []string{"https://app.acme.example/v1/invoices/{id}"}, "description": "PUT /v1/invoices/{id} does not compare the owner of the invoice with the caller.",
 				"impact": "Alice changed the title of invoice inv_7, which belongs to Bob.", "not_shown": "Deleting an invoice was not tried.",
 				"setup": "Bob created invoice inv_7 with {{request-1}}.", "left": []map[string]string{{"what": "Invoice", "id": "inv_7", "cleanup": "Delete it as Bob."}},
-				"steps": []string{"Sign in as Alice.", "Send {{request-2}}.", "Read the invoice as Bob with {{request-3}}."}, "recommendation": "Check the owner before the update."})
+				"steps": []string{"Sign in as Alice.", "Send {{request-2}}.", "Read the invoice as Bob with {{request-3}}."}, "recommendation": "Check the owner before the update.", "why_changed": "One free account is needed."})
 			return string(raw), nil
 		}
 		answer := `{"verdict":"READY TO SUBMIT","good":["The owner's read-back is there."]}`
@@ -166,6 +167,17 @@ func TestProvenHuntFindingGetsAReportReadyToSubmit(t *testing.T) {
 	w := nextWriteup(t, id, db.WriteupWrite)
 	if !w.ByAdmin || !w.Ready || w.Verdict != writeup.Ready {
 		t.Fatalf("admin %v, %s: %s", w.ByAdmin, w.Verdict, writeupMissing(id))
+	}
+	// Switched on after the report was queued, it still leaves the Claude plan alone; one the
+	// admin asks for may use it.
+	if !w.ForHunt || claudeMayWrite(&db.FindingWriteup{ByAdmin: false}) {
+		t.Fatalf("for a hunt %v", w.ForHunt)
+	}
+	for _, on := range []string{"on", ""} {
+		t.Setenv(huntllm.CommandCodeEnv, on)
+		if claudeMayWrite(w) != (on == "") {
+			t.Fatalf("Command Code %q: Claude may write: %v", on, on != "")
+		}
 	}
 	if len(*seen) != 4 { // written, checked, corrected, checked again
 		t.Fatalf("%d questions", len(*seen))

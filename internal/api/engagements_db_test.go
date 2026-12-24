@@ -103,7 +103,7 @@ func TestCoverageSkip(t *testing.T) {
 }
 
 // An agent that records coverage on a program gets the program's engagement
-// card made for it, and a blocked row with no reason is refused.
+// card made for it, and a blocked row that says nothing about why is refused.
 func TestMCPCoverageMakesTheEngagementCard(t *testing.T) {
 	withTestDB(t)
 	var rec coverageRecordResult
@@ -112,7 +112,7 @@ func TestMCPCoverageMakesTheEngagementCard(t *testing.T) {
 		"defaults": map[string]any{"platform": "ywh", "program": "example-bbp", "agent": "model-a"},
 		"rows": []any{
 			map[string]any{"host": "app.example.com", "class": "xss", "result": "clean"},
-			map[string]any{"host": "app.example.com", "class": "idor", "result": "blocked", "detail": "needs another org"},
+			map[string]any{"host": "app.example.com", "class": "idor", "result": "blocked"},
 			map[string]any{"host": "api.example.com", "class": "idor", "result": "blocked", "reason": "2nd-account"},
 		},
 	}, &rec)

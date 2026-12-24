@@ -43,7 +43,7 @@ var chainKeys = map[string]string{"openrouter": "OPENROUTER_API_KEY", "commandco
 func newRig(t *testing.T, handlers map[string]http.HandlerFunc) *rig {
 	t.Helper()
 	r := &rig{Gateway: New(), upstream: handlers, bodies: map[string]string{}, usage: make(chan brain.Usage, 100)}
-	for _, k := range []string{PlannerModelEnv, BrainstormModelEnv, WorkerModelEnv, OpenCodeGoEnv, brain.ClaudeCodeTokenEnv} {
+	for _, k := range []string{PlannerModelEnv, BrainstormModelEnv, WorkerModelEnv, OpenCodeGoEnv, CommandCodeEnv, brain.ClaudeCodeTokenEnv} {
 		t.Setenv(k, "")
 	}
 	t.Setenv(brain.ClaudeCodeBinEnv, filepath.Join(t.TempDir(), "missing"))
@@ -258,39 +258,39 @@ const (
 
 func TestWorkerForwardsAndFailsOver(t *testing.T) {
 	r := newRig(t, map[string]http.HandlerFunc{
-		"openrouter":  status(401, `{"error":{"message":"No user for key secret-openrouter"}}`),
-		"commandcode": status(200, okReply),
+		"commandcode": status(401, `{"error":{"message":"No user for key secret-commandcode"}}`),
+		"openrouter":  status(200, okReply),
 	})
 	a := r.post(t, "member", workerReq)
 	if a.status != 200 || a.text != "hi <b>" || a.finish != "tool_calls" || len(a.calls) != 1 || a.calls[0].Function.Arguments != `{"host":"example.com"}` {
 		t.Fatalf("answer = %+v", a)
 	}
-	if a.model != "deepseek/deepseek-v4.1-flash" || a.header.Get(HeaderServedBy) != "commandcode/deepseek/deepseek-v4.1-flash" {
+	if a.model != "deepseek/deepseek-v4.1-flash-1214" || a.header.Get(HeaderServedBy) != "openrouter/deepseek/deepseek-v4.1-flash-1214" {
 		t.Fatalf("model = %q, served by %q", a.model, a.header.Get(HeaderServedBy))
 	}
 	var sent, want map[string]any
-	_ = json.Unmarshal([]byte(r.bodies["commandcode"]), &sent)
+	_ = json.Unmarshal([]byte(r.bodies["openrouter"]), &sent)
 	_ = json.Unmarshal([]byte(workerReq), &want)
-	want["model"] = "deepseek/deepseek-v4.1-flash"
-	if fmt.Sprint(sent) != fmt.Sprint(want) || !strings.Contains(r.bodies["commandcode"], `0.10`) {
-		t.Fatalf("forwarded %s", r.bodies["commandcode"])
+	want["model"] = "deepseek/deepseek-v4.1-flash-1214"
+	if fmt.Sprint(sent) != fmt.Sprint(want) || !strings.Contains(r.bodies["openrouter"], `0.10`) {
+		t.Fatalf("forwarded %s", r.bodies["openrouter"])
 	}
 	bad, good := r.nextUsage(t), r.nextUsage(t)
 	if bad.OK {
 		bad, good = good, bad
 	}
-	if bad.Provider != "openrouter" || bad.OK || strings.Contains(bad.Error, "secret") {
+	if bad.Provider != "commandcode" || bad.OK || strings.Contains(bad.Error, "secret") {
 		t.Fatalf("usage of the failed call = %+v", bad)
 	}
-	if !good.OK || good.Feature != "hunt-planner" || good.Provider != "commandcode" || good.PromptTokens != 100 || good.CacheHitTokens != 60 || good.CompletionTokens != 7 {
+	if !good.OK || good.Feature != "hunt-planner" || good.Provider != "openrouter" || good.PromptTokens != 100 || good.CacheHitTokens != 60 || good.CompletionTokens != 7 {
 		t.Fatalf("usage = %+v", good)
 	}
 	// The rejected key is not tried again, until it changes.
 	r.post(t, "member", workerReq)
-	if got := r.calls(); got != "openrouter,commandcode,commandcode" {
+	if got := r.calls(); got != "commandcode,openrouter,openrouter" {
 		t.Fatalf("calls = %s", got)
 	}
-	if _, off := r.pausedNow("openrouter", "another-key"); off {
+	if _, off := r.pausedNow("commandcode", "another-key"); off {
 		t.Fatal("a new key must end the pause")
 	}
 }
@@ -344,6 +344,41 @@ func TestOpenCodeGoOnlyWhenSwitchedOn(t *testing.T) {
 	}
 	if o := r.Outages()["opencode-go"]; o.Kind != Limited {
 		t.Errorf("outage of the plan = %+v", o)
+	}
+}
+
+// With hunts on Command Code or OpenCode Go every agent runs DeepSeek there. The Claude
+// plan is not touched, not even for an agent that has a Claude model of its own on the
+// engine's pages.
+func TestSwitchedPlanRunsEveryAgent(t *testing.T) {
+	admin := http.Header{}
+	admin.Set(HeaderRole, "admin")
+	if models, _ := planModels(admin, "claude-opus-5-6"); len(models) == 0 {
+		t.Fatal("without the mode an admin's planner runs on the plan")
+	}
+	r := newRig(t, map[string]http.HandlerFunc{"commandcode": status(200, okReply), "opencode-go": status(200, okReply), "deepseek": status(200, okReply)})
+	for _, c := range []struct{ goPlan, commandCode, by string }{
+		{"", "on", "commandcode/deepseek/deepseek-v4.1-flash"},
+		{"on", "", "opencode-go/deepseek-v4.1-flash"},
+		{"on", "on", "opencode-go/deepseek-v4.1-flash"},
+	} {
+		t.Setenv(OpenCodeGoEnv, c.goPlan)
+		t.Setenv(CommandCodeEnv, c.commandCode)
+		if p, b, w := Models(); p != DefaultWorkerModel || b != p || w != p {
+			t.Fatalf("%+v: models %s, %s, %s", c, p, b, w)
+		}
+		if models, limit := planModels(admin, "claude-opus-5-6"); len(models) != 0 || limit != 0 {
+			t.Fatalf("%+v: models %v, limit %d", c, models, limit)
+		}
+		for _, model := range []string{"claude-opus-5-6", "claude-mythos-5-2", "deepseek-v4.1-flash"} {
+			a := r.post(t, "admin", strings.Replace(workerReq, "deepseek-v4.1-flash", model, 1))
+			if a.status != 200 || a.header.Get(HeaderServedBy) != c.by {
+				t.Fatalf("%+v, %s: answer = %+v", c, model, a)
+			}
+		}
+	}
+	if n := r.noticeList(); len(n) != 0 {
+		t.Fatalf("a chosen plan is no outage: %q", n)
 	}
 }
 
@@ -512,7 +547,7 @@ func TestRefusedRequestGoesToTheNextProvider(t *testing.T) {
 			t.Fatalf("answer = %+v", a)
 		}
 	}
-	if r.calls() != "openrouter,commandcode,opencode,openrouter,commandcode,opencode" {
+	if r.calls() != "commandcode,openrouter,opencode,commandcode,openrouter,opencode" {
 		t.Fatalf("calls = %s", r.calls())
 	}
 	r = newRig(t, map[string]http.HandlerFunc{"commandcode": tooLong, "opencode": status(402, `{}`), "deepseek": tooLong})

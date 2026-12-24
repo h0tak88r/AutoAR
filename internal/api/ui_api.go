@@ -327,6 +327,7 @@ type UpdateSettingsBody struct {
 	HuntWorkerModel     *string `json:"hunt_worker_model,omitempty"`
 	HuntPlannerMaxCalls *string `json:"hunt_planner_max_calls,omitempty"`
 	HuntOpenCodeGo      *bool   `json:"hunt_opencode_go,omitempty"`
+	HuntCommandCode     *bool   `json:"hunt_commandcode,omitempty"`
 	// Scan phase timeouts (seconds; 0 = unlimited, omit to keep current)
 	TimeoutZerodays  *int `json:"timeout_zerodays,omitempty"`
 	TimeoutNuclei    *int `json:"timeout_nuclei,omitempty"`
@@ -586,7 +587,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	if body.ClaudeCodeToken != "" {
 		saveSingleCred(brain.ClaudeCodeTokenEnv, body.ClaudeCodeToken)
 	}
-	if body.OpenRouterKey+body.CommandCodeKey+body.OpenCodeKey+body.DeepSeekKey != "" {
+	if body.OpenRouterKey+body.CommandCodeKey+body.OpenCodeKey+body.OpenCodeGoKey+body.DeepSeekKey != "" {
 		go huntsGoOn() // those that wait for a model try the new key at once
 	}
 	if body.AIFallback != nil {
@@ -741,12 +742,20 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel(huntllm.BrainstormModelEnv, body.HuntBrainstormModel)
 	saveModel(huntllm.WorkerModelEnv, body.HuntWorkerModel)
 	saveModel(huntllm.PlanMaxCallsEnv, body.HuntPlannerMaxCalls)
-	if v := body.HuntOpenCodeGo; v != nil {
+	saveSwitch := func(key string, v *bool) {
+		if v == nil {
+			return
+		}
 		on := ""
 		if *v {
 			on = "on"
 		}
-		saveEnvSetting(huntllm.OpenCodeGoEnv, on)
+		saveEnvSetting(key, on)
+	}
+	saveSwitch(huntllm.OpenCodeGoEnv, body.HuntOpenCodeGo)
+	saveSwitch(huntllm.CommandCodeEnv, body.HuntCommandCode)
+	if body.HuntOpenCodeGo != nil && *body.HuntOpenCodeGo || body.HuntCommandCode != nil && *body.HuntCommandCode {
+		go huntsGoOn() // those that wait for a model try the plan at once
 	}
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply

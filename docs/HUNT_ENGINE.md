@@ -74,15 +74,20 @@ or that of one hunt (**LLM config chain**) or one chat (**Change** below the mes
 the agents that have none of their own, which is all but the planner, the goals and the Dreamer. Any name that does not start
 with `claude-` runs DeepSeek V4.1 Flash.
 
+**Use my OpenCode Go plan** and **Use my Command Code plan** on the same page run every agent of every hunt on DeepSeek V4.1
+Flash with the keys of that plan, also in the hunts under way, and leave the Claude plan alone. With both on, OpenCode Go is
+asked first. A key that is refused or at its limit hands over to the next one; when no key of these plans is left, the other
+providers below go on. The reports of what the hunts find come from the active provider then. The three models stay saved for
+when both are switched off. OpenCode [describes its plan](https://opencode.ai/docs/console/go) as made for coding agents, and
+a hunt is not one, so hunts leave it alone until you switch it on.
+
 All calls go through AutoAR; the engine holds no provider key. `claude-*` models run on the admin's Claude plan (the
 token from `claude setup-token`, saved under **Claude Code** in **Settings ▸ AI Providers**), so only in hunts an admin
 started. In a member's hunt, without a token, when the plan's limit is reached, and after 500 planning calls of one hunt
 (`HUNT_PLANNER_MAX_CALLS`, `0` is no limit) the worker model does that part too. The worker model uses the keys on the
-same page, in this order: OpenRouter, CommandCode, OpenCode Zen, DeepSeek. A key that is missing or failing is skipped.
+same page, in this order: Command Code, OpenRouter, OpenCode Zen, DeepSeek. A key that is missing or failing is skipped.
 With a `claude-*` model for the workers, for example `claude-sonnet-5-6`, an admin's hunt runs on the plan alone, and
 DeepSeek answers only while the plan is at its limit.
-An OpenCode Go plan has the same model; tick **Use my OpenCode Go plan** there and it is asked first. It is off because
-OpenCode [describes the plan](https://opencode.ai/docs/console/go) as made for coding agents, and a hunt is not one.
 
 A provider can have several keys on that page. When one is refused or at its limit, the same call goes on with the next key,
 and the provider counts as failing only when all of its keys are.
@@ -351,22 +356,24 @@ and one for a script tag. When a DNSLog server is set in the engine's settings, 
 
 ## Sign-ups with your Gmail
 
-A hunt can make its own test accounts on the target, with addresses of a Gmail you connect. It is off until you do three things:
+A hunt can make its own test accounts on the target, with addresses of the Gmail accounts you connect. It is off until you do three things:
 
 1. Set `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in `.env` and run `docker compose up -d autoar-api`.
-2. Open **Settings ▸ Integrations ▸ Gmail** and connect it in one of two ways. Connecting one replaces the other.
-   - **App password**, the short way: make one at <https://myaccount.google.com/apppasswords> and enter it with the address of the Gmail.
-     The account needs 2-Step Verification; Advanced Protection and some companies do not allow app passwords.
-   - **OAuth client**: the card says how to make one in your own Google account and which redirect address it needs. Paste its ID and
-     secret before you close Google's window, which shows the secret only once. Press **Connect** and allow it at Google. In a project
-     you already have, set the app to "In production" there: in "Testing" Google ends the connection after 7 days.
+2. Open **Settings ▸ Integrations**, press **Connect with Google** at **Gmail** and allow it at Google. **Add another** connects more, up to 10.
 3. Tick **Let this hunt sign up with my Gmail (at most 5 accounts)** in **New hunt**, for each hunt again. Only an admin sees the box,
    and MCP `hunt_runs` does not have it.
 
-A target can write a mail with any text, and a text can talk an agent into things. So a hunt gets two things of the mailbox and nothing
+Before the first account the button asks for a client ID and a client secret, once: Google wants every site that reads Gmail registered
+by its owner. The form says how to make the client in your own Google account and which redirect address it needs. Google shows the secret
+only once, and may warn at the sign-in that it has not verified the app: it is your own, so go on. In a project you already have, set the
+app to "In production": in "Testing" Google ends each connection after 7 days. **Change Google app** saves another client; accounts that
+are connected keep the one they were connected with.
+
+A target can write a mail with any text, and a text can talk an agent into things. So a hunt gets two things of the mailboxes and nothing
 else, whatever its agents ask for:
 
-- a new address, your own with a plus and ten random letters and digits, for a sign-up on a host in its scope, at most 5;
+- a new address, your own with a plus and ten random letters and digits, for a sign-up on a host in its scope, at most 5. Several
+  mailboxes take turns, and one that does not work is passed over;
 - the 5 newest mails sent to such an address since then: sender, subject, time, the first 4000 characters of text, and the links. No
   other mail, no search, no attachments, no sending.
 
@@ -377,13 +384,9 @@ AutoAR solves no CAPTCHA and no phone check. The agent asks you, and you take ov
 plus, or drop what comes after it; the agent sees no mail then and asks you too. Some send the confirmation link through a host of
 their mail service. The scope guard keeps that host closed, so the agent asks you to open the link from the mailbox.
 
-With an OAuth client AutoAR has Google's permission `gmail.readonly` only. An app password opens the whole mailbox at Google, for writing
-too: that AutoAR only reads is up to AutoAR. It reads over IMAP (`imap.gmail.com`, port 993, which the server has to reach), opens the
-folders for reading only and leaves mails unread. It looks in All Mail and in Spam.
-
-The app password, the client's secret and Google's token are encrypted in the database with a key that is made from `AUTOAR_HUNT_SECRET`;
-when you change that, connect again. **Disconnect** ends the OAuth permission at Google as well. It deletes the app password in AutoAR,
-but only you can delete it at Google, on the page where you made it.
+AutoAR has Google's permission `gmail.readonly` only. The client's secret and Google's tokens are encrypted in the database with a key
+that is made from `AUTOAR_HUNT_SECRET`; when you change that, connect again. **Disconnect** ends the permission for that account at Google
+as well. When Google ends one, the card says so, and the others go on.
 
 ## Your own MCP servers
 

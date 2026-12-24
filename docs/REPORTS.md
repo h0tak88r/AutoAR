@@ -52,7 +52,7 @@ Through MCP a finding cannot be set to validated or reportable before that. A pe
 
 ## MCP
 
-`write_finding_report id=12` writes the report or returns the one there is, with the check.
+`write_finding_report id=12` writes the report or returns the one there is, with the check. When the captured requests do not show the title, severity or score that was recorded, it corrects them on the finding too, and says what they were and why.
 
 - `action=check` checks a text you changed with `update_finding`.
 - `action=write` writes it anew. A text that a person or an agent saved is only checked.

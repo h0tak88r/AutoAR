@@ -1,7 +1,6 @@
 package subdomains
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"github.com/h0tak88r/AutoAR/internal/logger"
@@ -17,7 +16,12 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/utils"
+	"github.com/projectdiscovery/dnsx/libs/dnsx"
+	"github.com/projectdiscovery/subfinder/v2/pkg/passive"
+	"github.com/projectdiscovery/subfinder/v2/pkg/resolve"
 	"github.com/projectdiscovery/subfinder/v2/pkg/runner"
+	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
+	"gopkg.in/yaml.v3"
 )
 
 // EnumerateSubdomains enumerates subdomains for a given domain using subfinder and API sources
@@ -170,7 +174,7 @@ func EnumerateFresh(domain string, threads int) ([]string, error) {
 	for _, s := range getSubdomainsFromAPIs(domain) {
 		add(s)
 	}
-	if subfinderResults, err := getSubdomainsFromSubfinder(domain, threads); err != nil {
+	if subfinderResults, err := Subfinder(domain, threads); err != nil {
 		logger.GetLogger().Infof("[WARN] EnumerateFresh: subfinder failed for %s: %v", domain, err)
 	} else {
 		for _, s := range subfinderResults {
@@ -273,7 +277,7 @@ func getSubdomainsFromAPIs(domain string) []string {
 		if err != nil {
 			return
 		}
-		if apiKey := os.Getenv("URLSCAN_API_KEY"); apiKey != "" {
+		if apiKey := apikeys.Get("URLSCAN_API_KEY"); apiKey != "" {
 			req.Header.Set("API-Key", apiKey)
 		}
 		resp, err := passiveSourceClient.Do(req)
@@ -317,7 +321,7 @@ func getSubdomainsFromAPIs(domain string) []string {
 		if err != nil {
 			return
 		}
-		if apiKey := os.Getenv("CERTSPOTTER_API_KEY"); apiKey != "" {
+		if apiKey := apikeys.Get("CERTSPOTTER_API_KEY"); apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+apiKey)
 		}
 		resp, err := passiveSourceClient.Do(req)
@@ -420,88 +424,92 @@ func getSubdomainsFromAPIs(domain string) []string {
 }
 
 // subfinderSearch is swapped by tests.
-var subfinderSearch = getSubdomainsFromSubfinder
+var subfinderSearch = Subfinder
 
-// getSubdomainsFromSubfinder collects subdomains using subfinder library
-func getSubdomainsFromSubfinder(domain string, threads int) ([]string, error) {
-	// Create runner options
-	opts := &runner.Options{
-		Threads:            threads,
-		Timeout:            30,
-		MaxEnumerationTime: 10,
-		ProviderConfig:     getProviderConfig(),
-		Verbose:            false,
-		Silent:             true,
-		NoColor:            true,
-		JSON:               false,
-		HostIP:             false,
-		RemoveWildcard:     true,
-		Domain:             []string{domain},
-	}
-
-	// Create runner instance
-	subfinderRunner, err := runner.NewRunner(opts)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create subfinder runner: %v", err)
-	}
-
-	// Run enumeration and capture output
-	var buf bytes.Buffer
-	// subfinder v2.17 also returns the per-subdomain source map; the writer
-	// output is still the contract here, so the map is discarded.
-	_, err = subfinderRunner.EnumerateSingleDomain(domain, []io.Writer{&buf})
-	// Record per-source statistics before the error check: a run that failed
-	// part-way still tells us which sources answered and which errored, and
-	// that is exactly the case worth seeing in the dashboard.
-	recordSourceStats(domain, subfinderRunner.GetStatistics())
-	if err != nil {
-		return nil, fmt.Errorf("failed to enumerate subdomains: %v", err)
-	}
-
-	// Parse results from buffer
-	bufData := buf.String()
-	lines := strings.Split(strings.TrimSpace(bufData), "\n")
-
-	var results []string
-	unique := make(map[string]bool)
-
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line != "" && !strings.Contains(line, "*") && !unique[line] {
-			unique[line] = true
-			results = append(results, line)
+// scanSources are the sources a scan asks: subfinder's default ones, and every other one
+// with a key. subfinder leaves GitHub, ThreatBook and ZoomEye out by itself, key or not.
+func scanSources(keys map[string][]string) []string {
+	var out []string
+	for _, src := range passive.AllSources {
+		if src.IsDefault() || len(keys[strings.ToLower(src.Name())]) > 0 {
+			out = append(out, src.Name())
 		}
 	}
-
-	return results, nil
+	return out
 }
 
-// getProviderConfig returns provider configuration from environment variables
-// It generates a temporary config file from environment variables if no config file exists
-func getProviderConfig() string {
-	// First, check if user explicitly provided a config file path
-	configPath := os.Getenv("SUBFINDER_CONFIG")
-	if configPath != "" {
-		if _, err := os.Stat(configPath); err == nil {
-			return configPath
+// scanKeys are the keys a scan hands subfinder, by source: those of Settings, and for a
+// source without one there those of the operator's own subfinder file.
+func scanKeys() map[string][]string {
+	keys, err := ConfiguredSourceKeys()
+	if err != nil {
+		logger.GetLogger().Infof("[WARN] subfinder keys: %v", err)
+		keys = map[string][]string{}
+	}
+	home, _ := os.UserHomeDir()
+	for _, path := range []string{os.Getenv("SUBFINDER_CONFIG"), filepath.Join(home, ".config", "subfinder", "config.yaml")} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		own := map[string][]string{}
+		if err := yaml.Unmarshal(raw, &own); err != nil {
+			logger.GetLogger().Infof("[WARN] subfinder keys in %s: %v", path, err)
+		}
+		for source, list := range own {
+			if source = strings.ToLower(source); len(keys[source]) == 0 {
+				keys[source] = list
+			}
+		}
+		break
+	}
+	return keys
+}
+
+// newSubfinder returns subfinder's sources for one scan. Its runner is not used: that one
+// takes the raw text of <SOURCE>_API_KEY from the environment instead of the keys it is
+// given, so several keys arrive as one, and ZoomEye's and IntelX's without their host.
+func newSubfinder() *passive.Agent {
+	keys := scanKeys()
+	return passive.NewWithProviderConfig(scanSources(keys), nil, false, false, keys)
+}
+
+var hostCleaner = strings.NewReplacer("http://", "", "https://", "", "*.", "", "•.", "", "•", "", "/", "")
+
+// Subfinder asks subfinder's sources for the subdomains of domain and returns those that
+// resolve to something else than the domain's wildcard.
+func Subfinder(domain string, threads int) ([]string, error) {
+	dns, err := dnsx.New(dnsx.Options{BaseResolvers: resolve.DefaultResolvers, MaxRetries: 5})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the resolver: %v", err)
+	}
+	(&runner.Options{Silent: true, NoColor: true}).ConfigureOutput()
+	resolver := resolve.New()
+	resolver.DNSClient = dns
+	pool := resolver.NewResolutionPool(max(1, threads), true)
+	_ = pool.InitWildcards(domain) // an error says that there is no wildcard
+
+	agent := newSubfinder()
+	go func() {
+		defer close(pool.Tasks)
+		seen := map[string]bool{}
+		for r := range agent.EnumerateSubdomains(domain, "", 0, 30, 10*time.Minute) {
+			host := hostCleaner.Replace(strings.TrimSuffix(strings.ToLower(r.Value), "."))
+			if r.Type != subscraping.Subdomain || seen[host] || !strings.HasSuffix(host, "."+domain) {
+				continue
+			}
+			seen[host] = true
+			pool.Tasks <- resolve.HostEntry{Domain: domain, Host: host, Source: r.Source}
+		}
+	}()
+	var results []string
+	for r := range pool.Results {
+		if r.Type == resolve.Subdomain && !strings.Contains(r.Host, "*") {
+			results = append(results, r.Host)
 		}
 	}
-
-	// Check default location
-	homeDir, _ := os.UserHomeDir()
-	defaultConfigPath := filepath.Join(homeDir, ".config", "subfinder", "config.yaml")
-	if _, err := os.Stat(defaultConfigPath); err == nil {
-		return defaultConfigPath
-	}
-
-	// Generate config from environment variables
-	generatedConfigPath, err := generateSubfinderConfigFromEnv()
-	if err != nil {
-		logger.GetLogger().Infof("[WARN] Failed to generate subfinder config from env vars: %v", err)
-		return ""
-	}
-
-	return generatedConfigPath
+	recordSourceStats(domain, agent.GetStatistics())
+	return results, nil
 }
 
 // defaultIntelXHost is the IntelX API instance used when INTELX_HOST is unset.
@@ -509,6 +517,9 @@ func getProviderConfig() string {
 // accounts are assigned a different instance (2.intelx.io) and must set
 // INTELX_HOST, because a key is only valid on its own instance.
 const defaultIntelXHost = "free.intelx.io"
+
+// defaultZoomEyeHost is the site of a ZoomEye key saved without one.
+const defaultZoomEyeHost = "zoomeye.ai"
 
 // writeSubfinderPair emits one of subfinder's two-part provider credentials and
 // reports whether it wrote anything.
@@ -548,7 +559,7 @@ func writeSubfinderPair(builder *strings.Builder, provider, first, second string
 // checks every name here against subfinder's own registry.
 //
 // Providers whose credential is a pair (fofa, intelx) appear here for the health
-// report; generateSubfinderConfigFromEnv writes them through writeSubfinderPair
+// report; buildSubfinderConfig writes them through writeSubfinderPair
 // and skips them in its generic loop.
 func ProviderMap() map[string]string {
 	return map[string]string{
@@ -570,9 +581,8 @@ func ProviderMap() map[string]string {
 	}
 }
 
-// buildSubfinderConfig renders the provider-config YAML subfinder reads (the
-// same content generateSubfinderConfigFromEnv writes), so a key check can use
-// exactly the credential strings a scan would.
+// buildSubfinderConfig renders the keys of Settings as subfinder's provider config, the
+// one source of the credential strings for scans and for the key check.
 func buildSubfinderConfig() string {
 	providerMap := ProviderMap()
 
@@ -606,6 +616,20 @@ func buildSubfinderConfig() string {
 				writtenProviders["intelx"] = true
 			}
 		}
+	}
+
+	// ZoomEye's key needs its host in front too, and subfinder skips one without. The .org
+	// site answers only in its own region.
+	if keys := apikeys.All("ZOOMEYEAPI_API_KEY"); len(keys) > 0 {
+		quoted := make([]string, len(keys))
+		for i, k := range keys {
+			if !strings.Contains(k, ":") {
+				k = defaultZoomEyeHost + ":" + k
+			}
+			quoted[i] = fmt.Sprintf("%q", k)
+		}
+		builder.WriteString(fmt.Sprintf("zoomeyeapi: [%s]\n", strings.Join(quoted, ", ")))
+		writtenProviders["zoomeyeapi"] = true
 	}
 
 	// Shodan accepts multiple API keys — SHODAN_API_KEYS (comma/newline-separated
@@ -654,36 +678,4 @@ func buildSubfinderConfig() string {
 	}
 
 	return builder.String()
-}
-
-// generateSubfinderConfigFromEnv generates a subfinder-compatible YAML config file from environment variables
-func generateSubfinderConfigFromEnv() (string, error) {
-	// Create temp directory for config
-	tempDir := os.TempDir()
-	configDir := filepath.Join(tempDir, "autoar-subfinder-config")
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return "", fmt.Errorf("failed to create config directory: %v", err)
-	}
-
-	configPath := filepath.Join(configDir, "config.yaml")
-
-	configContent := buildSubfinderConfig()
-
-	// Check if we have any providers configured
-	trimmedContent := strings.TrimSpace(configContent)
-
-	// If no providers were configured (only header comments), don't create a file
-	// Count actual provider entries (lines that contain ": [")
-	providerLines := strings.Count(trimmedContent, ": [")
-	if providerLines == 0 {
-		// No providers configured, return empty string to use default providers
-		return "", nil
-	}
-
-	// Write config to file only if we have at least one provider
-	if err := os.WriteFile(configPath, []byte(configContent), 0600); err != nil {
-		return "", fmt.Errorf("failed to write config file: %v", err)
-	}
-
-	return configPath, nil
 }

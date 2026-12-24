@@ -24,7 +24,7 @@ const answers = {
   '/api/backup/status': { enabled: true, latest: null },
   '/api/backup/list': { backups: [{ key: 'b/1', size_bytes: 1 }] },
   '/api/audit': { events: [{ timestamp: '2026-01-01T00:00:00Z', actor: 'ann', action: 'auth.login' }] },
-  '/api/settings/gmail': { engine: true, allowed: true, client_id: '', address: '', error: '' },
+  '/api/settings/gmail': { engine: true, allowed: true, client_set: true, client_id: 'app-1', accounts: [{ address: 'tester@example.com', ended: false, ends_at: 0 }], error: '' },
   '/api/health/detailed': { status: 'healthy', db_connected: true },
 };
 const config = { chaos_key_set: true, pd_keys_count: 2, shodan_keys_set: true, shodan_keys_count: 1, ha_token_set: true, dockerhub_token_set: true, r2_access_key_set: true, r2_secret_key_set: true,
@@ -85,12 +85,12 @@ const FIELDS = {
 };
 const LATER = ['acct-h1-label', 'acct-h1-username', 'acct-h1-email', 'acct-h1-password', 'acct-h1-token', 'acct-h1-totp_secret', 'acct-bc-token', 'acct-it-token', 'acct-ywh-totp_secret', 'acct-bizone-token', 'acct-cantina-token', 'acct-sa-email',
   'acct-edit-7-username', 'acct-edit-7-token', 'acct-share-8', 'ai-provider-select', 'ai-fallback-input', 'ai-key-deepseek', 'ai-model-deepseek', 'ai-key-claudecode', 'ai-hunt_planner_model', 'ai-hunt_brainstorm_model',
-  'ai-hunt_worker_model', 'ai-hunt_planner_max_calls', 'ai-hunt-opencode-go', 'newuser-name', 'newuser-pass', 'newuser-role', 'backup-run-btn', 'backup-enabled-input', 'backup-interval-input', 'backup-keep-input',
-  'backup-bucket-input', 'backup-autorestore-input', 'backup-save-btn', 'gmail-address', 'gmail-app-password', 'gmail-redirect', 'gmail-client-id', 'gmail-client-secret'];
+  'ai-hunt_worker_model', 'ai-hunt_planner_max_calls', 'ai-hunt-opencode-go', 'ai-hunt-commandcode', 'newuser-name', 'newuser-pass', 'newuser-role', 'backup-run-btn', 'backup-enabled-input', 'backup-interval-input', 'backup-keep-input',
+  'backup-bucket-input', 'backup-autorestore-input', 'backup-save-btn', 'gmail-redirect', 'gmail-client-id', 'gmail-client-secret'];
 const CALLS = ['addAccount', 'saveEditAccount', 'toggleAccount', 'checkAccount', 'checkAllAccounts', 'deleteAccount', 'copyAccountField', 'copyAccountTOTP', 'setAccountMoneyShare', 'copyEnvSecret', 'savePDKeys', 'testPDKeys', 'clearPDKeys',
   'saveShodanKeys', 'clearShodanKeys', 'saveHackAdvisorCreds', 'saveDockerHub', 'addSubfinderKey', 'setSubfinderKey', 'clearSubfinderKey', 'checkSubfinderEnvs', 'saveBinanceKeys', 'saveBybitKeys', 'saveWebhookField', 'saveWebhookMute',
   'sendWebhookTest', 'saveWebhookSettings', 'saveTimeoutSettings', 'saveBBHunterID', 'showProxyForm', 'testProxyItem', 'editProxyItem', 'deleteProxyItem', 'changeMyPassword', 'refreshHealth', 'saveR2Settings', 'rotateMCP', 'copyMCPToken',
-  'createMCPMember', 'copyMCPMemberToken', 'connectGmailPassword', 'connectGmail', 'copyGmailRedirect', 'downloadBrowserLink'];
+  'createMCPMember', 'copyMCPMemberToken', 'connectGmail', 'disconnectGmail', 'copyGmailRedirect', 'downloadBrowserLink'];
 
 test('every setting is on the page, in its section', async () => {
   const x = await open();

@@ -59,7 +59,6 @@ type part struct {
 		Data         string `json:"data"`
 	} `json:"body"`
 	Parts []part `json:"parts"`
-	text  string // of a mail read over IMAP, instead of Body.Data
 }
 
 type message struct {
@@ -111,15 +110,12 @@ func (m message) mail() Mail {
 	var plain, shown strings.Builder
 	var links []Link
 	m.Payload.texts(0, func(p part) {
-		if p.text == "" {
-			b, _ := base64.RawURLEncoding.DecodeString(strings.TrimRight(p.Body.Data, "="))
-			p.text = string(b)
-		}
+		b, _ := base64.RawURLEncoding.DecodeString(strings.TrimRight(p.Body.Data, "="))
 		if p.MimeType == "text/plain" {
-			plain.WriteString(p.text + "\n")
+			plain.WriteString(string(b) + "\n")
 			return
 		}
-		text, found := fromHTML(p.text)
+		text, found := fromHTML(string(b))
 		shown.WriteString(text + "\n")
 		links = append(links, found...)
 	})

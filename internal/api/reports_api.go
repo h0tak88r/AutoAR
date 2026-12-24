@@ -159,7 +159,41 @@ func mcpWriteReport(role string, args map[string]any) map[string]any {
 		return mcpErr(err)
 	}
 	view := withReport(f, admin)
-	return map[string]any{"content": []map[string]any{{"type": "text", "text": f.ReportMD}, {"type": "text", "text": "Readiness check (not part of the report):\n" + mcpJSON(view.Writeup)}}}
+	content := []map[string]any{{"type": "text", "text": f.ReportMD}, {"type": "text", "text": "Readiness check (not part of the report):\n" + mcpJSON(view.Writeup)}}
+	if view.Writeup != nil && len(view.Writeup.Changed) > 0 {
+		content = append(content, map[string]any{"type": "text", "text": "Writing the report changed the finding (update_finding sets a value back, but change the report with it):\n- " + strings.Join(view.Writeup.Changed, "\n- ")})
+	}
+	return map[string]any{"content": content}
+}
+
+// cvssProp is the score in the tools' schemas.
+var cvssProp = map[string]any{"type": []string{"number", "string"}, "description": "score from 0 to 10, or its CVSS 3.1 or 4.0 vector"}
+
+// argCVSS reads a score that an agent gives as a number or as the vector it comes from.
+func argCVSS(v any) (score float64, set bool, err error) {
+	switch v := v.(type) {
+	case nil:
+		return 0, false, nil
+	case float64:
+		score = v
+	case string:
+		if v = strings.TrimSpace(v); v == "" {
+			return 0, false, nil
+		}
+		if score, err = strconv.ParseFloat(v, 64); err != nil {
+			vector, err := writeup.ParseCVSS(v)
+			if err != nil {
+				return 0, false, fmt.Errorf("cvss is a score from 0 to 10 or a CVSS 3.1 or 4.0 vector: %w", err)
+			}
+			score = vector.Score
+		}
+	default:
+		return 0, false, errors.New("cvss is a score from 0 to 10 or a CVSS 3.1 or 4.0 vector")
+	}
+	if !(score >= 0 && score <= 10) {
+		return 0, false, errors.New("cvss must be between 0 and 10")
+	}
+	return score, true, nil
 }
 
 // mcpAddTraffic adds captured requests of a hunt to a report, by their traffic id.

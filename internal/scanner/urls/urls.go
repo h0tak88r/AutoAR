@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"github.com/h0tak88r/AutoAR/internal/apikeys"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"io"
 	"net/http"
@@ -396,7 +397,7 @@ func collectExternalURLs(domain string, skipSubdomainEnum bool) []string {
 
 // collectVirusTotalURLs fetches URLs from VirusTotal API
 func collectVirusTotalURLs(client *http.Client, domain string, skipSubdomainEnum bool) []string {
-	apiKey := os.Getenv("VIRUSTOTAL_API_KEY")
+	apiKey := apikeys.Get("VIRUSTOTAL_API_KEY")
 	if apiKey == "" {
 		logger.GetLogger().Infof("[INFO] VIRUSTOTAL_API_KEY not set, skipping VirusTotal")
 		return nil
@@ -489,7 +490,7 @@ func collectWaybackURLs(client *http.Client, domain string, skipSubdomainEnum bo
 
 // collectURLScanURLs fetches URLs from URLScan.io API
 func collectURLScanURLs(client *http.Client, domain string, skipSubdomainEnum bool) []string {
-	apiKey := os.Getenv("URLSCAN_API_KEY")
+	apiKey := apikeys.Get("URLSCAN_API_KEY")
 	var url string
 	if skipSubdomainEnum {
 		// For subdomain mode, query the specific subdomain

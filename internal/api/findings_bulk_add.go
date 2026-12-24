@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -293,7 +292,7 @@ func bulkFindingToDB(in bulkFindingIn) (*db.Finding, error) {
 		return nil, fmt.Errorf("severity %q is not one of critical/high/medium/low/info", in.Severity)
 	}
 	if in.CVSS < 0 || in.CVSS > 10 {
-		return nil, fmt.Errorf("cvss must be between 0 and 10")
+		return nil, fmt.Errorf("cvss must be between 0 and 10, or a CVSS 3.1 or 4.0 vector")
 	}
 	status := strings.TrimSpace(in.Status)
 	if status != "" && !db.ValidFindingStatuses[status] {
@@ -358,14 +357,9 @@ func mcpBulkFindingRow(m map[string]any) bulkFindingIn {
 		v, _ := m[k].(string)
 		return v
 	}
-	var cvss float64
-	switch v := m["cvss"].(type) {
-	case float64:
-		cvss = v
-	case string:
-		if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-			cvss = n
-		}
+	cvss, _, err := argCVSS(m["cvss"])
+	if err != nil {
+		cvss = -1 // the row's own check says so
 	}
 	return bulkFindingIn{
 		Title: str("title"), Host: str("host"), Program: str("program"), Platform: str("platform"),

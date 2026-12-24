@@ -1,38 +1,21 @@
 package passive
 
 import (
-	"bytes"
 	"context"
-	"io"
-	"os"
 	"strings"
 	"sync"
 
-	"github.com/projectdiscovery/subfinder/v2/pkg/runner"
+	"github.com/h0tak88r/AutoAR/internal/apikeys"
+	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
 )
 
-// Runner is a wrapper around subfinder's runner
+// Runner asks the passive sources.
 type Runner struct {
-	subfinder *runner.Runner
+	threads int
 }
 
-// NewRunner creates a new subfinder runner
-func NewRunner(threads int) (*Runner, error) {
-	options := &runner.Options{
-		Threads:            threads,
-		Timeout:            30,
-		MaxEnumerationTime: 10,
-	}
-
-	subfinderRunner, err := runner.NewRunner(options)
-	if err != nil {
-		return nil, err
-	}
-
-	return &Runner{
-		subfinder: subfinderRunner,
-	}, nil
-}
+// NewRunner creates a runner.
+func NewRunner(threads int) *Runner { return &Runner{threads: threads} }
 
 // Enumerate performs passive subdomain enumeration for a domain
 func (r *Runner) Enumerate(ctx context.Context, domain string) ([]string, error) {
@@ -57,24 +40,10 @@ func (r *Runner) Enumerate(ctx context.Context, domain string) ([]string, error)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		output := &bytes.Buffer{}
-		// subfinder v2.17 also returns the per-subdomain source map; this path
-		// reads the writer output, so the map is discarded.
-		_, err := r.subfinder.EnumerateSingleDomain(domain, []io.Writer{output})
-		if err == nil {
-			scanner := bytes.NewBuffer(output.Bytes())
-			for {
-				line, err := scanner.ReadString('\n')
-				if err != nil {
-					break
-				}
-				sub := strings.TrimSpace(line)
-				if sub != "" {
-					mu.Lock()
-					allSubs = append(allSubs, sub)
-					mu.Unlock()
-				}
-			}
+		if subs, err := subdomains.Subfinder(domain, r.threads); err == nil {
+			mu.Lock()
+			allSubs = append(allSubs, subs...)
+			mu.Unlock()
 		}
 	}()
 
@@ -95,7 +64,7 @@ func (r *Runner) Enumerate(ctx context.Context, domain string) ([]string, error)
 	// 3. SecurityTrails — only when a key is configured via env. No baked-in
 	// fallback: a committed key leaks publicly and is shared across every
 	// instance (operator + tenants). Unset = this source is simply skipped.
-	apiKey := os.Getenv("SECURITYTRAILS_API_KEY")
+	apiKey := apikeys.Get("SECURITYTRAILS_API_KEY")
 	if apiKey != "" {
 		wg.Add(1)
 		go func() {

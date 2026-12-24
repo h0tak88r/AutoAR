@@ -275,9 +275,33 @@ func SetFindingVerdict(f *Finding, verdict string) error {
 	return c.exec(`UPDATE findings SET bug_status = '' WHERE id = ? AND bug_status <> ''`, f.ID)
 }
 
+// ownFindingKey gives a finding that no scan made (added by hand, by an agent) a key of its
+// own to keep its verdict under, and returns the key it has.
+func ownFindingKey(id int64) (string, error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return "", err
+	}
+	if err := c.exec(`UPDATE findings SET fkey = ? WHERE id = ? AND fkey = ''`, fmt.Sprintf("finding:%d", id), id); err != nil {
+		return "", err
+	}
+	f, err := GetFinding(id)
+	if err != nil {
+		return "", err
+	}
+	return f.FKey, nil
+}
+
 func saveHumanVerdict(f *Finding, verdict string) error {
 	if f.FKey == "" {
-		return fmt.Errorf("finding %d has no scan key", f.ID)
+		if verdict == "" {
+			return nil // there is none to clear
+		}
+		key, err := ownFindingKey(f.ID)
+		if err != nil {
+			return err
+		}
+		f.FKey = key
 	}
 	now := time.Now().UTC().Unix()
 	if prev, err := GetTriage(f.FKey); err == nil && prev != nil {

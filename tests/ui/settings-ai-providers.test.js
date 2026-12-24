@@ -36,6 +36,8 @@ async function renderPanel(data = providers, answer, quota, shown = {}) {
   const element = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
   let press, toast, badge = true;
   const button = { dataset: { aiTest: 'openrouter' }, addEventListener: (_, fn) => { press = fn; } };
+  // shown.flip = [field, on] is a click on the switch of a hunt plan.
+  const box = shown.flip && { dataset: { huntPlan: shown.flip[0] }, checked: shown.flip[1], addEventListener: (_, fn) => { press = fn; } };
   const host = { ...element(), appendChild: (child) => { host.innerHTML += child.innerHTML; } };
   const window = {
     state: {},
@@ -51,9 +53,9 @@ async function renderPanel(data = providers, answer, quota, shown = {}) {
   const document = {
     getElementById: (id) => (id === 'ai-providers-panel' ? host : id === 'ai-out-openrouter' ? { remove: () => { badge = false; } }
       : id === 'ai-free-list' ? { set innerHTML(html) { shown.list = html; } } : id === 'ai-free-now' ? { set textContent(text) { shown.now = text; } }
-      : id.startsWith('ai-quota-') ? { set innerHTML(html) { shown[id.slice(9)] = html; } } : null),
+      : String(id).startsWith('ai-quota-') ? { set innerHTML(html) { shown[id.slice(9)] = html; } } : null),
     querySelectorAll: () => [],
-    createElement: element,
+    createElement: () => (box ? { ...element(), querySelectorAll: (sel) => (sel === '[data-hunt-plan]' ? [box] : []) } : element()),
   };
   const ctx = { window, document, console, setTimeout, clearTimeout };
   vm.runInNewContext(escapeSource, ctx);
@@ -62,7 +64,7 @@ async function renderPanel(data = providers, answer, quota, shown = {}) {
   vm.runInNewContext(usageSource, ctx);
   if (answer) host.querySelectorAll = (sel) => (sel === '[data-ai-test]' ? [button] : []);
   await window.SettingsPage.loadAIProviders();
-  if (answer) {
+  if (answer || box) {
     await press();
     return { toast: toast.join(' | '), badge };
   }
@@ -143,8 +145,37 @@ test('the hunt models show the default as a placeholder and a changed one as tex
   assert.match(html, /id="ai-hunt_planner_max_calls" aria-label="Planning calls per hunt" value="50" placeholder="200"/);
   assert.doesNotMatch(html, /made_up/);
   assert.equal((html.match(/data-hunt-model=/g) || []).length, 3);
-  assert.match(html, /id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" >/);
-  assert.match(await renderPanel({ ...providers, hunt_opencode_go: true }), /id="ai-hunt-opencode-go"[^>]* checked>/);
+  // A plan that is switched on has one model for every agent, so there is none to choose.
+  const box = (page, field) => page.match(new RegExp(`<input[^>]*data-hunt-plan="${field}"[^>]*>`))[0];
+  const row = (page, name) => page.split('<div class="st-item">').find((r) => r.includes(`<div class="st-name">${name} `));
+  for (const field of ['hunt_opencode_go', 'hunt_commandcode']) {
+    assert.doesNotMatch(box(html, field), /checked/);
+    const models = [['hunt_planner_model', 'claude-opus-5-6'], ['hunt_worker_model', 'deepseek-v4.1-flash'], ['hunt_planner_max_calls', '500']]
+      .map(([f, d]) => ({ field: f, model: f.endsWith('_model') ? 'deepseek-v4.1-flash' : '500', default_model: d }));
+    const plan = await renderPanel({ ...providers, hunt_models: models, [field]: true });
+    assert.match(box(plan, field), / checked>$/);
+    assert.doesNotMatch(plan, /data-hunt-model=|Planning calls/);
+    assert.match(row(plan, 'Planner'), />deepseek-v4\.1-flash</);
+    assert.match(plan, /When a key is at its limit, the next one goes on\. When none is left, your other providers do\./);
+    assert.doesNotMatch(plan, /is asked first/);
+  }
+  const keys = (n) => Array.from({ length: n }, (_, i) => ({ n: i + 1, mask: '••••aaaa' }));
+  const both = await renderPanel({ ...providers, providers: [...providers.providers, { ...providers.providers[0], id: 'commandcode', keys: keys(3) }], hunt_opencode_go: true, hunt_commandcode: true });
+  assert.match(both, /OpenCode Go is asked first, then Command Code\. /);
+  assert.match(row(both, 'Use my Command Code plan'), />3 keys</);
+  assert.match(row(both, 'Use my OpenCode Go plan'), /warn">no key</);
+});
+
+test('switching a hunt plan says who answers now', async () => {
+  const plan = (id, n) => ({ ...providers.providers[0], id, keys: Array.from({ length: n }, (_, i) => ({ n: i + 1, mask: '••••aaaa' })) });
+  const flip = async (field, on, was = {}, keys = 1) => (await renderPanel({ ...providers, providers: [plan('opencode-go', keys), plan('commandcode', 3)], ...was },
+    undefined, undefined, { flip: [field, on] })).toast;
+  assert.equal(await flip('hunt_opencode_go', true), 'success | Saved | Hunts run on OpenCode Go now, also those under way.');
+  assert.equal(await flip('hunt_opencode_go', true, {}, 0), 'warning | Saved | OpenCode Go has no key yet. Until you add one above, your other providers answer.');
+  assert.equal(await flip('hunt_commandcode', true, { hunt_opencode_go: true }), 'success | Saved | Hunts ask OpenCode Go first, then Command Code, also those under way.');
+  assert.equal(await flip('hunt_commandcode', false, { hunt_opencode_go: true, hunt_commandcode: true }),
+    'success | Saved | Hunts run on OpenCode Go. Your other providers go on when its keys are at their limit.');
+  assert.equal(await flip('hunt_commandcode', false, { hunt_commandcode: true }), 'success | Saved | Hunts use the models below again.');
 });
 
 // What a line of quotas shows, each with its hint: "58 (Week / 58% used)".
