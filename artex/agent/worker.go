@@ -60,6 +60,21 @@ type WebSearchOpts struct {
 	DeepSeekModel   string
 }
 
+func (o WebSearchOpts) applyTo(opts *agentcore.Options) {
+	// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
+	// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
+	opts.EnableWebSearch = o.Enabled
+	opts.WebSearchBackend = o.Backend
+	opts.BraveSearchAPIKey = o.BraveKey
+	opts.TavilySearchAPIKey = o.TavilyKey
+	opts.KeenableSearchAPIKey = o.KeenableKey
+	opts.KeenableSearchTitle = KeenableSearchTitle
+	opts.DeepSeekSearchBaseURL = o.DeepSeekBaseURL
+	opts.DeepSeekSearchAPIKey = o.DeepSeekAPIKey
+	opts.DeepSeekSearchModel = o.DeepSeekModel
+	opts.WebSearchProxy = o.Proxy
+}
+
 type Worker struct {
 	findingRecorder FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
@@ -207,6 +222,17 @@ func defaultToolsExcept(base string, exclude ...string) []actool.CoreTool {
 		}
 	}
 	return out
+}
+
+func workerDefaultTools(base string) []actool.CoreTool {
+	tools := defaultToolsExcept(base, "MultiEdit", "Glob")
+	for _, tool := range tools {
+		if file, ok := tool.(*confinedFileTool); ok && file.Name() == "Grep" {
+			// Keep the SDK schema and let catalog edits win.
+			file.CoreTool = DecorateTool(file.CoreTool, confinedGrepDescription, nil)
+		}
+	}
+	return tools
 }
 
 func (w *Worker) SetCompactionWindowResolver(fn func() int) { w.windowFn = fn }
@@ -370,7 +396,7 @@ func workerTrafficBlock(recording bool) string {
 	if !recording {
 		return ""
 	}
-	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type.\n- traffic_signals(host): query deterministic passive and causal vulnerability leads for a host (including DIRTY_STATE_MUTATION, OOB_INTERACTION_CONFIRMED, TIMING_ANOMALY, PROXY_STACK, reflected parameters, error disclosures, weak JWTs, CORS, and access gaps) with sample exchange IDs before issuing redundant probes.\n- WAF 403/406 loop breaker: when a request keeps getting blocked by a WAF (ModSecurity/Cloudflare-style 403/406) and blind payload mutations through curl keep hitting the same block, do not loop curl variants. Use RawHTTP with waf_differential {benign_baseline, blocked_probe, variants}; it compiles and sends at most 24 deterministic RFC-conformant parsing-difference variants (form charset ibm037/ibm500/utf-16be/utf-16le, JSON \\uXXXX escapes, legal chunked splitting/extensions, multipart boundary/Content-Disposition changes, HPP first/last) on pinned connections and reports bypass_candidates plus recorded exchange IDs.\n- Out-of-band probes: when the oob_probe tool is available, use it for blind SSRF, blind XXE or deferred RCE/SSTI payloads instead of public callback services. The returned callback URL carries an opaque token bound to this task/intent; a matching callback is correlated to the exact emitting exchange and surfaced as a high-priority passive signal OOB_INTERACTION_CONFIRMED with origin_exchange_id. Verify that lead and record evidence/finding; if oob_probe is unavailable, record the blocker and continue non-OOB checks."
+	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type.\n- traffic_signals(host): query deterministic passive and causal vulnerability leads for a host (including DIRTY_STATE_MUTATION, OOB_INTERACTION_CONFIRMED, TIMING_ANOMALY, PROXY_STACK, reflected parameters, error disclosures, weak JWTs, CORS, and access gaps) with sample exchange IDs before issuing redundant probes.\n- WAF 403/406 loop breaker: when a request keeps getting blocked by a WAF (ModSecurity/Cloudflare-style 403/406) and blind payload mutations through curl keep hitting the same block, do not loop curl variants. Use RawHTTP with waf_differential {benign_baseline, blocked_probe, variants}; it compiles and sends at most 24 deterministic RFC-conformant parsing-difference variants (form charset ibm037/ibm500/utf-16be/utf-16le, JSON \\uXXXX escapes, legal chunked splitting/extensions, multipart boundary/Content-Disposition changes, HPP first/last) on pinned connections and reports bypass_candidates plus recorded exchange IDs.\n- Out-of-band probes: when the oob_probe tool is available, use it for blind SSRF, blind XXE or deferred RCE/SSTI payloads instead of public callback services. The returned callback URL carries an opaque token bound to this task/intent; a matching callback is correlated to the exact emitting exchange and surfaced as a high-priority passive signal OOB_INTERACTION_CONFIRMED with origin_exchange_id. Verify that lead and record evidence/finding; if oob_probe is unavailable, record the blocker and continue non-OOB checks." + wireToolsRule + authMatrixRule + probeToolsRule + reconFirstRule
 }
 
 // promptWorkDir is the work-directory path shown to an agent in its prompt. In
@@ -494,6 +520,29 @@ func cachePrefixEnabled() bool {
 		return false
 	}
 	return true
+}
+
+// Apply the resource warning after tool resolution. Stored templates take
+// precedence over the seed, and upgrading must not replace user edits.
+func workerSearchNotice(body string, tools []actool.CoreTool) string {
+	if !hasResolvedTool(tools, "Grep") {
+		return ""
+	}
+	const scope = "Grep reaches only the current working directory (your intent directory)"
+	prefer := "Prefer the confined Grep tool."
+	limits := "Restart at offset 0 on file/timestamp changes. Entry caps apply before glob/type filters. Narrow partial listings by directory or exact path."
+	if hasResolvedTool(tools, "Bash") {
+		prefer = "Prefer the confined Grep tool over Bash grep/rg."
+		limits += " Bound shell pipelines."
+	}
+	return missingSearchHints(body,
+		searchHint{"confined Grep tool", prefer},
+		searchHint{scope, scope + "."},
+		searchHint{text: `Use relative paths or "." here. The task root, other intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{"head_limit/offset", "Page with head_limit/offset."},
+		searchHint{"only to a reported offset", "Advance only to a reported offset."},
+		searchHint{text: limits},
+		searchHint{text: "Report incomplete coverage from skips or limits even without matches."})
 }
 
 // workerSystemParts splits workerSystem at the first per-intent volatile
@@ -631,6 +680,8 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "stagnation_warning")
 	delete(data, "unlocked_chains")
 	delete(data, "hypothesis_reassessment")
+	delete(data, "host_cooldowns")
+	delete(data, "host_budget")
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
@@ -715,6 +766,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	tsx.SetTriageClient(w.triage)
 	tsx.SetTaskID(taskID)
+	tsx.SetProxy(w.proxyAddr, w.proxyCACert)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	coverageEnabled := coverageOn(as, taskID)
 	tsx.SetCoverageEnabled(coverageEnabled)
@@ -733,11 +785,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
 	base := append(tsx.DropUnconfiguredGhidraTools(tsx.DropCoverageTools(tsx.WorkerTools())), w.extraTools...)
 	base = withWireTools(ctx, tsx, base)
-	// The worker deliberately gets no MultiEdit/Glob/Grep: precise file edits use Edit,
-	// searching goes through Bash(grep/find) — narrowing the tool surface and reducing
-	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
-	// are kept as usual.
-	base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
+	// Keep Glob and MultiEdit excluded. Grep uses the same root as Read.
+	base = append(base, workerDefaultTools(w.workDir)...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
 	// Worker-only loop guards: the failure-loop guard pauses the intent for
 	// operator input after three identical deterministic tool failures (#894);
@@ -788,6 +837,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		}
 	}
 	staticPart, dynamicTail := workerSystemParts(w.proxyAddr, w.proxyCACert, w.workDir, runDir)
+	staticPart += workerSearchNotice(staticPart, tools)
 	dynamicTail += toolAvailabilityBlock(ctx)
 	dynamicTail += frameLessonsBlock(w.lessonsBlock)
 	if w.wantConstraints() {
@@ -854,18 +904,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// HTTP is recorded just like curl; loading the proxy CA lets MITM-re-signed
 		// HTTPS certs [verify normally] (rather than disabling verification). Direct
 		// when proxy is empty. Every redirect hop goes through the target gate.
-		// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
-		// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
-		EnableWebSearch:       w.webSearch.Enabled,
-		WebSearchBackend:      w.webSearch.Backend,
-		BraveSearchAPIKey:     w.webSearch.BraveKey,
-		TavilySearchAPIKey:    w.webSearch.TavilyKey,
-		KeenableSearchAPIKey:  w.webSearch.KeenableKey,
-		KeenableSearchTitle:   KeenableSearchTitle,
-		DeepSeekSearchBaseURL: w.webSearch.DeepSeekBaseURL,
-		DeepSeekSearchAPIKey:  w.webSearch.DeepSeekAPIKey,
-		DeepSeekSearchModel:   w.webSearch.DeepSeekModel,
-		WebSearchProxy:        w.webSearch.Proxy,
 		// Bash subcommands' HTTP goes through the recording proxy + trusts its CA by
 		// default (tools need no -x/-k).
 		BashEnv:    append(append(proxyEnvForTask(w.proxyAddr, w.proxyCACert, taskID), networkEnv(ctx)...), taskEnv(taskID)),
@@ -894,6 +932,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	w.webSearch.applyTo(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
@@ -965,6 +1004,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			input += "\n\n" + workerChatMarker(requestID) + "\n[New intent entered via human conversation]\n" + message +
 				"\n\nExecute this human input first."
 		}
+	}
+	if len(s.Messages()) > 0 {
+		input += interruptedCallsNote(ts, intent.ID, s.Messages())
 	}
 
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):

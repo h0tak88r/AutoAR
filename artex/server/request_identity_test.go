@@ -99,7 +99,7 @@ func linkRetest(t *testing.T, pg *db.DB, finding, conversation int64) {
 }
 
 // The engine's own requests to a target carry it too: the fingerprint, also after a
-// redirect, and the check whether a target still answers.
+// redirect, and the checks whether a target still answers or still bans this client.
 func TestOwnRequestsCarryTheIdentity(t *testing.T) {
 	var seen []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +131,10 @@ func TestOwnRequestsCarryTheIdentity(t *testing.T) {
 	if !probeTargetLivenessWithDial(ctx, srv.Listener.Addr().String(), "http", dial, nil) {
 		t.Error("the target answers, but counts as gone")
 	}
-	if want := []string{"GET /old hunt 7", "GET /new hunt 7", "HEAD / hunt 7"}; !slices.Equal(seen, want) {
+	if c := banCheckWithDial(ctx, srv.Listener.Addr().String(), "http", dial); c.Status != 200 {
+		t.Errorf("the check of a ban got %+v", c)
+	}
+	if want := []string{"GET /old hunt 7", "GET /new hunt 7", "HEAD / hunt 7", "GET / hunt 7"}; !slices.Equal(seen, want) {
 		t.Errorf("the target saw %q, want %q", seen, want)
 	}
 }

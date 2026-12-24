@@ -430,10 +430,10 @@ func (e *Engine) worker() {
 				if err := e.lookupAllowed(j.ctx, j.arg); err != nil {
 					slog.Info("[enrich] DNS lookup refused", "host", j.arg, "err", err)
 				} else {
-					e.doDNSContext(j.ctx, j.id, j.arg)
+					e.doDNSContext(j.ctx, j.arg)
 				}
 			case jobHTTP:
-				e.doHTTP(j.ctx, j.id, j.arg)
+				e.doHTTP(j.ctx, j.arg)
 			}
 		}
 	}
@@ -479,11 +479,11 @@ func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
 	return nil
 }
 
-func (e *Engine) doDNS(id int64, host string) {
-	e.doDNSContext(context.Background(), id, host)
+func (e *Engine) doDNS(host string) {
+	e.doDNSContext(context.Background(), host)
 }
 
-func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
+func (e *Engine) doDNSContext(ctx context.Context, host string) {
 	if e.resolv == nil {
 		return
 	}
@@ -541,7 +541,7 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 
 var reTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
-func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
+func (e *Engine) doHTTP(ctx context.Context, rawURL string) {
 	host := hostOf(rawURL)
 	if host == "" {
 		return

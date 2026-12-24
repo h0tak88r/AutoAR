@@ -197,6 +197,163 @@ func TestGreyboxSourceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 	testSkillVisibilitySeedAndToggleOff(t, "greybox-source")
 }
 
+// recentlyAddedPentestWorkerSkills are the 14 skills added to the skill library
+// after builtinSkillVisibility was last touched (confirmed via `git log
+// --diff-filter=A` on each SKILL.md: all land after api-recon/android-surface/
+// android-device, the only three the map carried). Of those 14, twelve default
+// to the same {pentest, worker} binding every existing entry uses; the other
+// two (playwright-cli, scopesentry) are checked separately below because they
+// are deliberately NOT in the map, and finding-evidence is checked separately
+// because it also reaches planner/mainagent. The three audit skills
+// (ad-network-audit, binary-security-review, cloud-k8s-audit) came later with
+// the same {pentest, worker} binding.
+var recentlyAddedPentestWorkerSkills = []string{
+	"ad-network-audit",
+	"ai-app-security",
+	"api-security",
+	"bbot-recon",
+	"binary-security-review",
+	"cloud-k8s-audit",
+	"codeaudit",
+	"edr-bypass-re",
+	"ghidra",
+	"gsc-sast",
+	"nuclei-scan",
+	"patch-diff",
+	"rea",
+	"third-party-code-review",
+}
+
+// TestNewlySeededSkillsAppearInVisibilityTable proves, for every skill added to
+// the library after builtinSkillVisibility was last touched, that seeding binds
+// it to pentest and worker: before this fix none of these 14 skills had any
+// agent_skill_visibility row for any agent anywhere, so AgentSkillNames would
+// never include them and the Skill meta-tool would never offer them.
+func TestNewlySeededSkillsAppearInVisibilityTable(t *testing.T) {
+	for _, skill := range recentlyAddedPentestWorkerSkills {
+		t.Run(skill, func(t *testing.T) {
+			testSkillVisibilitySeedAndToggleOff(t, skill)
+		})
+	}
+}
+
+// TestBuiltinSkillVisibilityIncludesNewSkills pins the map entries directly
+// (not just the seeded DB rows), so a future edit that silently drops one of
+// the 14 newly-mapped skills, or narrows it below {pentest, worker}, fails
+// here even before a database is involved.
+func TestBuiltinSkillVisibilityIncludesNewSkills(t *testing.T) {
+	for _, skill := range recentlyAddedPentestWorkerSkills {
+		agents, ok := builtinSkillVisibility[skill]
+		if !ok {
+			t.Errorf("builtinSkillVisibility missing %s: %v", skill, builtinSkillVisibility)
+			continue
+		}
+		for _, want := range []string{"pentest", "worker"} {
+			if !slices.Contains(agents, want) {
+				t.Errorf("builtinSkillVisibility[%s] = %v, want %q", skill, agents, want)
+			}
+		}
+	}
+}
+
+// TestBuiltinSkillVisibilityOmitsGatedInfraSkills pins that playwright-cli and
+// scopesentry stay out of the default map on purpose: both gate on
+// infrastructure that ships disabled/unconfigured (the browser MCP is seeded
+// with enabled=false; scopesentry needs an operator-configured external
+// ScopeSentry deployment before its MCP can even be enabled), so making the
+// skill visible by default would be a dead end with nothing behind it. This is
+// the pre-existing documented behavior (see the builtinSkillVisibility comment,
+// present since the initial commit) — not something this fix changes.
+func TestBuiltinSkillVisibilityOmitsGatedInfraSkills(t *testing.T) {
+	for _, skill := range []string{"playwright-cli", "scopesentry"} {
+		if agents, ok := builtinSkillVisibility[skill]; ok {
+			t.Errorf("builtinSkillVisibility[%s] = %v, want it absent (ships invisible by default)", skill, agents)
+		}
+	}
+}
+
+// TestFindingEvidenceSkillVisibilityIncludesPlannerAndMainagent proves the fix
+// for the second half of the stale-map bug: planner and mainagent previously had
+// ZERO rows in agent_skill_visibility for any skill, so server/assembly.go's
+// AgentSkillNames(a.ID) returned empty and the whole Skill-tool-wiring block
+// (wireAgentAugment, db/db.go:56-74) never ran for either agent's turns. Adding
+// finding-evidence to their builtinSkillVisibility entry is a one-line map
+// change — no change to server/assembly.go's wiring logic is needed, because
+// that logic already handles a non-empty AgentSkillNames correctly for any
+// agent key; it only ever saw planner/mainagent as empty because no builtin
+// skill named them.
+func TestFindingEvidenceSkillVisibilityIncludesPlannerAndMainagent(t *testing.T) {
+	const skill = "finding-evidence"
+	wantAgents := []string{"pentest", "worker", "planner", "mainagent"}
+
+	// Pin the map directly first.
+	agents, ok := builtinSkillVisibility[skill]
+	if !ok {
+		t.Fatalf("builtinSkillVisibility missing %s: %v", skill, builtinSkillVisibility)
+	}
+	for _, want := range wantAgents {
+		if !slices.Contains(agents, want) {
+			t.Fatalf("builtinSkillVisibility[%s] = %v, want %q", skill, agents, want)
+		}
+	}
+
+	// Then prove the seeded DB rows actually land for every one of those agents,
+	// including planner and mainagent, which previously had no visibility rows
+	// at all for any skill.
+	d, err := Open(testDSN(t))
+	if err != nil {
+		t.Fatalf("open test database: %v", err)
+	}
+	type agentState struct {
+		id    int64
+		names []string
+	}
+	var states []agentState
+	for _, key := range wantAgents {
+		ag, err := d.GetAgentByKey(key)
+		if err != nil || ag == nil {
+			t.Fatalf("agent %q missing: %v", key, err)
+		}
+		orig, err := d.AgentSkillNames(ag.ID)
+		if err != nil {
+			t.Fatalf("read original visibility for %q: %v", key, err)
+		}
+		states = append(states, agentState{id: ag.ID, names: orig})
+	}
+	t.Cleanup(func() {
+		for _, st := range states {
+			if err := d.SetAgentSkillVisibility(st.id, st.names); err != nil {
+				t.Errorf("restore skill visibility for agent %d: %v", st.id, err)
+			}
+		}
+		d.Close()
+	})
+
+	// Simulate an upgraded DB that never saw this skill: delete any existing
+	// rows, then seed from scratch.
+	if err := d.DeleteSkillVisibility(skill); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedBuiltinSkillVisibility(); err != nil {
+		t.Fatalf("seedBuiltinSkillVisibility: %v", err)
+	}
+	for _, key := range wantAgents {
+		ag, err := d.GetAgentByKey(key)
+		if err != nil || ag == nil {
+			t.Fatalf("agent %q missing: %v", key, err)
+		}
+		names, err := d.AgentSkillNames(ag.ID)
+		if err != nil {
+			t.Fatalf("AgentSkillNames(%q): %v", key, err)
+		}
+		if !slices.Contains(names, skill) {
+			t.Fatalf("agent %q missing %s after seed: %v (planner/mainagent must get a non-empty "+
+				"skill set so server/assembly.go's Skill-tool-wiring block runs for their turns)",
+				key, skill, names)
+		}
+	}
+}
+
 // testSkillVisibilitySeedAndToggleOff checks, for one built-in skill, that
 // startup seeding binds it to pentest and worker and that an explicit
 // toggle-off survives the next seed.

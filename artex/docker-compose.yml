@@ -108,6 +108,10 @@ services:
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
       ARTEX_TARGET_USER_AGENT: ${ARTEX_TARGET_USER_AGENT:-}
+      # Slow down on a host that answers with rate limits (default on; off to disable).
+      ARTEX_TARGET_BACKOFF: ${ARTEX_TARGET_BACKOFF:-}
+      # "Not found" answers in a row that mark a sterile path sweep (default 400; off to disable).
+      ARTEX_NOT_FOUND_STORM: ${ARTEX_NOT_FOUND_STORM:-}
       # Opt-in shared browser with live view and operator take-over (Function -> Browser),
       # for CAPTCHAs, 2FA and interactive logins. Default off; see README.
       ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
@@ -121,6 +125,7 @@ services:
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_COST: ${ARTEX_INTENT_BUDGET_COST:-}
       ARTEX_INTENT_BUDGET_USD: ${ARTEX_INTENT_BUDGET_USD:-}
+      ARTEX_BUDGET_CACHE_FACTOR: ${ARTEX_BUDGET_CACHE_FACTOR:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}

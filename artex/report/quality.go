@@ -175,10 +175,18 @@ func staleReportNotice(stale bool) string {
 
 // Only fold a redundant opening title. A different heading, internal headings,
 // code samples, and the rest of the author's Markdown pass through unchanged.
-func reportBody(body, name, severity string) string {
+func reportBody(body, name, severity string, legacySeverity ...string) string {
 	first, rest, _ := strings.Cut(strings.TrimLeft(body, "\r\n"), "\n")
 	title := strings.TrimSuffix(first, "\r")
 	if title == "# "+name || title == "# "+findingHeading(severity, name) {
+		return strings.TrimLeft(rest, "\r\n")
+	}
+	for _, legacy := range legacySeverity {
+		if legacy != "" && (title == "# "+findingHeading(legacy, name) || title == "# "+findingHeading(db.NormalizeSeverity(legacy), name)) {
+			return strings.TrimLeft(rest, "\r\n")
+		}
+	}
+	if db.NormalizeSeverity(severity) == db.SeverityMedium && title == "# "+findingHeading("moderate", name) {
 		return strings.TrimLeft(rest, "\r\n")
 	}
 	return body

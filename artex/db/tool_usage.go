@@ -1,5 +1,7 @@
 package db
 
+import "database/sql"
+
 // ToolUsage is one catalog tool invocation. It stores attribution dimensions only:
 // tool arguments and results are deliberately excluded from the ledger.
 type ToolUsage struct {
@@ -25,7 +27,11 @@ VALUES ($1, NULLIF($2,''), $3, $4, $5, NULLIF($6,''))`,
 // ToolUsageCounts returns invocation totals keyed by catalog tool key. Entries
 // without calls are absent; API callers merge the result into the tools catalog.
 func (d *DB) ToolUsageCounts() (map[string]int, error) {
-	rows, err := d.Query(`
+	return readArchiveDashboard(d, toolUsageCounts)
+}
+
+func toolUsageCounts(tx *sql.Tx) (map[string]int, error) {
+	rows, err := tx.Query(`
 SELECT tool_key, COUNT(*)
 FROM tool_usage
 GROUP BY tool_key`)
@@ -45,7 +51,7 @@ GROUP BY tool_key`)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	archived, err := d.archivedTaskAggregates()
+	archived, err := archivedTaskAggregates(tx)
 	if err != nil {
 		return nil, err
 	}

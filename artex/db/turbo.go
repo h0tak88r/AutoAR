@@ -167,11 +167,28 @@ func loadTaskBlockRules(q scopeQuerier, taskID int64) ([]AssetInterceptRule, err
 	if q == nil {
 		return nil, errors.New("no database connection")
 	}
-	var out []AssetInterceptRule
 	rows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM asset_intercept_rules WHERE enabled = TRUE ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
+	out, err := appendBlockRules(nil, rows)
+	if err != nil {
+		return nil, err
+	}
+	if taskID > 0 {
+		trows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM task_intercept_rules WHERE task_id=$1 AND action='block' AND enabled = TRUE ORDER BY id`, taskID)
+		if err != nil {
+			return nil, err
+		}
+		out, err = appendBlockRules(out, trows)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func appendBlockRules(out []AssetInterceptRule, rows *sql.Rows) ([]AssetInterceptRule, error) {
 	for rows.Next() {
 		var r AssetInterceptRule
 		if err := rows.Scan(&r.ID, &r.Enabled, &r.Kind, &r.Pattern, &r.Note); err != nil {
@@ -186,27 +203,6 @@ func loadTaskBlockRules(q scopeQuerier, taskID int64) ([]AssetInterceptRule, err
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
-	}
-	if taskID > 0 {
-		trows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM task_intercept_rules WHERE task_id=$1 AND action='block' AND enabled = TRUE ORDER BY id`, taskID)
-		if err != nil {
-			return nil, err
-		}
-		for trows.Next() {
-			var r AssetInterceptRule
-			if err := trows.Scan(&r.ID, &r.Enabled, &r.Kind, &r.Pattern, &r.Note); err != nil {
-				trows.Close()
-				return nil, err
-			}
-			out = append(out, r)
-		}
-		if err := trows.Err(); err != nil {
-			trows.Close()
-			return nil, err
-		}
-		if err := trows.Close(); err != nil {
-			return nil, err
-		}
 	}
 	return out, nil
 }

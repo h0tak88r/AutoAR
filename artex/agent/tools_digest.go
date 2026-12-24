@@ -24,15 +24,7 @@ func (t *ToolSet) digestMemberEntry(store *db.ExplorationStore, id int64) map[st
 	if n == nil {
 		return map[string]any{"id": id, "missing": true}
 	}
-	m := compactNode(n)
-	m["state"] = n.State
-	var p map[string]any
-	if json.Unmarshal(n.Payload, &p) == nil {
-		if c, ok := p["confidence"].(string); ok && c != "" {
-			m["confidence"] = c
-		}
-	}
-	return m
+	return compactNode(n)
 }
 
 // coldDigestsRecent returns a store's active digests as flat bodies for

@@ -13,12 +13,13 @@ import (
 
 // BashLoopSession is the per-call handle the worker receives when a Bash tool
 // call starts. CallToken is the per-call attribution token for sandbox mode,
-// ProxyURL rewrites recording-proxy URLs for local Bash mode, and Finish
-// unregisters the call and returns the proxy's preemption digest, or "" when
-// the call was not preempted.
+// ProxyURL rewrites recording-proxy URLs for local Bash mode, Command (optional)
+// reads the text of the command before it runs, and Finish unregisters the call
+// and returns what the proxy has to say about it, or "".
 type BashLoopSession struct {
 	CallToken string
 	ProxyURL  func(rawURL string) string
+	Command   func(command string)
 	Finish    func() string
 }
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -746,4 +747,102 @@ func TestSOCKS5UDPAssociationBoundsAndBlobSpill(t *testing.T) {
 			t.Fatal("expected UDP association to close when UDPMaxBytes exceeded")
 		}
 	})
+}
+
+// A destination that waits for its egress pace must not hold back datagrams to
+// another destination of the same association, and its own keep their order.
+func TestSOCKS5UDPPacedDestinationDoesNotBlockOthers(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	egress.SetProfile(egress.Profile{Name: "tight", RPS: 1, Burst: 1, MaxPerHost: 1, MaxGlobal: 10})
+
+	slow, _ := startUDPEchoServer(t, "127.0.0.1:0")
+	fast, _ := startUDPEchoServer(t, "127.0.0.1:0")
+	slowAddr, fastAddr := slow.LocalAddr().(*net.UDPAddr), fast.LocalAddr().(*net.UDPAddr)
+
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{Addr: "127.0.0.1:0", EnableUDP: true, PaceTimeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl, relayAddr, rep := socks5UDPAssociate(t, proxyAddr, true, socks5AtypIPv4, "0.0.0.0", 0)
+	if rep != socks5RepSuccess {
+		t.Fatalf("rep = 0x%02x", rep)
+	}
+	defer ctrl.Close()
+	cli, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+
+	send := func(to *net.UDPAddr, payload string) {
+		_, _ = cli.WriteToUDP(makeClientUDPPacketIPv4(to.IP, to.Port, 0x00, []byte(payload)), relayAddr)
+	}
+	send(slowAddr, "slow-1")
+	send(slowAddr, "slow-2")
+	send(slowAddr, "slow-3")
+	send(fastAddr, "fast")
+
+	var got []string
+	buf := make([]byte, 2048)
+	_ = cli.SetReadDeadline(time.Now().Add(8 * time.Second))
+	for len(got) < 4 {
+		n, _, err := cli.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatalf("replies so far %v: %v", got, err)
+		}
+		_, _, _, payload, err := parseSOCKS5UDPHeader(buf[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, strings.TrimPrefix(string(payload), "UDP-ECHO:"))
+	}
+	if i := slices.Index(got, "fast"); i > 1 {
+		t.Errorf("replies %v: the paced destination held back the other one", got)
+	}
+	got = slices.DeleteFunc(got, func(s string) bool { return s == "fast" })
+	if want := []string{"slow-1", "slow-2", "slow-3"}; !slices.Equal(got, want) {
+		t.Errorf("paced destination order = %v, want %v", got, want)
+	}
+}
+
+// A block that starts while a datagram waits for its pace must stop it: the
+// target gate decides again after the wait. A destination denied before the wait
+// takes no pace and leaves no trace in the governor.
+func TestSOCKS5UDPGateDecidesAroundPacing(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	egress.SetProfile(egress.Profile{Name: "tight", RPS: 100, Burst: 1, MaxPerHost: 1, MaxGlobal: 1})
+
+	errGate := errors.New("blocked by target gate")
+	calls, allowed := 0, 1
+	s := &socks5Server{cfg: SOCKS5Config{
+		DialTimeout: time.Second,
+		PaceTimeout: 5 * time.Second,
+		ResolveUDP4: func(_ context.Context, addr string) (*net.UDPAddr, error) {
+			if calls++; calls > allowed {
+				return nil, errGate
+			}
+			return net.ResolveUDPAddr("udp4", addr)
+		},
+	}}
+	if addr, err := s.resolveAndPaceUDP4(context.Background(), "127.0.0.1:9"); !errors.Is(err, errGate) || calls != 2 {
+		t.Fatalf("blocked during its wait: addr=%v err=%v after %d gate checks", addr, err, calls)
+	}
+	if n := len(egress.Current().Snapshot()); n != 1 {
+		t.Fatalf("governor knows %d hosts, want the paced one", n)
+	}
+
+	calls, allowed = 0, 0
+	if addr, err := s.resolveAndPaceUDP4(context.Background(), "127.0.0.2:9"); !errors.Is(err, errGate) || calls != 1 {
+		t.Fatalf("denied before its wait: addr=%v err=%v after %d gate checks", addr, err, calls)
+	}
+	if n := len(egress.Current().Snapshot()); n != 1 {
+		t.Fatalf("governor knows %d hosts after a denied destination, want 1", n)
+	}
 }

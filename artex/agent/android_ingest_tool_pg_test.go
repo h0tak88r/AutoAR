@@ -343,7 +343,7 @@ func TestIngestAndroidSurfaceReconcilesLegacyPriorPG(t *testing.T) {
 	store := d.Exploration(task.ExplorationID)
 	if _, err := store.AddNode(db.KindFact, map[string]any{
 		"summary": androidSurfaceIngestSummaryPrefix + " 2 exported components, 6 frontier candidates, 3 hosts classified",
-		"detail": androidQuotedJSON(map[string]any{
+		"detail": quotedJSON(map[string]any{
 			"package": "com.example.lab", "apk_sha256": "unknown", "actor": androidExternalActor,
 			"app_asset_id": appAssetID, "frontier_seeded": true,
 			"exported_components": 2, "frontier_candidates": 6,
@@ -749,7 +749,7 @@ func TestIngestAndroidSurfaceReconcilesEndpointsOnPriorMatchingHashPG(t *testing
 	store := d.Exploration(task.ExplorationID)
 	if _, err := store.AddNode(db.KindFact, map[string]any{
 		"summary": androidSurfaceIngestSummaryPrefix + " 2 exported components, 11 frontier candidates, 1 hosts classified",
-		"detail": androidQuotedJSON(map[string]any{
+		"detail": quotedJSON(map[string]any{
 			"package": "com.example.lab", "apk_sha256": "unknown", "actor": androidExternalActor,
 			"app_asset_id": appAssetID, "frontier_seeded": true, "frontier_hash": hash,
 			"exported_components": 2, "frontier_candidates": len(cells),

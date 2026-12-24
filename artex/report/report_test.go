@@ -360,6 +360,30 @@ func TestFindingsCSVNeutralizesFormulas(t *testing.T) {
 	}
 }
 
+func TestFindingExportsIncludeOnlyKnownCWEAndNormalizedSeverity(t *testing.T) {
+	f := &db.DBFinding{ID: 71, Name: "Stored cross-site scripting", VulnClass: "cwe-79", Severity: "Moderate"}
+	md := SingleFindingMarkdown(f, time.Unix(0, 0))
+	if !strings.Contains(md, "[MEDIUM] Stored cross-site scripting") || !strings.Contains(md, "- **CWE**: CWE-79") {
+		t.Fatalf("Markdown export missing normalized severity/CWE:\n%s", md)
+	}
+
+	rows, err := csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{f})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := rows[1][3]; got != "medium" {
+		t.Errorf("CSV severity = %q, want medium", got)
+	}
+	if got := rows[1][11]; got != "CWE-79" {
+		t.Errorf("CSV CWE = %q, want CWE-79", got)
+	}
+
+	invalid := SingleFindingMarkdown(&db.DBFinding{ID: 72, VulnClass: "not-a-cwe", Severity: "other"}, time.Unix(0, 0))
+	if strings.Contains(invalid, "**CWE**") || !strings.Contains(invalid, "[OTHER]") {
+		t.Fatalf("invalid metadata was not normalized safely:\n%s", invalid)
+	}
+}
+
 func TestFindingFilenameUnicodeAndIDSuffix(t *testing.T) {
 	// Vocalized Arabic should strip combining diacritics cleanly rather than inserting underscores.
 	arabic := FindingFilename(&db.DBFinding{

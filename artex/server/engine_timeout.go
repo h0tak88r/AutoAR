@@ -89,6 +89,8 @@ func (e *Engine) inflightCounter(taskID string) *int64 {
 // The delete handler and Wait can therefore wait for inflight==0 without a
 // check-then-start race admitting work that outlives the drain.
 func (e *Engine) beginTaskOperation(taskID string) bool {
+	unlock := e.lockTaskSandbox(taskID)
+	defer unlock()
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
 	if e.IsDeleting(taskID) {
@@ -175,6 +177,14 @@ func (e *Engine) resetSettledRun(taskID string) {
 	mu := e.taskTimeoutMu(taskID)
 	mu.Lock()
 	e.settling.Delete(taskID)
+	// A revived run needs deadline coordination re-armed: the previous
+	// coordinator may already have exited on the terminal status (or be
+	// in its final return path) while leaving its marker behind, which
+	// would make the restart in startAdmittedTask a no-op. Deleting the
+	// marker invalidates that coordinator's ownership token, so its exit
+	// cannot clear a replacement's marker and its loop stops instead of
+	// settling the successor run.
+	e.coordStarted.Delete(taskID)
 	e.budgets.Delete(taskID)
 	e.clearPendingCost(taskID)
 	e.clearUnpricedWarnings(taskID)
@@ -243,29 +253,67 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 		e.deleteMu.RUnlock()
 		return
 	}
-	if _, loaded := e.coordStarted.LoadOrStore(t.ID, true); loaded {
+	owner := new(int)
+	if _, loaded := e.coordStarted.LoadOrStore(t.ID, owner); loaded {
 		e.deleteMu.RUnlock()
 		return
 	}
 	rt := e.registerTaskRoutines(ctx, t.ID, 1)
 	e.deleteMu.RUnlock()
 	if rt == nil {
-		e.coordStarted.Delete(t.ID)
+		e.clearCoordStarted(t.ID, owner)
 		return
 	}
-	runTaskRoutine(rt, func(loopCtx context.Context) { e.deadlineCoordinator(loopCtx, t) })
+	runTaskRoutine(rt, func(loopCtx context.Context) {
+		defer e.clearCoordStarted(t.ID, owner)
+		e.deadlineCoordinatorOwned(loopCtx, t, owner)
+	})
 }
 
-// deadlineCoordinator waits until the task's absolute deadline, then runs the settle
-// sequence. The budget counts running time only: it never settles while the task
-// is user-paused, and resuming credits the paused interval back onto deadline_at
-// (#1), so the deadline is re-read once the pause ends.
+// clearCoordStarted releases the coordinator marker only when owner still
+// holds it, so an exiting coordinator cannot invalidate its replacement.
+func (e *Engine) clearCoordStarted(taskID string, owner any) {
+	mu := e.taskTimeoutMu(taskID)
+	mu.Lock()
+	defer mu.Unlock()
+	if current, ok := e.coordStarted.Load(taskID); ok && current == owner {
+		e.coordStarted.Delete(taskID)
+	}
+}
+
+func (e *Engine) ownsCoordStarted(taskID string, owner any) bool {
+	current, ok := e.coordStarted.Load(taskID)
+	return ok && current == owner
+}
+
+// deadlineCoordinator claims coordinator ownership and runs the loop
+// synchronously. Direct callers get the same single-coordinator guarantee
+// as startDeadlineCoordinator: a second caller returns at once.
 func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
+	owner := new(int)
+	if _, loaded := e.coordStarted.LoadOrStore(t.ID, owner); loaded {
+		return
+	}
+	defer e.clearCoordStarted(t.ID, owner)
+	e.deadlineCoordinatorOwned(ctx, t, owner)
+}
+
+// deadlineCoordinatorOwned waits until the task's absolute deadline, then runs
+// the settle sequence. The budget counts running time only: it never settles
+// while the task is user-paused, and resuming credits the paused interval back
+// onto deadline_at (#1), so the deadline is re-read once the pause ends. The
+// loop stops when ownership is invalidated (a revival re-armed coordination
+// under a new token), so a predecessor coordinator never settles the
+// successor run.
+func (e *Engine) deadlineCoordinatorOwned(ctx context.Context, t *Task, owner any) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
+		}
+		if !e.ownsCoordStarted(t.ID, owner) {
+			return
 		}
 		if isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return // already finished (goals met / failed) — nothing to time out
@@ -416,26 +464,20 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool, own
 	}
 	defer e.decInflight(t.ID)
 
-	// ⑥ set the terminal state (guarded): met → done (completed); otherwise timeout. If the
-	// normal path already settled done first, the guard (SetTaskStatusGuarded) rejects the
-	// overwrite, preserving the completed semantics. A budget-exhausted run reuses the
-	// timeout state (a resource limit ended it; no new task status), is marked by an
-	// activity record, and stores tasks.end_reason=budget with the status (read back by
-	// the coverage ledger's completeness; cleared when a revive starts a new run).
-	status := "timeout"
-	if met {
-		status = "done"
-	}
+	// ⑥ set the terminal state: met → done (completed) only if the goals
+	// are still settled at write time, otherwise timeout. The stop and
+	// its end reason land either way, but a goal reopened after the
+	// final planner judged completion (its last proof withdrawn) must
+	// not be recorded as a successful completion. If the normal path
+	// already settled done first, the first terminal writer wins. A
+	// budget-exhausted run reuses the timeout state (a resource limit
+	// ended it; no new task status), is marked by an activity record,
+	// and stores tasks.end_reason=budget with the status (read back by
+	// the coverage ledger's completeness; cleared when a revive starts
+	// a new run).
 	endReason := ""
 	if budget {
 		endReason = db.EndReasonBudget
-		if t.Store != nil {
-			summary := "Task run budget exhausted: forced wrap-up done, task stopped (final state " + status + ")"
-			if hardBudget {
-				summary = "Task run budget exhausted beyond wrap-up reserve: skipped final planner round, task stopped (final state " + status + ")"
-			}
-			e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
-		}
 	}
 	if e.m == nil {
 		return
@@ -444,7 +486,14 @@ func (e *Engine) settleTaskMarked(ctx context.Context, t *Task, budget bool, own
 		log.Printf("[deadline] task %s settlement superseded before terminal write", t.ID)
 		return
 	}
-	won, err := e.m.SetTaskStatusGuarded(t.ID, status, endReason)
+	status, won, err := e.m.SettleTaskTerminal(t.ID, met, endReason)
+	if budget && won && t.Store != nil {
+		summary := "Task run budget exhausted: forced wrap-up done, task stopped (final state " + status + ")"
+		if hardBudget {
+			summary = "Task run budget exhausted beyond wrap-up reserve: skipped final planner round, task stopped (final state " + status + ")"
+		}
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
+	}
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s failed to settle the terminal state: %v", t.ID, err)

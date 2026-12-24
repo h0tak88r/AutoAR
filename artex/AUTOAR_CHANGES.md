@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `bebbab39` of 22 December 2026, changed on
-2026-12-22 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `3c7e4722` of 24 December 2026, changed on
+2026-12-24 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -94,6 +94,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   same moment as the band on top of the page shows what for (`hooks/use-working-agents.ts`). "Add test assets" says what is
   left to do for a host outside the scope: the guard opens it at once, the agents keep to the operation constraints.
   A link to an approval names the chat's tab (`approval-records.tsx`), so "Cancel locate" stays there.
+- The original's preset for the MCP server of a paid AI service (`aimlapi`) is not included: models come from AutoAR.
 - The check for new ARTEX releases is off. The original's installers, benchmarks, repository settings and its instructions in other
   languages are not included, and its compose files are not used: Ghidra and the world model are in AutoAR's `docker-compose.yml`.
 
@@ -137,6 +138,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Recording proxy**: an answer without a body reaches the client before its connection ends (`traffic/last_answer.go`), and the proxy keeps
   `Connection: close` to itself (`traffic/pace.go`). A finding can cite a WebSocket or an event stream: its messages are the body of the
   evidence (`traffic/stream_evidence.go`), where the original refuses such an exchange as incomplete.
+
+- **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing` and `batch_probe` dial past the
+  recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it. The
+  original's check whether a ban of this client is over (`server/target_ban.go`) carries what the program demands, too.
 
 ## Database
 

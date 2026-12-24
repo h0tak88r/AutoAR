@@ -1,9 +1,11 @@
 package db
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -107,10 +109,6 @@ func (d *DB) ToggleInterceptRule(id int64, enabled bool) error {
 // convID == 0 → conversation_id stored as NULL (background task).
 // taskID == "" → task_id stored as NULL.
 func (d *DB) CreateInterceptPending(ruleID, convID int64, taskID, agentName, toolName string, input []byte, reason string, audits ...*InterceptAudit) (int64, error) {
-	raw := json.RawMessage(input)
-	if len(raw) == 0 {
-		raw = json.RawMessage("{}")
-	}
 	var convIDPtr *int64
 	if convID != 0 {
 		convIDPtr = &convID
@@ -128,7 +126,7 @@ func (d *DB) CreateInterceptPending(ruleID, convID int64, taskID, agentName, too
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-		ruleIDPtr, convIDPtr, taskIDPtr, agentName, toolName, raw, reason, interceptSource(ruleID, reason), firstAudit(audits)).Scan(&id)
+		ruleIDPtr, convIDPtr, taskIDPtr, interceptText(agentName), interceptText(toolName), interceptInput(input), interceptText(reason), interceptSource(ruleID, reason), firstAudit(audits)).Scan(&id)
 	return id, err
 }
 
@@ -143,10 +141,6 @@ func (d *DB) DecideInterceptPending(id int64, status string) error {
 // rule matches for observability — they don't block and need no user action, so unlike
 // CreateInterceptPending (which starts 'pending') this records the outcome directly.
 func (d *DB) CreateDecidedIntercept(ruleID, convID int64, taskID, agentName, toolName string, input []byte, status, reason string, audits ...*InterceptAudit) (int64, error) {
-	raw := json.RawMessage(input)
-	if len(raw) == 0 {
-		raw = json.RawMessage("{}")
-	}
 	var convIDPtr *int64
 	if convID != 0 {
 		convIDPtr = &convID
@@ -170,7 +164,7 @@ func (d *DB) CreateDecidedIntercept(ruleID, convID int64, taskID, agentName, too
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, status, reason, decided_at, decision_source, audit, decided_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), $9, $10, $11) RETURNING id`,
-		ruleIDPtr, convIDPtr, taskIDPtr, agentName, toolName, raw, status, reason, interceptSource(ruleID, reason), firstAudit(audits), decidedBy).Scan(&id)
+		ruleIDPtr, convIDPtr, taskIDPtr, interceptText(agentName), interceptText(toolName), interceptInput(input), status, interceptText(reason), interceptSource(ruleID, reason), firstAudit(audits), decidedBy).Scan(&id)
 	return id, err
 }
 
@@ -274,11 +268,50 @@ func firstAudit(audits []*InterceptAudit) any {
 	if len(audits) == 0 || audits[0] == nil {
 		return nil
 	}
-	raw, err := json.Marshal(audits[0])
+	audit := *audits[0]
+	audit.Targets = slices.Clone(audit.Targets)
+	for i := range audit.Targets {
+		audit.Targets[i].Host = interceptText(audit.Targets[i].Host)
+	}
+	raw, err := json.Marshal(audit)
 	if err != nil {
 		return nil
 	}
-	return raw
+	return interceptJSON(raw)
+}
+
+// interceptText makes a string safe for a text column of the approval tables.
+// A NUL becomes U+FFFD instead of being dropped as utf8Clean does: a host with
+// a NUL (a URL can carry %00) must not be shown, requested and pinned as the
+// different, real host that is left without it.
+func interceptText(s string) string {
+	return utf8Clean(strings.ReplaceAll(s, "\x00", "\ufffd"))
+}
+
+// interceptInput is interceptJSON for the input of a tool call, {} when empty.
+func interceptInput(input []byte) []byte {
+	if len(input) == 0 {
+		return []byte("{}")
+	}
+	return interceptJSON(input)
+}
+
+// interceptJSON makes JSON safe for a jsonb column. The input of a tool call is
+// kept as the model wrote it, and jsonb refuses more than the NUL jsonbClean
+// removes: a lone surrogate escape and invalid UTF-8. Decoding turns both into
+// U+FFFD. What is not valid JSON is left for the database to refuse.
+func interceptJSON(raw []byte) []byte {
+	if json.Valid(raw) {
+		var v any
+		d := json.NewDecoder(bytes.NewReader(raw))
+		d.UseNumber()
+		if d.Decode(&v) == nil {
+			if clean, err := json.Marshal(v); err == nil {
+				raw = clean
+			}
+		}
+	}
+	return jsonbClean(raw)
 }
 
 // ListAllIntercepts returns up to limit intercept_pending rows (newest first)

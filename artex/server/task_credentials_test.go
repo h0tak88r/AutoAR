@@ -19,7 +19,7 @@ func TestCancelledCredentialCreation(t *testing.T) {
 	cancel()
 	_, err := s.m.createTaskWithContext(ctx, "cancelled creation", "test cancellation", db.TaskCreateOptions{
 		Credentials: []db.TaskCredentialInput{{Domain: "example.test", Username: "user"}},
-	})
+	}, nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("create task: got %v, want context cancellation", err)
 	}

@@ -617,3 +617,90 @@ func TestEvidenceBindingRewrittenExchange(t *testing.T) {
 		t.Fatalf("prepare with broken exchange_rewrites = %v, want rewrite provenance error", err)
 	}
 }
+
+func TestCopySnapshotsStagesAtomicallyAndVerifiesExisting(t *testing.T) {
+	src := &Store{Dir: t.TempDir()}
+	reqBody := []byte("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+	respBody := []byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	reqSum := sha256.Sum256(reqBody)
+	respSum := sha256.Sum256(respBody)
+	snap := db.TrafficEvidenceSnapshot{
+		ReqHash:  hex.EncodeToString(reqSum[:]),
+		ReqLen:   int64(len(reqBody)),
+		RespHash: hex.EncodeToString(respSum[:]),
+		RespLen:  int64(len(respBody)),
+	}
+	for _, item := range []struct {
+		hash string
+		body []byte
+	}{
+		{snap.ReqHash, reqBody},
+		{snap.RespHash, respBody},
+	} {
+		p, err := hashPath(src.Dir, item.hash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, item.body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest := t.TempDir()
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err != nil {
+		t.Fatalf("copySnapshots: %v", err)
+	}
+	// No staging temp files should remain after rename.
+	reqTarget, err := hashPath(dest, snap.ReqHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(reqTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".copy-") {
+			t.Fatalf("leftover staging file: %s", e.Name())
+		}
+	}
+	// Repeating copySnapshots verifies existing targets cleanly.
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err != nil {
+		t.Fatalf("idempotent copySnapshots: %v", err)
+	}
+	// A corrupted existing target must be rejected.
+	if err := os.WriteFile(reqTarget, []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.copySnapshots([]db.TrafficEvidenceSnapshot{snap}, dest); err == nil {
+		t.Fatalf("expected error for corrupted existing target, got nil")
+	}
+}
+
+func TestCopySnapshotsCleansUpTempFileOnIncompleteCopy(t *testing.T) {
+	partialBody := []byte("GET / HTTP/1.1\r\n")
+	sum := sha256.Sum256(partialBody)
+	dest := t.TempDir()
+	reqTarget, err := hashPath(dest, hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = copySnapshotBody(bytes.NewReader(partialBody), reqTarget, int64(len(partialBody)+16))
+	if err == nil || !strings.Contains(err.Error(), "incomplete snapshot copy") {
+		t.Fatalf("copySnapshotBody err = %v, want incomplete snapshot copy error", err)
+	}
+	if _, err := os.Stat(reqTarget); !os.IsNotExist(err) {
+		t.Fatalf("target file should not exist after failed copy, stat err = %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(reqTarget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".copy-") {
+			t.Fatalf("leftover staging file after failed copy: %s", e.Name())
+		}
+	}
+}

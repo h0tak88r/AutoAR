@@ -85,6 +85,28 @@ func TestFindingDTONameFallback(t *testing.T) {
 	}
 }
 
+func TestFindingDTOAddsKnownCWEAndNormalizesSeverity(t *testing.T) {
+	d := findingFromDB(&db.DBFinding{ID: 1, VulnClass: "cwe-79", Severity: " Moderate "}, nil)
+	if d.CWE != "CWE-79" || d.Severity != db.SeverityMedium {
+		t.Fatalf("canonical CWE/severity = %q/%q, want CWE-79/medium", d.CWE, d.Severity)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"cwe":"CWE-79"`) {
+		t.Fatalf("finding JSON missing canonical CWE: %s", raw)
+	}
+
+	unknown := findingFromDB(&db.DBFinding{ID: 2, VulnClass: "invented-class", Severity: "unrecognized", Status: db.FindingConfirmed}, nil)
+	if unknown.CWE != "" || unknown.Severity != "unrecognized" {
+		t.Fatalf("unknown finding metadata = %+v", unknown)
+	}
+	if unknown.Status != db.FindingConfirmed {
+		t.Fatalf("CWE enrichment changed finding triage status: %+v", unknown)
+	}
+}
+
 // PG: the detail endpoint returns the stored fields, and the report_finding
 // schema upgrade adds both properties to an existing (customized) row without
 // overwriting it.

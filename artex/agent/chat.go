@@ -104,7 +104,7 @@ func chatSystem(agentKey, dataDir, workDir string) string {
 	body := renderSystem(agentKey, DefaultAssistantPrompt, chatVars{DataDir: dataDir, Now: nowStr()})
 	body += untrustedContentTail(body)
 	if isOrchestrationChatAgent(agentKey) {
-		return body
+		return body + delegatedModeRule
 	}
 	return body + chatWorkDirSpec(workDir) + noiseProfileBlock()
 }
@@ -241,24 +241,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
-		// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
-		// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
-		EnableWebSearch:       ws.Enabled,
-		WebSearchBackend:      ws.Backend,
-		BraveSearchAPIKey:     ws.BraveKey,
-		TavilySearchAPIKey:    ws.TavilyKey,
-		KeenableSearchAPIKey:  ws.KeenableKey,
-		KeenableSearchTitle:   KeenableSearchTitle,
-		DeepSeekSearchBaseURL: ws.DeepSeekBaseURL,
-		DeepSeekSearchAPIKey:  ws.DeepSeekAPIKey,
-		DeepSeekSearchModel:   ws.DeepSeekModel,
-		WebSearchProxy:        ws.Proxy,
-		BashEnv:               bashEnv,
-		WorkingDir:            sessionWorkDir,
-		MaxTurns:              maxTurns,
-		MaxDuration:           maxDuration,
-		Compaction:            compactionConfig(c.window),
-		Todos:                 actool.NewTodoStore(),
+		BashEnv:         bashEnv,
+		WorkingDir:      sessionWorkDir,
+		MaxTurns:        maxTurns,
+		MaxDuration:     maxDuration,
+		Compaction:      compactionConfig(c.window),
+		Todos:           actool.NewTodoStore(),
 		// large tool output spills to cmd-output/ under the session dir, or to the
 		// session's spill directory (spill.go).
 		// the truncation cap uses the SDK default (30000 chars of tool.Capture).
@@ -273,6 +261,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	ws.applyTo(&opts)
 	if c.guard != nil {
 		opts.Hooks = c.guard.Hooks()
 	}

@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"os"
 	"regexp"
+	"slices"
 	"testing"
 )
 
@@ -56,6 +57,43 @@ func TestChartNeverListMatchesTheProxy(t *testing.T) {
 		if got := chart[i].Masked(); got != want.Masked() {
 			t.Errorf("position %d: the chart has %s, the proxy has %s; the order is part of the string admission compares",
 				i, got, want.Masked())
+		}
+	}
+}
+
+// TestChartSkipsOnlyCoveredRanges holds the ranges the admission policy does not
+// check one by one to a wider range that it does check. Without one, a scope
+// block could open the address.
+func TestChartSkipsOnlyCoveredRanges(t *testing.T) {
+	raw, err := os.ReadFile("../deploy/helm/artex/templates/admission.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := regexp.MustCompile(`(?m)^\{\{- \$covered := list ([^\n]*)`).FindSubmatch(raw)
+	if line == nil {
+		t.Fatal("no $covered list found in admission.yaml")
+	}
+	all := chartNeverLiterals(t)
+	for _, s := range DefaultProxyDeniedCIDRs {
+		all = append(all, nat64Prefix(netip.MustParsePrefix(s)))
+	}
+	skipped := map[netip.Prefix]bool{}
+	for _, m := range regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(line[1], -1) {
+		p := netip.MustParsePrefix(string(m[1]))
+		// The chart removes the entry by its text, so it must be written as there.
+		if p.String() != string(m[1]) || !slices.Contains(all, p) {
+			t.Errorf("%s is not an entry of the never list", m[1])
+		}
+		skipped[p] = true
+	}
+	if len(skipped) == 0 {
+		t.Fatal("the $covered list is empty")
+	}
+	for p := range skipped {
+		if !slices.ContainsFunc(all, func(w netip.Prefix) bool {
+			return !skipped[w] && w.Bits() < p.Bits() && w.Contains(p.Addr())
+		}) {
+			t.Errorf("no checked range covers %s", p)
 		}
 	}
 }

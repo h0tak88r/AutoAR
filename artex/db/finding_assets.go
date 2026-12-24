@@ -165,7 +165,7 @@ func (d *DB) buildFindingAssetTree(f FindingFilter, maxNodes int) (*FindingAsset
 	f.assetIDs, f.assetNone, f.assetMiss = nil, false, false
 	where, args := f.where()
 
-	rows, err := d.Query(`SELECT COALESCE(f.severity,''), f.created_at,
+	rows, err := d.Query(`SELECT `+normalizedSeveritySQL("f.severity")+`, f.created_at,
        COALESCE(f.asset_ids::text,'[]')
 FROM findings f LEFT JOIN tasks t ON f.task_id = t.id`+where, args...)
 	if err != nil {

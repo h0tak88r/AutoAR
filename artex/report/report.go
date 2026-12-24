@@ -229,7 +229,7 @@ func Markdown(in Input) string {
 			continue
 		}
 		fs = append(fs, v)
-		counts.add(v.Severity, v.Q)
+		counts.add(db.NormalizeSeverity(v.Severity), v.Q)
 	}
 
 	// summary
@@ -265,19 +265,21 @@ func Markdown(in Input) string {
 	if len(fs) == 0 {
 		b.WriteString("_No vulnerabilities confirmed this time._\n\n")
 	} else {
-		sort.SliceStable(fs, func(i, j int) bool { return severityRank(fs[i].Severity) < severityRank(fs[j].Severity) })
+		sort.SliceStable(fs, func(i, j int) bool {
+			return severityRank(db.NormalizeSeverity(fs[i].Severity)) < severityRank(db.NormalizeSeverity(fs[j].Severity))
+		})
 		for i, f := range fs {
 			if i > 0 {
 				b.WriteString("---\n\n")
 			}
 			name := nz(f.Name, nz(f.VulnClass, "Uncategorized"))
-			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(f.Severity, name))
+			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(db.NormalizeSeverity(f.Severity), name))
 			writeFindingSummary(&b, name, f.Summary, false)
 			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.
-			b.WriteString(detailedReportShaped(reportBody(f.Q.Report, name, f.Severity), "**Detailed report:**",
+			b.WriteString(detailedReportShaped(reportBody(f.Q.Report, name, db.NormalizeSeverity(f.Severity), f.Severity), "**Detailed report:**",
 				reportMaxReportBytes, func(s string) string { return reindentMarkdownHeadings(s, 4) }))
 		}
 	}

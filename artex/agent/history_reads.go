@@ -60,20 +60,9 @@ func (t *ToolSet) nodeDetails(requested []int64) (actool.Result, error) {
 	if err := t.ts.PopulateFindingTrafficIDs(nodes); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	out := []json.RawMessage{}
-	var omitted []int64
-	used := 0
-	for _, n := range nodes {
-		raw, err := json.Marshal(n)
-		if err != nil {
-			return actool.Errorf(err.Error()), nil
-		}
-		if len(out) > 0 && used+len(raw) > maxHistoryReadBytes {
-			omitted = append(omitted, n.ID)
-			continue
-		}
-		used += len(raw)
-		out = append(out, raw)
+	out, omitted, err := wholeNodes(nodes, true)
+	if err != nil {
+		return actool.Errorf(err.Error()), nil
 	}
 	omitted = append(omitted, over...)
 
@@ -91,6 +80,27 @@ func (t *ToolSet) nodeDetails(requested []int64) (actool.Result, error) {
 		result["notice"] = strings.Join(notice, " ")
 	}
 	return jsonResult(result)
+}
+
+// wholeNodes returns the nodes that fit maxHistoryReadBytes together, and the ids
+// of the others. A node is never cut. keepFirst returns the first one whatever its
+// size.
+func wholeNodes(nodes []*db.Node, keepFirst bool) (out []json.RawMessage, omitted []int64, err error) {
+	out = []json.RawMessage{}
+	used := 0
+	for _, n := range nodes {
+		raw, err := json.Marshal(n)
+		if err != nil {
+			return nil, nil, err
+		}
+		if used+len(raw) > maxHistoryReadBytes && (len(out) > 0 || !keepFirst) {
+			omitted = append(omitted, n.ID)
+			continue
+		}
+		used += len(raw)
+		out = append(out, raw)
+	}
+	return out, omitted, nil
 }
 
 // shortenStepDetails keeps the details of several trace steps within

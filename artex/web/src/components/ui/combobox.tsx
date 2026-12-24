@@ -4,6 +4,7 @@ import * as React from "react"
 import { Combobox as ComboboxPrimitive } from "@base-ui/react"
 
 import { cn } from "@/lib/utils"
+import { t } from "@/i18n"
 import { Button } from "@/components/ui/button"
 import {
   InputGroup,
@@ -40,6 +41,7 @@ function ComboboxClear({ className, ...props }: ComboboxPrimitive.Clear.Props) {
   return (
     <ComboboxPrimitive.Clear
       data-slot="combobox-clear"
+      aria-label={t("Clear selection")}
       render={<InputGroupButton variant="ghost" size="icon-xs" />}
       className={cn(className)}
       {...props}
@@ -76,7 +78,11 @@ function ComboboxInput({
             className="group-has-data-[slot=combobox-clear]/input-group:hidden data-pressed:bg-transparent"
             disabled={disabled}
           >
-            <ComboboxTrigger />
+            <ComboboxTrigger
+              render={(props, state) => (
+                <button {...props} aria-label={state.open ? t("Collapse") : t("Expand")} />
+              )}
+            />
           </InputGroupButton>
         )}
         {showClear && <ComboboxClear disabled={disabled} />}
@@ -242,6 +248,8 @@ function ComboboxChip({
 }: ComboboxPrimitive.Chip.Props & {
   showRemove?: boolean
 }) {
+  const id = React.useId()
+
   return (
     <ComboboxPrimitive.Chip
       data-slot="combobox-chip"
@@ -251,12 +259,15 @@ function ComboboxChip({
       )}
       {...props}
     >
-      {children}
+      <span id={id}>{children}</span>
       {showRemove && (
         <ComboboxPrimitive.ChipRemove
           render={<Button variant="ghost" size="icon-xs" />}
           className="-ms-1 opacity-50 hover:opacity-100"
           data-slot="combobox-chip-remove"
+          id={`${id}-remove`}
+          aria-label={t("Remove")}
+          aria-labelledby={`${id}-remove ${id}`}
         >
           <XIcon className="pointer-events-none" />
         </ComboboxPrimitive.ChipRemove>

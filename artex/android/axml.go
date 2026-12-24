@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"strconv"
-	"strings"
 	"unicode/utf16"
 )
 
@@ -16,8 +15,6 @@ import (
 const (
 	resChunkStringPool  = 0x0001
 	resChunkXML         = 0x0003
-	resChunkStartNS     = 0x0100
-	resChunkEndNS       = 0x0101
 	resChunkStartElem   = 0x0102
 	resChunkEndElem     = 0x0103
 	resChunkCDATA       = 0x0104
@@ -441,17 +438,4 @@ func walkXML(n *xmlNode, fn func(*xmlNode)) {
 	for _, k := range n.Kids {
 		walkXML(k, fn)
 	}
-}
-
-// findChild returns the first direct child whose tag matches, case-insensitively.
-func findChild(n *xmlNode, tag string) *xmlNode {
-	if n == nil {
-		return nil
-	}
-	for _, k := range n.Kids {
-		if strings.EqualFold(k.Tag, tag) {
-			return k
-		}
-	}
-	return nil
 }

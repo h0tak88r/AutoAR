@@ -87,11 +87,16 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 404, "task not found")
 			return
 		}
+		id = t.ID // Pin the resolved task even when the request used "active".
 		if !s.engine.beginTaskOperation(id) {
 			writeErr(w, http.StatusConflict, "Task is being deleted; cannot upload attachments")
 			return
 		}
 		defer s.engine.decInflight(id)
+		if current, _ := s.m.Task(id); current != t {
+			writeErr(w, http.StatusNotFound, "task not found")
+			return
+		}
 		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
 		base = agent.EnsureRunDir(s.m.dir, taskID, 0)
 	} else if sub == "sessions" {
@@ -150,6 +155,9 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		abs := filepath.Join(base, "uploads", finalName)
 		out = append(out, chatAttachment{Name: finalName, Path: "uploads/" + finalName, Size: hdr.Size, Abs: abs})
+	}
+	if taskScoped && len(out) > 0 {
+		s.clearPausedSandboxSeen(id)
 	}
 	writeJSON(w, 200, map[string]any{"attachments": out})
 }

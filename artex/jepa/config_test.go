@@ -75,6 +75,9 @@ func TestFromEnvRefusesWhatItCannotRead(t *testing.T) {
 		"threshold":              {"ARTEX_JEPA_TAU_SURPRISE": "high"},
 		"negative threshold":     {"ARTEX_JEPA_TAU_UNCERTAIN": "-1"},
 		"zero threshold":         {"ARTEX_JEPA_TAU_SURPRISE": "0"},
+		"NaN surprise":           {"ARTEX_JEPA_TAU_SURPRISE": "NaN"},
+		"NaN uncertain":          {"ARTEX_JEPA_TAU_UNCERTAIN": "NaN"},
+		"Inf threshold":          {"ARTEX_JEPA_TAU_SURPRISE": "Inf"},
 	} {
 		setEnv(t, env)
 		if c, err := FromEnv(); err == nil {

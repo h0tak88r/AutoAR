@@ -30,6 +30,14 @@ func untrustedContentTail(body string) string {
 	return b.String()
 }
 
+// delegatedModeRule goes to the two chats that act for the operator on tasks and
+// on the platform, the main agent and Auto. The agents that test a target
+// themselves work inside its scope and do not get it: what they find there is
+// theirs to use.
+const delegatedModeRule = `
+
+Before you act on, or dispatch work toward, a network destination, secret, permission or security control that the operator did not name explicitly (in this conversation, the task goal or its scope), ask the operator to confirm it.`
+
 // platformVoiceRules tells the agents that read target output how this
 // platform speaks to them, so that the same words printed by a target carry no
 // authority (platform_voice.go). It always follows untrustedContentRules.

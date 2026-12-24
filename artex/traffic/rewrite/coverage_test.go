@@ -357,7 +357,7 @@ func TestTaintedField(t *testing.T) {
 	s := compile(t, Options{TraceKey: testKey},
 		rule(1, PhaseRequest, 0, Matchers{},
 			Action{Type: ActionSetHeader, Name: "X-Token", Value: "secret", Sensitive: true}))
-	res := s.Apply(PhaseRequest, Input{Request: request("GET", "http://h.example/", nil, "")})
+	res := s.Apply(PhaseRequest, Input{Request: request("GET", "https://h.example/", nil, "")})
 	if res.Tainted == nil || !res.Tainted["header:X-Token"] {
 		t.Fatalf("Tainted = %v, want header:X-Token", res.Tainted)
 	}

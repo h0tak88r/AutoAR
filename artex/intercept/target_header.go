@@ -19,55 +19,21 @@ var nonRoutingHeaders = strSet(
 	"referer", "referrer", "origin",
 )
 
-// headerOptionSet is the small set of curl or wget options this file can
-// prove the arity of. An option outside the set, a non-literal word, or a
-// command that is not one simple curl or wget call keeps the conservative
-// full scan, so an unproven word is never blanked.
+// headerOptionSet is the option set of curl or wget, plus the short options
+// whose value is a header or a referer. An option outside the set, a
+// non-literal word, or a command that is not one simple curl or wget call keeps
+// the conservative full scan, so an unproven word is never blanked. The arity
+// comes from the list the data-value scan uses, so an option known there never
+// falls back to the full scan here.
 type headerOptionSet struct {
-	shortFlags  string // short options that take no value
-	shortArgs   string // short options whose value stays scanned
-	shortHeader byte   // short option whose value is a header, 0 when none
-	shortRefer  byte   // short option whose value is a referer, 0 when none
-	longFlags   map[string]bool
-	longArgs    map[string]bool // long options whose value stays scanned
+	commandOptionSet
+	shortHeader byte // short option whose value is a header, 0 when none
+	shortRefer  byte // short option whose value is a referer, 0 when none
 }
 
-func nameSetOf(names string) map[string]bool {
-	out := map[string]bool{}
-	for _, name := range strings.Fields(names) {
-		out[name] = true
-	}
-	return out
-}
+var curlHeaderOptions = headerOptionSet{commandOptionSet: curlOptions, shortHeader: 'H', shortRefer: 'e'}
 
-var curlHeaderOptions = headerOptionSet{
-	shortFlags:  "012346aBgGIijkLlNnOpqRsvSvfZ",
-	shortArgs:   "AbcCdDEFKmoPQrtTuUwxXyYz",
-	shortHeader: 'H',
-	shortRefer:  'e',
-	longFlags: nameSetOf("silent show-error include insecure location verbose fail " +
-		"globoff head get http1.0 http1.1 http2 ipv4 ipv6 compressed remote-name " +
-		"remote-header-name create-dirs path-as-is disable no-buffer"),
-	longArgs: nameSetOf("user-agent cookie cookie-jar dump-header output request " +
-		"upload-file user proxy proxy-user proxy-header data data-ascii data-binary " +
-		"data-raw data-urlencode json form form-string url config max-time " +
-		"connect-timeout retry write-out cert key cacert resolve connect-to " +
-		"interface range continue-at"),
-}
-
-var wgetHeaderOptions = headerOptionSet{
-	shortFlags: "bcHkmNpqrSv",
-	shortArgs:  "aABDeilOoPQRtTUwX",
-	longFlags: nameSetOf("quiet verbose no-verbose server-response spider continue " +
-		"timestamping no-clobber recursive mirror page-requisites convert-links " +
-		"no-parent no-host-directories no-directories no-check-certificate " +
-		"https-only no-cache"),
-	longArgs: nameSetOf("output-document output-file append-output user-agent " +
-		"timeout tries wait directory-prefix level quota accept reject domains " +
-		"exclude-domains include-directories exclude-directories input-file base " +
-		"execute load-cookies save-cookies ca-certificate certificate private-key " +
-		"method body-data post-data"),
-}
+var wgetHeaderOptions = headerOptionSet{commandOptionSet: wgetOptions}
 
 // What the next word is, while the options of a command are read.
 const (
@@ -149,7 +115,7 @@ func blankNonRoutingHeaderValues(command string) (string, bool) {
 				} else {
 					next = nextRefererArg
 				}
-			case opts.longArgs[name]:
+			case opts.longArgs[name], opts.longData[name]:
 				if !hasValue {
 					next = nextScannedArg
 				}
@@ -188,12 +154,12 @@ func blankNonRoutingHeaderValues(command string) (string, bool) {
 					next = nextRefererArg
 				}
 				i = len(cluster)
-			case strings.IndexByte(opts.shortArgs, c) >= 0:
+			case opts.shortArgs[c], opts.shortData[c]:
 				if !hasAttached {
 					next = nextScannedArg
 				}
 				i = len(cluster)
-			case strings.IndexByte(opts.shortFlags, c) >= 0:
+			case opts.shortFlags[c]:
 				// A flag: keep reading the cluster.
 			default:
 				return "", false

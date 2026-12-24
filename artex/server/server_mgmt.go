@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
+	"gopkg.in/yaml.v3"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -1410,11 +1412,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	// mcps: MCP servers this skill unlocks on load (skill-gated deferred tools).
 	if mcps := cleanStrs(body.MCPs); len(mcps) > 0 {
-		quoted := make([]string, len(mcps))
-		for i, m := range mcps {
-			quoted[i] = yamlScalar(m)
-		}
-		fmt.Fprintf(&sb, "mcps: %s\n", strings.Join(quoted, ", "))
+		fmt.Fprintf(&sb, "mcps: %s\n", yamlNameList(mcps))
 	}
 	sb.WriteString("---\n")
 	if strings.TrimSpace(body.Instructions) != "" {
@@ -1444,8 +1442,7 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 // fsUpdateSkillMeta rewrites the SKILL.md frontmatter fields that are safe to
 // change without touching the instruction body: mcps, license, compatibility,
 // description. Only fields present in the request body are updated; omitted
-// fields are left as-is (the whole frontmatter is reconstructed from the
-// parsed values, so the write is a clean replace, not a line-patch).
+// fields are left as-is, byte for byte.
 func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validSkillName(name) {
@@ -1493,13 +1490,33 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 }
 
 // yamlScalar renders one frontmatter scalar so the emitted YAML is valid by
-// construction: plain-safe tokens stay bare, everything else is single-quoted
+// construction: tokens that read back as written stay bare, everything else is single-quoted
 // with internal quotes doubled (YAML single-quote escaping).
 func yamlScalar(s string) string {
 	if s != "" && !strings.ContainsAny(s, ":#{}[]&*!|>'\"%@`,\n") && !strings.HasPrefix(s, " ") && !strings.HasSuffix(s, " ") {
-		return s
+		var m map[string]any // "- x" would start a list, and "null" is no text
+		if yaml.Unmarshal([]byte("k: "+s), &m) == nil && m["k"] == s {
+			return s
+		}
+	}
+	if strings.ContainsAny(s, "\r\n\u0085\u2028\u2029") { // single quotes would fold the line breaks
+		b, _ := json.Marshal(s) // a JSON string is a double-quoted YAML scalar
+		return strings.ReplaceAll(string(b), "\u0085", `\u0085`)
 	}
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// yamlNameList renders names as a comma-separated scalar, or as a YAML list when
+// a name needs quotes: the skill loader reads both, and keeps list items as written.
+func yamlNameList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = yamlScalar(n)
+	}
+	if slices.Equal(quoted, names) {
+		return strings.Join(names, ", ")
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
 }
 
 // verifySkillFile re-loads a written SKILL.md with the real skill parser and
@@ -1516,7 +1533,7 @@ func verifySkillFile(skillPath, wantName string, wantMCPs []string) error {
 		if s.Name != wantName {
 			return fmt.Errorf("parsed name %q != written %q (frontmatter did not parse; the name fell back to the directory)", s.Name, wantName)
 		}
-		if len(wantMCPs) > 0 && len(s.MCPs) != len(wantMCPs) {
+		if len(wantMCPs) > 0 && !slices.Equal(s.MCPs, wantMCPs) {
 			return fmt.Errorf("parsed mcps %v != written %v", s.MCPs, wantMCPs)
 		}
 		return nil
@@ -1540,17 +1557,45 @@ func warnBrokenSkills(dir string) {
 	}
 }
 
-// rewriteSkillFrontmatter parses the SKILL.md YAML frontmatter and replaces the
-// fields given as non-nil pointers. The instruction body (after the closing ---) is
-// preserved verbatim. Returns an error if the file has no recognisable frontmatter.
+// frontmatterKeys returns the top-level keys of the frontmatter lines by line
+// index, and the indentation they share. The YAML parser finds them, so a value
+// that continues on lines that look like keys is not split. In a header that is
+// not a valid block mapping every unindented "key:" line counts, so an update
+// can repair it.
+func frontmatterKeys(lines []string) (keys map[int]string, indent string) {
+	keys = map[int]string{}
+	// YAML also breaks lines at these runes, which would shift the numbers.
+	src := strings.NewReplacer("\r", "", "\u0085", " ", "\u2028", " ", "\u2029", " ").Replace(strings.Join(lines, "\n"))
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(src), &doc); err == nil && len(doc.Content) == 1 &&
+		doc.Content[0].Kind == yaml.MappingNode && doc.Content[0].Style&yaml.FlowStyle == 0 {
+		root := doc.Content[0].Content
+		for i := 0; i < len(root); i += 2 {
+			keys[root[i].Line-1] = root[i].Value
+		}
+		return keys, strings.Repeat(" ", root[0].Column-1)
+	}
+	for i, l := range lines {
+		if key, _, ok := strings.Cut(l, ":"); ok && !strings.ContainsAny(l[:1], " \t#") && !strings.HasPrefix(l, "- ") {
+			keys[i] = strings.TrimSpace(key)
+		}
+	}
+	return keys, ""
+}
+
+// rewriteSkillFrontmatter replaces the SKILL.md frontmatter fields given as
+// non-nil pointers. Every other line, including the instruction body after the
+// closing ---, is preserved verbatim. Returns an error if the file has no
+// recognisable frontmatter, or has valid YAML that a line edit would damage.
 func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, license, compatibility *string) ([]byte, error) {
 	lines := strings.Split(string(content), "\n")
 	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
 		return nil, fmt.Errorf("SKILL.md has no YAML frontmatter")
 	}
+	// Close where the skill loader does: an indented --- is block scalar content.
 	fmEnd := -1
 	for i := 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "---" {
+		if strings.HasPrefix(lines[i], "---") {
 			fmEnd = i
 			break
 		}
@@ -1558,67 +1603,106 @@ func rewriteSkillFrontmatter(content []byte, mcps *[]string, description, licens
 	if fmEnd < 0 {
 		return nil, fmt.Errorf("SKILL.md frontmatter is not closed")
 	}
-	// Collect existing key → value from frontmatter (preserve unknown keys)
-	type kv struct{ k, v string }
-	var pairs []kv
-	for _, l := range lines[1:fmEnd] {
-		if before, after, ok := strings.Cut(l, ":"); ok {
-			pairs = append(pairs, kv{strings.TrimSpace(before), strings.TrimSpace(after)})
-		} else if strings.TrimSpace(l) != "" {
-			pairs = append(pairs, kv{"", l}) // preserve non-key lines verbatim
+	// Group the lines into entries: the line of a top-level key plus everything
+	// up to the next one (block scalars, nested maps and lists, comments).
+	type entry struct {
+		key   string
+		lines []string
+	}
+	keys, indent := frontmatterKeys(lines[1:fmEnd])
+	var entries []entry
+	for i, l := range lines[1:fmEnd] {
+		if key, ok := keys[i]; ok {
+			entries = append(entries, entry{key: key})
+		} else if len(entries) == 0 {
+			entries = append(entries, entry{})
 		}
+		last := &entries[len(entries)-1]
+		last.lines = append(last.lines, l)
+	}
+	eol := ""
+	if strings.HasSuffix(lines[0], "\r") {
+		eol = "\r"
+	}
+	// want is what the edited header must parse to.
+	var want map[any]any
+	valid := yaml.Unmarshal([]byte(strings.Join(lines[1:fmEnd], "\n")), &want) == nil && want != nil
+	expect := func(key, val string) {
+		if valid {
+			delete(want, key)
+			_ = yaml.Unmarshal([]byte(key+": "+val), &want)
+		}
+	}
+	// trailing returns the blank and top-level comment lines that close an entry.
+	// They introduce what follows, so replacing the entry keeps them. A quoted
+	// value can also end on a line that starts with #: without it, the entry no
+	// longer parses, and nothing is kept.
+	trailing := func(ls []string) []string {
+		i, comment := len(ls), false
+		for i > 1 && (strings.TrimSpace(ls[i-1]) == "" || strings.HasPrefix(ls[i-1], "#") || strings.HasPrefix(ls[i-1], indent+"#")) {
+			i--
+			comment = comment || strings.TrimSpace(ls[i]) != ""
+		}
+		if comment {
+			var n yaml.Node
+			err := yaml.Unmarshal([]byte(strings.Join(ls[:i], "\n")), &n)
+			if err != nil && !strings.Contains(err.Error(), "unknown anchor") {
+				return nil
+			}
+		}
+		return ls[i:]
+	}
+	add := func(key, val string) {
+		entries = append(entries, entry{key, []string{indent + key + ": " + val + eol}})
 	}
 	// Apply updates (nil pointer = no change)
 	applyStr := func(key string, val *string) {
 		if val == nil {
 			return
 		}
-		for i, p := range pairs {
-			if p.k == key {
-				pairs[i].v = yamlScalar(strings.TrimSpace(*val))
+		v := yamlScalar(strings.TrimSpace(*val))
+		expect(key, v)
+		for i, e := range entries {
+			if e.key == key {
+				entries[i].lines = append([]string{indent + key + ": " + v + eol}, trailing(e.lines)...)
 				return
 			}
 		}
-		pairs = append(pairs, kv{key, yamlScalar(strings.TrimSpace(*val))})
+		add(key, v)
 	}
 	applyStr("description", description)
 	applyStr("license", license)
 	applyStr("compatibility", compatibility)
 	if mcps != nil {
-		cleaned := cleanStrs(*mcps)
-		// Remove existing mcps line
-		filtered := pairs[:0]
-		for _, p := range pairs {
-			if p.k != "mcps" {
-				filtered = append(filtered, p)
+		// Remove the existing mcps entry
+		delete(want, "mcps")
+		for i, e := range entries {
+			if e.key == "mcps" {
+				entries[i] = entry{lines: trailing(e.lines)}
 			}
 		}
-		pairs = filtered
-		if len(cleaned) > 0 {
-			quoted := make([]string, len(cleaned))
-			for i, m := range cleaned {
-				quoted[i] = yamlScalar(m)
-			}
-			pairs = append(pairs, kv{"mcps", strings.Join(quoted, ", ")})
+		if cleaned := cleanStrs(*mcps); len(cleaned) > 0 {
+			v := yamlNameList(cleaned)
+			expect("mcps", v)
+			add("mcps", v)
 		}
 	}
-	// Reconstruct
-	var sb strings.Builder
-	sb.WriteString("---\n")
-	for _, p := range pairs {
-		if p.k == "" {
-			sb.WriteString(p.v)
-		} else {
-			fmt.Fprintf(&sb, "%s: %s", p.k, p.v)
+	// Reconstruct: opening line, entries, then the closing line and body
+	out := []string{lines[0]}
+	for _, e := range entries {
+		out = append(out, e.lines...)
+	}
+	// Some valid layouts cannot be edited line by line: a {...} header, "? key"
+	// entries, a "..." marker, an anchor used by another field. Refuse them.
+	if valid {
+		got := map[any]any{}
+		// Compared as text, where a NaN equals itself.
+		if err := yaml.Unmarshal([]byte(strings.Join(out[1:], "\n")), &got); err != nil || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", want) {
+			return nil, fmt.Errorf("SKILL.md frontmatter has a layout that cannot be edited here; edit the file directly")
 		}
-		sb.WriteByte('\n')
 	}
-	sb.WriteString("---\n")
-	// Body (lines after closing ---)
-	if fmEnd+1 < len(lines) {
-		sb.WriteString(strings.Join(lines[fmEnd+1:], "\n"))
-	}
-	return []byte(sb.String()), nil
+	out = append(out, lines[fmEnd:]...)
+	return []byte(strings.Join(out, "\n")), nil
 }
 
 // zip-upload safety caps (defeat zip bombs / runaway archives).

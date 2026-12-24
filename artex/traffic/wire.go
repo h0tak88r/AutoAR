@@ -56,6 +56,9 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	if status == 0 {
 		status = rawResponseStatus(w.ResponseHead)
 	}
+	if g := t.logins.Load(); g != nil {
+		g.observe(g.wireAttempt(w), status)
+	}
 	contentType := rawContentType(w.ResponseHead)
 	reqHead := string(w.RequestHead)
 	respHead := string(w.ResponseHead)
@@ -165,6 +168,7 @@ VALUES(?,?,?,?,?,?,?)`,
 	}
 	if storedTaskID != "" {
 		if rq, rs, ok := wireObserverViews(u, method, reqHead, reqView, respHead, status, respView); ok {
+			t.observeHints(id, storedTaskID, "", rq, rs)
 			t.observeForIntent(id, storedTaskID, w.IntentID, rq, rs, nil, w.DurationMS, causalGen)
 		}
 	}

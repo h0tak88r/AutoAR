@@ -220,3 +220,16 @@ func (c *Client) Delete(ctx context.Context, taskID string) (DeleteResponse, err
 	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID), nil, &out)
 	return out, err
 }
+
+// DeleteIfCurrent removes only the sandbox observed in the runner inventory.
+func (c *Client) DeleteIfCurrent(ctx context.Context, taskID, generation string) (DeleteResponse, error) {
+	if err := ValidateTaskID(taskID); err != nil {
+		return DeleteResponse{}, err
+	}
+	if generation == "" {
+		return DeleteResponse{}, ErrBadRequest
+	}
+	var out DeleteResponse
+	err := c.doJSON(ctx, http.MethodDelete, "/v1/tasks/"+url.PathEscape(taskID)+"/idle?generation="+url.QueryEscape(generation), nil, &out)
+	return out, err
+}

@@ -63,6 +63,13 @@ func maskTokenCredentials(token string) string {
 				limit = 1 + next[0]
 			}
 		}
+		// The end cannot be found by looking for a host-like tail. "user:p@ss/word@host"
+		// (a password holding '/') and "user:pass@host/a@b" (a host, then a path holding
+		// '@') have the same shape, so any rule that stops at the first dotted or
+		// ported segment either leaks password text or drops a host and path. The mask
+		// therefore runs to the last '@': no password text survives it, and the cost is
+		// that a URL which carries a credential loses its host and path from the
+		// excerpt. A URL without a credential is not touched at all.
 		end := strings.LastIndexByte(body[:limit], '@')
 		userinfo, ok := "", false
 		if end >= 0 {
@@ -78,14 +85,8 @@ func maskTokenCredentials(token string) string {
 	return b.String()
 }
 
-// urlCredential returns what follows the credential of a URL token and whether
-// there was one (see maskURLUserinfo).
-func urlCredential(token string) (string, bool) {
-	return urlCredentialAt(token, lastCredentialAt(token), len(token))
-}
-
-// urlCredentialAt is urlCredential with the credential-end offset already known,
-// and with the scan bounded by limit: the '@' it was found at ends this URL's
+// urlCredentialAt returns what follows the credential of a URL token and whether
+// there was one, given the '@' that ends it and with the scan bounded by limit: the '@' it was found at ends this URL's
 // credential and the next scheme starts the next one. Bounding the bracket
 // search by the same limit keeps a token that never closes its bracket linear.
 func urlCredentialAt(token string, end, limit int) (string, bool) {
@@ -137,20 +138,6 @@ func urlCredentialAt(token string, end, limit int) (string, bool) {
 		return "", false
 	}
 	return token[end+1:], true
-}
-
-// lastCredentialAt returns the '@' that ends the credential: the last one in
-// the token.
-//
-// The end cannot be found by looking for a host-like tail. "user:p@ss/word@host"
-// (a password holding '/') and "user:pass@host/a@b" (a host, then a path holding
-// '@') have the same shape, so any rule that stops at the first dotted or
-// ported segment either leaks password text or drops a host and path. The mask
-// therefore runs to the last '@': no password text survives it, and the cost is
-// that a URL which carries a credential loses its host and path from the
-// excerpt. A URL without a credential is not touched at all.
-func lastCredentialAt(token string) int {
-	return strings.LastIndexByte(token, '@')
 }
 
 // isPortNumber reports whether s is a port and nothing else: digits up to the

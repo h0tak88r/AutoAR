@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"fmt"
 	"strings"
 	"unicode/utf8"
 )
@@ -245,4 +246,26 @@ func itoa(n int) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+// digestLine renders one digest entry, flattened to one line so a newline in
+// an untrusted title or asset cannot forge another entry.
+func digestLine(it Item, idx int, lim Limits) string {
+	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
+		return OneLine(fmt.Sprintf("%d. %s — %s", idx, withSeverity("%s · %s", it.Severity, it.Title()), a), 0)
+	}
+	return OneLine(fmt.Sprintf("%d. %s", idx, withSeverity("%s · %s", it.Severity, it.Title())), 0)
+}
+
+// digestTitle renders the digest title. The count shown first is the batch
+// total; when the message holds fewer items, it says how many follow.
+func digestTitle(m Message, items []Item, total int) string {
+	title := fmt.Sprintf("Vulnerability digest · %d total", total)
+	if extra := total - len(items); extra > 0 {
+		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", len(items), extra)
+	}
+	if m.WindowMinutes > 0 {
+		title = fmt.Sprintf("Last %d min · %s", m.WindowMinutes, title)
+	}
+	return title
 }

@@ -161,3 +161,94 @@ func TestTaskLLMSpendCostMicros(t *testing.T) {
 			gotTokens, gotTurns, gotCost, wantTokens, wantTurns, wantCost)
 	}
 }
+
+func TestTaskLLMSpendWithCacheFactor(t *testing.T) {
+	// Verify nil DB and empty taskID are safe no-ops without Postgres.
+	var nilDB *DB
+	if tok, turns, err := nilDB.TaskLLMSpendWithCacheFactor("t1", 0.1); err != nil || tok != 0 || turns != 0 {
+		t.Fatalf("nil DB TaskLLMSpendWithCacheFactor = (%d, %d, %v), want (0, 0, nil)", tok, turns, err)
+	}
+	if tok, turns, cost, err := nilDB.TaskLLMSpendWithCostAndCacheFactor("t1", 0.1); err != nil || tok != 0 || turns != 0 || cost != 0 {
+		t.Fatalf("nil DB TaskLLMSpendWithCostAndCacheFactor = (%d, %d, %d, %v), want (0, 0, 0, nil)", tok, turns, cost, err)
+	}
+
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	taskID := fmt.Sprintf("spend-cache-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, taskID)
+	})
+	rows := []LLMUsage{
+		// fresh 4000 + 0.1*16000 (1600) + 500 = 6100
+		{Worker: "worker", InputTokens: 20_000, CacheRead: 16_000, OutputTokens: 500},
+		// cold cache: 10000 + 0 + 200 = 10200
+		{Worker: "planner", InputTokens: 10_000, CacheRead: 0, OutputTokens: 200},
+		// inconsistent gateway (cache_read > input): clamped -> 0 + 0.1*10000 (1000) + 500 = 1500
+		{Worker: "judge", InputTokens: 10_000, CacheRead: 15_000, OutputTokens: 500},
+		// per-call rounding: 0.1*1005 = 100.5 -> 101
+		{Worker: "compactor", InputTokens: 1_005, CacheRead: 1_005, OutputTokens: 0},
+		// chat excluded
+		{Worker: "chat", InputTokens: 50_000, CacheRead: 0, OutputTokens: 1_000},
+	}
+	for _, r := range rows {
+		r.TaskID, r.Model, r.Status = taskID, "m", "ok"
+		if err := d.InsertLLMUsage(&r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tok, turns, err := d.TaskLLMSpendWithCacheFactor(taskID, 0.1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok != 17_901 || turns != 4 {
+		t.Fatalf("TaskLLMSpendWithCacheFactor(0.1) = (%d, %d), want (17901, 4)", tok, turns)
+	}
+	tokCost, turnsCost, _, err := d.TaskLLMSpendWithCostAndCacheFactor(taskID, 0.1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tokCost != 17_901 || turnsCost != 4 {
+		t.Fatalf("TaskLLMSpendWithCostAndCacheFactor(0.1) = (%d, %d), want (17901, 4)", tokCost, turnsCost)
+	}
+
+	// Factor 0.145 with 100 input and 100 cache_read -> exact decimal 14.5 -> 15.
+	halfTaskID := fmt.Sprintf("spend-cache-half-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, halfTaskID)
+	})
+	if err := d.InsertLLMUsage(&LLMUsage{
+		TaskID: halfTaskID, Worker: "worker", Model: "m", Status: "ok",
+		InputTokens: 100, CacheRead: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, turns, err := d.TaskLLMSpendWithCacheFactor(halfTaskID, 0.145); err != nil || tok != 15 || turns != 1 {
+		t.Fatalf("TaskLLMSpendWithCacheFactor(0.145) = (%d, %d, %v), want (15, 1, nil)", tok, turns, err)
+	}
+	if tok, turns, _, err := d.TaskLLMSpendWithCostAndCacheFactor(halfTaskID, 0.145); err != nil || tok != 15 || turns != 1 {
+		t.Fatalf("TaskLLMSpendWithCostAndCacheFactor(0.145) = (%d, %d, %v), want (15, 1, nil)", tok, turns, err)
+	}
+
+	// Default 1.0 factor clamps negative input/output separately before summing.
+	clampTaskID := fmt.Sprintf("spend-clamp-%d", time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, clampTaskID)
+	})
+	if err := d.InsertLLMUsage(&LLMUsage{
+		TaskID: clampTaskID, Worker: "worker", Model: "m", Status: "ok",
+		InputTokens: -50, OutputTokens: 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, turns, err := d.TaskLLMSpend(clampTaskID); err != nil || tok != 20 || turns != 1 {
+		t.Fatalf("TaskLLMSpend clamped = (%d, %d, %v), want (20, 1, nil)", tok, turns, err)
+	}
+	if tok, turns, _, err := d.TaskLLMSpendWithCost(clampTaskID); err != nil || tok != 20 || turns != 1 {
+		t.Fatalf("TaskLLMSpendWithCost clamped = (%d, %d, %v), want (20, 1, nil)", tok, turns, err)
+	}
+}

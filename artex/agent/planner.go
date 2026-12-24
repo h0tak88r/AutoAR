@@ -444,13 +444,6 @@ func intentSummary(ts *db.ExplorationStore, id int64) string {
 	return "?"
 }
 
-// workerOutput returns the finished worker's conclusion for an intent — the last
-// 'result' (else 'text') activity's full detail, truncated. Same source get_worker_output uses.
-func workerOutput(ts *db.ExplorationStore, id int64) string {
-	out, _ := workerOutputAndDebrief(ts, id)
-	return out
-}
-
 // workerOutputAndDebrief returns the worker conclusion and formatted debrief
 // from one selected result activity, so both always describe the same result.
 func workerOutputAndDebrief(ts *db.ExplorationStore, id int64) (string, string) {
@@ -548,6 +541,9 @@ type triggerLookup struct {
 	// blindspots renders the scoped-observation blind spots that remain untested.
 	// Nil in tests that do not care about it.
 	blindspots func(dataEnvelope) string
+	// nodes attaches the full nodes the triggers point at. Nil in tests that do
+	// not care about it.
+	nodes func([]TriggerEvent, dataEnvelope) string
 }
 
 func storeTriggerLookup(ts *db.ExplorationStore) triggerLookup {
@@ -558,6 +554,7 @@ func storeTriggerLookup(ts *db.ExplorationStore) triggerLookup {
 		factIDs:                func(id int64) string { return factIDsYielded(ts, id) },
 		factOnly:               func(env dataEnvelope) string { return factOnlyBlock(ts, env) },
 		blindspots:             func(env dataEnvelope) string { return observationBlindspotBlock(ts, env) },
+		nodes:                  func(evs []TriggerEvent, env dataEnvelope) string { return triggerNodesBlock(ts, evs, env) },
 	}
 }
 
@@ -617,7 +614,51 @@ func plannerSituationalWithMode(evs []TriggerEvent, look triggerLookup, data map
 	if look.blindspots != nil {
 		blindspots = look.blindspots(env)
 	}
-	return env.intro() + renderTriggers(evs, env, look) + renderGraphOverviewWithMode(data, env, compact) + blindspots + block
+	nodes := ""
+	if look.nodes != nil {
+		nodes = look.nodes(evs, env)
+	}
+	return env.intro() + renderTriggers(evs, env, look) + nodes + renderGraphOverviewWithMode(data, env, compact) + blindspots + block
+}
+
+// plannerDefaultTools is defaultTools with the confined Grep description
+// exposed to the planner. The planner's file tools are rooted in the task's
+// main directory, not the task root or worker intent directories.
+func plannerDefaultTools(base string) []actool.CoreTool {
+	tools := defaultTools(base)
+	for _, tool := range tools {
+		if file, ok := tool.(*confinedFileTool); ok && file.Name() == "Grep" {
+			file.CoreTool = DecorateTool(file.CoreTool, confinedGrepDescription, nil)
+		}
+	}
+	return tools
+}
+
+// plannerSearchNotice adds the code-owned path guidance the editable planner
+// template may omit. It is conditional on the resolved tool list so disabling
+// Grep through the catalog does not advertise an unavailable tool.
+func plannerSearchNotice(body string, tools []actool.CoreTool) string {
+	if !hasResolvedTool(tools, "Grep") {
+		return ""
+	}
+	const scope = "Grep reaches only the current working directory (the task's main directory)"
+	var readers []string
+	for _, name := range []string{"get_worker_output", "get_worker_trace", "node_detail"} {
+		if hasResolvedTool(tools, name) {
+			readers = append(readers, name)
+		}
+	}
+	var history, shell string
+	if len(readers) > 0 {
+		history = "Available tools for worker results include " + strings.Join(readers, ", ") + "."
+	}
+	if hasResolvedTool(tools, "Bash") {
+		shell = "Prefer the confined Grep tool over Bash grep/rg. Before workers start, restrict Bash to limited initial probes. Do not use Bash after workers start."
+	}
+	return missingSearchHints(body,
+		searchHint{scope, scope + "."},
+		searchHint{text: `Use relative paths or "." here. The task root, worker intent directories and spill files stored outside this directory are out of scope.`},
+		searchHint{text: shell}, searchHint{text: history})
 }
 
 // plannerDefaultTmpl is the built-in EDITABLE body (section [A]) of the planner
@@ -784,6 +825,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		tsx.SetAssetStore(as, as.Companies())
 	}
 	tsx.SetTaskID(taskID)
+	tsx.SetProxy(p.proxyAddr, p.proxyCACert)
 	tsx.SetStatefulGuard(intercept.StatefulGuardFromContext(ctx))
 	tsx.SetCoverageEnabled(coverageOn(as, taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
@@ -793,7 +835,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	}
 	// Domain tools + the basic default tool set (Read/Write/Edit/MultiEdit/LS/Glob/Grep/Bash).
 	// When the asset-coverage feature is off, drop add_task_scope/list_untested_assets (not in the prompt).
-	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), defaultTools(p.workDir)...)
+	base := append(tsx.DropCoverageTools(tsx.PlannerTools()), plannerDefaultTools(p.workDir)...)
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts)})
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, plannerToolQuery(goal, triggers)), "planner", base)
 	defer cleanup()
@@ -841,6 +883,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
+	sysBody += plannerSearchNotice(sysBody, tools)
 	constraints := ""
 	if p.wantConstraints() {
 		constraints = constraintBlock(ts)
@@ -867,24 +910,12 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		DeferredTools:   def.Deferred,
 		UnlockSet:       def.Unlock,
 		PermissionMode:  permission.ModeBypass,
-		// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
-		// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
-		EnableWebSearch:       p.webSearch.Enabled,
-		WebSearchBackend:      p.webSearch.Backend,
-		BraveSearchAPIKey:     p.webSearch.BraveKey,
-		TavilySearchAPIKey:    p.webSearch.TavilyKey,
-		KeenableSearchAPIKey:  p.webSearch.KeenableKey,
-		KeenableSearchTitle:   KeenableSearchTitle,
-		DeepSeekSearchBaseURL: p.webSearch.DeepSeekBaseURL,
-		DeepSeekSearchAPIKey:  p.webSearch.DeepSeekAPIKey,
-		DeepSeekSearchModel:   p.webSearch.DeepSeekModel,
-		WebSearchProxy:        p.webSearch.Proxy,
-		BashEnv:               append(append(proxyEnvForTask(p.proxyAddr, p.proxyCACert, taskID), networkEnv(ctx)...), taskEnv(taskID)), // Bash subcommands go through the proxy + trust its CA by default
-		WorkingDir:            taskDir,                                                                                                  // the main run directory <workDir>/tasks/<taskID>/main
-		ToolOutputDir:         TaskToolOutputDir(p.workDir, taskID, taskDir),
-		MaxTurns:              p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
-		MaxDuration:           maxDur,         // 0=unlimited; with a deadline = time remaining until it
-		Compaction:            compactionConfig(p.compactionWindow()),
+		BashEnv:         append(append(proxyEnvForTask(p.proxyAddr, p.proxyCACert, taskID), networkEnv(ctx)...), taskEnv(taskID)), // Bash subcommands go through the proxy + trust its CA by default
+		WorkingDir:      taskDir,                                                                                                  // the main run directory <workDir>/tasks/<taskID>/main
+		ToolOutputDir:   TaskToolOutputDir(p.workDir, taskID, taskDir),
+		MaxTurns:        p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
+		MaxDuration:     maxDur,         // 0=unlimited; with a deadline = time remaining until it
+		Compaction:      compactionConfig(p.compactionWindow()),
 		// Planning todos shared across wake-ups: keep the serial chain across rounds (the session is new; the store isn't).
 		Todos: p.todoFor(ts.ID()),
 		// Hitting [this round's] turn budget → the SDK runs wrap-up: land what this round
@@ -899,6 +930,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 		// On by default; ARTEX_UNTRUSTED_BOUNDARY=0 opts out: nonce-frame tool output as untrusted data.
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	p.webSearch.applyTo(&opts)
 	if hooks != nil { // typed-nil guard: only set when concrete (avoids harness panic)
 		opts.Hooks = hooks
 	}
@@ -914,6 +946,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	// Experimental: when on, noa takes over context compression (archives persist under <workDir>/noa/<SessionID>).
 	noaSession := fmt.Sprintf("exp%d-planner", ts.ID())
 	enableNoa(&opts, p.noaEnabledFn, p.workDir, noaSession, noaWarn(noaSession))
+	proof := endOnTerminalProof(&opts, func() bool { return tsx.GoalMet })
 	// The situation (just-finished intents + the full graph) is now spliced into this
 	// round's user input (see input below). The user message also carries the
 	// instruction + cross-wake todos (todos are the model's own planning scratchpad,
@@ -949,6 +982,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 				}
 				toolErrors = append(toolErrors, r.Tool+": "+detail)
 			}
+			r = proof.describe(r, tsx)
 			if emit != nil {
 				r.Worker = "planner" // planner activity has no intent_id (it generates them)
 				emit(r)

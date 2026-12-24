@@ -123,6 +123,24 @@ func (g *NetworkGuard) checkWire(ctx context.Context, tool string, raw json.RawM
 	return json.Marshal(call)
 }
 
+// askGuard asks for one request that AuthMatrix or a probe tool is about to send, and puts
+// the headers on it that Send adds. An answer with an Error means: send nothing.
+func (s *authMatrixSender) askGuard(req *wire.RawHTTPRequest) authMatrixAnswer {
+	g := networkGuard.Load()
+	if g == nil {
+		return authMatrixAnswer{}
+	}
+	in := &rawHTTPInput{Method: req.Method, URL: req.URL, Headers: req.Headers, Body: string(req.Body)}
+	if err := g.askWire(s.ctx, wireAsk{in: in, times: 1}, "", 1); err != nil {
+		if s.ctx.Err() != nil {
+			s.stopped = "time_or_cancel"
+		}
+		return authMatrixAnswer{Error: "refused_by_guard"}
+	}
+	req.Headers = in.Headers
+	return authMatrixAnswer{}
+}
+
 func (g *NetworkGuard) askWire(ctx context.Context, a wireAsk, origin string, total int) error {
 	req := a.in.toRequest()
 	if strings.TrimSpace(req.URL) == "" {

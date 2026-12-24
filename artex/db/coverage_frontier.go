@@ -604,10 +604,10 @@ func (s *AssetStore) seedFrontierCells(taskID int64, surfaces []frontierSurface,
 	if len(generic) > 0 {
 		n, c, err := s.SeedCoverageFrontier(taskID, surfaces, generic, "")
 		if err != nil {
-			return totalAdded, capped, err
+			return 0, false, err
 		}
-		totalAdded += n
-		capped = capped || c
+		totalAdded = n
+		capped = c
 	}
 	if len(actorScoped) > 0 && !capped {
 		for _, actor := range s.taskFrontierActors(taskID) {
@@ -651,35 +651,36 @@ func (s *AssetStore) RefreshFrontierFromTaskAssets(taskID int64) (int, bool, err
 	if s == nil || s.db == nil || taskID <= 0 {
 		return 0, false, nil
 	}
+	riskAreas, err := s.frontierRiskAreas(taskID)
+	if err != nil || len(riskAreas) == 0 {
+		return 0, false, err
+	}
+	return s.seedFrontierTargets(taskID, riskAreas, "")
+}
+
+func (s *AssetStore) frontierRiskAreas(taskID int64) ([]string, error) {
 	riskAreas, profile, active, err := s.effectiveCoverageRiskAreas(taskID)
 	if err != nil || !active {
-		return 0, false, err
+		return nil, err
 	}
 	if profile == "android_apk" {
 		riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
 	}
-	if len(riskAreas) == 0 {
-		return 0, false, nil
-	}
+	return riskAreas, nil
+}
+
+func (s *AssetStore) seedFrontierTargets(taskID int64, riskAreas []string, filter string, args ...any) (int, bool, error) {
 	var expID int64
 	if err := s.db.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
 		return 0, false, err
 	}
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
-SELECT id, label FROM target WHERE label <> '' ORDER BY id`, taskID, expID)
-	if err != nil {
-		return 0, false, err
-	}
-	defer rows.Close()
-	var surfaces []frontierSurface
-	for rows.Next() {
+	surfaces, err := queryList(s.db, func(rows *sql.Rows) (frontierSurface, error) {
 		var sf frontierSurface
-		if err := rows.Scan(&sf.AssetID, &sf.Surface); err != nil {
-			return 0, false, err
-		}
-		surfaces = append(surfaces, sf)
-	}
-	if err := rows.Err(); err != nil {
+		err := rows.Scan(&sf.AssetID, &sf.Surface)
+		return sf, err
+	}, `WITH `+covTargetCTE+`
+SELECT id, label FROM target WHERE label <> '' `+filter+` ORDER BY id`, append([]any{taskID, expID}, args...)...)
+	if err != nil {
 		return 0, false, err
 	}
 	return s.seedFrontierMatrix(taskID, surfaces, riskAreas)
@@ -692,15 +693,9 @@ func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []
 	if s == nil || s.db == nil || taskID <= 0 || len(assetIDs) == 0 {
 		return 0, false, nil
 	}
-	riskAreas, profile, active, err := s.effectiveCoverageRiskAreas(taskID)
-	if err != nil || !active {
+	riskAreas, err := s.frontierRiskAreas(taskID)
+	if err != nil || len(riskAreas) == 0 {
 		return 0, false, err
-	}
-	if profile == "android_apk" {
-		riskAreas = withoutAndroidOnlyRiskAreas(riskAreas)
-	}
-	if len(riskAreas) == 0 {
-		return 0, false, nil
 	}
 	cleanIDs := make([]int64, 0, len(assetIDs))
 	seen := make(map[int64]struct{}, len(assetIDs))
@@ -717,28 +712,7 @@ func (s *AssetStore) SeedFrontierAssetsInDeclaredScope(taskID int64, assetIDs []
 	if len(cleanIDs) == 0 {
 		return 0, false, nil
 	}
-	var expID int64
-	if err := s.db.QueryRow(`SELECT COALESCE(exploration_id,0) FROM tasks WHERE id=$1`, taskID).Scan(&expID); err != nil {
-		return 0, false, err
-	}
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
-SELECT id, label FROM target WHERE id = ANY($3::bigint[]) AND label <> '' ORDER BY id`, taskID, expID, cleanIDs)
-	if err != nil {
-		return 0, false, err
-	}
-	defer rows.Close()
-	var surfaces []frontierSurface
-	for rows.Next() {
-		var sf frontierSurface
-		if err := rows.Scan(&sf.AssetID, &sf.Surface); err != nil {
-			return 0, false, err
-		}
-		surfaces = append(surfaces, sf)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, false, err
-	}
-	return s.seedFrontierMatrix(taskID, surfaces, riskAreas)
+	return s.seedFrontierTargets(taskID, riskAreas, `AND id = ANY($3::bigint[])`, cleanIDs)
 }
 
 // SeedFrontierSurfaces seeds explicit assets (for example newly discovered

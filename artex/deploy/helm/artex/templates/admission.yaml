@@ -16,7 +16,13 @@ IPv4-mapped prefixes: mapped addresses leave the pod as IPv4, where the
 {{- $worker := include "artex.image" (list . .Values.images.worker) }}
 {{- $proxy := include "artex.image" (list . .Values.images.egressProxy) }}
 {{- $ranges := include "artex.sandboxRanges" . | fromJson }}
+{{- /* A range inside a wider one of the list needs no validation of its own: a
+     block that passes the wider check passes the narrower one, and each check
+     costs CEL budget for every scope block. sandbox/never_chart_test.go holds
+     each of these to a wider range that stays. */}}
+{{- $covered := list "100.100.100.200/32" "169.254.169.254/32" "2002:6464:64c8::/48" "fd00:ec2::254/128" "fd00:ec2::23/128" "64:ff9b::6464:64c8/128" }}
 {{- $never := without $ranges.never "::ffff:0.0.0.0/96" }}
+{{- range $covered }}{{ $never = without $never . }}{{ end }}
 {{- $podName := "^artex-[wp]-[0-9a-f]{32}-[0-9a-f]{6}$" }}
 {{- /* deny("") of waitNetworkReady (sandbox/kube.go): the proxy's probe of
      the API server. */}}

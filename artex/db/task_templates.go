@@ -193,6 +193,12 @@ func taskTemplateUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// category_id is the only foreign key of task_templates.
+func taskTemplateCategoryViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
 // CreateTaskTemplate inserts one globally reusable preset.
 func (d *DB) CreateTaskTemplate(in TaskTemplateInput) (*TaskTemplate, error) {
 	in, nkey, err := normalizeTaskTemplateInput(in)
@@ -214,6 +220,9 @@ ON CONFLICT (nkey) DO NOTHING
 RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.CategoryID, rulesJSON, programJSON))
 	if err == sql.ErrNoRows {
 		return nil, ErrTaskTemplateNameConflict
+	}
+	if taskTemplateCategoryViolation(err) {
+		return nil, ErrTaskCategoryNotFound
 	}
 	if err != nil {
 		return nil, err
@@ -301,6 +310,9 @@ RETURNING `+taskTemplateCols,
 	}
 	if taskTemplateUniqueViolation(err) {
 		return nil, ErrTaskTemplateNameConflict
+	}
+	if taskTemplateCategoryViolation(err) {
+		return nil, ErrTaskCategoryNotFound
 	}
 	if err != nil {
 		return nil, err

@@ -44,7 +44,7 @@ func TestSandboxHTTPToolProxyRefusesTargetDNSError(t *testing.T) {
 	ctx := proxyDNSCtx(map[string][]string{"ok.allowed.example": {"203.0.113.10"}})
 
 	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://nxdomain.allowed.example/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
+	if !res.IsError || !strings.Contains(res.Flatten(), "TARGET_RESOLVE_FAILED") {
 		t.Fatalf("target with a failed lookup not refused: isError=%v text=%q", res.IsError, res.Flatten())
 	}
 	if n := proxyHits.Load(); n != 0 {

@@ -348,7 +348,7 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 		// style (d.Begin()/tx.QueryRow/tx.Exec) with no cancellation signal to
 		// pass; bolting on a ctx parameter would drag in server-side call sites
 		// and several tests, beyond the scope of this change.
-		if _, _, _, _, err := SetFindingStatusTx(context.Background(), tx, findingID, FindingFixed); err != nil {
+		if _, _, _, _, err := setFindingStatusTx(context.Background(), tx, findingID, FindingFixed, d.decoyTrafficChecker()); err != nil {
 			return err
 		}
 	}

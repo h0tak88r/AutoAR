@@ -441,7 +441,7 @@ func chunkExtPrefixError(rest []byte) error {
 				continue
 			}
 			state = afterTokenValue
-		case afterTokenValue:
+		case afterTokenValue, afterQuoted:
 			switch {
 			case c == ' ' || c == '\t':
 				trailingBWS = true
@@ -475,23 +475,6 @@ func chunkExtPrefixError(rest []byte) error {
 				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
 			default:
 				i++
-			}
-		case afterQuoted:
-			switch {
-			case c == ' ' || c == '\t':
-				trailingBWS = true
-				i++
-			case c == ';':
-				trailingBWS = false
-				state = wantName
-				i++
-			case c == '\r':
-				if trailingBWS {
-					return fmt.Errorf("%w: %q", errChunkExt, string(rest))
-				}
-				return prefixLineEnd(rest, i)
-			default:
-				return fmt.Errorf("%w: %q", errChunkExt, string(rest))
 			}
 		}
 	}

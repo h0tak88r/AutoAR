@@ -29,3 +29,16 @@ test("tokens roundtrip labels and removing one reference preserves its neighbors
   const next = value.slice(0, selected[0].start) + value.slice(selected[0].start + selected[0].token.length);
   assert.equal(selectedMentions(next)[0].token, second);
 });
+
+test("mention labels keep whole surrogate pairs at the 100-unit cutoff", () => {
+  const prefix = "a".repeat(98);
+  for (const [label, expected] of [
+    [`${prefix}🌿more`, `${prefix}🌿`],
+    [`${prefix}b🌿more`, `${prefix}b`],
+    [`${prefix}bc🌿more`, `${prefix}bc`],
+  ]) {
+    const token = mentionToken({ kind: "company", id: 42, label });
+    assert.equal(token, `@[company#42 ${expected}]`);
+    assert.equal(selectedMentions(token)[0].label, `company #42 · ${expected}`);
+  }
+});

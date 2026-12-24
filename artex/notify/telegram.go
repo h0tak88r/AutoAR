@@ -124,13 +124,13 @@ func telegramHTML(m Message) (string, int) {
 		// newline. Measuring the raw line let an escaped digest outgrow the
 		// budget, and TruncateHTML then cut items that were counted as sent.
 		kept := packItemCount(m.Items, telegramTextLimit, telegramReservedUnits, footer, utf16Size, func(it Item, idx int) string {
-			return "\n" + telegramEscape(telegramBatchLine(it, idx+1, lim))
+			return "\n" + telegramEscape(digestLine(it, idx+1, lim))
 		})
 		items := m.Items[:kept]
 		b.Reset()
-		b.WriteString("<b>" + telegramEscape(telegramBatchTitle(m, items, len(m.Items))) + "</b>")
+		b.WriteString("<b>" + telegramEscape(digestTitle(m, items, len(m.Items))) + "</b>")
 		for i, it := range items {
-			b.WriteString("\n" + telegramEscape(telegramBatchLine(it, i+1, lim)))
+			b.WriteString("\n" + telegramEscape(digestLine(it, i+1, lim)))
 		}
 		// The first item is sent even if it exceeds the packing budget.
 		return telegramFit(b.String(), footer), kept
@@ -188,35 +188,6 @@ func telegramFooter(url, label string) string {
 		return ""
 	}
 	return footer
-}
-
-// telegramBatchLine renders one entry of a digest (unescaped; the caller escapes
-// it uniformly). It is flattened to one line, so a newline in an untrusted
-// title or asset cannot forge another digest entry.
-func telegramBatchLine(it Item, idx int, lim Limits) string {
-	return OneLine(telegramBatchLineRaw(it, idx, lim), 0)
-}
-
-func telegramBatchLineRaw(it Item, idx int, lim Limits) string {
-	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
-		return fmt.Sprintf("%d. %s — %s", idx, withSeverity("%s · %s", it.Severity, it.Title()), a)
-	}
-	return fmt.Sprintf("%d. %s", idx, withSeverity("%s · %s", it.Severity, it.Title()))
-}
-
-// telegramBatchTitle renders the title line of a digest message. The count is
-// the number of items **actually included in this message**, not the batch
-// total — otherwise readers would take the number in the header for the whole
-// batch.
-func telegramBatchTitle(m Message, items []Item, total int) string {
-	title := fmt.Sprintf("Vulnerability digest · %d total", total)
-	if extra := total - len(items); extra > 0 {
-		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", len(items), extra)
-	}
-	if m.WindowMinutes > 0 {
-		title = fmt.Sprintf("Last %d min · %s", m.WindowMinutes, title)
-	}
-	return title
 }
 
 // telegramEscape escapes HTML text content.

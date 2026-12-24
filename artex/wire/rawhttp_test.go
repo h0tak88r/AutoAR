@@ -57,8 +57,7 @@ func TestDoRawHTTPPreservesWireBytesAndResponseHeaders(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		data, _ := io.ReadAll(conn)
+		data := readSent(conn)
 		received <- data
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Dup: a\r\nx-dup: b\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
 	}()
@@ -98,8 +97,8 @@ func TestDoRawHTTPPreservesWireBytesAndResponseHeaders(t *testing.T) {
 	}
 }
 
-// rawRaceServer accepts n plaintext connections, reads each complete request
-// (the client half-closes after its last byte), and writes a short 200 reply.
+// rawRaceServer accepts n plaintext connections, reads each complete request,
+// and writes a short 200 reply.
 func rawRaceServer(t *testing.T, n int) (string, <-chan []byte, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -117,8 +116,7 @@ func rawRaceServer(t *testing.T, n int) (string, <-chan []byte, func()) {
 				return
 			}
 			defer conn.Close()
-			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-			data, _ := io.ReadAll(conn)
+			data := readSent(conn)
 			got <- data
 			body := "ok"
 			_, _ = io.WriteString(conn, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Test: yes\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body))

@@ -212,13 +212,13 @@ func lineText(m Message) (string, int) {
 		// Lines are measured as written, so the digest cannot outgrow the budget
 		// and drop items that were counted as sent.
 		kept := packItemCount(m.Items, lineTextLimit, lineReservedRunes, footer, utf16Size, func(it Item, idx int) string {
-			return "\n" + lineBatchLine(it, idx+1, lim)
+			return "\n" + digestLine(it, idx+1, lim)
 		})
 		items := m.Items[:kept]
 		var b strings.Builder
-		b.WriteString(lineBatchTitle(m, items, len(m.Items)))
+		b.WriteString(digestTitle(m, items, len(m.Items)))
 		for i, it := range items {
-			b.WriteString("\n" + lineBatchLine(it, i+1, lim))
+			b.WriteString("\n" + digestLine(it, i+1, lim))
 			if i == 0 {
 				// The title and the first entry must survive a long footer link.
 				keep = utf16Size(b.String())
@@ -296,30 +296,4 @@ func truncateUTF16(s string, max int) string {
 		}
 	}
 	return s
-}
-
-// lineBatchLine renders one digest entry, flattened to one line so a newline in
-// an untrusted title or asset cannot forge another entry.
-func lineBatchLine(it Item, idx int, lim Limits) string {
-	return OneLine(lineBatchLineRaw(it, idx, lim), 0)
-}
-
-func lineBatchLineRaw(it Item, idx int, lim Limits) string {
-	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
-		return fmt.Sprintf("%d. %s — %s", idx, withSeverity("%s · %s", it.Severity, it.Title()), a)
-	}
-	return fmt.Sprintf("%d. %s", idx, withSeverity("%s · %s", it.Severity, it.Title()))
-}
-
-// lineBatchTitle renders the digest title. The count shown first is the batch
-// total; when the message holds fewer items, it says how many follow.
-func lineBatchTitle(m Message, items []Item, total int) string {
-	title := fmt.Sprintf("Vulnerability digest · %d total", total)
-	if extra := total - len(items); extra > 0 {
-		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", len(items), extra)
-	}
-	if m.WindowMinutes > 0 {
-		title = fmt.Sprintf("Last %d min · %s", m.WindowMinutes, title)
-	}
-	return title
 }

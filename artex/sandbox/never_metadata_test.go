@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/Autumn-27/artex/internal/managementnet"
@@ -19,7 +20,14 @@ func TestNeverListCoversEveryMetadataEndpoint(t *testing.T) {
 		}
 		never = append(never, p)
 	}
-	for _, addr := range managementnet.MetadataEndpoints() {
+	addrs := managementnet.MetadataEndpoints()
+	for _, p := range managementnet.MetadataPrefixes() {
+		addrs = append(addrs, p.Addr())
+		if !slices.Contains(never, p) {
+			t.Errorf("%s is not in the task proxy's never list", p)
+		}
+	}
+	for _, addr := range addrs {
 		covered := false
 		for _, p := range never {
 			if p.Contains(addr) {

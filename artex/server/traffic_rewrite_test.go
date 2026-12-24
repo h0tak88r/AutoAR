@@ -114,7 +114,7 @@ func listRewriteRules(t *testing.T, request func(bool, string, string, string) *
 // sentToTarget applies the request phase of the proxy's snapshot to a request:
 // what the stored rules would do, read from the snapshot itself.
 func sentToTarget(s *Server) rewrite.Request {
-	u, _ := url.Parse("http://api.example/v1")
+	u, _ := url.Parse("https://api.example/v1")
 	return s.m.traffic.RewriteRules().Apply(rewrite.PhaseRequest, rewrite.Input{Request: rewrite.Request{Method: "GET", URL: u, Header: http.Header{}}}).Request
 }
 

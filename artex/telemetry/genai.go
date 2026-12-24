@@ -20,13 +20,24 @@ const (
 	AttrCacheReadInputTokens  = "gen_ai.usage.cache_read.input_tokens"
 	AttrCacheWriteInputTokens = "gen_ai.usage.cache_write.input_tokens"
 	AttrOutputMessages        = "gen_ai.output.messages"
+	AttrToolName              = "gen_ai.tool.name"
+	AttrToolType              = "gen_ai.tool.type"
+	AttrToolCallID            = "gen_ai.tool.call.id"
+	AttrToolCallArguments     = "gen_ai.tool.call.arguments"
+	AttrToolCallResult        = "gen_ai.tool.call.result"
 	AttrErrorType             = "error.type"
+	AttrExceptionType         = "exception.type"
 
 	AttrTaskID     = "artex.task.id"
+	AttrIntentID   = "artex.intent.id"
 	AttrLLMProfile = "artex.llm.profile"
 
 	// OperationChat is gen_ai.operation.name for a chat completion.
 	OperationChat = "chat"
+	// OperationExecuteTool is gen_ai.operation.name for a tool call.
+	OperationExecuteTool = "execute_tool"
+	// ToolTypeFunction is gen_ai.tool.type for a catalog function tool.
+	ToolTypeFunction = "function"
 )
 
 // ProviderName maps an LLM profile format to gen_ai.provider.name. Formats

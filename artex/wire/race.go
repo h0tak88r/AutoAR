@@ -421,7 +421,6 @@ func raceLastByteH1(ctx context.Context, requests []RawHTTPRequest, dial DialCon
 				}
 				return
 			}
-			closeWrite(p.conn)
 			_ = p.conn.SetReadDeadline(p.deadline)
 			res, err := readRawResponseWithLimit(p.conn, requestMethodForWire(p.req, p.head), maxBodyBytes)
 			res.RequestHead = p.head

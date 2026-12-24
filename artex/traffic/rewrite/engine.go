@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -39,6 +40,9 @@ type Input struct {
 	// IsBinary reports a body that must not be rewritten. Nil: a body with a
 	// NUL byte in its first 512 bytes is binary.
 	IsBinary func(contentType string, body []byte) bool
+	// Misdirected marks a request that names another host than the connection
+	// it is sent on: no rule adds a credential to it (Result.Withheld).
+	Misdirected bool
 }
 
 // Result is the outcome of one phase. When Changed is false, Request and
@@ -53,6 +57,9 @@ type Result struct {
 	// Tainted lists fields written by a sensitive action in this phase so
 	// downstream tampering hooks keep those fields HMAC-masked in the trace.
 	Tainted map[string]bool
+	// Withheld is the id of the last rule that would have added a credential to
+	// a misdirected request, 0 when none would.
+	Withheld int64
 }
 
 const (
@@ -79,6 +86,8 @@ type run struct {
 	seen    map[int64]bool  // rules whose snapshot is already on a line
 	lines   []TraceLine
 	changed bool
+
+	withheld int64
 }
 
 // Apply runs the rules of one phase as a pipeline: each rule sees the output of
@@ -114,6 +123,7 @@ func (s *Set) Apply(phase Phase, in Input) Result {
 	if len(x.tainted) > 0 {
 		res.Tainted = x.tainted
 	}
+	res.Withheld = x.withheld
 	if x.changed {
 		res.Changed, res.Request, res.Response = true, x.st.req, x.st.resp
 	}
@@ -156,6 +166,17 @@ func (x *run) applyRule(r *compiledRule, upgrade bool) {
 	}
 	if len(w.lines) == 0 {
 		return
+	}
+	if w.credential {
+		if strings.EqualFold(x.st.req.URL.Scheme, "http") && r.scheme != "http" {
+			x.skip(r, ReasonClearHTTP)
+			return
+		}
+		if x.in.Misdirected {
+			x.withheld = r.id
+			x.skip(r, ReasonMisdirected)
+			return
+		}
 	}
 	x.st, x.changed = w.st, true
 	for _, f := range w.taint {
@@ -250,6 +271,9 @@ func (r *compiledRule) matchHead(st *state) bool {
 	if r.methods != nil && !r.methods[strings.ToUpper(st.req.Method)] {
 		return false
 	}
+	if r.scheme != "" && !strings.EqualFold(st.req.URL.Scheme, r.scheme) {
+		return false
+	}
 	if r.host != "" {
 		h := strings.ToLower(st.req.URL.Hostname())
 		if r.hostGlob {
@@ -280,6 +304,20 @@ func matchHeaders(ms []headerMatcher, h http.Header) bool {
 		}
 	}
 	return true
+}
+
+// spellings lists the names in h that are name but for the separators
+// (proxyguard.PlainName): X_Api_Key reaches many servers as X-Api-Key, so a rule
+// that deletes one deletes the other.
+func spellings(h http.Header, name string) []string {
+	var out []string
+	for k := range h {
+		if proxyguard.PlainName(k) == proxyguard.PlainName(name) {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func (r *compiledRule) matchBody(st *state) bool {
@@ -318,6 +356,8 @@ type work struct {
 	ownHeader bool // the header of st is already this rule's copy
 	lines     []TraceLine
 	taint     []string
+
+	credential bool // an action wrote a credential
 }
 
 // exec applies one action to the copy and returns an error class, or "".
@@ -351,8 +391,14 @@ func (w *work) exec(a *compiledAction) string {
 		w.note(a, []byte(before), true, []byte(nu.RequestURI()), true)
 		w.st.req.URL = &nu
 	case ActionDeleteHeader, ActionSetHeader, ActionReplaceHeader:
-		old := w.x.header(&w.st).Values(a.name)
-		var next []string
+		names := []string{a.name}
+		if a.typ == ActionDeleteHeader {
+			names = spellings(*w.x.header(&w.st), a.name)
+		}
+		var old, next []string
+		for _, name := range names {
+			old = append(old, (*w.x.header(&w.st))[name]...)
+		}
 		switch a.typ {
 		case ActionSetHeader:
 			next = []string{a.value}
@@ -368,9 +414,20 @@ func (w *work) exec(a *compiledAction) string {
 		if slices.Equal(old, next) {
 			return ""
 		}
-		w.note(a, []byte(strings.Join(old, "\n")), len(old) > 0, []byte(strings.Join(next, "\n")), len(next) > 0)
+		var readFields []string
+		if a.typ == ActionDeleteHeader {
+			for _, name := range names {
+				readFields = append(readFields, "header:"+name)
+				if c := http.CanonicalHeaderKey(name); c != name {
+					readFields = append(readFields, "header:"+c)
+				}
+			}
+		}
+		w.note(a, []byte(strings.Join(old, "\n")), len(old) > 0, []byte(strings.Join(next, "\n")), len(next) > 0, readFields...)
 		if h := w.header(); len(next) == 0 {
-			h.Del(a.name)
+			for _, name := range names {
+				delete(h, name)
+			}
 		} else {
 			h[a.name] = next
 		}
@@ -416,12 +473,16 @@ func (w *work) header() http.Header {
 	return *p
 }
 
+func (w *work) isTainted(field string) bool {
+	return w.x.tainted[field] || slices.Contains(w.taint, field)
+}
+
 // note records an applied action. A sensitive action leaves neither its value
 // nor a plain hash of it, and neither does any later action on the same field
 // in the phase: the taint follows the field, not the value.
-func (w *work) note(a *compiledAction, before []byte, hadBefore bool, after []byte, hasAfter bool) {
+func (w *work) note(a *compiledAction, before []byte, hadBefore bool, after []byte, hasAfter bool, readFields ...string) {
 	field := a.field()
-	tainted := w.x.tainted[field] || slices.Contains(w.taint, field)
+	tainted := w.isTainted(field) || slices.ContainsFunc(readFields, w.isTainted)
 	secret := tainted || a.sensitive
 	l := TraceLine{Action: a.typ, Field: field, Outcome: OutcomeApplied}
 	if hadBefore {
@@ -433,7 +494,8 @@ func (w *work) note(a *compiledAction, before []byte, hadBefore bool, after []by
 			l.After = after
 		}
 	}
-	if a.sensitive && !tainted {
+	w.credential = w.credential || (a.credential && hasAfter)
+	if a.sensitive && !w.isTainted(field) {
 		w.taint = append(w.taint, field)
 	}
 	w.lines = append(w.lines, l)

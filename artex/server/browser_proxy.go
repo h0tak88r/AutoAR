@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -242,14 +243,65 @@ func (g browserGatewaySet) matchesHost(host string) bool {
 		return false
 	}
 	if isIP {
-		return g.ips[ip]
+		return g.containsAddr(ip)
 	}
 	return g.hosts[h]
 }
 
 func (g browserGatewaySet) matchesAddr(ip netip.Addr) bool {
 	ip = ip.Unmap().WithZone("")
-	return ip.IsValid() && g.ips[ip]
+	return ip.IsValid() && g.containsAddr(ip)
+}
+
+// addAddr records one gateway address together with the IPv4 address a
+// translating form of it carries, so a request matches whichever form it names:
+// a gateway configured as 64:ff9b::a00:5 is also the host 10.0.0.5. The exact
+// address is kept as well, so an IPv6 gateway still matches on its own.
+func (g browserGatewaySet) addAddr(ip netip.Addr) {
+	ip = ip.Unmap().WithZone("")
+	if !ip.IsValid() {
+		return
+	}
+	g.ips[ip] = true
+	if v4, ok := gatewayAlias(ip); ok {
+		g.ips[v4] = true
+	}
+}
+
+// gatewayAlias returns the IPv4 address a NAT64 literal names, which is the
+// address the dial actually reaches. A 6to4 address is not that: it carries the
+// tunnel endpoint, and traffic to 2002:cb00:7101:: is not traffic to 203.0.113.1,
+// so aliasing it would refuse an unrelated service that happens to sit at the
+// endpoint. The local-use NAT64 prefix keeps its IPv4 at an operator-chosen
+// offset, so the bytes that would be read are not an address either.
+func gatewayAlias(ip netip.Addr) (netip.Addr, bool) {
+	ip = ip.Unmap().WithZone("")
+	if !ip.IsValid() || !ip.Is6() {
+		return netip.Addr{}, false
+	}
+	b := ip.As16()
+	if b[0] == 0x20 && b[1] == 0x02 { // 2002::/16, 6to4
+		return netip.Addr{}, false
+	}
+	if managementnet.IsLocalUseNAT64(ip) {
+		return netip.Addr{}, false
+	}
+	return managementnet.TranslatedIPv4(ip)
+}
+
+// containsAddr reports whether ip, or the IPv4 address it translates to, is a
+// configured gateway. A NAT64 literal names the gateway's address without
+// spelling it, and the dial would reach the same host, so the translated form
+// has to match too. The exact lookup stays first, so a gateway configured as an
+// IPv6 address still matches on its own.
+func (g browserGatewaySet) containsAddr(ip netip.Addr) bool {
+	if g.ips[ip] {
+		return true
+	}
+	if v4, ok := gatewayAlias(ip); ok {
+		return g.ips[v4]
+	}
+	return false
 }
 
 func browserGatewayHosts(m *Manager) ([]string, error) {
@@ -292,7 +344,7 @@ func (m *Manager) browserGatewaySet(ctx context.Context) (browserGatewaySet, err
 		}
 		set.hosts[h] = true
 		if isIP {
-			set.ips[ip] = true
+			set.addAddr(ip)
 			continue
 		}
 		ips, err := browserLookupNetIP(ctx, h)
@@ -307,7 +359,7 @@ func (m *Manager) browserGatewaySet(ctx context.Context) (browserGatewaySet, err
 			if !resolved.IsValid() {
 				return set, fmt.Errorf("resolve LLM gateway %s: invalid address", h)
 			}
-			set.ips[resolved] = true
+			set.addAddr(resolved)
 		}
 	}
 	return set, nil
@@ -322,11 +374,35 @@ func browserHardDeniedHostName(host string) bool {
 		return true
 	}
 	if addr, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
-		addr = addr.Unmap().WithZone("")
-		return sandbox.IsNeverAllowedIP(addr) || addr.IsLoopback() || addr.IsUnspecified() ||
-			addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast()
+		return browserHardDeniedAddr(addr)
 	}
 	return false
+}
+
+// browserHardDeniedAddr classifies one address, including the IPv4-translating
+// forms. A 6to4 or NAT64 encoding of a local destination is that destination —
+// 2002:7f00:1:: is 127.0.0.1 and 2002:a9fe:a9fe:: is the metadata endpoint —
+// and no IPv6 predicate can see the IPv4 address inside it, so reading the
+// literal address alone lets a target name the local destination and pass the
+// hard deny. The RFC 8215 local-use NAT64 prefix keeps its IPv4 address at an
+// operator-chosen offset, so the whole prefix is refused.
+func browserHardDeniedAddr(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("")
+	// The literal is classified before it is translated: IsNeverAllowedIP reads
+	// the IPv4 address a NAT64 literal carries and refuses it when that range is
+	// default-denied, which the translated classification does not reproduce on
+	// its own (10.0.0.5 is gated by scope, not hard-denied).
+	if sandbox.IsNeverAllowedIP(addr) {
+		return true
+	}
+	if v4, ok := managementnet.TranslatedIPv4(addr); ok {
+		return browserHardDeniedAddr(v4)
+	}
+	if managementnet.IsLocalUseNAT64(addr) {
+		return true
+	}
+	return addr.IsLoopback() || addr.IsUnspecified() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast()
 }
 
 // browserHardDeniedHost refuses localhost/loopback/link-local/metadata names

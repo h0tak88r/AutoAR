@@ -21,6 +21,17 @@ func hasSkillTool(tools []actool.CoreTool) bool {
 	return false
 }
 
+func TestTasklessDomainRegistryOmitsCVELookup(t *testing.T) {
+	tools := agent.NewToolSet(nil, "").PlannerTools()
+	registry := domainRegistryFromTools(tools)
+	if _, ok := registry["cve_lookup"]; ok {
+		t.Fatal("task-less domain registry exposed cve_lookup without task proxy policy")
+	}
+	if _, ok := registry["knowledge_lookup"]; !ok {
+		t.Fatal("task-less domain registry unexpectedly dropped unrelated domain tools")
+	}
+}
+
 // TestAssembleVisibleSkill verifies a filesystem skill made visible to an agent is
 // packed into that agent's tool set (as the single Skill meta-tool) via the wired
 // ToolAugment hook. Skills live on disk under skillDir; visibility is a per-agent

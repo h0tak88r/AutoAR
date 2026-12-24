@@ -27,12 +27,16 @@ type fakeDocker struct {
 	execExitCode         int
 	execRunning          bool
 	execStream           []byte
+	execStreams          [][]byte // per-start streams, in order; overrides execStream
+	execStarts           int
 	execStartCode        int
 	inspectCode          int
 	inspectBody          string
 	streamReady          chan struct{}
 	streamStarted        bool
 	execDelay            time.Duration // delay before the exec stream answers, as a running command would
+	execCreates          []map[string]any
+	failExecCreateAt     int // 1-based ordinal of the exec create to fail with 500; 0 never fails
 }
 
 func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +52,17 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.execStatus != 0 {
 			w.WriteHeader(f.execStatus)
 			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+			f.mu.Lock()
+			f.execCreates = append(f.execCreates, body)
+			fail := f.failExecCreateAt != 0 && len(f.execCreates) == f.failExecCreateAt
+			f.mu.Unlock()
+			if fail {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "exec-1"})
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/exec/") && strings.HasSuffix(p, "/start"):
@@ -69,7 +84,14 @@ func (f *fakeDocker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			<-r.Context().Done()
 			return
 		}
-		_, _ = w.Write(f.execStream)
+		stream := f.execStream
+		f.mu.Lock()
+		if f.execStarts < len(f.execStreams) {
+			stream = f.execStreams[f.execStarts]
+		}
+		f.execStarts++
+		f.mu.Unlock()
+		_, _ = w.Write(stream)
 	case r.Method == http.MethodGet && strings.HasPrefix(p, "/exec/"):
 		if f.inspectBody != "" {
 			if f.inspectCode != 0 {

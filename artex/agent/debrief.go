@@ -842,16 +842,6 @@ func latestWorkerOutputActivity(ts *db.ExplorationStore, id int64, withSources b
 	return result, text, nil
 }
 
-// workerDebriefSummary returns the formatted debrief stored on the latest
-// KindResult activity for an intent, or empty when none was recorded.
-func workerDebriefSummary(ts *db.ExplorationStore, id int64) string {
-	result, _, err := latestWorkerOutputActivity(ts, id, false)
-	if err != nil || result == nil {
-		return ""
-	}
-	return formatDebriefSummary(debriefFromMetadata(result.Metadata))
-}
-
 // workerOutputMap builds the JSON payload returned by get_worker_output. It is
 // separated so the debrief projection and quoting rules can be tested without
 // a store.

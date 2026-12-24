@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 )
 
 // Usage reported by one failed attempt, and by a successful one. A stream
@@ -280,6 +283,108 @@ func TestTaskLLMRetryKeepsOneLedgerRowPerPhysicalCall(t *testing.T) {
 			}
 			if rows != 2 || failed != 1 || p.calls != 2 {
 				t.Fatalf("llm_usage rows=%d (error %d), physical calls=%d; want 2 rows, 1 error", rows, failed, p.calls)
+			}
+		})
+	}
+}
+
+type taskLLMStreamAdapter struct {
+	taskID string
+	hooks  taskLLMStreamHooks
+}
+
+func (a taskLLMStreamAdapter) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return streamTaskLLM(ctx, a.taskID, req, a.hooks)
+}
+
+func (a taskLLMStreamAdapter) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return completeTaskLLM(ctx, a.taskID, req, a.hooks)
+}
+
+type maxTokensUsageProvider struct {
+	mu    sync.Mutex
+	turn  int
+	first []llm.StreamEvent
+	reqs  []llm.CompletionRequest
+}
+
+func (p *maxTokensUsageProvider) Stream(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	p.mu.Lock()
+	n := p.turn
+	p.turn++
+	p.reqs = append(p.reqs, req)
+	p.mu.Unlock()
+	return func(yield func(llm.StreamEvent, error) bool) {
+		events := p.first
+		if n > 0 {
+			events = []llm.StreamEvent{
+				{Type: llm.SEMessageStart, Usage: okStartUsage},
+				{Type: llm.SETextDelta, Text: "done"},
+				{Type: llm.SEMessageDelta, StopReason: "end_turn", Usage: okDeltaUsage},
+				{Type: llm.SEMessageStop},
+			}
+		}
+		for _, ev := range events {
+			if !yield(ev, nil) {
+				return
+			}
+		}
+	}
+}
+
+func (p *maxTokensUsageProvider) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{}, "", llm.Usage{}, errors.New("unexpected Complete call")
+}
+
+// streamTaskLLM splits nonzero delta usage into a synthetic SEMessageStart right
+// before SEMessageDelta. cutCallProvider must hold that usage event so a
+// trailing max_tokens still refuses truncated arguments (and lets complete
+// arguments run).
+func TestTaskLLMStreamUsageBeforeMaxTokensRefusesCutCall(t *testing.T) {
+	defer withZeroRetryBackoff()()
+	for name, tc := range map[string]struct {
+		args    string
+		wantCut bool
+	}{
+		"truncated call refused with limit cause": {args: `{"command":"echo cut-test-ran`, wantCut: true},
+		"complete call at limit still runs":       {args: `{"command":"echo complete-test-ran"}`, wantCut: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := &maxTokensUsageProvider{
+				first: []llm.StreamEvent{
+					{Type: llm.SEMessageStart, Usage: okStartUsage},
+					{Type: llm.SEToolUseStart, ToolID: "c1", ToolName: "Bash"},
+					{Type: llm.SEToolInputJSON, Text: tc.args},
+					{Type: llm.SEMessageDelta, StopReason: "max_tokens", Usage: okDeltaUsage},
+					{Type: llm.SEMessageStop},
+				},
+			}
+			prov := taskLLMStreamAdapter{taskID: "cut-usage", hooks: singleProfileHooks(raw, agent.RetryConfig{})}
+			chat := agent.NewChatAgent(prov, "test-model", t.TempDir(), transcript.NewStore(t.TempDir()), 0)
+			var acts []db.Activity
+			if _, err := chat.Chat(t.Context(), "assistant", "conv-cut", "go", 5, 10*time.Second, false, func(a db.Activity) {
+				acts = append(acts, a)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var gotResult *db.Activity
+			for i := range acts {
+				if acts[i].Kind == "tool_result" && acts[i].ToolUseID == "c1" {
+					gotResult = &acts[i]
+					break
+				}
+			}
+			if gotResult == nil {
+				t.Fatalf("missing tool_result for c1 in %+v", acts)
+			}
+			if tc.wantCut {
+				if !gotResult.IsError || string(gotResult.Metadata) != `{"hook_refused":true}` || !strings.Contains(gotResult.Detail, "output token limit") {
+					t.Fatalf("cut call result=%+v, want hook_refused with output token limit", *gotResult)
+				}
+			} else {
+				if gotResult.IsError || !strings.Contains(gotResult.Detail, "complete-test-ran") {
+					t.Fatalf("complete call result=%+v, want successful execution", *gotResult)
+				}
 			}
 		})
 	}

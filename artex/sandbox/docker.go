@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -25,6 +26,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Autumn-27/artex/landlock"
 )
 
 // DockerConfig configures the DockerBackend for artex-runner.
@@ -106,10 +109,11 @@ const captureCAFile = "ca.pem"
 var captureEnvNames = []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"}
 
 type taskContainers struct {
-	mcps     map[string]*mcpContainer // protected by cleanupMu
-	mcpEpoch uint64                   // protected by mu; invalidates calls arriving before pause/delete
-	taskID   string
-	workerID string
+	generation string                   // protected by b.mu
+	mcps       map[string]*mcpContainer // protected by cleanupMu
+	mcpEpoch   uint64                   // protected by mu; invalidates calls arriving before pause/delete
+	taskID     string
+	workerID   string
 	// workerLandlock is the policy mode the worker container was created with,
 	// from its label (empty for a worker created before the label existed).
 	// workerModeKnown is false for a task tracked without a container of ours
@@ -135,6 +139,13 @@ type taskContainers struct {
 	// cleanupMu serializes creation, recovery on exec, and cleanup for this task.
 	// Commands may execute concurrently, but lifecycle changes share this lock.
 	cleanupMu sync.Mutex
+	// admitMu fences an admitted exec's start against Kill and Delete: the
+	// start holds it shared, so concurrent execs can start and run their
+	// lifecycle setup meanwhile, and Kill and Delete hold it exclusively, so
+	// their epoch bump and sweep cannot complete between an exec's final
+	// admission check and its start request returning. Lock order: admitMu,
+	// then cleanupMu, then proxyMu.
+	admitMu sync.RWMutex
 	// proxyMu guards the proxy's address and start time, which Exec reads once
 	// a command has finished: cleanupMu can be held across Docker requests
 	// without a deadline. Lock order: cleanupMu, then proxyMu.
@@ -198,8 +209,12 @@ type DockerBackend struct {
 	http           *http.Client
 	mu             sync.Mutex
 	tasks          map[string]*taskContainers
+	inventoryReady bool // protected by mu
 	runtimeChecked bool
 	runtimeGVisor  bool
+	// reclaiming holds one token while reclaimTaskNetworks runs: a mutex whose
+	// wait ends with the caller's context. A caller may hold its task's cleanupMu.
+	reclaiming chan struct{}
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
@@ -282,6 +297,8 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		cfg:   cfg,
 		http:  &http.Client{Transport: tr},
 		tasks: map[string]*taskContainers{},
+
+		reclaiming: make(chan struct{}, 1),
 	}
 }
 
@@ -402,9 +419,9 @@ func (b *DockerBackend) Ping(ctx context.Context) error {
 // Podman rejects Docker's uid=/gid= tmpfs options ("unknown mount option");
 // its U option chowns the tmpfs to the container user (WorkerUID:WorkerGID).
 func (b *DockerBackend) tmpfsOwner(ctx context.Context) string {
-	if !b.engineKnown.Load() {
-		_ = b.Ping(ctx) // unreachable engine: the create right after reports the real error
-	}
+	// Always ping: the podman detection (Libpod-Api-Version header) must not
+	// rely on engineKnown, which a health-check may have set without the header.
+	_ = b.Ping(ctx)
 	if b.podman.Load() {
 		return "U"
 	}
@@ -428,19 +445,32 @@ func (b *DockerBackend) WorkerCount() int {
 
 // TaskIDs returns a sorted snapshot of task IDs currently tracked by the backend.
 func (b *DockerBackend) TaskIDs() []string {
+	ids, _, _ := b.taskInventory()
+	return ids
+}
+
+func (b *DockerBackend) taskInventory() ([]string, map[string]string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	ids := make([]string, 0, len(b.tasks))
-	for id := range b.tasks {
+	generations := make(map[string]string, len(b.tasks))
+	for id, task := range b.tasks {
+		if task.generation == "" {
+			task.generation = workerGeneration("docker", "")
+		}
 		ids = append(ids, id)
+		generations[id] = task.generation
 	}
 	sort.Strings(ids)
-	return ids
+	return ids, generations, b.inventoryReady
 }
 
 // Recover discovers existing runner-created containers by label on startup.
 // It strictly filters by artex.managed_by=artex-runner so it never adopts foreign containers.
 func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
+	b.mu.Lock()
+	b.inventoryReady = false
+	b.mu.Unlock()
 	filters, _ := json.Marshal(map[string][]string{
 		"label": {LabelManagedBy + "=" + ManagedByRunner},
 	})
@@ -479,6 +509,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		switch c.Labels[LabelComponent] {
 		case ComponentWorker:
 			tc.workerID = c.ID
+			tc.generation = workerGeneration("docker", c.ID)
 			tc.workerCapture = c.Labels[labelCaptureCA] == "1"
 			tc.workerRecovered = true
 			tc.workerLandlock = c.Labels[LabelLandlock]
@@ -506,7 +537,35 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			log.Printf("[runner] recover: %v", err)
 		}
 	}
-	return n, nil
+	// A failed delete can leave just the network. Keep its immutable ID so
+	// cleanup cannot remove a network that later takes the same name.
+	nets, err := b.dockerDo(ctx, http.MethodGet, "/networks?filters="+url.QueryEscape(string(filters)), nil)
+	if err != nil {
+		return n, err
+	}
+	defer nets.Body.Close()
+	if nets.StatusCode != http.StatusOK {
+		return n, fmt.Errorf("list task networks: HTTP %d", nets.StatusCode)
+	}
+	var networks []struct {
+		ID     string `json:"Id"`
+		Name   string
+		Labels map[string]string
+	}
+	if err := json.NewDecoder(nets.Body).Decode(&networks); err != nil {
+		return n, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, network := range networks {
+		id := network.Labels[LabelTask]
+		if network.Labels[LabelManagedBy] == ManagedByRunner && ValidateTaskID(id) == nil &&
+			network.Name == b.cfg.TaskNetPrefix+id && network.ID != "" && b.tasks[id] == nil {
+			b.tasks[id] = &taskContainers{taskID: id, netName: network.ID}
+		}
+	}
+	b.inventoryReady = true
+	return len(b.tasks), nil
 }
 
 const (
@@ -514,6 +573,15 @@ const (
 	bridgeIPv6Mode    = "com.docker.network.bridge.gateway_mode_ipv6"
 	bridgeInhibitIPv4 = "com.docker.network.bridge.inhibit_ipv4"
 )
+
+// isPodman reports whether the daemon behind this backend is Podman (via the
+// Libpod-Api-Version ping header). It pings on every call so the detection
+// never relies on engineKnown, which a health-check may have set without ever
+// seeing the header (the same race tmpfsOwner guards against).
+func (b *DockerBackend) isPodman(ctx context.Context) bool {
+	_ = b.Ping(ctx)
+	return b.podman.Load()
+}
 
 func (b *DockerBackend) checkNetwork(ctx context.Context, name string, internal bool, taskID string) error {
 	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil)
@@ -542,7 +610,15 @@ func (b *DockerBackend) checkNetwork(ctx context.Context, name string, internal 
 		if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
 			return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
 		}
-		if internal && (existing.Driver != "bridge" || existing.Options[bridgeIPv4Mode] != "isolated" || existing.Options[bridgeInhibitIPv4] != "true" || (existing.EnableIPv6 && existing.Options[bridgeIPv6Mode] != "isolated")) {
+		// Podman accepts-but-ignores Docker's bridge isolation options
+		// (com.docker.network.bridge.*), so a network it created deliberately
+		// carries none of them. The driver + internal check is the real
+		// isolation boundary there; the isolated-gateway check applies only to
+		// Docker, which both sets and enforces those options.
+		if internal && existing.Driver != "bridge" {
+			return fmt.Errorf("existing task network %s is not a bridge network", name)
+		}
+		if internal && !b.isPodman(ctx) && (existing.Options[bridgeIPv4Mode] != "isolated" || existing.Options[bridgeInhibitIPv4] != "true" || (existing.EnableIPv6 && existing.Options[bridgeIPv6Mode] != "isolated")) {
 			return fmt.Errorf("existing task network %s lacks isolated bridge gateways", name)
 		}
 	}
@@ -564,22 +640,46 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		"Internal":       internal,
 		"Labels":         labels,
 	}
-	if internal && taskID != "" {
+	// Docker's bridge isolation options are meaningless to Podman and would only
+	// trip the checkNetwork isolated-gateway check on the next reconciliation
+	// (Podman accepts them without applying them). Omit them under Podman.
+	if internal && taskID != "" && !b.isPodman(ctx) {
 		payload["Options"] = map[string]string{bridgeIPv4Mode: "isolated", bridgeIPv6Mode: "isolated", bridgeInhibitIPv4: "true"}
 	}
-	cresp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
-	if err != nil {
-		return err
+	created, err := b.createNetwork(ctx, name, payload)
+	if errors.Is(err, errAddressPoolsFull) {
+		// Task networks nothing uses may hold the ranges: free them, try once more.
+		n, rerr := b.reclaimTaskNetworks(ctx)
+		log.Printf("[runner] no address range left for network %s: removed %d unused task network(s), trying once more", name, n)
+		if rerr != nil {
+			log.Printf("[runner] reclaim task networks: %v", rerr)
+		}
+		created, err = b.createNetwork(ctx, name, payload)
 	}
-	defer cresp.Body.Close()
-	if cresp.StatusCode == http.StatusConflict {
+	if err == nil && !created {
 		return b.checkNetwork(ctx, name, internal, taskID)
 	}
-	if cresp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(cresp.Body, 4096))
-		return fmt.Errorf("create network %s: HTTP %d: %s", name, cresp.StatusCode, string(raw))
+	return err
+}
+
+// createNetwork reports false without an error when the name is already taken.
+func (b *DockerBackend) createNetwork(ctx context.Context, name string, payload map[string]any) (bool, error) {
+	resp, err := b.dockerDo(ctx, http.MethodPost, "/networks/create", payload)
+	if err != nil {
+		return false, err
 	}
-	return nil
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return false, nil
+	}
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if addressPoolsFull(string(raw)) {
+			return false, fmt.Errorf("create network %s: %w: HTTP %d: %s", name, errAddressPoolsFull, resp.StatusCode, string(raw))
+		}
+		return false, fmt.Errorf("create network %s: HTTP %d: %s", name, resp.StatusCode, string(raw))
+	}
+	return true, nil
 }
 
 // proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
@@ -1087,29 +1187,22 @@ func (b *DockerBackend) skillsRefusedHostRoots(ctx context.Context) []string {
 }
 
 func (b *DockerBackend) resolveHostWorkspaceRoot(ctx context.Context) string {
-	cur := b.hostRoot(&b.cfg.HostWorkspaceRoot)
-	if filepath.IsAbs(cur) && cur != b.cfg.WorkspaceRoot {
-		return cur
-	}
-	// When running inside Docker (artex-runner container), inspect our own container
-	// mounts via the Docker API to discover the exact host path backing WorkspaceRoot.
-	if h := b.hostPathForDest(ctx, b.cfg.WorkspaceRoot); h != "" {
-		b.setHostRoot(&b.cfg.HostWorkspaceRoot, h)
-		return h
-	}
-	if abs, err := filepath.Abs(cur); err == nil {
-		return abs
-	}
-	return cur
+	return b.resolveHostRoot(ctx, &b.cfg.HostWorkspaceRoot, b.cfg.WorkspaceRoot)
 }
 
 func (b *DockerBackend) resolveHostAuditRoot(ctx context.Context) string {
-	cur := b.hostRoot(&b.cfg.HostAuditRoot)
-	if filepath.IsAbs(cur) && cur != b.cfg.AuditRoot {
+	return b.resolveHostRoot(ctx, &b.cfg.HostAuditRoot, b.cfg.AuditRoot)
+}
+
+func (b *DockerBackend) resolveHostRoot(ctx context.Context, field *string, root string) string {
+	cur := b.hostRoot(field)
+	if filepath.IsAbs(cur) && cur != root {
 		return cur
 	}
-	if h := b.hostPathForDest(ctx, b.cfg.AuditRoot); h != "" {
-		b.setHostRoot(&b.cfg.HostAuditRoot, h)
+	// When running inside Docker (artex-runner container), inspect our own container
+	// mounts via the Docker API to discover the exact host path backing root.
+	if h := b.hostPathForDest(ctx, root); h != "" {
+		b.setHostRoot(field, h)
 		return h
 	}
 	if abs, err := filepath.Abs(cur); err == nil {
@@ -1379,20 +1472,24 @@ func (b *DockerBackend) writeTaskResolverFile() error {
 // writeCaptureCA replaces the task's capture CA when it changed. The PEM was
 // validated (certificates only) by ValidateExecRequest.
 func (b *DockerBackend) writeCaptureCA(taskID, pem string) error {
+	return b.writeCaptureFile(taskID, captureCAFile, ".ca-*.pem", []byte(pem))
+}
+
+func (b *DockerBackend) writeCaptureFile(taskID, name, tmpPattern string, data []byte) error {
 	dir := b.localCaptureDir(taskID)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, captureCAFile)
-	if cur, err := os.ReadFile(path); err == nil && string(cur) == pem {
+	path := filepath.Join(dir, name)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(data) {
 		return nil
 	}
-	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
+	tmp, err := os.CreateTemp(dir, tmpPattern)
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(pem); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -1483,9 +1580,27 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 	return b.ensureTaskCapture(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, nil)
 }
 
+// taskAdmission is the worker and lifecycle state an exec admitted against.
+// It is read under cleanupMu inside the same hold as the admission check in
+// ensureTaskStateCaptureAdmitted, so a Kill that takes cleanupMu after
+// admission bumps the epoch past the snapshot instead of being folded into
+// it: the admission rechecks then fence the launch.
+type taskAdmission struct {
+	workerID      string
+	workerCapture bool
+	epoch         uint64
+}
+
 // ensureTaskCapture is ensureTask that also sets the task's capture state;
 // nil keeps the state of the last request that set it.
 func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*taskContainers, error) {
+	tc, _, err := b.ensureTaskCaptureAdmitted(ctx, taskID, scopeDomains, scopeCIDRs, denyRules, capture)
+	return tc, err
+}
+
+// ensureTaskCaptureAdmitted is ensureTaskCapture that also returns the
+// admission snapshot Exec rechecks before launching its command.
+func (b *DockerBackend) ensureTaskCaptureAdmitted(ctx context.Context, taskID string, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, capture *captureRequest) (*taskContainers, taskAdmission, error) {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	if tc == nil {
@@ -1493,12 +1608,18 @@ func (b *DockerBackend) ensureTaskCapture(ctx context.Context, taskID string, sc
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
-	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture)
+	var admitted taskAdmission
+	admittedTC, err := b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, nil, capture, &admitted)
+	return admittedTC, admitted, err
 }
 
 // MCP callers pin a lifecycle epoch so a pause/delete cannot revive task resources.
 func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64) (*taskContainers, error) {
 	return b.ensureTaskStateCapture(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, nil)
+}
+
+func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
+	return b.ensureTaskStateCaptureAdmitted(ctx, tc, scopeDomains, scopeCIDRs, denyRules, epoch, capture, nil)
 }
 
 func canonicalExtraHost(mapping string) string {
@@ -1550,9 +1671,23 @@ func workerKVMSpec(gid int) (devices []map[string]string, groups []string) {
 	return devices, groups
 }
 
-func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest) (*taskContainers, error) {
+// ensureTaskStateCaptureAdmitted holds cleanupMu from the admission check
+// through worker setup. When admitted is non-nil it fills the snapshot from
+// the final state before that hold is released, so no Kill can slip between
+// admission and the snapshot: a later Kill bumps the epoch past it.
+func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, denyRules []DenyRule, epoch *uint64, capture *captureRequest, admitted *taskAdmission) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
+	snapshot := func() (*taskContainers, error) {
+		if admitted != nil {
+			*admitted = taskAdmission{
+				workerID:      tc.workerID,
+				workerCapture: tc.workerCapture,
+				epoch:         tc.mcpEpoch,
+			}
+		}
+		return tc, nil
+	}
 	// Delete may have completed while this request waited for the lifecycle lock.
 	b.mu.Lock()
 	current := b.tasks[tc.taskID] == tc && (epoch == nil || tc.mcpEpoch == *epoch)
@@ -1633,7 +1768,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 				return nil, err
 			}
 			if tc.workerID != "" {
-				return tc, nil
+				return snapshot()
 			}
 		}
 	}
@@ -1873,7 +2008,10 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 			}
 			return nil, err
 		}
+		b.mu.Lock()
 		tc.workerID = wid
+		tc.generation = workerGeneration("docker", wid)
+		b.mu.Unlock()
 		tc.workerCapture = withCapture
 		tc.workerExtraHosts = extraHostsHash
 		tc.workerRecovered = false
@@ -1881,7 +2019,7 @@ func (b *DockerBackend) ensureTaskStateCapture(ctx context.Context, tc *taskCont
 		tc.workerModeKnown = true
 	}
 
-	return tc, nil
+	return snapshot()
 }
 
 func (b *DockerBackend) inspectContainerExtraHosts(ctx context.Context, id string) ([]string, error) {
@@ -1957,29 +2095,67 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if capture {
 		state.token = req.Capture.Token
 	}
-	tc, err := b.ensureTaskCapture(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
+	// The snapshot is read inside the admission hold, not after it: a Kill
+	// that takes cleanupMu next bumps the epoch past the snapshot, so the
+	// rechecks below fence this launch instead of comparing post-Kill
+	// state with itself.
+	tc, admitted, err := b.ensureTaskCaptureAdmitted(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs, req.DenyRules, state)
 	if err != nil {
 		return ExecResponse{}, err
 	}
-	tc.cleanupMu.Lock()
-	workerID := tc.workerID
-	workerCapture := tc.workerCapture
-	tc.cleanupMu.Unlock()
+	workerID := admitted.workerID
+	epoch := admitted.epoch
 	callToken := ""
 	if req.Capture != nil {
 		callToken = req.Capture.CallToken
 	}
-	req.Env = captureExecEnv(req.Env, capture, chained, workerCapture, ProxyName(taskID), callToken)
+	req.Env = captureExecEnv(req.Env, capture, chained, admitted.workerCapture, ProxyName(taskID), callToken)
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
-
-	// Create the exec's working directory before we chdir into it. The container
-	// starts with only the task root (/workspace) mounted, so the per-intent run
-	// directory /workspace/i<intentID> is otherwise missing and the exec fails
-	// its chdir before the command ever runs. Created from inside the worker so
-	// it lands on the real mount.
-	b.ensureExecWorkdir(ctx, workerID, req.Workdir)
+	// Admission is rechecked at the setup-to-command handoff. Pause cancels
+	// the task context and separately calls Kill, whose sweep bumps the
+	// lifecycle epoch under cleanupMu and, on success, leaves the same
+	// worker available. Without the recheck, a sweep that finishes after
+	// the workdir setup stops but before the command starts would not
+	// fence this exec: it would launch on the captured worker ID after
+	// the sweep, before cancellation is observed. A changed epoch or a
+	// replaced worker means the task was stopped or deleted meanwhile.
+	// checkLocked runs with cleanupMu held. start holds admitMu shared from
+	// the final check through the exec start request returning, so a Kill
+	// cannot bump the epoch and finish its sweep in between: it waits for
+	// the start, and its sweep then sees the started command. cleanupMu is
+	// released before the start request, so a concurrent exec can still run
+	// its lifecycle setup (and replace the proxy) while this command
+	// starts, and a finished command never waits on that setup to report.
+	checkLocked := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if tc.mcpEpoch != epoch || tc.workerID != workerID {
+			return fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, taskID)
+		}
+		return nil
+	}
+	admit := &admissionGate{
+		check: func() error {
+			tc.cleanupMu.Lock()
+			defer tc.cleanupMu.Unlock()
+			return checkLocked()
+		},
+		start: func(start func() (*http.Response, error)) (*http.Response, bool, error) {
+			tc.admitMu.RLock()
+			defer tc.admitMu.RUnlock()
+			tc.cleanupMu.Lock()
+			err := checkLocked()
+			tc.cleanupMu.Unlock()
+			if err != nil {
+				return nil, false, err
+			}
+			resp, err := start()
+			return resp, true, err
+		},
+	}
 
 	// The worker always asks for a policy; MCP containers below pass "" instead,
 	// which keeps the argv an administrator's older MCP image was built for.
@@ -1988,7 +2164,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		gone, err := b.removeExecWorker(ctx, tc, workerID)
 		replaced = replaced || gone
 		return err
-	}, b.LandlockMode())
+	}, b.LandlockMode(), admit)
 	// Read the address after the command: another exec may have recreated the
 	// proxy meanwhile, and the panel keeps the address of the last response.
 	tc.proxyMu.Lock()
@@ -2004,96 +2180,6 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		err = fmt.Errorf("%w: %w", ErrWorkerReplaced, err)
 	}
 	return resp, err
-}
-
-// ensureExecWorkdir makes the exec's per-intent working directory exist before
-// the real exec runs. Each worker intent chdirs into its own run directory
-// (/workspace/i<intentID>); only the task root (/workspace) exists when the
-// container starts, so without this the exec fails its chdir with
-// "no such file or directory" and every Bash/Write/Read/LS call in the worker
-// dies before it runs. The directory is created from INSIDE the worker (with
-// cwd=/workspace, which always exists) as the worker user, so it lands on the
-// real /workspace bind mount regardless of how the runner's own filesystem
-// maps to the daemon's bind source — a host-side mkdir on the runner can miss
-// when those differ. Best-effort: on any error we fall through and let the real
-// exec surface the problem. A traversal or empty segment is refused so nothing
-// is ever created outside the workspace mount, but that is a text check, and a
-// task's /workspace is writable by the worker UID, so it can hold a symlink.
-// Run the mkdir through the same artex-exec-wrap / Landlock policy as the real
-// command, not a bare docker exec: Landlock resolves the real path at the
-// kernel level, so a rule for /workspace does not follow a symlink out of it,
-// and a target the policy denies (e.g. shared memory) stays denied here too.
-// Bounded on its own short deadline (matching the other auxiliary Docker calls
-// in this file) so a stalled prepare step cannot itself run past the real
-// exec's own timeout.
-func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID, workdir string) {
-	rel, ok := strings.CutPrefix(workdir, "/workspace/")
-	if !ok || rel == "" {
-		return // "/workspace" itself always exists
-	}
-	for _, part := range strings.Split(rel, "/") {
-		if part == "" || part == "." || part == ".." {
-			return // never step outside the workspace mount
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	// "--" stops mkdir from reading a leading-dash directory name (e.g. "-x")
-	// as an option. TimeoutMS is the wrapper's own enforced kill, well under
-	// the 5s context above; no ExecID (nothing can target this by it) and no
-	// PathGrants (it gets exactly the baseline worker policy, same as the real
-	// command would for an unapproved path).
-	wrappedArgv := wrappedExecArgv(ExecRequest{
-		Argv:      []string{"mkdir", "-p", "--", rel},
-		TimeoutMS: 3000,
-	}, b.LandlockMode())
-	createResp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
-		"AttachStdout": true,
-		"AttachStderr": true,
-		"Tty":          false,
-		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
-		"WorkingDir":   "/workspace",
-		"Cmd":          wrappedArgv,
-	})
-	if err != nil {
-		log.Printf("[runner] ensure workdir %q: %v", workdir, err)
-		return
-	}
-	status := createResp.StatusCode
-	var created struct {
-		ID string `json:"Id"`
-	}
-	decodeErr := json.NewDecoder(createResp.Body).Decode(&created)
-	drainClose(createResp)
-	if status >= 300 || decodeErr != nil || created.ID == "" {
-		log.Printf("[runner] ensure workdir %q: create exec failed (HTTP %d)", workdir, status)
-		return
-	}
-	startResp, err := b.dockerExecStart(ctx, created.ID)
-	if err != nil {
-		log.Printf("[runner] ensure workdir %q: start exec: %v", workdir, err)
-		return
-	}
-	// Drain the hijacked stream so the mkdir runs to completion, then close it.
-	_, _, _, _ = demuxDockerStream(startResp.Body, 4096)
-	_ = startResp.Body.Close()
-	// Log-only: a failed mkdir still falls through to the real exec, which
-	// surfaces its own chdir error either way, but without this the root
-	// cause never reaches the runner's own logs.
-	insResp, err := b.dockerDo(ctx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
-	if err != nil {
-		return
-	}
-	defer drainClose(insResp)
-	if insResp.StatusCode != http.StatusOK {
-		return
-	}
-	var ins struct {
-		ExitCode *int `json:"ExitCode"`
-	}
-	if json.NewDecoder(insResp.Body).Decode(&ins) == nil && ins.ExitCode != nil && *ins.ExitCode != 0 {
-		log.Printf("[runner] ensure workdir %q: mkdir exited %d", workdir, *ins.ExitCode)
-	}
 }
 
 // containerAddr returns the container's address on netName and its start time
@@ -2126,19 +2212,267 @@ func (b *DockerBackend) containerAddr(ctx context.Context, id, netName string) (
 	return info.NetworkSettings.Networks[netName].IPAddress, started
 }
 
+// errWorkdirSetup marks a workdir setup process proven stopped with a
+// nonzero exit that is not a confirmed policy refusal. The caller reports
+// it as an exit 126 exec result, like ErrWorkerPolicy, not a backend error.
+var errWorkdirSetup = errors.New("workdir setup failed")
+
+// ensureExecWorkdir creates req.Workdir inside the worker before the real exec
+// runs. Per-intent directories under /workspace are created lazily: nothing
+// else in the exec path makes them, so Docker would fail the exec create with
+// an OCI chdir error when the directory is missing. A failed mkdir fails the
+// exec closed instead of letting the real command run in the wrong directory.
+//
+// The workdir is cleaned with POSIX path rules before the prefix check, so a
+// traversal path such as /workspace/../tmp/foo cannot slip past a raw prefix
+// match and get created outside /workspace. Anything that cleans to a path
+// outside /workspace is rejected outright: ValidateExecRequest already
+// refuses such workdirs at the runner door, so no legitimate caller passes
+// one, and rejecting here keeps this helper fail-closed on its own. An empty
+// workdir and /workspace itself need no mkdir and are skipped.
+//
+// The mkdir runs through artex-exec-wrap with the same landlockMode and path
+// grants as the command it prepares for. It is a write performed on the
+// task's behalf, so it must honour the same filesystem boundary: a bare
+// mkdir would follow a task-writable symlink out of /workspace and create
+// the directory in worker-local storage the policy protects (for example
+// /dev/shm). Routing setup through the wrapper also makes required mode
+// fail before any mutation: when the policy cannot be enforced the wrapper
+// refuses without running mkdir, so no setup write is committed ahead of a
+// command that then never runs.
+//
+// The setup stderr is returned on success, never discarded: in the default
+// enforce mode a worker that cannot install Landlock warns and runs the
+// mkdir unconfined, and that warning is the only record that the setup
+// write was unconfined. The caller surfaces it even when the command then
+// never starts (for example Docker rejects its exec create), so no wrapper
+// of the command's own ever gets to warn.
+//
+// A setup process proven stopped with a nonzero exit never started the
+// command, whatever the cause: the wrapper's own policy refusal (exit 126
+// and its refusal marker at the start of stderr, ErrWorkerPolicy), a
+// worker image that cannot resolve mkdir at all (exit 127, even when the
+// directory already exists), or an ordinary mkdir denial
+// (errWorkdirSetup). The caller surfaces all of these as an exit 126 exec
+// result naming the setup failure, instead of a backend error the runner
+// maps to HTTP 500 and the panel treats as an outage that pauses the
+// whole task, including independent root-workdir work. The setup runs
+// with the command's request environment, so it does not depend on the
+// image's default environment alone; that environment is validated (PATH
+// and loader or shell hooks are reserved) and reaches the same worker as
+// the same user the command would run as.
+//
+// Once the setup start has been sent, a lost acknowledgement, a broken
+// stream, or an inspect that cannot prove the process stopped (Running
+// still true, or either field missing: Docker reports ExitCode 0 for a
+// running exec) leaves completion ambiguous. Like the command path, that
+// invokes cleanup on the captured worker instead of returning and letting
+// a retry or a replacement worker observe writes from a launch reported as
+// failed. Failures before the start is sent, and a setup proven stopped
+// with a nonzero exit, leave the worker alone.
+// The second result reports whether the setup stream reader capped the
+// setup stderr, so a result carrying that stderr never presents a
+// shortened diagnostic as complete.
+func (b *DockerBackend) ensureExecWorkdir(ctx context.Context, workerID string, req ExecRequest, landlockMode string, cleanup func(context.Context) error) (string, bool, error) {
+	workdir := req.Workdir
+	if workdir == "" {
+		return "", false, nil
+	}
+	clean := path.Clean(workdir)
+	if clean == "/workspace" {
+		return "", false, nil
+	}
+	if !strings.HasPrefix(clean, "/workspace/") {
+		return "", false, fmt.Errorf("workdir %q is outside /workspace", workdir)
+	}
+	workdir = clean
+	mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	createResp, err := b.dockerDo(mctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
+		"AttachStdout": true,
+		"AttachStderr": true,
+		"Tty":          false,
+		"User":         fmt.Sprintf("%d:%d", WorkerUID, WorkerGID),
+		"WorkingDir":   "/workspace",
+		"Env":          execEnvList(req.Env),
+		"Cmd": wrappedExecArgv(ExecRequest{
+			Argv:       []string{"mkdir", "-p", "--", workdir},
+			TimeoutMS:  8000,
+			PathGrants: req.PathGrants,
+		}, landlockMode),
+	})
+	// A create failure starts nothing, so the worker is left alone.
+	if err != nil {
+		return "", false, fmt.Errorf("create workdir exec for %s: %w", workdir, err)
+	}
+	defer createResp.Body.Close()
+	if createResp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(createResp.Body, 4096))
+		return "", false, fmt.Errorf("create workdir exec for %s: HTTP %d: %s", workdir, createResp.StatusCode, string(raw))
+	}
+	var created struct {
+		ID string `json:"Id"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil {
+		return "", false, fmt.Errorf("create workdir exec for %s: %w", workdir, err)
+	}
+	// ambiguous reports a failure after the start was sent, where the setup
+	// process cannot be proven stopped: clean up the captured worker, as
+	// the command path does, and keep any setup stderr already read.
+	ambiguous := func(setupStderr string, truncated bool, err error) (string, bool, error) {
+		if detail := strings.TrimSpace(setupStderr); detail != "" {
+			err = errors.Join(err, fmt.Errorf("workdir setup stderr: %s", detail))
+		}
+		return setupStderr, truncated, errors.Join(err, cleanup(ctx))
+	}
+	startResp, err := b.dockerDo(mctx, http.MethodPost, "/exec/"+url.PathEscape(created.ID)+"/start", map[string]any{
+		"Detach": false,
+		"Tty":    false,
+	})
+	if err != nil {
+		return ambiguous("", false, fmt.Errorf("start workdir exec for %s: %w", workdir, err))
+	}
+	if startResp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(startResp.Body, 4096))
+		startResp.Body.Close()
+		return ambiguous("", false, fmt.Errorf("start workdir exec for %s: HTTP %d: %s", workdir, startResp.StatusCode, strings.TrimSpace(string(raw))))
+	}
+	// Keep the setup stderr: when the wrapper refuses (required mode with no
+	// enforceable policy, an invalid grant) or the policy denies the mkdir,
+	// that line is the reason the exec fails closed, and a bare exit code
+	// would hide it. On a zero exit it can still carry the enforce-mode
+	// degradation warning for an unconfined mkdir, which the caller
+	// surfaces instead of discarding.
+	_, setupStderr, setupTruncated, streamErr := demuxDockerStream(startResp.Body, 4096)
+	startResp.Body.Close()
+	if streamErr != nil {
+		return ambiguous(setupStderr, setupTruncated, fmt.Errorf("read workdir exec stream for %s: %w", workdir, streamErr))
+	}
+	inspectResp, err := b.dockerDo(mctx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
+	if err != nil {
+		return ambiguous(setupStderr, setupTruncated, fmt.Errorf("inspect workdir exec for %s: %w", workdir, err))
+	}
+	defer inspectResp.Body.Close()
+	if inspectResp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(inspectResp.Body, 4096))
+		return ambiguous(setupStderr, setupTruncated, fmt.Errorf("inspect workdir exec for %s: HTTP %d: %s", workdir, inspectResp.StatusCode, strings.TrimSpace(string(raw))))
+	}
+	var ins struct {
+		ExitCode *int  `json:"ExitCode"`
+		Running  *bool `json:"Running"`
+	}
+	if err := json.NewDecoder(inspectResp.Body).Decode(&ins); err != nil {
+		return ambiguous(setupStderr, setupTruncated, fmt.Errorf("inspect workdir exec for %s: %w", workdir, err))
+	}
+	if ins.Running == nil || *ins.Running || ins.ExitCode == nil {
+		return ambiguous(setupStderr, setupTruncated, fmt.Errorf("cannot prove workdir exec for %s completed (running=%v, exit code present=%v)", workdir, ins.Running != nil && *ins.Running, ins.ExitCode != nil))
+	}
+	if *ins.ExitCode != 0 {
+		// Proven stopped: the worker is left alone and the command never
+		// ran. A confirmed policy refusal keeps the wrapper's own stderr:
+		// the marker must open it, so a mkdir failure that merely echoes
+		// the marker text in a crafted path is not reclassified as one.
+		// Every other proven-stopped failure returns a stderr naming the
+		// setup, so the exit 126 result is not mistaken for the command's
+		// own exit code.
+		if detail := strings.TrimSpace(setupStderr); *ins.ExitCode == 126 && strings.HasPrefix(detail, "artex-exec-wrap: "+landlock.RefusedNotice+":") {
+			return setupStderr, setupTruncated, fmt.Errorf("%w: %s", ErrWorkerPolicy, detail)
+		}
+		detail := fmt.Sprintf("workdir setup failed: mkdir -p -- %s exited %d", workdir, *ins.ExitCode)
+		if cause := strings.TrimSpace(setupStderr); cause != "" {
+			detail += ": " + cause
+		}
+		return detail + "\n", setupTruncated, fmt.Errorf("%w: %s", errWorkdirSetup, detail)
+	}
+	return setupStderr, setupTruncated, nil
+}
+
+// prependSetupStderr puts the workdir setup stderr ahead of the command's
+// own stderr, so a degradation warning from an unconfined mkdir stays
+// visible in the result. It is not duplicated when the command wrapper
+// emitted the same warning. The second result reports whether the
+// per-stream cap cut the command's stderr to make room.
+func prependSetupStderr(stderr, setupStderr string) (string, bool) {
+	setup := strings.TrimSpace(setupStderr)
+	if setup == "" || strings.Contains(stderr, setup) {
+		return stderr, false
+	}
+	if strings.Contains(stderr, landlock.DegradedNotice) && strings.Contains(setup, landlock.DegradedNotice) {
+		return stderr, false
+	}
+	combined := setup + "\n" + stderr
+	if len(combined) > MaxOutputBytes {
+		return combined[:MaxOutputBytes], true
+	}
+	return combined, false
+}
+
+// execEnvList renders a request environment for the Docker exec API in a
+// stable order. The workdir setup and the command get the same list.
+func execEnvList(env map[string]string) []string {
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// admissionGate rechecks task admission at the setup-to-command handoff.
+// check is the post-setup recheck. start runs the final recheck and the
+// exec start request as one fenced step: the lifecycle lock is held across
+// both, so a Kill sweep cannot complete between the check and the start
+// and leave the command launching behind it.
+type admissionGate struct {
+	check func() error
+	// start reports whether the start was attempted: a failed admission
+	// check starts nothing and leaves the worker alone, while a failed
+	// start request may have launched the command and needs cleanup.
+	start func(start func() (*http.Response, error)) (resp *http.Response, attempted bool, err error)
+}
+
 // execContainer runs one command in a container. landlockMode is the filesystem
 // policy mode for this call; the empty string omits the flag entirely, which is
 // what an MCP container gets: those images are administrator-supplied, may
 // contain a wrapper that predates the flag, and are outside the worker policy.
-func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string) (ExecResponse, error) {
+// admit, when set, rechecks task admission after the workdir setup and again
+// as part of starting the command, so a Pause sweep that finished during
+// setup fences the launch instead of the command starting after it.
+func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error, landlockMode string, admit *admissionGate) (ExecResponse, error) {
 	start := time.Now()
-	wrappedArgv := wrappedExecArgv(req, landlockMode)
-
-	envList := make([]string, 0, len(req.Env))
-	for k, v := range req.Env {
-		envList = append(envList, k+"="+v)
+	setupStderr, setupTruncated, err := b.ensureExecWorkdir(ctx, workerID, req, landlockMode, cleanup)
+	if err != nil {
+		if errors.Is(err, ErrWorkerPolicy) || errors.Is(err, errWorkdirSetup) {
+			// The setup process was proven stopped and the command never
+			// ran. Report an exit 126 result naming the cause, not a
+			// backend outage that pauses the whole task. The setup reader
+			// caps stderr, so carry its truncation flag into the result.
+			return ApplyLandlockHint(ExecResponse{
+				ExitCode:   126,
+				Stderr:     setupStderr,
+				Truncated:  setupTruncated,
+				DurationMS: time.Since(start).Milliseconds(),
+			}, landlockMode), nil
+		}
+		return ExecResponse{}, err
 	}
-	sort.Strings(envList)
+	// The setup write already happened. If the command then never starts,
+	// no command wrapper emits the degradation warning the setup wrapper
+	// may have printed, so every failure from here carries the setup
+	// stderr instead of discarding it.
+	withSetupStderr := func(err error) error {
+		if detail := strings.TrimSpace(setupStderr); err != nil && detail != "" {
+			return errors.Join(err, fmt.Errorf("workdir setup stderr: %s", detail))
+		}
+		return err
+	}
+	if admit != nil {
+		if err := admit.check(); err != nil {
+			return ExecResponse{}, withSetupStderr(err)
+		}
+	}
+	wrappedArgv := wrappedExecArgv(req, landlockMode)
+	envList := execEnvList(req.Env)
 
 	createResp, err := b.dockerDo(ctx, http.MethodPost, "/containers/"+url.PathEscape(workerID)+"/exec", map[string]any{
 		"AttachStdout": true,
@@ -2150,12 +2484,12 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		"Cmd":          wrappedArgv,
 	})
 	if err != nil {
-		return ExecResponse{}, err
+		return ExecResponse{}, withSetupStderr(err)
 	}
 	if createResp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(createResp.Body, 4096))
 		drainClose(createResp)
-		return ExecResponse{}, fmt.Errorf("create exec: HTTP %d: %s", createResp.StatusCode, string(raw))
+		return ExecResponse{}, withSetupStderr(fmt.Errorf("create exec: HTTP %d: %s", createResp.StatusCode, string(raw)))
 	}
 	var created struct {
 		ID string `json:"Id"`
@@ -2163,7 +2497,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 	decodeErr := json.NewDecoder(createResp.Body).Decode(&created)
 	drainClose(createResp)
 	if decodeErr != nil {
-		return ExecResponse{}, decodeErr
+		return ExecResponse{}, withSetupStderr(decodeErr)
 	}
 
 	// Give the HTTP start stream a small buffer over timeout_ms (5s SIGKILL grace + 5s slack).
@@ -2174,23 +2508,44 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		// which may outlive the deadline after an unrelated transport failure.
 		timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		if cleanupErr := cleanup(ctx); cleanupErr != nil || !timedOut || ctx.Err() != nil {
-			return ExecResponse{}, errors.Join(err, cleanupErr)
+			return ExecResponse{}, errors.Join(withSetupStderr(err), cleanupErr)
 		}
 		// Successful removal proves the command cannot continue running.
+		var prependTruncated bool
+		res.Stderr, prependTruncated = prependSetupStderr(res.Stderr, setupStderr)
+		res.Truncated = res.Truncated || prependTruncated || setupTruncated
 		res.ExitCode = 124
 		res.TimedOut = true
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res, nil
 	}
 
+	// Recheck admission as part of launching: a sweep that finished while
+	// the exec was being created must still fence it, and a sweep that
+	// arrives now must wait for the start request instead of completing
+	// in the gap between the check and the start. Nothing has started
+	// yet on a failed check, so the worker is left alone. The result is
+	// handled after the gate releases the lifecycle lock, so cleanup
+	// below can take it.
 	execStart := time.Now()
-	startResp, err := b.dockerExecStart(execCtx, created.ID)
+	var startResp *http.Response
+	if admit != nil {
+		var attempted bool
+		startResp, attempted, err = admit.start(func() (*http.Response, error) {
+			return b.dockerExecStart(execCtx, created.ID)
+		})
+		if err != nil && !attempted {
+			return ExecResponse{}, withSetupStderr(err)
+		}
+	} else {
+		startResp, err = b.dockerExecStart(execCtx, created.ID)
+	}
 	if err != nil {
 		return interrupted(err, ExecResponse{})
 	}
 	if startResp.StatusCode != http.StatusOK && startResp.StatusCode != http.StatusSwitchingProtocols {
 		_ = startResp.Body.Close()
-		return ExecResponse{}, errors.Join(fmt.Errorf("start exec: HTTP %d", startResp.StatusCode), cleanup(ctx))
+		return ExecResponse{}, errors.Join(withSetupStderr(fmt.Errorf("start exec: HTTP %d", startResp.StatusCode)), cleanup(ctx))
 	}
 
 	stdout, stderr, truncated, streamErr := demuxDockerStream(startResp.Body, MaxOutputBytes)
@@ -2234,9 +2589,9 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		if err != nil {
 			cancelInspect()
 			if attempt > 0 {
-				return ExecResponse{}, errors.Join(err, execCtx.Err(), cleanup(ctx))
+				return ExecResponse{}, errors.Join(withSetupStderr(err), execCtx.Err(), cleanup(ctx))
 			}
-			return ExecResponse{}, errors.Join(err, cleanup(ctx))
+			return ExecResponse{}, errors.Join(withSetupStderr(err), cleanup(ctx))
 		}
 		ins.ExitCode, ins.Running = nil, nil
 		decodeErr = json.NewDecoder(inspectResp.Body).Decode(&ins)
@@ -2269,7 +2624,7 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		} else if followUpCtxErr != nil {
 			cause = errors.Join(cause, followUpCtxErr)
 		}
-		return ExecResponse{}, errors.Join(cause, cleanup(ctx))
+		return ExecResponse{}, errors.Join(withSetupStderr(cause), cleanup(ctx))
 	}
 
 	exitCode := *ins.ExitCode
@@ -2285,14 +2640,15 @@ func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req 
 		// Inspection and cleanup outlive the caller. Preserve cancellation
 		// even if Docker reports exit 0 or cleanup fails independently.
 		if err := errors.Join(ctx.Err(), cleanupErr); err != nil {
-			return ExecResponse{}, err
+			return ExecResponse{}, withSetupStderr(err)
 		}
 	}
+	stderr, prependTruncated := prependSetupStderr(stderr, setupStderr)
 	return ApplyLandlockHint(ExecResponse{
 		ExitCode:   exitCode,
 		Stdout:     stdout,
 		Stderr:     stderr,
-		Truncated:  truncated,
+		Truncated:  truncated || prependTruncated || setupTruncated,
 		TimedOut:   timedOut,
 		DurationMS: time.Since(start).Milliseconds(),
 	}, landlockMode), nil
@@ -2373,6 +2729,10 @@ func (b *DockerBackend) Kill(ctx context.Context, taskID string) error {
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
 	}
 
+	// Exclusive admitMu waits out any admitted exec start in flight, so the
+	// sweep below sees every command that passed its final admission check.
+	tc.admitMu.Lock()
+	defer tc.admitMu.Unlock()
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	b.mu.Lock()
@@ -2534,6 +2894,10 @@ func (b *DockerBackend) runWorkerWrapCmd(ctx context.Context, workerID string, c
 // absent: a failed cleanup must remain visible and retryable instead of leaving
 // a worker or proxy running while the control plane forgets its identifiers.
 func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
+	return b.deleteTask(ctx, taskID, "")
+}
+
+func (b *DockerBackend) deleteTask(ctx context.Context, taskID, generation string) error {
 	b.mu.Lock()
 	tc := b.tasks[taskID]
 	b.mu.Unlock()
@@ -2541,9 +2905,18 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
 	}
 
+	// Exclusive admitMu waits out any admitted exec start in flight, so the
+	// removal below cannot race a command that just passed admission.
+	tc.admitMu.Lock()
+	defer tc.admitMu.Unlock()
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	b.mu.Lock()
+	// A queued delete may have waited through another delete and recreation.
+	if b.tasks[taskID] != tc || (generation != "" && tc.generation != generation) {
+		b.mu.Unlock()
+		return ErrNotFound
+	}
 	tc.mcpEpoch++
 	b.mu.Unlock()
 

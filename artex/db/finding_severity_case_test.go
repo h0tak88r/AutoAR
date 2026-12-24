@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/Autumn-27/artex/notify"
@@ -49,5 +50,75 @@ WHERE dl.channel_id=$1 AND ev.finding_id=$2`, ch.ID, f.FindingID).Scan(&deliveri
 	}
 	if deliveries != 1 {
 		t.Fatalf("a high finding must reach the min_severity=high channel, got %d deliveries", deliveries)
+	}
+
+	moderate, err := d.Exploration(tk.ExplorationID).RecordFinding(ctx, RecordFindingInput{
+		TaskID: tk.ID, Worker: "test", VulnClass: "SQL injection", Name: "moderate severity",
+		Severity: " Moderate ", Summary: "summary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM notification_events WHERE finding_id=$1`, moderate.FindingID)
+		_, _ = d.DeleteFinding(moderate.FindingID)
+	})
+	var moderateSeverity string
+	if err := d.QueryRow(`SELECT severity FROM findings WHERE id=$1`, moderate.FindingID).Scan(&moderateSeverity); err != nil {
+		t.Fatal(err)
+	}
+	if moderateSeverity != SeverityMedium {
+		t.Fatalf("stored moderate severity = %q, want %q", moderateSeverity, SeverityMedium)
+	}
+	if _, err := d.Exec(`UPDATE findings SET severity=E'\tmoderate\n' WHERE id=$1`, moderate.FindingID); err != nil {
+		t.Fatal(err)
+	}
+
+	filter := FindingFilter{TaskID: fmt.Sprint(tk.ID), Severity: " Medium "}
+	page, total, err := d.ListFindingsPage(filter, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(page) != 1 || page[0].ID != moderate.FindingID {
+		t.Fatalf("legacy moderate severity filter = %#v (total %d), want the medium finding", page, total)
+	}
+	groups, _, findingTotal, err := d.ListFindingGroups(filter, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if findingTotal != 1 || len(groups) != 1 || groups[0].Medium != 1 {
+		t.Fatalf("legacy moderate group = %#v (total %d), want one medium finding", groups, findingTotal)
+	}
+	stats, err := d.FindingStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Medium < 1 {
+		t.Fatalf("legacy moderate finding missing from medium stats: %+v", stats)
+	}
+	sorted, total, err := d.ListFindingsPage(FindingFilter{TaskID: fmt.Sprint(tk.ID), Sort: "severity"}, 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 2 || len(sorted) != 2 || sorted[0].ID != f.FindingID || sorted[1].ID != moderate.FindingID {
+		t.Fatalf("severity sort = %#v (total %d), want high then legacy moderate", sorted, total)
+	}
+}
+
+func TestNormalizeArchivedFindingStatsFoldsLegacyModerateBucket(t *testing.T) {
+	aggregate := taskArchiveAggregate{
+		Findings:     map[string]int{"moderate": 2, "high": 1},
+		FindingStats: FindingStats{Total: 3, High: 1},
+	}
+	normalizeArchivedFindingStats(&aggregate)
+	if aggregate.FindingStats.Total != 3 || aggregate.FindingStats.High != 1 || aggregate.FindingStats.Medium != 2 {
+		t.Fatalf("normalized archived stats = %+v, want 3 total with 1 high and 2 medium", aggregate.FindingStats)
+	}
+}
+
+func TestWhitespaceOnlySeverityFilterRemainsRestrictive(t *testing.T) {
+	where, args := (FindingFilter{Severity: " \t "}).where()
+	if where != " WHERE FALSE" || len(args) != 0 {
+		t.Fatalf("whitespace-only severity filter = (%q, %#v), want restrictive FALSE", where, args)
 	}
 }

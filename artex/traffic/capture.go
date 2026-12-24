@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 	xproxy "golang.org/x/net/proxy"
 )
@@ -60,6 +61,20 @@ const TaskMarkerUser = "artex-task"
 // pinAcceptWait bounds how long PinUpstream waits for the recording proxy to
 // accept the connection it pins.
 const pinAcceptWait = 2 * time.Second
+
+// maxClientTunnels is how many client connections of the recording proxy hold a
+// CONNECT tunnel at a time, all tasks together: the full table of four task
+// proxies.
+const maxClientTunnels = 4 * proxyguard.MaxOpen
+
+// Shortened by tests.
+var (
+	// upstreamHandshakeTimeout bounds the way through the global egress proxy:
+	// connect, TLS, and its answer once it reached the target.
+	upstreamHandshakeTimeout = time.Minute
+	// pinTunnelIdle closes a silent tunnel of the pinned leg.
+	pinTunnelIdle = proxyguard.IdleTimeout
+)
 
 // DialFunc opens one upstream connection.
 type DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -356,11 +371,18 @@ func (t *Traffic) verifyTaskAttribution(proxyAuthorization string) (string, stri
 // present). A capture marker that does not authenticate is refused (407)
 // instead of being served unchained. Later requests of the connection keep the
 // route.
-func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) {
+//
+// A CONNECT past maxClientTunnels is answered 503 here.
+func (t *Traffic) admit(w http.ResponseWriter, req *http.Request) (bool, error) {
 	key := connKey(req.RemoteAddr)
 	id, ok := t.conns.Load(key)
 	if !ok {
 		return false, errors.New("unknown client connection " + key)
+	}
+	if req.Method == http.MethodConnect && !t.takeTunnel(id) {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "recording proxy busy: too many open tunnels, close some or retry later", http.StatusServiceUnavailable)
+		return false, errors.New("too many open tunnels")
 	}
 	if _, decided := t.routes.Load(id); decided {
 		return true, nil
@@ -535,6 +557,7 @@ func (t *Traffic) peekFlowTaskID(f *mproxy.Flow) string {
 // recorded (transport error, streamed large response, incomplete flow).
 func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	if f != nil {
+		t.loginAnswered(f, 0)
 		t.flowTasks.Delete(keyOf(f))
 		t.flowStarts.Delete(keyOf(f))
 		t.fingerprintFlows.Delete(keyOf(f))
@@ -576,6 +599,19 @@ func (t *Traffic) bypassRewritesForFlow(f *mproxy.Flow) bool {
 	return ok && r.(*upstreamRoute).bypassRewrites
 }
 
+// takeTunnel counts a client connection that asks for a CONNECT tunnel, once
+// however many it asks for, until connClosed.
+func (t *Traffic) takeTunnel(id any) bool {
+	if _, held := t.tunnelConns.Load(id); held {
+		return true
+	}
+	release, ok := t.tunnels.Acquire(maxClientTunnels)
+	if ok {
+		t.tunnelConns.Store(id, release)
+	}
+	return ok
+}
+
 // connOpened and connClosed keep the live client connections by address.
 func (t *Traffic) connOpened(c *mproxy.ClientConn) {
 	if c != nil && c.Conn != nil {
@@ -588,6 +624,9 @@ func (t *Traffic) connClosed(c *mproxy.ClientConn) {
 		return
 	}
 	t.routes.Delete(c.Id)
+	if release, ok := t.tunnelConns.LoadAndDelete(c.Id); ok {
+		release.(func())()
+	}
 	t.fpMu.Lock()
 	t.fingerprintReqs.Delete(c.Id)
 	t.originClosed.Delete(c.Id)
@@ -708,6 +747,12 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		pinForward(w, r, dial)
 		return
 	}
+	releaseSlot, ok := t.pinTunnels.Acquire(maxClientTunnels)
+	if !ok {
+		http.Error(w, "pinned leg busy: too many open tunnels", http.StatusServiceUnavailable)
+		return
+	}
+	defer releaseSlot()
 	up, err := dial(r.Context(), "tcp", r.Host)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -724,6 +769,11 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.Close()
+	idle := proxyguard.WatchIdle(pinTunnelIdle, func() {
+		_ = client.Close()
+		_ = up.Close()
+	})
+	defer idle.Stop()
 	// A tunnel does not outlive its pin: the recording proxy's separate
 	// client would otherwise keep it in a pool no later pin can reuse.
 	defer context.AfterFunc(pin.ctx, func() {
@@ -737,12 +787,12 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(up, buf)
+		_, _ = io.Copy(up, idle.Reader(buf))
 		if hc, ok := up.(interface{ CloseWrite() error }); ok {
 			_ = hc.CloseWrite()
 		}
 	}()
-	_, _ = io.Copy(client, up)
+	_, _ = io.Copy(client, idle.Reader(up))
 	_ = client.Close()
 	_ = up.Close()
 	wg.Wait()
@@ -756,8 +806,7 @@ func pinForward(w http.ResponseWriter, r *http.Request, dial DialFunc) {
 	}
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
-	out.Header.Del("Proxy-Authorization")
-	out.Header.Del("Proxy-Connection")
+	proxyguard.DropHeaders(out.Header, "proxy-authorization", "proxy-connection")
 	tr := &http.Transport{DialContext: dial, DisableKeepAlives: true, DisableCompression: true}
 	resp, err := tr.RoundTrip(out)
 	if err != nil {
@@ -806,6 +855,10 @@ func ProxyDialer(raw string) (DialFunc, error) {
 }
 
 func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (net.Conn, error) {
+	// A proxy that accepts the connection and then says nothing would hold the
+	// caller for as long as its own context lasts.
+	ctx, cancel := context.WithTimeout(ctx, upstreamHandshakeTimeout)
+	defer cancel()
 	if u.Scheme == "socks5" {
 		var auth *xproxy.Auth
 		if u.User != nil {

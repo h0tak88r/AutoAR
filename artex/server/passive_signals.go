@@ -78,31 +78,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 			continue
 		}
 		for _, sig := range rep.Signals {
-			if sig.Severity != "high" && sig.Severity != "medium" {
-				continue
-			}
-			item := agent.PassiveSignalSummary{
-				Key:      sig.Key,
-				Host:     sig.Host,
-				Severity: sig.Severity,
-				Kind:     sig.Kind,
-				Method:   sig.Method,
-				Template: sig.Template,
-				Param:    sig.Param,
-				Context:  sig.Context,
-				Detail:   sig.Detail,
-				Count:    sig.Count,
-				SampleID: sig.SampleID,
-			}
-			if prev, exists := byKey[item.Key]; exists {
-				if prev.Severity == "high" && item.Severity != "high" {
-					continue
-				}
-				if item.Count < prev.Count {
-					item.Count = prev.Count
-				}
-			}
-			byKey[item.Key] = item
+			addPassiveSignal(byKey, sig)
 		}
 	}
 	var causalSignals []traffic.PassiveSignal
@@ -121,20 +97,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		if !causalHostInDeclaredScope(sig.Host, targets) {
 			continue
 		}
-		item := agent.PassiveSignalSummary{
-			Key: sig.Key, Host: sig.Host, Severity: sig.Severity, Kind: sig.Kind,
-			Method: sig.Method, Template: sig.Template, Param: sig.Param,
-			Context: sig.Context, Detail: sig.Detail, Count: sig.Count, SampleID: sig.SampleID,
-		}
-		if prev, exists := byKey[item.Key]; exists {
-			if prev.Severity == "high" && item.Severity != "high" {
-				continue
-			}
-			if item.Count < prev.Count {
-				item.Count = prev.Count
-			}
-		}
-		byKey[item.Key] = item
+		addPassiveSignal(byKey, sig)
 	}
 	if len(byKey) == 0 {
 		return nil
@@ -261,10 +224,7 @@ SELECT u.tool,
        r.is_error,
        COALESCE(NULLIF(r.detail,''), r.summary, '')
 FROM activity u
-JOIN activity r
-  ON r.exploration_id=u.exploration_id
- AND r.kind='tool_result'
- AND r.tool_use_id=u.tool_use_id
+`+db.ToolResultJoin+`
 WHERE u.exploration_id=$1 AND u.kind='tool_use'
   AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
   AND COALESCE(u.tool_use_id,'') <> ''
@@ -511,4 +471,32 @@ func extractDeclaredSignalTargets(grants []db.ScopeEgress, scopeRows []db.TaskSc
 		}
 	}
 	return out
+}
+
+func addPassiveSignal(byKey map[string]agent.PassiveSignalSummary, sig traffic.PassiveSignal) {
+	if sig.Severity != "high" && sig.Severity != "medium" {
+		return
+	}
+	item := agent.PassiveSignalSummary{
+		Key:      sig.Key,
+		Host:     sig.Host,
+		Severity: sig.Severity,
+		Kind:     sig.Kind,
+		Method:   sig.Method,
+		Template: sig.Template,
+		Param:    sig.Param,
+		Context:  sig.Context,
+		Detail:   sig.Detail,
+		Count:    sig.Count,
+		SampleID: sig.SampleID,
+	}
+	if prev, exists := byKey[item.Key]; exists {
+		if prev.Severity == "high" && item.Severity != "high" {
+			return
+		}
+		if item.Count < prev.Count {
+			item.Count = prev.Count
+		}
+	}
+	byKey[item.Key] = item
 }

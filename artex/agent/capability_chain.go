@@ -226,7 +226,7 @@ func (t *ToolSet) grantCapabilities(grants []capabilityGrant, proof, intent int6
 	}
 	var ledger []capRef
 	if nodes, err := t.ts.FactsBySubtype(db.FactSubtypeCapability); err == nil {
-		for _, n := range nodes {
+		for _, n := range t.provenOnly(nodes) {
 			if c, ok := isCapabilityNode(n); ok && c.Status == "held" && (c.Verified || !verified) && !isInactiveChainNode(n) {
 				ledger = append(ledger, capRef{id: n.ID, cap: c})
 			}
@@ -250,8 +250,21 @@ func (t *ToolSet) grantCapabilities(grants []capabilityGrant, proof, intent int6
 		}
 		c := capabilityPayload{Holder: cmp.Or(clipRunes(g.Holder, grantObjectMaxRunes), "attacker"), Verb: kind, Object: object}
 		if j := slices.IndexFunc(ledger, func(l capRef) bool { return sameCapability(l.cap, c) }); j >= 0 {
-			res["id"], res["already_held"] = ledger[j].id, true
-			continue
+			if (verified || !ledger[j].cap.Verified) && proof > 0 {
+				merged, err := t.mergeCapabilityProofs(&ledger[j], []int64{proof}, nil)
+				if err != nil {
+					slog.Warn("[capability] grant proof not merged", "id", ledger[j].id, "proof", proof, "err", err)
+				} else {
+					if merged && intent > 0 {
+						_ = t.ts.Link(intent, db.RelYields, ledger[j].id)
+					}
+					res["id"], res["already_held"] = ledger[j].id, true
+					continue
+				}
+			} else {
+				res["id"], res["already_held"] = ledger[j].id, true
+				continue
+			}
 		}
 		id, err := t.ts.AddNode(db.KindFact, map[string]any{
 			"subtype": db.FactSubtypeCapability, "status": "held",
@@ -267,6 +280,10 @@ func (t *ToolSet) grantCapabilities(grants []capabilityGrant, proof, intent int6
 		_ = t.ts.Link(proof, db.RelDerivedFrom, id)
 		if intent > 0 {
 			_ = t.ts.Link(intent, db.RelYields, id)
+		}
+		c.Verified = verified
+		if proof > 0 {
+			c.ProvingIDs = []int64{proof}
 		}
 		ledger = append(ledger, capRef{id: id, cap: c})
 		res["id"], res["verified"] = id, verified

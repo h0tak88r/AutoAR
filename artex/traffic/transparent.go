@@ -357,38 +357,13 @@ func (s *transparentServer) handleConn(client net.Conn) {
 	_ = client.SetDeadline(time.Time{})
 
 	// 4. Bidirectional half-close-aware relay with idle timeout and bounded capture.
-	startedAt := time.Now().UTC()
-	c2sCap := &limitedCapture{max: s.cfg.MaxBytesPerDir}
-	s2cCap := &limitedCapture{max: s.cfg.MaxBytesPerDir}
-
-	var relayWG sync.WaitGroup
-	relayWG.Add(2)
-	go func() {
-		defer relayWG.Done()
-		relayHalf(upstream, client, c2sCap, s.cfg.IdleTimeout)
-		closeWrite(upstream)
-	}()
-	go func() {
-		defer relayWG.Done()
-		relayHalf(client, upstream, s2cCap, s.cfg.IdleTimeout)
-		closeWrite(client)
-	}()
-	relayWG.Wait()
-	endedAt := time.Now().UTC()
+	rec := relayCaptured(client, upstream, s.cfg.MaxBytesPerDir, s.cfg.IdleTimeout)
 
 	// 5. Record one raw_tcp_streams row in SQLite (never an HTTP exchanges row).
 	if s.t != nil {
-		if _, err := s.t.RecordRawTCPStream(RawTCPCapture{
-			Host:      host,
-			Port:      origPort,
-			StartedAt: startedAt,
-			EndedAt:   endedAt,
-			C2SBytes:  c2sCap.total,
-			S2CBytes:  s2cCap.total,
-			Truncated: c2sCap.truncated || s2cCap.truncated,
-			C2SData:   c2sCap.buf,
-			S2CData:   s2cCap.buf,
-		}, s.cfg.PreviewBytes); err != nil {
+		rec.Host = host
+		rec.Port = origPort
+		if _, err := s.t.RecordRawTCPStream(rec, s.cfg.PreviewBytes); err != nil {
 			slog.Error("[traffic/transparent] failed to record raw TCP stream", "target", targetAddr, "err", err)
 		}
 	}

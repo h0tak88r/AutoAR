@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -116,16 +115,7 @@ func normalizeSourceTarget(raw string) (baseURL, host string, err error) {
 	if host == "" || (net.ParseIP(host) == nil && strings.ContainsAny(host, " \t\r\n/:@")) {
 		return "", "", fmt.Errorf("invalid target_host %q", raw)
 	}
-	port := u.Port()
-	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
-		port = ""
-	}
-	hostport := host
-	if port != "" {
-		hostport = net.JoinHostPort(host, port)
-	} else if strings.Contains(host, ":") {
-		hostport = "[" + host + "]"
-	}
+	hostport := canonicalHostPort(scheme, host, u.Port())
 	basePath := strings.TrimRight(u.EscapedPath(), "/")
 	return scheme + "://" + hostport + basePath, host, nil
 }
@@ -291,34 +281,28 @@ func sourceSurfaceCells(s *sourceintel.Surface, baseURL, actor string) ([]db.Sou
 		if aSink != bSink {
 			return aSink
 		}
-		if a.Surface != b.Surface {
-			return a.Surface < b.Surface
-		}
-		if a.Vector != b.Vector {
-			return a.Vector < b.Vector
-		}
-		if a.RiskArea != b.RiskArea {
-			return a.RiskArea < b.RiskArea
-		}
-		return a.Actor < b.Actor
+		return sourceFrontierCellLess(a, b)
 	})
 	return cells, capped
+}
+
+func sourceFrontierCellLess(a, b db.SourceFrontierCell) bool {
+	if a.Surface != b.Surface {
+		return a.Surface < b.Surface
+	}
+	if a.Vector != b.Vector {
+		return a.Vector < b.Vector
+	}
+	if a.RiskArea != b.RiskArea {
+		return a.RiskArea < b.RiskArea
+	}
+	return a.Actor < b.Actor
 }
 
 func sourceFrontierCellsHash(cells []db.SourceFrontierCell) string {
 	ordered := append([]db.SourceFrontierCell(nil), cells...)
 	sort.Slice(ordered, func(i, j int) bool {
-		a, b := ordered[i], ordered[j]
-		if a.Surface != b.Surface {
-			return a.Surface < b.Surface
-		}
-		if a.Vector != b.Vector {
-			return a.Vector < b.Vector
-		}
-		if a.RiskArea != b.RiskArea {
-			return a.RiskArea < b.RiskArea
-		}
-		return a.Actor < b.Actor
+		return sourceFrontierCellLess(ordered[i], ordered[j])
 	})
 	h := sha256.New()
 	for _, c := range ordered {
@@ -361,11 +345,6 @@ type sourceSurfaceIngestMeta struct {
 	SinkLocations      []string       `json:"sink_locations,omitempty"`
 }
 
-func sourceQuotedJSON(v any) string {
-	b, _ := json.Marshal(v)
-	return strconv.Quote(string(b))
-}
-
 func priorSourceIngestBetter(candidate, current sourceSurfaceIngestMeta, wantedFrontierHash string) bool {
 	candSeeded := candidate.FrontierSeeded != nil && *candidate.FrontierSeeded
 	curSeeded := current.FrontierSeeded != nil && *current.FrontierSeeded
@@ -384,22 +363,9 @@ func matchPriorSourceSurfaceIngest(nodes []*db.Node, targetHost, baseURL, surfac
 	var best sourceSurfaceIngestMeta
 	found := false
 	for _, n := range nodes {
-		if n == nil || len(n.Payload) == 0 {
+		rawDetail, ok := ingestFactDetail(n, sourceSurfaceIngestSummaryPrefix)
+		if !ok {
 			continue
-		}
-		var p struct {
-			Summary string `json:"summary"`
-			Detail  string `json:"detail"`
-		}
-		if json.Unmarshal(n.Payload, &p) != nil {
-			continue
-		}
-		if !strings.HasPrefix(p.Summary, sourceSurfaceIngestSummaryPrefix) {
-			continue
-		}
-		rawDetail := p.Detail
-		if unquoted, err := strconv.Unquote(rawDetail); err == nil {
-			rawDetail = unquoted
 		}
 		var meta sourceSurfaceIngestMeta
 		if json.Unmarshal([]byte(rawDetail), &meta) != nil {
@@ -791,7 +757,7 @@ func (t *ToolSet) runIngestSourceSurfaceWithBackend(ctx context.Context, in json
 	fact := factItem{
 		Summary: fmt.Sprintf("%s %s (%d routes, %d unprotected, %d sinks, %d frontier candidates)",
 			sourceSurfaceIngestSummaryPrefix, host, len(surf.Routes), unprotectedCount, len(surf.Sinks), len(candidateCells)),
-		Detail: sourceQuotedJSON(meta),
+		Detail: quotedJSON(meta),
 		Source: factSourceToolOutput,
 	}
 	written, existing, factErrs, err := backend.RecordFacts([]factItem{fact})

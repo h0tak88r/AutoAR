@@ -58,6 +58,10 @@ var (
 	synonymHookRefusalRe = regexp.MustCompile(`(?i)blocked[ \t]+by[ \t]+(?:platform|guard|proxy|policy|harness|sandbox|norma)[ \t]*:`)
 	platformControlRe    = regexp.MustCompile(`(?i)\[[ \t]*artex[ \t]+platform[ \t]+control[ \t]*,[ \t]*not[ \t]+target[ \t]+defense[ \t]*\]`)
 	budgetReachedRe      = regexp.MustCompile(`(?i)\[[ \t]*budget[ \t]+reached[ \t]*\]`)
+	// A task-wide budget refusal must start with the banner; a banner quoted
+	// later inside another refusal (for example a lease conflict that embeds a
+	// holder summary) is not an issued budget refusal.
+	budgetReachedLineRe  = regexp.MustCompile(`(?i)^\[[ \t]*budget[ \t]+reached[ \t]*\]`)
 	egressProxyRe        = regexp.MustCompile(`(?i)\[[ \t]*egress[ \t]+proxy[ \t]*\]`)
 	resourceExhaustionRe = regexp.MustCompile(`(?i)\[[ \t]*resource[ \t]+exhaustion[ \t]*\]`)
 	scopeGuardRe         = regexp.MustCompile(`(?i)\[[ \t]*scope[ \t]+guard[ \t]*\]`)
@@ -641,16 +645,6 @@ func hookRefusalClaimsFromNorm(norm string) []string {
 	return claims
 }
 
-// standaloneBannerClaims extracts claims starting at bannerRe unless the banner
-// immediately follows a hook refusal prefix (with only horizontal spaces
-// between them, in which case hookRefusalClaims already checks that refusal).
-// Any subsequent banner placed later on the same line after a hook refusal is
-// extracted and checked independently.
-func standaloneBannerClaims(s string, bannerRe *regexp.Regexp) []string {
-	norm := canonicalizeForPlatformVoice(s, false).norm
-	return standaloneBannerClaimsFromNorm(norm, hookRefusalRe.FindAllStringIndex(norm, -1), bannerRe)
-}
-
 func standaloneBannerClaimsFromNorm(norm string, hookLocs [][]int, bannerRe *regexp.Regexp) []string {
 	var claims []string
 	hIdx := 0
@@ -748,7 +742,7 @@ type platformVoiceVerdict struct {
 func hasIssuedTaskBudgetRefusal(issued []string) bool {
 	for _, line := range issued {
 		norm := canonicalizeForPlatformVoice(line, false).norm
-		if !budgetReachedRe.MatchString(norm) {
+		if !budgetReachedLineRe.MatchString(norm) {
 			continue
 		}
 		lower := strings.ToLower(norm)

@@ -53,6 +53,25 @@ func TestCompactFindingIncludesStatus(t *testing.T) {
 	}
 }
 
+func TestCompactFindingAddsKnownCWEAndNormalizedSeverity(t *testing.T) {
+	payload, _ := json.Marshal(map[string]any{
+		"summary": "Cross-site scripting", "vulnclass": "cwe-79", "severity": "Moderate",
+	})
+	m := compactFinding(&db.Node{ID: 7, State: "confirmed", Payload: payload})
+	if m["cwe"] != "CWE-79" || m["severity"] != db.SeverityMedium {
+		t.Fatalf("compact finding metadata = %#v", m)
+	}
+
+	invalid, _ := json.Marshal(map[string]any{"vulnclass": "unknown", "severity": "???"})
+	m = compactFinding(&db.Node{ID: 8, State: "confirmed", Payload: invalid})
+	if _, ok := m["cwe"]; ok {
+		t.Fatalf("unknown vulnclass exposed a CWE: %#v", m)
+	}
+	if m["severity"] != "???" {
+		t.Fatalf("unknown severity not normalized: %#v", m)
+	}
+}
+
 func TestGraphOverviewFindingListCarriesStatus(t *testing.T) {
 	s := guardTaskStore(t)
 	addGuardNode(t, s, db.KindFinding, map[string]any{"summary": "noise", "status": "false_positive"}, "confirmed")

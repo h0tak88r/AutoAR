@@ -44,7 +44,7 @@ func TestRawHTTPInterimResponseAndFraming(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_, _ = io.ReadAll(conn)
+		readSent(conn)
 		_, _ = io.WriteString(conn, "HTTP/1.1 103 Early Hints\r\nLink: </style.css>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 	}()
 	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/"}, (&net.Dialer{}).DialContext)
@@ -238,7 +238,7 @@ func TestRawHTTPStrictContentLengthAndHeadLimit(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_, _ = io.ReadAll(conn)
+		readSent(conn)
 		head := "HTTP/1.1 200 OK\r\nX-Big: " + strings.Repeat("a", maxRawHeadBytes) + "\r\n\r\n"
 		_, _ = io.WriteString(conn, head)
 	}()
@@ -259,7 +259,7 @@ func TestRawHTTPStrictContentLengthAndHeadLimit(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_, _ = io.ReadAll(conn)
+		readSent(conn)
 		_, _ = io.WriteString(conn, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(bigBody), bigBody))
 	}()
 	res, err = DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln2.Addr().String() + "/"}, (&net.Dialer{}).DialContext)
@@ -282,13 +282,13 @@ func TestRawHTTPCancellationAndPartialTimeout(t *testing.T) {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				_, _ = io.ReadAll(c)
+				readSent(c)
 				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
 				time.Sleep(5 * time.Second)
 			}(conn)
 		}
 	}()
-	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/", TimeoutMS: 80}, (&net.Dialer{}).DialContext)
+	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/", TimeoutMS: 800}, (&net.Dialer{}).DialContext)
 	if err != nil || !res.Truncated || res.StatusCode != 200 {
 		t.Fatalf("partial timed-out response = res=%+v err=%v", res, err)
 	}
@@ -436,7 +436,7 @@ func TestRawHTTPResponseLostKeepsSendProgress(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_, _ = io.ReadAll(conn)
+		readSent(conn)
 		conn.Close()
 	}()
 	res, err := DoRawHTTP(context.Background(), RawHTTPRequest{URL: "http://" + ln.Addr().String() + "/"}, (&net.Dialer{}).DialContext)

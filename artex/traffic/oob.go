@@ -60,10 +60,7 @@ func oobPassiveSignals(st *oob.Store, taskIDs []int64, hostName, port string, in
 		if osig.OriginExchangeID == "" || !oobHostMatches(hostName, osig.OriginHost, includeSub, port) {
 			continue
 		}
-		method := strings.ToUpper(strings.TrimSpace(osig.OriginMethod))
-		if method == "" {
-			method = "GET"
-		}
+		method := canonicalMethod(osig.OriginMethod)
 		tmpl := strings.TrimSpace(osig.OriginTemplate)
 		if tmpl == "" {
 			tmpl = "/"

@@ -136,13 +136,13 @@ func slackText(m Message) (string, int) {
 		// Lines are measured escaped, as written, so the escaped digest cannot
 		// outgrow the budget and drop items that were counted as sent.
 		kept := packItemCount(m.Items, slackTextLimit, slackReservedRunes, footer, runeSize, func(it Item, idx int) string {
-			return "\n" + slackEscape(slackBatchLine(it, idx+1, lim))
+			return "\n" + slackEscape(digestLine(it, idx+1, lim))
 		})
 		items := m.Items[:kept]
 		var b strings.Builder
-		b.WriteString("*" + slackEscape(slackBatchTitle(m, items, len(m.Items))) + "*")
+		b.WriteString("*" + slackEscape(digestTitle(m, items, len(m.Items))) + "*")
 		for i, it := range items {
-			b.WriteString("\n" + slackEscape(slackBatchLine(it, i+1, lim)))
+			b.WriteString("\n" + slackEscape(digestLine(it, i+1, lim)))
 		}
 		return slackFit(b.String(), footer), kept
 	}
@@ -176,33 +176,6 @@ func slackText(m Message) (string, int) {
 // a split &entity; (TruncateHTML), which Slack would otherwise show raw.
 func slackFit(body, tail string) string {
 	return TruncateHTML(body, slackTextLimit-utf8.RuneCountInString(tail)) + tail
-}
-
-// slackBatchLine renders one digest entry (unescaped; the caller escapes it).
-// Untrusted text is single-lined: in mrkdwn a newline followed by *…* would
-// render as a field label or a digest entry indistinguishable from real ones.
-func slackBatchLine(it Item, idx int, lim Limits) string {
-	return OneLine(slackBatchLineRaw(it, idx, lim), 0)
-}
-
-func slackBatchLineRaw(it Item, idx int, lim Limits) string {
-	if a := assetLine(it.Assets, lim.AssetsShown); a != "" {
-		return fmt.Sprintf("%d. %s — %s", idx, withSeverity("%s · %s", it.Severity, it.Title()), a)
-	}
-	return fmt.Sprintf("%d. %s", idx, withSeverity("%s · %s", it.Severity, it.Title()))
-}
-
-// slackBatchTitle renders the digest title. The count shown first is the batch
-// total; when the message holds fewer items, it says how many follow.
-func slackBatchTitle(m Message, items []Item, total int) string {
-	title := fmt.Sprintf("Vulnerability digest · %d total", total)
-	if extra := total - len(items); extra > 0 {
-		title += fmt.Sprintf(" (showing the first %d, %d more in the next message)", len(items), extra)
-	}
-	if m.WindowMinutes > 0 {
-		title = fmt.Sprintf("Last %d min · %s", m.WindowMinutes, title)
-	}
-	return title
 }
 
 // slackEscape escapes the three characters Slack treats as control characters

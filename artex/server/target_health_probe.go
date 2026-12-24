@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -69,28 +70,55 @@ func probeTargetURL(scheme, host string, port int) string {
 }
 
 func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.TargetHealthEvent) bool {
+	dial, scheme, ok := s.targetProbeDial(ctx, ev)
+	return ok && probeTargetLivenessWithDial(s.withProbeScope(ctx, ev.TaskID), ev.Host, scheme, dial, waitProbeSpacing)
+}
+
+// withProbeScope names the task a probe is for, whose program may demand a header.
+func (s *Server) withProbeScope(ctx context.Context, taskID string) context.Context {
+	if s == nil || s.m == nil {
+		return ctx
+	}
+	if t, ok := s.m.Task(strings.TrimSpace(taskID)); ok && t != nil {
+		return intercept.WithTargetScope(ctx, t.targetScope(0))
+	}
+	return ctx
+}
+
+// probeHeaders is h with what the program demands of every request, as it goes out.
+func probeHeaders(ctx context.Context, h http.Header) (string, error) {
+	var b strings.Builder
+	task, _ := intercept.TargetScopeFromContext(ctx)
+	err := errors.Join(intercept.Identify(ctx, task.TaskID, 0, h), h.Write(&b))
+	return b.String(), err
+}
+
+// targetProbeDial opens connections to the host of ev the way the task may reach
+// it: target gate, block rules, sandbox egress policy and upstream proxy. An error
+// that wraps errTargetProbeBlocked means that nothing was sent.
+func (s *Server) targetProbeDial(ctx context.Context, ev traffic.TargetHealthEvent) (dial targetLivenessDial, scheme string, ok bool) {
 	if s == nil || s.m == nil || s.m.pg == nil {
-		return false
+		return nil, "", false
 	}
 	taskID := strings.TrimSpace(ev.TaskID)
 	if taskID == "" {
-		return false
+		return nil, "", false
 	}
 	if _, err := strconv.ParseInt(taskID, 10, 64); err != nil {
-		return false
+		return nil, "", false
 	}
-	task, ok := s.m.Task(taskID)
-	if !ok || task == nil {
-		return false
+	task, found := s.m.Task(taskID)
+	if !found || task == nil {
+		return nil, "", false
 	}
 	scope := task.targetScope(0)
 	_, portStr, err := net.SplitHostPort(ev.Host)
 	if err != nil {
-		return false
+		return nil, "", false
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		return false
+		return nil, "", false
 	}
 	// taskSandboxRunInfo attaches the RefreshScope/ResolveDeny callbacks, so
 	// SandboxEgressPolicy reloads the current approved scope and block rules on
@@ -103,13 +131,13 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 	}
 	pol := agent.SandboxEgressPolicy(pctx)
 	if pol == nil {
-		return false
+		return nil, "", false
 	}
 	var routeDial func(context.Context, string, string) (net.Conn, error)
 	if proxy := strings.TrimSpace(s.m.GlobalProxy()); proxy != "" {
 		open, err := traffic.ProxyDialer(proxyURLString(proxy))
 		if err != nil {
-			return false
+			return nil, "", false
 		}
 		routeDial = open
 	} else {
@@ -122,18 +150,18 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 	// identity, so a name that rebinds between the two lookups is rejected by
 	// the gate instead of dialed.
 	gateDial := intercept.PinnedDialerVia("target_health", true, routeDial)
-	scheme := probeTargetScheme(ev.Scheme, port)
-	dial := func(dctx context.Context, h string, p int) (net.Conn, error) {
+	scheme = probeTargetScheme(ev.Scheme, port)
+	return func(dctx context.Context, h string, p int) (net.Conn, error) {
 		if !s.probeTargetGateAllowed(dctx, taskID, h, p, scheme) {
 			return nil, errTargetProbeBlocked
 		}
 		pinned, err := pol.Check(dctx, h, p, "target_health")
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
 		}
 		blocked, err := s.probeTargetBlocked(dctx, taskID, h, p, pinned.String(), p, scheme)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
 		}
 		if blocked {
 			return nil, errTargetProbeBlocked
@@ -141,8 +169,7 @@ func (s *Server) probeTargetLivenessDefault(ctx context.Context, ev traffic.Targ
 		dctx = intercept.WithSandboxIdentity(dctx, h, pinned)
 		dctx = intercept.WithTargetScope(dctx, scope)
 		return gateDial(dctx, "tcp", net.JoinHostPort(pinned.String(), strconv.Itoa(p)))
-	}
-	return probeTargetLivenessWithDial(intercept.WithTargetScope(ctx, scope), ev.Host, scheme, dial, waitProbeSpacing)
+	}, scheme, true
 }
 
 // probeTargetGateAllowed applies the task's Target Gate (when enabled) to the
@@ -280,6 +307,11 @@ func probeTargetLivenessWithDial(ctx context.Context, hostPort, scheme string, d
 	return false
 }
 
+func probeTLS(ctx context.Context, conn net.Conn, host string) (net.Conn, error) {
+	tc := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true})
+	return tc, tc.HandshakeContext(ctx)
+}
+
 func probeHTTPHead(ctx context.Context, host string, port int, dial targetLivenessDial, useTLS bool) int {
 	conn, err := dial(ctx, host, port)
 	if err != nil {
@@ -293,20 +325,16 @@ func probeHTTPHead(ctx context.Context, host string, port int, dial targetLivene
 	_ = conn.SetDeadline(deadline)
 	c := net.Conn(conn)
 	if useTLS {
-		tc := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true})
-		if err := tc.HandshakeContext(ctx); err != nil {
+		if c, err = probeTLS(ctx, conn, host); err != nil {
 			return 0
 		}
-		c = tc
 	}
 	hostHeader := net.JoinHostPort(host, strconv.Itoa(port))
-	var own strings.Builder // what the program demands of every request
-	h := http.Header{}
-	task, _ := intercept.TargetScopeFromContext(ctx)
-	if err := errors.Join(intercept.Identify(ctx, task.TaskID, 0, h), h.Write(&own)); err != nil {
+	own, err := probeHeaders(ctx, http.Header{})
+	if err != nil {
 		return 0
 	}
-	if _, err := io.WriteString(c, "HEAD / HTTP/1.0\r\nHost: "+hostHeader+"\r\n"+own.String()+"Connection: close\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(c, "HEAD / HTTP/1.0\r\nHost: "+hostHeader+"\r\n"+own+"Connection: close\r\n\r\n"); err != nil {
 		return 0
 	}
 	line, err := bufio.NewReader(io.LimitReader(c, maxProbeStatusLineBytes)).ReadString('\n')

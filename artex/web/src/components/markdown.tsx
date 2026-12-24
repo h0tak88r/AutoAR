@@ -8,6 +8,7 @@ import remarkGfm from "remark-gfm";
 
 import { BASE_PATH, withBasePath } from "@/lib/base-path";
 import { httpHref } from "@/lib/http-href";
+import { cn } from "@/lib/utils";
 
 const PreContext = createContext(false);
 
@@ -71,8 +72,10 @@ export function sameOriginImageSrc(src: string | undefined, origin: string | und
 // style each element). `node` is stripped — it's not a valid DOM attribute.
 const documentComponents: Components = {
   p: ({ node, ...p }) => <p className="leading-relaxed" {...p} />,
-  ul: ({ node, ...p }) => <ul className="my-1 list-disc space-y-0.5 ps-5" {...p} />,
-  ol: ({ node, ...p }) => <ol className="my-1 list-decimal space-y-0.5 ps-5" {...p} />,
+  ul: ({ node, className, ...p }) => (
+    <ul className={cn("my-1 list-disc space-y-0.5 ps-5 [&>.task-list-item]:list-none", className)} {...p} />
+  ),
+  ol: ({ node, className, ...p }) => <ol className={cn("my-1 list-decimal space-y-0.5 ps-5", className)} {...p} />,
   strong: ({ node, ...p }) => <strong className="font-semibold" {...p} />,
   a: ({ node, ...p }) => (
     <a className="text-primary underline underline-offset-2" target="_blank" rel="noreferrer" {...p} />

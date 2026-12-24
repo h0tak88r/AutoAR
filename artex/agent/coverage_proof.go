@@ -503,7 +503,7 @@ func (t *ToolSet) citedCoverageNodes(ctx context.Context, text string, reported 
 		switch {
 		case reported && n.Kind == db.KindFinding && !findingTriageBlocksGoal(findingPayloadStatus(n)):
 			out = append(out, n)
-		case !reported && n.Kind == db.KindFact && t.validateGoalEvidenceNode(ctx, 0, n) == "":
+		case !reported && n.Kind == db.KindFact && func() bool { reason, _ := t.validateGoalEvidenceNode(ctx, 0, n); return reason == "" }():
 			out = append(out, n)
 		}
 	}

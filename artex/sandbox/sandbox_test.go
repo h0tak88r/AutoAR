@@ -500,6 +500,7 @@ func TestComposeCostBudgetEnvForwarding(t *testing.T) {
 		"ARTEX_TASK_BUDGET_USD",
 		"ARTEX_INTENT_BUDGET_COST",
 		"ARTEX_INTENT_BUDGET_USD",
+		"ARTEX_BUDGET_CACHE_FACTOR",
 	}
 	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml"} {
 		raw, err := os.ReadFile("../" + file)

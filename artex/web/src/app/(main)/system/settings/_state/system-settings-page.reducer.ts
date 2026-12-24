@@ -35,6 +35,11 @@ export type SystemSettingsPageState = {
   webSearch: WebSearchSettings;
   apiKeys: Record<ApiKeyProvider, ApiKeyField>;
   globalProxy: string;
+  /**
+   * True while the global proxy input holds an edit not yet saved. Settings
+   * changes from elsewhere (the proxy pool) then leave the input alone.
+   */
+  globalProxyDirty: boolean;
   runtime: RuntimeSettings;
   /** Traffic retention in days, as typed; "0" keeps traffic forever. */
   trafficRetention: string;
@@ -49,6 +54,10 @@ export type SystemSettingsPageAction =
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
+  /** The cached global proxy changed (the proxy pool activated an entry, or a save settled). */
+  | { type: "globalProxySynced"; value: string }
+  /** The global proxy input was saved: it follows the stored value again. */
+  | { type: "globalProxySaved"; value: string }
   | { type: "retentionChanged"; value: string }
   | { type: "retentionSaved"; days: number }
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
@@ -68,6 +77,7 @@ export const initialSystemSettingsPageState: SystemSettingsPageState = {
     keenable: { set: false, input: "" },
   },
   globalProxy: "",
+  globalProxyDirty: false,
   runtime: { pythonInterpreter: "", workers: "3" },
   trafficRetention: "0",
   retentionDirty: false,
@@ -103,7 +113,9 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   next = setApiKey(next, "brave", { set: !!s.brave_key_set });
   next = setApiKey(next, "tavily", { set: !!s.tavily_key_set });
   next = setApiKey(next, "keenable", { set: !!s.keenable_key_set });
-  next = setSlice(next, "globalProxy", s.global_proxy ?? "");
+  // The global proxy draft is not taken from here: a save's response may
+  // carry an older proxy than the cache. globalProxySynced sets it from the
+  // committed cache value.
   if (!state.retentionDirty) {
     next = setSlice(next, "trafficRetention", String(s.traffic_retention_days ?? 0));
   }
@@ -137,8 +149,14 @@ export function systemSettingsPageReducer(
       return setApiKey(state, action.provider, { input: action.input });
     case "apiKeySaved":
       return setApiKey(applySettings(state, action.settings), action.provider, { input: "" });
-    case "globalProxyChanged":
-      return setSlice(state, "globalProxy", action.value);
+    case "globalProxyChanged": {
+      const next = setSlice(state, "globalProxy", action.value);
+      return setSlice(next, "globalProxyDirty", true);
+    }
+    case "globalProxySynced":
+      return state.globalProxyDirty ? state : setSlice(state, "globalProxy", action.value);
+    case "globalProxySaved":
+      return setSlice(setSlice(state, "globalProxyDirty", false), "globalProxy", action.value);
     case "runtimeChanged":
       return setSlice(state, "runtime", mergePatch(state.runtime, action.patch));
   }

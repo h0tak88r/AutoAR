@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import os
+import socket
 import socketserver
 import stat
 import sys
@@ -300,6 +301,25 @@ class _TCPServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+class _TCPServer6(_TCPServer):
+    address_family = socket.AF_INET6
+
+
+def _parse_addr(addr):
+    if addr.startswith("["):
+        end = addr.find("]")
+        if end == -1 or end + 1 >= len(addr) or addr[end + 1] != ":":
+            return None
+        host, port = addr[1:end], addr[end + 2:]
+    else:
+        host, sep, port = addr.rpartition(":")
+        if not sep or ":" in host:
+            return None
+    if not host or not (port.isascii() and port.isdigit()) or int(port) > 65535:
+        return None
+    return host, int(port)
+
+
 def _unix_server(path):
     class UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         daemon_threads = True
@@ -342,7 +362,13 @@ def make_server(token, checkpoint_path, addr=("127.0.0.1", 0), device="cpu", uds
     if _unexpanded(token):
         raise ValueError("the token holds an unexpanded $( or ${")
     app = App(token, checkpoint_path, device)
-    srv = _unix_server(uds) if uds else _TCPServer(addr, Handler)
+    if uds:
+        srv = _unix_server(uds)
+    else:
+        host = addr[0]
+        if host.startswith("[") and host.endswith("]"):
+            addr = (host[1:-1], addr[1])
+        srv = (_TCPServer6 if ":" in addr[0] else _TCPServer)(addr, Handler)
     srv.app = app
     return srv
 
@@ -369,15 +395,16 @@ def main():
         return 2
     uds = os.environ.get("ARTEX_JEPA_UDS", "").strip() or None
     addr = os.environ.get("ARTEX_JEPA_ADDR", "").strip() or DEFAULT_ADDR
-    host, _, port = addr.rpartition(":")
-    if not host or not (port.isascii() and port.isdigit()) or int(port) > 65535:
+    parsed = _parse_addr(addr)
+    if parsed is None:
         LOG.error("ARTEX_JEPA_ADDR must be host:port")
         return 2
+    host, port = parsed
     checkpoint = os.environ.get("ARTEX_JEPA_CHECKPOINT", "").strip() or DEFAULT_CHECKPOINT
     device = os.environ.get("ARTEX_JEPA_DEVICE", "").strip() or "cpu"
     _single_thread()
     try:
-        srv = make_server(token, checkpoint, (host, int(port)), device, uds)
+        srv = make_server(token, checkpoint, (host, port), device, uds)
     except OSError as err:
         LOG.error("cannot listen (%s)", type(err).__name__)
         return 2

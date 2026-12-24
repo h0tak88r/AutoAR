@@ -102,7 +102,12 @@ func (s *Server) resumeRecorded() {
 		if t.localPauseIncomplete && s.engine.pause(t.ID, abortCaptureOff) == nil {
 			t.localPauseIncomplete = false
 		}
-		if _, err := s.admitTaskLocked(t, "resume", true, false); err != nil {
+		if !s.engine.beginTaskOperation(t.ID) {
+			continue // being deleted
+		}
+		_, err := s.admitTaskLocked(t, "resume", true, false, false)
+		s.engine.decInflight(t.ID)
+		if err != nil {
 			log.Printf("[scope] task %s: resume it now that traffic capture is on: %v", t.ID, err)
 			continue
 		}

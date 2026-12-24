@@ -32,7 +32,7 @@ All matchers of a rule must hold. An absent matcher is true.
 | Matcher | Phase | Meaning |
 |---|---|---|
 | `methods` | both | List of methods, case-insensitive. |
-| `host` | both | Host name without port, case-insensitive: an exact name, or a suffix glob `*.example.com` (which does not match `example.com`). No other wildcard. |
+| `host` | both | Host name without port, case-insensitive: an exact name, or a suffix glob `*.example.com` (which does not match `example.com`). No other wildcard. `http://` or `https://` before the name limits the rule to that scheme. |
 | `url_regex` | both | Applied to the path and query. |
 | `headers` | both | List of `{name, value_regex}` on the request headers. The name is case-insensitive; an empty `value_regex` tests presence. |
 | `body_regex` | both | Applied to the request body. |
@@ -49,10 +49,10 @@ Regular expressions use Go's `regexp` syntax (RE2).
 
 | Action | Phase | Fields | Effect |
 |---|---|---|---|
-| `set_method` | request | `value` | Replaces the method. `CONNECT` is refused. |
+| `set_method` | request | `value` | Replaces the method. `CONNECT`, `TRACE` and `TRACK` are refused. |
 | `set_path_query` | request | `value` | Replaces the path and query. Must start with `/`. |
 | `replace_url` | request | `regex`, `value` | Regex replacement on the path and query only. |
-| `delete_header` | both | `name` | Removes every value of the header. |
+| `delete_header` | both | `name` | Removes every value of the header, in every spelling that differs only by `-`, `_` or `.` (`X_Api_Key` with `X-Api-Key`). |
 | `set_header` | both | `name`, `value` | Replaces every value of the header with one. |
 | `replace_header` | both | `name`, `regex`, `value` | Regex replacement on each value. |
 | `set_body` | both | `value` | Replaces the body. |
@@ -67,11 +67,30 @@ atomic: if one action fails, none of the rule's actions applies.
 
 A rule can never change the scheme, the host or the port. These header targets are refused: `Host`,
 `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Expect`,
-`Upgrade` and every `Proxy-*` header. A header value cannot contain a line break or a NUL byte.
+`Upgrade` and every `Proxy-*` header, also when written with `_` or `.` instead of `-`
+(`Content_Length`), as many servers read these as the same name. A header value cannot contain a line break or a NUL byte.
 
 A rule that reads or rewrites a body is skipped whole, its header, URL and status actions included,
 when that body is binary, larger than 1 MiB, compressed (`Content-Encoding` other than `identity`),
 streamed, or absent by protocol (response to `HEAD`, status 1xx, 204 or 304).
+
+### Credentials
+
+A request action adds a credential when it writes a value and is marked `sensitive` (a
+`delete_header` adds no value, so it is not treated as a credential write), or when it is a
+`set_header` on `Authorization`, `Cookie`, `X-Api-Key`, `Api-Key`, `X-Auth-Token`,
+`X-Access-Token` or `X-Session-Token`. Two cases are refused:
+
+- **Clear HTTP.** The rule is skipped whole on an `http` request, because anyone on the path reads
+  the credential. To allow it, for a lab without TLS for example, name the scheme in the `host`
+  matcher: `http://lab.example.com`. That rule then applies to `http` requests only.
+- **Another host.** Inside a tunnel, a request may name another host than the tunnel was opened to
+  (its `CONNECT` target) or than the TLS handshake named. That is how virtual hosts are tested, and
+  such a request is forwarded. When a rule would add a credential to it, the proxy answers `421`
+  instead and sends nothing: the rule chose the credential for the host the request names, and the
+  connection goes to another one. A target given as an IP address does not match a host name.
+
+Tampering hooks are the operator's own code and are not covered.
 
 ### Sensitive actions
 
@@ -174,7 +193,8 @@ the target sent it. The rewritten values are not stored as the exchange's origin
 - `traffic_search` searches only the original values. It never finds a value that a rule wrote.
 
 Reasons a rule is not applied are recorded in the trace, for example `not rewritten: binary`,
-`not rewritten: stream`, or `not rewritten: snapshot capacity`.
+`not rewritten: stream`, `not rewritten: snapshot capacity`, or
+`credential not added over clear HTTP`.
 
 ### Streams: SSE and WebSocket
 

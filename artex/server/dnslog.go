@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/managementnet"
 	actool "github.com/Autumn-27/norma/tool"
 	"io"
 	"net"
@@ -728,7 +729,7 @@ func dnslogDialControl(_, address string, _ syscall.RawConn) error {
 	if ip.IsLoopback() && (local == "1" || strings.EqualFold(local, "true")) {
 		return nil
 	}
-	blocked := ip.Zone() != "" || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified()
+	blocked := ip.Zone() != "" || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() || managementnet.IsMetadata(ip)
 	// 0.0.0.0/8 is this host or this network, not only 0.0.0.0, and 240.0.0.0/4
 	// is reserved (it ends with the broadcast address). 6to4 (2002::/16) and
 	// the protocol assignments block with Teredo (2001::/23) carry an IPv4

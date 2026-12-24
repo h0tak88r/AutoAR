@@ -384,6 +384,14 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 	if i.targets == nil {
 		return i.baseDialer()(ctx, network, addr)
 	}
+	ct, err := i.checkUnscopedTarget(ctx, "socks5", t)
+	if err != nil {
+		return nil, err
+	}
+	return i.dialAddrs(ctx, network, ct.ips, t.Port)
+}
+
+func (i *Interceptor) checkUnscopedTarget(ctx context.Context, tool string, t Target) (*checkedTarget, error) {
 	rules, err := i.targets.BlockRules(db.TargetScopeRef{})
 	if err != nil {
 		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: "the asset rules could not be read: " + err.Error()}
@@ -396,7 +404,7 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 		return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
 	}
 	if t.Kind == TargetDomain {
-		c := &targetCheck{i: i, ctx: ctx, tool: "socks5", fresh: true}
+		c := &targetCheck{i: i, ctx: ctx, tool: tool, fresh: true}
 		c.resolve(ct, true)
 		if ct.err != nil {
 			return nil, ct.err
@@ -405,7 +413,7 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 			return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
 		}
 	}
-	return i.dialAddrs(ctx, network, ct.ips, t.Port)
+	return ct, nil
 }
 
 // PinnedUDP4Resolver returns a per-datagram IPv4 destination resolver that
@@ -450,26 +458,9 @@ func (i *Interceptor) ResolveUDP4(ctx context.Context, addr string) (*net.UDPAdd
 	if i.targets == nil {
 		return resolvePlainUDP4(ctx, addr)
 	}
-	rules, err := i.targets.BlockRules(db.TargetScopeRef{})
+	ct, err := i.checkUnscopedTarget(ctx, "socks5-udp", t)
 	if err != nil {
-		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: "the asset rules could not be read: " + err.Error()}
-	}
-	ct := &checkedTarget{Target: t}
-	if t.Kind != TargetDomain {
-		ct.ips, ct.resolver, ct.resolvedAt = []string{t.Host}, literalResolver, time.Now().UTC()
-	}
-	if rule, hit := blockRule(rules, ct); hit {
-		return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
-	}
-	if t.Kind == TargetDomain {
-		c := &targetCheck{i: i, ctx: ctx, tool: "socks5-udp", fresh: true}
-		c.resolve(ct, true)
-		if ct.err != nil {
-			return nil, ct.err
-		}
-		if rule, hit := blockRule(rules, ct); hit {
-			return nil, &dialError{code: TargetRuleBlocked, target: t.String(), reason: fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason())}
-		}
+		return nil, err
 	}
 	return firstIPv4UDPAddr(ct.ips, t.Port)
 }

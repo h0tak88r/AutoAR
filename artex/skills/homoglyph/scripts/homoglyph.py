@@ -66,16 +66,16 @@ def _cp(ch: str) -> str:
 
 
 def _script_of(ch: str) -> str:
-    if "\u0400" <= ch <= "\u04FF":
-        return "Cyrillic"
-    if "\u0370" <= ch <= "\u03FF":
-        return "Greek"
     if "\uFF01" <= ch <= "\uFF5E":
         return "Fullwidth"
     name = unicodedata.name(ch, "")
+    if "CYRILLIC" in name:
+        return "Cyrillic"
+    if "GREEK" in name:
+        return "Greek"
     if "LATIN" in name:
         return "Latin"
-    if "DIGIT" in name:
+    if unicodedata.category(ch).startswith(("N", "P", "S", "Z")):
         return "Common"
     return "Other"
 
@@ -96,7 +96,7 @@ def validate_input(text: str, policy: str, max_variants: int) -> None:
         raise ValueError("text must be a non-empty string")
     if len(text) > MAX_INPUT_LEN:
         raise ValueError(f"text exceeds maximum length of {MAX_INPUT_LEN} characters")
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
+    if any(unicodedata.category(c) == "Cc" for c in text):
         raise ValueError("text must not contain control characters")
     if policy not in POLICIES:
         raise ValueError(f"policy must be one of: {', '.join(POLICIES)}")

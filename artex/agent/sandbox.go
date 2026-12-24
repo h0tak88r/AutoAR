@@ -363,6 +363,14 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		return digest
 	}
 	defer finish()
+	if session.Command != nil {
+		var in struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(input, &in) == nil {
+			session.Command(in.Command)
+		}
+	}
 
 	callCtx := subCtx
 	callTC := tc

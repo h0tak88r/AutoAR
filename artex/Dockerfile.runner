@@ -6,6 +6,7 @@ COPY go.mod go.sum ./
 COPY landlock/ ./landlock/
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
+COPY internal/proxyguard/ ./internal/proxyguard/
 COPY cmd/artex-runner/ ./cmd/artex-runner/
 ARG ARTEX_VERSION=dev
 ARG TARGETOS=linux

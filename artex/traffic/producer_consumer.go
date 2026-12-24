@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -240,31 +239,12 @@ func (t *Traffic) ObjectFlowForTasks(ctx context.Context, host string, limit int
 }
 
 func (t *Traffic) objectFlow(ctx context.Context, host string, limit int, taskIDs []int64) (ObjectFlowReport, error) {
-	if strings.TrimSpace(host) == "" {
-		return ObjectFlowReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
-	}
-	if t == nil || t.db == nil {
-		return ObjectFlowReport{}, errors.New("traffic store is not initialized")
-	}
-	hostName, port, err := normalizeSearchHost(host)
+	hostName, port, limit, err := t.reportHost(host, limit, pcDefaultLimit, pcMaxLimit)
 	if err != nil {
 		return ObjectFlowReport{}, err
 	}
-	if limit <= 0 {
-		limit = pcDefaultLimit
-	}
-	if limit > pcMaxLimit {
-		limit = pcMaxLimit
-	}
 
-	// Match exact host and subdomains for bare DNS hosts; constrain exact
-	// host and authority-anchored port when a port is given (matching Signals).
-	includeSub := net.ParseIP(hostName) == nil && port == ""
-	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
-	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
-		whereSQL += cond
-		whereArgs = append(whereArgs, taskArgs...)
-	}
+	whereSQL, whereArgs := hostTaskWhere(hostName, port, taskIDs)
 	displayHost := hostName
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
@@ -275,12 +255,7 @@ COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), s
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
-	args := make([]any, 0, 2+len(whereArgs)+1)
-	args = append(args, pcBodyReadCap, pcBodyReadCap)
-	args = append(args, whereArgs...)
-	args = append(args, pcScanLimit+1)
-
-	rows, err := t.db.QueryContext(ctx, q, args...)
+	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(pcBodyReadCap, whereArgs, pcScanLimit+1)...)
 	if err != nil {
 		return ObjectFlowReport{}, err
 	}
@@ -306,10 +281,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 		if err := rows.Scan(&r.id, &r.method, &tmpl, &r.rawURL, &r.status, &r.ctype, &r.reqHead, &r.reqBody, &r.respHead, &r.respBody); err != nil {
 			return ObjectFlowReport{}, err
 		}
-		r.method = strings.ToUpper(strings.TrimSpace(r.method))
-		if r.method == "" {
-			r.method = "GET"
-		}
+		r.method = canonicalMethod(r.method)
 		tmpl = strings.TrimSpace(tmpl)
 		if tmpl == "" {
 			if u, perr := url.Parse(r.rawURL); perr == nil {
@@ -542,7 +514,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts ASC, e.rowid ASC LIMIT ?`
 			nextStep = "verify resource ownership and run diff_identity between producer-actor and cross-actor consumer exchanges"
 		case len(untested) > 0 && a.sameActor2xx:
 			kind = "cross_actor_untested"
-			nextStep = "replay consumer route with an object ID from producer_sample_id using an untested actor session, then verify with diff_identity"
+			nextStep = "replay consumer route with an object ID from producer_sample_id using an untested actor session (AuthMatrix), then verify with diff_identity"
 		default:
 			kind = "producer_consumer_same_actor"
 			nextStep = "register or authenticate a second actor and test consumer route with producer_sample_id's object identifier"

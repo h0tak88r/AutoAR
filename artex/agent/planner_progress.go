@@ -109,6 +109,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
+	// Here rather than in planOnce: the retry below shares the limits.
+	hooks = newPlannerRoleHooks(hooks, ts.WorkerWorkStarted)
 	budgetRound := budgetRoundFrom(ctx)
 	if budgetRound.Meter != nil {
 		defer budgetRound.Meter.Finish()

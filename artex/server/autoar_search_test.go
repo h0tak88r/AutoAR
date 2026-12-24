@@ -403,14 +403,11 @@ func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
 				}
 			}
 		}
-		// A wildcard stands for any letter: with it, a part of the password is found, too.
-		for _, word := range []string{"pw=H_n", "pw=Hu%rtle", "=_unter2-", "_________unter2-"} {
-			if admin, member := s.list("admin", path+q(`title="`+word+`"`), 0), s.list("member", path+q(`title="`+word+`"`), 0); len(admin) == 0 || len(member) >= len(admin) {
+		// The search takes % and _ as they are: no wildcard finds a part of the password.
+		for _, word := range []string{"pw=H_n", "pw=Hu%rtle", "=_unter2-", "_________unter2-", "H_nter2 is a%Tur"} {
+			if admin, member := s.list("admin", path+q(`title="`+word+`"`), 0), s.list("member", path+q(`title="`+word+`"`), 0); len(admin)+len(member) != 0 {
 				t.Errorf("%s: an admin finds %d, a member %d", word, len(admin), len(member))
 			}
-		}
-		if got := s.list("member", path+q(`title="H_nter2 is a%Tur"`), 0); len(got) != 1 {
-			t.Errorf("a member finds %d titles with a wildcard, want the one that shows it", len(got))
 		}
 	})
 

@@ -65,6 +65,14 @@ type SignalOptions struct {
 	Host              string
 	IncludeSubdomains bool
 	Limit             int
+
+	maxRowID int64 // read nothing recorded after it; 0 reads up to now
+}
+
+type decoyScan struct {
+	marks         map[string]string
+	truncated     bool
+	baselineHosts map[string]bool
 }
 
 type signalCacheEntry struct {
@@ -73,6 +81,8 @@ type signalCacheEntry struct {
 	scanned       int
 	scanTruncated bool
 	signals       []PassiveSignal
+	marks         map[string]string
+	baselineHosts map[string]bool
 }
 
 type signalAcc struct {
@@ -119,22 +129,17 @@ func (t *Traffic) SignalsForTaskWithUnowned(ctx context.Context, opts SignalOpti
 }
 
 func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, error) {
-	if strings.TrimSpace(opts.Host) == "" {
-		return SignalReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
-	}
-	if t == nil || t.db == nil {
-		return SignalReport{}, errors.New("traffic store is not initialized")
-	}
-	hostName, port, err := normalizeSearchHost(opts.Host)
+	rep, _, err := t.scanSignals(ctx, opts, taskIDs, includeUnowned)
+	return rep, err
+}
+
+// scanSignals also returns why each scanned exchange is suspected to be a decoy
+// (deceptionAnalysis.Marks), nil when the scan was cut short or fell back from
+// an unavailable response blob.
+func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs []int64, includeUnowned bool) (SignalReport, decoyScan, error) {
+	hostName, port, limit, err := t.reportHost(opts.Host, opts.Limit, signalDefaultLimit, signalMaxLimit)
 	if err != nil {
-		return SignalReport{}, err
-	}
-	limit := opts.Limit
-	if limit <= 0 {
-		limit = signalDefaultLimit
-	}
-	if limit > signalMaxLimit {
-		limit = signalMaxLimit
+		return SignalReport{}, decoyScan{}, err
 	}
 
 	// Subdomain matching only makes sense for DNS hostnames (not IP literals).
@@ -148,6 +153,10 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 		whereSQL += cond
 		whereArgs = append(whereArgs, taskArgs...)
 	}
+	if opts.maxRowID > 0 {
+		whereSQL += " AND e.rowid <= ?"
+		whereArgs = append(whereArgs, opts.maxRowID)
+	}
 	displayHost := hostName
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
@@ -158,6 +167,9 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 	}
 	if includeUnowned {
 		cacheKey += "|unowned"
+	}
+	if opts.maxRowID > 0 {
+		cacheKey += "|until:" + strconv.FormatInt(opts.maxRowID, 10)
 	}
 	if st := t.oob.Load(); st != nil {
 		cacheKey += "|oob:" + strconv.FormatUint(st.Generation(), 10)
@@ -174,23 +186,27 @@ func (t *Traffic) signalsWithOptions(ctx context.Context, opts SignalOptions, ta
 		sameGen := t.sigCacheGen == cacheGen
 		t.sigCacheMu.Unlock()
 		if sameGen && hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount {
-			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), nil
+			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), decoyScan{
+				marks:         cached.marks,
+				truncated:     cached.scanTruncated,
+				baselineHosts: cached.baselineHosts,
+			}, nil
 		}
 	}
 
+	// blobFallback records that a spilled body's blob was unavailable (the
+	// body was scanned from its preview, if any); such a report is not
+	// cached, so the next scan reads the blob once it is back.
+	blobFallback := false
+
 	q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
-COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?)
+COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, ''), e.duration_ms
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
-	args := make([]any, 0, 2+len(whereArgs)+1)
-	args = append(args, signalMaxBodyParse, signalMaxBodyParse)
-	args = append(args, whereArgs...)
-	args = append(args, signalScanLimit+1)
-
-	rows, err := t.db.QueryContext(ctx, q, args...)
+	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(signalMaxBodyParse, whereArgs, signalScanLimit+1)...)
 	if err != nil {
-		return SignalReport{}, err
+		return SignalReport{}, decoyScan{}, err
 	}
 	defer rows.Close()
 
@@ -230,17 +246,18 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			break
 		}
 		var (
-			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead string
-			status                                                              int
-			reqBody, respBody                                                   []byte
+			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead, respBlob string
+			status                                                                        int
+			reqBody, respBody                                                             []byte
+			durationMS                                                                    int64
 		)
-		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody, &respBlob, &durationMS); err != nil {
 			if ctx.Err() != nil {
 				scanTruncated = true
 				timedOut = true
 				break
 			}
-			return SignalReport{}, err
+			return SignalReport{}, decoyScan{}, err
 		}
 		scanned++
 		sigHost := rowHost
@@ -250,19 +267,9 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		if port != "" && !strings.Contains(sigHost, ":") {
 			sigHost = net.JoinHostPort(sigHost, port)
 		}
-		method = strings.ToUpper(strings.TrimSpace(method))
-		if method == "" {
-			method = "GET"
-		}
-		tmpl = strings.TrimSpace(tmpl)
-		if tmpl == "" {
-			if u, perr := url.Parse(rawURL); perr == nil && u.Path != "" {
-				tmpl = u.Path
-			} else {
-				tmpl = "/"
-			}
-		}
-		tmpl = sanitizeSignalTemplate(tmpl)
+		method = canonicalMethod(method)
+		rawTmpl := templateOrPath(tmpl, rawURL)
+		tmpl = sanitizeSignalTemplate(rawTmpl)
 
 		var reqHeaders, respHeaders []HARHeader
 		if reqHead != "" {
@@ -310,9 +317,27 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 
 		// Inspect the first signalMaxBodyParse bytes of response bodies (never
 		// dropping bodies > 128 KiB outright; skip binary MIME types).
+		// A body above maxInlineBody lives in the blob store and resp_body holds
+		// only its preview (or, for a compressed body, a binary tag), so the
+		// prefix is read from the blob instead.
 		var decodedResp []byte
-		if len(respBody) > 0 && !isBinarySignalMIME(mime) {
-			decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
+		// If the blob cannot be opened or yields nothing, fall back to the
+		// inline preview so the exchange is scanned no worse than before.
+		// Only an unavailable blob (a storage condition that can clear) keeps
+		// the report out of the cache; a blob that opens but decodes to
+		// nothing (e.g. an unsupported Content-Encoding) is deterministic and
+		// stays cacheable.
+		if !isBinarySignalMIME(mime) {
+			blobRead := false
+			if respBlob != "" {
+				decodedResp, blobRead = t.signalBlobPrefix(respBlob, respEncoding, signalMaxBodyParse)
+				if !blobRead {
+					blobFallback = true
+				}
+			}
+			if (!blobRead || len(decodedResp) == 0) && len(respBody) > 0 {
+				decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
+			}
 		}
 
 		respText := ""
@@ -320,8 +345,9 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			respText = string(decodedResp)
 		}
 		deceptionRecords = append(deceptionRecords, deceptionRecord{
-			ID: id, TaskID: taskID, Host: sigHost, Method: method, Template: tmpl,
+			ID: id, TaskID: taskID, Host: sigHost, Method: method, Template: rawTmpl,
 			URL: rawURL, Status: status, RespHeader: harHeadersToHTTP(respHeaders), RespBody: decodedResp,
+			Facts: honeypotFactsOf(durationMS, reqHead, rawURL, reqBody),
 		})
 
 		access.observe(sigHost, method, tmpl, id, rawURL, status, mime, reqCT, reqHeaders, respHeaders, reqBody, respText)
@@ -342,12 +368,21 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			scanTruncated = true
 			timedOut = true
 		} else {
-			return SignalReport{}, err
+			return SignalReport{}, decoyScan{}, err
 		}
 	}
 
+	var marks map[string]string
+	var baselineHosts map[string]bool
 	if !timedOut {
 		deception := analyzeDeception(deceptionRecords)
+		// Keep marks nil when any required blob was unavailable: a truncated
+		// preview can hide baseline links and make a decoy look clean. The
+		// ordinary signal report keeps the existing preview fallback.
+		if !blobFallback {
+			marks = deception.Marks
+			baselineHosts = deception.BaselineHosts
+		}
 		for _, sig := range deception.Signals {
 			record(sig)
 		}
@@ -400,7 +435,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		hook()
 	}
 
-	if !timedOut {
+	if !timedOut && !blobFallback {
 		t.sigCacheMu.Lock()
 		if t.sigCacheGen == cacheGen {
 			if t.sigCache == nil {
@@ -415,12 +450,76 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 				scanned:       scanned,
 				scanTruncated: scanTruncated,
 				signals:       signals,
+				marks:         marks,
+				baselineHosts: baselineHosts,
 			}
 		}
 		t.sigCacheMu.Unlock()
 	}
 
-	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), nil
+	return sliceSignalReport(displayHost, scanned, scanTruncated, signals, limit), decoyScan{
+		marks:         marks,
+		truncated:     scanTruncated,
+		baselineHosts: baselineHosts,
+	}, nil
+}
+
+func canonicalMethod(m string) string {
+	m = strings.ToUpper(strings.TrimSpace(m))
+	if m == "" {
+		return "GET"
+	}
+	return m
+}
+
+func templateOrPath(tmpl, rawURL string) string {
+	tmpl = strings.TrimSpace(tmpl)
+	if tmpl == "" {
+		if u, perr := url.Parse(rawURL); perr == nil && u.Path != "" {
+			return u.Path
+		}
+		return "/"
+	}
+	return tmpl
+}
+
+func (t *Traffic) reportHost(host string, limit, defaultLimit, maxLimit int) (string, string, int, error) {
+	if strings.TrimSpace(host) == "" {
+		return "", "", 0, errors.New("host is required: pass a bare host, host:port, or URL")
+	}
+	if t == nil || t.db == nil {
+		return "", "", 0, errors.New("traffic store is not initialized")
+	}
+	hostName, port, err := normalizeSearchHost(host)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if limit <= 0 {
+		limit = defaultLimit
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	return hostName, port, limit, nil
+}
+
+// Match exact host and subdomains for bare DNS hosts; constrain exact
+// host and authority-anchored port when a port is given.
+func hostTaskWhere(hostName, port string, taskIDs []int64) (string, []any) {
+	includeSub := net.ParseIP(hostName) == nil && port == ""
+	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
+	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+		whereSQL += cond
+		whereArgs = append(whereArgs, taskArgs...)
+	}
+	return whereSQL, whereArgs
+}
+
+func bodyScanArgs(bodyCap int, whereArgs []any, scanLimit int) []any {
+	args := make([]any, 0, 2+len(whereArgs)+1)
+	args = append(args, bodyCap, bodyCap)
+	args = append(args, whereArgs...)
+	return append(args, scanLimit)
 }
 
 func buildSignalWhere(hostName, port string, includeSub bool) (string, []any) {
@@ -430,24 +529,9 @@ func buildSignalWhere(hostName, port string, includeSub bool) (string, []any) {
 	where := `lower(e.host) = ?`
 	args := []any{hostName}
 	if port != "" {
-		authority := net.JoinHostPort(hostName, port)
-		var prefixes []string
-		for _, scheme := range []string{"http", "https", "ws", "wss"} {
-			prefixes = append(prefixes, scheme+"://"+authority)
-		}
-		bare := strings.TrimSuffix(authority, ":"+port)
-		switch port {
-		case "80":
-			prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
-		case "443":
-			prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
-		}
-		var conds []string
-		for _, p := range prefixes {
-			conds = append(conds, `e.url LIKE ? OR e.url LIKE ? OR e.url LIKE ?`)
-			args = append(args, p+"/%", p+"?%", p)
-		}
-		where += ` AND (` + strings.Join(conds, ` OR `) + `)`
+		cond, condArgs := authorityFilter("e.url", hostName, port)
+		where += ` AND ` + cond
+		args = append(args, condArgs...)
 	}
 	return where, args
 }
@@ -483,17 +567,68 @@ func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
 		}
 		return body
 	}
+	return decodeSignalReaderPrefix(bytes.NewReader(body), enc, maxBytes)
+}
+
+// signalBlobPrefix returns at most maxBytes of the decoded body held in the
+// blob store under hash. ok is false when the blob cannot be opened, so the
+// caller can fall back to the inline preview.
+func (t *Traffic) signalBlobPrefix(hash, encoding string, maxBytes int) (out []byte, ok bool) {
+	f, _, err := t.Blob(hash)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	return readSignalBlobPrefix(f, encoding, maxBytes)
+}
+
+// readSignalBlobPrefix decodes at most maxBytes of a blob read from r. ok is
+// false when reading r fails with a storage error, so the caller treats the
+// blob as unavailable: it falls back to the preview and does not cache the
+// report.
+func readSignalBlobPrefix(r io.Reader, encoding string, maxBytes int) (out []byte, ok bool) {
+	src := &signalBlobReader{r: r}
+	enc := strings.ToLower(strings.TrimSpace(encoding))
+	if enc == "" || enc == "identity" {
+		out, _ = io.ReadAll(io.LimitReader(src, int64(maxBytes)))
+		return out, src.err == nil
+	}
+	// The compressed input is bounded too, so a blob that decodes to nothing
+	// useful is not read to its end.
+	out = decodeSignalReaderPrefix(io.LimitReader(src, int64(maxIndexCompressedInput)), enc, maxBytes)
+	return out, src.err == nil
+}
+
+// signalBlobReader records the first non-EOF error from the underlying blob
+// file, so storage failures can be told apart from a corrupt encoded body.
+type signalBlobReader struct {
+	r   io.Reader
+	err error
+}
+
+func (b *signalBlobReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
+// decodeSignalReaderPrefix decodes at most maxBytes of body under the
+// lower-cased Content-Encoding enc, keeping what decoded before a truncated or
+// corrupt tail.
+func decodeSignalReaderPrefix(body io.Reader, enc string, maxBytes int) []byte {
 	var r io.Reader
 	switch enc {
 	case "gzip", "x-gzip":
-		gr, err := gzip.NewReader(bytes.NewReader(body))
+		gr, err := gzip.NewReader(body)
 		if err != nil {
 			return nil
 		}
 		defer gr.Close()
 		r = gr
 	case "deflate":
-		dr, err := newDeflateReader(bytes.NewReader(body))
+		dr, err := newDeflateReader(body)
 		if err != nil {
 			return nil
 		}
@@ -502,7 +637,7 @@ func decodeSignalBodyPrefix(body []byte, encoding string, maxBytes int) []byte {
 		}
 		r = dr
 	case "br":
-		r = brotli.NewReader(bytes.NewReader(body))
+		r = brotli.NewReader(body)
 	default:
 		return nil
 	}
@@ -555,20 +690,48 @@ var (
 	}
 	reSigJWTInline   = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*\b`)
 	reSigJWTInlineCI = regexp.MustCompile(`(?i)\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	// A URL authority can carry a password: "scheme://user:secret@host". The
+	// host:port shape the assignment pass deliberately leaves alone has no '@',
+	// so a userinfo password is caught only here.
+	// The user name may be empty ("redis://:pw@host"), and both captures stop at
+	// '?' and '#' so "https://host?name:pw@example.com" is not read as userinfo.
+	// The password capture keeps '@' so a password that contains one is masked
+	// through the last '@' of the authority, not just to the first.
+	reSigURLUserinfo = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@?#]*):([^/\s?#]+)@`)
+	// An assignment whose separator survived URL or HTML encoding is still an
+	// assignment to whoever pastes the value into a tool.
+	reSigEncodedKey = regexp.MustCompile(`(?i)\b([A-Za-z0-9_.+-]+)(%3d|&#x3d;|&equals;)`)
 	// A cookie field carries several pairs, and only the first key is one of the
 	// names above, so the whole field value goes. The field starts a line or
 	// follows a ';' separator: inside an object literal the rest of the line is
 	// other fields, not a cookie value.
 	reSigCookieField       = regexp.MustCompile(`(?im)^[ \t]*(cookie|set-cookie)[ \t]*:[ \t]*[^\s][^\r\n]*`)
 	reSigCookieInlineStart = regexp.MustCompile(`(?i)[;\s](cookie|set-cookie)[ \t]*:[ \t]*[^\s]`)
-	// The value must carry something other than digits: "token:8080" is a host
-	// and port, not an assignment.
-	reSigKVRedact = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*([^\s&;|,"')]*[^\s&;|,"')\d][^\s&;|,"')]*|\d{6,})`)
+	// An Authorization header carries a credential whatever its scheme. The
+	// value patterns catch Bearer and Basic; a Digest response and a SigV4
+	// signature are neither, and a SigV4 signature is replayable inside its
+	// window. The scheme stays: it is what the line is about.
+	// The scheme is only a scheme when a space follows it: a bare credential is
+	// not one, and reading it as one left all but its first word in the clear.
+	reSigAuthStart = regexp.MustCompile(`(?i)(^|[;\s])((?:proxy-)?authorization)[ \t]*:[ \t]*([A-Za-z][A-Za-z0-9-]*[ \t]+)?`)
+	// The label is matched loosely and then judged by isSecretLabel, so a
+	// compound label (client_secret, private_key, oauth_token) and a label
+	// spelled with a space (api key) are the same label as the bare word. The
+	// value must carry something other than digits: "token:8080" is a host and
+	// port, not an assignment.
+	// The key only: the value is scanned separately, so a rejected label never
+	// swallows the assignment nested inside its value ("url=token=...").
+	reSigKVKey = regexp.MustCompile(`\b([A-Za-z0-9_.+-]+)[ \t]*[:=][ \t]*`)
 	// A quoted value may sit on the line below its label. Only a quote can follow,
 	// so this cannot swallow the next field. The value is a capture group of its
 	// own so that redactQuotedAssignments can tell a value from a quoted fragment.
-	reSigQuotedKV  = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|cookie|jwt|csrf(?:_?token)?|xsrf(?:_?token)?)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
-	reSigJSONField = regexp.MustCompile(`(?i)"([a-z0-9_-]*(?:password|passwd|pwd|secret|api[-_]?key|access_?key|auth_?token|refresh_?token|access_?token|session(?:_?id)?|token|credential|authorization|cookie|jwt|csrf|xsrf)[a-z0-9_-]*)"\s*:\s*"(?:[^"\\]|\\.)*"`)
+	reSigQuotedKey = regexp.MustCompile(`\b([A-Za-z0-9_.+-]+)[ \t]*[:=][ \t]*(?:\r?\n[ \t]*)?`)
+	// The key is judged by its components, like every other label: a qualifier
+	// may come before or after the credential word, but the word itself has to be
+	// a whole component, so "bypass" and "compass" are not password labels.
+	// The field name only; the value is scanned and the label is judged by the
+	// same component rule as every other label.
+	reSigJSONKey = regexp.MustCompile(`"([A-Za-z0-9_. -]+)"\s*:\s*`)
 )
 
 var sensitiveSegmentKeywords = []string{
@@ -1002,7 +1165,296 @@ func portThenPath(value string) bool {
 		i++
 	}
 	// A port has at most five digits; a longer run of digits is a secret.
-	return i > 0 && i <= 5 && (i == len(value) || value[i] == '/')
+	if i == 0 || i > 5 {
+		return false
+	}
+	if i == len(value) {
+		return true
+	}
+	if value[i] != '/' {
+		return false
+	}
+	// A doubled slash is not an authority path: it is the prefix a Google
+	// OAuth refresh token carries ("1//0g...").
+	return i+1 >= len(value) || value[i+1] != '/'
+}
+
+// signalSecretWords are the label components that name a credential. A label
+// is judged by its components, not as one word: client_secret, private_key,
+// oauth_token and "api key" all end in one, while keyboard and monkey are not
+// split into one. The scanner used to test the whole label against a word list,
+// so every compound label a real configuration uses went out in clear.
+var signalSecretWords = map[string]bool{
+	"password": true, "passwd": true, "pwd": true, "pass": true, "passphrase": true,
+	"secret": true, "key": true, "token": true, "credential": true, "creds": true,
+	"cookie": true, "jwt": true, "sig": true, "signature": true, "session": true,
+	"sessionid": true, "sid": true, "csrf": true, "xsrf": true, "bearer": true,
+	"oauth": true, "nonce": true,
+	// The joined spellings are one component, not a qualifier plus a word, and
+	// they are what a banner or a query string actually prints.
+	"apikey": true, "accesskey": true, "authtoken": true, "accesstoken": true,
+	"refreshtoken": true, "csrftoken": true, "xsrftoken": true,
+	"phpsessid": true, "jsessionid": true, "sessid": true,
+}
+
+// signalPublicMetadataLabels are the labels whose value is public recon or
+// build metadata even though the label names a credential word: a package
+// signature, a public key and the name of an OAuth provider are all printed in
+// manifests, SBOMs and discovery documents, and main preserved them. They are
+// matched whole, before the component rule runs, so narrowing the compound
+// match does not take auth headers, SigV4 or token values with it.
+var signalPublicMetadataLabels = map[string]bool{
+	"packagesignature": true,
+	"publickey":        true,
+	"oauthprovider":    true,
+}
+
+// isPublicMetadataLabel reports whether a label names public metadata. Case and
+// separators are ignored, so package_signature, packageSignature and
+// PACKAGE-SIGNATURE are the same label.
+func isPublicMetadataLabel(label string) bool {
+	var b strings.Builder
+	for _, r := range strings.ToLower(label) {
+		switch r {
+		case '_', '-', '.', ' ':
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return signalPublicMetadataLabels[b.String()]
+}
+
+// isSecretLabel reports whether any component of a label names a credential.
+func isSecretLabel(label string) bool {
+	// Public metadata that merely names a credential word is not a credential.
+	if isPublicMetadataLabel(label) {
+		return false
+	}
+	// A label that is itself a credential word stays one, whatever its casing:
+	// splitting "OAuth" would leave "o" and "auth".
+	if signalSecretWords[strings.ToLower(strings.TrimSpace(label))] {
+		return true
+	}
+	parts := labelComponents(label)
+	for _, part := range parts {
+		if signalSecretWords[part] || signalSecretWords[strings.TrimRight(part, "0123456789")] {
+			return true
+		}
+	}
+	// A split at a camel hump can cut a credential word in two ("APIkey" gives
+	// "ap" + "ikey", "OAuth" gives "o" + "auth"), so adjacent components are
+	// tested joined as well.
+	for i := 0; i+1 < len(parts); i++ {
+		if signalSecretWords[parts[i]+parts[i+1]] {
+			return true
+		}
+	}
+	return false
+}
+
+// labelComponents splits a label at its separators and at its camelCase humps, so
+// "clientSecret", "client_secret" and "CLIENT-SECRET" are the same two components
+// and "bypass" is one word rather than "by" + "pass".
+func labelComponents(label string) []string {
+	var parts []string
+	for _, word := range strings.FieldsFunc(label, func(r rune) bool {
+		return r == '_' || r == '-' || r == '.' || r == ' '
+	}) {
+		start := 0
+		for i := 1; i < len(word); i++ {
+			if word[i] < 'A' || word[i] > 'Z' {
+				continue
+			}
+			prevUpper := word[i-1] >= 'A' && word[i-1] <= 'Z'
+			// A hump starts at a capital that follows a lower-case letter
+			// ("clientSecret") or that ends an acronym ("DBPassword").
+			nextLower := i+1 < len(word) && word[i+1] >= 'a' && word[i+1] <= 'z'
+			if !prevUpper || nextLower {
+				parts = append(parts, strings.ToLower(word[start:i]))
+				start = i
+			}
+		}
+		parts = append(parts, strings.ToLower(word[start:]))
+	}
+	return parts
+}
+
+// redactInlineUserinfo replaces the password of a URL authority inside a line
+// of text, keeping the user name and the host so the line still names what it
+// talks about. har.go's redactURLUserinfo does the same for a value that is a
+// whole URL and drops the user name with it; a signal detail is prose with a
+// URL in it, so the URL cannot be parsed out of the line.
+func redactInlineUserinfo(s string) string {
+	return reSigURLUserinfo.ReplaceAllString(s, "$1$2:[REDACTED]@")
+}
+
+// authFieldEnd returns the index just past an Authorization value that starts at
+// valueStart. A quoted value ends at its closing quote, so a sibling field of an
+// object literal survives; an unquoted one runs to the end of the line, because a
+// Digest or SigV4 value is a comma-separated parameter list of its own and a comma
+// inside it does not start another field.
+func authFieldEnd(s string, valueStart int) int {
+	if valueStart < len(s) && (s[valueStart] == '"' || s[valueStart] == '\'') {
+		quote := s[valueStart]
+		for j := valueStart + 1; j < len(s); j++ {
+			switch s[j] {
+			case '\\':
+				j++
+			case quote:
+				return j + 1
+			case '\r', '\n':
+				return j
+			}
+		}
+		return len(s)
+	}
+	for j := valueStart; j < len(s); j++ {
+		switch s[j] {
+		case '"', '\'':
+			// A quoted parameter can hold a brace: Authorization: Custom opaque="a}b".
+			quote := s[j]
+			j++
+			for j < len(s) && s[j] != quote {
+				if s[j] == '\\' {
+					j++
+				}
+				j++
+			}
+		case '\r', '\n', '}':
+			return j
+		}
+	}
+	return len(s)
+}
+
+// redactAuthorizationHeaders replaces the value of an Authorization header with
+// a marker and keeps its scheme, which names what the credential is. The scheme
+// is only taken when a space follows it: "Authorization: abc123" is a bare
+// credential, and reading "abc123" as a scheme left the rest of it readable.
+func redactAuthorizationHeaders(s string) string {
+	var b strings.Builder
+	last := 0
+	for last < len(s) {
+		loc := reSigAuthStart.FindStringSubmatchIndex(s[last:])
+		if loc == nil {
+			break
+		}
+		for i := range loc {
+			if loc[i] >= 0 {
+				loc[i] += last
+			}
+		}
+		valueStart := loc[1]
+		if valueStart >= len(s) || s[valueStart] == '\r' || s[valueStart] == '\n' {
+			if loc[6] >= 0 {
+				// Nothing followed the word, so the word was the credential and not a
+				// scheme: "Authorization: TOPSECRET9 " at the end of the text.
+				b.WriteString(s[last:loc[0]])
+				b.WriteString(s[loc[2]:loc[3]])
+				b.WriteString(s[loc[4]:loc[5]])
+				b.WriteString(": [REDACTED]")
+				last = valueStart
+				continue
+			}
+			// An empty field: keep it, and keep looking for the next header.
+			b.WriteString(s[last:valueStart])
+			last = valueStart
+			continue
+		}
+		end := authFieldEnd(s, valueStart)
+		b.WriteString(s[last:loc[0]])
+		b.WriteString(s[loc[2]:loc[3]]) // the boundary that starts the field
+		b.WriteString(s[loc[4]:loc[5]]) // the header name
+		b.WriteString(": ")
+		if loc[6] >= 0 {
+			b.WriteString(s[loc[6]:loc[7]]) // the scheme, when there is one
+		}
+		b.WriteString("[REDACTED]")
+		last = end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// redactEncodedAssignments redacts the value of an assignment whose separator
+// is written %3D or &#x3D;: one decode away from a plain "password=...".
+func redactEncodedAssignments(s string) string {
+	var b strings.Builder
+	last, off := 0, 0
+	for off < len(s) {
+		m := reSigEncodedKey.FindStringSubmatchIndex(s[off:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += off
+			}
+		}
+		key := s[m[2]:m[3]]
+		off = m[1]
+		if !isSecretLabel(key) {
+			continue
+		}
+		end := m[1]
+		quoted := end < len(s) && (s[end] == '"' || s[end] == '\'')
+		if quoted {
+			// password%3D"value" keeps its quotes: the separator is the assignment,
+			// the quotes are the delimiter.
+			quote := s[end]
+			end++
+			for end < len(s) {
+				if s[end] == '\\' && end+1 < len(s) {
+					end += 2
+					continue
+				}
+				if s[end] == quote {
+					end++
+					break
+				}
+				end++
+			}
+			if end > len(s) {
+				end = len(s)
+			}
+			b.WriteString(s[last:m[0]])
+			b.WriteString(key)
+			b.WriteString(s[m[4]:m[5]])
+			b.WriteString(string(quote))
+			b.WriteString("[REDACTED]")
+			if end > m[1]+1 && s[end-1] == quote {
+				b.WriteString(string(quote))
+			}
+			last = end
+			off = end
+			continue
+		}
+		for end < len(s) {
+			c := s[end]
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '&' || c == ';' ||
+				c == '|' || c == ',' || c == '"' || c == '\'' {
+				break
+			}
+			end++
+		}
+		if end == m[1] {
+			continue
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(key)
+		b.WriteString(s[m[4]:m[5]])
+		b.WriteString("[REDACTED]")
+		last = end
+		off = end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }
 
 // redactKeyValueAssignments redacts "key=value" and "key: value" pairs, and
@@ -1010,21 +1462,115 @@ func portThenPath(value string) bool {
 // a URL authority ("http://token:8080/api"), a value that carries a path, and a
 // diagnostic that quotes a fragment ("unrecognized token: \"'foo"). Those are
 // context a reader needs, and none of them is an assignment.
+// signalValueEnd returns the index just past an unquoted assignment value that
+// starts at start, and whether the redactor should take it: the value must carry
+// something other than digits ("token:8080" is a host and port), and a port with
+// a path ("token:8080/api") is a URL authority, not a credential.
+// signalHostHeaders are the headers whose value is a host, so a bare
+// "name:port" inside one is a host and port rather than a credential.
+var signalHostHeaders = map[string]bool{
+	"host": true, "x-forwarded-host": true, "x-real-host": true, ":authority": true,
+}
+
+// isHostContext reports whether the pair at start is written where a host is
+// expected: after a scheme's "//", after a userinfo "@", or as the value of a
+// header that carries a host.
+func isHostContext(s string, start int) bool {
+	if start >= 2 && (s[start-2:start] == "//" || s[start-1:start] == "@") {
+		return true
+	}
+	return signalHostHeaderBefore(s, start)
+}
+
+// signalHostHeaderBefore reports whether the pair at start is the value of a
+// header that carries a host ("Host: token:8080").
+func signalHostHeaderBefore(s string, start int) bool {
+	i := start
+	for i > 0 && (s[i-1] == ' ' || s[i-1] == '\t') {
+		i--
+	}
+	if i == 0 || s[i-1] != ':' {
+		return false
+	}
+	if i >= 2 && s[i-2] == ':' {
+		return signalHostHeaders[":authority"]
+	}
+	j := i - 1
+	for j > 0 && isHeaderNameByte(s[j-1]) {
+		j--
+	}
+	return signalHostHeaders[strings.ToLower(s[j:i-1])]
+}
+
+func isHeaderNameByte(c byte) bool {
+	return c == '-' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func signalValueEnd(s string, keyStart, start int) (end int, ok bool) {
+	i := start
+	hasNonDigit := false
+	for i < len(s) {
+		c := s[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '&' || c == ';' ||
+			c == '|' || c == ',' || c == '"' || c == '\'' || c == ')' || c == '?' {
+			break
+		}
+		if c < '0' || c > '9' {
+			hasNonDigit = true
+		}
+		i++
+	}
+	if i == start {
+		return start, false
+	}
+	value := s[start:i]
+	// A URL authority is written "host:port/path", so only a ":" pair can be
+	// one: a value after "=" is an assignment ("password=8080/api").
+	if strings.HasSuffix(strings.TrimRight(s[keyStart:start], " \t"), ":") {
+		if strings.Contains(value, "/") && portThenPath(value) {
+			return start, false
+		}
+		// A bare run of digits is a port only where a host is expected: after a
+		// scheme's "//", after a userinfo "@", or as the value of a header that
+		// carries a host. Anywhere else "token:1234" is a labelled value.
+		if !hasNonDigit && isHostContext(s, keyStart) {
+			return start, false
+		}
+	}
+	return i, true
+}
+
+// redactKeyValueAssignments redacts "key=value" and "key: value" pairs whose key
+// names a credential. The scan advances past the key, never past a value, so a
+// rejected label cannot hide the assignment nested inside its value
+// ("url=token=...") and a chain of rejected keys cannot make the scan quadratic.
 func redactKeyValueAssignments(s string) string {
 	var b strings.Builder
-	last := 0
-	for _, m := range reSigKVRedact.FindAllStringSubmatchIndex(s, -1) {
-		key, value := s[m[2]:m[3]], s[m[4]:m[5]]
-		if m[0] > 0 && s[m[0]-1] == '/' {
+	last, off := 0, 0
+	for off < len(s) {
+		m := reSigKVKey.FindStringSubmatchIndex(s[off:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += off
+			}
+		}
+		key := s[m[2]:m[3]]
+		off = m[1]
+		if !isSecretLabel(key) {
 			continue
 		}
-		if portThenPath(value) || strings.ContainsAny(value, "\"'") {
+		end, ok := signalValueEnd(s, m[0], m[1])
+		if !ok {
 			continue
 		}
 		b.WriteString(s[last:m[0]])
 		b.WriteString(key)
 		b.WriteString("=[REDACTED]")
-		last = m[1]
+		last = end
+		off = end
 	}
 	if last == 0 {
 		return s
@@ -1037,18 +1583,112 @@ func redactKeyValueAssignments(s string) string {
 // A quoted span whose own text opens with a quote is a quoted fragment, the
 // shape an SQL error leaves behind ("unrecognized token: \"'foo\""), not a
 // value: it names the offending token, so it stays readable.
+// isAuthorizationField reports whether a field name is an Authorization header.
+func isAuthorizationField(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "proxy-authorization":
+		return true
+	}
+	return false
+}
+
+// redactJSONFields redacts the string value of a JSON field whose name names a
+// credential, judged by the same component rule as every other label: clientSecret
+// and client_secret are one label, and bypass is not pass.
+func redactJSONFields(s string) string {
+	var b strings.Builder
+	last, off := 0, 0
+	for off < len(s) {
+		m := reSigJSONKey.FindStringSubmatchIndex(s[off:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += off
+			}
+		}
+		key := s[m[2]:m[3]]
+		off = m[1]
+		// "authorization" is a credential word for a JSON field, but not for the
+		// assignment passes: a header line is the header scanner's, and it keeps the
+		// scheme that names the credential.
+		if (!isSecretLabel(key) && !isAuthorizationField(key)) || m[1] >= len(s) || s[m[1]] != '"' {
+			continue
+		}
+		end := m[1] + 1
+		for end < len(s) {
+			if s[end] == '\\' {
+				end += 2 // an escape takes the next byte with it, when there is one
+				continue
+			}
+			if s[end] == '"' {
+				end++
+				break
+			}
+			end++
+		}
+		if end > len(s) {
+			end = len(s) // a value truncated mid-escape ends at the buffer
+		}
+		b.WriteString(s[last:m[0]])
+		b.WriteString(`"` + key + `":"[REDACTED]"`)
+		last = end
+		off = end
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func redactQuotedAssignments(s string) string {
 	var b strings.Builder
-	last := 0
-	for _, m := range reSigQuotedKV.FindAllStringSubmatchIndex(s, -1) {
-		value := s[m[4]:m[5]]
+	last, off := 0, 0
+	for off < len(s) {
+		m := reSigQuotedKey.FindStringSubmatchIndex(s[off:])
+		if m == nil {
+			break
+		}
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += off
+			}
+		}
+		key := s[m[2]:m[3]]
+		off = m[1]
+		if m[1] >= len(s) || (s[m[1]] != '"' && s[m[1]] != '\'') {
+			continue // no quoted value after this label
+		}
+		quote := s[m[1]]
+		end := m[1] + 1
+		for end < len(s) {
+			if s[end] == '\\' {
+				end += 2 // an escape takes the next byte with it, when there is one
+				continue
+			}
+			if s[end] == quote {
+				end++
+				break
+			}
+			end++
+		}
+		if end > len(s) {
+			end = len(s) // a value truncated mid-escape ends at the buffer
+		}
+		value := s[m[1]:end]
 		if len(value) > 2 && (value[1] == '\'' || value[1] == '"') {
+			continue // a quoted fragment, not a value
+		}
+		if !isSecretLabel(key) {
 			continue
 		}
 		b.WriteString(s[last:m[2]])
-		b.WriteString(s[m[2]:m[3]])
+		b.WriteString(key)
 		b.WriteString("=[REDACTED]")
-		last = m[1]
+		last = end
+		off = end
 	}
 	if last == 0 {
 		return s
@@ -1061,6 +1701,9 @@ func redactSignalText(s string) string {
 	if s == "" {
 		return ""
 	}
+	// The Authorization pass runs first: the vendor-key patterns replace
+	// "Bearer <value>" whole, and the header pass would then see no scheme.
+	s = redactAuthorizationHeaders(s)
 	for _, pat := range passiveSecretPatterns {
 		if pat.name == "private_key_pem" {
 			continue
@@ -1072,7 +1715,8 @@ func redactSignalText(s string) string {
 	for _, re := range reSigExtraKeys {
 		s = re.ReplaceAllString(s, "[REDACTED]")
 	}
-	s = reSigJSONField.ReplaceAllString(s, `"$1":"[REDACTED]"`)
+	s = redactInlineUserinfo(s)
+	s = redactJSONFields(s)
 	s = reSigCookieField.ReplaceAllString(s, "$1=[REDACTED]")
 	s = redactInlineCookieFields(s)
 	s = redactQuotedAssignments(s)
@@ -1085,7 +1729,7 @@ func redactSignalText(s string) string {
 	if strings.ContainsAny(s, "=:") {
 		s = redactKeyValueAssignments(s)
 	}
-	return s
+	return redactEncodedAssignments(s)
 }
 
 func isBinarySignalMIME(mime string) bool {
@@ -1703,7 +2347,7 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 		Description: "Run deterministic passive vulnerability detectors over already-recorded HTTP traffic for a host. " +
 			"Surfaces deduplicated high-signal leads (reflected parameters and context, SQL/template/stack-trace error disclosures, " +
 			"served JS source maps, CORS with credentials misconfigurations, accepted/issued weak JWTs, missing session cookie flags, " +
-			"redacted secret leaks, causal dirty-state mutations, timing anomalies, passive proxy-stack topology, and access gaps: " +
+			"redacted secret leaks, causal dirty-state mutations, timing anomalies, passive proxy-stack topology, suspected decoy routes and generated (LLM honeypot) hosts, and access gaps: " +
 			"routes refused to one identity that other recorded identities never requested, " +
 			"object routes answered to a single identity) with sample exchange IDs for direct inspection via traffic_get. " +
 			"Read-only: sends no network requests and never exposes cookie, JWT, or secret values.",
@@ -1750,7 +2394,10 @@ func (t *Traffic) signalsTool(scope TaskScope) actool.CoreTool {
 			if len(rep.Signals) == 0 {
 				return actool.Text(fmt.Sprintf("No passive signals detected in recorded traffic for host %s (%d exchange(s) scanned).", rep.Host, rep.Scanned)), nil
 			}
-			raw, _ := json.Marshal(rep)
+			raw, _ := json.Marshal(struct {
+				SignalReport
+				NextSteps []string `json:"next_steps,omitempty"`
+			}{rep, signalNextSteps(rep.Signals)})
 			return actool.Text(string(raw)), nil
 		},
 	})

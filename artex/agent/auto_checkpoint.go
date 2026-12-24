@@ -18,7 +18,7 @@ import (
 )
 
 // factSubtypeAutoCheckpoint tags the checkpoint the platform writes for an intent
-// that ended exhausted without one. record_fact has no subtype field, so an agent
+// that ended unfinished without one. record_fact has no subtype field, so an agent
 // cannot write or imitate it.
 const factSubtypeAutoCheckpoint = "auto_checkpoint"
 
@@ -36,16 +36,16 @@ const (
 	autoCheckpointMaxPages   = 5
 )
 
-// CheckpointExhausted records what an intent that just ended exhausted left
-// behind, when its worker recorded no checkpoint itself: why it stopped, the files
-// in its work directory and its last tool calls. Nothing is asked of a model. It
-// returns 0 when there is nothing to hand over: the worker left a checkpoint, or
-// it neither ran a tool nor left a file.
+// CheckpointUnfinished records what an intent that just ended exhausted, blocked or
+// stopped by the planner left behind, when its worker recorded no checkpoint
+// itself: why it stopped, the files in its work directory and its last tool calls.
+// Nothing is asked of a model. It returns 0 when there is nothing to hand over: the
+// worker left a checkpoint, or it neither ran a tool nor left a file.
 //
 // The text comes from the worker's inputs and file names, so it is stored as an
 // unverified inference that proves no goal, redacted like a checkpoint a worker
 // writes, and reaches the planner inside the data envelope like any other fact.
-func (w *Worker) CheckpointExhausted(ts *db.ExplorationStore, taskID, intentID int64, stop string) (int64, error) {
+func (w *Worker) CheckpointUnfinished(ts *db.ExplorationStore, taskID, intentID int64, stop string) (int64, error) {
 	factIDs, err := ts.FactsYielded(intentID)
 	if err != nil {
 		return 0, err
@@ -88,7 +88,7 @@ func (w *Worker) CheckpointExhausted(ts *db.ExplorationStore, taskID, intentID i
 	if err := ts.Link(intentID, db.RelYields, id); err != nil {
 		return id, err
 	}
-	// The intent was run again and exhausted again: the new checkpoint covers both.
+	// The intent was run again and did not finish again: the new checkpoint covers both.
 	for _, old := range previous {
 		if err := ts.SetNodeState(old, "dismissed"); err != nil {
 			return id, err
@@ -135,17 +135,43 @@ func holdsCheckpoint(n *db.Node) bool {
 }
 
 // lastWorkCalls describes the last tool calls an intent executed, oldest first.
-// Calls the platform refused did not run, and calls that only read or write the
-// platform's own records left no work behind.
+// Calls that only read or write the platform's own records left no work behind.
 func lastWorkCalls(ts *db.ExplorationStore, intentID int64) ([]string, error) {
 	records := platformRecordTools()
-	refused, results := map[string]bool{}, map[string]string{}
 	var calls []string
+	err := eachRecordedCall(ts, intentID, func(c recordedCall) bool {
+		if !records[strings.ToLower(c.name)] {
+			calls = append(calls, describeCall(c.name, c.input)+c.result)
+		}
+		return len(calls) < autoCheckpointMaxCalls
+	})
+	slices.Reverse(calls)
+	return calls, err
+}
+
+// How a recorded call ended, as a checkpoint line says it.
+const (
+	callEnded    = ""
+	callFailed   = " [failed]"
+	callNoResult = " [cut off, no result]"
+)
+
+type recordedCall struct {
+	useID, name string
+	input       []byte
+	result      string
+}
+
+// eachRecordedCall visits the tool calls an intent executed, newest first, until
+// visit returns false. Calls the platform refused did not run, nor did a call whose
+// arguments were cut off, so both are left out.
+func eachRecordedCall(ts *db.ExplorationStore, intentID int64, visit func(recordedCall) bool) error {
+	refused, results := map[string]bool{}, map[string]string{}
 	before := int64(0)
 	for range autoCheckpointMaxPages {
 		page, more, err := ts.ActivityPage(db.ActivitySessionFilter{NodeID: &intentID}, before, autoCheckpointPage)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, a := range slices.Backward(page) {
 			if a.Kind == "tool_result" {
@@ -155,34 +181,42 @@ func lastWorkCalls(ts *db.ExplorationStore, intentID int64) ([]string, error) {
 				}
 				_ = json.Unmarshal(a.Metadata, &m)
 				refused[a.ToolUseID] = m.Hook || m.Platform
-				results[a.ToolUseID] = ""
+				results[a.ToolUseID] = callEnded
 				if a.IsError {
-					results[a.ToolUseID] = " [failed]"
+					results[a.ToolUseID] = callFailed
+					if strings.TrimSpace(a.Summary) == interruptedToolResult {
+						results[a.ToolUseID] = callNoResult
+					}
 				}
 				continue
 			}
-			if a.Kind != "tool_use" || refused[a.ToolUseID] {
+			if a.Kind != "tool_use" {
+				continue
+			}
+			result, done := results[a.ToolUseID]
+			skip := refused[a.ToolUseID]
+			// Some providers use an id again: an older call has its own result.
+			delete(results, a.ToolUseID)
+			delete(refused, a.ToolUseID)
+			if skip {
 				continue
 			}
 			detail, err := ts.ActivityDetail(a.ID)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			name, input := a.Tool, []byte(detail)
-			if inner, in, ok := intercept.UnwrapExtraTool(name, input); ok {
-				name, input = inner, in
-			}
-			if records[strings.ToLower(name)] {
+			c := recordedCall{useID: a.ToolUseID, name: a.Tool, input: []byte(detail), result: callNoResult}
+			if cutCallOf(c.input) != nil {
 				continue
 			}
-			status, done := results[a.ToolUseID]
-			if !done {
-				status = " [cut off, no result]"
+			if inner, in, ok := intercept.UnwrapExtraTool(c.name, c.input); ok {
+				c.name, c.input = inner, in
 			}
-			calls = append(calls, describeCall(name, input)+status)
-			if len(calls) == autoCheckpointMaxCalls {
-				slices.Reverse(calls)
-				return calls, nil
+			if done {
+				c.result = result
+			}
+			if !visit(c) {
+				return nil
 			}
 		}
 		if !more || len(page) == 0 {
@@ -190,8 +224,7 @@ func lastWorkCalls(ts *db.ExplorationStore, intentID int64) ([]string, error) {
 		}
 		before = page[0].ID
 	}
-	slices.Reverse(calls)
-	return calls, nil
+	return nil
 }
 
 // platformRecordTools are the worker tools (lower case) whose calls are no work to

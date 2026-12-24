@@ -533,7 +533,7 @@ func TestSensitiveValueNeverTraced(t *testing.T) {
 			Action{Type: ActionReplaceHeader, Name: "Authorization", Regex: "^", Value: "Bearer "},
 			Action{Type: ActionReplaceBody, Regex: "$", Value: "!"},
 			Action{Type: ActionReplaceHeader, Name: "X-Plain", Regex: "$", Value: "!"}))
-	res := s.Apply(PhaseRequest, Input{Request: request("GET", "http://h.example/a?token=old", http.Header{"Authorization": {"old"}}, "old body")})
+	res := s.Apply(PhaseRequest, Input{Request: request("GET", "https://h.example/a?token=old", http.Header{"Authorization": {"old"}}, "old body")})
 	leak(t, res)
 	wantLines(t, res.Lines, "1:replace_url:url:applied:", "1:set_header:header:Authorization:applied:", "1:set_header:header:X-Plain:applied:",
 		"1:set_body:body:applied:", "2:replace_header:header:Authorization:applied:", "2:replace_header:header:X-Plain:applied:", "2:replace_body:body:applied:")
@@ -672,7 +672,7 @@ func TestBodyTraceOnLastBodyActionOnly(t *testing.T) {
 	sens := compile(t, Options{},
 		rule(1, PhaseRequest, 0, Matchers{}, Action{Type: ActionSetBody, Value: "one"}),
 		rule(2, PhaseRequest, 1, Matchers{}, Action{Type: ActionSetBody, Value: "two", Sensitive: true}))
-	for _, l := range sens.Apply(PhaseRequest, Input{Request: request("POST", "http://h.example/", nil, "zero")}).Lines {
+	for _, l := range sens.Apply(PhaseRequest, Input{Request: request("POST", "https://h.example/", nil, "zero")}).Lines {
 		if l.After != nil {
 			t.Fatalf("a body is kept although the last body action is sensitive: %+v", l)
 		}
@@ -685,7 +685,7 @@ func TestSensitiveFingerprint(t *testing.T) {
 	const secret = "tok-SECRET-0003"
 	rules := []Rule{rule(1, PhaseRequest, 0, Matchers{}, Action{Type: ActionSetHeader, Name: "X-Token", Value: secret, Sensitive: true})}
 	apply := func(key []byte) TraceLine {
-		res := Compile(rules, Options{TraceKey: key}).Apply(PhaseRequest, Input{Request: request("GET", "http://h.example/", http.Header{"X-Token": {"old"}}, "")})
+		res := Compile(rules, Options{TraceKey: key}).Apply(PhaseRequest, Input{Request: request("GET", "https://h.example/", http.Header{"X-Token": {"old"}}, "")})
 		if len(res.Lines) != 1 {
 			t.Fatalf("lines = %v", outcomes(res.Lines))
 		}

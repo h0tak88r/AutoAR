@@ -485,7 +485,7 @@ func redactURLsInText(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		rest := s[i:]
-		if strings.HasPrefix(rest, "http://") || strings.HasPrefix(rest, "https://") {
+		if hasHTTPSchemePrefix(rest) {
 			end := len(rest)
 			if j := strings.IndexAny(rest, " \t\n\"'"); j >= 0 {
 				end = j
@@ -498,6 +498,20 @@ func redactURLsInText(s string) string {
 		i++
 	}
 	return b.String()
+}
+
+// hasHTTPSchemePrefix reports whether s starts with an http:// or https://
+// prefix in any letter case. A scheme is case-insensitive (RFC 3986 3.1), and a
+// client library writing the failing URL back into an error is free to use any
+// case, so a case-sensitive prefix test leaves the address, and any credential
+// inside it, in the message.
+func hasHTTPSchemePrefix(s string) bool {
+	for _, scheme := range []string{"https://", "http://"} {
+		if len(s) >= len(scheme) && strings.EqualFold(s[:len(scheme)], scheme) {
+			return true
+		}
+	}
+	return false
 }
 
 // The helpers below let the inbound chat bridge (package chatbridge) talk to the

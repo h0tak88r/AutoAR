@@ -137,11 +137,21 @@ func TestEgressProxyReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 }
 
 func TestEgressErrorClassification(t *testing.T) {
-	if s := egressErrorStatus(errors.New("egress denied: x")); s != http.StatusForbidden {
+	refusal := deniedf("x")
+	if s := egressErrorStatus(refusal); s != http.StatusForbidden {
 		t.Fatalf("policy refusal = %d", s)
 	}
-	if c := socksReplyCode(errors.New("egress denied: x")); c != 0x02 {
+	if c := socksReplyCode(refusal); c != 0x02 {
 		t.Fatalf("policy refusal socks = %x", c)
+	}
+	// The text alone is not a refusal: only the sentinel the policy attaches
+	// counts, so a failure that merely mentions a denial is not read as one.
+	lookalike := errors.New("egress denied: x")
+	if s := egressErrorStatus(lookalike); s != http.StatusBadGateway {
+		t.Fatalf("lookalike status = %d, want %d", s, http.StatusBadGateway)
+	}
+	if c := socksReplyCode(lookalike); c != 0x01 {
+		t.Fatalf("lookalike socks = %x, want 0x01", c)
 	}
 	dns := errors.Join(errors.New("ctx"), ErrEgressDNS)
 	if egressErrorStatus(dns) != http.StatusBadGateway || socksReplyCode(dns) != 0x04 {

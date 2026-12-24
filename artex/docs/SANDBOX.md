@@ -38,18 +38,29 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
    allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
-   endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`,
+   endpoints `169.254.169.254`, `fd00:ec2::254`, `168.63.129.16`, `100.100.100.200`, `192.0.0.192`,
    and non-public/special-use IPv6 outside global unicast `2000::/3` unless explicitly in `ARTEX_SCOPE_CIDRS`) on both HTTP/HTTPS CONNECT
    (`:3128`) and SOCKS5 (`:1080`) with DNS pinning (no rebinding window).
    No scope opens loopback, the unspecified addresses, link-local
    (`169.254.0.0/16`, `fe80::/10`), `168.63.129.16`, `100.100.100.200`,
-   `fd00:ec2::254`, `fd20:ce::254`, the subnets of `egress-net` (every task's
+   `192.0.0.192`, `fd00:ec2::/32`, `fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `fd00:42::42`,
+   `fd00:a9fe:a9fe::1`, `fd00:100::100:200`, the subnets of `egress-net` (every task's
    proxy is on it), of `capture-net` (the panel is on it) and of the task
    network, the gateway of every bridge network
    (an address of the Docker host), or the NAT64 forms of the denied IPv4
    ranges: the runner reads the networks when it creates the proxy and passes
    the list as `ARTEX_NEVER_CIDRS`. The host's other addresses (LAN, public)
    stay reachable when a scope covers them.
+   A name in scope that resolves to an address of the host the policy runs on is
+   refused, a public address included, because a service bound to `0.0.0.0`
+   answers there. Only a scope CIDR that covers the address opens it. The
+   addresses are read from the interfaces every 30 seconds; the proxy container
+   sees its own interfaces, not those of the Docker host.
+   The proxy relays at most 1024 tunnels at a time, HTTP CONNECT and SOCKS5
+   together. One more gets a 503 (SOCKS5 reply 1) and the log decision
+   `proxy_busy`; nothing is sent to the target. A tunnel that moves no byte for
+   15 minutes is closed. `TRACE` and `TRACK` get a 405, here and on the
+   recording proxy; `RawHTTP` still sends them.
    Management overlay ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`
    (including mapped/NAT64/6to4 forms) are also denied regardless of scope,
    including by panel tools using `EgressPolicy`. LLM/notification endpoint
@@ -233,6 +244,60 @@ Isolation self-tests, key protection and recursive repair's symlink/hard-link
 checks remain enabled. Traffic blob permission scanning is unchanged. Startup
 logs report reused/migrated directory counts and elapsed permission-setup time.
 
+## Idle sandboxes for paused tasks
+
+The panel checks runner task IDs at startup and every 15 minutes. A paused,
+idle sandbox stays warm for 30 minutes from its first idle observation.
+Set `ARTEX_PAUSED_SANDBOX_IDLE_WAIT` on the panel to a positive Go duration
+such as `45m` or `2h` to change this grace period. Empty, invalid or
+non-positive values use 30 minutes. Cleanup happens on the next eligible
+sweep and preserves workspace files. Chat activity and successful task
+attachment uploads restart the idle period.
+
+The panel records each pending paused cleanup in PostgreSQL. Docker and
+Kubernetes check the observed worker generation under the task lock. A
+runner that adopts the same container or pod retains its identity. A new
+worker gets a fresh grace period and an earlier request cannot delete it.
+
+After an ambiguous response, including HTTP 409 from the runner, the panel
+keeps the cleanup pending across restarts. Resume and chat require confirmation
+that the previous worker is gone. Adding, editing or waiving a goal and
+rerunning one or more intents return HTTP 409 before writing while cleanup
+is pending. Retry the request once cleanup is confirmed. The next sweep
+can retry the same cleanup without another grace period.
+
+Upgrade both runner and panel to enable paused cleanup. The panel requires
+`task_generations` and `inventory_status: complete` from runner health. If
+startup discovery fails, health can report a reachable backend with
+`inventory_status: incomplete`. Fix backend access and restart the runner
+to repeat discovery. An incomplete inventory cannot clear pending records.
+
+The panel retries its one-time startup sweep until it can read the cleanup
+records and obtain a healthy inventory. Until then, existing tasks check
+only their own record. Later sweeps handle paused tasks only. Terminal and
+orphan cleanup retain the startup and task-finish paths, which use task IDs
+and do not create paused-cleanup records.
+
+### Rolling back paused cleanup
+
+1. Stop user traffic. Disable automatic restarts and stop every upgraded
+   panel so no new sweep can start.
+2. Drain any proxy queues to the runner. Stop all upgraded runners and
+   verify their processes have exited so no handler can dispatch another
+   delete. Wait for pending backend removals to finish. Check for Docker
+   containers in the `removing` state or Kubernetes resources with a
+   `deletionTimestamp`. A shutdown message alone cannot confirm completion.
+3. With both services stopped, verify that this query returns zero.
+
+   ```sql
+   SELECT count(*) FROM scheduler_state WHERE starts_with(key, 'sandbox-reap:');
+   ```
+
+   If records remain, restart the upgraded runner and panel with user traffic
+   still stopped. Let them reconcile the pending removals and repeat the
+   shutdown and checks. Never clear the records by hand to force a rollback.
+4. Start the previous runner and panel before reopening traffic.
+
 ## Security Hardening Notes
 
 ### Worker cleanup after execution errors
@@ -253,6 +318,11 @@ Cleanup uses the captured container ID, so a delayed completion cannot remove a
 replacement worker or another task's worker. Failed removal returns an error and
 keeps the worker tracked for retry. Deleting a task removes its worker before its
 proxy and network, including when no application processes remain in the worker.
+
+When Docker has no free address range for a new task network, the Docker runner
+removes the networks of its tasks that no container, running or stopped, is
+attached to and tries once more. The task's next command creates its network
+again.
 
 Run the unit and simulated Engine tests with `go test -race ./sandbox`. On a
 dedicated Docker host with the sandbox images built, enable the detached-child

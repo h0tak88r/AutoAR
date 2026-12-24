@@ -89,9 +89,6 @@ const recordFactFactsDescription = "The facts to record, usually exactly one. Ev
 // call shape the model is given.
 const recordFactContractNote = "\n★Call shape: exactly {\"facts\":[{...}]} with one item per distinct conclusion (usually one item). Each item carries its own summary, detail, evidence, confidence, source, asset_ids and, when it differs from the intent you are running, intent_id. Nothing else at the top level; a top-level fact field beside facts is refused and nothing is written."
 
-// RecordFactContractNote exposes the text to the server's one-time refresh.
-func RecordFactContractNote() string { return recordFactContractNote }
-
 // recordFactSchema is the published input contract: facts[] and nothing else.
 // Providers reject root-level anyOf, and the earlier contract (fact fields at
 // the top level beside facts[]) made models fill both; the handler alone keeps

@@ -99,3 +99,32 @@ def test_main_refuses_to_start_with_an_unexpanded_token(monkeypatch, caplog):
         assert "unexpanded" in caplog.text
         assert bad not in caplog.text
         caplog.clear()
+
+
+def test_parse_addr_handles_ipv4_and_bracketed_ipv6():
+    assert serve._parse_addr("127.0.0.1:8790") == ("127.0.0.1", 8790)
+    assert serve._parse_addr("[::1]:8790") == ("::1", 8790)
+    assert serve._parse_addr("[::]:0") == ("::", 0)
+    for bad in ("", "8790", ":8790", "127.0.0.1:99999", "[::1]", "[::1:8790", "::1:8790", "[]:8790"):
+        assert serve._parse_addr(bad) is None, bad
+
+
+def test_make_server_binds_ipv6_loopback(tmp_path, token):
+    import errno
+    import socket
+    import pytest
+
+    if not socket.has_ipv6:
+        pytest.skip("IPv6 not supported")
+    for addr in (("::1", 0), ("[::1]", 0)):
+        try:
+            srv = serve.make_server(token, str(tmp_path / "absent.pt"), addr)
+        except OSError as err:
+            if err.errno in (errno.EAFNOSUPPORT, errno.EADDRNOTAVAIL):
+                pytest.skip(f"IPv6 loopback unavailable: {err}")
+            raise
+        try:
+            assert srv.address_family == socket.AF_INET6
+            assert srv.server_address[0] == "::1"
+        finally:
+            srv.server_close()

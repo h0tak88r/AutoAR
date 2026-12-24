@@ -729,6 +729,9 @@ func (s *Server) chunkUploadComplete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if sess.scope == "task" {
+			s.clearPausedSandboxSeen(sess.scopeID)
+		}
 		abs := filepath.Join(s.m.dir, relDest)
 		payload := map[string]any{
 			"attachment": chatAttachment{

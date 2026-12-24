@@ -531,3 +531,78 @@ func TestDuplicateReportBindsItsTrafficToTheExistingFinding(t *testing.T) {
 		t.Fatalf("expected still 1 finding, got %d", got)
 	}
 }
+
+// Two findings behind the same login must not share a fingerprint just because
+// both proofs of concept start by signing in.
+func TestFindingFingerprintSeveralPathsAreAmbiguous(t *testing.T) {
+	login := "curl -X POST https://shop.test/api/login -d 'u=a&p=b'\n"
+	for _, tc := range []struct{ name, summary, evidence string }{
+		{"IDOR reads any order", "GET /api/orders/{id} has no owner check", login + "curl https://shop.test/api/orders/2"},
+		{"IDOR reads invoices", "any invoice is readable", login + "curl https://shop.test/api/invoices/9"},
+		{"IDOR reads tickets", "any ticket is readable", "POST /api/login\nGET /api/tickets/9"},
+		{"Path traversal", "the download route reads files", "/download then /etc/passwd"},
+	} {
+		got := FindingFingerprint(db.RecordFindingInput{
+			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: tc.name, Summary: tc.summary, Evidence: tc.evidence,
+		})
+		if got != "" {
+			t.Errorf("%s: fingerprint = %q, want none for several paths", tc.name, got)
+		}
+	}
+	repeated := FindingFingerprint(db.RecordFindingInput{
+		VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR",
+		Evidence: "curl https://shop.test/api/orders?id=1\ncurl https://shop.test/api/orders?id=2",
+	})
+	if repeated == "" {
+		t.Error("one path requested twice must still have a fingerprint")
+	}
+}
+
+func TestFindingFingerprintParamsComeFromFirstRequest(t *testing.T) {
+	fp := func(evidence string) string {
+		return FindingFingerprint(db.RecordFindingInput{
+			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR", Evidence: evidence,
+		})
+	}
+	split := fp("GET /api/orders?id=1\nGET /api/orders?fmt=json")
+	if one := fp("GET /api/orders?id=1&fmt=json"); split == "" || split == one {
+		t.Errorf("two requests with one parameter each match one request with both: %q", split)
+	}
+	if first := fp("GET /api/orders?id=1"); split != first {
+		t.Errorf("fingerprint = %q, want the one of the first request %q", split, first)
+	}
+	root, page := fp("GET /?id=1"), fp("GET /?page=1")
+	if root == "" || page == "" || root == page {
+		t.Errorf("root request fingerprints = %q and %q, want one per parameter", root, page)
+	}
+	if got := fp("GET /? HTTP/1.1\nGET /?id=1 HTTP/1.1"); got != "" {
+		t.Errorf("a later root request supplied the parameters: %q", got)
+	}
+	for _, evidence := range []string{
+		"/api/orders is affected\nGET /?id=1\nGET /api/session",
+		"GET /?id=1\n/api/orders is affected",
+		"GET / HTTP/1.1\nPOST /api/orders HTTP/1.1",
+	} {
+		if got := fp(evidence); got != "" {
+			t.Errorf("%q: fingerprint = %q, want none for a root request and another path", evidence, got)
+		}
+	}
+}
+
+func TestFindingFingerprintEscapedPaths(t *testing.T) {
+	fp := func(evidence string) string {
+		return FindingFingerprint(db.RecordFindingInput{
+			VulnClass: "IDOR", AssetIDs: []int64{7}, Name: "IDOR", Evidence: evidence,
+		})
+	}
+	const target, request = "https://shop.test/files/report%20name.txt?id=1", "GET /files/report%20name.txt?id=1"
+	if both := fp(target + "\n" + request); both == "" || both != fp(target) || both != fp(request) {
+		t.Errorf("URL and request line of one path: fingerprint = %q, want the one of each alone", both)
+	}
+	if slash := fp("GET /a%2Fb"); slash == "" || slash == fp("GET /a/b") {
+		t.Errorf("an escaped slash matches a path separator: %q", slash)
+	}
+	if got := fp("https://shop.test/orders/{id}\nGET /orders/{id}"); got == "" {
+		t.Error("a path template must match itself in a URL and in a request line")
+	}
+}

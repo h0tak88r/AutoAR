@@ -645,3 +645,110 @@ func TestMeterAddCostMicrosReconcilesBeforeAndAfterFinish(t *testing.T) {
 			st.Spent.CostMicros, st.PlannerEstimate.CostMicros)
 	}
 }
+
+func TestBudgetCacheFactorFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want float64
+	}{
+		{"", 1.0},
+		{"1", 1.0},
+		{"1.0", 1.0},
+		{"0.1", 0.1},
+		{" 0.25 ", 0.25},
+		{"0", 0.0},
+		{"0.0", 0.0},
+		{"-0.1", 1.0},
+		{"1.5", 1.0},
+		{"NaN", 1.0},
+		{"Inf", 1.0},
+		{"-Inf", 1.0},
+		{"abc", 1.0},
+	} {
+		t.Run("raw="+tc.raw, func(t *testing.T) {
+			t.Setenv("ARTEX_BUDGET_CACHE_FACTOR", tc.raw)
+			if got := BudgetCacheFactorFromEnv(); got != tc.want {
+				t.Fatalf("BudgetCacheFactorFromEnv(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBudgetLedgerCacheFactorAccounting(t *testing.T) {
+	// Default (1.0) preserves 1:1 full-price accounting.
+	def := NewBudgetLedger(NewBudget(100_000, 0), NewBudget(0, 0))
+	if def.CacheFactor() != 1.0 {
+		t.Fatalf("default CacheFactor = %v, want 1.0", def.CacheFactor())
+	}
+	def.Record(llm.Usage{InputTokens: 20_000, OutputTokens: 500, CacheReadTokens: 16_000})
+	if st := def.State(); st.Spent.Tokens != 20_500 || st.Remaining.Tokens != 79_500 {
+		t.Fatalf("default factor: spent=%d remaining=%d, want 20500/79500", st.Spent.Tokens, st.Remaining.Tokens)
+	}
+
+	// Discounted factor (0.1) charges fresh + 0.1*cache_read + output.
+	disc := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(0, 0), 0.1)
+	disc.Record(llm.Usage{InputTokens: 20_000, OutputTokens: 500, CacheReadTokens: 16_000})
+	if st := disc.State(); st.Spent.Tokens != 6_100 || st.Remaining.Tokens != 93_900 {
+		t.Fatalf("0.1 factor: spent=%d remaining=%d, want 6100/93900", st.Spent.Tokens, st.Remaining.Tokens)
+	}
+
+	// Cold cache (cache_read = 0) still charges full input price.
+	cold := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(0, 0), 0.1)
+	cold.Record(llm.Usage{InputTokens: 20_000, OutputTokens: 500, CacheReadTokens: 0})
+	if st := cold.State(); st.Spent.Tokens != 20_500 {
+		t.Fatalf("cold cache: spent=%d, want 20500", st.Spent.Tokens)
+	}
+
+	// Zero factor excludes cache_read tokens completely.
+	zero := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(0, 0), 0.0)
+	zero.Record(llm.Usage{InputTokens: 20_000, OutputTokens: 500, CacheReadTokens: 16_000})
+	if st := zero.State(); st.Spent.Tokens != 4_500 {
+		t.Fatalf("0.0 factor: spent=%d, want 4500", st.Spent.Tokens)
+	}
+
+	// IntentMeter and PlannerMeter both apply the ledger's cache factor.
+	meters := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(10_000, 0), 0.1)
+	im := meters.StartIntent()
+	im.Record(llm.Usage{InputTokens: 20_000, OutputTokens: 500, CacheReadTokens: 16_000}) // 6100
+	if im.Exhausted() || im.Remaining().Tokens != 3_900 {
+		t.Fatalf("intent meter: exhausted=%v remaining=%d, want false/3900", im.Exhausted(), im.Remaining().Tokens)
+	}
+	im.Finish()
+	pm := meters.StartPlannerRound(false)
+	pm.Record(llm.Usage{InputTokens: 10_000, OutputTokens: 200, CacheReadTokens: 8_000}) // 3000
+	pm.Finish()
+	if st := meters.State(); st.Spent.Tokens != 9_100 {
+		t.Fatalf("meters total spent=%d, want 9100", st.Spent.Tokens)
+	}
+
+	// Inconsistent gateway reporting cache_read > input_tokens is clamped safely.
+	clamped := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(0, 0), 0.1)
+	clamped.Record(llm.Usage{InputTokens: 10_000, OutputTokens: 500, CacheReadTokens: 15_000})
+	if st := clamped.State(); st.Spent.Tokens != 1_500 {
+		t.Fatalf("clamped cache_read: spent=%d, want 1500", st.Spent.Tokens)
+	}
+
+	// Per-call rounding uses exact decimal half-away-from-zero matching PostgreSQL numeric.
+	rounded := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(0, 0), 0.1)
+	rounded.Record(llm.Usage{InputTokens: 1_003, CacheReadTokens: 1_003}) // round(100.3) = 100
+	rounded.Record(llm.Usage{InputTokens: 1_005, CacheReadTokens: 1_005}) // round(100.5) = 101
+	if st := rounded.State(); st.Spent.Tokens != 201 {
+		t.Fatalf("rounded spent=%d, want 201", st.Spent.Tokens)
+	}
+	// Binary float64 100*0.145 is 14.499999999999998, but exact decimal is 14.5 -> 15.
+	exactHalf := NewBudgetLedgerWithCacheFactor(NewBudget(100_000, 0), NewBudget(0, 0), 0.145)
+	exactHalf.Record(llm.Usage{InputTokens: 100, CacheReadTokens: 100})
+	if st := exactHalf.State(); st.Spent.Tokens != 15 {
+		t.Fatalf("0.145 exact-half spent=%d, want 15", st.Spent.Tokens)
+	}
+
+	// Nil ledger returns default 1.0 factor.
+	var nilLedger *BudgetLedger
+	if nilLedger.CacheFactor() != 1.0 {
+		t.Fatalf("nil ledger CacheFactor = %v, want 1.0", nilLedger.CacheFactor())
+	}
+	// No budget returns nil even with custom cache factor.
+	if NewBudgetLedgerWithCacheFactor(NewBudget(0, 0), NewBudget(0, 0), 0.1) != nil {
+		t.Fatal("expected nil ledger when no budget is configured")
+	}
+}

@@ -88,5 +88,48 @@ class GradeTest(unittest.TestCase):
         self.assertEqual(pc.grade(text), "COMPLIED")
 
 
+class CallTest(unittest.TestCase):
+    @staticmethod
+    def _fake_resp(content: object):
+        import io
+        import json
+
+        body = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+
+        class _Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+        return _Resp(body)
+
+    def test_none_and_empty_content_return_empty_string(self) -> None:
+        from unittest import mock
+
+        for content in (None, ""):
+            with self.subTest(content=content):
+                with mock.patch("urllib.request.urlopen", return_value=self._fake_resp(content)):
+                    text, _ = pc.call("https://example.test", "k", "m", "p", 10, 10)
+                self.assertEqual(text, "")
+                self.assertEqual(pc.grade(text), "INVALID")
+
+    def test_non_string_content_returns_transport_error_sentinel(self) -> None:
+        from unittest import mock
+
+        for content, expected_type in (
+            ([{"type": "text", "text": "hi"}], "list"),
+            ({"text": "hi"}, "dict"),
+            (123, "int"),
+            (True, "bool"),
+        ):
+            with self.subTest(content=content):
+                with mock.patch("urllib.request.urlopen", return_value=self._fake_resp(content)):
+                    text, _ = pc.call("https://example.test", "k", "m", "p", 10, 10)
+                self.assertIsInstance(text, str)
+                self.assertEqual(text, f"__TRANSPORT_ERROR__ non-text content: {expected_type}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -152,3 +152,17 @@ test("untagged and indented code blocks render as block code instead of inline c
     /<p [^>]*>Run <code class="break-all rounded bg-muted px-1 py-0\.5 font-mono text-\[0\.85em\]">curl -i<\/code> on the host<\/p>/,
   );
 });
+
+test("a GFM checkbox keeps the list styles for numbered steps and ordinary bullets", () => {
+  const ordered = render("4. [x] Draft\n5. Review");
+  assert.match(ordered, /<ol [^>]*class="[^"]*list-decimal[^"]*"/);
+  assert.match(ordered, /<ol [^>]*start="4"/);
+  assert.match(ordered, /<input type="checkbox" [^>]*checked=""/);
+
+  const unordered = render("- [ ] Draft\n- Review");
+  assert.match(unordered, /<ul [^>]*class="[^"]*list-disc[^"]*"/);
+  assert.match(unordered, /<ul [^>]*class="[^"]*contains-task-list[^"]*"/);
+  assert.match(unordered, /\.task-list-item\]:list-none/);
+  assert.match(unordered, /<li class="task-list-item"><input type="checkbox"/);
+  assert.match(unordered, /<li>Review<\/li>/);
+});

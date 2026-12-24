@@ -77,7 +77,7 @@ func TestIngestScanOutputPG(t *testing.T) {
 	if n := count(`SELECT count(*) FROM assets WHERE type='ip' AND ip IN ('198.51.100.77','2001:db8::77')`); n != 2 {
 		t.Fatalf("%d ip assets, want 2", n)
 	}
-	if n := count(`SELECT count(*) FROM assets WHERE type='service' AND url IN ('http://198.51.100.77:80','https://198.51.100.77:443','https://[2001:db8::77]:8443')`); n != 3 {
+	if n := count(`SELECT count(*) FROM assets WHERE type='service' AND ((url='http://198.51.100.77' AND port=80) OR (url='https://198.51.100.77' AND port=443) OR (url='https://[2001:db8::77]:8443' AND port=8443))`); n != 3 {
 		t.Fatalf("%d http service assets, want 3", n)
 	}
 	if n := count(`SELECT count(*) FROM assets WHERE url LIKE '%evil%' OR domain LIKE '%evil%' OR domain = 'ptr.example.net'`); n != 0 {

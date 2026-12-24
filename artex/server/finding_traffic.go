@@ -257,6 +257,9 @@ func (s *Server) editFindingTraffic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.m.traffic != nil {
+		s.m.pg.SetDecoyTrafficChecker(s.m.traffic.SuspectedDecoys)
+	}
 	err := s.m.pg.EditFindingTraffic(r.Context(), id, bindingID, *body.Version, body.Role, body.Note, r.Method == http.MethodDelete, order)
 	if err != nil {
 		evidenceError(w, err)

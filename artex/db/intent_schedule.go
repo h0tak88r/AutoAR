@@ -57,6 +57,23 @@ func (s *ExplorationStore) ReadyFrontier(limit int) ([]*Node, error) {
 	return scanNodes(rows)
 }
 
+// ReadyFrontierAfter returns the next page of ready open intents strictly after
+// (afterPriority, afterID) in frontier order (priority DESC, id ASC).
+func (s *ExplorationStore) ReadyFrontierAfter(afterPriority int, afterID int64, limit int) ([]*Node, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+ WHERE exploration_id=$1 AND kind='intent' AND state='open' AND `+intentReadySQL+`
+ AND (priority < $2 OR (priority = $2 AND id > $3))
+ ORDER BY priority DESC,id ASC LIMIT $4`, s.expID, afterPriority, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
 func (s *ExplorationStore) CountReadyIntents() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1

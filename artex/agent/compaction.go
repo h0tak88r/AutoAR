@@ -209,20 +209,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 // (tiered append, §5). Existing digests are untouched. Returns true when every
 // planned block was folded (or nothing needed folding).
 func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return false
-	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
+	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
@@ -271,20 +258,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 // direction merge and where "later became connected" blocks unify (§5.2).
 // Returns true when every batch was committed (or there was nothing to do).
 func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return false
-	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
+	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
@@ -575,6 +549,21 @@ func (c *Compactor) finish(expID int64) {
 }
 
 // --- helpers: db ↔ coldgraph ---
+
+func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int, g *coldGraph, nodeByID map[int64]*db.Node, stamps map[int64]*int64, err error) {
+	if round, err = ts.RoundNo(); err != nil {
+		return
+	}
+	// Never tag an old payload with a newer version if the two reads race.
+	if cvers, err = ts.ContentVersions(); err != nil {
+		return
+	}
+	if g, nodeByID, err = loadColdGraph(ts); err != nil {
+		return
+	}
+	stamps, err = ts.ColdStamps()
+	return
+}
 
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
 // view plus an id→node index (for summaries/payload during compression).

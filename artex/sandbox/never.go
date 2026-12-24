@@ -30,6 +30,9 @@ var neverCIDRs = func() []string {
 		}
 		cidrs = append(cidrs, netip.PrefixFrom(addr, bits).String())
 	}
+	for _, p := range managementnet.MetadataPrefixes() {
+		cidrs = append(cidrs, p.String())
+	}
 	for _, p := range managementnet.Prefixes() {
 		cidrs = append(cidrs, p.String())
 	}

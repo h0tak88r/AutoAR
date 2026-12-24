@@ -739,7 +739,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			Priority:        84,
 			Host:            host,
 			Preconditions:   []string{fmt.Sprintf("multi_account(%s, count=%d)", host, acctCount), fmt.Sprintf("surface(api_objects, %s)", host)},
-			NextAction:      "run cross-identity BOLA/IDOR checks: harvest object IDs created by actor A and replay object routes under actor B and anon, verifying with diff_identity",
+			NextAction:      "run cross-identity BOLA/IDOR checks: harvest object IDs created by actor A and replay object routes under actor B and anon with AuthMatrix, verifying with diff_identity",
 			EvidenceNodeIDs: ids,
 		})
 	}
