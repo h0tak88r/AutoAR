@@ -84,7 +84,19 @@ func TestTasksToolAddsBothKinds(t *testing.T) {
 	if !strings.Contains(mcpErrText(res), "holds no tests") {
 		t.Errorf("a test on a to-do: %v", res)
 	}
-	// An engagement's cards answer to platform|program in every action.
+	// A handle on another platform is another program: nothing of this one is touched.
+	mcpToolJSON(t, "tasks", map[string]any{"action": "update", "id": "bc|acme", "status": "done"}, &map[string]any{})
+	var acme map[string]any
+	mcpToolJSON(t, "tasks", map[string]any{"action": "get", "id": "h1|acme"}, &acme)
+	if s := mcpJSON(acme); !strings.Contains(s, `"platform": "h1"`) || strings.Contains(s, `"status": "done"`) {
+		t.Errorf("bc|acme changed the card of h1|acme: %s", s)
+	}
+	// For good, so only by the card's own id.
+	if got := mcpErrText(mcpCallTool("tasks", map[string]any{"action": "delete", "id": "h1|acme"})); !strings.Contains(got, "own id") {
+		t.Errorf("delete by program: %q", got)
+	}
+	mcpToolJSON(t, "tasks", map[string]any{"action": "delete", "id": todo["id"]}, &map[string]any{})
+	// An engagement's cards answer to platform|program in every other action.
 	mcpToolJSON(t, "tasks", map[string]any{"action": "check", "id": "h1|acme", "item": "1"}, &map[string]any{})
 }
 
@@ -115,6 +127,12 @@ func TestProgramDecisionsAndIntelTakeAHandle(t *testing.T) {
 	pi, err := db.GetProgramIntel("h1", "acme")
 	if err != nil || pi == nil || pi.Note != "pays on resolve" || !slices.Equal(pi.Labels, []string{"fast"}) || len(pi.Evidence) != 1 {
 		t.Errorf("intel after a new note: %+v, %v", pi, err)
+	}
+	if text := call(map[string]any{"action": "set_intel", "platform": "h1", "handle": "acme", "note": "", "labels": []any{}}); !strings.Contains(text, "deleted") {
+		t.Errorf("both empty: %s", text)
+	}
+	if pi, err := db.GetProgramIntel("h1", "acme"); err != nil || pi != nil {
+		t.Errorf("intel after both were emptied: %+v, %v", pi, err)
 	}
 }
 

@@ -425,15 +425,17 @@
     const groups = groupRows(rows, state.group);
     const body = groups.map((g) => (g.label ? `<tr class="eg-grp"><th colspan="${cols.length + 1}" scope="rowgroup"><span>${esc(g.label)}</span><span class="eg-grp-n">${g.rows.length}</span></th></tr>` : '')
       + g.rows.map(rowHTML).join('')).join('');
-    const add = canQuickAdd() ? `<tr class="eg-newrow"><td colspan="${cols.length + 1}">${quickAddHTML('')}</td></tr>` : '';
+    const status = STATUSES[state.status] ? state.status : '';
+    const add = canQuickAdd(status) ? `<tr class="eg-newrow"><td colspan="${cols.length + 1}">${quickAddHTML(status)}</td></tr>` : '';
     return `<div class="eg-scroll"><table class="eg-tbl" style="min-width:${width}px">
       <colgroup><col style="width:${NAME_WIDTH}px">${cols.map((c) => `<col style="width:${c.width}px">`).join('')}</colgroup>
       <thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols.length + 1}" class="eg-dim eg-pad">Nothing matches these filters.</td></tr>`}${add}</tbody></table></div>`;
   }
 
-  // quickAddHTML adds a plain task from its name alone. A view that would not
-  // show the new task has none.
-  const canQuickAdd = () => state.kind !== 'engagement' && !state.needs && state.platform === 'all' && !state.q;
+  // quickAddHTML adds a plain task from its name alone, with a status that the
+  // view shows. A view that would not show the new task has none.
+  const canQuickAdd = (status) => state.kind !== 'engagement' && !state.needs && state.platform === 'all' && !state.q
+    && (state.status === 'all' || state.status === status || (state.status === 'open' && status !== 'done'));
   function quickAddHTML(status) {
     return `<form class="eg-quick" data-eg-form="quick" data-status="${esc(status)}">${icon('plus', 13)}<input name="name" maxlength="120" placeholder="Add a task" aria-label="${esc(status ? `Add a task to ${STATUSES[status]}` : 'Add a task: type a name and press Enter')}" autocomplete="off"></form>`;
   }
@@ -454,7 +456,7 @@
   function boardHTML(rows) {
     return `<div class="eg-board">${groupRows(rows, 'status').map((g) => `<section class="eg-bcol" data-drop="${esc(g.key)}" aria-label="${esc(g.label)}">
       <header><span class="eg-schip" data-s="${esc(g.key)}">${esc(g.label)}</span><span class="eg-grp-n">${g.rows.length}</span></header>
-      <ul>${g.rows.map(boardCardHTML).join('') || '<li class="eg-dim eg-bempty">Drop a card here</li>'}</ul>${canQuickAdd() ? quickAddHTML(g.key) : ''}</section>`).join('')}</div>`;
+      <ul>${g.rows.map(boardCardHTML).join('') || '<li class="eg-dim eg-bempty">Drop a card here</li>'}</ul>${canQuickAdd(g.key) ? quickAddHTML(g.key) : ''}</section>`).join('')}</div>`;
   }
 
   function viewsHTML() {
@@ -770,10 +772,10 @@
 
   // What somebody typed into a form and has not sent outlives a redraw, another
   // tab and closing the page.
-  const draftKey = (form) => ['egForm', 'key', 'kind', 'status'].map((k) => form.dataset[k] || '').join('|');
+  const draftKey = (form) => ['egForm', 'key', 'kind', 'status'].map((k) => form.dataset[k] || '').join('\n');
   function keepDrafts(el) {
     el.querySelectorAll('[data-eg-form]').forEach((form) => {
-      const typed = form.dataset.sent ? [] : [...form.querySelectorAll('[name]')].filter((x) => x.value).map((x) => [x.name, x.value]);
+      const typed = [...form.querySelectorAll('[name]')].filter((x) => x.value).map((x) => [x.name, x.value]);
       if (typed.length) state.drafts[draftKey(form)] = typed;
       else delete state.drafts[draftKey(form)];
     });
@@ -1019,6 +1021,14 @@
     if (state.facts[r.key]) { state.facts[newKey] = state.facts[r.key]; state.factsAt[newKey] = state.factsAt[r.key]; }
     if (state.testFilter[r.key]) state.testFilter[newKey] = state.testFilter[r.key];
     if (state.peek === r.key) state.peek = newKey;
+    Object.keys(state.drafts).forEach((k) => {
+      const part = k.split('\n');
+      if (part[1] !== r.key) return;
+      part[1] = newKey;
+      state.drafts[part.join('\n')] = state.drafts[k];
+      delete state.drafts[k];
+    });
+    if (root()) root().querySelectorAll('[data-eg-form]').forEach((form) => { if (form.dataset.key === r.key) form.dataset.key = newKey; });
     r.key = newKey;
     r.card = res.card ? summaryOf(res.card) : { id: newKey, status: 'not_started' };
     return res.id;
@@ -1286,8 +1296,14 @@
       e.preventDefault();
       const f = new FormData(form);
       const kind = form.dataset.egForm;
-      form.dataset.sent = '1';
-      const failed = () => { delete form.dataset.sent; };
+      // The fields are free for the next text at once, and get this one back when it was not taken.
+      const typed = [...form.querySelectorAll('[name]')].filter((x) => x.value).map((x) => { const was = [x.name, x.value]; x.value = ''; return was; });
+      const failed = () => {
+        keepDrafts(root());
+        const k = draftKey(form);
+        if (!state.drafts[k]) state.drafts[k] = typed;
+        putDrafts(root());
+      };
       if (kind === 'quick') {
         const name = String(f.get('name') || '').trim();
         if (!name || !(await post('/api/tasks', { kind: 'task', name, status: form.dataset.status || 'not_started' }))) { failed(); return; }
@@ -1295,10 +1311,10 @@
         return;
       }
       const r = state.rows.find((x) => x.key === form.dataset.key);
-      if (!r) return;
+      if (!r) { failed(); return; }
       if (kind === 'link') {
         const ids = idsOf(f.get('ids'));
-        if (ids.length) await setFindings(r, (have) => [...new Set([...have, ...ids])]);
+        if (!ids.length || !(await setFindings(r, (have) => [...new Set([...have, ...ids])]))) failed();
         return;
       }
       const text = String(f.get('text') || '').trim();
@@ -1505,7 +1521,11 @@
       state.saved = store.get(STORE.views, []) || [];
       state.cols = store.get(STORE.cols, null);
       const old = state.cols ? null : store.get(STORE.oldCols, null);
-      if (Array.isArray(old)) state.cols = ['kind', ...old]; // chosen before the table had a Type column
+      if (Array.isArray(old)) { // chosen before the table had a Type column
+        state.cols = ['kind', ...old];
+        store.set(STORE.cols, state.cols);
+        store.set(STORE.oldCols, null);
+      }
       applyView(store.get(STORE.view, 'active'));
     }
     wire(el);

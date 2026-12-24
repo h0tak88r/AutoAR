@@ -382,7 +382,7 @@ var mcpTools = []mcpTool{
 		}, "action")},
 	mcpTasksTool,
 	{Name: "scan_control",
-		Description: "Control one scan by scan_id. action=cancel | pause | resume (go on with a paused one) | rescan (run a finished or failed one again as a new scan, with the same options) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
+		Description: "Control one scan by scan_id. action=cancel | pause | resume (go on with a paused one) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
 		InputSchema: obj(map[string]any{
 			"action":      strProp("cancel | pause | resume | rescan | resume_run | edit"),
 			"scan_id":     strProp("scan id"),

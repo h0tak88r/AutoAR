@@ -26,12 +26,12 @@ var mcpTasksTool = mcpTool{Name: "tasks",
 When you hunt a program, start here: get id=platform|program (such as h1|acme) shows what is already known, tested and still open. Work the unticked steps and the open tests, and write everything down as you go. If the program has no engagement yet, the first thing you write makes it.
 Every action takes id = the card's id, or platform|program for an engagement.
 READ: list (every card; optional kind, status, q) | get (one card: fields, steps, notes, linked findings; an engagement also has its facts and observations, and coverage: the tests still open — retry, blocked, in progress — and the live hosts nobody tested) | facts (all observations and facts; optional kind).
-WORK, both kinds: add (name; kind = task or engagement, by default an engagement when platform or program_url is given and a task otherwise; optional status, priority, due_date, tags, finding_ids, checklist) | update (any of those; finding_ids and checklist replace the list, steps kept by text stay ticked) | note (text) | add_step (text, or checklist[] for several) | check (item = step number, id or text; done=false unticks) | link (ids: finding ids to link) | delete (the card, for good; needs an admin token).
+WORK, both kinds: add (name; kind = task or engagement, by default an engagement when platform or program_url is given and a task otherwise; optional status, priority, due_date, tags, finding_ids, checklist) | update (any of those; finding_ids and checklist replace the list, steps kept by text stay ticked) | note (text) | add_step (text, or checklist[] for several) | check (item = step number, id or text; done=false unticks) | link (ids: finding ids to link) | delete (the card, for good; only by the card's own id, with an admin token).
 KNOW, engagements: observe (text, optional host, finding_ids: something you noticed that is not proven yet, e.g. "the export takes a raw account id") | fact (text, optional host, finding_ids: something a request proved, e.g. "a member token gets 200 on GET /admin/export"; or observation = the number of an observation that is now proven, which turns it into a fact). One statement each; the same text twice is one entry. No passwords or tokens in them.
 TEST, engagements: record (rows[], max 300: one row is host + area + class with a result: clean | finding | partial (started) | blocked (give reason, the rest in detail). Record a test as partial when you start it and its result when you finish, also what came back clean; partial and blocked never replace a stored clean or finding) | todo (tests that need work: retry first, then partial, then blocked) | cells (the recorded tests, latest first; filters target, host, class, result, session) | summary (per host: the classes tested and how each went) | gaps (target = a root domain in the corpus: its live hosts without any test, and for each class in classes[] the hosts without a clean/finding) | map (all hosts and tests) | resolve (cell: the blocker is gone, test it again; optional note) | skip (cell: do not test it; optional note).`,
 	InputSchema: obj(map[string]any{
 		"action":      strProp("list | get | add | update | note | add_step | check | link | delete | observe | fact | facts | record | todo | cells | summary | gaps | map | resolve | skip"),
-		"id":          strProp("the card's id, or platform|program for an engagement, e.g. h1|acme (every action but list, add, gaps, resolve and skip)"),
+		"id":          strProp("the card's id, or platform|program for an engagement, e.g. h1|acme (every action but list, add, gaps, resolve and skip; delete takes only the card's id)"),
 		"text":        strProp("what you noticed (observe) or proved (fact), at most 2000 characters; the note (note), at most 5000; the step (add_step)"),
 		"host":        strProp("host it is about (observe, fact); exact host (cells, summary, todo)"),
 		"observation": intProp("number of the observation that is now proven (fact)"),
@@ -444,9 +444,10 @@ func mcpTasksCallRole(role, name string, args map[string]any) map[string]any {
 		if role != mcpRoleAdmin {
 			return mcpErr(taskBad("deleting a task or engagement needs an admin token"))
 		}
-		id, err := mcpEngagementCardID(getStr("id"), false)
-		if err != nil {
-			return mcpErr(err)
+		// For good, so only the card that is named itself.
+		id := getStr("id")
+		if id == "" || strings.Contains(id, "|") {
+			return mcpErr(taskBad("id is required: the card's own id, from action=get or list"))
 		}
 		if err := taskDelete(id); err != nil {
 			return mcpErr(err)

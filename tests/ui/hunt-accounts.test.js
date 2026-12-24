@@ -308,7 +308,7 @@ test('a page inside a group of the Hunt menu opens both groups, and then its ent
   const inSight = [];
   const nav = make({ parentElement: { previousElementSibling: inside }, closest: () => ({ querySelector: () => hunt }), scrollIntoView: (o) => inSight.push(o.block) });
   nav.classes.add('nav-subitem');
-  const window = { state: {}, VIEWS: ['test-accounts'], viewTitle: () => '', refreshCurrentView() {}, startPolling() {} };
+  const window = { state: {}, VIEWS: ['test-accounts'], viewForPath: () => 'overview', viewTitle: () => '', refreshCurrentView() {}, startPolling() {} };
   vm.runInNewContext(read('pages/router-navigation.js'), { window, console, location: { pathname: '/' }, history: { pushState() {} }, setTimeout: (fn, ms) => later.push([ms, fn]),
     document: { getElementById: (id) => (id === 'nav-test-accounts' ? nav : make()), querySelectorAll: () => [] } });
   window.RouterNavigationPage.navigateTo('test-accounts');

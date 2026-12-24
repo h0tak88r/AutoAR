@@ -386,20 +386,31 @@ test('a task is added from the list by its title, or with details, and views sav
   page.applyView('active');
   assert.equal(page._state.kind, 'all');
 
+  // A task is added with a status that the view shows, or not from this view.
+  page._state.status = 'on_hold';
+  assert.match(page.tableHTML(rows), /data-eg-form="quick" data-status="on_hold"/);
+  page._state.status = 'open';
+  assert.match(page.tableHTML(rows), /data-eg-form="quick" data-status=""/);
+  assert.match(page.boardHTML(rows), /data-eg-form="quick" data-status="not_started"/);
+  assert.doesNotMatch(page.boardHTML(rows), /data-eg-form="quick" data-status="done"/);
+
   // The line in the table sends a plain task.
   const sent = [];
   const on = {};
   const el = { dataset: {}, innerHTML: '', contains: () => false, querySelector: () => null, querySelectorAll: () => [], addEventListener: (ev, fn) => { on[ev] = fn; } };
   const window = { state: { view: 'tasks' }, showToast() {}, apiFetch: async () => ({ engagements: rows }), apiPost: async (url, body) => { sent.push([url, plain(body)]); return { ok: true, task: card() }; } };
   const document = { hidden: false, getElementById: (id) => (id === 'view-tasks' ? el : null), addEventListener() {} };
-  class FormData { constructor(f) { this.f = f; } get(k) { return this.f.values[k]; } }
+  class FormData { constructor(f) { this.values = f.values; } get(k) { return this.values[k]; } }
   vm.runInNewContext(read('pages/tasks.js'), { window, document, console, FormData, setTimeout: () => 0, clearTimeout, URL, URLSearchParams, Map, Set,
     location: { origin: 'https://autoar.example', search: '', pathname: '/tasks' }, navigator: {} });
   await window.loadTasksPage();
   assert.match(el.innerHTML, /data-eg="new"[^]*New engagement[^]*data-eg="new-task"[^]*New task/);
-  const form = { dataset: { egForm: 'quick', status: 'on_hold' }, values: { name: '  Renew the VPN ' }, reset() {}, closest(s) { return s.includes('eg-form') ? form : null; }, matches: () => true };
+  const field = { name: 'name', value: '  Renew the VPN ' };
+  const form = { dataset: { egForm: 'quick', status: 'on_hold' }, get values() { return { name: field.value }; }, querySelectorAll: () => [field], closest(s) { return s.includes('eg-form') ? form : null; }, matches: () => true };
   await on.submit({ target: form, preventDefault() {} });
-  assert.deepEqual(sent, [['/api/tasks', { kind: 'task', name: 'Renew the VPN', status: 'on_hold' }]]);
+  assert.equal(field.value, '', 'free for the next one at once');
+  await on.submit({ target: form, preventDefault() {} });
+  assert.deepEqual(sent, [['/api/tasks', { kind: 'task', name: 'Renew the VPN', status: 'on_hold' }]], 'a second Enter sends nothing');
 });
 
 test('New engagement takes a program of the list and opens the one it already has', () => {
@@ -435,4 +446,35 @@ test('an engagement of a program starts a hunt on it, when this server has hunts
   page._state.hunts = true;
   assert.match(page.peekHTML(rows[1]), /data-eg="new-hunt"/);
   assert.doesNotMatch(page.peekHTML({ ...rows[1], program: '' }), /data-eg="new-hunt"/, 'no program');
+});
+
+test('a saved link with the old address opens its engagement, and chosen columns are taken over once', async () => {
+  for (const [at, want] of [['/engagements?e=k1', '/tasks?e=k1'], ['/tasks?e=k1', '/tasks?e=k1']]) {
+    const u = new URL(at, 'https://autoar.example');
+    const location = { pathname: u.pathname, search: u.search };
+    const go = (how) => (_s, _t, to) => { went.push(how); const n = new URL(to, 'https://autoar.example'); location.pathname = n.pathname; location.search = n.search; };
+    const went = [];
+    const window = { addEventListener() {}, state: {} };
+    const ctx = vm.createContext({ window, location, console, history: { pushState: go('push'), replaceState: go('replace') },
+      document: { getElementById: () => null, querySelectorAll: () => [], querySelector: () => null } });
+    for (const f of ['app-config-state.js', 'router-core.js', 'router-navigation.js']) vm.runInContext(read(`pages/${f}`), ctx);
+    try { window.RouterNavigationPage.navigateTo('tasks'); } catch (_) { /* the page itself is not here */ }
+    assert.equal(location.pathname + location.search, want, at);
+    assert.ok(!went.includes('push'), 'Back does not lead to the old address');
+  }
+
+  const kept = { 'autoar.coverage.cols': '["status","hosts"]' };
+  const localStorage = { getItem: (k) => (k in kept ? kept[k] : null), setItem: (k, v) => { kept[k] = v; }, removeItem: (k) => { delete kept[k]; } };
+  const start = async () => {
+    const el = { dataset: {}, innerHTML: '', contains: () => false, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
+    const window = { state: { view: 'tasks' }, apiFetch: async () => ({ engagements: [] }), localStorage };
+    vm.runInNewContext(read('pages/tasks.js'), { window, localStorage, console, setTimeout: () => 0, clearTimeout, URL, URLSearchParams,
+      document: { hidden: false, getElementById: (id) => (id === 'view-tasks' ? el : null), addEventListener() {} }, location: { origin: '', search: '', pathname: '/tasks' }, navigator: {} });
+    await window.loadTasksPage();
+    return plain(window.TasksPage._state.cols);
+  };
+  assert.deepEqual(await start(), ['kind', 'status', 'hosts']);
+  assert.deepEqual(await start(), ['kind', 'status', 'hosts']);
+  kept['autoar.tasks.cols'] = 'null'; // Reset columns
+  assert.equal(await start(), null, 'the old choice does not come back');
 });

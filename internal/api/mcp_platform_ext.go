@@ -221,10 +221,19 @@ func mcpProgramSetIntel(getStr func(string) string, args map[string]any) map[str
 		}
 		pi.ProgramName, pi.Evidence = firstNonEmptyStr(pi.ProgramName, old.ProgramName), old.Evidence
 	}
+	_, setLabels := args["labels"]
+	_, setNote := args["note"]
+	drop := setLabels && setNote && len(pi.Labels) == 0 && strings.TrimSpace(pi.Note) == ""
+	if drop {
+		pi.Evidence = nil // nothing is left of it, so the row goes
+	}
 	if _, err := db.UpsertProgramIntel(pi); err != nil {
 		return mcpErr(err)
 	}
 	mcpAudit("program_set_intel", platform+"|"+program, strings.Join(pi.Labels, ","))
+	if drop {
+		return mcpText(fmt.Sprintf("intel deleted: %s|%s", platform, program))
+	}
 	return mcpText(fmt.Sprintf("intel saved: %s|%s (labels: %s)", platform, program, strings.Join(pi.Labels, ", ")))
 }
 
