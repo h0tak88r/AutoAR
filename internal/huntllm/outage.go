@@ -69,6 +69,9 @@ func (g *Gateway) Outages() map[string]Outage {
 			add(p.ID, p.ID, p.Key())
 		}
 	}
+	if DeepSeekOnly() {
+		return out // no hunt asks the plan
+	}
 	planner, brainstorm, worker := Models()
 	for _, id := range []string{brain.ClaudeCodeID + "/" + brainstorm, brain.ClaudeCodeID + "/" + planner, brain.ClaudeCodeID + "/" + worker, brain.ClaudeCodeID} {
 		add(brain.ClaudeCodeID, id, g.claudeKey())

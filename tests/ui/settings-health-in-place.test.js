@@ -40,7 +40,7 @@ test('the health of the keys is filled in without drawing Settings again', async
   assert.equal(draws, 0);
   assert.match(badge.innerHTML, /failing/);
   assert.equal(other.innerHTML, '');
-  assert.match(check.innerHTML, /rejected/);
+  assert.match(check.innerHTML, /refused/);
   assert.ok(!check.innerHTML.includes('<b>401'));
   assert.match(panel.innerHTML, /securitytrails/);
 });

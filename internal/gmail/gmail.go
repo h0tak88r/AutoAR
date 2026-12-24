@@ -1,7 +1,7 @@
-// Package gmail reads the mails sent to one given address of a Gmail its owner
-// connected, with OAuth or with an app password (imap.go). It knows the sign-in, the
-// address of the account, and the mails to an address. Nothing else of a mailbox can be
-// asked for here: no search, no list, no attachments, no sending.
+// Package gmail reads the mails sent to one given address of a Gmail its owner connected
+// at Google. It knows the sign-in, the address of the account, and the mails to an address.
+// Nothing else of a mailbox can be asked for here: no search, no list, no attachments, no
+// sending.
 package gmail
 
 import (
@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iter"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -83,14 +82,14 @@ type Token struct {
 // Verifier is a new PKCE code verifier.
 func Verifier() string { return rand.Text() + rand.Text() }
 
-// AuthURL is the page at Google where the owner consents. offline and consent together
-// make Google give a refresh token every time.
+// AuthURL is the page at Google where the owner chooses the account and consents. offline
+// and consent together make Google give a refresh token every time.
 func (a App) AuthURL(redirect, state, verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return At.Auth + "?" + url.Values{
 		"client_id": {a.ID}, "redirect_uri": {redirect}, "response_type": {"code"}, "scope": {Scope}, "state": {state},
 		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"},
-		"access_type": {"offline"}, "prompt": {"consent"},
+		"access_type": {"offline"}, "prompt": {"select_account consent"},
 	}.Encode()
 }
 
@@ -179,15 +178,28 @@ func IsAlias(alias, address string) bool {
 	return ok && at && mailbox.MatchString(address) && tag != "" && strings.Trim(tag, "abcdefghijklmnopqrstuvwxyz234567") == ""
 }
 
-// newest are the newest mails sent to alias since then, the newest first. Both ways to a
-// mailbox only find candidates, the newest first: whom a mail was sent to and when it came
-// is checked here, and nowhere else.
-func newest(alias, address string, since time.Time, found iter.Seq2[message, error]) ([]Mail, error) {
-	if !IsAlias(alias, address) {
+// Mails are the newest mails sent to alias since then, the newest first. The search only
+// finds candidates: whom a mail was sent to and when it came is checked here.
+func Mails(ctx context.Context, access, address, alias string, since time.Time) ([]Mail, error) {
+	if !IsAlias(alias, address) { // so alias cannot change the meaning of the search
 		return nil, ErrAddress
 	}
+	q := url.Values{"q": {fmt.Sprintf("{to:%[1]s deliveredto:%[1]s} after:%[2]d", alias, since.Unix()-1)}, "includeSpamTrash": {"true"}, "maxResults": {strconv.Itoa(mailsSeen)}}
+	var list struct {
+		Messages []struct {
+			ID string `json:"id"`
+		} `json:"messages"`
+	}
+	if err := call(ctx, http.MethodGet, At.API+"/messages?"+q.Encode(), nil, access, &list); err != nil {
+		return nil, err
+	}
 	out := []Mail{}
-	for m, err := range found {
+	for _, found := range list.Messages {
+		var m message
+		err := call(ctx, http.MethodGet, At.API+"/messages/"+url.PathEscape(found.ID)+"?format=full", nil, access, &m)
+		if errors.Is(err, errAnswer) || Is(err, "notFound") {
+			continue // one huge or deleted mail does not hide the others
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -199,37 +211,6 @@ func newest(alias, address string, since time.Time, found iter.Seq2[message, err
 		}
 	}
 	return out, nil
-}
-
-// search is what Gmail is asked for. IsAlias makes sure that alias cannot change its meaning.
-func search(alias string, since time.Time) string {
-	return fmt.Sprintf("{to:%[1]s deliveredto:%[1]s} after:%[2]d", alias, since.Unix()-1)
-}
-
-// Mails are the newest mails sent to alias since then, the newest first.
-func Mails(ctx context.Context, access, address, alias string, since time.Time) ([]Mail, error) {
-	return newest(alias, address, since, func(yield func(message, error) bool) {
-		q := url.Values{"q": {search(alias, since)}, "includeSpamTrash": {"true"}, "maxResults": {strconv.Itoa(mailsSeen)}}
-		var list struct {
-			Messages []struct {
-				ID string `json:"id"`
-			} `json:"messages"`
-		}
-		if err := call(ctx, http.MethodGet, At.API+"/messages?"+q.Encode(), nil, access, &list); err != nil {
-			yield(message{}, err)
-			return
-		}
-		for _, found := range list.Messages {
-			var m message
-			err := call(ctx, http.MethodGet, At.API+"/messages/"+url.PathEscape(found.ID)+"?format=full", nil, access, &m)
-			if errors.Is(err, errAnswer) || Is(err, "notFound") {
-				continue // one huge or deleted mail does not hide the others
-			}
-			if !yield(m, err) {
-				return
-			}
-		}
-	})
 }
 
 // call sends a request to Google. Tokens go in the body or the header, never in the

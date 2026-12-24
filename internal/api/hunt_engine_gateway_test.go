@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -232,6 +231,14 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 	r.POST("/api/settings", apiUpdateSettingsHandler)
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(`{"deepseek_key":"fixture-key"}`)))
 	woken(2)
+	t.Setenv(huntllm.CommandCodeEnv, "")
+	for i, body := range []string{`{"hunt_commandcode":true}`, `{"hunt_commandcode":false}`} { // off brings nobody a model
+		r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(body)))
+		if on := huntllm.UsesCommandCode(); on != (i == 0) {
+			t.Fatalf("%s: Command Code %v", body, on)
+		}
+		woken(3)
+	}
 
 	// The next one is news, but not a few minutes later.
 	if gw.Tell("workers/stuck", "The hunts wait: no AI model answers", "Settings, AI Providers") {
@@ -260,7 +267,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 func TestHuntModelSettings(t *testing.T) {
 	setupUsersTestDB(t)
 	t.Chdir(t.TempDir())
-	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv}
+	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv, huntllm.CommandCodeEnv}
 	for _, k := range keys {
 		t.Setenv(k, "")
 		if !persistedEnvSet[k] || revealableEnvKey(k) {
@@ -299,9 +306,23 @@ func TestHuntModelSettings(t *testing.T) {
 			t.Errorf("limit %q = %d, %d", v, code, huntllm.PlanMaxCalls())
 		}
 	}
-	for _, on := range []bool{true, false} {
-		if code := post(fmt.Sprintf(`{"hunt_opencode_go":%v}`, on)); code != http.StatusOK || huntllm.UsesOpenCodeGo() != on {
-			t.Errorf("OpenCode Go %v = %d, %v", on, code, huntllm.UsesOpenCodeGo())
+	// Either plan takes every agent off the Claude plan, and no model is forgotten.
+	post(`{"hunt_planner_model":"claude-opus-5-5"}`)
+	for _, c := range []struct {
+		body             string
+		goPlan, commands bool
+	}{
+		{`{"hunt_opencode_go":true}`, true, false},
+		{`{"hunt_commandcode":true}`, true, true},
+		{`{"hunt_opencode_go":false}`, false, true},
+		{`{"hunt_commandcode":false}`, false, false},
+	} {
+		if code := post(c.body); code != http.StatusOK || huntllm.UsesOpenCodeGo() != c.goPlan || huntllm.UsesCommandCode() != c.commands {
+			t.Errorf("%s = %d, Go %v, Command Code %v", c.body, code, huntllm.UsesOpenCodeGo(), huntllm.UsesCommandCode())
+		}
+		p, b, w := huntllm.Models()
+		if on := c.goPlan || c.commands; on && (p != huntllm.DefaultWorkerModel || b != p || w != p) || !on && p != "claude-opus-5-5" {
+			t.Errorf("%s: %s, %s, %s", c.body, p, b, w)
 		}
 	}
 	post(`{"hunt_planner_model":"default"}`)

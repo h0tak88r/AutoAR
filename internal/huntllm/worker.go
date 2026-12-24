@@ -20,21 +20,22 @@ import (
 
 type step struct{ provider, model string }
 
-// paidPerCall are the providers of the workers that bill every call.
-var paidPerCall = []step{
-	{"openrouter", "deepseek/deepseek-v4.1-flash-1214"},
+// providers are asked in this order: Command Code's plan is paid for already, the
+// others bill every call.
+var providers = []step{
 	{"commandcode", "deepseek/deepseek-v4.1-flash"},
+	{"openrouter", "deepseek/deepseek-v4.1-flash-1214"},
 	{"opencode", "deepseek-v4.1-flash"},
 	{"deepseek", "deepseek-flash"},
 }
 
 // workerChain is tried in order. The OpenCode Go plan, once switched on, comes
-// first: it is paid for already.
+// first, and Command Code is the first of the others.
 func workerChain() []step {
 	if !UsesOpenCodeGo() {
-		return paidPerCall
+		return providers
 	}
-	return append([]step{{"opencode-go", "deepseek-v4.1-flash"}}, paidPerCall...)
+	return append([]step{{"opencode-go", "deepseek-v4.1-flash"}}, providers...)
 }
 
 // chainModel is the model of the chain, by the name the settings have for it.

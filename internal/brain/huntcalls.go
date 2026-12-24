@@ -34,9 +34,11 @@ func (p Provider) WithModel(model string) Provider {
 // WithSession names the conversation of the next call, for a provider that asks for
 // one: it keeps a conversation on the server that has its prompt cached.
 func (p Provider) WithSession(id string) Provider {
-	if _, asks := p.headers[sessionHeader]; asks && id != "" {
-		p.headers = maps.Clone(p.headers)
-		p.headers[sessionHeader] = id
+	for _, name := range []string{sessionHeader, commandCodeSessionHeader} {
+		if _, asks := p.headers[name]; asks && id != "" {
+			p.headers = maps.Clone(p.headers)
+			p.headers[name] = id
+		}
 	}
 	return p
 }

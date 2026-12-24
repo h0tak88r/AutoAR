@@ -177,7 +177,7 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 		}
 	}
 	n := r.noticeList()
-	if len(n) != 1 || n[0] != "The hunts wait: no AI model answers | OpenRouter refuses AutoAR's key; Command Code has no credit left; DeepSeek (official) has no credit left. "+
+	if len(n) != 1 || n[0] != "The hunts wait: no AI model answers | Command Code has no credit left; OpenRouter refuses AutoAR's key; DeepSeek (official) has no credit left. "+
 		"Add credit or save a working key, then press Test in Settings, AI Providers. The hunts go on by themselves once a model answers." {
 		t.Fatalf("notices = %q", n)
 	}
@@ -341,6 +341,11 @@ func TestPlanLimitIsToldOnceUntilClaudeAnswers(t *testing.T) {
 		if o := r.Outages()[brain.ClaudeCodeID]; (i == 2) != (o.Kind == "") || i != 2 && o.Kind != Limited {
 			t.Fatalf("round %d: outage = %+v", i, o)
 		}
+		t.Setenv(CommandCodeEnv, "on") // no hunt asks the plan then, so nothing is wrong with it
+		if o, line := r.Outages(), r.Trouble(true); len(o) != 0 || line != "" {
+			t.Fatalf("round %d, on Command Code: %+v, %q", i, o, line)
+		}
+		t.Setenv(CommandCodeEnv, "")
 		forward(limitUnknown + time.Second)
 	}
 }

@@ -129,7 +129,8 @@ type Draft struct {
 	Left           []Left   `json:"left_in_place"`
 	Steps          []string `json:"steps"`
 	Recommendation string   `json:"recommendation"`
-	StepsText      string   `json:"steps_text,omitempty"` // steps as Markdown, when no AI wrote them one by one
+	StepsText      string   `json:"steps_text,omitempty"`  // steps as Markdown, when no AI wrote them one by one
+	WhyChanged     string   `json:"why_changed,omitempty"` // for the tester, never in the report
 }
 
 // Material is everything a report is made from.

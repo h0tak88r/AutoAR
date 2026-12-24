@@ -1,7 +1,6 @@
 package subdomains
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +14,7 @@ import (
 // cannot break anything — it just names the tag to go read when this fails.
 const subfinderPinnedVersion = "v2.17.0"
 
-// providerEnvVars is every environment variable generateSubfinderConfigFromEnv
+// providerEnvVars is every environment variable buildSubfinderConfig
 // inspects. Tests blank all of them first so the generated config depends only
 // on what each test sets — never on the developer's real environment.
 var providerEnvVars = []string{
@@ -29,7 +28,7 @@ var providerEnvVars = []string{
 	"SHODAN_API_KEY",
 }
 
-// isolateAPIKeys makes generateSubfinderConfigFromEnv deterministic and
+// isolateAPIKeys makes buildSubfinderConfig deterministic and
 // hermetic. apikeys.All is DB-first with an env fallback; pointing DB_TYPE at an
 // unsupported driver forces db.Init to error, so the env fallback is always
 // taken regardless of any DB the host machine happens to have configured. Every
@@ -42,24 +41,11 @@ func isolateAPIKeys(t *testing.T) {
 	}
 }
 
-// generateAndParse runs the generator, asserts a file was produced, parses it
-// with gopkg.in/yaml.v3 (proving the emitted YAML is valid), and returns both
-// the raw text and the decoded top-level map.
+// generateAndParse renders the config, parses it with gopkg.in/yaml.v3 (proving the
+// emitted YAML is valid), and returns both the raw text and the decoded top-level map.
 func generateAndParse(t *testing.T) (string, map[string]interface{}) {
 	t.Helper()
-	path, err := generateSubfinderConfigFromEnv()
-	if err != nil {
-		t.Fatalf("generateSubfinderConfigFromEnv() error = %v", err)
-	}
-	if path == "" {
-		t.Fatalf("generateSubfinderConfigFromEnv() returned empty path, want a config file")
-	}
-	t.Cleanup(func() { _ = os.Remove(path) })
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("reading generated config %s: %v", path, err)
-	}
+	data := []byte(buildSubfinderConfig())
 	var parsed map[string]interface{}
 	if err := yaml.Unmarshal(data, &parsed); err != nil {
 		t.Fatalf("generated config is not valid YAML: %v\n---\n%s", err, data)
@@ -276,32 +262,14 @@ func TestGenerateSubfinderConfig_MultiKeyBecomesList(t *testing.T) {
 	}
 }
 
-// With no provider keys configured at all, the generator writes no file and
-// returns an empty path so subfinder falls back to its default providers.
-func TestGenerateSubfinderConfig_NoProvidersReturnsEmpty(t *testing.T) {
+// A paired provider needs both halves; with only one, and with no key at all, there is none.
+func TestConfiguredSourceKeysNeedWholeCredentials(t *testing.T) {
 	isolateAPIKeys(t)
-
-	path, err := generateSubfinderConfigFromEnv()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if path != "" {
-		t.Errorf("expected empty path with no providers configured, got %q", path)
-	}
-}
-
-// A paired provider needs BOTH halves; supplying only one must not emit the
-// provider (and, with nothing else configured, yields an empty path).
-func TestGenerateSubfinderConfig_PairedProviderNeedsBothValues(t *testing.T) {
-	isolateAPIKeys(t)
-	t.Setenv("FOFA_EMAIL", "solo@example.com") // fofa key intentionally left blank
-
-	path, err := generateSubfinderConfigFromEnv()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if path != "" {
-		t.Errorf("expected empty path when only half of a paired provider is set, got %q", path)
+	for _, email := range []string{"", "solo@example.com"} {
+		t.Setenv("FOFA_EMAIL", email) // the FOFA key is left blank
+		if keys, err := ConfiguredSourceKeys(); err != nil || len(keys) != 0 {
+			t.Errorf("FOFA_EMAIL=%q: %v, %v", email, keys, err)
+		}
 	}
 }
 

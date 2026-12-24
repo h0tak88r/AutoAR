@@ -1,4 +1,4 @@
-// Settings → Integrations → Gmail: how the admin connects it, what is shown of it, and what
+// Settings → Integrations → Gmail: how the admin connects accounts, what is shown of them, and what
 // happens to the code Google sends the browser back with.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,8 +11,11 @@ const source = fs.readFileSync(path.join(uiDir, 'settings.js'), 'utf8');
 const escapeSource = fs.readFileSync(path.join(uiDir, 'html-escape.js'), 'utf8');
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-const connected = { way: 'oauth', engine: true, allowed: true, client_id: 'app-1', secret_set: true, address: 'tester@example.com', ended: false, ends_at: 0, error: '' };
-const empty = { ...connected, way: '', client_id: '', secret_set: false, address: '' };
+const account = (address, more = {}) => ({ address, ended: false, ends_at: 0, ...more });
+const ready = { engine: true, allowed: true, client_set: true, client_id: 'app-1', accounts: [], error: '' }; // the client is saved
+const connected = { ...ready, accounts: [account('tester@example.com')] };
+const two = { ...ready, accounts: [account('tester@example.com'), account("o'neil@example.com")] };
+const empty = { ...ready, client_set: false, client_id: '' };
 const admin = { username: 'ann', role: 'admin', is_admin: true };
 
 // stub is an element of the page with what settings.js uses of one.
@@ -55,12 +58,12 @@ function open(address, answers = {}, extra = {}) {
 }
 
 test('back from Google the code is sent once and leaves the address', async () => {
-  const x = open('https://autoar.example.com/settings?state=st4te&code=4/0abc&scope=x', { 'POST /api/settings/gmail/finish': connected, 'GET /api/settings/gmail': connected });
+  const x = open('https://autoar.example.com/settings?state=st4te&code=4/0abc&scope=x', { 'POST /api/settings/gmail/finish': { ...connected, warning: 'could not end the old one' }, 'GET /api/settings/gmail': connected });
   assert.deepEqual(x.seen.history, ['/settings']);
   await x.page.loadGmail();
   await x.page.loadGmail();
   assert.deepEqual(x.seen.asked, [['POST /api/settings/gmail/finish', { state: 'st4te', code: '4/0abc', error: '' }], ['GET /api/settings/gmail'], ['GET /api/settings/gmail']]);
-  assert.match(x.card(), /tester@example\.com/);
+  assert.match(x.card(), /could not end the old one[^]*tester@example\.com/);
 });
 
 test('back from Google Settings opens on this card, and drawing it again loses nothing', async () => {
@@ -90,7 +93,7 @@ test('a refusal at Google stays on the card', async () => {
   await x.page.loadGmail();
   assert.deepEqual(x.seen.asked[0], ['POST /api/settings/gmail/finish', { state: 'st4te', code: '', error: 'access_denied' }]);
   assert.match(x.card(), /role="alert"[^>]*>Not connected\. The permission was not given at Google\./);
-  assert.match(x.card(), /connectGmail\(\)/);
+  assert.match(x.card(), /Connect with Google/);
 });
 
 test('any other address is left alone', async () => {
@@ -101,105 +104,118 @@ test('any other address is left alone', async () => {
   }
 });
 
-test('the card says how to make the client and which address to enter', async () => {
+// The buttons of a card: text, look, and what each one does.
+const buttons = (html) => [...html.matchAll(/<button type="button" class="btn (btn-\w+) btn-sm" (?:onclick="window\.SettingsPage\.([^"]*)"|data-edit="(\w+)")[^>]*>([^<]*)<\/button>/g)]
+  .map(([, look, run, edit, text]) => `${text}: ${run || `opens ${edit}`}${look === 'btn-primary' ? ', primary' : ''}`);
+// The text of a piece of the page, a space after each box and button.
+const words = (html) => `>${html}`.split('<').map((p) => (/^\/(div|span|button|p|ol)>/.test(p) ? ' ' : '') + p.slice(p.indexOf('>') + 1)).join('').split(/\s+/).join(' ').trim();
+
+test('nothing saved: one button, and behind it the one-time form', async () => {
   const x = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': empty });
   await x.page.loadGmail();
-  const html = x.card();
-  assert.match(html, /value="https:\/\/autoar\.example\.com\/settings"/);
-  const words = (text) => text.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-  assert.deepEqual([...html.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => words(m[1])), [
-    'Open Google\'s page for a personal app with the Gmail you want to use, and make a client of the type "Web application" with the redirect address below. Google shows its secret only once: paste the client ID and the secret below before you close that window.',
-    'Enable the Gmail API in the same project.',
-    'Press Connect, and allow it at Google.',
+  const [row, form] = x.card().split('<div class="st-edit" id="edit-gmail" hidden>');
+  assert.deepEqual(buttons(row), ['Connect with Google: opens gmail, primary']);
+  assert.match(words(row), /^Gmail Hunts sign up with addresses of these mailboxes, and read only the mails to those addresses\. Connect with Google$/);
+  assert.match(words(form), /^Once for this AutoAR Google wants every site that reads Gmail registered by its owner\. After this, each account is one click\./);
+  assert.deepEqual([...form.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => words(m[1])), [
+    'Open Google\'s page for a personal app, or Clients in a project you have, and make a client of the type "Web application" with the redirect address below.',
+    'Enable the Gmail API in the same project. If that is one you had before, set it to "In production" under Audience too: in "Testing" Google ends every account after 7 days.',
+    'Paste the client ID and secret here. Google shows the secret only once. If it warns later that the app is not verified, go on: it is your own.',
   ]);
-  assert.match(words(html), /set the app to "In production" under Audience: in "Testing" Google ends the connection after 7 days\. When you connect, Google warns that it has not verified the app, and lets you go on\./);
-  assert.doesNotMatch(html, /Disconnect/);
-  const links = [...html.matchAll(/<a [^>]*>/g)].map((m) => m[0]).filter((l) => !l.includes('"https://myaccount.google.com/apppasswords"'));
-  assert.ok(links.length >= 4);
+  assert.match(form, /value="https:\/\/autoar\.example\.com\/settings"/);
+  assert.deepEqual([...form.matchAll(/<input[^>]* id="([\w-]+)"/g)].map((m) => m[1]), ['gmail-redirect', 'gmail-client-id', 'gmail-client-secret']);
+  assert.deepEqual(buttons(form), ['Copy: copyGmailRedirect()', 'Save and connect: connectGmail(true), primary']);
+  const links = [...form.matchAll(/<a [^>]*>/g)].map((m) => m[0]);
+  assert.equal(links.length, 4);
   for (const l of links) assert.match(l, /^<a href="https:\/\/console\.cloud\.google\.com\/[a-z./]+" target="_blank" rel="noopener noreferrer">$/);
 });
 
-test('at an address that Google refuses the card says so, and only the app password is left', () => {
-  const refused = /Google sends a browser back only to an https address with a domain name, or to localhost\. Open AutoAR there\./;
+test('with a saved client Connect goes straight to Google, and the form is only for a change', async () => {
+  const x = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': ready, 'POST /api/settings/gmail/connect': { url: 'https://accounts.google.com/o/oauth2/v2/auth?x=1' } });
+  await x.page.loadGmail();
+  const [row, form] = x.card().split('<div class="st-edit" id="edit-gmail" hidden>');
+  assert.deepEqual(buttons(row), ['Connect with Google: connectGmail(), primary', 'Change Google app: opens gmail']);
+  assert.match(form, /value="app-1" id="gmail-client-id"/);
+  assert.match(form, /id="gmail-client-secret"[^>]*placeholder="Saved, type to replace"/);
+  await x.page.connectGmail();
+  assert.deepEqual(x.seen.asked.at(-1), ['POST /api/settings/gmail/connect', { redirect: 'https://autoar.example.com/settings' }]);
+  assert.deepEqual(x.seen.went, ['https://accounts.google.com/o/oauth2/v2/auth?x=1']);
+});
+
+test('Save and connect sends the client once and goes on to Google', async () => {
+  const x = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': empty, 'POST /api/settings/gmail/connect': { url: 'https://accounts.google.com/o/oauth2/v2/auth?x=1' } });
+  await x.page.loadGmail();
+  x.element('gmail-client-id').value = ' app-1 ';
+  x.element('gmail-client-secret').value = 's3cret';
+  await x.page.connectGmail(true);
+  assert.deepEqual(x.seen.asked.at(-1), ['POST /api/settings/gmail/connect', { client_id: 'app-1', client_secret: 's3cret', redirect: 'https://autoar.example.com/settings' }]);
+  assert.deepEqual(x.seen.went, ['https://accounts.google.com/o/oauth2/v2/auth?x=1']);
+  // Who comes back with the Back button finds one click, and no secret.
+  assert.match(x.card(), /connectGmail\(\)/);
+  assert.doesNotMatch(x.card(), /s3cret/);
+
+  const no = open('http://192.0.2.1/settings', { 'POST /api/settings/gmail/connect': new Error('Open AutoAR there.') });
+  await no.page.connectGmail(true);
+  assert.deepEqual([no.seen.went, no.seen.toasts], [[], [['error', 'Not connected', 'Open AutoAR there.']]]);
+});
+
+test('at an address that Google refuses the card says so and has no Connect', () => {
+  const refused = /Google sends a browser back only to an https address with a domain name, or to localhost\. Open AutoAR there to connect\./;
   for (const [origin, ok] of [['http://autoar.example.com', false], ['https://192.0.2.1:8443', false], ['https://[2001:db8::1]', false], ['https://autoar', false], ['http://192.0.2.1:8000', false],
     ['https://autoar.example.com:8443', true], ['https://4.example.com', true], ['http://localhost:8000', true], ['http://127.0.0.1:8000', true], ['http://[::1]:8000', true], ['https://localhost', true]]) {
     const card = open(`${origin}/settings`).page.gmailCard(empty);
     assert.equal(refused.test(card), !ok, origin);
-    assert.equal(card.includes(`value="${origin}/settings"`) && card.includes('connectGmail()'), ok, origin);
-    assert.match(card, /connectGmailPassword\(this\)/, 'an app password needs no address');
+    assert.equal(card.includes(`value="${origin}/settings"`) && card.includes('connectGmail(true)'), ok, origin);
   }
   const { page } = open('http://autoar.example.com/settings');
-  assert.match(page.gmailCard(connected), /Disconnect/, 'a connection is not lost by it');
+  assert.deepEqual(buttons(page.gmailCard({ ...two, accounts: [two.accounts[0], account('b@example.com', { ended: true })] })), ['Disconnect: disconnectGmail(0)', 'Remove: disconnectGmail(1)'], 'a connection is not lost by it');
 });
 
-test('an app password is sent once, and the card shows the connection or why not', async () => {
-  const byPassword = { ...connected, way: 'app_password', client_id: '', secret_set: false };
-  const x = open('https://autoar.example.com/settings', { 'POST /api/settings/gmail/password': byPassword });
-  x.element('gmail-address').value = ' tester@example.com ';
-  x.element('gmail-app-password').value = 'abcd efgh ijkl mnop';
-  await x.page.connectGmailPassword();
-  assert.deepEqual(x.seen.asked, [['POST /api/settings/gmail/password', { address: 'tester@example.com', password: 'abcd efgh ijkl mnop' }]]);
-  assert.match(x.card(), /tester@example\.com · with an app password/);
-  assert.doesNotMatch(x.card(), /abcd|<input/);
-
-  const no = open('https://autoar.example.com/settings', { 'POST /api/settings/gmail/password': new Error('Google refused the login.') });
-  await no.page.connectGmailPassword();
-  assert.deepEqual(no.seen.toasts, [['error', 'Not connected', 'Google refused the login.']]);
-
-  const ended = no.page.gmailCard({ ...byPassword, ended: true });
-  assert.match(ended, /no longer takes the app password of tester@example\.com/);
-  assert.doesNotMatch(ended.split('<details')[0], /Testing/);
-});
-
-test('connect sends the client and goes to Google', async () => {
-  const x = open('https://autoar.example.com/settings', { 'POST /api/settings/gmail/connect': { url: 'https://accounts.google.com/o/oauth2/v2/auth?x=1' } });
-  x.element('gmail-client-id').value = ' app-1 ';
-  x.element('gmail-client-secret').value = 's3cret';
-  await x.page.connectGmail();
-  assert.deepEqual(x.seen.asked, [['POST /api/settings/gmail/connect', { client_id: 'app-1', client_secret: 's3cret', redirect: 'https://autoar.example.com/settings' }]]);
-  assert.deepEqual(x.seen.went, ['https://accounts.google.com/o/oauth2/v2/auth?x=1']);
-
-  const no = open('http://192.0.2.1/settings', { 'POST /api/settings/gmail/connect': new Error('Open AutoAR there.') });
-  await no.page.connectGmail();
-  assert.deepEqual([no.seen.went, no.seen.toasts], [[], [['error', 'Not connected', 'Open AutoAR there.']]]);
-});
-
-test('connected it shows the address and Disconnect, which asks first', async () => {
-  const x = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': connected, 'DELETE /api/settings/gmail': { ...empty, client_id: 'app-1', secret_set: true, warning: 'could not end it at Google' } });
+test('two accounts have a row each, and Disconnect asks first and ends that one', async () => {
+  const x = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': two, "DELETE /api/settings/gmail?address=o'neil%40example.com": { ...connected, warning: 'could not end it at Google' } });
   await x.page.loadGmail();
-  assert.match(x.card(), /tester@example\.com/);
-  assert.match(x.card(), /disconnectGmail\(\)/);
-  assert.doesNotMatch(x.card(), /gmail-client-secret|role="alert"/);
-  await x.page.disconnectGmail();
-  assert.deepEqual(x.seen.asked.at(-1), ['DELETE /api/settings/gmail']);
+  const row = x.card().split('<div class="st-edit"')[0];
+  assert.deepEqual(buttons(row), ['Add another: connectGmail(), primary', 'Change Google app: opens gmail']);
+  assert.deepEqual(buttons(x.card()).slice(-2), ['Disconnect: disconnectGmail(0)', 'Disconnect: disconnectGmail(1)']);
+  assert.equal(x.card().match(/>Connected</g).length, 2);
+  assert.doesNotMatch(x.card(), /role="alert"|7 days: set|If this happens/);
+  await x.page.disconnectGmail(1);
+  assert.deepEqual(x.seen.asked.at(-1), ["DELETE /api/settings/gmail?address=o'neil%40example.com"]);
   assert.match(x.card(), /could not end it at Google/);
-  assert.match(x.card(), /value="app-1" id="gmail-client-id"/);
-  assert.match(x.card(), /id="gmail-client-secret"[^>]*placeholder="Saved, type to replace"/);
+  assert.match(x.card(), /tester@example\.com/);
+  assert.doesNotMatch(x.card(), /neil/);
 
-  const kept = open('https://autoar.example.com/settings', {}, { uiConfirm: async () => false });
-  await kept.page.disconnectGmail();
-  assert.deepEqual(kept.seen.asked, []);
+  const asked = [];
+  const kept = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': two }, { uiConfirm: async (text) => { asked.push(text); return false; } });
+  await kept.page.loadGmail();
+  await kept.page.disconnectGmail(0);
+  assert.deepEqual(asked, ['Disconnect tester@example.com? Hunts can no longer read the mails to its addresses.']);
+  assert.deepEqual(kept.seen.asked, [['GET /api/settings/gmail']]);
 });
 
-test('what is missing is said: the switch, the engine, a connection that ended or will end', () => {
+test('an account that ended or will end says what to do, the others do not', () => {
   const { page } = open('https://autoar.example.com/settings');
-  assert.match(page.gmailCard({ ...connected, allowed: false }), /Set AUTOAR_HUNT_ALLOW_SENSITIVE=1 in \.env and run docker compose up -d\. A restart alone does not load it\./);
+  const card = page.gmailCard({ ...ready, accounts: [account('a@example.com'), account('b@example.com', { ended: true }), account('c@example.com', { ends_at: Date.UTC(2026, 11, 29, 12) / 1000 })] });
+  const [a, b, c] = card.split('<div class="st-item">').slice(2);
+  assert.deepEqual([a, b, c].map(buttons), [['Disconnect: disconnectGmail(0)'], ['Connect again: connectGmail()', 'Remove: disconnectGmail(1)'], ['Disconnect: disconnectGmail(2)']]);
+  assert.equal(words(a), 'a@example.com Connected Disconnect', 'no hint where nothing ends');
+  assert.match(words(b), /^b@example\.com Ended If this happens every 7 days, the Google app is in "Testing": set it to "In production" under Audience\. /);
+  assert.match(words(c), /^c@example\.com Connected Google ends this on [^ ]*2026[^ ]*\. A Google app in "Testing" loses its accounts after 7 days: set it to "In production" under Audience, then connect again\. /);
+});
+
+test('what is missing is said: the switch and the engine', () => {
+  const { page } = open('https://autoar.example.com/settings');
+  assert.match(page.gmailCard({ ...connected, allowed: false }), />Sign-ups are switched off on the server \(AUTOAR_HUNT_ALLOW_SENSITIVE\)\.</);
   assert.doesNotMatch(page.gmailCard(connected), /AUTOAR_HUNT_ALLOW_SENSITIVE/);
   const none = page.gmailCard({ ...empty, engine: false });
   assert.match(none, /no hunt engine/);
   assert.doesNotMatch(none, /<input|<button/);
-  const ended = page.gmailCard({ ...connected, ended: true });
-  assert.match(ended.replace(/<[^>]*>/g, ''), /^\s*Google ended the connection to tester@example\.com\. Press Connect to allow it again\. If this happens every 7 days, the app is in "Testing": set it to "In production" under Audience\./);
-  assert.match(ended, /connectGmail\(\)/);
-  const ends = page.gmailCard({ ...connected, ends_at: Date.UTC(2026, 11, 29, 12) / 1000 });
-  assert.match(ends, /Google ends this connection on [^<]*2026/);
-  assert.match(ends, /"In production"/);
 });
 
 test('nothing from outside becomes markup', () => {
   const { page } = open('https://autoar.example.com/settings');
   const evil = '"><img src=x onerror=alert(1)>';
-  for (const s of [{ ...connected, address: evil }, { ...connected, address: evil, ended: true }, { ...empty, client_id: evil, error: evil, warning: evil }]) {
+  for (const s of [{ ...ready, accounts: [account(evil), account(evil, { ended: true }), account(evil, { ends_at: 1 })] }, { ...ready, client_id: evil, error: evil, warning: evil }]) {
     assert.doesNotMatch(page.gmailCard(s, evil), /<img/);
   }
 });

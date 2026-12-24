@@ -19,8 +19,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"reflect"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +59,31 @@ type SourceCheck struct {
 	At     string     `json:"at"` // RFC3339, UTC
 	Domain string     `json:"domain"`
 	Keys   []KeyCheck `json:"keys"`
+	Cut    bool       `json:"cut,omitempty"` // it ended before the last key
+	Sorted bool       `json:"sorted"`        // false: from before v7.9.0, which called every error "rejected"
+}
+
+// Of returns the check with the verdicts of these keys only. The others were replaced or
+// removed since.
+func (c SourceCheck) Of(keys []string) SourceCheck {
+	masks := map[string]bool{}
+	for _, k := range keys {
+		masks[maskKey(k)] = true
+	}
+	c.Keys = slices.DeleteFunc(slices.Clone(c.Keys), func(k KeyCheck) bool { return !masks[k.Key] })
+	return c
+}
+
+// Problem is the verdict on the key that needs somebody most, nil when no key has one.
+func (c SourceCheck) Problem() *KeyCheck {
+	for _, status := range []string{"rejected", "limited", "down", "failed"} {
+		for i, k := range c.Keys {
+			if k.Status == status {
+				return &c.Keys[i]
+			}
+		}
+	}
+	return nil
 }
 
 // ConfiguredSourceKeys returns, per subfinder source, the credential strings a
@@ -116,14 +145,17 @@ func runSourceWithKey(ctx context.Context, source, key, domain string) (subs []s
 			}
 		}
 	}
+	if len(subs) == 0 && len(errs) == 0 && src.Statistics().Skipped {
+		errs = append(errs, "subfinder skips this source: the key is not in the form it needs")
+	}
 	sort.Strings(subs)
 	return subs, errs
 }
 
 // CheckSourceKeys checks every configured credential of source, one at a time,
-// and returns the verdicts.
+// and returns the verdicts: those of the keys it got to before ctx ended.
 func CheckSourceKeys(ctx context.Context, source string, keys []string) SourceCheck {
-	out := SourceCheck{Source: source, Domain: ProbeDomain, At: time.Now().UTC().Format(time.RFC3339)}
+	out := SourceCheck{Source: source, Domain: ProbeDomain, Sorted: true, At: time.Now().UTC().Format(time.RFC3339)}
 	var control *bool // evaluated lazily, once, only when a key returns results
 	controlWorks := func() bool {
 		if control == nil {
@@ -136,6 +168,10 @@ func CheckSourceKeys(ctx context.Context, source string, keys []string) SourceCh
 	for _, k := range keys {
 		kc := KeyCheck{Key: maskKey(k)}
 		subs, errs := probeRun(ctx, source, k, ProbeDomain)
+		if ctx.Err() != nil {
+			out.Cut = true
+			return out
+		}
 		kc.Results = len(subs)
 		if len(subs) > 0 {
 			kc.Sample = subs[0]
@@ -146,13 +182,53 @@ func CheckSourceKeys(ctx context.Context, source string, keys []string) SourceCh
 		case len(subs) > 0:
 			kc.Status, kc.Detail = "valid", fmt.Sprintf("returned %d subdomain(s) of %s", len(subs), ProbeDomain)
 		case len(errs) > 0:
-			kc.Status, kc.Detail = "rejected", shorten(redactKey(errs[0], k), 300)
+			kc.Status, kc.Detail = whyFailed(source, shorten(redactKey(source, errs[0], k), 300))
 		default:
 			kc.Status, kc.Detail = "no_results", "accepted without error but returned nothing for "+ProbeDomain+" (plan limit or empty dataset)"
 		}
 		out.Keys = append(out.Keys, kc)
 	}
 	return out
+}
+
+var (
+	probeCodeRE  = regexp.MustCompile(`(?i)\b(?:status code|code received:?|http)\D{0,12}([1-5]\d\d)\b`)
+	probeLimitRE = regexp.MustCompile(`(?i)rate.?limit|too many requests|quota|limit (?:reached|exceeded)|insufficient (?:credit|balance)|not enough credit`)
+	probeKeyRE   = regexp.MustCompile(`(?i)invalid (?:api.?)?key|(?:api.?)?key (?:is )?(?:invalid|not valid)|unauthori[sz]ed|forbidden|failed to validate token|invalid (?:token|credential)|account invalid|账号无效`)
+	probeDownRE  = regexp.MustCompile(`(?i)timeout|deadline exceeded|connection (?:refused|reset)|no route to host|\bEOF\b|tls:|certificate`)
+	probePageRE  = regexp.MustCompile(`(?i)<!doctype|<html|but found <`)
+)
+
+// hostInKey are the sources whose key is "host:key", with a host the user can choose.
+var hostInKey = map[string]bool{"intelx": true, "zoomeyeapi": true}
+
+// whyFailed tells a key the source refuses from a source that does not work right now, and
+// says it in words. msg is the source's own error, without the key.
+func whyFailed(source, msg string) (status, detail string) {
+	code := 0
+	if m := probeCodeRE.FindStringSubmatch(msg); m != nil {
+		code, _ = strconv.Atoi(m[1])
+	}
+	say := func(status, why string) (string, string) { return status, why + " (" + msg + ")" }
+	switch {
+	case strings.Contains(msg, "no such host") && hostInKey[source]:
+		return say("failed", "This host does not exist. Check the one you entered.")
+	case strings.Contains(msg, "no such host"):
+		return say("down", "The service's address no longer exists, so no key can work.")
+	case code == 429 || code == 402 || probeLimitRE.MatchString(msg):
+		return say("limited", "The account's limit is used up, or it is asked too fast.")
+	case source == "whoisxmlapi" && code == 403:
+		return say("rejected", "WhoisXML answers this for a wrong key, no credits left, or an IP allowlist without this server.")
+	case code == 403:
+		return say("rejected", "The service refuses this: a wrong key, a plan without this data, or a block of this server.")
+	case code == 401 || probeKeyRE.MatchString(msg), source == "zoomeyeapi" && strings.Contains(msg, "code 50000"):
+		return say("rejected", "The service refuses this key. Make a new one there.")
+	case code >= 500 || probeDownRE.MatchString(msg):
+		return say("down", "The service itself does not work right now, the key is not the reason.")
+	case probePageRE.MatchString(msg):
+		return "down", "The service answered with a web page instead of data, so the key could not be tried."
+	}
+	return "failed", msg
 }
 
 // CheckAll checks every configured source (or only the named ones), a few
@@ -182,7 +258,7 @@ func CheckAll(ctx context.Context, only map[string]bool) ([]SourceCheck, error) 
 		}(i, name)
 	}
 	wg.Wait()
-	return out, nil
+	return slices.DeleteFunc(out, func(c SourceCheck) bool { return len(c.Keys) == 0 && !c.Cut }), nil
 }
 
 func maskKey(k string) string {
@@ -200,11 +276,16 @@ func maskKey(k string) string {
 // redactKey removes the credential (and each half of a pair) from an error
 // message: several sources put the key in the request URL, and subfinder's
 // errors quote that URL.
-func redactKey(msg, key string) string {
-	parts := append([]string{key}, strings.Split(key, ":")...)
-	for _, p := range parts {
+func redactKey(source, msg, key string) string {
+	parts := strings.Split(key, ":")
+	if hostInKey[source] {
+		parts = parts[1:] // to see a misspelled host
+	}
+	for _, p := range append([]string{key}, parts...) {
 		if len(p) >= 6 {
-			msg = strings.ReplaceAll(msg, p, maskKey(p))
+			for _, written := range []string{p, url.QueryEscape(p), url.PathEscape(p)} {
+				msg = strings.ReplaceAll(msg, written, maskKey(p))
+			}
 		}
 	}
 	return msg
@@ -224,7 +305,8 @@ const SourceChecksSettingKey = "subfinder_key_checks"
 var sourceChecksMu sync.Mutex
 
 // SaveSourceChecks merges checks into the stored blob (one entry per source,
-// the newest wins). Like the run statistics it is advisory: errors are logged.
+// the newest wins). A check that was cut off keeps what was known about the keys it did not
+// get to. Like the run statistics it is advisory: errors are logged.
 func SaveSourceChecks(checks []SourceCheck) {
 	if len(checks) == 0 {
 		return
@@ -233,6 +315,17 @@ func SaveSourceChecks(checks []SourceCheck) {
 	defer sourceChecksMu.Unlock()
 	all := loadSourceChecksLocked()
 	for _, c := range checks {
+		if len(c.Keys) == 0 {
+			continue
+		}
+		if c.Cut {
+			for _, k := range all[c.Source].Keys {
+				if !slices.ContainsFunc(c.Keys, func(n KeyCheck) bool { return n.Key == k.Key }) {
+					c.Keys = append(slices.Clone(c.Keys), k)
+				}
+			}
+			c.Cut = false
+		}
 		all[c.Source] = c
 	}
 	blob, err := json.Marshal(all)
@@ -259,6 +352,18 @@ func loadSourceChecksLocked() map[string]SourceCheck {
 	}
 	if json.Unmarshal([]byte(raw), &out) != nil {
 		return map[string]SourceCheck{}
+	}
+	for source, c := range out {
+		if c.Sorted {
+			continue
+		}
+		for i, k := range c.Keys {
+			if k.Status == "rejected" {
+				c.Keys[i].Status, c.Keys[i].Detail = whyFailed(source, k.Detail)
+			}
+		}
+		c.Sorted = true
+		out[source] = c
 	}
 	return out
 }

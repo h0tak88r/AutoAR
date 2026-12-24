@@ -111,6 +111,7 @@ func apiAIProviders(c *gin.Context) {
 			{"hunt_planner_max_calls", strconv.Itoa(huntllm.PlanMaxCalls()), strconv.Itoa(huntllm.DefaultPlanMaxCalls)},
 		},
 		"hunt_opencode_go": huntllm.UsesOpenCodeGo(),
+		"hunt_commandcode": huntllm.UsesCommandCode(),
 		"active":           active.ID,
 		"available":        active.Configured(),
 		"chain_available":  brain.Available(),

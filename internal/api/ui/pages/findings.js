@@ -770,6 +770,7 @@
       part('For you to do', must.filter((i) => i.by === 'operator').map(item)),
       part('To fix in the text', must.filter((i) => i.by !== 'operator').map(item)),
       part('Small things', list(w.minor).map(item)),
+      part('Changed on the finding', list(w.changed).map((c) => `<li>${esc(c)}</li>`)),
       part(same ? 'The same bug' : 'Similar reports', (same ? [same] : list(w.duplicates && w.duplicates.near).slice(0, 5)).map(near)),
       w.secrets ? '<p>Only admins see the passwords and tokens in this report.</p>' : '',
       `<div class="fx-ready-acts">${w.own || same || never ? act(w.checked ? 'Check again' : 'Check it', 'check') : act(w.checked ? 'Fix and check again' : 'Write in full and check', 'write')}${w.own ? act('Rewrite it', 'rewrite') : ''}</div>`,

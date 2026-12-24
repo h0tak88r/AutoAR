@@ -763,14 +763,15 @@ test('one line says what a report still needs; the text is copied for its platfo
     critical: [{ issue: 'The effect is not shown', fix: 'Read it back as the owner', by: 'operator' }],
     major: [{ issue: 'The title names no impact', fix: 'The title names no impact', by: 'report' }],
     minor: [{ issue: 'A long step', by: 'report' }],
+    changed: ['severity high → medium', 'CVSS 9.3 → <b>6.5</b>'],
     duplicates: { near: [{ ref: 'finding 9', finding: 9, title: 'IDOR in carts', state: 'new' }, { ref: 'h1 4', url: 'https://hackerone.com/reports/4', title: 'Orders' }] },
   };
   const text = '# T\n\n```http\nGET / HTTP/1.1\nCookie: s=1\n```';
   const asks = (ask) => ({ 'POST /api/findings/5/report': { writeup: { state: 'queued', ask } } });
   const p = await page({ at: '/findings/5', items: [finding({ report_md: text, writeup })], answers: asks('write') });
   assert.equal(p.text('.fx-ready summary'), '2 things to fix');
-  assert.deepEqual(p.$$('.fx-ready h5').map((e) => e.textContent), ['For you to do', 'To fix in the text', 'Small things', 'Similar reports']);
-  assert.deepEqual(p.$$('.fx-ready li').map((e) => e.textContent), ['The effect is not shown Read it back as the owner', 'The title names no impact', 'A long step', 'finding 9: IDOR in carts new', 'HackerOne #4: Orders']);
+  assert.deepEqual(p.$$('.fx-ready h5').map((e) => e.textContent), ['For you to do', 'To fix in the text', 'Small things', 'Changed on the finding', 'Similar reports']);
+  assert.deepEqual(p.$$('.fx-ready li').map((e) => e.textContent), ['The effect is not shown Read it back as the owner', 'The title names no impact', 'A long step', 'severity high → medium', 'CVSS 9.3 → <b>6.5</b>', 'finding 9: IDOR in carts new', 'HackerOne #4: Orders']);
   assert.deepEqual(p.$$('.fx-ready a').map((e) => e.attrs.href), ['/findings/9', 'https://hackerone.com/reports/4']);
   assert.equal(p.text('[data-fx="copy"]'), 'Copy for HackerOne');
   await p.click('[data-fx="copy"]');

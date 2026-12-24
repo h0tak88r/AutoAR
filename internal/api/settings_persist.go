@@ -40,7 +40,7 @@ var persistedEnvKeys = []string{
 	// serves only AI calls an admin starts — see brain.WithAdmin.
 	"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MODEL",
 	// Models the hunt engine's agents run on (internal/huntllm).
-	huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv,
+	huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv, huntllm.CommandCodeEnv,
 	"BB_HUNTER_ID",
 	"H1_USERNAME", "H1_TOKEN",
 	"BUGCROWD_TOKEN", "INTIGRITI_TOKEN", "YWH_TOKEN",

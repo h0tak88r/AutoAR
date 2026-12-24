@@ -1,4 +1,4 @@
-// Package fakegoogle is a pretend Google for tests: the sign-in, and a mailbox.
+// Package fakegoogle is a pretend Google for tests: the sign-in, and mailboxes.
 package fakegoogle
 
 import (
@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,8 +20,10 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/gmail"
 )
 
-// Mail is one in the pretend mailbox. Payload replaces the parts made of Text and HTML.
+// Mail is one in a pretend mailbox: that of the address Box, or every one when it is empty.
+// Payload replaces the parts made of Text and HTML.
 type Mail struct {
+	Box                           string
 	To, From, Subject, Text, HTML string
 	At                            time.Time
 	Payload                       map[string]any
@@ -30,7 +33,7 @@ type Mail struct {
 type Google struct {
 	sync.Mutex
 	App     gmail.App
-	Address string
+	Address string   // whose account the owner chooses at the next sign-in
 	Mails   []Mail   // the newest first, as Gmail lists them
 	Scope   string   // given at a consent
 	EndsIn  int64    // seconds, refresh_token_expires_in
@@ -41,14 +44,28 @@ type Google struct {
 
 	t       testing.TB
 	codes   map[string]url.Values // code -> the consent's parameters
-	refresh map[string]bool
-	access  map[string]bool
+	refresh map[string]grant
+	access  map[string]grant
+}
+
+// grant is what a token stands for.
+type grant struct {
+	app     gmail.App
+	address string
+}
+
+// same reports whether Google ends both together: it does so for an account and a project,
+// which is the first part of a client ID.
+func (a grant) same(b grant) bool {
+	pa, _, _ := strings.Cut(a.app.ID, "-")
+	pb, _, _ := strings.Cut(b.app.ID, "-")
+	return a.address == b.address && pa == pb
 }
 
 // New starts a pretend Google and points package gmail at it until the test ends.
 func New(t testing.TB) *Google {
 	g := &Google{App: gmail.App{ID: "app-1", Secret: "app-secret-value"}, Address: "tester@example.com", Scope: gmail.Scope,
-		t: t, codes: map[string]url.Values{}, refresh: map[string]bool{}, access: map[string]bool{}}
+		t: t, codes: map[string]url.Values{}, refresh: map[string]grant{}, access: map[string]grant{}}
 	srv := httptest.NewServer(g)
 	was := gmail.At
 	gmail.At.Auth, gmail.At.Token, gmail.At.Revoke, gmail.At.API = srv.URL+"/auth", srv.URL+"/token", srv.URL+"/revoke", srv.URL+"/me"
@@ -71,7 +88,7 @@ func (g *Google) Consent(page string) *url.URL {
 	}
 	q := u.Query()
 	for name, want := range map[string]string{"client_id": g.App.ID, "response_type": "code", "scope": gmail.Scope, "access_type": "offline",
-		"prompt": "consent", "code_challenge_method": "S256"} {
+		"prompt": "select_account consent", "code_challenge_method": "S256"} {
 		if q.Get(name) != want {
 			g.t.Fatalf("the page at Google has %s=%q, want %q", name, q.Get(name), want)
 		}
@@ -89,12 +106,14 @@ func (g *Google) Consent(page string) *url.URL {
 	return back
 }
 
-// End is Google ending every permission, for example after seven days in Testing.
-func (g *Google) End() {
+// End is Google ending the permissions for these addresses, or every one, for example after
+// seven days in Testing.
+func (g *Google) End(address ...string) {
 	g.Lock()
 	defer g.Unlock()
-	clear(g.refresh)
-	clear(g.access)
+	ended := func(_ string, a grant) bool { return len(address) == 0 || slices.Contains(address, a.address) }
+	maps.DeleteFunc(g.refresh, ended)
+	maps.DeleteFunc(g.access, ended)
 }
 
 // Expire is Google no longer taking the access tokens it gave so far.
@@ -124,12 +143,16 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	refuse := func(reason string) {
 		answer(http.StatusBadRequest, map[string]string{"error": reason, "error_description": "Bad Request"})
 	}
-	form := r.PostForm
+	form, mine := r.PostForm, g.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 	switch {
 	case g.Down:
 		answer(http.StatusServiceUnavailable, map[string]any{})
 	case r.Method == http.MethodPost && r.URL.Path == "/token":
-		if form.Get("client_id") != g.App.ID || form.Get("client_secret") != g.App.Secret {
+		app, to := gmail.App{ID: form.Get("client_id"), Secret: form.Get("client_secret")}, grant{g.App, g.Address}
+		if old, ok := g.refresh[form.Get("refresh_token")]; ok {
+			to = old // a client from before still works
+		}
+		if app != to.app {
 			answer(http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 			return
 		}
@@ -143,12 +166,12 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			token := "refresh-" + rand.Text()
-			g.refresh[token], out["refresh_token"] = true, token
+			g.refresh[token], out["refresh_token"] = to, token
 			if g.EndsIn > 0 {
 				out["refresh_token_expires_in"] = g.EndsIn
 			}
 		case "refresh_token":
-			if !g.refresh[form.Get("refresh_token")] {
+			if _, ok := g.refresh[form.Get("refresh_token")]; !ok {
 				refuse("invalid_grant")
 				return
 			}
@@ -156,33 +179,37 @@ func (g *Google) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			refuse("unsupported_grant_type")
 			return
 		}
-		g.access[out["access_token"].(string)] = true
+		g.access[out["access_token"].(string)] = to
 		answer(http.StatusOK, out)
 	case r.Method == http.MethodPost && r.URL.Path == "/revoke":
-		if !g.refresh[form.Get("token")] {
+		of, ok := g.refresh[form.Get("token")]
+		if !ok {
 			refuse("invalid_token")
 			return
 		}
-		delete(g.refresh, form.Get("token"))
-		clear(g.access)
+		ended := func(_ string, a grant) bool { return a.same(of) }
+		maps.DeleteFunc(g.refresh, ended)
+		maps.DeleteFunc(g.access, ended)
 		answer(http.StatusOK, map[string]any{})
 	case !strings.HasPrefix(r.URL.Path, "/me/") || r.Method != http.MethodGet:
 		http.NotFound(w, r)
-	case !g.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]:
+	case mine.address == "":
 		answer(http.StatusUnauthorized, gmailError("UNAUTHENTICATED", "authError"))
 	case g.NoAPI:
 		answer(http.StatusForbidden, gmailError("PERMISSION_DENIED", "accessNotConfigured"))
 	case r.URL.Path == "/me/profile":
-		answer(http.StatusOK, map[string]any{"emailAddress": g.Address, "messagesTotal": len(g.Mails)})
-	case r.URL.Path == "/me/messages": // all of them, whatever the search says
+		answer(http.StatusOK, map[string]any{"emailAddress": mine.address, "messagesTotal": len(g.Mails)})
+	case r.URL.Path == "/me/messages": // all of the mailbox, whatever the search says
 		list := []map[string]string{}
-		for i := range g.Mails {
-			list = append(list, map[string]string{"id": "m" + strconv.Itoa(i), "threadId": "t"})
+		for i, m := range g.Mails {
+			if m.Box == "" || m.Box == mine.address {
+				list = append(list, map[string]string{"id": "m" + strconv.Itoa(i), "threadId": "t"})
+			}
 		}
 		answer(http.StatusOK, map[string]any{"messages": list})
 	default:
 		i, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/me/messages/m"))
-		if err != nil || i >= len(g.Mails) {
+		if err != nil || i >= len(g.Mails) || g.Mails[i].Box != "" && g.Mails[i].Box != mine.address {
 			answer(http.StatusNotFound, gmailError("NOT_FOUND", "notFound"))
 			return
 		}

@@ -44,7 +44,8 @@ func apiCheckSubfinderKeys(c *gin.Context) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
+	// Also when the page is closed meanwhile: the verdicts are for the next visit too.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 90*time.Second)
 	defer cancel()
 	checks, err := subfinderCheckAll(ctx, only)
 	if err != nil {

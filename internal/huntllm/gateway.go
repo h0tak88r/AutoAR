@@ -282,7 +282,7 @@ func (g *Gateway) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 // one, then the workers' in its place. limit is the hunt's limit on planning calls when
 // that is used up.
 func planModels(h http.Header, model string) (models []string, limit int) {
-	if !isClaude(model) || h.Get(HeaderRole) != "admin" {
+	if !isClaude(model) || h.Get(HeaderRole) != "admin" || DeepSeekOnly() {
 		return nil, 0
 	}
 	_, _, worker := Models()

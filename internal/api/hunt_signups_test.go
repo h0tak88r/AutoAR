@@ -161,10 +161,10 @@ func TestHuntMaySignUp(t *testing.T) {
 	refused("the switch is off", roleAdmin, http.StatusConflict, allowSensitiveEnv+"=1")
 	t.Setenv(allowSensitiveEnv, "1")
 	x.g.End()
-	gmailNow.token = gmail.Token{}
+	x.forget()
 	refused("Google ended it", roleAdmin, http.StatusConflict, "Google ended the connection")
 	offered(false)
-	x.do("s1", "DELETE", "/api/settings/gmail", nil)
+	x.disconnect(x.g.Address)
 	refused("nothing is connected", roleAdmin, http.StatusConflict, "No Gmail is connected")
 	offered(false)
 }
@@ -335,12 +335,11 @@ func TestHuntSignupMails(t *testing.T) {
 	}
 
 	// The addresses of a mailbox go with its connection.
-	x.do("s1", "DELETE", "/api/settings/gmail", nil)
+	x.disconnect(x.g.Address)
 	if code, out := read(hunt, mine); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "No Gmail is connected") {
 		t.Errorf("disconnected: %d %v", code, out)
 	}
-	x.g.Address = "another@example.com"
-	x.connect()
+	x.connectAs("another@example.com")
 	if code, out := read(hunt, mine); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "no longer connected") {
 		t.Errorf("another mailbox: %d %v", code, out)
 	}
@@ -351,55 +350,64 @@ func TestHuntSignupMails(t *testing.T) {
 	}
 }
 
-// With an app password a hunt gets the same, and as little.
-func TestHuntSignupMailsOverIMAP(t *testing.T) {
+// With several mailboxes the addresses of a hunt spread over them, and each is read where
+// its mails arrive.
+func TestHuntSignupsWithSeveralMailboxes(t *testing.T) {
 	x := newSignupTest(t)
-	m := fakegoogle.NewIMAP(t)
-	if code, out := x.password(m); code != http.StatusOK {
-		t.Fatalf("connect: %d %v", code, out)
-	}
-	if _, out := x.do("s1", "GET", "/api/hunt/engine/signups", nil); out["available"] != true {
-		t.Errorf("not offered: %v", out)
-	}
+	x.connectAs("second@example.com")
 	hunt, other := x.hunt(), x.hunt()
-	mine, theirs := x.address(hunt, "app.acme.example"), x.address(other, "app.acme.example")
-	now := time.Now()
-	m.Add(`\All`, fakegoogle.RawMail{Raw: fakegoogle.Raw(m.Address, "Private", "the balance "+mine), At: now},
-		fakegoogle.RawMail{Raw: fakegoogle.Raw(theirs, "Theirs", "code 222222"), At: now},
-		fakegoogle.RawMail{Raw: fakegoogle.Raw(mine, "Before", "older than the address"), At: now.Add(-time.Hour)})
-	m.Add(`\Junk`, fakegoogle.RawMail{Raw: fakegoogle.Raw(mine, "Confirm", "Your code is 111111\nhttps://app.acme.example/c?t=1&u=2\nhttps://careers.acme.example/c"), At: now})
-	code, out := x.ask("mails", hunt.asks("address", mine))
-	mails, _ := out["mails"].([]any)
-	if code != http.StatusOK || len(mails) != 1 || !strings.Contains(fmt.Sprint(mails), "111111") ||
-		!strings.Contains(x.seen.String(), `"links":[{"url":"https://app.acme.example/c?t=1&u=2"},{"url":"https://careers.acme.example/c","out_of_scope":true}]`) {
-		t.Fatalf("mails: %d %v", code, out)
+	of := func(address string) string {
+		name, _, _ := strings.Cut(address, "+")
+		return name
 	}
-	for _, hidden := range []string{"Private", "balance", "222222", "Before"} {
-		if strings.Contains(fmt.Sprint(out), hidden) {
-			t.Errorf("the hunt reads %q", hidden)
-		}
+	var mine []string
+	take := func(h shown) string {
+		t.Helper()
+		mine = append(mine, x.address(h, "app.acme.example"))
+		return of(mine[len(mine)-1])
 	}
-	asked := len(m.Commands())
-	for _, address := range []string{m.Address, theirs, "", mine + `" ALL`} {
-		if code, out := x.ask("mails", hunt.asks("address", address)); code != http.StatusNotFound || out["mails"] != nil {
-			t.Errorf("mails to %q: %d %v", address, code, out)
-		}
-	}
-	if more := m.Commands()[asked:]; len(more) != 0 {
-		t.Errorf("Gmail was asked: %q", more)
+	if got := []string{take(hunt), take(other), take(hunt), take(hunt)}; !slices.Equal(got, []string{"tester", "tester", "second", "tester"}) {
+		t.Errorf("addresses of the mailboxes %q", got)
 	}
 
-	password := m.Password
-	m.Change(func() { m.Password = strings.Repeat("gone", 4) }) // the owner deleted the app password
-	for range 2 {
-		if code, out := x.ask("mails", hunt.asks("address", mine)); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "Google ended the connection") {
-			t.Errorf("without the app password: %d %v", code, out)
+	now := time.Now()
+	first, second := mine[0], mine[2]
+	x.g.Mails = []fakegoogle.Mail{
+		{Box: "tester@example.com", To: first, Subject: "In the first", Text: "code 111111", At: now},
+		{Box: "second@example.com", To: first, Subject: "Forwarded", Text: "code 999999", At: now},
+		{Box: "second@example.com", To: second, Subject: "In the second", Text: "code 222222", At: now},
+		{Box: "tester@example.com", To: second, Subject: "Forwarded", Text: "code 999999", At: now},
+	}
+	for address, code := range map[string]string{first: "111111", second: "222222"} {
+		status, out := x.ask("mails", hunt.asks("address", address))
+		if mails, _ := out["mails"].([]any); status != http.StatusOK || len(mails) != 1 || !strings.Contains(fmt.Sprint(mails), code) {
+			t.Errorf("mails to %s: %d %v", address, status, out)
 		}
 	}
-	if s := x.status(); s["ended"] != true {
-		t.Errorf("status: %v", s)
+
+	// Google ends the second, which has the fewest: the first takes over, and is read as before.
+	x.g.End("second@example.com")
+	x.forget()
+	if got := take(hunt); got != "tester" {
+		t.Errorf("an address of the mailbox %q, which does not work", got)
 	}
-	if strings.Contains(x.seen.String(), password) {
-		t.Error("an answer holds the app password")
+	if status, out := x.ask("mails", hunt.asks("address", second)); status != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "Google ended the connection") {
+		t.Errorf("mails of the mailbox that ended: %d %v", status, out)
+	}
+	if status, out := x.ask("mails", hunt.asks("address", first)); status != http.StatusOK {
+		t.Errorf("mails of the other one: %d %v", status, out)
+	}
+	x.hunt() // one that works is enough
+
+	x.connectAs("second@example.com")
+	if got := take(hunt); got != "second" {
+		t.Errorf("the last address is of the mailbox %q", got)
+	}
+	if status, out := x.ask("address", hunt.asks("host", "app.acme.example")); status != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "has had its 5 addresses") {
+		t.Errorf("a sixth address, with two mailboxes: %d %v", status, out)
+	}
+	x.disconnect("tester@example.com")
+	if status, out := x.ask("mails", hunt.asks("address", first)); status != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "no longer connected") {
+		t.Errorf("mails of a mailbox that was disconnected: %d %v", status, out)
 	}
 }

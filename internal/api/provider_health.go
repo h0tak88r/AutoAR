@@ -27,9 +27,9 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/h0tak88r/AutoAR/internal/apikeys"
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
 	"github.com/projectdiscovery/subfinder/v2/pkg/passive"
 	"github.com/projectdiscovery/subfinder/v2/pkg/subscraping"
@@ -46,6 +46,7 @@ type providerHealth struct {
 	KeyRequired bool   `json:"key_required"`
 	Health      string `json:"health"`
 	Detail      string `json:"detail"`
+	Why         string `json:"why,omitempty"` // what is wrong with a key, for the row
 
 	Runs         int    `json:"runs,omitempty"`
 	ResultsTotal int    `json:"results_total,omitempty"`
@@ -86,12 +87,19 @@ func classifyProvider(p *providerHealth, stat subdomains.SourceStat, haveStat bo
 	}
 }
 
-// applyKeyCheck lets a live key check that is NEWER than the last scan decide
-// the verdict: run statistics are cumulative and still describe whatever key
-// was stored before, so a replaced key would otherwise keep the old "failing".
+// keyCheckFor is how long a live check counts after later scans.
+const keyCheckFor = 7 * 24 * time.Hour
+
+// applyKeyCheck lets the live key check decide the verdict: run statistics are
+// cumulative, still describe whatever key was stored before, and do not say why
+// a source failed. After a later scan it only stays when it found a problem and
+// the source has not worked since.
 func applyKeyCheck(p *providerHealth, chk subdomains.SourceCheck, stat subdomains.SourceStat, haveStat bool) {
 	if haveStat && stat.At > chk.At { // both RFC3339 UTC: string order is time order
-		return
+		at, _ := time.Parse(time.RFC3339, chk.At)
+		if chk.Problem() == nil || stat.Skipped || stat.Worked() > chk.At || time.Since(at) > keyCheckFor {
+			return
+		}
 	}
 	counts := map[string]int{}
 	for _, k := range chk.Keys {
@@ -104,24 +112,39 @@ func applyKeyCheck(p *providerHealth, chk subdomains.SourceCheck, stat subdomain
 	case counts["valid"] > 0:
 		p.Health = "working"
 		p.Detail = "live check: " + strconv.Itoa(counts["valid"]) + " of " + strconv.Itoa(n) + " key(s) returned subdomains of " + chk.Domain
+		if counts["valid"] < n {
+			p.Why = firstProblem(chk)
+		}
 	case counts["unverified"] > 0:
 		p.Health, p.Detail = "unverified", "live check: this source returns data even with a wrong key, so the key could not be verified"
-	case counts["rejected"] == n:
-		p.Health, p.Detail = "failing", "live check: every key was rejected — "+chk.Keys[0].Detail
-	case counts["rejected"] > 0:
-		p.Health, p.Detail = "failing", "live check: "+strconv.Itoa(counts["rejected"])+" of "+strconv.Itoa(n)+" key(s) rejected — "+firstRejected(chk)
+	case counts["rejected"] > 0: // the one that needs somebody comes first
+		p.Health = "refused"
+	case counts["limited"] > 0:
+		p.Health = "limited"
+	case counts["down"] > 0:
+		p.Health = "down"
+	case counts["failed"] > 0:
+		p.Health = "failing"
 	default:
 		p.Health, p.Detail = "quiet", "live check: accepted, but returned nothing for "+chk.Domain
+		return
+	}
+	if counts["valid"] == 0 && counts["unverified"] == 0 {
+		p.Why = firstProblem(chk)
+		p.Detail = "live check: " + p.Why
 	}
 }
 
-func firstRejected(chk subdomains.SourceCheck) string {
-	for _, k := range chk.Keys {
-		if k.Status == "rejected" {
-			return k.Detail
-		}
+// firstProblem is what the check says about the key that needs somebody most.
+func firstProblem(chk subdomains.SourceCheck) string {
+	k := chk.Problem()
+	if k == nil {
+		return ""
 	}
-	return ""
+	if len(chk.Keys) > 1 {
+		return "Key " + k.Key + ": " + k.Detail
+	}
+	return k.Detail
 }
 
 // apiProviderHealth answers GET /api/settings/provider-health.
@@ -132,6 +155,11 @@ func apiProviderHealth(c *gin.Context) {
 	// Group AutoAR's env vars by the source they configure: censys-style pairs
 	// and shodan's list+legacy both map several variables onto one source.
 	envsBySource := map[string][]string{}
+	keys, err := subdomains.ConfiguredSourceKeys()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	for env, source := range subdomains.ProviderMap() {
 		envsBySource[source] = append(envsBySource[source], env)
 	}
@@ -142,18 +170,7 @@ func apiProviderHealth(c *gin.Context) {
 	for source, envs := range envsBySource {
 		sort.Strings(envs)
 		row := providerHealth{Source: source, Envs: envs}
-		// A pair provider is configured only when BOTH halves are set, which is
-		// also what the generator requires before it writes anything.
-		row.Keys = len(envs)
-		for _, e := range envs {
-			if len(apikeys.All(e)) == 0 {
-				row.Keys = 0
-				break
-			}
-		}
-		if row.Keys > 0 && len(envs) == 1 {
-			row.Keys = len(apikeys.All(envs[0]))
-		}
+		row.Keys = len(keys[source]) // as a scan has them: half a pair is no key
 		if src, ok := passive.NameSourceMap[source]; ok {
 			row.Exists = true
 			row.KeyRequired = src.KeyRequirement() == subscraping.RequiredKey
@@ -165,8 +182,7 @@ func apiProviderHealth(c *gin.Context) {
 			row.LastDomain, row.LastAt = stat.Domain, stat.At
 		}
 		classifyProvider(&row, stat, haveStat)
-		if chk, ok := checks[source]; ok && row.Exists && row.Keys > 0 {
-			chk := chk
+		if chk := checks[source].Of(keys[source]); len(chk.Keys) > 0 && row.Exists {
 			row.Check = &chk
 			applyKeyCheck(&row, chk, stat, haveStat)
 		}

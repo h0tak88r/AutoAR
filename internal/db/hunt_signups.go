@@ -133,6 +133,21 @@ func AddHuntSignup(id, address, host string, now time.Time) (left int, err error
 		id, used+1, address, host, now.Unix())
 }
 
+// HuntSignupAddresses are the addresses the hunt was given, the oldest first.
+func HuntSignupAddresses(id string) (out []string, err error) {
+	c, err := huntSignupDB()
+	if err != nil {
+		return nil, err
+	}
+	err = c.query(`SELECT address FROM hunt_signup_addresses WHERE signups = ? ORDER BY slot`, func(r rowScanner) error {
+		var address string
+		err := r.Scan(&address)
+		out = append(out, address)
+		return err
+	}, id)
+	return out, err
+}
+
 // GetHuntSignup returns an address of this hunt; ok is false for any other.
 func GetHuntSignup(id, address string) (s HuntSignup, ok bool, err error) {
 	c, err := huntSignupDB()

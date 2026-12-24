@@ -34,6 +34,7 @@
  function showProviderHealth() {
  document.querySelectorAll('[data-key-health]').forEach((el) => { el.innerHTML = healthBadge(providerHealth.byEnv[el.dataset.keyHealth]); });
  document.querySelectorAll('[data-key-check]').forEach((el) => { el.innerHTML = keyCheckLine(providerHealth.byEnv[el.dataset.keyCheck]); });
+ document.querySelectorAll('[data-key-why]').forEach((el) => { el.innerHTML = keyWhy(el.dataset.keyWhy); });
  const panel = document.getElementById('provider-health');
  if (panel) panel.innerHTML = renderProviderHealthPanel();
  }
@@ -56,6 +57,9 @@
  const map = {
  working: ['ok', 'working'],
  failing: ['bad', 'failing'],
+ refused: ['bad', 'refused'],
+ limited: ['warn', 'limit used up'],
+ down: ['', 'service down'],
  missing: ['bad', 'not a subfinder source'],
  skipped: ['bad', 'skipped'],
  quiet: ['', 'no results yet'],
@@ -79,7 +83,7 @@
  const setChip = (isSet, text) => (isSet ? chip(text || 'Set', 'ok') : chip('Not set'));
  const button = (text, run, cls = 'btn-ghost') => `<button type="button" class="btn ${cls} btn-sm" onclick="window.SettingsPage.${run}">${text}</button>`;
  const saveButton = (run, text = 'Save') => button(text, run, 'btn-primary');
- const editButton = (key, text = 'Edit') => `<button type="button" class="btn btn-ghost btn-sm" data-edit="${key}" aria-expanded="false" aria-controls="edit-${key}">${text}</button>`;
+ const editButton = (key, text = 'Edit', cls = 'btn-ghost') => `<button type="button" class="btn ${cls} btn-sm" data-edit="${key}" aria-expanded="false" aria-controls="edit-${key}">${text}</button>`;
  const editor = (key, html) => `<div class="st-edit" id="edit-${key}" hidden>${html}</div>`;
  const link = (url, text) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${text}</a>`;
  const switchBox = (label, on, run, more = '') => `<input type="checkbox" role="switch" class="st-switch" aria-label="${label}" ${on ? 'checked' : ''} onchange="window.SettingsPage.${run}" ${more}>`;
@@ -95,11 +99,12 @@
  }
  const copyEnv = (key, isSet) => (isSet ? `copyEnvSecret('${key}', this)` : '');
 
- // row puts them together. act stands before the Edit button, end after it.
- function row({ key, tile, name, chips = '', about = '', act = '', end = '', edit, open }) {
+ // row puts them together. act stands before the Edit button, end after it. open is the text
+ // of that button, and cls its look.
+ function row({ key, tile, name, chips = '', about = '', act = '', end = '', edit, open, cls }) {
  return `<div class="st-item"><div class="st-row">${tile ? `<div class="st-ico">${tile}</div>` : ''}
  <div class="st-main"><div class="st-name">${name} ${chips}</div>${about ? `<div class="st-desc">${about}</div>` : ''}</div>
- <div class="st-act">${act}${edit ? editButton(key, open) : ''}${end}</div></div>${edit ? editor(key, edit) : ''}</div>`;
+ <div class="st-act">${act}${edit ? editButton(key, open, cls) : ''}${end}</div></div>${edit ? editor(key, edit) : ''}</div>`;
  }
  const card = (html, cls = '') => `<div class="st-card ${cls}">${html}</div>`;
  const fields = (...html) => `<div class="st-fields">${html.join('')}</div>`;
@@ -141,6 +146,8 @@
  box.hidden = !on;
  btn.dataset.text = btn.dataset.text || btn.textContent;
  btn.textContent = on ? 'Close' : btn.dataset.text;
+ btn.dataset.look = btn.dataset.look || btn.className;
+ btn.className = on ? 'btn btn-ghost btn-sm' : btn.dataset.look;
  btn.setAttribute('aria-expanded', String(on));
  }
 
@@ -258,12 +265,20 @@
  });
  }
 
+ // keyWhy is what is wrong with the keys of a source, in the words of its last check.
+ const keyWhy = (env) => escValue((providerHealth.byEnv[env] || {}).why || '');
+
+ // Both stand in the page before the verdicts arrive, see showProviderHealth.
+ const keyHealth = (env) => ` <span data-key-health="${env}">${healthBadge(providerHealth.byEnv[env])}</span>`;
+ const keyReason = (env) => `<span data-key-why="${env}">${keyWhy(env)}</span>`;
+
  // One subfinder source. Most take several keys; a login or a host is one value.
  function subfinderRow(cfg, p) {
  const n = (cfg.subfinder_key_counts || {})[p.env] || 0;
  return row({
  key: `sf-row-${p.env}`, name: p.label,
- chips: `${setChip(n > 0, p.single ? 'Set' : `${n} key${n > 1 ? 's' : ''}`)} <span data-key-health="${p.env}">${healthBadge(providerHealth.byEnv[p.env])}</span>`,
+ chips: `${setChip(n > 0, p.single ? 'Set' : `${n} key${n > 1 ? 's' : ''}`)}${keyHealth(p.env)}`,
+ about: n > 0 && !p.part ? keyReason(p.env) : '',
  edit: fields(field({ id: `sf-${p.env}`, label: p.hint || (p.single ? 'Value' : n > 0 ? 'Another key' : 'Key'), secret: true, saved: p.single && n > 0, copy: copyEnv(p.env, n > 0) }))
  + `<div class="st-note" data-key-check="${p.env}">${keyCheckLine(providerHealth.byEnv[p.env])}</div>`
  + actions(
@@ -332,7 +347,7 @@
  <div class="st-item" id="mcp-member-new" hidden><div class="st-edit">${fields(`<div class="st-field"><label for="mcp-member-token-out">New member token. Copy it now, it is not shown again.</label><div class="st-in"><input type="text" id="mcp-member-token-out" readonly class="form-control premium-input is-mono">${button('Copy', 'copyMCPMemberToken()')}</div></div>`)}</div></div>
  <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: findings, scans, programs, recon, CVEs and coverage. No settings, keys, accounts, secrets or money. It can delete findings, but none of a private scan.' })}`)}
  <div class="settings-section" data-tab="connectors">${window.HuntConnectorsPage.html()}</div>
- ${section('integrations', 'Integrations', about('What hunts may use of yours: a mailbox for their test accounts, and your own signed-in browser.'), `
+ ${section('integrations', 'Integrations', about('What hunts may use of yours: mailboxes for their test accounts, and your own signed-in browser.'), `
  <div class="st-card" id="gmail-card">${note('Loading…')}</div>
  ${card(row({
  key: 'browser-link', tile: icon('globe'), name: 'Browser Link',
@@ -368,14 +383,14 @@
  ${section('keys', 'Keys', about('A saved key is not shown again. Copy puts it on the clipboard.'), `
  ${group('Recon', card(`
  ${row({
- key: 'pd', tile: icon('key'), name: 'ProjectDiscovery', chips: keysChip(pdKeys), about: 'Chaos lookups, subfinder and the watch for new nuclei templates.',
+ key: 'pd', tile: icon('key'), name: 'ProjectDiscovery', chips: keysChip(pdKeys) + keyHealth('CHAOS_API_KEY'), about: `Chaos lookups, subfinder and the watch for new nuclei templates. ${keyReason('CHAOS_API_KEY')}`,
  edit: fields(field({ id: 'pd-keys-input', label: `Keys from ${link('https://cloud.projectdiscovery.io', 'cloud.projectdiscovery.io')}`, secret: true, lines: 2, saved: pdKeys > 0, hint: 'key1, key2', copy: copyEnv('CHAOS_API_KEY', pdKeys > 0) }))
  + note('Several keys with commas or one per line. Saving replaces the whole list. AutoAR changes to the next key when one is refused or at its limit.')
  + '<div id="pd-keys-test" class="st-note" aria-live="polite"></div>'
  + actions(saveButton('savePDKeys()'), pdKeys > 0 ? button('Test', 'testPDKeys(this)') + button('Remove all', 'clearPDKeys()', 'btn-ghost is-danger') : ''),
  })}
  ${row({
- key: 'shodan', tile: icon('key'), name: 'Shodan', chips: keysChip(shodanKeys), about: 'Subdomains, through subfinder.',
+ key: 'shodan', tile: icon('key'), name: 'Shodan', chips: keysChip(shodanKeys) + keyHealth('SHODAN_API_KEY'), about: `Subdomains, through subfinder. ${keyReason('SHODAN_API_KEY')}`,
  edit: fields(field({ id: 'shodan-keys-input', label: 'Keys', secret: true, lines: 2, saved: shodanKeys > 0, hint: 'key1, key2', copy: copyEnv('SHODAN_API_KEYS', shodanKeys > 0) }))
  + note('Several keys with commas or one per line. Saving replaces the whole list.')
  + actions(saveButton('saveShodanKeys()'), shodanKeys > 0 ? button('Remove all', 'clearShodanKeys()', 'btn-ghost is-danger') : ''),
@@ -987,7 +1002,7 @@
  try {
  const data = await window.apiFetch('/api/ai/providers');
  renderAIProviders(host, data || {});
- renderHuntModels(host, data && data.hunt_models, data && data.hunt_opencode_go);
+ renderHuntModels(host, data || {});
  } catch (e) {
  host.innerHTML = card(note(`Could not load AI providers: ${escValue(e.message || String(e))}`));
  }
@@ -1199,26 +1214,38 @@
  hunt_worker_model: ['Workers', 'Every other agent: testing, writing up and chat.'],
  hunt_planner_max_calls: ['Planning calls per hunt', 'How often one hunt may ask Claude to plan. After that the worker model plans, and the hunt says so. 0 is no limit.'],
  };
- function renderHuntModels(host, models, goPlan) {
- const rows = (Array.isArray(models) ? models : []).filter((m) => HUNT_MODELS[m.field]);
- if (!rows.length) return;
+ // One of these plans runs every agent on DeepSeek, with all of its keys.
+ const HUNT_PLANS = {
+ hunt_opencode_go: ['opencode-go', 'OpenCode Go', ` OpenCode made the plan for ${link('https://opencode.ai/docs/console/go', 'coding agents')}, so this is your decision.`],
+ hunt_commandcode: ['commandcode', 'Command Code', ''],
+ };
+ function renderHuntModels(host, data) {
+ const known = (Array.isArray(data.hunt_models) ? data.hunt_models : []).filter((m) => HUNT_MODELS[m.field]);
+ if (!known.length) return;
+ const on = Object.keys(HUNT_PLANS).filter((f) => data[f]);
  const part = document.createElement('div');
  part.id = 'ai-hunt-models';
- part.innerHTML = group('Hunt models', card(`${rows.map((m) => {
+ part.innerHTML = group('Hunt models', card(`${Object.entries(HUNT_PLANS).map(([field, [id, name, more]]) => {
+ const p = (data.providers || []).find((x) => x.id === id) || {};
+ const keys = (p.keys || []).length;
+ return row({
+ key: `ai-${field}`, name: `Use my ${name} plan`, chips: chip(keys ? `${keys} key${keys === 1 ? '' : 's'}` : 'no key', keys || !data[field] ? '' : 'warn'),
+ about: `Every agent runs DeepSeek V4.1 Flash on it, and none uses your Claude plan.${more}`,
+ end: `<input type="checkbox" role="switch" class="st-switch" id="ai-${field.replace(/_/g, '-')}" data-hunt-plan="${field}" aria-label="Use my ${name} plan" ${data[field] ? 'checked' : ''}>`,
+ });
+ }).join('')}${known.filter((m) => !on.length || m.field.endsWith('_model')).map((m) => {
  const [name, text] = HUNT_MODELS[m.field];
  return row({
  key: `ai-${m.field}`, name, about: text, chips: chip(escValue(m.model)),
- edit: fields(`<div class="st-in"><input type="text" id="ai-${m.field}" aria-label="${name}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input"></div>`)
+ edit: on.length ? '' : fields(`<div class="st-in"><input type="text" id="ai-${m.field}" aria-label="${name}${m.field.endsWith('_model') ? ' model' : ''}" value="${escValue(m.model === m.default_model ? '' : m.model)}" placeholder="${escValue(m.default_model)}" autocomplete="off" class="form-control premium-input"></div>`)
  + actions(`<button class="btn btn-primary btn-sm" type="button" data-hunt-model="${m.field}">Save</button>`),
  });
- }).join('')}${row({
- key: 'ai-go', name: 'Use my OpenCode Go plan', about: `The workers ask the plan first, and providers that bill every call only when it does not answer. OpenCode made it for ${link('https://opencode.ai/docs/console/go', 'coding agents')}, so this is your decision.`,
- end: `<input type="checkbox" role="switch" class="st-switch" id="ai-hunt-opencode-go" aria-label="Use my OpenCode Go plan" ${goPlan ? 'checked' : ''}>`,
- })}`), { about: '<code>claude-*</code> runs on your Claude plan, and only in hunts an admin started. Any other name runs DeepSeek V4.1 Flash on the first of OpenRouter, CommandCode, OpenCode and DeepSeek with a working key; so do all hunts while the Claude plan is at its limit.' });
+ }).join('')}`), { about: on.length
+ ? `${on.length > 1 ? 'OpenCode Go is asked first, then Command Code. ' : ''}When a key is at its limit, the next one goes on. When none is left, your other providers do.`
+ : '<code>claude-*</code> runs on your Claude plan, and only in hunts an admin started. DeepSeek V4.1 Flash runs on the first of Command Code, OpenRouter, OpenCode and DeepSeek with a working key; so do all hunts while the Claude plan is at its limit.' });
  host.appendChild(part);
  restore();
- const go = part.querySelector('#ai-hunt-opencode-go');
- if (go) go.addEventListener('change', () => saveHuntGoPlan(go));
+ part.querySelectorAll('[data-hunt-plan]').forEach((box) => box.addEventListener('change', () => saveHuntPlan(box, on, (data.providers || []).some((p) => p.id === HUNT_PLANS[box.dataset.huntPlan][0] && (p.keys || []).length))));
  part.querySelectorAll('[data-hunt-model]').forEach((b) => b.addEventListener('click', () => saveHuntModel(b.dataset.huntModel, b)));
  }
 
@@ -1234,12 +1261,15 @@
  }
  }
 
- async function saveHuntGoPlan(box) {
- const on = box.checked;
+ async function saveHuntPlan(box, before, hasKey) {
+ const field = box.dataset.huntPlan, on = box.checked, name = HUNT_PLANS[field][1];
+ const left = before.filter((f) => f !== field).map((f) => HUNT_PLANS[f][1]);
  box.disabled = true;
  try {
- await saveAISetting({ hunt_opencode_go: on });
- window.showToast('success', 'Saved', on ? 'The workers use your OpenCode Go plan first.' : 'The workers no longer use your OpenCode Go plan.');
+ await saveAISetting({ [field]: on });
+ if (on && !hasKey) window.showToast('warning', 'Saved', `${name} has no key yet. Until you add one above, your other providers answer.`);
+ else window.showToast('success', 'Saved', on ? (left.length ? 'Hunts ask OpenCode Go first, then Command Code, also those under way.' : `Hunts run on ${name} now, also those under way.`)
+ : left.length ? `Hunts run on ${left[0]}. Your other providers go on when its keys are at their limit.` : 'Hunts use the models below again.');
  } catch (e) {
  box.checked = !on;
  box.disabled = false;
@@ -1551,7 +1581,8 @@
  // provider-key names in the backend allowlist (subfinderProviderKeys).
  // env must match the backend allowlist (subfinderProviderKeys). single:true marks
  // credential/username fields that hold ONE value — appending to them would create a
- // bogus "old,new" list, so those replace instead of append.
+ // bogus "old,new" list, so those replace instead of append. part:true is a second value of a
+ // source whose key has a row of its own, and that one says what is wrong.
  const SUBFINDER_PROVIDERS = [
  { env: 'VIRUSTOTAL_API_KEY', label: 'VirusTotal' },
  { env: 'SECURITYTRAILS_API_KEY', label: 'SecurityTrails' },
@@ -1562,11 +1593,11 @@
  { env: 'INTELX_API_KEY', label: 'IntelX' },
  // IntelX keys are only valid on the instance that issued them; blank means the
  // free one (free.intelx.io). Paid accounts put their instance host here.
- { env: 'INTELX_HOST', label: 'IntelX host', hint: 'Host of a paid account. Empty is free.intelx.io.', single: true },
+ { env: 'INTELX_HOST', label: 'IntelX host', hint: 'Host of a paid account. Empty is free.intelx.io.', single: true, part: true },
  { env: 'URLSCAN_API_KEY', label: 'urlscan.io' },
  { env: 'WHOISXMLAPI_API_KEY', label: 'WhoisXML API' },
  { env: 'THREATBOOK_API_KEY', label: 'ThreatBook' },
- { env: 'FOFA_EMAIL', label: 'FOFA email', single: true },
+ { env: 'FOFA_EMAIL', label: 'FOFA email', single: true, part: true },
  { env: 'FOFA_KEY', label: 'FOFA key', single: true },
  { env: 'ZOOMEYEAPI_API_KEY', label: 'ZoomEye API' },
  { env: 'QUAKE_API_KEY', label: 'Quake' },
@@ -1582,12 +1613,13 @@
  const bySource = {};
  rows.forEach((r) => { bySource[r.source] = r; });
  const all = Object.values(bySource);
- const problems = all.filter((r) => ['failing', 'missing', 'skipped', 'quiet'].indexOf(r.health) !== -1);
+ const problems = all.filter((r) => ['failing', 'refused', 'limited', 'down', 'missing', 'skipped', 'quiet'].indexOf(r.health) !== -1);
  const working = all.filter((r) => r.health === 'working');
 
- const problemList = problems.length
+ const untold = problems.filter((r) => !r.why); // the others say it in their own row
+ const problemList = untold.length
  ? `<ul>` +
- problems.map((r) => `<li><strong>${escValue(r.source)}</strong> — ${escValue(r.detail)}</li>`).join('') +
+ untold.map((r) => `<li><strong>${escValue(r.source)}</strong> — ${escValue(r.detail)}</li>`).join('') +
  `</ul>`
  : '';
 
@@ -1629,28 +1661,30 @@
   if (!window.confirm(`Remove every stored ${label} key? Subfinder will stop using this provider until you add one.`)) return;
   try {
   await postSettings({ subfinder_keys_clear: [env] }, `${label} keys removed.`, 'sf-' + env);
+ loadProviderHealth();
   } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
  // Live key check: runs subfinder's own source with each stored key against one
  // domain and reports per key (valid / rejected + the vendor's answer). Called
  // right after a save so the verdict is immediate, not after the next scan.
- const CHECK_STATUS = { valid: 'valid', rejected: 'rejected', no_results: 'no results', unverified: 'not verifiable' };
+ const CHECK_STATUS = { valid: 'valid', rejected: 'refused', limited: 'limit used up', down: 'service down', failed: 'failed', no_results: 'no results', unverified: 'not verifiable' };
  async function checkSubfinderEnvs(envs) {
  const all = !envs || envs.length === 0;
  // Show "checking…" on the affected rows while the check runs.
  Object.values(providerHealth.byEnv).forEach((row) => {
- if (all || (row.envs || []).some((e) => envs.indexOf(e) !== -1)) { row._prev = row.health; row.health = 'checking'; }
+ if (all || (row.envs || []).some((e) => envs.indexOf(e) !== -1)) { row._prev = row.health; row.health = 'checking'; row.why = ''; }
  });
  showProviderHealth();
  try {
  const r = await window.apiPost('/api/settings/subfinder-keys/check', all ? {} : { envs });
  const lines = (r.checks || []).map((c) => {
  const keys = (c.keys || []).map((k) => `${k.key} ${CHECK_STATUS[k.status] || k.status}${k.status === 'valid' ? ` (${Number(k.results) || 0})` : ''}`).join(', ');
- return `${c.source}: ${keys || 'no key'}`;
+ return `${c.source}: ${[keys, c.cut ? 'took too long, try again' : ''].filter(Boolean).join(', ') || 'no key'}`;
  });
- const bad = (r.checks || []).some((c) => (c.keys || []).some((k) => k.status === 'rejected'));
- window.showToast(bad ? 'error' : 'success', 'Key check', lines.join(' · ') || 'Nothing to check.');
+ const has = (...status) => (r.checks || []).some((c) => (c.keys || []).some((k) => status.includes(k.status)));
+ const cut = (r.checks || []).some((c) => c.cut);
+ window.showToast(has('rejected', 'failed') ? 'error' : cut || has('limited', 'down') ? 'warning' : 'success', 'Key check', lines.join(' · ') || 'Nothing to check.');
  } catch (e) {
  window.showToast('error', 'Key check failed', e.message || String(e));
  }
@@ -1663,11 +1697,11 @@
  if (!input) return;
  const val = input.value.trim();
  if (!val) { window.showToast('info', 'No change', 'Paste one or more ProjectDiscovery keys (comma-separated or one per line), or use Clear all.'); return; }
- try { await postSettings({ pd_keys: val }, 'ProjectDiscovery API keys saved.', 'pd-keys-input'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ try { await postSettings({ pd_keys: val }, 'ProjectDiscovery API keys saved.', 'pd-keys-input'); checkSubfinderEnvs(['CHAOS_API_KEY']); } catch (e) { window.showToast('error', 'Error', e.message); }
  }
  async function clearPDKeys() {
  if (!await window.uiConfirm('Remove every stored ProjectDiscovery API key? Chaos lookups and the nuclei template watch stop until you add one.')) return;
- try { await postSettings({ pd_keys: '' }, 'ProjectDiscovery API keys cleared.', 'pd-keys-input'); } catch (e) { window.showToast('error', 'Error', e.message); }
+ try { await postSettings({ pd_keys: '' }, 'ProjectDiscovery API keys cleared.', 'pd-keys-input'); loadProviderHealth(); } catch (e) { window.showToast('error', 'Error', e.message); }
  }
  const PD_STATUS = {
  valid: ['ok', 'valid'], invalid: ['bad', 'invalid'], rate_limited: ['warn', 'rate limited'],
@@ -1728,6 +1762,7 @@
  if (!val) { window.showToast('info', 'No change', 'Paste one or more Shodan keys (comma-separated or one per line), or use Clear all.'); return; }
  try {
  await postSettings({ shodan_keys: val }, 'Shodan API keys saved.', 'shodan-keys-input');
+ checkSubfinderEnvs(['SHODAN_API_KEYS']);
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
@@ -1735,6 +1770,7 @@
  if (!await window.uiConfirm('Remove all stored Shodan API keys?')) return;
  try {
  await postSettings({ shodan_keys: '' }, 'Shodan API keys cleared.', 'shodan-keys-input');
+ loadProviderHealth();
  } catch (e) { window.showToast('error', 'Error', e.message); }
  }
 
@@ -2018,7 +2054,7 @@
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
- 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected the Gmail', 'gmail.ended': 'lost the connection to the Gmail',
+ 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail',
  'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.refused': 'refused a hunt a sign-up',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
@@ -2132,7 +2168,6 @@
  loadGmail,
  gmailCard,
  connectGmail,
- connectGmailPassword,
  downloadBrowserLink,
  disconnectGmail,
  copyGmailRedirect,
@@ -2258,7 +2293,7 @@
  }
  }
 
- // ── Integrations: the Gmail for sign-ups, and Browser Link ──
+ // ── Integrations: the Gmail accounts for sign-ups, and Browser Link ──
 
  // Google sends the browser back to this page with a state and a code. They leave the
  // address at once, so that no history and no bookmark keeps them.
@@ -2280,41 +2315,50 @@
    return ['localhost', '127.0.0.1', '[::1]'].includes(host) || (scheme === 'https' && host.includes('.') && !/^\[|^[\d.]+$/.test(host));
  };
 
- function gmailCard(s, problem) {
+ let gmailShown = null; // what the card shows, for its buttons
+
+ // The OAuth client Google wants. It is asked for once, before the first account.
+ function gmailClientForm(s) {
  const google = (path, text) => link(`https://console.cloud.google.com/${path}`, text);
+ return `<div class="st-name">Once for this AutoAR</div>
+ ${note('Google wants every site that reads Gmail registered by its owner. After this, each account is one click.')}
+ <ol class="st-steps">
+ <li>Open ${google('auth/overview/personal', "Google's page for a personal app")}, or ${google('auth/clients', 'Clients')} in a project you have, and make a client of the type "Web application" with the redirect address below.</li>
+ <li>Enable the ${google('apis/library/gmail.googleapis.com', 'Gmail API')} in the same project. If that is one you had before, set it to "In production" under ${google('auth/audience', 'Audience')} too: in "Testing" Google ends every account after 7 days.</li>
+ <li>Paste the client ID and secret here. Google shows the secret only once. If it warns later that the app is not verified, go on: it is your own.</li>
+ </ol>
+ <div class="st-field"><label for="gmail-redirect">Redirect address</label><div class="st-in"><input type="text" id="gmail-redirect" class="form-control premium-input" readonly value="${escValue(gmailRedirect())}">${button('Copy', 'copyGmailRedirect()')}</div></div>
+ ${fields(field({ id: 'gmail-client-id', label: 'Client ID', value: s.client_id }), field({ id: 'gmail-client-secret', label: 'Client secret', secret: true, saved: s.client_set }))}
+ ${actions(saveButton('connectGmail(true)', 'Save and connect'))}`;
+ }
+
+ function gmailCard(s, problem) {
  const alert = (html, kind) => `<p class="st-note is-${kind}" role="alert">${html}</p>`;
- const audience = google('auth/audience', 'Audience');
- const what = 'Hunts sign up on their target with addresses of it (name+something@gmail.com), at most 5, and read the mails to those addresses only.';
  const gmail = (r) => row({ key: 'gmail', tile: icon('mail'), name: 'Gmail', ...r });
  if (!s.engine) return gmail({ about: 'This AutoAR has no hunt engine, so there is nothing that signs up.' });
+ const here = gmailRedirectOK();
+ const production = `set it to "In production" under ${link('https://console.cloud.google.com/auth/audience', 'Audience')}`;
+ const connect = s.accounts.length ? 'Add another' : 'Connect with Google';
  let out = [problem, s.error, s.warning].filter(Boolean).map((t) => alert(escValue(t), 'bad')).join('');
- if (!s.allowed) out += alert('Hunts cannot use it yet. Set AUTOAR_HUNT_ALLOW_SENSITIVE=1 in .env and run docker compose up -d. A restart alone does not load it.', 'warn');
- const oauth = s.way !== 'app_password';
- if (s.address && !s.ended) {
- const ends = s.ends_at ? `<br>Google ends this connection on ${escValue(new Date(s.ends_at * 1000).toLocaleDateString())}. In "Testing" Google ends the connection after 7 days: set the app to "In production" under ${audience}, then connect again.` : '';
- return out + gmail({ chips: chip('Connected', 'ok'), about: `${escValue(s.address)} · ${oauth ? 'with Google sign-in, read-only' : 'with an app password'}${ends}`, end: button('Disconnect', 'disconnectGmail()') });
- }
- if (s.ended && !oauth) out += alert(`Google no longer takes the app password of ${escValue(s.address)}. Make a new one and connect again.`, 'bad');
- else if (s.ended) out += alert(`Google ended the connection to ${escValue(s.address)}. Press Connect to allow it again. If this happens every 7 days, the app is in "Testing": set it to "In production" under ${audience}.`, 'bad');
- const own = !gmailRedirectOK() ? note('Google sends a browser back only to an https address with a domain name, or to localhost. Open AutoAR there.') : `
- <ol class="st-steps">
- <li>Open ${google('auth/overview/personal', "Google's page for a personal app")} with the Gmail you want to use, and make a client of the type "Web application" with the redirect address below. Google shows its secret only once: paste the client ID and the secret below before you close that window.</li>
- <li>Enable the ${google('apis/library/gmail.googleapis.com', 'Gmail API')} in the same project.</li>
- <li>Press Connect, and allow it at Google.</li>
- </ol>
- ${note(`With a project you already have: make the client under ${google('auth/clients', 'Clients')}, and set the app to "In production" under ${audience}: in "Testing" Google ends the connection after 7 days. When you connect, Google warns that it has not verified the app, and lets you go on.`)}
- <div class="st-field"><label for="gmail-redirect">Redirect address, enter it at Google exactly like this</label><div class="st-in"><input type="text" id="gmail-redirect" class="form-control premium-input" readonly value="${escValue(gmailRedirect())}">${button('Copy', 'copyGmailRedirect()')}</div></div>
- ${fields(field({ id: 'gmail-client-id', label: 'Client ID', value: s.client_id }), field({ id: 'gmail-client-secret', label: 'Client secret', secret: true, saved: s.secret_set }))}
- ${actions(saveButton('connectGmail()', 'Connect at Google'))}`;
- return out + gmail({
- chips: s.ended ? chip('Ended', 'bad') : chip('Not connected'), about: what, open: 'Connect',
- edit: fields(
- field({ id: 'gmail-address', label: 'Gmail address', type: 'email', value: s.address }),
- field({ id: 'gmail-app-password', label: 'App password', secret: true, hint: '16 letters', auto: 'new-password' }))
- + note(`Make the password at ${link('https://myaccount.google.com/apppasswords', 'Google ▸ App passwords')}; the account needs 2-Step Verification. It opens the whole mailbox, so use a Gmail only for test accounts. AutoAR only reads.`)
- + actions(saveButton('connectGmailPassword(this)', 'Connect'))
- + `<details class="st-more" ${s.client_id ? 'open' : ''}><summary>Or sign in at Google, for a read-only permission</summary><div>${own}</div></details>`,
+ if (!s.allowed) out += alert('Sign-ups are switched off on the server (AUTOAR_HUNT_ALLOW_SENSITIVE).', 'warn');
+ if (!here) out += alert('Google sends a browser back only to an https address with a domain name, or to localhost. Open AutoAR there to connect.', 'warn');
+ out += gmail({
+ about: 'Hunts sign up with addresses of these mailboxes, and read only the mails to those addresses.',
+ ...(here && { edit: gmailClientForm(s), ...(s.client_set ? { act: button(connect, 'connectGmail()', 'btn-primary'), open: 'Change Google app' } : { open: connect, cls: 'btn-primary' }) }),
  });
+ return out + s.accounts.map((a, i) => row({
+ name: escValue(a.address), chips: a.ended ? chip('Ended', 'bad') : chip('Connected', 'ok'),
+ about: a.ended ? `If this happens every 7 days, the Google app is in "Testing": ${production}.`
+ : a.ends_at ? `Google ends this on ${escValue(new Date(a.ends_at * 1000).toLocaleDateString())}. A Google app in "Testing" loses its accounts after 7 days: ${production}, then connect again.` : '',
+ act: a.ended && here && s.client_set ? button('Connect again', 'connectGmail()') : '',
+ end: button(a.ended ? 'Remove' : 'Disconnect', `disconnectGmail(${i})`),
+ })).join('');
+ }
+
+ function showGmail(s, problem) {
+   gmailShown = s;
+   const card = document.getElementById('gmail-card');
+   if (card) draw(card, gmailCard(s, problem));
  }
 
  // The page is drawn more than once while it loads: each time waits for the one answer,
@@ -2322,31 +2366,16 @@
  async function loadGmail() {
    if (!document.getElementById('gmail-card')) return;
    if (gmailBack) {
-     gmailFinished = window.apiPost('/api/settings/gmail/finish', gmailBack).then(() => '', e => 'Not connected. ' + e.message);
+     gmailFinished = window.apiPost('/api/settings/gmail/finish', gmailBack).then(s => ({ warning: s.warning }), e => ({ problem: 'Not connected. ' + e.message }));
      gmailBack = null;
    }
-   let html;
    try {
-     const problem = await gmailFinished;
-     html = gmailCard(await window.apiFetch('/api/settings/gmail'), problem);
+     const { warning, problem } = await gmailFinished || {};
+     showGmail({ warning, ...await window.apiFetch('/api/settings/gmail') }, problem);
    } catch (e) {
-     html = `<p class="st-note is-bad" role="alert">Failed to load: ${escValue(e.message)}</p>`;
+     const card = document.getElementById('gmail-card');
+     if (card) draw(card, `<p class="st-note is-bad" role="alert">Failed to load: ${escValue(e.message)}</p>`);
    }
-   const card = document.getElementById('gmail-card');
-   if (card) draw(card, html);
- }
-
- async function connectGmailPassword(button) {
-   const value = id => document.getElementById(id).value.trim();
-   if (button) { button.disabled = true; button.textContent = 'Connecting…'; }
-   try {
-     const s = await window.apiPost('/api/settings/gmail/password', { address: value('gmail-address'), password: value('gmail-app-password') });
-     saved('gmail-app-password');
-     draw(document.getElementById('gmail-card'), gmailCard(s));
-   } catch (e) {
-     window.showToast('error', 'Not connected', e.message);
-   }
-   if (button) { button.disabled = false; button.textContent = 'Connect'; }
  }
 
  async function downloadBrowserLink() {
@@ -2363,20 +2392,27 @@
    }
  }
 
- async function connectGmail() {
-   const value = id => (document.getElementById(id).value || '').trim();
+ // connectGmail goes to Google. With form it saves the client typed there first.
+ async function connectGmail(form) {
+   const value = id => document.getElementById(id).value.trim();
+   const client = form ? { client_id: value('gmail-client-id'), client_secret: value('gmail-client-secret') } : {};
    try {
-     const r = await window.apiPost('/api/settings/gmail/connect', { client_id: value('gmail-client-id'), client_secret: value('gmail-client-secret'), redirect: gmailRedirect() });
+     const r = await window.apiPost('/api/settings/gmail/connect', { ...client, redirect: gmailRedirect() });
+     if (form) { // the browser can come back to this very page with its Back button
+       saved('gmail-client-id');
+       showGmail({ ...gmailShown, client_set: true, client_id: client.client_id });
+     }
      window.location.assign(r.url);
    } catch (e) {
      window.showToast('error', 'Not connected', e.message);
    }
  }
 
- async function disconnectGmail() {
-   if (!await window.uiConfirm('Disconnect this Gmail? Hunts can no longer read the mails to their addresses.', { confirmLabel: 'Disconnect', danger: true })) return;
+ async function disconnectGmail(i) {
+   const { address, ended } = gmailShown.accounts[i];
+   if (!ended && !await window.uiConfirm(`Disconnect ${address}? Hunts can no longer read the mails to its addresses.`, { confirmLabel: 'Disconnect', danger: true })) return;
    try {
-     draw(document.getElementById('gmail-card'), gmailCard(await window.apiDelete('/api/settings/gmail')));
+     showGmail(await window.apiDelete('/api/settings/gmail?address=' + encodeURIComponent(address)));
    } catch (e) {
      window.showToast('error', 'Not disconnected', e.message);
    }

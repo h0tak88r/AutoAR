@@ -72,6 +72,7 @@ type Input struct {
 	Title    string
 	Class    string
 	Severity string // as it was recorded
+	CVSS     float64
 	Notes    string // what the hunt, the scan or a person wrote
 	Policy   string // the program's own text
 	Scope    string // what AutoAR knows: in scope, out, unknown
@@ -107,7 +108,8 @@ type Result struct {
 	Points   []Point  `json:"points"`
 	Dedup    Dedup    `json:"dedup"`
 	Rounds   int      `json:"rounds,omitempty"`
-	NoAI     string   `json:"no_ai,omitempty"` // why no AI wrote or checked it
+	Changed  []string `json:"changed,omitempty"` // what the report made different on the finding itself
+	NoAI     string   `json:"no_ai,omitempty"`   // why no AI wrote or checked it
 }
 
 // Rounds is how often a report is corrected and checked again.
@@ -257,8 +259,12 @@ Answer with one json object and nothing else:
  "requests": [{"n": 1, "kind": "setup|login|before|exploit|readback|control|cleanup|other", "shows": "what it proves, one sentence", "skip": false}],
  "sessions": [{"secret": "{{secret-2}}", "account": 12}],
  "steps": ["one step each, from signing in to the effect; put a needed request into an http code block or name it with {{request-3}}"],
- "recommendation": "the specific check to add, and where"
+ "recommendation": "the specific check to add, and where",
+ "why_changed": "why your title, severity or score is not the recorded one, in one or two sentences, or empty"
 }
+The recorded title, severity and score are the tester's: keep each of them as it is when it says what the requests
+show. Change one only when it claims more or less than that, or when the title names no exact place or impact, and
+say why in "why_changed". That sentence is for the tester only: no other field speaks of the recorded values.
 "requests" has every request from the list. "exploit" is the bug itself, "readback" the owner or the attacker seeing the
 effect, "control" a refusal that shows the boundary there should be. Set "skip" for repeats that prove nothing new,
 they are left out of the report, so name none of them in your sentences: a report needs the setup, one or two proofs, the read-back and the controls. "sessions" says whose session a secret is,
@@ -285,10 +291,17 @@ Answer with one json object and nothing else:
 "by" is "report" when better text settles it with what was already captured, and "operator" when somebody must send
 another request, add an account or decide. An empty list is a good answer: do not look for something to say.`
 
+func recordedScore(v float64) string {
+	if v <= 0 {
+		return "none"
+	}
+	return strconv.FormatFloat(v, 'f', 1, 64)
+}
+
 func write(ctx context.Context, ask Ask, in Input, res Result, issues []Issue) (Result, error) {
 	var b strings.Builder
 	facts(&b, in, res.Material)
-	fmt.Fprintf(&b, "\n# Notes of the tester\n\nTitle: %s\nClass: %s\nRecorded severity: %s\n\n%s\n", in.Title, in.Class, in.Severity, clipMiddle(NameRequests(in.Notes, res.Material.Exchanges), 24_000))
+	fmt.Fprintf(&b, "\n# Notes of the tester\n\nRecorded title: %s\nClass: %s\nRecorded severity: %s\nRecorded CVSS score: %s\n\n%s\n", in.Title, in.Class, in.Severity, recordedScore(in.CVSS), clipMiddle(NameRequests(in.Notes, res.Material.Exchanges), 24_000))
 	if len(issues) > 0 {
 		now, _ := json.Marshal(res.Draft)
 		list, _ := json.MarshalIndent(issues, "", " ")

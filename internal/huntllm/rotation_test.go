@@ -13,6 +13,10 @@ import (
 
 // severalKeys gives Command Code these keys; asked returns those it was called with.
 func severalKeys(t *testing.T, r *rig, keys string, answer func(key string) http.HandlerFunc) (asked func() string) {
+	return keysOf(t, r, "commandcode", keys, answer)
+}
+
+func keysOf(t *testing.T, r *rig, provider, keys string, answer func(key string) http.HandlerFunc) (asked func() string) {
 	t.Helper()
 	var mu sync.Mutex
 	var list []string
@@ -24,11 +28,11 @@ func severalKeys(t *testing.T, r *rig, keys string, answer func(key string) http
 		answer(key)(w, q)
 	}))
 	t.Cleanup(srv.Close)
-	t.Setenv("COMMANDCODE_API_KEY", keys)
+	t.Setenv(chainKeys[provider], keys)
 	others := r.provider
 	r.provider = func(id string) (brain.Provider, bool) {
 		p, ok := others(id)
-		if id == "commandcode" {
+		if id == provider {
 			p = p.WithEndpoint(srv.URL)
 		}
 		return p, ok
@@ -60,6 +64,43 @@ func TestHuntsGoOnWithTheNextKey(t *testing.T) {
 	}
 	if o := r.Outages(); len(o) != 0 || len(r.noticeList()) != 0 {
 		t.Fatalf("the provider works: %+v, %q", o, r.noticeList())
+	}
+}
+
+// Both plans are switched on: a hunt goes through the keys of the one, then through those
+// of the other, and to a provider that bills every call only when no key is left. The
+// planner's calls do the same.
+func TestHuntsGoThroughAllKeysOfBothPlans(t *testing.T) {
+	r := newRig(t, map[string]http.HandlerFunc{"openrouter": status(200, okReply)})
+	t.Setenv(OpenCodeGoEnv, "on")
+	t.Setenv(CommandCodeEnv, "on")
+	used := map[string]bool{}
+	answer := func(key string) http.HandlerFunc {
+		if used[key] {
+			return status(429, `{"error":{"message":"weekly limit reached"}}`)
+		}
+		return status(200, okReply)
+	}
+	goKeys := keysOf(t, r, "opencode-go", "both-g1,both-g2", answer)
+	ccKeys := keysOf(t, r, "commandcode", "both-c1,both-c2,both-c3", answer)
+	planner := strings.Replace(workerReq, "deepseek-v4.1-flash", "claude-opus-5-6", 1)
+	for i, c := range []struct{ limit, goAsked, ccAsked, others string }{
+		{"", "g1,g1", "", ""},
+		{"both-g1", "g1,g2,g2", "", ""},
+		{"both-g2", "g2", "c1,c1", ""},
+		{"both-c1", "", "c1,c2,c2", ""},
+		{"both-c2", "", "c2,c3,c3", ""},
+		{"both-c3", "", "c3", "openrouter,openrouter"},
+	} {
+		used[c.limit] = true
+		for _, body := range []string{planner, workerReq} {
+			if a := r.post(t, "admin", body); a.status != 200 {
+				t.Fatalf("step %d: %+v", i, a)
+			}
+		}
+		if g, cc := goKeys(), ccKeys(); g != c.goAsked || cc != c.ccAsked || r.calls() != c.others {
+			t.Fatalf("step %d, %s at its limit: Go asked %q, Command Code %q, others %q", i, c.limit, g, cc, r.calls())
+		}
 	}
 }
 

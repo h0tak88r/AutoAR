@@ -188,7 +188,7 @@ var mcpTools = []mcpTool{
 			"title": strProp("short title"), "platform": strProp("h1/bc/ywh/bizone/other"),
 			"severity": strProp("critical/high/medium/low/info"), "host": strProp("affected host"),
 			"program": strProp("program handle"), "cve": strProp("CVE id if any"),
-			"status": strProp("initial status (default discovered)"), "cvss": map[string]any{"type": "number", "description": "CVSS score 0-10"},
+			"status": strProp("initial status (default discovered)"), "cvss": cvssProp,
 			"matched_at": strProp("exact URL/endpoint"), "notes": strProp("free notes"),
 			"report_md": strProp("report draft (markdown)"), "report_ref": strProp("platform report id/URL"),
 			"evidence": mcpEvidenceProp, "request": mcpRequestProp, "response": mcpResponseProp, "curl": mcpCurlProp,
@@ -198,7 +198,7 @@ var mcpTools = []mcpTool{
 		InputSchema: obj(map[string]any{
 			"id": intProp("finding id"), "title": strProp("title"), "host": strProp("host"), "cve": strProp("CVE id"),
 			"program": strProp("program handle"), "platform": strProp("h1/bc/ywh/bizone/other"),
-			"severity": strProp("critical/high/medium/low/info"), "cvss": map[string]any{"type": "number", "description": "0-10"},
+			"severity": strProp("critical/high/medium/low/info"), "cvss": cvssProp,
 			"status": strProp("discovered/validated/drafted/approved/submitted/resolved/dup/rejected/wontfix"),
 			"notes":  strProp("notes"), "report_ref": strProp("platform report id/URL"), "matched_at": strProp("exact URL"),
 			"report_md":       strProp("full report markdown (replaces the stored report)"),
@@ -254,7 +254,7 @@ var mcpTools = []mcpTool{
 		Description: "Is a host in scope, and for which program? (in/out/paused/unknown).",
 		InputSchema: obj(map[string]any{"host": strProp("hostname or URL")}, "host")},
 	{Name: "write_finding_report",
-		Description: "The report of a finding, ready to paste into the platform, with its readiness check. Written on the first call: impact-first title, CVSS 4.0 and 3.1, the test accounts, numbered steps and the captured requests and responses in full, then checked with the triage skill, corrected and checked again. A finding can only be called reportable when the check says READY TO SUBMIT. The check also looks for reports with the same root cause. Takes a few minutes: when it is still at work, call it again with the same id. Nothing is ever submitted.",
+		Description: "The report of a finding, ready to paste into the platform, with its readiness check. Written on the first call: impact-first title, CVSS 4.0 and 3.1, the test accounts, numbered steps and the captured requests and responses in full, then checked with the triage skill, corrected and checked again. A title that names no impact, or a severity or score that the captured requests do not show, is corrected on the finding too, and the answer says what it was before. A finding can only be called reportable when the check says READY TO SUBMIT. The check also looks for reports with the same root cause. Takes a few minutes: when it is still at work, call it again with the same id. Nothing is ever submitted.",
 		InputSchema: obj(map[string]any{
 			"id":     intProp("finding id"),
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "instead of id: queue many reports (max 200) and return at once"},
@@ -330,7 +330,7 @@ var mcpTools = []mcpTool{
 				"items": obj(map[string]any{
 					"title": strProp("short title"), "host": strProp("affected host"),
 					"program": strProp("program handle, or the label form \"ywh acme\""), "platform": strProp("h1/bc/ywh/it/bizone/other"),
-					"severity": strProp("critical/high/medium/low/info"), "cvss": map[string]any{"type": "number", "description": "0-10"},
+					"severity": strProp("critical/high/medium/low/info"), "cvss": cvssProp,
 					"cve": strProp("CVE id"), "status": strProp("pipeline status (default discovered)"),
 					"matched_at": strProp("exact URL/endpoint"), "notes": strProp("short free note (searchable)"),
 					"evidence":   mcpEvidenceProp,
@@ -793,8 +793,13 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if f.Title == "" {
 			return mcpErr(fmt.Errorf("title is required"))
 		}
-		if v, ok := args["cvss"].(float64); ok && v >= 0 && v <= 10 {
-			f.CVSS = v
+		if score, _, err := argCVSS(args["cvss"]); err != nil {
+			return mcpErr(err)
+		} else {
+			f.CVSS = score
+		}
+		if v := getStr("cvss"); strings.HasPrefix(v, "CVSS:") && !strings.Contains(f.Notes, v) {
+			f.Notes = strings.TrimSpace(f.Notes + "\n\n" + v) // the report is written from the notes
 		}
 		if f.Platform == "" {
 			f.Platform = "other"
@@ -834,8 +839,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			ev := mcpTrafficEvidence(args)
 			e.Evidence = &ev
 		}
-		if v, ok := args["cvss"].(float64); ok {
-			e.CVSS = &v
+		if score, set, err := argCVSS(args["cvss"]); err != nil {
+			return mcpErr(err)
+		} else if set {
+			e.CVSS = &score
 		}
 		before, _ := db.GetFinding(id)
 		if e.Status != nil && mcpConfirms(*e.Status) {

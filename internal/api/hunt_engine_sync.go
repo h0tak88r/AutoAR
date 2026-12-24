@@ -431,7 +431,7 @@ func askHuntReport(f huntFinding, id int64, own string, full bool) {
 		if full {
 			ask = db.WriteupWrite
 		}
-		err = askWriteup(id, ask, huntStartedByAdmin(f.TaskID))
+		err = askHuntWriteup(id, ask, huntStartedByAdmin(f.TaskID))
 	}
 	if err != nil {
 		log.Printf("[hunt-engine] finding %d: report: %v", f.id(), err)

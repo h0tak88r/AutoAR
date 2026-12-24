@@ -25,11 +25,33 @@ func saCatalogRows(handle string) []db.CatalogProgramRow {
 
 // errProgramRefRequired names the arguments that identify a program.
 var errProgramRefRequired = fmt.Errorf(`a program is named by platform (h1 | bc | ywh | it | sa) + handle, e.g. platform="h1" handle="security", ` +
-	`or by program="h1 security" (accounts also takes finding_id); scope_check(host) tells which program a host belongs to`)
+	`or by program="h1 security"; the handle alone is enough when one platform has it (accounts also takes finding_id); scope_check(host) tells which program a host belongs to`)
 
 // mcpProgramRef resolves the program arguments: platform+handle, or program
-// as "h1 <handle>" (the label findings show) or a bare handle with platform.
+// as "h1 <handle>" (the label findings show), or a bare handle, whose platform
+// may be left out when only one platform has a program of that name.
 func mcpProgramRef(platform, handle, program string) (string, string) {
+	platform, handle = mcpProgramNamed(platform, handle, program)
+	if platform != "" || handle == "" {
+		return platform, handle
+	}
+	rows, err := db.CatalogProgramsNamed(handle)
+	if err != nil {
+		return "", handle
+	}
+	for _, r := range rows {
+		switch pl, _ := catalogPlatform(r.Source, r.Handle, r.URL); {
+		case pl == "other" || pl == platform:
+		case platform != "":
+			return "", handle // the name is taken twice: the caller must say which
+		default:
+			platform = pl
+		}
+	}
+	return platform, handle
+}
+
+func mcpProgramNamed(platform, handle, program string) (string, string) {
 	platform, handle, program = strings.TrimSpace(platform), strings.TrimSpace(handle), strings.TrimSpace(program)
 	if handle != "" || program == "" {
 		return platform, handle

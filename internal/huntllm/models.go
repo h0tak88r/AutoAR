@@ -22,10 +22,12 @@ const (
 	PlanMaxCallsEnv     = "HUNT_PLANNER_MAX_CALLS"
 	DefaultPlanMaxCalls = 500
 
-	// OpenCodeGoEnv ("on") lets the workers use the admin's OpenCode Go plan. Its
-	// documents say it is designed for coding agents (opencode.ai/docs/console/go,
-	// "Where can I use it?"), so it is off until the admin switches it on.
-	OpenCodeGoEnv = "HUNT_USE_OPENCODE_GO"
+	// Each of these ("on") runs every agent on DefaultWorkerModel with the keys of that
+	// plan, and none on the Claude plan. The three models above stay saved. OpenCode's
+	// documents say Go is designed for coding agents (opencode.ai/docs/console/go,
+	// "Where can I use it?"), so hunts leave it alone until the admin switches it on.
+	OpenCodeGoEnv  = "HUNT_USE_OPENCODE_GO"
+	CommandCodeEnv = "HUNT_USE_COMMANDCODE"
 
 	DefaultPlannerModel    = "claude-opus-5-6"
 	DefaultBrainstormModel = "claude-mythos-5-2"
@@ -35,6 +37,9 @@ const (
 // Models returns the model ids for the planner, the brainstormer and the
 // workers: the saved setting, or the default while it is empty or unusable.
 func Models() (planner, brainstorm, worker string) {
+	if DeepSeekOnly() {
+		return DefaultWorkerModel, DefaultWorkerModel, DefaultWorkerModel
+	}
 	return modelSetting(PlannerModelEnv, DefaultPlannerModel),
 		modelSetting(BrainstormModelEnv, DefaultBrainstormModel),
 		modelSetting(WorkerModelEnv, DefaultWorkerModel)
@@ -48,10 +53,16 @@ func PlanMaxCalls() int {
 	return DefaultPlanMaxCalls
 }
 
-// UsesOpenCodeGo reports whether the workers may use the OpenCode Go plan.
-func UsesOpenCodeGo() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv(OpenCodeGoEnv)), "on")
-}
+// DeepSeekOnly reports whether hunts run without the Claude plan.
+func DeepSeekOnly() bool { return UsesOpenCodeGo() || UsesCommandCode() }
+
+// UsesOpenCodeGo reports whether the hunts run on the OpenCode Go plan.
+func UsesOpenCodeGo() bool { return isOn(OpenCodeGoEnv) }
+
+// UsesCommandCode reports whether the hunts run on the Command Code plan.
+func UsesCommandCode() bool { return isOn(CommandCodeEnv) }
+
+func isOn(env string) bool { return strings.EqualFold(strings.TrimSpace(os.Getenv(env)), "on") }
 
 // ParsePlanMaxCalls reads a limit as an admin types it: a whole number from 0.
 func ParsePlanMaxCalls(v string) (int, bool) {

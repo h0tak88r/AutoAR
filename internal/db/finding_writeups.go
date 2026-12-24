@@ -41,6 +41,7 @@ type FindingWriteup struct {
 	State     string // "", queued or running
 	Ask       string // what is or was asked last
 	ByAdmin   bool   // an admin asked, or started the hunt: their Claude plan may answer
+	ForHunt   bool   // ByAdmin only because an admin started the hunt
 	Error     string
 	QueuedAt  int64
 	UpdatedAt int64
@@ -94,7 +95,7 @@ func scanWriteup(r rowScanner, w *FindingWriteup) error {
 		&w.Error, &w.QueuedAt, &w.UpdatedAt, &secrets); err != nil {
 		return err
 	}
-	w.Ready, w.ByAdmin = ready != 0, admin != 0
+	w.Ready, w.ByAdmin, w.ForHunt = ready != 0, admin != 0, admin == writeupByAdminHunt
 	if secrets == "" {
 		return nil
 	}
@@ -152,16 +153,25 @@ func SetFindingWriteupTraffic(id int64, traffic string) error {
 // QueueFindingWriteup puts a report into the queue. Asked twice, the larger piece of work
 // is done once; asked while it is being written, it is done again afterwards.
 func QueueFindingWriteup(id int64, ask string, byAdmin bool) error {
-	return queueFindingWriteup(id, ask, byAdmin, false)
+	return queueFindingWriteup(id, ask, boolInt(byAdmin), false)
+}
+
+// QueueHuntWriteup is QueueFindingWriteup for a report nobody asked for: the hunt that an
+// admin started, or somebody else, has found it.
+func QueueHuntWriteup(id int64, ask string, adminHunt bool) error {
+	return queueFindingWriteup(id, ask, boolInt(adminHunt)*writeupByAdminHunt, false)
 }
 
 // QueueFindingCheck has a new text of a person looked at. Whatever was asked for the text
 // before it is off: it would write over this one.
 func QueueFindingCheck(id int64, byAdmin bool) error {
-	return queueFindingWriteup(id, WriteupCheck, byAdmin, true)
+	return queueFindingWriteup(id, WriteupCheck, boolInt(byAdmin), true)
 }
 
-func queueFindingWriteup(id int64, ask string, byAdmin, instead bool) error {
+// writeupByAdminHunt is by_admin of a report an admin's hunt brought; 1 is an admin who asked.
+const writeupByAdminHunt = 2
+
+func queueFindingWriteup(id int64, ask string, by int, instead bool) error {
 	size := map[string]int{WriteupDraft: 1, WriteupCheck: 2, WriteupWrite: 3, WriteupRewrite: 4}
 	if size[ask] == 0 {
 		return fmt.Errorf("unknown request %q", ask)
@@ -180,7 +190,13 @@ func queueFindingWriteup(id int64, ask string, byAdmin, instead bool) error {
 		if size[cur.Ask] > size[ask] && !instead {
 			ask = cur.Ask
 		}
-		byAdmin, at = byAdmin || cur.ByAdmin, cur.QueuedAt
+		if cur.ByAdmin && (by == 0 || !cur.ForHunt) {
+			by = 1
+			if cur.ForHunt {
+				by = writeupByAdminHunt
+			}
+		}
+		at = cur.QueuedAt
 	}
 	c, _, err := findingDB()
 	if err != nil {
@@ -188,7 +204,7 @@ func queueFindingWriteup(id int64, ask string, byAdmin, instead bool) error {
 	}
 	return c.exec(`INSERT INTO finding_writeups (finding_id, state, ask, by_admin, queued_at) VALUES (?, 'queued', ?, ?, ?)
 		ON CONFLICT (finding_id) DO UPDATE SET state = excluded.state, ask = excluded.ask, by_admin = excluded.by_admin, queued_at = excluded.queued_at, error = ''`,
-		id, ask, boolInt(byAdmin), at)
+		id, ask, by, at)
 }
 
 // NextFindingWriteup takes the next report out of the queue, the quick ones first; nil

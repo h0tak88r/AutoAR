@@ -88,7 +88,7 @@ func RunMode3(ctx context.Context, opts Options) error {
 
 	// 1. Passive Recon
 	opts.Progress("Starting passive reconnaissance")
-	passiveRunner, _ := passive.NewRunner(opts.Threads)
+	passiveRunner := passive.NewRunner(opts.Threads)
 	passSubs, _ := passiveRunner.Enumerate(ctx, opts.Domain)
 	opts.Progress(fmt.Sprintf("Found %d subdomains via passive sources", len(passSubs)))
 	allSubdomains = append(allSubdomains, passSubs...)
@@ -154,7 +154,7 @@ func RunMode4(ctx context.Context, opts Options) error {
 
 	// 1. Passive Recon
 	opts.Progress("Starting passive reconnaissance")
-	passiveRunner, _ := passive.NewRunner(opts.Threads)
+	passiveRunner := passive.NewRunner(opts.Threads)
 	passSubs, _ := passiveRunner.Enumerate(ctx, opts.Domain)
 	opts.Progress(fmt.Sprintf("Found %d subdomains via passive sources", len(passSubs)))
 	allSubdomains = append(allSubdomains, passSubs...)
@@ -204,7 +204,7 @@ func RunMode5(ctx context.Context, opts Options) error {
 
 	// 1. Passive Recon
 	opts.Progress("Starting passive reconnaissance")
-	passiveRunner, _ := passive.NewRunner(opts.Threads)
+	passiveRunner := passive.NewRunner(opts.Threads)
 	passSubs, _ := passiveRunner.Enumerate(ctx, opts.Domain)
 	opts.Progress(fmt.Sprintf("Found %d subdomains via passive sources", len(passSubs)))
 	allSubdomains = append(allSubdomains, passSubs...)

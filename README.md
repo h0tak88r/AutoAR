@@ -737,8 +737,8 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 | ------------------------ | --- | -------------- | ------------- |
 | `deepseek` (default) | `DEEPSEEK_API_KEY` | `DEEPSEEK_MODEL` | `deepseek-flash` |
 | `opencode` | `OPENCODE_API_KEY` | `OPENCODE_MODEL` | `deepseek-v4.1-flash-free` |
-| `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` | `subq-savant-1.5` |
-| `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `recursive/flint-v1.1:free` |
+| `opencode-go` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_MODEL` | `deepseek-v4.1-flash` |
+| `commandcode` | `COMMANDCODE_API_KEY` | `COMMANDCODE_MODEL` | `deepseek/deepseek-v4.1-flash` |
 | `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `z-ai/glm-5.3:free` |
 | `zai` | `ZHIPU_API_KEY` | `ZAI_MODEL` | `glm-4.5-air` |
 | `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` | `gemini-2.5-flash` |
@@ -747,7 +747,7 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 
 **Claude Code.** The `claudecode` provider runs the `claude` CLI on the operator's own Claude plan, with the token `claude setup-token` prints (paste it in **Settings → AI Providers → Claude Code**). Because the plan is one person's, it serves only AI calls an admin started from the dashboard, and hunts an admin started. Members, MCP clients and background jobs use the normal provider chain, and Claude Code is never the active provider or a fallback.
 
-**Hunt models.** **Settings → AI Providers → Hunt models** sets the models of the hunt agents: planner, Dreamer and workers, and how many planning calls a hunt may make on the Claude plan (500 by default). See [The agents and their models](docs/HUNT_ENGINE.md#the-agents-and-their-models).
+**Hunt models.** **Settings → AI Providers → Hunt models** sets the models of the hunt agents: planner, Dreamer and workers, and how many planning calls a hunt may make on the Claude plan (500 by default). **Use my OpenCode Go plan** and **Use my Command Code plan** there run every agent on DeepSeek V4.1 Flash with all keys of that plan and leave the Claude plan alone. See [The agents and their models](docs/HUNT_ENGINE.md#the-agents-and-their-models).
 
 **Several keys per provider.** Add as many keys as you like to a provider in **Settings → AI Providers** with its **+** (in an env seed: `COMMANDCODE_API_KEY=key1,key2`). AutoAR stays with one key until the provider refuses it (HTTP 401, 402, 403 or 429, or a message that the credit is used up), then sends the same call with the next key at once. The key that failed rests: 30 minutes without credit or after HTTP 401, 5 minutes after 403, one minute after a rate limit. Hunts do the same. The page shows which key is in use and why another rests, and **Test** tries every key.
 
@@ -1070,7 +1070,7 @@ The **Settings** page is the primary way to configure a running instance. Its ta
 | **System** | How the server is doing, and the [backups](#database-backups-on-cloudflare-r2-recommended): Cloudflare R2 account, bucket, schedule, list and restore. |
 | **MCP Server** | The admin's MCP token and the member tokens. |
 | **Hunt Connectors** | MCP servers for the hunts. |
-| **Integrations** | The Gmail whose addresses hunts sign up with, and Browser Link, the extension that keeps a hunt signed in as you. |
+| **Integrations** | The Gmail accounts whose addresses hunts sign up with, and Browser Link, the extension that keeps a hunt signed in as you. |
 
 **Edit** opens the fields of a row; switches and lists are saved at once. Secrets are masked and show only
 whether they are set; a blank field keeps the stored value. An admin's copy button gets a stored secret

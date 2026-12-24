@@ -21,6 +21,7 @@ var revealDenyKeys = map[string]bool{
 	huntllm.PlannerModelEnv: true, huntllm.BrainstormModelEnv: true, huntllm.WorkerModelEnv: true,
 	huntllm.PlanMaxCallsEnv:      true,
 	huntllm.OpenCodeGoEnv:        true,
+	huntllm.CommandCodeEnv:       true,
 	"BB_HUNTER_ID":               true,
 	"HACKADVISOR_INCLUDE_NATIVE": true, "USE_R2_STORAGE": true,
 	"R2_ACCOUNT_ID": true, "R2_BUCKET_NAME": true,
