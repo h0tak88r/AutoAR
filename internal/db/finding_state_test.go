@@ -301,7 +301,7 @@ func TestPersonEndsTheDoubtOfAHunt(t *testing.T) {
 		"validated":      {func(f *Finding) error { return UpdateFindingStatus(f.ID, "validated", "", "") }, false, "ready"},
 		"true positive":  {verdict("true_positive"), false, "ready"},
 		"not reviewed":   {verdict("not_reviewed"), false, "none"},
-		"report link":    {func(f *Finding) error { return UpdateFindingFields(f.ID, FindingEdit{ReportRef: &link}) }, false, "ready"},
+		"report link":    {func(f *Finding) error { return UpdateFindingFields(f.ID, FindingEdit{ReportRef: &link}) }, true, "none"},
 		"platform": {func(f *Finding) error {
 			_, err := SetFindingCollab(f.ID, FindingCollabPatch{PlatformStatus: &submitted}, "operator")
 			return err

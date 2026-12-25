@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -78,22 +79,49 @@ func (c *DecoyCheck) HostDecoys(ctx context.Context, taskID int64, authority str
 	return out, nil
 }
 
+// answeredBy is upstreamSignature, with the top folder of the path when the answer names no server:
+// a filter that hands out /.env says "bad request" without a name, too, and such an answer speaks
+// for its own folder only.
+func answeredBy(hdr map[string][]string, p string) string {
+	sig := upstreamSignature(hdr)
+	if sig == upstreamSignature(nil) {
+		sig += " " + topFolder(p)
+	}
+	return sig
+}
+
+func topFolder(p string) string {
+	top, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+	return top
+}
+
+// otherAnswer is what shows that a server is more than bait: it answers a linked page, or says
+// something else than 200.
+type otherAnswer struct {
+	server, folder string // upstreamSignature, topFolder
+	refused        bool   // as a filter in front of the application does, too
+}
+
 // application is what all the traffic of a task tells about who answers on a host.
 type application struct {
 	routes  map[string]bool // its pages link to them
-	servers map[string]bool // upstreamSignature of those that answer them, or that say "not found"
-	cut     bool            // it has more linked pages than were read
+	answers map[otherAnswer]bool
+	cut     bool // it has more linked pages than were read
+}
+
+func (a *application) heard(hdr map[string][]string, p string, status int) {
+	a.answers[otherAnswer{upstreamSignature(hdr), topFolder(p), blockLikeStatus(status)}] = true
 }
 
 // readApplication follows the links from "/", with those of the pages that were read shortly
 // before the exchange id with the given rowid.
 func (c *DecoyCheck) readApplication(ctx context.Context, taskID int64, authority, id string, rowID int64) (*application, error) {
-	app := &application{servers: map[string]bool{}}
+	app := &application{answers: map[otherAnswer]bool{}}
 	_, err := c.guessedDecoyWithBaseline(ctx, taskID, authority, id, rowID, func(records []deceptionRecord, paths []string, hints [][]RouteHint, cut bool) {
 		app.routes, app.cut = confirmedRoutes(paths, hints, authority), cut
 		for i, rec := range records {
-			if app.routes[paths[i]] && !blockLikeStatus(rec.Status) {
-				app.servers[upstreamSignature(loweredHTTPHeaders(rec.RespHeader))] = true
+			if app.routes[paths[i]] {
+				app.heard(loweredHTTPHeaders(rec.RespHeader), paths[i], rec.Status)
 			}
 		}
 	})
@@ -117,18 +145,19 @@ func (c *DecoyCheck) application(ctx context.Context, taskID int64, authority, i
 	}
 	where, args := buildSignalWhere(hostName, port, false)
 	cond, taskArgs := taskFilterSQL("e.task_id", []int64{taskID})
-	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT COALESCE(b.resp_head, '') FROM exchanges e LEFT JOIN exchange_bodies b ON b.id = e.id
-WHERE `+where+cond+` AND e.status > 200 AND e.status NOT IN (403, 406, 429, 503)`, append(args, taskArgs...)...)
+	rows, err := c.db.QueryContext(ctx, `SELECT e.status, COALESCE(e.url_template, ''), e.url, COALESCE(b.resp_head, '') FROM exchanges e LEFT JOIN exchange_bodies b ON b.id = e.id
+WHERE `+where+cond+` AND e.status > 200`, append(args, taskArgs...)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var rec deceptionRecord
 		var head string
-		if err := rows.Scan(&head); err != nil {
+		if err := rows.Scan(&rec.Status, &rec.Template, &rec.URL, &head); err != nil {
 			return nil, err
 		}
-		app.servers[headSignature(head)] = true
+		app.heard(storedHeaders(head), deceptionRecordPath(rec), rec.Status)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -137,9 +166,9 @@ WHERE `+where+cond+` AND e.status > 200 AND e.status NOT IN (403, 406, 429, 503)
 	return app, nil
 }
 
-func headSignature(respHead string) string {
+func storedHeaders(respHead string) map[string][]string {
 	_, _, headers := parseStoredResponseHead(respHead)
-	return upstreamSignature(loweredHTTPHeaders(harHeadersToHTTP(headers)))
+	return loweredHTTPHeaders(harHeadersToHTTP(headers))
 }
 
 // decoyOrigin is what speaks for the application as the sender of an answer.
@@ -147,8 +176,11 @@ type decoyOrigin struct {
 	authority, path string
 	rowID           int64
 	linked          bool // a page links to the path
-	server          bool // one of the application's servers gave it
-	named           bool // and its answers have a header that tells it from others
+	server          bool // the one that gave it also answers linked pages, or says "not found"
+	named           bool // and it is known by name
+	sure            bool // both, or it did so in the top folder of the path
+	near            bool // it did so there, or refused something there
+	file            bool // the answer has the date of a file on disk
 	cut             bool
 }
 
@@ -165,8 +197,17 @@ LEFT JOIN exchange_bodies b ON b.id = e.id WHERE e.id = ? AND e.task_id = ?`, id
 	if err != nil {
 		return o, err
 	}
-	sig := headSignature(head)
-	o.linked, o.server, o.named, o.cut = app.routes[o.path], app.servers[sig], sig != upstreamSignature(nil), app.cut
+	hdr := storedHeaders(head)
+	sig := upstreamSignature(hdr)
+	o.linked, o.named, o.file, o.cut = app.routes[o.path], sig != upstreamSignature(nil), len(hdr["last-modified"]) > 0, app.cut
+	for a := range app.answers {
+		if a.server == sig {
+			here := a.folder == topFolder(o.path)
+			o.near = o.near || here
+			o.server = o.server || !a.refused
+			o.sure = o.sure || !a.refused && (o.named || here)
+		}
+	}
 	return o, nil
 }
 
@@ -177,7 +218,10 @@ func (c *DecoyCheck) guessInWholeTask(ctx context.Context, taskID int64, id stri
 	if err != nil {
 		return "", err
 	}
-	if !o.linked && !o.server && !o.cut {
+	if !o.linked && !o.sure && !o.cut {
+		if !scan.baselineHosts[o.authority] {
+			return guessedDecoyReason, nil // guessedDecoyWithBaseline read the same pages just now
+		}
 		near, err := c.readApplication(ctx, taskID, o.authority, id, o.rowID)
 		if err != nil {
 			return "", err
@@ -204,11 +248,12 @@ func (c *DecoyCheck) ClearedOfDecoy(ctx context.Context, taskID int64, id string
 }
 
 // MayBeReal reports whether something speaks for the application that is no proof of it: a server
-// without a name that also answers pages or says "not found", or a route that answers two requests
-// differently. Bait hands out the same file to everybody.
+// without a name that also answers pages or says "not found", one that refuses what is next to the
+// path, the date of a file on disk, or a route that answers two requests differently. Bait hands out
+// the same file to everybody.
 func (c *DecoyCheck) MayBeReal(ctx context.Context, taskID int64, id string) (bool, error) {
 	o, err := c.origin(ctx, taskID, id)
-	if err != nil || o.linked || o.server {
+	if err != nil || o.linked || o.server || o.near || o.file {
 		return err == nil, err
 	}
 	var differs bool
@@ -261,6 +306,19 @@ WHERE p.id = ? AND p.task_id = ? AND (e.url = p.url OR e.method NOT IN ('GET', '
 func inconsistentState(records []deceptionRecord) bool {
 	drifted, lost := stateWitnesses(records)
 	return len(drifted) >= honeypotMinWitnesses || len(lost) >= honeypotMinWitnesses
+}
+
+// wentOn reports whether two answers are about a job that went on in between: both have a state, and
+// not the same one. Its other fields come and go with it.
+func wentOn(before, now []byte) bool {
+	a, b := jobState(before), jobState(now)
+	return a != "" && b != "" && a != b
+}
+
+func jobState(body []byte) string {
+	var job struct{ Status, State string }
+	_ = json.Unmarshal(body, &job) // a number is no state
+	return job.Status + job.State
 }
 
 // TaskHosts returns the hosts with their ports that the task sent requests to, the last one

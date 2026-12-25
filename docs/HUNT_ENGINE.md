@@ -223,11 +223,13 @@ What comes back, within a minute:
   agents compare them before they write one down.
 - **Honeypots.** A hunt compares each answer with the normal pages of the same host, to spot bait such as a fake `/.env` or a host
   where an AI makes up the answers. A finding on such a proof says so above its report and under **Check** in its notes. When nothing
-  speaks for the proof, or the same request got another kind of answer each time, it stays **Pending** and sends no notification.
-  When it was announced as confirmed before, one message says that the hunt took it back. Otherwise it is **Confirmed**, and the
-  notification, the MCP tools and what the next hunts read say that the proof may be a decoy. It is not **Ready to submit** before you
-  have checked it by hand. The hunt looks again as it learns more, and drops the doubt when the answer proves to be real. Where an AI
-  seems to answer, only you can drop it. The status you set, here or in the hunt, ends the doubt everywhere but in the notes.
+  speaks for the proof, or an AI seems to answer and gave the same request another kind of answer, it stays **Pending** and sends no
+  notification. When it was announced as confirmed before, one message says that the hunt took it back. Otherwise it is **Confirmed**,
+  and the notification, the MCP tools and what the next hunts read say that the proof may be a decoy. It is not **Ready to submit**
+  before you have checked it by hand. The hunt looks again as it learns more, and drops the doubt when the answer proves to be real.
+  Where an AI seems to answer, only you can drop it. The status you set, here or in the hunt, ends the doubt everywhere but in the
+  notes; a report link alone does not. The hunt cannot tell bait on a single path that names the same server as the site from a real
+  file, nor an AI whose answers always have the same fields from a real API.
 - **Reports.** AutoAR writes its own [report to submit](REPORTS.md) from the hunt's report and the requests linked to the finding: a draft at once, the full
   one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it.
 - **Coverage.** What the workers recorded as tested, with their evidence.

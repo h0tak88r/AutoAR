@@ -120,7 +120,8 @@ func TestHuntFindingTurnsOutToBeOnADecoy(t *testing.T) {
 }
 
 // What a person did to a finding before its proof turned out to be a decoy: a line in the notes
-// is no opinion about the bug, and the word Confirmed is, even where the hunt had said it first.
+// and a report link are no opinion about the bug, and the word Confirmed is, even where the hunt
+// had said it first.
 func TestPersonsWordOnADecoy(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
@@ -144,8 +145,8 @@ func TestPersonsWordOnADecoy(t *testing.T) {
 		}
 		return f
 	}
-	word, notes := "confirmed", get("a", "confirmed").Notes+"\nAsk the team about this one."
-	must(t, db.UpdateFindingFields(id["a"], db.FindingEdit{Notes: &notes}))
+	word, notes, link := "confirmed", get("a", "confirmed").Notes+"\nAsk the team about this one.", "https://reports.example.com/7"
+	must(t, db.UpdateFindingFields(id["a"], db.FindingEdit{Notes: &notes, ReportRef: &link}))
 	must(t, db.UpdateFindingFields(id["b"], db.FindingEdit{BugStatus: &word}))
 
 	huntDecoy(noted)

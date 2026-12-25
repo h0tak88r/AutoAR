@@ -166,17 +166,23 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   finding on suspected decoys and lets it close no goal, but still marks it verified. Here the doubt stands in the note of the finding,
   which AutoAR shows, and the finding stays unverified when something speaks for bait: a request on a suspected host that got answers of
   another structure, or a suspected path that nothing speaks for. For a path speak a server that also answers pages or says "not found",
-  and two requests with two answers. The open findings of a hunt are looked at again beside the planning rounds and at the end, also
-  after a restart: a decoy is often recognised after the finding. The doubt about a path ends when a page links to it, or when its
-  server names itself and also answers pages or says "not found". The doubt about a whole host never ends by itself.
+  one that refuses what is next to the path, the date of a file on disk, and two requests with two answers. When the request of a proof
+  got answers of another structure on a host that ARTEX does not suspect, that is a note only: real programs do so, too. The open
+  findings of a hunt are looked at again beside the planning rounds and at the end, also after a restart: a decoy is often recognised
+  after the finding. The doubt about a path ends when a page links to it, or when its server names itself and also answers pages or says
+  "not found". The doubt about a whole host never ends by itself.
   - The scan reads the newest thousand requests of a host. When it was cut and suspects a path, the whole traffic of the task decides
     (`traffic/decoy_evidence.go`); the original only does so when it saw no page of the application at all.
   - Two requests with the same headers count as the same one in any order (`traffic/llm_honeypot.go`): the proxy records headers in
     random order, so the original seldom sees a host answer the same request differently. An answer such as `"success": false`, and one
     change of a request with a session, are no sign of a honeypot: sessions end. Neither is an object that can be read a moment later, or
-    that a POST below its path removed.
-  - Two copies of a file with `Last-Modified` are no template of a decoy (`traffic/decoy_guessed.go`), and a script that says
+    that a POST below its path removed, or a job whose `status` or `state` went on.
+  - An answer that names no server shows a real one for the top folder of its path only, not for the whole host: a filter that hands out
+    bait says "bad request" without a name, too. A guessed `.json` file can be bait (`traffic/decoy_guessed.go`), and a script that says
     `/api/orders/${id}` links to `/api/orders/{id}` (`traffic/deception.go`).
+  - Not seen, as in the original: bait on one path with the `Server` header of the application, which looks like a file of its web
+    server, and a model whose answers always have the same names. Held although it is real: web cache deception, where one address
+    answers a guest first and the victim then, on a host whose pages also vouch for their security.
   - The planner reads the signals of the 16 scope entries whose hosts had traffic last, where the original reads the first 16 entries,
     and the decoys of the last 16 hosts one by one (`server/passive_signals.go`). Proxies and causal leads are those of the first 16
     entries, as in the original: each one holds the end of a hunt until it was probed.

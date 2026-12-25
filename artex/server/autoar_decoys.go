@@ -26,6 +26,10 @@ const (
 	decoyRest = " Apart from that: " // what the check says without the doubt
 	decoyHelp = ". Send the request once more and check it by hand, or prove it on a page the application links to, on another host or with a callback."
 
+	// A host that ARTEX does not suspect gave the proof, and something else when it was asked again.
+	// Real programs do that too, so this is only said in the note.
+	otherAnswer = traffic.HoneypotReason + "the same request got another kind of answer"
+
 	decoyRoundMax  = 30 * time.Second // for each half of a round beside the planner
 	decoyRoundRest = 4                // times as long as a round took, there is none
 )
@@ -93,9 +97,12 @@ func (s *Server) doubtedVerdict(ctx context.Context, check *traffic.DecoyCheck, 
 	before, why := decoyDoubt(was.Note), suspectedProof(ctx, check, taskID, was.FindingID, proof)
 	switch {
 	case before == "":
+		if why == "" && status == db.VerificationVerified && answeredAnew(ctx, check, taskID, proof) {
+			why = otherAnswer
+		}
 	case why == "" && (!oneHost(proof) || !doubtsHost(before) && clearedOfDecoy(ctx, check, taskID, proof)):
 		return status, note
-	case why == "" || doubtsHost(before) && doubtsHost(why):
+	case why == "" || before != otherAnswer && doubtsHost(before) && doubtsHost(why):
 		why = before
 	}
 	if why == "" {
@@ -179,18 +186,25 @@ func clearedOfDecoy(ctx context.Context, check *traffic.DecoyCheck, taskID int64
 // suspected host a request that got another kind of answer each time, on a suspected path that
 // nothing at all speaks for the application. What was seen of either counts for good.
 func decoyHolds(ctx context.Context, check *traffic.DecoyCheck, taskID int64, was db.FindingVerdict, why string, proof []db.FindingTrafficBinding) bool {
+	if why == otherAnswer {
+		return false
+	}
 	before := decoyDoubt(was.Note)
 	checked, _ := withoutDecoyDoubt(was.Note)
 	verified := was.Status == db.VerificationVerified
 	madeUp := func() bool {
 		return doubtsHost(before) && !doubtsPath(before) && checked == db.VerificationVerified && !verified ||
-			anyProof(proof, func(id string) (bool, error) { return check.AnsweredAnew(ctx, taskID, id) })
+			answeredAnew(ctx, check, taskID, proof)
 	}
 	mayBeReal := func() bool {
 		return doubtsPath(before) && verified ||
 			anyProof(proof, func(id string) (bool, error) { return check.MayBeReal(ctx, taskID, id) })
 	}
 	return doubtsHost(why) && madeUp() || doubtsPath(why) && !mayBeReal()
+}
+
+func answeredAnew(ctx context.Context, check *traffic.DecoyCheck, taskID int64, proof []db.FindingTrafficBinding) bool {
+	return anyProof(proof, func(id string) (bool, error) { return check.AnsweredAnew(ctx, taskID, id) })
 }
 
 func doubtsHost(why string) bool { return strings.Contains(why, traffic.HoneypotReason) }

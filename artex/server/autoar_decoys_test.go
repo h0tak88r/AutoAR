@@ -58,7 +58,7 @@ func decoyTarget(t *testing.T) *httptest.Server {
 			}
 			io.WriteString(w, `{"db":"10.0.0.40","password":"real-value-3"}`)
 			return
-		case p == "/filtered":
+		case p == "/filtered": // the filter says no, and not who it is
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		case p == "/backup/.env":
@@ -369,6 +369,22 @@ func TestAnswersThatDifferAreNotHeld(t *testing.T) {
 	h.noted(f, guessed)
 }
 
+// The filter that hands out the bait answers one odd request with an error. Whether the bait was
+// reported before or after that, it is not confirmed without a word.
+func TestOneErrorOfTheFilterEndsNoDoubt(t *testing.T) {
+	h := newDecoyHunt(t)
+	bait, quote := h.get("/.env"), `,"poe_level":3,"evidence_quotes":["DB_PASSWORD=bait-value-1"]`
+	first, _ := h.report("Database password in /.env", bait)
+	updateReport(t, h.s, first.NodeID, quote)
+	h.browse("/", "/a", "/b", "/c", "/d", "/filtered")
+	last, _ := h.report("Host names in /.env", bait)
+	updateReport(t, h.s, last.NodeID, quote)
+	h.noted(last, guessed)
+	h.over(func() { h.s.huntEnded(strconv.FormatInt(h.task, 10)) })
+	h.noted(first, guessed)
+	h.noted(last, guessed)
+}
+
 // The server stops while the last look of a hunt waits. The next start does it, and looks at no
 // hunt that ended before.
 func TestLastLookSurvivesARestart(t *testing.T) {
@@ -515,6 +531,35 @@ func TestSuspectedHostHoldsNoSteadyAnswer(t *testing.T) {
 	h.s.recheckDecoys(t.Context(), h.task)
 	h.wants(admin, db.VerificationUnverified, db.DecoyDoubt+why)
 	h.noted(late, why)
+}
+
+// A host can make its answers up and show no other sign of it: the request of the proof then gets
+// something else the next time. Real programs do that too, so it holds nothing before ARTEX
+// suspects the host.
+func TestAnswerThatChangesIsNoted(t *testing.T) {
+	h := newDecoyHunt(t)
+	h.madeUpHost()
+	quote := `,"poe_level":3,"evidence_quotes":["made-up-value-3"]`
+	f, _ := h.report("Admin password in /api/admin", h.get("/api/admin"))
+	updateReport(t, h.s, f.NodeID, quote)
+	h.wants(f, db.VerificationVerified, "")
+	orders, _ := h.report("Orders of every customer", h.get("/api/orders"))
+	updateReport(t, h.s, orders.NodeID, `,"poe_level":3,"evidence_quotes":["bob@example.com"]`)
+
+	h.browse("/api/admin", "/api/orders")
+	for range 2 {
+		h.s.recheckDecoys(t.Context(), h.task)
+		h.noted(f, otherAnswer)
+		h.wants(orders, db.VerificationVerified, "")
+	}
+	updateReport(t, h.s, f.NodeID, quote)
+	h.noted(f, otherAnswer)
+
+	h.browse("/", "/about", "/api/backup", "/api/backup")
+	h.s.recheckDecoys(t.Context(), h.task)
+	const why = "suspected_llm_honeypot: the host shows agent_boilerplate,inconsistent_state"
+	h.wants(f, db.VerificationUnverified, db.DecoyDoubt+why)
+	h.noted(orders, why)
 }
 
 func TestProofExchanges(t *testing.T) {

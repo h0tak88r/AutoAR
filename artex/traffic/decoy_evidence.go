@@ -76,7 +76,8 @@ func (t *DecoyCheck) SuspectedDecoys(ctx context.Context, taskID int64, ids []st
 			if err != nil {
 				return nil, err
 			}
-		} else if reason == guessedDecoyReason && scan.truncated {
+		}
+		if reason == guessedDecoyReason && scan.truncated {
 			// What shows that the path is real can lie outside of a cut scan.
 			if reason, err = t.guessInWholeTask(ctx, taskID, id, scan); err != nil {
 				return nil, err

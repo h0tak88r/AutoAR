@@ -158,7 +158,7 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 		// A server that also answers "not found" or "bad request", or that
 		// serves a confirmed route, is part of the application.
 		if confirmed[p] && !blockLikeStatus(rec.Status) || rec.Status > 200 && !blockLikeStatus(rec.Status) {
-			realServers[upstreamSignature(headers[i])] = true
+			realServers[answeredBy(headers[i], p)] = true
 		}
 	}
 	if len(baseline) < guessedMinBaseline || len(routes) < guessedMinRoutes {
@@ -176,14 +176,14 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 	bodies := map[string][][32]byte{}
 	for i, rec := range records {
 		p, hdr := paths[i], headers[i]
-		if rec.Status != http.StatusOK || deceptionStaticAssetPath(p) ||
+		if rec.Status != http.StatusOK || deceptionStaticAssetPath(p) && path.Ext(p) != ".json" ||
 			rec.Method == http.MethodHead || rec.Method == http.MethodOptions || len(strings.TrimSpace(string(rec.RespBody))) == 0 {
 			continue
 		}
 		missing := base.missing(hdr)
 		rawBody := guessedBodyHash(rec, "")
 		body := guessedBodyHash(rec, p)
-		if len(missing)*2 < len(base.fingerprint) || realServers[upstreamSignature(hdr)] || appBodies[rawBody] || appBodies[body] {
+		if len(missing)*2 < len(base.fingerprint) || realServers[answeredBy(hdr, p)] || appBodies[rawBody] || appBodies[body] {
 			real[p] = true
 			continue
 		}
@@ -192,8 +192,7 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 		if otherServer && len(base.fingerprint) >= 2 && len(missing)*3 >= len(base.fingerprint)*2 && !hasOwnIdentity(hdr) {
 			byHeaders[p] = true
 		}
-		// Two copies of a file on disk are no template.
-		if len(rec.RespBody) >= guessedMinSameBody && len(hdr["last-modified"]) == 0 {
+		if len(rec.RespBody) >= guessedMinSameBody {
 			if bodyDirs[body] == nil {
 				bodyDirs[body] = map[string]bool{}
 			}

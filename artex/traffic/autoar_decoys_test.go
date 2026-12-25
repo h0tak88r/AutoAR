@@ -73,9 +73,9 @@ func TestClearedOfDecoy(t *testing.T) {
 	want(alone, false, 0)
 
 	// The filter that hands out the bait answers something else with an error. Its answers have
-	// nothing that tells it from any other server: that ends ARTEX's suspicion and clears nobody.
+	// nothing that tells it from any other server: that clears nobody.
 	recordStatus(t, tr, "/%00", "400 Bad Request", baitHead)
-	want(bait, false, 0)
+	want(bait, false, 1)
 	if ok, err := tr.DecoyCheck().ClearedOfDecoy(context.Background(), 6, file); ok || err == nil {
 		t.Fatalf("another task's exchange: %v %v", ok, err)
 	}
@@ -123,6 +123,39 @@ func TestRealAnswerStaysRealOnABusyHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An answer that names no server speaks for the top folder of its path. One odd request that the
+// filter answers with an error makes its /.env no file of the application, however busy the host is.
+func TestServerWithoutANameSpeaksForItsFolder(t *testing.T) {
+	const unnamed = "Content-Type: application/json\r\n"
+	tr, _ := openTraffic(t)
+	recordShop(t, tr, "")
+	recordStatus(t, tr, "/?q=../../etc/passwd", "400 Bad Request", baitHead)
+	recordStatus(t, tr, "/api/none", "404 Not Found", unnamed)
+	look := func(when string) {
+		t.Helper()
+		users := recordPage(t, tr, "5", "app.test", "/api/users", unnamed, `{"users":[{"id":7,"email":"bob@example.com"}]}`)
+		bait := recordPage(t, tr, "5", "app.test", "/.env", baitHead, "DB_PASSWORD=bait")
+		check := tr.DecoyCheck()
+		got, err := check.SuspectedDecoys(context.Background(), 5, []string{users, bait})
+		if err != nil || len(got) != 1 || got[bait] != guessedDecoyReason {
+			t.Fatalf("%s: %v %v", when, got, err)
+		}
+		if ok, err := check.MayBeReal(context.Background(), 5, bait); err != nil || !ok {
+			t.Fatalf("%s: it may still be the application: %v %v", when, ok, err)
+		}
+	}
+	look("at first")
+	recordNoise(t, tr, 600)
+	recordShop(t, tr, "")
+	recordNoise(t, tr, 600)
+	look("with the pages in the newest thousand")
+	for i := range 250 { // more answers than the original reads of a host
+		recordStatus(t, tr, fmt.Sprintf("/old/%d", i), "302 Found", shopHead+fmt.Sprintf("Location: /new/%d\r\n", i))
+	}
+	recordNoise(t, tr, 1100)
+	look("without them")
 }
 
 // The start page links the path only for a while, between more visits than are read of one page.
@@ -259,6 +292,8 @@ func TestEndOfASessionIsNoInconsistentState(t *testing.T) {
 		{"another answer once the session is over", ask("Cookie: s=1\n", in, in, out, out), false},
 		{"another answer without a session", ask("", in, other), true},
 		{"another one each time", ask("Cookie: s=1\n", in, out, other), true},
+		{"a job goes on", ask("Cookie: s=1\n", `{"status":"queued","position":3,"eta":10}`, `{"status":"running","percent":40}`, `{"status":"done","url":"/files/1","rows":20}`), false},
+		{"a state that stays the same", ask("", `{"status":"ok","user":"admin","password":"x"}`, `{"status":"ok","login":"root","hash":"y"}`), true},
 		{"it succeeds in two ways", ask("", `{"success":true,"id":1,"name":"a"}`, `{"success":true,"rows":1,"next":2,"of":3}`), true},
 	} {
 		if got := inconsistentState(tc.records); got != tc.want {
@@ -309,18 +344,33 @@ func TestObjectsThatChangeAreNotLost(t *testing.T) {
 	}
 }
 
-// The old copy of a site has the same files as the site. That makes neither of them a decoy.
-func TestTwoCopiesOfAFileAreNoDecoy(t *testing.T) {
+// The old copy of a site has the same files as the site, and a trap can hand out one file on many
+// paths. The date of the file does not tell them apart: it is suspected, and it may be real.
+func TestOneFileOnTwoPaths(t *testing.T) {
 	const file = "DB_HOST=10.0.0.40\nDB_USER=shop\nDB_PASSWORD=real-value-2\nMAIL_HOST=10.0.0.41\n"
-	copies := func(headers ...string) map[string]string {
-		h := append([]string{"Server", "Apache/2.4", "Content-Type", "text/plain"}, headers...)
-		return analyzeDeception(append(guessedApp(), guessedRec("/.env", 200, file, h...), guessedRec("/old/.env", 200, file, h...))).Quarantined
+	const own = "Content-Type: text/plain\r\nServer: Apache/2.4\r\n"
+	for headers, real := range map[string]bool{own: false, own + "Last-Modified: Mon, 01 Dec 2025 10:00:00 GMT\r\nETag: \"5f-61\"\r\n": true} {
+		tr, _ := openTraffic(t)
+		recordShop(t, tr, "")
+		recordPage(t, tr, "5", "app.test", "/old/.env", headers, file)
+		id := recordPage(t, tr, "5", "app.test", "/.env", headers, file)
+		if got, err := tr.SuspectedDecoys(context.Background(), 5, []string{id}); err != nil || len(got) != 1 {
+			t.Fatalf("%q: suspected %v %v", headers, got, err)
+		}
+		if got, err := tr.DecoyCheck().MayBeReal(context.Background(), 5, id); err != nil || got != real {
+			t.Fatalf("%q: may be real: %v %v", headers, got, err)
+		}
 	}
-	if got := copies("Last-Modified", "Mon, 01 Dec 2025 10:00:00 GMT", "Etag", `"5f-61"`); len(got) != 0 {
-		t.Fatalf("files on disk are quarantined: %v", got)
-	}
-	if got := copies(); len(got) != 2 {
-		t.Fatalf("one answer to two guesses: %v", got)
+}
+
+// The files that an application loads for its pages are no guesses. One of data can be bait.
+func TestBaitInAJSONFile(t *testing.T) {
+	const keys = `{"aws_access_key_id":"bait","aws_secret_access_key":"bait-value-3"}`
+	for header, want := range map[string]int{"X-Cache": 1, "ETag": 0} {
+		got := analyzeDeception(append(guessedApp(), guessedRec("/config.json", 200, keys, header, "x"), guessedRec("/logo.svg", 200, "<svg/>"))).Quarantined
+		if len(got) != want || want == 1 && got["/config.json"] == "" {
+			t.Errorf("with %s: %v", header, got)
+		}
 	}
 }
 
@@ -382,6 +432,10 @@ func TestMayBeReal(t *testing.T) {
 		{"two queries", true, func(t *testing.T, tr *Traffic) string {
 			graphql(t, tr, `{"query":"{order(id:1001){email}}"}`, `{"data":{"order":{"email":"bob@example.com"}}}`)
 			return graphql(t, tr, `{"query":"{order(id:1002){email}}"}`, `{"data":{"order":{"email":"eve@example.com"}}}`)
+		}},
+		{"a server that refuses what is next to it", true, func(t *testing.T, tr *Traffic) string {
+			recordStatus(t, tr, "/api/users", "403 Forbidden", unnamed)
+			return recordPage(t, tr, "5", "app.test", "/api/actuator/env", unnamed, `{"db":"10.0.0.40","password":"x"}`)
 		}},
 		{"a server without a name that also says no", true, func(t *testing.T, tr *Traffic) string {
 			recordStatus(t, tr, "/api/none", "401 Unauthorized", unnamed)

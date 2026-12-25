@@ -30,9 +30,9 @@ const (
 
 const (
 	// The reason of the label. Such a doubt ends when a person decides about the finding or
-	// reports it.
+	// says that its report is out. A report link alone says neither: the status stays the hunt's.
 	findingReasonExpr = `CASE WHEN COALESCE(t.reason, '') IN ('` + HuntDecoyPending + `', '` + HuntDecoyConfirmed + `')
-		AND (f.bug_status <> '' OR f.status <> 'discovered' OR f.report_ref <> '' OR COALESCE(t.human_verdict, '') <> '' OR COALESCE(c.platform_status, '') <> '')
+		AND (f.bug_status <> '' OR f.status <> 'discovered' OR COALESCE(t.human_verdict, '') <> '' OR COALESCE(c.platform_status, '') <> '')
 		THEN '' ELSE COALESCE(t.reason, '') END`
 
 	reportedStatuses = `'submitted', 'resolved', 'dup', 'wontfix'`

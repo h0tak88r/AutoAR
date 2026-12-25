@@ -148,6 +148,7 @@ func stateWitnesses(records []deceptionRecord) (drifted, lost map[string]bool) {
 		epoch   int
 		keys    map[string]bool
 		changed bool
+		body    []byte
 	}
 	last := map[string]seen{}
 	created := map[string]map[string]string{} // object URL -> credentials -> id
@@ -209,12 +210,12 @@ func stateWitnesses(records []deceptionRecord) (drifted, lost map[string]bool) {
 			key := rec.URL + "\x00" + sortedHead(rec.Facts.RequestHead)
 			prev, ok := last[key]
 			ok = ok && prev.epoch == epoch
-			changed := ok && !similarKeys(prev.keys, keys)
+			changed := ok && !similarKeys(prev.keys, keys) && !wentOn(prev.body, rec.RespBody)
 			// One change of a request with a session can be the end of that session.
 			if changed && (who == "" || prev.changed) {
 				drifted[rec.URL] = true
 			}
-			last[key] = seen{epoch, keys, changed || ok && prev.changed}
+			last[key] = seen{epoch, keys, changed || ok && prev.changed, rec.RespBody}
 		}
 	}
 	// A 404 only counts where reading objects works at all.
