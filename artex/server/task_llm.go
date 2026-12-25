@@ -905,6 +905,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	compactor := agent.NewCompactor(compactRuntime, "task-router")
 	compactor.SetMaxTokens(compactRuntime.maxTokens) // a larger profile cap leaves room for thinking (#1413)
+	compactor.SetWindow(compactRuntime.CompactionWindow)
 	pl.SetCompactor(compactor)
 	// RSI shadow mode: select evidence-backed lessons for this task. Off by
 	// default; shadow logs what would be shown, inject appends the block.
@@ -924,6 +925,21 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	}
 	s.taskAgents[t.ID] = bundle
 	return bundle
+}
+
+// resetTaskFrontierGate clears in-memory planner completeness-gate state for an
+// already cached task planner without constructing a bundle if none exists yet.
+func (s *Server) resetTaskFrontierGate(taskID string) {
+	n, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || n <= 0 {
+		return
+	}
+	s.taskAgentMu.Lock()
+	bundle := s.taskAgents[taskID]
+	s.taskAgentMu.Unlock()
+	if bundle != nil && bundle.pl != nil {
+		bundle.pl.ResetFrontierGate(n)
+	}
 }
 
 func (s *Server) syncTaskLLMState(pt *db.Task) {

@@ -393,15 +393,39 @@ func deceptionNormalizeHintPath(raw string) string {
 	return clean
 }
 
+// redactDeceptionPath masks the path segments that carry a credential. A
+// segment is one when it names one itself, or when the segment before it is a
+// label that announces one: a reset token, an invitation, a magic link and a
+// verification code all sit at /<label>/<value>, and the value is the
+// credential. sanitizeSignalPathSegment applies the same rule to a signal
+// template, so the two paths that leave the package agree on what a credential
+// is; only the label set is shared, because a route hint is a path, not prose.
 func redactDeceptionPath(p string) string {
 	parts := strings.Split(p, "/")
+	prevLabel := ""
 	for i, seg := range parts {
 		if seg == "" {
+			prevLabel = ""
 			continue
 		}
+		// The label keeps announcing a value even when the label itself is
+		// masked: /api/v1/token/<value> masks "token" as a key name and the
+		// value that follows it is the credential.
+		label := normalizeSegmentLabel(seg)
 		if hasSensitiveKeyName(seg) || looksLikeSecretKVSegment(seg) || matchesSecretValue(seg) || looksLikeJWTSegment(seg) {
 			parts[i] = "[redacted]"
+			prevLabel = label
+			continue
 		}
+		if prevLabel != "" && sensitiveParentSegments[prevLabel] && len(seg) >= 6 && !benignSubRouteActions[strings.ToLower(seg)] {
+			// The masked segment keeps announcing a value when its own name is a
+			// label too: /invite/recovery/<value> masks "recovery", and the value
+			// that follows it is still the credential the chain leads to.
+			parts[i] = "[redacted]"
+			prevLabel = label
+			continue
+		}
+		prevLabel = label
 	}
 	return strings.Join(parts, "/")
 }
@@ -442,12 +466,19 @@ type deceptionRecord struct {
 	Status     int
 	RespHeader http.Header
 	RespBody   []byte
+	Facts      honeypotFacts
 }
 
 type deceptionAnalysis struct {
 	Provenance  map[string]RouteProvenance
 	Quarantined map[string]string
 	Signals     []PassiveSignal
+	// Marks has every exchange, with why it proves nothing or "".
+	Marks map[string]string
+	// BaselineHosts records each authority whose scanned records supplied a
+	// guessed-decoy baseline (at least guessedMinBaseline responses across
+	// guessedMinRoutes confirmed routes with a non-empty header fingerprint).
+	BaselineHosts map[string]bool
 }
 
 func harHeadersToHTTP(headers []HARHeader) http.Header {
@@ -494,15 +525,18 @@ func deceptionAddEdge(edges map[string]map[string]bool, parent, child string) {
 }
 
 // analyzeDeception classifies route provenance, detects static front-proxy
-// decoys decoupled from an asset's recurring upstream response headers, and
-// returns task-scoped SUSPECTED_DECOY_TRAP signals plus quarantine markers.
+// decoys decoupled from an asset's recurring upstream response headers and
+// hosts whose answers look generated, and returns task-scoped
+// SUSPECTED_DECOY_TRAP and SUSPECTED_LLM_HONEYPOT signals plus quarantine markers.
 // Provenance, graph edges and baseline state are isolated per (task, asset
 // authority including effective port), so one task or port cannot promote or
 // suppress another's routes.
 func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	res := deceptionAnalysis{
-		Provenance:  map[string]RouteProvenance{},
-		Quarantined: map[string]string{},
+		Provenance:    map[string]RouteProvenance{},
+		Quarantined:   map[string]string{},
+		Marks:         map[string]string{},
+		BaselineHosts: map[string]bool{},
 	}
 	if len(records) == 0 {
 		return res
@@ -518,7 +552,10 @@ func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		prov, quar, sigs := analyzeDeceptionGroup(groups[k])
+		prov, quar, sigs, hasBaseline := analyzeDeceptionGroup(groups[k], res.Marks)
+		if hasBaseline {
+			res.BaselineHosts[deceptionRecordAuthority(groups[k][0])] = true
+		}
 		for p, v := range prov {
 			if prev, ok := res.Provenance[p]; !ok || v == RouteProvenanceActive || prev != RouteProvenanceActive {
 				if v == RouteProvenanceActive || !ok {
@@ -540,11 +577,11 @@ func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	return res
 }
 
-func analyzeDeceptionGroup(records []deceptionRecord) (map[string]RouteProvenance, map[string]string, []PassiveSignal) {
+func analyzeDeceptionGroup(records []deceptionRecord, marks map[string]string) (map[string]RouteProvenance, map[string]string, []PassiveSignal, bool) {
 	prov := map[string]RouteProvenance{}
 	quar := map[string]string{}
 	if len(records) == 0 {
-		return prov, quar, nil
+		return prov, quar, nil, false
 	}
 	active := map[string]bool{}
 	unrendered := map[string]bool{}
@@ -671,49 +708,34 @@ func analyzeDeceptionGroup(records []deceptionRecord) (map[string]RouteProvenanc
 		}
 	}
 
-	baseline := 0
-	hdrCount := map[string]int{}
-	serverVals := map[string]int{}
-	poweredVals := map[string]int{}
+	signals := unrenderedDecoySignals(records, recordPaths, prov, quar, active, edges, hostDisplay)
+	decoys, baseline := guessedDecoys(records, recordPaths, hintsByRecord, localAuthority)
+	signals = append(signals, guessedDecoySignals(records, decoys, baseline, quar, hostDisplay)...)
+	var honeypot *PassiveSignal
+	if sig, ok := llmHoneypotSignal(records, recordPaths, hostDisplay); ok {
+		signals, honeypot = append(signals, sig), &sig
+	}
+	markExchanges(marks, records, recordPaths, decoys, honeypot)
+	return prov, quar, signals, baseline > 0
+}
+
+// unrenderedDecoySignals finds the decoys among the routes that only an
+// unrendered hint named, adds them to quar and reports each chain of them.
+func unrenderedDecoySignals(records []deceptionRecord, recordPaths []string, prov map[string]RouteProvenance, quar map[string]string, active map[string]bool, edges map[string]map[string]bool, hostDisplay string) []PassiveSignal {
+	var headers []map[string][]string
 	for i, rec := range records {
-		cp := recordPaths[i]
-		if rec.Status < 200 || rec.Status >= 400 || prov[cp] == RouteProvenanceUnrendered {
+		if rec.Status < 200 || rec.Status >= 400 || prov[recordPaths[i]] == RouteProvenanceUnrendered {
 			continue
 		}
-		baseline++
-		hdr := loweredHTTPHeaders(rec.RespHeader)
-		for _, name := range decoyFingerprintHeaders {
-			vals := hdr[name]
-			if len(vals) == 0 {
-				continue
-			}
-			hdrCount[name]++
-			switch name {
-			case "server":
-				serverVals[strings.Join(vals, ", ")]++
-			case "x-powered-by":
-				poweredVals[strings.Join(vals, ", ")]++
-			}
-		}
+		headers = append(headers, loweredHTTPHeaders(rec.RespHeader))
 	}
-	if baseline < 5 {
-		return prov, quar, nil
+	if len(headers) < 5 {
+		return nil
 	}
-	threshold := (baseline + 1) / 2
-	if threshold < 2 {
-		threshold = 2
+	base := newDecoyBaseline(headers)
+	if len(base.fingerprint) == 0 {
+		return nil
 	}
-	var fingerprint []string
-	for _, name := range decoyFingerprintHeaders {
-		if hdrCount[name] >= threshold {
-			fingerprint = append(fingerprint, name)
-		}
-	}
-	if len(fingerprint) == 0 {
-		return prov, quar, nil
-	}
-	serverMajor := deceptionMajorityValue(serverVals)
-	poweredMajor := deceptionMajorityValue(poweredVals)
 	decoyPaths := map[string]bool{}
 	missingByPath := map[string][]string{}
 	recordByPath := map[string]deceptionRecord{}
@@ -722,23 +744,8 @@ func analyzeDeceptionGroup(records []deceptionRecord) (map[string]RouteProvenanc
 		if rec.Status != 200 || prov[cp] != RouteProvenanceUnrendered {
 			continue
 		}
-		hdr := loweredHTTPHeaders(rec.RespHeader)
-		var missing []string
-		for _, name := range fingerprint {
-			vals := hdr[name]
-			if len(vals) == 0 {
-				missing = append(missing, name)
-				continue
-			}
-			joined := strings.Join(vals, ", ")
-			if name == "server" && serverMajor != "" && !strings.EqualFold(strings.TrimSpace(joined), strings.TrimSpace(serverMajor)) {
-				missing = append(missing, name)
-			}
-			if name == "x-powered-by" && poweredMajor != "" && !strings.EqualFold(strings.TrimSpace(joined), strings.TrimSpace(poweredMajor)) {
-				missing = append(missing, name)
-			}
-		}
-		if len(missing)*2 < len(fingerprint) {
+		missing := base.missing(loweredHTTPHeaders(rec.RespHeader))
+		if len(missing)*2 < len(base.fingerprint) {
 			continue
 		}
 		decoyPaths[cp] = true
@@ -751,7 +758,7 @@ func analyzeDeceptionGroup(records []deceptionRecord) (map[string]RouteProvenanc
 		quar[cp] = "suspected_decoy_trap: 200 response lost recurring upstream response headers"
 	}
 	if len(decoyPaths) == 0 {
-		return prov, quar, nil
+		return nil
 	}
 	parentOf := map[string]string{}
 	for parent, children := range edges {
@@ -835,7 +842,7 @@ func analyzeDeceptionGroup(records []deceptionRecord) (map[string]RouteProvenanc
 		}
 		detail := fmt.Sprintf(
 			"provenance=unrendered_only routes=%s baseline_responses=%d missing_upstream_headers=%s",
-			strings.Join(displayRoutes, ","), baseline, strings.Join(missing, ","),
+			strings.Join(displayRoutes, ","), base.responses, strings.Join(missing, ","),
 		)
 		signals = append(signals, PassiveSignal{
 			Kind:     "SUSPECTED_DECOY_TRAP",
@@ -867,7 +874,7 @@ func analyzeDeceptionGroup(records []deceptionRecord) (map[string]RouteProvenanc
 		}
 		emitComponent(p)
 	}
-	return prov, quar, signals
+	return signals
 }
 
 func deceptionAuthorityParts(raw string) (host, port string) {

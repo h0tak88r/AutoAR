@@ -79,8 +79,12 @@ func memberMask() func(string) string {
 		if s == "" {
 			return s
 		}
-		return hideHuntValue(writeupTokenField, redactHuntText(accounts.Replace(s)))
+		return memberText(accounts, s)
 	}
+}
+
+func memberText(accounts *strings.Replacer, s string) string {
+	return hideHuntValue(writeupTokenField, redactHuntText(accounts.Replace(s)))
 }
 
 // hideInEvidence hides in evidence of either kind. In JSON every text is taken on its own:

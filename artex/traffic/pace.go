@@ -87,7 +87,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		s.t.rememberFingerprintFlow(f)
 		s.t.rememberFlowTask(f)
 	}
-	if otherUpstream(f) {
+	if otherUpstream(f) || hostOverride(f.Request.Raw()) != "" {
+		// The separate client sends the absolute URL to the leg of the
+		// connection, whose credentials carry a Host of its own (legFor).
 		f.UseSeparateClient = true
 	}
 	if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
@@ -100,8 +102,24 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		pace(f)
 	}
 	if s.t != nil {
+		s.t.holdForTarget(f)
 		s.t.rememberFlowStart(f)
 	}
+}
+
+// holdForTarget waits while the target of the request is in backoff. When the
+// client leaves meanwhile, the proxy sends nothing: it uses the same context for
+// the upstream request. A fingerprint request has a short deadline of its own
+// and is not held.
+func (t *Traffic) holdForTarget(f *mproxy.Flow) {
+	if t.backoff == nil || t.bypassRewritesForFlow(f) {
+		return
+	}
+	ctx := context.Background()
+	if raw := f.Request.Raw(); raw != nil {
+		ctx = raw.Context()
+	}
+	_ = t.backoff.Wait(ctx, egress.HostKey(f.Request.URL))
 }
 
 // otherUpstream reports whether a plain-HTTP request names another host:port

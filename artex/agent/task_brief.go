@@ -11,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -28,6 +29,10 @@ type TaskBrief struct {
 	LedgerTotals          map[string]int          `json:"ledger_totals"` // size of the lists above shown only in part
 	LastFacts             []map[string]any        `json:"last_facts"`
 	LastFindings          []map[string]any        `json:"last_findings"`
+	// ReconCovered lists the path prefixes this task already swept.
+	ReconCovered []traffic.ReconCoverage `json:"recon_covered,omitempty"`
+	// ProjectInvariants are the rules of the project as a whole (projectInvariants).
+	ProjectInvariants []projectInvariant `json:"project_invariants,omitempty"`
 }
 
 const taskBriefRecentCap = 5
@@ -43,6 +48,7 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 		LedgerTotals:          map[string]int{},
 		LastFacts:             []map[string]any{},
 		LastFindings:          []map[string]any{},
+		ReconCovered:          t.reconCovered(ctx),
 	}
 
 	sg := t.statefulGuard
@@ -120,8 +126,9 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 	put("capabilities_held", &brief.CapabilitiesHeld, heldCap)
 	put("capabilities_required", &brief.CapabilitiesRequired, reqCap)
 
+	brief.ProjectInvariants = t.projectInvariants()
 	if facts, err := t.ts.ListByKind(db.KindFact, 100); err == nil {
-		for _, f := range facts {
+		for _, f := range withoutProjectInvariants(facts, brief.ProjectInvariants, nil) {
 			if len(brief.LastFacts) >= taskBriefRecentCap {
 				break
 			}
@@ -171,9 +178,13 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 	// Keep operator goals and guard lease statuses structured; wrap agent/target
 	// summaries inside env so derived content never leaves the data envelope.
+	plainLeases, framedLeases, leaseOK := splitMutationLeaseSummaries(brief.LeaseStatus)
+	if !leaseOK || plainLeases == nil {
+		plainLeases = []map[string]any{}
+	}
 	headerData := map[string]any{
 		"active_goals": brief.ActiveGoals,
-		"lease_status": brief.LeaseStatus,
+		"lease_status": plainLeases,
 	}
 	derivedData := map[string]any{
 		"open_and_running_intents": brief.OpenAndRunningIntents,
@@ -184,13 +195,23 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 		"last_facts":               brief.LastFacts,
 		"last_findings":            brief.LastFindings,
 	}
+	if len(framedLeases) > 0 {
+		derivedData["lease_holder_summaries"] = framedLeases
+	}
 	hb, err1 := json.Marshal(headerData)
+	if len(brief.ReconCovered) > 0 {
+		derivedData["recon_covered"] = brief.ReconCovered
+	}
+	note := ""
+	if len(brief.ProjectInvariants) > 0 {
+		derivedData["project_invariants"], note = brief.ProjectInvariants, projectInvariantsNote
+	}
 	dbBytes, err2 := json.Marshal(derivedData)
 	if err1 != nil || err2 != nil {
 		return ""
 	}
 	return "\n\n[task_brief (live coordination summary — avoid reading peer traces unless debugging)]:\n" +
-		string(hb) + "\n" +
+		string(hb) + "\n" + note +
 		env.wrap("task_brief", string(dbBytes))
 }
 
@@ -270,9 +291,13 @@ func (t *ToolSet) checkActiveLeaseForNewIntent(it intentItem) error {
 			if ls.Stale {
 				continue
 			}
+			summaryNote := ""
+			if summary := quoteHookRefusals(intercept.SanitizeLeaseSummary(ls.HolderIntentSummary)); summary != "" {
+				summaryNote = fmt.Sprintf(" (%q)", summary)
+			}
 			return fmt.Errorf(
-				"host %s has an active mutation lease held by intent #%d (held %ds, last heartbeat %ds ago): pick a read-only direction, wait for intent #%d to finish, or set wait_for_lease: true on add_intent",
-				ls.Host, ls.HolderIntentID, ls.AgeSeconds, ls.LastHeartbeatAgeSeconds, ls.HolderIntentID,
+				"host %s has an active mutation lease held by intent #%d%s (held %ds, last heartbeat %ds ago): pick a read-only direction, wait for intent #%d to finish, or set wait_for_lease: true on add_intent",
+				ls.Host, ls.HolderIntentID, summaryNote, ls.AgeSeconds, ls.LastHeartbeatAgeSeconds, ls.HolderIntentID,
 			)
 		}
 	}

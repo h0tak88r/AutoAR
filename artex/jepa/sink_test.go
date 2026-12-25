@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -438,5 +440,33 @@ func TestOpenArchiveTruncatesIncompleteTail(t *testing.T) {
 	f.Close()
 	if size != int64(len(complete)) {
 		t.Fatalf("complete archive size = %d, want %d", size, len(complete))
+	}
+}
+
+type eofAtEndReaderAt struct{ data []byte }
+
+func (e eofAtEndReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off < 0 || off >= int64(len(e.data)) {
+		return 0, io.EOF
+	}
+	n := copy(p, e.data[off:])
+	if off+int64(n) == int64(len(e.data)) {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestReadAtFullAcceptsEOFOnExactEnd(t *testing.T) {
+	r := eofAtEndReaderAt{data: []byte("abc\n")}
+	var last [1]byte
+	if err := readAtFull(r, last[:], 3); err != nil {
+		t.Fatalf("readAtFull at exact end returned error: %v", err)
+	}
+	if last[0] != '\n' {
+		t.Fatalf("got %q, want newline", last[0])
+	}
+	short := make([]byte, 3)
+	if err := readAtFull(r, short, 2); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF on short read past end, got %v", err)
 	}
 }

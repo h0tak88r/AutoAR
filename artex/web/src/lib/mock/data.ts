@@ -20,6 +20,7 @@ import type {
   FindingAsset,
   HuntProgram,
   HuntProgramDetail,
+  HuntProgramRef,
   HuntTestAccount,
   InterceptApprovalRow,
   InterceptAudit,
@@ -31,6 +32,7 @@ import type {
   MCPServer,
   MCPTool,
   MissingSkill,
+  OwnProgram,
   PromptVar,
   PromptVersion,
   SessionTokenUsage,
@@ -4676,6 +4678,19 @@ export const huntPrograms: HuntProgram[] = [
 
 export function huntProgramDetail(program: HuntProgram): HuntProgramDetail {
   const domain = `${program.handle}.example.com`;
+  const own = ownPrograms.get(program.handle);
+  if (own) {
+    return {
+      ...program,
+      url: own.url,
+      in_scope: lines(own.in_scope),
+      out_of_scope: lines(own.out_of_scope),
+      scope_from: "",
+      scope_read_at: Math.floor(Date.now() / 1000),
+      policy_notes: lines(own.rules),
+      limits: ["Denial of service or load tests."],
+    };
+  }
   const names = ["*", "www", "api", "admin", "app", "auth", "cdn", "docs", "mail", "pay", "shop", "status"];
   return {
     ...program,
@@ -4691,6 +4706,26 @@ export function huntProgramDetail(program: HuntProgram): HuntProgramDetail {
     ],
   };
 }
+
+const lines = (text: string) => text.split("\n").filter((line) => line.trim() !== "");
+
+// addOwnProgram stores a program that was written down in New hunt, for as long as the page is open.
+export function addOwnProgram(program: OwnProgram): HuntProgramRef {
+  const handle = program.name.toLowerCase().replaceAll(/\W+/g, "_");
+  if (huntPrograms.some((known) => known.handle === handle)) {
+    throw new Error(`AutoAR has this program already: ${program.name}. Choose it from the list.`);
+  }
+  huntPrograms.push({
+    platform: "manual",
+    handle,
+    name: program.name,
+    in_scope: lines(program.in_scope).length,
+    paused: false,
+  });
+  ownPrograms.set(handle, program);
+  return { platform: "manual", handle, name: program.name };
+}
+const ownPrograms = new Map<string, OwnProgram>();
 
 export const huntTestAccounts: HuntTestAccount[] = [
   { id: 1, host: "app.acme.example.com", login: "hunter+a", role: "user", note: "attacker" },

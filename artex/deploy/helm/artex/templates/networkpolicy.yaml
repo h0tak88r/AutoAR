@@ -172,6 +172,16 @@ spec:
       from:
         {{- toYaml .Values.networkPolicy.recordingProxyFrom | nindent 8 }}
     {{- end }}
+    {{- if .Values.panel.recordingProxy.enabled }}
+    - ports:
+        - protocol: TCP
+          port: 8788
+      from:
+        - podSelector:
+            matchLabels:
+              artex.managed_by: artex-runner
+              artex.component: egress-proxy
+    {{- end }}
   egress:
     {{- include "artex.dnsEgress" . | nindent 4 }}
     {{- if .Values.postgres.enabled }}
@@ -190,6 +200,16 @@ spec:
       ports:
         - protocol: TCP
           port: 8789
+    {{- if .Values.panel.recordingProxy.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              artex.managed_by: artex-runner
+              artex.component: egress-proxy
+      ports:
+        - protocol: TCP
+          port: 3129
+    {{- end }}
     {{- if .Values.jepa.enabled }}
     - to:
         - podSelector:

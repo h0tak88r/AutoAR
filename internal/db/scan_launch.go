@@ -111,3 +111,14 @@ func RequeueScan(scanID string) (bool, error) {
 	}
 	return true, nil
 }
+
+// QueueScanResume marks a scan that goes on, but has no slot yet, as queued. What
+// it finished stays. A paused scan is not touched: it is still paused after a restart.
+func QueueScanResume(scanID string) error {
+	c, err := scanLaunchDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE scans SET status = 'queued', completed_at = NULL, last_update = ? WHERE scan_id = ? AND LOWER(status) IN ('failed', 'timed_out', 'cancelled', 'stopped')`,
+		time.Now(), scanID)
+}

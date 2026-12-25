@@ -260,3 +260,27 @@ func TestServeWebAssetMissing(t *testing.T) {
 		t.Error("missing asset reported as served")
 	}
 }
+
+func TestGzipAcceptedPrecedenceAndQParams(t *testing.T) {
+	cases := []struct {
+		header string
+		want   bool
+	}{
+		{"*, gzip;q=0", false},
+		{"gzip;q=0, *", false},
+		{"*;q=0, gzip;q=0.5", true},
+		{"gzip;Q=0", false},
+		{"gzip;Q=0.8", true},
+		{"gzip;q=NaN", false},
+		{"gzip;q=Inf", false},
+		{"*", true},
+		{"*;q=0", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/"+testAssetPath, nil)
+		req.Header.Set("Accept-Encoding", tc.header)
+		if got := gzipAccepted(req); got != tc.want {
+			t.Errorf("gzipAccepted(%q) = %v, want %v", tc.header, got, tc.want)
+		}
+	}
+}

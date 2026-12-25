@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -391,6 +392,69 @@ func TestNotifyChannelAPICreateValidation(t *testing.T) {
 	}
 	if r := f.request("DELETE", "/api/notify/channels/99999999", ""); r.Code != 404 {
 		t.Fatalf("deleting a nonexistent channel should return 404, got %d", r.Code)
+	}
+}
+
+var invalidNotifyFilterIDs = []struct {
+	name    string
+	filter  map[string]any
+	wantSub string
+}{
+	{"task ids", map[string]any{"task_ids": []int64{0, -1}}, "task_ids"},
+	{"asset ids", map[string]any{"asset_ids": []int64{0, -3}}, "asset_ids"},
+}
+
+func TestNotifyChannelAPICreateRejectsInvalidFilterIDs(t *testing.T) {
+	f := newNotifyFixture(t)
+	for _, tc := range invalidNotifyFilterIDs {
+		t.Run(tc.name, func(t *testing.T) {
+			name := fmt.Sprintf("invalid filter %s %d", tc.name, time.Now().UnixNano())
+			t.Cleanup(func() { f.pg.Exec(`DELETE FROM notification_channels WHERE name=$1`, name) })
+			raw, _ := json.Marshal(map[string]any{
+				"name": name, "kind": notify.KindDingTalk,
+				"config": map[string]any{"webhook": "https://e.com/h"},
+				"filter": tc.filter,
+			})
+			r := f.request("POST", "/api/notify/channels", string(raw))
+			if r.Code != 400 {
+				t.Errorf("expected 400, got %d: %s", r.Code, r.Body)
+			}
+			if !strings.Contains(r.Body.String(), tc.wantSub) {
+				t.Errorf("error message should mention %q, got %s", tc.wantSub, r.Body)
+			}
+			var count int
+			if err := f.pg.QueryRow(`SELECT count(*) FROM notification_channels WHERE name=$1`, name).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 {
+				t.Errorf("a rejected request must not create a channel, found %d", count)
+			}
+		})
+	}
+}
+
+func TestNotifyChannelAPIUpdateRejectsInvalidFilterIDs(t *testing.T) {
+	f := newNotifyFixture(t)
+	id := f.createChannel(t, map[string]any{
+		"name": "valid filter", "kind": notify.KindDingTalk,
+		"config": map[string]any{"webhook": "https://e.com/h"},
+		"filter": map[string]any{"task_ids": []int64{7}, "asset_ids": []int64{9}},
+	})
+	for _, tc := range invalidNotifyFilterIDs {
+		t.Run(tc.name, func(t *testing.T) {
+			before := f.channel(t, id)
+			raw, _ := json.Marshal(map[string]any{"name": "renamed by " + tc.name, "filter": tc.filter})
+			r := f.request("PATCH", fmt.Sprintf("/api/notify/channels/%d", id), string(raw))
+			if r.Code != 400 {
+				t.Errorf("expected 400, got %d: %s", r.Code, r.Body)
+			}
+			if !strings.Contains(r.Body.String(), tc.wantSub) {
+				t.Errorf("error message should mention %q, got %s", tc.wantSub, r.Body)
+			}
+			if after := f.channel(t, id); !reflect.DeepEqual(before, after) {
+				t.Errorf("a rejected request must not change the channel:\nbefore %+v\nafter  %+v", before, after)
+			}
+		})
 	}
 }
 

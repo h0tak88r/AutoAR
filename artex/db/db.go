@@ -21,8 +21,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -139,15 +141,57 @@ var (
 	testSchemaReady atomic.Bool
 )
 
+// DecoyTrafficChecker reports which recorded exchanges of a task sit on a
+// suspected decoy route or honeypot host, returning a non-empty reason for
+// suspected exchanges and omitting clean ones.
+type DecoyTrafficChecker func(ctx context.Context, taskID int64, trafficIDs []string) (map[string]string, error)
+
 // DB wraps the shared *sql.DB. PG handles its own connection pool + concurrency
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
 type DB struct {
 	*sql.DB
-	hidden *Hidden // what the searches of a member must not find; see ForMember
+	hidden       *Hidden // what the searches of a member must not find; see ForMember
+	decoyChecker atomic.Pointer[DecoyTrafficChecker]
+}
+
+// SetDecoyTrafficChecker registers the traffic-backed decoy checker used when
+// goal revalidation checks whether remaining bound proofs on a finding are all
+// suspected decoys. Passing nil clears it.
+func (d *DB) SetDecoyTrafficChecker(fn DecoyTrafficChecker) {
+	if d == nil {
+		return
+	}
+	if fn == nil {
+		d.decoyChecker.Store(nil)
+		return
+	}
+	d.decoyChecker.Store(&fn)
+}
+
+func (d *DB) decoyTrafficChecker() DecoyTrafficChecker {
+	if d == nil {
+		return nil
+	}
+	if p := d.decoyChecker.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // ensureDatabase connects to the postgres system database and creates the target
 // database if it does not exist. dsn must be a postgres:// URL.
+//
+// Automatic creation is optional: a target database that already exists is
+// usable whether or not this succeeds, so a failure to reach the maintenance
+// database is returned as a diagnostic rather than as a startup error. A
+// deadline on that route does not establish that the target is unusable --
+// PostgreSQL selects the database by name, so the same server can answer for
+// one and not the other -- and the caller continues to the target either way.
+// The diagnostic explains a target ping that then fails, where "database does
+// not exist" would otherwise read as a provisioning problem.
+//
+// Only a failure after the maintenance connection succeeded is fatal, because
+// that is a real provisioning error with no target-side equivalent.
 func ensureDatabase(dsn string) error {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -165,8 +209,8 @@ func ensureDatabase(dsn string) error {
 		return nil // best-effort; let Open surface the real error
 	}
 	defer admin.Close()
-	if err := admin.Ping(); err != nil {
-		return nil
+	if pingErr := admin.Ping(); pingErr != nil {
+		return maintenanceCreateFailure(dbName, pingErr)
 	}
 	var exists bool
 	_ = admin.QueryRow(`SELECT true FROM pg_database WHERE datname=$1`, dbName).Scan(&exists)
@@ -178,12 +222,378 @@ func ensureDatabase(dsn string) error {
 	return nil
 }
 
+// maintenanceCreateFailure describes a failed maintenance ping. Creation is
+// best-effort, so an ordinary failure is reported only through Open's own
+// error; when the ping hit the startup deadline, the target database was never
+// created, and the caller keeps this text so a missing database is not mistaken
+// for a provisioning fault.
+func maintenanceCreateFailure(dbName string, pingErr error) error {
+	if errors.Is(pingErr, context.DeadlineExceeded) {
+		return fmt.Errorf("connect to the postgres maintenance database to create %q: %w", dbName, pingErr)
+	}
+	return nil
+}
+
+// targetPingError reports a failed target ping, naming the provisioning
+// diagnostic when there is one: the operator then learns that the maintenance
+// route timed out, instead of reading "database does not exist" as the cause.
+func targetPingError(dsn string, pingErr, provisioningErr error) error {
+	err := fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), redactDriverError(pingErr))
+	if provisioningErr == nil {
+		return err
+	}
+	return fmt.Errorf("%w (automatic database creation did not complete: %v)", err, provisioningErr)
+}
+
 // createDatabaseSQL builds the CREATE DATABASE statement for a DSN-supplied
 // database name. pgx.Identifier quotes it and doubles any embedded quote, so
 // the name cannot close the identifier, and names PostgreSQL accepts but a
 // restrictive allowlist would reject (hyphens, dots, non-ASCII) keep working.
 func createDatabaseSQL(name string) string {
 	return "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
+}
+
+// DefaultStartupConnectTimeout bounds each connection attempt made while
+// starting, so an unreachable database is reported as an error instead of
+// leaving the process waiting on a TCP connect that never completes (a stale
+// Docker bridge endpoint after an unclean Windows/WSL shutdown is the reported
+// case, #1874). The bound reaches pgx through the DSN's connect_timeout, which
+// pgx re-reads for every connection it opens: it also applies to later pool
+// growth, not just startup. Tightening it to startup-only would need
+// per-connection handling outside the DSN; the pool keeps database/sql's
+// normal behaviour otherwise and no per-query deadline is imposed.
+const DefaultStartupConnectTimeout = 15 * time.Second
+
+// startupConnectTimeoutEnv overrides DefaultStartupConnectTimeout. A Go
+// duration ("30s", "2m") or a number of seconds is accepted; an invalid,
+// non-positive, or over-maxStartupConnectTimeout value keeps the default.
+const startupConnectTimeoutEnv = "ARTEX_PG_CONNECT_TIMEOUT"
+
+// maxStartupConnectTimeout caps the configured bound. A bound this large
+// protects nothing (the point is to fail fast on an unreachable host), and it
+// keeps every accepted value far from the int64 nanosecond overflow of
+// time.Duration.
+const maxStartupConnectTimeout = 24 * time.Hour
+
+// StartupConnectTimeout returns the bound applied to each connection attempt
+// made while starting. The result is always in (0, maxStartupConnectTimeout]:
+// a value that does not parse, is non-positive, or would overflow (a huge
+// number of seconds multiplying past math.MaxInt64) keeps the default rather
+// than turning into a negative duration.
+func StartupConnectTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(startupConnectTimeoutEnv))
+	if raw == "" {
+		return DefaultStartupConnectTimeout
+	}
+	if d, err := time.ParseDuration(raw); err == nil {
+		if d <= 0 || d > maxStartupConnectTimeout {
+			return DefaultStartupConnectTimeout
+		}
+		return d
+	}
+	if secs, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		// Check before multiplying: secs*int64(time.Second) wraps silently.
+		if secs <= 0 || secs > int64(maxStartupConnectTimeout/time.Second) {
+			return DefaultStartupConnectTimeout
+		}
+		return time.Duration(secs) * time.Second
+	}
+	return DefaultStartupConnectTimeout
+}
+
+// connectTimeoutSeconds renders timeout as the driver's whole-second
+// connect_timeout. It rounds up so a sub-second bound is never turned into 0
+// (which the driver reads as "no timeout"). It returns 0 for a timeout with no
+// usable second value, including one whose rounding would overflow.
+func connectTimeoutSeconds(timeout time.Duration) int64 {
+	if timeout <= 0 {
+		return 0
+	}
+	secs := int64(timeout / time.Second)
+	if timeout%time.Second != 0 {
+		// Round up without adding a second first: timeout+time.Second can
+		// overflow for a timeout near the time.Duration maximum.
+		if secs == math.MaxInt64/int64(time.Second) {
+			return 0
+		}
+		secs++
+	}
+	return secs
+}
+
+// hasConnectTimeout reports whether a URL query already names
+// connect_timeout. It splits on '&' only, as pgconn's URL query parser does
+// (a ';' is ordinary data inside a URL query value, unlike in keyword/value
+// form), and compares the percent-decoded key after trimming the ASCII spaces
+// uriDecode skips.
+func hasConnectTimeout(rawQuery string) bool {
+	for rawQuery != "" {
+		var pair string
+		pair, rawQuery, _ = strings.Cut(rawQuery, "&")
+		key, _, _ := strings.Cut(pair, "=")
+		if k, err := url.QueryUnescape(key); err == nil {
+			key = k
+		}
+		if strings.Trim(key, " ") == "connect_timeout" {
+			return true
+		}
+	}
+	return false
+}
+
+// pgxQueryStart returns the offset of the '?' that starts the URL query, or -1.
+// It mirrors pgconn's parseURLSettings instead of net/url: pgx does not treat
+// '#' as a fragment (it is data everywhere), '#' and '?' are literal inside
+// userinfo, and the host list is comma separated with ':' ports. Verified
+// against pgx.ParseConfig: for postgres://u:a#b@h/db and postgres://u:a?b@h/db
+// the password is a#b and a?b; for .../db?application_name=a#b the application
+// name is a#b; for ...?x=1& (a trailing separator is accepted) the query is
+// x=1; for ?password=a;b&sslmode=disable the password is a;b; the multi-host
+// form parts as host h1, port 5432.
+func pgxQueryStart(dsn string) int {
+	p := dsn
+	for _, prefix := range []string{"postgres://", "postgresql://"} {
+		if strings.HasPrefix(p, prefix) {
+			p = p[len(prefix):]
+			break
+		}
+	}
+	// Userinfo runs to the first '@' that precedes any '/' (the same lookahead
+	// pgx uses), so a '?' or '#' inside it is data.
+	if i := strings.IndexAny(p, "@/"); i >= 0 && p[i] == '@' {
+		p = p[i+1:]
+	}
+	// Walk the comma-separated host list, skipping ':' ports and '[...]' IPv6
+	// hosts, until the path, the query, or the end.
+	for {
+		if strings.HasPrefix(p, "[") {
+			end := strings.IndexByte(p, ']')
+			if end < 0 {
+				return -1
+			}
+			p = p[end+1:]
+			if strings.HasPrefix(p, ":") {
+				p = p[1:]
+				i := strings.IndexAny(p, "/?,")
+				if i < 0 {
+					return -1
+				}
+				p = p[i:]
+			}
+		} else {
+			i := strings.IndexAny(p, ":/?,")
+			if i < 0 {
+				return -1
+			}
+			p = p[i:]
+			if strings.HasPrefix(p, ":") {
+				p = p[1:]
+				j := strings.IndexAny(p, "/?,")
+				if j < 0 {
+					return -1
+				}
+				p = p[j:]
+			}
+		}
+		if strings.HasPrefix(p, ",") {
+			p = p[1:]
+			continue
+		}
+		break
+	}
+	if strings.HasPrefix(p, "/") {
+		p = p[1:]
+	}
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		return len(dsn) - len(p) + i
+	}
+	return -1
+}
+
+// withConnectTimeout appends connect_timeout to a DSN when the driver has no
+// connect timeout of its own, so the driver bounds each connect. Both DSN forms
+// the driver accepts are covered: a postgres:// URL and a PostgreSQL
+// keyword/value string (host=... port=... dbname=...), which an operator may
+// well use for a local or Unix-socket setup -- and which previously kept
+// ConnectTimeout at 0, leaving startup unbounded (the very hang #1874 fixes).
+//
+// The driver's parser is the source of truth. pgx.ParseConfig decides whether a
+// timeout is already in effect -- from an explicit connect_timeout, from
+// PGCONNECT_TIMEOUT, or from a service file named by service= -- and such a DSN
+// is returned unchanged; a DSN pgx rejects is returned unchanged too, so Open
+// reports the operator's own parse error. Only a timeout-less DSN is touched.
+//
+// URL form: the parameter is appended to the query located by pgxQueryStart,
+// and the rest of the string stays byte for byte, because a decode-and-re-encode
+// would reorder parameters (pgx is order-sensitive: sslmode=disable&ssl=true
+// would become ssl=true&sslmode=disable and enable TLS), rewrite escapes
+// (password=p%20w -> p+w), and drop ';' values. A trailing '&' is joined instead
+// of doubled, since pgx rejects the empty pair.
+//
+// Keyword/value form: ' ' is the pair separator, so the bound is added as one
+// more space-separated pair -- but at the start, not the end. Appending would
+// let the new pair join the last value whenever that value runs to the end of
+// the string: pgconn's parseKeywordValueSettings stops an unquoted value at a
+// space unless a backslash escapes it, so "password=abc\" + " connect_timeout=N"
+// parses as password "abc connect_timeout=N" (verified against pgx.ParseConfig),
+// and a terminal empty assignment such as "password=" swallows the pair the
+// same way, since the parser trims the whitespace after '=' and then reads the
+// next token as the value. Prepending leaves the original bytes and their parsed
+// boundaries untouched -- pgx accepts pairs in any order and trims leading
+// whitespace -- so the identity is preserved and the bound still applies.
+//
+// Policy for a timeout that is already in effect: any source that names
+// connect_timeout wins, including an explicit zero, which the driver reads as
+// "no timeout" rather than as absence. That covers the key in the DSN (any
+// position, keyed by name so a zero is not mistaken for absence), PGCONNECT_TIMEOUT
+// in the environment (any value, including 0), and a service file that supplies
+// a positive timeout. One corner is not distinguished: a service file that sets
+// connect_timeout=0 while the DSN names none gets the default bound, because the
+// driver reports a service-supplied zero exactly like an absent setting; such an
+// operator can set the key in the DSN or in PGCONNECT_TIMEOUT, both of which are
+// honoured as written.
+func withConnectTimeout(dsn string, timeout time.Duration) string {
+	secs := connectTimeoutSeconds(timeout)
+	if secs <= 0 {
+		return dsn
+	}
+	isURL := strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
+	if !isURL && dsn == "" {
+		// An empty DSN is "take everything from the environment"; it is not a
+		// key/value string, and there is nothing to prepend a pair to.
+		return dsn
+	}
+	param := "connect_timeout=" + strconv.FormatInt(secs, 10)
+	if !isURL {
+		// Key/value: the string's own key is checked by name, because the
+		// driver reports an explicit zero and an absent key identically.
+		if kvNamesConnectTimeout(dsn) || envNamesConnectTimeout() {
+			return dsn
+		}
+		// A positive timeout from a service file is visible in the parse. A
+		// string pgx rejects is left for Open to report.
+		if cfg, err := pgx.ParseConfig(dsn); err != nil || cfg.ConnectTimeout != 0 {
+			return dsn
+		}
+		return param + " " + dsn
+	}
+	if envNamesConnectTimeout() {
+		return dsn
+	}
+	at := pgxQueryStart(dsn)
+	rawQuery := ""
+	if at >= 0 {
+		rawQuery = dsn[at+1:]
+	}
+	if hasConnectTimeout(rawQuery) {
+		return dsn
+	}
+	// An existing bound from a service file wins; parsing
+	// also rejects a malformed DSN, which is left for Open to report.
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil || cfg.ConnectTimeout != 0 {
+		return dsn
+	}
+	if at < 0 {
+		return dsn + "?" + param
+	}
+	if rawQuery == "" || strings.HasSuffix(rawQuery, "&") {
+		return dsn + param
+	}
+	return dsn + "&" + param
+}
+
+// envNamesConnectTimeout reports whether PGCONNECT_TIMEOUT supplies a value,
+// including "0": the driver reads a zero there as "no timeout", which is a
+// choice to preserve rather than a missing bound to fill in. pgx ignores an
+// empty PGCONNECT_TIMEOUT, so an empty value counts as absent.
+func envNamesConnectTimeout() bool {
+	return os.Getenv("PGCONNECT_TIMEOUT") != ""
+}
+
+// kvNamesConnectTimeout reports whether a keyword/value DSN carries a
+// connect_timeout key in any position. pgx reports an explicit zero exactly as
+// it reports an absent key, so the string is scanned by name -- following
+// pgconn's token rules (a value runs to unescaped whitespace, or to the closing
+// quote of a quoted value) -- and the result is accepted only if the driver
+// agrees the string parses, so a malformed string is still left to Open.
+func kvNamesConnectTimeout(dsn string) bool {
+	named := false
+	s := dsn
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, kvSpace)
+		eq := strings.IndexByte(s, '=')
+		if eq < 0 {
+			break // malformed; pgx will report it
+		}
+		key := strings.Trim(s[:eq], kvSpace)
+		s = strings.TrimLeft(s[eq+1:], kvSpace)
+		switch {
+		case strings.HasPrefix(s, "'"):
+			// Quoted value: skip to the closing quote, honouring backslash
+			// escapes, then let the next loop trim what follows.
+			i := 1
+			for ; i < len(s); i++ {
+				if s[i] == '\\' {
+					i++
+					continue
+				}
+				if s[i] == '\'' {
+					break
+				}
+			}
+			if i >= len(s) {
+				return false // unterminated; malformed
+			}
+			s = s[i+1:]
+		default:
+			// Unquoted value: runs to unescaped whitespace, so a backslash at
+			// the end of the string keeps it part of the value (pgconn drops
+			// it and ends the value there).
+			i := 0
+			for ; i < len(s); i++ {
+				if strings.IndexByte(kvSpace, s[i]) >= 0 {
+					break
+				}
+				if s[i] == '\\' {
+					i++
+					if i == len(s) {
+						break
+					}
+				}
+			}
+			if i > len(s) {
+				i = len(s)
+			}
+			s = s[i:]
+		}
+		if key == "connect_timeout" {
+			named = true
+		}
+	}
+	if !named {
+		return false
+	}
+	_, err := pgx.ParseConfig(dsn)
+	return err == nil
+}
+
+// kvSpace is the whitespace pgconn's keyword/value parser treats as a
+// separator or as trivia.
+const kvSpace = " \t\n\r\v\f"
+
+// redactDriverError is config.Redact applied to a driver error's text. pgx
+// masks recognizable passwords on a best-effort basis, but a malformed DSN can
+// be ambiguous and the error text can echo the connection string (or a bad
+// value that sits next to a password suffix), so the text is masked again
+// before it is wrapped and logged. The sentinel errors callers match on
+// (context.Canceled, driver.ErrBadConn, ...) are not preserved: this is for
+// the reported text of an open failure.
+func redactDriverError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(config.Redact(err.Error()))
 }
 
 // Open connects, applies the schema (idempotent) and the embedded versioned
@@ -195,10 +605,15 @@ func Open(dsn string) (*DB, error) {
 // openWithMigrations is Open with the migration set as a parameter, so tests
 // can pass an fstest.MapFS.
 func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
-	if err := ensureDatabase(dsn); err != nil {
-		return nil, err
-	}
-	sqlDB, err := sql.Open("pgx", dsn)
+	// dsn itself stays the configured identity: the suffixedTestDSN checks
+	// below compare it, and error/redaction paths report what the operator
+	// configured. Only the connection string handed to pgx carries the bound.
+	startupDSN := withConnectTimeout(dsn, StartupConnectTimeout())
+	// Provisioning is optional: a diagnostic from it is kept, but only reported
+	// if the target itself cannot be opened, so an already provisioned database
+	// still starts when the maintenance route is slow.
+	provisioningErr := ensureDatabase(startupDSN)
+	sqlDB, err := sql.Open("pgx", startupDSN)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +632,7 @@ func openWithMigrations(dsn string, migrations fs.FS) (*DB, error) {
 	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
 	if err := sqlDB.Ping(); err != nil {
 		sqlDB.Close()
-		return nil, fmt.Errorf("ping postgres (%s): %w", config.Redact(dsn), err)
+		return nil, targetPingError(dsn, err, provisioningErr)
 	}
 	d := &DB{DB: sqlDB}
 	if dsn == suffixedTestDSN && testSchemaReady.Load() {
@@ -448,15 +863,45 @@ ON CONFLICT DO NOTHING`, r.kind, r.pattern, r.note); err != nil {
 // builtinSkillVisibility maps a shipped skill's directory name → the built-in
 // agent keys that should see it by default. The skill FILES themselves live on the
 // filesystem (SkillDir, loaded by norma at runtime); DB only carries this visibility
-// binding. Skills omitted here (e.g. playwright-cli, scopesentry) ship invisible by
-// default — the user turns them on per-agent when needed. scopesentry additionally
-// declares `mcps: ScopeSentry`, which only takes effect once it's made visible and
-// that MCP is enabled/configured.
+// binding. Skills omitted here (playwright-cli, scopesentry) ship invisible by
+// default — the user turns them on per-agent when needed. Both gate on
+// infrastructure that is off until the operator opts in: playwright-cli's
+// `browser` MCP is seeded disabled (migrateStockBrowserMCP/syncBrowserMCPProxy),
+// and scopesentry declares `mcps: ScopeSentry`, which needs an external
+// ScopeSentry deployment + API key configured by hand (its own SKILL.md §1)
+// before the MCP is even enabled — showing the skill earlier would just be
+// dead-end noise for installs that haven't set either up.
+//
+// Every other shipped skill defaults to {"pentest", "worker"}: those are the
+// two agent keys that actually execute recon/exploitation/analysis work
+// (pentest solo, worker per-intent); this mirrors the pattern api-recon /
+// android-surface / android-device already established. finding-evidence is
+// the one exception that reaches beyond those two — see its own comment below.
 var builtinSkillVisibility = map[string][]string{
 	"api-recon":       {"pentest", "worker"},
 	"android-surface": {"pentest", "worker"},
 	"android-device":  {"pentest", "worker"},
 	"greybox-source":  {"pentest", "worker"},
+	"ai-app-security": {"pentest", "worker"},
+	"api-security":    {"pentest", "worker"},
+	"bbot-recon":      {"pentest", "worker"},
+	"codeaudit":       {"pentest", "worker"},
+	"edr-bypass-re":   {"pentest", "worker"},
+	// finding-evidence also goes to planner and mainagent: planner is the one
+	// that judges whether a goal is already covered before adding more intents,
+	// and mainagent is the human-machine interface that reports progress/findings
+	// to the operator — both need the facts-vs-findings/prove_goal discipline this
+	// skill documents, not just the worker that produces the evidence.
+	"finding-evidence":        {"pentest", "worker", "planner", "mainagent"},
+	"ad-network-audit":        {"pentest", "worker"},
+	"binary-security-review":  {"pentest", "worker"},
+	"cloud-k8s-audit":         {"pentest", "worker"},
+	"ghidra":                  {"pentest", "worker"},
+	"gsc-sast":                {"pentest", "worker"},
+	"nuclei-scan":             {"pentest", "worker"},
+	"patch-diff":              {"pentest", "worker"},
+	"rea":                     {"pentest", "worker"},
+	"third-party-code-review": {"pentest", "worker"},
 }
 
 // seedBuiltinSkillVisibility binds the shipped built-in skills to their default

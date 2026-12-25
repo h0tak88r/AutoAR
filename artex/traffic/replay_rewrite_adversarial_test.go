@@ -109,6 +109,11 @@ func TestAdversarialReplayNonceRegistrySingleUse(t *testing.T) {
 	if got, present := takeReplayNonce(h3); !present || got != "" || len(h3) != 0 {
 		t.Fatalf("empty values = (%q, %v, %d), want (\"\", true, 0)", got, present, len(h3))
 	}
+
+	h4 := http.Header{strings.ReplaceAll(replayNonceHeader, "-", "_"): {n}}
+	if got, present := takeReplayNonce(h4); !present || got != n || len(h4) != 0 {
+		t.Fatalf("underscores = (%q, %v, %d), want (%q, true, 0)", got, present, len(h4), n)
+	}
 }
 
 // A caller-supplied nonce header is dropped in both modes and never wins over

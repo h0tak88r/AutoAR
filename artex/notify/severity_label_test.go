@@ -55,10 +55,9 @@ func TestTitleWithoutSeverityHasNoEmptyBrackets(t *testing.T) {
 
 		esc := markdownText(name, 0)
 		lines := map[string][2]string{
-			"slack digest":    {slackBatchLine(it, 1, lim), "1. " + c.wantPrefix + name},
-			"telegram digest": {telegramBatchLine(it, 1, lim), "1. " + c.wantPrefix + name},
-			"feishu single":   {strings.SplitN(feishuItemLines(it, lim), "\n", 2)[0], "**" + c.wantPrefix + esc + "**"},
-			"feishu digest":   {feishuBatchLine(it, 1, lim), "**1. " + c.wantPrefix + esc + "**"},
+			"digest":        {digestLine(it, 1, lim), "1. " + c.wantPrefix + name},
+			"feishu single": {strings.SplitN(feishuItemLines(it, lim), "\n", 2)[0], "**" + c.wantPrefix + esc + "**"},
+			"feishu digest": {feishuBatchLine(it, 1, lim), "**1. " + c.wantPrefix + esc + "**"},
 		}
 		var b strings.Builder
 		writeItem(&b, it, "1. ", false, lim)

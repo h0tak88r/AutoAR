@@ -58,7 +58,9 @@ vulnerability until proven.
     `provenance_activity_id` matching recorded activity in this task; `target_response` insufficient;
     `operator_input` must quote recorded operator message verbatim; **fail closed**.
   - **Finding:** not triage-excluded; **`db.VerifyFindingProofForNode`** requires **≥1
-    server-verified bound `traffic_ref` matching the finding's asset host** (`Traffic.ExchangeExists`);
+    server-verified bound `traffic_ref` matching the finding's asset host** (`Traffic.ExchangeExists`)
+    in a proof-bearing role (`proof`, `verification` or `supporting`); a `baseline`
+    control exchange alone never proves a finding;
     `asset_ids` required; recomputed from current bindings; error **fail closed**. Unbound finding
     stays recorded but cannot prove a goal. Non-HTTP goals via verified `tool_output` fact with
     recorded `tool_result`, or `operator_input`, not `target_response`.

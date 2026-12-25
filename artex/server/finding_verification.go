@@ -147,18 +147,21 @@ func readBoundResponse(store *evidence.Store, snap db.TrafficEvidenceSnapshot) (
 // assessFindingVerification computes the verification state of a finding from
 // its bound traffic and the quotes the agent supplied. poe is the declared POE
 // level (0 when absent). It never returns "verified" unless every rule passes.
-func (s *Server) assessFindingVerification(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string) {
+// hasVersion is true when bound traffic was read, in which case assessedVersion
+// is the finding evidence_version that was actually assessed.
+func (s *Server) assessFindingVerification(ctx context.Context, findingID int64, poe int, quotes []string) (status, note string, assessedVersion int64, hasVersion bool) {
 	finding, err := s.m.pg.GetFinding(findingID)
 	if err != nil {
-		return db.VerificationNotAssessed, "finding read error: " + err.Error()
+		return db.VerificationNotAssessed, "finding read error: " + err.Error(), 0, false
 	}
 	if finding == nil {
-		return db.VerificationNotAssessed, "finding not found"
+		return db.VerificationNotAssessed, "finding not found", 0, false
 	}
 	tr, err := s.m.pg.GetFindingTraffic(ctx, findingID)
 	if err != nil {
-		return db.VerificationNotAssessed, "binding read error: " + err.Error()
+		return db.VerificationNotAssessed, "binding read error: " + err.Error(), 0, false
 	}
+	v := tr.Version
 	var proofs []db.FindingTrafficBinding
 	for _, b := range tr.Bindings {
 		if b.Role == "proof" || b.Role == "verification" {
@@ -166,20 +169,20 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 	}
 	if len(proofs) == 0 {
-		return db.VerificationUnverified, "no proof traffic bound"
+		return db.VerificationUnverified, "no proof traffic bound", v, true
 	}
 	if db.IsCORSFinding(finding.VulnClass) {
 		for _, proof := range proofs {
 			if err := db.ValidateCORSProofHeads(proof.Snapshot.ReqHead, proof.Snapshot.RespHead); err != nil {
-				return db.VerificationUnverified, "CORS proof validation failed: " + err.Error()
+				return db.VerificationUnverified, "CORS proof validation failed: " + err.Error(), v, true
 			}
 		}
 	}
 	if poe < verificationMinPOE {
-		return db.VerificationUnverified, fmt.Sprintf("POE L%d below L3", poe)
+		return db.VerificationUnverified, fmt.Sprintf("POE L%d below L3", poe), v, true
 	}
 	if len(quotes) == 0 {
-		return db.VerificationUnverified, "no evidence quotes provided"
+		return db.VerificationUnverified, "no evidence quotes provided", v, true
 	}
 	var checked []string
 	for _, q := range quotes {
@@ -188,24 +191,25 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 	}
 	if len(checked) == 0 {
-		return db.VerificationUnverified, "evidence quote too short"
+		return db.VerificationUnverified, "evidence quote too short", v, true
 	}
 	store := s.evidenceStore()
 	bodies := make([]boundBody, 0, len(proofs))
 	for _, b := range proofs {
 		if err := validateVerificationBinding(b); err != nil {
-			return db.VerificationNotAssessed, "evidence provenance invalid: " + err.Error()
+			return db.VerificationNotAssessed, "evidence provenance invalid: " + err.Error(), v, true
 		}
 		bb, err := readBoundResponse(store, b.Snapshot)
 		if err != nil {
 			// Fail closed: an unreadable body is never an "unverified" verdict.
-			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error()
+			return db.VerificationNotAssessed, "evidence body unreadable: " + err.Error(), v, true
 		}
 		cl := classifyBoundBody(b.Snapshot, bb)
 		bb.claimOnly, bb.outputs, bb.restrictOutput = cl.note, cl.outputs, cl.restrictOutput
 		bodies = append(bodies, bb)
 	}
-	return assessBoundQuotes(checked, bodies)
+	st, nt := assessBoundQuotes(checked, bodies)
+	return st, nt, v, true
 }
 
 // validateVerificationBinding accepts only an immutable traffic snapshot whose

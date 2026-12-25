@@ -236,6 +236,60 @@ func TestQueuedSweepRestartsInTheQueue(t *testing.T) {
 	}
 }
 
+// A scan that a restart cut off, and that finds every slot taken, is queued until it goes
+// on. Its row said failed: a second restart lost it.
+func TestCutOffScanWaitsInTheQueue(t *testing.T) {
+	withTestDB(t)
+	t.Setenv("AUTOAR_RESULTS_DIR", t.TempDir())
+	freeOne := fillScanSlots(t)
+	now := time.Now()
+	rec := &db.ScanRecord{ScanID: "cut-off", ScanType: "nuclei", Target: "global-subdomains", Status: "running", StartedAt: now.Add(-time.Hour), LastUpdate: now,
+		Command: "inprocess:nuclei target=global-subdomains template=cves"}
+	if err := db.CreateScan(rec); err != nil {
+		t.Fatal(err)
+	}
+	saveSweepCheckpoint("cut-off", sweepCheckpoint{Total: 10})
+	ran := make(chan struct{}, 1)
+	saved := resumeFuncFor
+	t.Cleanup(func() { resumeFuncFor = saved })
+	resumeFuncFor = func(r *db.ScanRecord) (func() error, string) {
+		if fn, why := saved(r); fn == nil {
+			return nil, why
+		}
+		return func() error { ran <- struct{}{}; return nil }, ""
+	}
+
+	if resumed, _, failed := simulateRestart(t); len(resumed) != 1 || len(failed) != 0 {
+		t.Fatalf("resumed %v failed %v", resumed, failed)
+	}
+	waitFor(t, "queued", func() bool { return scanStatus("cut-off") == db.ScanStatusQueued && scanQueued("cut-off") })
+	waitFor(t, "its launch", func() bool {
+		spec, err := db.GetScanLaunchSpec("cut-off")
+		return err == nil && spec != nil && spec.Kind == scanLaunchKindSweep
+	})
+
+	// The next restart finds it queued, and it still goes on where it stopped.
+	got, err := db.GetScan("cut-off")
+	if err != nil || got.CompletedAt != nil {
+		t.Fatalf("row: %+v %v", got, err)
+	}
+	if fn, why := interruptedScanResume(got); fn == nil {
+		t.Errorf("a queued scan with a checkpoint: %s", why)
+	}
+	got.ScanID, got.ScanType, got.CompletedPhases = "phases", "domain_run", []string{"Subdomain enumeration"}
+	if fn, why := interruptedScanResume(got); fn == nil {
+		t.Errorf("a queued scan with finished phases: %s", why)
+	}
+
+	freeOne()
+	select {
+	case <-ran:
+	case <-time.After(20 * time.Second):
+		t.Fatal("it never went on")
+	}
+	waitFor(t, "completes", func() bool { return scanStatus("cut-off") == "completed" })
+}
+
 func TestMCPNucleiTypeRouting(t *testing.T) {
 	withTestDB(t)
 	// No template + a target is nuclei_target (its handler rejects this mode,

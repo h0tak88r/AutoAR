@@ -353,3 +353,34 @@ func TestParseSSECapsPayload(t *testing.T) {
 		t.Fatal("oversize SSE payload must fail")
 	}
 }
+
+func TestStreamableClientSSEContentType(t *testing.T) {
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req rpcRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Content-Type", "Text/Event-Stream; charset=utf-8")
+			fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"id\":%d,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"serverInfo\":{\"name\":\"t\",\"version\":\"0\"}}}\n\n", req.ID)
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/call":
+			w.Header().Set("Content-Type", "text/event-stream-other")
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"content":[{"type":"text","text":"json-ok"}]}}`, req.ID)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := New(ctx, "t", srv.URL, nil, false, 0)
+	if err != nil {
+		t.Fatalf("connect with mixed-case SSE Content-Type: %v", err)
+	}
+	defer c.Close()
+	got, err := c.Call(ctx, "ping", nil)
+	if err != nil || got != "json-ok" {
+		t.Fatalf("Call with non-SSE prefix subtype = %q, %v; want json-ok, nil", got, err)
+	}
+}

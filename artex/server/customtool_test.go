@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 func TestRenderTemplateCommand(t *testing.T) {
@@ -341,5 +342,48 @@ func TestCustomToolRendersScalarParams(t *testing.T) {
 		if q != c.want {
 			t.Errorf("%s rendered as %q, want %q", c.input, q, c.want)
 		}
+	}
+}
+
+// A script that exits non-zero or times out is a failed tool call, and the agent
+// still gets what the script printed.
+func TestScriptToolFailureIsError(t *testing.T) {
+	if findWorkingPython() == "" {
+		t.Skip("python 3.11+ unavailable")
+	}
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer m.Close()
+	s := &Server{m: m}
+	for _, tc := range []struct {
+		name, code string
+		timeoutMs  int
+		want       []string
+		isError    bool
+	}{
+		{"success", "print('partial')", 0, []string{"partial"}, false},
+		{"exit", "print('partial'); raise SystemExit(3)", 0, []string{"partial", "[exit: exit status 3]"}, true},
+		{"whitespace", "print('  detail'); raise SystemExit(3)", 0, []string{"  detail", "[exit: exit status 3]"}, true},
+		{"silent exit", "raise SystemExit(3)", 0, []string{"[exit: exit status 3]"}, true},
+		{"timeout", "import time\nprint('partial', flush=True)\ntime.sleep(30)", 1500, []string{"partial", "[terminated on timeout]"}, true},
+		{"long output", "print('x' * 200000); raise SystemExit(3)", 0, []string{"xxx", "[exit: exit status 3]"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, _ := json.Marshal(scriptExec{Code: tc.code, TimeoutMs: tc.timeoutMs})
+			res, err := s.runScriptTool(context.Background(), "test", raw, nil, &actool.ToolContext{WorkingDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.IsError != tc.isError {
+				t.Errorf("IsError = %v, want %v", res.IsError, tc.isError)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(res.Flatten(), want) {
+					t.Errorf("result misses %q", want)
+				}
+			}
+		})
 	}
 }

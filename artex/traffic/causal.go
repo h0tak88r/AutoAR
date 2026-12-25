@@ -181,14 +181,7 @@ func (a *CausalAnalyzer) taskLocked(taskID string) *causalTaskState {
 	t := a.tasks[taskID]
 	if t == nil {
 		if len(a.tasks) >= causalMaxTasks {
-			var oldKey string
-			var oldSeq uint64
-			for k, v := range a.tasks {
-				if oldKey == "" || v.lastSeq < oldSeq {
-					oldKey, oldSeq = k, v.lastSeq
-				}
-			}
-			delete(a.tasks, oldKey)
+			evictOldest(a.tasks, func(v *causalTaskState) uint64 { return v.lastSeq })
 		}
 		t = &causalTaskState{
 			sessions: map[string]*causalSessionState{},
@@ -201,18 +194,25 @@ func (a *CausalAnalyzer) taskLocked(taskID string) *causalTaskState {
 	return t
 }
 
+func evictOldest[K comparable, V any](m map[K]V, seq func(V) uint64) {
+	var oldKey K
+	var oldSeq uint64
+	found := false
+	for k, v := range m {
+		if !found || seq(v) < oldSeq {
+			oldKey, oldSeq, found = k, seq(v), true
+		}
+	}
+	if found {
+		delete(m, oldKey)
+	}
+}
+
 func (a *CausalAnalyzer) sessionLocked(task *causalTaskState, key string) *causalSessionState {
 	s := task.sessions[key]
 	if s == nil {
 		if len(task.sessions) >= causalMaxSessionsPerTask {
-			var oldKey string
-			var oldSeq uint64
-			for k, v := range task.sessions {
-				if oldKey == "" || v.lastSeq < oldSeq {
-					oldKey, oldSeq = k, v.lastSeq
-				}
-			}
-			delete(task.sessions, oldKey)
+			evictOldest(task.sessions, func(v *causalSessionState) uint64 { return v.lastSeq })
 		}
 		s = &causalSessionState{
 			reads: map[causalEndpointKey]*causalReadFingerprint{},
@@ -274,10 +274,7 @@ func (a *CausalAnalyzer) Observe(o Observed) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	method := strings.ToUpper(strings.TrimSpace(o.Method))
-	if method == "" {
-		method = "GET"
-	}
+	method := canonicalMethod(o.Method)
 	host := canonicalCausalHost(o.URL, o.Host)
 	template := strings.TrimSpace(o.Template)
 	if template == "" {
@@ -397,17 +394,7 @@ func (a *CausalAnalyzer) observeDirtyStateLocked(task *causalTaskState, o Observ
 		}
 		if prev == nil {
 			if len(sess.reads) >= causalMaxReadsPerSession {
-				var oldKey causalEndpointKey
-				var oldSeq uint64
-				found := false
-				for k, v := range sess.reads {
-					if !found || v.lastSeq < oldSeq {
-						oldKey, oldSeq, found = k, v.lastSeq, true
-					}
-				}
-				if found {
-					delete(sess.reads, oldKey)
-				}
+				evictOldest(sess.reads, func(v *causalReadFingerprint) uint64 { return v.lastSeq })
 			}
 			prev = &causalReadFingerprint{}
 			sess.reads[key] = prev
@@ -765,24 +752,14 @@ func (a *CausalAnalyzer) observeTimingLocked(task *causalTaskState, o Observed, 
 	st := task.timing[key]
 	if st == nil {
 		if len(task.timing) >= causalMaxTimingPerTask {
-			var oldKey causalTimingKey
-			var oldSeq uint64
-			found := false
-			for k, v := range task.timing {
-				if !found || v.lastSeq < oldSeq {
-					oldKey, oldSeq, found = k, v.lastSeq, true
-				}
-			}
-			if found {
-				delete(task.timing, oldKey)
-			}
+			evictOldest(task.timing, func(v *causalTimingState) uint64 { return v.lastSeq })
 		}
 		st = &causalTimingState{}
 		task.timing[key] = st
 	}
 	st.lastSeq = a.nextSeqLocked()
 	if len(st.durations) >= causalTimingWarmup {
-		med := causalMedian(st.durations)
+		med := medianOf(st.durations)
 		mad := causalMAD(st.durations, med)
 		threshold, effectiveMAD := causalTimingThreshold(med, mad)
 		if o.DurationMS > threshold {
@@ -827,17 +804,10 @@ func causalTimingThreshold(median, mad int64) (threshold, effectiveMAD int64) {
 	return threshold, effectiveMAD
 }
 
-func causalMedian(values []int64) int64 {
-	if len(values) == 0 {
-		return 0
-	}
+func medianOf(values []int64) int64 {
 	cp := append([]int64(nil), values...)
 	sort.Slice(cp, func(i, j int) bool { return cp[i] < cp[j] })
-	mid := len(cp) / 2
-	if len(cp)%2 == 1 {
-		return cp[mid]
-	}
-	return (cp[mid-1] + cp[mid]) / 2
+	return medianInt64(cp)
 }
 
 func causalMAD(values []int64, median int64) int64 {
@@ -852,7 +822,7 @@ func causalMAD(values []int64, median int64) int64 {
 		}
 		dev[i] = d
 	}
-	return causalMedian(dev)
+	return medianOf(dev)
 }
 
 var (
@@ -1492,16 +1462,7 @@ func (a *CausalAnalyzer) observeTopologyLocked(task *causalTaskState, pre causal
 	topo := task.topology[pre.asset]
 	if topo == nil {
 		if len(task.topology) >= causalMaxAssetsPerTask {
-			var oldKey string
-			var oldSeq uint64
-			for k, v := range task.topology {
-				if oldKey == "" || v.lastSeq < oldSeq {
-					oldKey, oldSeq = k, v.lastSeq
-				}
-			}
-			if oldKey != "" {
-				delete(task.topology, oldKey)
-			}
+			evictOldest(task.topology, func(v *causalTopologyState) uint64 { return v.lastSeq })
 		}
 		topo = &causalTopologyState{}
 		task.topology[pre.asset] = topo

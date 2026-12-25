@@ -437,6 +437,63 @@ func TestHARImportValidationDuplicatesAndPartialErrors(t *testing.T) {
 	}
 }
 
+// The recorder stores a WebSocket handshake under a ws:// or wss:// URL, so an
+// export of captured traffic holds such entries and an import must take them.
+func TestHARImportWebSocketExchanges(t *testing.T) {
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+
+	raw := `{"log":{"version":"1.2","entries":[
+		{"startedDateTime":"2026-05-01T12:00:00Z",
+		 "request":{"method":"GET","url":"wss://ws.example/socket?room=1","headers":[]},
+		 "response":{"status":101,"headers":[],"content":{}}},
+		{"startedDateTime":"2026-05-01T12:00:01Z",
+		 "request":{"method":"GET","url":"ws://ws.example/plain","headers":[]},
+		 "response":{"status":101,"headers":[],"content":{}}}
+	]}}`
+	res, err := src.ImportHAR([]byte(raw), HARImportOptions{})
+	if err != nil || res.Imported != 2 || res.Failed != 0 {
+		t.Fatalf("ImportHAR = %+v err=%v, want imported=2", res, err)
+	}
+
+	doc, _, err := src.ExportHAR(PageQuery{Order: "asc", RespMin: -1, RespMax: -1}, HARExportOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = dst.ImportHAR(exported, HARImportOptions{})
+	if err != nil || res.Imported != 2 || res.Failed != 0 {
+		t.Fatalf("re-import = %+v err=%v, want imported=2", res, err)
+	}
+	var url string
+	if err := dst.DB().QueryRow(`SELECT url FROM exchanges WHERE host='ws.example' ORDER BY ts LIMIT 1`).Scan(&url); err != nil {
+		t.Fatal(err)
+	}
+	if url != "wss://ws.example/socket?room=1" {
+		t.Fatalf("url = %q", url)
+	}
+
+	other := `{"log":{"version":"1.2","entries":[
+		{"startedDateTime":"2026-05-01T12:00:02Z",
+		 "request":{"method":"GET","url":"ftp://ws.example/file","headers":[]},
+		 "response":{"status":200,"headers":[],"content":{}}}
+	]}}`
+	if res, err = src.ImportHAR([]byte(other), HARImportOptions{}); err != nil || res.Imported != 0 || res.Failed != 1 {
+		t.Fatalf("ftp ImportHAR = %+v err=%v, want failed=1", res, err)
+	}
+}
+
 func TestHARExportFiltersAndTruncationCaps(t *testing.T) {
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {

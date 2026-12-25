@@ -225,6 +225,10 @@ func TestFindingTrafficAPIAndExport(t *testing.T) {
 	if w = req("GET", fmt.Sprintf("/api/exploration/findings/%d/traffic/%d", other.FindingID, first), ""); w.Code != 404 {
 		t.Fatal(w.Code, w.Body)
 	}
+	w = req("GET", "/api/exploration/findings/export?format=json&scope=filtered&severity=%20%20", "")
+	if w.Code != 400 {
+		t.Fatalf("whitespace-only severity export filter returned %d, want 400", w.Code)
+	}
 	exportURL := fmt.Sprintf("/api/exploration/findings/export?format=md-zip&scope=selected&ids=%d", f.FindingID)
 	w = req("GET", exportURL, "")
 	if w.Code != 200 {

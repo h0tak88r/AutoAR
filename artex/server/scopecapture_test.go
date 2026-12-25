@@ -35,7 +35,7 @@ func TestNothingRunsWithoutTrafficCapture(t *testing.T) {
 		return rec.Code, rec.Body.String()
 	}
 	running, queued, done := g.newTask(t, db.TaskCreateOptions{}), g.newTask(t, db.TaskCreateOptions{}), g.newTask(t, db.TaskCreateOptions{})
-	if err := g.m.ApplyTaskAdmission(running.ID, "created", "running", false, "resume", false); err != nil {
+	if err := g.m.ApplyTaskAdmission(running.ID, "created", "running", false, "resume", false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.m.EnqueueTask(queued.ID, "bootstrap"); err != nil {
@@ -110,7 +110,7 @@ func TestNothingRunsWithoutTrafficCapture(t *testing.T) {
 
 	// A hunt that ran without capture before the update.
 	old := g.newTask(t, db.TaskCreateOptions{})
-	if err := g.m.ApplyTaskAdmission(old.ID, "created", "running", false, "resume", false); err != nil {
+	if err := g.m.ApplyTaskAdmission(old.ID, "created", "running", false, "resume", false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	g.s.reconcileConcurrency()
@@ -119,7 +119,7 @@ func TestNothingRunsWithoutTrafficCapture(t *testing.T) {
 	}
 
 	byHand := g.newTask(t, db.TaskCreateOptions{})
-	if err := g.m.ApplyTaskAdmission(byHand.ID, "created", "running", false, "resume", false); err != nil {
+	if err := g.m.ApplyTaskAdmission(byHand.ID, "created", "running", false, "resume", false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := g.m.applyTaskPause(byHand.ID, "paused by an admin"); err != nil {
@@ -175,7 +175,7 @@ func TestHuntsResumeWithRebuiltAgents(t *testing.T) {
 			t.Fatal(err)
 		}
 		task := g.newTask(t, db.TaskCreateOptions{})
-		if err := g.m.ApplyTaskAdmission(task.ID, "created", "running", false, "resume", false); err != nil {
+		if err := g.m.ApplyTaskAdmission(task.ID, "created", "running", false, "resume", false, false, false); err != nil {
 			t.Fatal(err)
 		}
 		g.s.stopUnrecorded()
@@ -214,7 +214,7 @@ func TestCaptureSwitchWaitsItsTurn(t *testing.T) {
 	var hunts []*Task
 	for range 3 {
 		task := g.newTask(t, db.TaskCreateOptions{})
-		if err := g.m.ApplyTaskAdmission(task.ID, "created", "running", false, "resume", false); err != nil {
+		if err := g.m.ApplyTaskAdmission(task.ID, "created", "running", false, "resume", false, false, false); err != nil {
 			t.Fatal(err)
 		}
 		hunts = append(hunts, task)
@@ -294,7 +294,7 @@ func TestCaptureSwitchKeepsChecksQueueAndHand(t *testing.T) {
 	}
 	// Number 4 waits longer than number 2 and 3; 0 and 1 run; a person pauses number 5 later.
 	for _, i := range []int{0, 1} {
-		if err := m.ApplyTaskAdmission(ids[i], "created", "running", false, "resume", false); err != nil {
+		if err := m.ApplyTaskAdmission(ids[i], "created", "running", false, "resume", false, false, false); err != nil {
 			t.Fatal(err)
 		}
 		s.engine.started.Store(ids[i], true)

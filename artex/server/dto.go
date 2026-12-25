@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/traffic"
 )
@@ -392,6 +393,7 @@ type FindingDTO struct {
 	ID          string `json:"id"`
 	FindingID   string `json:"finding_id,omitempty"` // standalone findings-table id — the handle for status updates
 	VulnClass   string `json:"vulnclass"`
+	CWE         string `json:"cwe,omitempty"`
 	Name        string `json:"name"`         // vulnerability name; auto-derived from summary or vulnclass when blank
 	Severity    string `json:"severity"`     // critical | high | medium | low
 	Status      string `json:"status"`       // pending | in_progress | confirmed | resolved | fixed | false_positive | ignored | duplicate | risk_accepted
@@ -472,8 +474,9 @@ func findingDTO(n *db.Node) FindingDTO {
 	d := FindingDTO{
 		ID:        i64s(n.ID),
 		VulnClass: p.VulnClass,
+		CWE:       knowledge.CanonicalCWE(p.VulnClass),
 		Name:      name,
-		Severity:  p.Severity,
+		Severity:  db.NormalizeSeverity(p.Severity),
 		Status:    db.FindingPending,
 		Summary:   p.Summary,
 		Evidence:  rawString(p.Evidence),
@@ -544,8 +547,9 @@ func findingFromDB(f *db.DBFinding, assets map[int64]*db.Asset) FindingDTO {
 		PoELevel: f.PoELevel, VerificationStatus: f.VerificationStatus, VerificationNote: f.VerificationNote,
 		Counterevidence: f.Counterevidence, ConfidenceRationale: f.ConfidenceRationale,
 		VulnClass:   f.VulnClass,
+		CWE:         knowledge.CanonicalCWE(f.VulnClass),
 		Name:        db.ResolveFindingName(f.Name, f.Summary, f.VulnClass),
-		Severity:    f.Severity,
+		Severity:    db.NormalizeSeverity(f.Severity),
 		Status:      status,
 		ReportState: reportState,
 		Summary:     f.Summary,

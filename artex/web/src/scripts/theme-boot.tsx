@@ -44,7 +44,12 @@ export function ThemeBootScript() {
           var match = document.cookie.split("; ").find(function(c) {
             return c.startsWith(name + "=");
           });
-          return match ? decodeURIComponent(match.split("=")[1]) : null;
+          if (!match) return null;
+          try {
+            return decodeURIComponent(match.split("=")[1]);
+          } catch (e) {
+            return null;
+          }
         }
 
         function readLocal(name) {

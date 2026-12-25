@@ -32,8 +32,9 @@ type findingPower struct {
 }
 
 const (
-	exposedWords    = `\b(?:exposed|readable|accessible|downloadable|downloaded|dumped|leaked|served|recovered|extracted|disclosed|cracked|hard ?coded)\b`
-	disclosureClass = "info_disclosure"
+	exposedWords        = `\b(?:exposed|readable|accessible|downloadable|downloaded|dumped|leaked|served|recovered|extracted|disclosed|cracked|hard ?coded)\b`
+	disclosureClass     = "info_disclosure"
+	headlessRenderClass = "headless_renderer"
 )
 
 // exposedRe matches a thing said to be exposed, in either order.
@@ -49,6 +50,11 @@ var findingPowers = []findingPower{
 		action: "find the library and a gadget the application loads, and show with a harmless command that the payload executes"},
 	{class: "xxe", vc: regexp.MustCompile(`\bxxe\b|\bxml external entit(?:y|ies)\b`), verbs: []string{"read_file", "request_internal"}, priority: 88,
 		action: "read a server file through the entity (configuration and keys first), in band or out of band, and try an internal address"},
+	{class: headlessRenderClass,
+		vc:    regexp.MustCompile(`\b(?:server side (?:xss|cross site scripting|html(?: injection)?)|ss ?xss|headless (?:browser|renderer|chrom(?:e|ium))|(?:pdf|html to pdf|image|screenshot) (?:injection|renderer|generator))\b`),
+		text:  regexp.MustCompile(`\b(?:server side (?:xss|cross site scripting|html(?: injection)?)|ss ?xss)\b|\b(?:(?:html|javascript|script) (?:injection|execution|rendered|executes?)|xss|cross site scripting)\b[^;,.\n()]{0,40}?\b(?:headless (?:browser|chrom(?:e|ium)|firefox|renderer)|wkhtmlto(?:pdf|image)|weasyprint|puppeteer|playwright|gotenberg|princexml|chromium|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b|\b(?:headless (?:browser|chrom(?:e|ium)|firefox|renderer)|wkhtmlto(?:pdf|image)|weasyprint|puppeteer|playwright|gotenberg|princexml|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b[^;,.\n()]{0,40}?\b(?:(?:html|javascript|script) (?:injection|execution)|xss|cross site scripting|(?:renders?|executes?) (?:user|untrusted|injected|arbitrary))\b`),
+		verbs: []string{"read_file", "request_internal"}, priority: 88,
+		action: "read a local server file through the renderer (file:///proc/self/cmdline and /proc/self/cwd/ config first; zoom or OCR if the output is an image/PDF) and probe loopback/internal services (metadata, local admin or WebDriver/CDP ports)"},
 	{class: "nosqli", vc: regexp.MustCompile(`\bnosqli?\b|\b(?:mongo(?:db)?|operator) injection\b`), verbs: []string{"read_database", "act_as_user"}, priority: 86,
 		action: "use the operators to pass the login, and to read accounts, reset tokens or sessions"},
 	{class: "jwt", vc: regexp.MustCompile(`\bjwt\b|\bjson web tokens?\b|\b(?:session|token|cookie) forg|\b(?:weak|predictable) session\b|\b(?:session|signed) cookies?\b`),
@@ -115,11 +121,15 @@ var (
 	classWordsReplacer = strings.NewReplacer("_", " ", "-", " ")
 	// What takes back a class named next to it, and what takes back a clue
 	// anywhere in the same clause. "No authentication" takes nothing back.
-	deniedBeforeRe = regexp.MustCompile(`\b(?:no|not|never|without|nor|possible|possibly|potential|potentially|suspected|may|might|could)\s+(?:\S+\s+){0,2}$`)
-	deniedAfterRe  = regexp.MustCompile(`^\W*(?:\S+\s+){0,2}(?:(?:not|never|cannot|failed|refuted|blocked|unconfirmed|unlikely)\b|ruled out\b|\w+n't\b)`)
-	deniedClueRe   = regexp.MustCompile(`\b(?:no|not|never|none|cannot|denied|forbidden|blocked|absent|removed|patched|fixed|40[134]|possibl[ey]|potential(?:ly)?|suspected|may|might|could|if)\b|n't\b`)
-	noAuthRe       = regexp.MustCompile(`\b(?:no|not requir\w+) (?:any )?(?:auth\w*|login|session)\b`)
-	clauseEndRe    = regexp.MustCompile(`[;\n]|\.\s`)
+	deniedBeforeRe         = regexp.MustCompile(`\b(?:no|not|never|without|nor|possible|possibly|potential|potentially|suspected|may|might|could)\s+(?:\S+\s+){0,2}$`)
+	deniedRendererBeforeRe = regexp.MustCompile(`\b(?:cannot|failed|unable)\s+(?:\S+\s+){0,3}$`)
+	deniedAfterRe          = regexp.MustCompile(`^\W*(?:\S+\s+){0,2}(?:(?:not|never|cannot|failed|refuted|blocked|unconfirmed|unlikely)\b|ruled out\b|\w+n't\b)`)
+	deniedInnerRe          = regexp.MustCompile(`\b(?:no|not|never|cannot|without|nor|failed|refuted|blocked|unconfirmed|unlikely|possible|possibly|potential|potentially|suspected|may|might|could)\b|ruled out\b|\w+n't\b`)
+	clientTestHarnessRe    = regexp.MustCompile(`\b(?:reproduc(?:ed|ing)|tested|testing|verified|verifying)\s+(?:in|with|using)\s+(?:playwright|puppeteer|chrom(?:e|ium)|firefox)\b`)
+	serverSideRenderRe     = regexp.MustCompile(`\b(?:server side|headless (?:browser|renderer|chrom(?:e|ium)|firefox)|wkhtmlto(?:pdf|image)|weasyprint|gotenberg|princexml|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b`)
+	deniedClueRe           = regexp.MustCompile(`\b(?:no|not|never|none|cannot|denied|forbidden|blocked|absent|removed|patched|fixed|40[134]|possibl[ey]|potential(?:ly)?|suspected|may|might|could|if)\b|n't\b`)
+	noAuthRe               = regexp.MustCompile(`\b(?:no|not requir\w+) (?:any )?(?:auth\w*|login|session)\b`)
+	clauseEndRe            = regexp.MustCompile(`[;\n]|\.\s`)
 )
 
 // says reports whether text affirms the class of p.
@@ -130,11 +140,31 @@ func (p findingPower) says(text string) bool {
 			continue
 		}
 		at := re.FindStringIndex(clause)
-		if at != nil && (p.clue || !deniedBeforeRe.MatchString(clause[:at[0]]) && !deniedAfterRe.MatchString(clause[at[1]:])) {
+		if at == nil {
+			continue
+		}
+		if p.class == headlessRenderClass {
+			if deniedInnerRe.MatchString(noAuthRe.ReplaceAllString(clause[at[0]:at[1]], " ")) ||
+				deniedRendererBeforeRe.MatchString(clause[:at[0]]) ||
+				(clientTestHarnessRe.MatchString(clause) && !serverSideRenderRe.MatchString(clause)) {
+				continue
+			}
+		}
+		if p.clue || !deniedBeforeRe.MatchString(clause[:at[0]]) && !deniedAfterRe.MatchString(clause[at[1]:]) {
 			return true
 		}
 	}
 	return false
+}
+
+// findingPowerByClass returns the findingPower entry for class, or nil.
+func findingPowerByClass(class string) *findingPower {
+	for i := range findingPowers {
+		if findingPowers[i].class == class {
+			return &findingPowers[i]
+		}
+	}
+	return nil
 }
 
 // findingPowerOf returns the row of a finding. The class it was filed under
@@ -145,6 +175,11 @@ func findingPowerOf(vulnClass, summary string) *findingPower {
 	vc := strings.ToLower(strings.TrimSpace(vulnClass))
 	open := vc == "" || genericVulnClasses[vc]
 	words := classWordsReplacer.Replace(vc)
+	if known == "xss" || words == "html injection" {
+		if hr := findingPowerByClass(headlessRenderClass); hr != nil && ((!open && hr.vc.MatchString(words)) || hr.says(summary)) {
+			return hr
+		}
+	}
 	var disclosure *findingPower
 	for i := range findingPowers {
 		p := &findingPowers[i]
@@ -305,7 +340,7 @@ func chainIDsIn(message string) []string {
 	var ids []string
 	for _, m := range bracketedChainRe.FindAllStringSubmatch(strings.ToLower(message), -1) {
 		id := cmp.Or(m[1], m[2])
-		known := m[1] != "" || slices.Contains(fixedChainRules, m[3]) ||
+		known := m[1] != "" || slices.Contains(fixedChainRules, m[3]) || isVariantSweepRule(m[3]) ||
 			slices.ContainsFunc(findingPowers, func(p findingPower) bool { return p.action != "" && p.rule() == m[3] }) ||
 			slices.ContainsFunc(findingPairs, func(p findingPair) bool { return p.rule == m[3] })
 		if known && !slices.Contains(ids, id) && len(ids) < maxChainsPerSteer {

@@ -153,3 +153,33 @@ func TestEnableNoaFailureKeepsBuiltInCompaction(t *testing.T) {
 		t.Fatalf("provider %T was wrapped although noa is off", opts.Provider)
 	}
 }
+
+// A history whose replayed thinking payloads alone fill the window is refused
+// before transport. The payloads carry no text, so a text-only estimate reads
+// the same history as nearly empty and sends a request the provider rejects.
+func TestNoaBudgetCountsReplayedThinkingPayloads(t *testing.T) {
+	req := llm.CompletionRequest{System: []string{"short"}, MaxTokens: 1000}
+	for range 8 {
+		req.Messages = append(req.Messages, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+			{Type: llm.BlockRedactedThinking, Data: strings.Repeat("d", 12000)},
+		}})
+	}
+	inner := &countingProvider{}
+	p := &noaBudgetProvider{Provider: inner, window: 32000}
+	if _, _, _, err := p.Complete(t.Context(), req); !errors.Is(err, ErrNoaBudget) || inner.calls != 0 {
+		t.Fatalf("eight 12 KB replayed payloads were sent to the provider: err=%v calls=%d", err, inner.calls)
+	}
+	var err error
+	var events int
+	for ev, e := range p.Stream(t.Context(), req) {
+		if e != nil {
+			err = e
+			break
+		}
+		_ = ev
+		events++
+	}
+	if !errors.Is(err, ErrNoaBudget) || events != 0 || inner.calls != 0 {
+		t.Fatalf("stream: err=%v events=%d calls=%d", err, events, inner.calls)
+	}
+}

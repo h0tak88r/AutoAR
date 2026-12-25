@@ -710,8 +710,8 @@ func TestLLMPoolCustomRoundTripperEOFHandling(t *testing.T) {
 			_, err := drain(p.Stream(context.Background(), llm.CompletionRequest{
 				Messages: []llm.Message{llm.UserText("ping")},
 			}))
-			if !errors.Is(err, ErrExhausted) || !strings.Contains(err.Error(), agent.ErrLLMStreamIdleTimeout.Error()) {
-				t.Fatalf("err = %v, want ErrExhausted with %q", err, agent.ErrLLMStreamIdleTimeout.Error())
+			if !errors.Is(err, ErrExhausted) || !errors.Is(err, agent.ErrLLMStreamIdleTimeout) {
+				t.Fatalf("err = %v, want ErrExhausted wrapping %v", err, agent.ErrLLMStreamIdleTimeout)
 			}
 			if st := reg.Get(1); st.Fails != 2 || st.Trips != 0 {
 				t.Fatalf("profile 1 state = %+v, want Fails=2 Trips=0", st)

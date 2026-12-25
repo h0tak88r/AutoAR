@@ -147,3 +147,17 @@ func TestTaskEgressDenialsCountsAllowRules(t *testing.T) {
 		}
 	}
 }
+
+// The audit log holds the punycode name the client asked for, while the grant
+// holds the name as the operator typed it.
+func TestEgressGrantedMatchesUnicodeGrants(t *testing.T) {
+	for _, kind := range []string{"domain", "exact_host"} {
+		grants := []db.ScopeEgress{{Kind: kind, Value: "Bücher.example"}}
+		if !egressGranted("xn--bcher-kva.example", grants) {
+			t.Errorf("%s grant does not cover the punycode host", kind)
+		}
+		if egressGranted("evilxn--bcher-kva.example", grants) {
+			t.Errorf("%s grant covers a sibling", kind)
+		}
+	}
+}

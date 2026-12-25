@@ -30,7 +30,10 @@ const renderedPasses = 3
 // The result is empty when the tool may run. With the gate off, or with no
 // scope in ctx (the operator's test endpoint), it returns at once: nothing is
 // parsed, resolved, read or written.
-func GateRenderedURL(ctx context.Context, toolName, rawURL string) TargetResult {
+//
+// alsoAs are other spellings of the same URL, such as the one that is sent when
+// it differs: a URL rule that names any of them applies.
+func GateRenderedURL(ctx context.Context, toolName, rawURL string, alsoAs ...string) TargetResult {
 	scope, on := renderedScope(ctx)
 	if !on {
 		return TargetResult{}
@@ -40,7 +43,7 @@ func GateRenderedURL(ctx context.Context, toolName, rawURL string) TargetResult 
 	if err != nil {
 		return undeterminedTarget(ctx, scope, toolName, input, "the target of the rendered URL could not be read ("+err.Error()+")")
 	}
-	return gateRendered(ctx, scope, toolName, input, []Target{t}, []string{rawURL}, false)
+	return gateRendered(ctx, scope, toolName, input, []Target{t}, append([]string{rawURL}, alsoAs...), false)
 }
 
 // GateRenderedCommand is the target gate for the command a custom command tool

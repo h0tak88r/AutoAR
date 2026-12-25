@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -76,6 +77,14 @@ func (s *Server) triageHTTPClient(baseURL string) *http.Client {
 	}
 }
 
+func parseTriageMinConfidence(raw string) (float64, bool) {
+	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+		return 0, false
+	}
+	return v, true
+}
+
 // applyTriageThreshold pushes the stored threshold into the agent package. Called on
 // boot and on a settings change; an unreadable or out-of-range value keeps the current
 // threshold. 0 is in range and means "back to the default" (SetTriageMinConfidence).
@@ -87,7 +96,7 @@ func (s *Server) applyTriageThreshold() {
 	if err != nil || !ok {
 		return
 	}
-	if v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64); err == nil && v >= 0 && v <= 1 {
+	if v, ok := parseTriageMinConfidence(raw); ok {
 		agent.SetTriageMinConfidence(v)
 	}
 }
@@ -101,8 +110,8 @@ func (s *Server) triageMinConfidence() float64 {
 	if err != nil || !ok {
 		return 0
 	}
-	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-	if err != nil {
+	v, ok := parseTriageMinConfidence(raw)
+	if !ok {
 		return 0
 	}
 	return v

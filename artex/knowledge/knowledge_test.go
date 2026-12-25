@@ -35,6 +35,21 @@ func TestLoadSources(t *testing.T) {
 	}
 }
 
+func TestCanonicalCWERequiresKnownCanonicalID(t *testing.T) {
+	for input, want := range map[string]string{
+		"CWE-79":    "CWE-79",
+		" cwe-79 ":  "CWE-79",
+		"CWE-99999": "",
+		"79":        "",
+		"SQLi":      "",
+		"CWE-079":   "",
+	} {
+		if got := CanonicalCWE(input); got != want {
+			t.Errorf("CanonicalCWE(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
 func TestSearchExactIDEntries(t *testing.T) {
 	p := load(t)
 	cases := []struct {

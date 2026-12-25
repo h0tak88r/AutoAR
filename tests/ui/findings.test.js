@@ -189,7 +189,7 @@ function inert({ document }) {
     assert.match(e.tag, TAGS, 'an element came out of the text');
     for (const [k, v] of Object.entries(e.attrs)) {
       assert.doesNotMatch(k, /^on/i, `${k} came out of the text`);
-      if (k === 'href') assert.match(v, /^(https?:\/\/|\/findings\/\d+$|\/scans\/[^"'<>\s]+$|\/hunts\/function\/tasks\/detail\/\?id=\d+$)/);
+      if (k === 'href') assert.match(v, /^(https?:\/\/|\/findings\/\d+$|\/scans\/[^"'<>\s]+$|\/hunts\/function\/(?:findings\/|tasks\/detail\/\?id=\d+)$)/);
       if (k === 'data-sev') assert.match(v, /^(critical|high|medium|low|info|)$/);
       if (k === 'data-status') assert.match(v, /^(pending|confirmed|false_positive|ignored|fixed)$/);
       if (k === 'data-report') assert.match(v, /^(none|ready|submitted|accepted|rejected|duplicate)$/);

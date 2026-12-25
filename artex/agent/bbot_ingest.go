@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Typed bbot ingestion (#124, audit F10b). bbot output.json is shaped by the
@@ -45,6 +46,10 @@ type bbotIngest struct {
 	InScope []bbotEvent // scope_distance == 0: the only events that may feed insert_assets
 	Intel   []bbotEvent // any other scope_distance: third_party_intel, never auto-scoped
 	Skipped int         // lines that do not decode as an event
+	// Oversized counts lines over maxBbotLineBytes, which are not decoded.
+	Oversized int
+	// Dropped counts events past maxBbotEvents, which are not kept.
+	Dropped int
 }
 
 // bbotRawEvent lists the only keys decoded; encoding/json drops every other key.
@@ -66,16 +71,37 @@ var (
 	bbotHostRe  = regexp.MustCompile(`^[a-z0-9_.-]{1,253}$`)
 )
 
+// Limits on one output.json. A bbot event is a short JSON object and its free
+// text is a description, not a document; the file is written by the target and
+// by third parties, so every bound here is one a hostile file cannot raise.
+const (
+	// maxBbotLineBytes bounds one JSONL line. A line that never ends used to be
+	// read into memory until the file did.
+	maxBbotLineBytes = 1 << 20
+	// maxBbotQuotedBytes bounds the inert free text kept per event.
+	maxBbotQuotedBytes = 8 << 10
+	// maxBbotEvents bounds the events one file may contribute.
+	maxBbotEvents = 10000
+)
+
+// bbotTruncatedMarker ends a free-text field that was cut at the limit, so a
+// reader can tell a short description from a truncated one.
+const bbotTruncatedMarker = "...[truncated]"
+
 // parseBbotJSONL parses bbot JSONL output. Pure: it reads r and nothing else.
 func parseBbotJSONL(r io.Reader) (bbotIngest, error) {
 	var out bbotIngest
-	br := bufio.NewReader(r)
+	br := bufio.NewReaderSize(r, 64<<10)
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 {
+		line, oversize, err := readBbotLine(br)
+		if oversize {
+			out.Oversized++
+		} else if len(bytes.TrimSpace(line)) > 0 {
 			var raw bbotRawEvent
 			if json.Unmarshal(line, &raw) != nil {
 				out.Skipped++
+			} else if len(out.InScope)+len(out.Intel) >= maxBbotEvents {
+				out.Dropped++
 			} else if ev := bbotTyped(raw); raw.ScopeDistance != nil && *raw.ScopeDistance == 0 {
 				ev.Source = factSourceToolOutput
 				out.InScope = append(out.InScope, ev)
@@ -89,6 +115,45 @@ func parseBbotJSONL(r io.Reader) (bbotIngest, error) {
 		}
 		if err != nil {
 			return out, err
+		}
+	}
+}
+
+// readBbotLine returns one line without its newline. A line longer than
+// maxBbotLineBytes is consumed and reported as oversize instead of being held in
+// memory, so a file that never ends a line cannot grow the parser's buffer.
+func readBbotLine(br *bufio.Reader) (line []byte, oversize bool, err error) {
+	var buf []byte
+	for {
+		chunk, rerr := br.ReadSlice('\n')
+		content := len(buf) + len(chunk)
+		if rerr == nil {
+			// The terminator is not content: a CRLF ends the line the same way a
+			// bare LF does.
+			content--
+			if content > 0 {
+				last := byte('\n')
+				if len(chunk) >= 2 {
+					last = chunk[len(chunk)-2]
+				} else if len(chunk) == 1 && len(buf) >= 1 {
+					last = buf[len(buf)-1]
+				}
+				if last == '\r' {
+					content--
+				}
+			}
+		}
+		if content > maxBbotLineBytes {
+			oversize = true
+			// Drop what was read and drain the rest of this line.
+			for errors.Is(rerr, bufio.ErrBufferFull) {
+				_, rerr = br.ReadSlice('\n')
+			}
+			return nil, oversize, rerr
+		}
+		buf = append(buf, chunk...)
+		if !errors.Is(rerr, bufio.ErrBufferFull) {
+			return buf, false, rerr
 		}
 	}
 }
@@ -144,11 +209,26 @@ func bbotQuote(data, dataJSON json.RawMessage) string {
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return strconv.Quote(s)
+		return quoteBbotText(s)
 	}
 	var buf bytes.Buffer
 	_ = json.Compact(&buf, raw) // raw is valid JSON: the whole line decoded
-	return strconv.Quote(buf.String())
+	return quoteBbotText(buf.String())
+}
+
+// quoteBbotText keeps the free text inert and bounded: a description is a
+// sentence or two, and a file that carries a document in it must not hand the
+// model a document.
+func quoteBbotText(s string) string {
+	if len(s) <= maxBbotQuotedBytes {
+		return strconv.Quote(s)
+	}
+	cut := maxBbotQuotedBytes
+	// Do not split a UTF-8 sequence: back off to the start of the last rune.
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strconv.Quote(s[:cut] + bbotTruncatedMarker)
 }
 
 // assetItems maps the in-scope events to insert_assets items, using only the

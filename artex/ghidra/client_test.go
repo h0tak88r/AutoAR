@@ -293,3 +293,33 @@ func TestClient_ValidAddrRejectsTraversal(t *testing.T) {
 		}
 	}
 }
+
+func TestClient_TrimsJobIDInRequestPath(t *testing.T) {
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.URL.RequestURI())
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "")
+	ctx := context.Background()
+
+	if _, err := c.Job(ctx, " job-1 "); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Decompile(ctx, "\tjob-1\n", " 0x401000 "); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"/v1/jobs/job-1",
+		"/v1/results/job-1/function/0x401000/decompile",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("requests = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("request %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}

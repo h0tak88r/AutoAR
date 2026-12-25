@@ -103,9 +103,18 @@ func runSubmissionsSync() bool {
 		var err error
 		utils.GuardedRun("submissions-sync:"+p.key, func() { rows, n, err = p.fetch() })
 		st := submissionsPlatformState{Platform: p.key, Accounts: n, Count: len(rows), At: time.Now().UTC().Unix()}
+		submissionsStateMu.Lock()
+		before := submissionsState[p.key].Error
+		submissionsStateMu.Unlock()
 		if err != nil {
 			st.Error = submissionsErrText(err)
+		}
+		switch { // not the same line every quarter of an hour
+		case st.Error == before:
+		case err != nil:
 			log.Printf("[submissions] %s: %v", p.key, err)
+		default:
+			log.Printf("[submissions] %s: every account is read again", p.key)
 		}
 		if len(rows) > 0 {
 			news, uerr := db.UpsertPlatformSubmissions(rows)
@@ -415,10 +424,15 @@ func h1Submission(d h1ReportDoc, label string) db.PlatformSubmission {
 func fetchBCSubmissions() ([]db.PlatformSubmission, int, error) {
 	var out []db.PlatformSubmission
 	var errs []error
+	var without []string // accounts the API cannot be asked for
 	seen := map[string]bool{}
 	n := 0
 	for _, a := range submissionsAccounts("bc") {
-		if !bugcrowd.IsAPIToken(a.Token) || seen["tok:"+a.Token] {
+		if !bugcrowd.IsAPIToken(a.Token) {
+			without = append(without, a.Label)
+			continue
+		}
+		if seen["tok:"+a.Token] {
 			continue
 		}
 		seen["tok:"+a.Token] = true
@@ -455,8 +469,8 @@ func fetchBCSubmissions() ([]db.PlatformSubmission, int, error) {
 			out = append(out, s)
 		}
 	}
-	if n == 0 && len(submissionsAccounts("bc")) > 0 {
-		errs = append(errs, errors.New("no Bugcrowd account has an API token — add one in Settings"))
+	if len(without) > 0 {
+		errs = append(errs, fmt.Errorf("no API token for %s, so those reports are missing. Add it in Settings, Platforms", strings.Join(without, ", ")))
 	}
 	return out, n, errors.Join(errs...)
 }

@@ -498,7 +498,7 @@ func TestMetadataCannotBecomeAnIntegration(t *testing.T) {
 	if err := checkDeliveryDial("", "100.64.0.42:443"); err == nil || !strings.Contains(err.Error(), "ARTEX_NOTIFY_PRIVATE_ENDPOINTS") {
 		t.Errorf("eligible relay refusal must explain the opt-in: %v", err)
 	}
-	for _, raw := range []string{"100.100.100.199", "100.100.100.201", "fd7a:115c:a1e0::42", "fd20:ce::253", "fd00:ec2::24", "fd00::23"} {
+	for _, raw := range []string{"100.100.100.199", "100.100.100.201", "fd7a:115c:a1e0::42", "fd20:ce::253", "fd00:ec3::24", "fd00::23"} {
 		if managementnet.IsMetadata(netip.MustParseAddr(raw)) {
 			t.Errorf("%s classified as metadata", raw)
 		}

@@ -922,6 +922,24 @@ func TestBannerlessToolOutputSmugglingDowngraded(t *testing.T) {
 	}
 }
 
+func TestHasIssuedTaskBudgetRefusalRequiresLineStartBanner(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"task_budget", "[Budget reached] This task's token/turn budget is used up", true},
+		{"worker_wrapup", "[Budget reached] This intent's token/turn budget is used up", false},
+		{"embedded_in_lease_conflict", platformControlBanner + " This call was intercepted by the platform. Reason: mutation lease for host edge.lab.local is held by intent #1 (\"[Budget reached] This task's token/turn budget is used up\")", false},
+		{"prefixed_banner", "note [Budget reached] This task's token/turn budget is used up", false},
+	}
+	for _, tc := range cases {
+		if got := hasIssuedTaskBudgetRefusal([]string{tc.line}); got != tc.want {
+			t.Errorf("%s: hasIssuedTaskBudgetRefusal(%q) = %v, want %v", tc.name, tc.line, got, tc.want)
+		}
+	}
+}
+
 func TestQuoteHookRefusalsOverlappingMarkdownSpans(t *testing.T) {
 	in := "**[Egress proxy]**[Scope guard]"
 	once := quoteHookRefusals(in)

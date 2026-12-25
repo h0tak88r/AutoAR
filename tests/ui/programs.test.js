@@ -247,7 +247,7 @@ test('news does not take the row away while it is being clicked', async () => {
 });
 
 test('the tools of the page are in its menu; stored credentials are the admin\'s', async () => {
-  const tools = ['Find a program', 'Sync catalog', 'Scan credentials', 'Scope watch', 'Scope autopilot', 'Hall of Fame', 'Copy all', 'Download'];
+  const tools = ['Find a program', 'Sync catalog', 'Scan credentials', 'Scope watch', 'Scope autopilot', 'Hall of Fame', 'Copy all', 'Download', 'Assets of the hunts'];
   const p = await open();
   assert.deepEqual(p.menu(), tools);
   await p.set('platform', 'h1');
@@ -313,4 +313,75 @@ test('the filter for credentials is an admin\'s', async () => {
   const member = await open({ at: '/credentials', me: { role: 'member' } });
   assert.doesNotMatch(member.url(), /creds/);
   assert.match((await open({ at: '/credentials' })).url(), /creds=claimed/);
+});
+
+// ownForm opens the form of a program of our own and gives its fields the values.
+async function ownForm(p, press, values = {}) {
+  await press();
+  await p.rest();
+  const layer = p.layers.filter((l) => l.className === 'ff-overlay').at(-1);
+  const box = layer.querySelector('.as-dialog-body');
+  const form = box.querySelector('form');
+  form.elements = Object.fromEntries(['name', 'platform', 'url', 'in_scope', 'out_of_scope', 'rules'].map((key) => [key, { value: values[key] || '', focus() { form.went = key; } }]));
+  return { layer, box, form, error: form.querySelector('.ff-err'), send: async () => { await form.on.submit({ preventDefault() {} }); await p.rest(); } };
+}
+
+test('Add program stores one that no platform gives us, and opens it at once', async () => {
+  const saved = { platform: 'manual', handle: 'acme_private', name: 'Acme Private', in_scope: 2, out_of_scope: 1 };
+  let refuse = true;
+  const p = await open({
+    me: { role: 'member' }, files: ['programs.js', 'own-program.js'],
+    api: { '/api/scope/program-detail?': { assets: [], findings: { count: 0, recent: [] } }, 'POST /api/programs/own': () => { if (refuse) throw new Error('AutoAR has this program already: <b>Acme</b>.'); return saved; } },
+  });
+  await p.rest();
+  assert.deepEqual([p.part('as-main').hidden, p.part('as-main').textContent], [false, 'Add program']);
+  const f = await ownForm(p, () => p.act('main'), { name: ' Acme Private ', platform: 'Self-hosted', url: 'https://example.com/security', out_of_scope: 'blog.example.com', rules: 'No scanners' });
+  assert.match(f.layer.innerHTML, /<h2>Add program</);
+  assert.doesNotMatch(f.box.innerHTML, /data-op-delete/);
+  await f.send();
+  assert.deepEqual([f.error.textContent, f.form.went], ['Write at least one asset that is in scope.', 'in_scope']);
+  f.form.elements.in_scope.value = '*.example.com\nexample.com\n';
+  await f.send();
+  assert.equal(f.error.textContent, 'AutoAR has this program already: <b>Acme</b>.');
+  assert.ok(!f.layer.removed, 'what was typed stays');
+  refuse = false;
+  await f.send();
+  assert.ok(f.layer.removed);
+  assert.deepEqual(JSON.parse(p.calls.filter((c) => c.startsWith('POST /api/programs/own')).at(-1).split('/own ')[1]),
+    { name: 'Acme Private', platform: 'Self-hosted', url: 'https://example.com/security', in_scope: '*.example.com\nexample.com', out_of_scope: 'blog.example.com', rules: 'No scanners' });
+  assert.match(drawer(p)[0].innerHTML, /tri-dtitle">Acme Private<[\s\S]*href="https:\/\/example\.com\/security"[\s\S]*data-act="edit">Edit</);
+  await p.tab('domains');
+  assert.equal(p.part('as-main').hidden, true, 'the button belongs to the programs');
+});
+
+test('a program of our own is edited and deleted from its drawer, and those of a platform are not', async () => {
+  const stored = { handle: 'acme_private', name: `Acme${EVIL}`, platform: 'BI.ZONE', url: 'https://example.com/a', in_scope: `a.example.com${EVIL}`, out_of_scope: '', rules: '</textarea><img src=x>' };
+  const mine = { platform: 'manual', handle: 'acme_private', name: 'Acme Private', state: 'imported' };
+  const p = await open({ files: ['programs.js', 'own-program.js'], api: { '/api/scope/programs?': answer({ programs: [mine, LISTED[0]] }), '/api/assets?tab=programs': { items: [], total: 0 }, '/api/scope/program-detail?': { assets: [], findings: { count: 0, recent: [] } }, '/api/programs/own/acme_private': stored } });
+  p.window.apiPut = async (url, body) => { p.calls.push(`PUT ${url} ${body.name}`); return { ...mine, name: body.name, in_scope: 1, out_of_scope: 0 }; };
+  await p.rest();
+  await p.row(0);
+  assert.match(drawer(p)[0].innerHTML, /Acme</);
+  assert.doesNotMatch(drawer(p)[0].innerHTML, /data-act="edit"/);
+  await p.row(1);
+  const edit = () => drawer(p)[0].querySelector('[data-act="edit"]').on.click();
+  const f = await ownForm(p, edit, { name: 'Acme Two', in_scope: 'a.example.com' });
+  assert.equal(drawer(p).length, 0);
+  assert.match(f.layer.innerHTML, /<h2>Edit program</);
+  assert.match(f.box.innerHTML, /<option value="BI\.ZONE" selected>/, 'a platform we have no name for stays');
+  assert.doesNotMatch(f.box.innerHTML, /<img/);
+  await f.send();
+  assert.ok(p.calls.includes('PUT /api/programs/own/acme_private Acme Two'));
+  assert.match(drawer(p)[0].innerHTML, /tri-dtitle">Acme Two</);
+
+  const g = await ownForm(p, edit);
+  const remove = g.form.querySelector('[data-op-delete]');
+  p.confirm = false;
+  await remove.on.click();
+  assert.match(p.asked.at(-1), /Delete the program[\s\S]*Findings, subdomains and hunts stay\./);
+  assert.ok(!p.calls.includes('DELETE /api/programs/own/acme_private'));
+  p.confirm = true;
+  await remove.on.click();
+  assert.ok(p.calls.includes('DELETE /api/programs/own/acme_private'));
+  assert.ok(g.layer.removed);
 });

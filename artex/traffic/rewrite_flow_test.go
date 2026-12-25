@@ -1098,7 +1098,7 @@ func TestRewriteSensitiveValueNotInTrace(t *testing.T) {
 		if withKey {
 			k = sub
 		}
-		tr.SetRewriteRules(rules(t, k, nil, rewrite.Rule{ID: 6, Phase: rewrite.PhaseRequest,
+		tr.SetRewriteRules(rules(t, k, nil, rewrite.Rule{ID: 6, Phase: rewrite.PhaseRequest, Matchers: rewrite.Matchers{Host: "http://api.example.com"},
 			Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Authorization", Value: secret, Sensitive: true}}}))
 		f := withID(newFlow("api.example.com", "GET", "/", nil, []byte("ok")), 1)
 		s.Request(f)

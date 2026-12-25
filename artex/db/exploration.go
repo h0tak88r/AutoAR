@@ -240,6 +240,18 @@ func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payl
 		return 0, err
 	}
 	defer tx.Rollback()
+	if kind == KindGoal {
+		// Serialize goal insertion with task completion:
+		// CompleteTaskIfGoalsSettled holds the task row FOR UPDATE while it
+		// scans the goals, so a goal inserted here either commits before
+		// that scan (and is seen by it) or waits until the completion
+		// transaction ends. Without the share lock the insert could commit
+		// after the scan and the task would persist as done with this goal
+		// open. An exploration with no task row locks nothing.
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM tasks WHERE exploration_id=$1 ORDER BY id FOR SHARE`, s.expID); err != nil {
+			return 0, err
+		}
+	}
 	// Validate asset anchors before creating a node. Key-share locks retain the
 	// checked assets through commit, closing the check/insert deletion race.
 	if len(anchors) > 0 {
@@ -1415,6 +1427,23 @@ ORDER BY priority DESC, id ASC LIMIT $2`, s.expID, limit)
 	return scanNodes(rows)
 }
 
+// FrontierAfter returns the next page of open intents strictly after
+// (afterPriority, afterID) in frontier order (priority DESC, id ASC).
+func (s *ExplorationStore) FrontierAfter(afterPriority int, afterID int64, limit int) ([]*Node, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='intent' AND state='open'
+AND (priority < $2 OR (priority = $2 AND id > $3))
+ORDER BY priority DESC, id ASC LIMIT $4`, s.expID, afterPriority, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanNodes(rows)
+}
+
 // HasActiveIntent reports whether this exploration has any intent still in play:
 // open, running or paused. plannerLoop uses it to decide whether a task with no
 // open goal is finished. A paused intent waits for the operator, and a done task
@@ -1711,7 +1740,7 @@ func (s *ExplorationStore) RecordDNSLogOOBTx(
 		return 0, 0, false, err
 	}
 
-	payload := make(map[string]any, len(factPayload)+2)
+	payload := make(map[string]any, len(factPayload))
 	for k, v := range factPayload {
 		payload[k] = v
 	}
@@ -1819,7 +1848,17 @@ func (d *DB) TokenTotalsAll() (map[int64]TokenUsage, error) {
 // and gives terminal-state tasks a stable "ran until" time for computing run
 // duration.
 func (d *DB) LastActivityAll() (map[int64]int64, error) {
-	rows, err := d.Query(`SELECT exploration_id, EXTRACT(EPOCH FROM MAX(created_at))::bigint FROM activity GROUP BY exploration_id`)
+	// Probe each exploration through idx_act_latest(exploration_id, created_at DESC)
+	// instead of scanning and grouping the entire activity table.
+	rows, err := d.Query(`SELECT e.id, EXTRACT(EPOCH FROM a.created_at)::bigint
+FROM explorations e
+JOIN LATERAL (
+    SELECT created_at
+    FROM activity
+    WHERE exploration_id = e.id
+    ORDER BY created_at DESC
+    LIMIT 1
+) a ON true`)
 	if err != nil {
 		return nil, err
 	}
@@ -1900,10 +1939,10 @@ const taskListMetricsQuery = `
 			WHERE exploration_id=task.exploration_id AND kind='intent' AND state='running'
 		) intent_metrics ON true
 		LEFT JOIN LATERAL (
-			SELECT COUNT(*) FILTER (WHERE severity='critical') AS critical,
-			       COUNT(*) FILTER (WHERE severity='high')     AS high,
-			       COUNT(*) FILTER (WHERE severity='medium')   AS medium,
-			       COUNT(*) FILTER (WHERE severity='low')      AS low
+			SELECT COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='critical') AS critical,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='high')     AS high,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='medium')   AS medium,
+			       COUNT(*) FILTER (WHERE (CASE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) WHEN 'moderate' THEN 'medium' ELSE lower(regexp_replace(severity, '^[[:space:]]+|[[:space:]]+$', '', 'g')) END)='low')      AS low
 			FROM findings
 			WHERE task_id=task.id
 		) finding_metrics ON true

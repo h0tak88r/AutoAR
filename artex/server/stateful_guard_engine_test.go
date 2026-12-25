@@ -25,7 +25,7 @@ func TestEngineStatefulGuardFlagAndPlannerContext(t *testing.T) {
 			t.Setenv(intercept.StatefulGuardEnv, tc.env)
 			e := &Engine{}
 			tk := &Task{ID: "77"}
-			sg := e.statefulGuardForTask()
+			sg := e.statefulGuardForTask(nil)
 			pctx := e.plannerGateContext(context.Background(), tk, time.Second)
 			got := intercept.StatefulGuardFromContext(pctx)
 			if tc.wantGuard {

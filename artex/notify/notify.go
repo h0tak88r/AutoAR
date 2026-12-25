@@ -42,9 +42,6 @@ const (
 	EventFindingStatusChanged = "finding_status_changed"
 )
 
-// InitKind is the fallback value for an empty kind in config.
-const InitKind = KindDingTalk
-
 // severityRank maps vulnerability severity to comparable ordinals. Unknown
 // severities return 0, so any min_severity setting keeps unknown severities
 // out — when in doubt, do not push, to avoid false-positive floods.

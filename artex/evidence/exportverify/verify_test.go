@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -625,5 +626,41 @@ func TestFailureListIsBounded(t *testing.T) {
 	res := VerifyFile(writeZip(t, entries), "", DefaultLimits())
 	if len(res.Failures) != maxFailures || res.FailuresOmitted != 25 || res.Outcome != OutcomeFail {
 		t.Fatalf("%d kept, %d omitted, %s", len(res.Failures), res.FailuresOmitted, res.Outcome)
+	}
+}
+
+type eofAtEndReaderAt struct {
+	r *bytes.Reader
+}
+
+func (e *eofAtEndReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := e.r.ReadAt(p, off)
+	if err == nil && off+int64(n) == e.r.Size() {
+		return n, io.EOF
+	}
+	return n, err
+}
+
+type shortEOFReaderAt struct{}
+
+func (shortEOFReaderAt) ReadAt(p []byte, _ int64) (int, error) {
+	if len(p) > 0 {
+		return len(p) - 1, io.EOF
+	}
+	return 0, io.EOF
+}
+
+func TestPreflightEOFHandling(t *testing.T) {
+	path := writeZip(t, bundle(sample()[:1]))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := preflight(&eofAtEndReaderAt{r: bytes.NewReader(raw)}, int64(len(raw)), DefaultLimits()); err != nil {
+		t.Fatalf("preflight rejected full tail read returning io.EOF: %v", err)
+	}
+	err = preflight(shortEOFReaderAt{}, int64(len(raw)), DefaultLimits())
+	if !errors.Is(err, io.EOF) {
+		t.Fatalf("preflight short read error = %v, want wrapped io.EOF", err)
 	}
 }

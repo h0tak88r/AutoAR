@@ -33,7 +33,7 @@ import { cn } from "@/lib/utils";
 import { useActiveCompany } from "@/stores/company/company-store";
 
 import { dashboardPageReducer, initialDashboardPageState } from "./_state/dashboard-page.reducer";
-import { firstTokenDay } from "./_state/token-chart";
+import { dailyTokensNew, dailyTokensOld, firstTokenDay } from "./_state/token-chart";
 
 // ── chart constants ───────────────────────────────────────────────────────────
 
@@ -412,44 +412,16 @@ export default function DashboardPage() {
   const cutoff = firstTokenDay(tokenDays);
 
   // Old daily: buckets each task/conversation's total by its creation date (approximate, not real daily spend).
-  const dailyTokenDataOld = React.useMemo(() => {
-    const m = new Map<string, { input: number; output: number; cacheRead: number }>();
-    const fold = (date: string, inp: number, out: number, cr: number) => {
-      if (date < cutoff) return;
-      const prev = m.get(date) ?? { input: 0, output: 0, cacheRead: 0 };
-      m.set(date, { input: prev.input + inp, output: prev.output + out, cacheRead: prev.cacheRead + cr });
-    };
-    for (const t of tasks) {
-      if (tokenTab !== "all" && (t.llm_profile_id ?? defaultProfileId) !== tokenTab) continue;
-      fold(
-        t.created_at.slice(0, 10),
-        t.tokens?.input_tokens ?? 0,
-        t.tokens?.output_tokens ?? 0,
-        t.tokens?.cache_read_tokens ?? 0,
-      );
-    }
-    for (const c of convTokens) {
-      if (tokenTab !== "all" && (c.llm_profile_id ?? defaultProfileId) !== tokenTab) continue;
-      fold(c.created_at.slice(0, 10), c.input_tokens, c.output_tokens, c.cache_read_tokens);
-    }
-    return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date: date.slice(5), ...v }));
-  }, [tasks, convTokens, cutoff, tokenTab, defaultProfileId]);
+  const dailyTokenDataOld = React.useMemo(
+    () => dailyTokensOld(tasks, convTokens, { cutoff, tab: tokenTab, defaultProfileId }),
+    [tasks, convTokens, cutoff, tokenTab, defaultProfileId],
+  );
 
   // New daily: real daily spend from llm_usage (ts is the actual call time).
-  const dailyTokenDataNew = React.useMemo(() => {
-    const m = new Map<string, { input: number; output: number; cacheRead: number }>();
-    for (const d of usageStats?.daily ?? []) {
-      if (d.date < cutoff) continue;
-      if (tokenTab !== "all" && (profileIdByName.get(d.profile_name) ?? defaultProfileId) !== tokenTab) continue;
-      const prev = m.get(d.date) ?? { input: 0, output: 0, cacheRead: 0 };
-      m.set(d.date, {
-        input: prev.input + d.input_tokens,
-        output: prev.output + d.output_tokens,
-        cacheRead: prev.cacheRead + d.cache_read_tokens,
-      });
-    }
-    return [...m.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date: date.slice(5), ...v }));
-  }, [usageStats, cutoff, tokenTab, profileIdByName, defaultProfileId]);
+  const dailyTokenDataNew = React.useMemo(
+    () => dailyTokensNew(usageStats?.daily ?? [], profileIdByName, { cutoff, tab: tokenTab, defaultProfileId }),
+    [usageStats, cutoff, tokenTab, profileIdByName, defaultProfileId],
+  );
 
   // The parts of a bar add up, so they must not overlap: input includes what came from the cache.
   const dailyTokenData = (tokenVersion === "new" ? dailyTokenDataNew : dailyTokenDataOld).map((d) => ({

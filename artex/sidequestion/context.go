@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -83,14 +84,6 @@ const summaryInstruction = "You only produce a short summary for independent sid
 // Summaries themselves must fit. Process UTF-8-safe bounded chunks rather than
 // submitting the same oversized request to the summarizer. The call cap spans
 // history, snapshot and overflow recovery under the caller's one deadline.
-func isThinkingBetweenToolsErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
-}
-
 // IsSummaryRequest reports whether req is a side-question context summary call.
 func IsSummaryRequest(req llm.CompletionRequest) bool {
 	return len(req.System) > 0 && req.System[0] == summaryInstruction
@@ -131,7 +124,7 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		}
 		b.calls++
 		msg, stop, usage, err := b.service.Provider.Complete(ctx, req)
-		if err != nil && isThinkingBetweenToolsErr(err) {
+		if err != nil && ctx.Err() == nil && llmpolicy.IsThinkingBetweenToolsError(err) && !llmpolicy.IsThinkingCompatibilityRetried(err) {
 			b.usage.Add(usage)
 			req.Thinking = "between_tools"
 			msg, stop, usage, err = b.service.Provider.Complete(ctx, req)

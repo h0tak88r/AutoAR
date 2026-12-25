@@ -253,10 +253,11 @@ func normalizeUpload(raw json.RawMessage) (json.RawMessage, error) {
 
 // Job calls GET /v1/jobs/{id}.
 func (c *Client) Job(ctx context.Context, id string) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(id), nil, nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/jobs/"+url.PathEscape(cleanID), nil, nil, "")
 }
 
 // Jobs calls GET /v1/jobs.
@@ -270,80 +271,88 @@ func (c *Client) Jobs(ctx context.Context, limit int) (json.RawMessage, error) {
 
 // Cancel calls POST /v1/jobs/{id}/cancel.
 func (c *Client) Cancel(ctx context.Context, id string) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(id)+"/cancel", nil, bytes.NewReader(nil), "application/json")
+	return c.do(ctx, http.MethodPost, "/v1/jobs/"+url.PathEscape(cleanID)+"/cancel", nil, bytes.NewReader(nil), "application/json")
 }
 
 // Summary calls GET /v1/results/{id}/summary.
 func (c *Client) Summary(ctx context.Context, id string) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(id)+"/summary", nil, nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/summary", nil, nil, "")
 }
 
 // Functions calls GET /v1/results/{id}/functions with an optional name search.
 func (c *Client) Functions(ctx context.Context, id, search string, offset, limit int) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
 	q := pageQuery(offset, limit)
 	if strings.TrimSpace(search) != "" {
 		q.Set("q", search)
 	}
-	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(id)+"/functions", q, nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/functions", q, nil, "")
 }
 
 // Decompile calls GET /v1/results/{id}/function/{addr}/decompile.
 func (c *Client) Decompile(ctx context.Context, id, addr string) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
 	cleanAddr, err := validAddr(addr)
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(id)+"/function/"+url.PathEscape(cleanAddr)+"/decompile", nil, nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/function/"+url.PathEscape(cleanAddr)+"/decompile", nil, nil, "")
 }
 
 // Xrefs calls GET /v1/results/{id}/xrefs/{addr}.
 func (c *Client) Xrefs(ctx context.Context, id, addr string) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
 	cleanAddr, err := validAddr(addr)
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(id)+"/xrefs/"+url.PathEscape(cleanAddr), nil, nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/xrefs/"+url.PathEscape(cleanAddr), nil, nil, "")
 }
 
 // Strings calls GET /v1/results/{id}/strings.
 func (c *Client) Strings(ctx context.Context, id string, minLength, offset, limit int) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
 	q := pageQuery(offset, limit)
 	if minLength > 0 {
 		q.Set("min_length", strconv.Itoa(minLength))
 	}
-	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(id)+"/strings", q, nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/strings", q, nil, "")
 }
 
 // Imports calls GET /v1/results/{id}/imports.
 func (c *Client) Imports(ctx context.Context, id string, offset, limit int) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(id)+"/imports", pageQuery(offset, limit), nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/imports", pageQuery(offset, limit), nil, "")
 }
 
 // SecurityFunctions calls GET /v1/results/{id}/security/functions, the
 // deterministic attack-surface ranking. It is a review prior, not a verdict.
 func (c *Client) SecurityFunctions(ctx context.Context, id, band, category, search string, minScore, offset, limit int) (json.RawMessage, error) {
-	if err := validID(id); err != nil {
+	cleanID, err := validID(id)
+	if err != nil {
 		return nil, err
 	}
 	q := pageQuery(offset, limit)
@@ -359,7 +368,7 @@ func (c *Client) SecurityFunctions(ctx context.Context, id, band, category, sear
 	if minScore > 0 {
 		q.Set("min_score", strconv.Itoa(minScore))
 	}
-	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(id)+"/security/functions", q, nil, "")
+	return c.do(ctx, http.MethodGet, "/v1/results/"+url.PathEscape(cleanID)+"/security/functions", q, nil, "")
 }
 
 func pageQuery(offset, limit int) url.Values {
@@ -376,22 +385,22 @@ func pageQuery(offset, limit int) url.Values {
 // validID accepts the job identifiers the sidecar issues: short opaque tokens
 // without path separators. Rejecting anything else keeps a model-supplied
 // string from reshaping the request path.
-func validID(id string) error {
+func validID(id string) (string, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return errors.New("job id is required")
+		return "", errors.New("job id is required")
 	}
 	if len(id) > 128 {
-		return errors.New("job id is too long")
+		return "", errors.New("job id is too long")
 	}
 	for _, r := range id {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
 		default:
-			return errors.New("job id contains invalid characters")
+			return "", errors.New("job id contains invalid characters")
 		}
 	}
-	return nil
+	return id, nil
 }
 
 // validAddr accepts a hex/symbolic function address without path separators,

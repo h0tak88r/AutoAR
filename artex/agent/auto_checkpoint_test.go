@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,8 +70,8 @@ func (f *checkpointFixture) fact(intent int64, payload map[string]any) int64 {
 	return id
 }
 
-// call records one tool call; result is "ok", "error", "refused", "platform" or
-// "" for a call that was cut off.
+// call records one tool call; result is "ok", "error", "interrupted", "refused",
+// "platform" or "" for a call that was cut off.
 func (f *checkpointFixture) call(intent int64, tool string, input map[string]any, result string) {
 	f.t.Helper()
 	f.step++
@@ -80,6 +81,8 @@ func (f *checkpointFixture) call(intent int64, tool string, input map[string]any
 	if result != "" {
 		res := db.Activity{NodeID: &intent, Kind: "tool_result", Tool: tool, ToolUseID: useID, IsError: result != "ok"}
 		switch result {
+		case "interrupted":
+			res.Summary = interruptedToolResult
 		case "refused":
 			res.Metadata = json.RawMessage(`{"hook_refused":true}`)
 		case "platform":
@@ -111,7 +114,7 @@ func (f *checkpointFixture) file(intent int64, name, content string, age time.Du
 
 func (f *checkpointFixture) checkpoint(intent int64) int64 {
 	f.t.Helper()
-	id, err := f.w.CheckpointExhausted(f.s, f.task, intent, "the turn limit of the run was reached")
+	id, err := f.w.CheckpointUnfinished(f.s, f.task, intent, "the turn limit of the run was reached")
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -256,6 +259,34 @@ func TestExhaustedIntentCheckpointOnlyWhenNoneIsLeft(t *testing.T) {
 	}
 }
 
+// Some providers start their call ids over: a call keeps its own result, or none.
+func TestCheckpointCallsWithARepeatedID(t *testing.T) {
+	f := newCheckpointFixture(t)
+	intent := f.intent("exhausted")
+	for i, result := range []string{"error", "", "refused", "ok"} {
+		f.step = 0
+		f.call(intent, "Bash", map[string]any{"command": fmt.Sprint(i)}, result)
+	}
+	calls, err := lastWorkCalls(f.s, intent)
+	if want := []string{"Bash: 0 [failed]", "Bash: 1 [cut off, no result]", "Bash: 3"}; err != nil || !slices.Equal(calls, want) {
+		t.Errorf("calls=%q err=%v, want %q", calls, err, want)
+	}
+}
+
+// Work stays visible behind a long run of the platform's own records, and a call
+// made through ExecuteExtraTool goes by the name of its tool.
+func TestCheckpointCallsLookPastPlatformRecords(t *testing.T) {
+	f := newCheckpointFixture(t)
+	intent := f.intent("exhausted")
+	f.call(intent, "ExecuteExtraTool", map[string]any{"tool_name": "Fetcher", "params": map[string]any{"url": "http://t/a"}}, "ok")
+	for range autoCheckpointPage/2 + 1 {
+		f.call(intent, "record_fact", map[string]any{}, "ok")
+	}
+	if calls, err := lastWorkCalls(f.s, intent); err != nil || !slices.Equal(calls, []string{"Fetcher: http://t/a"}) {
+		t.Errorf("calls=%q err=%v", calls, err)
+	}
+}
+
 func TestCheckpointPieceIsOnePrintableLine(t *testing.T) {
 	if got := checkpointPiece("a\x00b\x1b[31mc\r\nd\xff", 100); got != "a b [31mc d?" {
 		t.Errorf("got %q", got)
@@ -343,6 +374,20 @@ func TestPlannerContinuationsLeaveOutClosedCheckpoints(t *testing.T) {
 	f.intent("exhausted", auto)
 	if seen := f.candidates(); !seen[explicit] || !seen[auto] {
 		t.Errorf("candidates=%v, want %d and %d", seen, explicit, auto)
+	}
+	// While its own intent runs again, nobody else has to continue it.
+	for state, want := range map[string]bool{"open": false, "running": false, "paused": false, "blocked": true, "stopped": true} {
+		f.state(rerun, state)
+		if seen := f.candidates(); !seen[explicit] || seen[auto] != want {
+			t.Errorf("%s: candidates=%v, want %d shown=%v", state, seen, auto, want)
+		}
+	}
+	other := f.intent("exhausted")
+	f.call(other, "Bash", map[string]any{"command": "id"}, "ok")
+	continued := f.checkpoint(other)
+	f.intent("done", continued)
+	if f.candidates()[continued] {
+		t.Error("a checkpoint whose work another intent finished is still shown")
 	}
 	f.state(rerun, "done")
 	if seen := f.candidates(); !seen[explicit] || seen[auto] {

@@ -83,6 +83,22 @@ func (f huntFinding) dismissed() bool {
 	return f.Verification == "false_positive"
 }
 
+// The engine's check starts its note with huntDecoyNote (artex/db/autoar_decoys.go) when
+// all the proof looks like bait, such as a fake /.env. The copy then says huntDecoyReason.
+const (
+	huntDecoyNote   = "The proof is suspected to be a decoy: "
+	huntDecoyReason = "Not confirmed in the hunt: the proof looks like a decoy."
+)
+
+func (f huntFinding) decoy() bool {
+	return !f.confirmed() && strings.HasPrefix(f.VerifyNote, huntDecoyNote)
+}
+
+// huntOnDecoy reports whether that is the last word on a copied finding.
+func huntOnDecoy(f *db.Finding) bool {
+	return f.BugStatus == "pending" && f.AI != nil && f.AI.Provider == huntReviewProvider && f.AI.Reason == huntDecoyReason
+}
+
 // bugStatus is the status the copy of an untouched finding has in AutoAR.
 func (f huntFinding) bugStatus() string {
 	switch {
@@ -190,9 +206,9 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 			}
 			key := db.HuntEngineFindingKey(f.id(), f.Created)
 			m, ok := known[key]
+			is := f.hunt(hide)
 			if was, copied := hunts[m.FindingID]; copied && !m.Linked {
 				// A deleted hunt leaves its findings without its number and name: they stay here.
-				is := f.hunt(hide)
 				if is.ID == 0 {
 					is.ID, is.Name = was.ID, was.Name
 				}
@@ -200,6 +216,12 @@ func syncHuntFindings(ctx context.Context, cl *huntengine.Client) error {
 					if err := db.SetFindingHunt(m.FindingID, is); err != nil {
 						return err
 					}
+				}
+			}
+			if ok && is.ID > 0 && m.TaskID != is.ID { // a link from before v7.13 has none
+				m.TaskID = is.ID
+				if err := db.SetHuntEngineFindingTask(m.EngineID, m.EngineCreated, is.ID); err != nil {
+					return err
 				}
 			}
 			listed[key], f = f.listedState(), f.own(m.Sent)
@@ -243,7 +265,7 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 	if err != nil {
 		return err
 	}
-	m = db.HuntEngineFinding{EngineID: f.id(), EngineCreated: f.Created, State: f.state()}
+	m = db.HuntEngineFinding{EngineID: f.id(), EngineCreated: f.Created, TaskID: f.hunt(hide).ID, State: f.state()}
 	key := db.HuntEngineFindingKey(m.EngineID, m.EngineCreated)
 	rec := huntFindingRecord(f, ev, hide)
 	rec.FKey, rec.Status = key, huntClosedStatus(f)
@@ -318,9 +340,10 @@ func huntAgainText(f huntFinding, rec *db.Finding, hide *strings.Replacer) strin
 var huntSyncMu sync.Mutex
 
 // updateHuntFinding brings a copied finding up to date while what a person can
-// edit still is what the sync wrote. A label a person set stays, whatever the
-// hunt says later; the report and the evidence still arrive. A deleted finding
-// stays deleted, and one AutoAR already had is left alone.
+// edit still is what the sync wrote; after an edit only the hunt's own label
+// changes. A label a person set stays, whatever the hunt says later; the report
+// and the evidence still arrive. A deleted finding stays deleted, and one AutoAR
+// already had is left alone.
 func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, m db.HuntEngineFinding, hide *strings.Replacer) error {
 	huntSyncMu.Lock()
 	defer huntSyncMu.Unlock()
@@ -391,6 +414,8 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 			if !f.dismissed() || f.Status == "false_positive" || f.Verification == "false_positive" {
 				huntFindingCoverage(f, rec)
 			}
+		} else if err == nil && !cur.BugStatusSet && huntHumanVerdict(cur) == "" {
+			labelHuntFinding(f, cur, hide) // the texts are a person's now, but nobody judged the bug
 		}
 		if err == nil && f.confirmed() && !m.Notified && !huntClosedByPerson(cur) {
 			m.Notified = true
@@ -551,6 +576,8 @@ func labelHuntFinding(f huntFinding, rec *db.Finding, hide *strings.Replacer) {
 		t.Verdict, t.Reason = "false_positive", clipRunes(redactHuntText(f.closedReason()), 700)
 	case f.confirmed(), f.Status == "resolved":
 		t.Verdict, t.Reportable, t.Confidence, t.Reason = "likely", true, 80, "Confirmed in the hunt."
+	case f.decoy():
+		t.Verdict, t.Reason = "needs_manual_review", huntDecoyReason
 	case old == nil:
 		return
 	default:

@@ -115,6 +115,11 @@ func (s *Server) runOneTaskArchiveJob() error {
 		return err
 	}
 	if runErr := s.runClaimedTaskArchiveJob(job); runErr != nil {
+		if errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
+			// Leave the active job and journal for startup recovery. A normal
+			// failure would make it retryable before the files are reconciled.
+			return fmt.Errorf("archive job %d (%s) requires startup recovery: %w", job.ID, job.State, runErr)
+		}
 		if failErr := s.m.pg.FailTaskArchiveJob(job.ID, job.State, runErr); failErr != nil {
 			return errors.Join(runErr, failErr)
 		}
@@ -164,6 +169,11 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	committed := false
 	defer func() {
+		// The barrier is in-memory state for this process, not archive data: hold it
+		// past the worker's return and the task id can never be resumed or archived
+		// again until a restart, even when the archive committed and a restore then
+		// completed. abortTaskDelete rebuilds it from the persisted row, which is
+		// what decides whether the task stays paused.
 		if !committed {
 			s.abortTaskDelete(taskID)
 		}
@@ -193,7 +203,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		return err
 	}
 	defer func() {
-		if !committed {
+		if !committed && !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
 			runErr = errors.Join(runErr, fileStage.rollback())
 		}
 	}()
@@ -241,7 +251,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	removePackage := true
 	defer func() {
-		if removePackage {
+		if removePackage && !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
 			_ = os.Remove(archivePath)
 		}
 	}()
@@ -268,14 +278,21 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 			return err
 		}
 		defer func() {
+			// The stage owns the traffic write mutex and an open SQLite transaction
+			// until it is committed or rolled back. Keeping it open "in case the
+			// commit is unknown" stalls recording for every task until a restart, and
+			// the archive package already holds a full copy of these hosts, so rolling
+			// back loses no archive state.
 			if !committed {
 				runErr = errors.Join(runErr, trafficStage.Rollback())
 			}
 		}()
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "compact_database", 78)
-	if err := s.m.pg.CompleteTaskArchive(job.ID, snapshot, storedPath, checksum, originalSize, compressedSize); err != nil {
-		return err
+	if err := s.archiveMutationStore().CompleteTaskArchive(job.ID, snapshot, storedPath, checksum, originalSize, compressedSize); err != nil {
+		if err := s.reconcileArchiveMutation(job, storedPath, checksum, err); err != nil {
+			return err
+		}
 	}
 	committed = true
 	removePackage = s.archiveStore != nil
@@ -333,7 +350,11 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = os.RemoveAll(extracted) }()
+	defer func() {
+		if !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
+			_ = os.RemoveAll(extracted)
+		}
+	}()
 	packagePath := job.ArchivePath
 	if strings.HasPrefix(packagePath, "s3://") {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "download_and_verify", 12)
@@ -403,24 +424,31 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	}
 	databaseRestored := false
 	defer func() {
-		if !databaseRestored {
+		if !databaseRestored && !errors.Is(runErr, errTaskArchiveOutcomeUnknown) {
 			runErr = errors.Join(runErr, files.rollback())
 		}
 	}()
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_database", 70)
+	// Do not pass a typed nil *os.File as an io.Reader.
 	var warnings []string
+	var closeErr error
 	if llmRecordsFile != nil {
-		warnings, err = s.m.pg.RestoreTaskArchiveWithLLMRecords(
+		warnings, err = s.archiveMutationStore().RestoreTaskArchiveWithLLMRecords(
 			job.ID, snapshot, job.RemainingTimeoutSeconds, llmRecordsFile,
 		)
-		closeErr := llmRecordsFile.Close()
+		closeErr = llmRecordsFile.Close()
 		llmRecordsFile = nil
-		err = errors.Join(err, closeErr)
 	} else {
-		warnings, err = s.m.pg.RestoreTaskArchive(job.ID, snapshot, job.RemainingTimeoutSeconds)
+		warnings, err = s.archiveMutationStore().RestoreTaskArchiveWithLLMRecords(job.ID, snapshot, job.RemainingTimeoutSeconds, nil)
 	}
 	if err != nil {
-		return err
+		if err := s.reconcileArchiveMutation(job, job.ArchivePath, job.SHA256, err); err != nil {
+			return errors.Join(err, closeErr)
+		}
+	}
+	databaseRestored = true
+	if closeErr != nil {
+		log.Printf("[task-archive] close restored records for task %d: %v", job.TaskID, closeErr)
 	}
 	for _, warning := range warnings {
 		log.Printf("[task-archive] restored task %d with warning: %s", job.TaskID, warning)
@@ -432,7 +460,6 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 			log.Printf("[task-archive] persist restore warnings for task %d: %v", job.TaskID, err)
 		}
 	}
-	databaseRestored = true
 	if err := files.commit(); err != nil {
 		return err
 	}
@@ -489,11 +516,13 @@ func (s *Server) deleteTaskArchive(job *pgdb.TaskArchive) error {
 		return err
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "delete_metadata", 70)
-	if err := s.m.pg.DeleteTaskArchiveStub(job.ID); err != nil {
-		if moved {
-			_ = os.Rename(staged, job.ArchivePath)
+	if err := s.archiveMutationStore().DeleteTaskArchiveStub(job.ID); err != nil {
+		if err := s.reconcileArchiveMutation(job, job.ArchivePath, job.SHA256, err); err != nil {
+			if moved && !errors.Is(err, errTaskArchiveOutcomeUnknown) {
+				err = errors.Join(err, os.Rename(staged, job.ArchivePath))
+			}
+			return err
 		}
-		return err
 	}
 	if moved {
 		if err := os.Remove(staged); err != nil && !os.IsNotExist(err) {

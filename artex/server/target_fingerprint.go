@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,13 +23,16 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
+	"golang.org/x/net/html"
 )
 
+// In rawHTTPLinkRe, "]" ends a link except where it closes an IPv6 host right
+// after "://" or after the userinfo.
 var (
 	htmlTitleRe             = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
-	htmlCanonicalLinkRe     = regexp.MustCompile(`(?is)<link[^>]+rel=["']?canonical["']?[^>]+href=["']([^"'>\s]+)["']`)
 	htmlLinkHrefRe          = regexp.MustCompile(`(?is)(?:href|src|action)=["']([^"'>\s]+)["']`)
-	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
+	rawHTTPLinkRe           = regexp.MustCompile(`(?i)https?://(?:(?:[^\s"'<>\\)\[\]/?#]*@)?\[[0-9a-f:.]+(?:%25[0-9a-z._~%-]+)?\][^\s"'<>\\)\]]*|[^\s"'<>\\)\]]+)`)
+	urlUserinfoRe           = regexp.MustCompile(`(?i)(https?://)[^\s/?#]*@`)
 	fingerprintCTFConsoleRe = regexp.MustCompile(`(?i)\b(ctf|capture\s+(?:the\s+)?flag|flag\s*[1-9#]|flags\b|gablewrick|bb\s+arena|console|control\s+plane)\b`)
 )
 
@@ -86,14 +90,237 @@ type TargetFingerprint struct {
 	Warnings      []string        `json:"warnings,omitempty"`
 }
 
+// firstGoalURL returns the first http(s) URL of a task text, as written, so
+// that target gate URL rules can match it. A URL whose IPv6 address has a zone
+// is only returned when there is no other: the sandbox refuses it.
 func firstGoalURL(text string) string {
+	zoned := ""
 	for _, raw := range rawHTTPLinkRe.FindAllString(text, 4) {
 		trimmed := strings.TrimRight(raw, `.,;:'")`)
 		if u, err := url.Parse(trimmed); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
-			return u.String()
+			if !strings.Contains(u.Hostname(), "%") {
+				return trimmed
+			}
+			if zoned == "" {
+				zoned = trimmed
+			}
+		}
+	}
+	return zoned
+}
+
+// sameSiteHost reports whether a link host shares the registrable domain of the
+// target host. An IP or single-label target has no registrable domain.
+func sameSiteHost(targetHost, linkHost string) bool {
+	if net.ParseIP(targetHost) != nil || !strings.Contains(targetHost, ".") {
+		return false
+	}
+	targetRoot, _ := db.RootDomain(targetHost)
+	linkRoot, _ := db.RootDomain(linkHost)
+	return targetRoot == linkRoot
+}
+
+// linkHost returns the host of a link in the form hosts are compared in: lower
+// case, without the final dot of an absolute DNS name.
+func linkHost(u *url.URL) string {
+	return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+}
+
+// canonicalLinkHref returns the href of the first <link rel=canonical> of an HTML
+// body, or "". Markup inside comments, scripts, templates, SVG and MathML does
+// not count.
+func canonicalLinkHref(body string) string {
+	doc, err := html.Parse(strings.NewReader(body))
+	if err != nil {
+		// The parser rejects deeply nested pages.
+		return canonicalLinkToken(body)
+	}
+	for n := range doc.Descendants() {
+		if n.Type != html.ElementNode || n.Data != "link" || n.Namespace != "" || inTemplate(n) {
+			continue
+		}
+		if href := canonicalHref(n.Attr); href != "" {
+			return href
 		}
 	}
 	return ""
+}
+
+// foreignBreakout lists the HTML start tags that end SVG or MathML content.
+var foreignBreakout = map[string]bool{
+	"b": true, "big": true, "blockquote": true, "body": true, "br": true, "center": true, "code": true, "dd": true,
+	"div": true, "dl": true, "dt": true, "em": true, "embed": true, "h1": true, "h2": true, "h3": true, "h4": true,
+	"h5": true, "h6": true, "head": true, "hr": true, "i": true, "img": true, "li": true, "listing": true,
+	"menu": true, "meta": true, "nobr": true, "ol": true, "p": true, "pre": true, "ruby": true, "s": true,
+	"small": true, "span": true, "strong": true, "strike": true, "sub": true, "sup": true, "table": true,
+	"tt": true, "u": true, "ul": true, "var": true,
+}
+
+// canonicalLinkToken is canonicalLinkHref in one pass over the tokens, which has
+// no nesting limit. In place of a tree it keeps a stack of the open templates,
+// SVG and MathML elements, and of the elements inside those that hold HTML.
+func canonicalLinkToken(body string) string {
+	z := html.NewTokenizer(strings.NewReader(body))
+	var open []string
+	foreign := func() bool {
+		return len(open) > 0 && (open[len(open)-1] == "svg" || open[len(open)-1] == "math")
+	}
+	for {
+		z.AllowCDATA(len(open) > 0 && open[len(open)-1] != "template")
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return ""
+		}
+		if tt != html.StartTagToken && tt != html.SelfClosingTagToken && tt != html.EndTagToken {
+			continue
+		}
+		t := z.Token()
+		if tt == html.EndTagToken {
+			// </p> and </br> end SVG and MathML like their start tags do.
+			for (t.Data == "p" || t.Data == "br") && foreign() {
+				open = open[:len(open)-1]
+			}
+			// An end tag without its start tag closes nothing.
+			for i := len(open) - 1; i >= 0; i-- {
+				if open[i] == t.Data {
+					open = open[:i]
+					break
+				}
+			}
+			continue
+		}
+		for foreignBreakout[t.Data] && foreign() {
+			open = open[:len(open)-1]
+		}
+		selfClosing := tt == html.SelfClosingTagToken
+		if selfClosing && foreign() {
+			// <title/> or <style/> in SVG has no text that hides the next tags.
+			z.NextIsNotRawText()
+		}
+		switch t.Data {
+		case "template":
+			// HTML ignores the slash of <template/>.
+			if !selfClosing || !foreign() {
+				open = append(open, t.Data)
+			}
+		case "svg", "math":
+			if !selfClosing {
+				open = append(open, t.Data)
+			}
+		case "foreignobject", "desc", "title":
+			// Only SVG holds HTML in these; MathML does not.
+			if !selfClosing && len(open) > 0 && open[len(open)-1] == "svg" {
+				open = append(open, t.Data)
+			}
+		case "link":
+			if !foreign() && !slices.Contains(open, "template") {
+				if href := canonicalHref(t.Attr); href != "" {
+					return href
+				}
+			}
+		}
+	}
+}
+
+// visibleMarkup returns body without its HTML comments and script text.
+func visibleMarkup(body string) string {
+	z := html.NewTokenizer(strings.NewReader(body))
+	var b strings.Builder
+	script := false
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			b.Write(z.Raw())
+			return b.String()
+		}
+		if tt != html.CommentToken && !(script && tt == html.TextToken) {
+			b.Write(z.Raw())
+		}
+		// TagName rewrites the buffer of Raw, so it is read after the write.
+		script = false
+		if tt == html.StartTagToken {
+			name, _ := z.TagName()
+			script = string(name) == "script"
+		}
+	}
+}
+
+// canonicalHref returns the href of a rel=canonical link, or "".
+func canonicalHref(attrs []html.Attribute) string {
+	var rel, href string
+	for _, a := range attrs {
+		switch a.Key {
+		case "rel":
+			rel = a.Val
+		case "href":
+			href = strings.TrimSpace(a.Val)
+		}
+	}
+	if slices.ContainsFunc(strings.Fields(rel), func(r string) bool { return strings.EqualFold(r, "canonical") }) {
+		return href
+	}
+	return ""
+}
+
+func inTemplate(n *html.Node) bool {
+	for p := range n.Ancestors() {
+		if p.Data == "template" && p.Namespace == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// scanFingerprintLinks collects the links of a response body and picks the
+// alternate host it points at. canonicalHost carries the host of a cross-host
+// redirect, if any: a <link rel=canonical> replaces it, other links do not.
+// Other links only count on the target's own site, so that CDN assets and XML
+// namespaces are not reported as alternate hosts, outside comments and script text.
+func scanFingerprintLinks(body, rootHost, canonicalHost string) ([]string, string) {
+	rootHost = strings.TrimSuffix(rootHost, ".")
+	seenLinks := map[string]bool{}
+	var links []string
+	addLink := func(l string) {
+		l = strings.TrimSpace(l)
+		if l == "" || seenLinks[l] || len(links) >= 30 {
+			return
+		}
+		seenLinks[l] = true
+		links = append(links, l)
+	}
+	if href := canonicalLinkHref(body); href != "" {
+		addLink(href)
+		if cu, cerr := url.Parse(href); cerr == nil && cu.Hostname() != "" {
+			ch := linkHost(cu)
+			if ch != rootHost {
+				canonicalHost = ch
+			}
+		}
+	}
+	for _, m := range htmlLinkHrefRe.FindAllStringSubmatch(body, 30) {
+		addLink(m[1])
+	}
+	for _, raw := range rawHTTPLinkRe.FindAllString(body, 20) {
+		addLink(raw)
+	}
+	pickHost := func(link string) {
+		if canonicalHost != "" {
+			return
+		}
+		if cu, cerr := url.Parse(link); cerr == nil && (cu.Scheme == "http" || cu.Scheme == "https") && cu.Hostname() != "" {
+			if ch := linkHost(cu); ch != rootHost && sameSiteHost(rootHost, ch) {
+				canonicalHost = ch
+			}
+		}
+	}
+	visible := visibleMarkup(body)
+	for _, m := range htmlLinkHrefRe.FindAllStringSubmatch(visible, 30) {
+		pickHost(m[1])
+	}
+	for _, raw := range rawHTTPLinkRe.FindAllString(visible, 20) {
+		pickHost(raw)
+	}
+	return links, canonicalHost
 }
 
 // FingerprintTarget fetches goalURL (GET/HEAD only, respecting task scope),
@@ -156,7 +383,9 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		}
 	}
 
-	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL); res.Code != "" {
+	// The URL as written and the URL that is sent can differ (credentials,
+	// encoding): a URL rule may name either.
+	if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", rawURL, sanitizedURL); res.Code != "" {
 		return nil, 0, fmt.Errorf("target_fingerprint gated (%s): %s", res.Code, res.Reason)
 	}
 
@@ -222,45 +451,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		finalURL = fu.String()
 	}
 
-	seenLinks := map[string]bool{}
-	var links []string
-	addLink := func(l string) {
-		l = strings.TrimSpace(l)
-		if l == "" || seenLinks[l] || len(links) >= 30 {
-			return
-		}
-		seenLinks[l] = true
-		links = append(links, l)
-	}
-	canonicalHost := crossHostRedirect
-	if m := htmlCanonicalLinkRe.FindStringSubmatch(bodyStr); len(m) == 2 {
-		addLink(m[1])
-		if cu, cerr := url.Parse(m[1]); cerr == nil && cu.Hostname() != "" {
-			ch := strings.ToLower(cu.Hostname())
-			if ch != rootHost {
-				canonicalHost = ch
-			}
-		}
-	}
-	for _, m := range htmlLinkHrefRe.FindAllStringSubmatch(bodyStr, 30) {
-		if len(m) == 2 {
-			addLink(m[1])
-			if cu, cerr := url.Parse(m[1]); cerr == nil && (cu.Scheme == "http" || cu.Scheme == "https") && cu.Hostname() != "" {
-				ch := strings.ToLower(cu.Hostname())
-				if canonicalHost == "" && ch != rootHost {
-					canonicalHost = ch
-				}
-			}
-		}
-	}
-	for _, raw := range rawHTTPLinkRe.FindAllString(bodyStr, 20) {
-		addLink(raw)
-		if canonicalHost == "" {
-			if cu, cerr := url.Parse(raw); cerr == nil && cu.Hostname() != "" && strings.ToLower(cu.Hostname()) != rootHost {
-				canonicalHost = strings.ToLower(cu.Hostname())
-			}
-		}
-	}
+	links, canonicalHost := scanFingerprintLinks(bodyStr, rootHost, crossHostRedirect)
 	if canonicalHost == "" && resp.Request != nil && resp.Request.URL != nil {
 		if fh := strings.ToLower(resp.Request.URL.Hostname()); fh != "" && fh != rootHost {
 			canonicalHost = fh
@@ -574,6 +765,12 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 	return respGet.StatusCode
 }
 
+// logFingerprintError logs a failed fingerprint without the credentials of its
+// URLs: a target gate denial repeats the goal URL in the error.
+func logFingerprintError(taskID, goalURL string, err error) {
+	log.Print(urlUserinfoRe.ReplaceAllString(fmt.Sprintf("[fingerprint] task %s (%q): %v", taskID, goalURL, err), "$1"))
+}
+
 func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	if s == nil || t == nil || s.ctx.Err() != nil {
 		return
@@ -588,7 +785,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	if s.engine == nil {
 		go func() {
 			if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-				log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+				logFingerprintError(t.ID, urlStr, err)
 			}
 		}()
 		return
@@ -599,7 +796,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	go func() {
 		defer s.engine.decInflight(t.ID)
 		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
-			log.Printf("[fingerprint] task %s (%q): %v", t.ID, urlStr, err)
+			logFingerprintError(t.ID, urlStr, err)
 		}
 	}()
 }

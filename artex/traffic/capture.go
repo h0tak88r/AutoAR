@@ -23,13 +23,16 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
+	"golang.org/x/net/http/httpguts"
 	xproxy "golang.org/x/net/proxy"
 )
 
 // CaptureMarkerUser is the Proxy-Authorization user a sandbox egress proxy
 // sends when it chains an allowed request to the recording proxy
-// (sandbox.CaptureMarkerUser). The password is "<port>:<token>[:<task id>]": the port of
+// (sandbox.CaptureMarkerUser). The password is
+// "<port>:<token>[:<task id>[:<call token>[:<host>]]]": the port of
 // the egress proxy's direct leg, and the capture token of this recording proxy
 // (CaptureToken), which the panel hands to the runner with each exec request.
 //
@@ -47,6 +50,12 @@ import (
 // one, so the route of a connection cannot be changed once it is open.
 const CaptureMarkerUser = "artex-capture"
 
+// HostOverrideUser is the Proxy-Authorization user of a plain-HTTP request that
+// goes back to a direct leg with a Host that is not the host of its URL
+// (sandbox.HostOverrideUser). The password is that Host. net/http and go-mitmproxy
+// both send the host of the URL, so the Host cannot travel as a header.
+const HostOverrideUser = "artex-host"
+
 // pinLegUser is the Proxy-Authorization user the recording proxy sends to its
 // own pinned leg; the password is the ticket of one PinUpstream call.
 const pinLegUser = "artex-pin"
@@ -60,6 +69,20 @@ const TaskMarkerUser = "artex-task"
 // pinAcceptWait bounds how long PinUpstream waits for the recording proxy to
 // accept the connection it pins.
 const pinAcceptWait = 2 * time.Second
+
+// maxClientTunnels is how many client connections of the recording proxy hold a
+// CONNECT tunnel at a time, all tasks together: the full table of four task
+// proxies.
+const maxClientTunnels = 4 * proxyguard.MaxOpen
+
+// Shortened by tests.
+var (
+	// upstreamHandshakeTimeout bounds the way through the global egress proxy:
+	// connect, TLS, and its answer once it reached the target.
+	upstreamHandshakeTimeout = time.Minute
+	// pinTunnelIdle closes a silent tunnel of the pinned leg.
+	pinTunnelIdle = proxyguard.IdleTimeout
+)
 
 // DialFunc opens one upstream connection.
 type DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -197,6 +220,7 @@ func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, s
 	portStr, rest, _ := strings.Cut(pass, ":")
 	token, rest, _ := strings.Cut(rest, ":")
 	taskID, callToken, _ := strings.Cut(rest, ":")
+	callToken, _, _ = strings.Cut(callToken, ":") // the host after it: markerHost
 	if t.captureToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(t.captureToken)) != 1 {
 		return nil, "", ""
 	}
@@ -216,6 +240,45 @@ func (t *Traffic) captureDirectLeg(proxyAuthorization, peer string) (*url.URL, s
 		callToken = ""
 	}
 	return &url.URL{Scheme: "http", Host: net.JoinHostPort(ap.Addr().Unmap().String(), strconv.Itoa(port))}, taskID, callToken
+}
+
+// markerHost returns the Host that a capture marker says the client sent with a
+// plain-HTTP request, "" when it is the host of the URL. ok is false for a host
+// that cannot be read: the request must not go out with another one.
+func markerHost(proxyAuthorization string) (host string, ok bool) {
+	_, pass, _ := basicCredentials(proxyAuthorization)
+	fields := strings.SplitN(pass, ":", 5)
+	if len(fields) < 5 {
+		return "", true
+	}
+	dec, err := base64.RawURLEncoding.DecodeString(fields[4])
+	if err != nil || len(dec) == 0 || !httpguts.ValidHostHeader(string(dec)) {
+		return "", false
+	}
+	return string(dec), true
+}
+
+// hostOverride returns the Host of a request whose URL names another authority,
+// "" when they agree. Only admit makes them differ: net/http gives an absolute
+// URL's host to both, and go-mitmproxy fills the URL of a request in a tunnel
+// from its Host.
+func hostOverride(req *http.Request) string {
+	if req == nil || req.URL == nil || req.Method == http.MethodConnect || req.Host == req.URL.Host {
+		return ""
+	}
+	return req.Host
+}
+
+// legFor is the leg req goes through, with the Host the leg must send when it is
+// not the host of the URL.
+func (r *upstreamRoute) legFor(req *http.Request) *url.URL {
+	host := hostOverride(req)
+	if !r.chained || host == "" {
+		return r.leg
+	}
+	leg := *r.leg
+	leg.User = url.UserPassword(HostOverrideUser, host)
+	return &leg
 }
 
 // validCaptureTaskID mirrors sandbox.ValidateTaskID without importing the
@@ -356,19 +419,31 @@ func (t *Traffic) verifyTaskAttribution(proxyAuthorization string) (string, stri
 // present). A capture marker that does not authenticate is refused (407)
 // instead of being served unchained. Later requests of the connection keep the
 // route.
-func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) {
+//
+// The marker also restores the Host of its request, which net/http replaced by the
+// host of the URL. The URL keeps the authority the egress proxy approved: the
+// exchange is recorded under it and the direct leg dials it.
+//
+// A CONNECT past maxClientTunnels is answered 503 here.
+func (t *Traffic) admit(w http.ResponseWriter, req *http.Request) (bool, error) {
 	key := connKey(req.RemoteAddr)
 	id, ok := t.conns.Load(key)
 	if !ok {
 		return false, errors.New("unknown client connection " + key)
 	}
-	if _, decided := t.routes.Load(id); decided {
-		return true, nil
+	if req.Method == http.MethodConnect && !t.takeTunnel(id) {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "recording proxy busy: too many open tunnels, close some or retry later", http.StatusServiceUnavailable)
+		return false, errors.New("too many open tunnels")
+	}
+	auth := req.Header.Get("Proxy-Authorization")
+	if decided, ok := t.routes.Load(id); ok {
+		return restoreHost(decided.(*upstreamRoute), req, auth)
 	}
 	route := &upstreamRoute{}
 	if pinned, ok := t.pinned.Load(key); ok {
 		route = pinned.(*upstreamRoute)
-	} else if auth := req.Header.Get("Proxy-Authorization"); isCaptureMarker(auth) {
+	} else if isCaptureMarker(auth) {
 		leg, taskID, callToken := t.captureDirectLeg(auth, req.RemoteAddr)
 		if leg == nil {
 			return false, errors.New("capture marker refused from " + key)
@@ -378,6 +453,22 @@ func (t *Traffic) admit(_ http.ResponseWriter, req *http.Request) (bool, error) 
 		route = &upstreamRoute{taskID: taskID, bashCallToken: callToken}
 	}
 	t.routes.LoadOrStore(id, route)
+	return restoreHost(route, req, auth)
+}
+
+// restoreHost gives req the Host its marker names. Only a sandbox egress proxy
+// writes on a chained connection outside a tunnel.
+func restoreHost(route *upstreamRoute, req *http.Request, proxyAuthorization string) (bool, error) {
+	if !route.chained || req.Method == http.MethodConnect || !isCaptureMarker(proxyAuthorization) {
+		return true, nil
+	}
+	host, ok := markerHost(proxyAuthorization)
+	if !ok {
+		return false, errors.New("capture marker with an unreadable host refused")
+	}
+	if host != "" {
+		req.Host = host
+	}
 	return true, nil
 }
 
@@ -535,6 +626,7 @@ func (t *Traffic) peekFlowTaskID(f *mproxy.Flow) string {
 // recorded (transport error, streamed large response, incomplete flow).
 func (t *Traffic) forgetFlowTask(f *mproxy.Flow) {
 	if f != nil {
+		t.loginAnswered(f, 0)
 		t.flowTasks.Delete(keyOf(f))
 		t.flowStarts.Delete(keyOf(f))
 		t.fingerprintFlows.Delete(keyOf(f))
@@ -576,6 +668,19 @@ func (t *Traffic) bypassRewritesForFlow(f *mproxy.Flow) bool {
 	return ok && r.(*upstreamRoute).bypassRewrites
 }
 
+// takeTunnel counts a client connection that asks for a CONNECT tunnel, once
+// however many it asks for, until connClosed.
+func (t *Traffic) takeTunnel(id any) bool {
+	if _, held := t.tunnelConns.Load(id); held {
+		return true
+	}
+	release, ok := t.tunnels.Acquire(maxClientTunnels)
+	if ok {
+		t.tunnelConns.Store(id, release)
+	}
+	return ok
+}
+
 // connOpened and connClosed keep the live client connections by address.
 func (t *Traffic) connOpened(c *mproxy.ClientConn) {
 	if c != nil && c.Conn != nil {
@@ -588,6 +693,9 @@ func (t *Traffic) connClosed(c *mproxy.ClientConn) {
 		return
 	}
 	t.routes.Delete(c.Id)
+	if release, ok := t.tunnelConns.LoadAndDelete(c.Id); ok {
+		release.(func())()
+	}
 	t.fpMu.Lock()
 	t.fingerprintReqs.Delete(c.Id)
 	t.originClosed.Delete(c.Id)
@@ -708,6 +816,12 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		pinForward(w, r, dial)
 		return
 	}
+	releaseSlot, ok := t.pinTunnels.Acquire(maxClientTunnels)
+	if !ok {
+		http.Error(w, "pinned leg busy: too many open tunnels", http.StatusServiceUnavailable)
+		return
+	}
+	defer releaseSlot()
 	up, err := dial(r.Context(), "tcp", r.Host)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -724,6 +838,11 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer client.Close()
+	idle := proxyguard.WatchIdle(pinTunnelIdle, func() {
+		_ = client.Close()
+		_ = up.Close()
+	})
+	defer idle.Stop()
 	// A tunnel does not outlive its pin: the recording proxy's separate
 	// client would otherwise keep it in a pool no later pin can reuse.
 	defer context.AfterFunc(pin.ctx, func() {
@@ -737,12 +856,12 @@ func (t *Traffic) servePinLeg(w http.ResponseWriter, r *http.Request) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(up, buf)
+		_, _ = io.Copy(up, idle.Reader(buf))
 		if hc, ok := up.(interface{ CloseWrite() error }); ok {
 			_ = hc.CloseWrite()
 		}
 	}()
-	_, _ = io.Copy(client, up)
+	_, _ = io.Copy(client, idle.Reader(up))
 	_ = client.Close()
 	_ = up.Close()
 	wg.Wait()
@@ -756,8 +875,7 @@ func pinForward(w http.ResponseWriter, r *http.Request, dial DialFunc) {
 	}
 	out := r.Clone(r.Context())
 	out.RequestURI = ""
-	out.Header.Del("Proxy-Authorization")
-	out.Header.Del("Proxy-Connection")
+	proxyguard.DropHeaders(out.Header, "proxy-authorization", "proxy-connection")
 	tr := &http.Transport{DialContext: dial, DisableKeepAlives: true, DisableCompression: true}
 	resp, err := tr.RoundTrip(out)
 	if err != nil {
@@ -806,6 +924,10 @@ func ProxyDialer(raw string) (DialFunc, error) {
 }
 
 func dialUpstreamProxy(ctx context.Context, u *url.URL, network, addr string) (net.Conn, error) {
+	// A proxy that accepts the connection and then says nothing would hold the
+	// caller for as long as its own context lasts.
+	ctx, cancel := context.WithTimeout(ctx, upstreamHandshakeTimeout)
+	defer cancel()
 	if u.Scheme == "socks5" {
 		var auth *xproxy.Auth
 		if u.User != nil {

@@ -66,7 +66,7 @@ func TestIsBlockedDialIPMetadataAndNAT64(t *testing.T) {
 		// local-use NAT64 prefix.
 		{"fd00:ec2::254", true},
 		{"FD00:EC2:0:0:0:0:0:254", true},
-		{"fd00:ec2::253", false},
+		{"fd00:ec3::253", false},
 		{"fd00::1", false},
 		{"168.63.129.16", true},
 		{"::ffff:168.63.129.16", true},
@@ -160,7 +160,7 @@ func TestIsBlockedDialIPCloudMetadata(t *testing.T) {
 	}
 	// A unique-local address that is not a metadata endpoint stays allowed: LAN
 	// MCP servers are a normal deployment.
-	for _, ip := range []string{"fd00::1", "fd20:ce::1", "fd00:ec2::1"} {
+	for _, ip := range []string{"fd00::1", "fd20:ce::1", "fd00:ec3::1"} {
 		if isBlockedDialIP(net.ParseIP(ip)) {
 			t.Errorf("isBlockedDialIP(%s) = true, want a plain unique-local address allowed", ip)
 		}

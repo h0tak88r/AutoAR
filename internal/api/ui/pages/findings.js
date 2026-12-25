@@ -297,7 +297,7 @@
   function renderBars() {
     const n = (v) => (v === undefined ? '' : ` <span class="fx-n">${num(v).toLocaleString()}</span>`);
     const link = (key, name, count) => `<button type="button" class="fx-link" data-fx-tab="${key}" aria-pressed="${state.tab === key}">${name}${n(count)}</button>`;
-    paint(byId('fx-links'), `${state.tab ? link('', 'All findings') : ''}${link('submissions', 'Submissions', state.submissions)}${link('collabs', 'Collabs', state.collabs)}`);
+    paint(byId('fx-links'), `${state.tab ? link('', 'All findings') : ''}${link('submissions', 'Submissions', state.submissions)}${link('collabs', 'Collabs', state.collabs)}<a class="fx-link" href="/hunts/function/findings/" data-hunt-link>Hunt findings</a>`);
     const picked = isList() ? state.picked.size : 0;
     byId('fx-bar').hidden = byId('fx-filters').hidden = !isList() || picked > 0;
     byId('fx-picked').hidden = !picked;

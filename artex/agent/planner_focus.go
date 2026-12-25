@@ -62,8 +62,9 @@ func (t *ToolSet) openContinuations(ctx context.Context, before int64, limit int
 // closedCheckpoints returns the checkpoints whose remaining work was done. The
 // latest finished intent derived from a checkpoint decides: done closes it, while
 // exhausted, blocked or stopped leaves it to be continued. An automatic checkpoint
-// is also closed when its own intent was run again and ended done; a worker may
-// end done after recording an incomplete fact, so that says nothing of the others.
+// is also closed while its own intent is run again, and once that ended done; a
+// worker may end done after recording an incomplete fact, so that says nothing of
+// the others.
 // A blocked fact waits for its condition, which no other intent settles.
 func closedCheckpoints(ts *db.ExplorationStore, nodes []*db.Node) (map[int64]bool, error) {
 	ids := make([]int64, 0, len(nodes))
@@ -109,8 +110,9 @@ func closedCheckpoints(ts *db.ExplorationStore, nodes []*db.Node) (map[int64]boo
 		}
 	}
 	for _, in := range intents {
+		unfinished := in.State == "exhausted" || in.State == "blocked" || in.State == "stopped"
 		for _, id := range wrote[in.ID] {
-			closed[id] = closed[id] || in.State == "done"
+			closed[id] = closed[id] || !unfinished
 		}
 	}
 	return closed, nil

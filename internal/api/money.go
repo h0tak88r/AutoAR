@@ -426,13 +426,13 @@ func moneyStoreAccount(acct MoneyAccount) (bool, error) {
 }
 
 // moneyBinanceAccount is the "Binance" account row for a synced balance.
-func moneyBinanceAccount(total float64, assets int) MoneyAccount {
+func moneyBinanceAccount(total float64, wallets []string) MoneyAccount {
 	return MoneyAccount{
 		Name:     "Binance",
 		Balance:  total,
 		Currency: "USDT",
 		Type:     "crypto",
-		Notes:    fmt.Sprintf("%d assets synced", assets),
+		Notes:    strings.Join(wallets, ", "),
 		LastSync: time.Now().UTC().Format(time.RFC3339),
 	}
 }
@@ -543,18 +543,18 @@ func moneyAutoSyncBinance() {
 		moneySyncWorks("Binance")
 		return // synced inside the cooldown window
 	}
-	total, assets, err := moneyBinanceTotalUSDT(apiKey, apiSecret)
+	total, wallets, err := moneyBinanceTotalUSDT(apiKey, apiSecret)
 	if err != nil {
 		moneySyncFailed("Binance", err, time.Now())
 		return
 	}
-	if _, err := moneyStoreAccount(moneyBinanceAccount(total, assets)); err != nil {
+	if _, err := moneyStoreAccount(moneyBinanceAccount(total, wallets)); err != nil {
 		log.Printf("[money] auto-sync binance: save failed: %v", err)
 		return
 	}
 	moneySyncWorks("Binance")
 	moneyBinanceImportHistory(apiKey, apiSecret)
-	log.Printf("[money] auto-sync binance: %.2f USDT across %d assets", total, assets)
+	log.Printf("[money] auto-sync binance: %.2f USDT across %d wallets", total, len(wallets))
 }
 
 func moneyAutoSyncH1() {
@@ -621,8 +621,7 @@ func moneyAutoSyncYWH() {
 	log.Printf("[money] auto-sync ywh: %.2f EUR across %d accounts", total, count)
 }
 
-// apiMoneySyncBinance pulls all Binance wallet balances and stores the
-// USDT valuation on the "Binance" account.
+// apiMoneySyncBinance adds up all Binance wallets and stores the USDT value on the "Binance" account.
 func apiMoneySyncBinance(c *gin.Context) {
 	apiKey := strings.TrimSpace(os.Getenv("BINANCE_API_KEY"))
 	apiSecret := strings.TrimSpace(os.Getenv("BINANCE_API_SECRET"))
@@ -636,26 +635,26 @@ func apiMoneySyncBinance(c *gin.Context) {
 		return
 	}
 
-	total, assetCount, err := moneyBinanceTotalUSDT(apiKey, apiSecret)
+	total, wallets, err := moneyBinanceTotalUSDT(apiKey, apiSecret)
 	if err != nil {
 		log.Printf("[money] binance sync failed: %v", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
 	}
 
-	created, err := moneyStoreAccount(moneyBinanceAccount(total, assetCount))
+	created, err := moneyStoreAccount(moneyBinanceAccount(total, wallets))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	log.Printf("[money] binance synced: %.2f USDT across %d assets", total, assetCount)
+	log.Printf("[money] binance synced: %.2f USDT across %d wallets", total, len(wallets))
 	imported, skipped := moneyBinanceImportHistory(apiKey, apiSecret)
 
 	c.JSON(http.StatusOK, gin.H{
 		"ok":          true,
 		"balance":     total,
 		"currency":    "USDT",
-		"assets":      assetCount,
+		"wallets":     len(wallets),
 		"created":     created,
 		"updated":     true,
 		"tx_imported": imported,
@@ -663,112 +662,62 @@ func apiMoneySyncBinance(c *gin.Context) {
 	})
 }
 
-// binanceAsset is one row from /sapi/v3/asset/getUserAsset.
-type binanceAsset struct {
-	Asset       string `json:"asset"`
-	Free        string `json:"free"`
-	Locked      string `json:"locked"`
-	Freeze      string `json:"freeze"`
-	Withdrawing string `json:"withdrawing"`
+// binanceWallet is one row of /sapi/v1/asset/wallet/balance: Spot, Funding, Earn, Futures,
+// Trading Bots and so on. Its balance is in BTC, the currency Binance counts in by default.
+type binanceWallet struct {
+	Name    string `json:"walletName"`
+	Balance string `json:"balance"`
 }
 
-// moneyBinanceTotalUSDT sums every non-zero balance converted to USDT.
-func moneyBinanceTotalUSDT(apiKey, apiSecret string) (float64, int, error) {
-	query := fmt.Sprintf("timestamp=%d&recvWindow=5000", time.Now().UnixMilli())
-	signed := query + "&signature=" + binanceSign(query, apiSecret)
-
-	req, err := http.NewRequest(http.MethodPost,
-		moneyBinanceBase()+"/sapi/v3/asset/getUserAsset", strings.NewReader(signed))
-	if err != nil {
-		return 0, 0, err
+// moneyBinanceTotalUSDT sums all wallets of the account in USDT. notes says what each one
+// holds. getUserAsset, which this used before, only knows the Spot wallet.
+func moneyBinanceTotalUSDT(apiKey, apiSecret string) (total float64, notes []string, err error) {
+	var wallets []binanceWallet
+	if err := moneyBinanceSignedGET("/sapi/v1/asset/wallet/balance", nil, apiKey, apiSecret, &wallets); err != nil {
+		return 0, nil, err
 	}
-	req.Header.Set("X-MBX-APIKEY", apiKey)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := moneyHTTPClient.Do(req)
+	held := wallets[:0]
+	for _, w := range wallets {
+		if moneyParseFloat(w.Balance) != 0 { // a futures wallet can be below zero
+			held = append(held, w)
+		}
+	}
+	if len(held) == 0 {
+		return 0, nil, nil
+	}
+	price, err := moneyBinanceBTCPrice()
 	if err != nil {
-		return 0, 0, fmt.Errorf("binance request: %w", err)
+		return 0, nil, err
+	}
+	for _, w := range held {
+		usdt := moneyParseFloat(w.Balance) * price
+		total += usdt
+		notes = append(notes, fmt.Sprintf("%s: $%.2f", w.Name, usdt))
+	}
+	return total, notes, nil
+}
+
+// moneyBinanceBTCPrice is what one BTC costs in USDT.
+func moneyBinanceBTCPrice() (float64, error) {
+	resp, err := moneyHTTPClient.Get(moneyBinanceBase() + "/api/v3/ticker/price?symbol=BTCUSDT")
+	if err != nil {
+		return 0, fmt.Errorf("binance price: %w", err)
 	}
 	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return 0, 0, fmt.Errorf("binance response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return 0, 0, fmt.Errorf("binance http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	var assets []binanceAsset
-	if err := json.Unmarshal(body, &assets); err != nil {
-		return 0, 0, fmt.Errorf("binance parse: %w", err)
-	}
-
-	total := 0.0
-	count := 0
-	prices := map[string]float64{}
-	for _, a := range assets {
-		amount := moneyParseFloat(a.Free) + moneyParseFloat(a.Locked) +
-			moneyParseFloat(a.Freeze) + moneyParseFloat(a.Withdrawing)
-		if amount <= 0 {
-			continue
-		}
-		price := moneyBinancePrice(a.Asset, prices)
-		if price <= 0 {
-			continue
-		}
-		total += amount * price
-		count++
-	}
-	return total, count, nil
-}
-
-// moneyStablecoins are treated as 1:1 with USDT.
-var moneyStablecoins = map[string]bool{
-	"USDT": true, "USDC": true, "BUSD": true, "FDUSD": true,
-	"TUSD": true, "DAI": true, "USDP": true,
-}
-
-// moneyBinancePrice returns the USDT price of an asset, caching lookups.
-func moneyBinancePrice(asset string, cache map[string]float64) float64 {
-	asset = strings.ToUpper(strings.TrimSpace(asset))
-	if asset == "" {
-		return 0
-	}
-	if moneyStablecoins[asset] {
-		return 1
-	}
-	if p, ok := cache[asset]; ok {
-		return p
-	}
-
-	req, err := http.NewRequest(http.MethodGet,
-		moneyBinanceBase()+"/api/v3/ticker/price?symbol="+url.QueryEscape(asset+"USDT"), nil)
-	if err != nil {
-		return 0
-	}
-	resp, err := moneyHTTPClient.Do(req)
-	if err != nil {
-		log.Printf("[money] binance price %s: %v", asset, err)
-		return 0
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		cache[asset] = 0
-		return 0
-	}
 	var out struct {
 		Price string `json:"price"`
 	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		cache[asset] = 0
-		return 0
+	if resp.StatusCode != http.StatusOK {
+		return 0, fmt.Errorf("binance price: http %d", resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out); err != nil {
+		return 0, fmt.Errorf("binance price: %w", err)
 	}
 	price := moneyParseFloat(out.Price)
-	cache[asset] = price
-	return price
+	if price <= 0 {
+		return 0, fmt.Errorf("binance price: no price for BTC")
+	}
+	return price, nil
 }
 
 // binanceSign returns the hex HMAC-SHA256 signature of the query string.

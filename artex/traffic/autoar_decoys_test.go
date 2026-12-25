@@ -1,0 +1,282 @@
+package traffic
+
+import (
+	"context"
+	"fmt"
+	"testing"
+)
+
+func recordPage(t *testing.T, tr *Traffic, task, host, path, headers, body string) string {
+	t.Helper()
+	id, err := tr.RecordWireExchange(WireExchange{TaskID: task, Method: "GET", URL: "https://" + host + path,
+		RequestHead:  []byte("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n\r\n"),
+		ResponseHead: []byte("HTTP/1.1 200 OK\r\n" + headers + "\r\n"), ResponseBody: []byte(body)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+const (
+	shopHead = "Content-Type: text/html\r\nServer: Apache/2.4\r\nX-Powered-By: PHP/8.4\r\n"
+	baitHead = "Content-Type: text/plain\r\n"
+	apiHead  = "Content-Type: application/json\r\nServer: uvicorn\r\n"
+)
+
+func recordShop(t *testing.T, tr *Traffic, more string) {
+	t.Helper()
+	recordPage(t, tr, "5", "app.test", "/", shopHead, `<a href="/a">a</a><a href="/b">b</a><a href="/c">c</a><a href="/d">d</a>`+more)
+	for _, p := range []string{"/a", "/b", "/c", "/d"} {
+		recordPage(t, tr, "5", "app.test", p, shopHead, "<p>"+p+"</p>")
+	}
+}
+
+// recordNoise adds requests that tell nothing, which push the ones before out of the newest thousand.
+func recordNoise(t *testing.T, tr *Traffic, n int) {
+	t.Helper()
+	if _, err := tr.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?), had(n, ts) AS (SELECT COUNT(*), MAX(ts) FROM exchanges)
+INSERT INTO exchanges(id,ts,host,method,url_template,url,status,task_id) SELECT 'noise-'||(had.n+i),had.ts,'app.test','GET','/a','https://app.test/a',403,'5' FROM n, had`, n); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recordStatus(t *testing.T, tr *Traffic, path, line, headers string) {
+	t.Helper()
+	if _, err := tr.RecordWireExchange(WireExchange{TaskID: "5", Method: "GET", URL: "https://app.test" + path,
+		RequestHead:  []byte("GET " + path + " HTTP/1.1\r\nHost: app.test\r\n\r\n"),
+		ResponseHead: []byte("HTTP/1.1 " + line + "\r\n" + headers + "\r\n"), ResponseBody: []byte("{}")}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only an exchange that the application is known to have answered is cleared.
+func TestClearedOfDecoy(t *testing.T) {
+	tr, _ := openTraffic(t)
+	bait := recordPage(t, tr, "5", "app.test", "/.env", baitHead, "DB_PASSWORD=bait")
+	file := recordPage(t, tr, "5", "app.test", "/backup/.env", shopHead+"ETag: \"1\"\r\n", "DB_PASSWORD=real")
+	alone := recordPage(t, tr, "5", "alone.test", "/.env", baitHead, "DB_PASSWORD=x")
+	want := func(id string, cleared bool, marks int) {
+		t.Helper()
+		ok, err := tr.DecoyCheck().ClearedOfDecoy(context.Background(), 5, id)
+		if err != nil || ok != cleared {
+			t.Fatalf("cleared = %v %v, want %v", ok, err, cleared)
+		}
+		if got, err := tr.SuspectedDecoys(context.Background(), 5, []string{id}); err != nil || len(got) != marks {
+			t.Fatalf("suspected = %v %v, want %d", got, err, marks)
+		}
+	}
+	want(bait, false, 0) // no page of the application yet
+	want(file, false, 0)
+	recordShop(t, tr, "")
+	want(bait, false, 1)
+	want(file, true, 0)
+	want(alone, false, 0)
+
+	// The filter that hands out the bait answers something else with an error. Its answers have
+	// nothing that tells it from any other server: that ends ARTEX's suspicion and clears nobody.
+	recordStatus(t, tr, "/%00", "400 Bad Request", baitHead)
+	want(bait, false, 0)
+	if ok, err := tr.DecoyCheck().ClearedOfDecoy(context.Background(), 6, file); ok || err == nil {
+		t.Fatalf("another task's exchange: %v %v", ok, err)
+	}
+}
+
+// What shows that an API behind another server is real was seen once, and a thousand requests
+// later the newest ones no longer hold it.
+func TestRealAnswerStaysRealOnABusyHost(t *testing.T) {
+	for name, tc := range map[string]struct {
+		link  string
+		proof func(*testing.T, *Traffic)
+	}{
+		"it said not found": {"", func(t *testing.T, tr *Traffic) { recordStatus(t, tr, "/api/none", "404 Not Found", apiHead) }},
+		"a script links it": {`<script src="/app.js"></script>`, func(t *testing.T, tr *Traffic) {
+			recordPage(t, tr, "5", "app.test", "/app.js", "Content-Type: application/javascript\r\nServer: Apache/2.4\r\n", `fetch("/api/orders")`)
+		}},
+		"behind 250 moves": {"", func(t *testing.T, tr *Traffic) {
+			for i := range 250 {
+				recordStatus(t, tr, fmt.Sprintf("/old/%d", i), "302 Found", shopHead+fmt.Sprintf("Location: /new/%d\r\n", i))
+			}
+			recordStatus(t, tr, "/api/none", "404 Not Found", apiHead)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr, _ := openTraffic(t)
+			recordShop(t, tr, tc.link)
+			tc.proof(t, tr)
+			recordNoise(t, tr, 600)
+			recordShop(t, tr, tc.link)
+			orders := recordPage(t, tr, "5", "app.test", "/api/orders", apiHead, `{"orders":[{"id":7,"email":"bob@example.com"}]}`)
+			bait := recordPage(t, tr, "5", "app.test", "/.env", baitHead, "DB_PASSWORD=bait")
+			for _, n := range []int{0, 500, 700} {
+				if n > 0 {
+					recordNoise(t, tr, n)
+					recordShop(t, tr, tc.link)
+				}
+				check := tr.DecoyCheck()
+				got, err := check.SuspectedDecoys(context.Background(), 5, []string{orders, bait})
+				if err != nil || len(got) != 1 || got[bait] != guessedDecoyReason {
+					t.Fatalf("after %d more: %v %v", n, got, err)
+				}
+				if ok, err := check.ClearedOfDecoy(context.Background(), 5, orders); err != nil || !ok {
+					t.Fatalf("after %d more it is not cleared: %v", n, err)
+				}
+			}
+		})
+	}
+}
+
+// The start page links the path only for a while, between more visits than are read of one page.
+func TestRealAnswerLinkedForAWhile(t *testing.T) {
+	tr, _ := openTraffic(t)
+	for range 6 {
+		recordShop(t, tr, "")
+	}
+	recordShop(t, tr, `<a href="/api/orders">Orders</a>`)
+	recordNoise(t, tr, 300)
+	recordShop(t, tr, "")
+	orders := recordPage(t, tr, "5", "app.test", "/api/orders", apiHead, `{"orders":[{"id":7,"email":"bob@example.com"}]}`)
+	recordNoise(t, tr, 800)
+	for range 6 {
+		recordShop(t, tr, "")
+	}
+	if got, err := tr.SuspectedDecoys(context.Background(), 5, []string{orders}); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+}
+
+// One look reads a host once, however many findings it has and whatever arrives meanwhile.
+func TestDecoyCheckReadsAHostOnce(t *testing.T) {
+	tr, _ := openTraffic(t)
+	recordShop(t, tr, "")
+	bait := recordPage(t, tr, "5", "app.test", "/.env", baitHead, "DB_PASSWORD=bait")
+	scans := 0
+	tr.sigScanBeforeCache = func() { scans++ }
+	check := tr.DecoyCheck()
+	sigs, err := check.HostDecoys(context.Background(), 5, "app.test:443")
+	if err != nil || len(sigs) != 1 || sigs[0].Kind != "SUSPECTED_DECOY_TRAP" || sigs[0].Template != "/.env" {
+		t.Fatalf("%+v %v", sigs, err)
+	}
+	for range 5 {
+		if got, err := check.SuspectedDecoys(context.Background(), 5, []string{bait}); err != nil || len(got) != 1 {
+			t.Fatal(got, err)
+		}
+		recordShop(t, tr, "")
+	}
+	if scans != 1 {
+		t.Fatalf("%d scans", scans)
+	}
+}
+
+// The planner hears of a decoy from the scan of the domain and from that of the host. They must
+// be the same signal, or it reads each one twice.
+func TestHostDecoysAreNamedAsInTheDomain(t *testing.T) {
+	tr, _ := openTraffic(t)
+	for _, host := range []string{"app.example.test", "app.example.test:8443"} {
+		recordPage(t, tr, "5", host, "/", shopHead, `<a href="/a">a</a><a href="/b">b</a><a href="/c">c</a><a href="/d">d</a>`)
+		for _, p := range []string{"/a", "/b", "/c", "/d"} {
+			recordPage(t, tr, "5", host, p, shopHead, "<p>"+p+"</p>")
+		}
+		recordPage(t, tr, "5", host, "/.env", baitHead, "DB_PASSWORD=bait")
+	}
+	rep, err := tr.SignalsForTaskWithUnowned(context.Background(), SignalOptions{Host: "example.test", IncludeSubdomains: true}, []int64{5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := map[string]bool{}
+	for _, sig := range rep.Signals {
+		keys[sig.Key] = true
+	}
+	hosts, err := tr.TaskHosts(context.Background(), 5)
+	if err != nil || len(hosts) != 2 {
+		t.Fatal(hosts, err)
+	}
+	for _, h := range hosts {
+		sigs, err := tr.DecoyCheck().HostDecoys(context.Background(), 5, h)
+		if err != nil || len(sigs) != 1 || !keys[sigs[0].Key] {
+			t.Errorf("%s: %+v %v, the domain has %v", h, sigs, err, keys)
+		}
+	}
+}
+
+func TestTaskHosts(t *testing.T) {
+	tr, _ := openTraffic(t)
+	for _, r := range [][2]string{{"5", "old.test"}, {"5", "app.test:8443"}, {"", "browser.test"}, {"6", "other.test"}, {"5", "new.test"}, {"5", "app.test:8443"}, {"5", "app.test"}} {
+		recordPage(t, tr, r[0], r[1], "/", "", "x")
+	}
+	got, err := tr.TaskHosts(context.Background(), 5)
+	if want := "[app.test:443 app.test:8443 new.test:443 browser.test:443 old.test:443]"; err != nil || fmt.Sprint(got) != want {
+		t.Fatalf("%v %v, want %s", got, err, want)
+	}
+	// Every name it gives finds the host's requests again.
+	for _, h := range got {
+		if rep, err := tr.SignalsForTaskWithUnowned(context.Background(), SignalOptions{Host: h}, []int64{5}); err != nil || rep.Scanned == 0 {
+			t.Errorf("%s: %+v %v", h, rep, err)
+		}
+	}
+}
+
+// The proxy records the headers of a request in random order. Two requests that differ in
+// nothing else are the same one, and a host that answers them differently gives itself away.
+func TestInconsistentStateIgnoresHeaderOrder(t *testing.T) {
+	var newestFirst []deceptionRecord
+	for i, head := range []string{"Accept: */*\nUser-Agent: x\nHost: pot.test\n", "Host: pot.test\nAccept: */*\nUser-Agent: x\n"} {
+		for _, p := range []string{"/api/a", "/api/b"} {
+			newestFirst = append(newestFirst, deceptionRecord{Method: "GET", Status: 200, URL: "https://pot.test" + p,
+				RespBody: []byte(fmt.Sprintf(`{"user%d":1,"name%d":2}`, i, i)), Facts: honeypotFacts{RequestHead: "GET " + p + " HTTP/1.1\n" + head}})
+		}
+	}
+	if !inconsistentState(newestFirst) {
+		t.Fatal("the same request with another answer was not seen")
+	}
+	for i := range newestFirst[2:] {
+		newestFirst[i].Facts.RequestHead += "Cookie: s=2\n"
+	}
+	if inconsistentState(newestFirst) {
+		t.Fatal("another session may get another answer")
+	}
+}
+
+// A shop whose footer has a sentence that models like, too, and whose API answers 200 when the
+// session is over. Neither makes it a honeypot.
+func TestEndOfASessionIsNoInconsistentState(t *testing.T) {
+	ask := func(head string, bodies ...string) (newestFirst []deceptionRecord) {
+		for _, body := range bodies {
+			for _, p := range []string{"/api/me", "/api/cart"} {
+				newestFirst = append([]deceptionRecord{{Method: "GET", Status: 200, URL: "https://app.test" + p, RespBody: []byte(body),
+					Facts: honeypotFacts{RequestHead: "GET " + p + " HTTP/1.1\nHost: app.test\n" + head}}}, newestFirst...)
+			}
+		}
+		return newestFirst
+	}
+	const in, out, other = `{"id":7,"email":"bob@example.com"}`, `{"redirect":"/login","reason":"expired"}`, `{"total":1,"currency":"EUR"}`
+	for _, tc := range []struct {
+		name    string
+		records []deceptionRecord
+		want    bool
+	}{
+		{"refused with a session", ask("Cookie: s=1\n", in, `{"success":false,"redirect":"/login"}`), false},
+		{"refused without one", ask("", in, `{"authenticated":false,"login":"/login"}`), false},
+		{"another answer once the session is over", ask("Cookie: s=1\n", in, in, out, out), false},
+		{"another answer without a session", ask("", in, other), true},
+		{"another one each time", ask("Cookie: s=1\n", in, out, other), true},
+		{"it succeeds in two ways", ask("", `{"success":true,"id":1,"name":"a"}`, `{"success":true,"rows":1,"next":2,"of":3}`), true},
+	} {
+		if got := inconsistentState(tc.records); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
+func TestAnsweredAnew(t *testing.T) {
+	tr, _ := openTraffic(t)
+	made := recordPage(t, tr, "5", "pot.test", "/api/admin", apiHead, `{"user":"admin","password":"x"}`)
+	same := recordPage(t, tr, "5", "pot.test", "/api/orders", apiHead, `{"id":7,"email":"bob@example.com"}`)
+	recordPage(t, tr, "5", "pot.test", "/api/admin", apiHead, `{"login":"root","hash":"y"}`)
+	recordPage(t, tr, "5", "pot.test", "/api/orders", apiHead, `{"id":8,"email":"eve@example.com"}`)
+	recordPage(t, tr, "6", "pot.test", "/api/orders", apiHead, `{"of":"another","hunt":1}`)
+	for id, want := range map[string]bool{made: true, same: false} {
+		if got, err := tr.DecoyCheck().AnsweredAnew(context.Background(), 5, id); err != nil || got != want {
+			t.Errorf("%v %v, want %v", got, err, want)
+		}
+	}
+}

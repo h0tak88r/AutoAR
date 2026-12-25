@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { focusSidebarTrigger } from "@/components/ui/sidebar";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -132,12 +133,15 @@ export function LayoutControls({
           if (!restoreFocus.current) return;
           restoreFocus.current = false;
           event.preventDefault();
-          profileButton.current?.focus();
+          const button = profileButton.current;
+          if (button?.closest("[inert]")) focusSidebarTrigger(button);
+          else button?.focus();
         }}
         side={side}
         align="end"
         sideOffset={16}
-        className="max-h-[calc(100svh-1rem)] overflow-y-auto"
+        collisionPadding={8}
+        className="max-h-(--radix-popover-content-available-height) max-w-(--radix-popover-content-available-width) overflow-y-auto"
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-description`}
       >
@@ -150,7 +154,7 @@ export function LayoutControls({
               {t("Customize your dashboard layout preferences.")}
             </p>
           </div>
-          <div className="space-y-3 **:data-[slot=toggle-group]:w-full **:data-[slot=toggle-group-item]:flex-1 **:data-[slot=toggle-group-item]:text-xs">
+          <div className="space-y-3 **:data-[slot=toggle-group]:w-full **:data-[slot=toggle-group-item]:flex-1 **:data-[slot=toggle-group-item]:text-xs **:data-[slot=toggle-group-item]:aria-checked:bg-popover-foreground **:data-[slot=toggle-group-item]:aria-checked:text-popover">
             <div className="space-y-1">
               <Label htmlFor={`${id}-language`} className="font-medium text-xs">
                 {t("Language")}

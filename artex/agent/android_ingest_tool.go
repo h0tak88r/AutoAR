@@ -83,21 +83,25 @@ func androidEndpointURL(raw string) (endpoint, host string, ok bool) {
 	if host == "" {
 		return "", "", false
 	}
-	port := u.Port()
-	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
-		port = ""
-	}
-	hostport := host
-	if port != "" {
-		hostport = net.JoinHostPort(host, port)
-	} else if strings.Contains(host, ":") {
-		hostport = "[" + host + "]"
-	}
+	hostport := canonicalHostPort(scheme, host, u.Port())
 	path := u.EscapedPath()
 	if path == "" {
 		path = "/"
 	}
 	return scheme + "://" + hostport + path, host, true
+}
+
+func canonicalHostPort(scheme, host, port string) string {
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return net.JoinHostPort(host, port)
+	}
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 func androidNetworkConfigRisky(configs []android.NetworkSecurityConfig, debuggable bool) bool {
@@ -276,7 +280,7 @@ func androidSurfaceCells(s *android.Surface, pkg string, appAssetID int64, calle
 	return cells, capped
 }
 
-func androidQuotedJSON(v any) string {
+func quotedJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return strconv.Quote(string(b))
 }
@@ -375,26 +379,33 @@ func priorAndroidIngestBetter(candidate, current androidSurfaceIngestMeta, wante
 	return candidate.FrontierCandidates > current.FrontierCandidates
 }
 
+func ingestFactDetail(n *db.Node, summaryPrefix string) (string, bool) {
+	if n == nil || len(n.Payload) == 0 {
+		return "", false
+	}
+	var p struct {
+		Summary string `json:"summary"`
+		Detail  string `json:"detail"`
+	}
+	if json.Unmarshal(n.Payload, &p) != nil {
+		return "", false
+	}
+	if !strings.HasPrefix(p.Summary, summaryPrefix) {
+		return "", false
+	}
+	if unquoted, err := strconv.Unquote(p.Detail); err == nil {
+		return unquoted, true
+	}
+	return p.Detail, true
+}
+
 func matchPriorAndroidSurfaceIngest(nodes []*db.Node, pkg, apkSHA, actor, wantedHash, wantedEndpointsHash string) (androidSurfaceIngestMeta, bool) {
 	var best androidSurfaceIngestMeta
 	found := false
 	for _, n := range nodes {
-		if n == nil || len(n.Payload) == 0 {
+		rawDetail, ok := ingestFactDetail(n, androidSurfaceIngestSummaryPrefix)
+		if !ok {
 			continue
-		}
-		var p struct {
-			Summary string `json:"summary"`
-			Detail  string `json:"detail"`
-		}
-		if json.Unmarshal(n.Payload, &p) != nil {
-			continue
-		}
-		if !strings.HasPrefix(p.Summary, androidSurfaceIngestSummaryPrefix) {
-			continue
-		}
-		rawDetail := p.Detail
-		if unquoted, err := strconv.Unquote(rawDetail); err == nil {
-			rawDetail = unquoted
 		}
 		var meta androidSurfaceIngestMeta
 		if json.Unmarshal([]byte(rawDetail), &meta) != nil {
@@ -764,32 +775,11 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		assetErrCount := 0
 		frontierSeedErr := ""
 		if endpointsNeedSync {
-			rawAssets, _ := json.Marshal(map[string]any{"assets": endpointAssets})
-			r, callErr := t.insertAssets().Call(ctx, rawAssets, nil)
+			r, n, seedErr, callErr := t.insertAndroidAssets(ctx, endpointAssets, out)
 			if callErr != nil || r.IsError {
 				return r, callErr
 			}
-			var res struct {
-				Results []json.RawMessage `json:"results"`
-				Errors  []struct {
-					Error string `json:"error"`
-				} `json:"errors"`
-				FrontierSeedError string `json:"frontier_seed_error"`
-			}
-			_ = json.Unmarshal([]byte(r.Flatten()), &res)
-			out["assets_written"] = len(res.Results)
-			assetErrCount = len(res.Errors)
-			frontierSeedErr = res.FrontierSeedError
-			if assetErrCount > 0 {
-				var errs []string
-				for _, e := range res.Errors[:min(assetErrCount, scanNotableMax)] {
-					errs = append(errs, e.Error)
-				}
-				out["asset_errors"] = map[string]any{"count": assetErrCount, "first": errs}
-			}
-			if frontierSeedErr != "" {
-				out["frontier_seed_error"] = frontierSeedErr
-			}
+			assetErrCount, frontierSeedErr = n, seedErr
 		}
 		if hasNetworkRiskClasses && endpointsOmitted {
 			if err := t.as.MarkCoverageCandidatesOmitted(t.taskID); err != nil {
@@ -830,7 +820,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 				Summary: fmt.Sprintf("%s %d exported components, %d frontier candidates, %d hosts classified",
 					androidSurfaceIngestSummaryPrefix, exportedComponents, len(candidateCells),
 					prior.HostsInScope+prior.HostsThirdPartyIntel+prior.HostsOutOfScopeIntel),
-				Detail: androidQuotedJSON(reconcileDetail),
+				Detail: quotedJSON(reconcileDetail),
 				Source: factSourceToolOutput,
 			}}
 			written, existing, factErrs, err := t.recordScanFacts(reconcileFact)
@@ -921,7 +911,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	var facts []factItem
 	inScopeHosts, thirdPartyHosts, outOfScopeHosts := 0, 0, 0
 	for _, h := range hosts {
-		detail := androidQuotedJSON(map[string]any{
+		detail := quotedJSON(map[string]any{
 			"package": pkg, "host": h.host, "third_party": h.thirdParty, "sources": h.sources,
 		})
 		if h.thirdParty {
@@ -1018,32 +1008,11 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	assetErrCount := 0
 	frontierSeedErr := ""
 	if len(assets) > 0 {
-		rawAssets, _ := json.Marshal(map[string]any{"assets": assets})
-		r, err := t.insertAssets().Call(ctx, rawAssets, nil)
+		r, n, seedErr, err := t.insertAndroidAssets(ctx, assets, out)
 		if err != nil || r.IsError {
 			return r, err
 		}
-		var res struct {
-			Results []json.RawMessage `json:"results"`
-			Errors  []struct {
-				Error string `json:"error"`
-			} `json:"errors"`
-			FrontierSeedError string `json:"frontier_seed_error"`
-		}
-		_ = json.Unmarshal([]byte(r.Flatten()), &res)
-		out["assets_written"] = len(res.Results)
-		assetErrCount = len(res.Errors)
-		frontierSeedErr = res.FrontierSeedError
-		if assetErrCount > 0 {
-			var errs []string
-			for _, e := range res.Errors[:min(assetErrCount, scanNotableMax)] {
-				errs = append(errs, e.Error)
-			}
-			out["asset_errors"] = map[string]any{"count": assetErrCount, "first": errs}
-		}
-		if frontierSeedErr != "" {
-			out["frontier_seed_error"] = frontierSeedErr
-		}
+		assetErrCount, frontierSeedErr = n, seedErr
 	}
 	if hasNetworkRiskClasses && endpointsOmitted {
 		if err := t.as.MarkCoverageCandidatesOmitted(t.taskID); err != nil {
@@ -1076,7 +1045,7 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 	facts = append(facts, factItem{
 		Summary: fmt.Sprintf("%s %d exported components, %d frontier candidates, %d hosts classified",
 			androidSurfaceIngestSummaryPrefix, exportedComponents, len(cells), len(hosts)),
-		Detail: androidQuotedJSON(factDetail),
+		Detail: quotedJSON(factDetail),
 		Source: factSourceToolOutput,
 	})
 	written, existing, factErrs, err := t.recordScanFacts(facts)
@@ -1088,4 +1057,33 @@ func (t *ToolSet) runIngestAndroidSurface(ctx context.Context, in json.RawMessag
 		out["fact_errors"] = factErrs
 	}
 	return jsonResult(out)
+}
+
+func (t *ToolSet) insertAndroidAssets(ctx context.Context, assets []assetInputItem, out map[string]any) (actool.Result, int, string, error) {
+	rawAssets, _ := json.Marshal(map[string]any{"assets": assets})
+	r, err := t.insertAssets().Call(ctx, rawAssets, nil)
+	if err != nil || r.IsError {
+		return r, 0, "", err
+	}
+	var res struct {
+		Results []json.RawMessage `json:"results"`
+		Errors  []struct {
+			Error string `json:"error"`
+		} `json:"errors"`
+		FrontierSeedError string `json:"frontier_seed_error"`
+	}
+	_ = json.Unmarshal([]byte(r.Flatten()), &res)
+	out["assets_written"] = len(res.Results)
+	assetErrCount := len(res.Errors)
+	if assetErrCount > 0 {
+		var errs []string
+		for _, e := range res.Errors[:min(assetErrCount, scanNotableMax)] {
+			errs = append(errs, e.Error)
+		}
+		out["asset_errors"] = map[string]any{"count": assetErrCount, "first": errs}
+	}
+	if res.FrontierSeedError != "" {
+		out["frontier_seed_error"] = res.FrontierSeedError
+	}
+	return r, assetErrCount, res.FrontierSeedError, nil
 }

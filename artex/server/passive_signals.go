@@ -47,18 +47,22 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 	if s == nil || s.m == nil || s.m.traffic == nil || s.m.pg == nil || taskID <= 0 {
 		return nil
 	}
+	s.watchDecoys(taskID)
 	targets := s.declaredScopeTargetsForSignals(taskID)
 	if len(targets) == 0 {
 		return nil
 	}
-	perHost := passiveSignalTotalBudget / time.Duration(len(targets))
+	hostsCtx, cancelHosts := context.WithTimeout(context.Background(), passiveSignalTotalBudget)
+	entries := s.signalTargets(hostsCtx, taskID, targets)
+	cancelHosts()
+	perHost := passiveSignalTotalBudget / time.Duration(max(len(entries), 1))
 	if perHost < passiveSignalMinPerHostSlice {
 		perHost = passiveSignalMinPerHostSlice
 	}
 	totalDeadline := time.Now().Add(passiveSignalTotalBudget)
 
 	byKey := make(map[string]agent.PassiveSignalSummary)
-	for _, tgt := range targets {
+	for _, tgt := range entries {
 		remaining := time.Until(totalDeadline)
 		if remaining <= 0 {
 			break
@@ -78,33 +82,10 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 			continue
 		}
 		for _, sig := range rep.Signals {
-			if sig.Severity != "high" && sig.Severity != "medium" {
-				continue
-			}
-			item := agent.PassiveSignalSummary{
-				Key:      sig.Key,
-				Host:     sig.Host,
-				Severity: sig.Severity,
-				Kind:     sig.Kind,
-				Method:   sig.Method,
-				Template: sig.Template,
-				Param:    sig.Param,
-				Context:  sig.Context,
-				Detail:   sig.Detail,
-				Count:    sig.Count,
-				SampleID: sig.SampleID,
-			}
-			if prev, exists := byKey[item.Key]; exists {
-				if prev.Severity == "high" && item.Severity != "high" {
-					continue
-				}
-				if item.Count < prev.Count {
-					item.Count = prev.Count
-				}
-			}
-			byKey[item.Key] = item
+			addPassiveSignal(byKey, sig)
 		}
 	}
+	s.addHostDecoys(byKey, taskID, targets)
 	var causalSignals []traffic.PassiveSignal
 	if s.m.TrafficEnabled() {
 		causalSignals = s.m.traffic.CausalSignalsForTask(taskID)
@@ -121,20 +102,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		if !causalHostInDeclaredScope(sig.Host, targets) {
 			continue
 		}
-		item := agent.PassiveSignalSummary{
-			Key: sig.Key, Host: sig.Host, Severity: sig.Severity, Kind: sig.Kind,
-			Method: sig.Method, Template: sig.Template, Param: sig.Param,
-			Context: sig.Context, Detail: sig.Detail, Count: sig.Count, SampleID: sig.SampleID,
-		}
-		if prev, exists := byKey[item.Key]; exists {
-			if prev.Severity == "high" && item.Severity != "high" {
-				continue
-			}
-			if item.Count < prev.Count {
-				item.Count = prev.Count
-			}
-		}
-		byKey[item.Key] = item
+		addPassiveSignal(byKey, sig)
 	}
 	if len(byKey) == 0 {
 		return nil
@@ -261,10 +229,7 @@ SELECT u.tool,
        r.is_error,
        COALESCE(NULLIF(r.detail,''), r.summary, '')
 FROM activity u
-JOIN activity r
-  ON r.exploration_id=u.exploration_id
- AND r.kind='tool_result'
- AND r.tool_use_id=u.tool_use_id
+`+db.ToolResultJoin+`
 WHERE u.exploration_id=$1 AND u.kind='tool_use'
   AND LOWER(COALESCE(u.tool,'')) IN ('rawhttp','racehttp')
   AND COALESCE(u.tool_use_id,'') <> ''
@@ -473,9 +438,6 @@ func extractDeclaredSignalTargets(grants []db.ScopeEgress, scopeRows []db.TaskSc
 			}
 			return
 		}
-		if len(out) >= passiveSignalMaxHosts {
-			return
-		}
 		idxByHost[h] = len(out)
 		out = append(out, declaredSignalTarget{Host: h, IncludeSubdomains: includeSub})
 	}
@@ -511,4 +473,32 @@ func extractDeclaredSignalTargets(grants []db.ScopeEgress, scopeRows []db.TaskSc
 		}
 	}
 	return out
+}
+
+func addPassiveSignal(byKey map[string]agent.PassiveSignalSummary, sig traffic.PassiveSignal) {
+	if sig.Severity != "high" && sig.Severity != "medium" {
+		return
+	}
+	item := agent.PassiveSignalSummary{
+		Key:      sig.Key,
+		Host:     sig.Host,
+		Severity: sig.Severity,
+		Kind:     sig.Kind,
+		Method:   sig.Method,
+		Template: sig.Template,
+		Param:    sig.Param,
+		Context:  sig.Context,
+		Detail:   sig.Detail,
+		Count:    sig.Count,
+		SampleID: sig.SampleID,
+	}
+	if prev, exists := byKey[item.Key]; exists {
+		if prev.Severity == "high" && item.Severity != "high" {
+			return
+		}
+		if item.Count < prev.Count {
+			item.Count = prev.Count
+		}
+	}
+	byKey[item.Key] = item
 }

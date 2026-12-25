@@ -382,7 +382,9 @@
     return `<label class="as-set"><span>${esc(name)}</span>${one ? `<select data-as-filter="${key}">${options(one, now)}</select>` : `<input type="search" data-as-filter="${key}" value="${esc(now)}" placeholder="${esc(about)}" autocomplete="off">`}</label>`;
   }
   function paintFilters() {
-    const { platforms, filters } = TABS[state.tab];
+    const { platforms, filters, main } = TABS[state.tab];
+    byId('as-main').hidden = !main;
+    if (main) [byId('as-main').textContent, ACTIONS.main] = main;
     const put = (el, html) => { if (el.was !== html) { el.innerHTML = html; el.was = html; } }; // a choice in the middle of being made stays
     byId('as-platform').hidden = !platforms;
     if (platforms) put(byId('as-platform'), options([['', 'All platforms'], ...platforms(state)], state.f.platform));
@@ -404,8 +406,9 @@
       if (state.total && state.total <= COPY_MOST) entries.push(['copy', 'Copy all', copy]);
       if (state.total) entries.push(['download', 'Download', download]);
     }
+    entries.push(['hunts', 'Assets of the hunts', () => window.HuntEnginePage.open('/function/assets/')]);
     for (const [act, , run] of entries) ACTIONS[act] = run;
-    byId('as-menu').innerHTML = entries.map(([act, name]) => button(act, name, 'eg-menu-item')).join('') || '<p>Nothing to do here yet.</p>';
+    byId('as-menu').innerHTML = entries.map(([act, name]) => button(act, name, 'eg-menu-item')).join('');
   }
 
   // ── The search box ──────────────────────────────────────────────────────

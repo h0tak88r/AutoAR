@@ -100,6 +100,12 @@ func (c dingTalkChannel) Send(ctx context.Context, cfg map[string]any, m Message
 		return 0, fmt.Errorf("failed to parse DingTalk response: %w (%s)", err, snippet(raw))
 	}
 	if res.ErrCode != 0 {
+		// 410100 and 130101 are rate limiting and -1 is "system busy": the same
+		// message can go through later, so these stay retryable.
+		switch res.ErrCode {
+		case 410100, 130101, -1:
+			return 0, fmt.Errorf("DingTalk temporary error %d: %s", res.ErrCode, res.ErrMsg)
+		}
 		// 301000 is signature verification failure, 310000 is keyword mismatch —
 		// both are configuration errors that retries cannot fix.
 		return 0, Permanent(fmt.Errorf("DingTalk returned error %d: %s", res.ErrCode, res.ErrMsg))

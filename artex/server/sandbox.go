@@ -156,15 +156,8 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		// Declarations must not ask an operator to approve an explicitly blocked
 		// destination even when runtime target-gate enforcement is disabled.
-		rules, err := pg.ListAssetInterceptRules()
-		if err != nil {
-			return nil, err
-		}
-		block, _, err := pg.Assets().TaskInterceptRulesSplit(tid)
-		if err != nil {
-			return nil, err
-		}
-		return append(rules, block...), nil
+		rules, _, err := pg.Assets().HuntRules(tid)
+		return rules, err
 	}
 	return info
 }
@@ -237,7 +230,7 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 			info.ScopeDomains = append(info.ScopeDomains, marked)
 		}
 	}
-	seenDeny := map[string]bool{}
+	seenDeny := map[string]int{}
 	ignoredDenyKinds := 0
 	addDeny := func(r db.AssetInterceptRule) {
 		if !r.Enabled {
@@ -257,11 +250,14 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 			return
 		}
 		key := req.Kind + "\x00" + req.Pattern
-		if seenDeny[key] {
+		if at, seen := seenDeny[key]; seen {
+			if r.Spares == "" { // a person's rule with the text of a built-in one yields for nothing
+				info.DenyRules[at].Spares = ""
+			}
 			return
 		}
-		seenDeny[key] = true
-		info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: req.Kind, Pattern: req.Pattern})
+		seenDeny[key] = len(info.DenyRules)
+		info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: req.Kind, Pattern: req.Pattern, Spares: r.Spares})
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
@@ -349,6 +345,7 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	// reach the same egress policy as the target gate; otherwise worker sockets
 	// can bypass an operator's deny rule (#802).
 	if global, err := pg.ListAssetInterceptRules(); err == nil {
+		global = db.SpareScope(global, rules.allow)
 		rules.block = append(rules.block[:len(rules.block):len(rules.block)], global...)
 		for _, r := range global {
 			addDeny(r)

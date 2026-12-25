@@ -38,28 +38,11 @@
 
  if (view !== 'hunt-engine' && window.HuntEnginePage) window.HuntEnginePage.leave();
 
- // Reset group-head "contains the active view" markers; recomputed in the loop below.
- document.querySelectorAll('.nav-group-head').forEach((h) => h.classList.remove('has-active-child'));
-
  (window.VIEWS || []).forEach((v) => {
  const el = document.getElementById(`view-${v}`);
  const nav = document.getElementById(`nav-${v}`);
  if (el) el.classList.toggle('active', v === view);
- if (nav) {
- const navActive = v === view;
- nav.classList.toggle('active', navActive);
- // A page of AutoAR's own below Hunt (Test accounts): unfold Hunt and the part it
- // is in, so that the highlighted item is visible.
- if (navActive && nav.classList.contains('nav-subitem')) {
- for (const head of [nav.closest('.nav-group')?.querySelector('.nav-group-head'), nav.parentElement?.previousElementSibling]) {
- if (!head) continue;
- head.classList.add('expanded');
- head.setAttribute('aria-expanded', 'true');
- head.classList.add('has-active-child'); // surfaces active state when collapsed
- }
- setTimeout(() => nav.scrollIntoView({ block: 'nearest' }), 300); // its group is open by then (styles.css)
- }
- }
+ if (nav) nav.classList.toggle('active', v === view);
  });
 
  document.getElementById('topbar-title').textContent = window.viewTitle(view);

@@ -1,0 +1,145 @@
+package api
+
+import (
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+func huntDecoy(f map[string]any) {
+	f["verification_status"] = "unverified"
+	f["verification_note"] = huntDecoyNote + "suspected_decoy_trap: 200 response on a path outside of the application's own links does not come from the application."
+}
+
+// The copy and the engine must mean the same text.
+func TestHuntDecoyNoteIsTheEngines(t *testing.T) {
+	src, err := os.ReadFile("../../artex/db/autoar_decoys.go")
+	must(t, err)
+	if !strings.Contains(string(src), `DecoyDoubt = "`+huntDecoyNote+`"`) {
+		t.Fatalf("the engine does not write %q", huntDecoyNote)
+	}
+}
+
+// What a hunt found on bait is on the Findings page with the reason, and is announced to nobody.
+func TestHuntFindingOnADecoy(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	sent := huntCatchNotifications(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+	bait := huntTestFinding(1, "ts", now, "name", "Password in /.env", "severity", "high", "assets", huntAt(".env"))
+	real := huntTestFinding(2, "ts", now, "name", "Password in /backup/.env", "severity", "high", "assets", huntAt("backup/.env"))
+	huntDecoy(bait)
+	huntVerify(real)
+	e.findings = []map[string]any{bait, real}
+	huntSync(t)
+	at := map[string]*db.Finding{}
+	for _, f := range huntAllFindings(t) {
+		at[strings.TrimPrefix(f.MatchedAt, "https://app.acme.example")] = f
+	}
+	f := at["/.env"]
+	if f == nil || f.BugStatus != "pending" || f.HuntCheck != "not_verified" || f.AI == nil || f.AI.Reason != huntDecoyReason ||
+		!strings.Contains(f.Notes, "Check: not proven yet. "+huntDecoyNote+"suspected_decoy_trap") {
+		t.Fatalf("on bait: %+v, label %+v", f, f.AI)
+	}
+	if r := at["/backup/.env"]; r == nil || r.BugStatus != "confirmed" || len(*sent) != 1 || !strings.Contains((*sent)[0], "/backup/.env") {
+		t.Fatalf("the real leak: %+v, sent %q", at["/backup/.env"], *sent)
+	}
+	if n, _, _ := db.ListNotifications(50); len(n) != 1 {
+		t.Fatalf("%d notifications in the app", len(n))
+	}
+	if s := huntRecordStatus(f); s != "not confirmed (the proof looks like a decoy)" {
+		t.Errorf("an agent reads %q", s)
+	}
+	known, _, err := huntTestProgram(t, "h1", "acme").knownFindings([]string{"h1", ""})
+	must(t, err)
+	if all := strings.Join(known, "\n"); !strings.Contains(all, "Password in /.env (app.acme.example) [high, not confirmed, the proof looks like a decoy]") ||
+		!strings.Contains(all, "Password in /backup/.env (app.acme.example) [high, not submitted yet]") {
+		t.Errorf("the next hunt reads %s", all)
+	}
+}
+
+// The engine sees a decoy later than the finding, or takes its doubt back.
+func TestHuntFindingTurnsOutToBeOnADecoy(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	sent := huntCatchNotifications(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+	f, reported := huntTestFinding(1, "ts", now, "assets", huntAt("a")), huntTestFinding(2, "ts", now, "assets", huntAt("b"))
+	huntVerify(f)
+	huntVerify(reported)
+	e.findings = []map[string]any{f, reported}
+	huntSync(t)
+	id := map[string]int64{}
+	for _, f := range huntAllFindings(t) {
+		id[f.MatchedAt[len(f.MatchedAt)-1:]] = f.ID
+	}
+	submitted := "submitted"
+	must(t, db.SetFindingState(id["b"], nil, &submitted))
+	want := func(p, status, reason string) {
+		t.Helper()
+		got, err := db.GetFinding(id[p])
+		must(t, err)
+		if got.BugStatus != status || got.AI == nil || reason != "" && got.AI.Reason != reason || len(*sent) != 2 {
+			t.Fatalf("%s: %s, label %+v, %d sent", p, got.BugStatus, got.AI, len(*sent))
+		}
+	}
+	want("a", "confirmed", "Confirmed in the hunt.")
+
+	huntDecoy(f)
+	huntDecoy(reported)
+	huntSync(t)
+	huntSync(t)
+	want("a", "pending", huntDecoyReason)
+	want("b", "confirmed", "") // a person reported it
+	if f["status"] != "pending" {
+		t.Fatalf("the hunt was told %v", f["status"])
+	}
+
+	f["verification_status"], f["verification_note"] = "verified", ""
+	huntSync(t)
+	want("a", "confirmed", "Confirmed in the hunt.")
+	f["verification_status"], f["verification_note"] = "unverified", "POE L2 below L3"
+	huntSync(t)
+	want("a", "pending", "Not confirmed in the hunt.")
+}
+
+// What a person did to a finding before its proof turned out to be a decoy: a line in the notes
+// is no opinion about the bug, and the word Confirmed is, even where the hunt had said it first.
+func TestPersonsWordOnADecoy(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntCatchNotifications(t)
+	now := time.Now().UTC().Format(time.RFC3339)
+	noted, confirmed := huntTestFinding(1, "ts", now, "assets", huntAt("a")), huntTestFinding(2, "ts", now, "assets", huntAt("b"))
+	huntVerify(noted)
+	huntVerify(confirmed)
+	e.findings = []map[string]any{noted, confirmed}
+	huntSync(t)
+	id := map[string]int64{}
+	for _, f := range huntAllFindings(t) {
+		id[f.MatchedAt[len(f.MatchedAt)-1:]] = f.ID
+	}
+	get := func(p, status string) *db.Finding {
+		t.Helper()
+		f, err := db.GetFinding(id[p])
+		must(t, err)
+		if f.BugStatus != status {
+			t.Fatalf("%s is %s, want %s (label %+v)", p, f.BugStatus, status, f.AI)
+		}
+		return f
+	}
+	word, notes := "confirmed", get("a", "confirmed").Notes+"\nAsk the team about this one."
+	must(t, db.UpdateFindingFields(id["a"], db.FindingEdit{Notes: &notes}))
+	must(t, db.UpdateFindingFields(id["b"], db.FindingEdit{BugStatus: &word}))
+
+	huntDecoy(noted)
+	huntDecoy(confirmed)
+	huntSync(t)
+	if f := get("a", "pending"); f.Notes != notes || f.AI.Reason != huntDecoyReason {
+		t.Fatalf("notes %q, label %+v", f.Notes, f.AI)
+	}
+	get("b", "confirmed")
+}

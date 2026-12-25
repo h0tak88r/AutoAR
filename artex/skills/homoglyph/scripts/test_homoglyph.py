@@ -41,6 +41,10 @@ class TestHomoglyphGenerator(unittest.TestCase):
         with self.assertRaises(ValueError):
             homoglyph.generate_vectors("bad\ninput")
         with self.assertRaises(ValueError):
+            homoglyph.generate_vectors("bad\u0085c1")
+        with self.assertRaises(ValueError):
+            homoglyph.generate_vectors("bad\u009bc1")
+        with self.assertRaises(ValueError):
             homoglyph.generate_vectors("admin", policy="unknown")
         with self.assertRaises(ValueError):
             homoglyph.generate_vectors("admin", max_variants=0)

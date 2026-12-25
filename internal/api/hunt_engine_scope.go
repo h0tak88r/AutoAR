@@ -77,6 +77,31 @@ func huntHasFold(list []string, s string) bool {
 	return false
 }
 
+// recordPlatforms are the platforms under which findings and tests of the program are filed.
+// An import without a known platform has two of them: its hunts write "manual", its scans what
+// the catalog makes of it. One that names none is the program's too. That is "", or "other"
+// where no other program with this handle is filed under it.
+func (id huntProgramID) recordPlatforms() ([]string, error) {
+	names := append(slices.Clone(id.platforms), "")
+	for _, p := range loadImportedPrograms() {
+		if strings.EqualFold(p.Handle, id.Handle) {
+			filed, _ := catalogPlatform(db.ManualCatalogSourceFor(importedCatalogPlatform(p.Platform)), p.Handle, p.URL)
+			if id.is(importedPlatform, p.Handle) || id.is(filed, p.Handle) {
+				names = appendUniqueStr(appendUniqueStr(names, importedPlatform), filed)
+			}
+			break
+		}
+	}
+	rows, err := db.CatalogProgramsNamed(id.Handle)
+	if err == nil && !slices.ContainsFunc(rows, func(r db.CatalogProgramRow) bool {
+		filed, _ := catalogPlatform(r.Source, r.Handle, r.URL)
+		return filed == "other"
+	}) {
+		names = appendUniqueStr(names, "other")
+	}
+	return names, err
+}
+
 // inactive returns "paused" or "closed" when the program takes no reports.
 func (id huntProgramID) inactive(submissionState string) string {
 	states := programPauseStates()
@@ -891,6 +916,54 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 		}
 	}
 	return rules, grants, words
+}
+
+// patternHostRules are rules for the single hosts of a pattern such as "api-*.agency.gov" next to
+// "agency.gov": the targets, and what AutoAR knows. The engine's built-in rules close government
+// and education sites, but for the names in a hunt's allow rules, and engineScope can give such a
+// pattern no rule that names a host. The scope guard opens nothing for such a rule: the operator
+// approves each host, as everywhere under a pattern.
+func (p *huntProgram) patternHostRules(rules []huntRule, targets []string) []huntRule {
+	var domains []string
+	named := newHuntHosts(nil)
+	for _, r := range rules {
+		switch {
+		case r.Action != "allow":
+		case r.Kind == "fuzzy_domain":
+			domains = appendUniqueStr(domains, utils.RootDomain(strings.TrimPrefix(r.Pattern, ".")))
+		case r.Kind == "exact_domain":
+			named.add(r.Pattern)
+		case r.Kind == "domain_suffix":
+			named.add("*." + r.Pattern)
+		}
+	}
+	if len(domains) == 0 {
+		return nil
+	}
+	inScope := p.inScope()
+	var first, rest []huntRule
+	add := func(host string, list *[]huntRule) {
+		if (strings.Contains(host, ".gov") || strings.Contains(host, ".edu")) && !named.has(host) && inScope(host) {
+			named.add(host)
+			*list = append(*list, huntRule{Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: host, Note: "in scope (AutoAR)"})
+		}
+	}
+	for _, t := range targets {
+		if host, _, wild, mid := huntAssetHost(t); !wild && !mid {
+			add(host, &first)
+		}
+	}
+	if err := db.HostsUnder(domains, func(h db.KnownHost) {
+		if h.IsLive {
+			add(h.Subdomain, &first)
+		} else {
+			add(h.Subdomain, &rest)
+		}
+	}); err != nil {
+		log.Printf("[hunt-engine] read the hosts of %s: %v", p.label(), err)
+	}
+	first = append(first, rest...)
+	return first[:min(len(first), huntPatternHostsMax)]
 }
 
 // patternRule is the text to block for an excluded pattern such as "api-*.acme.com": a

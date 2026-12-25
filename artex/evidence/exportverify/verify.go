@@ -285,8 +285,8 @@ func preflight(r io.ReaderAt, size int64, limits Limits) error {
 		return errors.New("not a ZIP archive: too short")
 	}
 	tail := make([]byte, min(size, eocdLen+65535))
-	if _, err := r.ReadAt(tail, size-int64(len(tail))); err != nil {
-		return fmt.Errorf("cannot read archive: %v", err)
+	if n, err := r.ReadAt(tail, size-int64(len(tail))); err != nil && !(errors.Is(err, io.EOF) && n == len(tail)) {
+		return fmt.Errorf("cannot read archive: %w", err)
 	}
 	at := -1
 	for i := len(tail) - eocdLen; i >= 0; i-- {

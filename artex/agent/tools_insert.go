@@ -299,18 +299,9 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			// Interception rules = global ∪ task-level block; allow rules = task-level allow.
 			// Fail closed: a rule-load error must not evaluate as an empty set (allow all).
-			blockRules, err := t.as.ListAssetInterceptRules()
+			blockRules, allowRules, err := t.as.HuntRules(t.taskID)
 			if out, refused := insertAssetsRuleLoadFailure(err); refused {
 				return out, nil
-			}
-			var allowRules []db.AssetInterceptRule
-			if t.taskID > 0 {
-				tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID)
-				if out, refused := insertAssetsRuleLoadFailure(err); refused {
-					return out, nil
-				}
-				blockRules = append(blockRules, tb...)
-				allowRules = ta
 			}
 
 			for i, item := range a.Assets {
@@ -817,6 +808,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// knowledge_lookup: cite a stable ATT&CK/WSTG/CWE id when reporting a
 		// finding or a fact, or look up a test while executing an intent.
 		t.knowledgeLookup(),
+		t.cveLookup(),
 		// lease_status: check live per-host mutation leases before hitting lease conflicts.
 		t.leaseStatus(),
 		t.waitForLease(),

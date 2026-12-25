@@ -75,10 +75,10 @@ func (d *DB) TaskOutcome(ctx context.Context, taskID int64) (TaskOutcome, error)
 			       COUNT(*) FILTER (WHERE status IN ('pending','in_progress'))       AS open,
 			       COUNT(*) FILTER (WHERE status='false_positive')                   AS false_positive,
 			       COUNT(*) FILTER (WHERE status='duplicate')                        AS duplicate,
-			       COUNT(*) FILTER (WHERE status IN ('confirmed','resolved','fixed') AND severity='critical') AS critical,
-			       COUNT(*) FILTER (WHERE status IN ('confirmed','resolved','fixed') AND severity='high')     AS high,
-			       COUNT(*) FILTER (WHERE status IN ('confirmed','resolved','fixed') AND severity='medium')   AS medium,
-			       COUNT(*) FILTER (WHERE status IN ('confirmed','resolved','fixed') AND severity='low')      AS low
+			       COUNT(*) FILTER (WHERE status IN ('confirmed','resolved','fixed') AND `+normalizedSeveritySQL("severity")+`='critical') AS critical,
+			       COUNT(*) FILTER (WHERE status IN ('confirmed','resolved','fixed') AND `+normalizedSeveritySQL("severity")+`='high')     AS high,
+			       COUNT(*) FILTER (WHERE status IN ('confirmed','resolved','fixed') AND `+normalizedSeveritySQL("severity")+`='medium')   AS medium,
+			       COUNT(*) FILTER (WHERE status IN ('confirmed','resolved','fixed') AND `+normalizedSeveritySQL("severity")+`='low')      AS low
 			FROM findings
 			WHERE task_id=t.id
 		) f ON true

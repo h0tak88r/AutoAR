@@ -253,6 +253,7 @@ func ValidateExecRequest(req *ExecRequest) error {
 		}
 	}
 	if len(req.DenyRules) > 0 {
+		req.DenyRules = fitDenyEnv(req.DenyRules)
 		raw, err := json.Marshal(req.DenyRules)
 		if err != nil {
 			return fmt.Errorf("%w: deny_rules could not be serialized: %v", ErrBadRequest, err)

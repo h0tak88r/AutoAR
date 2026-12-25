@@ -19,6 +19,39 @@ type CommandRecord struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// ToolResultJoin pairs a tool_use row (u) with its own result (r), and
+// toolUseJoin a tool_result row (r) with its own call (u). Tool call ids come
+// from the model provider and can repeat (some restart at call_0 in every
+// conversation), so the id alone is not enough: the pair is also next to each
+// other among the rows with that id of one worker in one exploration.
+//
+// The call normally comes first. One replayed from activity_outbox can be
+// stored after its result, so the row on the other side counts too, unless that
+// row already has its partner in normal order.
+var (
+	ToolResultJoin = toolPairJoin("u", "r", "tool_result", "tool_use", "> %s ORDER BY id", "< %s ORDER BY id DESC")
+	toolUseJoin    = toolPairJoin("r", "u", "tool_use", "tool_result", "< %s ORDER BY id DESC", "> %s ORDER BY id")
+)
+
+func toolPairJoin(from, to, toKind, fromKind, normal, replayed string) string {
+	near := func(cols, side, id string) string {
+		return `(SELECT ` + cols + ` FROM activity
+   WHERE exploration_id = ` + from + `.exploration_id AND tool_use_id = ` + from + `.tool_use_id
+     AND worker IS NOT DISTINCT FROM ` + from + `.worker AND kind IN ('tool_use','tool_result')
+     AND id ` + fmt.Sprintf(side, id) + ` LIMIT 1)`
+	}
+	return `JOIN LATERAL (
+ SELECT * FROM (
+  ` + near("1 AS side, id, kind, detail, summary, is_error", normal, from+".id") + `
+  UNION ALL
+  ` + near("2 AS side, id, kind, detail, summary, is_error", replayed, from+".id") + `
+ ) p
+ WHERE p.kind = '` + toKind + `'
+   AND (p.side = 1 OR ` + near("kind", replayed, "p.id") + ` IS DISTINCT FROM '` + fromKind + `')
+ ORDER BY p.side LIMIT 1
+) ` + to + ` ON true`
+}
+
 // commandFilter builds the WHERE clause shared by the tool-execution list and
 // its per-tool tally, so the summary always describes exactly the rows the table
 // pages through. Returns the clause, its args, and the next placeholder index.
@@ -60,7 +93,7 @@ func (d *DB) ToolStats(expID *int64, q string) ([]ToolStat, error) {
 SELECT COALESCE(NULLIF(u.tool,''),'-') AS tool, COUNT(*) AS total,
        COUNT(*) FILTER (WHERE COALESCE(r.is_error,false)) AS errors
 FROM activity u
-LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'
+LEFT `+ToolResultJoin+`
 `+where+`
 GROUP BY 1
 ORDER BY total DESC, tool ASC`, args...)
@@ -109,7 +142,7 @@ func (d *DB) ListCommands(expID *int64, q string, page, size int) ([]CommandReco
 SELECT u.id, u.exploration_id, COALESCE(u.worker,''), COALESCE(u.tool,''), COALESCE(u.detail,''),
        COALESCE(r.detail,''), COALESCE(r.is_error, false), u.created_at
 FROM activity u
-LEFT JOIN activity r ON r.tool_use_id = u.tool_use_id AND r.kind = 'tool_result'
+LEFT ` + ToolResultJoin + `
 ` + where + `
 ORDER BY u.id DESC
 LIMIT $` + fmt.Sprintf("%d", argN) + ` OFFSET $` + fmt.Sprintf("%d", argN+1)
@@ -168,15 +201,18 @@ func (d *DB) EnsureLLMRecordsTable() error {
 	return d.execEmbeddedMigration(llmRecordsMigration)
 }
 
-// InsertLLMRecord stores one LLM call record.
+// InsertLLMRecord stores one LLM call record. The raw bodies are the bytes of
+// the wire, which may not be valid text (a capture cut inside a character, a
+// gateway page in another charset, a NUL), and a provider error can quote them,
+// so these are cleaned first: PostgreSQL would otherwise reject the whole row.
 func (d *DB) InsertLLMRecord(r *LLMRecord) error {
 	_, err := d.Exec(`
 INSERT INTO llm_records(model, profile_name, session_id, task_id, worker, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, error, request_body, response_body, raw_request, raw_response)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 		r.Model, nullIfEmpty(r.ProfileName), r.SessionID, nullIfEmpty(r.TaskID), nullIfEmpty(r.Worker),
 		r.LatencyMs, r.InputTokens, r.OutputTokens, r.CacheRead, r.CacheWrite,
-		r.Status, nullIfEmpty(r.Error), nullIfEmpty(r.RequestBody), nullIfEmpty(r.ResponseBody),
-		nullIfEmpty(r.RawRequest), nullIfEmpty(r.RawResponse))
+		r.Status, nullIfEmpty(utf8Clean(r.Error)), nullIfEmpty(r.RequestBody), nullIfEmpty(r.ResponseBody),
+		nullIfEmpty(utf8Clean(r.RawRequest)), nullIfEmpty(utf8Clean(r.RawResponse)))
 	return err
 }
 

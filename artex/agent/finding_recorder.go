@@ -21,6 +21,16 @@ type DuplicateTrafficBinder interface {
 	BindForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error)
 }
 
+// DuplicateProofImprover is implemented by a FindingRecorder that can also tell,
+// from the traffic it verifies, whether a duplicate report proves the finding
+// better than what is recorded, and then adds the evidence text of the report to
+// the finding. It returns the committed binding list and what got better (empty
+// when nothing did). On an error nothing is written and the report is handled
+// as any other duplicate.
+type DuplicateProofImprover interface {
+	BindBetterForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef, evidence string) (*db.FindingTraffic, []string, error)
+}
+
 // TrafficCaptureChecker is implemented by a FindingRecorder that owns the live
 // traffic capture (the host's evidence store). Plan() hands it to prove_goal so
 // a finding's bound traffic_ref must still exist in that capture. Without it,

@@ -157,6 +157,56 @@ func TestLeaseStatusAndWaitForLeaseTableDriven(t *testing.T) {
 	}
 }
 
+func TestLeaseStatusAndWaitReportHolderSummary(t *testing.T) {
+	g := intercept.NewStatefulTargetGuard()
+	holderCtx := intercept.WithStatefulActorSummary(intercept.WithStatefulGuard(context.Background(), g), "42", 1688, "Run kernel exploit")
+	acq := g.WaitForMutationLease(holderCtx, "42", "api.lab.local", 1688, time.Second, 5*time.Millisecond)
+	if !acq.Acquired || acq.HolderIntentSummary != "Run kernel exploit" {
+		t.Fatalf("holder acquisition result = %+v", acq)
+	}
+
+	ts := NewToolSet(nil, "worker#2")
+	ts.SetTaskID(42)
+	ts.SetStatefulGuard(g)
+	waiterCtx := intercept.WithStatefulActorSummary(intercept.WithStatefulGuard(context.Background(), g), "42", 1689, "Upload certificate")
+
+	res, err := ts.leaseStatus().Call(waiterCtx, json.RawMessage(`{"host":"api.lab.local"}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("lease_status failed: err=%v res=%s", err, res.Flatten())
+	}
+	var parsed struct {
+		Leases []struct {
+			Host                string `json:"host"`
+			HolderIntentID      int64  `json:"holder_intent_id"`
+			HolderIntentSummary string `json:"holder_intent_summary"`
+		} `json:"leases"`
+	}
+	if err := json.Unmarshal([]byte(res.Flatten()), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Leases) != 1 || parsed.Leases[0].HolderIntentID != 1688 || parsed.Leases[0].HolderIntentSummary != "Run kernel exploit" {
+		t.Fatalf("lease_status missing holder summary: %+v", parsed.Leases)
+	}
+
+	canceledCtx, cancel := context.WithCancel(waiterCtx)
+	cancel()
+	res, err = ts.waitForLease().Call(canceledCtx, json.RawMessage(`{"host":"api.lab.local"}`), nil)
+	if err != nil || res.IsError {
+		t.Fatalf("wait_for_lease inspect failed: err=%v res=%s", err, res.Flatten())
+	}
+	var waited struct {
+		Acquired            bool   `json:"acquired"`
+		HolderIntentID      int64  `json:"holder_intent_id"`
+		HolderIntentSummary string `json:"holder_intent_summary"`
+	}
+	if err := json.Unmarshal([]byte(res.Flatten()), &waited); err != nil {
+		t.Fatal(err)
+	}
+	if waited.Acquired || waited.HolderIntentID != 1688 || waited.HolderIntentSummary != "Run kernel exploit" {
+		t.Fatalf("wait_for_lease missing holder summary: %+v", waited)
+	}
+}
+
 func TestLeaseToolsSeededForPlannerAndWorkerAndPolicies(t *testing.T) {
 	ts := NewToolSet(nil, "")
 	for _, toolName := range []string{"lease_status", "wait_for_lease"} {

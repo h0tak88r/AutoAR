@@ -27,43 +27,34 @@ function element(dataset = {}) {
     setAttribute: (k, v) => { attrs[k] = v; }, getAttribute: (k) => attrs[k] ?? null, removeAttribute: (k) => { delete attrs[k]; },
     addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
     click() { (listeners.click || []).forEach((fn) => fn({})); },
-    querySelector: () => null,
+    querySelector: () => null, querySelectorAll: () => [], contains: () => false,
   };
 }
 
-// The real menu, read out of index.html: each group with its entries.
-function menuGroups() {
-  const nav = html.slice(html.indexOf('id="hunt-subnav"'), html.indexOf('id="nav-monitor"'));
-  return nav.split('<div class="nav-group-head nav-subhead').slice(1).map((part) => {
-    const head = element();
-    head.admin = part.slice(0, part.indexOf('>')).includes('data-hunt-admin');
-    if (part.startsWith(' expanded')) head.classList.add('expanded');
-    const label = /role="menu" aria-label="([^"]+)"/.exec(part)[1].replace('&amp;', '&');
-    const list = { previousElementSibling: head, getAttribute: () => label };
-    const items = Array.from(part.matchAll(/<div class="nav-subitem"([^>]*data-hunt-path="([^"]+)"[^>]*)>([^<]+)/g), (m) => {
-      const el = element({ huntPath: m[2], label: /data-label="([^"]+)"/.exec(m[1])[1] });
-      assert.equal(m[3], el.dataset.label);
-      el.admin = m[1].includes('data-hunt-admin');
-      if (el.admin) el.dataset.huntAdmin = '';
-      el.parentElement = list;
-      return el;
-    });
-    return { label, head, items };
+// The real menu, read out of index.html.
+function menuItems() {
+  const nav = html.slice(html.indexOf('id="hunt-subnav"'), html.indexOf('id="nav-test-accounts"'));
+  return Array.from(nav.matchAll(/<div class="nav-subitem" data-hunt-path="([^"]+)" data-label="([^"]+)" role="menuitem">([^<]+)/g), ([, huntPath, label, text]) => {
+    assert.equal(text, label);
+    return element({ huntPath, label });
   });
 }
 
 function harness({ url = '/ui', role = 'admin', status = { enabled: true, reachable: true, pending_approvals: 0 } } = {}) {
   const els = {};
-  for (const id of ['nav-group-hunt', 'hunt-approvals-badge', 'hunt-guardrails-badge', 'hunt-head-badge',
-    'hunt-state', 'hunt-models', 'view-hunt-engine', 'topbar-title']) els[id] = element();
-  const groups = menuGroups();
-  const menu = groups.flatMap((g) => g.items);
-  // An entry of a folded group has no place to scroll to.
-  const unfolded = (el) => [els['nav-group-hunt'], el.parentElement.previousElementSibling].every((head) => head.classList.contains('expanded'));
-  menu.forEach((el) => { el.scrollIntoView = () => { if (unfolded(el)) h.inSight.push(el.dataset.label); }; });
+  const own = ['overview', 'ai-agent', 'findings', 'assets', 'settings'].map((view) => `nav-${view}`);
+  for (const id of ['nav-group-hunt', 'hunt-approvals-badge', 'hunt-head-badge', 'hunt-tabs', 'hunt-body', 'hunt-state', 'hunt-models',
+    'stat-card-hunts', 'stat-hunts', 'stat-hunts-footer', 'topbar-title', ...own]) {
+    assert.ok(html.includes(`id="${id}"`), id);
+    els[id] = element({ label: id });
+  }
+  const menu = menuItems();
+  // An entry of the folded group has no place to scroll to.
+  menu.forEach((el) => { el.scrollIntoView = () => { if (els['nav-group-hunt'].classList.contains('expanded')) h.inSight.push(el.dataset.label); }; });
+  own.forEach((id) => { els[id].scrollIntoView = () => h.inSight.push(id); });
   const timers = new Map();
   let timerId = 0;
-  const h = { els, menu, groups, status, pushes: [], replaced: [], posts: [], loads: [], inSight: [], frame: null, statusCalls: 0 };
+  const h = { els, menu, status, pushes: [], replaced: [], posts: [], loads: [], inSight: [], frame: null, statusCalls: 0 };
   const loc = { origin: ORIGIN };
   const setURL = (u) => { const x = new URL(u, ORIGIN); Object.assign(loc, { href: x.href, pathname: x.pathname, search: x.search, hash: x.hash }); };
   setURL(url);
@@ -71,6 +62,10 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
     pushState: (_s, _t, u) => { h.pushes.push(u); setURL(u); },
     replaceState: (_s, _t, u) => { h.replaced.push(u); setURL(u); },
   };
+  const links = () => Array.from(els['hunt-tabs'].innerHTML.matchAll(/<a class="eg-vtab( on)?" href="([^"]+)" (data-hunt-(?:link|back="([^"]+)"))( aria-current="page")?>(.*?)<\/a>/g), ([, on, href, , huntBack, now, text]) => {
+    assert.equal(!!on, !!now);
+    return { now: !!now, text: text.replace('<span aria-hidden="true">‹</span>', '‹'), dataset: { huntBack }, getAttribute: () => href };
+  });
   const makeFrame = () => {
     const f = element();
     f.contentWindow = {
@@ -84,11 +79,12 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
     h.frame = f;
     return f;
   };
-  els['view-hunt-engine'].appendChild = () => {};
+  els['hunt-body'].appendChild = () => {};
   const document = {
     title: 'AutoAR Dashboard', hidden: false, documentElement: element(),
     getElementById: (id) => els[id] || null,
-    querySelectorAll: (sel) => (sel.includes('data-hunt-admin') ? [...groups.map((g) => g.head), ...menu].filter((el) => el.admin) : menu),
+    querySelectorAll: () => menu,
+    addEventListener: (t, fn) => { h[`document ${t}`] = fn; },
     createElement: makeFrame,
   };
   const window = {
@@ -114,7 +110,16 @@ function harness({ url = '/ui', role = 'admin', status = { enabled: true, reacha
     message: (data, over = {}) => h.onmessage({ origin: ORIGIN, source: h.frame && h.frame.contentWindow, data, ...over }),
     route: (p, title) => h.message({ type: 'autoar-hunt:route', path: p, title }),
     item: (label) => menu.find((el) => el.dataset.label === label),
-    open: () => groups.filter((g) => g.head.classList.contains('expanded')).map((g) => g.label),
+    lit: () => [...menu, ...own.map((id) => els[id])].filter((el) => el.classList.contains('active') && el.attrs['aria-current'] === 'page').map((el) => el.dataset.label),
+    // The tabs above the frame, the one of the page with a star.
+    tabs: () => (els['hunt-tabs'].hidden ? [] : links().map((a) => (a.now ? '*' : '') + a.text)),
+    // press clicks one of them, or a link of another page.
+    press: (what, keys = {}) => {
+      const a = typeof what === 'string' ? links().find((l) => l.text === what) : what;
+      const e = { ...keys, target: { closest: () => a }, preventDefault() { this.defaultPrevented = true; } };
+      h['document click'](e);
+      return !!e.defaultPrevented;
+    },
     address: () => loc.pathname + loc.search + loc.hash,
   });
   return h;
@@ -134,7 +139,7 @@ test('Hunt is always in the menu, with what waits for approval', async () => {
   const h = harness({ status: { enabled: true, reachable: false, pending_approvals: 3 } });
   h.page.init();
   await flush();
-  for (const id of ['hunt-approvals-badge', 'hunt-guardrails-badge', 'hunt-head-badge']) {
+  for (const id of ['hunt-approvals-badge', 'hunt-head-badge']) {
     assert.equal(h.els[id].textContent, '3', id);
     assert.equal(h.els[id].hidden, false, id);
   }
@@ -175,59 +180,120 @@ test('the page says when no AI model answers, until one does', async () => {
   assert.match(html, /<div class="hunt-models" id="hunt-models" role="status" hidden><\/div>/);
 });
 
-test("the menu has every page of ARTEX, in ARTEX's groups and order", () => {
+test('the Hunt menu has four entries, and every page of ARTEX has a place', () => {
+  const h = harness();
+  assert.deepEqual(h.menu.map((el) => `${el.dataset.label} ${el.dataset.huntPath}`), ['Hunts /function/tasks/', 'Approvals /system/intercept/', 'Evidence /function/traffic/', 'Agents /system/agents/']);
   const artex = fs.readFileSync(path.join(root, 'artex/web/src/navigation/sidebar/sidebar-items.ts'), 'utf8');
-  const theirs = artex.slice(artex.indexOf('export const sidebarItems')).split('label: t("').slice(1).map((part) => [
-    part.slice(0, part.indexOf('"')),
-    // AutoAR has pages called Findings and Assets.
-    ...Array.from(part.matchAll(/title: t\("([^"]+)"\), url: "([^"]+)"/g), (m) => `${['Findings', 'Assets'].includes(m[1]) ? `Hunt ${m[1].toLowerCase()}` : m[1]} ${m[2]}/`),
-  ]);
-  const ours = menuGroups().map((g) => [g.label, ...g.items.map((el) => `${el.dataset.label} ${el.dataset.huntPath}`)]);
-  assert.deepEqual(ours, theirs);
-  assert.equal(ours.flat().length, 6 + 23);
+  const theirs = Array.from(artex.slice(artex.indexOf('export const sidebarItems')).matchAll(/title: t\("([^"]+)"\), url: "([^"]+)"/g), ([, title, url]) => `${title} /hunts${url}/`);
+  assert.equal(theirs.length, 23);
+  // AutoAR has pages of these names, so that its search tells them apart.
+  const ours = [...h.page.pages()].map((p) => `${p.title.replace(/^Hunt (.)/, (_, c) => c.toUpperCase())} ${p.url}`);
+  // The import from another scanner is in no list; its address still opens it.
+  assert.deepEqual([...ours, 'Asset Sync /hunts/function/sync/'].sort(), theirs.sort());
+});
+
+test('an area has its pages as tabs, and lights its entry of the menu', async () => {
+  const h = await opened();
+  assert.deepEqual([h.tabs(), h.lit()], [[], ['Hunts']], 'one page needs no tabs');
+  const at = (path) => { h.route(path, 'x'); return [h.lit().join(), ...h.tabs()].join(' | '); };
+  const approvals = (n) => ['Approvals', 'Approval Records', 'Interception Rules', 'Asset Interception'].map((name, i) => (i === n ? `*${name}` : name)).join(' | ');
+  assert.equal(at('/system/intercept/'), approvals(1));
+  assert.equal(at('/system/intercept/approvals/?page=2'), approvals(1));
+  assert.equal(at('/system/intercept/rules/'), approvals(2), 'the longest path names the page');
+  assert.equal(at('/system/intercept/assets/'), approvals(3));
+  assert.equal(at('/function/commands/'), 'Evidence | Traffic | Browser | *Tool Execution | LLM Recording | Workspace');
+  assert.equal(at('/system/mcp/'), 'Agents | Agent | Skill | Tools | *MCP');
+  // The pages that belong to one of AutoAR's own lead back to it.
+  assert.equal(at('/dashboard/'), 'nav-overview | ‹ Overview | *Hunt dashboard');
+  assert.equal(at('/chat/'), 'nav-ai-agent | ‹ AI Agent | *Hunt chat');
+  assert.equal(at('/function/findings/detail/?id=4'), 'nav-findings | ‹ Findings | *Hunt findings');
+  assert.equal(at('/function/assets/'), 'nav-assets | ‹ Assets | *Hunt assets');
+  assert.equal(at('/function/sync/'), 'nav-assets | ‹ Assets | Hunt assets | *Asset Sync');
+  assert.equal(at('/system/logs/'), 'nav-settings | ‹ Settings | LLM | Notifications | Chat bot | *Logs | System Settings');
+  assert.equal(at('/function/tasks/detail/?id=3'), 'Hunts');
+  h.page.leave();
+  assert.deepEqual(h.lit(), []);
+});
+
+test('a tab, a link on another page and the way back', async () => {
+  const h = await opened({ url: '/hunts/system/intercept/' });
+  assert.equal(h.press('Interception Rules'), true);
+  assert.deepEqual([h.pushes, h.posts.at(-1).path, h.tabs()[1]], [['/hunts/system/intercept/rules/'], '/system/intercept/rules/', '*Interception Rules']);
+  assert.equal(h.press('Asset Interception', { metaKey: true }), false, 'the browser opens a tab of its own');
+  assert.equal(h.press(null), false);
+  h.press({ dataset: {}, getAttribute: () => '/hunts/system/logs/' }); // as on Settings
+  assert.equal(h.address(), '/hunts/system/logs/');
+  const went = [];
+  h.window.navigateTo = (view) => went.push(view);
+  h.press('‹ Settings');
+  assert.deepEqual([went, h.window.state._settingsTab], [['settings'], 'hunts']);
+});
+
+test('the tabs are written when they change, and the keyboard stays on the one it pressed', async () => {
+  const h = await opened({ url: '/hunts/system/intercept/' });
+  const strip = h.els['hunt-tabs'];
+  let html = strip.innerHTML;
+  let written = 0;
+  Object.defineProperty(strip, 'innerHTML', { get: () => html, set: (v) => { html = v; written += 1; } });
+  const focused = [];
+  h.document.activeElement = { getAttribute: () => '/hunts/system/intercept/rules/' };
+  strip.contains = (el) => el === h.document.activeElement;
+  strip.querySelectorAll = () => Array.from(html.matchAll(/href="([^"]+)"/g), ([, href]) => ({ getAttribute: () => href, focus: () => focused.push(href) }));
+  h.route('/system/intercept/?page=2', 'x');
+  assert.deepEqual([written, focused], [0, []]);
+  h.press('Interception Rules');
+  h.route('/system/intercept/rules/', 'x');
+  assert.deepEqual([written, focused], [1, ['/hunts/system/intercept/rules/']]);
 });
 
 test('members get every page but the ones with settings and secrets', async () => {
-  const hidden = async (role) => {
-    const h = harness({ role });
-    h.page.init();
-    await flush();
-    const off = (el) => el.style.display === 'none';
-    assert.deepEqual([...h.page.pages()].map((p) => p.title), h.menu.filter((el) => !off(el)).map((el) => el.dataset.label), 'the search finds what the menu shows');
-    return [...h.menu.filter(off).map((el) => el.dataset.label), ...h.groups.filter((g) => off(g.head)).map((g) => g.label)];
-  };
-  assert.deepEqual(await hidden('admin'), []);
-  assert.deepEqual(await hidden('member'), ['LLM', 'MCP', 'Notifications', 'Chat bot', 'Logs', 'System Settings', 'Administration']);
+  const names = (role) => [...harness({ role }).page.pages()].map((p) => p.title);
+  const members = names('member');
+  assert.deepEqual(names('admin').filter((name) => !members.includes(name)), ['MCP', 'LLM', 'Notifications', 'Chat bot', 'Logs', 'System Settings']);
+  const h = await opened({ role: 'member', url: '/hunts/system/agents/' });
+  assert.deepEqual(h.tabs(), ['*Agent', 'Skill', 'Tools']);
 });
 
-test('a group unfolds for its page, and the longest path names the entry', async () => {
+test('the group unfolds for its pages only, and stays as a person folds it', async () => {
   const h = await opened();
-  assert.deepEqual(h.open(), ['Overview', 'Engagements']);
-  for (const [p, label] of [['/system/intercept/rules/', 'Interception Rules'], ['/system/intercept/assets/', 'Asset Interception'],
-    ['/system/intercept/approvals/', 'Approval Records'], ['/system/intercept/', 'Approval Records']]) {
-    h.route(p, 'x');
-    assert.deepEqual(h.menu.filter((el) => el.classList.contains('active')).map((el) => el.dataset.label), [label], p);
-  }
-  assert.deepEqual(h.open(), ['Overview', 'Engagements', 'Guardrails']);
-  // Folded by hand, it stays so while the page is the same.
-  const guardrails = h.groups.find((g) => g.label === 'Guardrails').head;
-  guardrails.classList.remove('expanded');
-  h.route('/system/intercept/?page=2', 'x');
-  assert.equal(guardrails.classList.contains('expanded'), false);
-  h.item('LLM Recording').click();
-  assert.deepEqual(h.open(), ['Overview', 'Engagements', 'Evidence']);
+  const head = h.els['nav-group-hunt'];
+  const open = () => head.classList.contains('expanded');
+  assert.equal(open(), true);
+  assert.equal(head.classList.contains('has-active-child'), true);
+  head.classList.remove('expanded');
+  h.route('/function/tasks/?page=2', 'x');
+  assert.equal(open(), false);
+  h.page.open('/system/logs/');
+  assert.deepEqual([open(), head.classList.contains('has-active-child')], [false, false], 'a page of Settings is not in it');
+  h.item('Evidence').click();
+  assert.equal(open(), true);
 });
 
-test('the entry of a page that opens is scrolled into sight, once its group is open', async () => {
+test('the entry of a page that opens is scrolled into sight, once the group is open', async () => {
   const h = await opened({ url: '/hunts/system/settings/' });
   h.fire(300);
-  assert.deepEqual(h.inSight, ['System Settings']);
+  assert.deepEqual(h.inSight, ['nav-settings']);
   h.route('/system/settings/?tab=2', 'x');
   h.fire(300);
-  assert.deepEqual(h.inSight, ['System Settings'], 'a person may scroll the menu away from it');
+  assert.deepEqual(h.inSight, ['nav-settings'], 'a person may scroll the menu away from it');
   h.route('/function/tasks/detail/?id=3', 'x');
   h.fire(300);
-  assert.deepEqual(h.inSight, ['System Settings', 'Hunts']);
+  assert.deepEqual(h.inSight, ['nav-settings', 'Hunts']);
+});
+
+test('the Overview counts the hunts, once there is an engine', async () => {
+  const h = harness({ status: { enabled: true, reachable: true, running: 2, paused: 1, pending_approvals: 3 } });
+  const card = () => [h.els['stat-card-hunts'].style.display, h.els['stat-hunts'].textContent, h.els['stat-hunts-footer'].innerHTML.replace(/<a [^>]*href="([^"]+)" data-hunt-link>(.*?)<\/a>/g, '[$2 $1]')];
+  h.page.init();
+  assert.equal(card()[0], 'none', 'not known yet');
+  await flush();
+  assert.deepEqual(card(), ['', 2, 'Paused: 1 · [3 waiting for approval /hunts/system/intercept/] · [Hunt dashboard /hunts/dashboard/]']);
+  h.status = { enabled: true, reachable: false };
+  await h.page.loadStatus();
+  assert.deepEqual(card(), ['', '—', 'Not running']);
+  h.status = { enabled: false };
+  await h.page.loadStatus();
+  assert.equal(card()[0], 'none');
 });
 
 test('a shared link opens that engine page', async () => {
@@ -243,12 +309,12 @@ test('a shared link opens that engine page', async () => {
 
 // As the engine writes them into notifications and the answers of its chat bot.
 test('links in messages open their page', async () => {
-  for (const [link, item] of [['/function/tasks/detail?id=3', 'Hunts'], ['/function/findings/detail?id=5', 'Hunt findings'],
-    ['/system/intercept/approvals', 'Approval Records']]) {
+  for (const [link, item] of [['/function/tasks/detail?id=3', 'Hunts'], ['/function/findings/detail?id=5', 'nav-findings'],
+    ['/system/intercept/approvals', 'Approvals']]) {
     const h = await opened({ url: `/hunts${link}` });
     assert.deepEqual(h.loads, [`/hunt${link}`]);
     assert.equal(h.address(), `/hunts${link}`);
-    assert.equal(h.item(item).classList.contains('active'), true, link);
+    assert.deepEqual(h.lit(), [item], link);
   }
 });
 
@@ -267,19 +333,17 @@ test('the address, title and menu follow the frame without new history entries',
   assert.equal(h.pushes.length, 0);
   assert.equal(h.els['topbar-title'].textContent, 'Hunt findings');
   assert.equal(h.document.title, 'Hunt findings - AutoAR');
-  assert.equal(h.item('Hunt findings').classList.contains('active'), true);
-  assert.equal(h.item('Hunts').classList.contains('active'), false);
+  assert.deepEqual(h.lit(), ['nav-findings']);
 });
 
-test('every page of the menu is called what the menu calls it', async () => {
+test('every page is called what its tab calls it', async () => {
   const h = await opened();
   const title = () => [h.els['topbar-title'].textContent, h.document.title];
-  for (const el of h.menu) {
-    const name = [el.dataset.label, `${el.dataset.label} - AutoAR`];
-    el.click();
-    assert.deepEqual(title(), name, 'before the page is there');
-    h.route(`${el.dataset.huntPath}?page=2`, "ARTEX's name");
-    assert.deepEqual(title(), name);
+  for (const { url, title: name } of h.page.pages()) {
+    h.page.open(url.slice('/hunts'.length));
+    assert.deepEqual(title(), [name, `${name} - AutoAR`], 'before the page is there');
+    h.route(`${url.slice('/hunts'.length)}?page=2`, "ARTEX's name");
+    assert.deepEqual(title(), [name, `${name} - AutoAR`]);
   }
   h.route('/function/findings/detail/?id=45', 'Finding #45');
   assert.deepEqual(title(), ['Finding #45', 'Finding #45 - AutoAR']);
@@ -287,21 +351,21 @@ test('every page of the menu is called what the menu calls it', async () => {
 
 test('a menu click moves the loaded frame instead of reloading it', async () => {
   const h = await opened();
-  h.item('Chat').click();
+  h.item('Agents').click();
   const nav = h.posts.at(-1);
-  assert.deepEqual([nav.type, nav.path, nav.origin], ['autoar-hunt:navigate', '/chat/', ORIGIN]);
+  assert.deepEqual([nav.type, nav.path, nav.origin], ['autoar-hunt:navigate', '/system/agents/', ORIGIN]);
   assert.equal(h.loads.length, 1);
-  assert.deepEqual(h.pushes, ['/hunts/chat/'], 'the engine adds no history entry for it');
-  h.route('/chat', 'Chat');
+  assert.deepEqual(h.pushes, ['/hunts/system/agents/'], 'the engine adds no history entry for it');
+  h.route('/system/agents', 'Agent');
   h.fire(4000);
   assert.equal(h.loads.length, 1);
 });
 
 test('a frame that ignores the message is loaded instead', async () => {
   const h = await opened();
-  h.item('Chat').click();
+  h.item('Agents').click();
   h.fire(4000);
-  assert.deepEqual(h.loads.at(-1), '/hunt/chat/');
+  assert.deepEqual(h.loads.at(-1), '/hunt/system/agents/');
 });
 
 test('arriving from another view adds one entry, and back restores the page', async () => {
@@ -310,10 +374,10 @@ test('arriving from another view adds one entry, and back restores the page', as
   h.page.leave();
   h.setURL('/scans');
   assert.equal(h.document.title, 'AutoAR Dashboard');
-  assert.equal(h.menu.some((el) => el.classList.contains('active')), false);
+  assert.deepEqual(h.lit(), []);
   h.route('/function/tasks/detail/?id=9', 'x'); // a hidden frame never moves the address
   assert.equal(h.address(), '/scans');
-  h.item('Traffic').click();
+  h.item('Evidence').click();
   assert.deepEqual(h.pushes, ['/hunts/function/traffic/']);
   assert.equal(h.posts.at(-1).path, '/function/traffic/');
   h.route('/function/traffic/', 'Traffic');
@@ -390,12 +454,12 @@ test('an engine that is set up wrongly is not called missing', async () => {
 test('a page that does not open is not titled after the one before it', async () => {
   const h = await opened();
   h.route('/function/findings/detail/?id=45', 'Finding #45');
-  h.item('Chat').click();
+  h.page.open('/chat/');
   h.fire(4000);
   h.frame.contentDocument.querySelector = () => ({ getAttribute: () => 'The hunt engine is not answering.' });
   h.loaded();
-  assert.equal(h.document.title, 'Chat - AutoAR');
-  assert.equal(h.els['topbar-title'].textContent, 'Chat');
+  assert.equal(h.document.title, 'Hunt chat - AutoAR');
+  assert.equal(h.els['topbar-title'].textContent, 'Hunt chat');
 });
 
 test('an AutoAR error page inside the frame becomes the error state', async () => {

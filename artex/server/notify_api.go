@@ -208,6 +208,12 @@ func (s *Server) notifyCreateChannel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	// Only apply the channel default when the field is absent. The default must be
+	// decided here rather than in the db layer: only the request body can
+	// distinguish "this field was not sent" from "explicitly sent 0", and the two
+	// mean entirely different things (former = use default, latter = no rate
+	// limit). If the db layer also treated 0 as unspecified, the no-rate-limit
+	// configuration would be unreachable.
 	ch := &db.NotificationChannel{
 		Name:       name,
 		Kind:       *req.Kind,
@@ -215,42 +221,9 @@ func (s *Server) notifyCreateChannel(w http.ResponseWriter, r *http.Request) {
 		Mode:       db.NotifyModeRealtime,
 		RatePerMin: channel.DefaultRatePerMin(),
 	}
-	if req.Mode != nil {
-		if !db.ValidNotifyMode(*req.Mode) {
-			writeErr(w, 400, "invalid delivery mode, available: realtime / digest")
-			return
-		}
-		ch.Mode = *req.Mode
-	}
-	if req.RatePerMin != nil {
-		// Use the explicitly given value as-is — including 0, which means
-		// "no rate limit" and is a valid configuration.
-		if *req.RatePerMin < 0 {
-			writeErr(w, 400, "rate limit must not be negative")
-			return
-		}
-		ch.RatePerMin = *req.RatePerMin
-	}
-	// Only apply the channel default when the field is absent. The default must be
-	// decided here rather than in the db layer: only the request body can
-	// distinguish "this field was not sent" from "explicitly sent 0", and the two
-	// mean entirely different things (former = use default, latter = no rate
-	// limit). If the db layer also treated 0 as unspecified, the no-rate-limit
-	// configuration would be unreachable.
-	if req.RatePerMin == nil {
-		ch.RatePerMin = channel.DefaultRatePerMin()
-	}
-	if req.Filter != nil {
-		// Validate restricted-value filter fields (e.g. min_severity) on write. See
-		// notify.Filter.Validate for details: a typo in the threshold would
-		// silently disable the filter into delivering everything, so it must be
-		// blocked at the entry point.
-		if err := req.Filter.Validate(); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		raw, _ := json.Marshal(req.Filter)
-		ch.Filter = raw
+	if err := req.applyTo(ch); err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 	rawCfg, _ := json.Marshal(req.Config)
 	ch.Config = rawCfg
@@ -339,27 +312,9 @@ func (s *Server) notifyUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		ch.Enabled = req.Enabled
 	}
-	if req.Mode != nil {
-		if !db.ValidNotifyMode(*req.Mode) {
-			writeErr(w, 400, "invalid delivery mode, available: realtime / digest")
-			return
-		}
-		ch.Mode = *req.Mode
-	}
-	if req.RatePerMin != nil {
-		if *req.RatePerMin < 0 {
-			writeErr(w, 400, "rate limit must not be negative")
-			return
-		}
-		ch.RatePerMin = *req.RatePerMin
-	}
-	if req.Filter != nil {
-		if err := req.Filter.Validate(); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		raw, _ := json.Marshal(req.Filter)
-		ch.Filter = raw
+	if err := req.applyTo(ch); err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 
 	// Going through SetNotificationChannelEnabled instead of the plain
@@ -540,4 +495,33 @@ func notifyChannelLookupErr(w http.ResponseWriter, err error) {
 		return
 	}
 	writeErr(w, 500, err.Error())
+}
+
+func (req notifyChannelRequest) applyTo(ch *db.NotificationChannel) error {
+	if req.Mode != nil {
+		if !db.ValidNotifyMode(*req.Mode) {
+			return errors.New("invalid delivery mode, available: realtime / digest")
+		}
+		ch.Mode = *req.Mode
+	}
+	if req.RatePerMin != nil {
+		// Use the explicitly given value as-is — including 0, which means
+		// "no rate limit" and is a valid configuration.
+		if *req.RatePerMin < 0 {
+			return errors.New("rate limit must not be negative")
+		}
+		ch.RatePerMin = *req.RatePerMin
+	}
+	if req.Filter != nil {
+		// Validate restricted-value filter fields (e.g. min_severity) on write. See
+		// notify.Filter.Validate for details: a typo in the threshold would
+		// silently disable the filter into delivering everything, so it must be
+		// blocked at the entry point.
+		if err := req.Filter.Validate(); err != nil {
+			return err
+		}
+		raw, _ := json.Marshal(req.Filter)
+		ch.Filter = raw
+	}
+	return nil
 }

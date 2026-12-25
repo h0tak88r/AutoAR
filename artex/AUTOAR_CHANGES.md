@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `bebbab39` of 22 December 2026, changed on
-2026-12-22 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `339f1981` of 25 December 2026, changed on
+2026-12-25 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -14,7 +14,8 @@ also where ARTEX replaces a prompt once after an update (`seedOrchestrationTools
 
 What an agent can read of ours: a few lines about the network it is in (`agent/netguard.go`), the notes `[Scope guard]` and
 `[Delete check]` below the output of a command that was refused, the data of its task, the tool `signup_mail` in a task that
-may sign up, and the tool `browser_session` in one with a linked browser.
+may sign up, the tool `browser_session` in one with a linked browser, and the tool `autoar_records` in one that AutoAR started
+on a program and not as a blind hunt.
 
 Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard has its own switch, `ARTEX_SCOPE_GUARD`.
 
@@ -23,8 +24,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Sign-in** (`server/autoar_identity.go`): only requests signed by AutoAR are accepted. The password login answers 404.
 - **Roles** (`server/perm`, `server/autoar_members.go`): a third permission, `Admin`, covers configuration, stored secrets, and code or
   network access outside a task. Passwords of test accounts are masked in every answer to a member, and a note or link that may hold one.
-- **Menu** (`web/src/app/(main)/layout.tsx`, `web/src/app/(main)/_components/sidebar`): all 23 pages of the original are entries of
-  AutoAR's own menu; what is left at the top of a page is the company, the search and the language.
+- **Menu** (`web/src/app/(main)/layout.tsx`, `web/src/app/(main)/_components/sidebar`): AutoAR's own menu and pages lead to
+  the pages of the original (`internal/api/ui/pages/hunt-engine.js`); what is left at the top of a page is the company, the search and the language.
 - **Typed keys** (`server/typedkey`, `server/autoar_typed_keys.go`): what looks like a key an admin typed into a tool, a skill or a
   prompt is shown to members as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
 - **Members' searches** (`autoar_search.go` in `server`, `db` and `traffic`): what a member finds, how much it is and its order go by
@@ -39,7 +40,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Creating a task** (`server/autoar_create.go`): `POST /api/tasks` also takes `constraints`, `scope`, `credentials`, `identity` and
   `signup_grant` and stores them before the first agent starts. With `scope`, a host that only the goal names is not opened, and the
   first asset is read from the goal alone. The form has one more field, the program, with the date its scope was read, and a task
-  template keeps it.
+  template keeps it. With a program the form has no CTF mode, which AutoAR refuses there: it turns off the pacing for live targets.
 - **Test accounts of a task** (`web/src/app/(main)/function/tasks/detail/_components/saved-accounts.tsx`): while a hunt has not ended, an
   admin adds an account that AutoAR has for its program. The page names it to AutoAR, which sends it to `POST /api/tasks/{id}/credentials`.
 - **Copying to AutoAR** (`server/autoar_updates.go`, `db/autoar_updates.go`): `GET /api/autoar/updates` gives the coverage, the credentials agents
@@ -63,6 +64,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Sign-ups** (`server/autoar_signup.go`, `db/autoar_signup.go`): the workers of a task with a `signup_grant` have one more tool,
   `signup_mail`. It asks AutoAR for an address to sign up with on the target, and for the mails to it; AutoAR decides on both. The tool
   is in no table and bound to no agent. The form has a box for it, which only an admin sees, once a Gmail is connected.
+- **Records of the program** (`server/autoar_records.go`): the planner and the workers of a task that AutoAR started on a program have
+  one more tool, `autoar_records`, which reads AutoAR's findings and tests of that program. AutoAR decides whether the task may, which
+  program it is and what is shown (`POST /internal/hunt/records`). The tool is in no table and bound to no agent. The planner and the
+  chat of a task look the same to `hostTools`, so `server/assembly.go` tells it the agent's key: one line.
 - **Connectors** (`server/autoar_connector.go`, `intercept/autoar_connector.go`): `POST /api/mcp/test` tries an MCP server, names its tools
   and never repeats its token. A tested command runs as a user of its own that reaches only `AUTOAR_HUNT_ALLOW_HOSTS`. A call to one AutoAR marks sensitive needs an admin's approval, whichever agent makes it and also in Turbo mode. The
   rules also meet an MCP tool an agent calls by its own name instead of through `ExecuteExtraTool`.
@@ -94,6 +99,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   same moment as the band on top of the page shows what for (`hooks/use-working-agents.ts`). "Add test assets" says what is
   left to do for a host outside the scope: the guard opens it at once, the agents keep to the operation constraints.
   A link to an approval names the chat's tab (`approval-records.tsx`), so "Cancel locate" stays there.
+- The original's preset for the MCP server of a paid AI service (`aimlapi`) is not included: models come from AutoAR.
 - The check for new ARTEX releases is off. The original's installers, benchmarks, repository settings and its instructions in other
   languages are not included, and its compose files are not used: Ghidra and the world model are in AutoAR's `docker-compose.yml`.
 
@@ -103,11 +109,16 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   to the engine, which lets through the approved scope only. The same policy holds for WebFetch, RawHTTP, RaceHTTP, HTTP tools and
   the engine's own probes. Only what a person approved opens a host: approvals of Turbo and allow rules do not. A refused host that an
   allow rule covers becomes an approval request (`server/scope_asks.go`). Behind the guard the text of a command, and what a run types or
-  executes in its browser, is not searched for hosts (`intercept/watched.go`). Nothing runs while traffic capture is off
+  executes in its browser, is not searched for hosts (`intercept/watched.go`), and nobody is asked for the one fixed address of
+  `cve_lookup` (`intercept/autoar_fixed_url.go`). Nothing runs while traffic capture is off
   (`server/scopecapture.go`). The addresses that no scope opens, and what a scan reads as a closed port, are those of the original's
   sandbox (`sandbox/autoar_guard.go`). An approval with the tick for the hunt's egress opens the host by its name, without the addresses
   its DNS gave (`server/target_egress_grant.go`). The port of the original's callback listener, off unless `ARTEX_OOB_HTTP_ADDR` is set,
   is closed to commands.
+- **Built-in asset rules** (`db/autoar_builtin_rules.go`, `sandbox/autoar_spared.go`): one leaves alone the hosts that the task's own allow
+  rules for a domain name, and nothing else lifts it. Every place that decides reads the rules with `HuntRules`, and `readTaskScope` with
+  `SpareScope`. One that a person made match something else yields for nothing. In the original's sandbox none yields when the names
+  are too long for the proxy's environment.
 - **One user per task and chat** (`server/runowner_unix.go`, `server/runhome.go`), with its own home and temporary folder. What a stopped
   step left there is listed as that user (`agent/auto_checkpoint.go`).
 - **Browser** (`server/run_browser.go`): the original's MCP server `browser` is switched on and shown to worker, pentest and retester. Each
@@ -137,6 +148,35 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Recording proxy**: an answer without a body reaches the client before its connection ends (`traffic/last_answer.go`), and the proxy keeps
   `Connection: close` to itself (`traffic/pace.go`). A finding can cite a WebSocket or an event stream: its messages are the body of the
   evidence (`traffic/stream_evidence.go`), where the original refuses such an exchange as incomplete.
+
+- **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing`, `batch_probe` and
+  `probe_body_contract` dial past the recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it,
+  and why they refused one stands below the result. The target gate reads only the address such a tool probes, not the payloads and
+  headers it sends there (`intercept/autoar_probed.go`). The original's check whether a ban of this client is over
+  (`server/target_ban.go`) carries what the program demands, too.
+
+- **Findings of GitHub's code scan**: small changes in the original's code that keep what it does. The login guard keeps passwords as an
+  HMAC with a key of the process (`traffic/login_guard.go`). A saved MCP server is read back before it is asked for its tools
+  (`discoverStoredMCP`). Names of skills and paths of archives are checked with `filepath.IsLocal`. Numbers are checked before they get
+  a smaller type (`traffic/wire.go`, `traffic/hookvm`), and sizes for memory are not added up (`wire/waf_evasion.go`). Requests to
+  targets, to addresses an admin set, and TLS without a check towards targets stay as they are.
+- **Clean-room retest** (`server/clean_room.go`): the original's switch `ARTEX_CLEAN_ROOM_RETEST`, off unless it is set, does nothing behind
+  the scope guard. A retest is recorded there under the hunt that found the bug, and the check looks for the retest's own id.
+- **Decoys** (`server/autoar_decoys.go`, `traffic/autoar_decoys.go`, `db/autoar_decoys.go`): the original warns the agent that reports a
+  finding on suspected decoys and lets it close no goal, but still marks it verified. Here it stays unverified with the reason in its
+  note, which AutoAR shows. The open findings of a hunt are looked at again beside the planning rounds and at the end: a decoy is often
+  recognised after the finding. The doubt about a guessed path ends when a page links to it, or when its server names itself and also
+  answers pages or says "not found". The doubt about a whole host never ends by itself, and takes back no finding that was verified
+  before, unless its own request got answers of another structure.
+  - The scan reads the newest thousand requests of a host. When it was cut and suspects a path, the whole traffic of the task decides
+    (`traffic/decoy_evidence.go`); the original only does so when it saw no page of the application at all.
+  - Two requests with the same headers count as the same one in any order (`traffic/llm_honeypot.go`): the proxy records headers in
+    random order, so the original seldom sees a host answer the same request differently. An answer such as `"success": false`, and one
+    change of a request with a session, are no sign of a honeypot: sessions end.
+  - The planner reads the signals of the 16 scope entries whose hosts had traffic last, where the original reads the first 16 entries,
+    and the decoys of the last 16 hosts one by one (`server/passive_signals.go`).
+  - The note of a retest does not replace such a doubt (`db/finding_retests.go`).
+- **How much source was read** (`agent/source_exposure.go`): the source is measured as the user of the run, like every other file of it.
 
 ## Database
 

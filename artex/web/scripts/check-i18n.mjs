@@ -1,4 +1,4 @@
-import { duplicateDictionaryKeys, literalTranslationKeys } from "./i18n-keys.mjs";
+import { duplicateDictionaryKeys, literalTranslationKeys, preservesFormatting } from "./i18n-keys.mjs";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -58,6 +58,8 @@ for (const [name, dict] of dictionaries) {
       errors.push(`${name}: empty or non-string value for ${JSON.stringify(key)}`);
     } else if (placeholders(value) !== placeholders(key)) {
       errors.push(`${name}: placeholder mismatch for ${JSON.stringify(key)}`);
+    } else if (!preservesFormatting(key, value)) {
+      errors.push(`${name}: formatting tag mismatch for ${JSON.stringify(key)}`);
     }
   }
   console.log(`i18n: ${calls.size} literal keys checked against ${Object.keys(dict).length} ${name} entries`);

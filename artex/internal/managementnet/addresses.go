@@ -80,18 +80,34 @@ func IsLocalUseNAT64(addr netip.Addr) bool {
 // are addresses a guard would otherwise treat as ordinary or link-local, so a
 // transport that keeps its own copy drifts.
 var metadataAddrs = []netip.Addr{
-	netip.MustParseAddr("100.100.100.200"), // CGNAT metadata (Alibaba Cloud)
-	netip.MustParseAddr("168.63.129.16"),   // Azure WireServer
-	netip.MustParseAddr("169.254.169.254"), // IMDS on link-local
-	netip.MustParseAddr("fd00:ec2::254"),   // AWS IMDS over IPv6
-	netip.MustParseAddr("fd00:ec2::23"),    // ECS task metadata / EKS Pod Identity over IPv6
-	netip.MustParseAddr("fd20:ce::254"),    // GCP workload metadata server over IPv6
+	netip.MustParseAddr("100.100.100.200"),    // CGNAT metadata (Alibaba Cloud)
+	netip.MustParseAddr("168.63.129.16"),      // Azure WireServer
+	netip.MustParseAddr("169.254.169.254"),    // IMDS on link-local
+	netip.MustParseAddr("fd00:ec2::254"),      // AWS IMDS over IPv6
+	netip.MustParseAddr("fd00:ec2::23"),       // ECS task metadata / EKS Pod Identity over IPv6
+	netip.MustParseAddr("fd20:ce::254"),       // GCP workload metadata server over IPv6
+	netip.MustParseAddr("192.0.0.192"),        // Oracle Cloud Infrastructure Classic
+	netip.MustParseAddr("fd00:c1::a9fe:a9fe"), // Oracle Cloud Infrastructure over IPv6
+	netip.MustParseAddr("fd00:42::42"),        // Scaleway over IPv6
+	netip.MustParseAddr("fd00:a9fe:a9fe::1"),  // Akamai (Linode) over IPv6
+	netip.MustParseAddr("fd00:100::100:200"),  // reported for Alibaba Cloud over IPv6, on no vendor page we found
+}
+
+// metadataPrefixes are ranges that hold nothing but instance services.
+var metadataPrefixes = []netip.Prefix{
+	// AWS: IMDS (::254), the ECS task endpoint (::23), the VPC resolver (::253)
+	// and the time service (::123).
+	netip.MustParsePrefix("fd00:ec2::/32"),
 }
 
 // MetadataEndpoints returns an independent copy of the canonical list, for a
 // guard that has to enumerate it (a test that keeps two transports in parity,
 // for example).
 func MetadataEndpoints() []netip.Addr { return slices.Clone(metadataAddrs) }
+
+// MetadataPrefixes returns an independent copy of the metadata ranges, for a
+// guard that builds a network policy.
+func MetadataPrefixes() []netip.Prefix { return slices.Clone(metadataPrefixes) }
 
 // IsMetadata identifies a cloud metadata endpoint, including the standard
 // embedded forms of the IPv4 ones. An integration exception must not permit it,
@@ -104,5 +120,6 @@ func IsMetadata(addr netip.Addr) bool {
 	if v4, ok := TranslatedIPv4(addr); ok {
 		addr = v4
 	}
-	return slices.Contains(metadataAddrs, addr)
+	return slices.Contains(metadataAddrs, addr) ||
+		slices.ContainsFunc(metadataPrefixes, func(p netip.Prefix) bool { return p.Contains(addr) })
 }

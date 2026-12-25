@@ -134,9 +134,18 @@ func ResumeScanByID(id, actor string) (string, error) {
 }
 
 // waitToResume waits for a scan slot for a scan that goes on. Until then its
-// row keeps its status, so a restart meanwhile loses nothing. false: it was
-// stopped while it waited, and no slot is held.
+// row says paused, or queued if it was cut off: a restart meanwhile loses
+// nothing. false: it was stopped while it waited, and no slot is held.
 func waitToResume(ctx context.Context, scanID string) bool {
+	if rec, err := db.GetScan(scanID); err == nil && rec != nil && !strings.EqualFold(rec.Status, scanStatusPaused) {
+		if err := db.QueueScanResume(scanID); err != nil {
+			log.Printf("[runner] scan %s waits to go on, but its row still says %s: %v", scanID, rec.Status, err)
+		}
+		if spec, err := db.GetScanLaunchSpec(scanID); err == nil && spec == nil {
+			saveScanLaunch(rec) // deploy.sh only accepts a queued scan that can start again
+		}
+		log.Printf("[runner] scan %s (%s) goes on when one of the %d scan slots is free", scanID, rec.ScanType, scanSlots.Limit())
+	}
 	got := scanSlots.Acquire(ctx)
 	if got && ctx.Err() != nil {
 		scanSlots.Release() // stopped as the slot freed: give it back

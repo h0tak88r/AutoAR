@@ -254,12 +254,7 @@ func parseExecutedRawDesync(root *wireCoveragePart, rawResult string, out *WireC
 		return
 	}
 	d := root.DesyncProbe
-	dbase := resolveWireCoverageURL(root.URL, nil)
-	if d.Carrier != nil {
-		if u := resolveWireCoverageURL(d.Carrier.URL, dbase); u != nil {
-			dbase = u
-		}
-	}
+	dbase := rebaseWireCoverage(resolveWireCoverageURL(root.URL, nil), d.Carrier)
 	carrierAsset := wireURLAuthority(dbase)
 	if strings.TrimSpace(rr.Baseline.ExchangeID) != "" && d.Follower != nil {
 		parseWireCoverageLeaf(*d.Follower, dbase, 0, carrierAsset, "", out)
@@ -305,12 +300,7 @@ func parseExecutedRawWAF(root *wireCoveragePart, rawResult string, out *WireCall
 		return
 	}
 	w := root.WAFDifferential
-	base := resolveWireCoverageURL(root.URL, nil)
-	if w.BlockedProbe != nil {
-		if u := resolveWireCoverageURL(w.BlockedProbe.URL, base); u != nil {
-			base = u
-		}
-	}
+	base := rebaseWireCoverage(resolveWireCoverageURL(root.URL, nil), w.BlockedProbe)
 	asset := wireURLAuthority(base)
 	if strings.TrimSpace(rr.Baseline.ExchangeID) != "" && w.BenignBaseline != nil {
 		parseWireCoverageLeaf(*w.BenignBaseline, base, 0, asset, "", out)
@@ -318,6 +308,15 @@ func parseExecutedRawWAF(root *wireCoveragePart, rawResult string, out *WireCall
 	if strings.TrimSpace(rr.BlockedProbe.ExchangeID) != "" && w.BlockedProbe != nil {
 		parseWireCoverageLeaf(*w.BlockedProbe, base, 0, asset, "", out)
 	}
+}
+
+func rebaseWireCoverage(base *url.URL, part *wireCoveragePart) *url.URL {
+	if part != nil {
+		if u := resolveWireCoverageURL(part.URL, base); u != nil {
+			return u
+		}
+	}
+	return base
 }
 
 func resolveWireCoverageURL(raw string, base *url.URL) *url.URL {
@@ -424,11 +423,7 @@ func parseWireCoveragePart(in wireCoveragePart, base *url.URL, depth int, pinned
 		if dbase == nil {
 			dbase = base
 		}
-		if d.Carrier != nil {
-			if u := resolveWireCoverageURL(d.Carrier.URL, dbase); u != nil {
-				dbase = u
-			}
-		}
+		dbase = rebaseWireCoverage(dbase, d.Carrier)
 		carrierAsset := wireURLAuthority(dbase)
 		if carrierAsset == "" {
 			carrierAsset = pinnedAsset
@@ -448,11 +443,7 @@ func parseWireCoveragePart(in wireCoveragePart, base *url.URL, depth int, pinned
 		if wbase == nil {
 			wbase = base
 		}
-		if w.BlockedProbe != nil {
-			if u := resolveWireCoverageURL(w.BlockedProbe.URL, wbase); u != nil {
-				wbase = u
-			}
-		}
+		wbase = rebaseWireCoverage(wbase, w.BlockedProbe)
 		asset := wireURLAuthority(wbase)
 		if asset == "" {
 			asset = pinnedAsset
@@ -550,18 +541,7 @@ func wireURLAuthority(u *url.URL) string {
 	if host == "" {
 		return ""
 	}
-	port := strings.TrimSpace(u.Port())
-	if port == "" {
-		switch strings.ToLower(strings.TrimSpace(u.Scheme)) {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		default:
-			return ""
-		}
-	}
-	port = normalizeWirePort(port)
+	port := normalizeWirePort(urlPort(u))
 	if port == "" {
 		return ""
 	}

@@ -143,13 +143,13 @@ func (t *ToolSet) updateHypothesisNode(id int64, p hypothesisPayload, status str
 	return t.ts.UpdateNodePayload(id, raw)
 }
 
-func (t *ToolSet) checkClosedHypothesis(it intentItem) error {
+func (t *ToolSet) checkClosedHypothesis(it intentItem) (func(), error) {
 	if t.ts == nil {
-		return nil
+		return nil, nil
 	}
 	nodes, err := t.ts.FactsBySubtype(db.FactSubtypeHypothesis)
 	if err != nil || len(nodes) == 0 {
-		return nil
+		return nil, nil
 	}
 	hypID := pid(it.HypothesisID)
 	intentDir := normalizeDirection(it.Summary)
@@ -178,15 +178,17 @@ func (t *ToolSet) checkClosedHypothesis(it intentItem) error {
 		}
 	}
 	if matched == nil {
-		return nil
+		return nil, nil
 	}
 	if strings.TrimSpace(it.NewEvidence) == "" || strings.TrimSpace(it.ReopenReason) == "" {
-		return fmt.Errorf("hypothesis #%d is closed (%s): variants of a closed hypothesis are blocked unless both new_evidence and reopen_reason are provided", matched.ID, matchedPayload.CloseReason)
+		return nil, fmt.Errorf("hypothesis #%d is closed (%s): variants of a closed hypothesis are blocked unless both new_evidence and reopen_reason are provided", matched.ID, matchedPayload.CloseReason)
 	}
 	matchedPayload.NewEvidence = strings.TrimSpace(it.NewEvidence)
 	matchedPayload.ReopenReason = strings.TrimSpace(it.ReopenReason)
-	_ = t.updateHypothesisNode(matched.ID, matchedPayload, "open")
-	return nil
+	matchedID := matched.ID
+	return func() {
+		_ = t.updateHypothesisNode(matchedID, matchedPayload, "open")
+	}, nil
 }
 
 func (t *ToolSet) hypothesisOverview() (openList, closedList []map[string]any) {

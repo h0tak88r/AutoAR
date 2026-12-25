@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import { OwnProgramForm } from "@/components/own-program-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +26,7 @@ export function ProgramPicker({
   onChange: (program: HuntProgramRef | null) => void;
 }) {
   const [searching, setSearching] = React.useState(false);
+  const [adding, setAdding] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [results, setResults] = React.useState<Results>({ programs: [], error: "", loading: true });
   const inputID = React.useId();
@@ -56,9 +58,19 @@ export function ProgramPicker({
 
   const choose = (next: HuntProgramRef | null) => {
     onChange(next);
+    setAdding(false);
     setSearching(false);
     setQuery("");
   };
+
+  if (adding) {
+    return (
+      <div className="grid gap-2">
+        <Label>{t("Program")}</Label>
+        <OwnProgramForm name={query.trim()} onAdded={choose} onCancel={() => setAdding(false)} />
+      </div>
+    );
+  }
 
   if (program && !searching) {
     return (
@@ -90,8 +102,11 @@ export function ProgramPicker({
           <Button type="button" variant="outline" size="sm" onClick={() => setSearching(true)}>
             {t("Choose a program")}
           </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(true)}>
+            {t("Add a program")}
+          </Button>
           <span className="min-w-48 flex-1 text-muted-foreground text-xs">
-            {t("Its scope and rules are filled in for you. Without a program, write the scope yourself below.")}
+            {t("Its scope and rules are filled in for you. Add one that is not in the list, such as a private one.")}
           </span>
         </div>
       </div>
@@ -148,6 +163,11 @@ export function ProgramPicker({
               (results.error
                 ? t("Could not load the programs: {error}", { error: results.error })
                 : t("No matching program"))}
+            {!results.loading && !results.error && (
+              <Button type="button" variant="link" size="sm" className="h-auto p-0" onClick={() => setAdding(true)}>
+                {t("Add a program")}
+              </Button>
+            )}
           </div>
         )}
       </div>

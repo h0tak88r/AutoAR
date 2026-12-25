@@ -54,6 +54,10 @@ const (
 		WHEN f.status = 'dup' THEN 'duplicate'
 		WHEN COALESCE(w.ready, 0) = 1 AND (` + findingBugStatusExpr + `) = 'confirmed' THEN 'ready'
 		ELSE 'none' END`
+
+	// A scan's hit that is not confirmed or reported, and that no person has said anything about.
+	findingUnjudgedCond = `f.status = 'discovered' AND f.bug_status = '' AND f.report_ref = '' AND f.module <> 'hunt' AND f.scan_id <> ''
+		AND COALESCE(t.human_verdict, '') = '' AND (` + findingBugStatusExpr + `) <> 'confirmed'`
 )
 
 // What the page's words are in the old fields.
@@ -116,7 +120,9 @@ func setFindingState(id int64, bug, report *string, needsProof bool) error {
 		toReport = *report
 	}
 	newBug, newReport := toBug != cur.BugStatus, toReport != cur.ReportState
-	if !newBug && !newReport {
+	// A person who says what only a hunt or a review said so far has decided it.
+	decided := needsProof && bug != nil && toBug != "pending" && !cur.BugStatusSet
+	if !newBug && !newReport && !decided {
 		return nil
 	}
 	status, reported := cur.Status, strings.Contains(reportedStatuses, "'"+cur.Status+"'")

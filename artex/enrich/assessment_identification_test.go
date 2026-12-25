@@ -79,7 +79,7 @@ func TestAssessmentEnrichmentUserAgent(t *testing.T) {
 			if tc.outside {
 				target = outside
 			}
-			e.doHTTP(ctx, 1, target.URL+tc.path)
+			e.doHTTP(ctx, target.URL+tc.path)
 			select {
 			case got := <-received:
 				if want := (observation{tc.path, tc.want}); got != want {

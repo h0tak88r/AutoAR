@@ -56,6 +56,9 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	if status == 0 {
 		status = rawResponseStatus(w.ResponseHead)
 	}
+	if g := t.logins.Load(); g != nil {
+		g.observe(g.wireAttempt(w), status)
+	}
 	contentType := rawContentType(w.ResponseHead)
 	reqHead := string(w.RequestHead)
 	respHead := string(w.ResponseHead)
@@ -165,6 +168,7 @@ VALUES(?,?,?,?,?,?,?)`,
 	}
 	if storedTaskID != "" {
 		if rq, rs, ok := wireObserverViews(u, method, reqHead, reqView, respHead, status, respView); ok {
+			t.observeHints(id, storedTaskID, "", rq, rs)
 			t.observeForIntent(id, storedTaskID, w.IntentID, rq, rs, nil, w.DurationMS, causalGen)
 		}
 	}
@@ -219,22 +223,16 @@ func dechunkBodyPrefix(body []byte, limit int) []byte {
 		if err != nil || size == 0 {
 			break
 		}
-		remaining := len(body) - i
-		take := int64(size)
-		if take > int64(remaining) {
-			take = int64(remaining)
+		chunk := body[i:]
+		whole := size <= uint64(len(chunk))
+		if whole {
+			chunk = chunk[:size]
 		}
-		room := int64(limit - len(out))
-		if take > room {
-			take = room
-		}
-		if take > 0 {
-			out = append(out, body[i:i+int(take)]...)
-		}
-		if size > uint64(remaining) || len(out) >= limit {
+		out = append(out, chunk[:min(len(chunk), limit-len(out))]...)
+		if !whole || len(out) >= limit {
 			break
 		}
-		i += int(size)
+		i += len(chunk)
 		if i < len(body) && body[i] == '\r' {
 			i++
 			if i < len(body) && body[i] == '\n' {

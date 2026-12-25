@@ -138,20 +138,24 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
 				}
+				browserTaskID := strings.TrimSpace(agent.TrafficTaskIDFrom(ctx))
+				if browserTaskID == "" && browserRunInfo.TaskID != 0 {
+					browserTaskID = strconv.FormatInt(browserRunInfo.TaskID, 10)
+				}
 				if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) &&
-					taskBrowserProxy != nil && browserRunInfo.TaskID != 0 {
+					taskBrowserProxy != nil && browserTaskID != "" {
 					// The default private headless Playwright MCP gets a per-task
 					// loopback proxy: task-scoped HMAC credentials, policy dial and
 					// Chromium background filtering, with no unscoped capture route.
-					bp, perr := taskBrowserProxy(strconv.FormatInt(browserRunInfo.TaskID, 10))
+					bp, perr := taskBrowserProxy(browserTaskID)
 					if perr != nil {
-						log.Printf("[browser] task-scoped browser proxy unavailable for task %d: %v", browserRunInfo.TaskID, perr)
+						log.Printf("[browser] task-scoped browser proxy unavailable for task %s: %v", browserTaskID, perr)
 						continue
 					}
 					if bp != nil {
 						dial = browserMCPRowWithProxy(m, bp.AuthURL())
 						if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
-							log.Printf("[browser] Playwright capture CA pin unavailable for task %d: %v", browserRunInfo.TaskID, caErr)
+							log.Printf("[browser] Playwright capture CA pin unavailable for task %s: %v", browserTaskID, caErr)
 						} else {
 							dial = withCA
 							if cleanupCA != nil {
@@ -268,7 +272,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// tools flagged deferred contribute their names to the deferred wiring so
 		// their schema is withheld (SearchExtraTools/ExecuteExtraTool), same as MCP.
 		if hostTools != nil {
-			ht, deferredBinds := hostTools(ctx)
+			ht, deferredBinds := hostTools(withAgentKey(ctx, a.Key))
 			extra = append(extra, ht...)
 			noSandbox := agent.SandboxContextMissing(ctx)
 			for name, boundAgents := range deferredBinds {
@@ -400,13 +404,17 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			if tools == nil {
 				return []actool.CoreTool{}
 			}
+			// Keep worker Grep unavailable until its catalog binding can be verified.
+			if agentKey == "worker" {
+				tools = slices.DeleteFunc(slices.Clone(tools), func(t actool.CoreTool) bool { return t.Name() == "Grep" })
+			}
 			if !agent.SandboxContextMissing(ctx) {
-				return tools
+				return withoutCatalogControlledExternalTools(tools)
 			}
 			out := make([]actool.CoreTool, 0, len(tools))
 			for _, t := range tools {
 				switch t.Name() {
-				case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close":
+				case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close", "cve_lookup":
 					continue
 				}
 				out = append(out, t)
@@ -432,6 +440,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			t = diagnoseBashTool(t)
 			row, known := byKey[t.Name()]
 			if !known { // MCP/skill/host tool: no row → untouched
+				if t.Name() == "cve_lookup" {
+					continue // external CVE lookups require a readable, seeded binding row
+				}
 				out = append(out, t)
 				continue
 			}
@@ -521,6 +532,21 @@ func contains(ss []string, v string) bool {
 	return slices.Contains(ss, v)
 }
 
+// withoutCatalogControlledExternalTools fails closed for built-ins that cause
+// an outbound request when the tool catalog cannot be read. Most code defaults
+// remain available during a catalog outage; an unverified cve_lookup binding
+// must not make the selected identifier leave ARTEX.
+func withoutCatalogControlledExternalTools(tools []actool.CoreTool) []actool.CoreTool {
+	out := make([]actool.CoreTool, 0, len(tools))
+	for _, tool := range tools {
+		if tool.Name() == "cve_lookup" {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
 // buildDomainReg builds a name→CoreTool registry from a server-level ToolSet
 // (real AssetStore, nil ExplorationStore, taskID=0). Used by ToolResolve to inject
 // domain tools into agents (Auto, custom) that don't own a per-task ToolSet.
@@ -537,8 +563,18 @@ func buildDomainReg(as *db.AssetStore) map[string]actool.CoreTool {
 	}
 	serverTS := agent.NewToolSet(nil, "")
 	serverTS.SetAssetStore(as, as.Companies())
+	return domainRegistryFromTools(serverTS.AllDomainTools())
+}
+
+func domainRegistryFromTools(tools []actool.CoreTool) map[string]actool.CoreTool {
 	reg := make(map[string]actool.CoreTool)
-	for _, t := range serverTS.AllDomainTools() {
+	for _, t := range tools {
+		// cve_lookup requires the per-run task proxy and egress policy wired by
+		// Planner and Worker. A task-less server registry cannot safely provide
+		// those settings to custom agents, so keep it out of this injection path.
+		if t.Name() == "cve_lookup" {
+			continue
+		}
 		reg[t.Name()] = t
 	}
 	return reg

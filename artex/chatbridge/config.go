@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Autumn-27/artex/notify"
 )
@@ -57,7 +58,10 @@ func PrepareConfigUpdate(kind string, stored, incoming map[string]any) (map[stri
 		if !present {
 			continue
 		}
-		if fmt.Sprint(in) != fmt.Sprint(stored[k]) && !(in == "" && stored[k] == nil) {
+		if isBlankConfigValue(in) && isBlankConfigValue(stored[k]) {
+			continue
+		}
+		if fmt.Sprint(in) != fmt.Sprint(stored[k]) {
 			changed = true
 		}
 	}
@@ -70,4 +74,12 @@ func PrepareConfigUpdate(kind string, stored, incoming map[string]any) (map[stri
 		}
 	}
 	return notify.MergeConfig(stored, incoming), nil
+}
+
+func isBlankConfigValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	s, ok := v.(string)
+	return ok && strings.TrimSpace(s) == ""
 }

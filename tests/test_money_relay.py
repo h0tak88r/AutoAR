@@ -179,24 +179,25 @@ class FakeHTTP:
 class BalanceTests(unittest.TestCase):
     NOW = 1705968000000
 
-    def test_binance_balance_uses_signed_post_and_usdt_pricing(self):
-        assets = [
-            {"asset": "USDT", "free": "2", "locked": "1", "freeze": "0", "withdrawing": "0"},
-            {"asset": "BTC", "free": "0.5", "locked": "0", "freeze": "0", "withdrawing": "0"},
+    def test_binance_balance_adds_up_all_wallets(self):
+        wallets = [
+            {"activate": True, "balance": "0.0001", "walletName": "Spot"},
+            {"activate": True, "balance": "0", "walletName": "Funding"},
+            {"activate": True, "balance": "0.5", "walletName": "Earn"},
         ]
-        http = FakeHTTP([assets, {"price": "40000"}])
+        http = FakeHTTP([wallets, {"price": "40000"}])
         client = relay.BinanceClient("key", "secret", base="https://exchange.invalid",
                                      opener=http, clock_ms=lambda: self.NOW)
         account = client.account(self.NOW)
-        self.assertEqual(account["balance"], 20003)
+        self.assertEqual(account["balance"], 20004)
         self.assertEqual(account["currency"], "USDT")
-        self.assertEqual(account["notes"], "2 assets synced")
+        self.assertEqual(account["notes"], "Spot: $4.00, Earn: $20000.00")
         self.assertEqual(account["last_sync"], "2024-01-23T00:00:00Z")
-        post = http.requests[0]
-        self.assertEqual(post.get_method(), "POST")
-        body = parse_qs(post.data.decode())
+        get = http.requests[0]
+        self.assertEqual(get.get_method(), "GET")
+        self.assertEqual(urlparse(get.full_url).path, "/sapi/v1/asset/wallet/balance")
         expected = relay.binance_sign("timestamp=%d&recvWindow=5000" % self.NOW, "secret")
-        self.assertEqual(body["signature"], [expected])
+        self.assertEqual(parse_qs(urlparse(get.full_url).query)["signature"], [expected])
         self.assertEqual(parse_qs(urlparse(http.requests[1].full_url).query)["symbol"], ["BTCUSDT"])
 
     def test_bybit_balance_aggregates_unified_and_priced_fund_coins(self):

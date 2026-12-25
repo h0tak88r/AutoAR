@@ -39,32 +39,59 @@ func TestHuntEngineFindingLinks(t *testing.T) {
 	}
 }
 
+// The hunt of a link is noted without touching what else is written into it, and a later
+// save that does not know the hunt keeps it.
+func TestHuntEngineFindingTask(t *testing.T) {
+	testDB(t)
+	m := HuntEngineFinding{EngineID: 7, EngineCreated: "then", FindingID: 3, State: "a", Fields: "f"}
+	for _, step := range []struct {
+		do   func() error
+		want HuntEngineFinding
+	}{
+		{func() error { return SaveHuntEngineFinding(m) }, HuntEngineFinding{Fields: "f"}},
+		{func() error { return SetHuntEngineFindingTask(7, "then", 12) }, HuntEngineFinding{Fields: "f", TaskID: 12}},
+		{func() error { m.Fields = "newer"; return SaveHuntEngineFinding(m) }, HuntEngineFinding{Fields: "newer", TaskID: 12}},
+	} {
+		if err := step.do(); err != nil {
+			t.Fatal(err)
+		}
+		of, ok, err := HuntEngineFindingOf(3)
+		all, err2 := HuntEngineFindings()
+		if one := all[HuntEngineFindingKey(7, "then")]; err != nil || err2 != nil || !ok || of != one || of.Fields != step.want.Fields || of.TaskID != step.want.TaskID {
+			t.Fatalf("link = %+v and %+v, want %+v (%v %v)", of, one, step.want, err, err2)
+		}
+	}
+}
+
 func TestHuntEngineTasks(t *testing.T) {
 	testDB(t)
-	// A table from before AutoAR kept the targets, with a hunt in it.
+	// A table from before AutoAR kept the targets and whether a hunt is blind, with a hunt in it.
 	c, err := huntEngineDB()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`ALTER TABLE hunt_engine_tasks DROP COLUMN targets`, `INSERT INTO hunt_engine_tasks (task_id, handle) VALUES (5, 'before')`} {
+	for _, q := range []string{`ALTER TABLE hunt_engine_tasks DROP COLUMN targets, DROP COLUMN records`, `INSERT INTO hunt_engine_tasks (task_id, handle) VALUES (5, 'before')`} {
 		if err := c.exec(q); err != nil {
 			t.Fatal(err)
 		}
 	}
 	huntEngineReady.on = nil
-	if got, ok, err := GetHuntEngineTask(5); err != nil || !ok || got.Handle != "before" || got.Targets != nil {
+	if got, ok, err := GetHuntEngineTask(5); err != nil || !ok || got.Handle != "before" || got.Targets != nil || got.Records {
 		t.Fatalf("a hunt from before = %+v %v %v", got, ok, err)
 	}
 	if _, ok, err := GetHuntEngineTask(1); ok || err != nil {
 		t.Fatalf("unknown task: %v %v", ok, err)
 	}
-	_ = SaveHuntEngineTask(HuntEngineTask{TaskID: 1, Platform: "h1", Handle: "old"})
+	_ = SaveHuntEngineTask(HuntEngineTask{TaskID: 1, Platform: "h1", Handle: "old", Records: true})
+	if got, _, _ := GetHuntEngineTask(1); !got.Records {
+		t.Fatalf("task = %+v", got)
+	}
 	targets := []string{"*.acme.example", `odd "one", with a comma`}
 	if err := SaveHuntEngineTask(HuntEngineTask{TaskID: 1, Platform: "bc", Handle: "acme", StartedBy: "alice", Targets: targets}); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := GetHuntEngineTask(1)
-	if err != nil || !ok || got.Platform != "bc" || got.Handle != "acme" || got.StartedBy != "alice" || !slices.Equal(got.Targets, targets) {
+	if err != nil || !ok || got.Platform != "bc" || got.Handle != "acme" || got.StartedBy != "alice" || !slices.Equal(got.Targets, targets) || got.Records {
 		t.Fatalf("task = %+v %v %v", got, ok, err)
 	}
 }

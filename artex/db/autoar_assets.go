@@ -130,15 +130,10 @@ func (s *AssetStore) AddKnownHosts(taskID int64, hosts []KnownHost) (KnownHostsR
 	if len(hosts) > KnownHostsMax {
 		return out, ErrTooManyKnownHosts
 	}
-	block, err := s.ListAssetInterceptRules()
+	block, allow, err := s.HuntRules(taskID)
 	if err != nil {
 		return out, err
 	}
-	own, allow, err := s.TaskInterceptRulesSplit(taskID)
-	if err != nil {
-		return out, err
-	}
-	block = append(block, own...)
 	var rows []knownRow
 	taken := map[string]bool{}
 	for _, h := range hosts {

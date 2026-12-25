@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
 	"regexp"
 	"slices"
@@ -145,9 +146,37 @@ WHERE `+sameCell+` AND g.state='waived' AND m.state IN ('untested','running')`, 
 	if !deleteLegacyUntested {
 		return nil
 	}
-	_, err := s.db.Exec(`DELETE FROM coverage_frontier g USING coverage_frontier m
-WHERE `+sameCell+` AND g.state='untested'`, taskID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	// The older cell takes the method and keeps its id: replaced by a newer one it
+	// would leave its coverage epoch (coverage_epochs.go) untested.
+	successors, err := queryList(tx, func(rows *sql.Rows) (c struct {
+		old, asset int64
+		vector     string
+	}, err error) {
+		err = rows.Scan(&c.old, &c.vector, &c.asset)
+		return c, err
+	}, `DELETE FROM coverage_frontier d USING (
+  SELECT DISTINCT ON (g.id) g.id AS old, m.id AS new
+  FROM coverage_frontier g JOIN coverage_frontier m ON `+sameCell+`
+  WHERE g.state='untested' AND m.state='untested' AND m.id>g.id ORDER BY g.id, m.id) s
+WHERE d.id=s.new RETURNING s.old, d.vector, COALESCE(d.asset_id,0)`, taskID)
+	if err != nil {
+		return err
+	}
+	for _, c := range successors {
+		if _, err := tx.Exec(`UPDATE coverage_frontier SET vector=$2, asset_id=NULLIF($3,0), updated_at=now() WHERE id=$1`, c.old, c.vector, c.asset); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM coverage_frontier g USING coverage_frontier m
+WHERE `+sameCell+` AND g.state='untested'`, taskID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 const methodVectorsSQL = `SELECT DISTINCT vector FROM coverage_frontier

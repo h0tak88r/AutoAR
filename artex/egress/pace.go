@@ -80,6 +80,11 @@ func ParseOwner(owner string) (taskID string, conversationID int64) {
 		return "", conversationID
 	}
 	taskID, _, _ = strings.Cut(strings.TrimPrefix(owner, "task-"), ".")
+	// The signed mark of a retest names its chat, which leads to the hunt of the finding.
+	if raw, ok := strings.CutPrefix(taskID, "retest-"); ok {
+		conversationID, _ = strconv.ParseInt(raw, 10, 64)
+		return "", conversationID
+	}
 	return taskID, 0
 }
 

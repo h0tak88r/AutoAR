@@ -3,7 +3,7 @@
 
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
-export type TaskMode = "goal" | "coverage";
+export type TaskMode = "goal" | "coverage" | "ctf";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
@@ -44,7 +44,7 @@ export interface Task {
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset coverage feature switch (fixed at creation, on by default); false = do not compute/show coverage
-  task_mode?: TaskMode | string; // "goal" (default) or "coverage" (Active-SLAM frontier mode)
+  task_mode?: TaskMode | string; // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab)
   coverage_profile?: string; // built-in coverage profile name when in coverage mode
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
@@ -601,6 +601,7 @@ export interface Finding {
   id: string;
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
+  cwe?: string; // canonical CWE ID when vulnclass matches the embedded CWE catalog
   name?: string; // vulnerability name; display falls back to vulnclass when empty
   severity: Severity;
   status: FindingStatus;
@@ -1205,7 +1206,52 @@ export interface Settings {
   notify_assets_max_shown?: number; // asset names listed per finding, 0-50, default 3
   // Target noise profile; the stored setting wins over ARTEX_NOISE_PROFILE. Applies to the next request.
   noise_profile?: NoiseProfileName;
+  // Read only: the proxy pool entry the global proxy was activated from ({id, label}, never its address);
+  // null when the global proxy was set by hand or is empty. Saving global_proxy here deactivates the pool.
+  global_proxy_pool_entry?: { id: number; label: string } | null;
+  // Echo URL for the proxy pool health check (http/https). Masked when set, since a path or query can hold
+  // a token; sending the mask back keeps it, "" clears it (the check then tests reachability only).
+  proxy_check_url?: string;
+  proxy_check_url_set?: boolean;
 }
+
+// How a change of the global proxy was applied (proxy pool activation, or a new address on the active entry).
+// saved is always true in a 200 answer; the other steps are best effort.
+export type ProxyApplyStep = "ok" | "failed" | "skipped";
+export type ProxyPoolApplied = {
+  saved: boolean;
+  recorder: ProxyApplyStep; // the recording proxy's upstream
+  browser_sync: ProxyApplyStep; // the browser MCP's --proxy-server; a running browser takes it on restart
+  agents: ProxyApplyStep; // agent rebuild, for capture-off Bash and WebFetch
+};
+
+// Result of POST /api/proxy-pool/{id}/check. error and note are fixed server text.
+export type ProxyCheckResult = {
+  ok: boolean;
+  mode: "echo" | "reachability";
+  handshake?: "tcp" | "tls" | "socks5" | "socks5_auth"; // reachability only
+  latency_ms: number;
+  egress_ip?: string; // echo only
+  error?: string;
+  note?: string;
+};
+
+// A proxy pool entry (#545). The address is never returned: address is the mask when one is stored.
+export type ProxyPoolEntry = {
+  id: number;
+  label: string;
+  address: string;
+  address_set: boolean;
+  enabled: boolean;
+  active: boolean;
+  egress_ip: string | null; // null: never learned (no echo URL, or never checked)
+  last_check_at: string | null;
+  last_check_ok: boolean | null;
+  created_at: string;
+  updated_at: string;
+  applied?: ProxyPoolApplied;
+  check?: ProxyCheckResult;
+};
 
 export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";
 
@@ -2156,6 +2202,16 @@ export interface HuntProgram {
 }
 
 export type HuntProgramRef = Pick<HuntProgram, "platform" | "handle" | "name">;
+
+// A program that somebody writes down in New hunt; the lists have one asset per line.
+export interface OwnProgram {
+  name: string;
+  platform: string;
+  url: string;
+  in_scope: string;
+  out_of_scope: string;
+  rules: string;
+}
 
 export interface HuntProgramDetail {
   platform: string;

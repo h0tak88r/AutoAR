@@ -110,6 +110,31 @@ func TestFindingPowerOf(t *testing.T) {
 		{"other", "Reflected header", ""},
 		{"rate_limit", "Template injection was tried too", ""},
 		{"info", "JWT seen in the response", disclosureClass},
+		{"server_side_xss", "", headlessRenderClass},
+		{"server_side_cross_site_scripting", "", headlessRenderClass},
+		{"pdf_injection", "", headlessRenderClass},
+		{"xss", "Server-side XSS in headless Chromium PDF export", headlessRenderClass},
+		{"xss", "Server-side cross-site scripting in the PDF export", headlessRenderClass},
+		{"xss", "Stored XSS confirmed in headless Chromium", headlessRenderClass},
+		{"xss", "Stored XSS verified in server-side headless Chromium PDF export", headlessRenderClass},
+		{"xss", "Stored XSS in wkhtmltopdf PDF generator", headlessRenderClass},
+		{"html_injection", "HTML injection rendered by WeasyPrint PDF export", headlessRenderClass},
+		{"html_injection", "HTML injection verified in server-side WeasyPrint PDF export", headlessRenderClass},
+		{"other", "HTML injection in Puppeteer screenshot service", headlessRenderClass},
+		{"xss", "Stored XSS in profile bio", "xss"},
+		{"xss", "Stored XSS in profile bio; headless Chromium PDF export is not vulnerable", "xss"},
+		{"xss", "Stored XSS in profile does not reach headless Chromium PDF renderer", "xss"},
+		{"xss", "Stored XSS could reach headless Chromium", "xss"},
+		{"xss", "Stored XSS in profile confirmed; Cannot confirm XSS in headless Chromium", "xss"},
+		{"xss", "Failed to reproduce XSS in headless Chromium", "xss"},
+		{"xss", "Stored XSS in profile confirmed; Puppeteer renders HTML invoices", "xss"},
+		{"xss", "Stored XSS reproduced in Playwright", "xss"},
+		{"xss", "Stored XSS verified in Chromium", "xss"},
+		{"xss", "Stored XSS in invoice view (also exported via Puppeteer)", "xss"},
+		{"xss", "Stored XSS in comment with a PDF download link", "xss"},
+		{"html_injection", "HTML injection in profile bio", ""},
+		{"server_side_html_injection", "", headlessRenderClass},
+		{"ssrf", "SSRF via headless Chromium PDF renderer", "ssrf"},
 	} {
 		got := ""
 		if p := findingPowerOf(tc.vc, tc.summary); p != nil {
@@ -454,5 +479,56 @@ func TestSteerWorkAttachesTheChain(t *testing.T) {
 	}
 	if err := guardTaskStore(t).AddSteeredChain(intent, historyChainID); err == nil {
 		t.Error("an intent of another task was given a chain")
+	}
+}
+
+func TestHeadlessRendererChainAndCapabilityProjection(t *testing.T) {
+	// Include an auth/admin surface fact so xss_to_privileged_action would fire
+	// whenever a finding is recorded under the client-side xss class.
+	adminFact := makeTestNode(t, 5, db.KindFact, "confirmed", map[string]any{
+		"summary": "Admin panel at https://" + chainHost + "/admin/settings",
+		"outcome": "verified",
+	})
+
+	// A server-side XSS in a PDF/headless renderer unlocks headless_renderer_to_read_file
+	// instead of client-side xss_to_privileged_action, and projects read_file/request_internal
+	// into capability paths when a downstream requirement exists.
+	fd := classFinding(t, 10, "server_side_xss", "Server-side XSS in headless Chromium PDF export on")
+	chains := perceiveUnlockedChains([]*db.Node{adminFact}, []*db.Node{fd}, nil, nil, chainHistory{})
+	wantID := "headless_renderer_to_read_file@" + chainHost
+	hr := chainOf(chains, wantID)
+	if hr == nil {
+		t.Fatalf("expected %s, got %v", wantID, chainIDs(chains))
+	}
+	if !strings.Contains(hr.NextAction, "file:///proc/self/cmdline") || !strings.Contains(hr.NextAction, "read_file or request_internal") {
+		t.Fatalf("unexpected next action: %q", hr.NextAction)
+	}
+	if chainOf(chains, "xss_to_privileged_action@"+chainHost) != nil {
+		t.Fatalf("server-side headless renderer finding must not emit client-side xss_to_privileged_action: %v", chainIDs(chains))
+	}
+
+	// Plain client-side XSS still emits xss_to_privileged_action and not headless_renderer.
+	clientXSS := classFinding(t, 11, "xss", "Stored XSS in profile bio on")
+	clientChains := perceiveUnlockedChains([]*db.Node{adminFact}, []*db.Node{clientXSS}, nil, nil, chainHistory{})
+	if chainOf(clientChains, "xss_to_privileged_action@"+chainHost) == nil {
+		t.Fatalf("client-side XSS must keep xss_to_privileged_action, got %v", chainIDs(clientChains))
+	}
+	if chainOf(clientChains, wantID) != nil {
+		t.Fatalf("client-side XSS must not emit %s: %v", wantID, chainIDs(clientChains))
+	}
+
+	// With a downstream capability requirement on read_file/request_internal (e.g. act_as_admin),
+	// headless_renderer projects read_file/request_internal onto a capability_path.
+	req := grantOf(t, 20, "required", "act_as_admin", chainHost)
+	pathChains := perceiveUnlockedChains([]*db.Node{adminFact, req}, []*db.Node{fd}, nil, nil, chainHistory{})
+	hasProjectedPath := false
+	for _, c := range pathChains {
+		if strings.HasPrefix(c.ID, "capability_path#20:") && strings.Contains(c.NextAction, "headless_renderer") {
+			hasProjectedPath = true
+			break
+		}
+	}
+	if !hasProjectedPath {
+		t.Fatalf("expected projected capability_path from headless_renderer toward act_as_admin, got %v", chainIDs(pathChains))
 	}
 }

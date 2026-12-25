@@ -162,6 +162,15 @@ function SidebarProvider({
   )
 }
 
+function focusSidebarTrigger(from: Element) {
+  const wrapper = from.closest('[data-slot="sidebar-wrapper"]')
+  if (!wrapper) return
+  // Full-bleed pages can render their own toggle only after they finish loading.
+  const target = wrapper.querySelector<HTMLButtonElement>('[data-slot="sidebar-trigger"]:not(:disabled)')
+    ?? wrapper.querySelector<HTMLElement>('[data-slot="sidebar-inset"]')
+  target?.focus({ preventScroll: true })
+}
+
 function Sidebar({
   side = "left",
   variant = "sidebar",
@@ -176,6 +185,14 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const inner = React.useRef<HTMLDivElement>(null)
+  const hidden = !isMobile && state === "collapsed" && collapsible === "offcanvas"
+
+  React.useLayoutEffect(() => {
+    if (hidden && inner.current?.contains(document.activeElement)) {
+      focusSidebarTrigger(inner.current)
+    }
+  }, [hidden])
 
   if (collapsible === "none") {
     return (
@@ -218,6 +235,10 @@ function Sidebar({
     )
   }
 
+  // The rail stays on the screen edge so it can reopen the hidden navigation.
+  const items = React.Children.toArray(children)
+  const isRail = (child: React.ReactNode) => React.isValidElement(child) && child.type === SidebarRail
+
   return (
     <div
       className="group peer hidden text-sidebar-foreground md:block"
@@ -253,12 +274,15 @@ function Sidebar({
         {...props}
       >
         <div
+          ref={inner}
+          inert={hidden}
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
           className="flex size-full flex-col bg-sidebar group-data-[variant=floating]:rounded-lg group-data-[variant=floating]:shadow-sm group-data-[variant=floating]:ring-1 group-data-[variant=floating]:ring-sidebar-border"
         >
-          {children}
+          {items.filter((child) => !isRail(child))}
         </div>
+        {items.filter(isRail)}
       </div>
     </div>
   )
@@ -320,6 +344,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"main">) {
   return (
     <main
       data-slot="sidebar-inset"
+      tabIndex={-1}
       className={cn(
         "relative flex w-full flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[state=collapsed]:ms-2",
         className
@@ -690,6 +715,7 @@ function SidebarMenuSubButton({
 }
 
 export {
+  focusSidebarTrigger,
   Sidebar,
   SidebarContent,
   SidebarFooter,

@@ -51,7 +51,7 @@ func TestRunDirLayout(t *testing.T) {
 
 func TestIsRunDirName(t *testing.T) {
 	for name, want := range map[string]bool{
-		"main": true, "i1": true, "i120": true,
+		"main": true, "shared": true, "i1": true, "i120": true,
 		"": false, "i": false, "i1a": false, "i-1": false, "I1": false, "uploads": false, "cmd-output": false, "main2": false,
 	} {
 		if got := IsRunDirName(name); got != want {

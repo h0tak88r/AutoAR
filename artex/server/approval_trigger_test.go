@@ -17,7 +17,7 @@ func TestDrainTriggersKeepsApproval(t *testing.T) {
 	if !task.hasPendingApproval() {
 		t.Fatal("the queued approval is not seen, so it would not pass the planner's wait")
 	}
-	if task.drainTriggersIfNoOOB() {
+	if task.drainTriggersIfNoOOB(1) {
 		t.Fatal("a quiet round drained a queued approval")
 	}
 	got := task.drainTriggers()

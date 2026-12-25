@@ -10,7 +10,7 @@ const sidebarMatch = html.match(/<nav class="sidebar-nav"[^>]*>([\s\S]*?)<\/nav>
 assert.ok(sidebarMatch, 'sidebar navigation exists');
 const sidebar = sidebarMatch[1];
 
-const PAGE = ['overview', 'scans', 'findings', 'ai-agent', 'hunt-section', 'monitor', 'assets', 'cve-radar', 'blind-xss', 'mobile', 'securitylab', 'money', 'tasks', 'settings'].map((id) => `nav-${id}`);
+const PAGE = ['overview', 'scans', 'findings', 'ai-agent', 'hunt-section', 'test-accounts', 'monitor', 'assets', 'cve-radar', 'blind-xss', 'mobile', 'securitylab', 'money', 'tasks', 'settings'].map((id) => `nav-${id}`);
 
 // menu runs the script on a stand-in of the list: entries 30 high, one below the other.
 function menu(saved = {}) {
@@ -126,7 +126,7 @@ test('the order of the groups and the pins of 7.4 become one order', () => {
     },
     'autoar.sidebar.pins': ['nav-money', 'nav-programs', 'nav-targets', 'nav-r2'],
   });
-  assert.deepEqual(m.order(), ['nav-money', 'nav-assets', 'nav-findings', 'nav-overview', 'nav-scans', 'nav-ai-agent', 'nav-hunt-section', 'nav-monitor',
+  assert.deepEqual(m.order(), ['nav-money', 'nav-assets', 'nav-findings', 'nav-overview', 'nav-scans', 'nav-ai-agent', 'nav-hunt-section', 'nav-test-accounts', 'nav-monitor',
     'nav-cve-radar', 'nav-blind-xss', 'nav-securitylab', 'nav-mobile', 'nav-tasks', 'nav-settings']);
   assert.deepEqual(m.saved(), m.order(), 'the pins count once');
   m.drag('nav-money', 'nav-tasks', 'lower');
@@ -136,8 +136,8 @@ test('the order of the groups and the pins of 7.4 become one order', () => {
 test('the bar above a page names it as the menu does', () => {
   const window = {};
   vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/navigation-ui.js'), 'utf8'), { window });
-  const items = Array.from(sidebar.matchAll(/<div class="nav-(?:item|subitem)[^"]*" id="nav-(?!group-)([^"]+)" data-label="([^"]+)"/g));
-  assert.equal(items.length, PAGE.length, 'every entry but Hunt, and Test accounts below it');
+  const items = Array.from(sidebar.matchAll(/<div class="nav-item[^"]*" id="nav-(?!group-)([^"]+)" data-label="([^"]+)"/g));
+  assert.equal(items.length, PAGE.length - 1, 'every entry but Hunt');
   for (const [, view, label] of items) assert.equal(window.NavigationUIPage.viewTitle(view), label);
 });
 
@@ -164,7 +164,7 @@ test('a group stays as a person left it, and starts as the page has it', () => {
   const src = fs.readFileSync(path.join(root, 'internal/api/ui/pages/shell-wiring.js'), 'utf8');
   const start = (saved) => {
     const heads = {};
-    for (const [, on, id, aria] of sidebar.matchAll(/<div class="(?:nav-item )?nav-group-head(?: nav-subhead)?( expanded)?" id="([^"]+)"[^>]*aria-expanded="([^"]+)"/g)) {
+    for (const [, on, id, aria] of sidebar.matchAll(/<div class="(?:nav-item )?nav-group-head( expanded)?" id="([^"]+)"[^>]*aria-expanded="([^"]+)"/g)) {
       const classes = new Set(on ? ['expanded'] : []);
       assert.equal(aria, on ? 'true' : 'false', id);
       heads[id] = {
@@ -185,13 +185,14 @@ test('a group stays as a person left it, and starts as the page has it', () => {
     return { store, heads, open: () => Object.values(heads).filter((h) => h.classList.contains('expanded')).map((h) => h.id) };
   };
   const first = start({});
-  assert.equal(Object.keys(first.heads).length, 1 + 6, 'Hunt with its six groups');
-  assert.deepEqual(first.open(), ['hunt-group-overview', 'hunt-group-engagements']);
-  first.heads['hunt-group-overview'].listeners.click();
-  const evidence = first.heads['hunt-group-evidence'];
-  evidence.listeners.keydown({ key: 'Enter', preventDefault() {} });
-  assert.deepEqual([evidence.attrs.role, evidence.attrs.tabindex, evidence.attrs['aria-expanded']], ['button', '0', 'true']);
-  assert.deepEqual(start(first.store).open(), ['hunt-group-engagements', 'hunt-group-evidence']);
+  const id = 'nav-group-hunt';
+  assert.deepEqual([Object.keys(first.heads), first.open()], [[id], []]);
+  first.heads[id].listeners.keydown({ key: 'Enter', preventDefault() {} });
+  assert.deepEqual([first.heads[id].attrs.role, first.heads[id].attrs.tabindex, first.heads[id].attrs['aria-expanded']], ['button', '0', 'true']);
+  const second = start(first.store);
+  assert.deepEqual(second.open(), [id]);
+  second.heads[id].listeners.click();
+  assert.deepEqual(start(second.store).open(), []);
 });
 
 test('the search finds the pages of Hunt that the person may open, and opens the finding itself', async () => {
@@ -208,7 +209,7 @@ test('the search finds the pages of Hunt that the person may open, and opens the
     FindingsPage: { openDetail: (id) => opened.push(`finding ${id}`) },
     AssetsPage: { open: (link) => opened.push(link) },
     HuntEnginePage: { open: (p) => opened.push(p), pages: () => [
-      { url: '/hunts/system/intercept/rules/', title: 'Interception Rules', group: 'Guardrails' },
+      { url: '/hunts/system/intercept/rules/', title: 'Interception Rules', group: 'Approvals' },
       { url: '/hunts/function/traffic/', title: 'Traffic', group: 'Evidence' }] },
   };
   const overlay = { classList: { add() {}, remove() {}, contains: () => true }, addEventListener() {}, querySelector: (sel) => (sel === '.gs-input' ? input : list) };
@@ -230,7 +231,7 @@ test('the search finds the pages of Hunt that the person may open, and opens the
   assert.deepEqual(await find('EVIDENCE'), ['/hunts/function/traffic/', '/findings/7', '/assets?tab=subdomains&q=x', '/ui/programs?program=acme']);
   window.apiFetch = async () => { throw new Error('offline'); };
   assert.deepEqual(await find('traffic'), ['/hunts/function/traffic/']);
-  for (const q of ['accounts', 'test accounts', 'engagements', 'hunt']) assert.equal((await find(q)).at(-1), '/ui/test-accounts', `${q}: the entry of the Hunt menu that is AutoAR's own`);
+  for (const q of ['accounts', 'test accounts', 'logins']) assert.equal((await find(q)).at(-1), '/ui/test-accounts', q);
   opened.length = 0;
   list.links.at(-1).click();
   assert.deepEqual(opened, ['test-accounts']);
@@ -246,6 +247,6 @@ test('the server load is one line in the footer, not a block of the sidebar', ()
 
 test('a low window shows the whole menu: closer entries, and the narrow strip scrolls', () => {
   const css = fs.readFileSync(path.join(root, 'internal/api/ui/styles.css'), 'utf8');
-  assert.match(css, /max-height: 780px\) \{[\s\S]*?#nav-list > \.nav-item[^}]*padding-block/);
+  assert.match(css, /max-height: 830px\) \{[\s\S]*?#nav-list > \.nav-item[^}]*padding-block/);
   assert.match(css, /\.sidebar\.collapsed \.sidebar-nav \{\s*overflow: hidden auto;/);
 });

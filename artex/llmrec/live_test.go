@@ -13,15 +13,15 @@ import (
 	"github.com/Autumn-27/norma/transcript"
 )
 
-// wireProvider answers with a body the transport would hand to NoteModel.
-type wireProvider struct {
+// answerProvider answers with a body the transport would hand to NoteModel.
+type answerProvider struct {
 	body   string
 	status int
 	during func()
 	err    error
 }
 
-func (p wireProvider) read(ctx context.Context) {
+func (p answerProvider) read(ctx context.Context) {
 	body := NoteModel(ctx, p.status, io.NopCloser(iotest.OneByteReader(strings.NewReader(p.body))))
 	_, _ = io.Copy(io.Discard, body)
 	if p.during != nil {
@@ -29,14 +29,14 @@ func (p wireProvider) read(ctx context.Context) {
 	}
 }
 
-func (p wireProvider) Stream(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+func (p answerProvider) Stream(ctx context.Context, _ llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
 		p.read(ctx)
 		yield(llm.StreamEvent{Type: llm.SEMessageStop}, p.err)
 	}
 }
 
-func (p wireProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+func (p answerProvider) Complete(ctx context.Context, _ llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	p.read(ctx)
 	return llm.Message{}, "stop", llm.Usage{InputTokens: 1}, p.err
 }
@@ -57,7 +57,7 @@ func TestAnsweredModel(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			task := "answered " + name
-			r := Wrap(wireProvider{body: c.body, status: c.status}, nil, "configured", "", "", "", func() bool { return false })
+			r := Wrap(answerProvider{body: c.body, status: c.status}, nil, "configured", "", "", "", func() bool { return false })
 			ctx := WithTaskID(transcript.WithSessionID(context.Background(), "exp7-planner"), task)
 			if _, _, _, err := r.Complete(ctx, llm.CompletionRequest{}); err != nil {
 				t.Fatal(err)
@@ -87,7 +87,7 @@ func TestLiveCallsWhileRunning(t *testing.T) {
 	}
 	ctx := WithTaskID(transcript.WithSessionID(context.Background(), "exp7-worker-i3"), task)
 	seen := -1
-	p := wireProvider{body: `{"model":"m1"}`, status: 200, during: func() { seen = running() }}
+	p := answerProvider{body: `{"model":"m1"}`, status: 200, during: func() { seen = running() }}
 	r := Wrap(p, nil, "configured", "", "", "", func() bool { return false })
 	for range r.Stream(ctx, llm.CompletionRequest{}) { //nolint:revive // only the bookkeeping matters
 	}
@@ -96,7 +96,7 @@ func TestLiveCallsWhileRunning(t *testing.T) {
 	}
 	// A call that fails, or whose stream nobody reads to the end, ends too, and
 	// keeps the model that answered before.
-	r.inner = wireProvider{status: 500, err: errors.New("down")}
+	r.inner = answerProvider{status: 500, err: errors.New("down")}
 	for range r.Stream(ctx, llm.CompletionRequest{}) {
 		break
 	}
@@ -105,7 +105,7 @@ func TestLiveCallsWhileRunning(t *testing.T) {
 		t.Fatalf("after failures: %+v", got)
 	}
 	// So does one that panics.
-	r.inner = wireProvider{status: 200, during: func() { panic("boom") }}
+	r.inner = answerProvider{status: 200, during: func() { panic("boom") }}
 	func() {
 		defer func() { _ = recover() }()
 		_, _, _, _ = r.Complete(ctx, llm.CompletionRequest{})

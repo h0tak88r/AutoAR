@@ -601,8 +601,8 @@ func TestLineLongHomeURLKeepsDigestTitleAndFirstEntry(t *testing.T) {
 		if kept < 1 {
 			t.Fatalf("n=%d: kept = %d, want at least 1", n, kept)
 		}
-		title := lineBatchTitle(m, m.Items[:kept], len(m.Items))
-		first := lineBatchLine(m.Items[0], 1, m.limits())
+		title := digestTitle(m, m.Items[:kept], len(m.Items))
+		first := digestLine(m.Items[0], 1, m.limits())
 		if !strings.HasPrefix(text, title+"\n"+first) {
 			t.Fatalf("n=%d: digest title or first entry cut; text starts %q", n, text[:min(len(text), 120)])
 		}

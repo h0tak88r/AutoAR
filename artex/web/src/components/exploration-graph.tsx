@@ -50,7 +50,7 @@ import { isUnverifiedFact } from "@/lib/dreamer";
 import { updateQuery } from "@/lib/navigation";
 import { type Tone, toneClasses } from "@/lib/status";
 import type { Edge, ExploreKind, TaskNode } from "@/lib/types";
-import { cn } from "@/lib/utils";
+import { cn, copyText } from "@/lib/utils";
 
 export const relLabel: Record<string, string> = {
   spawns: t("spawns"),
@@ -505,7 +505,8 @@ function NodeDetailSheet({
   const sessionHref = node ? sessionDeepLink(node, taskId) : null;
 
   const copy = () => {
-    void navigator.clipboard?.writeText(raw).then(() => {
+    void copyText(raw).then((ok) => {
+      if (!ok) return;
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     });

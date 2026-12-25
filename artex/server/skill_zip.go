@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/text/cases"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -113,9 +115,73 @@ func zipEntryName(f *zip.File) string {
 	return f.Name
 }
 
+// zipNameFold folds a path for the duplicate check.
+var zipNameFold = cases.Fold()
+
+// zipNameKey is the identity a filesystem gives an entry path: case folded, and
+// with the trailing dots and spaces a Windows host drops, so "a" and "a." are
+// one file there and one entry here.
+func zipNameKey(name string) string {
+	segs := strings.Split(path.Clean(name), "/")
+	for i, seg := range segs {
+		segs[i] = strings.TrimRight(seg, ". ")
+	}
+	return zipNameFold.String(strings.Join(segs, "/"))
+}
+
+// checkSkillZipBounds rejects an archive that would cost more than a skill
+// upload can justify: too many entries, a single entry that expands past the
+// limit, a declared total past the limit, two entries at the same path, or an
+// entry name that is absolute or climbs out of the archive. The declared sizes
+// come from the archive header, so a small upload that expands to gigabytes is
+// refused before anything is extracted.
+//
+// The limits are the upload path's own (maxSkillEntries, maxSkillFileBytes,
+// maxSkillTotalBytes): the extraction loop enforces them on the bytes it reads,
+// and this check applies the same numbers to the sizes the archive declares, so
+// one archive cannot be refused by one and accepted by the other.
+func checkSkillZipBounds(entries []skillZipEntry) error {
+	if len(entries) > maxSkillEntries {
+		return fmt.Errorf("archive holds %d files; a skill archive may hold at most %d", len(entries), maxSkillEntries)
+	}
+	var total uint64
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if e.f.UncompressedSize64 > maxSkillFileBytes {
+			return fmt.Errorf("archive entry %q expands to %d bytes; the limit for one file is %d",
+				e.name, e.f.UncompressedSize64, maxSkillFileBytes)
+		}
+		total += e.f.UncompressedSize64
+		if total > maxSkillTotalBytes {
+			return fmt.Errorf("archive expands to more than %d bytes", maxSkillTotalBytes)
+		}
+		slashed := strings.ReplaceAll(e.name, "\\", "/")
+		if slashed == "" || strings.HasPrefix(slashed, "/") || filepath.IsAbs(slashed) {
+			return fmt.Errorf("archive entry %q has an illegal path", e.name)
+		}
+		for _, seg := range strings.Split(slashed, "/") {
+			if seg == ".." {
+				return fmt.Errorf("archive entry %q has an illegal path", e.name)
+			}
+		}
+		key := zipNameKey(slashed)
+		if seen[key] {
+			return fmt.Errorf("archive holds %q more than once", e.name)
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
 // checkSkillZipMethods rejects archives we cannot extract, naming the offending
 // entry and method instead of letting f.Open() fail with an opaque English error.
 func checkSkillZipMethods(entries []skillZipEntry) error {
+	// The bounds come first: an archive that is too large to extract is refused
+	// before its compression method matters, and the method error names an entry
+	// of an archive we would read.
+	if err := checkSkillZipBounds(entries); err != nil {
+		return err
+	}
 	for _, e := range entries {
 		if e.f.Flags&0x1 != 0 || e.f.Method == zipMethodAES {
 			return fmt.Errorf("archive is encrypted (%s); please upload an unencrypted zip", e.name)

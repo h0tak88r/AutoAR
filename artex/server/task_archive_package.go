@@ -560,6 +560,29 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			}
 			continue
 		}
+		if archive == nil {
+			// The row can disappear while its staging journal is still on disk: a
+			// restore consumes the package and deletes the row, and the task can then
+			// be archived again under a new id. These copies are stale then, and
+			// rolling them back would refill the workspace the newer archive has to
+			// restore into.
+			journalTaskID, taskIDErr := strconv.ParseInt(journal.TaskID, 10, 64)
+			if taskIDErr != nil {
+				errs = append(errs, fmt.Errorf("staging journal task_id %q is not a task id: %w", journal.TaskID, taskIDErr))
+				continue
+			}
+			current, currentErr := pg.TaskArchiveIDForTask(journalTaskID)
+			if currentErr != nil {
+				errs = append(errs, currentErr)
+				continue
+			}
+			if current != 0 && current != journal.ArchiveID {
+				if err := os.RemoveAll(root); err != nil {
+					errs = append(errs, err)
+				}
+				continue
+			}
+		}
 		stage := &taskArchiveFileStage{dataDir: dataDir, root: root, payload: filepath.Join(root, "payload"), journal: journal}
 		if err := stage.rollbackFiles(); err != nil {
 			errs = append(errs, err)
@@ -905,7 +928,7 @@ func extractTaskArchivePackage(path, expectedSHA, destination string) error {
 			return err
 		}
 		clean := filepath.Clean(filepath.FromSlash(header.Name))
-		if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		if clean == "." || !filepath.IsLocal(clean) {
 			return fmt.Errorf("unsafe task archive path %q", header.Name)
 		}
 		target := filepath.Join(destination, clean)

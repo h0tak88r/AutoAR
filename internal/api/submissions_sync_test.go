@@ -402,10 +402,23 @@ func TestSubmissionsListHidesBountyFromMembers(t *testing.T) {
 }
 
 func TestSubmissionsBugcrowdWithoutAPITokenSaysSo(t *testing.T) {
-	withSubmissionFakes(t, nil, nil, map[string][]accounts.Account{"bc": {{Label: "old", Token: "session-cookie-value"}}})
-	rows, n, err := fetchBCSubmissions()
-	if len(rows) != 0 || n != 0 || err == nil || !strings.Contains(err.Error(), "API token") {
-		t.Fatalf("rows=%v n=%d err=%v; want a hint to add an API token", rows, n, err)
+	accts := map[string][]accounts.Account{"bc": {{Label: "old", Token: "session-cookie-value"}, {Label: "older", Email: "b@example.com", Password: "pw"}}}
+	withSubmissionFakes(t, nil, nil, accts)
+	submissionsBCList = func(string) ([]bugcrowd.Submission, error) { return []bugcrowd.Submission{{ID: "bc-1"}}, nil }
+	submissionsBCEngs = func(string) ([]bugcrowd.Engagement, error) { return nil, nil }
+	says := func(when string, read int, names string) {
+		t.Helper()
+		rows, n, err := fetchBCSubmissions()
+		if len(rows) != read || n != read || err == nil || !strings.Contains(err.Error(), "no API token for "+names+", so") {
+			t.Fatalf("%s: rows=%v n=%d err=%v; want %d read and a hint to add an API token for %s", when, rows, n, err, read, names)
+		}
+	}
+	says("no account has one", 0, "old, older")
+	accts["bc"][0].Token = "AbCdEfGhIj:" + strings.Repeat("x", 20)
+	says("the other account has one", 1, "older")
+	accts["bc"] = accts["bc"][:1]
+	if rows, n, err := fetchBCSubmissions(); len(rows) != 1 || n != 1 || err != nil {
+		t.Fatalf("every account has one: rows=%v n=%d err=%v", rows, n, err)
 	}
 }
 

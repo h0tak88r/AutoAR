@@ -1508,15 +1508,15 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 				if k == "" || s == "" {
 					return map[string]any{"ok": false, "error": "not configured"}
 				}
-				total, assets, err := moneyBinanceTotalUSDT(k, s)
+				total, wallets, err := moneyBinanceTotalUSDT(k, s)
 				if err != nil {
 					return map[string]any{"ok": false, "error": err.Error()}
 				}
-				if _, err := moneyStoreAccount(moneyBinanceAccount(total, assets)); err != nil {
+				if _, err := moneyStoreAccount(moneyBinanceAccount(total, wallets)); err != nil {
 					return map[string]any{"ok": false, "error": err.Error()}
 				}
 				imported, skipped := moneyBinanceImportHistory(k, s)
-				return map[string]any{"ok": true, "total_usdt": total, "assets": assets, "imported": imported, "skipped": skipped}
+				return map[string]any{"ok": true, "total_usdt": total, "wallets": wallets, "imported": imported, "skipped": skipped}
 			})
 		}
 		if source == "all" || source == "" || source == "bybit" {

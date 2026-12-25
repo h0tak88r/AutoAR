@@ -242,10 +242,12 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 		destination := filepath.Join(t.dir, "_blobs", "sha256", hash[:2], hash+".bin")
 		if _, err := os.Stat(destination); os.IsNotExist(err) {
 			createdBlobs[destination] = struct{}{}
-			if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+			if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 				return 0, err
 			}
-			if err := os.WriteFile(destination, data, 0o644); err != nil {
+			// Write through a temp file and rename so a concurrent signal
+			// scan (or a crash) never sees a partial blob under its hash.
+			if err := writeBlobAtomic(filepath.Dir(destination), destination, hash, data); err != nil {
 				return 0, err
 			}
 		}

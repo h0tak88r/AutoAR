@@ -23,6 +23,8 @@ type moneyFakeUpstream struct {
 	calls map[string]int  // host -> requests seen
 	fail  map[string]bool // host -> answer 500
 	boom  map[string]bool // host -> panic inside the transport
+
+	noPrice bool // Binance answers without a price
 }
 
 func (f *moneyFakeUpstream) count(host string) int {
@@ -55,12 +57,16 @@ func (f *moneyFakeUpstream) RoundTrip(req *http.Request) (*http.Response, error)
 	switch {
 	case fail:
 		status, body = http.StatusInternalServerError, `{"msg":"upstream down"}`
-	case host == "api.binance.com" && req.URL.Path == "/sapi/v3/asset/getUserAsset":
-		// 100.5 USDT + 0.001 BTC @ 60000 = 160.5
-		body = `[{"asset":"USDT","free":"100.5","locked":"0","freeze":"0","withdrawing":"0"},
-		         {"asset":"BTC","free":"0.001","locked":"0","freeze":"0","withdrawing":"0"}]`
+	case host == "api.binance.com" && req.URL.Path == "/sapi/v1/asset/wallet/balance":
+		// in BTC at 60000: 60 in Spot + 100.5 in Earn = 160.5
+		body = `[{"activate":true,"balance":"0.001","walletName":"Spot"},
+		         {"activate":true,"balance":"0","walletName":"Funding"},
+		         {"activate":true,"balance":"0.001675","walletName":"Earn"}]`
 	case host == "api.binance.com" && req.URL.Path == "/api/v3/ticker/price":
 		body = `{"symbol":"BTCUSDT","price":"60000"}`
+		if f.noPrice {
+			body = `{}`
+		}
 	case host == "api.bybit.com" && req.URL.Path == "/v5/account/wallet-balance":
 		body = `{"retCode":0,"retMsg":"OK","result":{"list":[{"accountType":"UNIFIED",
 		         "coin":[{"coin":"USDT","walletBalance":"25.5","usdValue":"25.5","equity":"25.5"}]}]}}`
@@ -709,5 +715,19 @@ func TestMoneySyncAuthGate(t *testing.T) {
 	}
 	if acct, _ := moneyStoredAccount(t, "Thndr"); acct.Balance != 58512 {
 		t.Fatalf("empty sync-thndr changed the balance: %+v", acct)
+	}
+}
+
+// Money in Funding or Earn counts as well, and without a price the old balance stays.
+func TestBinanceBalanceCountsAllWallets(t *testing.T) {
+	installFakeUpstream(t)
+	total, wallets, err := moneyBinanceTotalUSDT("key", "secret")
+	if err != nil || moneyRound2(total) != 160.5 || strings.Join(wallets, ", ") != "Spot: $60.00, Earn: $100.50" {
+		t.Fatalf("total %v, wallets %v, %v", total, wallets, err)
+	}
+	f := installFakeUpstream(t)
+	f.noPrice = true
+	if total, _, err := moneyBinanceTotalUSDT("key", "secret"); err == nil {
+		t.Fatalf("no price, but a balance of %v", total)
 	}
 }

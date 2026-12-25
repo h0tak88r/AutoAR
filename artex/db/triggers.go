@@ -316,7 +316,7 @@ func (d *DB) NewToolCallsSince(lastID int64) ([]TaskEvent, error) {
 SELECT r.id, t.id, t.description, t.goal, r.tool, COALESCE(u.detail,''), COALESCE(r.detail,''), r.is_error, r.created_at
 FROM activity r
 JOIN tasks t ON t.exploration_id = r.exploration_id
-LEFT JOIN activity u ON u.exploration_id = r.exploration_id AND u.tool_use_id = r.tool_use_id AND u.kind='tool_use'
+LEFT `+toolUseJoin+`
 WHERE r.kind='tool_result' AND r.id > $1 AND r.tool <> '' AND t.deleted_at IS NULL
 ORDER BY r.id`, lastID)
 }

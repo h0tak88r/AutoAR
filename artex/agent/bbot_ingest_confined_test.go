@@ -125,14 +125,14 @@ func TestOpenBbotOutputConfined(t *testing.T) {
 		if err != nil {
 			t.Fatalf("openBbotOutput(%q): %v", p, err)
 		}
-		res, oversized, err := readBbotJSONL(file)
+		res, err := readBbotJSONL(file)
 		file.Close()
 		if err != nil {
 			t.Fatalf("read %q: %v", p, err)
 		}
-		if len(res.assetItems()) != 1 || len(res.InScope) != 2 || len(res.Intel) != 3 || res.Skipped != 1 || oversized != 0 {
+		if len(res.assetItems()) != 1 || len(res.InScope) != 2 || len(res.Intel) != 3 || res.Skipped != 1 || res.Oversized != 0 {
 			t.Fatalf("%q: %d assets, %d in scope, %d intel, %d skipped, %d oversized; want 1, 2, 3, 1, 0",
-				p, len(res.assetItems()), len(res.InScope), len(res.Intel), res.Skipped, oversized)
+				p, len(res.assetItems()), len(res.InScope), len(res.Intel), res.Skipped, res.Oversized)
 		}
 	}
 }

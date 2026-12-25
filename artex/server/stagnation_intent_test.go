@@ -33,11 +33,17 @@ func (f *stagnationFixture) start(intent int64) {
 
 // send observes n identical answers of POST /index.php to intent (0: unknown).
 func (f *stagnationFixture) send(intent int64, n int) {
-	for range n {
+	f.sendTimed(intent, make([]int64, n)...)
+}
+
+// sendTimed is send for answers that took these milliseconds.
+func (f *stagnationFixture) sendTimed(intent int64, durations ...int64) {
+	for _, d := range durations {
 		f.l.observed(traffic.Observed{
 			ID: "1700000000-0001", TaskID: f.task, IntentID: intent, Method: "POST", URL: "http://app.example.test/index.php",
 			Host: "app.example.test", Template: "/index.php", Status: 200,
 			RespHeader: http.Header{"Content-Type": []string{"text/html"}}, RespBody: []byte("<html>login</html>"),
+			DurationMS: d,
 		})
 	}
 	f.l.wait()
@@ -115,6 +121,20 @@ func TestStagnationBudgetStartsWithTheIntent(t *testing.T) {
 	f.expect("resumed after them", 42, "Bash", "tier 25")
 }
 
+// A time-based blind extraction gets the same page every time: its delay is the
+// answer. The same page at one slow speed is a loop.
+func TestStagnationSparesATimeBasedExtraction(t *testing.T) {
+	f := newStagnationFixture(t, &Manager{}, "7")
+	f.start(41)
+	f.start(42)
+	for range 60 {
+		f.sendTimed(41, 1010, 12, 1004, 1007, 9)
+		f.sendTimed(42, 1010, 960, 1004, 1040, 990)
+	}
+	f.expect("extraction of 300 requests", 41, "Bash", "")
+	f.expect("loop on a slow server", 42, "Bash", "tier 25")
+}
+
 // An intent that ended leaves no streak behind.
 func TestStagnationForgetsAnEndedIntent(t *testing.T) {
 	f := newStagnationFixture(t, &Manager{}, "7")
@@ -151,10 +171,10 @@ func TestStagnationWarningSparesFileTools(t *testing.T) {
 	f := newStagnationFixture(t, &Manager{}, "7")
 	f.start(41)
 	f.send(41, 25)
-	for _, tool := range []string{"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "record_fact", "RaceHTTP"} {
+	for _, tool := range []string{"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "record_fact", "RaceHTTP", "AuthMatrix", "verify_sqli", "verify_timing"} {
 		f.expect("stagnation", 41, tool, "")
 	}
-	f.expect("stagnation", 41, "Bash", "tier 25")
+	f.expect("stagnation", 41, "batch_probe", "tier 25")
 }
 
 // An outage concerns every worker, whoever saw it.
@@ -214,5 +234,9 @@ func TestBashLoopSessionNamesTheIntent(t *testing.T) {
 	session := bashLoopHooks(tr).Begin("7", 41, nil)
 	if got := tr.BashLoopGuard().IntentOf("7", session.CallToken); got != 41 {
 		t.Fatalf("the call belongs to intent %d, want 41", got)
+	}
+	session.Command(`printf 'Content-Length: 6\r\nTransfer-Encoding: chunked\r\n' | nc app.test 80`)
+	if text := session.Finish(); !strings.Contains(text, "[ARTEX tool hint]") {
+		t.Fatalf("the proxy does not read the command: %q", text)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -416,5 +417,40 @@ func TestSideSummaryOmitsDisabledThinkingAndRetriesBetweenTools(t *testing.T) {
 	}
 	if out.Usage.InputTokens != 20 {
 		t.Fatalf("usage input tokens = %d, want 20 (4+6+10)", out.Usage.InputTokens)
+	}
+}
+
+func TestSideSummaryDoesNotRetryNonBetweenToolsErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "unsupported negation", err: errors.New("400 bad request: thinking.type between_tools is not supported")},
+		{name: "non-400 status", err: errors.New("status 503: thinking mode must be between_tools")},
+		{name: "already retried", err: llmpolicy.MarkThinkingCompatibilityRetried(errors.New("400 bad request: thinking mode must be between_tools for this model"))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			summaryCalls := 0
+			p := fakeProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				if IsSummaryRequest(req) {
+					summaryCalls++
+					return llm.Message{}, "", llm.Usage{InputTokens: 4}, tc.err
+				}
+				return assistant("final answer"), "end_turn", llm.Usage{InputTokens: 10}, nil
+			}}
+			var history []Exchange
+			for i := 1; i <= 21; i++ {
+				history = append(history, Exchange{Ordinal: int64(i), Question: fmt.Sprintf("q-%d", i), Answer: "a", Status: "completed"})
+			}
+			var memory Memory
+			_, _, err := (SideQuestionService{p}).Respond(t.Context(), Snapshot{Request: fixture(), Model: Model{WindowTokens: 200000}}, "summary?", replayFixture(history, &memory), ContextOptions{}, nil)
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if summaryCalls != 1 {
+				t.Fatalf("summaryCalls = %d, want 1 (must not retry)", summaryCalls)
+			}
+		})
 	}
 }

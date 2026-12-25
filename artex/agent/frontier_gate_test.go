@@ -385,12 +385,20 @@ func TestPlannerFrontierGateVetoRetryAndStalledTermination(t *testing.T) {
 			Kind: "DIRTY_STATE_MUTATION", Method: "POST", Template: "/api/other",
 		}}
 	})
-	met3, _, err3 := pl3.Plan(t.Context(), task3.ID, nil, ts3, "Retrieve flag", nil, nil, nil)
+	var result3 string
+	met3, _, err3 := pl3.Plan(t.Context(), task3.ID, nil, ts3, "Retrieve flag", nil, nil, func(a db.Activity) {
+		if a.Kind == "result" {
+			result3 = a.Summary
+		}
+	})
 	if err3 != nil || !met3 {
 		t.Fatalf("scenario 3: expected immediate prove_goal completion, got met=%v err=%v", met3, err3)
 	}
-	if prov3.calls != 2 {
-		// 1 tool_use turn + 1 final assistant turn within the single round (zero veto retry).
-		t.Fatalf("scenario 3: expected 2 turns in single round (no veto retry), got %d calls", prov3.calls)
+	if prov3.calls != 1 {
+		// The tool_use turn alone: no closing turn after the proof, no veto retry.
+		t.Fatalf("scenario 3: expected 1 turn in single round (no veto retry), got %d calls", prov3.calls)
+	}
+	if !strings.HasPrefix(result3, "Task goals met: ") {
+		t.Fatalf("scenario 3: result row = %q", result3)
 	}
 }

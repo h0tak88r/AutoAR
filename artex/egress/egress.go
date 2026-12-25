@@ -5,6 +5,8 @@
 // concurrency cap per host, a global concurrency cap, backoff on 429/503, and,
 // for the GET requests of one task, coalescing and a short cache. The default
 // profile, off, is a strict passthrough: requests and timing are unchanged.
+// Backoff is separate: the recording proxy uses it, whatever the profile, for a
+// host that answered with a rate limit.
 package egress
 
 import (

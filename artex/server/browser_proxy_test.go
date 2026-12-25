@@ -288,14 +288,89 @@ func TestSharedBrowserArgsKeepPasswordStoreAndDisableBackgroundNoise(t *testing.
 	}
 }
 
+func TestBrowserGatewaySetMatchesTranslatedForms(t *testing.T) {
+	set := browserGatewaySet{
+		hosts: map[string]bool{"gateway.example.test": true},
+		ips: map[netip.Addr]bool{
+			netip.MustParseAddr("203.0.113.7"):  true,
+			netip.MustParseAddr("fd00:abcd::1"): true,
+		},
+	}
+	// The NAT64 literal of a configured gateway names the same host the dial
+	// would reach, so both matchers have to see it.
+	for _, host := range []string{"64:ff9b::cb00:7107", "[64:ff9b::cb00:7107]"} {
+		if !set.matchesHost(host) {
+			t.Errorf("matchesHost(%q) = false, want the translated gateway address to match", host)
+		}
+	}
+	if !set.matchesAddr(netip.MustParseAddr("64:ff9b::cb00:7107")) {
+		t.Error("matchesAddr(64:ff9b::cb00:7107) = false, want the translated gateway address to match")
+	}
+	// An IPv6 gateway keeps matching on its own address, and the translation
+	// does not widen the set to neighbours.
+	if !set.matchesHost("[fd00:abcd::1]") {
+		t.Error("an explicitly configured IPv6 gateway stopped matching")
+	}
+	if !set.matchesAddr(netip.MustParseAddr("fd00:abcd::1")) {
+		t.Error("matchesAddr(fd00:abcd::1) = false, want the configured IPv6 gateway to match")
+	}
+	if set.matchesHost("64:ff9b::cb00:7108") {
+		t.Error("a different address behind the same prefix matched the gateway")
+	}
+	if set.matchesAddr(netip.MustParseAddr("64:ff9b::cb00:7108")) {
+		t.Error("matchesAddr accepted a different address behind the same prefix")
+	}
+	if !set.matchesHost("gateway.example.test") {
+		t.Error("a configured gateway host stopped matching")
+	}
+	// A gateway configured in a translating form is also the IPv4 host it
+	// carries, so a request that names the plain address matches too.
+	translated := browserGatewaySet{hosts: map[string]bool{}, ips: map[netip.Addr]bool{}}
+	translated.addAddr(netip.MustParseAddr("64:ff9b::a00:5"))
+	if !translated.matchesHost("10.0.0.5") {
+		t.Error("matchesHost(10.0.0.5) = false, want the translated gateway to match")
+	}
+	if !translated.matchesAddr(netip.MustParseAddr("10.0.0.5")) {
+		t.Error("matchesAddr(10.0.0.5) = false, want the translated gateway to match")
+	}
+	if !translated.matchesHost("64:ff9b::a00:5") || !translated.matchesAddr(netip.MustParseAddr("64:ff9b::a00:5")) {
+		t.Error("the configured form itself stopped matching")
+	}
+	if translated.matchesHost("10.0.0.6") {
+		t.Error("a neighbouring address matched the gateway")
+	}
+	// A 6to4 address carries its tunnel endpoint, not the destination it reaches,
+	// so it must not deny a service that happens to sit at that endpoint.
+	sixToFour := browserGatewaySet{hosts: map[string]bool{}, ips: map[netip.Addr]bool{}}
+	sixToFour.addAddr(netip.MustParseAddr("2002:cb00:7101::"))
+	if sixToFour.matchesHost("203.0.113.1") || sixToFour.matchesAddr(netip.MustParseAddr("203.0.113.1")) {
+		t.Error("a 6to4 gateway was treated as an alias of its tunnel endpoint")
+	}
+	if !sixToFour.matchesHost("2002:cb00:7101::") {
+		t.Error("the configured 6to4 address stopped matching itself")
+	}
+}
+
 func TestBrowserHardDeniedHost(t *testing.T) {
 	for _, host := range []string{"localhost", "app.localhost", "127.0.0.1", "127.8.8.8", "::1", "[::1]", "169.254.169.254", "fe80::1", "0.0.0.0",
-		"100.100.100.200", "168.63.129.16", "fd00:ec2::254", "[fd20:ce::254]", "64:ff9b::6464:64c8", "64:ff9b::a9fe:a9fe"} {
+		"100.100.100.200", "168.63.129.16", "fd00:ec2::254", "[fd20:ce::254]", "64:ff9b::6464:64c8", "64:ff9b::a9fe:a9fe",
+		// The translating forms carry the IPv4 destination inside an IPv6
+		// address, where no IPv6 predicate can see it: 6to4 of 127.0.0.1, of
+		// 169.254.169.254 and of 224.0.0.1, plus the local-use NAT64 prefix,
+		// whose layout is operator-chosen and so is refused whole.
+		"2002:7f00:1::", "2002:a9fe:a9fe::", "2002:e000:1::", "[2002:7f00:1::]", "64:ff9b:1::7f00:1",
+		// A NAT64 literal of a default-denied IPv4 range is refused even where
+		// the translated address on its own is only scope-gated: 10.0.0.5 is
+		// not hard-denied, and 64:ff9b::a00:5 still is.
+		"64:ff9b::a00:5"} {
 		if !browserHardDeniedHostName(host) {
 			t.Errorf("host %q should be hard denied", host)
 		}
 	}
-	for _, host := range []string{"app.example.test", "203.0.113.7", "10.0.0.5"} {
+	// A translated form of an ordinary public address is not a local target:
+	// the rule classifies the destination, it does not ban the transition
+	// prefixes.
+	for _, host := range []string{"app.example.test", "203.0.113.7", "10.0.0.5", "2002:cb00:7101::1", "64:ff9b::cb00:7101"} {
 		if browserHardDeniedHostName(host) {
 			t.Errorf("host %q should not be hard denied by the local/platform rule", host)
 		}

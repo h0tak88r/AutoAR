@@ -85,7 +85,7 @@ func TestHuntFindingStatesInAnOldDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, q := range []string{`ALTER TABLE hunt_engine_findings DROP COLUMN said`, `ALTER TABLE hunt_engine_findings DROP COLUMN sent`, `ALTER TABLE hunt_engine_findings DROP COLUMN seen`,
+	for _, q := range []string{`ALTER TABLE hunt_engine_findings DROP COLUMN said`, `ALTER TABLE hunt_engine_findings DROP COLUMN sent`, `ALTER TABLE hunt_engine_findings DROP COLUMN seen`, `ALTER TABLE hunt_engine_findings DROP COLUMN task_id`,
 		`INSERT INTO hunt_engine_findings (engine_id, engine_created, finding_id, state) VALUES (7, 'then', 3, 'a')`} {
 		if err := c.exec(q); err != nil {
 			t.Fatal(err)
@@ -94,7 +94,7 @@ func TestHuntFindingStatesInAnOldDatabase(t *testing.T) {
 	for _, sent := range []string{"", "fixed/none", "fixed/none"} { // the update and two more starts
 		huntEngineReady.on = nil
 		all, err := HuntEngineFindings()
-		if m := all[HuntEngineFindingKey(7, "then")]; err != nil || m.FindingID != 3 || m.State != "a" || m.Sent != sent {
+		if m := all[HuntEngineFindingKey(7, "then")]; err != nil || m.FindingID != 3 || m.State != "a" || m.Sent != sent || m.TaskID != 0 {
 			t.Fatalf("links = %+v, %v", all, err)
 		}
 		if err := SaveHuntFindingState(HuntFindingState{EngineID: 7, EngineCreated: "then", Said: "fixed/none", Seen: "fixed/none", Sent: "fixed/none"}); err != nil {

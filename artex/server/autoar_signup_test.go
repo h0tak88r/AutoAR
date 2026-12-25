@@ -41,8 +41,8 @@ func TestSignupMail(t *testing.T) {
 	autoar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		if r.URL.Path == browserSessionsPath {
-			_, _ = w.Write([]byte(`{"linked":false}`))
+		if r.URL.Path == browserSessionsPath || r.URL.Path == recordsPath {
+			_, _ = w.Write([]byte(`{"linked":false,"open":false}`))
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer "+engineTokenVector || in["grant"] != "grant-one" || in["task"] != float64(hunt) {

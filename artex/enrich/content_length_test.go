@@ -50,7 +50,7 @@ func probeContentLength(t *testing.T, as *db.AssetStore, known *int64, serve fun
 	t.Cleanup(func() { _, _ = as.DeleteByIDs([]int64{id}) })
 
 	e := &Engine{as: as, client: ts.Client()}
-	e.doHTTP(context.Background(), id, ts.URL)
+	e.doHTTP(context.Background(), ts.URL)
 
 	got, err := as.GetByIDs([]int64{id})
 	if err != nil || len(got) != 1 {

@@ -235,6 +235,43 @@ func TestFindingStateAndTheOldWords(t *testing.T) {
 	}
 }
 
+// The word of a person counts more than that of a hunt or a review, also when it is the same.
+func TestPersonRepeatsTheWordOfAReview(t *testing.T) {
+	testDB(t)
+	for _, c := range []struct{ verdict, word, later, want string }{
+		{"likely", "confirmed", "needs_manual_review", "confirmed"},
+		{"false_positive", "false_positive", "likely", "false_positive"},
+		{"needs_manual_review", "pending", "likely", "confirmed"}, // nothing was decided
+	} {
+		f := &Finding{Title: "SSRF " + c.word, Severity: "high", FKey: "review-" + c.word}
+		if err := CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		review := func(verdict string) {
+			if err := UpsertTriage(&TriageRecord{ID: f.FKey, Verdict: verdict, Status: "done"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		review(c.verdict)
+		if got, err := GetFinding(f.ID); err != nil || got.BugStatus != c.word {
+			t.Fatalf("%+v: %+v, %v", c, got, err)
+		}
+		if err := CopyFindingState(f.ID, &c.word, nil); err != nil { // a hunt says the same: no person did
+			t.Fatal(err)
+		}
+		if got, err := GetFinding(f.ID); err != nil || got.BugStatusSet {
+			t.Fatalf("%+v: taken for a person's: %v", c, err)
+		}
+		if err := SetFindingState(f.ID, &c.word, nil); err != nil {
+			t.Fatal(err)
+		}
+		review(c.later)
+		if got, err := GetFinding(f.ID); err != nil || got.BugStatus != c.want {
+			t.Fatalf("%+v: %s, %v", c, got.BugStatus, err)
+		}
+	}
+}
+
 func TestFindingStateRefusesWhatItDoesNotKnow(t *testing.T) {
 	testDB(t)
 	f := &Finding{Title: "RCE", Severity: "critical"}
@@ -263,5 +300,35 @@ func TestFindingStateRefusesWhatItDoesNotKnow(t *testing.T) {
 		if f.isEmpty() {
 			t.Fatalf("%+v would not delete everything", f)
 		}
+	}
+}
+
+// A scan's hit that nobody has judged is left out, whatever an AI review closed.
+func TestJudgedFindings(t *testing.T) {
+	testDB(t)
+	for _, f := range []Finding{
+		{Title: "untouched hit", Module: "nuclei", ScanID: "s1"}, {Title: "hit closed by a review", Module: "nuclei", ScanID: "s1", FKey: "no"},
+		{Title: "hit confirmed by a review", Module: "nuclei", ScanID: "s1", FKey: "yes"}, {Title: "hit closed by a person", Module: "nuclei", ScanID: "s1", Status: "rejected"},
+		{Title: "of a hunt", Module: "hunt", ScanID: "hunt-1"}, {Title: "by hand"}, {Title: "hit with a report", Module: "nuclei", ScanID: "s1", ReportRef: "https://reports.example.com/7"},
+	} {
+		if err := CreateFinding(&f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, verdict := range map[string]string{"no": "false_positive", "yes": "likely"} {
+		if err := UpsertTriage(&TriageRecord{ID: id, Verdict: verdict, Status: "done"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, n, err := ListFindings(FindingFilter{Judged: true, Sort: "title"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range list {
+		got = append(got, f.Title)
+	}
+	if want := []string{"by hand", "hit closed by a person", "hit confirmed by a review", "hit with a report", "of a hunt"}; n != len(want) || !slices.Equal(got, want) {
+		t.Errorf("judged = %d %q, want %q", n, got, want)
 	}
 }

@@ -196,11 +196,10 @@ func (s *Server) syncSSDatasource(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	m.ID = id
 	// Best-effort tool discovery so the status card shows tools right away.
 	if m.Enabled {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		_ = s.discoverAndCacheMCP(ctx, m)
+		_ = s.discoverStoredMCP(ctx, id)
 		cancel()
 	}
 	writeJSON(w, 200, map[string]any{"id": id, "enabled": m.Enabled})
@@ -209,28 +208,8 @@ func (s *Server) syncSSDatasource(w http.ResponseWriter, r *http.Request) {
 // ---------- GET /api/sync/scopesentry/projects ----------
 
 func (s *Server) syncSSProjects(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	cl, err := s.scopeSentryClient(ctx)
-	if err != nil {
-		writeErr(w, 502, syncError(r, err))
-		return
-	}
-	defer cl.Close()
-
-	args := map[string]any{
-		"pageIndex": queryInt(r, "page", 1),
-		"pageSize":  queryInt(r, "size", 50),
-	}
-	if q := r.URL.Query().Get("search"); q != "" {
-		args["search"] = q
-	}
-	text, err := cl.Call(ctx, "list_projects_data", args)
-	if err != nil {
-		writeErr(w, 502, "list_projects_data failed: "+syncError(r, err))
+	text, ok := s.scopeSentryListCall(w, r, "list_projects_data")
+	if !ok {
 		return
 	}
 	// {result:{All:[{id,name,logo,AssetCount,tag}], <tag>:[...]}, tag:{...}}
@@ -252,28 +231,8 @@ func (s *Server) syncSSProjects(w http.ResponseWriter, r *http.Request) {
 // ---------- GET /api/sync/scopesentry/tasks ----------
 
 func (s *Server) syncSSTasks(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
-	cl, err := s.scopeSentryClient(ctx)
-	if err != nil {
-		writeErr(w, 502, syncError(r, err))
-		return
-	}
-	defer cl.Close()
-
-	args := map[string]any{
-		"pageIndex": queryInt(r, "page", 1),
-		"pageSize":  queryInt(r, "size", 50),
-	}
-	if q := r.URL.Query().Get("search"); q != "" {
-		args["search"] = q
-	}
-	text, err := cl.Call(ctx, "list_tasks", args)
-	if err != nil {
-		writeErr(w, 502, "list_tasks failed: "+syncError(r, err))
+	text, ok := s.scopeSentryListCall(w, r, "list_tasks")
+	if !ok {
 		return
 	}
 	var env struct {
@@ -557,4 +516,32 @@ func queryInt(r *http.Request, key string, def int) int {
 		}
 	}
 	return def
+}
+
+func (s *Server) scopeSentryListCall(w http.ResponseWriter, r *http.Request, tool string) (string, bool) {
+	if s.pg(w) == nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	cl, err := s.scopeSentryClient(ctx)
+	if err != nil {
+		writeErr(w, 502, syncError(r, err))
+		return "", false
+	}
+	defer cl.Close()
+
+	args := map[string]any{
+		"pageIndex": queryInt(r, "page", 1),
+		"pageSize":  queryInt(r, "size", 50),
+	}
+	if q := r.URL.Query().Get("search"); q != "" {
+		args["search"] = q
+	}
+	text, err := cl.Call(ctx, tool, args)
+	if err != nil {
+		writeErr(w, 502, tool+" failed: "+syncError(r, err))
+		return "", false
+	}
+	return text, true
 }

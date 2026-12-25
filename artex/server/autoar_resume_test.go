@@ -207,7 +207,7 @@ func TestAHuntThatCouldNotStartStays(t *testing.T) {
 	if _, err := m.pg.Exec(`DELETE FROM exploration_nodes WHERE exploration_id=(SELECT exploration_id FROM tasks WHERE id=$1)`, id); err != nil {
 		t.Fatal(err)
 	}
-	s.launchTask(task, "goal", false)
+	s.launchTask(task, "goal", false, false)
 	want := "Paused: the hunt did not start (cannot start task: the scope guard is not ready). Resume it to try again."
 	if l := task.lifecycleSnapshot(); !l.Paused || l.PauseReason != want {
 		t.Errorf("paused %v: %q", l.Paused, l.PauseReason)

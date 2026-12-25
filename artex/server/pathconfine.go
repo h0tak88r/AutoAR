@@ -83,7 +83,7 @@ func splitRelSegments(rel string, trimLeadingSlash bool) ([]string, error) {
 		if seg == "" || seg == "." {
 			continue
 		}
-		if seg == ".." {
+		if !filepath.IsLocal(seg) {
 			return nil, errPathEscape
 		}
 		segs = append(segs, seg)

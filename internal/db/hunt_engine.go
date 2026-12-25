@@ -21,6 +21,7 @@ import (
 type HuntEngineFinding struct {
 	EngineID      int64
 	EngineCreated string // the engine's creation time, as it reports it
+	TaskID        int64  // its hunt; 0 until the next look at the engine for a link from before v7.13
 	FindingID     int64  // 0 = claimed, the AutoAR finding is not written yet
 	// Linked marks a finding AutoAR already had: it is never changed by the sync.
 	Linked bool
@@ -46,6 +47,9 @@ type HuntEngineTask struct {
 	StartedRole string // admin or member; "" for a hunt from before v7.3
 	CreatedAt   int64
 	Targets     []string // none for a hunt from before AutoAR kept them
+	// Records lets its agents look up what AutoAR has on the program. It is off for a blind
+	// hunt, and for one from before this was kept: nothing says whether that one was blind.
+	Records bool
 }
 
 var huntEngineSchema = []string{
@@ -68,7 +72,8 @@ var huntEngineSchema = []string{
 		handle TEXT NOT NULL DEFAULT '',
 		started_by TEXT NOT NULL DEFAULT '',
 		created_at BIGINT NOT NULL DEFAULT 0,
-		targets TEXT NOT NULL DEFAULT ''
+		targets TEXT NOT NULL DEFAULT '',
+		records INTEGER NOT NULL DEFAULT 0
 	)`,
 }
 
@@ -77,10 +82,12 @@ var huntEngineReady lazyTables
 func huntEngineDB() (triageConn, error) {
 	return huntEngineReady.open("hunt engine", huntEngineSchema, func(c triageConn) error {
 		// For hunt_finding_states.go: said and sent since v7.2, seen since v7.3.
-		if err := addColumns(c, "hunt_engine_findings", `said TEXT NOT NULL DEFAULT ''`, `sent TEXT NOT NULL DEFAULT ''`, `seen TEXT NOT NULL DEFAULT ''`); err != nil {
+		if err := addColumns(c, "hunt_engine_findings", `said TEXT NOT NULL DEFAULT ''`, `sent TEXT NOT NULL DEFAULT ''`, `seen TEXT NOT NULL DEFAULT ''`,
+			`task_id BIGINT NOT NULL DEFAULT 0`); err != nil {
 			return err
 		}
-		return addColumns(c, "hunt_engine_tasks", `started_role TEXT NOT NULL DEFAULT ''`, `targets TEXT NOT NULL DEFAULT ''`) // since v7.3
+		// The first two since v7.3.
+		return addColumns(c, "hunt_engine_tasks", `started_role TEXT NOT NULL DEFAULT ''`, `targets TEXT NOT NULL DEFAULT ''`, `records INTEGER NOT NULL DEFAULT 0`)
 	})
 }
 
@@ -91,11 +98,11 @@ func HuntEngineFindings() (map[string]HuntEngineFinding, error) {
 		return nil, err
 	}
 	out := map[string]HuntEngineFinding{}
-	err = c.query(`SELECT engine_id, engine_created, finding_id, linked, state, fields, notified, created_at, synced_at, sent
+	err = c.query(`SELECT engine_id, engine_created, task_id, finding_id, linked, state, fields, notified, created_at, synced_at, sent
 		FROM hunt_engine_findings`, func(r rowScanner) error {
 		var m HuntEngineFinding
 		var linked, notified int
-		if err := r.Scan(&m.EngineID, &m.EngineCreated, &m.FindingID, &linked, &m.State, &m.Fields, &notified,
+		if err := r.Scan(&m.EngineID, &m.EngineCreated, &m.TaskID, &m.FindingID, &linked, &m.State, &m.Fields, &notified,
 			&m.CreatedAt, &m.SyncedAt, &m.Sent); err != nil {
 			return err
 		}
@@ -123,11 +130,22 @@ func SaveHuntEngineFinding(m HuntEngineFinding) error {
 	}
 	now := time.Now().UTC().Unix()
 	return c.exec(`INSERT INTO hunt_engine_findings
-		(engine_id, engine_created, finding_id, linked, state, fields, notified, created_at, synced_at)
-		VALUES (?,?,?,?,?,?,?,?,?)
+		(engine_id, engine_created, task_id, finding_id, linked, state, fields, notified, created_at, synced_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (engine_id, engine_created) DO UPDATE SET finding_id = excluded.finding_id, linked = excluded.linked,
-			state = excluded.state, fields = excluded.fields, notified = excluded.notified, synced_at = excluded.synced_at`,
-		m.EngineID, m.EngineCreated, m.FindingID, boolInt(m.Linked), m.State, m.Fields, boolInt(m.Notified), now, now)
+			state = excluded.state, fields = excluded.fields, notified = excluded.notified, synced_at = excluded.synced_at,
+			task_id = CASE WHEN excluded.task_id > 0 THEN excluded.task_id ELSE hunt_engine_findings.task_id END`, // a deleted hunt keeps what it found
+		m.EngineID, m.EngineCreated, m.TaskID, m.FindingID, boolInt(m.Linked), m.State, m.Fields, boolInt(m.Notified), now, now)
+}
+
+// SetHuntEngineFindingTask notes the hunt of a link and nothing else: a report can be
+// written into the same row meanwhile.
+func SetHuntEngineFindingTask(engineID int64, engineCreated string, taskID int64) error {
+	c, err := huntEngineDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`UPDATE hunt_engine_findings SET task_id = ? WHERE engine_id = ? AND engine_created = ?`, taskID, engineID, engineCreated)
 }
 
 // SaveHuntEngineTask records the program of an engine task. A reused id (the
@@ -141,10 +159,10 @@ func SaveHuntEngineTask(t HuntEngineTask) error {
 	if err != nil {
 		return err
 	}
-	return c.exec(`INSERT INTO hunt_engine_tasks (task_id, platform, handle, started_by, started_role, created_at, targets) VALUES (?,?,?,?,?,?,?)
+	return c.exec(`INSERT INTO hunt_engine_tasks (task_id, platform, handle, started_by, started_role, created_at, targets, records) VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT (task_id) DO UPDATE SET platform = excluded.platform, handle = excluded.handle,
-			started_by = excluded.started_by, started_role = excluded.started_role, created_at = excluded.created_at, targets = excluded.targets`,
-		t.TaskID, t.Platform, t.Handle, t.StartedBy, t.StartedRole, time.Now().UTC().Unix(), string(targets))
+			started_by = excluded.started_by, started_role = excluded.started_role, created_at = excluded.created_at, targets = excluded.targets, records = excluded.records`,
+		t.TaskID, t.Platform, t.Handle, t.StartedBy, t.StartedRole, time.Now().UTC().Unix(), string(targets), boolInt(t.Records))
 }
 
 // GetHuntEngineTask returns the recorded program of a task; ok is false for a
@@ -155,11 +173,13 @@ func GetHuntEngineTask(id int64) (t HuntEngineTask, ok bool, err error) {
 		return t, false, err
 	}
 	var targets string
-	err = c.query(`SELECT task_id, platform, handle, started_by, started_role, created_at, targets FROM hunt_engine_tasks WHERE task_id = ?`,
+	var records int
+	err = c.query(`SELECT task_id, platform, handle, started_by, started_role, created_at, targets, records FROM hunt_engine_tasks WHERE task_id = ?`,
 		func(r rowScanner) error {
 			ok = true
-			return r.Scan(&t.TaskID, &t.Platform, &t.Handle, &t.StartedBy, &t.StartedRole, &t.CreatedAt, &targets)
+			return r.Scan(&t.TaskID, &t.Platform, &t.Handle, &t.StartedBy, &t.StartedRole, &t.CreatedAt, &targets, &records)
 		}, id)
+	t.Records = records != 0
 	_ = json.Unmarshal([]byte(targets), &t.Targets)
 	return t, ok, err
 }

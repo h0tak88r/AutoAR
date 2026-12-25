@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"mime"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -171,9 +172,7 @@ func CompileWAFDifferential(req WAFDifferentialRequest) ([]WAFCompiledVariant, e
 		if err != nil {
 			return fmt.Errorf("waf_differential %s: %w", name, err)
 		}
-		wireBytes := make([]byte, 0, len(head)+len(body))
-		wireBytes = append(wireBytes, head...)
-		wireBytes = append(wireBytes, body...)
+		wireBytes := slices.Concat(head, body)
 		key := string(wireBytes)
 		if seenWire[key] {
 			return nil
@@ -493,7 +492,7 @@ func wafHasHeader(headers []Header, name string) bool {
 }
 
 func replaceWAFHeader(headers []Header, name, value string) []Header {
-	out := make([]Header, 0, len(headers)+1)
+	out := make([]Header, 0, len(headers))
 	replaced := false
 	for _, h := range headers {
 		if strings.EqualFold(strings.TrimSpace(h.Name), name) {
@@ -528,7 +527,7 @@ func stringValueForHeader(name string) string {
 // exactly one legal framing header. Chunked requests never carry a
 // Content-Length, so generated variants cannot create CL/TE desynchronization.
 func setWAFFraming(headers []Header, bodyLen int, chunked, addContentLength bool) []Header {
-	out := make([]Header, 0, len(headers)+1)
+	out := make([]Header, 0, len(headers))
 	for _, h := range headers {
 		name := strings.ToLower(strings.TrimSpace(h.Name))
 		if name == "content-length" || name == "transfer-encoding" {
@@ -711,7 +710,7 @@ func rewriteMultipartDisposition(body []byte, style wafDispositionStyle) ([]byte
 			continue
 		}
 		value := bytes.TrimLeft(trimmed[colon+1:], " \t")
-		rewritten := make([]byte, 0, len(core)+8)
+		rewritten := make([]byte, 0, len(core))
 		rewritten = append(rewritten, core[:prefixLen]...)
 		switch style {
 		case wafDispositionCase:

@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -105,10 +107,27 @@ func IsTerminal(status string) bool {
 // CreateTask creates an exploration + task in one transaction and returns the task.
 // timeoutSeconds is the task-level wall-clock budget (0 = no limit); deadline_at is
 // stamped later at first real run (see engine), not here.
-// MinPlanHeartbeatSeconds is the floor of the planner heartbeat interval = default = 10min.
-// Anything below it (including a missing 0 / negative / misconfigured small value) is
-// raised to 10min, to avoid hammering the planner.
-const MinPlanHeartbeatSeconds = 600
+
+// DefaultPlanHeartbeatSeconds is the planner heartbeat interval of a task that sets
+// none (10min), and the floor when MinPlanHeartbeatEnv is unset.
+const DefaultPlanHeartbeatSeconds = 600
+
+// MinPlanHeartbeatEnv lowers (or raises) the floor of the planner heartbeat for
+// tasks that need closer supervision. It never goes below lowestPlanHeartbeatFloor,
+// to avoid hammering the planner.
+const MinPlanHeartbeatEnv = "ARTEX_MIN_PLAN_HEARTBEAT_S"
+
+const lowestPlanHeartbeatFloor = 60
+
+// MinPlanHeartbeatSeconds is the floor of the planner heartbeat interval. A value
+// that is no number keeps the default.
+func MinPlanHeartbeatSeconds() int {
+	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(MinPlanHeartbeatEnv)))
+	if err != nil {
+		return DefaultPlanHeartbeatSeconds
+	}
+	return max(n, lowestPlanHeartbeatFloor)
+}
 
 // MaxTaskSourceCount bounds the amount of live inherited context one task can
 // pull into every planner/main-agent prompt. Inheritance is intentionally direct
@@ -152,11 +171,13 @@ func NormalizeTaskCompanyIDs(ids []int64) ([]int64, error) {
 	return normalized, nil
 }
 
-func normalizeHeartbeat(sec int) int {
-	if sec < MinPlanHeartbeatSeconds {
-		return MinPlanHeartbeatSeconds
+// NormalizePlanHeartbeat returns the heartbeat interval to use for sec: the default
+// when none is set, and never less than the floor.
+func NormalizePlanHeartbeat(sec int) int {
+	if sec <= 0 {
+		sec = DefaultPlanHeartbeatSeconds
 	}
-	return sec
+	return max(sec, MinPlanHeartbeatSeconds())
 }
 
 func (d *DB) CreateTask(description, goal string, llmProfileID *int64, timeoutSeconds, planHeartbeatSeconds int) (*Task, error) {
@@ -179,7 +200,8 @@ type TaskCreateOptions struct {
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
 	PlanHeartbeatSeconds int
-	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86).
+	// PlanQuietMode is the per-task quiet-mode switch; nil = default on (#86), off
+	// for a ctf task.
 	PlanQuietMode *bool
 	// CoverageEnabled is the "asset coverage" feature switch; nil=default on (true), letting
 	// creation paths that do not care about the switch (orchestration spawn, old API) keep the
@@ -276,12 +298,15 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	if opts.TimeoutSeconds < 0 {
 		opts.TimeoutSeconds = 0
 	}
-	opts.PlanHeartbeatSeconds = normalizeHeartbeat(opts.PlanHeartbeatSeconds)
+	opts.PlanHeartbeatSeconds = NormalizePlanHeartbeat(opts.PlanHeartbeatSeconds)
 	taskMode, coverageProfile, coverageRiskClasses, err := NormalizeTaskModeAndCoverage(opts.TaskMode, opts.CoverageProfile, opts.CoverageRiskClasses)
 	if err != nil {
 		return nil, err
 	}
-	coverageEnabled := opts.CoverageEnabled == nil || *opts.CoverageEnabled
+	coverageEnabled := taskMode != TaskModeCTF
+	if opts.CoverageEnabled != nil {
+		coverageEnabled = *opts.CoverageEnabled
+	}
 	if taskMode == TaskModeCoverage {
 		coverageEnabled = true
 	}
@@ -306,7 +331,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		id := opts.LLMProfileIDs[0]
 		active = &id
 	}
-	quietMode := true
+	quietMode := taskMode != TaskModeCTF
 	if opts.PlanQuietMode != nil {
 		quietMode = *opts.PlanQuietMode
 	}
@@ -687,6 +712,30 @@ type TaskPatch struct {
 	ClientIP  string
 }
 
+// UpdateTaskDescription replaces a task's description. Files attached in the
+// new-task form are staged before the task exists, so the description carries a
+// staging path; at creation they are promoted into the task's run directory and
+// the stored description has to follow them.
+// UpdateTaskDescription rewrites a task's description. The exploration root
+// carries the same text, written from the description at creation, and the
+// planner and worker projections read it from there (ExplorationStore.Root), so
+// a description that changed in one table only would leave those readers with
+// the old text. Both are updated in one transaction.
+func (d *DB) UpdateTaskDescription(id int64, description string) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE tasks SET description=$2 WHERE id=$1`, id, description); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE explorations SET description=$2 WHERE id=(SELECT exploration_id FROM tasks WHERE id=$1)`, id, description); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // UpdateTask applies a metadata patch and records target gate and Turbo mode
 // changes in task activity.
 // Re-pinning an already pinned task preserves its original position.
@@ -889,6 +938,143 @@ UPDATE tasks
 	return n > 0, nil
 }
 
+// CompleteTaskIfGoalsSettled persists the task as done only if every goal
+// is still settled (none open) at write time. Goal insertion takes a share
+// lock on the task row (see AddNodeContext), so a goal created during the
+// scan cannot slip past it and commit under a done task. The goal rows are locked for
+// the transaction, so a concurrent proof withdrawal that reopens a goal
+// either commits first (this call then sees the open goal and refuses,
+// leaving the task running for another planning round) or waits until the
+// completion has committed. Without the fence, a goal reopened after the
+// planner read all goals as settled would still see the task persisted as
+// done and its workers cancelled. Returns false, writing nothing, when a
+// goal is open, the task is missing, or another terminal status already
+// stuck; a task already done with settled goals reports true.
+func (d *DB) CompleteTaskIfGoalsSettled(ctx context.Context, id int64) (bool, error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	var expID int64
+	var status string
+	err = tx.QueryRowContext(ctx, `SELECT exploration_id, status FROM tasks WHERE id=$1 FOR UPDATE`, id).Scan(&expID, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT state FROM exploration_nodes
+		WHERE exploration_id=$1 AND kind=$2 ORDER BY id FOR UPDATE`, expID, KindGoal)
+	if err != nil {
+		return false, err
+	}
+	open := false
+	for rows.Next() {
+		var state string
+		if err := rows.Scan(&state); err != nil {
+			rows.Close()
+			return false, err
+		}
+		if state == "open" {
+			open = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, err
+	}
+	rows.Close()
+	if open {
+		return false, nil
+	}
+	if status == "done" {
+		return true, tx.Commit()
+	}
+	if IsTerminal(status) {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE tasks
+   SET status = 'done',
+       completed_at = COALESCE(completed_at, now())
+ WHERE id = $1`, id); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// SettleTaskTerminal persists the deadline/budget settlement outcome.
+// The resource stop always lands with its end reason, but the successful
+// done classification (met) is conditioned on the goal state at write
+// time: the task row and goal rows are locked in the same order
+// CompleteTaskIfGoalsSettled and goal reopening use, so a goal reopened
+// after the final planner judged completion settles as timeout instead
+// of done, and a reopen that has not committed yet waits. First
+// terminal writer wins: an already-terminal task reports its existing
+// status with won=false and nothing is written.
+func (d *DB) SettleTaskTerminal(ctx context.Context, id int64, met bool, endReason string) (status string, won bool, err error) {
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
+	var expID int64
+	err = tx.QueryRowContext(ctx, `SELECT exploration_id, status FROM tasks WHERE id=$1 FOR UPDATE`, id).Scan(&expID, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if IsTerminal(status) {
+		return status, false, tx.Commit()
+	}
+	status = "timeout"
+	if met {
+		rows, err := tx.QueryContext(ctx, `SELECT state FROM exploration_nodes
+			WHERE exploration_id=$1 AND kind=$2 ORDER BY id FOR UPDATE`, expID, KindGoal)
+		if err != nil {
+			return "", false, err
+		}
+		open := false
+		for rows.Next() {
+			var state string
+			if err := rows.Scan(&state); err != nil {
+				rows.Close()
+				return "", false, err
+			}
+			if state == "open" {
+				open = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", false, err
+		}
+		rows.Close()
+		if !open {
+			status = "done"
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE tasks
+   SET status = $2,
+       completed_at = COALESCE(completed_at, now()),
+       end_reason = $3
+ WHERE id = $1`, id, status, endReason); err != nil {
+		return "", false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, err
+	}
+	return status, true, nil
+}
+
 // ClearRunEndReason drops the end_reason of a task that is running again (a
 // revived run). A terminal task keeps its reason.
 func (d *DB) ClearRunEndReason(id int64) error {
@@ -1043,6 +1229,9 @@ DELETE FROM assets a USING deletable d WHERE a.id=d.id`, id, expID)
 		return result, err
 	}
 	if err := settleTaskTargetRequests(tx, id); err != nil {
+		return result, err
+	}
+	if err := deleteCoverageEpochs(tx, id); err != nil {
 		return result, err
 	}
 	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1`, id); err != nil {

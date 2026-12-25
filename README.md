@@ -150,7 +150,7 @@ flowchart TD
   plan -->|"goals reached"| done(["Hunt finished"])
 ```
 
-In-scope hosts, ports and endpoints that a hunt discovers go to your Assets, and the next hunt on that program starts with them.
+In-scope hosts, ports and endpoints that a hunt discovers go to your Assets, and the next hunt on that program starts with them. It is also told what became of the bugs AutoAR already has there, and its agents can look up those findings and earlier tests while they work.
 
 ### What runs by itself
 
@@ -211,7 +211,7 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
-| Test accounts | The logins on targets that people added or hunts registered, in one table under **Hunt → Test accounts**. Only an admin sees the passwords |
+| Test accounts | The logins on targets that people added or hunts registered, in one table, **Test accounts** in the menu. Only an admin sees the passwords |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications (**Assets → Announcements**) |
 | Tasks | Your to-dos, and an engagement for each program you hunt: what was tested, noticed and proven, its steps, notes, hosts and linked findings. Your own agent works them over MCP with one tool |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans and hits channel on Discord |
@@ -261,7 +261,7 @@ Scope Autopilot can plan and launch capped scans when program assets change (**A
 
 ### Assets
 
-The **Assets** page lists everything AutoAR knows about its targets: what scans and hunts found and what the programs' scopes name. Its tabs are Programs, Scope, Domains, Subdomains, IPs, Endpoints, JavaScript, Open ports and Announcements. Programs, Scope and Announcements have a word search and filters; the search of the others reads:
+The **Assets** page lists everything AutoAR knows about its targets: what scans and hunts found and what the programs' scopes name. Its tabs are Programs, Scope, Domains, Subdomains, IPs, Endpoints, JavaScript, Open ports and Announcements. **Add program** on the Programs tab takes a private program or one that runs on no platform: its scope and rules, which hunts, scans and the scope check then go by. Programs, Scope and Announcements have a word search and filters; the search of the others reads:
 
 | Search | Finds |
 |---|---|

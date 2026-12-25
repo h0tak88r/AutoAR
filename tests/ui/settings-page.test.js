@@ -53,6 +53,8 @@ async function open(me = admin) {
     location: { pathname: '/settings', search: '', origin: 'https://autoar.example.com' }, history: { replaceState() {} },
     apiFetch: async (route) => answers[route] ?? {}, apiPost: async () => ({}), buildAuthHeaders: async (h) => h, showToast() {}, uiIcon: () => '',
     renderReportTemplates() {}, addEventListener() {},
+    HuntEnginePage: { pages: () => [['LLM', 'llm', 'Settings'], ['Notifications', 'notify', 'Settings'], ['Chat bot', 'chat-bridge', 'Settings'], ['Logs', 'logs', 'Settings'], ['System Settings', 'settings', 'Settings'], ['MCP', 'mcp', 'Agents']]
+      .map(([title, at, group]) => ({ title, url: `/hunts/system/${at}/`, group })) },
   };
   const sent = [];
   const fetch = async (route, opts) => { if (opts.body) sent.push(JSON.parse(opts.body)); return { ok: true, json: async () => answers[route] ?? { ok: true } }; };
@@ -104,6 +106,14 @@ test('every setting is on the page, in its section', async () => {
   }
   for (const what of ['data-user-action="role"', 'data-user-action="reset"', 'data-user-action="toggle"', 'data-user-action="delete"', 'data-user-action="add"', 'data-mcp-revoke="m1"', 'data-restore-key="b/1"', 'data-h1s-save="7"', 'data-ai-test="deepseek"',
     'data-ai-remove-key="deepseek"', 'data-ai-save-fallback', 'data-discord="test"', 'data-discord-channel="findings"', 'data-discord-switch="all"']) assert.ok(html.includes(what), what);
+});
+
+test('Hunts leads to the settings of the hunt engine and says what each is for', async () => {
+  const html = (await open()).html();
+  const section = html.slice(html.indexOf('data-tab="hunts"', html.indexOf('settings-panes'))).split('<div class="settings-section')[0];
+  const rows = [...section.matchAll(/<div class="st-name">([^<]+) <\/div><div class="st-desc">([^<]+)<\/div>[\s\S]*?<a [^>]*href="([^"]+)" data-hunt-link aria-label="([^"]+)">Open<\/a>/g)].map(([, ...row]) => row);
+  assert.deepEqual(rows.map(([name, , href, label]) => [name, href, label]), [['LLM', 'llm'], ['Notifications', 'notify'], ['Chat bot', 'chat-bridge'], ['Logs', 'logs'], ['System Settings', 'settings']]
+    .map(([name, at]) => [name, `/hunts/system/${at}/`, `Open ${name}`]));
 });
 
 test('no id is used twice, every label has its field, and every div is closed', async () => {

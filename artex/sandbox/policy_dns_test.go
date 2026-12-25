@@ -35,13 +35,20 @@ func dnsPolicy(t *testing.T, cidrs []string, answers map[string][]string) *Egres
 }
 
 // A name in scope whose lookup fails, or answers nothing, is refused: CheckURL
-// cannot tell where the connection would go.
-func TestCheckURLDeniesOnDNSError(t *testing.T) {
+// cannot tell where the connection would go. The refusal is a resolution failure,
+// not a policy one, the way ResolveAndCheck classifies the same case.
+func TestCheckURLClassifiesDNSErrorAsResolutionFailure(t *testing.T) {
 	p := dnsPolicy(t, nil, map[string][]string{"empty.allowed.example": {}})
 	for _, u := range []string{"http://nxdomain.allowed.example/", "https://empty.allowed.example/x"} {
 		err := p.CheckURL(context.Background(), u)
-		if err == nil || !strings.Contains(err.Error(), "egress denied") {
-			t.Fatalf("CheckURL(%s) = %v, want a denial", u, err)
+		if err == nil {
+			t.Fatalf("CheckURL(%s) = nil, want an error", u)
+		}
+		if !errors.Is(err, ErrEgressDNS) {
+			t.Fatalf("CheckURL(%s) = %v, want it to wrap %v", u, err, ErrEgressDNS)
+		}
+		if errors.Is(err, ErrEgressDenied) {
+			t.Fatalf("CheckURL(%s) = %v, must not be classified as a policy denial", u, err)
 		}
 	}
 }
@@ -101,20 +108,45 @@ func TestCheckURLDNSDenialMessage(t *testing.T) {
 	}
 	ctx := WithResolver(context.Background(), tableResolver(map[string][]string{"empty.allowed.example": {}}))
 
+	// A resolver failure and an empty answer are resolution failures, not policy
+	// refusals: the name is in scope and has no address to connect to. Wrapping
+	// them in ErrEgressDenied told a caller the policy refused a target the policy
+	// had already allowed, and hid the real reason.
 	err = p.CheckURL(ctx, "http://empty.allowed.example/")
-	if err == nil || !strings.Contains(err.Error(), "egress denied") {
-		t.Fatalf("CheckURL(empty answer) = %v, want a denial", err)
+	if err == nil {
+		t.Fatal("CheckURL(empty answer) = nil, want an error")
+	}
+	if !errors.Is(err, ErrEgressDNS) {
+		t.Fatalf("CheckURL(empty answer) = %v, want it to wrap %v", err, ErrEgressDNS)
+	}
+	if errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("CheckURL(empty answer) = %v, must not be classified as a policy denial", err)
 	}
 	if strings.Contains(err.Error(), "<nil>") {
 		t.Fatalf("CheckURL(empty answer) error = %q, must not print a nil error", err)
 	}
 
 	err = p.CheckURL(ctx, "http://nxdomain.allowed.example/")
-	if err == nil || !strings.Contains(err.Error(), "egress denied") {
-		t.Fatalf("CheckURL(lookup error) = %v, want a denial", err)
+	if err == nil {
+		t.Fatal("CheckURL(lookup error) = nil, want an error")
+	}
+	if !errors.Is(err, ErrEgressDNS) {
+		t.Fatalf("CheckURL(lookup error) = %v, want it to wrap %v", err, ErrEgressDNS)
+	}
+	if errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("CheckURL(lookup error) = %v, must not be classified as a policy denial", err)
 	}
 	if !strings.Contains(err.Error(), "lookup nxdomain.allowed.example: no such host") {
 		t.Fatalf("CheckURL(lookup error) error = %q, want the underlying lookup error", err)
+	}
+
+	// A real refusal keeps its classification.
+	err = p.CheckURL(ctx, "http://outside.example/")
+	if err == nil || !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("CheckURL(out-of-scope host) = %v, want a policy denial", err)
+	}
+	if errors.Is(err, ErrEgressDNS) {
+		t.Fatalf("CheckURL(out-of-scope host) = %v, must not be classified as a resolution failure", err)
 	}
 }
 

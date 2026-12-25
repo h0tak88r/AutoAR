@@ -826,3 +826,106 @@ func TestTurboMidRunBlockedNameEndsRuleBlocked(t *testing.T) {
 		t.Fatalf("pins = %+v, want none", p)
 	}
 }
+
+// A call that names several hosts opens a request for each. The one Turbo
+// refuses blocks the call, but the later ones are still decided: none may stay
+// open with no call waiting on it.
+func TestTurboDecidesEveryRequestOfACall(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		blockFirst bool // an asset rule blocks the first name's address; else it does not exist
+		secondIP   string
+		wantCode   string
+		wantStatus string
+		wantPins   int
+	}{
+		{"neither name exists", false, "", TargetResolveFailed, "denied", 0},
+		{"second name resolves", false, "203.0.113.7", TargetResolveFailed, "allowed", 1},
+		{"first address blocked", true, "203.0.113.7", TargetRuleBlocked, "allowed", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := targetTestDB(t)
+			ic, res := pgGate(t, d)
+			scope, _, taskID := turboScope(t, d, ic, time.Minute, true)
+			res.mu.Lock()
+			res.errs["first.example.com"] = errNoSuchHost
+			res.errs["second.example.com"] = errNoSuchHost
+			res.mu.Unlock()
+			if tc.blockFirst {
+				res.set("first.example.com", "203.0.113.9")
+				if _, err := d.Assets().CreateTaskInterceptRule(taskID, "block", "exact_ip", "203.0.113.9", "turbo test", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.secondIP != "" {
+				res.set("second.example.com", tc.secondIP)
+			}
+
+			ctx := WithTargetScope(context.Background(), scope)
+			input := bashInput("curl -s https://first.example.com/ ; curl -s https://second.example.com/")
+			reqs, out := ic.CheckTargets(ctx, scope, "Bash", input)
+			if out.Code != "" || len(reqs) != 2 {
+				t.Fatalf("check: %+v %+v, want two requests", reqs, out)
+			}
+			ch := make(chan TargetResult, 1)
+			go func() { ch <- ic.RequestTargets(ctx, scope, "Bash", input, reqs, nil) }()
+			if got := promptResult(t, ch); got.Code != tc.wantCode || got.Host != "first.example.com" {
+				t.Fatalf("call: %+v, want %s for first.example.com", got, tc.wantCode)
+			}
+
+			if open := openRows(t, d, scope); len(open) != 0 {
+				t.Fatalf("open requests after the call: %v, want none", open)
+			}
+			var status string
+			if err := d.QueryRow(`SELECT status FROM intercept_pending WHERE task_id=$1 AND target_key LIKE 'second.example.com:%'`, scope.TaskID).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.wantStatus {
+				t.Fatalf("second request = %s, want %s", status, tc.wantStatus)
+			}
+			if p := pins(t, d, scope); len(p) != tc.wantPins {
+				t.Fatalf("pins = %+v, want %d", p, tc.wantPins)
+			}
+		})
+	}
+}
+
+// failingBlockRules is a store whose asset rules cannot be read.
+type failingBlockRules struct {
+	targetStore
+	calls *atomic.Int32
+}
+
+func (s failingBlockRules) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	s.calls.Add(1)
+	return nil, errors.New("rules offline")
+}
+
+// An unexpected error on a later request still ends the call at once, but the
+// agent hears the refusal that came first, not a gate failure.
+func TestTurboKeepsTheFirstRefusalOverALaterError(t *testing.T) {
+	d := targetTestDB(t)
+	ic, res := pgGate(t, d)
+	scope, _, _ := turboScope(t, d, ic, time.Minute, true)
+	res.mu.Lock()
+	res.errs["first.example.com"] = errNoSuchHost
+	res.mu.Unlock()
+	res.set("second.example.com", "203.0.113.7")
+
+	ctx := WithTargetScope(context.Background(), scope)
+	input := bashInput("curl -s https://first.example.com/ ; curl -s https://second.example.com/")
+	reqs, out := ic.CheckTargets(ctx, scope, "Bash", input)
+	if out.Code != "" || len(reqs) != 2 {
+		t.Fatalf("check: %+v %+v, want two requests", reqs, out)
+	}
+	var calls atomic.Int32
+	ic.targets = failingBlockRules{ic.targets, &calls}
+	ch := make(chan TargetResult, 1)
+	go func() { ch <- ic.RequestTargets(ctx, scope, "Bash", input, reqs, nil) }()
+	if got := promptResult(t, ch); got.Code != TargetResolveFailed || got.Host != "first.example.com" {
+		t.Fatalf("call: %+v, want %s for first.example.com", got, TargetResolveFailed)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("the asset rules were read %d times, want once, for the second request", n)
+	}
+}

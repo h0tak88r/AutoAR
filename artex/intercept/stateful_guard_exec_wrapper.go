@@ -147,7 +147,7 @@ func childMutatesHTTP(words []callWord) bool {
 	if isShellWrapper(p) || p == "sh" || p == "bash" || p == "dash" || p == "zsh" || p == "ksh" {
 		// A shell child runs its -c payload: classify that, not the shell text.
 		for _, payload := range interpreterPayloads(p, words) {
-			if _, mut, _, ok := classifyShellCommand(payload, 1); ok && mut {
+			if _, mut, _, ok, _, _ := classifyShellCommand(payload, 1); ok && mut {
 				return true
 			}
 			if textMatchesMutatingHTTP(payload) {
@@ -164,7 +164,7 @@ func childMutatesHTTP(words []callWord) bool {
 		text = append(text, w.Value)
 	}
 	child := strings.Join(text, " ")
-	if _, mut, _, ok := classifyShellCommand(child, 1); ok {
+	if _, mut, _, ok, _, _ := classifyShellCommand(child, 1); ok {
 		return mut
 	}
 	return textMatchesMutatingHTTP(child)

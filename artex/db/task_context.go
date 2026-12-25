@@ -292,8 +292,10 @@ func chainEntry(profileID, position sql.NullInt64, status, lastError sql.NullStr
 	return entry
 }
 
+const taskSourceIDsSQL = `SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`
+
 func (d *DB) TaskSourceIDs(taskID int64) ([]int64, error) {
-	return queryList(d, scanInt64, `SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`, taskID)
+	return queryList(d, scanInt64, taskSourceIDsSQL, taskID)
 }
 
 // TaskCompanyIDs returns the companies whose asset scopes are available to the
