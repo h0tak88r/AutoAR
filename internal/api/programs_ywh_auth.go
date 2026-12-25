@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -32,7 +34,7 @@ const ywhCodeLife = 30 * time.Second
 // ywhSignIn is the last sign-in of an account.
 type ywhSignIn struct {
 	mu     sync.Mutex
-	with   [sha256.Size]byte // of the email, password and 2FA secret it was tried with
+	with   []byte // ywhMark of the email, password and 2FA secret it was tried with
 	at     time.Time
 	token  string
 	err    error
@@ -44,6 +46,17 @@ var (
 	ywhAuthBase = "https://api.yeswehack.com"
 	ywhNextCode = func() { time.Sleep(time.Until(time.Now().Truncate(ywhCodeLife).Add(ywhCodeLife + time.Second))) }
 )
+
+// ywhMarkKey is another one after each start, so a mark tells nothing about a password.
+var ywhMarkKey = []byte(rand.Text())
+
+func ywhMark(parts ...string) []byte {
+	mac := hmac.New(sha256.New, ywhMarkKey)
+	for _, p := range parts {
+		fmt.Fprintf(mac, "%d:%s", len(p), p)
+	}
+	return mac.Sum(nil)
+}
 
 var errYWHCode = errors.New("YesWeHack refused the 2FA code. If this stays, save the account's 2FA secret again")
 
@@ -57,7 +70,7 @@ func ywhReauth(email, password, totpSecret string) (string, error) {
 	s := kept.(*ywhSignIn)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if with := sha256.Sum256([]byte(email + "\x00" + password + "\x00" + totpSecret)); s.with != with {
+	if with := ywhMark(email, password, totpSecret); !hmac.Equal(s.with, with) {
 		s.with, s.at, s.worked = with, time.Time{}, false
 	}
 	if time.Since(s.at) < ywhCodeLife {
