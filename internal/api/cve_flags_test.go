@@ -20,14 +20,12 @@ func flagRouter() *gin.Engine {
 	r := approvalRouter()
 	r.POST("/api/pocday/approve-all", apiPocdayApproveAll)
 	r.POST("/api/pocday/:cve/run", apiPocdayRunNow)
-	r.GET("/api/pocday/:cve", apiPocdayRun)
-	r.POST("/api/cves/:id/flag", apiFlagCVE)
-	r.DELETE("/api/cves/:id/flag", apiUnflagCVE)
+	r.GET("/api/cves/:id", apiGetCVE)
+	r.PATCH("/api/cves/:id/verdict", apiSetCVEVerdict)
+	r.PUT("/api/cves/:id/template", apiSaveCVETemplate)
 	r.GET("/api/cves", apiListCVEs)
 	return r
 }
-
-var flagTestHosts = []db.FingerprintHost{{Subdomain: "app.example.com", URL: "https://app.example.com"}}
 
 // parkForApproval tracks a CVE and runs PoC-day on it until it waits for
 // approval; it returns the run.
@@ -68,7 +66,7 @@ func listedCVEs(t *testing.T, r *gin.Engine, query string) (ids []string, flags 
 // approved or raced, and is never scanned; unflagged, it waits again with the
 // same template, and approving it runs exactly that template.
 func TestCVEFlagHoldsApprovalAndScans(t *testing.T) {
-	f := setupPocday(t, approvalTemplate(""), "", flagTestHosts, 1)
+	f := setupPocday(t, approvalTemplate(""), "", 1)
 	t.Setenv("CVE_SCAN_APPROVAL", "") // default: on
 	run := parkForApproval(t, "CVE-2026-9101")
 	r := flagRouter()
@@ -78,22 +76,22 @@ func TestCVEFlagHoldsApprovalAndScans(t *testing.T) {
 	}
 
 	// Bad input.
-	if w, _ := doJSON(r, http.MethodPost, "/api/cves/CVE-2026-9101/flag", `{"kind":"maybe"}`); w.Code != http.StatusBadRequest {
+	if w, _ := doJSON(r, http.MethodPatch, "/api/cves/CVE-2026-9101/verdict", `{"verdict":"maybe"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("unknown kind = %d", w.Code)
 	}
-	if w, _ := doJSON(r, http.MethodPost, "/api/cves/CVE-2026-0404/flag", `{}`); w.Code != http.StatusNotFound {
+	if w, _ := doJSON(r, http.MethodPatch, "/api/cves/CVE-2026-0404/verdict", `{"verdict":"false_positive"}`); w.Code != http.StatusNotFound {
 		t.Fatalf("untracked CVE = %d", w.Code)
 	}
 
 	// Flag it.
-	w, out := doJSON(r, http.MethodPost, "/api/cves/CVE-2026-9101/flag", `{"kind":"false_positive","reason":"the PoC only reads a version banner"}`)
+	w, out := doJSON(r, http.MethodPatch, "/api/cves/CVE-2026-9101/verdict", `{"verdict":"false_positive","reason":"the PoC only reads a version banner"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("flag = %d %v", w.Code, out)
 	}
-	if fl, _ := out["flag"].(map[string]any); fl["kind"] != "false_positive" || fl["flagged_by"] == "" {
-		t.Fatalf("flag body: %v", out)
+	if fl, _ := db.GetCVEFlag("CVE-2026-9101"); fl == nil || fl.Kind != "false_positive" || fl.FlaggedBy == "" {
+		t.Fatalf("flag: %+v", fl)
 	}
-	if events, _ := db.ListAuditEvents(10, "", "cve.flag"); !auditHas(events, "cve.flag") {
+	if events, _ := db.ListAuditEvents(10, "", "cve.verdict"); !auditHas(events, "cve.verdict") {
 		t.Fatalf("flag not audited: %+v", events)
 	}
 	if _, ok := waitingIDs()["CVE-2026-9101"]; ok {
@@ -126,19 +124,19 @@ func TestCVEFlagHoldsApprovalAndScans(t *testing.T) {
 	}
 	resolves := f.resolves
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-9101", Force: true, Reason: "MCP pocday_run"})
-	if got, _ := db.GetPocdayRun("CVE-2026-9101"); got.Status != pocdayAwaiting || got.PendingSHA != run.PendingSHA || f.passSpec != nil || f.resolves != resolves {
+	if got, _ := db.GetPocdayRun("CVE-2026-9101"); got.Status != pocdayAwaiting || got.PendingSHA != run.PendingSHA || len(f.sweeps) != 0 || f.resolves != resolves {
 		t.Fatalf("a flagged CVE must not be resolved or scanned, and keep its waiting template: %+v", got)
 	}
 	if res := mcpCallTool("pocday_run", map[string]any{"cve": "CVE-2026-9101"}); res["isError"] != true {
 		t.Fatalf("MCP pocday_run must refuse a flagged CVE: %v", res)
 	}
-	if w, out := doJSON(r, http.MethodGet, "/api/pocday/CVE-2026-9101", ""); w.Code != http.StatusOK || out["flag"] == nil {
+	if w, out := doJSON(r, http.MethodGet, "/api/cves/CVE-2026-9101", ""); w.Code != http.StatusOK || out["flag"] == nil {
 		t.Fatalf("the run detail must carry the flag: %d %v", w.Code, out)
 	}
 
 	// Unflag: it waits again, with the same template.
-	w, out = doJSON(r, http.MethodDelete, "/api/cves/CVE-2026-9101/flag", "")
-	if w.Code != http.StatusOK || out["unflagged"] != true {
+	w, out = doJSON(r, http.MethodPatch, "/api/cves/CVE-2026-9101/verdict", `{"verdict":"none"}`)
+	if w.Code != http.StatusOK || out["verdict"] != "" {
 		t.Fatalf("unflag = %d %v", w.Code, out)
 	}
 	if sha := waitingIDs()["CVE-2026-9101"]; sha != run.PendingSHA {
@@ -152,20 +150,17 @@ func TestCVEFlagHoldsApprovalAndScans(t *testing.T) {
 	if w.Code != http.StatusAccepted || out["queued"] != true {
 		t.Fatalf("approve = %d %v", w.Code, out)
 	}
-	waitPocdayStatus(t, "CVE-2026-9101", pocdayDone)
+	waitPocdayStatus(t, "CVE-2026-9101", pocdayRunning)
 	waitPocdayIdle(t)
-	f.mu.Lock()
-	spec := f.passSpec
-	f.mu.Unlock()
-	if spec == nil || spec.Raw != goodAITemplate || len(spec.Hosts) != 1 || spec.Hosts[0] != "https://app.example.com" {
-		t.Fatalf("the approved template must be what runs, on the hosts it waited for: %+v", spec)
+	if len(f.sweeps) != 1 || f.sweeps[0].Raw != goodAITemplate {
+		t.Fatalf("the approved template must be what runs: %+v", f.sweeps)
 	}
 }
 
 // Approve all approves every item pinned to the sha the page showed: a
 // template that changed since is refused and keeps waiting; the others run.
 func TestPocdayApproveAll(t *testing.T) {
-	f := setupPocday(t, approvalTemplate(""), "", flagTestHosts, 0)
+	f := setupPocday(t, approvalTemplate(""), "", 0)
 	t.Setenv("CVE_SCAN_APPROVAL", "")
 	a := parkForApproval(t, "CVE-2026-9101")
 	b := parkForApproval(t, "CVE-2026-9102")
@@ -189,16 +184,13 @@ func TestPocdayApproveAll(t *testing.T) {
 	if len(approved) != 1 || approved[0] != a.CVEID || len(failed) != 2 || out["queued"] != float64(1) {
 		t.Fatalf("approve all result: %v", out)
 	}
-	waitPocdayStatus(t, a.CVEID, pocdayDone)
+	waitPocdayStatus(t, a.CVEID, pocdayRunning)
 	waitPocdayIdle(t)
 	if got, _ := db.GetPocdayRun(b.CVEID); got.Status != pocdayAwaiting || got.PendingSHA != b.PendingSHA {
 		t.Fatalf("a refused item keeps waiting: %+v", got)
 	}
-	f.mu.Lock()
-	spec := f.passSpec
-	f.mu.Unlock()
-	if spec == nil || spec.CVE != a.CVEID || spec.Raw != goodAITemplate {
-		t.Fatalf("approved run spec: %+v", spec)
+	if len(f.sweeps) != 1 || f.sweeps[0].CVE != a.CVEID || f.sweeps[0].Raw != goodAITemplate {
+		t.Fatalf("approved run: %+v", f.sweeps)
 	}
 	if got, _ := db.GetPocdayRun(a.CVEID); got.ApprovedSHA != a.PendingSHA || got.ApprovedBy == "" {
 		t.Fatalf("approved run: %+v", got)
@@ -212,7 +204,7 @@ func TestPocdayApproveAll(t *testing.T) {
 // catch-up from the PoC log, no deferred sweep. A run caught mid-pipeline is
 // closed as skipped, and a flagged CVE without a run gets none.
 func TestFlaggedCVEStopsPocdayHousekeeping(t *testing.T) {
-	f := setupPocday(t, approvalTemplate(""), "", flagTestHosts, 0)
+	f := setupPocday(t, approvalTemplate(""), "", 0)
 	now := time.Now().UTC()
 	old := now.Add(-time.Hour).Unix()
 	for _, id := range []string{"CVE-2026-9201", "CVE-2026-9202", "CVE-2026-9203", "CVE-2026-9204", "CVE-2026-9205", "CVE-2026-9206"} {
@@ -259,8 +251,11 @@ func TestFlaggedCVEStopsPocdayHousekeeping(t *testing.T) {
 		t.Fatalf("a flagged CVE must not get a run: %+v (resolves %d)", run, f.resolves)
 	}
 	// The deferred full sweep waits while the CVE is flagged.
-	sweep := &db.PocdayRun{CVEID: "CVE-2026-9202", Status: pocdayNoHosts, SweepPending: true, TemplatePath: "/nonexistent.yaml"}
-	if pocdayLaunchDeferredSweep(sweep) || !sweep.SweepPending {
+	sweep := &db.PocdayRun{CVEID: "CVE-2026-9202", Status: pocdayQueued, SweepPending: true, TemplatePath: "/nonexistent.yaml"}
+	if err := db.SavePocdayRun(sweep); err != nil {
+		t.Fatal(err)
+	}
+	if pocdayLaunchSweep(sweep) || !sweep.SweepPending {
 		t.Fatalf("a flagged CVE must not sweep, and its sweep stays pending: %+v", sweep)
 	}
 }
@@ -304,12 +299,12 @@ func TestCVERadarDropsFlagged(t *testing.T) {
 // Members approve, reject, approve all, flag and unflag through the real
 // auth middleware: none of it is Settings, Money or a secret.
 func TestMemberApprovesAndFlagsCVEs(t *testing.T) {
-	f := setupPocday(t, approvalTemplate(""), "", flagTestHosts, 0)
+	f := setupPocday(t, approvalTemplate(""), "", 0)
 	env := newMemberPagesEnv(t)
 	t.Setenv("CVE_SCAN_APPROVAL", "")
 	for _, rt := range [][2]string{
 		{"POST", "/api/pocday/:cve/approve"}, {"POST", "/api/pocday/:cve/reject"}, {"POST", "/api/pocday/approve-all"},
-		{"POST", "/api/cves/:id/flag"}, {"DELETE", "/api/cves/:id/flag"}, {"GET", "/api/cves"},
+		{"PATCH", "/api/cves/:id/verdict"}, {"PUT", "/api/cves/:id/template"}, {"GET", "/api/cves"},
 	} {
 		if memberAdminOnlyPath(rt[0], rt[1]) {
 			t.Errorf("%s %s must be open to members", rt[0], rt[1])
@@ -325,13 +320,12 @@ func TestMemberApprovesAndFlagsCVEs(t *testing.T) {
 	g.POST("/pocday/:cve/approve", apiPocdayApprove)
 	g.POST("/pocday/:cve/reject", apiPocdayReject)
 	g.POST("/pocday/approve-all", apiPocdayApproveAll)
-	g.POST("/cves/:id/flag", apiFlagCVE)
-	g.DELETE("/cves/:id/flag", apiUnflagCVE)
+	g.PATCH("/cves/:id/verdict", apiSetCVEVerdict)
 
 	if w := req(t, r, http.MethodPost, "/api/pocday/"+a.CVEID+"/approve", env.member, map[string]string{"sha": a.PendingSHA}); w.Code != http.StatusAccepted {
 		t.Fatalf("member approve = %d %s", w.Code, w.Body.String())
 	}
-	waitPocdayStatus(t, a.CVEID, pocdayDone)
+	waitPocdayStatus(t, a.CVEID, pocdayRunning)
 	waitPocdayIdle(t)
 	if run, _ := db.GetPocdayRun(a.CVEID); run.ApprovedBy != "mbr" {
 		t.Fatalf("approved by: %+v", run)
@@ -339,20 +333,20 @@ func TestMemberApprovesAndFlagsCVEs(t *testing.T) {
 	if w := req(t, r, http.MethodPost, "/api/pocday/"+b.CVEID+"/reject", env.member, map[string]string{"reason": "fake PoC"}); w.Code != http.StatusOK {
 		t.Fatalf("member reject = %d %s", w.Code, w.Body.String())
 	}
-	if w := req(t, r, http.MethodPost, "/api/cves/"+c.CVEID+"/flag", env.member, map[string]string{"kind": "invalid"}); w.Code != http.StatusOK {
+	if w := req(t, r, http.MethodPatch, "/api/cves/"+c.CVEID+"/verdict", env.member, map[string]string{"verdict": "invalid"}); w.Code != http.StatusOK {
 		t.Fatalf("member flag = %d %s", w.Code, w.Body.String())
 	}
 	if fl, _ := db.GetCVEFlag(c.CVEID); fl == nil || fl.FlaggedBy != "mbr" {
 		t.Fatalf("flagged by: %+v", fl)
 	}
-	if w := req(t, r, http.MethodDelete, "/api/cves/"+c.CVEID+"/flag", env.member, nil); w.Code != http.StatusOK {
+	if w := req(t, r, http.MethodPatch, "/api/cves/"+c.CVEID+"/verdict", env.member, map[string]string{"verdict": "none"}); w.Code != http.StatusOK {
 		t.Fatalf("member unflag = %d %s", w.Code, w.Body.String())
 	}
 	w := req(t, r, http.MethodPost, "/api/pocday/approve-all", env.member, map[string]any{"items": []map[string]string{{"cve": c.CVEID, "sha": c.PendingSHA}}})
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"approved":["`+c.CVEID+`"]`) {
 		t.Fatalf("member approve all = %d %s", w.Code, w.Body.String())
 	}
-	waitPocdayStatus(t, c.CVEID, pocdayDone)
+	waitPocdayStatus(t, c.CVEID, pocdayRunning)
 	waitPocdayIdle(t)
 	_ = f
 }

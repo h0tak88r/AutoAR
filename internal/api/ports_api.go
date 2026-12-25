@@ -48,7 +48,7 @@ func launchPortSurface(rawRoot, name, actor string) (string, string, error) {
 	}
 	scanID := "ports-" + time.Now().Format("20060102150405") + "-" + generateScanID(nil)[:8]
 	recordScanName(scanID, name)
-	utils.SendPurposeWebhookErr("scans", "[PORTS] **Port-surface scan** — `"+nonEmptyStr(name, target)+"` launched (top-100 ports).")
+	utils.DiscordText("scans", "[PORTS] **Port-surface scan** — `"+nonEmptyStr(name, target)+"` launched (top-100 ports).")
 	startPortSurface(scanID, target, actor)
 	return scanID, "port-surface scan launched for " + target, nil
 }
@@ -127,7 +127,7 @@ func startPortSurface(scanID, target, actor string) {
 			_ = db.UpdateScanStats(scanID, openTotal, 0)
 		}
 		stdLog(scanID, "[OK] port surface complete: %d open port(s) recorded", openTotal)
-		utils.SendMonitorWebhook(fmt.Sprintf(
+		utils.SendDiscordText("scans", fmt.Sprintf(
 			"[PORTS] **Port-surface scan complete** — `%s`\nHosts: %d · open ports recorded: %d",
 			target, len(hosts), openTotal))
 		return nil

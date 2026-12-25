@@ -60,6 +60,9 @@ type Options struct {
 	// no JSON mode, which conflicts); the others ignore them and fall back to
 	// the prompt's own text protocol. Read the calls with ChatReply.
 	Tools []ToolDef
+	// Usable reports whether the caller can do something with a reply. The free models
+	// go on to the next one when it says no.
+	Usable func(text string) bool
 }
 
 // ToolDef is one function the model may call.
@@ -82,6 +85,9 @@ type Reply struct {
 	Text      string
 	ToolCalls []ToolCall
 	Model     string // the model that answered, where the provider can choose one
+
+	filtered bool // the provider's content filter cut it
+	billed   bool // the provider says it cost money
 }
 
 const (
@@ -542,7 +548,7 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 	if err != nil {
 		return Reply{}, fmt.Errorf("%s (%s): %w", p.Name, model, err)
 	}
-	reply.Model = model
+	reply.Model, reply.billed = model, billed(raw)
 	return reply, nil
 }
 
@@ -672,6 +678,7 @@ func (p Provider) post(ctx context.Context, endpoint, key string, body []byte) (
 func (p Provider) parseReply(raw []byte) (Reply, error) {
 	var text string
 	var calls []ToolCall
+	var filtered bool
 	if p.gemini {
 		var r struct {
 			Candidates []struct {
@@ -734,6 +741,7 @@ func (p Provider) parseReply(raw []byte) (Reply, error) {
 			}
 		}
 		text = r.Choices[0].Message.Content
+		filtered = r.Choices[0].FinishReason == "content_filter"
 		// Reasoning models (deepseek-reasoner and the deepseek-flash alias)
 		// can exhaust the token budget on reasoning and return an empty
 		// content with the whole answer in reasoning_content. Salvage it
@@ -746,7 +754,7 @@ func (p Provider) parseReply(raw []byte) (Reply, error) {
 	if text == "" && len(calls) == 0 {
 		return Reply{}, errors.New("provider returned an empty reply")
 	}
-	return Reply{Text: text, ToolCalls: calls}, nil
+	return Reply{Text: text, ToolCalls: calls, filtered: filtered}, nil
 }
 
 // geminiGenConfig is Gemini's generationConfig block.
@@ -802,6 +810,12 @@ func (p Provider) ListModels(ctx context.Context) ([]string, error) {
 type listedModel struct {
 	ID        string   `json:"id"`
 	Endpoints []string `json:"supported_endpoints"` // Command Code
+
+	// Raw, so that a list which has something else there can still be read.
+	Cost    json.RawMessage `json:"cost"`    // OpenCode
+	API     json.RawMessage `json:"api"`     // OpenCode: the APIs it answers on, by name
+	Go      json.RawMessage `json:"go"`      // OpenCode Go: whether it trains on what it gets
+	Pricing json.RawMessage `json:"pricing"` // OpenRouter
 }
 
 // models reads the provider's model list, in its order.

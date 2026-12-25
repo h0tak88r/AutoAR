@@ -218,16 +218,20 @@ func apiProgramDetail(c *gin.Context) {
 		}
 	}
 
-	// Payout / speed / rules published by the platform. HackerOne rows are
-	// refreshed on demand when missing or older than a day.
+	// Payout / speed / rules published by the platform. A HackerOne program
+	// without a row is asked for here; one older than a day is shown as it is
+	// and refreshed behind the page, so that opening it does not wait for
+	// HackerOne (or for the collector, which holds the same lock).
 	var metrics *db.ProgramMetrics
 	if m, ok, err := db.GetProgramMetrics(platform, handle); err == nil && ok {
 		metrics = &m
 	}
-	if platform == "h1" && (metrics == nil || time.Since(time.Unix(metrics.FetchedAt, 0)) > programMetricsMaxAge) {
+	if platform == "h1" && metrics == nil {
 		if m, ok := fetchH1ProgramMetrics(handle); ok {
 			metrics = &m
 		}
+	} else if platform == "h1" && time.Since(time.Unix(metrics.FetchedAt, 0)) > programMetricsMaxAge {
+		utils.SafeGo("h1-metrics:"+handle, func() { fetchH1ProgramMetrics(handle) })
 	}
 
 	out := gin.H{

@@ -174,6 +174,46 @@ test('the old addresses lead here, and one that names a program opens it once', 
   assert.deepEqual([found.url(), shown(found)], ['/assets?tab=programs&q=webonly', ['webonly']]);
 });
 
+// drawer is the program window: is it open, and what stands in it.
+const drawer = (p) => p.layers.filter((l) => l.className === 'tri-overlay' && !l.removed);
+const body = (l) => l.querySelector('.tri-dbody').innerHTML;
+
+test('a click anywhere on a row opens the program at once, before the server answers', async () => {
+  let answered;
+  const p = await open({ api: { '/api/scope/program-detail?': () => new Promise((r) => { answered = r; }) } });
+  await p.rest();
+  await p.row(0);
+  assert.equal(drawer(p).length, 1, 'open while the server still thinks');
+  assert.match(drawer(p)[0].innerHTML, /tri-dtitle">Acme<[\s\S]*Loading…/);
+  drawer(p)[0].on.click({ target: drawer(p)[0] });
+  assert.equal(drawer(p).length, 1, 'the second click of a double click does not close it');
+  answered({ assets: ['api.example.com'], findings: { count: 0, recent: [] } });
+  await p.rest();
+  assert.match(body(drawer(p)[0]), /Scope \/ assets \(1\)[\s\S]*api\.example\.com/);
+  await p.row(1);
+  assert.equal(drawer(p).length, 1, 'one program at a time');
+  assert.match(drawer(p)[0].innerHTML, /tri-dtitle">DeskCo</);
+  p.fire('keydown', { key: 'Escape', stopPropagation() {} });
+  assert.equal(drawer(p).length, 0);
+  answered({ assets: [] });
+  await p.rest();
+  assert.equal(drawer(p).length, 0, 'a late answer opens nothing again');
+});
+
+test('news does not take the row away while it is being clicked', async () => {
+  const p = await open();
+  await p.rest();
+  const before = p.html();
+  p.part('as-table').on.pointerdown();
+  p.part('as-table').innerHTML = 'the row under the finger';
+  p.window.AssetsPage.update('programs');
+  await p.rest();
+  assert.equal(p.html(), 'the row under the finger');
+  p.fire('pointerup');
+  await p.rest();
+  assert.equal(p.html(), before, 'after the release the news is there');
+});
+
 test('the tools of the page are in its menu; stored credentials are the admin\'s', async () => {
   const tools = ['Find a program', 'Sync catalog', 'Scan credentials', 'Scope watch', 'Scope autopilot', 'Hall of Fame', 'Copy all', 'Download'];
   const p = await open();

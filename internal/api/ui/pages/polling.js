@@ -48,7 +48,7 @@
  const state = window.state;
  switch (state.view) {
  case 'overview': window.loadStats(); window.loadScans(); if (window.loadAIUsage) window.loadAIUsage(); break;
- case 'scans': window.loadScans(); if (typeof window.loadDiscoveredAssets === 'function') window.loadDiscoveredAssets(); break;
+ case 'scans': window.loadScans(); if (window.ScanSchedules) window.ScanSchedules.load(); if (typeof window.loadDiscoveredAssets === 'function') window.loadDiscoveredAssets(); break;
  case 'assets': window.loadAssetsPage(); break;
  case 'securitylab': window.SecurityLabPage.load(); break;
  case 'mobile': window.MobilePage.load(); break;

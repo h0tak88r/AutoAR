@@ -1,14 +1,14 @@
 package api
 
-// False-positive flags on the CVE Radar page. Flagging a CVE (false positive
-// or not valid, with an optional reason) stops the radar alerting it and
-// PoC-day scanning it, takes it off the approval list, and hides it from the
-// radar table unless the Flagged filter asks for it. Unflagging restores all
-// of it: a run that was waiting for approval waits again. Members flag and
-// unflag too (see memberAdminOnlyPrefixes).
+// Removing CVEs from the CVE Radar page. A removed CVE is final: the radar
+// does not track or alert it again, PoC-day does not scan it, and it leaves the
+// approval list and the table. The Removed filter lists it, and Restore brings
+// all of it back: a run that was waiting for approval waits again. A CVE that
+// somebody called a false positive (cve_detail.go) is off the radar the same
+// way. Members remove and restore too (see memberAdminOnlyPrefixes).
 
 import (
-	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -34,13 +34,16 @@ func cveFlagNote(f *db.CVEFlag) string {
 		return ""
 	}
 	note := "flagged as " + db.CVEFlagLabel(f.Kind)
+	if f.Kind == db.CVEFlagRemoved {
+		note = "removed"
+	}
 	if f.FlaggedBy != "" {
 		note += " by " + f.FlaggedBy
 	}
 	if f.Reason != "" {
 		note += ": " + f.Reason
 	}
-	return note + " (unflag it to scan it)"
+	return note + " (restore it to scan it)"
 }
 
 // flaggedCVESet is every flagged CVE; nil (nothing filtered) when the read
@@ -54,47 +57,93 @@ func flaggedCVESet() map[string]bool {
 	return set
 }
 
-// POST /api/cves/:id/flag {"kind": "false_positive" | "invalid", "reason": "..."}
-func apiFlagCVE(c *gin.Context) {
-	id := strings.ToUpper(strings.TrimSpace(c.Param("id")))
-	var body struct {
-		Kind   string `json:"kind"`
-		Reason string `json:"reason"`
-	}
-	if c.Request.ContentLength != 0 {
-		if err := c.ShouldBindJSON(&body); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "send {kind, reason}"})
-			return
+// cveRemoveMax bounds one request; a page of the table holds 100.
+const cveRemoveMax = 500
+
+// cveIDList cleans a list of CVE ids; a bad one refuses the whole list.
+func cveIDList(ids []string) ([]string, error) {
+	out := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		id = strings.ToUpper(strings.TrimSpace(id))
+		if m := cveIDRE.FindString(id); m == "" || m != id {
+			return nil, fmt.Errorf("%q is not a CVE id", clipText(id, 40))
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
 		}
 	}
-	kind := db.NormalizeCVEFlagKind(body.Kind)
-	if kind == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "kind must be false_positive or invalid"})
-		return
+	if len(out) == 0 || len(out) > cveRemoveMax {
+		return nil, fmt.Errorf("send 1 to %d CVE ids", cveRemoveMax)
 	}
-	f, err := db.FlagCVE(id, kind, body.Reason, firstNonEmptyStr(currentUsername(c), "dashboard"))
-	if err != nil {
-		if errors.Is(err, db.ErrCVENotFound) {
-			c.JSON(http.StatusNotFound, gin.H{"error": id + " is not tracked by the radar"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	audit(c, "cve.flag", id, strings.TrimSpace(db.CVEFlagLabel(f.Kind)+" "+f.Reason))
-	c.JSON(http.StatusOK, gin.H{"cve_id": id, "flag": f})
+	return out, nil
 }
 
-// DELETE /api/cves/:id/flag — the CVE is scanned and alerted again.
-func apiUnflagCVE(c *gin.Context) {
-	id := strings.ToUpper(strings.TrimSpace(c.Param("id")))
-	had, err := db.UnflagCVE(id)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+// POST /api/cves/remove {"cves": ["CVE-..."], "reason": "..."}
+func apiRemoveCVEs(c *gin.Context) {
+	var body struct {
+		CVEs   []string `json:"cves"`
+		Reason string   `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "send {cves, reason}"})
 		return
 	}
-	if had {
-		audit(c, "cve.unflag", id, "")
+	ids, err := cveIDList(body.CVEs)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
-	c.JSON(http.StatusOK, gin.H{"cve_id": id, "unflagged": had})
+	n, err := db.RemoveCVEs(ids, body.Reason, firstNonEmptyStr(currentUsername(c), "dashboard"))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "removed": n})
+		return
+	}
+	audit(c, "cve.remove", cveListName(ids), clipText(strings.TrimSpace(strings.Join(ids, " ")+" "+body.Reason), 1000))
+	c.JSON(http.StatusOK, gin.H{"removed": n})
+}
+
+// POST /api/cves/restore {"cves": ["CVE-..."]}
+func apiRestoreCVEs(c *gin.Context) {
+	var body struct {
+		CVEs []string `json:"cves"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "send {cves}"})
+		return
+	}
+	ids, err := cveIDList(body.CVEs)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	n, err := restoreCVEs(ids)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "restored": n})
+		return
+	}
+	audit(c, "cve.restore", cveListName(ids), clipText(strings.Join(ids, " "), 1000))
+	c.JSON(http.StatusOK, gin.H{"restored": n})
+}
+
+func restoreCVEs(ids []string) (int, error) {
+	n := 0
+	for _, id := range ids {
+		had, err := db.UnflagCVE(id)
+		if err != nil {
+			return n, err
+		}
+		if had {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func cveListName(ids []string) string {
+	if len(ids) == 1 {
+		return ids[0]
+	}
+	return fmt.Sprintf("%d CVEs", len(ids))
 }

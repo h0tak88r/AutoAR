@@ -217,7 +217,7 @@ What comes back, within a minute:
   domain that only has hosts from hunts still searches for names and live hosts itself.
   Nothing is removed when a hunt or an asset is deleted. There is no message about them, and a subdomain monitor takes its first look
   at them without an alert. AutoAR has no place for the addresses of a name, so those stay in the hunt.
-- **Questions.** When a hunt waits for an answer or an approval, one notification in the app and on the monitoring channel.
+- **Questions.** When a hunt waits for an answer or an approval, one notification in the app and on the channel of the hunts.
 
 The columns **Status** and **Report** of the Findings page and the same two on the hunt's own pages follow each other, within a
 minute too. A change on one side, in the table, with the MCP tools, by the platform or by a click in the hunt, changes the same

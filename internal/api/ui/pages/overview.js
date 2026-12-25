@@ -95,15 +95,8 @@
  const cpu = Math.round(data.cpu_percent || 0);
  const ram = Math.round(data.memory_percent || 0);
 
- const cpuEl = document.getElementById('metric-cpu');
- const cpuFill = document.getElementById('metric-cpu-fill');
- const ramEl = document.getElementById('metric-ram');
- const ramFill = document.getElementById('metric-ram-fill');
-
- if (cpuEl) cpuEl.textContent = `${cpu}%`;
- if (cpuFill) cpuFill.style.width = `${cpu}%`;
- if (ramEl) ramEl.textContent = `${ram}%`;
- if (ramFill) ramFill.style.width = `${ram}%`;
+ const line = document.getElementById('sidebar-load');
+ if (line) line.textContent = `CPU ${cpu}% · RAM ${ram}%`;
  }
 
  function startMetricsPolling() {

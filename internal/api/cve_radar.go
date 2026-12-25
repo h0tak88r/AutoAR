@@ -171,8 +171,31 @@ type cveRadarItem struct {
 	Vector    string // full CVSS vector string
 	CWE       string
 	Published string // RFC3339
+	// PoCs are the links behind Proof, each with its own verdict.
+	PoCs []cveRadarPoC
 	// Tags is the pre-alert review (cve_radar_review.go).
 	Tags cveRadarTags
+}
+
+// cveRadarPoC is one public PoC link found this cycle.
+type cveRadarPoC struct {
+	Source  string
+	Link    string
+	Display string // how the alert shows it, when it has more than one
+	Tags    cveRadarTags
+}
+
+// setFeedPoC and setRepoPoCs say what confirmed the CVE.
+func (it *cveRadarItem) setFeedPoC(proof string) {
+	src, link := splitFeedProof(proof)
+	it.Proof, it.PoCs = proof, []cveRadarPoC{{Source: src, Link: link}}
+}
+
+func (it *cveRadarItem) setRepoPoCs(display, links []string) {
+	it.Proof = strings.Join(display, " · ")
+	for i, l := range links {
+		it.PoCs = append(it.PoCs, cveRadarPoC{Source: "github", Link: l, Display: display[i]})
+	}
 }
 
 // cveRadarPendingItem is a CVE that crossed the alert bar but has no public
@@ -419,8 +442,8 @@ func cveRadarCycle() {
 		cveRadarSaveSeen(seen)
 		_ = db.SetSetting(cveRadarWatermarkKey, strconv.FormatInt(now.Unix(), 10))
 		logger.GetLogger().Infof("[CVE-RADAR] baseline silent (%d CVEs marked seen)", len(seen))
-		if utils.MonitorWebhookConfigured() {
-			utils.SendMonitorWebhook(fmt.Sprintf(
+		if utils.DiscordConfigured("cves") {
+			utils.SendDiscordText("cves", fmt.Sprintf(
 				"[CVE RADAR] **CVE Radar active** — baseline silent (%d recent CVEs marked seen). "+
 					"Fresh publications land here for manual checks: CVSS ≥%.1f any product, ≥%.1f on watched products.",
 				len(seen), cveRadarCriticalMin(), cveRadarHighMin()))
@@ -474,10 +497,8 @@ func cveRadarCycle() {
 	for _, it := range fresh {
 		cveRadarTrackCVE(it)
 		if edbLink := edb[it.ID]; edbLink != "" {
-			it.Proof = edbLink // already labeled ("watchTowr blog: ..." etc.)
+			it.setFeedPoC(edbLink) // already labeled ("watchTowr blog: ..." etc.)
 			confirmed = append(confirmed, it)
-			src, link := splitFeedProof(edbLink)
-			cveRadarLogPoC(it.ID, it.CVSS, src, link)
 			continue
 		}
 		p := cveRadarPendingItem{ID: it.ID, Desc: it.Desc, CVSS: it.CVSS, Link: it.Link, FirstSeen: nowUnix,
@@ -491,11 +512,8 @@ func cveRadarCycle() {
 			p.LastChecked = nowUnix
 		}
 		if len(display) > 0 {
-			it.Proof = strings.Join(display, " · ")
+			it.setRepoPoCs(display, links)
 			confirmed = append(confirmed, it)
-			for _, l := range links {
-				cveRadarLogPoC(it.ID, it.CVSS, "github", l)
-			}
 		} else {
 			pending = append(pending, p)
 		}
@@ -525,10 +543,8 @@ func cveRadarCycle() {
 			continue
 		}
 		if edbLink := edb[p.ID]; edbLink != "" {
-			pit.Proof = edbLink
+			pit.setFeedPoC(edbLink)
 			confirmed = append(confirmed, pit)
-			src, link := splitFeedProof(edbLink)
-			cveRadarLogPoC(p.ID, p.CVSS, src, link)
 			continue
 		}
 		if searchedNow[p.ID] || searches >= 2*pocSearchMaxPerCycle {
@@ -540,11 +556,8 @@ func cveRadarCycle() {
 			p.LastChecked = nowUnix
 		}
 		if len(display) > 0 {
-			pit.Proof = strings.Join(display, " · ")
+			pit.setRepoPoCs(display, links)
 			confirmed = append(confirmed, pit)
-			for _, l := range links {
-				cveRadarLogPoC(p.ID, p.CVSS, "github", l)
-			}
 		} else {
 			keptPending = append(keptPending, p)
 		}
@@ -564,8 +577,7 @@ func cveRadarCycle() {
 	}
 	for _, it := range cveRadarLatePoCs(edb, processed, kwRE, now) {
 		cveRadarTrackCVE(it)
-		src, link := splitFeedProof(it.Proof)
-		cveRadarLogPoC(it.ID, it.CVSS, src, link)
+		it.setFeedPoC(it.Proof)
 		confirmed = append(confirmed, it)
 	}
 
@@ -573,10 +585,36 @@ func cveRadarCycle() {
 	// read of it, and the operator runs a template by hand (Race or Run
 	// nuclei template on the CVE Radar page).
 
+	// Check and tag every PoC before the alert. A fake, empty or taken-down one
+	// confirms nothing: the CVE goes on waiting for a real PoC. An unavailable
+	// AI holds nothing back: the tags are then guesses, and the background
+	// check comes back to the link.
+	cveRadarReview(confirmed)
+	var refused []cveRadarItem
+	confirmed, refused = cveRadarAcceptPoCs(confirmed, now)
+	if len(refused) > 0 {
+		firstSeen := map[string]int64{}
+		for _, it := range fresh {
+			firstSeen[it.ID] = nowUnix
+		}
+		for _, p := range pending {
+			firstSeen[p.ID] = p.FirstSeen
+		}
+		var late []string
+		for _, it := range refused {
+			logger.GetLogger().Infof("[CVE-RADAR] %s: PoC turned down (%s): %s", it.ID, it.Tags.PoC, it.Tags.Note)
+			fs := firstSeen[it.ID]
+			if fs == 0 {
+				late = append(late, it.ID)
+				continue
+			}
+			keptPending = append(keptPending, cveRadarPendingItem{ID: it.ID, Desc: it.Desc, CVSS: it.CVSS, Link: it.Link,
+				FirstSeen: fs, LastChecked: nowUnix, Vector: it.Vector, CWE: it.CWE, Published: it.Published})
+		}
+		cveRadarLateAgain(late)
+	}
+
 	if len(confirmed) > 0 {
-		// Review and tag before the alert. It never holds the alert back: an
-		// unavailable AI leaves heuristic tags.
-		cveRadarReview(confirmed)
 		// A PoC the AI read and judged real becomes a step in Tasks.
 		cveRadarQueueVerified(confirmed)
 		if err := cveRadarNotify(confirmed, len(keptPending)); err != nil {
@@ -769,7 +807,13 @@ func cveRadarPocLinks(cveID string) ([]string, []string, error) {
 	if err := json.Unmarshal(body, &res); err != nil {
 		return nil, nil, fmt.Errorf("decode github search: %w", err)
 	}
-	return cveRadarPoCFromRepos(res.Items, time.Now())
+	repos := res.Items[:0:0]
+	for _, r := range res.Items {
+		if !pocLinkRejected(cveID, "https://github.com/"+r.FullName) {
+			repos = append(repos, r)
+		}
+	}
+	return cveRadarPoCFromRepos(repos, time.Now())
 }
 
 // cveRadarPoCFromRepos is the pure core of cveRadarPocLinks (unit-testable).
@@ -864,10 +908,18 @@ func cveRadarTrackCVE(it cveRadarItem) {
 	}
 }
 
-// CVERadarBackfill imports the radar's legacy settings-backed state (PoC log
-// + pending list) into the cves table once at boot so the page starts
-// populated. Best-effort; unknown shapes are skipped.
+// CVERadarBackfill runs once at boot. An empty cves table is filled from the
+// radar's settings-backed state (PoC log + pending list). In a filled one, a
+// CVE the log or a PoC-day run knows but the table does not was deleted by
+// hand: it is removed for good instead of coming back.
 func CVERadarBackfill() {
+	if n, err := db.CountCVEs(); err != nil {
+		logger.GetLogger().Infof("[CVE-RADAR] start-up check skipped: %v", err)
+		return
+	} else if n > 0 {
+		cveRadarAdoptDeleted()
+		return
+	}
 	if v, _ := db.GetSetting(cveRadarPoCLogKey); v != "" {
 		var log []struct {
 			CVE    string  `json:"cve"`
@@ -1154,10 +1206,10 @@ func cveRadarPasses(desc string, score float64, kwRE *regexp.Regexp) bool {
 // instead of marking them seen with no alert ever delivered. No webhook
 // configured = nothing to deliver (nil).
 func cveRadarNotify(confirmed []cveRadarItem, pendingCount int) error {
-	if !utils.MonitorWebhookConfigured() {
+	if !utils.DiscordConfigured("cves") {
 		return nil
 	}
-	return utils.SendMonitorWebhookErr(cveRadarAlertText(confirmed, pendingCount))
+	return utils.DiscordText("cves", cveRadarAlertText(confirmed, pendingCount))
 }
 
 // cveRadarAlertText renders the alert. Each line opens with the review tags,
@@ -1424,7 +1476,7 @@ func cveRadarGitHubGetDo(target string) ([]byte, http.Header, error) {
 	return body, h, err
 }
 
-// cveRadarTokenFailAlert pages the monitoring channel while the stored GitHub
+// cveRadarTokenFailAlert pages the CVE Radar channel while the stored GitHub
 // token keeps being rejected — at most once per day. Credential rot must be
 // loud, not a silent "no PoC found".
 func cveRadarTokenFailAlert() {
@@ -1438,7 +1490,7 @@ func cveRadarTokenFailAlert() {
 	}
 	_ = db.SetSetting(cveRadarGHAuthAlertKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	msg := fmt.Sprintf("[WARNING] **CVE radar: GITHUB_TOKEN rejected %d times in a row (401).** PoC searches are running UNAUTHENTICATED as a fallback (lower rate limits). Rotate GITHUB_TOKEN in Settings — this exact failure class lost the CVE-2026-21589 race (7 public PoC repos existed, every token-authed search failed silently).", fails)
-	if err := utils.SendPurposeWebhookErr("monitoring", msg); err != nil {
+	if err := utils.DiscordText("cves", msg); err != nil {
 		logger.GetLogger().Errorf("[CVE-RADAR] token-fail alert send failed: %v", err)
 	}
 }
@@ -1481,4 +1533,30 @@ func cveRadarHTTP(target string) ([]byte, error) {
 		return nil, fmt.Errorf("%.60s -> %d", target, resp.StatusCode)
 	}
 	return body, nil
+}
+
+// cveRadarAdoptDeleted marks CVEs whose row somebody deleted as removed.
+func cveRadarAdoptDeleted() {
+	gone, err := db.CVEsWithRunButNoRow()
+	if err != nil {
+		logger.GetLogger().Infof("[CVE-RADAR] deleted CVEs not read: %v", err)
+	}
+	var log []struct {
+		CVE string `json:"cve"`
+	}
+	if v, _ := db.GetSetting(cveRadarPoCLogKey); v != "" {
+		_ = json.Unmarshal([]byte(v), &log)
+	}
+	for _, e := range log {
+		if _, err := db.GetCVE(e.CVE); errors.Is(err, db.ErrCVENotFound) {
+			gone = append(gone, e.CVE)
+		}
+	}
+	n, err := db.RemoveCVEs(gone, "deleted from the table", "database")
+	if err != nil {
+		logger.GetLogger().Infof("[CVE-RADAR] deleted CVEs not kept out: %v", err)
+	}
+	if n > 0 {
+		logger.GetLogger().Infof("[CVE-RADAR] %d CVE(s) deleted from the table stay removed", n)
+	}
 }

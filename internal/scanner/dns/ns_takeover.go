@@ -3,7 +3,6 @@ package dns
 import (
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -342,11 +341,5 @@ func runNSTakeover(domainDir, findingsDir, subsFile string) error {
 		}
 	}
 	logger.GetLogger().Infof("[INFO] NS takeover: %d hosts failing to resolve, %d dead delegations, %d reported", len(failed), len(results), len(findings))
-
-	if os.Getenv("DISCORD_WEBHOOK") != "" && len(findings) > 0 {
-		domain := filepath.Base(domainDir)
-		utils.SendWebhookFileAsync(nsFiltered, fmt.Sprintf("DNS Finding: NS takeover for %s (%d found)", domain, len(findings)))
-		utils.SendWebhookLogAsync(fmt.Sprintf("NS takeover check: %d hosts failing, %d dead delegations, %d reported for %s", len(failed), len(results), len(findings), domain))
-	}
 	return nil
 }

@@ -43,20 +43,27 @@ func templatePathByID(root, id string) string {
 
 // withinAny reports whether p resolves inside one of the allowed roots.
 func withinAny(p string, roots ...string) bool {
+	_, ok := pathBelow(p, roots...)
+	return ok
+}
+
+// pathBelow is p as a path built on the first of the roots that holds it; false
+// when none does.
+func pathBelow(p string, roots ...string) (string, bool) {
 	ap, err := filepath.Abs(p)
 	if err != nil {
-		return false
+		return "", false
 	}
 	for _, r := range roots {
 		ar, err := filepath.Abs(r)
 		if err != nil {
 			continue
 		}
-		if rel, err := filepath.Rel(ar, ap); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return true
+		if rel, err := filepath.Rel(ar, ap); err == nil && filepath.IsLocal(rel) {
+			return filepath.Join(ar, rel), true
 		}
 	}
-	return false
+	return "", false
 }
 
 // realPath is p as an absolute path with every link followed.
@@ -98,7 +105,10 @@ func nucleiTemplatePath(name string) (string, error) {
 			return "", false
 		}
 		p, err := realPath(p)
-		return p, err == nil && withinAny(p, dirs...)
+		if err != nil {
+			return "", false
+		}
+		return pathBelow(p, dirs...)
 	}
 	tries := []string{name}
 	if !filepath.IsAbs(name) {

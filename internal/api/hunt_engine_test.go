@@ -22,6 +22,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // fakeEngine answers the engine's routes the bridge uses, with its body shapes.
@@ -1744,7 +1745,7 @@ func TestHuntFindingsSync(t *testing.T) {
 	e := newFakeEngine(t)
 	var sent []string
 	old := huntNotifyChannel
-	huntNotifyChannel = func(m string) { sent = append(sent, m) }
+	huntNotifyChannel = func(c utils.DiscordCard) { sent = append(sent, cardText(c)) }
 	t.Cleanup(func() { huntNotifyChannel = old })
 	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 5, Platform: "h1", Handle: "acme"}); err != nil {
 		t.Fatal(err)
@@ -1840,7 +1841,7 @@ func TestHuntFindingWithLostEvidence(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	old := huntNotifyChannel
-	huntNotifyChannel = func(string) {}
+	huntNotifyChannel = func(utils.DiscordCard) {}
 	t.Cleanup(func() { huntNotifyChannel = old })
 	e.findings = []map[string]any{huntTestFinding(1, "verification_status", "verified", "traffic_count", 1,
 		"ts", time.Now().Add(-time.Minute).UTC().Format(time.RFC3339))}
@@ -1886,7 +1887,7 @@ func TestHuntFindingsSyncSurvivesTimeZone(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	old := huntNotifyChannel
-	huntNotifyChannel = func(string) {}
+	huntNotifyChannel = func(utils.DiscordCard) {}
 	t.Cleanup(func() { huntNotifyChannel = old })
 	f := huntTestFinding(1, "ts", "2026-12-22T03:30:35+02:00", "verification_status", "verified", "evidence", "seen",
 		"assets", []any{}) // without an address nothing else would recognise it
@@ -2304,7 +2305,7 @@ func TestHuntFindingGetsItsReportAfterACrash(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	old := huntNotifyChannel
-	huntNotifyChannel = func(string) {}
+	huntNotifyChannel = func(utils.DiscordCard) {}
 	t.Cleanup(func() { huntNotifyChannel = old })
 	at := "2026-12-01T00:00:00Z"
 	half := &db.Finding{Title: "Invoices of others", Host: "app.acme.example", FKey: db.HuntEngineFindingKey(1, at)}

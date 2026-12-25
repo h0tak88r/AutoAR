@@ -111,7 +111,7 @@ func changeHuntOutages(change func(told map[string]huntOutage) bool) bool {
 }
 
 // tellHuntOutage tells once that a model provider is out: the admins in the app, and
-// the monitoring channel without the provider. False: too soon after the last notice
+// the channel of the hunts without the provider. False: too soon after the last notice
 // about it.
 func tellHuntOutage(key, title, body string) bool {
 	var known, fresh bool

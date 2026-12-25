@@ -148,7 +148,7 @@ func runHealthCheck() {
 		strings.Join(h.Warnings, "; "),
 		map[bool]string{true: "connected", false: "UNREACHABLE"}[h.DBConnected],
 		h.DiskFreeGB, h.MemoryUsedPct, fmtUptime(h.UptimeSeconds), h.Version)
-	if err := utils.SendPurposeWebhookErr("monitoring", msg); err != nil {
+	if err := utils.DiscordText("system", msg); err != nil {
 		log.Printf("[health] alert webhook failed: %v", err)
 	}
 	if err := db.CreateNotification(db.Notification{

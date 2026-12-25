@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // What the engine's workers tested goes into AutoAR's Coverage, the credentials they
@@ -290,7 +290,7 @@ func notifyHuntSecrets(found []*db.FoundSecret, hide *strings.Replacer) {
 	huntTell(n)
 }
 
-// huntTell puts a notice into the app and onto the monitoring channel.
+// huntTell puts a notice into the app and onto the channel of the hunts.
 func huntTell(n db.Notification) {
 	if err := db.CreateNotification(n); err != nil {
 		log.Printf("[hunt-engine] notification failed: %v", err)
@@ -298,11 +298,7 @@ func huntTell(n db.Notification) {
 	if n.Kind == huntModelNotifKind { // members can read the channel
 		n.Body = "An admin sees more in Settings, AI Providers."
 	}
-	msg := "**" + n.Title + "**\n" + n.Body
-	if base := strings.TrimRight(os.Getenv("AUTOAR_PUBLIC_URL"), "/"); base != "" {
-		msg += "\n" + base + n.Link
-	}
-	huntNotifyChannel(msg)
+	huntNotifyChannel(utils.DiscordCard{Title: n.Title, URL: n.Link, Text: utils.DiscordEscape(n.Body)})
 }
 
 // huntTaskProgram is the program a task was started for, or nil.
@@ -527,7 +523,7 @@ func huntOtherFindingAt(cell db.HuntCoverage, fkey string) (bool, error) {
 // ── A hunt that waits ────────────────────────────────────────────────────────
 
 // notifyHuntWaiting tells the team once about each question and each approval a
-// hunt waits for, in the app and on the monitoring channel. What the command or
+// hunt waits for, in the app and on the channel of the hunts. What the command or
 // request is stays in the hunt: it can hold a password.
 func notifyHuntWaiting(ctx context.Context, cl *huntengine.Client, questions []huntQuestion, hide *strings.Replacer) error {
 	var pending struct {

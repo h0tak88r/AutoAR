@@ -369,7 +369,7 @@ func apiListHuntCallbacks(c *gin.Context) {
 }
 
 // huntCallbackChannel is where Blind XSS fires go. Tests replace it.
-var huntCallbackChannel = func(msg string) { utils.SendWebhook(msg) }
+var huntCallbackChannel = func(msg string) { utils.QueueDiscordText("hunts", msg) }
 
 var huntCallbackTold = map[string]time.Time{} // owner -> last message; one goroutine
 

@@ -71,7 +71,7 @@ var (
 		rows, _, err := db.ListCVEs(db.CVEFilter{PoCOnly: true, Limit: 500})
 		return rows, err
 	}
-	cveRereviewSend = utils.SendMonitorWebhookErr
+	cveRereviewSend = func(msg string) error { return utils.DiscordText("cves", msg) }
 )
 
 // apiCVERereviewStart serves POST /api/cve-radar/rereview.
@@ -102,7 +102,7 @@ func apiCVERereviewStart(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no AI provider has a key: set one in Settings ▸ AI Providers"})
 		return
 	}
-	if send && !utils.MonitorWebhookConfigured() {
+	if send && !utils.DiscordConfigured("cves") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no monitoring webhook configured (or pass send:false)"})
 		return
 	}
@@ -229,7 +229,7 @@ func cveRereviewRun(items []cveRereviewItem, days int, send bool) {
 				mu.Unlock()
 				if !skip {
 					ctx, cancel := context.WithTimeout(context.Background(), cveRadarReviewTimeout+30*time.Second)
-					ai, err := cveRadarAIReviewLinks(ctx, it, items[i].links)
+					ai, err := cveRereviewCheck(ctx, it, items[i].links)
 					cancel()
 					mu.Lock()
 					attempts++
@@ -294,13 +294,33 @@ func cveRereviewRun(items []cveRereviewItem, days int, send bool) {
 	finish("")
 }
 
+// cveRereviewCheck checks a CVE's links again and keeps the verdicts; the best
+// one speaks for the CVE.
+func cveRereviewCheck(ctx context.Context, it cveRadarItem, links []db.CVEPoCLink) (cveRadarTags, error) {
+	best := cveRadarHeuristicTags(it)
+	for i, l := range links {
+		_, link := splitFeedProof(l.Link)
+		tags, err := pocCheckOne(ctx, it, link, true)
+		if err != nil {
+			return cveRadarTags{}, err
+		}
+		if err := pocSaveVerdict(it.ID, l.Source, l.Link, tags, time.Now()); err != nil {
+			return cveRadarTags{}, err
+		}
+		if i == 0 || pocKindRank[tags.PoC] > pocKindRank[best.PoC] {
+			best = tags
+		}
+	}
+	return best, nil
+}
+
 // cveRereviewWebItems keeps the AI-reviewed web CVEs whose PoC is not fake,
 // highest CVSS first. Heuristic-only items are left out: the point of the
 // re-review is the AI's verdict.
 func cveRereviewWebItems(items []cveRadarItem) []cveRadarItem {
 	var web []cveRadarItem
 	for _, it := range items {
-		if it.ID == "" || !it.Tags.AI || it.Tags.Surface != "web" || it.Tags.PoC == "fake" {
+		if it.ID == "" || !it.Tags.AI || it.Tags.Surface != "web" || pocRejectedWhy[it.Tags.PoC] != "" {
 			continue
 		}
 		web = append(web, it)

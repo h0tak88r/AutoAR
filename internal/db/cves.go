@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -34,7 +35,16 @@ type CVERecord struct {
 	ScanID         string  `json:"scan_id"`
 	RunMark        string  `json:"run_mark"` // operator override of the run state: "" (auto) | ran | never
 	UpdatedAt      int64   `json:"updated_at"`
-	RunState       string  `json:"run_state,omitempty"` // never | active | tried | ran (set by the API, not a column)
+	// A person tried it and it is real (SetCVEVerdict).
+	ValidatedBy   string `json:"validated_by,omitempty"`
+	ValidatedAt   int64  `json:"validated_at,omitempty"`
+	PoCKind       string `json:"poc_kind"`                 // best PoC the check found: exploit | detect | version-only | writeup | "" (not checked)
+	RunState      string `json:"run_state,omitempty"`      // never | active | tried | ran (set by the API, not a column)
+	SavedTemplate string `json:"saved_template,omitempty"` // source of the template saved on it: edited | agent (set by the API, not a column)
+	// Why no PoC is left, when the check turned them all down, and one of them
+	// to look at (set by the API, not columns).
+	PoCRejected     string `json:"poc_rejected,omitempty"`
+	PoCRejectedLink string `json:"poc_rejected_link,omitempty"`
 }
 
 // CVEPoCLink is one entry of CVERecord.PoCLinks.
@@ -42,26 +52,32 @@ type CVEPoCLink struct {
 	Source string `json:"source"`
 	Link   string `json:"link"`
 	SeenAt int64  `json:"seen_at"`
+	// The PoC check's verdict (internal/api/poc_check.go); empty = not checked.
+	Kind      string `json:"kind,omitempty"`
+	Note      string `json:"note,omitempty"`
+	CheckedAt int64  `json:"checked_at,omitempty"`
 }
 
 // CVEFilter narrows ListCVEs. Zero values are "no filter", except Flagged:
-// its zero value leaves flagged (false positive / not valid) CVEs out.
+// its zero value leaves flagged (false positive / not valid / removed) CVEs out.
 type CVEFilter struct {
 	PoCOnly   bool
 	NoPoCOnly bool
+	PoCKind   string // exact poc_kind of a CVE with a PoC, e.g. version-only
 	Scanned   *bool
 	AV        string // attack vector exact match, case-insensitive
 	MinScore  float64
 	Q         string // substring over cve id + description
 	RunState  string // never | active | tried | ran | waiting — see CVERunState
 	Flagged   string // CVEFlaggedHide (default) | CVEFlaggedOnly | CVEFlaggedAny
+	Verdict   string // CVEVerdictValidated | CVEFlagFalsePositive (with not valid) | CVEFlagRemoved; goes before Flagged
 	Limit     int
 	Offset    int
 }
 
 const cveCols = `cve_id, description, cvss_score, cvss_vector, attack_vector, severity, cwe,
 	published_at, first_seen_at, last_seen_at, poc_published, first_poc_at, poc_links,
-	template_status, label, scanned, scan_id, updated_at, run_mark`
+	template_status, label, scanned, scan_id, updated_at, run_mark, poc_kind, validated_by, validated_at`
 
 var cveSchema = []string{
 	`CREATE TABLE IF NOT EXISTS cves (
@@ -83,7 +99,8 @@ var cveSchema = []string{
 		scanned INTEGER NOT NULL DEFAULT 0,
 		scan_id TEXT NOT NULL DEFAULT '',
 		updated_at BIGINT NOT NULL DEFAULT 0,
-		run_mark TEXT NOT NULL DEFAULT ''
+		run_mark TEXT NOT NULL DEFAULT '',
+		poc_kind TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_cves_last_seen ON cves(last_seen_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_cves_poc ON cves(poc_published)`,
@@ -93,7 +110,8 @@ var cveReady lazyTables
 
 func cveDB() (triageConn, error) {
 	return cveReady.open("cves", cveSchema, func(c triageConn) error {
-		return addColumns(c, "cves", `label TEXT NOT NULL DEFAULT ''`, `run_mark TEXT NOT NULL DEFAULT ''`)
+		return addColumns(c, "cves", `label TEXT NOT NULL DEFAULT ''`, `run_mark TEXT NOT NULL DEFAULT ''`, `poc_kind TEXT NOT NULL DEFAULT ''`,
+			`validated_by TEXT NOT NULL DEFAULT ''`, `validated_at BIGINT NOT NULL DEFAULT 0`)
 	})
 }
 
@@ -123,7 +141,7 @@ func UpsertCVE(r CVERecord) error {
 		r.TemplateStatus = "none"
 	}
 	return c.exec(`INSERT INTO cves (`+cveCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (cve_id) DO UPDATE SET
 			description = CASE WHEN excluded.description <> '' THEN excluded.description ELSE cves.description END,
 			cvss_score = CASE WHEN excluded.cvss_score > 0 THEN excluded.cvss_score ELSE cves.cvss_score END,
@@ -137,7 +155,7 @@ func UpsertCVE(r CVERecord) error {
 			updated_at = excluded.updated_at`,
 		r.CVEID, r.Description, r.CVSSScore, r.CVSSVector, r.AttackVector, r.Severity, r.CWE,
 		r.PublishedAt, r.FirstSeenAt, r.LastSeenAt, boolInt(r.PoCPublished), r.FirstPoCAt,
-		nonEmptyJSON(r.PoCLinks), r.TemplateStatus, r.Label, boolInt(r.Scanned), r.ScanID, r.UpdatedAt, r.RunMark)
+		nonEmptyJSON(r.PoCLinks), r.TemplateStatus, r.Label, boolInt(r.Scanned), r.ScanID, r.UpdatedAt, r.RunMark, r.PoCKind, r.ValidatedBy, r.ValidatedAt)
 }
 
 func nonEmptyJSON(s string) string {
@@ -154,7 +172,10 @@ func MarkCVEPoC(cveID string, cvss float64, source, link string, seenAt int64) e
 	if err != nil {
 		return err
 	}
-	// Read-merge-write the link list (small array, low contention).
+	// Read-merge-write the link list (small array); the lock keeps the PoC
+	// check from writing its verdicts in between.
+	cvePoCLinksMu.Lock()
+	defer cvePoCLinksMu.Unlock()
 	var links []CVEPoCLink
 	existing, err := GetCVE(cveID)
 	if err == nil && existing != nil {
@@ -183,21 +204,58 @@ func MarkCVEPoC(cveID string, cvss float64, source, link string, seenAt int64) e
 		cveID, cvss, cveSeverity(cvss), seenAt, string(b), now, now)
 }
 
-// SetCVEPoCConfirmed overrides a tracked CVE's confirmed flag (poc_published)
-// and first-PoC timestamp WITHOUT touching its stored poc_links. The CVE Radar
-// PoC-author blocklist recompute (cve_radar_blocklist_retro.go) uses it to hide
-// (confirmed=false) a CVE whose only proofs are from a now-blocked author, or
-// restore it (confirmed=true) when that author is unblocked — fully reversible
-// precisely because the proofs themselves are never deleted. No-op on a missing
-// row (a blocklist change can never resurrect a CVE the radar never tracked).
-func SetCVEPoCConfirmed(cveID string, confirmed bool, firstPoCAt int64) error {
+var cvePoCLinksMu sync.Mutex
+
+// CVEPoCState is what a CVE's PoC links add up to.
+type CVEPoCState struct {
+	Links     []CVEPoCLink
+	Confirmed bool
+	FirstAt   int64
+	Kind      string
+}
+
+// EditCVEPoCLinks lets edit change a tracked CVE's PoC links and what follows
+// from them, as one step. A CVE without a row is left alone.
+func EditCVEPoCLinks(cveID string, edit func(links []CVEPoCLink) CVEPoCState) error {
 	c, err := cveDB()
 	if err != nil {
 		return err
 	}
-	return c.exec(`UPDATE cves SET poc_published = ?, first_poc_at = ?, updated_at = ?
-		WHERE cve_id = ?`,
-		boolInt(confirmed), firstPoCAt, time.Now().UTC().Unix(), cveID)
+	cvePoCLinksMu.Lock()
+	defer cvePoCLinksMu.Unlock()
+	rec, err := GetCVE(cveID)
+	if err != nil {
+		if errors.Is(err, ErrCVENotFound) {
+			return nil
+		}
+		return err
+	}
+	var links []CVEPoCLink
+	_ = json.Unmarshal([]byte(rec.PoCLinks), &links)
+	st := edit(links)
+	if st.Links == nil {
+		st.Links = []CVEPoCLink{}
+	}
+	b, err := json.Marshal(st.Links)
+	if err != nil {
+		return err
+	}
+	if string(b) == rec.PoCLinks && st.Confirmed == rec.PoCPublished && st.FirstAt == rec.FirstPoCAt && st.Kind == rec.PoCKind {
+		return nil
+	}
+	return c.exec(`UPDATE cves SET poc_links = ?, poc_published = ?, first_poc_at = ?, poc_kind = ?, updated_at = ? WHERE cve_id = ?`,
+		string(b), boolInt(st.Confirmed), st.FirstAt, st.Kind, time.Now().UTC().Unix(), cveID)
+}
+
+// CountCVEs is how many CVEs have a row.
+func CountCVEs() (int, error) {
+	c, err := cveDB()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	err = c.query(`SELECT COUNT(*) FROM cves`, func(r rowScanner) error { return r.Scan(&n) })
+	return n, err
 }
 
 // MarkCVEScanState records template/sweep progress for a CVE.
@@ -272,6 +330,10 @@ func ListCVEs(f CVEFilter) ([]*CVERecord, int, error) {
 	if f.NoPoCOnly {
 		where = append(where, "poc_published = 0")
 	}
+	if f.PoCKind != "" {
+		where = append(where, "poc_published = 1 AND poc_kind = ?")
+		args = append(args, f.PoCKind)
+	}
 	if f.Scanned != nil {
 		where = append(where, "scanned = ?")
 		args = append(args, boolInt(*f.Scanned))
@@ -289,18 +351,23 @@ func ListCVEs(f CVEFilter) ([]*CVERecord, int, error) {
 		like := "%" + strings.ToLower(f.Q) + "%"
 		args = append(args, like, like)
 	}
-	switch f.Flagged {
-	case CVEFlaggedHide, CVEFlaggedOnly:
-		if _, err := cveFlagDB(); err != nil { // the clause reads cve_flags
-			return nil, 0, err
-		}
-		if f.Flagged == CVEFlaggedOnly {
-			where = append(where, "NOT ("+cveNotFlagged+")")
-		} else {
-			where = append(where, cveNotFlagged)
-		}
-	case CVEFlaggedAny:
-	default:
+	if _, err := cveFlagDB(); err != nil { // the clauses read cve_flags
+		return nil, 0, err
+	}
+	switch {
+	case f.Verdict == CVEVerdictValidated:
+		where = append(where, "validated_at > 0 AND "+cveNotFlagged)
+	case f.Verdict == CVEFlagFalsePositive:
+		where = append(where, "cve_id IN (SELECT cve_id FROM cve_flags WHERE kind IN ('false_positive','invalid'))")
+	case f.Verdict == CVEFlagRemoved:
+		where = append(where, "cve_id IN (SELECT cve_id FROM cve_flags WHERE kind = 'removed')")
+	case f.Verdict != "":
+		return nil, 0, fmt.Errorf("unknown verdict %q (validated, false_positive or removed)", f.Verdict)
+	case f.Flagged == CVEFlaggedHide:
+		where = append(where, cveNotFlagged)
+	case f.Flagged == CVEFlaggedOnly:
+		where = append(where, "NOT ("+cveNotFlagged+")")
+	case f.Flagged != CVEFlaggedAny:
 		return nil, 0, fmt.Errorf("unknown flag filter %q (only, any, or empty to hide flagged CVEs)", f.Flagged)
 	}
 	if f.RunState != "" {
@@ -370,7 +437,7 @@ func scanCVE(r rowScanner) (*CVERecord, error) {
 	var poc, scanned int
 	if err := r.Scan(&rec.CVEID, &rec.Description, &rec.CVSSScore, &rec.CVSSVector, &rec.AttackVector,
 		&rec.Severity, &rec.CWE, &rec.PublishedAt, &rec.FirstSeenAt, &rec.LastSeenAt,
-		&poc, &rec.FirstPoCAt, &rec.PoCLinks, &rec.TemplateStatus, &rec.Label, &scanned, &rec.ScanID, &rec.UpdatedAt, &rec.RunMark); err != nil {
+		&poc, &rec.FirstPoCAt, &rec.PoCLinks, &rec.TemplateStatus, &rec.Label, &scanned, &rec.ScanID, &rec.UpdatedAt, &rec.RunMark, &rec.PoCKind, &rec.ValidatedBy, &rec.ValidatedAt); err != nil {
 		return nil, err
 	}
 	rec.PoCPublished = poc != 0
@@ -509,11 +576,14 @@ func FilterLiveHosts(pattern string, limit int) ([]map[string]string, int, error
 
 // ActionableCVEs returns PoC-confirmed, web-reachable CVEs that have no
 // nuclei template and were never swept — the PoC-runner worklist. Flagged
-// CVEs (false positive / not valid) are left out.
+// CVEs (false positive / not valid) and those with a saved template are left out.
 func ActionableCVEs(limit int) ([]*CVERecord, error) {
 	// cveFlagDB() (not findingDB) so the cves and cve_flags schemas are ensured.
 	c, err := cveFlagDB()
 	if err != nil {
+		return nil, err
+	}
+	if _, err := cveTemplateDB(); err != nil { // the query reads cve_templates
 		return nil, err
 	}
 	if limit <= 0 || limit > 100 {
@@ -522,7 +592,7 @@ func ActionableCVEs(limit int) ([]*CVERecord, error) {
 	var out []*CVERecord
 	err = c.query(`SELECT `+cveCols+` FROM cves
 		WHERE poc_published = 1 AND template_status = 'none' AND scanned = 0
-		AND `+cveNotFlagged+`
+		AND `+cveNotFlagged+` AND cve_id NOT IN (SELECT cve_id FROM cve_templates)
 		AND (attack_vector = '' OR LOWER(attack_vector) = 'network')
 		ORDER BY first_poc_at DESC LIMIT ?`, func(r rowScanner) error {
 		rec, err := scanCVE(r)

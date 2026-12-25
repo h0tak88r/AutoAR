@@ -413,7 +413,7 @@ func TestTestHuntConnector(t *testing.T) {
 // Whoever has the address of a webhook can post there, so the tool shows its start only.
 func TestSettingsToolHidesWebhookAddresses(t *testing.T) {
 	for key, want := range map[string]string{
-		"MONITOR_WEBHOOK_URL": "http…(32 chars)", "WEBHOOK_SCANS": "http…(32 chars)",
+		"MONITOR_WEBHOOK_URL": "http…(32 chars)", "WEBHOOK_SCANS": "http…(32 chars)", "DISCORD_BOT_TOKEN": "http…(32 chars)",
 		"WEBHOOK_MUTE_ALL": "https://hooks.example.com/abcdef", "THEME": "https://hooks.example.com/abcdef",
 	} {
 		if got := mcpMask(key, "https://hooks.example.com/abcdef"); got != want {

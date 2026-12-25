@@ -109,7 +109,8 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 		{http.MethodGet, "/api/audit"},
 		{http.MethodGet, "/api/health/detailed"},
 		{http.MethodGet, "/api/ai/usage"},
-		{http.MethodPost, "/api/notifications/test"},
+		{http.MethodPost, "/api/settings/discord"},
+		{http.MethodPost, "/api/settings/discord/test"},
 	} {
 		if w := req(t, r, rt.method, rt.path, env.member, map[string]string{}); w.Code != http.StatusForbidden {
 			t.Errorf("member %s %s = %d, want 403", rt.method, rt.path, w.Code)

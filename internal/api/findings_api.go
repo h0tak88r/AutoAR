@@ -291,7 +291,7 @@ func apiDigestPreview(c *gin.Context) {
 // apiDigestSend forces the weekly digest out now (admin).
 func apiDigestSend(c *gin.Context) {
 	msg := buildBountyDigest(false)
-	utils.SendMonitorWebhook(msg)
+	utils.SendDiscordText("reports", msg)
 	_ = db.SetSetting(digestLastSentKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
 	c.JSON(http.StatusOK, gin.H{"status": "sent"})
 }
@@ -309,7 +309,7 @@ func StartBountyDigest() {
 				continue
 			}
 			_ = db.SetSetting(digestLastSentKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
-			utils.SendMonitorWebhook(buildBountyDigest(false))
+			utils.SendDiscordText("reports", buildBountyDigest(false))
 		}
 	})
 }

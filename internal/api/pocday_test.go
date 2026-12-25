@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -103,6 +104,7 @@ func TestPocLateVerdict(t *testing.T) {
 const goodAITemplate = `id: whatever
 info:
   name: Acme Portal - Path traversal (CVE-2026-4242)
+  author: tester
   severity: high
   tags: acme,lfi
 http:
@@ -172,41 +174,54 @@ func TestPocdaySafeFetchRefusals(t *testing.T) {
 
 // ── orchestrator ─────────────────────────────────────────────────────────────
 
+type fakeSweep struct {
+	CVE, Raw string
+	Approved bool
+}
+
 type pocdayFakes struct {
 	mu       sync.Mutex
 	notes    []string
-	passSpec *targetedPassSpec
+	sweeps   []fakeSweep
 	requeued []string
 	resolves int
 }
 
-func setupPocday(t *testing.T, tpl *pocdayTemplate, note string, hosts []db.FingerprintHost, matches int) *pocdayFakes {
+func setupPocday(t *testing.T, tpl *pocdayTemplate, note string, matches int) *pocdayFakes {
 	t.Helper()
 	withTestDB(t)
+	t.Chdir(t.TempDir()) // staged templates
 	// These tests cover the pipeline itself; the human-approval gate (on by
 	// default) has its own tests in pocday_approval_test.go.
 	t.Setenv("CVE_SCAN_APPROVAL", "off")
 	f := &pocdayFakes{}
-	oResolve, oMatch, oPass, oNotify, oRequeue := pocdayResolveFn, pocdayMatchFn, runTargetedPassFn, pocdayNotify, pocdayRequeueFn
+	oResolve, oSweep, oNotify, oRequeue, oCompile := pocdayResolveFn, pocdaySweepFn, pocdayNotify, pocdayRequeueFn, pocdayCompileCheck
 	t.Cleanup(func() {
-		pocdayResolveFn, pocdayMatchFn, runTargetedPassFn, pocdayNotify, pocdayRequeueFn = oResolve, oMatch, oPass, oNotify, oRequeue
+		pocdayResolveFn, pocdaySweepFn, pocdayNotify, pocdayRequeueFn, pocdayCompileCheck = oResolve, oSweep, oNotify, oRequeue, oCompile
 	})
+	pocdayCompileCheck = func(context.Context, string) error { return nil }
 	pocdayResolveFn = func(*db.CVERecord) (*pocdayTemplate, string) {
 		f.mu.Lock()
 		f.resolves++
 		f.mu.Unlock()
-		return tpl, note
-	}
-	pocdayMatchFn = func(kws []string, limit int) ([]db.FingerprintHost, int, error) { return hosts, len(hosts) + 5, nil }
-	runTargetedPassFn = func(s targetedPassSpec) targetedPassResult {
-		f.mu.Lock()
-		f.passSpec = &s
-		f.mu.Unlock()
-		res := targetedPassResult{ScanID: s.ScanID, Ran: true}
-		for i := 0; i < matches; i++ {
-			res.Matches = append(res.Matches, raceMatch{TemplateID: s.CVE, Matched: s.Hosts[0], Severity: "high"})
+		if tpl == nil {
+			return nil, note
 		}
-		return res
+		cp := *tpl
+		return &cp, note
+	}
+	// The sweep over all live targets: it "ends" with matches hits, and the
+	// test settles it.
+	pocdaySweepFn = func(cve string, _ float64, tp pdcpTemplate, approved bool) (string, bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.sweeps = append(f.sweeps, fakeSweep{CVE: cve, Raw: tp.Raw, Approved: approved})
+		id := fmt.Sprintf("poc-scan-%s-%d", strings.ToLower(cve), len(f.sweeps))
+		if err := db.CreateScan(&db.ScanRecord{ScanID: id, ScanType: "nuclei", Target: "poc-scan-bridge", Status: "completed", StartedAt: time.Now(), LastUpdate: time.Now()}); err != nil {
+			t.Errorf("scan row: %v", err)
+		}
+		_ = db.UpdateScanStats(id, matches, 0)
+		return id, true
 	}
 	pocdayNotify = func(m string) { f.mu.Lock(); f.notes = append(f.notes, m); f.mu.Unlock() }
 	pocdayRequeueFn = func(cve, reason string, force bool) bool {
@@ -226,41 +241,90 @@ func trackCVE(t *testing.T, id, av string, cvss float64) {
 	}
 }
 
-func TestPocdayProcessOfficialTemplateRun(t *testing.T) {
-	tpl := &pocdayTemplate{Source: "github-pr", T: pdcpTemplate{ID: "CVE-2026-5001", Raw: goodAITemplate, Tags: []string{"cve", "cve2026", "zoneminder", "sqli", "kev"}}, Path: "/tmp/x.yaml"}
-	f := setupPocday(t, tpl, "", []db.FingerprintHost{{Subdomain: "zm.acme.com", URL: "https://zm.acme.com", Via: "title:zoneminder"}}, 1)
+// A template runs on all live targets at once: no host is picked by its
+// fingerprint, and one that matches no known product runs just the same.
+func TestPocdayRunsOnAllTargets(t *testing.T) {
+	tpl := &pocdayTemplate{Source: "github-pr", T: pdcpTemplate{ID: "CVE-2026-5001", Raw: goodAITemplate, Tags: []string{"cve", "cve2026", "productnobodyruns"}}}
+	f := setupPocday(t, tpl, "", 3)
 	trackCVE(t, "CVE-2026-5001", "Network", 9.1)
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-5001", Reason: "test"})
 	run, _ := db.GetPocdayRun("CVE-2026-5001")
-	if run == nil || run.Status != pocdayDone || run.Hits != 1 || run.Hosts != 1 || run.HostsMatched != 6 || !run.SweepPending || run.TemplateSource != "github-pr" {
+	if run == nil || run.Status != pocdayRunning || run.SweepScanID == "" || run.SweepPending || run.ScanID != "" || run.HostsMatched != 0 || run.Keywords != "" {
 		t.Fatalf("run: %+v", run)
 	}
-	if run.Keywords != "zoneminder" {
-		t.Fatalf("keywords must be the product only: %q", run.Keywords)
+	if len(f.sweeps) != 1 || f.sweeps[0].Raw != goodAITemplate || f.sweeps[0].Approved {
+		t.Fatalf("sweeps: %+v", f.sweeps)
 	}
-	if f.passSpec == nil || f.passSpec.Hosts[0] != "https://zm.acme.com" || f.passSpec.Raw == "" || f.passSpec.Timeout != pocdayPassTimeout {
-		t.Fatalf("pass spec: %+v", f.passSpec)
+	// While it runs, nothing starts it a second time, not even by force.
+	pocdayProcess(pocdayJob{CVE: "CVE-2026-5001", Force: true})
+	if len(f.sweeps) != 1 {
+		t.Fatalf("a running CVE was started again: %+v", f.sweeps)
 	}
-	if len(f.notes) != 2 || !strings.Contains(f.notes[0], "targeted pass on **1** host(s) (first 1 of 6 matches)") || !strings.Contains(f.notes[1], "**1** hit(s)") {
+	pocdaySettleSweep("CVE-2026-5001")
+	if run, _ = db.GetPocdayRun("CVE-2026-5001"); run.Status != pocdayDone || run.Hits != 3 || run.FinishedAt == 0 || !strings.Contains(run.Note, "3 hit(s) on all live targets") {
+		t.Fatalf("settled: %+v", run)
+	}
+	if len(f.notes) != 1 || !strings.Contains(f.notes[0], "[DONE]") {
 		t.Fatalf("notifications: %v", f.notes)
 	}
-	if rec, _ := db.GetCVE("CVE-2026-5001"); rec.TemplateStatus != "pr" || !rec.Scanned {
+	if rec, _ := db.GetCVE("CVE-2026-5001"); rec.TemplateStatus != "pr" {
 		t.Fatalf("cve row: %+v", rec)
 	}
-	// A finished CVE is not raced again unless forced.
-	f.passSpec = nil
+	// A finished CVE runs again only by force.
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-5001"})
-	if f.passSpec != nil {
+	if len(f.sweeps) != 1 {
 		t.Fatal("done run re-ran without force")
 	}
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-5001", Force: true})
-	if f.passSpec == nil {
-		t.Fatal("forced run did not run")
+	if run, _ = db.GetPocdayRun("CVE-2026-5001"); len(f.sweeps) != 2 || run.Status != pocdayRunning || run.Hits != 0 {
+		t.Fatalf("forced run: %+v %+v", f.sweeps, run)
+	}
+}
+
+// With the scan slot taken the run waits, says for what, and the housekeeping
+// starts it when the slot is free. A scan that was cut short is not started
+// again by itself.
+func TestPocdayWaitsForTheSlot(t *testing.T) {
+	f := setupPocday(t, &pocdayTemplate{Source: "github", T: pdcpTemplate{ID: "CVE-2026-5001", Raw: goodAITemplate}}, "", 0)
+	trackCVE(t, "CVE-2026-5001", "Network", 9.1)
+	globalSweepActive.Add(1)
+	held := true
+	free := func() {
+		if held {
+			globalSweepActive.Add(-1)
+			held = false
+		}
+	}
+	t.Cleanup(free)
+	pocdayProcess(pocdayJob{CVE: "CVE-2026-5001"})
+	run, _ := db.GetPocdayRun("CVE-2026-5001")
+	if run.Status != pocdayQueued || !run.SweepPending || len(f.sweeps) != 0 || !strings.Contains(run.Note, "waiting for") {
+		t.Fatalf("waiting run: %+v %+v", run, f.sweeps)
+	}
+	pocdayMaintain()
+	if len(f.sweeps) != 0 || len(f.requeued) != 0 {
+		t.Fatalf("still busy: sweeps %+v, requeued %v", f.sweeps, f.requeued)
+	}
+	free()
+	pocdayMaintain()
+	if run, _ = db.GetPocdayRun("CVE-2026-5001"); run.Status != pocdayRunning || len(f.sweeps) != 1 {
+		t.Fatalf("free slot: %+v %+v", run, f.sweeps)
+	}
+	if err := db.UpdateScanStatus(run.SweepScanID, "cancelled"); err != nil {
+		t.Fatal(err)
+	}
+	pocdayMaintain() // closes it, as after a restart
+	if run, _ = db.GetPocdayRun("CVE-2026-5001"); run.Status != pocdayError || !strings.Contains(run.Note, "cancelled") {
+		t.Fatalf("cancelled: %+v", run)
+	}
+	pocdayMaintain()
+	if len(f.sweeps) != 1 || len(f.requeued) != 0 {
+		t.Fatalf("a cancelled scan came back: %+v %v", f.sweeps, f.requeued)
 	}
 }
 
 func TestPocdayProcessGatesAndDeadEnds(t *testing.T) {
-	f := setupPocday(t, nil, "PDCP: none; GitHub: none; no AI templates", nil, 0)
+	f := setupPocday(t, nil, "PDCP: none; GitHub: none; no AI templates", 0)
 	trackCVE(t, "CVE-2026-5002", "Local", 9.8)
 	pocdayProcess(pocdayJob{CVE: "CVE-2026-5002"})
 	if run, _ := db.GetPocdayRun("CVE-2026-5002"); run.Status != pocdaySkipped || !strings.Contains(run.Note, "Local") {
@@ -276,20 +340,10 @@ func TestPocdayProcessGatesAndDeadEnds(t *testing.T) {
 	if len(f.notes) != 1 { // announced once, not on every retry
 		t.Fatalf("no-template notifications: %v", f.notes)
 	}
-	// Official template, but no fingerprinted host: status no_hosts, and a
-	// repeat does not re-notify.
-	pocdayResolveFn = func(*db.CVERecord) (*pocdayTemplate, string) {
-		return &pocdayTemplate{Source: "github", T: pdcpTemplate{ID: "CVE-2026-5005", Raw: goodAITemplate, Tags: []string{"acmeportal"}}}, ""
-	}
-	trackCVE(t, "CVE-2026-5005", "Network", 9.8)
-	pocdayProcess(pocdayJob{CVE: "CVE-2026-5005"})
-	if run, _ := db.GetPocdayRun("CVE-2026-5005"); run.Status != pocdayNoHosts {
-		t.Fatalf("no hosts: %+v", run)
-	}
 }
 
 func TestPocdayMaintainRequeues(t *testing.T) {
-	f := setupPocday(t, nil, "", nil, 0)
+	f := setupPocday(t, nil, "", 0)
 	now := time.Now().UTC()
 	old := now.Add(-time.Hour).Unix()
 	for _, r := range []*db.PocdayRun{
@@ -322,13 +376,6 @@ func TestPocdayRetryDelay(t *testing.T) {
 	}
 	if strings.Join(got, " ") != "30m0s 1h0m0s 2h0m0s 4h0m0s 8h0m0s 12h0m0s 12h0m0s 12h0m0s" {
 		t.Fatalf("backoff: %v", got)
-	}
-}
-
-func TestPocdayKeywords(t *testing.T) {
-	tpl := &pocdayTemplate{Keywords: []string{"Countly", "countly server"}, T: pdcpTemplate{Tags: []string{"cve", "cve2026", "countly", "rce", "intrusive", "kev", "autoar-ai"}}}
-	if got := strings.Join(pocdayKeywords(tpl), ","); got != "countly,countly server" {
-		t.Fatalf("got %q", got)
 	}
 }
 
@@ -610,13 +657,6 @@ func TestPocdayBlobSourceQuotesReferencedLines(t *testing.T) {
 	}
 }
 
-func TestPocdayKeywordsDropClassTags(t *testing.T) {
-	tpl := &pocdayTemplate{T: pdcpTemplate{Tags: []string{"cve", "cve2026", "papercut", "auth-bypass", "tapestry", "kev", "vkev"}}}
-	if got := strings.Join(pocdayKeywords(tpl), ","); got != "papercut,tapestry" {
-		t.Fatalf("got %q", got)
-	}
-}
-
 // ── the CVE Radar page ───────────────────────────────────────────────────────
 
 func trackPoC(t *testing.T, id, av string, cvss float64, pocAgo time.Duration) {
@@ -688,5 +728,26 @@ func TestFindingsRaceSourceFilter(t *testing.T) {
 	rows, total, err := db.ListFindings(db.FindingFilter{Module: "race"})
 	if err != nil || total != 1 || rows[0].Title != "race hit" {
 		t.Fatalf("race filter: %d %v %v", total, rows, err)
+	}
+}
+
+// An old count is given at once and replaced in the background: the page of
+// CVEs does not wait for a count over every host.
+func TestFingerprintCoverageDoesNotKeepThePageWaiting(t *testing.T) {
+	withTestDB(t)
+	set := func(s db.FingerprintCoverageStats, at time.Time) {
+		fpCoverageMu.Lock()
+		defer fpCoverageMu.Unlock()
+		fpCoverageCache, fpCoverageAt, fpCoverageBusy = s, at, false
+	}
+	t.Cleanup(func() { set(db.FingerprintCoverageStats{}, time.Time{}) })
+	set(db.FingerprintCoverageStats{Live: 77}, time.Now().Add(-time.Hour))
+	if got := fingerprintCoverageCached(); got.Live != 77 {
+		t.Fatalf("the last count must come at once: %+v", got)
+	}
+	for end := time.Now().Add(10 * time.Second); fingerprintCoverageCached().Live == 77; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the count was not renewed")
+		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/tidwall/gjson"
 )
 
 func TestFinishedScansAreQueuedOnce(t *testing.T) {
@@ -69,11 +70,9 @@ func TestFinishedScanIsOneDiscordMessage(t *testing.T) {
 	t.Setenv("MONITOR_WEBHOOK_URL", "")
 	var posts []string
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Content string `json:"content"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		posts = append(posts, body.Content)
+		raw, _ := io.ReadAll(r.Body)
+		card := gjson.GetBytes(raw, "embeds.0")
+		posts = append(posts, card.Get("title").Str+"\n"+card.Get("description").Str+"\n"+card.Get("url").Str)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer hook.Close()
@@ -100,10 +99,10 @@ func TestFinishedScanIsOneDiscordMessage(t *testing.T) {
 	}
 	writeScanFile(t, "scan-msg-1", "nuclei-results.jsonl", redirect+banner+env)
 	runScanImport(scanImport{ScanID: "scan-msg-1", Finished: true})
-	want := "**2 new findings, medium and up:** nuclei acme.com\n" +
-		"• high: Exposed .env, app.acme.com <https://autoar.example.com/findings?id=3>\n" +
-		"• medium: Open redirect, www.acme.com <https://autoar.example.com/findings?id=1>\n" +
-		"Scan: <https://autoar.example.com/scans/scan-msg-1>"
+	want := "2 new findings, medium and up\n" +
+		"**high** [Exposed .env](https://autoar.example.com/findings?id=3) · app.acme.com\n" +
+		"**medium** [Open redirect](https://autoar.example.com/findings?id=1) · www.acme.com\n" +
+		"https://autoar.example.com/scans/scan-msg-1"
 	if len(posts) != 1 || posts[0] != want {
 		t.Fatalf("got %q\nwant %q", posts, want)
 	}
@@ -118,8 +117,8 @@ func TestFinishedScanIsOneDiscordMessage(t *testing.T) {
 		}
 		runScanImport(scanImport{ScanID: "scan-msg-4", Finished: true})
 	}
-	if len(posts) != 3 || !strings.HasPrefix(posts[1], "**1 new finding,") || !strings.Contains(posts[1], "SQL injection") ||
-		!strings.HasPrefix(posts[2], "**1 new finding,") || !strings.Contains(posts[2], "Open panel") {
+	if len(posts) != 3 || !strings.HasPrefix(posts[1], "1 new finding,") || !strings.Contains(posts[1], "SQL injection") ||
+		!strings.HasPrefix(posts[2], "1 new finding,") || !strings.Contains(posts[2], "Open panel") {
 		t.Fatalf("a resumed scan: %q", posts[1:])
 	}
 
@@ -142,7 +141,19 @@ func TestSendFindingToDiscord(t *testing.T) {
 	var mentions any
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		content, file, mentions = "", "", nil
-		_, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		read := func(b []byte) {
+			var pj map[string]any
+			_ = json.Unmarshal(b, &pj)
+			content = gjson.GetBytes(b, "embeds.0.title").Str + " " + gjson.GetBytes(b, "embeds.0.url").Str
+			mentions = pj["allowed_mentions"]
+		}
+		kind, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if kind == "application/json" {
+			b, _ := io.ReadAll(r.Body)
+			read(b)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		mr := multipart.NewReader(r.Body, params["boundary"])
 		for {
 			p, err := mr.NextPart()
@@ -152,10 +163,7 @@ func TestSendFindingToDiscord(t *testing.T) {
 			b, _ := io.ReadAll(p)
 			switch p.FormName() {
 			case "payload_json":
-				var pj map[string]any
-				_ = json.Unmarshal(b, &pj)
-				content, _ = pj["content"].(string)
-				mentions = pj["allowed_mentions"]
+				read(b)
 			case "files[0]":
 				file = string(b)
 			}
@@ -180,7 +188,7 @@ func TestSendFindingToDiscord(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(bare.ID)
-	if !strings.Contains(content, "Exposed .env") || !strings.Contains(content, "<https://autoar.example.com/findings?id="+idStr(bare.ID)+">") || file != "" {
+	if !strings.Contains(content, "Exposed .env") || !strings.Contains(content, "https://autoar.example.com/findings?id="+idStr(bare.ID)) || file != "" {
 		t.Fatalf("content=%q file=%q", content, file)
 	}
 	if m, ok := mentions.(map[string]any); !ok || m["parse"] == nil {
@@ -197,7 +205,7 @@ func TestSendFindingToDiscord(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(drafted.ID)
-	if file != "## Title\nOpen redirect" || !strings.HasSuffix(content, "Report attached.") {
+	if file != "## Title\nOpen redirect" || !strings.HasPrefix(content, "Open redirect ") {
 		t.Fatalf("content=%q file=%q", content, file)
 	}
 	if f, _ := db.GetFinding(drafted.ID); f.AI == nil || f.AI.NotifiedAt == 0 {
@@ -213,7 +221,7 @@ func TestSendFindingToDiscord(t *testing.T) {
 	// No webhook: an error a person can read.
 	t.Setenv("WEBHOOK_FINDINGS", "")
 	t.Setenv("MONITOR_WEBHOOK_URL", "")
-	if w, _ := doJSON(r, http.MethodPost, "/api/findings/"+idStr(bare.ID)+"/notify", `{}`); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "no findings webhook") {
+	if w, _ := doJSON(r, http.MethodPost, "/api/findings/"+idStr(bare.ID)+"/notify", `{}`); w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "no Discord channel or webhook") {
 		t.Fatalf("without a webhook: %d %s", w.Code, w.Body.String())
 	}
 }

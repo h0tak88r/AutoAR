@@ -62,13 +62,13 @@ var (
 	programWatchSessionN  int       // alerts fired since process start
 	programWatchLastAt    time.Time // last refresh tick
 	// programWatchSend delivers one watch message (swapped out in tests).
-	programWatchSend = utils.SendScopeWebhookErr
+	programWatchSend = func(msg string) error { return utils.DiscordText("new_scopes", msg) }
 )
 
 // programWatchEnabled returns whether the watch should act on a refresh. It's a
 // no-op when no webhook is configured or PROGRAM_MONITOR=off.
 func programWatchEnabled() bool {
-	if !utils.MonitorWebhookConfigured() {
+	if !utils.DiscordConfigured("new_scopes") {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("PROGRAM_MONITOR")), "off") {
@@ -1234,7 +1234,7 @@ func CurrentProgramWatchStatus() ProgramWatchStatus {
 
 	watermark, _ := db.GetSetting(programWatchWatermarkKey)
 	st := ProgramWatchStatus{
-		WebhookConfigured: utils.MonitorWebhookConfigured(),
+		WebhookConfigured: utils.DiscordConfigured("new_scopes"),
 		Enabled:           programWatchEnabled(),
 		IntroSent:         introSent,
 		AlertsThisSession: sessionN,
@@ -1268,14 +1268,14 @@ func apiProgramWatchStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, CurrentProgramWatchStatus())
 }
 
-// POST /api/scope/watch-test — send an immediate test message to MONITOR_WEBHOOK_URL
+// POST /api/scope/watch-test — send an immediate test message to the channel of the programs
 // so the operator can confirm Discord delivery without waiting for the next refresh.
 func apiProgramWatchTest(c *gin.Context) {
-	if !utils.MonitorWebhookConfigured() {
-		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "MONITOR_WEBHOOK_URL is not set"})
+	if !utils.DiscordConfigured("new_scopes") {
+		c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "no Discord channel for Programs and scope (Settings ▸ Notifications), or it is muted"})
 		return
 	}
-	msg := fmt.Sprintf("[OK] **AutoAR scope-watch test** — webhook is reachable. Sent at %s.",
+	msg := fmt.Sprintf("[OK] **Test: scope watch** — this channel works. Sent at %s.",
 		time.Now().UTC().Format(time.RFC3339))
 	if err := programWatchSend(msg); err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"ok": false, "error": err.Error()})

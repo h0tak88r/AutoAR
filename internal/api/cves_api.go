@@ -23,6 +23,9 @@ func apiListCVEs(c *gin.Context) {
 	if c.Query("poc") == "0" {
 		f.NoPoCOnly = true
 	}
+	if c.Query("poc") == "version-only" {
+		f.PoCKind = "version-only"
+	}
 	switch v := c.DefaultQuery("scanned", ""); v {
 	case "1":
 		t := true
@@ -42,7 +45,7 @@ func apiListCVEs(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "run must be never, active, tried, ran or waiting"})
 		return
 	}
-	// Flagged CVEs (false positive / not valid) are hidden unless asked for.
+	// Removed CVEs are hidden unless asked for.
 	switch v := strings.ToLower(strings.TrimSpace(c.Query("flagged"))); v {
 	case "", "0", "hide":
 		f.Flagged = db.CVEFlaggedHide
@@ -52,6 +55,13 @@ func apiListCVEs(c *gin.Context) {
 		f.Flagged = db.CVEFlaggedAny
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "flagged must be only, any, or empty to hide flagged CVEs"})
+		return
+	}
+	switch v := strings.ToLower(strings.TrimSpace(c.Query("verdict"))); v {
+	case "", db.CVEVerdictValidated, db.CVEFlagFalsePositive, db.CVEFlagRemoved:
+		f.Verdict = v
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "verdict must be validated, false_positive or removed"})
 		return
 	}
 	if v, err := strconv.ParseFloat(c.Query("min_score"), 64); err == nil && v > 0 {
@@ -83,13 +93,15 @@ func apiListCVEs(c *gin.Context) {
 	if err != nil || flags == nil {
 		flags = map[string]*db.CVEFlag{}
 	}
-	flaggedTotal, _ := db.CountFlaggedCVEs()
+	saved, _ := db.CVETemplateSources(ids)
+	removed, _ := db.CountRemovedCVEs()
 	hide := scanRefHider(c)
 	for _, r := range rows {
 		// Retroactive PoC-author blocklist: drop proofs from a now-blocked
 		// author/link and un-confirm a CVE whose proofs were all blocked.
 		cveRadarFilterProofs(r)
 		r.RunState = db.CVERunState(r, runs[r.CVEID])
+		r.SavedTemplate = saved[r.CVEID]
 		hide(&r.ScanID)
 	}
 	for _, run := range runs {
@@ -99,22 +111,7 @@ func apiListCVEs(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"cves": rows, "total": total, "limit": f.Limit, "offset": f.Offset, "pocday": runs,
-		"flags": flags, "flagged_total": flaggedTotal})
-}
-
-// apiGetCVE serves GET /api/cves/:id.
-func apiGetCVE(c *gin.Context) {
-	_ = db.Init()
-	rec, err := db.GetCVE(strings.TrimSpace(c.Param("id")))
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "cve not found"})
-		return
-	}
-	// Retroactive PoC-author blocklist: drop proofs from a now-blocked
-	// author/link and un-confirm a CVE whose proofs were all blocked.
-	cveRadarFilterProofs(rec)
-	scanRefHider(c)(&rec.ScanID)
-	c.JSON(http.StatusOK, rec)
+		"flags": flags, "removed_total": removed})
 }
 
 // apiSetCVELabel (PATCH /api/cves/:id/label) — operator labeling on the radar page.

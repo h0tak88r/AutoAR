@@ -5,6 +5,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,17 +26,35 @@ var (
 	fpCoverageMu    sync.Mutex
 	fpCoverageCache db.FingerprintCoverageStats
 	fpCoverageAt    time.Time
+	fpCoverageBusy  bool
 )
 
 // fingerprintCoverageCached counts at most once a minute (a full table count).
+// The first call waits for the count; later ones get the last count at once
+// while a new one is made, so that no page waits for it.
 func fingerprintCoverageCached() db.FingerprintCoverageStats {
 	fpCoverageMu.Lock()
 	defer fpCoverageMu.Unlock()
-	if time.Since(fpCoverageAt) < time.Minute {
-		return fpCoverageCache
-	}
-	if s, err := db.FingerprintCoverage(); err == nil {
-		fpCoverageCache, fpCoverageAt = s, time.Now()
+	switch {
+	case fpCoverageAt.IsZero():
+		if s, err := db.FingerprintCoverage(); err == nil {
+			fpCoverageCache, fpCoverageAt = s, time.Now()
+		}
+	case time.Since(fpCoverageAt) >= time.Minute && !fpCoverageBusy:
+		fpCoverageBusy = true
+		go utils.GuardedRun("fingerprint-coverage", func() {
+			var s db.FingerprintCoverageStats
+			err := errors.New("not counted")
+			defer func() {
+				fpCoverageMu.Lock()
+				defer fpCoverageMu.Unlock()
+				fpCoverageBusy = false
+				if err == nil {
+					fpCoverageCache, fpCoverageAt = s, time.Now()
+				}
+			}()
+			s, err = db.FingerprintCoverage()
+		})
 	}
 	return fpCoverageCache
 }
@@ -98,7 +118,6 @@ func pocdayStatusPayload(limit int) gin.H {
 	}
 	return gin.H{
 		"enabled":                pocdayEnabled(),
-		"host_cap":               pocdayHostCap(),
 		"radar_interval_minutes": int(cveRadarInterval() / time.Minute),
 		"current":                cur,
 		"queued":                 queued,
@@ -177,43 +196,12 @@ func pocdayTemplateText(path string) string {
 	if err != nil {
 		return ""
 	}
-	return clipText(string(b), 64*1024)
+	return string(b)
 }
 
-// GET /api/pocday/:cve — one run with its template.
-func apiPocdayRun(c *gin.Context) {
-	cve := strings.ToUpper(strings.TrimSpace(c.Param("cve")))
-	if !cveIDRE.MatchString(cve) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid CVE id"})
-		return
-	}
-	run, err := db.GetPocdayRun(cve)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	if run == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "no PoC-day run for " + cve})
-		return
-	}
-	links := []db.CVEPoCLink{}
-	if rec, err := db.GetCVE(cve); err == nil && rec != nil {
-		if l := pocdayLinks(rec); len(l) > 0 {
-			links = l
-		}
-	}
-	hide := scanRefHider(c)
-	hide(&run.ScanID)
-	hide(&run.SweepScanID)
-	out := gin.H{"run": run, "template": pocdayTemplateText(run.TemplatePath), "poc_links": links}
-	if f := cveFlagOf(cve); f != nil {
-		out["flag"] = f
-	}
-	c.JSON(http.StatusOK, out)
-}
-
-// POST /api/pocday/:cve/run — race a tracked CVE now (admin and members).
-// A flagged CVE (false positive / not valid) is refused until unflagged.
+// POST /api/pocday/:cve/run {"template": "…"} — race a tracked CVE now (admin
+// and members); with a template, run exactly that text on all live targets. A
+// flagged CVE (false positive / not valid) is refused until unflagged.
 func apiPocdayRunNow(c *gin.Context) {
 	cve := strings.ToUpper(strings.TrimSpace(c.Param("cve")))
 	if !cveIDRE.MatchString(cve) {
@@ -230,6 +218,25 @@ func apiPocdayRunNow(c *gin.Context) {
 	}
 	if f := cveFlagOf(cve); f != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": cve + " is " + cveFlagNote(f)})
+		return
+	}
+	var body struct {
+		Template *string `json:"template"`
+	}
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "send {template} or nothing"})
+			return
+		}
+	}
+	if body.Template != nil {
+		queued, run, status, why := pocdayRunText(cve, *body.Template, firstNonEmptyStr(currentUsername(c), "dashboard"))
+		if status != 0 {
+			c.JSON(status, gin.H{"error": why})
+			return
+		}
+		audit(c, "pocday.approve", cve, fmt.Sprintf("run now: %s template %s sha256:%s", run.TemplateSource, run.TemplateID, run.ApprovedSHA[:12]))
+		c.JSON(http.StatusAccepted, gin.H{"queued": queued, "cve": cve, "note": pocdayApprovedNote(queued)})
 		return
 	}
 	queued := pocdayEnqueue(cve, "manual run by "+firstNonEmptyStr(currentUsername(c), "dashboard"), true)

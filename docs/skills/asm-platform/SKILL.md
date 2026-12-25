@@ -50,8 +50,11 @@ arguments for that action/kind.
 - `scan_control` — `action=cancel|pause|resume|rescan|resume_run|edit`
   (`rescan`: only the types its description names; else `run_scan` again). A member controls every
   scan that is not private.
+- `schedules` — scans that start at a set time, on the Scans page too: `action=list|add|update|pause|resume|run|delete`.
+  `add` takes `type` and its options as `run_scan` does, plus `at`, `timezone`, `repeat=once|daily|weekly|monthly`.
+  `type=cves` runs a few CVEs each time (`cves` or the newest on the radar, `min_age_days`, `per_run`), each one once.
 - `scope_check`, `scope_autopilot_status`.
-- `pocday_status` / `pocday_run` — the CVE PoC-day worklist.
+- `pocday_status` / `pocday_run` — the CVE PoC-day worklist. A run waits for the operator's approval, then scans all live targets in one sweep.
 
 ## Monitors — `monitor_targets` (one tool, five daemons)
 
@@ -131,7 +134,11 @@ but use `tasks`.
 
 - `security_lab` — `action=ssrf|xss|dorks|takeover|keyhack` payload/fingerprint
   libraries.
-- `cves` — `action=lookup|list|actionable|mark` (CVE radar).
+- `cves` — `action=lookup|list|actionable|mark|verdict|set_template|remove|restore` (CVE radar). `lookup` returns
+  everything about one CVE, its template included. `verdict` says it is `validated` or a `false_positive`;
+  `set_template` saves a nuclei template on the CVE and starts nothing (`pocday_run` asks for a scan with it,
+  which the user approves). `remove` is for good, and only when the
+  operator asks; never delete CVE rows in the database. `poc_kind=version-only`: the PoC only compares versions.
 - `blind_xss`, `poc_blocklist`, `program_import`, `scope_check` as named.
 - `report_templates` — **admin only**; `action=list|get|save|delete` the
   Markdown report scaffolds (the `default` template cannot be deleted).
@@ -143,6 +150,8 @@ but use `tasks`.
 
 `action=overview|sync|accounts|add_transaction|add_account|import_relay|
 import_qnb_statement|statement_status`. Never move funds; this is accounting.
+Binance, Bybit, HackerOne and YesWeHack sync by themselves once a day: `overview` lists under `sync` how each
+account gets its figures, when it last synced and why it does not. Use `sync` only when that cannot wait.
 
 ## Platform admin — `admin` (ADMIN ONLY)
 

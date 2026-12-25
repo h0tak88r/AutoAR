@@ -117,8 +117,8 @@ func TestCVEFlagFiltersLists(t *testing.T) {
 	if _, _, err := ListCVEs(CVEFilter{Flagged: "maybe"}); err == nil {
 		t.Fatal("an unknown flag filter was accepted")
 	}
-	if n, err := CountFlaggedCVEs(); err != nil || n != 1 {
-		t.Fatalf("flagged count = %d %v", n, err)
+	if n, err := CountRemovedCVEs(); err != nil || n != 0 {
+		t.Fatalf("a false positive is not a removed CVE: %d %v", n, err)
 	}
 	set, err := FlaggedCVEIDs()
 	if err != nil || len(set) != 1 || !set["CVE-2026-7102"] {

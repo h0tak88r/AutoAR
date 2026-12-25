@@ -417,7 +417,7 @@ func moneyQNBStatus(now time.Time) map[string]any {
 	return res
 }
 
-// moneyQNBRemind sends the "statement due" reminder to the monitoring channel
+// moneyQNBRemind sends the "statement due" reminder to the channel for money
 // and the dashboard bell when the last import is a month old, at most once a
 // week while it stays overdue. It stays quiet until QNB is in use (a QNB
 // account exists).
@@ -440,7 +440,7 @@ func moneyQNBRemind(now time.Time) bool {
 		since = fmt.Sprintf("last import %d days ago", days)
 	}
 	body := fmt.Sprintf("Time to import your QNB statement (%s). Request a Bebasata account statement in the QNB app, then upload the .xls on the Money page (Import) or send it with the money MCP tool (import_qnb_statement).", since)
-	if err := utils.SendPurposeWebhookErr("monitoring", "[MONEY] **QNB statement due**\n"+body); err != nil {
+	if err := utils.DiscordText("money", "[MONEY] **QNB statement due**\n"+body); err != nil {
 		log.Printf("[money] qnb reminder webhook failed: %v", err)
 	}
 	if err := db.CreateNotification(db.Notification{Kind: "money_statement", Title: "QNB statement due", Body: body, Link: "/money"}); err != nil {

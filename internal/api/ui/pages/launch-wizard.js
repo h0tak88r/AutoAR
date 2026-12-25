@@ -49,6 +49,8 @@
  // ── Vulnerabilities ──
  { id: 'nuclei', cat: 'Vulnerabilities', title: 'Run nuclei template', accent: '#a855f7', badge: 'targeted',
  blurb: 'One template (path/ID or raw YAML you reviewed) against the live hosts in the database — fingerprint-targeted or all of them.' },
+    { id: 'cves', cat: 'Vulnerabilities', title: 'CVE templates', accent: '#c084fc', badge: 'scheduled', only: true,
+      blurb: 'A few CVEs each run, every CVE once, with its official nuclei template on every live host.' },
  { id: 'nuclei-domain', cat: 'Vulnerabilities', title: 'Nuclei (domain)', accent: '#9333ea', badge: 'per-domain',
  blurb: 'Full nuclei suite over one domain — mode picks the template set.' },
  { id: 'zerodays', cat: 'Vulnerabilities', title: 'Zerodays', accent: '#ef4444', badge: 'per-domain',
@@ -97,6 +99,9 @@
  `<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer"><input type="checkbox" id="${id}" ${checked ? 'checked' : ''} /> ${esc(label)}</label>`;
  const select = (id, opts, extra) =>
  `<select id="${id}" class="search-input auth-input" style="margin-bottom:10px;${extra || ''}">${opts.map((o) => `<option value="${esc(o[0])}">${esc(o[1])}</option>`).join('')}</select>`;
+
+  const field = (label, html) => `<label class="ff-field wiz-field"><span>${esc(label)}</span>${html}</label>`;
+  const number = (id, value, min, max) => `<input type="number" id="${id}" value="${value}" min="${min}" max="${max}">`;
 
  const NUCLEI_MODES = [['full', 'full — all templates'], ['cves', 'cves — CVE templates'], ['panels', 'panels — login panels'], ['default-logins', 'default-logins'], ['vulnerabilities', 'vulnerabilities (non-CVE)']];
 
@@ -147,6 +152,9 @@
  // /api runners keep their original forms
  nuclei: () => area('wiz-template', 'Template path/ID\n\n-- or raw YAML --\n\nid: my-template\ninfo:\n name: ...') +
  check('wiz-nuclei-targeted', 'Fingerprint-targeted — only hosts matching the template\u2019s tech tags (fast; uncheck to sweep every host)', true),
+    cves: () =>
+      field('CVEs (none = the newest on the CVE Radar)', area('wiz-cves', 'CVE-2026-12345, CVE-2026-23456', 'min-height:64px;margin-bottom:0')) +
+      `<div class="wiz-two">${field('Days since it was published', number('wiz-minage', 30, 0, 3650))}${field('CVEs each run', number('wiz-perrun', 5, 1, 25))}</div>`,
  pipeline: () =>
  input('wiz-threads', 'Threads (default 30)', 'width:140px') +
  input('wiz-maxroots', 'Max roots (0 = all)', 'width:140px') +
@@ -156,24 +164,66 @@
  ports: () => input('wiz-root', 'Root domain (optional — blank = ALL live hosts)'),
  };
 
- let current = null;
+  let current = null;
+  let editing = null; // the schedule that is edited
 
- // openWizard(type?, prefill?) — with a type, the form of that scan type opens
- // directly; prefill = { template, title, description } fills its fields.
- function openWizard(type, prefill) {
- current = null;
- renderPick();
- document.getElementById('launch-wizard-modal').style.display = 'flex';
- if (typeof type === 'string' && TYPES.some((t) => t.id === type)) {
- selectType(type);
- const set = (id, v) => { const el = document.getElementById(id); if (el && v) el.value = String(v); };
- const p = prefill || {};
- set('wiz-template', p.template);
- set('wiz-title', p.title);
- set('wiz-desc', p.description);
- document.getElementById('wiz-template')?.focus();
- }
- }
+  // openWizard(type?, prefill?) — with a type, the form of that scan type opens
+  // directly; prefill = { template, title, description } fills its fields, and
+  // { schedule } opens a scheduled scan to edit it.
+  function openWizard(type, prefill) {
+    const p = prefill || {};
+    current = null;
+    editing = p.schedule || null;
+    renderPick();
+    const modal = document.getElementById('launch-wizard-modal');
+    modal.style.display = 'flex';
+    const title = modal.querySelector('.auth-title');
+    if (title) title.textContent = editing ? 'Edit schedule' : 'Launch a scan';
+    if (editing) { editSchedule(editing); return; }
+    if (typeof type === 'string' && TYPES.some((t) => t.id === type)) {
+      selectType(type);
+      fill({ 'wiz-template': p.template, 'wiz-title': p.title, 'wiz-desc': p.description });
+      document.getElementById('wiz-template')?.focus();
+    }
+  }
+
+  // fill sets the fields of the form by their id.
+  function fill(values) {
+    for (const [id, v] of Object.entries(values || {})) {
+      const el = document.getElementById(id);
+      if (!el || v === undefined || v === null) continue;
+      if (el.type === 'checkbox') el.checked = !!v;
+      else if (v !== '' || editing) el.value = String(v);
+    }
+  }
+
+  // readForm keeps the form as it was filled in, so the schedule can be edited.
+  function readForm() {
+    const values = {};
+    document.querySelectorAll('#wiz-body [id^="wiz-"]').forEach((el) => {
+      if (['wiz-title', 'wiz-desc', 'wiz-private'].includes(el.id)) return;
+      values[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+    });
+    return { type: current.id, values };
+  }
+
+  function editSchedule(s) {
+    let form = s.form;
+    if (s.kind === 'cves') {
+      const b = s.body || {};
+      form = { type: 'cves', values: { 'wiz-cves': (b.cves || []).join(', '), 'wiz-minage': b.min_age_days, 'wiz-perrun': b.per_run } };
+    }
+    if (form && TYPES.some((t) => t.id === form.type)) {
+      selectType(form.type);
+      fill(form.values);
+    } else { // an agent made it with run_scan options this window does not have
+      const label = window.scanTypeLabel ? window.scanTypeLabel(s.scan_type) : s.scan_type;
+      showForm(`<div class="wiz-what"><b>${esc(String(label).trim())}</b> ${esc(s.target)}</div>`);
+    }
+    fill({ 'wiz-title': s.name, 'wiz-desc': s.description, 'wiz-private': s.private });
+    document.getElementById('wiz-back').style.visibility = 'hidden';
+  }
+
  function closeWizard() {
  document.getElementById('launch-wizard-modal').style.display = 'none';
  }
@@ -197,32 +247,37 @@
  document.getElementById('wiz-launch').style.display = 'none';
  }
 
- function selectType(id) {
- current = TYPES.find((t) => t.id === id);
- const body = document.getElementById('wiz-body');
- body.innerHTML = `<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
- <span style="font-size:13px;font-weight:800;color:${current.accent}">${esc(current.title)}</span>
- <span style="font-size:10px;font-weight:700;text-transform:uppercase;color:${current.accent};border:1px solid ${current.accent}44;border-radius:6px;padding:1px 8px">${current.badge}</span>
- </div>
- <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:14px">${esc(current.blurb)}</div>${FORMS[id]()}${window.ScanMeta ? window.ScanMeta.launchMetaFields('wiz') : ''}`;
- document.getElementById('wiz-back').style.visibility = 'visible';
- document.getElementById('wiz-launch').style.display = 'inline-flex';
- }
+  function selectType(id) {
+    current = TYPES.find((t) => t.id === id);
+    showForm(`<div style="display:flex;align-items:center;gap:10px;margin-bottom:14px">
+        <span style="font-size:13px;font-weight:800;color:${current.accent}">${esc(current.title)}</span>
+        <span style="font-size:10px;font-weight:700;text-transform:uppercase;color:${current.accent};border:1px solid ${current.accent}44;border-radius:6px;padding:1px 8px">${current.badge}</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:14px">${esc(current.blurb)}</div>${FORMS[id]()}`);
+  }
+
+  function showForm(html) {
+    const body = document.getElementById('wiz-body');
+    const btn = document.getElementById('wiz-launch');
+    const only = !!(current && current.only);
+    body.innerHTML = html + (window.ScanMeta ? window.ScanMeta.launchMetaFields('wiz') : '')
+      + (window.ScanSchedules ? window.ScanSchedules.whenFields(editing, only) : '');
+    const label = (later) => { btn.textContent = editing ? 'Save' : later ? 'Schedule' : 'Launch'; };
+    if (window.ScanSchedules) window.ScanSchedules.wireWhen(body, label);
+    label(only);
+    document.getElementById('wiz-back').style.visibility = 'visible';
+    btn.style.display = 'inline-flex';
+  }
 
  const val = (id) => (document.getElementById(id)?.value || '').trim();
  const list = (id) => val(id) ? val(id).split(/\n+/).map((l) => l.trim()).filter(Boolean) : undefined;
  const num = (id) => { const v = parseInt(val(id), 10); return Number.isFinite(v) ? v : undefined; };
  const chk = (id) => !!document.getElementById(id)?.checked;
 
- async function launch() {
- if (!current) return;
- // Title + description apply to every scan type: endpoints that take a name
- // get it in the payload, and both are PATCHed onto the new scan afterwards.
- const meta = window.ScanMeta ? window.ScanMeta.readLaunchMeta('wiz') : { name: '', description: '' };
- const name = meta.name || undefined;
+  // request builds the launch request of the form: { endpoint, payload }.
+  function request(name) {
  let payload = {}, endpoint = '';
  const domain = val('wiz-domain');
- try {
  // /scan/* classic modules: payload is just the target field(s).
  const simple = {
  recon: ['recon', 'domain'], subdomains: ['subdomains', 'domain'], livehosts: ['livehosts', 'domain'],
@@ -238,6 +293,15 @@
  endpoint = '/api/subdomains/discover';
  payload = { root: val('wiz-root'), name };
  break;
+      case 'cves':
+        endpoint = 'cves';
+        payload = {
+          cves: val('wiz-cves').toUpperCase().match(/CVE-\d{4}-\d{4,7}/g) || [],
+          min_age_days: num('wiz-minage') || 0,
+          per_run: num('wiz-perrun'),
+        };
+        if (val('wiz-cves') && !payload.cves.length) throw new Error('Write CVE ids like CVE-2026-12345, or leave the field empty');
+        break;
  case 'nuclei':
  if (!val('wiz-template')) throw new Error('Template is required');
  endpoint = '/api/subdomains/nuclei/run';
@@ -344,16 +408,38 @@
  payload = { domain };
  }
  }
- if (!endpoint) throw new Error('Unknown scan type');
- const data = await window.apiPost(endpoint, payload);
- if (data && data.scan_id && window.applyLaunchMeta) await window.applyLaunchMeta(data.scan_id, meta);
- window.showToast('success', 'Started', meta.name || data.message || data.scan_id || 'Scan started');
- closeWizard();
- setTimeout(() => { document.getElementById('nav-scans')?.click(); }, 1200);
- } catch (err) {
- window.showToast('error', 'Error', err.message);
- }
- }
+    if (!endpoint) throw new Error('Unknown scan type');
+    return { endpoint, payload };
+  }
+
+  async function launch() {
+    if (!current && !editing) return;
+    // Title + description apply to every scan type: endpoints that take a name
+    // get it in the payload, and both are PATCHed onto the new scan afterwards.
+    const meta = window.ScanMeta ? window.ScanMeta.readLaunchMeta('wiz') : { name: '', description: '' };
+    const btn = document.getElementById('wiz-launch');
+    btn.disabled = true;
+    try {
+      const req = current ? request(meta.name || undefined) : {};
+      if (window.ScanSchedules && window.ScanSchedules.isLater()) {
+        await window.ScanSchedules.save(editing && editing.id, {
+          ...req, ...meta, ...window.ScanSchedules.readWhen(), form: current ? readForm() : undefined,
+        });
+        closeWizard();
+        if (window.state && window.state.view !== 'scans') document.getElementById('nav-scans')?.click();
+        return;
+      }
+      const data = await window.apiPost(req.endpoint, req.payload);
+      if (data && data.scan_id && window.applyLaunchMeta) await window.applyLaunchMeta(data.scan_id, meta);
+      window.showToast('success', 'Started', meta.name || data.message || data.scan_id || 'Scan started');
+      closeWizard();
+      setTimeout(() => { document.getElementById('nav-scans')?.click(); }, 1200);
+    } catch (err) {
+      window.showToast('error', 'Error', err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  }
 
  window.openLaunchWizard = openWizard;
  window.closeLaunchWizard = closeWizard;

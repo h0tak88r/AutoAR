@@ -9,7 +9,8 @@ package api
 // nothing is ever destroyed:
 //
 //   - Read-time filter (cveRadarFilterProofs): wherever a CVE record is served
-//     (the /api/cves list + detail and the MCP cves tools), proofs whose GitHub
+//     (the /api/cves list + detail and the MCP cves tools), proofs the PoC check
+//     turned down (poc_check.go) and proofs whose GitHub
 //     owner / X handle or host is currently blocked (pocBlockedLink) are dropped
 //     from the served copy. When a confirmed CVE's proofs were ALL blocked it is
 //     served as no-longer-confirmed. The database row — every proof included —
@@ -54,25 +55,22 @@ func cveRadarFilterProofs(rec *db.CVERecord) bool {
 	if len(links) == 0 {
 		return false
 	}
+	st := pocState(links)
 	kept := make([]db.CVEPoCLink, 0, len(links))
 	for _, l := range links {
-		if _, blocked := pocBlockedLink(l.Link); blocked {
-			continue
+		if pocLinkUsable(l) {
+			kept = append(kept, l)
 		}
-		kept = append(kept, l)
 	}
 	if len(kept) == len(links) {
-		return false // nothing on this row is blocked
+		return false // nothing on this row is blocked or turned down
 	}
 	b, _ := json.Marshal(kept)
-	rec.PoCLinks = string(b)
 	if len(kept) == 0 {
-		// Every proof that confirmed this CVE is now blocked → not confirmed.
 		rec.PoCPublished = false
-		rec.FirstPoCAt = 0
-	} else {
-		rec.FirstPoCAt = cveRadarEarliestPoC(kept)
+		rec.PoCRejected, rec.PoCRejectedLink = pocRejectedNote(rec), pocRejectedLink(rec)
 	}
+	rec.PoCLinks, rec.FirstPoCAt, rec.PoCKind = string(b), st.FirstAt, st.Kind
 	return true
 }
 
@@ -108,33 +106,19 @@ func cveRadarRecomputeConfirmed() {
 	}
 	changed := 0
 	for _, r := range rows {
-		var links []db.CVEPoCLink
-		if json.Unmarshal([]byte(r.PoCLinks), &links) != nil || len(links) == 0 {
-			continue
-		}
-		kept := links[:0:0]
-		for _, l := range links {
-			if _, blocked := pocBlockedLink(l.Link); !blocked {
-				kept = append(kept, l)
-			}
-		}
-		confirmed := len(kept) > 0
-		firstPoC := r.FirstPoCAt
-		if confirmed {
-			if e := cveRadarEarliestPoC(kept); e > 0 {
-				firstPoC = e
-			}
-		} else {
-			firstPoC = 0
-		}
-		if confirmed == r.PoCPublished && firstPoC == r.FirstPoCAt {
-			continue
-		}
-		if err := db.SetCVEPoCConfirmed(r.CVEID, confirmed, firstPoC); err != nil {
+		was := r.PoCPublished
+		confirmed := was
+		if err := db.EditCVEPoCLinks(r.CVEID, func(links []db.CVEPoCLink) db.CVEPoCState {
+			st := pocState(links)
+			confirmed = st.Confirmed
+			return st
+		}); err != nil {
 			logger.GetLogger().Infof("[CVE-RADAR] blocklist recompute: %s update failed: %v", r.CVEID, err)
 			continue
 		}
-		changed++
+		if confirmed != was {
+			changed++
+		}
 	}
 	if changed > 0 {
 		logger.GetLogger().Infof("[CVE-RADAR] blocklist recompute: %d CVE confirmed-flag(s) updated", changed)

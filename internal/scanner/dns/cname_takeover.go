@@ -5,14 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/logger"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 	miekgdns "github.com/miekg/dns"
 )
 
@@ -198,9 +196,5 @@ func checkCNAMETakeover(domainDir, findingsDir, subsFile string) error {
 		return err
 	}
 	logger.GetLogger().Infof("[INFO] CNAME takeover: %d reported", len(lines))
-	if os.Getenv("DISCORD_WEBHOOK") != "" && len(lines) > 0 {
-		domain := filepath.Base(domainDir)
-		utils.SendWebhookFileAsync(out, fmt.Sprintf("DNS Finding: CNAME takeover for %s (%d found)", domain, len(lines)))
-	}
 	return nil
 }

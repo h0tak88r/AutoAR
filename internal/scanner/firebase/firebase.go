@@ -408,8 +408,8 @@ func scanHost(client *http.Client, host string, aggressive bool) []Finding {
 	// Alert on confirmed exposure (and failed write-probe cleanups). Project IDs
 	// and bucket names come from the target's own config — escape them.
 	for _, f := range findings {
-		if (f.Severity == "critical" || f.Severity == "high") && utils.MonitorWebhookConfigured() {
-			go utils.SendMonitorWebhook(fmt.Sprintf("**Firebase exposure** [%s]\n**%s**\n%s\n%s",
+		if (f.Severity == "critical" || f.Severity == "high") && utils.DiscordConfigured("scans") {
+			go utils.SendDiscordText("scans", fmt.Sprintf("**Firebase exposure** [%s]\n**%s**\n%s\n%s",
 				strings.ToUpper(f.Severity), utils.DiscordEscapeTrunc(f.Title, 300), utils.DiscordEscape(host), utils.DiscordEscapeTrunc(f.URL, 300)))
 		}
 	}
@@ -418,7 +418,7 @@ func scanHost(client *http.Client, host string, aggressive bool) []Finding {
 
 // appendCleanupFailure records a write probe whose cleanup failed: the labelled
 // test record is still in the target and the operator must remove it. High
-// severity so it also reaches the monitor webhook.
+// severity so it also reaches Discord.
 func appendCleanupFailure(findings []Finding, host, projectID, service, leftover string) []Finding {
 	if leftover == "" {
 		return findings

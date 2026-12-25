@@ -43,7 +43,7 @@ func markH1SessionStatus(accountID int64, status, username, label string) {
 		Body:  fmt.Sprintf("%s — credential discovery and claiming are paused until a fresh web session is pasted.", who),
 		Link:  "/settings",
 	})
-	utils.SendCredentialsWebhook(fmt.Sprintf("[AUTH] **HackerOne session expired** — account **%s**. Credential discovery/claim is paused until you paste a fresh session (Settings ▸ Platforms).", who))
+	utils.SendDiscordText("credentials", fmt.Sprintf("[AUTH] **HackerOne session expired** — account **%s**. Credential discovery/claim is paused until you paste a fresh session (Settings ▸ Platforms).", who))
 }
 
 var h1KeepaliveOnce sync.Once

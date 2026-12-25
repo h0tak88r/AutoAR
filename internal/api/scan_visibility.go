@@ -123,6 +123,10 @@ func scanRefHider(c *gin.Context) func(*string) {
 	if requestIsAdmin(c) {
 		return func(*string) {}
 	}
+	return privateScanHider()
+}
+
+func privateScanHider() func(*string) {
 	priv, err := db.PrivateScanIDs()
 	return func(id *string) {
 		if id != nil && *id != "" && (err != nil || priv[*id]) {

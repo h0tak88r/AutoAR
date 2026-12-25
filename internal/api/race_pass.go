@@ -436,7 +436,7 @@ func runRacePass(t pdcpTemplate) {
 	sort.Strings(hostList)
 	logger.GetLogger().Infof("[RACE-PASS] %s: running %s against %d fingerprinted host(s) (scan %s)",
 		cve, t.ID, len(hosts), scanID)
-	utils.SendMonitorWebhook(fmt.Sprintf(
+	utils.SendDiscordText("cves", fmt.Sprintf(
 		"[RUN] **Race pass** — `%s` (%s) against **%d** fingerprinted host(s) (scan `%s`) — full auto-run continues independently.",
 		cve, nucleiSafeToken(t.ID), len(hosts), scanID))
 	res := runTargetedPassFn(targetedPassSpec{
@@ -449,7 +449,7 @@ func runRacePass(t pdcpTemplate) {
 	// scan record failing, a template that didn't compile, or the 10-minute
 	// budget all used to look exactly like a clean miss.
 	if !fnRan {
-		utils.SendMonitorWebhook(fmt.Sprintf(
+		utils.SendDiscordText("cves", fmt.Sprintf(
 			"[WARNING] **Race pass did not run** — `%s`: the scan record could not be created (scan `%s`). The full auto-run still covers it.", cve, scanID))
 		return
 	}
@@ -458,7 +458,7 @@ func runRacePass(t pdcpTemplate) {
 		if len(matches) > 0 || errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, context.Canceled) {
 			status = "PARTIAL"
 		}
-		utils.SendMonitorWebhook(fmt.Sprintf(
+		utils.SendDiscordText("cves", fmt.Sprintf(
 			"[WARNING] **Race pass %s** — `%s`: %s — %d match(es) before it stopped, %d fingerprinted host(s) (scan `%s`). The full auto-run still covers it.",
 			status, cve, utils.DiscordEscapeTrunc(runErr.Error(), 300), len(matches), len(hosts), scanID))
 		if len(matches) > 0 {
@@ -467,7 +467,7 @@ func runRacePass(t pdcpTemplate) {
 		return
 	}
 	if len(matches) == 0 {
-		utils.SendMonitorWebhook(fmt.Sprintf(
+		utils.SendDiscordText("cves", fmt.Sprintf(
 			"[DONE] **Race pass done** — `%s`: 0 matches on %d fingerprinted host(s) (scan `%s`).", cve, len(hosts), scanID))
 		return
 	}
@@ -508,7 +508,7 @@ func raceNotifyMatches(cve, templateID, scanID string, matches []raceMatch) {
 		draftPath := raceStageDraft(cve, templateID, host, m, programs, draftDir)
 		fmt.Fprintf(&b, "• %s — %s%s\n  [DRAFT] draft: `%s`\n", discordCode(m.Matched, 300), verdict, progLine, draftPath)
 	}
-	utils.SendMonitorWebhook(b.String())
+	utils.SendDiscordText("cves", b.String())
 	logger.GetLogger().Infof("[RACE-PASS] %s: %d match(es) drafted to %s", cve, len(matches), draftDir)
 }
 

@@ -5,7 +5,7 @@
 // Port Surface corpus scan uses), and at most one port-monitor scan runs at a
 // time. The first successful run of a target only records a baseline; later
 // runs record every opened or closed port in monitor_changes and send one bell
-// notification and one Discord message (the monitor webhook) per run.
+// notification and one Discord message per run.
 package portmonitor
 
 import (
@@ -212,7 +212,7 @@ func sortPorts(ps []db.PortMonitorPort) {
 var (
 	scanFunc       = naabuScan
 	liveHostsFunc  = knownLiveHosts
-	webhookFunc    = utils.SendMonitorWebhookErr
+	webhookFunc    = func(msg string) error { return utils.DiscordText("monitoring", msg) }
 	nowFunc        = time.Now
 	corpusPortFunc = db.UpsertHostPort
 )

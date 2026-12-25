@@ -55,11 +55,11 @@ var (
 	announcementsBCFeed    = bugcrowd.DashboardAnnouncements
 	announcementsBell      = db.CreateNotification
 	announcementsDiscord   = func(msg string) {
-		if utils.PurposeWebhookURL("new_scopes") == "" {
+		if !utils.DiscordConfigured("new_scopes") {
 			return
 		}
 		// The error can carry the webhook's address, so it is not logged.
-		if utils.SendScopeWebhookErr(msg) != nil {
+		if utils.DiscordText("new_scopes", msg) != nil {
 			log.Printf("[announcements] the Discord message could not be sent")
 		}
 	}

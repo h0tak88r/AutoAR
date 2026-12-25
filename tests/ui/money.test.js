@@ -20,7 +20,8 @@ function load() {
 const {
   parseThndrInput, holdingsToText, holdingsMeta, fxRate, toUsd, monthlyBountySeries, yearlyBountySeries,
   monthlyIncomeExpense, incomeBySource, expenseCategory, expenseByCategory, incomeStats,
-  filterTransactions, importEndpointFor, renderSummaryCards, renderAnalyticsCards,
+  filterTransactions, importEndpointFor, normalize, niceStep, accountState,
+  renderHeader, renderNetWorth, renderMonth, renderAccounts, renderIncomeExpenseChart, renderHoldings, renderTransactions,
   platformKeyOf, platformDisplayOf, txKind,
 } = load();
 
@@ -455,12 +456,7 @@ test('cash-flow chart copy does not promise dividend coverage', () => {
   assert.match(source, /settled Binance, Bybit and nsave deposits/i);
 });
 
-test('summary labels say Cash Income and spending names exchange withdrawals', () => {
-  const html = renderAnalyticsCards([
-    tx({ date: '2026-05-01', type: 'Deposit', platform: 'binance', entry: 'Binance deposit', amount: 100 }),
-  ]);
-  assert.match(html, /Cash Income/);
-  assert.doesNotMatch(html, /Total Income/);
+test('spending names exchange withdrawals', () => {
   assert.equal(expenseCategory(tx({ entry: 'Binance withdrawal' })), 'Exchange withdrawals');
   const segments = expenseByCategory([
     tx({ date: '2026-05-01', type: 'Withdrawal', platform: 'binance', entry: 'Binance withdrawal USDT', amount: -50 }),
@@ -558,27 +554,10 @@ test('ledger filters combine type and platform', () => {
   assert.deepEqual(entries(filterTransactions(rows, 'all', 'h1')), ['a']);
 });
 
-test('Stocks summary renders its P&L markup while other subtitles stay escaped', () => {
-  assert.equal(typeof renderSummaryCards, 'function');
-  const html = renderSummaryCards({
-    totals: {
-      totalEgp: 167418.4, bountiesUsd: 0, cryptoUsdt: 0, stocksEgp: 167418.4,
-      totalPnl: 27091.5, totalPnlPct: 19.3,
-    },
-    accounts: [],
-    holdings: [{ ticker: 'COMI' }],
-    transactions: [{ typeLower: 'bounty', platform: '<img src=x onerror=alert(1)>' }],
-  });
-  assert.match(html, /<span class="money-pos">▲ \+19\.3%<\/span> · \+27,091\.50 EGP all-time/);
-  assert.doesNotMatch(html, /&lt;span class=/);
-  assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt;'));
-  assert.ok(!html.includes('<img src=x onerror=alert(1)>'));
-});
-
 test('holdings meta shows price freshness: delayed EGX quotes vs a manual snapshot', () => {
-  assert.equal(holdingsMeta([]), 'no positions');
+  assert.equal(holdingsMeta([]), '');
   const manual = holdingsMeta([{ ticker: 'ABUK', value: 1000 }, { ticker: 'ETEL', value: 500.5 }]);
-  assert.equal(manual, '2 positions · 1,500.50 EGP · manual snapshot');
+  assert.equal(manual, 'as entered');
   // The newest stamp wins; a position the refresh could not price has none.
   const priced = holdingsMeta([
     { ticker: 'ABUK', value: 1000, priceAt: '2026-12-04T10:00:00Z' },
@@ -587,7 +566,7 @@ test('holdings meta shows price freshness: delayed EGX quotes vs a manual snapsh
   ]);
   const d = new Date('2026-12-05T12:30:00Z');
   const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  assert.equal(priced, `3 positions · 1,510.00 EGP · prices ${String(d.getDate()).padStart(2, '0')} Dec 2026, ${hhmm} (15-min delayed)`);
+  assert.equal(priced, `prices ${String(d.getDate()).padStart(2, '0')} Dec 2026, ${hhmm} (15-min delayed)`);
 });
 
 test('QNB statement rows: wires are income, ETRANSFER and fees are spending, nsave ACH is a transfer', () => {
@@ -610,4 +589,154 @@ test('QNB statement rows: wires are income, ETRANSFER and fees are spending, nsa
   // The nsave leg of the same move is internal too, once it names QNB.
   const nsaveLeg = tx({ date: '2026-12-01', type: 'Withdrawal', platform: 'nsave', account: 'nsave', entry: 'Transfer to QNB', amount: -25.25 });
   assert.equal(txKind(nsaveLeg), 'transfer');
+});
+
+// data builds what the server sends for the whole page and normalises it.
+const NOW = new Date(2026, 11, 25, 12);
+const HOUR = 3600e3;
+const ago = (h) => new Date(Date.now() - h * HOUR).toISOString();
+const page = (over = {}) => normalize({
+  accounts: [
+    { name: 'Bybit', balance: 250, currency: 'USDT', type: 'crypto', last_sync: ago(9) },
+    { name: 'HackerOne', balance: 900, currency: 'USD', type: 'bounty', last_sync: ago(9) },
+    { name: 'Thndr', balance: 5000, currency: 'EGP', type: 'stocks', last_sync: ago(2) },
+    { name: 'QNB', balance: 70, currency: 'USD', type: 'bank', last_sync: ago(600) },
+  ],
+  sync: [
+    { account: 'Bybit', mode: 'auto', ready: true, last_sync: ago(9) },
+    { account: 'HackerOne', mode: 'auto', ready: true, last_sync: ago(9) },
+    { account: 'YesWeHack', mode: 'auto', ready: true },
+    { account: 'Thndr', mode: 'manual', last_sync: ago(2) },
+    { account: 'QNB', mode: 'manual', last_sync: ago(600), through: '2026-12-01' },
+  ],
+  holdings: [{ ticker: 'COMI', shares: 60, value: 5000, pnl_egp: 500, pnl_pct: 11.1, price: 83.33, price_at: ago(1) }],
+  summary: { total_egp: 66000, crypto_usdt: 250, bounties_usd: 900, stocks_egp: 5000, crypto_egp: 12500, bounties_egp: 45000, cash_egp: 3500 },
+  fx_rates: { USD: 1, USDT: 1, EGP: 0.02 },
+  budget: { budget_usd: 200, spent_usd: 50, percent: 25 },
+  transactions: [
+    { date: '2026-12-03', type: 'Deposit', platform: 'bybit', account: 'Bybit', entry: 'Bybit deposit USDT', amount: 300, currency: 'USDT', status: 'Completed' },
+    { date: '2026-12-04', type: 'Expense', platform: 'nsave', account: 'nsave', entry: 'OVH', amount: -40, currency: 'USD', status: 'Completed' },
+    { date: '2026-02-04', type: 'Expense', platform: 'nsave', account: 'nsave', entry: 'OVH', amount: -60, currency: 'USD', status: 'Completed' },
+    { date: '2025-06-04', type: 'Deposit', platform: 'bybit', account: 'Bybit', entry: 'old', amount: 1000, currency: 'USDT', status: 'Completed' },
+  ],
+  ...over,
+});
+
+test('income vs expenses shows the last twelve months, whatever an old date says', () => {
+  const row = (date, amount) => tx({ date, type: 'Deposit', platform: 'bybit', entry: 'Bybit deposit', amount });
+  const months = (rows) => Array.from(monthlyIncomeExpense(rows, 12, NOW), (m) => `${m.key}:${m.income}`);
+  // Bybit's seconds read as milliseconds gave a row of 1970: the chart then
+  // counted 600 months from there and ended, empty, in December 2019.
+  for (const old of ['1970-01-21', '2019-05-01']) {
+    const got = months([row(old, 7), row('2026-11-05', 100), row('2026-12-05', 40)]);
+    assert.equal(got.length, 12);
+    assert.deepEqual([got[0], got[10], got[11]], ['2026-01:0', '2026-11:100', '2026-12:40']);
+  }
+  assert.deepEqual(months([row('2026-11-05', 100)]), ['2026-11:100', '2026-12:0'], 'it starts with the first entry when that is younger');
+  assert.equal(monthlyBountySeries([tx({ date: '1970-01-21', type: 'Bounty', platform: 'h1', amount: 1 }), tx({ date: '2026-12-01', type: 'Bounty', platform: 'h1', amount: 5 })], 12).at(-1).key, '2026-12');
+
+  // in the data of the page such a row has no month at all, and still counts
+  const d = page({ transactions: [{ date: '1970-01-21', type: 'Deposit', platform: 'bybit', entry: 'x', amount: 7, currency: 'USDT' }] });
+  assert.equal(d.transactions[0].ts, null);
+  assert.equal(incomeStats(d.transactions).totalIncome, 7);
+
+  const html = renderIncomeExpenseChart(page(), NOW);
+  assert.equal((html.match(/class="money-col /g) || []).length, 12);
+  assert.match(html, /aria-label="Dec 2026: Income 300\.00 USD, Expenses 40\.00 USD, Net \+260\.00 USD"/);
+  assert.match(html, /Income <b>300\.00 USD<\/b>/, 'the sum is that of the months shown');
+  assert.match(html, /All time: income 1,300\.00 USD, expenses 100\.00 USD/);
+});
+
+test('chart lines stand on round numbers', () => {
+  assert.deepEqual([3, 17, 90, 1200, 7600, 0.4].map((v) => niceStep(v, 4)), [1, 5, 25, 500, 2000, 0.1]);
+  const html = renderIncomeExpenseChart(page(), NOW);
+  assert.deepEqual(Array.from(html.matchAll(/class="money-gl( zero)?"[^>]*><span>([^<]+)</g), (m) => m[2] + (m[1] || '')), ['$100', '$0 zero', '$100', '$200', '$300']);
+});
+
+test('only what a person has to bring has a button', () => {
+  const html = renderHeader() + renderAccounts(page());
+  assert.deepEqual(Array.from(html.matchAll(/<button[^>]* id="([^"]+)"/g), (m) => m[1]),
+    ['money-add-tx', 'money-export-csv', 'money-recategorize', 'money-sync-thndr', 'money-import-statement']);
+  assert.doesNotMatch(html, />Sync /);
+});
+
+test('an account says how it gets its figures and whether that works', () => {
+  const html = renderAccounts(page());
+  const tiles = Array.from(html.matchAll(/data-kind="(\w+)">\s*<div class="money-acct-name">([^<]+)<[\s\S]*?<i><\/i>([^<]+)</g), (m) => `${m[2]}|${m[1]}|${m[3]}`);
+  assert.deepEqual(tiles, [
+    'HackerOne|ok|Synced 9h ago', 'Bybit|ok|Synced 9h ago', 'Thndr|hand|Shares by hand, prices 2h ago',
+    'QNB|hand|Statement until 01 Dec 2026', 'YesWeHack|wait|First sync within the hour']);
+
+  const a = { name: 'Bybit', lastSynced: ago(50) };
+  const auto = { mode: 'auto', ready: true };
+  assert.equal(accountState(a, { ...auto, late: true }).text, 'Last sync 2d ago');
+  assert.equal(accountState(a, { ...auto, late: true }).kind, 'warn');
+  assert.equal(accountState(a, { mode: 'auto', ready: false }).text, 'Not syncing: no key set');
+  assert.match(accountState({ name: 'QNB' }, { mode: 'manual', late: true, through: '2026-11-01' }).text, /a new one is due$/);
+  assert.equal(accountState({ name: 'Cash' }, undefined).text, 'By hand');
+  const failing = page({ sync: [{ account: 'Bybit', mode: 'auto', ready: true, failing_since: '2026-12-24T10:00:00Z', why: 'Bybit says: <b>no</b>.' }] });
+  assert.match(renderAccounts(failing), /Not syncing since 24 Dec 2026<\/div>\s*<div class="money-acct-why">Bybit says: &lt;b&gt;no&lt;\/b&gt;\.</);
+});
+
+test('net worth and the month', () => {
+  const worth = renderNetWorth(page());
+  assert.match(worth, /66,000 <small>EGP<\/small>/);
+  assert.match(worth, /≈ 1,320 USD/);
+  assert.deepEqual(Array.from(worth.matchAll(/money-bars-name">([^<]+)<[\s\S]*?money-bars-val">([^<]+)<[\s\S]*?money-bars-pct">([^<]+)</g), (m) => m.slice(1).join('|')),
+    ['Bug bounties|900.00 USD|68%', 'Crypto|250.00 USDT|19%', 'Stocks (EGX)|5,000.00 EGP|8%', 'Bank and cash|3,500.00 EGP|5%']);
+  const month = renderMonth(page(), NOW);
+  assert.match(month, /December 2026/);
+  assert.match(month, /Income<\/div><div class="money-fig-value ">300\.00/);
+  assert.match(month, /money-pos">\+260\.00/);
+  assert.match(month, /Budget: 50\.00 of 200\.00/);
+  assert.match(month, /150\.00 left/);
+  assert.match(renderMonth(page({ budget: { budget_usd: 200, spent_usd: 230, percent: 115, exceeded: true } }), NOW), /money-neg">30\.00 over[\s\S]*data-state="over"/);
+  assert.match(renderMonth(page({ budget: {} }), NOW), /Set a budget/);
+  assert.match(renderHoldings(page()), /\+500\.00 EGP \(\+11\.1%\)/);
+});
+
+test('the list of transactions starts with the newest fifty and escapes what it shows', () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ date: `2026-${pad((i % 12) + 1)}-01`, type: 'Withdrawal', platform: 'binance', entry: `<i>${i}</i>`, amount: -1, currency: 'USDT', status: i ? 'Completed' : 'Pending' }));
+  const html = renderTransactions(page({ transactions: many }));
+  assert.equal((html.match(/<tr>/g) || []).length, 51, 'fifty rows and the head');
+  assert.match(html, /Show all 60/);
+  assert.doesNotMatch(html, /<i>\d/);
+  assert.equal((renderTransactions(page({ transactions: many.slice(0, 3) })).match(/money-badge warn">Pending/g) || []).length, 1);
+});
+
+test('no text of the ledger, an account or a bill becomes markup anywhere on the page', async () => {
+  const evil = `"'><img src=x onerror=alert(1)>`;
+  // Every text of the answer is hostile; only what decides which parts are drawn stays.
+  const keep = new Set(['date', 'last_sync', 'price_at', 'mode', 'type', 'fx_updated']);
+  const spoil = (v, key) => {
+    if (Array.isArray(v)) return v.map((x) => spoil(x, key));
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, spoil(x, k)]));
+    return typeof v === 'string' && !keep.has(key) ? `${v}${evil}` : v;
+  };
+  const day = `${monthShift(0)}-01`;
+  const row = (o) => ({ date: day, platform: 'nsave', account: 'nsave', entry: 'x', notes: 'n', currency: 'USD', status: 'Completed', ...o });
+  const answer = spoil({
+    accounts: ['Bybit', 'QNB', 'Thndr', 'Cash'].map((name) => ({ name, balance: 5, currency: 'USD', type: 'crypto', last_sync: ago(9) })),
+    sync: [{ account: 'Bybit', mode: 'auto', ready: true, failing_since: ago(30), why: 'no' }, { account: 'QNB', mode: 'manual', through: '2026-11-01', late: true }, { account: 'New', mode: 'auto', ready: true }],
+    holdings: [{ ticker: 'COMI', name: 'Bank', shares: 1, value: 5, price: 5, price_at: ago(1) }],
+    transactions: [row({ type: 'Bounty', platform: 'h1', amount: 5 }), row({ type: 'Deposit', platform: 'bybit', amount: 5 }), row({ type: 'Expense', amount: -5 }), row({ type: 'Withdrawal', platform: 'other', amount: -5, status: 'Pending' })],
+    recurring: [{ entry: 'VPS', amount: 5, currency: 'EUR', day_of_month: 3, platform: 'OVH', notes: 'n', active: true }],
+    summary: { total_egp: 5 }, fx_rates: { USD: 1, EGP: 0.02 }, budget: { budget_usd: 5, spent_usd: 1, percent: 20, month: '2026-12' }, fx_updated: ago(1),
+  });
+  const view = { innerHTML: '' };
+  const context = {
+    console, Intl,
+    document: { getElementById: () => view, createElement: () => ({}), head: { appendChild() {} }, body: { appendChild() {} } },
+    window: { apiFetch: async () => answer, showToast() {} },
+  };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'internal/api/ui/pages/money.js'), 'utf8'), context);
+  await context.window.loadMoneyPage();
+  const html = view.innerHTML;
+  assert.doesNotMatch(html, /Failed to load/);
+  for (const part of ['Net worth', 'Accounts', 'Income vs Expenses', 'Bounties by month', 'Income by source', 'Spending by category', 'Stocks', 'Monthly bills', 'Transactions']) assert.ok(html.includes(part), part);
+  assert.ok((html.match(/&lt;img|&lt;IMG/g) || []).length > 15, 'the texts are shown');
+  assert.doesNotMatch(html, /<img/i);
+  // An attribute that let a quote through would leave its handler outside the quotes.
+  for (const tag of html.match(/<[a-z][^>]*>/gi)) assert.doesNotMatch(tag.replace(/"[^"]*"/g, '""'), /onerror|'/i, tag);
 });

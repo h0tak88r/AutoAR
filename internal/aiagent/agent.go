@@ -565,7 +565,7 @@ func execute(ctx context.Context, s *Session, b boundary, caller Caller, tool st
 		if !caller.IsAdmin() {
 			who = "**AI agent (member " + firstNonBlank(caller.User, "unknown") + ")**"
 		}
-		utils.SendMonitorWebhook(who + " — " + msg)
+		utils.SendDiscordText("hunts", who+" — "+msg)
 		return "sent to discord"
 	case "list_skills":
 		return listSkills()
