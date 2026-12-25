@@ -2,10 +2,12 @@ package traffic
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +24,14 @@ const (
 	maxTrackedEndpoints     = 4096
 	maxChangedFields        = 32
 	maxDiffDepth            = 8
+	// maxRetainedBodyBytes bounds the response bodies kept for the value
+	// oracles. maxTrackedEndpoints bounds how many endpoints are tracked, not
+	// how much they hold: every endpoint may keep the observer's whole body cap
+	// (64 KiB), so the count alone lets one wide scan pin a quarter of a
+	// gigabyte in a detector that only ever compares consecutive answers.
+	// Endpoints are given up least recently observed first, so a burst of new
+	// ones cannot drop the state of an endpoint that is still being probed.
+	maxRetainedBodyBytes = 32 << 20
 )
 
 // StagnationRepeat returns the first tier from ARTEX_STAGNATION_REPEAT,
@@ -116,6 +126,7 @@ type stagnationEndpoint struct {
 	streak            int
 	level             int // warning tiers already crossed
 	lastStatus        int
+	lastSeq           uint64 // observation order, for eviction
 	lastBody          []byte
 	lastContentType   string
 	lastBodyTruncated bool
@@ -128,10 +139,12 @@ type stagnationEndpoint struct {
 // with oracle protection for changing 200 scalar fields and for answers whose
 // delay alternates between two speeds.
 type StagnationTracker struct {
-	mu        sync.Mutex
-	base      int
-	nextGen   uint64
-	endpoints map[EndpointKey]*stagnationEndpoint
+	mu            sync.Mutex
+	base          int
+	nextGen       uint64
+	seq           uint64
+	retainedBytes int
+	endpoints     map[EndpointKey]*stagnationEndpoint
 }
 
 // NewStagnationTracker builds a tracker; base <= 0 reads StagnationRepeat().
@@ -164,10 +177,62 @@ func (t *StagnationTracker) ForgetIntent(taskID string, intentID int64) {
 	taskID = strings.TrimSpace(taskID)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for key := range t.endpoints {
+	for key, ep := range t.endpoints {
 		if key.TaskID == taskID && key.IntentID == intentID {
+			t.retainedBytes -= cap(ep.lastBody)
 			delete(t.endpoints, key)
 		}
+	}
+}
+
+func (t *StagnationTracker) nextSeqLocked() uint64 {
+	t.seq++
+	return t.seq
+}
+
+// storeBodyLocked replaces the body kept for an endpoint. The copy is fresh so
+// the old buffer is not charged to the new body, and it is charged at its
+// capacity: the allocator rounds a body up to a size class, and the budget is
+// about the memory held, not the bytes asked for.
+func (t *StagnationTracker) storeBodyLocked(ep *stagnationEndpoint, body []byte) {
+	t.retainedBytes -= cap(ep.lastBody)
+	ep.lastBody = append([]byte(nil), body...)
+	t.retainedBytes += cap(ep.lastBody)
+}
+
+// evictLocked gives up endpoints until both bounds hold, least recently
+// observed first, and never the endpoint the caller just observed. A tracker
+// holding nothing but the observed endpoint stays over budget rather than
+// forgetting the answer it was asked about.
+//
+// The candidates are ordered once: several endpoints may have to go, and one
+// scan per eviction would repeat the whole map inside the observation lock.
+func (t *StagnationTracker) evictLocked(keep EndpointKey) {
+	if len(t.endpoints) <= maxTrackedEndpoints && t.retainedBytes <= maxRetainedBodyBytes {
+		return
+	}
+	type candidate struct {
+		key EndpointKey
+		seq uint64
+	}
+	candidates := make([]candidate, 0, len(t.endpoints))
+	for k, v := range t.endpoints {
+		if k == keep {
+			continue
+		}
+		candidates = append(candidates, candidate{key: k, seq: v.lastSeq})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int { return cmp.Compare(a.seq, b.seq) })
+	for _, c := range candidates {
+		if len(t.endpoints) <= maxTrackedEndpoints && t.retainedBytes <= maxRetainedBodyBytes {
+			return
+		}
+		ep := t.endpoints[c.key]
+		if ep == nil {
+			continue
+		}
+		t.retainedBytes -= cap(ep.lastBody)
+		delete(t.endpoints, c.key)
 	}
 }
 
@@ -197,21 +262,18 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// Eviction runs after the observation so the endpoint just seen is never the
+	// one given up, whatever the map order is.
+	defer t.evictLocked(key)
 	if t.endpoints == nil {
 		t.endpoints = map[EndpointKey]*stagnationEndpoint{}
 	}
 	ep := t.endpoints[key]
 	if ep == nil {
-		if len(t.endpoints) >= maxTrackedEndpoints {
-			// Bounded memory: drop an arbitrary old endpoint under pressure.
-			for k := range t.endpoints {
-				delete(t.endpoints, k)
-				break
-			}
-		}
 		ep = &stagnationEndpoint{}
 		t.endpoints[key] = ep
 	}
+	ep.lastSeq = t.nextSeqLocked()
 	ep.durations = appendBoundedDuration(ep.durations, s.DurationMS, bashPreemptDurationKeep)
 	if !ep.hasCurrent || sig != ep.current {
 		t.nextGen++
@@ -221,7 +283,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 		ep.streak = 1
 		ep.level = 0
 		ep.lastStatus = s.StatusCode
-		ep.lastBody = append([]byte(nil), s.Body...)
+		t.storeBodyLocked(ep, s.Body)
 		ep.lastContentType = s.ContentType
 		ep.lastBodyTruncated = s.BodyTruncated
 		ep.lastExchangeID = s.ExchangeID
@@ -254,7 +316,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 			ep.level = 0
 			ep.current = sig
 			ep.lastStatus = s.StatusCode
-			ep.lastBody = append([]byte(nil), s.Body...)
+			t.storeBodyLocked(ep, s.Body)
 			ep.lastContentType = s.ContentType
 			ep.lastBodyTruncated = s.BodyTruncated
 			ep.lastExchangeID = s.ExchangeID
@@ -265,7 +327,7 @@ func (t *StagnationTracker) Observe(s StagnationSample) StagnationEvent {
 	ep.streak++
 	ep.current = sig
 	ep.lastStatus = s.StatusCode
-	ep.lastBody = append([]byte(nil), s.Body...)
+	t.storeBodyLocked(ep, s.Body)
 	ep.lastContentType = s.ContentType
 	ep.lastBodyTruncated = s.BodyTruncated
 	ep.lastExchangeID = s.ExchangeID

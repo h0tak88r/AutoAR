@@ -123,6 +123,7 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 		res     actool.Result
 		err     error
 		capture bool
+		read    *sourceRead
 	)
 	// Every file system access of the call, from opening the working directory on,
 	// runs as the executor when the privilege drop is active (filetools_identity.go).
@@ -137,10 +138,13 @@ func (t *confinedFileTool) Call(ctx context.Context, in json.RawMessage, tc *act
 			w.ctx = ctx
 		}
 		res, err = t.run(w, in, tc)
-		capture = w.captured
+		capture, read = w.captured, w.read
 	})
 	if idErr != nil {
 		return actool.Errorf(fmt.Sprintf("Error: %s cannot run: %v", t.Name(), idErr)), nil
+	}
+	if err == nil {
+		sourceExposures.noteRead(ctx, t.base, dir, read)
 	}
 	if capture && err == nil {
 		// Bounded here, with the server's identity: an output over the cap is spilled
@@ -159,6 +163,8 @@ type workRoot struct {
 	// captured is set by capture: the result text still has to go through
 	// actool.Capture once the call has left the file tool identity.
 	captured bool
+	// read is what a Read call returned (source_exposure.go).
+	read *sourceRead
 }
 
 // capture returns s unbounded and marks the call for actool.Capture in Call.
@@ -431,23 +437,26 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 		}
 		return actool.Text("(no lines in the requested range)"), nil
 	}
-	return actool.Text(confinedReadCapture(tc, b.String(), start)), nil
+	out, last := confinedReadCapture(tc, b.String(), start)
+	w.read = &sourceRead{rel: rel, data: data, ranges: returnedLines(lines, start, last-start)}
+	return actool.Text(out), nil
 }
 
 // confinedReadCapture bounds Read's output like the SDK tool: it cuts at a line
-// boundary and tells the model the offset to continue from.
-func confinedReadCapture(tc *actool.ToolContext, s string, start int) string {
+// boundary and tells the model the offset to continue from. It also returns the
+// number of the last line it kept.
+func confinedReadCapture(tc *actool.ToolContext, s string, start int) (string, int) {
 	limit := actool.MaxOutput(tc) + confinedReadOutputBonus
 	if len(s) <= limit {
-		return s
+		return s, start + strings.Count(s, "\n")
 	}
 	head := s[:limit]
 	if cut := strings.LastIndexByte(head, '\n'); cut >= 0 {
 		head = s[:cut+1]
 	}
-	next := start + strings.Count(head, "\n") + 1
+	last := start + strings.Count(head, "\n")
 	return head + fmt.Sprintf(
-		"\n... [Read truncated to fit the output limit. Continue reading the file with Read offset=%d (and an optional limit), or narrow with Grep/`sed -n`.] ...", next)
+		"\n... [Read truncated to fit the output limit. Continue reading the file with Read offset=%d (and an optional limit), or narrow with Grep/`sed -n`.] ...", last+1), last
 }
 
 // isBinaryData reports a NUL byte in the first chunk, the SDK's heuristic.

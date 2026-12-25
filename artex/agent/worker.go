@@ -294,13 +294,22 @@ func proxyEnv(proxyAddr, caCert string) []string {
 // (keeping the pace marker user so local Bash traffic is both paced and tagged
 // with task_id in non-sandbox mode).
 func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
+	if taskID <= 0 {
+		return proxyEnvForTaskID(proxyAddr, caCert, "")
+	}
+	return proxyEnvForTaskID(proxyAddr, caCert, strconv.FormatInt(taskID, 10))
+}
+
+// proxyEnvForTaskID is proxyEnvForTask for any valid capture task identifier
+// (numeric task IDs and retest session owners such as "retest-<convID>").
+func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 	if proxyAddr == "" {
 		return nil
 	}
 	if caCert != "" {
 		marked := ""
-		if taskID > 0 {
-			marked = RecordingProxyTaskURLFor(proxyAddr, strconv.FormatInt(taskID, 10), true)
+		if id := strings.TrimSpace(taskID); id != "" && id != "0" {
+			marked = RecordingProxyTaskURLFor(proxyAddr, id, true)
 		}
 		if marked != "" && marked != proxyAddr {
 			proxyAddr = marked
@@ -682,6 +691,7 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	delete(data, "hypothesis_reassessment")
 	delete(data, "host_cooldowns")
 	delete(data, "host_budget")
+	delete(data, "source_exposure")
 	if digests, ok := data["cold_digests"].([]map[string]any); ok {
 		for _, digest := range digests {
 			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {

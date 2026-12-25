@@ -315,7 +315,7 @@ func NewProbePage(a AccessAnswer, sent, original string) ProbePage {
 	body := restoreProbeValue(string(a.Body), sent, original)
 	if v, ok := identityJSON([]byte(body)); ok {
 		used := 0
-		if !walkProbeJSON(v, "", &used, func(key, value string) bool {
+		if !walkProbeJSON(v, "", &used, func(key, value string, _ bool) bool {
 			need := len(key) + 1 + len(value)
 			if need > probeJSONMaxBytes-used {
 				return false
@@ -358,10 +358,10 @@ func NewProbePage(a AccessAnswer, sent, original string) ProbePage {
 // walkProbeJSON visits every value with its unambiguous encoded path, true,
 // false and null included: one of them can be all that a condition changes.
 // Returns false if cumulative path/token bytes exceed probeJSONMaxBytes.
-func walkProbeJSON(v any, key string, used *int, visit func(key, value string) bool) bool {
+func walkProbeJSON(v any, key string, used *int, visit func(key, value string, container bool) bool) bool {
 	switch x := v.(type) {
 	case map[string]any:
-		if !visit(key, "{}") {
+		if !visit(key, "{}", true) {
 			return false
 		}
 		for k, e := range x {
@@ -380,7 +380,7 @@ func walkProbeJSON(v any, key string, used *int, visit func(key, value string) b
 		}
 		return true
 	case []any:
-		if !visit(key, "["+strconv.Itoa(len(x))+"]") {
+		if !visit(key, "["+strconv.Itoa(len(x))+"]", true) {
 			return false
 		}
 		if len(x) == 0 {
@@ -399,7 +399,7 @@ func walkProbeJSON(v any, key string, used *int, visit func(key, value string) b
 		}
 		return true
 	default:
-		return visit(key, fmt.Sprint(x))
+		return visit(key, fmt.Sprint(x), false)
 	}
 }
 

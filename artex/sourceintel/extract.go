@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 var skippedDirs = map[string]bool{
@@ -297,7 +298,7 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 			continue
 		}
 
-		if surf.Stats.FilesScanned >= opts.MaxFiles {
+		if surf.Stats.FilesScanned >= opts.MaxFiles || !opts.Deadline.IsZero() && time.Now().After(opts.Deadline) {
 			surf.Stats.FilesTruncated = true
 			break
 		}
@@ -315,6 +316,9 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 		langSet[lang] = true
 
 		relPath := normalizeRelFile(displayRel)
+		if f, ok := FirstPartySource(relPath, data); ok {
+			surf.Files = append(surf.Files, f)
+		}
 		fileRoutes, fileSinks := scanSourceFile(lang, relPath, string(data), opts.MaxSnippetRunes)
 		for _, r := range fileRoutes {
 			routeCollector.add(r)

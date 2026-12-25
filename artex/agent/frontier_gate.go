@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -15,6 +16,11 @@ import (
 )
 
 const (
+	// Every unprobed route is asked about once, five at a time, so a target that
+	// keeps showing new routes could hold the end of a task for ever. Only the
+	// routes known when an epoch starts hold it, for this many epochs.
+	frontierGateMaxRouteEpochs = db.MaxCoverageEpochs
+
 	frontierGateMaxItems     = 5
 	frontierGateMaxEndpoints = 250
 	frontierGateField        = "uncovered_frontier_gate"
@@ -626,6 +632,38 @@ func ComputeUncoveredBlindSpots(in FrontierGateInput) []FrontierBlindSpot {
 	return out
 }
 
+// gateRouteEpochs is the frozen set of unprobed routes of one task.
+type gateRouteEpochs struct {
+	n      int
+	frozen map[string]bool // blind-spot keys of the current epoch
+}
+
+// split parts the spots in those that may hold the task and those found after the
+// last epoch. asked reports whether a spot was already put to the planner. Only
+// unprobed routes have epochs: the other kinds rest on something observed.
+func (e *gateRouteEpochs) split(spots []FrontierBlindSpot, asked func(FrontierBlindSpot) bool) (held, late []FrontierBlindSpot) {
+	isRoute := func(s FrontierBlindSpot) bool { return s.Kind == "unprobed_route" }
+	open := slices.ContainsFunc(spots, func(s FrontierBlindSpot) bool { return isRoute(s) && e.frozen[s.Key] && !asked(s) })
+	found := slices.ContainsFunc(spots, func(s FrontierBlindSpot) bool { return isRoute(s) && !e.frozen[s.Key] })
+	if !open && found && e.n < frontierGateMaxRouteEpochs {
+		e.n++
+		e.frozen = map[string]bool{}
+		for _, s := range spots {
+			if isRoute(s) {
+				e.frozen[s.Key] = true
+			}
+		}
+	}
+	for _, s := range spots {
+		if isRoute(s) && !e.frozen[s.Key] {
+			late = append(late, s)
+		} else {
+			held = append(held, s)
+		}
+	}
+	return held, late
+}
+
 func formatFrontierGatePayload(spots []FrontierBlindSpot) string {
 	if len(spots) == 0 {
 		return ""
@@ -764,6 +802,7 @@ func collectUnhealthyHostsForTask(p *Planner, taskID int64, ts *db.ExplorationSt
 // remain when the planner attempts to conclude without proving a goal.
 // Each exact blind-spot key is vetoed at most once: if it remains unresolved on
 // a subsequent check, it is marked stalled and no longer blocks termination.
+// Unprobed routes found after the last route epoch are never vetoed.
 func (p *Planner) evaluateFrontierCompletenessGate(
 	_ context.Context,
 	taskID int64,
@@ -858,15 +897,28 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 		}
 	}
 
+	// A host said to be a decoy as a whole gets one veto, not one per batch of
+	// its routes.
+	asked := func(s FrontierBlindSpot) bool {
+		return prompted[s.Key] || s.decoyHost && promptedHosts[s.Host]
+	}
+	if p.frontierGateRoutes == nil {
+		p.frontierGateRoutes = map[int64]*gateRouteEpochs{}
+	}
+	epochs := p.frontierGateRoutes[stateKey]
+	if epochs == nil {
+		epochs = &gateRouteEpochs{}
+		p.frontierGateRoutes[stateKey] = epochs
+	}
+	spots, late := epochs.split(spots, asked)
+
 	var fresh []FrontierBlindSpot
 	var newlyStalled []FrontierBlindSpot
 	for _, s := range spots {
 		if stalled[s.Key] {
 			continue
 		}
-		// A host said to be a decoy as a whole gets one veto, not one per batch of
-		// its routes.
-		if prompted[s.Key] || s.decoyHost && promptedHosts[s.Host] {
+		if asked(s) {
 			stalled[s.Key] = true
 			newlyStalled = append(newlyStalled, s)
 			continue
@@ -874,6 +926,16 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 		fresh = append(fresh, s)
 	}
 	if len(fresh) == 0 {
+		if epochs.n == frontierGateMaxRouteEpochs {
+			for _, s := range late {
+				if stalled[s.Key] {
+					continue // reported before
+				}
+				stalled[s.Key] = true
+				s.MissingVector = db.DispositionUntestedAtFinish + ": found after the last epoch, " + s.MissingVector
+				newlyStalled = append(newlyStalled, s)
+			}
+		}
 		return nil, newlyStalled
 	}
 	if len(fresh) > frontierGateMaxItems {
@@ -886,6 +948,21 @@ func (p *Planner) evaluateFrontierCompletenessGate(
 		Spots:   fresh,
 		Payload: formatFrontierGatePayload(fresh),
 	}, newlyStalled
+}
+
+// ResetFrontierGate clears per-task in-memory completeness-gate state (route
+// epochs, prompted keys, and stalled keys) so a revived run or operator-updated
+// scope/accounts starts fresh rather than inheriting exhausted route epochs or
+// previously skipped route keys.
+func (p *Planner) ResetFrontierGate(taskID int64) {
+	if p == nil || taskID <= 0 {
+		return
+	}
+	p.frontierGateMu.Lock()
+	defer p.frontierGateMu.Unlock()
+	delete(p.frontierGateRoutes, taskID)
+	delete(p.frontierGatePrompted, taskID)
+	delete(p.frontierGateStalled, taskID)
 }
 
 // unmarkFrontierSpotsPrompted rolls back prompted state for blind spots whose

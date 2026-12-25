@@ -196,6 +196,7 @@ function Composer({
                   type="button"
                   className="ms-0.5 text-muted-foreground hover:text-foreground"
                   onClick={() => onRemoveAttachment(a.path)}
+                  aria-label={t("Remove")}
                   title={t("Remove")}
                 >
                   <XIcon className="size-3" />
@@ -228,6 +229,7 @@ function Composer({
               variant="ghost"
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled || uploading}
+              aria-label={t("Upload files")}
               title={t("Upload files")}
             >
               {uploading ? <Loader2Icon className="size-4 animate-spin" /> : <PaperclipIcon className="size-4" />}
@@ -235,6 +237,7 @@ function Composer({
           </>
         )}
         <MentionTextarea
+          aria-label={t("Type a message, @ to reference records, Enter to send")}
           className="max-h-40 min-h-10 min-w-0 flex-1 resize-none"
           rows={1}
           placeholder={placeholder}
@@ -263,6 +266,7 @@ function Composer({
             variant="destructive"
             onClick={onStop}
             disabled={stopDisabled}
+            aria-label={t("Stop this run")}
             title={t("Stop this run")}
           >
             <Square className="size-3.5 fill-current" />
@@ -457,7 +461,7 @@ function DraftChat({
 
   const agentPicker = (
     <Select value={agentKey} onValueChange={(key) => dispatch({ type: "agentChanged", agentKey: key })}>
-      <SelectTrigger className="w-full sm:w-40">
+      <SelectTrigger className="w-full sm:w-40" aria-label={t("Select an agent…")}>
         <SelectValue placeholder={t("Select an agent…")} />
       </SelectTrigger>
       <SelectContent>

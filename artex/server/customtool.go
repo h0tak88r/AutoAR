@@ -655,14 +655,18 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		} else {
 			body = formatSandboxScriptOutput(sresp)
 			if sresp.ExitCode != 0 || sresp.TimedOut {
-				err = fmt.Errorf("%s\n[exit code %d]", strings.TrimSpace(body), sresp.ExitCode)
+				err = fmt.Errorf("[exit code %d]", sresp.ExitCode)
 			}
 		}
 	} else {
 		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv.forRun(ctx))
 	}
 	if err != nil {
-		return actool.Errorf(err.Error()), nil
+		msg := err.Error()
+		if strings.TrimSpace(body) != "" {
+			msg = actool.Capture(tc, body) + "\n" + msg
+		}
+		return actool.Errorf(msg), nil
 	}
 	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
 	return actool.Text(actool.Capture(tc, body)), nil
@@ -678,7 +682,8 @@ func formatSandboxScriptOutput(resp sandbox.ExecResponse) string {
 
 // execPython writes the code to a temp .py under workDir/.tools, runs it via interp
 // with the params JSON on stdin + scalar params mirrored to TOOL_<NAME> env, and
-// returns combined stdout+stderr (with a timeout/exit note). Standalone + testable.
+// returns combined stdout+stderr. A script that times out or exits non-zero returns
+// an error next to the output it printed. Standalone + testable.
 // When agent processes run as the executor, the script goes to priv.ScriptDir
 // instead: the executor can write workDir, so it could make workDir/.tools a
 // symlink and have the server, which is root, create and chown a file through it.
@@ -726,13 +731,14 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	pj, _ := json.Marshal(params)
 	c.Stdin = bytes.NewReader(pj) // parameter JSON goes via stdin
 	out, err := c.CombinedOutput()
-	body := string(out)
-	if runCtx.Err() == context.DeadlineExceeded {
-		body += "\n... [terminated on timeout] ..."
-	} else if err != nil {
-		body += "\n[exit: " + err.Error() + "]"
+	if err != nil {
+		if runCtx.Err() == context.DeadlineExceeded {
+			err = errors.New("... [terminated on timeout] ...")
+		} else {
+			err = fmt.Errorf("[exit: %w]", err)
+		}
 	}
-	return body, nil
+	return string(out), err
 }
 
 // ---------- http: native request + proxy ----------

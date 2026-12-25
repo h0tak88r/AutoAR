@@ -2178,6 +2178,7 @@
   "Soft delete": "假删除",
   "soon": "即将推出",
   "Sort by {label} descending": "按{label}降序排列",
+  "Sort findings": "对漏洞内容排序",
   "Source": "来源",
   "Source {source}": "来源 {source}",
   "Source #{id}": "来源 #{id}",

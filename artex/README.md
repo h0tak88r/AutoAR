@@ -623,7 +623,7 @@ Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16)
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
 ```
@@ -1155,7 +1155,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 ```bash
 git pull
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 # restart ./start.sh
 ```

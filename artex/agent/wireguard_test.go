@@ -326,4 +326,12 @@ func TestGuardIsAskedByAuthMatrixAndTheProbes(t *testing.T) {
 			t.Errorf("%s asked %d times and sent %d requests\n%s", tool.tool.Name(), len(asked), n, out)
 		}
 	}
+	out = call(ts.probeBodyContractTool(), fmt.Sprintf(`{"request":{"url":%q,"method":"POST","headers":[{"name":"Content-Type","value":"application/json"}],"body":"{\"q\":\"5\"}"},"candidates":["role"],"allow_mutations":true}`, m.shop.URL+"/search"))
+	if n := len(m.shop.seen()); n == 0 || n != len(asked) {
+		t.Errorf("probe_body_contract asked %d times and sent %d requests\n%s", len(asked), n, out)
+	}
+	out = call(ts.probeBodyContractTool(), fmt.Sprintf(`{"request":{"url":%q,"method":"DELETE","body":"{\"q\":\"5\"}"},"allow_mutations":true}`, m.shop.URL+"/search"))
+	if n := len(m.shop.seen()); n != 0 {
+		t.Errorf("probe_body_contract sent %d deletions\n%s", n, out)
+	}
 }

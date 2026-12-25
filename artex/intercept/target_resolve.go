@@ -84,6 +84,12 @@ const (
 	// and resolver load when several calls name one host, and adds at most this
 	// much to the time a changed address goes unnoticed.
 	resolveCacheTTL = 10 * time.Second
+	// resolveCacheMax is the most names the cache keeps. One gate serves every
+	// task of the process, so without a bound the names of every task it ever
+	// ran stay in its map for the life of the process, and a scan of many names
+	// is a scan that never ends. An answer dropped before its TTL costs one
+	// lookup.
+	resolveCacheMax = 2048
 )
 
 // resolution is one positive answer: canonical addresses, sorted, never empty.
@@ -170,10 +176,39 @@ func (c *resolveCache) fly(r Resolver, host string, f *resolveFlight) {
 	c.mu.Lock()
 	delete(c.flights, host)
 	if f.err == nil {
+		if _, ok := c.entries[host]; !ok {
+			// Only a new name needs room. A refreshed answer replaces the one
+			// the cache already holds, so it must not cost another name its place.
+			c.pruneLocked()
+		}
 		c.entries[host] = f.res
 	}
 	c.mu.Unlock()
 	close(f.done)
+}
+
+// pruneLocked makes room for one more answer, so the map holds at most
+// resolveCacheMax of them. It runs before the insert, so the answer that was
+// just paid for is never the one dropped. It drops the answers past their TTL
+// first: those are stale, so dropping them changes no answer the cache would
+// still give. If the live answers alone fill the bound, the first ones the map
+// hands back go, which costs their next caller one lookup. The caller holds c.mu.
+func (c *resolveCache) pruneLocked() {
+	if len(c.entries) < resolveCacheMax {
+		return
+	}
+	now := c.now()
+	for host, e := range c.entries {
+		if now.Sub(e.at) >= resolveCacheTTL {
+			delete(c.entries, host)
+		}
+	}
+	for host := range c.entries {
+		if len(c.entries) < resolveCacheMax {
+			return
+		}
+		delete(c.entries, host)
+	}
 }
 
 // errNoSuchHost is a lookup the resolver answered: the name does not exist.

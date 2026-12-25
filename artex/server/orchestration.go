@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -562,6 +563,9 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			if err := s.findingReportWritableByCaller(ctx, finding); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			if err := report.UnsupportedClaim(a.Report); err != nil {
+				return actool.Errorf("report not saved: " + err.Error()), nil
+			}
 			n, err := s.m.pg.SetFindingReportVersionByNodeID(ctx, nodeID, a.Report, a.EvidenceVersion)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -571,13 +575,15 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			// The report is saved above; verification only decides the status. A
 			// downgrade is recorded and reported, never used to drop the report.
-			status, note := s.assessFindingVerification(ctx, findingID, poe, a.EvidenceQuotes)
-			if err := s.m.pg.SetFindingVerification(findingID, status, poe, note); err != nil {
+			status, note, startRetest, err := s.assessAndRecordReportVerification(ctx, findingID, poe, a.EvidenceQuotes)
+			if err != nil {
 				return actool.Errorf("report saved, but verification not recorded: " + err.Error()), nil
 			}
 			msg := fmt.Sprintf("finding %d report updated (%d chars)\nverification: %s", nodeID, len(a.Report), status)
 			if status == db.VerificationVerified {
 				msg += fmt.Sprintf(" (POE L%d)", poe)
+			} else if startRetest != nil {
+				msg += " - " + startRetest() + cleanRoomHeldNote
 			} else {
 				msg += " - " + note + "\nwarning: the report is saved but the finding is not verified. To reach verified, declare poe_level 3 or 4 and pass exact quotes copied from a bound proof/verification response body."
 			}

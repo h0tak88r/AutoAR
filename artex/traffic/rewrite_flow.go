@@ -502,6 +502,14 @@ func (s *sink) applyRequestRewrites(f *mproxy.Flow) *mproxy.Response {
 	}()
 	in := rewrite.Input{Request: engineRequest(f.Request), IsBinary: rulesIsBinary, Misdirected: misdirected(f)}
 	res := set.Apply(rewrite.PhaseRequest, in)
+	if override := hostOverride(f.Request.Raw()); res.Withheld == 0 && in.Misdirected && override != "" {
+		// Rules match the host of the URL, here the address. A rule for the
+		// virtual host itself would be passed over without a word.
+		named, u := in, *in.Request.URL
+		u.Host = override
+		named.Request.URL = &u
+		res.Withheld = set.Apply(rewrite.PhaseRequest, named).Withheld
+	}
 	if res.Withheld != 0 {
 		return credentialRefusal(f, res.Withheld)
 	}

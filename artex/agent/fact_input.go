@@ -61,6 +61,7 @@ func factItemSchema() map[string]any {
 		"test_dimension":    str("Specific dimension actually tested."),
 		"observation_scope": factObservationScopeSchema(),
 		"grants":            capabilityGrantsSchema(),
+		"project_invariant": projectInvariantSchema(),
 		"summary":           str("Required: a non-empty one-sentence summary of this conclusion."),
 		"intent_id":         idp("The intent that produced this fact. Omit it to link the fact to the intent this worker is running; a batch may name a different intent per item."),
 		"detail":            str("Details of this fact, including all related observations."),
@@ -215,7 +216,7 @@ func exactFactFields(in json.RawMessage, topLevel bool) (map[string]json.RawMess
 	}
 	for name, raw := range fields {
 		switch name {
-		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension", "grants":
+		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension", "grants", "project_invariant":
 		case "observation_scope":
 			if err := exactObservationScopeFields(raw); err != nil {
 				return nil, err

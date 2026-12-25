@@ -31,6 +31,8 @@ type TaskBrief struct {
 	LastFindings          []map[string]any        `json:"last_findings"`
 	// ReconCovered lists the path prefixes this task already swept.
 	ReconCovered []traffic.ReconCoverage `json:"recon_covered,omitempty"`
+	// ProjectInvariants are the rules of the project as a whole (projectInvariants).
+	ProjectInvariants []projectInvariant `json:"project_invariants,omitempty"`
 }
 
 const taskBriefRecentCap = 5
@@ -124,8 +126,9 @@ func (t *ToolSet) taskBriefData(ctx context.Context) TaskBrief {
 	put("capabilities_held", &brief.CapabilitiesHeld, heldCap)
 	put("capabilities_required", &brief.CapabilitiesRequired, reqCap)
 
+	brief.ProjectInvariants = t.projectInvariants()
 	if facts, err := t.ts.ListByKind(db.KindFact, 100); err == nil {
-		for _, f := range facts {
+		for _, f := range withoutProjectInvariants(facts, brief.ProjectInvariants, nil) {
 			if len(brief.LastFacts) >= taskBriefRecentCap {
 				break
 			}
@@ -199,12 +202,16 @@ func renderWorkerTaskBrief(brief TaskBrief, env dataEnvelope) string {
 	if len(brief.ReconCovered) > 0 {
 		derivedData["recon_covered"] = brief.ReconCovered
 	}
+	note := ""
+	if len(brief.ProjectInvariants) > 0 {
+		derivedData["project_invariants"], note = brief.ProjectInvariants, projectInvariantsNote
+	}
 	dbBytes, err2 := json.Marshal(derivedData)
 	if err1 != nil || err2 != nil {
 		return ""
 	}
 	return "\n\n[task_brief (live coordination summary — avoid reading peer traces unless debugging)]:\n" +
-		string(hb) + "\n" +
+		string(hb) + "\n" + note +
 		env.wrap("task_brief", string(dbBytes))
 }
 

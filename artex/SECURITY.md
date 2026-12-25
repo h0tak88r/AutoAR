@@ -1,5 +1,7 @@
 # Security Policy
 
+[English](SECURITY.md) · [日本語](SECURITY.ja.md) · [Русский](SECURITY.ru.md)
+
 ## Supported Versions
 
 ARTEX is an autonomous penetration-testing tool. Security fixes are provided only for the latest official release line. The `main` branch is not considered a stable release and may change at any time.

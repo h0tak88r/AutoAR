@@ -107,6 +107,9 @@ func bashLoopTaskID(ctx context.Context) string {
 	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.TrimSpace(info.TaskID) != "" {
 		return strings.TrimSpace(info.TaskID)
 	}
+	if id := TrafficTaskIDFrom(ctx); id != "" {
+		return id
+	}
 	if ri := RunInfoFrom(ctx); ri.TaskID > 0 {
 		return strconv.FormatInt(ri.TaskID, 10)
 	}

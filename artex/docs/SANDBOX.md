@@ -379,6 +379,16 @@ traffic of a sandboxed worker's commands lands in the traffic store, as a local 
    leg is the same policy without the chain: it checks, pins and dials the target and logs
    `capture-http` / `capture-https-connect` entries (denials included).
 
+A plain-HTTP request may name another host in its `Host` header than in its URL (`curl -H "Host:
+app.example.test" http://172.28.0.2:8080/`, a virtual host without a DNS name). The target gets that
+`Host`. The policy check, the pinned address and the audit entry use the URL only, so the header adds
+no destination; a `Host` that a domain deny rule matches is refused. Between the two legs the header
+travels in the proxy credentials, base64url-encoded: as a fifth field of the marker (after the task id
+and the call token, which may be empty), and as `artex-host:<host>` on the request to the direct leg,
+which is the only leg that reads it. The exchange is recorded under the authority of the URL, with the
+`Host` header that was sent. Replay does not send a `Host` other than the URL's yet and says so. A
+request with a chunked body closes its client connection.
+
 Every connection to a target is therefore still opened by the task's egress proxy under its policy;
 a redirect is a new proxy request and is checked again, and a name that rebinds between the two legs
 is refused by the direct leg. If the recording proxy cannot be reached, an allowed request fails with
@@ -405,8 +415,15 @@ Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect s
 port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
 or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
 global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
-are stored by host like every other capture. This is the Docker backend; the Kubernetes backend
-ignores the capture state.
+are stored by host like every other capture.
+
+On the Kubernetes backend, the same capture chain runs when `ARTEX_CAPTURE_UPSTREAM` and
+`ARTEX_KUBE_CAPTURE_LABELS` (the panel pod labels) are set on the runner. The Helm chart wires both
+when `panel.recordingProxy.enabled=true` (`<release>-panel:8788`), opens the panel and per-task
+proxy NetworkPolicies only for TCP `8788` (proxy to panel) and TCP `3129` (panel to proxy direct
+leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>`) read-only at
+`/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
+proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
 ### Operator Scope Writers & Archive Restore Semantics
 

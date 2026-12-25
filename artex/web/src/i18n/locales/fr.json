@@ -2178,6 +2178,7 @@
   "Soft delete": "Suppression logique",
   "soon": "bientôt",
   "Sort by {label} descending": "Trier par {label} en ordre décroissant",
+  "Sort findings": "Trier les constats",
   "Source": "Source",
   "Source {source}": "Source {source}",
   "Source #{id}": "Source #{id}",

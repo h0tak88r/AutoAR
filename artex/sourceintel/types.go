@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -61,6 +62,8 @@ type ExtractOptions struct {
 	MaxRoutes       int
 	MaxSinks        int
 	MaxSnippetRunes int
+	// Deadline ends the walk early when set, as MaxFiles does.
+	Deadline time.Time
 }
 
 func (o ExtractOptions) withDefaults() ExtractOptions {
@@ -91,6 +94,8 @@ type Surface struct {
 	Routes    []SourceRoute `json:"routes,omitempty"`
 	Sinks     []SourceSink  `json:"sinks,omitempty"`
 	Stats     ExtractStats  `json:"stats"`
+	// Files is the first-party part of the files scanned. Not in the document.
+	Files []SourceFile `json:"-"`
 }
 
 // SourceRoute is one statically discovered HTTP route handler.

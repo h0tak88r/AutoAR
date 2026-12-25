@@ -58,3 +58,8 @@ const FactSubtypeTargetFingerprint = "target_fingerprint"
 // FactSubtypeDiscoveryCoverage tags kind=fact nodes storing a verified
 // 5-part discovery quality artifact written via record_coverage.
 const FactSubtypeDiscoveryCoverage = "discovery_coverage"
+
+// FactSubtypeProjectInvariant tags kind=fact nodes that state a rule of the
+// reviewed project as a whole (a role, an authorization rule, a state transition,
+// a shared defense). They stay ordinary facts otherwise.
+const FactSubtypeProjectInvariant = "project_invariant"

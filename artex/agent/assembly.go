@@ -86,6 +86,7 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	if resolve := ToolResolve(); resolve != nil {
 		out = resolve(ctx, agentKey, out)
 	}
+	out = filterRunTools(ctx, out)
 	// Tool RAG (off by default): lexical projection of the bound list; only removes.
 	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)

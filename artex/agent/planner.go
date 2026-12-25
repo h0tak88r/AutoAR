@@ -71,6 +71,7 @@ type Planner struct {
 	frontierGateMu       sync.Mutex
 	frontierGatePrompted map[int64]map[string]bool
 	frontierGateStalled  map[int64]map[string]bool
+	frontierGateRoutes   map[int64]*gateRouteEpochs
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
@@ -998,7 +999,7 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 						emit(db.Activity{
 							Worker:  "planner",
 							Kind:    "text",
-							Summary: fmt.Sprintf("Frontier completeness gate: %d blind spot(s) remained unresolved after retry and were marked stalled", len(newlyStalled)),
+							Summary: fmt.Sprintf("Frontier completeness gate: %d blind spot(s) remained unresolved and were marked stalled", len(newlyStalled)),
 							Detail:  formatFrontierGatePayload(newlyStalled),
 						})
 					}

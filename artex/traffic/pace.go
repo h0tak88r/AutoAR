@@ -87,7 +87,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		s.t.rememberFingerprintFlow(f)
 		s.t.rememberFlowTask(f)
 	}
-	if otherUpstream(f) {
+	if otherUpstream(f) || hostOverride(f.Request.Raw()) != "" {
+		// The separate client sends the absolute URL to the leg of the
+		// connection, whose credentials carry a Host of its own (legFor).
 		f.UseSeparateClient = true
 	}
 	if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {

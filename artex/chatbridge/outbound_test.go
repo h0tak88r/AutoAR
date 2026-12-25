@@ -78,3 +78,33 @@ func TestSafeTextReviewCases(t *testing.T) {
 		}
 	}
 }
+
+func TestSafeTextMasksOverlappingSecretsWhole(t *testing.T) {
+	for _, secrets := range [][]string{
+		{"hunter2", "hunter2-Prod!"},
+		{"hunter2-Prod!", "hunter2"},
+		{"  hunter2        ", "hunter2-Prod!"},
+	} {
+		if got, want := SafeText("login with hunter2-Prod! or hunter2", secrets, 0), "login with [redacted] or [redacted]"; got != want {
+			t.Errorf("SafeText with %q = %q, want %q", secrets, got, want)
+		}
+	}
+}
+
+func TestMaskSecretsOverlaps(t *testing.T) {
+	for _, tt := range []struct {
+		text    string
+		secrets []string
+		want    string
+	}{
+		{"x hunter2Prodhunter2Prod y", []string{"hunter2Prod", "hunter2Prodhunter2"}, "x [redacted] y"},
+		{"abcd1234wxyz", []string{"abcd1234", "1234wxyz"}, "[redacted]"},
+		{"ababa", []string{"aba"}, "[redacted]"},
+		{"abcdabcd", []string{"abcd"}, "[redacted][redacted]"},
+		{"nothing", []string{"", "abcd"}, "nothing"},
+	} {
+		if got := MaskSecrets(tt.text, tt.secrets); got != tt.want {
+			t.Errorf("MaskSecrets(%q, %q) = %q, want %q", tt.text, tt.secrets, got, tt.want)
+		}
+	}
+}

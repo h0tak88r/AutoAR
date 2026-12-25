@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `3c7e4722` of 24 December 2026, changed on
-2026-12-24 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `ee557691` of 25 December 2026, changed on
+2026-12-25 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -139,9 +139,13 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   `Connection: close` to itself (`traffic/pace.go`). A finding can cite a WebSocket or an event stream: its messages are the body of the
   evidence (`traffic/stream_evidence.go`), where the original refuses such an exchange as incomplete.
 
-- **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing` and `batch_probe` dial past the
-  recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it. The
+- **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing`, `batch_probe` and
+  `probe_body_contract` dial past the recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it. The
   original's check whether a ban of this client is over (`server/target_ban.go`) carries what the program demands, too.
+
+- **Clean-room retest** (`server/clean_room.go`): the original's switch `ARTEX_CLEAN_ROOM_RETEST`, off unless it is set, does nothing behind
+  the scope guard. A retest is recorded there under the hunt that found the bug, and the check looks for the retest's own id.
+- **How much source was read** (`agent/source_exposure.go`): the source is measured as the user of the run, like every other file of it.
 
 ## Database
 

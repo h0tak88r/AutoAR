@@ -437,6 +437,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 	// On a target request "allowed" pins the addresses the request displayed.
 	// Every human decision records who took it and from where.
 	var granted []string
+	var grantedTaskID int64
 	var grantErr error
 	err := s.m.interceptor.DecideBeforeRelease(id, req.Decision == "allowed", s.approver(r), clientIP(r, s.trustedProxies), func(tx *sql.Tx, taskID int64, target db.InterceptTarget) error {
 		if !(req.AllowEgress && req.Decision == "allowed") || taskID <= 0 {
@@ -447,6 +448,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 			granted = nil
 			return fmt.Errorf("%s", egressGrantErrorLabel)
 		}
+		grantedTaskID = taskID
 		return nil
 	})
 	if err != nil {
@@ -461,6 +463,9 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if len(granted) > 0 && grantedTaskID > 0 {
+		s.resetTaskFrontierGate(strconv.FormatInt(grantedTaskID, 10))
 	}
 	resp := map[string]any{"ok": true}
 	if req.Decision == "allowed" && s.sandboxMode == sandbox.ModeRequired {
@@ -529,6 +534,7 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 		res := batchDecideResult{ID: id, OK: true}
 		var granted []string
 		var err error
+		var grantedTaskID int64
 		if req.Decision == "allowed" {
 			err = s.mayApprove(r, id)
 		}
@@ -543,6 +549,7 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 					granted = nil
 					return fmt.Errorf("%s", egressGrantErrorLabel)
 				}
+				grantedTaskID = taskID
 				return nil
 			})
 		}
@@ -551,6 +558,9 @@ func (s *Server) interceptBatchDecide(w http.ResponseWriter, r *http.Request) {
 		} else {
 			decided++
 			res.EgressGranted = granted
+			if len(granted) > 0 && grantedTaskID > 0 {
+				s.resetTaskFrontierGate(strconv.FormatInt(grantedTaskID, 10))
+			}
 		}
 		results = append(results, res)
 	}

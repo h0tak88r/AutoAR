@@ -314,39 +314,89 @@ func (s *Store) BindAllowUnowned(ctx context.Context, findingID int64, refs []db
 // whose finding is accepted.
 func (s *Store) bind(ctx context.Context, findingID int64, refs []db.TrafficRef, allowUnowned bool, callerTaskID int64) (out *db.FindingTraffic, err error) {
 	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
-			return err
-		}
-		var taskID sql.NullInt64
-		if err := tx.QueryRow(`SELECT task_id FROM findings WHERE id=$1`, findingID).Scan(&taskID); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return db.ErrFindingNotFound
-			}
-			return err
-		}
-		ownerTaskID := int64(0)
-		if taskID.Valid {
-			if taskID.Int64 <= 0 {
-				return errors.New("finding has no owning task")
-			}
-			ownerTaskID = taskID.Int64
-		} else if !allowUnowned {
-			return errors.New("finding has no owning task")
-		}
-		if callerTaskID > 0 && ownerTaskID != callerTaskID {
-			return errFindingOfAnotherTask
-		}
-		prepared, err := s.prepare(ctx, ownerTaskID, refs, allowUnowned)
-		if err != nil {
-			return err
-		}
-		if err = s.DB.AddFindingTrafficTx(ctx, tx, findingID, prepared); err != nil {
-			return err
-		}
-		out, err = db.FindingTrafficTx(tx, findingID)
+		out, err = s.bindTx(ctx, tx, findingID, refs, allowUnowned, callerTaskID)
 		return err
 	})
 	return
+}
+
+// BindBetterForTask is BindForTask for a duplicate report that may prove the
+// finding better than what it holds: in the same transaction the exchanges are
+// bound and, when they add something the finding lacked (db.ImproveFindingProofTx),
+// the text of the report joins its evidence. better is empty when they did not.
+// An exchange suspected to be a decoy ends the call with an error and nothing
+// written, and so does any other failure.
+func (s *Store) BindBetterForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef, evidence string) (out *db.FindingTraffic, better []string, err error) {
+	if taskID <= 0 {
+		return nil, nil, errors.New("binding for a task needs the task")
+	}
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.TrafficID)
+	}
+	decoys, err := s.SuspectedDecoys(ctx, taskID, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(decoys) > 0 {
+		return nil, nil, errors.New("the traffic is suspected to come from a decoy")
+	}
+	err = s.DB.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+			return err
+		}
+		before, err := db.FindingTrafficTx(tx, findingID)
+		if err != nil {
+			return err
+		}
+		after, err := s.bindTx(ctx, tx, findingID, refs, false, taskID)
+		if err != nil {
+			return err
+		}
+		better, err = db.ImproveFindingProofTx(ctx, tx, findingID, before, after, evidence)
+		if err != nil {
+			return err
+		}
+		out = after
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, better, nil
+}
+
+func (s *Store) bindTx(ctx context.Context, tx *sql.Tx, findingID int64, refs []db.TrafficRef, allowUnowned bool, callerTaskID int64) (*db.FindingTraffic, error) {
+	if err := db.LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+		return nil, err
+	}
+	var taskID sql.NullInt64
+	if err := tx.QueryRow(`SELECT task_id FROM findings WHERE id=$1`, findingID).Scan(&taskID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, db.ErrFindingNotFound
+		}
+		return nil, err
+	}
+	ownerTaskID := int64(0)
+	if taskID.Valid {
+		if taskID.Int64 <= 0 {
+			return nil, errors.New("finding has no owning task")
+		}
+		ownerTaskID = taskID.Int64
+	} else if !allowUnowned {
+		return nil, errors.New("finding has no owning task")
+	}
+	if callerTaskID > 0 && ownerTaskID != callerTaskID {
+		return nil, errFindingOfAnotherTask
+	}
+	prepared, err := s.prepare(ctx, ownerTaskID, refs, allowUnowned)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.DB.AddFindingTrafficTx(ctx, tx, findingID, prepared); err != nil {
+		return nil, err
+	}
+	return db.FindingTrafficTx(tx, findingID)
 }
 
 func (s *Store) WithBinding(ctx context.Context, findingID, bindingID int64, fn func(db.FindingTrafficBinding) error) error {

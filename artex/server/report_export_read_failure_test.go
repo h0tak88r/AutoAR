@@ -14,11 +14,11 @@ import (
 
 var errReportReadUnavailable = errors.New("report read unavailable")
 
-// reportStatsFailure fails one of the report's two non-graph reads and forwards
+// reportStatsFailure fails one of the report's non-graph reads and forwards
 // the other to the real asset store.
 type reportStatsFailure struct {
 	*pgdb.AssetStore
-	counts, coverage bool
+	counts, coverage, residual bool
 }
 
 func (f reportStatsFailure) CountsByType() (map[string]int, error) {
@@ -42,11 +42,18 @@ func (f reportStatsFailure) CoverageLedger(id int64) (*pgdb.CoverageLedger, erro
 	return f.AssetStore.CoverageLedger(id)
 }
 
+func (f reportStatsFailure) CoverageResidual(id int64) (*pgdb.CoverageResidual, error) {
+	if f.residual {
+		return nil, errReportReadUnavailable
+	}
+	return f.AssetStore.CoverageResidual(id)
+}
+
 // A failed read must not become a statement about the scan. The report is
 // generated on demand and can be retried, so it fails loudly instead of
 // rendering a deliverable that claims the task has no assets or no coverage.
 func TestReportFailsLoudlyWhenAStatisticsReadFails(t *testing.T) {
-	for _, read := range []string{"counts", "coverage", "chat"} {
+	for _, read := range []string{"counts", "coverage", "residual", "chat"} {
 		t.Run(read, func(t *testing.T) {
 			m, err := NewManager(t.TempDir(), "")
 			if err != nil {
@@ -68,6 +75,7 @@ func TestReportFailsLoudlyWhenAStatisticsReadFails(t *testing.T) {
 				AssetStore: m.Assets(),
 				counts:     read == "counts" || read == "chat",
 				coverage:   read == "coverage",
+				residual:   read == "residual",
 			}
 			token, err := signJWT(s.jwtKey)
 			if err != nil {

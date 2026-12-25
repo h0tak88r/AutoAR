@@ -138,20 +138,24 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					}
 					usedSharedBrowser = usedSharedBrowser || shared
 				}
+				browserTaskID := strings.TrimSpace(agent.TrafficTaskIDFrom(ctx))
+				if browserTaskID == "" && browserRunInfo.TaskID != 0 {
+					browserTaskID = strconv.FormatInt(browserRunInfo.TaskID, 10)
+				}
 				if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) &&
-					taskBrowserProxy != nil && browserRunInfo.TaskID != 0 {
+					taskBrowserProxy != nil && browserTaskID != "" {
 					// The default private headless Playwright MCP gets a per-task
 					// loopback proxy: task-scoped HMAC credentials, policy dial and
 					// Chromium background filtering, with no unscoped capture route.
-					bp, perr := taskBrowserProxy(strconv.FormatInt(browserRunInfo.TaskID, 10))
+					bp, perr := taskBrowserProxy(browserTaskID)
 					if perr != nil {
-						log.Printf("[browser] task-scoped browser proxy unavailable for task %d: %v", browserRunInfo.TaskID, perr)
+						log.Printf("[browser] task-scoped browser proxy unavailable for task %s: %v", browserTaskID, perr)
 						continue
 					}
 					if bp != nil {
 						dial = browserMCPRowWithProxy(m, bp.AuthURL())
 						if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
-							log.Printf("[browser] Playwright capture CA pin unavailable for task %d: %v", browserRunInfo.TaskID, caErr)
+							log.Printf("[browser] Playwright capture CA pin unavailable for task %s: %v", browserTaskID, caErr)
 						} else {
 							dial = withCA
 							if cleanupCA != nil {

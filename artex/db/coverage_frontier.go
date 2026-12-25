@@ -158,6 +158,9 @@ type FrontierCell struct {
 	LastStagnationAt         *time.Time `json:"last_stagnation_at,omitempty"`
 	Stalled                  bool       `json:"stalled,omitempty"`
 	UpdatedAt                time.Time  `json:"updated_at"`
+
+	// Late: found after the current coverage epoch was frozen (coverage_epochs.go).
+	Late bool `json:"late,omitempty"`
 }
 
 // String formats a compact one-line representation of the cell.
@@ -200,6 +203,14 @@ type CoverageFrontierReport struct {
 	CandidatesOmitted bool           `json:"candidates_omitted,omitempty"`
 	TopUncovered      []FrontierCell `json:"top_uncovered"`
 	StalledCount      int            `json:"stalled_count,omitempty"`
+
+	// Epoch is the current coverage epoch of MaxEpochs, 0 before the first one is
+	// frozen. LateOpenCount and LateStaticOpenCount are the open cells found after
+	// it was: they do not gate completion.
+	Epoch               int `json:"epoch,omitempty"`
+	MaxEpochs           int `json:"max_epochs,omitempty"`
+	LateOpenCount       int `json:"late_open_count,omitempty"`
+	LateStaticOpenCount int `json:"late_static_open_count,omitempty"`
 }
 
 // BlockingOpenCount is the number of open cells that gate completion in the
@@ -213,15 +224,16 @@ func (r *CoverageFrontierReport) BlockingOpenCount() int {
 // BlockingOpenCountForDevice returns the number of open cells that gate
 // completion given whether a live device is available. When hasDevice is true,
 // both static and device-required open cells block completion; when false, only
-// static open cells block completion.
+// static open cells block completion. Cells found after the current epoch was
+// frozen never do.
 func (r *CoverageFrontierReport) BlockingOpenCountForDevice(hasDevice bool) int {
 	if r == nil {
 		return 0
 	}
 	if hasDevice {
-		return r.OpenCount
+		return r.OpenCount - r.LateOpenCount
 	}
-	return r.StaticOpenCount
+	return r.StaticOpenCount - r.LateStaticOpenCount
 }
 
 // FrontierStateForOutcome maps a record_coverage outcome (with evidence/reason)
@@ -288,6 +300,7 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 	counts := map[string]int{}
 	open := make([]FrontierCell, 0)
 	staticOpen, deviceOpen, stalledCount := 0, 0, 0
+	lateOpen, lateStatic := 0, 0
 	for _, c := range cells {
 		counts[c.State]++
 		if c.StagnationCount > 0 {
@@ -301,6 +314,12 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 			} else {
 				staticOpen++
 			}
+			if c.Late {
+				lateOpen++
+				if !c.RequiresDevice {
+					lateStatic++
+				}
+			}
 		}
 	}
 	sort.Slice(open, func(i, j int) bool {
@@ -309,6 +328,9 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 		// before running, stage priority, and deterministic risk_area -> surface -> actor -> vector.
 		if open[i].RequiresDevice != open[j].RequiresDevice {
 			return !open[i].RequiresDevice
+		}
+		if open[i].Late != open[j].Late {
+			return !open[i].Late
 		}
 		if open[i].State != open[j].State {
 			return open[i].State == FrontierStateUntested
@@ -347,6 +369,9 @@ func BuildFrontierSummary(mode, profile string, riskClasses []string, cells []Fr
 		Capped:          len(cells) >= MaxFrontierCellsPerTask,
 		TopUncovered:    top,
 		StalledCount:    stalledCount,
+
+		LateOpenCount:       lateOpen,
+		LateStaticOpenCount: lateStatic,
 	}
 }
 
@@ -655,7 +680,11 @@ func (s *AssetStore) RefreshFrontierFromTaskAssets(taskID int64) (int, bool, err
 	if err != nil || len(riskAreas) == 0 {
 		return 0, false, err
 	}
-	return s.seedFrontierTargets(taskID, riskAreas, "")
+	added, capped, err := s.seedFrontierTargets(taskID, riskAreas, "")
+	if err != nil {
+		return added, capped, err
+	}
+	return added, capped, s.advanceCoverageEpoch(taskID, riskAreas)
 }
 
 func (s *AssetStore) frontierRiskAreas(taskID int64) ([]string, error) {
@@ -1036,7 +1065,11 @@ func (s *AssetStore) CoverageFrontierSummary(taskID int64, topN int) (*CoverageF
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`SELECT surface, risk_area, COALESCE(vector,''), COALESCE(actor,''), requires_device, state, COALESCE(asset_id,0), COALESCE(intent_id,0),
+	epochs, err := readCoverageEpochs(s.db, taskID)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.Query(`SELECT id, surface, risk_area, COALESCE(vector,''), COALESCE(actor,''), requires_device, state, COALESCE(asset_id,0), COALESCE(intent_id,0),
 COALESCE(evidence,''), COALESCE(waiver_reason,''), COALESCE(waived_by,''), COALESCE(stagnation_count,0), COALESCE(last_stagnation_exchange_id,''), last_stagnation_at, updated_at
 FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vector`, taskID)
 	if err != nil {
@@ -1046,8 +1079,9 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	var cells []FrontierCell
 	for rows.Next() {
 		var c FrontierCell
+		var id int64
 		var lastStagnation sql.NullTime
-		if err := rows.Scan(&c.Surface, &c.RiskArea, &c.Vector, &c.Actor, &c.RequiresDevice, &c.State, &c.AssetID, &c.IntentID, &c.Evidence, &c.WaiverReason, &c.WaivedBy, &c.StagnationCount, &c.LastStagnationExchangeID, &lastStagnation, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&id, &c.Surface, &c.RiskArea, &c.Vector, &c.Actor, &c.RequiresDevice, &c.State, &c.AssetID, &c.IntentID, &c.Evidence, &c.WaiverReason, &c.WaivedBy, &c.StagnationCount, &c.LastStagnationExchangeID, &lastStagnation, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if lastStagnation.Valid {
@@ -1055,6 +1089,7 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 			c.LastStagnationAt = &t
 		}
 		c.Stalled = c.StagnationCount > 0
+		c.Late = epochs.late(id)
 		cells = append(cells, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -1066,6 +1101,9 @@ FROM coverage_frontier WHERE task_id=$1 ORDER BY risk_area, surface, actor, vect
 	}
 	rep := BuildFrontierSummary(mode, profile, classes, s.db.shownCells(cells), topN)
 	rep.CandidatesOmitted = omitted
+	if rep.Epoch = len(epochs.Bounds); rep.Epoch > 0 {
+		rep.MaxEpochs = MaxCoverageEpochs
+	}
 	if omitted {
 		rep.Capped = true
 	}

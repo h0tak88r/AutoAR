@@ -80,11 +80,15 @@ func portOnly(hostport string) string {
 }
 
 // misdirected reports a request that names another host than the connection it
-// is about to leave on: the target of its CONNECT, or the name of its TLS
-// handshake. Testing virtual hosts does that on purpose, so such a request is
-// forwarded; only a credential a rewrite rule would add to it is not
-// (applyRequestRewrites). Ports are not compared: a rule names none.
+// is about to leave on: the target of its CONNECT, the name of its TLS
+// handshake, or the authority of its URL when the Host is another one. Testing
+// virtual hosts does that on purpose, so such a request is forwarded; only a
+// credential a rewrite rule would add to it is not (applyRequestRewrites). Ports
+// are not compared: a rule names none.
 func misdirected(f *mproxy.Flow) bool {
+	if host := hostOverride(f.Request.Raw()); host != "" {
+		return !sameHost(hostOnly(host), f.Request.URL.Hostname())
+	}
 	if f.ConnContext == nil || f.ConnContext.ServerConn == nil || f.UseSeparateClient {
 		return false // the connection will be opened for the host the request names
 	}
@@ -113,7 +117,12 @@ func normalHost(h string) string {
 // credentialRefusal answers a misdirected request to which rule would add a
 // credential.
 func credentialRefusal(f *mproxy.Flow, rule int64) *mproxy.Response {
-	host, address := f.Request.URL.Hostname(), f.ConnContext.ServerConn.Address
+	host, address := f.Request.URL.Hostname(), f.Request.URL.Host
+	if override := hostOverride(f.Request.Raw()); override != "" {
+		host = hostOnly(override)
+	} else {
+		address = f.ConnContext.ServerConn.Address
+	}
 	slog.Warn("[traffic] request refused: a rewrite rule would send its credential to another host", "host", host, "connection", address, "rule", rule)
 	return refusal(http.StatusMisdirectedRequest, fmt.Sprintf(
 		"rewrite rule %d adds a credential for %s, but this connection was opened to another host or TLS name; nothing was sent. Disable the rule to test this virtual host, or connect to %s itself", rule, host, host))

@@ -21,6 +21,8 @@ type Input struct {
 	Findings    []*db.Node
 	Coverage    *db.CoverageLedger // nil when the task's coverage feature is off
 
+	Residual *db.CoverageResidual // the open cells of a coverage-mode task, nil otherwise
+
 	// Quality carries the standalone findings-row data (poe level, verification
 	// state, the two attestations, both evidence versions and the reporter-written
 	// body) keyed by finding node id, from the report's single quality lookup. The
@@ -299,8 +301,46 @@ func Markdown(in Input) string {
 		}
 		b.WriteString("\n")
 	}
+	writeResidual(&b, in.Residual)
 
 	return b.String()
+}
+
+// writeResidual lists what a coverage-mode task did not cover and why, so that a
+// finished task never reads as a fully tested one.
+func writeResidual(b *strings.Builder, r *db.CoverageResidual) {
+	if r == nil || len(r.Cells) == 0 && !r.Omitted {
+		return
+	}
+	b.WriteString("## Untested surface\n\n")
+	if !r.Finished {
+		b.WriteString("_The hunt has not ended: these cells are open so far._\n\n")
+	}
+	for _, d := range []struct{ name, means string }{
+		{db.DispositionBlockedMissingAuth, "needs an account or a session that the hunt did not have"},
+		{db.DispositionUntestedAtFinish, "not tested; not clean"},
+	} {
+		if n := r.Counts[d.name]; n > 0 {
+			fmt.Fprintf(b, "- **%s**: %d (%s)\n", d.name, n, d.means)
+		}
+	}
+	if r.Late > 0 {
+		fmt.Fprintf(b, "- Found after coverage epoch %d was frozen: %d\n", r.Epoch, r.Late)
+	}
+	if r.Omitted {
+		b.WriteString("- More candidates were found than the frontier can hold: this list is not complete.\n")
+	}
+	b.WriteString("\n")
+	for i, c := range r.Cells {
+		if i == db.MaxFrontierCellsPerTask {
+			fmt.Fprintf(b, "- and %d more (capped at %d)\n", len(r.Cells)-db.MaxFrontierCellsPerTask, db.MaxFrontierCellsPerTask)
+			break
+		}
+		fmt.Fprintf(b, "- %s: %s\n", c.Disposition, c.FrontierCell)
+	}
+	if len(r.Cells) > 0 {
+		b.WriteString("\n")
+	}
 }
 
 func nz(s, d string) string {

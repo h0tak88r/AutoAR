@@ -127,14 +127,34 @@ func scanRetest(row interface{ Scan(...any) error }) (*FindingRetest, error) {
 // and persists the first message. A finding row lock deduplicates simultaneous
 // clicks across clients; an existing active run is returned without dispatching.
 func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes string) (*FindingRetest, *Conversation, bool, error) {
+	return d.createFindingRetest(ctx, findingID, notes, nil)
+}
+
+// createFindingRetest creates a clean-room retest (db/clean_room.go) when room
+// is set.
+func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes string, room *CleanRoomRecord) (*FindingRetest, *Conversation, bool, error) {
 	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	defer tx.Rollback()
+	r, c, created, err := createFindingRetestTx(ctx, tx, findingID, notes, room)
+	if err != nil || !created {
+		return r, c, created, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, nil, false, err
+	}
+	return r, c, true, nil
+}
+
+// createFindingRetestTx snapshots the source, creates its conversation and
+// persists the initial message inside an existing transaction. It locks the
+// finding row FOR UPDATE so concurrent callers deduplicate cleanly.
+func createFindingRetestTx(ctx context.Context, tx *sql.Tx, findingID int64, notes string, room *CleanRoomRecord) (*FindingRetest, *Conversation, bool, error) {
 	var title string
 	var snapshot []byte
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), 'Uncategorized'),
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), 'Uncategorized'),
 	jsonb_build_object('finding', to_jsonb(f)-'checks_seen', -- a column of v7.0.0 that nobody fills any more
 	 'assets', COALESCE((SELECT jsonb_agg(to_jsonb(a)) FROM assets a WHERE f.asset_ids @> to_jsonb(ARRAY[a.id])), '[]'::jsonb),
 	 'constraints', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), '[]'::jsonb))
@@ -163,18 +183,23 @@ func (d *DB) CreateFindingRetest(ctx context.Context, findingID int64, notes str
 	if err != nil {
 		return nil, nil, false, err
 	}
+	if room != nil {
+		if snapshot, err = withCleanRoomRecord(snapshot, *room); err != nil {
+			return nil, nil, false, err
+		}
+	}
 	r, err = scanRetest(tx.QueryRowContext(ctx, `INSERT INTO finding_retests(finding_id,conversation_id,notes,snapshot) VALUES ($1,$2,$3,$4) RETURNING `+retestCols,
 		findingID, c.ID, strings.TrimSpace(notes), snapshot))
 	if err != nil {
 		return nil, nil, false, err
 	}
 	msg := r.InitialMessage()
+	if room != nil {
+		msg = CleanRoomMessage
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO conversation_activities(conversation_id,worker,kind,summary,detail) VALUES ($1,$2,'user',$3,$4)`,
 		c.ID, FindingRetestAgentKey, fmt.Sprintf("Please retest vulnerability #%d", findingID), msg)
 	if err != nil {
-		return nil, nil, false, err
-	}
-	if err = tx.Commit(); err != nil {
 		return nil, nil, false, err
 	}
 	return r, &c, true, nil
@@ -365,6 +390,9 @@ func (d *DB) FinishFindingRetest(id int64, status, reason string) error {
 
 func (d *DB) RecoverFindingRetests() error {
 	if _, err := d.Exec(`UPDATE finding_retests SET status='stopped', error='Server restarted; the retest was interrupted, please start it again', finished_at=now() WHERE status IN ('pending','running')`); err != nil {
+		return err
+	}
+	if err := d.noteInterruptedCleanRooms(); err != nil {
 		return err
 	}
 	return d.CloseRetestRequests(0)

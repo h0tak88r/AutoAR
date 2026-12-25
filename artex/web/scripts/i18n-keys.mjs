@@ -31,3 +31,16 @@ export function duplicateDictionaryKeys(fileName, source) {
   }
   return [...duplicates];
 }
+
+// The UI renders flat <b> and <code> spans. Count complete pairs so translators
+// can reorder phrases, but reject stray, crossed or nested tags.
+function formattingTags(text) {
+  const tags = text.match(/<\/?(?:b|code)>/g) ?? [];
+  const spans = text.match(/<(b|code)>.*?<\/\1>/g) ?? [];
+  return tags.length === spans.length * 2 ? tags.sort().join(",") : null;
+}
+
+export function preservesFormatting(key, value) {
+  const expected = formattingTags(key);
+  return expected !== null && expected === formattingTags(value);
+}

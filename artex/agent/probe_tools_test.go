@@ -507,7 +507,7 @@ func TestVerifyTimingEndToEnd(t *testing.T) {
 	in := s.get("/sleep?v=1")
 	in["payload"], in["delay_s"] = "1 SLEEP({delay})", 1
 	var out probeVerdict
-	if text := s.call(tool, s.ctx, in, &out); out.Verdict != "confirmed" || out.RequestsSent < 12 || out.Steps[2].Value != "1 SLEEP(1)" || out.Steps[2].MS < 1000 {
+	if text := s.call(tool, s.ctx, in, &out); out.Verdict != "confirmed" || out.DetectableDelayMS < timingMinDetectable || out.DetectableDelayMS >= 800 || out.RequestsSent < 12 || out.Steps[2].Value != "1 SLEEP(1)" || out.Steps[2].MS < 1000 {
 		t.Error(text)
 	}
 	in["payload"] = "1 WAIT({delay_ms})"
@@ -546,7 +546,10 @@ func TestVerifyTimingOnUnevenServers(t *testing.T) {
 		{"always slow", func(r *rand.Rand, _ int, d int64) int64 { return 5000 + r.Int63n(500) }, "not_delayed", 500, false},
 		{"slow half of the time", func(r *rand.Rand, _ int, d int64) int64 { return 50 + 2500*r.Int63n(2) }, "", 0, false},
 		{"uneven", func(r *rand.Rand, _ int, d int64) int64 { return r.Int63n(6000) }, "", 0, false},
-		{"slower with every request", func(r *rand.Rand, n int, d int64) int64 { return int64(n) * 400 }, "", 0, false},
+		{"slower with every request", func(r *rand.Rand, n int, d int64) int64 { return int64(n) * 400 }, "not_delayed", 500, false},
+		{"injectable, slower with every request", func(r *rand.Rand, n int, d int64) int64 { return int64(n)*400 + r.Int63n(50) + d }, "confirmed", 500, true},
+		{"injectable, faster with every request", func(r *rand.Rand, n int, d int64) int64 { return 8000 - int64(n)*400 + r.Int63n(50) + d }, "confirmed", 500, true},
+		{"injectable, but as uneven as the delay", func(r *rand.Rand, n int, d int64) int64 { return int64(n%4/2)*1900 + r.Int63n(50) + d }, "", 0, true},
 		{"a filter that holds every delay payload", func(r *rand.Rand, _ int, d int64) int64 {
 			if d > 0 {
 				return 5000 + r.Int63n(100)
@@ -557,10 +560,13 @@ func TestVerifyTimingOnUnevenServers(t *testing.T) {
 		got := map[string]int{}
 		for seed := range 500 {
 			r, n := rand.New(rand.NewSource(int64(seed))), 0
-			verdict, reason := verifyTiming(delay, func(_ string, d int64) (int64, string) { n++; return c.answer(r, n, d), "" })
-			got[verdict]++
-			if n > 18 || reason == "" {
-				t.Fatalf("%s: %d requests, reason %q", c.name, n, reason)
+			res := verifyTiming(delay, func(_ string, d int64) (int64, string) { n++; return c.answer(r, n, d), "" })
+			got[res.verdict]++
+			if n > timingMaxRequests || res.reason == "" {
+				t.Fatalf("%s: %d requests, reason %q", c.name, n, res.reason)
+			}
+			if res.verdict == "confirmed" && res.detectable >= delay*8/10 || res.verdict == "noisy" && res.detectable < delay*8/10 {
+				t.Fatalf("%s: %+v", c.name, res)
 			}
 		}
 		if got[c.want] < c.atLeast || !c.confirms && got["confirmed"] > 2 {
@@ -574,11 +580,11 @@ func TestVerifyTimingOnUnevenServers(t *testing.T) {
 		want         string
 	}{
 		"steady":                          {0, 4000, "confirmed"},
-		"controls far slower than before": {1500, 4000, "inconclusive"},
+		"controls far slower than before": {1500, 4000, "confirmed"},
 		"three times for twice the delay": {0, 6000, "inconclusive"},
 	} {
 		n := 0
-		verdict, reason := verifyTiming(delay, func(_ string, d int64) (int64, string) {
+		res := verifyTiming(delay, func(_ string, d int64) (int64, string) {
 			n++
 			switch {
 			case n == 1:
@@ -588,19 +594,65 @@ func TestVerifyTimingOnUnevenServers(t *testing.T) {
 			}
 			return 100 + c.extra + d, ""
 		})
-		if verdict != c.want {
-			t.Errorf("%s: %s %s", name, verdict, reason)
+		if res.verdict != c.want {
+			t.Errorf("%s: %+v", name, res)
 		}
 	}
 	for fail := 1; fail <= 12; fail++ {
 		n := 0
-		if verdict, reason := verifyTiming(delay, func(_ string, d int64) (int64, string) {
+		if res := verifyTiming(delay, func(_ string, d int64) (int64, string) {
 			if n++; n == fail {
 				return 30_000, "transport_error"
 			}
 			return 40 + d, ""
-		}); verdict != "inconclusive" || !strings.Contains(reason, "transport_error") || n != fail {
-			t.Errorf("lost answer %d: %s %s after %d", fail, verdict, reason, n)
+		}); res.verdict != "inconclusive" || !strings.Contains(res.reason, "transport_error") || n != fail {
+			t.Errorf("lost answer %d: %+v after %d", fail, res, n)
+		}
+	}
+}
+
+func TestTimingUnevenControls(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		answers []int64 // warm-up, control, then delayed answer and control in turn
+		verdict string
+	}{
+		{"late, but so are controls", []int64{4000, 4000, 4500, 1000, 3500, 2400}, "noisy"},
+		{"one too soon, one not late", []int64{4000, 4000, 2000, 1000, 6000, 2400, 3500, 2400}, "noisy"},
+		{"two too soon", []int64{4000, 4000, 9000, 1000, 2000, 2400, 2000}, "not_delayed"},
+		{"even controls", []int64{100, 100, 2450, 100, 2450, 100}, "not_delayed"},
+	} {
+		n := 0
+		res := verifyTiming(3000, func(string, int64) (int64, string) { n++; return c.answers[n-1], "" })
+		if res.verdict != c.verdict || n != len(c.answers) {
+			t.Errorf("%s: %+v after %d answers", c.name, res, n)
+		}
+	}
+}
+
+func TestTimingGainUsesTheControlsAround(t *testing.T) {
+	controls := []int64{100, 200, 3000, 400, 500} // one slow control, and a drift
+	for i, want := range []int64{850, 700, 550, 550} {
+		if got := timingGain(controls, []int64{1000, 1000, 1000, 1000}, i); got != want {
+			t.Errorf("%d: +%d ms, want +%d", i, got, want)
+		}
+	}
+}
+
+// The noise floor is measured on the controls alone and does not grow with a drift.
+func TestTimingDetectable(t *testing.T) {
+	for _, c := range []struct {
+		controls []int64
+		want     int64
+	}{
+		{nil, 0}, {[]int64{40, 900}, 0},
+		{[]int64{40, 40, 40, 40}, timingMinDetectable},
+		{[]int64{100, 500, 900, 1300}, timingMinDetectable},
+		{[]int64{1300, 900, 500, 100}, timingMinDetectable},
+		{[]int64{100, 400, 100}, 600}, {[]int64{400, 100, 400}, 600},
+	} {
+		if got := timingDetectable(c.controls); got != c.want {
+			t.Errorf("%v: %d, want %d", c.controls, got, c.want)
 		}
 	}
 }
@@ -621,6 +673,9 @@ func TestProbeToolsExistWhileTrafficIsRecorded(t *testing.T) {
 		if !slices.Contains(on, tool) || !strings.Contains(probeToolsRule, tool) {
 			t.Errorf("%s is missing", tool)
 		}
+	}
+	if !slices.Contains(on, probeBodyContractTool) {
+		t.Errorf("%s is missing", probeBodyContractTool)
 	}
 	if len(names(t.Context())) != 0 || strings.Count(workerTrafficBlock(true), probeToolsRule) != 1 {
 		t.Error("the tools and their rule belong to recorded traffic")
@@ -945,5 +1000,51 @@ func TestBatchProbeRejectsIncompleteAnswers(t *testing.T) {
 	text := s.call(NewToolSet(nil, "worker").batchProbeTool(), s.ctx, in, &out)
 	if !slices.Equal(out.Same, []int{1}) || len(out.Different) != 1 || out.Different[0].Probe != 0 || out.Different[0].Error != "incomplete_answer" {
 		t.Fatalf("expected probe 0 incomplete_answer and probe 1 same: %s", text)
+	}
+}
+
+func TestBatchProbeRedactsLoginSecretFields(t *testing.T) {
+	s := &probeShop{matrixRun: newMatrixRun(t)}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "probe-trigger") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("rejected: " + string(raw)))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(s.srv.Close)
+
+	for _, c := range []struct {
+		field, secret string
+	}{
+		{"passphrase", "phrase-alpha-secret"},
+		{"passcode", "code-beta-secret"},
+		{"pin", "pin-gamma-secret"},
+		{"verification_code", "verify-delta-secret"},
+	} {
+		t.Run(c.field, func(t *testing.T) {
+			var out batchProbeOutput
+			text := s.call(NewToolSet(nil, "worker").batchProbeTool(), s.ctx, map[string]any{
+				"allow_mutations": true,
+				"param":           c.field,
+				"in":              "json",
+				"request": map[string]any{
+					"method":  "POST",
+					"url":     s.srv.URL + "/login",
+					"headers": []any{map[string]any{"name": "Content-Type", "value": "application/json"}},
+					"body":    fmt.Sprintf(`{%q:%q}`, c.field, c.secret),
+				},
+				"probes": []any{map[string]any{"value": c.secret + "-probe-trigger"}},
+			}, &out)
+			if strings.Contains(text, c.secret) {
+				t.Fatalf("secret for %s leaked in batch_probe output: %s", c.field, text)
+			}
+			if !strings.Contains(text, redactedProbeValue) {
+				t.Fatalf("expected redacted placeholder for %s in batch_probe output: %s", c.field, text)
+			}
+		})
 	}
 }

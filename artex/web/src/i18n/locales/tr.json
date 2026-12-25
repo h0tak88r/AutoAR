@@ -2178,6 +2178,7 @@
   "Soft delete": "Yumuşak silme",
   "soon": "yakında",
   "Sort by {label} descending": "{label} alanına göre azalan sırala",
+  "Sort findings": "Bulguları sırala",
   "Source": "Kaynak",
   "Source {source}": "Kaynak {source}",
   "Source #{id}": "Kaynak #{id}",

@@ -84,8 +84,10 @@ panel:
     type: ClusterIP
     port: 8787
   # The traffic recording proxy listens on 127.0.0.1:8788 in the panel pod.
-  # enabled: it listens on the pod address too and the Service gets port 8788,
-  # reachable only from networkPolicy.recordingProxyFrom.
+  # enabled: it listens on the pod address too, exposes port 8788 on the panel
+  # Service, and wires the Kubernetes runner and NetworkPolicies so sandboxed
+  # task egress proxies chain HTTP(S) traffic through it while traffic capture
+  # is on (and also admits networkPolicy.recordingProxyFrom on 8788).
   recordingProxy:
     enabled: false
   nodeSelector: {}

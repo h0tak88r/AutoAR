@@ -38,7 +38,10 @@ candidates, facts and intents in place.
 - Use the current stored task profile, or the stored global profile when the
   task has none. Environment-only model configuration is not used by this prototype. The guarded model client retains the existing destination policy.
   There is no automatic model failover, task pause or task-budget mutation.
-- One completion per pass without provider retries, a two-minute deadline and a 4096-token output request.
+- One completion per pass without provider retries, a two-minute deadline and at least a 4096-token output request; a larger profile output cap is kept. For OpenAI Chat Completions profiles that configure reasoning effort (or disable thinking) without explicitly enabling thinking, the Dreamer pass attempts thinking disabled with reasoning effort cleared for that pass only, so hidden reasoning cannot consume the JSON answer budget. If a gateway rejects the optional `thinking` field, the pass retries once with the profile's original request settings and the same raised output budget. The stored profile and other agents are unchanged.
+  An answer that fails validation (a quote that is not in the source, broken JSON) goes back with the exact
+  error, for at most three completions within the same deadline; a gateway rejection fallback counts toward that limit. Validation still decides every answer.
+  An oversized answer beyond the 32 KiB parser limit is rejected terminally and is not replayed in a repair request.
   Usage, including rejected completions, is recorded in the separate Dreamer
   ledger. Operator/model failures leave records unconsumed and existing candidates intact.
 

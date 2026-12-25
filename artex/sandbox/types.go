@@ -73,6 +73,10 @@ const (
 	// CaptureMarkerUser is the Proxy-Authorization user the egress proxy sends
 	// to the recording proxy; the password is "<direct leg port>:<token>[:<task id>[:<call token>]]".
 	CaptureMarkerUser = "artex-capture"
+	// HostOverrideUser is the Proxy-Authorization user the recording proxy sends
+	// to the direct leg with a plain-HTTP request whose Host is not the host of
+	// its URL (traffic.HostOverrideUser). The password is that Host.
+	HostOverrideUser = "artex-host"
 	// CallTokenUser is the Proxy-Authorization user injected into per-exec
 	// worker HTTP(S)_PROXY URLs so the egress proxy can forward a per-Bash-call
 	// attribution token to the recording proxy.

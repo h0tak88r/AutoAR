@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestCompileRejectsForbiddenConstructsAndImports(t *testing.T) {
@@ -532,5 +534,91 @@ func OnRequest(req *Request) error {
 	}
 	if got := req.Headers["X-Eq"][0]; got != "FTFTT" {
 		t.Fatalf("X-Eq = %q, want FTFTT", got)
+	}
+}
+
+func TestJSONMarshalChecksSizeBeforeEncoding(t *testing.T) {
+	const imports = "package hook\nimport (\"encoding/json\"; \"strconv\"; \"strings\")\n"
+	req := func() *Request {
+		return &Request{
+			Body:    bytes.Repeat([]byte("a"), 32<<10),
+			Headers: map[string][]string{"X-Big": {strings.Repeat("b", 1024)}},
+		}
+	}
+	for name, body := range map[string]string{
+		"shared slice": `var a any = strings.Repeat("a", 32)
+	for i := 0; i < 20; i++ { a = []any{a, a} }`,
+		"shared map": `var a any = strings.Repeat("a", 32)
+	for i := 0; i < 20; i++ { a = map[string]any{"x": a, "y": a} }`,
+		"shared numbers": `row := make([]any, 100)
+	for i := 0; i < 100; i += 2 { row[i] = 1234567890123456789; row[i+1] = 0.1234567890123456 }
+	var a any = row
+	for i := 0; i < 9; i++ { a = []any{a, a} }`,
+		"shared nils": `var a any = make([]any, 1000)
+	for i := 0; i < 12; i++ { a = []any{a, a} }`,
+		"shared request": `var a any = req
+	for i := 0; i < 12; i++ { a = []any{a, a} }`,
+		"shared error": `_, err := strconv.Atoi(strings.Repeat("x", 16384))
+	var a any = err
+	for i := 0; i < 12; i++ { a = []any{a, a} }`,
+		"cycle": `a := []any{nil}
+	a[0] = a`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			prog, err := Compile("request", imports+"func OnRequest(req *Request) error {\n\t"+body+
+				"\n\t_, _ = json.Marshal(a)\n\treturn nil\n}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err = prog.RunRequest(context.Background(), req(), RunOptions{MaxMemory: 64 << 10})
+			runtime.ReadMemStats(&after)
+			if !errors.Is(err, ErrMemoryLimit) {
+				t.Fatalf("err = %v, want ErrMemoryLimit", err)
+			}
+			if got := after.TotalAlloc - before.TotalAlloc; got > 1<<20 {
+				t.Fatalf("allocated %d bytes under a 64 KiB limit", got)
+			}
+		})
+	}
+}
+
+func TestJSONMarshalStillFitsBudget(t *testing.T) {
+	// The size check must not charge twice: a 20 KiB string plus its
+	// 20 KiB of JSON fit in the limit with 6000 levels of nesting.
+	prog, err := Compile("request", `package hook
+import ("encoding/json"; "strings")
+func OnRequest(req *Request) error {
+	var a any = strings.Repeat("a", 20480)
+	for i := 0; i < 6000; i++ { a = []any{a} }
+	raw, err := json.Marshal(a)
+	if err != nil { return err }
+	req.Body = raw
+	return nil
+}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{}
+	if err := prog.RunRequest(context.Background(), req, RunOptions{MaxMemory: 160 << 10}); err != nil {
+		t.Fatal(err)
+	}
+	if want := 20480 + 2 + 12000; len(req.Body) != want {
+		t.Fatalf("body = %d bytes, want %d", len(req.Body), want)
+	}
+}
+
+func TestJSONTextLenMatchesMarshal(t *testing.T) {
+	for _, s := range []string{"plain", "<a href=\"x\">&</a>", "a\\b\b\f\n\r\t\x00\x01\x1f\x7f", "ñ你\u2028\u2029\uFFFD", "\xff\xfe", strings.Repeat("<", 1000)} {
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Newer Go versions write U+FFFD itself for a byte that is not UTF-8,
+		// shorter than the \ufffd that is counted.
+		if got := jsonTextLen(s); got < len(raw)-2 || got > len(raw)-2 && utf8.ValidString(s) {
+			t.Errorf("jsonTextLen(%q) = %d, JSON has %d", s, got, len(raw)-2)
+		}
 	}
 }

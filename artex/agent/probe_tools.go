@@ -35,7 +35,7 @@ const (
 )
 
 // probeToolsRule is code-owned and sent only while traffic is recorded, when
-// the three tools exist.
+// the probe tools exist.
 const probeToolsRule = "\n- Injection checks: use batch_probe to try many values or parameters of one request in one call, verify_sqli to decide on a possible SQL injection and verify_timing to decide on a delay payload, instead of curl loops and single slow answers. They compare in code, record every request, and cost one call. Only a verdict of confirmed is evidence, with the exchange ids of its steps."
 
 // probeRequest names the request that is probed and the place of the value.
@@ -81,7 +81,7 @@ func probeSchema(extra map[string]any, required ...any) map[string]any {
 	return map[string]any{"type": "object", "properties": props, "required": required}
 }
 
-// probeTool builds one of the three tools. run gets the checked request.
+// probeTool builds one of the probe tools. run gets the checked request.
 func probeTool[In any](name, description string, schema map[string]any, note string, run func(context.Context, In) (any, error)) actool.CoreTool {
 	return actool.Build(actool.Spec{
 		Name: name, Description: description, Schema: schema,
@@ -216,12 +216,17 @@ type probeStep struct {
 
 func (p *prober) send(step, in, name, value string) (traffic.AccessAnswer, probeStep, error) {
 	shownVal := p.displayValue(in, name, value)
-	if p.sender.stopped != "" {
-		return traffic.AccessAnswer{}, probeStep{Step: step, Value: shownVal, authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}, nil
-	}
 	x, err := traffic.WithProbeValue(p.x, in, name, value)
 	if err != nil {
 		return traffic.AccessAnswer{}, probeStep{}, err
+	}
+	return p.deliver(step, shownVal, x)
+}
+
+// deliver sends a request made from the checked one. It is checked again.
+func (p *prober) deliver(step, shownVal string, x traffic.AccessExchange) (traffic.AccessAnswer, probeStep, error) {
+	if p.sender.stopped != "" {
+		return traffic.AccessAnswer{}, probeStep{Step: step, Value: shownVal, authMatrixAnswer: authMatrixAnswer{Error: "not_sent"}}, nil
 	}
 	mutation, err := probeSafetyCheck(x, p.allowMutations)
 	if err != nil {
@@ -246,6 +251,9 @@ type probeVerdict struct {
 	RequestsSent int         `json:"requests_sent"`
 	Stopped      string      `json:"stopped,omitempty"`
 	Steps        []probeStep `json:"steps"`
+
+	// verify_timing: the smallest delay that would have stood out of the jitter.
+	DetectableDelayMS int64 `json:"detectable_delay_ms,omitempty"`
 }
 
 // ---- verify_sqli ----
@@ -449,7 +457,8 @@ func (v *sqliCheck) decide() (verdict, technique, reason string) {
 
 // ---- verify_timing ----
 
-const verifyTimingNote = "confirmed: every answer to the delay came late, every control came early, and twice the delay took twice as long. not_delayed: the payload did not run as sent, which says nothing about another payload. " +
+const verifyTimingNote = "confirmed: every answer to the delay came late next to the controls around it, and twice the delay took twice as long. not_delayed: the payload did not run as sent, which says nothing about another payload. " +
+	"noisy: the target is too uneven for this delay, so nothing was decided; detectable_delay_ms is the smallest delay that would show: raise delay_s above it or try again later. " +
 	"Cite the exchange ids of the steps. "
 
 type verifyTimingInput struct {
@@ -461,7 +470,7 @@ type verifyTimingInput struct {
 func (t *ToolSet) verifyTimingTool() actool.CoreTool {
 	return probeTool(verifyTimingTool,
 		"Decide whether a delay payload runs on the target (blind SQL, command, code or template injection), in code. payload is the whole value of the parameter with {delay} (seconds) or {delay_ms} in it, "+
-			"such as 1' AND SLEEP({delay})-- - or $(sleep {delay}). After a warm-up it alternates delay 0 with the delay, then with twice the delay, and asks that the time grows with the delay: a slow or uneven server is not taken for an injection. "+
+			"such as 1' AND SLEEP({delay})-- - or $(sleep {delay}). After a warm-up it alternates delay 0 with the delay, then with twice the delay, and asks that the time grows with the delay: a slow, uneven or slowing server is not taken for an injection. "+
 			"4 to 18 requests, one at a time, all recorded.",
 		probeSchema(map[string]any{
 			"payload": map[string]any{"type": "string", "description": "value with {delay} or {delay_ms}"},
@@ -506,7 +515,7 @@ func (t *ToolSet) verifyTimingTool() actool.CoreTool {
 				filtered    bool
 			)
 			out := probeVerdict{Param: in.Param, In: place}
-			out.Verdict, out.Reason = verifyTiming(int64(in.DelayS)*1000, func(step string, delayMS int64) (int64, string) {
+			res := verifyTiming(int64(in.DelayS)*1000, func(step string, delayMS int64) (int64, string) {
 				value := renderDelay(delayMS)
 				a, s, err := p.send(step, place, in.Param, value)
 				if err != nil {
@@ -529,6 +538,7 @@ func (t *ToolSet) verifyTimingTool() actool.CoreTool {
 				}
 				return s.MS, ""
 			})
+			out.Verdict, out.Reason, out.DetectableDelayMS = res.verdict, res.reason, res.detectable
 			if filtered {
 				out.Verdict, out.Reason = "filtered", "a filter answered the delayed value"
 			}
@@ -537,10 +547,25 @@ func (t *ToolSet) verifyTimingTool() actool.CoreTool {
 		})
 }
 
-// verifyTiming measures and decides. Noise only ever adds time, so the fastest
-// answer of a kind is the best measure of it, and a real delay is never missing.
-func verifyTiming(delay int64, send func(step string, delayMS int64) (ms int64, problem string)) (verdict, reason string) {
-	var controls, once, twice []int64
+// timingMinDetectable is the least delay in ms that a verdict claims to tell from
+// the network, however quiet the target was.
+const timingMinDetectable = 20
+
+const timingMaxRequests = 18
+
+// timingResult is a decision and what the target allowed to measure.
+type timingResult struct {
+	verdict, reason string
+	// detectable is the smallest delay in ms that stands out of the jitter of the
+	// controls, 0 when there were too few of them to tell.
+	detectable int64
+}
+
+// verifyTiming measures and decides. Every delayed answer is compared with the
+// controls sent just before and after it and not with those of the whole run: a
+// target that becomes slower or faster on the way moves both alike.
+func verifyTiming(delay int64, send func(step string, delayMS int64) (ms int64, problem string)) timingResult {
+	var controls, delayed []int64 // delayed[i] was sent between controls[i] and controls[i+1]
 	problem := ""
 	measure := func(step string, delayMS int64) int64 {
 		if problem != "" {
@@ -552,50 +577,113 @@ func verifyTiming(delay int64, send func(step string, delayMS int64) (ms int64, 
 		}
 		return ms
 	}
-	fastest := measure("warm_up", 0)
+	last := measure("warm_up", 0)
+	again := timingMaxRequests - 12 // 12 without a repeated control
 	control := func() {
 		ms := measure("control", 0)
-		if ms > fastest+delay/2 {
+		for ; ms > last+delay/2 && again > 0 && problem == ""; again-- {
 			ms = min(ms, measure("control", 0)) // one slow answer happens
 		}
-		fastest = min(fastest, ms)
+		last = ms
 		controls = append(controls, ms)
 	}
-	fast := 0
-	for range 3 {
-		control()
-		ms := measure("delay", delay)
-		if once = append(once, ms); ms < fastest+delay*8/10 {
-			fast++
-		}
+	result := func(verdict, reason string) timingResult {
 		if problem != "" {
-			return "inconclusive", problem
+			verdict, reason = "inconclusive", problem
 		}
-		if fast == 2 {
-			return "not_delayed", fmt.Sprintf("two answers to a delay of %d ms came within %d ms", delay, slices.Max(once))
-		}
-	}
-	for range 2 {
-		control()
-		twice = append(twice, measure("double_delay", 2*delay))
+		return timingResult{verdict, reason, timingDetectable(controls)}
 	}
 	control()
+	fast, tooSoon := 0, 0
+	for range 3 {
+		ms := measure("delay", delay)
+		delayed = append(delayed, ms)
+		early := ms < delay*8/10 // too soon for a payload that waits, whatever the target did
+		if early {
+			fast++
+			tooSoon++
+		}
+		if fast < 2 {
+			control()
+		}
+		if problem == "" && !early && timingGain(controls, delayed, len(delayed)-1) < delay*8/10 {
+			fast++
+		}
+		if problem != "" || fast >= 2 {
+			break
+		}
+	}
 	if problem != "" {
-		return "inconclusive", problem
+		return result("", "")
 	}
-	slices.Sort(controls)
-	usual := controls[len(controls)/2]
-	gainOnce, gainTwice := slices.Min(once)-usual, slices.Min(twice)-usual
-	numbers := fmt.Sprintf("control %d ms, delay of %d ms +%d ms, twice the delay +%d ms", usual, delay, gainOnce, gainTwice)
+	if fast >= 2 {
+		// Two answers that came before the delay was over settle it. Two that were
+		// only not late enough do not on a target whose jitter hides the delay.
+		out := result("not_delayed", fmt.Sprintf("two answers to a delay of %d ms were not late: they came after %v ms, the controls after %v ms", delay, delayed, controls))
+		if out.detectable >= delay*8/10 && tooSoon < 2 {
+			out.verdict = "noisy"
+			out.reason = fmt.Sprintf("the controls vary by more than this delay: only %d ms and more would show. ", out.detectable) + out.reason
+		}
+		return out
+	}
+	for range 2 {
+		delayed = append(delayed, measure("double_delay", 2*delay))
+		control()
+	}
+	if problem != "" {
+		return result("", "")
+	}
+	gainOnce, gainTwice := timingGain(controls, delayed, 0), timingGain(controls, delayed, 3)
+	for i := range delayed {
+		if gain := timingGain(controls, delayed, i); i < 3 {
+			gainOnce = min(gainOnce, gain)
+		} else {
+			gainTwice = min(gainTwice, gain)
+		}
+	}
+	numbers := fmt.Sprintf("control %d ms, delay of %d ms +%d ms, twice the delay +%d ms", median(controls), delay, gainOnce, gainTwice)
+	out := result("confirmed", numbers)
 	switch {
-	case usual > fastest+delay/2:
-		return "inconclusive", "the controls are too uneven for this delay: " + numbers
-	case fast > 0 || gainOnce < delay*8/10:
-		return "inconclusive", "not every delayed answer was late: " + numbers
+	case out.detectable >= delay*8/10:
+		out.verdict, out.reason = "noisy", fmt.Sprintf("the controls are too uneven for this delay, only %d ms and more would show: ", out.detectable)+numbers
+	case gainOnce < delay*8/10:
+		out.verdict, out.reason = "inconclusive", "not every delayed answer was late: "+numbers
 	case gainTwice*10 < gainOnce*16 || gainTwice*10 > gainOnce*25:
-		return "inconclusive", "the time does not grow with the delay: " + numbers
+		out.verdict, out.reason = "inconclusive", "the time does not grow with the delay: "+numbers
 	}
-	return "confirmed", numbers
+	return out
+}
+
+// timingGain is what the i-th delayed answer took beyond the median of the controls
+// around it: up to two on each side, as many before as after, so that a steady
+// drift cancels out.
+func timingGain(controls, delayed []int64, i int) int64 {
+	side := min(2, i+1, len(controls)-1-i)
+	return delayed[i] - median(controls[i+1-side:i+1+side])
+}
+
+// timingDetectable measures the noise of the target on the controls: how far one of
+// them strays from the median of its neighbours, which a steady drift does not
+// change. Twice the worst case has to be exceeded to show.
+func timingDetectable(controls []int64) int64 {
+	if len(controls) < 3 {
+		return 0
+	}
+	var noise int64
+	for i := 1; i < len(controls)-1; i++ {
+		off := controls[i] - median([]int64{controls[i-1], controls[i+1]})
+		noise = max(noise, off, -off)
+	}
+	return max(2*noise, timingMinDetectable)
+}
+
+// median of an even number of values is the mean of the two in the middle.
+func median(values []int64) int64 {
+	v := slices.Sorted(slices.Values(values))
+	if len(v) == 0 {
+		return 0
+	}
+	return (v[(len(v)-1)/2] + v[len(v)/2]) / 2
 }
 
 // ---- batch_probe ----

@@ -42,6 +42,8 @@ func TestKubeChartPolicy(t *testing.T) {
 		{"public", "34.118.224.1", []string{`sandbox.clusterCIDRs=["10.8.0.0/14","34.118.224.0/20","FD00:10:42::/56"]`,
 			`sandbox.proxyDeniedCIDRs=["35.200.0.0/16","34.118.0.0/16","198.51.100.7/24","35.200.1.0/24"]`,
 			`networkPolicy.apiServerCIDRs=["34.118.224.1/32"]`}},
+		// Traffic capture chain enabled via panel.recordingProxy.enabled.
+		{"capture", "10.43.0.1", append(slices.Clone(chartK3s), `panel.recordingProxy.enabled=true`)},
 	} {
 		t.Run(set.name, func(t *testing.T) { checkChartPolicy(t, helm, set.serviceHost, set.values) })
 	}
@@ -52,6 +54,7 @@ type chartPolicy struct {
 	WorkerVolumes     map[string]struct{ MountPath, SizeLimit string }
 	WorkerEnv         [][2]string // name, RE2 pattern of the value
 	ProxyEnv          []string
+	ProxyCaptureEnv   []string
 	NeverCIDRs        []string
 	ProxyProbes       [][]string
 	WorkerAnnotations []string
@@ -151,6 +154,11 @@ func renderChartPolicy(t *testing.T, helm string, values []string) chartPolicy {
 			t.Fatalf("policy variable %s: %v", name, err)
 		}
 	}
+	if raw, ok := exprs["proxyCaptureEnv"]; ok {
+		if err := json.Unmarshal([]byte(raw), &p.ProxyCaptureEnv); err != nil {
+			t.Fatalf("policy variable proxyCaptureEnv: %v", err)
+		}
+	}
 	if len(p.runnerEnv) == 0 {
 		t.Fatal("no runner Deployment rendered")
 	}
@@ -166,7 +174,7 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 		}
 	}
 	for k, v := range pol.runnerEnv {
-		if strings.HasPrefix(k, "ARTEX_KUBE_") || k == EnvLandlockMode {
+		if strings.HasPrefix(k, "ARTEX_KUBE_") || k == EnvLandlockMode || k == EnvCaptureUpstream {
 			t.Setenv(k, v)
 		}
 	}
@@ -175,6 +183,17 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	cfg, err := KubeConfigFromEnv()
 	if err != nil {
 		t.Fatal(err)
+	}
+	captureEnabled := slices.Contains(values, `panel.recordingProxy.enabled=true`)
+	if captureEnabled {
+		if cfg.CaptureUpstream != "rel-artex-panel:8788" {
+			t.Fatalf("chart runner env -> CaptureUpstream = %q, want rel-artex-panel:8788", cfg.CaptureUpstream)
+		}
+		if len(cfg.CapturePodLabels) == 0 {
+			t.Fatal("chart runner env -> CapturePodLabels empty with recordingProxy.enabled=true")
+		}
+	} else if cfg.CaptureUpstream != "" {
+		t.Fatalf("chart runner env -> CaptureUpstream = %q, want empty", cfg.CaptureUpstream)
 	}
 	// The chart's default policy mode must reach the backend unchanged.
 	if cfg.Landlock != LandlockEnforce {
@@ -187,7 +206,12 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 		c.APIServer, c.TokenPath, c.Namespace, c.allowPlainHTTP = test.APIServer, test.TokenPath, test.Namespace, true
 		c.WorkspaceRoot, c.AuditRoot = test.WorkspaceRoot, test.AuditRoot
 	})
-	if _, err := b.Exec(context.Background(), "task-1", execReq("id")); err != nil {
+	req := execReq("id")
+	if captureEnabled {
+		ca, _ := testCert(t, true)
+		req.Capture = &ExecCapture{CACertPEM: ca, Token: "chart-token-1"}
+	}
+	if _, err := b.Exec(context.Background(), "task-1", req); err != nil {
 		t.Fatal(err)
 	}
 	pods := map[string]map[string]any{}
@@ -251,15 +275,22 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 			t.Errorf("worker volume %v, the policy admits %v", v, want)
 		}
 	}
-	mounts := func(pod map[string]any, data string) {
+	mounts := func(pod map[string]any, data string, extraRO bool) {
 		ms, _ := dig(pod, "spec", "containers", 0, "volumeMounts").([]any)
-		if len(ms) != len(dig(pod, "spec", "volumes").([]any)) {
-			t.Errorf("%d mounts for %d volumes", len(ms), len(dig(pod, "spec", "volumes").([]any)))
+		wantLen := len(dig(pod, "spec", "volumes").([]any))
+		if extraRO {
+			wantLen++
+		}
+		if len(ms) != wantLen {
+			t.Errorf("%d mounts, want %d", len(ms), wantLen)
 		}
 		for _, m := range ms {
 			name, _ := dig(m, "name").(string)
+			mp, _ := dig(m, "mountPath").(string)
 			want := map[string]any{"name": name, "mountPath": pol.WorkerVolumes[name].MountPath}
-			if name == "data" { // the policy's fixed mount path and sub path
+			if name == "data" && mp == WorkerCaptureDir && extraRO {
+				want = map[string]any{"name": "data", "mountPath": WorkerCaptureDir, "subPath": "egress-audit/_capture-ca/task-1", "readOnly": true}
+			} else if name == "data" { // the policy's fixed mount path and sub path
 				want["mountPath"], want["subPath"] = strings.Split(data, ":")[0], strings.Split(data, ":")[1]
 			}
 			if !reflect.DeepEqual(m, want) {
@@ -267,8 +298,8 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 			}
 		}
 	}
-	mounts(worker, "/workspace:tasks/task-1")
-	mounts(proxy, "/audit:egress-audit/task-1")
+	mounts(worker, "/workspace:tasks/task-1", captureEnabled)
+	mounts(proxy, "/audit:egress-audit/task-1", false)
 
 	// Environments: the worker's names in order with values matching the
 	// policy's patterns (an IPv6 proxy address too), the proxy's names in order.
@@ -301,8 +332,12 @@ func checkChartPolicy(t *testing.T, helm, serviceHost string, values []string) {
 	}
 	workerEnv(names, vals)
 	names, vals = env(proxy)
-	if !slices.Equal(names, pol.ProxyEnv) {
-		t.Errorf("proxy env %v, the policy admits %v", names, pol.ProxyEnv)
+	wantProxyEnv := pol.ProxyEnv
+	if captureEnabled {
+		wantProxyEnv = pol.ProxyCaptureEnv
+	}
+	if !slices.Equal(names, wantProxyEnv) {
+		t.Errorf("proxy env %v, the policy admits %v", names, wantProxyEnv)
 	}
 
 	// ARTEX_NEVER_CIDRS: the policy's list, masked as its CEL does.
@@ -396,79 +431,89 @@ func TestKubeChartRefuses(t *testing.T) {
 // TestKubeChartGuards checks what the backend's objects do not exercise: the
 // admission policies' peer and port lists, and the init containers' links.
 func TestKubeChartGuards(t *testing.T) {
-	out, err := helmTemplate(chartHelm(t), chartK3s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lists, cmds := 0, 0
-	dec := yaml.NewDecoder(bytes.NewReader(out))
-	for {
-		var doc struct {
-			Kind     string
-			Metadata struct{ Name string }
-			Spec     struct {
-				Validations []struct{ Expression string }
-				Template    struct {
-					Spec struct {
-						InitContainers []struct{ Command []string } `yaml:"initContainers"`
-					}
-				}
+	for _, set := range []struct {
+		name   string
+		values []string
+	}{
+		{"default", chartK3s},
+		{"capture", append(slices.Clone(chartK3s), `panel.recordingProxy.enabled=true`)},
+	} {
+		t.Run(set.name, func(t *testing.T) {
+			out, err := helmTemplate(chartHelm(t), set.values)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		// An empty peer or port list allows every peer or port, and all() is
-		// true for it: a list checked with all() must also be non-empty. (The
-		// API server leaves empty lists out of the object the policies see;
-		// the checks must not depend on that.)
-		for i, v := range doc.Spec.Validations {
-			for _, l := range []string{"r.from", "r.to", "r.ports"} {
-				n := strings.Count(v.Expression, l+".all(")
-				lists += n
-				missing := n > 0 && !strings.Contains(v.Expression, "size("+l+") > 0")
-				if l == "r.ports" { // each port list is checked on its own
-					missing = strings.Count(v.Expression, "size(r.ports) > 0 && r.ports.all(") != n
-				}
-				if missing {
-					t.Errorf("%s validation %d: %s.all() without size(%s) > 0", doc.Metadata.Name, i, l, l)
-				}
-			}
-		}
-		// Init containers run as root on volumes others write: chown changes
-		// links, not what they point to, and cp replaces them.
-		for _, c := range doc.Spec.Template.Spec.InitContainers {
-			for _, line := range strings.Split(strings.Join(c.Command, "\n"), "\n") {
-				f := strings.Fields(line)
-				for i, w := range f {
-					if w != "chown" && w != "cp" {
-						continue
-					}
-					cmds++
-					var flags []string
-					for _, a := range f[i+1:] {
-						if !strings.HasPrefix(a, "-") {
-							break
+			lists, cmds := 0, 0
+			dec := yaml.NewDecoder(bytes.NewReader(out))
+			for {
+				var doc struct {
+					Kind     string
+					Metadata struct{ Name string }
+					Spec     struct {
+						Validations []struct{ Expression string }
+						Template    struct {
+							Spec struct {
+								InitContainers []struct{ Command []string } `yaml:"initContainers"`
+							}
 						}
-						flags = append(flags, a)
 					}
-					follows := !slices.Contains(flags, "--remove-destination")
-					if w == "chown" {
-						follows = !slices.ContainsFunc(flags, func(a string) bool {
-							return a == "--no-dereference" || (!strings.HasPrefix(a, "--") && strings.Contains(a, "h"))
-						})
+				}
+				if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				// An empty peer or port list allows every peer or port, and all() is
+				// true for it: a list checked with all() must also be non-empty. (The
+				// API server leaves empty lists out of the object the policies see;
+				// the checks must not depend on that.)
+				for i, v := range doc.Spec.Validations {
+					for _, l := range []string{"r.from", "r.to", "r.ports"} {
+						n := strings.Count(v.Expression, l+".all(")
+						lists += n
+						missing := n > 0 && !strings.Contains(v.Expression, "size("+l+") > 0")
+						if l == "r.ports" { // each port list is checked on its own
+							missing = strings.Count(v.Expression, "size(r.ports) > 0 && r.ports.all(") != n
+						}
+						if missing {
+							t.Errorf("%s validation %d: %s.all() without size(%s) > 0", doc.Metadata.Name, i, l, l)
+						}
 					}
-					if follows {
-						t.Errorf("%s: %q follows links", doc.Metadata.Name, strings.TrimSpace(line))
+				}
+				// Init containers run as root on volumes others write: chown changes
+				// links, not what they point to, and cp replaces them.
+				for _, c := range doc.Spec.Template.Spec.InitContainers {
+					for _, line := range strings.Split(strings.Join(c.Command, "\n"), "\n") {
+						f := strings.Fields(line)
+						for i, w := range f {
+							if w != "chown" && w != "cp" {
+								continue
+							}
+							cmds++
+							var flags []string
+							for _, a := range f[i+1:] {
+								if !strings.HasPrefix(a, "-") {
+									break
+								}
+								flags = append(flags, a)
+							}
+							follows := !slices.Contains(flags, "--remove-destination")
+							if w == "chown" {
+								follows = !slices.ContainsFunc(flags, func(a string) bool {
+									return a == "--no-dereference" || (!strings.HasPrefix(a, "--") && strings.Contains(a, "h"))
+								})
+							}
+							if follows {
+								t.Errorf("%s: %q follows links", doc.Metadata.Name, strings.TrimSpace(line))
+							}
+						}
 					}
 				}
 			}
-		}
-	}
-	if lists == 0 || cmds == 0 {
-		t.Fatalf("checked %d lists and %d init container commands", lists, cmds)
+			if lists == 0 || cmds == 0 {
+				t.Fatalf("checked %d lists and %d init container commands", lists, cmds)
+			}
+		})
 	}
 }
 
@@ -664,7 +709,9 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 		}
 	}
 	// A scope change, with block rules, replaces both pods and updates the
-	// policies; Kill execs into the worker; Delete removes every task object.
+	// policies; when capture is configured, also exercise a capture-chained
+	// exec (and toggling back off); Kill execs into the worker; Delete removes
+	// every task object.
 	req := ExecRequest{Argv: []string{"true"}, ScopeCIDRs: []string{"203.0.113.0/24"}, DenyRules: []DenyRule{
 		{Kind: "domain_suffix", Pattern: "blocked.example.com"}, {Kind: "cidr", Pattern: "203.0.113.128/25"},
 	}}
@@ -673,6 +720,20 @@ func recordChartRequests(t *testing.T, envFile string) []chartRequest {
 	}
 	if _, err := b.Exec(ctx, "task-v4", req); err != nil {
 		t.Fatal(err)
+	}
+	if cfg.CaptureUpstream != "" {
+		ca, _ := testCert(t, true)
+		capReq := ExecRequest{
+			Argv:       []string{"true"},
+			ScopeCIDRs: []string{"203.0.113.0/24"},
+			Capture:    &ExecCapture{CACertPEM: ca, Token: "chart-capture-tok-1"},
+		}
+		if err := ValidateExecRequest(&capReq); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Exec(ctx, "task-v4", capReq); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := b.Kill(ctx, "task-v4"); err != nil {
 		t.Fatal(err)

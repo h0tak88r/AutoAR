@@ -11,10 +11,10 @@ ARG FFUF_VERSION=v2.3.0
 ARG FFUF_SHA256_AMD64=b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb
 ARG FFUF_SHA256_ARM64=e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8
 RUN set -eux; \
-    case "${TARGETARCH:-amd64}" in \
+    case "${TARGETARCH}" in \
       amd64) FFUF_ARCH=amd64; FFUF_SUM="$FFUF_SHA256_AMD64" ;; \
       arm64) FFUF_ARCH=arm64; FFUF_SUM="$FFUF_SHA256_ARM64" ;; \
-      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
     esac; \
     mkdir -p /out /tmp/ffuf/x; \
     asset="ffuf_${FFUF_VERSION#v}_linux_${FFUF_ARCH}.tar.gz"; \
@@ -43,12 +43,24 @@ COPY cmd/artex-adb-relay/ ./cmd/artex-adb-relay/
 COPY cmd/artex-adb-broker/ ./cmd/artex-adb-broker/
 COPY cmd/artex-adb/ ./cmd/artex-adb/
 COPY cmd/artex-android-surface/ ./cmd/artex-android-surface/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-relay ./cmd/artex-adb-relay \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb \
- && CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface
+# Fail closed if BuildKit did not supply the target architecture. An empty
+# TARGETARCH would let Go fall back to the build host architecture, which is
+# how an amd64 binary can end up in a linux/arm64 image (#1458). The
+# go version check then proves every binary really is for TARGETARCH.
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64|arm64) ;; \
+      *) echo "TARGETARCH must be amd64 or arm64, got '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-exec-wrap ./cmd/artex-exec-wrap; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-nmap ./cmd/artex-nmap; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-relay ./cmd/artex-adb-relay; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-adb-broker ./cmd/artex-adb-broker; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/adb ./cmd/artex-adb; \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/artex-android-surface ./cmd/artex-android-surface; \
+    for bin in /out/artex-exec-wrap /out/artex-nmap /out/artex-adb-relay /out/artex-adb-broker /out/adb /out/artex-android-surface; do \
+      go version -m "$bin" | grep -q "GOARCH=${TARGETARCH}"; \
+    done
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG TARGETARCH
@@ -143,6 +155,27 @@ RUN chmod 0755 /usr/local/bin/artex-android-surface
 # Bundled ffuf binary + wordlists: the agent runs in this image, not in the panel.
 COPY --from=wrap-build /out/ffuf /usr/local/bin/ffuf
 RUN chmod 0755 /usr/local/bin/ffuf
+# The runtime stage is built for the target platform, so its dpkg
+# architecture is the architecture every compiled binary must match. Check
+# the ELF machine field (offset 18, little endian: amd64 is 3e00, arm64 is
+# b700) so a wrong-architecture binary fails the build instead of failing
+# at runtime with exec format error (#1458).
+RUN set -eu; \
+    arch="$(dpkg --print-architecture)"; \
+    for bin in \
+      /usr/local/bin/artex-exec-wrap \
+      /usr/local/bin/nmap \
+      /usr/local/bin/artex-adb-relay \
+      /usr/local/bin/artex-adb-broker \
+      /usr/local/bin/adb \
+      /usr/local/bin/artex-android-surface \
+      /usr/local/bin/ffuf; do \
+      machine="$(od -An -tx1 -j 18 -N 2 "$bin" | tr -d '[:space:]')"; \
+      case "${arch}:${machine}" in \
+        amd64:3e00|arm64:b700) ;; \
+        *) echo "${bin} architecture mismatch: image is ${arch}, ELF machine is ${machine}" >&2; exit 1 ;; \
+      esac; \
+    done
 COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 

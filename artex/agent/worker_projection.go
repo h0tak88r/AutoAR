@@ -273,7 +273,7 @@ func isStateBearingFact(f *db.Node) bool {
 	if json.Unmarshal(f.Payload, &p) != nil || p == nil {
 		return false
 	}
-	if subtype, _ := p["subtype"].(string); strings.TrimSpace(subtype) != "" {
+	if ownFactSubtype(p) {
 		return false
 	}
 	if isUntrustedFactProvenance(f, p) {
@@ -820,7 +820,7 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		}
 		var omitted int
 		proj.TargetFacts, proj.HeldCapabilities, omitted = selectWorkerProjectionFacts(
-			keptFacts, proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
+			withoutProjectInvariants(keptFacts, t.projectInvariants(), refSet), proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
 		)
 		proj.OmittedFacts = omitted + extraOmitted
 	}

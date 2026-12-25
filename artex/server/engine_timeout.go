@@ -189,10 +189,17 @@ func (e *Engine) resetSettledRun(taskID string) {
 	e.clearPendingCost(taskID)
 	e.clearUnpricedWarnings(taskID)
 	mu.Unlock()
+	e.resetFrontierGate(taskID)
 	if e.m != nil && e.m.pg != nil {
 		if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
 			if err := e.m.pg.ClearRunEndReason(n); err != nil {
 				log.Printf("[budget] task %s failed to clear end_reason: %v", taskID, err)
+			}
+			// ApplyTaskAdmission already resets coverage epochs atomically in the
+			// same transaction as a revival; this call is an idempotent safeguard
+			// for direct test callers.
+			if err := e.m.pg.ResetCoverageEpochs(n); err != nil {
+				log.Printf("[coverage] task %s failed to restart its coverage epochs: %v", taskID, err)
 			}
 		}
 	}

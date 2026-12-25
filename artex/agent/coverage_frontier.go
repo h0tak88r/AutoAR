@@ -162,12 +162,17 @@ func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool
 	if rep.CandidatesOmitted {
 		fmt.Fprintf(&b, "\n(candidate enumeration stopped at the %d-cell cap; scope-declared candidates beyond the cap are not represented)", db.MaxFrontierCellsPerTask)
 	}
+	b.WriteString(renderCoverageEpoch(rep, hasDevice))
 	if len(rep.TopUncovered) == 0 {
 		return b.String()
 	}
 	lines := make([]string, 0, len(rep.TopUncovered))
 	for _, c := range rep.TopUncovered {
-		lines = append(lines, "- "+c.String())
+		line := "- " + c.String()
+		if c.Late {
+			line += " [late]"
+		}
+		lines = append(lines, line)
 	}
 	b.WriteString("\nTop uncovered blind spots (dispatch intents targeting these and record outcomes via record_coverage; a cell closes only on cited recorded proof, and vector=http:<method> is one HTTP method):\n")
 	b.WriteString(env.wrap(coverageFrontierField, strings.Join(lines, "\n")))
@@ -175,6 +180,19 @@ func renderCoverageFrontierForDevice(rep *db.CoverageFrontierReport, wrapup bool
 		fmt.Fprintf(&b, "\n- and %d more uncovered cells", rem)
 	}
 	return b.String()
+}
+
+// renderCoverageEpoch says which open cells hold the task open. It is empty when
+// all of them do.
+func renderCoverageEpoch(rep *db.CoverageFrontierReport, hasDevice bool) string {
+	if rep.Epoch == 0 || rep.LateOpenCount == 0 {
+		return ""
+	}
+	text := fmt.Sprintf("\nCoverage epoch %d of at most %d is frozen: %d open cell(s) gate completion. %d open cell(s) marked [late] were found after that", rep.Epoch, rep.MaxEpochs, rep.BlockingOpenCountForDevice(hasDevice), rep.LateOpenCount)
+	if rep.Epoch < rep.MaxEpochs {
+		return text + ": they gate the next epoch, which starts once this one is covered."
+	}
+	return text + " and no longer gate completion: test them while the task runs, whatever stays open is reported as untested."
 }
 
 // coverageFrontierBlocker returns a non-empty refusal message when the task is
@@ -198,7 +216,7 @@ func (t *ToolSet) coverageFrontierBlocker() (string, error) {
 	}
 	preview := make([]string, 0, len(rep.TopUncovered))
 	for _, c := range rep.TopUncovered {
-		if c.RequiresDevice && !hasDevice {
+		if c.Late || c.RequiresDevice && !hasDevice {
 			continue
 		}
 		preview = append(preview, c.String())

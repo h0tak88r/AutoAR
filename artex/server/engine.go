@@ -214,6 +214,9 @@ type Engine struct {
 	// readiness reports whether a global LLM provider is configured — the signal behind
 	// Ready()/the llm_configured indicator. Wired once at startup; nil → not ready.
 	readiness func() bool
+	// frontierGateReset clears in-memory planner completeness-gate state for a
+	// cached task planner without building a bundle when none exists yet.
+	frontierGateReset func(taskID string)
 }
 
 type taskRuntime struct {
@@ -1262,6 +1265,31 @@ func (e *Engine) SetAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worke
 func (e *Engine) SetAuthoritativeAgentResolver(fn func(t *Task) (*agent.Planner, *agent.Worker)) {
 	e.resolve = fn
 	e.resolveAuthoritative = true
+}
+
+// SetFrontierGateResetter installs a task-scoped callback that clears cached
+// planner completeness-gate state when coverage restarts.
+func (e *Engine) SetFrontierGateResetter(fn func(taskID string)) {
+	e.frontierGateReset = fn
+}
+
+func (e *Engine) resetFrontierGate(taskID string) {
+	if e.frontierGateReset != nil {
+		e.frontierGateReset(taskID)
+		return
+	}
+	if e.m == nil || e.resolve == nil {
+		return
+	}
+	n, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || n <= 0 {
+		return
+	}
+	if t, ok := e.m.Task(taskID); ok {
+		if p, _ := e.snapshotFor(t); p != nil {
+			p.ResetFrontierGate(n)
+		}
+	}
 }
 
 // snapshotFor returns the planner/worker a task should run on, from the task-router
