@@ -162,7 +162,7 @@ test('the old addresses lead here, and one that names a program opens it once', 
   await p.rest();
   const asked = () => p.calls.filter((c) => c.startsWith('/api/scope/program-detail?'));
   assert.deepEqual([asked(), p.url(), shown(p).length], [['/api/scope/program-detail?platform=h1&handle=acme&name=Acme'], '/assets?tab=programs', 4], 'out of the whole list');
-  assert.match(p.toasts.join(), /error \| Program detail \| busy/);
+  assert.match(body(drawer(p)[0]), /role="alert">This program could not be shown: busy</);
   await p.window.loadAssetsPage();
   assert.equal(asked().length, 1, 'a Refresh does not open it again');
   const gone = await open({ at: '/assets?tab=programs&platform=it&handle=nobody' });
@@ -198,6 +198,38 @@ test('a click anywhere on a row opens the program at once, before the server ans
   answered({ assets: [] });
   await p.rest();
   assert.equal(drawer(p).length, 0, 'a late answer opens nothing again');
+});
+
+test('a program with findings is drawn, with their state', async () => {
+  const recent = [{ id: 1, title: 'Open admin', severity: 'high', stage: 'reportable' }, { id: 2, title: 'Old one', severity: 'low', stage: 'something-new' }, { id: 3, title: 'Sent', severity: 'info', stage: 'reported' }];
+  const p = await open({ api: { '/api/scope/program-detail?': { assets: [], findings: { count: 3, recent } } } });
+  await p.rest();
+  await p.row(0);
+  await p.rest();
+  const html = body(drawer(p)[0]);
+  assert.doesNotMatch(html, /Loading…|could not be shown/);
+  assert.match(html, /Open admin[\s\S]*>Confirmed<[\s\S]*Old one[\s\S]*Sent[\s\S]*>Reported<[\s\S]*View all 3 in Findings/);
+});
+
+test('a program that cannot be shown says why, and Try again asks once more', async () => {
+  let fail = true;
+  const p = await open({ api: { '/api/scope/program-detail?': () => { if (fail) throw new Error('HTTP 502 <b>'); return { assets: ['api.example.com'], findings: { count: 0, recent: [] } }; } } });
+  await p.rest();
+  await p.row(0);
+  await p.rest();
+  const box = drawer(p)[0].querySelector('.tri-dbody');
+  assert.match(box.innerHTML, /role="alert">This program could not be shown: HTTP 502 &lt;b&gt;<[\s\S]*data-pd-again>Try again</);
+  fail = false;
+  box.on.click({ target: { closest: (sel) => (sel === '[data-pd-again]' ? {} : null) } });
+  await p.rest();
+  assert.equal(drawer(p).length, 1);
+  assert.match(body(drawer(p)[0]), /api\.example\.com/);
+  // An answer that the page cannot draw is no reason to keep "Loading…" either.
+  const odd = await open({ api: { '/api/scope/program-detail?': { assets: [], findings: { count: 1, recent: [null] } } } });
+  await odd.rest();
+  await odd.row(0);
+  await odd.rest();
+  assert.match(body(drawer(odd)[0]), /This program could not be shown: /);
 });
 
 test('news does not take the row away while it is being clicked', async () => {

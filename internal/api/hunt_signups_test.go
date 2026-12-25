@@ -350,6 +350,82 @@ func TestHuntSignupMails(t *testing.T) {
 	}
 }
 
+// On a platform that gives researchers an address of its own a hunt signs up with that. The
+// platform forwards its mails to one of the mailboxes, and AutoAR does not know to which.
+func TestHuntSignsUpWithTheResearcherAddress(t *testing.T) {
+	x := newSignupTest(t)
+	x.connectAs("second@example.com")
+	const saved = "hunter-7@wearehackerone.com, hunter-7@bugcrowdninja.com, hunter-8@intigriti.me"
+	save := func(text string) (int, map[string]any) {
+		return x.do("s1", "POST", "/api/settings/gmail/aliases", map[string]string{"aliases": text})
+	}
+	for _, bad := range []string{"tester@example.com", "a+b@wearehackerone.com", "a@wearehackerone.com, b@wearehackerone.com", "wearehackerone.com", "@intigriti.me", "a b@intigriti.me", "a}@intigriti.me", "a@x.intigriti.me"} {
+		if code, out := save(bad); code != http.StatusBadRequest || out["error"] == nil {
+			t.Errorf("%q: %d %v", bad, code, out)
+		}
+	}
+	if code, out := save(" Hunter-7@WeAreHackerOne.com\nhunter-7@bugcrowdninja.com;hunter-8@intigriti.me "); code != http.StatusOK || fmt.Sprint(out["aliases"]) != "["+strings.ReplaceAll(saved, ",", "")+"]" || !strings.Contains(gmailsOf(out), "second@example.com works") {
+		t.Fatalf("save: %d %v", code, out)
+	}
+	if v, _ := db.GetSetting(huntAliasesKey); v != saved {
+		t.Errorf("saved %q", v)
+	}
+	if code, out := x.do("s1", "GET", "/api/hunt/engine/signups?platform=h1", nil); code != http.StatusOK || out["address"] != "hunter-7@wearehackerone.com" || fmt.Sprint(out["mailboxes"]) != "[tester@example.com second@example.com]" {
+		t.Errorf("the form is told %d %v", code, out)
+	}
+	if _, out := x.do("s1", "GET", "/api/hunt/engine/signups?platform=ywh", nil); out["available"] != true || out["address"] != "" {
+		t.Errorf("the form is told %v", out)
+	}
+
+	hunt := x.hunt() // on h1
+	if said := fmt.Sprint(x.e.created[len(x.e.created)-1]["constraints"]); !strings.Contains(said, "made of hunter-7@wearehackerone.com, the operator's researcher address") {
+		t.Errorf("the agents are told %s", said)
+	}
+	mine := x.address(hunt, "app.acme.example")
+	if !gmail.IsAlias(mine, "hunter-7@wearehackerone.com") {
+		t.Fatalf("the hunt signs up with %s", mine)
+	}
+	now := time.Now()
+	x.g.Mails = []fakegoogle.Mail{
+		{Box: "second@example.com", To: mine, From: "mail-forwarder@wearehackerone.com", Subject: "Confirm", Text: "code 111111", At: now},
+		{Box: "second@example.com", To: "hunter-7@wearehackerone.com", Subject: "A report", Text: "private", At: now},
+		{Box: "tester@example.com", To: "tester@example.com", Subject: "Bank", Text: "private", At: now},
+	}
+	read := func(want string) {
+		t.Helper()
+		if code, out := x.ask("mails", hunt.asks("address", mine)); code != http.StatusOK || strings.Contains(fmt.Sprint(out), "private") || !strings.Contains(fmt.Sprint(out["mails"]), want) {
+			t.Errorf("mails: %d %v", code, out)
+		}
+	}
+	read("111111")
+	// The addresses a hunt has go on when the saved ones change, and one mailbox is enough.
+	if code, _ := save(""); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	read("111111")
+	if next := x.address(hunt, "app.acme.example"); !strings.HasSuffix(next, "@example.com") {
+		t.Errorf("without one the hunt signs up with %s", next)
+	}
+	x.disconnect("tester@example.com")
+	read("111111")
+	x.g.End("second@example.com")
+	x.forget()
+	if code, out := x.ask("mails", hunt.asks("address", mine)); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "Google ended") {
+		t.Errorf("no mailbox works: %d %v", code, out)
+	}
+	if code, _ := x.do("s1", "POST", "/api/settings/gmail/aliases", map[string]string{"aliases": saved}, "X-Role", roleMember); code != http.StatusForbidden {
+		t.Errorf("a member saves them: %d", code)
+	}
+
+	// Over MCP they are checked the same way.
+	if got := fmt.Sprint(mcpSettingTool("set_setting", huntAliasesKey, "a@example.com")); !strings.Contains(got, "is not such an address") {
+		t.Errorf("over MCP: %s", got)
+	}
+	if got := fmt.Sprint(mcpSettingTool("set_setting", huntAliasesKey, "Hunter-7@bugcrowdninja.com"), mcpSettingTool("get_setting", huntAliasesKey, "")); !strings.Contains(got, "hunter-7@bugcrowdninja.com") || huntAliasFor("bc") != "hunter-7@bugcrowdninja.com" || huntAliasFor("h1") != "" {
+		t.Errorf("over MCP: %s", got)
+	}
+}
+
 // With several mailboxes the addresses of a hunt spread over them, and each is read where
 // its mails arrive.
 func TestHuntSignupsWithSeveralMailboxes(t *testing.T) {

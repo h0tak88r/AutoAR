@@ -48,7 +48,9 @@ arguments for that action/kind.
 - `run_scan` — launch (`type=discover|ports|nuclei|clientside|csp_gadget`, …).
 - `list_scans` / `scan_detail` / `scan_results` / `clientside_results`.
 - `scan_control` — `action=cancel|pause|resume|rescan|resume_run|edit`
-  (`rescan`: only the types its description names; else `run_scan` again). A member controls every
+  (`rescan`: only the types its description names; else `run_scan` again). `pause` works for scans
+  with `can_pause=true`, the nuclei sweeps over all hosts: they stop after their current batch, free
+  the slot, and `resume` goes on from there. A member controls every
   scan that is not private.
 - `schedules` — scans that start at a set time, on the Scans page too: `action=list|add|update|pause|resume|run|delete`.
   `add` takes `type` and its options as `run_scan` does, plus `at`, `timezone`, `repeat=once|daily|weekly|monthly`.
@@ -77,8 +79,9 @@ arguments for that action/kind.
 ## Programs — `programs`
 
 `action=info` (full hunt brief for one program: scope, corpus subdomains,
-findings, intel, redacted creds, live policy — `platform`+`handle`) `| add`
-(hand-add so findings resolve) `| accounts` (which of your accounts can submit)
+findings, intel, redacted creds, policy text — `platform`+`handle`) `| policy`
+(the policy text alone; a very long one comes in parts, read on with `offset`)
+`| add` (hand-add so findings resolve) `| accounts` (which of your accounts can submit)
 `| refresh_sa` `| decisions` (hunt/skip log, optional `platform`+`program`
 filter) `| add_decision` ({platform, handle, decision, reason, …}) `| intel`
 (labels/notes; one with `platform`+`handle`, else all) `| set_intel`

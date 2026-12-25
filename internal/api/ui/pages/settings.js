@@ -226,7 +226,7 @@
  </div>
  <div class="st-card" id="report-templates-container"></div>`);
 
- const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', connectors: 'plug', integrations: 'link' };
+ const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link' };
 
  function exchangeRow(cfg, id, name, url, permission) {
  const keySet = cfg[`${id}_key_set`], secretSet = cfg[`${id}_secret_set`];
@@ -307,7 +307,6 @@
  ${navBtn('users', 'Users', 'Accounts, password, activity')}
  ${navBtn('status', 'System', 'Health &amp; backups')}
  ${navBtn('mcp', 'MCP Server', 'AI control surface token')}
- ${navBtn('connectors', 'Hunt Connectors', 'MCP servers for hunts')}
  ${navBtn('integrations', 'Integrations', 'Gmail and your browser')}
  </nav>
  </aside>
@@ -323,19 +322,8 @@
  ${editor('mcp-member', fields(field({ id: 'mcp-member-label', label: 'Who or what uses it' })) + actions(saveButton('createMCPMember()', 'Create')))}
  <div class="st-item" id="mcp-member-new" hidden><div class="st-edit">${fields(`<div class="st-field"><label for="mcp-member-token-out">New member token. Copy it now, it is not shown again.</label><div class="st-in"><input type="text" id="mcp-member-token-out" readonly class="form-control premium-input is-mono">${button('Copy', 'copyMCPMemberToken()')}</div></div>`)}</div></div>
  <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: findings, scans, programs, recon, CVEs and coverage. No settings, keys, accounts, secrets or money. It can delete findings, but none of a private scan.' })}`)}
- <div class="settings-section" data-tab="connectors">${window.HuntConnectorsPage.html()}</div>
- ${section('integrations', 'Integrations', about('What hunts may use of yours: mailboxes for their test accounts, and your own signed-in browser.'), `
- <div class="st-card" id="gmail-card">${note('Loading…')}</div>
- ${card(row({
- key: 'browser-link', tile: icon('globe'), name: 'Browser Link',
- about: 'An extension for Chrome and Brave. It keeps a hunt signed in as you and records a tab for it.',
- act: button('Download', 'downloadBrowserLink()'), open: 'How to install',
- edit: `<ol class="st-steps">
- <li>Unzip the file into a folder that stays: the browser reads it from there.</li>
- <li>Open <code>chrome://extensions</code>, turn on Developer mode, press Load unpacked and choose the folder.</li>
- <li>Open a hunt, go to its Credentials tab and press Connect browser. Enter the code it shows in the extension.</li>
- </ol>`,
- }), 'st-next')}`)}
+ ${section('integrations', 'Integrations', about('What hunts may use of yours: the mailboxes for their test accounts.'), `
+ <div class="st-card" id="gmail-card">${note('Loading…')}</div>`)}
  ${section('status', 'System', about('How this server is doing, and the backups of its database.'), `
  <div id="settings-health-panel">${card(note('Checking…'))}</div>
  ${group('Backups', card(`
@@ -438,7 +426,6 @@
  loadProxyPool();
  if (window.BackupUI) window.BackupUI.renderCard('backup-card');
  loadMCPStatus();
- window.HuntConnectorsPage.load();
  if (window.DiscordSettings) window.DiscordSettings.load();
  loadGmail();
  loadUsersPanel();
@@ -1950,7 +1937,7 @@
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
- 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail',
+ 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail', 'gmail.aliases': 'changed the researcher addresses',
  'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.refused': 'refused a hunt a sign-up',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
@@ -2060,8 +2047,8 @@
  loadGmail,
  gmailCard,
  connectGmail,
- downloadBrowserLink,
  disconnectGmail,
+ saveGmailAliases,
  copyGmailRedirect,
  };
 
@@ -2185,7 +2172,7 @@
  }
  }
 
- // ── Integrations: the Gmail accounts for sign-ups, and Browser Link ──
+ // ── Integrations: the Gmail accounts for sign-ups ──
 
  // Google sends the browser back to this page with a state and a code. They leave the
  // address at once, so that no history and no bookmark keeps them.
@@ -2238,13 +2225,20 @@
  about: 'Hunts sign up with addresses of these mailboxes, and read only the mails to those addresses.',
  ...(here && { edit: gmailClientForm(s), ...(s.client_set ? { act: button(connect, 'connectGmail()', 'btn-primary'), open: 'Change Google app' } : { open: connect, cls: 'btn-primary' }) }),
  });
+ const aliases = s.aliases || [];
+ const names = row({
+ key: 'researcher', name: 'Researcher addresses', open: aliases.length ? 'Edit' : 'Add',
+ about: aliases.length ? escValue(aliases.join(', ')) : 'Hunts on HackerOne, Bugcrowd and Intigriti can sign up with your address there.',
+ edit: fields(field({ id: 'gmail-aliases', label: 'One for each platform', value: aliases.join(', '), hint: 'you@wearehackerone.com, you@bugcrowdninja.com, you@intigriti.me' }))
+ + note('The platform has to forward them to one of the mailboxes above.') + actions(saveButton('saveGmailAliases()', 'Save')),
+ });
  return out + s.accounts.map((a, i) => row({
  name: escValue(a.address), chips: a.ended ? chip('Ended', 'bad') : chip('Connected', 'ok'),
  about: a.ended ? `If this happens every 7 days, the Google app is in "Testing": ${production}.`
  : a.ends_at ? `Google ends this on ${escValue(new Date(a.ends_at * 1000).toLocaleDateString())}. A Google app in "Testing" loses its accounts after 7 days: ${production}, then connect again.` : '',
  act: a.ended && here && s.client_set ? button('Connect again', 'connectGmail()') : '',
  end: button(a.ended ? 'Remove' : 'Disconnect', `disconnectGmail(${i})`),
- })).join('');
+ })).join('') + (s.accounts.length || aliases.length ? names : '');
  }
 
  function showGmail(s, problem) {
@@ -2270,20 +2264,6 @@
    }
  }
 
- async function downloadBrowserLink() {
-   try {
-     const res = await fetch(`${window.API}/api/browser-link/extension`, { headers: await window.buildAuthHeaders() });
-     if (!res.ok) throw new Error(((await res.json().catch(() => null)) || {}).error || `HTTP ${res.status}`);
-     const a = document.createElement('a');
-     a.href = URL.createObjectURL(await res.blob());
-     a.download = 'autoar-browser-link.zip';
-     a.click();
-     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-   } catch (e) {
-     window.showToast('error', 'Not downloaded', e.message);
-   }
- }
-
  // connectGmail goes to Google. With form it saves the client typed there first.
  async function connectGmail(form) {
    const value = id => document.getElementById(id).value.trim();
@@ -2297,6 +2277,17 @@
      window.location.assign(r.url);
    } catch (e) {
      window.showToast('error', 'Not connected', e.message);
+   }
+ }
+
+ async function saveGmailAliases() {
+   try {
+     const s = await window.apiPost('/api/settings/gmail/aliases', { aliases: document.getElementById('gmail-aliases').value });
+     saved('gmail-aliases');
+     showGmail(s);
+     window.showToast('success', 'Saved', 'New hunts sign up with them.');
+   } catch (e) {
+     window.showToast('error', 'Not saved', e.message);
    }
  }
 

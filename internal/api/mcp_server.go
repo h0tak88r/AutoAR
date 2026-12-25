@@ -383,7 +383,7 @@ var mcpTools = []mcpTool{
 	mcpTasksTool,
 	scheduleTool(),
 	{Name: "scan_control",
-		Description: "Control one scan by scan_id. action=cancel | pause | resume (go on with a paused one) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
+		Description: "Control one scan by scan_id. action=cancel | pause (a nuclei sweep over all hosts: it stops when the batch it is running is done, keeps its place, frees its scan slot and stays paused over restarts; scans with can_pause=true) | resume (a paused scan goes on where it stopped; before the pause has begun, it takes the pause back) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
 		InputSchema: obj(map[string]any{
 			"action":      strProp("cancel | pause | resume | rescan | resume_run | edit"),
 			"scan_id":     strProp("scan id"),
@@ -391,7 +391,7 @@ var mcpTools = []mcpTool{
 			"description": strProp("new description (action=edit)"),
 		}, "action", "scan_id")},
 	{Name: "settings",
-		Description: "Dashboard settings and stored secrets. action=list (all keys, secret-shaped values masked) | get (one, masked) | set (write; the auth JWT secret and the MCP token can never be set; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live; DISCORD_CHANNEL_DEFAULT and DISCORD_CHANNEL_<CATEGORY> hold the channel ids of the Discord bot, e.g. FINDINGS, SCANS, MONEY; WEBHOOK_<CATEGORY>_MUTED=true silences one) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited).",
+		Description: "Dashboard settings and stored secrets. action=list (all keys, secret-shaped values masked) | get (one, masked) | set (write; the auth JWT secret and the MCP token can never be set; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live; DISCORD_CHANNEL_DEFAULT and DISCORD_CHANNEL_<CATEGORY> hold the channel ids of the Discord bot, e.g. FINDINGS, SCANS, MONEY; WEBHOOK_<CATEGORY>_MUTED=true silences one; HUNT_SIGNUP_ALIASES holds the researcher addresses hunts sign up with, one each @wearehackerone.com, @bugcrowdninja.com, @intigriti.me) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited).",
 		InputSchema: obj(map[string]any{
 			"action": strProp("list | get | set | reveal"),
 			"key":    strProp("setting key, e.g. GITHUB_TOKEN, CVE_RADAR"),
@@ -451,9 +451,10 @@ var mcpTools = []mcpTool{
 			"limit":              intProp("max rows (action=changes; default 50)"),
 		}, "action")},
 	{Name: "programs",
-		Description: "Bug-bounty programs in the catalog. action=info (one program: its scope with what is out of it, corpus subdomains, recent findings, HoF intel, your test creds redacted, and the policy text on h1 and ywh; on the others read the program page — platform h1|bc|ywh|it|sa + handle) | add (add a program by hand so findings on its hosts resolve — handle, platform, scope/out_of_scope are LITERAL, optional finding_id/company/url/offers_bounty) | accounts (which of your accounts can submit to a program — platform+handle or finding_id; check=true probes live on h1/ywh) | refresh_sa (re-import bugbounty.sa programs from Notion) | decisions (which programs we hunt or skip and why; optional platform+handle filter) | add_decision (record one: platform, handle, decision, reason; optional reason_code/evidence/program_name) | intel (labels and note kept on a program; platform+handle for one, else all) | set_intel (platform, handle, and labels[] and/or note: what you leave out stays; both empty deletes it).",
+		Description: "Bug-bounty programs in the catalog. action=info (one program: its scope with what is out of it, corpus subdomains, recent findings, HoF intel, your test creds redacted, and the policy text — platform h1|bc|ywh|it|sa + handle) | policy (the policy text alone; a very long one comes in parts, read on with offset) | add (add a program by hand so findings on its hosts resolve — handle, platform, scope/out_of_scope are LITERAL, optional finding_id/company/url/offers_bounty) | accounts (which of your accounts can submit to a program — platform+handle or finding_id; check=true probes live on h1/ywh) | refresh_sa (re-import bugbounty.sa programs from Notion) | decisions (which programs we hunt or skip and why; optional platform+handle filter) | add_decision (record one: platform, handle, decision, reason; optional reason_code/evidence/program_name) | intel (labels and note kept on a program; platform+handle for one, else all) | set_intel (platform, handle, and labels[] and/or note: what you leave out stays; both empty deletes it).",
 		InputSchema: obj(map[string]any{
-			"action":        strProp("info | add | accounts | refresh_sa | decisions | add_decision | intel | set_intel"),
+			"action":        strProp("info | policy | add | accounts | refresh_sa | decisions | add_decision | intel | set_intel"),
+			"offset":        intProp("where to read on in a long policy (action=policy)"),
 			"platform":      strProp("h1 | bc | ywh | it | sa"),
 			"handle":        strProp("program handle/slug"),
 			"program":       strProp("instead of platform+handle: \"h1 <handle>\", the label findings show"),
@@ -614,7 +615,7 @@ var mcpAliases = map[string]map[string]string{
 		"run": "run_monitor_target", "files": "files_monitor_target", "changes": "monitor_changes",
 	},
 	"programs": {
-		"info": "program_info", "add": "add_program", "accounts": "program_accounts", "refresh_sa": "sa_refresh_programs",
+		"info": "program_info", "policy": "program_policy", "add": "add_program", "accounts": "program_accounts", "refresh_sa": "sa_refresh_programs",
 		"decisions": "program_decisions", "add_decision": "program_add_decision", "intel": "program_intel", "set_intel": "program_set_intel",
 	},
 	"cves": {
@@ -1248,6 +1249,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "program_info":
 		platform, handle := mcpProgramRef(getStr("platform"), getStr("handle"), getStr("program"))
 		return mcpProgramInfoView(platform, handle, role != mcpRoleAdmin)
+	case "program_policy":
+		platform, handle := mcpProgramRef(getStr("platform"), getStr("handle"), getStr("program"))
+		return mcpProgramPolicy(platform, handle, getInt("offset", 0))
 	case "sa_refresh_programs":
 		return mcpRefreshBBSA()
 	case "set_credential":
@@ -1289,7 +1293,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			}
 			platform, handle = p, h
 		}
-		if platform == "" || !validProgramHandle(handle) {
+		if !validProgramRef(platform, handle) {
 			return mcpErr(errProgramRefRequired)
 		}
 		var probe map[string]string
@@ -1376,15 +1380,17 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		return mcpText("cancel requested")
 	case "pause_scan":
-		if err := PauseScanByID(getStr("scan_id")); err != nil {
+		msg, err := PauseScanByID(getStr("scan_id"))
+		if err != nil {
 			return mcpErr(err)
 		}
-		return mcpText("paused")
+		return mcpText(msg)
 	case "resume_scan":
-		if err := ResumeScanByID(getStr("scan_id")); err != nil {
+		msg, err := ResumeScanByID(getStr("scan_id"), mcpActorOf(role))
+		if err != nil {
 			return mcpErr(err)
 		}
-		return mcpText("resumed")
+		return mcpText(msg)
 	case "rescan_scan":
 		return mcpScanPageAction(apiRescan, getStr("scan_id"), role)
 	case "resume_scan_run":
@@ -1996,8 +2002,8 @@ func mcpSecretKeyShape(key string) bool {
 			return true
 		}
 	}
-	// A hunt connector is saved whole, with its token.
-	return strings.HasSuffix(k, "_KEY") || strings.HasPrefix(k, strings.ToUpper(connectorSettingPrefix))
+	// AutoAR up to v7.11 saved MCP servers for hunts here whole, with their tokens.
+	return strings.HasSuffix(k, "_KEY") || strings.HasPrefix(k, "HUNT_CONN_")
 }
 
 func mcpMask(key, v string) string {
@@ -2049,6 +2055,13 @@ func mcpSettingTool(name, key, value string) map[string]any {
 		}
 		if mcpDeniedSettings[strings.ToLower(key)] {
 			return mcpErr(fmt.Errorf("%s can never be written over MCP", key))
+		}
+		if key == huntAliasesKey {
+			aliases, err := parseHuntAliases(value)
+			if err != nil {
+				return mcpErr(err)
+			}
+			value = strings.Join(aliases, ", ")
 		}
 		if err := db.SetSetting(key, value); err != nil {
 			return mcpErr(err)

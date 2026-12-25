@@ -143,7 +143,14 @@ func versionOnlyLabeledPass(templates []pdcpTemplate) {
 	for _, p := range programs {
 		progNames = append(progNames, firstNonEmptyStr(p.ProgramName, p.Program))
 	}
+	ran := racePassRan()
 	for _, t := range templates {
+		// A batch that waits behind a sweep comes back on every tick.
+		rev := "labeled:" + nucleiTemplateRevKey(t.ID, t.Raw)
+		if _, done := ran[rev]; done {
+			continue
+		}
+		racePassMarkRan(rev)
 		cve := racePassCVE(t)
 		scanID := fmt.Sprintf("vo-labeled-%s-%s", time.Now().Format("20060102150405"), generateScanID(nil)[:8])
 		name := firstNonEmptyStr(strings.TrimSpace(cve), nucleiTemplateTitle(t.Raw), t.ID)

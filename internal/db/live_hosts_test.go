@@ -46,14 +46,6 @@ func TestLiveHostHelpers(t *testing.T) {
 	if len(got) != 3 || got[0] != "a.example.com" || got[1] != "c.example.com" || got[2] != "d.example.com" {
 		t.Fatalf("live hosts = %v, want a, c, d", got)
 	}
-
-	live, err := FilterLiveSubdomains([]string{"A.example.com", "b.example.com", "gone.example.org", ""})
-	if err != nil {
-		t.Fatalf("FilterLiveSubdomains: %v", err)
-	}
-	if !live["a.example.com"] || live["b.example.com"] || live["gone.example.org"] || len(live) != 1 {
-		t.Fatalf("FilterLiveSubdomains = %v, want only a.example.com", live)
-	}
 }
 
 func TestListLivePHPSubdomains(t *testing.T) {

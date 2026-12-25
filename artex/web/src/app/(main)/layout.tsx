@@ -5,6 +5,7 @@ import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { Spinner } from "@/components/ui/spinner";
 import { mayEnter } from "@/lib/api";
 import { goToLogin } from "@/lib/auth";
 import { isFramed } from "@/lib/autoar";
@@ -31,8 +32,9 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
-  // A signed-out visitor goes to AutoAR's login. Nothing renders until this is settled,
-  // so no page (or its API calls) flashes for a signed-out visitor.
+  // A signed-out visitor goes to AutoAR's login. Until this is settled there is only a
+  // spinner, so no page (or its API calls) flashes for a signed-out visitor. The static
+  // export holds it too: it is what shows while the scripts load.
   const [authed, setAuthed] = React.useState(false);
   React.useEffect(() => {
     void mayEnter().then((ok) => (ok ? setAuthed(true) : goToLogin()));
@@ -50,7 +52,13 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     PREFERENCE_DEFAULTS.sidebar_collapsible,
   );
 
-  if (!authed) return null;
+  if (!authed) {
+    return (
+      <div className="flex min-h-svh items-center justify-center text-muted-foreground">
+        <Spinner className="size-5" />
+      </div>
+    );
+  }
   // Inside AutoAR its own menu is on screen, so ours stays away.
   const framed = isFramed();
 

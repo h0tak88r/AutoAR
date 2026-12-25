@@ -243,7 +243,7 @@ func gmailMailbox(ctx context.Context, given []string) (address string, err erro
 	return "", why
 }
 
-// gmailMails are the mails to alias since then, from the mailbox it belongs to.
+// gmailMails are the mails to alias since then, from the mailbox they arrive in.
 func gmailMails(ctx context.Context, alias string, since time.Time) ([]gmail.Mail, error) {
 	l, err := loadGmail()
 	if err != nil {
@@ -252,16 +252,43 @@ func gmailMails(ctx context.Context, alias string, since time.Time) ([]gmail.Mai
 	if len(l.Boxes) == 0 {
 		return nil, errGmailOff
 	}
-	i := slices.IndexFunc(l.Boxes, func(b gmailBox) bool { return gmail.IsAlias(alias, b.Address) })
-	if i < 0 {
+	if i := slices.IndexFunc(l.Boxes, func(b gmailBox) bool { return gmail.IsAlias(alias, b.Address) }); i >= 0 {
+		return gmailRead(ctx, l.Boxes[i], l.Boxes[i].Address, alias, since)
+	}
+	researcher := huntAliasOf(alias)
+	if researcher == "" {
 		return nil, errGmailOther
 	}
+	// Only the platform knows which mailbox it forwards to.
+	var why error
+	read := false
+	for _, b := range l.Boxes {
+		if b.Ended {
+			continue
+		}
+		mails, err := gmailRead(ctx, b, researcher, alias, since)
+		if len(mails) > 0 {
+			return mails, nil
+		}
+		if err != nil && !errors.Is(err, errGmailEnded) {
+			why = err
+		}
+		read = read || err == nil
+	}
+	if why == nil && !read {
+		why = errGmailEnded
+	}
+	return []gmail.Mail{}, why
+}
+
+// gmailRead are the mails to alias in one mailbox. of is the address the alias was made of.
+func gmailRead(ctx context.Context, b gmailBox, of, alias string, since time.Time) ([]gmail.Mail, error) {
 	for again := false; ; again = true {
-		access, err := gmailToken(ctx, l.Boxes[i], again)
+		access, err := gmailToken(ctx, b, again)
 		if err != nil {
 			return nil, err
 		}
-		mails, err := gmail.Mails(ctx, access, l.Boxes[i].Address, alias, since)
+		mails, err := gmail.Mails(ctx, access, of, alias, since)
 		if again || !gmail.Is(err, "authError") {
 			return mails, err
 		}
@@ -273,6 +300,7 @@ func registerGmailRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g.GET("", apiGmailStatus)
 	g.POST("/connect", apiGmailConnect)
 	g.POST("/finish", apiGmailFinish)
+	g.POST("/aliases", apiGmailAliases)
 	g.DELETE("", apiGmailDisconnect)
 }
 
@@ -283,7 +311,8 @@ type gmailStatus struct {
 	ClientSet bool           `json:"client_set"`
 	ClientID  string         `json:"client_id"`
 	Accounts  []gmailAccount `json:"accounts"`
-	Error     string         `json:"error"` // what is stored cannot be used
+	Aliases   []string       `json:"aliases"` // the hunter's addresses at the platforms
+	Error     string         `json:"error"`   // what is stored cannot be used
 	Warning   string         `json:"warning,omitempty"`
 }
 
@@ -296,7 +325,7 @@ type gmailAccount struct {
 func gmailStatusNow() gmailStatus {
 	_, engineErr := huntengine.Load()
 	l, err := loadGmail()
-	s := gmailStatus{Engine: engineErr == nil, Allowed: huntSensitiveAllowed(), ClientSet: l.ClientSecret != "", ClientID: l.ClientID, Accounts: []gmailAccount{}}
+	s := gmailStatus{Engine: engineErr == nil, Allowed: huntSensitiveAllowed(), ClientSet: l.ClientSecret != "", ClientID: l.ClientID, Accounts: []gmailAccount{}, Aliases: huntAliases()}
 	for _, b := range l.Boxes {
 		a := gmailAccount{Address: b.Address, Ended: b.Ended}
 		if !b.Ends.IsZero() {

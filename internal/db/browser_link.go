@@ -27,6 +27,8 @@ const (
 	// lives without use.
 	BrowserLinkCodeFor = 10 * time.Minute
 	BrowserLinkIdle    = 7 * 24 * time.Hour
+	// BrowserPlanFor is how long a browser waits for a hunt that is not started.
+	BrowserPlanFor = 24 * time.Hour
 
 	browserCodeLetters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789" // without I, L, O, 0 and 1, which look alike
 	browserCodeLen     = 8
@@ -41,10 +43,22 @@ var (
 )
 
 // BrowserHunt is the hunt of a code or a link. The engine's numbers start again with a new
-// database, so the time the hunt was made at is part of it.
+// database, so the time the hunt was made at is part of it. A number below zero is one of
+// our own, for a hunt that somebody is about to start (BrowserPlan).
 type BrowserHunt struct {
 	Task    int64
 	Created int64 // unix seconds
+}
+
+// Planned reports whether the hunt is not started yet.
+func (h BrowserHunt) Planned() bool { return h.Task < 0 }
+
+// BrowserPlan is a hunt that somebody is about to start: in the New hunt form a person links
+// a browser before there is a hunt. A person has one for each program.
+type BrowserPlan struct {
+	By       string
+	Platform string
+	Handle   string
 }
 
 // BrowserLink is one linked browser profile.
@@ -99,6 +113,15 @@ var browserLinkSchema = []string{
 		hinted BOOLEAN NOT NULL DEFAULT FALSE, -- the hunt was told of it
 		updated_at BIGINT NOT NULL,
 		PRIMARY KEY (link, host)
+	)`,
+	`CREATE TABLE IF NOT EXISTS browser_link_plans (
+		id BIGSERIAL PRIMARY KEY, -- its links and codes have the task -id
+		made_by TEXT NOT NULL,
+		platform TEXT NOT NULL,
+		handle TEXT NOT NULL,
+		made_at BIGINT NOT NULL,
+		used_at BIGINT NOT NULL,
+		UNIQUE (made_by, platform, handle)
 	)`,
 }
 
@@ -335,10 +358,84 @@ func DropBrowserLink(id string) error {
 	return browserLinkExec(`DELETE FROM browser_links WHERE id = $1`, id)
 }
 
-// DropIdleBrowserLinks ends the links nobody used for BrowserLinkIdle, and old codes.
+// EndBrowserLink is DropBrowserLink for a link whose hunt is over or gone. One that has gone
+// on to another hunt stays.
+func EndBrowserLink(l BrowserLink) error {
+	return browserLinkExec(`DELETE FROM browser_links WHERE id = $1 AND task_id = $2 AND hunt_created = $3`, l.ID, l.Hunt.Task, l.Hunt.Created)
+}
+
+// DropIdleBrowserLinks ends the links nobody used for BrowserLinkIdle, old codes, and the
+// hunts that nobody started with their links.
 func DropIdleBrowserLinks(now time.Time) error {
 	return errors.Join(browserLinkExec(`DELETE FROM browser_links WHERE last_seen <= $1`, now.Add(-BrowserLinkIdle).Unix()),
-		browserLinkExec(`DELETE FROM browser_link_codes WHERE expires_at <= $1`, now.Unix()))
+		browserLinkExec(`DELETE FROM browser_link_codes WHERE expires_at <= $1`, now.Unix()),
+		browserLinkExec(`WITH old AS (DELETE FROM browser_link_plans WHERE used_at <= $1 RETURNING id)
+			DELETE FROM browser_links WHERE task_id IN (SELECT -id FROM old)`, now.Add(-BrowserPlanFor).Unix()))
+}
+
+// ── Hunts that are not started ───────────────────────────────────────────────
+
+// PlanBrowserHunt returns the plan for a code, a new one when there is none.
+func PlanBrowserHunt(b BrowserPlan, now time.Time) (h BrowserHunt, err error) {
+	p, err := browserLinkDB()
+	if err != nil {
+		return h, err
+	}
+	err = p.pool.QueryRow(p.ctx, `INSERT INTO browser_link_plans (made_by, platform, handle, made_at, used_at) VALUES ($1,$2,$3,$4,$4)
+		ON CONFLICT (made_by, platform, handle) DO UPDATE SET used_at = EXCLUDED.used_at RETURNING -id, made_at`,
+		b.By, b.Platform, b.Handle, now.Unix()).Scan(&h.Task, &h.Created)
+	return h, err
+}
+
+// PlannedBrowserHunt returns the plan that is there. ok is false when there is none.
+func PlannedBrowserHunt(b BrowserPlan) (h BrowserHunt, ok bool, err error) {
+	p, err := browserLinkDB()
+	if err != nil {
+		return h, false, err
+	}
+	err = p.pool.QueryRow(p.ctx, `SELECT -id, made_at FROM browser_link_plans WHERE made_by = $1 AND platform = $2 AND handle = $3`,
+		b.By, b.Platform, b.Handle).Scan(&h.Task, &h.Created)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return h, false, nil
+	}
+	return h, err == nil, err
+}
+
+// GetBrowserPlan returns who is about to start the hunt, and on what.
+func GetBrowserPlan(h BrowserHunt) (b BrowserPlan, ok bool, err error) {
+	p, err := browserLinkDB()
+	if err != nil {
+		return b, false, err
+	}
+	err = p.pool.QueryRow(p.ctx, `SELECT made_by, platform, handle FROM browser_link_plans WHERE id = -($1::bigint) AND made_at = $2`,
+		h.Task, h.Created).Scan(&b.By, &b.Platform, &b.Handle)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return b, false, nil
+	}
+	return b, err == nil, err
+}
+
+// StartBrowserHunt gives the links of a plan, and a code that is not used yet, to the hunt
+// that was started from it. The plan is over then.
+func StartBrowserHunt(plan, hunt BrowserHunt) error {
+	p, err := browserLinkDB()
+	if err != nil {
+		return err
+	}
+	browserLinkMu.Lock()
+	defer browserLinkMu.Unlock()
+	return pgx.BeginFunc(p.ctx, p.pool, func(tx pgx.Tx) error {
+		for _, q := range []string{
+			`UPDATE browser_links SET task_id = $3, hunt_created = $4 WHERE task_id = $1 AND hunt_created = $2`,
+			`UPDATE browser_link_codes SET task_id = $3, hunt_created = $4 WHERE task_id = $1 AND hunt_created = $2`,
+		} {
+			if _, err := tx.Exec(p.ctx, q, plan.Task, plan.Created, hunt.Task, hunt.Created); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(p.ctx, `DELETE FROM browser_link_plans WHERE id = -($1::bigint)`, plan.Task)
+		return err
+	})
 }
 
 func browserLinkExec(q string, args ...any) error {

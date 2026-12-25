@@ -320,6 +320,7 @@ func refreshProgramsCache() bool {
 	// webhook. Scope only: this payload's submission states are ~20 minutes old
 	// by now, so the pause/return diff runs from the fast loop alone.
 	ProgramWatchOnRefresh(payload.Programs)
+	utils.SafeGo("programs:bc-policies", func() { refreshBCPolicies(payload.Programs) })
 	return true
 }
 

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/accounts"
@@ -1301,6 +1302,7 @@ func fetchITProgramsWithToken(token string, bbpOnly, includeScope bool) ([]Progr
 
 	if includeScope {
 		enrichITScopeCounts(allPrograms, token)
+		storeProgramPolicies("it", allPrograms)
 	}
 	return allPrograms, nil
 }
@@ -1319,6 +1321,7 @@ func enrichITScopeCounts(programs []ProgramSummary, token string) {
 			defer func() { <-sem }()
 
 			summary := fetchITScopeSummary(client, token, p.ID)
+			p.Policy = summary.Policy
 			// Only persist on a real scope payload — IT often rate-limits and the
 			// fetcher swallows that as an empty summary; leaving the in-memory row
 			// alone preserves whatever was already there (e.g. from the merged DB).
@@ -1347,7 +1350,34 @@ func enrichITScopeCounts(programs []ProgramSummary, token string) {
 	wg.Wait()
 }
 
-// fetchITScopeSummary fetches one program's scope by ID. programID is stored in
+// intigritiRules is a program's rules of engagement with what it asks of testers.
+func intigritiRules(content gjson.Result) string {
+	parts := []string{strings.TrimSpace(content.Get("description").Str)}
+	req := content.Get("testingRequirements")
+	for _, f := range []struct{ key, label string }{
+		{"userAgent", "User-Agent"}, {"requestHeader", "Request header"},
+	} {
+		if v := strings.TrimSpace(req.Get(f.key).String()); v != "" {
+			parts = append(parts, f.label+": "+v)
+		}
+	}
+	if v := req.Get("automatedTooling"); v.Exists() && v.Type != gjson.Null {
+		rate := "max. " + v.String() + " requests per second"
+		if v.Int() == 0 {
+			rate = "not allowed"
+		}
+		parts = append(parts, "Automated tooling: "+rate)
+	}
+	if req.Get("intigritiMe").Bool() {
+		parts = append(parts, "Test accounts: register with your @intigriti.me address")
+	}
+	if parts[0] == "" {
+		parts = parts[1:]
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// fetchITScopeSummary fetches one program's scope and rules by ID. programID is stored in
 // ProgramSummary.ID by fetchITPrograms.
 func fetchITScopeSummary(client *http.Client, token, programID string) ProgramSummary {
 	summary := ProgramSummary{Platform: "it"}
@@ -1379,6 +1409,7 @@ func fetchITScopeSummary(client *http.Client, token, programID string) ProgramSu
 			continue
 		}
 
+		summary.Policy = intigritiRules(gjson.Get(bodyStr, "rulesOfEngagement.content"))
 		gjson.Get(bodyStr, "domains.content").ForEach(func(_, v gjson.Result) bool {
 			if v.Get("tier.id").Int() == 5 { // tier 5 = out of scope
 				return true
@@ -1421,6 +1452,17 @@ func validProgramHandle(h string) bool {
 		}
 	}
 	return true
+}
+
+// validProgramRef names a program we hold. Intigriti's handles come from its web links
+// and hold characters such as '&' ("a&b"); they are only looked up here, since requests
+// to Intigriti carry the program's id.
+func validProgramRef(platform, handle string) bool {
+	if platform != "it" {
+		return platform != "" && validProgramHandle(handle)
+	}
+	return handle != "" && len(handle) <= 128 && strings.Trim(handle, ". ") != "" &&
+		!strings.ContainsFunc(handle, func(r rune) bool { return !unicode.IsPrint(r) || strings.ContainsRune(`/\\?#%<>"`+"`", r) })
 }
 
 // validBCBriefPath accepts "/engagements/<seg>[/<seg>…]" where every segment

@@ -453,22 +453,25 @@ func nucleiTemplateWatchCycle() {
 	// tick, and the queue skips what it already holds.
 	nucleiWatchQueueHeld(held, reasons)
 
-	// Race pass: high/critical CVE templates get an immediate fingerprint-scoped
-	// run against just the hosts that look like that technology — minutes ahead
-	// of the full-host auto-run. Tiny footprint, so it is queued BEFORE (and
-	// regardless of) the global-sweep gate below; re-discovered deferred batches
-	// are deduped inside racePassEnqueue. It stages drafts and alerts only;
-	// NOTHING is ever submitted to a platform automatically.
+	// Race pass: high/critical CVE templates go into the scan queue at once, as a
+	// sweep of their own over every live host (race_pass.go). What had its pass
+	// is out of the batch, so nothing runs twice.
+	wait := ""
 	if autorun && racePassEnabled() {
-		racePassEnqueue(runnable)
+		runnable, wait = racePassTake(runnable)
 	}
 
 	// accepts-version-only pass: version/banner-only High/Critical templates are
 	// fleet-suppressed, but programs labeled accepts-version-only pay for exactly
-	// that evidence — run those templates against just their scope hosts. Like
-	// the race pass: scoped, sandboxed, alert-only, outside the global-sweep gate.
+	// that evidence — run those templates against just their scope hosts:
+	// scoped, sandboxed, alert-only, outside the global-sweep gate.
 	if autorun && len(versionOnlyBlocked) > 0 {
 		versionOnlyLabeledPass(versionOnlyBlocked)
+	}
+
+	if wait != "" {
+		logger.GetLogger().Infof("[NUCLEI-WATCH] CVE template(s) wait for the next cycle: %s", wait)
+		return
 	}
 
 	// Auto-run gate: one fleet-wide sweep at a time. If one is already in
@@ -617,45 +620,71 @@ func nucleiWatchLaunchSweep(runnable []pdcpTemplate) {
 		logger.GetLogger().Infof("[NUCLEI-WATCH] watcher sweep already running — %d template(s) not auto-run this cycle", len(runnable))
 		return
 	}
-	// Scan ID up front so the staged template dir is per-scan and durable —
+	free := func() { nucleiWatchSweepBusy.Store(false) }
+	if !startWatchSweep(runnable, watchSweep{
+		ScanID: "nuclei-watch-" + time.Now().Format("20060102150405"),
+		Banner: func(scanID string, n int) string {
+			return fmt.Sprintf("[RUN] **Auto-running %d new merged template(s)** against all live hosts (scan `%s`)…", n, scanID)
+		},
+		OnEnd: free,
+	}) {
+		free()
+	}
+}
+
+// watchSweep is how one sweep of watched templates is launched.
+type watchSweep struct {
+	ScanID string
+	Name   string                            // shown in the scan list ("" = none)
+	Banner func(scanID string, n int) string // the Discord message, n templates
+	OnTurn func()                            // the sweep got its turn (optional)
+	OnEnd  func()                            // the scan is over, whatever its end
+}
+
+// startWatchSweep stages the templates and starts their sweep over every live
+// host in its own goroutine. false: nothing was started and OnEnd won't run.
+func startWatchSweep(batch []pdcpTemplate, s watchSweep) bool {
+	scanID := s.ScanID
+	// The scan ID comes first so the staged template dir is per-scan and durable —
 	// the stored command records the path, making these scans rescanable
 	// (temp-dir staging made every watcher scan un-rescanable before).
-	scanID := "nuclei-watch-" + time.Now().Format("20060102150405")
 	// allowUnmerged: the batch is already filtered (nucleiWatchHoldReason), so
 	// a PR revision in it is one NUCLEI_TEMPLATE_AUTORUN_DRAFTS=on let through.
-	dir, downloaded, cleanup, err := nucleiWatchStage(scanID, runnable, true)
+	dir, downloaded, cleanup, err := nucleiWatchStage(scanID, batch, true)
 	if err != nil || len(downloaded) == 0 {
-		nucleiWatchSweepBusy.Store(false)
 		cleanup()
 		logger.GetLogger().Infof("[NUCLEI-WATCH] staging templates failed: %v", err)
 		utils.SendDiscordText("cves", "[WARNING] **Nuclei template watch** — failed to stage the new templates, skipping auto-run.")
-		return
+		return false
 	}
 	// Revision keys of what was staged: mass-FP verdicts stick to these exact
 	// revisions (a fixed re-publish of the same ID runs again).
-	revs := make(map[string]string, len(runnable))
-	for _, t := range runnable {
+	revs := make(map[string]string, len(batch))
+	for _, t := range batch {
 		revs[t.ID] = nucleiTemplateRevKey(t.ID, t.Raw)
 	}
 	recordScanInitiator(scanID, "system") // automated watcher, not a user
+	if s.Name != "" {
+		recordScanName(scanID, s.Name)
+	}
 	command := fmt.Sprintf("inprocess:nuclei target=global-subdomains template=%s", dir)
 	// Radar-page tracking: CVE-named templates get a row update so the CVE
 	// page reflects "merged template + swept". Non-CVE templates have no row.
-	for _, t := range runnable {
+	for _, t := range batch {
 		if id := strings.TrimSpace(t.ID); strings.HasPrefix(strings.ToUpper(id), "CVE-") {
 			_ = db.MarkCVEScanState(id, "merged", scanID)
 		}
 	}
-	utils.SendDiscordText("cves", fmt.Sprintf(
-		"[RUN] **Auto-running %d new merged template(s)** against all live hosts (scan `%s`)…", len(downloaded), scanID))
+	utils.SendDiscordText("cves", s.Banner(scanID, len(downloaded)))
 	utils.SafeGo("nuclei-watch:sweep", func() {
-		defer nucleiWatchSweepBusy.Store(false)
+		defer s.OnEnd()
 		var fnRan atomic.Bool
-		RunScanInProcessWithCommand(scanID, "nuclei", "nuclei-templates-watch", command, func() error {
+		RunScanInProcessWithCommand(scanID, "nuclei", watcherSweepTarget, command, func() error {
 			fnRan.Store(true)
 			// Intentionally NO cleanup: the staged templates are the scan's
 			// durable record (rescan input + retrievable from the dashboard).
 			return runGlobalNucleiScanOpts(scanID, dir, globalScanOpts{
+				OnTurn: s.OnTurn,
 				// Disk-truth mass-FP tally once the sweep ends (any exit path):
 				// flag + announce templates over the corpus-scaled threshold.
 				OnFinish: func(totalHosts int) {
@@ -669,17 +698,20 @@ func nucleiWatchLaunchSweep(runnable []pdcpTemplate) {
 			cleanup()
 		}
 	})
+	return true
 }
 
 // globalScanOpts tunes runGlobalNucleiScanOpts for automated runs.
 type globalScanOpts struct {
+	// OnTurn, when set, runs once the sweep has the slot it may have waited for.
+	OnTurn func()
 	// OnFinish, when set, runs once the sweep ends (any exit path after the
 	// host dump) with the number of hosts targeted.
 	OnFinish func(totalHosts int)
 	// Hosts, when set, is a pre-resolved list of target URLs (fingerprint-
 	// targeted mode): the sweep runs against exactly these instead of dumping
 	// the whole live corpus, skips the fleet-wide sweep lock (it runs alongside
-	// a full sweep, like a race pass), and is not checkpoint-resumed.
+	// a full sweep), and is not checkpoint-resumed.
 	Hosts []string
 	// Priority is a template a person approved: a sweep without it hands over
 	// the slot after its current host batch and goes on when this one ended.
@@ -707,11 +739,22 @@ func acquireGlobalSweep(scanID string) (release func(), err error) {
 	default:
 		stdLog(scanID, "[INFO] Another global nuclei sweep is running — this scan is queued until it finishes (cancel it to drop it)")
 		ctx := scanContext(scanID)
-		select {
-		case globalSweepSem <- struct{}{}:
-		case <-ctx.Done():
-			globalSweepActive.Add(-1)
-			return nil, fmt.Errorf("cancelled while queued behind another global sweep: %w", ctx.Err())
+		look := time.NewTicker(pausePoll)
+		defer look.Stop()
+		for waiting := true; waiting; {
+			select {
+			case globalSweepSem <- struct{}{}:
+				waiting = false
+			case <-ctx.Done():
+				globalSweepActive.Add(-1)
+				return nil, fmt.Errorf("cancelled while queued behind another global sweep: %w", ctx.Err())
+			case <-look.C:
+				if takeScanPause(scanID) {
+					globalSweepActive.Add(-1)
+					stdLog(scanID, "[INFO] Paused while it waited for its turn")
+					return nil, ErrScanPaused
+				}
+			}
 		}
 	}
 	return func() {
@@ -768,8 +811,8 @@ func rootPipelinesBusy() string {
 // = none): every runGlobalNucleiScanOpts call (running or queued), the
 // watcher's own sweep, root pipelines (nuclei over every platform root), and
 // DB rows of the sweep targets — not only target='global-subdomains', which
-// missed watcher scans and pipelines and let full sweeps overlap. Race passes
-// (target race-pass, ≤250 hosts) deliberately don't count.
+// missed watcher scans and pipelines and let full sweeps overlap. Targeted
+// passes (target race-pass, a list of hosts) deliberately don't count.
 func globalNucleiSweepBusy() string {
 	var parts []string
 	if n := globalSweepActive.Load(); n > 0 {
@@ -789,7 +832,7 @@ func globalNucleiSweepBusy() string {
 	return strings.Join(parts, ", ")
 }
 
-// persistNucleiScanOutput makes a sweep/race-pass JSONL visible on the scan:
+// persistNucleiScanOutput makes a sweep's or targeted pass's JSONL visible on the scan:
 // copied into the scan's own results dir (loadFileContent serves files from
 // <resultsDir>/<scanID>/, not from the artifact's LocalPath), indexed as an
 // artifact, and the match count recorded. Safe on every exit path; a no-op

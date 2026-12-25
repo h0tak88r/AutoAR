@@ -57,8 +57,6 @@ window.deleteScansNoFindings = deleteScansNoFindings;
 window.prevFilesPage = prevFilesPage;
 window.nextFilesPage = nextFilesPage;
 window.parseNucleiFindingLine = parseNucleiFindingLine;
-window.loadScanDetailVulnerabilityInsights = loadScanDetailVulnerabilityInsights;
-window.wireScanFileRows = wireScanFileRows;
 window.clearScanDetailRefreshTimer = clearScanDetailRefreshTimer;
 
 window.getModuleDisplayInfo = getModuleDisplayInfo;
@@ -68,8 +66,6 @@ window.getFileTypeFromName = getFileTypeFromName;
 window.getFileTypeIcon = getFileTypeIcon;
 window.detectModuleFromFileName = detectModuleFromFileName;
 window.normalizeModuleKey = normalizeModuleKey;
-window.categorizeScanArtifactFile = categorizeScanArtifactFile;
-window.filterScanFiles = filterScanFiles;
 window.copyAllScanResults = copyAllScanResults;
 window.getUnifiedTableColumns = getUnifiedTableColumns;
 window.renderRowForUnifiedTab = renderRowForUnifiedTab;
@@ -95,5 +91,4 @@ window.renderDNSFindingsTable = (...args) => window.ResultTablesPage?.renderDNSF
 window.renderTechFindingsTable = (...args) => window.ResultTablesPage?.renderTechFindingsTable?.(...args) || '';
 window.renderGenericJSONTable = (...args) => window.ResultTablesPage?.renderGenericJSONTable?.(...args) || '';
 window.renderModuleBadge = renderModuleBadge;
-window.renderCategoryBadge = renderCategoryBadge;
 window.scanItemHtml = scanItemHtml;

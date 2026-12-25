@@ -1,11 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 )
 
 // fillScanSlots takes every scan slot, as long-running scans would, and
@@ -144,6 +148,91 @@ func TestInterruptedQueuedScanNotResumed(t *testing.T) {
 	fn, why := interruptedScanResume(&db.ScanRecord{ScanID: "q", ScanType: "nuclei", Status: db.ScanStatusQueued})
 	if fn != nil || !strings.Contains(why, "never started") {
 		t.Fatalf("queued scan after restart: fn=%v why=%q", fn != nil, why)
+	}
+}
+
+// A sweep over all live hosts that a restart found in the queue goes back in it, a race
+// pass too, and has the row that lets deploy.sh go on.
+func TestQueuedSweepRestartsInTheQueue(t *testing.T) {
+	withTestDB(t)
+	t.Setenv("AUTOAR_RESULTS_DIR", t.TempDir())
+	if err := db.BatchInsertSubdomains("example.com", []string{"shop.example.com"}, true); err != nil {
+		t.Fatal(err)
+	}
+	savedRun := runSweepBatch
+	t.Cleanup(func() { runSweepBatch = savedRun; racePassWaiting.Store(false) })
+	ran := make(chan string, 4)
+	runSweepBatch = func(_ context.Context, _, template, _ string, _ int, _ func(*output.ResultEvent)) error {
+		ran <- template
+		return nil
+	}
+	freeOne := fillScanSlots(t)
+	if !racePassLaunchSweep([]pdcpTemplate{raceTemplate(1)}) {
+		t.Fatal("not launched")
+	}
+	var id string
+	waitFor(t, "a queued race pass", func() bool {
+		recs, _ := db.ListActiveScans()
+		if len(recs) != 1 || recs[0].Status != db.ScanStatusQueued {
+			return false
+		}
+		id = recs[0].ScanID
+		return true
+	})
+	waitFor(t, "its launch", func() bool {
+		spec, err := db.GetScanLaunchSpec(id)
+		return err == nil && spec != nil && spec.Kind == scanLaunchKindSweep
+	})
+	rec, err := db.GetScan(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// AutoAR stops: the worker of before is gone, the rows are marked failed. A cancelled
+	// worker takes its template with it, a killed one does not.
+	dir := commandTemplate(rec.Command)
+	if err := os.Rename(dir, dir+".kept"); err != nil {
+		t.Fatal(err)
+	}
+	cancelQueuedScan(id)
+	waitFor(t, "the old worker is gone", func() bool { return !scanQueued(id) && !racePassWaiting.Load() })
+	if err := os.Rename(dir+".kept", dir); err != nil {
+		t.Fatal(err)
+	}
+	// One more, of a version that kept no launch for it.
+	old := *rec
+	old.ScanID, old.Target = "scan-old", "global-subdomains"
+	if err := db.CreateScan(&old); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []string{id, "scan-old"} {
+		if err := db.UpdateScanStatus(x, "failed"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resumed, restarted, failed := resumeInterruptedScansNow([]*db.ScanRecord{rec, &old})
+	if len(resumed) != 0 || len(restarted) != 2 || len(failed) != 0 {
+		t.Fatalf("resumed %v restarted %v failed %v", resumed, restarted, failed)
+	}
+	for _, x := range []string{id, "scan-old"} {
+		waitFor(t, x+" back in the queue", func() bool { return scanStatus(x) == db.ScanStatusQueued && scanQueued(x) })
+	}
+	if !racePassWaiting.Load() {
+		t.Error("the race pass waits again")
+	}
+	freeOne()
+	for range 2 {
+		select {
+		case <-ran:
+		case <-time.After(20 * time.Second):
+			t.Fatal("a sweep of the queue never ran")
+		}
+	}
+	for _, x := range []string{id, "scan-old"} {
+		waitFor(t, x+" completes", func() bool { return scanStatus(x) == "completed" })
+	}
+	if racePassWaiting.Load() {
+		t.Error("it had its turn")
 	}
 }
 

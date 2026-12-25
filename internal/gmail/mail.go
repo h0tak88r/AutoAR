@@ -92,21 +92,55 @@ func (m message) sentTo(address string) bool {
 			return true
 		}
 	}
-	return false
+	_, to, _ := m.relayed()
+	return to != "" && strings.EqualFold(to, address)
+}
+
+// Intigriti forwards the mails to a researcher's address with a sender and a recipient of
+// its own. Where a mail came from and went to is left in the subject alone.
+const (
+	relayHost = "@intigriti.me"
+	relay     = "forward-bot" + relayHost
+)
+
+var relayed = regexp.MustCompile(`^\[Forwarded on behalf of <?([^<>\s]*)>? to <?[^<>\s]*>? \(([^()\s]*)\)\] ?`)
+
+// relayed takes the subject of a mail from Intigriti's relay apart. to is "" for any other.
+func (m message) relayed() (from, to, subject string) {
+	senders := m.Payload.header("From") // as it was sent: a name can be written to look like an address
+	if len(senders) != 1 {
+		return "", "", ""
+	}
+	sender, err := netmail.ParseAddress(senders[0])
+	if err != nil || !strings.EqualFold(sender.Address, relay) {
+		return "", "", ""
+	}
+	subject = m.words("Subject")
+	p := relayed.FindStringSubmatch(subject)
+	if p == nil {
+		return "", "", ""
+	}
+	return p[1], p[2], subject[len(p[0]):]
+}
+
+// words is a header in one line of plain text.
+func (m message) words(name string) string {
+	for _, v := range m.Payload.header(name) {
+		if words, err := (&mime.WordDecoder{CharsetReader: charset.NewReaderLabel}).DecodeHeader(v); err == nil {
+			v = words
+		}
+		return strings.Join(strings.Fields(lines(v)), " ")
+	}
+	return ""
 }
 
 func (m message) mail() Mail {
 	out := Mail{Time: m.at().UTC().Format(time.RFC3339), Links: []Link{}}
-	first := func(name string) string {
-		for _, v := range m.Payload.header(name) {
-			if words, err := (&mime.WordDecoder{CharsetReader: charset.NewReaderLabel}).DecodeHeader(v); err == nil {
-				v = words
-			}
-			return cut(strings.Join(strings.Fields(lines(v)), " "), lineMax)
-		}
-		return ""
+	from, to, subject := m.relayed()
+	if to == "" {
+		from, subject = m.words("From"), m.words("Subject")
 	}
-	out.From, out.Subject = first("From"), first("Subject")
+	out.From, out.Subject = cut(from, lineMax), cut(subject, lineMax)
 	var plain, shown strings.Builder
 	var links []Link
 	m.Payload.texts(0, func(p part) {

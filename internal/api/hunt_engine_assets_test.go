@@ -697,7 +697,6 @@ func TestDeletingAHuntKeepsItsHosts(t *testing.T) {
 func TestHuntBridgeExchangesHosts(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	huntSaveScanConnector(t)
 	must(t, db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 1, Platform: "h1", Handle: "acme", Targets: []string{"*.acme.example"}}))
 	e.tasks = []map[string]any{{"id": "1", "status": "running"}}
 	var b huntBridge

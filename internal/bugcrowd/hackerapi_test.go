@@ -210,6 +210,41 @@ func TestEngagementScope(t *testing.T) {
 	}
 }
 
+func TestEngagementBrief(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/engagements/id-1/brief":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"engagement_id": "id-1", "version_id": "v-1", "name": "Acme", "description": " Test our shop. ",
+				"targets_overview": "The shop only.", "additional_information": nil, "safe_harbor_status": "full",
+				"disclosure": map[string]any{"coordinated_disclosure": false}, "resources": []any{},
+			})
+		case "/v1/engagements/id-2/brief":
+			writeAPIError(w, 404, "brief_not_published")
+		case "/v1/engagements/id-4/brief":
+			_ = json.NewEncoder(w).Encode(map[string]any{"engagement_id": "id-4", "safe_harbor_status": "full"})
+		default:
+			writeAPIError(w, 404, "not_found")
+		}
+	}))
+	defer srv.Close()
+	withAPIBases(t, srv.URL)
+	tok := fakeAPIToken("briefs")
+
+	want := "Test our shop.\n\n## Targets\n\nThe shop only.\n\nSafe harbor: full\n\nCoordinated disclosure: no"
+	if got, err := EngagementBrief(tok, "id-1"); err != nil || got != want {
+		t.Fatalf("brief = %q, %v; want %q", got, err, want)
+	}
+	for _, id := range []string{"id-2", "id-4"} { // not published; no text in it
+		if got, err := EngagementBrief(tok, id); err != nil || got != "" {
+			t.Fatalf("%s = %q, %v", id, got, err)
+		}
+	}
+	if _, err := EngagementBrief(tok, "id-3"); err == nil {
+		t.Fatal("a missing engagement returned no error")
+	}
+}
+
 func TestListSubmissions(t *testing.T) {
 	tok := fakeAPIToken("subs")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

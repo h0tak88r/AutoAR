@@ -4,8 +4,9 @@ package api
 // fingerprinted as the affected product — instead of the whole live corpus.
 // They never take the fleet-wide sweep slot (a full sweep is ~2.6h over 622K
 // hosts and queued sweeps used to stack into a ~10h backlog), and at most
-// targetedPassSlots run at once. Used by the watcher's race pass, PoC-day,
-// and MCP run_scan nuclei with a hosts filter. Every pass runs sandboxed and
+// targetedPassSlots run at once. Used by the accepts-version-only pass and MCP
+// run_scan nuclei with a hosts filter, never for a CVE run nobody aimed at a
+// product (those go to every live host). Every pass runs sandboxed and
 // is tracked as a scan with target "race-pass" (Findings ingests those first).
 
 import (
@@ -46,7 +47,7 @@ type targetedPassSpec struct {
 // targetedPassResult is what a pass produced.
 type targetedPassResult struct {
 	ScanID  string
-	Matches []raceMatch
+	Matches int64 // hits
 	Ran     bool  // the scan record was created and the engine was invoked
 	Err     error // engine error (deadline included); matches may still exist
 }
@@ -125,17 +126,8 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 		if event == nil || event.TemplateID == "" {
 			return
 		}
-		matched := event.Matched
-		if matched == "" {
-			matched = event.URL
-		}
 		mu.Lock()
-		res.Matches = append(res.Matches, raceMatch{
-			TemplateID: event.TemplateID,
-			Matched:    matched,
-			Curl:       strings.TrimSpace(event.CURLCommand),
-			Severity:   event.Info.SeverityHolder.Severity.String(),
-		})
+		res.Matches++
 		mu.Unlock()
 	}
 
@@ -172,7 +164,7 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 		// the scan (the runner reads the stats right after fn returns).
 		defer func() {
 			mu.Lock()
-			n := int64(len(res.Matches))
+			n := res.Matches
 			mu.Unlock()
 			persistNucleiScanOutput(spec.ScanID, outPath, n)
 		}()

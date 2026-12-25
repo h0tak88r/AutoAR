@@ -38,7 +38,7 @@ var (
 	scanDeleteCur *scanDeleteJob
 	// Seams for tests.
 	scanDeleteFn     = performScanDelete
-	scanDeleteActive = ScanIsActiveInMemory
+	scanDeleteActive = scanNotOver
 )
 
 // scanDeleteSnapshot copies the current (or last) job; nil when none ran.

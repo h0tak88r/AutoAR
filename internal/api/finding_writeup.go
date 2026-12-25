@@ -421,7 +421,7 @@ func gatherWriteup(ctx context.Context, f *db.Finding, w *db.FindingWriteup) (wr
 
 	if f.Program != "" {
 		p.in.Program = strings.TrimSpace(f.Platform + " " + f.Program)
-		p.in.Policy = writeupPolicy(f.Platform, f.Program)
+		p.in.Policy = programPolicyOf(f.Platform, f.Program).Text
 	}
 	switch sc := triageScopeFor(f.Host); sc.Status {
 	case "in":
@@ -487,13 +487,6 @@ func writeupAccounts(f *db.Finding) ([]*db.TargetTestAccount, error) {
 		}
 	}
 	return out, nil
-}
-
-func writeupPolicy(platform, handle string) string {
-	if stored, ok, err := db.GetProgramPolicy(platform, handle); err == nil && ok && strings.TrimSpace(stored.Policy) != "" {
-		return stored.Policy
-	}
-	return liveProgramPolicy(platform, handle)
 }
 
 // ── Writing, one at a time ──────────────────────────────────────────────

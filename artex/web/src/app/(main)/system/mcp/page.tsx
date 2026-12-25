@@ -158,6 +158,8 @@ export default function MCPPage() {
         env: envToText(s.env),
         insecure: s.insecure ?? false,
         timeoutSeconds: s.timeout_seconds ? String(s.timeout_seconds) : "",
+        description: s.description ?? "",
+        ask: s.ask ?? false,
       },
     });
   }
@@ -207,9 +209,6 @@ export default function MCPPage() {
             args: [] as string[],
             env: parseEnv(form.env), // in remote mode env holds request headers
             insecure: form.insecure,
-            ...(Number.isFinite(Number(form.timeoutSeconds)) && Number(form.timeoutSeconds) > 0
-              ? { timeout_seconds: Number(form.timeoutSeconds) }
-              : {}),
           }
         : {
             transport: "stdio" as const,
@@ -222,8 +221,9 @@ export default function MCPPage() {
       ...(editing ? { id: editing.id } : {}),
       name: form.name.trim(),
       enabled: current ? current.enabled : true,
-      description: current?.description, // AutoAR sets it, and the limit of a command
-      timeout_seconds: current?.timeout_seconds,
+      description: form.description.trim(),
+      ask: form.ask,
+      ...(Number(form.timeoutSeconds) > 0 ? { timeout_seconds: Number(form.timeoutSeconds) } : {}),
       ...base,
     });
   }
@@ -358,15 +358,6 @@ export default function MCPPage() {
               />
               {t("Skip TLS certificate verification (self-signed certs)")}
             </div>
-            <Label htmlFor="m-timeout">{t("Request timeout (seconds, default 120)")}</Label>
-            <Input
-              id="m-timeout"
-              type="number"
-              min={5}
-              placeholder="120"
-              value={form.timeoutSeconds}
-              onChange={(e) => setF({ timeoutSeconds: e.target.value })}
-            />
           </div>
         )}
         <div className="grid gap-2">
@@ -382,6 +373,35 @@ export default function MCPPage() {
             value={form.env}
             onChange={(e) => setF({ env: e.target.value })}
           />
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="m-timeout">{t("Request timeout (seconds, default 120)")}</Label>
+          <Input
+            id="m-timeout"
+            type="number"
+            min={5}
+            placeholder="120"
+            value={form.timeoutSeconds}
+            onChange={(e) => setF({ timeoutSeconds: e.target.value })}
+          />
+        </div>
+        <div className="grid gap-2">
+          <Label htmlFor="m-about">{t("What it is for (the agents read it)")}</Label>
+          <Input id="m-about" value={form.description} onChange={(e) => setF({ description: e.target.value })} />
+        </div>
+        <div className="flex items-start gap-2 text-sm">
+          <Checkbox
+            id="m-ask"
+            className="mt-0.5"
+            checked={form.ask}
+            onCheckedChange={(v) => setF({ ask: v === true })}
+          />
+          <Label htmlFor="m-ask" className="block font-normal leading-snug">
+            {t("Ask an admin before every call")}
+            <span className="block text-muted-foreground text-xs">
+              {t("For phone numbers, mailboxes, sign-ups and payments. Needs AUTOAR_HUNT_ALLOW_SENSITIVE=1.")}
+            </span>
+          </Label>
         </div>
       </div>
     );
@@ -473,6 +493,7 @@ export default function MCPPage() {
                 <Badge variant="outline" className="uppercase" lang="en">
                   {s.transport}
                 </Badge>
+                {s.ask && <Badge variant="outline">{t("Asks first")}</Badge>}
                 {s.last_connect_ok === false ? (
                   <Badge
                     variant="destructive"

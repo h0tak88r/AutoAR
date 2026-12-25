@@ -11,6 +11,8 @@ export type FormState = {
   env: string;
   insecure: boolean;
   timeoutSeconds: string;
+  description: string;
+  ask: boolean;
 };
 export const emptyForm: FormState = {
   name: "",
@@ -21,6 +23,8 @@ export const emptyForm: FormState = {
   env: "",
   insecure: false,
   timeoutSeconds: "",
+  description: "",
+  ask: false,
 };
 
 export type MCPEditorTab = "config" | "tools";

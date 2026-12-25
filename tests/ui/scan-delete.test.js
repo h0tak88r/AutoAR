@@ -32,6 +32,7 @@ function load(opts = {}) {
     apiPost: async (p, b) => {
       calls.post.push([p, b]);
       if (opts.postError) throw opts.postError;
+      if (opts.post && opts.post[p]) return opts.post[p];
       return { ok: true, started: true, job: { kind: p.endsWith('clear-all') ? 'clear_all' : 'bulk_delete', total: 800, done: 0, running: true } };
     },
     apiFetch: async (p) => {
@@ -114,4 +115,14 @@ test('reopening the page picks up a delete that is still running', async () => {
   assert.equal(progress.textContent, 'Deleting scans… 4 / 10');
   await page.resumeDeleteWatch(); // later renders only repaint
   assert.equal(calls.fetch.length, 1, 'one status request per page load');
+});
+
+test('Pause says whether the scan stopped at once or after its batch', async () => {
+  for (const [message, toast] of [['paused', ['success', 'Scan paused', '']], ['pausing: it stops when the batch is done', ['success', 'Pausing', 'It stops after the batch it is running now. Resume goes on from there.']]]) {
+    const { page, calls } = load({ post: { '/api/scans/s%201/pause': { message } } });
+    await page.pauseScan('s 1');
+    assert.deepEqual([calls.post[0][0], calls.toasts.pop()], ['/api/scans/s%201/pause', toast]);
+    await page.resumePausedScan('s 1');
+    assert.deepEqual([calls.post[1][0], calls.toasts.pop()], ['/api/scans/s%201/resume', ['success', 'The scan goes on', '']]);
+  }
 });

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -1169,6 +1170,12 @@ func launchGlobalNuclei(template, name, actor string, targeted bool) (string, st
 	return scanID, "nuclei sweep launched", nil
 }
 
+// Seams for tests: the hosts of one batch, and what runs a batch.
+var (
+	sweepBatchHosts = 25000
+	runSweepBatch   = nuclei.RunGlobalTemplate
+)
+
 // runGlobalNucleiScan runs one nuclei template (path/ID or raw YAML) against
 // every live host stored in the DB, streaming hits to the webhooks. Shared by
 // the "Run Nuclei Template" endpoint and the nuclei-templates watcher (which
@@ -1179,13 +1186,13 @@ func runGlobalNucleiScan(scanID, template string) error {
 
 // runGlobalNucleiScanOpts is runGlobalNucleiScan with automation options (the
 // template watcher runs the mass-FP tally at the end).
-func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error {
+func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ended error) {
 	targeted := len(opts.Hosts) > 0
 	// One fleet-wide sweep at a time, whoever launched it (manual run, watcher
 	// auto-run, rescan of either): overlapping full sweeps are what OOM-killed
 	// the box. A second sweep queues here (cancellable) instead of stacking.
-	// A fingerprint-targeted run is small and runs alongside the full sweep
-	// (like a race pass), so it skips the lock.
+	// A fingerprint-targeted run is small and runs alongside the full sweep,
+	// so it skips the lock.
 	release := func() {}
 	if !targeted {
 		free, err := acquireGlobalSweepFor(scanID, opts.Priority)
@@ -1195,18 +1202,26 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 		release = free
 	}
 	defer func() { release() }()
+	if opts.OnTurn != nil {
+		opts.OnTurn()
+	}
 
 	stdLog(scanID, "[INFO] Starting %s Nuclei scan...", map[bool]string{true: "fingerprint-targeted", false: "global"}[targeted])
 
-	// A sweep cut off by a restart (a deploy) continues after its last
-	// finished batch; see sweepCheckpoint. Ending any other way — done,
-	// failed, cancelled — drops the checkpoint. Targeted runs are small and
-	// not checkpoint-resumed, so they never load one.
+	// A sweep cut off by a restart (a deploy) or paused (scan_pause.go)
+	// continues after its last finished batch; see sweepCheckpoint. Ending any
+	// other way — done, failed, cancelled — drops the checkpoint. Targeted
+	// runs are small and not checkpoint-resumed, so they never load one.
+	paused := func() bool { return errors.Is(ended, ErrScanPaused) }
 	var ck sweepCheckpoint
 	var resumed bool
 	if !targeted {
 		ck, resumed = loadSweepCheckpoint(scanID)
-		defer clearSweepCheckpoint(scanID)
+		defer func() {
+			if !paused() {
+				clearSweepCheckpoint(scanID)
+			}
+		}()
 	}
 
 	// 1. Dump all subdomains to temp files in bounded batches. nuclei' internal
@@ -1215,7 +1230,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	// deaths at 27m, 3h32m and 47m). Sequential 25K-host batches cap peak
 	// memory: each engine closes between batches and GC reclaims before the
 	// next one starts.
-	const batchMax = 25000
+	batchMax := sweepBatchHosts
 	var hb *hostBatches
 	var err error
 	if targeted {
@@ -1247,12 +1262,16 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	case targeted:
 		stdLog(scanID, "[INFO] Fingerprint-targeted: %d matching live host(s) in %d batch(es) of ≤%d (httpx skipped)", totalSubs, len(batchFiles), batchMax)
 	case resumed:
-		stdLog(scanID, "[INFO] Resuming after a restart: %d of %d host(s) were scanned before it; %d left in %d batch(es) of ≤%d", ck.Scanned, ck.Total, totalSubs, len(batchFiles), batchMax)
+		stdLog(scanID, "[INFO] Going on where it stopped: %d of %d host(s) are done; %d left in %d batch(es) of ≤%d", ck.Scanned, ck.Total, totalSubs, len(batchFiles), batchMax)
 	default:
 		stdLog(scanID, "[INFO] Loaded %d live host(s) from the database into %d batch(es) of ≤%d (httpx skipped)", totalSubs, len(batchFiles), batchMax)
 	}
 	if opts.OnFinish != nil {
-		defer opts.OnFinish(corpus)
+		defer func() {
+			if !paused() {
+				opts.OnFinish(corpus)
+			}
+		}()
 	}
 
 	var templatePath string
@@ -1282,7 +1301,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	defer cleanupTemplate()
 
 	if resumed {
-		utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Resumed** after a restart\nTemplate: %s\nTargets left: %d of %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, corpus, scanID))
+		utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Resumed**\nTemplate: %s\nTargets left: %d of %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, corpus, scanID))
 	} else {
 		utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Started**\nTemplate: %s\nTargets: %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, scanID))
 	}
@@ -1470,11 +1489,30 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	indexedForImport := false
 	var lastIncImport time.Time
 	const incImportEvery = 2 * time.Minute
+	importHits := func(when string) {
+		if !indexedForImport {
+			if _, err := utils.IndexExistingResultFile(scanID, outPath); err == nil {
+				indexedForImport = true
+			}
+		}
+		if indexedForImport {
+			queueScanImport(scanImport{ScanID: scanID, Reason: "sweep-incremental"}, false)
+			lastIncImport = time.Now()
+			stdLog(scanID, "[INFO] Findings import queued %s (%d hit(s) so far)", when, matches.Load())
+		}
+	}
 	for i, batchFile := range toRun {
 		ctx := scanContext(scanID)
 		if err := ctx.Err(); err != nil {
 			// Cancelled mid-sweep — partials were already persisted above.
 			return fmt.Errorf("scan cancelled after batch %d/%d: %w", i, len(batchFiles), err)
+		}
+		if !targeted && takeScanPause(scanID) {
+			stdLog(scanID, "[INFO] Paused: %d of %d host(s) are done, and Resume goes on from there", scanned, corpus)
+			if incrementalImport && matches.Load() > 0 {
+				importHits("for the pause")
+			}
+			return ErrScanPaused
 		}
 		if !targeted && !opts.Priority {
 			var err error
@@ -1483,7 +1521,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 			}
 		}
 		stdLog(scanID, "[INFO] Running batch %d/%d (%s) [threads=%d]", i+1, len(batchFiles), filepath.Base(batchFile), nucleiHostThreads)
-		if err := nuclei.RunGlobalTemplate(ctx, batchFile, templatePath, outPath, nucleiHostThreads, onResult); err != nil {
+		if err := runSweepBatch(ctx, batchFile, templatePath, outPath, nucleiHostThreads, onResult); err != nil {
 			// Partial results were already persisted by the deferred indexer above;
 			// surface them so the operator knows the run ended early WITH findings.
 			if matches.Load() > 0 {
@@ -1501,16 +1539,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 		// Land hits in Findings as the sweep runs (throttled so a burst of tiny
 		// batches can't hammer the single import worker).
 		if incrementalImport && matches.Load() > 0 && time.Since(lastIncImport) >= incImportEvery {
-			if !indexedForImport {
-				if _, err := utils.IndexExistingResultFile(scanID, outPath); err == nil {
-					indexedForImport = true
-				}
-			}
-			if indexedForImport {
-				queueScanImport(scanImport{ScanID: scanID, Reason: "sweep-incremental"}, false)
-				lastIncImport = time.Now()
-				stdLog(scanID, "[INFO] Incremental Findings import queued after batch %d/%d (%d hit(s) so far)", i+1, len(batchFiles), matches.Load())
-			}
+			importHits(fmt.Sprintf("after batch %d/%d", i+1, len(batchFiles)))
 		}
 	}
 
@@ -1654,7 +1683,7 @@ func apiListScans(c *gin.Context) {
 		return
 	}
 
-	active = mergeActiveScansFromMemory(active)
+	active = withPauseState(mergeActiveScansFromMemory(active))
 
 	// Owner-directed visibility: everyone sees every scan, system-initiated
 	// ones included, except that non-admins never see an admin's private
@@ -1751,7 +1780,7 @@ func apiDeleteScan(c *gin.Context) {
 		return
 	}
 
-	if ScanIsActiveInMemory(id) {
+	if scanNotOver(id) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scan is still active; stop it first"})
 		return
 	}
@@ -1839,32 +1868,34 @@ func apiCancelScan(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "cancel requested"})
 }
 
-// POST /api/scans/:id/pause — SIGSTOP on API scan child (Unix only)
+// POST /api/scans/:id/pause — see scan_pause.go
 func apiPauseScan(c *gin.Context) {
 	id := c.Param("id")
 	if id == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scan id required"})
 		return
 	}
-	if err := PauseScanByID(id); err != nil {
+	msg, err := PauseScanByID(id)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "paused"})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "message": msg})
 }
 
-// POST /api/scans/:id/resume — SIGCONT after pause (Unix only)
+// POST /api/scans/:id/resume — let a paused scan go on, or take a pause back
 func apiResumeScan(c *gin.Context) {
 	id := c.Param("id")
 	if id == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scan id required"})
 		return
 	}
-	if err := ResumeScanByID(id); err != nil {
+	msg, err := ResumeScanByID(id, currentUsername(c))
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "resumed"})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "message": msg})
 }
 
 // POST /api/scans/:id/rescan — re-run a completed/failed scan with the same command.

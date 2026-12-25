@@ -75,23 +75,29 @@ func mcpListScans(role string, args map[string]any) map[string]any {
 		}
 		rows = kept
 	}
-	rows = mcpScanRows(role, rows)
+	rows = withPauseState(mcpScanRows(role, rows))
 
-	running, queued := 0, 0
+	running, queued, paused := 0, 0, 0
 	for _, r := range rows {
 		switch strings.ToLower(r.Status) {
 		case db.ScanStatusQueued:
 			queued++
 		case "running", "starting":
 			running++
+		case scanStatusPaused:
+			paused++
 		}
 	}
 	total := len(rows)
 	if len(rows) > limit {
 		rows = rows[:limit]
 	}
-	head := fmt.Sprintf("%d scan(s) shown of %d — %d running, %d queued (%d scan slots; a queued scan starts on its own when a slot frees):",
-		len(rows), total, running, queued, scanSlots.Limit())
+	waiting := ""
+	if paused > 0 {
+		waiting = fmt.Sprintf(", %d paused (scan_control resume goes on)", paused)
+	}
+	head := fmt.Sprintf("%d scan(s) shown of %d — %d running, %d queued%s (%d scan slots; a queued scan starts on its own when a slot frees):",
+		len(rows), total, running, queued, waiting, scanSlots.Limit())
 	return mcpText(head + "\n" + mcpJSON(rows))
 }
 

@@ -19,7 +19,7 @@ window.AppConfigState = {
  scanTarget: '',
  pollTimer: null,
  scanDetailId: null,
- scanDetailUI: { filesPage: 1, filesPerPage: 200, previewPage: 1, previewPerPage: 100, selectedFileName: null },
+ scanDetailUI: { filesPage: 1, filesPerPage: 200 },
  scanListUI: { search: '', statusFilter: 'all', typeFilter: 'all', dateFilter: 'all' },
  scanLaunchUI: { scanType: 'recon', targetMode: 'domain', target: '', targetList: '' },
  _sbClient: null,
