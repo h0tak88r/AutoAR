@@ -85,24 +85,27 @@ func (f huntFinding) dismissed() bool {
 
 // The engine's check starts its note with huntDecoyNote (artex/db/autoar_decoys.go) when all the
 // proof looks like bait, such as a fake /.env. It confirms the finding all the same when something
-// speaks for the proof. The page shows these reasons over the report until a person set the status.
+// speaks for the proof. The label then says db.HuntDecoyPending or db.HuntDecoyConfirmed.
 const (
 	huntDecoyNote      = "The proof is suspected to be a decoy: "
-	huntDecoyReason    = "Not confirmed in the hunt: the proof looks like a decoy. Check it by hand, then set the status."
-	huntDecoyConfirmed = "Confirmed in the hunt, but the proof may be a decoy. Check it by hand before you report it."
+	huntDecoyTakenBack = "The hunt took this finding back: the proof looks like a decoy. Check it by hand."
 	huntDecoyAgain     = "The proof of that hunt looks like a decoy. Check the finding by hand before you report it."
 )
 
 // doubted: the engine suspects the proof, and nobody decided there.
 func (f huntFinding) doubted() bool {
-	return !f.dismissed() && f.Status != "confirmed" && strings.HasPrefix(f.VerifyNote, huntDecoyNote)
+	return !f.dismissed() && huntBugStatus[f.Status] != "confirmed" && strings.HasPrefix(f.VerifyNote, huntDecoyNote)
 }
 
 func (f huntFinding) decoy() bool { return f.doubted() && !f.confirmed() }
 
-// huntOnDecoy reports whether that is the last word on a copied finding.
-func huntOnDecoy(f *db.Finding) bool {
-	return f.BugStatus == "pending" && f.AI != nil && f.AI.Provider == huntReviewProvider && f.AI.Reason == huntDecoyReason
+// huntDoubt is which of the two the label of a copied finding says, "" for none. A person's word
+// ends it: AutoAR then reads no reason (findingReasonExpr in internal/db).
+func huntDoubt(f *db.Finding) string {
+	if f.AI != nil && (f.AI.Reason == db.HuntDecoyPending || f.AI.Reason == db.HuntDecoyConfirmed) {
+		return f.AI.Reason
+	}
+	return ""
 }
 
 // bugStatus is the status the copy of an untouched finding has in AutoAR.
@@ -448,9 +451,17 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 			}
 		} else if err == nil && !cur.BugStatusSet && huntHumanVerdict(cur) == "" {
 			labelHuntFinding(f, cur, hide) // the texts are a person's now, but nobody judged the bug
+			if cur, err = db.GetFinding(m.FindingID); err != nil {
+				return err
+			}
 		}
-		if err == nil && f.confirmed() && !m.Notified && !huntClosedByPerson(cur) {
+		switch {
+		case err != nil:
+		case f.confirmed() && !m.Notified && !huntClosedByPerson(cur):
 			m.Notified = true
+			notify = cur
+		case f.decoy() && m.Notified && !m.TakenBack && huntDoubt(cur) == db.HuntDecoyPending:
+			m.TakenBack = true
 			notify = cur
 		}
 	}
@@ -550,7 +561,7 @@ func huntEntryRank(f *db.Finding) int {
 		if f.Status == "rejected" || f.Status == "discovered" {
 			return huntRankClosed
 		}
-	case f.Status == "discovered" && (f.AI == nil || !f.AI.Reportable):
+	case f.Status == "discovered" && (f.AI == nil || f.AI.Verdict != "likely"):
 		return huntRankOpen
 	}
 	return huntRankProven
@@ -608,11 +619,11 @@ func labelHuntFinding(f huntFinding, rec *db.Finding, hide *strings.Replacer) {
 		t.Verdict, t.Reason = "false_positive", clipRunes(redactHuntText(f.closedReason()), 700)
 	case f.confirmed(), f.Status == "resolved":
 		t.Verdict, t.Reportable, t.Confidence, t.Reason = "likely", true, 80, "Confirmed in the hunt."
-		if f.doubted() {
-			t.Reason = huntDecoyConfirmed
+		if f.doubted() { // a person decides whether it is worth a report
+			t.Reportable, t.Reason = false, db.HuntDecoyConfirmed
 		}
 	case f.decoy():
-		t.Verdict, t.Reason = "needs_manual_review", huntDecoyReason
+		t.Verdict, t.Reason = "needs_manual_review", db.HuntDecoyPending
 	case old == nil:
 		return
 	default:
@@ -647,16 +658,23 @@ func huntFindingLink(f huntFinding) string {
 	return huntPagePrefix + "/function/findings/detail/?id=" + strconv.FormatInt(f.id(), 10)
 }
 
-// notifyHuntFinding tells the team about a confirmed finding, in the app and on
-// the channel of the hunts. Tests replace the channel.
+// notifyHuntFinding tells the team that a hunt confirmed a finding, or took it back, in
+// the app and on the channel of the hunts. Tests replace the channel.
 func notifyHuntFinding(f *db.Finding) {
 	sev := firstNonEmptyStr(f.Severity, "unrated")
+	title, says, level := "AutoAR Hunt confirmed a "+sev+" finding", "Confirmed by a hunt.", sev
+	switch doubt := huntDoubt(f); doubt { // as the title in the app, which shows only the start of a text
+	case db.HuntDecoyConfirmed:
+		title, says = doubt, doubt
+	case db.HuntDecoyPending:
+		title, says, level = huntDecoyTakenBack, huntDecoyTakenBack, "warn"
+	}
 	link := fmt.Sprintf("/findings?id=%d", f.ID)
-	if err := db.CreateNotification(db.Notification{Kind: "finding", Title: "AutoAR Hunt confirmed a " + sev + " finding",
+	if err := db.CreateNotification(db.Notification{Kind: "finding", Title: title,
 		Body: clipRunes(f.Title, 200) + " on " + firstNonEmptyStr(f.Host, "an unknown host"), Link: link}); err != nil {
 		log.Printf("[hunt-engine] finding %d: notification failed: %v", f.ID, err)
 	}
-	huntNotifyChannel(utils.DiscordCard{Title: utils.DiscordEscapeTrunc(f.Title, 200), URL: link, Level: sev, Text: "Confirmed by a hunt.",
+	huntNotifyChannel(utils.DiscordCard{Title: utils.DiscordEscapeTrunc(f.Title, 200), URL: link, Level: level, Text: says,
 		Fields: []utils.DiscordField{{Name: "Severity", Value: sev}, {Name: "Host", Value: utils.DiscordEscapeTrunc(firstNonEmptyStr(f.Host, "unknown"), 200)}}})
 }
 

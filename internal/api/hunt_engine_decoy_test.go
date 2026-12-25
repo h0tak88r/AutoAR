@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func TestHuntFindingOnADecoy(t *testing.T) {
 		at[strings.TrimPrefix(f.MatchedAt, "https://app.acme.example")] = f
 	}
 	f := at["/.env"]
-	if f == nil || f.BugStatus != "pending" || f.HuntCheck != "not_verified" || f.AI == nil || f.AI.Reason != huntDecoyReason ||
+	if f == nil || f.BugStatus != "pending" || f.HuntCheck != "not_verified" || f.AI == nil || f.AI.Reason != db.HuntDecoyPending ||
 		!strings.Contains(f.Notes, "Check: not proven yet. "+huntDecoyNote+"suspected_decoy_trap") {
 		t.Fatalf("on bait: %+v, label %+v", f, f.AI)
 	}
@@ -78,11 +79,12 @@ func TestHuntFindingTurnsOutToBeOnADecoy(t *testing.T) {
 	}
 	submitted := "submitted"
 	must(t, db.SetFindingState(id["b"], nil, &submitted))
+	told := 2
 	want := func(p, status, reason string) {
 		t.Helper()
 		got, err := db.GetFinding(id[p])
 		must(t, err)
-		if got.BugStatus != status || got.AI == nil || reason != "" && got.AI.Reason != reason || len(*sent) != 2 {
+		if got.BugStatus != status || got.AI == nil || reason != "" && got.AI.Reason != reason || len(*sent) != told {
 			t.Fatalf("%s: %s, label %+v, %d sent", p, got.BugStatus, got.AI, len(*sent))
 		}
 	}
@@ -92,8 +94,16 @@ func TestHuntFindingTurnsOutToBeOnADecoy(t *testing.T) {
 	huntDecoy(reported)
 	huntSync(t)
 	huntSync(t)
-	want("a", "pending", huntDecoyReason)
+	told = 3 // that the hunt took the first one back
+	want("a", "pending", db.HuntDecoyPending)
 	want("b", "confirmed", "") // a person reported it
+	link := fmt.Sprintf("/findings?id=%d", id["a"])
+	if last := (*sent)[2]; !strings.Contains(last, huntDecoyTakenBack) || !strings.HasSuffix(last, link) {
+		t.Fatalf("the channel reads %q", last)
+	}
+	if n, _, _ := db.ListNotifications(50); len(n) != 3 || n[0].Title != huntDecoyTakenBack || n[0].Link != link {
+		t.Fatalf("the app says %+v", n)
+	}
 	if f["status"] != "pending" {
 		t.Fatalf("the hunt was told %v", f["status"])
 	}
@@ -104,6 +114,9 @@ func TestHuntFindingTurnsOutToBeOnADecoy(t *testing.T) {
 	f["verification_status"], f["verification_note"] = "unverified", "POE L2 below L3"
 	huntSync(t)
 	want("a", "pending", "Not confirmed in the hunt.")
+	huntDecoy(f)
+	huntSync(t)
+	want("a", "pending", db.HuntDecoyPending) // it was said once
 }
 
 // What a person did to a finding before its proof turned out to be a decoy: a line in the notes
@@ -111,7 +124,7 @@ func TestHuntFindingTurnsOutToBeOnADecoy(t *testing.T) {
 func TestPersonsWordOnADecoy(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	huntCatchNotifications(t)
+	sent := huntCatchNotifications(t)
 	now := time.Now().UTC().Format(time.RFC3339)
 	noted, confirmed := huntTestFinding(1, "ts", now, "assets", huntAt("a")), huntTestFinding(2, "ts", now, "assets", huntAt("b"))
 	huntVerify(noted)
@@ -138,10 +151,13 @@ func TestPersonsWordOnADecoy(t *testing.T) {
 	huntDecoy(noted)
 	huntDecoy(confirmed)
 	huntSync(t)
-	if f := get("a", "pending"); f.Notes != notes || f.AI.Reason != huntDecoyReason {
+	if f := get("a", "pending"); f.Notes != notes || f.AI.Reason != db.HuntDecoyPending {
 		t.Fatalf("notes %q, label %+v", f.Notes, f.AI)
 	}
 	get("b", "confirmed")
+	if len(*sent) != 3 || !strings.HasSuffix((*sent)[2], fmt.Sprintf("/findings?id=%d", id["a"])) {
+		t.Fatalf("taken back only where nobody decided: %q", *sent)
+	}
 }
 
 // Something speaks for the proof: the finding is confirmed, and says that a look at it is needed.
@@ -149,20 +165,74 @@ func TestHuntFindingWithADoubt(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
 	sent := huntCatchNotifications(t)
-	f := huntTestFinding(1, "ts", time.Now().UTC().Format(time.RFC3339), "assets", huntAt("a"))
-	huntDecoy(f)
-	f["verification_status"] = "verified"
+	now := time.Now().UTC().Format(time.RFC3339)
+	f, again := huntTestFinding(1, "ts", now, "task_id", "11", "assets", huntAt("a")), huntTestFinding(2, "ts", now, "task_id", "12", "assets", huntAt("a"))
+	for _, f := range []map[string]any{f, again} {
+		huntDecoy(f)
+		f["verification_status"] = "verified"
+	}
 	e.findings = []map[string]any{f}
 	huntSync(t)
 	got := huntAllFindings(t)[0]
-	if got.BugStatus != "confirmed" || got.AI == nil || got.AI.Reason != huntDecoyConfirmed || got.HuntCheck != "verified" || len(*sent) != 1 ||
+	if got.BugStatus != "confirmed" || got.AI == nil || got.AI.Reason != db.HuntDecoyConfirmed || got.AI.Reportable || got.HuntCheck != "verified" ||
 		!strings.Contains(got.Notes, "Check: proven. "+huntDecoyNote) {
-		t.Fatalf("%+v, label %+v, %d sent", got, got.AI, len(*sent))
+		t.Fatalf("%+v, label %+v", got, got.AI)
 	}
-	f["status"] = "confirmed" // a person looked at it in the hunt
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], db.HuntDecoyConfirmed) || strings.Contains((*sent)[0], "Confirmed by a hunt.") {
+		t.Fatalf("the channel reads %q", *sent)
+	}
+	if n, _, _ := db.ListNotifications(50); len(n) != 1 || n[0].Title != db.HuntDecoyConfirmed || !strings.HasPrefix(n[0].Body, got.Title) {
+		t.Fatalf("the app says %+v", n)
+	}
+	// The next hunt, its agents and whoever asks over MCP read it, until a person decides.
+	reads := func(status, known string, doubt bool) {
+		t.Helper()
+		f, err := db.GetFinding(got.ID)
+		must(t, err)
+		if s := huntRecordStatus(f); s != status {
+			t.Errorf("an agent reads %q, want %q", s, status)
+		}
+		lines, _, err := huntTestProgram(t, "h1", "acme").knownFindings([]string{"h1", ""})
+		must(t, err)
+		if len(lines) != 1 || !strings.HasSuffix(lines[0], known) {
+			t.Errorf("the next hunt reads %q, want %q", lines, known)
+		}
+		for _, tool := range []string{"get_finding", "list_findings"} {
+			if text := mcpOK(t, mcpCallTool(tool, map[string]any{"id": float64(got.ID)})); strings.Contains(text, db.HuntDecoyConfirmed) != doubt {
+				t.Errorf("%s answers %s", tool, text)
+			}
+		}
+	}
+	reads("confirmed (the proof may be a decoy)", "[medium, not submitted yet, the proof may be a decoy]", true)
+	e.findings = append(e.findings, again)
 	huntSync(t)
-	if got = huntAllFindings(t)[0]; got.AI.Reason != "Confirmed in the hunt." {
-		t.Fatalf("label %+v", got.AI)
+	if n := huntFindingCount(t); n != 1 {
+		t.Fatalf("%d findings after another hunt had the same doubt", n)
+	}
+	word := "confirmed"
+	must(t, db.UpdateFindingFields(got.ID, db.FindingEdit{BugStatus: &word}))
+	reads("confirmed", "[medium, not submitted yet]", false)
+}
+
+// A person looked at it on the hunt's own page.
+func TestPersonsWordInTheHuntEndsTheDoubt(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntCatchNotifications(t)
+	f := huntTestFinding(1)
+	huntDecoy(f)
+	e.findings = []map[string]any{f}
+	for _, status := range []string{"confirmed", "resolved"} {
+		f["status"] = "pending"
+		huntSync(t)
+		if got := huntAllFindings(t)[0]; got.AI.Reason != db.HuntDecoyPending {
+			t.Fatalf("label %+v", got.AI)
+		}
+		f["status"] = status
+		huntSync(t)
+		if got := huntAllFindings(t)[0]; got.BugStatus != "confirmed" || got.AI.Reason != "Confirmed in the hunt." || !got.AI.Reportable {
+			t.Fatalf("%s: %s, label %+v", status, got.BugStatus, got.AI)
+		}
 	}
 }
 

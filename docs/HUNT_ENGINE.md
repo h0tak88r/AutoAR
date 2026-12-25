@@ -224,8 +224,10 @@ What comes back, within a minute:
 - **Honeypots.** A hunt compares each answer with the normal pages of the same host, to spot bait such as a fake `/.env` or a host
   where an AI makes up the answers. A finding on such a proof says so above its report and under **Check** in its notes. When nothing
   speaks for the proof, or the same request got another kind of answer each time, it stays **Pending** and sends no notification.
-  Otherwise it is **Confirmed**, and you check it by hand before you report it. The hunt looks again as it learns more, and drops the
-  doubt when the answer proves to be real. Where an AI seems to answer, only you can drop it.
+  When it was announced as confirmed before, one message says that the hunt took it back. Otherwise it is **Confirmed**, and the
+  notification, the MCP tools and what the next hunts read say that the proof may be a decoy. It is not **Ready to submit** before you
+  have checked it by hand. The hunt looks again as it learns more, and drops the doubt when the answer proves to be real. Where an AI
+  seems to answer, only you can drop it. The status you set, here or in the hunt, ends the doubt everywhere but in the notes.
 - **Reports.** AutoAR writes its own [report to submit](REPORTS.md) from the hunt's report and the requests linked to the finding: a draft at once, the full
   one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it.
 - **Coverage.** What the workers recorded as tested, with their evidence.
@@ -259,7 +261,8 @@ column on the other side and never the second column.
 | **Fixed** | Fixed |
 
 **Report** has the same words on both sides: Not submitted, Submitted, Accepted, Rejected, Duplicate. AutoAR has one more, **Ready to submit**,
-for a confirmed bug whose [report is checked and complete](REPORTS.md). The hunt shows it as Not submitted, and nobody sets it by hand.
+for a confirmed bug whose [report is checked and complete](REPORTS.md) and whose proof is not in doubt. The hunt shows it as Not
+submitted, and nobody sets it by hand.
 
 The MCP tools and older entries say it in other words. They are read like this:
 

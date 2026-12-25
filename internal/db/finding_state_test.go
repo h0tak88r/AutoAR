@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -268,6 +269,65 @@ func TestPersonRepeatsTheWordOfAReview(t *testing.T) {
 		review(c.later)
 		if got, err := GetFinding(f.ID); err != nil || got.BugStatus != c.want {
 			t.Fatalf("%+v: %s, %v", c, got.BugStatus, err)
+		}
+	}
+}
+
+// The doubt of a hunt about its own proof ends with a person's word, whichever way it is said.
+// Until then its report is not ready to submit, however complete it is.
+func TestPersonEndsTheDoubtOfAHunt(t *testing.T) {
+	testDB(t)
+	c, _, err := findingDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	word := func(bug string) func(*Finding) error {
+		return func(f *Finding) error { return SetFindingState(f.ID, &bug, nil) }
+	}
+	verdict := func(v string) func(*Finding) error {
+		return func(f *Finding) error { return SetFindingVerdict(f, v) }
+	}
+	notes, link, submitted := "a line", "https://reports.example.com/7", "submitted"
+	for name, say := range map[string]struct {
+		do     func(*Finding) error
+		doubt  bool
+		report string
+	}{
+		"nobody":         {func(*Finding) error { return nil }, true, "none"},
+		"notes":          {func(f *Finding) error { return UpdateFindingFields(f.ID, FindingEdit{Notes: &notes}) }, true, "none"},
+		"confirmed":      {word("confirmed"), false, "ready"},
+		"false positive": {word("false_positive"), false, "none"},
+		"ignored":        {word("ignored"), false, "none"},
+		"validated":      {func(f *Finding) error { return UpdateFindingStatus(f.ID, "validated", "", "") }, false, "ready"},
+		"true positive":  {verdict("true_positive"), false, "ready"},
+		"not reviewed":   {verdict("not_reviewed"), false, "none"},
+		"report link":    {func(f *Finding) error { return UpdateFindingFields(f.ID, FindingEdit{ReportRef: &link}) }, false, "ready"},
+		"platform": {func(f *Finding) error {
+			_, err := SetFindingCollab(f.ID, FindingCollabPatch{PlatformStatus: &submitted}, "operator")
+			return err
+		}, false, "submitted"},
+	} {
+		for reason, sure := range map[string]bool{HuntDecoyConfirmed: true, HuntDecoyPending: false} {
+			f := &Finding{Title: name, Severity: "low", Module: "hunt", Evidence: "GET /.env", FKey: name + reason}
+			if err := CreateFinding(f); err != nil {
+				t.Fatal(err)
+			}
+			label := &TriageRecord{ID: f.FKey, Verdict: map[bool]string{true: "likely", false: "needs_manual_review"}[sure], Reason: reason, Provider: "autoar-hunt", Status: "done"}
+			if err := errors.Join(UpsertTriage(label), QueueFindingWriteup(f.ID, WriteupWrite, false),
+				c.exec(`UPDATE finding_writeups SET ready = 1 WHERE finding_id = ?`, f.ID)); err != nil {
+				t.Fatal(err)
+			}
+			f, err := GetFinding(f.ID)
+			if err == nil {
+				err = say.do(f)
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			got, err := GetFinding(f.ID)
+			if err != nil || (got.AI.Reason == reason) != say.doubt || !say.doubt && got.AI.Reason != "" || sure && got.ReportState != say.report {
+				t.Errorf("%s, confirmed %v: reason %q, report %s, %v", name, sure, got.AI.Reason, got.ReportState, err)
+			}
 		}
 	}
 }

@@ -179,6 +179,12 @@ func huntRecordSeverity(f *db.Finding) string {
 // huntRecordStatus says what a finding is worth to an agent: a lead, a bug, or one that a
 // person has looked at and put away.
 func huntRecordStatus(f *db.Finding) string {
+	switch huntDoubt(f) {
+	case db.HuntDecoyConfirmed:
+		return "confirmed (the proof may be a decoy)"
+	case db.HuntDecoyPending:
+		return "not confirmed (the proof looks like a decoy)"
+	}
 	verdict := huntHumanVerdict(f)
 	dismissed := "dismissed"
 	// Of a hunt's finding the hunt itself says "rejected", of a report the platform does.
@@ -195,9 +201,6 @@ func huntRecordStatus(f *db.Finding) string {
 	}
 	if huntRecordScanned(f) && (verdict == "" || verdict == "not_reviewed") {
 		return "unchecked (a scanner's hit nobody has looked at: a lead, no proof)"
-	}
-	if huntOnDecoy(f) {
-		return "not confirmed (the proof looks like a decoy)"
 	}
 	return "not confirmed yet"
 }

@@ -18,7 +18,7 @@ func TestHuntEngineFindingLinks(t *testing.T) {
 		}
 	}
 	// The same number from a replaced engine database is another finding.
-	other := HuntEngineFinding{EngineID: 7, EngineCreated: "2027-01-01T00:00:00Z", FindingID: 4, Linked: true, Notified: true}
+	other := HuntEngineFinding{EngineID: 7, EngineCreated: "2027-01-01T00:00:00Z", FindingID: 4, Linked: true, Notified: true, TakenBack: true}
 	if err := SaveHuntEngineFinding(other); err != nil {
 		t.Fatal(err)
 	}
@@ -31,10 +31,10 @@ func TestHuntEngineFindingLinks(t *testing.T) {
 		t.Fatalf("links = %v, %v", all, err)
 	}
 	got := all[HuntEngineFindingKey(7, m.EngineCreated)]
-	if got.FindingID != 3 || got.State != "b" || got.Fields != "f" || got.Linked || got.Notified {
+	if got.FindingID != 3 || got.State != "b" || got.Fields != "f" || got.Linked || got.Notified || got.TakenBack {
 		t.Fatalf("link = %+v", got)
 	}
-	if o := all[HuntEngineFindingKey(7, other.EngineCreated)]; o.FindingID != 4 || !o.Linked || !o.Notified {
+	if o := all[HuntEngineFindingKey(7, other.EngineCreated)]; o.FindingID != 4 || !o.Linked || !o.Notified || !o.TakenBack {
 		t.Fatalf("other = %+v", o)
 	}
 }

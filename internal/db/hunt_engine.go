@@ -30,7 +30,8 @@ type HuntEngineFinding struct {
 	// Fields is the hash of the AutoAR finding right after the last copy. A
 	// different hash later means somebody changed it in AutoAR.
 	Fields    string
-	Notified  bool
+	Notified  bool // it was announced as confirmed
+	TakenBack bool // and later that the hunt took it back; both are in the column notified, as 2
 	CreatedAt int64
 	SyncedAt  int64
 	// Sent is what AutoAR itself put on the hunt's page of the finding: "status/report
@@ -106,7 +107,7 @@ func HuntEngineFindings() (map[string]HuntEngineFinding, error) {
 			&m.CreatedAt, &m.SyncedAt, &m.Sent); err != nil {
 			return err
 		}
-		m.Linked, m.Notified = linked != 0, notified != 0
+		m.Linked, m.Notified, m.TakenBack = linked != 0, notified != 0, notified == 2
 		out[HuntEngineFindingKey(m.EngineID, m.EngineCreated)] = m
 		return nil
 	})
@@ -135,7 +136,7 @@ func SaveHuntEngineFinding(m HuntEngineFinding) error {
 		ON CONFLICT (engine_id, engine_created) DO UPDATE SET finding_id = excluded.finding_id, linked = excluded.linked,
 			state = excluded.state, fields = excluded.fields, notified = excluded.notified, synced_at = excluded.synced_at,
 			task_id = CASE WHEN excluded.task_id > 0 THEN excluded.task_id ELSE hunt_engine_findings.task_id END`, // a deleted hunt keeps what it found
-		m.EngineID, m.EngineCreated, m.TaskID, m.FindingID, boolInt(m.Linked), m.State, m.Fields, boolInt(m.Notified), now, now)
+		m.EngineID, m.EngineCreated, m.TaskID, m.FindingID, boolInt(m.Linked), m.State, m.Fields, boolInt(m.Notified)+boolInt(m.Notified && m.TakenBack), now, now)
 }
 
 // SetHuntEngineFindingTask notes the hunt of a link and nothing else: a report can be

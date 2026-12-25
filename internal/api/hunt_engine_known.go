@@ -176,9 +176,12 @@ func huntOutcome(f *db.Finding) (string, int) {
 	case "none", "ready":
 		if said, rank = "not submitted yet", 1; f.BugStatus == "pending" {
 			said, rank = "not confirmed yet", 3
-			if huntOnDecoy(f) {
-				said = "not confirmed, the proof looks like a decoy"
-			}
+		}
+		switch huntDoubt(f) {
+		case db.HuntDecoyConfirmed:
+			said += ", the proof may be a decoy"
+		case db.HuntDecoyPending:
+			said = "not confirmed, the proof looks like a decoy"
 		}
 	case "accepted", "resolved", "paid":
 		rank = 2

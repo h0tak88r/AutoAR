@@ -805,6 +805,8 @@ test('a finding whose proof may be a decoy says so over its report, until a pers
   await p.pick('#fx-p-status [data-fx-set="status"]', 'confirmed');
   assert.deepEqual(p.sent('PATCH')[0][1], { bug_status: 'confirmed' });
   assert.equal(p.text('#fx-decoy'), '');
+  const doubted = 'Confirmed in the hunt, but the proof may be a decoy. Check it by hand.';
+  assert.equal((await page({ at: '/findings/5', items: [held({ bug_status: 'confirmed', hunt_check: 'verified', ai: { provider: 'autoar-hunt', reason: doubted } })] })).text('#fx-decoy'), doubted);
 
   for (const over of [{ report_md: '' }, { ai: { provider: 'autoar-hunt', reason: 'Confirmed in the hunt.' } }, { ai: undefined }, { ai: { provider: 'openai', reason: 'a decoy' } }]) {
     assert.equal((await page({ at: '/findings/5', items: [held(over)] })).text('#fx-decoy'), '');

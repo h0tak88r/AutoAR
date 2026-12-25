@@ -355,7 +355,7 @@ func HuntEngineFindingOf(findingID int64) (m HuntEngineFinding, ok bool, err err
 		var linked, notified int
 		ok = true
 		err := r.Scan(&m.EngineID, &m.EngineCreated, &m.TaskID, &m.FindingID, &linked, &m.State, &m.Fields, &notified, &m.CreatedAt, &m.SyncedAt, &m.Sent)
-		m.Linked, m.Notified = linked != 0, notified != 0
+		m.Linked, m.Notified, m.TakenBack = linked != 0, notified != 0, notified == 2
 		return err
 	}, findingID)
 	return m, ok, err

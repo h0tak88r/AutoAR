@@ -21,7 +21,20 @@ var (
 	ReportStates = []string{"none", "ready", "submitted", "accepted", "rejected", "duplicate"}
 )
 
+// What the label of a hunt's finding says when all its proof may be bait (labelHuntFinding in
+// internal/api). The page shows it over the report.
 const (
+	HuntDecoyPending   = "Not confirmed in the hunt: the proof looks like a decoy. Check it by hand, then set the status."
+	HuntDecoyConfirmed = "Confirmed in the hunt, but the proof may be a decoy. Check it by hand."
+)
+
+const (
+	// The reason of the label. Such a doubt ends when a person decides about the finding or
+	// reports it.
+	findingReasonExpr = `CASE WHEN COALESCE(t.reason, '') IN ('` + HuntDecoyPending + `', '` + HuntDecoyConfirmed + `')
+		AND (f.bug_status <> '' OR f.status <> 'discovered' OR f.report_ref <> '' OR COALESCE(t.human_verdict, '') <> '' OR COALESCE(c.platform_status, '') <> '')
+		THEN '' ELSE COALESCE(t.reason, '') END`
+
 	reportedStatuses = `'submitted', 'resolved', 'dup', 'wontfix'`
 
 	// A person's verdict counts more than the status, the status more than the platform,
@@ -42,7 +55,8 @@ const (
 		ELSE 'pending' END`
 
 	// The platform's answer (reportStateOfAnswer) counts more than the status. "ready" is the
-	// word of the readiness check (finding_writeups.go): nobody sets it by hand.
+	// word of the readiness check (finding_writeups.go): nobody sets it by hand. A report on a
+	// proof that may be a decoy is not ready before a person looked at it.
 	findingReportStateExpr = `CASE
 		WHEN COALESCE(c.platform_status, '') IN ('submitted', 'needs_info') THEN 'submitted'
 		WHEN COALESCE(c.platform_status, '') IN ('triaged', 'resolved', 'paid') THEN 'accepted'
@@ -52,7 +66,7 @@ const (
 		WHEN f.status = 'resolved' THEN 'accepted'
 		WHEN f.status = 'wontfix' THEN 'rejected'
 		WHEN f.status = 'dup' THEN 'duplicate'
-		WHEN COALESCE(w.ready, 0) = 1 AND (` + findingBugStatusExpr + `) = 'confirmed' THEN 'ready'
+		WHEN COALESCE(w.ready, 0) = 1 AND (` + findingBugStatusExpr + `) = 'confirmed' AND (` + findingReasonExpr + `) <> '` + HuntDecoyConfirmed + `' THEN 'ready'
 		ELSE 'none' END`
 
 	// A scan's hit that is not confirmed or reported, and that no person has said anything about.
