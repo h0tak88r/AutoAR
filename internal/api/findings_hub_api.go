@@ -234,7 +234,7 @@ func notifyFindingDiscord(ctx context.Context, f *db.Finding, actor string) (int
 	if strings.TrimSpace(report) == "" && f.AI != nil {
 		report = f.AI.ReportMD // the draft of an AI review from before
 	}
-	if err := triage.NotifyDiscord(ctx, f, report, publicOrigin()); err != nil {
+	if err := triage.NotifyDiscord(ctx, f, report); err != nil {
 		return 0, err
 	}
 	now := time.Now().Unix()

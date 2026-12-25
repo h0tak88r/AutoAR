@@ -91,14 +91,6 @@ test('file preview uses a delegated listener instead of executable filename HTML
   assert.deepEqual(previews, [['scan-1', payload]]);
 });
 
-test('Money stat subtitle primitives are HTML escaped', () => {
-  const source = load('money.js');
-  assert.ok(source.includes('${esc(c.subMetricClass)}'));
-  assert.ok(source.includes('${esc(c.subMetric)}'));
-  assert.ok(source.includes('${esc(c.sub)}'));
-  assert.ok(!source.includes('<div class="money-stat-sub">${c.sub}</div>'));
-});
-
 test('subfinder clear control passes only its env, not JSON-quoted text in the event attribute', () => {
   const source = load('settings.js');
   assert.match(source, /clearSubfinderKey\('\$\{p\.env\}'\)/);

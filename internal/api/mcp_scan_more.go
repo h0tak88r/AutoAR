@@ -23,6 +23,14 @@ func mcpActorOf(role string) string {
 	return mcpScanActor
 }
 
+// mcpScanRefHider blanks the ids of private scans for a member's token.
+func mcpScanRefHider(role string) func(*string) {
+	if role == mcpRoleAdmin {
+		return func(*string) {}
+	}
+	return privateScanHider()
+}
+
 // mcpScanLog is the end of the log on the scan's page.
 func mcpScanLog(scanID string) []string {
 	entries, _ := utils.ReadPhaseLogFile(scanID, utils.ScanLogKey)

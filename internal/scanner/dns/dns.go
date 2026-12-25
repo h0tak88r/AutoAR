@@ -484,15 +484,7 @@ func runNucleiTakeover(domainDir, findingsDir, subsFile string) error {
 			count, _ := countLines(out)
 			if count > 0 {
 				logger.GetLogger().Infof("[OK] Nuclei public takeover found %d candidates", count)
-				// Send findings to webhook if configured
-				webhookURL := os.Getenv("MONITOR_WEBHOOK_URL")
-				if webhookURL != "" {
-					domain := filepath.Base(domainDir)
-					if info, err := os.Stat(out); err == nil && info.Size() > 0 {
-						utils.SendWebhookFileAsync(out, fmt.Sprintf("DNS Finding: CNAME takeover (Nuclei public) for %s (%d found)", domain, count))
-						utils.SendWebhookLogAsync(fmt.Sprintf("Nuclei public takeover: %d candidates for %s", count, domain))
-					}
-				}
+				utils.QueueDiscordText("scans", fmt.Sprintf("**Takeover candidates**\nTarget: %s\nCandidates: %d\nTemplates: public", utils.DiscordEscape(filepath.Base(domainDir)), count))
 			}
 		}
 	} else {
@@ -526,15 +518,7 @@ func runNucleiTakeover(domainDir, findingsDir, subsFile string) error {
 			count, _ := countLines(out)
 			if count > 0 {
 				logger.GetLogger().Infof("[OK] Nuclei custom takeover found %d candidates", count)
-				// Send findings to webhook if configured
-				webhookURL := os.Getenv("MONITOR_WEBHOOK_URL")
-				if webhookURL != "" {
-					domain := filepath.Base(domainDir)
-					if info, err := os.Stat(out); err == nil && info.Size() > 0 {
-						utils.SendWebhookFileAsync(out, fmt.Sprintf("DNS Finding: CNAME takeover (Nuclei custom) for %s (%d found)", domain, count))
-						utils.SendWebhookLogAsync(fmt.Sprintf("Nuclei custom takeover: %d candidates for %s", count, domain))
-					}
-				}
+				utils.QueueDiscordText("scans", fmt.Sprintf("**Takeover candidates**\nTarget: %s\nCandidates: %d\nTemplates: custom", utils.DiscordEscape(filepath.Base(domainDir)), count))
 			}
 		}
 	}
@@ -679,15 +663,6 @@ func runDNSReaper(domainDir, findingsDir, subsFile string) error {
 		count, _ := countLines(out)
 		if count > 0 {
 			logger.GetLogger().Infof("[OK] DNSReaper found %d candidates", count)
-			// Send findings to webhook if configured
-			webhookURL := os.Getenv("DISCORD_WEBHOOK")
-			if webhookURL != "" {
-				domain := filepath.Base(domainDir)
-				if info, err := os.Stat(out); err == nil && info.Size() > 0 {
-					utils.SendWebhookFileAsync(out, fmt.Sprintf("DNS Finding: DNSReaper results for %s (%d found)", domain, count))
-					utils.SendWebhookLogAsync(fmt.Sprintf("DNSReaper: %d candidates for %s", count, domain))
-				}
-			}
 		}
 	}
 	return nil
@@ -776,33 +751,8 @@ func checkAzureAWS(domainDir, findingsDir, subsFile string) error {
 		}
 	}
 
-	// Send findings to webhook if configured
 	if azureCount > 0 || awsCount > 0 {
 		logger.GetLogger().Infof("[OK] Azure/AWS takeover: %d Azure, %d AWS candidates found", azureCount, awsCount)
-		webhookURL := os.Getenv("DISCORD_WEBHOOK")
-		if webhookURL != "" {
-			// Extract domain from domainDir
-			domain := filepath.Base(domainDir)
-			if azureCount > 0 {
-				azureFile := filepath.Join(findingsDir, "azure-takeover.txt")
-				if info, err := os.Stat(azureFile); err == nil && info.Size() > 0 {
-					utils.SendWebhookFileAsync(azureFile, fmt.Sprintf("DNS Finding: Azure takeover candidates for %s (%d found)", domain, azureCount))
-				}
-			}
-			if awsCount > 0 {
-				awsFile := filepath.Join(findingsDir, "aws-takeover.txt")
-				if info, err := os.Stat(awsFile); err == nil && info.Size() > 0 {
-					utils.SendWebhookFileAsync(awsFile, fmt.Sprintf("DNS Finding: AWS takeover candidates for %s (%d found)", domain, awsCount))
-				}
-			}
-			if vulnCount > 0 {
-				comboFile := filepath.Join(findingsDir, "azure-aws-takeover.txt")
-				if info, err := os.Stat(comboFile); err == nil && info.Size() > 0 {
-					utils.SendWebhookFileAsync(comboFile, fmt.Sprintf("DNS Finding: Azure/AWS takeover candidates for %s (%d total)", domain, vulnCount))
-				}
-			}
-			utils.SendWebhookLogAsync(fmt.Sprintf("Azure/AWS takeover check: %d Azure, %d AWS candidates for %s", azureCount, awsCount, domain))
-		}
 	}
 
 	return nil
@@ -971,21 +921,6 @@ func checkDanglingIPs(domainDir, findingsDir, subsFile string) error {
 
 	logger.GetLogger().Infof("[OK] Dangling IP check completed: %d candidates found out of %d IPs", len(danglingCandidates), len(ipToSubdomains))
 
-	// Send findings to webhook if configured
-	if len(danglingCandidates) > 0 {
-		webhookURL := os.Getenv("DISCORD_WEBHOOK")
-		if webhookURL != "" {
-			// Extract domain from domainDir
-			domain := filepath.Base(domainDir)
-			danglingFile := filepath.Join(findingsDir, "dangling-ip.txt")
-			// Summary file removed - only send raw results
-			if info, err := os.Stat(danglingFile); err == nil && info.Size() > 0 {
-				utils.SendWebhookFileAsync(danglingFile, fmt.Sprintf("DNS Finding: Dangling IP candidates for %s (%d found)", domain, len(danglingCandidates)))
-			}
-			utils.SendWebhookLogAsync(fmt.Sprintf("Dangling IP check: %d candidates found for %s", len(danglingCandidates), domain))
-		}
-	}
-
 	return nil
 }
 
@@ -1064,12 +999,7 @@ func checkCloudflareTunnels(domainDir, findingsDir, subsFile string) error {
 		return fmt.Errorf("failed to read subdomains file: %w", err)
 	}
 
-	// If we found issues, send them to webhook (same pattern as other DNS checks)
 	if found > 0 {
-		domain := filepath.Base(domainDir)
-		if info, err := os.Stat(out); err == nil && info.Size() > 0 {
-			utils.SendWebhookFileAsync(out, fmt.Sprintf("DNS Hygiene: Cloudflare Tunnel availability issues for %s (%d finding(s))", domain, found))
-		}
 		logger.GetLogger().Infof("[OK] Cloudflare Tunnel availability check: %d issue(s) found", found)
 	} else {
 		logger.GetLogger().Infof("[INFO] Cloudflare Tunnel availability check: no issues found")

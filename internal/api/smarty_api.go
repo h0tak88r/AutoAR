@@ -60,7 +60,7 @@ func runSmartyScan(scanID string, req smartyRunReq, aggregated bool) (int, error
 		tag := raceScopeTag(raceProgramsForHost(strings.TrimPrefix(strings.TrimPrefix(r.Host, "https://"), "http://")))
 		msg := fmt.Sprintf("[CONFIRMED] **CVE-2026-82531 Smarty RCE CONFIRMED — %s** (`%s` · app %s · param `%s`)\n• Evidence: computed marker `%s` executed via poisoned cache\n• Scope: %s",
 			r.Host, r.Host, r.App, r.Param, r.Evidence, tag)
-		if err := utils.SendPurposeWebhookErr("findings", msg); err != nil {
+		if err := utils.DiscordText("findings", msg); err != nil {
 			logger.GetLogger().Errorf("[SMARTY] hit webhook failed for %s: %v", r.Host, err)
 		}
 	}

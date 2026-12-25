@@ -414,7 +414,7 @@ func runPhp2ShellSweep(scanID, target string, phpOnly bool, workers int, aggrega
 	v := atomic.LoadInt64(&vuln)
 	stdLog(scanID, "[OK] php2shell v2 complete: %d hosts — %d vulnerable (findings + report drafts created)", total, v)
 	if !aggregated {
-		utils.SendMonitorWebhook(fmt.Sprintf(
+		utils.SendDiscordText("scans", fmt.Sprintf(
 			"[SCAN] **php2shell v2 scan complete** — `%s`\nHosts: %d · vulnerable: %d (report drafts auto-created in findings)",
 			target, total, v))
 	}

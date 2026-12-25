@@ -198,11 +198,12 @@ func pocBlockedLink(link string) (pocBlockEntry, bool) {
 	return pocBlockEntry{}, false
 }
 
-// pocFilterFeedHits drops merged feed proofs ("label: <url>") from blocked sources.
+// pocFilterFeedHits drops merged feed proofs ("label: <url>") from blocked
+// sources, and the ones the PoC check turned down.
 func pocFilterFeedHits(hits map[string]string) map[string]string {
 	for cve, proof := range hits {
 		if _, link := splitFeedProof(proof); link != "" {
-			if _, blocked := pocBlockedLink(link); blocked {
+			if _, blocked := pocBlockedLink(link); blocked || pocLinkRejected(cve, link) {
 				delete(hits, cve)
 			}
 		}

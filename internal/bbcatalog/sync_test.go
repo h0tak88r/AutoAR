@@ -698,7 +698,7 @@ func messages(t *testing.T) func() []string {
 		raw, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		defer mu.Unlock()
-		sent = append(sent, gjson.GetBytes(raw, "content").Str)
+		sent = append(sent, gjson.GetBytes(raw, "embeds.0.title").Str+"\n"+gjson.GetBytes(raw, "embeds.0.description").Str)
 	}))
 	t.Cleanup(hook.Close)
 	t.Setenv("MONITOR_WEBHOOK_URL", hook.URL)
@@ -773,7 +773,7 @@ func TestSyncTellsWhatLeft(t *testing.T) {
 		res.Announce()
 		return sent()
 	}
-	if got := pass(); len(got) != 1 || got[0] != "**Bug bounty programs that changed**\n"+
+	if got := pass(); len(got) != 1 || got[0] != "Bug bounty programs that changed\n"+
 		"Intigriti: Goes is gone, or none of your accounts sees it any more. <https://app.intigriti.com/researcher/programs/acmecorp/goes>\n"+
 		"Intigriti: Stops went from active to paused. <https://app.intigriti.com/researcher/programs/acmecorp/stops>" {
 		t.Errorf("sent %q", got)

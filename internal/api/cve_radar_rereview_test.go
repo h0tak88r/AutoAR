@@ -18,8 +18,8 @@ func stubRereview(t *testing.T, rows []*db.CVERecord, reply func(id string) (str
 	t.Helper()
 	stubReview(t)
 	var mu sync.Mutex
-	cveRadarGatherSources = func(_ string, links []db.CVEPoCLink) ([]pocdaySource, []string) {
-		return []pocdaySource{{URL: links[0].Link, Kind: "repo", Text: "exploit.py sends the payload"}}, nil
+	pocCheckRead = func(_, link string) (pocRead, error) {
+		return pocRead{Source: &pocdaySource{URL: link, Kind: "repo", Text: "exploit.py sends the payload"}}, nil
 	}
 	cveRadarComplete = func(_ context.Context, _, user string, _ brain.Options) (string, error) {
 		id := strings.TrimPrefix(strings.SplitN(user, "\n", 2)[0], "CVE: ")

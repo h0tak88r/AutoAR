@@ -63,7 +63,7 @@ var rescanScanTypes = map[string]bool{"domain_run": true, "subdomain_run": true,
 // swap these so nothing reaches the network.
 var (
 	rescanLaunchFn   = launchScanByType
-	rescanDigestSend = utils.SendMonitorWebhookErr
+	rescanDigestSend = func(msg string) error { return utils.DiscordText("reports", msg) }
 	rescanDigestNow  = func() time.Time { return time.Now().UTC() }
 )
 

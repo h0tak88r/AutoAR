@@ -75,7 +75,7 @@ func fireDueReminders() {
 		if f.Program != "" {
 			msg += "\nProgram: " + utils.DiscordEscapeTrunc(strings.TrimSpace(f.Platform+" "+f.Program), 80)
 		}
-		utils.SendPurposeWebhookErr("findings", msg)
+		utils.DiscordText("findings", msg)
 		// Also surface it in the dashboard bell (platform notification), so a
 		// due reminder is seen on next login, not only on Discord.
 		body := f.Title

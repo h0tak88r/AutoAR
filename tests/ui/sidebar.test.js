@@ -223,3 +223,15 @@ test('the search finds the pages of Hunt that the person may open, and opens the
   await find('nothing');
   assert.match(list.innerHTML, /Search failed/);
 });
+
+test('the server load is one line in the footer, not a block of the sidebar', () => {
+  const footer = html.match(/<div class="sidebar-footer">[\s\S]*?<a class="source-link"/)[0];
+  assert.match(footer, /id="status-text"[\s\S]*id="sidebar-load"/);
+  assert.doesNotMatch(html, /sidebar-metrics|metric-bar|Performance</);
+});
+
+test('a low window shows the whole menu: closer entries, and the narrow strip scrolls', () => {
+  const css = fs.readFileSync(path.join(root, 'internal/api/ui/styles.css'), 'utf8');
+  assert.match(css, /max-height: 780px\) \{[\s\S]*?#nav-list > \.nav-item[^}]*padding-block/);
+  assert.match(css, /\.sidebar\.collapsed \.sidebar-nav \{\s*overflow: hidden auto;/);
+});

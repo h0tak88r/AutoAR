@@ -986,5 +986,5 @@ func notifyDiscord(host string, job docJob, total, tested, accessible, bypassed,
 		fmt.Fprintf(&b, "• `%s %s` → %d (%dB)%s `%s`\n", s.Method, s.Path, s.Status, s.Len, tag, s.Sample)
 	}
 	fmt.Fprintf(&b, "Full results: `new-results/global-subdomains/api-tests/%s`", fname)
-	utils.SendMonitorWebhook(b.String())
+	utils.SendDiscordText("scans", b.String())
 }

@@ -257,13 +257,26 @@ func mcpLaunchScan(role, typ, target, template, name string, args map[string]any
 
 // launchScanByType starts any run_scan type as actor (mcp, scope-autopilot …).
 func launchScanByType(actor, typ, target, template, name string, args map[string]any) (string, string, error) {
+	launch, err := planScanByType(typ, target, template, args)
+	if err != nil {
+		return "", "", err
+	}
+	return launch(actor, name)
+}
+
+// scanLaunch starts a planned scan and returns its scan id and a message.
+type scanLaunch func(actor, name string) (scanID, msg string, err error)
+
+// planScanByType checks the arguments of a run_scan type and returns what
+// starts it, now or later (a schedule).
+func planScanByType(typ, target, template string, args map[string]any) (scanLaunch, error) {
 	typ = normalizeMCPScanType(typ)
 	switch typ {
 	case "discover":
 		if target == "" {
-			return "", "", fmt.Errorf("discover needs a root domain in target")
+			return nil, fmt.Errorf("discover needs a root domain in target")
 		}
-		return launchAssetDiscovery(target, name, actor)
+		return func(actor, name string) (string, string, error) { return launchAssetDiscovery(target, name, actor) }, nil
 	case "ports":
 		// A blank target scans every live host of every program. An agent once
 		// launched that with a description saying "one program only" and it
@@ -271,51 +284,17 @@ func launchScanByType(actor, typ, target, template, name string, args map[string
 		// explicit corpus=true; a root domain in target stays in scope.
 		if strings.TrimSpace(target) == "" {
 			if c, _ := args["corpus"].(bool); !c {
-				return "", "", fmt.Errorf("ports with a blank target scans EVERY live host of EVERY program (no scope filter); " +
+				return nil, fmt.Errorf("ports with a blank target scans EVERY live host of EVERY program (no scope filter); " +
 					"give one in-scope root domain in target, or set corpus=true to confirm a whole-corpus scan")
 			}
 		}
-		return launchPortSurface(target, name, actor)
+		return func(actor, name string) (string, string, error) { return launchPortSurface(target, name, actor) }, nil
 	case "nuclei":
-		hosts, _ := args["hosts"].(string)
-		targeted, _ := args["targeted"].(bool)
-		if strings.TrimSpace(template) == "" {
-			if target != "" {
-				// One host or domain with the built-in templates is nuclei_target.
-				return launchScanByType(actor, "nuclei_target", target, "", name, args)
-			}
-			return "", "", fmt.Errorf("nuclei needs a template (path/ID or raw YAML) to run on hosts=<product,…> or the whole corpus; " +
-				"for one host or domain with the built-in templates use type=nuclei_target with target and mode full|cves|panels|default-logins|vulnerabilities")
-		}
-		if target != "" && strings.TrimSpace(hosts) == "" && !targeted {
-			// target used to be ignored here, turning a one-host request into a
-			// corpus-wide sweep.
-			return "", "", fmt.Errorf("type=nuclei with a template runs on fingerprint-matched hosts (hosts=<product,…> or targeted=true) or the whole corpus, not on one target; " +
-				"drop target for a corpus sweep, or use type=nuclei_target (built-in templates, mode full|cves|panels|default-logins|vulnerabilities) for one host")
-		}
-		if strings.TrimSpace(hosts) != "" {
-			maxHosts := 0
-			if f, ok := args["max_hosts"].(float64); ok {
-				maxHosts = int(f)
-			}
-			return mcpLaunchTargeted(template, hosts, maxHosts, name, actor)
-		}
-		// Auto-target by the template's own tech tags — runs alongside a full
-		// sweep (not queued behind it), so check it before the busy gate.
-		if targeted {
-			return launchGlobalNuclei(template, name, actor, true)
-		}
-		if busy := globalNucleiSweepBusy(); busy != "" {
-			if q, _ := args["queue"].(bool); !q {
-				return "", "", fmt.Errorf("a full-corpus sweep is already running or queued (%s), so this one would wait hours — "+
-					"pass hosts=<product,…> for a targeted pass on fingerprinted hosts (minutes), or targeted=true to auto-target by the template's tags, or queue=true to wait in line", busy)
-			}
-		}
-		return launchGlobalNuclei(template, name, actor, false)
+		return planTemplateScan(target, template, args)
 	}
 	t, ok := mcpScanTypes[typ]
 	if !ok {
-		return "", "", fmt.Errorf("unknown scan type %q — use one of: %s", typ, strings.Join(mcpScanTypeNames(), ", "))
+		return nil, fmt.Errorf("unknown scan type %q — use one of: %s", typ, strings.Join(mcpScanTypeNames(), ", "))
 	}
 	if target == "" {
 		// zerodays may run its folded verifiers (smarty/zammad/php2shell)
@@ -323,16 +302,60 @@ func launchScanByType(actor, typ, target, template, name string, args map[string
 		// with an explicit corpus=true; every other handler type needs one.
 		corpus, _ := args["corpus"].(bool)
 		if !(typ == "zerodays" && mcpCVEsVerifierOnly(args)) && !(typ == "csp_gadget" && corpus) {
-			return "", "", fmt.Errorf("%s needs a target (%s)", typ, t.target())
+			return nil, fmt.Errorf("%s needs a target (%s)", typ, t.target())
 		}
 	}
 	body, err := mcpScanBody(t, target, args)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
-	return invokeScanHandler(t.handler, raw, actor, &pendingLaunch{kind: scanLaunchKindMCP, name: typ, body: string(raw)}, "")
+	return func(actor, _ string) (string, string, error) {
+		return invokeScanHandler(t.handler, raw, actor, &pendingLaunch{kind: scanLaunchKindMCP, name: typ, body: string(raw)}, "")
+	}, nil
+}
+
+// planTemplateScan is planScanByType for type=nuclei: one template on the
+// hosts it names, on those its tags match, or on every live host.
+func planTemplateScan(target, template string, args map[string]any) (scanLaunch, error) {
+	hosts, _ := args["hosts"].(string)
+	targeted, _ := args["targeted"].(bool)
+	if strings.TrimSpace(template) == "" {
+		if target != "" {
+			// One host or domain with the built-in templates is nuclei_target.
+			return planScanByType("nuclei_target", target, "", args)
+		}
+		return nil, fmt.Errorf("nuclei needs a template (path/ID or raw YAML) to run on hosts=<product,…> or the whole corpus; " +
+			"for one host or domain with the built-in templates use type=nuclei_target with target and mode full|cves|panels|default-logins|vulnerabilities")
+	}
+	if target != "" && strings.TrimSpace(hosts) == "" && !targeted {
+		// target used to be ignored here, turning a one-host request into a
+		// corpus-wide sweep.
+		return nil, fmt.Errorf("type=nuclei with a template runs on fingerprint-matched hosts (hosts=<product,…> or targeted=true) or the whole corpus, not on one target; " +
+			"drop target for a corpus sweep, or use type=nuclei_target (built-in templates, mode full|cves|panels|default-logins|vulnerabilities) for one host")
+	}
+	if strings.TrimSpace(hosts) != "" {
+		maxHosts := 0
+		if f, ok := args["max_hosts"].(float64); ok {
+			maxHosts = int(f)
+		}
+		return func(actor, name string) (string, string, error) {
+			return mcpLaunchTargeted(template, hosts, maxHosts, name, actor)
+		}, nil
+	}
+	queue, _ := args["queue"].(bool)
+	return func(actor, name string) (string, string, error) {
+		// Auto-target by the template's own tech tags runs alongside a full
+		// sweep, not behind it, so only the full one looks for another.
+		if !targeted && !queue {
+			if busy := globalNucleiSweepBusy(); busy != "" {
+				return "", "", fmt.Errorf("a full-corpus sweep is already running or queued (%s), so this one would wait hours — "+
+					"pass hosts=<product,…> for a targeted pass on fingerprinted hosts (minutes), or targeted=true to auto-target by the template's tags, or queue=true to wait in line", busy)
+			}
+		}
+		return launchGlobalNuclei(template, name, actor, targeted)
+	}, nil
 }

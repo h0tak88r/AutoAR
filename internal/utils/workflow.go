@@ -203,7 +203,7 @@ func RunWorkflowPhase(phaseKey string, step, total int, description, target stri
 		if scanID != "" {
 			_ = db.AppendScanPhase(scanID, description, true)
 		}
-		SendWebhookLogAsync(fmt.Sprintf("[ERROR] %s failed: %v", description, err))
+		QueueDiscordText("scans", fmt.Sprintf("[ERROR] %s failed: %v", description, err))
 		return err
 	}
 

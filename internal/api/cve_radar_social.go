@@ -76,7 +76,7 @@ func cveRadarExternalPoCFeeds() map[string]string {
 			if _, blocked := pocBlockedLink(link); blocked {
 				continue // blocklisted author/domain: another source may still confirm it
 			}
-			if _, seen := fresh[cve]; !seen {
+			if _, seen := fresh[cve]; !seen && !pocLinkRejected(cve, link) {
 				fresh[cve] = f.label + ": " + cveRadarSafeLink(link)
 			}
 		}

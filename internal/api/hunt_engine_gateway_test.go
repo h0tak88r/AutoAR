@@ -17,6 +17,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 	"github.com/h0tak88r/AutoAR/internal/huntllm"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 const huntChat = `{"model":"claude-opus-5-6","messages":[{"role":"user","content":"hi"}]}`
@@ -115,7 +116,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 	srv, token, ran := huntGateway(t, `echo '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your session limit"}'; exit 1`)
 	engine := newFakeEngine(t)
 	sent, old := make(chan string, 10), huntNotifyChannel
-	huntNotifyChannel = func(m string) { sent <- m }
+	huntNotifyChannel = func(c utils.DiscordCard) { sent <- c.Title + "|" + c.Text }
 	t.Cleanup(func() { huntNotifyChannel = old })
 	call := func() {
 		t.Helper()
@@ -127,7 +128,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 		t.Helper()
 		select {
 		case m := <-sent:
-			if !want || m != "**The hunts wait: no AI model answers**\nAn admin sees more in Settings, AI Providers." {
+			if !want || m != "The hunts wait: no AI model answers|An admin sees more in Settings, AI Providers." {
 				t.Fatalf("told = %q, want one %v", m, want)
 			}
 		case <-time.After(map[bool]time.Duration{true: 5 * time.Second, false: 100 * time.Millisecond}[want]):

@@ -11,6 +11,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 func huntUpdates(t *testing.T) {
@@ -115,7 +116,7 @@ func TestHuntUpdatesHideThePasswordOfANewAccount(t *testing.T) {
 	if c := huntCells(t)["app.acme.example/login sqli"]; c == nil || c.Detail != "Evidence: signed in with (hidden)\nTested as: victim@example.com / (hidden)" {
 		t.Errorf("coverage: %+v", c)
 	}
-	if len(*sent) != 1 || !strings.Contains((*sent)[0], "Does (hidden) still work?") {
+	if len(*sent) != 1 || !strings.Contains((*sent)[0], `Does \(hidden\) still work?`) {
 		t.Errorf("told: %q", *sent)
 	}
 }
@@ -158,7 +159,7 @@ func TestHuntLeakedSecretsReachFoundSecrets(t *testing.T) {
 	if err != nil || len(app) != 1 || len(*sent) != 1 {
 		t.Fatalf("%d notices, %d messages, want 1 and 1 (%v)", len(app), len(*sent), err)
 	}
-	if n := app[0]; n.Kind != "leaked_key" || n.Link != link || n.Body != "api_key on shop.example" || !strings.Contains((*sent)[0], "https://autoar.example"+link) {
+	if n := app[0]; n.Kind != "leaked_key" || n.Link != link || n.Body != "api_key on shop.example" || !strings.Contains((*sent)[0], link) {
 		t.Errorf("notice = %+v, message = %q", n, (*sent)[0])
 	}
 	if strings.Contains(app[0].Title+app[0].Body+(*sent)[0], key) {
@@ -277,7 +278,7 @@ func TestHuntWaitingIsAnnouncedOnce(t *testing.T) {
 	e := newFakeEngine(t)
 	var sent []string
 	old := huntNotifyChannel
-	huntNotifyChannel = func(m string) { sent = append(sent, m) }
+	huntNotifyChannel = func(c utils.DiscordCard) { sent = append(sent, cardText(c)) }
 	t.Cleanup(func() { huntNotifyChannel = old })
 	e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "intent_id": 9, "question": "Enter the SMS code"}}
 	huntUpdates(t)

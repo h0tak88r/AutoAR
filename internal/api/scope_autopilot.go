@@ -54,7 +54,7 @@ const (
 var (
 	autopilotComplete = brain.Complete
 	autopilotLaunchFn = launchScanByType
-	autopilotSend     = utils.SendScopeWebhookErr
+	autopilotSend     = func(msg string) error { return utils.DiscordText("new_scopes", msg) }
 	autopilotNow      = func() time.Time { return time.Now().UTC() }
 )
 
@@ -499,7 +499,7 @@ func autopilotPlanAI(p ProgramSummary, a db.ScopeAsset, kind, target string, opt
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	reply, err := autopilotComplete(ctx, autopilotPlanPrompt, b.String(), brain.Options{JSON: true, MaxTokens: 800, Feature: "autopilot"})
+	reply, err := autopilotComplete(ctx, autopilotPlanPrompt, b.String(), brain.Options{JSON: true, MaxTokens: 800, Feature: "autopilot", Usable: brain.HasObject})
 	if err != nil {
 		return nil, "", err
 	}
@@ -852,7 +852,7 @@ func scopeAutopilotReview(rs []*db.AutopilotRun) (string, int) {
 	if brain.Available() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		reply, err := autopilotComplete(ctx, autopilotReviewPrompt, clipText(mat.String(), 24000),
-			brain.Options{JSON: true, MaxTokens: 1500, Feature: "autopilot"})
+			brain.Options{JSON: true, MaxTokens: 1500, Feature: "autopilot", Usable: brain.HasObject})
 		cancel()
 		if err == nil {
 			reply = strings.TrimSpace(reply)

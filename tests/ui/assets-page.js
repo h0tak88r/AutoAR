@@ -24,7 +24,7 @@ const COUNTS = { programs: 1204, domains: 7436, ips: 14990, subdomains: 1231663,
 // files: those that bring more tabs. api: what the server says at an address that starts
 // so, a value or a function. me: who is signed in.
 async function page({ at = '/assets', total = 1, rows = {}, counts = COUNTS, answers = {}, store = {}, tenant = false, files = [], api = {}, me = { role: 'admin' }, setup = () => {} } = {}) {
-  const calls = [], toasts = [], went = [], asked = [], parts = {};
+  const calls = [], toasts = [], went = [], asked = [], parts = {}, heard = {};
   const element = () => {
     const classes = new Set();
     const inner = {};
@@ -35,7 +35,7 @@ async function page({ at = '/assets', total = 1, rows = {}, counts = COUNTS, ans
       addEventListener(type, fn) { this.on[type] = fn; }, querySelector: (sel) => (inner[sel] ||= element()), querySelectorAll: () => [],
       setRangeText(text, from, to) { this.value = this.value.slice(0, from) + text + this.value.slice(to); this.selectionStart = from + text.length; },
       contains: () => false, replaceChildren(...nodes) { this.innerHTML = ''; this.nodes = nodes; },
-      scrollIntoView() {}, scrollLeft: 0, scrollTop: 0, scrollTo(_, y) { this.scrollTop = y; }, focus() { this.focused = true; },
+      scrollIntoView() {}, scrollLeft: 0, scrollTop: 0, scrollTo(_, y) { this.scrollTop = y; }, focus() { this.focused = true; }, remove() { this.removed = true; },
     };
   };
   const part = (id) => (parts[id] ||= element());
@@ -55,6 +55,7 @@ async function page({ at = '/assets', total = 1, rows = {}, counts = COUNTS, ans
     return a || found;
   };
   const window = {
+    addEventListener() {}, removeEventListener() {},
     API: '', state: { config: { tenant }, view: 'assets', _me: me }, timeAgo: () => '2h ago',
     apiFetch: async (url) => {
       calls.push(url);
@@ -75,7 +76,10 @@ async function page({ at = '/assets', total = 1, rows = {}, counts = COUNTS, ans
   const a = { click() { went.push(`file ${this.download}`); } };
   const ctx = vm.createContext({
     window, location, history, URLSearchParams, URL: Object.assign(function (...a) { return new URL(...a); }, { createObjectURL: (b) => b, revokeObjectURL() {} }), Response, console, setTimeout: (fn, ms) => setTimeout(fn, ms / 100), clearTimeout,
-    document: { getElementById: part, addEventListener() {}, createElement: () => a, querySelector: () => null, activeElement: null },
+    document: {
+      getElementById: part, addEventListener(type, fn) { (heard[type] ||= []).push(fn); }, removeEventListener(type, fn) { heard[type] = (heard[type] || []).filter((f) => f !== fn); },
+      createElement: (tag) => (tag === 'a' ? a : element()), querySelector: () => null, contains: () => true, activeElement: null, body: { appendChild(el) { p.layers.push(el); } },
+    },
     localStorage: { getItem: (k) => store[k] ?? null, setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } },
     fetch: async (url, o) => { calls.push(`${url} as ${o.headers.Authorization}`); return answer('export', { ok: true, text: async () => 'a.example.com\nb.example.com\n', blob: async () => 'blob' }); },
   });
@@ -97,11 +101,14 @@ async function page({ at = '/assets', total = 1, rows = {}, counts = COUNTS, ans
     return e;
   };
   const p = {
-    window, history, press, calls, toasts, went, asked, visited, store, html, part, rest, confirm: true, url: () => visited.at(-1),
+    layers: [], window, history, press, calls, toasts, went, asked, visited, store, html, part, rest, confirm: true, url: () => visited.at(-1),
     text: (id = 'as-table') => part(id).innerHTML.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
     lists: () => calls.filter((c) => c.startsWith('/api/assets?')).map((c) => decodeURIComponent(c.split('?')[1])),
     act: (name) => { assert.ok(written().includes(`data-as="${name}"`), `no control ${name}`); return press('[data-as]', { dataset: { as: name } }); },
     tab: (name) => { assert.ok(written().includes(`data-as-tab="${name}"`), `no tab ${name}`); return press('[data-as-tab]', { dataset: { asTab: name } }); },
+    // row clicks beside the links of a row; fire tells the document of an event.
+    row: (n) => { assert.ok(html().includes(`data-as-row="${n}"`), `no row ${n}`); return press('[data-as-row]', { dataset: { asRow: n } }); },
+    fire: (type, e) => (heard[type] || []).forEach((fn) => fn(e)),
     link: (href, more) => { assert.ok(html().includes(`href="${window.esc(href)}"`), `no link ${href} in ${html()}`); return press('a[href^="/assets?"]', { getAttribute: () => href }, more); },
     remove: (name) => { assert.ok(html().includes(`data-as-delete="${window.esc(name)}"`), `no button for ${name}`); return press('[data-as-delete]', { dataset: { asDelete: name } }); },
     turn: (id) => press('#as-prev, #as-next', { id }),

@@ -295,7 +295,7 @@ func moneyAutoRefreshEGX() {
 }
 
 // apiMoneySyncEGX reprices the EGX holdings now (?force=true bypasses the
-// refresh interval, as "Sync All" does).
+// refresh interval).
 func apiMoneySyncEGX(c *gin.Context) {
 	res, err := moneyRefreshEGXPrices(moneyForceSync(c))
 	if err != nil {

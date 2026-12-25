@@ -119,7 +119,7 @@ func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, faile
 	if len(failed) > 0 {
 		msg += fmt.Sprintf("\nCan't resume %d (marked failed — rescan by hand):%s", len(failed), bulletList(failed, 8))
 	}
-	utils.SendMonitorWebhook(msg)
+	utils.SendDiscordText("system", msg)
 	return resumed, restarted, failed
 }
 

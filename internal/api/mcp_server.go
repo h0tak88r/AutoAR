@@ -319,10 +319,10 @@ var mcpTools = []mcpTool{
 			"no_verify": boolProp("docker: never let TruffleHog test found keys against their provider (for programs that forbid using leaked credentials) — applied to every enqueued scan"),
 		}, "platform")},
 	{Name: "pocday_status",
-		Description: "PoC-day pipeline state: recent runs (CVE → template source → hosts targeted → hits, with PoC→result timing), queue, runs that wait for the operator's approval, host-fingerprint coverage and PoC firehose stats.",
+		Description: "PoC-day pipeline state: recent runs (CVE → template source → scan on all live targets → hits, with PoC→result timing), queue, runs that wait for the operator's approval, host-fingerprint coverage and PoC firehose stats.",
 		InputSchema: obj(map[string]any{"limit": intProp("max runs (default 20)")})},
 	{Name: "pocday_run",
-		Description: "Race one radar-tracked CVE now: resolve an official or community template (PDCP, GitHub nuclei-templates PRs — AutoAR writes no templates itself), match fingerprinted hosts, run a targeted pass. With CVE scan approval on (the default) the run stops at awaiting_approval before anything is sent, until the operator approves the exact template on the CVE Radar page — agents cannot approve. Results land in Findings; nothing is submitted.",
+		Description: "Race one radar-tracked CVE now: take the template saved on it (cves action=set_template), else find an official or community one (PDCP, GitHub nuclei-templates PRs — AutoAR writes no templates itself), run it on all live targets (one full sweep, no fingerprint filter; it waits for the scan slot). With CVE scan approval on (the default) the run stops at awaiting_approval before anything is sent, until the operator approves the exact template, or an edited one, on the CVE Radar page — agents cannot approve. Results land in Findings; nothing is submitted.",
 		InputSchema: obj(map[string]any{"cve": strProp("CVE id, e.g. CVE-2026-12345")}, "cve")},
 	{Name: "bulk_add_findings",
 		Description: "Add many findings at once, each complete with its program, its links and its full report — the batch version of create_finding. Give findings[] (one object per finding) and/or text: a markdown document holding several write-ups, split on its shallowest heading level, where each block's whole markdown becomes that finding's report and \"Host:\" / \"Program:\" / \"Severity:\" / \"Report:\" / \"PoC:\" lines under the heading fill the fields. defaults fills anything a row left empty (one program for the whole batch), and a row that still names no program gets the one its host resolves to. A row whose title+host already exists is reported as a duplicate and NOT written, unless allow_duplicates is set. high and critical need their proof in the row (evidence); one row with a status that a new finding may not have (validated/drafted/approved) refuses the whole batch. Use dry_run:true first to see exactly what would be created.",
@@ -363,7 +363,7 @@ var mcpTools = []mcpTool{
 			"status":   strProp("status filter (action=list)"),
 		}, "action")},
 	{Name: "money",
-		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth, FX rates) | sync (force-refresh one or all sources: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}) | import_qnb_statement (import a QNB Bebasata account statement: content_base64 = the .xls file base64-encoded; duplicates are skipped) | statement_status (QNB statement freshness: last import, days since, whether the monthly import is due).",
+		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth and what it is made of, FX rates, and how each account gets its figures: sync[].mode auto or manual, last_sync, late, failing_since and why) | sync (refresh now; Binance, Bybit, HackerOne and YesWeHack sync by themselves once a day, so this is only for figures that cannot wait: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}) | import_qnb_statement (import a QNB Bebasata account statement: content_base64 = the .xls file base64-encoded; duplicates are skipped) | statement_status (QNB statement freshness: last import, days since, whether the monthly import is due).",
 		InputSchema: obj(map[string]any{
 			"action":         strProp("overview | sync | accounts | add_transaction | add_account | import_relay | import_qnb_statement | statement_status"),
 			"source":         strProp("sync source: binance | bybit | h1 | ywh | egx | all (action=sync)"),
@@ -381,6 +381,7 @@ var mcpTools = []mcpTool{
 			"acct_type":      strProp("account type: bounty | crypto | stocks | cash (action=add_account)"),
 		}, "action")},
 	mcpTasksTool,
+	scheduleTool(),
 	{Name: "scan_control",
 		Description: "Control one scan by scan_id. action=cancel | pause | resume (go on with a paused one) | rescan (run a finished or failed domain_run, subdomain_run, mcp_discovery, dns_cf1016, firebase or whole-corpus nuclei scan again with the same options, as a new scan; start every other type again with run_scan) | resume_run (go on with a failed, timed-out or cancelled domain_run or subdomain_run after its last finished phase) | edit. edit sets the dashboard title/description (name, description; omit to keep, empty string clears).",
 		InputSchema: obj(map[string]any{
@@ -390,7 +391,7 @@ var mcpTools = []mcpTool{
 			"description": strProp("new description (action=edit)"),
 		}, "action", "scan_id")},
 	{Name: "settings",
-		Description: "Dashboard settings and stored secrets. action=list (all keys, secret-shaped values masked) | get (one, masked) | set (write; the auth JWT secret and the MCP token can never be set; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited).",
+		Description: "Dashboard settings and stored secrets. action=list (all keys, secret-shaped values masked) | get (one, masked) | set (write; the auth JWT secret and the MCP token can never be set; AUTOAR_MAX_CONCURRENT_SCANS=1..50 changes how many scans run at once, live; DISCORD_CHANNEL_DEFAULT and DISCORD_CHANNEL_<CATEGORY> hold the channel ids of the Discord bot, e.g. FINDINGS, SCANS, MONEY; WEBHOOK_<CATEGORY>_MUTED=true silences one) | reveal (one UNMASKED value for use in a request — allowlisted to persisted keys, audited).",
 		InputSchema: obj(map[string]any{
 			"action": strProp("list | get | set | reveal"),
 			"key":    strProp("setting key, e.g. GITHUB_TOKEN, CVE_RADAR"),
@@ -472,10 +473,14 @@ var mcpTools = []mcpTool{
 			"note":          strProp("intel note (action=set_intel)"),
 		}, "action")},
 	{Name: "cves",
-		Description: "The CVE radar. action=lookup (one tracked CVE: CVSS, vector, CWE, PoC links, template/sweep state — cve) | list (tracked CVEs newest-first; filters q, poc, run=never|active|waiting|tried|ran, min_cvss, limit, offset) | actionable (PoC-confirmed web-reachable CVEs with no template and no sweep yet — the PoC-runner worklist; limit) | mark (admin: set a CVE's run state by hand — cve, mark=ran after you tested it yourself, never to put it back on the worklist, auto to go back to what the runs say).",
+		Description: "The CVE radar. action=lookup (one tracked CVE with everything about it: CVSS, vector, CWE, PoC links, whether it ran, its verdict, its template with the full YAML, its last PoC-day run — cve) | list (tracked CVEs newest-first; filters q, poc, run=never|active|waiting|tried|ran, verdict, min_cvss, limit, offset) | actionable (PoC-confirmed web-reachable CVEs with no template and no sweep yet — the PoC-runner worklist; limit) | mark (set a CVE's run state by hand — cve, mark=ran after you tested it yourself, never to put it back on the worklist, auto to go back to what the runs say) | verdict (say whether the CVE is real — cve, verdict=validated after you saw it work, false_positive to take it off the list and out of scans and alerts until the verdict changes, none to clear it; reason) | set_template (save a nuclei template on the CVE — cve, template=full YAML; it is checked with nuclei, replaces the one saved before, is used by the CVE's runs, and never starts a scan: pocday_run asks for one, and the operator reads and approves the template on the CVE Radar page) | remove (take CVEs off the radar for good: never tracked, alerted or scanned again — cves, reason; only when the operator asks, and never delete rows in the database instead) | restore (bring removed CVEs back — cves). AutoAR reads every PoC: poc_kind is exploit, detect, version-only (only compares versions) or writeup; fakes, empty repos and adverts do not count as a PoC.",
 		InputSchema: obj(map[string]any{
-			"action":   strProp("lookup | list | actionable | mark"),
-			"cve":      strProp("CVE id (action=lookup | mark)"),
+			"action":   strProp("lookup | list | actionable | mark | verdict | set_template | remove | restore"),
+			"cve":      strProp("CVE id (action=lookup | mark | verdict | set_template)"),
+			"cves":     strArrProp("CVE ids, up to 500 (action=remove | restore)"),
+			"reason":   strProp("why (action=remove | verdict, optional)"),
+			"verdict":  map[string]any{"type": "string", "enum": []string{"validated", "false_positive", "removed", "none"}, "description": "action=verdict: validated, false_positive or none. action=list: only CVEs with this verdict; false positives and removed CVEs are left out unless asked for"},
+			"template": strProp("the whole nuclei template as YAML text (action=set_template)"),
 			"mark":     map[string]any{"type": "string", "enum": []string{"ran", "never", "auto"}, "description": "run state to set by hand (action=mark)"},
 			"q":        strProp("substring of CVE id/description (action=list)"),
 			"poc":      boolProp("true = public PoC only, false = none (action=list)"),
@@ -614,6 +619,8 @@ var mcpAliases = map[string]map[string]string{
 	},
 	"cves": {
 		"lookup": "cve_lookup", "list": "list_cves", "actionable": "actionable_cves", "mark": "mark_cve",
+		"verdict": "set_cve_verdict", "set_template": "set_cve_template",
+		"remove": "remove_cves", "restore": "restore_cves",
 	},
 	"corpus": {
 		"search": "search_assets", "assets": "discovered_assets", "ports": "port_lookup", "filter": "corpus_filter",
@@ -1148,13 +1155,14 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpText(mcpJSON(sc))
 
 	case "cve_lookup":
-		rec, err := db.GetCVE(strings.ToUpper(getStr("cve")))
-		if err != nil {
+		d, err := cveDetailOf(strings.ToUpper(getStr("cve")), mcpScanRefHider(role))
+		if errors.Is(err, db.ErrCVENotFound) {
 			return mcpErr(fmt.Errorf("CVE not tracked"))
 		}
-		// Retroactive PoC-author blocklist: drop now-blocked proofs / un-confirm.
-		cveRadarFilterProofs(rec)
-		return mcpText(mcpJSON(rec))
+		if err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(mcpJSON(d))
 
 	case "port_lookup":
 		rows, total, err := db.ListHostPorts(getStr("host"), 0, getInt("limit", 100))
@@ -1466,6 +1474,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			"recent_transactions": moneyNonNil(recentTxs),
 			"summary":             moneySummaryFor(accts, netWorth), "net_worth": moneyNonNil(netWorth),
 			"fx_rates": moneyFXRates(), "budget": moneyBudgetSnapshot(),
+			"sync": moneySyncStates(accts, time.Now()),
 		}))
 	case "money_accounts":
 		accts, err := loadMoneyJSON[MoneyAccount]("money_accounts")
@@ -1644,6 +1653,9 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if v, ok := args["min_cvss"].(float64); ok {
 			f.MinScore = v
 		}
+		if f.Verdict = strings.ToLower(getStr("verdict")); f.Verdict == "none" {
+			f.Verdict = ""
+		}
 		if f.Limit > 200 {
 			f.Limit = 200
 		}
@@ -1656,6 +1668,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			ids = append(ids, r.CVEID)
 		}
 		runs, _ := db.PocdayRunsFor(ids)
+		saved, _ := db.CVETemplateSources(ids)
 		var b strings.Builder
 		fmt.Fprintf(&b, "%d CVE(s) (total %d)\n", len(rows), total)
 		for _, r := range rows {
@@ -1664,8 +1677,17 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			run := runs[r.CVEID]
 			line := fmt.Sprintf("%s | CVSS %.1f | %s | poc=%t | run=%s", r.CVEID, r.CVSSScore, firstNonEmptyStr(r.AttackVector, "vector ?"),
 				r.PoCPublished, db.CVERunState(r, run))
+			if r.PoCPublished && r.PoCKind != "" {
+				line += " | poc_kind " + r.PoCKind
+			}
 			if run != nil {
 				line += fmt.Sprintf(" (pocday %s, %d hits)", run.Status, run.Hits)
+			}
+			if r.ValidatedAt > 0 {
+				line += " | validated"
+			}
+			if s := saved[r.CVEID]; s != "" {
+				line += " | " + pocdaySourceLabel(s) + " template saved"
 			}
 			if r.Label != "" {
 				line += " | label " + r.Label
@@ -1673,6 +1695,52 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			fmt.Fprintf(&b, "%s | %s\n", line, clipText(r.Description, 140))
 		}
 		return mcpText(b.String())
+	case "remove_cves", "restore_cves":
+		list := strings.Fields(getStr("cve"))
+		if raw, ok := args["cves"].([]any); ok {
+			for _, v := range raw {
+				s, _ := v.(string)
+				list = append(list, s)
+			}
+		}
+		ids, err := cveIDList(list)
+		if err != nil {
+			return mcpErr(err)
+		}
+		if name == "restore_cves" {
+			n, err := restoreCVEs(ids)
+			if err != nil {
+				return mcpErr(err)
+			}
+			return mcpText(fmt.Sprintf("%d CVE(s) restored", n))
+		}
+		n, err := db.RemoveCVEs(ids, getStr("reason"), "MCP")
+		if err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(fmt.Sprintf("%d CVE(s) removed for good (%d were removed before)", n, len(ids)-n))
+	case "set_cve_verdict":
+		cve := strings.ToUpper(getStr("cve"))
+		verdict, ok := cveVerdictOf(getStr("verdict"))
+		if _, given := args["verdict"].(string); !given || !ok {
+			return mcpErr(errors.New(cveVerdictHelp))
+		}
+		if err := db.SetCVEVerdict(cve, verdict, getStr("reason"), "MCP"); err != nil {
+			return mcpErr(err)
+		}
+		return mcpText(fmt.Sprintf("%s verdict: %s", cve, firstNonEmptyStr(verdict, "none")))
+	case "set_cve_template":
+		cve := strings.ToUpper(getStr("cve"))
+		text, _ := args["template"].(string)
+		t, status, why := cveSaveTemplate(cve, text, pocdayAgentSource, "MCP")
+		if status != 0 {
+			return mcpErr(errors.New(why))
+		}
+		note := "nothing was started; pocday_run asks for a scan with it"
+		if run, _ := db.GetPocdayRun(cve); run != nil && run.Status == pocdayAwaiting {
+			note = "it waits for the operator's approval on the CVE Radar page; nothing runs before that"
+		}
+		return mcpText(fmt.Sprintf("template %s saved on %s: %s", t.TemplateID, cve, note))
 	case "mark_cve":
 		cve := strings.ToUpper(getStr("cve"))
 		mark := strings.ToLower(getStr("mark"))
@@ -1709,6 +1777,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpText(cve + " queued at the front of the PoC-day queue. CVE scan approval is on: once a template is found the run stops at awaiting_approval and nothing is scanned until the operator approves it on the CVE Radar page (agents cannot approve) — check pocday_status")
 		}
 		return mcpText(cve + " queued at the front of the PoC-day queue — check pocday_status for progress")
+	case "schedules":
+		return mcpSchedules(role, args)
 	case "bulk_scan":
 		return mcpBulkScan(role, args)
 	case "run_scan":

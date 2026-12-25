@@ -1,7 +1,7 @@
 /* Money Management page.
-   Portfolio overview: net-worth cards, income/expense analytics, monthly and
-   yearly bounty charts, income vs spending breakdowns, accounts, EGX holdings
-   and the filterable transaction ledger. Self-contained IIFE — the router calls
+   Net worth and this month, the accounts and how each gets its figures, income
+   against expenses, bounties by month and year, stocks, monthly bills and the
+   list of transactions. Self-contained IIFE — the router calls
    window.loadMoneyPage() when #view-money becomes active. */
 (() => {
   'use strict';
@@ -17,30 +17,6 @@
   let _fxRates = null;
 
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-  const TYPE_COLORS = {
-    bounty: { bg: 'rgba(16, 185, 129, 0.15)', color: '#10b981' },
-    'bounty income': { bg: 'rgba(16, 185, 129, 0.15)', color: '#10b981' },
-    buy: { bg: 'rgba(249, 115, 22, 0.15)', color: '#f97316' },
-    sell: { bg: 'rgba(239, 68, 68, 0.15)', color: '#ef4444' },
-    deposit: { bg: 'rgba(59, 130, 246, 0.15)', color: '#3b82f6' },
-    withdrawal: { bg: 'rgba(239, 68, 68, 0.15)', color: '#ef4444' },
-    dividend: { bg: 'rgba(168, 85, 247, 0.15)', color: '#a855f7' },
-    transfer: { bg: 'rgba(107, 114, 128, 0.15)', color: '#6b7280' },
-    crypto: { bg: 'rgba(168, 85, 247, 0.15)', color: '#a855f7' },
-    investment: { bg: 'rgba(59, 130, 246, 0.15)', color: '#3b82f6' },
-    cash: { bg: 'rgba(234, 179, 8, 0.15)', color: '#eab308' },
-    savings: { bg: 'rgba(6, 182, 212, 0.15)', color: '#06b6d4' },
-    completed: { bg: 'rgba(16, 185, 129, 0.15)', color: '#10b981' },
-    pending: { bg: 'rgba(234, 179, 8, 0.15)', color: '#eab308' },
-    paid: { bg: 'rgba(59, 130, 246, 0.15)', color: '#3b82f6' },
-    default: { bg: 'rgba(107, 114, 128, 0.15)', color: '#9ca3af' },
-  };
-
-  const ACCENT = 'var(--accent-primary, #3b82f6)';
-  const GREEN = 'var(--success, #10b981)';
-  const RED = 'var(--danger, #ef4444)';
-  const AMBER = 'var(--warning, #eab308)';
 
   // ── formatters ───────────────────────────────────────────────────────────
 
@@ -150,20 +126,20 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
-  function typeColor(key) {
-    return TYPE_COLORS[String(key || '').trim().toLowerCase()] || TYPE_COLORS.default;
-  }
-
-  function badge(text, key) {
-    const c = typeColor(key !== undefined ? key : text);
-    return `<span class="money-badge" style="background:${c.bg};color:${c.color}">${esc(text)}</span>`;
-  }
+  const badge = (text, warn) => `<span class="money-badge${warn ? ' warn' : ''}">${esc(text)}</span>`;
 
   function egpValue(v) {
     if (v && typeof v === 'object') {
       return num(v.egp !== undefined ? v.egp : v.total !== undefined ? v.total : v.value);
     }
     return num(v);
+  }
+
+  // A ledger entry from before 2000 has a wrong date: it counts in the totals,
+  // but in no month or year.
+  function ledgerDate(v) {
+    const d = toDate(v);
+    return d && d.getFullYear() >= 2000 ? d : null;
   }
 
   // ── data normalisation ───────────────────────────────────────────────────
@@ -211,7 +187,7 @@
       return {
         id: first(t, ['id', 'transaction_id']) || i,
         date,
-        ts: toDate(date),
+        ts: ledgerDate(date),
         entry: first(t, ['entry', 'description', 'name', 'title']) || '—',
         type,
         typeLower: String(type).toLowerCase(),
@@ -298,12 +274,16 @@
       transactions,
       recurring,
       budget,
+      sync: asArray(src.sync),
       fxUpdated: (src.fx_updated && !String(src.fx_updated).startsWith('0001')) ? src.fx_updated : '',
       totals: {
         totalEgp,
         bountiesUsd,
         cryptoUsdt,
         stocksEgp,
+        cryptoEgp: num(summary.crypto_egp),
+        bountiesEgp: num(summary.bounties_egp),
+        cashEgp: num(summary.cash_egp),
         holdingsValue,
         totalPnl,
         totalPnlPct,
@@ -482,6 +462,16 @@
     return out;
   }
 
+  // lastMonths lists the `limit` months up to `end`, or fewer when the first
+  // entry is younger. It counts back from the end: one entry with a date from
+  // decades ago does not move the window.
+  function lastMonths(first, end, limit) {
+    const n = limit && limit > 0 ? limit : 12;
+    const [y, m] = end.split('-').map(Number);
+    const start = monthKeyOf(new Date(y, m - n, 1));
+    return monthSequence(first > start ? first : start, end);
+  }
+
   // monthlyBountySeries groups bounty income by calendar month in USD,
   // zero-filling the quiet months and keeping the last `limit` (12 by default).
   function monthlyBountySeries(transactions, limit) {
@@ -496,10 +486,9 @@
       byMonth.set(key, b);
     });
     const keys = Array.from(byMonth.keys()).sort();
-    const filled = monthSequence(keys[0], keys[keys.length - 1])
-      .map((key) => byMonth.get(key) || { key, total: 0, count: 0 });
-    const max = limit && limit > 0 ? limit : 12;
-    return filled.slice(-max).map((b) => ({ key: b.key, total: round2(b.total), count: b.count }));
+    return lastMonths(keys[0], keys[keys.length - 1], limit)
+      .map((key) => byMonth.get(key) || { key, total: 0, count: 0 })
+      .map((b) => ({ key: b.key, total: round2(b.total), count: b.count }));
   }
 
   // yearlyBountySeries is the same data grouped by calendar year.
@@ -522,9 +511,9 @@
     return out.map((b) => ({ key: b.key, total: round2(b.total), count: b.count }));
   }
 
-  // monthlyIncomeExpense is the general cash-flow series (USD): only actual
-  // deposits and allowed withdrawals/merchant debits are included.
-  function monthlyIncomeExpense(transactions, limit) {
+  // monthlyIncomeExpense is the general cash-flow series (USD) up to this month:
+  // only actual deposits and allowed withdrawals/merchant debits are included.
+  function monthlyIncomeExpense(transactions, limit, now = new Date()) {
     const rows = (transactions || []).filter((t) => t.ts && (txKind(t) === 'income' || txKind(t) === 'expense'));
     if (!rows.length) return [];
     const byMonth = new Map();
@@ -537,12 +526,8 @@
       byMonth.set(key, b);
     });
     const keys = Array.from(byMonth.keys()).sort();
-    const nowKey = monthKeyOf(new Date());
-    const end = keys[keys.length - 1] > nowKey ? keys[keys.length - 1] : nowKey;
-    const months = limit && limit > 0 ? limit : 12;
-    return monthSequence(keys[0], end)
+    return lastMonths(keys[0], monthKeyOf(now), limit)
       .map((key) => byMonth.get(key) || { key, income: 0, expense: 0 })
-      .slice(-months)
       .map((b) => ({ key: b.key, income: round2(b.income), expense: round2(b.expense) }));
   }
 
@@ -586,10 +571,6 @@
   const SOURCE_LABELS = {
     binance: 'Binance', bybit: 'Bybit', nsave: 'nsave', qnb: 'QNB',
   };
-  const SOURCE_COLORS = {
-    Binance: '#f59e0b', Bybit: '#f97316', nsave: '#3b82f6', QNB: '#8b5cf6',
-  };
-
   // incomeBySource sums only general cash income (USD), biggest first.
   function incomeBySource(transactions) {
     const map = new Map();
@@ -601,21 +582,21 @@
       map.set(name, (map.get(name) || 0) + toUsd(t.amount, t.currency));
     });
     return Array.from(map.entries())
-      .map(([name, total]) => ({ name, total: round2(total), color: SOURCE_COLORS[name] }))
+      .map(([name, total]) => ({ name, total: round2(total) }))
       .filter((s) => s.total > 0)
       .sort((a, b) => b.total - a.total);
   }
 
   // Spending categories, checked in order; the first keyword hit wins.
   const SPEND_RULES = [
-    { name: 'Cloud', color: '#3b82f6', match: ['google', 'gcp', 'oracle', 'aws', 'azure', 'ovh', 'digitalocean', 'hetzner', 'cloud'] },
-    { name: 'AI', color: '#a855f7', match: ['claude', 'anthropic', 'openai', 'chatgpt', 'deepseek', 'gemini', 'cursor', 'perplexity'] },
-    { name: 'Gaming', color: '#f97316', match: ['codashop', 'my.games', 'steam', 'playstation', 'xbox', 'nintendo'] },
-    { name: 'Payment fees', color: '#eab308', match: ['paypal', 'fee', 'charge', 'commission'] },
-    { name: 'EGP account', color: '#14b8a6', match: ['egp account'] },
-    { name: 'Exchange withdrawals', color: '#6b7280', match: ['binance', 'bybit', 'transfer', 'withdraw'] },
+    { name: 'Cloud', match: ['google', 'gcp', 'oracle', 'aws', 'azure', 'ovh', 'digitalocean', 'hetzner', 'cloud'] },
+    { name: 'AI', match: ['claude', 'anthropic', 'openai', 'chatgpt', 'deepseek', 'gemini', 'cursor', 'perplexity'] },
+    { name: 'Gaming', match: ['codashop', 'my.games', 'steam', 'playstation', 'xbox', 'nintendo'] },
+    { name: 'Payment fees', match: ['paypal', 'fee', 'charge', 'commission'] },
+    { name: 'EGP account', match: ['egp account'] },
+    { name: 'Exchange withdrawals', match: ['binance', 'bybit', 'transfer', 'withdraw'] },
   ];
-  const OTHER_SPEND = { name: 'Other', color: '#9ca3af' };
+  const OTHER_SPEND = { name: 'Other' };
 
   function expenseCategory(t) {
     const hay = `${t.entry || ''} ${t.notes || ''}`.toLowerCase();
@@ -637,11 +618,7 @@
     const order = SPEND_RULES.map((r) => r.name).concat([OTHER_SPEND.name]);
     return order
       .filter((name) => (map.get(name) || 0) > 0)
-      .map((name) => ({
-        name,
-        total: round2(map.get(name)),
-        color: (SPEND_RULES.find((r) => r.name === name) || OTHER_SPEND).color,
-      }));
+      .map((name) => ({ name, total: round2(map.get(name)) }));
   }
 
   // incomeStats powers the summary cards. Income and expenses are USD
@@ -714,6 +691,10 @@
 
   // _txFilter holds the active ledger filters; render() re-runs on change.
   let _txFilter = { kind: 'all', platform: 'all' };
+  // The list starts with the newest; the rest comes with a click.
+  const TX_FIRST = 50;
+  let _txAll = false;
+  let _budgetOpen = false;
 
   function filterTransactions(transactions, kind, platform) {
     const k = kind || 'all';
@@ -739,267 +720,152 @@
     style.id = 'money-page-styles';
     style.textContent = `
       /* ── Money page ─────────────────────────────────────────────────────── */
-      .money-stats {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 14px;
-        margin-bottom: 18px;
-      }
-      .money-stat-card {
-        position: relative;
-        background: var(--bg-card);
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 20px;
-        overflow: hidden;
-        min-width: 0;
-      }
-      .money-stat-card::after {
-        content: '';
-        position: absolute;
-        top: 0;
-        left: 20px;
-        width: 26px;
-        height: 2px;
-        border-radius: 0 0 2px 2px;
-        background: var(--money-accent, ${ACCENT});
-      }
-      .money-stat-label {
-        text-transform: uppercase;
-        font-size: 11px;
-        font-weight: 600;
-        letter-spacing: 0.5px;
-        color: var(--text-muted);
-      }
-      .money-stat-value {
-        margin-top: 10px;
-        font-size: 28px;
-        font-weight: 700;
-        letter-spacing: -0.5px;
-        font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-        color: var(--text-primary);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .money-stat-value.money-accented { color: var(--money-accent, ${ACCENT}); }
-      .money-stat-sub {
-        margin-top: 8px;
-        font-size: 12px;
-        color: var(--text-secondary);
-        font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      .money-columns {
-        display: grid;
-        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-        gap: 18px;
-        align-items: start;
-        margin-bottom: 18px;
-      }
-      .money-col-left,
-      .money-col-right {
-        display: flex;
-        flex-direction: column;
-        gap: 18px;
-        min-width: 0;
-      }
+      #view-money { --money-in: var(--accent-emerald); --money-out: var(--accent-red); font-variant-numeric: tabular-nums; }
+      #view-money > .money-card, .money-two { margin-bottom: 16px; }
+      .money-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+      .money-top { align-items: stretch; }
 
       .money-card {
         background: var(--bg-card);
         border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 20px;
+        border-radius: 14px;
+        padding: 20px 22px;
         min-width: 0;
       }
-      .money-card-head {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 12px;
-        margin-bottom: 14px;
+      .money-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; min-height: 28px; margin-bottom: 14px; }
+      .money-card-title { font-size: 14px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 7px; }
+      .money-card-meta { font-size: 12px; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 4px 16px; }
+      .money-card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .money-hintmark {
+        width: 15px; height: 15px; border-radius: 50%;
+        display: inline-flex; align-items: center; justify-content: center;
+        border: 1px solid var(--border-bright); color: var(--text-muted);
+        font-size: 10px; font-weight: 600; line-height: 1; cursor: help;
       }
-      .money-card-title {
-        font-size: 13px;
-        font-weight: 600;
-        color: var(--text-primary);
-        letter-spacing: 0.2px;
-      }
-      .money-card-meta {
-        font-size: 11px;
-        color: var(--text-muted);
-        font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-        text-align: right;
-      }
+      .money-mini { padding: 4px 11px; font-size: 12px; }
+      .money-pos { color: var(--money-in); }
+      .money-neg { color: var(--money-out); }
+      .money-strong { color: var(--text-primary); font-weight: 500; }
+      .money-subtle { color: var(--text-muted); font-size: 12px; }
+      .money-num { white-space: nowrap; }
 
+      .money-more { position: relative; }
+      .money-more summary { list-style: none; cursor: pointer; }
+      .money-more summary::-webkit-details-marker { display: none; }
+      .money-more-menu {
+        position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 210px; padding: 5px;
+        background: var(--bg-card); border: 1px solid var(--border-bright); border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+      }
+      .money-more-menu button {
+        display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 7px; background: none;
+        color: var(--text-primary); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+      }
+      .money-more-menu button:hover, .money-more-menu button:focus-visible { background: var(--bg-card-hover); }
+
+      /* Net worth and this month */
+      .money-hero { font-size: 36px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.15; color: var(--text-primary); overflow-wrap: anywhere; }
+      .money-hero small { font-size: 16px; font-weight: 500; letter-spacing: 0; color: var(--text-muted); }
+      .money-hero-sub { margin: 4px 0 20px; font-size: 13px; color: var(--text-muted); }
+      .money-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+      .money-fig-label { font-size: 12px; color: var(--text-muted); }
+      .money-fig-value { margin-top: 2px; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; color: var(--text-primary); overflow-wrap: anywhere; }
+      .money-fig-value.money-pos { color: var(--money-in); }
+      .money-fig-value.money-neg { color: var(--money-out); }
+      .money-line { display: flex; align-items: center; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; min-height: 46px; border-top: 1px solid var(--border); font-size: 13px; color: var(--text-secondary); }
+      .money-line b { font-weight: 600; color: var(--text-primary); }
+      .money-line b.money-neg { color: var(--money-out); }
+      .money-line-end { display: flex; align-items: center; gap: 10px; }
+      .money-meter, .money-bars-track { height: 6px; border-radius: 99px; background: color-mix(in srgb, var(--text-muted) 20%, transparent); overflow: hidden; }
+      .money-meter i, .money-bars-track i { display: block; height: 100%; border-radius: 99px; background: var(--accent-cyan); }
+      .money-meter[data-state="near"] i { background: var(--accent-amber); }
+      .money-meter[data-state="over"] i { background: var(--money-out); }
+      .money-budget-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--border); font-size: 13px; color: var(--text-secondary); }
+      .money-budget-form input { width: 110px; padding: 6px 10px; border: 1px solid var(--border-bright); border-radius: 8px; background: var(--bg-input); color: var(--text-primary); font: inherit; }
+
+      .money-bars { display: grid; gap: 11px; }
+      .money-bars-row { display: grid; grid-template-columns: minmax(0, 9.5em) minmax(40px, 1fr) minmax(0, auto) 3em; align-items: center; gap: 12px; font-size: 13px; }
+      .money-bars-name { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .money-bars-val { min-width: 8.5em; text-align: right; color: var(--text-primary); white-space: nowrap; }
+      .money-bars-pct { text-align: right; font-size: 12px; color: var(--text-muted); }
+
+      /* Accounts */
+      .money-accts { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 12px; }
+      .money-acct { border: 1px solid var(--border); border-radius: 12px; padding: 13px 15px; min-width: 0; }
+      .money-acct-name { font-size: 12px; color: var(--text-secondary); }
+      .money-acct-bal { margin: 3px 0 8px; font-size: 17px; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+      .money-acct-bal small { font-size: 11px; font-weight: 500; color: var(--text-muted); }
+      .money-acct-state { display: flex; align-items: baseline; gap: 7px; font-size: 12px; line-height: 1.4; color: var(--text-muted); }
+      .money-acct-state i { flex: 0 0 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--text-muted); }
+      .money-acct[data-kind="ok"] .money-acct-state i { border: 0; background: var(--money-in); }
+      .money-acct[data-kind="warn"] .money-acct-state i { border: 0; background: var(--accent-amber); }
+      .money-acct[data-kind="warn"] .money-acct-state { color: var(--accent-amber); }
+      .money-acct-why { margin-top: 6px; font-size: 12px; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
+
+      /* Charts */
+      .money-plot { --up: var(--accent-cyan); padding-top: 6px; }
+      .money-plot[data-flow] { --up: var(--money-in); }
+      .money-plot-area { position: relative; height: 200px; margin-left: 48px; }
+      .money-plot[data-flow] .money-plot-area { height: 260px; }
+      .money-gl { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--border); }
+      .money-gl.zero { border-color: var(--border-strong, var(--border-bright)); }
+      .money-gl span { position: absolute; right: 100%; margin-right: 9px; transform: translateY(-50%); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+      .money-cols { position: absolute; inset: 0; display: flex; }
+      .money-col { position: relative; flex: 1 1 0; min-width: 0; border-radius: 6px; outline: none; }
+      .money-col:hover, .money-col:focus-visible { background: color-mix(in srgb, var(--text-muted) 11%, transparent); }
+      .money-col > i { position: absolute; left: 50%; width: min(26px, 62%); transform: translateX(-50%); min-height: 2px; }
+      .money-col > i.up { background: var(--up); border-radius: 4px 4px 0 0; }
+      .money-col > i.down { background: var(--money-out); border-radius: 0 0 4px 4px; }
+      .money-col > i b { position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%); margin-bottom: 3px; font-size: 11px; font-style: normal; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
+      .money-x { display: flex; margin: 8px 0 0 48px; }
+      .money-x span { flex: 1 1 0; min-width: 0; text-align: center; font-size: 11px; line-height: 1.35; color: var(--text-muted); }
+      .money-x em { display: block; font-size: 10px; font-style: normal; color: var(--text-faint); }
+      .money-tip {
+        display: none; position: absolute; top: 8px; z-index: 5; min-width: 176px; padding: 10px 12px; pointer-events: none;
+        background: var(--bg-card); border: 1px solid var(--border-bright); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28); font-size: 12px;
+      }
+      .money-col.first .money-tip { left: calc(50% + 20px); }
+      .money-col.last .money-tip { right: calc(50% + 20px); }
+      .money-col:hover .money-tip, .money-col:focus-visible .money-tip { display: grid; gap: 5px; }
+      .money-tip strong { font-weight: 600; color: var(--text-primary); }
+      .money-tip span { display: flex; align-items: center; gap: 7px; color: var(--text-secondary); white-space: nowrap; }
+      .money-tip span b { margin-left: auto; padding-left: 14px; font-weight: 600; color: var(--text-primary); }
+      .money-tip [data-key], .money-key [data-key] { flex: none; width: 9px; height: 9px; border-radius: 3px; background: var(--money-in); }
+      .money-tip [data-key="down"], .money-key [data-key="down"] { background: var(--money-out); }
+      .money-key { display: inline-flex; align-items: center; gap: 7px; }
+      .money-key b { font-weight: 600; color: var(--text-primary); }
+      .money-foot { margin-top: 14px; font-size: 12px; color: var(--text-muted); }
+
+      /* Tables */
       .money-table-wrap { overflow-x: auto; }
-      .money-table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 13px;
-      }
-      .money-table th {
-        text-align: left;
-        text-transform: uppercase;
-        font-size: 11px;
-        font-weight: 600;
-        letter-spacing: 0.5px;
-        color: var(--text-muted);
-        padding: 0 12px 10px 0;
-        white-space: nowrap;
-      }
-      .money-table th:last-child,
-      .money-table td:last-child { padding-right: 0; }
-      .money-table th.money-right,
-      .money-table td.money-right { text-align: right; }
-      .money-table td {
-        padding: 10px 12px 10px 0;
-        border-bottom: 1px solid var(--border);
-        color: var(--text-secondary);
-        vertical-align: middle;
-      }
+      .money-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      .money-table th { padding: 0 12px 8px 0; text-align: left; font-size: 12px; font-weight: 500; color: var(--text-muted); white-space: nowrap; border-bottom: 1px solid var(--border); }
+      .money-table td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--border); color: var(--text-secondary); vertical-align: middle; }
       .money-table tbody tr:last-child td { border-bottom: 0; }
-      .money-table tbody tr { transition: background 0.12s ease; }
-      .money-table tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
+      .money-table :is(th, td):last-child { padding-right: 0; }
+      .money-table .money-right { text-align: right; }
+      .money-table td.money-pos { color: var(--money-in); }
+      .money-table td.money-strong { color: var(--text-primary); }
+      .money-paused { opacity: 0.6; }
+      .money-rowbtns { width: 1%; white-space: nowrap; }
+      .money-sum { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; font-size: 13px; }
+      .money-sum b { font-size: 18px; font-weight: 600; color: var(--text-primary); }
+      .money-date { width: 1%; white-space: nowrap; }
+      .money-ledger { min-width: 640px; }
+      .money-entry { max-width: 0; width: 55%; }
+      .money-entry > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .money-badge { display: inline-block; padding: 1px 9px; border-radius: 99px; border: 1px solid var(--border-bright); font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+      .money-badge.warn { border-color: transparent; background: var(--accent-amber-dim); color: var(--accent-amber); }
+      .money-showall { display: block; margin: 14px auto 0; }
 
-      .money-strong { color: var(--text-primary); font-weight: 600; }
-      .money-mono {
-        font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-        font-variant-numeric: tabular-nums;
-      }
-      .money-ticker { font-weight: 700; color: var(--text-primary); letter-spacing: 0.3px; }
-      .money-subtle { color: var(--text-muted); font-size: 11px; }
-      .money-pos { color: ${GREEN}; }
-      .money-neg { color: ${RED}; }
-      .money-flat { color: var(--text-muted); }
-      /* Table cells set their own colour, so P&L classes need the extra weight. */
-      .money-table td.money-pos { color: ${GREEN}; }
-      .money-table td.money-neg { color: ${RED}; }
-      .money-table td.money-flat { color: var(--text-muted); }
+      .money-filters { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+      .money-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--text-muted) 12%, transparent); }
+      .money-seg button { padding: 5px 13px; border: 0; border-radius: 7px; background: none; color: var(--text-secondary); font: inherit; font-size: 13px; cursor: pointer; }
+      .money-seg button:hover { color: var(--text-primary); }
+      .money-seg button[aria-pressed="true"] { background: var(--bg-card); color: var(--text-primary); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); }
+      .money-filters select { padding: 7px 30px 7px 11px; border: 1px solid var(--border-bright); border-radius: 9px; background-color: var(--bg-input); color: var(--text-primary); font: inherit; font-size: 13px; }
 
-      .money-badge {
-        display: inline-block;
-        padding: 2px 8px;
-        border-radius: 4px;
-        font-size: 11px;
-        font-weight: 600;
-        line-height: 1.6;
-        white-space: nowrap;
-      }
-
-      .money-weight { display: flex; align-items: center; gap: 8px; min-width: 90px; }
-      .money-weight-track {
-        flex: 1;
-        height: 5px;
-        border-radius: 999px;
-        background: var(--bg-raise, rgba(255, 255, 255, 0.07));
-        overflow: hidden;
-      }
-      .money-weight-fill {
-        height: 100%;
-        border-radius: 999px;
-        background: ${ACCENT};
-        transition: width 0.3s ease;
-      }
-      .money-weight-label {
-        font-size: 11px;
-        color: var(--text-muted);
-        min-width: 38px;
-        text-align: right;
-      }
-
-      .money-chart {
-        display: flex;
-        align-items: stretch;
-        justify-content: flex-start;
-        gap: 10px;
-        height: 190px;
-        padding: 4px 2px 0;
-        overflow-x: auto;
-        overflow-y: hidden;
-      }
-      .money-bar-col {
-        flex: 1 1 0;
-        min-width: 34px;
-        max-width: 72px;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 6px;
-      }
-      .money-bar-value {
-        font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-        font-size: 10px;
-        color: var(--text-muted);
-        white-space: nowrap;
-      }
-      .money-bar-track {
-        flex: 1;
-        width: 100%;
-        display: flex;
-        align-items: flex-end;
-        justify-content: center;
-      }
-      .money-bar {
-        width: 100%;
-        max-width: 40px;
-        min-width: 32px;
-        border-radius: 4px 4px 0 0;
-        background: ${ACCENT};
-        opacity: 0.85;
-        transition: height 0.3s ease, opacity 0.15s ease;
-      }
-      .money-bar:hover { opacity: 1; }
-      .money-bar-label {
-        font-size: 10px;
-        color: var(--text-muted);
-        white-space: nowrap;
-      }
-      .money-chart-note {
-        margin-top: 12px;
-        font-size: 11px;
-        color: var(--text-muted);
-        line-height: 1.5;
-      }
-
-      .money-quick-list { display: flex; flex-direction: column; }
-      .money-quick-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        padding: 10px 0;
-        border-bottom: 1px solid var(--border);
-        font-size: 12px;
-      }
-      .money-quick-row:last-child { border-bottom: 0; }
-      .money-quick-label { color: var(--text-muted); }
-      .money-quick-value {
-        font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-        color: var(--text-primary);
-        font-weight: 600;
-      }
-
-      .money-empty {
-        padding: 24px 12px;
-        text-align: center;
-        font-size: 12px;
-        color: var(--text-muted);
-        border: 1px dashed var(--border);
-        border-radius: 10px;
-      }
+      .money-empty { padding: 26px 12px; text-align: center; font-size: 13px; line-height: 1.6; color: var(--text-muted); }
       .money-empty strong { color: var(--text-secondary); font-weight: 600; }
-
-      .money-notes {
-        max-width: 220px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        color: var(--text-muted);
-      }
 
       /* ── Add-transaction modal ─────────────────────────────────────────── */
       body.money-modal-open { overflow: hidden; }
@@ -1075,7 +941,7 @@
       .money-field input:focus,
       .money-field select:focus,
       .money-field textarea:focus {
-        border-color: ${ACCENT};
+        border-color: var(--accent-cyan);
         box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
       }
       .money-field textarea { resize: vertical; min-height: 64px; }
@@ -1106,155 +972,31 @@
       }
       .money-form-error {
         grid-column: 1 / -1;
-        color: ${RED};
+        color: var(--accent-red);
         font-size: 12px;
         line-height: 1.45;
       }
       .money-form-error[hidden] { display: none; }
 
-      /* ── Analytics ─────────────────────────────────────────────────────── */
-      .money-analytics {
-        display: grid;
-        grid-template-columns: repeat(6, minmax(0, 1fr));
-        gap: 14px;
-        margin-bottom: 18px;
-      }
-      .money-analytics .money-stat-card { padding: 16px 18px; }
-      .money-analytics .money-stat-value { font-size: 21px; margin-top: 8px; }
-      .money-analytics .money-stat-sub { margin-top: 6px; font-size: 11px; }
-
-      .money-chart-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 18px;
-        margin-bottom: 18px;
-      }
-      .money-chart-grid > .money-card { margin: 0; }
-
-      .money-bar.income { background: ${GREEN}; }
-      .money-bar.expense { background: ${RED}; }
-      .money-bar.year { background: #a855f7; }
-      .money-bar-group {
-        display: flex;
-        align-items: flex-end;
-        justify-content: center;
-        gap: 3px;
-        width: 100%;
-        height: 100%;
-      }
-      .money-bar-group .money-bar { min-width: 0; width: 46%; max-width: 20px; }
-
-      .money-legend {
-        margin-top: 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 7px;
-      }
-      .money-legend-row {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        font-size: 12px;
-      }
-      .money-legend-dot {
-        width: 9px;
-        height: 9px;
-        border-radius: 3px;
-        flex: 0 0 auto;
-      }
-      .money-legend-name { color: var(--text-secondary); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .money-legend-val {
-        color: var(--text-primary);
-        font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-        font-variant-numeric: tabular-nums;
-      }
-      .money-legend-pct { color: var(--text-muted); width: 44px; text-align: right; font-size: 11px; }
-
-      .money-donut-wrap {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 6px 0 2px;
-      }
-      .money-donut-svg { width: 168px; height: 168px; max-width: 100%; }
-      .money-donut-total {
-        fill: var(--text-primary);
-        font-size: 13px;
-        font-weight: 700;
-        font-family: var(--font-mono, 'SF Mono', ui-monospace, monospace);
-      }
-      .money-donut-caption { fill: var(--text-muted); font-size: 8px; letter-spacing: 0.6px; }
-
-      /* ── Ledger filters ────────────────────────────────────────────────── */
-      .money-filters {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 10px 18px;
-        margin-bottom: 14px;
-      }
-      .money-filter-group { display: flex; flex-wrap: wrap; gap: 6px; }
-      .money-filter {
-        appearance: none;
-        background: transparent;
-        border: 1px solid var(--border);
-        color: var(--text-secondary);
-        border-radius: 999px;
-        padding: 4px 12px;
-        font-size: 12px;
-        font-family: inherit;
-        cursor: pointer;
-        transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-      }
-      .money-filter:hover { color: var(--text-primary); border-color: var(--text-muted); }
-      .money-filter.active {
-        background: rgba(59, 130, 246, 0.15);
-        border-color: ${ACCENT};
-        color: ${ACCENT};
-        font-weight: 600;
-      }
-
-      /* ── Budget & recurring ────────────────────────────────────────────── */
-      .money-budget { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
-      .money-budget-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 12.5px; }
-      .money-budget-label { color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; font-size: 11px; }
-      .money-budget-value { font-size: 18px; font-weight: 700; color: var(--text-primary); }
-      .money-budget-track {
-        height: 8px;
-        border-radius: 999px;
-        background: var(--bg-input, rgba(255,255,255,0.06));
-        overflow: hidden;
-      }
-      .money-budget-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
-      .money-budget-flag { font-weight: 600; font-size: 12px; }
-      .money-budget-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
-      .money-budget-form label { font-size: 12px; color: var(--text-muted); }
-      .money-budget-form input {
-        width: 130px;
-        background: var(--bg-input);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 6px 10px;
-        color: var(--text-primary);
-        font-family: inherit;
-        font-size: 13px;
-      }
-      .money-card-foot { padding: 10px 16px 14px; }
-      .money-mini { padding: 3px 9px; font-size: 11.5px; }
-
-      @media (max-width: 1180px) {
-        .money-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .money-analytics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      }
       @media (max-width: 1000px) {
-        .money-columns { grid-template-columns: minmax(0, 1fr); }
-        .money-chart-grid { grid-template-columns: minmax(0, 1fr); }
+        .money-two { grid-template-columns: minmax(0, 1fr); }
       }
       @media (max-width: 620px) {
-        .money-stats { grid-template-columns: minmax(0, 1fr); }
-        .money-analytics { grid-template-columns: minmax(0, 1fr); }
-        .money-stat-value { font-size: 24px; }
-        .money-analytics .money-stat-value { font-size: 22px; }
+        .money-card { padding: 16px; }
+        .money-hero { font-size: 30px; }
+        .money-figs { gap: 10px; }
+        .money-fig-value { font-size: 17px; }
+        .money-bars-row { grid-template-columns: minmax(0, 1fr) auto 3em; gap: 5px 10px; }
+        .money-bars-track { grid-column: 1 / -1; order: 1; }
+        .money-accts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .money-plot-area { margin-left: 40px; }
+        .money-x { margin-left: 40px; }
+        .money-x span { font-size: 10px; }
+        /* above the bars, and never past the edge of the plot */
+        .money-col.first .money-tip, .money-col.last .money-tip { left: calc(50% - var(--at) * 190px); right: auto; top: auto; bottom: calc(100% + 4px); width: 190px; min-width: 0; }
+        .money-ledger { min-width: 0; }
+        .money-ledger :is(th, td):is(:nth-child(3), :nth-child(4)) { display: none; }
+        .money-seg button { padding: 5px 9px; font-size: 12px; }
         .money-form { grid-template-columns: minmax(0, 1fr); }
         .money-modal { padding: 16px; }
       }
@@ -1315,722 +1057,420 @@
     const el = container();
     el.innerHTML = `
       ${renderHeader()}
-      ${renderSummaryCards()}
-      ${renderAnalyticsCards()}
-      <div class="money-chart-grid">
-        ${renderMonthlyIncomeChart()}
-        ${renderYearlyIncomeChart()}
-      </div>
+      <div class="money-two money-top">${renderNetWorth()}${renderMonth()}</div>
+      ${renderAccounts()}
       ${renderIncomeExpenseChart()}
-      <div class="money-chart-grid">
-        ${renderIncomeSourceChart()}
-        ${renderSpendingChart()}
-      </div>
-      <div class="money-columns">
-        <div class="money-col-left">
-          ${renderBudgetCard()}
-          ${renderRecurring()}
-          ${renderAccounts()}
-          ${renderHoldings()}
-        </div>
-        <div class="money-col-right">
-          ${renderQuickStats()}
-        </div>
-      </div>
+      <div class="money-two">${renderMonthlyIncomeChart()}${renderYearlyIncomeChart()}</div>
+      <div class="money-two">${renderIncomeSourceChart()}${renderSpendingChart()}</div>
+      <div class="money-two">${renderHoldings()}${renderRecurring()}</div>
       ${renderTransactions()}
     `;
-    wireEvents();
+    el.onclick = onClick;
+    el.onchange = onChange;
+    el.onsubmit = onSubmit;
   }
+
+  function card(title, meta, body, attrs) {
+    return `
+      <section class="money-card"${attrs ? ` ${attrs}` : ''}>
+        <div class="money-card-head">
+          <h2 class="money-card-title">${title}</h2>
+          ${meta ? `<div class="money-card-meta">${meta}</div>` : ''}
+        </div>
+        ${body}
+      </section>
+    `;
+  }
+
+  const empty = (title, text) => `<div class="money-empty"><strong>${title}</strong>${text ? `<br>${text}` : ''}</div>`;
+  // What a figure counts, for whoever wants to know: on hover, not on the page.
+  const hint = (text) => `<span class="money-hintmark" tabindex="0" role="note" aria-label="${esc(text)}" title="${esc(text)}">?</span>`;
 
   function renderHeader() {
     return `
       <div class="view-header">
         <div>
           <h1 class="view-title">Money Management</h1>
-          <div class="view-subtitle">Portfolio overview &amp; transaction history</div>
+          <div class="view-subtitle">What you have, what comes in and what goes out</div>
         </div>
         <div class="view-head-actions">
-          <button class="btn btn-ghost" id="money-sync-all" type="button" title="Force-refresh Binance, Bybit, HackerOne, YesWeHack, Thndr and EGX prices in turn">Sync All</button>
-          <button class="btn btn-ghost" id="money-sync-binance" type="button" title="Force-refresh Binance balance">Sync Binance</button>
-          <button class="btn btn-ghost" id="money-sync-bybit" type="button" title="Force-refresh Bybit balance">Sync Bybit</button>
-          <button class="btn btn-ghost" id="money-sync-ywh" type="button" title="Force-refresh YesWeHack bounty earnings">Sync YWH</button>
-          <button class="btn btn-ghost" id="money-sync-h1" type="button" title="Force-refresh HackerOne bounty earnings">Sync H1</button>
-          <button class="btn btn-ghost" id="money-sync-thndr" type="button" title="Thndr has no API — paste your holdings">Sync Thndr</button>
-          <button class="btn btn-ghost" id="money-import-statement" type="button" title="Import an nsave PDF statement, a QNB .xls statement or a CSV ledger export — duplicate rows are skipped">Import</button>
-          <button class="btn btn-ghost" id="money-export-csv" type="button" title="Download every transaction as a CSV file">Export CSV</button>
-          <button class="btn btn-ghost" id="money-recategorize" type="button" title="Re-run the nsave categorisation rules over every transaction (bounties, income, expenses, transfers)">Recategorize</button>
-          <input id="money-import-file" type="file" accept="application/pdf,.pdf,application/vnd.ms-excel,.xls,text/csv,.csv" hidden>
           <button class="btn btn-primary" id="money-add-tx" type="button">+ Transaction</button>
+          <details class="money-more">
+            <summary class="btn btn-ghost" aria-label="More actions" title="More actions">⋯</summary>
+            <div class="money-more-menu">
+              <button id="money-export-csv" type="button">Export as CSV</button>
+              <button id="money-recategorize" type="button" title="Sorts every transaction into income, expenses, bounties and transfers again">Recategorize transactions</button>
+            </div>
+          </details>
         </div>
       </div>
     `;
   }
 
-  function renderSummaryCards(data = _data) {
-    const t = data.totals;
-    const accounts = data.accounts;
-    const holdings = data.holdings;
-
-    const bountyPlatforms = Array.from(new Set(
-      data.transactions
-        .filter((x) => x.typeLower.indexOf('bounty') !== -1 && x.platform && x.platform !== '—')
-        .map((x) => x.platform),
-    )).slice(0, 3);
-
-    const cryptoAccounts = accounts.filter((a) => a.typeLower.indexOf('crypto') !== -1).length;
-
-    const pnlClass = t.totalPnl > 0 ? 'money-pos' : t.totalPnl < 0 ? 'money-neg' : 'money-flat';
-    const pnlArrow = t.totalPnl > 0 ? '▲' : t.totalPnl < 0 ? '▼' : '•';
-    const stocksSubMetric = holdings.length ? `${pnlArrow} ${fmtPct(t.totalPnlPct)}` : '';
-    const stocksSub = holdings.length
-      ? `${fmtSignedMoney(t.totalPnl, 'EGP')} all-time`
-      : 'No positions yet';
-
-    const cards = [
-      {
-        label: 'Total Net Worth',
-        value: fmtMoney(t.totalEgp, 'EGP'),
-        sub: `${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'} · ${holdings.length} holdings`,
-        accent: ACCENT,
-        accented: true,
-      },
-      {
-        label: 'Bug Bounties',
-        value: fmtMoney(t.bountiesUsd, 'USD'),
-        sub: bountyPlatforms.length ? bountyPlatforms.join(' · ') : 'No bounty income recorded',
-        accent: GREEN,
-        accented: false,
-      },
-      {
-        label: 'Crypto',
-        value: fmtMoney(t.cryptoUsdt, 'USDT'),
-        sub: cryptoAccounts ? `${cryptoAccounts} ${cryptoAccounts === 1 ? 'wallet' : 'wallets'} tracked` : 'No crypto accounts',
-        accent: AMBER,
-        accented: false,
-      },
-      {
-        label: 'Stocks (EGX)',
-        value: fmtMoney(t.stocksEgp, 'EGP'),
-        sub: stocksSub,
-        subMetric: stocksSubMetric,
-        subMetricClass: pnlClass,
-        accent: '#a855f7',
-        accented: false,
-      },
-    ];
-
+  // barList is a list of amounts with one bar each. The name says what it is, so
+  // all bars have one colour.
+  function barList(rows) {
+    const max = rows.reduce((m, r) => Math.max(m, r.value), 0) || 1;
+    const total = rows.reduce((s, r) => s + r.value, 0) || 1;
     return `
-      <div class="money-stats">
-        ${cards.map((c) => `
-          <div class="money-stat-card" style="--money-accent:${c.accent}">
-            <div class="money-stat-label">${esc(c.label)}</div>
-            <div class="money-stat-value${c.accented ? ' money-accented' : ''}">${esc(c.value)}</div>
-            <div class="money-stat-sub">${c.subMetric ? `<span class="${esc(c.subMetricClass)}">${esc(c.subMetric)}</span> · ` : ''}${esc(c.sub)}</div>
+      <div class="money-bars">
+        ${rows.map((r) => `
+          <div class="money-bars-row">
+            <span class="money-bars-name">${esc(r.name)}</span>
+            <span class="money-bars-track"><i style="width:${(r.value > 0 ? Math.max(1, (r.value / max) * 100) : 0).toFixed(1)}%"></i></span>
+            <span class="money-bars-val">${esc(r.text)}</span>
+            <span class="money-bars-pct">${esc(NF0.format((r.value / total) * 100))}%</span>
           </div>
         `).join('')}
       </div>
     `;
   }
 
-  // renderBudgetCard shows this month's spend against the configured ceiling,
-  // and doubles as the place the ceiling is set (the task's "budget input field
-  // in the Money page settings area").
-  function renderBudgetCard() {
-    const b = _data.budget || { budgetUsd: 0, spentUsd: 0, percent: 0, exceeded: false, recurringUsd: 0 };
-    const month = b.month || monthKeyOf(new Date());
-    const hasBudget = b.budgetUsd > 0;
-    const pct = hasBudget ? Math.min(100, Math.max(0, b.percent)) : 0;
-    const barColor = b.exceeded ? RED : pct > 80 ? AMBER : GREEN;
-    const left = hasBudget ? b.budgetUsd - b.spentUsd : 0;
+  function renderNetWorth(data = _data) {
+    const t = data.totals;
+    const usd = toUsd(t.totalEgp, 'EGP');
+    const parts = [
+      { name: 'Crypto', value: t.cryptoEgp, text: fmtMoney(t.cryptoUsdt, 'USDT') },
+      { name: 'Bug bounties', value: t.bountiesEgp, text: fmtMoney(t.bountiesUsd, 'USD') },
+      { name: 'Stocks (EGX)', value: t.stocksEgp, text: fmtMoney(t.stocksEgp, 'EGP') },
+      { name: 'Bank and cash', value: t.cashEgp, text: fmtMoney(t.cashEgp, 'EGP') },
+    ].filter((p) => p.value > 0).sort((a, b) => b.value - a.value);
+    return card('Net worth', data.fxUpdated ? `<span title="${esc(fmtDate(data.fxUpdated))}">rates from ${esc(relTime(data.fxUpdated))}</span>` : '', `
+      <div class="money-hero">${esc(NF0.format(t.totalEgp))} <small>EGP</small></div>
+      <div class="money-hero-sub">≈ ${esc(NF0.format(usd))} USD</div>
+      ${parts.length ? barList(parts) : ''}
+    `);
+  }
 
-    const status = hasBudget
-      ? (b.exceeded
-        ? `<span class="money-budget-flag money-neg">Over by ${esc(fmtMoney(Math.abs(left), 'USD'))}</span>`
-        : `<span class="money-budget-flag money-pos">${esc(fmtMoney(left, 'USD'))} left</span>`)
-      : '<span class="money-subtle">No budget set — alerts are off</span>';
+  function renderMonth(data = _data, now = new Date()) {
+    const s = incomeStats(data.transactions, now);
+    const net = round2(s.monthIncome - s.monthExpense);
+    const figure = (label, value, cls) => `
+      <div class="money-fig"><div class="money-fig-label">${label}</div><div class="money-fig-value ${cls || ''}">${esc(value)}</div></div>`;
+    return card(esc(now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })), 'USD', `
+      <div class="money-figs">
+        ${figure('Income', fmtMoney(s.monthIncome, ''))}
+        ${figure('Expenses', fmtMoney(s.monthExpense, ''))}
+        ${figure('Net', fmtSignedMoney(net, ''), net < 0 ? 'money-neg' : net > 0 ? 'money-pos' : '')}
+      </div>
+      <div class="money-line"><span>Average income a month, last 6 months</span><b>${esc(fmtMoney(s.avgMonthlyIncome, ''))}</b></div>
+      ${renderBudget(data.budget)}
+    `);
+  }
 
+  // The month's spending against the limit the user has set; the limit is set here.
+  function renderBudget(b) {
+    const set = b && b.budgetUsd > 0;
+    const left = set ? b.budgetUsd - b.spentUsd : 0;
+    const pct = set ? Math.min(100, Math.max(0, b.percent)) : 0;
+    const state = b && b.exceeded ? 'over' : pct > 80 ? 'near' : 'ok';
+    const form = `
+      <form class="money-budget-form" id="money-budget-form" autocomplete="off">
+        <label for="money-budget-input">Budget a month (USD)</label>
+        <input id="money-budget-input" name="budget" type="number" step="0.01" min="0" placeholder="0 = none" value="${set ? esc(String(b.budgetUsd)) : ''}">
+        <button class="btn btn-ghost money-mini" type="submit" id="money-budget-save">Save</button>
+        <button class="btn btn-ghost money-mini" type="button" data-money-budget="close">Cancel</button>
+      </form>`;
+    if (_budgetOpen) return form;
+    if (!set) {
+      return '<div class="money-line"><span>No monthly budget</span><button class="btn btn-ghost money-mini" type="button" data-money-budget="open">Set a budget</button></div>';
+    }
+    return `
+      <div class="money-line">
+        <span>Budget: ${esc(fmtMoney(b.spentUsd, ''))} of ${esc(fmtMoney(b.budgetUsd, ''))}</span>
+        <span class="money-line-end"><b class="${left < 0 ? 'money-neg' : ''}">${left < 0 ? `${esc(fmtMoney(-left, ''))} over` : `${esc(fmtMoney(left, ''))} left`}</b>
+          <button class="btn btn-ghost money-mini" type="button" data-money-budget="open">Change</button></span>
+      </div>
+      <div class="money-meter" data-state="${state}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${esc(String(Math.round(pct)))}" aria-label="Budget used"><i style="width:${pct.toFixed(1)}%"></i></div>
+    `;
+  }
+
+  // accountState says in a few words how an account gets its figures and whether
+  // that works. Sync states come from the server (moneySyncStates).
+  function accountState(a, s, holdings) {
+    const at = a && toDate(a.lastSynced);
+    const ago = at ? relTime(at) : '';
+    if (s && s.mode === 'auto') {
+      if (!s.ready) return { kind: 'off', text: 'Not syncing: no key set' };
+      if (s.failing_since) return { kind: 'warn', text: `Not syncing since ${fmtDate(s.failing_since)}`, why: s.why || '' };
+      if (!at) return { kind: 'wait', text: 'First sync within the hour' };
+      return s.late ? { kind: 'warn', text: `Last sync ${ago}` } : { kind: 'ok', text: `Synced ${ago}` };
+    }
+    if (String((a && a.name) || '').toLowerCase() === 'thndr') {
+      const priced = (holdings || []).some((h) => toDate(h.priceAt));
+      return { kind: 'hand', text: priced ? `Shares by hand, prices ${ago}` : `By hand${ago ? `, ${ago}` : ''}` };
+    }
+    if (s && s.through) return { kind: s.late ? 'warn' : 'hand', text: s.late ? `Statement until ${fmtDate(s.through)}: a new one is due` : `Statement until ${fmtDate(s.through)}` };
+    return { kind: 'hand', text: `By hand${ago ? `, ${ago}` : ''}` };
+  }
+
+  function renderAccounts(data = _data) {
+    const key = (v) => String(v || '').trim().toLowerCase();
+    const states = new Map(data.sync.map((s) => [key(s.account), s]));
+    const list = data.accounts.map((a) => ({ a, s: states.get(key(a.name)) }))
+      .concat(data.sync.filter((s) => !data.accounts.some((a) => key(a.name) === key(s.account))).map((s) => ({ a: { name: s.account }, s })))
+      .sort((x, y) => Math.abs(toUsd(y.a.balance, y.a.currency)) - Math.abs(toUsd(x.a.balance, x.a.currency)));
+    const tiles = list.map(({ a, s }) => {
+      const st = accountState(a, s, data.holdings);
+      return `
+        <div class="money-acct" data-kind="${st.kind}">
+          <div class="money-acct-name">${esc(a.name)}</div>
+          <div class="money-acct-bal">${a.balance === undefined ? '—' : `${esc(fmtMoney(a.balance, ''))} <small>${esc(a.currency)}</small>`}</div>
+          <div class="money-acct-state"${a.lastSynced ? ` title="${esc(new Date(a.lastSynced).toLocaleString())}"` : ''}><i></i>${esc(st.text)}</div>
+          ${st.why ? `<div class="money-acct-why">${esc(st.why)}</div>` : ''}
+        </div>
+      `;
+    }).join('');
     return `
       <section class="money-card">
         <div class="money-card-head">
-          <div class="money-card-title">Monthly Budget</div>
-          <div class="money-card-meta">${esc(monthLabel(month))}${hasBudget ? ` · ${NF0.format(pct)}% used` : ''}</div>
+          <h2 class="money-card-title">Accounts ${hint('Binance, Bybit, HackerOne and YesWeHack sync by themselves once a day, EGX prices every three hours. A source that fails is tried again every hour. Thndr has no interface to ask, and nsave and QNB come as statements.')}</h2>
+          <div class="money-card-actions">
+            <button class="btn btn-ghost money-mini" id="money-sync-thndr" type="button" title="Thndr can't be asked: enter or paste your holdings">Update Thndr</button>
+            <button class="btn btn-ghost money-mini" id="money-import-statement" type="button" title="An nsave PDF, a QNB .xls or a CSV export. Rows that are there already are skipped.">Import statement</button>
+            <input id="money-import-file" type="file" accept="application/pdf,.pdf,application/vnd.ms-excel,.xls,text/csv,.csv" hidden>
+          </div>
         </div>
-        <div class="money-budget">
-          <div class="money-budget-row">
-            <span class="money-budget-label">Spent</span>
-            <span class="money-budget-value money-mono">${esc(fmtMoney(b.spentUsd, 'USD'))}${hasBudget ? ` <span class="money-subtle">of ${esc(fmtMoney(b.budgetUsd, 'USD'))}</span>` : ''}</span>
-          </div>
-          <div class="money-budget-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${esc(String(Math.round(pct)))}" aria-label="Budget used">
-            <div class="money-budget-fill" style="width:${pct.toFixed(1)}%;background:${barColor}"></div>
-          </div>
-          <div class="money-budget-row">
-            ${status}
-            <span class="money-subtle">Recurring ≈ ${esc(fmtMoney(b.recurringUsd, 'USD'))}/mo</span>
-          </div>
-          <form class="money-budget-form" id="money-budget-form" autocomplete="off">
-            <label for="money-budget-input">Monthly budget (USD)</label>
-            <input id="money-budget-input" name="budget" type="number" step="0.01" min="0" placeholder="0 = disabled" value="${hasBudget ? esc(String(b.budgetUsd)) : ''}">
-            <button class="btn btn-ghost" type="submit" id="money-budget-save">Save</button>
-          </form>
-          ${_data.fxUpdated ? `<div class="money-hint">FX rates updated ${esc(relTime(_data.fxUpdated))}</div>` : ''}
-        </div>
+        ${tiles ? `<div class="money-accts">${tiles}</div>` : empty('No accounts yet.', 'Add the keys of Binance or Bybit in Settings, or import a statement.')}
       </section>
     `;
   }
 
-  // renderRecurring lists the fixed monthly bills the scheduler books for you.
-  function renderRecurring() {
-    // Keep the original index so the Edit/Delete buttons target the right row
-    // even though the table is sorted by billing day.
-    const rows = (_data.recurring || []).map((r, idx) => ({ r, idx }))
-      .sort((a, b) => a.r.dayOfMonth - b.r.dayOfMonth);
-    const meta = rows.length
-      ? `${rows.length} ${rows.length === 1 ? 'entry' : 'entries'} · ${fmtMoney(_data.budget && _data.budget.recurringUsd, 'USD')}/mo`
-      : 'none configured';
+  // ── charts ───────────────────────────────────────────────────────────────
 
-    const body = rows.map(({ r, idx }) => `
-      <tr>
-        <td>
-          <div class="money-strong">${esc(r.entry)}</div>
-          ${r.platform ? `<div class="money-subtle">${esc(r.platform)}</div>` : ''}
-        </td>
-        <td class="money-right money-mono money-strong">${esc(fmtMoney(r.amount, r.currency))}</td>
-        <td class="money-mono money-subtle">day ${esc(String(r.dayOfMonth))}</td>
-        <td>${r.active ? badge('Active', 'completed') : badge('Paused', 'pending')}</td>
-        <td class="money-right" style="white-space:nowrap">
-          <button type="button" class="btn btn-ghost money-mini" data-recurring-edit="${idx}">Edit</button>
-          <button type="button" class="btn btn-ghost money-mini" data-recurring-delete="${idx}" title="Delete this recurring entry">Delete</button>
-        </td>
-      </tr>
+  // niceStep is a round number (1, 2, 2.5 or 5 times a power of ten) that cuts
+  // span into n parts or fewer.
+  function niceStep(span, n) {
+    const raw = span / n;
+    if (!(raw > 0)) return 1;
+    const p = 10 ** Math.floor(Math.log10(raw));
+    return [1, 2, 2.5, 5, 10].map((k) => k * p).find((s) => s >= raw * 0.9999);
+  }
+
+  // barPlot draws one column for each entry {label, sub, up, down, title, tip}:
+  // `up` grows above the zero line, `down` below it, on one scale.
+  function barPlot(cols, name, flow) {
+    const maxUp = cols.reduce((m, c) => Math.max(m, c.up || 0), 0);
+    const maxDown = cols.reduce((m, c) => Math.max(m, c.down || 0), 0);
+    const step = niceStep((maxUp + maxDown) || 1, 4);
+    const above = Math.max(Math.ceil(maxUp / step - 1e-9), maxDown > 0 ? 0 : 1);
+    const below = Math.ceil(maxDown / step - 1e-9);
+    const parts = above + below;
+    const pct = (v) => `${((v / (parts * step)) * 100).toFixed(2)}%`;
+    const zero = pct(below * step);
+    const lines = [];
+    for (let k = -below; k <= above; k += 1) {
+      lines.push(`<div class="money-gl${k === 0 ? ' zero' : ''}" style="bottom:${pct((k + below) * step)}"><span>${esc(compactMoney(Math.abs(k) * step, 'USD'))}</span></div>`);
+    }
+    // Few numbers stand on the bars: all of them when there are few, else the
+    // highest and the last.
+    const top = cols.reduce((best, c, i) => ((c.up || 0) > (cols[best].up || 0) ? i : best), 0);
+    const said = (i) => !flow && (cols.length <= 6 || i === top || i === cols.length - 1);
+    const columns = cols.map((c, i) => `
+      <div class="money-col${i < cols.length / 2 ? ' first' : ' last'}" style="--at:${((i + 0.5) / cols.length).toFixed(3)}" tabindex="0" role="img" aria-label="${esc(`${c.title}: ${c.tip.map((r) => `${r.name} ${r.value}`).join(', ')}`)}">
+        ${c.up > 0 ? `<i class="up" style="bottom:${zero};height:${pct(c.up)}">${said(i) ? `<b>${esc(compactMoney(c.up, 'USD'))}</b>` : ''}</i>` : ''}
+        ${c.down > 0 ? `<i class="down" style="top:calc(100% - ${zero});height:${pct(c.down)}"></i>` : ''}
+        <div class="money-tip" aria-hidden="true"><strong>${esc(c.title)}</strong>${c.tip.map((r) => `<span>${r.key ? `<i data-key="${r.key}"></i>` : ''}${esc(r.name)}<b>${esc(r.value)}</b></span>`).join('')}</div>
+      </div>
     `).join('');
-
     return `
-      <section class="money-card">
-        <div class="money-card-head">
-          <div class="money-card-title">Recurring</div>
-          <div class="money-card-meta">${esc(meta)}</div>
-        </div>
-        ${rows.length ? `
-          <div class="money-table-wrap">
-            <table class="money-table" style="min-width:520px">
-              <thead>
-                <tr>
-                  <th>Entry</th>
-                  <th class="money-right">Amount</th>
-                  <th>Day</th>
-                  <th>Status</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>${body}</tbody>
-            </table>
-          </div>
-        ` : `
-          <div class="money-empty">
-            <strong>No recurring bills yet.</strong><br>
-            Add subscriptions and fixed costs and they are booked into the ledger on their day each month.
-          </div>
-        `}
-        <div class="money-card-foot">
-          <button class="btn btn-ghost" id="money-add-recurring" type="button">+ Recurring</button>
-        </div>
-      </section>
+      <div class="money-plot"${flow ? ' data-flow' : ''} role="group" aria-label="${esc(name)}">
+        <div class="money-plot-area">${lines.join('')}<div class="money-cols">${columns}</div></div>
+        <div class="money-x">${cols.map((c) => `<span>${esc(c.label)}${c.sub ? `<em>${esc(c.sub)}</em>` : ''}</span>`).join('')}</div>
+      </div>
     `;
   }
 
-  function renderAccounts() {
-    const accounts = _data.accounts;
-    const total = accounts.reduce((s, a) => s + a.balance, 0);
-    const meta = accounts.length ? `${accounts.length} linked · ${fmtMoney(total, '')} nominal` : 'none linked';
-
-    const body = accounts.length
-      ? accounts.map((a) => `
-          <tr>
-            <td class="money-strong">${esc(a.name)}</td>
-            <td class="money-right money-mono money-strong">${esc(fmtMoney(a.balance, ''))}</td>
-            <td><span class="money-subtle money-mono">${esc(a.currency)}</span></td>
-            <td>${badge(titleCase(a.type), a.type)}</td>
-            <td class="money-subtle" title="${esc(a.lastSynced ? fmtDate(a.lastSynced) : 'Never synced')}">${esc(relTime(a.lastSynced))}</td>
-          </tr>
-        `).join('')
-      : '';
-
-    return `
-      <section class="money-card">
-        <div class="money-card-head">
-          <div class="money-card-title">Accounts</div>
-          <div class="money-card-meta">${esc(meta)}</div>
-        </div>
-        ${accounts.length ? `
-          <div class="money-table-wrap">
-            <table class="money-table" style="min-width:520px">
-              <thead>
-                <tr>
-                  <th>Account</th>
-                  <th class="money-right">Balance</th>
-                  <th>Currency</th>
-                  <th>Type</th>
-                  <th>Last Synced</th>
-                </tr>
-              </thead>
-              <tbody>${body}</tbody>
-            </table>
-          </div>
-        ` : `
-          <div class="money-empty">
-            <strong>No accounts linked yet.</strong><br>
-            Use "Sync Binance", "Sync Bybit", "Sync H1" or "Sync YWH" to pull balances in.
-          </div>
-        `}
-      </section>
-    `;
+  function monthLabel(key) {
+    const idx = Number(key.slice(5, 7)) - 1;
+    return `${MONTHS[idx] || key} ${key.slice(0, 4)}`;
   }
 
-  // Card meta for the EGX holdings: positions, total value and how fresh the
-  // prices are. The automatic EGX refresh stamps price_at on each position; a
-  // manual Thndr snapshot carries none.
+  // The year stands under the first month and under every January.
+  const monthTick = (key, i) => ({
+    label: MONTHS[Number(key.slice(5, 7)) - 1] || key,
+    sub: i === 0 || key.slice(5, 7) === '01' ? key.slice(0, 4) : '',
+    title: monthLabel(key),
+  });
+
+  function renderMonthlyIncomeChart() {
+    const series = monthlyBountySeries(_data.transactions, 12);
+    const total = series.reduce((s, x) => s + x.total, 0);
+    return card(`Bounties by month ${hint('Paid by the bounty platforms themselves, in USD. What arrives in your wallets afterwards counts as income, not here.')}`,
+      series.length ? `${esc(fmtMoney(total, 'USD'))} in ${series.length} ${series.length === 1 ? 'month' : 'months'}` : '',
+      series.length ? barPlot(series.map((m, i) => ({
+        ...monthTick(m.key, i), up: m.total,
+        tip: [{ name: 'Paid', value: fmtMoney(m.total, 'USD') }, { name: 'Bounties', value: NF0.format(m.count) }],
+      })), 'Bounties by month') : empty('No bounties yet.', 'HackerOne, YesWeHack, Bugcrowd and Intigriti payouts show here by month.'));
+  }
+
+  function renderYearlyIncomeChart() {
+    const series = yearlyBountySeries(_data.transactions);
+    const total = series.reduce((s, x) => s + x.total, 0);
+    return card('Bounties by year', series.length ? `${esc(fmtMoney(total, 'USD'))} in ${series.length} ${series.length === 1 ? 'year' : 'years'}` : '',
+      series.length ? barPlot(series.map((y) => ({
+        label: y.key, title: y.key, up: y.total,
+        tip: [{ name: 'Paid', value: fmtMoney(y.total, 'USD') }, { name: 'Bounties', value: NF0.format(y.count) }],
+      })), 'Bounties by year') : empty('No bounties yet.'));
+  }
+
+  function renderIncomeExpenseChart(data = _data, now = new Date()) {
+    const series = monthlyIncomeExpense(data.transactions, 12, now);
+    const title = `Income vs Expenses ${hint('Income: settled Binance, Bybit and nsave deposits and QNB wires. Expenses: withdrawals and card payments. Moves between your own accounts, bounties still on a platform and stock dividends are left out.')}`;
+    if (!series.length) return card(title, '', empty('Nothing here yet.', 'Income and expenses show once a wallet has synced or a statement is imported.'));
+    const sum = (k) => series.reduce((s, x) => s + x[k], 0);
+    const all = incomeStats(data.transactions, now);
+    return card(title, `
+      <span class="money-key"><i data-key="up"></i>Income <b>${esc(fmtMoney(sum('income'), 'USD'))}</b></span>
+      <span class="money-key"><i data-key="down"></i>Expenses <b>${esc(fmtMoney(sum('expense'), 'USD'))}</b></span>
+    `, `
+      ${barPlot(series.map((m, i) => ({
+        ...monthTick(m.key, i), up: m.income, down: m.expense,
+        tip: [
+          { key: 'up', name: 'Income', value: fmtMoney(m.income, 'USD') },
+          { key: 'down', name: 'Expenses', value: fmtMoney(m.expense, 'USD') },
+          { name: 'Net', value: fmtSignedMoney(m.income - m.expense, 'USD') },
+        ],
+      })), 'Income and expenses by month', true)}
+      <div class="money-foot">All time: income ${esc(fmtMoney(all.totalIncome, 'USD'))}, expenses ${esc(fmtMoney(all.totalExpense, 'USD'))}, net ${esc(fmtSignedMoney(all.net, 'USD'))}</div>
+    `);
+  }
+
+  function renderIncomeSourceChart() {
+    const rows = incomeBySource(_data.transactions);
+    return card('Income by source', '', rows.length
+      ? barList(rows.map((r) => ({ name: r.name, value: r.total, text: fmtMoney(r.total, 'USD') })))
+      : empty('No income yet.'));
+  }
+
+  function renderSpendingChart() {
+    const rows = expenseByCategory(_data.transactions).slice().sort((a, b) => b.total - a.total);
+    return card('Spending by category', '', rows.length
+      ? barList(rows.map((r) => ({ name: r.name, value: r.total, text: fmtMoney(r.total, 'USD') })))
+      : empty('No expenses yet.'));
+  }
+
+  // ── holdings, bills, transactions ────────────────────────────────────────
+
+  // When the prices of the EGX holdings are from. The automatic refresh stamps
+  // price_at on each position; one entered by hand carries none.
   function holdingsMeta(holdings) {
     const list = Array.isArray(holdings) ? holdings : [];
-    if (!list.length) return 'no positions';
-    const total = list.reduce((s, h) => s + num(h.value), 0);
+    if (!list.length) return '';
     let latest = null;
     list.forEach((h) => {
       const d = toDate(h && h.priceAt);
       if (d && (!latest || d > latest)) latest = d;
     });
     const hhmm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    const freshness = latest ? `prices ${fmtDate(latest)}, ${hhmm(latest)} (15-min delayed)` : 'manual snapshot';
-    return `${list.length} positions · ${fmtMoney(total, 'EGP')} · ${freshness}`;
+    return latest ? `prices ${fmtDate(latest)}, ${hhmm(latest)} (15-min delayed)` : 'as entered';
   }
 
-  function renderHoldings() {
-    const holdings = _data.holdings.slice().sort((a, b) => b.value - a.value);
-    const meta = holdingsMeta(holdings);
+  const sign = (v) => (v > 0 ? 'money-pos' : v < 0 ? 'money-neg' : '');
 
-    const body = holdings.map((h) => {
-      const cls = h.pnl > 0 ? 'money-pos' : h.pnl < 0 ? 'money-neg' : 'money-flat';
-      const pctCls = h.pnlPct > 0 ? 'money-pos' : h.pnlPct < 0 ? 'money-neg' : 'money-flat';
-      return `
-        <tr>
-          <td>
-            <div class="money-ticker">${esc(h.ticker)}</div>
-            ${h.name ? `<div class="money-subtle">${esc(h.name)}</div>` : ''}
-            ${h.shares > 0 ? `<div class="money-subtle">${esc(NF0.format(h.shares))} shares${h.price > 0 ? ` @ ${esc(fmtMoney(h.price, ''))}` : ''}</div>` : ''}
-          </td>
-          <td class="money-right money-mono money-strong">${esc(fmtMoney(h.value, ''))}</td>
-          <td class="money-right money-mono ${pctCls}">${esc(fmtPct(h.pnlPct))}</td>
-          <td class="money-right money-mono ${cls}">${esc(fmtSignedMoney(h.pnl, ''))}</td>
-          <td>
-            <div class="money-weight">
-              <div class="money-weight-track">
-                <div class="money-weight-fill" style="width:${h.weightPct.toFixed(2)}%"></div>
-              </div>
-              <span class="money-weight-label money-mono">${esc(NF1.format(h.weightPct))}%</span>
-            </div>
-          </td>
-        </tr>
-      `;
-    }).join('');
-
-    return `
-      <section class="money-card">
-        <div class="money-card-head">
-          <div class="money-card-title">Holdings — EGX Portfolio</div>
-          <div class="money-card-meta">${esc(meta)}</div>
-        </div>
-        ${holdings.length ? `
-          <div class="money-table-wrap">
-            <table class="money-table" style="min-width:460px">
-              <thead>
-                <tr>
-                  <th>Ticker</th>
-                  <th class="money-right">Value (EGP)</th>
-                  <th class="money-right">P&amp;L %</th>
-                  <th class="money-right">P&amp;L (EGP)</th>
-                  <th>Weight</th>
-                </tr>
-              </thead>
-              <tbody>${body}</tbody>
-            </table>
-          </div>
-        ` : `
-          <div class="money-empty"><strong>No stock positions.</strong><br>Holdings appear here once the EGX portfolio is imported.</div>
-        `}
-      </section>
-    `;
-  }
-
-  function monthLabel(key) {
-    const idx = Number(key.slice(5, 7)) - 1;
-    return `${MONTHS[idx] || key} ${key.slice(2, 4)}`;
-  }
-
-  // renderAnalyticsCards is the quick-stats row: income, expenses and net for
-  // all time plus this month, and the six-month income average.
-  function renderAnalyticsCards(transactions) {
-    const rows = Array.isArray(transactions) ? transactions : _data.transactions;
-    const s = incomeStats(rows);
-    const netClass = s.net > 0 ? 'money-pos' : s.net < 0 ? 'money-neg' : 'money-flat';
-    const cards = [
-      { label: 'Cash Income', value: fmtMoney(s.totalIncome, ''), sub: 'all time · USD', accent: GREEN, cls: 'money-pos' },
-      { label: 'Total Expenses', value: fmtMoney(s.totalExpense, ''), sub: 'all time · USD', accent: RED, cls: 'money-neg' },
-      { label: 'Net Income', value: fmtSignedMoney(s.net, ''), sub: 'income − expenses · USD', accent: ACCENT, cls: netClass },
-      { label: 'This Month Income', value: fmtMoney(s.monthIncome, ''), sub: `${MONTHS[new Date().getMonth()]} · USD`, accent: GREEN, cls: 'money-pos' },
-      { label: 'This Month Expenses', value: fmtMoney(s.monthExpense, ''), sub: `${MONTHS[new Date().getMonth()]} · USD`, accent: RED, cls: 'money-neg' },
-      { label: 'Avg Monthly Income', value: fmtMoney(s.avgMonthlyIncome, ''), sub: 'last 6 months · USD', accent: AMBER, cls: 'money-accented' },
-    ];
-    return `
-      <div class="money-analytics">
-        ${cards.map((c) => `
-          <div class="money-stat-card" style="--money-accent:${c.accent}">
-            <div class="money-stat-label">${esc(c.label)}</div>
-            <div class="money-stat-value ${c.cls}">${esc(c.value)}</div>
-            <div class="money-stat-sub">${esc(c.sub)}</div>
-          </div>
-        `).join('')}
+  function renderHoldings(data = _data) {
+    const holdings = data.holdings.slice().sort((a, b) => b.value - a.value);
+    const t = data.totals;
+    const body = holdings.map((h) => `
+      <tr>
+        <td>
+          <div class="money-strong">${esc(h.ticker)}</div>
+          ${h.shares > 0 ? `<div class="money-subtle">${esc(NF0.format(h.shares))} shares${h.price > 0 ? ` at ${esc(fmtMoney(h.price, ''))}` : ''}</div>` : ''}
+        </td>
+        <td class="money-right"><div class="money-num money-strong">${esc(fmtMoney(h.value, ''))}</div><div class="money-subtle">${esc(NF1.format(h.weightPct))}%</div></td>
+        <td class="money-right"><div class="money-num ${sign(h.pnl)}">${esc(fmtSignedMoney(h.pnl, ''))}</div><div class="money-subtle">${esc(fmtPct(h.pnlPct))}</div></td>
+      </tr>
+    `).join('');
+    return card('Stocks (EGX)', esc(holdingsMeta(holdings)), holdings.length ? `
+      <div class="money-sum"><b>${esc(fmtMoney(t.holdingsValue, 'EGP'))}</b><span class="${sign(t.totalPnl)}">${esc(fmtSignedMoney(t.totalPnl, 'EGP'))} (${esc(fmtPct(t.totalPnlPct))})</span></div>
+      <div class="money-table-wrap">
+        <table class="money-table">
+          <thead><tr><th>Stock</th><th class="money-right">Value</th><th class="money-right">Profit or loss</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table>
       </div>
-    `;
+    ` : empty('No stocks.', 'Enter your holdings with "Update Thndr".'));
   }
 
-  function renderMonthlyIncomeChart() {
-    const series = monthlyBountySeries(_data.transactions, 12);
-    if (!series.length) {
-      return `
-        <section class="money-card">
-          <div class="money-card-head">
-            <div class="money-card-title">Monthly Bounty Payouts</div>
-            <div class="money-card-meta">no data</div>
-          </div>
-          <div class="money-empty"><strong>No bounty payouts yet.</strong><br>Direct H1, YWH, Bugcrowd, Intigriti and other bounty-platform payouts are grouped here by month.</div>
-        </section>
-      `;
-    }
-
-    const max = series.reduce((m, x) => Math.max(m, x.total), 0) || 1;
-    const total = series.reduce((s, x) => s + x.total, 0);
-    const bars = series.map((m) => {
-      const height = m.total > 0 ? Math.max(3, Math.round((m.total / max) * 100)) : 0;
-      const label = monthLabel(m.key);
-      return `
-        <div class="money-bar-col" title="${esc(`${label}: ${fmtMoney(m.total, 'USD')} (${m.count} tx)`)}">
-          <div class="money-bar-value">${m.total > 0 ? esc(compactMoney(m.total, 'USD')) : ''}</div>
-          <div class="money-bar-track">
-            <div class="money-bar income" style="height:${height}%"></div>
-          </div>
-          <div class="money-bar-label">${esc(label)}</div>
-        </div>
-      `;
-    }).join('');
-
+  // The fixed monthly bills that AutoAR books on their day.
+  function renderRecurring() {
+    // Keep the original index so the Edit/Delete buttons target the right row
+    // even though the table is sorted by billing day.
+    const rows = (_data.recurring || []).map((r, idx) => ({ r, idx }))
+      .sort((a, b) => a.r.dayOfMonth - b.r.dayOfMonth);
+    const body = rows.map(({ r, idx }) => `
+      <tr${r.active ? '' : ' class="money-paused"'}>
+        <td>
+          <div class="money-strong">${esc(r.entry)}</div>
+          <div class="money-subtle">day ${esc(String(r.dayOfMonth))}${r.platform ? `, ${esc(r.platform)}` : ''}${r.active ? '' : ', paused'}</div>
+        </td>
+        <td class="money-right money-num money-strong">${esc(fmtMoney(r.amount, r.currency))}</td>
+        <td class="money-right money-rowbtns">
+          <button type="button" class="btn btn-ghost money-mini" data-recurring-edit="${idx}">Edit</button>
+          <button type="button" class="btn btn-ghost money-mini" data-recurring-delete="${idx}">Delete</button>
+        </td>
+      </tr>
+    `).join('');
     return `
       <section class="money-card">
         <div class="money-card-head">
-          <div class="money-card-title">Monthly Bounty Payouts</div>
-          <div class="money-card-meta" title="${esc(fmtMoney(total, 'USD'))}">last ${series.length} mo · ${esc(compactMoney(total, 'USD'))}</div>
-        </div>
-        <div class="money-chart" role="img" aria-label="Monthly bounty payouts bar chart">${bars}</div>
-        <div class="money-chart-note">Direct bounty-platform payouts grouped by calendar month and converted to USD. Wallet receipts stay in cash-flow income and are not counted again.</div>
-      </section>
-    `;
-  }
-
-  function renderYearlyIncomeChart() {
-    const series = yearlyBountySeries(_data.transactions);
-    if (!series.length) {
-      return `
-        <section class="money-card">
-          <div class="money-card-head">
-            <div class="money-card-title">Yearly Bounty Payouts</div>
-            <div class="money-card-meta">no data</div>
-          </div>
-          <div class="money-empty"><strong>No bounty payouts yet.</strong><br>The same direct platform payouts, grouped by calendar year.</div>
-        </section>
-      `;
-    }
-
-    const max = series.reduce((m, x) => Math.max(m, x.total), 0) || 1;
-    const total = series.reduce((s, x) => s + x.total, 0);
-    const bars = series.map((y) => {
-      const height = y.total > 0 ? Math.max(3, Math.round((y.total / max) * 100)) : 0;
-      return `
-        <div class="money-bar-col" title="${esc(`${y.key}: ${fmtMoney(y.total, 'USD')} (${y.count} tx)`)}">
-          <div class="money-bar-value">${y.total > 0 ? esc(compactMoney(y.total, 'USD')) : ''}</div>
-          <div class="money-bar-track">
-            <div class="money-bar year" style="height:${height}%"></div>
-          </div>
-          <div class="money-bar-label">${esc(y.key)}</div>
-        </div>
-      `;
-    }).join('');
-
-    return `
-      <section class="money-card">
-        <div class="money-card-head">
-          <div class="money-card-title">Yearly Bounty Payouts</div>
-          <div class="money-card-meta" title="${esc(fmtMoney(total, 'USD'))}">${series.length} ${series.length === 1 ? 'year' : 'years'} · ${esc(compactMoney(total, 'USD'))}</div>
-        </div>
-        <div class="money-chart" role="img" aria-label="Yearly bounty payouts bar chart">${bars}</div>
-        <div class="money-chart-note">Direct bounty-platform payouts per calendar year, USD equivalent; wallet receipts are excluded.</div>
-      </section>
-    `;
-  }
-
-  function renderIncomeExpenseChart() {
-    const series = monthlyIncomeExpense(_data.transactions, 12);
-    if (!series.length) {
-      return `
-        <section class="money-card" style="margin-bottom:18px">
-          <div class="money-card-head">
-            <div class="money-card-title">Income vs Expenses</div>
-            <div class="money-card-meta">no data</div>
-          </div>
-          <div class="money-empty"><strong>Nothing recorded yet.</strong><br>Income and expenses appear here once transactions are imported.</div>
-        </section>
-      `;
-    }
-
-    const max = series.reduce((m, x) => Math.max(m, x.income, x.expense), 0) || 1;
-    const incomeTotal = series.reduce((s, x) => s + x.income, 0);
-    const expenseTotal = series.reduce((s, x) => s + x.expense, 0);
-    const bars = series.map((m) => {
-      const ih = m.income > 0 ? Math.max(3, Math.round((m.income / max) * 100)) : 0;
-      const eh = m.expense > 0 ? Math.max(3, Math.round((m.expense / max) * 100)) : 0;
-      const label = monthLabel(m.key);
-      const net = m.income - m.expense;
-      const netLabel = m.income > 0 || m.expense > 0
-        ? `${net < 0 ? '−' : ''}${compactMoney(Math.abs(net), 'USD')}`
-        : '';
-      return `
-        <div class="money-bar-col" title="${esc(`${label} — income ${fmtMoney(m.income, 'USD')} · expenses ${fmtMoney(m.expense, 'USD')}`)}">
-          <div class="money-bar-value">${esc(netLabel)}</div>
-          <div class="money-bar-track">
-            <div class="money-bar-group">
-              <div class="money-bar income" style="height:${ih}%"></div>
-              <div class="money-bar expense" style="height:${eh}%"></div>
-            </div>
-          </div>
-          <div class="money-bar-label">${esc(label)}</div>
-        </div>
-      `;
-    }).join('');
-
-    return `
-      <section class="money-card" style="margin-bottom:18px">
-        <div class="money-card-head">
-          <div class="money-card-title">Income vs Expenses</div>
-          <div class="money-card-meta">
-            <span class="money-pos">▲ ${esc(compactMoney(incomeTotal, 'USD'))}</span> ·
-            <span class="money-neg">▼ ${esc(compactMoney(expenseTotal, 'USD'))}</span>
+          <h2 class="money-card-title">Monthly bills ${hint('Booked as an expense on their day every month.')}</h2>
+          <div class="money-card-actions">
+            ${rows.length ? `<span class="money-card-meta">${esc(fmtMoney(_data.budget && _data.budget.recurringUsd, 'USD'))} a month</span>` : ''}
+            <button class="btn btn-ghost money-mini" id="money-add-recurring" type="button">+ Bill</button>
           </div>
         </div>
-        <div class="money-chart" role="img" aria-label="Monthly income versus expenses bar chart">${bars}</div>
-        <div class="money-chart-note">
-          <span class="money-pos">Green</span> = settled Binance, Bybit and nsave deposits ·
-          <span class="money-neg">red</span> = allowed expenses. Stock dividends, direct bounty payouts and internal transfers are excluded. USD equivalent.
-        </div>
+        ${rows.length ? `<div class="money-table-wrap"><table class="money-table"><tbody>${body}</tbody></table></div>`
+          : empty('No monthly bills.', 'Add a subscription once and it is booked every month.')}
       </section>
     `;
-  }
-
-  // donutSvg draws a segmented ring with stroke-dasharray; segments are
-  // {name, total, color} and the centre label shows the USD total.
-  function donutSvg(segments, caption) {
-    const total = segments.reduce((s, x) => s + x.total, 0) || 1;
-    const R = 42;
-    const C = 2 * Math.PI * R;
-    let offset = 0;
-    const rings = segments.map((seg) => {
-      const len = (seg.total / total) * C;
-      const ring = `<circle cx="60" cy="60" r="${R}" fill="none" stroke="${seg.color}" stroke-width="14"`
-        + ` stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}"`
-        + ` stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 60 60)">`
-        + `<title>${esc(seg.name)}: ${esc(fmtMoney(seg.total, 'USD'))}</title></circle>`;
-      offset += len;
-      return ring;
-    }).join('');
-    return `
-      <svg class="money-donut-svg" viewBox="0 0 120 120" role="img" aria-label="${esc(caption)}">
-        <circle cx="60" cy="60" r="${R}" fill="none" stroke="var(--border)" stroke-width="14" opacity="0.35"></circle>
-        ${rings}
-        <text x="60" y="59" text-anchor="middle" class="money-donut-total">${esc(compactMoney(total, 'USD'))}</text>
-        <text x="60" y="72" text-anchor="middle" class="money-donut-caption">USD</text>
-      </svg>
-    `;
-  }
-
-  function renderLegend(segments) {
-    const total = segments.reduce((s, x) => s + x.total, 0) || 1;
-    return `
-      <div class="money-legend">
-        ${segments.map((seg) => `
-          <div class="money-legend-row">
-            <span class="money-legend-dot" style="background:${seg.color}"></span>
-            <span class="money-legend-name">${esc(seg.name)}</span>
-            <span class="money-legend-val">${esc(fmtMoney(seg.total, ''))}</span>
-            <span class="money-legend-pct">${esc(NF1.format((seg.total / total) * 100))}%</span>
-          </div>
-        `).join('')}
-      </div>
-    `;
-  }
-
-  function renderIncomeSourceChart() {
-    const segments = incomeBySource(_data.transactions);
-    const head = `
-      <div class="money-card-head">
-        <div class="money-card-title">Income by Source</div>
-        <div class="money-card-meta">${segments.length ? `${segments.length} ${segments.length === 1 ? 'source' : 'sources'}` : 'no income'}</div>
-      </div>
-    `;
-    if (!segments.length) {
-      return `<section class="money-card">${head}<div class="money-empty"><strong>No income recorded.</strong><br>Settled Binance, Bybit and nsave cash deposits are broken out here.</div></section>`;
-    }
-    return `
-      <section class="money-card">
-        ${head}
-        <div class="money-donut-wrap">${donutSvg(segments, 'Income by source donut chart')}</div>
-        ${renderLegend(segments)}
-        <div class="money-chart-note">Settled cash deposits only, grouped by Binance, Bybit or nsave; USD equivalent.</div>
-      </section>
-    `;
-  }
-
-  function renderSpendingChart() {
-    const segments = expenseByCategory(_data.transactions);
-    const head = `
-      <div class="money-card-head">
-        <div class="money-card-title">Spending Breakdown</div>
-        <div class="money-card-meta">${segments.length ? `${segments.length} ${segments.length === 1 ? 'category' : 'categories'}` : 'no expenses'}</div>
-      </div>
-    `;
-    if (!segments.length) {
-      return `<section class="money-card">${head}<div class="money-empty"><strong>No expenses recorded.</strong><br>Cloud, AI, gaming, fees and exchange withdrawals are broken out here.</div></section>`;
-    }
-    return `
-      <section class="money-card">
-        ${head}
-        <div class="money-donut-wrap">${donutSvg(segments, 'Spending breakdown donut chart')}</div>
-        ${renderLegend(segments)}
-        <div class="money-chart-note">Expenses grouped by merchant keyword (Cloud, AI, Gaming, Payment fees, Exchange withdrawals), USD equivalent.</div>
-      </section>
-    `;
-  }
-
-  function renderQuickStats() {
-    const txs = _data.transactions;
-    const year = new Date().getFullYear();
-    const ytd = txs.filter((t) => t.typeLower.indexOf('bounty') !== -1 && t.ts && t.ts.getFullYear() === year);
-    const pending = txs.filter((t) => t.statusLower === 'pending');
-    const synced = _data.accounts.filter((a) => !!toDate(a.lastSynced)).length;
-
-    const rows = [
-      { label: 'Accounts linked', value: NF0.format(_data.accounts.length) },
-      { label: 'Open positions', value: NF0.format(_data.holdings.length) },
-      { label: `Bounties in ${year}`, value: NF0.format(ytd.length) },
-      { label: 'Pending items', value: NF0.format(pending.length) },
-      { label: 'Accounts synced', value: `${NF0.format(synced)} / ${NF0.format(_data.accounts.length)}` },
-    ];
-
-    return `
-      <section class="money-card">
-        <div class="money-card-head">
-          <div class="money-card-title">Quick Stats</div>
-        </div>
-        <div class="money-quick-list">
-          ${rows.map((r) => `
-            <div class="money-quick-row">
-              <span class="money-quick-label">${esc(r.label)}</span>
-              <span class="money-quick-value">${esc(r.value)}</span>
-            </div>
-          `).join('')}
-        </div>
-      </section>
-    `;
-  }
-
-  function filterButton(value, label, active, group) {
-    return `<button type="button" class="money-filter${active ? ' active' : ''}" data-filter-${group}="${esc(value)}" aria-pressed="${active ? 'true' : 'false'}">${esc(label)}</button>`;
   }
 
   function renderFilters() {
-    const k = _txFilter.kind;
-    const p = _txFilter.platform;
+    const { kind, platform } = _txFilter;
     return `
       <div class="money-filters">
-        <div class="money-filter-group" role="group" aria-label="Filter transactions by type">
-          ${KIND_FILTERS.map((f) => filterButton(f.key, f.label, k === f.key, 'kind')).join('')}
+        <div class="money-seg" role="group" aria-label="Show transactions of a kind">
+          ${KIND_FILTERS.map((f) => `<button type="button" data-filter-kind="${esc(f.key)}" aria-pressed="${kind === f.key}">${esc(f.label)}</button>`).join('')}
         </div>
-        <div class="money-filter-group" role="group" aria-label="Filter transactions by platform">
-          ${PLATFORM_FILTERS.map((f) => filterButton(f.key, f.label, p === f.key, 'platform')).join('')}
-        </div>
+        <select id="money-filter-platform" aria-label="Platform">
+          ${PLATFORM_FILTERS.map((f) => `<option value="${esc(f.key)}"${platform === f.key ? ' selected' : ''}>${f.key === 'all' ? 'All platforms' : esc(f.label)}</option>`).join('')}
+        </select>
       </div>
     `;
   }
 
-  function renderTransactions() {
-    const all = _data.transactions;
+  function renderTransactions(data = _data) {
+    const all = data.transactions;
     const txs = filterTransactions(all, _txFilter.kind, _txFilter.platform)
       .slice()
       .sort((a, b) => (b.ts ? b.ts.getTime() : 0) - (a.ts ? a.ts.getTime() : 0));
-
-    const filtered = _txFilter.kind !== 'all' || _txFilter.platform !== 'all';
+    const shown = _txAll ? txs : txs.slice(0, TX_FIRST);
     const net = txs.reduce((s, t) => s + toUsd(t.amount, t.currency), 0);
-    const meta = all.length
-      ? `${txs.length}${filtered ? ` of ${all.length}` : ''} ${txs.length === 1 ? 'entry' : 'entries'} · net ${fmtSignedMoney(net, 'USD')}`
-      : 'no entries';
+    const filtered = txs.length !== all.length;
 
-    const body = txs.length
-      ? txs.map((t) => {
-        const cls = t.amount > 0 ? 'money-pos' : t.amount < 0 ? 'money-neg' : 'money-flat';
-        return `
-          <tr>
-            <td class="money-mono money-subtle" style="white-space:nowrap">${esc(fmtDate(t.date))}</td>
-            <td class="money-strong">${esc(t.entry)}</td>
-            <td>${badge(titleCase(t.type), t.type)}</td>
-            <td>${esc(platformDisplayOf(t))}</td>
-            <td class="money-right money-mono ${cls}" style="white-space:nowrap">${esc(fmtMoney(t.amount, ''))}</td>
-            <td><span class="money-subtle money-mono">${esc(t.currency)}</span></td>
-            <td>${badge(titleCase(t.status), t.status)}</td>
-            <td>${t.notes ? `<div class="money-notes" title="${esc(t.notes)}">${esc(t.notes)}</div>` : '<span class="money-subtle">—</span>'}</td>
-          </tr>
-        `;
-      }).join('')
-      : '';
+    const body = shown.map((t) => `
+      <tr>
+        <td class="money-subtle money-date">${esc(fmtDate(t.date))}</td>
+        <td class="money-entry"><div class="money-strong">${esc(t.entry)}</div>${t.notes ? `<div class="money-subtle money-notes" title="${esc(t.notes)}">${esc(t.notes)}</div>` : ''}</td>
+        <td>${badge(titleCase(t.type))}${isCashFlowCompleted(t) ? '' : ` ${badge(titleCase(t.status), true)}`}</td>
+        <td>${esc(PLATFORM_DISPLAY[platformKeyOf(t)] || platformDisplayOf(t))}</td>
+        <td class="money-right money-num ${t.amount > 0 ? 'money-pos' : 'money-strong'}">${esc(fmtSignedMoney(t.amount, ''))} <span class="money-subtle">${esc(t.currency)}</span></td>
+      </tr>
+    `).join('');
 
-    return `
-      <section class="money-card" style="margin-top:18px">
-        <div class="money-card-head">
-          <div class="money-card-title">Transactions</div>
-          <div class="money-card-meta">${esc(meta)}</div>
+    return card('Transactions', all.length ? `${filtered ? `${txs.length} of ` : ''}${all.length}, net ${esc(fmtSignedMoney(net, 'USD'))}` : '', `
+      ${all.length ? renderFilters() : ''}
+      ${txs.length ? `
+        <div class="money-table-wrap">
+          <table class="money-table money-ledger">
+            <thead><tr><th>Date</th><th>What</th><th>Type</th><th>Platform</th><th class="money-right">Amount</th></tr></thead>
+            <tbody>${body}</tbody>
+          </table>
         </div>
-        ${all.length ? renderFilters() : ''}
-        ${txs.length ? `
-          <div class="money-table-wrap">
-            <table class="money-table" style="min-width:860px">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Entry</th>
-                  <th>Type</th>
-                  <th>Platform</th>
-                  <th class="money-right">Amount</th>
-                  <th>Currency</th>
-                  <th>Status</th>
-                  <th>Notes</th>
-                </tr>
-              </thead>
-              <tbody>${body}</tbody>
-            </table>
-          </div>
-        ` : `
-          <div class="money-empty">
-            ${all.length
-              ? '<strong>No transactions match these filters.</strong><br>Pick another type or platform, or reset to All.'
-              : '<strong>No transactions yet.</strong><br>Click “+ Transaction” to record your first entry.'}
-          </div>
-        `}
-      </section>
-    `;
+        ${shown.length < txs.length ? `<button class="btn btn-ghost money-showall" type="button" id="money-tx-all">Show all ${txs.length}</button>` : ''}
+      ` : all.length ? empty('Nothing matches.') : empty('No transactions yet.', 'They come with a sync, a statement or "+ Transaction".')}
+    `, 'id="money-transactions"');
   }
 
   // ── add-transaction modal ────────────────────────────────────────────────
@@ -2182,29 +1622,7 @@
     }
   }
 
-  // ── sync actions ─────────────────────────────────────────────────────────
-
-  // Pulls one source. The server skips the upstream call when the account was
-  // synced in the last 24h and answers {cached: true}; `force` (Shift+click)
-  // adds ?force=true to refresh anyway.
-  async function runSync(path, label, btn, force) {
-    if (!btn || btn.disabled) return;
-    const original = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = 'Syncing…';
-    try {
-      // Manual clicks always force-refresh — the 24h cooldown is only for
-      // the automatic scheduler. No Shift+click needed.
-      const out = await window.apiPost(`${path}?force=true`, {});
-      const detail = (out && (out.message || out.detail || out.status)) || 'Balances refreshed.';
-      window.showToast('success', `${label} sync complete`, String(detail));
-      await refresh();
-    } catch (e) {
-      window.showToast('error', `${label} sync failed`, e && e.message ? e.message : 'Unknown error');
-      btn.disabled = false;
-      btn.textContent = original;
-    }
-  }
+  // ── statements ───────────────────────────────────────────────────────────
 
   // Routes the one Import control by extension: a PDF keeps the nsave
   // statement parser, an Excel 97 .xls is a QNB account statement, and a CSV
@@ -2285,62 +1703,6 @@
       await refresh();
     } catch (e) {
       window.showToast('error', 'Recategorize failed', e && e.message ? e.message : 'Unknown error');
-      btn.disabled = false;
-      btn.textContent = original;
-    }
-  }
-
-  // Every source "Sync All" walks, in order. Thndr has no API, so its endpoint
-  // answers {skipped: true} unless holdings are posted (see openThndrModal);
-  // "EGX prices" then reprices those holdings from delayed public quotes.
-  const SYNC_ALL_STEPS = [
-    { path: '/api/money/sync-binance', label: 'Binance' },
-    { path: '/api/money/sync-bybit', label: 'Bybit' },
-    { path: '/api/money/sync-h1', label: 'HackerOne' },
-    { path: '/api/money/sync-ywh', label: 'YesWeHack' },
-    { path: '/api/money/sync-thndr', label: 'Thndr' },
-    { path: '/api/money/sync-egx', label: 'EGX prices' },
-  ];
-
-  // Force-syncs every source one after another. A failing or unconfigured
-  // source never stops the rest; one toast summarises the run.
-  async function runSyncAll(btn) {
-    if (!btn || btn.disabled) return;
-    const original = btn.textContent;
-    btn.disabled = true;
-
-    const synced = [];
-    const skipped = [];
-    const failed = [];
-    let expired = false;
-    for (let i = 0; i < SYNC_ALL_STEPS.length; i += 1) {
-      const step = SYNC_ALL_STEPS[i];
-      btn.textContent = `Syncing ${step.label}… (${i + 1}/${SYNC_ALL_STEPS.length})`;
-      try {
-        const out = await window.apiPost(`${step.path}?force=true`, {});
-        if (out && out.skipped) skipped.push(`${step.label} (manual — use Sync ${step.label})`);
-        else synced.push(step.label);
-      } catch (e) {
-        const msg = e && e.message ? e.message : 'Unknown error';
-        if (/session expired/i.test(msg)) {
-          expired = true;
-          failed.push(msg);
-          break;
-        }
-        if (/configured/i.test(msg)) skipped.push(`${step.label} (not configured)`);
-        else failed.push(`${step.label}: ${msg}`);
-      }
-    }
-
-    const summary = [];
-    if (synced.length) summary.push(`Synced: ${synced.join(', ')}`);
-    if (skipped.length) summary.push(`Skipped: ${skipped.join(', ')}`);
-    if (failed.length) window.showToast('error', 'Sync All finished with errors', failed.concat(summary).join(' · '));
-    else window.showToast('success', 'Sync All complete', summary.join(' · '));
-
-    if (!expired) await refresh();
-    // refresh() rebuilds the header; restore this button only if it is still on the page.
-    if (document.body.contains(btn)) {
       btn.disabled = false;
       btn.textContent = original;
     }
@@ -2445,7 +1807,7 @@
     overlay.innerHTML = `
       <div class="money-modal" role="dialog" aria-modal="true" aria-labelledby="money-modal-title">
         <div class="money-modal-head">
-          <div class="money-modal-title" id="money-modal-title">Sync Thndr holdings</div>
+          <div class="money-modal-title" id="money-modal-title">Update Thndr holdings</div>
           <button type="button" class="money-modal-close" id="money-modal-close" aria-label="Close">×</button>
         </div>
         <form id="money-thndr-form" class="money-form" autocomplete="off" novalidate>
@@ -2469,7 +1831,7 @@
         </form>
         <div class="money-modal-foot">
           <button type="button" class="btn btn-ghost" id="money-thndr-cancel">Cancel</button>
-          <button type="submit" class="btn btn-primary" id="money-thndr-save" form="money-thndr-form">Sync Thndr</button>
+          <button type="submit" class="btn btn-primary" id="money-thndr-save" form="money-thndr-form">Save</button>
         </div>
       </div>
     `;
@@ -2518,7 +1880,7 @@
       const typed = totalInput ? totalInput.value.trim() : '';
       const total = typed !== '' ? Number(typed) : parsed.total;
       if (total !== null && (!Number.isFinite(total) || total < 0)) throw new Error('Total value must be a number ≥ 0.');
-      if (!parsed.holdings.length && !(total > 0)) throw new Error('Nothing to sync — add at least one holding or a total value.');
+      if (!parsed.holdings.length && !(total > 0)) throw new Error('Nothing to save: add at least one holding or a total value.');
       payload = { holdings: parsed.holdings };
       if (total > 0) payload.total_value = total;
     } catch (err) {
@@ -2526,17 +1888,17 @@
       return;
     }
 
-    if (save) { save.disabled = true; save.textContent = 'Syncing…'; }
+    if (save) { save.disabled = true; save.textContent = 'Saving…'; }
     try {
       const out = await window.apiPost('/api/money/sync-thndr', payload);
       closeTxModal();
       const count = out && out.holdings !== undefined ? out.holdings : payload.holdings.length;
-      window.showToast('success', 'Thndr synced',
+      window.showToast('success', 'Thndr updated',
         `${count} ${count === 1 ? 'holding' : 'holdings'} · ${fmtMoney(out && out.balance, 'EGP')}`);
       await refresh();
     } catch (err) {
       showError(err && err.message ? err.message : 'Unknown error');
-      if (save) { save.disabled = false; save.textContent = 'Sync Thndr'; }
+      if (save) { save.disabled = false; save.textContent = 'Save'; }
     }
   }
 
@@ -2693,6 +2055,7 @@
     if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
     try {
       await window.apiPost('/api/money/budget', { monthly_budget_usd: value });
+      _budgetOpen = false;
       window.showToast('success', 'Budget saved', value > 0 ? `Alerts above ${fmtMoney(value, 'USD')}/month` : 'Budget alerts disabled');
       await refresh();
     } catch (err) {
@@ -2736,89 +2099,55 @@
 
   // ── events ───────────────────────────────────────────────────────────────
 
-  function wireEvents() {
-    const all = document.getElementById('money-sync-all');
-    const binance = document.getElementById('money-sync-binance');
-    const bybit = document.getElementById('money-sync-bybit');
-    const h1 = document.getElementById('money-sync-h1');
-    const thndr = document.getElementById('money-sync-thndr');
-    const add = document.getElementById('money-add-tx');
+  // One listener for the page: its parts are drawn again and again.
+  function onClick(e) {
+    const on = (sel) => e.target.closest(sel);
+    const more = document.querySelector('.money-more[open]');
+    if (more && !on('.money-more summary')) more.removeAttribute('open');
 
-    if (all) {
-      all.addEventListener('click', () => runSyncAll(all));
-    }
-    if (binance) {
-      binance.addEventListener('click', (e) => runSync('/api/money/sync-binance', 'Binance', binance, e.shiftKey));
-    }
-    if (bybit) {
-      bybit.addEventListener('click', (e) => runSync('/api/money/sync-bybit', 'Bybit', bybit, e.shiftKey));
-    }
-    if (h1) {
-      h1.addEventListener('click', (e) => runSync('/api/money/sync-h1', 'HackerOne', h1, e.shiftKey));
-    }
-    const ywh = document.getElementById('money-sync-ywh');
-    if (ywh) {
-      ywh.addEventListener('click', (e) => runSync('/api/money/sync-ywh', 'YesWeHack', ywh, e.shiftKey));
-    }
-    if (thndr) {
-      thndr.addEventListener('click', openThndrModal);
-    }
-    if (add) {
-      add.addEventListener('click', openTxModal);
-    }
+    let b;
+    if (on('#money-add-tx')) openTxModal();
+    else if ((b = on('#money-export-csv'))) downloadCSV(b);
+    else if ((b = on('#money-recategorize'))) runRecategorize(b);
+    else if (on('#money-sync-thndr')) openThndrModal();
+    else if (on('#money-import-statement')) document.getElementById('money-import-file').click();
+    else if (on('#money-add-recurring')) openRecurringModal();
+    else if ((b = on('[data-recurring-edit]'))) openRecurringModal(Number(b.dataset.recurringEdit));
+    else if ((b = on('[data-recurring-delete]'))) deleteRecurring(Number(b.dataset.recurringDelete));
+    else if ((b = on('[data-money-budget]'))) {
+      _budgetOpen = b.dataset.moneyBudget === 'open';
+      render();
+      if (_budgetOpen) document.getElementById('money-budget-input').focus();
+    } else if ((b = on('[data-filter-kind]'))) filterLedger({ kind: b.dataset.filterKind });
+    else if (on('#money-tx-all')) { _txAll = true; drawLedger(); }
+  }
 
-    const importBtn = document.getElementById('money-import-statement');
-    const importFile = document.getElementById('money-import-file');
-    if (importBtn && importFile) {
-      importBtn.addEventListener('click', () => importFile.click());
-      importFile.addEventListener('change', () => runImport(importFile, importBtn));
-    }
+  function onChange(e) {
+    if (e.target.id === 'money-import-file') runImport(e.target, document.getElementById('money-import-statement'));
+    if (e.target.id === 'money-filter-platform') filterLedger({ platform: e.target.value });
+  }
 
-    const recat = document.getElementById('money-recategorize');
-    if (recat) {
-      recat.addEventListener('click', () => runRecategorize(recat));
-    }
+  function onSubmit(e) {
+    if (e.target.id === 'money-budget-form') saveBudget(e);
+  }
 
-    const exportBtn = document.getElementById('money-export-csv');
-    if (exportBtn) {
-      exportBtn.addEventListener('click', () => downloadCSV(exportBtn));
-    }
+  function filterLedger(change) {
+    _txFilter = { ..._txFilter, ...change };
+    _txAll = false;
+    drawLedger();
+  }
 
-    const addRec = document.getElementById('money-add-recurring');
-    if (addRec) {
-      addRec.addEventListener('click', () => openRecurringModal());
-    }
-    document.querySelectorAll('[data-recurring-edit]').forEach((btn) => {
-      btn.addEventListener('click', () => openRecurringModal(Number(btn.getAttribute('data-recurring-edit'))));
-    });
-    document.querySelectorAll('[data-recurring-delete]').forEach((btn) => {
-      btn.addEventListener('click', () => deleteRecurring(Number(btn.getAttribute('data-recurring-delete'))));
-    });
-
-    const budgetForm = document.getElementById('money-budget-form');
-    if (budgetForm) {
-      budgetForm.addEventListener('submit', saveBudget);
-    }
-
-    // Ledger filters re-render the page so every card stays in sync with the
-    // table and the active button state survives the redraw.
-    document.querySelectorAll('[data-filter-kind]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        _txFilter = { kind: btn.getAttribute('data-filter-kind') || 'all', platform: _txFilter.platform };
-        render();
-      });
-    });
-    document.querySelectorAll('[data-filter-platform]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        _txFilter = { kind: _txFilter.kind, platform: btn.getAttribute('data-filter-platform') || 'all' };
-        render();
-      });
-    });
+  // Only the list is drawn again, so the page stays where it is.
+  function drawLedger() {
+    const focus = document.activeElement && document.activeElement.id === 'money-filter-platform';
+    document.getElementById('money-transactions').outerHTML = renderTransactions();
+    if (focus) document.getElementById('money-filter-platform').focus();
   }
 
   window.loadMoneyPage = loadMoneyPage;
   // Pure helpers, exported for tests/ui/money.test.js.
   window.MoneyPage = {
+    normalize,
     parseThndrInput,
     holdingsToText,
     holdingsMeta,
@@ -2838,7 +2167,14 @@
     filterTransactions,
     monthSequence,
     importEndpointFor,
-    renderSummaryCards,
-    renderAnalyticsCards,
+    niceStep,
+    accountState,
+    renderHeader,
+    renderNetWorth,
+    renderMonth,
+    renderAccounts,
+    renderIncomeExpenseChart,
+    renderHoldings,
+    renderTransactions,
   };
 })();

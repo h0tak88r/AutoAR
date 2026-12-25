@@ -700,7 +700,7 @@ func TestMoneySyncAuthGate(t *testing.T) {
 	if out["balance"] != 58512.0 || out["holdings"] != 2.0 {
 		t.Fatalf("sync-thndr response = %v, want balance 58512 / 2 holdings", out)
 	}
-	// "Sync All" posts an empty body to every route: Thndr must shrug, not zero itself.
+	// An empty body: Thndr must shrug, not zero itself.
 	w = req(t, r, http.MethodPost, "/api/money/sync-thndr?force=true", adminTok, map[string]any{})
 	out = nil
 	_ = json.Unmarshal(w.Body.Bytes(), &out)

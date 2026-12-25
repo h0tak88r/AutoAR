@@ -462,7 +462,7 @@ func notifyCredentialClaimed(platform, slug, title, account, pool string) {
 		Link:  credentialProgramURL(platform, slug),
 	})
 	// Secrets are NEVER sent to Discord — only which account claimed where.
-	utils.SendCredentialsWebhook(fmt.Sprintf("[CLAIMED] **Credentials claimed** — %s · **%s** by account **%s** (pool `%s`)", plat, name, account, pool))
+	utils.SendDiscordText("credentials", fmt.Sprintf("[CLAIMED] **Credentials claimed** — %s · **%s** by account **%s** (pool `%s`)", plat, name, account, pool))
 }
 
 func notifyCredentialRevoked(platform, slug, title, account, pool string) {
@@ -477,5 +477,5 @@ func notifyCredentialRevoked(platform, slug, title, account, pool string) {
 		Body:  fmt.Sprintf("%s · %s — set held by %s is gone (will retry)", plat, name, account),
 		Link:  credentialProgramURL(platform, slug),
 	})
-	utils.SendCredentialsWebhook(fmt.Sprintf("[WARNING] **Credentials revoked** — %s · **%s** (account **%s**, pool `%s`) — will retry", plat, name, account, pool))
+	utils.SendDiscordText("credentials", fmt.Sprintf("[WARNING] **Credentials revoked** — %s · **%s** (account **%s**, pool `%s`) — will retry", plat, name, account, pool))
 }

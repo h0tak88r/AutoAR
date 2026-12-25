@@ -234,6 +234,7 @@ func apiUpdateUser(c *gin.Context) {
 		}
 		if *body.Disabled {
 			changes = append(changes, "disabled")
+			pauseSchedulesOf(u.Username)
 		} else {
 			changes = append(changes, "enabled")
 		}
@@ -280,6 +281,7 @@ func apiDeleteUser(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not delete user"})
 		return
 	}
+	pauseSchedulesOf(u.Username)
 	audit(c, "user.delete", u.Username, "")
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }

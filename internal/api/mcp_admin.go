@@ -22,7 +22,7 @@ import (
 // touches money, dashboard auth or the stored API keys (those stay on the
 // settings tool, also admin-only).
 var mcpAdminTool = mcpTool{Name: "admin",
-	Description: "Platform admin ops (admin token only). action=backup_status | backup_list | backup_run (dump to R2 now) | backup_restore (key — overwrites the DB from a backup) | digest_preview | digest_send (push the bounty digest to the monitor webhook now) | ai_providers (configured AI providers) | ai_active (the active provider/model) | system_metrics (runtime: goroutines, memory, uptime) | tokens_status (MCP token state) | tokens_list (MCP member tokens, no secrets) | tokens_create (label — issues a member token, shown once) | tokens_revoke (id) | tokens_rotate (mint a NEW admin MCP token, shown once).",
+	Description: "Platform admin ops (admin token only). action=backup_status | backup_list | backup_run (dump to R2 now) | backup_restore (key — overwrites the DB from a backup) | digest_preview | digest_send (push the bounty digest to the Reports channel on Discord now) | ai_providers (configured AI providers) | ai_active (the active provider/model) | system_metrics (runtime: goroutines, memory, uptime) | tokens_status (MCP token state) | tokens_list (MCP member tokens, no secrets) | tokens_create (label — issues a member token, shown once) | tokens_revoke (id) | tokens_rotate (mint a NEW admin MCP token, shown once).",
 	InputSchema: obj(map[string]any{
 		"action": strProp("backup_status | backup_list | backup_run | backup_restore | digest_preview | digest_send | ai_providers | ai_active | system_metrics | tokens_status | tokens_list | tokens_create | tokens_revoke | tokens_rotate"),
 		"key":    strProp("backup key to restore (action=backup_restore)"),
@@ -102,10 +102,10 @@ func mcpAdmin(action string, args map[string]any) map[string]any {
 		return mcpText(buildBountyDigest(false))
 	case "digest_send":
 		msg := buildBountyDigest(false)
-		utils.SendMonitorWebhook(msg)
+		utils.SendDiscordText("reports", msg)
 		_ = db.SetSetting(digestLastSentKey, fmt.Sprintf("%d", time.Now().UTC().Unix()))
 		mcpAudit("digest_send", "", "")
-		return mcpText("digest sent to the monitor webhook")
+		return mcpText("digest sent to the Reports channel on Discord")
 
 	// ── AI ────────────────────────────────────────────────────────────────
 	case "ai_providers":

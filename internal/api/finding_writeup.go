@@ -38,7 +38,7 @@ const (
 
 // writeupBrain asks an AI. Tests replace it.
 var writeupBrain = func(ctx context.Context, system, user string) (string, error) {
-	return brain.Complete(ctx, system, user, brain.Options{MaxTokens: 12000, Timeout: writeupCall, JSON: true, Feature: "report"})
+	return brain.Complete(ctx, system, user, brain.Options{MaxTokens: 12000, Timeout: writeupCall, JSON: true, Feature: "report", Usable: brain.HasObject})
 }
 
 // ── What belongs to a report ────────────────────────────────────────────

@@ -45,7 +45,7 @@ func runZammadScan(scanID string, req zammadRunReq, aggregated bool) (int, error
 		tag := raceScopeTag(raceProgramsForHost(strings.TrimPrefix(strings.TrimPrefix(r.Host, "https://"), "http://")))
 		msg := fmt.Sprintf("[CONFIRMED] **CVE-2026-102489 Zammad WS session disclosure CONFIRMED — %s**\n• Evidence: %s (chains to session hijack → RCE)\n• Scope: %s",
 			r.Host, r.Evidence, tag)
-		if err := utils.SendPurposeWebhookErr("findings", msg); err != nil {
+		if err := utils.DiscordText("findings", msg); err != nil {
 			logger.GetLogger().Errorf("[ZAMMAD] hit webhook failed for %s: %v", r.Host, err)
 		}
 	}

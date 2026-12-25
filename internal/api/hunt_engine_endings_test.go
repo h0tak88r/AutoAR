@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // However a finding ends in the hunt, it is on AutoAR's Findings page.
@@ -21,10 +22,19 @@ func huntStage(t *testing.T, stage string) []*db.Finding {
 	return list
 }
 
+// cardText is all a person reads of a card, and where it leads.
+func cardText(c utils.DiscordCard) string {
+	out := c.Title + "\n" + c.Text
+	for _, f := range c.Fields {
+		out += "\n" + f.Name + ": " + f.Value
+	}
+	return out + "\n" + c.URL
+}
+
 func huntCatchNotifications(t *testing.T) *[]string {
 	t.Helper()
 	sent, old := &[]string{}, huntNotifyChannel
-	huntNotifyChannel = func(m string) { *sent = append(*sent, m) }
+	huntNotifyChannel = func(c utils.DiscordCard) { *sent = append(*sent, cardText(c)) }
 	t.Cleanup(func() { huntNotifyChannel = old })
 	return sent
 }

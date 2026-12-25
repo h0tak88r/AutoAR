@@ -7,20 +7,17 @@ package api
 //
 //  1. gates — confirmed PoC, network-reachable, not labeled skip/done;
 //  2. template — PDCP (merged, then PR) → GitHub nuclei-templates (main, then
-//     PR). AutoAR does not write templates; the operator runs their own
-//     from the CVE Radar page (Run nuclei template);
-//  3. targeting — product keywords (the template's technology tags)
-//     matched against live-host fingerprints (techs, title, server);
-//  4. human approval (CVE_SCAN_APPROVAL, on by default): the run parks as
-//     awaiting_approval until an admin approves the exact template — see
-//     pocday_approval.go;
-//  5. a targeted pass on those hosts, sandboxed, outside the global sweep
-//     slot, so it starts in minutes even while a 2.6h full sweep runs;
-//  6. official templates also get a full-corpus sweep later, when the global
-//     slot is free (the bridge tick launches it).
+//     PR), unless one is saved on the CVE (cve_detail.go): then that one.
+//     AutoAR does not write templates itself;
+//  3. human approval (CVE_SCAN_APPROVAL, on by default): the run parks as
+//     awaiting_approval until someone approves the exact template, as found
+//     or as they edited it — see pocday_approval.go;
+//  4. one sandboxed sweep over all live targets — see pocday_sweep.go. No
+//     fingerprint picks or skips a host. One full sweep runs at a time; an
+//     approved one goes before a running template-watch sweep.
 //
-// Hits land in Findings (race-pass scans are ingested first), plus the race-pass
-// drafts and Discord alert. Nothing is submitted.
+// Hits land in Findings while the sweep runs, with a Discord alert each.
+// Nothing is submitted.
 // CVEs without a template yet are retried for pocdayRetryTTL.
 //
 // Kill switch: POCDAY=off (whole pipeline). Runs start only by hand (Race,
@@ -48,7 +45,6 @@ const (
 	pocdayMaxAttempts    = 10
 	pocdayStuckAfter     = 2 * time.Hour
 	pocdayDefaultHostCap = 2000
-	pocdayPassThreads    = 25
 	pocdayPassTimeout    = 25 * time.Minute
 	pocdayMinCVSS        = 7.0
 )
@@ -186,20 +182,17 @@ func pocdayWorker() {
 var (
 	pocdayRequeueFn = pocdayEnqueue
 	pocdayResolveFn = pocdayResolveTemplate
-	pocdayMatchFn   = db.MatchHostsByFingerprint
-	pocdayNotify    = utils.SendMonitorWebhook
+	pocdayNotify    = func(msg string) { utils.SendDiscordText("cves", msg) }
 	pocdayNow       = func() time.Time { return time.Now().UTC() }
 )
 
 // pocdayTemplate is a resolved template plus where it came from.
 type pocdayTemplate struct {
 	T        pdcpTemplate
-	Source   string   // pdcp | pdcp-pr | github | github-pr | ai
+	Source   string   // pdcp | pdcp-pr | github | github-pr | edited | ai
 	Keywords []string // AI product words (empty for official templates)
 	Path     string   // durable copy of the YAML
 }
-
-func (t *pocdayTemplate) official() bool { return t != nil && t.Source != "ai" }
 
 // ── processing ───────────────────────────────────────────────────────────────
 
@@ -226,6 +219,9 @@ func pocdayProcess(job pocdayJob) {
 	}
 	if run == nil {
 		run = &db.PocdayRun{CVEID: job.CVE, Status: pocdayQueued, QueuedAt: now.Unix()}
+	}
+	if !job.Approved && pocdaySweeping(run) {
+		return // its scan waits for the slot or runs already
 	}
 	if !job.Force && !job.Approved {
 		switch run.Status {
@@ -258,7 +254,9 @@ func pocdayProcess(job pocdayJob) {
 		return
 	}
 	run.PoCAt = rec.FirstPoCAt
-	if why := pocdayGate(rec, job.Force || job.Approved); why != "" {
+	// The gate is for templates the pipeline looks for: what a person read and
+	// approved runs.
+	if why := pocdayGate(rec, job.Force); why != "" && !job.Approved {
 		save(pocdaySkipped, why)
 		return
 	}
@@ -290,6 +288,9 @@ func pocdayActive(status string) bool {
 // with the reason there is none).
 func pocdayResolveStep(run *db.PocdayRun, rec *db.CVERecord, job pocdayJob, quiet bool, save func(status, note string)) *pocdayTemplate {
 	save(pocdayResolving, "looking for a template ("+utils.DiscordEscapeTrunc(job.Reason, 120)+")")
+	if tpl := pocdayOwnTemplate(run.CVEID); tpl != nil {
+		return tpl
+	}
 	tpl, note := pocdayResolveFn(rec)
 	if tpl == nil {
 		save(pocdayNoTemplate, note)
@@ -302,105 +303,32 @@ func pocdayResolveStep(run *db.PocdayRun, rec *db.CVERecord, job pocdayJob, quie
 	return tpl
 }
 
-// pocdayRunTemplate targets hosts for a resolved template and, once the
-// template is approved (or approval is off), runs the targeted pass.
+// pocdayRunTemplate queues a resolved template for its run on all live
+// targets, or parks it until it is approved (approval off = no wait).
 func pocdayRunTemplate(run *db.PocdayRun, rec *db.CVERecord, tpl *pocdayTemplate, prevStatus string, quiet bool, save func(status, note string)) {
-	var err error
 	run.TemplateSource, run.TemplateID, run.TemplatePath = tpl.Source, tpl.T.ID, tpl.Path
 	if run.TemplateAt == 0 {
 		run.TemplateAt = pocdayNow().Unix()
 	}
 	_ = db.MarkCVEScanState(rec.CVEID, pocdayCVETemplateStatus(tpl), "")
-
-	keywords := pocdayKeywords(tpl)
-	run.Keywords = strings.Join(keywords, ",")
-	save(pocdayTargeting, "matching fingerprinted hosts")
-	var hosts []db.FingerprintHost
-	total := 0
-	if len(keywords) > 0 {
-		hosts, total, err = pocdayMatchFn(keywords, pocdayHostCap())
+	// Older runs picked hosts by product words; a run covers every target now.
+	run.Keywords, run.Hosts, run.HostsMatched, run.SweepPending = "", 0, 0, false
+	if !pocdayTemplateApproved(run, tpl.T.Raw) {
+		pocdayAwaitApproval(run, rec, tpl, prevStatus, quiet, save)
+		return
+	}
+	if run.TemplatePath == "" {
+		path, _, err := pocdayStageTemplateCopy(rec.CVEID, pocdayStageLabel(tpl.Source), tpl.T.Raw)
 		if err != nil {
-			save(pocdayError, "host match failed: "+err.Error())
+			save(pocdayError, "could not store the template: "+err.Error())
 			return
 		}
+		run.TemplatePath = path
 	}
-	run.HostsMatched = total
-	approved := pocdayTemplateApproved(run, tpl.T.Raw)
-	if len(hosts) == 0 {
-		// An official template with no fingerprint match falls back to a
-		// full-corpus sweep — that is a CVE scan too, so it needs approval.
-		if tpl.official() && run.SweepScanID == "" && !approved {
-			run.SweepPending = false
-			pocdayAwaitApproval(run, rec, tpl, 0, total, prevStatus, quiet, save)
-			return
-		}
-		run.SweepPending = tpl.official() && run.SweepScanID == ""
-		note := "no live host fingerprint matches " + firstNonEmptyStr(run.Keywords, "(no product keywords)")
-		if run.SweepPending {
-			note += " — full-corpus sweep queued"
-		}
-		save(pocdayNoHosts, note)
-		if prevStatus != pocdayNoHosts && !quiet {
-			pocdayNotify(fmt.Sprintf("[SEARCH] **PoC-day** — `%s`: %s template `%s` ready, but %s.",
-				rec.CVEID, pocdaySourceLabel(tpl.Source), nucleiSafeToken(tpl.T.ID), utils.DiscordEscapeTrunc(note, 300)))
-		}
-		return
-	}
-
-	urls := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		urls = append(urls, h.URL)
-	}
-	if !approved {
-		pocdayAwaitApproval(run, rec, tpl, len(urls), total, prevStatus, quiet, save)
-		return
-	}
-	run.PendingSHA = ""
-	scanID := "race-" + strings.ToLower(rec.CVEID) + "-" + pocdayNow().Format("20060102150405")
-	run.ScanID, run.Hosts, run.StartedAt, run.FinishedAt, run.Hits = scanID, len(urls), pocdayNow().Unix(), 0, 0
-	save(pocdayRunning, fmt.Sprintf("targeted pass on %d host(s)", len(urls)))
-	_ = db.MarkCVEScanState(rec.CVEID, pocdayCVETemplateStatus(tpl), scanID)
-	capNote := ""
-	if total > len(urls) {
-		capNote = fmt.Sprintf(" (first %d of %d matches)", len(urls), total)
-	}
-	pocdayNotify(fmt.Sprintf("[RUN] **PoC-day** — `%s` (CVSS %.1f): %s template `%s` → targeted pass on **%d** host(s)%s matching %s (scan `%s`). PoC public %s ago.",
-		rec.CVEID, rec.CVSSScore, pocdaySourceLabel(tpl.Source), nucleiSafeToken(tpl.T.ID), len(urls), capNote,
-		utils.DiscordEscapeTrunc(run.Keywords, 120), scanID, pocdayAgo(run.PoCAt, pocdayNow())))
-
-	res := runTargetedPassFn(targetedPassSpec{
-		ScanID: scanID, CVE: rec.CVEID, Raw: tpl.T.Raw, FileName: strings.ToLower(rec.CVEID) + ".yaml",
-		Hosts: urls, Threads: pocdayPassThreads, Timeout: pocdayPassTimeout, Actor: "system",
-		Name:        fmt.Sprintf("PoC-day %s (%s template)", rec.CVEID, pocdaySourceLabel(tpl.Source)),
-		Description: fmt.Sprintf("Targeted pass on %d host(s) fingerprinted as %s; PoC: %s", len(urls), run.Keywords, pocdayFirstLink(rec)),
-	})
-	run.Hits = len(res.Matches)
-	run.FinishedAt = pocdayNow().Unix()
-	run.SweepPending = tpl.official() && run.SweepScanID == ""
-	status, note2 := pocdayDone, fmt.Sprintf("%d hit(s) on %d host(s)", run.Hits, len(urls))
-	switch {
-	case !res.Ran:
-		status, note2 = pocdayError, "the targeted pass did not start: "+errString(res.Err)
-	case res.Err != nil && run.Hits == 0:
-		status, note2 = pocdayError, "targeted pass failed: "+res.Err.Error()
-	case res.Err != nil:
-		note2 += " (stopped early: " + res.Err.Error() + ")"
-	}
-	save(status, note2)
-	took := time.Duration(run.FinishedAt-run.StartedAt) * time.Second
-	sweep := ""
-	if run.SweepPending {
-		sweep = " Full-corpus sweep queued for when the sweep slot is free."
-	}
-	if status == pocdayError {
-		pocdayNotify(fmt.Sprintf("[WARNING] **PoC-day** — `%s`: %s (scan `%s`).%s", rec.CVEID, utils.DiscordEscapeTrunc(note2, 300), scanID, sweep))
-		return
-	}
-	pocdayNotify(fmt.Sprintf("[DONE] **PoC-day** — `%s`: **%d** hit(s) on %d host(s) in %s · PoC→result %s (scan `%s`).%s",
-		rec.CVEID, run.Hits, len(urls), took.Round(time.Second), pocdayAgo(run.PoCAt, pocdayNow()), scanID, sweep))
-	if run.Hits > 0 {
-		raceNotifyMatches(rec.CVEID, tpl.T.ID, scanID, res.Matches)
-	}
+	run.PendingSHA, run.ScanID, run.SweepScanID, run.SweepPending = "", "", "", true
+	run.Hits, run.StartedAt, run.FinishedAt = 0, 0, 0
+	save(pocdayQueued, "starting on all live targets")
+	pocdayLaunchSweep(run)
 }
 
 func errString(err error) string {
@@ -444,6 +372,10 @@ func pocdaySourceLabel(src string) string {
 		return "community PR (GitHub)"
 	case "ai":
 		return "AI-written"
+	case pocdayEditedSource:
+		return "own"
+	case pocdayAgentSource:
+		return "agent-written"
 	}
 	return src
 }
@@ -452,7 +384,7 @@ func pocdayCVETemplateStatus(t *pocdayTemplate) string {
 	switch t.Source {
 	case "pdcp", "github":
 		return "merged"
-	case "pdcp-pr", "github-pr":
+	case "pdcp-pr", "github-pr", pocdayEditedSource, pocdayAgentSource:
 		return "pr"
 	case "ai":
 		return "ai"
@@ -481,61 +413,6 @@ func pocdayLinks(rec *db.CVERecord) []db.CVEPoCLink {
 	var links []db.CVEPoCLink
 	_ = json.Unmarshal([]byte(rec.PoCLinks), &links)
 	return links
-}
-
-func pocdayFirstLink(rec *db.CVERecord) string {
-	for _, l := range pocdayLinks(rec) {
-		if _, u := splitFeedProof(l.Link); u != "" {
-			return u
-		}
-	}
-	return "—"
-}
-
-// pocdayKeywords picks the product words used to target hosts: the AI's
-// product words first, then the template's technology tags.
-func pocdayKeywords(t *pocdayTemplate) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(k string) {
-		k = strings.ToLower(strings.TrimSpace(k))
-		if len(k) < 3 || seen[k] || racePassStopTags[k] || pocdayGenericKeyword[k] || pocdayClassTag[k] || strings.HasPrefix(k, "cve") {
-			return
-		}
-		seen[k] = true
-		out = append(out, k)
-	}
-	for _, k := range t.Keywords {
-		add(k)
-	}
-	for _, k := range raceTechKeywords(t.T) {
-		add(k)
-	}
-	if len(out) > 6 {
-		out = out[:6]
-	}
-	return out
-}
-
-// pocdayGenericKeyword are words too common to pick hosts by.
-var pocdayGenericKeyword = map[string]bool{
-	"login": true, "admin": true, "api": true, "server": true, "http": true, "https": true, "web": true,
-	"html": true, "app": true, "application": true, "portal": true, "panel": true, "dashboard": true,
-	"nginx": true, "apache": true, "php": true, "java": true, "jquery": true, "bootstrap": true, "cloudflare": true,
-	"iis": true, "openresty": true, "envoy": true, "cdn": true, "home": true, "index": true, "welcome": true,
-}
-
-// pocdayClassTag are nuclei tags that name a bug class or a source list, not
-// a product — they must never pick hosts ("auth-bypass" leaked into the
-// PaperCut run's keywords on 2026-10-18).
-var pocdayClassTag = map[string]bool{
-	"autoar-ai": true, "kev": true, "vkev": true, "auth-bypass": true, "ssti": true, "oast": true,
-	"deserialization": true, "injection": true, "sql-injection": true, "cmdi": true, "command-injection": true,
-	"code-injection": true, "idor": true, "vuln": true, "cnvd": true, "oss": true, "huntr": true, "wpscan": true,
-	"lfr": true, "rfi": true, "file-upload": true, "fileupload": true, "path-traversal": true,
-	"open-redirect": true, "redirect": true, "info-leak": true, "unauth-rce": true, "privesc": true, "dos": true,
-	"csrf": true, "takeover": true, "jndi": true, "seclists": true, "passive": true, "osint": true,
-	"token": true, "leak": true, "misconfiguration": true, "intrusive": true, "hackerone": true, "bugbounty": true,
 }
 
 // ── template resolution ──────────────────────────────────────────────────────
@@ -569,7 +446,7 @@ func pocdayResolveTemplate(rec *db.CVERecord) (*pocdayTemplate, string) {
 	} else {
 		notes = append(notes, "GitHub: "+pocScanOfficialRejectNote(tpls))
 	}
-	notes = append(notes, "no AI templates: review the PoC and run a template yourself (Run nuclei template)")
+	notes = append(notes, "AutoAR writes no templates: open the CVE and paste one")
 	return nil, strings.Join(notes, "; ")
 }
 
@@ -604,9 +481,16 @@ func pocdayMaintain() {
 	// Flagged CVEs (false positive / not valid) get no retries, resumes or
 	// sweeps; their runs keep their state for when they are unflagged.
 	flagged := flaggedCVESet()
-	sweepLaunched := false
 	for _, r := range runs {
 		if busy[r.CVEID] || flagged[r.CVEID] {
+			continue
+		}
+		if r.Status == pocdayRunning && r.SweepScanID != "" {
+			pocdaySettleSweep(r.CVEID) // a sweep that a restart resumed ends here
+			continue
+		}
+		if r.SweepPending && r.SweepScanID == "" && r.TemplatePath != "" {
+			pocdayLaunchSweep(r)
 			continue
 		}
 		age := now.Sub(time.Unix(r.QueuedAt, 0))
@@ -617,14 +501,17 @@ func pocdayMaintain() {
 			if idle > pocdayStuckAfter || r.Status == pocdayQueued {
 				pocdayRequeueFn(r.CVEID, "resumed after restart", false)
 			}
-		case pocdayNoTemplate, pocdayError:
-			if age < pocdayRetryTTL && idle > pocdayRetryDelay(r.Attempts) && r.Attempts < pocdayMaxAttempts {
-				pocdayRequeueFn(r.CVEID, "retry", false)
+		case pocdayAwaiting:
+			if r.HostsMatched > 0 { // parked by a version that picked hosts
+				r.Keywords, r.HostsMatched = "", 0
+				r.Note = pocdayAwaitingNote(r.TemplateSource)
+				_ = db.SavePocdayRun(r)
 			}
-		}
-		if !sweepLaunched && r.SweepPending && r.SweepScanID == "" && r.TemplatePath != "" && globalNucleiSweepBusy() == "" {
-			if pocdayLaunchDeferredSweep(r) {
-				sweepLaunched = true
+		case pocdayNoTemplate, pocdayError:
+			// A scan that ended early (cancelled, failed) is not started again
+			// by itself: that is the Re-run button.
+			if r.SweepScanID == "" && age < pocdayRetryTTL && idle > pocdayRetryDelay(r.Attempts) && r.Attempts < pocdayMaxAttempts {
+				pocdayRequeueFn(r.CVEID, "retry", false)
 			}
 		}
 	}
@@ -642,42 +529,6 @@ func pocdayRetryDelay(attempts int) time.Duration {
 		d = 12 * time.Hour
 	}
 	return d
-}
-
-// pocdayLaunchDeferredSweep starts the full-corpus sweep for an official
-// template the targeted pass already covered.
-func pocdayLaunchDeferredSweep(r *db.PocdayRun) bool {
-	if db.CVEFlagged(r.CVEID) {
-		return false // stays pending: it sweeps once the CVE is unflagged
-	}
-	raw, err := os.ReadFile(r.TemplatePath)
-	if err != nil {
-		r.SweepPending = false
-		r.Note = firstNonEmptyStr(r.Note, "") + " · full sweep skipped: template copy is gone"
-		_ = db.SavePocdayRun(r)
-		return false
-	}
-	if !pocdayTemplateApproved(r, string(raw)) {
-		r.SweepPending = false
-		r.Note = firstNonEmptyStr(r.Note, "") + " · full sweep skipped: template not approved"
-		_ = db.SavePocdayRun(r)
-		return false
-	}
-	t, err := templateFromRaw(string(raw), r.TemplatePath, r.TemplateSource == "pdcp" || r.TemplateSource == "github")
-	if err != nil {
-		return false
-	}
-	cvss := 0.0
-	if rec, err := db.GetCVE(r.CVEID); err == nil && rec != nil {
-		cvss = rec.CVSSScore
-	}
-	scanID, ok := pocScanLaunchSweep(r.CVEID, cvss, t)
-	if !ok {
-		return false
-	}
-	r.SweepScanID, r.SweepPending = scanID, false
-	_ = db.SavePocdayRun(r)
-	return true
 }
 
 // pocdayCatchUpLog queues radar PoC-log entries that never got a run (PoCs

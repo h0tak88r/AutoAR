@@ -379,3 +379,53 @@ func TestAcquireGlobalSweepQueues(t *testing.T) {
 		t.Fatalf("globalSweepActive = %d after all sweeps ended", n)
 	}
 }
+
+// A sweep hands the slot over between two batches only to a sweep with
+// priority (a template a person approved), and goes on after it.
+func TestYieldGlobalSweepLetsAnApprovedTemplateGoFirst(t *testing.T) {
+	release, err := acquireGlobalSweepFor("sweep-long", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if release, err = yieldGlobalSweep("sweep-long", release); err != nil || globalSweepActive.Load() != 1 {
+		t.Fatalf("nobody waits, so it must keep the slot: %v, active %d", err, globalSweepActive.Load())
+	}
+	started, finish, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		r, err := acquireGlobalSweepFor("sweep-approved", true)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		close(started)
+		<-finish
+		r()
+	}()
+	for deadline := time.Now().Add(5 * time.Second); globalSweepPriority.Load() == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the approved sweep never queued")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	back := make(chan func(), 1)
+	go func() {
+		again, err := yieldGlobalSweep("sweep-long", release)
+		if err != nil {
+			t.Error(err)
+		}
+		back <- again
+	}()
+	<-started
+	select {
+	case <-back:
+		t.Fatal("both sweeps hold the slot")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(finish)
+	(<-back)()
+	<-ended
+	if a, p := globalSweepActive.Load(), globalSweepPriority.Load(); a != 0 || p != 0 {
+		t.Fatalf("active %d, priority %d after both ended", a, p)
+	}
+}

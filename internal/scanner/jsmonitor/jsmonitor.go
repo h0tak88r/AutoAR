@@ -308,7 +308,7 @@ func alertNewFile(domain, jsURL string, size int64, eps, secs int, secSamples []
 	if len(secSamples) > 0 {
 		msg += "\n**Secrets (masked):**\n" + strings.Join(prefixEach("- ", maskSecretCandidates(secSamples[:min(5, len(secSamples))]), ""), "\n")
 	}
-	utils.SendMonitorWebhook(msg)
+	utils.SendDiscordText("monitoring", msg)
 }
 
 func alertChangedFile(domain, jsURL string, size int64, freshEps, freshSecs []string) {
@@ -324,7 +324,7 @@ func alertChangedFile(domain, jsURL string, size int64, freshEps, freshSecs []st
 	if len(freshEps) > 0 {
 		msg += fmt.Sprintf("\n**New endpoints (%d):**\n", len(freshEps)) + strings.Join(prefixEach("- ", escapeAll(freshEps[:min(10, len(freshEps))], 200), ""), "\n")
 	}
-	utils.SendMonitorWebhook(msg)
+	utils.SendDiscordText("monitoring", msg)
 }
 
 // maskSecretCandidates turns "<detector>: <value>" candidates into

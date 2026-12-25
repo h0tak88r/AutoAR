@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -587,7 +586,7 @@ func huntFindingLink(f huntFinding) string {
 }
 
 // notifyHuntFinding tells the team about a confirmed finding, in the app and on
-// the monitoring channel. Tests replace the channel.
+// the channel of the hunts. Tests replace the channel.
 func notifyHuntFinding(f *db.Finding) {
 	sev := firstNonEmptyStr(f.Severity, "unrated")
 	link := fmt.Sprintf("/findings?id=%d", f.ID)
@@ -595,14 +594,11 @@ func notifyHuntFinding(f *db.Finding) {
 		Body: clipRunes(f.Title, 200) + " on " + firstNonEmptyStr(f.Host, "an unknown host"), Link: link}); err != nil {
 		log.Printf("[hunt-engine] finding %d: notification failed: %v", f.ID, err)
 	}
-	msg := fmt.Sprintf("**AutoAR Hunt confirmed a %s finding**\n%s\nHost: `%s`", sev, clipRunes(f.Title, 200), firstNonEmptyStr(f.Host, "unknown"))
-	if base := strings.TrimRight(os.Getenv("AUTOAR_PUBLIC_URL"), "/"); base != "" {
-		msg += "\n" + base + link
-	}
-	huntNotifyChannel(msg)
+	huntNotifyChannel(utils.DiscordCard{Title: utils.DiscordEscapeTrunc(f.Title, 200), URL: link, Level: sev, Text: "Confirmed by a hunt.",
+		Fields: []utils.DiscordField{{Name: "Severity", Value: sev}, {Name: "Host", Value: utils.DiscordEscapeTrunc(firstNonEmptyStr(f.Host, "unknown"), 200)}}})
 }
 
-var huntNotifyChannel = func(msg string) { utils.SendMonitorWebhook(msg) }
+var huntNotifyChannel = func(c utils.DiscordCard) { utils.TellDiscord("hunts", c) }
 
 // huntEvidence is the captured request and response behind a finding.
 type huntEvidence struct {

@@ -229,19 +229,20 @@ func StartAPI() error {
 		api.StartH1ScopeSweep()
 
 		// Nuclei-templates watch: polls projectdiscovery/nuclei-templates for newly
-		// added templates, announces them on the Discord monitor webhook, and
+		// added templates, announces them on Discord, and
 		// auto-runs them against all live hosts (disable: NUCLEI_TEMPLATE_WATCH=off).
 		// Needs the DB for its commit-SHA watermark.
 		api.StartNucleiTemplateWatch()
 
 		// CVE radar: polls NVD + GitHub advisories for freshly PUBLISHED CVEs
-		// (PoC or not) and alerts on the Discord monitor webhook for manual
+		// (PoC or not) and alerts on Discord for manual
 		// applicability checks — CVSS >= 9.0 any product, >= 7.0 on watched
 		// products (disable: CVE_RADAR=off).
 		api.StartBountyDigest()
 
-		api.CVERadarBackfill() // import legacy radar state into the cves table once
+		api.CVERadarBackfill() // fills an empty cves table; keeps deleted CVEs out
 		api.StartCVERadar()
+		api.StartPoCCheck()
 
 		// PoC→Scan bridge: radar PoC-confirmed CVEs automatically drive a
 		// corpus sweep once a nuclei template exists on PDCP — including
@@ -251,7 +252,7 @@ func StartAPI() error {
 		api.StartPocScanBridge()
 
 		// Fingerprint backfill: one probe per live host (tech, title, server)
-		// so PoC-day can target every host running an affected product
+		// so a targeted nuclei run can pick the hosts of one product
 		// (disable: FINGERPRINT_BACKFILL=off).
 		api.StartFingerprintBackfill()
 
@@ -290,6 +291,9 @@ func StartAPI() error {
 		// is detected, and post a periodic change digest to Discord. Both OFF by
 		// default (Settings / RESCAN_DIGEST=off kill switch).
 		api.StartRescanDigest()
+
+		// Scans that people and agents scheduled on the Scans page.
+		api.StartScanSchedules()
 	}
 
 	// Ensure database is closed on exit
