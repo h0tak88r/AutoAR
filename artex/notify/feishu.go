@@ -79,6 +79,10 @@ func (c feishuChannel) Send(ctx context.Context, cfg map[string]any, m Message) 
 		return 0, fmt.Errorf("failed to parse Feishu response: %w (%s)", err, snippet(raw))
 	}
 	if res.Code != 0 {
+		// 11232 is rate limiting: the same message can go through later.
+		if res.Code == 11232 {
+			return 0, fmt.Errorf("Feishu rate limited %d: %s", res.Code, res.Msg)
+		}
 		return 0, Permanent(fmt.Errorf("Feishu returned error %d: %s", res.Code, res.Msg))
 	}
 	if res.StatusCode != 0 {

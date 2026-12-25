@@ -368,3 +368,35 @@ func TestTelegramButtonsEditAndCallbacks(t *testing.T) {
 		t.Fatalf("allowed_updates = %v", f.body(t, "getUpdates")["allowed_updates"])
 	}
 }
+
+func TestPrepareConfigUpdateBlankDestinationUnchanged(t *testing.T) {
+	masked := MaskConfig(KindTelegram, map[string]any{"bot_token": testToken})["bot_token"]
+	cases := []struct {
+		name     string
+		stored   map[string]any
+		incoming map[string]any
+	}{
+		{
+			name:     "empty stored vs nil incoming",
+			stored:   map[string]any{"bot_token": testToken, "base_url": ""},
+			incoming: map[string]any{"bot_token": masked, "base_url": nil},
+		},
+		{
+			name:     "absent stored vs whitespace incoming",
+			stored:   map[string]any{"bot_token": testToken},
+			incoming: map[string]any{"bot_token": masked, "base_url": "   "},
+		},
+		{
+			name:     "whitespace stored vs empty incoming",
+			stored:   map[string]any{"bot_token": testToken, "base_url": "   "},
+			incoming: map[string]any{"bot_token": masked, "base_url": ""},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := PrepareConfigUpdate(KindTelegram, tc.stored, tc.incoming); err != nil {
+				t.Fatalf("unexpected error for equivalent blank base_url: %v", err)
+			}
+		})
+	}
+}

@@ -76,7 +76,7 @@ type Finding struct {
 	// BugStatuses and one of ReportStates. Computed on every read.
 	BugStatus    string `json:"bug_status,omitempty"`
 	ReportState  string `json:"report_state,omitempty"`
-	BugStatusSet bool   `json:"-"` // said in that column, not read from the old fields
+	BugStatusSet bool   `json:"bug_status_set,omitempty"` // a person said it in that column
 
 	// The hunt that found it (finding_finders.go). HuntCheck: its own check of the proof,
 	// verified, not_verified or "".
@@ -129,8 +129,11 @@ type FindingFilter struct {
 	Severity string // effective severity (the model's when it has one)
 	Module   string
 	Program  string // program handle; NoProgram = findings without one
-	Report   string // "1" = has a report link, "0" = none
-	ScanID   string
+	// Platforms are the names of the platform of Program: another one can have a program
+	// with the same handle. "" stands for the findings that name none.
+	Platforms []string
+	Report    string // "1" = has a report link, "0" = none
+	ScanID    string
 
 	// Target scopes the list to one hunted domain: the host itself plus every
 	// subdomain under it, across every scan that ever hit it ("example.com"
@@ -150,6 +153,7 @@ type FindingFilter struct {
 	BugStatus   []string // any of BugStatuses: the column Status
 	ReportState []string // any of ReportStates: the column Report
 	Finder      string   // hunts, hunt:<id>, scans, reports or manual
+	Judged      bool     // leaves out a scan's hits that nobody has judged, confirmed or reported
 	GroupBy     string   // with GroupKey: only one group of ListFindingGroups
 	GroupKey    string
 
@@ -174,7 +178,7 @@ const findingCols = `f.id, f.title, f.cve, f.host, f.program, f.platform, f.seve
 // The stored judgement joined onto a finding. ai_triage is created alongside
 // findings (see findingDB) so the join never meets a missing table.
 const findingAICols = `COALESCE(t.id, ''), COALESCE(t.verdict, ''), COALESCE(t.confidence, 0), COALESCE(t.ai_severity, ''),
-	COALESCE(t.reason, ''), COALESCE(t.status, ''), COALESCE(t.error, ''), COALESCE(t.reportable, 0), COALESCE(t.scope, ''),
+	` + findingReasonExpr + `, COALESCE(t.status, ''), COALESCE(t.error, ''), COALESCE(t.reportable, 0), COALESCE(t.scope, ''),
 	COALESCE(t.scope_program, ''), COALESCE(t.human_verdict, ''), COALESCE(t.notified_at, 0), COALESCE(t.notify_note, ''),
 	COALESCE(t.provider, ''), COALESCE(t.model, ''), COALESCE(t.replay_status, 0), COALESCE(t.updated_at, 0),
 	CASE WHEN COALESCE(t.report_md, '') = '' THEN 0 ELSE 1 END, ` + findingBugStatusExpr + `, ` + findingReportStateExpr
@@ -504,6 +508,15 @@ func likeEscape(s string) string {
 	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
 }
 
+// platformIn is the condition that column holds one of names.
+func platformIn(column string, names []string) (string, []any) {
+	args := make([]any, len(names))
+	for i, name := range names {
+		args[i] = strings.ToLower(name)
+	}
+	return "LOWER(" + column + ") IN (?" + strings.Repeat(",?", len(args)-1) + ")", args
+}
+
 // findingWhere builds the WHERE clause (aliases: f = findings, t = ai_triage).
 // The free-text terms come in pre-rendered, because on Postgres each one's
 // shape depends on a lookup against ai_triage that resolveSearchPlan has
@@ -557,6 +570,10 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 	case f.Program != "":
 		add("LOWER(f.program) = ?", strings.ToLower(f.Program))
 	}
+	if len(f.Platforms) > 0 {
+		cond, vals := platformIn("f.platform", f.Platforms)
+		add(cond, vals...)
+	}
 	switch f.Report {
 	case "1":
 		add("f.report_ref <> ''")
@@ -585,6 +602,9 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 			marks[i], vals[i] = "?", v
 		}
 		add("("+in.expr+") IN ("+strings.Join(marks, ",")+")", vals...)
+	}
+	if f.Judged {
+		add("NOT (" + findingUnjudgedCond + ")")
 	}
 	if f.Finder != "" {
 		cond, vals, err := findingFinderCond(f.Finder)

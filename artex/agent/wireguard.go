@@ -123,6 +123,63 @@ func (g *NetworkGuard) checkWire(ctx context.Context, tool string, raw json.RawM
 	return json.Marshal(call)
 }
 
+// askGuard asks for one request that AuthMatrix or a probe tool is about to send, and puts
+// the headers on it that Send adds. An answer with an Error means: send nothing.
+func (s *authMatrixSender) askGuard(req *wire.RawHTTPRequest) authMatrixAnswer {
+	g := networkGuard.Load()
+	if g == nil {
+		return authMatrixAnswer{}
+	}
+	in := &rawHTTPInput{Method: req.Method, URL: req.URL, Headers: req.Headers, Body: string(req.Body)}
+	if err := g.askWire(s.ctx, wireAsk{in: in, times: 1}, "", 1); err != nil {
+		if s.ctx.Err() != nil {
+			s.stopped = "time_or_cancel"
+		} else if said, ok := s.ctx.Value(guardSaidKey{}).(*guardSaid); ok {
+			said.add(err.Error())
+		}
+		return authMatrixAnswer{Error: "refused_by_guard"}
+	}
+	req.Headers = in.Headers
+	return authMatrixAnswer{}
+}
+
+// guardedProbe is AuthMatrix or a probe tool with what the guard said about the requests it
+// refused: the tool itself answers "refused_by_guard" alone, and an agent has to know
+// whether to read the object first, to wait or to leave the host.
+type guardedProbe struct{ actool.CoreTool }
+
+func (t guardedProbe) Call(ctx context.Context, in json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	said := &guardSaid{}
+	res, err := t.CoreTool.Call(context.WithValue(ctx, guardSaidKey{}, said), in, tc)
+	if len(said.why) > 0 {
+		note := "[refused_by_guard]\n" + strings.Join(said.why, "\n")
+		if said.more > 0 {
+			note += fmt.Sprintf("\nand %d more", said.more)
+		}
+		res.Content = append(res.Content[:len(res.Content):len(res.Content)], actool.Text(note).Content...)
+	}
+	return res, err
+}
+
+type guardSaidKey struct{}
+
+// guardSaid are the different refusals of one call, the first few of them. The tools send
+// one request after the other.
+type guardSaid struct {
+	why  []string
+	more int
+}
+
+func (g *guardSaid) add(why string) {
+	switch {
+	case slices.Contains(g.why, why):
+	case len(g.why) == 5:
+		g.more++
+	default:
+		g.why = append(g.why, why)
+	}
+}
+
 func (g *NetworkGuard) askWire(ctx context.Context, a wireAsk, origin string, total int) error {
 	req := a.in.toRequest()
 	if strings.TrimSpace(req.URL) == "" {

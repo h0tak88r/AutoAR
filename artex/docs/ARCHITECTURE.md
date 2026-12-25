@@ -96,7 +96,8 @@ keep their receipts after the raw capture is gone.
   registering an in-flight operation; after it returns, no new task-owned writes are
   admitted and the task context is cancelled once existing writers drain.
 - **Quiet mode:** an unchanged open-goal fingerprint suppresses redundant planning
-  rounds while work is still in flight.
+  rounds while work is still in flight. A finished worker still gets its round when it
+  leaves a free slot without a ready intent, or a new fact or finding.
 
 ## 5. Trust boundaries
 

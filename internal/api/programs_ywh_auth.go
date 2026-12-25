@@ -1,7 +1,12 @@
 package api
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,97 +27,123 @@ func extractTOTPSecret(raw string) string { return totp.Secret(raw) }
 
 func totpAt(secret string, t time.Time) (string, error) { return totp.Code(secret, t) }
 
-// ywhReauthThrottle prevents a re-login storm: at most one login attempt per
-// email per window, so many concurrent/expired-token fetches don't hammer YWH's
-// /login (which could trip anti-bot / rate limits).
-var (
-	ywhReauthMu       sync.Mutex
-	ywhReauthLastTry  = map[string]time.Time{}
-	ywhReauthMinAfter = 20 * time.Second
-)
+// ywhCodeLife is how long one 2FA code stands. YesWeHack may refuse a code it has seen, so an
+// account signs in at most once in that time, and whoever asks again gets the same answer.
+const ywhCodeLife = 30 * time.Second
 
-func ywhReauthAllowed(email string) bool {
-	ywhReauthMu.Lock()
-	defer ywhReauthMu.Unlock()
-	if last, ok := ywhReauthLastTry[email]; ok && time.Since(last) < ywhReauthMinAfter {
-		return false
-	}
-	ywhReauthLastTry[email] = time.Now()
-	return true
+// ywhSignIn is the last sign-in of an account.
+type ywhSignIn struct {
+	mu     sync.Mutex
+	with   []byte // ywhMark of the email, password and 2FA secret it was tried with
+	at     time.Time
+	token  string
+	err    error
+	worked bool // it has signed in with these before
 }
 
-// ywhReauth logs in to YesWeHack with email+password (and a generated TOTP code
-// if 2FA is enabled) and returns a fresh JWT. Native HTTP so a login failure only
-// returns an error — it never crashes the process the way bbscope's log.Fatal does.
+var (
+	ywhSignIns  sync.Map // by email
+	ywhAuthBase = "https://api.yeswehack.com"
+	ywhNextCode = func() { time.Sleep(time.Until(time.Now().Truncate(ywhCodeLife).Add(ywhCodeLife + time.Second))) }
+)
+
+// ywhMarkKey is another one after each start, so a mark tells nothing about a password.
+var ywhMarkKey = []byte(rand.Text())
+
+func ywhMark(parts ...string) []byte {
+	mac := hmac.New(sha256.New, ywhMarkKey)
+	for _, p := range parts {
+		fmt.Fprintf(mac, "%d:%s", len(p), p)
+	}
+	return mac.Sum(nil)
+}
+
+var errYWHCode = errors.New("YesWeHack refused the 2FA code. If this stays, save the account's 2FA secret again")
+
+// ywhReauth signs in to YesWeHack with email and password, and a code when the account has 2FA,
+// and returns a fresh JWT. It speaks HTTP itself: bbscope ends the process when a login fails.
 func ywhReauth(email, password, totpSecret string) (string, error) {
 	if strings.TrimSpace(email) == "" || strings.TrimSpace(password) == "" {
 		return "", fmt.Errorf("email and password required for YWH re-auth")
 	}
-	if !ywhReauthAllowed(email) {
-		return "", fmt.Errorf("YWH re-auth throttled (retry shortly)")
+	kept, _ := ywhSignIns.LoadOrStore(strings.ToLower(strings.TrimSpace(email)), &ywhSignIn{})
+	s := kept.(*ywhSignIn)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if with := ywhMark(email, password, totpSecret); !hmac.Equal(s.with, with) {
+		s.with, s.at, s.worked = with, time.Time{}, false
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	if time.Since(s.at) < ywhCodeLife {
+		return s.token, s.err
+	}
+	s.token, s.err = ywhLogin(email, password, totpSecret)
+	if errors.Is(s.err, errYWHCode) && s.worked {
+		// The secret is right, so the code was used just before, here or elsewhere.
+		ywhNextCode()
+		s.token, s.err = ywhLogin(email, password, totpSecret)
+	}
+	s.at, s.worked = time.Now(), s.worked || s.err == nil
+	return s.token, s.err
+}
 
-	// Step 1: POST /login.
-	loginBody := fmt.Sprintf(`{"email":%q,"password":%q}`, email, password)
-	req, err := http.NewRequest("POST", "https://api.yeswehack.com/login", strings.NewReader(loginBody))
-	if err != nil {
-		return "", fmt.Errorf("YWH login request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("YWH login request: %w", err)
-	}
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("YWH login failed (%d) — check email/password", resp.StatusCode)
-	}
-	var lr struct {
+func ywhLogin(email, password, totpSecret string) (string, error) {
+	var in struct {
 		Token     string `json:"token"`
 		TOTPToken string `json:"totp_token"`
 	}
-	if e := json.Unmarshal(raw, &lr); e != nil {
-		return "", fmt.Errorf("YWH login parse: %w", e)
-	}
-	if lr.Token != "" {
-		return lr.Token, nil // account has no 2FA
-	}
-	if lr.TOTPToken == "" {
+	status, err := ywhAuthPost("/login", map[string]string{"email": email, "password": password}, &in)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("YWH login: %w", err)
+	case status != http.StatusOK:
+		return "", fmt.Errorf("YWH login failed (%d) — check email/password", status)
+	case in.Token != "":
+		return in.Token, nil // account has no 2FA
+	case in.TOTPToken == "":
 		return "", fmt.Errorf("YWH login: neither token nor totp_token returned")
-	}
-
-	// Step 2: 2FA — generate a code from the stored secret and confirm.
-	if strings.TrimSpace(totpSecret) == "" {
+	case strings.TrimSpace(totpSecret) == "":
 		return "", fmt.Errorf("YWH account has 2FA enabled but no TOTP secret is stored")
 	}
 	code, err := generateTOTP(totpSecret)
 	if err != nil {
 		return "", err
 	}
-	totpBody := fmt.Sprintf(`{"token":%q,"code":%q}`, lr.TOTPToken, code)
-	req2, err := http.NewRequest("POST", "https://api.yeswehack.com/account/totp", strings.NewReader(totpBody))
-	if err != nil {
-		return "", fmt.Errorf("YWH 2FA request: %w", err)
-	}
-	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set("Accept", "application/json")
-	resp2, err := client.Do(req2)
-	if err != nil {
-		return "", fmt.Errorf("YWH 2FA request: %w", err)
-	}
-	raw2, _ := io.ReadAll(resp2.Body)
-	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("YWH 2FA verification failed (%d) — check the TOTP secret", resp2.StatusCode)
-	}
-	var tr struct {
-		Token string `json:"token"`
-	}
-	if e := json.Unmarshal(raw2, &tr); e != nil || tr.Token == "" {
+	status, err = ywhAuthPost("/account/totp", map[string]string{"token": in.TOTPToken, "code": code}, &in)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("YWH 2FA: %w", err)
+	case status == http.StatusBadRequest || status == http.StatusUnauthorized:
+		return "", errYWHCode
+	case status != http.StatusOK:
+		return "", fmt.Errorf("YWH 2FA failed (%d)", status)
+	case in.Token == "":
 		return "", fmt.Errorf("YWH 2FA: no token in response")
 	}
-	return tr.Token, nil
+	return in.Token, nil
+}
+
+// ywhAuthPost sends one step of the sign-in and reads its answer into out when it is a 200.
+func ywhAuthPost(path string, send map[string]string, out any) (int, error) {
+	raw, err := json.Marshal(send)
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequest("POST", ywhAuthBase+path, bytes.NewReader(raw))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, nil
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+		return resp.StatusCode, fmt.Errorf("the answer cannot be read: %w", err)
+	}
+	return resp.StatusCode, nil
 }

@@ -190,3 +190,61 @@ func TestConversationPatchReturnsPinState(t *testing.T) {
 		t.Fatalf("oversized conversation create status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestTaskTemplateMissingCategoryIsBadRequest(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	defer stopTestServer(t, s, cancel)
+	token, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path string, body any) *httptest.ResponseRecorder {
+		data, _ := json.Marshal(body)
+		req := httptest.NewRequest(method, path, bytes.NewReader(data))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	suffix := time.Now().UnixNano()
+	category, err := m.pg.CreateTaskCategory(fmt.Sprintf("deleted-%d", suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.pg.DeleteTaskCategory(category.ID); err != nil {
+		t.Fatal(err)
+	}
+	template, err := m.pg.CreateTaskTemplate(db.TaskTemplateInput{
+		Name: fmt.Sprintf("template-%d", suffix), Description: "description", Goal: "goal",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.DeleteTaskTemplate(template.ID) })
+
+	for _, tc := range []struct {
+		name, method, path string
+		body               map[string]any
+	}{
+		{"create", http.MethodPost, "/api/task-templates", map[string]any{
+			"name": fmt.Sprintf("other-%d", suffix), "description": "description", "goal": "goal", "category_id": category.ID,
+		}},
+		{"patch", http.MethodPatch, fmt.Sprintf("/api/task-templates/%d", template.ID), map[string]any{
+			"goal": "patched", "category_id": category.ID,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := do(tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status=%d body=%s, want %d", rec.Code, rec.Body.String(), http.StatusBadRequest)
+			}
+		})
+	}
+}

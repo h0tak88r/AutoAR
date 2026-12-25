@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CpuIcon,
   EraserIcon,
@@ -30,8 +30,20 @@ import { queryKeys } from "@/lib/query/keys";
 import { useReadState } from "@/lib/query/use-fresh-read";
 import type { Settings } from "@/lib/types";
 
+import { isMasked, maskedPlaceholder, typedOverMask } from "./_state/proxy-pool";
+import {
+  beginProxyWrite,
+  globalProxyMutationKey,
+  keepProxyFields,
+  proxyReadAfterSave,
+  refreshProxyViews,
+  retryProxyViews,
+  takeProxyFields,
+  useProxyRoute,
+} from "./_state/proxy-views";
 import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
+import { ProxyPoolCard } from "./proxy-pool-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
@@ -75,10 +87,30 @@ export default function SystemSettingsPage() {
     dispatch({ type: "settingsLoaded", settings: s });
   }, [loaded, settingsQuery.data]);
 
-  const apply = (s: Settings) => {
+  // Routing status and the active pool entry are read from the shared settings
+  // cache, which the proxy pool card refreshes after each write, so the two
+  // cards always show the same state. The input below is only a draft.
+  const cachedProxy = settingsQuery.data?.global_proxy ?? "";
+  const globalProxyPoolEntry = settingsQuery.data?.global_proxy_pool_entry ?? null;
+  React.useEffect(() => {
+    if (loaded) dispatch({ type: "globalProxySynced", value: cachedProxy });
+  }, [loaded, cachedProxy]);
+
+  // A save's response may predate the last proxy change, so the proxy fields
+  // keep their cached values: they are refreshed by reading the settings again.
+  // Returns the settings it cached, for actions that apply them again.
+  const apply = (saved: Settings): Settings => {
+    const cached = queryClient.getQueryData<Settings>(queryKeys.settings());
+    const s = keepProxyFields(saved, cached);
+    const reread = proxyReadAfterSave(queryClient, saved, cached);
     reseed.current = false;
     dispatch({ type: "settingsLoaded", settings: s });
-    void writeQueryData(queryClient, queryKeys.settings(), s);
+    // Merged against the cache as it is when written: writeQueryData first
+    // waits for reads to cancel, and a proxy save may land meanwhile.
+    void writeQueryData<Settings>(queryClient, queryKeys.settings(), (old) => keepProxyFields(saved, old)).finally(() =>
+      reread?.(),
+    );
+    return s;
   };
   const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
 
@@ -238,8 +270,7 @@ export default function SystemSettingsPage() {
   const braveKeySave = useMutation({
     mutationFn: () => api.setSettings({ brave_search_api_key: braveKeyInput }),
     onSuccess: (s) => {
-      apply(s);
-      dispatch({ type: "apiKeySaved", provider: "brave", settings: s });
+      dispatch({ type: "apiKeySaved", provider: "brave", settings: apply(s) });
       toast.success(t("Saved Brave API Key"));
     },
     onError: saveFailed,
@@ -248,8 +279,7 @@ export default function SystemSettingsPage() {
   const tavilyKeySave = useMutation({
     mutationFn: () => api.setSettings({ tavily_search_api_key: tavilyKeyInput }),
     onSuccess: (s) => {
-      apply(s);
-      dispatch({ type: "apiKeySaved", provider: "tavily", settings: s });
+      dispatch({ type: "apiKeySaved", provider: "tavily", settings: apply(s) });
       toast.success(t("Saved Tavily API Key"));
     },
     onError: saveFailed,
@@ -258,8 +288,7 @@ export default function SystemSettingsPage() {
   const keenableKeySave = useMutation({
     mutationFn: () => api.setSettings({ keenable_search_api_key: keenableKeyInput }),
     onSuccess: (s) => {
-      apply(s);
-      dispatch({ type: "apiKeySaved", provider: "keenable", settings: s });
+      dispatch({ type: "apiKeySaved", provider: "keenable", settings: apply(s) });
       toast.success(t("Saved Keenable API Key"));
     },
     onError: saveFailed,
@@ -274,14 +303,44 @@ export default function SystemSettingsPage() {
     onError: saveFailed,
   });
 
+  // Shares its mutation key with the proxy pool's writes, so only one of them
+  // runs at a time.
   const globalProxySave = useMutation({
+    mutationKey: globalProxyMutationKey,
     mutationFn: () => api.setSettings({ global_proxy: globalProxyInput.trim() }),
-    onSuccess: (s) => {
-      apply(s);
+    onMutate: () => beginProxyWrite(queryClient),
+    // The response's proxy fields go into the cache first, so a save of
+    // something else can't put the previous proxy back; both views are then
+    // read again below.
+    onSuccess: async (s) => {
+      await writeQueryData<Settings>(queryClient, queryKeys.settings(), (old) => takeProxyFields(old, s));
+      dispatch({ type: "globalProxySaved", value: s.global_proxy ?? "" });
       toast.success(s.global_proxy ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"));
     },
+    // The typed draft is kept on failure.
     onError: saveFailed,
+    // A manual save deactivates the proxy pool, and the server saves before it
+    // applies, so even a failed save may have changed both: read the
+    // settings and the pool list again.
+    onSettled: () => refreshProxyViews(queryClient),
   });
+  const globalProxyBusy = useIsMutating({ mutationKey: globalProxyMutationKey }) > 0;
+  // Unknown after a proxy write whose follow-up reads failed: the cached route may be stale.
+  const proxyRouteKnown = useProxyRoute() === "known";
+  // Text typed onto the hidden masked placeholder would be read as "keep the
+  // saved proxy": Save would change nothing and Test would check the old one.
+  const refuseTypedOverMask = () => {
+    if (!typedOverMask(globalProxyInput)) return false;
+    toast.error(t("That is the placeholder for a hidden saved value, not a proxy address."));
+    return true;
+  };
+  // The draft is the saved proxy's placeholder: the field shows empty.
+  const globalProxyKept = globalProxyInput.trim() === maskedPlaceholder;
+  const saveGlobalProxy = () => {
+    if (queryClient.isMutating({ mutationKey: globalProxyMutationKey }) > 0) return;
+    if (refuseTypedOverMask()) return;
+    globalProxySave.mutate();
+  };
 
   // Test the proxy currently in the field (the masked placeholder means the saved one). Saves nothing.
   const globalProxyTest = useMutation({
@@ -331,7 +390,7 @@ export default function SystemSettingsPage() {
   const savingTavilyKey = tavilyKeySave.isPending;
   const savingKeenableKey = keenableKeySave.isPending;
   const savingProxy = proxySave.isPending;
-  const savingGlobalProxy = globalProxySave.isPending;
+  const savingGlobalProxy = globalProxyBusy;
   const savingWorkers = workersSave.isPending;
   const testing = searchTest.isPending;
   const testingGlobalProxy = globalProxyTest.isPending;
@@ -503,31 +562,95 @@ export default function SystemSettingsPage() {
             <div className="flex items-center gap-2">
               <Input
                 id="global-proxy"
-                autoComplete="off"
-                placeholder={t("socks5://user:pass@host:1080 or http://host:port (empty = direct)")}
-                value={globalProxyInput}
+                type="password"
+                // Kept out of password managers, like the LLM API key field: a
+                // filled-in login password would replace the draft.
+                autoComplete="new-password"
+                spellCheck={false}
+                data-1p-ignore="true"
+                data-lpignore="true"
+                // A saved proxy comes back as a placeholder, which is never put in
+                // the field: typed text can't mix with it. Emptying the field keeps
+                // the saved proxy; Clear switches to direct.
+                placeholder={
+                  globalProxyKept
+                    ? t(
+                        "A proxy is saved (hidden). Type a new address to replace it, or Clear for a direct connection.",
+                      )
+                    : t("socks5://user:pass@host:1080 or http://host:port (empty = direct)")
+                }
+                value={globalProxyKept ? "" : globalProxyInput}
                 disabled={!loaded || savingGlobalProxy}
-                onChange={(e) => dispatch({ type: "globalProxyChanged", value: e.target.value })}
+                onChange={(e) =>
+                  // Emptied (spaces too): back to the saved value, unedited, so
+                  // later changes from elsewhere reach the field again. Direct
+                  // routing takes Clear.
+                  {
+                    const value = e.target.value;
+                    if (value.trim() === "") dispatch({ type: "globalProxySaved", value: cachedProxy });
+                    // A pasted placeholder is not an address (it would mean "keep").
+                    else if (isMasked(value))
+                      toast.error(t("That is the placeholder for a hidden saved value, not a proxy address."));
+                    else dispatch({ type: "globalProxyChanged", value });
+                  }
+                }
               />
+              {globalProxyKept && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={!loaded || savingGlobalProxy}
+                  onClick={() => dispatch({ type: "globalProxyChanged", value: "" })}
+                >
+                  {t("Clear")}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => globalProxyTest.mutate()}
+                onClick={() => {
+                  if (!refuseTypedOverMask()) globalProxyTest.mutate();
+                }}
                 disabled={!loaded || testingGlobalProxy || !globalProxyInput.trim()}
               >
                 {testingGlobalProxy ? t("Testing…") : t("Test connection")}
               </Button>
-              <Button type="button" onClick={() => globalProxySave.mutate()} disabled={!loaded || savingGlobalProxy}>
+              <Button type="button" onClick={saveGlobalProxy} disabled={!loaded || savingGlobalProxy}>
                 {t("Save")}
               </Button>
             </div>
-            <p className="text-muted-foreground text-xs">
-              {globalProxyInput.trim()
-                ? t("Configured · all target traffic egresses through this proxy")
-                : t("Not configured · target traffic egresses directly")}
-            </p>
+            {settingsQuery.data && !proxyRouteKnown && (
+              <p className="flex flex-wrap items-center gap-2 text-destructive text-xs" role="alert">
+                {t("Routing unknown: the settings could not be read again after the last proxy change.")}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={globalProxyBusy}
+                  onClick={() => void retryProxyViews(queryClient)}
+                >
+                  {t("Retry")}
+                </Button>
+              </p>
+            )}
+            {settingsQuery.data && proxyRouteKnown && (
+              <p className="text-muted-foreground text-xs">
+                {cachedProxy
+                  ? t("Configured · target traffic is set to egress through this proxy")
+                  : t("Not configured · target traffic is set to egress directly")}
+              </p>
+            )}
+            {proxyRouteKnown && globalProxyPoolEntry && (
+              <p className="text-muted-foreground text-xs">
+                {t("Activated from the proxy pool entry {label}. Saving an address here deactivates the pool.", {
+                  label: globalProxyPoolEntry.label,
+                })}
+              </p>
+            )}
           </CardContent>
         </Card>
+
+        <ProxyPoolCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>

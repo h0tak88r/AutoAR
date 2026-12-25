@@ -37,9 +37,9 @@
 
   function isOpen() { return overlay && overlay.classList.contains('gs-open'); }
 
-  // The pages of the Hunt menu whose name or group has q in it. One of them is AutoAR's own.
+  // The pages of Hunt whose name or area has q in it, and the test accounts.
   function huntPages(q) {
-    return [...window.HuntEnginePage.pages(), { url: '/ui/test-accounts', title: 'Test accounts', group: 'Engagements' }]
+    return [...window.HuntEnginePage.pages(), { url: '/ui/test-accounts', title: 'Test accounts', group: 'Logins on targets' }]
       .filter((p) => `hunt ${p.group} ${p.title}`.toLowerCase().includes(q.toLowerCase()))
       .map((p) => ({ link: p.url, title: p.title, sub: p.group, kind: 'hunt' }));
   }

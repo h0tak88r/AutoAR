@@ -31,7 +31,7 @@ func (t *ToolSet) intentContext(ctx context.Context, id, before int64, limit int
 		}
 		refs = append(refs, compactPlanningContinuation(n))
 	}
-	out := map[string]any{"intent_id": id, "references": refs, "total": total, "has_more": more, "instruction": "These are the existing evidence/checkpoint nodes explicitly referenced by your assigned intent, fetched independently of the global graph window. Read their complete node_detail before relying on summaries. If a file Read is truncated, that is not proof the source is absent: use the referenced full graph evidence or an available authorized paginated reader. Do not guess alternate filenames, repeat the same truncated read, invent missing input, or broaden scope. Superseded/dismissed evidence needs current validation."}
+	out := map[string]any{"intent_id": id, "references": refs, "total": total, "has_more": more, "instruction": "These are the existing evidence/checkpoint nodes explicitly referenced by your assigned intent, fetched independently of the global graph window. Read their complete node_detail before relying on summaries. If a file Read is truncated, that is not proof the source is absent: use the referenced full graph evidence or an available authorized paginated reader. Do not guess alternate filenames, repeat the same truncated read, invent missing input, or broaden scope. Superseded/dismissed evidence needs current validation. A reference with subtype hypothesis or confidence inferred is not proven, and one with status false_positive was rejected: check it before you build on it."}
 	if more && len(ids) > 0 {
 		out["next_before"] = ids[len(ids)-1]
 	}

@@ -226,7 +226,7 @@
  </div>
  <div class="st-card" id="report-templates-container"></div>`);
 
- const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link' };
+ const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link', hunts: 'target' };
 
  function exchangeRow(cfg, id, name, url, permission) {
  const keySet = cfg[`${id}_key_set`], secretSet = cfg[`${id}_secret_set`];
@@ -241,6 +241,17 @@
  + actions(saveButton(id === 'binance' ? 'saveBinanceKeys()' : 'saveBybitKeys()')),
  });
  }
+
+ // The settings pages of the hunt engine, by the end of their address, and what each is for.
+ const HUNT_PAGES = {
+ '/system/llm/': 'The model profiles behind AI Providers.',
+ '/system/notify/': 'Slack, Teams, Telegram, mail or a webhook, for news of a hunt.',
+ '/system/chat-bridge/': 'Talk to the hunts from Telegram.',
+ '/system/logs/': 'What the hunt engine did, and its errors.',
+ '/system/settings/': 'Workers, pace, traffic capture and how long hunt data stays.',
+ };
+ const huntRows = () => (window.HuntEnginePage ? window.HuntEnginePage.pages() : []).filter((p) => p.group === 'Settings')
+ .map((p) => row({ name: escValue(p.title), about: HUNT_PAGES[p.url.replace(/^\/hunts/, '')] || '', act: `<a class="btn btn-ghost btn-sm" href="${escValue(p.url)}" data-hunt-link aria-label="Open ${escValue(p.title)}">Open</a>` })).join('');
 
  // keyWhy is what is wrong with the keys of a source, in the words of its last check.
  const keyWhy = (env) => escValue((providerHealth.byEnv[env] || {}).why || '');
@@ -303,6 +314,7 @@
  ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
  ${navBtn('notifications', 'Notifications', 'Discord channels')}
  ${navBtn('timeouts', 'Scans &amp; Timeouts', 'Limits, header, proxies')}
+ ${navBtn('hunts', 'Hunts', 'Models, workers, messages, logs')}
  ${navBtn('templates', 'Report Templates', 'Markdown for your reports')}
  ${navBtn('users', 'Users', 'Accounts, password, activity')}
  ${navBtn('status', 'System', 'Health &amp; backups')}
@@ -401,6 +413,8 @@
  })))}
  ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}`)}
 
+ ${section('hunts', 'Hunts', about('The settings of the hunt engine.'), card(huntRows()))}
+
  ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `<div id="discord-settings">${card(note('Loading…'))}</div>`)}
 
  ${section('users', 'Users', '<p class="st-about" id="settings-me-label"></p>', `
@@ -445,7 +459,7 @@
  help: 'The API token reads programs and reports. The web session is optional: only credential discovery and claims use it. HackerOne’s sign-in sits behind a Cloudflare challenge, so paste the session by hand; the stored 2FA secret gives you the code (2FA code button).' },
  { id: 'bc', name: 'Bugcrowd', fields: ['token', 'email', 'password', 'totp_secret'],
  labels: { token: 'API token' },
- help: 'Paste a Hacker API token from Bugcrowd (Settings, API tokens; permission “Read engagement list”, the whole “Token id:secret” value). Programs and scope are read through the Bugcrowd API with it, and nothing signs in. Without a token, email, password and the 2FA secret sign in to the website instead, and a pasted _bugcrowd_session cookie also works.' },
+ help: 'Paste a Hacker API token from Bugcrowd (Settings, API tokens; permissions “Read engagement list” and “Read submissions”, the whole “Token id:secret” value). Programs, scope and your reports are read through the Bugcrowd API with it, and nothing signs in: email and password can stay empty. Without a token, email, password and the 2FA secret sign in to the website instead, and a pasted _bugcrowd_session cookie also works, but then your reports are not read.' },
  { id: 'it', name: 'Intigriti', fields: ['token'] },
  { id: 'ywh', name: 'YesWeHack', fields: ['token', 'email', 'password', 'totp_secret'],
  labels: { token: 'Token (optional)' },

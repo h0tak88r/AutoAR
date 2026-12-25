@@ -309,6 +309,60 @@ func TestHuntWildcardInsideAName(t *testing.T) {
 	}
 }
 
+// The engine's built-in rules leave alone what an allow rule names, and that of a pattern next to
+// its domain names no host. The hosts AutoAR knows get rules of their own, which open nothing.
+func TestHuntNamesTheGovernmentHostsOfAPattern(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	no := false
+	if res, err := importPrograms([]importProgramInput{{Name: "Agency", Handle: "agency", Platform: "HackerOne", Scope: []importScopeInput{
+		{Asset: "agency.gov"}, {Asset: "api-*.agency.gov"}, {Asset: "*.dev.agency.gov"}, {Asset: "acme.example"}, {Asset: "api-*.acme.example"}, {Asset: "api-old.agency.gov", InScope: &no}}}}, "test"); err != nil || res[0].Error != "" {
+		t.Fatal(res, err)
+	}
+	for host, live := range map[string]bool{"agency.gov": true, "api-1.agency.gov": true, "api-2.agency.gov": false, "api-old.agency.gov": true, "www.agency.gov": true, "x.api-1.agency.gov": true, "api-3.dev.agency.gov": true} {
+		must(t, db.InsertSubdomain("agency.gov", host, live, "", "https://"+host, 0, map[bool]int{true: 200}[live]))
+	}
+	must(t, db.InsertSubdomain("acme.example", "api-1.acme.example", true, "", "https://api-1.acme.example", 0, 200))
+	start := func(targets ...string) (named []string) {
+		t.Helper()
+		if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "agency", "targets": targets}); code != 201 {
+			t.Fatal(code, raw)
+		}
+		task := e.created[len(e.created)-1]
+		for _, r := range huntSent(task, "intercept_rules") {
+			if r["action"] == "allow" && r["kind"] == "exact_domain" && r["enabled"] == true {
+				named = append(named, r["pattern"].(string))
+			}
+		}
+		for _, g := range huntSent(task, "scope") {
+			if strings.HasPrefix(g["value"].(string), "api-") {
+				t.Errorf("%v is open without an approval", g["value"])
+			}
+		}
+		slices.Sort(named)
+		return named
+	}
+	want := []string{"acme.example", "agency.gov", "api-1.agency.gov", "api-2.agency.gov"}
+	if got := start(); !slices.Equal(got, want) {
+		t.Errorf("rules for %v, want %v", got, want)
+	}
+	// Of the targets one is new to AutoAR. The hunt may still ask for the others.
+	if got := start("https://api-9.agency.gov/login", "agency.gov"); !slices.Equal(got, append(want, "api-9.agency.gov")) {
+		t.Errorf("with a target of its own: rules for %v", got)
+	}
+
+	// Hosts that answer come first when there are too many.
+	var many []string
+	for i := range huntPatternHostsMax {
+		many = append(many, fmt.Sprintf("api-a%04d.agency.gov", i))
+	}
+	must(t, db.BatchInsertSubdomains("agency.gov", many, false))
+	must(t, db.InsertSubdomain("agency.gov", "api-z.agency.gov", true, "", "https://api-z.agency.gov", 0, 200))
+	if got := start(); len(got) != huntPatternHostsMax+2 || !slices.Contains(got, "api-1.agency.gov") || !slices.Contains(got, "api-z.agency.gov") {
+		t.Errorf("%d rules", len(got))
+	}
+}
+
 // A repository, an app or a page on a site of many does not open that site to a hunt.
 // The catalog's copy, which knows hosts only, makes "github.com" of a repository.
 func TestHuntPageDoesNotOpenASharedSite(t *testing.T) {

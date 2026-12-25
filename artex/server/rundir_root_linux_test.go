@@ -15,6 +15,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // Root tests of the run-directory layout: no agent working directory is an ancestor
@@ -173,6 +174,64 @@ attempt("chmod_worker", lambda: os.chmod(worker, 0o777))
 	checkDir(t, task, 0, parentDirMode)
 	checkDir(t, worker, DefaultExecGID, leafDirMode)
 	checkDir(t, f.work, DefaultExecGID, leafDirMode)
+}
+
+// When commands run in task containers, tasks/<id> is their /workspace. The runner
+// gives it to the worker when it starts a container, and a run directory made later
+// must not take it back: an MCP server creates its cache there. The worker still
+// cannot rename or remove a run directory.
+func TestRunDirSandboxWorkspaceWritableAsRoot(t *testing.T) {
+	f := newExecRootFixture(t)
+	previous := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(previous) })
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
+	const workspaceMode = 0o775 | os.ModeSetgid | os.ModeSticky
+	tasks := filepath.Join(f.data, "tasks")
+	task := filepath.Join(tasks, "1")
+	asWorker := func(script string) (string, error) {
+		c := exec.Command("sh", "-c", script)
+		c.Dir = task
+		applyExecCredential(c, f.priv)
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+
+	// The state artex-runner leaves when it starts the containers of the task.
+	if err := os.Chown(task, sandbox.WorkerUID, sandbox.WorkerGID); err != nil {
+		t.Fatal(err)
+	}
+	worker := agent.EnsureRunDir(f.data, 1, 7)
+	checkDir(t, tasks, 0, parentDirMode)
+	checkDir(t, task, DefaultExecGID, workspaceMode)
+	checkDir(t, worker, DefaultExecGID, leafDirMode)
+	if out, err := asWorker("mkdir -p .rea-cache .rea-tmp && echo x > .rea-cache/x && echo x > i7/x"); err != nil {
+		t.Fatalf("the worker cannot write in /workspace: %v\n%s", err, out)
+	}
+	for _, script := range []string{"mv i7 moved", "mv main i7/", "rmdir main", "rm -rf i7 && test ! -e i7"} {
+		if out, err := asWorker(script); err == nil {
+			t.Errorf("%q succeeded as the worker:\n%s", script, out)
+		}
+	}
+	// A later agent of the task keeps the directory writable, and the worker manages
+	// what it created there.
+	agent.EnsureRunDir(f.data, 1, 0)
+	checkDir(t, task, DefaultExecGID, workspaceMode)
+	checkDir(t, worker, DefaultExecGID, leafDirMode)
+	if out, err := asWorker("rm -r .rea-cache && mkdir .rea-cache"); err != nil {
+		t.Errorf("the worker cannot replace its own cache: %v\n%s", err, out)
+	}
+	// Only a task directory is shared.
+	agent.EnsureSessionDir(f.data, "conv-3")
+	checkDir(t, filepath.Join(f.data, "sessions"), 0, parentDirMode)
+	if err := makeSpillDir(f.data, filepath.Join(f.data, "spill", "tasks", "1"), int(DefaultExecGID)); err != nil {
+		t.Fatal(err)
+	}
+	checkDir(t, filepath.Join(f.data, "spill", "tasks"), 0, parentDirMode)
+
+	// Without task containers the directory is root-only again.
+	agent.SetSandboxExecutor(nil)
+	agent.EnsureRunDir(f.data, 1, 7)
+	checkDir(t, task, 0, parentDirMode)
 }
 
 // A data directory written before this layout: the task directory was the main

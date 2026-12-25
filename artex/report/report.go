@@ -21,6 +21,8 @@ type Input struct {
 	Findings    []*db.Node
 	Coverage    *db.CoverageLedger // nil when the task's coverage feature is off
 
+	Residual *db.CoverageResidual // the open cells of a coverage-mode task, nil otherwise
+
 	// Quality carries the standalone findings-row data (poe level, verification
 	// state, the two attestations, both evidence versions and the reporter-written
 	// body) keyed by finding node id, from the report's single quality lookup. The
@@ -229,7 +231,7 @@ func Markdown(in Input) string {
 			continue
 		}
 		fs = append(fs, v)
-		counts.add(v.Severity, v.Q)
+		counts.add(db.NormalizeSeverity(v.Severity), v.Q)
 	}
 
 	// summary
@@ -265,19 +267,21 @@ func Markdown(in Input) string {
 	if len(fs) == 0 {
 		b.WriteString("_No vulnerabilities confirmed this time._\n\n")
 	} else {
-		sort.SliceStable(fs, func(i, j int) bool { return severityRank(fs[i].Severity) < severityRank(fs[j].Severity) })
+		sort.SliceStable(fs, func(i, j int) bool {
+			return severityRank(db.NormalizeSeverity(fs[i].Severity)) < severityRank(db.NormalizeSeverity(fs[j].Severity))
+		})
 		for i, f := range fs {
 			if i > 0 {
 				b.WriteString("---\n\n")
 			}
 			name := nz(f.Name, nz(f.VulnClass, "Uncategorized"))
-			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(f.Severity, name))
+			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(db.NormalizeSeverity(f.Severity), name))
 			writeFindingSummary(&b, name, f.Summary, false)
 			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.
-			b.WriteString(detailedReportShaped(reportBody(f.Q.Report, name, f.Severity), "**Detailed report:**",
+			b.WriteString(detailedReportShaped(reportBody(f.Q.Report, name, db.NormalizeSeverity(f.Severity), f.Severity), "**Detailed report:**",
 				reportMaxReportBytes, func(s string) string { return reindentMarkdownHeadings(s, 4) }))
 		}
 	}
@@ -297,8 +301,46 @@ func Markdown(in Input) string {
 		}
 		b.WriteString("\n")
 	}
+	writeResidual(&b, in.Residual)
 
 	return b.String()
+}
+
+// writeResidual lists what a coverage-mode task did not cover and why, so that a
+// finished task never reads as a fully tested one.
+func writeResidual(b *strings.Builder, r *db.CoverageResidual) {
+	if r == nil || len(r.Cells) == 0 && !r.Omitted {
+		return
+	}
+	b.WriteString("## Untested surface\n\n")
+	if !r.Finished {
+		b.WriteString("_The hunt has not ended: these cells are open so far._\n\n")
+	}
+	for _, d := range []struct{ name, means string }{
+		{db.DispositionBlockedMissingAuth, "needs an account or a session that the hunt did not have"},
+		{db.DispositionUntestedAtFinish, "not tested; not clean"},
+	} {
+		if n := r.Counts[d.name]; n > 0 {
+			fmt.Fprintf(b, "- **%s**: %d (%s)\n", d.name, n, d.means)
+		}
+	}
+	if r.Late > 0 {
+		fmt.Fprintf(b, "- Found after coverage epoch %d was frozen: %d\n", r.Epoch, r.Late)
+	}
+	if r.Omitted {
+		b.WriteString("- More candidates were found than the frontier can hold: this list is not complete.\n")
+	}
+	b.WriteString("\n")
+	for i, c := range r.Cells {
+		if i == db.MaxFrontierCellsPerTask {
+			fmt.Fprintf(b, "- and %d more (capped at %d)\n", len(r.Cells)-db.MaxFrontierCellsPerTask, db.MaxFrontierCellsPerTask)
+			break
+		}
+		fmt.Fprintf(b, "- %s: %s\n", c.Disposition, c.FrontierCell)
+	}
+	if len(r.Cells) > 0 {
+		b.WriteString("\n")
+	}
 }
 
 func nz(s, d string) string {

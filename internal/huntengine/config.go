@@ -41,6 +41,8 @@ const (
 	SignupsPath = "/internal/hunt/signups"
 	// BrowserSessionsPath is where the engine asks for the sign-ins of a linked browser.
 	BrowserSessionsPath = "/internal/hunt/browser-sessions"
+	// RecordsPath is where the engine looks up what AutoAR has on the program of a hunt.
+	RecordsPath = "/internal/hunt/records"
 	// OwnHitHeader marks a request to a callback address as one of the engine's own
 	// browsers (IsOwnHit).
 	OwnHitHeader = "X-Autoar-Own-Hit"

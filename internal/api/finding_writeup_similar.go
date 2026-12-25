@@ -100,6 +100,22 @@ func isReportOf(f *db.Finding, id, link string) bool {
 	return ref != "" && (ref == id || strings.EqualFold(ref, strings.TrimRight(link, "/")) || id != "" && slices.Contains(ids, strings.ToLower(id)))
 }
 
+// findingPages reads the findings of a filter page by page, until there are max.
+func findingPages(filter db.FindingFilter, max int) ([]*db.Finding, error) {
+	var list []*db.Finding
+	for total := 1; len(list) < total && len(list) < max; filter.Offset = len(list) {
+		some, n, err := db.ListFindings(filter)
+		if err != nil {
+			return nil, err
+		}
+		if len(some) == 0 {
+			break
+		}
+		list, total = append(list, some...), n
+	}
+	return list, nil
+}
+
 func otherFindings(f *db.Finding) ([]writeup.Similar, error) {
 	// Every member reads the result, but not the findings of private scans.
 	filter := db.FindingFilter{Program: f.Program, Limit: 500, ExcludePrivate: !db.FindingIsPrivate(f.ID)}
@@ -108,16 +124,9 @@ func otherFindings(f *db.Finding) ([]writeup.Similar, error) {
 			return nil, nil
 		}
 	}
-	var list []*db.Finding
-	for total := 1; len(list) < total && len(list) < 20_000; filter.Offset = len(list) {
-		some, n, err := db.ListFindings(filter)
-		if err != nil {
-			return nil, err
-		}
-		if len(some) == 0 {
-			break
-		}
-		list, total = append(list, some...), int(n)
+	list, err := findingPages(filter, 20_000)
+	if err != nil {
+		return nil, err
 	}
 	var out []writeup.Similar
 	for _, o := range list {

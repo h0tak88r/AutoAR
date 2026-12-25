@@ -277,11 +277,10 @@ test('the next user of the tab finds nothing of the last one', async () => {
   assert.equal(p.html(), '', 'a list that was on its way');
 });
 
-test('the page is in the menu under Hunt, for members too, and other pages lead to it', async () => {
-  const html = read('index.html');
-  const engagements = html.slice(html.indexOf('id="hunt-group-engagements"'), html.indexOf('id="hunt-group-evidence"'));
-  assert.match(engagements, /data-hunt-path="\/function\/tasks\/"[\s\S]*id="nav-test-accounts" data-label="Test accounts" role="menuitem">Test accounts</);
-  assert.doesNotMatch(engagements.match(/<div[^>]*id="nav-test-accounts"[^>]*>/)[0], /data-hunt/, 'it is there without an engine and without being admin');
+test('the page is in the menu, for members too, and other pages lead to it', async () => {
+  const entry = read('index.html').match(/<div[^>]*id="nav-test-accounts"[^>]*>/)[0];
+  assert.match(entry, /class="nav-item"[^>]*data-label="Test accounts"/);
+  assert.doesNotMatch(entry, /data-hunt/, 'it is there without an engine and without being admin');
   const window = { addEventListener() {} };
   const ctx = vm.createContext({ window, console, location: { pathname: '/' } });
   for (const f of ['app-config-state.js', 'router-core.js']) vm.runInContext(read(`pages/${f}`), ctx);
@@ -293,27 +292,4 @@ test('the page is in the menu under Hunt, for members too, and other pages lead 
   assert.deepEqual(p.went, ['test-accounts {"noHistory":true} at /test-accounts?platform=h1&program=acme+%26+co']);
   assert.match(read('pages/programs.js'), /if \(act === 'test-accounts'\) \{ close\(\); window\.TestAccountsPage\.open\(p\.platform, p\.handle\); return; \}/);
   assert.match(read('pages/tasks.js'), /case 'accounts': window\.TestAccountsPage\.open\(r\.platform, r\.program\); break;/);
-});
-
-test('a page inside a group of the Hunt menu opens both groups, and then its entry is in sight', () => {
-  const element = (more) => ({ classes: new Set(), attrs: {}, ...more, classList: null });
-  const make = (more) => {
-    const e = element(more);
-    e.classList = { add: (c) => e.classes.add(c), remove: (c) => e.classes.delete(c), contains: (c) => e.classes.has(c), toggle: (c, on) => (on ? e.classes.add(c) : e.classes.delete(c)) };
-    e.setAttribute = (k, v) => { e.attrs[k] = v; };
-    return e;
-  };
-  const [hunt, inside] = [make(), make()];
-  const later = [];
-  const inSight = [];
-  const nav = make({ parentElement: { previousElementSibling: inside }, closest: () => ({ querySelector: () => hunt }), scrollIntoView: (o) => inSight.push(o.block) });
-  nav.classes.add('nav-subitem');
-  const window = { state: {}, VIEWS: ['test-accounts'], viewForPath: () => 'overview', viewTitle: () => '', refreshCurrentView() {}, startPolling() {} };
-  vm.runInNewContext(read('pages/router-navigation.js'), { window, console, location: { pathname: '/' }, history: { pushState() {} }, setTimeout: (fn, ms) => later.push([ms, fn]),
-    document: { getElementById: (id) => (id === 'nav-test-accounts' ? nav : make()), querySelectorAll: () => [] } });
-  window.RouterNavigationPage.navigateTo('test-accounts');
-  for (const head of [hunt, inside]) assert.deepEqual([head.classes.has('expanded'), head.attrs['aria-expanded']], [true, 'true']);
-  assert.deepEqual(inSight, []);
-  later.filter(([ms]) => ms >= 220).forEach(([, fn]) => fn());
-  assert.deepEqual(inSight, ['nearest'], 'after the 0.22 seconds in which a group opens (styles.css)');
 });

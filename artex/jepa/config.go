@@ -82,7 +82,7 @@ func FromEnv() (Config, error) {
 			continue
 		}
 		f, err := strconv.ParseFloat(v, 32)
-		if err != nil || f <= 0 || f > 100 {
+		if err != nil || !(f > 0 && f <= 100) {
 			return c, fmt.Errorf("%s must be a number between 0 and 100", name)
 		}
 		*dst = float32(f)

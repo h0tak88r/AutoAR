@@ -137,7 +137,7 @@ export default function NotifyPage() {
   // emptying the input equals clearing the field: one unambiguous, user-controlled semantic.
   // Masked values never appear in inputs (see ConfigField), so "text in the box" always means
   // "the user typed it".
-  function buildConfig(): Record<string, unknown> {
+  function buildConfig(): Record<string, unknown> | null {
     const defs = CHANNEL_FIELDS[form.kind] ?? [];
     const out: Record<string, unknown> = {};
     for (const d of defs) {
@@ -156,7 +156,14 @@ export default function NotifyPage() {
         continue;
       }
       if (d.kind === "kv") {
-        out[d.key] = parseKV(String(raw ?? ""));
+        const parsed = parseKV(String(raw ?? ""));
+        if ("invalidLine" in parsed) {
+          toast.error(
+            t("Custom headers line {line} must use KEY=VALUE with a valid header name", { line: parsed.invalidLine }),
+          );
+          return null;
+        }
+        out[d.key] = parsed.headers;
         continue;
       }
       if (d.kind === "list") {
@@ -171,13 +178,13 @@ export default function NotifyPage() {
     return out;
   }
 
-  function buildFilter(): NotificationFilter {
+  function buildFilter(taskIDs: number[], assetIDs: number[]): NotificationFilter {
     return {
       min_severity: form.minSeverity || undefined,
       vulnclass_include: parseKeywords(form.includeText),
       vulnclass_exclude: parseKeywords(form.excludeText),
-      task_ids: parseIDs(form.taskIDsText),
-      asset_ids: parseIDs(form.assetIDsText),
+      task_ids: taskIDs,
+      asset_ids: assetIDs,
       on_status_change: form.onStatusChange,
     };
   }
@@ -212,6 +219,14 @@ export default function NotifyPage() {
       toast.error(t("Please fill in a channel name"));
       return;
     }
+    const taskIDs = parseIDs(form.taskIDsText);
+    const assetIDs = parseIDs(form.assetIDsText);
+    if (!taskIDs || !assetIDs) {
+      toast.error(t("Hunt and asset IDs must be whole numbers separated by commas or spaces"));
+      return;
+    }
+    const config = buildConfig();
+    if (!config) return;
     save.mutate({
       id: editing ? editing.id : null,
       payload: {
@@ -219,8 +234,8 @@ export default function NotifyPage() {
         kind: form.kind,
         mode: form.mode,
         enabled: form.enabled,
-        config: buildConfig(),
-        filter: buildFilter(),
+        config,
+        filter: buildFilter(taskIDs, assetIDs),
         rate_per_min: form.ratePerMin.trim() === "" ? undefined : Number(form.ratePerMin),
       },
     });

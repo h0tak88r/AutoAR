@@ -1,6 +1,9 @@
 package notify
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseFilterMalformedFallsBackToMatchAll(t *testing.T) {
 	// Malformed JSON, empty input, fields of the wrong type — all must degrade to
@@ -145,5 +148,35 @@ func TestMatchStatusChangeRequiresOptIn(t *testing.T) {
 	created := Snapshot{Kind: EventFindingCreated, Severity: "critical"}
 	if !Match(Filter{MinSeverity: "low"}, created) {
 		t.Fatal("creation events should not depend on on_status_change")
+	}
+}
+
+func TestFilterValidate(t *testing.T) {
+	cases := []struct {
+		name    string
+		filter  Filter
+		wantErr string
+	}{
+		{"empty filter", Filter{}, ""},
+		{"positive ids", Filter{MinSeverity: "high", TaskIDs: []int64{1, 7}, AssetIDs: []int64{3}}, ""},
+		{"unknown severity", Filter{MinSeverity: "hgih"}, "min_severity"},
+		{"zero task id", Filter{TaskIDs: []int64{0}}, "task_ids"},
+		{"negative task id after a valid one", Filter{TaskIDs: []int64{7, -1}}, "task_ids"},
+		{"zero asset id", Filter{AssetIDs: []int64{0}}, "asset_ids"},
+		{"negative asset id after a valid one", Filter{AssetIDs: []int64{7, -3}}, "asset_ids"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.filter.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("want no error, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("want an error mentioning %q, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }

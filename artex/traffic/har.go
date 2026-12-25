@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -316,7 +317,9 @@ func parseHAREntry(entry HAREntry) (parsedHARExchange, error) {
 
 	rawURL := strings.TrimSpace(entry.Request.URL)
 	u, err := url.Parse(rawURL)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	// The recorder stores a WebSocket handshake under ws:// or wss://, and an
+	// export keeps that URL.
+	if err != nil || u.Hostname() == "" || !slices.Contains([]string{"http", "https", "ws", "wss"}, u.Scheme) {
 		return parsedHARExchange{}, fmt.Errorf("invalid request url %q", redactURLUserinfo(entry.Request.URL))
 	}
 	// Strip URL userinfo (user:pass@) before storing, indexing, or exporting,

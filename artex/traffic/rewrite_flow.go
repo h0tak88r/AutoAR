@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
@@ -435,7 +436,7 @@ func takeReplayNonce(h http.Header) (nonce string, present bool) {
 	}
 	count := 0
 	for k, vs := range h {
-		if strings.EqualFold(k, replayNonceHeader) {
+		if proxyguard.PlainName(k) == proxyguard.PlainName(replayNonceHeader) {
 			present = true
 			for _, v := range vs {
 				count++
@@ -469,10 +470,29 @@ func (s *sink) Request(f *mproxy.Flow) {
 		s.bypass.Store(keyOf(f), struct{}{})
 		return
 	}
+	if refused := s.applyRequestRewrites(f); refused != nil {
+		s.t.forgetFlowTask(f)
+		f.Response = refused
+		return
+	}
+	if f.Response != nil { // refused by the scope guard: no login goes out
+		return
+	}
+	if refusal := s.t.holdLogin(f); refusal != nil {
+		s.t.snaps.take(keyOf(f))
+		s.t.forgetFlowTask(f)
+		f.Response = refusal
+		return
+	}
+}
+
+// applyRequestRewrites returns the answer to a request that must not be sent, a
+// misdirected one a rule adds a credential to, and nil otherwise.
+func (s *sink) applyRequestRewrites(f *mproxy.Flow) *mproxy.Response {
 	set := s.t.rewriteRules.Load()
 	hooks := s.t.tamperHooks.Load()
 	if set.Len(rewrite.PhaseRequest) == 0 && hooks.Len(rewrite.PhaseRequest) == 0 {
-		return
+		return nil
 	}
 	host := f.Request.URL.Hostname()
 	defer func() {
@@ -480,8 +500,19 @@ func (s *sink) Request(f *mproxy.Flow) {
 			slog.Error("[traffic] rewrite rules panicked on request, sent as-is", "host", host, "class", rewrite.ErrClassPanic)
 		}
 	}()
-	in := rewrite.Input{Request: engineRequest(f.Request), IsBinary: rulesIsBinary}
+	in := rewrite.Input{Request: engineRequest(f.Request), IsBinary: rulesIsBinary, Misdirected: misdirected(f)}
 	res := set.Apply(rewrite.PhaseRequest, in)
+	if override := hostOverride(f.Request.Raw()); res.Withheld == 0 && in.Misdirected && override != "" {
+		// Rules match the host of the URL, here the address. A rule for the
+		// virtual host itself would be passed over without a word.
+		named, u := in, *in.Request.URL
+		u.Host = override
+		named.Request.URL = &u
+		res.Withheld = set.Apply(rewrite.PhaseRequest, named).Withheld
+	}
+	if res.Withheld != 0 {
+		return credentialRefusal(f, res.Withheld)
+	}
 	if hooks.Len(rewrite.PhaseRequest) > 0 {
 		hIn := in
 		hIn.Request = res.Request
@@ -493,10 +524,10 @@ func (s *sink) Request(f *mproxy.Flow) {
 	}
 	runTestHook("request")
 	if len(res.Lines) == 0 {
-		return
+		return nil
 	}
 	if !s.t.snaps.reserve(keyOf(f), newEntry(f, set, hooks, res)) {
-		return
+		return nil
 	}
 	if res.Changed {
 		r, asked := f.Request, f.Request.URL.String()
@@ -515,6 +546,7 @@ func (s *sink) Request(f *mproxy.Flow) {
 			}
 		}
 	}
+	return nil
 }
 
 // Responseheaders makes fingerprint responses available to their bounded
@@ -522,8 +554,14 @@ func (s *sink) Request(f *mproxy.Flow) {
 // returning the headers to the client.
 func (s *sink) Responseheaders(f *mproxy.Flow) {
 	s.partHeaders(f)
-	if s != nil && s.t != nil && s.t.bypassRewritesForFlow(f) {
+	if s == nil || s.t == nil {
+		return
+	}
+	if s.t.bypassRewritesForFlow(f) {
 		f.Stream = true
+	}
+	if f != nil && f.Response != nil {
+		s.t.loginAnswered(f, f.Response.StatusCode)
 	}
 }
 

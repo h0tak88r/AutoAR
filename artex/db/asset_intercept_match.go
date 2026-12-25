@@ -328,7 +328,7 @@ func MatchAssetInterceptRules(rules []AssetInterceptRule, domains, ips, urls []s
 		if !r.Enabled {
 			continue
 		}
-		if v, ok := matchOne(r, domains, ips, urls); ok {
+		if v, ok := matchOne(r, r.notSpared(domains), ips, urls); ok {
 			return r, v, true
 		}
 	}
@@ -446,18 +446,9 @@ func (s *AssetStore) CheckAssetsIntercept(taskID int64, ids []int64) ([]AssetInt
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	blockRules, err := s.db.ListAssetInterceptRules()
+	blockRules, allowRules, err := s.HuntRules(taskID)
 	if err != nil {
 		return nil, err
-	}
-	var allowRules []AssetInterceptRule
-	if taskID > 0 {
-		tb, ta, err := s.TaskInterceptRulesSplit(taskID)
-		if err != nil {
-			return nil, err
-		}
-		blockRules = append(blockRules, tb...)
-		allowRules = ta
 	}
 	// No interception rules and no enabled allow rules → nothing to decide, allow all.
 	if len(blockRules) == 0 && !hasEnabledRule(allowRules) {
@@ -470,7 +461,7 @@ func (s *AssetStore) CheckAssetsIntercept(taskID int64, ids []int64) ([]AssetInt
 	var hits []AssetInterceptHit
 	for _, a := range assets {
 		domains, ips, urls := a.interceptCandidates()
-		if d := EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
+		if d := EvaluateAssetGate(a.spareRoot(blockRules), allowRules, domains, ips, urls); !d.Allowed {
 			hits = append(hits, AssetInterceptHit{Asset: a, Reason: d.Reason})
 		}
 	}

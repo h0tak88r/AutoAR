@@ -47,6 +47,7 @@ type Compactor struct {
 	maxDur   time.Duration // hard cap on one background compaction
 
 	maxTokensFn func() int // resolver: the profile's per-reply output cap (nil/0 = none)
+	windowFn    func() int // resolver: the model's context window (nil/0 = unknown)
 
 	mu      sync.Mutex
 	running map[int64]bool
@@ -75,13 +76,26 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 	}
 }
 
-// compactionMaxTokens is the output cap of one compaction summary when the
-// profile sets none, or a smaller one.
-const compactionMaxTokens = 1500
+const (
+	// compactionMaxTokens is the output cap of one compaction summary when the
+	// profile sets none. Models that think by default spend their thinking from the
+	// same budget, so it is far more than the summary needs.
+	compactionMaxTokens = 8192
+	// compactionMinTokens is the least a summary gets, whatever the profile says.
+	compactionMinTokens = 1500
+)
 
-// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap
-// above compactionMaxTokens raises the summary's cap to it, so models whose
-// thinking counts against max_tokens can still finish the summary (#1413).
+// SetWindow wires a resolver for the context window of the model. The default cap
+// takes at most a quarter of it, which leaves room for the input on small models.
+func (c *Compactor) SetWindow(fn func() int) {
+	if c == nil {
+		return
+	}
+	c.windowFn = fn
+}
+
+// SetMaxTokens wires a resolver for the profile's per-reply output cap. A cap the
+// profile sets is the summary's cap, down to compactionMinTokens (#1413).
 func (c *Compactor) SetMaxTokens(fn func() int) {
 	if c == nil {
 		return
@@ -91,8 +105,13 @@ func (c *Compactor) SetMaxTokens(fn func() int) {
 
 func (c *Compactor) maxTokens() int {
 	if c.maxTokensFn != nil {
-		if n := c.maxTokensFn(); n > compactionMaxTokens {
-			return n
+		if n := c.maxTokensFn(); n > 0 {
+			return max(n, compactionMinTokens)
+		}
+	}
+	if c.windowFn != nil {
+		if w := c.windowFn(); w > 0 {
+			return max(min(compactionMaxTokens, w/4), compactionMinTokens)
 		}
 	}
 	return compactionMaxTokens
@@ -209,20 +228,7 @@ func (c *Compactor) maintain(ts *db.ExplorationStore) (round int64, uncompressed
 // (tiered append, §5). Existing digests are untouched. Returns true when every
 // planned block was folded (or nothing needed folding).
 func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return false
-	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
+	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
@@ -271,20 +277,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) bool {
 // direction merge and where "later became connected" blocks unify (§5.2).
 // Returns true when every batch was committed (or there was nothing to do).
 func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) bool {
-	round, err := ts.RoundNo()
-	if err != nil {
-		return false
-	}
-	// Never tag an old payload with a newer version if the two reads race.
-	cvers, err := ts.ContentVersions()
-	if err != nil {
-		return false
-	}
-	g, nodeByID, err := loadColdGraph(ts)
-	if err != nil {
-		return false
-	}
-	stamps, err := ts.ColdStamps()
+	round, cvers, g, nodeByID, stamps, err := loadColdSnapshot(ts)
 	if err != nil {
 		return false
 	}
@@ -575,6 +568,21 @@ func (c *Compactor) finish(expID int64) {
 }
 
 // --- helpers: db ↔ coldgraph ---
+
+func loadColdSnapshot(ts *db.ExplorationStore) (round int64, cvers map[int64]int, g *coldGraph, nodeByID map[int64]*db.Node, stamps map[int64]*int64, err error) {
+	if round, err = ts.RoundNo(); err != nil {
+		return
+	}
+	// Never tag an old payload with a newer version if the two reads race.
+	if cvers, err = ts.ContentVersions(); err != nil {
+		return
+	}
+	if g, nodeByID, err = loadColdGraph(ts); err != nil {
+		return
+	}
+	stamps, err = ts.ColdStamps()
+	return
+}
 
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
 // view plus an id→node index (for summaries/payload during compression).

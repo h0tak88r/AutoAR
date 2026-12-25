@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"regexp"
@@ -71,8 +72,35 @@ const agentNote = "Saved by a hunt: "
 // agent re-registering the same account overwrites the password in place instead
 // of piling up a second row. An account the user declared stays declared, with the
 // note the user gave it. What an agent saves is also kept for AutoAR (SavedAccounts).
+// Updating a user credential also resets persisted coverage epochs atomically because
+// an in-place update preserves the row ID.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
-	return upsertTaskCredential(context.Background(), d, taskID, in)
+	in, err := in.normalize()
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	if in.Source != "user" {
+		return upsertTaskCredential(context.Background(), d, taskID, in)
+	}
+	tx, err := d.Begin()
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskForEpochs(tx, taskID); err != nil {
+		return TaskCredential{}, err
+	}
+	c, err := upsertTaskCredential(context.Background(), tx, taskID, in)
+	if err != nil {
+		return TaskCredential{}, err
+	}
+	if err := deleteCoverageEpochs(tx, taskID); err != nil {
+		return TaskCredential{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return TaskCredential{}, err
+	}
+	return c, nil
 }
 
 func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, in TaskCredentialInput) (TaskCredential, error) {
@@ -245,16 +273,31 @@ func noteTokens(note string) []string {
 }
 
 // DeleteTaskCredential removes one entry; taskID scopes the delete so a stale
-// request cannot cross tasks.
+// request cannot cross tasks. Deleting a user credential also resets persisted
+// coverage epochs atomically.
 func (d *DB) DeleteTaskCredential(taskID, id int64) error {
-	tag, err := d.Exec(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2`, id, taskID)
+	tx, err := d.Begin()
 	if err != nil {
 		return err
 	}
-	if n, _ := tag.RowsAffected(); n == 0 {
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockTaskForEpochs(tx, taskID); err != nil {
+		return err
+	}
+	var source string
+	err = tx.QueryRow(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2 RETURNING source`, id, taskID).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("credential not found")
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if source == "user" {
+		if err := deleteCoverageEpochs(tx, taskID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Thin wrappers on ExplorationStore: the ToolSet already holds the task's

@@ -60,10 +60,6 @@ func packageInstallPattern(tilde string) string {
 	return packageInstallPatternWithGap(tilde, `\./|\.\.\\`, `.{0,240}?`)
 }
 
-func packageInstallPatternPaths(tilde, paths string) string {
-	return packageInstallPatternWithGap(tilde, paths, pipInvocationGap)
-}
-
 // pipInvocationGap stays within the arguments of one pip command. JSON has
 // already escaped quotes, backslashes and some shell metacharacters, so only
 // safe escapes are accepted here; a newline or an encoded separator ends the

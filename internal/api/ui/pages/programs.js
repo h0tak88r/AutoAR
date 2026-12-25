@@ -496,6 +496,7 @@
  keys: ['platform', 'type', 'flag', 'speed', 'paid', 'payout', 'policy', 'creds', 'sort'], adminKeys: ['creds'], sort: '-latest',
  rows, note, platforms, filters, nothing, open: (p) => openProgramDetail(p), count: () => programsData.length,
  names: (state) => sorted(matching(state), state.f).map((p) => p.handle),
+ main: ['Add program', () => window.OwnProgramPage.open()],
  actions: () => [
  ['lookup', 'Find a program', () => window.ProgramLookup.open()], ['catalog', 'Sync catalog', () => window.ProgramLookup.sync()],
  ...(isAdmin() ? [['creds', 'Scan credentials', scanCreds]] : []),
@@ -628,6 +629,7 @@
  <h2 class="tri-dtitle">${esc(p.name || p.handle || 'Program')}</h2>
  <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${PLATFORM_COLORS[p.platform] || PLATFORM_COLORS.h1}"></span>${badge}</span>
  ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">Open ${window.uiIcon('external')}</a>` : ''}
+ ${p.platform === 'manual' ? '<button type="button" class="btn btn-ghost" data-act="edit">Edit</button>' : ''}
  <button type="button" class="tri-x" data-act="close" aria-label="Close">×</button>
  </div></div>
  <div class="tri-dbody"><p class="tri-why fx-muted" role="status">Loading…</p></div>
@@ -644,6 +646,7 @@
  // The second click of a double click on the row lands beside the drawer: it must not close it.
  if (e.target === overlay ? Date.now() - opened > 500 : e.target.closest('[data-act="close"]')) close();
  });
+ overlay.querySelector('[data-act="edit"]')?.addEventListener('click', () => { close(); window.OwnProgramPage.open(p.handle); });
  document.addEventListener('keydown', onKey, true);
  window.addEventListener('popstate', close); // Back leaves the page it belongs to
  if (closeDrawer) closeDrawer();
@@ -1013,8 +1016,22 @@
  const x = overlay.querySelector('[data-act="close"]'); if (x) x.focus();
  }
 
+ // reload reads the list again after a program of our own was saved or deleted. One that was
+ // saved is shown at once: the list can take as long as the slowest platform.
+ async function reload(saved) {
+ storedAt = 0;
+ load(false).catch(() => { /* rows says so */ });
+ if (!saved) return;
+ let p = programsData.find((x) => programKey(x) === programKey(saved));
+ if (!p) listed.push(p = { platform: saved.platform, handle: saved.handle, state: 'imported', submission_state: 'open', offers_bounties: true });
+ Object.assign(p, { name: saved.name, url: saved.url, scope_targets: saved.in_scope });
+ merge();
+ update();
+ await openProgramDetail(p);
+ }
+
  window.ProgramsPage = {
- openByHandle,
+ openByHandle, reload,
  // clearSessionState forgets the programs when somebody signs out: the next one may see fewer.
  clearSessionState() {
  loadSeq++;

@@ -623,7 +623,7 @@ Requires Node.js >= 20.9 (Node 22 LTS recommended; the frontend uses Next.js 16)
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 ./start.sh
 ```
@@ -779,6 +779,28 @@ nothing launched from Bash is paced. The low-and-slow prompt block supplies the 
 every case.
 The **Target noise** card in System settings sets the profile at runtime (no restart) and shows the
 per-host counters; once saved, that setting takes precedence over `ARTEX_NOISE_PROFILE`.
+
+**Target backoff and sterile sweeps (on by default, with traffic capture)**: whatever the noise
+profile, a host that answers a proxied request with a rate limit (429, 503 with `Retry-After`, a
+bot check) gets a pause (`Retry-After`, 30 s at most), then one request at a time, and full speed
+again as it answers normally. `ARTEX_TARGET_BACKOFF=off` turns this off. When a worker gets 400
+"not found" answers in a row on varied paths of a host, without one new route, its Bash result
+says so; at 1600 the command is stopped. A new route starts the count again. A host that answers
+every unknown path with the same page counts as "not found". `ARTEX_NOT_FOUND_STORM` sets the 400,
+and `off` turns the detection off.
+
+**CTF / lab mode (opt-in per task)**: `"task_mode": "ctf"`, or **CTF / lab** in the task form, turns
+the pacing rules for production targets off for one task on an isolated target you own. Scope,
+network policy, credential handling and the sandbox stay. See [docs/ctf-mode.md](docs/ctf-mode.md).
+
+**Tool hints (on by default, with traffic capture)**: when a worker does by hand in Bash what a
+compiled tool does exactly, the result of the command names the tool. Three different requests that
+a WAF refuses on one endpoint (403/406) point to RawHTTP `waf_differential`; parallel copies of one
+changing request, or three changing requests to a route such as `/redeem` or `/transfer`, point to
+RaceHTTP; conflicting framing written by hand in one request (`Transfer-Encoding` with
+`Content-Length`, or either of them twice) points to RawHTTP `desync_probe`. Each hint is given once per
+intent (per endpoint for the WAF) and never stops a command. `ARTEX_BASH_PREEMPT_REPEAT=off` turns
+the hints off with the loop detection.
 
 **DNS enrichment egress (own boundary)**: the async enrichment engine queries DNS directly, not
 through the recording proxy, so a configured HTTP proxy neither carries nor hides those lookups.
@@ -1137,7 +1159,7 @@ cp -r <extracted dir>/skills ./ && cp <extracted dir>/artex ./
 ```bash
 git pull
 cd web && npm ci && npm run build:static && cd ..
-cp -r web/out server/webui/dist
+rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 # restart ./start.sh
 ```

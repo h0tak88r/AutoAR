@@ -35,6 +35,9 @@ type TaskScope struct {
 	Reason             string `json:"reason,omitempty"`
 	Expanded           bool   `json:"expanded,omitempty"`
 	ApprovedByOperator bool   `json:"approved_by_operator"`
+	// ApprovedRequest is set by AddOperatorScope when the written row equals or
+	// covers a row an agent requested that was still waiting for the operator.
+	ApprovedRequest bool `json:"-"`
 }
 
 // stripHostPort drops a trailing :port from a host:port / ip:port / [ipv6]:port
@@ -420,6 +423,20 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		return ts, fmt.Errorf("unsupported kind: %s (company/root_domain/subdomain/exact_host/ip/cidr/icp/keyword/app)", kind)
 	}
 	operatorApproved := approvedByOperator
+	if operatorApproved {
+		// Read before the write: afterwards the request row is approved too.
+		rows, err := s.ListTaskScope(taskID)
+		if err != nil {
+			return ts, err
+		}
+		for _, r := range rows {
+			if r.Source == "agent" && !r.ApprovedByOperator &&
+				(scopeRowCovers(ts, r) || (r.Kind == ts.Kind && r.Domain != "" && r.Domain == ts.Domain)) {
+				ts.ApprovedRequest = true
+				break
+			}
+		}
+	}
 	turboPromoted := false
 	promote := false
 	if !approvedByOperator && allowTurbo {
@@ -770,16 +787,11 @@ scope_all AS (
   UNION
   SELECT a.id, a.company_id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-  FROM scope_rows ts JOIN assets a ON ts.net >>= try_inet(a.ip)
-  WHERE ts.kind IN ('ip','cidr')
+  ` + contextIPMatch + `
   UNION
   SELECT a.id, a.company_id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
-  FROM scope_rows ts JOIN assets a ON (
-       lower(regexp_replace(COALESCE(a.icp,''), '[[:space:]]+', '', 'g')) = ts.value
-       OR lower(regexp_replace(COALESCE(a.app_icp,''), '[[:space:]]+', '', 'g')) = ts.value
-  )
-  WHERE ts.kind='icp'
+  ` + contextICPMatch + `
 ),
 scope_matches AS (
   SELECT m.* FROM scope_all m WHERE NOT EXISTS (SELECT 1 FROM assets a WHERE a.id=m.id AND ` + onlyAutoARKnows + `
@@ -788,6 +800,17 @@ scope_matches AS (
 
 // task_scope→assets match predicate, reused by the count / by-type / untested queries. $1=taskID.
 const covTargetCTE = `
+context_tasks AS (
+  SELECT t.id AS task_id
+  FROM tasks t
+  WHERE t.id=$1 AND t.deleted_at IS NULL
+  UNION ALL
+  SELECT source.id
+  FROM task_relations relation
+  JOIN tasks source ON source.id=relation.source_task_id AND source.deleted_at IS NULL
+  WHERE relation.task_id=$1
+),
+` + contextDomainRowsDeclaredCTE + `,
 scope_rows AS (
   SELECT ts.*
   FROM task_scope ts
@@ -815,10 +838,14 @@ tested AS (
 func (s *AssetStore) TaskCoverage(taskID, expID int64) (*Coverage, error) {
 	cov := &Coverage{ByType: []CoverageByType{}}
 	_ = s.db.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1`, taskID).Scan(&cov.ScopeRows)
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+	return s.readCoverage(cov, `WITH `+covTargetCTE+`
 SELECT t.type, count(*) AS total,
        count(*) FILTER (WHERE t.id IN (SELECT asset_id FROM tested)) AS tested
 FROM target t GROUP BY t.type ORDER BY t.type`, taskID, expID)
+}
+
+func (s *AssetStore) readCoverage(cov *Coverage, query string, args ...any) (*Coverage, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1155,23 +1182,17 @@ SELECT count(*) FROM target t WHERE t.id NOT IN (SELECT asset_id FROM tested)`+t
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	limPos := strconv.Itoa(len(args) + 1)
 	offPos := strconv.Itoa(len(args) + 2)
-	rows, err := s.db.Query(`WITH `+covTargetCTE+`
+	out, err := queryList(s.db, scanCoverageAsset, `WITH `+covTargetCTE+`
 SELECT t.id, t.type, t.label FROM target t
 WHERE t.id NOT IN (SELECT asset_id FROM tested)`+typeFilter+`
 ORDER BY t.id LIMIT $`+limPos+` OFFSET $`+offPos, pageArgs...)
-	if err != nil {
-		return nil, total, err
-	}
-	defer rows.Close()
-	out := []CoverageAsset{}
-	for rows.Next() {
-		var a CoverageAsset
-		if err := rows.Scan(&a.ID, &a.Type, &a.Label); err != nil {
-			return nil, total, err
-		}
-		out = append(out, a)
-	}
-	return out, total, rows.Err()
+	return out, total, err
+}
+
+func scanCoverageAsset(rows *sql.Rows) (CoverageAsset, error) {
+	var a CoverageAsset
+	err := rows.Scan(&a.ID, &a.Type, &a.Label)
+	return a, err
 }
 
 // NormalizeAndroidPackage validates and folds an Android application package id

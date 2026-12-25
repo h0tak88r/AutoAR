@@ -55,11 +55,25 @@ type plannerFactSurfaceInfo struct {
 	preserve bool
 }
 
+// plannerSummaryPathChars matches the rest of a path: its ASCII characters,
+// ";name=value" matrix parameters, and non-ASCII text up to the next '/'.
+const plannerSummaryPathChars = `(?:[A-Za-z0-9._~/{}%@+\-!$&*=\[\]]|;[A-Za-z0-9._~\-]+=[A-Za-z0-9._~%\-]*|[^\x00-\x7F]+/)*`
+
+// plannerSummaryHostRune matches a non-ASCII letter, digit or mark of a host name, not
+// punctuation such as "，" or "→" that ends a URL in prose.
+const plannerSummaryHostRune = `(?:[^\x00-\x7F\P{L}]|[^\x00-\x7F\P{Nd}]|\p{M})`
+
 var (
 	plannerSummaryURLRe    = regexp.MustCompile(`(?i)https?://([A-Za-z0-9.\-:\[\]]+)(/[^\s"'<>|,;)]*)?`)
 	plannerSummaryPathRe   = regexp.MustCompile(`(?:^|[\s"'` + "`" + `(])(/[A-Za-z0-9._~/{}\-]+)`)
 	plannerSummaryMethodRe = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b`)
 	plannerSummaryStatusRe = regexp.MustCompile(`\b([1-5][0-9]{2})\b`)
+	// Request targets (URL, host, port, path), removed before the status is read. A path stops at ':',
+	// ',' and non-ASCII text that no '/' follows, so "/admin:403" and "/admin返回403" keep it.
+	// Non-ASCII letters and digits after "://" are part of the host only if a letter, '.', '-', port or path follows.
+	plannerSummaryTargetURLRe  = regexp.MustCompile(`(?i)[a-z][a-z0-9+.\-]*://(?:` + plannerSummaryHostRune + `*\.` + plannerSummaryHostRune + `+:\d+|\[[0-9a-f:.]*(?:%[a-z0-9._~%\-]+)?\]|[a-z0-9._~%@:\-]|` + plannerSummaryHostRune + `+[a-z.\-])*(?:` + plannerSummaryHostRune + `*(?::\d+)?/` + plannerSummaryPathChars + `)?([?#][^\s"'<>|]*)?`)
+	plannerSummaryTargetHostRe = regexp.MustCompile(`(?i)(\b\d{1,3}(\.\d{1,3}){3}(:\d+)?|\[[0-9a-f.]*:[0-9a-f:.]*(%[a-z0-9._~%\-]+)?\](:\d+)?|\b([a-z0-9\-]+(\.[a-z0-9\-]+)+|localhost):\d+|\b[a-z0-9\-]+(\.[a-z0-9\-]+)+/|\bport\s+\d+)`)
+	plannerSummaryTargetPathRe = regexp.MustCompile(`(^|[\s"'` + "`" + `(\[=:])/` + plannerSummaryPathChars + `([?#][^\s"'<>|]*)?`)
 )
 
 func plannerMapSlice(v any) ([]map[string]any, bool) {
@@ -133,7 +147,18 @@ func compactHeaderRouteFromText(summary string) (host, route, method string, sta
 	if m := plannerSummaryMethodRe.FindStringSubmatch(text); len(m) == 2 {
 		method = strings.ToUpper(m[1])
 	}
-	if m := plannerSummaryStatusRe.FindStringSubmatch(text); len(m) == 2 {
+	rest := plannerSummaryTargetURLRe.ReplaceAllString(text, " ")
+	// Paths first: "admin.json:403" at the end of a path is not a host and port.
+	rest = plannerSummaryTargetPathRe.ReplaceAllString(rest, "$1 ")
+	// A host before a path leaves its "/" for the path pattern.
+	rest = plannerSummaryTargetHostRe.ReplaceAllStringFunc(rest, func(m string) string {
+		if strings.HasSuffix(m, "/") {
+			return " /"
+		}
+		return " "
+	})
+	rest = plannerSummaryTargetPathRe.ReplaceAllString(rest, "$1 ")
+	if m := plannerSummaryStatusRe.FindStringSubmatch(rest); len(m) == 2 {
 		status, _ = strconv.Atoi(m[1])
 	}
 	return host, route, method, status

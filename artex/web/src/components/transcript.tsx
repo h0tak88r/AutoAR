@@ -30,6 +30,7 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { intlLocale, t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
+import { approvalTitle } from "@/lib/approval-presentation";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
 import type { Activity } from "@/lib/types";
@@ -280,7 +281,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
           <ShieldAlertIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-1.5 font-medium">
-              <span className="text-amber-700 dark:text-amber-400">{t("Approval request")}</span>
+              <span className="text-amber-700 dark:text-amber-400">{t(approvalTitle(pending, toolName))}</span>
               <code className="rounded bg-amber-100 dark:bg-amber-900/50 px-1 font-mono text-amber-800 dark:text-amber-300">
                 {toolName}
               </code>

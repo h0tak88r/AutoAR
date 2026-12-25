@@ -9,9 +9,11 @@ import (
 func TestTaskBridgeHostIsolation(t *testing.T) {
 	const ipv4 = "com.docker.network.bridge.gateway_mode_ipv4"
 	const inhibit = "com.docker.network.bridge.inhibit_ipv4"
+	const ipv6 = "com.docker.network.bridge.gateway_mode_ipv6"
 	for _, tc := range []struct {
 		name                                                                    string
 		internal, existing, conflict, unsupported, dualStack, isolated, wantErr bool
+		podman                                                                  bool
 	}{
 		{name: "create", internal: true},
 		{name: "ordinary egress"},
@@ -21,11 +23,24 @@ func TestTaskBridgeHostIsolation(t *testing.T) {
 		{name: "conflicting isolated bridge", internal: true, conflict: true, isolated: true},
 		{name: "unisolated IPv6 gateway", internal: true, existing: true, isolated: true, dualStack: true, wantErr: true},
 		{name: "unsupported daemon", internal: true, unsupported: true, wantErr: true},
+		// Podman accepts-but-ignores Docker's com.docker.network.bridge.*
+		// options, so its networks always look like legacy bridges. The
+		// isolated-gateway check must not reject them (only driver+internal
+		// stay enforced there), and the create must not send the options.
+		{name: "podman create", internal: true, podman: true},
+		{name: "podman legacy-looking bridge", internal: true, existing: true, podman: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			exists := tc.existing
 			creates := 0
 			backend := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/_ping" {
+					if tc.podman {
+						w.Header().Set("Libpod-Api-Version", "6.2.1")
+					}
+					w.Write([]byte("OK"))
+					return
+				}
 				switch r.Method {
 				case http.MethodGet:
 					if !exists {
@@ -51,8 +66,11 @@ func TestTaskBridgeHostIsolation(t *testing.T) {
 					if spec.Internal != tc.internal || spec.Driver != "bridge" {
 						t.Error("wrong network type")
 					}
-					if tc.internal && (spec.Options[ipv4] != "isolated" || spec.Options[inhibit] != "true" || spec.Options["com.docker.network.bridge.gateway_mode_ipv6"] != "isolated") {
+					if tc.internal && !tc.podman && (spec.Options[ipv4] != "isolated" || spec.Options[inhibit] != "true" || spec.Options[ipv6] != "isolated") {
 						t.Error("missing task bridge gateway isolation")
+					}
+					if tc.internal && tc.podman && len(spec.Options) != 0 {
+						t.Error("podman must omit Docker bridge isolation options")
 					}
 					if !tc.internal && len(spec.Options) != 0 {
 						t.Error("egress network should keep its default routing")

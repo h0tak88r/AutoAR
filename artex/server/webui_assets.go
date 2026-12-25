@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
+	"math"
 	"mime"
 	"net/http"
 	"path"
@@ -109,7 +110,11 @@ func assetCompressible(ctype string) bool {
 }
 
 // gzipAccepted reports whether the client accepts gzip with a non-zero q-value.
+// Per RFC 9110 section 12.5.3, an explicit gzip entry takes precedence over "*",
+// and q-parameter names are matched case-insensitively.
 func gzipAccepted(r *http.Request) bool {
+	gzipSet, wildcardSet := false, false
+	gzipQ, wildcardQ := 0.0, 0.0
 	for part := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
 		fields := strings.Split(strings.TrimSpace(part), ";")
 		coding := strings.ToLower(strings.TrimSpace(fields[0]))
@@ -117,19 +122,33 @@ func gzipAccepted(r *http.Request) bool {
 			continue
 		}
 		q := 1.0
+		valid := true
 		for _, attr := range fields[1:] {
 			attr = strings.TrimSpace(attr)
-			if after, ok := strings.CutPrefix(attr, "q="); ok {
-				if v, err := strconv.ParseFloat(after, 64); err == nil {
-					q = v
+			if len(attr) >= 2 && (attr[0] == 'q' || attr[0] == 'Q') && attr[1] == '=' {
+				v, err := strconv.ParseFloat(strings.TrimSpace(attr[2:]), 64)
+				if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+					valid = false
+					break
 				}
+				q = v
 			}
 		}
-		if q > 0 {
-			return true
+		if !valid {
+			continue
+		}
+		if coding == "gzip" {
+			gzipSet = true
+			gzipQ = q
+		} else {
+			wildcardSet = true
+			wildcardQ = q
 		}
 	}
-	return false
+	if gzipSet {
+		return gzipQ > 0
+	}
+	return wildcardSet && wildcardQ > 0
 }
 
 // serveWebAsset writes name from fsys with validators, and gzipped when the

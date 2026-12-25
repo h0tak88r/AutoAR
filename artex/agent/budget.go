@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"os"
 	"strconv"
 	"strings"
@@ -136,12 +137,55 @@ func WrapupMargin(task Budget) Budget {
 	}
 }
 
-func addUsage(s Spend, u llm.Usage, costMicros int64) Spend {
+// BudgetTokens computes the budgeted token count for one LLM call under
+// cacheFactor (in [0, 1]). InputTokens already includes CacheReadTokens;
+// cache hits are weighted by cacheFactor while fresh input and output count
+// 1:1. Out-of-range factors normalize to 1.0, and cache_read is clamped to
+// [0, input_tokens] so inconsistent gateways cannot reduce fresh input or
+// output.
+func BudgetTokens(u llm.Usage, cacheFactor float64) int64 {
+	in := max(int64(u.InputTokens), 0)
+	out := max(int64(u.OutputTokens), 0)
+	f := normalizeBudgetCacheFactor(cacheFactor)
+	if f == 1.0 || u.CacheReadTokens <= 0 || in == 0 {
+		return in + out
+	}
+	cr := min(int64(u.CacheReadTokens), in)
+	fresh := in - cr
+	if f == 0.0 {
+		return fresh + out
+	}
+	return fresh + roundDecimalProduct(cr, strconv.FormatFloat(f, 'f', -1, 64)) + out
+}
+
+// roundDecimalProduct computes round(cr * dec) using exact decimal arithmetic
+// with half-away-from-zero rounding, matching PostgreSQL ROUND(cr::numeric * dec::numeric).
+func roundDecimalProduct(cr int64, dec string) int64 {
+	r, ok := new(big.Rat).SetString(dec)
+	if !ok {
+		return cr
+	}
+	r.Mul(r, new(big.Rat).SetInt64(cr))
+	quo, rem := new(big.Int).QuoRem(r.Num(), r.Denom(), new(big.Int))
+	if new(big.Int).Lsh(rem, 1).Cmp(r.Denom()) >= 0 {
+		quo.Add(quo, big.NewInt(1))
+	}
+	return quo.Int64()
+}
+
+func normalizeBudgetCacheFactor(f float64) float64 {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 1 {
+		return 1.0
+	}
+	return f
+}
+
+func addUsage(s Spend, u llm.Usage, costMicros int64, cacheFactor float64) Spend {
 	if costMicros < 0 {
 		costMicros = 0
 	}
 	return Spend{
-		Tokens:     s.Tokens + int64(u.InputTokens+u.OutputTokens),
+		Tokens:     s.Tokens + BudgetTokens(u, cacheFactor),
 		Turns:      s.Turns + 1,
 		CostMicros: s.CostMicros + costMicros,
 	}
@@ -261,10 +305,27 @@ func BudgetsFromEnv() (task, intent Budget) {
 		)
 }
 
+// BudgetCacheFactorFromEnv reads ARTEX_BUDGET_CACHE_FACTOR, the weight applied
+// to prompt-cache read tokens in the token budget ledger. Valid values are in
+// [0, 1] (e.g. 0.1 for self-hosted models where cached prefix hits are cheap).
+// Unset, invalid, or out-of-range values default to 1.0 (full price).
+func BudgetCacheFactorFromEnv() float64 {
+	raw := strings.TrimSpace(os.Getenv("ARTEX_BUDGET_CACHE_FACTOR"))
+	if raw == "" {
+		return 1.0
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 1.0
+	}
+	return normalizeBudgetCacheFactor(f)
+}
+
 // BudgetLedger meters one task. The total is restored from llm_usage when the
 // ledger is created, including after a restart. Per-worker averages are not.
 type BudgetLedger struct {
 	task, intent Budget
+	cacheFactor  float64
 	mu           sync.Mutex
 	spent        Spend // planner rounds + worker runs
 	workerRuns   int64
@@ -276,10 +337,28 @@ type BudgetLedger struct {
 
 // NewBudgetLedger returns nil when no budget is set: callers then change nothing.
 func NewBudgetLedger(task, intent Budget) *BudgetLedger {
+	return NewBudgetLedgerWithCacheFactor(task, intent, 1.0)
+}
+
+// NewBudgetLedgerWithCacheFactor returns nil when no budget is set. Otherwise
+// it meters cache-read tokens at cacheFactor (normalized to [0, 1], default 1.0).
+func NewBudgetLedgerWithCacheFactor(task, intent Budget, cacheFactor float64) *BudgetLedger {
 	if task == NewBudget(0, 0) && intent == NewBudget(0, 0) {
 		return nil
 	}
-	return &BudgetLedger{task: task, intent: intent}
+	return &BudgetLedger{
+		task:        task,
+		intent:      intent,
+		cacheFactor: normalizeBudgetCacheFactor(cacheFactor),
+	}
+}
+
+// CacheFactor returns the prompt-cache read weight applied by this ledger (1.0 when nil).
+func (l *BudgetLedger) CacheFactor() float64 {
+	if l == nil {
+		return 1.0
+	}
+	return l.cacheFactor
 }
 
 // HasCostBudget reports whether either the task or intent level enforces a cost cap.
@@ -317,7 +396,7 @@ func (l *BudgetLedger) Record(u llm.Usage) {
 func (l *BudgetLedger) RecordWithCost(u llm.Usage, costMicros int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.spent = addUsage(l.spent, u, costMicros)
+	l.spent = addUsage(l.spent, u, costMicros, l.cacheFactor)
 }
 
 // BudgetState is one decision snapshot of the task level.
@@ -446,6 +525,7 @@ type IntentMeter struct {
 	l        *BudgetLedger
 	spent    Spend // guarded by l.mu
 	finished bool  // guarded by l.mu
+	onCost   func(int64)
 }
 
 // StartIntent opens the meter of one worker run.
@@ -460,7 +540,8 @@ func (m *IntentMeter) Record(u llm.Usage) {
 func (m *IntentMeter) RecordWithCost(u llm.Usage, costMicros int64) {
 	m.l.mu.Lock()
 	defer m.l.mu.Unlock()
-	m.spent, m.l.spent = addUsage(m.spent, u, costMicros), addUsage(m.l.spent, u, costMicros)
+	m.spent = addUsage(m.spent, u, costMicros, m.l.cacheFactor)
+	m.l.spent = addUsage(m.l.spent, u, costMicros, m.l.cacheFactor)
 }
 
 // AddCostMicros reconciles previously unresolved cost into this intent and the
@@ -470,12 +551,39 @@ func (m *IntentMeter) AddCostMicros(costMicros int64) {
 		return
 	}
 	m.l.mu.Lock()
-	defer m.l.mu.Unlock()
 	m.spent.CostMicros += costMicros
 	m.l.spent.CostMicros += costMicros
 	if m.finished && m.spent.Turns > 0 {
 		m.l.workerSpent.CostMicros += costMicros
 	}
+	onCost := m.onCost
+	m.l.mu.Unlock()
+	if onCost != nil {
+		onCost(costMicros)
+	}
+}
+
+// OnCostReconciled registers fn to receive cost reconciled after this call and
+// returns the run's cost recorded up to this point. Reading both under the
+// ledger lock guarantees every reconciled micro-unit is counted once.
+func (m *IntentMeter) OnCostReconciled(fn func(int64)) int64 {
+	if m == nil || m.l == nil {
+		return 0
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	m.onCost = fn
+	return m.spent.CostMicros
+}
+
+// Spent is what the run has used so far; zero without a budget.
+func (m *IntentMeter) Spent() Spend {
+	if m == nil || m.l == nil {
+		return Spend{}
+	}
+	m.l.mu.Lock()
+	defer m.l.mu.Unlock()
+	return m.spent
 }
 
 // Remaining is zero once the run finishes or task wrap-up starts.
@@ -548,7 +656,8 @@ func (m *PlannerMeter) RecordWithCost(u llm.Usage, costMicros int64) {
 	}
 	m.l.mu.Lock()
 	defer m.l.mu.Unlock()
-	m.spent, m.l.spent = addUsage(m.spent, u, costMicros), addUsage(m.l.spent, u, costMicros)
+	m.spent = addUsage(m.spent, u, costMicros, m.l.cacheFactor)
+	m.l.spent = addUsage(m.l.spent, u, costMicros, m.l.cacheFactor)
 }
 
 // AddCostMicros reconciles previously unresolved cost into this planner round

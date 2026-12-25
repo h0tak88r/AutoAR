@@ -54,6 +54,15 @@ func SaveProgramPolicies(list []ProgramPolicy) (int, error) {
 	return saved, nil
 }
 
+// DeleteProgramPolicy forgets the policy of one program.
+func DeleteProgramPolicy(platform, handle string) error {
+	c, err := programPoliciesDB()
+	if err != nil {
+		return err
+	}
+	return c.exec(`DELETE FROM program_policies WHERE platform = ? AND handle = ?`, strings.ToLower(strings.TrimSpace(platform)), strings.ToLower(strings.TrimSpace(handle)))
+}
+
 // GetProgramPolicy returns the stored policy for one program.
 func GetProgramPolicy(platform, handle string) (ProgramPolicy, bool, error) {
 	c, err := programPoliciesDB()

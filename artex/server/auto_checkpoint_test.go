@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,11 +14,26 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/norma/llm"
 )
 
-// Every way an intent ends exhausted leaves a checkpoint when the worker recorded
-// none, and a run that lost its claim writes nothing.
-func TestExhaustedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
+// thenFailingProvider runs one command, then every model call fails with err.
+type thenFailingProvider struct {
+	bashScriptProvider
+	err error
+}
+
+func (p *thenFailingProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	if int(p.turn.Load()) < len(p.commands) {
+		return p.bashScriptProvider.Stream(ctx, req)
+	}
+	return func(yield func(llm.StreamEvent, error) bool) { yield(llm.StreamEvent{}, p.err) }
+}
+
+// Every way an intent ends unfinished leaves a checkpoint when the worker recorded
+// none. A run that lost its claim, or was cut off by a pause, by the end of the task
+// or by a shutdown, writes nothing.
+func TestUnfinishedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 	repeat := func(command string, n int) []string {
 		var out []string
 		for range n {
@@ -36,6 +53,8 @@ func TestExhaustedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 		turbo     bool
 		loseClaim bool
 		settle    bool
+		cancel    func(e *Engine, taskID string, intentID int64) // called while the second command runs
+		fail      error                                          // what the model answers after the commands
 		state     string
 		stop      string // "" = no checkpoint
 	}{
@@ -46,8 +65,19 @@ func TestExhaustedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 		"poll loop":       {commands: []string{"echo data > loot.txt", "cat loot.txt", "sleep 0", "cat loot.txt", "sleep 0", "cat loot.txt", "sleep 0", "cat loot.txt"}, turbo: true, state: "exhausted", stop: "polling"},
 		"failure loop":    {commands: append([]string{"echo data > loot.txt"}, repeat("cat /missing-file", 4)...), turbo: true, state: "exhausted", stop: "same tool failure"},
 		"task settlement": {commands: []string{"echo data > loot.txt", "sleep 30"}, settle: true, state: "exhausted", stop: "task was ending"},
-		"lost claim":      {commands: []string{"echo data > loot.txt"}, loseClaim: true, state: "running"},
-		"nothing done":    {state: "exhausted"},
+		"stopped by the planner": {commands: []string{"echo data > loot.txt", "sleep 30"}, state: "stopped", stop: "the planner stopped",
+			cancel: func(e *Engine, _ string, id int64) { _ = e.KillWork(id) }},
+		"stopped, no claim": {commands: []string{"echo data > loot.txt", "sleep 30"}, loseClaim: true, state: "running",
+			cancel: func(e *Engine, _ string, id int64) { _ = e.KillWork(id) }},
+		"model error":       {commands: []string{"echo data > loot.txt"}, fail: &taskLLMError{cause: errors.New("invalid request")}, state: "blocked", stop: "ended on an error"},
+		"no model answers":  {commands: []string{"echo data > loot.txt"}, fail: &taskLLMError{chainExhausted: true}, state: "blocked", stop: "no model of the task"},
+		"blocked, no claim": {commands: []string{"echo data > loot.txt"}, fail: &taskLLMError{cause: errors.New("invalid request")}, loseClaim: true, state: "running"},
+		"paused": {commands: []string{"echo data > loot.txt", "sleep 30"}, state: "paused",
+			cancel: func(e *Engine, _ string, id int64) { _ = e.ControlWork(context.Background(), id, "pause") }},
+		"shutdown": {commands: []string{"echo data > loot.txt", "sleep 30"}, state: "running",
+			cancel: func(e *Engine, id string, _ int64) { e.cancelExec(id, agent.AbortShutdown) }},
+		"lost claim":   {commands: []string{"echo data > loot.txt"}, loseClaim: true, state: "running"},
+		"nothing done": {state: "exhausted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if name == "sweep loop" {
@@ -74,7 +104,11 @@ func TestExhaustedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 			if tc.maxTurns == 0 {
 				tc.maxTurns = 20
 			}
-			worker := agent.NewWorker(&bashScriptProvider{commands: tc.commands}, "test-model", f.m.dir, nil, 0, tc.maxTurns)
+			var prov llm.Provider = &bashScriptProvider{commands: tc.commands}
+			if tc.fail != nil {
+				prov = &thenFailingProvider{bashScriptProvider{commands: tc.commands}, tc.fail}
+			}
+			worker := agent.NewWorker(prov, "test-model", f.m.dir, nil, 0, tc.maxTurns)
 			worker.SetRunTimeout(tc.timeout)
 			if !f.e.beginTaskOperation(task.ID) {
 				t.Fatal("beginTaskOperation failed")
@@ -86,6 +120,9 @@ func TestExhaustedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 				f.e.runIntent(context.Background(), task, "work#1", worker, intent, token, time.Now(), "", "")
 			}()
 			if tc.settle {
+				tc.cancel = func(e *Engine, id string, _ int64) { e.cancelExec(id, agent.AbortSettleDrainTimeout) }
+			}
+			if tc.cancel != nil {
 				waitUntil(t, "the second command", func() bool {
 					acts, _, _ := task.Store.ActivityList(&intentID, 0, 100)
 					for _, a := range acts {
@@ -95,7 +132,7 @@ func TestExhaustedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 					}
 					return false
 				})
-				f.e.cancelExec(task.ID, agent.AbortSettleDrainTimeout)
+				tc.cancel(f.e, task.ID, intentID)
 			}
 			<-finished
 

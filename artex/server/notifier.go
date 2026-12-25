@@ -339,6 +339,9 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// all remaining channels in this round.
 	sendCtx, cancel := context.WithTimeout(ctx, notifySendTimeout)
 	defer cancel()
+	// Scrub before the channel renders and truncates: a message that leaves the
+	// deployment must not carry a credential captured from the target.
+	msg = notify.Sanitize(msg)
 	delivered, err := channel.Send(sendCtx, cfg, msg)
 	if err == nil && delivered > 0 {
 		if delivered > len(deliveries) {

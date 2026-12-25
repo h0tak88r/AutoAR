@@ -17,7 +17,17 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/proxyguard"
 )
+
+// clientIdleTimeout closes a keep-alive client connection of the HTTP proxy
+// that sends no further request.
+const clientIdleTimeout = 2 * time.Minute
+
+// errTooManyTunnels is the answer to a tunnel past the limit. It says nothing
+// about the target.
+var errTooManyTunnels = errors.New("egress proxy busy: too many open tunnels, close some or retry later")
 
 // EgressProxy serves both an HTTP/HTTPS CONNECT proxy and a SOCKS5 TCP proxy
 // backed by the same EgressPolicy (allowlist + DNS pinning + JSONL audit log).
@@ -29,10 +39,21 @@ type EgressProxy struct {
 	Capture *CaptureChain
 	// LogPrefix is put before the protocol of every audit entry; the direct
 	// leg of a chained proxy logs "capture-https-connect" and "capture-http".
-	LogPrefix  string
+	LogPrefix string
+	// FromRecorder is set on the direct leg of a chained proxy: its plain-HTTP
+	// requests come from the recording proxy, which names a Host that is not the
+	// host of the URL in its credentials (HostOverrideUser).
+	FromRecorder bool
+
 	httpServer *http.Server
 	httpLn     net.Listener
 	socksLn    net.Listener
+
+	// tunnels counts the CONNECT tunnels, HTTP and SOCKS5 together. maxTunnels
+	// and tunnelIdle bound them; only tests change the defaults.
+	tunnels    proxyguard.Slots
+	maxTunnels int
+	tunnelIdle time.Duration
 }
 
 // CaptureChain chains an egress proxy to the traffic recording proxy. The
@@ -82,8 +103,8 @@ func (c *CaptureChain) dial(ctx context.Context, _, _ string) (net.Conn, error) 
 }
 
 // markerPassword is the password of the capture marker:
-// <direct port>:<token>[:<task id>[:<call token>]]. The task id and call token
-// are attribution only; the token is what authenticates the chain.
+// <direct port>:<token>[:<task id>[:<call token>[:<host>]]]. The task id and call
+// token are attribution only; the token is what authenticates the chain.
 func (c *CaptureChain) markerPassword() string {
 	return c.markerPasswordFor("")
 }
@@ -99,14 +120,18 @@ func (c *CaptureChain) markerPasswordFor(callToken string) string {
 	return p
 }
 
-// proxyURL is the recording proxy with the marker as its userinfo, which
-// net/http sends as Proxy-Authorization on a plain-HTTP request.
-func (c *CaptureChain) proxyURL() *url.URL {
-	return c.proxyURLFor("")
-}
-
-func (c *CaptureChain) proxyURLFor(callToken string) *url.URL {
-	return &url.URL{Scheme: "http", Host: c.Upstream, User: url.UserPassword(CaptureMarkerUser, c.markerPasswordFor(callToken))}
+// proxyURLFor is the recording proxy with the marker of one plain-HTTP request.
+// override is the Host the client sent when it is not the host of the URL. It
+// goes in the marker, in base64url: a Host header of the request itself would be
+// lost again when the recording proxy parses it, and net/http would write it into
+// the URL, which must keep naming the target the policy approved.
+func (c *CaptureChain) proxyURLFor(callToken, override string) *url.URL {
+	marker := c.markerPasswordFor(callToken)
+	if override != "" {
+		// The host is the fifth field, after two that may be empty.
+		marker += strings.Repeat(":", 3-strings.Count(marker, ":")) + ":" + base64.RawURLEncoding.EncodeToString([]byte(override))
+	}
+	return &url.URL{Scheme: "http", Host: c.Upstream, User: url.UserPassword(CaptureMarkerUser, marker)}
 }
 
 // connect opens a CONNECT tunnel to target through the recording proxy.
@@ -139,16 +164,16 @@ func (c *CaptureChain) connect(ctx context.Context, target, callToken string) (n
 // bufferedConn reads what a bufio.Reader kept past the CONNECT response first.
 type bufferedConn struct {
 	net.Conn
-	r *bufio.Reader
+	r io.Reader
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
-// CloseWrite half-closes the underlying TCP connection, as relayBidirectional
-// does for a direct upstream.
+// CloseWrite half-closes the underlying connection, as relayBidirectional does
+// for a direct upstream.
 func (c *bufferedConn) CloseWrite() error {
-	if tc, ok := c.Conn.(*net.TCPConn); ok {
-		return tc.CloseWrite()
+	if hc, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return hc.CloseWrite()
 	}
 	return nil
 }
@@ -157,21 +182,30 @@ func (p *EgressProxy) proto(name string) string { return p.LogPrefix + name }
 
 // NewEgressProxy creates an EgressProxy bound to Policy.
 func NewEgressProxy(policy *EgressPolicy) *EgressProxy {
-	ep := &EgressProxy{Policy: policy}
+	ep := &EgressProxy{Policy: policy, maxTunnels: proxyguard.MaxOpen, tunnelIdle: proxyguard.IdleTimeout}
 	ep.httpServer = &http.Server{
 		Handler:           ep,
 		ReadHeaderTimeout: 15 * time.Second,
+		ConnContext:       withWireConn,
+		// Every request must reach ServeHTTP, which follows the connection.
+		DisableGeneralOptionsHandler: true,
 	}
+	ep.httpServer.IdleTimeout = clientIdleTimeout
 	return ep
 }
 
 // ServeHTTP handles both HTTP CONNECT tunnels and plain HTTP proxy requests.
 func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	override, err := hostOverride(w, r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if r.Method == http.MethodConnect {
 		p.handleConnect(w, r)
 		return
 	}
-	p.handlePlainHTTP(w, r)
+	p.handlePlainHTTP(w, r, override)
 }
 
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
@@ -213,8 +247,10 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	pol, err := p.Policy.current(r.Context())
 	if err != nil {
-		p.Policy.logDecision(host, port, "", p.proto("https-connect"), "deny", 0)
-		http.Error(w, err.Error(), http.StatusForbidden)
+		// A policy that could not be loaded decided nothing about this target:
+		// answering 403 would tell the client it is out of scope.
+		p.Policy.logDecision(host, port, "", p.proto("https-connect"), EgressDecisionError, 0)
+		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
 	addr, err := pol.Check(r.Context(), host, port, p.proto("https-connect"))
@@ -227,6 +263,14 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "egress denied: ADB endpoints are only reachable over filtered SOCKS5", http.StatusForbidden)
 		return
 	}
+	release, ok := p.tunnels.Acquire(p.maxTunnels)
+	if !ok {
+		pol.logDecision(host, port, addr.String(), p.proto("https-connect"), EgressDecisionBusy, 0)
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, errTooManyTunnels.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	defer release()
 	var up net.Conn
 	if p.Capture != nil {
 		// The policy decides first, exactly as for a direct tunnel; only an
@@ -259,13 +303,20 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientConn.Close()
+	if wc, ok := clientConn.(*wireConn); ok {
+		wc.stop()
+		clientConn = wc.Conn // relayBidirectional half-closes a TCP connection
+	}
 
 	_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-	n := relayBidirectional(clientConn, buf, up)
+	n := p.relay(clientConn, buf, up)
 	pol.logDecision(host, port, addr.String(), p.proto("https-connect"), "allow", n)
 }
 
-func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
+// handlePlainHTTP forwards one plain-HTTP request. override is the Host the
+// client sent when it is not the host of the URL. The target gets it unchanged;
+// the policy, the pinned address and the audit log only know the host of the URL.
+func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, override string) {
 	if r.URL == nil || r.URL.Host == "" {
 		http.Error(w, "absolute URL required for proxy", http.StatusBadRequest)
 		return
@@ -279,11 +330,32 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad target host", http.StatusBadRequest)
 		return
 	}
+	if proxyguard.EchoMethod(r.Method) {
+		http.Error(w, "this proxy does not forward "+r.Method+": the answer would echo the request's credentials", http.StatusMethodNotAllowed)
+		return
+	}
 	callToken := extractCallToken(r.Header.Get("Proxy-Authorization"))
+	fail := func(msg string, code int) { http.Error(w, msg, code) }
+	if p.FromRecorder {
+		if h := recorderHost(r.Header.Get("Proxy-Authorization")); h != "" {
+			override = h
+			// The recording proxy stores what it reads here as the answer of the
+			// target. Without one the connection just closes, which it reports as
+			// it does a refused CONNECT. A connection serves one such request: its
+			// credentials name the Host, so the recording proxy cannot reuse it.
+			fail = func(string, int) { panic(http.ErrAbortHandler) }
+			w.Header().Set("Connection", "close")
+		}
+	}
+	if override != "" {
+		if err := p.checkHostOverride(r.Context(), override, port); err != nil {
+			fail(err.Error(), egressErrorStatus(err))
+			return
+		}
+	}
 	outReq := r.Clone(r.Context())
 	outReq.RequestURI = ""
-	outReq.Header.Del("Proxy-Connection")
-	outReq.Header.Del("Proxy-Authorization")
+	proxyguard.DropHeaders(outReq.Header, "proxy-connection", "proxy-authorization")
 
 	var tr *http.Transport
 	var addr netip.Addr
@@ -292,21 +364,24 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 		// The policy decides first; an allowed request goes to the recording
 		// proxy, which sends it back through the direct leg.
 		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
-			http.Error(w, err.Error(), egressErrorStatus(err))
+			fail(err.Error(), egressErrorStatus(err))
 			return
 		}
 		tr = &http.Transport{
-			Proxy:             http.ProxyURL(p.Capture.proxyURLFor(callToken)),
+			Proxy:             http.ProxyURL(p.Capture.proxyURLFor(callToken, override)),
 			DialContext:       p.Capture.dial,
 			DisableKeepAlives: true,
 		}
 	} else {
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
-			http.Error(w, err.Error(), egressErrorStatus(err))
+			fail(err.Error(), egressErrorStatus(err))
 			return
 		}
 		defer up.Close()
+		if override != "" {
+			outReq.Host = override
+		}
 		tr = &http.Transport{
 			DialContext: func(context.Context, string, string) (net.Conn, error) {
 				return up, nil
@@ -324,10 +399,13 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 			decision = EgressDecisionCaptureError
 		}
 		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		fail(err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	if w.Header().Get("Connection") == "close" {
+		resp.Header.Del("Connection")
+	}
 	for k, vals := range resp.Header {
 		for _, v := range vals {
 			w.Header().Add(k, v)
@@ -336,6 +414,22 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(resp.StatusCode)
 	n, _ := io.Copy(w, resp.Body)
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
+}
+
+// checkHostOverride refuses a Host that a block rule names. The target of the URL
+// is checked on its own; without this a blocked virtual host would be reachable
+// through the address of an allowed one.
+func (p *EgressProxy) checkHostOverride(ctx context.Context, override string, port int) error {
+	pol, err := p.Policy.current(ctx)
+	if err != nil {
+		return err
+	}
+	host, _, _ := strings.Cut(override, ":")
+	if r, hit := pol.deniedDomain(host); hit {
+		pol.logDecision(host, port, "", p.proto("http"), "deny", 0)
+		return deniedf("Host %s is %s", host, denyReason(r))
+	}
+	return nil
 }
 
 // ServeSOCKS5 accepts RFC 1928 SOCKS5 TCP CONNECT connections on ln using the same Policy.
@@ -423,10 +517,19 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	pol, err := p.Policy.current(ctx)
 	if err != nil {
-		p.Policy.logDecision(host, port, "", p.proto("socks5"), "deny", 0)
-		_, _ = c.Write([]byte{0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		// A policy that could not be loaded decided nothing about this target:
+		// 0x02 would read as "not allowed by ruleset".
+		p.Policy.logDecision(host, port, "", p.proto("socks5"), EgressDecisionError, 0)
+		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		return
 	}
+	release, ok := p.tunnels.Acquire(p.maxTunnels)
+	if !ok {
+		pol.logDecision(host, port, "", p.proto("socks5"), EgressDecisionBusy, 0)
+		_, _ = c.Write([]byte{0x05, socksReplyCode(errTooManyTunnels), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer release()
 	up, addr, err := pol.DialPinned(ctx, host, port, p.proto("socks5"))
 	if err != nil {
 		_, _ = c.Write([]byte{0x05, socksReplyCode(err), 0x00, 0x01, 0, 0, 0, 0, 0, 0})
@@ -441,7 +544,7 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 		if _, err := c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
 			return
 		}
-		n, refused := relayADBFiltered(c, br, up, pol.ADBSerial)
+		n, refused := relayADBFilteredWith(c, br, up, pol.ADBSerial, p.relay)
 		decision := "allow_adb"
 		if refused {
 			decision = "deny_adb"
@@ -452,8 +555,19 @@ func (p *EgressProxy) handleSOCKS5Conn(ctx context.Context, c net.Conn) {
 
 	_ = c.SetDeadline(time.Time{})
 	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
-	n := relayBidirectional(c, br, up)
+	n := p.relay(c, br, up)
 	pol.logDecision(host, port, addr.String(), p.proto("socks5"), "allow", n)
+}
+
+// relay is relayBidirectional for one tunnel, closed once neither side has sent
+// a byte for tunnelIdle.
+func (p *EgressProxy) relay(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
+	idle := proxyguard.WatchIdle(p.tunnelIdle, func() {
+		_ = client.Close()
+		_ = upstream.Close()
+	})
+	defer idle.Stop()
+	return relayBidirectional(client, idle.Reader(clientBuf), &bufferedConn{Conn: upstream, r: idle.Reader(upstream)})
 }
 
 func relayBidirectional(client net.Conn, clientBuf io.Reader, upstream net.Conn) int64 {
@@ -487,7 +601,7 @@ func (p *EgressProxy) ListenAndServe(ctx context.Context, httpAddr, socksAddr st
 	p.httpLn = hln
 	errCh := make(chan error, 2)
 	go func() {
-		if err := p.httpServer.Serve(hln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := p.httpServer.Serve(wireListener{hln}); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
@@ -530,10 +644,16 @@ func (p *EgressProxy) Close() error {
 // upstream that cannot be reached, is a 502 so the client does not read it as
 // a missing approval.
 func egressErrorStatus(err error) int {
-	if errors.Is(err, ErrEgressDNS) || errors.Is(err, ErrEgressUpstream) {
+	switch {
+	case errors.Is(err, ErrEgressDNS), errors.Is(err, ErrEgressUpstream):
 		return http.StatusBadGateway
+	case errors.Is(err, ErrEgressDenied):
+		return http.StatusForbidden
 	}
-	return http.StatusForbidden
+	// A failure that is none of those did not refuse the target: the policy
+	// could not be loaded, or the proxy failed before deciding. Answering 403
+	// would tell the client the destination is out of scope.
+	return http.StatusBadGateway
 }
 
 // socksReplyCode is egressErrorStatus for SOCKS5 (RFC 1928): 0x04 host
@@ -548,8 +668,12 @@ func socksReplyCode(err error) byte {
 	switch {
 	case errors.Is(err, ErrEgressDNS):
 		return 0x04
-	case !errors.Is(err, ErrEgressUpstream):
+	case errors.Is(err, ErrEgressDenied):
 		return 0x02
+	case !errors.Is(err, ErrEgressUpstream):
+		// Not a refusal of the target and not a dial result: general failure,
+		// never "not allowed by ruleset".
+		return 0x01
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return 0x05
 	case errors.Is(err, syscall.ENETUNREACH):

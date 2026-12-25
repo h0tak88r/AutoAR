@@ -188,6 +188,8 @@ export default function AssetInterceptPage() {
           {t(
             "Supports exact and fuzzy matching for domains / IPs / URLs, plus CIDR networks; ships with built-in fuzzy blocks for government (.gov / .gov.cn) and education (.edu / .edu.cn) sites",
           )}
+          <br />
+          {t("A hunt whose own scope names such a host may test it.")}
         </p>
         {admin && (
           <Button onClick={openNew} size="sm" className="shrink-0">

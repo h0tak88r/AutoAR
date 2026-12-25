@@ -385,3 +385,27 @@ func TestValidatePassword(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractTokenCaseInsensitiveBearer(t *testing.T) {
+	cases := []struct {
+		header string
+		want   string
+	}{
+		{"Bearer tok123", "tok123"},
+		{"bearer tok123", "tok123"},
+		{"BEARER tok123", "tok123"},
+		{"  BeArEr   tok123  ", "tok123"},
+		{"Bearer   ", ""},
+		{"Basic tok123", ""},
+		{"", ""},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest("GET", "/api/mcp", nil)
+		if tc.header != "" {
+			r.Header.Set("Authorization", tc.header)
+		}
+		if got := extractToken(r); got != tc.want {
+			t.Errorf("extractToken(%q) = %q, want %q", tc.header, got, tc.want)
+		}
+	}
+}

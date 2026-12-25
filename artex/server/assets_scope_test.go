@@ -206,6 +206,15 @@ func TestListAssetsClassifiesValidationAndDatabaseErrors(t *testing.T) {
 		t.Fatalf("invalid DSL status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
+	for _, dsl := range []string{"port=99999999999", "status_code>-2147483649"} {
+		req = httptest.NewRequest(http.MethodGet, "/api/assets?dsl="+url.QueryEscape(dsl), nil)
+		rec = httptest.NewRecorder()
+		s.listAssets(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "value out of range") {
+			t.Fatalf("%s: status=%d body=%s", dsl, rec.Code, rec.Body.String())
+		}
+	}
+
 	if err := m.pg.Close(); err != nil {
 		t.Fatal(err)
 	}

@@ -92,6 +92,9 @@ func TestCausalSignalsAndWireBridgePrompts(t *testing.T) {
 			t.Errorf("workerTrafficBlock(true) missing %q", want)
 		}
 	}
+	if strings.Count(trafficBlk, wireToolsRule) != 1 || !strings.Contains(wireToolsRule, "RaceHTTP") || !strings.Contains(wireToolsRule, "desync_probe") {
+		t.Errorf("workerTrafficBlock(true) misses the rule of the wire tools")
+	}
 	if workerTrafficBlock(false) != "" {
 		t.Errorf("workerTrafficBlock(false) should be empty")
 	}

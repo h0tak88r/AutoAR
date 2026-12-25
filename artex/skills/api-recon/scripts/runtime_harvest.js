@@ -36,9 +36,57 @@ process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 const fs = require('fs');
 const path = require('path');
 
-let puppeteer;
-try { puppeteer = require('puppeteer-core'); }
-catch (e) { console.error("[!] run `npm ci --ignore-scripts` in the scripts/ dir first (needs puppeteer-core)"); process.exit(1); }
+function isSameOrigin(rawUrl, origin) {
+  try {
+    return new URL(rawUrl, origin).origin === origin;
+  } catch (e) {
+    return false;
+  }
+}
+
+function resolveSameOriginRoute(rt, baseUrl, origin) {
+  if (typeof rt !== 'string' || !rt.trim()) return null;
+  try {
+    const parsed = new URL(rt, baseUrl || origin);
+    if (parsed.origin !== origin) return null;
+    return parsed.href;
+  } catch (e) {
+    return null;
+  }
+}
+
+function collectSameOriginRoutes(cfgRoutes, shellLinks, baseUrl, origin) {
+  const seen = new Set();
+  const out = [];
+  const candidates = [
+    ...(Array.isArray(cfgRoutes) ? cfgRoutes : []),
+    ...(Array.isArray(shellLinks) ? shellLinks.filter(h => typeof h === 'string' && h.length > 1) : []),
+  ];
+  for (const rt of candidates) {
+    const targetUrl = resolveSameOriginRoute(rt, baseUrl, origin);
+    if (!targetUrl || seen.has(targetUrl)) continue;
+    seen.add(targetUrl);
+    out.push({ route: rt, url: targetUrl });
+  }
+  return out;
+}
+
+function shouldAttachCookies(rawUrl, origin, cookies) {
+  if (!Array.isArray(cookies) || cookies.length === 0) return false;
+  try {
+    return new URL(rawUrl).origin === origin;
+  } catch (e) {
+    return false;
+  }
+}
+
+function stripCookieHeader(headers) {
+  const out = Object.assign({}, headers);
+  for (const k of Object.keys(out)) {
+    if (k.toLowerCase() === 'cookie') delete out[k];
+  }
+  return out;
+}
 
 function loadCfg(p) {
   const c = JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -81,7 +129,11 @@ function neutralize(txt, n) {
   return txt;
 }
 
-(async () => {
+async function main() {
+  let puppeteer;
+  try { puppeteer = require('puppeteer-core'); }
+  catch (e) { console.error("[!] run `npm ci --ignore-scripts` in the scripts/ dir first (needs puppeteer-core)"); process.exit(1); }
+
   const cfg = loadCfg(process.argv[2] || 'config.json');
   const origin = new URL(cfg.baseUrl).origin;
   const host = new URL(cfg.baseUrl).hostname;
@@ -89,6 +141,7 @@ function neutralize(txt, n) {
   const chunks = new Set();
   const ws = [];            // {url,dir,data}  WebSocket frames
   const sse = new Set();    // SSE (text/event-stream) endpoints
+  let crawlingRoutes = false;
 
   if (cfg.proxy) {
     process.env.HTTP_PROXY = cfg.proxy;
@@ -148,7 +201,19 @@ function neutralize(txt, n) {
         && u.includes(cfg.loginUrlPattern) && rec.length > 3) {
       return req.respond({ status: 204, body: '' });
     }
-    if (!cfg.apiPattern.test(u)) return req.continue();
+    // abort off-origin main-frame redirects during route crawling (boot-time IdP redirects still work)
+    if (crawlingRoutes && req.isNavigationRequest() && req.frame() === page.mainFrame() && !isSameOrigin(u, origin)) {
+      return req.abort();
+    }
+    if (!cfg.apiPattern.test(u)) {
+      if (!isSameOrigin(u, origin)) {
+        const hdrs = req.headers();
+        if (Object.keys(hdrs).some(k => k.toLowerCase() === 'cookie')) {
+          return req.continue({ headers: stripCookieHeader(hdrs) });
+        }
+      }
+      return req.continue();
+    }
 
     const entry = { m, u: u.replace(origin, '').split('?')[0], full: u, b: req.postData() ? req.postData().slice(0, 400) : null };
     rec.push(entry);
@@ -168,7 +233,7 @@ function neutralize(txt, n) {
     // forward real request, then rewrite the unauthorized code field
     try {
       const headers = Object.assign({}, req.headers());
-      if (cfg.cookies) headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
+      if (shouldAttachCookies(u, origin, cfg.cookies)) headers.cookie = cfg.cookies.map(c => `${c.name}=${cookieValue(c.value)}`).join('; ');
       const r = await fetch(u, { method: m, headers, body: (m !== 'GET' && m !== 'HEAD') ? req.postData() : undefined });
       const t = await r.text();
       if (cfg.captureResponses) { entry.resp = t.slice(0, cfg.respMax); entry.ct = r.headers.get('content-type') || ''; }
@@ -195,12 +260,15 @@ function neutralize(txt, n) {
   console.log(`[*] after boot: url=${shell.url}  loginForm=${shell.loginForm}`);
   if (shell.loginForm) console.log('[!] still on login — recheck render-gate facts (cookies/localStorage) in config');
 
-  // discovered menu links extend the route list
-  const routes = [...new Set([...cfg.routes, ...shell.links.filter(h => h && h.length > 1)])];
+  // discovered menu links extend the route list; resolve against the page URL so
+  // same-origin protocol-relative links (//same-host/path) are kept and cross-origin ones are dropped
+  const routeBase = isSameOrigin(shell.url, origin) ? shell.url : origin;
+  const routes = collectSameOriginRoutes(cfg.routes, shell.links, routeBase, origin);
   const perRoute = {};
-  for (const rt of routes) {
+  crawlingRoutes = true;
+  for (const { route: rt, url: targetUrl } of routes) {
     const before = rec.length;
-    try { await page.goto(origin + rt, { waitUntil: cfg.waitUntil, timeout: cfg.routeTimeout }); } catch (e) {}
+    try { await page.goto(targetUrl, { waitUntil: cfg.waitUntil, timeout: cfg.routeTimeout }); } catch (e) {}
     await new Promise(r => setTimeout(r, cfg.perRouteMs));
     const fresh = [...new Set(rec.slice(before).map(r => r.m + ' ' + r.u))];
     perRoute[rt] = fresh;
@@ -225,4 +293,16 @@ function neutralize(txt, n) {
   console.log(`[+] merged unique paths: ${merged.size}  -> api_merged.txt`);
   console.log(`[+] full detail -> runtime_api.json (per-route + bodies + ws frames + sse)`);
   await browser.close();
-})();
+}
+
+module.exports = {
+  isSameOrigin,
+  resolveSameOriginRoute,
+  collectSameOriginRoutes,
+  shouldAttachCookies,
+  stripCookieHeader,
+};
+
+if (require.main === module) {
+  main();
+}

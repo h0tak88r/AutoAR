@@ -257,3 +257,126 @@ func TestGuardedWireSendsWhatTheGuardAdds(t *testing.T) {
 		t.Errorf("the target saw %v", got)
 	}
 }
+
+// AuthMatrix and the probe tools dial past the recording proxy too. The guard is asked for
+// every request they send, with the headers of the account it is sent as.
+func TestGuardIsAskedByAuthMatrixAndTheProbes(t *testing.T) {
+	m := newMatrixRun(t)
+	order := m.record("GET", "/api/orders/1001", "", session(aliceSession))
+	cancel := m.record("DELETE", "/api/orders/1001", "", session(aliceSession))
+	bob := m.record("GET", "/api/me", "", session(bobSession))
+	m.shop.reset()
+	m.tr.exchanges = nil
+
+	var asked []string
+	policy, err := sandbox.NewEgressPolicy("7", nil, []string{"127.0.0.1/32"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetNetworkGuard(&NetworkGuard{Policy: func(context.Context) *sandbox.EgressPolicy { return policy }, Send: func(_ context.Context, method, url string, h http.Header, _ []byte, _ int) error {
+		asked = append(asked, method+" "+strings.TrimPrefix(url, m.shop.URL)+" "+h.Get("Cookie"))
+		if method == http.MethodDelete {
+			return errors.New("REFUSED by the hunt engine")
+		}
+		h.Set("X-Program", "hunter-7")
+		return nil
+	}})
+	t.Cleanup(func() { SetNetworkGuard(nil) })
+	call := func(tool actool.CoreTool, in string) string {
+		t.Helper()
+		asked = nil
+		m.shop.reset()
+		res, err := tool.Call(m.ctx, json.RawMessage(in), &actool.ToolContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.Flatten()
+	}
+	ts := NewToolSet(nil, "worker")
+
+	out := call(ts.authMatrixTool(), fmt.Sprintf(`{"endpoints":[%q],"identities":[{"label":"bob","exchange_id":%q}]}`, order, bob))
+	want := []string{"GET /api/orders/1001 sid=" + aliceSession, "GET /api/orders/1001 ", "GET /api/orders/1001 sid=" + bobSession}
+	if !slices.Equal(asked, want) || len(m.shop.seen()) != len(want) {
+		t.Errorf("asked %q, sent %q\n%s", asked, m.shop.seen(), out)
+	}
+	if len(m.tr.exchanges) != len(want) {
+		t.Fatalf("recorded %d exchanges, want %d", len(m.tr.exchanges), len(want))
+	}
+	for _, e := range m.tr.exchanges {
+		if !strings.Contains(string(e.RequestHead), "X-Program: hunter-7") {
+			t.Errorf("sent without what the program demands: %q", e.RequestHead)
+		}
+	}
+
+	out = call(ts.authMatrixTool(), fmt.Sprintf(`{"endpoints":[%q],"allow_mutations":true}`, cancel))
+	if len(asked) == 0 || len(m.shop.seen()) != 0 || !strings.Contains(out, "refused_by_guard") {
+		t.Errorf("a refused deletion: asked %q, sent %q\n%s", asked, m.shop.seen(), out)
+	}
+
+	for _, tool := range []struct {
+		tool actool.CoreTool
+		in   string
+	}{
+		{ts.verifySQLiTool(), `"param":"q"`},
+		{ts.verifyTimingTool(), `"param":"q","payload":"{delay}","delay_s":1`},
+		{ts.batchProbeTool(), `"param":"q","probes":[{"value":"1"},{"value":"2"}]`},
+	} {
+		out = call(tool.tool, fmt.Sprintf(`{"request":{"url":%q},%s}`, m.shop.URL+"/search?q=5", tool.in))
+		if n := len(m.shop.seen()); n == 0 || n != len(asked) {
+			t.Errorf("%s asked %d times and sent %d requests\n%s", tool.tool.Name(), len(asked), n, out)
+		}
+	}
+	out = call(ts.probeBodyContractTool(), fmt.Sprintf(`{"request":{"url":%q,"method":"POST","headers":[{"name":"Content-Type","value":"application/json"}],"body":"{\"q\":\"5\"}"},"candidates":["role"],"allow_mutations":true}`, m.shop.URL+"/search"))
+	if n := len(m.shop.seen()); n == 0 || n != len(asked) {
+		t.Errorf("probe_body_contract asked %d times and sent %d requests\n%s", len(asked), n, out)
+	}
+	out = call(ts.probeBodyContractTool(), fmt.Sprintf(`{"request":{"url":%q,"method":"DELETE","body":"{\"q\":\"5\"}"},"allow_mutations":true}`, m.shop.URL+"/search"))
+	if n := len(m.shop.seen()); n != 0 {
+		t.Errorf("probe_body_contract sent %d deletions\n%s", n, out)
+	}
+}
+
+// A refusal of the guard reaches the agent of AuthMatrix and the probe tools with its
+// reason, once for each, as it does with RawHTTP.
+func TestAuthMatrixAndTheProbesSayWhyTheGuardRefused(t *testing.T) {
+	m := newMatrixRun(t)
+	order := m.record("GET", "/api/orders/1001", "", session(aliceSession))
+	policy, err := sandbox.NewEgressPolicy("7", nil, []string{"127.0.0.1/32"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const why = "not sent: read the object with its owner's session first"
+	letThrough, asked := 0, 0
+	SetNetworkGuard(&NetworkGuard{Policy: func(context.Context) *sandbox.EgressPolicy { return policy }, Send: func(context.Context, string, string, http.Header, []byte, int) error {
+		if asked++; asked > letThrough {
+			return errors.New(why)
+		}
+		return nil
+	}})
+	t.Cleanup(func() { SetNetworkGuard(nil) })
+	inputs := map[string]string{
+		authMatrixTool:   fmt.Sprintf(`{"endpoints":[%q]}`, order),
+		verifySQLiTool:   fmt.Sprintf(`{"request":{"url":%q},"param":"q"}`, m.shop.URL+"/search?q=5"),
+		verifyTimingTool: fmt.Sprintf(`{"request":{"url":%q},"param":"q","payload":"{delay}","delay_s":1}`, m.shop.URL+"/search?q=5"),
+		batchProbeTool:   fmt.Sprintf(`{"request":{"url":%q},"param":"q","probes":[{"value":"1"},{"value":"2"}]}`, m.shop.URL+"/search?q=5"),
+		probeBodyContractTool: fmt.Sprintf(`{"request":{"url":%q,"method":"POST","headers":[{"name":"Content-Type","value":"application/json"}],"body":"{\"q\":\"5\"}"},"candidates":["role"],"allow_mutations":true}`,
+			m.shop.URL+"/search"),
+	}
+	for _, letThrough = range []int{0, 2} { // from the first request on, and in the middle of a call
+		for _, tool := range withWireTools(m.ctx, NewToolSet(nil, "worker"), nil) {
+			in, ok := inputs[tool.Name()]
+			if !ok {
+				continue
+			}
+			asked = 0
+			res, err := tool.Call(m.ctx, json.RawMessage(in), &actool.ToolContext{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := asked > letThrough
+			if n := strings.Count(res.Flatten(), why); refused != (n == 1) {
+				t.Errorf("%s, %d requests let through of %d: the reason is there %d times\n%s", tool.Name(), letThrough, asked, n, res.Flatten())
+			}
+		}
+	}
+}

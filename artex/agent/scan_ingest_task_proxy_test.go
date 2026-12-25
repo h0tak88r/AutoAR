@@ -90,3 +90,41 @@ func TestScanIngestTaskProxyNmapXML(t *testing.T) {
 		checkOneOpenHTTPHost(t, s, "203.0.113.10", "nmap: host 203.0.113.10 has 1 open ports: 80/tcp; 1 closed: 81/tcp")
 	})
 }
+
+// The task proxy resolves a host name target, so the scan reports the name and
+// no address: the open ports are recorded under the scanned name.
+func TestScanIngestTaskProxyHostName(t *testing.T) {
+	s := parseScan(t, "nmap-xml", `<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="artex-nmap" args="nmap -Pn -sT -p 22,443 app.example.com -oX scan.xml" version="task-proxy-connect">
+<host><status state="up" reason="syn-ack"></status>
+<hostnames><hostname name="ptr.example.net" type="PTR"></hostname><hostname name="App.example.com" type="user"></hostname></hostnames>
+<ports>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack"></state><service name="ssh" method="table"></service></port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack"></state><service name="https" method="table"></service></port>
+</ports></host>
+<host><status state="up" reason="syn-ack"></status>
+<hostnames><hostname name="ptr.example.net" type="PTR"></hostname></hostnames>
+<ports><port protocol="tcp" portid="80"><state state="open" reason="syn-ack"></state><service name="http" method="table"></service></port></ports></host>
+</nmaprun>
+`)
+	checkScanFacts(t, s)
+	if s.Ports != 2 || s.Skipped != 1 || !s.hosts["app.example.com"] || len(s.hosts) != 1 {
+		t.Fatalf("ports %d skipped %d hosts %v, want 2 ports of app.example.com and the unnamed host skipped", s.Ports, s.Skipped, s.hosts)
+	}
+	if len(s.Assets) != 2 {
+		t.Fatalf("assets %+v, want two services and no ip asset", s.Assets)
+	}
+	if a := s.Assets[0]; a.Type != "service" || a.Domain != "app.example.com" || a.IP != "" || a.Port != 22 || a.ServiceName != "ssh" {
+		t.Errorf("ssh asset %+v", a)
+	}
+	if a := s.Assets[1]; a.Type != "service" || a.URL != "https://app.example.com:443" || a.IP != "" {
+		t.Errorf("https asset %+v", a)
+	}
+	if len(s.Facts) != 1 || s.Facts[0].Summary != "nmap: host app.example.com has 2 open ports: 22/tcp, 443/tcp" {
+		t.Fatalf("facts %+v", s.Facts)
+	}
+	d := decodeScanDetail(t, s.Facts[0])
+	if _, ok := d["ip"]; ok || d["host"] != "app.example.com" {
+		t.Errorf("detail %+v, want the host and no ip", d)
+	}
+}

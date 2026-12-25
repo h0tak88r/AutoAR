@@ -1,6 +1,7 @@
 package db
 
 import (
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -124,4 +125,39 @@ func TestTaskContextScopeQueryBranches(t *testing.T) {
 	if err != nil || total != 6 || len(untested) != 6 {
 		t.Fatalf("untested total=%d rows=%d err=%v, want 6", total, len(untested), err)
 	}
+}
+
+func TestTaskContextNetworkAndICPScope(t *testing.T) {
+	_, d := openScratch(t, "context_network_icp")
+	task, err := d.CreateTask("scope", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO assets(type,ip) VALUES
+('ip','192.0.2.7'), ('ip','192.0.3.7'), ('ip','2001:db8::7'), ('ip','bad.invalid');
+INSERT INTO assets(type,domain,app_icp) VALUES ('root_domain','app.invalid',' A B 12 ')`); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want ...string) {
+		t.Helper()
+		hosts, err := d.Assets().HostsByTaskWithSources(task.ID)
+		if err != nil || !slices.Equal(hosts, want) {
+			t.Fatalf("hosts = %v, want %v, err=%v", hosts, want, err)
+		}
+		cov, err := d.Assets().TaskCoverageWithSources(task.ID)
+		if err != nil || cov.Denominator != len(want) || cov.Tested != 0 {
+			t.Fatalf("coverage = %+v, want %d untested, err=%v", cov, len(want), err)
+		}
+	}
+	check()
+	// Overlapping networks must not double-count the same asset.
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id,kind,net,source) VALUES
+($1,'cidr','192.0.2.0/24','manual'), ($1,'ip','192.0.2.7','manual'), ($1,'cidr','2001:db8::/64','manual')`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("192.0.2.7", "2001:db8::7")
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id,kind,value,source) VALUES ($1,'icp','ab12','manual')`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("192.0.2.7", "2001:db8::7", "app.invalid")
 }

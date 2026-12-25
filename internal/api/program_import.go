@@ -126,6 +126,8 @@ type importProgramInput struct {
 	Policy   string             `json:"policy"`
 	Scope    []importScopeInput `json:"scope"`
 	ScopeCSV string             `json:"scope_csv"`
+
+	whole bool // it says all there is: what is empty does not keep its stored value
 }
 
 // parseScopeCSV reads a platform scope export. Columns are matched by name:
@@ -372,10 +374,10 @@ func importOne(p importProgramInput, prev *importedProgram, now int64, actor str
 	}
 	bounty := p.Bounty == nil || *p.Bounty
 	if prev != nil {
-		if platformLabel == "" {
+		if platformLabel == "" && !p.whole {
 			platformLabel = prev.Platform
 		}
-		if url == "" {
+		if url == "" && !p.whole {
 			url = prev.URL
 		}
 		if p.Bounty == nil {
@@ -441,6 +443,10 @@ func importOne(p importProgramInput, prev *importedProgram, now int64, actor str
 			return res, rec, fmt.Errorf("save policy: %v", err)
 		}
 		res.Policy = true
+	} else if p.whole {
+		if err := db.DeleteProgramPolicy(importedPlatform, handle); err != nil {
+			return res, rec, fmt.Errorf("delete policy: %v", err)
+		}
 	}
 	if pol, ok, _ := db.GetProgramPolicy(importedPlatform, handle); ok && strings.TrimSpace(pol.Policy) != "" {
 		rec.HasPolicy = true

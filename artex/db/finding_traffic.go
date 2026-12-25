@@ -18,9 +18,10 @@ import (
 )
 
 var (
-	ErrEvidenceConflict = errors.New("traffic evidence has changed, please refresh and retry")
-	ErrFindingNotFound  = errors.New("finding does not exist")
-	ErrEvidenceNotFound = errors.New("traffic evidence does not exist")
+	ErrEvidenceConflict        = errors.New("traffic evidence has changed, please refresh and retry")
+	ErrFindingNotFound         = errors.New("finding does not exist")
+	ErrEvidenceNotFound        = errors.New("traffic evidence does not exist")
+	ErrTrafficExchangeNotFound = errors.New("traffic exchange no longer exists")
 )
 
 // This lock covers the evidence filesystem as well as its SQL references. All
@@ -72,6 +73,38 @@ func NormalizeTrafficRefs(refs []TrafficRef) ([]TrafficRef, error) {
 
 func ValidTrafficRole(role string) bool {
 	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
+}
+
+func explicitProofTrafficRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "proof", "verification":
+		return true
+	default:
+		return false
+	}
+}
+
+// proofSelectionTier classifies a binding role by effective proof selection:
+// explicit proofs (proof/verification = 2) supersede supporting fallback (1),
+// while baseline and unknown roles (0) never prove a finding.
+func proofSelectionTier(role string) int {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "proof", "verification":
+		return 2
+	case "supporting":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// proofBearingTrafficRole reports whether a binding role can prove a finding.
+// Baseline is the normal control exchange: it shows ordinary behaviour, so it
+// never proves the claimed vulnerability on its own. Supporting stays
+// proof-bearing because it is the default role for bindings recorded without
+// one. Unknown roles fail closed.
+func proofBearingTrafficRole(role string) bool {
+	return proofSelectionTier(role) > 0
 }
 
 // ResponseStatus returns the captured HTTP status. A zero column falls back to
@@ -295,19 +328,32 @@ func (s *TrafficEvidenceSnapshot) openHeads() (err error) {
 }
 
 func AddFindingTrafficTx(tx *sql.Tx, findingID int64, prepared []PreparedTrafficEvidence) error {
+	return addFindingTrafficTx(context.Background(), tx, findingID, prepared, nil)
+}
+
+// AddFindingTrafficTx appends traffic bindings inside tx, bumps
+// evidence_version when any new binding is inserted, and revalidates met goals
+// with d's decoy checker whenever a newly inserted explicit proof/verification
+// binding could displace previously eligible supporting proof.
+func (d *DB) AddFindingTrafficTx(ctx context.Context, tx *sql.Tx, findingID int64, prepared []PreparedTrafficEvidence) error {
+	return addFindingTrafficTx(ctx, tx, findingID, prepared, d.decoyTrafficChecker())
+}
+
+func addFindingTrafficTx(ctx context.Context, tx *sql.Tx, findingID int64, prepared []PreparedTrafficEvidence, decoyChecker DecoyTrafficChecker) error {
 	var position int
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(position)+1,0) FROM finding_traffic_bindings WHERE finding_id=$1`, findingID).Scan(&position); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position)+1,0) FROM finding_traffic_bindings WHERE finding_id=$1`, findingID).Scan(&position); err != nil {
 		return err
 	}
 	changed := false
+	addedExplicitProof := false
 	for _, item := range prepared {
 		if err := InsertEvidenceSnapshotTx(tx, item.Snapshot); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE traffic_evidence_snapshots SET unreferenced_at=NULL WHERE id=$1`, item.Snapshot.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE traffic_evidence_snapshots SET unreferenced_at=NULL WHERE id=$1`, item.Snapshot.ID); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,note,position)
+		res, err := tx.ExecContext(ctx, `INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,note,position)
 VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingID, item.Snapshot.ID, item.Ref.Role, item.Ref.Note, position)
 		if err != nil {
 			return err
@@ -318,13 +364,33 @@ VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingI
 		}
 		if n > 0 {
 			changed = true
+			if explicitProofTrafficRole(item.Ref.Role) {
+				addedExplicitProof = true
+			}
 			position++
 		}
 	}
-	if changed {
-		return bumpEvidenceVersionTx(tx, findingID)
+	if !changed {
+		return nil
 	}
-	return nil
+	if err := bumpEvidenceVersionTx(tx, findingID); err != nil {
+		return err
+	}
+	if !addedExplicitProof {
+		return nil
+	}
+	// Adding an explicit proof/verification binding excludes existing
+	// supporting bindings from effective proof selection. Revalidate any met
+	// goals proved by this finding in case the new explicit binding fails host
+	// or decoy checks and displaces the last eligible supporting proof.
+	var nodeID sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT node_id FROM findings WHERE id=$1`, findingID).Scan(&nodeID); err != nil {
+		return err
+	}
+	if !nodeID.Valid {
+		return nil
+	}
+	return reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64, decoyChecker)
 }
 
 func bumpEvidenceVersionTx(tx *sql.Tx, findingID int64) error {
@@ -376,6 +442,7 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 		if err := LockFindingEvidenceTx(tx, findingID, &version); err != nil {
 			return err
 		}
+		withdrawsProof := false
 		if order != nil {
 			current, err := FindingTrafficTx(tx, findingID)
 			if err != nil {
@@ -398,8 +465,24 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 				}
 			}
 		} else {
+			// Any removal of a proof-bearing binding or role edit that changes
+			// effective proof selection (for example, demoting a clean proof to
+			// supporting while an explicit decoy proof remains, or promoting a
+			// decoy supporting/baseline binding to explicit proof so clean
+			// supporting bindings no longer fall back) can withdraw the proof a
+			// met goal rests on.
+			var oldRole string
+			err := tx.QueryRow(`SELECT role FROM finding_traffic_bindings WHERE finding_id=$1 AND id=$2`, findingID, bindingID).Scan(&oldRole)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrEvidenceNotFound
+			}
+			if err != nil {
+				return err
+			}
+			withdrawsProof = (remove && proofBearingTrafficRole(oldRole)) ||
+				(role != nil && proofSelectionTier(oldRole) != proofSelectionTier(*role) &&
+					(proofBearingTrafficRole(oldRole) || explicitProofTrafficRole(*role)))
 			var res sql.Result
-			var err error
 			if remove {
 				res, err = tx.Exec(`DELETE FROM finding_traffic_bindings WHERE finding_id=$1 AND id=$2`, findingID, bindingID)
 			} else {
@@ -416,7 +499,26 @@ func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, versi
 				return ErrEvidenceNotFound
 			}
 		}
-		return bumpEvidenceVersionTx(tx, findingID)
+		if err := bumpEvidenceVersionTx(tx, findingID); err != nil {
+			return err
+		}
+		if order != nil || !withdrawsProof {
+			return nil
+		}
+		// Reopen goals this finding proved (directly or through a
+		// capability), unless an eligible proof still holds them, in the
+		// same transaction as the edit. The recheck includes this finding
+		// itself, so a second host-matching proof keeps the goal met.
+		// Note-only edits and role changes within the proof-bearing roles
+		// never reach here.
+		var nodeID sql.NullInt64
+		if err := tx.QueryRow(`SELECT node_id FROM findings WHERE id=$1`, findingID).Scan(&nodeID); err != nil {
+			return err
+		}
+		if !nodeID.Valid {
+			return nil
+		}
+		return reopenGoalsProvedByNodeTx(ctx, tx, nodeID.Int64, d.decoyTrafficChecker())
 	})
 }
 
@@ -464,10 +566,10 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 			return nil, err
 		}
 	}
-	// The severity comes from the model as free text. Store the canonical level
-	// ("High" -> "high"): the severity counters and the min_severity filter of
-	// the notification channels compare it exactly.
-	in.Severity = strings.ToLower(strings.TrimSpace(in.Severity))
+	// The severity comes from the model as free text. Store recognized values in
+	// canonical form (for example, "Moderate" -> "medium"); the counters and
+	// min_severity notification filter compare stored values exactly.
+	in.Severity = NormalizeSeverity(in.Severity)
 	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
 	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
 	out := &RecordedFinding{}
@@ -525,6 +627,38 @@ func (s *ExplorationStore) RecordFinding(ctx context.Context, in RecordFindingIn
 	return
 }
 
+// AppendFindingCounterevidenceForTask appends note to counterevidence on a
+// finding owned by taskID, skipping exact duplicate notes. A finding belonging
+// to another task or without an owning task is never modified.
+func (s *ExplorationStore) AppendFindingCounterevidenceForTask(ctx context.Context, taskID, findingID int64, note string) error {
+	note = strings.TrimSpace(note)
+	if s == nil || s.db == nil || taskID <= 0 || findingID <= 0 || note == "" {
+		return nil
+	}
+	return s.db.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
+		if err := LockFindingEvidenceTx(tx, findingID, nil); err != nil {
+			return err
+		}
+		var owner sql.NullInt64
+		var current string
+		if err := tx.QueryRowContext(ctx, `SELECT task_id, COALESCE(counterevidence,'') FROM findings WHERE id=$1`, findingID).Scan(&owner, &current); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrFindingNotFound
+			}
+			return err
+		}
+		if !owner.Valid || owner.Int64 != taskID {
+			return errors.New("the finding belongs to another task")
+		}
+		if strings.Contains(current, note) {
+			return nil
+		}
+		updated := strings.TrimSpace(current + "\n" + note)
+		_, err := tx.ExecContext(ctx, `UPDATE findings SET counterevidence=$1 WHERE id=$2`, updated, findingID)
+		return err
+	})
+}
+
 func (d *DB) FindingIDByNodeID(nodeID int64) (id int64, err error) {
 	err = d.QueryRow(`SELECT id FROM findings WHERE node_id=$1`, nodeID).Scan(&id)
 	return
@@ -569,14 +703,86 @@ func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
 type FindingProofCheck struct {
 	Proven            bool
 	FindingID         int64
+	EvidenceVersion   int64
 	MatchedTrafficIDs []string
-	Reason            string
+	// ProofTrafficIDs are the matched exchanges that carry the claim: those bound
+	// as proof or verification, or every matched one when none is.
+	ProofTrafficIDs []string
+	Reason          string
+}
+
+// FindingProofFence pins a goal write to the evidence version that passed
+// verification. Binding roles are mutable (an editor can correct a proof
+// binding to baseline), and every evidence edit bumps evidence_version, so
+// a goal write that only proceeds while the version is unchanged cannot
+// mark a goal met on evidence that stopped qualifying after the check.
+type FindingProofFence struct {
+	FindingID       int64
+	EvidenceVersion int64
+}
+
+// LinkAndMarkGoalMet records the proves edge and marks the goal met in one
+// transaction, under the same evidence advisory lock that evidence edits
+// and triage status changes hold while they reopen goals. That serializes
+// the two directions: a reopen either commits before this write starts (and
+// this write then marks the goal met on current evidence) or waits for it
+// (and its alternative-proof check then sees this proves edge), never
+// evaluating against a snapshot that misses an in-flight proof. When fence
+// is set, the finding row is locked first (the same
+// row evidence edits and triage status changes lock) and the write only
+// proceeds if the evidence version still matches the verified one and the
+// finding has not been triaged invalid in the meantime. It reports false,
+// writing nothing, when the fence no longer holds; the caller should
+// refuse and let the agent re-verify against current evidence.
+func (s *ExplorationStore) LinkAndMarkGoalMet(ctx context.Context, evidenceID, goalID int64, fence *FindingProofFence) (bool, error) {
+	marked := false
+	err := func() error {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
+			return err
+		}
+		if fence != nil {
+			var version int64
+			var status string
+			err := tx.QueryRowContext(ctx, `SELECT evidence_version, COALESCE(status,'') FROM findings WHERE id=$1 FOR UPDATE`, fence.FindingID).Scan(&version, &status)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if version != fence.EvidenceVersion || FindingStatusInvalidatesGoal(status) {
+				return nil
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id) VALUES ($1,$2,$3,$4)
+ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, s.expID, evidenceID, RelProves, goalID); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET state='met', blocked_reason=NULL, content_version=content_version+1 WHERE id=$1 AND exploration_id=$2 AND kind=$3`, goalID, s.expID, KindGoal)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		marked = true
+		return tx.Commit()
+	}()
+	return marked, err
 }
 
 // VerifyFindingProofForNode recomputes from current finding_traffic_bindings
 // whether the finding for nodeID has at least one real bound traffic_ref whose
-// host matches the finding's linked assets. A finding without linked assets (or
-// whose assets carry no host) is never proven.
+// host matches the finding's linked assets. Only proof-bearing roles count:
+// a baseline (normal control) binding never proves a finding on its own, and
+// it is never reported among the matched proof traffic. A finding without
+// linked assets (or whose assets carry no host) is never proven.
 // Each bound traffic_ref's source_traffic_id must also exist in the live
 // capture store according to exchangeExists. A nil exchangeExists or any
 // lookup error fails closed by returning an error.
@@ -589,10 +795,16 @@ func (s *ExplorationStore) VerifyFindingProofForNode(
 		return nil, errors.New("exploration store is unavailable")
 	}
 	var (
-		findingID int64
-		assetRaw  []byte
+		findingID       int64
+		evidenceVersion int64
+		assetRaw        []byte
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT id, COALESCE(asset_ids,'[]'::jsonb) FROM findings WHERE node_id=$1`, nodeID).Scan(&findingID, &assetRaw)
+	// The version is read before the bindings: every evidence edit bumps it
+	// monotonically, so any edit landing after this read (including one
+	// correcting the qualifying binding to baseline) makes the returned
+	// version stale and the fenced goal write refuses instead of marking
+	// the goal met on superseded evidence.
+	err := s.db.QueryRowContext(ctx, `SELECT id, evidence_version, COALESCE(asset_ids,'[]'::jsonb) FROM findings WHERE node_id=$1`, nodeID).Scan(&findingID, &evidenceVersion, &assetRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &FindingProofCheck{
 			Proven: false,
@@ -606,7 +818,7 @@ func (s *ExplorationStore) VerifyFindingProofForNode(
 	_ = json.Unmarshal(assetRaw, &assetIDs)
 
 	rows, err := s.db.QueryContext(ctx, `
-SELECT COALESCE(s.source_traffic_id,''), COALESCE(s.url,'')
+SELECT COALESCE(s.source_traffic_id,''), COALESCE(s.url,''), COALESCE(b.role,'')
 FROM finding_traffic_bindings b
 JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
 WHERE b.finding_id = $1
@@ -618,11 +830,12 @@ ORDER BY b.position, b.id`, findingID)
 	type boundSnap struct {
 		trafficID string
 		rawURL    string
+		role      string
 	}
 	var snaps []boundSnap
 	for rows.Next() {
 		var bs boundSnap
-		if err := rows.Scan(&bs.trafficID, &bs.rawURL); err != nil {
+		if err := rows.Scan(&bs.trafficID, &bs.rawURL, &bs.role); err != nil {
 			return nil, err
 		}
 		snaps = append(snaps, bs)
@@ -632,9 +845,10 @@ ORDER BY b.position, b.id`, findingID)
 	}
 	if len(snaps) == 0 {
 		return &FindingProofCheck{
-			Proven:    false,
-			FindingID: findingID,
-			Reason:    "finding has no bound traffic_ref",
+			Proven:          false,
+			FindingID:       findingID,
+			EvidenceVersion: evidenceVersion,
+			Reason:          "finding has no bound traffic_ref",
 		}, nil
 	}
 	// Without a linked asset there is no target to match the bound traffic
@@ -642,9 +856,10 @@ ORDER BY b.position, b.id`, findingID)
 	// stays recorded and visible but cannot close a goal.
 	if len(assetIDs) == 0 {
 		return &FindingProofCheck{
-			Proven:    false,
-			FindingID: findingID,
-			Reason:    "finding has no linked asset (asset_ids is empty), so its bound traffic cannot be matched to a target",
+			Proven:          false,
+			FindingID:       findingID,
+			EvidenceVersion: evidenceVersion,
+			Reason:          "finding has no linked asset (asset_ids is empty), so its bound traffic cannot be matched to a target",
 		}, nil
 	}
 
@@ -679,9 +894,10 @@ ORDER BY b.position, b.id`, findingID)
 	}
 	if len(assetHosts) == 0 && len(assetRootDomains) == 0 {
 		return &FindingProofCheck{
-			Proven:    false,
-			FindingID: findingID,
-			Reason:    "finding's linked assets have no host to match its bound traffic against",
+			Proven:          false,
+			FindingID:       findingID,
+			EvidenceVersion: evidenceVersion,
+			Reason:          "finding's linked assets have no host to match its bound traffic against",
 		}, nil
 	}
 
@@ -697,10 +913,31 @@ ORDER BY b.position, b.id`, findingID)
 		return false
 	}
 
+	// Track whether explicit proof ("proof" or "verification") is bound before
+	// capture and host filtering. Supporting traffic stands in only when no
+	// explicit proof is bound; a failing explicit proof must never be replaced
+	// by a supporting binding.
+	hasExplicitProof := false
+	for _, sn := range snaps {
+		if explicitProofTrafficRole(sn.role) {
+			hasExplicitProof = true
+			break
+		}
+	}
+
 	var matched []string
 	missingInCapture := false
 	hostMismatch := false
+	sawProofBearing := false
 	for _, sn := range snaps {
+		if hasExplicitProof {
+			if !explicitProofTrafficRole(sn.role) {
+				continue
+			}
+		} else if !proofBearingTrafficRole(sn.role) {
+			continue
+		}
+		sawProofBearing = true
 		tid := strings.TrimSpace(sn.trafficID)
 		if tid == "" {
 			missingInCapture = true
@@ -734,19 +971,24 @@ ORDER BY b.position, b.id`, findingID)
 		return &FindingProofCheck{
 			Proven:            true,
 			FindingID:         findingID,
+			EvidenceVersion:   evidenceVersion,
 			MatchedTrafficIDs: matched,
+			ProofTrafficIDs:   matched,
 		}, nil
 	}
 	reason := "finding has no verified bound traffic_ref"
-	if hostMismatch && !missingInCapture {
+	if !sawProofBearing {
+		reason = "finding has only baseline or non-proof traffic bound (baseline is the normal control exchange); bind proof, verification or supporting traffic to prove it"
+	} else if hostMismatch && !missingInCapture {
 		reason = "bound traffic host does not match any asset of the finding"
 	} else if missingInCapture {
 		reason = "bound traffic_ref does not exist in this task's capture"
 	}
 	return &FindingProofCheck{
-		Proven:    false,
-		FindingID: findingID,
-		Reason:    reason,
+		Proven:          false,
+		FindingID:       findingID,
+		EvidenceVersion: evidenceVersion,
+		Reason:          reason,
 	}, nil
 }
 

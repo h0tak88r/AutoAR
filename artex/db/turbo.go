@@ -161,54 +161,14 @@ func taskTurboEnabled(q scopeQuerier, taskID int64) bool {
 	return turbo
 }
 
-// loadTaskBlockRules returns all enabled global asset_intercept_rules and
+// loadTaskBlockRules returns the global asset_intercept_rules and the
 // task-level block rules for taskID using q (either a transaction or *DB).
 func loadTaskBlockRules(q scopeQuerier, taskID int64) ([]AssetInterceptRule, error) {
 	if q == nil {
 		return nil, errors.New("no database connection")
 	}
-	var out []AssetInterceptRule
-	rows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM asset_intercept_rules WHERE enabled = TRUE ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var r AssetInterceptRule
-		if err := rows.Scan(&r.ID, &r.Enabled, &r.Kind, &r.Pattern, &r.Note); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if taskID > 0 {
-		trows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM task_intercept_rules WHERE task_id=$1 AND action='block' AND enabled = TRUE ORDER BY id`, taskID)
-		if err != nil {
-			return nil, err
-		}
-		for trows.Next() {
-			var r AssetInterceptRule
-			if err := trows.Scan(&r.ID, &r.Enabled, &r.Kind, &r.Pattern, &r.Note); err != nil {
-				trows.Close()
-				return nil, err
-			}
-			out = append(out, r)
-		}
-		if err := trows.Err(); err != nil {
-			trows.Close()
-			return nil, err
-		}
-		if err := trows.Close(); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	block, _, err := huntRules(q, taskID)
+	return block, err
 }
 
 // taskScopeAllowedForTurbo reports whether Turbo mode may auto-approve a

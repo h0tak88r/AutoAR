@@ -48,11 +48,12 @@ func TestComposeOverlayConfigHasInternalNetworkAndHardening(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker CLI not available; static overlay assertions passed")
 	}
-	cmd := exec.Command("docker", "compose", "-f", baseFile, "-f", overlayFile, "config", "--format", "json")
+	cmd := exec.Command("docker", "compose", "--env-file", os.DevNull, "-f", baseFile, "-f", overlayFile, "config", "--format", "json")
 	cmd.Env = append(os.Environ(), "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken")
-	out, err := cmd.CombinedOutput()
+	// Compose can emit warnings on stderr and sensitive values in the rendered JSON.
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("docker compose config failed: %v\n%s", err, out)
+		t.Fatalf("docker compose config failed: %v", err)
 	}
 	var cfg struct {
 		Networks map[string]struct {
@@ -71,7 +72,7 @@ func TestComposeOverlayConfigHasInternalNetworkAndHardening(t *testing.T) {
 		} `json:"services"`
 	}
 	if err := json.Unmarshal(out, &cfg); err != nil {
-		t.Fatalf("parse compose json: %v\n%s", err, out)
+		t.Fatalf("parse compose json: %v", err)
 	}
 	net, ok := cfg.Networks["ghidra-internal"]
 	if !ok || !net.Internal {

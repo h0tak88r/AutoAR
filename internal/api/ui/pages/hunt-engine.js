@@ -1,7 +1,7 @@
 // The hunt engine inside the dashboard. AutoAR serves the engine's own pages
 // under /hunt; this page shows them in a frame at /hunts/<the engine's path>,
-// owns the Hunt group in the sidebar, and keeps address, title and menu in step
-// with the frame.
+// owns the Hunt group in the sidebar and the tabs above the frame, and keeps
+// address, title, menu and tabs in step with the frame.
 //
 // History: the browser counts a frame's own navigations as steps of the tab. So
 // for those this page only replaces its address. For a menu click it is the
@@ -15,6 +15,22 @@
   const LOAD_TIMEOUT_MS = 30000;
   const NAVIGATE_TIMEOUT_MS = 4000;
   const UNFOLD_MS = 300; // a group of the menu is open by then (styles.css)
+  // Every page of the engine and its place in AutoAR. An area is an entry of the Hunt menu, which opens its first page, or
+  // belongs to a page of AutoAR's own (view), which links to it. Its pages are tabs above the frame. They have the engine's
+  // names; one that AutoAR has a page of the same name for says that it is the hunts'.
+  const AREAS = [
+    { name: 'Hunts', pages: [['/function/tasks/', 'Hunts']] },
+    { name: 'Approvals', pages: [['/system/intercept/', 'Approval Records'], ['/system/intercept/rules/', 'Interception Rules'], ['/system/intercept/assets/', 'Asset Interception']] },
+    { name: 'Evidence', pages: [['/function/traffic/', 'Traffic'], ['/function/browser/', 'Browser'], ['/function/commands/', 'Tool Execution'], ['/function/llm-records/', 'LLM Recording'], ['/function/workspace/', 'Workspace']] },
+    { name: 'Agents', pages: [['/system/agents/', 'Agent'], ['/system/skills/', 'Skill'], ['/system/tools/', 'Tools'], ['/system/mcp/', 'MCP', 'admin']] },
+    { name: 'Overview', view: 'overview', pages: [['/dashboard/', 'Hunt dashboard']] },
+    { name: 'AI Agent', view: 'ai-agent', pages: [['/chat/', 'Hunt chat']] },
+    { name: 'Findings', view: 'findings', pages: [['/function/findings/', 'Hunt findings']] },
+    // Asset Sync imports from another scanner, ScopeSentry: only its address opens it.
+    { name: 'Assets', view: 'assets', pages: [['/function/assets/', 'Hunt assets'], ['/function/sync/', 'Asset Sync', 'unlisted']] },
+    { name: 'Settings', view: 'settings', pages: [['/system/llm/', 'LLM', 'admin'], ['/system/notify/', 'Notifications', 'admin'], ['/system/chat-bridge/', 'Chat bot', 'admin'], ['/system/logs/', 'Logs', 'admin'], ['/system/settings/', 'System Settings', 'admin']] },
+  ];
+  const PAGES = AREAS.flatMap((area) => area.pages.map(([path, title, only]) => ({ path, title, only, area })));
   // In short what docs/HUNT_ENGINE.md says under "Turn it on".
   const SETUP = `<ol><li>Create a database for it.</li>
     <li>Set <code>AUTOAR_HUNT_URL</code>, <code>AUTOAR_HUNT_SECRET</code> and <code>AUTOAR_HUNT_DATABASE_URL</code> in <code>.env</code>.</li>
@@ -68,41 +84,71 @@
 
   const items = () => Array.from(document.querySelectorAll('#hunt-subnav [data-hunt-path]'));
   const isAdmin = () => window.state._me?.role === 'admin';
+  const listed = (page) => !page.only || (page.only === 'admin' && isAdmin());
 
-  // itemFor returns the entry with the longest path that path is in: the approvals
+  // pageOf returns the page with the longest path that path is in: the approvals
   // are at /system/intercept/, the rules below it.
-  function itemFor(path) {
-    return items().filter((el) => path.startsWith(el.dataset.huntPath))
-      .sort((a, b) => b.dataset.huntPath.length - a.dataset.huntPath.length)[0] || null;
+  function pageOf(path) {
+    const at = `${path.split(/[?#]/)[0].replace(/\/*$/, '')}/`;
+    return PAGES.filter((page) => at.startsWith(page.path)).sort((a, b) => b.path.length - a.path.length)[0] || null;
   }
 
-  // unfold opens a group of the menu for the page in it. Only what a person opens
-  // or closes is remembered (shell-wiring.js).
-  function unfold(head) {
+  // unfold opens the Hunt group for the page in it. Only what a person opens or closes
+  // is remembered (shell-wiring.js).
+  function unfold() {
+    const head = $('nav-group-hunt');
     if (!head) return;
     head.classList.add('expanded');
     head.setAttribute('aria-expanded', 'true');
   }
 
-  // pages are the entries this person may open, for AutoAR's search.
+  // pages are the ones this person may open, for AutoAR's search and Settings.
   function pages() {
-    return items().filter((el) => isAdmin() || el.dataset.huntAdmin === undefined)
-      .map((el) => ({ url: BASE + el.dataset.huntPath, title: el.dataset.label, group: el.parentElement.getAttribute('aria-label') }));
+    return PAGES.filter(listed).map((page) => ({ url: BASE + page.path, title: page.title, group: page.area.name }));
   }
 
-  function highlight(path) {
-    const on = path ? itemFor(`${path.split(/[?#]/)[0].replace(/\/*$/, '')}/`) : null;
-    if (on && !on.classList.contains('active')) {
-      unfold(on.parentElement.previousElementSibling);
-      setTimeout(() => on.scrollIntoView({ block: 'nearest' }), UNFOLD_MS);
+  // The entry of the menu that is lit for the frame.
+  let lit = null;
+
+  function highlight(page) {
+    const area = page?.area;
+    const on = !area ? null : area.view ? $(`nav-${area.view}`) : items().find((el) => el.dataset.huntPath === area.pages[0][0]);
+    if (on !== lit) {
+      lit?.classList.remove('active');
+      lit?.removeAttribute('aria-current');
+      lit = on;
+      if (on) {
+        if (!area.view) unfold();
+        setTimeout(() => on.scrollIntoView({ block: 'nearest' }), UNFOLD_MS);
+      }
     }
-    items().forEach((el) => {
-      el.classList.toggle('active', el === on);
-      if (el === on) el.setAttribute('aria-current', 'page');
-      else el.removeAttribute('aria-current');
-    });
-    $('nav-group-hunt')?.classList.toggle('has-active-child', !!path);
-    return on;
+    lit?.classList.add('active');
+    lit?.setAttribute('aria-current', 'page');
+    $('nav-group-hunt')?.classList.toggle('has-active-child', !!area && !area.view);
+  }
+
+  // fill writes the links of a box when they have changed, and leaves the focus on the same one.
+  const filled = new WeakMap();
+  function fill(el, html) {
+    if (filled.get(el) === html) return;
+    filled.set(el, html);
+    const at = el.contains(document.activeElement) && document.activeElement.getAttribute('href');
+    el.innerHTML = html;
+    if (at) [...el.querySelectorAll('a')].find((a) => a.getAttribute('href') === at)?.focus();
+  }
+
+  // paintTabs draws the pages of the area above the frame, and the way back to the page
+  // of AutoAR it belongs to.
+  function paintTabs(page) {
+    const el = $('hunt-tabs');
+    if (!el) return;
+    const { view, name } = page?.area || {};
+    const tabs = PAGES.filter((p) => p.area === page?.area && (p === page || listed(p)));
+    const tab = (href, text, attrs) => `<a class="eg-vtab${attrs.includes('aria-current') ? ' on' : ''}" href="${href}" ${attrs}>${text}</a>`;
+    const html = (view ? tab(window.pathForView(view), `<span aria-hidden="true">‹</span> ${name}`, `data-hunt-back="${view}"`) : '')
+      + tabs.map((p) => tab(BASE + p.path, p.title, `data-hunt-link${p === page ? ' aria-current="page"' : ''}`)).join('');
+    el.hidden = !view && tabs.length < 2;
+    fill(el, html);
   }
 
   function setBadge(id, n) {
@@ -114,10 +160,16 @@
   }
 
   function applyMenu(enabled, s) {
-    const admin = isAdmin();
-    document.querySelectorAll('#hunt-subnav [data-hunt-admin]').forEach((el) => { el.style.display = admin ? '' : 'none'; });
-    const pending = enabled ? Number(s?.pending_approvals) || 0 : 0;
-    ['hunt-approvals-badge', 'hunt-guardrails-badge', 'hunt-head-badge'].forEach((id) => setBadge(id, pending));
+    const count = (n) => (enabled && Number(n)) || 0;
+    const pending = count(s?.pending_approvals);
+    ['hunt-approvals-badge', 'hunt-head-badge'].forEach((id) => setBadge(id, pending));
+    const card = $('stat-card-hunts'); // on the Overview
+    if (card) {
+      card.style.display = enabled ? '' : 'none';
+      $('stat-hunts').textContent = s?.reachable ? count(s.running) : '—';
+      fill($('stat-hunts-footer'), s?.reachable
+        ? `Paused: ${count(s.paused)}${pending ? ` · <a class="fx-by" href="${BASE}/system/intercept/" data-hunt-link>${pending} waiting for approval</a>` : ''} · <a class="fx-by" href="${BASE}/dashboard/" data-hunt-link>Hunt dashboard</a>` : 'Not running');
+    }
     const models = $('hunt-models');
     if (models) {
       models.textContent = (enabled && s?.models) || '';
@@ -134,6 +186,15 @@
       el.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
       });
+    });
+    // The tabs, and the links to a page of the engine on AutoAR's own pages.
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest?.('a[data-hunt-link], a[data-hunt-back]');
+      if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // else the browser opens it somewhere else
+      e.preventDefault();
+      if (a.dataset.huntBack === 'settings') window.state._settingsTab = 'hunts';
+      if (a.dataset.huntBack) window.navigateTo(a.dataset.huntBack);
+      else open(a.getAttribute('href').slice(BASE.length));
     });
     window.addEventListener('message', onMessage);
   }
@@ -207,7 +268,7 @@
 
   // load opens path in the frame with a full page load, without a history entry.
   function load(path) {
-    const host = $('view-hunt-engine');
+    const host = $('hunt-body');
     if (!host) return;
     clearTimeout(loadTimer);
     clearTimeout(navTimer);
@@ -278,10 +339,12 @@
   }
 
   function paint(path) {
-    const item = highlight(path);
-    // A page of the menu is called what the menu calls it: "Hunts", not "Tasks".
-    const own = item && samePath(path.split(/[?#]/)[0], item.dataset.huntPath);
-    const title = (!own && framePath && samePath(path, framePath) && frameTitle) || item?.dataset.label || 'Hunt';
+    const page = pageOf(path);
+    highlight(page);
+    paintTabs(page);
+    // A page is called what its tab calls it: "Hunts", not "Tasks".
+    const own = page && samePath(path.split(/[?#]/)[0], page.path);
+    const title = (!own && framePath && samePath(path, framePath) && frameTitle) || page?.title || 'Hunt';
     const bar = $('topbar-title');
     if (bar) bar.textContent = title;
     document.title = `${title} - AutoAR`;
@@ -303,7 +366,7 @@
       history.replaceState({ view: 'hunt-engine' }, '', BASE + path);
     }
     paint(path);
-    unfold($('nav-group-hunt'));
+    if (!pageOf(path)?.area.view) unfold();
     if (!frame || !framePath) { start(); return; }
     hideState();
     if (samePath(path, framePath)) clearTimeout(navTimer);
@@ -340,7 +403,7 @@
   // leave runs when another view opens. The frame stays loaded behind it.
   function leave() {
     clearTimeout(navTimer);
-    highlight('');
+    highlight(null);
     if (baseTitle) document.title = baseTitle;
   }
 

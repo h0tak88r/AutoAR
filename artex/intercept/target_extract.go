@@ -22,6 +22,7 @@ var noTargetTools = strSet(
 	"dnslog",
 	"signup_mail",     // AutoAR checks the host
 	"browser_session", // so does the engine, and nothing connects to it
+	"autoar_records",  // a host is only looked up in AutoAR
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"path_access",    // filesystem grant request; the path is not a network target
@@ -38,6 +39,7 @@ var noTargetTools = strSet(
 	"save_task_credential", "list_task_credentials", "ingest_bbot", "ingest_scan_output", "ingest_android_surface", "ingest_source_surface", "record_coverage",
 	// taxonomy lookup: the input is an id or a keyword, never a connection
 	"knowledge_lookup",
+	"cve_lookup",
 	// cross-task orchestration, findings and retests (server)
 	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
@@ -120,6 +122,8 @@ func extractDeclared(toolName string, input []byte) targetList {
 		if decoded := decodeDeclaredHex(f.Hex); decoded != "" {
 			out.scanCommand(decoded)
 		}
+	case "AuthMatrix", "verify_sqli", "verify_timing", "batch_probe", "probe_body_contract":
+		out.addProbed(input)
 	default:
 		out.scanStrings(input)
 	}

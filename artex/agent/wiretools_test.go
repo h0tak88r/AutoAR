@@ -278,7 +278,7 @@ func TestRawHTTPToolIncompleteReadReturnsErrorAndStoresIncomplete(t *testing.T) 
 			return
 		}
 		defer conn.Close()
-		_, _ = io.ReadAll(conn)
+		readSent(conn)
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort")
 	}()
 	rec := &fakeWireRecorder{}
@@ -315,7 +315,7 @@ func TestRaceHTTPToolTruncatedAttemptIsErrorAndReported(t *testing.T) {
 			}
 			go func(c net.Conn) {
 				defer c.Close()
-				_, _ = io.ReadAll(c)
+				readSent(c)
 				_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab")
 			}(conn)
 		}
@@ -507,5 +507,21 @@ func TestWireRuntimeRevokesRecorderMidRun(t *testing.T) {
 	res, err = tool.Call(ctx, in, &actool.ToolContext{})
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "requires task traffic recording") {
 		t.Fatalf("disabled runtime did not revoke wire tools: err=%v res=%s", err, res.Flatten())
+	}
+}
+
+// readSent returns what the client sent, taking 150 ms of silence as the end: the
+// client keeps its write side open, so there is no EOF to wait for.
+func readSent(conn net.Conn) []byte {
+	var data []byte
+	buf := make([]byte, 32<<10)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		n, err := conn.Read(buf)
+		data = append(data, buf[:n]...)
+		if err != nil {
+			return data
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
 	}
 }

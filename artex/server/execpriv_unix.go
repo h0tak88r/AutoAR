@@ -304,7 +304,8 @@ func prepareExecScript(p ExecPrivilege, path string) error {
 // group read/write, umask 002): tasks/<id>/main, tasks/<id>/i<N> and sessions/<id>.
 // Their parents (tasks/, sessions/ and tasks/<id>) are root:root 0755, so the
 // executor cannot create, rename or remove a run directory, and no run directory is
-// an ancestor of another. Inside a run directory new subdirectories inherit the
+// an ancestor of another (with task containers, makeRunDir gives tasks/<id>
+// sandboxTaskDirMode instead). Inside a run directory new subdirectories inherit the
 // group. The entries a task directory held before this layout are shared with the
 // group too (shareTaskDir). Command-output spills leave the run directories for
 // <data>/spill, which the
@@ -456,12 +457,20 @@ func setDirOwner(dir string, gid int, mode os.FileMode) error {
 	return chmodForGroup(f, gid, mode)
 }
 
+// sandboxTaskDirMode is the mode of tasks/<id> when commands run in the containers
+// of the task, which mount it as /workspace and run as the executor: they can add
+// entries (an MCP server keeps its cache there), and the sticky bit keeps them from
+// renaming or removing the run directories, which root owns.
+const sandboxTaskDirMode = runDirMode | os.ModeSticky
+
 // makeRunDir creates the run directory leaf below base. Every directory between
 // base and the leaf is root:root 0755, and the leaf alone is shared with the
 // executor group. A parent is set before the next level is touched: once it is
-// root-only, the executor cannot swap what is below it.
+// root-only, the executor cannot swap what is below it. In sandbox mode the task
+// directory has sandboxTaskDirMode: artex-runner gives it to the worker only when
+// it starts a container, so a root-only one here would lock /workspace again.
 func makeRunDir(base, leaf string, gid int) error {
-	return makeLeafDir(base, leaf, gid, runDirMode)
+	return makeLeafDir(base, leaf, gid, runDirMode, agent.SandboxRequired())
 }
 
 // spillDirMode is the mode of a command-output spill directory: the executor group
@@ -472,7 +481,7 @@ const spillDirMode = 0o750
 // or <base>/spill/sessions/<id>): root-owned with the executor as its group, below
 // root:root 0755 parents.
 func makeSpillDir(base, dir string, gid int) error {
-	return makeLeafDir(base, dir, gid, spillDirMode)
+	return makeLeafDir(base, dir, gid, spillDirMode, false)
 }
 
 // shareSpillFiles lets the executor group read the spill files in dir. Norma writes
@@ -521,9 +530,10 @@ func shareRestoredSpillDir(p ExecPrivilege, dir string) error {
 }
 
 // makeLeafDir creates the directory leaf below base with mode and the group gid.
-// Every directory between base and the leaf is root:root 0755. A parent is set
-// before the next level is touched.
-func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode) error {
+// Every directory between base and the leaf is root:root 0755, except tasks/<id>
+// when sharedTask is set (sandboxTaskDirMode). A parent is set before the next
+// level is touched.
+func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode, sharedTask bool) error {
 	rel, err := filepath.Rel(base, leaf)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return fmt.Errorf("%s is not below %s", leaf, base)
@@ -535,6 +545,8 @@ func makeLeafDir(base, leaf string, gid int, leafMode os.FileMode) error {
 		group, mode := 0, os.FileMode(0o755)
 		if i == len(parts)-1 {
 			group, mode = gid, leafMode
+		} else if sharedTask && i == 1 && parts[0] == "tasks" {
+			group, mode = gid, sandboxTaskDirMode
 		}
 		if err := os.Mkdir(dir, mode.Perm()); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err

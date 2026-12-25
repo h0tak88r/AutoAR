@@ -16,7 +16,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/unicode"
@@ -72,9 +71,8 @@ func startNaiveWAFServer(t *testing.T, keyword string) *wafTestServer {
 
 func (s *wafTestServer) handle(conn net.Conn) {
 	defer conn.Close()
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	data, err := io.ReadAll(conn)
-	if err != nil || len(data) == 0 {
+	data := readSent(conn)
+	if len(data) == 0 {
 		return
 	}
 	headEnd := bytes.Index(data, []byte("\r\n\r\n"))

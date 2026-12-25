@@ -45,7 +45,7 @@ func TestReactivateScan(t *testing.T) {
 	if err := s.ReactivateScan("no-such-scan"); !errors.Is(err, ErrScanNotResumable) {
 		t.Errorf("reactivating a missing scan: err = %v, want ErrScanNotResumable", err)
 	}
-	for _, st := range []string{"timed_out", "cancelled", "stopped", "FAILED", "paused"} {
+	for _, st := range []string{"timed_out", "cancelled", "stopped", "FAILED", "paused", "queued"} {
 		id := "resume-" + st
 		if err := s.CreateScan(&ScanRecord{ScanID: id, ScanType: "domain_run", Target: "x.com", Status: st, StartedAt: now, LastUpdate: now}); err != nil {
 			t.Fatalf("CreateScan(%s): %v", st, err)

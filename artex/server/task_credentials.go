@@ -82,6 +82,7 @@ func (s *Server) addTaskCredential(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	s.resetTaskFrontierGate(strconv.FormatInt(id, 10))
 	if task, ok := s.m.Task(r.PathValue("id")); ok {
 		task.Notify()
 	}
@@ -102,6 +103,7 @@ func (s *Server) deleteTaskCredential(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
+	s.resetTaskFrontierGate(strconv.FormatInt(id, 10))
 	if task, ok := s.m.Task(r.PathValue("id")); ok {
 		task.Notify()
 	}

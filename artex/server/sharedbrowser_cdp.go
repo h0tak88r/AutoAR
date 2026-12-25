@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -62,10 +63,7 @@ func (t *pipeCDPTransport) ReadMessage() ([]byte, error) {
 }
 
 func (t *pipeCDPTransport) WriteMessage(b []byte) error {
-	buf := make([]byte, len(b)+1)
-	copy(buf, b)
-	buf[len(b)] = 0
-	_, err := t.w.Write(buf)
+	_, err := t.w.Write(slices.Concat(b, []byte{0}))
 	return err
 }
 

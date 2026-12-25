@@ -314,12 +314,6 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			ip = scanHost(a.Addr)
 		}
 	}
-	if ip == "" {
-		s.Skipped++
-		return
-	}
-	s.hosts[ip] = true
-	detail := map[string]any{"ip": ip, "hostnames": h.Names, "os": h.OS}
 	var bound []string
 	for _, n := range h.Names {
 		// Only the name the operator scanned is bound to the IP; a PTR name is
@@ -328,6 +322,21 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 			bound = append(bound, hn)
 		}
 	}
+	// A scan through the task proxy names the target but not its address: the
+	// proxy resolves it. Its ports are kept under the scanned name.
+	host, domain := ip, ""
+	detail := map[string]any{"hostnames": h.Names, "os": h.OS}
+	switch {
+	case ip != "":
+		detail["ip"] = ip
+	case len(bound) > 0:
+		host, domain = bound[0], bound[0]
+		detail["host"] = host
+	default:
+		s.Skipped++
+		return
+	}
+	s.hosts[host] = true
 	var open []db.PortService
 	var list []string
 	var ports []map[string]any
@@ -401,14 +410,14 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 		open = append(open, db.PortService{Port: port, Service: name})
 		ports = append(ports, map[string]any{"port": pp, "service": p.Svc.Name, "product": p.Svc.Product,
 			"version": p.Svc.Version, "tunnel": p.Svc.Tunnel, "cpe": p.Svc.CPE})
-		s.note("ports", ip+" "+pp+" "+name)
+		s.note("ports", host+" "+pp+" "+name)
 		if scheme := nmapWebScheme(name, p.Svc.Tunnel); scheme != "" && p.Proto == "tcp" {
-			u := scheme + "://" + net.JoinHostPort(ip, strconv.Itoa(port))
+			u := scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 			s.urls[u] = true
 			s.note("urls", u)
 			s.Assets = append(s.Assets, assetInputItem{Type: "service", URL: u, IP: ip})
 		} else {
-			s.Assets = append(s.Assets, assetInputItem{Type: "service", IP: ip, Port: port, ServiceName: name})
+			s.Assets = append(s.Assets, assetInputItem{Type: "service", Domain: domain, IP: ip, Port: port, ServiceName: name})
 		}
 	}
 	for _, ep := range h.ExtraPorts {
@@ -465,20 +474,22 @@ func (s *scanIngest) addNmapHost(h nmapHost) {
 	var summary string
 	if inconclusive {
 		reasonSuffix := formatNmapReasons(reasons)
-		s.note("hosts", fmt.Sprintf("%s (scan inconclusive: 0 open ports, %d filtered%s)", ip, filteredCount, reasonSuffix))
-		summary = fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", ip, filteredCount, reasonSuffix)
+		s.note("hosts", fmt.Sprintf("%s (scan inconclusive: 0 open ports, %d filtered%s)", host, filteredCount, reasonSuffix))
+		summary = fmt.Sprintf("nmap: host %s scan inconclusive (0 open ports; %d filtered%s)", host, filteredCount, reasonSuffix)
 	} else {
-		s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
+		if ip != "" {
+			s.Assets = append(s.Assets, assetInputItem{Type: "ip", IP: ip, BoundDomains: bound, OpenPorts: open})
+		}
 		if closedCount > 0 {
-			s.note("hosts", fmt.Sprintf("%s (%d open ports, %d closed)", ip, len(list), closedCount))
+			s.note("hosts", fmt.Sprintf("%s (%d open ports, %d closed)", host, len(list), closedCount))
 		} else {
-			s.note("hosts", fmt.Sprintf("%s (%d open ports)", ip, len(list)))
+			s.note("hosts", fmt.Sprintf("%s (%d open ports)", host, len(list)))
 		}
 		shown := list
 		if len(shown) > 50 {
 			shown = shown[:50]
 		}
-		summary = fmt.Sprintf("nmap: host %s has %d open ports", ip, len(list))
+		summary = fmt.Sprintf("nmap: host %s has %d open ports", host, len(list))
 		if len(shown) > 0 {
 			summary += ": " + strings.Join(shown, ", ")
 		}

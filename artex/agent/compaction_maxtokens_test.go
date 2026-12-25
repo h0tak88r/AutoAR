@@ -18,12 +18,16 @@ func TestCompactorCompressMaxTokensFollowsLargerProfileCap(t *testing.T) {
 	cases := []struct {
 		name    string
 		profile func() int
+		window  int
 		want    float64
 	}{
-		{"no resolver", nil, 1500},
-		{"profile sets no cap", func() int { return 0 }, 1500},
-		{"smaller profile cap", func() int { return 1000 }, 1500},
-		{"larger profile cap", func() int { return 8000 }, 8000},
+		{"no resolver", nil, 0, 8192},
+		{"profile sets no cap", func() int { return 0 }, 200000, 8192},
+		{"profile sets no cap, small window", func() int { return 0 }, 16384, 4096},
+		{"profile sets no cap, tiny window", func() int { return 0 }, 4096, 1500},
+		{"tiny profile cap", func() int { return 1000 }, 200000, 1500},
+		{"smaller profile cap", func() int { return 4000 }, 200000, 4000},
+		{"larger profile cap", func() int { return 20000 }, 16384, 20000},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,6 +60,9 @@ func TestCompactorCompressMaxTokensFollowsLargerProfileCap(t *testing.T) {
 			c := NewCompactor(prov, "claude-sonnet-5-5")
 			if tc.profile != nil {
 				c.SetMaxTokens(tc.profile)
+			}
+			if tc.window > 0 {
+				c.SetWindow(func() int { return tc.window })
 			}
 			g, b, nodes := sampleCompactionInputs()
 			if _, err := c.compress(context.Background(), g, b, nodes); err != nil {

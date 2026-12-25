@@ -52,12 +52,12 @@ func nameSet(names string) map[string]bool {
 
 var curlOptions = commandOptionSet{
 	// Short options that take no value. Clusters are read left to right.
-	shortFlags: byteSet("0 1 2 3 4 6 # a B f g G i I j J k l L n N O p q s S v V Z"),
+	shortFlags: byteSet("0 1 2 3 4 6 # a B f g G i I j J k l L n N O p q R s S v V Z"),
 	// Short options whose value is not request body data.
 	shortArgs: byteSet("A b c C D e E H K m o P Q r t T u U w x X y Y z"),
 	shortData: byteSet("d F"),
 	longFlags: nameSet("silent show-error location insecure include head verbose fail fail-with-body " +
-		"globoff compressed http1.0 http1.1 http2 http2-prior-knowledge http3 http3-only " +
+		"globoff get compressed http1.0 http1.1 http2 http2-prior-knowledge http3 http3-only " +
 		"ipv4 ipv6 no-buffer remote-name remote-header-name remote-name-all create-dirs path-as-is " +
 		"disable progress-bar tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 ssl ssl-reqd no-keepalive keepalive " +
 		"no-progress-meter progress-meter raw tr-encoding no-alpn no-sessionid retry-connrefused " +

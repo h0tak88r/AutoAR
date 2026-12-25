@@ -814,6 +814,7 @@ func SetupAPI() *gin.Engine {
 		// from the operator's Notion database on demand.
 		apiGroup.GET("/programs/sa", apiListBBSAPrograms)
 		apiGroup.POST("/programs/sa/refresh", apiRefreshBBSAPrograms)
+		registerOwnProgramRoutes(apiGroup)
 		apiGroup.GET("/programs/decisions", apiListProgramDecisions)
 		apiGroup.POST("/programs/decisions", apiCreateProgramDecision)
 		apiGroup.GET("/programs/decisions/export", apiExportProgramDecisions)

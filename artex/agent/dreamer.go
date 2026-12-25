@@ -20,6 +20,26 @@ import (
 type Dreamer struct {
 	Enabled  bool
 	Provider llm.Provider
+	// MaxTokens overrides the completion budget for this reflection. Values
+	// below the 4096-token default keep that default.
+	MaxTokens int
+	// MaxAttempts optionally lowers the completion attempts for this call
+	// (default DreamerMaxAttempts). It is used when a caller has already spent a
+	// provider request on a compatibility rejection.
+	MaxAttempts int
+}
+
+const dreamerDefaultMaxTokens = 4096
+
+// DreamerMaxAttempts bounds the completions of one reflection pass: the first
+// answer and at most two repairs of an answer that failed validation.
+const DreamerMaxAttempts = 3
+
+func (d Dreamer) maxTokens() int {
+	if d.MaxTokens > dreamerDefaultMaxTokens {
+		return d.MaxTokens
+	}
+	return dreamerDefaultMaxTokens
 }
 
 // DreamerSource contains an exact excerpt, not a new model-generated summary.
@@ -95,9 +115,28 @@ Only relation items may include relation/from_fact_id/to_fact_id. Return candida
 directly; do not ask for approval to extract observations or identify connections.
 Candidates are not verified conclusions. Do not repeat the same proposal. Do not use markdown fences.`
 
-// Reflect performs at most one completion, requesting 4096 output tokens with a
-// two-minute context deadline. Disabled/inactive/empty inputs make no provider
-// call. Usage is returned even on failure so a future caller can account for rejected completions.
+// DreamerCompletionError identifies a provider error and the completion attempt
+// (1-based) that produced it, so callers can distinguish a rejection of the
+// first request from a later repair attempt without parsing validation errors.
+type DreamerCompletionError struct {
+	Attempt int
+	Err     error
+}
+
+func (e *DreamerCompletionError) Error() string { return e.Err.Error() }
+func (e *DreamerCompletionError) Unwrap() error { return e.Err }
+
+// Reflect performs one completion, requesting at least 4096 output tokens (a
+// caller may configure a larger MaxTokens). An answer that fails validation
+// below goes back in the same conversation with the exact validation error, for
+// at most DreamerMaxAttempts completions (or a caller-supplied lower
+// MaxAttempts) within one two-minute deadline; an oversized answer is not echoed
+// into a repair request. Validation stays the only judge of every answer, and
+// the last error is returned when none passes.
+// A provider error, an incomplete answer and a tool call are never repaired.
+// Disabled/inactive/empty inputs make no provider call. Usage is the sum of all
+// completions and is returned even on failure so a caller can account for
+// rejected ones.
 // Source validation checks identity and literal quotations, not semantic truth.
 func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*DreamerReview, llm.Usage, error) {
 	var usage llm.Usage
@@ -124,34 +163,72 @@ func (d Dreamer) Reflect(ctx context.Context, snapshot DreamerSnapshot) (*Dreame
 	env := newDataEnvelope()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	messages := []llm.Message{llm.UserText(env.intro() + "\n" + env.wrap("dreamer_sources", string(raw)))}
+	maxAttempts := DreamerMaxAttempts
+	if d.MaxAttempts > 0 && d.MaxAttempts < maxAttempts {
+		maxAttempts = d.MaxAttempts
+	}
+	for attempt := 1; ; attempt++ {
+		answer, used, err := d.complete(ctx, messages)
+		usage.Add(used)
+		if err != nil {
+			return nil, usage, &DreamerCompletionError{Attempt: attempt, Err: err}
+		}
+		proposals, err := parseDreamerReview(answer, index)
+		if ctx.Err() != nil {
+			return nil, usage, ctx.Err()
+		}
+		if err == nil {
+			return &DreamerReview{TaskID: snapshot.TaskID, Status: "candidate", Origin: "dreamer", Sources: sources, Proposals: proposals}, usage, nil
+		}
+		// An answer beyond the parser limit is not echoed back into the next
+		// request: doing so would multiply a large completion up to three times
+		// and may exceed the model context.
+		if len(answer) > 32*1024 || attempt == maxAttempts {
+			return nil, usage, err
+		}
+		messages = append(messages, dreamerRepair(answer, err)...)
+	}
+}
+
+// complete runs one completion and returns its text.
+func (d Dreamer) complete(ctx context.Context, messages []llm.Message) (string, llm.Usage, error) {
 	msg, stop, usage, err := d.Provider.Complete(ctx, llm.CompletionRequest{
 		System:    []string{dreamerSystem},
-		Messages:  []llm.Message{llm.UserText(env.intro() + "\n" + env.wrap("dreamer_sources", string(raw)))},
-		MaxTokens: 4096,
+		Messages:  messages,
+		MaxTokens: d.maxTokens(),
 	})
 	// Some providers can return a successful response after cancellation.
 	if ctx.Err() != nil {
-		return nil, usage, ctx.Err()
+		return "", usage, ctx.Err()
 	}
 	if err != nil {
-		return nil, usage, fmt.Errorf("dreamer: completion failed: %w", err)
+		return "", usage, fmt.Errorf("dreamer: completion failed: %w", err)
 	}
 	if stop != "end_turn" && stop != "stop" {
-		return nil, usage, errors.New("dreamer: incomplete or non-text completion")
+		return "", usage, errors.New("dreamer: incomplete or non-text completion")
 	}
 	for _, block := range msg.Content {
 		if block.Type == llm.BlockToolUse {
-			return nil, usage, errors.New("dreamer: tool calls are not allowed")
+			return "", usage, errors.New("dreamer: tool calls are not allowed")
 		}
 	}
-	proposals, err := parseDreamerReview(msg.Text(), index)
-	if err != nil {
-		return nil, usage, err
+	return msg.Text(), usage, nil
+}
+
+// dreamerRepair continues the conversation after a refused answer: the answer
+// itself, then the error that refused it. An empty message is not a valid turn
+// for every provider, so an empty answer gets a placeholder.
+func dreamerRepair(answer string, reason error) []llm.Message {
+	answer = strings.ToValidUTF8(answer, "")
+	if strings.TrimSpace(answer) == "" {
+		answer = "(empty answer)"
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, usage, err
+	return []llm.Message{
+		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(answer)}},
+		llm.UserText("Your answer was refused by the validator:\n" + reason.Error() +
+			"\nReturn the whole corrected JSON object and nothing else. Quotes must be copied exactly from the supplied records; leave out an item you cannot support with one."),
 	}
-	return &DreamerReview{TaskID: snapshot.TaskID, Status: "candidate", Origin: "dreamer", Sources: sources, Proposals: proposals}, usage, nil
 }
 
 func dreamerSources(snapshot DreamerSnapshot) ([]DreamerSource, map[dreamerSourceKey]string, error) {
@@ -203,47 +280,54 @@ func parseDreamerReview(text string, sources map[dreamerSourceKey]string) ([]Dre
 	dec := json.NewDecoder(strings.NewReader(text))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&body); err != nil {
-		return nil, errors.New("dreamer: invalid response schema")
+		return nil, errors.New("dreamer: invalid response schema: " + clipRunes(err.Error(), 200))
 	}
 	if err := dec.Decode(new(any)); err != io.EOF || body.Proposals == nil || len(*body.Proposals) > 6 {
 		return nil, errors.New("dreamer: expected one proposals array with at most 6 items")
 	}
-	for _, proposal := range *body.Proposals {
+	for i, proposal := range *body.Proposals {
+		n := i + 1
 		if !dreamerText(proposal.Text, 1024) || len(proposal.Evidence) < 1 || len(proposal.Evidence) > 4 {
-			return nil, errors.New("dreamer: expected concise text and 1 to 4 citations")
+			return nil, fmt.Errorf("dreamer: proposal %d: expected text of 1 to 1024 bytes and 1 to 4 citations", n)
 		}
 		cited := make(map[dreamerSourceKey]bool)
 		hasActivity := false
-		for _, citation := range proposal.Evidence {
+		for j, citation := range proposal.Evidence {
 			key := dreamerSourceKey{citation.Kind, citation.ID}
 			source, exists := sources[key]
-			if !exists || !dreamerText(citation.Quote, 512) || !strings.Contains(source, citation.Quote) {
-				return nil, errors.New("dreamer: citation does not match the supplied source")
+			if !exists {
+				return nil, fmt.Errorf("dreamer: proposal %d, citation %d: no supplied source has kind %q and id %d", n, j+1, clipRunes(citation.Kind, 40), citation.ID)
+			}
+			if !dreamerText(citation.Quote, 512) {
+				return nil, fmt.Errorf("dreamer: proposal %d, citation %d: the quote must be 1 to 512 bytes of text", n, j+1)
+			}
+			if !strings.Contains(source, citation.Quote) {
+				return nil, fmt.Errorf("dreamer: proposal %d, citation %d: the quote is not an exact excerpt of %s %d", n, j+1, citation.Kind, citation.ID)
 			}
 			cited[key] = true
 			hasActivity = hasActivity || citation.Kind == "activity"
 		}
 		if proposal.Kind != "relation" && (proposal.Relation != "" || proposal.FromFactID != 0 || proposal.ToFactID != 0) {
-			return nil, errors.New("dreamer: unexpected relation fields")
+			return nil, fmt.Errorf("dreamer: proposal %d: only a relation may have relation, from_fact_id or to_fact_id", n)
 		}
 		switch proposal.Kind {
 		case "candidate_fact":
 			if !hasActivity {
-				return nil, errors.New("dreamer: recovered facts must cite an activity")
+				return nil, fmt.Errorf("dreamer: proposal %d: a candidate_fact must cite an activity", n)
 			}
 		case "advice":
 		case "relation":
 			if proposal.FromFactID == proposal.ToFactID ||
 				!cited[dreamerSourceKey{"fact", proposal.FromFactID}] || !cited[dreamerSourceKey{"fact", proposal.ToFactID}] {
-				return nil, errors.New("dreamer: a relation must cite two distinct supplied facts")
+				return nil, fmt.Errorf("dreamer: proposal %d: a relation must cite both of its two distinct facts", n)
 			}
 			switch proposal.Relation {
 			case "supports", "contradicts", "duplicates", "supersedes":
 			default:
-				return nil, errors.New("dreamer: unsupported relation")
+				return nil, fmt.Errorf("dreamer: proposal %d: relation must be supports, contradicts, duplicates or supersedes", n)
 			}
 		default:
-			return nil, errors.New("dreamer: unsupported proposal kind")
+			return nil, fmt.Errorf("dreamer: proposal %d: kind must be candidate_fact, relation or advice", n)
 		}
 	}
 	return *body.Proposals, nil

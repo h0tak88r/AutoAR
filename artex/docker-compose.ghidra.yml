@@ -50,6 +50,25 @@ services:
       MAX_CONCURRENT_ANALYSES: "1"
       # Uploads larger than this are refused by the sidecar, not truncated.
       MAX_UPLOAD_SIZE: "536870912"
+    # The image's own Dockerfile HEALTHCHECK (curl against this same endpoint)
+    # would otherwise satisfy artex's `depends_on: ghidra: condition:
+    # service_healthy` invisibly -- declare it here too so the health contract
+    # is explicit and doesn't silently depend on what a future digest bump
+    # happens to bake into the image. read_only + cap_drop: ALL rules out
+    # installing anything, so this uses only what's already in the image:
+    # the stdlib's urllib, not curl/wget/nc, in case a later image drops them.
+    healthcheck:
+      test:
+        - "CMD"
+        - "python3"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/v1/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      # Ghidra's JVM-backed analysis engine is slow to initialize; give it
+      # real headroom before failed checks start counting toward retries.
+      start_period: 90s
     restart: unless-stopped
 
 networks:

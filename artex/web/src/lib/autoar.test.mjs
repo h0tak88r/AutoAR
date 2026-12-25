@@ -1,6 +1,7 @@
 import { appPath, routePath } from "./autoar.ts";
 import { serviceAddress, taskAssetSourceLabel } from "./task-assets.ts";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 test("routePath is the exported route with its query and without the base path", () => {
@@ -53,4 +54,24 @@ test("a service shows where it is, and its name only when it is known", () => {
     serviceAddress({ service_type: "http", url: "https://app.acme.example", service_name: "https" }),
     "https://app.acme.example",
   );
+});
+
+// The keys of a locale are the English texts of the pages.
+test("the pages call a task of the engine a hunt", () => {
+  const texts = Object.keys(JSON.parse(readFileSync(new URL("../i18n/locales/es.json", import.meta.url), "utf8")));
+  const others = [
+    // Tasks of a scanner that assets are synced from, and the commands of a chat bot.
+    "By task",
+    "Once the data source is ready, you can pick projects / tasks to sync.",
+    "Search task names",
+    "Select at least one task",
+    "Task name",
+  ];
+  const wrong = texts.filter(
+    (text) =>
+      /\btasks?\b/i.test(text.replace(/\{\w+\}/g, "")) &&
+      !others.includes(text) &&
+      !text.startsWith("Commands: /tasks"),
+  );
+  assert.deepEqual(wrong, []);
 });

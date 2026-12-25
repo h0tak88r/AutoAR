@@ -77,6 +77,32 @@ func TestDreamerReturnsReviewWithoutToolsOrMutatingSources(t *testing.T) {
 	}
 }
 
+func TestDreamerMaxTokensOption(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configured int
+		want       int
+	}{
+		{"default", 0, 4096},
+		{"below floor", 2048, 4096},
+		{"larger profile cap", 8192, 8192},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := 0
+			d := Dreamer{Enabled: true, MaxTokens: tc.configured, Provider: dreamerProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+				got = req.MaxTokens
+				return dreamerMessage(dreamerValidResponse), "end_turn", llm.Usage{InputTokens: 10, OutputTokens: 5}, nil
+			}}}
+			if _, _, err := d.Reflect(context.Background(), dreamerSnapshot()); err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("completion MaxTokens = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDreamerCompletedTaskRuns(t *testing.T) {
 	snapshot := dreamerSnapshot()
 	snapshot.Status = "done"
@@ -200,7 +226,13 @@ func TestDreamerRejectsUnusableCompletion(t *testing.T) {
 				return dreamerMessage(tc.body), tc.stop, llm.Usage{OutputTokens: 17}, nil
 			}}}
 			got, usage, err := d.Reflect(context.Background(), dreamerSnapshot())
-			if err == nil || got != nil || usage.OutputTokens != 17 || calls != 1 {
+			// Only a bounded complete answer that fails validation is asked for
+			// again; oversized output is terminal instead of being echoed.
+			want := 1
+			if tc.stop == "end_turn" && len(tc.body) <= 32*1024 {
+				want = DreamerMaxAttempts
+			}
+			if err == nil || got != nil || usage.OutputTokens != 17*want || calls != want {
 				t.Fatalf("result=%+v usage=%+v calls=%d error=%v", got, usage, calls, err)
 			}
 		})

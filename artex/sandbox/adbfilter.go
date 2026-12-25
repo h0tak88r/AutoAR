@@ -21,6 +21,13 @@ const (
 // device transport, host:forward) and filters device listings to that serial.
 // It returns the bytes relayed and whether a request was refused.
 func relayADBFiltered(client net.Conn, clientBuf *bufio.Reader, upstream net.Conn, serial string) (int64, bool) {
+	return relayADBFilteredWith(client, clientBuf, upstream, serial, relayBidirectional)
+}
+
+func relayADBFilteredWith(client net.Conn, clientBuf *bufio.Reader, upstream net.Conn, serial string, relay func(net.Conn, io.Reader, net.Conn) int64) (int64, bool) {
+	if relay == nil {
+		relay = relayBidirectional
+	}
 	deadline := time.Now().Add(adbControlTimeout)
 	_ = client.SetDeadline(deadline)
 	_ = upstream.SetDeadline(deadline)
@@ -76,7 +83,7 @@ func relayADBFiltered(client net.Conn, clientBuf *bufio.Reader, upstream net.Con
 		}
 		_ = client.SetDeadline(time.Time{})
 		_ = upstream.SetDeadline(time.Time{})
-		return n + relayBidirectional(client, clientBuf, upstream), false
+		return n + relay(client, clientBuf, upstream), false
 	}
 
 	switch {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,20 @@ func connectMCPInTime(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) 
 		limit = 2 * time.Minute
 	}
 	return timedMCP{cl, limit}, nil
+}
+
+// discoverStoredMCP is discoverAndCacheMCP for a server that was just saved. It reads it back,
+// so that the server that is tried is the one that hunts get, whatever the request said.
+func (s *Server) discoverStoredMCP(ctx context.Context, id int64) error {
+	servers, err := s.m.pg.ListMCP()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(servers, func(m *db.MCPServer) bool { return m.ID == id })
+	if i < 0 {
+		return errors.New("MCP does not exist")
+	}
+	return s.discoverAndCacheMCP(ctx, servers[i])
 }
 
 type timedMCP struct {

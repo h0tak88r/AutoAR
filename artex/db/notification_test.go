@@ -203,6 +203,32 @@ func TestFanOutRoutesEventsByFilter(t *testing.T) {
 	}
 }
 
+func TestFanOutNormalizesLegacyPendingModerateSnapshot(t *testing.T) {
+	d := notifyTestDB(t)
+	ctx := context.Background()
+	medium := newTestChannel(t, d, notify.KindDingTalk, NotifyModeRealtime, `{"min_severity":"medium"}`)
+
+	// Simulate an event written by an older ARTEX version that is still waiting
+	// for fan-out when this version starts.
+	ev := addTestEvent(t, d, notify.EventFindingCreated, 1004, notify.Snapshot{Severity: "high", VulnClass: "SQL injection"})
+	if _, err := d.ExecContext(ctx, `UPDATE notification_events SET snapshot=jsonb_set(snapshot, '{severity}', '"moderate"'::jsonb) WHERE id=$1`, ev); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, deliveries, err := d.FanOutPendingEvents(ctx, 100); err != nil {
+		t.Fatalf("fan-out failed: %v", err)
+	} else if deliveries != 1 {
+		t.Fatalf("legacy moderate event should match a medium threshold, got %d deliveries", deliveries)
+	}
+	var exists bool
+	if err := d.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM notification_deliveries WHERE event_id=$1 AND channel_id=$2)`, ev, medium.ID).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if !exists {
+		t.Fatal("legacy moderate event did not reach the medium threshold channel")
+	}
+}
+
 // TestFanOutMarksEventsWithNoMatchingChannel covers the "event hits no channel" case.
 // Such events must still be marked as dispatched, otherwise they stay in the undispatched
 // set forever and get rescanned every tick.

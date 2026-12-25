@@ -118,3 +118,17 @@ func TestRetestLeavesNotAssessedAndBlockedUnchanged(t *testing.T) {
 		})
 	}
 }
+
+// AutoAR: the note of a finding that is held as a decoy says so, and holds what its check said
+// before. The verdict of a retest does not take its place.
+func TestRetestKeepsTheDoubtAboutADecoy(t *testing.T) {
+	d, fid := retestDB(t)
+	const note = DecoyDoubt + "suspected_decoy_trap: x."
+	if err := d.SetFindingVerification(fid, VerificationUnverified, 3, note); err != nil {
+		t.Fatal(err)
+	}
+	runRetest(t, d, fid, "reproduced", "the same answer again", "completed")
+	if status, _, got := verificationOf(t, d, fid); status != VerificationUnverified || got != note {
+		t.Fatalf("status=%s note=%q", status, got)
+	}
+}

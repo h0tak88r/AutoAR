@@ -533,6 +533,45 @@ func TestTrafficArchiveSkipsExistingLargeBodyWithoutOrphan(t *testing.T) {
 	}
 }
 
+func TestTrafficArchiveRestoreKeepsBlobDirectoryPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX permissions")
+	}
+	data := []byte("archived body")
+	hash := archiveTestHash(data)
+	item := ArchiveExchange{
+		ID: "restore-mode", TS: 1, Host: "archive.example", Method: "GET",
+		URLTemplate: "/", URL: "https://archive.example/", Status: 200,
+		RespBlob: hash, RespLen: len(data), ContentType: "text/plain",
+	}
+	dir := writeTrafficArchive(t, ArchiveSnapshot{
+		Version: archiveVersionV2, Blobs: []string{hash}, Exchanges: []ArchiveExchange{item},
+	})
+	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blobs", hash+".bin"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := t.TempDir()
+	tr, err := Open(store, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	if count, err := tr.ImportArchive(dir); err != nil || count != 1 {
+		t.Fatalf("ImportArchive = (%d, %v), want (1, nil)", count, err)
+	}
+	shard := filepath.Join(store, "_blobs", "sha256", hash[:2])
+	info, err := os.Stat(shard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got&0o077 != 0 {
+		t.Fatalf("restored blob directory mode %o grants group or other access", got)
+	}
+}
+
 func TestTrafficArchiveImportFailureRemovesOnlyNewBlobs(t *testing.T) {
 	newData := []byte("new archived blob")
 	newHash := archiveTestHash(newData)

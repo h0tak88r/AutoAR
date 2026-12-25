@@ -126,8 +126,9 @@ an existing `llm.Provider`, and pass a `DreamerSnapshot` to `Reflect`.
   them to the model; this library does not authenticate callers or load/redact
   database records itself.
 - At most 64 sources, 4 KiB per excerpt and 24 KiB of encoded source data. Large
-  inputs are rejected, not silently truncated. The one completion requests 4096
-  output tokens with a two-minute context deadline. The provider must honor
+  inputs are rejected, not silently truncated. Each completion (one, and at most two
+  repairs of an answer that failed validation) requests at least 4096 output tokens
+  (a caller may pass a larger MaxTokens), all within one two-minute context deadline. The provider must honor
   cancellation. Truncated output is rejected, with usage returned to the caller.
 - Input uses the existing nonce-tagged data envelope. No tools are supplied or
   executed. Output must be one bounded JSON object, with at most six proposals,

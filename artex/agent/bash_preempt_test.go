@@ -359,3 +359,24 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 		t.Fatalf("panicked call leaked active registration: %+v", resp)
 	}
 }
+
+// The text of the command reaches the proxy before the command runs, and what
+// the proxy says is added to the result.
+func TestBashToolShowsTheCommandToTheProxy(t *testing.T) {
+	var seen []string
+	tool := &sandboxBashTool{CoreTool: &fakeLocalBashCoreTool{
+		callFn: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+			seen = append(seen, "run")
+			return actool.Text("output"), nil
+		},
+	}}
+	ctx := WithBashLoopHooks(WithRunInfo(t.Context(), RunInfo{TaskID: 55, IntentID: 3}), BashLoopHooks{
+		Begin: func(string, int64, func()) BashLoopSession {
+			return BashLoopSession{Command: func(c string) { seen = append(seen, c) }, Finish: func() string { return "a hint" }}
+		},
+	})
+	res, err := tool.Call(ctx, []byte(`{"command":"xargs -P 5"}`), &actool.ToolContext{})
+	if err != nil || strings.Join(seen, "|") != "xargs -P 5|run" || !strings.Contains(res.Flatten(), "output") || !strings.Contains(res.Flatten(), "a hint") {
+		t.Fatalf("%v %q %s", err, seen, res.Flatten())
+	}
+}

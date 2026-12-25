@@ -360,6 +360,10 @@ func TestMCPContainerHardening(t *testing.T) {
 func TestMCPRecoveryRetainsUnknownProfileForCleanup(t *testing.T) {
 	f := &fakeDocker{}
 	b := newFakeDockerBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/networks" {
+			w.Write([]byte("[]"))
+			return
+		}
 		if r.URL.Path == "/containers/json" {
 			_ = json.NewEncoder(w).Encode([]any{
 				map[string]any{"Id": "mcp-1", "Labels": map[string]string{LabelManagedBy: ManagedByRunner, LabelTask: "t1", LabelComponent: componentMCP, labelMCPName: "removed-profile", labelMCPConfig: "old"}},
@@ -476,7 +480,7 @@ func TestDockerMCPIsolation(t *testing.T) {
 	// live test cannot adopt or remove another runner's task containers.
 	transport := recovered.http.Transport
 	recovered.http.Transport = mcpTestTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == "/containers/json" {
+		if r.URL.Path == "/containers/json" || r.URL.Path == "/networks" {
 			r = r.Clone(r.Context())
 			query := r.URL.Query()
 			query.Set("filters", fmt.Sprintf(`{"label":[%q,%q]}`, LabelManagedBy+"="+ManagedByRunner, LabelTask+"="+task))

@@ -160,10 +160,6 @@ func canonicalURLHostPort(u *url.URL) string {
 	return net.JoinHostPort(host, strconv.Itoa(n))
 }
 
-func (t *Traffic) observe(id, taskID string, rq requestView, rs responseView, lines []rewrite.TraceLine, durationMs int64) {
-	t.observeWithGen(id, taskID, rq, rs, lines, durationMs, t.causalGen.Load())
-}
-
 func requestPhaseRewritten(lines []rewrite.TraceLine) bool {
 	for _, l := range lines {
 		if l.Phase == rewrite.PhaseRequest && l.Outcome == rewrite.OutcomeApplied {

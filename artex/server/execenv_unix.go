@@ -115,7 +115,7 @@ func withExecKeep(p ExecPrivilege, env map[string]string) map[string]string {
 		return env
 	}
 	names := make([]string, 0, len(env))
-	out := make(map[string]string, len(env)+2)
+	out := make(map[string]string, len(env))
 	for k, v := range env {
 		names = append(names, k)
 		out[k] = v

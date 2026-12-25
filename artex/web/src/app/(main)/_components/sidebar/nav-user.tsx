@@ -15,7 +15,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
+import {
+  focusSidebarTrigger,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  useSidebar,
+} from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { parseTheme, saveTheme, THEME_OPTIONS } from "@/lib/preferences/theme";
 import type { UserRole } from "@/lib/types";
@@ -32,6 +38,7 @@ export function NavUser({ username, role }: { readonly username: string; readonl
   // (onCloseAutoFocus): opened earlier, the menu's own closing click and focus
   // return count as an interaction outside the panel and close it again.
   const openingPrefs = React.useRef(false);
+  const profileButton = React.useRef<HTMLButtonElement>(null);
   const theme = usePreferencesStore((s) => s.theme);
   const setTheme = usePreferencesStore((s) => s.setTheme);
   const name = username || t("Loading…");
@@ -48,7 +55,7 @@ export function NavUser({ username, role }: { readonly username: string; readonl
       <SidebarMenuItem>
         <DropdownMenu>
           <LayoutControls open={prefsOpen} onOpenChange={setPrefsOpen} side={isMobile ? "top" : "right"}>
-            <DropdownMenuTrigger asChild>
+            <DropdownMenuTrigger ref={profileButton} asChild>
               <SidebarMenuButton
                 size="lg"
                 className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
@@ -76,6 +83,9 @@ export function NavUser({ username, role }: { readonly username: string; readonl
                 e.preventDefault();
                 openingPrefs.current = false;
                 setPrefsOpen(true);
+              } else if (profileButton.current?.closest("[inert]")) {
+                e.preventDefault();
+                focusSidebarTrigger(profileButton.current);
               }
             }}
           >

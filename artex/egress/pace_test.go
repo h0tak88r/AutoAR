@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -35,6 +36,34 @@ func TestIsPaceMarker(t *testing.T) {
 	} {
 		if got := IsPaceMarker(v); got != want {
 			t.Errorf("IsPaceMarker(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
+// What the recording proxy reads from the address OwnerProxyURL gives a WebFetch.
+func TestOwnerOfAWebFetch(t *testing.T) {
+	const proxy = "http://127.0.0.1:8788"
+	for name, c := range map[string]struct {
+		raw, task string
+		chat      int64
+		wantTask  string
+		wantChat  int64
+	}{
+		"a hunt":                          {proxy, "7", 0, "7", 0},
+		"a hunt with its signed mark":     {"http://artex-task:7.0a1b@127.0.0.1:8788", "7", 0, "7", 0},
+		"a chat":                          {proxy, "", 42, "", 42},
+		"a retest with its signed mark":   {"http://artex-task:retest-42.0a1b@127.0.0.1:8788", "", 42, "", 42},
+		"a proxy with a user of its own":  {"http://u:p@127.0.0.1:8788", "7", 0, "", 0},
+		"neither a hunt nor a chat known": {proxy, "", 0, "", 0},
+	} {
+		u, err := url.Parse(OwnerProxyURL(c.raw, c.task, c.chat))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pass, _ := u.User.Password()
+		auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(u.User.Username()+":"+pass))
+		if task, chat := ParseOwner(OwnerOf(auth)); task != c.wantTask || chat != c.wantChat {
+			t.Errorf("%s: hunt %q, chat %d, want %q, %d", name, task, chat, c.wantTask, c.wantChat)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -34,6 +35,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/internal/proxyguard"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
@@ -301,6 +304,11 @@ type Traffic struct {
 	routes     sync.Map
 	pinned     sync.Map
 	pinTickets sync.Map
+	// tunnels counts the client connections that hold a CONNECT tunnel, and
+	// tunnelConns maps the ClientConn.Id of each to the release of its slot.
+	// pinTunnels counts the tunnels of the pinned leg.
+	tunnels, pinTunnels proxyguard.Slots
+	tunnelConns         sync.Map
 	// verifyFingerprintTLS is nil in production, where x509.Certificate.Verify
 	// uses system roots. Tests may replace only the verifier, not route behavior.
 	verifyFingerprintTLS func(*x509.Certificate, x509.VerifyOptions) error
@@ -377,6 +385,27 @@ type Traffic struct {
 	// bashLoop tracks active Bash calls and preempts stagnant proxy loops.
 	bashLoopOnce sync.Once
 	bashLoop     atomic.Pointer[BashLoopGuard]
+	// logins keeps predefined accounts from being locked (login_guard.go), and
+	// loginFlows the login each proxied flow carries.
+	logins     atomic.Pointer[loginGuard]
+	loginFlows sync.Map // flowKey -> *loginAttempt
+	// recon and backoff read the answers of the target (recon.go).
+	recon   *reconTracker
+	backoff *egress.Backoff
+	// relaxed names the tasks whose Bash loops and not-found runs stop nothing.
+	relaxed atomic.Pointer[func(taskID string) bool]
+	// hints points an intent to RawHTTP and RaceHTTP (wire_hints.go).
+	hints *hintTracker
+}
+
+// SetRelaxedTasks sets which tasks are exempt from the stop of repeating Bash calls
+// and from the not-found storm. Their traffic is recorded, scoped and rate limited
+// like any other.
+func (t *Traffic) SetRelaxedTasks(fn func(taskID string) bool) { t.relaxed.Store(&fn) }
+
+func (t *Traffic) relaxedTask(taskID string) bool {
+	fn := t.relaxed.Load()
+	return fn != nil && *fn != nil && taskID != "" && (*fn)(taskID)
 }
 
 // Open initializes the traffic tree, blob store and SQLite index under dir.
@@ -421,6 +450,8 @@ func Open(dir, addr string) (*Traffic, error) {
 		db.Close()
 		return nil, err
 	}
+	t.recon, t.backoff = newReconTracker(NotFoundStorm()), egress.NewBackoff()
+	t.hints = newHintTracker()
 	if t.fts {
 		t.ftsq = newFTSQueue(t)
 		t.ftsq.resume()
@@ -485,7 +516,7 @@ func Open(dir, addr string) (*Traffic, error) {
 			return nil, err
 		}
 		if route.leg != nil {
-			return route.leg, nil
+			return route.legFor(req), nil
 		}
 		return t.upstream.Load(), nil
 	})
@@ -504,6 +535,7 @@ func Open(dir, addr string) (*Traffic, error) {
 		return !t.tunneling(hostOnly(req.Host))
 	})
 	p.AddAddon(&sink{t: t})
+	p.AddAddon(&requestGuard{t: t})
 	t.deletes = &deleteGuard{t: t}
 	p.AddAddon(t.deletes) // after the sink: it sees what the rewrite rules leave
 	p.AddAddon(&lastAnswer{})
@@ -1114,6 +1146,7 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 }
 
 func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64) {
+	t.observeLimits(taskID, callToken, rq, rs)
 	job, id, causalGen := t.writeViews(rq, rs, lines, taskID, durationMs)
 	if job != nil {
 		t.ftsq.add(*job)
@@ -1121,9 +1154,13 @@ func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []r
 	if g := t.bashLoopGuardIfSet(); g != nil && id != "" && taskID != "" && callToken != "" {
 		if rewritten, _ := appliedRules(lines); rewritten {
 			g.ResetEndpoint(taskID, callToken, rq.method, rq.url)
-		} else {
+		} else if !t.relaxedTask(taskID) {
 			g.observeRecorded(id, taskID, callToken, rq, rs, durationMs)
 		}
+	}
+	if rewritten, _ := appliedRules(lines); id != "" && !rewritten {
+		t.observeRecon(taskID, callToken, rq, rs)
+		t.observeHints(id, taskID, callToken, rq, rs)
 	}
 	t.observeForIntent(id, taskID, t.bashLoopGuardIfSet().IntentOf(taskID, callToken), rq, rs, lines, durationMs, causalGen)
 }
@@ -1986,6 +2023,13 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 	return where, args
 }
 
+// DefaultPageSize is the page size a list request gets when it asks for none,
+// and MaxPageSize the largest one it may ask for.
+const (
+	DefaultPageSize = 100
+	MaxPageSize     = 500
+)
+
 // Page returns one page of exchange metadata for the traffic list, filtered by
 // the criteria in f (all optional, combined with AND) and ordered by the
 // requested column. Query is the broad search box (metadata columns OR, when the
@@ -1994,11 +2038,17 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 // Also returns the total number of rows matching the filter (for the UI's
 // pagination). Bodies are never included in the rows.
 func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total int, err error) {
-	if size <= 0 || size > 500 {
-		size = 100
+	if size <= 0 || size > MaxPageSize {
+		size = DefaultPageSize
 	}
 	if page < 0 {
 		page = 0
+	}
+	// page*size is the row offset. A page large enough to wrap it negative would
+	// reach SQLite as a negative OFFSET, which it reads as zero, so the caller
+	// would be handed the first page as if it were the one it asked for.
+	if page > math.MaxInt/size {
+		return nil, 0, fmt.Errorf("page %d with size %d is out of range", page, size)
 	}
 	where, args, err := t.shownWhere(f)
 	if err != nil {
@@ -3071,6 +3121,36 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 	})
 }
 
+// Recorded rows historically store URL.Hostname() (without the port),
+// so constrain the original URL authority as a compatibility fallback.
+// New and old captures therefore share the same search contract.
+func authorityFilter(col, hostName, port string) (string, []any) {
+	authority := net.JoinHostPort(hostName, port)
+	var prefixes []string
+	// Anchored per scheme, so a URL quoted in the query string (an
+	// open-redirect or SSRF probe) can't match.
+	for _, scheme := range []string{"http", "https", "ws", "wss"} {
+		prefixes = append(prefixes, scheme+"://"+authority)
+	}
+	// Clients leave a default port out of the Host header, so a capture
+	// of https://host:443 is recorded as https://host, and a WebSocket
+	// over it as wss://host.
+	bare := strings.TrimSuffix(authority, ":"+port)
+	switch port {
+	case "80":
+		prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
+	case "443":
+		prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
+	}
+	var conds []string
+	var args []any
+	for _, p := range prefixes {
+		conds = append(conds, col+` LIKE ? OR `+col+` LIKE ? OR `+col+` LIKE ?`)
+		args = append(args, p+"/%", p+"?%", p)
+	}
+	return `(` + strings.Join(conds, ` OR `) + `)`, args
+}
+
 // query returns one page of exchange metadata filtered by host and/or a url
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
@@ -3102,32 +3182,9 @@ func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit
 		q += ` AND lower(host)=?`
 		args = append(args, hostName)
 		if port != "" {
-			// Recorded rows historically store URL.Hostname() (without the port),
-			// so constrain the original URL authority as a compatibility fallback.
-			// New and old captures therefore share the same search contract.
-			authority := net.JoinHostPort(hostName, port)
-			var prefixes []string
-			// Anchored per scheme, so a URL quoted in the query string (an
-			// open-redirect or SSRF probe) can't match.
-			for _, scheme := range []string{"http", "https", "ws", "wss"} {
-				prefixes = append(prefixes, scheme+"://"+authority)
-			}
-			// Clients leave a default port out of the Host header, so a capture
-			// of https://host:443 is recorded as https://host, and a WebSocket
-			// over it as wss://host.
-			bare := strings.TrimSuffix(authority, ":"+port)
-			switch port {
-			case "80":
-				prefixes = append(prefixes, "http://"+bare, "ws://"+bare)
-			case "443":
-				prefixes = append(prefixes, "https://"+bare, "wss://"+bare)
-			}
-			var conds []string
-			for _, p := range prefixes {
-				conds = append(conds, `url LIKE ? OR url LIKE ? OR url LIKE ?`)
-				args = append(args, p+"/%", p+"?%", p)
-			}
-			q += ` AND (` + strings.Join(conds, ` OR `) + `)`
+			cond, condArgs := authorityFilter("url", hostName, port)
+			q += ` AND ` + cond
+			args = append(args, condArgs...)
 		}
 	}
 	if contains != "" {

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -65,3 +66,27 @@ func WithSourceTasks(ctx context.Context, ids []int64) context.Context {
 }
 
 type sourceTasksKey struct{}
+
+type trafficTaskIDKey struct{}
+
+// WithTrafficTaskID attaches a server-owned traffic capture task attribution id
+// (such as "retest-<conversation-id>") to ctx so non-sandbox HTTP producers
+// (Bash, WebFetch, wire tools, browser proxy) tag captured exchanges with that
+// owner without colliding with numeric task RunInfo.TaskID.
+func WithTrafficTaskID(ctx context.Context, taskID string) context.Context {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, trafficTaskIDKey{}, taskID)
+}
+
+// TrafficTaskIDFrom reads the server-owned traffic capture task attribution id
+// attached to ctx (empty when unset).
+func TrafficTaskIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(trafficTaskIDKey{}).(string)
+	return strings.TrimSpace(id)
+}

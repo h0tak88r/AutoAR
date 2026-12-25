@@ -347,6 +347,7 @@ export default function LLMRecordsPage() {
           <SearchIcon className="absolute top-1/2 start-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder={t("Search Session ID...")}
+            aria-label={t("Search Session ID...")}
             value={session}
             onChange={(e) => dispatch({ type: "sessionChanged", session: e.target.value })}
             className="h-8 ps-8"
@@ -354,12 +355,13 @@ export default function LLMRecordsPage() {
         </div>
         <Input
           placeholder={t("Model")}
+          aria-label={t("Model")}
           className="h-8 w-48"
           value={model}
           onChange={(e) => dispatch({ type: "modelFilterChanged", model: e.target.value })}
         />
         <Select value={pickedTask} onValueChange={(task) => dispatch({ type: "taskFilterChanged", task })}>
-          <SelectTrigger size="sm" className="w-56">
+          <SelectTrigger size="sm" className="w-56" aria-label={t("Select a hunt…")}>
             <SelectValue placeholder={t("Select a hunt…")} />
           </SelectTrigger>
           <SelectContent>
@@ -394,7 +396,7 @@ export default function LLMRecordsPage() {
           value={String(size)}
           onValueChange={(v) => dispatch({ type: "pagination/sizeChanged", size: Number(v) })}
         >
-          <SelectTrigger size="sm" className="w-28">
+          <SelectTrigger size="sm" className="w-28" aria-label={t("Rows per page")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -437,6 +439,7 @@ export default function LLMRecordsPage() {
             size="icon"
             className="size-8"
             disabled={page <= 0}
+            aria-label={t("Previous page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: page - 1 })}
           >
             <ChevronLeftIcon />
@@ -449,6 +452,7 @@ export default function LLMRecordsPage() {
             size="icon"
             className="size-8"
             disabled={page + 1 >= totalPages}
+            aria-label={t("Next page")}
             onClick={() => dispatch({ type: "pagination/pageChanged", page: Math.min(totalPages - 1, page + 1) })}
           >
             <ChevronRightIcon />
@@ -581,7 +585,13 @@ export default function LLMRecordsPage() {
               >
                 {t("Raw")}
               </Button>
-              <Button variant="ghost" size="icon" className="size-7 shrink-0" onClick={() => selectRecord(null)}>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7 shrink-0"
+                aria-label={t("Close")}
+                onClick={() => selectRecord(null)}
+              >
                 <XIcon />
               </Button>
             </div>

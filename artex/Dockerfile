@@ -322,7 +322,8 @@ RUN set -eux; \
 #
 # bbot keeps its tools and downloads in the home of its user. Here that is
 # /opt/bbot/home, and /usr/local/bin/bbot is a wrapper that starts an agent's home with
-# them. The dry run fetches the lists some modules want at each start.
+# them. The dry run fetches the lists some modules want at each start, and tries again
+# when a server does not answer; the check without a network below has the last word.
 ARG BBOT_VERSION=3.1.0
 COPY requirements-bbot.lock requirements-bbot-meteorjson.lock /tmp/
 RUN set -eux; \
@@ -339,8 +340,13 @@ RUN set -eux; \
     /opt/bbot/bin/bbot -y --install-all-deps; \
     /opt/bbot/bin/pip uninstall -y orjson; \
     /opt/bbot/bin/python -c 'import orjson, meteorjson; assert orjson is meteorjson, orjson.__file__'; \
-    /opt/bbot/bin/bbot --dry-run -y --no-deps -c interactsh_disable=true -t example.com \
-      -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs; \
+    for pause in 10 20 40 60 0; do \
+      /opt/bbot/bin/bbot --dry-run -y --no-deps -c interactsh_disable=true -t example.com \
+        -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs > /tmp/bbot-seed.log 2>&1 || true; \
+      cat /tmp/bbot-seed.log; \
+      grep -q 'hard-failed' /tmp/bbot-seed.log || break; \
+      sleep "$pause"; \
+    done; \
     printf '%s\n' '#!/bin/sh' 'from=/opt/bbot/home' \
       'if [ ! -d "$HOME/.bbot" ]; then' \
       '  mkdir -p "$HOME/.bbot/tools" "$HOME/.cache"' \

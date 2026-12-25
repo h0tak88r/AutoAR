@@ -96,12 +96,12 @@ func egressGranted(host string, grants []db.ScopeEgress) bool {
 	for _, g := range grants {
 		switch g.Kind {
 		case "exact_host":
-			d := strings.TrimSuffix(strings.ToLower(g.Value), ".")
+			d := sandbox.ScopeDomainASCII(strings.TrimSuffix(strings.ToLower(g.Value), "."))
 			if d != "" && ipErr != nil && host == d {
 				return true
 			}
 		case "domain":
-			d := strings.TrimSuffix(strings.ToLower(g.Value), ".")
+			d := sandbox.ScopeDomainASCII(strings.TrimSuffix(strings.ToLower(g.Value), "."))
 			if d != "" && ipErr != nil && (host == d || strings.HasSuffix(host, "."+d)) {
 				return true
 			}

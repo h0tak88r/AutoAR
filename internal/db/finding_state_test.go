@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -235,6 +236,102 @@ func TestFindingStateAndTheOldWords(t *testing.T) {
 	}
 }
 
+// The word of a person counts more than that of a hunt or a review, also when it is the same.
+func TestPersonRepeatsTheWordOfAReview(t *testing.T) {
+	testDB(t)
+	for _, c := range []struct{ verdict, word, later, want string }{
+		{"likely", "confirmed", "needs_manual_review", "confirmed"},
+		{"false_positive", "false_positive", "likely", "false_positive"},
+		{"needs_manual_review", "pending", "likely", "confirmed"}, // nothing was decided
+	} {
+		f := &Finding{Title: "SSRF " + c.word, Severity: "high", FKey: "review-" + c.word}
+		if err := CreateFinding(f); err != nil {
+			t.Fatal(err)
+		}
+		review := func(verdict string) {
+			if err := UpsertTriage(&TriageRecord{ID: f.FKey, Verdict: verdict, Status: "done"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		review(c.verdict)
+		if got, err := GetFinding(f.ID); err != nil || got.BugStatus != c.word {
+			t.Fatalf("%+v: %+v, %v", c, got, err)
+		}
+		if err := CopyFindingState(f.ID, &c.word, nil); err != nil { // a hunt says the same: no person did
+			t.Fatal(err)
+		}
+		if got, err := GetFinding(f.ID); err != nil || got.BugStatusSet {
+			t.Fatalf("%+v: taken for a person's: %v", c, err)
+		}
+		if err := SetFindingState(f.ID, &c.word, nil); err != nil {
+			t.Fatal(err)
+		}
+		review(c.later)
+		if got, err := GetFinding(f.ID); err != nil || got.BugStatus != c.want {
+			t.Fatalf("%+v: %s, %v", c, got.BugStatus, err)
+		}
+	}
+}
+
+// The doubt of a hunt about its own proof ends with a person's word, whichever way it is said.
+// Until then its report is not ready to submit, however complete it is.
+func TestPersonEndsTheDoubtOfAHunt(t *testing.T) {
+	testDB(t)
+	c, _, err := findingDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	word := func(bug string) func(*Finding) error {
+		return func(f *Finding) error { return SetFindingState(f.ID, &bug, nil) }
+	}
+	verdict := func(v string) func(*Finding) error {
+		return func(f *Finding) error { return SetFindingVerdict(f, v) }
+	}
+	notes, link, submitted := "a line", "https://reports.example.com/7", "submitted"
+	for name, say := range map[string]struct {
+		do     func(*Finding) error
+		doubt  bool
+		report string
+	}{
+		"nobody":         {func(*Finding) error { return nil }, true, "none"},
+		"notes":          {func(f *Finding) error { return UpdateFindingFields(f.ID, FindingEdit{Notes: &notes}) }, true, "none"},
+		"confirmed":      {word("confirmed"), false, "ready"},
+		"false positive": {word("false_positive"), false, "none"},
+		"ignored":        {word("ignored"), false, "none"},
+		"validated":      {func(f *Finding) error { return UpdateFindingStatus(f.ID, "validated", "", "") }, false, "ready"},
+		"true positive":  {verdict("true_positive"), false, "ready"},
+		"not reviewed":   {verdict("not_reviewed"), false, "none"},
+		"report link":    {func(f *Finding) error { return UpdateFindingFields(f.ID, FindingEdit{ReportRef: &link}) }, true, "none"},
+		"platform": {func(f *Finding) error {
+			_, err := SetFindingCollab(f.ID, FindingCollabPatch{PlatformStatus: &submitted}, "operator")
+			return err
+		}, false, "submitted"},
+	} {
+		for reason, sure := range map[string]bool{HuntDecoyConfirmed: true, HuntDecoyPending: false} {
+			f := &Finding{Title: name, Severity: "low", Module: "hunt", Evidence: "GET /.env", FKey: name + reason}
+			if err := CreateFinding(f); err != nil {
+				t.Fatal(err)
+			}
+			label := &TriageRecord{ID: f.FKey, Verdict: map[bool]string{true: "likely", false: "needs_manual_review"}[sure], Reason: reason, Provider: "autoar-hunt", Status: "done"}
+			if err := errors.Join(UpsertTriage(label), QueueFindingWriteup(f.ID, WriteupWrite, false),
+				c.exec(`UPDATE finding_writeups SET ready = 1 WHERE finding_id = ?`, f.ID)); err != nil {
+				t.Fatal(err)
+			}
+			f, err := GetFinding(f.ID)
+			if err == nil {
+				err = say.do(f)
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			got, err := GetFinding(f.ID)
+			if err != nil || (got.AI.Reason == reason) != say.doubt || !say.doubt && got.AI.Reason != "" || sure && got.ReportState != say.report {
+				t.Errorf("%s, confirmed %v: reason %q, report %s, %v", name, sure, got.AI.Reason, got.ReportState, err)
+			}
+		}
+	}
+}
+
 func TestFindingStateRefusesWhatItDoesNotKnow(t *testing.T) {
 	testDB(t)
 	f := &Finding{Title: "RCE", Severity: "critical"}
@@ -263,5 +360,35 @@ func TestFindingStateRefusesWhatItDoesNotKnow(t *testing.T) {
 		if f.isEmpty() {
 			t.Fatalf("%+v would not delete everything", f)
 		}
+	}
+}
+
+// A scan's hit that nobody has judged is left out, whatever an AI review closed.
+func TestJudgedFindings(t *testing.T) {
+	testDB(t)
+	for _, f := range []Finding{
+		{Title: "untouched hit", Module: "nuclei", ScanID: "s1"}, {Title: "hit closed by a review", Module: "nuclei", ScanID: "s1", FKey: "no"},
+		{Title: "hit confirmed by a review", Module: "nuclei", ScanID: "s1", FKey: "yes"}, {Title: "hit closed by a person", Module: "nuclei", ScanID: "s1", Status: "rejected"},
+		{Title: "of a hunt", Module: "hunt", ScanID: "hunt-1"}, {Title: "by hand"}, {Title: "hit with a report", Module: "nuclei", ScanID: "s1", ReportRef: "https://reports.example.com/7"},
+	} {
+		if err := CreateFinding(&f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, verdict := range map[string]string{"no": "false_positive", "yes": "likely"} {
+		if err := UpsertTriage(&TriageRecord{ID: id, Verdict: verdict, Status: "done"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, n, err := ListFindings(FindingFilter{Judged: true, Sort: "title"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range list {
+		got = append(got, f.Title)
+	}
+	if want := []string{"by hand", "hit closed by a person", "hit confirmed by a review", "hit with a report", "of a hunt"}; n != len(want) || !slices.Equal(got, want) {
+		t.Errorf("judged = %d %q, want %q", n, got, want)
 	}
 }

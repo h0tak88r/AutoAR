@@ -276,6 +276,8 @@ type HuntCoverageFilter struct {
 	Session string
 	Limit   int
 	Offset  int
+
+	Platforms []string // as in FindingFilter
 }
 
 // ListHuntCoverage returns matching cells (most recently tested first) and the
@@ -311,6 +313,10 @@ func ListHuntCoverage(f HuntCoverageFilter) ([]*HuntCoverage, int, error) {
 	}
 	if p := strings.ToLower(strings.TrimSpace(f.Program)); p != "" {
 		add("LOWER(program) = ?", p)
+	}
+	if len(f.Platforms) > 0 {
+		cond, vals := platformIn("platform", f.Platforms)
+		add(cond, vals...)
 	}
 	if s := strings.TrimSpace(f.Session); s != "" {
 		add("session = ?", s)

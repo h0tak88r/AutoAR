@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -98,29 +97,12 @@ func (t *Traffic) AISurfaceForTasks(ctx context.Context, host string, limit int,
 }
 
 func (t *Traffic) aiSurface(ctx context.Context, host string, limit int, taskIDs []int64) (AISurfaceReport, error) {
-	if strings.TrimSpace(host) == "" {
-		return AISurfaceReport{}, errors.New("host is required: pass a bare host, host:port, or URL")
-	}
-	if t == nil || t.db == nil {
-		return AISurfaceReport{}, errors.New("traffic store is not initialized")
-	}
-	hostName, port, err := normalizeSearchHost(host)
+	hostName, port, limit, err := t.reportHost(host, limit, aiSurfaceDefaultLimit, aiSurfaceMaxLimit)
 	if err != nil {
 		return AISurfaceReport{}, err
 	}
-	if limit <= 0 {
-		limit = aiSurfaceDefaultLimit
-	}
-	if limit > aiSurfaceMaxLimit {
-		limit = aiSurfaceMaxLimit
-	}
 
-	includeSub := net.ParseIP(hostName) == nil && port == ""
-	whereSQL, whereArgs := buildSignalWhere(hostName, port, includeSub)
-	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
-		whereSQL += cond
-		whereArgs = append(whereArgs, taskArgs...)
-	}
+	whereSQL, whereArgs := hostTaskWhere(hostName, port, taskIDs)
 	displayHost := hostName
 	if port != "" {
 		displayHost = net.JoinHostPort(hostName, port)
@@ -131,12 +113,7 @@ COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), s
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
-	args := make([]any, 0, 2+len(whereArgs)+1)
-	args = append(args, aiSurfaceBodyCap, aiSurfaceBodyCap)
-	args = append(args, whereArgs...)
-	args = append(args, aiSurfaceScanLimit+1)
-
-	rows, err := t.db.QueryContext(ctx, q, args...)
+	rows, err := t.db.QueryContext(ctx, q, bodyScanArgs(aiSurfaceBodyCap, whereArgs, aiSurfaceScanLimit+1)...)
 	if err != nil {
 		return AISurfaceReport{}, err
 	}
@@ -177,10 +154,7 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			return AISurfaceReport{}, err
 		}
 		scanned++
-		method = strings.ToUpper(strings.TrimSpace(method))
-		if method == "" {
-			method = "GET"
-		}
+		method = canonicalMethod(method)
 		tmpl = strings.TrimSpace(tmpl)
 		rawPath := ""
 		if u, perr := url.Parse(rawURL); perr == nil {

@@ -107,8 +107,8 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 		}
 	}
 	if username != "" {
-		if err := client.Auth(smtp.PlainAuth("", username, password, host)); err != nil {
-			// smtp.PlainAuth refuses to send credentials over an unencrypted
+		if err := client.Auth(emailAuth(client, username, password, host)); err != nil {
+			// Both mechanisms refuse to send credentials over an unencrypted
 			// connection (unless the target is localhost). That is **correct**
 			// security behavior and must not be bypassed, but the reason needs to
 			// be spelled out — otherwise the user just sees "unencrypted
@@ -144,6 +144,46 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	// Email has no length truncation (the full HTML body is sent); the whole
 	// batch counts as delivered.
 	return len(m.Items), nil
+}
+
+// emailAuth picks the mechanism for a username and password: PLAIN, or LOGIN
+// when that is the only one of the two the server offers, as on Microsoft 365.
+func emailAuth(client *smtp.Client, username, password, host string) smtp.Auth {
+	_, offered := client.Extension("AUTH")
+	mechanisms := strings.Fields(strings.ToUpper(offered))
+	if slices.Contains(mechanisms, "LOGIN") && !slices.Contains(mechanisms, "PLAIN") {
+		return &loginAuth{plain: smtp.PlainAuth("", username, password, host), answers: []string{username, password}}
+	}
+	return smtp.PlainAuth("", username, password, host)
+}
+
+// loginAuth implements the LOGIN mechanism, which net/smtp does not provide. The
+// server prompts for the username, then for the password; the prompt text is not
+// standardized, so only the order counts.
+type loginAuth struct {
+	// plain supplies the checks made before credentials are sent: an encrypted
+	// connection (or localhost) and the expected host name.
+	plain   smtp.Auth
+	answers []string
+}
+
+func (a *loginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if _, _, err := a.plain.Start(server); err != nil {
+		return "", nil, err
+	}
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(_ []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	if len(a.answers) == 0 {
+		return nil, errors.New("unexpected server challenge")
+	}
+	answer := a.answers[0]
+	a.answers = a.answers[1:]
+	return []byte(answer), nil
 }
 
 // emailDial establishes the SMTP connection.

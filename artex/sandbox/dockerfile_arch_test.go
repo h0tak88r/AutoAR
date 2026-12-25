@@ -16,10 +16,19 @@ import (
 func TestSandboxImagesFailClosedOnArchitectureMismatch(t *testing.T) {
 	cases := []struct {
 		dockerfile string
-		binary     string
+		binaries   []string
 	}{
-		{"Dockerfile.runner", "/usr/local/bin/artex-runner"},
-		{"Dockerfile.egress-proxy", "/usr/local/bin/artex-egress-proxy"},
+		{"Dockerfile.runner", []string{"/usr/local/bin/artex-runner"}},
+		{"Dockerfile.egress-proxy", []string{"/usr/local/bin/artex-egress-proxy"}},
+		{"Dockerfile.worker", []string{
+			"/usr/local/bin/artex-exec-wrap",
+			"/usr/local/bin/nmap",
+			"/usr/local/bin/artex-adb-relay",
+			"/usr/local/bin/artex-adb-broker",
+			"/usr/local/bin/adb",
+			"/usr/local/bin/artex-android-surface",
+			"/usr/local/bin/ffuf",
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.dockerfile, func(t *testing.T) {
@@ -38,12 +47,30 @@ func TestSandboxImagesFailClosedOnArchitectureMismatch(t *testing.T) {
 				"go version -m ",
 				`grep -q "GOARCH=${TARGETARCH}"`,
 				"dpkg --print-architecture",
-				"od -An -tx1 -j 18 -N 2 " + tc.binary,
+				"od -An -tx1 -j 18 -N 2 ",
 				"amd64:3e00|arm64:b700) ;;",
 				"architecture mismatch",
 			} {
 				if !strings.Contains(text, want) {
 					t.Errorf("%s missing %q", tc.dockerfile, want)
+				}
+			}
+			if len(tc.binaries) == 1 {
+				want := "od -An -tx1 -j 18 -N 2 " + tc.binaries[0]
+				if !strings.Contains(text, want) {
+					t.Errorf("%s missing %q", tc.dockerfile, want)
+				}
+			} else {
+				idx := strings.Index(text, "dpkg --print-architecture")
+				if idx < 0 {
+					t.Errorf("%s missing dpkg --print-architecture check", tc.dockerfile)
+				} else {
+					runtime := text[idx:]
+					for _, bin := range tc.binaries {
+						if !strings.Contains(runtime, bin) {
+							t.Errorf("%s runtime architecture check missing %q", tc.dockerfile, bin)
+						}
+					}
 				}
 			}
 			if strings.Contains(text, "ARG TARGETARCH=") {

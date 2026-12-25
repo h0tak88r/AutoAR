@@ -47,7 +47,9 @@ export function mentionToken(item: ChatMention) {
   const label = item.label
     .replace(/[[\]]/g, (char) => (char === "[" ? "(" : ")"))
     .replace(/\s+/g, " ")
-    .slice(0, 100);
+    .slice(0, 100)
+    // Drop a trailing high surrogate if the cutoff split a pair.
+    .replace(/[\uD800-\uDBFF]$/, "");
   return `@[${kind}#${item.id} ${label}]`;
 }
 

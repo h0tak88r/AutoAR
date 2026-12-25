@@ -11,12 +11,22 @@ import (
 	"strings"
 )
 
+// findingsOfHunts are the pairs finding_id and hunt_id, with the name when it is known: what a
+// hunt found first, and what one found that AutoAR had already.
+const findingsOfHunts = `(SELECT id AS finding_id, hunt_id, hunt_name FROM findings WHERE module = 'hunt'
+	UNION ALL SELECT finding_id, task_id, '' FROM hunt_engine_findings WHERE linked = 1 AND finding_id > 0)`
+
 // findingFinderCond is the filter "Found by": hunts, hunt:<id>, scans, reports, manual or
-// reporter:<username>, who sent the report.
+// reporter:<username>, who sent the report. A finding is under each of those who found it.
 func findingFinderCond(v string) (string, []any, error) {
+	if strings.HasPrefix(v, "hunt") {
+		if _, err := huntEngineDB(); err != nil { // its table may not be there yet
+			return "", nil, err
+		}
+	}
 	switch v {
 	case "hunts":
-		return `f.module = 'hunt'`, nil, nil
+		return `f.id IN (SELECT finding_id FROM ` + findingsOfHunts + ` h)`, nil, nil
 	case "scans": // also a scan whose id was not kept
 		return `f.module NOT IN ('hunt', 'platform-report') AND (f.module <> '' OR f.scan_id <> '')`, nil, nil
 	case "reports":
@@ -28,7 +38,7 @@ func findingFinderCond(v string) (string, []any, error) {
 		return `f.id IN (SELECT finding_id FROM finding_collab WHERE LOWER(reporter) = LOWER(?))`, []any{name}, nil
 	}
 	if id, err := strconv.ParseInt(strings.TrimPrefix(v, "hunt:"), 10, 64); err == nil && strings.HasPrefix(v, "hunt:") {
-		return `f.module = 'hunt' AND f.hunt_id = ?`, []any{id}, nil
+		return `f.id IN (SELECT finding_id FROM ` + findingsOfHunts + ` h WHERE hunt_id = ?)`, []any{id}, nil
 	}
 	return "", nil, fmt.Errorf("unknown finder %q (want hunts, hunt:<id>, scans, reports, manual or reporter:<username>)", v)
 }

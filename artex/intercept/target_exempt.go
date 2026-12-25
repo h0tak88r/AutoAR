@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
 // metadataAddrs are instance-metadata addresses that lie outside the link-local
@@ -56,6 +57,9 @@ func ValidateExemptionHost(host string) error {
 		if addr == m {
 			kind = "an instance-metadata"
 		}
+	}
+	if kind == "" && managementnet.IsMetadata(addr) {
+		kind = "an instance-metadata"
 	}
 	if kind != "" {
 		return fmt.Errorf("%s is %s address and can never be exempt from target approval", host, kind)
@@ -135,7 +139,7 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 		}
 		if key := db.TargetKey(host, e.Port); !seen[key] {
 			seen[key] = true
-			out = append(out, db.TargetExemption{Host: host, Port: e.Port, Note: strings.TrimSpace(e.Note)})
+			out = append(out, db.TargetExemption{Host: host, Port: e.Port, Note: strings.TrimSpace(strings.ReplaceAll(e.Note, "\x00", ""))})
 		}
 	}
 	raw, err := json.Marshal(out)

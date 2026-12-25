@@ -189,7 +189,7 @@ function inert({ document }) {
     assert.match(e.tag, TAGS, 'an element came out of the text');
     for (const [k, v] of Object.entries(e.attrs)) {
       assert.doesNotMatch(k, /^on/i, `${k} came out of the text`);
-      if (k === 'href') assert.match(v, /^(https?:\/\/|\/findings\/\d+$|\/scans\/[^"'<>\s]+$|\/hunts\/function\/tasks\/detail\/\?id=\d+$)/);
+      if (k === 'href') assert.match(v, /^(https?:\/\/|\/findings\/\d+$|\/scans\/[^"'<>\s]+$|\/hunts\/function\/(?:findings\/|tasks\/detail\/\?id=\d+)$)/);
       if (k === 'data-sev') assert.match(v, /^(critical|high|medium|low|info|)$/);
       if (k === 'data-status') assert.match(v, /^(pending|confirmed|false_positive|ignored|fixed)$/);
       if (k === 'data-report') assert.match(v, /^(none|ready|submitted|accepted|rejected|duplicate)$/);
@@ -794,6 +794,23 @@ test('one line says what a report still needs; the text is copied for its platfo
   await own.click('[data-fx="check"]');
   assert.deepEqual(own.sent('POST')[0][1], { action: 'check' });
   assert.equal(own.text('.fx-ready'), 'Checking the report…');
+});
+
+test('a finding whose proof may be a decoy says so over its report, until a person sets the status', async () => {
+  const reason = 'Not confirmed in the hunt: the proof looks like a decoy. Check it by hand, then set the status.';
+  const held = (over) => finding({ module: 'hunt', hunt_check: 'not_verified', report_md: '# Leak', ai: { provider: 'autoar-hunt', reason }, ...over });
+  const set = 'PATCH /api/findings/5';
+  const p = await page({ at: '/findings/5', items: [held()], answers: { [set]: () => ({ finding: held({ bug_status: 'confirmed', bug_status_set: true }) }) } });
+  assert.equal(p.text('#fx-decoy'), reason);
+  await p.pick('#fx-p-status [data-fx-set="status"]', 'confirmed');
+  assert.deepEqual(p.sent('PATCH')[0][1], { bug_status: 'confirmed' });
+  assert.equal(p.text('#fx-decoy'), '');
+  const doubted = 'Confirmed in the hunt, but the proof may be a decoy. Check it by hand.';
+  assert.equal((await page({ at: '/findings/5', items: [held({ bug_status: 'confirmed', hunt_check: 'verified', ai: { provider: 'autoar-hunt', reason: doubted } })] })).text('#fx-decoy'), doubted);
+
+  for (const over of [{ report_md: '' }, { ai: { provider: 'autoar-hunt', reason: 'Confirmed in the hunt.' } }, { ai: undefined }, { ai: { provider: 'openai', reason: 'a decoy' } }]) {
+    assert.equal((await page({ at: '/findings/5', items: [held(over)] })).text('#fx-decoy'), '');
+  }
 });
 
 test('an opened readiness line stays open, and a report that did not change is left alone', async () => {

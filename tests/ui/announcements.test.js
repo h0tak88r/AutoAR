@@ -98,10 +98,10 @@ test('unread marker, mark one and mark all', async () => {
   assert.ok(!p.articles()[0].className.includes('unread'));
 
   const q = await page({ items: [item()] });
-  assert.deepEqual([q.menu(), q.note()], [['Mark all read', 'Sync now'], '1 unread. Last sync 5m ago.']);
+  assert.deepEqual([q.menu(), q.note()], [['Mark all read', 'Sync now', 'Assets of the hunts'], '1 unread. Last sync 5m ago.']);
   await q.act('read');
   assert.equal(q.calls.at(-1), 'POST /api/announcements/read {"all":true,"up_to":7}');
-  assert.deepEqual([q.menu(), q.note()], [['Sync now'], '0 unread. Last sync 5m ago.']);
+  assert.deepEqual([q.menu(), q.note()], [['Sync now', 'Assets of the hunts'], '0 unread. Last sync 5m ago.']);
 
   const r = await page({ items: [item()] });
   r.server.fail = 'nope';
@@ -160,11 +160,11 @@ test('the sync, when it was last and what went wrong with an account', async () 
   p.menu();
   await p.act('sync');
   assert.ok(p.calls.includes('POST /api/announcements/sync {}'));
-  assert.deepEqual([p.note(), p.menu()], ['1 unread. Reading the platforms now.', ['Mark all read']], 'no second one while it runs');
+  assert.deepEqual([p.note(), p.menu()], ['1 unread. Reading the platforms now.', ['Mark all read', 'Assets of the hunts']], 'no second one while it runs');
   assert.ok(p.view.textContent.includes('read 12 of 500 programs'));
   const none = await page({ items: [item()], status: { has_account: false } });
   assert.ok(none.view.textContent.includes('No Bugcrowd account is saved'));
-  assert.deepEqual(none.menu(), ['Mark all read']);
+  assert.deepEqual(none.menu(), ['Mark all read', 'Assets of the hunts']);
   assert.match((await page({ status: { has_account: false } })).text(), /^No announcements yet They come from a Bugcrowd account, which an admin adds in Settings\.$/);
 });
 

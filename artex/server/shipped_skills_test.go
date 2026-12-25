@@ -71,3 +71,18 @@ func TestBbotSkillIngestionTreatsEventsAsUntrusted(t *testing.T) {
 		}
 	}
 }
+
+func TestDelegationSectionsOfSkills(t *testing.T) {
+	for dir, marker := range map[string]string{
+		"codeaudit":       "permission or security control that the operator did not name explicitly",
+		"ai-app-security": "Check the author fit",
+	} {
+		raw, err := os.ReadFile(filepath.Join("..", "skills", dir, "SKILL.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), marker) {
+			t.Errorf("skill %s: missing %q", dir, marker)
+		}
+	}
+}

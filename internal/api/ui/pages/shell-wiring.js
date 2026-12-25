@@ -32,8 +32,7 @@
  }
  });
 
- // Hunt and the parts inside it unfold: the head toggles its submenu, and that choice is remembered across
- // reloads. A group nobody touched starts as index.html has it.
+ // Hunt unfolds: the head toggles its submenu, and that choice is remembered across reloads.
  const GROUPS_KEY = 'autoar.sidebar.groups';
  let savedGroups = {};
  try { savedGroups = JSON.parse(localStorage.getItem(GROUPS_KEY) || '{}'); } catch (e) { /* ignore */ }

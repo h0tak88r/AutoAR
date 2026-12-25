@@ -147,7 +147,10 @@ func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 	switch strings.ToLower(rec.Status) {
 	case "running", "starting":
 	case db.ScanStatusQueued:
-		return nil, "it was still queued for a scan slot and never started"
+		// It may have been waiting to go on, with a part of it done.
+		if _, begun := loadSweepCheckpoint(rec.ScanID); !begun && len(rec.CompletedPhases) == 0 {
+			return nil, "it was still queued for a scan slot and never started"
+		}
 	default:
 		return nil, "it was " + rec.Status + " when AutoAR stopped"
 	}

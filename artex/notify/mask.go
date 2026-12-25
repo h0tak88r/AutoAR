@@ -19,17 +19,20 @@ const MaskedPrefix = "__masked__"
 
 // MaskedValue generates a masked value:
 //
-//	"__masked__"              original value too short, no hint given
+//	"__masked__"              original value too short for a hint
 //	"__masked__:…ab12cd"      carries the last 6 characters of the original as a hint
 //
 // Exposing only the last 6 characters is a deliberate choice: the recognizable
 // part of a webhook address is at its end (e.g. WeCom's key, Feishu's bot id),
 // while the prefix part is the same across bots and has no discriminative value.
-// The last 6 characters are not enough to reconstruct the credential, but enough
-// for the person who configured it to recognize "that's my group".
+// The hint is only given when at least as many characters stay hidden as are
+// shown: an 8-character credential whose last 6 characters are echoed is
+// effectively published, and a reader cannot tell the hint from the secret.
+const maskedHintMinRunes = 12
+
 func MaskedValue(secret string) string {
 	runes := []rune(secret)
-	if len(runes) <= 6 {
+	if len(runes) < maskedHintMinRunes {
 		return MaskedPrefix
 	}
 	return MaskedPrefix + ":…" + string(runes[len(runes)-6:])

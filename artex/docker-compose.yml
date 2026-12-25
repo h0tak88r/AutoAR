@@ -90,6 +90,11 @@ services:
       ARTEX_LLM_API_KEY: ${ARTEX_LLM_API_KEY:-}
       ARTEX_LLM_CUSTOM_HEADERS: ${ARTEX_LLM_CUSTOM_HEADERS:-}
       ARTEX_LLM_PROXY: ${ARTEX_LLM_PROXY:-}
+      # LLM stall-protection timeouts (empty = code defaults 5m header / 3m idle;
+      # REQUEST_TIMEOUT, when set, replaces both). See .env.example.
+      ARTEX_LLM_REQUEST_TIMEOUT: ${ARTEX_LLM_REQUEST_TIMEOUT:-}
+      ARTEX_LLM_RESPONSE_HEADER_TIMEOUT: ${ARTEX_LLM_RESPONSE_HEADER_TIMEOUT:-}
+      ARTEX_LLM_STREAM_IDLE_TIMEOUT: ${ARTEX_LLM_STREAM_IDLE_TIMEOUT:-}
       # Exact host:port list the model-list fetch may reach on private addresses (e.g. host.docker.internal:11434 for Ollama).
       ARTEX_LLM_PRIVATE_ENDPOINTS: ${ARTEX_LLM_PRIVATE_ENDPOINTS:-}
       ARTEX_NOTIFY_PRIVATE_ENDPOINTS: ${ARTEX_NOTIFY_PRIVATE_ENDPOINTS:-}
@@ -104,13 +109,42 @@ services:
       # disables it. Cost: about 154 bytes per tool result plus one system note.
       ARTEX_UNTRUSTED_BOUNDARY: ${ARTEX_UNTRUSTED_BOUNDARY:-}
       ARTEX_UPDATE_CHECK: ${ARTEX_UPDATE_CHECK:-}
+      # Clean-room re-verification of high and critical findings: off (empty) by default.
+      ARTEX_CLEAN_ROOM_RETEST: ${ARTEX_CLEAN_ROOM_RETEST:-}
       ARTEX_DNSLOG_POLL_INTERVAL: ${ARTEX_DNSLOG_POLL_INTERVAL:-}
       # Noise profile for target requests: off (default) | quiet | balanced | aggressive.
       ARTEX_NOISE_PROFILE: ${ARTEX_NOISE_PROFILE:-}
       ARTEX_TARGET_USER_AGENT: ${ARTEX_TARGET_USER_AGENT:-}
+      # Slow down on a host that answers with rate limits (default on; off to disable).
+      ARTEX_TARGET_BACKOFF: ${ARTEX_TARGET_BACKOFF:-}
+      # "Not found" answers in a row that mark a sterile path sweep (default 400; off to disable).
+      ARTEX_NOT_FOUND_STORM: ${ARTEX_NOT_FOUND_STORM:-}
+      # Polling/failure-loop guards and Bash tool hints (empty = code defaults;
+      # see .env.example). Without these lines a .env setting is silently ignored.
+      ARTEX_ANTIPOLL_REPEAT: ${ARTEX_ANTIPOLL_REPEAT:-}
+      ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH: ${ARTEX_ANTIPOLL_EXTRA_RESPONSE_HASH:-}
+      ARTEX_ANTIPOLL_EXTRA_TOOLS: ${ARTEX_ANTIPOLL_EXTRA_TOOLS:-}
+      ARTEX_ANTIPOLL_READ_TOOLS: ${ARTEX_ANTIPOLL_READ_TOOLS:-}
+      ARTEX_ANTIPOLL_WAIT_TOOLS: ${ARTEX_ANTIPOLL_WAIT_TOOLS:-}
+      ARTEX_ANTIPOLL_MUTATE_TOOLS: ${ARTEX_ANTIPOLL_MUTATE_TOOLS:-}
+      ARTEX_FAILLOOP_REPEAT: ${ARTEX_FAILLOOP_REPEAT:-}
+      ARTEX_BASH_PREEMPT_REPEAT: ${ARTEX_BASH_PREEMPT_REPEAT:-}
+      # DNS-enrichment resolvers (empty = /etc/resolv.conf, off = disabled),
+      # per-call context-size telemetry (empty = on; 0/false/off/no disables),
+      # paused-sandbox idle grace (empty = 30m) and RSI lessons mode
+      # (empty/off default; shadow|inject). See .env.example.
+      ARTEX_DNS_RESOLVERS: ${ARTEX_DNS_RESOLVERS:-}
+      ARTEX_CONTEXT_TELEMETRY: ${ARTEX_CONTEXT_TELEMETRY:-}
+      ARTEX_PAUSED_SANDBOX_IDLE_WAIT: ${ARTEX_PAUSED_SANDBOX_IDLE_WAIT:-}
+      ARTEX_RSI_LESSONS: ${ARTEX_RSI_LESSONS:-}
+      # Shortest planner heartbeat a task may ask for, in seconds (default 600, at least 60).
+      ARTEX_MIN_PLAN_HEARTBEAT_S: ${ARTEX_MIN_PLAN_HEARTBEAT_S:-}
       # Opt-in shared browser with live view and operator take-over (Function -> Browser),
       # for CAPTCHAs, 2FA and interactive logins. Default off; see README.
       ARTEX_SHARED_BROWSER: ${ARTEX_SHARED_BROWSER:-}
+      # Headed shared browser for interactive login; also needs a DISPLAY
+      # reachable from the panel (host start or an X-socket override).
+      ARTEX_BROWSER_HEADED: ${ARTEX_BROWSER_HEADED:-}
       ARTEX_SHARED_BROWSER_LOCK_TIMEOUT: ${ARTEX_SHARED_BROWSER_LOCK_TIMEOUT:-}
       # Hierarchical run budgets: unset or 0 = unlimited (no change). See README.
       ARTEX_TASK_BUDGET_TOKENS: ${ARTEX_TASK_BUDGET_TOKENS:-}
@@ -121,6 +155,7 @@ services:
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_COST: ${ARTEX_INTENT_BUDGET_COST:-}
       ARTEX_INTENT_BUDGET_USD: ${ARTEX_INTENT_BUDGET_USD:-}
+      ARTEX_BUDGET_CACHE_FACTOR: ${ARTEX_BUDGET_CACHE_FACTOR:-}
       # Opt-in OpenTelemetry traces over OTLP/HTTP; empty = off. See docs/OPS.md.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
@@ -136,6 +171,7 @@ services:
       # runner is part of this compose file; its token must be set in .env.
       ARTEX_SANDBOX: ${ARTEX_SANDBOX:-required}
       ARTEX_STATEFUL_GUARD: ${ARTEX_STATEFUL_GUARD:-on}
+      ARTEX_STATEFUL_LEASE_TTL_S: ${ARTEX_STATEFUL_LEASE_TTL_S:-}
       # Opt-in tmux-backed interactive PTY sessions inside worker containers (off by default).
       # Note: container isolation, egress proxy, and target gate remain active, but Bash-only
       # argv rules and the built-in "Pipe into a shell" rule do not inspect shell_send input.

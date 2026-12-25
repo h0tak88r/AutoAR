@@ -27,6 +27,20 @@ func TestFindingFindersAndGroups(t *testing.T) {
 	if err := SetScanPrivate("private", "admin", true); err != nil {
 		t.Fatal(err)
 	}
+	// Hunt 7 found d and f again, which scans had found, and hunt 8 what hunt 7 had.
+	for n, id := range map[int64]string{1: "d", 2: "f", 3: "a"} {
+		f, err := findingTitled(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveHuntEngineFinding(HuntEngineFinding{EngineID: n, TaskID: 7 + n/3, FindingID: f, Linked: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A link of a copy says nothing new, and one from before the column has no hunt.
+	if err := SaveHuntEngineFinding(HuntEngineFinding{EngineID: 4, TaskID: 9, FindingID: 0, Linked: true}); err != nil {
+		t.Fatal(err)
+	}
 	names := func(f FindingFilter) string {
 		t.Helper()
 		f.Sort = "title"
@@ -40,7 +54,7 @@ func TestFindingFindersAndGroups(t *testing.T) {
 		}
 		return out
 	}
-	for finder, want := range map[string]string{"": "abcdefgh", "hunts": "abc", "hunt:7": "ab", "hunt:9": "", "scans": "def", "reports": "g", "manual": "h"} {
+	for finder, want := range map[string]string{"": "abcdefgh", "hunts": "abcdf", "hunt:7": "abdf", "hunt:8": "ac", "hunt:9": "", "scans": "def", "reports": "g", "manual": "h"} {
 		if got := names(FindingFilter{Finder: finder}); got != want {
 			t.Errorf("finder %q lists %q, want %q", finder, got, want)
 		}
@@ -76,17 +90,26 @@ func TestFindingFindersAndGroups(t *testing.T) {
 			t.Errorf("by %s: %s (%d)\nwant %s", by, strings.Join(got, ", "), total, want)
 		}
 	}
-	if groups, _, err := ListFindingGroups(FindingFilter{Finder: "hunts"}, "program"); err != nil || len(groups) != 2 || fmt.Sprint(groups[0].Severities) != "map[high:1 low:1]" {
+	if groups, _, err := ListFindingGroups(FindingFilter{Finder: "hunt:7", ExcludePrivate: true}, "program"); err != nil || len(groups) != 2 || fmt.Sprint(groups[0].Severities) != "map[high:1 low:1]" {
 		t.Errorf("groups = %+v, %v", groups, err)
 	}
 	view, err := GetFindingFacetsView("", false, true)
-	if err != nil || fmt.Sprint(view.Hunts) != "[{8 acme api 1} {7 acme web 2}]" {
+	if err != nil || fmt.Sprint(view.Hunts) != "[{8 acme api 2} {7 acme web 3}]" {
 		t.Errorf("hunts = %+v, %v", view.Hunts, err)
 	}
 	bugs, _, err := FindingStateCounts(FindingFilter{ExcludePrivate: true})
 	if err != nil || bugs["pending"] != 7 {
 		t.Errorf("counts = %v, %v: a private scan must not show in them", bugs, err)
 	}
+}
+
+func findingTitled(title string) (id int64, err error) {
+	c, _, err := findingDB()
+	if err != nil {
+		return 0, err
+	}
+	err = c.query(`SELECT id FROM findings WHERE title = ?`, func(r rowScanner) error { return r.Scan(&id) }, title)
+	return id, err
 }
 
 // Findings from before the column get their hunt from their notes, once.

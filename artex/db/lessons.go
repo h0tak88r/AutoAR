@@ -180,7 +180,7 @@ func extractLessonsForTaskQ(ctx context.Context, q sqlExecQuerier, taskID int64)
 		verdict   string
 	}
 	rows, err := q.QueryContext(ctx, `
-		SELECT f.id, f.vulnclass, f.name, f.summary, f.severity, f.status,
+		SELECT f.id, f.vulnclass, f.name, f.summary, `+normalizedSeveritySQL("f.severity")+`, f.status,
 		       COALESCE(r.id,0), COALESCE(r.verdict,'')
 		FROM findings f
 		LEFT JOIN LATERAL (

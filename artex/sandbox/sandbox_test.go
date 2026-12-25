@@ -383,7 +383,7 @@ func renderComposeFiles(t *testing.T, files []string, extra ...string) composePr
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken")
+	env = append(env, "POSTGRES_PASSWORD=test", "ARTEX_RUNNER_TOKEN=testtoken", "ARTEX_JEPA_TOKEN=test-token")
 	env = append(env, extra...)
 	// --env-file /dev/null: Compose would otherwise also read the checkout's
 	// .env, which would make the rendered fixture depend on the developer's file.
@@ -393,9 +393,10 @@ func renderComposeFiles(t *testing.T, files []string, extra ...string) composePr
 	}
 	cmd := exec.Command("docker", append(args, "config", "--format", "json")...)
 	cmd.Env = env
-	out, err := cmd.CombinedOutput()
+	// Compose can emit warnings on stderr and sensitive values in the rendered JSON.
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("docker compose config failed: %v\n%s", err, out)
+		t.Fatalf("docker compose config failed: %v", err)
 	}
 	var cfg composeProject
 	if err := json.Unmarshal(out, &cfg); err != nil {
@@ -467,6 +468,32 @@ func TestComposeSandboxConfigBoundary(t *testing.T) {
 	assertRunnerSocket(t, cfg, "/var/run/docker.sock")
 }
 
+// Documented Compose overlays must merge and render, not merely parse as
+// standalone YAML. docker-compose.bench.yml is excluded: it references
+// gitignored local artifacts (Dockerfile.bench, bench/.env) absent in CI.
+// AutoAR has no desktop, OrbStack and SELinux overlays.
+func TestComposeDocumentedOverlaysRender(t *testing.T) {
+	cases := []struct {
+		name    string
+		files   []string
+		service string
+	}{
+		{"base", []string{"../docker-compose.yml"}, "artex"},
+		{"egress", []string{"../docker-compose.yml", "../docker-compose.egress.yml"}, "egress-guard"},
+		{"ghidra", []string{"../docker-compose.yml", "../docker-compose.ghidra.yml"}, "ghidra"},
+		{"jepa", []string{"../docker-compose.yml", "../docker-compose.jepa.yml"}, "jepa"},
+		{"ghcr-jepa", []string{"../docker-compose.ghcr.yml", "../docker-compose.jepa.yml"}, "jepa"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := renderComposeFiles(t, tc.files)
+			if _, ok := cfg.Services[tc.service]; !ok {
+				t.Fatalf("rendered compose has no %q service", tc.service)
+			}
+		})
+	}
+}
+
 func TestGHCRComposeLandlockSettings(t *testing.T) {
 	cfg := renderComposeFiles(t, []string{"../docker-compose.ghcr.yml"}, "ARTEX_LANDLOCK=required")
 	if got := cfg.Services["artex-runner"].Environment["ARTEX_LANDLOCK"]; got != "required" {
@@ -500,6 +527,7 @@ func TestComposeCostBudgetEnvForwarding(t *testing.T) {
 		"ARTEX_TASK_BUDGET_USD",
 		"ARTEX_INTENT_BUDGET_COST",
 		"ARTEX_INTENT_BUDGET_USD",
+		"ARTEX_BUDGET_CACHE_FACTOR",
 	}
 	for _, file := range []string{"docker-compose.yml", "docker-compose.ghcr.yml"} {
 		raw, err := os.ReadFile("../" + file)

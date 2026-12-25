@@ -165,6 +165,10 @@ func TestBrowserSession(t *testing.T) {
 			Host, Account string
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if r.URL.Path == recordsPath {
+			_, _ = w.Write([]byte(`{"open":false}`))
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer "+engineTokenVector || r.URL.Path != browserSessionsPath {
 			t.Errorf("AutoAR cannot tell who asks: %s %v", r.URL.Path, r.Header)
 		}

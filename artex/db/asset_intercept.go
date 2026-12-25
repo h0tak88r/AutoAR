@@ -15,7 +15,9 @@ type AssetInterceptRule struct {
 	Builtin bool   `json:"builtin"`
 	// Action is only used by task-level rules: 'block'=intercept, 'allow'=allow (whitelist).
 	// Global rules (asset_intercept_rules) do not have this column; it is always empty and treated as intercept.
-	Action    string    `json:"action,omitempty"`
+	Action string `json:"action,omitempty"`
+	// Spares are the names a built-in rule leaves alone in one hunt (HuntRules).
+	Spares    string    `json:"-"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

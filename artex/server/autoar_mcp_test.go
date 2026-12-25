@@ -208,11 +208,32 @@ func TestAgentsGetTheMCPServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{m: &Manager{pg: pg}, autoar: testAutoARMode("")}
-	if err := s.discoverAndCacheMCP(t.Context(), m); err != nil {
+	if err := s.discoverStoredMCP(t.Context(), m.ID); err != nil {
 		t.Fatal(err)
 	}
 	if names, _ := pg.MCPToolNames(m.ID); !slices.Equal(names, []string{"mcp__hunt-command__hang", "mcp__hunt-command__show"}) {
 		t.Errorf("remembered: %v", names)
+	}
+}
+
+// A new server is asked for its tools at once, with the key it was saved with.
+func TestNewMCPServerShowsItsTools(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	m := testMCPs(t)[1]
+	m.Name, m.Enabled = "hunt-new", true
+	body, _ := json.Marshal(m)
+	var saved struct{ ID int64 }
+	if resp := request("POST", "/api/mcp", string(body)); json.Unmarshal(resp.Body.Bytes(), &saved) != nil || saved.ID == 0 {
+		t.Fatalf("HTTP %d %s", resp.Code, resp.Body.String())
+	}
+	if names, _ := s.m.pg.MCPToolNames(saved.ID); !slices.Equal(names, []string{"mcp__hunt-new__hang", "mcp__hunt-new__show"}) {
+		t.Errorf("tools: %v", names)
+	}
+	if err := s.m.pg.DeleteMCP(saved.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.discoverStoredMCP(t.Context(), saved.ID); err == nil {
+		t.Error("a deleted server was asked for its tools")
 	}
 }
 

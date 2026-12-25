@@ -22,6 +22,8 @@ const (
 	ReasonContentEncoding  = "not rewritten: content-encoding"
 	ReasonNoBodyAllowed    = "not rewritten: no body allowed"
 	ReasonConnectionHeader = "header named in Connection"
+	ReasonClearHTTP        = "credential not added over clear HTTP: start the host matcher with http:// to allow it"
+	ReasonMisdirected      = "credential not added: the connection goes to another host"
 )
 
 // Error classes: the only thing the engine reports about a failed rule. They

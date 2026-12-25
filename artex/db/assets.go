@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // =====================================================================
@@ -135,13 +137,6 @@ func (s *AssetStore) withCompanyScopeMutation(fn func(*AssetStore) (int64, error
 	return id, nil
 }
 
-func (s *AssetStore) resolveCompanyWithICP(rootDomain, ipStr, icp string) (*int64, error) {
-	if s.tx != nil {
-		return resolveCompanyWithICP(s.tx, rootDomain, ipStr, icp)
-	}
-	return s.company.ResolveCompanyWithICP(rootDomain, ipStr, icp)
-}
-
 // resolveCompanyForTask prefers the company scope of the task writing the
 // asset, then falls back to the global attribution lookup. This keeps a fresh
 // company's writes attributable to that company when its scope overlaps an
@@ -160,6 +155,13 @@ func (s *AssetStore) resolveCompanyForTask(rootDomain, ipStr, icp string, taskID
 // =====================================================================
 // Helpers
 // =====================================================================
+
+func taskIDArray(taskID int64) string {
+	if taskID > 0 {
+		return fmt.Sprintf("{%d}", taskID)
+	}
+	return "{}"
+}
 
 // calcCSegment computes the /24 (IPv4) or /48 (IPv6) network for an IP string.
 func calcCSegment(ipStr string) string {
@@ -184,7 +186,8 @@ func calcCSegment(ipStr string) string {
 }
 
 // normalizeURL lowercases scheme and host, drops userinfo (credentials must
-// never reach assets.url), and strips trailing slash from bare roots.
+// never reach assets.url), strips an explicit default port (:80 for http,
+// :443 for https), and strips trailing slash from bare roots.
 func normalizeURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -192,12 +195,82 @@ func normalizeURL(raw string) string {
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Host = strings.ToLower(u.Host)
+	if u.Hostname() != "" {
+		if port := u.Port(); (u.Scheme == "http" && port == "80") || (u.Scheme == "https" && port == "443") {
+			u.Host = strings.TrimSuffix(u.Host, ":"+port)
+		} else if port == "" && strings.HasSuffix(u.Host, ":") {
+			u.Host = strings.TrimSuffix(u.Host, ":")
+		}
+	}
 	u.User = nil
 	s := u.String()
-	if strings.HasSuffix(s, "/") && u.Path == "/" && u.RawQuery == "" {
+	if strings.HasSuffix(s, "/") && u.Path == "/" && u.RawQuery == "" && u.Fragment == "" {
 		s = strings.TrimSuffix(s, "/")
 	}
 	return s
+}
+
+// explicitDefaultPortURL returns the legacy explicit-default-port spelling
+// (:80 for http, :443 for https) for a canonical portless URL, or "" if the
+// URL is not http/https, has no host, or already carries a port.
+func explicitDefaultPortURL(normURL string) string {
+	u, err := url.Parse(normURL)
+	if err != nil || u.Hostname() == "" || u.Port() != "" {
+		return ""
+	}
+	var defPort string
+	switch u.Scheme {
+	case "http":
+		defPort = "80"
+	case "https":
+		defPort = "443"
+	default:
+		return ""
+	}
+	u.Host = strings.TrimSuffix(u.Host, ":") + ":" + defPort
+	return u.String()
+}
+
+// rekeyLegacyDefaultPortAsset updates a legacy explicit-default-port row in
+// place to normURL when no canonical row exists yet, preserving its asset ID
+// and dependent references across upgrade. A concurrent insert racing on the
+// same canonical key rolls back only the savepoint and lets ON CONFLICT run.
+func rekeyLegacyDefaultPortAsset(tx *sql.Tx, assetType, normURL, method string) error {
+	legacyURL := explicitDefaultPortURL(normURL)
+	if legacyURL == "" || legacyURL == normURL {
+		return nil
+	}
+	if _, err := tx.Exec(`SAVEPOINT rekey_legacy_default_port`); err != nil {
+		return err
+	}
+	var err error
+	switch assetType {
+	case "service":
+		_, err = tx.Exec(`
+UPDATE assets
+SET url = $1
+WHERE type = 'service' AND service_type = 'http' AND url = $2
+  AND NOT EXISTS (SELECT 1 FROM assets WHERE type = 'service' AND service_type = 'http' AND url = $1)`,
+			normURL, legacyURL)
+	case "endpoint":
+		_, err = tx.Exec(`
+UPDATE assets
+SET url = $1
+WHERE type = 'endpoint' AND url = $2 AND method = $3
+  AND NOT EXISTS (SELECT 1 FROM assets WHERE type = 'endpoint' AND url = $1 AND method = $3)`,
+			normURL, legacyURL, method)
+	}
+	if err != nil {
+		_, _ = tx.Exec(`ROLLBACK TO SAVEPOINT rekey_legacy_default_port`)
+		_, _ = tx.Exec(`RELEASE SAVEPOINT rekey_legacy_default_port`)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil
+		}
+		return err
+	}
+	_, err = tx.Exec(`RELEASE SAVEPOINT rekey_legacy_default_port`)
+	return err
 }
 
 // stripURLUserinfo removes scheme://userinfo@ when url.Parse cannot. The
@@ -313,17 +386,7 @@ func (s *AssetStore) UpsertRootDomain(req UpsertRootDomainReq) (int64, error) {
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
-
-	var icpVal any
-	if req.ICP != "" {
-		icpVal = req.ICP
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	var id int64
 	err = s.tx.QueryRow(`
@@ -335,7 +398,7 @@ ON CONFLICT (domain) WHERE type = 'root_domain' DO UPDATE SET
     task_ids   = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     extra      = CASE WHEN `+upsertOwnerChanged+` THEN EXCLUDED.extra ELSE assets.extra || EXCLUDED.extra END,
     last_seen  = now()
-RETURNING id`, domain, icpVal, companyID, taskIDs).Scan(&id)
+RETURNING id`, domain, nullIfEmpty(req.ICP), companyID, taskIDs).Scan(&id)
 	return id, err
 }
 
@@ -425,22 +488,12 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	boundDomains := marshalStringArray(req.BoundDomains)
 	openPortsJSON, err := marshalPortServices(req.OpenPorts)
 	if err != nil {
 		return 0, err
-	}
-
-	var csegVal any
-	if cseg != "" {
-		csegVal = cseg
 	}
 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
@@ -458,7 +511,7 @@ func (s *AssetStore) UpsertIP(req UpsertIPReq) (int64, error) {
 		observationStale = "(assets.company_id IS NOT NULL AND assets.company_id IS DISTINCT FROM $7::bigint)"
 	}
 	var id int64
-	ipArgs := []any{req.IP, csegVal, boundDomains, openPortsJSON, companyID, taskIDs}
+	ipArgs := []any{req.IP, nullIfEmpty(cseg), boundDomains, openPortsJSON, companyID, taskIDs}
 	if req.ObservationOnly {
 		ipArgs = append(ipArgs, observationOwner)
 	}
@@ -612,23 +665,8 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 
 	cseg := calcCSegment(ipStr)
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
-	var icpVal, csegVal, ipVal any
-	if req.ICP != "" {
-		icpVal = req.ICP
-	}
-	if cseg != "" {
-		csegVal = cseg
-	}
-	if ipStr != "" {
-		ipVal = ipStr
-	}
 	recordType := req.RecordType
 	recordValueArr := marshalStringArray(req.RecordValue)
 
@@ -646,7 +684,7 @@ func (s *AssetStore) UpsertSubdomain(req UpsertSubdomainReq) (id int64, err erro
 		}
 		observationStale = "(assets.company_id IS DISTINCT FROM $10::bigint)"
 	}
-	subArgs := []any{domain, rootDomain, recordType, recordValueArr, ipVal, csegVal, icpVal, companyID, taskIDs}
+	subArgs := []any{domain, rootDomain, recordType, recordValueArr, nullIfEmpty(ipStr), nullIfEmpty(cseg), nullIfEmpty(req.ICP), companyID, taskIDs}
 	if req.ObservationOnly {
 		subArgs = append(subArgs, observationOwner)
 	}
@@ -696,27 +734,10 @@ func (s *AssetStore) UpsertApp(req UpsertAppReq) (int64, error) {
 		})
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
-	var bundleVal, catVal, descVal, icpVal, companyIDVal any
+	var companyIDVal any
 	companySource := "scope"
-	if req.BundleID != "" {
-		bundleVal = req.BundleID
-	}
-	if req.Category != "" {
-		catVal = req.Category
-	}
-	if req.Description != "" {
-		descVal = req.Description
-	}
-	if req.ICP != "" {
-		icpVal = req.ICP
-	}
 	if req.CompanyID != nil {
 		companyIDVal = *req.CompanyID
 		companySource = "explicit"
@@ -745,7 +766,7 @@ ON CONFLICT (bundle_id) WHERE type = 'app' AND bundle_id IS NOT NULL DO UPDATE S
     `+upsertCompanyIncomingExplicitWins+`
     task_ids        = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen       = now()
-RETURNING id`, bundleVal, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs).Scan(&id)
+RETURNING id`, nullIfEmpty(req.BundleID), req.Name, nullIfEmpty(req.Category), nullIfEmpty(req.Description), nullIfEmpty(req.ICP), companyIDVal, companySource, taskIDs).Scan(&id)
 	} else {
 		err = s.tx.QueryRow(`
 INSERT INTO assets(type, bundle_id, app_name, category, app_description, app_icp, company_id, company_source, task_ids)
@@ -757,7 +778,7 @@ ON CONFLICT (app_name) WHERE type = 'app' AND bundle_id IS NULL DO UPDATE SET
     `+upsertCompanyIncomingExplicitWins+`
     task_ids        = (SELECT ARRAY(SELECT DISTINCT unnest(assets.task_ids || EXCLUDED.task_ids))),
     last_seen       = now()
-RETURNING id`, req.Name, catVal, descVal, icpVal, companyIDVal, companySource, taskIDs).Scan(&id)
+RETURNING id`, req.Name, nullIfEmpty(req.Category), nullIfEmpty(req.Description), nullIfEmpty(req.ICP), companyIDVal, companySource, taskIDs).Scan(&id)
 	}
 	return id, err
 }
@@ -801,6 +822,9 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 		})
 	}
 	normURL := normalizeURL(req.URL)
+	if err := rekeyLegacyDefaultPortAsset(s.tx, "service", normURL, ""); err != nil {
+		return 0, err
+	}
 	domain, port, serviceName := parseURL(normURL)
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {
@@ -813,34 +837,12 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	techsArr := marshalStringArray(req.Technologies)
 	authJSON, err := marshalJSONBArray(req.Auth)
 	if err != nil {
 		return 0, err
-	}
-
-	var domainVal, ipVal, csegVal, titleVal, faviconVal any
-	if domain != "" {
-		domainVal = domain
-	}
-	if req.IP != "" {
-		ipVal = req.IP
-	}
-	if cseg != "" {
-		csegVal = cseg
-	}
-	if req.PageTitle != "" {
-		titleVal = req.PageTitle
-	}
-	if req.FaviconMMH3 != "" {
-		faviconVal = req.FaviconMMH3
 	}
 
 	companyUpdate, ownerChanged := upsertCompanyKeepExplicit, upsertOwnerChanged
@@ -859,8 +861,8 @@ func (s *AssetStore) UpsertHTTPService(req UpsertHTTPServiceReq) (int64, error) 
 	}
 	var id int64
 	svcArgs := []any{
-		normURL, serviceName, domainVal, ipVal, nullableInt(port), rootDomain,
-		csegVal, faviconVal, techsArr, req.StatusCode, req.ContentLength, titleVal,
+		normURL, serviceName, nullIfEmpty(domain), nullIfEmpty(req.IP), nullableInt(port), rootDomain,
+		nullIfEmpty(cseg), nullIfEmpty(req.FaviconMMH3), techsArr, req.StatusCode, req.ContentLength, nullIfEmpty(req.PageTitle),
 		authJSON, companyID, taskIDs,
 	}
 	if req.ObservationOnly {
@@ -979,30 +981,11 @@ func (s *AssetStore) UpsertOtherService(req UpsertOtherServiceReq) (int64, error
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	authJSON, err := marshalJSONBArray(req.Auth)
 	if err != nil {
 		return 0, err
-	}
-
-	var domainVal, rootDomainVal, ipVal, csegVal any
-	if domain != "" {
-		domainVal = domain
-	}
-	if rootDomain != "" {
-		rootDomainVal = rootDomain
-	}
-	if req.IP != "" {
-		ipVal = req.IP
-	}
-	if cseg != "" {
-		csegVal = cseg
 	}
 
 	var id int64
@@ -1027,8 +1010,8 @@ ON CONFLICT (COALESCE(domain,''), COALESCE(ip,''), port, service_name) WHERE typ
     `+upsertCompanyKeepExplicit+`
     last_seen  = now()
 RETURNING id`,
-		serviceName, domainVal, ipVal, req.Port, rootDomainVal,
-		csegVal, authJSON, companyID, taskIDs,
+		serviceName, nullIfEmpty(domain), nullIfEmpty(req.IP), req.Port, nullIfEmpty(rootDomain),
+		nullIfEmpty(cseg), authJSON, companyID, taskIDs,
 	).Scan(&id)
 	if err != nil {
 		return 0, err
@@ -1053,9 +1036,11 @@ RETURNING id`,
 
 // linkHostAssets ensures a service/endpoint's host is also registered as its own
 // root_domain and (when it's a real subdomain, not the apex or an IP) subdomain
-// asset — so those asset types stay populated and can anchor task scope. Best-effort.
+// asset — so those asset types stay populated and can anchor task scope. An IP
+// address is neither: it belongs to the ip assets. Best-effort.
 func (s *AssetStore) linkHostAssets(domain, rootDomain string, taskID int64) {
-	if rootDomain != "" {
+	// RootDomain returns an IP literal unchanged, so rootDomain can be an address.
+	if rootDomain != "" && net.ParseIP(rootDomain) == nil {
 		_, _ = s.UpsertRootDomain(UpsertRootDomainReq{Domain: rootDomain, TaskID: taskID})
 	}
 	if domain != "" && domain != rootDomain && net.ParseIP(domain) == nil {
@@ -1096,6 +1081,9 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 	}
 	method := strings.ToUpper(req.Method)
 	normURL := normalizeURL(req.URL)
+	if err := rekeyLegacyDefaultPortAsset(s.tx, "endpoint", normURL, method); err != nil {
+		return 0, err
+	}
 	domain, port, _ := parseURL(normURL)
 	rootDomain, _ := RootDomain(domain)
 	if rootDomain == "" {
@@ -1108,30 +1096,11 @@ func (s *AssetStore) UpsertEndpoint(req UpsertEndpointReq) (int64, error) {
 		return 0, err
 	}
 
-	var taskIDs string
-	if req.TaskID > 0 {
-		taskIDs = fmt.Sprintf("{%d}", req.TaskID)
-	} else {
-		taskIDs = "{}"
-	}
+	taskIDs := taskIDArray(req.TaskID)
 
 	paramsJSON, err := marshalJSONBArray(req.Params)
 	if err != nil {
 		return 0, err
-	}
-
-	var domainVal, rootDomainVal, ipVal, csegVal any
-	if domain != "" {
-		domainVal = domain
-	}
-	if rootDomain != "" {
-		rootDomainVal = rootDomain
-	}
-	if req.IP != "" {
-		ipVal = req.IP
-	}
-	if cseg != "" {
-		csegVal = cseg
 	}
 
 	var id int64
@@ -1156,8 +1125,8 @@ ON CONFLICT (url, method) WHERE type = 'endpoint' DO UPDATE SET
     `+upsertCompanyKeepExplicit+`
     last_seen  = now()
 RETURNING id`,
-		normURL, method, domainVal, ipVal, nullableInt(port), rootDomainVal,
-		paramsJSON, companyID, taskIDs, csegVal,
+		normURL, method, nullIfEmpty(domain), nullIfEmpty(req.IP), nullableInt(port), nullIfEmpty(rootDomain),
+		paramsJSON, companyID, taskIDs, nullIfEmpty(cseg),
 	).Scan(&id)
 	if err != nil {
 		return 0, err
@@ -1305,9 +1274,13 @@ func (s *AssetStore) DeleteByTaskID(taskID int64) (int64, error) {
 // assets. Domain/IP columns cover root domains, subdomains and non-HTTP
 // services; URL covers HTTP services and endpoints.
 func (s *AssetStore) HostsByTask(taskID int64) ([]string, error) {
-	rows, err := s.db.Query(`
+	return s.queryHosts(`
 SELECT COALESCE(domain,''), COALESCE(ip,''), COALESCE(url,'')
 FROM assets WHERE $1 = ANY(task_ids)`, taskID)
+}
+
+func (s *AssetStore) queryHosts(query string, args ...any) ([]string, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1584,34 +1557,24 @@ func scanAssets(rows *sql.Rows) ([]*Asset, error) {
 			a.ContentLength = &cl
 		}
 		// parse arrays
-		if len(taskIDsRaw) > 0 {
-			_ = json.Unmarshal(taskIDsRaw, &a.TaskIDs)
-		}
-		if len(boundDomainsRaw) > 0 {
-			_ = json.Unmarshal(boundDomainsRaw, &a.BoundDomains)
-		}
-		if len(openPortsRaw) > 0 {
-			_ = json.Unmarshal(openPortsRaw, &a.OpenPorts)
-		}
-		if len(recordValueRaw) > 0 {
-			_ = json.Unmarshal(recordValueRaw, &a.RecordValue)
-		}
-		if len(techsRaw) > 0 {
-			_ = json.Unmarshal(techsRaw, &a.Technologies)
-		}
-		if len(authRaw) > 0 {
-			_ = json.Unmarshal(authRaw, &a.Auth)
-		}
-		if len(paramsRaw) > 0 {
-			_ = json.Unmarshal(paramsRaw, &a.Params)
-		}
-		if len(extraRaw) > 0 {
-			_ = json.Unmarshal(extraRaw, &a.Extra)
-			delete(a.Extra, "autoar") // the engine's own mark, see onlyAutoARKnows
-		}
+		unmarshalIfPresent(taskIDsRaw, &a.TaskIDs)
+		unmarshalIfPresent(boundDomainsRaw, &a.BoundDomains)
+		unmarshalIfPresent(openPortsRaw, &a.OpenPorts)
+		unmarshalIfPresent(recordValueRaw, &a.RecordValue)
+		unmarshalIfPresent(techsRaw, &a.Technologies)
+		unmarshalIfPresent(authRaw, &a.Auth)
+		unmarshalIfPresent(paramsRaw, &a.Params)
+		unmarshalIfPresent(extraRaw, &a.Extra)
+		delete(a.Extra, "autoar") // the engine's own mark, see onlyAutoARKnows
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+func unmarshalIfPresent(raw []byte, dst any) {
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, dst)
+	}
 }
 
 const upsertOwnerChanged = `(assets.company_source <> 'explicit' AND assets.company_id IS NOT NULL AND EXCLUDED.company_id IS NOT NULL AND assets.company_id <> EXCLUDED.company_id)`

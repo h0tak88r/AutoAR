@@ -58,6 +58,26 @@ func (d *DB) SetSetting(key, value string) error {
 // SetSettingsAtomic upserts a group of settings in one statement. Omitted
 // keys are left untouched. Sort keys so concurrent updates lock rows in order.
 func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) error {
+	return upsertSettings(ctx, d, values)
+}
+
+// SaveSettings upserts values as SetSettingsAtomic does. When globalProxy is
+// not nil it also sets it by hand (SetManualGlobalProxy), in one transaction.
+func (d *DB) SaveSettings(ctx context.Context, values map[string]string, globalProxy *string) error {
+	if globalProxy == nil {
+		return d.SetSettingsAtomic(ctx, values)
+	}
+	return d.proxyPoolTx(func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE proxy_pool SET active=false WHERE active`); err != nil {
+			return err
+		}
+		all := map[string]string{GlobalProxySetting: *globalProxy}
+		maps.Copy(all, values)
+		return upsertSettings(ctx, tx, all)
+	})
+}
+
+func upsertSettings(ctx context.Context, q sqlExecQuerier, values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
@@ -76,7 +96,7 @@ func (d *DB) SetSettingsAtomic(ctx context.Context, values map[string]string) er
 		args = append(args, key, value)
 	}
 	query.WriteString(updateSettings)
-	_, err := d.ExecContext(ctx, query.String(), args...)
+	_, err := q.ExecContext(ctx, query.String(), args...)
 	return err
 }
 

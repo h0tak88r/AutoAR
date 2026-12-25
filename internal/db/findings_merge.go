@@ -490,8 +490,11 @@ func GetFindingFacetsView(scanID string, hideClosed, excludePrivate bool) (Findi
 	if err != nil {
 		return out, err
 	}
-	err = c.query(`SELECT f.hunt_id, MAX(f.hunt_name), COUNT(*) FROM findings f WHERE `+where+`
-		AND f.module = 'hunt' AND f.hunt_id > 0 GROUP BY f.hunt_id ORDER BY f.hunt_id DESC LIMIT 300`, func(r rowScanner) error {
+	if _, err := huntEngineDB(); err != nil { // its table may not be there yet
+		return out, err
+	}
+	err = c.query(`SELECT h.hunt_id, MAX(h.hunt_name), COUNT(DISTINCT f.id) FROM findings f JOIN `+findingsOfHunts+` h ON h.finding_id = f.id
+		WHERE `+where+` AND h.hunt_id > 0 GROUP BY h.hunt_id ORDER BY h.hunt_id DESC LIMIT 300`, func(r rowScanner) error {
 		var h HuntFacet
 		err := r.Scan(&h.ID, &h.Name, &h.Count)
 		out.Hunts = append(out.Hunts, h)

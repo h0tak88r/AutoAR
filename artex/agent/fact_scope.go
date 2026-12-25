@@ -1143,16 +1143,15 @@ func scopesFromWireCall(tool, input, result string) []sessionScopeObservation {
 		}
 		return []sessionScopeObservation{{ExchangeID: rr.ExchangeID, Scope: scopeFromWirePart(&root, mode, rr.Status, "", "")}}
 	case strings.EqualFold(tool, "WebFetch"), strings.EqualFold(tool, "Bash"):
-		return scopesFromGenericTool(tool, raw, result)
+		return scopesFromGenericTool(raw, result)
 	}
 	return nil
 }
 
-var sessionExchangeIDRe = regexp.MustCompile(`\b[0-9]{10}-[0-9]{4}\b`)
 var sessionURLRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
 var sessionStatusRe = regexp.MustCompile(`(?i)(?:HTTP/\d(?:\.\d)?\s+|status[^0-9]{0,8})([1-5][0-9]{2})\b`)
 
-func scopesFromGenericTool(tool, input, result string) []sessionScopeObservation {
+func scopesFromGenericTool(input, result string) []sessionScopeObservation {
 	var payload struct {
 		URL     string `json:"url"`
 		Command string `json:"command"`

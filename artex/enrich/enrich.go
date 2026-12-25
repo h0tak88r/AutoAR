@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/miekg/dns"
 	"github.com/projectdiscovery/dnsx/libs/dnsx"
+	"golang.org/x/net/html/charset"
 )
 
 // dnsResolversEnv selects the resolvers DNS enrichment may query. DNS leaves the
@@ -430,10 +432,10 @@ func (e *Engine) worker() {
 				if err := e.lookupAllowed(j.ctx, j.arg); err != nil {
 					slog.Info("[enrich] DNS lookup refused", "host", j.arg, "err", err)
 				} else {
-					e.doDNSContext(j.ctx, j.id, j.arg)
+					e.doDNSContext(j.ctx, j.arg)
 				}
 			case jobHTTP:
-				e.doHTTP(j.ctx, j.id, j.arg)
+				e.doHTTP(j.ctx, j.arg)
 			}
 		}
 	}
@@ -479,11 +481,11 @@ func (e *Engine) lookupAllowed(ctx context.Context, host string) error {
 	return nil
 }
 
-func (e *Engine) doDNS(id int64, host string) {
-	e.doDNSContext(context.Background(), id, host)
+func (e *Engine) doDNS(host string) {
+	e.doDNSContext(context.Background(), host)
 }
 
-func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
+func (e *Engine) doDNSContext(ctx context.Context, host string) {
 	if e.resolv == nil {
 		return
 	}
@@ -541,7 +543,7 @@ func (e *Engine) doDNSContext(ctx context.Context, id int64, host string) {
 
 var reTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
-func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
+func (e *Engine) doHTTP(ctx context.Context, rawURL string) {
 	host := hostOf(rawURL)
 	if host == "" {
 		return
@@ -572,7 +574,7 @@ func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) {
 	defer resp.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
 	statusCode := resp.StatusCode
-	title := extractTitle(body)
+	title := extractTitle(declaredToUTF8(body, resp.Header.Get("Content-Type")))
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 		URL:             rawURL,
 		StatusCode:      &statusCode,
@@ -597,6 +599,25 @@ func probedLength(declared int64, read int, readErr error) *int64 {
 	}
 	n := int64(read)
 	return &n
+}
+
+// declaredToUTF8 decodes a page the way a browser does: from its byte order
+// mark, its Content-Type header or its <meta> tag, else as Windows-1252 when the
+// title is not UTF-8.
+func declaredToUTF8(body []byte, contentType string) []byte {
+	enc, name, certain := charset.DetermineEncoding(body, contentType)
+	if name == "utf-8" || name == "replacement" {
+		return body
+	}
+	// windows-1252 is also the default for a page that declares nothing.
+	if name == "windows-1252" && !certain && utf8.Valid(reTitle.Find(body)) {
+		return body
+	}
+	out, err := enc.NewDecoder().Bytes(body)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 func extractTitle(body []byte) string {

@@ -334,7 +334,7 @@ func TestProbeSiteEnqueues(t *testing.T) {
 
 func TestDoDNSNilResolver(t *testing.T) {
 	e := &Engine{resolv: nil}
-	e.doDNS(1, "example.com") // must not panic
+	e.doDNS("example.com") // must not panic
 }
 
 // ---------------------------------------------------------------------------
@@ -343,13 +343,13 @@ func TestDoDNSNilResolver(t *testing.T) {
 
 func TestDoHTTPBadURL(t *testing.T) {
 	e := &Engine{client: &http.Client{}}
-	e.doHTTP(context.Background(), 1, "://") // must not panic
+	e.doHTTP(context.Background(), "://") // must not panic
 }
 
 func TestDoHTTPRequestError(t *testing.T) {
 	e := &Engine{client: &http.Client{}}
 	// A nil context makes NewRequestWithContext return an error.
-	e.doHTTP(nil, 1, "https://example.com") //nolint:staticcheck // intentional nil ctx
+	e.doHTTP(nil, "https://example.com") //nolint:staticcheck // intentional nil ctx
 }
 
 // ---------------------------------------------------------------------------
@@ -372,7 +372,7 @@ func TestDoHTTPIntegration(t *testing.T) {
 		closed: make(chan struct{}),
 	}
 
-	e.doHTTP(context.Background(), 1, ts.URL)
+	e.doHTTP(context.Background(), ts.URL)
 }
 
 func TestDoHTTPLargeBody(t *testing.T) {
@@ -394,7 +394,7 @@ func TestDoHTTPLargeBody(t *testing.T) {
 		closed: make(chan struct{}),
 	}
 
-	e.doHTTP(context.Background(), 1, ts.URL)
+	e.doHTTP(context.Background(), ts.URL)
 }
 
 func TestDoHTTPNoTitle(t *testing.T) {
@@ -413,7 +413,7 @@ func TestDoHTTPNoTitle(t *testing.T) {
 		closed: make(chan struct{}),
 	}
 
-	e.doHTTP(context.Background(), 1, ts.URL)
+	e.doHTTP(context.Background(), ts.URL)
 }
 
 func TestDoHTTPClientError(t *testing.T) {
@@ -424,7 +424,7 @@ func TestDoHTTPClientError(t *testing.T) {
 			}),
 		},
 	}
-	e.doHTTP(context.Background(), 1, "https://unreachable.test")
+	e.doHTTP(context.Background(), "https://unreachable.test")
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -477,7 +477,7 @@ func TestDoHTTPDeadDB(t *testing.T) {
 		jobs:   make(chan job, 8),
 		closed: make(chan struct{}),
 	}
-	e.doHTTP(context.Background(), 1, ts.URL)
+	e.doHTTP(context.Background(), ts.URL)
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +496,7 @@ func TestDoDNSIntegration(t *testing.T) {
 
 	// With nil resolver the method returns immediately; this confirms the path
 	// does not panic when the asset store is wired but the resolver is absent.
-	e.doDNS(1, "example.com")
+	e.doDNS("example.com")
 }
 
 func testResolver(t *testing.T) *Engine {
@@ -512,20 +512,20 @@ func testResolver(t *testing.T) *Engine {
 func TestDoDNSWithResolverDeadDB(t *testing.T) {
 	e := testResolver(t)
 	e.as = deadAssetStore(t)
-	e.doDNS(1, "example.com")
+	e.doDNS("example.com")
 }
 
 func TestDoDNSQueryError(t *testing.T) {
 	e := testResolver(t)
 	e.as = deadAssetStore(t)
-	e.doDNS(1, "this-domain-does-not-exist-artex-test.example")
+	e.doDNS("this-domain-does-not-exist-artex-test.example")
 }
 
 func TestDoDNSCNAME(t *testing.T) {
 	e := testResolver(t)
 	e.as = deadAssetStore(t)
 	// www.github.com typically returns a CNAME record.
-	e.doDNS(1, "www.github.com")
+	e.doDNS("www.github.com")
 }
 
 // ---------------------------------------------------------------------------
@@ -716,4 +716,29 @@ func TestNewWithProxy(t *testing.T) {
 		t.Fatal("New returned nil")
 	}
 	e.Close()
+}
+
+func TestTitleInDeclaredCharset(t *testing.T) {
+	tests := []struct {
+		name, contentType, body, want string
+	}{
+		{"header latin-1", "text/html; charset=ISO-8859-1", "<title>Administraci\xf3n</title>", "Administración"},
+		{"meta charset", "text/html", "<meta charset=\"windows-1252\"><title>Administraci\xf3n</title>", "Administración"},
+		{"meta http-equiv", "text/html", `<meta http-equiv="Content-Type" content="text/html; charset=gbk">` + "<title>\xc4\xe3\xba\xc3</title>", "你好"},
+		{"header wins over meta", "text/html; charset=utf-8", "<meta charset=iso-8859-1><title>Administración</title>", "Administración"},
+		{"utf-8", "text/html; charset=utf-8", "<title>Administración</title>", "Administración"},
+		{"unknown charset", "text/html; charset=nope", "<title>Plain</title>", "Plain"},
+		{"meta claims utf-16", "text/html", "<meta charset=utf-16><title>Plain</title>", "Plain"},
+		{"undeclared latin-1", "text/html", "<title>Caf\xe9</title>", "Café"},
+		{"undeclared utf-8 after 1 KiB", "text/html", strings.Repeat(" ", 2000) + "<title>Café</title>\xc3", "Café"},
+		{"meta in a comment", "text/html", "<!-- <meta charset=windows-1252> --><title>Café</title>", "Café"},
+		{"byte order mark wins over header", "text/html; charset=ISO-8859-1", "\xef\xbb\xbf<title>Café</title>", "Café"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := extractTitle(declaredToUTF8([]byte(tt.body), tt.contentType)); got != tt.want {
+				t.Errorf("title = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }

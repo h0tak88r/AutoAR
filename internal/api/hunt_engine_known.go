@@ -1,12 +1,17 @@
 package api
 
 import (
+	"cmp"
+	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/triage"
 )
 
 // What AutoAR already has on a program goes into the text of its hunt, so the
@@ -17,6 +22,8 @@ import (
 
 const (
 	huntKnownFindingsMax  = 40
+	huntKnownDismissedMax = 15
+	huntKnownFindingsRead = 2000
 	huntKnownCoverageMax  = 40
 	huntKnownEndpointsMax = 40
 	huntKnownRootsMax     = 10
@@ -26,14 +33,14 @@ const (
 
 // huntKnown is the record of one program, mostly as lines of text.
 type huntKnown struct {
-	Reported []string // findings AutoAR has, whatever became of them
-	Clean    []string // checks that found nothing
-	Open     []string // checks that were not finished
+	Reported  []string // bugs AutoAR has, with what became of them
+	Dismissed []string // findings a person closed as no bug or not worth a report
+	Clean     []string // checks that found nothing
+	Open      []string // checks that were not finished
 	huntAssets
 }
 
 // known reads it. A hunt also starts without it, so a failed read is only logged.
-// Findings of private scans stay out: every member can open the hunt.
 func (p *huntProgram) known(targets []string) huntKnown {
 	var k huntKnown
 	note := func(what string, err error) {
@@ -41,35 +48,16 @@ func (p *huntProgram) known(targets []string) huntKnown {
 			log.Printf("[hunt-engine] read the %s of %s: %v", what, p.label(), err)
 		}
 	}
-	found, _, err := db.ListFindings(db.FindingFilter{Program: p.id.Handle, ExcludePrivate: true, Limit: 300})
+	filed, err := p.id.recordPlatforms()
+	note("names", err)
+	k.Reported, k.Dismissed, err = p.knownFindings(filed)
 	note("findings", err)
-	for _, f := range found {
-		// A hit no one has looked at yet is no reason to skip a route. What an
-		// earlier hunt found is.
-		if (f.Platform != "" && !p.id.is(f.Platform, f.Program)) || (f.Status == "discovered" && f.Module != "hunt" && f.ScanID != "") {
-			continue
-		}
-		// What a hunt itself closed is in the coverage. As "already reported" it
-		// would keep the next hunt from looking there.
-		if f.Module == "hunt" && f.Status == "rejected" && huntEntryRank(f) == huntRankClosed {
-			continue
-		}
-		s := huntKnownText(f.Title, 130)
-		if at := huntKnownPath(f.MatchedAt); at != "" && !strings.Contains(s, at) {
-			s += " (" + f.Host + at + ")"
-		} else if f.Host != "" {
-			s += " (" + f.Host + ")"
-		}
-		if len(k.Reported) < huntKnownFindingsMax {
-			k.Reported = appendUniqueStr(k.Reported, s)
-		}
-	}
 
 	cells, _, err := db.ListHuntCoverage(db.HuntCoverageFilter{Program: p.id.Handle, Limit: 400})
 	note("coverage", err)
 	oldest := time.Now().Add(-huntKnownCoverageAge).Unix()
 	for _, c := range cells {
-		if (c.Platform != "" && !p.id.is(c.Platform, c.Program)) || c.UpdatedAt < oldest || p.verdict(c.Host) == "out" {
+		if !huntHasFold(filed, c.Platform) || c.UpdatedAt < oldest || p.verdict(c.Host) == "out" {
 			continue
 		}
 		s := strings.TrimSpace(c.Class + " on " + c.Host + " " + huntKnownText(c.Area, 80))
@@ -89,6 +77,142 @@ func (p *huntProgram) known(targets []string) huntKnown {
 		note("discovery scans", err)
 	}
 	return k
+}
+
+// knownFindings are the program's findings as lines of text, and those without a program
+// on a host that it has in scope. filed are the platforms they are filed under. Every member can open the hunt: findings of private
+// scans stay out, and what members do not see is hidden. With an error there can still be
+// lines: the program's own do not go when only the others cannot be read.
+func (p *huntProgram) knownFindings(filed []string) (reported, dismissed []string, err error) {
+	accounts, err := huntAccountMask()
+	if err != nil {
+		return nil, nil, err // nobody can tell what would have to be hidden
+	}
+	mine := db.FindingFilter{Program: p.id.Handle, Judged: true, ExcludePrivate: true, Sort: "-added", Limit: 500}
+	found, err := findingPages(mine, huntKnownFindingsRead)
+	if err != nil {
+		return nil, nil, err
+	}
+	found = slices.DeleteFunc(found, func(f *db.Finding) bool { return !huntHasFold(filed, f.Platform) })
+	mine.Program = db.NoProgram
+	loose, err := findingPages(mine, huntKnownFindingsRead)
+	inScope := p.inScope()
+	for _, f := range loose {
+		if inScope(db.NormalizeTarget(f.Host)) {
+			found = append(found, f)
+		}
+	}
+	attachCollabs(found...)
+
+	type bug struct {
+		name, said string
+		rank       int
+		seen       int64
+	}
+	var bugs, closed []bug
+	known := map[string]bool{}
+	for _, f := range found {
+		name := huntFindingName(f, accounts)
+		// A hit no one has looked at yet is no reason to skip a route. What an earlier
+		// hunt found is.
+		open := f.BugStatus == "confirmed" || f.BugStatus == "pending" && (f.Module == "hunt" || f.ScanID == "")
+		if huntFiled(f) || open {
+			said, rank := huntOutcome(f)
+			bugs, known[name] = append(bugs, bug{name, said, rank, f.FirstSeen}), true
+		} else if huntDismissed(f) {
+			closed = append(closed, bug{name, strings.ReplaceAll(f.BugStatus, "_", " "), 0, f.FirstSeen})
+		}
+		// Neither: what a hunt's own check closed is in the coverage, and what is fixed and
+		// was never reported is news when it is back.
+	}
+	// Often a known bug that a scan found once more.
+	closed = slices.DeleteFunc(closed, func(b bug) bool { return known[b.name] })
+	lines := func(list []bug) (out []string) {
+		slices.SortStableFunc(list, func(a, b bug) int { return cmp.Or(a.rank-b.rank, cmp.Compare(b.seen, a.seen)) })
+		for _, b := range list {
+			out = appendUniqueStr(out, b.name+" ["+b.said+"]")
+		}
+		return out
+	}
+	reported, dismissed = lines(bugs), lines(closed)
+	if more := len(reported) - huntKnownFindingsMax; more > 0 {
+		reported = append(reported[:huntKnownFindingsMax], fmt.Sprintf("and %d more that AutoAR has", more))
+	}
+	return reported, dismissed[:min(len(dismissed), huntKnownDismissedMax)], err
+}
+
+// huntFindingName is the title of a finding and where it is.
+func huntFindingName(f *db.Finding, accounts *strings.Replacer) string {
+	s, at := huntKnownText(huntTitle(accounts, f.Title), 130), huntKnownText(f.Host, 100)
+	if path := huntKnownPath(memberText(accounts, f.MatchedAt)); !strings.Contains(s, path) {
+		at += path
+	}
+	if at != "" {
+		s += " (" + at + ")"
+	}
+	return s
+}
+
+// huntFiled reports whether f has a report. A link says so too: not every platform tells
+// AutoAR its answer.
+func huntFiled(f *db.Finding) bool {
+	return f.ReportState != "none" && f.ReportState != "ready" || f.ReportRef != ""
+}
+
+// huntOutcome is the severity of a finding and what became of it, in the words of the
+// Findings page, and its place among the others: what a hunt would find again comes first.
+func huntOutcome(f *db.Finding) (string, int) {
+	said, rank := f.ReportState, 4 // duplicate, informative
+	if f.Collab != nil && f.Collab.PlatformStatus != "" {
+		said = f.Collab.PlatformStatus
+	} else if f.ReportRef != "" && (said == "none" || said == "ready") {
+		said = "submitted"
+	}
+	switch said {
+	case "submitted", "triaged":
+		rank = 0
+	case "needs_info":
+		said, rank = "needs info", 0
+	case "none", "ready":
+		if said, rank = "not submitted yet", 1; f.BugStatus == "pending" {
+			said, rank = "not confirmed yet", 3
+		}
+		switch huntDoubt(f) {
+		case db.HuntDecoyConfirmed:
+			said += ", the proof may be a decoy"
+		case db.HuntDecoyPending:
+			said = "not confirmed, the proof looks like a decoy"
+		}
+	case "accepted", "resolved", "paid":
+		rank = 2
+	case "na":
+		said = "not applicable"
+	case "rejected":
+		said = "rejected by the program"
+	}
+	severity := triage.NormalizeSeverity(f.Severity)
+	if f.AI != nil && f.AI.Severity != "" && f.AI.Severity != "unknown" {
+		severity = triage.NormalizeSeverity(f.AI.Severity) // a review's goes first, as on the page
+	}
+	if severity != "unknown" {
+		said = severity + ", " + said
+	}
+	return said, rank
+}
+
+// huntDismissed reports whether a person, not a hunt's check or an AI review, closed f as
+// no bug or not worth a report.
+func huntDismissed(f *db.Finding) bool {
+	return (f.BugStatus == "false_positive" || f.BugStatus == "ignored") &&
+		(f.BugStatusSet || huntHumanVerdict(f) != "" || f.Status == "rejected" && huntEntryRank(f) != huntRankClosed || huntDismissedThere(f))
+}
+
+// huntDismissedThere reports whether a person closed f on the hunt's own page. The status
+// there is a person's word, the hunt's check is kept apart from it and gives other reasons.
+// The finding that a duplicate repeats says what is there.
+func huntDismissedThere(f *db.Finding) bool {
+	return f.AI != nil && f.AI.Provider == huntReviewProvider && slices.ContainsFunc([]string{"false_positive", "ignored", "risk_accepted"},
+		func(status string) bool { return f.AI.Reason == huntFinding{Status: status}.closedReason() })
 }
 
 // huntAPIPath picks the paths from scripts that look like an interface. It leaves
@@ -128,11 +252,15 @@ func huntKnownPath(at string) string {
 }
 
 // huntKnownText keeps one short line of plain characters: titles, areas and
-// technologies can hold text a target chose.
+// technologies can hold text a target chose. A ";" goes too, it would begin an entry of
+// its own in the lists.
 func huntKnownText(s string, max int) string {
 	s = strings.Map(func(r rune) rune {
-		if r < ' ' || strings.ContainsRune("<>`\\\"", r) {
+		if !unicode.IsPrint(r) || strings.ContainsRune("<>`\\\"", r) {
 			return ' '
+		}
+		if r == ';' {
+			return ','
 		}
 		return r
 	}, s)
@@ -152,6 +280,7 @@ func (k huntKnown) brief(blind bool) string {
 	list("Paths seen in the target's scripts: ", k.Paths)
 	list("Tested clean before: ", k.Clean)
 	list("Started before and not finished: ", k.Open)
+	list("Never reported: a person looked at exactly these and dismissed them as no bug or not worth a report. The same thing again needs new proof, anything else there is open to test: ", k.Dismissed)
 	if blind {
 		b.WriteString("\n- This is a blind hunt: AutoAR's earlier findings and tests were left out on purpose.")
 	}

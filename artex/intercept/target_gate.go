@@ -68,19 +68,12 @@ func (s dbTargetStore) Hunt(scope db.TargetScopeRef) (int64, error) {
 }
 
 func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
-	rules, err := s.d.ListAssetInterceptRules()
-	if err != nil {
-		return nil, err
-	}
 	id, err := s.Hunt(scope)
-	if err != nil || id == 0 {
-		return rules, err
-	}
-	block, _, err := s.d.Assets().TaskInterceptRulesSplit(id)
 	if err != nil {
 		return nil, err
 	}
-	return append(rules, block...), nil
+	block, _, err := s.d.Assets().HuntRules(id)
+	return block, err
 }
 
 func (s dbTargetStore) TaskAllowRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {

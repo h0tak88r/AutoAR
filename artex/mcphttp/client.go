@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -76,6 +77,9 @@ type Client struct {
 	// after initialization, and the offered version already travels in the
 	// initialize body.
 	initialized bool
+	// renewing makes concurrent calls that find the session expired share one
+	// renewal. It is a one-slot lock that a cancelled call can stop waiting for.
+	renewing chan struct{}
 
 	// legacySSE is the pre-2025 MCP SSE transport used by servers such as GSL5.
 	legacySSE    bool
@@ -220,6 +224,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 		headers:  cleanHeaders,
 		http:     hc,
 		protocol: protocolVersion,
+		renewing: make(chan struct{}, 1),
 	}
 	if err := c.initialize(ctx); err != nil {
 		return nil, err
@@ -600,20 +605,102 @@ func (c *Client) notify(ctx context.Context, method string, params any) error {
 	return err
 }
 
-// roundTrip POSTs one JSON-RPC frame. When expectResp is false (a notification) the
-// server replies 202 Accepted with no body. Otherwise the reply is parsed from JSON
-// or from an SSE stream, whichever the server chose.
+// roundTrip sends one JSON-RPC frame. A server that restarted or dropped the
+// session answers 404, and the Streamable HTTP spec then requires a new session:
+// it is opened once and the frame, which the server did not process, is sent again.
 func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool) (*rpcResponse, error) {
 	if c.legacySSE {
 		return c.legacyRoundTrip(ctx, body, expectResp)
 	}
+	resp, expired, err := c.post(ctx, body, expectResp)
+	if expired == "" || body.Method == "initialize" || body.Method == "notifications/initialized" {
+		return resp, err
+	}
+	if c.http != nil && c.http.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.http.Timeout)
+		defer cancel()
+	}
+	if rerr := c.renewSession(ctx, expired); rerr != nil {
+		return nil, fmt.Errorf("mcp: session expired, renewal failed: %w", rerr)
+	}
+	resp, _, err = c.post(ctx, body, expectResp)
+	return resp, err
+}
+
+// renewSession replaces the expired session, unless another call already did.
+// The handshake runs on a separate Client, so calls in flight never see a
+// half-open session and a failed renewal is tried again by the next call.
+func (c *Client) renewSession(ctx context.Context, expired string) error {
+	select {
+	case c.renewing <- struct{}{}:
+		defer func() { <-c.renewing }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	c.mu.Lock()
+	renewed := c.sessionID != expired
+	c.mu.Unlock()
+	if renewed {
+		return nil
+	}
+	fresh := &Client{server: c.server, url: c.url, headers: c.headers, http: c.http}
+	if err := fresh.initialize(ctx); err != nil {
+		if fresh.sessionID != "" {
+			cleanupTimeout := 5 * time.Second
+			if c.http != nil && c.http.Timeout > 0 && c.http.Timeout < cleanupTimeout {
+				cleanupTimeout = c.http.Timeout
+			}
+			if ctx.Err() != nil {
+				go func() {
+					cctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+					defer cancel()
+					fresh.closeSession(cctx)
+				}()
+			} else {
+				cctx, cancel := context.WithTimeout(ctx, cleanupTimeout)
+				defer cancel()
+				fresh.closeSession(cctx)
+			}
+		}
+		return err
+	}
+	c.mu.Lock()
+	c.sessionID, c.protocol = fresh.sessionID, fresh.protocol
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Client) closeSession(ctx context.Context) {
+	c.mu.Lock()
+	sid := c.sessionID
+	c.mu.Unlock()
+	if sid == "" {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.url, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Mcp-Session-Id", sid)
+	applyHeaders(req, c.headers)
+	if resp, err := c.http.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+// post POSTs one JSON-RPC frame. When expectResp is false (a notification) the
+// server replies 202 Accepted with no body. Otherwise the reply is parsed from JSON
+// or from an SSE stream, whichever the server chose. expired is the session id the
+// frame carried when the server answered 404 to it, "" otherwise.
+func (c *Client) post(ctx context.Context, body rpcRequest, expectResp bool) (_ *rpcResponse, expired string, _ error) {
 	data, err := json.Marshal(body)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(data))
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -631,7 +718,7 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, hideAddress(err)
+		return nil, "", hideAddress(err)
 	}
 	defer resp.Body.Close()
 
@@ -645,15 +732,20 @@ func (c *Client) roundTrip(ctx context.Context, body rpcRequest, expectResp bool
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("mcp http %d: %s", resp.StatusCode, readSnippet(resp.Body))
+		if resp.StatusCode == http.StatusNotFound {
+			expired = sid
+		}
+		return nil, expired, fmt.Errorf("mcp http %d: %s", resp.StatusCode, readSnippet(resp.Body))
 	}
 	if !expectResp {
-		return nil, nil // notification — no JSON-RPC body to parse
+		return nil, "", nil // notification — no JSON-RPC body to parse
 	}
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		return parseSSE(resp.Body, body.ID)
+	if mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type")); err == nil && mediaType == "text/event-stream" {
+		out, err := parseSSE(resp.Body, body.ID)
+		return out, "", err
 	}
-	return decodeRPC(resp.Body)
+	out, err := decodeRPC(resp.Body)
+	return out, "", err
 }
 
 // decodeRPC reads one JSON-RPC response, refusing a body larger than

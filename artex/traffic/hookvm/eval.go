@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // PanicError wraps a runtime panic raised by hook code.
@@ -514,7 +515,7 @@ func (e *vm) setIndex(col, key, val any) {
 		e.alloc(int64(len(k)) + int64(len(vs))*16)
 		c[k] = vs
 	case []byte:
-		c[checkIdx(e.int(key), len(c))] = byte(e.int(val))
+		c[checkIdx(e.int(key), len(c))] = e.byte(val)
 	case []any:
 		c[checkIdx(e.int(key), len(c))] = val
 	default:
@@ -727,7 +728,7 @@ func (e *vm) evalCompositeLit(x *ast.CompositeLit, sc *env) any {
 			e.alloc(int64(len(x.Elts)))
 			out := make([]byte, len(x.Elts))
 			for i, el := range x.Elts {
-				out[i] = byte(e.int(e.eval(el, sc)))
+				out[i] = e.byte(e.eval(el, sc))
 			}
 			return out
 		}
@@ -839,7 +840,7 @@ func (e *vm) callBuiltin(name string, args []any) any {
 					out = append(out, b...)
 				} else {
 					e.alloc(1)
-					out = append(out, byte(e.int(a)))
+					out = append(out, e.byte(a))
 				}
 			}
 			return out
@@ -869,6 +870,9 @@ func (e *vm) callBuiltin(name string, args []any) any {
 				e.alloc(int64(len(v)))
 				return string(v)
 			case int64:
+				if v < 0 || v > utf8.MaxRune {
+					return string(utf8.RuneError) // as in Go
+				}
 				return string(rune(v))
 			}
 		}
@@ -877,7 +881,7 @@ func (e *vm) callBuiltin(name string, args []any) any {
 	case "float64":
 		return e.float(args[0])
 	case "byte":
-		return int64(byte(e.int(args[0])))
+		return int64(e.byte(args[0]))
 	case "panic":
 		if len(args) == 1 {
 			panic(args[0])
@@ -1019,7 +1023,7 @@ func (e *vm) getField(obj any, field string) any {
 func parseBasicLit(l *ast.BasicLit) (any, error) {
 	switch l.Kind {
 	case token.INT:
-		return strconv.ParseInt(l.Value, 0, 64)
+		return strconv.ParseInt(l.Value, 0, strconv.IntSize)
 	case token.FLOAT:
 		return strconv.ParseFloat(l.Value, 64)
 	case token.STRING:
@@ -1171,6 +1175,10 @@ func (e *vm) int(v any) int64 {
 	e.failf("expected int, got %T", v)
 	return 0
 }
+
+// byte is the lowest byte of a number, as Go's own conversion gives it.
+func (e *vm) byte(v any) byte { return byte(e.int(v) & 0xff) }
+
 func (e *vm) float(v any) float64 {
 	if f, ok := v.(float64); ok {
 		return f

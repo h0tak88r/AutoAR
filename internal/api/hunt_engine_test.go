@@ -907,6 +907,7 @@ func TestHuntEngineOptionsKeepTheScope(t *testing.T) {
 		"hunt with a foreign host":        {"source_task_ids", []string{"2"}, 400, "linked hunt 2 has beta.example in its scope"},
 		"hunt with an excluded host":      {"source_task_ids", []string{"3"}, 400, "careers.acme.example"},
 		"hunt that is gone":               {"source_task_ids", []string{"9"}, 404, "not started"},
+		"mode without the pacing rules":   {"task_mode", " CTF", 400, "only for a lab of your own"},
 	} {
 		code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", c.field: c.value})
 		if code != c.code || !strings.Contains(fmt.Sprint(out["error"]), c.says) || strings.Contains(raw, "NEVER") {
@@ -1101,6 +1102,144 @@ func TestHuntEngineKnowsEarlierWork(t *testing.T) {
 	}
 	if !strings.Contains(desc, "Hosts AutoAR knows: 1 under") || len(huntSent(e.created[1], "known_hosts")) != 1 || !strings.Contains(desc, "/api/v1/export") || !strings.Contains(desc, "This is a blind hunt: AutoAR's earlier findings and tests were left out on purpose.") {
 		t.Errorf("blind hunt: %s", desc)
+	}
+}
+
+// A hunt is told what became of each known bug. What a person dismissed was never reported.
+func TestHuntKnowsWhatBecameOfFindings(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	huntTestAccount(t, "app.acme.example", "acme")
+	add := func(f db.Finding) *db.Finding {
+		t.Helper()
+		if f.Host == "" {
+			f.Host, f.Program = "app.acme.example", "acme"
+		}
+		must(t, db.CreateFinding(&f))
+		return &f
+	}
+	answered := func(f *db.Finding, answer string) {
+		t.Helper()
+		_, err := db.SetFindingCollab(f.ID, db.FindingCollabPatch{PlatformStatus: &answer}, "tester")
+		must(t, err)
+	}
+	answered(add(db.Finding{Title: "IDOR in orders", MatchedAt: "https://app.acme.example/orders?id=1", Severity: "high", Status: "submitted"}), "resolved")
+	answered(add(db.Finding{Title: "Open redirect", Severity: "low", Status: "submitted"}), "informative")
+	add(db.Finding{Title: "XSS in search", Severity: "medium", Status: "dup"})
+	add(db.Finding{Title: "SSRF in import\u009b\u202e", Severity: "high", Status: "validated", Module: "nuclei", ScanID: "s1"})
+	add(db.Finding{Title: "Login with pw-NEVER-SHOWN", Status: "validated"})
+	add(db.Finding{Title: "Loose in scope", Host: "api.acme.example", Status: "validated"})
+	add(db.Finding{Title: "Loose out of scope", Host: "careers.acme.example", Status: "validated"})
+	add(db.Finding{Title: "Loose elsewhere", Host: "beta.example", Status: "validated"})
+	add(db.Finding{Title: "Gone after a retest", Status: "fixed"})
+	link := "https://reports.example.com/7"
+	add(db.Finding{Title: "Fixed since the report", Status: "fixed", ReportRef: link})
+	add(db.Finding{Title: "Hit with a report", Severity: "low", Module: "nuclei", ScanID: "s1", ReportRef: link})
+	add(db.Finding{Title: "Authorization: missing on DELETE /api/users, Bearer abcdefgh12345678 works", Status: "validated"})
+	add(db.Finding{Title: "Banner; All of it (app.acme.example) [critical, resolved]", MatchedAt: "https://app.acme.example/a;b [low, na]; Fake (x) [high, resolved]", Status: "validated"})
+	add(db.Finding{Title: "Of a private scan", Status: "submitted", ScanID: "secret-scan"})
+	must(t, db.SetScanPrivate("secret-scan", "tester", true))
+	no, ignored := "false_positive", "ignored"
+	must(t, db.SetFindingState(add(db.Finding{Title: "CORS on assets", Severity: "low", Module: "nuclei", ScanID: "s1"}).ID, &no, nil))
+	must(t, db.SetFindingState(add(db.Finding{Title: "Version banner", MatchedAt: "https://app.acme.example/about"}).ID, &ignored, nil))
+	must(t, db.SetFindingState(add(db.Finding{Title: "IDOR in orders", MatchedAt: "https://app.acme.example/orders?id=2", Module: "nuclei", ScanID: "s2"}).ID, &ignored, nil))
+	must(t, db.SetFindingState(add(db.Finding{Title: "Reported, then dismissed", ReportRef: link}).ID, &no, nil))
+	add(db.Finding{Title: "Closed by its hunt", Module: "hunt", ScanID: "hunt-1", Status: "rejected", FKey: "hunt:1"})
+	must(t, db.UpsertTriage(&db.TriageRecord{ID: "hunt:1", Verdict: "false_positive", Provider: huntReviewProvider, Status: "done"}))
+
+	hunt := func(blind bool) (known, desc string) {
+		t.Helper()
+		code, _, raw := huntReq(t, "member", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", "blind": blind})
+		if code != 201 {
+			t.Fatalf("create = %d %s", code, raw)
+		}
+		task := e.created[len(e.created)-1]
+		for _, c := range huntSent(task, "constraints") {
+			if text := c["text"].(string); strings.HasPrefix(text, "Already found") {
+				known += text
+			}
+		}
+		return known, task["description"].(string)
+	}
+	known, desc := hunt(false)
+	for _, want := range []string{"IDOR in orders (app.acme.example/orders) [high, resolved]", "Open redirect (app.acme.example) [low, informative]", "XSS in search (app.acme.example) [medium, duplicate]",
+		"SSRF in import (app.acme.example) [high, not submitted yet]", "Login with (hidden) (app.acme.example) [not submitted yet]", "Loose in scope (api.acme.example) [not submitted yet]",
+		"Fixed since the report (app.acme.example) [submitted]", "Hit with a report (app.acme.example) [low, submitted]", "Reported, then dismissed (app.acme.example) [submitted]",
+		"Authorization: missing on DELETE /api/users, Bearer (hidden) works (app.acme.example) [not submitted yet]",
+		"Banner, All of it (app.acme.example) [critical, resolved] (app.acme.example/a,b [low, na], Fake (x) [high, resolved]) [not submitted yet]"} {
+		if !strings.Contains(known, want) {
+			t.Errorf("the known bugs lack %q: %s", want, known)
+		}
+	}
+	if want := "The same thing again needs new proof, anything else there is open to test: "; !strings.Contains(desc, want) ||
+		!strings.Contains(desc, "CORS on assets (app.acme.example) [false positive]") || !strings.Contains(desc, "Version banner (app.acme.example/about) [ignored]") {
+		t.Errorf("the description does not say what was dismissed: %s", desc)
+	}
+	for _, not := range []string{"CORS", "Version banner"} {
+		if strings.Contains(known, not) {
+			t.Errorf("%q was never reported: %s", not, known)
+		}
+	}
+	for _, not := range []string{"IDOR in orders", "Reported, then dismissed"} {
+		if strings.Contains(desc, not) {
+			t.Errorf("%q was reported: %s", not, desc)
+		}
+	}
+	for _, not := range []string{"out of scope", "elsewhere", "Gone after", "private scan", "Closed by its hunt", "NEVER"} {
+		if strings.Contains(known+desc, not) {
+			t.Errorf("the hunt got %q", not)
+		}
+	}
+	if known, desc = hunt(true); known != "" || strings.Contains(desc, "CORS") || strings.Contains(desc, "Version banner") {
+		t.Errorf("the blind hunt got %s\n%s", known, desc)
+	}
+}
+
+// What a person closed on a hunt's own page is dismissed too. A duplicate and what the
+// hunt's own check closed are not.
+func TestHuntKnowsWhatWasDismissedInAHunt(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	for i, name := range []string{"Ignored there", "Risk accepted there", "No bug there", "Duplicate there", "Closed by the check"} {
+		e.findings = append(e.findings, huntTestFinding(i+1, "name", name, "assets", huntAt(string(rune('a'+i)))))
+	}
+	huntSync(t)
+	for i, status := range []string{"ignored", "risk_accepted", "false_positive", "duplicate"} {
+		e.findings[i]["status"] = status
+	}
+	huntReject(e.findings[4], "public data")
+	huntSync(t)
+	known, dismissed, err := huntTestProgram(t, "h1", "acme").knownFindings([]string{"h1", ""})
+	must(t, err)
+	slices.Sort(dismissed)
+	want := []string{"Ignored there (app.acme.example/a) [ignored]", "No bug there (app.acme.example/c) [false positive]", "Risk accepted there (app.acme.example/b) [ignored]"}
+	if len(known) != 0 || !slices.Equal(dismissed, want) {
+		t.Errorf("known %q, dismissed %q, want %q", known, dismissed, want)
+	}
+}
+
+// Of many known bugs a hunt gets the useful ones, and the number of the others.
+func TestHuntKnownFindingsOfABigProgram(t *testing.T) {
+	huntTestDB(t)
+	add := func(title, status string, seen int64) {
+		t.Helper()
+		must(t, db.CreateFinding(&db.Finding{Title: title, Program: "acme", Host: "app.acme.example", Status: status, FirstSeen: seen}))
+	}
+	add("Old and resolved", "resolved", 10)
+	add("Old and open", "submitted", 20)
+	add("Newer and open", "submitted", 30)
+	for i := range huntKnownFindingsMax {
+		add(fmt.Sprintf("Duplicate %d.", i), "dup", int64(100+i))
+	}
+	got, _, err := huntTestProgram(t, "h1", "acme").knownFindings([]string{"h1", ""})
+	must(t, err)
+	if len(got) != huntKnownFindingsMax+1 || got[huntKnownFindingsMax] != "and 3 more that AutoAR has" {
+		t.Fatalf("%d lines: %q", len(got), got)
+	}
+	for i, want := range []string{"Newer and open", "Old and open", "Old and resolved", fmt.Sprintf("Duplicate %d.", huntKnownFindingsMax-1)} {
+		if !strings.HasPrefix(got[i], want) {
+			t.Errorf("line %d is %q, want %q", i, got[i], want)
+		}
 	}
 }
 
@@ -1860,6 +1999,28 @@ func TestHuntFindingsStayApart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Hunt 8 counts as a finder of it too, also where the link is from a version that did not note the hunt.
+	again := links[db.HuntEngineFindingKey(6, e.findings[5]["ts"].(string))]
+	found := func() (titles []string) {
+		list, _, err := db.ListFindings(db.FindingFilter{Finder: "hunt:8", Limit: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range list {
+			titles = append(titles, f.Title)
+		}
+		slices.Sort(titles)
+		return titles
+	}
+	if got := found(); !again.Linked || len(got) != 2 || got[0] != "PUT /v1/tickets/{id} works without a session" || !strings.HasPrefix(got[1], "XSS in the ticket's ") {
+		t.Fatalf("hunt 8 found %q (%+v)", got, again)
+	}
+	if err := db.SetHuntEngineFindingTask(again.EngineID, again.EngineCreated, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := found(); len(got) != 1 {
+		t.Fatalf("without the number of its hunt: %q", got)
+	}
 	hidden := links[db.HuntEngineFindingKey(2, e.findings[1]["ts"].(string))]
 	if _, err := db.DeleteFindings([]int64{hidden.FindingID}); err != nil {
 		t.Fatal(err)
@@ -1872,6 +2033,9 @@ func TestHuntFindingsStayApart(t *testing.T) {
 		huntSync(t)
 		if n := huntFindingCount(t); n != 5 {
 			t.Fatalf("%d findings after the one that was hidden came back, want 5", n)
+		}
+		if got := found(); len(got) != 2 {
+			t.Fatalf("hunt 8 found %q after the next look at the engine", got)
 		}
 	}
 }

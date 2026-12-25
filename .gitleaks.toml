@@ -117,6 +117,28 @@ regexes = [
 ]
 
 [[allowlists]]
+description = "Made-up keys that ARTEX's tests must find in a response kept on disk"
+condition = "AND"
+targetRules = ["aws-access-token"]
+paths = [ '''^artex/traffic/signals_spilled_body_test\.go$''' ]
+regexes = [ '''^AKIAIOSFODNN7(SPILLED|PREVIEW|RESTORE|NOPREVW)$''' ]
+
+[[allowlists]]
+description = "Made-up token in a command that was interrupted"
+condition = "AND"
+targetRules = ["curl-auth-header"]
+paths = [ '''^artex/agent/interrupted_calls_test\.go$''' ]
+regexes = [ '''^s3cr3t-t0ken-value$''' ]
+
+[[allowlists]]
+description = "The form of an address with a password and no user, as the redaction explains and tests it"
+condition = "AND"
+targetRules = ["mongo-uri"]
+paths = [ '''^artex/sourceintel/(types|redact_url_and_signature_test)\.go$''' ]
+regexTarget = "match"
+regexes = [ '''^mongodb://:(secret@host|")$''' ]
+
+[[allowlists]]
 description = "Fake token the hunt texts must redact"
 condition = "AND"
 targetRules = ["curl-auth-header"]

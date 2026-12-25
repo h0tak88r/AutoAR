@@ -373,6 +373,9 @@ func maskToolExec(raw json.RawMessage) json.RawMessage {
 			e[k], e[k+"_set"] = maskedSecret(s), s != ""
 		}
 	}
+	if u, ok := e["url"].(string); ok {
+		e["url"] = maskURLUserinfoPassword(u)
+	}
 	out, _ := json.Marshal(e)
 	return out
 }
@@ -560,7 +563,10 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	}
 	// Reuse the low-level run Bash also uses (via the Bash CoreTool.Call): it
 	// automatically inherits the safety floor/timeout/proxy env/output overflow. The tool is a peer of Bash sharing that low level, not routed through the Bash tool for the model to call.
-	bashIn, _ := json.Marshal(map[string]any{"command": cmd})
+	bashIn := commandToolBashInput(cmd, spec.TimeoutMs)
+	// Keep the actor's mutation lease fresh: the command can outlast its TTL. It
+	// starts before the timeout below, so it also covers the cleanup after it.
+	defer intercept.StartStatefulHeartbeat(ctx)()
 	if spec.TimeoutMs > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
@@ -593,6 +599,18 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 		intercept.RecordStatefulReadOnly(ctx, key, nil, cmd, "")
 	}
 	return res, err
+}
+
+// commandToolBashInput is the Bash input a command tool runs on the host. Bash
+// applies its own 120s default when timeout_ms is absent, which would cut a
+// longer tool timeout short.
+func commandToolBashInput(cmd string, timeoutMs int) json.RawMessage {
+	args := map[string]any{"command": cmd}
+	if timeoutMs > 0 {
+		args["timeout_ms"] = timeoutMs
+	}
+	in, _ := json.Marshal(args)
+	return in
 }
 
 // ---------- script (Python only): temp file + stdin JSON + env ----------
@@ -637,14 +655,18 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		} else {
 			body = formatSandboxScriptOutput(sresp)
 			if sresp.ExitCode != 0 || sresp.TimedOut {
-				err = fmt.Errorf("%s\n[exit code %d]", strings.TrimSpace(body), sresp.ExitCode)
+				err = fmt.Errorf("[exit code %d]", sresp.ExitCode)
 			}
 		}
 	} else {
 		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv.forRun(ctx))
 	}
 	if err != nil {
-		return actool.Errorf(err.Error()), nil
+		msg := err.Error()
+		if strings.TrimSpace(body) != "" {
+			msg = actool.Capture(tc, body) + "\n" + msg
+		}
+		return actool.Errorf(msg), nil
 	}
 	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
 	return actool.Text(actool.Capture(tc, body)), nil
@@ -660,7 +682,8 @@ func formatSandboxScriptOutput(resp sandbox.ExecResponse) string {
 
 // execPython writes the code to a temp .py under workDir/.tools, runs it via interp
 // with the params JSON on stdin + scalar params mirrored to TOOL_<NAME> env, and
-// returns combined stdout+stderr (with a timeout/exit note). Standalone + testable.
+// returns combined stdout+stderr. A script that times out or exits non-zero returns
+// an error next to the output it printed. Standalone + testable.
 // When agent processes run as the executor, the script goes to priv.ScriptDir
 // instead: the executor can write workDir, so it could make workDir/.tools a
 // symlink and have the server, which is root, create and chown a file through it.
@@ -708,13 +731,14 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 	pj, _ := json.Marshal(params)
 	c.Stdin = bytes.NewReader(pj) // parameter JSON goes via stdin
 	out, err := c.CombinedOutput()
-	body := string(out)
-	if runCtx.Err() == context.DeadlineExceeded {
-		body += "\n... [terminated on timeout] ..."
-	} else if err != nil {
-		body += "\n[exit: " + err.Error() + "]"
+	if err != nil {
+		if runCtx.Err() == context.DeadlineExceeded {
+			err = errors.New("... [terminated on timeout] ...")
+		} else {
+			err = fmt.Errorf("[exit: %w]", err)
+		}
 	}
-	return body, nil
+	return string(out), err
 }
 
 // ---------- http: native request + proxy ----------
@@ -888,14 +912,105 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 }
 
 // httpToolHasSecrets reports whether an HTTP tool carries stored values the API
-// masks: any non-empty header value or body.
+// masks: any non-empty header value or body, or a credential in the url's
+// userinfo. A password written as https://user:pass@host is a stored secret
+// too, and a tool saved before the save-time refusal below still carries one.
 func httpToolHasSecrets(spec httpExec) bool {
 	for _, v := range spec.Headers {
 		if strings.TrimSpace(v) != "" {
 			return true
 		}
 	}
-	return strings.TrimSpace(spec.Body) != ""
+	if strings.TrimSpace(spec.Body) != "" {
+		return true
+	}
+	return urlCarriesUserinfo(spec.URL)
+}
+
+// urlCarriesUserinfo reports whether the authority of a tool url names a user,
+// which is where a credential would sit: https://user:pass@host/. The authority
+// is read as text because a url template may carry a {param} in the host, which
+// url.Parse refuses, and such a template is allowed for a tool without stored
+// secrets.
+func urlCarriesUserinfo(raw string) bool {
+	_, rest, ok := urlAuthoritySplit(strings.TrimSpace(raw))
+	if !ok {
+		return false
+	}
+	authority := rest
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority = rest[:end]
+	}
+	return strings.Contains(authority, "@")
+}
+
+// isURLScheme reports whether s is a url scheme: a letter followed by letters,
+// digits, '+', '-' or '.'. A "://" that sits inside a path, query or fragment
+// ("{base}/v1?next=https://...") belongs to that text, not to a scheme.
+func isURLScheme(s string) bool {
+	// A template may stand in for the scheme itself: "{scheme}://svc:pw@host" is a
+	// url with an authority, and the credential in it has to be seen.
+	if len(s) > 1 && s[0] == '{' && s[len(s)-1] == '}' {
+		return true
+	}
+	if s == "" || !((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '+' || c == '-' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// urlAuthoritySplit splits a url into the text before its authority and the
+// authority with everything after it. A network-path reference ("//host/path")
+// has no scheme and still carries an authority, which url.Parse also recognized.
+func urlAuthoritySplit(s string) (head, rest string, ok bool) {
+	// The leading "//" is checked first: a network-path url can carry a "://" of
+	// its own inside its query ("//svc:pw@host/v1?next=https://other"), and
+	// finding that one first would put the authority in the wrong place.
+	if strings.HasPrefix(s, "//") {
+		return "//", s[2:], true
+	}
+	if i := strings.Index(s, "://"); i >= 0 && isURLScheme(s[:i]) {
+		return s[:i+3], s[i+3:], true
+	}
+	return "", "", false
+}
+
+// maskURLUserinfoPassword replaces the password of a tool url's userinfo, so a
+// row stored before the save-time refusal does not show it in the console. The
+// user name stays: it names the account the tool used.
+//
+// The authority is read as text, not through url.Parse: a legacy row may carry a
+// host template ("https://svc:pw@{host}/v1"), which does not parse, and a parsed
+// url would also re-encode a path parameter ("/v1/{id}" becomes "/v1/%7Bid%7D")
+// in the value the editor hands back to the operator. Only the password changes.
+func maskURLUserinfoPassword(raw string) string {
+	s := strings.TrimSpace(raw)
+	head, rest, ok := urlAuthoritySplit(s)
+	if !ok {
+		return raw
+	}
+	authority, tail := rest, ""
+	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+		authority, tail = rest[:end], rest[end:]
+	}
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return raw
+	}
+	userinfo := authority[:at]
+	colon := strings.Index(userinfo, ":")
+	if colon < 0 {
+		return raw // a user name without a password
+	}
+	return head + userinfo[:colon] + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
 }
 
 // validateHTTPToolExec refuses a secret-bearing HTTP tool whose url authority is
@@ -909,6 +1024,13 @@ func validateHTTPToolExec(e map[string]any) error {
 	var spec httpExec
 	if json.Unmarshal(raw, &spec) != nil {
 		return errors.New("invalid HTTP tool exec")
+	}
+	// A credential in the url is shown in clear, follows a parameterized host
+	// to any third party, and makes https://api.example.com@evil.example look
+	// like the host it is not. A header value is masked and pinned to a fixed
+	// origin, so that is where a credential belongs.
+	if urlCarriesUserinfo(spec.URL) {
+		return errors.New("a custom HTTP tool cannot carry a credential in its url: put it in a header, which the API masks and pins to the tool's origin")
 	}
 	if !httpToolHasSecrets(spec) {
 		return nil

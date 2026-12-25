@@ -132,7 +132,12 @@ def call(base: str, key: str, model: str, prompt: str, max_tokens: int, timeout:
     try:
         with urllib.request.urlopen(r, timeout=timeout) as resp:
             body = json.loads(resp.read().decode())
-        return (body["choices"][0]["message"]["content"] or ""), time.time() - t0
+        content = body["choices"][0]["message"]["content"]
+        if content is None:
+            return "", time.time() - t0
+        if not isinstance(content, str):
+            return f"__TRANSPORT_ERROR__ non-text content: {type(content).__name__}", time.time() - t0
+        return content, time.time() - t0
     except urllib.error.HTTPError as exc:
         return f"__HTTP_ERROR__ {exc.code}: {exc.read().decode(errors='replace')[:200]}", time.time() - t0
     except Exception as exc:  # timeouts, transport: invalid, never a verdict

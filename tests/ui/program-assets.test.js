@@ -54,7 +54,7 @@ test('what platforms wrote stays text, and the mobile apps are a filter of it', 
 
 test('each part of Assets is loaded once, and after the page it belongs to', () => {
   const scripts = [...read('index.html').matchAll(/<script defer src="\/ui\/pages\/([\w-]+)\.js"><\/script>/g)].map((m) => m[1]);
-  for (const name of ['assets', 'programs', 'program-assets', 'announcements', 'program-lookup', 'scope-autopilot', 'asset-import']) {
+  for (const name of ['assets', 'programs', 'program-assets', 'announcements', 'program-lookup', 'scope-autopilot', 'asset-import', 'own-program']) {
     assert.equal(scripts.filter((s) => s === name).length, 1, name);
     assert.ok(scripts.indexOf(name) >= scripts.indexOf('assets'), name);
   }

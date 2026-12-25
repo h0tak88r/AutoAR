@@ -24,7 +24,7 @@ func TestMetadataIPv6RefusedAtDialTime(t *testing.T) {
 	}
 	// An ordinary unique-local address is still reachable with the hatch open, so
 	// the refusal is about the metadata endpoint and not about IPv6 ULA space.
-	if err := blockInternalDial("tcp", "[fd00:ec2::22]:80", nil); err != nil {
+	if err := blockInternalDial("tcp", "[fd00:ec3::22]:80", nil); err != nil {
 		t.Errorf("non-metadata ULA address refused: %v", err)
 	}
 }

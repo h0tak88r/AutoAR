@@ -333,36 +333,29 @@ class BinanceClient(_Client):
 
     def account(self, now_ms=None):
         now_ms = self.clock_ms() if now_ms is None else now_ms
-        assets = self._signed("POST", "/sapi/v3/asset/getUserAsset")
-        if not isinstance(assets, list):
+        # Every wallet (Spot, Funding, Earn, Futures, ...), each in BTC.
+        wallets = self._signed("GET", "/sapi/v1/asset/wallet/balance")
+        if not isinstance(wallets, list):
             raise RelayError("binance balance failed (invalid response)")
+        held = []
+        for wallet in wallets:
+            balance = _decimal(wallet.get("balance", "0")) if isinstance(wallet, dict) else None
+            if balance is None:
+                raise RelayError("binance balance failed (invalid response)")
+            if balance != 0:
+                held.append((_text(wallet.get("walletName")), balance))
         total = Decimal(0)
-        count = 0
-        prices = {}
-        for asset in assets:
-            if not isinstance(asset, dict):
-                continue
-            parts = [_decimal(asset.get(key, "0")) for key in ("free", "locked", "freeze", "withdrawing")]
-            if any(part is None for part in parts):
-                continue
-            balance = sum(parts, Decimal(0))
-            coin = _text(asset.get("asset")).upper()
-            if not coin or balance <= 0:
-                continue
-            if coin in STABLECOINS:
-                price = Decimal(1)
-            else:
-                if coin not in prices:
-                    ticker = request_json("GET", self.base + "/api/v3/ticker/price?" +
-                                          urlencode({"symbol": coin + "USDT"}), opener=self.opener)
-                    price = _amount(ticker.get("price")) if isinstance(ticker, dict) else None
-                    if price is None:
-                        raise RelayError("binance pricing failed (invalid response)")
-                    prices[coin] = price
-                price = prices[coin]
-            total += balance * price
-            count += 1
-        return self._account("binance", total, "%d assets synced" % count, now_ms)
+        notes = []
+        if held:
+            ticker = request_json("GET", self.base + "/api/v3/ticker/price?" +
+                                  urlencode({"symbol": "BTCUSDT"}), opener=self.opener)
+            price = _amount(ticker.get("price")) if isinstance(ticker, dict) else None
+            if price is None:
+                raise RelayError("binance pricing failed (invalid response)")
+            for name, balance in held:
+                total += balance * price
+                notes.append("%s: $%.2f" % (name, balance * price))
+        return self._account("binance", total, ", ".join(notes), now_ms)
 
     def history(self, days, now_ms=None):
         """Fetch all <90-day windows, advancing offset after every full page."""

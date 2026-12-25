@@ -36,3 +36,38 @@ psql -X -v ON_ERROR_STOP=1 -d <database> -f scripts/sql/20261115-task-query-inde
 ```
 
 The rollback drops only these two indexes, concurrently and only if they exist. Table data is kept. Review the current index definitions before applying it. No application restart is required.
+
+## Optional IP scope index
+
+Host and coverage queries work without this index. For a large asset store
+with selective IP/CIDR rules, compare query plans before and after installing
+it. Run on the intended database and schema, outside a transaction.
+
+```sh
+psql -X -d <database> -f scripts/sql/asset-ip-inet-index.sql
+```
+
+Schedule the build separately from ARTEX restarts, upgrades and secret rotation
+on the same database. The concurrent build allows ordinary writes, but these
+operations run schema DDL when opening the database. That DDL can deadlock
+with the build or leave writes queued behind it. For urgent rotation, cancel
+the build, wait for it to stop, then rotate secrets before retrying the build.
+
+The script accepts a valid matching index on rerun and stops on a conflicting
+definition or an interrupted build. Inspect the index on the resolved `assets`
+table using the same database and `search_path` as the installer.
+
+```sql
+SELECT format('%I.%I', n.nspname, c.relname) AS qualified_index,
+       i.indisvalid, i.indisready, pg_get_indexdef(i.indexrelid)
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE i.indrelid = 'assets'::regclass AND c.relname = 'idx_av2_ip_inet';
+```
+
+For rollback or recovery, stop if no row is returned, a build is active or the
+definition differs from `assets USING gist (try_inet(ip) inet_ops) WHERE ip IS NOT NULL`.
+Otherwise run `DROP INDEX CONCURRENTLY <qualified_index>` outside a transaction.
+Substitute the full `qualified_index` value above, including schema and quotes.
+Rerun the script to retry a failed build.

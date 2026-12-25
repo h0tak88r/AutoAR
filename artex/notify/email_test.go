@@ -3,10 +3,12 @@ package notify
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"maps"
 
 	"net"
 	"net/mail"
+	"net/smtp"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +36,8 @@ type fakeSMTP struct {
 	mailReply string
 	// advertiseAuth declares AUTH PLAIN support in EHLO when true.
 	advertiseAuth bool
+	// loginOnly makes AUTH LOGIN the only mechanism offered and accepted.
+	loginOnly bool
 
 	mu       sync.Mutex
 	data     string
@@ -108,7 +112,22 @@ func (f *fakeSMTP) serve() {
 			if f.advertiseAuth {
 				w("250-AUTH PLAIN")
 			}
+			if f.loginOnly {
+				w("250-AUTH LOGIN XOAUTH2")
+			}
 			w("250 8BITMIME")
+		case f.loginOnly && line == "AUTH LOGIN":
+			for _, prompt := range []string{"Username:", "Password:"} {
+				w("334 " + base64.StdEncoding.EncodeToString([]byte(prompt)))
+				answer, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				f.record(prompt + strings.TrimRight(answer, "\r\n"))
+			}
+			w("235 2.7.0 Authentication successful")
+		case f.loginOnly && strings.HasPrefix(line, "AUTH"):
+			w("504 5.7.4 Unrecognized authentication type")
 		case strings.HasPrefix(line, "AUTH"):
 			// Simplified: PLAIN's initial response may span multiple lines; just
 			// accept it.
@@ -185,6 +204,61 @@ func TestEmailSendDeliversFullMessage(t *testing.T) {
 	// All recipients must appear in the To header.
 	if !strings.Contains(body, "a@example.com, b@example.com") {
 		t.Errorf("To header does not include all recipients:\n%s", body)
+	}
+}
+
+// A server that offers LOGIN but not PLAIN, as Microsoft 365 does, answers AUTH
+// PLAIN with 504, so the channel has to sign in with LOGIN there.
+func TestEmailSendWithLoginAuthOnly(t *testing.T) {
+	f := newFakeSMTP(t)
+	f.loginOnly = true
+	cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+	if _, err := (emailChannel{}).Send(context.Background(), cfg, singleMsg()); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	for _, want := range []string{
+		"Username:" + base64.StdEncoding.EncodeToString([]byte("artex")),
+		"Password:" + base64.StdEncoding.EncodeToString([]byte("pw")),
+		"DATA",
+	} {
+		if !f.sawCommand(want) {
+			t.Errorf("server did not see %q: %v", want, f.commands)
+		}
+	}
+}
+
+// LOGIN sends the password readable to anyone on the path, so it needs the same
+// encrypted connection and the same host name as PLAIN.
+func TestEmailLoginAuthRefusesUnsafeServer(t *testing.T) {
+	f := newFakeSMTP(t)
+	f.loginOnly = true
+	client, err := smtp.Dial(f.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	const host = "smtp.example.com"
+	for _, tc := range []struct {
+		name   string
+		server smtp.ServerInfo
+		want   string
+	}{
+		{"no TLS", smtp.ServerInfo{Name: host}, "unencrypted connection"},
+		{"other host", smtp.ServerInfo{Name: "smtp.example.net", TLS: true}, "wrong host name"},
+		{"TLS", smtp.ServerInfo{Name: host, TLS: true}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mechanism, _, err := emailAuth(client, "artex", "pw", host).Start(&tc.server)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got error %v, want %q", err, tc.want)
+				}
+				return
+			}
+			if err != nil || mechanism != "LOGIN" {
+				t.Fatalf("got %q, %v, want LOGIN", mechanism, err)
+			}
+		})
 	}
 }
 

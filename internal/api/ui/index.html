@@ -75,7 +75,7 @@
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
  <span>AI Agent</span>
  </div>
- <!-- Hunt: the pages of the hunt engine in its own order and groups (pages/hunt-engine.js); Test accounts is AutoAR's own. -->
+ <!-- Hunt: the areas of the hunt engine. Which page is where, and the tabs above it: pages/hunt-engine.js. -->
  <div class="nav-group" id="nav-hunt-section">
  <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="Hunt" aria-expanded="false">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span>
@@ -83,50 +83,16 @@
  <span class="nav-badge" id="hunt-head-badge" hidden></span>
  <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
- <div class="nav-subitems" id="hunt-subnav" role="group" aria-label="Hunt">
- <div class="nav-group-head nav-subhead expanded" id="hunt-group-overview" aria-expanded="true"><span>Overview</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
- <div class="nav-subitems" role="menu" aria-label="Overview">
- <div class="nav-subitem" data-hunt-path="/dashboard/" data-label="Dashboard" role="menuitem">Dashboard</div>
- <div class="nav-subitem" data-hunt-path="/chat/" data-label="Chat" role="menuitem">Chat</div>
- </div>
- <div class="nav-group-head nav-subhead expanded" id="hunt-group-engagements" aria-expanded="true"><span>Engagements</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
- <div class="nav-subitems" role="menu" aria-label="Engagements">
+ <div class="nav-subitems" id="hunt-subnav" role="menu" aria-label="Hunt">
  <div class="nav-subitem" data-hunt-path="/function/tasks/" data-label="Hunts" role="menuitem">Hunts</div>
- <div class="nav-subitem" data-hunt-path="/function/findings/" data-label="Hunt findings" role="menuitem">Hunt findings</div>
- <div class="nav-subitem" data-hunt-path="/function/assets/" data-label="Hunt assets" role="menuitem">Hunt assets</div>
- <div class="nav-subitem" data-hunt-path="/function/sync/" data-label="Asset Sync" role="menuitem">Asset Sync</div>
- <div class="nav-subitem" data-hunt-path="/function/workspace/" data-label="Workspace" role="menuitem">Workspace</div>
- <div class="nav-subitem" id="nav-test-accounts" data-label="Test accounts" role="menuitem">Test accounts</div>
- </div>
- <div class="nav-group-head nav-subhead" id="hunt-group-evidence" aria-expanded="false"><span>Evidence</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
- <div class="nav-subitems" role="menu" aria-label="Evidence">
- <div class="nav-subitem" data-hunt-path="/function/traffic/" data-label="Traffic" role="menuitem">Traffic</div>
- <div class="nav-subitem" data-hunt-path="/function/browser/" data-label="Browser" role="menuitem">Browser</div>
- <div class="nav-subitem" data-hunt-path="/function/commands/" data-label="Tool Execution" role="menuitem">Tool Execution</div>
- <div class="nav-subitem" data-hunt-path="/function/llm-records/" data-label="LLM Recording" role="menuitem">LLM Recording</div>
- </div>
- <div class="nav-group-head nav-subhead" id="hunt-group-ai-tools" aria-expanded="false"><span>AI &amp; Tools</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
- <div class="nav-subitems" role="menu" aria-label="AI &amp; Tools">
- <div class="nav-subitem" data-hunt-path="/system/llm/" data-hunt-admin data-label="LLM" role="menuitem">LLM</div>
- <div class="nav-subitem" data-hunt-path="/system/agents/" data-label="Agent" role="menuitem">Agent</div>
- <div class="nav-subitem" data-hunt-path="/system/skills/" data-label="Skill" role="menuitem">Skill</div>
- <div class="nav-subitem" data-hunt-path="/system/tools/" data-label="Tools" role="menuitem">Tools</div>
- <div class="nav-subitem" data-hunt-path="/system/mcp/" data-hunt-admin data-label="MCP" role="menuitem">MCP</div>
- </div>
- <div class="nav-group-head nav-subhead" id="hunt-group-guardrails" aria-expanded="false"><span>Guardrails</span><span class="nav-badge" id="hunt-guardrails-badge" hidden></span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
- <div class="nav-subitems" role="menu" aria-label="Guardrails">
- <div class="nav-subitem" data-hunt-path="/system/intercept/rules/" data-label="Interception Rules" role="menuitem">Interception Rules</div>
- <div class="nav-subitem" data-hunt-path="/system/intercept/assets/" data-label="Asset Interception" role="menuitem">Asset Interception</div>
- <div class="nav-subitem" data-hunt-path="/system/intercept/" data-label="Approval Records" role="menuitem">Approval Records<span class="nav-badge" id="hunt-approvals-badge" hidden></span></div>
- </div>
- <div class="nav-group-head nav-subhead" id="hunt-group-administration" data-hunt-admin aria-expanded="false"><span>Administration</span><svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg></div>
- <div class="nav-subitems" role="menu" aria-label="Administration">
- <div class="nav-subitem" data-hunt-path="/system/notify/" data-hunt-admin data-label="Notifications" role="menuitem">Notifications</div>
- <div class="nav-subitem" data-hunt-path="/system/chat-bridge/" data-hunt-admin data-label="Chat bot" role="menuitem">Chat bot</div>
- <div class="nav-subitem" data-hunt-path="/system/logs/" data-hunt-admin data-label="Logs" role="menuitem">Logs</div>
- <div class="nav-subitem" data-hunt-path="/system/settings/" data-hunt-admin data-label="System Settings" role="menuitem">System Settings</div>
+ <div class="nav-subitem" data-hunt-path="/system/intercept/" data-label="Approvals" role="menuitem">Approvals<span class="nav-badge" id="hunt-approvals-badge" hidden></span></div>
+ <div class="nav-subitem" data-hunt-path="/function/traffic/" data-label="Evidence" role="menuitem">Evidence</div>
+ <div class="nav-subitem" data-hunt-path="/system/agents/" data-label="Agents" role="menuitem">Agents</div>
  </div>
  </div>
+ <div class="nav-item" id="nav-test-accounts" data-label="Test accounts">
+ <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></span>
+ <span>Test accounts</span>
  </div>
  <div class="nav-item" id="nav-monitor" data-label="Monitor">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg></span>
@@ -253,6 +219,15 @@
  <div class="stat-value" id="stat-monitors">—</div>
  <div class="stat-footer">URL &amp; subdomain</div>
  </div>
+
+ <!-- Filled by pages/hunt-engine.js, once there is a hunt engine -->
+ <div class="stat-card" data-accent="red" id="stat-card-hunts" style="display:none">
+ <div class="stat-header">
+ <div class="stat-label">Running hunts</div>
+ </div>
+ <div class="stat-value" id="stat-hunts">—</div>
+ <div class="stat-footer" id="stat-hunts-footer"></div>
+ </div>
  </div>
 
  <!-- AI usage (admin-only; filled by pages/ai-usage.js from GET /api/ai/usage) -->
@@ -366,6 +341,7 @@
  <div class="view-head-actions">
  <div class="fx-n" id="cnames-progress" style="display:none">Resolving CNAMEs:&nbsp;<span id="cnames-progress-text">0/0</span></div>
  <button type="button" class="btn btn-ghost btn-sm" data-as="refresh">Refresh</button>
+ <button type="button" class="btn btn-ghost btn-sm" id="as-main" data-as="main" hidden></button>
  <details class="eg-menu-wrap" id="as-actions"><summary class="btn btn-primary btn-sm">Actions <svg class="ui-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><div class="eg-menu" id="as-menu"></div></details>
  </div>
  </div>
@@ -510,6 +486,7 @@
  <div class="agent-shell">
  <aside class="agent-side" aria-label="Chats">
  <button type="button" id="agent-new-session-btn" class="btn btn-primary agent-new">New chat</button>
+ <a class="btn btn-ghost" href="/hunts/chat/" data-hunt-link title="Talk to the agents that hunt">Hunt chat</a>
  <div class="agent-side-label-row">
  <span class="agent-side-label">History</span>
  <button type="button" id="agent-clear-all-btn" class="agent-clear-all" title="Delete all chats">Clear all</button>
@@ -823,7 +800,8 @@
  <!-- VIEW: Hunt engine pages. The frame is made on first use (pages/hunt-engine.js). -->
  <div class="view" id="view-hunt-engine">
  <div class="hunt-models" id="hunt-models" role="status" hidden></div>
- <div class="hunt-state" id="hunt-state" role="status" aria-live="polite" hidden></div>
+ <nav class="eg-views hunt-tabs" id="hunt-tabs" aria-label="Pages of this area" hidden></nav>
+ <div id="hunt-body"><div class="hunt-state" id="hunt-state" role="status" aria-live="polite" hidden></div></div>
  </div>
 
  <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -1028,6 +1006,7 @@
 <script defer src="/ui/pages/ai-agent.js"></script>
 <script defer src="/ui/pages/assets.js"></script>
 <script defer src="/ui/pages/programs.js"></script>
+<script defer src="/ui/pages/own-program.js"></script>
 <script defer src="/ui/pages/program-lookup.js"></script>
 <script defer src="/ui/pages/scope-autopilot.js"></script>
 <script defer src="/ui/pages/program-assets.js"></script>

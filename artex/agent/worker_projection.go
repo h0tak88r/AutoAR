@@ -47,6 +47,7 @@ const (
 type ProjectedDebriefClaim struct {
 	IntentID    int64    `json:"intent_id"`
 	Claim       string   `json:"claim"`
+	Unproven    string   `json:"unproven,omitempty"` // why the claim may be wrong
 	Evidence    string   `json:"evidence,omitempty"`
 	ExchangeIDs []string `json:"exchange_ids,omitempty"`
 }
@@ -272,7 +273,7 @@ func isStateBearingFact(f *db.Node) bool {
 	if json.Unmarshal(f.Payload, &p) != nil || p == nil {
 		return false
 	}
-	if subtype, _ := p["subtype"].(string); strings.TrimSpace(subtype) != "" {
+	if ownFactSubtype(p) {
 		return false
 	}
 	if isUntrustedFactProvenance(f, p) {
@@ -388,7 +389,9 @@ func projectPriorHostDebriefs(
 		return nil, nil
 	}
 
-	var claims []ProjectedDebriefClaim
+	// Claims without a recorded exchange are one worker's word. They come last,
+	// and only in the room the others leave.
+	var claims, unproven []ProjectedDebriefClaim
 	var deltas []ProjectedDebriefDelta
 	seenClaims := map[string]struct{}{}
 	seenDeltas := map[string]struct{}{}
@@ -428,13 +431,19 @@ func projectPriorHostDebriefs(
 			if _, dup := seenClaims[key]; dup {
 				continue
 			}
-			seenClaims[key] = struct{}{}
-			claims = append(claims, ProjectedDebriefClaim{
+			claim := ProjectedDebriefClaim{
 				IntentID:    prior.ID,
 				Claim:       claimText,
 				Evidence:    cleanDebriefText(c.Evidence, debriefMaxEvidence),
 				ExchangeIDs: sanitizeDebriefExchangeIDs(c.ExchangeIDs),
-			})
+			}
+			if len(claim.ExchangeIDs) == 0 {
+				claim.Unproven = unprovenClaim
+				unproven = append(unproven, claim)
+				continue
+			}
+			seenClaims[key] = struct{}{}
+			claims = append(claims, claim)
 		}
 		for _, delta := range d.ObservedDeltas {
 			if len(deltas) >= workerProjectionMaxDebriefItems {
@@ -459,8 +468,18 @@ func projectPriorHostDebriefs(
 			})
 		}
 	}
+	for _, claim := range unproven {
+		if key := strings.ToLower(claim.Claim); len(claims) < workerProjectionMaxDebriefItems {
+			if _, dup := seenClaims[key]; !dup {
+				seenClaims[key] = struct{}{}
+				claims = append(claims, claim)
+			}
+		}
+	}
 	return claims, deltas
 }
+
+const unprovenClaim = "no recorded exchange backs this claim: test it again when your work depends on it"
 
 // selectWorkerProjectionFacts partitions newest-first fact nodes into
 // target-scoped TargetFacts (with reserved priority slots for verified
@@ -618,6 +637,7 @@ func collectWorkerProjectionFacts(
 	anchoredNodes map[int64]bool,
 	pageSize int,
 	maxPages int,
+	keepCap func(*db.Node) bool,
 ) ([]*db.Node, int, error) {
 	if fetchPage == nil {
 		return nil, 0, nil
@@ -667,6 +687,9 @@ func collectWorkerProjectionFacts(
 			}
 			if capNode, ok := isCapabilityNode(f); ok {
 				if capNode.Status == "held" {
+					if keepCap != nil && !keepCap(f) {
+						continue
+					}
 					if olderCapsKept < workerProjectionMaxCapabilities {
 						facts = append(facts, f)
 						olderCapsKept++
@@ -776,6 +799,7 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	// state remains visible without pulling in unrelated host facts. When no
 	// target hosts or assets can be extracted, fall back to a small bounded
 	// window of the latest facts.
+	keepCap := t.newProofKeeper()
 	if facts, extraOmitted, err := collectWorkerProjectionFacts(
 		func(before int64, limit int) ([]*db.Node, bool, error) {
 			return t.ts.ListByKindPage(db.KindFact, before, limit)
@@ -786,10 +810,17 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 		},
 		proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
 		workerProjectionFactPageSize, workerProjectionMaxFactScanPages,
+		keepCap,
 	); err == nil {
+		keptFacts := make([]*db.Node, 0, len(facts))
+		for _, f := range facts {
+			if keepCap(f) {
+				keptFacts = append(keptFacts, f)
+			}
+		}
 		var omitted int
 		proj.TargetFacts, proj.HeldCapabilities, omitted = selectWorkerProjectionFacts(
-			facts, proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
+			withoutProjectInvariants(keptFacts, t.projectInvariants(), refSet), proj.TargetHosts, targetAssetSet, refSet, anchoredNodes,
 		)
 		proj.OmittedFacts = omitted + extraOmitted
 	}

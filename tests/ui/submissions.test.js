@@ -45,7 +45,7 @@ const rows = [
 ];
 const payload = (show) => ({
   items: show ? rows : rows.map((r) => ({ ...r, bounty: 0, currency: '' })), show_bounty: show, last_sync: now - 120, every_minutes: 15,
-  platforms: [{ platform: 'h1', accounts: 1, count: 2 }, { platform: 'bc', accounts: 1, count: 1, error: '' }, { platform: 'ywh', accounts: 0, count: 0, error: 'no Bugcrowd account has an API token — add one in Settings' }],
+  platforms: [{ platform: 'h1', accounts: 1, count: 2 }, { platform: 'bc', accounts: 1, count: 1, error: '' }, { platform: 'ywh', accounts: 0, count: 0, error: 'no API token for second, so those reports are missing. Add it in Settings, Platforms' }],
 });
 
 test('the table escapes report text and links each row to its platform report', async () => {
@@ -59,7 +59,7 @@ test('the table escapes report text and links each row to its platform report', 
   assert.match(b.innerHTML, /moved/);
   assert.doesNotMatch(b.innerHTML, /Bounty|€150/); // bounty never shows on the findings tab, owner included
   assert.match(b.innerHTML, /4 of 4/);
-  assert.match(b.innerHTML, /no Bugcrowd account has an API token/);
+  assert.match(b.innerHTML, /no API token for second/);
 });
 
 test('members get no bounty column, amounts or totals', async () => {

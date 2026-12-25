@@ -61,6 +61,7 @@ func factItemSchema() map[string]any {
 		"test_dimension":    str("Specific dimension actually tested."),
 		"observation_scope": factObservationScopeSchema(),
 		"grants":            capabilityGrantsSchema(),
+		"project_invariant": projectInvariantSchema(),
 		"summary":           str("Required: a non-empty one-sentence summary of this conclusion."),
 		"intent_id":         idp("The intent that produced this fact. Omit it to link the fact to the intent this worker is running; a batch may name a different intent per item."),
 		"detail":            str("Details of this fact, including all related observations."),
@@ -88,9 +89,6 @@ const recordFactFactsDescription = "The facts to record, usually exactly one. Ev
 // recordFactContractNote is appended to the record_fact description: the one
 // call shape the model is given.
 const recordFactContractNote = "\n★Call shape: exactly {\"facts\":[{...}]} with one item per distinct conclusion (usually one item). Each item carries its own summary, detail, evidence, confidence, source, asset_ids and, when it differs from the intent you are running, intent_id. Nothing else at the top level; a top-level fact field beside facts is refused and nothing is written."
-
-// RecordFactContractNote exposes the text to the server's one-time refresh.
-func RecordFactContractNote() string { return recordFactContractNote }
 
 // recordFactSchema is the published input contract: facts[] and nothing else.
 // Providers reject root-level anyOf, and the earlier contract (fact fields at
@@ -218,7 +216,7 @@ func exactFactFields(in json.RawMessage, topLevel bool) (map[string]json.RawMess
 	}
 	for name, raw := range fields {
 		switch name {
-		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension", "grants":
+		case "summary", "detail", "evidence", "confidence", "source", "intent_id", "asset_ids", "tested_asset_ids", "outcome", "checkpoint", "revisit_condition", "test_dimension", "grants", "project_invariant":
 		case "observation_scope":
 			if err := exactObservationScopeFields(raw); err != nil {
 				return nil, err

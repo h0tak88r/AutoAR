@@ -1634,6 +1634,7 @@ func TestWorkerIntentProjectionLoadsStateFactsBeyondNewest200(t *testing.T) {
 			nil,
 			10,
 			2,
+			nil,
 		)
 		if err != nil {
 			t.Fatal(err)
@@ -1652,6 +1653,80 @@ func TestWorkerIntentProjectionLoadsStateFactsBeyondNewest200(t *testing.T) {
 		}
 		if selOmitted+extraOmitted != 24 {
 			t.Fatalf("total omitted = %d, want 24", selOmitted+extraOmitted)
+		}
+	})
+
+	t.Run("older rejected held capabilities do not consume capability cap", func(t *testing.T) {
+		var all []*db.Node
+		// Page 1 (IDs 40..31): 10 ordinary facts.
+		for id := int64(40); id >= 31; id-- {
+			all = append(all, makeProjectionFactNode(t, id, 5, "confirmed", "worker-1", map[string]any{
+				"summary":    fmt.Sprintf("GET https://api.alpha.test/p/%d returned 200", id),
+				"confidence": "observed",
+			}))
+		}
+		// Page 2 (IDs 30..22): 8 rejected held capabilities followed by 1 valid older held capability.
+		for i := 0; i < workerProjectionMaxCapabilities; i++ {
+			id := int64(30 - i)
+			all = append(all, makeProjectionFactNode(t, id, 5, "confirmed", "worker-1", map[string]any{
+				"subtype":     db.FactSubtypeCapability,
+				"status":      "held",
+				"holder":      "attacker",
+				"verb":        "read_file",
+				"object":      fmt.Sprintf("https://rejected.test/cap/%d", id),
+				"verified":    true,
+				"confidence":  "observed",
+				"proving_ids": []int64{9001},
+			}))
+		}
+		validOlderID := int64(22)
+		all = append(all, makeProjectionFactNode(t, validOlderID, 5, "confirmed", "worker-1", map[string]any{
+			"subtype":     db.FactSubtypeCapability,
+			"status":      "held",
+			"holder":      "attacker",
+			"verb":        "read_file",
+			"object":      "https://valid.test/cap/older",
+			"verified":    true,
+			"confidence":  "observed",
+			"proving_ids": []int64{9002},
+		}))
+		fetchPage := func(before int64, limit int) ([]*db.Node, bool, error) {
+			var filtered []*db.Node
+			for _, n := range all {
+				if before <= 0 || n.ID < before {
+					filtered = append(filtered, n)
+				}
+			}
+			if len(filtered) > limit {
+				return filtered[:limit], true, nil
+			}
+			return filtered, false, nil
+		}
+		rejected := map[int64]bool{9001: true}
+		keepCap := func(n *db.Node) bool {
+			c, ok := isCapabilityNode(n)
+			return !ok || !c.proofRejected(rejected)
+		}
+		facts, extraOmitted, err := collectWorkerProjectionFacts(
+			fetchPage,
+			func() (int, error) { return len(all), nil },
+			[]string{"api.alpha.test"},
+			nil,
+			nil,
+			nil,
+			10,
+			2,
+			keepCap,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if extraOmitted != 0 {
+			t.Fatalf("extraOmitted = %d, want 0", extraOmitted)
+		}
+		_, heldCaps, _ := selectWorkerProjectionFacts(facts, []string{"api.alpha.test"}, nil, nil, nil)
+		if len(heldCaps) != 1 || heldCaps[0]["id"].(int64) != validOlderID {
+			t.Fatalf("expected valid older capability #%d retained, got %+v", validOlderID, heldCaps)
 		}
 	})
 }

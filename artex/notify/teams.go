@@ -185,11 +185,11 @@ func teamsCard(m Message) (map[string]any, int) {
 			actions = append(actions, teamsOpenURL("View all on the platform", m.HomeURL))
 		}
 		entry := func(it Item, idx int) map[string]any {
-			return teamsPlainRun(slackBatchLine(it, idx+1, lim))
+			return teamsPlainRun(digestLine(it, idx+1, lim))
 		}
 		// The title states the batch total; how many items follow it depends
 		// on the packing, so the reserve is measured with the longest form.
-		probe := teamsBuild([]any{teamsTitle(slackBatchTitle(m, m.Items[:0], len(m.Items)))}, actions)
+		probe := teamsBuild([]any{teamsTitle(digestTitle(m, m.Items[:0], len(m.Items)))}, actions)
 		reserve := teamsJSONSize(teamsPayload(probe)) + 80
 		// Entries are measured as they will be sent: JSON-encoded, plus the
 		// comma between array elements.
@@ -198,7 +198,7 @@ func teamsCard(m Message) (map[string]any, int) {
 			return string(raw) + ","
 		})
 		items := m.Items[:kept]
-		body = append(body, teamsTitle(slackBatchTitle(m, items, len(m.Items))))
+		body = append(body, teamsTitle(digestTitle(m, items, len(m.Items))))
 		for i, it := range items {
 			run := entry(it, i)
 			values = append(values, run)

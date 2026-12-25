@@ -239,7 +239,7 @@ func makeAndroidIngestFactNode(t *testing.T, id int64, detail map[string]any) *d
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
 		"summary": androidSurfaceIngestSummaryPrefix + " 2 exported components, 6 frontier candidates, 3 hosts classified",
-		"detail":  androidQuotedJSON(detail),
+		"detail":  quotedJSON(detail),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -25,6 +25,20 @@ test("switching to coverage mode forces coverageEnabled on; disabling coverage r
   assert.equal(s2.form.taskMode, "goal");
 });
 
+test("ctf mode switches coverage off, keeps it switchable, and leaving it restores the default", () => {
+  const ctf = reduce([{ type: "formFieldChanged", patch: { taskMode: "ctf" } }]);
+  assert.equal(ctf.form.taskMode, "ctf");
+  assert.equal(ctf.form.coverageEnabled, false);
+
+  const on = reduce([{ type: "formFieldChanged", patch: { coverageEnabled: true } }], ctf);
+  const off = reduce([{ type: "formFieldChanged", patch: { coverageEnabled: false } }], on);
+  assert.equal(on.form.coverageEnabled, true);
+  assert.equal(off.form.taskMode, "ctf");
+
+  const goal = reduce([{ type: "formFieldChanged", patch: { taskMode: "goal" } }], ctf);
+  assert.equal(goal.form.coverageEnabled, true);
+});
+
 test("taskCreated resets taskMode, coverageProfile, and turbo to defaults", () => {
   const s = reduce([
     { type: "openChanged", open: true },

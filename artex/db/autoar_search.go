@@ -360,7 +360,7 @@ func (d *DB) shownDSL(node *astNode) (*astNode, error) {
 		}
 		return out, nil
 	}
-	field, like := strings.ToLower(node.expr.Field), "%"+node.expr.Value+"%"
+	field, like := strings.ToLower(node.expr.Field), likeContains(node.expr.Value)
 	if node.expr.Op == "==" {
 		like = likeEscaper.Replace(node.expr.Value)
 	}

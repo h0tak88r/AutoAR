@@ -9,6 +9,13 @@ network to the scope. The source is in [`artex/`](../artex/), what differs from 
 It runs in a container of its own. You use it from AutoAR: same address, same login, same menu. While it is off, the Hunt
 page says how to set it up.
 
+**Hunt** in the menu has four entries, each with its pages as tabs: **Hunts**; **Approvals** (Approval Records, Interception
+Rules, Asset Interception); **Evidence** (Traffic, Browser, Tool Execution, LLM Recording, Workspace); **Agents** (Agent, Skill,
+Tools, MCP). The rest is where AutoAR has the same thing: **Hunt findings** is a link on Findings, **Assets of the hunts** is in
+the Actions menu of Assets, the hunts' dashboard is linked on the Overview, their chat on AI Agent, and LLM, Notifications, Chat bot, Logs and System
+Settings are under **Settings ▸ Hunts**. Asset Sync, which imports from the scanner ScopeSentry, is in no menu; its address
+`/hunts/function/sync/` still opens it.
+
 ## Turn it on (Docker Compose)
 
 You need about 5.3 GB of disk for the image, more for the build and for captured traffic, and 4 to 6 GB of free memory
@@ -101,6 +108,10 @@ after you added credit, press **Test** there.
 Choose a program in **New hunt** and AutoAR fills in what it knows: the scope and what is excluded, saved test accounts,
 the instructions, and what the policy demands of every request.
 
+**A program that no platform gives AutoAR**, a private invitation or a company's own, is added right there with **Add a program**:
+name, link, where it runs, scope, and rules. **Assets → Programs → Add program** is the same form; its **Edit** changes or deletes
+the program later. An invitation on HackerOne, Bugcrowd, Intigriti or YesWeHack gets the sign-up address of that platform.
+
 **Only a person starts, stops, answers or deletes a hunt, in the dashboard.** An agent on AutoAR's MCP server reads them with
 `hunt_runs`: the list, one hunt with its goals, what its agents noted and did, the coverage, and what it waits for. Its findings are
 in `list_findings finder=hunt:<id>`. So an agent of yours that is told to hunt a program does not start one here by mistake.
@@ -143,6 +154,16 @@ of a host, 50 when the hunt has many hosts, and never more than 20,000 assets to
 parameters come first. What a scan saw is given with the names of its parameters, not their values. What only a private scan saw
 is left out, because every member can open a hunt. An endpoint that nobody but AutoAR knows is there to be looked up: the check
 before a hunt finishes does not ask about it.
+
+Its text also says what AutoAR already found, so that no bug is reported twice. The known bugs are among the forbidden operations,
+each with its severity and what became of it, in the words of the Findings page: `[high, resolved]`, `[medium, duplicate]`,
+`[high, not submitted yet]`. These are the findings with a report or a link to one, the confirmed ones, and the pending ones of
+earlier hunts or added by hand. There are up to 40, the open ones first, then accepted, unconfirmed, and last duplicate and rejected
+ones, always the newest first, and the text says how many more there are. What a person set to **False positive** or **Ignored**, here
+or on the hunt's own page, and nobody reported is not among them. Up to 15 of those are in the description as dismissed: the same
+thing again needs new proof, anything else there is open to test. A finding without a program counts when its host is in the
+program's scope. One that belongs to another program does not, nor does one of a private scan, a scan's hit that nobody has looked
+at, what a hunt's own check closed, or what is **Fixed** and was never reported. A blind hunt gets neither list.
 
 AutoAR makes three calls to the engine for this. The last two are closed to members.
 
@@ -197,8 +218,18 @@ What comes back, within a minute:
   checked its proof or a person confirmed it there. Then it is **Confirmed** and you get one notification. What the hunt rejects
   becomes **False positive**, what it closes as a duplicate or an accepted risk **Ignored**, with the reason, and what it finds
   fixed **Fixed**. What you set in AutoAR stays. A bug AutoAR already has from a scan, a person or another hunt gets a comment
-  instead of a second entry, if its class and address leave no doubt. Two findings of one hunt always stay two: the agents compare
-  them before they write one down.
+  instead of a second entry, if its class and address leave no doubt, and **Found by** on Findings names this hunt too. For what an
+  archived or deleted hunt found again before v7.13 AutoAR does not know the hunt. Two findings of one hunt always stay two: the
+  agents compare them before they write one down.
+- **Honeypots.** A hunt compares each answer with the normal pages of the same host, to spot bait such as a fake `/.env` or a host
+  where an AI makes up the answers. A finding on such a proof says so above its report and under **Check** in its notes. When nothing
+  speaks for the proof, or an AI seems to answer and gave the same request another kind of answer, it stays **Pending** and sends no
+  notification. When it was announced as confirmed before, one message says that the hunt took it back. Otherwise it is **Confirmed**,
+  and the notification, the MCP tools and what the next hunts read say that the proof may be a decoy. It is not **Ready to submit**
+  before you have checked it by hand. The hunt looks again as it learns more, and drops the doubt when the answer proves to be real.
+  Where an AI seems to answer, only you can drop it. The status you set, here or in the hunt, ends the doubt everywhere but in the
+  notes; a report link alone does not. The hunt cannot tell bait on a single path that names the same server as the site from a real
+  file, nor an AI whose answers always have the same fields from a real API.
 - **Reports.** AutoAR writes its own [report to submit](REPORTS.md) from the hunt's report and the requests linked to the finding: a draft at once, the full
   one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it.
 - **Coverage.** What the workers recorded as tested, with their evidence.
@@ -232,7 +263,8 @@ column on the other side and never the second column.
 | **Fixed** | Fixed |
 
 **Report** has the same words on both sides: Not submitted, Submitted, Accepted, Rejected, Duplicate. AutoAR has one more, **Ready to submit**,
-for a confirmed bug whose [report is checked and complete](REPORTS.md). The hunt shows it as Not submitted, and nobody sets it by hand.
+for a confirmed bug whose [report is checked and complete](REPORTS.md) and whose proof is not in doubt. The hunt shows it as Not
+submitted, and nobody sets it by hand.
 
 The MCP tools and older entries say it in other words. They are read like this:
 
@@ -263,10 +295,29 @@ cannot say together, such as a submitted finding that is still Pending, AutoAR s
 - No work starts in a hunt that has ended. The engine writes a missing report later, for findings of the last three days, so one without
   a report that is closed in such a hunt is opened again only after these days, or when the hunt runs.
 
+### What the agents can look up
+
+The text of a hunt has only the titles of earlier findings and what became of them. For the rest the planner and the workers have
+the tool `autoar_records`, which looks into AutoAR while the hunt runs:
+
+- `findings`: the program's findings by words or host, 20 at a time, with status, report and the platform's answer. A scanner's hit
+  that nobody has looked at is marked as unchecked, and one that a person dismissed says so. A report that is only on the platform
+  names no host, so a search by host says how many of these it left out.
+- `finding`: one of them with its description, its report and its first request and response, or what the scan wrote down of its hit.
+- `tests`: what was tested on a host, with the result and the date.
+
+It only reads. AutoAR takes the program from what it stored when it started the hunt, not from what an agent asks. An agent reads
+what a member reads: passwords and tokens are hidden, but a value in an address can remain, as it does for members. What comes from a
+private scan or belongs to another program is not there. A finding filed under the platform `other` counts as the program's, unless
+another program with the same handle is filed there.
+
+A blind hunt does not have the tool, and AutoAR refuses its calls. A hunt that was started before AutoAR had this does not have it
+either, because nothing says whether that one is blind. Nor does a chat, or a hunt that an agent started.
+
 ## Notifications and the Telegram bot
 
-ARTEX's own **Notifications** (Slack, Teams, Telegram, mail, a webhook and others) and its **Chat bot** for Telegram send
-nothing until an admin adds a channel or a bot there. The links in their messages open AutoAR. For that the engine gets the
+ARTEX's own **Notifications** (Slack, Teams, Telegram, mail, a webhook and others) and its **Chat bot** for Telegram, both under
+**Settings ▸ Hunts**, send nothing until an admin adds a channel or a bot there. The links in their messages open AutoAR. For that the engine gets the
 address `https://<autoar>/hunts` from AutoAR, which knows its own from `AUTOAR_PUBLIC_URL` or from an admin who opened it there.
 An address you type under **Notifications** yourself stays.
 
@@ -296,6 +347,10 @@ only:
 - the hosts in `AUTOAR_HUNT_ALLOW_HOSTS` in `.env` (comma-separated, each with its sub-domains), for what every hunt may
   use, such as `crt.sh`. There are none by default.
 
+Built-in rules under **Asset Interception** close government and education sites (`.gov`, `.edu`) to every hunt. Only a hunt
+whose own scope names such a host may test it: neither an approval nor Turbo mode opens another one. Of a pattern such as
+`api-*.agency.gov` you approve each host here too, as long as AutoAR knew it when the hunt started or you named it as a target.
+
 A chat that belongs to no hunt starts without a host. Its agent asks you for each one it names, also in Turbo mode.
 
 It does not matter how a command connects. Private addresses, cloud metadata, AutoAR and the database stay closed, unless
@@ -313,7 +368,7 @@ password) is refused when the last answer names a stranger as the owner. In doub
 the agent is told why. Write the workspace or account id of a test account into its note: then a hunt may also try the
 objects of one test account under the id of the other, and the guard knows both ids as yours. Only your own words count: an
 agent cannot change your note, and a line that begins with `Saved by a hunt:` is an agent's. This needs traffic capture, so
-without it (**System Settings ▸ Traffic capture**) no hunt runs. It cannot see a deletion that looks like an ordinary change,
+without it (**Settings ▸ Hunts ▸ System Settings ▸ Traffic capture**) no hunt runs. It cannot see a deletion that looks like an ordinary change,
 a WebSocket message, or a body above 5 MB. Of plain HTTP that is not valid it reads the first line only.
 
 **Pace.** All hunts together send 5 requests per second to one host, 10 at the same moment after a pause. The noise profile
@@ -399,7 +454,7 @@ as well. When Google ends one, the card says so, and the others go on.
 
 ## Your own MCP servers
 
-Add them on the hunt pages under **AI & Tools ▸ MCP**, and tick there which agents see each one. The agents read what you write under
+Add them under **Hunt ▸ Agents ▸ MCP**, and tick there which agents see each one. The agents read what you write under
 **What it is for**.
 
 | Transport | Give | Where it runs |
@@ -468,14 +523,18 @@ claude mcp add artex -e ARTEX_URL=https://<autoar>/hunt -e ARTEX_TOKEN=<token> -
 
 ## Switches of the original
 
-All of these are off, or without a limit, until you set them in `.env` and run `docker compose --profile hunt up -d`.
+Set them in `.env` and run `docker compose --profile hunt up -d`. Until then they are off, without a limit, or as the table says.
 [`env.example`](../env.example) has every name.
 
 | In `.env` | What it does |
 |---|---|
-| `ARTEX_TAMPER_HOOKS_ENABLED=true` | **Traffic ▸ Hooks**: small Go programs an admin writes change requests and answers on their way. What comes out must still be in scope and pass the delete guard |
+| `ARTEX_TAMPER_HOOKS_ENABLED=true` | **Evidence ▸ Traffic ▸ Hooks**: small Go programs an admin writes change requests and answers on their way. What comes out must still be in scope and pass the delete guard |
 | `ARTEX_TASK_BUDGET_TOKENS`, `_TURNS`, `_COST` | The most one hunt may use. Close to it, no new step starts and the hunt sums up. `_COST` needs the prices on the LLM page |
 | `ARTEX_INTENT_BUDGET_TOKENS`, `_TURNS`, `_COST` | The same for one step of a worker |
+| `ARTEX_BUDGET_CACHE_FACTOR=0.1` | How much a token read from the prompt cache counts in these token limits, from 0 to 1. Without it: 1, like any other |
+| `ARTEX_TARGET_BACKOFF=off` | A host that answers "too many requests" no longer gets a pause. Without it: on |
+| `ARTEX_NOT_FOUND_STORM=400` | After so many "not found" answers in a row a command is warned, at four times as many it is stopped. `off` for neither. Without it: 400 |
+| `ARTEX_MIN_PLAN_HEARTBEAT_S=600` | The shortest time between two rounds of the planner that a hunt may ask for, in seconds, at least 60. Without it: 600 |
 | `ARTEX_RSI_LESSONS=inject` | Planner and workers read lessons from the findings and retests of earlier hunts. `shadow` only notes which ones they would read |
 | `ARTEX_ARCHIVE_STORAGE=s3`, `ARTEX_ARCHIVE_S3_…` | Archived hunts go to a bucket instead of the engine's disk |
 | `ARTEX_NOTIFY_PRIVATE_ENDPOINTS` | `host:port` of a notification server of your own in a Tailscale or carrier network. Other private addresses work without it |

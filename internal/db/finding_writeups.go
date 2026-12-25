@@ -350,12 +350,12 @@ func HuntEngineFindingOf(findingID int64) (m HuntEngineFinding, ok bool, err err
 	if err != nil {
 		return m, false, err
 	}
-	err = c.query(`SELECT engine_id, engine_created, finding_id, linked, state, fields, notified, created_at, synced_at, sent
+	err = c.query(`SELECT engine_id, engine_created, task_id, finding_id, linked, state, fields, notified, created_at, synced_at, sent
 		FROM hunt_engine_findings WHERE finding_id = ? ORDER BY linked, engine_id DESC LIMIT 1`, func(r rowScanner) error {
 		var linked, notified int
 		ok = true
-		err := r.Scan(&m.EngineID, &m.EngineCreated, &m.FindingID, &linked, &m.State, &m.Fields, &notified, &m.CreatedAt, &m.SyncedAt, &m.Sent)
-		m.Linked, m.Notified = linked != 0, notified != 0
+		err := r.Scan(&m.EngineID, &m.EngineCreated, &m.TaskID, &m.FindingID, &linked, &m.State, &m.Fields, &notified, &m.CreatedAt, &m.SyncedAt, &m.Sent)
+		m.Linked, m.Notified, m.TakenBack = linked != 0, notified != 0, notified == 2
 		return err
 	}, findingID)
 	return m, ok, err

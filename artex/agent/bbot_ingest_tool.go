@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,18 +19,12 @@ import (
 // most one capped line in memory.
 const bbotMaxLineBytes = 64 << 10
 
-// readBbotJSONL reads bbot JSONL from r one line at a time and parses each line
-// through parseBbotJSONL. It returns the merged result and the number of lines
-// skipped for exceeding bbotMaxLineBytes.
-func readBbotJSONL(r io.Reader) (bbotIngest, int, error) {
-	var out bbotIngest
-	oversized, err := readJSONLines(r, func(line []byte) {
-		res, _ := parseBbotJSONL(bytes.NewReader(line)) // a bytes.Reader never fails
-		out.InScope = append(out.InScope, res.InScope...)
-		out.Intel = append(out.Intel, res.Intel...)
-		out.Skipped += res.Skipped
-	})
-	return out, oversized, err
+// readBbotJSONL parses bbot JSONL from r in one pass. The whole stream goes
+// through parseBbotJSONL so the per-file bounds — the line limit, the event cap
+// and the free-text limit — are enforced on the file the tool actually reads,
+// and the counts it reports are the ones the parser kept.
+func readBbotJSONL(r io.Reader) (bbotIngest, error) {
+	return parseBbotJSONL(r)
 }
 
 // bbotIntelFact builds the record_fact item for an intel event from its typed
@@ -146,7 +139,7 @@ func (t *ToolSet) runIngestBbot(ctx context.Context, in json.RawMessage, tc *act
 		return actool.Errorf("open: " + err.Error()), nil
 	}
 	defer f.Close()
-	res, oversized, err := readBbotJSONL(f)
+	res, err := readBbotJSONL(f)
 	if err != nil {
 		return actool.Errorf("read: " + err.Error()), nil
 	}
@@ -155,7 +148,8 @@ func (t *ToolSet) runIngestBbot(ctx context.Context, in json.RawMessage, tc *act
 	out := map[string]any{
 		"in_scope_not_asset": len(res.InScope) - len(items),
 		"skipped_lines":      res.Skipped,
-		"oversized_lines":    oversized,
+		"oversized_lines":    res.Oversized,
+		"dropped_events":     res.Dropped,
 	}
 	if len(items) > 0 {
 		raw, _ := json.Marshal(map[string]any{"assets": items})

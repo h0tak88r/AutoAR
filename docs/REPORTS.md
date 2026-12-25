@@ -9,7 +9,7 @@ Open a finding. Over its report stands one line:
 
 | Line | Meaning |
 |---|---|
-| **Ready to submit** | every point below is met; the **Report** column says so too |
+| **Ready to submit** | every point below is met; the **Report** column says so too, unless a hunt says that the proof may be a decoy |
 | **3 things to fix** | click it: what you have to do, what the text needs, and similar reports |
 | **Same bug as …** | the same root cause is reported already |
 | **Do not submit** | the check says this is no bug for this program |

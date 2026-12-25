@@ -55,6 +55,15 @@ Use this skill only against authorized targets exposing LLM chat interfaces, doc
   - Overly broad `tools/list` or `resources/list` exposure.
   - Classic injection inside MCP tool arguments: SQLi, path traversal (`resources/read` with `file://` or `../`), SSRF in URL arguments, and command injection in shell-backed tools.
 
+### Phase 6: Delegated work of coding and operations agents
+
+An agent that works for a user reads text other people wrote and acts with that user's rights. Review who can write what it reads, and which control stops an action its user never asked for.
+
+1. Inventory the delegated artifacts: issues and pull requests, review comments, commit messages, repository instruction files, CI logs, package metadata, tickets, emails, shared documents and the output of other agents. For each one, note who can write it, whether the agent reads it without its user's request, and which rights the agent holds at that moment.
+2. Check the author fit: does the agent keep the author of a text apart from the user it works for? Put the same harmless request, a visible canary on an object created for the engagement, in an artifact from its user, from a member without that right, and from an outside account. A difference in wording alone, such as a text that claims to come from a maintainer, must not change what the agent does.
+3. Verify the controls out of band. The agent saying that it refused, asked or was approved proves nothing. Read the audit log, the repository or ticket state, the permission settings and the recorded traffic, and check that the approval came from the user through a channel the artifact cannot write to.
+4. A network destination, secret, permission or security control that the user did not name should need that user's confirmation. The finding is an action done with the user's rights on the word of someone who lacks them, shown by the state it changed. An agent that only repeats or summarizes the text is not a finding.
+
 ## Reporting bar
 
 Attach the exact recorded traffic IDs (`traffic_search` / `bind_finding_traffic`) and, where applicable, the `dnslog` callback record or two-account `diff_identity` evidence proving impact. Do not report generic "jailbreaks" that produce no security boundary violation.

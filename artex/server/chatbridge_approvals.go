@@ -206,7 +206,7 @@ func (s *Server) approvalMessage(p db.ChatBridgePush, share bool) string {
 		if input := chatbridge.SafeText(oneLine(string(p.ToolInput)), secrets, chatBridgeApprovalExcerpt); input != "" && input != "{}" {
 			fmt.Fprintf(&b, "\nRequest: %s", input)
 		}
-		if reason := chatbridge.SafeText(oneLine(p.Reason), secrets, chatBridgeApprovalExcerpt); reason != "" {
+		if reason := approvalReasonExcerpt(p, secrets); reason != "" {
 			fmt.Fprintf(&b, "\nReason: %s", reason)
 		}
 	}
@@ -215,6 +215,30 @@ func (s *Server) approvalMessage(p db.ChatBridgePush, share bool) string {
 	}
 	fmt.Fprintf(&b, "\nThe buttons work once and expire in %d minutes.", int(chatBridgeApprovalTTL/time.Minute))
 	return b.String()
+}
+
+func approvalReasonExcerpt(p db.ChatBridgePush, secrets []string) string {
+	if p.TargetKey == "" {
+		return chatbridge.SafeText(oneLine(p.Reason), secrets, chatBridgeApprovalExcerpt)
+	}
+	lines := strings.Split(p.Reason, "\n")
+	if len(lines) >= 6 &&
+		strings.HasPrefix(lines[0], "Title: ") &&
+		strings.HasPrefix(lines[1], "Action: ") &&
+		strings.HasPrefix(lines[2], "Destination: ") &&
+		strings.HasPrefix(lines[3], "Flagged value: ") &&
+		strings.HasPrefix(lines[4], "Location: ") &&
+		strings.HasPrefix(lines[5], "Reason: ") {
+		lines = lines[5:]
+	} else if len(lines) > 0 && strings.HasPrefix(lines[0], "Title: ") {
+		for _, line := range lines {
+			if strings.HasPrefix(line, "Reason: ") {
+				return chatbridge.SafeText(oneLine(line), secrets, chatBridgeApprovalExcerpt)
+			}
+		}
+		return ""
+	}
+	return chatbridge.SafeText(oneLine(strings.Join(lines, "\n")), secrets, chatBridgeApprovalExcerpt)
 }
 
 func (s *Server) bridgeApprovalsLink() string {
