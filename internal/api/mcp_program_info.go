@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/bbsa"
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -68,7 +69,7 @@ func mcpProgramNamed(platform, handle, program string) (string, string) {
 // mcpProgramInfo returns everything a hunting agent needs about one program:
 // scope assets, discovered corpus subdomains, recent findings, Hall-of-Fame
 // intel/labels, this operator's test credentials for it (REDACTED — secrets come
-// from credentials action=reveal), and the live program policy/rules text. Mirrors the
+// from credentials action=reveal), and the policy text. Mirrors the
 // program-detail + program-policy endpoints, formatted for an agent.
 func mcpProgramInfo(platform, handle string) map[string]any {
 	return mcpProgramInfoView(platform, handle, false)
@@ -79,7 +80,7 @@ func mcpProgramInfo(platform, handle string) map[string]any {
 func mcpProgramInfoView(platform, handle string, hidePrivate bool) map[string]any {
 	platform = strings.ToLower(strings.TrimSpace(platform))
 	handle = strings.TrimSpace(handle)
-	if platform == "" || !validProgramHandle(handle) {
+	if !validProgramRef(platform, handle) {
 		return mcpErr(errProgramRefRequired)
 	}
 	out := map[string]any{"platform": platform, "handle": handle}
@@ -156,35 +157,49 @@ func mcpProgramInfoView(platform, handle string, hidePrivate bool) map[string]an
 		out["credentials"] = creds
 	}
 
-	// Live policy/rules text (best-effort; falls back to the platform policy link).
-	switch platform {
-	case "h1":
-		out["policy_url"] = "https://hackerone.com/" + handle + "/policy"
-		if sess := firstH1PolicySession(); sess != nil {
-			if txt, err := h1GetPolicy(sess, handle); err == nil && strings.TrimSpace(txt) != "" {
-				out["policy"] = txt
-			}
-		}
-	case "ywh":
-		out["policy_url"] = "https://yeswehack.com/programs/" + handle
-		if txt := ywhFirstProgramRules(handle); txt != "" {
-			out["policy"] = txt
-		}
-	case bbsa.Platform:
-		// bugbounty.sa program pages are behind the portal login and the
-		// platform publishes no policy API, so there is no rules text to
-		// fetch. The link is the one the operator recorded on the Notion row —
-		// never a constructed one, since the URL carries a numeric program id
-		// the handle does not contain.
+	if platform == bbsa.Platform {
 		for _, r := range saCatalogRows(handle) {
-			if r.URL != "" {
-				out["policy_url"] = r.URL
-			}
 			out["company"] = r.Company
 		}
-		out["policy_note"] = "bugbounty.sa publishes no policy API — read the rules on the program page (sign in to the portal)"
 	}
+	mcpAddPolicy(out, platform, handle, 0)
 
 	mcpAudit("program_info", platform+"/"+handle, "")
 	return mcpText(mcpJSON(out))
+}
+
+// mcpPolicyPart is how much of a policy one answer carries: clients cut answers of
+// more than about 25,000 tokens, and a few policies alone are nearly that long.
+const mcpPolicyPart = 40000
+
+// mcpProgramPolicy is programs action=policy: the policy text alone, from offset on.
+func mcpProgramPolicy(platform, handle string, offset int) map[string]any {
+	platform, handle = strings.ToLower(strings.TrimSpace(platform)), strings.TrimSpace(handle)
+	if !validProgramRef(platform, handle) {
+		return mcpErr(errProgramRefRequired)
+	}
+	out := map[string]any{"platform": platform, "handle": handle}
+	mcpAddPolicy(out, platform, handle, offset)
+	mcpAudit("program_policy", platform+"/"+handle, "")
+	return mcpText(mcpJSON(out))
+}
+
+func mcpAddPolicy(out map[string]any, platform, handle string, offset int) {
+	pol := programPolicyOf(platform, handle)
+	if pol.URL != "" {
+		out["policy_url"] = pol.URL
+	}
+	if pol.Text == "" {
+		out["policy_note"] = pol.Note
+		return
+	}
+	text := []rune(pol.Text)
+	from := min(max(offset, 0), len(text))
+	to := min(from+mcpPolicyPart, len(text))
+	out["policy"] = string(text[from:to])
+	out["policy_updated_at"] = time.Unix(pol.UpdatedAt, 0).UTC().Format(time.RFC3339)
+	if to < len(text) {
+		out["policy_next_offset"] = to
+		out["policy_note"] = fmt.Sprintf("characters %d to %d of %d: read on with action=policy offset=%d", from, to, len(text), to)
+	}
 }

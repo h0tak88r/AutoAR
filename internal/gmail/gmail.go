@@ -184,7 +184,11 @@ func Mails(ctx context.Context, access, address, alias string, since time.Time) 
 	if !IsAlias(alias, address) { // so alias cannot change the meaning of the search
 		return nil, ErrAddress
 	}
-	q := url.Values{"q": {fmt.Sprintf("{to:%[1]s deliveredto:%[1]s} after:%[2]d", alias, since.Unix()-1)}, "includeSpamTrash": {"true"}, "maxResults": {strconv.Itoa(mailsSeen)}}
+	to := fmt.Sprintf("to:%[1]s deliveredto:%[1]s", alias)
+	if strings.HasSuffix(alias, relayHost) {
+		to += " from:" + relay
+	}
+	q := url.Values{"q": {fmt.Sprintf("{%s} after:%d", to, since.Unix()-1)}, "includeSpamTrash": {"true"}, "maxResults": {strconv.Itoa(mailsSeen)}}
 	var list struct {
 		Messages []struct {
 			ID string `json:"id"`

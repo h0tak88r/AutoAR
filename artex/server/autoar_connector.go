@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
-	"net/http"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -15,13 +14,13 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/norma/mcp"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
-// A command may still have to download itself when it starts.
-const connectorTestTimeout, commandTestTimeout = 8 * time.Second, 45 * time.Second
+// mcpTestTimeout is long, because a command may have to download itself when it starts.
+const mcpTestTimeout = 45 * time.Second
 
 var mcpHTTPStatus = regexp.MustCompile(`\bmcp (?:sse )?http (\d{3})\b`)
 
@@ -30,48 +29,21 @@ var mcpHTTPStatus = regexp.MustCompile(`\bmcp (?:sse )?http (\d{3})\b`)
 // is the last that has a user of its own (scopeguard.Owner.UID); no chat gets there.
 var commandTester = scopeguard.Owner{ConversationID: 1<<26 - 1}
 
-// testConnector connects to an MCP server the way a hunt does, under the same
-// address rules, reads the names of its tools and disconnects. A server that is saved
-// keeps them. The answer repeats neither the token nor anything else the server sent.
-func (s *Server) testConnector(w http.ResponseWriter, r *http.Request) {
-	var m db.MCPServer
-	if err := decode(w, r, &m); err != nil {
-		writeErr(w, 400, "bad request body") // the decoder's error can quote the token
-		return
-	}
-	if m.Name == "" {
-		m.Name = "test"
-	}
-	limit, start := connectorTestTimeout, time.Now()
-	if m.Transport == "stdio" {
-		limit = commandTestTimeout
-	}
-	ctx, cancel := context.WithTimeout(agent.WithRunInfo(r.Context(), agent.RunInfo{SessionID: commandTester.ID()}), limit)
-	defer cancel()
-	ts, err := s.mcpTools(ctx, &m)
-	if err != nil {
-		problem := connectorProblem(err, &m)
-		if hosts := s.refusedToTester(start); m.Transport == "stdio" && hosts != "" {
-			problem += " The scope guard did not let it reach " + hosts + ". To allow that, list the host in AUTOAR_HUNT_ALLOW_HOSTS in AutoAR's .env."
-		}
-		writeJSON(w, 200, map[string]any{"ok": false, "error": problem})
-		return
-	}
-	s.keepMCPTools(&m, ts)
-	names := []string{}
-	for _, t := range ts {
-		names = append(names, strings.TrimPrefix(t.Name(), mcp.ToolName(m.Name, "")))
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "tools": names})
+// asMCPTester runs an MCP server that is only asked for its tools as commandTester.
+func asMCPTester(ctx context.Context) context.Context {
+	return agent.WithRunInfo(ctx, agent.RunInfo{SessionID: commandTester.ID()})
 }
 
-func (s *Server) mcpTools(ctx context.Context, m *db.MCPServer) ([]actool.CoreTool, error) {
-	cl, err := connectMCP(ctx, m, s.execPriv)
-	if err != nil {
-		return nil, err
+// mcpFailure is connectorProblem with the hosts that a command was kept from since start.
+func (s *Server) mcpFailure(err error, m *db.MCPServer, start time.Time) string {
+	if sandboxBlocksStdioMCP(m) {
+		return err.Error()
 	}
-	defer cl.Close()
-	return cl.Tools(ctx)
+	problem := connectorProblem(err, m)
+	if hosts := s.refusedToTester(start); m.Transport == "stdio" && hosts != "" {
+		problem += " The scope guard did not let it reach " + hosts + ". To allow that, list the host in AUTOAR_HUNT_ALLOW_HOSTS in AutoAR's .env."
+	}
+	return problem
 }
 
 func (s *Server) refusedToTester(since time.Time) string {
@@ -85,19 +57,6 @@ func (s *Server) refusedToTester(since time.Time) string {
 		}
 	}
 	return strings.Join(hosts, ", ")
-}
-
-// keepMCPTools remembers the tools of a tested server that is also saved.
-func (s *Server) keepMCPTools(m *db.MCPServer, ts []actool.CoreTool) {
-	if s.m == nil {
-		return
-	}
-	all, _ := s.m.PG().ListMCP()
-	for _, o := range all {
-		if o.Name == m.Name && o.Transport == m.Transport && o.URL == m.URL && o.Command == m.Command && canonicalMCPArgs(o.Args) == canonicalMCPArgs(m.Args) {
-			syncMCPToolCache(s.m.PG().SaveMCPTools, o, ts)
-		}
-	}
 }
 
 // connectorProblem says in plain words why an MCP server could not be used.
@@ -142,9 +101,91 @@ func connectorProblem(err error, m *db.MCPServer) string {
 	case strings.Contains(text, "server gave HTTP response to HTTPS client"):
 		return "The server speaks http, not https."
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
-		return "No answer within 8 seconds."
+		return "No answer within 45 seconds."
 	case errors.As(err, &timeout), errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
 		return "The connection failed."
 	}
 	return "The server answered, but not as an MCP server."
+}
+
+// ── Servers that ask first ───────────────────────────────────────────────────
+
+const askFirstMessage = "This MCP server asks before every call. An admin has to approve it."
+
+// askingMCPs are the names of the servers whose every call waits for a person: those with an
+// interception rule for it (intercept.MatchConnector).
+func askingMCPs(rules []db.InterceptRule) map[string]bool {
+	out := map[string]bool{}
+	for _, r := range rules {
+		if name, ok := strings.CutPrefix(r.Name, intercept.ConnectorRulePrefix); ok && r.Enabled && r.Action != "allow" {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// mcpAsk puts the rule for m in place before the server is saved, when it is to ask, and
+// returns what is left to do afterwards: to take away the rule of a server that no longer
+// asks, or of its old name. Whoever does not say whether it asks changes nothing.
+func (s *Server) mcpAsk(pg *db.DB, m *db.MCPServer) (after func() error, err error) {
+	rules, err := pg.ListInterceptRules()
+	if err != nil {
+		return nil, err
+	}
+	servers, err := pg.ListMCP()
+	if err != nil {
+		return nil, err
+	}
+	asking, before := askingMCPs(rules), m.Name
+	for _, o := range servers {
+		if m.ID != 0 && o.ID == m.ID {
+			before = o.Name
+		}
+	}
+	ask := asking[before]
+	if m.Ask != nil {
+		ask = *m.Ask
+	}
+	if ask {
+		if err := s.setMCPAsk(pg, rules, m.Name, true); err != nil {
+			return nil, err
+		}
+	}
+	return func() error {
+		for _, name := range []string{before, m.Name} {
+			if ask && name == m.Name {
+				continue
+			}
+			if err := s.setMCPAsk(pg, rules, name, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
+}
+
+func (s *Server) setMCPAsk(pg *db.DB, rules []db.InterceptRule, server string, ask bool) error {
+	defer s.m.interceptor.Invalidate()
+	name, pattern := intercept.ConnectorRulePrefix+server, "^"+regexp.QuoteMeta(mcp.ToolName(server, ""))
+	there := false
+	for _, r := range rules {
+		var err error
+		switch {
+		// The second one is how AutoAR up to v7.11 kept Turbo from answering.
+		case r.Name != name && r.Name != "AutoAR: never approve "+server+" automatically":
+		case !ask:
+			err = pg.DeleteInterceptRule(r.ID)
+		case r.Name == name && !there:
+			there = true
+			_, err = pg.UpdateInterceptRule(r.ID, name, "tool_name", "regex", pattern, "ask", askFirstMessage, 1000, true, false, 0, "deny")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if !ask || there {
+		return nil
+	}
+	_, err := pg.CreateInterceptRule(name, "tool_name", "regex", pattern, "ask", askFirstMessage, 1000, true, false, 0, "deny")
+	return err
 }

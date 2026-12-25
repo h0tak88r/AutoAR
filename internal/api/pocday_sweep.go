@@ -41,6 +41,9 @@ const pocdayTemplateMax = 256 << 10
 // a sweep that ends at once is settled after its scan id was saved.
 var pocdaySweepMu sync.Mutex
 
+// pocdayPausedNote is a run's note while its sweep is paused.
+const pocdayPausedNote = "the scan is paused; Resume on the Scans page goes on"
+
 // pocdaySweepFn is a seam for tests.
 var pocdaySweepFn = pocScanLaunchSweep
 
@@ -148,6 +151,17 @@ func pocdaySettleSweep(cve string) {
 	case "failed", "error", "cancelled", "canceled", "stopped", "timeout", "interrupted":
 		r.Status, r.Note = pocdayError, fmt.Sprintf("the scan ended early (%s) with %d hit(s); Re-run starts it again", rec.Status, hits)
 	default:
+		// Still going, or paused: say which on the CVE's page.
+		note := r.Note
+		if strings.EqualFold(rec.Status, scanStatusPaused) {
+			note = pocdayPausedNote
+		} else if note == pocdayPausedNote {
+			note = "running on all live targets"
+		}
+		if note != r.Note {
+			r.Note = note
+			_ = db.SavePocdayRun(r)
+		}
 		return
 	}
 	r.Hits, r.FinishedAt = hits, pocdayNow().Unix()

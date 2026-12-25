@@ -179,8 +179,8 @@ test("the menu has every page of ARTEX, in ARTEX's groups and order", () => {
   const artex = fs.readFileSync(path.join(root, 'artex/web/src/navigation/sidebar/sidebar-items.ts'), 'utf8');
   const theirs = artex.slice(artex.indexOf('export const sidebarItems')).split('label: t("').slice(1).map((part) => [
     part.slice(0, part.indexOf('"')),
-    // AutoAR has a page called Findings.
-    ...Array.from(part.matchAll(/title: t\("([^"]+)"\), url: "([^"]+)"/g), (m) => `${m[1] === 'Findings' ? 'Hunt findings' : m[1]} ${m[2]}/`),
+    // AutoAR has pages called Findings and Assets.
+    ...Array.from(part.matchAll(/title: t\("([^"]+)"\), url: "([^"]+)"/g), (m) => `${['Findings', 'Assets'].includes(m[1]) ? `Hunt ${m[1].toLowerCase()}` : m[1]} ${m[2]}/`),
   ]);
   const ours = menuGroups().map((g) => [g.label, ...g.items.map((el) => `${el.dataset.label} ${el.dataset.huntPath}`)]);
   assert.deepEqual(ours, theirs);

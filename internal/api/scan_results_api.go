@@ -42,6 +42,7 @@ func apiGetScan(c *gin.Context) {
 		return
 	}
 	if rec != nil {
+		rec = withPauseState([]*db.ScanRecord{rec})[0]
 		rec.Private = db.IsScanPrivate(rec.ScanID)
 	}
 	c.JSON(http.StatusOK, gin.H{"scan": rec})

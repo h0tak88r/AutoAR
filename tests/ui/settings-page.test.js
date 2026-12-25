@@ -57,11 +57,10 @@ async function open(me = admin) {
   const sent = [];
   const fetch = async (route, opts) => { if (opts.body) sent.push(JSON.parse(opts.body)); return { ok: true, json: async () => answers[route] ?? { ok: true } }; };
   const ctx = { window, document, console, fetch, setTimeout, clearTimeout, URLSearchParams };
-  for (const name of ['html-escape.js', 'hunt-connectors.js', 'settings.js', 'backup-ui.js', 'discord-settings.js']) {
+  for (const name of ['html-escape.js', 'settings.js', 'backup-ui.js', 'discord-settings.js']) {
     vm.runInNewContext(read(name), ctx);
     if (window.HtmlEscapePage) window.esc = window.HtmlEscapePage.esc;
   }
-  window.HuntConnectorsPage.load = () => {}; // has tests of its own
   window.state = { view: 'settings', config, _me: me, _h1Sessions: {} };
   const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
   window.SettingsPage.renderSettings();
@@ -82,8 +81,7 @@ const FIELDS = {
   users: ['chpw-old', 'chpw-new'],
   status: ['r2-enabled-input', 'r2-account-id-input', 'r2-access-key-input', 'r2-secret-key-input'],
   mcp: ['mcp-token-out', 'mcp-member-label', 'mcp-member-token-out'],
-  connectors: ['hc-list', 'hc-form'],
-  integrations: ['gmail-card', 'edit-browser-link'],
+  integrations: ['gmail-card'],
 };
 const LATER = ['acct-h1-label', 'acct-h1-username', 'acct-h1-email', 'acct-h1-password', 'acct-h1-token', 'acct-h1-totp_secret', 'acct-bc-token', 'acct-it-token', 'acct-ywh-totp_secret', 'acct-bizone-token', 'acct-cantina-token', 'acct-sa-email',
   'acct-edit-7-username', 'acct-edit-7-token', 'acct-share-8', 'ai-provider-select', 'ai-fallback-input', 'ai-key-deepseek', 'ai-model-deepseek', 'ai-key-claudecode', 'ai-hunt_planner_model', 'ai-hunt_brainstorm_model',
@@ -92,7 +90,7 @@ const LATER = ['acct-h1-label', 'acct-h1-username', 'acct-h1-email', 'acct-h1-pa
   'discord-bot-token', 'discord-findings-webhook', 'discord-default-webhook'];
 const CALLS = ['addAccount', 'saveEditAccount', 'toggleAccount', 'checkAccount', 'checkAllAccounts', 'deleteAccount', 'copyAccountField', 'copyAccountTOTP', 'setAccountMoneyShare', 'copyEnvSecret', 'savePDKeys', 'testPDKeys', 'clearPDKeys',
   'saveShodanKeys', 'clearShodanKeys', 'saveHackAdvisorCreds', 'saveDockerHub', 'addSubfinderKey', 'setSubfinderKey', 'clearSubfinderKey', 'checkSubfinderEnvs', 'saveBinanceKeys', 'saveBybitKeys', 'saveTimeoutSettings', 'saveBBHunterID', 'showProxyForm', 'testProxyItem', 'editProxyItem', 'deleteProxyItem', 'changeMyPassword', 'refreshHealth', 'saveR2Settings', 'rotateMCP', 'copyMCPToken',
-  'createMCPMember', 'copyMCPMemberToken', 'connectGmail', 'disconnectGmail', 'copyGmailRedirect', 'downloadBrowserLink'];
+  'createMCPMember', 'copyMCPMemberToken', 'connectGmail', 'disconnectGmail', 'copyGmailRedirect'];
 
 test('every setting is on the page, in its section', async () => {
   const x = await open();

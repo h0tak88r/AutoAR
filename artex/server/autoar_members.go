@@ -25,7 +25,7 @@ import (
 // Limits for AutoAR's members inside the routes they may use.
 
 var (
-	errAdminApproves = errors.New("only an admin can approve this: the connector is marked sensitive in AutoAR")
+	errAdminApproves = errors.New("only an admin can approve this: the MCP server asks before every call")
 	errNoApproval    = errors.New("this request does not exist any more")
 )
 

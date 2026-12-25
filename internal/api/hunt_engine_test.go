@@ -268,7 +268,7 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tid := strconv.FormatInt(id(), 10)
 		body["_user"], body["_role"] = r.Header.Get(huntengine.HeaderUser), r.Header.Get(huntengine.HeaderRole)
 		e.created = append(e.created, body)
-		e.tasks = append(e.tasks, map[string]any{"id": tid, "name": body["name"], "status": "running"})
+		e.tasks = append(e.tasks, map[string]any{"id": tid, "name": body["name"], "status": "running", "created_unix": time.Now().Unix(), "sites": []string{"*.acme.example"}})
 		reply(201, map[string]any{"id": tid, "status": "created"})
 	case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/api/tasks/") && len(parts) == 4:
 		k := parts[2] + "/" + parts[3]
@@ -1197,63 +1197,6 @@ func huntProvision(t *testing.T) {
 	}
 }
 
-// Every type of server reaches the engine with all the admin entered, and so does a change.
-func TestHuntConnectorsReachTheEngine(t *testing.T) {
-	huntTestDB(t)
-	e := newFakeEngine(t)
-	save := func(c ConnectorConfig) {
-		t.Helper()
-		c.Name, c.Enabled = c.ID, true
-		if err := c.complete(ConnectorConfig{}); err != nil {
-			t.Fatal(err)
-		}
-		if err := storeConnector(c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	command := ConnectorConfig{ID: "files", Transport: "stdio", Command: "npx", Args: []string{"-y", "/my files"}, Env: map[string]string{"KEY": "v"}, Timeout: 300, Description: "Reads files."}
-	save(command)
-	save(ConnectorConfig{ID: "web", Transport: "http", Endpoint: "https://mcp.example.com/sse", Env: map[string]string{"X-Key": "h"}})
-	save(ConnectorConfig{ID: "events", Transport: "sse", Endpoint: "https://mcp.example.com/mcp"})
-	huntProvision(t)
-	s := e.server("hunt-files")
-	if s == nil || s["transport"] != "stdio" || s["command"] != "npx" || fmt.Sprint(s["args"]) != "[-y /my files]" || len(s["args"].([]any)) != 2 ||
-		s["timeout_seconds"] != 300.0 || s["description"] != "Reads files." || e.mcpEnv[huntJSONInt(s["id"])]["KEY"] != "v" {
-		t.Fatalf("command = %v", s)
-	}
-	// The type is the one that was chosen, whatever the address looks like.
-	if s := e.server("hunt-web"); s == nil || s["transport"] != "http" || s["timeout_seconds"] != 120.0 || e.mcpEnv[huntJSONInt(s["id"])]["X-Key"] != "h" {
-		t.Errorf("http = %v", s)
-	}
-	if s := e.server("hunt-events"); s == nil || s["transport"] != "sse" {
-		t.Errorf("sse = %v", s)
-	}
-	cfg, _ := huntengine.Load()
-	for _, change := range []func(){func() { command.Timeout = 60 }, func() { command.Description = "Writes files." }, func() { command.Args = []string{"/b"} }} {
-		before := huntSetupFingerprint(cfg)
-		change()
-		save(command)
-		if huntSetupFingerprint(cfg) == before {
-			t.Errorf("nothing would tell the engine of %+v", command)
-		}
-		huntProvision(t)
-	}
-	if s := e.server("hunt-files"); s["timeout_seconds"] != 60.0 || s["description"] != "Writes files." || fmt.Sprint(s["args"]) != "[/b]" {
-		t.Errorf("after the changes = %v", s)
-	}
-	if n := e.hits["POST /api/mcp/"+fmt.Sprint(e.server("hunt-files")["id"])+"/refresh"]; n != 1 {
-		t.Errorf("asked %d times for the tools of the other command", n)
-	}
-}
-
-// huntSaveScanConnector saves a tool server for the hunts.
-func huntSaveScanConnector(t *testing.T) {
-	t.Helper()
-	if err := db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/mcp","auth_token":"conn-token","enabled":true}`); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func (e *fakeEngine) profile(name string) map[string]any {
 	for _, p := range e.profiles {
 		if p["name"] == name {
@@ -1290,7 +1233,6 @@ func (e *fakeEngine) profileID(name string) int64 { return huntJSONInt(e.profile
 func TestHuntStartsOnlyWhenReady(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	huntSaveScanConnector(t)
 	huntReady.Store(false)
 	in := map[string]any{"platform": "h1", "handle": "acme"}
 	e.fail["POST /api/llm/profiles"] = 500
@@ -1312,29 +1254,11 @@ func TestHuntStartsOnlyWhenReady(t *testing.T) {
 	if n := e.hits["POST /api/llm/profiles"]; n != 1+3 { // refused once, then three models once
 		t.Errorf("%d models added", n)
 	}
-	if e.hits["POST /api/mcp"] != 0 {
-		t.Error("the hunt waited for the tool servers")
-	}
 }
 
 func TestHuntEngineSetup(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	saveConnectors := func() {
-		t.Helper()
-		for _, c := range []string{
-			`{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse?k=url-token","auth_token":"conn-token","enabled":true}`,
-			`{"id":"off","kind":"mcp_server","endpoint":"https://off.example.com/mcp","auth_token":"off-token","enabled":false}`,
-			`{"id":"mail","kind":"gmail","auth_token":"mail-token","enabled":true}`,
-		} {
-			var cc ConnectorConfig
-			_ = json.Unmarshal([]byte(c), &cc)
-			if err := db.SetSetting(connectorSettingPrefix+cc.ID, c); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	saveConnectors()
 	cfg, _ := huntengine.Load()
 	huntProvision(t)
 
@@ -1356,16 +1280,8 @@ func TestHuntEngineSetup(t *testing.T) {
 	if s := e.settings; s["noise_profile"] != "off" || s["traffic_retention_days"] != 30.0 || s["workers"] != 5.0 || s["global_proxy"] != "keep" {
 		t.Errorf("settings = %v", s)
 	}
-	conn := e.server("hunt-scan")
-	if conn == nil || conn["transport"] != "sse" || e.mcpEnv[huntJSONInt(conn["id"])]["Authorization"] != "Bearer conn-token" || len(e.mcp) != 1 {
-		t.Fatalf("servers = %v", e.mcp)
-	}
-	// A connector is for every agent but "auto".
-	if n := fmt.Sprint(conn["id"]); !e.visible["2/"+n] || e.visible["5/"+n] {
-		t.Errorf("visible = %v", e.visible)
-	}
 	saved, _ := db.GetSetting(huntSetupKey)
-	for _, secret := range []string{cfg.EngineToken(), "conn-token", "url-token", huntTestSecret} {
+	for _, secret := range []string{cfg.EngineToken(), huntTestSecret} {
 		if strings.Contains(saved, secret) {
 			t.Error("the remembered setup holds a secret")
 		}
@@ -1391,14 +1307,10 @@ func TestHuntEngineSetup(t *testing.T) {
 
 	// Changes in AutoAR arrive.
 	t.Setenv("HUNT_PLANNER_MODEL", "claude-opus-6")
-	_ = db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse?k=url-token","auth_token":"new-token","enabled":true}`)
 	e.profile("AutoAR planner")["priority"] = 7.0 // a field AutoAR does not manage
 	huntProvision(t)
 	if p := e.profile("AutoAR planner"); p["model"] != "claude-opus-6" || p["priority"] != 7.0 {
 		t.Errorf("planner = %v", p)
-	}
-	if got := e.mcpEnv[huntJSONInt(conn["id"])]["Authorization"]; got != "Bearer new-token" {
-		t.Errorf("connector token = %s", got)
 	}
 
 	// Changes an admin made in the engine stay, whatever AutoAR wants later.
@@ -1406,7 +1318,6 @@ func TestHuntEngineSetup(t *testing.T) {
 	e.agents[3]["llm_profile_id"] = e.profileID("AutoAR planner")
 	e.agents[0]["llm_profile_id"] = nil
 	e.settings["noise_profile"] = "quiet"
-	e.server("hunt-scan")["enabled"] = false
 	for _, p := range e.profiles {
 		p["is_default"] = p["name"] == "AutoAR brainstorm"
 	}
@@ -1419,15 +1330,12 @@ func TestHuntEngineSetup(t *testing.T) {
 		huntProvision(t)
 	}
 	if e.profile("AutoAR planner")["model"] != "admin-model" || e.agent("worker") != e.profileID("AutoAR planner") || e.agent("goals") != 0 ||
-		e.settings["noise_profile"] != "quiet" || e.server("hunt-scan")["enabled"] != false || e.profile("AutoAR brainstorm")["is_default"] != true {
-		t.Errorf("an admin's change was overwritten: %v %v %v %v", e.profiles, e.agents, e.settings, e.mcp)
+		e.settings["noise_profile"] != "quiet" || e.profile("AutoAR brainstorm")["is_default"] != true {
+		t.Errorf("an admin's change was overwritten: %v %v %v", e.profiles, e.agents, e.settings)
 	}
-	e.server("hunt-scan")["enabled"] = true
 
-	// A new secret replaces the old token everywhere it is still AutoAR's. The connectors do
-	// not open with it, and are entered again.
+	// A new secret replaces the old token everywhere it is still AutoAR's.
 	t.Setenv(huntengine.SecretEnv, "another-secret-another-secret-xx")
-	saveConnectors()
 	cfg2, _ := huntengine.Load()
 	huntProvision(t)
 	for id, k := range e.keys {
@@ -1439,29 +1347,16 @@ func TestHuntEngineSetup(t *testing.T) {
 	// The token never goes to an address an admin typed in.
 	e.profile("AutoAR worker")["base_url"] = "https://llm.example.com/v1"
 	t.Setenv(huntengine.SecretEnv, huntTestSecret)
-	saveConnectors()
 	huntProvision(t)
 	if k := e.keys[e.profileID("AutoAR worker")]; k != cfg2.EngineToken() {
 		t.Error("the new token was sent to another address")
 	}
 
-	// A connector switched off in AutoAR is switched off in the engine.
-	_ = db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/sse?k=url-token","auth_token":"new-token","enabled":false}`)
-	huntProvision(t)
-	if e.server("hunt-scan")["enabled"] != false {
-		t.Errorf("connector = %v", e.server("hunt-scan"))
-	}
-
-	// A new agent gets its model and the connectors; a connector deleted in AutoAR goes.
+	// A new agent gets its model.
 	e.agents = append(e.agents, map[string]any{"id": "7", "key": "retester", "name": "R", "llm_profile_id": nil})
 	huntProvision(t)
-	if e.agent("retester") != 0 || !e.visible["7/"+fmt.Sprint(conn["id"])] {
-		t.Errorf("new agent: %v %v", e.agents, e.visible)
-	}
-	_ = db.SetSetting(connectorSettingPrefix+"scan", "")
-	huntProvision(t)
-	if e.server("hunt-scan") != nil {
-		t.Errorf("deleted connector: %v", e.mcp)
+	if e.agent("retester") != 0 {
+		t.Errorf("new agent: %v", e.agents)
 	}
 
 	// A replaced engine database is set up from scratch.
@@ -1531,7 +1426,6 @@ func TestHuntEngineSetupAfterV700(t *testing.T) {
 	e.mcp = append(e.mcp, map[string]any{"id": 70.0, "name": "autoar", "transport": "http", "url": "http://autoar:8000/mcp", "enabled": true})
 	st, _ := loadHuntSetup()
 	st.Agents["mainagent"], st.Agents["worker"] = e.profileID("AutoAR planner"), e.profileID("AutoAR worker")
-	st.MCP["autoar"] = huntSetMCP{ID: 70, Address: huntEngineMCP{Transport: "http", URL: "http://autoar:8000/mcp"}.address(), Enabled: true}
 	if err := st.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -1550,100 +1444,50 @@ func TestHuntEngineSetupAfterV700(t *testing.T) {
 	}
 }
 
-// A connector for phone numbers, accounts or payments reaches the engine only
-// with the owner's switch, and then a person approves every call.
-func TestHuntSensitiveConnector(t *testing.T) {
+// A server that asks a person before every call works only with the owner's switch. All
+// others are none of AutoAR's business: they are added on the hunt's own MCP page.
+func TestHuntMCPServersThatAsk(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	save := func(sensitive bool) {
-		_ = db.SetSetting(connectorSettingPrefix+"sms", fmt.Sprintf(`{"id":"sms","kind":"mcp_server","endpoint":"https://sms.example.com/mcp","enabled":true,"sensitive":%v}`, sensitive))
-	}
-	e.rules = []map[string]any{{"id": 1, "name": "[built-in] x", "pattern": "x"}}
-	save(true)
-	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "1")
-
-	// Without its approval rules it stays out.
-	e.fail["POST /api/intercept/rules"] = 500
-	cl, _ := huntengine.NewClient()
-	if err := provisionHuntEngine(context.Background(), cl); err == nil || e.server("hunt-sms") != nil {
-		t.Fatalf("err %v, servers %v, rules %v", err, e.mcp, e.rules)
-	}
-	delete(e.fail, "POST /api/intercept/rules")
-	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "")
-	huntProvision(t)
-	if e.server("hunt-sms") != nil {
-		t.Fatal("a sensitive connector reached the engine without the switch")
+	const address = "https://sms.example.com/mcp?k=url-token"
+	e.mcp = []map[string]any{
+		{"id": 50.0, "name": "sms", "transport": "http", "url": address, "enabled": true, "ask": true, "env": map[string]any{"Authorization": "Bearer ***"}, "description": "Numbers."},
+		{"id": 51.0, "name": "web", "transport": "http", "url": "https://mcp.example.com/mcp", "enabled": true, "ask": false},
 	}
 	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "1")
-
 	huntProvision(t)
-	rule := func(action string) map[string]any {
-		for _, r := range e.rules {
-			if r["pattern"] == "^mcp__hunt-sms__" && r["action"] == action {
-				return r
-			}
-		}
-		return nil
+	if e.hits["POST /api/mcp"] != 0 || len(e.mcp) != 2 {
+		t.Fatalf("servers = %v", e.mcp)
 	}
-	ask, deny := rule("ask"), rule("deny")
-	if e.server("hunt-sms")["enabled"] != true || ask == nil || deny == nil || ask["priority"].(float64) <= deny["priority"].(float64) ||
-		ask["match_target"] != "tool_name" || ask["match_type"] != "regex" || ask["enabled"] != true {
-		t.Fatalf("servers %v, rules %v", e.mcp, e.rules)
-	}
-	writes := e.writes
-	huntProvision(t)
-	if e.writes != writes || len(e.rules) != 3 {
-		t.Errorf("the second round wrote again: %v", e.rules)
-	}
-	// Loosened in the engine: put back.
-	ask["action"] = "allow"
-	huntProvision(t)
-	if rule("ask") == nil {
-		t.Error("a loosened approval rule stays")
-	}
-	// The switch goes off: so does the connector.
 	t.Setenv("AUTOAR_HUNT_ALLOW_SENSITIVE", "")
-	huntProvision(t)
-	if e.server("hunt-sms")["enabled"] != false {
-		t.Error("still on without the switch")
-	}
-	// No longer sensitive, by the owner's choice.
-	save(false)
-	huntProvision(t)
-	if e.server("hunt-sms")["enabled"] != true || len(e.rules) != 1 {
-		t.Errorf("servers %v, rules %v", e.mcp, e.rules)
-	}
-}
-
-func TestHuntEngineSetupErrorHidesTokens(t *testing.T) {
-	huntTestDB(t)
-	e := newFakeEngine(t)
-	_ = db.SetSetting(connectorSettingPrefix+"scan", `{"id":"scan","kind":"mcp_server","endpoint":"https://mcp.example.com/mcp?k=url-token","auth_token":"conn-token","enabled":true}`)
 	e.fail["POST /api/mcp"] = 400 // its error repeats the request
 	cl, _ := huntengine.NewClient()
-	err := provisionHuntEngine(context.Background(), cl)
-	if err == nil || strings.Contains(err.Error(), "token") || strings.Contains(err.Error(), "Bearer") {
+	if err := provisionHuntEngine(context.Background(), cl); err == nil || strings.Contains(err.Error(), "token") {
 		t.Fatalf("err = %v", err)
 	}
 	delete(e.fail, "POST /api/mcp")
 	huntProvision(t)
-	if len(e.mcp) != 1 {
-		t.Fatalf("servers after a retry = %v", e.mcp)
+	if s := e.server("sms"); s["enabled"] != false || s["url"] != address || s["ask"] != true || s["description"] != "Numbers." || e.server("web")["enabled"] != true {
+		t.Errorf("without the switch: %v", e.mcp)
+	}
+	writes := e.writes
+	huntProvision(t)
+	if e.writes != writes {
+		t.Error("the setup does not settle")
 	}
 }
 
 func TestHuntEngineSetupAfterForgetting(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	huntSaveScanConnector(t)
 	huntProvision(t)
 	if err := db.SetSetting(huntSetupKey, ""); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HUNT_WORKER_MODEL", "newer")
 	huntProvision(t)
-	if len(e.profiles) != 3 || len(e.mcp) != 1 || e.profile("AutoAR worker")["model"] != "newer" {
-		t.Fatalf("profiles %v, servers %v", e.profiles, e.mcp)
+	if len(e.profiles) != 3 || e.profile("AutoAR worker")["model"] != "newer" {
+		t.Fatalf("profiles %v", e.profiles)
 	}
 	if st, err := loadHuntSetup(); err != nil || len(st.Agents) != len(e.agents) {
 		t.Fatalf("remembered %v, %v", st.Agents, err)
@@ -1686,17 +1530,6 @@ func TestHuntEngineSetupWaitsForTheDatabase(t *testing.T) {
 	db.SetDB(up)
 	if now, _ := db.GetSetting(huntSetupKey); e.writes != writes || now != saved || e.profile("AutoAR planner")["model"] != "admin-model" {
 		t.Errorf("%d writes to the engine, planner %v, remembered setup changed: %v", e.writes-writes, e.profile("AutoAR planner")["model"], now != saved)
-	}
-}
-
-func TestHuntEngineSetupLeavesForeignServer(t *testing.T) {
-	huntTestDB(t)
-	e := newFakeEngine(t)
-	huntSaveScanConnector(t)
-	e.mcp = []map[string]any{{"id": 50.0, "name": "hunt-scan", "transport": "http", "url": "https://other.example.com/mcp", "enabled": true}}
-	huntProvision(t)
-	if len(e.mcp) != 1 || e.mcp[0]["url"] != "https://other.example.com/mcp" || len(e.mcpEnv) != 0 {
-		t.Fatalf("servers = %v", e.mcp)
 	}
 }
 
@@ -2106,7 +1939,6 @@ func TestHuntBridgeRound(t *testing.T) {
 	var b huntBridge
 	b.round(time.Now()) // off: nothing happens
 	e := newFakeEngine(t)
-	huntSaveScanConnector(t)
 	e.fail["GET /api/health"] = 503
 	b.round(time.Now())
 	if e.writes != 0 || b.lastErr == "" {
@@ -2136,10 +1968,10 @@ func TestHuntBridgeRound(t *testing.T) {
 	e.fail["GET /api/health"] = 503
 	b.round(now.Add(huntSetupEvery + 4*huntTick))
 	delete(e.fail, "GET /api/health")
-	e.profiles, e.mcp = nil, nil
+	e.profiles = nil
 	b.round(now.Add(huntSetupEvery + 5*huntTick))
-	if len(e.profiles) != 3 || len(e.mcp) != 1 {
-		t.Fatalf("a replaced engine is not set up: %d profiles, %d tool servers", len(e.profiles), len(e.mcp))
+	if len(e.profiles) != 3 {
+		t.Fatalf("a replaced engine is not set up: %d profiles", len(e.profiles))
 	}
 }
 

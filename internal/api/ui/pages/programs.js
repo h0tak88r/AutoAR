@@ -595,6 +595,7 @@
  // Clicking a program row opens a drawer (same tri-drawer look as the finding
  // detail) with its in-scope assets, its findings, and — for admins — its
  // test-credential status. Fed by GET /api/scope/program-detail.
+ const PD_STAGE = { not_reviewed: 'Pending', reportable: 'Confirmed', reported: 'Reported', not_reportable: 'Not reportable' };
  const PD_SEV = { critical: '#e74c3c', high: '#e67e22', medium: '#f1c40f', low: '#3498db', info: '#888' };
 
  // openByHandle opens the program a link names: one of this page, or one of the bell.
@@ -651,19 +652,23 @@
  return { overlay, close, open: () => closeDrawer === close };
  }
 
+ // Whatever goes wrong is said in the drawer: it never stays on "Loading…".
  async function openProgramDetail(p) {
- const { overlay, close, open } = openDrawer(p);
- let d;
+ const drawer = openDrawer(p);
  try {
  const qs = new URLSearchParams({ platform: p.platform || '', handle: p.handle || '', name: p.name || '' });
- d = await window.apiFetch('/api/scope/program-detail?' + qs.toString());
+ const d = await window.apiFetch('/api/scope/program-detail?' + qs.toString());
+ if (drawer.open()) drawProgram(p, d, drawer); // not closed, and no other program was opened meanwhile
  } catch (e) {
- if (!open()) return;
- close();
- if (window.showToast) window.showToast('error', 'Program detail', e.message || String(e));
- return;
+ if (!drawer.open()) return;
+ console.error('[programs] detail', e);
+ const box = drawer.overlay.querySelector('.tri-dbody');
+ box.innerHTML = `<p class="tri-why" role="alert">This program could not be shown: ${esc((e && e.message) || String(e))}</p><button type="button" class="btn btn-secondary btn-sm" style="align-self:flex-start" data-pd-again>Try again</button>`;
+ box.addEventListener('click', (ev) => { if (ev.target.closest('[data-pd-again]')) openProgramDetail(p); });
  }
- if (!open()) return; // closed, or another program was opened meanwhile
+ }
+
+ function drawProgram(p, d, { overlay, close }) {
  const admin = isAdmin();
  // Hall-of-Fame editor state: this program's labels, note, evidence.
  const intelState = {
@@ -741,7 +746,7 @@
  return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;border-bottom:1px solid var(--bg-raise);">
  <span style="flex:0 0 auto;font-size:9px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;color:#fff;background:${PD_SEV[sev] || '#888'};">${esc(f.severity || '?')}</span>
  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);" title="${esc(f.title || '')}">${esc(f.title || '')}</span>
- <span style="flex:0 0 auto;color:var(--text-muted);font-size:11px;">${esc(window.FindingsPage?.LABELS[f.stage] || '')}</span>
+ <span style="flex:0 0 auto;color:var(--text-muted);font-size:11px;">${esc(PD_STAGE[f.stage] || '')}</span>
  </div>`;
  }).join('')}
  <button type="button" class="btn btn-secondary" data-act="findings" style="margin-top:10px;align-self:flex-start;">View all ${fcount} in Findings →</button></div>`
@@ -830,7 +835,7 @@
  if (pol && pol.text) {
  sec.innerHTML = `<h3>Policy</h3><div style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:10px;font-size:12px;line-height:1.5;color:var(--text-secondary);white-space:pre-wrap;word-break:break-word;">${esc(pol.text)}</div>${link ? `<div style="margin-top:6px;">${link}</div>` : ''}`;
  } else {
- sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">Policy text isn't available here${link ? ' — ' : '.'}${link}</p>`;
+ sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">${esc((pol && pol.note) || "Policy text isn't available here.")} ${link}</p>`;
  }
  } catch (e) {
  sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">Couldn't load policy.</p>`;

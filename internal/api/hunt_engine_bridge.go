@@ -321,7 +321,6 @@ func StartHuntEngineBridge() {
 }
 
 type huntBridge struct {
-	sealed  bool   // no connector is plain text any more
 	print   string // settings the last setup used
 	setupAt time.Time
 	syncAt  time.Time
@@ -333,13 +332,6 @@ type huntBridge struct {
 // round does what is due. The engine being off, or not up yet, is not an error.
 func (b *huntBridge) round(now time.Time) {
 	defer utils.RecoverPanic("hunt-engine-bridge")
-	if !b.sealed {
-		if err := sealPlainConnectors(); err != nil {
-			log.Printf("[hunt-engine] connectors: %v", err)
-		} else {
-			b.sealed = true
-		}
-	}
 	cl, err := huntengine.NewClient()
 	if err != nil {
 		if !errors.Is(err, huntengine.ErrOff) {

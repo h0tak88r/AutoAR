@@ -1,4 +1,4 @@
-import type { HuntProgramDetail, HuntProgramRef, HuntTaskInput, HuntTestAccount } from "@/lib/types";
+import type { HuntInbox, HuntProgramDetail, HuntProgramRef, HuntTaskInput, HuntTestAccount } from "@/lib/types";
 
 // What a program adds to the New hunt form. Its scope comes from AutoAR, so the form
 // only narrows it.
@@ -18,8 +18,8 @@ export type ProgramTaskState = {
   workers: string;
   /** The agents are not told what AutoAR already found. */
   blind: boolean;
-  /** AutoAR has a Gmail for sign-ups. */
-  signupsOffered: boolean;
+  /** What the hunt can sign up with: null for nothing, undefined until it is known. */
+  inbox: HuntInbox | null | undefined;
   /** The hunt may sign up with it. */
   signups: boolean;
 };
@@ -36,7 +36,7 @@ export type ProgramTaskAction =
   | { type: "accountTicked"; id: number; ticked: boolean }
   | { type: "fieldChanged"; field: TextField; value: string }
   | { type: "blindTicked"; ticked: boolean }
-  | { type: "signupsLoaded"; offered: boolean }
+  | { type: "inboxLoaded"; inbox: HuntInbox | null }
   | { type: "signupsTicked"; ticked: boolean }
   | { type: "taskCreated" };
 
@@ -52,7 +52,7 @@ export const initialProgramTaskState: ProgramTaskState = {
   limits: null,
   workers: "",
   blind: false,
-  signupsOffered: false,
+  inbox: undefined,
   signups: false,
 };
 
@@ -104,8 +104,8 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
       return { ...state, [action.field]: action.value };
     case "blindTicked":
       return { ...state, blind: action.ticked };
-    case "signupsLoaded":
-      return { ...state, signupsOffered: action.offered, signups: action.offered && state.signups };
+    case "inboxLoaded":
+      return { ...state, inbox: action.inbox, signups: action.inbox !== null && state.signups };
     case "signupsTicked":
       return { ...state, signups: action.ticked };
     case "taskCreated":

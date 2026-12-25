@@ -52,7 +52,7 @@ func upsertManualCredential(in manualCredentialInput) (int64, string, error) {
 	if platform == "" {
 		return 0, "", errBadRequest("platform is required (h1, bc, it, ywh, sa, bizone, …)")
 	}
-	if !validProgramHandle(slug) {
+	if !validProgramRef(platform, slug) {
 		return 0, "", errBadRequest("program_slug is required and must be a program handle (letters, digits, '.', '-', '_')")
 	}
 	if strings.TrimSpace(in.Login) == "" && strings.TrimSpace(in.Secret) == "" {

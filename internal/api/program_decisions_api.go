@@ -73,7 +73,7 @@ func apiCreateProgramDecision(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "decision must be one of chosen, refused, killed, hold"})
 		return
 	}
-	if !validProgramHandle(d.Program) {
+	if !validProgramRef(d.Platform, d.Program) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid program handle"})
 		return
 	}

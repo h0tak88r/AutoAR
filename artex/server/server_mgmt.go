@@ -1047,8 +1047,16 @@ func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	if ms == nil {
 		ms = []*db.MCPServer{}
 	}
+	rules, err := pg.ListInterceptRules()
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	asking := askingMCPs(rules)
 	for _, m := range ms {
 		m.Env = maskMCPEnv(m.Env)
+		ask := asking[m.Name]
+		m.Ask = &ask
 	}
 	writeJSON(w, 200, map[string]any{"servers": ms})
 }
@@ -1156,7 +1164,15 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	after, err := s.mcpAsk(pg, &m)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	id, err := pg.SaveMCP(&m)
+	if err == nil {
+		err = after()
+	}
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -1181,7 +1197,14 @@ func (s *Server) pgDeleteMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, _ := pathInt(r, "id")
-	if err := pg.DeleteMCP(id); err != nil {
+	after, err := s.mcpAsk(pg, &db.MCPServer{ID: id, Ask: new(bool)})
+	if err == nil {
+		err = pg.DeleteMCP(id)
+	}
+	if err == nil {
+		err = after()
+	}
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -1212,10 +1235,11 @@ func (s *Server) pgRefreshMCP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "MCP does not exist")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(r.Context(), mcpTestTimeout)
 	defer cancel()
 	if err := s.discoverAndCacheMCP(ctx, target); err != nil {
-		writeErr(w, 502, "tool discovery failed: "+err.Error())
+		writeErr(w, 502, s.mcpFailure(err, target, start))
 		return
 	}
 	tools, _ := pg.MCPToolsDetailed(id)

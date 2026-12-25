@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
 )
@@ -90,13 +90,11 @@ func TestMCPCommandBehindTheGuardAsRoot(t *testing.T) {
 
 	s := &Server{autoar: testAutoARMode(""), execPriv: own.priv, scopeGuard: guard}
 	test := func(site string) string {
-		b, _ := json.Marshal(map[string]any{"transport": "stdio", "command": "python3", "args": []string{script, site}, "env": map[string]string{"KEY": "a-key"}})
-		w := httptest.NewRecorder()
-		s.Handler().ServeHTTP(w, signAs(httptest.NewRequest("POST", "/api/mcp/test", strings.NewReader(string(b))), "alice", "admin", time.Now()))
-		return strings.TrimSpace(w.Body.String())
+		args, _ := json.Marshal([]string{script, site})
+		return tryMCP(t, s, &db.MCPServer{Name: "test", Transport: "stdio", Command: "python3", Args: args, Env: []byte(`{"KEY":"a-key"}`)})
 	}
 	uid, _ := commandTester.UID()
-	if got, want := test("http://203.0.113.10/"), fmt.Sprintf(`{"ok":true,"tools":["uid-%d","package","/data/ca.pem","a-key"]}`, uid); got != want {
+	if got, want := test("http://203.0.113.10/"), fmt.Sprintf("tools: uid-%d package /data/ca.pem a-key", uid); got != want {
 		t.Errorf("answer = %s\nwant %s", got, want)
 	}
 	if got := test("http://203.0.113.99/"); !strings.Contains(got, "did not let it reach 203.0.113.99.") {

@@ -104,6 +104,7 @@ type ScanInfo struct {
 	Ctx             context.Context    `json:"-"` // scan lifetime context — in-process modules (nuclei) read it so cancel actually stops them
 	ExecCmd         *exec.Cmd          `json:"-"` // API executeScan: child process (kill / pause via signals)
 	CancelRequested bool               `json:"-"` // API: user requested stop; Wait() will mark cancelled
+	PauseRequested  bool               `json:"-"` // someone asked for a pause; the sweep stops after its batch (scan_pause.go)
 
 	// Progress tracking
 	CurrentPhase    int       // Current phase number (1-based)
@@ -144,6 +145,9 @@ func CancelScanByID(id string) error {
 		if cancelQueuedScan(id) {
 			return nil
 		}
+		if found, err := cancelPausedScan(id); found {
+			return err
+		}
 		return fmt.Errorf("scan %s not found or not active", id)
 	}
 	scan.CancelRequested = true
@@ -182,46 +186,6 @@ func CancelScanByID(id string) error {
 	}
 
 	return nil
-}
-
-// PauseScanByID pauses a running scan child process and all its sub-tools
-func PauseScanByID(id string) error {
-	ScansMutex.RLock()
-	scan, ok := ActiveScans[id]
-	ScansMutex.RUnlock()
-	if !ok {
-		return fmt.Errorf("scan %s not found or not active", id)
-	}
-	if scan.ExecCmd == nil || scan.ExecCmd.Process == nil {
-		return fmt.Errorf("scan %s has no active process to pause", id)
-	}
-	pid := scan.ExecCmd.Process.Pid
-	log.Printf("[INFO] Pausing scan %s (pid %d) process group", id, pid)
-	pgid, pgidErr := syscall.Getpgid(pid)
-	if pgidErr == nil {
-		return syscall.Kill(-pgid, syscall.SIGSTOP)
-	}
-	return scan.ExecCmd.Process.Signal(syscall.SIGSTOP)
-}
-
-// ResumeScanByID resumes a paused scan child process and all its sub-tools
-func ResumeScanByID(id string) error {
-	ScansMutex.RLock()
-	scan, ok := ActiveScans[id]
-	ScansMutex.RUnlock()
-	if !ok {
-		return fmt.Errorf("scan %s not found or not active", id)
-	}
-	if scan.ExecCmd == nil || scan.ExecCmd.Process == nil {
-		return fmt.Errorf("scan %s has no active process to resume", id)
-	}
-	pid := scan.ExecCmd.Process.Pid
-	log.Printf("[INFO] Resuming scan %s (pid %d) process group", id, pid)
-	pgid, pgidErr := syscall.Getpgid(pid)
-	if pgidErr == nil {
-		return syscall.Kill(-pgid, syscall.SIGCONT)
-	}
-	return scan.ExecCmd.Process.Signal(syscall.SIGCONT)
 }
 
 // ScanIsActiveInMemory checks if a scan ID is currently tracked as running/paused,

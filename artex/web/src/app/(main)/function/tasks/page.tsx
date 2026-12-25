@@ -25,7 +25,9 @@ import {
   ChevronRightIcon,
   EyeIcon,
   FolderInputIcon,
+  GlobeIcon,
   GripVerticalIcon,
+  KeyRoundIcon,
   Loader2Icon,
   PaperclipIcon,
   PauseIcon,
@@ -149,7 +151,13 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
-import { ProgramAccounts, ProgramRules, ProgramScope, ProgramSignups } from "./_components/program-task-fields";
+import {
+  ProgramAccounts,
+  ProgramInbox,
+  ProgramRules,
+  ProgramScope,
+  SignInRow,
+} from "./_components/program-task-fields";
 import {
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
@@ -167,6 +175,7 @@ import {
 } from "./_state/program-task.reducer";
 import { initialTaskArchivesPanelState, taskArchivesPanelReducer } from "./_state/task-archives-panel.reducer";
 import { bulkControlling, initTasksPageState, moveTaskCategory, tasksPageReducer } from "./_state/tasks-page.reducer";
+import { NewHuntBrowsers } from "./detail/_components/linked-browsers";
 
 // POLL_MS is the task-list refresh interval. Task state moves on the server (planner /
 // worker), so the list has to be pulled; 10s is plenty for status / progress / token changes.
@@ -3517,6 +3526,86 @@ function CreateTaskSheet({
               />
             </div>
             <Field>
+              <FieldLabel>{t("Sign-in (optional)")}</FieldLabel>
+              <div className="divide-y rounded-lg border">
+                <SignInRow
+                  icon={KeyRoundIcon}
+                  name={t("Test accounts")}
+                  about={t(
+                    "The agents sign in with them, so they are sent to the AI models. Without a password the agent registers the account itself.",
+                  )}
+                  action={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => dispatch({ type: "credentialAdded" })}
+                    >
+                      <PlusIcon className="size-4" /> {t("Add")}
+                    </Button>
+                  }
+                >
+                  {program && admin && <ProgramAccounts state={programTask} dispatch={dispatchProgram} />}
+                  {credentials.map((c, i) => (
+                    <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                      <Input
+                        placeholder={t("domain (e.g. target.example.com)")}
+                        value={c.domain}
+                        onChange={(e) =>
+                          dispatch({ type: "credentialChanged", index: i, patch: { domain: e.target.value } })
+                        }
+                      />
+                      <Input
+                        placeholder={t("email or username")}
+                        value={c.username}
+                        onChange={(e) =>
+                          dispatch({ type: "credentialChanged", index: i, patch: { username: e.target.value } })
+                        }
+                      />
+                      <Input
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder={t("password (empty = agent generates)")}
+                        value={c.password}
+                        onChange={(e) =>
+                          dispatch({ type: "credentialChanged", index: i, patch: { password: e.target.value } })
+                        }
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={t("Remove account")}
+                        onClick={() => dispatch({ type: "credentialRemoved", index: i })}
+                      >
+                        <TrashIcon />
+                      </Button>
+                      <Input
+                        className="sm:col-span-4"
+                        placeholder={t("note (optional, e.g. program alias account)")}
+                        value={c.note ?? ""}
+                        onChange={(e) =>
+                          dispatch({ type: "credentialChanged", index: i, patch: { note: e.target.value } })
+                        }
+                      />
+                    </div>
+                  ))}
+                </SignInRow>
+                <SignInRow
+                  icon={GlobeIcon}
+                  name={t("Your browser")}
+                  about={t("For sites behind 2FA, SSO or a captcha: the hunt uses the session you are signed in to.")}
+                >
+                  {program ? (
+                    <NewHuntBrowsers platform={program.platform} handle={program.handle} />
+                  ) : (
+                    <p className="ps-7 text-muted-foreground text-xs">{t("Choose a program first.")}</p>
+                  )}
+                </SignInRow>
+                {admin && <ProgramInbox state={programTask} dispatch={dispatchProgram} />}
+              </div>
+            </Field>
+            <Field>
               <FieldLabel htmlFor="source-tasks">{t("Linked hunts")}</FieldLabel>
               <SourceTaskPicker
                 tasks={tasks}
@@ -3579,72 +3668,6 @@ function CreateTaskSheet({
                 </FieldDescription>
               </Field>
             )}
-            <Field>
-              <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
-              {program && admin && <ProgramAccounts state={programTask} dispatch={dispatchProgram} />}
-              {program && admin && <ProgramSignups state={programTask} dispatch={dispatchProgram} />}
-              <div className="grid gap-2">
-                {credentials.map((c, i) => (
-                  <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                    <Input
-                      placeholder={t("domain (e.g. target.example.com)")}
-                      value={c.domain}
-                      onChange={(e) =>
-                        dispatch({ type: "credentialChanged", index: i, patch: { domain: e.target.value } })
-                      }
-                    />
-                    <Input
-                      placeholder={t("email or username")}
-                      value={c.username}
-                      onChange={(e) =>
-                        dispatch({ type: "credentialChanged", index: i, patch: { username: e.target.value } })
-                      }
-                    />
-                    <Input
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder={t("password (empty = agent generates)")}
-                      value={c.password}
-                      onChange={(e) =>
-                        dispatch({ type: "credentialChanged", index: i, patch: { password: e.target.value } })
-                      }
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={t("Remove account")}
-                      onClick={() => dispatch({ type: "credentialRemoved", index: i })}
-                    >
-                      <TrashIcon />
-                    </Button>
-                    <Input
-                      className="sm:col-span-4"
-                      placeholder={t("note (optional, e.g. program alias account)")}
-                      value={c.note ?? ""}
-                      onChange={(e) =>
-                        dispatch({ type: "credentialChanged", index: i, patch: { note: e.target.value } })
-                      }
-                    />
-                  </div>
-                ))}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() => dispatch({ type: "credentialAdded" })}
-                >
-                  <PlusIcon className="size-4" /> {t("Add account")}
-                </Button>
-              </div>
-              <FieldDescription>
-                {t(
-                  "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the hunt.",
-                )}
-              </FieldDescription>
-            </Field>
-
             {/* Advanced parameters are collapsed by default: timeout/heartbeat/first intent; they take space only when expanded, keeping the common path clean. */}
             <Collapsible>
               <CollapsibleTrigger className="group flex w-full items-center gap-2 border-t pt-4 font-medium text-sm">

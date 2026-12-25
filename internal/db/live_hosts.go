@@ -3,11 +3,10 @@ package db
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 )
 
-// Fleet-wide live-host helpers for the global nuclei sweep and the race pass.
+// Fleet-wide live-host helpers for the global nuclei sweep.
 // Kept in their own file so they stay additive: no DB-interface change.
 
 // ListLiveSubdomainsAfter returns up to limit live subdomains whose row id is
@@ -71,50 +70,4 @@ func listLiveSubdomainsAfter(afterID int64, limit int, phpOnly bool) ([]GlobalSu
 		return nil, 0, fmt.Errorf("iterate live subdomains: %w", err)
 	}
 	return out, last, nil
-}
-
-// FilterLiveSubdomains returns the subset of hosts (bare hostnames; lowercased
-// like stored subdomains, so the unique subdomain index serves the lookup)
-// that still exist as LIVE subdomains in the DB. Used to
-// drop historical hosts whose domain was deleted (ended program) or that went
-// dark, so nothing outside the current asset base is ever re-scanned.
-func FilterLiveSubdomains(hosts []string) (map[string]bool, error) {
-	out := map[string]bool{}
-	if len(hosts) == 0 {
-		return out, nil
-	}
-	c, err := storeConn()
-	if err != nil {
-		return nil, err
-	}
-	norm := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
-			norm = append(norm, h)
-		}
-	}
-	const chunk = 500
-	for start := 0; start < len(norm); start += chunk {
-		part := norm[start:min(start+chunk, len(norm))]
-		ctx, cancel := context.WithTimeout(c.p.ctx, 30*time.Second)
-		rows, err := c.p.pool.Query(ctx,
-			`SELECT subdomain FROM subdomains WHERE is_live = true AND subdomain = ANY($1)`, part)
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("filter live subdomains: %w", err)
-		}
-		for rows.Next() {
-			var s string
-			if err := rows.Scan(&s); err == nil {
-				out[strings.ToLower(s)] = true
-			}
-		}
-		err = rows.Err()
-		rows.Close()
-		cancel()
-		if err != nil {
-			return nil, fmt.Errorf("filter live subdomains: %w", err)
-		}
-	}
-	return out, nil
 }

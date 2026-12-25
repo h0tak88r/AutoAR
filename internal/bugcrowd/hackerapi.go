@@ -423,6 +423,56 @@ func EngagementScope(token, id string) (Scope, error) {
 	return out, nil
 }
 
+// EngagementBrief reads the published brief of engagement id as one markdown text, ""
+// when none is published. The brief leaves out the scope.
+func EngagementBrief(token, id string) (string, error) {
+	body, err := apiGet(token, "/v1/engagements/"+url.PathEscape(id)+"/brief", nil)
+	if err != nil {
+		var ae *APIError
+		if errors.As(err, &ae) && ae.Status == http.StatusNotFound && ae.Code == "brief_not_published" {
+			return "", nil
+		}
+		return "", err
+	}
+	var raw struct {
+		Data *json.RawMessage `json:"data"`
+	}
+	_ = json.Unmarshal(body, &raw)
+	if raw.Data != nil {
+		body = *raw.Data
+	}
+	var b struct {
+		Description string `json:"description"`
+		Targets     string `json:"targets_overview"`
+		Additional  string `json:"additional_information"`
+		SafeHarbor  string `json:"safe_harbor_status"`
+		Disclosure  struct {
+			Coordinated *bool `json:"coordinated_disclosure"`
+		} `json:"disclosure"`
+	}
+	if err := json.Unmarshal(body, &b); err != nil {
+		return "", fmt.Errorf("decode brief: %w", err)
+	}
+	var parts []string
+	for _, p := range []struct{ title, text string }{
+		{"", b.Description}, {"## Targets\n\n", b.Targets}, {"## Additional information\n\n", b.Additional},
+	} {
+		if t := strings.TrimSpace(p.text); t != "" {
+			parts = append(parts, p.title+t)
+		}
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	if b.SafeHarbor != "" {
+		parts = append(parts, "Safe harbor: "+b.SafeHarbor)
+	}
+	if b.Disclosure.Coordinated != nil && !*b.Disclosure.Coordinated {
+		parts = append(parts, "Coordinated disclosure: no")
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
 // Submission is one of the hacker's own reports, as GET /v1/submissions
 // lists it. The list carries no submit date and no reward.
 type Submission struct {

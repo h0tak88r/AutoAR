@@ -102,9 +102,9 @@
       failed(`Could not load the backup status: ${err.message}`);
       return;
     }
-    let list = [];
+    let list = [], unread = '';
     if (!st.problem) {
-      try { list = (await window.apiFetch('/api/backup/list')).backups || []; } catch (_) { /* shown as empty */ }
+      try { list = (await window.apiFetch('/api/backup/list')).backups || []; } catch (err) { unread = ` The list could not be read: ${e(err.message)}`; }
     }
     el._status = st;
 
@@ -117,7 +117,7 @@
     draw(el, row({
       key: 'backup', name: 'Database', chips: st.problem ? chip('not working', 'bad') : st.enabled ? chip('On', 'ok') : chip('Off', 'warn'),
       about: st.problem ? e(st.problem) : st.latest
-        ? `Newest: ${e(fmtTime(st.latest.created_at))} · ${e(countsText(st.latest.counts))} · ${e(fmtBytes(st.latest.size_bytes))}` : 'None yet.',
+        ? `Newest: ${e(fmtTime(st.latest.created_at))} · ${e(countsText(st.latest.counts))} · ${e(fmtBytes(st.latest.size_bytes))}${unread}` : unread || 'None yet.',
       act: `<button type="button" class="btn btn-primary btn-sm" id="backup-run-btn" ${st.problem ? 'disabled' : ''}>Back up now</button>`,
       open: `Show ${list.length}`, edit: rows && `<ul class="st-list">${rows}</ul>`,
     }) + row({

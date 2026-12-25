@@ -1057,9 +1057,14 @@ AUTOAR_PIPELINE_TIMEOUT=24h
 (domain and subdomain workflows, global nuclei and php2shell sweeps) continue where they
 stopped. Every other scan that was running or waiting for a slot starts again from the
 beginning, with the same scan id, settings and owner; queued ones go back in the queue.
-AutoAR saves how each scan was launched so it can do this. A scan stays failed only when
-someone had paused or was stopping it, or when its settings weren't saved. The
+AutoAR saves how each scan was launched so it can do this. A paused scan stays paused. A scan
+stays failed only when someone was stopping it, or when its settings weren't saved. The
 System channel on Discord lists what was resumed, restarted, or left failed.
+
+**Pause.** A nuclei sweep over all hosts has a **Pause** button on the Scans page. It finishes the
+batch it is running (up to 25,000 hosts), then gives its slot back to the queue. **Resume** goes on
+from there, also days or a deploy later. Other scans have no point to go on from, so they only
+have **Stop**. Agents do the same with `scan_control`.
 
 **Parallel scans.** Settings ▸ Scans & Timeouts ▸ **Parallel scans** sets how many scans run at
 once (1–50, default 8); the rest wait in the queue and start in order as slots free up. A
@@ -1093,8 +1098,7 @@ The **Settings** page is the primary way to configure a running instance. Its ta
 | **Users** | Dashboard accounts, passwords and the activity log. |
 | **System** | How the server is doing, and the [backups](#database-backups-on-cloudflare-r2-recommended): Cloudflare R2 account, bucket, schedule, list and restore. |
 | **MCP Server** | The admin's MCP token and the member tokens. |
-| **Hunt Connectors** | MCP servers for the hunts. |
-| **Integrations** | The Gmail accounts whose addresses hunts sign up with, and Browser Link, the extension that keeps a hunt signed in as you. |
+| **Integrations** | The Gmail accounts and researcher addresses hunts sign up with. |
 
 **Edit** opens the fields of a row; switches and lists are saved at once. Secrets are masked and show only
 whether they are set; a blank field keeps the stored value. An admin's copy button gets a stored secret

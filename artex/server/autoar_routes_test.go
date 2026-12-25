@@ -78,7 +78,6 @@ var routeClasses = map[perm.Perm][]string{
 		"POST /api/mcp",
 		"DELETE /api/mcp/{id}",
 		"POST /api/mcp/{id}/refresh",
-		"POST /api/mcp/test",
 		"GET /api/mcp/{id}/tools",
 		"GET /api/notify/channels",
 		"POST /api/notify/channels",

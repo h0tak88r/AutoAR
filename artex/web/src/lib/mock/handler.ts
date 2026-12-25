@@ -1142,7 +1142,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "autoar" && seg[3] === "tasks" && seg[5] === "test-accounts" && m === "GET") {
     return { accounts: D.huntTestAccounts };
   }
-  if (path === "/autoar/hunt/engine/signups") return { available: true };
+  if (path === "/autoar/hunt/engine/signups") {
+    return { available: true, mailboxes: ["tester@example.com"], address: "hunter-7@wearehackerone.com" };
+  }
   if (path === "/autoar/hunt/engine/browser-links" && m === "POST") {
     mockBrowserLinkAt = Date.now() + 15_000;
     return { code: "K7QD-M2XR", expires_at: new Date(Date.now() + 600_000).toISOString() };

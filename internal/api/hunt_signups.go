@@ -28,6 +28,7 @@ const (
 	// huntSignupsText is what a hunt that may sign up is told.
 	huntSignupsText = "This hunt may sign up with the target's own form, at most %d accounts: the tool signup_mail gives an address for each and shows the mails that come to it, and every account is saved with save_task_credential. " +
 		"A CAPTCHA or a phone check is for the operator: ask with ask_operator, and the operator takes over the browser."
+	huntSignupsAlias = " Its addresses are made of %s, the operator's researcher address on the program's platform, as programs ask for on test accounts."
 )
 
 // huntSignupsReady reports whether the admin can let a hunt sign up now.
@@ -51,7 +52,18 @@ func checkHuntSignups(ctx context.Context) *huntError {
 func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	// For the New hunt form, which offers sign-ups only when they work.
 	r.GET("/api/hunt/engine/signups", auth, requireAdmin(), func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"available": huntSignupsReady()})
+		out := gin.H{"available": huntSignupsReady()}
+		if l, err := loadGmail(); err == nil && out["available"] == true {
+			mailboxes := []string{}
+			for _, b := range l.Boxes {
+				if !b.Ended {
+					mailboxes = append(mailboxes, b.Address)
+				}
+			}
+			out["mailboxes"] = mailboxes
+			out["address"] = huntAliasFor(huntProgramIDOf(c.Query("platform"), "").own())
+		}
+		c.JSON(http.StatusOK, out)
 	})
 	g := r.Group(huntengine.SignupsPath, huntEngineTokenOnly)
 	g.POST("/address", huntSignupAddress)
@@ -141,7 +153,7 @@ func huntSignupAddress(c *gin.Context) {
 		refuseSignup(c, s, http.StatusConflict, gmailWords(err))
 		return
 	}
-	address := gmail.NewAlias(mailbox)
+	address := gmail.NewAlias(firstNonEmptyStr(huntAliasFor(p.id.own()), mailbox))
 	left, err := db.AddHuntSignup(s.ID, address, host, time.Now())
 	if errors.Is(err, db.ErrHuntSignupsUsed) {
 		refuseSignup(c, s, http.StatusConflict, fmt.Sprintf("This hunt has had its %d addresses.", db.HuntSignupsMax))

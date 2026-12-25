@@ -214,12 +214,12 @@ func TestResumeAfterRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { resumeFuncFor = old })
 	// No checkpoint: the scan starts again from the beginning (scan_replay.go);
-	// a paused one stays failed. The real restart is tested in
+	// a paused one stays paused. The real restart is tested in
 	// scan_replay_test.go.
 	oldRestart := restartFuncFor
 	restartFuncFor = func(rec *db.ScanRecord) error {
 		if rec.Status == "paused" {
-			return oldRestart(rec)
+			t.Error("a paused scan must wait for Resume")
 		}
 		return nil
 	}
@@ -228,7 +228,7 @@ func TestResumeAfterRestart(t *testing.T) {
 	resumed, restarted, failed := resumeInterruptedScansNow(interrupted)
 	if len(resumed) != 1 || !strings.Contains(resumed[0], "rs-old") ||
 		len(restarted) != 1 || !strings.Contains(restarted[0], "rs-js") ||
-		len(failed) != 1 || !strings.Contains(failed[0], "rs-paused") {
+		len(failed) != 0 {
 		t.Fatalf("resumed %v restarted %v failed %v", resumed, restarted, failed)
 	}
 	select {
@@ -240,7 +240,7 @@ func TestResumeAfterRestart(t *testing.T) {
 		t.Fatal("resumed scan never ran")
 	}
 	waitFor(t, "resumed scan completes", func() bool { return scanStatus("rs-old") == "completed" })
-	if st := scanStatus("rs-paused"); st != "failed" {
+	if st := scanStatus("rs-paused"); st != "paused" {
 		t.Fatalf("paused scan: %s", st)
 	}
 }

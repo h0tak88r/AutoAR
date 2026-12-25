@@ -187,6 +187,51 @@ func TestMailsOfOneAddressOnly(t *testing.T) {
 	}
 }
 
+// Intigriti's relay writes the researcher's address into the subject and nowhere else. Only
+// its own mails are read that way.
+func TestMailsThroughARelay(t *testing.T) {
+	g, ctx := fakegoogle.New(t), context.Background()
+	tok := connected(t, g)
+	const base, bot = "hunter-7@intigriti.me", "intigriti relay <forward-bot@intigriti.me>"
+	alias, since := gmail.NewAlias(base), time.Now().Truncate(time.Second)
+	later := since.Add(time.Minute)
+	head := func(to string) string {
+		return "[Forwarded on behalf of <no-reply@app.example.com> to <" + g.Address + "> (" + to + ")] "
+	}
+	g.Mails = []fakegoogle.Mail{
+		{From: bot, To: g.Address, Subject: head(alias) + "Confirm [your] (account)", Text: "code 111111", At: later},
+		{From: bot, To: g.Address, Subject: head(gmail.NewAlias(base)) + "private", At: later},
+		{From: bot, To: g.Address, Subject: head(base) + "private", At: later},
+		{From: bot, To: g.Address, Subject: head(base) + head(alias) + "private", At: later},
+		{From: bot, To: g.Address, Subject: "Re: " + head(alias) + "private", At: later},
+		{From: "forward-bot@intigriti.me <evil@example.org>", To: g.Address, Subject: head(alias) + "private", At: later},
+		{From: "=?utf-8?q?x_=3Cforward-bot=40intigriti=2Eme=3E?= <evil@example.org>", To: g.Address, Subject: head(alias) + "private", At: later},
+		{From: "forward-bot@intigriti.me.example.org", To: g.Address, Subject: head(alias) + "private", At: later},
+		{From: bot, To: g.Address, Subject: head(alias) + "older", At: since.Add(-time.Second)},
+	}
+	mails, err := gmail.Mails(ctx, tok.Access, base, alias, since)
+	if err != nil || len(mails) != 1 || mails[0].Subject != "Confirm [your] (account)" || mails[0].From != "no-reply@app.example.com" || mails[0].Text != "code 111111" {
+		t.Fatalf("Mails = %+v, %v", mails, err)
+	}
+	search := func() string {
+		reads := g.Reads()
+		for _, asked := range slices.Backward(reads) {
+			if u, _ := url.Parse(strings.TrimPrefix(asked, "GET ")); strings.HasSuffix(u.Path, "/messages") {
+				return u.Query().Get("q")
+			}
+		}
+		return ""
+	}
+	if q := search(); !strings.HasPrefix(q, "{to:"+alias+" deliveredto:"+alias+" from:forward-bot@intigriti.me} after:") {
+		t.Errorf("Google is asked for %q", q)
+	}
+	other := gmail.NewAlias("hunter-7@wearehackerone.com")
+	g.Mails = []fakegoogle.Mail{{From: "mail-forwarder@wearehackerone.com", To: other, Subject: "one", At: later}, {From: bot, To: g.Address, Subject: head(other) + "two", At: later}}
+	if mails, err := gmail.Mails(ctx, tok.Access, "hunter-7@wearehackerone.com", other, since); err != nil || len(mails) == 0 || mails[0].Subject != "one" || strings.Contains(search(), "from:") {
+		t.Errorf("Mails = %+v, %v, asked %q", mails, err, search())
+	}
+}
+
 func TestMailIsShortPlainText(t *testing.T) {
 	g, ctx := fakegoogle.New(t), context.Background()
 	tok := connected(t, g)

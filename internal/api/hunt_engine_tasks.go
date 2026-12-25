@@ -248,6 +248,9 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		auditActor(user, "hunt.signups.allow", "hunt "+made.ID, fmt.Sprintf("at most %d accounts", db.HuntSignupsMax))
 	}
 	auditActor(user, "hunt.engine.create", made.ID, p.id.Platform+" "+p.id.Handle)
+	if why := startBrowserHunt(ctx, db.BrowserPlan{By: user, Platform: p.id.Platform, Handle: p.id.Handle}, id); why != "" {
+		note = strings.TrimSpace(note + " " + why)
+	}
 	huntStatusReset()
 	return made.ID, note, nil
 }
@@ -437,7 +440,11 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 	}
 	list("deny", "Already reported, do not report again: ", reported)
 	if in.Signups {
-		out = append(out, huntConstraint{"allow", fmt.Sprintf(huntSignupsText, db.HuntSignupsMax)})
+		text := fmt.Sprintf(huntSignupsText, db.HuntSignupsMax)
+		if alias := huntAliasFor(p.id.own()); alias != "" {
+			text += fmt.Sprintf(huntSignupsAlias, alias)
+		}
+		out = append(out, huntConstraint{"allow", text})
 	}
 	if in.Instructions != "" {
 		out = append(out, huntConstraint{"allow", huntOperatorSays + in.Instructions})

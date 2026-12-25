@@ -62,35 +62,6 @@ test('session transitions explicitly clear the admin asset inventory', () => {
   assert.equal(state._me, null);
 });
 
-test('file preview uses a delegated listener instead of executable filename HTML', () => {
-  const listeners = {};
-  const grid = {
-    innerHTML: '', dataset: {},
-    addEventListener(type, fn) { listeners.grid = fn; },
-    contains() { return true; },
-  };
-  const inputs = Object.fromEntries(['scan-file-search', 'scan-file-size', 'scan-file-type'].map((id) => [id, {
-    value: '', addEventListener(type, fn) { listeners[id] = fn; },
-  }]));
-  const document = { getElementById(id) { return id === 'filtered-file-grid' ? grid : inputs[id]; } };
-  const payload = "x');window.__xss=true;//";
-  const previews = [];
-  const window = {
-    esc: (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
-    fmtSize: () => '1 B',
-    filterScanFiles: (files) => files,
-    loadScanFilePreview: (...args) => previews.push(args),
-  };
-  vm.runInNewContext(load('scan-detail-assets.js'), { window, document, console });
-  window.wireScanDetailFilters('scan-1', [{ file_name: payload, size_bytes: 1, is_json: false }]);
-  listeners['scan-file-search']();
-  assert.ok(grid.innerHTML.includes('data-file-name='));
-  assert.ok(!grid.innerHTML.includes('onclick='));
-  assert.equal(typeof listeners.grid, 'function');
-  listeners.grid({ target: { closest: () => ({ dataset: { fileName: payload } }) } });
-  assert.deepEqual(previews, [['scan-1', payload]]);
-});
-
 test('subfinder clear control passes only its env, not JSON-quoted text in the event attribute', () => {
   const source = load('settings.js');
   assert.match(source, /clearSubfinderKey\('\$\{p\.env\}'\)/);

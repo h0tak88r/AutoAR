@@ -1377,11 +1377,11 @@ func runInProcessRescan(newScanID, scanType, target, command string) bool {
 		})
 		return true
 	case "nuclei":
-		// Only plain global runs replay faithfully: a race pass targeted a capped,
-		// fingerprinted host list that is not stored, so runGlobalNucleiScan would
+		// Only plain global runs replay faithfully: a targeted pass ran against a
+		// list of hosts that is not stored, so runGlobalNucleiScan would
 		// turn it into a ~24h sweep of every live host (apiRescan explains why).
 		if isRacePassTarget(target) {
-			log.Printf("[rescan] nuclei race-pass scan cannot be replayed (host list not stored)")
+			log.Printf("[rescan] nuclei targeted pass cannot be replayed (host list not stored)")
 			return false
 		}
 		// The template was stored in the command ("inprocess:nuclei target=…
@@ -1411,8 +1411,9 @@ func runInProcessRescan(newScanID, scanType, target, command string) bool {
 	return false
 }
 
-// isRacePassTarget reports whether a nuclei scan target is the race-pass label
-// (see race_pass.go): those runs hit a capped, fingerprinted host list.
+// isRacePassTarget reports whether a nuclei scan target is the label of a
+// targeted pass (targeted_pass.go), which runs against a list of hosts. Until
+// 7.11 race passes carried it too; now they are sweeps of every live host.
 func isRacePassTarget(target string) bool {
 	return strings.EqualFold(strings.TrimSpace(target), "race-pass")
 }
@@ -1426,7 +1427,7 @@ func rescanRefusalReason(rec *db.ScanRecord) string {
 	switch strings.ToLower(strings.TrimSpace(rec.ScanType)) {
 	case "nuclei":
 		if isRacePassTarget(rec.Target) {
-			return "race-pass scans ran against a capped list of fingerprinted hosts that isn't stored — a rescan would sweep every live host for up to 24h instead; run the template from the Scans page if that is what you want"
+			return "this scan ran against a list of hosts that isn't stored — a rescan would sweep every live host instead; run the template from the Scans page if that is what you want"
 		}
 		if strings.Contains(rec.Command, "targeted=true") {
 			return "fingerprint-targeted runs matched hosts at launch time (not stored) — re-run the template with targeted on from the Scans page instead of rescanning"

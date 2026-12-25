@@ -274,6 +274,132 @@ func TestBrowserLink(t *testing.T) {
 	}
 }
 
+// The New hunt form: a browser is linked before there is a hunt, goes by the program's scope,
+// and belongs to the hunt that its person starts on the program.
+func TestBrowserLinkBeforeTheHunt(t *testing.T) {
+	x := newLinkTest(t)
+	const list = "/api/hunt/engine/browser-links"
+	acme := map[string]any{"platform": "h1", "handle": "acme"}
+	newCode := func(in map[string]any, role string) string {
+		t.Helper()
+		code, out := x.do("s1", "POST", list, in, "X-Role", role)
+		if code != http.StatusCreated {
+			t.Fatalf("code: %d %v", code, out)
+		}
+		return out["code"].(string)
+	}
+	links := func(query, role string) []any {
+		t.Helper()
+		code, out := x.do("s1", "GET", list+query, nil, "X-Role", role)
+		if code != http.StatusOK {
+			t.Fatalf("links: %d %v", code, out)
+		}
+		return out["links"].([]any)
+	}
+	const mine = "?platform=h1&handle=Acme"
+	if got := links(mine, roleMember); len(got) != 0 {
+		t.Errorf("before the first code: %v", got)
+	}
+	claim := func(code, name string) string {
+		t.Helper()
+		status, out := x.do("", "POST", "/api/browser-link/claim", map[string]any{"code": code, "name": name, "browser": "Chrome 140"})
+		if status != http.StatusCreated {
+			t.Fatalf("claim: %d %v", status, out)
+		}
+		if name == "attacker" && (fmt.Sprint(out["hunt"].(map[string]any)["name"]) != "New hunt on Acme" || fmt.Sprint(out["sites"]) != "[*.acme.example shop.example]") {
+			t.Errorf("the browser is told %v", out)
+		}
+		return out["token"].(string)
+	}
+	token := claim(newCode(acme, roleMember), "attacker")
+	if _, out := x.do(token, "GET", "/api/browser-link", nil); !strings.Contains(fmt.Sprint(out["hunt"]), "state:planned") {
+		t.Errorf("state: %v", out)
+	}
+	in := signedIn("app.acme.example", cookie("sid", attackerCookie, "app.acme.example"))
+	if code := x.put(token, in); code != http.StatusNoContent {
+		t.Fatalf("session: %d", code)
+	}
+	for _, out := range []string{"careers.acme.example", "acme.example", "app.example.com", "apps.apple.com"} {
+		if code := x.put(token, signedIn(out, cookie("sid", attackerCookie, out))); code != http.StatusForbidden {
+			t.Errorf("a sign-in of %s: %d", out, code)
+		}
+	}
+	if code, out := x.do(token, "POST", "/api/browser-link/traffic", map[string]any{"exchanges": []any{map[string]any{"url": "https://app.acme.example/"}}}); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "not started") || len(x.e.ingested) != 0 {
+		t.Errorf("traffic: %d %v", code, out)
+	}
+	if len(x.e.hints) != 0 {
+		t.Errorf("hints without a hunt: %v", x.e.hints)
+	}
+
+	// It is that person's, for that program.
+	got := links(mine, roleMember)
+	if len(got) != 1 || got[0].(map[string]any)["connected"] != true || len(got[0].(map[string]any)["sites"].([]any)) != 1 {
+		t.Fatalf("links: %v", got)
+	}
+	if other := append(links(mine, roleAdmin), links("?platform=other&handle=beta", roleMember)...); len(other) != 0 {
+		t.Errorf("somebody else, or another program, has %v", other)
+	}
+	theirs := claim(newCode(acme, roleAdmin), "admin")
+	id := links(mine, roleAdmin)[0].(map[string]any)["id"].(string)
+	if code, _ := x.do("s1", "DELETE", list+"/"+id, nil, "X-Role", roleMember); code != http.StatusNotFound {
+		t.Errorf("a member removes the link of the admin: %d", code)
+	}
+	if err := endBrowserLinks(time.Now()); err != nil || strings.Count(x.stored(), "Name:") != 2 {
+		t.Errorf("the loop ends links that wait: %v, left %s", err, x.stored())
+	}
+	for what, in := range map[string]map[string]any{"no such program": {"platform": "h1", "handle": "nobody"}, "nothing": {}} {
+		if code, out := x.do("s1", "POST", list, in); code != http.StatusNotFound && code != http.StatusBadRequest {
+			t.Errorf("%s: %d %v", what, code, out)
+		}
+	}
+
+	// A hunt on another program leaves it alone, the one on this program takes it, and the
+	// code that nobody has typed yet.
+	start := func(handle, role string) int {
+		t.Helper()
+		code, out := x.do("s1", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": map[string]string{"acme": "h1", "beta": "other"}[handle], "handle": handle}, "X-Role", role)
+		task, _ := strconv.Atoi(fmt.Sprint(out["id"]))
+		if code != http.StatusCreated || task <= 0 {
+			t.Fatalf("start: %d %v", code, out)
+		}
+		return task
+	}
+	start("beta", roleMember)
+	if len(links(mine, roleMember)) != 1 || len(x.e.hints) != 0 {
+		t.Error("a hunt on another program took the browser")
+	}
+	unused := newCode(acme, roleMember)
+	task := start("acme", roleMember)
+	if len(links(mine, roleMember)) != 0 || len(links(mine, roleAdmin)) != 1 {
+		t.Error("the link waits still, or the hunt took that of somebody else")
+	}
+	if got := links(fmt.Sprintf("?task=%d", task), roleMember); len(got) != 1 || got[0].(map[string]any)["name"] != "attacker" {
+		t.Fatalf("links of the hunt: %v", got)
+	}
+	if len(x.e.hints) != 1 || x.e.hints[0]["site"] != "app.acme.example" || huntJSONInt(x.e.hints[0]["task"]) != int64(task) {
+		t.Errorf("hints: %v", x.e.hints)
+	}
+	if _, out := x.do(token, "GET", "/api/browser-link", nil); !strings.Contains(fmt.Sprint(out["hunt"]), fmt.Sprintf("id:%d", task)) || !strings.Contains(fmt.Sprint(out["hunt"]), "state:running") {
+		t.Errorf("the browser is told %v", out)
+	}
+	if code := x.put(token, in); code != http.StatusNoContent || len(x.e.hints) != 1 {
+		t.Errorf("the next sign-in: %d, hints %v", code, x.e.hints)
+	}
+	claim(unused, "late")
+	if got := links(fmt.Sprintf("?task=%d", task), roleMember); len(got) != 2 {
+		t.Errorf("the code from before the start: %v", got)
+	}
+
+	// Nobody started this one.
+	if err := endBrowserLinks(time.Now().Add(25 * time.Hour)); err != nil {
+		t.Error(err)
+	}
+	if code, _ := x.do(theirs, "GET", "/api/browser-link", nil); code != http.StatusUnauthorized {
+		t.Errorf("a day later: %d", code)
+	}
+	x.noValues()
+}
+
 // The extension's half of it is in tests/ui/browser-link.test.js: it sends these requests, and
 // it gets these answers.
 func TestBrowserLinkContract(t *testing.T) {

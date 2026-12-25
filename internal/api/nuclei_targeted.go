@@ -5,8 +5,8 @@ package api
 // against hosts whose stored fingerprint (tech stack / title / server) matches.
 // A WordPress CVE then hits the WordPress hosts, not the whole fleet.
 //
-// It reuses the race-pass machinery: raceTechKeywords' stop-list for tags and
-// db.MatchHostsByFingerprint for the host lookup.
+// Only when a person asks for it: automatic CVE runs go to every live host
+// (race_pass.go, pocday_sweep.go).
 
 import (
 	"io/fs"
@@ -29,16 +29,28 @@ var (
 	genericTagRE = regexp.MustCompile(`^(cve|cwe|kev|wpscan|edb|osvdb|packetstorm)?[-_]?\d+$`)
 )
 
+// templateClassTags are template tags that identify a vulnerability CLASS, not
+// a technology — never useful for finding hosts.
+var templateClassTags = map[string]bool{
+	"cve": true, "rce": true, "lfi": true, "xss": true, "sqli": true,
+	"ssrf": true, "xxe": true, "tech": true, "http": true, "file": true,
+	"word": true, "default-login": true, "misconfig": true, "panel": true,
+	"detect": true, "detection": true, "intrusive": true, "sane": true,
+	"unauth": true, "authenticated": true, "exposure": true, "disclosure": true,
+	"bypass": true, "traversal": true, "upload": true, "config": true,
+	"generic": true, "packetstorm": true, "exploit": true, "edb": true,
+}
+
 // templateTechKeywords reads the template (a file or a dir of templates) and
 // returns the technology-identifying tags across all of them, dropping the
-// vulnerability-class noise (racePassStopTags).
+// vulnerability-class noise (templateClassTags).
 func templateTechKeywords(path string) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(raw string) {
 		for _, tag := range splitTags(raw) {
 			tag = strings.ToLower(strings.TrimSpace(tag))
-			if tag == "" || racePassStopTags[tag] || seen[tag] || len(tag) < 3 || genericTagRE.MatchString(tag) {
+			if tag == "" || templateClassTags[tag] || seen[tag] || len(tag) < 3 || genericTagRE.MatchString(tag) {
 				continue
 			}
 			seen[tag] = true

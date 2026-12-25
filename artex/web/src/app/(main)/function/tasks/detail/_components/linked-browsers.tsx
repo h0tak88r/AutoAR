@@ -23,31 +23,32 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
-import type { BrowserLink } from "@/lib/types";
+import type { BrowserHunt, BrowserLink } from "@/lib/types";
 
-// LinkedBrowsers shows the browsers that keep the hunt signed in through AutoAR's extension:
-// which sites and since when, never a cookie. over means that the hunt takes no new one.
-export function LinkedBrowsers({ taskId, over }: { taskId: string; over: boolean }) {
+// useLinkedBrowsers keeps the list of a hunt's browsers fresh. connect waits for one more,
+// and waiting is false again once it is there.
+function useLinkedBrowsers(hunt: BrowserHunt) {
   const [links, setLinks] = React.useState<BrowserLink[] | null>(null);
   const [error, setError] = React.useState("");
-  // While the dialog is open: the links from before, to tell the new one from them.
+  // While it waits: the links from before, to tell the new one from them.
   const [before, setBefore] = React.useState<BrowserLink["id"][] | null>(null);
   const waiting = before !== null;
 
   const load = React.useCallback(
     () =>
       api
-        .browserLinks(taskId)
+        .browserLinks(hunt)
         .then((next) => {
           setLinks(next);
           setError("");
         })
         .catch((e) => setError((e as Error).message)),
-    [taskId],
+    [hunt],
   );
 
   React.useEffect(() => {
@@ -71,6 +72,61 @@ export function LinkedBrowsers({ taskId, over }: { taskId: string; over: boolean
     }
   }
 
+  return {
+    links,
+    error,
+    waiting,
+    connect: () => setBefore(links?.map((l) => l.id) ?? []),
+    cancel: () => setBefore(null),
+    disconnect,
+  };
+}
+
+// NewHuntBrowsers links a browser to the hunt its person is about to start on a program. The
+// code is shown in the form itself, and the hunt has the browser from its first second.
+export function NewHuntBrowsers({ platform, handle }: { platform: string; handle: string }) {
+  const hunt = React.useMemo(() => ({ platform, handle }), [platform, handle]);
+  const { links, error, waiting, connect, cancel, disconnect } = useLinkedBrowsers(hunt);
+  return (
+    <div className="grid gap-3">
+      {error ? (
+        <p className="text-destructive text-xs" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {links?.length ? (
+        <div className="flex flex-col divide-y">
+          {links.map((link) => (
+            <LinkRow key={link.id} link={link} onDisconnect={() => void disconnect(link.id)} />
+          ))}
+        </div>
+      ) : null}
+      {waiting ? (
+        <div className="grid gap-4 rounded-lg bg-muted/40 p-3">
+          <ConnectSteps hunt={hunt} />
+          <div className="flex items-center gap-2 text-muted-foreground text-xs" role="status">
+            <Spinner className="size-3.5" />
+            {t("Waiting for the extension…")}
+            <Button type="button" size="sm" variant="ghost" className="ms-auto" onClick={cancel}>
+              {t("Cancel")}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button type="button" size="sm" variant="outline" className="w-fit" disabled={!links} onClick={connect}>
+          <LinkIcon /> {links?.length ? t("Connect another browser") : t("Connect browser")}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// LinkedBrowsers shows the browsers that keep the hunt signed in through AutoAR's extension:
+// which sites and since when, never a cookie. over means that the hunt takes no new one.
+export function LinkedBrowsers({ taskId, over }: { taskId: string; over: boolean }) {
+  const hunt = React.useMemo(() => ({ task: taskId }), [taskId]);
+  const { links, error, waiting, connect, cancel, disconnect } = useLinkedBrowsers(hunt);
+
   return (
     <Card>
       <CardHeader>
@@ -82,12 +138,7 @@ export function LinkedBrowsers({ taskId, over }: { taskId: string; over: boolean
         </CardDescription>
         {!over && (
           <CardAction>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!links}
-              onClick={() => setBefore(links?.map((l) => l.id) ?? [])}
-            >
+            <Button size="sm" variant="outline" disabled={!links} onClick={connect}>
               <LinkIcon /> {t("Connect browser")}
             </Button>
           </CardAction>
@@ -107,7 +158,7 @@ export function LinkedBrowsers({ taskId, over }: { taskId: string; over: boolean
           </div>
         )}
       </CardContent>
-      <Dialog open={waiting} onOpenChange={(open) => !open && setBefore(null)}>
+      <Dialog open={waiting} onOpenChange={(open) => !open && cancel()}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{t("Connect browser")}</DialogTitle>
@@ -115,7 +166,7 @@ export function LinkedBrowsers({ taskId, over }: { taskId: string; over: boolean
               {t("For Chrome, Brave, Edge and other browsers built on Chromium. This window closes when it is linked.")}
             </DialogDescription>
           </DialogHeader>
-          <ConnectSteps taskId={taskId} />
+          <ConnectSteps hunt={hunt} />
         </DialogContent>
       </Dialog>
     </Card>
@@ -180,8 +231,8 @@ function LinkRow({ link, onDisconnect }: { link: BrowserLink; onDisconnect: () =
   );
 }
 
-// ConnectSteps lives as long as the dialog is open, and its code with it.
-function ConnectSteps({ taskId }: { taskId: string }) {
+// ConnectSteps lives as long as it is shown, and its code with it.
+function ConnectSteps({ hunt }: { hunt: BrowserHunt }) {
   const [code, setCode] = React.useState<{ code: string; expires_at: string } | null>(null);
   const [error, setError] = React.useState("");
   const [now, setNow] = React.useState(() => Date.now());
@@ -193,14 +244,14 @@ function ConnectSteps({ taskId }: { taskId: string }) {
     setCode(null);
     setError("");
     api
-      .newBrowserLinkCode(taskId)
+      .newBrowserLinkCode(hunt)
       .then((next) => {
         if (id !== request.current) return;
         setCode(next);
         setNow(Date.now());
       })
       .catch((e) => id === request.current && setError((e as Error).message));
-  }, [taskId]);
+  }, [hunt]);
 
   React.useEffect(() => {
     newCode();
@@ -215,6 +266,7 @@ function ConnectSteps({ taskId }: { taskId: string }) {
       <li className="space-y-2">
         <p>{t("Download the extension, if that browser does not have it yet.")}</p>
         <Button
+          type="button"
           variant="outline"
           size="sm"
           onClick={() => api.downloadBrowserLink().catch((e) => toast.error((e as Error).message))}
@@ -222,7 +274,10 @@ function ConnectSteps({ taskId }: { taskId: string }) {
           <DownloadIcon /> {t("Download")}
         </Button>
         <Collapsible>
-          <CollapsibleTrigger className="group flex items-center gap-1 text-muted-foreground text-xs hover:text-foreground">
+          <CollapsibleTrigger
+            type="button"
+            className="group flex items-center gap-1 text-muted-foreground text-xs hover:text-foreground"
+          >
             <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]:rotate-90 rtl:rotate-180" />
             {t("How to install")}
           </CollapsibleTrigger>
@@ -255,7 +310,7 @@ function ConnectSteps({ taskId }: { taskId: string }) {
         ) : (
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-muted-foreground">{t("This code has run out.")}</span>
-            <Button size="sm" variant="outline" onClick={newCode}>
+            <Button type="button" size="sm" variant="outline" onClick={newCode}>
               {t("New code")}
             </Button>
           </div>

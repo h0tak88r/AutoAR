@@ -7,11 +7,12 @@ package api
 //	                            manual "Run template" sweeps and the template
 //	                            watcher's auto-runs
 //
-// Paused and cancelling scans stay failed (someone stopped them). Every other
+// A paused scan stays paused until someone resumes it (scan_pause.go); one that
+// was being stopped stays failed. Every other
 // running or queued scan without a checkpoint starts again from the beginning
 // (scan_replay.go) — except its nuclei template passes: a pass that finished
 // is kept and the one that was running continues from its 30-second
-// checkpoint (scanner/nuclei/resume.go); only scans whose launch settings are not stored (race
+// checkpoint (scanner/nuclei/resume.go); only scans whose launch settings are not stored (targeted
 // passes, fingerprint-targeted runs, old rows with options) stay failed and
 // are rescanned by hand. The deploy only waits for those.
 
@@ -70,7 +71,9 @@ func ResumeInterruptedScans(recs []*db.ScanRecord) {
 }
 
 func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, failed []string) {
-	recs = slices.DeleteFunc(append([]*db.ScanRecord(nil), recs...), func(r *db.ScanRecord) bool { return r == nil })
+	recs = slices.DeleteFunc(append([]*db.ScanRecord(nil), recs...), func(r *db.ScanRecord) bool {
+		return r == nil || strings.EqualFold(r.Status, scanStatusPaused) // it stays paused
+	})
 	// Scans that were running take the slots back first, oldest first; then
 	// the queued ones, in the order they were launched.
 	queued := func(r *db.ScanRecord) bool { return strings.EqualFold(r.Status, db.ScanStatusQueued) }
@@ -148,6 +151,12 @@ func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 	default:
 		return nil, "it was " + rec.Status + " when AutoAR stopped"
 	}
+	return checkpointedScanResume(rec)
+}
+
+// checkpointedScanResume returns how a scan without a worker goes on from its
+// checkpoint, or nil and why it has none.
+func checkpointedScanResume(rec *db.ScanRecord) (func() error, string) {
 	if fn := checkpointResumeFunc(rec.ScanType, rec.Target, rec.Command); fn != nil {
 		return fn, ""
 	}
@@ -193,14 +202,21 @@ func interruptedScanResume(rec *db.ScanRecord) (func() error, string) {
 	// is run with the mass-FP tally; a single template file (a manual run)
 	// without it.
 	if st, err := os.Stat(template); err == nil && st.IsDir() {
-		watcher := rec.Target == watcherSweepTarget
+		race := strings.HasPrefix(scanID, racePassIDPrefix)
+		watcher := rec.Target == watcherSweepTarget && !race
 		return func() error {
+			turn := func() {}
+			if race {
+				turn = racePassWait()
+				defer turn()
+			}
 			if watcher {
 				nucleiWatchSweepBusy.Store(true) // no new watcher sweep while this one runs
 				defer nucleiWatchSweepBusy.Store(false)
 			}
 			revs := stagedTemplateRevs(template)
 			return runGlobalNucleiScanOpts(scanID, template, globalScanOpts{
+				OnTurn: turn,
 				OnFinish: func(totalHosts int) {
 					utils.GuardedRun("nuclei:quantify", func() { suspectFPQuantify(scanID, totalHosts, revs) })
 				},
@@ -264,8 +280,8 @@ func stagedTemplateRevs(dir string) map[string]string {
 
 // sweepCheckpoint is saved after every finished batch of a global nuclei
 // sweep, in the scan's results dir (a dotfile, so it is never indexed as an
-// artifact). It only outlives the sweep when the process is killed — any
-// return from the sweep removes it.
+// artifact). It only outlives the sweep when the process is killed or the
+// sweep pauses — any other return from the sweep removes it.
 type sweepCheckpoint struct {
 	LastID   int64 `json:"last_id"`   // last host row id of the finished batches
 	Total    int   `json:"total"`     // hosts in the whole sweep

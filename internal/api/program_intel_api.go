@@ -96,7 +96,7 @@ func apiSaveProgramIntel(c *gin.Context) {
 		return
 	}
 	program := strings.TrimSpace(req.Program)
-	if !validProgramHandle(program) {
+	if !validProgramRef(strings.ToLower(strings.TrimSpace(req.Platform)), program) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid program handle"})
 		return
 	}

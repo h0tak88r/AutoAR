@@ -153,13 +153,9 @@ func TestMCPServersOfEveryType(t *testing.T) {
 	}
 }
 
-func TestConnectorTestNamesTheTools(t *testing.T) {
-	s := &Server{autoar: testAutoARMode("")}
+func TestMCPServersNameTheirTools(t *testing.T) {
 	for _, m := range testMCPs(t) {
-		b, _ := json.Marshal(m)
-		w := httptest.NewRecorder()
-		s.Handler().ServeHTTP(w, signAs(httptest.NewRequest("POST", "/api/mcp/test", strings.NewReader(string(b))), "alice", "admin", time.Now()))
-		if got := strings.TrimSpace(w.Body.String()); got != `{"ok":true,"tools":["show","hang"]}` {
+		if got := tryMCP(t, &Server{}, m); got != "tools: show hang" {
 			t.Errorf("%s: %s", m.Name, got)
 		}
 	}
@@ -206,17 +202,15 @@ func TestAgentsGetTheMCPServers(t *testing.T) {
 	if !strings.Contains(def.SkillIndex, "\n- mcp__hunt-command__*: Shows things.\n- mcp__hunt-sse__*: Events.") || strings.Contains(def.SkillIndex, "hunt-http") {
 		t.Errorf("the agent reads %q", def.SkillIndex)
 	}
-	// A test of the same server keeps the names of its tools.
+	// Asking it again keeps the names of its tools.
 	m := servers[0]
 	if err := pg.SaveMCPTools(m.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	s := &Server{m: &Manager{pg: pg}, autoar: testAutoARMode("")}
-	ts, err = s.mcpTools(t.Context(), m)
-	if err != nil {
+	if err := s.discoverAndCacheMCP(t.Context(), m); err != nil {
 		t.Fatal(err)
 	}
-	s.keepMCPTools(m, ts)
 	if names, _ := pg.MCPToolNames(m.ID); !slices.Equal(names, []string{"mcp__hunt-command__hang", "mcp__hunt-command__show"}) {
 		t.Errorf("remembered: %v", names)
 	}

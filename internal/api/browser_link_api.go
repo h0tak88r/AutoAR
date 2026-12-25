@@ -28,7 +28,8 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// The operator's own browser, linked to one hunt with a code from the hunt's page. Its
+// The operator's own browser, linked to one hunt with a code from the hunt's page, or from
+// the New hunt form before there is a hunt (browser_link_plan.go). Its
 // extension (internal/browserlink) sends the sign-in of a site, so that the agents can test
 // as that user, and the traffic of a tab. A link can do that and nothing else, for its hunt
 // and the hosts in its scope alone. The scope is what the engine's scope guard goes by.
@@ -43,7 +44,7 @@ const (
 	browserTrafficBatch  = 50
 	browserHostsMax      = 200 // hosts in one request
 
-	browserLinkGone = "This browser is not linked to a hunt any more. Link it again with a code from the hunt's page."
+	browserLinkGone = "This browser is not linked to a hunt any more. Link it again with a new code from AutoAR."
 )
 
 func registerBrowserLinkRoutes(r *gin.Engine, auth gin.HandlerFunc) {
@@ -69,7 +70,7 @@ func registerBrowserLinkRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 // browserScope is a hunt as a linked browser sees it.
 type browserScope struct {
 	Name    string   `json:"name"`
-	State   string   `json:"state"` // running | paused | over
+	State   string   `json:"state"` // running | paused | over, and planned before it is started
 	Created int64    `json:"created"`
 	Sites   []string `json:"sites"`
 	In      []bool   `json:"in"` // for each host asked for: in scope
@@ -140,7 +141,11 @@ func browserLinkHunt(ctx context.Context, c *gin.Context, task int64) (s browser
 }
 
 func auditBrowserLink(actor string, task int64, action, detail string) {
-	auditActor(actor, "hunt.browser."+action, "hunt "+strconv.FormatInt(task, 10), detail)
+	hunt := "hunt " + strconv.FormatInt(task, 10)
+	if task < 0 {
+		hunt = "new hunt"
+	}
+	auditActor(actor, "hunt.browser."+action, hunt, detail)
 }
 
 // browserLinkDBError answers for a database that failed. Its text goes to the log.
@@ -152,10 +157,12 @@ func browserLinkDBError(c *gin.Context, err error) {
 // apiBrowserLinkCode makes a code for a hunt.
 func apiBrowserLinkCode(c *gin.Context) {
 	var in struct {
-		Task int64 `json:"task"`
+		Task     int64  `json:"task"`
+		Platform string `json:"platform"` // and the handle, for a hunt that is not started
+		Handle   string `json:"handle"`
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<12)
-	if err := c.ShouldBindJSON(&in); err != nil || in.Task <= 0 {
+	if err := c.ShouldBindJSON(&in); err != nil || in.Task <= 0 && in.Handle == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Name the hunt."})
 		return
 	}
@@ -165,7 +172,15 @@ func apiBrowserLinkCode(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
 	defer cancel()
-	s, herr := browserLinkHunt(ctx, c, in.Task)
+	var s browserScope
+	var herr *huntError
+	hunt := db.BrowserHunt{Task: in.Task}
+	if in.Task > 0 {
+		s, herr = browserLinkHunt(ctx, c, in.Task)
+		hunt.Created = s.Created
+	} else {
+		hunt, s, herr = planBrowserHunt(browserPlanOf(c, in.Platform, in.Handle))
+	}
 	if herr == nil {
 		switch {
 		case s.State == "over":
@@ -178,7 +193,6 @@ func apiBrowserLinkCode(c *gin.Context) {
 		huntAnswer(c, 0, nil, herr)
 		return
 	}
-	hunt := db.BrowserHunt{Task: in.Task, Created: s.Created}
 	links, err := db.BrowserLinksOf(hunt, time.Now())
 	if err != nil {
 		browserLinkDBError(c, err)
@@ -194,28 +208,39 @@ func apiBrowserLinkCode(c *gin.Context) {
 		browserLinkDBError(c, err)
 		return
 	}
-	auditBrowserLink(who, in.Task, "code", "")
+	auditBrowserLink(who, hunt.Task, "code", "")
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusCreated, gin.H{"code": code, "expires_at": expires.UTC().Format(time.RFC3339)})
 }
 
 // apiBrowserLinks lists the linked browsers of a hunt, without any value.
 func apiBrowserLinks(c *gin.Context) {
-	task, err := strconv.ParseInt(c.Query("task"), 10, 64)
-	if err != nil || task <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Name the hunt."})
-		return
-	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
-	defer cancel()
-	s, herr := browserLinkHunt(ctx, c, task)
-	if herr != nil {
-		huntAnswer(c, 0, nil, herr)
-		return
-	}
 	out := []gin.H{}
-	if s.State != "over" { // then they are about to end (endBrowserLinks)
-		links, err := db.BrowserLinksOf(db.BrowserHunt{Task: task, Created: s.Created}, time.Now())
+	var hunt db.BrowserHunt
+	there := true
+	if handle := c.Query("handle"); handle != "" {
+		var err error
+		if hunt, there, err = db.PlannedBrowserHunt(browserPlanOf(c, c.Query("platform"), handle)); err != nil {
+			browserLinkDBError(c, err)
+			return
+		}
+	} else {
+		task, err := strconv.ParseInt(c.Query("task"), 10, 64)
+		if err != nil || task <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Name the hunt."})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
+		defer cancel()
+		s, herr := browserLinkHunt(ctx, c, task)
+		if herr != nil {
+			huntAnswer(c, 0, nil, herr)
+			return
+		}
+		hunt, there = db.BrowserHunt{Task: task, Created: s.Created}, s.State != "over" // then they are about to end (endBrowserLinks)
+	}
+	if there {
+		links, err := db.BrowserLinksOf(hunt, time.Now())
 		if err != nil {
 			browserLinkDBError(c, err)
 			return
@@ -247,7 +272,13 @@ func apiBrowserLinkRemove(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
 	defer cancel()
-	s, herr := browserLinkHunt(ctx, c, l.Hunt.Task)
+	var s browserScope
+	var herr *huntError
+	if l.Hunt.Planned() {
+		s, herr = ownBrowserPlan(c, l.Hunt)
+	} else {
+		s, herr = browserLinkHunt(ctx, c, l.Hunt.Task)
+	}
 	if herr == nil && s.Created != l.Hunt.Created || herr != nil && herr.Status == http.StatusNotFound {
 		c.JSON(http.StatusNotFound, none) // its hunt is gone, and the link goes with it (endBrowserLinks)
 		return
@@ -331,7 +362,7 @@ func claimBrowserLink(c *gin.Context) {
 	}
 	wrong := func() {
 		loginRecordFailure(key)
-		c.JSON(http.StatusNotFound, gin.H{"error": "This code is not valid. It works once, for 10 minutes: make a new one on the hunt's page."})
+		c.JSON(http.StatusNotFound, gin.H{"error": "This code is not valid. It works once, for 10 minutes: make a new one in AutoAR."})
 	}
 	name := clipRunes(hitText(in.Name), browserLinkName)
 	if name == "" {
@@ -349,7 +380,7 @@ func claimBrowserLink(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
 	defer cancel()
-	s, err := askBrowserScope(ctx, hunt.Task, nil)
+	s, err := browserScopeOf(ctx, hunt, nil)
 	if err != nil && !errors.Is(err, errNoBrowserHunt) {
 		huntAnswer(c, 0, nil, noBrowserScope(err))
 		return
@@ -406,7 +437,7 @@ func browserLinkOf(c *gin.Context) db.BrowserLink {
 // endBrowserLink wipes a link whose hunt is over or gone.
 func endBrowserLink(l db.BrowserLink, why string) {
 	browserLinkPaces.Delete(l.ID)
-	if err := db.DropBrowserLink(l.ID); err != nil {
+	if err := db.EndBrowserLink(l); err != nil {
 		log.Printf("[browser-link] end: %v", err)
 		return
 	}
@@ -415,18 +446,25 @@ func endBrowserLink(l db.BrowserLink, why string) {
 
 // linkedHunt asks for the scope of the link's hunt. It answers for a hunt that is over or
 // gone: that is the end of the link.
-func linkedHunt(ctx context.Context, c *gin.Context, l db.BrowserLink, hosts []string) (s browserScope, ok bool) {
-	s, err := askBrowserScope(ctx, l.Hunt.Task, hosts)
+func linkedHunt(ctx context.Context, c *gin.Context, l *db.BrowserLink, hosts []string) (s browserScope, ok bool) {
+	s, err := browserScopeOf(ctx, l.Hunt, hosts)
+	if errors.Is(err, errNoBrowserHunt) && l.Hunt.Planned() {
+		// Started since this request came in: the link has gone on to the hunt.
+		if now, there, e := db.GetBrowserLink(l.ID); e == nil && there && now.Hunt != l.Hunt {
+			*l = now
+			s, err = browserScopeOf(ctx, l.Hunt, hosts)
+		}
+	}
 	switch {
 	case errors.Is(err, errNoBrowserHunt) || err == nil && s.Created != l.Hunt.Created:
-		endBrowserLink(l, "the hunt does not exist any more")
+		endBrowserLink(*l, "the hunt does not exist any more")
 		c.JSON(http.StatusUnauthorized, gin.H{"error": browserLinkGone})
 	case err != nil:
 		huntAnswer(c, 0, nil, noBrowserScope(err))
 	case s.State == "over":
-		endBrowserLink(l, "the hunt is over")
+		endBrowserLink(*l, "the hunt is over")
 		if c.Request.Method == http.MethodGet { // told once, the next request gets a 401
-			c.JSON(http.StatusOK, browserLinkAnswer(l, s))
+			c.JSON(http.StatusOK, browserLinkAnswer(*l, s))
 			return s, false
 		}
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "The hunt is over, so this browser is not linked to it any more."})
@@ -446,7 +484,7 @@ func browserLinkState(c *gin.Context) {
 	l := browserLinkOf(c)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
 	defer cancel()
-	if s, ok := linkedHunt(ctx, c, l, nil); ok {
+	if s, ok := linkedHunt(ctx, c, &l, nil); ok {
 		c.JSON(http.StatusOK, browserLinkAnswer(l, s))
 	}
 }
@@ -529,7 +567,7 @@ func browserLinkSession(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), browserLinkWait)
 	defer cancel()
-	s, ok := linkedHunt(ctx, c, l, hosts)
+	s, ok := linkedHunt(ctx, c, &l, hosts)
 	if !ok {
 		return
 	}
@@ -565,7 +603,7 @@ func browserLinkSession(c *gin.Context) {
 		browserLinkDBError(c, err)
 		return
 	}
-	if len(session.Cookies)+len(session.Authorizations) > 0 {
+	if len(session.Cookies)+len(session.Authorizations) > 0 && !l.Hunt.Planned() {
 		hintBrowserLink(ctx, l, site)
 	}
 	c.Status(http.StatusNoContent)
@@ -666,8 +704,12 @@ func browserLinkTraffic(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Minute)
 	defer cancel()
-	s, ok := linkedHunt(ctx, c, l, hosts)
+	s, ok := linkedHunt(ctx, c, &l, hosts)
 	if !ok {
+		return
+	}
+	if l.Hunt.Planned() {
+		c.JSON(http.StatusConflict, gin.H{"error": "The hunt is not started yet. Record this tab again when it runs."})
 		return
 	}
 	taken := []json.RawMessage{}
@@ -713,7 +755,7 @@ func endBrowserLinks(now time.Time) error {
 			hosts[i] = site.Host
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), browserLinkWait)
-		s, err := askBrowserScope(ctx, l.Hunt.Task, hosts)
+		s, err := browserScopeOf(ctx, l.Hunt, hosts)
 		cancel()
 		if ae := (*huntengine.APIError)(nil); errors.As(err, &ae) {
 			return err
