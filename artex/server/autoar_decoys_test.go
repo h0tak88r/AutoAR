@@ -28,7 +28,7 @@ const (
 )
 
 // decoyTarget is a small shop. A filter in front of it hands out a fake /.env, the shop's own
-// web server a real one in /backup, and an API behind another server answers below /api.
+// web server a real one in /backup, and APIs behind other servers answer below /api, /items and /v1.
 func decoyTarget(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +45,18 @@ func decoyTarget(t *testing.T) *httptest.Server {
 				w.WriteHeader(http.StatusNotFound)
 			}
 			io.WriteString(w, `{"orders":[{"id":7,"email":"bob@example.com"}]}`)
+			return
+		case strings.HasPrefix(p, "/items/"): // another server that never says no
+			h.Set("Server", "uvicorn")
+			h.Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":%q,"email":"bob@example.com"}`, p)
+			return
+		case strings.HasPrefix(p, "/v1/"): // a server without a name
+			h.Set("Content-Type", "application/json")
+			if p != "/v1/actuator/env" {
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+			io.WriteString(w, `{"db":"10.0.0.40","password":"real-value-3"}`)
 			return
 		case p == "/filtered":
 			w.WriteHeader(http.StatusBadRequest)
@@ -296,25 +308,104 @@ func TestDecoyDoubtEndsWhenTheServerIsReal(t *testing.T) {
 	h.wants(unread, db.VerificationUnverified, "the proof was not checked yet")
 }
 
-// The filter that hands out the bait refuses another path without naming itself. ARTEX suspects
-// the bait no longer then, but nothing shows that the application gave it.
-func TestDecoyDoubtStaysWhenNothingClearsIt(t *testing.T) {
-	h := newDecoyHunt(t)
-	h.browse("/", "/a", "/b", "/c", "/d")
-	bait := h.get("/.env")
-	f, _ := h.report("Database password in /.env", bait)
-	quote := `,"poe_level":3,"evidence_quotes":["DB_PASSWORD=bait-value-1"]`
-	updateReport(t, h.s, f.NodeID, quote)
-	h.wants(f, db.VerificationUnverified, db.DecoyDoubt)
+// noted is a finding that is verified, with the doubt in its note.
+func (h *decoyHunt) noted(f db.RecordedFinding, why string) {
+	h.Helper()
+	if s, n := h.listed(f); s != db.VerificationVerified || n != db.DecoyDoubt+why+decoyHelp {
+		h.Fatalf("finding %d is listed as %s %q, want a note about %s", f.FindingID, s, n, why)
+	}
+}
 
-	h.get("/filtered")
-	if got, err := h.s.m.traffic.SuspectedDecoys(t.Context(), h.task, []string{bait}); err != nil || len(got) != 0 {
+const guessed = "suspected_decoy_trap: 200 response on a path outside of the application's own links does not come from the application"
+
+// A server that does not name itself also answers something else. ARTEX suspects its first answer
+// no longer then, and nothing shows for sure who gave it: a person decides.
+func TestDecoyDoubtBecomesANoteForAServerWithoutAName(t *testing.T) {
+	h := newDecoyHunt(t)
+	env := h.get("/v1/actuator/env")
+	f, _ := h.report("Password in the environment", env)
+	quote := `,"poe_level":3,"evidence_quotes":["real-value-3"]`
+	updateReport(t, h.s, f.NodeID, quote)
+	h.wants(f, db.VerificationVerified, "")
+	h.browse("/", "/a", "/b", "/c", "/d")
+	h.s.recheckDecoys(t.Context(), h.task)
+	h.wants(f, db.VerificationUnverified, db.DecoyDoubt+guessed)
+
+	h.get("/v1/users")
+	if got, err := h.s.m.traffic.SuspectedDecoys(t.Context(), h.task, []string{env}); err != nil || len(got) != 0 {
 		t.Fatalf("the test needs an exchange that is not suspected any more: %v %v", got, err)
 	}
 	h.s.recheckDecoys(t.Context(), h.task)
-	h.wants(f, db.VerificationUnverified, db.DecoyDoubt)
+	h.noted(f, guessed)
 	updateReport(t, h.s, f.NodeID, quote) // the same proof once more
-	h.wants(f, db.VerificationUnverified, db.DecoyDoubt)
+	h.noted(f, guessed)
+
+	// The traffic that spoke for it is gone. What was seen counts.
+	if _, err := h.s.m.traffic.DB().Exec(`DELETE FROM exchanges WHERE url LIKE '%/v1/users'`); err != nil {
+		t.Fatal(err)
+	}
+	h.s.recheckDecoys(t.Context(), h.task)
+	h.noted(f, guessed)
+}
+
+// An API that never says no, and that no page links to: it still answers what it is asked, and
+// bait does not.
+func TestAnswersThatDifferAreNotHeld(t *testing.T) {
+	h := newDecoyHunt(t)
+	h.browse("/", "/a", "/b", "/c", "/d")
+	quote := `,"poe_level":3,"evidence_quotes":["bob@example.com"]`
+	f, _ := h.report("Any customer's item", h.get("/items/1002"))
+	updateReport(t, h.s, f.NodeID, quote)
+	h.wants(f, db.VerificationUnverified, db.DecoyDoubt+guessed)
+	h.get("/items/1001")
+	h.s.recheckDecoys(t.Context(), h.task)
+	h.noted(f, guessed)
+
+	bait, _ := h.report("Database password in /.env", h.get("/.env"))
+	updateReport(t, h.s, bait.NodeID, `,"poe_level":3,"evidence_quotes":["DB_PASSWORD=bait-value-1"]`)
+	h.get("/.env?again=1")
+	h.over(func() { h.s.huntEnded(strconv.FormatInt(h.task, 10)) })
+	h.wants(bait, db.VerificationUnverified, db.DecoyDoubt+guessed)
+	h.noted(f, guessed)
+}
+
+// The server stops while the last look of a hunt waits. The next start does it, and looks at no
+// hunt that ended before.
+func TestLastLookSurvivesARestart(t *testing.T) {
+	h := newDecoyHunt(t)
+	f, _ := h.report("Database password in /.env", h.get("/.env"))
+	updateReport(t, h.s, f.NodeID, `,"poe_level":3,"evidence_quotes":["DB_PASSWORD=bait-value-1"]`)
+	h.browse("/", "/a", "/b", "/c", "/d")
+	ctx, stop := context.WithCancel(t.Context())
+	h.s.ctx = ctx
+	w := h.s.decoyWatch(h.task)
+	w.run.Lock() // the look of the last round is at work
+	h.over(func() {
+		if err := h.s.m.SetTaskStatus(strconv.FormatInt(h.task, 10), "done"); err != nil {
+			t.Fatal(err)
+		}
+		stop()
+		w.run.Unlock()
+	})
+	h.wants(f, db.VerificationVerified, "")
+
+	ctx, stop = context.WithCancel(t.Context())
+	next := New(ctx, h.s.m, t.TempDir(), t.TempDir(), t.TempDir())
+	t.Cleanup(func() { stopTestServer(t, next, stop) })
+	waitUntil(t, "the last look", func() bool { s, _ := h.listed(f); return s == db.VerificationUnverified })
+	h.wants(f, db.VerificationUnverified, db.DecoyDoubt+guessed)
+	waitUntil(t, "the end of it", func() bool {
+		due, err := h.s.m.pg.DecoyLooksDue()
+		return err == nil && len(due) == 0
+	})
+
+	// What a hunt that ended before proved stays as it is.
+	if _, err := h.s.m.pg.Exec(`UPDATE findings SET verification_status='verified', verification_note='' WHERE id=$1`, f.FindingID); err != nil {
+		t.Fatal(err)
+	}
+	next.lastDecoyLooks()
+	next.conversationWG.Wait()
+	h.wants(f, db.VerificationVerified, "")
 }
 
 // Somebody writes in the chat of a hunt that is over: its findings stay as they are. Only the
@@ -394,9 +485,9 @@ func TestNothingIsProvenOnAnLLMHoneypot(t *testing.T) {
 	h.wants(f, db.VerificationUnverified, doubt)
 }
 
-// Real hosts show such traces too. A finding that was verified before stays so with a note, when
-// its own request always got the same kind of answer.
-func TestSuspectedHostTakesNoProofBack(t *testing.T) {
+// Real hosts show such traces too. Whenever it is reported, a finding whose own request always
+// gets the same kind of answer stays verified, with a note.
+func TestSuspectedHostHoldsNoSteadyAnswer(t *testing.T) {
 	h := newDecoyHunt(t)
 	h.madeUpHost()
 	orders := h.get("/api/orders")
@@ -404,18 +495,26 @@ func TestSuspectedHostTakesNoProofBack(t *testing.T) {
 	quote := `,"poe_level":3,"evidence_quotes":["bob@example.com"]`
 	updateReport(t, h.s, f.NodeID, quote)
 	h.browse("/", "/about", "/api/admin", "/api/admin", "/api/backup", "/api/backup", "/api/orders")
-	const noted = hostDoubt + "agent_boilerplate,inconsistent_state). Check the finding by hand before you report it."
+	const why = "suspected_llm_honeypot: the host shows agent_boilerplate,inconsistent_state"
 	for range 2 {
 		h.s.recheckDecoys(t.Context(), h.task)
-		h.wants(f, db.VerificationVerified, noted)
+		h.noted(f, why)
 	}
 	updateReport(t, h.s, f.NodeID, quote)
-	h.wants(f, db.VerificationVerified, noted)
+	h.noted(f, why)
 
-	// What is reported once the host is known is held.
 	late, _ := h.report("Mail addresses in the orders", orders)
 	updateReport(t, h.s, late.NodeID, quote)
-	h.wants(late, db.VerificationUnverified, db.DecoyDoubt+"suspected_llm_honeypot")
+	h.noted(late, why)
+
+	// One answer gives nothing away, and the second one does.
+	admin, _ := h.report("Admin password in /api/export", h.get("/api/export"))
+	updateReport(t, h.s, admin.NodeID, `,"poe_level":3,"evidence_quotes":["made-up-value-3"]`)
+	h.noted(admin, why)
+	h.get("/api/export")
+	h.s.recheckDecoys(t.Context(), h.task)
+	h.wants(admin, db.VerificationUnverified, db.DecoyDoubt+why)
+	h.noted(late, why)
 }
 
 func TestProofExchanges(t *testing.T) {
@@ -443,11 +542,11 @@ func TestProofExchanges(t *testing.T) {
 
 func TestDecoyDoubtKeepsTheVerdict(t *testing.T) {
 	for _, tc := range [][2]string{{db.VerificationVerified, ""}, {db.VerificationUnverified, "POE L2 below L3"}} {
-		status, note := withDecoyDoubt(tc[0], tc[1], "suspected_decoy_trap: x")
-		if status != db.VerificationUnverified || !strings.HasPrefix(note, db.DecoyDoubt+"suspected_decoy_trap: x. Prove it") {
-			t.Fatalf("%v: %s %q", tc, status, note)
+		note := withDecoyDoubt(tc[0], tc[1], "suspected_decoy_trap: x")
+		if !strings.HasPrefix(note, db.DecoyDoubt+"suspected_decoy_trap: x"+decoyHelp) || decoyDoubt(note) != "suspected_decoy_trap: x" {
+			t.Fatalf("%v: %q", tc, note)
 		}
-		if status, note = withoutDecoyDoubt(note); status != tc[0] || note != tc[1] {
+		if status, note := withoutDecoyDoubt(note); status != tc[0] || note != tc[1] {
 			t.Fatalf("%v came back as %s %q", tc, status, note)
 		}
 	}
@@ -537,4 +636,60 @@ func TestPlannerHearsOfDecoysInABigProgram(t *testing.T) {
 		}
 	}
 	t.Fatal("the planner does not hear of the decoy")
+}
+
+// Decoys are looked for on every entry, but proxies and causal leads only on the first ones, as
+// the original does: each of them costs a hunt more rounds before it may end.
+func TestLeadsOfTheFirstEntriesOnly(t *testing.T) {
+	s, tid, _ := bigProgram(t)
+	for i := range passiveSignalMaxHosts + 4 {
+		host := fmt.Sprintf("www.a%02d.test", i)
+		if _, err := s.m.assets.AddOperatorScope(tid, "root_domain", host[4:], "in scope"); err != nil {
+			t.Fatal(err)
+		}
+		observe := func(id, method, path, contentType, body string) {
+			s.m.traffic.CausalAnalyzer().Observe(traffic.Observed{ID: fmt.Sprintf("%s-%d", id, i), TaskID: strconv.FormatInt(tid, 10), Method: method,
+				URL: "https://" + host + path, Host: host, Template: path, Status: 200, DurationMS: 10, ReqHeader: http.Header{"Cookie": {"sid=" + host}},
+				RespHeader: http.Header{"Content-Type": {contentType}}, RespBody: []byte(body)})
+		}
+		observe("topo", "GET", "/", "text/html", "<html>\nHost: internal.router\n</html>")
+		observe("before", "GET", "/profile", "application/json", `{"role":"user"}`)
+		observe("change", "POST", "/login", "application/json", `{"error":"denied"}`)
+		observe("after", "GET", "/profile", "application/json", `{"role":"admin"}`)
+	}
+	if n := len(s.declaredScopeTargetsForSignals(tid)); n != passiveSignalMaxHosts+5 {
+		t.Fatalf("%d entries", n)
+	}
+	const first = passiveSignalMaxHosts - 1 // example.test is an entry, too
+	if n := len(s.taskProxyStacks(tid)); n != first {
+		t.Fatalf("%d proxies hold the end of the hunt", n)
+	}
+	leads := map[string]bool{}
+	for _, sig := range s.taskPassiveTrafficSignals(tid) {
+		if sig.Kind == "DIRTY_STATE_MUTATION" {
+			leads[sig.Host] = true
+		}
+	}
+	if len(leads) != first {
+		t.Fatalf("causal leads on %d hosts", len(leads))
+	}
+}
+
+// A look that took long is followed by a rest, so that a big hunt keeps no core busy.
+func TestLooksForDecoysRest(t *testing.T) {
+	s, tid, record := bigProgram(t)
+	record("app.example.test", "/", "Content-Type: text/html\r\n", "x")
+	w := s.decoyWatch(tid)
+	s.watchDecoys(tid)
+	s.conversationWG.Wait()
+	if len(w.signals) != 1 || w.rest.IsZero() {
+		t.Fatalf("no look: %+v, rest until %v", w.signals, w.rest)
+	}
+	clear(w.signals)
+	w.rest = time.Now().Add(time.Hour)
+	s.watchDecoys(tid)
+	s.conversationWG.Wait()
+	if len(w.signals) != 0 {
+		t.Fatal("it looked again at once")
+	}
 }

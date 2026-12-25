@@ -76,7 +76,7 @@ type Finding struct {
 	// BugStatuses and one of ReportStates. Computed on every read.
 	BugStatus    string `json:"bug_status,omitempty"`
 	ReportState  string `json:"report_state,omitempty"`
-	BugStatusSet bool   `json:"-"` // said in that column, not read from the old fields
+	BugStatusSet bool   `json:"bug_status_set,omitempty"` // a person said it in that column
 
 	// The hunt that found it (finding_finders.go). HuntCheck: its own check of the proof,
 	// verified, not_verified or "".

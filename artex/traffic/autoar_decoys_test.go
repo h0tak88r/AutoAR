@@ -280,3 +280,124 @@ func TestAnsweredAnew(t *testing.T) {
 		}
 	}
 }
+
+// What a program does to an object on purpose, or needs a moment for, is no sign that somebody
+// makes its answers up.
+func TestObjectsThatChangeAreNotLost(t *testing.T) {
+	get := func(path, body string) hpx { return hpx{path: path, body: body} }
+	create := func(id string) hpx {
+		return hpx{method: "POST", path: "/api/notes", status: 201, body: `{"id":` + id + `,"text":"t"}`}
+	}
+	gone := func(id string) hpx { return hpx{path: "/api/notes/" + id, status: 404} }
+	remove := func(id string) hpx {
+		return hpx{method: "POST", path: "/api/notes/" + id + "/delete", body: `{"ok":true}`}
+	}
+	other := get("/api/notes/99", `{"id":99,"text":"t"}`)
+	for _, tc := range []struct {
+		name string
+		xs   []hpx
+		want bool
+	}{
+		{"there a moment later", []hpx{other, create("5"), gone("5"), get("/api/notes/5", `{"id":5}`), create("6"), gone("6"), get("/api/notes/6", `{"id":6}`)}, false},
+		{"removed with a POST below them", []hpx{other, create("5"), remove("5"), gone("5"), create("6"), remove("6"), gone("6")}, false},
+		{"never there", []hpx{other, create("5"), gone("5"), create("6"), gone("6"), remove("7")}, true},
+	} {
+		records, _ := hpRecords(tc.xs...)
+		if got := inconsistentState(records); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}
+
+// The old copy of a site has the same files as the site. That makes neither of them a decoy.
+func TestTwoCopiesOfAFileAreNoDecoy(t *testing.T) {
+	const file = "DB_HOST=10.0.0.40\nDB_USER=shop\nDB_PASSWORD=real-value-2\nMAIL_HOST=10.0.0.41\n"
+	copies := func(headers ...string) map[string]string {
+		h := append([]string{"Server", "Apache/2.4", "Content-Type", "text/plain"}, headers...)
+		return analyzeDeception(append(guessedApp(), guessedRec("/.env", 200, file, h...), guessedRec("/old/.env", 200, file, h...))).Quarantined
+	}
+	if got := copies("Last-Modified", "Mon, 01 Dec 2025 10:00:00 GMT", "Etag", `"5f-61"`); len(got) != 0 {
+		t.Fatalf("files on disk are quarantined: %v", got)
+	}
+	if got := copies(); len(got) != 2 {
+		t.Fatalf("one answer to two guesses: %v", got)
+	}
+}
+
+// A script names a route with a place for the number in it.
+func TestScriptNamesARouteWithAHole(t *testing.T) {
+	tr, _ := openTraffic(t)
+	recordShop(t, tr, `<script src="/app.js"></script>`)
+	recordPage(t, tr, "5", "app.test", "/app.js", "Content-Type: application/javascript\r\nServer: Apache/2.4\r\n", "fetch(`/api/orders/${order.id}`)")
+	recordStatus(t, tr, "/api/orders/1001", "403 Forbidden", apiHead)
+	order := recordPage(t, tr, "5", "app.test", "/api/orders/1002", apiHead, `{"id":1002,"email":"bob@example.com"}`)
+	bait := recordPage(t, tr, "5", "app.test", "/.env", baitHead, "DB_PASSWORD=bait")
+	check := tr.DecoyCheck()
+	got, err := check.SuspectedDecoys(context.Background(), 5, []string{order, bait})
+	if err != nil || len(got) != 1 || got[bait] == "" {
+		t.Fatal(got, err)
+	}
+	if ok, err := check.ClearedOfDecoy(context.Background(), 5, order); err != nil || !ok {
+		t.Fatalf("the script names it: %v %v", ok, err)
+	}
+}
+
+// Bait says the same to everybody. An application answers what it was asked, and a server that
+// also says "not found" is more than a file.
+func TestMayBeReal(t *testing.T) {
+	const orders = `{"id":%d,"email":"user%d@example.com"}`
+	graphql := func(t *testing.T, tr *Traffic, query, answer string) string {
+		t.Helper()
+		id, err := tr.RecordWireExchange(WireExchange{TaskID: "5", Method: "POST", URL: "https://app.test/graphql",
+			RequestHead: []byte("POST /graphql HTTP/1.1\r\nHost: app.test\r\n\r\n"), RequestBody: []byte(query),
+			ResponseHead: []byte("HTTP/1.1 200 OK\r\n" + apiHead + "\r\n"), ResponseBody: []byte(answer)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	const unnamed = "Content-Type: application/json\r\n"
+	for _, tc := range []struct {
+		name string
+		want bool
+		act  func(*testing.T, *Traffic) string
+	}{
+		{"bait", false, func(t *testing.T, tr *Traffic) string {
+			recordPage(t, tr, "5", "app.test", "/.env?x=1", baitHead, "DB_PASSWORD=bait")
+			return recordPage(t, tr, "5", "app.test", "/.env", baitHead, "DB_PASSWORD=bait")
+		}},
+		{"the filter blocks elsewhere", false, func(t *testing.T, tr *Traffic) string {
+			recordStatus(t, tr, "/.git/config", "403 Forbidden", baitHead)
+			return recordPage(t, tr, "5", "app.test", "/.env", baitHead, "DB_PASSWORD=bait")
+		}},
+		{"one order", false, func(t *testing.T, tr *Traffic) string {
+			recordPage(t, tr, "5", "app.test", "/api/orders/1002", apiHead, fmt.Sprintf(orders, 1002, 2))
+			recordPage(t, tr, "6", "app.test", "/api/orders/1001", apiHead, fmt.Sprintf(orders, 1001, 1)) // another hunt
+			return recordPage(t, tr, "5", "app.test", "/api/orders/1002", apiHead, fmt.Sprintf(orders, 1002, 2))
+		}},
+		{"two orders", true, func(t *testing.T, tr *Traffic) string {
+			recordPage(t, tr, "5", "app.test", "/api/orders/1001", apiHead, fmt.Sprintf(orders, 1001, 1))
+			return recordPage(t, tr, "5", "app.test", "/api/orders/1002", apiHead, fmt.Sprintf(orders, 1002, 2))
+		}},
+		{"two queries", true, func(t *testing.T, tr *Traffic) string {
+			graphql(t, tr, `{"query":"{order(id:1001){email}}"}`, `{"data":{"order":{"email":"bob@example.com"}}}`)
+			return graphql(t, tr, `{"query":"{order(id:1002){email}}"}`, `{"data":{"order":{"email":"eve@example.com"}}}`)
+		}},
+		{"a server without a name that also says no", true, func(t *testing.T, tr *Traffic) string {
+			recordStatus(t, tr, "/api/none", "401 Unauthorized", unnamed)
+			return recordPage(t, tr, "5", "app.test", "/api/actuator/env", unnamed, `{"db":"10.0.0.40","password":"x"}`)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, _ := openTraffic(t)
+			recordShop(t, tr, "")
+			id := tc.act(t, tr)
+			if got, err := tr.DecoyCheck().MayBeReal(context.Background(), 5, id); err != nil || got != tc.want {
+				t.Fatalf("%v %v, want %v", got, err, tc.want)
+			}
+			if ok, err := tr.DecoyCheck().ClearedOfDecoy(context.Background(), 5, id); err != nil || ok {
+				t.Fatalf("that clears nothing: %v %v", ok, err)
+			}
+		})
+	}
+}

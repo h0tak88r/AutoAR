@@ -83,16 +83,22 @@ func (f huntFinding) dismissed() bool {
 	return f.Verification == "false_positive"
 }
 
-// The engine's check starts its note with huntDecoyNote (artex/db/autoar_decoys.go) when
-// all the proof looks like bait, such as a fake /.env. The copy then says huntDecoyReason.
+// The engine's check starts its note with huntDecoyNote (artex/db/autoar_decoys.go) when all the
+// proof looks like bait, such as a fake /.env. It confirms the finding all the same when something
+// speaks for the proof. The page shows these reasons over the report until a person set the status.
 const (
-	huntDecoyNote   = "The proof is suspected to be a decoy: "
-	huntDecoyReason = "Not confirmed in the hunt: the proof looks like a decoy."
+	huntDecoyNote      = "The proof is suspected to be a decoy: "
+	huntDecoyReason    = "Not confirmed in the hunt: the proof looks like a decoy. Check it by hand, then set the status."
+	huntDecoyConfirmed = "Confirmed in the hunt, but the proof may be a decoy. Check it by hand before you report it."
+	huntDecoyAgain     = "The proof of that hunt looks like a decoy. Check the finding by hand before you report it."
 )
 
-func (f huntFinding) decoy() bool {
-	return !f.confirmed() && strings.HasPrefix(f.VerifyNote, huntDecoyNote)
+// doubted: the engine suspects the proof, and nobody decided there.
+func (f huntFinding) doubted() bool {
+	return !f.dismissed() && f.Status != "confirmed" && strings.HasPrefix(f.VerifyNote, huntDecoyNote)
 }
+
+func (f huntFinding) decoy() bool { return f.doubted() && !f.confirmed() }
 
 // huntOnDecoy reports whether that is the last word on a copied finding.
 func huntOnDecoy(f *db.Finding) bool {
@@ -332,8 +338,29 @@ func huntAgainText(f huntFinding, rec *db.Finding, hide *strings.Replacer) strin
 	s := "Found again by a hunt: " + rec.Title
 	if f.dismissed() {
 		s += "\n" + clipRunes(redactHuntText(f.closedReason()), 600)
+	} else if f.doubted() {
+		s += "\n" + huntDecoyAgain
 	}
 	return s + "\nOpen in AutoAR Hunt: " + huntFindingLink(f)
+}
+
+// tellOfHuntDecoy says it once on a finding AutoAR already had, when the engine saw it later.
+func tellOfHuntDecoy(f huntFinding, id int64) error {
+	if _, err := db.GetFinding(id); errors.Is(err, db.ErrFindingNotFound) {
+		return nil // a person deleted it
+	} else if err != nil {
+		return err
+	}
+	said, err := db.ListFindingComments(id)
+	if err != nil {
+		return err
+	}
+	text := huntDecoyAgain + "\nOpen in AutoAR Hunt: " + huntFindingLink(f)
+	if slices.ContainsFunc(said, func(c *db.FindingComment) bool { return strings.HasSuffix(c.Body, text) }) {
+		return nil
+	}
+	_, err = db.AddFindingComment(id, "AutoAR Hunt", text)
+	return err
 }
 
 // huntSyncMu is held while a copied finding changes together with what AutoAR wrote about it.
@@ -343,11 +370,16 @@ var huntSyncMu sync.Mutex
 // edit still is what the sync wrote; after an edit only the hunt's own label
 // changes. A label a person set stays, whatever the hunt says later; the report
 // and the evidence still arrive. A deleted finding stays deleted, and one AutoAR
-// already had is left alone.
+// already had gets no more than a comment.
 func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, m db.HuntEngineFinding, hide *strings.Replacer) error {
 	huntSyncMu.Lock()
 	defer huntSyncMu.Unlock()
 	var notify *db.Finding
+	if m.Linked && f.doubted() {
+		if err := tellOfHuntDecoy(f, m.FindingID); err != nil {
+			return err
+		}
+	}
 	if !m.Linked {
 		cur, err := db.GetFinding(m.FindingID)
 		if err != nil && !errors.Is(err, db.ErrFindingNotFound) {
@@ -576,6 +608,9 @@ func labelHuntFinding(f huntFinding, rec *db.Finding, hide *strings.Replacer) {
 		t.Verdict, t.Reason = "false_positive", clipRunes(redactHuntText(f.closedReason()), 700)
 	case f.confirmed(), f.Status == "resolved":
 		t.Verdict, t.Reportable, t.Confidence, t.Reason = "likely", true, 80, "Confirmed in the hunt."
+		if f.doubted() {
+			t.Reason = huntDecoyConfirmed
+		}
 	case f.decoy():
 		t.Verdict, t.Reason = "needs_manual_review", huntDecoyReason
 	case old == nil:

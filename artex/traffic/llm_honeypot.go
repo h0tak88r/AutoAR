@@ -166,6 +166,15 @@ func stateWitnesses(records []deceptionRecord) (drifted, lost map[string]bool) {
 			continue
 		default:
 			epoch++
+			if rec.Status >= 200 && rec.Status < 400 {
+				// Changed or deleted on purpose, also by a POST to /5/delete:
+				// invalidate witnesses for the shared object across all accounts.
+				for obj := target; obj != ""; obj = obj[:max(strings.LastIndexByte(obj, '/'), 0)] {
+					delete(created, obj)
+					delete(lost, obj)
+					delete(missing, obj)
+				}
+			}
 			if rec.Method == http.MethodPost && (rec.Status == http.StatusOK || rec.Status == http.StatusCreated) {
 				if id := jsonObjectID(rec.RespBody); id != "" {
 					obj := target + "/" + id
@@ -174,12 +183,6 @@ func stateWitnesses(records []deceptionRecord) (drifted, lost map[string]bool) {
 					}
 					created[obj][who] = id
 				}
-			} else if rec.Status >= 200 && rec.Status < 400 {
-				// Changed or deleted on purpose: invalidate witnesses for the
-				// shared object across all accounts.
-				delete(created, target)
-				delete(lost, target)
-				delete(missing, target)
 			}
 			continue
 		}
@@ -189,6 +192,7 @@ func stateWitnesses(records []deceptionRecord) (drifted, lost map[string]bool) {
 		case rec.Status == http.StatusNotFound && ours:
 			missing[target] = collection
 		case rec.Status == http.StatusOK:
+			delete(missing, target) // it needed a moment
 			got := jsonObjectID(rec.RespBody)
 			if ours && got != "" && got != id {
 				lost[target] = true

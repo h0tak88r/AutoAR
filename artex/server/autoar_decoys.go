@@ -19,20 +19,22 @@ import (
 
 // ARTEX warns the agent that reports a finding on a decoy, and lets such a finding close no
 // goal. AutoAR announces what is verified and nobody sits beside a hunt, so here the same
-// doubt also keeps a finding from being verified. The finding stays open, and its note says why.
+// doubt also stands in the note of the finding. It keeps a finding from being verified when
+// something speaks for bait (decoyHolds); a person decides about the others.
 
 const (
 	decoyRest = " Apart from that: " // what the check says without the doubt
-	decoyHelp = ". Prove it on a page the application links to, on another host or with a callback."
-	hostDoubt = "The host looks like an AI honeypot (" // the note of a finding that stays verified on one
+	decoyHelp = ". Send the request once more and check it by hand, or prove it on a page the application links to, on another host or with a callback."
 
-	decoyRoundMax = 30 * time.Second // for each half of a round beside the planner
+	decoyRoundMax  = 30 * time.Second // for each half of a round beside the planner
+	decoyRoundRest = 4                // times as long as a round took, there is none
 )
 
 // decoyWatch is what the looks for decoys in one hunt remember.
 type decoyWatch struct {
 	run  sync.Mutex // one look at a time
 	last int64      // the finding that was looked at last
+	rest time.Time  // no round before
 
 	mu      sync.Mutex
 	signals map[string][]traffic.PassiveSignal // for the planner, by host
@@ -43,13 +45,13 @@ func (s *Server) decoyWatch(taskID int64) *decoyWatch {
 	return w.(*decoyWatch)
 }
 
-// withDecoyDoubt puts the doubt in front of a verdict.
-func withDecoyDoubt(status, note, why string) (string, string) {
+// withDecoyDoubt puts the doubt in front of the note of a verdict.
+func withDecoyDoubt(status, note, why string) string {
 	doubt := db.DecoyDoubt + why + decoyHelp
 	if status != db.VerificationVerified {
 		doubt += decoyRest + cmp.Or(note, "the proof was not checked yet")
 	}
-	return db.VerificationUnverified, doubt
+	return doubt
 }
 
 // withoutDecoyDoubt is the verdict that withDecoyDoubt started from.
@@ -60,8 +62,8 @@ func withoutDecoyDoubt(note string) (string, string) {
 	return db.VerificationVerified, ""
 }
 
-// heldAsDecoy returns why a finding is held back, "" when it is not.
-func heldAsDecoy(note string) string {
+// decoyDoubt returns why the proof of a finding was suspected so far, "" when it was not.
+func decoyDoubt(note string) string {
 	why, ok := strings.CutPrefix(note, db.DecoyDoubt)
 	if !ok {
 		return ""
@@ -70,9 +72,7 @@ func heldAsDecoy(note string) string {
 	return why
 }
 
-// decoyVerdict is the verdict about a finding whose bound proof was just checked. A doubt from
-// before stays while all the proof is from the same host and nothing shows who answered:
-// saving the report once more proves nothing.
+// decoyVerdict is the verdict about a finding whose bound proof was just checked.
 func (s *Server) decoyVerdict(ctx context.Context, findingID int64, status, note string) (string, string) {
 	if status != db.VerificationVerified && status != db.VerificationUnverified || s.m.traffic == nil {
 		return status, note
@@ -81,21 +81,31 @@ func (s *Server) decoyVerdict(ctx context.Context, findingID int64, status, note
 	if err != nil || f == nil || f.TaskID == nil {
 		return status, note
 	}
-	check := s.m.traffic.DecoyCheck()
-	proof := s.boundProof(ctx, findingID)
-	why := suspectedProof(ctx, check, *f.TaskID, findingID, proof)
-	if held := heldAsDecoy(f.VerificationNote); why == "" && held != "" && oneHost(proof) && !decoyDoubtEnds(ctx, check, *f.TaskID, held, proof) {
-		why = held
+	was := db.FindingVerdict{FindingID: findingID, Status: f.VerificationStatus, Note: f.VerificationNote}
+	return s.doubtedVerdict(ctx, s.m.traffic.DecoyCheck(), *f.TaskID, was, status, note)
+}
+
+// doubtedVerdict adds what speaks against the proof of a finding to a verdict about it. was is
+// the one it has: a doubt from before stays while all the proof is from the same host and nothing
+// shows who answered. Saving the report once more proves nothing.
+func (s *Server) doubtedVerdict(ctx context.Context, check *traffic.DecoyCheck, taskID int64, was db.FindingVerdict, status, note string) (string, string) {
+	proof := s.boundProof(ctx, was.FindingID)
+	before, why := decoyDoubt(was.Note), suspectedProof(ctx, check, taskID, was.FindingID, proof)
+	switch {
+	case before == "":
+	case why == "" && (!oneHost(proof) || !doubtsHost(before) && clearedOfDecoy(ctx, check, taskID, proof)):
+		return status, note
+	case why == "" || doubtsHost(before) && doubtsHost(why):
+		why = before
 	}
 	if why == "" {
 		return status, note
 	}
-	if f.VerificationStatus == db.VerificationVerified && status == db.VerificationVerified {
-		if noted, ok := verifiedAnyway(ctx, check, *f.TaskID, note, why, proof); ok {
-			return status, noted
-		}
+	doubt := withDecoyDoubt(status, note, why)
+	if decoyHolds(ctx, check, taskID, was, why, proof) {
+		status = db.VerificationUnverified
 	}
-	return withDecoyDoubt(status, note, why)
+	return status, doubt
 }
 
 // boundProof returns the exchanges that carry the claim of a finding: supporting ones stand in
@@ -157,13 +167,42 @@ func suspectedProof(ctx context.Context, check *traffic.DecoyCheck, taskID, find
 	return strings.Join(reasons, "; ")
 }
 
-// decoyDoubtEnds reports whether something shows that the application gave one of the answers.
-// Nothing does that on a host that makes its pages up: only a person ends that doubt, or proof
-// from elsewhere.
-func decoyDoubtEnds(ctx context.Context, check *traffic.DecoyCheck, taskID int64, held string, proof []db.FindingTrafficBinding) bool {
-	return !strings.Contains(held, traffic.HoneypotReason) && slices.ContainsFunc(proof, func(b db.FindingTrafficBinding) bool {
-		cleared, err := check.ClearedOfDecoy(ctx, taskID, b.Snapshot.SourceTrafficID)
-		return cleared && err == nil
+// clearedOfDecoy reports whether something shows that the application gave one of the answers.
+// That ends the doubt about a path. Nothing ends the one about a host that makes its pages up:
+// only a person does, or proof from elsewhere.
+func clearedOfDecoy(ctx context.Context, check *traffic.DecoyCheck, taskID int64, proof []db.FindingTrafficBinding) bool {
+	return anyProof(proof, func(id string) (bool, error) { return check.ClearedOfDecoy(ctx, taskID, id) })
+}
+
+// decoyHolds reports whether a doubt keeps a finding from being verified. Shops and APIs give
+// ARTEX the same reasons to suspect them as bait does, so more must speak against the proof: on a
+// suspected host a request that got another kind of answer each time, on a suspected path that
+// nothing at all speaks for the application. What was seen of either counts for good.
+func decoyHolds(ctx context.Context, check *traffic.DecoyCheck, taskID int64, was db.FindingVerdict, why string, proof []db.FindingTrafficBinding) bool {
+	before := decoyDoubt(was.Note)
+	checked, _ := withoutDecoyDoubt(was.Note)
+	verified := was.Status == db.VerificationVerified
+	madeUp := func() bool {
+		return doubtsHost(before) && !doubtsPath(before) && checked == db.VerificationVerified && !verified ||
+			anyProof(proof, func(id string) (bool, error) { return check.AnsweredAnew(ctx, taskID, id) })
+	}
+	mayBeReal := func() bool {
+		return doubtsPath(before) && verified ||
+			anyProof(proof, func(id string) (bool, error) { return check.MayBeReal(ctx, taskID, id) })
+	}
+	return doubtsHost(why) && madeUp() || doubtsPath(why) && !mayBeReal()
+}
+
+func doubtsHost(why string) bool { return strings.Contains(why, traffic.HoneypotReason) }
+
+func doubtsPath(why string) bool {
+	return why != "" && slices.ContainsFunc(strings.Split(why, "; "), func(r string) bool { return !strings.HasPrefix(r, traffic.HoneypotReason) })
+}
+
+func anyProof(proof []db.FindingTrafficBinding, is func(trafficID string) (bool, error)) bool {
+	return slices.ContainsFunc(proof, func(b db.FindingTrafficBinding) bool {
+		ok, err := is(b.Snapshot.SourceTrafficID)
+		return ok && err == nil
 	})
 }
 
@@ -180,10 +219,16 @@ func (s *Server) recheckDecoys(ctx context.Context, taskID int64) {
 }
 
 // watchDecoys looks for decoys beside the planner, which asks once a round and must not wait:
-// a busy host takes seconds to read. A round that finds the last look at work starts none.
+// a busy host takes seconds to read. A round that finds the last look at work, or just over,
+// starts none: a big hunt must not keep a core busy with this.
 func (s *Server) watchDecoys(taskID int64) {
 	w := s.decoyWatch(taskID)
 	if !w.run.TryLock() {
+		return
+	}
+	began := time.Now()
+	if began.Before(w.rest) {
+		w.run.Unlock()
 		return
 	}
 	base := s.ctx
@@ -201,6 +246,7 @@ func (s *Server) watchDecoys(taskID int64) {
 		ctx, cancel = context.WithTimeout(base, decoyRoundMax)
 		defer cancel()
 		s.recheckFindings(ctx, taskID, check, w)
+		w.rest = time.Now().Add(decoyRoundRest * time.Since(began))
 	}()
 }
 
@@ -209,9 +255,30 @@ func (s *Server) watchDecoys(taskID int64) {
 func (s *Server) huntEnded(taskID string) {
 	s.releaseFinishedTaskSandbox(taskID)
 	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil {
+	if err != nil || s.m.pg == nil || s.m.traffic == nil {
 		return
 	}
+	if err := s.m.pg.SetDecoyLookDue(id, true); err != nil {
+		log.Printf("[autoar] task %d: a stop of the server now loses its last look for decoys: %v", id, err)
+	}
+	s.lastDecoyLook(id)
+}
+
+// lastDecoyLooks does what a stop of the server cut off.
+func (s *Server) lastDecoyLooks() {
+	if s.m.pg == nil || s.m.traffic == nil {
+		return
+	}
+	due, err := s.m.pg.DecoyLooksDue()
+	if err != nil {
+		log.Printf("[autoar] the last looks for decoys: %v", err)
+	}
+	for _, id := range due {
+		s.lastDecoyLook(id)
+	}
+}
+
+func (s *Server) lastDecoyLook(id int64) {
 	base := s.ctx
 	if base == nil {
 		base = context.Background()
@@ -220,10 +287,16 @@ func (s *Server) huntEnded(taskID string) {
 	go func() {
 		defer s.conversationWG.Done()
 		ctx, cancel := context.WithTimeout(base, finishedSandboxQuietWait)
-		_ = s.waitTaskQuiescent(ctx, taskID) // its last checks may still report something
+		_ = s.waitTaskQuiescent(ctx, strconv.FormatInt(id, 10)) // its last checks may still report something
 		cancel()
 		s.recheckDecoys(base, id)
 		s.decoys.Delete(id)
+		if base.Err() != nil {
+			return // the next start does it
+		}
+		if err := s.m.pg.SetDecoyLookDue(id, false); err != nil {
+			log.Printf("[autoar] task %d: %v", id, err)
+		}
 	}()
 }
 
@@ -257,30 +330,11 @@ func findingsAfter(open []db.FindingVerdict, last int64) []db.FindingVerdict {
 }
 
 func (s *Server) recheckFinding(ctx context.Context, taskID int64, check *traffic.DecoyCheck, v db.FindingVerdict) {
-	proof := s.boundProof(ctx, v.FindingID)
-	held, why := heldAsDecoy(v.Note), suspectedProof(ctx, check, taskID, v.FindingID, proof)
 	status, note := v.Status, v.Note
-	if held != "" {
+	if decoyDoubt(note) != "" {
 		status, note = withoutDecoyDoubt(note)
 	}
-	switch {
-	case why == "":
-		if held == "" || !decoyDoubtEnds(ctx, check, taskID, held, proof) {
-			return
-		}
-	case held != "" && (strings.Contains(held, traffic.HoneypotReason) || !strings.Contains(why, traffic.HoneypotReason)):
-		return // it says so already
-	default:
-		noted, stays := "", false
-		if status == db.VerificationVerified && held == "" {
-			noted, stays = verifiedAnyway(ctx, check, taskID, note, why, proof)
-		}
-		if stays {
-			note = noted
-		} else {
-			status, note = withDecoyDoubt(status, note, why)
-		}
-	}
+	status, note = s.doubtedVerdict(ctx, check, taskID, v, status, note)
 	if ctx.Err() != nil || status == v.Status && note == v.Note {
 		return // an answer that ran out of time is none
 	}
@@ -290,40 +344,6 @@ func (s *Server) recheckFinding(ctx context.Context, taskID int64, check *traffi
 	} else if changed {
 		log.Printf("[autoar] finding %d is %s now: %s", v.FindingID, status, cmp.Or(note, "its proof comes from the application"))
 	}
-}
-
-// verifiedAnyway returns the note of a finding that was verified before its host was taken for a
-// honeypot, and stays so: the traces of one also occur on real hosts, so they take back no proof
-// that nothing else speaks against.
-func verifiedAnyway(ctx context.Context, check *traffic.DecoyCheck, taskID int64, note, why string, proof []db.FindingTrafficBinding) (string, bool) {
-	families, only := onlyTheHost(why)
-	if !only || madeUp(ctx, check, taskID, proof) {
-		return "", false
-	}
-	if strings.HasPrefix(note, hostDoubt) {
-		return note, true
-	}
-	return strings.TrimSpace(hostDoubt + families + "). Check the finding by hand before you report it. " + note), true
-}
-
-// onlyTheHost returns what the host shows when a proof is suspected for that alone.
-func onlyTheHost(why string) (families string, ok bool) {
-	var shown []string
-	for _, reason := range strings.Split(why, "; ") {
-		if reason, ok = strings.CutPrefix(reason, traffic.HoneypotReason+"the host shows "); !ok {
-			return "", false
-		}
-		shown = append(shown, reason)
-	}
-	return strings.Join(shown, ","), true
-}
-
-// madeUp reports whether a request that proves a finding got another kind of answer each time.
-func madeUp(ctx context.Context, check *traffic.DecoyCheck, taskID int64, proof []db.FindingTrafficBinding) bool {
-	return slices.ContainsFunc(proof, func(b db.FindingTrafficBinding) bool {
-		anew, err := check.AnsweredAnew(ctx, taskID, b.Snapshot.SourceTrafficID)
-		return anew && err == nil
-	})
 }
 
 // readHostDecoys reads the hosts in scope that the hunt worked on last, each one on its own: the
@@ -371,13 +391,19 @@ func (s *Server) addHostDecoys(byKey map[string]agent.PassiveSignalSummary, task
 	}
 }
 
+// firstTargets are the declared entries that the original reads. The planner has a desync probe made
+// for each proxy it hears of, so more of them would keep a hunt from its end.
+func firstTargets(declared []declaredSignalTarget) []declaredSignalTarget {
+	return declared[:min(len(declared), passiveSignalMaxHosts)]
+}
+
 // signalTargets are the declared entries to read signals from: those that cover the hosts the
 // task worked on last. A program can have a hundred entries, and most have no traffic.
 func (s *Server) signalTargets(ctx context.Context, taskID int64, declared []declaredSignalTarget) []declaredSignalTarget {
 	hosts, err := s.m.traffic.TaskHosts(ctx, taskID)
 	if err != nil {
 		log.Printf("[autoar] task %d: hosts with traffic: %v", taskID, err)
-		return declared[:min(len(declared), passiveSignalMaxHosts)]
+		return firstTargets(declared)
 	}
 	var out []declaredSignalTarget
 	for _, h := range hosts {

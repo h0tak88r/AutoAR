@@ -495,6 +495,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	go s.discoverEmptyMCPsOnStartup()
 	m.SetTerminalHook(s.huntEnded)
 	s.restoreTaskRuntimes()
+	s.lastDecoyLooks()
 	s.startStaleSandboxReap()
 	go s.reconcileConcurrency()
 	s.startTaskArchiveWorker()

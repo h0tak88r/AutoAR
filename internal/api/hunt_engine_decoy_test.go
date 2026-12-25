@@ -143,3 +143,75 @@ func TestPersonsWordOnADecoy(t *testing.T) {
 	}
 	get("b", "confirmed")
 }
+
+// Something speaks for the proof: the finding is confirmed, and says that a look at it is needed.
+func TestHuntFindingWithADoubt(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	sent := huntCatchNotifications(t)
+	f := huntTestFinding(1, "ts", time.Now().UTC().Format(time.RFC3339), "assets", huntAt("a"))
+	huntDecoy(f)
+	f["verification_status"] = "verified"
+	e.findings = []map[string]any{f}
+	huntSync(t)
+	got := huntAllFindings(t)[0]
+	if got.BugStatus != "confirmed" || got.AI == nil || got.AI.Reason != huntDecoyConfirmed || got.HuntCheck != "verified" || len(*sent) != 1 ||
+		!strings.Contains(got.Notes, "Check: proven. "+huntDecoyNote) {
+		t.Fatalf("%+v, label %+v, %d sent", got, got.AI, len(*sent))
+	}
+	f["status"] = "confirmed" // a person looked at it in the hunt
+	huntSync(t)
+	if got = huntAllFindings(t)[0]; got.AI.Reason != "Confirmed in the hunt." {
+		t.Fatalf("label %+v", got.AI)
+	}
+}
+
+// AutoAR has the bug from an earlier hunt. That the proof of a later one looks like bait is said
+// there, whenever the engine sees it, and once.
+func TestLaterHuntSeesTheDecoy(t *testing.T) {
+	for name, atOnce := range map[string]bool{"when it is reported": true, "later": false} {
+		t.Run(name, func(t *testing.T) {
+			huntTestDB(t)
+			e := newFakeEngine(t)
+			huntCatchNotifications(t)
+			now := time.Now().UTC().Format(time.RFC3339)
+			first := huntTestFinding(1, "ts", now, "task_id", "11", "vulnclass", "sqli", "name", "SQL injection in the search", "assets", huntAt("search"))
+			huntVerify(first)
+			e.findings = []map[string]any{first}
+			huntSync(t)
+
+			again := huntTestFinding(2, "ts", now, "task_id", "12", "vulnclass", "sqli", "name", "SQL injection in the search", "assets", huntAt("search"))
+			e.findings = append(e.findings, again)
+			said := func(times int) {
+				t.Helper()
+				all := huntAllFindings(t)
+				if len(all) != 1 || all[0].BugStatus != "confirmed" {
+					t.Fatalf("%d findings, the first is %s", len(all), all[0].BugStatus)
+				}
+				comments, err := db.ListFindingComments(all[0].ID)
+				must(t, err)
+				var text string
+				for _, c := range comments {
+					text += c.Body + "\n"
+				}
+				if strings.Count(text, "Found again by a hunt") != 1 || strings.Count(text, huntDecoyAgain) != times {
+					t.Fatalf("the comments say %q", text)
+				}
+			}
+			if atOnce {
+				huntDecoy(again)
+				huntSync(t)
+				said(1)
+			} else {
+				huntSync(t)
+				said(0)
+			}
+			huntDecoy(again)
+			for version := 2; version < 4; version++ { // something else changes, too
+				again["evidence_version"] = version
+				huntSync(t)
+				said(1)
+			}
+		})
+	}
+}

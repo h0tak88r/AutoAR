@@ -84,7 +84,7 @@ func extractDeceptionRouteHintsAt(body []byte, headers http.Header, base *url.UR
 		if !ok {
 			return
 		}
-		identity := db.TemplatePath(clean)
+		identity := db.TemplatePath(scriptHoleRe.ReplaceAllString(clean, "0"))
 		if identity == "" {
 			return
 		}

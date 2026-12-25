@@ -222,10 +222,10 @@ What comes back, within a minute:
   archived or deleted hunt found again before v7.13 AutoAR does not know the hunt. Two findings of one hunt always stay two: the
   agents compare them before they write one down.
 - **Honeypots.** A hunt compares each answer with the normal pages of the same host, to spot bait such as a fake `/.env` or a host
-  where an AI makes up the answers. A finding with nothing but such proof stays **Pending**, says so under **Check** in its notes, and
-  sends no notification. The hunt looks again as it learns more, and drops the doubt when the answer proves to be real. Where an AI
-  seems to answer, only you can drop it. A finding that was proven before the hunt noticed stays **Confirmed**, with a note to check it
-  by hand, unless its own request got another kind of answer each time.
+  where an AI makes up the answers. A finding on such a proof says so above its report and under **Check** in its notes. When nothing
+  speaks for the proof, or the same request got another kind of answer each time, it stays **Pending** and sends no notification.
+  Otherwise it is **Confirmed**, and you check it by hand before you report it. The hunt looks again as it learns more, and drops the
+  doubt when the answer proves to be real. Where an AI seems to answer, only you can drop it.
 - **Reports.** AutoAR writes its own [report to submit](REPORTS.md) from the hunt's report and the requests linked to the finding: a draft at once, the full
   one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it.
 - **Coverage.** What the workers recorded as tested, with their evidence.

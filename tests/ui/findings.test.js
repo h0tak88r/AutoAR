@@ -796,6 +796,21 @@ test('one line says what a report still needs; the text is copied for its platfo
   assert.equal(own.text('.fx-ready'), 'Checking the report…');
 });
 
+test('a finding whose proof may be a decoy says so over its report, until a person sets the status', async () => {
+  const reason = 'Not confirmed in the hunt: the proof looks like a decoy. Check it by hand, then set the status.';
+  const held = (over) => finding({ module: 'hunt', hunt_check: 'not_verified', report_md: '# Leak', ai: { provider: 'autoar-hunt', reason }, ...over });
+  const set = 'PATCH /api/findings/5';
+  const p = await page({ at: '/findings/5', items: [held()], answers: { [set]: () => ({ finding: held({ bug_status: 'confirmed', bug_status_set: true }) }) } });
+  assert.equal(p.text('#fx-decoy'), reason);
+  await p.pick('#fx-p-status [data-fx-set="status"]', 'confirmed');
+  assert.deepEqual(p.sent('PATCH')[0][1], { bug_status: 'confirmed' });
+  assert.equal(p.text('#fx-decoy'), '');
+
+  for (const over of [{ report_md: '' }, { ai: { provider: 'autoar-hunt', reason: 'Confirmed in the hunt.' } }, { ai: undefined }, { ai: { provider: 'openai', reason: 'a decoy' } }]) {
+    assert.equal((await page({ at: '/findings/5', items: [held(over)] })).text('#fx-decoy'), '');
+  }
+});
+
 test('an opened readiness line stays open, and a report that did not change is left alone', async () => {
   const f = finding({ report_md: '# T', writeup: { checked: true, verdict: 'NEEDS FIXES', major: [{ issue: 'x' }] } });
   const p = await page({ at: '/findings/5', items: [f] });

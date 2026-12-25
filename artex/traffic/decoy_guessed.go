@@ -192,7 +192,8 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 		if otherServer && len(base.fingerprint) >= 2 && len(missing)*3 >= len(base.fingerprint)*2 && !hasOwnIdentity(hdr) {
 			byHeaders[p] = true
 		}
-		if len(rec.RespBody) >= guessedMinSameBody {
+		// Two copies of a file on disk are no template.
+		if len(rec.RespBody) >= guessedMinSameBody && len(hdr["last-modified"]) == 0 {
 			if bodyDirs[body] == nil {
 				bodyDirs[body] = map[string]bool{}
 			}

@@ -644,6 +644,7 @@
           <div class="fx-ref">${field('report_ref', 'Report link', 'https://')}<span id="fx-ref-open">${refLink(f)}</span></div>
           <div class="fx-with" id="fx-p-mates">${matesHTML(f)}</div>
         </div>
+        <div id="fx-decoy">${decoyHTML(f)}</div>
         <section class="tk-section" id="fx-report">${drawReport(f)}</section>
         <section class="tk-section"><h3>Comments</h3>
           <div class="tk-timeline" id="fx-comments"><span class="t-shimmer" data-text="Loading…">Loading…</span></div>
@@ -654,11 +655,18 @@
         </section>
       </aside>`;
   }
+  // decoyHTML says over a report that the hunt doubts its own proof, until a person sets the
+  // status. Without a report the notes are shown, and they say it.
+  function decoyHTML(f) {
+    const { provider, reason } = f.ai || {};
+    return f.report_md && !f.bug_status_set && provider === 'autoar-hunt' && /\bdecoy\b/.test(reason) ? `<p class="fx-ready">${esc(reason)}</p>` : '';
+  }
   const pageLink = (url, name) => (webLink(url) ? `<a class="tk-icon-btn" href="${esc(webLink(url))}" target="_blank" rel="noopener noreferrer" title="${name}" aria-label="${name}">${icon('external', 14)}</a>` : '');
   const refLink = (f) => pageLink(f.report_ref, 'Open the report');
   function renderPills() {
     if (!state.open || !byId('fx-panel')) return;
     for (const kind of Object.keys(PILLS)) paint(byId(`fx-p-${kind}`), pill(kind, state.open));
+    paint(byId('fx-decoy'), decoyHTML(state.open));
   }
   function flashSaved() {
     const el = byId('fx-saved');

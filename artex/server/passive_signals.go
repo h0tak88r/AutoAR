@@ -99,7 +99,7 @@ func (s *Server) taskPassiveTrafficSignals(taskID int64) []agent.PassiveSignalSu
 		if sig.Kind == "PROXY_STACK" {
 			continue
 		}
-		if !causalHostInDeclaredScope(sig.Host, targets) {
+		if !causalHostInDeclaredScope(sig.Host, firstTargets(targets)) {
 			continue
 		}
 		addPassiveSignal(byKey, sig)
@@ -342,7 +342,7 @@ func (s *Server) taskProxyStacks(taskID int64) []traffic.ProxyStack {
 	if s == nil || s.m == nil || s.m.traffic == nil || taskID <= 0 || !s.m.TrafficEnabled() {
 		return nil
 	}
-	targets := s.declaredScopeTargetsForSignals(taskID)
+	targets := firstTargets(s.declaredScopeTargetsForSignals(taskID))
 	if len(targets) == 0 {
 		return nil
 	}

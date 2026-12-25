@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,9 @@ import (
 
 // HoneypotReason starts the reason for an exchange that is only suspected because of its host.
 const HoneypotReason = "suspected_llm_honeypot: "
+
+// scriptHoleRe finds the place for a number in a route that a script names: `/api/orders/${id}`.
+var scriptHoleRe = regexp.MustCompile(`\$\{[^{}]*\}`)
 
 // DecoyCheck judges exchanges of a task one after the other. What it reads of a host serves
 // for all of them: a busy host takes seconds to read, and each request that a running hunt
@@ -197,6 +201,23 @@ func (c *DecoyCheck) guessInWholeTask(ctx context.Context, taskID int64, id stri
 func (c *DecoyCheck) ClearedOfDecoy(ctx context.Context, taskID int64, id string) (bool, error) {
 	o, err := c.origin(ctx, taskID, id)
 	return o.linked || o.server && o.named, err
+}
+
+// MayBeReal reports whether something speaks for the application that is no proof of it: a server
+// without a name that also answers pages or says "not found", or a route that answers two requests
+// differently. Bait hands out the same file to everybody.
+func (c *DecoyCheck) MayBeReal(ctx context.Context, taskID int64, id string) (bool, error) {
+	o, err := c.origin(ctx, taskID, id)
+	if err != nil || o.linked || o.server {
+		return err == nil, err
+	}
+	var differs bool
+	err = c.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM exchanges p JOIN exchange_bodies pb ON pb.id = p.id
+JOIN exchanges e ON e.host = p.host AND e.url_template = p.url_template AND e.task_id = p.task_id AND e.method = p.method AND e.status = p.status
+JOIN exchange_bodies b ON b.id = e.id
+WHERE p.id = ? AND p.task_id = ? AND (e.url <> p.url OR b.req_body IS NOT pb.req_body)
+  AND (b.resp_body IS NOT pb.resp_body OR b.resp_blob IS NOT pb.resp_blob))`, id, strconv.FormatInt(taskID, 10)).Scan(&differs)
+	return differs, err
 }
 
 // AnsweredAnew reports whether the request of the exchange got answers of another structure
