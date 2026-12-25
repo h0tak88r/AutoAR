@@ -8,8 +8,8 @@ package api
 //
 // To start a scan again AutoAR keeps how it was launched: the /scan/<route>
 // request body or the MCP run_scan type and body (db.ScanLaunchSpec, saved
-// when the scan row is written). Asset discovery and port-surface sweeps keep
-// everything they need in their stored command. Scans launched before specs
+// when the scan row is written). Asset discovery, port-surface and nuclei sweeps
+// over all live hosts keep everything they need in their stored command. Scans launched before specs
 // were saved are started again when the target was their only setting
 // (legacyReplayTypes).
 //
@@ -33,6 +33,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 const (
@@ -41,6 +42,7 @@ const (
 
 	scanLaunchKindRoute = "route"
 	scanLaunchKindMCP   = "mcp"
+	scanLaunchKindSweep = "sweep" // a nuclei sweep whose command says it all
 
 	pendingLaunchCap = 1024
 )
@@ -168,11 +170,17 @@ func takeScanReplay(scanID string) bool {
 	return ok
 }
 
-// saveScanLaunch stores the launch held for scanID with its new row.
-func saveScanLaunch(scanID string) {
+// saveScanLaunch stores the launch held for a scan with its new row. A sweep over
+// all live hosts that AutoAR started itself has none: its command says it all, and
+// the row in scan_launch_specs tells deploy.sh that it survives a restart.
+func saveScanLaunch(rec *db.ScanRecord) {
+	scanID := rec.ScanID
 	l, ok := takeScanLaunch(scanID)
 	if !ok {
-		return
+		if !wholeCorpusSweep(rec) {
+			return
+		}
+		l = pendingLaunch{kind: scanLaunchKindSweep, name: "nuclei"}
 	}
 	if err := db.SaveScanLaunchSpec(db.ScanLaunchSpec{ScanID: scanID, Kind: l.kind, Name: l.name, Body: l.body}); err != nil {
 		log.Printf("[runner] scan %s: launch settings not saved (it cannot restart after a deploy): %v", scanID, err)
@@ -234,6 +242,34 @@ func invokeScanHandler(h gin.HandlerFunc, raw []byte, actor string, launch *pend
 	return resp.ScanID, resp.Message, nil
 }
 
+// wholeCorpusSweep reports whether a scan is a nuclei sweep over all live hosts whose
+// command is enough to run it again.
+func wholeCorpusSweep(rec *db.ScanRecord) bool {
+	return strings.EqualFold(rec.ScanType, "nuclei") && !isRacePassTarget(rec.Target) &&
+		strings.Contains(rec.Command, "target=global-subdomains template=") && !strings.Contains(rec.Command, "targeted=true")
+}
+
+// restartSweep puts a sweep that was still in the queue back in it.
+func restartSweep(rec *db.ScanRecord) error {
+	fn, why := checkpointedScanResume(rec)
+	if fn == nil {
+		return errors.New(why)
+	}
+	turn := func() {}
+	if strings.HasPrefix(rec.ScanID, racePassIDPrefix) {
+		turn = racePassWait() // no second race pass beside it in the queue
+	}
+	markScanReplay(rec.ScanID)
+	utils.SafeGo("scans:restart-sweep", func() {
+		defer turn()
+		RunScanInProcessWithCommand(rec.ScanID, rec.ScanType, rec.Target, rec.Command, func() error {
+			turn() // from here on fn waits for the sweep before it
+			return fn()
+		})
+	})
+	return nil
+}
+
 // restartFuncFor is restartInterruptedScan (a seam for tests).
 var restartFuncFor = restartInterruptedScan
 
@@ -249,6 +285,9 @@ func restartInterruptedScan(rec *db.ScanRecord) error {
 	spec, err := db.GetScanLaunchSpec(rec.ScanID)
 	if err != nil {
 		return fmt.Errorf("launch settings unreadable: %w", err)
+	}
+	if spec == nil && wholeCorpusSweep(rec) || spec != nil && spec.Kind == scanLaunchKindSweep {
+		return restartSweep(rec)
 	}
 	if spec != nil {
 		var h gin.HandlerFunc

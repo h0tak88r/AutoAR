@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -153,23 +154,6 @@ func buildConfigPayload() gin.H {
 		"r2_secret_key_set": strings.TrimSpace(os.Getenv("R2_SECRET_KEY")) != "",
 		"db_type":           utils.GetEnv("DB_TYPE", "postgresql"),
 		"mode":              utils.GetEnv("AUTOAR_MODE", "api"),
-		// Secret webhook URL is never returned on this public endpoint — only
-		// whether one is configured (the raw value carries a Discord/Slack token).
-		"monitor_webhook_set": strings.TrimSpace(os.Getenv("MONITOR_WEBHOOK_URL")) != "",
-		// Purpose-routed webhooks (Settings ▸ Notifications) — set-state only.
-		"webhook_scans_set":       strings.TrimSpace(os.Getenv("WEBHOOK_SCANS")) != "",
-		"webhook_new_scopes_set":  strings.TrimSpace(os.Getenv("WEBHOOK_NEW_SCOPES")) != "",
-		"webhook_monitoring_set":  strings.TrimSpace(os.Getenv("WEBHOOK_MONITORING")) != "",
-		"webhook_findings_set":    strings.TrimSpace(os.Getenv("WEBHOOK_FINDINGS")) != "",
-		"webhook_credentials_set": strings.TrimSpace(os.Getenv("WEBHOOK_CREDENTIALS")) != "",
-		// Per-channel mute state — a muted purpose sends nothing (no fallback).
-		"webhook_scans_muted":       utils.PurposeMuted("scans"),
-		"webhook_new_scopes_muted":  utils.PurposeMuted("new_scopes"),
-		"webhook_monitoring_muted":  utils.PurposeMuted("monitoring"),
-		"webhook_findings_muted":    utils.PurposeMuted("findings"),
-		"webhook_credentials_muted": utils.PurposeMuted("credentials"),
-		// Global mute-all — silences every channel at once (overrides per-channel).
-		"webhook_mute_all": utils.AllWebhooksMuted(),
 		// ProjectDiscovery keys: one list for Chaos, subfinder's chaos source
 		// and the template watch (CHAOS_API_KEY + legacy PDCP_API_KEY).
 		"pdcp_key_set":  len(chaos.Keys()) > 0,
@@ -254,11 +238,10 @@ func buildConfigPayload() gin.H {
 // ─────────────────────────────────────────────────────────────────────────────
 
 type UpdateSettingsBody struct {
-	MonitorWebhook string `json:"monitor_webhook"`
-	OpenRouterKey  string `json:"openrouter_key"`
-	OpenCodeKey    string `json:"opencode_key"`
-	GeminiKey      string `json:"gemini_key"`
-	BBHunterID     string `json:"bb_hunter_id"`
+	OpenRouterKey string `json:"openrouter_key"`
+	OpenCodeKey   string `json:"opencode_key"`
+	GeminiKey     string `json:"gemini_key"`
+	BBHunterID    string `json:"bb_hunter_id"`
 	// Bug-bounty platform credentials. Empty string = "no change" (can't clear a
 	// secret with a blank submit); H1Username is a *string so it can be set/cleared
 	// explicitly. HAIncludeNative is a *bool (present = update).
@@ -350,22 +333,6 @@ type UpdateSettingsBody struct {
 	// How many scans run at once, 1..50; applied without a restart.
 	MaxConcurrentScans   *int `json:"max_concurrent_scans,omitempty"`
 	PipelineTimeoutHours *int `json:"pipeline_timeout_hours,omitempty"`
-	// Purpose-routed Discord webhooks ("" = keep current). Each falls back to
-	// MONITOR_WEBHOOK_URL server-side when unset.
-	WebhookScans       string `json:"webhook_scans"`
-	WebhookNewScopes   string `json:"webhook_new_scopes"`
-	WebhookMonitoring  string `json:"webhook_monitoring"`
-	WebhookFindings    string `json:"webhook_findings"`
-	WebhookCredentials string `json:"webhook_credentials"`
-	// Per-channel mute toggles (nil = unchanged). true silences that purpose
-	// entirely — no send, and no fallback to the monitor webhook.
-	WebhookScansMuted       *bool `json:"webhook_scans_muted,omitempty"`
-	WebhookNewScopesMuted   *bool `json:"webhook_new_scopes_muted,omitempty"`
-	WebhookMonitoringMuted  *bool `json:"webhook_monitoring_muted,omitempty"`
-	WebhookFindingsMuted    *bool `json:"webhook_findings_muted,omitempty"`
-	WebhookCredentialsMuted *bool `json:"webhook_credentials_muted,omitempty"`
-	// Global mute-all (nil = unchanged). true silences every channel at once.
-	WebhookMuteAll *bool `json:"webhook_mute_all,omitempty"`
 	// ProjectDiscovery Cloud key for the nuclei template watch.
 	PDCPKey string `json:"pdcp_key"`
 	// PDKeys REPLACES the whole ProjectDiscovery key list (comma/newline
@@ -432,24 +399,6 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		}
 		aiFallback = v
 	}
-	// Webhook URLs are fetched server-side, so an internal URL would be an
-	// SSRF into the deployment's private network: require public https and
-	// reject the whole request before anything is saved.
-	for _, wh := range []struct{ field, value string }{
-		{"monitor_webhook", body.MonitorWebhook},
-		{"webhook_scans", body.WebhookScans},
-		{"webhook_new_scopes", body.WebhookNewScopes},
-		{"webhook_monitoring", body.WebhookMonitoring},
-		{"webhook_findings", body.WebhookFindings},
-		{"webhook_credentials", body.WebhookCredentials},
-	} {
-		if v := strings.TrimSpace(wh.value); v != "" {
-			if err := validateWebhookURL(v); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"error": wh.field + ": " + err.Error()})
-				return
-			}
-		}
-	}
 	// Snapshot the stored settings so the audit entry can name the KEYS this
 	// request changed (never their values).
 	before, snapErr := db.GetAllSettings()
@@ -492,50 +441,6 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		saveEnvSetting(envKey, strings.Join(keys, ","))
 	}
 
-	if body.MonitorWebhook != "" {
-		saveEnvSetting("MONITOR_WEBHOOK_URL", strings.TrimSpace(body.MonitorWebhook))
-	}
-	if body.WebhookScans != "" {
-		saveEnvSetting("WEBHOOK_SCANS", strings.TrimSpace(body.WebhookScans))
-	}
-	if body.WebhookNewScopes != "" {
-		saveEnvSetting("WEBHOOK_NEW_SCOPES", strings.TrimSpace(body.WebhookNewScopes))
-	}
-	if body.WebhookMonitoring != "" {
-		saveEnvSetting("WEBHOOK_MONITORING", strings.TrimSpace(body.WebhookMonitoring))
-	}
-	if body.WebhookCredentials != "" {
-		saveEnvSetting("WEBHOOK_CREDENTIALS", strings.TrimSpace(body.WebhookCredentials))
-	}
-	if body.WebhookFindings != "" {
-		saveEnvSetting("WEBHOOK_FINDINGS", strings.TrimSpace(body.WebhookFindings))
-	}
-	// Per-channel mute toggles. "1" silences the purpose; "" (cleared) re-enables
-	// it. A pointer field means an explicit false is distinct from "unchanged".
-	muteVal := func(b bool) string {
-		if b {
-			return "1"
-		}
-		return ""
-	}
-	if body.WebhookScansMuted != nil {
-		saveEnvSetting("WEBHOOK_SCANS_MUTED", muteVal(*body.WebhookScansMuted))
-	}
-	if body.WebhookNewScopesMuted != nil {
-		saveEnvSetting("WEBHOOK_NEW_SCOPES_MUTED", muteVal(*body.WebhookNewScopesMuted))
-	}
-	if body.WebhookMonitoringMuted != nil {
-		saveEnvSetting("WEBHOOK_MONITORING_MUTED", muteVal(*body.WebhookMonitoringMuted))
-	}
-	if body.WebhookCredentialsMuted != nil {
-		saveEnvSetting("WEBHOOK_CREDENTIALS_MUTED", muteVal(*body.WebhookCredentialsMuted))
-	}
-	if body.WebhookFindingsMuted != nil {
-		saveEnvSetting("WEBHOOK_FINDINGS_MUTED", muteVal(*body.WebhookFindingsMuted))
-	}
-	if body.WebhookMuteAll != nil {
-		saveEnvSetting("WEBHOOK_MUTE_ALL", muteVal(*body.WebhookMuteAll))
-	}
 	if body.PDCPKey != "" {
 		saveSingleCred("PDCP_API_KEY", body.PDCPKey)
 	}
@@ -1120,7 +1025,7 @@ func apiRetryCnames(c *gin.Context) {
 						cnameProgress.Matches++
 						cnameProgress.Unlock()
 						msg := fmt.Sprintf(" **CNAME Match Found!**\nSubdomain: `%s`\nCNAME: `%s`\nMatch: `%s`", sub.Subdomain, cnamesStr, req.MatchString)
-						utils.SendWebhookLogAsync(msg)
+						utils.QueueDiscordText("scans", msg)
 					}
 				}
 			}()
@@ -1140,7 +1045,7 @@ func apiRetryCnames(c *gin.Context) {
 
 		log.Printf("[INFO] Background CNAME retry completed. Matches found: %d", foundMatches)
 		if matchStr != "" {
-			utils.SendWebhookLogAsync(fmt.Sprintf(" **CNAME Retry Completed**\nChecked %d subdomains for `%s`.\nFound %d matches.", len(allSubs), req.MatchString, foundMatches))
+			utils.QueueDiscordText("scans", fmt.Sprintf(" **CNAME Retry Completed**\nChecked %d subdomains for `%s`.\nFound %d matches.", len(allSubs), req.MatchString, foundMatches))
 		}
 	}()
 }
@@ -1265,6 +1170,12 @@ func launchGlobalNuclei(template, name, actor string, targeted bool) (string, st
 	return scanID, "nuclei sweep launched", nil
 }
 
+// Seams for tests: the hosts of one batch, and what runs a batch.
+var (
+	sweepBatchHosts = 25000
+	runSweepBatch   = nuclei.RunGlobalTemplate
+)
+
 // runGlobalNucleiScan runs one nuclei template (path/ID or raw YAML) against
 // every live host stored in the DB, streaming hits to the webhooks. Shared by
 // the "Run Nuclei Template" endpoint and the nuclei-templates watcher (which
@@ -1275,32 +1186,42 @@ func runGlobalNucleiScan(scanID, template string) error {
 
 // runGlobalNucleiScanOpts is runGlobalNucleiScan with automation options (the
 // template watcher runs the mass-FP tally at the end).
-func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error {
+func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ended error) {
 	targeted := len(opts.Hosts) > 0
 	// One fleet-wide sweep at a time, whoever launched it (manual run, watcher
 	// auto-run, rescan of either): overlapping full sweeps are what OOM-killed
 	// the box. A second sweep queues here (cancellable) instead of stacking.
-	// A fingerprint-targeted run is small and runs alongside the full sweep
-	// (like a race pass), so it skips the lock.
+	// A fingerprint-targeted run is small and runs alongside the full sweep,
+	// so it skips the lock.
+	release := func() {}
 	if !targeted {
-		release, err := acquireGlobalSweep(scanID)
+		free, err := acquireGlobalSweepFor(scanID, opts.Priority)
 		if err != nil {
 			return err
 		}
-		defer release()
+		release = free
+	}
+	defer func() { release() }()
+	if opts.OnTurn != nil {
+		opts.OnTurn()
 	}
 
 	stdLog(scanID, "[INFO] Starting %s Nuclei scan...", map[bool]string{true: "fingerprint-targeted", false: "global"}[targeted])
 
-	// A sweep cut off by a restart (a deploy) continues after its last
-	// finished batch; see sweepCheckpoint. Ending any other way — done,
-	// failed, cancelled — drops the checkpoint. Targeted runs are small and
-	// not checkpoint-resumed, so they never load one.
+	// A sweep cut off by a restart (a deploy) or paused (scan_pause.go)
+	// continues after its last finished batch; see sweepCheckpoint. Ending any
+	// other way — done, failed, cancelled — drops the checkpoint. Targeted
+	// runs are small and not checkpoint-resumed, so they never load one.
+	paused := func() bool { return errors.Is(ended, ErrScanPaused) }
 	var ck sweepCheckpoint
 	var resumed bool
 	if !targeted {
 		ck, resumed = loadSweepCheckpoint(scanID)
-		defer clearSweepCheckpoint(scanID)
+		defer func() {
+			if !paused() {
+				clearSweepCheckpoint(scanID)
+			}
+		}()
 	}
 
 	// 1. Dump all subdomains to temp files in bounded batches. nuclei' internal
@@ -1309,7 +1230,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	// deaths at 27m, 3h32m and 47m). Sequential 25K-host batches cap peak
 	// memory: each engine closes between batches and GC reclaims before the
 	// next one starts.
-	const batchMax = 25000
+	batchMax := sweepBatchHosts
 	var hb *hostBatches
 	var err error
 	if targeted {
@@ -1341,12 +1262,16 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	case targeted:
 		stdLog(scanID, "[INFO] Fingerprint-targeted: %d matching live host(s) in %d batch(es) of ≤%d (httpx skipped)", totalSubs, len(batchFiles), batchMax)
 	case resumed:
-		stdLog(scanID, "[INFO] Resuming after a restart: %d of %d host(s) were scanned before it; %d left in %d batch(es) of ≤%d", ck.Scanned, ck.Total, totalSubs, len(batchFiles), batchMax)
+		stdLog(scanID, "[INFO] Going on where it stopped: %d of %d host(s) are done; %d left in %d batch(es) of ≤%d", ck.Scanned, ck.Total, totalSubs, len(batchFiles), batchMax)
 	default:
 		stdLog(scanID, "[INFO] Loaded %d live host(s) from the database into %d batch(es) of ≤%d (httpx skipped)", totalSubs, len(batchFiles), batchMax)
 	}
 	if opts.OnFinish != nil {
-		defer opts.OnFinish(corpus)
+		defer func() {
+			if !paused() {
+				opts.OnFinish(corpus)
+			}
+		}()
 	}
 
 	var templatePath string
@@ -1376,9 +1301,9 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	defer cleanupTemplate()
 
 	if resumed {
-		utils.SendWebhookLogAsync(fmt.Sprintf(" **Global Nuclei Scan Resumed** after a restart\nTemplate: %s\nTargets left: %d of %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, corpus, scanID))
+		utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Resumed**\nTemplate: %s\nTargets left: %d of %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, corpus, scanID))
 	} else {
-		utils.SendWebhookLogAsync(fmt.Sprintf(" **Global Nuclei Scan Started**\nTemplate: %s\nTargets: %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, scanID))
+		utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Started**\nTemplate: %s\nTargets: %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, scanID))
 	}
 
 	// create output file so it's indexed
@@ -1445,7 +1370,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 		alertMu.Unlock()
 		for _, id := range newly {
 			stdLog(scanID, "[WARN] %s matched >%d distinct hosts after batch %d/%d — muting its hit alerts (mass-FP suspect)", id, muteThreshold, batch, len(batchFiles))
-			utils.SendMonitorWebhook(fmt.Sprintf("[MUTED] **Mass-FP suspect muted** — %s matched >%d distinct hosts after batch %d/%d of scan `%s`; its hit alerts are muted for the rest of the scan (results still recorded).",
+			utils.SendDiscordText("scans", fmt.Sprintf("[MUTED] **Mass-FP suspect muted** — %s matched >%d distinct hosts after batch %d/%d of scan `%s`; its hit alerts are muted for the rest of the scan (results still recorded).",
 				discordCode(id, 120), muteThreshold, batch, len(batchFiles), scanID))
 		}
 	}
@@ -1532,7 +1457,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 						msg += fmt.Sprintf("\n**Ref:** %s", utils.DiscordEscapeTrunc(refs[0], 200))
 					}
 				}
-				utils.SendWebhookLogAsync(msg)
+				utils.QueueDiscordText("scans", msg)
 			}
 			stdLog(scanID, "[VULN] %s [%s] on %s", event.Info.Name, event.Info.SeverityHolder.Severity.String(), matched)
 		}
@@ -1564,19 +1489,44 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 	indexedForImport := false
 	var lastIncImport time.Time
 	const incImportEvery = 2 * time.Minute
+	importHits := func(when string) {
+		if !indexedForImport {
+			if _, err := utils.IndexExistingResultFile(scanID, outPath); err == nil {
+				indexedForImport = true
+			}
+		}
+		if indexedForImport {
+			queueScanImport(scanImport{ScanID: scanID, Reason: "sweep-incremental"}, false)
+			lastIncImport = time.Now()
+			stdLog(scanID, "[INFO] Findings import queued %s (%d hit(s) so far)", when, matches.Load())
+		}
+	}
 	for i, batchFile := range toRun {
 		ctx := scanContext(scanID)
 		if err := ctx.Err(); err != nil {
 			// Cancelled mid-sweep — partials were already persisted above.
 			return fmt.Errorf("scan cancelled after batch %d/%d: %w", i, len(batchFiles), err)
 		}
+		if !targeted && takeScanPause(scanID) {
+			stdLog(scanID, "[INFO] Paused: %d of %d host(s) are done, and Resume goes on from there", scanned, corpus)
+			if incrementalImport && matches.Load() > 0 {
+				importHits("for the pause")
+			}
+			return ErrScanPaused
+		}
+		if !targeted && !opts.Priority {
+			var err error
+			if release, err = yieldGlobalSweep(scanID, release); err != nil {
+				return err
+			}
+		}
 		stdLog(scanID, "[INFO] Running batch %d/%d (%s) [threads=%d]", i+1, len(batchFiles), filepath.Base(batchFile), nucleiHostThreads)
-		if err := nuclei.RunGlobalTemplate(ctx, batchFile, templatePath, outPath, nucleiHostThreads, onResult); err != nil {
+		if err := runSweepBatch(ctx, batchFile, templatePath, outPath, nucleiHostThreads, onResult); err != nil {
 			// Partial results were already persisted by the deferred indexer above;
 			// surface them so the operator knows the run ended early WITH findings.
 			if matches.Load() > 0 {
 				stdLog(scanID, "[WARN] Global Nuclei scan ended early (%v) — %d match(es) so far were preserved", err, matches.Load())
-				utils.SendWebhookLogAsync(fmt.Sprintf(" [WARNING] **Global Nuclei Scan Ended Early**\nTemplate: %s\nTargets: %d\nMatches so far: **%d** (partial results preserved in scan `%s`)", discordCode(templateNameForLog, 200), totalSubs, matches.Load(), scanID))
+				utils.QueueDiscordText("scans", fmt.Sprintf(" [WARNING] **Global Nuclei Scan Ended Early**\nTemplate: %s\nTargets: %d\nMatches so far: **%d** (partial results preserved in scan `%s`)", discordCode(templateNameForLog, 200), totalSubs, matches.Load(), scanID))
 			}
 			return fmt.Errorf("nuclei SDK scan failed on batch %d/%d: %w", i+1, len(batchFiles), err)
 		}
@@ -1589,21 +1539,12 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) error
 		// Land hits in Findings as the sweep runs (throttled so a burst of tiny
 		// batches can't hammer the single import worker).
 		if incrementalImport && matches.Load() > 0 && time.Since(lastIncImport) >= incImportEvery {
-			if !indexedForImport {
-				if _, err := utils.IndexExistingResultFile(scanID, outPath); err == nil {
-					indexedForImport = true
-				}
-			}
-			if indexedForImport {
-				queueScanImport(scanImport{ScanID: scanID, Reason: "sweep-incremental"}, false)
-				lastIncImport = time.Now()
-				stdLog(scanID, "[INFO] Incremental Findings import queued after batch %d/%d (%d hit(s) so far)", i+1, len(batchFiles), matches.Load())
-			}
+			importHits(fmt.Sprintf("after batch %d/%d", i+1, len(batchFiles)))
 		}
 	}
 
 	stdLog(scanID, "[OK] Global Nuclei scan completed. Matches: %d", matches.Load())
-	utils.SendWebhookLogAsync(fmt.Sprintf(" **Global Nuclei Scan Completed**\nTemplate: %s\nTargets: %d\nMatches: %d", discordCode(templateNameForLog, 200), corpus, matches.Load()))
+	utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Completed**\nTemplate: %s\nTargets: %d\nMatches: %d", discordCode(templateNameForLog, 200), corpus, matches.Load()))
 
 	return nil
 }
@@ -1742,7 +1683,7 @@ func apiListScans(c *gin.Context) {
 		return
 	}
 
-	active = mergeActiveScansFromMemory(active)
+	active = withPauseState(mergeActiveScansFromMemory(active))
 
 	// Owner-directed visibility: everyone sees every scan, system-initiated
 	// ones included, except that non-admins never see an admin's private
@@ -1839,7 +1780,7 @@ func apiDeleteScan(c *gin.Context) {
 		return
 	}
 
-	if ScanIsActiveInMemory(id) {
+	if scanNotOver(id) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scan is still active; stop it first"})
 		return
 	}
@@ -1927,32 +1868,34 @@ func apiCancelScan(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "cancel requested"})
 }
 
-// POST /api/scans/:id/pause — SIGSTOP on API scan child (Unix only)
+// POST /api/scans/:id/pause — see scan_pause.go
 func apiPauseScan(c *gin.Context) {
 	id := c.Param("id")
 	if id == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scan id required"})
 		return
 	}
-	if err := PauseScanByID(id); err != nil {
+	msg, err := PauseScanByID(id)
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "paused"})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "message": msg})
 }
 
-// POST /api/scans/:id/resume — SIGCONT after pause (Unix only)
+// POST /api/scans/:id/resume — let a paused scan go on, or take a pause back
 func apiResumeScan(c *gin.Context) {
 	id := c.Param("id")
 	if id == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "scan id required"})
 		return
 	}
-	if err := ResumeScanByID(id); err != nil {
+	msg, err := ResumeScanByID(id, currentUsername(c))
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "message": "resumed"})
+	c.JSON(http.StatusOK, gin.H{"ok": true, "message": msg})
 }
 
 // POST /api/scans/:id/rescan — re-run a completed/failed scan with the same command.

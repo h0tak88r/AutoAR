@@ -3,6 +3,16 @@
  if (window.state._shellWired) return;
  window.state._shellWired = true;
 
+ // A fault in a page that nothing else reports would leave it on "Loading…" without a word.
+ const faults = new Set();
+ const fault = (why) => {
+ if (!(why instanceof Error) || !/^(Type|Reference|Range)Error$/.test(why.name) || /fetch|network|load failed|abort/i.test(why.message) || faults.has(why.message)) return;
+ faults.add(why.message);
+ window.showToast('error', 'This page has a fault', why.message);
+ };
+ window.addEventListener('unhandledrejection', (e) => fault(e.reason));
+ window.addEventListener('error', (e) => fault(e.error));
+
  // Sidebar items are <div>s, not buttons — make them keyboard-operable: focusable
  // and activated by Enter/Space, in addition to click.
  const bindActivate = (el, fn) => {

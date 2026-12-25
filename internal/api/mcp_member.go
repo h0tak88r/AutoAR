@@ -55,7 +55,7 @@ var mcpMemberTools = map[string]bool{
 	"submissions": true, "retest_finding": true,
 	// scans
 	"list_scans": true, "scan_detail": true, "scan_results": true, "clientside_results": true,
-	"run_scan": true, "bulk_scan": true, "scan_control": true, "scope_check": true,
+	"run_scan": true, "bulk_scan": true, "scan_control": true, "schedules": true, "scope_check": true,
 	// identity-diff for IDOR/BOLA/BFLA — leaks no token or value, only
 	// names/paths/counts/booleans/fingerprints, so it is member-safe.
 	"identity_diff": true,

@@ -41,4 +41,10 @@ func TestWithinAny(t *testing.T) {
 	if withinAny("/etc/passwd", base) {
 		t.Fatal("an unrelated absolute path must be rejected")
 	}
+	other := t.TempDir()
+	for in, want := range map[string]string{base: base, filepath.Join(base, "..a", "b.yaml"): filepath.Join(base, "..a", "b.yaml"), base + "-2/a.yaml": "", filepath.Dir(base): ""} {
+		if p, ok := pathBelow(in, other, base); p != want || ok != (want != "") {
+			t.Errorf("pathBelow(%q) = %q, %v; want %q", in, p, ok, want)
+		}
+	}
 }

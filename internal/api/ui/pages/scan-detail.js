@@ -258,20 +258,13 @@
  e.currentTarget.open = false;
  downloadScanFile(scanId, el.dataset.scanFile);
  });
- window.wireScanFileRows(container, scanId);
- window.wireScanDetailFilters(scanId, files);
  wireLiveResults(scanId, files, scan);
- loadReconUnifiedTable(scanId, files, 'unified-parsed-results', scan);
-
- if (files.length) {
- window.loadScanDetailVulnerabilityInsights(scanId, files);
- }
-
- if (ui.selectedFileName) {
- requestAnimationFrame(() => {
- window.loadScanFilePreview(scanId, ui.selectedFileName, { retainPage: true });
+ loadReconUnifiedTable(scanId, files, 'unified-parsed-results', scan).catch((e) => {
+ console.error('[scan detail] results', e);
+ const box = isCurrentScanDetail(scanId) && document.getElementById('unified-parsed-results');
+ if (box) box.innerHTML = `<div style="padding:20px;color:var(--accent-red)">The results could not be shown: ${esc(e.message || String(e))}</div>`;
  });
- }
+
  if (stillRunning) {
  scheduleScanDetailRefresh(scanId);
  } else {
@@ -454,7 +447,6 @@
  const rows = window.previewDataToFlatRows(data, f).map((r) => ({
  ...r,
  kind: window.detectModuleFromFileName(r.file, r.module),
- category: window.categorizeScanArtifactFile(r.file),
  }));
  allRows.push(...rows);
  } catch (e) {
@@ -462,7 +454,6 @@
  file: f.file_name,
  module: detectModuleFromFileName(f.file_name, f.module),
  source: f.source || '—',
- category: window.categorizeScanArtifactFile(f.file_name),
  kind: window.detectModuleFromFileName(f.file_name, f.module),
  severity: '—',
  target: '—',
@@ -1266,7 +1257,7 @@
  const data = await apiFetch(`/api/scans/${encodeURIComponent(scanId)}/results/urls?${qs}`);
  _urlsCache = Array.isArray(data.urls) ? data.urls : [];
  renderURLsTable(_urlsCache);
- } catch (e) { }
+ } catch (e) { urlsContent.innerHTML = `<div style="padding:24px;color:var(--accent-red)">The URLs could not be loaded: ${esc(e.message || String(e))}</div>`; }
  };
  const renderURLsTable = (urls) => {
  const countEl = root.querySelector('#recon-urls-count');
@@ -1566,9 +1557,8 @@
 
  }
 
- // ── Assets & file-filter helpers — delegated to scan-detail-assets.js ────
+ // ── The asset list is drawn by scan-detail-assets.js ────
  const renderAssetsGrid = (c, a) => window.ScanDetailAssets.renderAssetsGrid(c, a);
- const wireScanDetailFilters = (id, fs) => window.ScanDetailAssets.wireScanDetailFilters(id, fs);
 
  window.ScanDetailPage = {
  renderScanDetailView,
@@ -1576,7 +1566,6 @@
  scheduleScanDetailRefresh,
  doScanDetailRefresh,
  loadReconUnifiedTable,
- wireScanDetailFilters,
  // Manifest helpers re-exported for back-compat
  renderScanManifestCard,
  manifestArtifactLabel,

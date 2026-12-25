@@ -10,6 +10,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntllm"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // revealDenyKeys are persisted env keys that are NOT secrets (models, flags,
@@ -26,6 +27,7 @@ var revealDenyKeys = map[string]bool{
 	"HACKADVISOR_INCLUDE_NATIVE": true, "USE_R2_STORAGE": true,
 	"R2_ACCOUNT_ID": true, "R2_BUCKET_NAME": true,
 	"H1_USERNAME": true, "DOCKERHUB_USERNAME": true,
+	utils.DiscordBotEnv: true, // goes in and never comes out again
 }
 
 // revealableEnvKey is the allowlist the reveal endpoints serve: every persisted

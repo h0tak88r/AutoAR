@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { ProgramAccounts, ProgramRules, ProgramScope, ProgramSignups } = await import(
+const { ProgramAccounts, ProgramInbox, ProgramRules, ProgramScope } = await import(
   "@/app/(main)/function/tasks/_components/program-task-fields"
 );
 const { initialProgramTaskState, programTaskReducer } = await import(
@@ -32,14 +32,22 @@ test("a program has no test accounts only once the answer says so", () => {
   assert.match(show(ProgramAccounts, { type: "accountsLoaded", accounts: [] }), /No test accounts saved/);
 });
 
-test("sign-ups are offered only with a Gmail, and not ticked", () => {
-  assert.equal(show(ProgramSignups), "");
-  const offered = { type: "signupsLoaded", offered: true };
-  assert.match(
-    show(ProgramSignups, offered),
-    /aria-checked="false".*Let this hunt sign up with my Gmail \(at most 5 accounts\)/s,
-  );
-  assert.match(show(ProgramSignups, offered, { type: "signupsTicked", ticked: true }), /aria-checked="true"/);
+test("the mailbox is used only when its switch is on, and cannot be switched on without one", () => {
+  const off = /aria-checked="false"[^>]* disabled=""/;
+  assert.match(show(ProgramInbox), off);
+  assert.match(show(ProgramInbox), /Loading/);
+  const none = show(ProgramInbox, { type: "inboxLoaded", inbox: null });
+  assert.match(none, off);
+  assert.match(none, /No Gmail can be used/);
+  const inbox = { mailboxes: ["tester@example.com"], address: "" };
+  const loaded = show(ProgramInbox, { type: "inboxLoaded", inbox });
+  assert.match(loaded, /aria-checked="false"/);
+  assert.doesNotMatch(loaded, off);
+  assert.match(loaded, /tester@example\.com.*up to 5 test accounts with it/s);
+  const alias = { type: "inboxLoaded", inbox: { ...inbox, address: "hunter-7@wearehackerone.com" } };
+  const on = show(ProgramInbox, alias, { type: "signupsTicked", ticked: true });
+  assert.match(on, /up to 5 test accounts with hunter-7@wearehackerone\.com/);
+  assert.match(on, /aria-checked="true"/);
 });
 
 test("the standard limits are a text to edit; what the program says can only be read", () => {

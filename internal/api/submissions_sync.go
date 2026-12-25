@@ -207,7 +207,15 @@ func submissionsAnnounce(c db.SubmissionChange) {
 		link = fmt.Sprintf("/findings?id=%d", ids[0])
 	}
 	_ = db.CreateNotification(db.Notification{Kind: "submission", Title: name + " report: " + submissionsNews(c, ""), Body: body, Link: link})
-	utils.SendMonitorWebhook(fmt.Sprintf("[REPORT] **%s** %s — %s", name, submissionsNews(c, "**"), body))
+	card := utils.DiscordCard{Title: utils.DiscordEscapeTrunc(s.Title, 200), URL: link, Level: "info",
+		Text: submissionsNews(c, "**"), Fields: []utils.DiscordField{{Name: "Platform", Value: name}}}
+	if s.Program != "" {
+		card.Fields = append(card.Fields, utils.DiscordField{Name: "Program", Value: utils.DiscordEscapeTrunc(s.Program, 100)})
+	}
+	if c.Awarded {
+		card.Level = "ok"
+	}
+	utils.TellDiscord("reports", card)
 }
 
 func submissionsGetJSON(u string, header http.Header, out any) error {

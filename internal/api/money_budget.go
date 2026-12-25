@@ -114,7 +114,7 @@ func moneyCheckBudgetAlerts() {
 	}
 	msg := fmt.Sprintf("[BUDGET] **Monthly budget exceeded**\n**Budget:** $%.2f\n**Spent this month:** $%.2f (%.0f%%)\n**Over by:** $%.2f",
 		budget, status.SpentUSD, status.Percent, -status.Remaining)
-	if err := utils.SendPurposeWebhookErr("monitoring", msg); err != nil {
+	if err := utils.DiscordText("money", msg); err != nil {
 		log.Printf("[money] budget alert webhook failed: %v", err)
 	}
 	if err := db.CreateNotification(db.Notification{

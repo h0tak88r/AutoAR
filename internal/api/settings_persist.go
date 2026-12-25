@@ -23,8 +23,7 @@ import (
 //
 // Scan-phase timeouts are intentionally NOT here: they use "timeout_*" DB keys
 // and are resolved directly from the DB via utils.GetTimeout.
-var persistedEnvKeys = []string{
-	"MONITOR_WEBHOOK_URL",
+var persistedEnvKeys = append([]string{
 	"OPENROUTER_API_KEY", "OPENCODE_API_KEY", "GEMINI_API_KEY",
 	"OPENROUTER_MODEL", "OPENCODE_MODEL",
 	// AI provider selection + the official DeepSeek default (Settings ▸ AI
@@ -81,16 +80,7 @@ var persistedEnvKeys = []string{
 	// How many scans run at once — Settings ▸ Timeouts ▸ Parallel scans. A save
 	// resizes the running slot pool at once (applyScanSlotSetting).
 	"AUTOAR_MAX_CONCURRENT_SCANS",
-	// Purpose-routed Discord webhooks — Settings ▸ Notifications. Each falls
-	// back to MONITOR_WEBHOOK_URL when unset.
-	"WEBHOOK_SCANS", "WEBHOOK_NEW_SCOPES", "WEBHOOK_MONITORING", "WEBHOOK_FINDINGS", "WEBHOOK_CREDENTIALS",
-	// Per-channel mute flags — Settings ▸ Notifications. "1" silences that
-	// purpose entirely (no send, and no fallback to MONITOR_WEBHOOK_URL).
-	"WEBHOOK_SCANS_MUTED", "WEBHOOK_NEW_SCOPES_MUTED", "WEBHOOK_MONITORING_MUTED", "WEBHOOK_FINDINGS_MUTED", "WEBHOOK_CREDENTIALS_MUTED",
-	// Global mute-all — "1" silences every purpose at once (per-channel mutes
-	// are kept and resume when this is off).
-	"WEBHOOK_MUTE_ALL",
-}
+}, utils.DiscordEnvKeys()...) // Settings ▸ Notifications
 
 // subfinderProviderKeys are the subfinder passive-source API keys manageable from
 // Settings. They are appended to persistedEnvKeys so a UI-entered value is saved

@@ -973,6 +973,7 @@ type MCPServer struct {
 	LastConnectErr *string         `json:"last_connect_err,omitempty"`
 	Tools          []string        `json:"tools,omitempty"` // cached tool names (mcp_tools_cache)
 	Description    string          `json:"description"`     // AutoAR: what it is for, the agents read it
+	Ask            *bool           `json:"ask,omitempty"`   // AutoAR: a person approves every call; an interception rule, not a column
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {

@@ -204,7 +204,8 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Client-side analysis | JavaScript secrets and endpoints plus candidates for DOM XSS, postMessage, open redirects, prototype pollution, and unsafe storage |
 | Assets | Everything AutoAR knows about its targets on one page: programs, scope, domains, subdomains, IPs, endpoints, JavaScript files, open ports and announcements, each list with its number. A search like `tech=nginx AND status==200`, links from a program down to its endpoints, and every list can be copied or downloaded |
 | Programs and scope | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources, with payout, response speed and per-asset bounty terms, asset-type filters and policy search. The scope of all accounts is one read-only list: web, API, mobile, desktop, source code, smart contracts, hardware and other assets, in or out of scope, current or removed |
-| CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, race an official or pull-request template, or run your own (Run nuclei template), on fingerprint-targeted hosts. A blocklist drops fake-PoC publishers and exploit advertisers |
+| Scheduled scans | Any scan, or a nuclei template, at a set time: once or every day, week or month (**New scan → Schedule**). **CVE templates** runs a few CVEs each time, every CVE once, for example 5 a day once they are 30 days old. An agent sets them with the MCP tool `schedules` |
+| CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, run an official or pull-request template on all live targets, after you read it, edit it or replace it, and approve it. A click on any CVE opens it: say whether it ran and whether it is validated or a false positive, and save your own template on it. Saving starts nothing; every run of that CVE then uses it. An agent does the same over MCP, and its template waits for your approval. Every PoC is read before it counts: fakes, empty or deleted repositories and adverts are turned down, a check that only reads a version is kept and labelled so, and a CVE you remove stays removed |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
 | Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, a finding for every report you sent to a platform, and Discord delivery. Shared with team members |
 | Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
@@ -213,9 +214,9 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Test accounts | The logins on targets that people added or hunts registered, in one table under **Hunt → Test accounts**. Only an admin sees the passwords |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications (**Assets → Announcements**) |
 | Tasks | Your to-dos, and an engagement for each program you hunt: what was tested, noticed and proven, its steps, notes, hosts and linked findings. Your own agent works them over MCP with one tool |
-| Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans & Hits webhook |
+| Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans and hits channel on Discord |
 | Leaked secrets | Track the keys targets leaked, over MCP, until they are shown to work |
-| Monitoring | Watches subdomains, URLs, open ports, JavaScript files and HackerOne hunters, and sends changes to a webhook |
+| Monitoring | Watches subdomains, URLs, open ports, JavaScript files and HackerOne hunters, and sends changes to Discord |
 | Nuclei Template Watch | Alerts for newly published templates and optional automatic runs against live hosts. Templates below medium severity or not merged yet wait in a task for your review |
 | Security Lab | Reference and analysis tools for testing by hand, from checks for leaked API keys to search dorks |
 | Mobile auditors | Browser-based APK, IPA, and ADB analysis with manifest, binary, certificate, tracker, secret, and MASVS-oriented checks |
@@ -254,9 +255,9 @@ Findings combines scanner output, what hunts found, manual findings, and your re
 
 Findings are shared by the team. Members add, edit, label and delete findings, comment, write reports, sync platform reports and send findings to Discord. They do not see bounty amounts.
 
-When a scan finishes, its vulnerability hits go into Findings. The new ones of medium severity and up are posted to the **Findings** Discord webhook (`WEBHOOK_FINDINGS`, falling back to the monitor webhook) in one message per scan: severity, title, host and link, the worst first. **Send to Discord** on a finding posts that one, with its report as a file. Links need the public address of AutoAR: `AUTOAR_PUBLIC_URL`, or the one an admin last opened it at. To stop all of it, mute the channel in **Settings → Notifications**.
+When a scan finishes, its vulnerability hits go into Findings. The new ones of medium severity and up are posted to the **Findings** channel on Discord in one message per scan: severity, title, host and link, the worst first. **Send to Discord** on a finding posts that one, with its report as a file. Links need the public address of AutoAR: `AUTOAR_PUBLIC_URL`, or the one an admin last opened it at. To stop all of it, mute the channel in **Settings → Notifications**.
 
-Scope Autopilot can plan and launch capped scans when program assets change (**Assets → Programs → Actions**). HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` leaves HackerOne to the two-hourly catalog sync), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. The same sweep stores what each program has in and out of scope, which hunts and the scope check go by; the catalog sync does that for the other platforms, each in a process of its own with its own time limit. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. With `CVE_SCAN_APPROVAL` on (the default) a race sends nothing until an admin has approved its template on the CVE Radar page; agents cannot approve. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the monitoring channel in one message. The **Ran before** column says whether anything ran against each CVE. Admins can click it to mark a CVE **Ran** (you tested it yourself, and it leaves the auto-race worklist), **Not run**, or **Auto** to go back to what the runs say. The mark also drives the filter and the counts, and agents can set it with MCP `cves action=mark`. New nuclei templates are announced and run by the [Nuclei Template Watch](#nuclei-template-watch-pdcp).
+Scope Autopilot can plan and launch capped scans when program assets change (**Assets → Programs → Actions**). HackerOne scope updates are read by a continuous sweep that stays under H1's published 50 requests/minute limit on structured scopes (`H1_SCOPE_RPM`, default 40, capped at 45; `H1_SCOPE_WATCH=off` leaves HackerOne to the two-hourly catalog sync), so an update reaches Discord within one sweep, about 25 minutes for ~950 programs. The same sweep stores what each program has in and out of scope, which hunts and the scope check go by; the catalog sync does that for the other platforms, each in a process of its own with its own time limit. CVE Radar alerts carry the public PoC link and the AI's read of it; you review the PoC, then Race an official template or use **Run nuclei template** (also a scan type) with your own. With `CVE_SCAN_APPROVAL` on (the default) a race sends nothing until an admin has approved its template on the CVE Radar page; agents cannot approve. Admins can re-run the AI review over the CVEs alerted in the last 14 days from the CVE Radar page (**AI re-review alerted CVEs → Discord**, `POST /api/cve-radar/rereview`); the web-surface ones with a real PoC are posted to the CVE Radar channel in one message. The **Ran before** column says whether anything ran against each CVE. Admins can click it to mark a CVE **Ran** (you tested it yourself, and it leaves the auto-race worklist), **Not run**, or **Auto** to go back to what the runs say. The mark also drives the filter and the counts, and agents can set it with MCP `cves action=mark`. New nuclei templates are announced and run by the [Nuclei Template Watch](#nuclei-template-watch-pdcp).
 
 ### Assets
 
@@ -360,6 +361,10 @@ Every **New program** alert the program watch posts to Discord also adds an enga
 
 Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers and dividends are excluded from the three-source cash-flow totals.
 
+AutoAR syncs Binance, Bybit, HackerOne and YesWeHack by itself once a day and EGX prices every three hours, so the page has no button for them. Each account shows when it was last synced, or why it does not sync. Two things need you: **Update Thndr** for your shares, and **Import statement** for nsave and QNB. An agent reads the same states with `money action=overview`.
+
+When Binance or Bybit fails twice in a row, an hour apart, the Money channel on Discord gets a warning with the reason, and a second message when it works again.
+
 For networks where Binance or Bybit rejects the AutoAR host, `scripts/money_relay.py` can run on another trusted machine. It fetches exchange balances, deposit and withdrawal history (transfers between Bybit users included) and finished Bybit P2P orders locally, then uploads normalized records through the authenticated `money import_relay` MCP action. Supply the SSH target and dashboard URL at runtime; the relay does not create a local credential or financial-data file. P2P orders need the key's P2P read permission; without it the relay warns and imports the rest.
 
 ```bash
@@ -412,7 +417,7 @@ The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bea
 
 Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` and `binary_recon` look into apps and binaries without running them, `graph` is a map of a target's assets that agents draw, and `knowledge_pack` has a test checklist per bug class.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans, hunts, programs, CVEs, corpus incl. the search over all assets, monitor targets, tasks and engagements, notifications, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, run again, edit) every shared scan.
+An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans and their schedules, hunts, programs, CVEs, corpus incl. the search over all assets, monitor targets, tasks and engagements, notifications, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, run again, edit) every shared scan.
 
 An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory.
 
@@ -610,8 +615,8 @@ uses once and does not keep. There is no `autoar scope` command.
 ### Monitoring
 
 The **Monitor** page watches subdomains, URLs, open ports, JavaScript files and HackerOne hunters (their
-reputation and resolved reports). Changes go to the Monitoring channel of the
-[notifications](#notification-webhooks-optional); those of subdomains, URLs and ports also stay on the page
+reputation and resolved reports). Changes go to the Monitors channel of the
+[notifications](#discord-notifications-optional); those of subdomains, URLs and ports also stay on the page
 as a history. Add and remove targets there, over the REST API or with MCP `monitor_targets`; there is no
 `autoar monitor` command. The monitors run inside `autoar api` and go on after a restart.
 
@@ -751,7 +756,7 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 
 **Several keys per provider.** Add as many keys as you like to a provider in **Settings → AI Providers** with its **+** (in an env seed: `COMMANDCODE_API_KEY=key1,key2`). AutoAR stays with one key until the provider refuses it (HTTP 401, 402, 403 or 429, or a message that the credit is used up), then sends the same call with the next key at once. The key that failed rests: 30 minutes without credit or after HTTP 401, 5 minutes after 403, one minute after a rate limit. Hunts do the same. The page shows which key is in use and why another rests, and **Test** tries every key.
 
-**Free models.** Choose **Free models** as the active provider (`AI_PROVIDER=free`), or list `free` as a fallback, and AutoAR works through the free models of OpenCode Go, Command Code, OpenRouter and OpenCode Zen, whichever you have a key for. The providers' own model lists say which there are, read again every hour, so a new one is used and a retired one is dropped without an update. When a model is at its limit, retired or not answering, the same call goes to the next one at once. The one that failed rests: a minute, twice as long after each further failure up to an hour, and six hours when it was retired. **Settings → AI Providers → Free models** shows which one is in use and why others rest, and **Test** tries them all again. Models too small to write a report are left out.
+**Free models.** Choose **Free models** as the active provider (`AI_PROVIDER=free`), or list `free` as a fallback, and AutoAR works through the free models of OpenCode Go, Command Code, OpenRouter and OpenCode Zen, whichever you have a key for. The providers' own model lists say which there are and what they cost, read again every hour, so a new one is used, and one that is retired or starts to cost is dropped, without an update. Command Code's list has no prices: there the `:free` in the name counts. When a model is at its limit, retired, not answering, refusing the task or sending something other than what was asked for, the same call goes to the next one at once. The one that failed rests: a minute, twice as long after each further failure up to an hour, and six hours when it was retired or charged for a call. After that it is asked after the others for six hours. **Settings → AI Providers → Free models** shows which one is in use and why others rest, and **Test** tries them all again. Models too small to write a report are left out.
 
 Most free models are free because their makers train on what they get, the "Contributor" ones among them, and AutoAR sends reports with raw requests, tokens and program names. They are therefore off until you switch on **Also use models that train on what you send** (`AI_FREE_TRAINING=1`). Without it AutoAR uses only models whose provider says that it does not train on them, and tells OpenRouter to leave out hosts that collect data. With it, those still come first.
 
@@ -909,27 +914,46 @@ DB_HOST=postgresql://autoar:autoar@postgres:5432/bughunt?sslmode=disable
 # AUTOAR_PUBLIC_URL=https://autoar.example.com
 ```
 
-### Notification Webhooks (Optional)
+### Discord Notifications (Optional)
 
-AutoAR posts its alerts to webhooks; Discord webhook URLs work as they are. Each purpose can have a channel
-of its own, and one without falls back to `MONITOR_WEBHOOK_URL`. Leave all of them unset for no notifications.
+AutoAR posts its news to Discord as cards: a title that leads to the page in AutoAR, the facts side by side, and a
+colour for the severity. Each kind of message can have a channel of its own:
+
+| Kind | What it gets | Without a place of its own |
+| --- | --- | --- |
+| **Findings** | New findings from medium up, reminders, what you send yourself | Default |
+| **Scans and hits** | Start and end of scans, nuclei hits, Blind XSS, API audits | Default |
+| **CVE Radar** | CVEs with a PoC, new nuclei templates, templates that wait for your approval | Monitors |
+| **Monitors** | Changes of subdomains, URLs, JavaScript, ports and hunters | Default |
+| **Programs and scope** | New programs, scope changes, announcements | Default |
+| **Reports** | News of your reports, digests | Monitors |
+| **Hunts and agent** | Hunts, callbacks, the AI agent | Monitors |
+| **Test credentials** | Credentials claimed or revoked, sessions that ended | Default |
+| **Money** | Budget, statements that are due, Binance or Bybit that stopped syncing | Monitors |
+| **System** | Health, proxies, scans that go on after a restart | Monitors |
+
+**With a bot (recommended).** Create an application in the
+[Discord developer portal](https://discord.com/developers/applications), copy its token (**Bot → Reset Token**), and
+paste it in **Settings → Notifications → Discord bot**. **Add to a server** opens the invite with the four permissions it needs
+(View Channel, Send Messages, Embed Links, Attach Files); then choose a channel for each kind from the list. The bot
+only sends: it reads no messages and needs no privileged intent. The token is never shown again.
+
+**With webhooks.** Each kind takes a webhook URL instead (**Edit**), a public `https` one. A channel of the bot goes first.
+
+When Discord refuses a channel for good (deleted, or the bot may not write there), the message goes to the next place
+in the table instead of getting lost. **Test** sends a card to one place and says what is wrong with it. The switches mute one kind or all.
+
+The same settings as environment variables; what is saved in Settings wins:
 
 ```env
+DISCORD_BOT_TOKEN=
+# Channel IDs: DEFAULT and FINDINGS, SCANS, CVES, MONITORING, NEW_SCOPES, REPORTS, HUNTS, CREDENTIALS, MONEY, SYSTEM
+DISCORD_CHANNEL_DEFAULT=
+DISCORD_CHANNEL_FINDINGS=
+# Webhooks: the default one, and WEBHOOK_<KIND> with the same names
 MONITOR_WEBHOOK_URL=https://discord.com/api/webhooks/...
-# Scans and hits, Blind XSS fires
 WEBHOOK_SCANS=
-# New programs and scopes
-WEBHOOK_NEW_SCOPES=
-# Monitors and the template watch
-WEBHOOK_MONITORING=
-# New findings
-WEBHOOK_FINDINGS=
-# Test credentials of programs
-WEBHOOK_CREDENTIALS=
 ```
-
-> Or set them in **Settings → Notifications**, where each channel can also be tested and muted. An address
-> saved there must be a public `https` one.
 
 ### Database Backups on Cloudflare R2 (Recommended)
 
@@ -1033,9 +1057,14 @@ AUTOAR_PIPELINE_TIMEOUT=24h
 (domain and subdomain workflows, global nuclei and php2shell sweeps) continue where they
 stopped. Every other scan that was running or waiting for a slot starts again from the
 beginning, with the same scan id, settings and owner; queued ones go back in the queue.
-AutoAR saves how each scan was launched so it can do this. A scan stays failed only when
-someone had paused or was stopping it, or when its settings weren't saved. The
-Discord monitor channel lists what was resumed, restarted, or left failed.
+AutoAR saves how each scan was launched so it can do this. A paused scan stays paused. A scan
+stays failed only when someone was stopping it, or when its settings weren't saved. The
+System channel on Discord lists what was resumed, restarted, or left failed.
+
+**Pause.** A nuclei sweep over all hosts has a **Pause** button on the Scans page. It finishes the
+batch it is running (up to 25,000 hosts), then gives its slot back to the queue. **Resume** goes on
+from there, also days or a deploy later. Other scans have no point to go on from, so they only
+have **Stop**. Agents do the same with `scan_control`.
 
 **Parallel scans.** Settings ▸ Scans & Timeouts ▸ **Parallel scans** sets how many scans run at
 once (1–50, default 8); the rest wait in the queue and start in order as slots free up. A
@@ -1063,14 +1092,13 @@ The **Settings** page is the primary way to configure a running instance. Its ta
 | **Platforms** | Bug-bounty accounts, several per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack, BI.ZONE, bugbounty.sa, Cantina), each with **Test**, **Edit** and a switch. |
 | **Keys** | The keys of ProjectDiscovery, Shodan, HackAdvisor and Docker Hub, the subfinder sources, and Binance and Bybit for Money. |
 | **AI Providers** | The active provider and the fallback order, keys, model and quota of each provider, and the models of the hunt engine. |
-| **Notifications** | One webhook each for new scopes, scans and hits, monitoring, findings and test credentials, with mute and test, and the monitor webhook as their fallback. |
+| **Notifications** | The Discord bot, and a channel or webhook for each kind of message, with mute and test. |
 | **Scans & Timeouts** | Parallel scans, the time limit of a whole scan, timeouts per phase, and nuclei threads (10–250, default 150). Your hunter ID and the proxies. |
 | **Report Templates** | Markdown templates for your reports. The only part that members see. |
 | **Users** | Dashboard accounts, passwords and the activity log. |
 | **System** | How the server is doing, and the [backups](#database-backups-on-cloudflare-r2-recommended): Cloudflare R2 account, bucket, schedule, list and restore. |
 | **MCP Server** | The admin's MCP token and the member tokens. |
-| **Hunt Connectors** | MCP servers for the hunts. |
-| **Integrations** | The Gmail accounts whose addresses hunts sign up with, and Browser Link, the extension that keeps a hunt signed in as you. |
+| **Integrations** | The Gmail accounts and researcher addresses hunts sign up with. |
 
 **Edit** opens the fields of a row; switches and lists are saved at once. Secrets are masked and show only
 whether they are set; a blank field keeps the stored value. An admin's copy button gets a stored secret

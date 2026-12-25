@@ -203,7 +203,8 @@ type DB interface {
 	ListActiveScans() ([]*ScanRecord, error)
 	ListRecentScans(limit int) ([]*ScanRecord, error)
 	ListScanArtifacts(scanID string) ([]*ScanArtifact, error)
-	// FailStaleActiveScans marks running/starting/paused/cancelling scans as failed (e.g. after API restart).
+	// FailStaleActiveScans marks queued/running/starting/cancelling scans as failed (e.g. after API restart);
+	// a paused scan has no worker to lose and stays paused.
 	FailStaleActiveScans() (int64, error)
 	DeleteScan(scanID string) error
 	// AppendScanPhase atomically appends a phase name to completed_phases or failed_phases.
@@ -379,6 +380,11 @@ type ScanRecord struct {
 	// Private is not a scans column: the API layer fills it from the
 	// private_scans table (admin-only scans; see scan_private.go).
 	Private bool `json:"private,omitempty"`
+	// CanPause (Pause works for this running scan) and PauseRequested (it
+	// pauses after the batch it is running) are no columns either: the API
+	// layer fills them from the running worker (scan_pause.go).
+	CanPause       bool `json:"can_pause,omitempty"`
+	PauseRequested bool `json:"pause_requested,omitempty"`
 }
 
 // ScanArtifact is a result file of a scan; scan_files.go holds its content.

@@ -153,3 +153,18 @@ func TestMCPSubmissionsRedaction(t *testing.T) {
 		t.Errorf("admin submissions errored: %v", res)
 	}
 }
+
+// Whoever has the address of a webhook can post there, so the tool shows its start only.
+func TestSettingsToolHidesWebhookAddresses(t *testing.T) {
+	for key, want := range map[string]string{
+		"MONITOR_WEBHOOK_URL": "http…(32 chars)", "WEBHOOK_SCANS": "http…(32 chars)", "DISCORD_BOT_TOKEN": "http…(32 chars)", "HUNT_CONN_SCAN": "http…(32 chars)",
+		"WEBHOOK_MUTE_ALL": "https://hooks.example.com/abcdef", "THEME": "https://hooks.example.com/abcdef",
+	} {
+		if got := mcpMask(key, "https://hooks.example.com/abcdef"); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	if got := mcpMask("WEBHOOK_SCANS", ""); got != "" {
+		t.Errorf("an empty setting reads %q", got)
+	}
+}

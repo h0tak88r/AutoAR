@@ -26,6 +26,8 @@ const answers = {
   '/api/audit': { events: [{ timestamp: '2026-01-01T00:00:00Z', actor: 'ann', action: 'auth.login' }] },
   '/api/settings/gmail': { engine: true, allowed: true, client_set: true, client_id: 'app-1', accounts: [{ address: 'tester@example.com', ended: false, ends_at: 0 }], error: '' },
   '/api/health/detailed': { status: 'healthy', db_connected: true },
+  '/api/settings/discord': { bot_set: true, mute_all: false, default: { channel: '', webhook_set: true }, categories: [{ id: 'findings', name: 'Findings', about: 'New ones.', channel: '11', webhook_set: true, muted: false, via: 'channel', of: 'findings' }] },
+  '/api/settings/discord/channels': { name: 'Scout', invite: 'https://discord.com/oauth2/authorize?client_id=1', servers: 1, channels: [{ id: '11', name: 'bugs', server: 'Hunting' }] },
 };
 const config = { chaos_key_set: true, pd_keys_count: 2, shodan_keys_set: true, shodan_keys_count: 1, ha_token_set: true, dockerhub_token_set: true, r2_access_key_set: true, r2_secret_key_set: true,
   binance_key_set: true, binance_secret_set: true, bybit_key_set: true, bybit_secret_set: true, subfinder_key_counts: { VIRUSTOTAL_API_KEY: 2, FOFA_KEY: 1 }, max_concurrent_scans: 12 };
@@ -55,11 +57,10 @@ async function open(me = admin) {
   const sent = [];
   const fetch = async (route, opts) => { if (opts.body) sent.push(JSON.parse(opts.body)); return { ok: true, json: async () => answers[route] ?? { ok: true } }; };
   const ctx = { window, document, console, fetch, setTimeout, clearTimeout, URLSearchParams };
-  for (const name of ['html-escape.js', 'hunt-connectors.js', 'settings.js', 'backup-ui.js']) {
+  for (const name of ['html-escape.js', 'settings.js', 'backup-ui.js', 'discord-settings.js']) {
     vm.runInNewContext(read(name), ctx);
     if (window.HtmlEscapePage) window.esc = window.HtmlEscapePage.esc;
   }
-  window.HuntConnectorsPage.load = () => {}; // has tests of its own
   window.state = { view: 'settings', config, _me: me, _h1Sessions: {} };
   const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
   window.SettingsPage.renderSettings();
@@ -73,24 +74,23 @@ const FIELDS = {
   keys: ['pd-keys-input', 'shodan-keys-input', 'ha-token-input', 'ha-include-native-input', 'dockerhub-username-input', 'dockerhub-token-input', 'binance-key-input', 'binance-secret-input', 'bybit-key-input', 'bybit-secret-input',
     ...['VIRUSTOTAL_API_KEY', 'SECURITYTRAILS_API_KEY', 'GITHUB_TOKEN', 'BEVIGIL_API_KEY', 'CERTSPOTTER_API_KEY', 'FULLHUNT_API_KEY', 'INTELX_API_KEY', 'INTELX_HOST', 'URLSCAN_API_KEY', 'WHOISXMLAPI_API_KEY', 'THREATBOOK_API_KEY',
       'FOFA_EMAIL', 'FOFA_KEY', 'ZOOMEYEAPI_API_KEY', 'QUAKE_API_KEY'].map((env) => `sf-${env}`)],
-  notifications: ['webhook-new-scopes-input', 'webhook-scans-input', 'webhook-monitoring-input', 'webhook-findings-input', 'webhook-credentials-input', 'monitor-webhook-input'],
+  notifications: ['discord-settings'],
   timeouts: ['parallel-scans-input', 'nuclei-threads-input', 'timeout-scan-ceiling-input', 'timeout-pipeline-input', 'timeout-zerodays-input', 'timeout-nuclei-input', 'timeout-backup-input', 'timeout-misconfig-input',
     'timeout-katana-input', 'timeout-xss-input', 'bb-hunter-id-input'],
   templates: ['report-templates-search', 'report-templates-import-file'],
   users: ['chpw-old', 'chpw-new'],
   status: ['r2-enabled-input', 'r2-account-id-input', 'r2-access-key-input', 'r2-secret-key-input'],
   mcp: ['mcp-token-out', 'mcp-member-label', 'mcp-member-token-out'],
-  connectors: ['hc-list', 'hc-form'],
-  integrations: ['gmail-card', 'edit-browser-link'],
+  integrations: ['gmail-card'],
 };
 const LATER = ['acct-h1-label', 'acct-h1-username', 'acct-h1-email', 'acct-h1-password', 'acct-h1-token', 'acct-h1-totp_secret', 'acct-bc-token', 'acct-it-token', 'acct-ywh-totp_secret', 'acct-bizone-token', 'acct-cantina-token', 'acct-sa-email',
   'acct-edit-7-username', 'acct-edit-7-token', 'acct-share-8', 'ai-provider-select', 'ai-fallback-input', 'ai-key-deepseek', 'ai-model-deepseek', 'ai-key-claudecode', 'ai-hunt_planner_model', 'ai-hunt_brainstorm_model',
   'ai-hunt_worker_model', 'ai-hunt_planner_max_calls', 'ai-hunt-opencode-go', 'ai-hunt-commandcode', 'newuser-name', 'newuser-pass', 'newuser-role', 'backup-run-btn', 'backup-enabled-input', 'backup-interval-input', 'backup-keep-input',
-  'backup-bucket-input', 'backup-autorestore-input', 'backup-save-btn', 'gmail-redirect', 'gmail-client-id', 'gmail-client-secret'];
+  'backup-bucket-input', 'backup-autorestore-input', 'backup-save-btn', 'gmail-redirect', 'gmail-client-id', 'gmail-client-secret',
+  'discord-bot-token', 'discord-findings-webhook', 'discord-default-webhook'];
 const CALLS = ['addAccount', 'saveEditAccount', 'toggleAccount', 'checkAccount', 'checkAllAccounts', 'deleteAccount', 'copyAccountField', 'copyAccountTOTP', 'setAccountMoneyShare', 'copyEnvSecret', 'savePDKeys', 'testPDKeys', 'clearPDKeys',
-  'saveShodanKeys', 'clearShodanKeys', 'saveHackAdvisorCreds', 'saveDockerHub', 'addSubfinderKey', 'setSubfinderKey', 'clearSubfinderKey', 'checkSubfinderEnvs', 'saveBinanceKeys', 'saveBybitKeys', 'saveWebhookField', 'saveWebhookMute',
-  'sendWebhookTest', 'saveWebhookSettings', 'saveTimeoutSettings', 'saveBBHunterID', 'showProxyForm', 'testProxyItem', 'editProxyItem', 'deleteProxyItem', 'changeMyPassword', 'refreshHealth', 'saveR2Settings', 'rotateMCP', 'copyMCPToken',
-  'createMCPMember', 'copyMCPMemberToken', 'connectGmail', 'disconnectGmail', 'copyGmailRedirect', 'downloadBrowserLink'];
+  'saveShodanKeys', 'clearShodanKeys', 'saveHackAdvisorCreds', 'saveDockerHub', 'addSubfinderKey', 'setSubfinderKey', 'clearSubfinderKey', 'checkSubfinderEnvs', 'saveBinanceKeys', 'saveBybitKeys', 'saveTimeoutSettings', 'saveBBHunterID', 'showProxyForm', 'testProxyItem', 'editProxyItem', 'deleteProxyItem', 'changeMyPassword', 'refreshHealth', 'saveR2Settings', 'rotateMCP', 'copyMCPToken',
+  'createMCPMember', 'copyMCPMemberToken', 'connectGmail', 'disconnectGmail', 'copyGmailRedirect'];
 
 test('every setting is on the page, in its section', async () => {
   const x = await open();
@@ -103,7 +103,7 @@ test('every setting is on the page, in its section', async () => {
     assert.equal(typeof x.page[name], 'function', name);
   }
   for (const what of ['data-user-action="role"', 'data-user-action="reset"', 'data-user-action="toggle"', 'data-user-action="delete"', 'data-user-action="add"', 'data-mcp-revoke="m1"', 'data-restore-key="b/1"', 'data-h1s-save="7"', 'data-ai-test="deepseek"',
-    'data-ai-remove-key="deepseek"', 'data-ai-save-fallback']) assert.ok(html.includes(what), what);
+    'data-ai-remove-key="deepseek"', 'data-ai-save-fallback', 'data-discord="test"', 'data-discord-channel="findings"', 'data-discord-switch="all"']) assert.ok(html.includes(what), what);
 });
 
 test('no id is used twice, every label has its field, and every div is closed', async () => {

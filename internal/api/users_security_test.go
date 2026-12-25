@@ -516,19 +516,18 @@ func TestWebhookURLValidation(t *testing.T) {
 	}
 
 	setupUsersTestDB(t)
-	t.Setenv("OPENROUTER_API_KEY", "unchanged")
+	t.Setenv("WEBHOOK_FINDINGS_MUTED", "unchanged")
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	r.POST("/api/settings", apiUpdateSettingsHandler)
-	w := req(t, r, http.MethodPost, "/api/settings", "", map[string]string{
-		"webhook_findings": "https://192.168.1.10/hook",
-		"openrouter_key":   "should-not-be-saved",
+	r.POST("/api/settings/discord", apiSaveDiscordSettings)
+	w := req(t, r, http.MethodPost, "/api/settings/discord", "", map[string]any{
+		"category": "findings", "webhook": "https://192.168.1.10/hook", "muted": true,
 	})
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("internal webhook = %d, want 400", w.Code)
 	}
-	if got := os.Getenv("OPENROUTER_API_KEY"); got != "unchanged" {
-		t.Errorf("a rejected request still saved another setting: OPENROUTER_API_KEY=%q", got)
+	if got := os.Getenv("WEBHOOK_FINDINGS_MUTED"); got != "unchanged" {
+		t.Errorf("a rejected request still saved another setting: WEBHOOK_FINDINGS_MUTED=%q", got)
 	}
 }
 

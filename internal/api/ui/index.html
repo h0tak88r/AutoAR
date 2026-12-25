@@ -93,7 +93,7 @@
  <div class="nav-subitems" role="menu" aria-label="Engagements">
  <div class="nav-subitem" data-hunt-path="/function/tasks/" data-label="Hunts" role="menuitem">Hunts</div>
  <div class="nav-subitem" data-hunt-path="/function/findings/" data-label="Hunt findings" role="menuitem">Hunt findings</div>
- <div class="nav-subitem" data-hunt-path="/function/assets/" data-label="Assets" role="menuitem">Assets</div>
+ <div class="nav-subitem" data-hunt-path="/function/assets/" data-label="Hunt assets" role="menuitem">Hunt assets</div>
  <div class="nav-subitem" data-hunt-path="/function/sync/" data-label="Asset Sync" role="menuitem">Asset Sync</div>
  <div class="nav-subitem" data-hunt-path="/function/workspace/" data-label="Workspace" role="menuitem">Workspace</div>
  <div class="nav-subitem" id="nav-test-accounts" data-label="Test accounts" role="menuitem">Test accounts</div>
@@ -167,22 +167,13 @@
  </div>
  </nav>
 
- <div class="sidebar-metrics" id="sidebar-metrics">
- <div class="metrics-label"> Performance</div>
- <div class="metric-item">
- <div class="metric-info"><span>CPU</span><span id="metric-cpu">0%</span></div>
- <div class="metric-bar"><div class="metric-fill" id="metric-cpu-fill" style="width: 0%"></div></div>
- </div>
- <div class="metric-item">
- <div class="metric-info"><span>RAM</span><span id="metric-ram">0%</span></div>
- <div class="metric-bar"><div class="metric-fill" id="metric-ram-fill" style="width: 0%"></div></div>
- </div>
- </div>
-
  <div class="sidebar-footer">
  <div class="status-dot" id="status-dot"></div>
+ <div class="sidebar-status">
  <div class="status-text" id="status-text">Connecting…</div>
- <button type="button" class="btn btn-ghost sign-out-btn" id="sign-out-btn" style="display:none;width:100%;margin-top:10px;font-size:12px">Sign out</button>
+ <div class="sidebar-load" id="sidebar-load" title="The server's CPU and memory in use"></div>
+ </div>
+ <button type="button" class="btn btn-ghost sign-out-btn" id="sign-out-btn" style="display:none">Sign out</button>
  </div>
  <a class="source-link" href="https://github.com/h0tak88r/AutoAR" target="_blank" rel="noopener noreferrer" title="Source code (AGPL-3.0)"><span class="source-link-long"><span id="source-version"></span>Source code (AGPL-3.0)</span><span class="source-link-short">AGPL</span></a>
  </aside>
@@ -315,7 +306,9 @@
  </div>
  </div>
 
- <div id="scans-container">
+ <div id="scan-schedules"></div>
+
+      <div id="scans-container">
  <div class="empty-state"><div class="empty-icon"></div><div class="empty-title">Loading…</div></div>
  </div>
 
@@ -408,7 +401,7 @@
  <div class="view-header">
  <div class="view-head-main">
  <h1 class="view-title">CVE Radar</h1>
- <div class="view-subtitle">Every CVE the radar tracks, with its public PoC and the AI's read of it. Review the PoC, then Race an official template or run your own.</div>
+ <div class="view-subtitle">Every CVE the radar tracks, with its public PoC and the AI's read of it. Click one to say what you found and to add or change its template.</div>
  </div>
  <div class="view-head-actions">
  <button type="button" class="btn btn-primary btn-sm" id="cveradar-run-template" onclick="openLaunchWizard('nuclei')">Run nuclei template</button>
@@ -425,6 +418,7 @@
  <select id="cveradar-poc" style="min-width:110px">
  <option value="">PoC: any</option>
  <option value="1"> PoC published</option>
+ <option value="version-only">Version only</option>
  <option value="0">No PoC yet</option>
  </select>
  <select id="cveradar-run" style="min-width:150px" aria-label="Run history">
@@ -443,27 +437,29 @@
  <option value="Physical"> Physical</option>
  </select>
  <input class="search-input" id="cveradar-minscore" placeholder="min CVSS" style="width:90px" />
- <select id="cveradar-flag" style="min-width:150px" aria-label="False-positive flags">
- <option value="">Flagged: hidden</option>
- <option value="only">Flagged only</option>
- <option value="any">Flagged: show too</option>
+ <select id="cveradar-verdict" style="min-width:130px" aria-label="Verdict">
+ <option value="">Tracked</option>
+ <option value="validated">Validated</option>
+ <option value="false_positive">False positive</option>
+ <option value="removed">Removed</option>
  </select>
  <button class="btn btn-primary" id="cveradar-apply">Apply</button>
  </div>
 
  <div style="margin-bottom:10px;font-size:12px;color:var(--text-muted);">
- <b id="cveradar-count">0</b> CVE(s) tracked · auto-refreshes every 60s<span id="cveradar-flagged-note"></span>
+ <b id="cveradar-count">0</b> CVE(s) tracked · auto-refreshes every 60s<span id="cveradar-removed-note"></span>
  </div>
+ <div class="cvr-picked" id="cveradar-picked" hidden></div>
 
  <div class="table-wrap">
  <table class="table cvr-table">
  <thead>
  <tr>
- <th>CVE</th><th>Severity</th><th>Vector</th><th>PoC</th><th>Template</th><th>PoC-day</th><th>Ran before</th><th>Seen</th><th>Description</th><th class="cvr-act"><span class="cvr-sr">Actions</span></th>
+ <th class="cvr-tick"><input type="checkbox" id="cveradar-pick-all" aria-label="Select every CVE on this page"></th><th>CVE</th><th>Severity</th><th>Vector</th><th>PoC</th><th>Template</th><th>PoC-day</th><th>Ran before</th><th>Seen</th><th>Description</th><th class="cvr-act"><span class="cvr-sr">Actions</span></th>
  </tr>
  </thead>
  <tbody id="cveradar-rows">
- <tr><td colspan="10" style="color:var(--text-muted)">Loading…</td></tr>
+ <tr><td colspan="11" style="color:var(--text-muted)">Loading…</td></tr>
  </tbody>
  </table>
  </div>
@@ -1043,13 +1039,13 @@
 <script defer src="/ui/pages/mobile.js"></script>
 <script defer src="/ui/pages/report-templates.js"></script>
 <script defer src="/ui/pages/monitor.js"></script>
-<script defer src="/ui/pages/hunt-connectors.js"></script>
 <script defer src="/ui/pages/settings.js"></script>
 <script defer src="/ui/pages/money.js"></script>
 <script defer src="/ui/pages/tasks.js"></script>
 <script defer src="/ui/pages/hunt-accounts.js"></script>
 <script defer src="/ui/pages/blind-xss.js"></script>
 <script defer src="/ui/pages/backup-ui.js"></script>
+<script defer src="/ui/pages/discord-settings.js"></script>
 <script defer src="/ui/pages/scan-detail-manifest.js"></script>
 <script defer src="/ui/pages/scan-detail-assets.js"></script>
 <script defer src="/ui/pages/scan-detail.js"></script>
@@ -1061,6 +1057,7 @@
 <script defer src="/ui/pages/overview.js"></script>
 <script defer src="/ui/pages/ai-usage.js"></script>
 <script defer src="/ui/pages/scan-meta.js"></script>
+<script defer src="/ui/pages/scan-schedules.js"></script>
 <script defer src="/ui/pages/scans-page.js"></script>
 <script defer src="/ui/pages/scan-common.js"></script>
 <script defer src="/ui/pages/scan-actions.js"></script>
@@ -1075,7 +1072,6 @@
 <script defer src="/ui/pages/format-utils.js"></script>
 <script defer src="/ui/pages/navigation-ui.js"></script>
 <script defer src="/ui/pages/scan-results-core.js"></script>
-<script defer src="/ui/pages/scan-detail-asm.js"></script>
 <script defer src="/ui/pages/router-core.js"></script>
 <script defer src="/ui/pages/router-navigation.js"></script>
 <script defer src="/ui/pages/module-registry.js"></script>

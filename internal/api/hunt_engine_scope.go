@@ -117,7 +117,7 @@ var errHuntNoProgram = errors.New("program not found")
 // loadHuntProgram reads a program's scope and policy. It fails rather than
 // return a scope whose exclusions could not be read.
 func loadHuntProgram(platform, handle string) (*huntProgram, error) {
-	if strings.TrimSpace(platform) == "" || !validProgramHandle(handle) {
+	if !validProgramRef(strings.ToLower(strings.TrimSpace(platform)), handle) {
 		return nil, errHuntNoProgram
 	}
 	id := huntProgramIDOf(platform, handle)
@@ -379,7 +379,7 @@ func searchHuntPrograms(q string, limit int) []map[string]any {
 	for _, p := range huntProgramList() {
 		name, handle := strings.ToLower(p.Name), strings.ToLower(p.Handle)
 		switch {
-		case !validProgramHandle(p.Handle):
+		case !validProgramRef(p.Platform, p.Handle):
 		case q == "":
 			hits = append(hits, hit{p, 1})
 		case handle == q || name == q:

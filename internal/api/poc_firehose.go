@@ -129,6 +129,9 @@ func firehoseEvaluate(items []cveRadarGHRepo, cands map[string]pocFirehoseCand, 
 		}
 		delete(cands, key)
 		for _, id := range cves {
+			if pocLinkRejected(id, link) {
+				continue // checked before: a later repo may still confirm it
+			}
 			if hits[id] == "" || (trusted && !trustedHit[id]) {
 				hits[id] = link
 				trustedHit[id] = trusted
@@ -208,7 +211,7 @@ func cveRadarGitHubFirehose() map[string]string {
 			continue
 		}
 		for _, id := range c.CVEs {
-			if hits[id] == "" {
+			if hits[id] == "" && !pocLinkRejected(id, c.URL) {
 				hits[id] = c.URL
 			}
 		}
@@ -352,6 +355,24 @@ func cveRadarLatePoCs(edb map[string]string, processed map[string]bool, kwRE *re
 		_ = db.SetSetting(pocLateCheckedKey, string(b))
 	}
 	return out
+}
+
+// cveRadarLateAgain lets another PoC confirm late CVEs whose PoC was turned
+// down (a confirmed one is not looked at again for pocLateCheckedTTL).
+func cveRadarLateAgain(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	checked := map[string]int64{}
+	if v, _ := db.GetSetting(pocLateCheckedKey); v != "" {
+		_ = json.Unmarshal([]byte(v), &checked)
+	}
+	for _, id := range ids {
+		delete(checked, id)
+	}
+	if b, err := json.Marshal(checked); err == nil {
+		_ = db.SetSetting(pocLateCheckedKey, string(b))
+	}
 }
 
 // cveRadarLookupCVE fetches one CVE's record: the tracked row first, then NVD

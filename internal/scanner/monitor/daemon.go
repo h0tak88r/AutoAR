@@ -172,7 +172,7 @@ func checkTargetHash(t db.MonitorTarget, body []byte) {
 		t.URL, oldShort, newShort, time.Now().Format(time.RFC3339),
 	)
 	logger.GetLogger().Infof("[URL-MONITOR] Alert: %s", msg)
-	utils.SendMonitorWebhook(msg)
+	utils.SendDiscordText("monitoring", msg)
 }
 
 // advanceBaseline persists the monitor's new baseline (last_hash / last_match) and
@@ -298,7 +298,7 @@ func checkTargetRegex(t db.MonitorTarget, body []byte) {
 		t.URL, oldDisp, newDisp, time.Now().Format(time.RFC3339),
 	)
 	logger.GetLogger().Infof("[URL-MONITOR] Alert: %s", msg)
-	utils.SendMonitorWebhook(msg)
+	utils.SendDiscordText("monitoring", msg)
 }
 
 // maxRegexMatch returns the "largest" of a non-empty slice of regex matches,

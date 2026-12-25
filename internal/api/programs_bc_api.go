@@ -8,10 +8,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/utils"
@@ -21,6 +24,7 @@ import (
 var (
 	bcListEngagements = bugcrowd.ListEngagements
 	bcEngagementScope = bugcrowd.EngagementScope
+	bcEngagementBrief = bugcrowd.EngagementBrief
 )
 
 // bcEngagementsTTL is how long a token's engagement list (code → id) is
@@ -71,6 +75,60 @@ func bcEngagementFor(token, handle string) (bugcrowd.Engagement, bool) {
 	}
 	e, ok := idx.byCode[strings.ToLower(strings.TrimSpace(handle))]
 	return e, ok
+}
+
+// bcAccountToken is what an account asks Bugcrowd with, "" when Bugcrowd refuses it.
+var bcAccountToken = func(a accounts.Account) string {
+	token, _, _ := accounts.BugcrowdSession(a, false)
+	return token
+}
+
+// bcProgramPolicy is the program's published brief. Only the Hacker API gives it:
+// an account that signs in on the site has none.
+func bcProgramPolicy(token, handle string) string {
+	if !bugcrowd.IsAPIToken(token) {
+		return ""
+	}
+	e, ok := bcEngagementFor(token, handle)
+	if !ok {
+		return ""
+	}
+	text, err := bcEngagementBrief(token, e.ID)
+	if err != nil {
+		log.Printf("[PROGRAMS] brief of bugcrowd/%s: %s", handle, bugcrowd.APIErrorHint(err))
+	}
+	return text
+}
+
+// bcPolicyEvery is how often the briefs are read again: a request for each program, at
+// Bugcrowd's 60 a minute.
+const bcPolicyEvery = 24 * time.Hour
+
+var bcPoliciesAt atomic.Int64 // unix time of the last round
+
+// refreshBCPolicies stores the briefs of the programs an API token sees.
+func refreshBCPolicies(programs []ProgramSummary) {
+	last, now := bcPoliciesAt.Load(), time.Now()
+	if now.Sub(time.Unix(last, 0)) < bcPolicyEvery || !bcPoliciesAt.CompareAndSwap(last, now.Unix()) {
+		return
+	}
+	var tokens []string
+	for _, a := range accounts.For("bc") {
+		if token := bcAccountToken(a); bugcrowd.IsAPIToken(token) {
+			tokens = append(tokens, token)
+		}
+	}
+	for _, p := range programs {
+		if p.Platform != "bc" {
+			continue
+		}
+		for _, token := range tokens {
+			if text := bcProgramPolicy(token, p.Handle); text != "" {
+				storeProgramPolicies("bc", []ProgramSummary{{Handle: p.Handle, Policy: text}})
+				break
+			}
+		}
+	}
 }
 
 // fetchBCProgramsAPI lists the engagements the token can see as programs.

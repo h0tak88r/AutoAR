@@ -1,7 +1,7 @@
 import { press } from './press.js';
 
 const $ = (id) => document.getElementById(id);
-const STATES = { running: 'Running', paused: 'Paused', over: 'Over' };
+const STATES = { planned: 'Not started', running: 'Running', paused: 'Paused', over: 'Over' };
 let tab; // the one the popup was opened on
 let state;
 let listed; // the rows as they are, so that a poll does not take the focus from them

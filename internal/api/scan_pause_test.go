@@ -1,0 +1,301 @@
+package api
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/projectdiscovery/nuclei/v3/pkg/output"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
+)
+
+const pauseTestTemplate = "id: pause-test\ninfo:\n  name: Pause test\n  author: a\n  severity: high\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}\"]\n"
+
+// pauseSweep readies a sweep over six hosts in three batches. Every batch
+// sends its hosts to ran and then waits for a value on next.
+func pauseSweep(t *testing.T) (ran chan string, next chan struct{}) {
+	t.Helper()
+	withTestDB(t)
+	ran, next = make(chan string, 10), make(chan struct{}, 10)
+	hosts, size, run, poll := listLiveHostsAfter, sweepBatchHosts, runSweepBatch, pausePoll
+	t.Cleanup(func() { listLiveHostsAfter, sweepBatchHosts, runSweepBatch, pausePoll = hosts, size, run, poll })
+	sweepBatchHosts, pausePoll = 2, 5*time.Millisecond
+	names := []string{"a", "b", "c", "d", "e", "f"}
+	listLiveHostsAfter = func(cursor int64, _ int) ([]db.GlobalSubdomain, int64, error) {
+		var page []db.GlobalSubdomain
+		for ; cursor < int64(len(names)) && len(page) < 2; cursor++ {
+			g := db.GlobalSubdomain{}
+			g.Subdomain = names[cursor] + ".example.com"
+			g.HTTPSURL = "https://" + g.Subdomain
+			page = append(page, g)
+		}
+		return page, cursor, nil
+	}
+	runSweepBatch = func(ctx context.Context, targets, _, _ string, _ int, _ func(*output.ResultEvent)) error {
+		raw, err := os.ReadFile(targets)
+		if err != nil {
+			return err
+		}
+		ran <- strings.ReplaceAll(strings.Join(strings.Fields(string(raw)), " "), ".example.com", "")
+		select {
+		case <-next:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return ran, next
+}
+
+func startPauseSweep(t *testing.T) string {
+	t.Helper()
+	id, _, err := launchGlobalNuclei(pauseTestTemplate, "", "alice", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func batch(t *testing.T, ran chan string) string {
+	t.Helper()
+	select {
+	case b := <-ran:
+		return b
+	case <-time.After(10 * time.Second):
+		t.Fatal("no batch ran")
+		return ""
+	}
+}
+
+func pauseShown(t *testing.T, id string) *db.ScanRecord {
+	t.Helper()
+	rec, err := db.GetScan(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return withPauseState([]*db.ScanRecord{rec})[0]
+}
+
+func isPaused(id string) func() bool {
+	return func() bool { return scanStatus(id) == scanStatusPaused && !scanWorkerTracked(id) }
+}
+
+func control(t *testing.T, action, id string) (string, bool) {
+	t.Helper()
+	res := mcpCallTool("scan_control", map[string]any{"action": action, "scan_id": id})
+	return resText(res), res["isError"] == true
+}
+
+// Pause lets the running batch finish and frees the slot; Resume does the
+// batches that are left, and only those.
+func TestPauseSweepAndResume(t *testing.T) {
+	ran, next := pauseSweep(t)
+	used := scanSlots.Used()
+	id := startPauseSweep(t)
+	if got := batch(t, ran); !strings.Contains(got, "a") {
+		t.Fatalf("first batch: %s", got)
+	}
+	if s := pauseShown(t, id); !s.CanPause || s.PauseRequested {
+		t.Fatalf("a running sweep must offer Pause: %+v", s)
+	}
+	if text, bad := control(t, "pause", id); bad || !strings.Contains(text, "batch") {
+		t.Fatalf("pause: %s", text)
+	}
+	if s := pauseShown(t, id); s.CanPause || !s.PauseRequested || s.Status != "running" {
+		t.Fatalf("while it pauses: %+v", s)
+	}
+	// Taken back before the batch ended, and asked for again.
+	if text, bad := control(t, "resume", id); bad || !strings.Contains(text, "without a pause") {
+		t.Fatalf("take the pause back: %s", text)
+	}
+	if s := pauseShown(t, id); !s.CanPause || s.PauseRequested {
+		t.Fatalf("after the pause was taken back: %+v", s)
+	}
+	control(t, "pause", id)
+	next <- struct{}{}
+	waitFor(t, "the sweep to pause", isPaused(id))
+
+	rec, _ := db.GetScan(id)
+	if rec.CompletedAt != nil || len(ran) != 0 || scanSlots.Used() != used || globalSweepActive.Load() != 0 {
+		t.Fatalf("paused: completed %v, batches %d, slots %d, sweeps %d", rec.CompletedAt, len(ran), scanSlots.Used(), globalSweepActive.Load())
+	}
+	if ck, ok := loadSweepCheckpoint(id); !ok || ck.Scanned != 2 || ck.Total != 6 {
+		t.Fatalf("checkpoint: %+v %v", ck, ok)
+	}
+	if list := resText(mcpCallTool("list_scans", map[string]any{})); !strings.Contains(list, "1 paused") || !strings.Contains(list, id) {
+		t.Fatalf("list_scans: %s", list)
+	}
+	if _, bad := control(t, "pause", id); !bad {
+		t.Fatal("a paused scan cannot be paused again")
+	}
+
+	// It is still there after a restart, however long it waits.
+	if n, err := db.FailStaleActiveScans(); err != nil || n != 0 {
+		t.Fatalf("the restart closed %d scan(s): %v", n, err)
+	}
+	if a, b, c := resumeInterruptedScansNow([]*db.ScanRecord{rec}); len(a)+len(b)+len(c) != 0 {
+		t.Fatalf("a restart must leave it alone: %v %v %v", a, b, c)
+	}
+	if scanRowOrphaned(rec, time.Now().Add(1000*time.Hour)) || !scanNotOver(id) {
+		t.Fatal("a paused scan must not be reaped or deleted")
+	}
+
+	if text, bad := control(t, "resume", id); bad || text != "resumed" {
+		t.Fatalf("resume: %s", text)
+	}
+	if got := batch(t, ran); !strings.Contains(got, "c") || strings.Contains(got, "a") {
+		t.Fatalf("it must go on with the second batch: %s", got)
+	}
+	next <- struct{}{}
+	if got := batch(t, ran); !strings.Contains(got, "e") {
+		t.Fatalf("third batch: %s", got)
+	}
+	// Too late: nothing is left to run after this batch.
+	control(t, "pause", id)
+	next <- struct{}{}
+	waitFor(t, "the sweep to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
+	if _, ok := loadSweepCheckpoint(id); ok {
+		t.Fatal("a finished sweep keeps no checkpoint")
+	}
+	if _, bad := control(t, "resume", id); !bad {
+		t.Fatal("a finished scan is not paused")
+	}
+}
+
+// A sweep behind another one pauses at once and starts from the beginning later.
+func TestPauseWhileWaitingForTheTurn(t *testing.T) {
+	ran, next := pauseSweep(t)
+	release, err := acquireGlobalSweep("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := startPauseSweep(t)
+	waitFor(t, "the second sweep to wait", func() bool { return globalSweepActive.Load() == 2 })
+	if _, err := PauseScanByID(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "it to pause", isPaused(id))
+	if n := globalSweepActive.Load(); n != 1 {
+		t.Fatalf("%d sweeps, want the other one only", n)
+	}
+	release()
+	if _, err := ResumeScanByID(id, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"a", "c", "e"} {
+		if got := batch(t, ran); !strings.Contains(got, want) {
+			t.Fatalf("batch %q, want the one with %s", got, want)
+		}
+		next <- struct{}{}
+	}
+	waitFor(t, "the sweep to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
+}
+
+func TestStopAPausedSweep(t *testing.T) {
+	ran, next := pauseSweep(t)
+	id := startPauseSweep(t)
+	batch(t, ran)
+	if _, err := PauseScanByID(id); err != nil {
+		t.Fatal(err)
+	}
+	next <- struct{}{}
+	waitFor(t, "the sweep to pause", isPaused(id))
+
+	// Resumed while every slot is busy: it waits, shown as queued, and keeps
+	// its paused row in case AutoAR restarts meanwhile.
+	fillScanSlots(t)
+	if _, err := ResumeScanByID(id, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "it to queue", func() bool { return scanQueued(id) })
+	if s := pauseShown(t, id); s.Status != db.ScanStatusQueued || scanStatus(id) != scanStatusPaused {
+		t.Fatalf("shown %s, stored %s", s.Status, scanStatus(id))
+	}
+	if _, err := ResumeScanByID(id, "alice"); err == nil {
+		t.Fatal("a second resume must be refused")
+	}
+	if _, err := PauseScanByID(id); err == nil {
+		t.Fatal("a queued scan cannot pause")
+	}
+	if err := CancelScanByID(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "it to stop", func() bool { return scanStatus(id) == "cancelled" && !scanWorkerTracked(id) })
+	if _, ok := loadSweepCheckpoint(id); ok || len(ran) != 0 {
+		t.Fatal("a stopped sweep keeps no checkpoint and runs no batch")
+	}
+
+	// Paused, without a worker.
+	if err := db.UpdateScanStatus(id, scanStatusPaused); err != nil {
+		t.Fatal(err)
+	}
+	if err := CancelScanByID(id); err != nil || scanStatus(id) != "cancelled" {
+		t.Fatalf("stop a paused scan: %v, %s", err, scanStatus(id))
+	}
+	if err := CancelScanByID(id); err == nil {
+		t.Fatal("it is over already")
+	}
+	if _, err := ResumeScanByID(id, "alice"); err == nil {
+		t.Fatal("a stopped scan cannot be resumed")
+	}
+}
+
+func TestPauseRefusedWithoutACheckpoint(t *testing.T) {
+	withTestDB(t)
+	gate := make(chan struct{})
+	go RunScanInProcess("pause-js", "js", "example.com", func() error { <-gate; return nil })
+	waitFor(t, "the scan to run", func() bool { return ScanIsActiveInMemory("pause-js") && !scanQueued("pause-js") })
+	if s := pauseShown(t, "pause-js"); s.CanPause {
+		t.Error("Pause must not be offered")
+	}
+	if _, err := PauseScanByID("pause-js"); err == nil || !strings.Contains(err.Error(), "only be stopped") {
+		t.Errorf("pause: %v", err)
+	}
+	close(gate)
+	waitFor(t, "the scan to end", func() bool { return !scanWorkerTracked("pause-js") })
+	if _, err := PauseScanByID("no-such-scan"); err == nil {
+		t.Error("an unknown scan cannot pause")
+	}
+	for cmd, want := range map[string]bool{
+		"inprocess:nuclei target=global-subdomains template=/t/x.yaml":                          true,
+		"inprocess:nuclei target=fingerprint-targeted template=/t/x.yaml targeted=true hosts=5": false,
+		"inprocess:nuclei target=example.com":                                                   false,
+	} {
+		if got := sweepCanPause("nuclei", "x", cmd); got != want {
+			t.Errorf("%s: %v", cmd, got)
+		}
+	}
+	if sweepCanPause("nuclei", "race-pass", "inprocess:nuclei target=global-subdomains template=/t/x.yaml") {
+		t.Error("a race pass has no checkpoint")
+	}
+}
+
+// The CVE run of a paused sweep stays open and says so.
+func TestPausedSweepKeepsItsCVERun(t *testing.T) {
+	withTestDB(t)
+	now := time.Now()
+	if err := db.CreateScan(&db.ScanRecord{ScanID: "cve-sweep", ScanType: "nuclei", Target: "poc-scan-bridge", Status: "paused", StartedAt: now, LastUpdate: now}); err != nil {
+		t.Fatal(err)
+	}
+	run := &db.PocdayRun{CVEID: "CVE-2026-0001", Status: pocdayRunning, SweepScanID: "cve-sweep", QueuedAt: now.Unix()}
+	if err := db.SavePocdayRun(run); err != nil {
+		t.Fatal(err)
+	}
+	check := func(status, runStatus, note string) {
+		t.Helper()
+		if err := db.UpdateScanStatus("cve-sweep", status); err != nil {
+			t.Fatal(err)
+		}
+		pocdaySettleSweep("CVE-2026-0001")
+		r, err := db.GetPocdayRun("CVE-2026-0001")
+		if err != nil || r.Status != runStatus || !strings.Contains(r.Note, note) {
+			t.Fatalf("%s: %+v %v", status, r, err)
+		}
+	}
+	check("paused", pocdayRunning, pocdayPausedNote)
+	check("running", pocdayRunning, "running on all live targets")
+	check("completed", pocdayDone, "hit(s)")
+}

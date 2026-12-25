@@ -134,12 +134,33 @@ type programDetailCreds struct {
 	ClaimedAt int64  `json:"claimed_at,omitempty"`
 }
 
+// h1MetricsWait is how long the panel waits for HackerOne's numbers of a program that
+// has none stored: the answer can take 45 s, and the collector holds the same lock.
+var h1MetricsWait = 3 * time.Second
+
+func h1MetricsWithin(handle string, wait time.Duration) *db.ProgramMetrics {
+	got := make(chan *db.ProgramMetrics, 1)
+	utils.SafeGo("h1-metrics:"+handle, func() {
+		if m, ok := fetchH1ProgramMetrics(handle); ok {
+			got <- &m
+			return
+		}
+		got <- nil
+	})
+	select {
+	case m := <-got:
+		return m
+	case <-time.After(wait): // it is stored when it comes, for the next opening
+		return nil
+	}
+}
+
 // GET /api/scope/program-detail?platform=&handle=&name=
 func apiProgramDetail(c *gin.Context) {
 	platform := strings.ToLower(strings.TrimSpace(c.Query("platform")))
 	handle := strings.TrimSpace(c.Query("handle"))
 	name := strings.TrimSpace(c.Query("name"))
-	if platform == "" || !validProgramHandle(handle) {
+	if !validProgramRef(platform, handle) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "platform and a valid handle are required"})
 		return
 	}
@@ -218,16 +239,18 @@ func apiProgramDetail(c *gin.Context) {
 		}
 	}
 
-	// Payout / speed / rules published by the platform. HackerOne rows are
-	// refreshed on demand when missing or older than a day.
+	// Payout / speed / rules published by the platform. A HackerOne program
+	// without a row is asked for here, for a moment; one older than a day is shown as it is
+	// and refreshed behind the page, so that opening it does not wait for
+	// HackerOne (or for the collector, which holds the same lock).
 	var metrics *db.ProgramMetrics
 	if m, ok, err := db.GetProgramMetrics(platform, handle); err == nil && ok {
 		metrics = &m
 	}
-	if platform == "h1" && (metrics == nil || time.Since(time.Unix(metrics.FetchedAt, 0)) > programMetricsMaxAge) {
-		if m, ok := fetchH1ProgramMetrics(handle); ok {
-			metrics = &m
-		}
+	if platform == "h1" && metrics == nil {
+		metrics = h1MetricsWithin(handle, h1MetricsWait)
+	} else if platform == "h1" && time.Since(time.Unix(metrics.FetchedAt, 0)) > programMetricsMaxAge {
+		utils.SafeGo("h1-metrics:"+handle, func() { fetchH1ProgramMetrics(handle) })
 	}
 
 	out := gin.H{

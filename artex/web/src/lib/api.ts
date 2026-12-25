@@ -27,6 +27,7 @@ import type {
   BatchCategoryItem,
   BatchControlItem,
   Blocker,
+  BrowserHunt,
   BrowserLink,
   ChatAttachment,
   ChatBridge,
@@ -61,6 +62,7 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   FrontierKey,
+  HuntInbox,
   HuntProgram,
   HuntProgramDetail,
   HuntTaskInput,
@@ -457,14 +459,14 @@ export const api = {
   addSavedTaskAccount: (id: string, account: number) =>
     autoar(`/hunt/engine/tasks/${id}/test-accounts`, { method: "POST", body: JSON.stringify({ id: account }) }),
   // The person's own browsers that keep the hunt signed in, and the extension that links them.
-  browserLinks: (task: string) =>
-    autoar<{ links: BrowserLink[] }>(`/hunt/engine/browser-links?${new URLSearchParams({ task })}`).then((r) =>
+  browserLinks: (hunt: BrowserHunt) =>
+    autoar<{ links: BrowserLink[] }>(`/hunt/engine/browser-links?${new URLSearchParams({ ...hunt })}`).then((r) =>
       arr(r.links).map((link) => ({ ...link, sites: arr(link.sites) })),
     ),
-  newBrowserLinkCode: (task: string) =>
+  newBrowserLinkCode: (hunt: BrowserHunt) =>
     autoar<{ code: string; expires_at: string }>("/hunt/engine/browser-links", {
       method: "POST",
-      body: JSON.stringify({ task: Number(task) }),
+      body: JSON.stringify("task" in hunt ? { task: Number(hunt.task) } : hunt),
     }),
   deleteBrowserLink: (id: BrowserLink["id"]) =>
     autoar<void>(`/hunt/engine/browser-links/${encodeURIComponent(id)}`, { method: "DELETE" }),
@@ -481,8 +483,12 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
-  huntSignups: (signal?: AbortSignal) =>
-    autoar<{ available: boolean }>("/hunt/engine/signups", { signal }).then((r) => r.available),
+  /** null when hunts cannot sign up. */
+  huntInbox: (platform: string, signal?: AbortSignal): Promise<HuntInbox | null> =>
+    autoar<{ available: boolean; mailboxes?: string[]; address?: string }>(
+      `/hunt/engine/signups?${new URLSearchParams({ platform })}`,
+      { signal },
+    ).then((r) => (r.available ? { mailboxes: arr(r.mailboxes), address: r.address ?? "" } : null)),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>

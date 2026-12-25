@@ -1,9 +1,8 @@
-// scan-detail-assets.js — Assets inventory grid and file-filter wiring.
+// scan-detail-assets.js — Assets inventory grid.
 // Extracted from scan-detail.js for maintainability.
 // Exposes: window.ScanDetailAssets
 (() => {
  const esc = (...args) => (typeof window.esc === 'function' ? window.esc(...args) : String(args[0] ?? ''));
- const fmtSize = (...args) => window.fmtSize(...args);
 
  function renderAssetsGrid(container, assets) {
  const renderRows = (list) => list.map(a => {
@@ -42,47 +41,10 @@
  });
  }
 
- function wireScanDetailFilters(scanId, allFiles) {
- const s = document.getElementById('scan-file-search');
- const m = document.getElementById('scan-module-filter');
- const c = document.getElementById('scan-category-filter');
- const t = document.getElementById('scan-type-filter');
-
- const apply = () => {
- const q = s?.value.toLowerCase() || '';
- const f = { module: m?.value, category: c?.value, type: t?.value };
- const filtered = window.filterScanFiles(allFiles, q, f);
- const grid = document.getElementById('filtered-file-grid');
- if (grid) {
- grid.innerHTML = filtered.map(f =>
- `<div class="file-grid-item" data-file-name="${esc(f.file_name)}">
- <div class="file-grid-name">${esc(f.file_name)}</div>
- <div class="file-grid-meta">${fmtSize(f.size_bytes)} · ${f.is_json ? 'JSON' : 'TXT'}</div>
- </div>`
- ).join('');
- // Keep filenames out of inline JavaScript: HTML entities are decoded before
- // an onclick handler runs, which makes esc() unsafe in that context.
- if (grid.dataset.previewWired !== '1') {
- grid.dataset.previewWired = '1';
- grid.addEventListener('click', (event) => {
- const item = event.target.closest('.file-grid-item');
- if (!item || !grid.contains(item)) return;
- window.loadScanFilePreview(scanId, item.dataset.fileName || '');
- });
- }
- }
- };
-
- [s, m, c, t].forEach(el => el?.addEventListener('change', apply));
- if (s) s.addEventListener('input', apply);
- }
-
  window.ScanDetailAssets = {
  renderAssetsGrid,
- wireScanDetailFilters,
  };
 
  // Back-compat: also expose directly on window so existing callers keep working.
  window.renderAssetsGrid = renderAssetsGrid;
- window.wireScanDetailFilters = wireScanDetailFilters;
 })();

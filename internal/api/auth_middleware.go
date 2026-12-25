@@ -124,7 +124,7 @@ func isMutatingMethod(m string) bool {
 // memberAdminOnlyPrefixes are the routes that stay the admin's for a member,
 // whatever the method: Settings (and what only its tabs use: users, audit,
 // backups, MCP tokens, AI providers and spend, system health and limits,
-// notification tests), Money Management, and the stored secrets (platform
+// Discord), Money Management, and the stored secrets (platform
 // logins, program test credentials, test accounts on targets, revealed keys).
 // Every other AutoAR feature is open to members.
 var memberAdminOnlyPrefixes = []string{
@@ -143,14 +143,12 @@ var memberAdminOnlyPrefixes = []string{
 	"/api/health/detailed",
 	"/api/system/limits",
 	"/api/system/heap", // memory profile of the API process
-	"/api/notifications/test",
 	"/api/money",
 	"/api/credentials",
 	"/api/test-accounts", // the hunter's own logins on targets (passwords); the list is open
 	"/api/accounts",
 	"/api/config/reveal",
-	"/api/proxies",         // outbound proxy pool: endpoints carry proxy credentials (geo-routing)
-	"/api/hunt/connectors", // hunt connector secrets (MCP tokens, interceptor keys, SMS provider)
+	"/api/proxies", // outbound proxy pool: endpoints carry proxy credentials (geo-routing)
 }
 
 // memberAdminOnlyPath reports whether a member is refused this route. Members

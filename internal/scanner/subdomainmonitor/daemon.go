@@ -420,7 +420,7 @@ func persistAndNotifyChanges(t db.SubdomainMonitorTarget, result *MonitorResult)
 
 	msg := formatChangeAlert(t.Domain, result)
 	logger.GetLogger().Infof("[SUBDOMAIN-MONITOR] Alert: %s", msg)
-	utils.SendMonitorWebhook(msg)
+	utils.SendDiscordText("monitoring", msg)
 }
 
 // maxAlertItemsPerCategory caps how many individual hosts are listed per change

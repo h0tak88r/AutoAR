@@ -31,6 +31,7 @@ type nucleiTemplateMeta struct {
 	ID   string `yaml:"id"`
 	Info struct {
 		Name           string `yaml:"name"`
+		Author         any    `yaml:"author"`
 		Severity       string `yaml:"severity"`
 		Tags           any    `yaml:"tags"`
 		Classification struct {
@@ -84,25 +85,36 @@ func templateFromRaw(raw, uri string, merged bool) (pdcpTemplate, error) {
 // githubTemplatesForCVE returns the GitHub templates for cve, merged first.
 func githubTemplatesForCVE(cve string) ([]pdcpTemplate, error) {
 	cve = strings.ToUpper(strings.TrimSpace(cve))
-	m := cveIDStrictRE.FindStringSubmatch(cve)
-	if m == nil {
+	if !cveIDStrictRE.MatchString(cve) {
 		return nil, fmt.Errorf("not a CVE id: %q", cve)
 	}
-	var out []pdcpTemplate
+	if t := githubMergedTemplate(cve); t != nil {
+		return []pdcpTemplate{*t}, nil
+	}
+	prs, err := githubTemplatePRs(cve)
+	if err != nil {
+		return nil, err
+	}
+	return prs, nil
+}
+
+// githubMergedTemplate returns the template of cve in the main branch of
+// nuclei-templates, nil when there is none.
+func githubMergedTemplate(cve string) *pdcpTemplate {
+	cve = strings.ToUpper(strings.TrimSpace(cve))
+	m := cveIDStrictRE.FindStringSubmatch(cve)
+	if m == nil {
+		return nil
+	}
 	for _, dir := range []string{"http/cves/", "network/cves/"} {
 		path := dir + m[1] + "/" + cve + ".yaml"
 		if raw, err := githubRawFetch(nucleiTplRawBase + "/" + path); err == nil && len(raw) > 0 {
 			if t, err := templateFromRaw(string(raw), path, true); err == nil {
-				out = append(out, t)
-				return out, nil
+				return &t
 			}
 		}
 	}
-	prs, err := githubTemplatePRs(cve)
-	if err != nil {
-		return out, err
-	}
-	return append(out, prs...), nil
+	return nil
 }
 
 // githubTemplatePRs finds pull requests that add a template for cve and

@@ -38,7 +38,7 @@ var wp2shellMarkerCodes = []string{"parse_path_failed", "block_cannot_read", "re
 // route-confusion primitive (CVE-2026-63030). When opts.WP2ShellConfirmSQLi is
 // set, a confirmed marker hit is followed by a benign time-based SQLi check
 // (CVE-2026-60137) to upgrade the finding. Vulnerable hosts are reported to
-// Discord live (if a monitor webhook is configured) as they are found.
+// Discord live (when it has a channel for scans) as they are found.
 func checkWP2Shell(opts Options) ([]WP2ShellFinding, int, error) {
 	hosts, err := wp2shellGatherHosts(opts)
 	if err != nil {
@@ -168,9 +168,9 @@ func wp2shellSQLiConfirm(client *http.Client, base string) bool {
 }
 
 // wp2shellNotify sends a live Discord message for a vulnerable host, if a
-// monitor webhook is configured. Fire-and-forget so it never blocks the scan.
+// channel for scans is set. Fire-and-forget so it never blocks the scan.
 func wp2shellNotify(f WP2ShellFinding) {
-	if !utils.MonitorWebhookConfigured() {
+	if !utils.DiscordConfigured("scans") {
 		return
 	}
 	var msg string
@@ -179,7 +179,7 @@ func wp2shellNotify(f WP2ShellFinding) {
 	} else {
 		msg = fmt.Sprintf("**wp2shell route-confusion** (CVE-2026-63030) — precondition present\n%s", f.URL)
 	}
-	go utils.SendMonitorWebhook(msg)
+	go utils.SendDiscordText("scans", msg)
 }
 
 // wp2shellGatherHosts resolves the target host list from opts: explicit URLs, a

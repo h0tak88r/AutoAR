@@ -146,6 +146,20 @@ test('sidebar navigation IDs are unique', () => {
   assert.equal(new Set(ids).size, ids.length);
 });
 
+test('a fault in a page is said once, a failed request is not one', () => {
+  const heard = {};
+  const said = [];
+  const window = { state: {}, syncMonitorUrlPatternVisibility() {}, addEventListener: (type, fn) => { heard[type] = fn; }, showToast: (...a) => said.push(a) };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'internal/api/ui/pages/shell-wiring.js'), 'utf8'), {
+    window, Error, document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] }, localStorage: { getItem: () => null, setItem() {} } });
+  window.ShellWiringPage.wireShellOnce();
+  const broken = new TypeError("Cannot read properties of undefined (reading 'x')");
+  heard.unhandledrejection({ reason: broken });
+  heard.error({ error: broken });
+  for (const reason of [new TypeError('Failed to fetch'), new TypeError('Load failed'), new Error('HTTP 502'), 'x', undefined]) heard.unhandledrejection({ reason });
+  assert.deepEqual(said, [['error', 'This page has a fault', broken.message]]);
+});
+
 test('a group stays as a person left it, and starts as the page has it', () => {
   const src = fs.readFileSync(path.join(root, 'internal/api/ui/pages/shell-wiring.js'), 'utf8');
   const start = (saved) => {
@@ -161,7 +175,7 @@ test('a group stays as a person left it, and starts as the page has it', () => {
       };
     }
     const store = { ...saved };
-    const window = { state: {}, syncMonitorUrlPatternVisibility() {} };
+    const window = { state: {}, syncMonitorUrlPatternVisibility() {}, addEventListener() {} };
     vm.runInNewContext(src, {
       window,
       document: { getElementById: () => null, querySelector: () => null, querySelectorAll: (sel) => (sel === '.nav-group-head' ? Object.values(heads) : []) },
@@ -222,4 +236,16 @@ test('the search finds the pages of Hunt that the person may open, and opens the
   assert.deepEqual(opened, ['test-accounts']);
   await find('nothing');
   assert.match(list.innerHTML, /Search failed/);
+});
+
+test('the server load is one line in the footer, not a block of the sidebar', () => {
+  const footer = html.match(/<div class="sidebar-footer">[\s\S]*?<a class="source-link"/)[0];
+  assert.match(footer, /id="status-text"[\s\S]*id="sidebar-load"/);
+  assert.doesNotMatch(html, /sidebar-metrics|metric-bar|Performance</);
+});
+
+test('a low window shows the whole menu: closer entries, and the narrow strip scrolls', () => {
+  const css = fs.readFileSync(path.join(root, 'internal/api/ui/styles.css'), 'utf8');
+  assert.match(css, /max-height: 780px\) \{[\s\S]*?#nav-list > \.nav-item[^}]*padding-block/);
+  assert.match(css, /\.sidebar\.collapsed \.sidebar-nav \{\s*overflow: hidden auto;/);
 });

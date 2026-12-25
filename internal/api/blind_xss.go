@@ -178,7 +178,7 @@ func sendBlindXSSAlert(payloadName string, r *db.BlindXSSReport) {
 	}
 	// A fire is a hit: it goes to the Scans & Hits channel with the live
 	// nuclei hits, through the same queued, rate-limit-safe sender.
-	utils.SendWebhook(msg)
+	utils.QueueDiscordText("scans", msg)
 }
 
 func truncate(s string, n int) string {

@@ -20,8 +20,8 @@ import (
 //   - re-queue PoC-day runs a restart interrupted, and retry CVEs that had no
 //     template yet (templates usually land hours-days after the PoC; 72h);
 //   - catch up radar PoC-log entries of the last 72h that never got a run;
-//   - launch the deferred full-corpus sweep for official templates, one at a
-//     time and only when the fleet-wide sweep slot is free.
+//   - start the runs that wait for the scan slot (each covers all live
+//     targets), one at a time, and close the ones whose scan ended.
 //
 // Safety for every sweep: templates pass nucleiTemplateUnsafeReason (no
 // code/javascript/headless/file/workflows sections) and the
@@ -128,7 +128,7 @@ func pocScanOfficialRejectNote(templates []pdcpTemplate) string {
 // pocScanLaunchSweep stages the template and dispatches the same sandboxed
 // global run the watcher uses (mass-FP quantifier included). Returns the scan
 // id, or false when it declined to launch (busy) so the caller retries later.
-func pocScanLaunchSweep(cve string, cvss float64, t pdcpTemplate) (string, bool) {
+func pocScanLaunchSweep(cve string, cvss float64, t pdcpTemplate, approved bool) (string, bool) {
 	if !pocScanBridgeBusy.CompareAndSwap(false, true) {
 		return "", false
 	}
@@ -159,16 +159,22 @@ func pocScanLaunchSweep(cve string, cvss float64, t pdcpTemplate) (string, bool)
 		tplStatus = "pr"
 	}
 	_ = db.MarkCVEScanState(cve, tplStatus, scanID)
-	utils.SendMonitorWebhook(fmt.Sprintf(
-		"[BRIDGE] **PoC→Scan bridge** — radar-confirmed **%s** (CVSS %.1f): auto-sweeping the corpus with %s `%s` (scan `%s`)…",
+	if approved {
+		stage = "approved template"
+	}
+	utils.SendDiscordText("cves", fmt.Sprintf(
+		"[BRIDGE] **PoC→Scan bridge** — radar-confirmed **%s** (CVSS %.1f): running on all live targets with %s `%s` (scan `%s`)…",
 		cve, cvss, stage, t.ID, scanID))
 	revs := map[string]string{t.ID: nucleiTemplateRevKey(t.ID, t.Raw)}
 	utils.SafeGo("poc-scan-bridge:sweep", func() {
+		// Runs last to first: the bridge is free before the run is closed.
+		defer pocdaySettleSweep(cve)
 		defer pocScanBridgeBusy.Store(false)
 		var fnRan atomic.Bool
 		RunScanInProcessWithCommand(scanID, "nuclei", "poc-scan-bridge", command, func() error {
 			fnRan.Store(true)
 			return runGlobalNucleiScanOpts(scanID, dir, globalScanOpts{
+				Priority: approved,
 				OnFinish: func(totalHosts int) {
 					utils.GuardedRun("poc-scan-bridge:quantify", func() { suspectFPQuantify(scanID, totalHosts, revs) })
 				},

@@ -1537,6 +1537,7 @@ export interface MCPServer {
   last_connect_err?: string | null; // failure reason when last_connect_ok is false
   tools?: string[]; // mcp_tools_cache (names only, for the count)
   description?: string; // AutoAR: what it is for, the agents read it
+  ask?: boolean; // AutoAR: a person approves every call
 }
 
 export interface MCPTool {
@@ -2232,6 +2233,17 @@ export interface BrowserLink {
   last_seen: string;
   connected: boolean;
   sites: { host: string; cookies: number; authorization: boolean; updated_at: string }[];
+}
+
+// The hunt that a browser is linked to: one that runs, or the one its person is about to
+// start on a program.
+export type BrowserHunt = { task: string } | { platform: string; handle: string };
+
+// The mailboxes a hunt can sign up with, and the researcher address at the program's
+// platform it does that with, "" for an address of a mailbox.
+export interface HuntInbox {
+  mailboxes: string[];
+  address: string;
 }
 
 // What a hunt on a program has besides the fields of every hunt. Empty targets means

@@ -572,12 +572,12 @@
  const draw = async () => {
  let s;
  try { s = await window.apiFetch('/api/scope/watch-status'); } catch (e) { box.innerHTML = `<p>The state could not be read: ${esc(e.message)}</p>`; return; }
- const state = s.enabled ? ['ok', 'Watching'] : s.webhook_configured ? ['warn', 'Off (PROGRAM_MONITOR=off)'] : ['bad', 'No webhook'];
+ const state = s.enabled ? ['ok', 'Watching'] : s.webhook_configured ? ['warn', 'Off (PROGRAM_MONITOR=off)'] : ['bad', 'No channel'];
  box.innerHTML = `<p><span class="tri-chip" data-state="${state[0]}"><span class="dot"></span>${state[1]}</span></p>
  <dl class="tri-meta"><div><dt>Newest change</dt><dd>${[s.freshest_program, s.freshest_asset].filter(Boolean).map(esc).join(' · ') || NONE}</dd></div>
  <div><dt>Told up to</dt><dd title="${esc(s.watermark_iso)}">${esc(s.watermark_human || s.watermark_iso) || 'Nothing yet'}</dd></div>
  <div><dt>Alerts since the start</dt><dd>${Number(s.alerts_this_session) || 0}</dd></div></dl>
- ${s.webhook_configured ? '<button type="button" class="btn btn-ghost btn-sm" data-watch-test>Test the webhook</button>' : '<p class="fx-muted">It needs a Discord webhook, which an admin saves in Settings.</p>'}`;
+ ${s.webhook_configured ? '<button type="button" class="btn btn-ghost btn-sm" data-watch-test>Send a test</button>' : '<p class="fx-muted">It needs a Discord channel, which an admin chooses in Settings, Notifications.</p>'}`;
  };
  box.onclick = async (e) => {
  if (!e.target.closest('[data-watch-test]')) return;
@@ -585,7 +585,7 @@
  await window.apiPost('/api/scope/watch-test', {});
  window.showToast('success', 'Test sent', 'Check your Discord channel for the test message.');
  draw();
- } catch (err) { window.showToast('error', 'Webhook test failed', (err && err.message) || String(err)); }
+ } catch (err) { window.showToast('error', 'Test failed', (err && err.message) || String(err)); }
  };
  box.innerHTML = '<p class="fx-muted">Loading…</p>';
  await draw();
@@ -595,6 +595,7 @@
  // Clicking a program row opens a drawer (same tri-drawer look as the finding
  // detail) with its in-scope assets, its findings, and — for admins — its
  // test-credential status. Fed by GET /api/scope/program-detail.
+ const PD_STAGE = { not_reviewed: 'Pending', reportable: 'Confirmed', reported: 'Reported', not_reportable: 'Not reportable' };
  const PD_SEV = { critical: '#e74c3c', high: '#e67e22', medium: '#f1c40f', low: '#3498db', info: '#888' };
 
  // openByHandle opens the program a link names: one of this page, or one of the bell.
@@ -611,16 +612,63 @@
  window.showToast('info', 'Program not found', `${handle} is not in the list of programs.`);
  }
 
+ let closeDrawer = null; // closes the drawer that is open
+ // The drawer opens with the click and says that it loads: the answer can take seconds.
+ function openDrawer(p) {
+ const opener = document.activeElement;
+ const opened = Date.now();
+ const href = safeHref(p.url);
+ const badge = esc(PLATFORM_LABELS[p.platform] || String(p.platform || '').toUpperCase());
+ const overlay = document.createElement('div');
+ overlay.id = 'program-detail-modal';
+ overlay.className = 'tri-overlay';
+ overlay.innerHTML = `
+ <div class="tri-drawer" role="dialog" aria-modal="true" aria-label="Program detail">
+ <div class="tri-dhead"><div class="tri-dtop">
+ <h2 class="tri-dtitle">${esc(p.name || p.handle || 'Program')}</h2>
+ <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${PLATFORM_COLORS[p.platform] || PLATFORM_COLORS.h1}"></span>${badge}</span>
+ ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">Open ${window.uiIcon('external')}</a>` : ''}
+ <button type="button" class="tri-x" data-act="close" aria-label="Close">×</button>
+ </div></div>
+ <div class="tri-dbody"><p class="tri-why fx-muted" role="status">Loading…</p></div>
+ </div>`;
+ const close = () => {
+ if (closeDrawer === close) closeDrawer = null;
+ document.removeEventListener('keydown', onKey, true);
+ window.removeEventListener('popstate', close);
+ overlay.remove();
+ if (opener && opener.focus && document.contains(opener)) opener.focus();
+ };
+ function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } }
+ overlay.addEventListener('click', (e) => {
+ // The second click of a double click on the row lands beside the drawer: it must not close it.
+ if (e.target === overlay ? Date.now() - opened > 500 : e.target.closest('[data-act="close"]')) close();
+ });
+ document.addEventListener('keydown', onKey, true);
+ window.addEventListener('popstate', close); // Back leaves the page it belongs to
+ if (closeDrawer) closeDrawer();
+ closeDrawer = close;
+ document.body.appendChild(overlay);
+ return { overlay, close, open: () => closeDrawer === close };
+ }
+
+ // Whatever goes wrong is said in the drawer: it never stays on "Loading…".
  async function openProgramDetail(p) {
- let d;
+ const drawer = openDrawer(p);
  try {
  const qs = new URLSearchParams({ platform: p.platform || '', handle: p.handle || '', name: p.name || '' });
- d = await window.apiFetch('/api/scope/program-detail?' + qs.toString());
+ const d = await window.apiFetch('/api/scope/program-detail?' + qs.toString());
+ if (drawer.open()) drawProgram(p, d, drawer); // not closed, and no other program was opened meanwhile
  } catch (e) {
- if (window.showToast) window.showToast('error', 'Program detail', e.message || String(e));
- return;
+ if (!drawer.open()) return;
+ console.error('[programs] detail', e);
+ const box = drawer.overlay.querySelector('.tri-dbody');
+ box.innerHTML = `<p class="tri-why" role="alert">This program could not be shown: ${esc((e && e.message) || String(e))}</p><button type="button" class="btn btn-secondary btn-sm" style="align-self:flex-start" data-pd-again>Try again</button>`;
+ box.addEventListener('click', (ev) => { if (ev.target.closest('[data-pd-again]')) openProgramDetail(p); });
  }
- document.getElementById('program-detail-modal')?.remove();
+ }
+
+ function drawProgram(p, d, { overlay, close }) {
  const admin = isAdmin();
  // Hall-of-Fame editor state: this program's labels, note, evidence.
  const intelState = {
@@ -628,9 +676,6 @@
  note: (d.intel && d.intel.note) || '',
  evidence: Array.isArray(d.intel?.evidence) ? d.intel.evidence.map((e) => ({ ...e })) : [],
  };
- const opener = document.activeElement;
- const href = safeHref(p.url);
- const badge = esc(PLATFORM_LABELS[p.platform] || String(p.platform || '').toUpperCase());
  const decision = decisionForProgram(p);
  const meta = (k, val) => `<div><dt>${k}</dt><dd>${val}</dd></div>`;
  const decisionCell = `${decision ? `<b>${esc(DECISIONS[decision.decision] || decision.decision)}</b>${decision.reason ? ' · ' + esc(decision.reason) : ''}` : '—'}
@@ -701,7 +746,7 @@
  return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;border-bottom:1px solid var(--bg-raise);">
  <span style="flex:0 0 auto;font-size:9px;font-weight:700;text-transform:uppercase;padding:1px 6px;border-radius:4px;color:#fff;background:${PD_SEV[sev] || '#888'};">${esc(f.severity || '?')}</span>
  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);" title="${esc(f.title || '')}">${esc(f.title || '')}</span>
- <span style="flex:0 0 auto;color:var(--text-muted);font-size:11px;">${esc(window.FindingsPage?.LABELS[f.stage] || '')}</span>
+ <span style="flex:0 0 auto;color:var(--text-muted);font-size:11px;">${esc(PD_STAGE[f.stage] || '')}</span>
  </div>`;
  }).join('')}
  <button type="button" class="btn btn-secondary" data-act="findings" style="margin-top:10px;align-self:flex-start;">View all ${fcount} in Findings →</button></div>`
@@ -750,18 +795,7 @@
  : `<section class="tri-sec">${credHead}<p class="tri-why fx-muted">No credentials discovered for this program yet${acOn ? ' — opted into auto-claim; the daily sweep will claim when a set is available' : ''}.${p.platform === 'sa' ? ' bugbounty.sa publishes no credential API — add the set the program gave you below.' : ' Run Actions, Scan credentials on the Programs tab, or set a session in Settings.'}</p><div id="pd-cred-reveal" style="margin-top:8px;"></div>${manualForm}</section>`;
  }
 
- const overlay = document.createElement('div');
- overlay.id = 'program-detail-modal';
- overlay.className = 'tri-overlay';
- overlay.innerHTML = `
- <div class="tri-drawer" role="dialog" aria-modal="true" aria-label="Program detail">
- <div class="tri-dhead"><div class="tri-dtop">
- <h2 class="tri-dtitle">${esc(p.name || p.handle || 'Program')}</h2>
- <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${PLATFORM_COLORS[p.platform] || PLATFORM_COLORS.h1}"></span>${badge}</span>
- ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">Open ${window.uiIcon('external')}</a>` : ''}
- <button type="button" class="tri-x" data-act="close" aria-label="Close">×</button>
- </div></div>
- <div class="tri-dbody">
+ overlay.querySelector('.tri-dbody').innerHTML = `
  <dl class="tri-meta">
  ${meta('Platform', esc(PLATFORM_NAMES[p.platform] || PLATFORM_LABELS[p.platform] || p.platform || '—') + (p.external_platform ? ' · ' + esc(p.external_platform) : ''))}
  ${meta('Handle', esc(p.handle || '—'))}
@@ -788,10 +822,7 @@
  ${d.findings ? `<section class="tri-sec"><h3>Findings${fcount ? ' (' + fcount + ')' : ''}</h3>${findingsHTML}</section>` : ''}
  ${credsHTML}
  <section class="tri-sec"><h3>Test accounts</h3><p class="tri-why"><button type="button" class="tri-link" data-act="test-accounts">Accounts saved for this program</button></p></section>
- <section class="tri-sec" id="pd-intel"></section>
- </div>
- </div>`;
- document.body.appendChild(overlay);
+ <section class="tri-sec" id="pd-intel"></section>`;
 
  // Policy loads lazily so the drawer opens instantly (the fetch hits the platform).
  (async () => {
@@ -804,7 +835,7 @@
  if (pol && pol.text) {
  sec.innerHTML = `<h3>Policy</h3><div style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:10px;font-size:12px;line-height:1.5;color:var(--text-secondary);white-space:pre-wrap;word-break:break-word;">${esc(pol.text)}</div>${link ? `<div style="margin-top:6px;">${link}</div>` : ''}`;
  } else {
- sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">Policy text isn't available here${link ? ' — ' : '.'}${link}</p>`;
+ sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">${esc((pol && pol.note) || "Policy text isn't available here.")} ${link}</p>`;
  }
  } catch (e) {
  sec.innerHTML = `<h3>Policy</h3><p class="tri-why fx-muted">Couldn't load policy.</p>`;
@@ -831,9 +862,6 @@
  sec.hidden = false;
  })();
 
- const close = () => { document.removeEventListener('keydown', onKey, true); window.removeEventListener('popstate', close); overlay.remove(); if (opener && opener.focus && document.contains(opener)) opener.focus(); };
- function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } }
- document.addEventListener('keydown', onKey, true);
  // Kill records a killed decision with its reason: the list and this drawer say Failed from then on.
  const killForm = overlay.querySelector('#pd-kill');
  killForm.addEventListener('submit', async (e) => {
@@ -848,15 +876,12 @@
  loadDecisions();
  } catch (err) { window.showToast('error', 'Kill failed', (err && err.message) || String(err)); }
  });
- window.addEventListener('popstate', close); // Back leaves the page it belongs to
  overlay.addEventListener('click', (e) => {
- if (e.target === overlay) { close(); return; }
  const link = e.target.closest('a[href^="/assets?"]');
  if (link && !(e.metaKey || e.ctrlKey || e.shiftKey)) { e.preventDefault(); close(); window.AssetsPage.open(link.getAttribute('href')); return; }
  const btn = e.target.closest('[data-act]');
  if (!btn) return;
  const act = btn.getAttribute('data-act');
- if (act === 'close') { close(); return; }
  if (act === 'kill') { killForm.hidden = !killForm.hidden; btn.setAttribute('aria-expanded', String(!killForm.hidden)); if (!killForm.hidden) killForm.elements.reason.focus(); return; }
  if (act === 'hunt') { close(); window.HuntEnginePage.open(btn.getAttribute('data-path')); return; }
  if (act === 'test-accounts') { close(); window.TestAccountsPage.open(p.platform, p.handle); return; }

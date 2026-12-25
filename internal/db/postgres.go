@@ -2116,6 +2116,7 @@ func (p *PostgresDB) ListActiveScans() ([]*ScanRecord, error) {
 }
 
 // FailStaleActiveScans sets non-terminal scans to failed — workers are gone after process restart.
+// Paused scans have none: they wait for Resume, also after a restart.
 func (p *PostgresDB) FailStaleActiveScans() (int64, error) {
 	now := time.Now()
 	tag, err := p.pool.Exec(p.ctx, `
@@ -2124,7 +2125,7 @@ func (p *PostgresDB) FailStaleActiveScans() (int64, error) {
 			completed_at = $1,
 			last_update = $1,
 			updated_at = NOW()
-		WHERE status IN ('queued', 'running', 'starting', 'paused', 'cancelling');
+		WHERE status IN ('queued', 'running', 'starting', 'cancelling');
 	`, now)
 	if err != nil {
 		return 0, fmt.Errorf("failed to fail stale scans: %v", err)

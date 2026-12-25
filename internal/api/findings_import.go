@@ -5,6 +5,7 @@ package api
 // is still running, and by Import scan on the Findings page and over MCP.
 
 import (
+	"context"
 	"log"
 	"sort"
 	"strconv"
@@ -88,7 +89,7 @@ func runScanImport(j scanImport) {
 // scan was the first to find. A scan that ran out of time can be resumed and then
 // finishes again: that message has only what came after the first one.
 func sendNewFindings(scanID string) {
-	if utils.PurposeWebhookURL("findings") == "" {
+	if !utils.DiscordConfigured("findings") {
 		return
 	}
 	toldKey := "findings_told_" + scanID
@@ -96,7 +97,7 @@ func sendNewFindings(scanID string) {
 	if err == nil && total > 0 {
 		var scan *db.ScanRecord
 		if scan, err = db.GetScan(scanID); err == nil {
-			err = utils.SendPurposeWebhookErr("findings", triage.ScanMessage(scan, total, worst, publicOrigin()))
+			err = utils.SendDiscord(context.Background(), "findings", triage.ScanCard(scan, total, worst, publicOrigin()))
 		}
 		if err == nil && scan.Status != "completed" {
 			err = db.SetSetting(toldKey, strconv.FormatInt(last, 10))

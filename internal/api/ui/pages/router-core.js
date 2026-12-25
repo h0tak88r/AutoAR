@@ -43,7 +43,7 @@
  const { replace = false, noHistory = false } = opts;
  const state = window.state;
  if (state.scanDetailId !== scanId) {
- state.scanDetailUI = { filesPage: 1, filesPerPage: 200, previewPage: 1, previewPerPage: 100, selectedFileName: null };
+ state.scanDetailUI = { filesPage: 1, filesPerPage: 200 };
  window.clearScanDetailRefreshTimer();
  window._scanDetailKnownFiles = new Set();
  window._scanDetailRefreshId = scanId;

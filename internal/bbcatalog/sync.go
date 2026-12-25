@@ -77,7 +77,7 @@ func (r *SyncResult) Announce() {
 	if more := len(news) - newsLines; more > 0 {
 		news = append(news[:newsLines:newsLines], fmt.Sprintf("and %d more", more))
 	}
-	utils.SendMonitorWebhook("**Bug bounty programs that changed**\n" + strings.Join(news, "\n"))
+	utils.TellDiscord("new_scopes", utils.DiscordCard{Title: "Bug bounty programs that changed", Text: strings.Join(news, "\n")})
 }
 
 // source is one place programs come from. Each is read in a child process of its

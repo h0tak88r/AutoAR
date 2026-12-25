@@ -45,7 +45,7 @@ function open(address, answers = {}, extra = {}) {
     apiFetch: (p) => ask('GET ' + p),
     apiPost: (p, body) => ask('POST ' + p, body),
     apiDelete: (p) => ask('DELETE ' + p),
-    uiConfirm: async () => true, renderReportTemplates() {}, HuntConnectorsPage: { html: () => '', load() {} },
+    uiConfirm: async () => true, renderReportTemplates() {},
     uiIcon: () => '',
     ...extra,
   };
@@ -107,6 +107,8 @@ test('any other address is left alone', async () => {
 // The buttons of a card: text, look, and what each one does.
 const buttons = (html) => [...html.matchAll(/<button type="button" class="btn (btn-\w+) btn-sm" (?:onclick="window\.SettingsPage\.([^"]*)"|data-edit="(\w+)")[^>]*>([^<]*)<\/button>/g)]
   .map(([, look, run, edit, text]) => `${text}: ${run || `opens ${edit}`}${look === 'btn-primary' ? ', primary' : ''}`);
+// Those of the last row, which every card with an account has.
+const RESEARCHER = ['Add: opens researcher', 'Save: saveGmailAliases(), primary'];
 // The text of a piece of the page, a space after each box and button.
 const words = (html) => `>${html}`.split('<').map((p) => (/^\/(div|span|button|p|ol)>/.test(p) ? ' ' : '') + p.slice(p.indexOf('>') + 1)).join('').split(/\s+/).join(' ').trim();
 
@@ -168,7 +170,7 @@ test('at an address that Google refuses the card says so and has no Connect', ()
     assert.equal(card.includes(`value="${origin}/settings"`) && card.includes('connectGmail(true)'), ok, origin);
   }
   const { page } = open('http://autoar.example.com/settings');
-  assert.deepEqual(buttons(page.gmailCard({ ...two, accounts: [two.accounts[0], account('b@example.com', { ended: true })] })), ['Disconnect: disconnectGmail(0)', 'Remove: disconnectGmail(1)'], 'a connection is not lost by it');
+  assert.deepEqual(buttons(page.gmailCard({ ...two, accounts: [two.accounts[0], account('b@example.com', { ended: true })] })), ['Disconnect: disconnectGmail(0)', 'Remove: disconnectGmail(1)', ...RESEARCHER], 'a connection is not lost by it');
 });
 
 test('two accounts have a row each, and Disconnect asks first and ends that one', async () => {
@@ -176,7 +178,7 @@ test('two accounts have a row each, and Disconnect asks first and ends that one'
   await x.page.loadGmail();
   const row = x.card().split('<div class="st-edit"')[0];
   assert.deepEqual(buttons(row), ['Add another: connectGmail(), primary', 'Change Google app: opens gmail']);
-  assert.deepEqual(buttons(x.card()).slice(-2), ['Disconnect: disconnectGmail(0)', 'Disconnect: disconnectGmail(1)']);
+  assert.deepEqual(buttons(x.card()).slice(-4), ['Disconnect: disconnectGmail(0)', 'Disconnect: disconnectGmail(1)', ...RESEARCHER]);
   assert.equal(x.card().match(/>Connected</g).length, 2);
   assert.doesNotMatch(x.card(), /role="alert"|7 days: set|If this happens/);
   await x.page.disconnectGmail(1);
@@ -191,6 +193,26 @@ test('two accounts have a row each, and Disconnect asks first and ends that one'
   await kept.page.disconnectGmail(0);
   assert.deepEqual(asked, ['Disconnect tester@example.com? Hunts can no longer read the mails to its addresses.']);
   assert.deepEqual(kept.seen.asked, [['GET /api/settings/gmail']]);
+});
+
+test('the researcher addresses are one field, and what is refused stays in it', async () => {
+  const address = 'hunter-7@wearehackerone.com';
+  let answer = new Error('"x" is not an address of a platform.');
+  const x = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': connected, 'POST /api/settings/gmail/aliases': () => { if (answer instanceof Error) throw answer; return answer; } });
+  assert.doesNotMatch(x.page.gmailCard(empty), /gmail-aliases/);
+  await x.page.loadGmail();
+  x.element('gmail-aliases').value = 'x';
+  await x.page.saveGmailAliases();
+  assert.deepEqual(x.seen.asked.at(-1), ['POST /api/settings/gmail/aliases', { aliases: 'x' }]);
+  assert.deepEqual(x.seen.toasts.at(-1), ['error', 'Not saved', '"x" is not an address of a platform.']);
+  assert.doesNotMatch(x.card(), new RegExp(address));
+  answer = { ...connected, aliases: [address, '<b>@intigriti.me'] };
+  await x.page.saveGmailAliases();
+  assert.match(x.card(), /hunter-7@wearehackerone\.com, &lt;b&gt;@intigriti\.me/);
+  assert.doesNotMatch(x.card(), /<b>@/);
+  assert.match(x.card(), /value="hunter-7@wearehackerone\.com, [^"]*"[^>]* id="gmail-aliases"|id="gmail-aliases"[^>]* value="hunter-7@wearehackerone\.com, /);
+  // They stay when no mailbox is connected any more.
+  assert.match(x.page.gmailCard({ ...ready, aliases: [address] }), /gmail-aliases/);
 });
 
 test('an account that ended or will end says what to do, the others do not', () => {

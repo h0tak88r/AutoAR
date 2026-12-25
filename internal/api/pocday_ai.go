@@ -57,6 +57,8 @@ type pocdaySource struct {
 	Kind  string   `json:"kind"` // repo | commit | article
 	Files []string `json:"files,omitempty"`
 	Text  string   `json:"-"`
+	// Listing names what a repo holds besides its README, licence and pictures.
+	Listing []string `json:"-"`
 }
 
 // ── fetching ─────────────────────────────────────────────────────────────────
@@ -256,7 +258,8 @@ var (
 		".txt": true, ".http": true, ".req": true, ".nse": true, ".lua": true}
 	pocdayBinExt = map[string]bool{".exe": true, ".dll": true, ".msi": true, ".scr": true, ".bat": true, ".cmd": true,
 		".vbs": true, ".jar": true, ".apk": true, ".zip": true, ".rar": true, ".7z": true, ".gz": true, ".bin": true, ".ps1": true}
-	pocdaySkipDirRE = regexp.MustCompile(`(?i)(^|/)(node_modules|vendor|\.github|tests?|docs?|images?|assets|screenshots?|venv|\.venv|dist|build)/`)
+	pocdayBoilerplateRE = regexp.MustCompile(`(?i)(^|/)(readme[^/]*|licen[cs]e[^/]*|copying|notice|\.git(ignore|attributes|keep)|\.nojekyll|(code_of_conduct|contributing|security|funding)[^/]*)$|(^|/)\.github/|\.(png|jpe?g|gif|svg|webp|ico|bmp|mp4|mov|webm)$`)
+	pocdaySkipDirRE     = regexp.MustCompile(`(?i)(^|/)(node_modules|vendor|\.github|tests?|docs?|images?|assets|screenshots?|venv|\.venv|dist|build)/`)
 )
 
 // pocdayRankFiles picks the files most likely to hold the exploit logic.
@@ -365,6 +368,11 @@ func pocdayRepoSource(owner, repo, cve, ref, sub string) (*pocdaySource, string,
 	}
 	readme, picks, codeCount, binCount := pocdayRankFiles(paths, sizes, cve)
 	src := &pocdaySource{URL: "https://github.com/" + owner + "/" + repo, Kind: "repo"}
+	for _, p := range paths {
+		if p != readme && !pocdayBoilerplateRE.MatchString(p) {
+			src.Listing = append(src.Listing, p)
+		}
+	}
 	if sub != "" {
 		src.URL += "/tree/" + ref + "/" + sub
 	}
@@ -393,6 +401,9 @@ func pocdayRepoSource(owner, repo, cve, ref, sub string) (*pocdaySource, string,
 		}
 		fmt.Fprintf(&b, "\n--- %s ---\n%s\n", p, txt)
 		src.Files = append(src.Files, p)
+	}
+	if len(src.Files) == 0 && (readme != "" || len(picks) > 0) {
+		return nil, "", fmt.Errorf("repo files unreadable")
 	}
 	src.Text = clipText(b.String(), pocdaySourceTotalMax)
 	return src, pocdaySuspiciousReason(src.Text, readmeText, codeCount, binCount), nil

@@ -597,7 +597,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.DELETE("/findings/:id/comments/:cid", apiDeleteFindingComment)
 		apiGroup.GET("/notifications", apiListNotifications)
 		apiGroup.POST("/notifications/read", apiReadNotifications)
-		apiGroup.POST("/notifications/test", requireAdmin(), apiNotificationsTest)
+		apiGroup.GET("/settings/discord", requireAdmin(), apiDiscordSettings)
+		apiGroup.POST("/settings/discord", requireAdmin(), apiSaveDiscordSettings)
+		apiGroup.GET("/settings/discord/channels", requireAdmin(), apiDiscordChannels)
+		apiGroup.POST("/settings/discord/test", requireAdmin(), apiTestDiscord)
 		// Credentials manager — admin-only (test-credential secrets). All-static
 		// segments (id travels in body/query) so there's no httprouter wildcard
 		// conflict with /credentials/scan and /credentials/watch.
@@ -620,24 +623,6 @@ func SetupAPI() *gin.Engine {
 
 		registerAnnouncementRoutes(apiGroup)
 
-		// Settings ▸ Hunt Connectors.
-		apiGroup.GET("/hunt/connectors", auth, apiHuntListConnectors)
-		apiGroup.POST("/hunt/connectors", auth, requireAdmin(), apiHuntSaveConnector)
-		apiGroup.POST("/hunt/connectors/test", auth, requireAdmin(), apiHuntTestConnector)
-		apiGroup.PATCH("/hunt/connectors/:id/enabled", auth, requireAdmin(), apiHuntEnableConnector)
-		apiGroup.DELETE("/hunt/connectors/:id", auth, requireAdmin(), apiHuntDeleteConnector)
-		// External MCP servers the agent may use (admin-only management; the
-		// agent passthrough is gated by each server's enabled flag).
-		mcps := apiGroup.Group("/mcp")
-		mcps.Use(requireAdmin())
-		{
-			mcps.GET("/servers", apiMCPListServers)
-			mcps.POST("/servers", apiMCPUpsertServer)
-			mcps.POST("/servers/import", apiMCPImportServers)
-			mcps.PATCH("/servers/:id/enabled", apiMCPSetServerEnabled)
-			mcps.POST("/servers/:id/test", apiMCPTestServer)
-			mcps.DELETE("/servers/:id", apiMCPDeleteServer)
-		}
 		// HackerOne per-account web sessions (needed for H1 GraphQL claiming).
 		apiGroup.GET("/credentials/h1-sessions", requireAdmin(), apiListH1Sessions)
 		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)
@@ -729,15 +714,21 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/cve-radar/rereview", apiCVERereviewStatus)
 		// PoC-day pipeline (radar PoC → template → targeted pass)
 		apiGroup.GET("/pocday", apiPocdayStatus)
-		apiGroup.GET("/pocday/:cve", apiPocdayRun)
 		apiGroup.POST("/pocday/:cve/run", apiPocdayRunNow)
 		apiGroup.POST("/pocday/:cve/approve", apiPocdayApprove)
 		apiGroup.POST("/pocday/:cve/reject", apiPocdayReject)
 		apiGroup.PUT("/pocday/settings", apiPocdaySettings)
 		// Approve all waiting CVE scans; flag a CVE as a false positive / not valid.
 		apiGroup.POST("/pocday/approve-all", apiPocdayApproveAll)
-		apiGroup.POST("/cves/:id/flag", apiFlagCVE)
-		apiGroup.DELETE("/cves/:id/flag", apiUnflagCVE)
+		apiGroup.POST("/cves/remove", apiRemoveCVEs)
+		apiGroup.POST("/cves/restore", apiRestoreCVEs)
+		apiGroup.PATCH("/cves/:id/verdict", apiSetCVEVerdict)
+		apiGroup.PUT("/cves/:id/template", apiSaveCVETemplate)
+		apiGroup.GET("/scan-schedules", apiListScanSchedules)
+		apiGroup.POST("/scan-schedules", apiCreateScanSchedule)
+		apiGroup.PATCH("/scan-schedules/:id", apiUpdateScanSchedule)
+		apiGroup.POST("/scan-schedules/:id/run", apiRunScanScheduleNow)
+		apiGroup.DELETE("/scan-schedules/:id", apiDeleteScanSchedule)
 		apiGroup.GET("/scans", apiListScans)
 		apiGroup.GET("/scans/:id/results/summary", scanGate(apiScanResultsSummary))
 		apiGroup.GET("/scans/:id/results/files", scanGate(apiScanResultFiles))

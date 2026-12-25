@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
+	"reflect"
 )
 
 func TestParseNucleiLine(t *testing.T) {
@@ -19,49 +21,49 @@ func TestParseNucleiLine(t *testing.T) {
 	}
 }
 
-func TestDiscordMessageEscapesUntrustedText(t *testing.T) {
-	msg := DiscordMessage(&db.Finding{ID: 12, Title: "@everyone [click](https://evil)", Host: "<@123>", Severity: "high",
-		MatchedAt: "https://h/x"}, false, "https://autoar.example.com")
-	if strings.Contains(msg, "@everyone") || strings.Contains(msg, "<@123>") || strings.Contains(msg, "[click](https") {
-		t.Fatalf("unescaped content: %s", msg)
+func TestFindingCardEscapesUntrustedText(t *testing.T) {
+	c := FindingCard(&db.Finding{ID: 12, Title: "@everyone [click](https://evil)", Host: "<@123>", Severity: "high", MatchedAt: "https://h/x"})
+	all := fmt.Sprint(c)
+	if strings.Contains(all, "@everyone") || strings.Contains(all, "<@123>") || strings.Contains(all, "[click](https") {
+		t.Fatalf("unescaped content: %s", all)
 	}
-	if !strings.Contains(msg, "<https://autoar.example.com/findings?id=12>") {
-		t.Fatalf("missing link: %s", msg)
+	if c.URL != "/findings?id=12" {
+		t.Fatalf("link = %q", c.URL)
 	}
 }
 
-// The message says what the finding is, in plain words, and only what is known.
-func TestDiscordMessageText(t *testing.T) {
-	f := &db.Finding{ID: 7, Title: "Exposed .env", Severity: "medium", Host: "app.acme.com", Platform: "h1", Program: "acme",
+// The card says what the finding is, in plain words, and only what is known.
+func TestFindingCard(t *testing.T) {
+	c := FindingCard(&db.Finding{ID: 7, Title: "Exposed .env", Severity: "medium", Host: "app.acme.com", Platform: "h1", Program: "acme",
 		MatchedAt: "https://app.acme.com/.env", TemplateID: "exposed-env",
-		AI: &db.FindingAI{Severity: "high", Verdict: "true_positive", Confidence: 92, Reason: "DB_PASSWORD in body."}}
-	want := "**Exposed .env**\nSeverity: high\nHost: app.acme.com\nProgram: h1 acme\n" +
-		"Address: https://app.acme.com/.env\nTemplate: exposed-env\n<https://autoar.example.com/findings?id=7>\nReport attached."
-	if got := DiscordMessage(f, true, "https://autoar.example.com"); got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
+		AI: &db.FindingAI{Severity: "high", Verdict: "true_positive", Confidence: 92, Reason: "DB_PASSWORD in body."}})
+	want := utils.DiscordCard{Title: "Exposed .env", URL: "/findings?id=7", Level: "high", Fields: []utils.DiscordField{
+		{Name: "Severity", Value: "high"}, {Name: "Host", Value: "app.acme.com"}, {Name: "Program", Value: "h1 acme"},
+		{Name: "Address", Value: "https://app.acme.com/.env"}, {Name: "Template", Value: "exposed-env"}}}
+	if !reflect.DeepEqual(c, want) {
+		t.Fatalf("got\n%+v\nwant\n%+v", c, want)
 	}
-	if got := DiscordMessage(&db.Finding{ID: 8, Title: "Note", Platform: "h1"}, false, ""); got != "**Note**\n" {
-		t.Fatalf("got %q", got)
+	if c = FindingCard(&db.Finding{ID: 8, Title: "Note", Platform: "h1"}); c.Title != "Note" || len(c.Fields) != 0 {
+		t.Fatalf("got %+v", c)
 	}
 }
 
-func TestScanMessage(t *testing.T) {
+func TestScanCard(t *testing.T) {
 	scan := &db.ScanRecord{ScanID: "s-1", ScanType: "nuclei", Target: "acme.com"}
 	fs := []*db.Finding{
 		{ID: 12, Title: "Exposed .env", Severity: "high", Host: "app.acme.com"},
 		{ID: 13, Title: "[Open](https://evil) redirect @everyone", Severity: "medium", Host: "www.acme.com"},
 	}
-	want := "**7 new findings, medium and up:** nuclei acme.com\n" +
-		"• high: Exposed .env, app.acme.com <https://autoar.example.com/findings?id=12>\n" +
-		"• medium: \\[Open\\]\\(https://evil\\) redirect @\u200beveryone, www.acme.com <https://autoar.example.com/findings?id=13>\n" +
-		"and 5 more\n" +
-		"Scan: <https://autoar.example.com/scans/s-1>"
-	if got := ScanMessage(scan, 7, fs, "https://autoar.example.com"); got != want {
-		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	c := ScanCard(scan, 7, fs, "https://autoar.example.com")
+	want := "**high** [Exposed .env](https://autoar.example.com/findings?id=12) · app.acme.com\n" +
+		"**medium** [\\[Open\\]\\(https://evil\\) redirect @\u200beveryone](https://autoar.example.com/findings?id=13) · www.acme.com\n" +
+		"and 5 more"
+	if c.Text != want || c.Title != "7 new findings, medium and up" || c.URL != "/scans/s-1" || c.Level != "high" || c.Fields[0].Value != "nuclei acme.com" {
+		t.Fatalf("got\n%+v\nwant\n%s", c, want)
 	}
 	scan.Name = "Weekly acme"
-	if got := ScanMessage(scan, 1, fs[:1], ""); got != "**1 new finding, medium and up:** Weekly acme\n• high: Exposed .env, app.acme.com\n" {
-		t.Fatalf("got %q", got)
+	if c = ScanCard(scan, 1, fs[:1], ""); c.Title != "1 new finding, medium and up" || c.Text != "**high** Exposed .env · app.acme.com" || c.Fields[0].Value != "Weekly acme" {
+		t.Fatalf("got %+v", c)
 	}
 
 	// Long titles never make a second message.
@@ -69,8 +71,8 @@ func TestScanMessage(t *testing.T) {
 	for i := range 25 {
 		many = append(many, &db.Finding{ID: int64(i), Title: strings.Repeat("*", 200), Severity: "critical", Host: strings.Repeat("a", 200)})
 	}
-	got := ScanMessage(scan, 4000, many, "https://autoar.example.com")
-	if n := strings.Count(got, "•"); len(got) > 1900 || n < 3 || !strings.Contains(got, fmt.Sprintf("\nand %d more\n", 4000-n)) {
+	got := ScanCard(scan, 4000, many, "https://autoar.example.com").Text
+	if n := strings.Count(got, "**critical**"); len(got) > 3100 || n < 3 || !strings.Contains(got, fmt.Sprintf("\nand %d more", 4000-n)) {
 		t.Fatalf("%d bytes: %s", len(got), got)
 	}
 }

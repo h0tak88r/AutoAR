@@ -308,18 +308,6 @@ func CollectCNAMEsWithOptions(opts Options) (*Result, error) {
 		}
 	}
 
-	// Send result files to the monitor webhook (only for standalone CLI runs, not tracked API scans)
-	if utils.GetCurrentScanID() == "" {
-		webhookURL := os.Getenv("MONITOR_WEBHOOK_URL")
-		if webhookURL != "" {
-			if info, err := os.Stat(out); err == nil && info.Size() > 0 {
-				utils.SendWebhookFileAsync(out, fmt.Sprintf("CNAME Records: %d CNAME records found for %s", count, domain))
-			} else if count == 0 {
-				utils.SendWebhookLogAsync(fmt.Sprintf("CNAME collection completed for %s: 0 CNAME records found", domain))
-			}
-		}
-	}
-
 	return &Result{
 		Domain:     domain,
 		Records:    count,

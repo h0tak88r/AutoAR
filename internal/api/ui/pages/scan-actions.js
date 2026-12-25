@@ -182,8 +182,10 @@
 
  async function pauseScan(scanID) {
  try {
- await window.apiPost(`/api/scans/${encodeURIComponent(scanID)}/pause`, {});
- window.showToast('success', 'Scan paused', '');
+ const res = await window.apiPost(`/api/scans/${encodeURIComponent(scanID)}/pause`, {});
+ // A sweep first finishes the batch it is running.
+ if (res && res.message === 'paused') window.showToast('success', 'Scan paused', '');
+ else window.showToast('success', 'Pausing', 'It stops after the batch it is running now. Resume goes on from there.');
  window.loadStats();
  window.loadScans();
  } catch (e) {
@@ -191,14 +193,12 @@
  }
  }
 
- // Resume a PAUSED scan process group (SIGCONT). Distinct from the workflow
- // resumeScan above — a same-scope duplicate `resumeScan` declaration was
- // silently shadowing it, so every Resume button hit this SIGCONT path and
- // failed with "not found or not active" on failed/completed scans.
+ // Lets a PAUSED scan go on, or takes back a pause that has not begun yet.
+ // Distinct from the workflow resumeScan above (a failed or stopped run).
  async function resumePausedScan(scanID) {
  try {
  await window.apiPost(`/api/scans/${encodeURIComponent(scanID)}/resume`, {});
- window.showToast('success', 'Scan resumed', '');
+ window.showToast('success', 'The scan goes on', '');
  window.loadStats();
  window.loadScans();
  } catch (e) {

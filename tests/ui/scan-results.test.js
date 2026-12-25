@@ -37,7 +37,6 @@ function loadBrowserScripts() {
     fmtSize: (n) => `${n || 0} B`,
     copyToClipboard: async () => {},
     previewDataToFlatRows: () => [],
-    categorizeScanArtifactFile: () => 'output',
     getUnifiedTableColumns: () => [],
     renderRowForUnifiedTab: () => '',
     renderDefaultRow: () => '',

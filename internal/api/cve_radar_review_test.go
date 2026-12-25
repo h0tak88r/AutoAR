@@ -25,18 +25,21 @@ func stubReview(t *testing.T) *reviewSeams {
 	t.Helper()
 	withTestDB(t)
 	s := &reviewSeams{sources: []pocdaySource{{URL: "https://github.com/a/b", Kind: "repo", Text: "README: checks the version banner"}}}
-	oldC, oldA, oldG, oldK := cveRadarComplete, cveRadarAIAvailable, cveRadarGatherSources, cveRadarKEVLookup
+	oldC, oldA, oldG, oldK := cveRadarComplete, cveRadarAIAvailable, pocCheckRead, cveRadarKEVLookup
 	t.Cleanup(func() {
-		cveRadarComplete, cveRadarAIAvailable, cveRadarGatherSources, cveRadarKEVLookup = oldC, oldA, oldG, oldK
+		cveRadarComplete, cveRadarAIAvailable, pocCheckRead, cveRadarKEVLookup = oldC, oldA, oldG, oldK
 	})
 	cveRadarAIAvailable = func() bool { return true }
 	cveRadarKEVLookup = func() map[string]bool { return s.kev }
-	cveRadarGatherSources = func(_ string, links []db.CVEPoCLink) ([]pocdaySource, []string) {
+	pocCheckRead = func(_, link string) (pocRead, error) {
 		s.gathers++
-		if len(links) == 0 {
-			t.Errorf("gatherer called with no links")
+		if link == "" {
+			t.Errorf("read called with no link")
 		}
-		return s.sources, nil
+		if len(s.sources) == 0 {
+			return pocRead{}, nil
+		}
+		return pocRead{Source: &s.sources[0]}, nil
 	}
 	cveRadarComplete = func(_ context.Context, system, user string, opt brain.Options) (string, error) {
 		s.calls++
@@ -134,7 +137,7 @@ func TestCVERadarReviewUsesAI(t *testing.T) {
 		if !strings.Contains(system, "UNTRUSTED DATA") || !strings.Contains(system, "version-only") {
 			t.Errorf("system prompt lost its guard or its vocabulary")
 		}
-		if !strings.Contains(user, "CVE: CVE-2026-"+strconv.Itoa(n)+"\n") || !strings.Contains(user, `<poc_source index="1" kind="repo" url="https://github.com/a/b">`) ||
+		if !strings.Contains(user, "CVE: CVE-2026-"+strconv.Itoa(n)+"\n") || !strings.Contains(user, `<poc_source kind="repo" url="https://github.com/a/b">`) ||
 			!strings.Contains(user, "checks the version banner") {
 			t.Errorf("user prompt:\n%s", user)
 		}
@@ -188,17 +191,14 @@ func TestCVERadarReviewUnusableReplyFallsBack(t *testing.T) {
 func TestCVERadarReviewWithoutMaterialStaysUnreviewed(t *testing.T) {
 	s := stubReview(t)
 	s.sources = nil
-	s.reply = func(_ int, _, user string, _ brain.Options) (string, error) {
-		if strings.Contains(user, "<poc_source") || !strings.Contains(user, "No proof-of-concept material could be fetched") {
-			t.Errorf("user prompt:\n%s", user)
-		}
-		return `{"surface":"web","poc":"exploit","note":"The README says it is a full RCE."}`, nil
+	s.reply = func(int, string, string, brain.Options) (string, error) {
+		t.Error("the AI was asked about a PoC nobody could read")
+		return "", errors.New("no")
 	}
 	items := []cveRadarItem{radarItem("CVE-2026-1")}
 	cveRadarReview(items)
-	// The surface is the model's; a PoC it never read is not judged.
-	want := cveRadarTags{Surface: "web", PoC: cveRadarPoCUnreviewed, AI: true}
-	if items[0].Tags != want {
+	want := cveRadarHeuristicTags(radarItem("CVE-2026-1"))
+	if items[0].Tags != want || want.PoC != cveRadarPoCUnreviewed {
 		t.Fatalf("tags = %+v, want %+v", items[0].Tags, want)
 	}
 }

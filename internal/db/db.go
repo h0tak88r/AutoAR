@@ -724,13 +724,13 @@ func CreateScan(scan *ScanRecord) error {
 }
 
 // ErrScanNotResumable is returned by ReactivateScan when the scan row is gone or
-// no longer in a resumable state (failed / timed_out / cancelled / stopped) —
+// no longer in a resumable state (failed / timed_out / cancelled / stopped / paused) —
 // e.g. a concurrent resume already flipped it to running.
 var ErrScanNotResumable = errors.New("scan is not in a resumable state")
 
 // resumableScanStatusesSQL lists the (lowercase) statuses ReactivateScan may
 // re-open.
-const resumableScanStatusesSQL = `'failed', 'timed_out', 'cancelled', 'stopped'`
+const resumableScanStatusesSQL = `'failed', 'timed_out', 'cancelled', 'stopped', 'paused'`
 
 // ScanStatusQueued is a launched scan waiting for a free scan slot. The row is
 // written at launch, so the scan is visible (scan detail, lists, deploy

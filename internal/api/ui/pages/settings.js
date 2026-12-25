@@ -171,7 +171,7 @@
  }
 
  // The next user must not find what this one typed.
- function clearSessionState() { openEditors.clear(); typed.clear(); }
+ function clearSessionState() { openEditors.clear(); typed.clear(); if (window.DiscordSettings) window.DiscordSettings.clear(); }
 
  const forget = (box) => fieldsOf(box).forEach((el) => typed.delete(el.id));
 
@@ -226,30 +226,7 @@
  </div>
  <div class="st-card" id="report-templates-container"></div>`);
 
- const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', connectors: 'plug', integrations: 'link' };
-
- // The Discord channels: what each one gets.
- const CHANNELS = [
- { id: 'new_scopes', name: 'New scopes', about: 'New programs and changes of their scope.' },
- { id: 'scans', name: 'Scans and hits', about: 'Start and end of scans, nuclei hits, Blind XSS and API audits.' },
- { id: 'monitoring', name: 'Monitoring', about: 'Changes of subdomains, URLs and JavaScript, new nuclei templates.' },
- { id: 'findings', name: 'Findings', about: 'New findings from medium up, once per scan; reminders and what you send yourself.' },
- { id: 'credentials', name: 'Test credentials', about: 'Program credentials claimed or revoked, HackerOne sessions that ended.' },
- ];
-
- function channelRow(cfg, c) {
- const isSet = cfg[`webhook_${c.id}_set`];
- const muted = cfg.webhook_mute_all || cfg[`webhook_${c.id}_muted`];
- const input = `webhook-${c.id.replace('_', '-')}-input`;
- return row({
- key: `webhook-${c.id}`, name: c.name, about: c.about,
- chips: muted ? chip('Muted', 'warn') : isSet ? chip('Set', 'ok') : chip('Uses the fallback'),
- act: button('Test', `sendWebhookTest('${c.id}', '${c.name}', this)`),
- end: switchBox(`Post to ${c.name}`, !cfg[`webhook_${c.id}_muted`], `saveWebhookMute('webhook_${c.id}_muted', !this.checked, '${c.name}')`, cfg.webhook_mute_all ? 'disabled' : ''),
- edit: fields(field({ id: input, label: 'Discord webhook', secret: true, type: 'text', saved: isSet, hint: 'https://discord.com/api/webhooks/…' }))
- + actions(saveButton(`saveWebhookField('webhook_${c.id}', '${input}', '${c.name}')`)),
- });
- }
+ const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link' };
 
  function exchangeRow(cfg, id, name, url, permission) {
  const keySet = cfg[`${id}_key_set`], secretSet = cfg[`${id}_secret_set`];
@@ -330,7 +307,6 @@
  ${navBtn('users', 'Users', 'Accounts, password, activity')}
  ${navBtn('status', 'System', 'Health &amp; backups')}
  ${navBtn('mcp', 'MCP Server', 'AI control surface token')}
- ${navBtn('connectors', 'Hunt Connectors', 'MCP servers for hunts')}
  ${navBtn('integrations', 'Integrations', 'Gmail and your browser')}
  </nav>
  </aside>
@@ -346,19 +322,8 @@
  ${editor('mcp-member', fields(field({ id: 'mcp-member-label', label: 'Who or what uses it' })) + actions(saveButton('createMCPMember()', 'Create')))}
  <div class="st-item" id="mcp-member-new" hidden><div class="st-edit">${fields(`<div class="st-field"><label for="mcp-member-token-out">New member token. Copy it now, it is not shown again.</label><div class="st-in"><input type="text" id="mcp-member-token-out" readonly class="form-control premium-input is-mono">${button('Copy', 'copyMCPMemberToken()')}</div></div>`)}</div></div>
  <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: findings, scans, programs, recon, CVEs and coverage. No settings, keys, accounts, secrets or money. It can delete findings, but none of a private scan.' })}`)}
- <div class="settings-section" data-tab="connectors">${window.HuntConnectorsPage.html()}</div>
- ${section('integrations', 'Integrations', about('What hunts may use of yours: mailboxes for their test accounts, and your own signed-in browser.'), `
- <div class="st-card" id="gmail-card">${note('Loading…')}</div>
- ${card(row({
- key: 'browser-link', tile: icon('globe'), name: 'Browser Link',
- about: 'An extension for Chrome and Brave. It keeps a hunt signed in as you and records a tab for it.',
- act: button('Download', 'downloadBrowserLink()'), open: 'How to install',
- edit: `<ol class="st-steps">
- <li>Unzip the file into a folder that stays: the browser reads it from there.</li>
- <li>Open <code>chrome://extensions</code>, turn on Developer mode, press Load unpacked and choose the folder.</li>
- <li>Open a hunt, go to its Credentials tab and press Connect browser. Enter the code it shows in the extension.</li>
- </ol>`,
- }), 'st-next')}`)}
+ ${section('integrations', 'Integrations', about('What hunts may use of yours: the mailboxes for their test accounts.'), `
+ <div class="st-card" id="gmail-card">${note('Loading…')}</div>`)}
  ${section('status', 'System', about('How this server is doing, and the backups of its database.'), `
  <div id="settings-health-panel">${card(note('Checking…'))}</div>
  ${group('Backups', card(`
@@ -436,15 +401,7 @@
  })))}
  ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}`)}
 
- ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `
- ${card(row({
- key: 'notify', tile: icon('bell'), name: 'All notifications', chips: cfg.webhook_mute_all ? chip('Muted', 'warn') : '', about: 'Off: nothing is posted anywhere. The switches below stay as they are.',
- end: switchBox('Post notifications', !cfg.webhook_mute_all, "saveWebhookMute('webhook_mute_all', !this.checked, 'All notifications')"),
- }))}
- ${group('Channels', card(CHANNELS.map((c) => channelRow(cfg, c)).join('') + row({
- key: 'webhook-monitor', name: 'Fallback', chips: setChip(cfg.monitor_webhook_set), about: 'Gets the messages of every kind without a channel of its own.',
- edit: fields(field({ id: 'monitor-webhook-input', label: 'Discord webhook', secret: true, type: 'text', saved: cfg.monitor_webhook_set, hint: 'https://discord.com/api/webhooks/…' })) + actions(saveButton('saveWebhookSettings()')),
- })))}`)}
+ ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `<div id="discord-settings">${card(note('Loading…'))}</div>`)}
 
  ${section('users', 'Users', '<p class="st-about" id="settings-me-label"></p>', `
  <div id="settings-users-manager">${card(note('Loading…'))}</div>
@@ -469,7 +426,7 @@
  loadProxyPool();
  if (window.BackupUI) window.BackupUI.renderCard('backup-card');
  loadMCPStatus();
- window.HuntConnectorsPage.load();
+ if (window.DiscordSettings) window.DiscordSettings.load();
  loadGmail();
  loadUsersPanel();
  window.renderReportTemplates();
@@ -864,8 +821,8 @@
  try {
  await window.apiPost(`/api/accounts/${id}/money-share`, { money_share: share });
  window.showToast('success', 'Money share saved', share === 0
- ? 'This account is no longer counted in Money. Sync YWH to update the ledger.'
- : `${share}% of this account's bounties count in Money. Sync YWH to update the ledger.`);
+ ? 'This account is no longer counted in Money. The ledger follows with the next daily sync.'
+ : `${share}% of this account's bounties count in Money. The ledger follows with the next daily sync.`);
  await loadSettingsAccounts();
  } catch (e) {
  window.showToast('error', 'Money share failed', e.message);
@@ -1187,7 +1144,7 @@
  if (train) train.addEventListener('change', () => saveFreeTraining(train));
  }
 
- const RESTS = { limit: 'At its limit', credit: 'Not free for this account', key: 'Key refused', gone: 'Retired or not offered to you', down: 'No answer' };
+ const RESTS = { limit: 'At its limit', credit: 'Not free for this account', key: 'Key refused', gone: 'Retired or not offered to you', refused: 'Refused the task', paid: 'Costs money now', down: 'No answer' };
  function freeTag(m) {
  const until = m.rest && new Date(m.rest.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
  const lines = m.rest ? [`${RESTS[m.rest.kind] || RESTS.down}, tried again at ${until}`, m.rest.reason] : [m.in_use ? 'In use now' : 'Ready', m.trains ? 'Trains on what you send' : ''];
@@ -1468,80 +1425,6 @@
  window.showToast('error', 'Error', e.message);
  }
  if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
- }
-
- async function saveWebhookField(field, inputId, label) {
- const input = document.getElementById(inputId);
- if (!input) return;
- const webhook = input.value.trim();
- if (!webhook) { window.showToast('info', 'No change', 'Enter a webhook URL to set or replace it.'); return; }
- try {
- const headers = await window.buildAuthHeaders({ 'Content-Type': 'application/json' });
- const res = await fetch('/api/settings', { method: 'POST', headers, body: JSON.stringify({ [field]: webhook }) });
- if (!res.ok) throw new Error('Failed to update webhook');
- window.showToast('success', 'Saved!', label + ' updated.');
- saved(inputId);
- try { window.state.config = await window.apiFetch('/api/config'); renderSettings(); } catch(_) {}
- } catch (e) { window.showToast('error', 'Error', e.message); }
- }
-
- // Mute / unmute a purpose channel. On success the config is re-fetched and the
- // section re-rendered, so the badge flips to "muted" (or back) on its own.
- async function saveWebhookMute(field, muted, label) {
- try {
- const headers = await window.buildAuthHeaders({ 'Content-Type': 'application/json' });
- const res = await fetch('/api/settings', { method: 'POST', headers, body: JSON.stringify({ [field]: !!muted }) });
- if (!res.ok) throw new Error('Failed to update');
- window.showToast('success', muted ? 'Muted' : 'Unmuted', `${label} ${muted ? 'silenced — no posts, no fallback.' : 'will post again.'}`);
- try { window.state.config = await window.apiFetch('/api/config'); renderSettings(); } catch(_) {}
- } catch (e) {
- window.showToast('error', 'Error', e.message);
- try { window.state.config = await window.apiFetch('/api/config'); renderSettings(); } catch(_) {} // revert the checkbox
- }
- }
-
- // Send a one-off test message to a channel to confirm it's actually wired,
- // without waiting for a real event. The backend posts through the channel's
- // resolved URL regardless of mute, and reports whether the dedicated channel or
- // the monitor fallback was used and whether the channel is currently muted.
- async function sendWebhookTest(purpose, label, btn) {
- if (btn) { btn.disabled = true; btn.textContent = '…'; }
- try {
- const r = await window.apiPost('/api/notifications/test', { purpose });
- const where = r && r.used === 'fallback' ? ' via the fallback webhook' : '';
- const muteNote = r && r.muted ? ' — note: this channel is muted, so normal events stay silenced' : '';
- window.showToast('success', 'Test sent', `${label}: check Discord${where}.${muteNote}`);
- } catch (e) {
- window.showToast('error', 'Test failed', (e && e.message) || String(e));
- } finally {
- if (btn) { btn.disabled = false; btn.textContent = 'Test'; }
- }
- }
-
- async function saveWebhookSettings() {
- const input = document.getElementById('monitor-webhook-input');
- if (!input) return;
- const webhook = input.value.trim();
- // The raw webhook is no longer returned by /api/config (it's a secret), so the
- // field renders empty; an empty submit means "no change" rather than clearing it.
- if (!webhook) {
- window.showToast('info', 'No change', 'Enter a webhook URL to set or replace the current one.');
- return;
- }
- try {
- const headers = await window.buildAuthHeaders({ 'Content-Type': 'application/json' });
- const res = await fetch('/api/settings', {
- method: 'POST',
- headers,
- body: JSON.stringify({ monitor_webhook: webhook })
- });
- if (!res.ok) throw new Error('Failed to update webhook');
- window.showToast('success', 'Saved!', 'Notification webhook updated.');
- saved('monitor-webhook-input');
- try { window.state.config = await window.apiFetch('/api/config'); renderSettings(); } catch(_) {}
- } catch (e) {
- window.showToast('error', 'Error', e.message);
- }
  }
 
  // Save the Cloudflare R2 account the backups use. Non-secret fields are always sent
@@ -2047,14 +1930,14 @@
  // ── Audit activity log (admin only) ───────────────────────────────────────
  const AUDIT_ACTION_LABELS = {
  'scan.launch': 'launched scan', 'scan.delete': 'deleted scan', 'scan.bulk_delete': 'bulk-deleted scans',
- 'settings.update': 'updated settings', 'user.create': 'created user', 'user.update': 'updated user',
+ 'settings.update': 'updated settings', 'settings.discord': 'changed the Discord settings', 'notifications.test': 'sent a Discord test', 'user.create': 'created user', 'user.update': 'updated user',
  'user.delete': 'deleted user', 'auth.login': 'signed in', 'auth.login_failed': 'failed sign-in', 'auth.logout': 'signed out',
  'auth.token': 'made a token for another program', 'auth.change_password': 'changed password', 'auth.change_password_failed': 'failed password change',
  'account.upsert': 'saved platform account', 'account.toggle': 'toggled platform account', 'account.delete': 'deleted platform account',
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
- 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail',
+ 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail', 'gmail.aliases': 'changed the researcher addresses',
  'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.refused': 'refused a hunt a sign-up',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
@@ -2095,7 +1978,7 @@
  }
 
  window.SettingsPage = {
- // What the card of the backups (pages/backup-ui.js) is made of.
+ // What the cards of the backups (pages/backup-ui.js) and of Discord (pages/discord-settings.js) are made of.
  parts: { row, field, fields, checkBox, chip, actions, draw, saved },
  clearSessionState,
  loadConfig,
@@ -2118,7 +2001,6 @@
  ACCT_PLATFORMS,
  loadAIProviders,
  saveTimeoutSettings,
- saveWebhookSettings,
  saveR2Settings,
  saveBBHunterID,
  loadProxyPool,
@@ -2135,9 +2017,6 @@
  checkSubfinderEnvs,
  saveBinanceKeys,
  saveBybitKeys,
- saveWebhookField,
- saveWebhookMute,
- sendWebhookTest,
  saveShodanKeys,
  saveDockerHub,
  clearShodanKeys,
@@ -2168,8 +2047,8 @@
  loadGmail,
  gmailCard,
  connectGmail,
- downloadBrowserLink,
  disconnectGmail,
+ saveGmailAliases,
  copyGmailRedirect,
  };
 
@@ -2293,7 +2172,7 @@
  }
  }
 
- // ── Integrations: the Gmail accounts for sign-ups, and Browser Link ──
+ // ── Integrations: the Gmail accounts for sign-ups ──
 
  // Google sends the browser back to this page with a state and a code. They leave the
  // address at once, so that no history and no bookmark keeps them.
@@ -2346,13 +2225,20 @@
  about: 'Hunts sign up with addresses of these mailboxes, and read only the mails to those addresses.',
  ...(here && { edit: gmailClientForm(s), ...(s.client_set ? { act: button(connect, 'connectGmail()', 'btn-primary'), open: 'Change Google app' } : { open: connect, cls: 'btn-primary' }) }),
  });
+ const aliases = s.aliases || [];
+ const names = row({
+ key: 'researcher', name: 'Researcher addresses', open: aliases.length ? 'Edit' : 'Add',
+ about: aliases.length ? escValue(aliases.join(', ')) : 'Hunts on HackerOne, Bugcrowd and Intigriti can sign up with your address there.',
+ edit: fields(field({ id: 'gmail-aliases', label: 'One for each platform', value: aliases.join(', '), hint: 'you@wearehackerone.com, you@bugcrowdninja.com, you@intigriti.me' }))
+ + note('The platform has to forward them to one of the mailboxes above.') + actions(saveButton('saveGmailAliases()', 'Save')),
+ });
  return out + s.accounts.map((a, i) => row({
  name: escValue(a.address), chips: a.ended ? chip('Ended', 'bad') : chip('Connected', 'ok'),
  about: a.ended ? `If this happens every 7 days, the Google app is in "Testing": ${production}.`
  : a.ends_at ? `Google ends this on ${escValue(new Date(a.ends_at * 1000).toLocaleDateString())}. A Google app in "Testing" loses its accounts after 7 days: ${production}, then connect again.` : '',
  act: a.ended && here && s.client_set ? button('Connect again', 'connectGmail()') : '',
  end: button(a.ended ? 'Remove' : 'Disconnect', `disconnectGmail(${i})`),
- })).join('');
+ })).join('') + (s.accounts.length || aliases.length ? names : '');
  }
 
  function showGmail(s, problem) {
@@ -2378,20 +2264,6 @@
    }
  }
 
- async function downloadBrowserLink() {
-   try {
-     const res = await fetch(`${window.API}/api/browser-link/extension`, { headers: await window.buildAuthHeaders() });
-     if (!res.ok) throw new Error(((await res.json().catch(() => null)) || {}).error || `HTTP ${res.status}`);
-     const a = document.createElement('a');
-     a.href = URL.createObjectURL(await res.blob());
-     a.download = 'autoar-browser-link.zip';
-     a.click();
-     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-   } catch (e) {
-     window.showToast('error', 'Not downloaded', e.message);
-   }
- }
-
  // connectGmail goes to Google. With form it saves the client typed there first.
  async function connectGmail(form) {
    const value = id => document.getElementById(id).value.trim();
@@ -2405,6 +2277,17 @@
      window.location.assign(r.url);
    } catch (e) {
      window.showToast('error', 'Not connected', e.message);
+   }
+ }
+
+ async function saveGmailAliases() {
+   try {
+     const s = await window.apiPost('/api/settings/gmail/aliases', { aliases: document.getElementById('gmail-aliases').value });
+     saved('gmail-aliases');
+     showGmail(s);
+     window.showToast('success', 'Saved', 'New hunts sign up with them.');
+   } catch (e) {
+     window.showToast('error', 'Not saved', e.message);
    }
  }
 

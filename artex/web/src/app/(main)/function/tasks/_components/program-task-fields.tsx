@@ -2,15 +2,18 @@
 
 import * as React from "react";
 
+import { type LucideIcon, MailIcon } from "lucide-react";
+
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { HuntTestAccount } from "@/lib/types";
+import type { HuntInbox, HuntTestAccount } from "@/lib/types";
 
 import { type ProgramTaskAction, type ProgramTaskState, programTaskLimits } from "../_state/program-task.reducer";
 
@@ -225,27 +228,82 @@ function ScopeRead({ platform, at }: { platform?: string; at?: number }) {
   );
 }
 
-// ProgramSignups lets the hunt make test accounts with the Gmail connected in AutoAR's settings.
-export function ProgramSignups({ state, dispatch }: Props) {
-  const { program } = state;
+// ProgramInbox is the Gmail connected in AutoAR's settings, and whether the hunt may sign up
+// with it.
+export function ProgramInbox({ state, dispatch }: Props) {
+  const { program, inbox } = state;
   React.useEffect(() => {
     if (!program) return;
     const request = new AbortController();
-    const loaded = (offered: boolean) => !request.signal.aborted && dispatch({ type: "signupsLoaded", offered });
-    api.huntSignups(request.signal).then(loaded, () => loaded(false));
+    const loaded = (next: HuntInbox | null) => {
+      if (!request.signal.aborted) dispatch({ type: "inboxLoaded", inbox: next });
+    };
+    api.huntInbox(program.platform, request.signal).then(loaded, () => loaded(null));
     return () => request.abort();
   }, [program, dispatch]);
 
-  if (!state.signupsOffered) return null;
+  const name = t("Email inbox");
   return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label.
-    <label className="flex cursor-pointer items-center gap-2 text-sm">
-      <Checkbox
-        checked={state.signups}
-        onCheckedChange={(checked) => dispatch({ type: "signupsTicked", ticked: checked === true })}
-      />
-      {t("Let this hunt sign up with my Gmail (at most 5 accounts)")}
-    </label>
+    <SignInRow
+      icon={MailIcon}
+      name={name}
+      about={
+        inbox ? (
+          <>
+            <span className="text-foreground [overflow-wrap:anywhere]">{inbox.mailboxes.join(", ")}</span>
+            <br />
+            {inbox.address
+              ? t("The hunt may make up to 5 test accounts with {address}, and reads the mails to them.", {
+                  address: inbox.address,
+                })
+              : t("The hunt may make up to 5 test accounts with it, and reads the mails to them.")}
+          </>
+        ) : inbox === null ? (
+          t("No Gmail can be used. It is connected in AutoAR's Settings, under Integrations.")
+        ) : program ? (
+          t("Loading…")
+        ) : (
+          t("Choose a program first.")
+        )
+      }
+      action={
+        <Switch
+          aria-label={name}
+          disabled={!inbox}
+          checked={state.signups}
+          onCheckedChange={(on) => dispatch({ type: "signupsTicked", ticked: on })}
+        />
+      }
+    />
+  );
+}
+
+// SignInRow is one way for a hunt to be signed in to its target.
+export function SignInRow({
+  icon: Icon,
+  name,
+  about,
+  action,
+  children,
+}: {
+  icon: LucideIcon;
+  name: string;
+  about: React.ReactNode;
+  action?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="grid gap-3 p-3">
+      <div className="flex items-start gap-3">
+        <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          <div className="font-medium text-sm">{name}</div>
+          <div className="text-muted-foreground text-xs">{about}</div>
+        </div>
+        {action}
+      </div>
+      {children}
+    </div>
   );
 }
 
@@ -307,9 +365,6 @@ export function ProgramAccounts({ state, dispatch }: Props) {
           </li>
         ))}
       </ul>
-      <p className="text-muted-foreground text-xs">
-        {t("The agents sign in with the accounts you tick, so their passwords are sent to the AI models.")}
-      </p>
     </div>
   );
 }

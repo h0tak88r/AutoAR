@@ -292,11 +292,6 @@ function goToScanResultsPage(scanID) {
   openScanResultsPage(scanID);
 }
 
-/** Categorize scan artifacts for ASM-style layout (recon / vulns / other). */
-function categorizeScanArtifactFile(fileName) {
-  return callPageMethod('ScanCommonPage', 'categorizeScanArtifactFile', [fileName], 'other');
-}
-
 /** Detect module from filename */
 function detectModuleFromFileName(fileName, existingModule) {
   return callPageMethod('ScanCommonPage', 'detectModuleFromFileName', [fileName, existingModule], (existingModule || 'unknown'));
@@ -336,29 +331,8 @@ function renderGFPatternsRow(r, idx, modInfo, sevMeta) {
   return callPageMethod('FindingsRowsPage', 'renderGFPatternsRow', [r, idx, modInfo, sevMeta], '');
 }
 
-/** Get category display info */
-function getCategoryDisplayInfo(category) {
-  return callPageMethod('CategoryDisplayPage', 'getCategoryDisplayInfo', [category], { icon: '[File]', name: 'File', badge: '' });
-}
-
 function parseNucleiFindingLine(line) {
   return callPageMethod('ScanResultsCorePage', 'parseNucleiFindingLine', [line], null);
-}
-
-function scanArtifactRowHtml(f) {
-  return callPageMethod('ScanDetailAsmPage', 'scanArtifactRowHtml', [f], '');
-}
-
-function scanAsmSectionHtml(id, icon, title, subtitle, files, emptyNote) {
-  return callPageMethod('ScanDetailAsmPage', 'scanAsmSectionHtml', [id, icon, title, subtitle, files, emptyNote], '');
-}
-
-async function loadScanDetailVulnerabilityInsights(scanId, allFiles) {
-  return callPageMethod('ScanDetailAsmPage', 'loadScanDetailVulnerabilityInsights', [scanId, allFiles]);
-}
-
-function wireScanFileRows(container, scanId) {
-  return callPageMethod('ScanDetailAsmPage', 'wireScanFileRows', [container, scanId]);
 }
 
 /** Group files by module */
@@ -384,19 +358,9 @@ function renderResultTable(items, type, file) {
   return '';
 }
 
-/** Filter files based on search query and filters */
-function filterScanFiles(files, searchQuery, filters = {}) {
-  return callPageMethod('ScanResultsUtilsPage', 'filterScanFiles', [files, searchQuery, filters], files);
-}
-
 /** Render module badge */
 function renderModuleBadge(module) {
   return callPageMethod('ScanResultsUtilsPage', 'renderModuleBadge', [module], '');
-}
-
-/** Render category badge */
-function renderCategoryBadge(category) {
-  return callPageMethod('ScanResultsUtilsPage', 'renderCategoryBadge', [category], '');
 }
 
 /** Copy all results to clipboard */
@@ -409,12 +373,6 @@ async function renderScanDetailView(scanId) {
 }
 async function loadReconUnifiedTable(scanId, files, containerId, scan) {
   return callPageMethod('ScanDetailPage', 'loadReconUnifiedTable', [scanId, files, containerId, scan]);
-}
-function wireScanDetailFilters(scanId, files) {
-  return callPageMethod('ScanDetailPage', 'wireScanDetailFilters', [scanId, files]);
-}
-async function loadScanFilePreview(scanId, fileName, opts) {
-  return callPageMethod('ScanDetailPage', 'loadScanFilePreview', [scanId, fileName, opts]);
 }
 function clearScanDetailRefreshTimer() {
   return callPageMethod('ScanDetailPage', 'clearScanDetailRefreshTimer');
@@ -476,10 +434,6 @@ function renderSettings() {
 function saveTimeoutSettings() {
   return callPageMethod('SettingsPage', 'saveTimeoutSettings');
 }
-function saveWebhookSettings() {
-  return callPageMethod('SettingsPage', 'saveWebhookSettings');
-}
-
 function updateStatusDot() {
   return callPageMethod('AppCoreActionsPage', 'updateStatusDot');
 }

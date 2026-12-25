@@ -359,3 +359,35 @@ func TestMoneySummaryCountsBankUSDOutsideBounties(t *testing.T) {
 		t.Fatalf("summary = %+v", sum)
 	}
 }
+
+func TestMoneySummaryPartsAddUp(t *testing.T) {
+	withTestDB(t)
+	if err := db.SetSetting(moneyFXRatesKey, `{"EUR":1.2,"EGP":0.025}`); err != nil {
+		t.Fatal(err)
+	}
+	sum := moneySummaryFor([]MoneyAccount{
+		{Name: "HackerOne", Balance: 100, Currency: "USD", Type: "bounty"},
+		{Name: "YesWeHack", Balance: 50, Currency: "EUR", Type: "bounty"},
+		{Name: "QNB", Balance: 10, Currency: "USD", Type: "bank"},
+		{Name: "Bybit", Balance: 5, Currency: "USDT", Type: "crypto"},
+		{Name: "Thndr", Balance: 1000, Currency: "EGP", Type: "stocks"},
+		{Name: "Wallet", Balance: 30, Currency: "EGP", Type: "cash"},
+		{Name: "Elsewhere", Balance: 7, Currency: "XYZ", Type: "cash"},
+	}, nil)
+	// 40 EGP to the dollar, 48 to the euro.
+	want := MoneySummary{TotalEgp: 8037, BountiesUsd: 160, CryptoUsdt: 5, StocksEgp: 1000, CryptoEgp: 200, BountiesEgp: 6400, CashEgp: 437}
+	for name, pair := range map[string][2]float64{
+		"total": {sum.TotalEgp, want.TotalEgp}, "bounties $": {sum.BountiesUsd, want.BountiesUsd}, "crypto": {sum.CryptoUsdt, want.CryptoUsdt},
+		"stocks": {sum.StocksEgp, want.StocksEgp}, "crypto E£": {sum.CryptoEgp, want.CryptoEgp}, "bounties E£": {sum.BountiesEgp, want.BountiesEgp}, "cash": {sum.CashEgp, want.CashEgp},
+		"parts": {sum.StocksEgp + sum.CryptoEgp + sum.BountiesEgp + sum.CashEgp, sum.TotalEgp},
+	} {
+		if !egxClose(pair[0], pair[1]) {
+			t.Errorf("%s = %v, want %v", name, pair[0], pair[1])
+		}
+	}
+	// a rate the user has set wins over the live one
+	t.Setenv("MONEY_EGP_RATE", "50")
+	if r := moneyEGPRate(); r != 50 {
+		t.Errorf("rate = %v", r)
+	}
+}

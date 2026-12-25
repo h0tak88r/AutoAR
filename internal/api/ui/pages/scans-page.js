@@ -110,19 +110,23 @@
  const isActive = ['queued', 'running', 'starting', 'paused', 'cancelling'].includes(statusRaw);
  const showProgress = ['running', 'starting'].includes(statusRaw);
  const noPhaseYet = showProgress && currentPhase === 0 && !phaseName;
+ // Only a sweep over all hosts can pause (can_pause); it stops after the
+ // batch it is running, and until then the pause can be taken back.
+ const pausing = !!s.pause_requested;
 
  let badge = '';
  if (statusRaw === 'queued') badge = '<span class="badge badge-starting" title="Waiting for a free scan slot — starts automatically">queued</span>';
  else if (statusRaw === 'paused') badge = '<span class="badge badge-starting"> paused</span>';
+ else if (pausing) badge = '<span class="badge badge-starting" title="It pauses when the batch it is running now is done">pausing…</span>';
  else if (statusRaw === 'cancelling') badge = '<span class="badge badge-starting">⋯ stopping</span>';
  else if (isActive) badge = '<span class="badge badge-running" style="animation:pulse 1.4s ease-in-out infinite">* live</span>';
 
  const actions = isActive ? `
  <div class="scan-actions" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center" data-scan-stop="1">
- ${control && statusRaw !== 'paused' && statusRaw !== 'cancelling' && statusRaw !== 'queued'
- ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="pause" data-scan-id="${window.esc(scanID)}"> Pause</button>` : ''}
- ${control && statusRaw === 'paused'
- ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="resume-paused" data-scan-id="${window.esc(scanID)}"> Resume</button>` : ''}
+ ${control && s.can_pause
+ ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="pause" data-scan-id="${window.esc(scanID)}" title="Stops after the batch it is running now; Resume goes on from there">Pause</button>` : ''}
+ ${control && (statusRaw === 'paused' || pausing)
+ ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="resume-paused" data-scan-id="${window.esc(scanID)}">${pausing ? 'Keep running' : 'Resume'}</button>` : ''}
  ${control ? `<button type="button" class="btn btn-ghost scan-btn-stop" style="font-size:11px;padding:4px 10px" data-scan-action="cancel" data-scan-id="${window.esc(scanID)}"> Stop</button>` : ''}
  <button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="open" data-scan-id="${window.esc(scanID)}"> View</button>
  ${control ? `<button type="button" class="btn btn-ghost" style="font-size:11px;padding:4px 10px" data-scan-action="edit" data-scan-id="${window.esc(scanID)}" title="Edit title and description">Edit</button>` : ''}

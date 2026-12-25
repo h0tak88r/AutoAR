@@ -243,6 +243,18 @@
   // keepPlace notes how far the list is scrolled in the step that Back leads to.
   const keepPlace = () => history.replaceState({ top: byId('as-table').scrollTop }, '', location.pathname + location.search);
 
+  // A row that is drawn again between press and release takes the click with it: news waits for
+  // the release, and for 3 seconds at most.
+  let pressed = null;
+  let release = () => {};
+  function onPress() {
+    release();
+    const press = new Promise((done) => { release = done; setTimeout(done, 3000); });
+    pressed = press;
+    press.then(() => { if (pressed === press) pressed = null; });
+  }
+  const onRelease = () => setTimeout(() => release(), 50); // the click comes right after it
+
   // news: the rows are drawn again by themselves, and what somebody is typing stays.
   async function show(same, again, news) {
     if (window.state.view !== 'assets') return; // the user is on another page by now
@@ -259,6 +271,7 @@
     box.classList.add('fx-busy');
     try {
       const d = await (TABS[state.tab].rows || listed)(state, again);
+      if (news) await pressed;
       if (turn !== state.turn) return;
       const last = Math.max(1, Math.ceil(num(d.total) / state.size));
       if (state.page > last) { turnTo(last, true); return; } // there are fewer than there were
@@ -582,6 +595,8 @@
     byId('as-tabs').innerHTML = ORDER.filter((tab) => TABS[tab]).map((tab) => `<button type="button" class="eg-vtab" role="tab" id="as-tab-${tab}" data-as-tab="${tab}" aria-controls="as-table">${TABS[tab].name} <span class="fx-n"></span></button>`).join('');
     view.addEventListener('click', onClick);
     view.addEventListener('change', onChange);
+    byId('as-table').addEventListener('pointerdown', onPress);
+    for (const end of ['pointerup', 'pointercancel']) document.addEventListener(end, onRelease);
     byId('as-tabs').addEventListener('keydown', onTabKey);
     byId('as-actions').addEventListener('toggle', paintMenu);
     const box = byId('as-q');
@@ -638,7 +653,10 @@
     // update draws the rows of a tab again, if it is the one on the screen: there is news in them.
     update(tab) { if (state.tab === tab) show(true, false, true); },
     // redraw draws those that are there once more: they only look different.
-    redraw(tab) { if (window.state.view === 'assets' && byId('as-table').dataset.tab === tab && state.tab === tab) paint(state); },
+    redraw(tab) {
+      if (pressed) pressed.then(() => window.AssetsPage.redraw(tab));
+      else if (window.state.view === 'assets' && byId('as-table').dataset.tab === tab && state.tab === tab) paint(state);
+    },
     dialog, words,
     cells: { NONE, count, icon, td, text, tag, out, ago, time, amount, chips, programPage, onPlatform, ofProgram },
     // clearSessionState forgets the rows when somebody signs out: the next one may see fewer.

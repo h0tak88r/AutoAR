@@ -149,8 +149,10 @@ type scanDetailView struct {
 
 // mcpScanDetail is the scan_detail tool's answer.
 func mcpScanDetail(rec *db.ScanRecord) scanDetailView {
+	queue := scanQueueState(rec)
+	rec = withPauseState([]*db.ScanRecord{rec})[0]
 	rec.Private = db.IsScanPrivate(rec.ScanID)
-	return scanDetailView{ScanRecord: rec, Template: resolveScanTemplate(rec), Queue: scanQueueState(rec)}
+	return scanDetailView{ScanRecord: rec, Template: resolveScanTemplate(rec), Queue: queue}
 }
 
 // apiScanTemplate (GET /api/scans/:id/template) — the template(s) a nuclei

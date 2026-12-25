@@ -100,3 +100,15 @@ test('applyLaunchMeta sends private and says so loudly when it fails', async () 
   await w.applyLaunchMeta('s1', { private: true });
   assert.deepEqual(toasts, [['error', 'Scan is NOT private']]);
 });
+
+test('Pause is offered only where the scan can go on from a point, and can be taken back', () => {
+  const w = load();
+  const actions = (s) => [...w.ScansPage.scanItemHtml({ scan_id: 's1', scan_type: 'nuclei', target: 'global-subdomains', ...s }).matchAll(/data-scan-action="(pause|resume-paused|cancel)"[^>]*>\s*([^<]*)</g)].map((m) => `${m[1]}: ${m[2]}`);
+  assert.deepEqual(actions({ status: 'running' }), ['cancel: Stop'], 'no point to go on from');
+  assert.deepEqual(actions({ status: 'running', can_pause: true }), ['pause: Pause', 'cancel: Stop']);
+  assert.deepEqual(actions({ status: 'running', pause_requested: true }), ['resume-paused: Keep running', 'cancel: Stop']);
+  assert.deepEqual(actions({ status: 'paused' }), ['resume-paused: Resume', 'cancel: Stop']);
+  assert.deepEqual(actions({ status: 'queued' }), ['cancel: Stop']);
+  const badge = (s) => w.ScansPage.scanItemHtml({ scan_id: 's1', scan_type: 'nuclei', target: 'x', ...s }).match(/class="badge[^>]*>\s*([^<]*)</)[1];
+  assert.deepEqual([badge({ status: 'running', can_pause: true }), badge({ status: 'running', pause_requested: true }), badge({ status: 'paused' })], ['* live', 'pausing…', 'paused']);
+});

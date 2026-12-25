@@ -217,7 +217,7 @@ What comes back, within a minute:
   domain that only has hosts from hunts still searches for names and live hosts itself.
   Nothing is removed when a hunt or an asset is deleted. There is no message about them, and a subdomain monitor takes its first look
   at them without an alert. AutoAR has no place for the addresses of a name, so those stay in the hunt.
-- **Questions.** When a hunt waits for an answer or an approval, one notification in the app and on the monitoring channel.
+- **Questions.** When a hunt waits for an answer or an approval, one notification in the app and on the channel of the hunts.
 
 The columns **Status** and **Report** of the Findings page and the same two on the hunt's own pages follow each other, within a
 minute too. A change on one side, in the table, with the MCP tools, by the platform or by a click in the hunt, changes the same
@@ -363,7 +363,7 @@ A hunt can make its own test accounts on the target, with addresses of the Gmail
 
 1. Set `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in `.env` and run `docker compose up -d autoar-api`.
 2. Open **Settings ▸ Integrations**, press **Connect with Google** at **Gmail** and allow it at Google. **Add another** connects more, up to 10.
-3. Tick **Let this hunt sign up with my Gmail (at most 5 accounts)** in **New hunt**, for each hunt again. Only an admin sees the box.
+3. Switch on **Email inbox** under **Sign-in** in **New hunt**, for each hunt again. Only an admin sees it.
 
 Before the first account the button asks for a client ID and a client secret, once: Google wants every site that reads Gmail registered
 by its owner. The form says how to make the client in your own Google account and which redirect address it needs. Google shows the secret
@@ -375,9 +375,16 @@ A target can write a mail with any text, and a text can talk an agent into thing
 else, whatever its agents ask for:
 
 - a new address, your own with a plus and ten random letters and digits, for a sign-up on a host in its scope, at most 5. Several
-  mailboxes take turns, and one that does not work is passed over;
+  mailboxes take turns, and one that does not work is passed over. If you have a researcher address at the program's platform, it is
+  that one instead (below);
 - the 5 newest mails sent to such an address since then: sender, subject, time, the first 4000 characters of text, and the links. No
   other mail, no search, no attachments, no sending.
+
+**Researcher addresses.** Programs ask for accounts under your address at their platform, such as `you@wearehackerone.com`,
+`you@bugcrowdninja.com` or `you@intigriti.me`. List yours in the last row of the Gmail card. A hunt on a program of such a platform
+signs up with that address, again with a plus and ten letters and digits, and looks for its mails in all connected mailboxes. So the
+platform has to forward them to one of these. Hunts on other platforms use the Gmail addresses. Over MCP the list is the setting
+`HUNT_SIGNUP_ALIASES`, with commas.
 
 Each address given and each look at the mails is in the activity log. What the agents read goes to the AI models and is in the hunt's
 transcript, which members can open too. The accounts are kept on the page **Test accounts**, also when the hunt is deleted.
@@ -392,28 +399,34 @@ as well. When Google ends one, the card says so, and the others go on.
 
 ## Your own MCP servers
 
-Add them under **Settings ▸ Hunt Connectors**. Every agent but Auto gets the tools of the ones that are on, and reads what you wrote
-under **What it is for**.
+Add them on the hunt pages under **AI & Tools ▸ MCP**, and tick there which agents see each one. The agents read what you write under
+**What it is for**.
 
-| Type | Give | Where it runs |
+| Transport | Give | Where it runs |
 |---|---|---|
-| Command | the command, its arguments one per line, environment variables | in the hunt engine's container, as the hunt's own user and behind the scope guard: it reaches the hosts of the hunt and those in `AUTOAR_HUNT_ALLOW_HOSTS` |
-| Remote (HTTP) | the address and its headers (MCP over streamable HTTP) | elsewhere; the engine itself calls it |
-| Remote (SSE) | the address and its headers (the older transport of MCP) | elsewhere; the engine itself calls it |
+| stdio | the command, its arguments, environment variables | in the hunt engine's container, as the hunt's own user and behind the scope guard: it reaches the hosts of the hunt and those in `AUTOAR_HUNT_ALLOW_HOSTS` |
+| http | the address and its headers (MCP over streamable HTTP) | elsewhere; the engine itself calls it |
+| sse | the address and its headers (the older transport of MCP) | elsewhere; the engine itself calls it |
 
 The image has Node.js and Python. `npx` loads a package when it starts, so it needs `registry.npmjs.org` in `AUTOAR_HUNT_ALLOW_HOSTS`.
 
-Values of variables and headers are stored encrypted and never shown again; an empty value keeps the saved one as long as the address
-or the command stays the same. Arguments are shown, so give a key as a variable. **Test** starts or calls the server and lists its tools;
-a tested command belongs to no hunt and reaches only `AUTOAR_HUNT_ALLOW_HOSTS`. The timeout is for one call of a tool.
+Values of variables and headers are stored encrypted and never shown again. They are kept as long as the address or the command stays the
+same. Arguments and addresses are shown, so give a key as a variable or a header. **Refresh** in a server's **Tools** tab starts or calls
+it, lists its tools, and says in plain words why it does not answer. For that a command belongs to no hunt and reaches only
+`AUTOAR_HUNT_ALLOW_HOSTS`.
 
-Tick **Sensitive** for phone numbers, mailboxes, account creation or payments: such a server is used only with
-`AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode.
+Tick **Ask an admin before every call** for phone numbers, mailboxes, account creation or payments: such a server is used only with
+`AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode. Without the
+setting AutoAR switches it off again within ten minutes.
+
+Up to v7.11 there was a second list, Settings ▸ Hunt Connectors. The servers that were on there are on the MCP page.
 
 ## Your own browser
 
-**Linked browsers**, in the **Credentials** tab of a hunt, lets a Chrome, Brave or Edge of yours work for that hunt.
-**Connect browser** has the extension, AutoAR Browser Link, and a code that works once and for ten minutes. The extension asks
+A Chrome, Brave or Edge of yours can work for a hunt: under **Sign-in** in **New hunt**, once the program is chosen, or later under
+**Linked browsers** in the hunt's **Credentials** tab. **Connect browser** has the extension, AutoAR Browser Link, and a code that works
+once and for ten minutes. A browser linked in **New hunt** waits for your next hunt on that program, for a day at most, and the hunt has
+its sign-ins from the first second; recording a tab starts with the hunt. The extension asks
 Chrome for one entry of the hunt's scope at a time, when you press a button on a page of it, and for nothing outside the scope:
 
 - **Keep signed in** sends the site's sign-in to the hunt: its cookies, also those that scripts cannot read, and the latest
@@ -538,9 +551,8 @@ docker compose cp hunt:/app/data ./hunt-data
 
 Keep `hunt-keys` as private as a password: without `secret.key` the secrets stored in the database cannot be read.
 
-Keep `AUTOAR_HUNT_SECRET` as well. AutoAR encrypts the passwords of the saved test accounts and the hunt connectors with it:
-after a change they do not open until the old one is back, or until you save the account with its password, or the connector with
-its address and token, again.
+Keep `AUTOAR_HUNT_SECRET` as well. AutoAR encrypts the passwords of the saved test accounts with it: after a change they do not open
+until the old one is back, or until you save the account with its password again.
 
 ## Updates
 

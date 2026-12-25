@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,6 +122,10 @@ type MoneySummary struct {
 	BountiesUsd float64 `json:"bounties_usd"`
 	CryptoUsdt  float64 `json:"crypto_usdt"`
 	StocksEgp   float64 `json:"stocks_egp"`
+	// What the total is made of, all in EGP: with stocks_egp these add up to it.
+	CryptoEgp   float64 `json:"crypto_egp"`
+	BountiesEgp float64 `json:"bounties_egp"`
+	CashEgp     float64 `json:"cash_egp"`
 }
 
 // loadMoneyJSON reads a JSON array from the settings table.
@@ -181,7 +186,25 @@ func moneyEGPRate() float64 {
 			return v
 		}
 	}
+	if usd := moneyFXRates()["EGP"]; usd > 0 {
+		return 1 / usd
+	}
 	return 50
+}
+
+// moneyInEGP converts an amount. A currency without a rate counts as it is, so
+// the total is not short.
+func moneyInEGP(amount float64, currency string, egpRate float64, fx map[string]float64) float64 {
+	switch currency = strings.ToUpper(strings.TrimSpace(currency)); currency {
+	case "", "EGP":
+		return amount
+	case "USD", "USDT", "USDC", "BUSD", "FDUSD":
+		return amount * egpRate
+	}
+	if usd := fx[currency]; usd > 0 {
+		return amount * usd * egpRate
+	}
+	return amount
 }
 
 // moneyFindAccount returns the index of the account matching name
@@ -225,46 +248,43 @@ func moneyUpsertAccount(accounts []MoneyAccount, acct MoneyAccount) ([]MoneyAcco
 // When no accounts exist yet, it falls back to the latest net worth snapshot
 // so a freshly seeded dataset still renders sensible numbers.
 func moneySummaryFor(accounts []MoneyAccount, snapshots []MoneyNetWorth) MoneySummary {
+	rate := moneyEGPRate()
 	if len(accounts) == 0 && len(snapshots) > 0 {
 		latest := snapshots[len(snapshots)-1]
-		if latest.TotalEgp == 0 {
-			latest.TotalEgp = latest.ThndrEgp + latest.BinanceUsdt*moneyEGPRate() + latest.BountiesUsd*moneyEGPRate()
+		sum := MoneySummary{
+			TotalEgp: latest.TotalEgp, BountiesUsd: latest.BountiesUsd, CryptoUsdt: latest.BinanceUsdt, StocksEgp: latest.ThndrEgp,
+			CryptoEgp: latest.BinanceUsdt * rate, BountiesEgp: latest.BountiesUsd * rate,
 		}
-		return MoneySummary{
-			TotalEgp:    latest.TotalEgp,
-			BountiesUsd: latest.BountiesUsd,
-			CryptoUsdt:  latest.BinanceUsdt,
-			StocksEgp:   latest.ThndrEgp,
+		if sum.TotalEgp == 0 {
+			sum.TotalEgp = sum.StocksEgp + sum.CryptoEgp + sum.BountiesEgp
 		}
+		return sum
 	}
 
-	rate := moneyEGPRate()
-	var summary MoneySummary
+	fx := moneyFXRates()
+	var sum MoneySummary
 	for _, a := range accounts {
 		currency := strings.ToUpper(strings.TrimSpace(a.Currency))
 		kind := strings.ToLower(strings.TrimSpace(a.Type))
-		switch currency {
-		case "", "EGP":
-			summary.TotalEgp += a.Balance
-			if strings.Contains(kind, "stock") || strings.Contains(kind, "thndr") || strings.Contains(kind, "broker") {
-				summary.StocksEgp += a.Balance
-			}
-		case "USD":
-			// USD balances are bounty earnings, except bank and cash accounts
-			// (e.g. QNB), which still count toward the total.
-			if !strings.Contains(kind, "bank") && !strings.Contains(kind, "cash") {
-				summary.BountiesUsd += a.Balance
-			}
-			summary.TotalEgp += a.Balance * rate
-		case "USDT", "USDC", "BUSD", "FDUSD":
-			summary.CryptoUsdt += a.Balance
-			summary.TotalEgp += a.Balance * rate
+		is := func(names ...string) bool {
+			return slices.ContainsFunc(names, func(n string) bool { return strings.Contains(kind, n) })
+		}
+		egp := moneyInEGP(a.Balance, currency, rate, fx)
+		sum.TotalEgp += egp
+		switch {
+		case is("crypto") || slices.Contains([]string{"USDT", "USDC", "BUSD", "FDUSD"}, currency):
+			sum.CryptoEgp += egp
+			sum.CryptoUsdt += egp / rate
+		case is("stock", "thndr", "broker"):
+			sum.StocksEgp += egp
+		case is("bounty") || (currency == "USD" && !is("bank", "cash")):
+			sum.BountiesEgp += egp
+			sum.BountiesUsd += egp / rate
 		default:
-			// Unknown currency: count it at face value so the total is not short.
-			summary.TotalEgp += a.Balance
+			sum.CashEgp += egp
 		}
 	}
-	return summary
+	return sum
 }
 
 // apiMoneyGet returns every money dataset plus the computed summary.
@@ -317,6 +337,7 @@ func apiMoneyGet(c *gin.Context) {
 		"recurring":           recurring,
 		"recurring_total_usd": moneyRecurringMonthlyTotal(recurring),
 		"budget":              moneyBudgetSnapshot(),
+		"sync":                moneySyncStates(accounts, time.Now()),
 	})
 }
 
@@ -519,17 +540,19 @@ func moneyAutoSyncBinance() {
 		return // not configured
 	}
 	if allowed, _ := moneySyncAllowed("Binance", false); !allowed {
+		moneySyncWorks("Binance")
 		return // synced inside the cooldown window
 	}
 	total, assets, err := moneyBinanceTotalUSDT(apiKey, apiSecret)
 	if err != nil {
-		log.Printf("[money] auto-sync binance failed: %v", err)
+		moneySyncFailed("Binance", err, time.Now())
 		return
 	}
 	if _, err := moneyStoreAccount(moneyBinanceAccount(total, assets)); err != nil {
 		log.Printf("[money] auto-sync binance: save failed: %v", err)
 		return
 	}
+	moneySyncWorks("Binance")
 	moneyBinanceImportHistory(apiKey, apiSecret)
 	log.Printf("[money] auto-sync binance: %.2f USDT across %d assets", total, assets)
 }
@@ -562,17 +585,19 @@ func moneyAutoSyncBybit() {
 		return // not configured
 	}
 	if allowed, _ := moneySyncAllowed("Bybit", false); !allowed {
+		moneySyncWorks("Bybit")
 		return // synced inside the cooldown window
 	}
 	total, coins, err := moneyBybitTotalUSDT(apiKey, apiSecret)
 	if err != nil {
-		log.Printf("[money] auto-sync bybit failed: %v", err)
+		moneySyncFailed("Bybit", err, time.Now())
 		return
 	}
 	if _, err := moneyStoreAccount(moneyBybitAccount(total, coins)); err != nil {
 		log.Printf("[money] auto-sync bybit: save failed: %v", err)
 		return
 	}
+	moneySyncWorks("Bybit")
 	moneyBybitImportHistory(apiKey, apiSecret)
 	log.Printf("[money] auto-sync bybit: %.4f USDT across %d coins", total, len(coins))
 }
@@ -809,10 +834,14 @@ type binanceWithdrawal struct {
 	ApplyTime string `json:"applyTime"`
 }
 
-// moneyUnixMilliDate renders a Unix millisecond timestamp as YYYY-MM-DD (UTC).
+// moneyUnixMilliDate renders a Unix timestamp as YYYY-MM-DD (UTC). Exchanges give
+// milliseconds, but Bybit's transfers between users carry seconds.
 func moneyUnixMilliDate(ms int64) string {
 	if ms <= 0 {
 		return ""
+	}
+	if ms < 100_000_000_000 {
+		ms *= 1000
 	}
 	return time.UnixMilli(ms).UTC().Format("2006-01-02")
 }
@@ -2271,7 +2300,7 @@ func moneyApplyThndrHoldings(stored []MoneyHolding, rows []moneyThndrHolding) (m
 // total_value, or — when that is omitted — to the sum of the holdings table
 // after the update, so a partial paste can't shrink the balance. A body with
 // neither holdings nor total_value is answered with {"skipped": true}: there is
-// nothing to pull, which is also what "Sync All" gets for this source.
+// nothing to pull, which is also what an empty body gets for this source.
 func apiMoneySyncThndr(c *gin.Context) {
 	var body struct {
 		Holdings   []moneyThndrHolding `json:"holdings"`
@@ -2506,6 +2535,12 @@ func moneyImportTransactionsLocked(newTxs []MoneyTransaction, updateStatus, adop
 			// one pre-existing/accepted ID-less row with the same projection;
 			// additional distinct source IDs must still import.
 			if index, exists := existingExt[extKey]; exists {
+				// Before 7.11 a time in seconds was read as milliseconds, which
+				// put the row in 1970.
+				if strings.HasPrefix(existing[index].Date, "1970-") && !strings.HasPrefix(tx.Date, "1970-") {
+					existing[index].Date = tx.Date
+					existingUpdated = true
+				}
 				if updateStatus {
 					next := moneyProviderStatus(existing[index].Status, tx.Status)
 					if next != existing[index].Status {

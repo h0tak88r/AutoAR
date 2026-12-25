@@ -149,6 +149,9 @@ func scanRowOrphaned(r *db.ScanRecord, now time.Time) bool {
 	if r == nil || scanWorkerTracked(r.ScanID) {
 		return false // a worker is genuinely running (or queued for) it
 	}
+	if strings.EqualFold(r.Status, scanStatusPaused) {
+		return false // it has no worker on purpose and waits for Resume
+	}
 	last := scanRowLastActivity(r)
 	if last.IsZero() {
 		return false // undatable row — never close it blind
@@ -249,7 +252,7 @@ func createScanRow(scanID, scanType, target, command, status string, launchedAt 
 		return false
 	}
 	auditActor(dbRecord.CreatedBy, "scan.launch", target, scanType+" ("+scanID+")")
-	saveScanLaunch(scanID) // how it was launched, so a restart can start it again
+	saveScanLaunch(dbRecord) // how it was launched, so a restart can start it again
 	// CreateScan carries the name; a description (sent with the launch or
 	// by an early edit) is applied once the row exists.
 	if meta.hasDesc && meta.desc != "" {
@@ -366,8 +369,14 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	}()
 
 	if resume {
-		scanSlots.Acquire(context.Background())
-		holding = true
+		if holding = scanSlots.TryAcquire(); !holding {
+			queue, leave := joinScanQueue(scanID) // so it can be stopped while it waits
+			holding = waitToResume(queue, scanID)
+			leave()
+			if !holding {
+				return
+			}
+		}
 		startedAt = time.Now()
 	} else {
 		// A new scan's row is written BEFORE it waits for a slot. It used to be
@@ -527,6 +536,11 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 		ScansMutex.RUnlock()
 	}
 
+	if errors.Is(err, ErrScanPaused) {
+		endPausedRun(info, dropEntry, startedAt, logGen)
+		return
+	}
+
 	completedAt := time.Now()
 	status := "completed"
 	errMsg := ""
@@ -538,6 +552,7 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	} else if errors.Is(err, ErrScanCancelled) {
 		status = "cancelled"
 		errMsg = "cancelled by user"
+		clearSweepCheckpoint(scanID) // a sweep stopped while it paused or waited still has one
 		utils.AppendScanLog(scanID, "warning", "[%s] scan cancelled by user", scanType)
 		log.Printf("[runner] scan %s (%s) cancelled", scanID, scanType)
 	} else if err != nil {
@@ -634,13 +649,7 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	log.Printf("[runner] scan %s (%s/%s) %s in %s",
 		scanID, scanType, target, status, completedAt.Sub(startedAt).Round(time.Second))
 
-	// Give SSE clients a moment to drain, then close the bus for this run (a no-op
-	// if a resumed run of the same scan has opened since).
-	go func() {
-		defer utils.RecoverPanic("scan-logbus-close")
-		<-time.After(5 * time.Second)
-		globalLogBus.CloseRun(scanID, logGen)
-	}()
+	closeScanLogRun(scanID, logGen)
 
 	// If fn is still running (it ignored the deadline/cancel), keep holding the
 	// concurrency slot — the deferred slot release fires only when this function
@@ -656,5 +665,38 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 				scanID, scanType, maxDur, maxDur)
 		}
 		dropEntry()
+	}
+}
+
+// closeScanLogRun gives SSE clients a moment to drain, then closes the log bus
+// for this run (a no-op if a resumed run of the same scan has opened since).
+func closeScanLogRun(scanID string, logGen uint64) {
+	go func() {
+		defer utils.RecoverPanic("scan-logbus-close")
+		<-time.After(5 * time.Second)
+		globalLogBus.CloseRun(scanID, logGen)
+	}()
+}
+
+// endPausedRun ends the worker of a scan that paused. The scan is not over: its
+// row stays paused, without a slot, until someone resumes or stops it.
+func endPausedRun(info *ScanInfo, dropEntry func(), startedAt time.Time, logGen uint64) {
+	scanID, scanType := info.ScanID, info.ScanType
+	if err := markScanPaused(scanID); err != nil {
+		log.Printf("[runner] CRITICAL: scan %s (%s) paused but the status write failed: %v", scanID, scanType, err)
+	}
+	indexScanArtifacts(scanID, scanType, info.Target, startedAt)
+	utils.AppendScanLog(scanID, "info", "[%s] scan paused after %s", scanType, time.Since(startedAt).Round(time.Second))
+	log.Printf("[runner] scan %s (%s) paused after %s", scanID, scanType, time.Since(startedAt).Round(time.Second))
+	dropEntry()
+	closeScanLogRun(scanID, logGen)
+	// Stopped while it was pausing: nobody else looks at that wish any more.
+	ScansMutex.RLock()
+	stopped := info.CancelRequested
+	ScansMutex.RUnlock()
+	if stopped {
+		if rec, err := db.GetScan(scanID); err == nil && rec != nil {
+			_ = endPausedScan(rec)
+		}
 	}
 }
