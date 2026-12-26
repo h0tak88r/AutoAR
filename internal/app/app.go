@@ -320,6 +320,7 @@ func StartAPI() error {
 	select {
 	case sig := <-sc:
 		fmt.Printf("\nShutting down API server after signal: %s...\n", sig)
+		api.ForgiveSweepTries()
 		return nil
 	case err := <-errCh:
 		return err

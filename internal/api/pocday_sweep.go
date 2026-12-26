@@ -209,7 +209,7 @@ func pocdayCheckTemplate(text string) (t pdcpTemplate, status int, why string) {
 		return refuse(t.ID + " is on the list of templates that are never run (NUCLEI_TEMPLATE_IGNORE)")
 	}
 	if err := pocdayCompileText(text); err != nil {
-		return refuse("nuclei does not accept this template. Check the indentation, the matcher and extractor types, the regular expressions, and that it has a request. (" + err.Error() + ")")
+		return refuse(errTemplateRefused.Error() + ": " + err.Error())
 	}
 	return t, 0, ""
 }

@@ -200,6 +200,9 @@ func fakeCVESweeps(t *testing.T, none map[string]error) *[]string {
 	}
 	scheduleCVELaunch = func(raw, name, actor string, targeted bool) (string, string, error) {
 		cve := strings.Fields(raw)[1]
+		if cve == "CVE-2026-9199" {
+			return "", "", fmt.Errorf("%w: no such field", errTemplateRefused)
+		}
 		*started = append(*started, cve)
 		id := "scan-" + cve
 		return id, "", db.CreateScan(&db.ScanRecord{ScanID: id, ScanType: "nuclei", Target: "global-subdomains", Status: "completed", StartedAt: scheduleNow()})
@@ -265,14 +268,15 @@ func TestScheduleListedCVEs(t *testing.T) {
 	started := fakeCVESweeps(t, none)
 	at, repeat := "03:00", "daily"
 	s := &db.ScanSchedule{}
-	if err := saveSchedule(s, scheduleEdit{Endpoint: "cves", Payload: json.RawMessage(`{"cves":["cve-2026-9101","CVE-2026-9102","CVE-2026-9103","CVE-2026-9101"]}`), At: &at, Repeat: &repeat}, "alice", false); err != nil {
+	if err := saveSchedule(s, scheduleEdit{Endpoint: "cves", Payload: json.RawMessage(`{"cves":["CVE-2026-9199","cve-2026-9101","CVE-2026-9102","CVE-2026-9103","CVE-2026-9101"]}`), At: &at, Repeat: &repeat}, "alice", false); err != nil {
 		t.Fatal(err)
 	}
 	clock("2026-12-25T03:00:10Z")
 	runDueSchedules()
 	v, _ := db.GetScanSchedule(s.ID)
 	if strings.Join(*started, " ") != "CVE-2026-9101" || v.NextRunAt == 0 ||
-		!strings.Contains(v.LastNote, "CVE-2026-9102: its template only reads the version") || !strings.Contains(v.LastNote, "CVE-2026-9103: no official template yet") {
+		!strings.Contains(v.LastNote, "CVE-2026-9102: its template only reads the version") || !strings.Contains(v.LastNote, "CVE-2026-9103: no official template yet") ||
+		!strings.Contains(v.LastNote, "CVE-2026-9199: nuclei does not accept this template") {
 		t.Fatalf("first day: %v %+v", *started, v)
 	}
 	delete(none, "CVE-2026-9103")

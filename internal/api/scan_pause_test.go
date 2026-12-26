@@ -2,7 +2,12 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +15,7 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 const pauseTestTemplate = "id: pause-test\ninfo:\n  name: Pause test\n  author: a\n  severity: high\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}\"]\n"
@@ -298,4 +304,171 @@ func TestPausedSweepKeepsItsCVERun(t *testing.T) {
 	check("paused", pocdayRunning, pocdayPausedNote)
 	check("running", pocdayRunning, "running on all live targets")
 	check("completed", pocdayDone, "hit(s)")
+}
+
+// cutOffSweep leaves on disk and in the database what an AutoAR that was killed
+// leaves of a running sweep.
+func cutOffSweep(t *testing.T, id string) {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(utils.GetScanResultsDir(id), ".*"))
+	left := map[string][]byte{}
+	for _, f := range files {
+		left[f], _ = os.ReadFile(f)
+	}
+	if err := CancelScanByID(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the worker to end", func() bool { return scanStatus(id) == "cancelled" && !scanWorkerTracked(id) && scanRunIdle(id) })
+	for f, raw := range left {
+		if err := os.WriteFile(f, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.UpdateScanStatus(id, "running"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func restartFast(t *testing.T) {
+	t.Helper()
+	old := resumeStagger
+	resumeStagger = 0
+	t.Cleanup(func() { resumeStagger = old })
+}
+
+// A sweep that kills AutoAR in the same batch again and again is left paused
+// after the third time, says so, and goes on when someone resumes it.
+func TestSweepCutOffAgainAndAgainIsLeftPaused(t *testing.T) {
+	ran, next := pauseSweep(t)
+	restartFast(t)
+	said := make(chan string, 20)
+	discord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		said <- string(raw)
+	}))
+	t.Cleanup(discord.Close)
+
+	id := startPauseSweep(t)
+	cutOff := func(wantBatch string, wantResumed int) {
+		t.Helper()
+		if got := batch(t, ran); !strings.Contains(got, wantBatch) {
+			t.Fatalf("batch %q, want the one with %s", got, wantBatch)
+		}
+		cutOffSweep(t, id)
+		if resumed, restarted, failed := simulateRestart(t); len(resumed) != wantResumed || len(restarted)+len(failed) != 0 {
+			t.Fatalf("batch %s: resumed %v restarted %v failed %v", wantBatch, resumed, restarted, failed)
+		}
+	}
+	cutOff("a", 1)
+	cutOff("a", 1)
+	next <- struct{}{} // the first batch ends: from here on it counts anew
+	if got := batch(t, ran); !strings.Contains(got, "a") {
+		t.Fatalf("batch %q", got)
+	}
+	cutOff("c", 1)
+	cutOff("c", 1)
+	t.Setenv("WEBHOOK_SYSTEM", discord.URL)
+	cutOff("c", 0)
+
+	rec, err := db.GetScan(id)
+	if err != nil || rec.Status != scanStatusPaused || rec.CompletedAt != nil {
+		t.Fatalf("it must be paused: %+v %v", rec, err)
+	}
+	if ck, ok := loadSweepCheckpoint(id); !ok || ck.Scanned != 2 || ck.Batches != 1 {
+		t.Fatalf("checkpoint: %+v %v", ck, ok)
+	}
+	log, _ := utils.ReadPhaseLogFile(id, utils.ScanLogKey)
+	if text := fmt.Sprint(log); strings.Count(text, "left paused after a restart: AutoAR was cut off 3 times in a row while it ran batch 2") != 1 {
+		t.Fatalf("its log: %s", text)
+	}
+	if len(said) != 1 {
+		t.Fatalf("%d Discord messages, want 1", len(said))
+	}
+	if msg := <-said; !strings.Contains(msg, "Left 1 scan(s) paused") || !strings.Contains(msg, id) {
+		t.Fatalf("Discord: %s", msg)
+	}
+	t.Setenv("WEBHOOK_SYSTEM", "")
+	if a, b, c := simulateRestart(t); len(a)+len(b)+len(c) != 0 || scanStatus(id) != scanStatusPaused {
+		t.Fatalf("the next restart must leave it alone: %v %v %v, %s", a, b, c, scanStatus(id))
+	}
+
+	if _, err := ResumeScanByID(id, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	cutOff("c", 1) // someone resumed it: it has its three tries again
+	for _, want := range []string{"c", "e"} {
+		if got := batch(t, ran); !strings.Contains(got, want) {
+			t.Fatalf("batch %q, want the one with %s", got, want)
+		}
+		next <- struct{}{}
+	}
+	waitFor(t, "the sweep to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
+}
+
+// A deploy tells AutoAR to stop: however often, the sweep goes on by itself.
+func TestDeploysDoNotPauseASweep(t *testing.T) {
+	ran, next := pauseSweep(t)
+	restartFast(t)
+	id := startPauseSweep(t)
+	for i := 0; i < sweepMaxTries+1; i++ {
+		batch(t, ran)
+		ForgiveSweepTries()
+		cutOffSweep(t, id)
+		if resumed, _, _ := simulateRestart(t); len(resumed) != 1 {
+			t.Fatalf("deploy %d: %s", i+1, scanStatus(id))
+		}
+	}
+	for range 3 {
+		batch(t, ran)
+		next <- struct{}{}
+	}
+	waitFor(t, "the sweep to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
+}
+
+// Pause is not forgotten when AutoAR restarts before the batch is done; a pause
+// that was taken back, or that is over, is.
+func TestPauseOutlivesARestart(t *testing.T) {
+	ran, next := pauseSweep(t)
+	restartFast(t)
+	id := startPauseSweep(t)
+	next <- struct{}{}
+	batch(t, ran)
+	restart := func(wantBatch string, wantResumed int) {
+		t.Helper()
+		if got := batch(t, ran); !strings.Contains(got, wantBatch) {
+			t.Fatalf("batch %q, want the one with %s", got, wantBatch)
+		}
+		if wantResumed == 0 {
+			if _, err := PauseScanByID(id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cutOffSweep(t, id)
+		if resumed, restarted, failed := simulateRestart(t); len(resumed) != wantResumed || len(restarted)+len(failed) != 0 {
+			t.Fatalf("resumed %v restarted %v failed %v, want %d resumed", resumed, restarted, failed, wantResumed)
+		}
+	}
+	restart("c", 0)
+	if ck, ok := loadSweepCheckpoint(id); !ok || ck.Scanned != 2 || scanStatus(id) != scanStatusPaused {
+		t.Fatalf("checkpoint: %+v %v, scan %s", ck, ok, scanStatus(id))
+	}
+	if _, err := ResumeScanByID(id, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	restart("c", 1) // resumed: that pause is over
+
+	if got := batch(t, ran); !strings.Contains(got, "c") {
+		t.Fatalf("batch %q", got)
+	}
+	if _, err := PauseScanByID(id); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := ResumeScanByID(id, "alice"); err != nil || !strings.Contains(text, "without a pause") {
+		t.Fatalf("take the pause back: %s %v", text, err)
+	}
+	next <- struct{}{}
+	restart("e", 1)
+	batch(t, ran)
+	next <- struct{}{}
+	waitFor(t, "the sweep to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
 }

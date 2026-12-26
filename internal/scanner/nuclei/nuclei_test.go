@@ -251,6 +251,54 @@ func TestBuildEngineFailsWhenNothingCompiles(t *testing.T) {
 	nucleiEngineInitMu.Unlock()
 }
 
+// A template that nuclei does not load is refused with nuclei's own reason; of a
+// folder, only when none of them loads.
+func TestValidateTemplateFileSaysWhy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a real nuclei engine")
+	}
+	dir := t.TempDir()
+	const (
+		http = "http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/\"\n"
+		word = "    matchers:\n      - type: word\n        words: [x]\n"
+	)
+	head := func(sev string) string {
+		return "id: example\ninfo:\n  name: Example\n  author: autoar\n  severity: " + sev + "\n"
+	}
+	for name, c := range map[string]struct{ raw, want string }{
+		"good":        {head("high") + http + word, ""},
+		"max-request": {head("high") + http + "    max-request: 1\n" + word, "line 10: field max-request not found in type http.Request"},
+		"yaml":        {"id: example\nthis is: [not a template\n", "did not find expected ',' or ']'"},
+		"regex":       {head("high") + http + "    matchers:\n      - type: regex\n        regex: ['(']\n", "could not compile regex: ("},
+		"no author":   {strings.Replace(head("high"), "  author: autoar\n", "", 1) + http + word, "no template author field provided"},
+		"no request":  {head("high"), "no requests defined"},
+		"info":        {head("info") + http + word, "its severity is info"},
+		"headless":    {head("high") + "headless:\n  - steps:\n      - action: navigate\n        args:\n          url: \"{{BaseURL}}\"\n", "headless templates are not run"},
+	} {
+		file := filepath.Join(dir, name+".yaml")
+		if err := os.WriteFile(file, []byte(c.raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := ValidateTemplateFile(context.Background(), file)
+		if c.want == "" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "\n") {
+			t.Errorf("%s: %v, want one line with %q and no path", name, err, c.want)
+		}
+	}
+	if err := ValidateTemplateFile(context.Background(), dir); err != nil {
+		t.Errorf("folder with a good one: %v", err)
+	}
+	_ = os.Remove(filepath.Join(dir, "good.yaml"))
+	if err := ValidateTemplateFile(context.Background(), dir); err == nil || !strings.Contains(err.Error(), "headless.yaml: headless templates") {
+		t.Errorf("folder without a good one: %v", err)
+	}
+}
+
 // TestRunGlobalTemplateBlocksLocalNetwork runs templates that would reach a
 // loopback server, as their target or by naming it themselves: any member can
 // start one and read what it matched, so nothing may arrive there.

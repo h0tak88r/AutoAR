@@ -6,7 +6,8 @@ package api
 // a checkpoint (sweepCheckpoint). Pause lets the batch that is running finish.
 // Then the worker ends and the row stays "paused": it holds no slot, and it is
 // still there after a restart. Resume starts a new worker, which goes on from
-// the checkpoint. A sweep that still waits for its turn pauses at once.
+// the checkpoint. A sweep that still waits for its turn pauses at once. When
+// AutoAR restarts before the batch is done, the sweep is paused then.
 //
 // Scans that run as a child process (old rows started again) are stopped and
 // continued with signals. Every other scan has no point to go on from and can
@@ -19,6 +20,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -55,6 +57,31 @@ func takeScanPause(scanID string) bool {
 	return true
 }
 
+// pauseWishPath is a file that exists from Pause until the sweep has paused, so
+// that a restart in between doesn't forget it. (Not in the checkpoint: a sweep
+// has none before its first batch, and rewrites it on its own.)
+func pauseWishPath(scanID string) string {
+	return filepath.Join(utils.GetScanResultsDir(scanID), ".pause-requested")
+}
+
+func savePauseWish(scanID string) {
+	p := pauseWishPath(scanID)
+	err := os.MkdirAll(filepath.Dir(p), 0o755)
+	if err == nil {
+		err = os.WriteFile(p, nil, 0o644)
+	}
+	if err != nil {
+		log.Printf("[runner] scan %s: a restart before its batch is done would forget the pause: %v", scanID, err)
+	}
+}
+
+func pauseWished(scanID string) bool {
+	_, err := os.Stat(pauseWishPath(scanID))
+	return err == nil
+}
+
+func clearPauseWish(scanID string) { _ = os.Remove(pauseWishPath(scanID)) }
+
 // signalScanProcess sends sig to a child process and all its sub-tools.
 func signalScanProcess(cmd *exec.Cmd, sig syscall.Signal) error {
 	if pgid, err := syscall.Getpgid(cmd.Process.Pid); err == nil {
@@ -87,6 +114,7 @@ func PauseScanByID(id string) (string, error) {
 		return "", errors.New("this scan has no point to go on from, so it can only be stopped; Pause works for nuclei sweeps over all hosts")
 	}
 	scan.PauseRequested = true
+	savePauseWish(id)
 	return "pausing: it stops when the batch it is running now is done, and resume goes on from there", nil
 }
 
@@ -113,6 +141,7 @@ func ResumeScanByID(id, actor string) (string, error) {
 			return "", fmt.Errorf("scan %s is just pausing; try again in a few seconds", id)
 		case scan.PauseRequested:
 			scan.PauseRequested = false
+			clearPauseWish(id)
 			return "the scan goes on without a pause", nil
 		}
 		return "", fmt.Errorf("scan %s is not paused", id)
@@ -206,11 +235,17 @@ func scanNotOver(id string) bool {
 }
 
 // markScanPaused writes the paused status, with a few tries: it is what keeps
-// the scan from being closed as one without a worker.
+// the scan from being closed as one without a worker. Once it is resumed, the
+// sweep has all its tries again (sweepMaxTries).
 func markScanPaused(scanID string) error {
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		if err = db.UpdateScanStatus(scanID, scanStatusPaused); err == nil {
+			clearPauseWish(scanID)
+			if ck, ok := loadSweepCheckpoint(scanID); ok && ck.Tries > 0 {
+				ck.Tries = 0
+				saveSweepCheckpoint(scanID, ck)
+			}
 			return nil
 		}
 		time.Sleep(time.Duration(attempt+1) * time.Second)

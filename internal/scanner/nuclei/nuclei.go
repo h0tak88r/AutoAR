@@ -3,9 +3,11 @@ package nuclei
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"html"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,6 +23,7 @@ import (
 	nucleiSDK "github.com/projectdiscovery/nuclei/v3/lib"
 	nucleiOutput "github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
+	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
 )
 
 // ScanMode represents the nuclei scan mode
@@ -826,8 +829,8 @@ func RunGlobalTemplate(ctx context.Context, targetFile, templatePath, outPath st
 }
 
 // ValidateTemplateFile compiles one template file in a sandboxed engine
-// without sending any traffic, and returns why it would not run (YAML errors,
-// unsupported protocol, nothing compiled). Used to gate AI-written templates.
+// without sending any traffic, and returns why it would not run: nuclei's own
+// words about the YAML or a matcher, or what AutoAR does not run.
 func ValidateTemplateFile(ctx context.Context, path string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -838,6 +841,9 @@ func ValidateTemplateFile(ctx context.Context, path string) error {
 		nucleiSDK.WithTemplatesOrWorkflows(nucleiSDK.TemplateSources{Templates: []string{path}}),
 		nucleiSDK.WithSandboxOptions(false, true),
 	)
+	if none := (*notCompiledError)(nil); errors.As(err, &none) {
+		return errors.New(none.why)
+	}
 	if err != nil {
 		return err
 	}
@@ -981,10 +987,84 @@ func buildEngine(ctx context.Context, templateSrc string, opts ...nucleiSDK.Nucl
 		return nil, fmt.Errorf("load templates from %s: %w", templateSrc, err)
 	}
 	if len(engine.GetTemplates())+len(engine.GetWorkflows()) == 0 {
+		err := &notCompiledError{src: templateSrc, why: notLoadedReason(engine, templateSrc)}
 		engine.Close()
-		return nil, fmt.Errorf("no templates compiled from %s (invalid YAML, unsupported/disabled protocol, or filtered)", templateSrc)
+		return nil, err
 	}
 	return engine, nil
+}
+
+// notCompiledError: nuclei took none of the templates at src.
+type notCompiledError struct{ src, why string }
+
+func (e *notCompiledError) Error() string {
+	return fmt.Sprintf("no templates compiled from %s: %s", e.src, e.why)
+}
+
+// notLoadedReason says why nuclei took none of the templates at src: of a folder,
+// what is wrong with the first ones. The SDK itself only writes it to its log.
+func notLoadedReason(engine *nucleiSDK.NucleiEngine, src string) string {
+	var reasons []string
+	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || (p != src && !strings.HasSuffix(p, ".yaml")) {
+			return nil
+		}
+		why := templateRefusal(engine, p)
+		if p != src {
+			why = filepath.Base(p) + ": " + why
+		}
+		if reasons = append(reasons, why); len(reasons) == 3 {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if len(reasons) == 0 {
+		return "there is no template in it"
+	}
+	return strings.Join(reasons, "; ")
+}
+
+// nucleiCauseRE finds the innermost cause in an error the SDK has wrapped.
+var nucleiCauseRE = regexp.MustCompile(`cause=\\*"([^"\\]+)\\*" tag=`)
+
+// templateRefusal parses and compiles one file again and returns what nuclei says
+// against it.
+func templateRefusal(engine *nucleiSDK.NucleiEngine, file string) string {
+	reason := func(err error) string {
+		if m := nucleiCauseRE.FindStringSubmatch(err.Error()); m != nil {
+			return m[1]
+		}
+		return strings.Join(strings.Fields(err.Error()), " ")
+	}
+	xo := engine.GetExecuterOptions()
+	if _, err := engine.GetParser().ParseTemplate(file, xo.Catalog); err != nil {
+		return reason(err)
+	}
+	all, err := templates.NewTagFilter(&templates.TagFilterConfig{})
+	if err != nil {
+		return reason(err)
+	}
+	// An error of a template that loads is only a warning.
+	if ok, err := engine.GetParser().LoadTemplate(file, all, nil, xo.Catalog); !ok {
+		if err != nil {
+			return reason(err)
+		}
+		return "it is a workflow, and those are not run"
+	}
+	t, err := templates.Parse(file, nil, xo)
+	if err != nil {
+		return reason(err)
+	}
+	if t.Info.SeverityHolder.Severity.String() == excludedNucleiSeverities {
+		return "its severity is info, and templates run from low on"
+	}
+	if missing := t.MissingLoadCapabilities(templates.CapabilitiesFromOptions(engine.Options())); len(missing) > 0 {
+		return missing[0].TemplateKind() + " templates are not run"
+	}
+	if t.IsUnsignedJavascriptTemplate() {
+		return "javascript templates without ProjectDiscovery's signature are not run"
+	}
+	return "nuclei leaves it out: it needs a signature, or its tags are on nuclei's ignore list"
 }
 
 func sanitizeNucleiTarget(raw string) (string, bool) {

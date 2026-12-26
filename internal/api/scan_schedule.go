@@ -404,9 +404,7 @@ func checkScheduleRoute(s *db.ScanSchedule) error {
 		if r.CollectOnly {
 			return nil
 		}
-		_, cleanup, _, err := resolvePipelineTemplate(r.Template)
-		cleanup()
-		return err
+		return checkPipelineTemplate(r.Template)
 	case routeDiscover, routePorts:
 		var r struct {
 			Root string `json:"root"`
@@ -442,18 +440,24 @@ func checkScheduleRoute(s *db.ScanSchedule) error {
 	return nil
 }
 
-// checkScheduleTemplate: a path or id must exist, a pasted template must parse.
+// checkScheduleTemplate: a path or id must exist, a pasted template must have an
+// id, and nuclei must accept it.
 func checkScheduleTemplate(template string) error {
 	template = strings.TrimSpace(template)
 	if template == "" {
 		return errors.New("template is required")
 	}
 	if strings.Contains(template, "\n") || strings.HasPrefix(template, "id:") {
-		_, err := templateFromRaw(template, "", false)
+		if _, err := templateFromRaw(template, "", false); err != nil {
+			return err
+		}
+		return checkTemplateLoads(template)
+	}
+	path, err := nucleiTemplatePath(template)
+	if err != nil {
 		return err
 	}
-	_, err := nucleiTemplatePath(template)
-	return err
+	return checkTemplateLoads(path)
 }
 
 // scheduleTarget says in a few words what a schedule scans.
@@ -641,6 +645,16 @@ func runScheduledCVEs(s *db.ScanSchedule) (scans []string, note string, err erro
 	var started []string
 	why := map[string][]string{}
 	left, missing := 0, 0 // still to run, still without a template
+	skip := func(cve string, reason error) {
+		if errors.Is(reason, errNoCVETemplate) {
+			missing++
+		} else if len(b.CVEs) == 0 {
+			_ = db.ScanScheduleCVERan(s.ID, cve, "") // not looked at again
+		}
+		if len(b.CVEs) > 0 {
+			why[reason.Error()] = append(why[reason.Error()], cve)
+		}
+	}
 	for _, cve := range next {
 		if len(started) == b.PerRun {
 			left++
@@ -651,14 +665,7 @@ func runScheduledCVEs(s *db.ScanSchedule) (scans []string, note string, err erro
 		}
 		raw, terr := scheduleCVETemplate(cve, library)
 		if terr != nil {
-			if errors.Is(terr, errNoCVETemplate) {
-				missing++
-			} else if len(b.CVEs) == 0 {
-				_ = db.ScanScheduleCVERan(s.ID, cve, "") // not looked at again
-			}
-			if len(b.CVEs) > 0 {
-				why[terr.Error()] = append(why[terr.Error()], cve)
-			}
+			skip(cve, terr)
 			continue
 		}
 		name := strings.TrimPrefix(nucleiTemplateTitle(raw), "Nuclei: ")
@@ -666,6 +673,10 @@ func runScheduledCVEs(s *db.ScanSchedule) (scans []string, note string, err erro
 			name = cve + " · " + name
 		}
 		id, _, lerr := scheduleCVELaunch(raw, cleanScanText(name, scanNameMax, false), s.RunAs, false)
+		if errors.Is(lerr, errTemplateRefused) { // the other CVEs still run
+			skip(cve, lerr)
+			continue
+		}
 		if lerr != nil {
 			err = lerr
 			break

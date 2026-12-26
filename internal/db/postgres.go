@@ -2010,6 +2010,7 @@ func (p *PostgresDB) UpdateScanStatus(scanID string, status string) error {
 		_, err = p.pool.Exec(p.ctx, `
 			UPDATE scans SET
 				status = $1,
+				completed_at = NULL,
 				last_update = $2,
 				updated_at = NOW()
 			WHERE scan_id = $3;

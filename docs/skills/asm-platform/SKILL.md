@@ -45,7 +45,8 @@ arguments for that action/kind.
 
 ## Scans
 
-- `run_scan` — launch (`type=discover|ports|nuclei|clientside|csp_gadget`, …).
+- `run_scan` — launch (`type=discover|ports|nuclei|clientside|csp_gadget`, …). A nuclei `template` is
+  compiled first; one that does not load is refused at once with nuclei's reason. Fix it and send it again.
 - `list_scans` / `scan_detail` / `scan_results` / `clientside_results`.
 - `scan_control` — `action=cancel|pause|resume|rescan|resume_run|edit`
   (`rescan`: only the types its description names; else `run_scan` again). `pause` works for scans

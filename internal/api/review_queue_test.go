@@ -259,6 +259,7 @@ func TestNucleiWatchCycleQueuesHeldTemplates(t *testing.T) {
 	saved := nucleiWatchSearchEndpoint
 	nucleiWatchSearchEndpoint = srv.URL
 	t.Cleanup(func() { nucleiWatchSearchEndpoint = saved })
+	withTplRepo(t)
 	if err := db.SetSetting(nucleiWatchWatermarkKey, now.Add(-time.Hour).Format(time.RFC3339)); err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +303,9 @@ func withPDCPDocs(t *testing.T, docs []map[string]any) *[][]string {
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": docs})
 	}))
 	t.Cleanup(srv.Close)
+	if strings.HasPrefix(nucleiTplRepoAPI, "https://") {
+		withTplRepo(t) // the watch reads it too
+	}
 	savedURL, savedLaunch := nucleiWatchSearchEndpoint, nucleiWatchLaunch
 	t.Cleanup(func() { nucleiWatchSearchEndpoint, nucleiWatchLaunch = savedURL, savedLaunch })
 	nucleiWatchSearchEndpoint = srv.URL

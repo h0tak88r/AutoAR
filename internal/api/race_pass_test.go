@@ -105,17 +105,17 @@ func TestRacePassTake(t *testing.T) {
 	other := pdcpTemplate{ID: "exposed-panel", Severity: "high", IsGithub: true, Raw: safeHTTPTemplate}
 	batch := []pdcpTemplate{raceTemplate(1), other, raceTemplate(2)}
 
-	rest, wait := racePassTake(batch)
-	if len(rest) != 1 || rest[0].ID != other.ID || wait != "" {
-		t.Fatalf("rest = %v, wait = %q", rest, wait)
+	rest, later := racePassTake(batch)
+	if len(rest) != 1 || rest[0].ID != other.ID || len(later) != 0 {
+		t.Fatalf("rest = %v, later = %v", rest, later)
 	}
 	if len(*passes) != 1 || strings.Join((*passes)[0], ",") != "CVE-2026-10001,CVE-2026-10002" {
 		t.Fatalf("passes = %v", *passes)
 	}
 
 	// Read again while the rest waits (also after a restart: the list is stored).
-	if rest, wait = racePassTake(batch); len(rest) != 1 || wait != "" || len(*passes) != 1 {
-		t.Fatalf("the same revisions ran twice: %v, rest %v, wait %q", *passes, rest, wait)
+	if rest, later = racePassTake(batch); len(rest) != 1 || len(later) != 0 || len(*passes) != 1 {
+		t.Fatalf("the same revisions ran twice: %v, rest %v, later %v", *passes, rest, later)
 	}
 	// A corrected revision runs.
 	fixed := raceTemplate(1)
@@ -126,12 +126,12 @@ func TestRacePassTake(t *testing.T) {
 
 	// One pass waits at a time.
 	racePassWaiting.Store(true)
-	if rest, wait = racePassTake([]pdcpTemplate{raceTemplate(3)}); len(rest) != 0 || wait == "" || len(*passes) != 2 {
-		t.Fatalf("a second pass was queued: %v, rest %v, wait %q", *passes, rest, wait)
+	if rest, later = racePassTake([]pdcpTemplate{raceTemplate(3)}); len(rest) != 0 || len(later) != 1 || len(*passes) != 2 {
+		t.Fatalf("a second pass was queued: %v, rest %v, later %v", *passes, rest, later)
 	}
 	racePassWaiting.Store(false)
-	if _, wait = racePassTake([]pdcpTemplate{raceTemplate(3)}); wait != "" || len(*passes) != 3 {
-		t.Fatalf("the kept template did not run: %v, wait %q", *passes, wait)
+	if _, later = racePassTake([]pdcpTemplate{raceTemplate(3)}); len(later) != 0 || len(*passes) != 3 {
+		t.Fatalf("the kept template did not run: %v, later %v", *passes, later)
 	}
 
 	// More than one scan takes: the others keep their place.
@@ -139,11 +139,11 @@ func TestRacePassTake(t *testing.T) {
 	for i := 0; i < nucleiWatchMaxTemplates+2; i++ {
 		many = append(many, raceTemplate(100+i))
 	}
-	if _, wait = racePassTake(many); wait == "" || len((*passes)[3]) != nucleiWatchMaxTemplates {
-		t.Fatalf("passes = %v, wait %q", *passes, wait)
+	if _, later = racePassTake(many); len(later) != 2 || len((*passes)[3]) != nucleiWatchMaxTemplates {
+		t.Fatalf("passes = %v, later %v", *passes, later)
 	}
-	if _, wait = racePassTake(many); wait != "" || len((*passes)[4]) != 2 {
-		t.Fatalf("passes = %v, wait %q", *passes, wait)
+	if _, later = racePassTake(many); len(later) != 0 || len((*passes)[4]) != 2 {
+		t.Fatalf("passes = %v, later %v", *passes, later)
 	}
 
 	// Templates that could not be staged go with the batch.

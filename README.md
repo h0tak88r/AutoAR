@@ -206,7 +206,7 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Programs and scope | Multi-account scope synchronization for HackerOne, Bugcrowd, Intigriti, YesWeHack, and other configured sources, with payout, response speed and per-asset bounty terms, asset-type filters and policy search. The scope of all accounts is one read-only list: web, API, mobile, desktop, source code, smart contracts, hardware and other assets, in or out of scope, current or removed |
 | Scheduled scans | Any scan, or a nuclei template, at a set time: once or every day, week or month (**New scan → Schedule**). **CVE templates** runs a few CVEs each time, every CVE once, for example 5 a day once they are 30 days old. An agent sets them with the MCP tool `schedules` |
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, run an official or pull-request template on all live targets, after you read it, edit it or replace it, and approve it. A click on any CVE opens it: say whether it ran and whether it is validated or a false positive, and save your own template on it. Saving starts nothing; every run of that CVE then uses it. An agent does the same over MCP, and its template waits for your approval. Every PoC is read before it counts: fakes, empty or deleted repositories and adverts are turned down, a check that only reads a version is kept and labelled so, and a CVE you remove stays removed |
-| Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download |
+| Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download. A template that nuclei cannot load is refused when you start or schedule the scan, with nuclei's reason |
 | Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, a finding for every report you sent to a platform, and Discord delivery. Shared with team members |
 | Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
@@ -622,18 +622,24 @@ as a history. Add and remove targets there, over the REST API or with MCP `monit
 
 ### Nuclei Template Watch (PDCP)
 
-A daemon (started automatically in API mode when a PDCP key is configured) polls the
-ProjectDiscovery Cloud Platform API every 30 minutes for **newly published nuclei templates**:
+A daemon (started automatically in API mode when a PDCP key is configured) looks every 30 minutes for
+**newly published nuclei templates** in two places: the template index of the ProjectDiscovery Cloud
+Platform, and on GitHub the list of templates added to nuclei-templates. The index shows new pull requests,
+GitHub shows what was merged, also when the template was announced as a pull request before or the index is
+behind. A `GITHUB_TOKEN` in Settings is used when there is one.
 
-- **Alerts** go to the Monitoring channel with template name, severity, CVE IDs and a GitHub link.
+- **Alerts** go to the Monitoring channel with template name, severity, CVE IDs and a GitHub link. A
+  template that was a pull request is announced once more when it is merged.
 - **Auto-runs** new templates against **all live hosts** in the DB (same engine as *Run Nuclei Template*)
   when they are merged into nuclei-templates, of medium severity or higher, and pass a safety check.
   Runs appear on the Scans page as `nuclei-watch-<timestamp>`.
 - **The others** (low and info, pull requests not merged yet, held by the safety check) become steps on
   a task under **Tasks** for you to review.
-- Watermark is persisted in the settings DB — restarts don't re-announce old templates. The first
+- What was seen is kept in the settings DB, so a restart announces and runs nothing twice. The first
   run baselines silently. Each batch is deduped by template ID (the API returns public + draft
-  revisions) and capped at 10 templates staged/run per cycle.
+  revisions). One sweep takes at most 10 templates; the others run in the next one, after it.
+- When nothing new came for two days, one message says so. It names the index when that is behind
+  GitHub, and GitHub when it cannot be read.
 
 ```env
 # Required; the same list of ProjectDiscovery keys as CHAOS_API_KEY
@@ -1057,14 +1063,18 @@ AUTOAR_PIPELINE_TIMEOUT=24h
 (domain and subdomain workflows, global nuclei and php2shell sweeps) continue where they
 stopped. Every other scan that was running or waiting for a slot starts again from the
 beginning, with the same scan id, settings and owner; queued ones go back in the queue.
-AutoAR saves how each scan was launched so it can do this. A paused scan stays paused. A scan
-stays failed only when someone was stopping it, or when its settings weren't saved. The
-System channel on Discord lists what was resumed, restarted, or left failed.
+AutoAR saves how each scan was launched so it can do this. A paused scan stays paused. A nuclei
+sweep that was cut off three times in a row in the same batch is left paused too, because it may
+be what stops AutoAR; its log says so, and **Resume** goes on after the last finished batch. A
+deploy doesn't count. A scan stays failed only when someone was stopping it, or when its settings
+weren't saved. The System channel on Discord lists what was resumed, restarted, left paused, or
+left failed.
 
 **Pause.** A nuclei sweep over all hosts has a **Pause** button on the Scans page. It finishes the
-batch it is running (up to 25,000 hosts), then gives its slot back to the queue. **Resume** goes on
-from there, also days or a deploy later. Other scans have no point to go on from, so they only
-have **Stop**. Agents do the same with `scan_control`.
+batch it is running (up to 25,000 hosts), then gives its slot back to the queue. If AutoAR restarts
+before that, the sweep is paused then. **Resume** goes on from there, also days or a deploy later.
+Other scans have no point to go on from, so they only have **Stop**. Agents do the same with
+`scan_control`.
 
 **Parallel scans.** Settings ▸ Scans & Timeouts ▸ **Parallel scans** sets how many scans run at
 once (1–50, default 8); the rest wait in the queue and start in order as slots free up. A

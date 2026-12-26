@@ -1432,6 +1432,11 @@ func rescanRefusalReason(rec *db.ScanRecord) string {
 		if strings.Contains(rec.Command, "targeted=true") {
 			return "fingerprint-targeted runs matched hosts at launch time (not stored) — re-run the template with targeted on from the Scans page instead of rescanning"
 		}
+		if path, err := scanTemplatePath(scanTemplateRef(rec.Command)); err == nil {
+			if err := checkTemplateLoads(path); err != nil {
+				return err.Error()
+			}
+		}
 	case "keyhack_validate":
 		// storedCommand redacts the API key (last argv) as "***" — replaying it
 		// would "validate" the literal placeholder.

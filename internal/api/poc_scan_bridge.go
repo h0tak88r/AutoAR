@@ -250,8 +250,8 @@ func pdcpSearchWindow(withRaw bool) ([]pdcpTemplate, error) {
 			break
 		}
 		for _, t := range batch {
-			if !seen[t.ID] {
-				seen[t.ID] = true
+			if k := t.seenKey(); !seen[k] { // the index can hold a template as merged and as a pull request
+				seen[k] = true
 				items = append(items, t)
 			}
 		}
