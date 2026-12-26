@@ -51,6 +51,20 @@ func TestEgressDenialsKeepsLastDecisionAndMarksGrants(t *testing.T) {
 	}
 }
 
+// The entry before a hop through the operator's upstream proxy is an allowed
+// connection: no refusal, and the end of an older one.
+func TestEgressDenialsAndTheUpstreamProxy(t *testing.T) {
+	entries := []sandbox.EgressLogEntry{
+		{TS: "2026-12-11T02:11:55Z", Host: "a.example", Decision: "deny"},
+		{TS: "2026-12-11T02:12:20Z", Host: "a.example", Decision: sandbox.EgressDecisionUpstreamProxy},
+		{TS: "2026-12-11T02:12:21Z", Host: "b.example", Decision: sandbox.EgressDecisionUpstreamProxy},
+		{TS: "2026-12-11T02:12:22Z", Host: "b.example", Decision: sandbox.EgressDecisionUpstreamProxyError},
+	}
+	if got := egressDenials(entries, nil); len(got) != 0 {
+		t.Fatalf("refused hosts %+v, want none", got)
+	}
+}
+
 func TestEgressGrantedMatching(t *testing.T) {
 	grants := []db.ScopeEgress{{Kind: "domain", Value: "example.com"}, {Kind: "cidr", Value: "192.0.2.5"}}
 	cases := map[string]bool{

@@ -2,12 +2,20 @@ package server
 
 import (
 	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"compress/zlib"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/artex/traffic"
+	"github.com/andybalholm/brotli"
 )
 
 func TestSecretFormsAreMasked(t *testing.T) {
@@ -29,11 +38,12 @@ func TestSecretFormsAreMasked(t *testing.T) {
 		"lower case hex":     "pw=S3%20%22pw%261%27%21%2a",
 		"encodeURIComponent": "pw=S3%20%22pw%261'!*",
 		"basic":              "Authorization: Basic YWxpY2U6UzMgInB3JjEnISo=",
+		"base64":             `{"pw":"UzMgInB3JjEnISo="}`,
 		"json":               `{"pw":"S3 \"pw&1'!*"}`,
 		"json from Go":       `{"pw":"S3 \"pw\u00261'!*"}`,
 		"json in json":       `{"arguments":"{\"pw\":\"S3 \\\"pw&1'!*\"}"}`,
 	} {
-		if got := m.Replace(text); !strings.Contains(got, secretMask) || strings.Contains(got, "pw&1") || strings.Contains(got, "pw%261") {
+		if got := m.Replace(text); !strings.Contains(got, secretMask) || strings.Contains(got, "pw&1") || strings.Contains(got, "pw%261") || strings.Contains(got, "UzMg") {
 			t.Errorf("%s: %s", name, got)
 		}
 	}
@@ -347,4 +357,242 @@ func blobHash(detail string) string {
 		}
 	}
 	return ""
+}
+
+// Bodies are stored as they were sent: compressed, in chunks, as messages of a stream. Whatever
+// a member gets of them, the password is in nothing that can be made of it.
+func TestMembersNeverSeePasswordsInsideBodies(t *testing.T) {
+	g, do := memberServer(t, "")
+	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	g.m.traffic = tr
+	task := g.newTask(t, db.TaskCreateOptions{})
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = g.m.pg.DeleteFindingsByTask(id) })
+	secret := fmt.Sprintf("fake-word-2a-%d", time.Now().UnixNano())
+	if _, err := g.m.pg.UpsertTaskCredential(id, db.TaskCredentialInput{Domain: "shop.example", Username: "alice", Password: secret}); err != nil {
+		t.Fatal(err)
+	}
+
+	text := "the password is " + secret + " today"
+	var noise []byte // too large for the row even when it is compressed
+	for sum := sha256.Sum256(nil); len(noise) < 900<<10; sum = sha256.Sum256(sum[:]) {
+		noise = hex.AppendEncode(noise, sum[:])
+	}
+	gz := func(s string) string { return string(gzipBody(t, []byte(s))) }
+	chunks := func(s string) string { // the first ends in the middle of the password
+		cut := min(len(s)/2, len("the password is fake-w"))
+		return fmt.Sprintf("%x\r\n%s\r\n%x\r\n%s\r\n0\r\n\r\n", cut, s[:cut], len(s)-cut, s[cut:])
+	}
+	const whole, refused = false, true
+	for i, c := range []struct {
+		name, side, headers, body string
+		refused                   bool
+	}{
+		{"gzip", "response", "Content-Encoding: gzip\nContent-Length: 7\n", gz(text), whole},
+		{"large", "response", "Content-Encoding: gzip\n", gz(string(noise) + text), whole},
+		{"large request", "request", "Content-Encoding: gzip\n", gz(string(noise) + text), whole},
+		{"request", "request", "Content-Encoding: gzip\n", gz(text), whole},
+		{"br", "response", "content-encoding: BR\n", string(brotliBody(t, []byte(text))), whole},
+		{"deflate", "response", "Content-Encoding: deflate\n", string(compressBody(t, func(w io.Writer) io.WriteCloser { return zlib.NewWriter(w) }, []byte(text))), whole},
+		{"chunks", "response", "Transfer-Encoding: chunked\r\n", chunks(text), whole},
+		{"chunks of a request", "request", "Transfer-Encoding: chunked\r\n", chunks(text), whole},
+		{"gzip in chunks", "response", "Transfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n", chunks(gz(text)), whole},
+		{"gzip on the way", "response", "Transfer-Encoding: gzip, chunked\r\n", chunks(gz(text)), whole},
+		{"gzip on the way of a request", "request", "Transfer-Encoding: gzip\n", gz(text), whole},
+		{"text under a wrong name", "response", "Content-Encoding: br\n", text, whole}, // as a browser saves a HAR
+		{"cut off", "response", "Content-Encoding: gzip\n", gz(text)[:len(gz(text))-9], refused},
+		{"twice", "response", "Content-Encoding: gzip, gzip\n", gz(gz(text)), refused},
+		{"two lines", "response", "Content-Encoding: gzip\nContent-Encoding: gzip\n", gz(gz(text)), refused},
+		{"unknown", "response", "Content-Encoding: zstd\n", "\x28\xb5\x2f\xfd" + gz(text), refused},
+		{"gzip file", "response", "Content-Type: application/gzip\n", gz(text), refused},
+		{"gzip file in gzip", "response", "Content-Encoding: gzip\n", gz(gz(text)), refused},
+		{"message", "response", "", "", whole},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			host := fmt.Sprintf("s%d.example.com", i)
+			end := "\n"
+			if strings.Contains(c.headers, "\r\n") {
+				end = "\r\n"
+			}
+			x := traffic.WireExchange{Method: "POST", URL: "https://" + host + "/login", Status: 200,
+				RequestHead: []byte("POST /login HTTP/1.1" + end + "Host: " + host + end), ResponseHead: []byte("HTTP/1.1 200 OK" + end + "Content-Type: text/plain" + end)}
+			if c.side == "request" {
+				x.RequestHead, x.RequestBody = append(x.RequestHead, c.headers...), []byte(c.body)
+			} else {
+				x.ResponseHead, x.ResponseBody = append(x.ResponseHead, c.headers...), []byte(c.body)
+			}
+			if end == "\r\n" { // a raw tool keeps the empty line as well
+				x.RequestHead, x.ResponseHead = append(x.RequestHead, end...), append(x.ResponseHead, end...)
+			}
+			exchange, err := tr.RecordWireExchange(x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.name == "message" { // a binary one, which the evidence has as hex
+				if _, err := tr.DB().Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,size,payload) VALUES(?,1,1,'s2c',2,9,?)`, exchange, []byte("\x00"+text)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bound, err := g.s.evidenceStore().Record(t.Context(), db.RecordFindingInput{TaskID: id, ExplorationID: task.ExpID, Worker: "test", VulnClass: "TEST",
+				Summary: "bound evidence", Name: c.name, Severity: "low"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			list, err := g.s.evidenceStore().BindAllowUnowned(t.Context(), bound.FindingID, []db.TrafficRef{{TrafficID: exchange, Role: "proof"}})
+			if err != nil || len(list.Bindings) != 1 {
+				t.Fatal(list, err)
+			}
+			page, detail := "/api/traffic/exchange?id="+exchange, fmt.Sprintf("/api/exploration/findings/%d/traffic/%d", bound.FindingID, list.Bindings[0].ID)
+			body := detail + "/body?side=" + c.side
+			har := "/api/traffic/export/har?host=" + host
+			paths := []string{page, detail, body, body + "&download=1", har, fmt.Sprintf("/api/exploration/findings/export?scope=selected&format=md-zip&ids=%d", bound.FindingID)}
+			if len(c.body) > 256<<10 {
+				paths = append(paths, fmt.Sprintf("/api/traffic/blob?hash=%x", sha256.Sum256([]byte(c.body))))
+			}
+			for _, p := range paths {
+				code, all := do("admin", "GET", p, "")
+				raw := strings.Contains(p, "download") || strings.Contains(p, "blob")
+				if code != 200 || raw && c.body != "" && all != c.body {
+					t.Errorf("admin %s: %d, %d bytes, not as stored", p, code, len(all))
+				}
+				partOnly := p == page || p == har && c.name == "message" || p == detail || p == body // no bytes of what is compressed
+				if !partOnly && !strings.Contains(opened([]byte(all), 6), secret) && c.name != "unknown" {
+					t.Errorf("admin %s: this test does not find the password in it", p)
+				}
+				code, got := do("member", "GET", p, "")
+				seen := opened([]byte(got), 6)
+				if strings.Contains(seen, secret) {
+					t.Errorf("member %s: the password is in it: %.300q", p, got)
+				}
+				switch {
+				case c.refused && raw:
+					if code != 422 || !strings.Contains(got, "ask an admin") {
+						t.Errorf("member %s: %d %.300q", p, code, got)
+					}
+				case code != 200:
+					t.Errorf("member %s: %d %.300q", p, code, got)
+				case c.refused:
+					if p != page && !strings.Contains(seen, "ask an admin") {
+						t.Errorf("member %s: no word about the body that is left out: %.300q", p, got)
+					}
+				case p == page && (c.side == "request" || strings.HasPrefix(c.name, "gzip ") || c.name == "message"), p == har && c.name == "message":
+				case len(c.body) > 256<<10 && (p == detail || p == body): // its first part
+				case !strings.Contains(seen, secretMask):
+					t.Errorf("member %s: nothing is hidden in it: %.300q", p, got)
+				}
+			}
+			if c.name == "gzip" { // while a member reads it, a hunt saves its evidence
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				if err := readBinding(ctx, g.s.evidenceStore(), bound.FindingID, list.Bindings[0].ID, func(db.FindingTrafficBinding) error {
+					return g.m.pg.WithEvidenceTx(ctx, func(*sql.Tx) error { return nil })
+				}); err != nil {
+					t.Error(err)
+				}
+			}
+			if _, got := do("member", "GET", har, ""); c.name == "gzip" {
+				if want := fmt.Sprintf(`{"name":"Content-Length","value":"%d"}`, len(strings.ReplaceAll(text, secret, secretMask))); strings.Contains(got, "Content-Encoding") || !strings.Contains(got, want) {
+					t.Errorf("the head of a decoded body: %s", got)
+				}
+			}
+		})
+	}
+
+	// A body without a password goes as it is: its chunks can be what a finding is about.
+	smuggled := "3\r\nabc\r\n0\r\n\r\nGET /admin HTTP/1.1\r\n\r\n"
+	m := newTextMasker([]string{secret}, nil)
+	for _, more := range []string{"", "Transfer-Encoding: cow\r\n", "Transfer-Encoding: xchunked\r\n"} {
+		head := "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n" + more + "\r\n"
+		if fits, got, err := m.body(head, []byte(smuggled), heldMax); err != nil || fits != head || string(got) != smuggled {
+			t.Errorf("%q %q %v", fits, got, err)
+		}
+		if got := m.unchunked(head + smuggled); got != head+smuggled {
+			t.Errorf("%q", got)
+		}
+	}
+	file := gz("a wordlist")
+	if _, got, err := m.body("HTTP 200\n", []byte(file), heldMax); err != nil || string(got) != file {
+		t.Errorf("a gzip file: %q %v", got, err)
+	}
+
+	// Decompression bombs: an answer with many bodies soon unpacks only small ones.
+	if first, later := decodeMax(time.Now()), decodeMax(time.Now().Add(-time.Minute)); first != heldMax || later != 1<<20 {
+		t.Errorf("bodies unpack to %d, later to %d", first, later)
+	}
+	large := strings.Repeat("a", 2<<20)
+	if _, got, err := m.body("HTTP 200\n", []byte(large), 1<<20); err != nil || string(got) != large {
+		t.Errorf("a large body that is not compressed: %d bytes, %v", len(got), err)
+	}
+	for _, head := range []string{"HTTP 200\nContent-Encoding: gzip\n", "HTTP 200\n"} {
+		if _, got, err := m.body(head, []byte(gz(large)), 1<<20); err == nil || !strings.Contains(err.Error(), "too large") || got != nil {
+			t.Errorf("%q: %d bytes, %v", head, len(got), err)
+		}
+	}
+}
+
+var chunkLine = regexp.MustCompile(`(?:^|\r\n)[0-9a-f]+\r\n`)
+
+// opened is b with all that can be made of it: the files of an archive, the texts of a JSON
+// document, and what is compressed, in chunks, in base64 or in hex.
+func opened(b []byte, depth int) string {
+	out := string(b)
+	if depth == 0 || len(b) == 0 {
+		return out
+	}
+	more := func(part []byte) {
+		if !bytes.Equal(part, b) {
+			out += "\n" + opened(part, depth-1)
+		}
+	}
+	read := func(r io.Reader, err error) { // also the start of what is cut off
+		if err == nil {
+			part, _ := io.ReadAll(io.LimitReader(r, 4<<20))
+			more(part)
+		}
+	}
+	if z, err := zip.NewReader(bytes.NewReader(b), int64(len(b))); err == nil {
+		for _, f := range z.File {
+			read(f.Open())
+		}
+		return out
+	}
+	var doc any
+	if json.Unmarshal(b, &doc) == nil {
+		var walk func(v any)
+		walk = func(v any) {
+			switch x := v.(type) {
+			case string:
+				more([]byte(x))
+				if raw, err := base64.StdEncoding.DecodeString(x); err == nil {
+					more(raw)
+				}
+			case []any:
+				for _, e := range x {
+					walk(e)
+				}
+			case map[string]any:
+				for _, e := range x {
+					walk(e)
+				}
+			}
+		}
+		walk(doc)
+		return out
+	}
+	read(gzip.NewReader(bytes.NewReader(b)))
+	read(zlib.NewReader(bytes.NewReader(b)))
+	read(brotli.NewReader(bytes.NewReader(b)), nil)
+	more(chunkLine.ReplaceAll(b, nil))
+	for _, m := range regexp.MustCompile(`hex:([0-9a-f]+)`).FindAllSubmatch(b, -1) {
+		raw, _ := hex.DecodeString(string(m[1]))
+		more(raw)
+	}
+	return out
 }

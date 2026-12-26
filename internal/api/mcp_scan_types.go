@@ -73,7 +73,7 @@ var mcpScanTypes = map[string]mcpScanType{
 	"github":          {handler: scanGitHub, field: "repo", takes: "owner/repo", help: "secrets in one repo"},
 	"github_org":      {handler: scanGitHubOrg, field: "domain", takes: "GitHub org", help: "secrets across an org"},
 	"docker":          {handler: scanDocker, field: "domain", opts: []string{"namespaces", "no_verify"}, takes: "root domain or namespace", help: "Docker exposure: the company's public container images on Docker Hub, GHCR and Quay (namespace guesses + search, rated by link to the domain), risky build steps (COPY id_rsa, ENV *_TOKEN=…), TruffleHog over layers, and open registries / Docker Engine API / Harbor / Portainer on its hosts; namespaces=[...] adds namespaces you know are theirs (acme = Docker Hub, ghcr.io/acme, quay.io/acme)"},
-	"ffuf":            {handler: scanFFuf, field: "target", takes: "URL", help: "content fuzzing"},
+	"ffuf":            {handler: scanFFuf, field: "target", opts: []string{"threads", "recursion", "bypass_403"}, takes: "URL", help: "content fuzzing"},
 	"nuclei_target":   {handler: scanNuclei, field: "url|domain", opts: []string{"mode"}, takes: "domain or URL", help: "nuclei on one target, mode full|cves|panels|default-logins|vulnerabilities"},
 }
 
@@ -170,12 +170,16 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 				}
 				body["all"] = true
 			}
-		case "skip_ffuf", "no_verify":
+		case "skip_ffuf", "no_verify", "recursion", "bypass_403":
 			b, ok := v.(bool)
 			if !ok {
 				return nil, fmt.Errorf("%s must be true or false", k)
 			}
 			body[k] = b
+		case "threads":
+			if n := argInt(args, k, 0); n > 0 {
+				body[k] = n
+			}
 		case "mode":
 			switch m := v.(type) {
 			case string:
@@ -252,6 +256,9 @@ func mcpCVEsVerifierOnly(args map[string]any) bool {
 // mcpLaunchScan starts a whitelisted run_scan type for an MCP token of the
 // given role and returns its scan id.
 func mcpLaunchScan(role, typ, target, template, name string, args map[string]any) (string, string, error) {
+	if normalizeMCPScanType(typ) == scanTypePipeline {
+		return mcpLaunchPipeline(role, target, template, name, args)
+	}
 	return launchScanByType(mcpActorOf(role), typ, target, template, name, args)
 }
 

@@ -298,20 +298,23 @@ func (t *ToolSet) grantCapabilities(grants []capabilityGrant, proof, intent int6
 				continue
 			}
 		}
-		id, err := t.ts.AddNode(db.KindFact, map[string]any{
+		var links []db.NodeLink
+		if proof > 0 {
+			links = append(links, db.NodeLink{From: proof, Rel: db.RelDerivedFrom})
+		}
+		if intent > 0 {
+			links = append(links, db.NodeLink{From: intent, Rel: db.RelYields})
+		}
+		id, err := t.ts.AddNodeWithLinks(db.KindFact, map[string]any{
 			"subtype": db.FactSubtypeCapability, "status": "held",
 			"holder": c.Holder, "verb": c.Verb, "object": c.Object,
 			"evidence": clipRunes(evidence, grantEvidenceMaxRunes), "confidence": "observed",
 			"verified": verified, "proving_ids": []int64{proof},
-		}, 0, "confirmed", t.worker, anchors)
+		}, 0, "confirmed", t.worker, anchors, links...)
 		if err != nil {
 			slog.Warn("[capability] grant not recorded", "verb", kind, "err", err)
 			res["rejected"] = "could not be recorded: " + err.Error()
 			continue
-		}
-		_ = t.ts.Link(proof, db.RelDerivedFrom, id)
-		if intent > 0 {
-			_ = t.ts.Link(intent, db.RelYields, id)
 		}
 		c.Verified = verified
 		if proof > 0 {

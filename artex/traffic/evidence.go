@@ -145,9 +145,6 @@ func (t *Traffic) readEvidence(id string, consume func(EvidenceExchange) error) 
 		e.Response = f
 		e.RespHash = respBlob.String
 	}
-	if err := t.streamEvidence(&e); err != nil {
-		return err
-	}
 	return consume(e)
 }
 

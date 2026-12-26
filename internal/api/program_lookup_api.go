@@ -47,7 +47,7 @@ func apiProgramLookup(c *gin.Context) {
 	mode := strings.ToLower(c.DefaultQuery("mode", "auto"))
 	const limit = 100
 
-	var out []lookupResult
+	out := []lookupResult{}   // nothing found is an empty list, never null
 	seen := map[string]bool{} // dedupe by source|handle|matchType
 
 	doKeyword := mode == "keyword" || mode == "auto"

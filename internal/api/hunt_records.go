@@ -16,8 +16,8 @@ import (
 )
 
 // What the agents of a hunt look up of AutoAR's records, with the engine's tool autoar_records
-// (artex/server/autoar_records.go): findings, one finding, and what was tested. The engine says
-// which hunt asks. Whether that one may, and which program it is on, is what AutoAR stored when
+// (artex/server/autoar_records.go): findings, one finding, and what was tested; the other actions
+// are in hunt_records_more.go. The engine says which hunt asks. Whether that one may, and which program it is on, is what AutoAR stored when
 // it started the hunt, never what the request says. Every member can read what an agent reads,
 // so nothing of a private scan is in an answer, and passwords and tokens are hidden as they are
 // from members.
@@ -39,7 +39,8 @@ func registerHuntRecordRoutes(r *gin.Engine) {
 type huntRecordAsk struct {
 	Task    int64  `json:"task"`
 	Created int64  `json:"created"`
-	Action  string `json:"action"` // findings, finding or tests; "" asks whether the hunt may look
+	Action  string `json:"action"` // what to look up; "" asks whether the hunt may look
+	Kind    string `json:"kind"`   // of a scan: subdomains or urls
 	Text    string `json:"text"`
 	Host    string `json:"host"`
 	ID      int64  `json:"id"`
@@ -103,8 +104,24 @@ func huntRecords(c *gin.Context) {
 		out, refused, err = b.finding(in.ID)
 	case in.Action == "tests":
 		out, refused, err = b.tests(in)
+	case in.Action == "notes":
+		out, refused, err = b.notes(in)
+	case in.Action == "policy":
+		out, refused, err = b.policy(in)
+	case in.Action == "cves":
+		out, refused, err = b.cves(in)
+	case in.Action == "leads":
+		out, refused, err = b.leads(in)
+	case in.Action == "changes":
+		out, refused, err = b.changes(in)
+	case in.Action == "reports":
+		out, refused, err = b.reports(c.Request.Context(), in)
+	case in.Action == "accounts":
+		out, refused, err = b.moreAccounts(c.Request.Context(), in)
+	case in.Action == "scan": // of the tool autoar_scan
+		out, refused, err = b.scan(in)
 	default:
-		refused = huntRefuse(http.StatusBadRequest, "The action is findings, finding or tests.")
+		refused = huntRefuse(http.StatusBadRequest, "The action is findings, finding, tests, notes, policy, cves, leads, changes, reports or accounts.")
 	}
 	if err != nil {
 		log.Printf("[hunt-records] %s for hunt %d: %v", in.Action, in.Task, err)
@@ -245,9 +262,9 @@ func huntRecordPage(name string, rows any, n, offset, total int) gin.H {
 }
 
 func (b *huntRecordBook) findings(in huntRecordAsk) (gin.H, *huntError, error) {
-	host := db.NormalizeTarget(hitText(in.Host))
-	if host == "" && strings.TrimSpace(in.Host) != "" {
-		return nil, huntRefuse(http.StatusBadRequest, "Name one host, such as app.example.com."), nil
+	host, refused := huntRecordHost(in.Host)
+	if refused != nil {
+		return nil, refused, nil
 	}
 	of := db.FindingFilter{Program: b.id.Handle, Platforms: b.platforms, ExcludePrivate: true}
 	look := of

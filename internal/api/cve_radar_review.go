@@ -28,7 +28,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -95,12 +94,7 @@ func (t cveRadarTags) String() string {
 }
 
 func cveRadarAIReviewEnabled() bool {
-	// Same contract as CVE_RADAR: the DB setting wins, so it can be switched
-	// without a redeploy.
-	if v, _ := db.GetSetting("CVE_RADAR_AI_REVIEW"); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("CVE_RADAR_AI_REVIEW")), "off")
+	return settingOn("CVE_RADAR_AI_REVIEW")
 }
 
 // cveRadarWebHintRE matches descriptions of bugs reached over HTTP.

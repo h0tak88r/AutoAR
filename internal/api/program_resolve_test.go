@@ -112,6 +112,19 @@ func TestProgramLookupRootFallback(t *testing.T) {
 	}
 }
 
+// A search without a match answers with an empty list: the page reads its length.
+func TestProgramLookupFindsNothing(t *testing.T) {
+	withTestDB(t)
+	r := findingsRouter()
+	r.GET("/api/assets/program-lookup", apiProgramLookup)
+	for _, q := range []string{"nobody.example", "nobody"} {
+		w, out := doJSON(r, http.MethodGet, "/api/assets/program-lookup?q="+q, "")
+		if res, ok := out["results"].([]any); w.Code != http.StatusOK || !ok || len(res) != 0 {
+			t.Errorf("%s: %d %v, want an empty list", q, w.Code, out)
+		}
+	}
+}
+
 func TestProgramLookupShowsAccounts(t *testing.T) {
 	withTestDB(t)
 	if _, err := db.UpsertCatalogProgram(db.CatalogProgram{Source: "h1", Handle: "datagrail", Company: "Datagrail",

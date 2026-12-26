@@ -37,8 +37,10 @@ func mutatingThroughExecWrapper(cmd string) bool {
 		prog, rest := unwrapSimpleCommand(words)
 		switch strings.ToLower(wrapperProgramBase(prog)) {
 		case "find":
-			if child := findExecChild(rest); child != nil && childMutatesHTTP(child) {
-				return true
+			for _, child := range findExecChildren(rest) {
+				if childMutatesHTTP(child) {
+					return true
+				}
 			}
 		case "parallel":
 			if child := parallelChild(rest); child != nil && childMutatesHTTP(child) {
@@ -63,32 +65,40 @@ func wrapperWords(seg string) []callWord {
 	return words
 }
 
-// findExecChild returns the words find runs: the arguments after its exec
-// predicate, up to the ';' terminator (one command per file) or '+' (one command
-// with every file appended). It returns nil when the segment has no such
-// predicate.
-func findExecChild(rest []callWord) []callWord {
-	for i, w := range rest {
+// findExecChildren returns the commands find runs, one per exec predicate: the
+// arguments after it, up to the ';' terminator (one command per file) or a '+'
+// right after {} (one command with every file appended). Any other '+' is an
+// argument. find runs every clause, so a read-only first clause must not hide a
+// mutating one after it. It returns nil when the segment has no such predicate.
+func findExecChildren(rest []callWord) [][]callWord {
+	var children [][]callWord
+	for i := 0; i < len(rest); i++ {
+		w := rest[i]
 		if !w.Literal {
 			continue
 		}
-		switch strings.ToLower(w.Value) {
+		switch strings.ToLower(findArgValue(w)) {
 		case "-exec", "-execdir", "-ok", "-okdir":
-			out := make([]callWord, 0, len(rest)-i)
-			for _, c := range rest[i+1:] {
-				v := strings.TrimPrefix(c.Value, "\\")
-				if v == ";" || v == "+" {
+			j := i + 1
+			for ; j < len(rest); j++ {
+				v := findArgValue(rest[j])
+				if v == ";" || (v == "+" && j > i+1 && findArgValue(rest[j-1]) == "{}") {
 					break
 				}
-				out = append(out, c)
 			}
-			if len(out) == 0 {
-				return nil
+			if j > i+1 {
+				children = append(children, rest[i+1:j:j])
 			}
-			return out
+			i = j
 		}
 	}
-	return nil
+	return children
+}
+
+// findArgValue is the argument find receives for a word once the shell has
+// removed its quotes or escaping backslash, so ';', ";" and \; all end a clause.
+func findArgValue(w callWord) string {
+	return strings.Trim(strings.TrimPrefix(w.Value, "\\"), `"'`)
 }
 
 // parallelChild returns the words GNU parallel runs: its own options come first,

@@ -78,6 +78,10 @@ type DockerConfig struct {
 	// task broker refuse every other device serial. Empty refuses all ADB
 	// protocol traffic on the configured endpoints.
 	ADBSerial string
+	// EgressUpstreamProxy is the operator's proxy that the task egress proxies
+	// open every connection to a target through (EnvEgressUpstreamProxy, checked
+	// with ParseUpstreamProxy). Empty connects directly.
+	EgressUpstreamProxy string
 	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
 	// with hardware acceleration instead of TCG. Off by default: the device
 	// lets the agent create virtual machines, which widens the sandbox.
@@ -532,9 +536,14 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 	}
 	n := len(b.tasks)
 	b.mu.Unlock()
+	var kept error
 	for _, id := range proxies {
 		if err := b.removeContainer(ctx, id); err != nil {
 			log.Printf("[runner] recover: %v", err)
+			// Started without the setting, it would keep connecting directly.
+			if b.cfg.EgressUpstreamProxy != "" {
+				kept = errors.Join(kept, err)
+			}
 		}
 	}
 	// A failed delete can leave just the network. Keep its immutable ID so
@@ -565,7 +574,7 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 		}
 	}
 	b.inventoryReady = true
-	return len(b.tasks), nil
+	return len(b.tasks), kept
 }
 
 const (
@@ -1820,10 +1829,14 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 			}
 			denyJSON = string(raw)
 		}
+		proxyCIDRs := strings.Join(scopeCIDRs, ",")
+		if b.cfg.EgressUpstreamProxy != "" {
+			proxyCIDRs += "," + EgressNeedsUpstream
+		}
 		proxyEnv := []string{
 			"ARTEX_TASK_ID=" + taskID,
 			"ARTEX_SCOPE_DOMAINS=" + strings.Join(scopeDomains, ","),
-			"ARTEX_SCOPE_CIDRS=" + strings.Join(scopeCIDRs, ","),
+			"ARTEX_SCOPE_CIDRS=" + proxyCIDRs,
 			"ARTEX_DENY_RULES=" + denyJSON,
 			fmt.Sprintf("ARTEX_PROXY_PORT=%d", DefaultProxyPort),
 			fmt.Sprintf("ARTEX_SOCKS_PORT=%d", DefaultSocksPort),
@@ -1833,6 +1846,9 @@ func (b *DockerBackend) ensureTaskStateCaptureAdmitted(ctx context.Context, tc *
 		}
 		if b.cfg.ADBSerial != "" {
 			proxyEnv = append(proxyEnv, EnvADBSerial+"="+b.cfg.ADBSerial)
+		}
+		if b.cfg.EgressUpstreamProxy != "" {
+			proxyEnv = append(proxyEnv, EnvEgressUpstreamProxy+"="+b.cfg.EgressUpstreamProxy)
 		}
 		if tc.capture {
 			proxyEnv = append(proxyEnv,

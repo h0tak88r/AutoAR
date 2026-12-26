@@ -117,6 +117,10 @@ func readClientSideRows(path string) []clientSideRow {
 	if err != nil {
 		return nil
 	}
+	return clientSideRows(b)
+}
+
+func clientSideRows(b []byte) []clientSideRow {
 	var rows []clientSideRow
 	if json.Unmarshal(b, &rows) != nil {
 		return nil

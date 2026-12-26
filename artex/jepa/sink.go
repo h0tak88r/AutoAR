@@ -162,7 +162,7 @@ func (s *sink) run() {
 			if statOK && actual == safe {
 				truncated = true
 			} else {
-				truncated = f.Truncate(safe) == nil
+				truncated = truncateArchive(s.root, shardName(day, shard), f, safe) == nil
 			}
 		}
 		if !truncated {
@@ -176,12 +176,6 @@ func (s *sink) run() {
 		flushed = sz
 		bw = bufio.NewWriterSize(file, sinkBufferSize)
 		pending, pendingSize = nil, 0
-	}
-	shardName := func(d string, idx int) string {
-		if idx == 0 {
-			return "transitions-" + d + ".jsonl"
-		}
-		return fmt.Sprintf("transitions-%s-%d.jsonl", d, idx)
 	}
 	highestExistingShard := func(d string) (int, bool) {
 		dir, err := s.root.Open(".")
@@ -330,7 +324,7 @@ func (s *sink) run() {
 			n, err := f.Write(line)
 			if err != nil || n != len(line) {
 				s.dropped.Add(1)
-				if f.Truncate(flushed) != nil {
+				if truncateArchive(s.root, shardName(day, shard), f, flushed) != nil {
 					badDay = day
 				}
 				reset()
@@ -372,6 +366,14 @@ func (s *sink) run() {
 			flush()
 		}
 	}
+}
+
+// shardName is the archive file name for day d and shard index idx.
+func shardName(d string, idx int) string {
+	if idx == 0 {
+		return "transitions-" + d + ".jsonl"
+	}
+	return fmt.Sprintf("transitions-%s-%d.jsonl", d, idx)
 }
 
 // openArchive opens name in root for appending, readable by its owner only,
@@ -471,7 +473,7 @@ func trimIncompleteArchiveTail(root *os.Root, name string, f *os.File, opened os
 		}
 		end = start
 	}
-	if err := f.Truncate(safe); err != nil {
+	if err := truncateArchive(root, name, f, safe); err != nil {
 		return 0, err
 	}
 	return safe, nil

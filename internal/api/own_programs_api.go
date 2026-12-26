@@ -104,6 +104,20 @@ var programLinks = map[string]*regexp.Regexp{
 	"ywh": regexp.MustCompile(`(?i)^https?://(?:www\.)?yeswehack\.com/programs/([\w-]+)`),
 }
 
+// notPrograms are pages of a platform that stand where a program's handle does.
+var notPrograms = []string{"blog", "directory", "engagements", "hacktivity", "opportunities", "reports", "resources", "users"}
+
+// linkedPlatform is the platform a program's link is on, "" for none of them. A company that
+// runs its own program may link to a report or an article there.
+func linkedPlatform(link string) string {
+	for code, re := range programLinks {
+		if m := re.FindStringSubmatch(link); m != nil && !slices.Contains(notPrograms, strings.ToLower(m[1])) {
+			return code
+		}
+	}
+	return ""
+}
+
 // ownProgramHandle is the platform's own handle where the link has it: an invitation that
 // a sync brings later is then the same program. Without one it is made from the name, or
 // from the first asset for a name without a Latin letter or a digit.

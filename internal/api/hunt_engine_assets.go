@@ -163,18 +163,22 @@ type huntRoot struct {
 	Searched    int64 // when AutoAR last looked for its names or found one, 0 = never
 }
 
-// knownHosts collects it for the targets of a hunt, as far as the program has them in
-// scope. The most useful come first: what was found after since, then live hosts, those
-// that the program names itself before all others.
-func (p *huntProgram) knownHosts(targets []string, since int64) (huntAssets, error) {
-	var out huntAssets
-	inScope, given := p.inScope(), newHuntHosts(targets)
-	var domains []string
+// huntTargetRoots are the registered domains of a hunt's targets.
+func huntTargetRoots(targets []string) (domains []string) {
 	for _, t := range targets {
 		if host, _, _, _ := huntAssetHost(t); host != "" {
 			domains = appendUniqueStr(domains, utils.RootDomain(strings.ReplaceAll(strings.TrimPrefix(host, "*."), "*", "x")))
 		}
 	}
+	return domains
+}
+
+// knownHosts collects it for the targets of a hunt, as far as the program has them in
+// scope. The most useful come first: what was found after since, then live hosts, those
+// that the program names itself before all others.
+func (p *huntProgram) knownHosts(targets []string, since int64) (huntAssets, error) {
+	var out huntAssets
+	inScope, given, domains := p.inScope(), newHuntHosts(targets), huntTargetRoots(targets)
 	named := map[string]bool{}
 	for _, a := range p.In {
 		if h, _, wild, mid := huntAssetHost(a.Asset); h != "" && !wild && !mid {
@@ -411,7 +415,7 @@ func (a huntAssets) lines() []string {
 		routes = fmt.Sprintf(" With them are endpoints from earlier scans and web archives (%d), some of which can be gone.", a.Routes)
 	}
 	return []string{"Hosts AutoAR knows: " + strings.Join(parts, "; ") + ". " + given + " among the assets of this hunt (list_assets; a live web host is a service with a status_code)." + routes +
-		" New hosts that the hunt records are saved in AutoAR. Enumerate again only where this looks incomplete or old."}
+		" New hosts that the hunt records are saved in AutoAR. Where this looks incomplete or old, let AutoAR search again with the tool autoar_scan, if you have it: your own subfinder, crt.sh and web archives get no answer unless the operator opened them."}
 }
 
 // huntTaskRow is what AutoAR stored about a task of the engine, which was created then. A

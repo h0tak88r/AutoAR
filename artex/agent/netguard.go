@@ -32,6 +32,9 @@ type NetworkGuard struct {
 	// call sends without a pause (wireguard.go). It puts on h what the program demands and
 	// waits for the hunt's rate. An error means: send nothing.
 	Send func(ctx context.Context, method, url string, h http.Header, body []byte, total int) error
+	// Ask puts a host that the scope of a hunt does not list before the operator, for the
+	// tool network_access. It does not wait. status and next are what the agent reads.
+	Ask func(ctx context.Context, taskID int64, host, reason string) (status, next string, err error)
 }
 
 var networkGuard atomic.Pointer[NetworkGuard]
@@ -51,6 +54,21 @@ func networkEnv(ctx context.Context) []string {
 		return g.ShellEnv(ctx)
 	}
 	return nil
+}
+
+// askThroughGuard answers network_access when the scope guard is on, which needs no Docker
+// for it. false: there is no guard to ask.
+func askThroughGuard(ctx context.Context, taskID int64, host, reason string) (actool.Result, bool) {
+	g := networkGuard.Load()
+	if g == nil || g.Ask == nil || taskID <= 0 || SandboxRequired() {
+		return actool.Result{}, false
+	}
+	status, next, err := g.Ask(ctx, taskID, host, reason)
+	if err != nil {
+		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: " + err.Error() + "; the operator was not asked and nothing was opened"), true
+	}
+	res, err := jsonResult(map[string]any{"host": host, "status": status, "next_action": next, "connection_attempted": false})
+	return res, err == nil
 }
 
 // WithRefusals adds to a tool's result which hosts the scope guard refused while
@@ -84,7 +102,8 @@ func networkGuardBlock() string {
 	var b strings.Builder
 	b.WriteString(`
 [Network: a scope guard is on. Operator setting, not a target fact.]
-Commands and tools reach the hosts in scope only. For any other host you get an HTTP 403 with the header X-Artex-Refused, a failed TLS handshake, a closed connection or a refused DNS answer, and the result of the command names the host. That is the guard's answer, not the target's, and it is final.
+Commands and tools reach the hosts in scope only. For any other host you get an HTTP 403 with the header X-Artex-Refused, a failed TLS handshake, a closed connection or a refused DNS answer, and the result of the command names the host. That is the guard's answer, not the target's.
+When such a host belongs to the target, or your check cannot go on without it, ask for it once with network_access, if you have that tool, and give your own reason. It works here without Docker. The operator opens the host for this hunt with one click. Do not wait for it: go on with other work. A host that the program excludes, a private address and a host the operator refused stay closed, by any program or address.
 A request that deletes something passes only for what this task created or what is known to belong to its test accounts: read it with its owner's session first.
 The guard answers every connection first, so a plain "connected" does not prove an open port: use nmap or curl, or wait for data.
 `)

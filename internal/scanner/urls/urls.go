@@ -245,6 +245,25 @@ func CollectURLs(domain string, threads int, skipSubdomainEnum bool) (*Result, e
 	}, nil
 }
 
+// CollectArchivedURLs collects what the archives know of a domain and the names below it, and
+// sends nothing to the domain. The files of a full collection stay as they are, so that the next
+// scan does not take this one for it.
+func CollectArchivedURLs(domain string) (*Result, error) {
+	if domain == "" {
+		return nil, fmt.Errorf("domain is required")
+	}
+	all := collectExternalURLs(domain, false)
+	var js []string
+	for _, u := range all {
+		if IsJSURL(u) {
+			js = append(js, u)
+		}
+	}
+	logger.GetLogger().Infof("[OK] The archives have %d URLs of %s; %d JavaScript URLs", len(all), domain, len(js))
+	writeURLsJSON(domain, all, js, FilterInterestingURLs(all))
+	return &Result{Domain: domain, TotalURLs: len(all), JSURLs: len(js)}, nil
+}
+
 // extractRootDomain extracts the root domain from a subdomain
 // e.g., "www.example.com" -> "example.com", "sub.sub.example.com" -> "example.com"
 func extractRootDomain(host string) string {

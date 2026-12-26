@@ -153,12 +153,16 @@ func TestMailsOfOneAddressOnly(t *testing.T) {
 		{To: "x" + alias, Subject: "private", At: later},
 		{To: g.Address + ` (` + alias + `)`, Subject: "private", At: later},
 		{To: "not an address " + alias, Subject: "private", At: later},
+		{To: alias + " <" + g.Address + ">", Subject: "private", At: later},
+		{To: "Acme, Inc. <x" + alias + ">", Subject: "private", At: later},
 		{To: "", Subject: "private to " + alias, At: later},
 		{To: alias, Subject: "older than the address", At: since.Add(-time.Second)},
 		{To: `Somebody <b@example.org>, "New user" <` + strings.ToUpper(alias) + `>`, Subject: "two", At: later},
+		{To: alias + " <" + alias + ">", Subject: "three", At: later},
+		{To: "Acme, Inc. <" + strings.ToUpper(alias) + ">", Subject: "four", At: later},
 	}
 	mails, err := gmail.Mails(ctx, tok.Access, g.Address, alias, since)
-	if err != nil || len(mails) != 2 || mails[0].Subject != "one" || mails[1].Subject != "two" {
+	if err != nil || len(mails) != 4 || mails[0].Subject != "one" || mails[1].Subject != "two" || mails[2].Subject != "three" || mails[3].Subject != "four" {
 		t.Fatalf("Mails = %+v, %v", mails, err)
 	}
 	var search string

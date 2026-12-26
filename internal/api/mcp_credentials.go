@@ -12,7 +12,9 @@ package api
 
 import (
 	"fmt"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/accounts"
@@ -83,21 +85,91 @@ func mcpRevealAccount(id int64) map[string]any {
 	if id <= 0 {
 		return mcpErr(fmt.Errorf("id is required"))
 	}
-	rows, err := db.ListBBPAccounts("")
+	a, err := mcpAccount(id)
 	if err != nil {
 		return mcpErr(err)
 	}
+	mcpAudit("account.reveal", a.Platform+"/"+a.Label, "fields: username,email,token,password,totp_secret")
+	return mcpText(mcpJSON(map[string]any{
+		"id": a.ID, "platform": a.Platform, "label": a.Label,
+		"username": a.Username, "email": a.Email, "token": a.Token,
+		"password": a.Password, "totp_secret": a.TOTPSecret,
+	}))
+}
+
+// mcpAccount is a stored account by its id.
+func mcpAccount(id int64) (db.BBPAccount, error) {
+	rows, err := db.ListBBPAccounts("")
+	if err != nil {
+		return db.BBPAccount{}, err
+	}
 	for _, a := range rows {
 		if a.ID == id {
-			mcpAudit("account.reveal", a.Platform+"/"+a.Label, "fields: username,email,token,password,totp_secret")
-			return mcpText(mcpJSON(map[string]any{
-				"id": a.ID, "platform": a.Platform, "label": a.Label,
-				"username": a.Username, "email": a.Email, "token": a.Token,
-				"password": a.Password, "totp_secret": a.TOTPSecret,
-			}))
+			return a, nil
 		}
 	}
-	return mcpErr(fmt.Errorf("account %d not found", id))
+	return db.BBPAccount{}, fmt.Errorf("account %d not found: action=list shows the ids", id)
+}
+
+// mcpCheckAccount asks the platform whether it takes an account's login. What a platform
+// answers can quote it.
+func mcpCheckAccount(id int64) map[string]any {
+	a, err := mcpAccount(id)
+	if err != nil {
+		return mcpErr(err)
+	}
+	out, err := mcpPage(mcpRoleAdmin, apiCheckBBPAccount, mcpPageCall{ID: strconv.FormatInt(id, 10), Query: url.Values{"force": {"1"}}})
+	if err != nil {
+		return mcpErr(err)
+	}
+	detail := mcpStrArg(out["detail"])
+	for _, s := range []string{a.Token, a.Password, a.TOTPSecret} {
+		if s != "" {
+			detail = strings.ReplaceAll(detail, s, "[redacted]")
+		}
+	}
+	out["detail"] = detail
+	return mcpText(mcpJSON(out))
+}
+
+func mcpSwitchAccount(id int64, on bool) map[string]any {
+	a, err := mcpAccount(id)
+	if err != nil {
+		return mcpErr(err)
+	}
+	if _, err := mcpPage(mcpRoleAdmin, apiToggleBBPAccount, mcpPageCall{ID: strconv.FormatInt(id, 10), Body: map[string]any{"enabled": on}}); err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(map[string]any{"id": id, "platform": a.Platform, "label": a.Label, "enabled": on}))
+}
+
+// mcpAccountShare sets how much of what a platform account earns counts as the operator's.
+func mcpAccountShare(id int64, args map[string]any) map[string]any {
+	a, err := mcpAccount(id)
+	if err != nil {
+		return mcpErr(err)
+	}
+	if _, err := mcpPage(mcpRoleAdmin, apiSetBBPAccountMoneyShare, mcpPageCall{ID: strconv.FormatInt(id, 10), Body: map[string]any{"money_share": args["money_share"]}}); err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(map[string]any{"id": id, "platform": a.Platform, "label": a.Label, "money_share": args["money_share"]}))
+}
+
+// mcpWatchCredentials sets whether a program's credentials are claimed by themselves, and
+// lists the programs that have a choice.
+func mcpWatchCredentials(platform, program string, args map[string]any) map[string]any {
+	if program != "" {
+		on, given := args["auto_claim"].(bool)
+		if _, err := mcpPage(mcpRoleAdmin, apiSetCredentialWatch, mcpPageCall{Body: map[string]any{
+			"platform": accounts.Canonical(platform), "program_slug": program, "auto_claim": on || !given}}); err != nil {
+			return mcpErr(err)
+		}
+	}
+	watched, err := db.ListCredentialWatches()
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(map[string]any{"programs": append([]db.CredentialWatch{}, watched...)}))
 }
 
 // mcpListCredentials lists claimed per-program test credentials, redacted.

@@ -50,9 +50,11 @@ type shown struct{ task, grant string }
 // hunt starts one that may sign up.
 func (x *signupTest) hunt() shown { x.t.Helper(); return x.huntOn("acme") }
 
-func (x *signupTest) huntOn(handle string) shown {
+func (x *signupTest) huntOn(handle string) shown { x.t.Helper(); return x.huntOnPlatform("h1", handle) }
+
+func (x *signupTest) huntOnPlatform(platform, handle string) shown {
 	x.t.Helper()
-	code, out := x.start(roleAdmin, map[string]any{"handle": handle, "signups": true})
+	code, out := x.start(roleAdmin, map[string]any{"platform": platform, "handle": handle, "signups": true})
 	if code != http.StatusCreated {
 		x.t.Fatalf("start: %d %v", code, out)
 	}
@@ -87,7 +89,7 @@ func TestHuntMaySignUp(t *testing.T) {
 	hunt := x.hunt()
 	id, grant := hunt.task, hunt.grant
 	text := fmt.Sprint(huntSent(x.e.created[0], "constraints"))
-	for _, want := range []string{"allow", "the target's own form, at most 5 accounts", "signup_mail", "save_task_credential", "CAPTCHA", "ask_operator", "Bulk sign-ups"} {
+	for _, want := range []string{"allow", "the target's own form, at most 5 accounts", "signup_mail", "save_task_credential", "CAPTCHA", "really send it", "is no block", "ask_operator", "Bulk sign-ups"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the hunt is not told about %q", want)
 		}
@@ -122,10 +124,10 @@ func TestHuntMaySignUp(t *testing.T) {
 			t.Errorf("%s: %d %v", what, code, out)
 		}
 	}
-	offered := func(want bool) {
+	offered := func(want bool, missing ...string) {
 		t.Helper()
-		if _, out := x.do("s1", "GET", "/api/hunt/engine/signups", nil); out["available"] != want {
-			t.Errorf("offered: %v, want %v", out, want)
+		if _, out := x.do("s1", "GET", "/api/hunt/engine/signups", nil); out["available"] != want || fmt.Sprint(out["missing"]) != fmt.Sprint(missing) {
+			t.Errorf("offered: %v, want %v without %v", out, want, missing)
 		}
 	}
 	offered(true)
@@ -157,16 +159,16 @@ func TestHuntMaySignUp(t *testing.T) {
 	made++
 
 	t.Setenv(allowSensitiveEnv, "")
-	offered(false)
+	offered(false, "server")
 	refused("the switch is off", roleAdmin, http.StatusConflict, allowSensitiveEnv+"=1")
 	t.Setenv(allowSensitiveEnv, "1")
 	x.g.End()
 	x.forget()
 	refused("Google ended it", roleAdmin, http.StatusConflict, "Google ended the connection")
-	offered(false)
+	offered(false, "mailbox")
 	x.disconnect(x.g.Address)
 	refused("nothing is connected", roleAdmin, http.StatusConflict, "No Gmail is connected")
-	offered(false)
+	offered(false, "mailbox")
 }
 
 func TestHuntSignupAddresses(t *testing.T) {
@@ -375,6 +377,22 @@ func TestHuntSignsUpWithTheResearcherAddress(t *testing.T) {
 	}
 	if _, out := x.do("s1", "GET", "/api/hunt/engine/signups?platform=ywh", nil); out["available"] != true || out["address"] != "" {
 		t.Errorf("the form is told %v", out)
+	}
+
+	// A program added by hand that has its link on the platform takes the address of there.
+	if res, err := importPrograms([]importProgramInput{{Name: "Linked", Handle: "linked", Platform: "Self-hosted", URL: "https://hackerone.com/linked",
+		Scope: []importScopeInput{{Asset: "app.linked.example", Type: "URL"}}}}, "test"); err != nil || res[0].Error != "" {
+		t.Fatal(res, err)
+	}
+	if _, out := x.do("s1", "GET", "/api/hunt/engine/signups?platform=manual&handle=linked", nil); out["address"] != "hunter-7@wearehackerone.com" {
+		t.Errorf("the form is told %v", out)
+	}
+	linked := x.huntOnPlatform("manual", "linked")
+	if said := fmt.Sprint(x.e.created[len(x.e.created)-1]["constraints"]); !strings.Contains(said, "made of hunter-7@wearehackerone.com") {
+		t.Errorf("the agents are told %s", said)
+	}
+	if got := x.address(linked, "app.linked.example"); !gmail.IsAlias(got, "hunter-7@wearehackerone.com") {
+		t.Errorf("the hunt signs up with %s", got)
 	}
 
 	hunt := x.hunt() // on h1

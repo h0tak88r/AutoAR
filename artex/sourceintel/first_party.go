@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -30,6 +31,7 @@ var notFirstPartyDirs = map[string]bool{
 	"test": true, "tests": true, "__tests__": true, "testdata": true, "spec": true, "specs": true, "e2e": true,
 	"fixtures": true, "mocks": true, "__mocks__": true, "third_party": true, "thirdparty": true, "third-party": true,
 	"bower_components": true, "site-packages": true,
+	"~": true, // node_modules in the source maps of old webpack versions
 }
 
 var (
@@ -39,19 +41,25 @@ var (
 	reParserFunc    = regexp.MustCompile(`(?i)\b(?:func|def|function|public|private|protected|static)\s(?:[^=;"'\n]{0,120}[\s*)])?([a-z_]*(?:pars(?:e|er|ing)|decod(?:e|er)|unmarshal|deseriali[sz]e|unpickle)[a-z0-9_]*)\s*(?:<[^>\n]{0,40}>)?\(`)
 )
 
+// firstPartyPath reports whether a file is source of the application itself as far
+// as its path tells.
+func firstPartyPath(rel string) bool {
+	name := path.Base(rel)
+	if languageForExt(path.Ext(name)) == "" || hasSkippedDirComponent(rel, false) ||
+		reTestFile.MatchString(name) || reGeneratedFile.MatchString(name) {
+		return false
+	}
+	return !slices.ContainsFunc(strings.Split(path.Dir(rel), "/"), func(dir string) bool {
+		return notFirstPartyDirs[strings.ToLower(dir)] || strings.HasPrefix(dir, ".") && dir != "."
+	})
+}
+
 // FirstPartySource describes the file at the slash-separated path rel, or reports
 // false when it is not source of the application itself.
 func FirstPartySource(rel string, data []byte) (SourceFile, bool) {
 	rel = path.Clean(strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "./"))
-	name := path.Base(rel)
-	if len(data) == 0 || languageForExt(path.Ext(name)) == "" || hasSkippedDirComponent(rel, false) ||
-		reTestFile.MatchString(name) || reGeneratedFile.MatchString(name) || reGeneratedMark.Match(data[:min(len(data), 1024)]) {
+	if len(data) == 0 || !firstPartyPath(rel) || reGeneratedMark.Match(data[:min(len(data), 1024)]) {
 		return SourceFile{}, false
-	}
-	for _, dir := range strings.Split(path.Dir(rel), "/") {
-		if notFirstPartyDirs[strings.ToLower(dir)] || strings.HasPrefix(dir, ".") && dir != "." {
-			return SourceFile{}, false
-		}
 	}
 	f := SourceFile{File: rel, Lines: bytes.Count(data, []byte("\n"))}
 	if data[len(data)-1] != '\n' {

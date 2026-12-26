@@ -7,7 +7,7 @@ description: "Static reverse engineering of native binaries through a self-hoste
 
 The sidecar (`ghidra-headless-rest`, an optional service enabled with `ARTEX_GHIDRA_URL`) runs Ghidra's `analyzeHeadless` and answers over a local HTTP API. The agent talks to it through the built-in `ghidra_*` tools; nothing here executes the uploaded file.
 
-If `ghidra_status` reports that the service is not configured, do not retry and do not look for another way in: say so in your result and continue with the other tools available (for example `rea` when that skill is present). Never invent decompiled output.
+If there is no `ghidra_status` tool, or it reports that the service is not configured, do not retry and do not look for another way in: say so in your result and continue with the other tools available (for example `rea` when that skill is present). Never invent decompiled output.
 
 ## 1. When it is the right tool
 
@@ -20,10 +20,12 @@ Authorized targets only: the artifact must come from the engagement scope.
 ## 2. Lifecycle
 
 1. `ghidra_status` once. It returns health, version and capabilities; if it fails, report it and stop.
-2. Save the artifact inside your run directory (the same working directory your file tools use) and call `ghidra_analyze` with its relative path. It returns `{job_id, status}`. Uploading the same file twice creates two jobs; keep the id.
+2. Save the artifact inside your run directory (the same working directory your file tools use) and call `ghidra_analyze` with its relative path. It returns `{job_id, status}`. Keep the id. Uploading a file that is already analyzed starts no new job: the answer has `cache_hit` and the id of the earlier job, possibly one of another task.
 3. `ghidra_job` polls that id until `status` is `done`. Analysis of a large binary takes minutes: poll, never re-upload. `failed` and `cancelled` are terminal; `interrupted` means the sidecar restarted and the job must be uploaded again.
 4. Query the finished job with the read tools below. Each returns the sidecar's JSON, clipped at 96 KB with an explicit truncation note; narrow the query rather than re-reading a clipped page.
-5. Record what you learn as facts and cite the job id and function address in the finding. Close nothing: jobs expire on the sidecar's own retention.
+5. Record what you learn as facts and cite the job id and function address in the finding. Leave finished jobs alone: they expire on the sidecar's own retention.
+
+If you lost the id, `ghidra_jobs` lists the jobs of the binaries this task uploaded. `ghidra_cancel` stops a running analysis you no longer need, such as an upload of the wrong file. It works only for a job that this task started and no other task uploaded too; when it refuses, leave the job running.
 
 ## 3. The read tools
 
@@ -33,6 +35,9 @@ Authorized targets only: the artifact must come from the engagement scope.
 | `ghidra_decompile` | C-like pseudocode of one function by address (`0x401000`) |
 | `ghidra_strings` | printable strings; raise `min_length` instead of dumping everything |
 | `ghidra_attack_surface` | functions ranked by the sidecar's deterministic score (parsing, memory safety, command execution, crypto, indirect calls, JNI), filterable by `band`, `category`, `min_score` |
+| `ghidra_summary` | the sidecar's overview of the program, one document without paging |
+| `ghidra_imports` | imported symbols, page with `offset`/`limit` |
+| `ghidra_xrefs` | references to and from one address (`0x401000`), without paging |
 
 `ghidra_attack_surface` is a review prior, not a verdict. It tells you which functions to read first; it never proves a vulnerability. Confirm every candidate in `ghidra_decompile` (and, where it matters, in the disassembly or with a PoC) before it becomes a finding.
 

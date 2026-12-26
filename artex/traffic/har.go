@@ -102,6 +102,7 @@ type HARRequest struct {
 	PostData    *HARPostData `json:"postData,omitempty"`
 	HeadersSize int          `json:"headersSize"`
 	BodySize    int          `json:"bodySize"`
+	Comment     string       `json:"comment,omitempty"`
 }
 
 type HARPostData struct {
@@ -138,6 +139,7 @@ type HARResponse struct {
 	RedirectURL string      `json:"redirectURL"`
 	HeadersSize int         `json:"headersSize"`
 	BodySize    int         `json:"bodySize"`
+	Comment     string      `json:"comment,omitempty"`
 }
 
 type HARContent struct {
@@ -181,6 +183,8 @@ type HARExportOptions struct {
 	MaxEntries     int
 	MaxTotalBytes  int64 // raw header + body bytes cap
 	MaxJSONBytes   int64 // marshaled JSON cap (defaults to DefaultHARMaxExportJSONBytes)
+	// Body, when set, changes each body and its head before they are written (autoar_bodies.go).
+	Body func(head string, body []byte) (string, []byte, error)
 }
 
 // HARExportMeta reports export counts and whether a cap stopped the export.
@@ -772,6 +776,8 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 		if err != nil {
 			return HAR{}, HARExportMeta{}, err
 		}
+		reqHead, reqBytes, reqNote := opts.shown(reqHead, reqBytes)
+		respHead, respBytes, respNote := opts.shown(respHead, respBytes)
 		entryRawBytes := int64(len(reqHead) + len(reqBytes) + len(respHead) + len(respBytes))
 		if meta.TotalBytes+entryRawBytes > opts.MaxTotalBytes {
 			meta.Truncated = true
@@ -791,6 +797,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			QueryString: []HARParam{},
 			HeadersSize: -1,
 			BodySize:    len(reqBytes),
+			Comment:     reqNote,
 		}
 		if len(reqBytes) > 0 {
 			text, enc := encodeHARBody(reqBytes)
@@ -819,6 +826,7 @@ func (t *Traffic) ExportHAR(f PageQuery, opts HARExportOptions) (HAR, HARExportM
 			RedirectURL: "",
 			HeadersSize: -1,
 			BodySize:    len(respBytes),
+			Comment:     respNote,
 		}
 
 		entry := HAREntry{

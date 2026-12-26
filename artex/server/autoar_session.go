@@ -267,9 +267,9 @@ func (s *Server) hideRecorded(ctx context.Context, taskID int64, account string,
 	return nil
 }
 
-// cookieStart is where a cookie begins in Set-Cookie headers that were joined with a comma. The
-// dates in them have one too.
-var cookieStart = regexp.MustCompile(`(?:^|, ?)[^=;,\s]+=`)
+// cookieStart is where a cookie begins in Set-Cookie headers that were joined with a comma or a
+// line break. The dates in them have a comma too.
+var cookieStart = regexp.MustCompile(`(?:^|\n|, ?)[^=;,\s]+=`)
 
 // headerSecrets are the values in a header that sign in: of its cookies, or its token.
 func headerSecrets(name, text string) (out []string) {

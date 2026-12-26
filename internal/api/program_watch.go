@@ -71,10 +71,7 @@ func programWatchEnabled() bool {
 	if !utils.DiscordConfigured("new_scopes") {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("PROGRAM_MONITOR")), "off") {
-		return false
-	}
-	return true
+	return settingOn("PROGRAM_MONITOR")
 }
 
 // canonicalWatchPlatform maps platform names/aliases to the ProgramSummary
@@ -135,7 +132,7 @@ func StartProgramWatchFastLoop() {
 					}
 				}
 			})
-			time.Sleep(programWatchFastInterval())
+			sleepInterval(programWatchFastInterval)
 		}
 	}()
 }
@@ -155,10 +152,8 @@ func programWatchMaxAge() time.Duration {
 }
 
 func programWatchFastInterval() time.Duration {
-	if d, err := time.ParseDuration(strings.TrimSpace(os.Getenv("PROGRAM_WATCH_INTERVAL"))); err == nil && d >= time.Minute {
-		return d
-	}
-	return 5 * time.Minute
+	d, _ := time.ParseDuration(settingValue("PROGRAM_WATCH_INTERVAL"))
+	return d
 }
 
 // fetchProgramsLight fetches every platform's program list WITHOUT scope

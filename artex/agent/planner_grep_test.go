@@ -47,7 +47,7 @@ func TestPlannerSearchNoticeConditionalAndDeduplicated(t *testing.T) {
 	for _, want := range []string{
 		"Prefer the confined Grep tool over Bash",
 		"Grep reaches only the current working directory (the task's main directory)",
-		`relative paths or "."`, "task root", "worker intent directories", "spill files stored outside this directory",
+		`relative paths or "."`, "task root", "worker intent directories", "persisted-output message", "spill files of other tasks",
 		"get_worker_output", "get_worker_trace", "node_detail", "Before workers start", "limited initial probes",
 	} {
 		if !strings.Contains(note, want) {

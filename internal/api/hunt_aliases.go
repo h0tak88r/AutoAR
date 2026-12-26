@@ -57,7 +57,7 @@ func huntAliases() []string {
 	return []string{}
 }
 
-// huntAliasFor is the hunter's address on the platform of a program, "" when there is none.
+// huntAliasFor is the hunter's address on a platform, a program's home, "" when there is none.
 func huntAliasFor(platform string) string {
 	all := huntAliases()
 	i := slices.IndexFunc(all, func(a string) bool {

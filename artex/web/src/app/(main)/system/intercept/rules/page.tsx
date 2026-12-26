@@ -92,6 +92,8 @@ function sdkTool(key: string, description: string): Tool {
 
 const SDK_EXEC: Tool[] = [
   sdkTool("Bash", t("Execute commands in a shell")),
+  // py_exec is in the DB, but it is listed next to Bash, which gates it too (see gatedWithBash).
+  sdkTool("py_exec", t("Run Python code in a persistent session (always included with Bash)")),
   sdkTool("WebFetch", t("Make HTTP/HTTPS requests (with proxy support)")),
   sdkTool("web_search", t("Web search")),
   sdkTool("shell_open", t("Open a persistent PTY interactive session")),
@@ -106,6 +108,11 @@ const SDK_WRITE: Tool[] = [
   sdkTool("Edit", t("Edit files (exact replacement)")),
   sdkTool("MultiEdit", t("Edit files in batch")),
 ];
+
+// The server adds py_exec to every saved scope that holds Bash.
+function gatedWithBash(key: string, enabledTools: ReadonlySet<string>): boolean {
+  return key === "py_exec" && enabledTools.has("Bash");
+}
 
 const SDK_KEYS = new Set([...SDK_EXEC, ...SDK_WRITE].map((tool) => tool.key));
 
@@ -1040,7 +1047,8 @@ export default function InterceptPage() {
                       <div key={tool.key} className="flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted/50">
                         <Switch
                           id={`scope-${tool.key}`}
-                          checked={enabledTools.has(tool.key)}
+                          checked={enabledTools.has(tool.key) || gatedWithBash(tool.key, enabledTools)}
+                          disabled={gatedWithBash(tool.key, enabledTools)}
                           onCheckedChange={(v) => dispatch({ type: "scopeToolChecked", key: tool.key, checked: v })}
                         />
                         <label htmlFor={`scope-${tool.key}`} className="flex-1 min-w-0 cursor-pointer">

@@ -453,7 +453,8 @@ func TestSchedulesOverMCP(t *testing.T) {
 	}
 	ok(adminTok, map[string]any{"action": "list"}, "Quiet")
 	ok(memberTok, map[string]any{"action": "resume", "id": 2}, "Resumed schedule 2")
-	ok(memberTok, map[string]any{"action": "delete", "id": 2}, "Deleted schedule 2")
+	bad(memberTok, map[string]any{"action": "delete", "id": 2}, "confirm")
+	ok(memberTok, map[string]any{"action": "delete", "id": 2, "confirm": 2}, "Deleted schedule 2")
 }
 
 // Every scan the New scan window can start can be scheduled too.

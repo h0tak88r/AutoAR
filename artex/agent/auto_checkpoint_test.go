@@ -17,6 +17,7 @@ type checkpointFixture struct {
 	t    *testing.T
 	s    *db.ExplorationStore
 	w    *Worker
+	as   *db.AssetStore // nil unless the test sets it
 	task int64
 	step int
 }
@@ -287,6 +288,23 @@ func TestCheckpointCallsLookPastPlatformRecords(t *testing.T) {
 	}
 }
 
+// py_exec stands in the worker's tool list next to the record tools, but its
+// calls are work, named by their code.
+func TestCheckpointCallsShowPyExecCode(t *testing.T) {
+	f := newCheckpointFixture(t)
+	intent := f.intent("exhausted")
+	f.call(intent, "py_exec", map[string]any{"code": "for i in ids:\n    probe(i)", "session": "a"}, "ok")
+	if calls, err := lastWorkCalls(f.s, intent); err != nil || !slices.Equal(calls, []string{"py_exec: for i in ids: probe(i)"}) {
+		t.Errorf("calls=%q err=%v", calls, err)
+	}
+	if platformRecordTools()["py_exec"] {
+		t.Error("py_exec calls count as platform records")
+	}
+	if got := describeCall("verify_login", []byte(`{"code":"492871"}`)); got != "verify_login" {
+		t.Errorf("the one-time code of another tool is quoted: %q", got)
+	}
+}
+
 func TestCheckpointPieceIsOnePrintableLine(t *testing.T) {
 	if got := checkpointPiece("a\x00b\x1b[31mc\r\nd\xff", 100); got != "a b [31mc d?" {
 		t.Errorf("got %q", got)
@@ -362,6 +380,20 @@ func TestPlannerContinuationsLeaveOutClosedCheckpoints(t *testing.T) {
 	f.intent("done", blocked)
 	if !f.candidates()[blocked] {
 		t.Error("a blocker that waits for its condition was closed by another intent")
+	}
+
+	// Dreamer links a relation to its two facts: that continues neither of them.
+	related := f.fact(0, incomplete)
+	for _, closed := range []bool{false, true} {
+		if closed {
+			f.intent("done", related)
+		}
+		if err := f.s.Link(related, db.RelDerivedFrom, f.fact(0, map[string]any{"summary": "a relation"})); err != nil {
+			t.Fatal(err)
+		}
+		if f.candidates()[related] == closed {
+			t.Errorf("closed=%v: a fact derived from the checkpoint changed that", closed)
+		}
 	}
 
 	// The intent of a checkpoint ended done: that closes an automatic one, written

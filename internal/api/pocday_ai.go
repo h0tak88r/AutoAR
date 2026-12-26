@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,13 +80,7 @@ func pocdayHostAllowed(host string) bool {
 	if pocdayFetchHosts[host] {
 		return true
 	}
-	extra, _ := db.GetSetting("POCDAY_FETCH_HOSTS")
-	for _, h := range strings.Split(extra, ",") {
-		if h = strings.ToLower(strings.TrimSpace(h)); h != "" && h == host {
-			return true
-		}
-	}
-	return false
+	return host != "" && slices.Contains(strings.Split(settingValue("POCDAY_FETCH_HOSTS"), ","), host)
 }
 
 // pocdayPublicIP rejects every address that is not a public unicast one.

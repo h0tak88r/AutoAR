@@ -18,7 +18,8 @@ import (
 
 const profilePricingCacheTTL = 30 * time.Second
 
-// budgetFor returns the task's budget ledger, created on first use from the env;
+// budgetFor returns the task's budget ledger, created on first use from the env
+// or what AutoAR handed over instead (limitsEnv);
 // nil when no budget is configured (passthrough).
 func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 	if v, ok := e.budgets.Load(taskID); ok {
@@ -29,7 +30,17 @@ func (e *Engine) budgetFor(taskID string) (*agent.BudgetLedger, error) {
 		}
 		return l, nil
 	}
-	taskBudget, intentBudget := agent.BudgetsFromEnv()
+	var pg *db.DB
+	if e.m != nil {
+		pg = e.m.pg
+	}
+	limits, err := limitsEnv(pg)
+	if err != nil {
+		err = fmt.Errorf("cannot restore spend, the limits cannot be read: %w", err)
+		log.Printf("[budget] task %s: %v", taskID, err)
+		return nil, err
+	}
+	taskBudget, intentBudget := agent.BudgetsFrom(limits)
 	created := agent.NewBudgetLedgerWithCacheFactor(taskBudget, intentBudget, agent.BudgetCacheFactorFromEnv())
 	if err := e.seedBudget(taskID, created); err != nil {
 		// Leave the cache empty so a later successful read can restore the total.
@@ -389,6 +400,9 @@ func (e *Engine) budgetBlocksClaim(taskID string) bool {
 
 // checkPlanBudget distinguishes an exhausted budget from a failed restore.
 func (e *Engine) checkPlanBudget(taskID string) error {
+	if err := e.takeNewLimits(taskID); err != nil {
+		return err
+	}
 	l, err := e.budgetFor(taskID)
 	if err != nil {
 		return err

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -41,20 +42,47 @@ const intentReadySQL = `(NOT (payload ? 'not_before') OR
  (jsonb_typeof(payload->'not_before_unix') = 'number'
  AND payload->'not_before_unix' <= to_jsonb(extract(epoch FROM now()))))`
 
+// The ready intents of an exploration ($1) and the order in which they are claimed.
+const (
+	readyIntentsSQL = ` FROM exploration_nodes
+ WHERE exploration_id=$1 AND kind='intent' AND state='open' AND ` + intentReadySQL
+	frontierOrderSQL = ` ORDER BY priority DESC,id ASC`
+)
+
 // ReadyFrontier filters before LIMIT so delayed high-priority entries cannot
 // starve ordinary work. Frontier still includes them for UI/planner visibility.
 func (s *ExplorationStore) ReadyFrontier(limit int) ([]*Node, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`SELECT `+nodeCols+` FROM exploration_nodes
- WHERE exploration_id=$1 AND kind='intent' AND state='open' AND `+intentReadySQL+`
- ORDER BY priority DESC,id ASC LIMIT $2`, s.expID, limit)
+	rows, err := s.db.Query(`SELECT `+nodeCols+readyIntentsSQL+frontierOrderSQL+` LIMIT $2`, s.expID, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	return scanNodes(rows)
+}
+
+// ClaimNextReadyIntent claims the first intent of ReadyFrontier in one statement
+// and returns it as claimed, with its unclaim token (see ClaimIntentToken). It passes
+// over an intent that another transaction holds, so nil means only that none was free
+// at that moment. NO KEY UPDATE is the lock of the update itself: a plain FOR UPDATE
+// would also pass over an intent that an edge or an activity row is being linked to.
+func (s *ExplorationStore) ClaimNextReadyIntent(owner string) (*Node, string, error) {
+	token, err := newUnclaimToken()
+	if err != nil {
+		return nil, "", err
+	}
+	n, err := scanNode(s.db.QueryRow(`UPDATE exploration_nodes SET state='running', owner=$2, unclaim_token=$3, last_heartbeat_at=now()
+WHERE id=(SELECT id`+readyIntentsSQL+frontierOrderSQL+` LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED)
+RETURNING `+nodeCols, s.expID, owner, token))
+	if err == sql.ErrNoRows {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return n, token, nil
 }
 
 // ReadyFrontierAfter returns the next page of ready open intents strictly after

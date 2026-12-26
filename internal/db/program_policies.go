@@ -100,7 +100,7 @@ func SearchProgramPolicies(q string) ([]string, error) {
 		args = append(args, "%"+likeEscape(t)+"%")
 	}
 	keys := []string{}
-	err = c.query(`SELECT platform, handle FROM program_policies WHERE `+strings.Join(where, " AND "), func(r rowScanner) error {
+	err = c.query(`SELECT platform, handle FROM program_policies WHERE `+strings.Join(where, " AND ")+` ORDER BY platform, handle`, func(r rowScanner) error {
 		var p, h string
 		if err := r.Scan(&p, &h); err != nil {
 			return err

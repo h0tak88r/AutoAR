@@ -32,6 +32,7 @@ const (
 
 	decoyRoundMax  = 30 * time.Second // for each half of a round beside the planner
 	decoyRoundRest = 4                // times as long as a round took, there is none
+	decoyHosts     = 16               // are read in one
 )
 
 // decoyWatch is what the looks for decoys in one hunt remember.
@@ -267,7 +268,7 @@ func (s *Server) watchDecoys(taskID int64) {
 // huntEnded is called when a task reaches its end. A look without a time limit makes sure that
 // no finding was left out. A chat afterwards changes none of them.
 func (s *Server) huntEnded(taskID string) {
-	s.releaseFinishedTaskSandbox(taskID)
+	s.releaseFinishedTask(taskID)
 	id, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || s.m.pg == nil || s.m.traffic == nil {
 		return
@@ -374,7 +375,7 @@ func (s *Server) readHostDecoys(ctx context.Context, taskID int64, check *traffi
 		if !causalHostInDeclaredScope(h, declared) {
 			continue
 		}
-		if read++; read > passiveSignalMaxHosts {
+		if read++; read > decoyHosts {
 			return
 		}
 		sigs, err := check.HostDecoys(ctx, taskID, h)
@@ -403,32 +404,4 @@ func (s *Server) addHostDecoys(byKey map[string]agent.PassiveSignalSummary, task
 			}
 		}
 	}
-}
-
-// firstTargets are the declared entries that the original reads. The planner has a desync probe made
-// for each proxy it hears of, so more of them would keep a hunt from its end.
-func firstTargets(declared []declaredSignalTarget) []declaredSignalTarget {
-	return declared[:min(len(declared), passiveSignalMaxHosts)]
-}
-
-// signalTargets are the declared entries to read signals from: those that cover the hosts the
-// task worked on last. A program can have a hundred entries, and most have no traffic.
-func (s *Server) signalTargets(ctx context.Context, taskID int64, declared []declaredSignalTarget) []declaredSignalTarget {
-	hosts, err := s.m.traffic.TaskHosts(ctx, taskID)
-	if err != nil {
-		log.Printf("[autoar] task %d: hosts with traffic: %v", taskID, err)
-		return firstTargets(declared)
-	}
-	var out []declaredSignalTarget
-	for _, h := range hosts {
-		for _, d := range declared {
-			if len(out) == min(len(declared), passiveSignalMaxHosts) {
-				return out
-			}
-			if causalHostInDeclaredScope(h, []declaredSignalTarget{d}) && !slices.Contains(out, d) {
-				out = append(out, d)
-			}
-		}
-	}
-	return out
 }

@@ -48,10 +48,6 @@ func TestProgramImportMCP(t *testing.T) {
 		map[string]any{"name": "", "handle": ""}, // invalid: reported, does not stop the others
 	}
 
-	// Members can list but not import.
-	if text, isErr := call(memberTok, map[string]any{"action": "import", "programs": programs}); !isErr {
-		t.Fatalf("member import allowed: %s", text)
-	}
 	text, isErr := call(adminTok, map[string]any{"action": "import", "programs": programs})
 	if isErr {
 		t.Fatalf("admin import: %s", text)
@@ -135,15 +131,18 @@ func TestProgramImportMCP(t *testing.T) {
 		}
 	}
 
-	// List (member ok) and delete (admin only).
+	// Members do here what they do on the Programs page.
+	if text, isErr := call(memberTok, map[string]any{"action": "import", "programs": []any{map[string]any{"name": "Beta VDP", "policy": "Be kind"}}}); isErr || !strings.Contains(text, `"created": false`) {
+		t.Errorf("member changes a program: %v %s", isErr, text)
+	}
 	if text, isErr := call(memberTok, map[string]any{"action": "list"}); isErr || !strings.Contains(text, "beta_vdp") {
 		t.Errorf("member list: %v %s", isErr, text)
 	}
-	if _, isErr := call(memberTok, map[string]any{"action": "delete", "handle": "beta_vdp"}); !isErr {
-		t.Error("member delete allowed")
+	if text, isErr := call(adminTok, map[string]any{"action": "delete", "handle": "beta_vdp"}); !isErr || !strings.Contains(text, "confirm") {
+		t.Errorf("delete said once: %s", text)
 	}
-	if text, isErr := call(adminTok, map[string]any{"action": "delete", "handle": "beta_vdp"}); isErr {
-		t.Fatalf("admin delete: %s", text)
+	if text, isErr := call(memberTok, map[string]any{"action": "delete", "handle": "beta_vdp", "confirm": "beta_vdp"}); isErr {
+		t.Fatalf("member delete: %s", text)
 	}
 	if all, _ := programScopeAssets(importedPlatform, "beta_vdp"); len(all) != 0 {
 		t.Errorf("deleted program still has scope: %v", all)
@@ -153,6 +152,64 @@ func TestProgramImportMCP(t *testing.T) {
 	}
 	if got := loadImportedPrograms(); len(got) != 1 || got[0].Handle != "acme_private" {
 		t.Errorf("remaining = %+v", got)
+	}
+}
+
+// HackerOne also lists hosts as "API". They are hosts like any other, in and out of
+// scope. An API that is only a name is none, and one page of a host brings neither that
+// host in or out nor the site of many it may be on.
+func TestImportKeepsAPIHosts(t *testing.T) {
+	mcpTestSetup(t)
+	const scope = "identifier,asset_type,eligible_for_submission\n" +
+		"www.example.com,URL,true\n" +
+		"api.example.com,API,true\n" +
+		"https://API2.example.com:8443/,API,true\n" +
+		"*.api.example.org,API,true\n" +
+		"acme.github.io,API,true\n" +
+		"203.0.113.10,API,true\n" +
+		"old-api.example.com,API,false\n" +
+		// pages
+		"https://pay.example.net/v2/,API,true\n" +
+		"https://github.com/acme/api-docs,API,true\n" +
+		"https://raw.githubusercontent.com/acme/api/main/openapi.yaml,API,true\n" +
+		"https://s3.amazonaws.com/acme-docs/openapi.json,API,true\n" +
+		"POST https://api.example.com/v1/login,API,false\n" +
+		"https://203.0.113.10/admin,API,false\n" +
+		// names
+		"Acme Public API,API,true\n" +
+		"Acme API (https://docs.example.net/api),API,true\n" +
+		"orders-v1.2,API,true\n" +
+		"orders-v1.2-beta,API,true\n" +
+		"Node.js,API,true\n" +
+		"github.io,API,true\n"
+	for _, platform := range []string{"HackerOne", "Self-hosted"} {
+		res, err := importPrograms([]importProgramInput{{Name: "Acme", Platform: platform, ScopeCSV: scope}}, "test")
+		if err != nil || res[0].Error != "" || res[0].InScope != 16 || res[0].OutOfScope != 3 || res[0].CatalogHosts != 7 {
+			t.Fatalf("%s: %+v %v", platform, res, err)
+		}
+		for host, want := range map[string]string{
+			"www.example.com":           "in",
+			"api.example.com":           "in",
+			"api2.example.com":          "in",
+			"eu.api.example.org":        "in",
+			"acme.github.io":            "in",
+			"203.0.113.10":              "in",
+			"old-api.example.com":       "out",
+			"dev.example.com":           "unknown", // the hosts that are listed, no others
+			"pay.example.net":           "unknown",
+			"docs.example.net":          "unknown",
+			"github.com":                "unknown",
+			"raw.githubusercontent.com": "unknown",
+			"s3.amazonaws.com":          "unknown",
+			"other.github.io":           "unknown",
+			"orders-v1.2":               "unknown",
+			"orders-v1.2-beta":          "unknown",
+			"node.js":                   "unknown",
+		} {
+			if sc := triageScopeFor(host); sc.Status != want {
+				t.Errorf("%s: %s = %+v, want %s", platform, host, sc, want)
+			}
+		}
 	}
 }
 

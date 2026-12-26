@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // fakeArchive behaves like the Internet Archive: Go's default User-Agent gets
@@ -180,5 +182,35 @@ func TestCommonCrawlBreaker(t *testing.T) {
 	collectCommonCrawlURLs(c, "api.acme.com", true)
 	if first != 3 || atomic.LoadInt32(&calls) != first {
 		t.Fatalf("calls: first scan %d (want 1 + 2 retries), second scan added %d", first, atomic.LoadInt32(&calls)-first)
+	}
+}
+
+// The search of a hunt asks the archives only, and leaves the files of a full collection alone.
+func TestCollectArchivedURLs(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("AUTOAR_RESULTS_DIR", "")
+	t.Setenv("VIRUSTOTAL_API_KEY", "")
+	fakeArchive(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("url") == "*.acme.example/*" && strings.Contains(r.URL.Path, "cdx") {
+			fmt.Fprint(w, "https://www.acme.example/login\nhttps://www.acme.example/app.js\n")
+			return
+		}
+		http.Error(w, "no", http.StatusNotFound)
+	})
+	old := urlscanBase
+	t.Cleanup(func() { urlscanBase = old })
+	urlscanBase = waybackBase
+	utils.SetGoroutineScanID("s-1")
+	defer utils.ClearGoroutineScanID()
+
+	res, err := CollectArchivedURLs("acme.example")
+	if err != nil || res.TotalURLs != 2 || res.JSURLs != 1 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(utils.GetResultsDir(), "s-1", "urls.json")); err != nil || !strings.Contains(string(b), "https://www.acme.example/login") {
+		t.Errorf("the scan's list: %s %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(utils.GetResultsDir(), "acme.example")); !os.IsNotExist(err) {
+		t.Errorf("the domain's own folder was touched: %v", err)
 	}
 }

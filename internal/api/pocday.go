@@ -26,10 +26,8 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,21 +63,8 @@ const (
 	pocdayError      = "error"
 )
 
-func pocdayEnabled() bool {
-	if v, _ := db.GetSetting("POCDAY"); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("POCDAY")), "off")
-}
-
-func pocdayHostCap() int {
-	for _, v := range []string{os.Getenv("POCDAY_HOST_CAP"), func() string { s, _ := db.GetSetting("POCDAY_HOST_CAP"); return s }()} {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 && n <= 20000 {
-			return n
-		}
-	}
-	return pocdayDefaultHostCap
-}
+func pocdayEnabled() bool { return settingOn("POCDAY") }
+func pocdayHostCap() int  { return settingInt("POCDAY_HOST_CAP") }
 
 // ── queue ────────────────────────────────────────────────────────────────────
 

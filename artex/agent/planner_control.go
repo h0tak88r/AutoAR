@@ -45,7 +45,7 @@ var plannerControlOverviewKeys = []string{
 	"capabilities_held_total", "capabilities_required_total", "capabilities_closed_total",
 	"gate_constants", "open_hypotheses", "closed_hypotheses", "mutation_leases",
 	"gate_constants_total", "open_hypotheses_total", "closed_hypotheses_total",
-	"host_cooldowns", "host_budget", "source_exposure",
+	"host_cooldowns", "host_budget", "source_exposure", "attack_state",
 }
 
 // compactPlannerControlOverview returns the allowlisted control-state subset of a

@@ -137,6 +137,29 @@ func TestOneKeyIsNeverSetAside(t *testing.T) {
 	}
 }
 
+func TestWakeKeysEndsTheRestsOfOneProvider(t *testing.T) {
+	p, now, asked := keyServer(t, "k1,k2", map[string]int{"k1": 402, "k2": 200})
+	t.Setenv("OPENCODE_GO_API_KEY", "k1,k2")
+	other, _ := ProviderByID("opencode-go")
+	other.Refused("k1", Rest{Kind: NoCredit, Until: time.Now().Add(time.Hour)})
+	_ = ask(p)
+	if _, ok := p.Resting("k1"); !ok || asked() != "k1,k2" {
+		t.Fatal("k1 is not set aside")
+	}
+	p.WakeKeys()
+	if _, ok := p.Resting("k1"); ok {
+		t.Error("k1 still rests")
+	}
+	if _, ok := other.Resting("k1"); !ok {
+		t.Error("the key of another provider was woken")
+	}
+	now.Store("k1", 200)
+	now.Store("k2", 402)
+	if err := ask(p); err != nil || asked() != "k2,k1" {
+		t.Fatalf("k1 is not asked again: %v", err)
+	}
+}
+
 // Test of one key asks no other, and what it finds counts for the calls after it.
 func TestWithKeyAsksOnlyThatKey(t *testing.T) {
 	p, now, asked := keyServer(t, "k1,k2", map[string]int{"k1": 402, "k2": 200})

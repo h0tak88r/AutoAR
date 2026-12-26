@@ -1,6 +1,8 @@
 package utils
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -146,5 +148,22 @@ func TestPhaseGateCancelStopsWaiting(t *testing.T) {
 	}
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("cancel took too long to notice")
+	}
+}
+
+// A line that a full disk or a crash cut off costs that line, not the log.
+func TestReadPhaseLogFileSkipsBrokenLines(t *testing.T) {
+	t.Setenv("AUTOAR_RESULTS_DIR", t.TempDir())
+	dir := filepath.Join(GetScanResultsDir("cut-scan"), "phase-logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	text := `{"level":"info","message":"one"}` + "\n" + `{"level":"info","mess` + "\n" + `{"level":"info","message":"two"}` + "\n" + `{"level":"in`
+	if err := os.WriteFile(filepath.Join(dir, "urls.jsonl"), []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ReadPhaseLogFile("cut-scan", "urls")
+	if err != nil || len(entries) != 2 || entries[0].Message != "one" || entries[1].Message != "two" {
+		t.Fatalf("entries = %+v, %v", entries, err)
 	}
 }

@@ -171,3 +171,18 @@ func TestLLMRuntimeKeepsAllowedLocalServers(t *testing.T) {
 		check(t, map[string]any{"name": name + "-ollama-default", "format": "ollama", "model": "probe-model", "streaming": false}, 1)
 	})
 }
+
+// The escalation profile goes through the same guard: on a private endpoint that is not
+// allowed it gets no request, and the worker's normal profile answers.
+func TestLLMRuntimeRefusesGuardedEscalationProfile(t *testing.T) {
+	l := newStallLab(t, nil)
+	l.s.allowLoopbackModels = false
+	t.Setenv(LLMPrivateEndpointsEnv, l.normal.host)
+	l.ended(t, "exhausted", 2)
+	l.want(t, "guarded escalation profile", 1, 0)
+	l.wantTraces(t, [2]int64{l.normal.id, l.esc.id}, [2]int64{l.esc.id, l.normal.id})
+	t.Setenv(LLMPrivateEndpointsEnv, l.normal.host+","+l.esc.host)
+	l.s.invalidateProfileAgents()
+	l.s.llmHealth.Reset(l.esc.id)
+	l.want(t, "allowed escalation profile", 0, 1)
+}

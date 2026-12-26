@@ -112,7 +112,7 @@ func TestMCPBlindXSSRoles(t *testing.T) {
 		}
 	}
 	// Members delete payloads and reports like the admin.
-	if text, isErr := call(memberTok, map[string]any{"action": "delete_payload", "id": pid}, 51); isErr {
+	if text, isErr := call(memberTok, map[string]any{"action": "delete_payload", "id": pid, "confirm": pid}, 51); isErr {
 		t.Fatalf("member delete_payload: %s", text)
 	}
 	if _, found, _ := db.GetBlindXSSReport(rep.ID); found {

@@ -309,11 +309,63 @@ func TestTruncatedCompleteBeaconDoesNotVerify(t *testing.T) {
 	}
 }
 
-func TestTruncatedEvidenceCannotVerifyEvenWhenQuoteMatches(t *testing.T) {
+// What stands in the part that was read stands in the whole body.
+func TestTruncatedEvidenceVerifiesFromItsPrefix(t *testing.T) {
 	body := boundBody{text: "user admin: x7 end of dump", truncated: true}
 	status, note := assessBoundQuotes([]string{"user admin: x7 end of dump"}, []boundBody{body})
-	if status != db.VerificationNotAssessed || !strings.Contains(note, "incomplete") {
+	if status != db.VerificationVerified || note != "" {
 		t.Fatalf("truncated matching quote: status=%s note=%q", status, note)
+	}
+
+	mixed := classifyBody(db.TrafficEvidenceSnapshot{URL: "https://target.example/callback", Status: 200}, boundBody{
+		text: `{"accepted":true,"message":"payload received","result":"uid=1000(admin)"}`, truncated: true,
+	})
+	for quote, want := range map[string]string{
+		"uid=1000(admin)":  db.VerificationVerified,
+		"payload received": db.VerificationNotAssessed,
+	} {
+		if status, note := assessBoundQuotes([]string{quote}, []boundBody{mixed}); status != want {
+			t.Fatalf("truncated acknowledgement with output, %q: status=%s note=%q, want %s", quote, status, note, want)
+		}
+	}
+}
+
+// The read cap can cut a beacon before it parses. As long as every member that
+// was read belongs to a beacon, the rest may complete one.
+func TestCutBeaconDoesNotVerify(t *testing.T) {
+	const quote = "alice@box"
+	cases := []struct {
+		name, text string
+		truncated  bool
+		want       string
+	}{
+		{"cut in a value", `{"user":"alice@box","hostname":"box","cwd":"/workspace","cmd":"id; AAAA`, true, db.VerificationNotAssessed},
+		{"cut before the signal", `{"user":"alice@box","env":{"PATH":"/bin`, true, db.VerificationNotAssessed},
+		{"cut after a value", `{"user":"alice@box"`, true, db.VerificationNotAssessed},
+		{"cut after a comma", `{"user":"alice@box",`, true, db.VerificationNotAssessed},
+		{"cut in a name", `{"user":"alice@box","host`, true, db.VerificationNotAssessed},
+		{"other members", `{"user":"alice@box","hostname":"box","rows":["AAAA`, true, db.VerificationVerified},
+		{"lines of objects", `{"user":"alice@box"} {"user":"bob@box"} {"user":"car`, true, db.VerificationVerified},
+		{"not JSON", `{user: alice@box, AAAA`, true, db.VerificationVerified},
+		{"incomplete but read to the end", `{"user":"alice@box","cmd":"id`, false, db.VerificationVerified},
+	}
+	for _, tc := range cases {
+		body := classifyBody(db.TrafficEvidenceSnapshot{URL: "https://target.example/collect", Status: 200},
+			boundBody{text: tc.text, truncated: tc.truncated})
+		if status, note := assessBoundQuotes([]string{quote}, []boundBody{body}); status != tc.want {
+			t.Errorf("%s: status=%s note=%q, want %s", tc.name, status, note, tc.want)
+		}
+	}
+
+	long := `{"user":"alice@box","hostname":"box","cwd":"/workspace","cmd":"` + strings.Repeat("A", verificationReadCap) + `"}`
+	if status, note := assessResponse(t, "https://target.example/collect", "HTTP 200\n", []byte(long), quote); status != db.VerificationNotAssessed {
+		t.Errorf("beacon longer than the read cap: status=%s note=%q", status, note)
+	}
+
+	cut := classifyBody(db.TrafficEvidenceSnapshot{URL: "https://target.example/callback", Status: 200},
+		boundBody{text: `{"accepted":true,"result":"alice@box`, truncated: true})
+	if status, note := assessBoundQuotes([]string{quote}, []boundBody{cut}); status != db.VerificationNotAssessed {
+		t.Errorf("cut callback acknowledgement: status=%s note=%q", status, note)
 	}
 }
 

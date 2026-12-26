@@ -321,6 +321,11 @@ func TestHuntAccountsLocked(t *testing.T) {
 	if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != http.StatusConflict || !strings.Contains(raw, huntengine.SecretEnv) || len(e.created) != 0 {
 		t.Errorf("a hunt with it = %d %s, %d hunts", code, raw, len(e.created))
 	}
+	// Nobody can give it to a hunt, so no hunt is told of it.
+	delete(in, "test_account_ids")
+	if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", in); code != http.StatusCreated || len(e.created) != 1 || strings.Contains(e.created[0]["description"].(string), one.Login) {
+		t.Errorf("a hunt without it = %d %s: %v", code, raw, e.created)
+	}
 }
 
 func jsonID(id int64) string {

@@ -59,3 +59,17 @@ test('each part of Assets is loaded once, and after the page it belongs to', () 
     assert.ok(scripts.indexOf(name) >= scripts.indexOf('assets'), name);
   }
 });
+
+test('a search for a program that finds nothing says so', async () => {
+  for (const results of [null, []]) {
+    const p = await page({ files: ['program-lookup.js'], api: { '/api/assets/program-lookup': { query: EVIL, results }, '/api/assets/catalog-status': { programs: 3, domains: 9 } } });
+    const form = { elements: { q: { value: EVIL, focus() {} } }, addEventListener(_, fn) { this.submit = fn; } };
+    const found = { innerHTML: '' };
+    p.window.AssetsPage.dialog = () => ({ isConnected: true, querySelector: (sel) => ({ form, '[data-pl-results]': found })[sel] || {} });
+    await p.window.ProgramLookup.open();
+    form.submit({ preventDefault() {} });
+    await p.rest();
+    assert.match(found.innerHTML, /^<p>No program found for “/);
+    assert.doesNotMatch(found.innerHTML, /<img|search failed/);
+  }
+});

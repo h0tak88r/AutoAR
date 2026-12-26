@@ -131,17 +131,23 @@ func (g *Gateway) Retry(id string) {
 	if !worker && id != brain.ClaudeCodeID {
 		return
 	}
-	g.mu.Lock()
-	for k := range g.paused {
-		if k == id || strings.HasPrefix(k, id+"/") {
-			delete(g.paused, k)
-		}
-	}
-	g.mu.Unlock()
+	g.Unpause(id)
 	if worker {
 		g.answered("", id, Workers)
 	} else {
 		g.answered("", id)
+	}
+}
+
+// Unpause asks provider id again with the next call. Unlike Retry it does not say that the
+// provider works again: nobody has seen that yet.
+func (g *Gateway) Unpause(id string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for k := range g.paused {
+		if k == id || strings.HasPrefix(k, id+"/") {
+			delete(g.paused, k)
+		}
 	}
 }
 

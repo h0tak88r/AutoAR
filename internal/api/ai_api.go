@@ -27,8 +27,9 @@ type aiProviderView struct {
 	Active        bool   `json:"active"`
 	Fallback      bool   `json:"fallback"` // listed in AI_FALLBACK
 	DefaultChoice bool   `json:"default_choice"`
-	AdminOnly     bool   `json:"admin_only"` // serves only AI calls an admin starts
-	Free          bool   `json:"free"`       // switches between the others' free models
+	AdminOnly     bool   `json:"admin_only"`     // serves only AI calls an admin starts
+	Free          bool   `json:"free"`           // switches between the others' free models
+	MOAT          *bool  `json:"moat,omitempty"` // whether its MOAT API is asked, nil when it has none
 
 	Keys []aiKeyView `json:"keys,omitempty"`
 
@@ -98,6 +99,10 @@ func apiAIProviders(c *gin.Context) {
 			Free:          p.Free(),
 			Keys:          aiKeys(p),
 		})
+		if p.HasMOAT() {
+			on := brain.UsesMOAT()
+			out[len(out)-1].MOAT = &on
+		}
 		if o, ok := outages[p.ID]; ok {
 			out[len(out)-1].HuntOutage = &o
 		}
@@ -232,6 +237,25 @@ func apiAIKeys(c *gin.Context) {
 		go huntsGoOn() // those that wait for a model try the new key at once
 	}
 	c.JSON(http.StatusOK, gin.H{"provider": p.ID, "keys": aiKeys(p)})
+}
+
+// moatSwitched follows a save of the switch for the MOAT API; used is what it was before.
+// The calls are paid from elsewhere now, so what a key was refused for need not hold any
+// more: every key is asked again, by the hunts too.
+func moatSwitched(used bool) {
+	if brain.UsesMOAT() == used {
+		return
+	}
+	for _, p := range brain.Providers() {
+		if !p.HasMOAT() {
+			continue
+		}
+		p.WakeKeys()
+		if gw := huntLLM.Load(); gw != nil {
+			gw.Unpause(p.ID)
+		}
+	}
+	go huntsGoOn()
 }
 
 // POST /api/ai/test (admin) — sends a one-word prompt to prove key + model work.

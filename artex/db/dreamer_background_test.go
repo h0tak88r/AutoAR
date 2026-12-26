@@ -399,6 +399,39 @@ passes_today=3,last_error='previous' WHERE task_id=$1 RETURNING revision`, task.
 	}
 }
 
+func TestDreamerIgnoresActivityUnderDreamerOriginIntent(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	dreamerIntent, err := d.Exploration(task.ExplorationID).AddNode(KindIntent, map[string]any{"summary": "dreamer direction"}, 5, "done", "dreamer", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", NodeID: &dreamerIntent, Summary: "worker response to dreamer direction"}); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("task with only dreamer-intent feedback was due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+		t.Fatal("task with only dreamer-intent feedback was claimed", claim, err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Summary: "independent task activity"}); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || !slices.Contains(due, task.ID) {
+		t.Fatal("task with independent activity was not due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim == nil {
+		t.Fatal("task with independent activity was not claimed", claim, err)
+	}
+}
+
 func TestDreamerSkipsTasksWithPendingArchive(t *testing.T) {
 	d, task := dreamerTestTask(t)
 	ctx := t.Context()
@@ -428,6 +461,271 @@ func TestDreamerSkipsTasksWithPendingArchive(t *testing.T) {
 	}
 	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || !slices.Contains(due, task.ID) {
 		t.Fatal("task became due again after pending archive cleared", due, err)
+	}
+}
+
+func TestDreamerWritebackSkipsDuplicateIntentSummary(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := context.Background()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Summary: "3 records omitted"}); err != nil {
+		t.Fatal(err)
+	}
+	for summary, state := range map[string]string{"historical direction": "done", "completed　review": "open"} {
+		if _, err := d.Exploration(task.ExplorationID).AddNode(KindIntent, map[string]any{"summary": summary}, 5, state, "worker", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim, err := d.ClaimDreamerPass(ctx, task.ID)
+	if err != nil || claim == nil {
+		t.Fatal(claim, err)
+	}
+	texts := []string{"historical direction", "completed review", "inspect the uncovered branch", "  inspect\tthe\nuncovered   branch ", "verify the report revision"}
+	proposals := make([]map[string]string, len(texts))
+	writebacks := make([]DreamerWriteback, len(texts))
+	for i, text := range texts {
+		proposals[i] = map[string]string{"kind": "advice", "text": text}
+		writebacks[i] = DreamerWriteback{Kind: KindIntent, Payload: map[string]any{"summary": text}}
+	}
+	payload, err := json.Marshal(map[string]any{"task_id": task.ID, "origin": "dreamer", "status": "candidate", "proposals": proposals})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.PublishDreamerPass(ctx, *claim, 0, strings.Repeat("d", 64), payload, writebacks); err != nil || !ok {
+		t.Fatal("publication with duplicate intent", ok, err)
+	}
+	// Assert actual node counts, independent of the production dedupe code.
+	var totalIntents, dreamerIntents int
+	if err := d.QueryRow(`SELECT count(*), count(*) FILTER (WHERE origin='dreamer') FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2`,
+		task.ExplorationID, KindIntent).Scan(&totalIntents, &dreamerIntents); err != nil || totalIntents != 4 || dreamerIntents != 2 {
+		t.Fatalf("intent counts total=%d dreamer=%d, want 4/2 (%v)", totalIntents, dreamerIntents, err)
+	}
+	var newIntent, newIntent2 int64
+	if err := d.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND origin='dreamer' AND payload->>'summary'=$3`, task.ExplorationID, KindIntent, "inspect the uncovered branch").Scan(&newIntent); err != nil || newIntent == 0 {
+		t.Fatalf("new intent missing: %d %v", newIntent, err)
+	}
+	if err := d.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2 AND origin='dreamer' AND payload->>'summary'=$3`, task.ExplorationID, KindIntent, "verify the report revision").Scan(&newIntent2); err != nil || newIntent2 == 0 {
+		t.Fatalf("second new intent missing: %d %v", newIntent2, err)
+	}
+	rows, _, err := d.DreamerBatches(ctx, task.ID, 0, 10)
+	if err != nil || len(rows) != 1 || len(rows[0].RecordIDs) != len(texts) ||
+		rows[0].RecordIDs[0] != 0 || rows[0].RecordIDs[1] != 0 || rows[0].RecordIDs[2] != newIntent || rows[0].RecordIDs[3] != 0 || rows[0].RecordIDs[4] != newIntent2 {
+		t.Fatalf("unexpected record IDs: %+v %v", rows, err)
+	}
+}
+
+func TestDreamerIgnoresRecordFactToolUseActivity(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Worker: "worker#1", Tool: "node_detail", Summary: "replayed node detail"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_use", Worker: "worker#1", Tool: "record_fact", Summary: `record_fact {"summary":"replayed node detail"}`, Detail: `{"summary":"replayed node detail"}`}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []Activity{
+		{Kind: "tool_use", Tool: "ExecuteExtraTool", Metadata: json.RawMessage(`{"inner_tool":"record_fact"}`)},
+		{Kind: "tool_result", Tool: "ExecuteExtraTool", IsError: true, Metadata: json.RawMessage(`{"inner_tool":"list_facts","hook_refused":true}`)},
+		{Kind: "tool_result", Tool: "ExecuteExtraTool", Summary: "legacy result without tool identity"},
+	} {
+		if _, err := d.Exploration(task.ExplorationID).AppendActivity(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("replay/record_fact-only task was due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+		t.Fatal("replay/record_fact-only task was claimed", claim, err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Worker: "worker#1", Tool: "ExecuteExtraTool", Metadata: json.RawMessage(`{"inner_tool":"Fixture"}`), Summary: "independent task activity"}); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || !slices.Contains(due, task.ID) {
+		t.Fatal("task with independent activity was not due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim == nil {
+		t.Fatal("task with independent activity was not claimed", claim, err)
+	}
+}
+
+func TestDreamerIgnoresAddIntentActivity(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	for _, activity := range []Activity{
+		{Kind: "tool_use", Worker: "planner", Tool: "add_intent", Summary: `add_intent {"summary":"inspect dreamer direction"}`, Detail: `{"summary":"inspect dreamer direction"}`},
+		{Kind: "tool_result", Worker: "planner", Tool: "add_intent", IsError: true, Summary: "duplicate intent", Detail: `intent duplicates in-flight intent #3 ("inspect dreamer direction")`},
+		{Kind: "tool_result", Worker: "planner", Tool: "add_intent", Summary: "add_intent errors", Detail: `{"errors":{"0":"intent duplicates in-flight intent #3 (\"inspect dreamer direction\")"}}`},
+	} {
+		if _, err := d.Exploration(task.ExplorationID).AppendActivity(activity); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("add_intent-only task was due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+		t.Fatal("add_intent-only task was claimed", claim, err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", Summary: "independent task activity"}); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || !slices.Contains(due, task.ID) {
+		t.Fatal("task with independent activity was not due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim == nil {
+		t.Fatal("task with independent activity was not claimed", claim, err)
+	}
+}
+
+func TestDreamerIgnoresCoordinationErrorActivity(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{
+		Kind: "tool_result", Worker: "worker#1", Tool: "Bash", IsError: true,
+		Summary: "mutation lease conflict", Detail: `mutation lease for host a.example.test is held by intent #3 ("dreamer direction")`,
+		Metadata: json.RawMessage(`{"coordination_error":true}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("coordination-error-only task was due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+		t.Fatal("coordination-error-only task was claimed", claim, err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", Summary: "independent task activity"}); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || !slices.Contains(due, task.ID) {
+		t.Fatal("task with independent activity was not due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim == nil {
+		t.Fatal("task with independent activity was not claimed", claim, err)
+	}
+}
+
+func TestDreamerIgnoresTokenLedgerActivity(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetStatus(task.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "result", Worker: "token-ledger", Summary: "Token metering for cancelled intent #1"}); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Fatal("token-ledger-only task was due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+		t.Fatal("token-ledger-only task was claimed", claim, err)
+	}
+}
+
+func TestAddNodeWithLinksIsAtomic(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	store := d.Exploration(task.ExplorationID)
+	origin, err := store.OriginFactID()
+	if err != nil || origin == 0 {
+		t.Fatal(origin, err)
+	}
+	var before int
+	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2`, task.ExplorationID, KindFact).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddNodeWithLinks(KindFact, map[string]any{"summary": "rolled back"}, 5, "confirmed", "worker", nil, NodeLink{From: 999999999, Rel: RelYields}); err == nil {
+		t.Fatal("invalid link accepted")
+	}
+	other, err := d.CreateTask(t.Name()+"-other", "review records", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.DeleteTask(other.ID) })
+	otherOrigin, err := d.Exploration(other.ExplorationID).OriginFactID()
+	if err != nil || otherOrigin == 0 {
+		t.Fatal(otherOrigin, err)
+	}
+	if _, err := store.AddNodeWithLinks(KindFact, map[string]any{"summary": "cross exploration"}, 5, "confirmed", "worker", nil, NodeLink{From: otherOrigin, Rel: RelYields}); err == nil {
+		t.Fatal("cross-exploration link accepted")
+	}
+	if _, err := store.AddNodeWithLinks(KindFact, map[string]any{"summary": "partial links"}, 5, "confirmed", "worker", nil, NodeLink{From: origin, Rel: RelYields}, NodeLink{From: otherOrigin, Rel: RelYields}); err == nil {
+		t.Fatal("partially invalid links accepted")
+	}
+	var after int
+	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2`, task.ExplorationID, KindFact).Scan(&after); err != nil || after != before {
+		t.Fatalf("failed link left a fact behind: before=%d after=%d err=%v", before, after, err)
+	}
+	var partialEdges int
+	if err := d.QueryRow(`SELECT count(*) FROM exploration_edges WHERE exploration_id=$1 AND src_id=$2`, task.ExplorationID, origin).Scan(&partialEdges); err != nil || partialEdges != 0 {
+		t.Fatalf("partial links left an edge behind: edges=%d err=%v", partialEdges, err)
+	}
+	fact, err := store.AddNodeWithLinks(KindFact, map[string]any{"summary": "atomic fact"}, 5, "confirmed", "worker", nil, NodeLink{From: origin, Rel: RelYields})
+	if err != nil || fact == 0 {
+		t.Fatal(fact, err)
+	}
+	var linked bool
+	if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_edges WHERE exploration_id=$1 AND src_id=$2 AND rel=$3 AND dst_id=$4)`,
+		task.ExplorationID, origin, RelYields, fact).Scan(&linked); err != nil || !linked {
+		t.Fatal("atomic fact link missing", linked, err)
+	}
+}
+
+func TestDreamerIgnoresReplayToolActivity(t *testing.T) {
+	for _, tool := range []string{"graph_overview", "list_facts", "node_detail", "list_findings", "list_goals", "get_worker_output", "get_worker_trace", "list_worker_traces", "search_all_worker_traces", "list_planning_continuations", "task_brief", "get_intent_context", "expand_digest", "record_fact", "add_intent", "lease_status", "wait_for_lease"} {
+		t.Run(tool, func(t *testing.T) {
+			d, task := dreamerTestTask(t)
+			ctx := t.Context()
+			if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetStatus(task.ID, "running"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Worker: "worker#1", Tool: tool, Summary: "replayed dreamer output"}); err != nil {
+				t.Fatal(err)
+			}
+			if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+				t.Fatal("replay-only task was due", due, err)
+			}
+			if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+				t.Fatal("replay-only task was claimed", claim, err)
+			}
+			if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", Summary: "independent task activity"}); err != nil {
+				t.Fatal(err)
+			}
+			if due, err := d.DreamerDueTaskIDs(ctx); err != nil || !slices.Contains(due, task.ID) {
+				t.Fatal("task with independent activity was not due", due, err)
+			}
+			if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim == nil {
+				t.Fatal("task with independent activity was not claimed", claim, err)
+			}
+		})
 	}
 }
 

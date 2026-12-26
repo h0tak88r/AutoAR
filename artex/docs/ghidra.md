@@ -2,7 +2,7 @@
 
 ARTEX can analyze native binaries with a self-hosted Ghidra sidecar: the agent uploads an artifact from its run directory, waits for `analyzeHeadless` to finish, then decompiles functions, reads strings and imports, and ranks the attack surface. The sidecar analyzes the file; it never executes it.
 
-This is an optional service. Without it ARTEX runs exactly as before: the `ghidra_*` tools stay in the catalog but answer "Ghidra is not configured", and the `ghidra` skill tells the agent to continue with the tools it has.
+This is an optional service. Without it ARTEX runs exactly as before: the `ghidra_*` tools stay in the catalog but no agent is given them, and the `ghidra` skill tells the agent to continue with the tools it has.
 
 ## Enabling it
 
@@ -37,7 +37,7 @@ The image is published for `linux/amd64` only. On an arm64 host Docker Desktop r
 
 ## Tools
 
-All seven are built-in worker tools, so no MCP server is involved.
+All twelve are built-in worker tools, so no MCP server is involved.
 
 | Tool | Kind | What it does |
 |---|---|---|
@@ -48,6 +48,13 @@ All seven are built-in worker tools, so no MCP server is involved.
 | `ghidra_decompile` | read | C-like pseudocode of one function by address |
 | `ghidra_strings` | read | printable strings with a minimum length |
 | `ghidra_attack_surface` | read | functions ranked by the sidecar's deterministic score, filterable by band, category and minimum score |
+| `ghidra_summary` | read | the sidecar's overview of the program, one document without paging |
+| `ghidra_imports` | read | imported symbols, with paging |
+| `ghidra_xrefs` | read | references to and from one address, without paging |
+| `ghidra_jobs` | read | the jobs of the binaries this task uploaded; other jobs are only counted |
+| `ghidra_cancel` | write | cancel an analysis that this task started |
+
+The sidecar has no notion of a task, so ARTEX remembers which task uploaded which job. `ghidra_cancel` works only when this task started the job and no other task uploaded the same binary; every other cancel is refused before a request is sent. The record is kept in memory for up to 1024 jobs: a job from before the last restart of ARTEX cannot be cancelled by an agent, and `ghidra_jobs` counts it as left out. `ghidra_job` and the result tools accept any job id.
 
 `ghidra_analyze` opens the upload with the same confinement as the file tools: the path is resolved inside the worker's run directory, so a model-supplied `../` cannot reach another run's tree. The uploaded name is the base name only.
 
@@ -57,7 +64,7 @@ The attack-surface score is a review prior, not a verdict: it orders what to rea
 
 ## Workflow the skill enforces
 
-1. `ghidra_status` once; if it reports "not configured", say so and stop.
+1. `ghidra_status` once; if it is missing or reports "not configured", say so and stop.
 2. Save the artifact in the run directory, call `ghidra_analyze`, keep the `job_id`.
 3. Poll `ghidra_job` until a terminal state. A repeated upload of the same bytes is deduplicated by SHA-256: the sidecar answers `cache_hit` with `reused_job_id`, and the client reports that id as `job_id`.
 4. Start with `ghidra_attack_surface` (`band: critical`, then `high`) and `ghidra_strings`, decompile the candidates, then widen.
@@ -71,7 +78,7 @@ A Ghidra analysis is CPU- and memory-heavy and takes minutes on a large binary; 
 
 ## Trust boundary and security notes
 
-- **Opt-in only**: without `docker-compose.ghidra.yml` (or `ARTEX_GHIDRA_URL`), the sidecar is not started and the `ghidra_*` tools return "not configured".
+- **Opt-in only**: without `docker-compose.ghidra.yml` (or `ARTEX_GHIDRA_URL`), the sidecar is not started and no agent is given the `ghidra_*` tools.
 - **No egress (`internal: true`)**: the overlay creates a dedicated `ghidra-internal` Docker network marked `internal: true`. The `ghidra` container attaches **only** to `ghidra-internal` (zero outbound internet egress and no published host port), while `artex` attaches to both `default` and `ghidra-internal`.
 - **Container hardening**: the sidecar runs with `read_only: true`, bounded `tmpfs` scratch directories, a writable `ghidra-data` volume for `/data/ghidra_projects`, `cap_drop: [ALL]`, `no-new-privileges:true`, `pids_limit: 256`, `mem_limit: 4g`, and `cpus: 2.0`, pinned to an immutable SHA-256 image digest.
 - **No built-in sidecar auth**: `ghidra-headless-rest` has no native authentication; any process inside the `artex` container on `ghidra-internal` can reach `http://ghidra:9090`. For stronger separation or remote hosting, place it behind an authenticating reverse proxy and set `ARTEX_GHIDRA_API_KEY`.
@@ -82,7 +89,7 @@ A Ghidra analysis is CPU- and memory-heavy and takes minutes on a large binary; 
 
 | Symptom | Cause |
 |---|---|
-| every tool answers "Ghidra is not configured" | `ARTEX_GHIDRA_URL` is empty in the ARTEX container |
+| the agent has no `ghidra_*` tools | `ARTEX_GHIDRA_URL` is empty in the ARTEX container |
 | `ghidra_status` fails with a connection error | the sidecar is not up yet, or the URL is wrong; `docker compose -f docker-compose.yml -f docker-compose.ghidra.yml ps` |
 | job stays `running` for a long time | normal for a large binary; poll, do not re-upload |
 | job is `interrupted` | the sidecar restarted mid-analysis; upload again |
@@ -91,4 +98,4 @@ A Ghidra analysis is CPU- and memory-heavy and takes minutes on a large binary; 
 
 ## Tests
 
-The client and the tools are covered without a running sidecar: `go test ./ghidra/ ./agent/ -run 'TestClient|TestGhidra'`. The tests use `httptest` servers and assert the request shapes (multipart upload, paths, query parameters, bearer token), the confinement refusal, the response size cap and the truncation note.
+The client and the tools are covered without a running sidecar: `go test ./ghidra/ ./agent/ -run 'TestClient|TestGhidra'`. The tests use `httptest` servers and assert the request shapes (multipart upload, paths, query parameters, bearer token), connection reuse, who may cancel a job, the confinement refusal, the response size cap and the truncation note.

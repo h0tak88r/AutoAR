@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -296,57 +295,25 @@ func (c *nvdCVEEntry) cveRadarDesc() string {
 }
 
 func cveRadarEnabled() bool {
-	// DB setting wins over env — the operator can pause the radar without a
-	// redeploy, same contract as NUCLEI_TEMPLATE_AUTORUN.
-	if v, _ := db.GetSetting("CVE_RADAR"); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("CVE_RADAR")), "off")
+	return settingOn("CVE_RADAR") // read each time, so the radar pauses without a redeploy
 }
 
 func cveRadarInterval() time.Duration {
-	if v, _ := db.GetSetting("CVE_RADAR_INTERVAL_MINUTES"); v != "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 5 {
-			return time.Duration(n) * time.Minute
-		}
-	}
-	if v := strings.TrimSpace(os.Getenv("CVE_RADAR_INTERVAL_MINUTES")); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 5 {
-			return time.Duration(n) * time.Minute
-		}
-	}
-	// 5 min: the GitHub firehose makes a cycle cheap (one search for every
+	// 5 min by default: the GitHub firehose makes a cycle cheap (one search for every
 	// new PoC repo), and a PoC-day race is decided in minutes.
-	return 5 * time.Minute
+	return time.Duration(settingInt("CVE_RADAR_INTERVAL_MINUTES")) * time.Minute
 }
 
-func cveRadarCriticalMin() float64 {
-	if v := strings.TrimSpace(os.Getenv("CVE_RADAR_CRITICAL_MIN")); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return f
-		}
-	}
-	return 9.0
-}
-
-func cveRadarHighMin() float64 {
-	if v := strings.TrimSpace(os.Getenv("CVE_RADAR_HIGH_MIN")); v != "" {
-		if f, err := strconv.ParseFloat(v, 64); err == nil {
-			return f
-		}
-	}
-	return 7.0
-}
+func cveRadarCriticalMin() float64 { return settingFloat("CVE_RADAR_CRITICAL_MIN") }
+func cveRadarHighMin() float64     { return settingFloat("CVE_RADAR_HIGH_MIN") }
 
 // cveRadarKeywordRE builds the product-keyword matcher: built-in list plus any
 // operator-added keywords from the CVE_RADAR_EXTRA_KEYWORDS setting.
 func cveRadarKeywordRE() *regexp.Regexp {
 	words := append([]string{}, cveRadarKeywords...)
-	if extra, _ := db.GetSetting("CVE_RADAR_EXTRA_KEYWORDS"); extra != "" {
-		for _, w := range strings.Split(extra, ",") {
-			if w = strings.TrimSpace(w); w != "" {
-				words = append(words, w)
-			}
+	for _, w := range strings.Split(settingValue("CVE_RADAR_EXTRA_KEYWORDS"), ",") {
+		if w = strings.TrimSpace(w); w != "" {
+			words = append(words, w)
 		}
 	}
 	parts := make([]string, len(words))
@@ -381,7 +348,7 @@ func StartCVERadar() {
 		time.Sleep(45 * time.Second)
 		for {
 			utils.GuardedRun("cve-radar:tick", cveRadarCycle)
-			time.Sleep(cveRadarInterval())
+			sleepInterval(cveRadarInterval)
 		}
 	}()
 }

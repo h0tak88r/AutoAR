@@ -163,7 +163,7 @@ func TestHuntStartsWithTheHostsOfTheScans(t *testing.T) {
 		t.Errorf("order %v", order)
 	}
 	text := "Hosts AutoAR knows: 4 under acme.example, 3 of them live (last discovery " + day + "); 1 under shop.example, 1 of them live (last discovery " + time.Now().UTC().Format(time.DateOnly) + "); IP addresses with open ports: 1. " +
-		"They are among the assets of this hunt (list_assets; a live web host is a service with a status_code). New hosts that the hunt records are saved in AutoAR. Enumerate again only where this looks incomplete or old."
+		"They are among the assets of this hunt (list_assets; a live web host is a service with a status_code). New hosts that the hunt records are saved in AutoAR. Where this looks incomplete or old, let AutoAR search again with the tool autoar_scan, if you have it: your own subfinder, crt.sh and web archives get no answer unless the operator opened them."
 	if desc := task["description"].(string); !strings.Contains(desc, "\n- "+text+"\n- Paths seen in the target's scripts: /api/v1/export") {
 		t.Errorf("the hunt reads %s", desc)
 	}

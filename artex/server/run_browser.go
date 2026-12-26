@@ -50,6 +50,7 @@ var (
 	browserStartLimit = 45 * time.Second
 	browserWaitLimit  = 60 * time.Second // for a free place
 	browserIdleLimit  = 15 * time.Minute
+	browserAskLimit   = personWait // as long as the question the browser is open for
 )
 
 // runBrowserWithheld is the only tool of Playwright MCP a run does not get. It runs
@@ -236,7 +237,11 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 			since = used // what a person opened is not the agent's
 		}
 		b.noted = time.Now()
-		if note := browserRefusals(b.notTyped(g.Refusals(b.owner, since)), b.told); note != "" {
+		words := refusalNote
+		if f := huntWords.Load(); f != nil && b.owner.TaskID > 0 {
+			words = func(rs []scopeguard.Refusal) string { return (*f)(b.owner, rs) }
+		}
+		if note := browserRefusals(b.notTyped(g.Refusals(b.owner, since)), b.told, words); note != "" {
 			res.Content = append(res.Content[:len(res.Content):len(res.Content)], actool.Text(note).Content...)
 		}
 	}
@@ -254,8 +259,9 @@ var browserOwnHosts = nameSetOf(
 )
 
 // browserRefusals is the note on refused hosts. One that a page asked by itself
-// is named once per run: most sites call the same trackers on every page.
-func browserRefusals(rs []scopeguard.Refusal, told map[string]bool) string {
+// is named once per run: most sites call the same trackers on every page. words is the
+// note on what the agent opened.
+func browserRefusals(rs []scopeguard.Refusal, told map[string]bool, words func([]scopeguard.Refusal) string) string {
 	var opened []scopeguard.Refusal
 	var asked []string
 	for _, r := range rs {
@@ -269,12 +275,12 @@ func browserRefusals(rs []scopeguard.Refusal, told map[string]bool) string {
 			asked = append(asked, r.Host)
 		}
 	}
-	note := refusalNote(opened)
+	note := words(opened)
 	if len(asked) > 0 {
 		if n := len(asked); n > 15 {
 			asked = append(asked[:15], fmt.Sprintf("and %d more", n-15))
 		}
-		note += "\n[Scope guard] The page itself asked hosts out of scope for more than scripts, styles, fonts and images. Refused, nothing was sent: " + strings.Join(asked, ", ") + "."
+		note += "\n[Scope guard] The page itself asked hosts out of scope for more than scripts, styles, fonts and images. Refused, nothing was sent: " + strings.Join(asked, ", ") + ". When your check cannot go on without one of them, ask for it once with network_access, if you have that tool."
 	}
 	return note
 }
@@ -325,11 +331,11 @@ func (b *runBrowser) endWhenIdle(p *browserProc) {
 		if b.proc != p {
 			return
 		}
-		last := b.view.lastUse()
-		if b.waits.After(last) {
-			last = b.waits
+		left := browserIdleLimit - time.Since(b.view.lastUse())
+		if !b.waits.IsZero() && b.owner.ConversationID == 0 { // a chat asks nothing
+			left = max(left, browserAskLimit-time.Since(b.waits))
 		}
-		if left := browserIdleLimit - time.Since(last); left > 0 {
+		if left > 0 {
 			p.idle.Reset(left)
 			return
 		}

@@ -420,6 +420,7 @@ func formatMCPStatus(servers []*db.MCPServer) string {
 		}
 		b.WriteByte('\n')
 	}
+	b.WriteString("A server that a skill unlocks is tried again only when that skill is loaded: load the skill before you count it as DOWN. ")
 	b.WriteString("If a server you need is DOWN, tell the operator in your final report instead of working around it.")
 	return b.String()
 }

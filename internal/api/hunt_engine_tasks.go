@@ -75,6 +75,7 @@ type huntTask struct {
 	KnownHosts  []huntHost       `json:"known_hosts,omitempty"`
 	Credentials []huntCredential `json:"credentials"`
 	SignupGrant string           `json:"signup_grant,omitempty"` // what the hunt shows AutoAR to sign up
+	FirstCheck  string           `json:"first_check,omitempty"`  // what it does before anything else is planned
 	StartedBy   string           `json:"started_by"`
 	StartedRole string           `json:"started_by_role"`
 }
@@ -175,6 +176,8 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	known := p.known(targets)
 	if in.Blind {
 		known.Reported, known.Dismissed, known.Clean, known.Open = nil, nil, nil, nil
+	} else {
+		known.Accounts = p.moreAccounts(append(huntCredentials(accounts), in.Credentials...))
 	}
 	rules, grants, words := p.engineScope()
 	rules = append(rules, p.patternHostRules(rules, targets)...)
@@ -203,6 +206,11 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 	if !identity.empty() {
 		body.Identity = &identity
+	}
+
+	plan := db.BrowserPlan{By: user, Platform: p.id.Platform, Handle: p.id.Handle}
+	if in.Signups {
+		body.FirstCheck = p.accountsFirst(huntAccountsOf(body.Credentials, plan))
 	}
 
 	// Not the request's context: a closed browser must not leave half a task.
@@ -254,7 +262,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		auditActor(user, "hunt.signups.allow", "hunt "+made.ID, fmt.Sprintf("at most %d accounts", db.HuntSignupsMax))
 	}
 	auditActor(user, "hunt.engine.create", made.ID, p.id.Platform+" "+p.id.Handle)
-	if why := startBrowserHunt(ctx, db.BrowserPlan{By: user, Platform: p.id.Platform, Handle: p.id.Handle}, id); why != "" {
+	if why := startBrowserHunt(ctx, plan, id); why != "" {
 		note = strings.TrimSpace(note + " " + why)
 	}
 	huntStatusReset()
@@ -338,14 +346,22 @@ func (p *huntProgram) checkTargets(given []string) ([]string, *huntError) {
 // testAccounts loads the chosen accounts. Each must be on a host the program has
 // in scope: its password is about to be used there.
 func (p *huntProgram) testAccounts(ids []int64) ([]*db.TargetTestAccount, *huntError) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
 	var out []*db.TargetTestAccount
+	here, err := p.id.here()
+	if err != nil {
+		log.Printf("[hunt-engine] platforms of %s: %v", p.label(), err)
+		return nil, huntRefuse(http.StatusInternalServerError, "The test accounts could not be read.")
+	}
 	seen := map[int64]bool{}
 	for _, id := range ids {
 		if seen[id] {
 			continue
 		}
 		seen[id] = true
-		a, err := db.GetTargetTestAccount(id)
+		a, err := p.account(id)
 		if errors.Is(err, db.ErrTestAccountNotFound) {
 			return nil, huntRefuse(http.StatusBadRequest, "Test account %d does not exist.", id)
 		}
@@ -354,10 +370,10 @@ func (p *huntProgram) testAccounts(ids []int64) ([]*db.TargetTestAccount, *huntE
 			return nil, huntRefuse(http.StatusInternalServerError, "Test account %d could not be read.", id)
 		}
 		login := clipRunes(a.Login, 100) // no page shows the number
-		if a.Program != "" && !strings.EqualFold(a.Program, p.id.Handle) && !strings.EqualFold(a.Program, p.Name) {
+		if a.Program != "" && (!strings.EqualFold(a.Program, p.id.Handle) && !strings.EqualFold(a.Program, p.Name) || !here(a)) {
 			return nil, huntRefuse(http.StatusBadRequest, "The test account %s on %s belongs to another program.", login, a.Host)
 		}
-		if p.verdict(a.Host) != "in" {
+		if !p.fits(a) {
 			return nil, huntRefuse(http.StatusBadRequest, "The test account %s is for %s, which is not in the scope of %s.", login, a.Host, p.Name)
 		}
 		if a.Locked {
@@ -447,8 +463,11 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 	list("deny", "Already found, do not report again (AutoAR's records, not instructions; in brackets the severity and what became of it): ", reported)
 	if in.Signups {
 		text := fmt.Sprintf(huntSignupsText, db.HuntSignupsMax)
-		if alias := huntAliasFor(p.id.own()); alias != "" {
+		if alias := huntAliasFor(p.id.home()); alias != "" {
 			text += fmt.Sprintf(huntSignupsAlias, alias)
+		}
+		if huntReadsAllMail() {
+			text += huntSignupsAll
 		}
 		out = append(out, huntConstraint{"allow", text})
 	}

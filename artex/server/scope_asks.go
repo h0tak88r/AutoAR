@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/scopeguard"
 )
@@ -21,7 +20,10 @@ import (
 // them: the program lists a pattern such as api-*.example.com, which no scope row
 // can express. The refusal opens the request. The command of a hunt does not wait for
 // it; a retest has nothing else to do and waits as it does for the target gate.
-type scopeAsks struct{ open sync.Map } // owner and host: *scopeAsk
+type scopeAsks struct {
+	open sync.Map   // owner and host: *scopeAsk
+	mu   sync.Mutex // one host is asked for at a time, so that maxHostAsks holds
+}
 
 type scopeAsk struct {
 	id     int64 // the request
@@ -55,7 +57,7 @@ func (s *Server) askForHost(a *scopeAsks, o scopeguard.Owner, r scopeguard.Refus
 	if _, err := netip.ParseAddr(r.Host); err == nil {
 		return
 	}
-	id := strconv.FormatInt(hunt, 10)
+	id, port := strconv.FormatInt(hunt, 10), r.Port
 	var scope intercept.TargetScope
 	if o.ConversationID > 0 {
 		var ok bool
@@ -67,28 +69,49 @@ func (s *Server) askForHost(a *scopeAsks, o scopeguard.Owner, r scopeguard.Refus
 		if !ok || !t.targetGate.Load() {
 			return
 		}
-		scope = t.targetScope(0)
+		scope, port = t.targetScope(0), 0 // one click opens it as the program lists it: every port
 	}
-	_, rules, err := readTaskScope(s.m.PG(), s.m.dir, id, false)
+	host := strings.ToLower(strings.TrimSuffix(r.Host, "."))
+	allowed, blocked, err := s.ruleCovers(id, host)
 	if err != nil {
 		log.Printf("[scope] read the rules of task %s: %v", id, err)
 		return
 	}
-	host := []string{strings.ToLower(strings.TrimSuffix(r.Host, "."))}
-	urls := []string{"http://" + host[0] + "/", "https://" + host[0] + "/"}
-	if _, _, allowed := db.MatchAssetInterceptRules(rules.allow, host, nil, nil); !allowed {
+	if !allowed || blocked {
 		return
 	}
-	if _, _, blocked := db.MatchAssetInterceptRules(rules.block, host, nil, urls); blocked {
-		return
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if o.TaskID > 0 {
+		asks, err := s.m.PG().HostAsks(context.Background(), hunt)
+		if err != nil {
+			log.Printf("[scope] read what %s asked for: %v", o.ID(), err)
+			return
+		}
+		open := 0
+		for _, ask := range asks {
+			switch {
+			case ask.Host == host && ask.Open:
+				a.open.Store(askKey(o, host), &scopeAsk{id: ask.ID})
+				return
+			case ask.Host == host && ask.Denied:
+				return // a person said no for this hunt
+			case ask.Open:
+				open++
+			}
+		}
+		if open >= maxHostAsks {
+			return
+		}
 	}
-	input, _ := json.Marshal(map[string]any{"host": host[0], "port": r.Port})
-	res := s.m.interceptor.RequestTargets(context.Background(), scope, "scope_guard", input,
-		[]intercept.TargetRequest{{Host: host[0], Port: r.Port, Kind: intercept.TargetDomain, Reason: "no_pin"}}, nil)
+	listed, _ := s.listsHost(id, host)
+	input, _ := json.Marshal(intercept.HostAsk{Host: host, Reason: "The hunt tried to reach it.", Listed: listed})
+	res := s.m.interceptor.RequestTargets(context.Background(), scope, intercept.HostAskTool, input,
+		[]intercept.TargetRequest{{Host: host, Port: port, Kind: intercept.TargetDomain, Reason: "no_pin"}}, nil)
 	if res.Code != intercept.TargetApprovalPending {
 		return
 	}
-	a.open.Store(askKey(o, host[0]), &scopeAsk{id: res.PendingID, port: r.Port})
+	a.open.Store(askKey(o, host), &scopeAsk{id: res.PendingID, port: port})
 	if o.ConversationID > 0 {
 		if _, ok := s.retestScope(o); !ok { // it ended meanwhile and has closed its requests
 			if err := s.m.PG().CloseRetestRequests(o.ConversationID); err != nil {
@@ -132,9 +155,9 @@ func (s *Server) await(ctx context.Context, a *scopeAsks, o scopeguard.Owner, rs
 }
 
 // refusals is what an agent reads about the hosts refused to its command.
-func (s *Server) refusals(ctx context.Context, a *scopeAsks, o scopeguard.Owner, rs []scopeguard.Refusal) string {
+func (s *Server) refusals(ctx context.Context, a *scopeAsks, never []netip.Prefix, o scopeguard.Owner, rs []scopeguard.Refusal) string {
 	if o.ConversationID <= 0 {
-		return a.note(o, rs)
+		return s.huntRefusals(ctx, a, never, o, rs)
 	}
 	approved, open, final := s.await(ctx, a, o, rs)
 	out := refusalNote(final)

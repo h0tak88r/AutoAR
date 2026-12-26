@@ -35,6 +35,35 @@ func resText(res map[string]any) string {
 	return res["content"].([]map[string]any)[0]["text"].(string)
 }
 
+// A paused scan that someone resumes joins the queue at its end, however long ago it
+// started.
+func TestQueuePositionIsTheOrderOfArrival(t *testing.T) {
+	withTestDB(t)
+	now := time.Now()
+	for _, r := range []*db.ScanRecord{
+		{ScanID: "resumed", Status: scanStatusPaused, StartedAt: now.Add(-72 * time.Hour), LastUpdate: now.Add(-2 * time.Hour)},
+		{ScanID: "second", Status: db.ScanStatusQueued, StartedAt: now.Add(-30 * time.Minute), LastUpdate: now.Add(-30 * time.Minute)},
+		{ScanID: "first", Status: db.ScanStatusQueued, StartedAt: now.Add(-time.Hour), LastUpdate: now.Add(-time.Hour)},
+	} {
+		r.ScanType, r.Target = "nuclei", "app.example.com"
+		if err := db.CreateScan(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.QueueScanResume("resumed"); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"first", "second", "resumed"} {
+		rec, err := db.GetScan(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q := scanQueueState(rec); q == nil || q.Position != i+1 || q.Queued != 3 {
+			t.Errorf("%s: %+v, want position %d of 3", id, q, i+1)
+		}
+	}
+}
+
 // A scan launched while every slot is busy used to have no DB row until it got
 // one: scan_detail said "not found" and list_scans could not see it. Its row
 // is now written at once as queued, and it starts on its own when a slot frees.

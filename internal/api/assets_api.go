@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -35,17 +36,17 @@ type foundAssets struct {
 	Ignored []string `json:"ignored,omitempty"` // fields of the search that the list does not have
 }
 
-func findAssets(tab, q string, live, admin bool, page, size int) (foundAssets, error) {
-	out := foundAssets{Tab: tab, Page: page, Size: size, Items: []any{}}
+func findAssets(tab, q string, live, admin bool, offset, size int) (foundAssets, error) {
+	out := foundAssets{Tab: tab, Size: size, Items: []any{}}
 	search, err := db.NewAssetSearch(tab, q, live, admin)
 	if err != nil {
 		return out, err
 	}
 	out.Ignored = search.Ignored
-	if out.Total, err = countAssets(search); err != nil || page > (out.Total+size-1)/size {
+	if out.Total, err = countAssets(search); err != nil || offset >= out.Total {
 		return out, err
 	}
-	items, err := search.Rows(out.Total, size, (page-1)*size)
+	items, err := search.Rows(out.Total, size, offset)
 	out.Items = append(out.Items, items...)
 	return out, err
 }
@@ -105,7 +106,13 @@ func apiAssets(c *gin.Context) {
 	if !slices.Contains([]int{25, 50, 100, 200}, size) {
 		size = 50
 	}
-	found, err := findAssets(c.Query("tab"), c.Query("q"), c.Query("live") == "1", requestIsAdmin(c), max(page, 1), size)
+	page = max(page, 1)
+	offset := math.MaxInt
+	if page <= offset/size {
+		offset = (page - 1) * size
+	}
+	found, err := findAssets(c.Query("tab"), c.Query("q"), c.Query("live") == "1", requestIsAdmin(c), offset, size)
+	found.Page = page
 	if err != nil {
 		failAssets(c, err)
 		return
@@ -136,16 +143,21 @@ func apiAssetCounts(c *gin.Context) {
 }
 
 // mcpSearchAssets is the search of the MCP tool corpus.
-func mcpSearchAssets(role, tab, q string, limit int) map[string]any {
+func mcpSearchAssets(role, tab, q string, offset, limit int) map[string]any {
 	_ = db.EnsureSchema()
-	found, err := findAssets(tab, q, false, role == mcpRoleAdmin, 1, min(max(limit, 1), 200))
+	offset = max(offset, 0)
+	found, err := findAssets(tab, q, false, role == mcpRoleAdmin, offset, min(max(limit, 1), 200))
 	if unreadable := (*db.AssetSearchError)(nil); errors.As(err, &unreadable) {
 		err = fmt.Errorf("%s (at character %d)", unreadable.Message, unreadable.At)
 	}
 	if err != nil {
 		return mcpErr(err)
 	}
-	return mcpText(mcpJSON(found))
+	out := map[string]any{"tab": found.Tab, "total": found.Total, "size": found.Size, "items": found.Items}
+	if len(found.Ignored) > 0 {
+		out["ignored"] = found.Ignored
+	}
+	return mcpRows(out, found.Total, offset, len(found.Items))
 }
 
 // assetExportMu lets one export read at a time: it goes through a whole list.

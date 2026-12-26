@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http/httptest"
 	"reflect"
@@ -12,9 +13,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -169,7 +172,7 @@ func TestBlockersAreListedAndAnswered(t *testing.T) {
 	want := map[string]blockerDTO{
 		id(asks):    {ID: id(asks), Kind: "question", Text: "Which code came by mail?", IntentID: id(asks), Intent: "Sign in to the shop"},
 		id(failed):  {ID: id(failed), Kind: "failed", Text: "execution error: status 503", IntentID: id(failed), Intent: "Read the orders"},
-		id(second):  {ID: id(second), Kind: "fact", Text: "there is only one account", Needs: "a second test account", IntentID: id(done), Intent: "Compare two accounts"},
+		id(second):  {ID: id(second), Kind: "fact", Text: "there is only one account", Needs: "a second test account", Account: true, IntentID: id(done), Intent: "Compare two accounts"},
 		id(captcha): {ID: id(captcha), Kind: "fact", Text: "a captcha stands before the form", IntentID: id(done), Intent: "Compare two accounts"},
 	}
 	if len(open) != len(want) {
@@ -180,7 +183,7 @@ func TestBlockersAreListedAndAnswered(t *testing.T) {
 		if got.Since == "" {
 			t.Errorf("%s: since when is missing", key)
 		}
-		if got.Since = ""; got != w {
+		if got.Since = ""; !reflect.DeepEqual(got, w) {
 			t.Errorf("got  %+v\nwant %+v", got, w)
 		}
 	}
@@ -334,5 +337,116 @@ func TestAnswerWaitsForTheHunt(t *testing.T) {
 				t.Fatalf("the answer is given again: %d %v", id, err)
 			}
 		})
+	}
+}
+
+// The same need stands in the list once, also when two checks asked for it in other words,
+// and one answer closes them all. What the target does not offer is no blocker.
+func TestOneAnswerForTheSameNeed(t *testing.T) {
+	b := newBlockerTest(t)
+	first := b.check(t, "Compare two accounts", "done", "")
+	second := b.check(t, "Share an order", "done", "")
+	old := b.blocked(t, first, "there is only one account", "a second test account")
+	b.blocked(t, first, "sign-up is closed on shop.example.com", "public registration opens")
+	b.blocked(t, second, "cdn2.example.com: NXDOMAIN", "a DNS record for the host")
+	head := b.blocked(t, second, "nobody to share the order with", "The operator provides a second account")
+	var failed []int64
+	for _, summary := range []string{"Read the orders", "Read the invoices"} {
+		id := b.check(t, summary, "blocked", "")
+		b.e.emitActivity(b.task, db.Activity{NodeID: &id, Worker: "work#1", Kind: "result", IsError: true, Summary: "llm_quota_exhausted"})
+		failed = append(failed, id)
+	}
+
+	open := b.open(t)
+	if len(open) != 2 || !slices.Equal(open[i64s(head)].Same, []string{i64s(old)}) || !slices.Equal(open[i64s(failed[1])].Same, []string{i64s(failed[0])}) {
+		t.Fatalf("open: %+v", open)
+	}
+	// Someone answers the older one, which an earlier list showed.
+	if code, _ := b.answer(t, old, `{"answer":"Use b@example.com."}`); code != 200 {
+		t.Fatalf("answer: %d", code)
+	}
+	if h := b.hints(t); len(h) != 1 || !strings.Contains(h[0], "#"+i64s(old)+", #"+i64s(head)) {
+		t.Fatalf("the planner is told once about both: %q", h)
+	}
+	if code, _ := b.answer(t, failed[1], `{}`); code != 200 {
+		t.Fatalf("run them again: %d", code)
+	}
+	if a, c := b.node(t, failed[0]).State, b.node(t, failed[1]).State; a != "open" || c != "open" || len(b.open(t)) != 0 {
+		t.Fatalf("the failed checks are %s and %s, still open: %+v", a, c, b.open(t))
+	}
+}
+
+// A host that waits for a click stands among the blockers, with what facts say about it.
+func TestHostAmongTheBlockers(t *testing.T) {
+	h := newHostTest(t)
+	hunt, ctx := h.hunt(), t.Context()
+	if status, _ := h.call(hunt, "pay.example.org", "the shop loads its order list from there"); status != hostPending {
+		t.Fatalf("asked: %s", status)
+	}
+	task, _ := h.m.Task(i64s(hunt))
+	fact := func(summary, needs string) int64 {
+		id, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": summary, "outcome": "blocked", "revisit_condition": needs}, 5, "confirmed", "work#1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	same := fact("the order list could not be read", "the operator opens pay.example.org for this hunt")
+	open, err := task.Store.Blockers(ctx, operatorQuestionLead)
+	if err != nil || len(open) != 1 {
+		t.Fatalf("open: %+v %v", open, err)
+	}
+	if b := open[0]; b.Kind != db.BlockerHost || b.Host != "pay.example.org" || b.Text != "the shop loads its order list from there" || b.Listed || !slices.Equal(b.Same, []int64{same}) {
+		t.Fatalf("the host: %+v", b)
+	}
+	h.decide(open[0].ID, "allowed")
+	if open, err = task.Store.Blockers(ctx, operatorQuestionLead); err != nil || len(open) != 0 {
+		t.Fatalf("after the click: %+v %v", open, err)
+	}
+	// A call that waits for its host runs with the same click, so the entry shows it.
+	target := intercept.TargetRequest{Host: "id.example.net", Port: 443, Kind: intercept.TargetDomain, Reason: "no_pin"}
+	scope := task.targetScope(0)
+	scope.WaitBound = 20 * time.Second
+	input := []byte(`{"method":"DELETE","url":"https://id.example.net/orders/7","body":"{\"all\":true}"}`)
+	ran := make(chan intercept.TargetResult, 1)
+	go func() {
+		ran <- h.m.interceptor.RequestTargets(ctx, scope, "raw_http", input, []intercept.TargetRequest{target}, &intercept.Decision{Action: "ask", Message: "It deletes an order."})
+	}()
+	for range 100 {
+		if open, err = task.Store.Blockers(ctx, operatorQuestionLead); err != nil || len(open) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	code, out := h.do(t, "GET", "/api/tasks/"+i64s(hunt)+"/blockers", "")
+	items, _ := out["items"].([]any)
+	if code != 200 || len(items) != 1 || len(open) != 1 {
+		t.Fatalf("a call and its host: %d %v %v", code, out, err)
+	}
+	if b := items[0].(map[string]any); b["host"] != "id.example.net" || b["call"] != `raw_http DELETE https://id.example.net/orders/7 {"body":"{\"all\":true}"}` ||
+		!strings.HasPrefix(fmt.Sprint(b["text"]), "It deletes an order.") || b["listed"] != nil {
+		t.Errorf("the click would also run what the entry does not say: %v", b)
+	}
+	h.decide(open[0].ID, "allowed")
+	if res := <-ran; res.Code != "" || !res.AskMerged {
+		t.Errorf("the call after the click: %+v", res)
+	}
+	// Of a host that the program lists, the entry says so. Nobody waits for this call any more.
+	target.Host, scope.WaitBound = "api-1.example.info", 0
+	h.m.interceptor.RequestTargets(ctx, scope, "raw_http", []byte(`{"method":"GET","url":"https://api-1.example.info/"}`), []intercept.TargetRequest{target}, nil)
+	_, out = h.do(t, "GET", "/api/tasks/"+i64s(hunt)+"/blockers", "")
+	if items, _ = out["items"].([]any); len(items) != 1 {
+		t.Fatalf("a listed host: %v", out)
+	}
+	b := items[0].(map[string]any)
+	if b["listed"] != true || b["call"] != "raw_http GET https://api-1.example.info/" {
+		t.Errorf("a listed host: %v", b)
+	}
+	id, _ := strconv.ParseInt(fmt.Sprint(b["id"]), 10, 64)
+	h.decide(id, "denied")
+	// What is said after the click is new.
+	after := fact("pay.example.org answers 403 to every request", "access from the network of the operator")
+	if open, err = task.Store.Blockers(ctx, operatorQuestionLead); err != nil || len(open) != 1 || open[0].ID != after {
+		t.Fatalf("a fact after the click: %+v %v", open, err)
 	}
 }

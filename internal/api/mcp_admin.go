@@ -20,15 +20,27 @@ import (
 // runtime metrics and the MCP member tokens themselves. Admin-only: it is NOT
 // in mcpMemberTools, so a member token can neither list nor call it. It never
 // touches money, dashboard auth or the stored API keys (those stay on the
-// settings tool, also admin-only).
+// settings tool, also admin-only); of keys, proxies and the mailbox it only says
+// whether they work (mcp_admin_checks.go).
 var mcpAdminTool = mcpTool{Name: "admin",
-	Description: "Platform admin ops (admin token only). action=backup_status | backup_list | backup_run (dump to R2 now) | backup_restore (key — overwrites the DB from a backup) | digest_preview | digest_send (push the bounty digest to the Reports channel on Discord now) | ai_providers (configured AI providers) | ai_active (the active provider/model) | system_metrics (runtime: goroutines, memory, uptime) | tokens_status (MCP token state) | tokens_list (MCP member tokens, no secrets) | tokens_create (label — issues a member token, shown once) | tokens_revoke (id) | tokens_rotate (mint a NEW admin MCP token, shown once).",
+	Description: "Platform admin ops (admin token only). action=backup_status | backup_list | backup_run (dump to R2 now) | backup_restore (key, confirm=RESTORE — overwrites the whole DB from a backup; only when the operator asked for it) | digest_preview | digest_send (push the bounty digest to the Reports channel on Discord now) | ai_providers (configured AI providers) | ai_active (the active provider/model) | ai_usage (tokens and cost: today, 7 and 30 days, by feature and model) | ai_quota (what is left for each key of a provider) | ai_test (does the provider answer) | ai_models (what a provider offers) | ai_free (the free models and which is in use) | health (database, disk, memory, warnings) | activity_log (who did what, newest first; actor and event narrow it) | keys_status (what is known about the keys of the subdomain sources) | keys_check (try them now, all or those of sources; up to 90 s) | pd_keys_check (the ProjectDiscovery keys) | signup_mail (is a Gmail mailbox for sign-ups connected, and does it work) | proxy_list | proxy_test (id) | proxy_add (url, label, region) | proxy_edit (id, and what changes) | proxy_delete (id, and the same once more in confirm; the login in a proxy's url is never shown) | system_metrics (runtime: goroutines, memory, uptime) | tokens_status (MCP token state) | tokens_list (MCP member tokens, no secrets) | tokens_create (label — issues a member token, shown once) | tokens_revoke (id) | tokens_rotate (mint a NEW admin MCP token, shown once).",
 	InputSchema: obj(map[string]any{
-		"action": strProp("backup_status | backup_list | backup_run | backup_restore | digest_preview | digest_send | ai_providers | ai_active | system_metrics | tokens_status | tokens_list | tokens_create | tokens_revoke | tokens_rotate"),
-		"key":    strProp("backup key to restore (action=backup_restore)"),
-		"label":  strProp("who/what uses the token (action=tokens_create)"),
-		"id":     strProp("member token id (action=tokens_revoke)"),
-		"all":    boolProp("list backups for every database, not just this one (action=backup_list)"),
+		"action":   strProp("backup_status | backup_list | backup_run | backup_restore | digest_preview | digest_send | ai_providers | ai_active | ai_usage | ai_quota | ai_test | ai_models | ai_free | health | activity_log | keys_status | keys_check | pd_keys_check | signup_mail | proxy_list | proxy_test | proxy_add | proxy_edit | proxy_delete | system_metrics | tokens_status | tokens_list | tokens_create | tokens_revoke | tokens_rotate"),
+		"key":      strProp("backup key to restore (action=backup_restore)"),
+		"confirm":  strProp("RESTORE, for action=backup_restore: it replaces the whole database; the proxy's id once more for action=proxy_delete"),
+		"label":    strProp("who/what uses the token (action=tokens_create) or the proxy's name (action=proxy_add, proxy_edit)"),
+		"id":       strProp("member token id (action=tokens_revoke) or proxy id (action=proxy_test, proxy_edit, proxy_delete)"),
+		"url":      strProp("the proxy's address, such as http://proxy.example.com:8080 (action=proxy_add, proxy_edit)"),
+		"region":   strProp("two letters of the country the proxy is in (action=proxy_add, proxy_edit)"),
+		"enabled":  boolProp("scans use it, default true (action=proxy_add, proxy_edit)"),
+		"all":      boolProp("list backups for every database, not just this one (action=backup_list)"),
+		"provider": strProp("AI provider id, as in ai_providers; empty: the active one (action=ai_quota, ai_test, ai_models)"),
+		"refresh":  boolProp("ask the provider again instead of the last minute's answer (action=ai_quota)"),
+		"tz":       strProp("time zone of the days, such as Europe/Berlin (action=ai_usage)"),
+		"sources":  strArrProp("source names as in keys_status, e.g. securitytrails (action=keys_check)"),
+		"actor":    strProp("only this user's entries (action=activity_log)"),
+		"event":    strProp("only this kind of entry, e.g. scan.launch (action=activity_log)"),
+		"limit":    intProp("entries, default 50, at most 1000 (action=activity_log)"),
 	}, "action")}
 
 func init() { mcpTools = append(mcpTools, mcpAdminTool) }
@@ -37,6 +49,9 @@ var mcpBootTime = time.Now()
 
 func mcpAdmin(action string, args map[string]any) map[string]any {
 	getStr := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
+	if answer, ok := mcpAdminCheck(action, args); ok {
+		return answer
+	}
 	switch action {
 	// ── backups ───────────────────────────────────────────────────────────
 	case "backup_status":
@@ -83,6 +98,9 @@ func mcpAdmin(action string, args map[string]any) map[string]any {
 		key := getStr("key")
 		if key == "" {
 			return mcpErr(fmt.Errorf("key is required (admin backup_restore): a backup key from backup_list"))
+		}
+		if getStr("confirm") != restoreConfirmPhrase {
+			return mcpErr(fmt.Errorf("restoring replaces the whole database; send confirm=%q when the operator asked for it", restoreConfirmPhrase))
 		}
 		cfg := dbbackup.LoadConfig()
 		svc, err := dbbackup.NewService(cfg.Bucket)

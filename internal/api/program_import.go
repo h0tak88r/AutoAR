@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"regexp"
 	"sort"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -197,7 +199,7 @@ type importResult struct {
 	InScope    int    `json:"in_scope"`
 	OutOfScope int    `json:"out_of_scope"`
 	Policy     bool   `json:"policy_saved"`
-	// CatalogHosts is how many web scope entries scope_check, finding
+	// CatalogHosts is how many web and API scope entries scope_check, finding
 	// attribution and the race pass now resolve to this program.
 	CatalogHosts   int    `json:"catalog_hosts"`
 	FindingsLinked int    `json:"findings_linked,omitempty"`
@@ -230,7 +232,26 @@ func importedCatalogPlatform(label string) string {
 	return ""
 }
 
-// syncImportedCatalog writes an imported program's web scope to the bounty
+// importedAssetIsHost reports whether a scope entry belongs in the catalog: a web
+// entry, or an API that is listed by its host. The catalog knows hosts only, so an API
+// that is one page of a host stays in the scope list alone: here it would bring in, or
+// shut out, the whole host. An API that is only a name ("Node.js") is no host.
+func importedAssetIsHost(a db.ProgramScopeAsset) bool {
+	switch db.NormalizeProgramAssetType(a.AssetType) {
+	case db.ProgramAssetWeb:
+		return true
+	case db.ProgramAssetAPI:
+		host, path, _, mid := huntAssetHost(a.Asset)
+		if mid || path != "" || strings.ContainsAny(strings.TrimSpace(a.Asset), " \t\r\n") {
+			return false
+		}
+		suffix, icann := publicsuffix.PublicSuffix(host)
+		return net.ParseIP(host) != nil || host != suffix && (icann || strings.Contains(suffix, "."))
+	}
+	return false
+}
+
+// syncImportedCatalog writes an imported program's web and API hosts to the bounty
 // catalog under its manual source ("manual:h1" …), replacing what it held:
 // scope_check, finding attribution and the race pass read the catalog, not
 // the scope inventory. Findings with no program under its in-scope entries
@@ -239,7 +260,7 @@ func syncImportedCatalog(rec importedProgram, assets []db.ProgramScopeAsset) (ho
 	var domains []db.CatalogDomain
 	at := map[string]int{}
 	for _, a := range assets {
-		if db.NormalizeProgramAssetType(a.AssetType) != db.ProgramAssetWeb {
+		if !importedAssetIsHost(a) {
 			continue
 		}
 		e := normalizeScopeEntry(a.Asset)
@@ -494,9 +515,9 @@ func deleteImportedProgram(handle, actor string) (bool, error) {
 var mcpProgramImportTool = mcpTool{
 	Name: "program_import",
 	Description: "Add programs by hand with their scope and policy (private invites, VDPs, self-hosted programs, or a platform scope export). " +
-		"Imported programs appear on the Programs page under \"Imported\" (platform key \"manual\"); their scope feeds the program drawer and programs info, their web scope the catalog (scope_check, finding attribution, race pass; findings with no program on those hosts are attributed), and their policy the policy view. " +
+		"Imported programs appear on the Programs page under \"Imported\" (platform key \"manual\"); their scope feeds the program drawer and programs info, their web and API hosts the catalog (scope_check, finding attribution, race pass; findings with no program on those hosts are attributed), and their policy the policy view. " +
 		"action: list | import (programs: [{name, handle?, platform? (label, e.g. HackerOne), url?, bounty?, policy?, scope?: [{asset, type?, in_scope?}], scope_csv?: the platform's scope CSV export text}]; " +
-		"re-importing a handle replaces its scope when scope/scope_csv is given and updates the rest) | delete (handle). import and delete need the admin token.",
+		"re-importing a handle replaces its scope when scope/scope_csv is given and updates the rest) | delete (handle, and the same once more in confirm). What an imported program holds: programs action=info, platform=manual.",
 	InputSchema: obj(map[string]any{
 		"action": strProp("list | import | delete"),
 		"programs": map[string]any{"type": "array", "description": "import: up to 200 programs",
@@ -508,12 +529,13 @@ var mcpProgramImportTool = mcpTool{
 				"bounty":   boolProp("pays bounties (default true)"),
 				"policy":   strProp("policy / rules text"),
 				"scope": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{
-					"asset": strProp("domain, wildcard, URL, app id, CIDR…"), "type": strProp("WILDCARD | URL | CIDR | APPLE_STORE_APP_ID | GOOGLE_PLAY_APP_ID | SOURCE_CODE | OTHER…"),
+					"asset": strProp("domain, wildcard, URL, app id, CIDR…"), "type": strProp("WILDCARD | URL | API | CIDR | APPLE_STORE_APP_ID | GOOGLE_PLAY_APP_ID | SOURCE_CODE | OTHER…"),
 					"in_scope": boolProp("default true"),
 				}}},
 				"scope_csv": strProp("scope export CSV (HackerOne identifier/asset_type/eligible_for_submission, or target/type/in_scope columns)"),
 			}}},
-		"handle": strProp("delete: the imported program's handle"),
+		"handle":  strProp("delete: the imported program's handle"),
+		"confirm": strProp("delete: the same handle once more"),
 	}, "action"),
 }
 
@@ -533,9 +555,6 @@ func mcpProgramImport(role, actor, _ string, args map[string]any) map[string]any
 		}
 		return mcpText(mcpJSON(map[string]any{"programs": list, "total": len(list)}))
 	case "import":
-		if role != mcpRoleAdmin {
-			return mcpErr(fmt.Errorf("program_import action=import is not available to this MCP token (member access)"))
-		}
 		raw, err := json.Marshal(args["programs"])
 		if err != nil {
 			return mcpErr(err)
@@ -543,6 +562,11 @@ func mcpProgramImport(role, actor, _ string, args map[string]any) map[string]any
 		var in []importProgramInput
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return mcpErr(fmt.Errorf("programs must be an array of program objects: %v", err))
+		}
+		if role != mcpRoleAdmin {
+			if err := memberMayImport(in); err != nil {
+				return mcpErr(err)
+			}
 		}
 		results, err := importPrograms(in, actor)
 		if err != nil && len(results) == 0 {
@@ -554,10 +578,10 @@ func mcpProgramImport(role, actor, _ string, args map[string]any) map[string]any
 		}
 		return mcpText(mcpJSON(out))
 	case "delete":
-		if role != mcpRoleAdmin {
-			return mcpErr(fmt.Errorf("program_import action=delete is not available to this MCP token (member access)"))
-		}
 		h, _ := args["handle"].(string)
+		if err := mcpSaidTwice(args, strings.TrimSpace(h), "deleting a program"); err != nil {
+			return mcpErr(err)
+		}
 		ok, err := deleteImportedProgram(h, actor)
 		if err != nil {
 			return mcpErr(err)
@@ -569,4 +593,27 @@ func mcpProgramImport(role, actor, _ string, args map[string]any) map[string]any
 	default:
 		return mcpErr(fmt.Errorf("action must be list, import or delete"))
 	}
+}
+
+// memberMayImport refuses a new program that AutoAR has from a platform already, as the
+// form of the Programs page does. One that was added by hand may be changed by anybody.
+func memberMayImport(in []importProgramInput) error {
+	mine := map[string]bool{}
+	for _, p := range loadImportedPrograms() {
+		mine[p.Handle] = true
+	}
+	for i := range in {
+		p := &in[i]
+		if importedSlug(p.Handle) == "" {
+			p.Handle = ownProgramHandle(ownProgram{Name: p.Name, Platform: p.Platform, URL: p.URL})
+		}
+		handle := importedSlug(p.Handle)
+		if handle == "" || mine[handle] {
+			continue // without a name the import says so itself
+		}
+		if has, taken := ownProgramTaken(p.Platform, handle); taken {
+			return fmt.Errorf("nothing was imported: AutoAR has this program already: %s (%s %s)", firstNonEmptyStr(has.Name, has.Handle), has.Platform, has.Handle)
+		}
+	}
+	return nil
 }

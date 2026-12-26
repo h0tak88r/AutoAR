@@ -105,10 +105,11 @@ test('any other address is left alone', async () => {
 });
 
 // The buttons of a card: text, look, and what each one does.
-const buttons = (html) => [...html.matchAll(/<button type="button" class="btn (btn-\w+) btn-sm" (?:onclick="window\.SettingsPage\.([^"]*)"|data-edit="(\w+)")[^>]*>([^<]*)<\/button>/g)]
+// The switch for all mail is no button; Details behind it says what it opens.
+const buttons = (html) => [...html.matchAll(/<button type="button" class="btn (btn-\w+) btn-sm" (?:onclick="window\.SettingsPage\.([^"]*)"|data-edit="([\w-]+)")[^>]*>([^<]*)<\/button>/g)]
   .map(([, look, run, edit, text]) => `${text}: ${run || `opens ${edit}`}${look === 'btn-primary' ? ', primary' : ''}`);
-// Those of the last row, which every card with an account has.
-const RESEARCHER = ['Add: opens researcher', 'Save: saveGmailAliases(), primary'];
+// Those of the last two rows, which every card with an account has.
+const LAST = ['Details: opens all-mail', 'Add: opens researcher', 'Save: saveGmailAliases(), primary'];
 // The text of a piece of the page, a space after each box and button.
 const words = (html) => `>${html}`.split('<').map((p) => (/^\/(div|span|button|p|ol)>/.test(p) ? ' ' : '') + p.slice(p.indexOf('>') + 1)).join('').split(/\s+/).join(' ').trim();
 
@@ -170,7 +171,7 @@ test('at an address that Google refuses the card says so and has no Connect', ()
     assert.equal(card.includes(`value="${origin}/settings"`) && card.includes('connectGmail(true)'), ok, origin);
   }
   const { page } = open('http://autoar.example.com/settings');
-  assert.deepEqual(buttons(page.gmailCard({ ...two, accounts: [two.accounts[0], account('b@example.com', { ended: true })] })), ['Disconnect: disconnectGmail(0)', 'Remove: disconnectGmail(1)', ...RESEARCHER], 'a connection is not lost by it');
+  assert.deepEqual(buttons(page.gmailCard({ ...two, accounts: [two.accounts[0], account('b@example.com', { ended: true })] })), ['Disconnect: disconnectGmail(0)', 'Remove: disconnectGmail(1)', ...LAST], 'a connection is not lost by it');
 });
 
 test('two accounts have a row each, and Disconnect asks first and ends that one', async () => {
@@ -178,7 +179,7 @@ test('two accounts have a row each, and Disconnect asks first and ends that one'
   await x.page.loadGmail();
   const row = x.card().split('<div class="st-edit"')[0];
   assert.deepEqual(buttons(row), ['Add another: connectGmail(), primary', 'Change Google app: opens gmail']);
-  assert.deepEqual(buttons(x.card()).slice(-4), ['Disconnect: disconnectGmail(0)', 'Disconnect: disconnectGmail(1)', ...RESEARCHER]);
+  assert.deepEqual(buttons(x.card()).slice(-5), ['Disconnect: disconnectGmail(0)', 'Disconnect: disconnectGmail(1)', ...LAST]);
   assert.equal(x.card().match(/>Connected</g).length, 2);
   assert.doesNotMatch(x.card(), /role="alert"|7 days: set|If this happens/);
   await x.page.disconnectGmail(1);
@@ -213,6 +214,48 @@ test('the researcher addresses are one field, and what is refused stays in it', 
   assert.match(x.card(), /value="hunter-7@wearehackerone\.com, [^"]*"[^>]* id="gmail-aliases"|id="gmail-aliases"[^>]* value="hunter-7@wearehackerone\.com, /);
   // They stay when no mailbox is connected any more.
   assert.match(x.page.gmailCard({ ...ready, aliases: [address] }), /gmail-aliases/);
+});
+
+const SWITCH = /<input type="checkbox" role="switch" class="st-switch" aria-label="Hunts may read all mail" (checked)? onchange="window\.SettingsPage\.saveGmailAllMail\(this\)" >/;
+const allMailRow = (html) => html.split('<div class="st-item">').find((r) => r.includes('Hunts may read all mail')) || '';
+
+test('the switch for all mail says what it opens, and what hunts read now', () => {
+  const { page } = open('https://autoar.example.com/settings');
+  const off = page.gmailCard(connected), on = page.gmailCard({ ...connected, all_mail: true });
+  assert.deepEqual([off, on].map((html) => html.match(SWITCH)[1]), [undefined, 'checked']);
+  assert.match(off, /read only the mails to those addresses\./);
+  assert.match(on, /may read all mail in them\./);
+  assert.match(words(allMailRow(off)), /^Hunts may read all mail Only mails to addresses AutoAR gave them\. Details/);
+  assert.match(words(allMailRow(on)), /^Hunts may read all mail Every mail, also login codes and password resets of other accounts\. Details/);
+  for (const html of [off, on]) {
+    const [, details] = html.split('<div class="st-edit" id="edit-all-mail" hidden>');
+    const said = words(details.split('</div>')[0]);
+    for (const what of [/^On: every hunt with Email inbox can read every mail in the connected mailboxes/, /login codes and password resets of other accounts/, /goes to the AI models and stays in the hunt\. Members can open hunts and tell them what to do, so they can read all this mail too\./,
+      /bounty platforms and from Google stay hidden/, /Off: a hunt reads only mails to addresses AutoAR gave it\.$/]) assert.match(said, what);
+  }
+  // Without an account there is nothing to open, but one that is on can be switched off.
+  assert.doesNotMatch(page.gmailCard(ready), SWITCH);
+  assert.match(page.gmailCard({ ...ready, all_mail: true }), SWITCH);
+});
+
+test('the switch for all mail saves at once, and goes back when that fails', async () => {
+  let answer;
+  const x = open('https://autoar.example.com/settings', { 'GET /api/settings/gmail': connected, 'POST /api/settings/gmail/all-mail': () => { if (answer instanceof Error) throw answer; return answer; } });
+  await x.page.loadGmail();
+  for (const on of [true, false]) {
+    answer = { ...connected, all_mail: on };
+    const box = { checked: on, disabled: false };
+    await x.page.saveGmailAllMail(box);
+    assert.deepEqual(x.seen.asked.at(-1), ['POST /api/settings/gmail/all-mail', { on }]);
+    assert.equal(x.card().match(SWITCH)[1], on ? 'checked' : undefined);
+    assert.equal(box.disabled, true, 'no second click while it is saved');
+    assert.deepEqual(x.seen.toasts.at(-1), ['success', 'Saved', on ? 'Hunts with Email inbox may read all mail.' : 'Hunts read only mails to addresses AutoAR gave them.']);
+  }
+  answer = new Error('admin role required');
+  const box = { checked: true, disabled: false };
+  await x.page.saveGmailAllMail(box);
+  assert.deepEqual([box, x.seen.toasts.at(-1)], [{ checked: false, disabled: false }, ['error', 'Not saved', 'admin role required']]);
+  assert.equal(x.card().match(SWITCH)[1], undefined);
 });
 
 test('an account that ended or will end says what to do, the others do not', () => {

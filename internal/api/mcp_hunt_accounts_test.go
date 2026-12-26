@@ -66,7 +66,7 @@ func TestMCPTestAccounts(t *testing.T) {
 		t.Errorf("reveal = %+v", full)
 	}
 
-	if text, isErr := mcpToolText(t, mcpCallTool("test_accounts", map[string]any{"action": "delete", "id": float64(2)})); isErr {
+	if text, isErr := mcpToolText(t, mcpCallTool("test_accounts", map[string]any{"action": "delete", "id": float64(2), "confirm": "2"})); isErr {
 		t.Errorf("delete: %s", text)
 	}
 	if _, err := db.GetTargetTestAccount(2); err != db.ErrTestAccountNotFound {

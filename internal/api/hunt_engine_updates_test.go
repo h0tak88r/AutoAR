@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,7 +10,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 func huntUpdates(t *testing.T) {
@@ -41,7 +39,6 @@ func huntCells(t *testing.T) map[string]*db.HuntCoverage {
 func TestHuntCoverageSync(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.pending = []map[string]any{}
 	huntTestAccount(t, "shop.example", "acme") // password "s3cret-pass"
 	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme", StartedBy: "me"}); err != nil {
 		t.Fatal(err)
@@ -105,7 +102,6 @@ func TestHuntCoverageSync(t *testing.T) {
 func TestHuntUpdatesHideThePasswordOfANewAccount(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.pending = nil
 	sent := huntCatchNotifications(t)
 	pass := "horse-battery-" + strings.Repeat("9", 2) // built at runtime: no real credential
 	e.accounts = []map[string]any{huntSavedRow(7, "app.acme.example", "victim@example.com", pass, "", time.Now())}
@@ -131,7 +127,6 @@ func huntSecret(task int, location, value string) map[string]any {
 func TestHuntLeakedSecretsReachFoundSecrets(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.pending = nil
 	sent := huntCatchNotifications(t)
 	t.Setenv("AUTOAR_PUBLIC_URL", "https://autoar.example")
 	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme", StartedBy: "me"}); err != nil {
@@ -188,7 +183,6 @@ func TestHuntLeakedSecretsReachFoundSecrets(t *testing.T) {
 func TestHuntLeakedSecretSurvivesADatabaseError(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.pending = nil
 	if _, _, err := db.ListFoundSecrets(db.FoundSecretFilter{Limit: 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +220,6 @@ func TestHuntWaitingIsAnnouncedWhenARowFails(t *testing.T) {
 		t.Run(table, func(t *testing.T) {
 			huntTestDB(t)
 			e := newFakeEngine(t)
-			e.pending = nil
 			fill(e)
 			e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "intent_id": 9, "question": "Enter the SMS code"}}
 			huntCells(t) // creates the tables
@@ -270,44 +263,6 @@ func TestHuntFindingFillsCoverage(t *testing.T) {
 	huntSync(t)
 	if c = find(); c.Result != db.CoverageClean {
 		t.Fatalf("still %s after the finding was dismissed", c.Result)
-	}
-}
-
-func TestHuntWaitingIsAnnouncedOnce(t *testing.T) {
-	huntTestDB(t)
-	e := newFakeEngine(t)
-	var sent []string
-	old := huntNotifyChannel
-	huntNotifyChannel = func(c utils.DiscordCard) { sent = append(sent, cardText(c)) }
-	t.Cleanup(func() { huntNotifyChannel = old })
-	e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "intent_id": 9, "question": "Enter the SMS code"}}
-	huntUpdates(t)
-	huntUpdates(t)
-	if len(sent) != 2 || !strings.Contains(sent[0], "Hunt Acme: Enter the SMS code") || !strings.Contains(sent[1], "2 new, 2 open") {
-		t.Fatalf("%q", sent)
-	}
-	list, _, err := db.ListNotifications(10)
-	if err != nil || len(list) != 2 {
-		t.Fatalf("%v %v", list, err)
-	}
-	for _, n := range list {
-		if !strings.HasPrefix(n.Link, "/hunts/") {
-			t.Errorf("link %s", n.Link)
-		}
-	}
-	if !slices.ContainsFunc(list, func(n db.Notification) bool {
-		return n.Link == "/hunts/function/tasks/detail/?id=7&tab=sessions&session=intent:9"
-	}) {
-		t.Errorf("no link to the session with the question: %+v", list)
-	}
-	e.questions = []map[string]any{{"id": "7-2", "task_id": 7, "task": "Hunt Acme", "question": "Solve the CAPTCHA"}}
-	huntUpdates(t)
-	if len(sent) != 3 || !strings.Contains(sent[2], "CAPTCHA") {
-		t.Fatalf("a new question is not announced: %q", sent)
-	}
-	// Without a worker it is the hunt that waits, and its planner reads the answer.
-	if list, _, _ = db.ListNotifications(1); len(list) != 1 || !strings.HasSuffix(list[0].Link, "?id=7&tab=sessions&session=main:0") {
-		t.Errorf("link of a hunt that waits: %+v", list)
 	}
 }
 
@@ -357,10 +312,9 @@ func TestHuntRejectedFindingLeavesTheOtherOnesCoverage(t *testing.T) {
 func TestHuntLeakedSecretIsToldWhenTheRoundFails(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.pending = nil
 	sent := huntCatchNotifications(t)
 	e.secrets = []map[string]any{huntSecret(7, "https://shop.example/app.js", "leaked-value-1234")}
-	e.fail["/api/intercept/pending"] = 500
+	e.brokenPage = 2
 	cl, err := huntengine.NewClient()
 	if err != nil {
 		t.Fatal(err)

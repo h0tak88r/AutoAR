@@ -87,7 +87,7 @@ func TestMCPReportTemplates(t *testing.T) {
 	if res := mcpCallTool("report_templates", map[string]any{"action": "delete", "name": "default"}); res["isError"] != true {
 		t.Errorf("deleting the default template should be refused")
 	}
-	if res := mcpCallTool("report_templates", map[string]any{"action": "delete", "name": "demo"}); res["isError"] == true {
+	if res := mcpCallTool("report_templates", map[string]any{"action": "delete", "name": "demo", "confirm": "demo"}); res["isError"] == true {
 		t.Errorf("delete demo errored: %v", res)
 	}
 }
@@ -121,13 +121,13 @@ func TestMCPAdminSafeActions(t *testing.T) {
 // token can reach the hunting umbrellas but NOT money, settings, backup(admin)
 // or any secret-revealing tool.
 func TestMCPMemberGating(t *testing.T) {
-	allowed := []string{"monitor_targets", "engagements", "tasks", "coverage", "corpus", "programs", "submissions", "cves", "security_lab"}
+	allowed := []string{"monitor_targets", "engagements", "tasks", "coverage", "corpus", "programs", "submissions", "cves", "security_lab", "report_templates"}
 	for _, name := range allowed {
 		if !mcpToolAllowed(mcpRoleMember, name) {
 			t.Errorf("member should be allowed to use %q", name)
 		}
 	}
-	denied := []string{"admin", "report_templates", "money", "settings", "credentials", "accounts", "found_secrets", "test_accounts"}
+	denied := []string{"admin", "money", "settings", "credentials", "accounts", "found_secrets", "test_accounts"}
 	for _, name := range denied {
 		if mcpToolAllowed(mcpRoleMember, name) {
 			t.Errorf("member must NOT be allowed to use %q", name)

@@ -471,21 +471,21 @@ func mustSetting(t *testing.T, key string) string {
 	return v
 }
 
-func TestPassEnabled(t *testing.T) {
+func TestSettingOn(t *testing.T) {
 	withTestDB(t)
 	const name = "ASSET_ADDRESSES"
-	if !passEnabled(name) {
+	if !settingOn(name) {
 		t.Error("off by itself")
 	}
 	t.Setenv(name, "OFF")
-	if passEnabled(name) {
+	if settingOn(name) {
 		t.Error("the environment does not switch it off")
 	}
 	t.Setenv(name, "")
 	if err := db.SetSetting(name, " off "); err != nil {
 		t.Fatal(err)
 	}
-	if passEnabled(name) {
+	if settingOn(name) {
 		t.Error("the setting does not switch it off")
 	}
 }

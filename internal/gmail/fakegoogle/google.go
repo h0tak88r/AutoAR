@@ -21,12 +21,14 @@ import (
 )
 
 // Mail is one in a pretend mailbox: that of the address Box, or every one when it is empty.
-// Payload replaces the parts made of Text and HTML.
+// Payload replaces the parts made of Text and HTML, Froms the one header From.
 type Mail struct {
 	Box                           string
 	To, From, Subject, Text, HTML string
 	At                            time.Time
 	Payload                       map[string]any
+	Froms                         []string
+	Labels                        []string // Gmail's own, such as SENT
 }
 
 // Google keeps what a test sets and asks for. Lock it to change a field while requests run.
@@ -232,10 +234,16 @@ func (m Mail) message() map[string]any {
 		}
 		payload = map[string]any{"mimeType": "multipart/alternative", "parts": parts}
 	}
-	headers := []map[string]string{{"name": "Delivered-To", "value": "elsewhere@example.com"}, {"name": "From", "value": m.From},
-		{"name": "To", "value": m.To}, {"name": "Subject", "value": m.Subject}}
+	headers := []map[string]string{{"name": "Delivered-To", "value": "elsewhere@example.com"}, {"name": "To", "value": m.To}, {"name": "Subject", "value": m.Subject}}
+	froms := m.Froms
+	if froms == nil {
+		froms = []string{m.From}
+	}
+	for _, from := range froms {
+		headers = append(headers, map[string]string{"name": "From", "value": from})
+	}
 	payload = map[string]any{"mimeType": payload["mimeType"], "body": payload["body"], "parts": payload["parts"], "headers": headers}
-	return map[string]any{"id": "m", "internalDate": strconv.FormatInt(m.At.UnixMilli(), 10), "snippet": "", "payload": payload}
+	return map[string]any{"id": "m", "labelIds": m.Labels, "internalDate": strconv.FormatInt(m.At.UnixMilli(), 10), "snippet": "", "payload": payload}
 }
 
 // Part is a text part of a message as Gmail gives it.

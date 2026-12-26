@@ -27,7 +27,7 @@ import (
 // EnumerateSubdomains enumerates subdomains for a given domain using subfinder and API sources
 // First checks the database for existing subdomains before enumerating
 func EnumerateSubdomains(domain string, threads int) ([]string, error) {
-	return enumerateSubdomains(domain, threads, true)
+	return enumerateSubdomains(domain, threads, true, subfinderSearch)
 }
 
 // EnumerateSubdomainsRefresh always enumerates from the sources, then saves the
@@ -35,10 +35,17 @@ func EnumerateSubdomains(domain string, threads int) ([]string, error) {
 // workflow use it: with the DB cache they never looked again once a root had
 // rows, so new subdomains were never found and the scan wrote no results.
 func EnumerateSubdomainsRefresh(domain string, threads int) ([]string, error) {
-	return enumerateSubdomains(domain, threads, false)
+	return enumerateSubdomains(domain, threads, false, subfinderSearch)
 }
 
-func enumerateSubdomains(domain string, threads int, useCache bool) ([]string, error) {
+// EnumerateSubdomainsPassive is EnumerateSubdomainsRefresh that sends nothing to the domain:
+// Subfinder resolves each name, which asks the domain's own name servers. So names that no
+// longer exist are among the results.
+func EnumerateSubdomainsPassive(domain string) ([]string, error) {
+	return enumerateSubdomains(domain, 0, false, passiveSearch)
+}
+
+func enumerateSubdomains(domain string, threads int, useCache bool, search func(domain string, threads int) ([]string, error)) ([]string, error) {
 	if threads <= 0 {
 		threads = 50
 	}
@@ -88,7 +95,7 @@ func enumerateSubdomains(domain string, threads int, useCache bool) ([]string, e
 
 	// 3. Get subdomains from subfinder library
 	logger.GetLogger().Infof("[INFO] Collecting subdomains using subfinder library for %s", domain)
-	subfinderResults, err := subfinderSearch(domain, threads)
+	subfinderResults, err := search(domain, threads)
 	if err != nil {
 		utils.RecordScanWarning(utils.GetCurrentScanID(), "subfinder enumeration failed for %s: %v (passive API results kept)", domain, err)
 	} else {
@@ -423,8 +430,11 @@ func getSubdomainsFromAPIs(domain string) []string {
 	return results
 }
 
-// subfinderSearch is swapped by tests.
-var subfinderSearch = Subfinder
+// Tests swap them.
+var (
+	subfinderSearch = Subfinder
+	passiveSearch   = subfinderNames
+)
 
 // scanSources are the sources a scan asks: subfinder's default ones, and every other one
 // with a key. subfinder leaves GitHub, ThreatBook and ZoomEye out by itself, key or not.
@@ -492,15 +502,9 @@ func Subfinder(domain string, threads int) ([]string, error) {
 	agent := newSubfinder()
 	go func() {
 		defer close(pool.Tasks)
-		seen := map[string]bool{}
-		for r := range agent.EnumerateSubdomains(domain, "", 0, 30, 10*time.Minute) {
-			host := hostCleaner.Replace(strings.TrimSuffix(strings.ToLower(r.Value), "."))
-			if r.Type != subscraping.Subdomain || seen[host] || !strings.HasSuffix(host, "."+domain) {
-				continue
-			}
-			seen[host] = true
-			pool.Tasks <- resolve.HostEntry{Domain: domain, Host: host, Source: r.Source}
-		}
+		sourceNames(agent, domain, func(host, source string) {
+			pool.Tasks <- resolve.HostEntry{Domain: domain, Host: host, Source: source}
+		})
 	}()
 	var results []string
 	for r := range pool.Results {
@@ -508,6 +512,32 @@ func Subfinder(domain string, threads int) ([]string, error) {
 			results = append(results, r.Host)
 		}
 	}
+	recordSourceStats(domain, agent.GetStatistics())
+	return results, nil
+}
+
+// sourceNames asks the sources and gives found each name below domain once.
+func sourceNames(agent *passive.Agent, domain string, found func(host, source string)) {
+	seen := map[string]bool{}
+	for r := range agent.EnumerateSubdomains(domain, "", 0, 30, 10*time.Minute) {
+		host := hostCleaner.Replace(strings.TrimSuffix(strings.ToLower(r.Value), "."))
+		if r.Type != subscraping.Subdomain || seen[host] || !strings.HasSuffix(host, "."+domain) {
+			continue
+		}
+		seen[host] = true
+		found(host, r.Source)
+	}
+}
+
+// subfinderNames is Subfinder without looking a name up.
+func subfinderNames(domain string, _ int) (results []string, err error) {
+	(&runner.Options{Silent: true, NoColor: true}).ConfigureOutput()
+	agent := newSubfinder()
+	sourceNames(agent, domain, func(host, _ string) {
+		if !strings.Contains(host, "*") {
+			results = append(results, host)
+		}
+	})
 	recordSourceStats(domain, agent.GetStatistics())
 	return results, nil
 }

@@ -947,8 +947,15 @@ export default function SkillsPage() {
                       ) : (
                         <FolderIcon className="size-3.5 shrink-0 text-blue-500" />
                       )}
-                      <span className="min-w-0 flex-1 truncate font-semibold" title={s.name}>
-                        {s.name}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate font-semibold" title={s.name}>
+                          {s.name}
+                        </span>
+                        {s.not_offered && (
+                          <span className="block text-[11px] text-muted-foreground leading-tight">
+                            {t("Not offered: {reason}", { reason: t(s.not_offered) })}
+                          </span>
+                        )}
                       </span>
                       {s.calls > 0 && (
                         <span

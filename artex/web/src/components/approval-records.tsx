@@ -551,7 +551,8 @@ export function ApprovalDetail({
   if (row.status === "pending") execution = t("Not started");
   if (audit && audit.correlation !== "exact" && audit.effective_action === "allow")
     execution = t("No linked execution result");
-  const command = typeof row.tool_input?.command === "string" ? row.tool_input.command : undefined;
+  const commandInput = row.tool_name === "py_exec" ? row.tool_input?.code : row.tool_input?.command;
+  const command = typeof commandInput === "string" ? commandInput : undefined;
   let initialLabel = source(row) === "model" ? t("Model initial decision") : t("Rule initial decision");
   if (audit?.model_fallback) initialLabel = t("Model error fallback");
 

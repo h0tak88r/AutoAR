@@ -46,7 +46,8 @@ const probeBogusKey = "autoar-invalid-key-check:0000000000000000"
 
 // KeyCheck is the verdict for one credential of one source.
 type KeyCheck struct {
-	Key     string `json:"key"` // masked: last four characters
+	Key     string `json:"key"`         // masked: last four characters
+	N       int    `json:"n,omitempty"` // which of the saved keys it is, from 1; set by Of
 	Status  string `json:"status"`
 	Detail  string `json:"detail"`
 	Results int    `json:"results"`
@@ -66,11 +67,14 @@ type SourceCheck struct {
 // Of returns the check with the verdicts of these keys only. The others were replaced or
 // removed since.
 func (c SourceCheck) Of(keys []string) SourceCheck {
-	masks := map[string]bool{}
-	for _, k := range keys {
-		masks[maskKey(k)] = true
+	places := map[string]int{}
+	for i, k := range keys {
+		places[maskKey(k)] = i + 1
 	}
-	c.Keys = slices.DeleteFunc(slices.Clone(c.Keys), func(k KeyCheck) bool { return !masks[k.Key] })
+	c.Keys = slices.DeleteFunc(slices.Clone(c.Keys), func(k KeyCheck) bool { return places[k.Key] == 0 })
+	for i := range c.Keys {
+		c.Keys[i].N = places[c.Keys[i].Key]
+	}
 	return c
 }
 

@@ -142,8 +142,9 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 }
 
 // toolAuditCommand is the shell-command surface for the audit log: Bash,
-// shell_open and Monitor's command, shell_send's text, hex and paste, one per
-// line in the order they are typed. Other tools record an empty command.
+// shell_open and Monitor's command, py_exec's code, shell_send's text, hex and
+// paste, one per line in the order they are typed. Other tools record an empty
+// command.
 func toolAuditCommand(ev hook.Event) string {
 	switch ev.ToolName {
 	case "Bash", "shell_open", "Monitor":
@@ -152,6 +153,12 @@ func toolAuditCommand(ev hook.Event) string {
 		}
 		_ = json.Unmarshal(ev.Input, &in)
 		return in.Command
+	case "py_exec":
+		var in struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(ev.Input, &in)
+		return in.Code
 	case "shell_send":
 		var in struct {
 			Text  string   `json:"text"`
@@ -269,16 +276,22 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		d.consider(dec, ev.ToolName, ev.Input, ok)
 	}
 	if rules {
-		if dec, ok := g.interceptor.Match(ev.ToolName, ev.Input); ok {
-			d.consider(dec, ev.ToolName, ev.Input, true)
-		} else if !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
-			// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
-			// or unwired, keep current behavior and allow. Tools that own their
-			// permission review (path_access) skip this generic judge: their
-			// implementation decides after validating the request.
-			dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
-			d.consider(dec, ev.ToolName, ev.Input, true)
-		}
+		dec, ok := g.interceptor.Match(ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, ok)
+	}
+	judged := rules
+	if innerRules && intercept.DeferrableBuiltin(innerTool) {
+		// A built-in tool is judged when the operator put it under the rules, no
+		// matter whether its schema is deferred.
+		judged = g.interceptor.IsToolEnabled(innerTool)
+	}
+	if judged && !d.ok && !intercept.ToolOwnsFallbackJudge(ev.ToolName) {
+		// No rule matched. Ask the LLM fallback judge (if enabled); when it is off
+		// or unwired, keep current behavior and allow. Tools that own their
+		// permission review (path_access) skip this generic judge: their
+		// implementation decides after validating the request.
+		dec, _ := g.interceptor.Judge(ctx, ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, true)
 	}
 	dec := d.dec
 	if dec.Action == "deny" {
@@ -483,7 +496,7 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if !ev.IsError {
 		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
 	}
-	if ev.ToolName != "Bash" {
+	if ev.ToolName != "Bash" && ev.ToolName != "py_exec" {
 		return hook.Result{}
 	}
 	class := "ok"

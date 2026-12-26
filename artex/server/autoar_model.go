@@ -270,13 +270,14 @@ func newTextMasker(forms []string, typed *keyMask) *textMasker {
 }
 
 // secretForms returns password as it appears in commands, requests and records:
-// as is, URL-encoded, in Basic authorization, and inside a JSON string or a JSON
-// string within one.
+// as is, URL-encoded, in Basic authorization, in base64 as some sign-in pages send
+// it, and inside a JSON string or a JSON string within one.
 func secretForms(username, password string) []string {
 	query := url.QueryEscape(password)
 	component := strings.ReplaceAll(query, "+", "%20")
 	browser := strings.NewReplacer("%21", "!", "%27", "'", "%28", "(", "%29", ")", "%2A", "*").Replace(component) // encodeURIComponent
-	out := append(inJSON(password), base64.StdEncoding.EncodeToString([]byte(username+":"+password)), base64.StdEncoding.EncodeToString([]byte(password+":")))
+	out := append(inJSON(password), base64.StdEncoding.EncodeToString([]byte(username+":"+password)), base64.StdEncoding.EncodeToString([]byte(password+":")),
+		base64.RawStdEncoding.EncodeToString([]byte(password)))
 	for _, f := range []string{query, component, browser, strings.ReplaceAll(query, "%2A", "*"), url.PathEscape(password)} {
 		out = append(out, f, percentEscape.ReplaceAllStringFunc(f, strings.ToLower))
 	}
@@ -376,19 +377,6 @@ func (m *textMasker) encoded(x map[string]any) {
 	}
 }
 
-// maskBody returns a stored body with the secrets masked, and its new length.
-func maskBody(m *textMasker, f io.ReadSeeker, size int64) (io.ReadSeeker, int64, error) {
-	if m == nil {
-		return f, size, nil
-	}
-	raw, err := io.ReadAll(f)
-	if err != nil {
-		return nil, 0, err
-	}
-	masked := m.Replace(string(raw))
-	return strings.NewReader(masked), int64(len(masked)), nil
-}
-
 // writeMasked is writeJSON for data that can hold a test account's password.
 func (s *Server) writeMasked(w http.ResponseWriter, r *http.Request, taskID string, v any) {
 	m := s.secretMasker(r, taskID)
@@ -449,6 +437,10 @@ func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		default:
+			if err = m.gzipped(body, heldMax); err != nil {
+				refuse(422, "the passwords and keys in this file cannot be hidden, ask an admin for it: "+err.Error())
+				return
+			}
 			body = []byte(m.Replace(string(body)))
 		}
 		w.Header().Del("Content-Length")

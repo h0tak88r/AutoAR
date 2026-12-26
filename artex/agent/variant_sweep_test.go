@@ -220,6 +220,7 @@ func TestVariantSweepIsDispatchedOnce(t *testing.T) {
 // One lead per class and host, the newest finding first, and only in the room the
 // chains leave. The endpoints are read once, and only for a lead.
 func TestVariantSweepWindow(t *testing.T) {
+	withoutSources(t)
 	at := func(id int64, class, host string) *db.Node {
 		return makeTestNode(t, id, db.KindFinding, "confirmed", map[string]any{"vulnclass": class, "name": class, "summary": class + " on https://" + host + "/x"})
 	}

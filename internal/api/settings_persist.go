@@ -7,83 +7,36 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/envloader"
-	"github.com/h0tak88r/AutoAR/internal/huntllm"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // persistedEnvKeys are the env-backed settings that must outlive a container
-// restart. Dokploy (and Docker generally) recreates the container filesystem on
-// every redeploy, so anything written only to .env / os.Setenv is lost. These
-// keys are mirrored into the settings DB table on save and re-hydrated into the
-// process env on boot (see HydrateEnvFromDB), which is why UI-entered API keys
-// now survive redeployments the same way the scan-phase timeouts already do.
+// restart: of the list of settings (known_settings.go) those that are saved, or
+// saved over the server's own. Dokploy (and Docker generally) recreates the
+// container filesystem on every redeploy, so anything written only to .env /
+// os.Setenv is lost. These keys are mirrored into the settings DB table on save
+// and re-hydrated into the process env on boot (see HydrateEnvFromDB), which is
+// why UI-entered API keys now survive redeployments the same way the scan-phase
+// timeouts already do.
 //
 // Scan-phase timeouts are intentionally NOT here: they use "timeout_*" DB keys
 // and are resolved directly from the DB via utils.GetTimeout.
-var persistedEnvKeys = append([]string{
-	"OPENROUTER_API_KEY", "OPENCODE_API_KEY", "GEMINI_API_KEY",
-	"OPENROUTER_MODEL", "OPENCODE_MODEL",
-	// AI provider selection + the official DeepSeek default (Settings ▸ AI
-	// Providers). ZHIPU_API_KEY powers the Z.ai option.
-	"AI_PROVIDER", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL",
-	"ZHIPU_API_KEY", "ZAI_MODEL", "GEMINI_MODEL",
-	// OpenCode Go and Command Code (free models), and the opt-in fallback
-	// order tried when the active provider fails.
-	"OPENCODE_GO_API_KEY", "OPENCODE_GO_MODEL", "COMMANDCODE_API_KEY", "COMMANDCODE_MODEL",
-	"AI_FALLBACK",
-	"AI_FREE_TRAINING",
-	// Claude Code on the admin's own plan (token from `claude setup-token`):
-	// serves only AI calls an admin starts — see brain.WithAdmin.
-	"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_MODEL",
-	// Models the hunt engine's agents run on (internal/huntllm).
-	huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv, huntllm.CommandCodeEnv,
-	"BB_HUNTER_ID",
-	"H1_USERNAME", "H1_TOKEN",
-	"BUGCROWD_TOKEN", "INTIGRITI_TOKEN", "YWH_TOKEN",
-	"HACKADVISOR_TOKEN", "HACKADVISOR_INCLUDE_NATIVE",
-	// bugbounty.sa. The platform publishes no
-	// API, so its programs are read from the operator's Notion database:
-	// NOTION_TOKEN is the integration token, BBSA_NOTION_DATABASE_ID the
-	// database holding the programs.
-	"NOTION_TOKEN", "BBSA_NOTION_DATABASE_ID",
-	// Binance read-only API keys (Settings ▸ Keys). Used by the /api/money/sync-binance endpoint to pull
-	// wallet balances.
-	"BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_API_BASE",
-	"BYBIT_API_KEY", "BYBIT_API_SECRET",
-	"CHAOS_API_KEY",
-	"SHODAN_API_KEY", "SHODAN_API_KEYS",
-	// Docker Hub account for the docker exposure scan (Settings ▸
-	// Keys). A read-only personal access token raises the registry pull limit
-	// from the anonymous per-IP one to the account's.
-	"DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN",
-	// ProjectDiscovery Cloud key — powers the nuclei template watch (falls back
-	// to CHAOS_API_KEY when unset).
-	"PDCP_API_KEY",
-	// Nuclei template blocklist (comma-separated IDs) for templates with
-	// known-broken matchers — see nucleiTemplateBlocked.
-	"NUCLEI_TEMPLATE_IGNORE",
-	// Cloudflare R2, for the database backups. R2_BUCKET_NAME is the bucket that
-	// held the result files up to 7.3: they are read from it once
-	// (scan_files_store.go), and no backup may go there.
-	"USE_R2_STORAGE", "R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_KEY",
-	"R2_BUCKET_NAME",
-	// Database backups (internal/dbbackup). R2_BACKUP_BUCKET_NAME must be a
-	// PRIVATE bucket distinct from R2_BUCKET_NAME — backups hold every secret.
-	"R2_BACKUP_BUCKET_NAME", "AUTOAR_BACKUP_ENABLED", "AUTOAR_BACKUP_INTERVAL_HOURS",
-	"AUTOAR_BACKUP_KEEP", "AUTOAR_AUTO_RESTORE",
-	// Global wall-clock scan ceilings (Go duration strings, e.g. "72h").
-	// Managed from Settings ▸ Timeouts; 0 in the UI resets to the 24h default.
-	"AUTOAR_SCAN_TIMEOUT", "AUTOAR_PIPELINE_TIMEOUT",
-	// How many scans run at once — Settings ▸ Timeouts ▸ Parallel scans. A save
-	// resizes the running slot pool at once (applyScanSlotSetting).
-	"AUTOAR_MAX_CONCURRENT_SCANS",
-}, utils.DiscordEnvKeys()...) // Settings ▸ Notifications
+var persistedEnvKeys = func() []string {
+	var keys []string
+	for _, s := range knownSettings {
+		if s.kind == settingSaved || s.kind == settingOver {
+			keys = append(keys, s.name)
+		}
+	}
+	return keys
+}()
 
 // subfinderProviderKeys are the subfinder passive-source API keys manageable from
-// Settings. They are appended to persistedEnvKeys so a UI-entered value is saved
+// Settings. They are in the list of settings, so a UI-entered value is saved
 // to the DB and re-hydrated into the process env on boot (DB wins over container
 // env — see HydrateEnvFromDB). The subfinder config generator already reads these
 // via os.Getenv, so "subfinder reads the DB value, falling back to the container
@@ -137,15 +90,6 @@ var subfinderProviderKeySet = func() map[string]bool {
 	return m
 }()
 
-func init() {
-	// Fold the subfinder keys into the persisted allowlist so saveEnvSetting mirrors
-	// them to the DB and HydrateEnvFromDB restores them after a redeploy.
-	persistedEnvKeys = append(persistedEnvKeys, subfinderProviderKeys...)
-	for _, k := range subfinderProviderKeys {
-		persistedEnvSet[k] = true
-	}
-}
-
 var persistedEnvSet = func() map[string]bool {
 	m := make(map[string]bool, len(persistedEnvKeys))
 	for _, k := range persistedEnvKeys {
@@ -157,14 +101,26 @@ var persistedEnvSet = func() map[string]bool {
 // saveEnvSetting persists an env-backed setting to BOTH the live process
 // (.env file + os.Setenv, via envloader) for immediate effect AND the settings
 // DB table for durability across redeployments. Use this in place of a bare
-// envloader.UpdateEnv for any value that must survive a container restart.
-func saveEnvSetting(key, value string) {
+// envloader.UpdateEnv for any value that must survive a container restart. The
+// error says why the value will not be there after one.
+func saveEnvSetting(key, value string) error {
 	// Values are written to .env as KEY="value" lines; a CR/LF/NUL would let a
 	// settings field smuggle extra lines (e.g. AUTOAR_API_AUTH_DISABLED=true)
 	// into .env that take effect on the next restart. No setting is multi-line.
 	if strings.ContainsAny(value, "\r\n\x00") {
 		log.Printf("[settings] rejected %s: value contains a line break or NUL", key)
-		return
+		return fmt.Errorf("%s: a value has one line", key)
+	}
+	if strings.ContainsAny(key, "=\r\n\x00") {
+		log.Printf("[settings] rejected %q: it is no name of a setting", key)
+		return fmt.Errorf("%q is no name of a setting", key)
+	}
+	if s, ok := settingNamed(key); ok && s.kind == settingOver {
+		if err := db.SetSetting(key, value); err != nil {
+			return fmt.Errorf("%s is not saved: %w", key, err)
+		}
+		putOverServer(key, value)
+		return nil
 	}
 	_ = envloader.UpdateEnv(key, value) // immediate: .env + os.Setenv
 	if key == maxConcurrentScansEnv {
@@ -173,8 +129,33 @@ func saveEnvSetting(key, value string) {
 	if persistedEnvSet[key] {
 		if err := db.SetSetting(key, value); err != nil {
 			log.Printf("[settings] failed to persist %s to DB: %v", key, err)
+			return fmt.Errorf("%s holds until AutoAR restarts, but is not saved: %w", key, err)
 		}
 	}
+	return nil
+}
+
+// serverEnv keeps what the server's file says for each setting that a saved value stands
+// over (settingOver). It goes neither into the DB nor into .env: the server's value counts
+// again once the saved one is cleared.
+var serverEnv = struct {
+	sync.Mutex
+	was map[string]string
+}{was: map[string]string{}}
+
+// putOverServer has the process go by value, or by the server's own when it is empty.
+func putOverServer(key, value string) {
+	serverEnv.Lock()
+	defer serverEnv.Unlock()
+	was, known := serverEnv.was[key]
+	if !known {
+		was = os.Getenv(key)
+		serverEnv.was[key] = was
+	}
+	if value == "" {
+		value = was
+	}
+	_ = os.Setenv(key, value)
 }
 
 // SeedDBFromEnv makes the container env vars optional. For each persisted setting
@@ -185,6 +166,8 @@ func saveEnvSetting(key, value string) {
 // redeploy — the same "env is only a seed" model the accounts manager already
 // uses. This is what lets MONITOR_WEBHOOK_URL and the provider keys move out of
 // the required-env set.
+//
+// A setting that is saved over the server's own (settingOver) is not copied.
 //
 // Idempotent and non-destructive: a key already in the DB — INCLUDING one
 // deliberately cleared to empty in the UI — is never overwritten from the env, so
@@ -197,7 +180,11 @@ func SeedDBFromEnv() {
 		return
 	}
 	n := 0
-	for _, k := range persistedEnvKeys {
+	for _, s := range knownSettings {
+		if s.kind != settingSaved {
+			continue
+		}
+		k := s.name
 		if _, ok := all[k]; ok {
 			continue // DB is already authoritative for this key (empty counts)
 		}
@@ -218,16 +205,29 @@ func SeedDBFromEnv() {
 // boot so UI-saved API keys / webhooks survive a redeploy. A key present in the
 // DB (even with an empty value, e.g. a cleared model override) wins over the
 // container env; keys absent from the DB keep whatever the container env set.
+// Of the settings that stand over the server's own one that is empty, or that nobody
+// could have saved, does not count.
 func HydrateEnvFromDB() {
 	all, err := db.GetAllSettings()
 	if err != nil {
 		log.Printf("[settings] hydrate from DB failed: %v", err)
 		return
 	}
+	serverEnv.Lock()
+	clear(serverEnv.was) // the environment is the server's own again
+	serverEnv.Unlock()
 	n := 0
 	var overridden []string
-	for _, k := range persistedEnvKeys {
-		if v, ok := all[k]; ok {
+	for _, s := range knownSettings {
+		k := s.name
+		switch v, ok := all[k]; {
+		case !ok || s.kind == settingServer || s.kind == settingTable:
+		case s.kind == settingOver:
+			if v, err := s.clean(v); err == nil && v != "" {
+				putOverServer(k, v)
+				n++
+			}
+		default:
 			// A different, non-empty container value is silently shadowed by
 			// the DB — warn by KEY name only (never values).
 			if ev := strings.TrimSpace(os.Getenv(k)); ev != "" && ev != strings.TrimSpace(v) {

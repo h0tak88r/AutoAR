@@ -289,7 +289,7 @@ func TestMCPFoundSecrets(t *testing.T) {
 	}
 
 	// delete removes exactly one row.
-	if text, isErr := mcpToolText(t, mcpCallTool("found_secrets", map[string]any{"action": "delete", "id": float64(2)})); isErr {
+	if text, isErr := mcpToolText(t, mcpCallTool("found_secrets", map[string]any{"action": "delete", "id": float64(2), "confirm": "2"})); isErr {
 		t.Fatalf("delete: %s", text)
 	}
 	if _, total, _ := db.ListFoundSecrets(db.FoundSecretFilter{}); total != 1 {
@@ -349,7 +349,7 @@ func TestMCPFoundSecretHiddenInEveryField(t *testing.T) {
 	if full.Secret != key || !strings.Contains(full.Location, url.QueryEscape(key)) {
 		t.Errorf("reveal = %+v", full)
 	}
-	mcpCallTool("found_secrets", map[string]any{"action": "delete", "id": float64(1)})
+	mcpCallTool("found_secrets", map[string]any{"action": "delete", "id": float64(1), "confirm": "1"})
 	events, err := db.ListAuditEvents(50, "", "")
 	if err != nil || len(events) != 4 {
 		t.Fatalf("%d audit events, %v", len(events), err)

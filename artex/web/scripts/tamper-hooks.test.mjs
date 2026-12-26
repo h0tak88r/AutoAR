@@ -112,3 +112,9 @@ test("parseRawResponse reads the status of a recorded head without an HTTP versi
   assert.deepEqual(plain(r.headers), { "Content-Type": ["text/plain"] });
   assert.equal(r.body, "not found");
 });
+
+test("a decoded response body that was cut is reported as a preview", () => {
+  const parsed = hooks.parseRawResponse("HTTP/1.1 200\nContent-Type: text/html\n\n<h1>hi\n…[truncated]");
+  assert.equal(parsed.body, "<h1>hi");
+  assert.equal(parsed.bodyPreviewOnly, true);
+});

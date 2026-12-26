@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -64,9 +63,13 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// the Skill meta-tool or MCP execution tools (it dispatches via spawn_task
 		// and manages skills/MCP through platform tools instead). ---
 		var reg *skill.Registry
-		var closers []io.Closer
 		var about []*db.MCPServer
+		clients := &mcpClients{}
+		// Connections that are made on demand end with the run.
+		runCtx, endRun := context.WithCancel(ctx)
 		serverTools := map[string][]string{} // server name → its tool names
+		// The same for the servers that wait for their skill.
+		lazyServers := map[string][]*lazyMCP{}
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
 		if agentKey != "auto" {
@@ -104,7 +107,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			// --- mcp: connect enabled servers that are directly visible to this agent
 			// OR skill-gated (named in a visible skill's mcps field). Directly-visible
 			// and NOT gated → global (unlocked from session start). Skill-gated →
-			// deferred until that skill is invoked (regardless of direct visibility).
+			// deferred until that skill is invoked (regardless of direct visibility),
+			// and connected only then if the cache knows its tools.
 			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
 			want := idSet(mcpIDs)
 			all, _ := pg.ListMCP()
@@ -116,6 +120,19 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				skillGated := gated[mcpGateKey(m.Name)]
 				if !directVisible && !skillGated {
 					continue // neither directly visible nor referenced by a visible skill
+				}
+				// The browser stays out: it is prepared per run below, and a clean room
+				// reads the presence of its tools as a working browser.
+				if skillGated && m.Name != browserMCPName {
+					if l := newLazyMCP(runCtx, pg, m, priv, clients); l != nil {
+						for _, t := range l.tools {
+							extra = append(extra, t)
+							allNames = append(allNames, t.Name())
+						}
+						k := mcpGateKey(m.Name)
+						lazyServers[k] = append(lazyServers[k], l)
+						continue
+					}
 				}
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go). A
@@ -181,7 +198,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					_ = pg.UpdateMCPHealth(m.ID, false, "connect: "+err.Error())
 					continue
 				}
-				closers = append(closers, cl)
+				clients.add(cl)
 				ts, err := cl.Tools(ctx)
 				if err != nil {
 					handleMCPToolsListError(m, err, pg.UpdateMCPHealth, logMCPFailure, log.Printf)
@@ -222,20 +239,41 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				}
 			}
 		}
+		reg, needs := offerSkills(ctx, reg, func(server string) bool { // AutoAR: without those that cannot work here
+			k := mcpGateKey(server)
+			return len(serverTools[k]) > 0 || len(lazyServers[k]) > 0
+		})
 
 		// Shared call-gate: global MCP tools are unlocked from the start; skill-gated
 		// ones are unlocked when their skill loads (or replayed from history — C2).
 		unlock := actool.NewUnlockSet(globalNames...)
+		unlockMCPs := func(s skill.Skill, retry bool) (names, down []string) {
+			seen := map[string]bool{}
+			for _, srv := range s.MCPs {
+				k := mcpGateKey(srv)
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				names = append(names, serverTools[k]...)
+				for _, l := range lazyServers[k] {
+					live, ok := l.open(retry)
+					if !ok {
+						down = append(down, l.row.Name)
+					}
+					names = append(names, live...)
+				}
+			}
+			unlock.Add(names...)
+			return names, down
+		}
+		// History replay: a server that is down costs one attempt, not one per call.
 		unlockSkill := func(skillName string) {
 			if reg == nil {
 				return
 			}
 			if s, ok := reg.Get(skillName); ok {
-				for _, srv := range s.MCPs {
-					if k := mcpGateKey(srv); k != "" {
-						unlock.Add(serverTools[k]...)
-					}
-				}
+				unlockMCPs(s, false)
 			}
 		}
 
@@ -243,28 +281,29 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		// (the ones not already in the global block).
 		if reg != nil {
 			reg.OnInvoke = func(s skill.Skill) string {
-				unlockSkill(s.Name)
+				names, down := unlockMCPs(s, true)
 				var reveal []string
-				for _, srv := range s.MCPs {
-					k := mcpGateKey(srv)
-					if k == "" {
-						continue
-					}
-					for _, n := range serverTools[k] {
-						if !globalSet[n] {
-							reveal = append(reveal, n)
-						}
+				for _, n := range names {
+					if !globalSet[n] {
+						reveal = append(reveal, n)
 					}
 				}
 				slices.Sort(reveal)
 				reveal = slices.Compact(reveal)
-				return actool.RenderDeferredToolsBlock(reveal)
+				var notes []string
+				if block := actool.RenderDeferredToolsBlock(reveal); block != "" {
+					notes = append(notes, block)
+				}
+				for _, server := range down {
+					notes = append(notes, mcpDownNote(server))
+				}
+				return strings.Join(notes, "\n\n")
 			}
 			// Attribution for the usage ledger: ToolAugment only gets (ctx, agentKey),
 			// so the run's task/session ids ride in on the ctx (agent.RunInfo). Read it
 			// once here — this closure is rebuilt per run, so the captured value always
 			// belongs to this run.
-			extra = append(extra, meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)))
+			extra = append(extra, offeredSkills{meterSkillTool(reg.Tool(), pg, reg, a.Key, agent.RunInfoFrom(ctx)), needs})
 		}
 
 		// host tools (traffic / orchestration / custom) — added to every agent's base;
@@ -292,9 +331,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		}
 
 		cleanup := func() {
-			for _, c := range closers {
-				_ = c.Close()
-			}
+			endRun()
+			clients.closeAll()
 			for _, rev := range browserRevokes {
 				rev()
 			}
@@ -399,27 +437,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		rows, err := pg.ListTools()
 		if err != nil {
 			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
-			// Auto's base list is nil, and Norma reads nil as "use its own
-			// unconfined default tools". Keep it an empty list.
-			if tools == nil {
-				return []actool.CoreTool{}
-			}
-			// Keep worker Grep unavailable until its catalog binding can be verified.
-			if agentKey == "worker" {
-				tools = slices.DeleteFunc(slices.Clone(tools), func(t actool.CoreTool) bool { return t.Name() == "Grep" })
-			}
-			if !agent.SandboxContextMissing(ctx) {
-				return withoutCatalogControlledExternalTools(tools)
-			}
-			out := make([]actool.CoreTool, 0, len(tools))
-			for _, t := range tools {
-				switch t.Name() {
-				case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close", "cve_lookup":
-					continue
-				}
-				out = append(out, t)
-			}
-			return out
+			return resolveCatalogFallback(ctx, agentKey, tools)
 		}
 		byKey := make(map[string]*db.Tool, len(rows))
 		for _, t := range rows {
@@ -433,7 +451,11 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 			if len(row.Schema) > 0 {
 				_ = json.Unmarshal(row.Schema, &schema)
 			}
-			return meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			t = meterTool(agent.DecorateTool(t, row.Description, schema), pg, row.Key, agentKey, runInfo)
+			if !row.System {
+				t = agent.OperatorTool(t) // outermost, so that tool RAG sees it
+			}
+			return t
 		}
 		out := tools[:0:0]
 		for _, t := range tools {
@@ -446,8 +468,8 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 				out = append(out, t)
 				continue
 			}
-			if !row.Enabled || !contains(row.Agents, agentKey) {
-				continue // disabled globally or not bound to this agent → drop
+			if !row.Enabled || !contains(row.Agents, agentKey) || deadTool(row) {
+				continue // disabled globally, not bound to this agent, or (AutoAR) always an error here → drop
 			}
 			if noSandbox && (row.Kind == "command" || row.Kind == "script" || row.Kind == "http") {
 				continue // custom tools run in, or under the egress policy of, a task sandbox
@@ -465,7 +487,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 				inList[t.Name()] = true
 			}
 			for _, row := range rows {
-				if row.Kind == "shell" || !row.Enabled || !contains(row.Agents, agentKey) || inList[row.Key] {
+				if row.Kind == "shell" || !row.Enabled || !contains(row.Agents, agentKey) || inList[row.Key] || deadTool(row) {
 					continue
 				}
 				inst, ok := domainReg[row.Key]
@@ -524,7 +546,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 				}
 			}
 		}
-		return out
+		return withPersonNote(pg, runInfo, out) // AutoAR
 	})
 }
 
@@ -532,17 +554,40 @@ func contains(ss []string, v string) bool {
 	return slices.Contains(ss, v)
 }
 
-// withoutCatalogControlledExternalTools fails closed for built-ins that cause
-// an outbound request when the tool catalog cannot be read. Most code defaults
-// remain available during a catalog outage; an unverified cve_lookup binding
-// must not make the selected identifier leave ARTEX.
-func withoutCatalogControlledExternalTools(tools []actool.CoreTool) []actool.CoreTool {
+// resolveCatalogFallback runs when the tools table cannot be read. Most code
+// defaults remain available during a catalog outage, while tools whose binding
+// or sandbox context cannot be verified fail closed: Auto's nil base list stays
+// empty (Norma treats nil as unconfined default tools), worker Grep and
+// cve_lookup stay unavailable, sandbox-gated tools are withheld without a task
+// sandbox, and custom tools carry their loaded DB eligibility so disabled or
+// unbound rows are excluded while eligible ones receive the OperatorTool
+// retention marker for Tool RAG.
+func resolveCatalogFallback(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+	if tools == nil {
+		return []actool.CoreTool{}
+	}
+	noSandbox := agent.SandboxContextMissing(ctx)
 	out := make([]actool.CoreTool, 0, len(tools))
-	for _, tool := range tools {
-		if tool.Name() == "cve_lookup" {
+	for _, t := range tools {
+		if agentKey == "worker" && t.Name() == "Grep" {
 			continue
 		}
-		out = append(out, tool)
+		if t.Name() == "cve_lookup" {
+			continue
+		}
+		if noSandbox {
+			switch t.Name() {
+			case "Bash", "WebFetch", "shell_open", "shell_write", "shell_close", "py_exec":
+				continue
+			}
+		}
+		if ct, ok := t.(*customTool); ok {
+			if !ct.eligible(agentKey, noSandbox) {
+				continue
+			}
+			t = agent.OperatorTool(t)
+		}
+		out = append(out, t)
 	}
 	return out
 }
@@ -572,7 +617,9 @@ func domainRegistryFromTools(tools []actool.CoreTool) map[string]actool.CoreTool
 		// cve_lookup requires the per-run task proxy and egress policy wired by
 		// Planner and Worker. A task-less server registry cannot safely provide
 		// those settings to custom agents, so keep it out of this injection path.
-		if t.Name() == "cve_lookup" {
+		// py_exec runs in the environment and for the lifetime of one task; the
+		// registry copy would also bring it back to a worker that dropped it.
+		if t.Name() == "cve_lookup" || t.Name() == "py_exec" {
 			continue
 		}
 		reg[t.Name()] = t

@@ -355,6 +355,7 @@ func (p Provider) freeReply(ctx context.Context, system string, messages []Messa
 		src, _ := ProviderByID(m.Provider)
 		src = src.WithModel(m.Model)
 		src.once, src.noTraining = true, !FreeTraining()
+		src.moat = "" // it takes credits, and there is nothing to save on a free model
 		r, err := src.ChatReply(ctx, system, messages, opt)
 		if err == nil {
 			if r.billed {

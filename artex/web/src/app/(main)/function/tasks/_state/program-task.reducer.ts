@@ -18,7 +18,7 @@ export type ProgramTaskState = {
   workers: string;
   /** The agents are not told what AutoAR already found. */
   blind: boolean;
-  /** What the hunt can sign up with: null for nothing, undefined until it is known. */
+  /** What the hunt can sign up with, or what is missing: null when that cannot be read, undefined until it is known. */
   inbox: HuntInbox | null | undefined;
   /** The hunt may sign up with it. */
   signups: boolean;
@@ -105,7 +105,11 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
     case "blindTicked":
       return { ...state, blind: action.ticked };
     case "inboxLoaded":
-      return { ...state, inbox: action.inbox, signups: action.inbox !== null && state.signups };
+      return {
+        ...state,
+        inbox: action.inbox,
+        signups: action.inbox !== null && !action.inbox.missing?.length && state.signups,
+      };
     case "signupsTicked":
       return { ...state, signups: action.ticked };
     case "taskCreated":

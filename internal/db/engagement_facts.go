@@ -120,8 +120,8 @@ func engagementFactText(s string) (string, error) {
 	if s == "" {
 		return "", badEngagementFact("text is required")
 	}
-	if n := len([]rune(s)); n > maxEngagementFactText {
-		return "", badEngagementFact("text is limited to %d characters (this one has %d)", maxEngagementFactText, n)
+	if len([]rune(s)) > maxEngagementFactText {
+		return "", badEngagementFact("text is limited to %d characters", maxEngagementFactText)
 	}
 	return s, nil
 }

@@ -1,9 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"time"
@@ -187,6 +190,40 @@ func apiTestDiscord(c *gin.Context) {
 	}
 	audit(c, "notifications.test", b.Category, of)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "of": of, "muted": utils.DiscordAllMuted() || (b.Category != "default" && utils.DiscordMuted(b.Category))})
+}
+
+// mcpSetDiscord is apiSaveDiscordSettings for an agent of the admin: a channel and the
+// switch, never the bot's token or the address of a webhook.
+func mcpSetDiscord(args map[string]any) map[string]any {
+	body := map[string]any{}
+	for _, k := range []string{"category", "channel", "muted"} {
+		if v, ok := args[k]; ok {
+			body[k] = v
+		}
+	}
+	if args["webhook"] != nil || args["bot_token"] != nil {
+		return mcpErr(errors.New("the bot's token and the addresses of webhooks are never set over MCP: a person types them in Settings, Notifications"))
+	}
+	if argStr(args, "category") == "" {
+		return mcpErr(errors.New("set_discord needs a category; action=discord lists them"))
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return mcpErr(err)
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/settings/discord", bytes.NewReader(raw))
+	c.Set("auth_sub", "mcp-admin")
+	apiSaveDiscordSettings(c)
+	if w.Code != http.StatusOK {
+		var out struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return mcpErr(errors.New(firstNonEmptyStr(out.Error, http.StatusText(w.Code))))
+	}
+	return mcpText("done\n" + mcpJSON(discordSettingsView()))
 }
 
 func envTrim(key string) string { return strings.TrimSpace(utils.GetEnv(key, "")) }

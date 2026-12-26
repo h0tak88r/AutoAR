@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -33,6 +34,66 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 			name:      "find_ok_delete",
 			command:   `find . -name x -ok curl --request DELETE https://target.lab.local/api \;`,
 			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// find runs every exec clause, so a read-only first clause does not
+			// hide a mutating one after it.
+			name:      "find_exec_echo_then_exec_post",
+			command:   `find . -exec echo {} \; -exec curl -X POST https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_echo_then_execdir_put",
+			command:   `find . -exec echo {} + -execdir curl -X PUT --data-binary @payload https://target.lab.local/api +`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_get_then_ok_delete",
+			command:   `find . -exec curl -s https://target.lab.local/ \; -ok curl --request DELETE https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_execdir_echo_then_okdir_post",
+			command:   `find . -execdir echo {} \; -okdir curl -d 'a=1' https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The shell removes the quotes, so find reads ';' as the
+			// terminator and runs the clause after it.
+			name:      "find_exec_quoted_terminator_then_exec_post",
+			command:   `find . -exec echo ';' -exec curl -X POST https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_quoted_plus_then_exec_post",
+			command:   `find . -exec echo '{}' "+" -exec curl -X POST https://target.lab.local/api ";"`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_echo_then_quoted_exec_post",
+			command:   `find . -exec echo {} \; '-exec' curl -X POST https://target.lab.local/api \;`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A '+' that does not follow {} is an argument, so the second
+			// -exec and curl are words echo prints, not a clause.
+			name:      "find_exec_echo_plus_argument",
+			command:   `find /dev/null -exec echo + -exec curl -X POST https://target.lab.local/api \;`,
+			wantMut:   false,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "find_exec_echo_then_exec_get",
+			command:   `find . -exec echo {} \; -exec curl -s https://target.lab.local/ \;`,
+			wantMut:   false,
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
@@ -263,6 +324,39 @@ func TestClassifyHTTPActionExecWrapperMutations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Each clause is only its own words, so a long run of clauses does not retain a
+// copy of the rest of the command per clause.
+func TestFindExecChildren(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  string
+		want [][]string
+	}{
+		{`find . -exec echo {} \; -exec curl -s x ';'`, [][]string{{"echo", "{}"}, {"curl", "-s", "x"}}},
+		{`find . -exec echo {} + -ok rm {} \;`, [][]string{{"echo", "{}"}, {"rm", "{}"}}},
+		{`find . -exec echo + -exec ls \;`, [][]string{{"echo", "+", "-exec", "ls"}}},
+		{`find . -exec \; -exec ls '\;' \;`, [][]string{{"ls", `'\;'`}}},
+		{`find . -name x`, nil},
+	} {
+		_, rest := unwrapSimpleCommand(wrapperWords(tc.cmd))
+		got := findExecChildren(rest)
+		if len(got) != len(tc.want) {
+			t.Fatalf("findExecChildren(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+		for i, child := range got {
+			if cap(child) != len(child) {
+				t.Errorf("findExecChildren(%q)[%d]: cap = %d, want len %d", tc.cmd, i, cap(child), len(child))
+			}
+			vals := make([]string, len(child))
+			for k, w := range child {
+				vals[k] = w.Value
+			}
+			if strings.Join(vals, " ") != strings.Join(tc.want[i], " ") {
+				t.Errorf("findExecChildren(%q)[%d] = %q, want %q", tc.cmd, i, vals, tc.want[i])
+			}
+		}
 	}
 }
 

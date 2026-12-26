@@ -102,3 +102,49 @@ func TestDiscordSettings(t *testing.T) {
 		t.Errorf("test without a place = %d %s", w.Code, w.Body.String())
 	}
 }
+
+// Which Discord channel gets what, for an agent of the admin; the bot's token and the
+// addresses of webhooks neither in nor out.
+func TestSettingsToolChangesDiscordChannels(t *testing.T) {
+	r, admin := mcpTestSetup(t)
+	_, member := mcpMemberIssue(t, "team")
+	t.Chdir(t.TempDir())
+	for _, k := range utils.DiscordEnvKeys() {
+		t.Setenv(k, "")
+	}
+	t.Setenv("WEBHOOK_FINDINGS_URL", "")
+	call := huntMCPCaller(t, r)
+	saveEnvSetting(utils.DiscordDefaultWebhookEnv, "https://example.com/hook/1")
+	saveEnvSetting(utils.DiscordBotEnv, "bot-token-value")
+	text, isErr := call(admin, "settings", map[string]any{"action": "set_discord", "category": "hunts", "channel": "300000000000000009", "muted": "true"})
+	if isErr {
+		t.Fatal(text)
+	}
+	if text, isErr = call(admin, "settings", map[string]any{"action": "discord"}); isErr || !strings.Contains(text, "300000000000000009") || !strings.Contains(text, `"bot_set": true`) ||
+		strings.Contains(text, "hook/1") || strings.Contains(text, "bot-token-value") {
+		t.Errorf("discord: %s", text)
+	}
+	if !utils.DiscordMuted("hunts") {
+		t.Error("hunts are not muted")
+	}
+	if events, _ := db.ListAuditEvents(5, "mcp-admin", "settings.discord"); len(events) != 1 || events[0].Target != "hunts" {
+		t.Errorf("activity log: %+v", events)
+	}
+	for want, args := range map[string]map[string]any{
+		"needs a category":   {"muted": true},
+		"unknown category":   {"category": "nothing", "muted": true},
+		"long number":        {"category": "hunts", "channel": "#general"},
+		"never set over":     {"category": "hunts", "webhook": "https://example.com/hook/2"},
+		"never set over MCP": {"bot_token": "x"},
+	} {
+		args["action"] = "set_discord"
+		if text, isErr := call(admin, "settings", args); !isErr || !strings.Contains(text, want) {
+			t.Errorf("%v: %s", args, text)
+		}
+	}
+	if code, out := mcpCall(t, r, member, "tools/call", map[string]any{"name": "settings", "arguments": map[string]any{"action": "discord"}}, 1); code == http.StatusOK && out["error"] == nil {
+		if text, isErr := mcpRPCText(t, out); !isErr {
+			t.Errorf("a member reads it: %s", text)
+		}
+	}
+}

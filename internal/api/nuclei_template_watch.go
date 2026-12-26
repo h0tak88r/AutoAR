@@ -302,14 +302,10 @@ func nucleiTemplateWatchEnabled() bool {
 }
 
 func nucleiTemplateAutoRunEnabled() bool {
-	// DB setting wins over env so the operator can stop wide auto-scans without
-	// a redeploy ( abuse-complaint kill switch: set NUCLEI_TEMPLATE_AUTORUN=off
-	// in the settings table and the watcher keeps catalog intel but never
-	// launches a global scan ).
-	if v, _ := db.GetSetting("NUCLEI_TEMPLATE_AUTORUN"); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("NUCLEI_TEMPLATE_AUTORUN")), "off")
+	// Read each time, so wide auto-scans stop without a redeploy (abuse-complaint
+	// kill switch: off, the watcher keeps catalog intel but never launches a
+	// global scan).
+	return settingOn("NUCLEI_TEMPLATE_AUTORUN")
 }
 
 // nucleiAutoRunAllowed is the auto-run switch AND the human-approval gate for
@@ -348,9 +344,14 @@ func StartNucleiTemplateWatch() {
 	nucleiWatchStarted = true
 	nucleiWatchMu.Unlock()
 
-	if !nucleiTemplateWatchEnabled() {
-		logger.GetLogger().Infof("[NUCLEI-WATCH] disabled (NUCLEI_TEMPLATE_WATCH=off or no PDCP_API_KEY/CHAOS_API_KEY)")
+	if !settingOn("NUCLEI_TEMPLATE_WATCH") {
+		logger.GetLogger().Infof("[NUCLEI-WATCH] disabled (NUCLEI_TEMPLATE_WATCH=off)")
 		return
+	}
+	cycle := func() {
+		if nucleiTemplateWatchEnabled() { // a key saved in Settings counts from the next round
+			nucleiTemplateWatchCycle()
+		}
 	}
 
 	go func() {
@@ -359,11 +360,11 @@ func StartNucleiTemplateWatch() {
 			nucleiTemplateWatchInterval(), nucleiTemplateAutoRunEnabled())
 		// First tick shortly after boot (baseline seed or catch-up after downtime).
 		time.Sleep(30 * time.Second)
-		utils.GuardedRun("nuclei-watch:first-tick", nucleiTemplateWatchCycle)
+		utils.GuardedRun("nuclei-watch:first-tick", cycle)
 		ticker := time.NewTicker(nucleiTemplateWatchInterval())
 		defer ticker.Stop()
 		for range ticker.C {
-			utils.GuardedRun("nuclei-watch:tick", nucleiTemplateWatchCycle)
+			utils.GuardedRun("nuclei-watch:tick", cycle)
 		}
 	}()
 }

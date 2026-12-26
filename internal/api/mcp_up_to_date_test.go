@@ -92,7 +92,10 @@ func TestTasksToolAddsBothKinds(t *testing.T) {
 	if got := mcpErrText(mcpCallTool("tasks", map[string]any{"action": "delete", "id": "h1|acme"})); !strings.Contains(got, "own id") {
 		t.Errorf("delete by program: %q", got)
 	}
-	mcpToolJSON(t, "tasks", map[string]any{"action": "delete", "id": todo["id"]}, &map[string]any{})
+	if got := mcpErrText(mcpCallTool("tasks", map[string]any{"action": "delete", "id": todo["id"]})); !strings.Contains(got, "confirm") {
+		t.Errorf("delete said once: %q", got)
+	}
+	mcpToolJSON(t, "tasks", map[string]any{"action": "delete", "id": todo["id"], "confirm": todo["id"]}, &map[string]any{})
 	// An engagement's cards answer to platform|program in every other action.
 	mcpToolJSON(t, "tasks", map[string]any{"action": "check", "id": "h1|acme", "item": "1"}, &map[string]any{})
 }

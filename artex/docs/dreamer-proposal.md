@@ -92,7 +92,7 @@ original record still exists or remains unchanged.
 | --- | --- | --- |
 | `candidate_fact` | Observation recovered from a log; not a verified fact | Activity ID and exact quotation |
 | `relation` | Proposed `supports`, `contradicts`, `duplicates` or `supersedes` link | Both existing fact IDs and quotations |
-| `advice` | Note about missing records, inconsistencies or evidence gaps | Relevant activity/fact citations |
+| `advice` | Concrete next investigation direction grounded in an activity (at most 2 per batch; metadata/provenance audits are out of scope) | At least one activity citation |
 
 Relations point from `from_fact_id` to `to_fact_id`; for example, a newer fact may
 supersede an older one. Never silently merge, delete or overwrite original facts.

@@ -132,6 +132,9 @@ func ScoreRisk(tool string, input json.RawMessage) RiskReport {
 			}
 		}
 		return scoreShell(strings.Join(parts, "\n"))
+	case "py_exec":
+		// A ">" in Python is a comparison, not a redirection.
+		return scoreShell(strings.ReplaceAll(declaredFields(input).Code, ">", "<"))
 	case "Write", "Edit", "MultiEdit", "NotebookEdit":
 		reasons := []string{"writes or edits a file"}
 		score := fileBase

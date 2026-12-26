@@ -606,6 +606,9 @@ func targetReason(scope TargetScope, t TargetRequest, ask *Decision, nameOnly bo
 }
 
 func targetReasonForCall(scope TargetScope, toolName string, input []byte, t TargetRequest, ask *Decision, nameOnly bool) string {
+	if text, ok := hostAskText(scope, toolName, input, t); ok { // AutoAR: a host for one hunt
+		return text
+	}
 	var b strings.Builder
 	prompt := targetPromptFor(toolName, input, t)
 	fmt.Fprintf(&b, "Title: %s\nAction: %s\nDestination: %s\nFlagged value: %s\nLocation: %s\n",

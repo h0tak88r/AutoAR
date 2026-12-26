@@ -62,3 +62,19 @@ func TestCountTokenPrefixes(t *testing.T) {
 		}
 	}
 }
+
+// Only a plain name gets into the file with the settings.
+func TestSettingNameIsOneLine(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("SOME_SETTING", "")
+	for _, name := range []string{"A=1\nSOME_SETTING", "SOME_SETTING=on #", "A\r\nSOME_SETTING"} {
+		saveEnvSetting(name, "on")
+	}
+	if b, err := os.ReadFile(".env"); err == nil {
+		t.Errorf("written: %q", b)
+	}
+	saveEnvSetting("SOME_SETTING", "on")
+	if b, _ := os.ReadFile(".env"); string(b) != "SOME_SETTING=\"on\"\n" || os.Getenv("SOME_SETTING") != "on" {
+		t.Errorf("a plain name: %q", b)
+	}
+}

@@ -42,6 +42,10 @@ type banDB struct {
 	paused    bool
 	pauseErr  error
 	summaries []string // activity
+	attempts  int      // ClaimNextReadyIntent calls
+	waits     int      // NextIntentDue calls
+	since     float64  // the longest look a NextIntentDue call allowed for, in seconds
+	onAttempt func()   // runs inside the next ClaimNextReadyIntent call
 }
 
 func (d *banDB) Connect(context.Context) (driver.Conn, error) { return &banConn{d}, nil }
@@ -75,6 +79,23 @@ func (c *banConn) QueryContext(_ context.Context, q string, args []driver.NamedV
 	defer c.d.mu.Unlock()
 	var out [][]driver.Value
 	switch {
+	case strings.Contains(q, "SKIP LOCKED"): // ClaimNextReadyIntent
+		c.d.attempts++
+		if c.d.onAttempt != nil {
+			c.d.onAttempt()
+			c.d.onAttempt = nil
+		}
+		for _, in := range c.d.intents {
+			if in.State == "open" && !c.d.later[in.ID] && !c.d.failClaim[in.ID] {
+				in.State = "running"
+				out = append(out, []driver.Value{in.ID, "intent", []byte(in.Payload), int64(in.Priority), in.State, "", args[1].Value, "", "", time.Time{}})
+				break
+			}
+		}
+	case strings.Contains(q, "SELECT COALESCE(min("): // NextIntentDue: nothing is scheduled
+		c.d.waits++
+		c.d.since = max(c.d.since, args[1].Value.(float64))
+		out = [][]driver.Value{{args[2].Value}}
 	case strings.Contains(q, "kind='intent' AND state='open'") && strings.Contains(q, "LIMIT $2"):
 		limit := args[1].Value.(int64)
 		for _, in := range c.d.intents {

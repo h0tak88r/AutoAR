@@ -307,6 +307,10 @@ func restartInterruptedScan(rec *db.ScanRecord) error {
 	}
 
 	switch {
+	case commandFlag(rec.Command, "passive") && huntScanKinds[rec.ScanType].run != nil:
+		markScanReplay(rec.ScanID)
+		startHuntScan(rec.ScanID, rec.ScanType, rec.Target, rec.Command)
+		return nil
 	case strings.HasPrefix(rec.Command, "inprocess:discover "):
 		root := commandArg(rec.Command, "root")
 		if root == "" {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -1539,13 +1540,21 @@ func (p *PostgresDB) RemoveMonitorTarget(url string) error {
 	return nil
 }
 
+// oneTarget makes a change that met no target an error, so that nobody is told it worked.
+func oneTarget(done pgconn.CommandTag, err error) error {
+	if err == nil && done.RowsAffected() == 0 {
+		return errors.New("monitor target not found")
+	}
+	return err
+}
+
 // SetMonitorRunningStatus updates the running status of a monitor target
 func (p *PostgresDB) SetMonitorRunningStatus(id int, isRunning bool) error {
-	_, err := p.pool.Exec(p.ctx, `
+	err := oneTarget(p.pool.Exec(p.ctx, `
 		UPDATE updates_targets 
 		SET is_running = $1, updated_at = NOW()
 		WHERE id = $2;
-	`, isRunning, id)
+	`, isRunning, id))
 	if err != nil {
 		return fmt.Errorf("failed to update monitor running status: %v", err)
 	}
@@ -1637,11 +1646,11 @@ func (p *PostgresDB) RemoveSubdomainMonitorTarget(domain string) error {
 
 // SetSubdomainMonitorRunningStatus updates the running status of a subdomain monitor target
 func (p *PostgresDB) SetSubdomainMonitorRunningStatus(id int, isRunning bool) error {
-	_, err := p.pool.Exec(p.ctx, `
+	err := oneTarget(p.pool.Exec(p.ctx, `
 		UPDATE subdomain_monitor_targets 
 		SET is_running = $1, updated_at = NOW()
 		WHERE id = $2;
-	`, isRunning, id)
+	`, isRunning, id))
 	if err != nil {
 		return fmt.Errorf("failed to update subdomain monitor running status: %v", err)
 	}
@@ -1713,13 +1722,11 @@ func (p *PostgresDB) AddHunterMonitorTarget(username string, intervalSeconds int
 }
 
 func (p *PostgresDB) RemoveHunterMonitorTarget(id int64) error {
-	_, err := p.pool.Exec(p.ctx, `DELETE FROM hunter_monitor_targets WHERE id = $1`, id)
-	return err
+	return oneTarget(p.pool.Exec(p.ctx, `DELETE FROM hunter_monitor_targets WHERE id = $1`, id))
 }
 
 func (p *PostgresDB) SetHunterMonitorRunningStatus(id int64, isRunning bool) error {
-	_, err := p.pool.Exec(p.ctx, `UPDATE hunter_monitor_targets SET is_running = $2 WHERE id = $1`, id, isRunning)
-	return err
+	return oneTarget(p.pool.Exec(p.ctx, `UPDATE hunter_monitor_targets SET is_running = $2 WHERE id = $1`, id, isRunning))
 }
 
 func (p *PostgresDB) GetHunterMonitorTargetByID(id int64) (*HunterMonitorTarget, error) {
@@ -2900,7 +2907,7 @@ func (p *PostgresDB) AddJSMonitorTarget(domain string, intervalSeconds, threads 
 
 // DeleteJSMonitorTarget removes a domain and its file inventory (cascade).
 func (p *PostgresDB) DeleteJSMonitorTarget(id int) error {
-	_, err := p.pool.Exec(p.ctx, `DELETE FROM js_monitor_targets WHERE id = $1`, id)
+	err := oneTarget(p.pool.Exec(p.ctx, `DELETE FROM js_monitor_targets WHERE id = $1`, id))
 	if err != nil {
 		return fmt.Errorf("delete js monitor target: %w", err)
 	}

@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -20,21 +24,42 @@ import (
 // get a fresh address for a sign-up on a host in its scope, at most db.HuntSignupsMax
 // times, and read the mails to such an address. Which mails those are is decided here
 // and in internal/gmail, never by what an agent asks.
+//
+// An admin can open all mail to these hunts with a switch. Then they also read the mails to
+// any address and search with words, except mails of the bounty platforms and Google.
 
 const (
 	huntAuditActor  = "autoar-hunt"
 	huntSignupsWait = 40 * time.Second // the engine waits a little longer (artex/server/autoar_signup.go)
+	huntMailsMax    = 24000            // bytes: the engine cuts what an agent sees at 30000, in the middle of a mail
 
 	// huntSignupsText is what a hunt that may sign up is told.
 	huntSignupsText = "This hunt may sign up with the target's own form, at most %d accounts: the tool signup_mail gives an address for each and shows the mails that come to it, and every account is saved with save_task_credential. " +
-		"A CAPTCHA or a phone check is for the operator: ask with ask_operator, and the operator takes over the browser."
+		"Fill in the form in the browser and really send it. A site key, a CAPTCHA field or its script in the code is no block: only a challenge that is really shown, or an answer that really refuses the form, is one. " +
+		"Such a CAPTCHA or a phone check is for the operator: ask with ask_operator, and the operator takes over the browser. Write down what was sent and what came back, word for word."
 	huntSignupsAlias = " Its addresses are made of %s, the operator's researcher address on the program's platform, as programs ask for on test accounts."
+	huntSignupsAll   = " It may also read all mail in the mailboxes of the operator: signup_mail with action=mails takes any address, and action=search finds mails by words. " +
+		"So when the target mails a code or a link to an account of the operator, look there before you ask."
+
+	// huntMailAllEnv is the setting of the switch, "on" or empty. Only the admin changes it.
+	huntMailAllEnv = "HUNT_MAIL_ALL"
+	huntMailAllOff = `This hunt reads only the mails to addresses it was given: "Hunts may read all mail" is switched off in AutoAR's Settings, Integrations. Ask with ask_operator for a code or a link from another mailbox, and name its address.`
 )
 
-// huntSignupsReady reports whether the admin can let a hunt sign up now.
-func huntSignupsReady() bool {
-	l, err := loadGmail()
-	return err == nil && len(l.live()) > 0 && huntSensitiveAllowed()
+// huntReadsAllMail is asked at each look, so that the switch holds for running hunts too.
+func huntReadsAllMail() bool { return os.Getenv(huntMailAllEnv) == "on" }
+
+// huntSignupsMissing is what keeps the admin from letting a hunt sign up now: the switch on the
+// server, a mailbox, or both.
+func huntSignupsMissing() []string {
+	missing := []string{}
+	if !huntSensitiveAllowed() {
+		missing = append(missing, "server")
+	}
+	if l, err := loadGmail(); err != nil || len(l.live()) == 0 {
+		missing = append(missing, "mailbox")
+	}
+	return missing
 }
 
 // checkHuntSignups refuses a new hunt with sign-ups when they would not work.
@@ -52,8 +77,9 @@ func checkHuntSignups(ctx context.Context) *huntError {
 func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	// For the New hunt form, which offers sign-ups only when they work.
 	r.GET("/api/hunt/engine/signups", auth, requireAdmin(), func(c *gin.Context) {
-		out := gin.H{"available": huntSignupsReady()}
-		if l, err := loadGmail(); err == nil && out["available"] == true {
+		missing := huntSignupsMissing()
+		out := gin.H{"available": len(missing) == 0, "missing": missing}
+		if l, err := loadGmail(); err == nil && len(missing) == 0 {
 			mailboxes := []string{}
 			for _, b := range l.Boxes {
 				if !b.Ended {
@@ -61,13 +87,15 @@ func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 				}
 			}
 			out["mailboxes"] = mailboxes
-			out["address"] = huntAliasFor(huntProgramIDOf(c.Query("platform"), "").own())
+			out["all_mail"] = huntReadsAllMail()
+			out["address"] = huntAliasFor(huntProgramIDOf(c.Query("platform"), c.Query("handle")).home())
 		}
 		c.JSON(http.StatusOK, out)
 	})
 	g := r.Group(huntengine.SignupsPath, huntEngineTokenOnly)
 	g.POST("/address", huntSignupAddress)
 	g.POST("/mails", huntSignupMails)
+	g.POST("/search", huntSignupSearch)
 }
 
 type huntSignupAsk struct {
@@ -75,6 +103,7 @@ type huntSignupAsk struct {
 	Task    int64  `json:"task"`  // the hunt's number
 	Host    string `json:"host"`
 	Address string `json:"address"`
+	Query   string `json:"query"`
 }
 
 // allowedSignups reads a request of the engine and the permission it shows.
@@ -153,7 +182,7 @@ func huntSignupAddress(c *gin.Context) {
 		refuseSignup(c, s, http.StatusConflict, gmailWords(err))
 		return
 	}
-	address := gmail.NewAlias(firstNonEmptyStr(huntAliasFor(p.id.own()), mailbox))
+	address := gmail.NewAlias(firstNonEmptyStr(huntAliasFor(p.id.home()), mailbox))
 	left, err := db.AddHuntSignup(s.ID, address, host, time.Now())
 	if errors.Is(err, db.ErrHuntSignupsUsed) {
 		refuseSignup(c, s, http.StatusConflict, fmt.Sprintf("This hunt has had its %d addresses.", db.HuntSignupsMax))
@@ -168,7 +197,8 @@ func huntSignupAddress(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"address": address, "host": host, "left": left})
 }
 
-// huntSignupMails shows a hunt the mails to an address it was given.
+// huntSignupMails shows a hunt the mails to an address it was given, or to any other one when
+// it may read all mail.
 func huntSignupMails(c *gin.Context) {
 	in, s, ok := allowedSignups(c)
 	if !ok {
@@ -181,8 +211,17 @@ func huntSignupMails(c *gin.Context) {
 		return
 	}
 	if !found {
-		auditSignups(s, "refused", "asked for the mails to "+clipRunes(hitText(in.Address), 100))
-		c.JSON(http.StatusNotFound, gin.H{"error": "This hunt was not given that address."})
+		if !huntReadsAllMail() {
+			auditSignups(s, "refused", "asked for the mails to "+clipRunes(hitText(in.Address), 100))
+			c.JSON(http.StatusNotFound, gin.H{"error": huntMailAllOff})
+			return
+		}
+		find, err := gmail.To(strings.TrimSpace(in.Address))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Name the one address the mails went to."})
+			return
+		}
+		huntShowMails(c, s, find)
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), huntSignupsWait)
@@ -194,12 +233,67 @@ func huntSignupMails(c *gin.Context) {
 		return
 	}
 	auditSignups(s, "mails", fmt.Sprintf("%s: %d", given.Address, len(mails)))
-	if p, err := loadHuntProgram(s.Platform, s.Handle); err == nil {
-		p.markLinks(mails)
-	} else {
-		log.Printf("[hunt-signups] scope of %s %s: %v", s.Platform, s.Handle, err)
-	}
+	markHuntLinks(s, mails)
 	c.PureJSON(http.StatusOK, gin.H{"mails": mails}) // an agent copies the links: & stays &
+}
+
+// huntSignupSearch shows a hunt that may read all mail the newest ones with some words, or
+// simply the newest.
+func huntSignupSearch(c *gin.Context) {
+	in, s, ok := allowedSignups(c)
+	if !ok {
+		return
+	}
+	if !huntReadsAllMail() {
+		refuseSignup(c, s, http.StatusForbidden, huntMailAllOff)
+		return
+	}
+	huntShowMails(c, s, gmail.Words(in.Query))
+}
+
+// huntShowMails looks in all mailboxes.
+func huntShowMails(c *gin.Context, s db.HuntSignups, find gmail.Find) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), huntSignupsWait)
+	defer cancel()
+	found, unread, err := gmailSearch(ctx, find)
+	if err != nil {
+		log.Printf("[hunt-signups] mails: %v", err)
+		refuseSignup(c, s, http.StatusConflict, gmailWords(err))
+		return
+	}
+	markHuntLinks(s, found.Mails)
+	fit := mailsThatFit(found.Mails)
+	auditSignups(s, "all_mail", fmt.Sprintf("%s: %d", find, len(fit)))
+	out := gin.H{"mails": append([]gmail.Mail{}, fit...), "left_out": found.Hidden}
+	if rest := len(found.Mails) - len(fit); rest > 0 {
+		out["did_not_fit"] = rest
+	}
+	if unread > 0 {
+		out["mailboxes_not_read"] = unread
+	}
+	c.PureJSON(http.StatusOK, out)
+}
+
+// mailsThatFit are the newest of the mails, as many as an agent sees whole, at least one.
+func mailsThatFit(mails []gmail.Mail) []gmail.Mail {
+	var b bytes.Buffer
+	as := json.NewEncoder(&b)
+	as.SetEscapeHTML(false) // as they are sent
+	for i, m := range mails {
+		if _ = as.Encode(m); b.Len() > huntMailsMax && i > 0 {
+			return mails[:i]
+		}
+	}
+	return mails
+}
+
+func markHuntLinks(s db.HuntSignups, mails []gmail.Mail) {
+	p, err := loadHuntProgram(s.Platform, s.Handle)
+	if err != nil {
+		log.Printf("[hunt-signups] scope of %s %s: %v", s.Platform, s.Handle, err)
+		return
+	}
+	p.markLinks(mails)
 }
 
 // markLinks tells the agent which links the scope guard does not let it open.

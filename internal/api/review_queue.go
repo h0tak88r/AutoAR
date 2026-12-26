@@ -18,7 +18,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -58,12 +57,7 @@ type reviewItem struct {
 
 var reviewQueueMu sync.Mutex
 
-func reviewQueueEnabled() bool {
-	if v, _ := db.GetSetting("REVIEW_QUEUE"); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("REVIEW_QUEUE")), "off")
-}
+func reviewQueueEnabled() bool { return settingOn("REVIEW_QUEUE") }
 
 // reviewQueueSource is the Source of the n-th card of a kind on a day.
 func reviewQueueSource(kind, day string, n int) string {
@@ -224,27 +218,13 @@ func nucleiSeverityRank(s string) int {
 // itself: medium unless NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY (setting, then
 // env) names another.
 func nucleiTemplateAutoRunMinSeverity() string {
-	v, _ := db.GetSetting("NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY")
-	if strings.TrimSpace(v) == "" {
-		v = os.Getenv("NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY")
-	}
-	v = strings.ToLower(strings.TrimSpace(v))
-	if nucleiSeverityRank(v) == 0 {
-		return "medium"
-	}
-	return v
+	return settingValue("NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY")
 }
 
 // nucleiTemplateAutoRunDrafts reports whether the operator asked for
 // community pull requests not yet merged into nuclei-templates to run by
 // themselves too (off unless NUCLEI_TEMPLATE_AUTORUN_DRAFTS=on).
-func nucleiTemplateAutoRunDrafts() bool {
-	v, _ := db.GetSetting("NUCLEI_TEMPLATE_AUTORUN_DRAFTS")
-	if strings.TrimSpace(v) == "" {
-		v = os.Getenv("NUCLEI_TEMPLATE_AUTORUN_DRAFTS")
-	}
-	return strings.EqualFold(strings.TrimSpace(v), "on")
-}
+func nucleiTemplateAutoRunDrafts() bool { return settingOn("NUCLEI_TEMPLATE_AUTORUN_DRAFTS") }
 
 // nucleiWatchDraftsRun reports whether unmerged pull-request templates may run
 // by themselves: only when NUCLEI_TEMPLATE_AUTORUN_DRAFTS=on and the

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -106,6 +107,39 @@ func TestWireTools(t *testing.T) {
 	conf, _ := itemProps(sc)["confidence"].(map[string]any)
 	if conf == nil || conf["default"] != "inferred" {
 		t.Errorf("confidence.default = %v, want inferred", conf["default"])
+	}
+}
+
+// The registry holds every domain tool that is bound to an agent, so it must not
+// give a worker back the Ghidra tools that it dropped because no sidecar is set.
+func TestWireToolsKeepsUnconfiguredGhidraToolsOut(t *testing.T) {
+	dsn, _, err := db.DSN()
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	defer pg.Close()
+	t.Cleanup(func() { agent.SetToolResolve(nil) })
+
+	for _, tc := range []struct {
+		url  string
+		want int
+	}{{"", 0}, {"http://127.0.0.1:9090", 12}} {
+		t.Setenv("ARTEX_GHIDRA_URL", tc.url)
+		ts := agent.NewToolSet(nil, "")
+		wireTools(pg, domainRegistryFromTools(ts.AllDomainTools()))
+		n := 0
+		for name := range names(agent.ToolResolve()(context.Background(), "worker", ts.DropUnconfiguredGhidraTools(ts.WorkerTools()))) {
+			if strings.HasPrefix(name, "ghidra_") {
+				n++
+			}
+		}
+		if n != tc.want {
+			t.Errorf("sidecar URL %q: the worker has %d ghidra tools, want %d", tc.url, n, tc.want)
+		}
 	}
 }
 

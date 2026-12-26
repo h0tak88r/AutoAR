@@ -69,7 +69,7 @@ func TestPlannerRoleColdStartAllowsThreeProbes(t *testing.T) {
 			t.Fatalf("probe %d (%s) was refused at the start of the task", n+1, tool)
 		}
 	}
-	for _, tool := range []string{"Bash", "WebFetch", "shell_open", "shell_send"} {
+	for _, tool := range []string{"Bash", "py_exec", "WebFetch", "shell_open", "shell_send"} {
 		if !refusedForRole(t, h, tool, `{}`) {
 			t.Fatalf("a fourth probe with %s was allowed", tool)
 		}
@@ -105,7 +105,7 @@ func TestPlannerRoleParallelProbesShareTheLimit(t *testing.T) {
 }
 
 func TestPlannerRoleLocksProbesOnceWorkersRan(t *testing.T) {
-	for _, tool := range []string{"Bash", "WebFetch", "shell_open", "shell_send"} {
+	for _, tool := range []string{"Bash", "py_exec", "WebFetch", "shell_open", "shell_send"} {
 		inner := &roleInnerHooks{}
 		if !refusedForRole(t, newPlannerRoleHooks(inner, workersRan(true)), tool, `{}`) || len(inner.calls) != 0 {
 			t.Fatalf("%s was allowed after workers ran (inner calls %v)", tool, inner.calls)

@@ -1,10 +1,9 @@
 package utils
 
 import (
+	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -210,27 +209,21 @@ func ReadPhaseLogFile(scanID, phaseKey string) ([]phaseLogEntry, error) {
 	filename := sanitizePhaseKey(phaseKey) + ".jsonl"
 	path := filepath.Join(logDir, filename)
 
-	f, err := os.Open(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	defer f.Close()
 
 	var entries []phaseLogEntry
-	dec := json.NewDecoder(f)
-	for {
+	for line := range bytes.Lines(raw) {
 		var e phaseLogEntry
-		if err := dec.Decode(&e); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			// Continue reading remaining lines even if one is malformed.
-			continue
+		// A malformed line, such as one a full disk cut off, is left out.
+		if json.Unmarshal(line, &e) == nil {
+			entries = append(entries, e)
 		}
-		entries = append(entries, e)
 	}
 	return entries, nil
 }

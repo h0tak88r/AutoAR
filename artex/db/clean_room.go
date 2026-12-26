@@ -324,11 +324,19 @@ func (d *DB) SettleCleanRoom(ctx context.Context, retestID int64, passed bool, d
 // noteInterruptedCleanRooms settles the clean-room retests a restart stopped, so
 // that their findings say why they are still unverified.
 func (d *DB) noteInterruptedCleanRooms() error {
-	_, err := d.Exec(`WITH stopped AS (
-		UPDATE finding_retests SET snapshot=jsonb_set(snapshot,'{clean_room,outcome}',to_jsonb('the server restarted during the run; save the report again to start another'::text))
-		WHERE status='stopped' AND jsonb_typeof(snapshot->'clean_room')='object' AND COALESCE(snapshot->'clean_room'->>'outcome','')=''
+	return settleStoppedCleanRooms(d, "the server restarted during the run; save the report again to start another", nil)
+}
+
+// settleStoppedCleanRooms records reason as the outcome of the stopped clean-room
+// retests that have none, and in the note of their findings. A nil ids covers all.
+func settleStoppedCleanRooms(tx interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}, reason string, ids []int64) error {
+	_, err := tx.Exec(`WITH stopped AS (
+		UPDATE finding_retests SET snapshot=jsonb_set(snapshot,'{clean_room,outcome}',to_jsonb($1::text))
+		WHERE status='stopped' AND ($2::bigint[] IS NULL OR id=ANY($2::bigint[])) AND jsonb_typeof(snapshot->'clean_room')='object' AND COALESCE(snapshot->'clean_room'->>'outcome','')=''
 		RETURNING id,finding_id,snapshot->'clean_room'->>'outcome' AS outcome)
 	UPDATE findings f SET verification_note='clean-room retest #'||s.id||' did not confirm the finding: '||s.outcome
-	FROM stopped s WHERE f.id=s.finding_id AND f.verification_status='unverified'`)
+	FROM stopped s WHERE f.id=s.finding_id AND f.verification_status='unverified'`, reason, ids)
 	return err
 }

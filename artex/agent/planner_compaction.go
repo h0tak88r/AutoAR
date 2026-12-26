@@ -39,6 +39,7 @@ type plannerSurfaceAccum struct {
 	tested       map[string]bool
 	testedScopes map[string]VerifiedScope
 	latest       string
+	latestAuth   bool // latest is of an authenticated fact
 	intents      int
 	facts        int
 }
@@ -53,6 +54,7 @@ type plannerFactSurfaceInfo struct {
 	outcome  string
 	negative bool
 	preserve bool
+	auth     bool // authenticatedEntry
 }
 
 // plannerSummaryPathChars matches the rest of a path: its ASCII characters,
@@ -192,6 +194,7 @@ func compactHeaderFactInfo(m map[string]any) plannerFactSurfaceInfo {
 		summary:  plannerTruncateRedacted(rawSummary, plannerCompactionSummaryMax),
 		outcome:  strings.ToLower(strings.TrimSpace(stringish(m["outcome"]))),
 		preserve: stateBearingFactRe.MatchString(rawSummary) || isPositiveBypassOrSuccessText(rawSummary),
+		auth:     authenticatedEntry(m),
 	}
 	var labeledScope *VerifiedScope
 	if raw, ok := m["verified_scope"].(string); ok && strings.TrimSpace(raw) != "" {
@@ -293,8 +296,9 @@ func (a *plannerSurfaceAccum) addFact(info plannerFactSurfaceInfo, compacted boo
 	if compacted {
 		a.facts++
 		a.attempts++
-		if a.latest == "" && info.summary != "" {
-			a.latest = info.summary
+		// The newest one, but an unverified one only when no other was folded.
+		if info.summary != "" && (a.latest == "" || info.auth && !a.latestAuth) {
+			a.latest, a.latestAuth = info.summary, info.auth
 		}
 	}
 	if tag := observedTag(info.method, info.status); tag != "" {
@@ -437,14 +441,20 @@ func compactPlannerOverviewHistory(data map[string]any) map[string]any {
 			continue
 		}
 		k := factOrder[i]
+		// An unverified fact takes a place of its own on the surface: a newer one
+		// must not fold the verified one away.
+		seat := k
+		if !info.auth {
+			seat += "|unverified"
+		}
 		if plannerFactOutcomePreserved(info.outcome) || info.preserve {
 			keepFact[i] = true
 			getAccum(info.host, info.route).addFact(info, false)
-			seenSurface[k] = true
+			seenSurface[seat] = true
 			continue
 		}
-		if !seenSurface[k] {
-			seenSurface[k] = true
+		if !seenSurface[k] && !seenSurface[seat] {
+			seenSurface[seat] = true
 			keepFact[i] = true
 			getAccum(info.host, info.route).addFact(info, false)
 			continue

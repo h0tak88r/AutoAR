@@ -1,7 +1,7 @@
-// Package gmail reads the mails sent to one given address of a Gmail its owner connected
-// at Google. It knows the sign-in, the address of the account, and the mails to an address.
-// Nothing else of a mailbox can be asked for here: no search, no list, no attachments, no
-// sending.
+// Package gmail reads mails of a Gmail its owner connected at Google. It knows the sign-in,
+// the address of the account, the mails to one address that was made of it (Mails), and, for
+// an admin who allows it, a look at all mails (Search). Nothing else of a mailbox can be asked
+// for here: no attachments, no sending.
 package gmail
 
 import (
@@ -188,7 +188,29 @@ func Mails(ctx context.Context, access, address, alias string, since time.Time) 
 	if strings.HasSuffix(alias, relayHost) {
 		to += " from:" + relay
 	}
-	q := url.Values{"q": {fmt.Sprintf("{%s} after:%d", to, since.Unix()-1)}, "includeSpamTrash": {"true"}, "maxResults": {strconv.Itoa(mailsSeen)}}
+	ids, err := candidates(ctx, access, fmt.Sprintf("{%s} after:%d", to, since.Unix()-1), mailsSeen)
+	if err != nil {
+		return nil, err
+	}
+	out := []Mail{}
+	for _, id := range ids {
+		m, err := read(ctx, access, id)
+		if err != nil {
+			return nil, err
+		}
+		if m == nil || m.at().Before(since) || !m.sentTo(alias) {
+			continue
+		}
+		if out = append(out, m.mail()); len(out) == mailsMost {
+			break
+		}
+	}
+	return out, nil
+}
+
+// candidates are the numbers of the mails Google finds, spam and bin included, the newest first.
+func candidates(ctx context.Context, access, search string, most int) ([]string, error) {
+	q := url.Values{"q": {search}, "includeSpamTrash": {"true"}, "maxResults": {strconv.Itoa(most)}}
 	var list struct {
 		Messages []struct {
 			ID string `json:"id"`
@@ -197,24 +219,24 @@ func Mails(ctx context.Context, access, address, alias string, since time.Time) 
 	if err := call(ctx, http.MethodGet, At.API+"/messages?"+q.Encode(), nil, access, &list); err != nil {
 		return nil, err
 	}
-	out := []Mail{}
-	for _, found := range list.Messages {
-		var m message
-		err := call(ctx, http.MethodGet, At.API+"/messages/"+url.PathEscape(found.ID)+"?format=full", nil, access, &m)
-		if errors.Is(err, errAnswer) || Is(err, "notFound") {
-			continue // one huge or deleted mail does not hide the others
-		}
-		if err != nil {
-			return nil, err
-		}
-		if m.at().Before(since) || !m.sentTo(alias) {
-			continue
-		}
-		if out = append(out, m.mail()); len(out) == mailsMost {
-			break
-		}
+	var ids []string
+	for _, m := range list.Messages {
+		ids = append(ids, m.ID)
 	}
-	return out, nil
+	return ids, nil
+}
+
+// read is one mail, or nil for a huge or deleted one: that does not hide the others.
+func read(ctx context.Context, access, id string) (*message, error) {
+	var m message
+	err := call(ctx, http.MethodGet, At.API+"/messages/"+url.PathEscape(id)+"?format=full", nil, access, &m)
+	if errors.Is(err, errAnswer) || Is(err, "notFound") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
 
 // call sends a request to Google. Tokens go in the body or the header, never in the

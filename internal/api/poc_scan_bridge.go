@@ -50,7 +50,7 @@ func StartPocScanBridge() {
 }
 
 func pocScanBridgeEnabled() bool {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("POC_SCAN_BRIDGE")), "off") {
+	if !settingOn("POC_SCAN_BRIDGE") {
 		return false
 	}
 	return os.Getenv("DB_HOST") != "" || os.Getenv("DATABASE_URL") != ""

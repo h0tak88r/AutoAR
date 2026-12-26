@@ -12,8 +12,6 @@ package api
 // FINGERPRINT_THREADS (default 50), FINGERPRINT_RATE (req/s, default 150).
 
 import (
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,25 +49,7 @@ var (
 	fpOnce  sync.Once
 )
 
-func fingerprintBackfillEnabled() bool { return passEnabled("FINGERPRINT_BACKFILL") }
-
-// passEnabled reports whether a background pass runs: its switch is not "off", neither in the
-// settings nor in the environment.
-func passEnabled(name string) bool {
-	if v, _ := db.GetSetting(name); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv(name)), "off")
-}
-
-func fpIntSetting(key string, def, min, max int) int {
-	for _, v := range []string{os.Getenv(key), func() string { s, _ := db.GetSetting(key); return s }()} {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= min && n <= max {
-			return n
-		}
-	}
-	return def
-}
+func fingerprintBackfillEnabled() bool { return settingOn("FINGERPRINT_BACKFILL") }
 
 // fingerprintBackfillSnapshot returns a copy of the progress counters.
 func fingerprintBackfillSnapshot() fpStats {
@@ -136,8 +116,8 @@ func fingerprintBackfillBatch() int {
 		inputs = append(inputs, u)
 	}
 	fps, perr := fpProbe(inputs, tech.FingerprintOptions{
-		Threads:   fpIntSetting("FINGERPRINT_THREADS", 50, 1, 200),
-		RateLimit: fpIntSetting("FINGERPRINT_RATE", 150, 1, 1000),
+		Threads:   settingInt("FINGERPRINT_THREADS"),
+		RateLimit: settingInt("FINGERPRINT_RATE"),
 	})
 	now := time.Now().UTC().Unix()
 	results := make(map[int64]db.FingerprintResult, len(targets))
