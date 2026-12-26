@@ -171,7 +171,7 @@ func TestAgentsGetTheMCPServers(t *testing.T) {
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
 	}
-	defer pg.Close()
+	t.Cleanup(func() { pg.Close() }) // after the servers are gone
 	if err := pg.InitSecrets(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}

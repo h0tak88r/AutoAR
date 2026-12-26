@@ -102,6 +102,9 @@ func TestScopedHostServices(t *testing.T) {
 	if _, err := d.Exec(`UPDATE assets SET extra=jsonb_build_object('autoar',extract(epoch FROM last_seen)) WHERE id=$1`, known); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.Exec(`UPDATE task_asset_links SET source='autoar' WHERE asset_id=$1`, known); err != nil {
+		t.Fatal(err)
+	}
 	if ids, _ := get(true); slices.Contains(ids, known) {
 		t.Error("a service that only AutoAR knows is in the state of the hunt")
 	}

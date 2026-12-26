@@ -71,11 +71,16 @@ tool get_worker_output {"agents":["mainagent","planner"],"deferred":false,"descr
 tool get_worker_trace {"agents":["mainagent","planner","worker"],"deferred":false,"description":"bea0135c6e05e6f5","enabled":true,"exec":{},"key":"get_worker_trace","kind":"builtin","schema":"c70deabda34be897","system":true}
 tool ghidra_analyze {"agents":["worker"],"deferred":false,"description":"303024aac2c507fd","enabled":true,"exec":{},"key":"ghidra_analyze","kind":"builtin","schema":"5b15d9a86f3bddfc","system":true}
 tool ghidra_attack_surface {"agents":["worker"],"deferred":false,"description":"17ba217cd8f2f8ed","enabled":true,"exec":{},"key":"ghidra_attack_surface","kind":"builtin","schema":"8f294308c96fa1b3","system":true}
+tool ghidra_cancel {"agents":["worker"],"deferred":false,"description":"c3e8ce16c492d11a","enabled":true,"exec":{},"key":"ghidra_cancel","kind":"builtin","schema":"1d7bde2378151a8c","system":true}
 tool ghidra_decompile {"agents":["worker"],"deferred":false,"description":"abe0a936e3623c1f","enabled":true,"exec":{},"key":"ghidra_decompile","kind":"builtin","schema":"76a3a34b289723f1","system":true}
 tool ghidra_functions {"agents":["worker"],"deferred":false,"description":"d05df56cc08bd410","enabled":true,"exec":{},"key":"ghidra_functions","kind":"builtin","schema":"15860faa33115c20","system":true}
+tool ghidra_imports {"agents":["worker"],"deferred":false,"description":"4f379bd839b947b1","enabled":true,"exec":{},"key":"ghidra_imports","kind":"builtin","schema":"3b1f1083a8940842","system":true}
 tool ghidra_job {"agents":["worker"],"deferred":false,"description":"ad59e46f273b0f1c","enabled":true,"exec":{},"key":"ghidra_job","kind":"builtin","schema":"059c927a66bc5e44","system":true}
+tool ghidra_jobs {"agents":["worker"],"deferred":false,"description":"f383bcc3f86bffe9","enabled":true,"exec":{},"key":"ghidra_jobs","kind":"builtin","schema":"a948bcfa5bdf5cea","system":true}
 tool ghidra_status {"agents":["worker"],"deferred":false,"description":"ba7acd6a3119a79f","enabled":true,"exec":{},"key":"ghidra_status","kind":"builtin","schema":"47055dafa1144126","system":true}
 tool ghidra_strings {"agents":["worker"],"deferred":false,"description":"ba652f28b6893602","enabled":true,"exec":{},"key":"ghidra_strings","kind":"builtin","schema":"29a0f4781b808a20","system":true}
+tool ghidra_summary {"agents":["worker"],"deferred":false,"description":"5277958792658638","enabled":true,"exec":{},"key":"ghidra_summary","kind":"builtin","schema":"1c35f9f14cab6e64","system":true}
+tool ghidra_xrefs {"agents":["worker"],"deferred":false,"description":"1e77db273dd5a36e","enabled":true,"exec":{},"key":"ghidra_xrefs","kind":"builtin","schema":"557e08388334f7b1","system":true}
 tool goal_met {"agents":[],"deferred":false,"description":"204569892bb58049","enabled":true,"exec":{},"key":"goal_met","kind":"builtin","schema":"96dc9b26b7f1f7b3","system":true}
 tool graph_overview {"agents":["mainagent","planner"],"deferred":false,"description":"38d40680d0cc68b8","enabled":true,"exec":{},"key":"graph_overview","kind":"builtin","schema":"47055dafa1144126","system":true}
 tool ingest_android_surface {"agents":["worker"],"deferred":false,"description":"ac6621017604f19c","enabled":true,"exec":{},"key":"ingest_android_surface","kind":"builtin","schema":"a85850598bb6dbb6","system":true}
@@ -104,6 +109,7 @@ tool node_detail {"agents":["mainagent","planner","worker"],"deferred":false,"de
 tool path_access {"agents":["mainagent","planner","worker"],"deferred":false,"description":"8a39d62c3bea5738","enabled":true,"exec":{},"key":"path_access","kind":"builtin","schema":"a1279e150f057d7b","system":true}
 tool pause_task {"agents":["auto"],"deferred":false,"description":"50631f69dad3706f","enabled":true,"exec":{},"key":"pause_task","kind":"builtin","schema":"7de2eb8b22ab7df6","system":true}
 tool prove_goal {"agents":["planner"],"deferred":false,"description":"c2993e7ab72b9cc9","enabled":true,"exec":{},"key":"prove_goal","kind":"builtin","schema":"2407e50f4ae97cca","system":true}
+tool py_exec {"agents":["worker"],"deferred":false,"description":"7c47c33f38ad86b6","enabled":true,"exec":{},"key":"py_exec","kind":"builtin","schema":"d66e54fadc4a5748","system":true}
 tool record_capability {"agents":["planner"],"deferred":false,"description":"ee7d6759a67afbe6","enabled":true,"exec":{},"key":"record_capability","kind":"builtin","schema":"68c11b730a983645","system":true}
 tool record_coverage {"agents":["worker"],"deferred":false,"description":"7645c7932a8e1b2e","enabled":true,"exec":{},"key":"record_coverage","kind":"builtin","schema":"4f8e547b2f159b1a","system":true}
 tool record_fact {"agents":["mainagent","worker"],"deferred":false,"description":"287b42083d24cff8","enabled":true,"exec":{},"key":"record_fact","kind":"builtin","schema":"6d202e1d8e48197f","system":true}

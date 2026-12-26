@@ -369,7 +369,7 @@ func TestSourceScanSurvivesAPanic(t *testing.T) {
 	e := newSourceExposure()
 	e.tasks = nil // the first write to it panics
 	scan := &exposureScan{running: true}
-	e.measure(1, base, filepath.Join(base, "work"), scan)
+	e.measure(t.Context(), 1, base, filepath.Join(base, "work"), scan)
 	if scan.running || scan.ended.IsZero() || len(e.slot) != 0 {
 		t.Errorf("scan = %+v, %d slots taken", scan, len(e.slot))
 	}
