@@ -145,7 +145,7 @@ func mcpClientSideResults(args map[string]any) map[string]any {
 		return def
 	}
 	scanID := getStr("scan_id")
-	if scanID == "" || strings.ContainsAny(scanID, " /\\.") {
+	if !filepath.IsLocal(scanID) || strings.ContainsAny(scanID, " /\\.") {
 		return mcpErr(fmt.Errorf("scan_id required"))
 	}
 	kind := strings.ToLower(firstNonEmptyStr(getStr("kind"), "all"))

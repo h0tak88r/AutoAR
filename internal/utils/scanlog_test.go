@@ -167,3 +167,21 @@ func TestReadPhaseLogFileSkipsBrokenLines(t *testing.T) {
 		t.Fatalf("entries = %+v, %v", entries, err)
 	}
 }
+
+// An id that is a path is no scan: nothing outside the results is read.
+func TestReadPhaseLogFileStaysInTheResults(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AUTOAR_RESULTS_DIR", filepath.Join(root, "results"))
+	dir := filepath.Join(root, "elsewhere", "phase-logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "urls.jsonl"), []byte(`{"level":"info","message":"one"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"", ".", "..", "../elsewhere", "results/../../elsewhere", filepath.Join(root, "elsewhere")} {
+		if entries, err := ReadPhaseLogFile(id, "urls"); err != nil || len(entries) != 0 {
+			t.Errorf("%q: %+v, %v", id, entries, err)
+		}
+	}
+}

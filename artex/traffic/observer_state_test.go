@@ -611,7 +611,11 @@ func TestTaskLeadsBehindABusyCatchUp(t *testing.T) {
 func holdParses(parses *parseLog) (held, release chan struct{}) {
 	held, release = make(chan struct{}, 8), make(chan struct{})
 	parses.setBlock(func(ctx context.Context, _ []int64) {
-		held <- struct{}{}
+		select {
+		case held <- struct{}{}:
+		case <-release: // nobody counts them any more
+		case <-ctx.Done():
+		}
 		select {
 		case <-release:
 		case <-ctx.Done():

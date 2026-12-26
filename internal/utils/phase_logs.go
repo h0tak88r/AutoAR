@@ -205,9 +205,11 @@ func ReadPhaseLogBuffer(scanID, phaseKey string) []phaseLogEntry {
 
 // ReadPhaseLogFile reads the persisted JSONL log file for a scan+phase.
 func ReadPhaseLogFile(scanID, phaseKey string) ([]phaseLogEntry, error) {
-	logDir := filepath.Join(GetScanResultsDir(scanID), "phase-logs")
 	filename := sanitizePhaseKey(phaseKey) + ".jsonl"
-	path := filepath.Join(logDir, filename)
+	if !filepath.IsLocal(scanID) || strings.ContainsAny(scanID, `/\`) || !filepath.IsLocal(filename) {
+		return nil, nil // no scan has such an id
+	}
+	path := filepath.Join(GetScanResultsDir(scanID), "phase-logs", filename)
 
 	raw, err := os.ReadFile(path)
 	if err != nil {
