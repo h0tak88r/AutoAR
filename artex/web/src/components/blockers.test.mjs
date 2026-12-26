@@ -31,7 +31,7 @@ const show = (blockers, standsStill = false) =>
   );
 const buttons = (html) =>
   [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/g)].map(([, attributes, label]) => [
-    label.replace(/<[^>]*>|<!--.*?-->/g, "").trim(),
+    label.split(/<[^>]*>/).join("").trim(),
     / disabled=""/.test(attributes),
   ]);
 

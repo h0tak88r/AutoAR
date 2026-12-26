@@ -408,7 +408,9 @@ func TestIssuedCredentialsForAHunt(t *testing.T) {
 		t.Errorf("without the platform: %v", got)
 	}
 	got := rows(form + "&platform=h1")
-	if len(got) != 2 || got[1]["login"] != "buyer@example.com" || got[1]["id"] != float64(text) || got[1]["host"] != "shop.example" || got[1]["note"] != "The program hands it out. Claimed by hunter-a" {
+	// Whether Acme stands before acme depends on the language of the database.
+	slices.SortFunc(got, func(a, b map[string]any) int { return strings.Compare(a["login"].(string), b["login"].(string)) })
+	if len(got) != 2 || got[0]["login"] != "buyer@example.com" || got[0]["id"] != float64(text) || got[0]["host"] != "shop.example" || got[0]["note"] != "The program hands it out. Claimed by hunter-a" {
 		t.Errorf("listed: %v", got)
 	}
 	if code, _, _ := huntReq(t, "member", "GET", form+"&platform=h1", nil); code != 403 {

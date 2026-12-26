@@ -656,8 +656,12 @@ func (e *resultFileTooLargeError) Error() string {
 // localScanResultFile returns the on-disk path and info of a scan's result file
 // (regular files only) or ok=false when it isn't stored locally.
 func localScanResultFile(scanID, fileName string) (path string, info os.FileInfo, ok bool) {
-	// #5: Prevent path traversal by ensuring the filename is just a base name.
-	path = filepath.Join(getScanResultsDir(scanID), filepath.Base(fileName))
+	// #5: Prevent path traversal: a scan is one folder of the results, a file one name in it.
+	name := filepath.Base(fileName)
+	if !filepath.IsLocal(scanID) || strings.ContainsAny(scanID, `/\`) || !filepath.IsLocal(name) {
+		return "", nil, false
+	}
+	path = filepath.Join(getScanResultsDir(scanID), name)
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return "", nil, false
