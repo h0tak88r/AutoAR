@@ -94,6 +94,9 @@ func TestCaptureMarkerMatchesSandbox(t *testing.T) {
 	if CaptureMarkerUser != sandbox.CaptureMarkerUser {
 		t.Fatalf("traffic marker %q, sandbox marker %q", CaptureMarkerUser, sandbox.CaptureMarkerUser)
 	}
+	if upstreamProxyLine != sandbox.EnvEgressUpstreamProxy {
+		t.Fatalf("traffic line %q, sandbox setting %q", upstreamProxyLine, sandbox.EnvEgressUpstreamProxy)
+	}
 }
 
 func TestCaptureDirectLeg(t *testing.T) {

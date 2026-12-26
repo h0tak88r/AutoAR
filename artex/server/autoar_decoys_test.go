@@ -625,7 +625,7 @@ func bigProgram(t *testing.T) (*Server, int64, func(host, path, headers, body st
 func TestPlannerHearsOfEveryHostOfAWildcard(t *testing.T) {
 	s, tid, record := bigProgram(t)
 	record("dev.example.test", "/config.txt", "Content-Type: text/plain\r\n", "key=AKIAIOSFODNN7EXAMPLE")
-	for i := range passiveSignalMaxHosts + 2 {
+	for i := range decoyHosts + 2 {
 		record(fmt.Sprintf("h%02d.example.test", i), "/", "Content-Type: text/html\r\n", "x")
 	}
 	w := s.decoyWatch(tid)
@@ -655,7 +655,7 @@ func TestFindingsAfter(t *testing.T) {
 // still hears of a decoy on the host it works on.
 func TestPlannerHearsOfDecoysInABigProgram(t *testing.T) {
 	s, tid, record := bigProgram(t)
-	for i := range passiveSignalMaxHosts + 4 {
+	for i := range decoyHosts + 4 {
 		if _, err := s.m.assets.AddOperatorScope(tid, "root_domain", fmt.Sprintf("a%02d.test", i), "in scope"); err != nil {
 			t.Fatal(err)
 		}
@@ -681,43 +681,6 @@ func TestPlannerHearsOfDecoysInABigProgram(t *testing.T) {
 		}
 	}
 	t.Fatal("the planner does not hear of the decoy")
-}
-
-// Decoys are looked for on every entry, but proxies and causal leads only on the first ones, as
-// the original does: each of them costs a hunt more rounds before it may end.
-func TestLeadsOfTheFirstEntriesOnly(t *testing.T) {
-	s, tid, _ := bigProgram(t)
-	for i := range passiveSignalMaxHosts + 4 {
-		host := fmt.Sprintf("www.a%02d.test", i)
-		if _, err := s.m.assets.AddOperatorScope(tid, "root_domain", host[4:], "in scope"); err != nil {
-			t.Fatal(err)
-		}
-		observe := func(id, method, path, contentType, body string) {
-			s.m.traffic.CausalAnalyzer().Observe(traffic.Observed{ID: fmt.Sprintf("%s-%d", id, i), TaskID: strconv.FormatInt(tid, 10), Method: method,
-				URL: "https://" + host + path, Host: host, Template: path, Status: 200, DurationMS: 10, ReqHeader: http.Header{"Cookie": {"sid=" + host}},
-				RespHeader: http.Header{"Content-Type": {contentType}}, RespBody: []byte(body)})
-		}
-		observe("topo", "GET", "/", "text/html", "<html>\nHost: internal.router\n</html>")
-		observe("before", "GET", "/profile", "application/json", `{"role":"user"}`)
-		observe("change", "POST", "/login", "application/json", `{"error":"denied"}`)
-		observe("after", "GET", "/profile", "application/json", `{"role":"admin"}`)
-	}
-	if n := len(s.declaredScopeTargetsForSignals(tid)); n != passiveSignalMaxHosts+5 {
-		t.Fatalf("%d entries", n)
-	}
-	const first = passiveSignalMaxHosts - 1 // example.test is an entry, too
-	if n := len(s.taskProxyStacks(tid)); n != first {
-		t.Fatalf("%d proxies hold the end of the hunt", n)
-	}
-	leads := map[string]bool{}
-	for _, sig := range s.taskPassiveTrafficSignals(tid) {
-		if sig.Kind == "DIRTY_STATE_MUTATION" {
-			leads[sig.Host] = true
-		}
-	}
-	if len(leads) != first {
-		t.Fatalf("causal leads on %d hosts", len(leads))
-	}
 }
 
 // A look that took long is followed by a rest, so that a big hunt keeps no core busy.

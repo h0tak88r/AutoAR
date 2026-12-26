@@ -1992,6 +1992,7 @@
   "Run duration (first step → last step)": "Çalışma süresi (ilk adım → son adım)",
   "Run duration (seconds, 0 = unlimited)": "Çalışma süresi (saniye, 0 = sınırsız)",
   "Run mode": "Çalıştırma modu",
+  "Run Python code in a persistent session (always included with Bash)": "Kalıcı bir oturumda Python kodu çalıştırır (Bash ile her zaman dahildir)",
   "Running": "Çalışıyor",
   "Running intents": "Yürütülen niyetler",
   "Running or unfinished hunts must be paused first": "Çalışan veya tamamlanmamış görevler önce duraklatılmalıdır",

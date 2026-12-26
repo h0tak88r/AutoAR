@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,180 @@ type dreamerService struct {
 }
 
 const dreamerMinOutputTokens = 4096
+
+const (
+	dreamerTextRunes      = 1500 // visible text of an activity or a fact
+	dreamerQualifierRunes = 192
+	// agent.Dreamer refuses a whole window when one source or their JSON is
+	// larger than this, and the same window would come back at the next pass.
+	dreamerSourceBytes = 4096
+	dreamerWindowBytes = 24 << 10
+	// The activities leave the rest of the window to the facts. One activity
+	// always fits, also when JSON escaping makes its text six times longer.
+	dreamerActivityBytes = 14 << 10
+	// Characters read of a stored record, and how much of the end is dropped
+	// from one that is longer.
+	dreamerReadRunes = 16 << 10
+	dreamerReadTail  = 8 << 10
+)
+
+// dreamerCut bounds text in characters and in bytes and marks a cut with an
+// ellipsis.
+func dreamerCut(text string, runes, size int) string {
+	if len(text) <= size && utf8.RuneCountInString(text) <= runes {
+		return text
+	}
+	const mark = "\u2026"
+	end, n := 0, 0
+	for i := range text {
+		if n == runes || i > size-len(mark) {
+			break
+		}
+		end = i
+		n++
+	}
+	return strings.TrimSpace(text[:end]) + mark
+}
+
+// dreamerSecretPrefixSuffixLen returns the byte length of the longest non-empty
+// proper prefix of secret that is a suffix of text (0 if none), using the KMP
+// prefix function in O(len(secret)) time.
+func dreamerSecretPrefixSuffixLen(secret, text string) int {
+	if len(secret) <= 1 || len(text) == 0 {
+		return 0
+	}
+	// Only the final len(secret)-1 bytes of text can form a proper prefix of secret.
+	tail := text
+	if len(tail) >= len(secret) {
+		tail = tail[len(tail)-(len(secret)-1):]
+	}
+	pi := make([]int, len(secret)-1)
+	for i, j := 1, 0; i < len(pi); i++ {
+		for j > 0 && secret[i] != secret[j] {
+			j = pi[j-1]
+		}
+		if secret[i] == secret[j] {
+			j++
+		}
+		pi[i] = j
+	}
+	j := 0
+	for i := 0; i < len(tail); i++ {
+		for j > 0 && tail[i] != secret[j] {
+			j = pi[j-1]
+		}
+		if tail[i] == secret[j] {
+			j++
+		}
+	}
+	for j > 0 && !utf8.RuneStart(secret[j]) {
+		j = pi[j-1]
+	}
+	return j
+}
+
+// dreamerCanonEOL collapses every \r+\n sequence to \n so line-ending
+// canonicalization is idempotent (dreamerCanonEOL(dreamerCanonEOL(s)) ==
+// dreamerCanonEOL(s)) and matches raw, CRLF, multi-CR LF, and LF copies alike.
+func dreamerCanonEOL(s string) string {
+	if !strings.ContainsRune(s, '\r') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\r' {
+			j := i + 1
+			for j < len(s) && s[j] == '\r' {
+				j++
+			}
+			if j < len(s) && s[j] == '\n' {
+				b.WriteByte('\n')
+				i = j + 1
+				continue
+			}
+			b.WriteString(s[i:j])
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// dreamerMaskSecrets masks every stored credential in text, applying idempotent
+// line-ending canonicalization first so multiline credentials match regardless
+// of raw, CRLF, multi-CR LF, or LF line-ending variants. When truncated is true,
+// any trailing prefix of a stored credential split by the SQL read boundary is
+// also masked in the same span-merging pass so no lines or fragments survive
+// code omission or line trimming.
+func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
+	norm := dreamerCanonEOL(text)
+	if len(secrets) == 0 || norm == "" {
+		return norm
+	}
+	var spans [][2]int
+	var trailingCRNorm string
+	if truncated && strings.HasSuffix(norm, "\r") {
+		trailingCRNorm = strings.TrimRight(norm, "\r") + "\n"
+	}
+	for _, raw := range secrets {
+		s := dreamerCanonEOL(raw)
+		if s == "" {
+			continue
+		}
+		for from := 0; ; {
+			i := strings.Index(norm[from:], s)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, [2]int{from + i, from + i + len(s)})
+			from += i + 1
+		}
+		if truncated {
+			if k := dreamerSecretPrefixSuffixLen(s, norm); k > 0 {
+				spans = append(spans, [2]int{len(norm) - k, len(norm)})
+			}
+			if trailingCRNorm != "" {
+				if k := dreamerSecretPrefixSuffixLen(s, trailingCRNorm); k > 0 {
+					spans = append(spans, [2]int{len(trailingCRNorm) - k, len(norm)})
+				}
+			}
+		}
+	}
+	if len(spans) == 0 {
+		return norm
+	}
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	var out strings.Builder
+	end := 0
+	for i, sp := range spans {
+		if i == 0 || sp[0] >= end {
+			out.WriteString(norm[end:sp[0]])
+			out.WriteString(chatbridge.Redacted)
+		}
+		end = max(end, sp[1])
+	}
+	out.WriteString(norm[end:])
+	return out.String()
+}
+
+// dreamerProjectActivityText cleans and bounds one activity text read with SQL
+// left(..., dreamerReadRunes+1), masking complete stored secrets and any partial
+// secret prefix split at the read boundary before code omission, marker
+// neutralisation, and trailing-line/tail trimming.
+func dreamerProjectActivityText(detail string, secrets []string) string {
+	truncated := utf8.RuneCountInString(detail) > dreamerReadRunes
+	text := dreamerMaskSecrets(detail, secrets, truncated)
+	text = agent.NeutraliseDataMarker(chatbridge.SafeText(text, secrets, 0))
+	if truncated {
+		// The read can end inside a secret not in task_credentials (e.g. a
+		// pattern-matched token). Drop the final cleaned line or tail.
+		text = strings.ToValidUTF8(text[:max(strings.LastIndexByte(text, '\n'), len(text)-dreamerReadTail, 0)], "")
+	}
+	return dreamerCut(text, dreamerTextRunes, dreamerSourceBytes)
+}
 
 // dreamerRequestConfig prepares the per-pass provider config for Dreamer's JSON
 // reflection without changing the stored profile or task agents. A larger
@@ -337,7 +512,11 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	}
 	input, _ := json.Marshal(snapshot.Sources)
 	hash := sha256.Sum256(input)
-	code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, hex.EncodeToString(hash[:]), payload, dreamerWritebacks(result)))
+	writebacks := dreamerWritebacks(result)
+	code = dreamerCommitStatus(s.m.pg.PublishDreamerPass(ctx, claim, next, hex.EncodeToString(hash[:]), payload, writebacks))
+	if code == "" && slices.ContainsFunc(writebacks, func(wb db.DreamerWriteback) bool { return wb.Kind == db.KindIntent && wb.NodeID > 0 }) {
+		t.Notify()
+	}
 }
 
 // dreamerWritebacks routes each candidate of a published review to its
@@ -372,12 +551,14 @@ func dreamerWriteback(proposal agent.DreamerProposal) db.DreamerWriteback {
 		"provenance":      "unverified",
 		"provenance_note": "recovered by Dreamer; evidence quotes the stored candidate batch verbatim",
 	}
+	wb := db.DreamerWriteback{Kind: db.KindFact, Payload: payload}
 	if proposal.Kind == "relation" {
 		payload["relation"] = proposal.Relation
 		payload["from_fact_id"] = proposal.FromFactID
 		payload["to_fact_id"] = proposal.ToFactID
+		wb.Relates = []int64{proposal.FromFactID, proposal.ToFactID}
 	}
-	return db.DreamerWriteback{Kind: db.KindFact, Payload: payload}
+	return wb
 }
 
 func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSnapshot, []int64, error) {
@@ -402,31 +583,35 @@ func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSna
 			secrets = append(secrets, c.Password)
 		}
 	}
+	// Cut only the result of clean: a cut before the masking could leave a part of
+	// a secret, and one before the neutralising could grow beyond the limits.
 	clean := func(text string) string {
-		text = chatbridge.MaskSecrets(text, secrets)
-		return chatbridge.SafeText(text, secrets, 192)
+		text = dreamerMaskSecrets(text, secrets, false)
+		return agent.NeutraliseDataMarker(chatbridge.SafeText(text, secrets, 0))
 	}
-	appendSource := func(source agent.DreamerSource) bool {
+	appendSource := func(source agent.DreamerSource, window int) bool {
 		if source.Text == "" || source.Origin == "dreamer" {
 			return true
 		}
+		source.Origin = agent.NeutraliseDataMarker(source.Origin)
 		if !utf8.ValidString(source.Origin) || len(source.Origin) > 128 {
 			source.Origin = source.Kind
 		}
 		candidate := append(out.Sources, source)
 		raw, _ := json.Marshal(candidate)
-		if len(raw) > 24*1024 {
+		if len(raw) > window {
 			return false
 		}
 		out.Sources = candidate
 		return true
 	}
 	rows, err := s.m.pg.QueryContext(ctx, `SELECT id,COALESCE(worker,''),COALESCE(kind,''),
-CASE WHEN kind='thinking' THEN '' ELSE left(COALESCE(detail,''),4096) END,
-CASE WHEN kind='thinking' THEN '' ELSE left(COALESCE(summary,''),1024) END,created_at
-FROM activity a WHERE exploration_id=$1 AND COALESCE(kind,'') NOT IN ('thinking','usage') AND COALESCE(worker,'')<>'dreamer'
+CASE WHEN kind='thinking' THEN '' ELSE left(COALESCE(detail,''),$3) END,
+CASE WHEN kind='thinking' THEN '' ELSE left(COALESCE(summary,''),$3) END,created_at
+FROM activity a WHERE a.exploration_id=$1
+AND `+db.DreamerEligibleActivitySQL("a")+`
 AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity seen WHERE seen.task_id=$2 AND seen.activity_id=a.id)
-ORDER BY id LIMIT 20`, t.ExpID, id)
+ORDER BY a.id LIMIT 20`, t.ExpID, id, dreamerReadRunes+1)
 	if err != nil {
 		return out, nil, err
 	}
@@ -446,7 +631,8 @@ ORDER BY id LIMIT 20`, t.ExpID, id)
 			if worker == "" {
 				worker = "activity"
 			}
-			if !appendSource(agent.DreamerSource{TaskID: id, Kind: "activity", ID: record, Origin: worker, RecordedAt: at.Format(time.RFC3339Nano), Text: clean(detail)}) {
+			text := dreamerProjectActivityText(detail, secrets)
+			if !appendSource(agent.DreamerSource{TaskID: id, Kind: "activity", ID: record, Origin: worker, RecordedAt: at.Format(time.RFC3339Nano), Text: text}, dreamerActivityBytes) {
 				break
 			}
 		}
@@ -460,8 +646,22 @@ ORDER BY id LIMIT 20`, t.ExpID, id)
 	if len(out.Sources) == 0 {
 		return out, processed, nil
 	}
-	facts, err := s.m.pg.QueryContext(ctx, `SELECT id,COALESCE(origin,'fact'),COALESCE(payload->>'summary',''),COALESCE(payload->>'confidence',''),COALESCE(payload->>'source',''),COALESCE(payload->>'provenance',''),COALESCE(payload->>'provenance_note',''),created_at
-FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND COALESCE(origin,'')<>'dreamer' ORDER BY id DESC LIMIT 4`, t.ExpID)
+	facts, err := s.m.pg.QueryContext(ctx, `SELECT f.id,COALESCE(f.origin,'fact'),COALESCE(f.payload->>'summary',''),COALESCE(f.payload->>'confidence',''),COALESCE(f.payload->>'source',''),COALESCE(f.payload->>'provenance',''),COALESCE(f.payload->>'provenance_note',''),f.created_at
+FROM exploration_nodes f WHERE f.exploration_id=$1 AND f.kind='fact' AND COALESCE(f.origin,'')<>'dreamer'
+AND COALESCE(f.payload->>'source','')<>'inference'
+AND NOT EXISTS(SELECT 1 FROM exploration_edges e
+JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=e.exploration_id
+WHERE e.exploration_id=f.exploration_id AND e.dst_id=f.id AND e.rel='yields' AND n.origin='dreamer')
+AND (
+  NULLIF(f.payload->>'provenance_activity_id','') IS NULL
+  OR EXISTS(SELECT 1 FROM activity pa
+    WHERE pa.id = CASE
+        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
+        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
+      END
+      AND pa.exploration_id=f.exploration_id AND `+db.DreamerEligibleActivitySQL("pa")+`)
+)
+ORDER BY f.id DESC LIMIT 20`, t.ExpID)
 	if err != nil {
 		return out, nil, err
 	}
@@ -479,15 +679,15 @@ FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND COALESCE(orig
 		if origin == "" {
 			origin = "fact"
 		}
-		summary = clean(summary)
+		qualifiers := ""
 		for _, qualifier := range []struct{ name, value string }{{"confidence", confidence}, {"source", source}, {"provenance", provenance}, {"provenance_note", note}} {
 			if qualifier.value != "" {
-				summary += "\n" + qualifier.name + "=" + clean(qualifier.value)
+				qualifiers += "\n" + qualifier.name + "=" + dreamerCut(clean(qualifier.value), dreamerQualifierRunes, dreamerSourceBytes)
 			}
 		}
-		if !appendSource(agent.DreamerSource{TaskID: id, Kind: "fact", ID: record, Origin: origin, RecordedAt: at.Format(time.RFC3339Nano), Text: summary}) {
-			break
-		}
+		summary = dreamerCut(clean(summary), dreamerTextRunes, dreamerSourceBytes-len(qualifiers)) + qualifiers
+		// A fact that does not fit leaves its room to the next, smaller one.
+		appendSource(agent.DreamerSource{TaskID: id, Kind: "fact", ID: record, Origin: origin, RecordedAt: at.Format(time.RFC3339Nano), Text: summary}, dreamerWindowBytes)
 	}
 	return out, processed, facts.Err()
 }

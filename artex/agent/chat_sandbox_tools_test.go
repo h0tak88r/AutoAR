@@ -74,6 +74,9 @@ func TestChatWithholdsSandboxToolsWithoutSandboxContext(t *testing.T) {
 					t.Errorf("%s offered = %v, want %v", name, p.tools[name], !tc.withhold)
 				}
 			}
+			if p.tools["py_exec"] {
+				t.Error("a chat agent is offered py_exec")
+			}
 			if !p.tools["Read"] {
 				t.Error("confined file tools must stay available")
 			}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,12 @@ func fakeToolPATH(t *testing.T, names ...string) {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range names {
+		// Windows treats a file as executable by its extension, so exec.LookPath
+		// finds "nmap" only as "nmap.exe" (via PATHEXT); unix needs the exact
+		// name with the executable bit set.
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}

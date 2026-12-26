@@ -22,10 +22,28 @@ func latencyRun(durations []int64) (run int, oracle bool) {
 	if n < latencyOracleWarmup {
 		return 0, false
 	}
+	run = n
+	for _, middle := range latencySplits(durations) {
+		oracle = true
+		same := 1
+		for same < run && (durations[n-1-same] > middle) == (durations[n-1] > middle) {
+			same++
+		}
+		run = same
+	}
+	return run, oracle
+}
+
+// latencySplits returns the durations that part two speeds, by the rule of latencyRun.
+func latencySplits(durations []int64) []int64 {
+	n := len(durations)
+	if n < latencyOracleWarmup {
+		return nil
+	}
 	sorted := slices.Clone(durations)
 	slices.Sort(sorted)
 	least := max(3, n/12)
-	run = n
+	var middles []int64
 	for i := least; i <= n-least; i++ {
 		if sorted[i]-sorted[i-1] < latencyOracleMinGap {
 			continue
@@ -35,15 +53,9 @@ func latencyRun(durations []int64) (run int, oracle bool) {
 		if gap := slowEnd - slowWidth - fastEnd; 2*gap < 3*max(fastWidth, slowWidth) {
 			continue
 		}
-		oracle = true
-		middle := (sorted[i-1] + sorted[i]) / 2
-		same := 1
-		for same < run && (durations[n-1-same] > middle) == (durations[n-1] > middle) {
-			same++
-		}
-		run = same
+		middles = append(middles, (sorted[i-1]+sorted[i])/2)
 	}
-	return run, oracle
+	return middles
 }
 
 // latencyWidth returns how wide the sorted durations of one speed spread and where

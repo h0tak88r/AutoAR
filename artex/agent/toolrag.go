@@ -18,10 +18,15 @@ import (
 // AugmentTools after ToolResolve (binding + enabled filters), so it only ever
 // removes tools from that list: it cannot add an unbound or disabled tool, never
 // rewrites a description or schema, and never reads the database. Off by default.
+//
+// Always kept, when the agent has them: the names in toolRAGCore, the SDK file and
+// shell tools, deferred tools (every MCP tool, custom tools marked deferred) and
+// every custom tool of the operator (OperatorTool). Only the other built-in tools
+// compete for the k places.
 
 const (
 	toolRAGEnv        = "ARTEX_TOOL_RAG"      // "1"/"true"/"on"/"yes" enables; anything else (incl. unset) = off
-	toolRAGTopKEnv    = "ARTEX_TOOL_RAG_TOPK" // non-core tools kept; default toolRAGDefaultK
+	toolRAGTopKEnv    = "ARTEX_TOOL_RAG_TOPK" // how many of the other built-in tools stay; default toolRAGDefaultK
 	toolRAGDefaultK   = 12
 	toolRAGMinCatalog = 20 // smaller catalogs are passed through whole
 )
@@ -31,6 +36,23 @@ var toolRAGCore = map[string]bool{
 	"record_fact": true, "insert_assets": true, "report_finding": true, "list_findings": true,
 	"graph_overview": true, "node_detail": true, "add_intent": true, "steer_work": true,
 	"ask_operator": true, "prove_goal": true, "goal_met": true, "list_assets": true, "lease_status": true, "wait_for_lease": true, "task_brief": true,
+	// Execution tools: an intent can need any of them, whatever words it uses.
+	"Bash": true, "Read": true, "Write": true, "Edit": true, "Grep": true, "LS": true, "py_exec": true,
+	"shell_open": true, "shell_send": true, "shell_read": true, "shell_close": true, "shell_list": true,
+	"RawHTTP": true, "WebFetch": true, "Skill": true,
+}
+
+// OperatorTool marks a custom tool of the operator, which the projection never
+// hides. The marker must be the outermost wrapper when applyToolRAG runs.
+func OperatorTool(t actool.CoreTool) actool.CoreTool { return &operatorTool{CoreTool: t} }
+
+type operatorTool struct{ actool.CoreTool }
+
+// AcceptsRawInput forwards the wrapped tool's opt-out of the harness schema
+// check; the embedded interface alone would hide it.
+func (o *operatorTool) AcceptsRawInput() bool {
+	r, ok := o.CoreTool.(interface{ AcceptsRawInput() bool })
+	return ok && r.AcceptsRawInput()
 }
 
 type toolQueryKey struct{}
@@ -45,7 +67,7 @@ func WithToolQuery(ctx context.Context, q string) context.Context {
 // more relevant. It must be pure: no network, no database.
 type ToolScorer func(query string, tools []actool.CoreTool) ([]float64, error)
 
-// projectTools keeps the tools in keep (core / harness / deferred names) plus the
+// projectTools keeps the tools in keep (core / harness / deferred / custom names) plus the
 // k best-scoring other tools, preserving the input order. It falls back to the full
 // list (projected=false) on an empty query, a catalog under toolRAGMinCatalog, or a
 // scorer error.
@@ -152,11 +174,11 @@ func tokenize(s string) []string {
 }
 
 // toolRAGKeep: names never hidden by the projection — the core set, the harness
-// tools every agent relies on (file/shell tools, interactive shell, Skill
-// meta-tool), and deferred tools (schemas already withheld; dropping them would
-// desync the deferred block and the skill unlock gate).
+// tools every agent relies on (file/shell tools, interactive shell), and deferred
+// tools (schemas already withheld; dropping them would desync the deferred block
+// and the skill unlock gate). applyToolRAG adds the custom tools.
 func toolRAGKeep(deferred []string) map[string]bool {
-	keep := map[string]bool{"Skill": true}
+	keep := map[string]bool{}
 	for n := range toolRAGCore {
 		keep[n] = true
 	}
@@ -180,8 +202,14 @@ func applyToolRAG(ctx context.Context, agentKey string, tools []actool.CoreTool,
 	if kerr != nil || k <= 0 {
 		k = toolRAGDefaultK
 	}
+	keep := toolRAGKeep(deferred)
+	for _, t := range tools {
+		if _, ok := t.(*operatorTool); ok {
+			keep[t.Name()] = true
+		}
+	}
 	query, _ := ctx.Value(toolQueryKey{}).(string)
-	out, projected, err := projectTools(query, tools, toolRAGKeep(deferred), k, score)
+	out, projected, err := projectTools(query, tools, keep, k, score)
 	if err != nil {
 		slog.Warn("[tool-rag] scoring failed, using full catalog", "agent", agentKey, "tools", len(tools), "err", err)
 	} else if !projected {

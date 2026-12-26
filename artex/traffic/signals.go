@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -31,6 +30,14 @@ const (
 	signalMinReflectedLen = 6
 	signalMaxDetailLen    = 200
 	signalCacheMaxEntries = 64
+	// A script longer than signalMaxBodyParse is also read at its end, where
+	// bundlers write the source-map directive. A compressed one has to be decoded
+	// up to there: signalJSDecodeMax bounds one script, signalJSDecodeBudget a
+	// scan. The planner gives a host as little as 350 ms, and a scan that runs out
+	// of time loses the leads of its older exchanges and is not cached.
+	signalJSTailBytes    = 8 << 10
+	signalJSDecodeMax    = 8 << 20
+	signalJSDecodeBudget = 16 << 20
 )
 
 // PassiveSignal is one deduplicated, zero-request vulnerability lead extracted
@@ -83,6 +90,8 @@ type signalCacheEntry struct {
 	signals       []PassiveSignal
 	marks         map[string]string
 	baselineHosts map[string]bool
+	streams       []string // ids of the exchanges whose messages were read
+	streamStamp   int64
 }
 
 type signalAcc struct {
@@ -109,8 +118,8 @@ func (t *Traffic) Signals(ctx context.Context, host string, limit int) (SignalRe
 // signalScanLimit most recent recorded exchanges matching opts.Host (optionally
 // including subdomains when opts.IncludeSubdomains is true). It sends no network
 // requests, never exposes credential/cookie/secret values, caches completed scans
-// per (host, scope, latest rowid+count), and returns partial results if ctx
-// expires mid-scan.
+// per (host, scope, latest rowid+count, messages of its streams), and returns
+// partial results if ctx expires mid-scan.
 func (t *Traffic) SignalsWithOptions(ctx context.Context, opts SignalOptions) (SignalReport, error) {
 	return t.signalsWithOptions(ctx, opts, nil, false)
 }
@@ -185,7 +194,7 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 		cached, hit := t.sigCache[cacheKey]
 		sameGen := t.sigCacheGen == cacheGen
 		t.sigCacheMu.Unlock()
-		if sameGen && hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount {
+		if sameGen && hit && cached.maxRowID == maxRowID && cached.rowCount == rowCount && t.streamsUnchanged(ctx, cached) {
 			return sliceSignalReport(displayHost, cached.scanned, cached.scanTruncated, cached.signals, limit), decoyScan{
 				marks:         cached.marks,
 				truncated:     cached.scanTruncated,
@@ -199,8 +208,7 @@ func (t *Traffic) scanSignals(ctx context.Context, opts SignalOptions, taskIDs [
 	// cached, so the next scan reads the blob once it is back.
 	blobFallback := false
 
-	q := `SELECT e.id, COALESCE(e.task_id, ''), lower(e.host), e.method, COALESCE(e.url_template, ''), e.url, e.status, COALESCE(e.content_type, ''),
-COALESCE(b.req_head, ''), substr(b.req_body, 1, ?), COALESCE(b.resp_head, ''), substr(b.resp_body, 1, ?), COALESCE(b.resp_blob, ''), e.duration_ms
+	q := `SELECT ` + signalRowColumns + `
 FROM exchanges e
 LEFT JOIN exchange_bodies b ON b.id = e.id
 WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
@@ -210,48 +218,22 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 	}
 	defer rows.Close()
 
-	byKey := make(map[string]*signalAcc)
-	record := func(sig PassiveSignal) {
-		sig.Template = sanitizeSignalTemplate(sig.Template)
-		sig.Detail = cleanSignalDetail(redactSignalText(sig.Detail))
-		sig.Key = sig.Kind + "|" + sig.Host + "|" + sig.Method + "|" + sig.Template + "|" + sig.Param + "|" + sig.Context
-		if acc := byKey[sig.Key]; acc != nil {
-			acc.sig.Count++
-			if severityRank(sig.Severity) < severityRank(acc.sig.Severity) {
-				acc.sig.Severity = sig.Severity
-				acc.sig.Detail = sig.Detail
-				acc.sig.SampleID = sig.SampleID
-			}
-			return
-		}
-		sig.Count = 1
-		byKey[sig.Key] = &signalAcc{sig: sig}
-	}
-	// Routes seen answering 401/403: the evidence that a route checks credentials.
-	refusing := make(map[string]bool)
-	access := newAccessObserver()
-
-	scanned := 0
 	scanTruncated := false
 	timedOut := false
-	deceptionRecords := make([]deceptionRecord, 0, 128)
+	parsed := make([]*signalRow, 0, 128)
+	jsDecodeBudget := signalJSDecodeBudget
 	for rows.Next() {
 		if ctx.Err() != nil {
 			scanTruncated = true
 			timedOut = true
 			break
 		}
-		if scanned == signalScanLimit {
+		if len(parsed) == signalScanLimit {
 			scanTruncated = true
 			break
 		}
-		var (
-			id, taskID, rowHost, method, tmpl, rawURL, ctype, reqHead, respHead, respBlob string
-			status                                                                        int
-			reqBody, respBody                                                             []byte
-			durationMS                                                                    int64
-		)
-		if err := rows.Scan(&id, &taskID, &rowHost, &method, &tmpl, &rawURL, &status, &ctype, &reqHead, &reqBody, &respHead, &respBody, &respBlob, &durationMS); err != nil {
+		x, err := scanSignalExchange(rows)
+		if err != nil {
 			if ctx.Err() != nil {
 				scanTruncated = true
 				timedOut = true
@@ -259,109 +241,9 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			}
 			return SignalReport{}, decoyScan{}, err
 		}
-		scanned++
-		sigHost := rowHost
-		if sigHost == "" {
-			sigHost = displayHost
-		}
-		if port != "" && !strings.Contains(sigHost, ":") {
-			sigHost = net.JoinHostPort(sigHost, port)
-		}
-		method = canonicalMethod(method)
-		rawTmpl := templateOrPath(tmpl, rawURL)
-		tmpl = sanitizeSignalTemplate(rawTmpl)
-
-		var reqHeaders, respHeaders []HARHeader
-		if reqHead != "" {
-			_, reqHeaders = parseStoredRequestHead(reqHead)
-		}
-		if respHead != "" {
-			_, _, respHeaders = parseStoredResponseHead(respHead)
-		}
-
-		var reqCT, reqOrigin, respEncoding, respCT string
-		for _, h := range reqHeaders {
-			switch strings.ToLower(strings.TrimSpace(h.Name)) {
-			case "content-type":
-				reqCT = strings.ToLower(strings.TrimSpace(h.Value))
-			case "origin":
-				reqOrigin = strings.TrimSpace(h.Value)
-			}
-		}
-		for _, h := range respHeaders {
-			switch strings.ToLower(strings.TrimSpace(h.Name)) {
-			case "content-encoding":
-				respEncoding = strings.TrimSpace(h.Value)
-			case "content-type":
-				respCT = strings.ToLower(strings.TrimSpace(h.Value))
-			}
-		}
-		if respCT == "" {
-			respCT = strings.ToLower(strings.TrimSpace(ctype))
-		}
-		mime := shortContentType(respCT)
-		isHTTPS := strings.HasPrefix(strings.ToLower(rawURL), "https://")
-
-		emit := func(sig PassiveSignal) {
-			sig.Host = sigHost
-			record(sig)
-		}
-		if status == 401 || status == 403 {
-			refusing[sigHost+"|"+method+"|"+tmpl] = true
-		}
-
-		// Header-level detectors run regardless of response body MIME type.
-		detectCORSMisconfig(id, method, tmpl, rawURL, reqOrigin, respHeaders, emit)
-		detectWeakJWTs(id, method, tmpl, status, reqHeaders, respHeaders, emit)
-		detectCookieFlags(id, method, tmpl, isHTTPS, respHeaders, emit)
-
-		// Inspect the first signalMaxBodyParse bytes of response bodies (never
-		// dropping bodies > 128 KiB outright; skip binary MIME types).
-		// A body above maxInlineBody lives in the blob store and resp_body holds
-		// only its preview (or, for a compressed body, a binary tag), so the
-		// prefix is read from the blob instead.
-		var decodedResp []byte
-		// If the blob cannot be opened or yields nothing, fall back to the
-		// inline preview so the exchange is scanned no worse than before.
-		// Only an unavailable blob (a storage condition that can clear) keeps
-		// the report out of the cache; a blob that opens but decodes to
-		// nothing (e.g. an unsupported Content-Encoding) is deterministic and
-		// stays cacheable.
-		if !isBinarySignalMIME(mime) {
-			blobRead := false
-			if respBlob != "" {
-				decodedResp, blobRead = t.signalBlobPrefix(respBlob, respEncoding, signalMaxBodyParse)
-				if !blobRead {
-					blobFallback = true
-				}
-			}
-			if (!blobRead || len(decodedResp) == 0) && len(respBody) > 0 {
-				decodedResp = decodeSignalBodyPrefix(respBody, respEncoding, signalMaxBodyParse)
-			}
-		}
-
-		respText := ""
-		if len(decodedResp) > 0 && !looksBinaryBytes(decodedResp) {
-			respText = string(decodedResp)
-		}
-		deceptionRecords = append(deceptionRecords, deceptionRecord{
-			ID: id, TaskID: taskID, Host: sigHost, Method: method, Template: rawTmpl,
-			URL: rawURL, Status: status, RespHeader: harHeadersToHTTP(respHeaders), RespBody: decodedResp,
-			Facts: honeypotFactsOf(durationMS, reqHead, rawURL, reqBody),
-		})
-
-		access.observe(sigHost, method, tmpl, id, rawURL, status, mime, reqCT, reqHeaders, respHeaders, reqBody, respText)
-		detectSourceMaps(id, method, tmpl, rawURL, status, mime, respText, emit)
-		if respText != "" {
-			detectSecretLeaks(id, method, tmpl, respText, emit)
-			detectErrorDisclosure(id, method, tmpl, status, respText, emit)
-		}
-		if len(reqBody) <= signalMaxBodyParse {
-			params := extractReflectableParams(rawURL, reqCT, reqBody)
-			if len(params) > 0 {
-				detectReflectedParams(id, method, tmpl, mime, params, respHeaders, respText, emit)
-			}
-		}
+		row := t.parseSignalRow(ctx, x, signalHostLabel(x.host, displayHost, port), false, &jsDecodeBudget)
+		blobFallback = blobFallback || row.blobMissing
+		parsed = append(parsed, row)
 	}
 	if err := rows.Err(); err != nil && !timedOut {
 		if ctx.Err() != nil {
@@ -371,71 +253,37 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			return SignalReport{}, decoyScan{}, err
 		}
 	}
+	scanned := len(parsed)
 
+	// Messages carry no row number, so a scan of what was there up to maxRowID
+	// leaves them out.
+	var streams []string
+	streamStamp, streamsRead := int64(0), true
+	if !timedOut && opts.maxRowID == 0 {
+		streams, streamStamp, streamsRead = t.scanStreams(ctx, newestStreams(parsed))
+	}
+
+	var oobSignals []PassiveSignal
+	if st := t.oob.Load(); st != nil {
+		oobSignals = oobPassiveSignals(st, taskIDs, hostName, port, includeSub, displayHost)
+	}
+	fold := foldSignalRows(parsed, displayHost, port, timedOut, oobSignals)
+	signals := fold.signals
 	var marks map[string]string
 	var baselineHosts map[string]bool
-	if !timedOut {
-		deception := analyzeDeception(deceptionRecords)
-		// Keep marks nil when any required blob was unavailable: a truncated
-		// preview can hide baseline links and make a decoy look clean. The
-		// ordinary signal report keeps the existing preview fallback.
-		if !blobFallback {
-			marks = deception.Marks
-			baselineHosts = deception.BaselineHosts
-		}
-		for _, sig := range deception.Signals {
-			record(sig)
-		}
+	// Keep marks nil when any required blob was unavailable: a truncated
+	// preview can hide baseline links and make a decoy look clean. The
+	// ordinary signal report keeps the existing preview fallback.
+	if !blobFallback {
+		marks = fold.deception.Marks
+		baselineHosts = fold.deception.BaselineHosts
 	}
-	if st := t.oob.Load(); st != nil {
-		for _, sig := range oobPassiveSignals(st, taskIDs, hostName, port, includeSub, displayHost) {
-			byKey[sig.Key] = &signalAcc{sig: sig}
-		}
-	}
-	signals := make([]PassiveSignal, 0, len(byKey))
-	for _, acc := range byKey {
-		// Request-side Authorization JWT signals (reported low by detectWeakJWTs)
-		// are real leads only on a route that refuses other requests.
-		if s := &acc.sig; s.Kind == "weak_jwt" && s.Param == "Authorization" && s.Severity == "low" && refusing[s.Host+"|"+s.Method+"|"+s.Template] {
-			upgradeRefusedRequestJWT(s)
-		}
-		signals = append(signals, acc.sig)
-	}
-	if !timedOut {
-		// "Never requested" cannot be read from a scan the deadline cut short.
-		signals = append(signals, access.gaps()...)
-	}
-	sort.Slice(signals, func(i, j int) bool {
-		ri, rj := severityRank(signals[i].Severity), severityRank(signals[j].Severity)
-		if ri != rj {
-			return ri < rj
-		}
-		if signals[i].Count != signals[j].Count {
-			return signals[i].Count > signals[j].Count
-		}
-		if signals[i].Kind != signals[j].Kind {
-			return signals[i].Kind < signals[j].Kind
-		}
-		if signals[i].Host != signals[j].Host {
-			return signals[i].Host < signals[j].Host
-		}
-		if signals[i].Template != signals[j].Template {
-			return signals[i].Template < signals[j].Template
-		}
-		if signals[i].Param != signals[j].Param {
-			return signals[i].Param < signals[j].Param
-		}
-		if signals[i].Context != signals[j].Context {
-			return signals[i].Context < signals[j].Context
-		}
-		return signals[i].Method < signals[j].Method
-	})
 
 	if hook := t.sigScanBeforeCache; hook != nil {
 		hook()
 	}
 
-	if !timedOut && !blobFallback {
+	if !timedOut && !blobFallback && streamsRead {
 		t.sigCacheMu.Lock()
 		if t.sigCacheGen == cacheGen {
 			if t.sigCache == nil {
@@ -452,6 +300,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 				signals:       signals,
 				marks:         marks,
 				baselineHosts: baselineHosts,
+				streams:       streams,
+				streamStamp:   streamStamp,
 			}
 		}
 		t.sigCacheMu.Unlock()
@@ -618,31 +468,94 @@ func (b *signalBlobReader) Read(p []byte) (int, error) {
 // lower-cased Content-Encoding enc, keeping what decoded before a truncated or
 // corrupt tail.
 func decodeSignalReaderPrefix(body io.Reader, enc string, maxBytes int) []byte {
-	var r io.Reader
-	switch enc {
-	case "gzip", "x-gzip":
-		gr, err := gzip.NewReader(body)
-		if err != nil {
-			return nil
-		}
-		defer gr.Close()
-		r = gr
-	case "deflate":
-		dr, err := newDeflateReader(body)
-		if err != nil {
-			return nil
-		}
-		if c, ok := dr.(io.Closer); ok {
-			defer c.Close()
-		}
-		r = dr
-	case "br":
-		r = brotli.NewReader(body)
-	default:
+	r := signalDecoder(body, enc)
+	if r == nil {
 		return nil
 	}
 	out, _ := io.ReadAll(io.LimitReader(r, int64(maxBytes)))
 	return out
+}
+
+// signalDecoder returns nil for a coding that is not decoded or a body that
+// does not start like one.
+func signalDecoder(body io.Reader, enc string) io.Reader {
+	switch enc {
+	case "gzip", "x-gzip":
+		if r, err := gzip.NewReader(body); err == nil {
+			return r
+		}
+	case "deflate":
+		if r, err := newDeflateReader(body); err == nil {
+			return r
+		}
+	case "br":
+		return brotli.NewReader(body)
+	}
+	return nil
+}
+
+// tailWriter keeps the last signalJSTailBytes written to it.
+type tailWriter []byte
+
+func (w *tailWriter) Write(p []byte) (int, error) {
+	*w = append(*w, p...)
+	if over := len(*w) - signalJSTailBytes; over > 0 {
+		*w = append((*w)[:0], (*w)[over:]...)
+	}
+	return len(p), nil
+}
+
+// signalJSTail returns the last signalJSTailBytes of a script that goes on after
+// respText, the prefix that the scan read, and "" for every other response or
+// when the end cannot be read. inline is the stored body as the scan read it.
+// budget is what the scan may still decode.
+func (t *Traffic) signalJSTail(ctx context.Context, id, mime, tmpl string, status int, respText, blob, encoding string, inline []byte, budget *int) string {
+	enc := strings.ToLower(strings.TrimSpace(encoding))
+	compressed := enc != "" && enc != "identity"
+	// An inline compressed body that hit signalMaxBodyParse was truncated by the
+	// scan query before decompression. Stored or low-ratio blocks (for example,
+	// Go 1.27's compress/flate on high-entropy text) can decode to fewer than
+	// signalMaxBodyParse bytes from that prefix even when the full script is much
+	// longer, so still fetch the full inline body in that case.
+	inlineCut := compressed && blob == "" && len(inline) == signalMaxBodyParse
+	if status >= 400 || !isSignalScript(mime, tmpl) || respText == "" || (len(respText) < signalMaxBodyParse && !inlineCut) {
+		return ""
+	}
+	var src io.ReadSeeker
+	if blob != "" {
+		f, _, err := t.Blob(blob)
+		if err != nil {
+			return ""
+		}
+		defer f.Close()
+		src = f
+	} else {
+		if len(inline) == signalMaxBodyParse { // cut by the query of the scan
+			if err := t.db.QueryRowContext(ctx, `SELECT resp_body FROM exchange_bodies WHERE id=?`, id).Scan(&inline); err != nil {
+				return ""
+			}
+		}
+		src = bytes.NewReader(inline)
+	}
+	if !compressed {
+		if _, err := src.Seek(-signalJSTailBytes, io.SeekEnd); err != nil {
+			return ""
+		}
+		out, _ := io.ReadAll(src)
+		return string(out)
+	}
+	r := signalDecoder(src, enc)
+	if r == nil {
+		return ""
+	}
+	limit := int64(min(signalJSDecodeMax, *budget))
+	var tail tailWriter
+	n, err := io.Copy(&tail, io.LimitReader(r, limit+1))
+	*budget -= int(n)
+	if err != nil || n > limit {
+		return "" // not the end of the script
+	}
+	return string(tail)
 }
 
 func severityRank(sev string) int {
@@ -1882,86 +1795,88 @@ func upgradeRefusedRequestJWT(s *PassiveSignal) {
 	s.Detail = strings.Replace(s.Detail, unverifiedJWTSuffix, verifiedJWTSuffix, 1)
 }
 
-func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders []HARHeader, emit func(PassiveSignal)) {
-	inspectJWT := func(source, param, token string) {
-		parts := strings.Split(strings.TrimSpace(token), ".")
-		if len(parts) != 3 || len(parts[0]) < 4 || len(parts[1]) < 4 {
-			return
+// inspectJWT reports what is weak about one token. source says where it was
+// seen: "Authorization" for a request, anything else for a token of the server.
+func inspectJWT(source, param, token, id, method, tmpl string, emit func(PassiveSignal)) {
+	parts := strings.Split(strings.TrimSpace(token), ".")
+	if len(parts) != 3 || len(parts[0]) < 4 || len(parts[1]) < 4 {
+		return
+	}
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return
+	}
+	var hdr map[string]any
+	if json.Unmarshal(hdrBytes, &hdr) != nil {
+		return
+	}
+	alg, _ := hdr["alg"].(string)
+	alg = strings.TrimSpace(alg)
+	if alg == "" {
+		return
+	}
+	algDisplay := truncateUTF8([]byte(alg), 32)
+	isReq := source == "Authorization"
+	if strings.EqualFold(alg, "none") {
+		sev, detail := "high", source+" JWT issued with alg=none"
+		if isReq {
+			// A 2xx answer alone does not show the token was checked: a
+			// public route answers a forged token the same way. The scan
+			// raises this to high when the route also refuses requests.
+			sev = "low"
+			detail = "Authorization JWT with alg=none answered 2xx" + unverifiedJWTSuffix
 		}
-		hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+		emit(PassiveSignal{
+			Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
+			Param: param, Context: "alg_none",
+			Detail: detail, SampleID: id,
+		})
+	}
+	for _, urlHeader := range []string{"jku", "x5u"} {
+		if v, ok := hdr[urlHeader].(string); ok && strings.TrimSpace(v) != "" {
+			sev, detail := "high", source+" JWT header contains "+urlHeader+" parameter"
+			if isReq {
+				sev = "low"
+				detail = "Authorization JWT header contains " + urlHeader + " parameter" + unverifiedJWTSuffix
+			}
+			emit(PassiveSignal{
+				Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
+				Param: param, Context: "header_" + urlHeader,
+				Detail: detail, SampleID: id,
+			})
+		}
+	}
+	if kid, ok := hdr["kid"].(string); ok && (strings.Contains(kid, "..") || strings.ContainsAny(kid, `\'`+"\"`$;|")) {
+		sev, detail := "high", source+" JWT header kid contains traversal or injection metacharacters"
+		if isReq {
+			sev = "low"
+			detail = "Authorization JWT header kid contains traversal or injection metacharacters" + unverifiedJWTSuffix
+		}
+		emit(PassiveSignal{
+			Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
+			Param: param, Context: "suspicious_kid",
+			Detail: detail, SampleID: id,
+		})
+	}
+	if isReq {
+		payBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 		if err != nil {
 			return
 		}
-		var hdr map[string]any
-		if json.Unmarshal(hdrBytes, &hdr) != nil {
-			return
-		}
-		alg, _ := hdr["alg"].(string)
-		alg = strings.TrimSpace(alg)
-		if alg == "" {
-			return
-		}
-		algDisplay := truncateUTF8([]byte(alg), 32)
-		isReq := source == "Authorization"
-		if strings.EqualFold(alg, "none") {
-			sev, detail := "high", source+" JWT issued with alg=none"
-			if isReq {
-				// A 2xx answer alone does not show the token was checked: a
-				// public route answers a forged token the same way. The scan
-				// raises this to high when the route also refuses requests.
-				sev = "low"
-				detail = "Authorization JWT with alg=none answered 2xx" + unverifiedJWTSuffix
-			}
-			emit(PassiveSignal{
-				Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
-				Param: param, Context: "alg_none",
-				Detail: detail, SampleID: id,
-			})
-		}
-		for _, urlHeader := range []string{"jku", "x5u"} {
-			if v, ok := hdr[urlHeader].(string); ok && strings.TrimSpace(v) != "" {
-				sev, detail := "high", source+" JWT header contains "+urlHeader+" parameter"
-				if isReq {
-					sev = "low"
-					detail = "Authorization JWT header contains " + urlHeader + " parameter" + unverifiedJWTSuffix
-				}
+		var claims map[string]any
+		if json.Unmarshal(payBytes, &claims) == nil {
+			if _, hasExp := claims["exp"]; !hasExp {
 				emit(PassiveSignal{
-					Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
-					Param: param, Context: "header_" + urlHeader,
-					Detail: detail, SampleID: id,
+					Kind: "weak_jwt", Severity: "low", Method: method, Template: tmpl,
+					Param: param, Context: "missing_exp",
+					Detail: "Authorization JWT payload has no exp claim (alg=" + algDisplay + ")" + unverifiedJWTSuffix, SampleID: id,
 				})
 			}
 		}
-		if kid, ok := hdr["kid"].(string); ok && (strings.Contains(kid, "..") || strings.ContainsAny(kid, `\'`+"\"`$;|")) {
-			sev, detail := "high", source+" JWT header kid contains traversal or injection metacharacters"
-			if isReq {
-				sev = "low"
-				detail = "Authorization JWT header kid contains traversal or injection metacharacters" + unverifiedJWTSuffix
-			}
-			emit(PassiveSignal{
-				Kind: "weak_jwt", Severity: sev, Method: method, Template: tmpl,
-				Param: param, Context: "suspicious_kid",
-				Detail: detail, SampleID: id,
-			})
-		}
-		if isReq {
-			payBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-			if err != nil {
-				return
-			}
-			var claims map[string]any
-			if json.Unmarshal(payBytes, &claims) == nil {
-				if _, hasExp := claims["exp"]; !hasExp {
-					emit(PassiveSignal{
-						Kind: "weak_jwt", Severity: "low", Method: method, Template: tmpl,
-						Param: param, Context: "missing_exp",
-						Detail: "Authorization JWT payload has no exp claim (alg=" + algDisplay + ")" + unverifiedJWTSuffix, SampleID: id,
-					})
-				}
-			}
-		}
 	}
+}
 
+func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders []HARHeader, emit func(PassiveSignal)) {
 	// Only inspect client-sent Authorization JWTs when the server answered 2xx,
 	// so rejected probes (401/403) and redirects to login (302/303/307) do not
 	// count as accepted JWTs.
@@ -1970,7 +1885,7 @@ func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders
 			if strings.EqualFold(strings.TrimSpace(h.Name), "authorization") {
 				val := strings.TrimSpace(h.Value)
 				if len(val) > 7 && strings.EqualFold(val[:7], "bearer ") {
-					inspectJWT("Authorization", "Authorization", strings.TrimSpace(val[7:]))
+					inspectJWT("Authorization", "Authorization", strings.TrimSpace(val[7:]), id, method, tmpl, emit)
 				}
 			}
 		}
@@ -1981,7 +1896,7 @@ func detectWeakJWTs(id, method, tmpl string, status int, reqHeaders, respHeaders
 				first, _, _ := strings.Cut(h.Value, ";")
 				name, val, ok := strings.Cut(strings.TrimSpace(first), "=")
 				if ok && strings.Count(val, ".") == 2 {
-					inspectJWT("Set-Cookie", strings.TrimSpace(name), val)
+					inspectJWT("Set-Cookie", strings.TrimSpace(name), val, id, method, tmpl, emit)
 				}
 			}
 		}
@@ -2051,15 +1966,24 @@ func detectCookieFlags(id, method, tmpl string, isHTTPS bool, respHeaders []HARH
 
 var sourceMapDirectiveRe = regexp.MustCompile(`(?m)//[#@]\s*sourceMappingURL=([^\s"'<>]+)`)
 
-func detectSourceMaps(id, method, tmpl, rawURL string, status int, mime, respText string, emit func(PassiveSignal)) {
+func isSignalScript(mime, tmpl string) bool {
+	return strings.Contains(mime, "javascript") || strings.HasSuffix(strings.ToLower(tmpl), ".js")
+}
+
+// detectSourceMaps reads the start of a response and, for a long script, the
+// separate jsTail. A browser follows the last directive.
+func detectSourceMaps(id, method, tmpl, rawURL string, status int, mime, respText, jsTail string, emit func(PassiveSignal)) {
 	if status >= 400 || respText == "" {
 		return
 	}
-	if strings.Contains(mime, "javascript") || strings.HasSuffix(strings.ToLower(tmpl), ".js") {
-		if !strings.Contains(respText, "sourceMappingURL=") {
-			return
+	if isSignalScript(mime, tmpl) {
+		var m []string
+		if all := sourceMapDirectiveRe.FindAllStringSubmatch(jsTail, -1); len(all) > 0 {
+			m = all[len(all)-1]
+		} else if strings.Contains(respText, "sourceMappingURL=") {
+			m = sourceMapDirectiveRe.FindStringSubmatch(respText)
 		}
-		if m := sourceMapDirectiveRe.FindStringSubmatch(respText); len(m) == 2 {
+		if len(m) == 2 {
 			target := sanitizeSourceMapTarget(m[1])
 			// A directive alone is common in modern bundles even when the .map file
 			// is 404/unpublished; keep as low and reserve medium for served .map files.

@@ -79,7 +79,8 @@ var genericVulnClasses = map[string]bool{
 
 var nonHostFileExtensions = map[string]bool{
 	"py": true, "go": true, "js": true, "ts": true, "tsx": true, "jsx": true,
-	"rb": true, "php": true, "jsp": true, "asp": true, "aspx": true,
+	"mjs": true, "cjs": true, "mts": true, "cts": true, "map": true,
+	"rb": true, "php": true, "jsp": true, "asp": true, "aspx": true, "java": true,
 	"html": true, "htm": true, "css": true, "scss": true,
 	"json": true, "yaml": true, "yml": true, "xml": true, "toml": true,
 	"ini": true, "cfg": true, "conf": true, "env": true,
@@ -110,6 +111,8 @@ type UnlockedChain struct {
 	Path            []string `json:"path,omitempty"` // capability kinds from the held one to the required one
 	NextAction      string   `json:"next_action"`
 	EvidenceNodeIDs []int64  `json:"evidence_node_ids,omitempty"`
+	// Confirm is set on a lead that comes from the source (sourceLeads).
+	Confirm *confirmationLead `json:"confirm,omitempty"`
 
 	pair    bool // opened by two findings together (pairLeads)
 	assumed bool // rests on what a finding class usually gives (findingPowers)
@@ -693,7 +696,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			Priority:        90,
 			Host:            host,
 			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(file_read, %s)", chainHostLabel(host))},
-			NextAction:      "chain file read to inspect app config, signing secrets (.env, framework SECRET_KEY, /proc/self/environ) and test session forgery or RCE",
+			NextAction:      "chain file read to inspect app config, signing secrets (.env, framework SECRET_KEY, /proc/self/environ) and test session forgery or RCE; save the source files it gives in a directory of their own and ingest that (ingest_source_surface)",
 			EvidenceNodeIDs: ids,
 		})
 	}

@@ -770,10 +770,18 @@ func (s *sink) HTTPConnectError(f *mproxy.Flow, err error) {
 	s.t.forgetFlowTask(f)
 }
 
-// reportableTransportError excludes client-side cancellation/timeout errors,
-// which are not target failures and must not move the target-health counter.
+// reportableTransportError excludes client-side cancellation/timeout errors and
+// failures of the operator's upstream proxy, which are not target failures and
+// must not move the target-health counter.
 func reportableTransportError(err error) bool {
-	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded))
+	return err == nil || (!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && !upstreamProxyFailed(err))
+}
+
+// upstreamProxyFailed reports whether the direct leg of a sandbox egress proxy
+// answered with upstreamProxyLine. The error quotes that line, and with the quotes
+// a URL that holds the same text does not match.
+func upstreamProxyFailed(err error) bool {
+	return strings.Contains(err.Error(), `"`+upstreamProxyLine+`"`)
 }
 
 // clientRequestBodyFailure reports whether err came from reading the client's

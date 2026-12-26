@@ -1,7 +1,6 @@
 package traffic
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"path"
@@ -36,21 +35,47 @@ type decoyBaseline struct {
 	sendsServer     bool
 }
 
-func newDecoyBaseline(headers []map[string][]string) decoyBaseline {
+// decoyHeaderNames are the headers that the rules look at: those of the
+// fingerprint, then the validators of a file on disk.
+var decoyHeaderNames = append(slices.Clone(decoyFingerprintHeaders), "etag", "last-modified", "accept-ranges")
+
+// decoyHeaders says which of decoyHeaderNames a response carries, and what the two
+// that name its software hold.
+type decoyHeaders struct {
+	carried         uint16 // bit i: decoyHeaderNames[i]
+	server, powered string
+}
+
+func newDecoyHeaders(h http.Header) decoyHeaders {
+	low := loweredHTTPHeaders(h)
+	d := decoyHeaders{server: strings.Clone(strings.Join(low["server"], ", ")), powered: strings.Clone(strings.Join(low["x-powered-by"], ", "))}
+	for i, name := range decoyHeaderNames {
+		if len(low[name]) > 0 {
+			d.carried |= 1 << i
+		}
+	}
+	return d
+}
+
+func (d decoyHeaders) has(name string) bool {
+	i := slices.Index(decoyHeaderNames, name)
+	return i >= 0 && d.carried&(1<<i) != 0
+}
+
+func newDecoyBaseline(headers []decoyHeaders) decoyBaseline {
 	b := decoyBaseline{responses: len(headers)}
 	count, servers, powered := map[string]int{}, map[string]int{}, map[string]int{}
 	for _, hdr := range headers {
 		for _, name := range decoyFingerprintHeaders {
-			vals := hdr[name]
-			if len(vals) == 0 {
+			if !hdr.has(name) {
 				continue
 			}
 			count[name]++
 			switch name {
 			case "server":
-				servers[strings.Join(vals, ", ")]++
+				servers[hdr.server]++
 			case "x-powered-by":
-				powered[strings.Join(vals, ", ")]++
+				powered[hdr.powered]++
 			}
 		}
 	}
@@ -66,14 +91,13 @@ func newDecoyBaseline(headers []map[string][]string) decoyBaseline {
 }
 
 // missing returns the fingerprint headers that a response lost or changed.
-func (b decoyBaseline) missing(hdr map[string][]string) []string {
+func (b decoyBaseline) missing(hdr decoyHeaders) []string {
 	var out []string
-	differs := func(vals []string, major string) bool {
-		return major != "" && !strings.EqualFold(strings.TrimSpace(strings.Join(vals, ", ")), strings.TrimSpace(major))
+	differs := func(val, major string) bool {
+		return major != "" && !strings.EqualFold(strings.TrimSpace(val), strings.TrimSpace(major))
 	}
 	for _, name := range b.fingerprint {
-		vals := hdr[name]
-		if len(vals) == 0 || name == "server" && differs(vals, b.server) || name == "x-powered-by" && differs(vals, b.powered) {
+		if !hdr.has(name) || name == "server" && differs(hdr.server, b.server) || name == "x-powered-by" && differs(hdr.powered, b.powered) {
 			out = append(out, name)
 		}
 	}
@@ -82,10 +106,10 @@ func (b decoyBaseline) missing(hdr map[string][]string) []string {
 
 // upstreamSignature names the server that wrote a response, as far as its
 // headers tell. Cookies are left out: they come and go with the session.
-func upstreamSignature(hdr map[string][]string) string {
-	sig := strings.ToLower(strings.Join(hdr["server"], ", ") + "|" + strings.Join(hdr["x-powered-by"], ", "))
+func upstreamSignature(hdr decoyHeaders) string {
+	sig := strings.ToLower(hdr.server + "|" + hdr.powered)
 	for _, name := range decoyFingerprintHeaders {
-		if name != "server" && name != "x-powered-by" && name != "set-cookie" && len(hdr[name]) > 0 {
+		if name != "server" && name != "x-powered-by" && name != "set-cookie" && hdr.has(name) {
 			sig += "|" + name
 		}
 	}
@@ -94,9 +118,9 @@ func upstreamSignature(hdr map[string][]string) string {
 
 // hasOwnIdentity reports whether a response carries marks that only a real
 // backend adds, or the validators of a file on disk.
-func hasOwnIdentity(hdr map[string][]string) bool {
+func hasOwnIdentity(hdr decoyHeaders) bool {
 	for _, name := range []string{"set-cookie", "x-powered-by", "x-request-id", "x-correlation-id", "x-trace-id", "etag", "last-modified", "accept-ranges"} {
-		if len(hdr[name]) > 0 {
+		if hdr.has(name) {
 			return true
 		}
 	}
@@ -105,19 +129,17 @@ func hasOwnIdentity(hdr map[string][]string) bool {
 
 // confirmedRoutes returns the paths reached from "/" through links, forms,
 // scripts and redirects. A path named only by the answer to a guess is not one.
-func confirmedRoutes(paths []string, hints [][]RouteHint, authority string) map[string]bool {
+func confirmedRoutes(records []decoyRow) map[string]bool {
 	children := map[string][]string{}
-	for i, p := range paths {
-		for _, h := range hints[i] {
-			if h.Provenance == RouteProvenanceActive && deceptionHintLocal(h.host, authority) {
-				children[p] = append(children[p], h.identity)
-			}
+	for _, rec := range records {
+		for _, h := range rec.active {
+			children[rec.path] = append(children[rec.path], h.Value())
 		}
 	}
 	confirmed := map[string]bool{"/": true}
 	for queue := []string{"/"}; len(queue) > 0; queue = queue[1:] {
 		for _, child := range children[queue[0]] {
-			if child != "" && !confirmed[child] {
+			if !confirmed[child] {
 				confirmed[child] = true
 				queue = append(queue, child)
 			}
@@ -137,28 +159,26 @@ func blockLikeStatus(status int) bool {
 // did not come from the application, each with the headers it lost, and the size
 // of the baseline. Only these paths make a proof worthless: the looser rule for
 // unrendered hints also matches a real file that a comment names.
-func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHint, authority string) (map[string][]string, int) {
-	confirmed := confirmedRoutes(paths, hints, authority)
-	headers := make([]map[string][]string, len(records))
-	var baseline []map[string][]string
+func guessedDecoys(records []decoyRow) (map[string][]string, int) {
+	confirmed := confirmedRoutes(records)
+	var baseline []decoyHeaders
 	routes := map[string]bool{}
-	appBodies := map[[32]byte]bool{}
+	appBodies := map[uint64]bool{}
 	realServers := map[string]bool{}
-	for i, rec := range records {
-		headers[i] = loweredHTTPHeaders(rec.RespHeader)
-		p := paths[i]
-		if confirmed[p] && !deceptionStaticAssetPath(p) && rec.Status >= 200 && rec.Status < 400 {
-			baseline = append(baseline, headers[i])
+	for _, rec := range records {
+		p := rec.path
+		if confirmed[p] && !deceptionStaticAssetPath(p) && rec.status >= 200 && rec.status < 400 {
+			baseline = append(baseline, rec.headers)
 			routes[p] = true
 		}
 		if confirmed[p] {
-			appBodies[guessedBodyHash(rec, "")] = true
-			appBodies[guessedBodyHash(rec, p)] = true
+			appBodies[rec.body] = true
+			appBodies[rec.bodyWithoutPath] = true
 		}
 		// A server that also answers "not found" or "bad request", or that
 		// serves a confirmed route, is part of the application.
-		if confirmed[p] && !blockLikeStatus(rec.Status) || rec.Status > 200 && !blockLikeStatus(rec.Status) {
-			realServers[answeredBy(headers[i], p)] = true
+		if confirmed[p] && !blockLikeStatus(rec.status) || rec.status > 200 && !blockLikeStatus(rec.status) {
+			realServers[answeredBy(rec.headers, p)] = true
 		}
 	}
 	if len(baseline) < guessedMinBaseline || len(routes) < guessedMinRoutes {
@@ -172,27 +192,25 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 	foreign := map[string][]string{} // path -> headers lost
 	byHeaders := map[string]bool{}   // the headers alone are enough
 	real := map[string]bool{}
-	bodyDirs := map[[32]byte]map[string]bool{}
-	bodies := map[string][][32]byte{}
-	for i, rec := range records {
-		p, hdr := paths[i], headers[i]
-		if rec.Status != http.StatusOK || deceptionStaticAssetPath(p) && path.Ext(p) != ".json" ||
-			rec.Method == http.MethodHead || rec.Method == http.MethodOptions || len(strings.TrimSpace(string(rec.RespBody))) == 0 {
+	bodyDirs := map[uint64]map[string]bool{}
+	bodies := map[string][]uint64{}
+	for _, rec := range records {
+		p, hdr, body := rec.path, rec.headers, rec.bodyWithoutPath
+		if rec.status != http.StatusOK || deceptionStaticAssetPath(p) && path.Ext(p) != ".json" ||
+			rec.method == http.MethodHead || rec.method == http.MethodOptions || rec.blank {
 			continue
 		}
 		missing := base.missing(hdr)
-		rawBody := guessedBodyHash(rec, "")
-		body := guessedBodyHash(rec, p)
-		if len(missing)*2 < len(base.fingerprint) || realServers[answeredBy(hdr, p)] || appBodies[rawBody] || appBodies[body] {
+		if len(missing)*2 < len(base.fingerprint) || realServers[answeredBy(hdr, p)] || appBodies[rec.body] || appBodies[body] {
 			real[p] = true
 			continue
 		}
 		foreign[p] = missing
-		otherServer := slices.Contains(missing, "server") || !base.sendsServer && len(hdr["server"]) > 0
+		otherServer := slices.Contains(missing, "server") || !base.sendsServer && hdr.has("server")
 		if otherServer && len(base.fingerprint) >= 2 && len(missing)*3 >= len(base.fingerprint)*2 && !hasOwnIdentity(hdr) {
 			byHeaders[p] = true
 		}
-		if len(rec.RespBody) >= guessedMinSameBody {
+		if rec.bodyLen >= guessedMinSameBody {
 			if bodyDirs[body] == nil {
 				bodyDirs[body] = map[string]bool{}
 			}
@@ -202,7 +220,7 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 	}
 	out := map[string][]string{}
 	for p, missing := range foreign {
-		sameElsewhere := slices.ContainsFunc(bodies[p], func(b [32]byte) bool { return len(bodyDirs[b]) >= 2 })
+		sameElsewhere := slices.ContainsFunc(bodies[p], func(b uint64) bool { return len(bodyDirs[b]) >= 2 })
 		if !real[p] && (byHeaders[p] || sameElsewhere) {
 			out[p] = missing
 		}
@@ -210,18 +228,9 @@ func guessedDecoys(records []deceptionRecord, paths []string, hints [][]RouteHin
 	return out, base.responses
 }
 
-// guessedBodyHash identifies a body, whatever path it repeats back.
-func guessedBodyHash(rec deceptionRecord, p string) [32]byte {
-	body := strings.TrimSpace(string(rec.RespBody))
-	if len(p) > 1 {
-		body = strings.ReplaceAll(body, p, "")
-	}
-	return sha256.Sum256([]byte(body))
-}
-
 // guessedDecoySignals marks the decoys that are not quarantined yet and reports
 // them under the kind that the planner and traffic_surface already know.
-func guessedDecoySignals(records []deceptionRecord, decoys map[string][]string, baseline int, quar map[string]string, hostDisplay string) []PassiveSignal {
+func guessedDecoySignals(records []decoyRow, decoys map[string][]string, baseline int, quar map[string]string, hostDisplay string) []PassiveSignal {
 	names := make([]string, 0, len(decoys))
 	for p := range decoys {
 		if quar[p] == "" {
@@ -260,8 +269,8 @@ func guessedDecoySignals(records []deceptionRecord, decoys map[string][]string, 
 			Detail: fmt.Sprintf("provenance=guessed_path routes=%s baseline_responses=%d missing_upstream_headers=%s",
 				strings.Join(shown, ","), baseline, strings.Join(missing, ",")),
 		}
-		if i := slices.IndexFunc(records, func(r deceptionRecord) bool { return r.Status == http.StatusOK && deceptionRecordPath(r) == names[0] }); i >= 0 {
-			sig.SampleID, sig.Method = records[i].ID, canonicalMethod(records[i].Method)
+		if i := slices.IndexFunc(records, func(r decoyRow) bool { return r.status == http.StatusOK && r.path == names[0] }); i >= 0 {
+			sig.SampleID, sig.Method = records[i].id, canonicalMethod(records[i].method)
 		}
 		signals = append(signals, sig)
 		names = names[n:]

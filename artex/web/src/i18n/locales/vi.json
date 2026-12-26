@@ -1992,6 +1992,7 @@
   "Run duration (first step → last step)": "Thời lượng chạy (bước đầu → bước cuối)",
   "Run duration (seconds, 0 = unlimited)": "Thời lượng chạy (giây, 0 = không giới hạn)",
   "Run mode": "Chế độ chạy",
+  "Run Python code in a persistent session (always included with Bash)": "Chạy mã Python trong một phiên bền vững (luôn đi kèm với Bash)",
   "Running": "Đang chạy",
   "Running intents": "Ý định đang chạy",
   "Running or unfinished hunts must be paused first": "Tác vụ đang chạy hoặc chưa kết thúc phải tạm dừng trước",

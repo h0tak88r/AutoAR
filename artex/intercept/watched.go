@@ -11,7 +11,7 @@ import (
 )
 
 // networkTools start processes whose every connection the scope guard decides on.
-var networkTools = []string{"Bash", "Monitor", "shell_open", "shell_send"}
+var networkTools = []string{"Bash", "py_exec", "Monitor", "shell_open", "shell_send"}
 
 // browserTools drive the browser of a run, whose connections the guard decides on too.
 const browserTools = "mcp__browser__browser_"
@@ -28,7 +28,7 @@ func inOpenPage(toolName string, input []byte) bool {
 }
 
 // commandTools start processes of an agent, or write the scripts those run.
-var commandTools = []string{"Bash", "Monitor", "shell_open", "shell_send", "Write", "Edit", "MultiEdit"}
+var commandTools = []string{"Bash", "py_exec", "Monitor", "shell_open", "shell_send", "Write", "Edit", "MultiEdit"}
 
 // SetRequestsWatched installs the function that reports whether the recording
 // proxy checks each deleting request of the agents' processes (traffic/deletes.go).

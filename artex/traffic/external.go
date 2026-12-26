@@ -139,6 +139,9 @@ func validateExternalHeaders(h map[string]string) error {
 		if !httpguts.ValidHeaderFieldName(k) {
 			return fmt.Errorf("invalid header name %q", k)
 		}
+		if strings.EqualFold(k, "set-cookie") {
+			v = strings.ReplaceAll(v, "\n", "") // one cookie per line, see toHeaderMap
+		}
 		if strings.ContainsAny(v, "\r\n\x00") {
 			return fmt.Errorf("header %s contains a line break", k)
 		}
@@ -146,9 +149,19 @@ func validateExternalHeaders(h map[string]string) error {
 	return nil
 }
 
+// toHeaderMap keeps each line of Set-Cookie as its own header: cookies cannot be
+// joined with a comma, which their dates contain.
 func toHeaderMap(flat map[string]string) map[string][]string {
 	m := make(map[string][]string, len(flat))
 	for k, v := range flat {
+		if strings.EqualFold(k, "set-cookie") {
+			for _, cookie := range strings.Split(v, "\n") {
+				if strings.TrimSpace(cookie) != "" {
+					m[k] = append(m[k], cookie)
+				}
+			}
+			continue
+		}
 		m[k] = []string{v}
 	}
 	return m

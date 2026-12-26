@@ -1992,6 +1992,7 @@
   "Run duration (first step → last step)": "Durasi run (langkah pertama → langkah terakhir)",
   "Run duration (seconds, 0 = unlimited)": "Durasi run (detik, 0 = tidak terbatas)",
   "Run mode": "Mode run",
+  "Run Python code in a persistent session (always included with Bash)": "Jalankan kode Python dalam sesi persisten (selalu disertakan bersama Bash)",
   "Running": "Berjalan",
   "Running intents": "Intent yang berjalan",
   "Running or unfinished hunts must be paused first": "Tugas yang berjalan atau belum selesai harus dijeda terlebih dahulu",

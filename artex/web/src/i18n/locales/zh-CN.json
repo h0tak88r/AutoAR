@@ -1992,6 +1992,7 @@
   "Run duration (first step → last step)": "运行时长（首步 → 末步）",
   "Run duration (seconds, 0 = unlimited)": "运行时长（秒，0=不限）",
   "Run mode": "运行模式",
+  "Run Python code in a persistent session (always included with Bash)": "在持久会话中运行 Python 代码（启用 Bash 时始终包含）",
   "Running": "运行中",
   "Running intents": "进行中意图",
   "Running or unfinished hunts must be paused first": "运行中或尚未结束的任务必须先暂停",

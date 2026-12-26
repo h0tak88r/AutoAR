@@ -85,10 +85,32 @@ func oneLinerMatchIsPrinted(text string, loc []int) bool {
 			break
 		}
 	}
-	if !quoted {
+	if !quoted || !endsInsideLiteral(rest) {
 		return false
 	}
 	return strings.Count(rest, "#{") <= strings.Count(rest, "}")
+}
+
+// endsInsideLiteral reports whether a string literal is still open at the end of
+// s. A backslash inside a literal escapes the next byte, and a quote of another
+// kind is text there, so "a\"b" and 'a"b' are both closed. It does not know
+// regexes, heredocs or q(...), whose quotes can leave it open by mistake. The
+// caller therefore also counts the quotes, and takes the lease when either check
+// finds the literal closed.
+func endsInsideLiteral(s string) bool {
+	var open byte
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		switch {
+		case open == 0 && (b == '"' || b == '\'' || b == '`'):
+			open = b
+		case open != 0 && b == '\\':
+			i++
+		case b == open:
+			open = 0
+		}
+	}
+	return open != 0
 }
 
 // isIdentifierByte reports whether b can be part of an identifier, so a keyword

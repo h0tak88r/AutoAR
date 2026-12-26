@@ -66,14 +66,21 @@ func NewRunnerServer(token, version string, backend Backend) (*RunnerServer, err
 // Handler returns the HTTP handler for artex-runner.
 func (rs *RunnerServer) Handler() http.Handler { return rs.mux }
 
+func parseBearerToken(header string) string {
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(header), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(rest)
+}
+
 func (rs *RunnerServer) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "Bearer ") {
+		got := parseBearerToken(r.Header.Get("Authorization"))
+		if got == "" {
 			writeRunnerErr(w, http.StatusUnauthorized, "missing bearer token")
 			return
 		}
-		got := strings.TrimPrefix(auth, "Bearer ")
 		if subtle.ConstantTimeCompare([]byte(got), []byte(rs.token)) != 1 {
 			writeRunnerErr(w, http.StatusUnauthorized, "invalid bearer token")
 			return

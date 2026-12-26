@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
@@ -11,6 +13,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -23,20 +29,24 @@ import (
 // S1 receipt check. A finding is verified only when a proof/verification
 // traffic body is bound, the agent declared POE L3 or higher, and every quote
 // appears verbatim (after whitespace normalization) in one of those response
-// bodies. Anything else is unverified, blocked or not_assessed, with a note.
+// bodies, or is made of complete header lines of one of those responses.
+// Anything else is unverified, blocked or not_assessed, with a note.
 
 const (
 	verificationMinPOE        = 3
 	verificationMinQuoteRunes = 8       // shorter normalized quotes are ignored: "x7" proves nothing
-	verificationReadCap       = 4 << 20 // bytes read per bound body; a quote beyond this cannot be confirmed
+	verificationReadCap       = 4 << 20 // decoded bytes read per bound body; a quote beyond this cannot be confirmed
 	verificationNoteQuoteLen  = 60
 )
 
 // boundBody is one bound response body, read through the evidence store and
 // normalized for the substring check.
 type boundBody struct {
-	claimOnly string // callback/telemetry acknowledgement cannot corroborate execution
-	text      string // whitespace-normalized text (only when !nonText)
+	claimOnly string   // callback/telemetry acknowledgement cannot corroborate execution
+	text      string   // whitespace-normalized text (only when !nonText)
+	status    int      // recorded response status
+	reason    string   // text after the code in the recorded status line
+	head      []string // recorded header lines, see headLines
 	// outputs and restrictOutput describe a callback acknowledgement that also
 	// carries actual output: only these original member fragments may
 	// corroborate a quote, while acknowledgement fields keep the receipt note.
@@ -44,6 +54,8 @@ type boundBody struct {
 	restrictOutput bool
 	truncated      bool // body was longer than verificationReadCap
 	nonText        bool // binary or non-UTF-8 content: never claimed as a match
+	// messages are those of a WebSocket or SSE exchange (stream_evidence.go).
+	messages []string
 }
 
 // normalizeEvidenceText trims and collapses every run of whitespace to one space.
@@ -53,11 +65,12 @@ func normalizeEvidenceText(s string) string {
 }
 
 // decodeEvidenceBody undoes the HTTP Content-Encoding declared in respHead on a
-// captured response body, returning at most limit decoded bytes. Only identity
+// captured response body, returning at most limit decoded bytes. Compressed input
+// is not limited, because a stream that is cut fails to decode. Only identity
 // and one layer of gzip, deflate or br are handled. Any other coding, a stacked
 // coding or a stream that does not decode is an error: the raw bytes are never
 // returned in place of a failed decode.
-func decodeEvidenceBody(respHead string, raw []byte, limit int) (out []byte, truncated bool, err error) {
+func decodeEvidenceBody(respHead string, body io.Reader, limit int) (out []byte, truncated bool, err error) {
 	coding := ""
 	for line := range strings.SplitSeq(respHead, "\n") {
 		name, value, ok := strings.Cut(line, ":")
@@ -66,7 +79,7 @@ func decodeEvidenceBody(respHead string, raw []byte, limit int) (out []byte, tru
 		}
 		for v := range strings.SplitSeq(value, ",") {
 			switch v = strings.ToLower(strings.TrimSpace(v)); v {
-			case "", "identity":
+			case "", "identity", "none": // streaming servers send "none" to keep proxies from compressing
 			case "gzip", "deflate", "br":
 				if coding != "" {
 					return nil, false, fmt.Errorf("unsupported content-encoding: more than one compressed layer")
@@ -77,21 +90,24 @@ func decodeEvidenceBody(respHead string, raw []byte, limit int) (out []byte, tru
 			}
 		}
 	}
-	if coding == "" || len(raw) == 0 {
-		return raw, false, nil
+	br := bufio.NewReader(body)
+	start, peekErr := br.Peek(2)
+	if peekErr != nil && peekErr != io.EOF {
+		return nil, false, peekErr
 	}
-	var zr io.Reader
+	var zr io.Reader = br
 	switch {
+	case coding == "" || len(start) == 0: // a HEAD or 304 answer declares a coding without a body
 	case coding == "gzip":
-		zr, err = gzip.NewReader(bytes.NewReader(raw))
+		zr, err = gzip.NewReader(br)
 	case coding == "br":
-		zr = brotli.NewReader(bytes.NewReader(raw))
-	case len(raw) >= 2 && raw[0]&0x0f == 8 && raw[0]>>4 <= 7 && (uint(raw[0])<<8|uint(raw[1]))%31 == 0:
+		zr = brotli.NewReader(br)
+	case len(start) == 2 && start[0]&0x0f == 8 && start[0]>>4 <= 7 && (uint(start[0])<<8|uint(start[1]))%31 == 0:
 		// HTTP "deflate" is the zlib format (RFC 9110); some servers send a bare
 		// deflate stream instead, told apart by the zlib header.
-		zr, err = zlib.NewReader(bytes.NewReader(raw))
+		zr, err = zlib.NewReader(br)
 	default:
-		zr = flate.NewReader(bytes.NewReader(raw))
+		zr = flate.NewReader(br)
 	}
 	if err == nil {
 		out, err = io.ReadAll(io.LimitReader(zr, int64(limit)+1))
@@ -106,29 +122,24 @@ func decodeEvidenceBody(respHead string, raw []byte, limit int) (out []byte, tru
 }
 
 // readBoundResponse reads the response side of a bound snapshot through the
-// evidence store (same bytes the UI shows), capped at verificationReadCap, and
-// decodes its Content-Encoding under the same cap.
+// evidence store (same bytes the UI shows) and decodes its Content-Encoding, up
+// to verificationReadCap decoded bytes.
 func readBoundResponse(store *evidence.Store, snap db.TrafficEvidenceSnapshot) (boundBody, error) {
 	f, _, err := store.OpenBody(snap, "response")
 	if err != nil {
 		return boundBody{}, err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, verificationReadCap+1))
+	raw, truncated, err := decodeEvidenceBody(snap.RespHead, f, verificationReadCap)
 	if err != nil {
 		return boundBody{}, err
 	}
-	var bb boundBody
-	if len(raw) > verificationReadCap {
-		bb.truncated = true
-		raw = raw[:verificationReadCap]
-	}
-	raw, cut, err := decodeEvidenceBody(snap.RespHead, raw, verificationReadCap)
-	if err != nil {
-		return boundBody{}, err
-	}
-	if cut {
-		bb.truncated = true
+	bb := boundBody{truncated: truncated, status: db.ResponseStatus(snap.Status, snap.RespHead)}
+	bb.head = headLines(snap.RespHead)
+	_, bb.reason = statusLine(bb.head[0])
+	bb.head = bb.head[1:]
+	if end := slices.Index(bb.head, ""); end >= 0 {
+		bb.head = bb.head[:end]
 	}
 	if bb.truncated {
 		// The cap may cut a multi-byte rune: drop at most UTFMax-1 trailing bytes.
@@ -141,6 +152,7 @@ func readBoundResponse(store *evidence.Store, snap db.TrafficEvidenceSnapshot) (
 		return bb, nil
 	}
 	bb.text = normalizeEvidenceText(string(raw))
+	bb.messages = streamMessages(snap, raw)
 	return bb, nil
 }
 
@@ -244,11 +256,12 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 		if nq == "" {
 			return db.VerificationUnverified, "evidence quote is empty"
 		}
-		if quoteInBodies(nq, bodies) {
+		headProves := func(bb boundBody) bool { return bb.claimOnly == "" && quoteInHead(q, bb) }
+		if quoteInBodies(nq, bodies) || slices.ContainsFunc(bodies, headProves) {
 			continue
 		}
 		for _, bb := range bodies {
-			if !bb.truncated && bb.claimOnly != "" && strings.Contains(bb.text, nq) {
+			if !bb.truncated && !bb.nonText && bb.claimOnly != "" && (strings.Contains(bb.text, nq) || quoteInHead(q, bb)) {
 				return db.VerificationUnverified, bb.claimOnly
 			}
 		}
@@ -260,6 +273,11 @@ func assessBoundQuotes(quotes []string, bodies []boundBody) (status, note string
 		for _, bb := range bodies {
 			if bb.truncated {
 				return db.VerificationNotAssessed, "evidence read incomplete: quote not found within read cap of bound evidence"
+			}
+		}
+		for _, bb := range bodies {
+			if len(bb.messages) > 0 && strings.HasPrefix(nq, "hex:") {
+				return db.VerificationUnverified, "a binary message is no text evidence"
 			}
 		}
 		return db.VerificationUnverified, "quote not found in bound evidence: " + shortQuote(q)
@@ -283,16 +301,20 @@ type boundClaim struct {
 // is truncated or non-text.
 func classifyBoundBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundClaim {
 	status := responseStatus(db.FindingTrafficBinding{Snapshot: snap})
-	if db.CallbackReceipt(snap.URL, status) {
+	// A 2xx answer without readable text on a callback path leaves only header
+	// lines to quote, and those are the headers of a receipt.
+	if db.CallbackReceipt(snap.URL, status) || body.text == "" && status/100 == 2 && db.CallbackPath(snap.URL) {
 		return boundClaim{note: "a callback acknowledgement is receipt, not execution"}
 	}
 	if body.nonText {
 		return boundClaim{}
 	}
+	if len(body.messages) > 0 {
+		return streamClaim(snap, body.messages)
+	}
 	// A truncated body can still hold a complete JSON object when padding
 	// after it is what reached the read cap. Unmarshal decides whether the
-	// retained text is complete; an incomplete one falls through to the
-	// truncated-evidence verdict in assessBoundQuotes.
+	// retained text is complete.
 	var obj map[string]json.RawMessage
 	if json.Unmarshal([]byte(body.text), &obj) != nil || len(obj) == 0 {
 		if db.CallbackPath(snap.URL) && startsJSONObject(body.text) {
@@ -301,6 +323,9 @@ func classifyBoundBody(snap db.TrafficEvidenceSnapshot, body boundBody) boundCla
 			// chose this body, so its text cannot corroborate execution just
 			// because the framing was cut short.
 			return boundClaim{note: "callback response is an unreadable JSON object, not corroboration"}
+		}
+		if body.truncated && cutBeacon(body.text) {
+			return boundClaim{note: "response may be a telemetry beacon, cut by the read cap"}
 		}
 		return boundClaim{}
 	}
@@ -431,9 +456,36 @@ func beaconObject(obj map[string]json.RawMessage) bool {
 	return host && identity && location && signal
 }
 
+// cutBeacon reports whether text is a JSON object that ends early and has shown
+// only beacon members so far, so that the unread rest may complete a beacon.
+func cutBeacon(text string) bool {
+	seen := map[string]json.RawMessage{"host": nil, "user": nil, "cwd": nil, "cmd": nil}
+	dec := json.NewDecoder(strings.NewReader(text))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	for {
+		token, err := dec.Token()
+		if err == nil {
+			key, ok := token.(string)
+			if !ok {
+				return false // the object is complete, and more than an object follows
+			}
+			seen[key] = nil
+			var value json.RawMessage
+			err = dec.Decode(&value)
+		}
+		if err != nil {
+			return (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && beaconObject(seen)
+		}
+	}
+}
+
+// quoteInBodies also searches a truncated body: what stands in the part that was
+// read stands in the whole.
 func quoteInBodies(nq string, bodies []boundBody) bool {
 	for _, bb := range bodies {
-		if bb.nonText || bb.truncated {
+		if bb.nonText {
 			continue
 		}
 		if bb.restrictOutput {
@@ -457,10 +509,81 @@ func quoteInBodies(nq string, bodies []boundBody) bool {
 	return false
 }
 
+// headLines splits a message head, or a quote of one, into lines with normalized
+// whitespace. A folded line belongs to the line that it continues.
+func headLines(head string) []string {
+	var out []string
+	for line := range strings.SplitSeq(head, "\n") {
+		text := normalizeEvidenceText(line)
+		if text != "" && len(out) > 0 && out[len(out)-1] != "" && (line[0] == ' ' || line[0] == '\t') {
+			out[len(out)-1] += " " + text
+			continue
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+var statusLineStart = regexp.MustCompile(`^HTTP(/[0-9](\.[0-9])?)? `)
+
+// statusLine returns what follows the protocol in the first of these lines.
+func statusLine(line string) (code, reason string) {
+	_, rest, _ := strings.Cut(line, " ")
+	code, reason, _ = strings.Cut(rest, " ")
+	return code, reason
+}
+
+func headerField(line string) (name, value string) {
+	name, value, _ = strings.Cut(line, ":")
+	return strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value)
+}
+
+// quoteInHead reports whether every line of quote is a complete header line of
+// the recorded response. A part of a value is not enough: a cookie quoted without
+// its HttpOnly would claim what the response does not say. The status line and
+// headers that only describe the message may stand beside such a line, but prove
+// nothing by themselves.
+func quoteInHead(quote string, bb boundBody) bool {
+	proven := false
+	for _, line := range headLines(quote) {
+		if line == "" {
+			continue
+		}
+		if statusLineStart.MatchString(line) {
+			// The proxy records no reason phrase. Its client is sent the usual one, and
+			// "status code 419" for a code that has none.
+			code, reason := statusLine(line)
+			usual := cmp.Or(http.StatusText(bb.status), "status code "+code)
+			if code != strconv.Itoa(bb.status) || reason != "" && reason != bb.reason && !strings.EqualFold(reason, usual) {
+				return false
+			}
+			continue
+		}
+		name, value := headerField(line)
+		if !slices.ContainsFunc(bb.head, func(recorded string) bool {
+			n, v := headerField(recorded)
+			return n == name && v == value
+		}) {
+			return false
+		}
+		switch name {
+		case "content-encoding", "content-length", "content-type", "transfer-encoding", "connection", "keep-alive", "date":
+		default:
+			proven = proven || value != ""
+		}
+	}
+	return proven
+}
+
+// All text after the first cookie name goes: a script may print the header with quotes
+// or as a list, and one value may hold several cookies.
+var cookieValues = regexp.MustCompile(`(?is)(cookie[^=]*=).*`)
+
 // shortQuote returns the first verificationNoteQuoteLen runes of the trimmed
-// quote, for use in a note.
+// quote, for use in a note. The note is stored in clear, so it names a cookie
+// without its value.
 func shortQuote(q string) string {
-	r := []rune(strings.TrimSpace(q))
+	r := []rune(strings.TrimSpace(cookieValues.ReplaceAllString(q, "$1...")))
 	if len(r) > verificationNoteQuoteLen {
 		r = r[:verificationNoteQuoteLen]
 	}

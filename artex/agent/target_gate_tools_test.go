@@ -10,7 +10,8 @@ import (
 // graph, assets, findings, goals). The target gate must find no target in
 // their input: an intent or a finding that mentions a URL is not a connection.
 // The gate scans every tool it does not know, so a domain tool added here has
-// to be added to the gate's list of tools without a target.
+// to be added to the gate's list of tools without a target. py_exec is the
+// exception: its code connects to the targets it names, so the gate has to read it.
 func TestDomainToolsDeclareNoTarget(t *testing.T) {
 	seeds := BuiltinToolSeeds()
 	if len(seeds) < 20 {
@@ -22,6 +23,12 @@ func TestDomainToolsDeclareNoTarget(t *testing.T) {
 		t.Fatal("control: the input names targets, and an unknown tool is scanned")
 	}
 	for _, seed := range seeds {
+		if seed.Key == pyExecToolName {
+			if targets := intercept.ExtractTargets(seed.Key, []byte(`{"code":"urllib.request.urlopen('https://app.example.com:8443/')"}`)); len(targets) != 1 {
+				t.Errorf("%s: the gate reads targets %+v from its code, want one", seed.Key, targets)
+			}
+			continue
+		}
 		if targets := intercept.ExtractTargets(seed.Key, input); len(targets) != 0 {
 			t.Errorf("%s: the gate reads targets %+v from a domain tool", seed.Key, targets)
 		}

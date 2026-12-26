@@ -22,7 +22,8 @@ func OnResponse(req *Request, resp *Response) error {
 }
 `;
 
-const BLOB_MARKER = /\n?…\[truncated\] @blob sha256:[0-9a-f]{64} \(len=\d+\)$/;
+// A decoded body that was cut has no blob reference.
+const BLOB_MARKER = /\n?…\[truncated\](?: @blob sha256:[0-9a-f]{64} \(len=\d+\))?$/;
 
 export interface ParsedRawResponse {
   status: number;

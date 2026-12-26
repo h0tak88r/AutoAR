@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -329,8 +330,7 @@ func (b *openAIContentSSEBody) readLine() ([]byte, error) {
 		}
 		if err != nil {
 			if err == io.EOF {
-				// Norma's SSE scanner drops a final line without a newline.
-				return nil, io.EOF
+				return line, io.EOF
 			}
 			return nil, err
 		}
@@ -338,14 +338,52 @@ func (b *openAIContentSSEBody) readLine() ([]byte, error) {
 	}
 }
 
-func (b *openAIContentSSEBody) flushDataLines() []byte {
+func (b *openAIContentSSEBody) flushDataLines() ([]byte, error) {
 	if len(b.dataLines) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := transformOpenAISSEDataLines(b.dataLines)
 	b.dataLines = nil
 	b.dataBytes = 0
-	return out
+	return out, openAIStreamError(out)
+}
+
+// openAIStreamError returns the error a gateway reported inside the stream,
+// after its 200 status. Norma ignores such a frame, so the cut reply would pass
+// as a complete one.
+func openAIStreamError(event []byte) error {
+	var payload []byte
+	for _, line := range bytes.Split(event, []byte("\n")) {
+		if value, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			payload = append(append(payload, value...), '\n')
+		}
+	}
+	var frame struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(payload, &frame) != nil {
+		return nil
+	}
+	var value any
+	_ = json.Unmarshal(frame.Error, &value)
+	if object, ok := value.(map[string]any); value == nil || value == "" || value == false || ok && len(object) == 0 {
+		return nil
+	}
+	var detail struct {
+		Message string          `json:"message"`
+		Code    json.RawMessage `json:"code"`
+	}
+	_ = json.Unmarshal(frame.Error, &detail)
+	message := detail.Message
+	if message == "" {
+		message = string(frame.Error)
+	}
+	// Retry and failover read the HTTP status from the error text.
+	code, err := strconv.Atoi(strings.Trim(string(detail.Code), `"`))
+	if err == nil && code >= 400 && code <= 599 {
+		return fmt.Errorf("openai: stream error: status %d: %s", code, message)
+	}
+	return fmt.Errorf("openai: stream error: %s", message)
 }
 
 func (b *openAIContentSSEBody) Read(p []byte) (int, error) {
@@ -356,7 +394,17 @@ func (b *openAIContentSSEBody) Read(p []byte) (int, error) {
 		line, err := b.readLine()
 		if err != nil {
 			if err == io.EOF {
-				if flushed := b.flushDataLines(); len(flushed) > 0 {
+				// Norma's SSE scanner drops a final line without a newline, so
+				// it is not passed on. It can still be the error frame.
+				last := append(bytes.Join(b.dataLines, nil), line...)
+				if err := openAIStreamError(last); err != nil {
+					return 0, err
+				}
+				flushed, err := b.flushDataLines()
+				if err != nil {
+					return 0, err
+				}
+				if len(flushed) > 0 {
 					b.pending = flushed
 					b.tailErr = io.EOF
 					break
@@ -366,7 +414,11 @@ func (b *openAIContentSSEBody) Read(p []byte) (int, error) {
 			return 0, err
 		}
 		if len(bytes.TrimRight(line, "\r\n")) == 0 {
-			b.pending = append(b.flushDataLines(), line...)
+			flushed, err := b.flushDataLines()
+			if err != nil {
+				return 0, err
+			}
+			b.pending = append(flushed, line...)
 			break
 		}
 		if bytes.HasPrefix(line, []byte("data:")) {

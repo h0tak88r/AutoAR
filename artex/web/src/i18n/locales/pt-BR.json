@@ -1992,6 +1992,7 @@
   "Run duration (first step → last step)": "Duração da execução (primeira etapa → última etapa)",
   "Run duration (seconds, 0 = unlimited)": "Duração da execução (segundos, 0 = ilimitado)",
   "Run mode": "Modo de execução",
+  "Run Python code in a persistent session (always included with Bash)": "Executa código Python em uma sessão persistente (sempre incluído com o Bash)",
   "Running": "Em execução",
   "Running intents": "Intenções em execução",
   "Running or unfinished hunts must be paused first": "Tarefas em execução ou inacabadas devem ser pausadas primeiro",

@@ -124,7 +124,7 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 			t.Errorf("auto missing %q", want)
 		}
 	}
-	for _, bad := range []string{"Bash", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "WebFetch", "Skill", "shell_open", "shell_send"} {
+	for _, bad := range []string{"Bash", "py_exec", "Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep", "WebFetch", "Skill", "shell_open", "shell_send"} {
 		if autoTools[bad] {
 			t.Errorf("auto must not expose %q", bad)
 		}
@@ -147,7 +147,7 @@ func TestServerOrchestratorToolsAndCrossTaskGoals(t *testing.T) {
 			t.Errorf("mainagent missing %q", want)
 		}
 	}
-	for _, bad := range []string{"Bash", "Read", "Write", "Edit", "WebFetch", "shell_open", "shell_send"} {
+	for _, bad := range []string{"Bash", "py_exec", "Read", "Write", "Edit", "WebFetch", "shell_open", "shell_send"} {
 		if mainTools[bad] {
 			t.Errorf("mainagent must not expose %q", bad)
 		}

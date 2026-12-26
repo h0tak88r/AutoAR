@@ -33,6 +33,24 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 	return captureRunSession(ctx, s, input, emit)
 }
 
+// Keep the wrapper on the trace, and the dispatched name on both activity rows.
+// A hook can refuse the wrapper before the inner tool ever runs.
+type toolActivityMeta struct {
+	InnerTool         string `json:"inner_tool,omitempty"`
+	HookRefused       bool   `json:"hook_refused,omitempty"`
+	PlatformRefused   bool   `json:"platform_refused,omitempty"`
+	PlatformRefusal   string `json:"platform_refusal,omitempty"`
+	CoordinationError bool   `json:"coordination_error,omitempty"`
+}
+
+func (m toolActivityMeta) raw() json.RawMessage {
+	if m == (toolActivityMeta{}) {
+		return nil
+	}
+	raw, _ := json.Marshal(m)
+	return raw
+}
+
 // captureRunSession is captureRun over an existing session, so a caller can run
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
@@ -58,6 +76,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	ctx = WithStopTracker(ctx)
 	hookRefusals := newHookRefusalTracker()
 	ctx = withHookRefusalTracker(ctx, hookRefusals)
+	ctx = intercept.WithCoordinationErrorMarks(ctx)
 	var reason harness.TerminalReason
 	rec := func(r db.Activity) {
 		if r.Kind == "text" || r.Kind == "tool_result" {
@@ -67,7 +86,8 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			emit(r)
 		}
 	}
-	toolNames := map[string]string{} // tool_use id -> name, to label results
+	type toolCall struct{ name, inner string }
+	calls := map[string]toolCall{}
 
 	var tbuf strings.Builder
 	var tkind string
@@ -116,7 +136,11 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			}
 			intercept.TouchStatefulHeartbeat(ctx)
 			flush()
-			toolNames[ev.ToolUse.ID] = ev.ToolUse.Name
+			call := toolCall{name: ev.ToolUse.Name}
+			if inner, _, ok := intercept.UnwrapExtraTool(call.name, ev.ToolUse.Input); ok {
+				call.inner = inner
+			}
+			calls[ev.ToolUse.ID] = call
 			in := string(ev.ToolUse.Input)
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
@@ -124,7 +148,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			gateDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
-				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
+				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in, Metadata: toolActivityMeta{InnerTool: call.inner}.raw()})
 		case harness.KindToolResult:
 			if ev.ToolResult == nil {
 				continue
@@ -134,17 +158,25 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			out := blocksText(ev.ToolResult.Content)
 			lastTool.done(ev.ToolResult.ToolUseID)
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
-			toolName := toolNames[ev.ToolResult.ToolUseID]
-			var meta json.RawMessage
+			call := calls[ev.ToolResult.ToolUseID]
+			delete(calls, ev.ToolResult.ToolUseID)
+			meta := toolActivityMeta{InnerTool: call.inner}
+			var fallbackTool string
 			if ev.ToolResult.IsError {
-				if hookRefusals.consume(toolName, out) {
-					meta = json.RawMessage(`{"hook_refused":true}`)
-				} else if refusal, ok := hookRefusals.consumePlatformRefusal(toolName, out); ok {
-					meta, _ = json.Marshal(map[string]any{"platform_refused": true, "platform_refusal": refusal})
+				meta.HookRefused = hookRefusals.consume(call.name, out)
+				if !meta.HookRefused {
+					meta.PlatformRefusal, meta.PlatformRefused = hookRefusals.consumePlatformRefusal(call.name, out)
+				}
+				// The guard checks the wrapper, while a deferred handler checks
+				// its own name. Consume only the mark from the path that ran.
+				fallbackTool = call.name
+				if call.inner != "" && !meta.HookRefused {
+					fallbackTool = call.inner
 				}
 			}
-			rec(db.Activity{Kind: "tool_result", Tool: toolName, ToolUseID: ev.ToolResult.ToolUseID,
-				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out, Metadata: meta})
+			meta.CoordinationError = intercept.ConsumeCoordinationError(ctx, ev.ToolResult.ToolUseID, fallbackTool, out)
+			rec(db.Activity{Kind: "tool_result", Tool: call.name, ToolUseID: ev.ToolResult.ToolUseID,
+				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out, Metadata: meta.raw()})
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {

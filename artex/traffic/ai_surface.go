@@ -173,142 +173,8 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 			}
 		}
 
-		cats := map[string]bool{}
-		inds := map[string]bool{}
-		streaming := strings.Contains(strings.ToLower(ctype), "text/event-stream")
-
-		lowerPath := strings.ToLower(rawPath)
-		for _, m := range aiChatPathMarkers {
-			if strings.Contains(lowerPath, m) {
-				cats["llm_chat"] = true
-				inds["path:"+m] = true
-			}
-		}
-		for _, m := range aiMCPPathMarkers {
-			if strings.HasSuffix(lowerPath, m) || strings.Contains(lowerPath, m+"/") {
-				cats["mcp_server"] = true
-				inds["path:"+m] = true
-			}
-		}
-		for _, m := range aiRAGPathMarkers {
-			if strings.HasSuffix(lowerPath, m) || strings.Contains(lowerPath, m+"/") {
-				cats["rag_ingest"] = true
-				inds["path:"+m] = true
-			}
-		}
-		weakCats := map[string]bool{}
-		weakInds := map[string]bool{}
-		for _, m := range aiChatWeakPathMarkers {
-			if strings.Contains(lowerPath, m) {
-				weakCats["llm_chat"] = true
-				weakInds["weak_path:"+m] = true
-			}
-		}
-		for _, m := range aiRAGWeakPathMarkers {
-			if strings.Contains(lowerPath, m) {
-				weakCats["rag_ingest"] = true
-				weakInds["weak_path:"+m] = true
-			}
-		}
-
-		// MCP session header check.
-		for _, h := range reqHeaders {
-			if strings.EqualFold(h.Name, "Mcp-Session-Id") {
-				cats["mcp_server"] = true
-				inds["header:Mcp-Session-Id"] = true
-			}
-		}
-		for _, h := range respHeaders {
-			if strings.EqualFold(h.Name, "Mcp-Session-Id") {
-				cats["mcp_server"] = true
-				inds["header:Mcp-Session-Id"] = true
-			}
-		}
-
-		// Inspect JSON request payload.
-		if reqObj, ok := parseJSONObject(reqBody); ok {
-			if jrpc, _ := reqObj["jsonrpc"].(string); jrpc == "2.0" {
-				if rpcMethod, _ := reqObj["method"].(string); aiMCPMethods[rpcMethod] {
-					cats["mcp_server"] = true
-					inds["mcp_rpc:"+rpcMethod] = true
-				}
-			}
-			if firstObjectHas(reqObj["messages"], "role") {
-				cats["llm_chat"] = true
-				inds["req_key:messages"] = true
-			}
-			if _, hasPrompt := reqObj["prompt"]; hasPrompt {
-				if _, hasModel := reqObj["model"]; hasModel || strings.Contains(lowerPath, "chat") || strings.Contains(lowerPath, "complete") || pathHasWord(lowerPath, "ai", "llm") {
-					cats["llm_chat"] = true
-					inds["req_key:prompt"] = true
-				}
-			}
-			if model, _ := reqObj["model"].(string); model != "" && (cats["llm_chat"] || isLikelyLLMModel(model)) {
-				cats["llm_chat"] = true
-				inds["req_key:model"] = true
-				if len(observedModels) < aiSurfaceMaxModels {
-					observedModels[sanitizeShortToken(model)] = true
-				}
-			}
-			if tools, ok := reqObj["tools"].([]any); ok && len(tools) > 0 && (cats["llm_chat"] || firstObjectHas(tools, "function", "parameters", "input_schema", "inputSchema")) {
-				cats["agent_tools"] = true
-				inds["req_key:tools"] = true
-				collectToolNames(tools, observedTools)
-			}
-			if funcs, ok := reqObj["functions"].([]any); ok && len(funcs) > 0 && (cats["llm_chat"] || firstObjectHas(funcs, "parameters")) {
-				cats["agent_tools"] = true
-				inds["req_key:functions"] = true
-				collectToolNames(funcs, observedTools)
-			}
-		}
-
-		// Inspect JSON or SSE response payload.
-		if respObj, ok := parseJSONObject(decodedResp); ok {
-			if model, _ := respObj["model"].(string); model != "" && isLikelyLLMModel(model) {
-				cats["llm_chat"] = true
-				inds["resp_key:model"] = true
-				if len(observedModels) < aiSurfaceMaxModels {
-					observedModels[sanitizeShortToken(model)] = true
-				}
-			}
-			if firstObjectHas(respObj["choices"], "message", "delta", "text", "finish_reason") {
-				cats["llm_chat"] = true
-				inds["resp_key:choices"] = true
-			}
-			if firstObjectHas(respObj["candidates"], "content", "finishReason", "finish_reason") {
-				cats["llm_chat"] = true
-				inds["resp_key:candidates"] = true
-			}
-			for _, ragKey := range []string{"citations", "retrieved_docs", "context_chunks", "source_documents"} {
-				if _, ok := respObj[ragKey]; ok {
-					cats["rag_ingest"] = true
-					inds["resp_key:"+ragKey] = true
-				}
-			}
-			if resMap, ok := respObj["result"].(map[string]any); ok && respObj["jsonrpc"] == "2.0" {
-				if tools, ok := resMap["tools"].([]any); ok && len(tools) > 0 {
-					cats["mcp_server"] = true
-					cats["agent_tools"] = true
-					inds["mcp_resp:tools"] = true
-					collectToolNames(tools, observedTools)
-				}
-				if _, ok := resMap["resources"].([]any); ok {
-					cats["mcp_server"] = true
-					inds["mcp_resp:resources"] = true
-				}
-			}
-		} else if streaming && len(decodedResp) > 0 {
-			lowerSSE := strings.ToLower(string(decodedResp))
-			if strings.Contains(lowerSSE, `"delta"`) || strings.Contains(lowerSSE, `"content_block_delta"`) || strings.Contains(lowerSSE, `"candidates"`) {
-				cats["llm_chat"] = true
-				inds["sse:token_stream"] = true
-			}
-			if strings.Contains(lowerSSE, `"tool_calls"`) || strings.Contains(lowerSSE, `"tool_use"`) {
-				cats["agent_tools"] = true
-				inds["sse:tool_calls"] = true
-			}
-		}
-
+		marks := classifyAIExchange(rawPath, ctype, reqHeaders, respHeaders, reqBody, decodedResp, observedModels, observedTools)
+		cats, inds, weakCats, weakInds, streaming := marks.cats, marks.indicators, marks.weakCats, marks.weakIndicators, marks.streaming
 		if len(cats) == 0 && len(weakCats) == 0 {
 			continue
 		}
@@ -424,6 +290,152 @@ WHERE ` + whereSQL + ` ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`
 		ObservedTools:  sortedCappedStrings(observedTools, aiSurfaceMaxTools),
 		TestVectors:    buildAITestVectors(globalCats),
 	}, nil
+}
+
+// aiMarks is what one exchange says about an AI surface behind its route.
+type aiMarks struct {
+	cats, indicators         map[string]bool
+	weakCats, weakIndicators map[string]bool // of a path that names an AI surface only on a host that has one
+	streaming                bool
+}
+
+// classifyAIExchange looks for the signs of an AI surface in one exchange. The model
+// and tool names it meets go into observedModels and observedTools.
+func classifyAIExchange(rawPath, ctype string, reqHeaders, respHeaders []HARHeader, reqBody, decodedResp []byte, observedModels, observedTools map[string]bool) aiMarks {
+	cats, inds := map[string]bool{}, map[string]bool{}
+	weakCats, weakInds := map[string]bool{}, map[string]bool{}
+	streaming := strings.Contains(strings.ToLower(ctype), "text/event-stream")
+
+	lowerPath := strings.ToLower(rawPath)
+	for _, m := range aiChatPathMarkers {
+		if strings.Contains(lowerPath, m) {
+			cats["llm_chat"] = true
+			inds["path:"+m] = true
+		}
+	}
+	for _, m := range aiMCPPathMarkers {
+		if strings.HasSuffix(lowerPath, m) || strings.Contains(lowerPath, m+"/") {
+			cats["mcp_server"] = true
+			inds["path:"+m] = true
+		}
+	}
+	for _, m := range aiRAGPathMarkers {
+		if strings.HasSuffix(lowerPath, m) || strings.Contains(lowerPath, m+"/") {
+			cats["rag_ingest"] = true
+			inds["path:"+m] = true
+		}
+	}
+	for _, m := range aiChatWeakPathMarkers {
+		if strings.Contains(lowerPath, m) {
+			weakCats["llm_chat"] = true
+			weakInds["weak_path:"+m] = true
+		}
+	}
+	for _, m := range aiRAGWeakPathMarkers {
+		if strings.Contains(lowerPath, m) {
+			weakCats["rag_ingest"] = true
+			weakInds["weak_path:"+m] = true
+		}
+	}
+
+	// MCP session header check.
+	for _, h := range reqHeaders {
+		if strings.EqualFold(h.Name, "Mcp-Session-Id") {
+			cats["mcp_server"] = true
+			inds["header:Mcp-Session-Id"] = true
+		}
+	}
+	for _, h := range respHeaders {
+		if strings.EqualFold(h.Name, "Mcp-Session-Id") {
+			cats["mcp_server"] = true
+			inds["header:Mcp-Session-Id"] = true
+		}
+	}
+
+	// Inspect JSON request payload.
+	if reqObj, ok := parseJSONObject(reqBody); ok {
+		if jrpc, _ := reqObj["jsonrpc"].(string); jrpc == "2.0" {
+			if rpcMethod, _ := reqObj["method"].(string); aiMCPMethods[rpcMethod] {
+				cats["mcp_server"] = true
+				inds["mcp_rpc:"+rpcMethod] = true
+			}
+		}
+		if firstObjectHas(reqObj["messages"], "role") {
+			cats["llm_chat"] = true
+			inds["req_key:messages"] = true
+		}
+		if _, hasPrompt := reqObj["prompt"]; hasPrompt {
+			if _, hasModel := reqObj["model"]; hasModel || strings.Contains(lowerPath, "chat") || strings.Contains(lowerPath, "complete") || pathHasWord(lowerPath, "ai", "llm") {
+				cats["llm_chat"] = true
+				inds["req_key:prompt"] = true
+			}
+		}
+		if model, _ := reqObj["model"].(string); model != "" && (cats["llm_chat"] || isLikelyLLMModel(model)) {
+			cats["llm_chat"] = true
+			inds["req_key:model"] = true
+			if len(observedModels) < aiSurfaceMaxModels {
+				observedModels[sanitizeShortToken(model)] = true
+			}
+		}
+		if tools, ok := reqObj["tools"].([]any); ok && len(tools) > 0 && (cats["llm_chat"] || firstObjectHas(tools, "function", "parameters", "input_schema", "inputSchema")) {
+			cats["agent_tools"] = true
+			inds["req_key:tools"] = true
+			collectToolNames(tools, observedTools)
+		}
+		if funcs, ok := reqObj["functions"].([]any); ok && len(funcs) > 0 && (cats["llm_chat"] || firstObjectHas(funcs, "parameters")) {
+			cats["agent_tools"] = true
+			inds["req_key:functions"] = true
+			collectToolNames(funcs, observedTools)
+		}
+	}
+
+	// Inspect JSON or SSE response payload.
+	if respObj, ok := parseJSONObject(decodedResp); ok {
+		if model, _ := respObj["model"].(string); model != "" && isLikelyLLMModel(model) {
+			cats["llm_chat"] = true
+			inds["resp_key:model"] = true
+			if len(observedModels) < aiSurfaceMaxModels {
+				observedModels[sanitizeShortToken(model)] = true
+			}
+		}
+		if firstObjectHas(respObj["choices"], "message", "delta", "text", "finish_reason") {
+			cats["llm_chat"] = true
+			inds["resp_key:choices"] = true
+		}
+		if firstObjectHas(respObj["candidates"], "content", "finishReason", "finish_reason") {
+			cats["llm_chat"] = true
+			inds["resp_key:candidates"] = true
+		}
+		for _, ragKey := range []string{"citations", "retrieved_docs", "context_chunks", "source_documents"} {
+			if _, ok := respObj[ragKey]; ok {
+				cats["rag_ingest"] = true
+				inds["resp_key:"+ragKey] = true
+			}
+		}
+		if resMap, ok := respObj["result"].(map[string]any); ok && respObj["jsonrpc"] == "2.0" {
+			if tools, ok := resMap["tools"].([]any); ok && len(tools) > 0 {
+				cats["mcp_server"] = true
+				cats["agent_tools"] = true
+				inds["mcp_resp:tools"] = true
+				collectToolNames(tools, observedTools)
+			}
+			if _, ok := resMap["resources"].([]any); ok {
+				cats["mcp_server"] = true
+				inds["mcp_resp:resources"] = true
+			}
+		}
+	} else if streaming && len(decodedResp) > 0 {
+		lowerSSE := strings.ToLower(string(decodedResp))
+		if strings.Contains(lowerSSE, `"delta"`) || strings.Contains(lowerSSE, `"content_block_delta"`) || strings.Contains(lowerSSE, `"candidates"`) {
+			cats["llm_chat"] = true
+			inds["sse:token_stream"] = true
+		}
+		if strings.Contains(lowerSSE, `"tool_calls"`) || strings.Contains(lowerSSE, `"tool_use"`) {
+			cats["agent_tools"] = true
+			inds["sse:tool_calls"] = true
+		}
+	}
+	return aiMarks{cats, inds, weakCats, weakInds, streaming}
 }
 
 func parseJSONObject(raw []byte) (map[string]any, bool) {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,11 +20,31 @@ import (
 // the test suite, so the real command can be exercised without a build step.
 const testMainEnv = "ARTEX_EXECWRAP_TEST_MAIN"
 
+// stopAtStartEnv makes that process receive a SIGTERM as soon as it has forked
+// its command (stopAtStart).
+const stopAtStartEnv = "ARTEX_EXECWRAP_TEST_STOP_AT_START"
+
 func TestMain(m *testing.M) {
 	if os.Getenv(testMainEnv) == "1" {
+		if os.Getenv(stopAtStartEnv) == "1" {
+			stopAtStart()
+		}
 		os.Exit(run())
 	}
 	os.Exit(m.Run())
+}
+
+// stopAtStart sends this process a SIGTERM as soon as it has a child. cmd.Start
+// is still waiting then: it returns once the child has become the command.
+func stopAtStart() {
+	go func() {
+		for {
+			if _, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil); err != syscall.ECHILD {
+				break
+			}
+		}
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+	}()
 }
 
 // TestExecModeAppliesWorkerPolicy is the normal-path and denial-path check for
@@ -417,5 +438,26 @@ func TestKillExecStopsOnlyTargetCommandAndLeavesSiblingAlive(t *testing.T) {
 	}
 	if !strings.Contains(outB.String(), "sibling_ok") {
 		t.Fatalf("sibling command B output = %q, want sibling_ok", outB.String())
+	}
+}
+
+// A stop that arrives while the command is starting must end the command too,
+// not only the launcher: nothing else would stop it afterwards.
+func TestStopDuringTheStartEndsTheCommand(t *testing.T) {
+	self := copyWrapper(t)
+	for i := range 3 {
+		marker := filepath.Join(t.TempDir(), "survived")
+		cmd := exec.Command(self, "--landlock=off", "30000", "--", "sh", "-c", `sleep 0.5; : > "$M"; sleep 30`)
+		cmd.Dir = "/tmp"
+		cmd.Env = append(os.Environ(), testMainEnv+"=1", stopAtStartEnv+"=1", "M="+marker)
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 143 {
+			t.Errorf("run %d: launcher ended with %v, want exit status 143", i, err)
+		}
+		time.Sleep(time.Second)
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("run %d: the command went on after its launcher was stopped", i)
+		}
 	}
 }

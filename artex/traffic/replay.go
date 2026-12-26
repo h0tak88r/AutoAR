@@ -120,7 +120,7 @@ type ReplayResult struct {
 	Headers    []ReplayHeader
 	Raw        string // status line, headers and (possibly truncated) body
 	DurationMS int64
-	Truncated  bool // the body exceeded maxReplayResponse and was cut
+	Truncated  bool // the body exceeded maxReplayResponse, or only its start could be decoded
 	// Recorded reports whether the proxy records this exchange: false for an
 	// https host the proxy tunnels without interception (passthrough).
 	Recorded bool
@@ -294,6 +294,12 @@ func (t *Traffic) Replay(ctx context.Context, req ReplayRequest) (ReplayResult, 
 		for _, v := range resp.Header[k] {
 			res.Headers = append(res.Headers, ReplayHeader{Name: k, Value: v})
 		}
+	}
+	// A replayed Accept-Encoding makes the target compress its answer. Decode it
+	// for display; the headers stay as received.
+	if decoded, complete, ok := decodeBodyFull(resp.Header, bytes.NewReader(data), maxReplayResponse); ok && len(data) > 0 {
+		res.Truncated = !complete
+		data = decoded
 	}
 	if len(data) > maxReplayResponse {
 		data = data[:maxReplayResponse]

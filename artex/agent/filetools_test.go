@@ -370,7 +370,7 @@ func TestConfinedFileToolsNeedWorkDirUnderBase(t *testing.T) {
 }
 
 // The model sees the SDK tools unchanged: same names, descriptions, prompts, schemas
-// and read-only flags.
+// and read-only flags. Only Read has one more, optional, parameter.
 func TestConfinedFileToolsKeepSDKContract(t *testing.T) {
 	sdk := map[string]actool.CoreTool{}
 	for _, tl := range actool.DefaultTools() {
@@ -389,8 +389,16 @@ func TestConfinedFileToolsKeepSDKContract(t *testing.T) {
 		if _, replace := confinedFileToolNames[tl.Name()]; replace != confined {
 			t.Errorf("%s: confined=%v, want %v", tl.Name(), confined, replace)
 		}
+		schema := want.InputSchema()
+		if tl.Name() == "Read" {
+			props := schema["properties"].(map[string]any)
+			props["col_offset"] = tl.InputSchema()["properties"].(map[string]any)["col_offset"]
+			if col, _ := props["col_offset"].(map[string]any); col["type"] != "integer" || col["default"] != nil {
+				t.Errorf("Read: col_offset = %v", col)
+			}
+		}
 		if tl.Description() != want.Description() || tl.Prompt() != want.Prompt() ||
-			!reflect.DeepEqual(tl.InputSchema(), want.InputSchema()) ||
+			!reflect.DeepEqual(tl.InputSchema(), schema) ||
 			tl.IsReadOnly(json.RawMessage(`{}`)) != want.IsReadOnly(json.RawMessage(`{}`)) {
 			t.Errorf("%s: metadata differs from the SDK tool", tl.Name())
 		}
@@ -432,7 +440,7 @@ func TestConfinedGrepStreamsLargeLiterals(t *testing.T) {
 	if got := f.call(t, "Grep", map[string]any{"pattern": "needle", "output_mode": "count"}).Flatten(); got != "a: 2\nb: 2\nc: 2\nd: 2\n" {
 		t.Fatalf("large literal counts: %q", got)
 	}
-	if got := f.call(t, "Grep", map[string]any{"pattern": "needle", "path": "a", "output_mode": "content", "-B": 1}).Flatten(); got != "a:1:[Omitted long matching line: 16777216 bytes]\na-2-before\na:3:needle\n" {
+	if got := f.call(t, "Grep", map[string]any{"pattern": "needle", "path": "a", "output_mode": "content", "-B": 1}).Flatten(); got != "a:1:[Omitted long matching line: 16777216 bytes, first match at col_offset=65533]\na-2-before\na:3:needle\n" {
 		t.Fatalf("streamed context: %q", got)
 	}
 }
@@ -932,7 +940,7 @@ func TestConfinedGrepMixedWorkspace(t *testing.T) {
 	limits.MaxScanBytes = (1 << 20) + 8192
 	res := f.grepWithLimits(t, limits, `{"path":"mixed","pattern":"needle","output_mode":"content"}`)
 	out := res.Flatten()
-	if res.IsError || len(out) > 512 || !strings.Contains(out, "c.js:1:[Omitted long matching line: 1048582 bytes]") ||
+	if res.IsError || len(out) > 512 || !strings.Contains(out, "c.js:1:[Omitted long matching line: 1048582 bytes, first match at col_offset=1048576]") ||
 		!strings.Contains(out, "skipped 1 binary") || !strings.Contains(out, "skipped 1 file(s) larger") || strings.Contains(out, "budget reached") {
 		t.Fatalf("mixed scan = %.512q", out)
 	}

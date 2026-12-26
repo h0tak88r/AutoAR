@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `339f1981` of 25 December 2026, changed on
-2026-12-25 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `5bac165c` of 26 December 2026, changed on
+2026-12-26 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -54,7 +54,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Assets shared with AutoAR** (`server/autoar_assets.go`, `db/autoar_assets.go`): what AutoAR knows about hosts is put into the assets of a
   task with the source `autoar`, with `known_hosts` when it is created or later with `POST /api/autoar/assets`. `GET /api/autoar/assets` gives
   what tasks recorded. The fields are in AutoAR's `docs/HUNT_ENGINE.md`. An asset that only AutoAR knows starts no work: coverage, the
-  frontier, the planner's "is there anything new" and the check before a task finishes (`FoundInScope`) leave it out until an agent records
+  frontier, the planner's attack state (`db/attack_state.go`), its "is there anything new" and the check before a task finishes (`FoundInScope`) leave it out until an agent records
   it or an intent is about it, and its traffic is not deleted with a task (`onlyAutoARKnows`). `list_assets` also finds what AutoAR or the task's agents put there under a wildcard such as `*.eu.example.com`.
 - **Graph in Safari** (`web/src/app/globals.css`): the canvas is one graphics layer and its dashed lines stand still. The moving cards
   of the agents above it made WebKit's page process crash.
@@ -72,7 +72,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   and never repeats its token. A tested command runs as a user of its own that reaches only `AUTOAR_HUNT_ALLOW_HOSTS`. A call to one AutoAR marks sensitive needs an admin's approval, whichever agent makes it and also in Turbo mode. The
   rules also meet an MCP tool an agent calls by its own name instead of through `ExecuteExtraTool`.
 - **MCP servers** (`server/autoar_mcp.go`, migration `0062_mcp_description.sql`): the timeout of a server also holds for commands and SSE, one that does
-  not start is given up after a minute, and its description stands in the prompt of the agents that have it. A command behind the scope
+  not start is given up after a minute, and its description stands in the prompt of the agents that have it. Both also hold for a server that is only connected when its skill is loaded (`server/mcp_lazy.go`). A command behind the scope
   guard trusts the certificate of the recording proxy.
 - **End of a run** (`server/autoar_end.go`, `db/autoar_end.go`): 1000 checks, then a pause. While no model answers, hunts wait instead of failing.
   ARTEX stops checking after a few rounds that could only wait; what the hunt asks a person stays open all the same (`db.WaitForPerson`).
@@ -130,6 +130,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   The engine relays the pipe between Playwright and Chromium and adds the live view to it (`server/run_browser_tap_unix.go`,
   `server/run_browser_view.go`), so no port is open. One person holds a browser at a time. Meanwhile Playwright hears which pages
   open, not what they send or write on the console: it would keep that for the agent.
+- **Python sessions** (`py_exec`, `server/customtool.go`): the interpreter runs as the user of its hunt behind the guard, where the
+  original starts it as the one user of all commands. The guard and the delete guard decide on its requests as on those of a shell
+  (`intercept/watched.go`), and what they refused stands below its output.
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
   made itself or a declared test account owns; long ids in the operator's note on an account count as its workspace. An agent cannot change
   that note, and what it writes itself is marked for the next hunt (`db/task_credentials.go`). The engine's own requests, such as an HTTP
@@ -146,8 +149,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **bbot** (`Dockerfile`): the programs of its modules are linked into the home of the user who starts it, screenshots use the Chromium of
   Playwright, and the modules `legba` and `medusa`, which guess passwords, are left out.
 - **Recording proxy**: an answer without a body reaches the client before its connection ends (`traffic/last_answer.go`), and the proxy keeps
-  `Connection: close` to itself (`traffic/pace.go`). A finding can cite a WebSocket or an event stream: its messages are the body of the
-  evidence (`traffic/stream_evidence.go`), where the original refuses such an exchange as incomplete.
+  `Connection: close` to itself (`traffic/pace.go`).
 
 - **AuthMatrix and the probe tools** (`agent/wireguard.go`): `AuthMatrix`, `verify_sqli`, `verify_timing`, `batch_probe` and
   `probe_body_contract` dial past the recording proxy, like RawHTTP. Before each request the delete guard, the scope, the identity and the pace are asked for it,
@@ -183,9 +185,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   - Not seen, as in the original: bait on one path with the `Server` header of the application, which looks like a file of its web
     server, and a model whose answers always have the same names. Held although it is real: web cache deception, where one address
     answers a guest first and the victim then, on a host whose pages also vouch for their security.
-  - The planner reads the signals of the 16 scope entries whose hosts had traffic last, where the original reads the first 16 entries,
-    and the decoys of the last 16 hosts one by one (`server/passive_signals.go`). Proxies and causal leads are those of the first 16
-    entries, as in the original: each one holds the end of a hunt until it was probed.
+  - The planner also hears of the decoys of the last 16 hosts, read one by one beside it (`server/autoar_decoys.go`). Its other
+    signals, the proxies and the causal leads are those of all scope entries, as in the original.
   - The note of a retest does not replace such a doubt (`db/finding_retests.go`).
 - **How much source was read** (`agent/source_exposure.go`): the source is measured as the user of the run, like every other file of it.
 

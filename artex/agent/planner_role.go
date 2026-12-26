@@ -63,7 +63,7 @@ func (h *plannerRoleHooks) refusal(ctx context.Context, name string, input []byt
 		return fmt.Sprintf("%s%s was not executed: the planner does not write files. Describe the work, script or payload included, in an intent and dispatch it with add_intent, or use steer_work on a running worker. TodoWrite keeps your plan.", plannerRoleRefusal, tool)
 	}
 	switch tool {
-	case "Bash", "WebFetch", "shell_open", "shell_send":
+	case "Bash", "py_exec", "WebFetch", "shell_open", "shell_send":
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.workersRan(ctx) {

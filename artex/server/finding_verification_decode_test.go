@@ -6,12 +6,16 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
@@ -75,7 +79,7 @@ func TestDecodeEvidenceBodyGzipQuoteFound(t *testing.T) {
 	if len(raw) >= len(body)/2 {
 		t.Fatalf("fixture is not compressed: %d bytes in, %d bytes out", len(body), len(raw))
 	}
-	out, truncated, err := decodeEvidenceBody(decodeGzipHead, raw, verificationReadCap)
+	out, truncated, err := decodeEvidenceBody(decodeGzipHead, bytes.NewReader(raw), verificationReadCap)
 	if err != nil || truncated {
 		t.Fatalf("decode: truncated=%v err=%v", truncated, err)
 	}
@@ -90,13 +94,13 @@ func TestDecodeEvidenceBodyGzipQuoteFound(t *testing.T) {
 func TestDecodeEvidenceBodyTruncatedGzipFails(t *testing.T) {
 	raw := gzipBody(t, []byte(strings.Repeat(decodeHTML, 50)))
 	for _, cut := range []int{5, len(raw) / 2, len(raw) - 1} {
-		out, truncated, err := decodeEvidenceBody(decodeGzipHead, raw[:cut], verificationReadCap)
+		out, truncated, err := decodeEvidenceBody(decodeGzipHead, bytes.NewReader(raw[:cut]), verificationReadCap)
 		if err == nil || out != nil || truncated {
 			t.Fatalf("cut at %d: out=%d bytes truncated=%v err=%v, want an error and no bytes", cut, len(out), truncated, err)
 		}
 	}
 	// Not gzip at all: the raw bytes must not come back either.
-	out, _, err := decodeEvidenceBody(decodeGzipHead, []byte(decodeHTML), verificationReadCap)
+	out, _, err := decodeEvidenceBody(decodeGzipHead, bytes.NewReader([]byte(decodeHTML)), verificationReadCap)
 	if err == nil || out != nil {
 		t.Fatalf("plain text declared as gzip: out=%q err=%v, want an error and no bytes", out, err)
 	}
@@ -110,7 +114,7 @@ func TestDecodeEvidenceBodyIdentityAndNoHeaderUnchanged(t *testing.T) {
 		"HTTP 200\nContent-Encoding: identity\n",
 		"HTTP 200\r\ncontent-encoding:  Identity \r\n",
 	} {
-		out, truncated, err := decodeEvidenceBody(head, raw, verificationReadCap)
+		out, truncated, err := decodeEvidenceBody(head, bytes.NewReader(raw), verificationReadCap)
 		if err != nil || truncated || !bytes.Equal(out, raw) {
 			t.Fatalf("head %q: out=%q truncated=%v err=%v, want the raw bytes", head, out, truncated, err)
 		}
@@ -124,7 +128,7 @@ func TestDecodeEvidenceBodyUnknownEncodingFails(t *testing.T) {
 		"HTTP 200\nContent-Encoding: gzip, br\n",
 		"HTTP 200\nContent-Encoding: gzip\nContent-Encoding: zstd\n",
 	} {
-		out, _, err := decodeEvidenceBody(head, raw, verificationReadCap)
+		out, _, err := decodeEvidenceBody(head, bytes.NewReader(raw), verificationReadCap)
 		if err == nil || !strings.Contains(err.Error(), "unsupported content-encoding") || out != nil {
 			t.Fatalf("head %q: out=%d bytes err=%v, want unsupported content-encoding", head, len(out), err)
 		}
@@ -137,7 +141,7 @@ func TestDecodeEvidenceBodyTwoLayersFails(t *testing.T) {
 		"HTTP 200\nContent-Encoding: gzip, gzip\n",
 		"HTTP 200\nContent-Encoding: gzip\nContent-Encoding: deflate\n",
 	} {
-		out, _, err := decodeEvidenceBody(head, raw, verificationReadCap)
+		out, _, err := decodeEvidenceBody(head, bytes.NewReader(raw), verificationReadCap)
 		if err == nil || !strings.Contains(err.Error(), "unsupported content-encoding") || out != nil {
 			t.Fatalf("head %q: out=%d bytes err=%v, want unsupported content-encoding", head, len(out), err)
 		}
@@ -147,12 +151,12 @@ func TestDecodeEvidenceBodyTwoLayersFails(t *testing.T) {
 func TestDecodeEvidenceBodyOverLimitTruncated(t *testing.T) {
 	const limit = 1000
 	plain := []byte(strings.Repeat("0123456789", 500))
-	out, truncated, err := decodeEvidenceBody(decodeGzipHead, gzipBody(t, plain), limit)
+	out, truncated, err := decodeEvidenceBody(decodeGzipHead, bytes.NewReader(gzipBody(t, plain)), limit)
 	if err != nil || !truncated || len(out) != limit || !bytes.Equal(out, plain[:limit]) {
 		t.Fatalf("over limit: len=%d truncated=%v err=%v, want %d bytes truncated", len(out), truncated, err, limit)
 	}
 	// Exactly at the limit is complete, not truncated.
-	out, truncated, err = decodeEvidenceBody(decodeGzipHead, gzipBody(t, plain[:limit]), limit)
+	out, truncated, err = decodeEvidenceBody(decodeGzipHead, bytes.NewReader(gzipBody(t, plain[:limit])), limit)
 	if err != nil || truncated || len(out) != limit {
 		t.Fatalf("at limit: len=%d truncated=%v err=%v, want %d bytes not truncated", len(out), truncated, err, limit)
 	}
@@ -164,7 +168,7 @@ func TestDecodeEvidenceBodyUppercaseHeader(t *testing.T) {
 		"HTTP 200\nContent-Encoding: GZIP\n",
 		"HTTP 200\r\nCONTENT-ENCODING: GZIP\r\n",
 	} {
-		out, truncated, err := decodeEvidenceBody(head, raw, verificationReadCap)
+		out, truncated, err := decodeEvidenceBody(head, bytes.NewReader(raw), verificationReadCap)
 		if err != nil || truncated || string(out) != decodeHTML {
 			t.Fatalf("head %q: out=%q truncated=%v err=%v", head, out, truncated, err)
 		}
@@ -184,11 +188,11 @@ func TestDecodeEvidenceBodyDeflate(t *testing.T) {
 		}, []byte(decodeHTML)),
 	}
 	for name, raw := range bodies {
-		out, truncated, err := decodeEvidenceBody(head, raw, verificationReadCap)
+		out, truncated, err := decodeEvidenceBody(head, bytes.NewReader(raw), verificationReadCap)
 		if err != nil || truncated || string(out) != decodeHTML {
 			t.Fatalf("%s deflate: out=%q truncated=%v err=%v", name, out, truncated, err)
 		}
-		if out, _, err := decodeEvidenceBody(head, raw[:len(raw)-1], verificationReadCap); err == nil || out != nil {
+		if out, _, err := decodeEvidenceBody(head, bytes.NewReader(raw[:len(raw)-1]), verificationReadCap); err == nil || out != nil {
 			t.Fatalf("truncated %s deflate: out=%d bytes err=%v, want an error and no bytes", name, len(out), err)
 		}
 	}
@@ -246,7 +250,7 @@ func TestDecodeEvidenceBodyBrotli(t *testing.T) {
 	if len(raw) >= len(body)/2 {
 		t.Fatalf("fixture is not compressed: %d bytes in, %d bytes out", len(body), len(raw))
 	}
-	out, truncated, err := decodeEvidenceBody(head, raw, verificationReadCap)
+	out, truncated, err := decodeEvidenceBody(head, bytes.NewReader(raw), verificationReadCap)
 	if err != nil || truncated || !bytes.Equal(out, []byte(body)) {
 		t.Fatalf("br decode: len=%d truncated=%v err=%v", len(out), truncated, err)
 	}
@@ -257,25 +261,25 @@ func TestDecodeEvidenceBodyBrotli(t *testing.T) {
 	// Size cap enforces truncation consistently with gzip/deflate.
 	const limit = 1000
 	plain := []byte(strings.Repeat("0123456789", 500))
-	out, truncated, err = decodeEvidenceBody(head, brotliBody(t, plain), limit)
+	out, truncated, err = decodeEvidenceBody(head, bytes.NewReader(brotliBody(t, plain)), limit)
 	if err != nil || !truncated || len(out) != limit || !bytes.Equal(out, plain[:limit]) {
 		t.Fatalf("br over limit: len=%d truncated=%v err=%v, want %d bytes truncated", len(out), truncated, err, limit)
 	}
-	out, truncated, err = decodeEvidenceBody(head, brotliBody(t, plain[:limit]), limit)
+	out, truncated, err = decodeEvidenceBody(head, bytes.NewReader(brotliBody(t, plain[:limit])), limit)
 	if err != nil || truncated || len(out) != limit {
 		t.Fatalf("br at limit: len=%d truncated=%v err=%v, want %d bytes not truncated", len(out), truncated, err, limit)
 	}
 
 	// Corrupt/truncated brotli fails closed with no bytes returned.
-	if out, _, err := decodeEvidenceBody(head, raw[:len(raw)/2], verificationReadCap); err == nil || out != nil {
+	if out, _, err := decodeEvidenceBody(head, bytes.NewReader(raw[:len(raw)/2]), verificationReadCap); err == nil || out != nil {
 		t.Fatalf("truncated br: out=%d bytes err=%v, want error and nil bytes", len(out), err)
 	}
-	if out, _, err := decodeEvidenceBody(head, gzipBody(t, []byte(decodeHTML)), verificationReadCap); err == nil || out != nil {
+	if out, _, err := decodeEvidenceBody(head, bytes.NewReader(gzipBody(t, []byte(decodeHTML))), verificationReadCap); err == nil || out != nil {
 		t.Fatalf("gzip bytes declared as br: out=%d bytes err=%v, want error and nil bytes", len(out), err)
 	}
 
 	// Empty body with br header stays empty without error.
-	if out, truncated, err := decodeEvidenceBody(head, nil, verificationReadCap); err != nil || truncated || len(out) != 0 {
+	if out, truncated, err := decodeEvidenceBody(head, bytes.NewReader(nil), verificationReadCap); err != nil || truncated || len(out) != 0 {
 		t.Fatalf("empty br: out=%q truncated=%v err=%v", out, truncated, err)
 	}
 
@@ -299,7 +303,7 @@ func TestDecodeEvidenceBodyEmptyBodyWithEncodingStaysEmpty(t *testing.T) {
 		"HTTP 200\nContent-Encoding: deflate\n",
 	} {
 		for _, raw := range [][]byte{nil, {}} {
-			out, truncated, err := decodeEvidenceBody(head, raw, verificationReadCap)
+			out, truncated, err := decodeEvidenceBody(head, bytes.NewReader(raw), verificationReadCap)
 			if err != nil || truncated || len(out) != 0 {
 				t.Fatalf("head %q: out=%q truncated=%v err=%v, want an empty body and no error", head, out, truncated, err)
 			}
@@ -347,6 +351,99 @@ func TestDecodeBoundResponseEmptyBodyNeverMatchesQuote(t *testing.T) {
 			if quoteInBodies(nq, []boundBody{bb}) {
 				t.Fatalf("%s: quote %q matched an empty body", c.name, q)
 			}
+		}
+	}
+}
+
+// storedGzip and storedBrotli wrap data in uncompressed blocks, so that the
+// stream is as long as its content.
+func storedGzip(t *testing.T, data []byte) []byte {
+	return compressBody(t, func(w io.Writer) io.WriteCloser {
+		zw, err := gzip.NewWriterLevel(w, gzip.NoCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return zw
+	}, data)
+}
+
+func storedBrotli(data []byte) []byte {
+	var out []byte
+	shift := 1 // the first block header follows the one-bit window size
+	for block := range slices.Chunk(data, 1<<16) {
+		// not last (1 bit), four nibbles (2), length-1 (16), uncompressed (1)
+		head := uint32(len(block)-1)<<3 | 1<<19
+		out = append(binary.LittleEndian.AppendUint32(out, head<<shift)[:len(out)+3], block...)
+		shift = 0
+	}
+	return append(out, 3) // last and empty
+}
+
+func TestCompressedBodyAboveReadCapIsReadToTheCap(t *testing.T) {
+	filler := strings.Repeat("0123456789abcde ", (verificationReadCap+1<<20)/16)
+	const late = "text behind the cap"
+	text := []byte(decodeHTML + filler + late)
+	for name, tc := range map[string]struct {
+		head string
+		raw  []byte
+	}{
+		"gzip":  {decodeGzipHead, storedGzip(t, text)},
+		"br":    {"HTTP 200\nContent-Encoding: br\n", storedBrotli(text)},
+		"plain": {"HTTP 200\n", text},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if len(tc.raw) <= verificationReadCap {
+				t.Fatalf("fixture has only %d bytes", len(tc.raw))
+			}
+			if status, note := assessResponse(t, headURL, tc.head, tc.raw, decodeQuote); status != db.VerificationVerified {
+				t.Errorf("quote before the cap: status=%s note=%q", status, note)
+			}
+			if status, note := assessResponse(t, headURL, tc.head, tc.raw, late); status != db.VerificationNotAssessed || !strings.Contains(note, "incomplete") {
+				t.Errorf("quote behind the cap: status=%s note=%q", status, note)
+			}
+			if name == "plain" {
+				return
+			}
+			store, snap := decodeSnapshot(t, tc.head, tc.raw[:verificationReadCap/2])
+			if bb, err := readBoundResponse(store, snap); err == nil {
+				t.Errorf("stream that ends before the cap: %d bytes of text, want an error", len(bb.text))
+			}
+		})
+	}
+}
+
+func TestDecodeEvidenceBodyReadsNoFurtherThanTheLimit(t *testing.T) {
+	const limit = 1000
+	text := []byte(strings.Repeat("0123456789", 1<<20))
+	for _, tc := range []struct {
+		head string
+		raw  []byte
+	}{
+		{"HTTP 200\n", text},
+		{decodeGzipHead, storedGzip(t, text)},
+		{"HTTP 200\nContent-Encoding: br\n", storedBrotli(text)},
+	} {
+		body := bytes.NewReader(tc.raw)
+		out, truncated, err := decodeEvidenceBody(tc.head, body, limit)
+		if err != nil || !truncated || !bytes.Equal(out, text[:limit]) {
+			t.Fatalf("head %q: len=%d truncated=%v err=%v", tc.head, len(out), truncated, err)
+		}
+		if read := len(tc.raw) - body.Len(); read > 1<<20 {
+			t.Fatalf("head %q: read %d bytes for %d", tc.head, read, limit)
+		}
+	}
+}
+
+func TestDecodeEvidenceBodyShortOrUnreadable(t *testing.T) {
+	const deflate = "HTTP 200\nContent-Encoding: deflate\n"
+	if out, _, err := decodeEvidenceBody(deflate, strings.NewReader("\x78"), verificationReadCap); err == nil || out != nil {
+		t.Fatalf("one-byte deflate body: out=%q err=%v, want an error and no bytes", out, err)
+	}
+	// The second read fails once: what follows must not pass for the body.
+	for _, head := range []string{"HTTP 200\n", deflate, decodeGzipHead} {
+		body := iotest.TimeoutReader(iotest.OneByteReader(bytes.NewReader(gzipBody(t, []byte(decodeHTML)))))
+		if out, _, err := decodeEvidenceBody(head, body, verificationReadCap); !errors.Is(err, iotest.ErrTimeout) || out != nil {
+			t.Fatalf("head %q: out=%d bytes err=%v, want the read error", head, len(out), err)
 		}
 	}
 }

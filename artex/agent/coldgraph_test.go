@@ -275,3 +275,57 @@ func TestGrouping_SplitKeepsPrefixChunksWhenComponentGrows(t *testing.T) {
 		}
 	}
 }
+
+// A relation that Dreamer guessed is linked to its facts. It must not make a block
+// of facts that were too few to fold, nor join the blocks of two directions. A
+// direction from Dreamer is real work and keeps its parent hot like any other.
+func TestGrouping_DreamerRelationFoldsNothing(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTask("fold", "goal", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	s := d.Exploration(task.ExplorationID)
+	node := func(kind, state, origin string, parents ...int64) int64 {
+		t.Helper()
+		id, err := s.AddNode(kind, map[string]any{"summary": "a record"}, 0, state, origin, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range parents {
+			if err := s.Link(p, db.RelDerivedFrom, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	a, b := node(db.KindFact, "confirmed", "worker"), node(db.KindFact, "confirmed", "worker")
+	relation := node(db.KindFact, "confirmed", "dreamer", a, b)
+	parent := node(db.KindFact, "confirmed", "worker")
+	node(db.KindIntent, "open", "dreamer", parent)
+	digest := node(db.KindDigest, db.StateDigestActive, "system")
+	if err := s.Link(digest, db.RelCovers, relation); err != nil {
+		t.Fatal(err)
+	}
+
+	g, _, err := loadColdGraph(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g.covers[digest]; !reflect.DeepEqual(got, []int64{relation}) {
+		t.Errorf("a digest covers %v, want the relation %d", got, relation)
+	}
+	hot := g.hotSet()
+	if !hot[parent] {
+		t.Error("the parent of an open direction from Dreamer is not hot")
+	}
+	cold := g.structuralCold(hot)
+	if !cold[a] || !cold[b] || !cold[relation] {
+		t.Fatalf("cold %v, want the facts %d and %d and the relation %d", cold, a, b, relation)
+	}
+	if blocks := g.group(cold, nil, defaultColdParams()); len(blocks) != 0 {
+		t.Errorf("a relation folds its facts: %v", blocks)
+	}
+}

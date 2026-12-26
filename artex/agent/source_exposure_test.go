@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -352,6 +354,24 @@ func TestSourceExposureWithoutAMeasure(t *testing.T) {
 	got := sourceExposures.overview(task)
 	if got["lines_read"] != 2 || got["files_read"] != 1 || got["pct"] != nil || got["lines_total"] != nil || got["status"] == nil || got["note"] != sourceExposureNote {
 		t.Errorf("overview = %+v", got)
+	}
+}
+
+// A panic while the files are read ends the scan only: the next one can run.
+func TestSourceScanSurvivesAPanic(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "work", "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "work", "src", "a.py"), []byte("a = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := newSourceExposure()
+	e.tasks = nil // the first write to it panics
+	scan := &exposureScan{running: true}
+	e.measure(1, base, filepath.Join(base, "work"), scan)
+	if scan.running || scan.ended.IsZero() || len(e.slot) != 0 {
+		t.Errorf("scan = %+v, %d slots taken", scan, len(e.slot))
 	}
 }
 

@@ -7,10 +7,32 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
 const DreamerDailyPassLimit = 48
+
+// Graph replay, record writes and coordination can echo prior Dreamer output.
+const dreamerReplayToolNames = `'graph_overview','list_facts','node_detail','list_findings','list_goals','get_worker_output','get_worker_trace','list_worker_traces','search_all_worker_traces','list_planning_continuations','task_brief','get_intent_context','expand_digest','record_fact','add_intent','lease_status','wait_for_lease'`
+
+// DreamerEligibleActivitySQL returns the SQL predicate for activity rows that
+// may be used as Dreamer input or trigger a pass. Keep it shared by the
+// snapshot and due/claim queries so every path excludes the same feedback.
+func DreamerEligibleActivitySQL(alias string) string {
+	// Older wrappers lack a reliable inner name. Leave them in the trace but
+	// exclude them from consolidation rather than guessing from result text.
+	tool := "CASE WHEN " + alias + ".tool='ExecuteExtraTool' THEN NULLIF(" + alias + ".metadata->>'inner_tool','') ELSE COALESCE(" + alias + ".tool,'') END"
+	return "COALESCE(" + alias + ".kind,'') NOT IN ('thinking','usage')" +
+		" AND COALESCE(" + alias + ".worker,'') NOT IN ('dreamer','token-ledger')" +
+		" AND " + tool + " NOT IN (" + dreamerReplayToolNames + ")" +
+		" AND COALESCE(" + alias + ".metadata->>'coordination_error','')<>'true'" +
+		" AND NOT EXISTS(SELECT 1 FROM exploration_nodes n WHERE n.id=" + alias + ".node_id AND n.exploration_id=" + alias + ".exploration_id AND n.origin='dreamer')"
+}
+
+func normalizeDreamerIntentSummary(summary string) string {
+	return strings.Join(strings.Fields(summary), " ")
+}
 
 type DreamerState struct {
 	Enabled      bool       `json:"enabled"`
@@ -122,7 +144,7 @@ AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state
 AND s.next_at<=now() AND (s.lease_until IS NULL OR s.lease_until<=now())
 AND (s.budget_day<>CURRENT_DATE OR s.passes_today<$1)
 AND EXISTS(SELECT 1 FROM activity a WHERE a.exploration_id=t.exploration_id
-AND COALESCE(a.kind,'') NOT IN ('thinking','usage') AND COALESCE(a.worker,'')<>'dreamer'
+AND `+DreamerEligibleActivitySQL("a")+`
 AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity seen WHERE seen.task_id=t.id AND seen.activity_id=a.id))
 ORDER BY s.task_id`, DreamerDailyPassLimit)
 	if err != nil {
@@ -156,7 +178,7 @@ AND NOT EXISTS(SELECT 1 FROM task_archives ta WHERE ta.task_id=t.id AND ta.state
 AND s.next_at<=now() AND (s.lease_until IS NULL OR s.lease_until<=now())
 AND (s.budget_day<>CURRENT_DATE OR s.passes_today<$3)
 AND EXISTS(SELECT 1 FROM activity a WHERE a.exploration_id=t.exploration_id
-AND COALESCE(a.kind,'') NOT IN ('thinking','usage') AND COALESCE(a.worker,'')<>'dreamer'
+AND `+DreamerEligibleActivitySQL("a")+`
 AND NOT EXISTS(SELECT 1 FROM task_dreamer_activity seen WHERE seen.task_id=t.id AND seen.activity_id=a.id))
 RETURNING s.revision,s.cursor_id`, taskID, c.Token, DreamerDailyPassLimit).Scan(&c.Revision, &c.Cursor)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -172,6 +194,12 @@ RETURNING s.revision,s.cursor_id`, taskID, c.Token, DreamerDailyPassLimit).Scan(
 type DreamerWriteback struct {
 	Kind    string // KindFact or KindIntent
 	Payload map[string]any
+	// Relates holds the two facts of a relation. Publication links them to the
+	// new fact with derived_from, as a capability is linked to its proofs.
+	Relates []int64
+	// NodeID is set by publication when it inserted the node. It is valid only
+	// after a confirmed commit.
+	NodeID int64
 }
 
 func validateDreamerWritebacks(payload json.RawMessage, writebacks []DreamerWriteback) error {
@@ -192,13 +220,49 @@ func validateDreamerWritebacks(payload json.RawMessage, writebacks []DreamerWrit
 	return nil
 }
 
+func loadDreamerIntentSummaries(ctx context.Context, tx *sql.Tx, expID int64) (map[string]struct{}, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(payload->>'summary','') FROM exploration_nodes WHERE exploration_id=$1 AND kind=$2`, expID, KindIntent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	summaries := make(map[string]struct{})
+	for rows.Next() {
+		var summary string
+		if err := rows.Scan(&summary); err != nil {
+			return nil, err
+		}
+		summaries[normalizeDreamerIntentSummary(summary)] = struct{}{}
+	}
+	return summaries, rows.Err()
+}
+
 // insertDreamerWritebacks promotes published candidates into the task graph
 // inside the publication transaction. Facts are confirmed; intents open and
 // trace to the task's origin fact, mirroring the planner's top-level lineage.
 // Priority 5 mirrors the record_fact and add_intent defaults.
 func insertDreamerWritebacks(ctx context.Context, tx *sql.Tx, expID int64, writebacks []DreamerWriteback, recordIDs []int64) error {
 	origin, originLookedUp := int64(0), false
+	var existingSummaries map[string]struct{}
 	for i, wb := range writebacks {
+		normalized := ""
+		if wb.Kind == KindIntent {
+			summary, _ := wb.Payload["summary"].(string)
+			normalized = normalizeDreamerIntentSummary(summary)
+			// Deduplicate in Go with the same Unicode whitespace normalization on
+			// both sides. Best-effort: this is not serialized against a concurrent
+			// planner add_intent transaction, which can still race with a pass.
+			if existingSummaries == nil {
+				var err error
+				existingSummaries, err = loadDreamerIntentSummaries(ctx, tx, expID)
+				if err != nil {
+					return err
+				}
+			}
+			if _, exists := existingSummaries[normalized]; exists {
+				continue
+			}
+		}
 		raw, err := json.Marshal(wb.Payload)
 		if err != nil {
 			return err
@@ -213,9 +277,23 @@ VALUES($1,$2,$3,$4,$5,'dreamer') RETURNING id`, expID, wb.Kind, string(raw), 5, 
 			return err
 		}
 		recordIDs[i] = node
+		writebacks[i].NodeID = node
+		if len(wb.Relates) > 0 {
+			// Foreign keys do not check the exploration, so the facts are read
+			// here. One deleted since the snapshot gives no edge. SKIP LOCKED
+			// treats one that is being deleted the same way: waiting for it could
+			// deadlock with the deletion or fail the whole pass.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id)
+SELECT exploration_id,id,$2,$3 FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='fact' AND id=ANY($4)
+FOR KEY SHARE SKIP LOCKED`, expID, RelDerivedFrom, node, wb.Relates); err != nil {
+				return err
+			}
+		}
 		if wb.Kind != KindIntent {
 			continue
 		}
+		existingSummaries[normalized] = struct{}{}
 		if !originLookedUp {
 			originLookedUp = true
 			err := tx.QueryRowContext(ctx, `SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state='origin' ORDER BY id LIMIT 1`, expID).Scan(&origin)

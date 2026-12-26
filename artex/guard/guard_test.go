@@ -431,6 +431,7 @@ func TestPreToolUseAuditCommandCoversTypedInput(t *testing.T) {
 	}{
 		{"bash", "Bash", `{"command":"id"}`, "id"},
 		{"shell_open", "shell_open", `{"command":"bash"}`, "bash"},
+		{"py_exec", "py_exec", `{"code":"print(1)","session":"a"}`, "print(1)"},
 		{"monitor", "Monitor", `{"command":"tail -f /var/log/app.log","description":"app log"}`, "tail -f /var/log/app.log"},
 		{"text", "shell_send", `{"session_id":"s","text":"whoami","submit":true}`, "whoami"},
 		{"paste only", "shell_send", `{"session_id":"s","paste":"rm -rf /srv/app"}`, "rm -rf /srv/app"},
@@ -449,5 +450,64 @@ func TestPreToolUseAuditCommandCoversTypedInput(t *testing.T) {
 				t.Fatalf("audit=%+v, want one row with command %q", audit, c.want)
 			}
 		})
+	}
+}
+
+// Bash and py_exec run the requests, so both count in the failure attribution.
+func TestPostToolUseAttributesBashAndPyExec(t *testing.T) {
+	g := New()
+	for _, tool := range []string{"Bash", "py_exec", "Read"} {
+		g.Hooks().PostToolUse(context.Background(), tool, []byte(`{}`), []byte(`"403 Forbidden"`), false)
+	}
+	if got := g.Attributions(); got["blocked"] != 2 || len(got) != 1 {
+		t.Fatalf("attributions = %v, want blocked twice", got)
+	}
+}
+
+// A direct call of a specialised built-in tool reaches the fallback judge only
+// if the operator put that tool under the rules. A deferred call of it meets the
+// same check, whether the wrapper is under the rules or not. MCP and custom
+// tools keep the check on the wrapper.
+func TestJudgeOfDeferredBuiltinTool(t *testing.T) {
+	g := newGateDB(t)
+	g.judge("deny")
+	ctx := g.ctx(false, 0)
+	wrap := func(tool string) string { return `{"tool_name":"` + tool + `","params":{"path":"scan.xml"}}` }
+	for _, tc := range []struct {
+		tool    string
+		enabled []string
+		judged  bool
+	}{
+		{"ingest_scan_output", []string{"ExecuteExtraTool"}, false},
+		{"ghidra_job", []string{"ExecuteExtraTool"}, false},
+		{"ingest_scan_output", []string{"ExecuteExtraTool", "ingest_scan_output"}, true},
+		{"ingest_scan_output", []string{"ingest_scan_output"}, true},
+		{"ingest_scan_output", []string{"Bash"}, false},
+	} {
+		g.ic.SetRulesForTest(nil, tc.enabled...)
+		guard := NewWithInterceptor(g.ic)
+		direct, _ := pre(guard, ctx, tc.tool, `{"path":"scan.xml"}`)
+		wrapped, msg := pre(guard, ctx, "ExecuteExtraTool", wrap(tc.tool))
+		if direct != tc.judged || wrapped != tc.judged || wrapped && !strings.Contains(msg, "judge says deny") {
+			t.Errorf("%s with %v under the rules: direct judged=%v, wrapped judged=%v (%q), want %v", tc.tool, tc.enabled, direct, wrapped, msg, tc.judged)
+		}
+		// The planner and the main agent have no judge, also when their target gate is on.
+		if block, msg := pre(NewTargetOnly(g.ic), g.ctx(true, 0), "ExecuteExtraTool", wrap(tc.tool)); block {
+			t.Errorf("%s with %v under the rules: the target-only guard blocks: %q", tc.tool, tc.enabled, msg)
+		}
+	}
+	g.ic.SetRulesForTest(nil, "ExecuteExtraTool")
+	for _, tool := range []string{"mcp__scan__run", "acme_scan", "ghidra_acme"} {
+		if block, msg := pre(NewWithInterceptor(g.ic), ctx, "ExecuteExtraTool", wrap(tool)); !block || !strings.Contains(msg, "judge says deny") {
+			t.Errorf("%s: block=%v msg=%q, want the verdict of the judge", tool, block, msg)
+		}
+	}
+	// The rules of the operator decide on the wrapper and on the tool it runs.
+	for _, pattern := range []string{`^ExecuteExtraTool$`, `^ingest_scan_output$`} {
+		g.ic.SetRulesForTest([]db.InterceptRule{{ID: 1, Name: "deny", Enabled: true, Priority: 50,
+			MatchTarget: "tool_name", MatchType: "regex", Action: "deny", Pattern: pattern, Message: "denied by a rule"}})
+		if block, msg := pre(NewWithInterceptor(g.ic), ctx, "ExecuteExtraTool", wrap("ingest_scan_output")); !block || !strings.Contains(msg, "denied by a rule") {
+			t.Errorf("rule %s: block=%v msg=%q, want the deny", pattern, block, msg)
+		}
 	}
 }

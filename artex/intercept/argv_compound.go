@@ -1151,6 +1151,64 @@ func tmuxShellOrExecMatches(w *argvWalk, cmd []callWord, depth int) bool {
 	return callMatchesArgv(w, cmd, depth)
 }
 
+// tmuxCommandStringMatches matches a tmux command string: the run-shell -C
+// payload, an if-shell branch, a set-hook value, or one config line. tmux
+// runs every command in a ";" separated sequence, so each segment is
+// matched as its own tmux invocation. Handing the whole string to
+// nestedMatches instead parses it as Bash, where only the first segment
+// keeps the "tmux" prefix and later subcommands never reach the tmux
+// matcher.
+func tmuxCommandStringMatches(w *argvWalk, cmd string, depth int) bool {
+	for _, segment := range splitTmuxCommandString(cmd) {
+		segment = strings.TrimSpace(segment)
+		if segment == "" || segment[0] == '-' {
+			// A command string holds commands, not client global options:
+			// tmux rejects a segment such as "-bar" (from "foo-;-bar") as an
+			// unknown command, so it runs nothing.
+			continue
+		}
+		if nestedMatches(w, "tmux "+segment, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitTmuxCommandString splits cmd on the semicolons tmux treats as command
+// separators. A semicolon inside single or double quotes, or escaped with a
+// backslash, is literal text and does not split; an escaped backslash leaves
+// a following semicolon free to split. Verified against tmux 3.4, which
+// also splits attached forms such as "display-message ok;run-shell ...".
+func splitTmuxCommandString(cmd string) []string {
+	var segments []string
+	var quote byte
+	start := 0
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			}
+		case quote == '"':
+			switch c {
+			case '\\':
+				i++ // an escaped character, for example \" stays quoted
+			case '"':
+				quote = 0
+			}
+		case c == '\\':
+			i++ // \; is a literal semicolon
+		case c == '\'' || c == '"':
+			quote = c
+		case c == ';':
+			segments = append(segments, cmd[start:i])
+			start = i + 1
+		}
+	}
+	return append(segments, cmd[start:])
+}
+
 func tmuxSubcmdMatchesArgv(w *argvWalk, sub []callWord, depth int) bool {
 	if len(sub) == 0 {
 		return false
@@ -1194,7 +1252,7 @@ func tmuxSubcmdMatchesArgv(w *argvWalk, sub []callWord, depth int) bool {
 				w.possible = true
 				return false
 			}
-			return nestedMatches(w, "tmux "+pos[0].Value, depth)
+			return tmuxCommandStringMatches(w, pos[0].Value, depth)
 		}
 		return nestedWordMatches(w, pos[0], depth)
 
@@ -1213,7 +1271,7 @@ func tmuxSubcmdMatchesArgv(w *argvWalk, sub []callWord, depth int) bool {
 				w.possible = true
 				continue
 			}
-			if nestedMatches(w, "tmux "+branch.Value, depth) {
+			if tmuxCommandStringMatches(w, branch.Value, depth) {
 				return true
 			}
 		}
@@ -1280,7 +1338,7 @@ func tmuxSubcmdMatchesArgv(w *argvWalk, sub []callWord, depth int) bool {
 			w.possible = true
 			return false
 		}
-		return nestedMatches(w, "tmux "+pos[1].Value, depth)
+		return tmuxCommandStringMatches(w, pos[1].Value, depth)
 
 	case "set-option", "set":
 		pos, _, ok := tmuxStripSubcmdOpts(w, rest, "agopquUwF", "t")
@@ -1314,7 +1372,7 @@ func tmuxConfigMatches(w *argvWalk, file callWord, depth int) bool {
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
-			if nestedMatches(w, "tmux "+line, depth) {
+			if tmuxCommandStringMatches(w, line, depth) {
 				return true
 			}
 		}
@@ -1834,6 +1892,7 @@ func findExecMatches(w *argvWalk, args []callWord, depth int) bool {
 // "flock [opts] <file> -c <cmd-string>" / "flock [opts] -c <cmd-string> <file>".
 func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 	spec := wrapperSpecs["flock"]
+	hasFD := false
 	i := 0
 	for i < len(args) {
 		if !args[i].Literal {
@@ -1860,9 +1919,13 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					continue
 				}
 				if spec.longArg[flagName] {
+					if flagName == "fd" {
+						hasFD = true
+					}
 					i++
 					continue
 				}
+				w.possible = true
 				return false
 			}
 			if name == "command" {
@@ -1880,12 +1943,16 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 				continue
 			}
 			if spec.longArg[name] {
+				if name == "fd" {
+					hasFD = true
+				}
 				if i+1 >= len(args) {
 					return false
 				}
 				i += 2
 				continue
 			}
+			w.possible = true
 			return false
 		}
 
@@ -1921,6 +1988,7 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 					consumedNext = true
 				}
 			default:
+				w.possible = true
 				return false
 			}
 		}
@@ -1931,11 +1999,13 @@ func flockMatchesArgv(w *argvWalk, args []callWord, depth int) bool {
 		}
 	}
 
-	// Skip positional <lockfile>.
-	if i >= len(args) {
-		return false
+	// Skip positional <lockfile> unless --fd was already supplied.
+	if !hasFD {
+		if i >= len(args) {
+			return false
+		}
+		i++
 	}
-	i++
 	if i >= len(args) {
 		return false
 	}
@@ -2131,8 +2201,8 @@ var wrapperSpecs = map[string]wrapperSpec{
 	"flock": {
 		shortNoArg:   "sxeunFo",
 		shortArg:     "wE",
-		longNoArg:    strSet("shared", "exclusive", "unlock", "nb", "nonblock", "no-fork", "close", "verbose"),
-		longArg:      strSet("timeout", "wait", "conflict-exit-code"),
+		longNoArg:    strSet("shared", "exclusive", "unlock", "nb", "nonblock", "nonblocking", "no-fork", "close", "verbose", "fcntl"),
+		longArg:      strSet("timeout", "wait", "conflict-exit-code", "start", "length", "fd"),
 		posBeforeCmd: 1, // LOCKFILE
 	},
 	"strace": {

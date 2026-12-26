@@ -68,7 +68,8 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    task proxies before resuming tasks; a runner restart alone is insufficient.
    See [management-network destinations](../SECURITY.md#management-network-destinations).
    `ARTEX_TASK_DNS` can pin the proxy's resolver; the worker never resolves
-   names. A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
+   names. `ARTEX_EGRESS_UPSTREAM_PROXY` sends the allowed connections through
+   [another proxy](#upstream-proxy-for-task-egress). A `deny_rules` list (`exact_domain`, `domain_suffix`, `fuzzy_domain`,
    `exact_ip`, `cidr`) is applied **before** the allowlists and to resolved
    addresses, so a rule denies even when the host is in scope. Exec and stdio
    MCP requests both carry the list to the runner, which hands it to the proxy;
@@ -129,6 +130,51 @@ includes Bash, curl, DNS utilities, Git, jq, Nmap, and Python. The panel and
 worker have separate package lists in [the panel Dockerfile](../Dockerfile) and
 [the worker Dockerfile](../Dockerfile.worker). The task egress policy also
 applies to any runtime dependency downloads initiated inside the worker.
+
+### Persistent Python for workers (`py_exec`)
+
+`py_exec` runs Python code in an interpreter that stays alive between calls:
+variables, imports and logged-in HTTP sessions of one call are there for the
+next. Only workers of a running task get it. `ARTEX_PY_EXEC=off` removes it for
+the whole deployment; an operator can also switch it like any other tool.
+
+- **Sandbox** (`ARTEX_SANDBOX=required`): the interpreter runs in the worker
+  container of the task and listens on a Unix socket under
+  `/tmp/artex-py-<task>`. Its traffic takes the same path as that of Bash: the
+  egress proxy, the scope, the recording and the audit apply.
+- **Local** (`ARTEX_SANDBOX=off`): it is a child process of the panel, under the
+  identity, environment and proxy variables of the agent's Bash. This needs Linux
+  or macOS with Python 3.9 or later; a panel on Windows does not offer the tool.
+- **Sessions**: the `session` parameter names an interpreter. Sessions belong to
+  the task, so several workers can use one; a task has at most 4. Pause, stop,
+  deletion and the end of the task close them. In the sandbox the interpreters
+  end with the processes of the container. One also ends by itself after a worker
+  emptied `/tmp`. With the Docker backend on a host with cgroup v2, one is stopped
+  when a call leaves fewer than 64 of the 512 threads and processes of the
+  container free and the interpreter holds 64 or more of them.
+- **Limits of a call**: 64 KiB of code, 60 seconds by default and 300 at most.
+  A timeout stops the interpreter, and the next call starts a clean one.
+
+Know these limits when you write rules or read the traffic:
+
+- The approval rules and the target gate read the code of one call. A function
+  defined in one call and called in the next shows no target or mutation there.
+  Bash has the same limit through script files. The egress proxy still enforces
+  the scope.
+- Rules on command arguments read Bash commands only, so they do not see a
+  program that Python code starts with `subprocess`.
+- `http`, `requests` and `urllib.request` use the proxy credentials of the
+  current call. A client that reads the proxy when it is created (httpx) and a kept
+  HTTPS tunnel stay attributed to the call that opened them. aiohttp uses the proxy
+  only with `trust_env=True`.
+- A thread that goes on after its call uses the credentials of the call that runs
+  at that moment, so its traffic is attributed to that one.
+- The output of a call closes when the call returns. A process that goes on in the
+  background needs a file for its output, or its next write fails.
+- A timeout or a reset ends the process group of the interpreter. A process that
+  started a session of its own (`setsid`) survives it, in the sandbox too, where a
+  timeout of Bash ends every process in the container.
+- Path approvals of the task are not available in `py_exec`; use Bash for them.
 
 ### Android emulator (optional KVM)
 
@@ -409,13 +455,14 @@ panel's own CA path. Turning capture on or off recreates the task's egress proxy
 and so does a new capture token (a panel restart): until the task's next command recreates it, a
 chained proxy that still holds the old token is refused by the recording proxy (`407`, a `502` for
 the worker).
-With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets directly as before.
+With capture off, or `ARTEX_CAPTURE_UPSTREAM` empty, the proxy dials targets itself as before.
 
 Limits: SOCKS5 (`ALL_PROXY`, the `nmap` wrapper) is not recorded, so a connect scan still reports a
 port open only when the egress proxy made the connection; a command that bypasses `HTTP(S)_PROXY`,
 or uses the direct leg itself, is enforced but not recorded. Chained traffic does not use the
-global egress proxy (the egress proxy dials targets, as it always did in sandbox mode). Exchanges
-are stored by host like every other capture.
+global proxy of the settings (the egress proxy dials targets, as it always did in sandbox mode, or
+goes through its own [upstream proxy](#upstream-proxy-for-task-egress)). Exchanges are stored by host
+like every other capture.
 
 On the Kubernetes backend, the same capture chain runs when `ARTEX_CAPTURE_UPSTREAM` and
 `ARTEX_KUBE_CAPTURE_LABELS` (the panel pod labels) are set on the runner. The Helm chart wires both
@@ -424,6 +471,74 @@ proxy NetworkPolicies only for TCP `8788` (proxy to panel) and TCP `3129` (panel
 leg), and mounts the task's capture CA directory (`egress-audit/_capture-ca/<id>`) read-only at
 `/etc/artex-capture` in worker pods. Without `ARTEX_CAPTURE_UPSTREAM`, the Kubernetes backend keeps
 proxies unchained and adds no capture NetworkPolicy rules or CA mount.
+
+### Upstream proxy for task egress
+
+`ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP or SOCKS5 proxy. When it is set, the egress
+proxy of every task opens its connections to targets through it, recorded ones included, so that they
+come from the address of that proxy, for example the one that a client has allowed. Empty, the
+default, keeps the direct connection.
+
+```
+ARTEX_EGRESS_UPSTREAM_PROXY=http://user:p%40ssword@proxy.example:3128
+ARTEX_EGRESS_UPSTREAM_PROXY=socks5://user:p%40ssword@10.0.0.5:1080
+```
+
+- **The runner and the `artex-egress-proxy` image must both know the setting; 0.7.2 and older do not.**
+  An older runner ignores it, and tasks connect directly: check that the start line in the log of the
+  runner has `upstream_proxy=true`. `docker-compose.ghcr.yml` pins 0.7.1, so set `ARTEX_IMAGE_TAG` to a
+  newer release there. An older egress proxy image cannot connect directly, because the runner adds the
+  entry `needs-upstream-proxy` to its `ARTEX_SCOPE_CIDRS`. If the log of `artex-egress-<id>` says
+  `invalid scope IP "needs-upstream-proxy"`, rebuild or pull that image: the egress proxy ended, and the
+  commands of the task have no network.
+- **The policy decides first.** Scope, block rules, the check of the `Host` header, the never-list and
+  the pinned address are as without the setting. The audit log gets one more entry per connection,
+  `upstream_proxy`, written before the upstream proxy is asked; the entry with the outcome follows. The
+  upstream proxy sees allowed connections only, each as a `CONNECT` (HTTP) or a connect request (SOCKS5)
+  for the pinned `address:port`, plain HTTP included. It never gets a name to resolve.
+- **It fails closed.** If the upstream proxy cannot be reached, refuses its credentials or the
+  connection, or gives no answer within 12 seconds, the worker gets a `502` (SOCKS5 reply 1) and the log
+  has the decision `upstream_proxy_error`. No connection is made directly, and target health does not
+  count it. The `502` names the setting only for traffic that is not recorded; for recorded traffic the
+  reason is the audit entry whose protocol begins with `capture-`. Four answers of a SOCKS5 proxy speak
+  of the target and are passed on as such: network or host unreachable, connection refused, and TTL
+  expired.
+- **The value is checked twice.** The runner does not start with a value it cannot use: another scheme
+  (`https`, `socks4`, `socks5h`), a missing port, a path, or a loopback, link-local, multicast, metadata
+  or management address (`100.64.0.0/10` included). The egress proxy resolves the name once, when its
+  container starts, applies the same address rules and keeps that address. If it cannot, it ends, the
+  commands of the task have no network, and the next command starts it again; `docker logs
+  artex-egress-<id>` gives the reason.
+- **The proxy itself is not a target.** The addresses that the configured name resolves to join the
+  never-list, whatever the scope says: a worker that could talk to the proxy would leave its scope. Other
+  addresses of the same proxy are not protected. Bind it to the configured address, ask for credentials,
+  and block its other addresses when the scope covers them. Do not run it at an address you want to test.
+- **Credentials** are not in the worker, the audit log, the errors or the logs of ARTEX. They are in the
+  environment of the runner and of the egress proxy containers, so `docker inspect` shows them.
+- **After a change** run `docker compose up -d artex-runner`; `docker compose restart` keeps the old
+  value. The runner removes the egress proxies of all tasks when it starts, and each task gets its new
+  one with its next command. With the setting, the runner does not start when it cannot list or remove
+  the old ones.
+
+What it does not cover:
+
+- The egress proxy still resolves the names of targets with its own resolver (`ARTEX_TASK_DNS`).
+- Tools that the panel runs itself, such as `RawHTTP`, `RaceHTTP` and `WebFetch`, do not pass the egress
+  proxy of a task. They follow the global proxy in Settings: set both when all traffic has to come from
+  one address.
+- An [ADB endpoint](#android-adb-endpoint-worker-and-rea-mcp) is a server of the operator and is reached
+  directly.
+- An HTTP proxy must allow `CONNECT` to IP addresses and to every port you test; many allow 443 only.
+  One that answers `200` before it has reached the target makes every port look open, and one that
+  answers an error does not say why, so the `nmap` wrapper cannot tell a closed port from a filtered
+  one. A SOCKS5 proxy gives better scan results only when it sends the reply codes of RFC 1928; `ssh -D`
+  does not.
+- UDP and ICMP are not relayed, as without the setting.
+- The Kubernetes backend does not support it: the runner refuses to start when it is set.
+
+A proxy on the Docker host is `host.docker.internal` with
+`ARTEX_TASK_EXTRA_HOSTS=host.docker.internal:host-gateway`, and it has to listen on the address of the
+Docker bridge; `127.0.0.1` would be the egress proxy container itself.
 
 ### Operator Scope Writers & Archive Restore Semantics
 

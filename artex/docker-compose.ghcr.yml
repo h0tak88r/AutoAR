@@ -131,6 +131,12 @@ services:
       ARTEX_ANTIPOLL_MUTATE_TOOLS: ${ARTEX_ANTIPOLL_MUTATE_TOOLS:-}
       ARTEX_FAILLOOP_REPEAT: ${ARTEX_FAILLOOP_REPEAT:-}
       ARTEX_BASH_PREEMPT_REPEAT: ${ARTEX_BASH_PREEMPT_REPEAT:-}
+      # Stall escalation: LLM profile (id or name) for workers after that many finished intents in
+      # a row on a target host without a verified fact, capability or finding, and for a planning
+      # round after as many without progress, at most 2 when they queued no work (empty = off;
+      # default 2). See .env.example.
+      ARTEX_ESCALATION_LLM_PROFILE: ${ARTEX_ESCALATION_LLM_PROFILE:-}
+      ARTEX_ESCALATION_AFTER_STALLS: ${ARTEX_ESCALATION_AFTER_STALLS:-}
       # DNS-enrichment resolvers (empty = /etc/resolv.conf, off = disabled),
       # per-call context-size telemetry (empty = on; 0/false/off/no disables),
       # paused-sandbox idle grace (empty = 30m) and RSI lessons mode
@@ -139,6 +145,12 @@ services:
       ARTEX_CONTEXT_TELEMETRY: ${ARTEX_CONTEXT_TELEMETRY:-}
       ARTEX_PAUSED_SANDBOX_IDLE_WAIT: ${ARTEX_PAUSED_SANDBOX_IDLE_WAIT:-}
       ARTEX_RSI_LESSONS: ${ARTEX_RSI_LESSONS:-}
+      # Tool projection: send workers and planners only the tools closest to their intent (empty = off), and how
+      # many besides the essential ones (empty = 12). See docs/OPS.md.
+      ARTEX_TOOL_RAG: ${ARTEX_TOOL_RAG:-}
+      ARTEX_TOOL_RAG_TOPK: ${ARTEX_TOOL_RAG_TOPK:-}
+      # Send workers the specialised built-in tools by name only, to be loaded when needed (empty = off). See docs/OPS.md.
+      ARTEX_DEFERRED_BUILTIN_TOOLS: ${ARTEX_DEFERRED_BUILTIN_TOOLS:-}
       # Shortest planner heartbeat a task may ask for, in seconds (default 600, at least 60).
       ARTEX_MIN_PLAN_HEARTBEAT_S: ${ARTEX_MIN_PLAN_HEARTBEAT_S:-}
       # Opt-in shared browser with live view and operator take-over (Function -> Browser),
@@ -148,6 +160,8 @@ services:
       # reachable from the panel (host start or an X-socket override).
       ARTEX_BROWSER_HEADED: ${ARTEX_BROWSER_HEADED:-}
       ARTEX_SHARED_BROWSER_LOCK_TIMEOUT: ${ARTEX_SHARED_BROWSER_LOCK_TIMEOUT:-}
+      # Persistent Python interpreter of the workers, the py_exec tool (empty = on; off removes it).
+      ARTEX_PY_EXEC: ${ARTEX_PY_EXEC:-}
       # Hierarchical run budgets: unset or 0 = unlimited. See README.
       ARTEX_TASK_BUDGET_TOKENS: ${ARTEX_TASK_BUDGET_TOKENS:-}
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
@@ -243,6 +257,9 @@ services:
       ARTEX_EGRESS_NET: ${ARTEX_EGRESS_NET:-egress-net}
       ARTEX_TASK_DNS: ${ARTEX_TASK_DNS:-}
       ARTEX_TASK_EXTRA_HOSTS: ${ARTEX_TASK_EXTRA_HOSTS:-}
+      # Runners up to 0.7.2 ignore this setting, and tasks then connect directly:
+      # set ARTEX_IMAGE_TAG to a newer release with it (docs/SANDBOX.md).
+      ARTEX_EGRESS_UPSTREAM_PROXY: ${ARTEX_EGRESS_UPSTREAM_PROXY:-}
       ARTEX_WORKER_KVM: ${ARTEX_WORKER_KVM:-}
       ARTEX_WORKER_KVM_GID: ${ARTEX_WORKER_KVM_GID:-}
       ARTEX_WORKER_MEMORY_MIB: ${ARTEX_WORKER_MEMORY_MIB:-}

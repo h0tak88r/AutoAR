@@ -101,6 +101,50 @@ func runPoll(t *testing.T, steps []pollStep) {
 	}
 }
 
+func TestPollLoopPyExec(t *testing.T) {
+	setPollDefaults(t)
+	const code = `{"code":"r = s.get(URL)\nprint(r.text)\ntime.sleep(5)"}`
+	three := func(tool string, inputs [3]string, want bool) []pollStep {
+		var steps []pollStep
+		for i, in := range inputs {
+			steps = append(steps, pollStep{id: string(rune('a' + i)), tool: tool, input: in, output: "pending", want: want && i == 2})
+		}
+		return steps
+	}
+	for name, steps := range map[string][]pollStep{
+		"time.sleep in the poll":    three("py_exec", [3]string{code, code, code}, true),
+		"bare sleep in the poll":    three("py_exec", [3]string{`{"code":"poll(); sleep(5)"}`, `{"code":"poll(); sleep(5)"}`, `{"code":"poll();  sleep(5)"}`}, true),
+		"wrapped":                   three("ExecuteExtraTool", [3]string{`{"tool_name":"py_exec","params":` + code + `}`, `{"tool_name":"py_exec","params":` + code + `}`, `{"tool_name":"py_exec","params":` + code + `}`}, true),
+		"the default session named": three("py_exec", [3]string{`{"code":"poll(); sleep(5)"}`, `{"code":"poll(); sleep(5)","session":"default"}`, `{"code":"poll(); sleep(5)"}`}, true),
+		"no sleep":                  three("py_exec", [3]string{`{"code":"poll()"}`, `{"code":"poll()"}`, `{"code":"poll()"}`}, false),
+		"another session":           three("py_exec", [3]string{`{"code":"poll(); sleep(5)","session":"a"}`, `{"code":"poll(); sleep(5)","session":"b"}`, `{"code":"poll(); sleep(5)","session":"a"}`}, false),
+		"a reset":                   three("py_exec", [3]string{`{"code":"poll(); sleep(5)"}`, `{"code":"poll(); sleep(5)","reset":true}`, `{"code":"poll(); sleep(5)"}`}, false),
+		"a write":                   three("py_exec", [3]string{`{"code":"s.request(method=\"POST\", url=u); sleep(5)"}`, `{"code":"s.request(method=\"POST\", url=u); sleep(5)"}`, `{"code":"s.request(method=\"POST\", url=u); sleep(5)"}`}, false),
+		"an answer that changes": {
+			{id: "1", tool: "py_exec", input: code, output: "pending"},
+			{id: "2", tool: "py_exec", input: code, output: "running"},
+			{id: "3", tool: "py_exec", input: code, output: "at 40 percent"},
+			{id: "4", tool: "py_exec", input: code, output: "at 80 percent"},
+		},
+		"a wait of its own between the polls": {
+			{id: "1", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+			{id: "2", tool: "py_exec", input: `{"code":"import time\ntime.sleep(30)"}`, output: ""},
+			{id: "3", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+			{id: "4", tool: "py_exec", input: `{"code":"import time; time.sleep(30)"}`, output: ""},
+			{id: "5", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending", want: true},
+		},
+		"other code between the polls": {
+			{id: "1", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+			{id: "2", tool: "py_exec", input: `{"code":"time.sleep(30); scan()"}`, output: "found"},
+			{id: "3", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+			{id: "4", tool: "py_exec", input: `{"code":"time.sleep(30); scan()"}`, output: "found"},
+			{id: "5", tool: "Bash", input: `{"command":"curl -s http://t/status"}`, output: "pending"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) { runPoll(t, steps) })
+	}
+}
+
 func extraCall(tool string, params any) string {
 	b, err := json.Marshal(map[string]any{"tool_name": tool, "params": params})
 	if err != nil {
@@ -438,4 +482,26 @@ func TestPollLoopExtraConfig(t *testing.T) {
 			t.Fatalf("threshold = %d, want %d", pollLoopRepeatThreshold(), pollLoopDefaultRepeat)
 		}
 	})
+}
+
+// A specialised built-in tool counts as in a direct call when it is deferred: a
+// wait for a Ghidra job is no poll of the target.
+func TestPollLoopDeferredBuiltinTools(t *testing.T) {
+	setPollDefaults(t)
+	for _, name := range []string{"ghidra_job", "ingest_scan_output", "traffic_object_flow", "cve_lookup"} {
+		direct, wrapped := classifyPollCall(name, `{"job_id":"j1"}`), classifyPollCall("ExecuteExtraTool", extraCall(name, map[string]string{"job_id": "j1"}))
+		if !direct.reset || wrapped != direct {
+			t.Errorf("%s: wrapped = %#v, direct = %#v, want a reset for both", name, wrapped, direct)
+		}
+	}
+	// Custom tools keep their handling, also those that share the prefix of a built-in group.
+	for _, name := range []string{"ghidra_acme", "acme_job"} {
+		if call := classifyPollCall("ExecuteExtraTool", extraCall(name, map[string]string{"job_id": "j1"})); call.reset || call.sig == "" {
+			t.Errorf("%s: wrapped = %#v, want a poll", name, call)
+		}
+	}
+	t.Setenv("ARTEX_ANTIPOLL_EXTRA_TOOLS", "ghidra_*")
+	if call := classifyPollCall("ExecuteExtraTool", extraCall("ghidra_job", map[string]string{"job_id": "j1"})); call.reset {
+		t.Error("the operator's list of extra poll tools must keep counting")
+	}
 }

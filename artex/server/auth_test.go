@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -407,5 +408,49 @@ func TestExtractTokenCaseInsensitiveBearer(t *testing.T) {
 		if got := extractToken(r); got != tc.want {
 			t.Errorf("extractToken(%q) = %q, want %q", tc.header, got, tc.want)
 		}
+	}
+}
+
+func TestOriginMatchesRequestValidation(t *testing.T) {
+	cases := []struct {
+		name   string
+		origin string
+		host   string
+		tls    bool
+		want   bool
+	}{
+		{"same origin default http port", "http://example.com", "example.com:80", false, true},
+		{"same origin default https port", "https://EXAMPLE.COM:443", "example.com", true, true},
+		{"ipv6 default port", "http://[::1]", "[::1]:80", false, true},
+		{"port-only origin with empty host", "http://:80", "", false, false},
+		{"port-only origin with port-only host", "http://:80", ":80", false, false},
+		{"origin with path rejected", "http://example.com/evil", "example.com", false, false},
+		{"origin with query rejected", "http://example.com?x=1", "example.com", false, false},
+		{"origin with fragment rejected", "http://example.com#frag", "example.com", false, false},
+		{"origin with userinfo rejected", "http://user@example.com", "example.com", false, false},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Host = tc.host
+		if tc.tls {
+			r.TLS = &tls.ConnectionState{}
+		}
+		r.Header.Set("Origin", tc.origin)
+		if got := originMatchesRequest(r); got != tc.want {
+			t.Errorf("%s: originMatchesRequest() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLoopbackOriginValidation(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.Host = "localhost:8787"
+	r.Header.Set("Origin", "http://127.0.0.1:3000")
+	if !loopbackOrigin(r) {
+		t.Fatal("expected valid loopback origin to match")
+	}
+	r.Header.Set("Origin", "http://127.0.0.1:3000/path")
+	if loopbackOrigin(r) {
+		t.Fatal("expected origin with path to be rejected")
 	}
 }

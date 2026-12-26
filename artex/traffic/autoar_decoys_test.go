@@ -248,6 +248,14 @@ func TestTaskHosts(t *testing.T) {
 	}
 }
 
+func decoyRows(records []deceptionRecord) []decoyRow {
+	rows := make([]decoyRow, len(records))
+	for i, rec := range records {
+		rows[i] = newDecoyRow(rec, deceptionRecordAuthority(rec))
+	}
+	return rows
+}
+
 // The proxy records the headers of a request in random order. Two requests that differ in
 // nothing else are the same one, and a host that answers them differently gives itself away.
 func TestInconsistentStateIgnoresHeaderOrder(t *testing.T) {
@@ -258,13 +266,13 @@ func TestInconsistentStateIgnoresHeaderOrder(t *testing.T) {
 				RespBody: []byte(fmt.Sprintf(`{"user%d":1,"name%d":2}`, i, i)), Facts: honeypotFacts{RequestHead: "GET " + p + " HTTP/1.1\n" + head}})
 		}
 	}
-	if !inconsistentState(newestFirst) {
+	if !inconsistentState(decoyRows(newestFirst)) {
 		t.Fatal("the same request with another answer was not seen")
 	}
 	for i := range newestFirst[2:] {
 		newestFirst[i].Facts.RequestHead += "Cookie: s=2\n"
 	}
-	if inconsistentState(newestFirst) {
+	if inconsistentState(decoyRows(newestFirst)) {
 		t.Fatal("another session may get another answer")
 	}
 }
@@ -296,7 +304,7 @@ func TestEndOfASessionIsNoInconsistentState(t *testing.T) {
 		{"a state that stays the same", ask("", `{"status":"ok","user":"admin","password":"x"}`, `{"status":"ok","login":"root","hash":"y"}`), true},
 		{"it succeeds in two ways", ask("", `{"success":true,"id":1,"name":"a"}`, `{"success":true,"rows":1,"next":2,"of":3}`), true},
 	} {
-		if got := inconsistentState(tc.records); got != tc.want {
+		if got := inconsistentState(decoyRows(tc.records)); got != tc.want {
 			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
@@ -337,8 +345,7 @@ func TestObjectsThatChangeAreNotLost(t *testing.T) {
 		{"removed with a POST below them", []hpx{other, create("5"), remove("5"), gone("5"), create("6"), remove("6"), gone("6")}, false},
 		{"never there", []hpx{other, create("5"), gone("5"), create("6"), gone("6"), remove("7")}, true},
 	} {
-		records, _ := hpRecords(tc.xs...)
-		if got := inconsistentState(records); got != tc.want {
+		if got := inconsistentState(hpRecords(tc.xs...)); got != tc.want {
 			t.Errorf("%s: %v", tc.name, got)
 		}
 	}

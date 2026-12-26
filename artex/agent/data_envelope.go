@@ -34,6 +34,11 @@ const (
 // neither open nor close a frame, whatever nonce it guesses.
 var dataMarkerNeutraliser = strings.NewReplacer(dataMarkerStem, "artex-data-marker-removed")
 
+// NeutraliseDataMarker applies that rewrite, which makes text longer, for a
+// caller that has to bound the text by its final size. A second pass changes
+// nothing.
+func NeutraliseDataMarker(text string) string { return dataMarkerNeutraliser.Replace(text) }
+
 var (
 	// smuggledRunesRe matches the Unicode tag characters, which carry text a
 	// reader does not see, and the bidirectional overrides, which show text in
@@ -201,7 +206,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 				}
 			}
 			operator[k] = own
-		case "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "prior_falsified_claims", "prior_observed_deltas", "endpoint_state_digests", "host_cooldowns", "host_budget", "source_exposure":
+		case "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "prior_falsified_claims", "prior_observed_deltas", "endpoint_state_digests", "host_cooldowns", "host_budget", "source_exposure", "attack_state":
 			derived[k] = v
 		case "task_credentials":
 			cs, _ := v.([]map[string]any)
@@ -320,6 +325,9 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 	}
 	if _, ok := derived["source_exposure"]; ok {
 		fields = append(fields, "source_exposure")
+	}
+	if _, ok := derived["attack_state"]; ok {
+		fields = append(fields, "attack_state")
 	}
 	if _, ok := derived["mutation_leases"]; ok {
 		fields = append(fields, "mutation_leases")

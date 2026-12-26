@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -939,6 +940,200 @@ func TestDreamerSourceProjection(t *testing.T) {
 	}
 }
 
+func TestDreamerSourceProjectionSkipsMetaFeedback(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	ctx := context.Background()
+	dreamerIntent, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "dreamer direction"}, 5, "done", "dreamer", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dreamerResponse, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", NodeID: &dreamerIntent, Summary: "response to dreamer intent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	normal, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Summary: "independent task activity"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := task.Store.AppendActivity(db.Activity{Kind: "result", Worker: "token-ledger", Summary: "Token metering for cancelled intent #1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordFactActivity, err := task.Store.AppendActivity(db.Activity{Kind: "tool_use", Worker: "worker#1", Tool: "record_fact", Summary: `record_fact {"summary":"replayed node_detail output"}`, Detail: `{"summary":"replayed node_detail output"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addIntentActivity, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "planner", Tool: "add_intent", Summary: "add_intent errors", Detail: `{"errors":{"0":"intent duplicates in-flight intent #3 (\"replayed node_detail output\")"}}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinationActivity, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", IsError: true, Summary: "mutation lease conflict", Detail: `mutation lease for host a.example.test is held by intent #3 ("dreamer direction")`, Metadata: json.RawMessage(`{"coordination_error":true}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Tool: "ExecuteExtraTool", Metadata: json.RawMessage(`{"inner_tool":"list_facts"}`), Summary: "replayed facts"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayActivity := map[int64]string{wrapped: "list_facts"}
+	var replayNodeDetail int64
+	for _, tool := range []string{"graph_overview", "list_facts", "node_detail", "list_findings", "list_goals", "get_worker_output", "get_worker_trace", "list_worker_traces", "search_all_worker_traces", "list_planning_continuations", "task_brief", "get_intent_context", "expand_digest", "record_fact", "add_intent", "lease_status", "wait_for_lease"} {
+		record, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: tool, Summary: "replayed " + tool})
+		if err != nil {
+			t.Fatal(err)
+		}
+		replayActivity[record] = tool
+		if tool == "node_detail" {
+			replayNodeDetail = record
+		}
+	}
+	inferenceFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "meta inference fact", "confidence": "inferred", "source": "inference", "provenance": "unverified"}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observedFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "observed task fact", "confidence": "observed", "source": "target_response", "provenance": "recorded_activity", "provenance_activity_id": normal}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derivedFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "fact yielded by dreamer intent", "confidence": "observed", "source": "target_response", "provenance": "recorded_activity"}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := task.Store.Link(dreamerIntent, db.RelYields, derivedFact); err != nil {
+		t.Fatal(err)
+	}
+	regularIntent, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "planner direction"}, 5, "done", "planner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regularFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "fact yielded by normal intent", "confidence": "observed", "source": "target_response", "provenance": "recorded_activity"}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := task.Store.Link(regularIntent, db.RelYields, regularFact); err != nil {
+		t.Fatal(err)
+	}
+	replayProvFact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "fact citing replay tool activity", "confidence": "observed", "source": "target_response", "provenance": "recorded_activity", "provenance_activity_id": replayNodeDetail}, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, processed, err := s.dreamerSnapshot(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(processed, dreamerResponse) || slices.Contains(processed, ledger) || slices.Contains(processed, recordFactActivity) || slices.Contains(processed, addIntentActivity) || slices.Contains(processed, coordinationActivity) || !slices.Contains(processed, normal) {
+		t.Fatalf("processed meta feedback incorrectly: processed=%v dreamerResponse=%d ledger=%d recordFact=%d addIntent=%d coordination=%d normal=%d",
+			processed, dreamerResponse, ledger, recordFactActivity, addIntentActivity, coordinationActivity, normal)
+	}
+	for record, tool := range replayActivity {
+		if slices.Contains(processed, record) {
+			t.Fatalf("replay tool %s activity %d was processed", tool, record)
+		}
+	}
+	foundNormal, foundObserved, foundInference, foundDreamerResponse := false, false, false, false
+	foundRegular, foundDerived, foundReplay, foundLedger, foundReplayProv, foundRecordFact := false, false, false, false, false, false
+	foundAddIntent, foundCoordination := false, false
+	for _, source := range snapshot.Sources {
+		switch {
+		case source.Kind == "activity" && source.ID == dreamerResponse:
+			foundDreamerResponse = true
+		case source.Kind == "activity" && source.ID == ledger:
+			foundLedger = true
+		case source.Kind == "activity" && source.ID == recordFactActivity:
+			foundRecordFact = true
+		case source.Kind == "activity" && source.ID == addIntentActivity:
+			foundAddIntent = true
+		case source.Kind == "activity" && source.ID == coordinationActivity:
+			foundCoordination = true
+		case source.Kind == "activity" && source.ID == normal:
+			foundNormal = true
+		case source.Kind == "activity" && replayActivity[source.ID] != "":
+			foundReplay = true
+		case source.Kind == "fact" && source.ID == observedFact:
+			foundObserved = true
+		case source.Kind == "fact" && source.ID == inferenceFact:
+			foundInference = true
+		case source.Kind == "fact" && source.ID == derivedFact:
+			foundDerived = true
+		case source.Kind == "fact" && source.ID == regularFact:
+			foundRegular = true
+		case source.Kind == "fact" && source.ID == replayProvFact:
+			foundReplayProv = true
+		}
+	}
+	if foundDreamerResponse || foundLedger || foundRecordFact || foundAddIntent || foundCoordination || foundInference || foundDerived || foundReplay || foundReplayProv || !foundNormal || !foundObserved || !foundRegular {
+		t.Fatalf("meta source filter mismatch: dreamerResponse=%v ledger=%v recordFact=%v addIntent=%v coordination=%v inference=%v derived=%v replay=%v replayProv=%v normal=%v observed=%v regular=%v sources=%+v",
+			foundDreamerResponse, foundLedger, foundRecordFact, foundAddIntent, foundCoordination, foundInference, foundDerived, foundReplay, foundReplayProv, foundNormal, foundObserved, foundRegular, snapshot.Sources)
+	}
+}
+
+func TestDreamerSnapshotFiltersInvalidProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		want      bool
+		makeValue func(t *testing.T, s *Server, task *Task) any
+	}{
+		{name: "valid"},
+		{name: "malformed", makeValue: func(t *testing.T, s *Server, task *Task) any { return "not-a-number" }},
+		{name: "overflow", makeValue: func(t *testing.T, s *Server, task *Task) any { return json.RawMessage("9223372036854775808") }},
+		{name: "nonexistent", makeValue: func(t *testing.T, s *Server, task *Task) any { return int64(9_000_000_000) }},
+		{name: "coordination", makeValue: func(t *testing.T, s *Server, task *Task) any {
+			record, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", IsError: true, Summary: "lease conflict", Metadata: json.RawMessage(`{"coordination_error":true}`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return record
+		}},
+		{name: "foreign", makeValue: func(t *testing.T, s *Server, task *Task) any {
+			other, err := s.m.pg.CreateTask("foreign provenance fixture", "review records", nil, 0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { s.m.pg.DeleteTask(other.ID) })
+			record, err := s.m.pg.Exploration(other.ExplorationID).AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", Summary: "foreign activity"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return record
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, task, _ := dreamerFixture(t)
+			normal, err := task.Store.AppendActivity(db.Activity{Kind: "tool_result", Worker: "worker#1", Tool: "Bash", Summary: "normal observation"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := any(normal)
+			if tc.makeValue != nil {
+				value = tc.makeValue(t, s, task)
+			}
+			fact, err := task.Store.AddNode(db.KindFact, map[string]any{
+				"summary": "fact with provenance " + tc.name, "confidence": "observed", "source": "target_response",
+				"provenance": "recorded_activity", "provenance_activity_id": value,
+			}, 0, "confirmed", "worker#1", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, _, err := s.dreamerSnapshot(context.Background(), task)
+			if err != nil {
+				t.Fatalf("snapshot with %s provenance: %v", tc.name, err)
+			}
+			found := false
+			for _, source := range snapshot.Sources {
+				if source.Kind == "fact" && source.ID == fact {
+					found = true
+				}
+			}
+			if tc.name == "valid" && !found {
+				t.Fatal("fact with eligible provenance activity was dropped")
+			}
+			if tc.name != "valid" && found {
+				t.Fatalf("fact with %s provenance was included", tc.name)
+			}
+		})
+	}
+}
+
 func TestDreamerSettingsRoute(t *testing.T) {
 	s, task, _ := dreamerFixture(t)
 	token, err := signJWT(s.jwtKey)
@@ -1152,5 +1347,683 @@ FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND origin='dream
 	var src int64
 	if err := s.m.pg.QueryRow(`SELECT src_id FROM exploration_edges WHERE exploration_id=$1 AND rel='derived_from' AND dst_id=$2`, task.ExpID, intent).Scan(&src); err != nil || src != origin {
 		t.Fatalf("intent lineage: %d %d %v", src, origin, err)
+	}
+}
+
+// dreamerModelText runs the snapshot through the real reflection and returns the
+// message a model would read. It fails when the reflection refuses the window.
+func dreamerModelText(t *testing.T, snapshot agent.DreamerSnapshot) string {
+	t.Helper()
+	text := ""
+	provider := dreamerFixtureProvider{complete: func(_ context.Context, req llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		text = req.Messages[0].Text()
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(`{"proposals":[]}`)}}, "end_turn", llm.Usage{}, nil
+	}}
+	review, _, err := (agent.Dreamer{Enabled: true, Provider: provider}).Reflect(context.Background(), snapshot)
+	if err != nil || review == nil {
+		t.Fatalf("window of %d sources refused: %v", len(snapshot.Sources), err)
+	}
+	return text
+}
+
+func dreamerSourceText(t *testing.T, snapshot agent.DreamerSnapshot, kind string, id int64) string {
+	t.Helper()
+	for _, source := range snapshot.Sources {
+		if source.Kind == kind && source.ID == id {
+			return source.Text
+		}
+	}
+	t.Fatalf("%s %d is missing from the window", kind, id)
+	return ""
+}
+
+func mustDreamerSnapshot(t *testing.T, s *Server, task *Task) (agent.DreamerSnapshot, []int64) {
+	t.Helper()
+	snapshot, processed, err := s.dreamerSnapshot(context.Background(), task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot, processed
+}
+
+func mustDreamerActivity(t *testing.T, task *Task, a db.Activity) int64 {
+	t.Helper()
+	id, err := task.Store.AppendActivity(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func mustDreamerFact(t *testing.T, task *Task, payload map[string]any) int64 {
+	t.Helper()
+	id, err := task.Store.AddNode(db.KindFact, payload, 0, "confirmed", "worker#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestDreamerLongTextsStayWithinLimits(t *testing.T) {
+	s, _, profile := dreamerFixture(t)
+	newTask := func(t *testing.T) *Task {
+		t.Helper()
+		task, err := s.m.CreateTask("memory fixture", "review records", &profile.ID, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.m.pg.DeleteTask(mustTaskID(t, task.ID)) })
+		return task
+	}
+
+	t.Run("whole up to 1500 characters", func(t *testing.T) {
+		task := newTask(t)
+		long := strings.Repeat("0123456789", 150)
+		record := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: long})
+		over := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: long + "x"})
+		fact := mustDreamerFact(t, task, map[string]any{"summary": "f" + long[1:], "confidence": "observed", "provenance_note": strings.Repeat("n", 193)})
+		snapshot, _ := mustDreamerSnapshot(t, s, task)
+		if got := dreamerSourceText(t, snapshot, "activity", record); got != long {
+			t.Fatalf("a text of 1500 characters was changed: %d bytes", len(got))
+		}
+		if got := dreamerSourceText(t, snapshot, "activity", over); got != long[:1499]+"\u2026" {
+			t.Fatalf("a longer text is not cut to 1500 characters: %d bytes", len(got))
+		}
+		want := "f" + long[1:] + "\nconfidence=observed\nprovenance_note=" + strings.Repeat("n", 191) + "\u2026"
+		if got := dreamerSourceText(t, snapshot, "fact", fact); got != want {
+			t.Fatalf("fact text: %d bytes, want %d", len(got), len(want))
+		}
+		if !strings.Contains(dreamerModelText(t, snapshot), "f"+long[1:]) {
+			t.Fatal("the long fact did not reach the model whole")
+		}
+	})
+
+	// Every record alone must be accepted: a refused window is never consumed and
+	// would come back at every pass.
+	for name, text := range map[string]string{
+		"three-byte characters": strings.Repeat("\u6f22", 1450), // within 1500 characters, over 4096 bytes
+		"four-byte characters":  strings.Repeat("\U0001F512", 3000),
+		"data marker":           strings.Repeat("ARTEX_DATA ", 400),
+		"escaped by JSON":       strings.Repeat("<", 4000),
+		"control characters":    strings.Repeat("\x01", 4000),
+	} {
+		t.Run(name, func(t *testing.T) {
+			task := newTask(t)
+			worker := strings.Repeat("<", 128)
+			if name == "data marker" {
+				worker = strings.Repeat("ARTEX_DATA", 12) // over 128 bytes once neutralised
+			}
+			first := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: worker, Detail: text})
+			fact := mustDreamerFact(t, task, map[string]any{"summary": text, "confidence": "observed", "source": text, "provenance": text, "provenance_note": text + "end"})
+			snapshot, processed := mustDreamerSnapshot(t, s, task)
+			if !slices.Equal(processed, []int64{first}) {
+				t.Fatalf("the first record was not read: %v", processed)
+			}
+			got := dreamerSourceText(t, snapshot, "activity", first)
+			// Cut by whichever limit comes first, and close to it.
+			if n := len([]rune(got)); n > 1500 || len(got) > 4096 || (n < 1490 && len(got) < 4090) || !strings.HasSuffix(got, "\u2026") {
+				t.Fatalf("activity text: %d characters, %d bytes", n, len(got))
+			}
+			dreamerModelText(t, snapshot)
+			parts := strings.Split(dreamerSourceText(t, snapshot, "fact", fact), "\n")
+			if len(parts) != 5 || parts[1] != "confidence=observed" || !strings.HasSuffix(parts[0], "\u2026") {
+				t.Fatalf("fact lost its qualifiers: %d lines", len(parts))
+			}
+			for i, prefix := range []string{"source=", "provenance=", "provenance_note="} {
+				value, ok := strings.CutPrefix(parts[i+2], prefix)
+				if !ok || len([]rune(value)) < 180 || len([]rune(value)) > 192 {
+					t.Fatalf("qualifier %s has %d characters", prefix, len([]rune(value)))
+				}
+			}
+		})
+	}
+}
+
+func TestDreamerWindowKeepsRoomForFacts(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	var records, facts []int64
+	for i := range 20 {
+		records = append(records, mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: fmt.Sprintf("record %02d ", i) + strings.Repeat("a", 3000)}))
+	}
+	for i := range 21 {
+		facts = append(facts, mustDreamerFact(t, task, map[string]any{"summary": fmt.Sprintf("fact %02d ", i) + strings.Repeat("b", 200), "confidence": "observed"}))
+	}
+	snapshot, processed := mustDreamerSnapshot(t, s, task)
+	var activities []agent.DreamerSource
+	var gotFacts []int64
+	for _, source := range snapshot.Sources {
+		if source.Kind == "activity" {
+			activities = append(activities, source)
+		} else {
+			gotFacts = append(gotFacts, source.ID)
+		}
+	}
+	slices.Reverse(gotFacts)
+	if !slices.Equal(gotFacts, facts[1:]) {
+		t.Fatalf("window holds facts %v, want the 20 newest %v", gotFacts, facts[1:])
+	}
+	raw, _ := json.Marshal(activities)
+	if len(raw) > 14*1024 || len(raw) < 12*1024 {
+		t.Fatalf("activities take %d bytes", len(raw))
+	}
+	if raw, _ = json.Marshal(snapshot.Sources); len(raw) > 24*1024 {
+		t.Fatalf("window takes %d bytes", len(raw))
+	}
+	if len(processed) != len(activities) || !slices.Equal(processed, records[:len(processed)]) {
+		t.Fatalf("processed %v of %v with %d activities in the window", processed, records, len(activities))
+	}
+	dreamerModelText(t, snapshot)
+
+	// What did not fit is still unread after the pass was published.
+	ctx := context.Background()
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+	if err != nil || claim == nil {
+		t.Fatal(claim, err)
+	}
+	s.runDreamerPass(ctx, task, *claim, dreamerFixtureProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(`{"proposals":[]}`)}}, "end_turn", llm.Usage{}, nil
+	}})
+	for range 19 {
+		mustDreamerFact(t, task, map[string]any{"summary": strings.Repeat("c", 1400)})
+	}
+	next, _ := mustDreamerSnapshot(t, s, task)
+	if len(next.Sources) == 0 || next.Sources[0].ID != records[len(processed)] {
+		t.Fatalf("the next pass does not start at record %d", records[len(processed)])
+	}
+	if raw, _ = json.Marshal(next.Sources); len(raw) > 24*1024 || len(raw) < 22*1024 {
+		t.Fatalf("a window with more facts than fit takes %d bytes", len(raw))
+	}
+	dreamerSourceText(t, next, "fact", facts[20]) // small enough for what the newer, longer ones left
+	dreamerModelText(t, next)
+}
+
+func TestDreamerCutLeavesNoPartOfASecret(t *testing.T) {
+	const secret = "fixture-private-value"
+	// at places the secret so that a cut after n characters falls inside it.
+	at := func(before string, n int) string {
+		return before + strings.Repeat("a", n-len([]rune(before))-10) + " " + secret + " after"
+	}
+	s, task, _ := dreamerFixture(t)
+	if _, err := s.m.pg.UpsertTaskCredential(mustTaskID(t, task.ID), db.TaskCredentialInput{Domain: "fixture.example", Username: "fixture", Password: secret, Source: "user"}); err != nil {
+		t.Fatal(err)
+	}
+	fenced := "intro line\n```\n" + strings.Repeat("c", 4030) + "\n```\n"
+	for name, activity := range map[string]db.Activity{
+		"visible cut":        {Detail: at("intro line\n", 1500)},
+		"summary read":       {Summary: at("intro line\n", 1024)},
+		"after dropped code": {Detail: at(fenced, 4096)},
+		"end of the read":    {Detail: at("intro line\n```\n"+strings.Repeat("c", 15848)+"\n```\n", 16384)},
+		"one long line":      {Detail: at("intro line ", 16384)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			activity.Kind, activity.Worker = "tool_result", "worker#1"
+			record := mustDreamerActivity(t, task, activity)
+			t.Cleanup(func() { s.m.pg.Exec(`DELETE FROM activity WHERE id=$1`, record) })
+			snapshot, _ := mustDreamerSnapshot(t, s, task)
+			got := dreamerSourceText(t, snapshot, "activity", record)
+			if strings.Contains(got, "fixture-") {
+				t.Fatal("a part of the stored password is readable")
+			}
+			if !strings.HasPrefix(got, "intro line") {
+				t.Fatal("the text before the secret was dropped")
+			}
+			if name == "one long line" && len([]rune(got)) != 1500 {
+				t.Fatalf("a long line shows %d characters", len([]rune(got)))
+			}
+			dreamerModelText(t, snapshot)
+		})
+	}
+	// The end that is dropped from one long line can start inside a character, which
+	// would make the text invalid and the window refused at every pass.
+	for shift := range 3 {
+		line := "intro line " + strings.Repeat("a", shift) + strings.Repeat("\u6f22", 3000) + " ```" + strings.Repeat("c", 12848) + "``` "
+		record := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: at(line, 16384)})
+		snapshot, _ := mustDreamerSnapshot(t, s, task)
+		if got := dreamerSourceText(t, snapshot, "activity", record); !strings.HasSuffix(got, "\u6f22") || strings.Contains(got, "fixture-") {
+			t.Fatalf("shift %d: text of %d bytes does not end in the characters before the code", shift, len(got))
+		}
+		dreamerModelText(t, snapshot)
+		if _, err := s.m.pg.Exec(`DELETE FROM activity WHERE id=$1`, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// One line that is nearly all code has nothing left to show, and is consumed.
+	bare := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: at("intro line ```"+strings.Repeat("c", 15848)+"``` ", 16384)})
+	if snapshot, processed := mustDreamerSnapshot(t, s, task); len(snapshot.Sources) != 0 || !slices.Equal(processed, []int64{bare}) {
+		t.Fatalf("a line of code: %d sources, processed %v", len(snapshot.Sources), processed)
+	}
+
+	fact := mustDreamerFact(t, task, map[string]any{"summary": at("", 1500), "provenance_note": at("", 192)})
+	mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Detail: "record"})
+	snapshot, _ := mustDreamerSnapshot(t, s, task)
+	if strings.Contains(dreamerSourceText(t, snapshot, "fact", fact), "fixture-") {
+		t.Fatal("a part of the stored password is readable in a fact")
+	}
+}
+
+func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
+	multiline := "fixture-first-line\nfixture-second-line"
+	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", []string{multiline}, true); got != "safe\n[redacted]" {
+		t.Fatalf("truncated multiline secret = %q, want %q", got, "safe\n[redacted]")
+	}
+	if got := dreamerMaskSecrets("safe\nfixture-first-line\nfixtu", []string{multiline}, false); got != "safe\nfixture-first-line\nfixtu" {
+		t.Fatalf("non-truncated text unexpectedly stripped prefix: %q", got)
+	}
+	if got := dreamerMaskSecrets("prefix aba\naba\na", []string{"aba\naba"}, true); got != "prefix [redacted]" {
+		t.Fatalf("overlapping complete+truncated secret = %q, want %q", got, "prefix [redacted]")
+	}
+	if got := dreamerMaskSecrets("safe\r\nfixture-first-line\r", []string{multiline}, true); got != "safe\n[redacted]" {
+		t.Fatalf("truncated CRLF split = %q, want %q", got, "safe\n[redacted]")
+	}
+	if got := dreamerMaskSecrets("safe\nfixture-first-line\r\nfixture-second-line\nafter", []string{multiline}, false); got != "safe\n[redacted]\nafter" {
+		t.Fatalf("CRLF normalized full match = %q, want %q", got, "safe\n[redacted]\nafter")
+	}
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+		t.Fatalf("double-CR LF raw match = %q, want %q", got, "safe\n[redacted]\nafter")
+	}
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+		t.Fatalf("double-CR LF secret vs CRLF text = %q, want %q", got, "safe\n[redacted]\nafter")
+	}
+	if got := dreamerMaskSecrets("safe\nsecretval-first\nsecretval-second\nafter", []string{"secretval-first\r\r\nsecretval-second"}, false); got != "safe\n[redacted]\nafter" {
+		t.Fatalf("double-CR LF secret vs LF text = %q, want %q", got, "safe\n[redacted]\nafter")
+	}
+	if got := dreamerMaskSecrets("safe\nsecretval-first\r\r", []string{"secretval-first\r\r\nsecretval-second"}, true); got != "safe\n[redacted]" {
+		t.Fatalf("double-CR LF truncated before LF = %q, want %q", got, "safe\n[redacted]")
+	}
+	if got := dreamerMaskSecrets("prefix \u6f22\u5b57\n\u79d8", []string{"\u6f22\u5b57\n\u79d8\u5bc6"}, true); got != "prefix [redacted]" {
+		t.Fatalf("UTF-8 multiline truncated secret = %q, want %q", got, "prefix [redacted]")
+	}
+}
+
+func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {
+	sqlLeft := func(s string, n int) string {
+		r := []rune(s)
+		if len(r) <= n {
+			return s
+		}
+		return string(r[:n])
+	}
+	for _, tc := range []struct {
+		name       string
+		secret     string
+		rawDetail  string
+		forbidden  []string
+		wantSubstr string
+		wantSource bool
+	}{
+		{
+			name:       "two-line secret split after dropped code block",
+			secret:     "secretval-first-line\nsecretval-second-line",
+			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nsecretval-first-line\nsecretval-second-line",
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secr"},
+			wantSource: true,
+		},
+		{
+			name:       "three-line secret split in third line after dropped code block",
+			secret:     "alpha-secret-line\nbeta-secret-line\ngamma-secret-line",
+			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16325) + "\n```\nalpha-secret-line\nbeta-secret-line\ngamma-secret-line",
+			forbidden:  []string{"alpha-secret", "beta-secret", "gamma-secret", "gamm"},
+			wantSource: true,
+		},
+		{
+			name:       "multiline secret split between CR and LF at read boundary",
+			secret:     "secretval-first-line\nsecretval-second-line",
+			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16344) + "\n```\nsecretval-first-line\r\nsecretval-second-line",
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secretval-"},
+			wantSource: true,
+		},
+		{
+			name:       "single-line secret longer than read tail split on one line",
+			secret:     "LONGSECRET-" + strings.Repeat("Z", 10000),
+			rawDetail:  "safe intro " + strings.Repeat("a", 7000) + " " + "LONGSECRET-" + strings.Repeat("Z", 10000),
+			forbidden:  []string{"LONGSECRET", "ZZZZZZ"},
+			wantSource: false,
+		},
+		{
+			name:       "complete record of exact read limit keeps final line",
+			secret:     "secretval-first-line\nsecretval-second-line",
+			rawDetail:  "safe intro\n```\n" + strings.Repeat("c", 16360) + "\n```\nDONE",
+			forbidden:  []string{"secretval-"},
+			wantSubstr: "DONE",
+			wantSource: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := sqlLeft(tc.rawDetail, dreamerReadRunes+1)
+			got := dreamerProjectActivityText(read, []string{tc.secret})
+			if tc.wantSource != (got != "") {
+				t.Fatalf("dreamerProjectActivityText returned %q, wantSource=%v", got, tc.wantSource)
+			}
+			for _, frag := range tc.forbidden {
+				if strings.Contains(got, frag) {
+					t.Fatalf("secret fragment %q survived in projected text: %q", frag, got)
+				}
+			}
+			if !tc.wantSource {
+				return
+			}
+			if !strings.HasPrefix(got, "safe intro") {
+				t.Fatalf("safe intro dropped from projected text: %q", got)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(got, tc.wantSubstr) {
+				t.Fatalf("expected %q in projected text: %q", tc.wantSubstr, got)
+			}
+			snapshot := agent.DreamerSnapshot{
+				TaskID: 1,
+				Status: "running",
+				Sources: []agent.DreamerSource{{
+					TaskID:     1,
+					Kind:       "activity",
+					ID:         1,
+					Origin:     "worker#1",
+					RecordedAt: time.Now().UTC().Format(time.RFC3339Nano),
+					Text:       got,
+				}},
+			}
+			modelText := dreamerModelText(t, snapshot)
+			for _, frag := range tc.forbidden {
+				if strings.Contains(modelText, frag) {
+					t.Fatalf("secret fragment %q survived into text sent to Reflect", frag)
+				}
+			}
+			if !strings.Contains(modelText, "safe intro") {
+				t.Fatalf("safe intro missing from text sent to Reflect")
+			}
+		})
+	}
+}
+
+func TestDreamerCutLeavesNoPartOfMultilineSecret(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		secret     string
+		activity   db.Activity
+		factSum    string
+		factNote   string
+		forbidden  []string
+		wantSubstr string
+		wantSource bool
+	}{
+		{
+			name:   "two-line secret split after dropped code block",
+			secret: "secretval-first-line\nsecretval-second-line",
+			activity: db.Activity{
+				// 15 + 16340 + 5 = 16360 runes before the secret; the 16385-rune SQL read
+				// retains "secretval-first-line\nsecr" (25 runes).
+				Detail: "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nsecretval-first-line\nsecretval-second-line",
+			},
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secr"},
+			wantSource: true,
+		},
+		{
+			name:   "three-line secret split in third line after dropped code block",
+			secret: "alpha-secret-line\nbeta-secret-line\ngamma-secret-line",
+			activity: db.Activity{
+				// 15 + 16325 + 5 = 16345 runes before the secret; SQL read retains
+				// "alpha-secret-line\nbeta-secret-line\ngamma" (40 runes).
+				Detail: "safe intro\n```\n" + strings.Repeat("c", 16325) + "\n```\nalpha-secret-line\nbeta-secret-line\ngamma-secret-line",
+			},
+			forbidden:  []string{"alpha-secret", "beta-secret", "gamma-secret", "gamm"},
+			wantSource: true,
+		},
+		{
+			name:   "multiline secret split between CR and LF at read boundary",
+			secret: "secretval-first-line\nsecretval-second-line",
+			activity: db.Activity{
+				// 15 + 16344 + 5 = 16364 runes before the secret; 16364 + 20 + 1 = 16385
+				// cuts right between '\r' and '\n'.
+				Detail: "safe intro\n```\n" + strings.Repeat("c", 16344) + "\n```\nsecretval-first-line\r\nsecretval-second-line",
+			},
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secretval-"},
+			wantSource: true,
+		},
+		{
+			name:   "multiline secret split in summary read",
+			secret: "secretval-first-line\nsecretval-second-line",
+			activity: db.Activity{
+				Summary: "safe intro\n```\n" + strings.Repeat("c", 16340) + "\n```\nsecretval-first-line\nsecretval-second-line",
+			},
+			forbidden:  []string{"secretval-first-line", "secretval-second-line", "secr"},
+			wantSource: true,
+		},
+		{
+			name:   "single-line secret longer than read tail split on one line",
+			secret: "LONGSECRET-" + strings.Repeat("Z", 10000),
+			activity: db.Activity{
+				// 11 + 7000 + 1 = 7012 runes before the secret; 9373 runes of the
+				// 10011-rune secret sit inside the 16385-rune SQL read, exceeding dreamerReadTail (8192).
+				Detail: "safe intro " + strings.Repeat("a", 7000) + " " + "LONGSECRET-" + strings.Repeat("Z", 10000),
+			},
+			forbidden:  []string{"LONGSECRET", "ZZZZZZ"},
+			wantSource: false,
+		},
+		{
+			name:   "complete record of exact read limit keeps final line",
+			secret: "secretval-first-line\nsecretval-second-line",
+			activity: db.Activity{
+				// 15 + 16360 + 5 + 4 = 16384 runes exactly.
+				Detail: "safe intro\n```\n" + strings.Repeat("c", 16360) + "\n```\nDONE",
+			},
+			forbidden:  []string{"secretval-"},
+			wantSubstr: "DONE",
+			wantSource: true,
+		},
+		{
+			name:       "interior double-CR LF password masked across activity, fact summary, and qualifier",
+			secret:     "secretval-first\r\r\nsecretval-second",
+			activity:   db.Activity{Detail: "safe intro secretval-first\r\nsecretval-second"},
+			factSum:    "copied raw secretval-first\r\r\nsecretval-second and crlf secretval-first\r\nsecretval-second and lf secretval-first\nsecretval-second",
+			factNote:   "qual secretval-first\r\nsecretval-second",
+			forbidden:  []string{"secretval-first", "secretval-second"},
+			wantSource: true,
+		},
+		{
+			name:       "ordinary CRLF password masked in fact summary and qualifier",
+			secret:     "secretval-crlf-one\r\nsecretval-crlf-two",
+			activity:   db.Activity{Detail: "safe intro"},
+			factSum:    "copied credential secretval-crlf-one\r\nsecretval-crlf-two observed",
+			factNote:   "note secretval-crlf-one\nsecretval-crlf-two",
+			forbidden:  []string{"secretval-crlf-one", "secretval-crlf-two"},
+			wantSource: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, task, _ := dreamerFixture(t)
+			if _, err := s.m.pg.UpsertTaskCredential(mustTaskID(t, task.ID), db.TaskCredentialInput{
+				Domain: "fixture.example", Username: "fixture", Password: tc.secret, Source: "user",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var factID int64
+			if tc.factSum != "" {
+				payload := map[string]any{"summary": tc.factSum}
+				if tc.factNote != "" {
+					payload["provenance_note"] = tc.factNote
+				}
+				factID = mustDreamerFact(t, task, payload)
+			}
+			activity := tc.activity
+			activity.Kind, activity.Worker = "tool_result", "worker#1"
+			record := mustDreamerActivity(t, task, activity)
+			snapshot, processed := mustDreamerSnapshot(t, s, task)
+			if !slices.Equal(processed, []int64{record}) {
+				t.Fatalf("activity %d not processed: %v", record, processed)
+			}
+			if tc.wantSource != (len(snapshot.Sources) > 0) {
+				t.Fatalf("len(snapshot.Sources) = %d, wantSource=%v", len(snapshot.Sources), tc.wantSource)
+			}
+			if !tc.wantSource {
+				return
+			}
+			got := dreamerSourceText(t, snapshot, "activity", record)
+			for _, frag := range tc.forbidden {
+				if strings.Contains(got, frag) {
+					t.Fatalf("secret fragment %q survived in source text: %q", frag, got)
+				}
+			}
+			if !strings.HasPrefix(got, "safe intro") {
+				t.Fatalf("safe intro dropped from source text: %q", got)
+			}
+			if tc.wantSubstr != "" && !strings.Contains(got, tc.wantSubstr) {
+				t.Fatalf("expected %q in source text: %q", tc.wantSubstr, got)
+			}
+			if factID != 0 {
+				factText := dreamerSourceText(t, snapshot, "fact", factID)
+				for _, frag := range tc.forbidden {
+					if strings.Contains(factText, frag) {
+						t.Fatalf("secret fragment %q survived in fact text: %q", frag, factText)
+					}
+				}
+			}
+			modelText := dreamerModelText(t, snapshot)
+			for _, frag := range tc.forbidden {
+				if strings.Contains(modelText, frag) {
+					t.Fatalf("secret fragment %q survived into text sent to Reflect", frag)
+				}
+			}
+			if !strings.Contains(modelText, "safe intro") {
+				t.Fatalf("safe intro missing from text sent to Reflect")
+			}
+		})
+	}
+}
+
+// dreamerNotified drains the wake-up channel of a task and reports whether it
+// held a token.
+func dreamerNotified(task *Task) bool {
+	select {
+	case <-task.notify:
+		return true
+	default:
+		return false
+	}
+}
+
+func TestDreamerRelationsAreLinkedToTheirFactsWithoutWakeup(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	ctx := context.Background()
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	var facts []int64
+	for i := range 5 {
+		facts = append(facts, mustDreamerFact(t, task, map[string]any{"summary": fmt.Sprintf("recorded fact %d", i)}))
+	}
+	mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Summary: "3 records omitted"})
+	claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+	if err != nil || claim == nil {
+		t.Fatal(claim, err)
+	}
+	var proposals, want []string
+	for i, relation := range []string{"supports", "contradicts", "duplicates", "supersedes"} {
+		from, to := i, i+1
+		if i%2 == 1 {
+			from, to = to, from // from the newer to the older fact as well as the reverse
+		}
+		proposals = append(proposals, fmt.Sprintf(`{"kind":"relation","text":"link %d","relation":%q,"from_fact_id":%d,"to_fact_id":%d,"evidence":[{"kind":"fact","id":%d,"quote":"recorded fact %d"},{"kind":"fact","id":%d,"quote":"recorded fact %d"}]}`,
+			i, relation, facts[from], facts[to], facts[from], from, facts[to], to))
+		for _, end := range []int64{facts[from], facts[to]} {
+			want = append(want, fmt.Sprintf("%d derived_from (%d %s %d)", end, facts[from], relation, facts[to]))
+		}
+	}
+	dreamerNotified(task)
+	s.runDreamerPass(ctx, task, *claim, dreamerFixtureProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+		return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(`{"proposals":[` + strings.Join(proposals, ",") + `]}`)}}, "end_turn", llm.Usage{}, nil
+	}})
+	edges, err := task.Store.Edges(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, edge := range edges {
+		if !slices.Contains(facts, edge.From) {
+			continue
+		}
+		node, err := task.Store.GetNode(edge.To)
+		if err != nil || node == nil || node.Kind != db.KindFact {
+			t.Fatalf("edge %+v leads to %+v (%v)", edge, node, err)
+		}
+		var p struct {
+			Relation   string `json:"relation"`
+			FromFactID int64  `json:"from_fact_id"`
+			ToFactID   int64  `json:"to_fact_id"`
+		}
+		if err := json.Unmarshal(node.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%d %s (%d %s %d)", edge.From, edge.Rel, p.FromFactID, p.Relation, p.ToFactID))
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("edges %q, want %q", got, want)
+	}
+	if dreamerNotified(task) {
+		t.Fatal("relations alone woke the task")
+	}
+}
+
+func TestDreamerWakesTaskOnlyForAnInsertedIntent(t *testing.T) {
+	s, task, _ := dreamerFixture(t)
+	id := mustTaskID(t, task.ID)
+	ctx := context.Background()
+	if err := s.m.pg.SetDreamerEnabled(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := task.Store.AddNode(db.KindIntent, map[string]any{"summary": "known direction"}, 5, "done", "planner", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name, advice string
+		during       func() // runs while the model answers
+		lastError    string
+		wake         bool
+	}{
+		{name: "duplicate", advice: "known  direction"},
+		{name: "canceled", advice: "canceled direction", lastError: "canceled", during: func() {
+			if _, err := s.m.pg.Exec(`UPDATE task_dreamer_state SET lease_until=now()-interval '1 second' WHERE task_id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// The transaction fails after the intent row was written.
+		{name: "rolled back", advice: "lost direction", lastError: "storage_error", during: func() {
+			if _, err := s.m.pg.Exec(fmt.Sprintf(`CREATE FUNCTION dreamer_fixture_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture'; END $$;
+CREATE TRIGGER dreamer_fixture_fail BEFORE INSERT ON task_dreamer_activity FOR EACH ROW WHEN (NEW.task_id=%d) EXECUTE FUNCTION dreamer_fixture_fail()`, id)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "inserted", advice: "new direction", wake: true},
+	} {
+		record := mustDreamerActivity(t, task, db.Activity{Kind: "tool_result", Worker: "worker#1", Summary: "note of " + step.name})
+		if _, err := s.m.pg.Exec(`UPDATE task_dreamer_state SET next_at=now()-interval '1 minute' WHERE task_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+		claim, err := s.m.pg.ClaimDreamerPass(ctx, id)
+		if err != nil || claim == nil {
+			t.Fatal(step.name, claim, err)
+		}
+		dreamerNotified(task)
+		s.runDreamerPass(ctx, task, *claim, dreamerFixtureProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+			if step.during != nil {
+				step.during()
+			}
+			body := fmt.Sprintf(`{"proposals":[{"kind":"advice","text":%q,"evidence":[{"kind":"activity","id":%d,"quote":"note of %s"}]}]}`, step.advice, record, step.name)
+			return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(body)}}, "end_turn", llm.Usage{}, nil
+		}})
+		if _, err := s.m.pg.Exec(`DROP FUNCTION IF EXISTS dreamer_fixture_fail() CASCADE`); err != nil {
+			t.Fatal(err)
+		}
+		state, err := s.m.pg.DreamerSettings(ctx, id)
+		if err != nil || state.LastError != step.lastError {
+			t.Fatalf("%s: last error %q, want %q (%v)", step.name, state.LastError, step.lastError, err)
+		}
+		if got := dreamerNotified(task); got != step.wake {
+			t.Fatalf("%s: woke the task = %v, want %v", step.name, got, step.wake)
+		}
 	}
 }

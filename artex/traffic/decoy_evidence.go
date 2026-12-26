@@ -110,7 +110,7 @@ func (t *Traffic) exchangeMarks(ctx context.Context, opts SignalOptions, taskID 
 // resources (such as an app.js bundle captured in a middle gap between "/" and
 // the target exchange) preserve confirmed-route exemptions, and loads distinct
 // non-block error/status headers so real upstreams stay recognized.
-func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, authority, targetID string, rowID int64, look ...func([]deceptionRecord, []string, [][]RouteHint, bool)) (string, error) {
+func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, authority, targetID string, rowID int64, look ...func([]decoyRow, bool)) (string, error) {
 	hostName, port, _, err := t.reportHost(authority, 1, signalDefaultLimit, signalMaxLimit)
 	if err != nil {
 		return "", err
@@ -127,9 +127,7 @@ func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, au
 	}
 
 	seen := map[string]bool{}
-	var records []deceptionRecord
-	var recordPaths []string
-	var hintsByRecord [][]RouteHint
+	var records []decoyRow
 
 	scanRows := func(rows *sql.Rows, decodeBody bool) ([]int, error) {
 		var added []int
@@ -192,20 +190,16 @@ func (t *Traffic) guessedDecoyWithBaseline(ctx context.Context, taskID int64, au
 					}
 				}
 			}
-			rec := deceptionRecord{
+			rec := newDecoyRow(deceptionRecord{
 				ID: id, TaskID: rowTask, Host: sigHost, Method: canonicalMethod(method),
 				Template: templateOrPath(tmpl, rawURL), URL: rawURL, Status: status,
 				RespHeader: harHeadersToHTTP(respHeaders), RespBody: decodedResp,
+			}, authority)
+			if !decodeBody {
+				rec.active = nil
 			}
-			idx := len(records)
+			added = append(added, len(records))
 			records = append(records, rec)
-			recordPaths = append(recordPaths, deceptionRecordPath(rec))
-			if decodeBody {
-				hintsByRecord = append(hintsByRecord, ExtractDeceptionRouteHintsAt(rec.RespBody, rec.RespHeader, rec.URL))
-			} else {
-				hintsByRecord = append(hintsByRecord, nil)
-			}
-			added = append(added, idx)
 		}
 		return added, rows.Err()
 	}
@@ -272,9 +266,9 @@ WHERE ` + baseWhere + ` AND e.rowid <= ? ORDER BY e.ts DESC, e.rowid DESC LIMIT 
 	}
 
 	targetPath := ""
-	for i, rec := range records {
-		if rec.ID == targetID {
-			targetPath = recordPaths[i]
+	for _, rec := range records {
+		if rec.id == targetID {
+			targetPath = rec.path
 			break
 		}
 	}
@@ -372,17 +366,17 @@ ORDER BY e.ts ASC, e.rowid ASC`
 
 	enqueueHints := func(idxs []int) {
 		for _, i := range idxs {
-			for _, h := range hintsByRecord[i] {
-				if h.Provenance == RouteProvenanceActive && deceptionHintLocal(h.host, authority) && h.identity != "" && !visited[h.identity] {
-					visited[h.identity] = true
-					frontier = append(frontier, h.identity)
+			for _, h := range records[i].active {
+				if p := h.Value(); !visited[p] {
+					visited[p] = true
+					frontier = append(frontier, p)
 				}
 			}
 		}
 	}
 	// Seed frontier with active local hints from any "/" already loaded in step 1.
-	for i, p := range recordPaths {
-		if p == "/" {
+	for i, rec := range records {
+		if rec.path == "/" {
 			enqueueHints([]int{i})
 		}
 	}
@@ -393,8 +387,8 @@ ORDER BY e.ts ASC, e.rowid ASC`
 		var toLoad []string
 		for _, p := range batchPaths {
 			// Include hints from records of p already loaded in step 1.
-			for i, rp := range recordPaths {
-				if rp == p {
+			for i, rec := range records {
+				if rec.path == p {
 					enqueueHints([]int{i})
 				}
 			}
@@ -450,9 +444,9 @@ LIMIT ?`
 	}
 
 	for _, f := range look {
-		f(records, recordPaths, hintsByRecord, graphTruncated)
+		f(records, graphTruncated)
 	}
-	decoys, _ := guessedDecoys(records, recordPaths, hintsByRecord, authority)
+	decoys, _ := guessedDecoys(records)
 	if _, ok := decoys[targetPath]; ok {
 		// If the confirmed-route BFS hit its row cap before exhausting the
 		// graph, an unvisited linked resource could still confirm targetPath;
@@ -466,15 +460,15 @@ LIMIT ?`
 }
 
 // markExchanges says for each exchange of a group why it is suspected.
-func markExchanges(marks map[string]string, records []deceptionRecord, paths []string, decoys map[string][]string, honeypot *PassiveSignal) {
-	for i, rec := range records {
+func markExchanges(marks map[string]string, records []decoyRow, decoys map[string][]string, honeypot *PassiveSignal) {
+	for _, rec := range records {
 		reason := ""
-		if _, ok := decoys[paths[i]]; ok {
+		if _, ok := decoys[rec.path]; ok {
 			reason = guessedDecoyReason
 		} else if honeypot != nil {
 			families, _, _ := strings.Cut(strings.TrimPrefix(honeypot.Detail, "corroborated="), " ")
 			reason = "suspected_llm_honeypot: the host shows " + families
 		}
-		marks[rec.ID] = reason
+		marks[rec.id] = reason
 	}
 }

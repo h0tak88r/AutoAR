@@ -11,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // Scheduler drives P3 triggers: on each tick it fires due interval triggers and
@@ -338,6 +339,11 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		}
 		if len(want) == 0 {
 			continue
+		}
+		// The call is recorded under the wrapper when the schema of a built-in tool
+		// was deferred; a trigger names the tool.
+		if inner, params, ok := intercept.UnwrapExtraTool(e.Tool, []byte(e.ToolInput)); ok && intercept.DeferrableBuiltin(inner) {
+			e.Tool, e.ToolInput = inner, string(params)
 		}
 		// A failed finding write has no committed finding to report. Keep other
 		// tool-error triggers available for user-defined automation.

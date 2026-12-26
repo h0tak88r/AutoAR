@@ -260,6 +260,49 @@ func TestTargetHealthEgressAuditReadsNewTasksFromZero(t *testing.T) {
 	}
 }
 
+// Neither the entry before a hop through the operator's upstream proxy nor a
+// failure of that proxy is a failure of the target.
+func TestUpstreamProxyAuditEntriesAreNoTargetFailures(t *testing.T) {
+	e := NewEngine(nil)
+	e.registerWorkForTask("9", 42, func(error) {})
+	dir := t.TempDir()
+	m := &Manager{dir: dir, tasks: map[string]*Task{}}
+	m.engine.Store(e)
+	l := newStagnationLink(m, traffic.NewStagnationTracker(1000))
+	t.Cleanup(l.stop)
+	l.scanEgressAudit()
+	base := time.Now().UTC().Add(-20 * time.Second)
+	var raw []byte
+	for i := 0; i < 20; i++ {
+		line, _ := json.Marshal(sandbox.EgressLogEntry{
+			TaskID: "9", TS: base.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano),
+			Host: "10.0.0.7", Port: 43300, ResolvedIP: "10.0.0.7", Protocol: "capture-https-connect",
+			Decision: []string{sandbox.EgressDecisionUpstreamProxy, sandbox.EgressDecisionUpstreamProxyError}[i%2],
+		})
+		raw = append(append(raw, line...), '\n')
+	}
+	taskDir := filepath.Join(dir, "egress-audit", "9")
+	if err := os.MkdirAll(taskDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, "egress.jsonl"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l.health.Observe(traffic.TargetHealthSample{TaskID: "9", Host: "10.0.0.7:43300", StatusCode: 200, At: base})
+	m.mu.Lock()
+	m.tasks["9"] = &Task{ID: "9"}
+	m.mu.Unlock()
+	l.scanEgressAudit()
+	l.wait()
+	if cur := l.auditCursors["9"]; cur == nil || cur.offset != int64(len(raw)) {
+		t.Fatalf("the audit log was not read: %+v", cur)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if msg, ok := e.drainWarn(42); ok {
+		t.Fatalf("warning %q", msg)
+	}
+}
+
 func TestProbeTargetLivenessRejectsOversizedStatusLine(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

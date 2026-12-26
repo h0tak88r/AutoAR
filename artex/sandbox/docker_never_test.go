@@ -27,6 +27,7 @@ type fakeProxyDocker struct {
 	mu               sync.Mutex
 	nets             string // GET /networks body; "" answers 500
 	env              []string
+	workerEnv        []string
 	creates, removes int
 }
 
@@ -51,10 +52,12 @@ func newFakeProxyDocker(t *testing.T) (*DockerBackend, *fakeProxyDocker) {
 		case "DELETE /containers/artex-egress-n1":
 			f.removes++
 		case "POST /containers/create":
+			var spec struct{ Env []string }
+			_ = json.NewDecoder(r.Body).Decode(&spec)
 			if r.URL.Query().Get("name") == "artex-egress-n1" {
-				var spec struct{ Env []string }
-				_ = json.NewDecoder(r.Body).Decode(&spec)
 				f.env, f.creates = spec.Env, f.creates+1
+			} else {
+				f.workerEnv = spec.Env
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"Id": strings.TrimPrefix(r.URL.Query().Get("name"), "artex-")})
 		case "POST /containers/worker-n1/exec":

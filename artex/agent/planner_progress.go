@@ -102,13 +102,14 @@ func (t *ToolSet) reportPlanningWait() actool.CoreTool {
 
 // Plan validates the resulting queue, not the model's final text. One immediate
 // recovery is allowed. Engine scheduling supplies later bounded recovery cycles.
-func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (bool, string, error) {
+func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, hooks harness.HookRunner, emit func(db.Activity)) (_ bool, _ string, err error) {
 	if ts == nil {
 		return p.planOnce(ctx, taskID, as, ts, goal, triggers, hooks, emit)
 	}
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
+	defer func() { p.noteReassessment(ctx, err) }()
 	// Here rather than in planOnce: the retry below shares the limits.
 	hooks = newPlannerRoleHooks(hooks, ts.WorkerWorkStarted)
 	budgetRound := budgetRoundFrom(ctx)
