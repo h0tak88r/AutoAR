@@ -40,6 +40,9 @@ type DeleteHooks struct {
 	// Notes are what the operator wrote about these accounts. A long id in one names the
 	// account's own workspace.
 	Notes func(taskID string) []string
+	// LinkedAccount names the linked browser of the operator whose sign-in a request with these
+	// headers carries, and nothing else that can say who asks; "" is none.
+	LinkedAccount func(taskID string, h http.Header) string
 	// Refused is told of each refused request.
 	Refused func(taskID, text string)
 }
@@ -138,13 +141,14 @@ func (g *deleteGuard) refusal(taskID string, x *exchange, unread bool) string {
 // ask gives fn what the recorded traffic of the hunt says about the host. For ten
 // seconds only what is new is read, so the requests of a race test still leave
 // together. A deletion is decided on a complete reading as soon as there is
-// something new: what is known later can change what an earlier answer means.
+// something new: what is known later can change what an earlier answer means. So is every
+// request when the account of a linked browser became known.
 func (g *deleteGuard) ask(taskID string, x *exchange, fn func(*owned) string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	key := taskID + " " + x.url.Hostname() + " " + portOf(x.url)
 	o := g.read[key]
-	if o == nil || time.Since(o.readAt) > 10*time.Second || o.readMore() && len(x.deletes) > 0 {
+	if o == nil || time.Since(o.readAt) > 10*time.Second || o.readMore() && len(x.deletes) > 0 || o.links.late {
 		if g.read == nil || len(g.read) > 10 {
 			g.read = map[string]*owned{}
 		}

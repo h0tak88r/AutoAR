@@ -351,7 +351,9 @@ type Traffic struct {
 	// deletes checks what deletes something, connected by deleteHooks (deletes.go).
 	deletes     *deleteGuard
 	deleteHooks atomic.Pointer[DeleteHooks]
-	ownerCheck  atomic.Pointer[OwnerCheck] // SetOwnerCheck
+	// linkedLogins are the addresses of the accounts of linked browsers (delete_linked.go).
+	linkedLogins sync.Map
+	ownerCheck   atomic.Pointer[OwnerCheck] // SetOwnerCheck
 	// observer receives each exchange recorded for a task (observer.go). Nil
 	// when nobody observes.
 	observer atomic.Pointer[func(Observed)]

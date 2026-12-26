@@ -240,7 +240,8 @@ type exchange struct {
 	status   int
 	location *url.URL // on the same host
 	answer   any
-	no       bool // the answer says that nothing was done
+	no       bool   // the answer says that nothing was done
+	linked   string // the linked browser that asked for its own profile here (delete_linked.go)
 }
 
 // read fills in the rest from what was sent and what came back.

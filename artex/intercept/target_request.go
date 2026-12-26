@@ -21,6 +21,9 @@ const (
 	TargetApprovalPending = "TARGET_APPROVAL_PENDING"
 	// TargetDenied: the request was closed without an approval.
 	TargetDenied = "TARGET_DENIED"
+	// TargetClosed: WebFetch of a hunt behind the scope guard, which asks nobody
+	// (see fetchAsksNobody). No request was opened.
+	TargetClosed = "TARGET_CLOSED"
 	// TargetGateUnavailable: the request could not be written or read.
 	TargetGateUnavailable = "TARGET_GATE_UNAVAILABLE"
 )
@@ -160,6 +163,9 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	gateOn := scope.Enabled
 	if gateOn != nil && !gateOn() {
 		return TargetResult{}
+	}
+	if t, closed := i.fetchAsksNobody(scope, toolName, input, targets); closed {
+		return i.closeTarget(ctx, ref, scope, toolName, input, t)
 	}
 
 	var res TargetResult

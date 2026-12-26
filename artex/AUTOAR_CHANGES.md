@@ -16,7 +16,7 @@ What an agent can read of ours: a few lines about the network it is in (`agent/n
 `[Delete check]` below the output of a command that was refused, what `network_access` answers behind the scope guard, a note below the
 description of `ask_operator` in a task in Turbo mode (`server/autoar_person.go`), what `Skill` answers about a skill that is not
 offered (`server/autoar_offer.go`), the first check that AutoAR gives a task, the data of its task, the tool `signup_mail` in a task that
-may sign up, the tool `browser_session` in one with a linked browser, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started
+may sign up, the tool `browser_session` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started
 on a program and not as a blind hunt.
 
 Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard has its own switch, `ARTEX_SCOPE_GUARD`.
@@ -75,7 +75,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Hosts on request** (`server/autoar_hosts.go`, `db/autoar_hosts.go`, `intercept/autoar_host_ask.go`): behind the scope guard ARTEX's
   `network_access` opens the approval request that the target gate already has, for one host on every port, and answers at once
   (`agent/network_access.go`, `agent/netguard.go`). A person's click opens the host for that task; Turbo opens none. A host that a rule or
-  the program excludes, a private address and the hosts that are always closed get no request.
+  the program excludes, a private address and the hosts that are always closed get no request. `WebFetch` of a hunt opens none either
+  (`TARGET_CLOSED`): it goes where the guard lets a command go, and any other host is refused without a wait
+  (`intercept/target_request.go`, `intercept/target_gate.go`, `guard/guard.go`).
 - **What cannot work here** (`server/autoar_offer.go`): an agent is not offered `path_access` without the sandbox, and seven skills
   that lack a program, an MCP server or a private network. An MCP server that waits for its skill (`server/mcp_lazy.go`) counts as there.
   This is decided for each run; the tables and the skills stay the original's. `ghidra_*` without Ghidra the original leaves out itself. `GET /api/skills` says the reason in
@@ -121,8 +123,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Linked browser** (`server/autoar_session.go`, `db/autoar_session.go`): ARTEX's extension and its route are gone. AutoAR's own
   extension links a browser to one hunt. AutoAR asks `POST /api/autoar/browser-scope` which hosts are in the scope of a hunt, as the
   scope guard decides it, sends the traffic of a tab to `POST /api/traffic/ingest`, and leaves the planner one hint for each new site
-  with `POST /api/autoar/browser-hint`. The workers of that hunt have one more tool, `browser_session`: what the browser sends now to
-  a host in scope. It is in no table and bound to no agent. What it shows is hidden from members like the password of a test account,
+  with `POST /api/autoar/browser-hint`. The workers of every hunt have one more tool, `browser_session`: what the browser sends now to
+  a host in scope, or that none is linked, so that a check which runs already can use a browser linked later. It is in no table and bound to no agent. What it shows is hidden from members like the password of a test account,
   and so are the cookies and the `Authorization` header of a recorded tab.
   The page of a hunt links a browser under Credentials (`web/src/app/(main)/function/tasks/detail/_components/linked-browsers.tsx`).
 - **Uploads in parts** (`server/chunkupload.go`) keep the rules of an upload in one piece: a member writes only where he may, and a file
@@ -174,7 +176,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   kernel to end it before the engine when memory runs out (`agent/py_exec.py`).
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
   made itself or a declared test account owns; long ids in the operator's note on an account count as its workspace. An agent cannot change
-  that note, and what it writes itself is marked for the next hunt (`db/task_credentials.go`). The engine's own requests, such as an HTTP
+  that note, and what it writes itself is marked for the next hunt (`db/task_credentials.go`). What the account of a linked browser owns
+  may be changed, and deleted only when the task made it: whose the account is shows the answer to the profile request (`/me`) of its
+  sign-in (`traffic/delete_linked.go`, `server/autoar_linked.go`). The engine's own requests, such as an HTTP
   tool's or the probe of a new asset, do not come through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in
   deny rules have other patterns, and two are new (`db/autoar_rules.go`). A built-in rule that asks waits 5 minutes for the answer, not 30,
   as the approval of a host does.

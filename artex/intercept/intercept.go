@@ -403,7 +403,7 @@ type Interceptor struct {
 	// browserGuarded: see SetBrowserGuarded.
 	browserGuarded func() bool
 	// guardPolicy: see SetGuardLets.
-	guardPolicy func(conversationID int64) func(host string, port int) bool
+	guardPolicy func(ref db.TargetScopeRef) func(host string, port int) bool
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() []string

@@ -425,6 +425,10 @@ the click opens the host on the port of the call and lets the call run, if it st
 at a time. No request comes for a host that a block rule or the program excludes, for a private address, for AutoAR itself, or for one
 that is always closed: these stay closed whatever is asked.
 
+**Reading a page** (`WebFetch`) never asks you: it opens the hosts in scope, the ones you approved and the **Hosts for every hunt**, and
+any other host is refused at once. An agent that cannot do without such a host asks for it as above. Web search does not need the
+host of a result.
+
 A chat that belongs to no hunt starts without a host. Its agent asks you for each one it names, also in Turbo mode.
 
 It does not matter how a command connects. Private addresses, cloud metadata, AutoAR and the database stay closed, unless
@@ -621,7 +625,8 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
 
 - **Keep signed in** sends the site's sign-in to the hunt: its cookies, also those that scripts cannot read, and the latest
   `Authorization` header of its pages. While the browser is open, changes follow within seconds. The agents test with it as that
-  user, so it goes to the AI models.
+  user, so it goes to the AI models. Agents may change the account and what it owns, and delete there only what the
+  hunt made. Link no account that you need for real work.
 - **Record this tab** copies the requests and answers of the tab into Traffic until you press **Stop**, with the `Cookie` and
   `Set-Cookie` headers as they were sent. Everybody with an account here can read them, but for members the values of these cookies
   and of the `Authorization` header are hidden. Passwords that the page sends are not. Hosts outside the scope and AutoAR itself are
