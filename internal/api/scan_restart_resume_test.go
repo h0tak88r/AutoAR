@@ -257,6 +257,9 @@ func TestSweepStateFilesStayInTheResultsDir(t *testing.T) {
 			t.Errorf("%q has files of a sweep", id)
 		}
 		clearSweepCheckpoint(id)
+		if p := sweepOutputPath(id); !strings.HasPrefix(p, os.DevNull) {
+			t.Errorf("%q writes its hits to %s", id, p)
+		}
 	}
 	if left, _ := os.ReadDir(root); len(left) != 0 {
 		t.Errorf("something was written: %v", left)
@@ -265,5 +268,8 @@ func TestSweepStateFilesStayInTheResultsDir(t *testing.T) {
 	savePauseWish("scan-x")
 	if ck, ok := loadSweepCheckpoint("scan-x"); !ok || ck.LastID != 7 || !pauseWished("scan-x") {
 		t.Error("a real scan has no files")
+	}
+	if got := sweepOutputPath("scan-x"); filepath.Base(got) != "nuclei-scan-x.json" {
+		t.Errorf("hits of a real scan: %s", got)
 	}
 }

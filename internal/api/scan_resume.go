@@ -432,6 +432,9 @@ func clearSweepCheckpoint(scanID string) {
 // scan, since a shared one would let overlapping runs (manual + rescan +
 // watcher) truncate each other's.
 func sweepOutputPath(scanID string) string {
+	if !filepath.IsLocal(scanID) || strings.ContainsAny(scanID, `/\`) {
+		return filepath.Join(os.DevNull, "nuclei.json")
+	}
 	return filepath.Join(utils.GetResultsDir(), "global-subdomains", "vulnerabilities", "nuclei-"+scanID+".json")
 }
 

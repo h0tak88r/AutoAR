@@ -63,7 +63,9 @@ func (f *fakeTplRepo) serve(w http.ResponseWriter, r *http.Request) {
 					"commit": map[string]any{"committer": map[string]any{"date": at.UTC().Format(time.RFC3339)}}})
 			}
 		}
-		_ = json.NewEncoder(w).Encode(out)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		from := min(100*(max(page, 1)-1), len(out))
+		_ = json.NewEncoder(w).Encode(out[from:min(from+100, len(out))])
 		return
 	}
 	commit, file, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/raw/"), "/")
@@ -512,5 +514,23 @@ func TestNucleiWatchQuietAlertOncePerPeriod(t *testing.T) {
 	docs[0] = pdcpDoc("tpl-next", "high", now.Add(-50*time.Hour), false)
 	if n := quiet(); n != 2 {
 		t.Fatalf("%d warnings after the next template: %v", n, told())
+	}
+}
+
+// Templates that wait for days are read again with everything merged since then.
+func TestNucleiAdditionsBeyondOnePage(t *testing.T) {
+	for _, n := range []int{99, 100, 101, 230} {
+		f := withTplRepo(t)
+		start := time.Now().Add(-9 * 24 * time.Hour).Truncate(time.Second)
+		for i := range n {
+			f.merge(start.Add(time.Duration(i+1)*time.Minute), fmt.Sprintf("http/tpl-%04d.yaml", i), "medium")
+		}
+		adds, head, err := nucleiAdditionsSince(start)
+		if err != nil || head != f.sha(n-1) {
+			t.Fatalf("%d merges: newest commit %q, %v", n, head, err)
+		}
+		if len(adds) != n || adds[0].Path != "http/tpl-0000.yaml" || adds[n-1].Path != fmt.Sprintf("http/tpl-%04d.yaml", n-1) {
+			t.Errorf("%d merges: %d additions", n, len(adds))
+		}
 	}
 }

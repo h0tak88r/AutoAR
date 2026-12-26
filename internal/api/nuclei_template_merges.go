@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -103,12 +104,7 @@ func nucleiAddedBy(commit, parent string) ([]string, error) {
 // nucleiAdditionsSince lists what was added after a time, oldest first, and the
 // newest commit of the list.
 func nucleiAdditionsSince(since time.Time) (adds []templateAddition, head string, err error) {
-	q := url.Values{"path": {nucleiAdditionsFile}, "per_page": {"100"}, "since": {since.UTC().Format(time.RFC3339)}}
-	body, err := cveRadarGitHubGet(nucleiTplRepoAPI + "/commits?" + q.Encode())
-	if err != nil {
-		return nil, "", err
-	}
-	var commits []struct {
+	type commit struct {
 		SHA     string `json:"sha"`
 		Parents []struct {
 			SHA string `json:"sha"`
@@ -119,11 +115,33 @@ func nucleiAdditionsSince(since time.Time) (adds []templateAddition, head string
 			} `json:"committer"`
 		} `json:"commit"`
 	}
-	if err := json.Unmarshal(body, &commits); err != nil {
-		return nil, "", fmt.Errorf("decode the commits of nuclei-templates: %w", err)
-	}
-	if len(commits) == 100 {
-		logger.GetLogger().Infof("[NUCLEI-WATCH] 100 or more merges since %s — older ones are skipped", since.UTC().Format(time.RFC3339))
+	const perPage, maxPages = 100, 20
+	var commits []commit // newest first
+	had := map[string]bool{}
+	q := url.Values{"path": {nucleiAdditionsFile}, "per_page": {strconv.Itoa(perPage)}, "since": {since.UTC().Format(time.RFC3339)}}
+	for page := 1; ; page++ {
+		q.Set("page", strconv.Itoa(page))
+		body, err := cveRadarGitHubGet(nucleiTplRepoAPI + "/commits?" + q.Encode())
+		if err != nil {
+			return nil, "", err
+		}
+		var list []commit
+		if err := json.Unmarshal(body, &list); err != nil {
+			return nil, "", fmt.Errorf("decode the commits of nuclei-templates: %w", err)
+		}
+		for _, c := range list {
+			if !had[c.SHA] { // a merge in between moves the last ones to the next page
+				had[c.SHA] = true
+				commits = append(commits, c)
+			}
+		}
+		if len(list) < perPage {
+			break
+		}
+		if page == maxPages {
+			logger.GetLogger().Infof("[NUCLEI-WATCH] more than %d merges since %s: older ones are skipped", perPage*maxPages, since.UTC().Format(time.RFC3339))
+			break
+		}
 	}
 	for i := len(commits) - 1; i >= 0; i-- {
 		c := commits[i]
