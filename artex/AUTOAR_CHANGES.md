@@ -72,7 +72,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   and never repeats its token. A tested command runs as a user of its own that reaches only `AUTOAR_HUNT_ALLOW_HOSTS`. A call to one AutoAR marks sensitive needs an admin's approval, whichever agent makes it and also in Turbo mode. The
   rules also meet an MCP tool an agent calls by its own name instead of through `ExecuteExtraTool`.
 - **MCP servers** (`server/autoar_mcp.go`, migration `0062_mcp_description.sql`): the timeout of a server also holds for commands and SSE, one that does
-  not start is given up after a minute, and its description stands in the prompt of the agents that have it. Both also hold for a server that is only connected when its skill is loaded (`server/mcp_lazy.go`). A command behind the scope
+  not start is given up after a minute, and its description stands in the prompt of the agents that have it. A server that is only connected when its skill
+  is loaded gets the same minute (`server/mcp_lazy.go`). A command behind the scope
   guard trusts the certificate of the recording proxy.
 - **End of a run** (`server/autoar_end.go`, `db/autoar_end.go`): 1000 checks, then a pause. While no model answers, hunts wait instead of failing.
   ARTEX stops checking after a few rounds that could only wait; what the hunt asks a person stays open all the same (`db.WaitForPerson`).
