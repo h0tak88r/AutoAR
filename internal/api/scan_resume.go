@@ -8,9 +8,10 @@ package api
 //	                            watcher's auto-runs
 //
 // A paused scan stays paused until someone resumes it (scan_pause.go); one that
-// was being stopped stays failed. A nuclei sweep that was cut off in the same
-// batch sweepMaxTries times is left paused: it may be what kills AutoAR. Every other
-// running or queued scan without a checkpoint starts again from the beginning
+// was being stopped stays failed. A nuclei sweep that was cut off sweepMaxTries
+// times without finishing one more batch is left paused: it may be what kills
+// AutoAR. Every other running or queued scan without a checkpoint starts again
+// from the beginning
 // (scan_replay.go) — except its nuclei template passes: a pass that finished
 // is kept and the one that was running continues from its 30-second
 // checkpoint (scanner/nuclei/resume.go); only scans whose launch settings are not stored (targeted
@@ -71,8 +72,8 @@ func ResumeInterruptedScans(recs []*db.ScanRecord) {
 	})
 }
 
-// sweepMaxTries is how often a sweep begins the same batch before a restart
-// leaves it paused.
+// sweepMaxTries is how often a sweep is cut off without finishing one more batch
+// before a restart leaves it paused.
 const sweepMaxTries = 3
 
 // whyLeftPaused says why a scan a restart cut off is left paused instead of
@@ -84,13 +85,13 @@ func whyLeftPaused(rec *db.ScanRecord) string {
 	if pauseWished(rec.ScanID) {
 		return "someone paused it before the restart"
 	}
-	if ck, ok := loadSweepCheckpoint(rec.ScanID); ok && ck.Tries >= sweepMaxTries {
-		return fmt.Sprintf("AutoAR was cut off %d times in a row while it ran batch %d, so it does not go on by itself", ck.Tries, ck.Batches+1)
+	if ck := readSweepCheckpoint(rec.ScanID); ck.Tries >= sweepMaxTries {
+		return fmt.Sprintf("AutoAR was cut off %d times in a row before one more batch was done (finished batches: %d), so it does not go on by itself", ck.Tries, ck.Batches)
 	}
 	return ""
 }
 
-// leavePaused pauses a scan a restart cut off.
+// leavePaused pauses a sweep a restart cut off.
 func leavePaused(rec *db.ScanRecord, why string) error {
 	if err := markScanPaused(rec.ScanID); err != nil {
 		return err
@@ -100,8 +101,23 @@ func leavePaused(rec *db.ScanRecord, why string) error {
 	return nil
 }
 
-// ForgiveSweepTries is called when AutoAR is told to stop (a deploy): the batch
-// a sweep is in does not count as one that was cut off.
+// keepPausedHits counts the hits a sweep that was left paused has so far and
+// sends them to Findings, as any other pause does, also those of the batch that
+// was cut off.
+func keepPausedHits(scanID string) {
+	outPath := sweepOutputPath(scanID)
+	hits, _ := countLinesStreaming(outPath, math.MaxInt64)
+	if hits == 0 {
+		return
+	}
+	persistNucleiScanOutput(scanID, outPath, int64(hits))
+	if db.GetSettingInt("sweep_incremental_import", 1) != 0 {
+		queueScanImport(scanImport{ScanID: scanID, Reason: "sweep-incremental"}, false)
+	}
+}
+
+// ForgiveSweepTries is called when AutoAR is told to stop (a deploy): what a
+// sweep is doing does not count as cut off.
 func ForgiveSweepTries() {
 	ScansMutex.RLock()
 	ids := make([]string, 0, len(ActiveScans))
@@ -110,7 +126,7 @@ func ForgiveSweepTries() {
 	}
 	ScansMutex.RUnlock()
 	for _, id := range ids {
-		if ck, ok := loadSweepCheckpoint(id); ok && ck.Tries > 0 {
+		if ck := readSweepCheckpoint(id); ck.Tries > 0 {
 			ck.Tries--
 			saveSweepCheckpoint(id, ck)
 		}
@@ -118,7 +134,7 @@ func ForgiveSweepTries() {
 }
 
 func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, failed []string) {
-	var paused []string
+	var paused, pausedIDs []string
 	recs = slices.DeleteFunc(append([]*db.ScanRecord(nil), recs...), func(r *db.ScanRecord) bool {
 		return r == nil || strings.EqualFold(r.Status, scanStatusPaused) // it stays paused
 	})
@@ -154,7 +170,7 @@ func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, faile
 				failed = append(failed, label+" — "+why+"; can't pause it: "+err.Error())
 				continue
 			}
-			paused = append(paused, label+" — "+why)
+			paused, pausedIDs = append(paused, label+" — "+why), append(pausedIDs, rec.ScanID)
 			continue
 		}
 		if err := startResumeScan(rec.ScanID, rec.ScanType, rec.Target, rec.Command, "system", fn); err != nil {
@@ -182,6 +198,11 @@ func resumeInterruptedScansNow(recs []*db.ScanRecord) (resumed, restarted, faile
 		msg += fmt.Sprintf("\nCan't resume %d (marked failed — rescan by hand):%s", len(failed), bulletList(failed, 8))
 	}
 	utils.SendDiscordText("system", msg)
+	// Last, when every scan goes on and the message is out: storing a big output
+	// may be what killed AutoAR.
+	for _, id := range pausedIDs {
+		keepPausedHits(id)
+	}
 	return resumed, restarted, failed
 }
 
@@ -350,7 +371,7 @@ type sweepCheckpoint struct {
 	Batches  int   `json:"batches"`         // batches finished
 	Scanned  int   `json:"scanned"`         // hosts in those batches
 	OutBytes int64 `json:"out_bytes"`       // size of the output after them
-	Tries    int   `json:"tries,omitempty"` // how often the batch after them was begun and cut off (whyLeftPaused)
+	Tries    int   `json:"tries,omitempty"` // how often the sweep was cut off since (whyLeftPaused)
 }
 
 func sweepCheckpointPath(scanID string) string {
@@ -367,13 +388,24 @@ func sweepStateFile(scanID, name string) string {
 	return filepath.Join(utils.GetScanResultsDir(scanID), name)
 }
 
+// loadSweepCheckpoint is where a sweep goes on. false: it starts from the
+// beginning (one that was cut off before its hosts were loaded has only Tries).
 func loadSweepCheckpoint(scanID string) (sweepCheckpoint, bool) {
-	var ck sweepCheckpoint
-	raw, err := os.ReadFile(sweepCheckpointPath(scanID))
-	if err != nil || json.Unmarshal(raw, &ck) != nil || ck.Total <= 0 {
+	ck := readSweepCheckpoint(scanID)
+	if ck.Total <= 0 {
 		return sweepCheckpoint{}, false
 	}
 	return ck, true
+}
+
+// readSweepCheckpoint is what the checkpoint file says, empty without one.
+func readSweepCheckpoint(scanID string) sweepCheckpoint {
+	var ck sweepCheckpoint
+	raw, err := os.ReadFile(sweepCheckpointPath(scanID))
+	if err != nil || json.Unmarshal(raw, &ck) != nil {
+		return sweepCheckpoint{}
+	}
+	return ck
 }
 
 func saveSweepCheckpoint(scanID string, ck sweepCheckpoint) {
@@ -394,6 +426,13 @@ func saveSweepCheckpoint(scanID string, ck sweepCheckpoint) {
 func clearSweepCheckpoint(scanID string) {
 	_ = os.Remove(sweepCheckpointPath(scanID))
 	clearPauseWish(scanID)
+}
+
+// sweepOutputPath is the JSONL a global sweep writes its hits to: one file per
+// scan, since a shared one would let overlapping runs (manual + rescan +
+// watcher) truncate each other's.
+func sweepOutputPath(scanID string) string {
+	return filepath.Join(utils.GetResultsDir(), "global-subdomains", "vulnerabilities", "nuclei-"+scanID+".json")
 }
 
 // prepareSweepOutput readies a sweep's output file and returns the hits

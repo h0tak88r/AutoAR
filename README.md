@@ -634,7 +634,7 @@ behind. A `GITHUB_TOKEN` in Settings is used when there is one.
   when they are merged into nuclei-templates, of medium severity or higher, and pass a safety check.
   Runs appear on the Scans page as `nuclei-watch-<timestamp>`.
 - **The others** (low and info, pull requests not merged yet, held by the safety check) become steps on
-  a task under **Tasks** for you to review.
+  a task under **Tasks** for you to review. When a pull request is merged, the note of its step says so.
 - What was seen is kept in the settings DB, so a restart announces and runs nothing twice. The first
   run baselines silently. Each batch is deduped by template ID (the API returns public + draft
   revisions). One sweep takes at most 10 templates; the others run in the next one, after it.
@@ -1064,11 +1064,11 @@ AUTOAR_PIPELINE_TIMEOUT=24h
 stopped. Every other scan that was running or waiting for a slot starts again from the
 beginning, with the same scan id, settings and owner; queued ones go back in the queue.
 AutoAR saves how each scan was launched so it can do this. A paused scan stays paused. A nuclei
-sweep that was cut off three times in a row in the same batch is left paused too, because it may
-be what stops AutoAR; its log says so, and **Resume** goes on after the last finished batch. A
-deploy doesn't count. A scan stays failed only when someone was stopping it, or when its settings
-weren't saved. The System channel on Discord lists what was resumed, restarted, left paused, or
-left failed.
+sweep that was cut off three times in a row without finishing one more batch is left paused too,
+because it may be what stops AutoAR; its log says so, and **Resume** goes on after the last
+finished batch. A deploy doesn't count. A scan stays failed only when someone was stopping it, or
+when its settings weren't saved. The System channel on Discord lists what was resumed, restarted,
+left paused, or left failed.
 
 **Pause.** A nuclei sweep over all hosts has a **Pause** button on the Scans page. It finishes the
 batch it is running (up to 25,000 hosts), then gives its slot back to the queue. If AutoAR restarts

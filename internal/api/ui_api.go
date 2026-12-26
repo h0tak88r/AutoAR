@@ -1220,8 +1220,20 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	paused := func() bool { return errors.Is(ended, ErrScanPaused) }
 	var ck sweepCheckpoint
 	var resumed bool
+	// at is where the sweep stands: after its last finished batch. begin counts a
+	// try (whyLeftPaused) for what it does next: load the hosts, run a batch, or
+	// finish. While it waits for its turn, no try is counted.
+	var at sweepCheckpoint
+	begin := func() {
+		if !targeted {
+			at.Tries++
+			saveSweepCheckpoint(scanID, at)
+		}
+	}
 	if !targeted {
 		ck, resumed = loadSweepCheckpoint(scanID)
+		at = readSweepCheckpoint(scanID)
+		begin()
 		defer func() {
 			if !paused() {
 				clearSweepCheckpoint(scanID)
@@ -1312,12 +1324,8 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	}
 
 	// create output file so it's indexed
-	target := "global-subdomains"
-	outDir := filepath.Join(utils.GetResultsDir(), target, "vulnerabilities")
-	os.MkdirAll(outDir, 0755)
-	// Per-scan output file — a shared name would let overlapping runs (manual +
-	// rescan + watcher) truncate each other's JSON artifact.
-	outPath := filepath.Join(outDir, "nuclei-"+scanID+".json")
+	outPath := sweepOutputPath(scanID)
+	os.MkdirAll(filepath.Dir(outPath), 0755)
 
 	// The SDK invokes result callbacks concurrently from executor goroutines —
 	// the counter must be atomic or hits get lost (wrong "N findings" stats).
@@ -1473,10 +1481,9 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	// made 600K-host sweeps take days; the box is network-bound with headroom.
 	nucleiHostThreads := utils.GetThreads("nuclei", 150, 10, 250)
 
-	// at is where the sweep stands: after its last finished batch.
-	at := ck
 	at.Total, at.OutBytes = corpus, fileSize(outPath)
 	if !targeted {
+		at.Tries-- // the hosts are loaded
 		saveSweepCheckpoint(scanID, at)
 	}
 	toRun := batchFiles
@@ -1529,10 +1536,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 			}
 		}
 		stdLog(scanID, "[INFO] Running batch %d/%d (%s) [threads=%d]", i+1, len(batchFiles), filepath.Base(batchFile), nucleiHostThreads)
-		if !targeted {
-			at.Tries++
-			saveSweepCheckpoint(scanID, at)
-		}
+		begin()
 		if err := runSweepBatch(ctx, batchFile, templatePath, outPath, nucleiHostThreads, onResult); err != nil {
 			// Partial results were already persisted by the deferred indexer above;
 			// surface them so the operator knows the run ended early WITH findings.
@@ -1556,6 +1560,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 		}
 	}
 
+	begin() // the deferred steps store and count its hits, which can be many
 	stdLog(scanID, "[OK] Global Nuclei scan completed. Matches: %d", matches.Load())
 	utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Completed**\nTemplate: %s\nTargets: %d\nMatches: %d", discordCode(templateNameForLog, 200), corpus, matches.Load()))
 

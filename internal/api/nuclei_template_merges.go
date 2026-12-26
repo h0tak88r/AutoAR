@@ -31,9 +31,10 @@ const (
 	// nucleiWatchMergedKey holds the newest addition that was handled: its time
 	// and its path. Without a path it is only where the watch started.
 	nucleiWatchMergedKey = "nuclei_templates_last_merged"
-	// nucleiWatchMergedWindow is how far back the first look goes.
-	nucleiWatchMergedWindow = 7 * 24 * time.Hour
 )
+
+// nucleiWatchMergedWindow is how far back the first look goes (a var for tests).
+var nucleiWatchMergedWindow = 7 * 24 * time.Hour
 
 // templateAddition is one template that was added to the main branch.
 type templateAddition struct {
@@ -143,20 +144,22 @@ func nucleiAdditionsSince(since time.Time) (adds []templateAddition, head string
 
 // nucleiWatchMerged returns the templates merged since the last look that were
 // not handled as merged yet, and the newest addition GitHub lists.
-func nucleiWatchMerged(seen map[string]bool) (merged []pdcpTemplate, newest templateAddition, err error) {
+func nucleiWatchMerged(seen map[string]int64) (merged []pdcpTemplate, newest templateAddition, err error) {
 	last := nucleiWatchLastMerged()
-	since := last.At
-	if since.IsZero() {
-		since = time.Now().Add(-nucleiWatchMergedWindow)
+	if last.At.IsZero() {
+		// Kept at once: templates can wait for days for their sweep, and would drop
+		// out of a window that moves on with the clock.
+		last.At = time.Now().Add(-nucleiWatchMergedWindow)
+		nucleiWatchSaveMerged(last)
 	}
-	adds, head, err := nucleiAdditionsSince(since)
+	adds, head, err := nucleiAdditionsSince(last.At)
 	if err != nil {
 		return nil, last, err
 	}
 	newest = last
 	for _, a := range adds {
 		newest = a
-		if seen[strings.TrimSuffix(path.Base(a.Path), path.Ext(a.Path))] {
+		if _, ok := seen[strings.TrimSuffix(path.Base(a.Path), path.Ext(a.Path))]; ok {
 			continue // the file is named after its id: nothing to fetch
 		}
 		raw, status, err := nucleiTplAt(head, a.Path)
@@ -171,7 +174,7 @@ func nucleiWatchMerged(seen map[string]bool) (merged []pdcpTemplate, newest temp
 			logger.GetLogger().Infof("[NUCLEI-WATCH] %s was merged but cannot be read: %v", a.Path, err)
 			continue
 		}
-		if !seen[t.ID] {
+		if _, ok := seen[t.ID]; !ok {
 			t.CreatedAt = a.At.UTC().Format(time.RFC3339)
 			merged = append(merged, t)
 		}

@@ -233,6 +233,128 @@ func TestNucleiWatchMergedTemplatesWaitForTheirSweep(t *testing.T) {
 	}
 }
 
+// The first look settles how far back it goes: what waits for its sweep does not
+// drop out of the window while time goes on.
+func TestNucleiWatchFirstLookKeepsItsStart(t *testing.T) {
+	withTestDB(t)
+	repo := withTplRepo(t)
+	now := time.Now()
+	swept := withPDCPDocs(t, []map[string]any{pdcpDoc("tpl-last", "high", now.Add(-time.Hour), false)})
+	startWatch(t, now.Add(-time.Hour), "tpl-last")
+	repo.merge(now.Add(-6*24*time.Hour), "http/tpl-first.yaml", "high")
+	repo.merge(now.Add(-24*time.Hour), "http/tpl-second.yaml", "high")
+
+	nucleiWatchSweepBusy.Store(true)
+	window := nucleiWatchMergedWindow
+	t.Cleanup(func() { nucleiWatchSweepBusy.Store(false); nucleiWatchMergedWindow = window })
+	nucleiTemplateWatchCycle()
+	nucleiWatchMergedWindow -= 2 * 24 * time.Hour // the sweep before took two days
+	nucleiWatchSweepBusy.Store(false)
+	nucleiTemplateWatchCycle()
+	if fmt.Sprint(*swept) != "[[tpl-first tpl-second]]" {
+		t.Fatalf("swept %v, want both", *swept)
+	}
+}
+
+// Once a template was merged, the pull request it came from is settled. A later
+// pull request that changes it, and a later merged version, are new again, once.
+func TestNucleiWatchLaterChangeOfAMergedTemplate(t *testing.T) {
+	withTestDB(t)
+	repo, told := withTplRepo(t), catchDiscord(t)
+	now := time.Now()
+	docs := []map[string]any{pdcpDoc("tpl-last", "high", now.Add(-6*time.Hour), false)}
+	swept := withPDCPDocs(t, docs)
+	startWatch(t, now.Add(-6*time.Hour), "tpl-last")
+	repo.merge(now.Add(-3*time.Hour), "http/tpl-x.yaml", "high")
+	for _, c := range []struct {
+		name  string
+		doc   map[string]any
+		msgs  int
+		steps int
+		swept string
+	}{
+		{"merged", docs[0], 1, 0, "[[tpl-x]]"},
+		{"its own pull request", pdcpDoc("tpl-x", "high", now.Add(-4*time.Hour), true), 1, 0, "[[tpl-x]]"},
+		{"a later pull request", pdcpDoc("tpl-x", "high", now.Add(-time.Hour), true), 2, 1, "[[tpl-x]]"},
+		{"a later version", pdcpDoc("tpl-x", "high", now.Add(-30*time.Minute), false), 3, 1, "[[tpl-x] [tpl-x]]"},
+	} {
+		docs[0] = c.doc
+		for range 2 {
+			nucleiTemplateWatchCycle()
+		}
+		steps := 0
+		for _, card := range reviewCards(t, reviewQueueTemplates) {
+			steps += len(card.Checklist)
+		}
+		if len(told()) != c.msgs || steps != c.steps || fmt.Sprint(*swept) != c.swept {
+			t.Fatalf("%s: messages %v, %d steps in Tasks, swept %v", c.name, told(), steps, *swept)
+		}
+	}
+}
+
+// A template that waits in Tasks as a pull request and is merged keeps its one
+// step, and the step says so.
+func TestNucleiWatchMergeUpdatesTheStepOfThePullRequest(t *testing.T) {
+	withTestDB(t)
+	repo := withTplRepo(t)
+	now := time.Now()
+	var docs []map[string]any
+	for id, severity := range map[string]string{"tpl-low": "low", "tpl-ticked": "low", "tpl-mine": "low", "tpl-high": "high"} {
+		docs = append(docs, pdcpDoc(id, severity, now.Add(-3*time.Hour), true))
+	}
+	withPDCPDocs(t, docs)
+	startWatch(t, now.Add(-4*time.Hour))
+	nucleiTemplateWatchCycle()
+	steps := func() map[string][]string {
+		out := map[string][]string{}
+		for _, card := range reviewCards(t, reviewQueueTemplates) {
+			for _, s := range card.Checklist {
+				id, _, _ := strings.Cut(s.Text, " ")
+				out[id] = append(out[id], s.Note)
+			}
+		}
+		return out
+	}
+	if got := steps(); len(got) != 4 || !strings.HasPrefix(got["tpl-low"][0], "community PR, not merged yet · ") {
+		t.Fatalf("as pull requests: %v", got)
+	}
+	if _, err := taskMutate(reviewCards(t, reviewQueueTemplates)[0].ID, func(e *TaskEngagement, _ time.Time) error {
+		for i := range e.Checklist {
+			switch s := &e.Checklist[i]; {
+			case strings.HasPrefix(s.Text, "tpl-ticked "):
+				s.Status, s.Done = "done", true
+			case strings.HasPrefix(s.Text, "tpl-mine "):
+				s.Note = "ask Alice first"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"tpl-low", "tpl-ticked", "tpl-mine"} {
+		repo.merge(now.Add(-time.Hour), "http/"+id+".yaml", "low")
+	}
+	repo.merge(now.Add(-time.Hour), "http/tpl-high.yaml", "high")
+	for range 2 {
+		nucleiTemplateWatchCycle()
+	}
+	low := func(id string) string {
+		return "low severity, below medium · " + nucleiWatchRepoURL + "/blob/main/http/" + id + ".yaml"
+	}
+	got := steps()
+	for id, want := range map[string][]string{
+		"tpl-low":    {low("tpl-low")},
+		"tpl-ticked": {got["tpl-ticked"][0], low("tpl-ticked")}, // that one was done: a new step
+		"tpl-mine":   {"ask Alice first"},
+		"tpl-high":   {"merged, runs by itself · " + nucleiWatchRepoURL + "/blob/main/http/tpl-high.yaml"},
+	} {
+		if !slices.Equal(got[id], want) {
+			t.Errorf("%s: notes %q, want %q", id, got[id], want)
+		}
+	}
+}
+
 // A CVE that had its race pass does not get a second one while the rest of the
 // batch waits, although a bot signs the file in between.
 func TestNucleiWatchRacePassOnceForASignedTemplate(t *testing.T) {
@@ -307,26 +429,37 @@ func TestNucleiWatchQuietAlert(t *testing.T) {
 	day := 24 * time.Hour
 	cases := map[string]struct {
 		indexed, merged time.Duration // ago; 0 = none was merged
-		known, down     bool          // the index shows the merge; GitHub is down
+		shown           string        // the merge in the index: a draft still, merged, merged but far down, "" = not there
+		down            bool          // GitHub is down
 		want            string        // "" = no message
 	}{
-		"a merge the index has no date for": {indexed: 5 * day, merged: 30 * time.Hour},
-		"a pull request yesterday":          {indexed: 30 * time.Hour, merged: 5 * day},
-		"quiet":                             {indexed: 3*day + time.Hour, want: "No new nuclei template for 3 days"},
-		"quiet since a merge":               {indexed: 5 * day, merged: 2*day + time.Hour, known: true, want: "No new nuclei template for 2 days"},
-		"the index is behind":               {indexed: 5 * day, merged: 2*day + time.Hour, want: "template index is behind GitHub"},
-		"GitHub is down":                    {indexed: 4*day + time.Hour, down: true, want: "No new nuclei template for 4 days, but GitHub cannot be read"},
+		"a merge the index has no date for":              {indexed: 5 * day, merged: 30 * time.Hour},
+		"a pull request yesterday":                       {indexed: 30 * time.Hour, merged: 5 * day},
+		"quiet":                                          {indexed: 3*day + time.Hour, want: "No new nuclei template for 3 days"},
+		"quiet since a merge":                            {indexed: 5 * day, merged: 2*day + time.Hour, shown: "merged", want: "No new nuclei template for 2 days"},
+		"quiet since the merge of an old pull request":   {indexed: 5 * day, merged: 2*day + time.Hour, shown: "far down", want: "No new nuclei template for 2 days"},
+		"quiet since a merge the index does not mention": {indexed: 5 * day, merged: 2*day + time.Hour, want: "No new nuclei template for 2 days"},
+		"the index is behind":                            {indexed: 5 * day, merged: 2*day + time.Hour, shown: "draft", want: "template index is behind GitHub"},
+		"GitHub is down":                                 {indexed: 4*day + time.Hour, down: true, want: "No new nuclei template for 4 days, but GitHub cannot be read"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			withTestDB(t)
 			repo, told := withTplRepo(t), catchDiscord(t)
 			now := time.Now()
-			docs := []map[string]any{pdcpDoc("tpl-last", "high", now.Add(-c.indexed), false), pdcpDoc("tpl-merged", "high", now.Add(-9*day), !c.known)}
+			docs := []map[string]any{pdcpDoc("tpl-last", "high", now.Add(-c.indexed), false)}
+			if c.shown == "far down" {
+				for i := range nucleiWatchPageSize * pocScanSearchWindowPages {
+					docs = append(docs, pdcpDoc(fmt.Sprintf("tpl-%d", i), "high", now.Add(-6*day-time.Duration(i)*time.Hour), false))
+				}
+			}
+			if c.shown != "" {
+				docs = append(docs, pdcpDoc("tpl-merged", "high", now.Add(-30*day), c.shown == "draft"))
+			}
 			withPDCPDocs(t, docs)
 			startWatch(t, now.Add(-c.indexed), "tpl-last", "tpl-merged")
 			// The old version stored when it had warned last.
-			if err := db.SetSetting(nucleiWatchStaleAlertKey, strconv.FormatInt(now.Add(-13*time.Hour).Unix(), 10)); err != nil {
+			if err := db.SetSetting("nuclei_templates_stale_alert_at", strconv.FormatInt(now.Add(-13*time.Hour).Unix(), 10)); err != nil {
 				t.Fatal(err)
 			}
 			if c.merged > 0 {
@@ -347,5 +480,37 @@ func TestNucleiWatchQuietAlert(t *testing.T) {
 				t.Fatalf("messages = %v, want one with %q", msgs, c.want)
 			}
 		})
+	}
+}
+
+// The newest template of the index can go away, for example a pull request that
+// was closed: that is no new quiet time.
+func TestNucleiWatchQuietAlertOncePerPeriod(t *testing.T) {
+	withTestDB(t)
+	withTplRepo(t)
+	told := catchDiscord(t)
+	now := time.Now()
+	docs := []map[string]any{pdcpDoc("tpl-closed", "high", now.Add(-52*time.Hour), true), pdcpDoc("tpl-last", "high", now.Add(-60*time.Hour), false)}
+	withPDCPDocs(t, docs)
+	startWatch(t, now.Add(-52*time.Hour), "tpl-closed#draft", "tpl-last")
+	quiet := func() (n int) {
+		for range 2 {
+			nucleiTemplateWatchCycle()
+		}
+		for _, m := range told() {
+			n += strings.Count(m, "No new nuclei template for 2 days")
+		}
+		return n
+	}
+	if n := quiet(); n != 1 {
+		t.Fatalf("%d warnings: %v", n, told())
+	}
+	docs[0] = docs[1]
+	if n := quiet(); n != 1 {
+		t.Fatalf("%d warnings after the newest one went away: %v", n, told())
+	}
+	docs[0] = pdcpDoc("tpl-next", "high", now.Add(-50*time.Hour), false)
+	if n := quiet(); n != 2 {
+		t.Fatalf("%d warnings after the next template: %v", n, told())
 	}
 }

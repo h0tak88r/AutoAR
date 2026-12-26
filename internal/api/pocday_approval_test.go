@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 )
 
 // The CVE-scan approval gate: nothing a public PoC produced runs until an
@@ -228,7 +230,9 @@ func TestPocdayApproveAnEditedTemplate(t *testing.T) {
 	}
 	pocdayCompileCheck = func(_ context.Context, path string) error {
 		if b, _ := os.ReadFile(path); strings.Contains(string(b), "nonsense-matcher") {
-			return fmt.Errorf("no templates compiled from %s", path)
+			return fmt.Errorf("%w: no such matcher", nuclei.ErrTemplateRefused)
+		} else if strings.Contains(string(b), "Disk full") {
+			return errors.New("no space left on device")
 		}
 		return nil
 	}
@@ -241,6 +245,7 @@ func TestPocdayApproveAnEditedTemplate(t *testing.T) {
 		"runs code":   {"id: x\ninfo: {name: x, severity: high}\ncode:\n  - engine: [sh]\n    source: id\n", "code protocol", 400},
 		"info":        {strings.Replace(goodAITemplate, "severity: high", "severity: info", 1), "severity", 400},
 		"not nuclei":  {strings.Replace(goodAITemplate, "type: regex", "type: nonsense-matcher", 1), "does not accept", 400},
+		"not checked": {strings.Replace(goodAITemplate, "name: Acme", "name: Disk full", 1), "could not be checked: no space", 500},
 		"no author":   {strings.Replace(goodAITemplate, "  author: tester\n", "", 1), "needs info.author", 400},
 		"too large":   {goodAITemplate + strings.Repeat("# x\n", pocdayTemplateMax/4), "larger than", 400},
 	} {

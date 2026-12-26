@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 )
 
 func mustTime(t *testing.T, s string) time.Time {
@@ -201,7 +203,7 @@ func fakeCVESweeps(t *testing.T, none map[string]error) *[]string {
 	scheduleCVELaunch = func(raw, name, actor string, targeted bool) (string, string, error) {
 		cve := strings.Fields(raw)[1]
 		if cve == "CVE-2026-9199" {
-			return "", "", fmt.Errorf("%w: no such field", errTemplateRefused)
+			return "", "", fmt.Errorf("%w: no such field", nuclei.ErrTemplateRefused)
 		}
 		*started = append(*started, cve)
 		id := "scan-" + cve
@@ -285,6 +287,51 @@ func TestScheduleListedCVEs(t *testing.T) {
 	v, _ = db.GetScanSchedule(s.ID)
 	if strings.Join(*started, " ") != "CVE-2026-9101 CVE-2026-9103" || viewSchedule(v).State != "ended" {
 		t.Fatalf("second day: %v %+v", *started, v)
+	}
+}
+
+// A full disk is not the fault of the templates: no CVE is used up, and the next
+// run takes the same ones.
+func TestScheduleKeepsItsCVEsWhenTheCheckFails(t *testing.T) {
+	for name, payload := range map[string]string{
+		"all":    `{"per_run":1}`,
+		"a list": `{"cves":["CVE-2026-9201","CVE-2026-9202"],"per_run":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			withTestDB(t)
+			clock := scheduleClockAt(t, "2026-12-25T00:00:00Z")
+			started := fakeCVESweeps(t, nil)
+			fake := scheduleCVELaunch
+			scheduleCVELaunch = func(raw, name, actor string, targeted bool) (string, string, error) {
+				if err := checkTemplateLoads(goodAITemplate); err != nil {
+					return "", "", err
+				}
+				return fake(raw, name, actor, targeted)
+			}
+			radarCVE(t, "CVE-2026-9201", "2026-11-02", "merged")
+			radarCVE(t, "CVE-2026-9202", "2026-11-01", "merged")
+			at, repeat := "03:00", "daily"
+			s := &db.ScanSchedule{}
+			if err := saveSchedule(s, scheduleEdit{Endpoint: "cves", Payload: json.RawMessage(payload), At: &at, Repeat: &repeat}, "alice", false); err != nil {
+				t.Fatal(err)
+			}
+			tmp := os.TempDir()
+			t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+			clock("2026-12-25T03:00:10Z")
+			runDueSchedules()
+			v, _ := db.GetScanSchedule(s.ID)
+			done, _ := db.ScanScheduleCVEsDone(s.ID)
+			if len(*started)+len(done) != 0 || v.NextRunAt == 0 || !strings.Contains(v.LastNote, "could not be checked") {
+				t.Fatalf("with a broken disk: started %v, done %v, %+v", *started, done, v)
+			}
+			t.Setenv("TMPDIR", tmp)
+			clock("2026-12-26T03:00:10Z")
+			runDueSchedules()
+			if strings.Join(*started, " ") != "CVE-2026-9201" {
+				v, _ := db.GetScanSchedule(s.ID)
+				t.Fatalf("the night after: %v (%s)", *started, v.LastNote)
+			}
+		})
 	}
 }
 

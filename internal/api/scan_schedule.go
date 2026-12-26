@@ -27,6 +27,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -673,7 +674,7 @@ func runScheduledCVEs(s *db.ScanSchedule) (scans []string, note string, err erro
 			name = cve + " · " + name
 		}
 		id, _, lerr := scheduleCVELaunch(raw, cleanScanText(name, scanNameMax, false), s.RunAs, false)
-		if errors.Is(lerr, errTemplateRefused) { // the other CVEs still run
+		if errors.Is(lerr, nuclei.ErrTemplateRefused) { // the other CVEs still run
 			skip(cve, lerr)
 			continue
 		}

@@ -198,7 +198,8 @@ func TestNucleiWatchFreshPrefersMergedAndParsesTimes(t *testing.T) {
 		// At the watermark, merged revision of a template only seen as a draft -> fresh.
 		{ID: "CVE-2026-6", IsGithub: true, CreatedAt: wm},
 	}
-	seen := map[string]bool{"CVE-2026-4": true, "CVE-2026-6#draft": true}
+	at := pdcpTemplate{CreatedAt: wm}.created()
+	seen := map[string]int64{"CVE-2026-4": at, "CVE-2026-6#draft": at}
 	fresh := nucleiWatchFresh(templates, wm, seen)
 	got := map[string]pdcpTemplate{}
 	for _, f := range fresh {

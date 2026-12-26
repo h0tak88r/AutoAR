@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -291,16 +292,15 @@ func TestNucleiWatchCycleQueuesHeldTemplates(t *testing.T) {
 	}
 }
 
-// withPDCPDocs serves docs as the PDCP template search (first page only) and
-// records every batch the watcher would sweep instead of sweeping it.
+// withPDCPDocs serves docs (newest first) as the PDCP template search and records
+// every batch the watcher would sweep instead of sweeping it.
 func withPDCPDocs(t *testing.T, docs []map[string]any) *[][]string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("offset") != "" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"results": docs})
+		from, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		from = min(from, len(docs))
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": docs[from:min(from+limit, len(docs))]})
 	}))
 	t.Cleanup(srv.Close)
 	if strings.HasPrefix(nucleiTplRepoAPI, "https://") {

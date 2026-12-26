@@ -828,13 +828,23 @@ func RunGlobalTemplate(ctx context.Context, targetFile, templatePath, outPath st
 	return err
 }
 
+// ErrTemplateRefused: nuclei read the template and does not load it.
+var ErrTemplateRefused = errors.New("nuclei does not accept this template")
+
 // ValidateTemplateFile compiles one template file in a sandboxed engine
-// without sending any traffic, and returns why it would not run: nuclei's own
-// words about the YAML or a matcher, or what AutoAR does not run.
+// without sending any traffic. ErrTemplateRefused comes with why it would not run:
+// nuclei's own words about the YAML or a matcher, or what AutoAR does not run. Any
+// other error (a full disk, a file that cannot be read) says nothing about the
+// template.
 func ValidateTemplateFile(ctx context.Context, path string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	f, err := os.Open(path) // the engine only leaves out what it cannot open
+	if err != nil {
+		return err
+	}
+	f.Close()
 	engine, err := buildEngine(ctx, path,
 		nucleiSDK.DisableUpdateCheck(),
 		nucleiSDK.WithVerbosity(nucleiSDK.VerbosityOptions{Silent: true}),
@@ -842,7 +852,7 @@ func ValidateTemplateFile(ctx context.Context, path string) error {
 		nucleiSDK.WithSandboxOptions(false, true),
 	)
 	if none := (*notCompiledError)(nil); errors.As(err, &none) {
-		return errors.New(none.why)
+		return fmt.Errorf("%w: %s", ErrTemplateRefused, strings.ReplaceAll(none.why, path, "it"))
 	}
 	if err != nil {
 		return err

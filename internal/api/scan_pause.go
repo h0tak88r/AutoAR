@@ -242,7 +242,7 @@ func markScanPaused(scanID string) error {
 	for attempt := 0; attempt < 3; attempt++ {
 		if err = db.UpdateScanStatus(scanID, scanStatusPaused); err == nil {
 			clearPauseWish(scanID)
-			if ck, ok := loadSweepCheckpoint(scanID); ok && ck.Tries > 0 {
+			if ck := readSweepCheckpoint(scanID); ck.Tries > 0 {
 				ck.Tries = 0
 				saveSweepCheckpoint(scanID, ck)
 			}

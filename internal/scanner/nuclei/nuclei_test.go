@@ -3,6 +3,7 @@ package nuclei
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -286,7 +287,7 @@ func TestValidateTemplateFileSaysWhy(t *testing.T) {
 			}
 			continue
 		}
-		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "\n") {
+		if !errors.Is(err, ErrTemplateRefused) || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "\n") {
 			t.Errorf("%s: %v, want one line with %q and no path", name, err, c.want)
 		}
 	}
@@ -296,6 +297,15 @@ func TestValidateTemplateFileSaysWhy(t *testing.T) {
 	_ = os.Remove(filepath.Join(dir, "good.yaml"))
 	if err := ValidateTemplateFile(context.Background(), dir); err == nil || !strings.Contains(err.Error(), "headless.yaml: headless templates") {
 		t.Errorf("folder without a good one: %v", err)
+	}
+
+	// A fault of this machine is not nuclei's verdict on the template.
+	if err := ValidateTemplateFile(context.Background(), filepath.Join(dir, "gone.yaml")); err == nil || errors.Is(err, ErrTemplateRefused) {
+		t.Errorf("a file that cannot be read: %v", err)
+	}
+	t.Setenv("TMPDIR", filepath.Join(dir, "gone"))
+	if err := ValidateTemplateFile(context.Background(), filepath.Join(dir, "yaml.yaml")); err == nil || errors.Is(err, ErrTemplateRefused) {
+		t.Errorf("without a temporary folder: %v", err)
 	}
 }
 
