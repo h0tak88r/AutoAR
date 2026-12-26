@@ -80,7 +80,7 @@ func spell(s string) string {
 	return s
 }
 
-func isAccount(kind string) bool {
+func isAccountKind(kind string) bool {
 	switch kind {
 	case "user", "profile", "customer", "client":
 		return true
@@ -139,7 +139,7 @@ func ownPlace(path []string) (place string, below []string) {
 		if place != "" {
 			return place, below
 		}
-		if looksLikeID(s) || (isAccount(kindOf(s)) || isMembership(kindOf(s))) && len(below) > 0 && !isSelf(below[0]) && !signOutRe.MatchString(below[0]) {
+		if looksLikeID(s) || (isAccountKind(kindOf(s)) || isMembership(kindOf(s))) && len(below) > 0 && !isSelf(below[0]) && !signOutRe.MatchString(below[0]) {
 			return "", nil // somebody's: /users/victor/cart
 		}
 	}
