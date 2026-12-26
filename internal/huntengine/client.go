@@ -64,17 +64,26 @@ func (c *Client) JSON(ctx context.Context, method, path string, in, out any) err
 // JSONAs is JSON on behalf of a signed-in AutoAR user, so the engine records and
 // checks that user, not AutoAR.
 func (c *Client) JSONAs(ctx context.Context, user, role, method, path string, in, out any) error {
+	raw, err := c.BytesAs(ctx, user, role, method, path, in)
+	if err != nil || out == nil || len(bytes.TrimSpace(raw)) == 0 {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// BytesAs is JSONAs for an answer that need not be JSON, such as a report.
+func (c *Client) BytesAs(ctx context.Context, user, role, method, path string, in any) ([]byte, error) {
 	var body io.Reader
 	if in != nil {
 		b, err := json.Marshal(in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		body = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.cfg.BaseURL.String(), "/")+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -83,12 +92,12 @@ func (c *Client) JSONAs(ctx context.Context, user, role, method, path string, in
 	c.cfg.Sign(req, user, role, time.Now())
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return fmt.Errorf("hunt engine: %w", err)
+		return nil, fmt.Errorf("hunt engine: %w", err)
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxReply))
 	if err != nil {
-		return fmt.Errorf("hunt engine: %w", err)
+		return nil, fmt.Errorf("hunt engine: %w", err)
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		var e struct {
@@ -98,10 +107,7 @@ func (c *Client) JSONAs(ctx context.Context, user, role, method, path string, in
 		if e.Error == "" {
 			e.Error = http.StatusText(res.StatusCode)
 		}
-		return &APIError{Status: res.StatusCode, Message: e.Error}
+		return nil, &APIError{Status: res.StatusCode, Message: e.Error}
 	}
-	if out == nil || len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-	return json.Unmarshal(raw, out)
+	return raw, nil
 }

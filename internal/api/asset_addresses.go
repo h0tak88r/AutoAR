@@ -36,7 +36,7 @@ func StartAssetAddresses() {
 		time.Sleep(3 * time.Minute) // after boot-time scans/reconcilers settle
 		for {
 			asked := 0
-			if passEnabled("ASSET_ADDRESSES") {
+			if settingOn("ASSET_ADDRESSES") {
 				utils.GuardedRun("asset-addresses:batch", func() { asked = assetAddressBatch(500, time.Second/100) })
 			}
 			if asked == 0 {

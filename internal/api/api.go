@@ -525,6 +525,7 @@ func SetupAPI() *gin.Engine {
 	// /api/config returns only version + auth flags without a valid token.
 	r.GET("/api/config", apiConfigHandler)
 	r.POST("/api/settings", auth, requireAdmin(), apiUpdateSettingsHandler)
+	r.GET("/api/settings/values", auth, requireAdmin(), apiSettingValues)
 	// Read-only health view for Settings ▸ Subfinder API keys. Admin-gated like
 	// the save endpoint: it reports which providers are configured, which is a
 	// hint about the deployment even though it returns no key material.
@@ -828,11 +829,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/scope-autopilot", apiScopeAutopilotStatus)
 		apiGroup.POST("/scope-autopilot/config", apiScopeAutopilotConfig)
 		apiGroup.POST("/scope-autopilot/plan", apiScopeAutopilotPlan)
-		// Continuous re-scan + periodic digest (Monitor extension) — a feature,
-		// not Settings/Money/secrets, so members configure it too (like the
-		// scope-autopilot config route above).
+		// Continuous re-scan + periodic digest (Monitor extension): everybody
+		// reads its state, and it is configured in Settings.
 		apiGroup.GET("/rescan-digest", apiRescanDigestStatus)
-		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
+		apiGroup.POST("/rescan-digest/config", requireAdmin(), apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
 		// AI provider management (Settings ▸ AI Providers) — admin only.

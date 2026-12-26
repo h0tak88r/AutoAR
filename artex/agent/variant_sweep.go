@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -29,6 +30,8 @@ const (
 type sweepRoute struct {
 	host, route, method string
 	params              []string
+	path                []string // its segments with nothing hidden, for a comparison only
+	task                int64    // the task it was read for
 }
 
 // isVariantSweepRule reports whether rule is the rule of a sweep.
@@ -48,7 +51,11 @@ func collectSweepRoutes(as *db.AssetStore, taskID int64) []sweepRoute {
 		slog.Warn("[chains] endpoints not read for the variant sweep", "task", taskID, "err", err)
 		return nil
 	}
-	return sweepRoutesOf(assets)
+	routes := sweepRoutesOf(assets)
+	for i := range routes {
+		routes[i].task = taskID
+	}
+	return routes
 }
 
 func sweepRoutesOf(assets []*db.Asset) []sweepRoute {
@@ -66,6 +73,7 @@ func sweepRoutesOf(assets []*db.Asset) []sweepRoute {
 			route:  canonicalRouteTemplate(u.EscapedPath()),
 			method: strings.ToUpper(strings.TrimSpace(a.Method)),
 			params: sortedQueryParamNames(u.RawQuery),
+			path:   openSegments(u.EscapedPath()),
 		}
 		for _, p := range a.Params {
 			if name, _ := p["name"].(string); strings.TrimSpace(name) != "" {
@@ -227,10 +235,14 @@ func (h chainHistory) sweptSince(c UnlockedChain, open []*db.Node) bool {
 	})
 }
 
-// variantSweeps returns the sweeps worth an intent, the newest finding first. room
-// is what the chains left of the window: a sweep never takes the place of one.
-// recorded reads the endpoints of the task, only when there is something to sweep.
+// variantSweeps returns the source leads and the sweeps worth an intent, the newest
+// finding first. room is what the chains left of the window: neither takes the place
+// of one. recorded reads the endpoints of the task, only when there is something to
+// sweep or to confirm.
 func variantSweeps(facts, findings, open []*db.Node, history chainHistory, room int, recorded func() []sweepRoute) []UnlockedChain {
+	recorded = sync.OnceValue(recorded)
+	leads := sourceLeads(facts, findings, open, history, room, recorded)
+	room -= len(leads)
 	type key struct{ class, host string }
 	groups := map[key][]sweptFinding{}
 	var order []key
@@ -245,8 +257,6 @@ func variantSweeps(facts, findings, open []*db.Node, history chainHistory, room 
 		}
 		groups[k] = append(groups[k], f)
 	}
-	var routes []sweepRoute
-	var read bool
 	var out []UnlockedChain
 	for _, k := range order {
 		if len(out) >= min(room, maxVariantSweeps) {
@@ -263,10 +273,7 @@ func variantSweeps(facts, findings, open []*db.Node, history chainHistory, room 
 		if history.sweptSince(c, open) {
 			continue
 		}
-		if !read {
-			routes, read = recorded(), true
-		}
-		siblings, tested := sweepSiblings(routes, facts, group)
+		siblings, tested := sweepSiblings(recorded(), facts, group)
 		if tested && len(siblings) == 0 {
 			continue // every sibling the task knows was tested
 		}
@@ -284,7 +291,7 @@ func variantSweeps(facts, findings, open []*db.Node, history chainHistory, room 
 			group[0].id, cmp.Or(group[0].words, k.class), where)
 		out = append(out, c)
 	}
-	return out
+	return append(leads, out...)
 }
 
 func nodeID(n *db.Node) int64 {

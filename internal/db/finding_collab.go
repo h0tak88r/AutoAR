@@ -353,52 +353,30 @@ func CollabFindingCount(excludePrivate bool) (int, error) {
 	return n, err
 }
 
-// CollabPerson is one collaborator across the shared findings: how many they
-// share, how many paid, and their share of the paid bounties by currency.
+// CollabPerson is one collaborator across the shared findings, and how many they share.
 type CollabPerson struct {
-	Name     string             `json:"name"`
-	Findings int                `json:"findings"`
-	Paid     int                `json:"paid"`
-	Earned   map[string]float64 `json:"earned"`
+	Name     string `json:"name"`
+	Findings int    `json:"findings"`
 }
 
-// CollabPeople sums the collaborators over the given rows: a bounty counts
-// once it is paid (or carries an amount on a resolved report), at each
-// person's split. "You" is the share the collaborators leave.
+// CollabPeople counts the findings of each collaborator over the given rows. "You" is in all of them.
 func CollabPeople(rows []*FindingCollab) []CollabPerson {
 	by := map[string]*CollabPerson{}
-	get := func(name string) *CollabPerson {
+	count := func(name string) {
 		k := strings.ToLower(name)
 		if by[k] == nil {
-			by[k] = &CollabPerson{Name: name, Earned: map[string]float64{}}
+			by[k] = &CollabPerson{Name: name}
 		}
-		return by[k]
+		by[k].Findings++
 	}
 	for _, fc := range rows {
 		if fc == nil || len(fc.Collaborators) == 0 {
 			continue
 		}
-		paid := fc.Bounty > 0 && (fc.PlatformStatus == "paid" || fc.PlatformStatus == "resolved")
-		cur := fc.Currency
-		if cur == "" {
-			cur = "USD"
-		}
-		rest := 100.0
 		for _, p := range fc.Collaborators {
-			rest -= p.Split
-			pp := get(p.Name)
-			pp.Findings++
-			if paid {
-				pp.Paid++
-				pp.Earned[cur] = math.Round((pp.Earned[cur]+fc.Bounty*p.Split/100)*100) / 100
-			}
+			count(p.Name)
 		}
-		me := get("You")
-		me.Findings++
-		if paid {
-			me.Paid++
-			me.Earned[cur] = math.Round((me.Earned[cur]+fc.Bounty*math.Max(rest, 0)/100)*100) / 100
-		}
+		count("You")
 	}
 	out := make([]CollabPerson, 0, len(by))
 	for _, p := range by {

@@ -40,8 +40,8 @@
     return r.in_scope ? '<span class="as-in">In scope</span>' : '<span class="as-out">Out of scope</span>';
   }
 
-  function resultsHTML({ query, results = [], root }) {
-    if (!results.length) return `<p>No program found for “${esc(query)}”. Another word may do, or Actions, Sync catalog if it was never read.</p>`;
+  function resultsHTML({ query, results, root }) {
+    if (!results?.length) return `<p>No program found for “${esc(query)}”. Another word may do, or Actions, Sync catalog if it was never read.</p>`;
     return `<p class="fx-muted">${results.length === 1 ? '1 program' : `${results.length} programs`} for “${esc(query)}”${root ? `; none lists the host itself, these belong to ${esc(root)}` : ''}</p>
       <ul class="as-results">${results.map((r) => {
     const about = [

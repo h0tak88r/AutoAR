@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -185,7 +187,7 @@ func setUpHuntEngine(ctx context.Context, cl *huntengine.Client, startOnly bool)
 		st.fill()
 	}
 	var firstErr error
-	step := func(what string, err error) {
+	step := func(what string, err error) error {
 		if serr := st.save(); err == nil {
 			err = serr
 		}
@@ -195,14 +197,25 @@ func setUpHuntEngine(ctx context.Context, cl *huntengine.Client, startOnly bool)
 				firstErr = err
 			}
 		}
+		return err
 	}
-	step("models", huntSetProfiles(ctx, cl, &st, profiles.Profiles))
-	noModels := firstErr
+	notReady := step("models", huntSetProfiles(ctx, cl, &st, profiles.Profiles))
 	step("agents", huntBindAgents(ctx, cl, &st))
 	step("settings", huntSetSettings(ctx, cl, &st))
-	huntReady.Store(firstErr == nil)
+	// Last, because a hunt keeps the limits it starts with. One that was saved meanwhile is sent too.
+	for try := 0; try < 3; try++ {
+		saved := huntLimitsSaved.Load()
+		if err := step("limits", huntSetLimits(ctx, cl)); notReady == nil {
+			notReady = err
+		}
+		huntReady.Store(firstErr == nil)
+		if huntLimitsSaved.Load() == saved {
+			break
+		}
+		huntReady.Store(false)
+	}
 	if startOnly {
-		return noModels // the rest is tried again by the bridge, which also logs it
+		return notReady // the rest is tried again by the bridge, which also logs it
 	}
 	step("tools", huntCheckMCPServers(ctx, cl, servers.Servers))
 	return firstErr
@@ -492,18 +505,25 @@ const allowSensitiveEnv = "AUTOAR_HUNT_ALLOW_SENSITIVE"
 func huntSensitiveAllowed() bool { return strings.TrimSpace(os.Getenv(allowSensitiveEnv)) == "1" }
 
 // huntCheckMCPServers turns off the MCP servers that ask a person before every call while the
-// owner's switch is off, and removes AutoAR's own, which v7.0.0 added. All others are the
-// matter of the hunt's MCP page.
+// owner's switch is off, and every one that leads to AutoAR's own /mcp: whoever reaches that
+// starts, answers and approves hunts, which a hunt's agents must never do. The one that
+// v7.0.0 added is removed. All others are the matter of the hunt's MCP page.
 func huntCheckMCPServers(ctx context.Context, cl *huntengine.Client, servers []map[string]any) error {
 	var failed error
 	for _, s := range servers {
 		var err error
-		if s["name"] == "autoar" && s["url"] == cl.Config().Callback+"/mcp" {
+		own := huntIsOwnMCP(s, cl.Config())
+		switch {
+		case own && s["name"] == "autoar" && s["url"] == cl.Config().Callback+"/mcp":
 			err = cl.JSON(ctx, http.MethodDelete, "/api/mcp/"+strconv.FormatInt(huntJSONInt(s["id"]), 10), nil, nil)
-		} else if s["ask"] == true && s["enabled"] == true && !huntSensitiveAllowed() {
+		case s["enabled"] == true && (own || s["ask"] == true && !huntSensitiveAllowed()):
 			s["enabled"] = false
 			err = cl.JSON(ctx, http.MethodPost, "/api/mcp", s, nil)
-			log.Printf("[hunt-engine] MCP server %v is off: it asks before every call, and %s=1 is not set", s["name"], allowSensitiveEnv)
+			why := "it asks before every call, and " + allowSensitiveEnv + "=1 is not set"
+			if own {
+				why = "it is AutoAR's own, which starts and approves hunts"
+			}
+			log.Printf("[hunt-engine] MCP server %v is off: %s", s["name"], why)
 		}
 		if err != nil { // its text can repeat the server's address
 			failed = fmt.Errorf("the engine did not take a change of the MCP server %v", s["name"])
@@ -512,9 +532,30 @@ func huntCheckMCPServers(ctx context.Context, cl *huntengine.Client, servers []m
 	return failed
 }
 
+var huntAddressInText = regexp.MustCompile(`(?i)https?://[^\s"'<>\\]+`)
+
+// huntIsOwnMCP says whether an MCP server of the engine leads to AutoAR's own /mcp, by its
+// address or by one that its command is started with.
+func huntIsOwnMCP(server map[string]any, cfg huntengine.Config) bool {
+	text, _ := json.Marshal([]any{server["url"], server["command"], server["args"]})
+	for _, found := range huntAddressInText.FindAllString(string(text), -1) {
+		u, err := url.Parse(found)
+		if err != nil || !strings.HasPrefix(path.Clean("/"+strings.ToLower(u.Path)), "/mcp") {
+			continue
+		}
+		for _, own := range []string{cfg.Callback, publicOrigin()} {
+			if o, err := url.Parse(own); err == nil && o.Host != "" && strings.EqualFold(o.Hostname(), u.Hostname()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // huntSetupFingerprint changes when a setting the engine depends on changes.
 func huntSetupFingerprint(cfg huntengine.Config) string {
 	m := huntModels()
-	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback, huntLinkBase()}
+	limits, _ := huntSavedLimits()
+	parts := []string{m.Planner, m.Brainstorm, m.Worker, cfg.BaseURL.String(), cfg.Callback, huntLinkBase(), fmt.Sprint(limits)}
 	return huntHash(strings.Join(parts, "\x00"))
 }

@@ -8,6 +8,9 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/scanner/chaos"
 )
 
+// chaosSubdomains is a seam for tests.
+var chaosSubdomains = chaos.FetchSubdomains
+
 // POST /api/chaos/subdomains
 // Body: { "domain": "example.com", "save": true }
 // Fetches the domain's known subdomains from ProjectDiscovery Chaos (CHAOS_API_KEY)
@@ -34,7 +37,7 @@ func apiChaosSubdomains(c *gin.Context) {
 		return
 	}
 
-	subs, err := chaos.FetchSubdomains(domain)
+	subs, err := chaosSubdomains(domain)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return

@@ -278,6 +278,20 @@ func TestFreeAccountLimitRestsTheWholeProvider(t *testing.T) {
 	}
 }
 
+// A free model stays where it is free, also while the others are paid from the credits.
+func TestFreeModelsAreNotAskedOverMOAT(t *testing.T) {
+	asked := freeServers(t, map[string]string{"commandcode": "a:free"}, func(_, _ string) (int, string) { return okReply("ok") })
+	withProvider(t, "commandcode", func(p *Provider) { p.moat = "http://127.0.0.1:1" })
+	t.Setenv(FreeTrainingEnv, "1")
+	t.Setenv(MOATEnv, "on")
+	if r, err := askFree(t); err != nil || r.Model != "a:free" {
+		t.Fatalf("reply %+v, %v", r, err)
+	}
+	if got := models(asked()); got != "a:free" {
+		t.Fatalf("asked %q", got)
+	}
+}
+
 func TestFreeAllFailing(t *testing.T) {
 	var up bool
 	asked := freeServers(t, map[string]string{"opencode-go": "a-free b-free"}, func(_, model string) (int, string) {

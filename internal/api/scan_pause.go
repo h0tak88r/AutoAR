@@ -6,7 +6,8 @@ package api
 // a checkpoint (sweepCheckpoint). Pause lets the batch that is running finish.
 // Then the worker ends and the row stays "paused": it holds no slot, and it is
 // still there after a restart. Resume starts a new worker, which goes on from
-// the checkpoint. A sweep that still waits for its turn pauses at once. When
+// the checkpoint; until it has a slot the row is queued, like that of any scan
+// that waits. A sweep that still waits for its turn pauses at once. When
 // AutoAR restarts before the batch is done, the sweep is paused then.
 //
 // Scans that run as a child process (old rows started again) are stopped and
@@ -163,10 +164,10 @@ func ResumeScanByID(id, actor string) (string, error) {
 }
 
 // waitToResume waits for a scan slot for a scan that goes on. Until then its
-// row says paused, or queued if it was cut off: a restart meanwhile loses
-// nothing. false: it was stopped while it waited, and no slot is held.
+// row says queued, also when it was paused: a restart meanwhile puts it back in
+// the queue. false: it was stopped while it waited, and no slot is held.
 func waitToResume(ctx context.Context, scanID string) bool {
-	if rec, err := db.GetScan(scanID); err == nil && rec != nil && !strings.EqualFold(rec.Status, scanStatusPaused) {
+	if rec, err := db.GetScan(scanID); err == nil && rec != nil {
 		if err := db.QueueScanResume(scanID); err != nil {
 			log.Printf("[runner] scan %s waits to go on, but its row still says %s: %v", scanID, rec.Status, err)
 		}
@@ -255,7 +256,7 @@ func markScanPaused(scanID string) error {
 
 // withPauseState returns copies of rows with what this process knows about
 // pausing them. A paused scan that was resumed and waits for a slot is shown
-// as queued.
+// as queued, also before its row says so.
 func withPauseState(rows []*db.ScanRecord) []*db.ScanRecord {
 	out := make([]*db.ScanRecord, 0, len(rows))
 	for _, r := range rows {

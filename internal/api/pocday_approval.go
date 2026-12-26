@@ -28,14 +28,9 @@ import (
 
 const cveScanApprovalKey = "CVE_SCAN_APPROVAL"
 
-// cveScanApprovalRequired is on unless the settings table or the env says
-// "off" explicitly.
-func cveScanApprovalRequired() bool {
-	if v, _ := db.GetSetting(cveScanApprovalKey); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv(cveScanApprovalKey)), "off")
-}
+// cveScanApprovalRequired is on unless the settings table, or without it the env,
+// says "off" explicitly.
+func cveScanApprovalRequired() bool { return settingOn(cveScanApprovalKey) }
 
 func templateSHA(raw string) string {
 	sum := sha256.Sum256([]byte(raw))

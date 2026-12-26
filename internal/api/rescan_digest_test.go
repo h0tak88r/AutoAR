@@ -27,7 +27,7 @@ func TestRescanDigestOffByDefault(t *testing.T) {
 	// Turn both on in the DB, then prove the env kill switch overrides.
 	on := cfg
 	on.RescanEnabled, on.DigestEnabled = true, true
-	if err := saveRescanDigestConfig(on); err != nil {
+	if err := db.SetSetting(rescanDigestConfigKey, configText(on)); err != nil {
 		t.Fatal(err)
 	}
 	if got := loadRescanDigestConfig(); !got.RescanEnabled || !got.DigestEnabled {

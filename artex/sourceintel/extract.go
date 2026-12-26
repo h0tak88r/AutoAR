@@ -9,6 +9,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -220,6 +221,28 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 
 	routeCollector := newBoundedRouteCollector(opts.MaxRoutes)
 	sinkCollector := newBoundedSinkCollector(opts.MaxSinks, opts.MaxSnippetRunes)
+	full := func() bool {
+		return surf.Stats.FilesScanned >= opts.MaxFiles || !opts.Deadline.IsZero() && time.Now().After(opts.Deadline)
+	}
+	// scan reads one file. label is how the surface names it.
+	scan := func(lang, relPath, label, content string) {
+		surf.Stats.FilesScanned++
+		langSet[lang] = true
+		fileRoutes, fileSinks := scanSourceFile(lang, relPath, content, opts.MaxSnippetRunes)
+		for _, r := range fileRoutes {
+			r.File = label
+			routeCollector.add(r)
+		}
+		for _, sk := range fileSinks {
+			sk.File = label
+			sinkCollector.add(sk)
+		}
+	}
+	type sourceMap struct {
+		target, rel string
+		size        int64
+	}
+	var maps []sourceMap
 
 	type walkFrame struct {
 		displayDir string
@@ -293,12 +316,16 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 			continue
 		}
 
+		if IsSourceMap(name) {
+			maps = append(maps, sourceMap{targetRel, normalizeRelFile(displayRel), targetInfo.Size()})
+			continue
+		}
 		lang := languageForExt(filepath.Ext(name))
 		if lang == "" {
 			continue
 		}
 
-		if surf.Stats.FilesScanned >= opts.MaxFiles || !opts.Deadline.IsZero() && time.Now().After(opts.Deadline) {
+		if full() {
 			surf.Stats.FilesTruncated = true
 			break
 		}
@@ -312,19 +339,35 @@ func ExtractRoot(root *os.Root, opts ExtractOptions) (*Surface, error) {
 			surf.Stats.FilesSkipped++
 			continue
 		}
-		surf.Stats.FilesScanned++
-		langSet[lang] = true
 
 		relPath := normalizeRelFile(displayRel)
 		if f, ok := FirstPartySource(relPath, data); ok {
 			surf.Files = append(surf.Files, f)
 		}
-		fileRoutes, fileSinks := scanSourceFile(lang, relPath, string(data), opts.MaxSnippetRunes)
-		for _, r := range fileRoutes {
-			routeCollector.add(r)
+		scan(lang, relPath, relPath, string(data))
+	}
+
+	// Maps come last, so that what they hold takes the place of no file.
+	left := int64(maxSourceMapsBytes)
+	for _, m := range maps {
+		if surf.Stats.FilesTruncated = surf.Stats.FilesTruncated || full(); surf.Stats.FilesTruncated {
+			break
 		}
-		for _, sk := range fileSinks {
-			sinkCollector.add(sk)
+		data, ok := []byte(nil), false
+		if maxBytes := min(MaxSourceMapBytes, left); m.size <= maxBytes {
+			data, ok = readBoundedFileFromRoot(root, m.target, maxBytes)
+		}
+		if !ok {
+			surf.Stats.FilesSkipped++
+			continue
+		}
+		left -= int64(len(data))
+		for _, src := range unpackSourceMap(data, opts.MaxFileBytes) {
+			if full() {
+				surf.Stats.FilesTruncated = true
+				break
+			}
+			scan(languageForExt(path.Ext(src.name)), src.name, m.rel+sourceMapSep+src.name, src.content)
 		}
 	}
 
@@ -366,7 +409,7 @@ var (
 	// Go: http.HandleFunc, mux.HandleFunc, Handle, gin/echo/chi router methods.
 	// Require a leading "/" (or Go 1.22 "METHOD /path") to avoid false positives on Header.Get("...") or Query().Get("...").
 	reGoHandle     = regexp.MustCompile(`\b(?:HandleFunc|Handle)\s*\(\s*["'` + "`" + `]((?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+)?/[^"'` + "`" + `]*)["'` + "`" + `]\s*,\s*([^,)]+)`)
-	reGoRouterVerb = regexp.MustCompile(`\.\s*(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|Get|Post|Put|Delete|Patch|Any)\s*\(\s*["'` + "`" + `](/[^"'` + "`" + `]*)["'` + "`" + `](?:\s*,\s*([^)]+))?`)
+	reGoRouterVerb = regexp.MustCompile(`\.\s*(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|Get|Post|Put|Delete|Patch|Any)\s*\(\s*["'` + "`" + `](/[^"'` + "`" + `]*)["'` + "`" + `]`)
 	reGoMethodPath = regexp.MustCompile(`^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\s+(/\S*)$`)
 
 	// Python: Flask/FastAPI decorators and Django path/re_path.
@@ -392,6 +435,14 @@ var (
 
 	// PHP: Laravel / Slim Route::verb.
 	rePHPRoute = regexp.MustCompile(`\bRoute::(get|post|put|delete|patch|any|match)\s*\(\s*["']([^"']+)["']([^;\n]*)`)
+	// [UserController::class, 'show']
+	rePHPAction = regexp.MustCompile(`\[\s*(?:\w*\\)*(\w+)::class\s*,\s*["'](\w+)["']\s*\]`)
+	// 'UserController@show'
+	rePHPActionRef = regexp.MustCompile(`["'](?:\w*\\)*(\w+)@(\w+)["']`)
+
+	reInlineHandler = regexp.MustCompile(`=>|\bfunction\b[^(]*\(`)
+	// The object in front of the call that declares a route.
+	reRouteObject = regexp.MustCompile(`([\w$]+)\s*\.\s*\w+\s*\(\s*["'` + "`" + `]`)
 
 	// Path parameter extractors.
 	reParamBraces   = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_]*)(?:[:?][^}]*)?\}`)
@@ -473,15 +524,48 @@ func scanSourceFile(lang, relPath, content string, maxSnippetRunes int) ([]Sourc
 
 	sinks = extractSinks(lang, relPath, lines, maxSnippetRunes)
 
+	if len(routes) == 0 && len(sinks) == 0 {
+		return nil, nil
+	}
+
 	// Attach file-level sink hints and path-derived risk hints onto routes.
-	fileSinkHints := make([]string, 0, len(sinks))
+	var fileSinkHints []string // each kind once: every route goes through them
 	for _, sk := range sinks {
-		fileSinkHints = append(fileSinkHints, sk.Kind)
+		if !slices.Contains(fileSinkHints, sk.Kind) {
+			fileSinkHints = append(fileSinkHints, sk.Kind)
+		}
 	}
 	for i := range routes {
 		routes[i].Params = dedupeSortedStrings(append(routes[i].Params, extractPathParams(routes[i].Path)...), false)
 		routes[i].RiskHints = deriveRouteRiskHints(routes[i], fileSinkHints)
 	}
+
+	code := codeLines(lang, lines)
+	// A urls.py that includes others is the one of the project.
+	project := lang == "python" && (strings.Contains(content, "include(") || strings.Contains(content, "admin.site.urls"))
+	for i := range routes {
+		seen, at := &routes[i].seen, routes[i].Line-1
+		if i > 0 && routes[i-1].Line == routes[i].Line { // one line can declare any number
+			seen.whole, seen.text = routes[i-1].seen.whole, routes[i-1].seen.text
+			continue
+		}
+		object := firstGroup(reRouteObject.FindStringSubmatch(lines[at]))
+		seen.whole = appObjects[object] || project && object == ""
+		// A route that is a file has the first line for its place.
+		seen.text = at > 0 && strings.TrimSpace(code[at]) == ""
+	}
+	var inCode []SourceSink // those of one line
+	for i, sk := range sinks {
+		at := sk.Line - 1
+		if code[at] == lines[at] {
+			continue
+		}
+		if i == 0 || sinks[i-1].Line != sk.Line {
+			inCode = extractSinks(lang, relPath, code[at:at+1], maxSnippetRunes)
+		}
+		sinks[i].seen.text = !slices.ContainsFunc(inCode, func(c SourceSink) bool { return c.Kind == sk.Kind })
+	}
+	attributeSinks(lang, code, routes, sinks)
 
 	return routes, sinks
 }
@@ -510,9 +594,11 @@ func extractPathParams(routePath string) []string {
 	return dedupeSortedStrings(params, false)
 }
 
+const maxDecorators = 10 // lines read before a route
+
 func pythonRouteAuthContext(lines []string, idx int) string {
 	start := idx
-	for start > 0 {
+	for start > max(0, idx-maxDecorators) {
 		prev := strings.TrimSpace(lines[start-1])
 		if strings.HasPrefix(prev, "@") {
 			start--
@@ -546,7 +632,7 @@ func pythonRouteAuthContext(lines []string, idx int) string {
 
 func javaRouteAuthContext(lines []string, idx int) string {
 	start := idx
-	for start > 0 {
+	for start > max(0, idx-maxDecorators) {
 		prev := strings.TrimSpace(lines[start-1])
 		if strings.HasPrefix(prev, "@") {
 			start--
@@ -646,18 +732,48 @@ func extractGoRoutes(relPath string, lines []string) []SourceRoute {
 		}
 		if m := reGoRouterVerb.FindStringSubmatch(line); m != nil {
 			rpath := normalizeRoutePath(m[2])
-			handler := extractLastHandlerArg(m[3])
+			handler := lastArgument(line[strings.Index(line, m[0])+len(m[0]):])
+			if strings.HasPrefix(handler, "func(") {
+				handler = "inline"
+			}
 			routes = append(routes, SourceRoute{
 				Method:   normalizeHTTPMethod(m[1]),
 				Path:     rpath,
 				File:     relPath,
 				Line:     i + 1,
-				Handler:  handler,
+				Handler:  extractLastHandlerArg(handler),
 				AuthHint: classifyAuthHint(rpath, line),
 			})
 		}
 	}
 	return routes
+}
+
+// lastArgument returns the last argument of a call from the rest of its line, which
+// starts behind the first argument.
+func lastArgument(rest string) string {
+	depth, start, quote := 0, len(rest), byte(0)
+	for i := 0; i < len(rest); i++ {
+		switch c := rest[i]; {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote != '`' {
+				i++
+			}
+		case c == '"' || c == '\'' || c == '`':
+			quote = c
+		case c == '(' || c == '[' || c == '{':
+			depth++
+		case c == ')' || c == ']' || c == '}':
+			if depth--; depth < 0 {
+				return strings.TrimSpace(rest[min(start, i):i])
+			}
+		case c == ',' && depth == 0:
+			start = i + 1
+		}
+	}
+	return strings.TrimSpace(rest[start:])
 }
 
 func extractLastHandlerArg(args string) string {
@@ -674,15 +790,24 @@ func extractLastHandlerArg(args string) string {
 	return last
 }
 
+// inlineHandler returns the handler that was read, or "inline" when the rest of the
+// line holds a function that it does not show.
+func inlineHandler(read, rest string) string {
+	if reInlineHandler.MatchString(rest) && !handlerOf(SourceRoute{Handler: read}).inline {
+		return "inline"
+	}
+	return read
+}
+
 func extractPythonRoutes(relPath string, lines []string) []SourceRoute {
 	var routes []SourceRoute
-	findHandler := func(idx int) string {
+	findHandler := func(idx int) (string, routeSeen) {
 		for j := idx + 1; j < len(lines) && j <= idx+6; j++ {
 			if m := rePyDef.FindStringSubmatch(lines[j]); m != nil {
-				return m[1]
+				return m[1], routeSeen{at: j + 1}
 			}
 		}
-		return ""
+		return "", routeSeen{}
 	}
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -704,7 +829,7 @@ func extractPythonRoutes(relPath string, lines []string) []SourceRoute {
 					methods = parsed
 				}
 			}
-			handler := findHandler(i)
+			handler, seen := findHandler(i)
 			ctx := pythonRouteAuthContext(lines, i)
 			authHint := classifyAuthHint(rpath, ctx)
 			for _, meth := range methods {
@@ -715,13 +840,14 @@ func extractPythonRoutes(relPath string, lines []string) []SourceRoute {
 					Line:     i + 1,
 					Handler:  handler,
 					AuthHint: authHint,
+					seen:     seen,
 				})
 			}
 			continue
 		}
 		if m := rePyVerbDec.FindStringSubmatch(line); m != nil {
 			rpath := normalizeRoutePath(m[2])
-			handler := findHandler(i)
+			handler, seen := findHandler(i)
 			ctx := pythonRouteAuthContext(lines, i)
 			routes = append(routes, SourceRoute{
 				Method:   normalizeHTTPMethod(m[1]),
@@ -730,6 +856,7 @@ func extractPythonRoutes(relPath string, lines []string) []SourceRoute {
 				Line:     i + 1,
 				Handler:  handler,
 				AuthHint: classifyAuthHint(rpath, ctx),
+				seen:     seen,
 			})
 			continue
 		}
@@ -971,7 +1098,7 @@ func extractJSRoutes(relPath string, lines []string) []SourceRoute {
 		}
 		if m := reJSRoute.FindStringSubmatch(line); m != nil {
 			rpath := normalizeRoutePath(m[2])
-			handler := extractLastHandlerArg(m[3])
+			handler := inlineHandler(extractLastHandlerArg(m[3]), m[3])
 			routes = append(routes, SourceRoute{
 				Method:   normalizeHTTPMethod(m[1]),
 				Path:     rpath,
@@ -1018,13 +1145,14 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 		return ""
 	}
 
-	findJavaHandler := func(idx int) string {
-		for j := idx + 1; j < len(lines) && j <= idx+6; j++ {
+	// The next method, on the line of the annotation or before another one.
+	findJavaHandler := func(idx int) (string, routeSeen) {
+		for j := idx; j < len(lines) && j <= idx+6 && (j == idx || !reJavaMapping.MatchString(lines[j])); j++ {
 			if m := reJavaMethodDecl.FindStringSubmatch(lines[j]); m != nil {
-				return m[1]
+				return m[1], routeSeen{at: j + 1}
 			}
 		}
-		return ""
+		return "", routeSeen{}
 	}
 
 	activePrefix := func() string {
@@ -1106,13 +1234,15 @@ func extractJavaRoutes(relPath string, lines []string) []SourceRoute {
 				}
 				rpath := normalizeRoutePath(combined)
 				ctx := javaRouteAuthContext(lines, i)
+				handler, seen := findJavaHandler(i)
 				routes = append(routes, SourceRoute{
 					Method:   method,
 					Path:     rpath,
 					File:     relPath,
 					Line:     i + 1,
-					Handler:  findJavaHandler(i),
+					Handler:  handler,
 					AuthHint: classifyAuthHint(rpath, ctx),
+					seen:     seen,
 				})
 			}
 		}
@@ -1138,12 +1268,20 @@ func extractPHPRoutes(relPath string, lines []string) []SourceRoute {
 		if m := rePHPRoute.FindStringSubmatch(line); m != nil {
 			rpath := normalizeRoutePath(m[2])
 			ctx := phpRouteAuthContext(lines, i)
+			handler := extractLastHandlerArg(m[3])
+			if a := rePHPAction.FindStringSubmatch(m[3]); a != nil {
+				handler = a[1] + "@" + a[2]
+			} else if a := rePHPActionRef.FindStringSubmatch(m[3]); a != nil && !reActionRef.MatchString(handler) {
+				handler = a[1] + "@" + a[2]
+			} else if a == nil {
+				handler = inlineHandler(handler, m[3])
+			}
 			routes = append(routes, SourceRoute{
 				Method:   normalizeHTTPMethod(m[1]),
 				Path:     rpath,
 				File:     relPath,
 				Line:     i + 1,
-				Handler:  extractLastHandlerArg(m[3]),
+				Handler:  handler,
 				AuthHint: classifyAuthHint(rpath, ctx),
 			})
 		}

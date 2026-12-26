@@ -91,6 +91,11 @@ func isPaused(id string) func() bool {
 	return func() bool { return scanStatus(id) == scanStatusPaused && !scanWorkerTracked(id) }
 }
 
+// waitsInQueue: the scan waits for a slot, and its row says so.
+func waitsInQueue(id string) func() bool {
+	return func() bool { return scanStatus(id) == db.ScanStatusQueued && scanQueued(id) }
+}
+
 func control(t *testing.T, action, id string) (string, bool) {
 	t.Helper()
 	res := mcpCallTool("scan_control", map[string]any{"action": action, "scan_id": id})
@@ -212,15 +217,14 @@ func TestStopAPausedSweep(t *testing.T) {
 	next <- struct{}{}
 	waitFor(t, "the sweep to pause", isPaused(id))
 
-	// Resumed while every slot is busy: it waits, shown as queued, and keeps
-	// its paused row in case AutoAR restarts meanwhile.
+	// Resumed while every slot is busy: it waits, queued like any other scan.
 	fillScanSlots(t)
 	if _, err := ResumeScanByID(id, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "it to queue", func() bool { return scanQueued(id) })
-	if s := pauseShown(t, id); s.Status != db.ScanStatusQueued || scanStatus(id) != scanStatusPaused {
-		t.Fatalf("shown %s, stored %s", s.Status, scanStatus(id))
+	waitFor(t, "it to queue", waitsInQueue(id))
+	if s := pauseShown(t, id); s.Status != db.ScanStatusQueued {
+		t.Fatalf("shown %s", s.Status)
 	}
 	if _, err := ResumeScanByID(id, "alice"); err == nil {
 		t.Fatal("a second resume must be refused")
@@ -309,9 +313,10 @@ func TestPausedSweepKeepsItsCVERun(t *testing.T) {
 }
 
 // cutOffSweep leaves on disk and in the database what an AutoAR that was killed
-// leaves of a running sweep.
+// leaves of a sweep that runs or waits for a slot.
 func cutOffSweep(t *testing.T, id string) {
 	t.Helper()
+	status := scanStatus(id)
 	files, _ := filepath.Glob(filepath.Join(utils.GetScanResultsDir(id), ".*"))
 	left := map[string][]byte{}
 	for _, f := range files {
@@ -326,7 +331,7 @@ func cutOffSweep(t *testing.T, id string) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.UpdateScanStatus(id, "running"); err != nil {
+	if err := db.UpdateScanStatus(id, status); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -544,6 +549,117 @@ func TestPauseOutlivesARestart(t *testing.T) {
 	batch(t, ran)
 	next <- struct{}{}
 	waitFor(t, "the sweep to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
+}
+
+// Resumed, but AutoAR restarts before a slot is free: the sweep goes back in the
+// queue by itself, and then on after its last finished batch.
+func TestResumedSweepInTheQueueOutlivesARestart(t *testing.T) {
+	ran, next := pauseSweep(t)
+	restartFast(t)
+	id := startPauseSweep(t)
+	batch(t, ran)
+	if _, err := PauseScanByID(id); err != nil {
+		t.Fatal(err)
+	}
+	next <- struct{}{}
+	waitFor(t, "the sweep to pause", isPaused(id))
+
+	freeOne := fillScanSlots(t)
+	if _, err := ResumeScanByID(id, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "it to queue", waitsInQueue(id))
+	for range 2 {
+		cutOffSweep(t, id)
+		if resumed, restarted, failed := simulateRestart(t); len(resumed) != 1 || len(restarted)+len(failed) != 0 {
+			t.Fatalf("resumed %v restarted %v failed %v", resumed, restarted, failed)
+		}
+		waitFor(t, "it to queue again", waitsInQueue(id))
+		if ck, ok := loadSweepCheckpoint(id); !ok || ck.Scanned != 2 || len(ran) != 0 {
+			t.Fatalf("checkpoint: %+v %v, %d batches", ck, ok, len(ran))
+		}
+	}
+	freeOne()
+	for _, want := range []string{"c", "e"} {
+		if got := batch(t, ran); !strings.Contains(got, want) {
+			t.Fatalf("batch %q, want the one with %s", got, want)
+		}
+		next <- struct{}{}
+	}
+	waitFor(t, "the sweep to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
+}
+
+// It is the same for a sweep that was paused before its first batch: it has no
+// checkpoint and starts from the beginning.
+func TestResumedSweepWithoutABatchOutlivesARestart(t *testing.T) {
+	ran, next := pauseSweep(t)
+	restartFast(t)
+	release, err := acquireGlobalSweep("other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := startPauseSweep(t)
+	waitFor(t, "the second sweep to wait", func() bool { return globalSweepActive.Load() == 2 })
+	if _, err := PauseScanByID(id); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "it to pause", isPaused(id))
+	release()
+
+	freeOne := fillScanSlots(t)
+	if _, err := ResumeScanByID(id, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "it to queue", waitsInQueue(id))
+	cutOffSweep(t, id)
+	if resumed, restarted, failed := simulateRestart(t); len(restarted) != 1 || len(resumed)+len(failed) != 0 {
+		t.Fatalf("resumed %v restarted %v failed %v", resumed, restarted, failed)
+	}
+	waitFor(t, "it to queue again", waitsInQueue(id))
+	freeOne()
+	for _, want := range []string{"a", "c", "e"} {
+		if got := batch(t, ran); !strings.Contains(got, want) {
+			t.Fatalf("batch %q, want the one with %s", got, want)
+		}
+		next <- struct{}{}
+	}
+	waitFor(t, "the sweep to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
+}
+
+// No restart starts a sweep that is paused, also not one that was resumed and
+// queued before and is paused again, though a slot is free.
+func TestARestartDoesNotStartAPausedSweep(t *testing.T) {
+	ran, next := pauseSweep(t)
+	restartFast(t)
+	id := startPauseSweep(t)
+	pauseAfter := func(wantBatch string, scanned int) {
+		t.Helper()
+		if got := batch(t, ran); !strings.Contains(got, wantBatch) {
+			t.Fatalf("batch %q, want the one with %s", got, wantBatch)
+		}
+		if _, err := PauseScanByID(id); err != nil {
+			t.Fatal(err)
+		}
+		next <- struct{}{}
+		waitFor(t, "the sweep to pause", isPaused(id))
+		for range 2 {
+			if a, b, c := simulateRestart(t); len(a)+len(b)+len(c) != 0 || !isPaused(id)() {
+				t.Fatalf("a restart must leave it alone: %v %v %v, %s", a, b, c, scanStatus(id))
+			}
+		}
+		if ck, ok := loadSweepCheckpoint(id); !ok || ck.Scanned != scanned || len(ran) != 0 {
+			t.Fatalf("checkpoint: %+v %v, %d batches", ck, ok, len(ran))
+		}
+	}
+	pauseAfter("a", 2)
+
+	freeOne := fillScanSlots(t)
+	if _, err := ResumeScanByID(id, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "it to queue", waitsInQueue(id))
+	freeOne()
+	pauseAfter("c", 4)
 }
 
 // A sweep a restart leaves paused shows the hits it has so far and sends them to

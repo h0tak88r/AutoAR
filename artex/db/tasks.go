@@ -253,6 +253,8 @@ type TaskCreateOptions struct {
 	StartedByRole string
 	// Workers is how many workers the task may have at once; 0 = the global setting.
 	Workers int
+	// Launch holds the opt-in launch settings, stored with the origin node.
+	Launch TaskLaunchOptions
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -285,11 +287,12 @@ func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string
 	// it, and the seeded target asset is anchored to it as lineage (the asset graph
 	// is global and shared, not isolated per task). Being a fact (not a special 'begin' kind) lets every
 	// intent uniformly connect to a fact node, including the first ones.
-	originPayload, _ := json.Marshal(map[string]any{
-		"summary":     "Task origin: " + description + "; Goal: " + goal,
-		"description": description,
-		"goal":        goal,
-	})
+	originPayload, _ := json.Marshal(struct {
+		Summary     string `json:"summary"`
+		Description string `json:"description"`
+		Goal        string `json:"goal"`
+		TaskLaunchOptions
+	}{"Task origin: " + description + "; Goal: " + goal, description, goal, opts.Launch})
 	if _, err := tx.Exec(`
 INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
 VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); err != nil {

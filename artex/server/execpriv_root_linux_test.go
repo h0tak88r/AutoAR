@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -153,6 +154,27 @@ print(subprocess.run(["sh", "-c", os.environ["PROBE"]], capture_output=True, tex
 		t.Fatal(err)
 	}
 	f.check(t, "custom tool", out)
+}
+
+// The interpreter of py_exec runs as the executor, and so does what it starts.
+func TestExecutorPyExecAsRoot(t *testing.T) {
+	f := newExecRootFixture(t)
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatalf("python3 is needed for py_exec: %v", err)
+	}
+	s := &Server{m: &Manager{pg: openToolsPG(t)}, execPriv: f.priv}
+	agent.SetPyExecCommand(s.pyExecCommand)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = agent.WithRunInfo(agent.WithTaskLifetime(ctx, ctx), agent.RunInfo{TaskID: 1, IntentID: 1})
+	tool := names(agent.NewToolSet(nil, "").WorkerTools())["py_exec"]
+	in, _ := json.Marshal(map[string]string{"code": `import os, subprocess
+print(subprocess.run(["sh", "-c", ` + strconv.Quote(f.probe()) + `], capture_output=True, text=True).stdout)`})
+	res, err := tool.Call(ctx, in, &actool.ToolContext{WorkingDir: f.work})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, "py_exec", res.Flatten())
 }
 
 // The script of a custom tool is written to the root-owned script directory, not

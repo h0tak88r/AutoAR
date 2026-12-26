@@ -220,7 +220,8 @@ jobs:
           go test -p=1 -timeout 20m $args
 
       # The hunts' firewall, their users and the rights of their files. These tests
-      # start programs as other users, so theirs goes where everybody may run it.
+      # start programs as other users, so theirs goes where everybody may run it. The
+      # database is named to sudo, whose -E does not keep the environment everywhere.
       - name: Test what needs root
         if: matrix.part == 'rest'
         env:
@@ -229,12 +230,13 @@ jobs:
           sudo apt-get install -y nftables
           printf '%s\n' '#!/bin/sh' 't=/usr/local/bin/$(basename "$1")' 'install -m755 "$1" "$t"' 'shift' 'exec "$t" "$@"' > "$RUNNER_TEMP/as-root"
           chmod 755 "$RUNNER_TEMP/as-root"
-          go test -p=1 -timeout 10m -v -exec "sudo -E env PATH=$PATH $RUNNER_TEMP/as-root" \
+          go test -p=1 -timeout 10m -v -exec "sudo env PATH=$PATH ARTEX_PG_DSN=$ARTEX_PG_DSN $RUNNER_TEMP/as-root" \
             -run 'AsRoot$|^TestHuntsCannotTouch|^TestFoldersFromBefore|^TestPauseFindsProcesses|^TestLookupsOfAHunt|^TestLoopbackStays|^TestExecDropShimInherits|^TestOpenJepaDirRefuses|^TestArchiveRefuses' \
             ./agent ./jepa ./scopeguard ./server > "$RUNNER_TEMP/root.log" 2>&1 \
             || { grep -v '^ *=== ' "$RUNNER_TEMP/root.log" | tail -n 200; exit 1; }
           grep -E '^(ok|--- )' "$RUNNER_TEMP/root.log"
-          ! grep -E '^ *--- SKIP' "$RUNNER_TEMP/root.log"
+          # With the reason, which stands above or below.
+          ! grep -E -B3 -A3 '^ *--- SKIP' "$RUNNER_TEMP/root.log"
 
       - name: Test the start script
         if: matrix.part == 'rest'

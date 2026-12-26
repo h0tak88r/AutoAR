@@ -42,7 +42,8 @@ type EgressProxy struct {
 	LogPrefix string
 	// FromRecorder is set on the direct leg of a chained proxy: its plain-HTTP
 	// requests come from the recording proxy, which names a Host that is not the
-	// host of the URL in its credentials (HostOverrideUser).
+	// host of the URL in its credentials (HostOverrideUser), and a failure of the
+	// operator's upstream proxy is answered with failRecorder.
 	FromRecorder bool
 
 	httpServer *http.Server
@@ -288,6 +289,10 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if up, err = pol.dialPinnedAddr(r.Context(), host, port, addr, p.proto("https-connect")); err != nil {
+		if p.FromRecorder && errors.Is(err, errUpstreamProxy) {
+			failRecorder(w, r)
+			return
+		}
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
@@ -375,6 +380,10 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	} else {
 		var up net.Conn
 		if up, addr, err = p.Policy.DialPinned(r.Context(), host, port, p.proto("http")); err != nil {
+			if p.FromRecorder && errors.Is(err, errUpstreamProxy) {
+				failRecorder(w, r)
+				return
+			}
 			fail(err.Error(), egressErrorStatus(err))
 			return
 		}
@@ -399,6 +408,11 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 			decision = EgressDecisionCaptureError
 		}
 		p.Policy.logDecision(host, port, addr.String(), p.proto("http"), decision, 0)
+		// The net.OpError of a tunnel names the address of the operator's proxy.
+		var op *net.OpError
+		if !viaCapture && p.Policy.upstream != nil && errors.As(err, &op) {
+			err = op.Err
+		}
 		fail(err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -414,6 +428,22 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	w.WriteHeader(resp.StatusCode)
 	n, _ := io.Copy(w, resp.Body)
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
+}
+
+// failRecorder tells the recording proxy that the operator's upstream proxy
+// failed, and not the target. The recording proxy reports a 502 or a closed
+// connection as a failure of the target; it knows this line, which is not HTTP,
+// by the text of the error that reading it gives.
+func failRecorder(w http.ResponseWriter, r *http.Request) {
+	// The line comes after the whole request: while the recording proxy still sends
+	// a body, net/http gives it the error of that write and not the one of the line.
+	_, _ = io.Copy(io.Discard, r.Body)
+	c, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	_, _ = io.WriteString(c, EnvEgressUpstreamProxy+"\r\n\r\n")
 }
 
 // checkHostOverride refuses a Host that a block rule names. The target of the URL

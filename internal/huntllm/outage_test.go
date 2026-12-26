@@ -233,6 +233,39 @@ func TestNewKeyEndsTheOutage(t *testing.T) {
 	}
 }
 
+// A provider that is paid in another way now is asked again at once. It is said to work
+// only when it has answered.
+func TestUnpausedProviderIsAskedAgainWithoutANotice(t *testing.T) {
+	var paid atomic.Bool
+	r := newRig(t, map[string]http.HandlerFunc{"opencode": status(200, okReply), "commandcode": func(w http.ResponseWriter, q *http.Request) {
+		if paid.Load() {
+			status(200, okReply)(w, q)
+			return
+		}
+		status(402, noCredit)(w, q)
+	}})
+	call := func(want, told string) {
+		t.Helper()
+		r.mu.Lock()
+		r.hits = nil
+		r.mu.Unlock()
+		if a := r.post(t, "member", workerReq); a.status != 200 || r.calls() != want || r.toldList() != told {
+			t.Fatalf("answer %d, calls %s, want %s; told %q, want %q", a.status, r.calls(), want, r.toldList(), told)
+		}
+	}
+	const told = "+opencode +workers commandcode/credit"
+	call("commandcode,opencode", told)
+	call("opencode", told)
+	r.Unpause("commandcode")
+	if len(r.Outages()) != 0 || r.toldList() != told {
+		t.Fatalf("outages %+v, told %q", r.Outages(), r.toldList())
+	}
+	call("commandcode,opencode", told) // still empty, which is known
+	paid.Store(true)
+	r.Unpause("commandcode")
+	call("commandcode", told+" +commandcode")
+}
+
 // A call can take minutes: what a person repaired meanwhile is no news.
 func TestRepairedDuringTheCallIsNotTold(t *testing.T) {
 	var last atomic.Int32

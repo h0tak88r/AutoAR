@@ -281,15 +281,18 @@ func FormatCostMicros(micros int64) string {
 // ARTEX_INTENT_BUDGET_{TOKENS,TURNS,COST} (with ARTEX_TASK_BUDGET_USD and
 // ARTEX_INTENT_BUDGET_USD as fallback aliases when *_COST is unset).
 // Unset, 0, or invalid = Unlimited.
-func BudgetsFromEnv() (task, intent Budget) {
+func BudgetsFromEnv() (task, intent Budget) { return BudgetsFrom(os.Getenv) }
+
+// BudgetsFrom is BudgetsFromEnv with the variables from getenv.
+func BudgetsFrom(getenv func(string) string) (task, intent Budget) {
 	env := func(k string) int64 {
-		n, _ := strconv.ParseInt(strings.TrimSpace(os.Getenv(k)), 10, 64)
+		n, _ := strconv.ParseInt(strings.TrimSpace(getenv(k)), 10, 64)
 		return n
 	}
 	envCost := func(primary, alias string) int64 {
-		v := strings.TrimSpace(os.Getenv(primary))
+		v := strings.TrimSpace(getenv(primary))
 		if v == "" {
-			v = strings.TrimSpace(os.Getenv(alias))
+			v = strings.TrimSpace(getenv(alias))
 		}
 		return parseCostMicros(v)
 	}
@@ -351,6 +354,14 @@ func NewBudgetLedgerWithCacheFactor(task, intent Budget, cacheFactor float64) *B
 		intent:      intent,
 		cacheFactor: normalizeBudgetCacheFactor(cacheFactor),
 	}
+}
+
+// Has reports whether l counts against these limits.
+func (l *BudgetLedger) Has(task, intent Budget) bool {
+	if l == nil {
+		return task == NewBudget(0, 0) && intent == NewBudget(0, 0)
+	}
+	return l.task == task && l.intent == intent
 }
 
 // CacheFactor returns the prompt-cache read weight applied by this ledger (1.0 when nil).
@@ -757,7 +768,7 @@ func PlannerWrapupBlocks(tool string) bool {
 	switch tool {
 	case "add_intent", "set_goals", "set_constraints",
 		"add_task_scope", "add_company_scope",
-		"Bash", "WebFetch", "web_search",
+		"Bash", "py_exec", "WebFetch", "web_search",
 		"Write", "Edit", "MultiEdit",
 		"shell_open", "shell_exec", "shell_write", "shell_read", "shell_close":
 		return true

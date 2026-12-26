@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"path/filepath"
 	"strconv"
@@ -68,6 +69,45 @@ func TaskToolOutputDir(base string, taskID int64, runDir string) string {
 // SessionToolOutputDir is the ToolOutputDir of a chat that works in runDir.
 func SessionToolOutputDir(base, sessionID, runDir string) string {
 	return toolOutputDir(base, runDir, SessionSpillDir(base, sessionID))
+}
+
+// spillDirCall reports whether a Read, LS or Grep call names a path in the spill
+// directory of its own task or chat session, and returns that directory. The id comes
+// from the run, never from the path, and only the absolute path of the
+// persisted-output message is accepted. Paths are compared as text only: the caller
+// opens the directory as an os.Root, which refuses every way out of it.
+func spillDirCall(ctx context.Context, base, tool string, in json.RawMessage) (string, bool) {
+	var fields struct {
+		FilePath string `json:"file_path"`
+		Path     string `json:"path"`
+	}
+	if ctx == nil || json.Unmarshal(in, &fields) != nil {
+		return "", false
+	}
+	var p string
+	switch tool {
+	case "Read":
+		p = fields.FilePath
+	case "LS", "Grep":
+		p = fields.Path
+	default: // never a tool that writes
+		return "", false
+	}
+	var dir string
+	switch run := RunInfoFrom(ctx); {
+	case run.TaskID > 0:
+		dir = TaskSpillDir(base, strconv.FormatInt(run.TaskID, 10))
+	case validChatSessionID(run.SessionID):
+		dir = SessionSpillDir(base, run.SessionID)
+	default:
+		return "", false
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(dir, p) // fails on a relative p
+	return dir, err == nil && filepath.IsLocal(rel)
 }
 
 // spillMarker is in every result whose full output Capture wrote to a spill file.

@@ -252,6 +252,9 @@ func mcpCVEsVerifierOnly(args map[string]any) bool {
 // mcpLaunchScan starts a whitelisted run_scan type for an MCP token of the
 // given role and returns its scan id.
 func mcpLaunchScan(role, typ, target, template, name string, args map[string]any) (string, string, error) {
+	if normalizeMCPScanType(typ) == scanTypePipeline {
+		return mcpLaunchPipeline(role, target, template, name, args)
+	}
 	return launchScanByType(mcpActorOf(role), typ, target, template, name, args)
 }
 

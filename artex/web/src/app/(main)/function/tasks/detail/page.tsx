@@ -603,6 +603,7 @@ function TaskDetailInner() {
             taskId={id}
             blockers={blockers}
             standsStill={paused || terminal || Boolean(task.queued)}
+            offerSaved={admin && !terminal}
             onBlockersChanged={reloadBlockers}
           />
         </TabsContent>

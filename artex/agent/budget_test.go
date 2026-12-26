@@ -346,7 +346,7 @@ func TestPlannerBudgetHooksAndTurnCap(t *testing.T) {
 	spend(lWrap, 80_000)
 	wm2 := lWrap.StartPlannerRound(true)
 	h := wrapPlannerBudgetHooks(nil, BudgetRound{WrapUp: true, Meter: wm2})
-	for _, blocked := range []string{"add_intent", "set_goals", "Bash", "WebFetch"} {
+	for _, blocked := range []string{"add_intent", "set_goals", "Bash", "py_exec", "WebFetch"} {
 		if ok, msg, _ := h.PreToolUse(context.Background(), blocked, nil); !ok || msg != PlannerBudgetWrapup {
 			t.Fatalf("wrap-up PreToolUse(%q) = (%v, %q), want blocked with PlannerBudgetWrapup", blocked, ok, msg)
 		}

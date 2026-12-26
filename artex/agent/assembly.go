@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"sync"
 
+	"github.com/Autumn-27/artex/intercept"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -20,6 +21,7 @@ type DeferredInfo struct {
 	DNSLogGuidance           string            // code-owned global callback policy, independent of skills
 	SSRFVerificationGuidance string            // operator-configured verification destination, independent of skills
 	FindingGuidance          string            // derived from the final permitted tools, including DB overrides
+	BuiltinNote              string            // how to use deferred built-in tools ("" when none is deferred)
 	SkillIndex               string            // names-only skill index for the system prompt ("" when no skills)
 	Deferred                 []string          // all MCP tool names (schema withheld)
 	GlobalNames              []string          // MCP names to list in the system-prompt block
@@ -87,8 +89,10 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 		out = resolve(ctx, agentKey, out)
 	}
 	out = filterRunTools(ctx, out)
-	// Tool RAG (off by default): lexical projection of the bound list; only removes.
-	out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	if !deferBuiltinTools(agentKey, out, &def) {
+		// Tool RAG (off by default): lexical projection of the bound list; only removes.
+		out = applyToolRAG(ctx, agentKey, out, def.Deferred, bm25Score)
+	}
 	out, def.FindingGuidance = findingWorkflowTools(agentKey, out)
 	def.DNSLogGuidance = dnslogGuidance
 	for i, t := range out {
@@ -124,5 +128,8 @@ func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.T
 			res, err = actool.Errorf(fmt.Sprintf("internal error in tool %s: %v (this call has failed; try different arguments or another tool)", g.Name(), r)), nil
 		}
 	}()
+	if tc != nil && tc.ToolUseID != "" {
+		ctx = intercept.WithCoordinationCall(ctx, tc.ToolUseID)
+	}
 	return g.CoreTool.Call(ctx, in, tc)
 }

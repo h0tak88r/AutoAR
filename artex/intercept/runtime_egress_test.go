@@ -29,6 +29,15 @@ func TestRuntimeEgressDoesNotInterpretScriptData(t *testing.T) {
 			t.Fatalf("script data gated: %s %+v %+v", command, requests, result)
 		}
 	}
+	pyExec := `{"code":"print('https://unknown.invalid')"}`
+	for tool, input := range map[string]string{"py_exec": pyExec, "ExecuteExtraTool": `{"tool_name":"py_exec","params":` + pyExec + `}`} {
+		if requests, result := g.ic.CheckTargets(ctx, g.scope, tool, []byte(input)); result.Code != "" || len(requests) != 0 {
+			t.Fatalf("%s: script data gated: %+v %+v", tool, requests, result)
+		}
+		if requests, result := g.ic.CheckTargets(g.ctx(), g.scope, tool, []byte(input)); result.Code != "" || len(requests) != 1 {
+			t.Fatalf("%s outside the sandbox: %+v %+v, want the target requested", tool, requests, result)
+		}
+	}
 	if result := GateRenderedCommand(ctx, "local_python", "print('https://unknown.invalid')"); result.Code != "" {
 		t.Fatalf("rendered script data gated: %+v", result)
 	}
@@ -234,6 +243,7 @@ func TestRuntimeEgressExemptsOwnProxyForShellAndRenderedCommands(t *testing.T) {
 	sandboxed := WithRuntimeEgress(g.ctx())
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
 	shellOpen := `{"command":"curl -x http://artex-egress-7:3128 https://app.example.com/"}`
+	pyExec := `{"code":"requests.get('https://app.example.com/', proxies={'https': 'http://artex-egress-7:3128'})"}`
 	for _, tc := range []struct {
 		tool  string
 		input string
@@ -241,6 +251,8 @@ func TestRuntimeEgressExemptsOwnProxyForShellAndRenderedCommands(t *testing.T) {
 		{"shell_open", shellOpen},
 		{"shell_send", `{"text":"ALL_PROXY=socks5h://artex-egress-7:1080 curl https://app.example.com/"}`},
 		{"ExecuteExtraTool", `{"tool_name":"shell_open","params":` + shellOpen + `}`},
+		{"py_exec", pyExec},
+		{"ExecuteExtraTool", `{"tool_name":"py_exec","params":` + pyExec + `}`},
 	} {
 		reqs, res := g.ic.CheckTargets(sandboxed, g.scope, tc.tool, []byte(tc.input))
 		if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "app.example.com" {
@@ -339,6 +351,7 @@ func TestWorkerCommandExemptsConfiguredADBEndpoints(t *testing.T) {
 		}{
 			{"shell_open", `{"command":"adb -s 192.168.1.50:5555 shell id"}`},
 			{"shell_send", `{"text":"adb connect 192.168.1.50:5555\n"}`},
+			{"py_exec", `{"code":"subprocess.run(['adb', 'connect', '192.168.1.50:5555'])"}`},
 			{"ExecuteExtraTool", `{"tool_name":"shell_open","params":{"command":"adb -s 192.168.1.50:5555 shell id"}}`},
 		} {
 			reqs, res := check(ctx, tc.tool, tc.input)

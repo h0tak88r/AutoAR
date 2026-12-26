@@ -26,8 +26,9 @@ type runtimeEgressKey struct{}
 
 // WithRuntimeEgress marks mandatory sandbox execution. Only trusted context
 // setup may set this; tool arguments cannot opt out of the target gate. It
-// applies to Bash preflight and rendered command/script handlers, never to a
-// custom tool's generic preflight: its kind can change during an intent.
+// applies to Bash and py_exec preflight and rendered command/script handlers,
+// never to a custom tool's generic preflight: its kind can change during an
+// intent.
 func WithRuntimeEgress(ctx context.Context) context.Context {
 	return context.WithValue(ctx, runtimeEgressKey{}, true)
 }
@@ -50,7 +51,7 @@ func WithWorkerCommandExemptions(ctx context.Context, endpoints ...string) conte
 
 // SetWorkerCommandExemptions installs the function that lists platform
 // endpoints (exact host:port, e.g. ADB device endpoints from ARTEX_ADB_ENDPOINTS)
-// exempt only for worker commands (Bash, interactive shell, and rendered
+// exempt only for worker commands (Bash, py_exec, interactive shell, and rendered
 // command/script tools). Entries are computed at check time, never written to
 // task_scope, never applied to direct panel connections or non-worker tools,
 // and never override asset block rules.
@@ -106,25 +107,28 @@ func IsADBEndpoint(raw string) bool {
 }
 
 // workerCommandTool reports whether tool runs its command in the sandbox
-// worker: Bash and the interactive shell. Monitor runs in the panel and is not
-// offered while the sandbox is required.
+// worker: Bash, py_exec and the interactive shell. Monitor runs in the panel and
+// is not offered while the sandbox is required.
 func workerCommandTool(tool string, input []byte) bool {
 	if inner, _, ok := UnwrapExtraTool(tool, input); ok {
 		tool = inner
 	}
 	switch tool {
-	case "Bash", "shell_open", "shell_send":
+	case "Bash", "py_exec", "shell_open", "shell_send":
 		return true
 	}
 	return false
 }
 
+// runtimeEgressOwnsCall reports whether the sandbox proxy enforces the egress of
+// the call, so that its text needs no scan. This holds for Bash and py_exec only:
+// with a required sandbox both run in the task's worker or fail.
 func runtimeEgressOwnsCall(ctx context.Context, tool string, input []byte) bool {
 	if inner, _, ok := UnwrapExtraTool(tool, input); ok {
 		tool = inner
 	}
 	enabled, _ := ctx.Value(runtimeEgressKey{}).(bool)
-	return enabled && tool == "Bash"
+	return enabled && (tool == "Bash" || tool == "py_exec")
 }
 
 // runtimeEgressMayOwnCall skips only task-scoped calls with no enabled block

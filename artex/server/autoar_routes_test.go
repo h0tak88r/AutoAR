@@ -27,6 +27,7 @@ var routeClasses = map[perm.Perm][]string{
 		"POST /api/autoar/browser-scope",
 		"GET /api/autoar/updates",
 		"POST /api/autoar/models-back",
+		"PUT /api/autoar/limits",
 		"POST /api/agents",
 		"DELETE /api/agents/{key}",
 		"PATCH /api/agents/{key}",

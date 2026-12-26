@@ -371,7 +371,7 @@ func (o *owned) placed(id string, rest []string, tenants []param, th *thing) boo
 			return false
 		case !strings.HasPrefix(t.key, "x-") && !th.sent[id] && !th.known["at "+kind] && kind != "account" && !slices.Contains(spaceKinds, kind):
 			return false // the request that made it named no project, so this one says nothing
-		case !slices.Contains(slices.Collect(maps.Values(own)), true), own[kind], strings.HasPrefix(t.key, "x-"), kind == "account", kind == "tenant", isAccount(kind):
+		case !slices.Contains(slices.Collect(maps.Values(own)), true), own[kind], strings.HasPrefix(t.key, "x-"), kind == "account", kind == "tenant", isAccountKind(kind):
 			return true
 		}
 		return formOf(t.value) != "" || isLongID(t.value) // but not project=default inside an own account
@@ -1142,7 +1142,7 @@ func (o *owned) see(x *exchange) {
 				o.marks[markKey(kind, v)] |= runs
 			}
 		}
-		mine := who == own && !isAccount(kind)
+		mine := who == own && !isAccountKind(kind)
 		switch _, login := o.acc.loginOf(m); {
 		case private:
 			mine = true

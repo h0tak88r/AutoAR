@@ -41,6 +41,12 @@ func TestDeleteRulesWhileRequestsAreWatched(t *testing.T) {
 			t.Errorf("not watched, but let through: %s", cmd)
 		}
 	}
+	for _, watched = range []bool{true, false} {
+		code := toolInput(t, map[string]string{"code": `http.delete("https://app.example.com/api/items/5")`})
+		if _, hit := i.MatchBuiltin("py_exec", code); hit == watched {
+			t.Errorf("py_exec, watched %v: refused %v", watched, hit)
+		}
+	}
 	watched = true
 	if !denied("Bash", `rm -rf /`) {
 		t.Error("another rule is gone too")

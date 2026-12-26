@@ -52,7 +52,7 @@ func RunDomain(opts ScanOptions) (*Result, error) {
 		return nil, fmt.Errorf("domain is required")
 	}
 
-	_ = envloader.LoadEnv()
+	_ = envloader.LoadEnvOnce()
 	if err := db.CheckType(); err != nil {
 		return nil, err
 	}

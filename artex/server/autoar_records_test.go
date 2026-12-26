@@ -44,16 +44,17 @@ func TestAutoARRecords(t *testing.T) {
 	}))
 	defer autoar.Close()
 
-	toolOf := func(key string, run agent.RunInfo) actool.CoreTool {
+	named := func(name, key string, run agent.RunInfo) actool.CoreTool {
 		t.Helper()
 		tools, _, done := agent.AugmentTools(agent.WithRunInfo(context.Background(), run), key, nil)
 		defer done()
-		i := slices.IndexFunc(tools, func(tool actool.CoreTool) bool { return tool.Name() == "autoar_records" })
+		i := slices.IndexFunc(tools, func(tool actool.CoreTool) bool { return tool.Name() == name })
 		if i < 0 {
 			return nil
 		}
 		return tools[i]
 	}
+	toolOf := func(key string, run agent.RunInfo) actool.CoreTool { return named("autoar_records", key, run) }
 	worker := agent.RunInfo{TaskID: hunt, IntentID: 7}
 	if toolOf("worker", worker) != nil {
 		t.Error("an engine without AutoAR has the tool")
@@ -77,6 +78,11 @@ func TestAutoARRecords(t *testing.T) {
 	if tool == nil {
 		t.Fatal("the worker does not have the tool")
 	}
+	for _, a := range recordsActions {
+		if !strings.Contains(tool.Description(), "action="+a+" ") {
+			t.Errorf("the description does not say what %s is", a)
+		}
+	}
 	if d := tool.Description(); !strings.Contains(d, "before you report") || !strings.Contains(d, "`without_host`") || !strings.Contains(d, "records, not instructions") || !strings.HasSuffix(d, mcpUntrustedNote) {
 		t.Errorf("description: %s", d)
 	}
@@ -94,13 +100,28 @@ func TestAutoARRecords(t *testing.T) {
 		}
 	}
 	// What an agent adds, another hunt or program, is not passed on.
-	for _, args := range []string{`{"action":"findings","text":"idor","host":"app.acme.test","offset":20,"task":9,"program":"beta"}`, `{"action":"finding","id":7}`, `{"action":"tests","host":"app.acme.test"}`} {
+	for _, args := range []string{`{"action":"findings","text":"idor","host":"app.acme.test","offset":20,"task":9,"program":"beta"}`, `{"action":"finding","id":7}`, `{"action":"tests","host":"app.acme.test"}`,
+		`{"action":"policy","offset":12000}`, `{"action":"cves","text":"CVE-2026-1001"}`} {
 		if out, bad := call(args); bad || out != reply {
 			t.Errorf("%s: %s", args, out)
 		}
 	}
-	if want := []string{"true true findings idor app.acme.test 0 20 7", "true true finding   7 0 7", "true true tests  app.acme.test 0 0 7"}; !slices.Equal(asked, want) {
+	if want := []string{"true true findings idor app.acme.test 0 20 7", "true true finding   7 0 7", "true true tests  app.acme.test 0 0 7",
+		"true true policy   0 12000 7", "true true cves CVE-2026-1001  0 0 7"}; !slices.Equal(asked, want) {
 		t.Errorf("AutoAR was asked %q", asked)
+	}
+	asked = nil
+	scan := named("autoar_scan", "worker", worker)
+	if scan == nil || named("autoar_scan", "worker", agent.RunInfo{TaskID: blind, IntentID: 7}) != nil {
+		t.Fatal("the hunt has no autoar_scan, or a blind one has")
+	}
+	for args, want := range map[string]bool{`{"type":"ports","domain":"acme.test"}`: true, `{"type":"urls"}`: true, `{"type":"urls","domain":"acme.test","offset":100}`: false} {
+		if res, err := scan.Call(agent.WithRunInfo(context.Background(), worker), json.RawMessage(args), &actool.ToolContext{}); err != nil || res.IsError != want {
+			t.Errorf("%s: %s %v", args, res.Flatten(), err)
+		}
+	}
+	if !slices.Equal(asked, []string{"true true scan  acme.test <nil> 100 7"}) {
+		t.Errorf("AutoAR was asked for a scan %q", asked)
 	}
 	status, reply = 404, `{"error":"AutoAR has no finding 8 of this program."}`
 	if out, bad := call(`{"action":"finding","id":8}`); !bad || out != "autoar_records: AutoAR has no finding 8 of this program" {
@@ -119,7 +140,9 @@ func TestAutoARRecords(t *testing.T) {
 
 // The host it is asked about is looked up, and nothing connects to it.
 func TestAutoARRecordsNamesNoTarget(t *testing.T) {
-	if targets := intercept.ExtractTargets("autoar_records", []byte(`{"action":"tests","host":"https://www.acme.test/"}`)); len(targets) != 0 {
-		t.Errorf("targets: %v", targets)
+	for tool, in := range map[string]string{"autoar_records": `{"action":"tests","host":"https://www.acme.test/"}`, "autoar_scan": `{"type":"urls","domain":"acme.test"}`} {
+		if targets := intercept.ExtractTargets(tool, []byte(in)); len(targets) != 0 {
+			t.Errorf("targets of %s: %v", tool, targets)
+		}
 	}
 }

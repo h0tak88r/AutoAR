@@ -161,7 +161,7 @@ func apiGetScanPhaseLogs(c *gin.Context) {
 
 type fileEntry struct {
 	FileName  string `json:"file_name"`
-	LocalPath string `json:"local_path"`
+	LocalPath string `json:"local_path,omitempty"`
 	SizeBytes int64  `json:"size_bytes"`
 	IsJSON    bool   `json:"is_json"`
 	LineCount int    `json:"line_count,omitempty"`
@@ -626,6 +626,18 @@ func listLocalFiles(scanID string) ([]fileEntry, error) {
 	return append(localEntries, merged...), nil
 }
 
+// sortedResultFiles lists the files of a scan as its page shows them: JSON first, then by name.
+func sortedResultFiles(scanID string) ([]fileEntry, error) {
+	entries, err := listLocalFiles(scanID)
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsJSON != entries[j].IsJSON {
+			return entries[i].IsJSON
+		}
+		return strings.Compare(entries[i].FileName, entries[j].FileName) < 0
+	})
+	return entries, err
+}
+
 // resultFileTooLargeError reports a result file over the read cap. It carries
 // the size and, when the file is on local disk, its path, so callers can say so
 // or stream it (parseOversizedJSONLFile) instead of reading it whole.
@@ -780,19 +792,11 @@ func apiScanResultsSummary(c *gin.Context) {
 		rec.Private = db.IsScanPrivate(rec.ScanID)
 	}
 
-	entries, err := listLocalFiles(scanID)
+	entries, err := sortedResultFiles(scanID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to list files: %v", err)})
 		return
 	}
-
-	// Sort: JSON files first, then alphabetically
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsJSON != entries[j].IsJSON {
-			return entries[i].IsJSON
-		}
-		return strings.Compare(entries[i].FileName, entries[j].FileName) < 0
-	})
 
 	pageItems, total := paginateFileEntries(entries, page, perPage)
 
@@ -828,18 +832,11 @@ func apiScanResultFiles(c *gin.Context) {
 	}
 	page, perPage := parseScanResultsPagination(c)
 
-	entries, err := listLocalFiles(scanID)
+	entries, err := sortedResultFiles(scanID)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to list files: %v", err)})
 		return
 	}
-
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].IsJSON != entries[j].IsJSON {
-			return entries[i].IsJSON
-		}
-		return strings.Compare(entries[i].FileName, entries[j].FileName) < 0
-	})
 
 	pageItems, total := paginateFileEntries(entries, page, perPage)
 

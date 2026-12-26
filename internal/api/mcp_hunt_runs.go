@@ -1,13 +1,11 @@
 package api
 
-// The `hunt_runs` MCP tool: what an agent or a teammate reads of the hunts over MCP. It
-// changes nothing: a hunt costs money, so only a person starts, stops or answers one, in the
-// dashboard. An agent that is told to "hunt" a program must not start one by mistake.
+// What the `hunt_runs` MCP tool reads of a hunt in its own words, shorter than the engine
+// has it. Its other actions are requests of the Hunt pages: mcp_hunt_actions.go.
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,51 +13,19 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-var mcpHuntRunsTool = mcpTool{
-	Name: "hunt_runs",
-	Description: "Read the hunts that run in the dashboard under Hunt. Reading only: no tool starts, stops, answers or deletes a hunt, a person does that in the dashboard. " +
-		"When you are told to hunt a program, test it yourself with your own tools. " +
-		"action=list (id, state, goals, findings and page of each hunt) | status (one hunt: its goals, rules and results in numbers) " +
-		"| observations (what its agents noted, the latest first; kind=fact by default) | coverage (what was tested, and what is left) " +
-		"| activity (what its agents did, the latest first) | blockers (what it waits for from a person). " +
-		"Its findings with their reports: list_findings finder=hunt:<id>, then get_finding.",
-	InputSchema: obj(map[string]any{
-		"action":  strProp("list | status | observations | coverage | activity | blockers"),
-		"id":      strProp("number of the hunt (every action but list)"),
-		"kind":    strProp("fact (what a test showed) | intent (a test: planned, running or done) | hint | digest (action=observations; default fact)"),
-		"q":       strProp("text filter (action=observations)"),
-		"session": strProp("main (the agent you chat with) | plan (the planner) | intent:<id> (one test, id from action=observations kind=intent) (action=activity; default plan)"),
-		"entry":   intProp("seq of one entry, to read all of it (action=activity)"),
-		"before":  intProp("only entries older than this seq (action=activity)"),
-		"page":    intProp("page, from 1 (action=observations)"),
-		"limit":   intProp("max rows (default 20, max 200)"),
-	}, "action"),
-}
+// huntOwnReads are the actions of huntRead.
+var huntOwnReads = []string{"list", "status", "observations", "coverage", "activity", "blockers"}
 
-func init() {
-	mcpTools = append(mcpTools, mcpHuntRunsTool)
-	mcpRoleTools["hunt_runs"] = mcpHuntRuns
-}
-
-func mcpHuntRuns(role, actor, _ string, args map[string]any) map[string]any {
-	action, id := strings.ToLower(strings.TrimSpace(argStr(args, "action"))), strings.TrimSpace(argStr(args, "id"))
-	switch action {
-	case "list", "status", "observations", "coverage", "activity", "blockers":
-	case "create", "start", "resume", "stop", "answer":
-		return mcpErr(fmt.Errorf("hunts are read-only here: only a person can %s one, in the dashboard under Hunt. Do not look for another way. Test with your own tools, and record it with tasks and create_finding", action))
-	default:
-		return mcpErr(errors.New("hunt_runs: action must be one of list | status | observations | coverage | activity | blockers"))
+func mcpHuntRuns(role, actor, base string, args map[string]any) map[string]any {
+	action, id := strings.ToLower(strings.TrimSpace(argStr(args, "action"))), huntWord(args["id"])
+	if !slices.Contains(huntOwnReads, action) {
+		return huntRunsTool.call(role, actor, base, args)
 	}
-	cl, err := huntengine.NewClient()
-	if errors.Is(err, huntengine.ErrOff) {
-		return mcpErr(errors.New("hunt is not set up on this AutoAR; docs/HUNT_ENGINE.md says how an admin sets it up"))
-	}
+	cl, err := huntMCPClient()
 	if err != nil {
-		return mcpErr(errors.New("the hunt engine is set up wrongly"))
+		return mcpErr(err)
 	}
 	if n, err := strconv.ParseInt(id, 10, 64); action != "list" && (err != nil || n <= 0) {
 		return mcpErr(fmt.Errorf("there is no hunt %q; action=list shows the number of each hunt", id))
@@ -71,12 +37,8 @@ func mcpHuntRuns(role, actor, _ string, args map[string]any) map[string]any {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	// The engine shows the caller what its pages show them: a member sees no passwords and keys.
-	engineRole := huntengine.RoleMember
-	if role == mcpRoleAdmin {
-		engineRole = huntengine.RoleAdmin
-	}
 	read := func(path string, out any) error {
-		return cl.JSONAs(ctx, actor, engineRole, http.MethodGet, path, nil, out)
+		return cl.JSONAs(ctx, actor, huntTokenRole(role), http.MethodGet, path, nil, out)
 	}
 	text, err := huntRead(read, action, id, limit, args)
 	if err != nil {

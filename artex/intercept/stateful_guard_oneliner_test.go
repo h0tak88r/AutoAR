@@ -193,6 +193,94 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: nil,
 		},
 		{
+			// An escaped quote does not close the printed literal, so the call
+			// after the literal is code.
+			name:      "php_escaped_quote_then_post",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api"); echo "a\"b" . curl_setopt($c, CURLOPT_POST, true);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "perl_escaped_quote_then_post",
+			command:   `perl -e 'print "a\"b", HTTP::Request->new(POST => "https://target.lab.local/api")'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "ruby_escaped_quote_then_post",
+			command:   `ruby -e 'puts "a\"b", Net::HTTP::Post.new(URI("https://target.lab.local/api"))'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "php_ansi_c_escaped_quote_then_post",
+			command:   `php -r $'$c=curl_init("https://target.lab.local/api"); echo "a\\\"b" . curl_setopt($c, CURLOPT_POST, true);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "php_heredoc_escaped_quote_then_post",
+			command:   "php <<'EOF'\n<?php $c=curl_init(\"https://target.lab.local/api\"); echo \"a\\\"b\" . curl_setopt($c, CURLOPT_POST, true);\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A quote of another kind inside a literal is text.
+			name:      "php_other_quote_kind_then_post",
+			command:   `php -r '$c=curl_init("https://target.lab.local/api"); echo '\''a"b'\'' . curl_setopt($c, CURLOPT_POST, true);'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			name:      "perl_apostrophe_in_printed_literal_then_post",
+			command:   `perl -e 'print "it'"'"'s", HTTP::Request->new(POST => "https://target.lab.local/api")'`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Quotes inside a regex literal do not open a string.
+			name:      "ruby_regex_with_quotes_then_post",
+			command:   "ruby <<'EOF'\nu=URI(\"https://target.lab.local/api\"); puts /[\"'][\"']/.source, Net::HTTP::Post.new(u)\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Quotes inside a Perl quote operator do not open a string.
+			name:      "perl_quote_operator_mixed_quotes_then_post",
+			command:   "perl <<'EOF'\nprint q('\"'\"), HTTP::Request->new(POST => \"https://target.lab.local/api\")\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// Quotes in a heredoc body pair up across kinds.
+			name:      "ruby_heredoc_mixed_quotes_then_post",
+			command:   "ruby <<'EOF'\nputs <<T\n\"a'b\"'\nT\nputs Net::HTTP::Post.new(URI('https://target.lab.local/api'))\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A variable named like a Perl quote operator is not one.
+			name:      "ruby_print_variable_and_documentation",
+			command:   `ruby -e 's="note";puts s, "Net::HTTP::Post.new(1)"'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
+			// A conditional that only selects printed text stays a read.
+			name:      "perl_print_conditional_documentation",
+			command:   `perl -e 'print $ok ? "HTTP::Request->new(POST => 1)" : "no"'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
+			// The shell does not parse, so the raw text is scanned with its
+			// quotes still escaped.
+			name:      "php_unparsed_shell_escaped_quotes_post",
+			command:   `echo $(( ; php -r "\$c=curl_init(\"https://target.lab.local/api\"); echo \"ok\" . curl_setopt(\$c, CURLOPT_POST, true);"`,
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// No HTTP client in the one-liner: nothing to lease, and a bare host
 			// name is not a declared target.
 			name:      "php_no_http",

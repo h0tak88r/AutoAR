@@ -766,12 +766,13 @@ func RecordGateConstantFact(ts *db.ExplorationStore, originIntentID int64, rec G
 		"confidence":   "observed",
 		"evidence":     evidence,
 	}
-	factID, err := ts.AddNode(db.KindFact, payload, 0, "confirmed", "system", nil)
+	var links []db.NodeLink
+	if originIntentID > 0 {
+		links = append(links, db.NodeLink{From: originIntentID, Rel: db.RelYields})
+	}
+	factID, err := ts.AddNodeWithLinks(db.KindFact, payload, 0, "confirmed", "system", nil, links...)
 	if err != nil {
 		return 0, err
-	}
-	if originIntentID > 0 {
-		_ = ts.Link(originIntentID, db.RelYields, factID)
 	}
 	closeHypothesesForGateConstant(ts, factID, rec)
 	return factID, nil

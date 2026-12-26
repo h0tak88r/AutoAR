@@ -38,16 +38,69 @@ test("the mailbox is used only when its switch is on, and cannot be switched on 
   assert.match(show(ProgramInbox), /Loading/);
   const none = show(ProgramInbox, { type: "inboxLoaded", inbox: null });
   assert.match(none, off);
-  assert.match(none, /No Gmail can be used/);
-  const inbox = { mailboxes: ["tester@example.com"], address: "" };
+  assert.match(none, /Could not check whether the hunt can sign up/);
+  const inbox = { mailboxes: ["tester@example.com"], address: "", all_mail: false };
   const loaded = show(ProgramInbox, { type: "inboxLoaded", inbox });
   assert.match(loaded, /aria-checked="false"/);
   assert.doesNotMatch(loaded, off);
   assert.match(loaded, /tester@example\.com.*up to 5 test accounts with it/s);
+  assert.match(loaded, /Off: the hunt makes no test accounts itself/);
   const alias = { type: "inboxLoaded", inbox: { ...inbox, address: "hunter-7@wearehackerone.com" } };
   const on = show(ProgramInbox, alias, { type: "signupsTicked", ticked: true });
   assert.match(on, /up to 5 test accounts with hunter-7@wearehackerone\.com/);
   assert.match(on, /aria-checked="true"/);
+  assert.doesNotMatch(on, /Off:/);
+});
+
+test("the form names the switch that keeps a hunt from signing up", () => {
+  const without = (...missing) =>
+    show(
+      ProgramInbox,
+      { type: "signupsTicked", ticked: true },
+      { type: "inboxLoaded", inbox: { mailboxes: [], address: "", all_mail: false, missing } },
+    );
+  const server = /Sign-ups are off on AutoAR(?:&#x27;|')s server: it needs AUTOAR_HUNT_ALLOW_SENSITIVE=1\./;
+  const mailbox = /No Gmail can be used/;
+  for (const [html, says, not] of [
+    [without("server"), server, mailbox],
+    [without("mailbox"), mailbox, server],
+  ]) {
+    assert.match(html, says);
+    assert.doesNotMatch(html, not);
+    assert.match(html, /aria-checked="false"[^>]* disabled=""/);
+  }
+  assert.match(without("server", "mailbox"), new RegExp(`${server.source} ${mailbox.source}`));
+});
+
+test("the accounts are asked for with the platform, for those the program hands out", async () => {
+  const { api } = await import("@/lib/api");
+  let asked = "";
+  globalThis.fetch = async (url) => {
+    asked = url;
+    return new Response('{"accounts":[]}');
+  };
+  await api.huntTestAccounts("h1", "acme");
+  assert.equal(asked, "/api/hunt/engine/test-accounts?platform=h1&program=acme");
+});
+
+test("the form says that the hunt reads all mail, and only when AutoAR says so", async () => {
+  const inbox = { mailboxes: ["tester@example.com"], address: "", all_mail: false };
+  const about = (more) => show(ProgramInbox, { type: "inboxLoaded", inbox: { ...inbox, ...more } });
+  const all = /reads the mails to them\. It also reads all other mail in these mailboxes\./;
+  for (const address of ["", "hunter-7@wearehackerone.com"]) {
+    assert.match(about({ address }), /reads the mails to them\.</);
+    assert.match(about({ address, all_mail: true }), all);
+  }
+  const { api } = await import("@/lib/api");
+  const answer = { available: true, mailboxes: ["tester@example.com"], address: "" };
+  for (const [more, want] of [
+    [{ all_mail: true }, true],
+    [{ all_mail: false }, false],
+    [{}, false],
+  ]) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ ...answer, ...more }));
+    assert.equal((await api.huntInbox("h1", "acme")).all_mail, want);
+  }
 });
 
 test("the standard limits are a text to edit; what the program says can only be read", () => {

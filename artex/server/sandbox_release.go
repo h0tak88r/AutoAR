@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -199,6 +200,13 @@ func (m *Manager) lockTaskSandbox(taskID string) func() {
 		}
 		m.sandboxLockMu.Unlock()
 	}
+}
+
+// releaseFinishedTask is the terminal hook. A task whose workers drained keeps its
+// exec context, so its Python sessions are closed here.
+func (s *Server) releaseFinishedTask(taskID string) {
+	agent.ClosePyExecSessions(taskID)
+	s.releaseFinishedTaskSandbox(taskID)
 }
 
 // releaseFinishedTaskSandbox asynchronously removes the worker, egress proxy,

@@ -47,6 +47,7 @@ const (
 	huntCallbackQuiet = time.Hour
 
 	publicOriginKey = "public_origin"
+	publicURLEnv    = "AUTOAR_PUBLIC_URL"
 )
 
 var (
@@ -137,7 +138,7 @@ func huntCallbackView(cb db.HuntCallback, base string) gin.H {
 // publicOrigin is where AutoAR is reached from outside: AUTOAR_PUBLIC_URL, or
 // the address an admin last opened it at. The engine only knows the internal one.
 func publicOrigin() string {
-	if v := strings.TrimRight(strings.TrimSpace(os.Getenv("AUTOAR_PUBLIC_URL")), "/"); v != "" {
+	if v := strings.TrimRight(strings.TrimSpace(os.Getenv(publicURLEnv)), "/"); v != "" {
 		return v
 	}
 	v, _ := db.GetSetting(publicOriginKey)
@@ -152,7 +153,7 @@ var publicOriginSeen sync.Map // origins looked at since the start
 // its next chance.
 func notePublicOrigin(c *gin.Context) {
 	base := mcpBaseURL(c)
-	if os.Getenv("AUTOAR_PUBLIC_URL") != "" || !requestIsAdmin(c) || currentUsername(c) == "" {
+	if os.Getenv(publicURLEnv) != "" || !requestIsAdmin(c) || currentUsername(c) == "" {
 		return
 	}
 	if _, seen := publicOriginSeen.LoadOrStore(base, true); seen {
@@ -174,7 +175,7 @@ func notePublicOrigin(c *gin.Context) {
 // stands for, or why targets cannot reach AutoAR.
 func huntCallbackBase(ctx context.Context) (base string, addrs []string, why string) {
 	if base = publicOrigin(); base == "" {
-		return "", nil, "AutoAR does not know its public address; the operator can set AUTOAR_PUBLIC_URL."
+		return "", nil, "AutoAR does not know its public address; an admin sets it in Settings, Hunts."
 	}
 	addrs, why = publicAddrs(ctx, base)
 	return base, addrs, why
@@ -183,7 +184,7 @@ func huntCallbackBase(ctx context.Context) (base string, addrs []string, why str
 func publicAddrs(ctx context.Context, base string) (addrs []string, why string) {
 	u, err := url.Parse(base)
 	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
-		return nil, "AUTOAR_PUBLIC_URL is not a web address."
+		return nil, "AutoAR's public address, " + base + ", is not a web address."
 	}
 	ctx, cancel := context.WithTimeout(ctx, huntCallbackNS)
 	defer cancel()

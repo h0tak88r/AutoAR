@@ -65,10 +65,9 @@ func (s *Server) hostTools(ctx context.Context) ([]actool.CoreTool, map[string][
 	// name into a deferred entry only for agents it's actually bound to (so we don't
 	// advertise a tool the per-agent binding will drop from the callable set).
 	deferred := map[string][]string{}
-	rows, _ := s.m.pg.ListCustomTools()
-	for _, t := range rows {
-		if t.Deferred && t.Enabled {
-			deferred[t.Key] = t.Agents
+	for _, t := range custom {
+		if ct, ok := t.(*customTool); ok && ct.deferred && ct.enabled {
+			deferred[ct.Name()] = ct.agents
 		}
 	}
 	return tools, deferred

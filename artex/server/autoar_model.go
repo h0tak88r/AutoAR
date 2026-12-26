@@ -376,19 +376,6 @@ func (m *textMasker) encoded(x map[string]any) {
 	}
 }
 
-// maskBody returns a stored body with the secrets masked, and its new length.
-func maskBody(m *textMasker, f io.ReadSeeker, size int64) (io.ReadSeeker, int64, error) {
-	if m == nil {
-		return f, size, nil
-	}
-	raw, err := io.ReadAll(f)
-	if err != nil {
-		return nil, 0, err
-	}
-	masked := m.Replace(string(raw))
-	return strings.NewReader(masked), int64(len(masked)), nil
-}
-
 // writeMasked is writeJSON for data that can hold a test account's password.
 func (s *Server) writeMasked(w http.ResponseWriter, r *http.Request, taskID string, v any) {
 	m := s.secretMasker(r, taskID)

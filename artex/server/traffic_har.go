@@ -243,8 +243,11 @@ func (s *Server) exportTrafficHAR(w http.ResponseWriter, r *http.Request) {
 	}
 	pq.Hosts = hosts
 	pq.MatchNone = q.Get("company") != "" && len(hosts) == 0
-	pq.Hidden = hiddenBy(s.secretMasker(r, ""))
-	doc, meta, err := tr.ExportHAR(pq, traffic.HARExportOptions{CreatorVersion: BuildVersion})
+	opts := traffic.HARExportOptions{CreatorVersion: BuildVersion}
+	if m := s.secretMasker(r, ""); m != nil {
+		pq.Hidden, opts.Body = hiddenBy(m), m.body
+	}
+	doc, meta, err := tr.ExportHAR(pq, opts)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

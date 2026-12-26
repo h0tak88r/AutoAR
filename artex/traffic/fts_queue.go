@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -19,15 +20,26 @@ const ftsPendingSchema = `CREATE TABLE IF NOT EXISTS ex_fts_pending (
 // on what is indexed so far.
 const ftsWaitLimit = 30 * time.Second
 
+// maxFTSBatch and maxFTSBatchBytes bound one index transaction. It holds the
+// write lock, which a proxied response may be waiting for, for a time that grows
+// with the text. Batches save the commits of small entries; a page of 64 KiB
+// costs so much more than its commit that waiting for several of them only
+// delays the proxy.
+const (
+	maxFTSBatch      = 64
+	maxFTSBatchBytes = 64 << 10
+)
+
 type ftsJob struct {
 	rowid int64
 	id    string
+	size  int // bytes of the pending text
 }
 
 // ftsQueue writes the full-text index on one background goroutine. Trigram
 // indexing is almost all of the cost of recording a large text body, and the
 // proxy records before it replies, so inline indexing held the client for it.
-// The text waits in ex_fts_pending, so jobs are only (rowid, id). ftsFilter
+// The text waits in ex_fts_pending, so jobs are only (rowid, id, size). ftsFilter
 // calls wait, so a search still sees every exchange recorded before it.
 type ftsQueue struct {
 	t      *Traffic
@@ -49,7 +61,7 @@ func newFTSQueue(t *Traffic) *ftsQueue {
 
 // resume queues the entries a previous process committed but never indexed.
 func (q *ftsQueue) resume() {
-	rows, err := q.t.db.Query(`SELECT rowid, id FROM ex_fts_pending ORDER BY rowid`)
+	rows, err := q.t.db.Query(`SELECT rowid, id, octet_length(content) FROM ex_fts_pending ORDER BY rowid`)
 	if err != nil {
 		slog.Error("[traffic] failed to read pending full-text entries", "err", err)
 		return
@@ -57,7 +69,7 @@ func (q *ftsQueue) resume() {
 	var jobs []ftsJob
 	for rows.Next() {
 		var j ftsJob
-		if err := rows.Scan(&j.rowid, &j.id); err == nil {
+		if err := rows.Scan(&j.rowid, &j.id, &j.size); err == nil {
 			jobs = append(jobs, j)
 		}
 	}
@@ -106,7 +118,7 @@ func (q *ftsQueue) wait() {
 	}
 }
 
-// close stops the worker after the entry it is writing. Queued entries stay in
+// close stops the worker after the batch it is writing. Queued entries stay in
 // ex_fts_pending, so shutdown time does not grow with the backlog.
 func (q *ftsQueue) close() {
 	q.mu.Lock()
@@ -127,42 +139,67 @@ func (q *ftsQueue) run() {
 			q.mu.Unlock()
 			return
 		}
-		j := q.jobs[0]
-		q.jobs = q.jobs[1:]
+		batch := q.take()
 		q.mu.Unlock()
 
-		q.index(j)
+		q.index(batch...)
 
 		q.mu.Lock()
-		q.done++
+		q.done += int64(len(batch))
 		q.cond.Broadcast()
 		q.mu.Unlock()
 	}
 }
 
-// index moves one entry from ex_fts_pending into ex_fts. The join skips an
-// exchange deleted after it was queued, or whose rowid now belongs to another
-// exchange.
-func (q *ftsQueue) index(j ftsJob) {
+// take removes the next batch from a queue that is not empty: at least one entry,
+// and what else is queued up to the limits. Callers must hold q.mu.
+func (q *ftsQueue) take() []ftsJob {
+	n, size := 1, q.jobs[0].size
+	for n < len(q.jobs) && n < maxFTSBatch && size+q.jobs[n].size <= maxFTSBatchBytes {
+		size += q.jobs[n].size
+		n++
+	}
+	batch := q.jobs[:n]
+	q.jobs = q.jobs[n:]
+	return batch
+}
+
+// index moves entries from ex_fts_pending into ex_fts in one transaction. When
+// that fails each entry gets its own, so a bad one costs only itself: it stays
+// in ex_fts_pending for the next Open.
+func (q *ftsQueue) index(jobs ...ftsJob) {
+	err := q.indexBatch(jobs)
+	if err == nil {
+		return
+	}
+	if len(jobs) == 1 {
+		slog.Error("[traffic] failed to write full-text index", "exchange", jobs[0].id, "err", err)
+		return
+	}
+	for _, j := range jobs {
+		q.index(j)
+	}
+}
+
+func (q *ftsQueue) indexBatch(jobs []ftsJob) error {
 	q.t.wmu.Lock()
 	defer q.t.wmu.Unlock()
 	tx, err := q.t.db.Begin()
 	if err != nil {
-		slog.Error("[traffic] failed to write full-text index", "exchange", j.id, "err", err)
-		return
+		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content)
+	for _, j := range jobs {
+		// The join skips an exchange deleted after it was queued, or whose rowid now
+		// belongs to another exchange.
+		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content)
 SELECT p.rowid, p.content FROM ex_fts_pending p JOIN exchanges e ON e.rowid=p.rowid AND e.id=p.id
 WHERE p.rowid=? AND p.id=?`, j.rowid, j.id); err != nil {
-		slog.Error("[traffic] failed to write full-text index", "exchange", j.id, "err", err)
-		return
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid=? AND id=?`, j.rowid, j.id); err != nil {
+			return fmt.Errorf("clear pending entry: %w", err)
+		}
 	}
-	if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid=? AND id=?`, j.rowid, j.id); err != nil {
-		slog.Error("[traffic] failed to clear pending full-text entry", "exchange", j.id, "err", err)
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		slog.Error("[traffic] failed to write full-text index", "exchange", j.id, "err", err)
-	}
+	return tx.Commit()
 }

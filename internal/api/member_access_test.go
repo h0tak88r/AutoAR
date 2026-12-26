@@ -37,6 +37,7 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 		{"POST", "/api/report-templates"},
 		{"POST", "/api/bxss/payloads"},
 		{"POST", "/api/scope-autopilot/config"},
+		{"GET", "/api/rescan-digest"},
 		{"GET", "/api/notifications"},
 		{"POST", "/api/programs/intel"},
 		{"POST", "/api/scope/program-summaries"},
@@ -54,6 +55,8 @@ func TestMemberAdminOnlyPath(t *testing.T) {
 	adminOnly := [][2]string{
 		{"POST", "/api/settings"},
 		{"GET", "/api/settings/provider-health"},
+		{"GET", "/api/settings/values"},
+		{"POST", "/api/rescan-digest/config"},
 		{"GET", "/api/users"},
 		{"GET", "/api/audit"},
 		{"POST", "/api/backup/run"},

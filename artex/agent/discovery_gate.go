@@ -248,12 +248,13 @@ func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surfac
 		"confidence": "observed",
 		"evidence":   art.CompactSummary(),
 	}
-	id, err := ts.AddNode(db.KindFact, payload, 0, "confirmed", "system", nil)
+	var links []db.NodeLink
+	if intentID > 0 {
+		links = append(links, db.NodeLink{From: intentID, Rel: db.RelYields})
+	}
+	id, err := ts.AddNodeWithLinks(db.KindFact, payload, 0, "confirmed", "system", nil, links...)
 	if err != nil {
 		return 0, err
-	}
-	if intentID > 0 {
-		_ = ts.Link(intentID, db.RelYields, id)
 	}
 	return id, nil
 }

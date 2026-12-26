@@ -178,3 +178,20 @@ func TestUpdateEnvKeepsFileOwnerOnly(t *testing.T) {
 		t.Fatalf("existing .env left at %v", fi.Mode().Perm())
 	}
 }
+
+// What Settings changed since the start stays when a scan asks for the file again.
+func TestLoadEnvOnce(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("LOAD_TEST_ONCE", "")
+	if err := os.WriteFile(".env", []byte("LOAD_TEST_ONCE=server\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded.Store(false)
+	if err := LoadEnvOnce(); err != nil || os.Getenv("LOAD_TEST_ONCE") != "server" {
+		t.Fatalf("a scan from the command line reads the file: %q, %v", os.Getenv("LOAD_TEST_ONCE"), err)
+	}
+	t.Setenv("LOAD_TEST_ONCE", "saved")
+	if err := LoadEnvOnce(); err != nil || os.Getenv("LOAD_TEST_ONCE") != "saved" {
+		t.Errorf("the file took back what was saved: %q, %v", os.Getenv("LOAD_TEST_ONCE"), err)
+	}
+}

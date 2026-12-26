@@ -43,34 +43,44 @@ func newDeflateReader(r io.Reader) (io.Reader, error) {
 // decodeBodyReader is decodeBody's streaming form. Callers that do not already
 // own a bounded byte slice must bound body separately.
 func decodeBodyReader(header http.Header, body io.Reader, limit int) (out []byte, ok bool) {
+	out, _, ok = decodeBodyFull(header, body, limit)
+	return out, ok
+}
+
+// decodeBodyFull also reports whether out is the complete body: neither cut at
+// limit nor the readable start of a damaged stream.
+func decodeBodyFull(header http.Header, body io.Reader, limit int) (out []byte, complete, ok bool) {
 	enc := strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding")))
 	if enc == "" || enc == "identity" || strings.Contains(enc, ",") {
-		return nil, false
+		return nil, false, false
 	}
 	var zr io.Reader
 	switch enc {
 	case "gzip", "x-gzip":
 		gz, err := gzip.NewReader(body)
 		if err != nil {
-			return nil, false
+			return nil, false, false
 		}
 		zr = gz
 	case "deflate":
 		z, err := newDeflateReader(body)
 		if err != nil {
-			return nil, false
+			return nil, false, false
 		}
 		zr = z
 	case "br":
 		zr = brotli.NewReader(body)
 	default:
-		return nil, false
+		return nil, false, false
 	}
-	out, err := io.ReadAll(io.LimitReader(zr, int64(limit)))
+	out, err := io.ReadAll(io.LimitReader(zr, int64(limit)+1))
 	if err != nil && len(out) == 0 {
-		return nil, false
+		return nil, false, false
 	}
-	return out, true
+	if len(out) > limit {
+		return out[:limit], false, true
+	}
+	return out, err == nil, true
 }
 
 // indexBody returns the full-text index text of a compressed body. ok is false

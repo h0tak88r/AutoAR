@@ -178,7 +178,7 @@ func TestDreamerErrorsNameTheItem(t *testing.T) {
 		"long unknown kind": {`{"kind":"advice","text":"x","evidence":[{"kind":"` + strings.Repeat("k", 90) + `","id":1,"quote":"alpha"}]}`, `no supplied source has kind "` + strings.Repeat("k", 40) + `" and id 1`},
 		"unknown field":     {`{"kind":"advice","text":"x","run":1,` + cite + `}`, `invalid response schema: json: unknown field "run"`},
 	} {
-		_, err := parseDreamerReview(`{"proposals":[{"kind":"advice","text":"ok",`+cite+`},`+tc.item+`]}`, index)
+		_, err := parseDreamerReview(`{"proposals":[{"kind":"candidate_fact","text":"ok","evidence":[{"kind":"activity","id":3,"quote":"delta"}]},`+tc.item+`]}`, index)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: %v, want %q", name, err, tc.want)
 		}

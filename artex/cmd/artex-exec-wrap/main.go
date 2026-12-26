@@ -144,6 +144,14 @@ func run() int {
 	cmd.Stderr = os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
+	// Listen before Start. Until then a SIGTERM has its default action, and one
+	// that arrives while the command starts would end this process alone and
+	// leave the command running. It now waits here for the select below: Start
+	// returns once the command's process group exists.
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sigCh)
+
 	if err := cmd.Start(); err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return exitNotFound
@@ -152,10 +160,6 @@ func run() int {
 
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
-
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(sigCh)
 
 	timer := time.NewTimer(time.Duration(timeoutMS) * time.Millisecond)
 	defer timer.Stop()

@@ -252,7 +252,7 @@ func (t *Traffic) ImportArchive(dir string) (int64, error) {
 			}
 		}
 	}
-	tx, err := t.db.Begin()
+	tx, err := t.synced.Begin()
 	if err != nil {
 		return 0, err
 	}

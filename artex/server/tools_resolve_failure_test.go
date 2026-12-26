@@ -98,6 +98,9 @@ func TestToolResolveCatalogFailureReturnsEmptyList(t *testing.T) {
 		if tools["Grep"] != nil || tools["Read"] == nil || (tools["Bash"] != nil) != tc.wantBash {
 			t.Errorf("catalog fallback: Grep=%t Read=%t Bash=%t", tools["Grep"] != nil, tools["Read"] != nil, tools["Bash"] != nil)
 		}
+		if offered := names(agent.ToolResolve()(tc.ctx, "worker", base))["py_exec"] != nil; offered != tc.wantBash {
+			t.Errorf("catalog fallback: py_exec=%t, want it as Bash (%t)", offered, tc.wantBash)
+		}
 	}
 	if names(agent.ToolResolve()(task, "planner", actool.DefaultTools()))["Grep"] == nil {
 		t.Error("worker fallback changed planner tools")

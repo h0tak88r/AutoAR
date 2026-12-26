@@ -1146,7 +1146,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     return { accounts: D.huntTestAccounts };
   }
   if (path === "/autoar/hunt/engine/signups") {
-    return { available: true, mailboxes: ["tester@example.com"], address: "hunter-7@wearehackerone.com" };
+    return {
+      available: true,
+      mailboxes: ["tester@example.com"],
+      address: "hunter-7@wearehackerone.com",
+      all_mail: true,
+    };
   }
   if (path === "/autoar/hunt/engine/browser-links" && m === "POST") {
     mockBrowserLinkAt = Date.now() + 15_000;
@@ -1646,7 +1651,9 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   }
   if (seg[0] === "tasks" && seg[2] === "blockers") {
-    const done = (id: string) => mockAnsweredBlockers.has(`${seg[1]}/${id}`);
+    const done = (id: string) =>
+      mockAnsweredBlockers.has(`${seg[1]}/${id}`) ||
+      mockInterceptPending.some((row) => String(row.id) === id && row.status !== "pending");
     if (m === "GET") return { items: D.blockers.filter((item) => !done(item.id)) };
     if (!D.blockers.some((item) => item.id === seg[3]) || done(seg[3])) {
       throw new ApiError("this blocker is not open any more", 409);

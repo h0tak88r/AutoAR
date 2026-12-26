@@ -16,30 +16,32 @@ import (
 // A report holds what fired in the victim's browser: cookies, localStorage,
 // sessionStorage and custom-JS output are live session secrets of a third
 // party. Admin tokens get them in full; member tokens get them masked (prefix
-// and length) and cannot delete payloads or reports. The role is decided by
-// mcpHandle from the bearer token — never from tool arguments.
+// and length). The role is decided by mcpHandle from the bearer token — never
+// from tool arguments.
 // ─────────────────────────────────────────────────────────────────────────────
 
 var mcpBlindXSSTool = mcpTool{
 	Name: "blind_xss",
 	Description: "Blind XSS (the Blind XSS page), one tool by `action`: " +
 		"list_payloads | create_payload (name, optional collect_dom/collect_cookies/collect_storage/collect_screenshot, allow_origins, deny_origins, dedup_on, custom_js) — returns the script URL and ready-to-inject snippets | " +
+		"edit_payload (id, and any field of create_payload: what you leave out stays) | " +
 		"toggle_payload (id: pause/resume) | delete_payload (id; also deletes its reports) | " +
-		"list_reports (optional payload_id, limit, offset) | get_report (id: uri, origin, referer, user agent, IP, cookies, storage, DOM excerpt) | delete_report (id). " +
+		"list_reports (optional payload_id, limit, offset) | get_report (id: uri, origin, referer, user agent, IP, cookies, storage, DOM excerpt) | delete_report (id) | " +
+		"list_callbacks (the callback addresses of hunts that were called, with their hits; waiting counts those nobody called yet). " +
 		"Member tokens see cookies, storage and custom-JS output masked.",
 	InputSchema: obj(map[string]any{
-		"action":             strProp("list_payloads | create_payload | toggle_payload | delete_payload | list_reports | get_report | delete_report"),
-		"id":                 strProp("payload id (toggle/delete_payload) or report id (get/delete_report)"),
+		"action":             strProp("list_payloads | create_payload | edit_payload | toggle_payload | delete_payload | list_reports | get_report | delete_report | list_callbacks"),
+		"id":                 strProp("payload id (edit/toggle/delete_payload) or report id (get/delete_report)"),
 		"payload_id":         strProp("list_reports: only this payload's reports"),
-		"name":               strProp("create_payload: a label, e.g. the target and field"),
-		"collect_dom":        boolProp("create_payload: capture the page HTML (default true)"),
-		"collect_cookies":    boolProp("create_payload: capture document.cookie (default true)"),
-		"collect_storage":    boolProp("create_payload: capture local/sessionStorage (default true)"),
-		"collect_screenshot": boolProp("create_payload: capture a screenshot (default false)"),
-		"allow_origins":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "create_payload: only accept fires from origins containing one of these"},
-		"deny_origins":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "create_payload: ignore fires from origins containing one of these"},
-		"dedup_on":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "create_payload: uri | ip | cookies | referer | user_agent | origin (default uri)"},
-		"custom_js":          strProp("create_payload: extra JS run in the victim page; its return value is stored as `extra`"),
+		"name":               strProp("create/edit_payload: a label, e.g. the target and field"),
+		"collect_dom":        boolProp("create/edit_payload: capture the page HTML (default true)"),
+		"collect_cookies":    boolProp("create/edit_payload: capture document.cookie (default true)"),
+		"collect_storage":    boolProp("create/edit_payload: capture local/sessionStorage (default true)"),
+		"collect_screenshot": boolProp("create/edit_payload: capture a screenshot (default false)"),
+		"allow_origins":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "create/edit_payload: only accept fires from origins containing one of these"},
+		"deny_origins":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "create/edit_payload: ignore fires from origins containing one of these"},
+		"dedup_on":           map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "create/edit_payload: uri | ip | cookies | referer | user_agent | origin (default uri)"},
+		"custom_js":          strProp("create/edit_payload: extra JS run in the victim page; its return value is stored as `extra`"),
 		"limit":              intProp("list_reports: page size (default 25, max 100)"),
 		"offset":             intProp("list_reports: skip this many"),
 	}, "action"),
@@ -178,33 +180,47 @@ func mcpBlindXSS(role, actor, base string, args map[string]any) map[string]any {
 		}
 		return mcpText(mcpJSON(map[string]any{"payloads": out}))
 
-	case "create_payload":
-		name := strings.Join(strings.Fields(getStr("name")), " ")
-		if name == "" {
-			name = "Untitled"
+	case "create_payload", "edit_payload":
+		p := db.BlindXSSPayload{Name: "Untitled", CollectDOM: true, CollectCookies: true, CollectStorage: true}
+		if act == "edit_payload" {
+			if err := needID(); err != nil {
+				return mcpErr(err)
+			}
+			old, found, err := db.GetBlindXSSPayload(id)
+			if err != nil || !found {
+				return mcpErr(fmt.Errorf("payload %s not found", id))
+			}
+			p = old
 		}
-		if r := []rune(name); len(r) > 120 {
-			name = string(r[:120])
+		if name := []rune(strings.Join(strings.Fields(getStr("name")), " ")); len(name) > 0 {
+			p.Name = string(name[:min(len(name), 120)])
 		}
-		customJS := getStr("custom_js")
-		if len(customJS) > 20000 {
+		for k, field := range map[string]*bool{"collect_dom": &p.CollectDOM, "collect_cookies": &p.CollectCookies,
+			"collect_storage": &p.CollectStorage, "collect_screenshot": &p.CollectScreenshot} {
+			*field = getBool(k, *field)
+		}
+		for k, field := range map[string]*[]string{"allow_origins": &p.AllowOrigins, "deny_origins": &p.DenyOrigins, "dedup_on": &p.DedupOn} {
+			if args[k] != nil {
+				*field = getStrs(k)
+			}
+		}
+		if len(p.DedupOn) == 0 {
+			p.DedupOn = []string{"uri"}
+		}
+		if args["custom_js"] != nil {
+			p.CustomJS = getStr("custom_js")
+		}
+		if len(p.CustomJS) > 20000 {
 			return mcpErr(fmt.Errorf("custom_js is limited to 20000 characters"))
-		}
-		dedup := getStrs("dedup_on")
-		if len(dedup) == 0 {
-			dedup = []string{"uri"}
-		}
-		p := db.BlindXSSPayload{
-			Name:       name,
-			CollectDOM: getBool("collect_dom", true), CollectCookies: getBool("collect_cookies", true),
-			CollectStorage: getBool("collect_storage", true), CollectScreenshot: getBool("collect_screenshot", false),
-			AllowOrigins: getStrs("allow_origins"), DenyOrigins: getStrs("deny_origins"),
-			DedupOn: dedup, CustomJS: customJS,
 		}
 		if err := db.SaveBlindXSSPayload(&p); err != nil {
 			return mcpErr(err)
 		}
-		auditActor(actor, "bxss.payload.create", p.ID, name)
+		if act == "edit_payload" {
+			auditActor(actor, "bxss.payload.edit", p.ID, p.Name)
+			return mcpText(mcpJSON(map[string]any{"payload": mcpBXSSPayloadView(p, base)}))
+		}
+		auditActor(actor, "bxss.payload.create", p.ID, p.Name)
 		return mcpText(mcpJSON(map[string]any{"created": mcpBXSSPayloadView(p, base)}))
 
 	case "toggle_payload":
@@ -279,7 +295,10 @@ func mcpBlindXSS(role, actor, base string, args map[string]any) map[string]any {
 		auditActor(actor, "bxss.report.delete", id, "")
 		return mcpText("report " + id + " deleted")
 
+	case "list_callbacks":
+		return mcpPageText(role, apiListHuntCallbacks, mcpPageCall{Actor: actor})
+
 	default:
-		return mcpErr(fmt.Errorf("action must be one of list_payloads, create_payload, toggle_payload, delete_payload, list_reports, get_report, delete_report"))
+		return mcpErr(fmt.Errorf("action must be one of list_payloads, create_payload, edit_payload, toggle_payload, delete_payload, list_reports, get_report, delete_report, list_callbacks"))
 	}
 }

@@ -21,6 +21,8 @@ type taskStartReq struct {
 	KnownHosts []db.KnownHost `json:"known_hosts,omitempty"`
 	// SignupGrant lets the task sign up with the Gmail connected to AutoAR (autoar_signup.go).
 	SignupGrant string `json:"signup_grant,omitempty"`
+	// FirstCheck is what the task does before anything else is planned (seedFirstCheck).
+	FirstCheck string `json:"first_check,omitempty"`
 }
 
 type taskConstraintReq struct {
@@ -120,4 +122,24 @@ func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 		}
 	}
 	return nil
+}
+
+// seedFirstCheck makes text, whose first line is its name, the first check of a new task. A
+// worker starts it at once: engine.Run holds the first planning round back while a check is
+// ready or runs, and the planner goes on when it ends or waits for a person. It has no share
+// of the time limit as the check of seed_first_intent has, which is the whole task.
+func (s *Server) seedFirstCheck(t *Task, text string) bool {
+	name, detail, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	if name == "" {
+		return false
+	}
+	id, err := t.Store.AddIntent(map[string]any{"summary": name, "detail": detail}, 10, nil, "autoar")
+	if err != nil {
+		log.Printf("[task] #%s: its first check was not saved, the planner starts at once: %v", t.ID, err)
+		return false
+	}
+	if origin, _ := t.Store.OriginFactID(); origin > 0 {
+		_ = t.Store.Link(origin, db.RelDerivedFrom, id)
+	}
+	return true
 }

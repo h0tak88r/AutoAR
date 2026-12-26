@@ -73,7 +73,7 @@ func (w *Worker) CheckpointUnfinished(ts *db.ExplorationStore, taskID, intentID 
 	if len(calls) == 0 && len(files) == 0 {
 		return 0, nil
 	}
-	id, err := ts.AddNode(db.KindFact, map[string]any{
+	id, err := ts.AddNodeWithLinks(db.KindFact, map[string]any{
 		"subtype":    factSubtypeAutoCheckpoint,
 		"summary":    fmt.Sprintf("Automatic checkpoint of intent #%d, which stopped before its work was finished", intentID),
 		"outcome":    "incomplete",
@@ -81,12 +81,9 @@ func (w *Worker) CheckpointUnfinished(ts *db.ExplorationStore, taskID, intentID 
 		"source":     factSourceInference,
 		"provenance": factProvenanceUnverified,
 		"confidence": "inferred",
-	}, 5, "confirmed", "system", nil)
+	}, 5, "confirmed", "system", nil, db.NodeLink{From: intentID, Rel: db.RelYields})
 	if err != nil {
 		return 0, err
-	}
-	if err := ts.Link(intentID, db.RelYields, id); err != nil {
-		return id, err
 	}
 	// The intent was run again and did not finish again: the new checkpoint covers both.
 	for _, old := range previous {
@@ -233,7 +230,8 @@ func platformRecordTools() map[string]bool {
 	out := map[string]bool{"todowrite": true, "sleep": true, "ask_operator": true, "compress": true}
 	for _, tool := range (&ToolSet{}).WorkerTools() {
 		name := strings.ToLower(tool.Name())
-		if !strings.HasPrefix(name, "ghidra_") && !strings.HasPrefix(name, "ingest_") {
+		// py_exec runs programs as Bash does, so its calls are work.
+		if name != "py_exec" && !strings.HasPrefix(name, "ghidra_") && !strings.HasPrefix(name, "ingest_") {
 			out[name] = true
 		}
 	}
@@ -246,7 +244,11 @@ func platformRecordTools() map[string]bool {
 func describeCall(name string, input []byte) string {
 	var in map[string]any
 	_ = json.Unmarshal(input, &in)
-	for _, key := range []string{"command", "url", "file_path", "path"} {
+	keys := []string{"command", "url", "file_path", "path"}
+	if name == pyExecToolName {
+		keys = []string{"code"} // in another tool this can be a one-time code
+	}
+	for _, key := range keys {
 		if s, _ := in[key].(string); strings.TrimSpace(s) != "" {
 			return checkpointPiece(name, 60) + ": " + checkpointPiece(s, autoCheckpointCallLen)
 		}

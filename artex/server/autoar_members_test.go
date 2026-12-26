@@ -137,6 +137,7 @@ func TestMembersReadNoSecretInAccountNotes(t *testing.T) {
 		"bare":    {"confirmed with shop.example/magic/a1b2c3d4e5f6a7b8c9d0", secretMask},
 		"mixed":   {"came by https://shop.example/invite/A1b2C3dEfGhI", secretMask},
 		"encoded": {"came by https://shop.example/in%3Fu=trumpets", secretMask},
+		"issued":  {"Test account, role user. The program hands it out: Buyers-2 key. Claimed by hunter-a", "Test account, role user. The program hands it out"},
 		"objects": {"made https://shop.example/v2/orders/ORD0012345 and https://shop.example/teams/hunt-2026/items/17.", "made https://shop.example/v2/orders/ORD0012345 and https://shop.example/teams/hunt-2026/items/17."},
 	}
 	for login, note := range notes {
@@ -152,14 +153,19 @@ func TestMembersReadNoSecretInAccountNotes(t *testing.T) {
 			t.Fatalf("%s: %d %v %s", role, code, err, body)
 		}
 		for _, r := range rows {
+			if role == "member" && r.Username == "(handed out by the program)" {
+				r.Username = "issued"
+			} else if role == "member" && r.Username == "issued" {
+				t.Error("a member reads the login of an account that the program hands out")
+			}
 			if r.Note != notes[r.Username][read] || r.Password == "" || strings.Contains(r.Password, secret) {
 				t.Errorf("%s reads %+v", role, r)
 			}
 		}
 	}
 	// The answer to a change has the stored note in it.
-	for _, login := range []string{"word", "own"} {
-		if code, body := do("member", "POST", path, `{"domain":"shop.example","username":"`+login+`","password":"mine-1"}`); code != 201 || strings.Contains(body, "trumpets") || strings.Contains(body, secret) {
+	for _, login := range []string{"word", "own", "issued"} {
+		if code, body := do("member", "POST", path, `{"domain":"shop.example","username":"`+login+`","password":"mine-1"}`); code != 201 || strings.Contains(body, "trumpets") || strings.Contains(body, secret) || strings.Contains(body, "Buyers") {
 			t.Errorf("member changes %s: %d %s", login, code, body)
 		}
 	}

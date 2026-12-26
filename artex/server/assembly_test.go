@@ -22,10 +22,13 @@ func hasSkillTool(tools []actool.CoreTool) bool {
 }
 
 func TestTasklessDomainRegistryOmitsCVELookup(t *testing.T) {
-	tools := agent.NewToolSet(nil, "").PlannerTools()
+	tools := agent.NewToolSet(nil, "").AllDomainTools()
 	registry := domainRegistryFromTools(tools)
 	if _, ok := registry["cve_lookup"]; ok {
 		t.Fatal("task-less domain registry exposed cve_lookup without task proxy policy")
+	}
+	if _, ok := registry["py_exec"]; ok || names(tools)["py_exec"] == nil {
+		t.Fatal("task-less domain registry exposed py_exec, or the control lost it")
 	}
 	if _, ok := registry["knowledge_lookup"]; !ok {
 		t.Fatal("task-less domain registry unexpectedly dropped unrelated domain tools")

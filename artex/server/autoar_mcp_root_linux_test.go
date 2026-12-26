@@ -14,9 +14,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // guardedMCP is an MCP server that asks a site for something before it answers, as npx
@@ -32,16 +34,15 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc": "2.0", "id": q["id"], "result": r}), flush=True)
 `
 
-// A tested command runs as a user of its own behind the real scope guard, and the answer
-// names the host it could not reach.
-func TestMCPCommandBehindTheGuardAsRoot(t *testing.T) {
+// guardedSite starts the real scope guard for own. It lets o alone reach 203.0.113.10, where a
+// site answers "package".
+func guardedSite(t *testing.T, own *ownedRuns, o scopeguard.Owner) *scopeguard.Guard {
+	t.Helper()
 	for _, name := range []string{"nft", "python3"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Skip(err)
 		}
 	}
-	own := newOwnedRuns(t)
-	own.start()
 	// The guard tries its rules with this program as another user, who may not enter the
 	// folder go test builds it in.
 	self, err := os.Executable()
@@ -56,11 +57,11 @@ func TestMCPCommandBehindTheGuardAsRoot(t *testing.T) {
 		t.Skipf("no scope guard here: %v", err)
 	}
 	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "package") }))
-	defer site.Close()
+	t.Cleanup(site.Close)
 	guard.SetHooks(scopeguard.Hooks{
-		Policy: func(o scopeguard.Owner) (*sandbox.EgressPolicy, error) {
-			if o != commandTester {
-				return nil, fmt.Errorf("%s asks for a policy", o.ID())
+		Policy: func(asks scopeguard.Owner) (*sandbox.EgressPolicy, error) {
+			if asks != o {
+				return nil, fmt.Errorf("%s asks for a policy", asks.ID())
 			}
 			return sandbox.NewEgressPolicy(o.ID(), nil, []string{"203.0.113.10/32"}, nil)
 		},
@@ -75,8 +76,51 @@ func TestMCPCommandBehindTheGuardAsRoot(t *testing.T) {
 		Refused:   func(scopeguard.Owner, scopeguard.Refusal) {},
 	})
 	before := scopeGuardFor.Swap(guard)
+	t.Cleanup(func() { scopeGuardFor.Store(before) })
+	return guard
+}
+
+// The Python session of a hunt runs as the user of the hunt behind the real scope guard, like its
+// shell: with the shared user it would have no network and could not enter the hunt's folders.
+func TestPyExecBehindTheGuardAsRoot(t *testing.T) {
+	own := newOwnedRuns(t)
+	own.start()
+	hunt := scopeguard.Owner{TaskID: 1}
+	guardedSite(t, own, hunt)
+	s := &Server{m: &Manager{pg: openToolsPG(t)}, execPriv: own.priv}
+	agent.SetPyExecCommand(s.pyExecCommand)
+	life, end := context.WithCancel(t.Context())
+	defer end()
+	ctx := agent.WithRunInfo(agent.WithTaskLifetime(life, life), agent.RunInfo{TaskID: hunt.TaskID, IntentID: 1})
+	t.Cleanup(func() { agent.ClosePyExecSessions(hunt.ID()) })
+	in, _ := json.Marshal(map[string]string{"code": `import os
+direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+open("note.txt", "w").close()
+print(os.getuid(), os.environ["HOME"], direct.open("http://203.0.113.10/", timeout=5).read().decode())
+try:
+    print("reached", direct.open("http://203.0.113.99/", timeout=5).status)
+except OSError:
+    print("refused")`})
+	home := runHome(hunt)
+	res, err := names(agent.NewToolSet(nil, "").WorkerTools())["py_exec"].Call(ctx, in, &actool.ToolContext{
+		WorkingDir: agent.EnsureRunDir(own.data, hunt.TaskID, 1), Env: []string{envExecHome + "=" + home}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, _ := hunt.UID()
+	if want := fmt.Sprintf("%d %s package\nrefused\n", uid, home); !strings.HasPrefix(res.Flatten(), want) {
+		t.Errorf("answer = %s\nwant %s", res.Flatten(), want)
+	}
+}
+
+// A tested command runs as a user of its own behind the real scope guard, and the answer
+// names the host it could not reach.
+func TestMCPCommandBehindTheGuardAsRoot(t *testing.T) {
+	own := newOwnedRuns(t)
+	own.start()
+	guard := guardedSite(t, own, commandTester)
 	recorderCA.Store(func() string { return "/data/ca.pem" })
-	t.Cleanup(func() { scopeGuardFor.Store(before); recorderCA.Store(func() string { return "" }) })
+	t.Cleanup(func() { recorderCA.Store(func() string { return "" }) })
 	dir, err := os.MkdirTemp("/tmp", "")
 	if err != nil {
 		t.Fatal(err)

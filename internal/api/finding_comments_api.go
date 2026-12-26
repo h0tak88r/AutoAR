@@ -8,6 +8,8 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -72,4 +74,58 @@ func apiDeleteFindingComment(c *gin.Context) {
 	}
 	audit(c, "finding.comment_delete", f.Title, fmt.Sprintf("#%d/%d", f.ID, cid))
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// mcpFinding is a finding as the MCP tools show it: with its comments.
+type mcpFinding struct {
+	findingWithReport
+	Comments []*db.FindingComment `json:"comments,omitempty"`
+}
+
+func mcpFindingJSON(role string, f *db.Finding) (string, error) {
+	comments, err := db.ListFindingComments(f.ID)
+	if err != nil {
+		return "", err
+	}
+	if role != mcpRoleAdmin && len(comments) > 0 {
+		hide := memberMask()
+		for _, cm := range comments {
+			cm.Body = hide(cm.Body)
+		}
+	}
+	return mcpJSON(mcpFinding{withReport(f, role == mcpRoleAdmin), comments}), nil
+}
+
+// mcpNoSuchComment is the error of a call that wants a comment deleted which the finding does not have.
+func mcpNoSuchComment(id int64, args map[string]any) error {
+	gone := int64(argInt(args, "delete_comment", 0))
+	if gone == 0 {
+		return nil
+	}
+	list, err := db.ListFindingComments(id)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(list, func(cm *db.FindingComment) bool { return cm.ID == gone }) {
+		return fmt.Errorf("finding %d has no comment %d; nothing was changed", id, gone)
+	}
+	return nil
+}
+
+// mcpEditComments does what update_finding asks for in the thread of a finding.
+func mcpEditComments(role string, id int64, args map[string]any) error {
+	call := mcpPageCall{ID: strconv.FormatInt(id, 10)}
+	if gone := int64(argInt(args, "delete_comment", 0)); gone != 0 {
+		call.Params = gin.Params{{Key: "cid", Value: strconv.FormatInt(gone, 10)}}
+		if _, err := mcpPage(role, apiDeleteFindingComment, call); err != nil {
+			return err
+		}
+	}
+	if body := mcpStrArg(args["comment"]); strings.TrimSpace(body) != "" {
+		call.Body = map[string]any{"body": body}
+		if _, err := mcpPage(role, apiAddFindingComment, call); err != nil {
+			return err
+		}
+	}
+	return nil
 }

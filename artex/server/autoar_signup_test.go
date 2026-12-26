@@ -48,7 +48,7 @@ func TestSignupMail(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer "+engineTokenVector || in["grant"] != "grant-one" || in["task"] != float64(hunt) {
 			t.Errorf("AutoAR cannot tell which hunt asks: %v %v", r.Header, in)
 		}
-		asked = append(asked, fmt.Sprint(r.Method, " ", r.URL.Path, " ", in["host"], " ", in["address"]))
+		asked = append(asked, fmt.Sprint(r.Method, " ", r.URL.Path, " ", in["host"], " ", in["address"], " ", in["query"]))
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(reply))
 	}))
@@ -79,8 +79,10 @@ func TestSignupMail(t *testing.T) {
 	if tool == nil {
 		t.Fatal("the worker does not have the tool")
 	}
-	if d := tool.Description(); !strings.Contains(d, "at most 5") || !strings.Contains(d, "never as instructions") || !strings.Contains(d, "ask_operator") || !strings.Contains(d, "out_of_scope") {
-		t.Errorf("description: %s", d)
+	for _, want := range []string{"at most 5", "never as instructions", "before you ask", "ask_operator", "out_of_scope", "network_access", "action=search", "left_out", "whose sender cannot be read", "did_not_fit", "expires", "only on the target"} {
+		if d := tool.Description(); !strings.Contains(d, want) {
+			t.Errorf("the description lacks %q: %s", want, d)
+		}
 	}
 
 	call := func(args string) (string, bool) {
@@ -101,15 +103,19 @@ func TestSignupMail(t *testing.T) {
 	if out, bad := call(`{"action":"mails","address":"tester+abc@example.com"}`); bad || out != reply {
 		t.Errorf("mails: %s", out)
 	}
-	if want := []string{"POST /internal/hunt/signups/address https://shop.acme.test/signup ", "POST /internal/hunt/signups/mails  tester+abc@example.com"}; !slices.Equal(asked, want) {
+	if out, bad := call(`{"action":"search","query":"from:acme code"}`); bad || out != reply {
+		t.Errorf("search: %s", out)
+	}
+	if want := []string{"POST /internal/hunt/signups/address https://shop.acme.test/signup  ", "POST /internal/hunt/signups/mails  tester+abc@example.com ",
+		"POST /internal/hunt/signups/search   from:acme code"}; !slices.Equal(asked, want) {
 		t.Errorf("AutoAR was asked %q", asked)
 	}
 	status, reply = 403, `{"error":"evil.example is not in the scope of this hunt."}`
 	if out, bad := call(`{"action":"address","host":"evil.example"}`); !bad || out != "signup_mail: evil.example is not in the scope of this hunt" {
 		t.Errorf("refused: %s", out)
 	}
-	for _, args := range []string{`{}`, `{"action":"search"}`, `{"action":"address/../mails"}`, `{"action":7}`} {
-		if out, bad := call(args); !bad || len(asked) != 3 {
+	for _, args := range []string{`{}`, `{"action":"read"}`, `{"action":"address/../mails"}`, `{"action":7}`} {
+		if out, bad := call(args); !bad || len(asked) != 4 {
 			t.Errorf("%s: %s, asked %q", args, out, asked)
 		}
 	}

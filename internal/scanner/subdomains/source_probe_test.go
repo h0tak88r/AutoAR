@@ -152,7 +152,7 @@ func TestScanSourcesHoldTheKeysOneByOne(t *testing.T) {
 
 func TestSourceCheckOf(t *testing.T) {
 	c := SourceCheck{Keys: []KeyCheck{{Key: "…1111", Status: "rejected"}, {Key: "…2222", Status: "valid"}}}
-	if got := c.Of([]string{"new-key-2222", "new-key-3333"}); len(got.Keys) != 1 || got.Keys[0].Key != "…2222" || len(c.Keys) != 2 {
+	if got := c.Of([]string{"new-key-3333", "new-key-2222"}); len(got.Keys) != 1 || got.Keys[0].Key != "…2222" || got.Keys[0].N != 2 || len(c.Keys) != 2 || c.Keys[1].N != 0 {
 		t.Fatalf("got %+v of %+v", got, c)
 	}
 }

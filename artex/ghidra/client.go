@@ -21,6 +21,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -46,9 +47,28 @@ type Client struct {
 	http           *http.Client
 }
 
-// FromEnv builds a client from ARTEX_GHIDRA_URL and ARTEX_GHIDRA_API_KEY.
+// shared is the client of the current settings. Each client has a connection pool
+// of its own, so one per call would leave an idle connection behind every time.
+var shared struct {
+	sync.Mutex
+	url, key string
+	client   *Client
+}
+
+// FromEnv returns the client for ARTEX_GHIDRA_URL and ARTEX_GHIDRA_API_KEY. The
+// same client is returned until one of them changes.
 func FromEnv() *Client {
-	return New(os.Getenv("ARTEX_GHIDRA_URL"), os.Getenv("ARTEX_GHIDRA_API_KEY"))
+	url, key := os.Getenv("ARTEX_GHIDRA_URL"), os.Getenv("ARTEX_GHIDRA_API_KEY")
+	shared.Lock()
+	defer shared.Unlock()
+	if shared.client != nil {
+		if shared.url == url && shared.key == key {
+			return shared.client
+		}
+		shared.client.http.CloseIdleConnections()
+	}
+	shared.url, shared.key, shared.client = url, key, New(url, key)
+	return shared.client
 }
 
 func ghidraTransport() *http.Transport {

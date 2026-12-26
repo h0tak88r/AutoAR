@@ -187,6 +187,11 @@ const (
 	// place to fill in comes next.
 	huntHeaderValue  = "(?:<[^<>\n]{1,60}>|\\[[^\\[\\]\n]{1,60}\\]|\\{[^{}\n]{1,60}\\}|[^\\s<>\\[\\]{}|`\"'“”,;])+(?: <[A-Za-z][A-Za-z0-9 _'-]{1,40}>)?"
 	huntPlatformWord = `(?:h1|hackerone|bugcrowd|bc|intigriti|yeswehack|ywh|hacker|researcher|platform)`
+
+	// A word with a place to fill in, "acme-<your username>", and the small words that may
+	// stand between it and the User-Agent it belongs in.
+	huntPlaceInWord = `([A-Za-z0-9][\w./+-]*(?:<[^<>]{1,60}>|\[[^\[\]]{1,60}\]|\{[^{}]{1,60}\})[\w./+-]*)`
+	huntSmallWords  = `to|in|into|as|at|on|of|the|an?|your|own|all|each|every|any|custom|https?|requests?|headers?|strings?|values?|fields?|suffix|end`
 )
 
 var (
@@ -195,12 +200,24 @@ var (
 	huntHeaderAlone  = regexp.MustCompile(`(?i)^` + huntHeaderName + `$`)
 	huntBountyName   = regexp.MustCompile(`(?i)` + huntBountyWord + `|\bh1\b|\bbbp?\b|\bvdp\b`)
 	huntQuoted       = regexp.MustCompile("`([^`\n]{2,200})`|\"([^\"\n]{2,200})\"|“([^”\n]{2,200})”|(?:^|\\s)'([^'\n]{2,200})'")
+	// "User agent - acme-<username>": a dash is prose more often than a colon, so it counts
+	// only before a place for the name.
+	huntAgentDash = regexp.MustCompile("(?i)\\buser[- ]agent[`*_]*\\s*[-–—]+[`*_]*\\s+[`*_]*(" + huntHeaderValue + ")")
+	// "* User agent - [name]" is a line of a report to fill in.
+	huntOnlyName = regexp.MustCompile(`(?i)^[<\[{]+(?:your |my )?name[>\]}]`)
+	// "adding acme-<username> to your User-Agent", and "a User-Agent such as acme-<username>".
+	// With any other word between the two it can be the name of a test account.
+	huntWordForAgent = regexp.MustCompile("(?i)\\b(?:(?:append|add|contain|end|sett?|suffix|putt?|send)(?:s|ed|ing)?|(?:includ|us|plac|provid|chang|customi[sz])(?:e|es|ed|ing)|(?:identif|carr)(?:y|ies|ying)|must have)\\b" +
+		"[^<>\\[\\]{}]{0,60}[\\s(*]" + huntPlaceInWord + "[\\s)*]+(?:(?:" + huntSmallWords + "|part|default|existing|(?:browser|tool|scanner|client)(?:['’]?s)?)\\b[\\s*`\"'“(]+)*user.?agent")
+	huntAgentAndWord = regexp.MustCompile("(?i)user.?agents?[\\s,:=(*_`\"'”–—-]*(?:(?:" + huntSmallWords + "|with|for|is|be|are|must|should|has|have|set|contain(?:s|ing)?|includ(?:e|es|ing)|ends?|ending|us(?:e|es|ing)|append(?:ed)?|this|that|which|following|format|form|unique|like|such|e\\.?g|i\\.?e|example|identif(?:y|ies|ying)|you)\\b[\\s,:=(*_`\"'”–—-]*)*" +
+		"[\\s(*]" + huntPlaceInWord + "(?:$|[\\s,;:)*])")
 	// huntNoIdentity are headers a policy names for other reasons.
 	huntNoIdentity = regexp.MustCompile(`(?i)^x-(?:frame-options|xss-protection|content-type-options|powered-by|forwarded-.*|real-ip|client-ip|originating-ip|original-.*|rewrite-url|api-key|api-token|auth-.*|access-token|session-.*|(?:c|x)srf-token|requested-with|request-id|amz-.*|aws-.*|goog-.*|permitted-cross-domain-policies|http-method-override|robots-tag|ua-compatible|download-options|dns-prefetch-control)$`)
 
 	huntAsksAll     = regexp.MustCompile(`(?i)\b(?:every|each|all|any)\b[^.]{0,60}\b(?:requests?|traffic|calls?|testing|tests|scans?|tools?)\b|\bidentif(?:y|ies|ication|iable)\b`)
 	huntAsksAgent   = regexp.MustCompile(`(?i)\b(?:append|add|include|contain|end|set|use|identify|suffix|put|place|provide|change|customi[sz]e|carry|send|must have)\w*\b`)
 	huntAsksNot     = regexp.MustCompile(`(?i)\b(?:do not|don't|never|must not|no need to)\s+(?:use|send|add|include|set)\b`)
+	huntAsksNoMore  = regexp.MustCompile(`(?i)\bno (?:longer|need)\b|(?:\bnot|\bnever|n['’]t)\s+(?:need|have to|required|necessary|append|put|place)\b`)
 	huntAsksExample = regexp.MustCompile(`(?i)\b(?:examples?|e\.g|such as|for instance|user ?name|handle|nickname|your (?:\w+ )?(?:id|name|account|profile))\b`)
 	huntAsksName    = regexp.MustCompile(`(?i)\b(?:your|the)\b[^.]{0,30}\b(?:username|user name|handle|nickname)\b`)
 	huntGivesSample = regexp.MustCompile(`(?i)\b(?:examples?|e\.g|such as|for instance|one of|any of)\b`)
@@ -223,6 +240,7 @@ var (
 	huntPlainWords = regexp.MustCompile(`(?i)^[\s_./()-]*(?:(?:h1|hackerone|bugcrowd|intigriti|yeswehack|ywh|bug|bounty|bugbounty|hunter|hacker|research(?:er)?|security|pentest(?:er|ing)?|test(?:er|ing)?|vdp|bbp|scan(?:ner|ning)?|true|yes|1)[\s_./()-]*)+$`)
 	huntCellWord   = regexp.MustCompile(`(?i)^(?:required|optional|mandatory|recommended|string|text|header|value|description|yes|no|n/a|-+)$`)
 	huntSentence   = regexp.MustCompile(`[.!?][=*_)"”]*\s+`)
+	huntShortForms = strings.NewReplacer("e.g. ", "e.g ", "i.e. ", "i.e ") // which end no sentence
 	huntHeaderText = regexp.MustCompile(`^[\x21-\x7e](?:[\x20-\x7e]{0,198}[\x21-\x7e])?$`)
 )
 
@@ -318,6 +336,22 @@ func huntValue(value string, agent bool) string {
 	return value
 }
 
+// huntNameWord is the word with a place for the name that a sentence without quotes puts in
+// the User-Agent: "adding acme-<your username> to your User-Agent".
+func huntNameWord(line string) string {
+	for _, s := range huntSentence.Split(huntShortForms.Replace(line), -1) {
+		if huntAsksNoMore.MatchString(s) {
+			continue
+		}
+		for _, m := range append(huntWordForAgent.FindAllStringSubmatch(s, -1), huntAgentAndWord.FindAllStringSubmatch(s, -1)...) {
+			if _, place, _ := huntFill(m[1], "x"); place == huntFillName {
+				return m[1]
+			}
+		}
+	}
+	return ""
+}
+
 // huntToken tells a key that a program gives out from a name.
 func huntToken(value string) bool {
 	digits := 0
@@ -337,13 +371,14 @@ func huntPolicyIdentity(policy, user string) (id huntIdentity, missing []string)
 	type candidate struct {
 		name, value, text string
 		place, block      int
-		ok, guess, sample bool
+		vague             int // see below
+		ok, sample        bool
 	}
 	var (
 		found   []candidate
 		shapes  []string // quoted text around here with a place for the name
 		block   int      // the table or the line that is read
-		guess   bool
+		vague   int      // how it is written: 0 as a header, 1 in a sentence, 2 only described
 		context string
 	)
 	take := func(name, value string, quoted, asked bool) {
@@ -371,7 +406,7 @@ func huntPolicyIdentity(policy, user string) (id huntIdentity, missing []string)
 				}
 			}
 		}
-		found = append(found, candidate{name, out, name + ": " + value, place, block, ok, guess, huntGivesSample.MatchString(context)})
+		found = append(found, candidate{name, out, name + ": " + value, place, block, vague, ok, huntGivesSample.MatchString(context)})
 	}
 	whole := func(s string, quoted bool) bool {
 		m := huntHeaderWhole.FindStringSubmatch(s)
@@ -399,7 +434,7 @@ func huntPolicyIdentity(policy, user string) (id huntIdentity, missing []string)
 	var last []string
 	for i, line := range lines {
 		plain := huntBareLine(line)
-		block, context, guess = i, line, false
+		block, context, vague = i, line, 0
 		if i > 0 {
 			context = lines[i-1] + "\n" + line
 		}
@@ -449,6 +484,11 @@ func huntPolicyIdentity(policy, user string) (id huntIdentity, missing []string)
 				for _, m := range huntHeaderInline.FindAllStringSubmatch(line, -1) {
 					take(m[1], m[2], false, false)
 				}
+				for _, m := range huntAgentDash.FindAllStringSubmatch(line, -1) {
+					if _, place, _ := huntFill(m[1], "x"); place == huntFillName && !huntOnlyName.MatchString(m[1]) {
+						take("User-Agent", m[1], false, false)
+					}
+				}
 			}
 		}
 		// A quoted word is a header's name when it looks like nothing else, or the text says so.
@@ -466,13 +506,13 @@ func huntPolicyIdentity(policy, user string) (id huntIdentity, missing []string)
 		}
 		// "Send your username in the `X-Bug-Bounty` header."
 		if len(found) == before && huntAsksName.MatchString(line) {
-			guess = true
+			vague = 2
 			for _, s := range spans {
 				if header(s) && !huntAgentWord.MatchString(s) {
 					take(s, "<username>", true, false)
 				}
 			}
-			guess = false
+			vague = 0
 		}
 		// "Append this to your User-Agent: `text`", or the text on the next line.
 		if !huntAgentWord.MatchString(line) || !huntAsksAgent.MatchString(line) ||
@@ -482,6 +522,7 @@ func huntPolicyIdentity(policy, user string) (id huntIdentity, missing []string)
 		spans = slices.DeleteFunc(spans, func(s string) bool {
 			return huntAgentWord.MatchString(s) || huntHeaderWhole.MatchString(s) || header(s)
 		})
+		named := huntNameWord(line)
 		switch {
 		case len(spans) > 0:
 			for _, s := range huntSentence.Split(line, -1) {
@@ -495,32 +536,38 @@ func huntPolicyIdentity(policy, user string) (id huntIdentity, missing []string)
 			}
 			take("User-Agent", spans[0], true, true)
 		case len(found) > before:
+		case named != "":
+			vague = 1
+			take("User-Agent", named, true, true)
 		case strings.HasSuffix(plain, ":") && i+1 < len(lines) && !huntHeaderWhole.MatchString(strings.Trim(lines[i+1], "`* ")):
 			if next := strings.Trim(lines[i+1], "`\"' "); len(strings.Fields(next)) <= 4 {
+				if m := huntAgentDash.FindStringSubmatch(next); m != nil {
+					// "User agent - acme-bounty". One with a place for the name is read by itself.
+					if _, place, _ := huntFill(m[1], "x"); place != huntFillName && !huntCellWord.MatchString(m[1]) {
+						next = m[1]
+					} else {
+						next = ""
+					}
+				}
 				context = line
 				take("User-Agent", next, true, true)
 			}
 		case huntAsksName.MatchString(line):
-			context, guess = line, true
+			context, vague = line, 2
 			take("User-Agent", "<username>", true, true)
 		}
 	}
 
+	// Of the ways the policy writes one header, the one with a place for the name
+	// counts, and what it writes out before what a sentence says or only describes.
+	rank := func(o candidate) int { return 3*o.place - o.vague }
 	var unfilled []candidate
 	for i, c := range found {
 		same := func(o candidate) bool { return strings.EqualFold(o.name, c.name) }
 		if slices.ContainsFunc(found[:i], same) {
 			continue
 		}
-		// Of the ways the policy writes one header, the one with a place for the name
-		// counts, and what it writes out before what it only describes.
 		best := -1
-		rank := func(o candidate) int {
-			if o.guess {
-				return 2*o.place - 1
-			}
-			return 2 * o.place
-		}
 		for j, o := range found {
 			if same(o) && o.ok && (best < 0 || rank(o) > rank(found[best])) {
 				best = j
@@ -528,7 +575,7 @@ func huntPolicyIdentity(policy, user string) (id huntIdentity, missing []string)
 		}
 		most := c
 		for _, o := range found {
-			if same(o) && o.place > most.place {
+			if same(o) && rank(o) > rank(most) {
 				most = o
 			}
 		}
@@ -615,7 +662,7 @@ func (p *huntProgram) hunter() string {
 	}
 	var list []account
 	seen := map[string]bool{}
-	for _, plat := range p.id.platforms {
+	for _, plat := range append(slices.Clone(p.id.platforms), p.id.home()) {
 		_, code, copied := strings.Cut(plat, ":")
 		if !copied {
 			code = plat

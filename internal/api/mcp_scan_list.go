@@ -124,7 +124,8 @@ func scanQueueState(rec *db.ScanRecord) *scanQueueInfo {
 			waiting = append(waiting, r)
 		}
 	}
-	sort.SliceStable(waiting, func(i, j int) bool { return waiting[i].StartedAt.Before(waiting[j].StartedAt) })
+	// last_update is when it joined the queue; a scan that goes on started long before.
+	sort.SliceStable(waiting, func(i, j int) bool { return waiting[i].LastUpdate.Before(waiting[j].LastUpdate) })
 	pos := 0
 	for i, r := range waiting {
 		if r.ScanID == rec.ScanID {

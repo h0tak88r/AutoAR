@@ -115,6 +115,7 @@ type Provider struct {
 	KeyURL       string // where the operator gets a key (UI hint)
 
 	endpoint  string            // chat endpoint; for Gemini a format string taking the model
+	moat      string            // chat endpoint while UsesMOAT ("" = the provider has none)
 	modelsURL string            // OpenAI-style GET /models listing ("" = unsupported)
 	quotaURL  string            // tells what is left for a key ("" = the provider does not say)
 	headers   map[string]string // extra request headers
@@ -198,6 +199,7 @@ var providers = []Provider{
 		DefaultModel: "deepseek/deepseek-v4.1-flash",
 		KeyURL:       "https://commandcode.ai",
 		endpoint:     "https://api.commandcode.ai/provider/v1/chat/completions",
+		moat:         "https://api.commandcode.ai/inference/v1/chat/completions",
 		modelsURL:    "https://api.commandcode.ai/provider/v1/models",
 		quotaURL:     "https://api.commandcode.ai/alpha/billing/credits",
 		headers:      map[string]string{commandCodeSessionHeader: processSession},
@@ -255,6 +257,25 @@ func ProviderByID(id string) (Provider, bool) {
 		}
 	}
 	return Provider{}, false
+}
+
+// MOATEnv set to "on" sends Command Code's calls to the API of its MOAT membership. That
+// one takes the money from the account's credits, at the members' prices, and never from
+// the plan's allowance.
+const MOATEnv = "COMMANDCODE_USE_MOAT"
+
+// UsesMOAT reports whether Command Code is asked over the MOAT API.
+func UsesMOAT() bool { return os.Getenv(MOATEnv) == "on" }
+
+// HasMOAT reports whether the provider has a MOAT API to choose.
+func (p Provider) HasMOAT() bool { return p.moat != "" }
+
+// chatURL is where the provider takes chat-completions requests.
+func (p Provider) chatURL() string {
+	if p.moat != "" && UsesMOAT() {
+		return p.moat
+	}
+	return p.endpoint
 }
 
 // AdminOnly reports a provider that serves only calls an admin started
@@ -639,7 +660,7 @@ func (p Provider) buildRequest(model, system string, messages []Message, opt Opt
 		req.ResponseFormat = &responseFormat{Type: "json_object"}
 	}
 	b, err := json.Marshal(req)
-	return p.endpoint, b, err
+	return p.chatURL(), b, err
 }
 
 // post sends the request and returns the (capped) body. On a non-2xx response

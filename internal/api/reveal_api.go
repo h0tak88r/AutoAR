@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/apikeys"
+	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntllm"
 	"github.com/h0tak88r/AutoAR/internal/utils"
@@ -23,6 +24,8 @@ var revealDenyKeys = map[string]bool{
 	huntllm.PlanMaxCallsEnv:      true,
 	huntllm.OpenCodeGoEnv:        true,
 	huntllm.CommandCodeEnv:       true,
+	brain.MOATEnv:                true,
+	huntMailAllEnv:               true,
 	"BB_HUNTER_ID":               true,
 	"HACKADVISOR_INCLUDE_NATIVE": true, "USE_R2_STORAGE": true,
 	"R2_ACCOUNT_ID": true, "R2_BUCKET_NAME": true,
@@ -31,13 +34,12 @@ var revealDenyKeys = map[string]bool{
 }
 
 // revealableEnvKey is the allowlist the reveal endpoints serve: every persisted
-// env key except the deny set. Anything outside it 404s, so the endpoint can
-// never be used to probe arbitrary env vars. Evaluated at call time, not frozen
-// in a var initializer — settings_persist's init() folds the subfinder provider
-// keys into persistedEnvSet after package vars initialize, and those keys
-// (SecurityTrails, Chaos, GitHub, …) must be revealable too.
+// env key except the deny set and those that stand over the server's own
+// (settingOver), none of which is a secret. Anything outside it 404s, so the
+// endpoint can never be used to probe arbitrary env vars.
 func revealableEnvKey(key string) bool {
-	return persistedEnvSet[key] && !revealDenyKeys[key]
+	s, _ := settingNamed(key)
+	return persistedEnvSet[key] && s.kind == settingSaved && !revealDenyKeys[key]
 }
 
 // GET /api/config/reveal?key=NAME — returns the current value of one

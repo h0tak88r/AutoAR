@@ -90,10 +90,7 @@ func TestFindingCollabRoundTrip(t *testing.T) {
 	for _, p := range CollabPeople([]*FindingCollab{rows[a.ID], rows[b.ID]}) {
 		got[p.Name] = p
 	}
-	if got["alice"].Earned["EUR"] != 300 || got["bob"].Earned["EUR"] != 200 || got["You"].Earned["EUR"] != 500 {
-		t.Fatalf("paid split: %+v", got)
-	}
-	if got["carol"].Findings != 1 || got["carol"].Paid != 0 || got["You"].Findings != 2 || got["You"].Paid != 1 {
+	if got["alice"].Findings != 1 || got["bob"].Findings != 1 || got["carol"].Findings != 1 || got["You"].Findings != 2 {
 		t.Fatalf("counts: %+v", got)
 	}
 }

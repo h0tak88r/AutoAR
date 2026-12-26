@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestClient_Configured(t *testing.T) {
@@ -122,7 +126,11 @@ func TestClient_UploadRejectsEmptyFilename(t *testing.T) {
 func TestClient_PathsAndQuery(t *testing.T) {
 	var got []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = append(got, r.URL.RequestURI())
+		line := r.URL.RequestURI()
+		if r.Method != http.MethodGet {
+			line = r.Method + " " + line
+		}
+		got = append(got, line)
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	defer srv.Close()
@@ -134,6 +142,11 @@ func TestClient_PathsAndQuery(t *testing.T) {
 	_, _ = c.Decompile(ctx, "job-1", "0x401000")
 	_, _ = c.Strings(ctx, "job-1", 6, 0, 10)
 	_, _ = c.SecurityFunctions(ctx, "job-1", "high", "memory", "copy", 70, 0, 25)
+	_, _ = c.Summary(ctx, "job-1")
+	_, _ = c.Imports(ctx, "job-1", 20, 50)
+	_, _ = c.Xrefs(ctx, "job-1", "0x401000")
+	_, _ = c.Jobs(ctx, 30)
+	_, _ = c.Cancel(ctx, "job-1")
 
 	want := []string{
 		"/v1/jobs/job-1",
@@ -141,6 +154,11 @@ func TestClient_PathsAndQuery(t *testing.T) {
 		"/v1/results/job-1/function/0x401000/decompile",
 		"/v1/results/job-1/strings?limit=10&min_length=6",
 		"/v1/results/job-1/security/functions?band=high&category=memory&limit=25&min_score=70&q=copy",
+		"/v1/results/job-1/summary",
+		"/v1/results/job-1/imports?limit=50&offset=20",
+		"/v1/results/job-1/xrefs/0x401000",
+		"/v1/jobs?limit=30",
+		"POST /v1/jobs/job-1/cancel",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("requests = %v", got)
@@ -320,6 +338,107 @@ func TestClient_TrimsJobIDInRequestPath(t *testing.T) {
 	for i := range want {
 		if got[i] != want[i] {
 			t.Errorf("request %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// connServer counts the connections it accepts and reports when one closes.
+func connServer(t *testing.T, h http.HandlerFunc) (url string, opened func() int, closed <-chan struct{}) {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	gone := make(chan struct{}, 1)
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		switch st {
+		case http.StateNew:
+			mu.Lock()
+			n++
+			mu.Unlock()
+		case http.StateClosed:
+			select {
+			case gone <- struct{}{}:
+			default:
+			}
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv.URL, func() int { mu.Lock(); defer mu.Unlock(); return n }, gone
+}
+
+func TestClient_FromEnvIsSharedUntilTheSettingsChange(t *testing.T) {
+	var auth []string
+	url, opened, closed := connServer(t, func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, `{}`)
+	})
+	health := func(c *Client) {
+		t.Helper()
+		if _, err := c.Health(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARTEX_GHIDRA_URL", url)
+	t.Setenv("ARTEX_GHIDRA_API_KEY", "one")
+	first := FromEnv()
+	health(first)
+	health(FromEnv())
+	if FromEnv() != first || opened() != 1 {
+		t.Fatalf("same settings: shared %v, %d connections; want one client on one connection", FromEnv() == first, opened())
+	}
+
+	t.Setenv("ARTEX_GHIDRA_API_KEY", "two")
+	second := FromEnv()
+	if second == first {
+		t.Fatal("the client of the old key was returned")
+	}
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the idle connection of the replaced client stayed open")
+	}
+	health(second)
+	if len(auth) != 3 || auth[1] != "Bearer one" || auth[2] != "Bearer two" {
+		t.Fatal("a request did not carry the key that was set at its time")
+	}
+
+	t.Setenv("ARTEX_GHIDRA_URL", url+"/base")
+	if c := FromEnv(); c == second || c.BaseURL() != url+"/base" {
+		t.Fatalf("after a change of URL the client points at %q", c.BaseURL())
+	}
+	t.Setenv("ARTEX_GHIDRA_URL", "")
+	if FromEnv().Configured() {
+		t.Fatal("still configured after the URL was removed")
+	}
+	if New(url, "two") == New(url, "two") {
+		t.Fatal("New must not share")
+	}
+}
+
+func TestClient_FromEnvParallelCallsShareOneClient(t *testing.T) {
+	url, _, _ := connServer(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{}`) })
+	t.Setenv("ARTEX_GHIDRA_URL", url)
+	for round := range 50 {
+		t.Setenv("ARTEX_GHIDRA_API_KEY", strconv.Itoa(round))
+		clients := make([]*Client, 16)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for i := range clients {
+			wg.Go(func() {
+				<-start
+				clients[i] = FromEnv()
+				if _, err := clients[i].Health(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+		for _, c := range clients {
+			if c != clients[0] {
+				t.Fatal("parallel calls built more than one client")
+			}
 		}
 	}
 }

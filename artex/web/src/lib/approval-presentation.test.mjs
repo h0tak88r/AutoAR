@@ -12,6 +12,7 @@ test("promotes a structured title and removes it from the reason body", () => {
 test("uses action-specific titles for legacy rows without changing their reasons", () => {
   assert.equal(approvalTitle({ tool_name: "Bash", reason: "rule requires approval" }), "Review shell command");
   assert.equal(approvalTitle({ tool_name: "bash", reason: "rule requires approval" }), "Review shell command");
+  assert.equal(approvalTitle({ tool_name: "py_exec", reason: "rule requires approval" }), "Review Python code");
   assert.equal(approvalTitle({ tool_name: "WebFetch", reason: "manual review" }), "Review HTTP request");
   assert.equal(
     approvalTitle({ tool_name: "mcp__db__query", reason: "manual review" }),

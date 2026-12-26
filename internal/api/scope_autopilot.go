@@ -20,6 +20,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -94,11 +95,25 @@ func (c autopilotConfig) normalize() autopilotConfig {
 	return c
 }
 
-func loadAutopilotConfig() autopilotConfig {
+func savedAutopilotConfig() autopilotConfig {
 	cfg := defaultAutopilotConfig()
 	if raw, _ := db.GetSetting(autopilotConfigKey); strings.TrimSpace(raw) != "" {
 		_ = json.Unmarshal([]byte(raw), &cfg)
 	}
+	return cfg
+}
+
+// autopilotChange is the saved config with the fields of a change, as JSON.
+func autopilotChange(change string) (string, error) {
+	cfg := savedAutopilotConfig()
+	if err := jsonChange(change, &cfg); err != nil {
+		return "", err
+	}
+	return configText(cfg.normalize()), nil
+}
+
+func loadAutopilotConfig() autopilotConfig {
+	cfg := savedAutopilotConfig()
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("SCOPE_AUTOPILOT")), "off") {
 		cfg.Enabled = false
 	}
@@ -959,7 +974,7 @@ func apiScopeAutopilotStatus(c *gin.Context) {
 
 // POST /api/scope-autopilot/config — partial update (admin).
 func apiScopeAutopilotConfig(c *gin.Context) {
-	cfg := loadAutopilotConfig()
+	cfg := savedAutopilotConfig()
 	if err := c.ShouldBindJSON(&cfg); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid config"})
 		return
@@ -972,6 +987,30 @@ func apiScopeAutopilotConfig(c *gin.Context) {
 	audit(c, "scope_autopilot.config", "", fmt.Sprintf("enabled=%v daily=%d per_update=%d bounty_only=%v platforms=%s",
 		saved.Enabled, saved.DailyMax, saved.MaxAssetsPerUpdate, saved.BountyOnly, strings.Join(saved.Platforms, ",")))
 	c.JSON(http.StatusOK, saved)
+}
+
+// mcpAutopilotConfig changes the settings that a tool's call names.
+func mcpAutopilotConfig(role string, args map[string]any) error {
+	body := map[string]any{}
+	for _, k := range []string{"enabled", "platforms", "daily_max", "max_assets_per_update", "bounty_only"} {
+		if v := args[k]; v != nil {
+			body[k] = v
+		}
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	// Saving puts its own value where one makes no sense: 0 scans a day would become 12.
+	for k, most := range map[string]int{"daily_max": 200, "max_assets_per_update": 20} {
+		if n := argInt(args, k, 0); body[k] != nil && (n < 1 || n > most) {
+			return fmt.Errorf("%s goes from 1 to %d; enabled=false stops the autopilot", k, most)
+		}
+	}
+	if body["platforms"] != nil && len(mcpNames(args["platforms"])) == 0 {
+		return errors.New("platforms needs one of h1, bc, ywh; enabled=false stops the autopilot")
+	}
+	_, err := mcpPage(role, apiScopeAutopilotConfig, mcpPageCall{Body: body})
+	return err
 }
 
 // POST /api/scope-autopilot/plan {platform, handle, name, asset, asset_type,

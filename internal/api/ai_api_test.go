@@ -3,15 +3,18 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/brain"
 	"github.com/h0tak88r/AutoAR/internal/db"
+	"github.com/h0tak88r/AutoAR/internal/huntllm"
 )
 
 // TestSettingsSaveAIProviderAndDeepSeekKey covers the Settings ▸ AI Providers
@@ -295,5 +298,137 @@ func TestFreeModelsSettings(t *testing.T) {
 	send("POST", "/api/settings", `{"ai_free_training":false}`)
 	if v, _ := db.GetSetting("AI_FREE_TRAINING"); v != "" || brain.FreeTraining() {
 		t.Fatalf("still on: %q", v)
+	}
+}
+
+// The switch for Command Code's MOAT API changes who pays. What its keys were refused for
+// is over then, for the hunts too, and nobody is told that it works again before it does.
+func TestMOATSwitchAsksCommandCodeAgain(t *testing.T) {
+	const one, two = "moat-\x7f-one", "moat-\x7f-two" // no header takes them: a call fails before it leaves
+	if !persistedEnvSet[brain.MOATEnv] || revealableEnvKey(brain.MOATEnv) {
+		t.Error("the switch must be saved in the database and is not a secret")
+	}
+	for _, way := range []string{"page", "MCP"} {
+		t.Run(way, func(t *testing.T) {
+			srv, token, _ := huntGateway(t, "exit 1")
+			engine := newFakeEngine(t)
+			t.Chdir(t.TempDir())
+			t.Setenv(brain.MOATEnv, "")
+			t.Setenv(huntllm.OpenCodeGoEnv, "")
+			t.Setenv("COMMANDCODE_API_KEY", one+","+two)
+			huntLLM.Load().Recovered = func(id string) { t.Errorf("%s is said to work again", id) }
+			r := gin.New()
+			r.POST("/api/settings", apiUpdateSettingsHandler)
+			r.GET("/api/ai/providers", apiAIProviders)
+			send := func(method, path, body string) string {
+				t.Helper()
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+				if w.Code != http.StatusOK {
+					t.Fatalf("%s %s: %d %s", method, body, w.Code, w.Body)
+				}
+				return w.Body.String()
+			}
+			set := func(on bool) {
+				t.Helper()
+				if way == "page" {
+					send("POST", "/api/settings", fmt.Sprintf(`{"commandcode_moat":%v}`, on))
+					return
+				}
+				value := map[bool]string{true: "on", false: "off"}[on]
+				if res := mcpCallTool("settings", map[string]any{"action": "set", "key": brain.MOATEnv, "value": value}); res["isError"] == true {
+					t.Fatalf("set %s: %v", value, res)
+				}
+			}
+			// refuse has the provider refused for one key, and the hunts leave it alone.
+			refuse := func() {
+				t.Helper()
+				p, _ := brain.ProviderByID("commandcode")
+				p.Refused(one, brain.Rest{Kind: brain.NoCredit, Reason: "no credit", Until: time.Now().Add(time.Hour)})
+				if code, body := huntCall(t, srv, "POST", "/chat/completions", "Bearer "+token, "member", huntChat); code != http.StatusServiceUnavailable {
+					t.Fatalf("hunt call = %d %s", code, body)
+				}
+			}
+			shown := func(on, leftAlone bool) {
+				t.Helper()
+				if v, err := db.GetSetting(brain.MOATEnv); err != nil || (v == "on") != on || brain.UsesMOAT() != on {
+					t.Fatalf("saved %q (%v), in use %v, want %v", v, err, brain.UsesMOAT(), on)
+				}
+				var got struct{ Providers []aiProviderView }
+				if err := json.Unmarshal([]byte(send("GET", "/api/ai/providers", "")), &got); err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range got.Providers {
+					if v.ID != "commandcode" {
+						if v.MOAT != nil {
+							t.Errorf("%s has no MOAT API", v.ID)
+						}
+						continue
+					}
+					if v.MOAT == nil || *v.MOAT != on {
+						t.Fatalf("moat = %v, want %v", v.MOAT, on)
+					}
+					if len(v.Keys) != 2 || (v.Keys[0].Rest != nil) != leftAlone || (v.HuntOutage != nil) != leftAlone {
+						t.Fatalf("left alone: keys %+v, hunts %+v, want %v", v.Keys, v.HuntOutage, leftAlone)
+					}
+				}
+			}
+			woken := func(want int) {
+				t.Helper()
+				hits := 0
+				for end := time.Now().Add(5 * time.Second); hits != want; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatalf("the hunts were woken %d times, want %d", hits, want)
+					}
+					engine.mu.Lock()
+					hits = engine.hits["POST /api/autoar/models-back"]
+					engine.mu.Unlock()
+				}
+			}
+
+			refuse()
+			shown(false, true)
+			set(false) // nothing has changed
+			send("POST", "/api/settings", `{}`)
+			shown(false, true)
+			set(true)
+			shown(true, false)
+			woken(1)
+			refuse()
+			set(true)
+			send("POST", "/api/settings", `{}`)
+			shown(true, true)
+			set(false)
+			shown(false, false)
+			woken(2)
+			time.Sleep(100 * time.Millisecond) // for one that is too many
+			woken(2)
+		})
+	}
+}
+
+// Over MCP only on and off are saved, and the value can be read.
+func TestMOATSwitchValuesOverMCP(t *testing.T) {
+	setupUsersTestDB(t)
+	t.Chdir(t.TempDir())
+	t.Setenv(brain.MOATEnv, "")
+	settings := func(action, value string) (string, bool) {
+		t.Helper()
+		res := mcpCallTool("settings", map[string]any{"action": action, "key": "commandcode_use_moat", "value": value})
+		return res["content"].([]map[string]any)[0]["text"].(string), res["isError"] == true
+	}
+	for _, c := range []struct {
+		value, saved string
+		refused      bool
+	}{{"yes", "", true}, {"ON", "on", false}, {"true", "on", true}, {"off", "", false}, {"on", "on", false}, {"", "", false}} {
+		if text, refused := settings("set", c.value); refused != c.refused {
+			t.Errorf("set %q: %s", c.value, text)
+		}
+		if text, refused := settings("get", ""); text != c.saved || refused || brain.UsesMOAT() != (c.saved == "on") {
+			t.Errorf("after %q: %q, in use %v", c.value, text, brain.UsesMOAT())
+		}
+	}
+	if text, refused := settings("reveal", ""); !refused {
+		t.Errorf("reveal: %s", text)
 	}
 }

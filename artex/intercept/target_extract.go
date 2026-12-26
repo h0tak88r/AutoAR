@@ -23,6 +23,7 @@ var noTargetTools = strSet(
 	"signup_mail",     // AutoAR checks the host
 	"browser_session", // so does the engine, and nothing connects to it
 	"autoar_records",  // a host is only looked up in AutoAR
+	"autoar_scan",     // AutoAR asks public sources about a domain, nothing connects to it
 	"web_search",
 	"network_access", // explicit intent/approval request; never performs a connection
 	"path_access",    // filesystem grant request; the path is not a network target
@@ -51,6 +52,7 @@ var noTargetTools = strSet(
 	// local static analysis: inputs are paths, job ids and filters, never a connection
 	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
 	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
+	"ghidra_summary", "ghidra_imports", "ghidra_xrefs", "ghidra_jobs", "ghidra_cancel",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// noa context compaction: the input is a summary of the block, and the hosts
@@ -134,6 +136,7 @@ func extractDeclared(toolName string, input []byte) targetList {
 type declaredInput struct {
 	URL     string   `json:"url"`
 	Command string   `json:"command"`
+	Code    string   `json:"code"`
 	Text    string   `json:"text"`
 	Paste   string   `json:"paste"`
 	Hex     []string `json:"hex"`

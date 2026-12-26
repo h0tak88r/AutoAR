@@ -3,12 +3,16 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,13 +28,27 @@ func ghidraToolSet(t *testing.T) *ToolSet {
 	return ts
 }
 
+// ghidraTool returns a tool as a worker gets it.
+func ghidraTool(t *testing.T, ts *ToolSet, name string) actool.CoreTool {
+	t.Helper()
+	for _, tool := range ts.WorkerTools() {
+		if tool.Name() == name {
+			return tool
+		}
+	}
+	t.Fatalf("%s is not a worker tool", name)
+	return nil
+}
+
 func TestGhidraTools_ReportNotConfigured(t *testing.T) {
 	t.Setenv("ARTEX_GHIDRA_URL", "")
 	ts := ghidraToolSet(t)
-	for _, tool := range []actool.CoreTool{
-		ts.ghidraStatus(), ts.ghidraAnalyze(), ts.ghidraJob(),
-		ts.ghidraFunctions(), ts.ghidraDecompile(), ts.ghidraStrings(), ts.ghidraAttackSurface(),
+	for _, name := range []string{
+		"ghidra_status", "ghidra_analyze", "ghidra_job",
+		"ghidra_functions", "ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
+		"ghidra_summary", "ghidra_imports", "ghidra_xrefs", "ghidra_jobs", "ghidra_cancel",
 	} {
+		tool := ghidraTool(t, ts, name)
 		res := callGuardTool(t, tool, `{"path":"a.bin","job_id":"j1","addr":"0x401000"}`)
 		if !res.IsError {
 			t.Fatalf("%s succeeded without a URL", tool.Name())
@@ -232,8 +250,8 @@ func TestDropUnconfiguredGhidraTools(t *testing.T) {
 			t.Fatalf("unexpected ghidra tool %q when ARTEX_GHIDRA_URL is unset", tool.Name())
 		}
 	}
-	if len(filtered) >= len(all) {
-		t.Fatalf("expected ghidra tools to be removed: got %d of %d", len(filtered), len(all))
+	if len(all)-len(filtered) != 12 {
+		t.Fatalf("expected the 12 ghidra tools to be removed: got %d of %d", len(filtered), len(all))
 	}
 
 	t.Setenv("ARTEX_GHIDRA_URL", "http://127.0.0.1:9090")
@@ -294,4 +312,326 @@ func TestClipToolJSONRespectsUTF8RuneBoundary(t *testing.T) {
 	if !strings.HasPrefix(out, strings.Repeat("a", ghidraMaxToolBytes-1)+"\n") {
 		t.Fatalf("expected cut cleanly before multi-byte rune, got %q", out[ghidraMaxToolBytes-5:ghidraMaxToolBytes+15])
 	}
+}
+
+// fakeGhidra is a sidecar that answers each "METHOD path" with a fixed status and
+// body and records what it was asked.
+type fakeGhidra struct {
+	mu       sync.Mutex
+	answers  map[string]string
+	status   map[string]int
+	requests []string
+	conns    int
+}
+
+func newFakeGhidra(t *testing.T) *fakeGhidra {
+	t.Helper()
+	f := &fakeGhidra{answers: map[string]string{}, status: map[string]int{}}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.requests = append(f.requests, r.Method+" "+r.URL.RequestURI())
+		key := r.Method + " " + r.URL.Path
+		if code := f.status[key]; code != 0 {
+			w.WriteHeader(code)
+		}
+		_, _ = io.WriteString(w, f.answers[key])
+	}))
+	srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateNew {
+			f.mu.Lock()
+			f.conns++
+			f.mu.Unlock()
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	t.Setenv("ARTEX_GHIDRA_URL", srv.URL)
+	return f
+}
+
+func (f *fakeGhidra) answer(key string, status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status[key], f.answers[key] = status, body
+}
+
+// sent returns the requests since the last call.
+func (f *fakeGhidra) sent() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.requests
+	f.requests = nil
+	return out
+}
+
+func ghidraTaskTools(t *testing.T, taskID int64) *ToolSet {
+	t.Helper()
+	ts := ghidraToolSet(t)
+	ts.SetTaskID(taskID)
+	return ts
+}
+
+// upload runs ghidra_analyze for a task and lets the sidecar answer body.
+func (f *fakeGhidra) upload(t *testing.T, taskID int64, body string) {
+	t.Helper()
+	f.answer("POST /v1/jobs", http.StatusOK, body)
+	ts := ghidraTaskTools(t, taskID)
+	runDir := filepath.Join(ts.workBase, "run")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "a.bin"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ts.ghidraAnalyze().Call(context.Background(), json.RawMessage(`{"path":"a.bin"}`), &actool.ToolContext{WorkingDir: runDir})
+	if err != nil || res.IsError {
+		t.Fatalf("analyze failed: %v %s", err, res.Flatten())
+	}
+	f.sent()
+}
+
+func TestGhidraReadTools_RequestAndResult(t *testing.T) {
+	f := newFakeGhidra(t)
+	ts := ghidraToolSet(t)
+	for _, tc := range []struct{ tool, input, request string }{
+		{"ghidra_summary", `{"job_id":"j1"}`, "GET /v1/results/j1/summary"},
+		{"ghidra_imports", `{"job_id":"j1"}`, "GET /v1/results/j1/imports?limit=50"},
+		{"ghidra_imports", `{"job_id":"j1","offset":40,"limit":5000}`, "GET /v1/results/j1/imports?limit=200&offset=40"},
+		{"ghidra_imports", `{"job_id":"j1","offset":-3,"limit":7}`, "GET /v1/results/j1/imports?limit=7"},
+		{"ghidra_xrefs", `{"job_id":"j1","addr":"0x401000"}`, "GET /v1/results/j1/xrefs/0x401000"},
+	} {
+		tool := ghidraTool(t, ts, tc.tool)
+		if !tool.IsReadOnly(nil) {
+			t.Errorf("%s is not a read tool", tc.tool)
+		}
+		path, _, _ := strings.Cut(tc.request, "?")
+		body := `{"of":"` + tc.tool + `"}`
+		f.answer(path, http.StatusOK, body)
+		if res := callGuardTool(t, tool, tc.input); res.IsError || res.Flatten() != body {
+			t.Errorf("%s: %s", tc.tool, res.Flatten())
+		}
+		if got := f.sent(); !slices.Equal(got, []string{tc.request}) {
+			t.Errorf("%s sent %q, want %q", tc.tool, got, tc.request)
+		}
+		f.answer(path, http.StatusOK, `"`+strings.Repeat("a", ghidraMaxToolBytes)+`"`)
+		if out := callGuardTool(t, tool, tc.input).Flatten(); !strings.Contains(out, "truncated") {
+			t.Errorf("%s does not mark a cut result", tc.tool)
+		}
+		f.answer(path, http.StatusNotFound, "no such result")
+		if res := callGuardTool(t, tool, tc.input); !res.IsError || !strings.Contains(res.Flatten(), "404") {
+			t.Errorf("%s hides the failure: %s", tc.tool, res.Flatten())
+		}
+		f.sent()
+	}
+	if res := callGuardTool(t, ghidraTool(t, ts, "ghidra_xrefs"), `{"job_id":"j1","addr":"../summary"}`); !res.IsError || len(f.sent()) != 0 {
+		t.Errorf("traversal addr accepted: %s", res.Flatten())
+	}
+}
+
+func TestGhidraTools_ShareOneConnection(t *testing.T) {
+	f := newFakeGhidra(t)
+	for _, key := range []string{"GET /v1/health", "GET /v1/version", "GET /v1/capabilities", "GET /v1/results/j1/functions", "GET /v1/results/j1/strings"} {
+		f.answer(key, http.StatusOK, `{}`)
+	}
+	for _, name := range []string{"ghidra_status", "ghidra_functions", "ghidra_strings"} {
+		// Every worker run has a tool set of its own.
+		if res := callGuardTool(t, ghidraTool(t, ghidraToolSet(t), name), `{"job_id":"j1"}`); res.IsError {
+			t.Fatalf("%s: %s", name, res.Flatten())
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) != 5 || f.conns != 1 {
+		t.Fatalf("%d requests on %d connections, want 5 on 1", len(f.requests), f.conns)
+	}
+}
+
+func TestGhidraCancel_OnlyTheTasksOwnJob(t *testing.T) {
+	resetGhidraOwners(t)
+	f := newFakeGhidra(t)
+	f.upload(t, 1, `{"job_id":"own","status":"queued"}`)
+	f.upload(t, 1, `{"cache_hit":true,"reused_job_id":"own"}`) // the same task again
+	f.upload(t, 1, `{"job_id":"shared","status":"queued"}`)
+	f.upload(t, 2, `{"cache_hit":true,"reused_job_id":"shared"}`)
+	f.upload(t, 1, `{"job_id":"joined","status":"queued"}`)
+	f.upload(t, 2, `{"job_id":"joined","status":"running"}`) // deduplicated without saying so
+	f.upload(t, 1, `{"job_id":"original","status":"queued"}`)
+	f.upload(t, 2, `{"job_id":"copy","cache_hit":true,"reused_job_id":"original"}`)
+	f.upload(t, 1, `{"job_id":"with-taskless","status":"queued"}`)
+	f.upload(t, 0, `{"job_id":"with-taskless","cache_hit":true}`)
+	f.upload(t, 1, `{"job_id":"cached","cache_hit":true}`)
+	f.upload(t, 1, `{"job_id":"reused","reused_job_id":"older"}`)
+	f.upload(t, 1, `{"job_id":"odd","cache_hit":"yes"}`)
+	f.upload(t, 0, `{"job_id":"taskless","status":"queued"}`)
+	// Task 2 is told of the job before the answer of the upload that started it is recorded.
+	f.upload(t, 2, `{"job_id":"late","cache_hit":true}`)
+	f.upload(t, 1, `{"job_id":"late","status":"queued"}`)
+
+	for _, tc := range []struct {
+		task int64
+		job  string
+		want string
+	}{
+		{2, "own", "not known to have started"},
+		{1, "shared", "another task uploaded the same binary"},
+		{2, "shared", "not known to have started"},
+		{1, "joined", "another task uploaded the same binary"},
+		{1, "original", "another task uploaded the same binary"},
+		{1, "with-taskless", "another task uploaded the same binary"},
+		{1, "late", "another task uploaded the same binary"},
+		{1, "cached", "not known to have started"},
+		{1, "reused", "not known to have started"},
+		{1, "odd", "not known to have started"},
+		{1, "never-seen", "restarted"},
+		{0, "taskless", "not known to have started"},
+		{0, "never-seen", "not known to have started"},
+	} {
+		tool := ghidraTool(t, ghidraTaskTools(t, tc.task), "ghidra_cancel")
+		res := callGuardTool(t, tool, `{"job_id":"`+tc.job+`"}`)
+		if !res.IsError || !strings.Contains(res.Flatten(), tc.want) {
+			t.Errorf("task %d, job %s: %s", tc.task, tc.job, res.Flatten())
+		}
+		if got := f.sent(); len(got) != 0 {
+			t.Errorf("task %d, job %s: refused but sent %q", tc.task, tc.job, got)
+		}
+	}
+
+	cancel := ghidraTool(t, ghidraTaskTools(t, 1), "ghidra_cancel")
+	if cancel.IsReadOnly(nil) {
+		t.Error("ghidra_cancel is marked as a read tool")
+	}
+	f.answer("POST /v1/jobs/own/cancel", http.StatusOK, `{"job_id":"own","status":"cancelled"}`)
+	res := callGuardTool(t, cancel, `{"job_id":" own "}`)
+	if res.IsError || res.Flatten() != `{"job_id":"own","status":"cancelled"}` {
+		t.Fatalf("own job: %s", res.Flatten())
+	}
+	if got := f.sent(); !slices.Equal(got, []string{"POST /v1/jobs/own/cancel"}) {
+		t.Fatalf("own job sent %q, want one cancel", got)
+	}
+	f.answer("POST /v1/jobs/own/cancel", http.StatusAccepted, "")
+	if res := callGuardTool(t, cancel, `{"job_id":"own"}`); res.IsError || !strings.Contains(res.Flatten(), "accepted") {
+		t.Fatalf("empty answer: %q", res.Flatten())
+	}
+	f.answer("POST /v1/jobs/own/cancel", http.StatusConflict, `{"detail":"job already done"}`)
+	if res := callGuardTool(t, cancel, `{"job_id":"own"}`); !res.IsError || !strings.Contains(res.Flatten(), "HTTP 409") || !strings.Contains(res.Flatten(), "job already done") {
+		t.Fatalf("finished job: %s", res.Flatten())
+	}
+}
+
+func TestGhidraJobs_ShowsOnlyTheTasksJobs(t *testing.T) {
+	resetGhidraOwners(t)
+	f := newFakeGhidra(t)
+	f.upload(t, 1, `{"job_id":"mine","status":"queued"}`)
+	f.upload(t, 1, `{"job_id":"mine-cached","cache_hit":true}`)
+	f.upload(t, 2, `{"job_id":"foreign","status":"queued"}`)
+	f.upload(t, 0, `{"job_id":"taskless","status":"queued"}`)
+	list := `[{"job_id":"foreign","filename":"SECRET.bin"},{"job_id":"mine","filename":"a.bin","status":"done"},` +
+		`{"job_id":"mine-cached"},{"job_id":"taskless","filename":"SECRET.bin"},{"job_id":"before-restart","filename":"SECRET.bin"}]`
+
+	for _, name := range []string{"items", "jobs"} {
+		f.answer("GET /v1/jobs", http.StatusOK, `{"`+name+`":`+list+`,"next":"SECRET"}`)
+		tool := ghidraTool(t, ghidraTaskTools(t, 1), "ghidra_jobs")
+		if !tool.IsReadOnly(nil) {
+			t.Error("ghidra_jobs is not a read tool")
+		}
+		want := `{"jobs":[{"job_id":"mine","filename":"a.bin","status":"done"},{"job_id":"mine-cached"}],"left_out":3}`
+		if res := callGuardTool(t, tool, `{"limit":999}`); res.IsError || res.Flatten() != want {
+			t.Errorf("%s: got %s, want %s", name, res.Flatten(), want)
+		}
+		if got := f.sent(); !slices.Equal(got, []string{"GET /v1/jobs?limit=200"}) {
+			t.Errorf("sent %q", got)
+		}
+		if out := callGuardTool(t, ghidraTool(t, ghidraTaskTools(t, 0), "ghidra_jobs"), `{}`).Flatten(); out != `{"jobs":[],"left_out":5}` {
+			t.Errorf("without a task: %s", out)
+		}
+		if got := f.sent(); !slices.Equal(got, []string{"GET /v1/jobs?limit=50"}) {
+			t.Errorf("sent %q", got)
+		}
+	}
+
+	tool := ghidraTool(t, ghidraTaskTools(t, 1), "ghidra_jobs")
+	f.answer("GET /v1/jobs", http.StatusOK, `{"items":[]}`)
+	if res := callGuardTool(t, tool, `{}`); res.IsError || res.Flatten() != `{"jobs":[],"left_out":0}` {
+		t.Errorf("empty list: %s", res.Flatten())
+	}
+	for _, body := range []string{
+		list, `{"results":` + list + `}`, `{"items":{"SECRET":1}}`, `{"items":["SECRET"]}`,
+		`{"items":[{"job_id":"mine"},{"id":"SECRET"}]}`, `{"items":null,"SECRET":1}`, `SECRET`, ``,
+	} {
+		f.answer("GET /v1/jobs", http.StatusOK, body)
+		res := callGuardTool(t, tool, `{}`)
+		if out := res.Flatten(); !res.IsError || strings.Contains(out, "SECRET") || strings.Contains(out, "mine") || !strings.Contains(out, "not shown") {
+			t.Errorf("answer %s: %s", body, out)
+		}
+	}
+	f.answer("GET /v1/jobs", http.StatusBadGateway, "sidecar down")
+	if res := callGuardTool(t, tool, `{}`); !res.IsError || !strings.Contains(res.Flatten(), "502") {
+		t.Errorf("failure: %s", res.Flatten())
+	}
+	f.answer("GET /v1/jobs", http.StatusOK, `{"items":[{"job_id":"mine","filename":"`+strings.Repeat("a", ghidraMaxToolBytes)+`"}]}`)
+	if out := callGuardTool(t, tool, `{}`).Flatten(); !strings.Contains(out, "truncated") || len(out) > ghidraMaxToolBytes+256 {
+		t.Errorf("oversized list not clipped: %d bytes", len(out))
+	}
+}
+
+func TestGhidraOwners_AreBoundedWithoutEviction(t *testing.T) {
+	resetGhidraOwners(t)
+	record := func(taskID int64, id string) {
+		recordGhidraUpload(taskID, json.RawMessage(`{"job_id":"`+id+`"}`))
+	}
+	for i := range ghidraMaxOwnedJobs - 1 {
+		record(1, fmt.Sprintf("j%d", i))
+	}
+	record(1, "last")
+	record(1, "too-many")
+	record(2, "j0")
+	if n := len(ghidraOwners.jobs); n != ghidraMaxOwnedJobs {
+		t.Fatalf("%d jobs recorded, want %d", n, ghidraMaxOwnedJobs)
+	}
+	if ghidraCancelRefusal(1, "last") != "" {
+		t.Error("the last job that fits was not recorded")
+	}
+	if ghidraCancelRefusal(1, "too-many") == "" || ghidraUploadedBy(1, "too-many") {
+		t.Error("a job over the bound was recorded")
+	}
+	if ghidraCancelRefusal(1, "j0") == "" || !ghidraUploadedBy(2, "j0") {
+		t.Error("a full table missed the second task of a job it holds")
+	}
+}
+
+func TestGhidraOwners_ParallelRuns(t *testing.T) {
+	resetGhidraOwners(t)
+	f := newFakeGhidra(t)
+	f.answer("GET /v1/jobs", http.StatusOK, `{"items":[{"job_id":"j1"},{"job_id":"j2"}]}`)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for task := int64(1); task <= 8; task++ {
+		jobs, cancel := ghidraTaskTools(t, task).ghidraJobs(), ghidraTaskTools(t, task).ghidraCancel()
+		wg.Go(func() {
+			<-start
+			for i := range 2000 {
+				recordGhidraUpload(task, json.RawMessage(fmt.Sprintf(`{"job_id":"t%d-%d"}`, task, i%50)))
+			}
+			recordGhidraUpload(task, json.RawMessage(`{"job_id":"j1"}`))
+			if out := callGuardTool(t, jobs, `{}`).Flatten(); out != `{"jobs":[{"job_id":"j1"}],"left_out":1}` {
+				t.Errorf("task %d: %s", task, out)
+			}
+			callGuardTool(t, cancel, `{"job_id":"j2"}`)
+		})
+	}
+	close(start)
+	wg.Wait()
+	if n := len(ghidraOwners.jobs["j1"].tasks); n != 8 {
+		t.Errorf("%d tasks recorded, want 8", n)
+	}
+}
+
+// resetGhidraOwners gives a test a table of its own.
+func resetGhidraOwners(t *testing.T) {
+	t.Helper()
+	old := ghidraOwners.jobs
+	ghidraOwners.jobs = nil
+	t.Cleanup(func() { ghidraOwners.jobs = old })
 }

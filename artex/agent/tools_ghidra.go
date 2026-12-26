@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Autumn-27/artex/ghidra"
@@ -25,6 +26,7 @@ const (
 	ghidraMaxToolBytes   = 96 << 10
 	ghidraMaxFilterBytes = 256
 	ghidraPollTimeout    = 90 * time.Second
+	ghidraMaxOwnedJobs   = 1024
 )
 
 func validateGhidraFilter(name, v string) (string, error) {
@@ -50,7 +52,7 @@ func clampNonNegative(n int) int {
 func (t *ToolSet) ghidraClient() *ghidra.Client { return ghidra.FromEnv() }
 
 // DropUnconfiguredGhidraTools removes the ghidra_* tools when ARTEX_GHIDRA_URL
-// is unset so workers do not carry 7 unusable tool schemas on every turn.
+// is unset so workers do not carry 12 unusable tool schemas on every turn.
 // WorkerTools() still includes them for DB catalog seeding (toolcatalog.go).
 func (t *ToolSet) DropUnconfiguredGhidraTools(tools []actool.CoreTool) []actool.CoreTool {
 	if t.ghidraClient().Configured() {
@@ -64,6 +66,75 @@ func (t *ToolSet) DropUnconfiguredGhidraTools(tools []actool.CoreTool) []actool.
 		out = append(out, tool)
 	}
 	return out
+}
+
+// ghidraOwners remembers which task uploaded which job. The sidecar has no notion
+// of a task and answers a repeated upload with the job of whoever came first, so
+// cancelling by id alone could stop the analysis of another task. It belongs to
+// the process because a ToolSet lives for one worker run.
+var ghidraOwners struct {
+	sync.Mutex
+	jobs map[string]*ghidraJobOwner
+}
+
+type ghidraJobOwner struct {
+	starter int64          // the task whose upload started the job, 0 when unknown
+	tasks   map[int64]bool // every task that uploaded this binary, 0 for a run without a task
+}
+
+// recordGhidraUpload notes the answer to an upload of taskID.
+func recordGhidraUpload(taskID int64, res json.RawMessage) {
+	var up struct {
+		JobID       string `json:"job_id"`
+		CacheHit    bool   `json:"cache_hit"`
+		ReusedJobID string `json:"reused_job_id"`
+	}
+	err := json.Unmarshal(res, &up)
+	started := err == nil && !up.CacheHit && up.ReusedJobID == ""
+	ghidraOwners.Lock()
+	defer ghidraOwners.Unlock()
+	if ghidraOwners.jobs == nil {
+		ghidraOwners.jobs = map[string]*ghidraJobOwner{}
+	}
+	for _, id := range []string{up.JobID, up.ReusedJobID} {
+		if id == "" {
+			continue
+		}
+		job := ghidraOwners.jobs[id]
+		if job == nil {
+			// Nothing is evicted: a forgotten second task would allow a wrong cancel.
+			if len(ghidraOwners.jobs) >= ghidraMaxOwnedJobs {
+				continue
+			}
+			job = &ghidraJobOwner{tasks: map[int64]bool{}}
+			ghidraOwners.jobs[id] = job
+		}
+		if started && job.starter == 0 {
+			job.starter = taskID
+		}
+		job.tasks[taskID] = true
+	}
+}
+
+// ghidraCancelRefusal says why taskID may not cancel a job, or "" when it may.
+func ghidraCancelRefusal(taskID int64, jobID string) string {
+	ghidraOwners.Lock()
+	defer ghidraOwners.Unlock()
+	job := ghidraOwners.jobs[jobID]
+	if taskID <= 0 || job == nil || job.starter != taskID {
+		return "Not cancelled: this task is not known to have started this job. It can belong to another task, be the earlier job of a repeated upload, or have been started before ARTEX was last restarted."
+	}
+	if len(job.tasks) > 1 {
+		return "Not cancelled: another task uploaded the same binary and uses this job too."
+	}
+	return ""
+}
+
+func ghidraUploadedBy(taskID int64, jobID string) bool {
+	ghidraOwners.Lock()
+	defer ghidraOwners.Unlock()
+	job := ghidraOwners.jobs[jobID]
+	return taskID > 0 && job != nil && job.tasks[taskID]
 }
 
 func ghidraUnavailable(err error) (actool.Result, error) {
@@ -157,6 +228,7 @@ func (t *ToolSet) ghidraAnalyze() actool.CoreTool {
 			if err != nil {
 				return ghidraUnavailable(err)
 			}
+			recordGhidraUpload(t.taskID, res)
 			return actool.Text(clipToolJSON(res)), nil
 		})
 }
@@ -362,6 +434,188 @@ func (t *ToolSet) ghidraAttackSurface() actool.CoreTool {
 			res, err := t.ghidraClient().SecurityFunctions(ctx, a.JobID, band, category, "", clampNonNegative(a.MinScore), clampNonNegative(a.Offset), clampPage(a.Limit, 100))
 			if err != nil {
 				return ghidraUnavailable(err)
+			}
+			return actool.Text(clipToolJSON(res)), nil
+		})
+}
+
+func (t *ToolSet) ghidraSummary() actool.CoreTool {
+	return readTool(
+		"ghidra_summary",
+		"Get the sidecar's summary of a finished Ghidra job: an overview of the program to read before the larger lists. It is one document without paging.",
+		obj(map[string]any{
+			"job_id": str("job id of a finished analysis"),
+		}, "job_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				JobID string `json:"job_id"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid input: " + err.Error()), nil
+			}
+			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
+			defer cancel()
+			res, err := t.ghidraClient().Summary(ctx, a.JobID)
+			if err != nil {
+				return ghidraUnavailable(err)
+			}
+			return actool.Text(clipToolJSON(res)), nil
+		})
+}
+
+func (t *ToolSet) ghidraImports() actool.CoreTool {
+	return readTool(
+		"ghidra_imports",
+		"List the imported symbols of a finished Ghidra job. Use it to see what a program can do (network, files, crypto, process execution), above all when its own functions have no names.",
+		obj(map[string]any{
+			"job_id": str("job id of a finished analysis"),
+			"offset": intp("pagination offset"),
+			"limit":  intp("page size, default 50, at most 200"),
+		}, "job_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				JobID  string `json:"job_id"`
+				Offset int    `json:"offset"`
+				Limit  int    `json:"limit"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid input: " + err.Error()), nil
+			}
+			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
+			defer cancel()
+			res, err := t.ghidraClient().Imports(ctx, a.JobID, clampNonNegative(a.Offset), clampPage(a.Limit, 200))
+			if err != nil {
+				return ghidraUnavailable(err)
+			}
+			return actool.Text(clipToolJSON(res)), nil
+		})
+}
+
+func (t *ToolSet) ghidraXrefs() actool.CoreTool {
+	return readTool(
+		"ghidra_xrefs",
+		"List the cross references of one address in a finished Ghidra job, in both directions: what refers to it and what it refers to. Use it to follow a function to its callers and callees. All references come in one answer, without paging.",
+		obj(map[string]any{
+			"job_id": str("job id of a finished analysis"),
+			"addr":   str("address, hex, for example 0x401000"),
+		}, "job_id", "addr"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				JobID string `json:"job_id"`
+				Addr  string `json:"addr"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid input: " + err.Error()), nil
+			}
+			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
+			defer cancel()
+			res, err := t.ghidraClient().Xrefs(ctx, a.JobID, a.Addr)
+			if err != nil {
+				return ghidraUnavailable(err)
+			}
+			return actool.Text(clipToolJSON(res)), nil
+		})
+}
+
+func (t *ToolSet) ghidraJobs() actool.CoreTool {
+	return readTool(
+		"ghidra_jobs",
+		"List the Ghidra jobs of the binaries this task uploaded, for example to find a job id again. Every other job in the answer of the shared sidecar (other tasks, or uploaded before ARTEX was last restarted) is only counted in left_out.",
+		obj(map[string]any{
+			"limit": intp("how many jobs of the sidecar to look at, default 50, at most 200"),
+		}),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				Limit int `json:"limit"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid input: " + err.Error()), nil
+			}
+			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
+			defer cancel()
+			res, err := t.ghidraClient().Jobs(ctx, clampPage(a.Limit, 200))
+			if err != nil {
+				return ghidraUnavailable(err)
+			}
+			own, leftOut, ok := ownGhidraJobs(t.taskID, res)
+			if !ok {
+				return actool.Errorf("The sidecar answered with a job list in an unknown form. It is not shown because it can describe jobs of other tasks. Use ghidra_job with the job id that ghidra_analyze returned."), nil
+			}
+			out, err := json.Marshal(struct {
+				Jobs    []json.RawMessage `json:"jobs"`
+				LeftOut int               `json:"left_out"`
+			}{own, leftOut})
+			if err != nil {
+				return actool.Errorf(err.Error()), nil
+			}
+			return actool.Text(clipToolJSON(out)), nil
+		})
+}
+
+// ownGhidraJobs keeps the entries of GET /v1/jobs that taskID uploaded and counts
+// the others. ok is false when the answer is no list of entries with a job id.
+func ownGhidraJobs(taskID int64, res json.RawMessage) (own []json.RawMessage, leftOut int, ok bool) {
+	var list struct {
+		Items []json.RawMessage `json:"items"`
+		Jobs  []json.RawMessage `json:"jobs"`
+	}
+	if json.Unmarshal(res, &list) != nil {
+		return nil, 0, false
+	}
+	entries := list.Items
+	if entries == nil {
+		entries = list.Jobs
+	}
+	if entries == nil {
+		return nil, 0, false
+	}
+	own = []json.RawMessage{}
+	for _, raw := range entries {
+		var e struct {
+			JobID string `json:"job_id"`
+		}
+		if json.Unmarshal(raw, &e) != nil || e.JobID == "" {
+			return nil, 0, false
+		}
+		if ghidraUploadedBy(taskID, e.JobID) {
+			own = append(own, raw)
+		} else {
+			leftOut++
+		}
+	}
+	return own, leftOut, true
+}
+
+func (t *ToolSet) ghidraCancel() actool.CoreTool {
+	return writeTool(
+		"ghidra_cancel",
+		"Cancel a queued or running Ghidra analysis that this task started with ghidra_analyze, for example after uploading the wrong file. The sidecar is shared: a job that another task started or also uploaded is refused, and so is a job from before ARTEX was last restarted. A job that has already ended answers HTTP 409.",
+		obj(map[string]any{
+			"job_id": str("job id returned by ghidra_analyze"),
+		}, "job_id"),
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				JobID string `json:"job_id"`
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid input: " + err.Error()), nil
+			}
+			c := t.ghidraClient()
+			if !c.Configured() {
+				return ghidraUnavailable(ghidra.ErrNotConfigured)
+			}
+			id := strings.TrimSpace(a.JobID)
+			if refusal := ghidraCancelRefusal(t.taskID, id); refusal != "" {
+				return actool.Errorf(refusal), nil
+			}
+			ctx, cancel := context.WithTimeout(ctx, ghidraPollTimeout)
+			defer cancel()
+			res, err := c.Cancel(ctx, id)
+			if err != nil {
+				return ghidraUnavailable(err)
+			}
+			if len(res) == 0 {
+				return actool.Text("The sidecar accepted the cancel request; ghidra_job shows the state of the job."), nil
 			}
 			return actool.Text(clipToolJSON(res)), nil
 		})

@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"bytes"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -72,21 +73,9 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	respHeader := rawHeadHeader(w.ResponseHead)
 	reqView := wireBodyView(reqHeader, w.RequestBody)
 	respView := wireBodyView(respHeader, w.ResponseBody)
+	reqIdx := wireIndexText(reqHeader.Get("Content-Type"), reqHeader, reqView)
+	respIdx := wireIndexText(respHeader.Get("Content-Type"), respHeader, respView)
 
-	t.wmu.Lock()
-	now := time.Now()
-	id := t.newExchangeID(now)
-	reqB := t.spill(w.RequestBody, reqHeader.Get("Content-Type"))
-	respB := t.spill(w.ResponseBody, respHeader.Get("Content-Type"))
-	if reqB.err != nil || respB.err != nil {
-		t.wmu.Unlock()
-		if reqB.err != nil {
-			return "", fmt.Errorf("spilling request body: %w", reqB.err)
-		}
-		return "", fmt.Errorf("spilling response body: %w", respB.err)
-	}
-	reqB.index = wireIndexText(reqHeader.Get("Content-Type"), reqHeader, reqView)
-	respB.index = wireIndexText(respHeader.Get("Content-Type"), respHeader, respView)
 	incomplete := 0
 	if w.Incomplete {
 		incomplete = 1
@@ -102,67 +91,71 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 		// its id as task coverage evidence after a rollback.
 		storedTaskID = ""
 	}
-	var job *ftsJob
-	tx, err := t.db.Begin()
-	if err != nil {
-		t.wmu.Unlock()
-		return "", fmt.Errorf("beginning transaction: %w", err)
-	}
-	commit := false
-	unlocked := false
-	defer func() {
-		if !commit {
-			_ = tx.Rollback()
+	reqStaged, respStaged := t.stageBlob(w.RequestBody), t.stageBlob(w.ResponseBody)
+	defer reqStaged.discard()
+	defer respStaged.discard()
+	var (
+		now         time.Time
+		id          string
+		reqB, respB storedBody
+		job         *ftsJob
+	)
+	causalGen, err := t.write(func() {
+		now = time.Now()
+		id = t.newExchangeID(now)
+		reqB = t.spillStaged(w.RequestBody, reqHeader.Get("Content-Type"), maxInlineBody, reqStaged)
+		respB = t.spillStaged(w.ResponseBody, respHeader.Get("Content-Type"), maxInlineBody, respStaged)
+		reqB.index, respB.index = reqIdx, respIdx
+	}, func(tx *sql.Tx) error {
+		if reqB.err != nil {
+			return fmt.Errorf("spilling request body: %w", reqB.err)
 		}
-		if !unlocked {
-			t.wmu.Unlock()
+		if respB.err != nil {
+			return fmt.Errorf("spilling response body: %w", respB.err)
 		}
-	}()
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		return "", fmt.Errorf("clearing rewrite trace: %w", err)
-	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,incomplete,wire_error)
+		if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
+			return fmt.Errorf("clearing rewrite trace: %w", err)
+		}
+		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,incomplete,wire_error)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?)`,
-		id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, contentType,
-		len(w.RequestBody), len(w.ResponseBody), storedTaskID, durationMS, incomplete, wireErr)
-	if err != nil {
-		return "", fmt.Errorf("writing index: %w", err)
-	}
-	rowid, err := res.LastInsertId()
-	if err != nil {
-		return "", fmt.Errorf("fetching rowid: %w", err)
-	}
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+			id, now.Unix(), u.Hostname(), method, db.TemplatePath(u.EscapedPath()), u.String(), status, contentType,
+			len(w.RequestBody), len(w.ResponseBody), storedTaskID, durationMS, incomplete, wireErr)
+		if err != nil {
+			return fmt.Errorf("writing index: %w", err)
+		}
+		rowid, err := res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("fetching rowid: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
-		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
-		return "", fmt.Errorf("writing body: %w", err)
-	}
-	for _, h := range []string{reqB.hash, respB.hash} {
-		if h == "" {
-			continue
+			id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
+			return fmt.Errorf("writing body: %w", err)
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
-			return "", fmt.Errorf("registering blob reference: %w", err)
-		}
-	}
-	if t.fts {
-		idx := strings.Join([]string{u.String(), reqHead, reqB.index, respHead, respB.index}, "\n")
-		if t.ftsq != nil {
-			if _, err := tx.Exec(`INSERT OR REPLACE INTO ex_fts_pending(rowid,id,content) VALUES(?,?,?)`, rowid, id, idx); err != nil {
-				return "", fmt.Errorf("queueing full-text index: %w", err)
+		for _, h := range []string{reqB.hash, respB.hash} {
+			if h == "" {
+				continue
 			}
-			job = &ftsJob{rowid: rowid, id: id}
-		} else if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
-			return "", fmt.Errorf("writing full-text index: %w", err)
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO blob_refs(hash,exchange_id) VALUES(?,?)`, h, id); err != nil {
+				return fmt.Errorf("registering blob reference: %w", err)
+			}
 		}
+		if t.fts {
+			idx := strings.Join([]string{u.String(), reqHead, reqB.index, respHead, respB.index}, "\n")
+			if t.ftsq != nil {
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO ex_fts_pending(rowid,id,content) VALUES(?,?,?)`, rowid, id, idx); err != nil {
+					return fmt.Errorf("queueing full-text index: %w", err)
+				}
+				job = &ftsJob{rowid: rowid, id: id, size: len(idx)}
+			} else if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
+				return fmt.Errorf("writing full-text index: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
-	if err := tx.Commit(); err != nil {
-		return "", fmt.Errorf("committing: %w", err)
-	}
-	commit = true
-	causalGen := t.causalGen.Load()
-	unlocked = true
-	t.wmu.Unlock()
 	if job != nil {
 		t.ftsq.add(*job)
 	}

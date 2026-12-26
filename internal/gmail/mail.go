@@ -30,11 +30,13 @@ const (
 
 // Mail is what is given of a mail.
 type Mail struct {
-	From    string `json:"from"`
-	Subject string `json:"subject"`
-	Time    string `json:"time"`
-	Text    string `json:"text"`
-	Links   []Link `json:"links"`
+	From    string    `json:"from"`
+	To      string    `json:"to,omitempty"` // only of Search
+	Subject string    `json:"subject"`
+	Time    string    `json:"time"`
+	Text    string    `json:"text"`
+	Links   []Link    `json:"links"`
+	At      time.Time `json:"-"` // Time, for the order
 }
 
 // Link is a web address in a mail. Text is what the mail shows for it. OutOfScope is for the
@@ -62,8 +64,9 @@ type part struct {
 }
 
 type message struct {
-	InternalDate string `json:"internalDate"` // when Google took the mail, in milliseconds
-	Payload      part   `json:"payload"`
+	Labels       []string `json:"labelIds"`
+	InternalDate string   `json:"internalDate"` // when Google took the mail, in milliseconds
+	Payload      part     `json:"payload"`
 }
 
 func (m message) at() time.Time {
@@ -81,11 +84,15 @@ func (p part) header(names ...string) (out []string) {
 }
 
 // sentTo reports whether address is a recipient. A name beside another address, such as
-// "name+x@gmail.com" <name@gmail.com>, is none.
+// "name+x@gmail.com" <name@gmail.com>, is none. Many mails have a header the parser refuses,
+// such as name+x@gmail.com <name+x@gmail.com>: there it is what stands in angle brackets.
 func (m message) sentTo(address string) bool {
 	for _, value := range m.Payload.header("To", "Cc", "Delivered-To") {
 		list, err := netmail.ParseAddressList(value)
 		if err != nil {
+			if address != "" && strings.Contains(strings.ToLower(value), "<"+strings.ToLower(address)+">") {
+				return true
+			}
 			continue
 		}
 		if slices.ContainsFunc(list, func(a *netmail.Address) bool { return strings.EqualFold(a.Address, address) }) {
@@ -135,7 +142,7 @@ func (m message) words(name string) string {
 }
 
 func (m message) mail() Mail {
-	out := Mail{Time: m.at().UTC().Format(time.RFC3339), Links: []Link{}}
+	out := Mail{Time: m.at().UTC().Format(time.RFC3339), Links: []Link{}, At: m.at()}
 	from, to, subject := m.relayed()
 	if to == "" {
 		from, subject = m.words("From"), m.words("Subject")
@@ -171,6 +178,7 @@ func (m message) mail() Mail {
 			continue
 		}
 		l.Text = cut(strings.Join(strings.Fields(lines(l.Text)), " "), lineMax)
+		l.URL = strings.Clone(l.URL) // else it keeps the whole text of the mail in memory
 		if size := len(l.Text) + len(l.URL); size <= room {
 			room -= size
 			out.Links = append(out.Links, l)

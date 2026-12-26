@@ -24,7 +24,7 @@ var mcpFindingIDTools = map[string]bool{
 	"retest_finding":          true,
 	"send_finding_to_discord": true, "write_finding_report": true,
 	"engagements": true, "engagement_observe": true, "engagement_fact": true,
-	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true,
+	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true, "tasks_edit_step": true,
 	"programs": true, // accounts and add
 }
 

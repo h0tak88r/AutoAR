@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -40,6 +42,35 @@ func TestMCPSettingsCannotDisableOrReplaceAuth(t *testing.T) {
 		}
 		if got := os.Getenv(key); got != "" {
 			t.Errorf("%s unexpectedly changed the live environment", key)
+		}
+	}
+}
+
+// The names of these are lower case, and AutoAR reads them so.
+func TestMCPSettingsReachTimeoutsAndThreads(t *testing.T) {
+	setupCredsTestDB(t)
+	for _, c := range []struct{ key, value, stored string }{
+		{"timeout_nuclei", "2400", "2400"}, {"THREADS_NUCLEI", " 50 ", "50"},
+		{"threads_nuclei", "2000", ""}, {"timeout_nuclei", "2h", ""}, {"timeout_nuclei", "-1", ""},
+	} {
+		name := strings.ToLower(c.key)
+		before, _ := db.GetSetting(name)
+		result := mcpSettingTool("set_setting", c.key, c.value)
+		got, _ := db.GetSetting(name)
+		if want := firstNonEmptyStr(c.stored, before); got != want || (result["isError"] == true) != (c.stored == "") {
+			t.Errorf("%s=%s: stored %q, want %q, answered %v", c.key, c.value, got, want, result)
+		}
+		if read := fmt.Sprint(mcpSettingTool("get_setting", c.key, "")); !strings.Contains(read, got) {
+			t.Errorf("%s reads %s, stored is %q", c.key, read, got)
+		}
+	}
+}
+
+func TestMCPRestoreWantsTheWord(t *testing.T) {
+	setupCredsTestDB(t)
+	for _, confirm := range []string{"", "yes", "restore"} {
+		if got := fmt.Sprint(mcpCallTool("admin", map[string]any{"action": "backup_restore", "key": "x.dump", "confirm": confirm})); !strings.Contains(got, "replaces the whole database") {
+			t.Errorf("confirm=%q: %s", confirm, got)
 		}
 	}
 }

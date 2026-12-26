@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -550,7 +551,11 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 	// hints: strategic hints attached to the graph by the human/main agent via
 	// add_hint; folded in so the planner reads them every round when generating
 	// intents (otherwise they'd be write-only).
-	hints, _ := t.ts.ListByKind(db.KindHint, 50)
+	// Those of the operator and of the orchestrator have the first claim on the places:
+	// other hints, such as the outage warnings a target can cause, never push them out.
+	hints, _ := t.ts.ListByKind(db.KindHint, overviewHintsRead)
+	hints = authSelect(hints, func(h *db.Node) bool { return h.Origin == operatorHintOrigin || h.Origin == "orchestrator" },
+		overviewHintsCap, overviewAgentHintsCap)
 	hsum := make([]map[string]any, 0, len(hints))
 	for _, h := range hints {
 		var p map[string]any
@@ -689,6 +694,10 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	out["findings_total"] = countActionableFindings(vulnNodes)
 	out["facts"] = len(factNodes) // number of exploration facts/conclusions (including negative conclusions)
 	factNodes = t.provenOnly(factNodes)
+	var olderRecorded []*db.Node // behind the window of factNodes
+	if factTruncated {
+		olderRecorded = t.olderRecordedFacts(factNodes)
+	}
 	// Planner-only directives (stagnation_warning and unlocked_chains): gated
 	// behind planning=true so workers never receive pivot/close directives in
 	// renderWorkerGraphOverview.
@@ -726,22 +735,26 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 		// confirmed findings, observed surfaces, and credential metadata (no passwords).
 		credsMeta, _ := out["task_credentials"].([]map[string]any)
 		chainFacts := factNodes
-		if factTruncated {
-			chainFacts = t.withOlderCapabilities(factNodes)
-		}
 		history := chainHistory{intents: all, yieldsOf: yieldsOf}
-		chains := perceiveUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history)
-		chains = append(chains, variantSweeps(chainFacts, vulnNodes, activeIntents, history, maxUnlockedChains-len(chains),
-			func() []sweepRoute { return collectSweepRoutes(t.as, t.taskID) })...)
+		if factTruncated {
+			chainFacts = t.withClosingFacts(slices.Concat(t.withOlderCapabilities(factNodes), olderRecorded), history)
+		}
+		chains, allChains := selectUnlockedChains(chainFacts, vulnNodes, activeIntents, credsMeta, history, func(room int) []UnlockedChain {
+			return variantSweeps(chainFacts, vulnNodes, activeIntents, history, room,
+				func() []sweepRoute { return collectSweepRoutes(t.as, t.taskID) })
+		})
 		if len(chains) > 0 {
 			out["unlocked_chains"] = chains
+		}
+		if state := t.attackState(ctx, nil).overview(); state != nil {
+			out["attack_state"] = state
 		}
 		// Stagnation & early-stopping surfacing (#99): repeated directions with no
 		// finding, verified capability or verified fact since their first attempt,
 		// and host streaks that brought nothing (see detectInfoGainStagnation).
 		// Self-describing payload framed inside dataEnvelope.
 		stale := detectInfoGainStagnationWithOptions(recentDone, factNodes, vulnNodes, stagnationOverviewContext{
-			UnlockedChains: chains,
+			UnlockedChains: allChains,
 			ActiveIntents:  activeIntents,
 			ViewIncomplete: overviewIncomplete,
 		})
@@ -792,24 +805,34 @@ func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[s
 	out["finding_list"] = findingList
 	// recent_facts: the latest window (≤N) of non-folded facts (factNodes is id-DESC,
 	// i.e. newest first). Ones folded into a digest and still cold (hidden) go through
-	// cold_digests and aren't repeated here. Each entry {id, summary, origin?, source?,
-	// from_intent?, confidence?}; details like evidence via node_detail(id). Older ones
-	// via list_facts.
-	const recentFactsCap = 20
-	recentFacts := make([]map[string]any, 0, recentFactsCap)
-	for _, n := range factNodes {
-		if len(recentFacts) >= recentFactsCap {
-			break
-		}
+	// cold_digests and aren't repeated here. Most places are for facts tied to recorded
+	// work (authSelect). Each entry {id, summary, origin?, source?, from_intent?,
+	// confidence?}; details like evidence via node_detail(id). The others via list_facts.
+	eligible := make([]*db.Node, 0, len(factNodes))
+	unverified := 0
+	for _, n := range slices.Concat(factNodes, olderRecorded) {
 		if _, isHyp := isHypothesisNode(n); isHyp {
 			continue
 		}
 		if _, isCap := isCapabilityNode(n); isCap {
 			continue
 		}
+		if _, isGate := isGateConstantNode(n); isGate {
+			continue // gate_constants has it; a target can cause any number of them
+		}
 		if hidden(n.ID) {
 			continue // folded into a digest and still cold — see cold_digests
 		}
+		eligible = append(eligible, n)
+		if !authenticatedFact(n) {
+			unverified++
+		}
+	}
+	if left := unverified - recentUnverifiedFactsCap; left > 0 {
+		out["recent_facts_unverified_left_out"] = left
+	}
+	recentFacts := make([]map[string]any, 0, recentFactsCap)
+	for _, n := range authSelect(eligible, authenticatedFact, recentFactsCap, recentUnverifiedFactsCap) {
 		m := compactFact(n) // summary capped at factSummaryMax (#124, F3)
 		if from := factFrom[n.ID]; from > 0 {
 			m["from_intent"] = from // which intent produced this fact
@@ -1634,6 +1657,9 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			// so it won't be misjudged as drained on revival.
 			if createdAny && t.resumeTask != nil {
 				t.resumeTask()
+			}
+			if createdAny {
+				t.ts.WakeWorkers()
 			}
 
 			if !batch { // single: keep the original return
@@ -2586,13 +2612,17 @@ func (t *ToolSet) recordOneFactWithAudit(it factItem, defaultIntent int64) (int6
 	}
 	negAudit := t.auditFactNegation(it.Summary)
 	applyFactNegationAudit(payload, negAudit)
-	// a fact is its OWN node kind (distinct from a vuln finding).
-	id, err := t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	// a fact is its OWN node kind (distinct from a vuln finding). Write the
+	// intent->yields edge in the same transaction so the fact cannot be observed
+	// without its lineage (and Dreamer cannot mistake it for independent input).
+	var id int64
+	if intent > 0 {
+		id, err = t.ts.AddNodeWithLinks(db.KindFact, payload, 5, "confirmed", t.worker, anchors, db.NodeLink{From: intent, Rel: db.RelYields})
+	} else {
+		id, err = t.ts.AddNode(db.KindFact, payload, 5, "confirmed", t.worker, anchors)
+	}
 	if err != nil {
 		return 0, factNegationAudit{}, err
-	}
-	if intent > 0 {
-		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
 	}
 	t.writes.Facts++
 	return id, negAudit, nil

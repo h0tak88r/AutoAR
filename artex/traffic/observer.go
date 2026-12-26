@@ -195,6 +195,7 @@ func (t *Traffic) observeWithGen(id, taskID string, rq requestView, rs responseV
 // observeForIntent is observeWithGen for an exchange that a tool call of intentID
 // sent (0 when unknown).
 func (t *Traffic) observeForIntent(id, taskID string, intentID int64, rq requestView, rs responseView, lines []rewrite.TraceLine, durationMs int64, causalGen uint64) {
+	t.leads.wake(taskID)
 	if id == "" || taskID == "" || rq.url == nil || rq.unavailable {
 		return
 	}

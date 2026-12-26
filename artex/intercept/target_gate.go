@@ -208,9 +208,9 @@ type targetCheck struct {
 	// connection goes only to the addresses the run compared.
 	direct bool
 	// workerCommand marks a check of a command the sandbox worker runs when the
-	// task is sandboxed (Bash, shell_open, shell_send, and rendered command and
-	// script handlers): only those may name the task's own egress proxy without
-	// an approval.
+	// task is sandboxed (Bash, py_exec, shell_open, shell_send, and rendered
+	// command and script handlers): only those may name the task's own egress
+	// proxy without an approval.
 	workerCommand bool
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget

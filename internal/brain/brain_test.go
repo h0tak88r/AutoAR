@@ -434,6 +434,62 @@ func TestProvidersThatAskForASessionGetOne(t *testing.T) {
 	}
 }
 
+// The MOAT API is another address of the same provider. The switch moves its calls there,
+// those of the hunts too, and nobody else's.
+func TestMOATSwitchChangesTheAddress(t *testing.T) {
+	address := func(p Provider) string {
+		t.Helper()
+		url, _, err := p.buildRequest("m", "", []Message{{Role: "user", Content: "x"}}, Options{})
+		if err != nil {
+			t.Fatalf("%s: %v", p.ID, err)
+		}
+		return url
+	}
+	for _, p := range Providers() {
+		t.Setenv(MOATEnv, "")
+		off := address(p)
+		t.Setenv(MOATEnv, "on")
+		on := address(p)
+		if p.ID != "commandcode" {
+			if on != off || p.HasMOAT() {
+				t.Errorf("%s: %s, then %s", p.ID, off, on)
+			}
+			continue
+		}
+		if off != "https://api.commandcode.ai/provider/v1/chat/completions" || on != "https://api.commandcode.ai/inference/v1/chat/completions" || !p.HasMOAT() {
+			t.Errorf("Command Code: %s, then %s", off, on)
+		}
+		if got := address(p.WithEndpoint("http://127.0.0.1:1")); got != "http://127.0.0.1:1" {
+			t.Errorf("the address of a test: %s", got)
+		}
+	}
+
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path+" "+r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`)
+	}))
+	defer srv.Close()
+	withProvider(t, "commandcode", func(p *Provider) { p.endpoint, p.moat = srv.URL+"/plan", srv.URL+"/moat" })
+	t.Setenv("COMMANDCODE_API_KEY", "a-key")
+	for _, c := range []struct{ set, want string }{{"", "/plan"}, {"on", "/moat"}, {"off", "/plan"}} {
+		t.Setenv(MOATEnv, c.set)
+		asked = nil
+		p, _ := ProviderByID("commandcode")
+		if _, err := p.ChatReply(context.Background(), "", []Message{{Role: "user", Content: "x"}}, Options{}); err != nil {
+			t.Fatalf("%q: %v", c.set, err)
+		}
+		resp, err := p.OpenChat(context.Background(), []byte(`{}`), false)
+		if err != nil {
+			t.Fatalf("%q: %v", c.set, err)
+		}
+		_ = resp.Body.Close()
+		if want := c.want + " Bearer a-key"; len(asked) != 2 || asked[0] != want || asked[1] != want {
+			t.Errorf("%q: asked %q, want %s twice", c.set, asked, want)
+		}
+	}
+}
+
 func TestNormalizeFallback(t *testing.T) {
 	got, err := NormalizeFallback(" CommandCode, opencode-go,,commandcode ")
 	if err != nil || got != "commandcode,opencode-go" {

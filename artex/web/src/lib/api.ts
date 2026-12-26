@@ -455,10 +455,11 @@ export const api = {
     autoar<HuntProgramRef>("/programs/own", { method: "POST", body: JSON.stringify(program) }).then(
       ({ platform, handle, name }) => ({ platform, handle, name }),
     ),
-  huntTestAccounts: (handle: string, signal?: AbortSignal) =>
-    autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/test-accounts?${new URLSearchParams({ program: handle })}`, {
-      signal,
-    }).then((r) => arr(r.accounts)),
+  huntTestAccounts: (platform: string, handle: string, signal?: AbortSignal) =>
+    autoar<{ accounts: HuntTestAccount[] }>(
+      `/hunt/engine/test-accounts?${new URLSearchParams({ platform, program: handle })}`,
+      { signal },
+    ).then((r) => arr(r.accounts)),
   // The saved accounts that the hunt does not have yet, and adding one of them to it.
   savedTaskAccounts: (id: string) =>
     autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/tasks/${id}/test-accounts`).then((r) => arr(r.accounts)),
@@ -489,12 +490,15 @@ export const api = {
     a.remove();
     URL.revokeObjectURL(url);
   },
-  /** null when hunts cannot sign up. */
-  huntInbox: (platform: string, signal?: AbortSignal): Promise<HuntInbox | null> =>
-    autoar<{ available: boolean; mailboxes?: string[]; address?: string }>(
-      `/hunt/engine/signups?${new URLSearchParams({ platform })}`,
-      { signal },
-    ).then((r) => (r.available ? { mailboxes: arr(r.mailboxes), address: r.address ?? "" } : null)),
+  huntInbox: (platform: string, handle: string, signal?: AbortSignal): Promise<HuntInbox> =>
+    autoar<Partial<HuntInbox>>(`/hunt/engine/signups?${new URLSearchParams({ platform, handle })}`, { signal }).then(
+      (r) => ({
+        mailboxes: arr(r.mailboxes),
+        address: r.address ?? "",
+        all_mail: r.all_mail === true,
+        missing: arr(r.missing),
+      }),
+    ),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>

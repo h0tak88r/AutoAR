@@ -449,7 +449,7 @@ func manifestLiveFields(scanID string, modules []moduleExecutionEntry) (manifest
 }
 
 // mcpStoredScanResults answers MCP scan_results from the scan's stored rows.
-func mcpStoredScanResults(scanID, tpl string, limit int) map[string]any {
+func mcpStoredScanResults(scanID, tpl string, offset, limit int) map[string]any {
 	rec, err := db.GetScan(scanID)
 	if err != nil || rec == nil {
 		return mcpErr(fmt.Errorf("scan %s not found", scanID))
@@ -494,15 +494,15 @@ func mcpStoredScanResults(scanID, tpl string, limit int) map[string]any {
 			continue
 		}
 		total++
-		if len(hits) < limit {
+		if total > offset && len(hits) < limit {
 			hits = append(hits, h)
 		}
 	}
-	return mcpText(mcpJSON(map[string]any{
+	return mcpRows(map[string]any{
 		"scan_id":    scanID,
 		"status":     rec.Status,
 		"source":     "stored result rows (live while the scan runs)",
 		"total_hits": total,
 		"returned":   hits,
-	}))
+	}, total, offset, len(hits))
 }

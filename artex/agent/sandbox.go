@@ -297,13 +297,27 @@ var bashPreemptCancelGrace = 5 * time.Second
 const sandboxBashDefaultTimeoutMS = 120000
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	var in struct {
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(input, &in)
+	return withBashLoop(ctx, tc, in.Command, func(ctx context.Context, tc *actool.ToolContext, preempted *atomic.Bool) (actool.Result, error) {
+		return t.callBash(ctx, input, tc, preempted)
+	})
+}
+
+// withBashLoop runs a Bash or py_exec call as an active call of the recording
+// proxy: command is the text the proxy reads, run gets the context and the
+// environment that carry the call's own proxy token, and preempted is set when the
+// proxy stopped the call. Without hooks run gets ctx and tc as they are and nil.
+func withBashLoop(ctx context.Context, tc *actool.ToolContext, command string, run func(ctx context.Context, tc *actool.ToolContext, preempted *atomic.Bool) (actool.Result, error)) (actool.Result, error) {
 	hooks, _ := bashLoopHooksFrom(ctx)
 	if hooks.Begin == nil {
-		return t.callBash(ctx, input, tc, nil)
+		return run(ctx, tc, nil)
 	}
 	taskID := bashLoopTaskID(ctx)
 	if taskID == "" {
-		return t.callBash(ctx, input, tc, nil)
+		return run(ctx, tc, nil)
 	}
 
 	subCtx, cancel := context.WithCancel(ctx)
@@ -364,12 +378,7 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 	}
 	defer finish()
 	if session.Command != nil {
-		var in struct {
-			Command string `json:"command"`
-		}
-		if json.Unmarshal(input, &in) == nil {
-			session.Command(in.Command)
-		}
+		session.Command(command)
 	}
 
 	callCtx := subCtx
@@ -385,7 +394,7 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		callTC = &tcCopy
 	}
 
-	res, err := t.callBash(callCtx, input, callTC, &preempted)
+	res, err := run(callCtx, callTC, &preempted)
 	res = appendBashLoopDigest(res, finish())
 	return res, err
 }
@@ -418,24 +427,30 @@ func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, t
 	}
 	resp, err := ExecInSandbox(ctx, []string{"bash", "-c", in.Command}, workDir, timeoutMS, env)
 	if err != nil {
-		if preempted != nil && preempted.Load() {
-			return actool.Text("(command stopped by proxy loop preemption)"), nil
-		}
-		if errors.Is(err, sandbox.ErrWorkerReplaced) {
-			return actool.Errorf("Error: this command was stopped before it finished: the worker container of the task was replaced while it ran, because another command of the task timed out or was cancelled. The sandbox itself is fine and the files of the work directory are kept. Run the command again if you still need its result."), nil
-		}
-		if errors.Is(err, sandbox.ErrMissingSandboxContext) {
-			// Standalone chat agents carry no task sandbox context (#805): say so,
-			// name the supported workflow, and stop the model from retrying Bash
-			// (the retry loop only burns LLM turns).
-			return actool.Errorf("Error: Bash cannot run here: this standalone conversation has no sandbox execution context, and ARTEX_SANDBOX=required allows no local fallback. Do not retry Bash in this conversation; ask the operator to run this work as a task (or set ARTEX_SANDBOX=off)."), nil
-		}
-		return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err)), nil
+		return sandboxExecError("Bash", err, preempted), nil
 	}
 	if preempted != nil && preempted.Load() {
 		return formatPreemptedSandboxExecResult(resp, tc), nil
 	}
 	return formatSandboxExecResult(resp, tc), nil
+}
+
+// sandboxExecError is the result of a Bash or py_exec call whose sandbox execution
+// returned an error.
+func sandboxExecError(tool string, err error, preempted *atomic.Bool) actool.Result {
+	if preempted != nil && preempted.Load() {
+		return actool.Text("(command stopped by proxy loop preemption)")
+	}
+	if errors.Is(err, sandbox.ErrWorkerReplaced) {
+		return actool.Errorf("Error: this command was stopped before it finished: the worker container of the task was replaced while it ran, because another command of the task timed out or was cancelled. The sandbox itself is fine and the files of the work directory are kept. Run the command again if you still need its result.")
+	}
+	if errors.Is(err, sandbox.ErrMissingSandboxContext) {
+		// Standalone chat agents carry no task sandbox context (#805): say so,
+		// name the supported workflow, and stop the model from retrying the tool
+		// (the retry loop only burns LLM turns).
+		return actool.Errorf("Error: " + tool + " cannot run here: this standalone conversation has no sandbox execution context, and ARTEX_SANDBOX=required allows no local fallback. Do not retry " + tool + " in this conversation; ask the operator to run this work as a task (or set ARTEX_SANDBOX=off).")
+	}
+	return actool.Errorf(fmt.Sprintf("Error: sandbox execution failed (ARTEX_SANDBOX=required, no local fallback): %v", err))
 }
 
 func formatPreemptedSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) actool.Result {

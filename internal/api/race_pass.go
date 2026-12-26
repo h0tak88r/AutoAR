@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -53,12 +52,7 @@ var (
 )
 
 // racePassEnabled reports whether the race pass is active.
-func racePassEnabled() bool {
-	if v, _ := db.GetSetting("RACE_PASS"); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv("RACE_PASS")), "off")
-}
+func racePassEnabled() bool { return settingOn("RACE_PASS") }
 
 // racePassEligible reports whether a freshly watched template should get its
 // own sweep: exploitable severity and a CVE anchor. The CVE anchor

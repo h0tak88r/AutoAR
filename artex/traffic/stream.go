@@ -665,10 +665,15 @@ func (t *Traffic) StreamInfo(exchangeID string) (count int, kind string, err err
 }
 
 // streamToolPreview renders one message for traffic_messages: at most 1 KiB of
-// text (hex for binary), plus the blob hash when the payload spilled.
+// text (hex for binary), plus the blob hash when the payload spilled. A binary
+// message that holds text is shown as text, as the evidence of a finding has it
+// (transcriptText): the agent quotes what it sees here.
 func streamToolPreview(m StreamMessage) string {
 	if m.Encoding == "base64" {
 		raw, _ := base64.StdEncoding.DecodeString(m.Payload)
+		if text := truncateUTF8(raw, toolStreamPreview); utf8.ValidString(text) && strings.IndexByte(text, 0) < 0 {
+			return text
+		}
 		return "hex:" + fmt.Sprintf("%x", clipBytes(raw, toolStreamPreview/2))
 	}
 	p := m.Payload

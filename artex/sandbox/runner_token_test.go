@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -102,6 +104,43 @@ func TestNewRunnerServerRefusesAnUnexpandedToken(t *testing.T) {
 	for _, ok := range plainTokens {
 		if rs, err := NewRunnerServer(ok, "test", newFakeBackend()); err != nil || rs == nil {
 			t.Errorf("NewRunnerServer(%q): server %t, error %v; want a server", ok, rs != nil, err)
+		}
+	}
+}
+
+func TestRunnerAuthCaseInsensitiveBearer(t *testing.T) {
+	rs, err := NewRunnerServer("super-runner-tok", "test", newFakeBackend())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		header  string
+		want    int
+		wantErr string
+	}{
+		{"Bearer super-runner-tok", http.StatusOK, ""},
+		{"bearer super-runner-tok", http.StatusOK, ""},
+		{"BEARER super-runner-tok", http.StatusOK, ""},
+		{"  BeArEr   super-runner-tok  ", http.StatusOK, ""},
+		{"Bearer   ", http.StatusUnauthorized, "missing bearer token"},
+		{"Bearer", http.StatusUnauthorized, "missing bearer token"},
+		{"Bearer wrong", http.StatusUnauthorized, "invalid bearer token"},
+		{"Bearer super-runner-tok extra", http.StatusUnauthorized, "invalid bearer token"},
+		{"Basic super-runner-tok", http.StatusUnauthorized, "missing bearer token"},
+		{"", http.StatusUnauthorized, "missing bearer token"},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
+		if tc.header != "" {
+			r.Header.Set("Authorization", tc.header)
+		}
+		w := httptest.NewRecorder()
+		rs.Handler().ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("Authorization %q: got status %d, want %d", tc.header, w.Code, tc.want)
+		}
+		if tc.wantErr != "" && !strings.Contains(w.Body.String(), tc.wantErr) {
+			t.Errorf("Authorization %q: got body %q, want %q", tc.header, w.Body.String(), tc.wantErr)
 		}
 	}
 }

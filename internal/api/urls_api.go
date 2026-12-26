@@ -66,7 +66,6 @@ func apiScanURLs(c *gin.Context) {
 
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "500"))
-	q := strings.ToLower(strings.TrimSpace(c.Query("q")))
 	typeFilter := strings.ToLower(strings.TrimSpace(c.DefaultQuery("type", "all")))
 
 	if page < 1 {
@@ -79,26 +78,7 @@ func apiScanURLs(c *gin.Context) {
 		limit = 5000
 	}
 
-	allURLs := collectAllURLEntries(scanID)
-
-	filtered := make([]URLEntry, 0, len(allURLs))
-	for _, e := range allURLs {
-		switch typeFilter {
-		case "js":
-			if !e.IsJS {
-				continue
-			}
-		case "interesting":
-			if !e.IsInteresting {
-				continue
-			}
-		}
-		if q != "" && !strings.Contains(strings.ToLower(e.URL), q) {
-			continue
-		}
-		filtered = append(filtered, e)
-	}
-
+	filtered := filterURLEntries(collectAllURLEntries(scanID), typeFilter, c.Query("q"))
 	total := len(filtered)
 	// pageBounds is overflow-safe: (page-1)*limit on a huge ?page= used to go
 	// negative and panic the slice below. Out-of-range pages still fall back
@@ -116,6 +96,20 @@ func apiScanURLs(c *gin.Context) {
 		"type":    typeFilter,
 		"urls":    filtered[start:end],
 	})
+}
+
+// filterURLEntries keeps the URLs of a kind (js | interesting, anything else is all) that
+// hold the text q.
+func filterURLEntries(all []URLEntry, kind, q string) []URLEntry {
+	kind, q = strings.ToLower(strings.TrimSpace(kind)), strings.ToLower(strings.TrimSpace(q))
+	kept := make([]URLEntry, 0, len(all))
+	for _, e := range all {
+		if kind == "js" && !e.IsJS || kind == "interesting" && !e.IsInteresting || !strings.Contains(strings.ToLower(e.URL), q) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	return kept
 }
 
 // collectAllURLEntries reads every URL-producing file for a scan and returns a

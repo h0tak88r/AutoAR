@@ -135,10 +135,11 @@ func TestHuntRecordsAreOpenTo(t *testing.T) {
 		if code, out, raw := x.ask(ask); code != 200 || out["open"] != c.open {
 			t.Errorf("%s: %d %s", name, code, raw)
 		}
-		for _, more := range []map[string]any{{"action": "findings"}, {"action": "finding", "id": id}, {"action": "tests", "host": "app.acme.example"}} {
+		for _, more := range []map[string]any{{"action": "findings"}, {"action": "finding", "id": id}, {"action": "tests", "host": "app.acme.example"},
+			{"action": "notes"}, {"action": "policy"}, {"action": "cves"}, {"action": "leads"}, {"action": "changes"}, {"action": "reports"}} {
 			more["task"], more["created"], more["program"], more["handle"], more["blind"] = c.task, c.created, "acme", "acme", false
 			code, _, raw := x.ask(more)
-			if c.open != (code == 200) || !c.open && (code != http.StatusForbidden || strings.Contains(raw, "invoices")) {
+			if c.open != (code == 200) || !c.open && (code != http.StatusForbidden || (strings.Contains(raw, "invoices") || strings.Contains(raw, "cats"))) {
 				t.Errorf("%s, %v: %d %s", name, more["action"], code, raw)
 			}
 		}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -299,6 +300,7 @@ type UpdateSettingsBody struct {
 	CommandCodeKey   string  `json:"commandcode_key"`
 	OpenCodeGoModel  *string `json:"opencode_go_model,omitempty"`
 	CommandCodeModel *string `json:"commandcode_model,omitempty"`
+	CommandCodeMOAT  *bool   `json:"commandcode_moat,omitempty"` // pay from its credits, not from the plan
 	AIFallback       *string `json:"ai_fallback,omitempty"`
 	AIFreeTraining   *bool   `json:"ai_free_training,omitempty"` // free models that train on what they get
 	// Claude Code (admin-only): the `claude setup-token` token and model alias.
@@ -339,6 +341,9 @@ type UpdateSettingsBody struct {
 	// separated; "" clears it). It is stored in CHAOS_API_KEY and folds the
 	// legacy PDCP_API_KEY in, so there is one list to manage.
 	PDKeys *string `json:"pd_keys,omitempty"`
+	// Values are settings that stand over the server's own (settingOver in
+	// known_settings.go), by name; "" goes back to the server's.
+	Values map[string]string `json:"values,omitempty"`
 }
 
 // changedSettingKeys lists (sorted) the settings-handler keys whose stored
@@ -366,42 +371,64 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
-	// Validate before saving anything so a bad provider ID can't half-apply a request.
-	if body.AIProvider != nil {
-		p, ok := brain.ProviderByID(*body.AIProvider)
-		if !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "unknown ai_provider"})
-			return
-		}
-		if p.AdminOnly() {
-			c.JSON(http.StatusBadRequest, gin.H{"error": p.Name + " can't be the active provider: it only serves AI calls an admin starts"})
-			return
-		}
+	// Validate before saving anything so a bad value can't half-apply a request.
+	refuse := func(err error) { c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()}) }
+	if body.AIProvider != nil && strings.TrimSpace(*body.AIProvider) == "" {
+		refuse(errors.New("choose an AI provider"))
+		return
 	}
-	for _, m := range []*string{body.HuntPlannerModel, body.HuntBrainstormModel, body.HuntWorkerModel} {
-		if m != nil && strings.TrimSpace(*m) != "" && !huntllm.ValidModel(*m) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "that hunt model is not a model id"})
-			return
+	for _, v := range []struct {
+		name  string
+		value *string
+	}{{brain.ProviderEnv, body.AIProvider}, {brain.FallbackEnv, body.AIFallback}, {huntllm.PlannerModelEnv, body.HuntPlannerModel},
+		{huntllm.BrainstormModelEnv, body.HuntBrainstormModel}, {huntllm.WorkerModelEnv, body.HuntWorkerModel}, {huntllm.PlanMaxCallsEnv, body.HuntPlannerMaxCalls}} {
+		if v.value == nil {
+			continue
 		}
-	}
-	if v := body.HuntPlannerMaxCalls; v != nil && strings.TrimSpace(*v) != "" {
-		if _, ok := huntllm.ParsePlanMaxCalls(*v); !ok {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "the planning calls per hunt must be a whole number, 0 for no limit"})
-			return
-		}
-	}
-	aiFallback := ""
-	if body.AIFallback != nil {
-		v, err := brain.NormalizeFallback(*body.AIFallback)
+		s, _ := settingNamed(v.name)
+		clean, err := s.clean(*v.value)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "ai_fallback: " + err.Error()})
+			refuse(err)
 			return
 		}
-		aiFallback = v
+		*v.value = clean
+	}
+	values := map[string]string{}
+	for name, value := range body.Values {
+		s, ok := settingNamed(name)
+		if !ok || s.kind != settingOver || s.noMCP == forAPerson {
+			refuse(fmt.Errorf("%q cannot be changed here", clipRunes(name, 60)))
+			return
+		}
+		clean, err := s.clean(value)
+		if err != nil {
+			refuse(err)
+			return
+		}
+		values[s.name] = clean
+	}
+	if hosts, address := values[huntAllowHostsEnv], values[publicURLEnv]; hosts != "" || address != "" {
+		hosts, address = cmp.Or(hosts, settingValue(huntAllowHostsEnv)), cmp.Or(address, publicOrigin())
+		if h := cmp.Or(opensAutoAR(hosts, address), opensAutoAR(hosts, mcpBaseURL(c))); h != "" {
+			refuse(fmt.Errorf("%s: %s among the hosts for every hunt opens AutoAR itself, which no hunt may reach", huntAllowHostsEnv, h))
+			return
+		}
+	}
+	usedMOAT := brain.UsesMOAT()
+	var saved []string
+	var saveErr error
+	save := func(key, value string) {
+		saved = append(saved, key)
+		if err := saveEnvSetting(key, value); err != nil && saveErr == nil {
+			saveErr = err
+		}
 	}
 	// Snapshot the stored settings so the audit entry can name the KEYS this
 	// request changed (never their values).
 	before, snapErr := db.GetAllSettings()
+	for name, value := range values {
+		save(name, value)
+	}
 
 	// Credential paste-accident guard: the UI pre-fills each key field with the
 	// stored value, so pasting a new token at the end of the field glues
@@ -423,7 +450,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		if val == "" || rejectGlued(envKey, val) {
 			return
 		}
-		saveEnvSetting(envKey, val)
+		save(envKey, val)
 	}
 
 	// An AI provider takes several keys, separated by commas (brain.SplitKeys).
@@ -438,7 +465,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		}
 		aiKeysMu.Lock()
 		defer aiKeysMu.Unlock()
-		saveEnvSetting(envKey, strings.Join(keys, ","))
+		save(envKey, strings.Join(keys, ","))
 	}
 
 	if body.PDCPKey != "" {
@@ -446,26 +473,26 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	}
 	if body.PDKeys != nil {
 		keys := utils.ParseKeyList(*body.PDKeys)
-		saveEnvSetting("CHAOS_API_KEY", strings.Join(keys, ","))
-		saveEnvSetting("PDCP_API_KEY", "")
+		save("CHAOS_API_KEY", strings.Join(keys, ","))
+		save("PDCP_API_KEY", "")
 	}
 	// Global ceilings: >0 hours persists a duration; 0 resets to the 24h default
 	// (an empty env value is skipped by scanTimeoutFor).
 	if body.MaxConcurrentScans != nil {
-		saveEnvSetting(maxConcurrentScansEnv, strconv.Itoa(clampScanSlots(*body.MaxConcurrentScans)))
+		save(maxConcurrentScansEnv, strconv.Itoa(clampScanSlots(*body.MaxConcurrentScans)))
 	}
 	if body.ScanTimeoutHours != nil {
 		if h := *body.ScanTimeoutHours; h > 0 {
-			saveEnvSetting("AUTOAR_SCAN_TIMEOUT", fmt.Sprintf("%dh", h))
+			save("AUTOAR_SCAN_TIMEOUT", fmt.Sprintf("%dh", h))
 		} else {
-			saveEnvSetting("AUTOAR_SCAN_TIMEOUT", "")
+			save("AUTOAR_SCAN_TIMEOUT", "")
 		}
 	}
 	if body.PipelineTimeoutHours != nil {
 		if h := *body.PipelineTimeoutHours; h > 0 {
-			saveEnvSetting("AUTOAR_PIPELINE_TIMEOUT", fmt.Sprintf("%dh", h))
+			save("AUTOAR_PIPELINE_TIMEOUT", fmt.Sprintf("%dh", h))
 		} else {
-			saveEnvSetting("AUTOAR_PIPELINE_TIMEOUT", "")
+			save("AUTOAR_PIPELINE_TIMEOUT", "")
 		}
 	}
 	if body.OpenRouterKey != "" {
@@ -492,22 +519,18 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	if body.ClaudeCodeToken != "" {
 		saveSingleCred(brain.ClaudeCodeTokenEnv, body.ClaudeCodeToken)
 	}
-	if body.OpenRouterKey+body.CommandCodeKey+body.OpenCodeKey+body.OpenCodeGoKey+body.DeepSeekKey != "" {
-		go huntsGoOn() // those that wait for a model try the new key at once
-	}
 	if body.AIFallback != nil {
-		saveEnvSetting(brain.FallbackEnv, aiFallback)
+		save(brain.FallbackEnv, *body.AIFallback)
 	}
 	if v := body.AIFreeTraining; v != nil {
 		on := ""
 		if *v {
 			on = "1"
 		}
-		saveEnvSetting(brain.FreeTrainingEnv, on)
+		save(brain.FreeTrainingEnv, on)
 	}
 	if body.AIProvider != nil {
-		p, _ := brain.ProviderByID(*body.AIProvider)
-		saveEnvSetting(brain.ProviderEnv, p.ID)
+		save(brain.ProviderEnv, *body.AIProvider)
 	}
 
 	// Bug-bounty platform credentials. Each non-empty value is persisted to the DB
@@ -515,49 +538,40 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	// saveEnvSetting. When any of these change we kick a background Programs-cache
 	// rebuild so the new/updated source shows up without waiting for the next warm cycle.
 	if body.BBHunterID != "" {
-		saveEnvSetting("BB_HUNTER_ID", strings.TrimSpace(body.BBHunterID))
+		save("BB_HUNTER_ID", strings.TrimSpace(body.BBHunterID))
 	}
 
-	platformCredsChanged := false
 	if body.H1Username != nil {
-		saveEnvSetting("H1_USERNAME", strings.TrimSpace(*body.H1Username))
-		platformCredsChanged = true
+		save("H1_USERNAME", strings.TrimSpace(*body.H1Username))
 	}
 	if body.H1Token != "" {
 		saveSingleCred("H1_TOKEN", body.H1Token)
-		platformCredsChanged = true
 	}
 	if body.BugcrowdToken != "" {
 		saveSingleCred("BUGCROWD_TOKEN", body.BugcrowdToken)
-		platformCredsChanged = true
 	}
 	if body.IntigritiToken != "" {
 		saveSingleCred("INTIGRITI_TOKEN", body.IntigritiToken)
-		platformCredsChanged = true
 	}
 	if body.YWHToken != "" {
 		saveSingleCred("YWH_TOKEN", body.YWHToken)
-		platformCredsChanged = true
 	}
 	if body.HackAdvisorKey != "" {
 		saveSingleCred("HACKADVISOR_TOKEN", body.HackAdvisorKey)
-		platformCredsChanged = true
 	}
 	if body.NotionToken != "" {
 		saveSingleCred(bbsa.TokenEnvKey, body.NotionToken)
-		platformCredsChanged = true
 	}
 	// The database id is not a secret, so it is a pointer field: an explicit
 	// empty value turns the bugbounty.sa source off.
 	if body.BBSADatabase != nil {
-		saveEnvSetting(bbsa.DatabaseEnvKey, strings.TrimSpace(*body.BBSADatabase))
-		platformCredsChanged = true
+		save(bbsa.DatabaseEnvKey, strings.TrimSpace(*body.BBSADatabase))
 	}
 	if body.ChaosKey != "" {
 		saveSingleCred("CHAOS_API_KEY", body.ChaosKey)
 	}
 	if body.DockerHubUsername != nil {
-		saveEnvSetting("DOCKERHUB_USERNAME", strings.TrimSpace(*body.DockerHubUsername))
+		save("DOCKERHUB_USERNAME", strings.TrimSpace(*body.DockerHubUsername))
 	}
 	if body.DockerHubToken != "" {
 		saveSingleCred("DOCKERHUB_TOKEN", body.DockerHubToken)
@@ -578,7 +592,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	// Normalized to a comma-separated list; persisted to DB via saveEnvSetting.
 	if body.ShodanKeys != nil {
 		keys := utils.ParseKeyList(*body.ShodanKeys)
-		saveEnvSetting("SHODAN_API_KEYS", strings.Join(keys, ","))
+		save("SHODAN_API_KEYS", strings.Join(keys, ","))
 	}
 	// Subfinder provider keys — only allowlisted names. Replace (whole value) and
 	// append (add to the existing list) are both supported; blank keeps current.
@@ -588,7 +602,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		if !subfinderProviderKeySet[k] {
 			continue
 		}
-		saveEnvSetting(k, "")
+		save(k, "")
 	}
 	for k, v := range body.SubfinderKeys {
 		if !subfinderProviderKeySet[k] || strings.TrimSpace(v) == "" {
@@ -598,7 +612,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		if len(keys) == 1 && rejectGlued(k, keys[0]) {
 			continue
 		}
-		saveEnvSetting(k, strings.Join(keys, ","))
+		save(k, strings.Join(keys, ","))
 	}
 	for k, v := range body.SubfinderKeysAppend {
 		if !subfinderProviderKeySet[k] || strings.TrimSpace(v) == "" {
@@ -610,18 +624,14 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		}
 		// Merge the new key(s) into whatever is already stored, deduped.
 		merged := apikeys.Append(k, parsed)
-		saveEnvSetting(k, strings.Join(merged, ","))
+		save(k, strings.Join(merged, ","))
 	}
 	if body.HAIncludeNative != nil {
 		v := "false"
 		if *body.HAIncludeNative {
 			v = "true"
 		}
-		saveEnvSetting("HACKADVISOR_INCLUDE_NATIVE", v)
-		platformCredsChanged = true
-	}
-	if platformCredsChanged {
-		refreshProgramsCacheAsync()
+		save("HACKADVISOR_INCLUDE_NATIVE", v)
 	}
 	// Model overrides — pointer = field was present in the request.
 	// Value "" or "default" clears the override (provider falls back to its built-in default).
@@ -633,7 +643,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		if strings.EqualFold(v, "default") {
 			v = ""
 		}
-		saveEnvSetting(envKey, v)
+		save(envKey, v)
 	}
 	saveModel("OPENROUTER_MODEL", body.OpenRouterModel)
 	saveModel("OPENCODE_MODEL", body.OpenCodeModel)
@@ -655,13 +665,11 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		if *v {
 			on = "on"
 		}
-		saveEnvSetting(key, on)
+		save(key, on)
 	}
 	saveSwitch(huntllm.OpenCodeGoEnv, body.HuntOpenCodeGo)
 	saveSwitch(huntllm.CommandCodeEnv, body.HuntCommandCode)
-	if body.HuntOpenCodeGo != nil && *body.HuntOpenCodeGo || body.HuntCommandCode != nil && *body.HuntCommandCode {
-		go huntsGoOn() // those that wait for a model try the plan at once
-	}
+	saveSwitch(brain.MOATEnv, body.CommandCodeMOAT)
 
 	// Scan phase timeouts — persist to DB (survives redeployments) AND apply
 	// immediately in this process via os.Setenv (fallback for non-DB reads).
@@ -699,37 +707,33 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	// they can be set or cleared; the two API keys are kept when submitted blank
 	// (masked edit). All persist to the DB via saveEnvSetting. If anything changed we
 	// Reload the R2 client so the new config takes effect without a restart.
-	r2Changed := false
 	if body.UseR2 != nil {
 		v := "false"
 		if *body.UseR2 {
 			v = "true"
 		}
-		saveEnvSetting("USE_R2_STORAGE", v)
-		r2Changed = true
+		save("USE_R2_STORAGE", v)
 	}
 	if body.R2AccountID != nil {
-		saveEnvSetting("R2_ACCOUNT_ID", strings.TrimSpace(*body.R2AccountID))
-		r2Changed = true
+		save("R2_ACCOUNT_ID", strings.TrimSpace(*body.R2AccountID))
 	}
 	if strings.TrimSpace(body.R2AccessKey) != "" {
-		saveEnvSetting("R2_ACCESS_KEY_ID", strings.TrimSpace(body.R2AccessKey))
-		r2Changed = true
+		save("R2_ACCESS_KEY_ID", strings.TrimSpace(body.R2AccessKey))
 	}
 	if strings.TrimSpace(body.R2SecretKey) != "" {
-		saveEnvSetting("R2_SECRET_KEY", strings.TrimSpace(body.R2SecretKey))
-		r2Changed = true
-	}
-	if r2Changed {
-		r2storage.Reload()
+		save("R2_SECRET_KEY", strings.TrimSpace(body.R2SecretKey))
 	}
 
-	invalidateConfigPayloadCache()
+	settingsChanged(saved, usedMOAT)
 	detail := "keys: unknown"
 	if after, err := db.GetAllSettings(); err == nil && snapErr == nil {
 		detail = changedSettingKeys(before, after)
 	}
 	audit(c, "settings.update", "", detail)
+	if saveErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": saveErr.Error()})
+		return
+	}
 	resp := gin.H{"message": "Settings updated successfully", "ok": true}
 	if len(credWarnings) > 0 {
 		resp["warnings"] = credWarnings

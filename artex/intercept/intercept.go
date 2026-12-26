@@ -12,6 +12,7 @@
 package intercept
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
+	"golang.org/x/text/unicode/norm"
 	shsyntax "mvdan.cc/sh/v3/syntax"
 )
 
@@ -496,7 +498,7 @@ func (i *Interceptor) SetCompleter(c Completer) {
 // defaultEnabledTools is the hard-coded set of tools that enter the intercept
 // rule system when no intercept_enabled_tools setting has been saved.
 var defaultEnabledTools = []string{
-	"Bash", "WebFetch", "web_search",
+	"Bash", "py_exec", "WebFetch", "web_search",
 	"shell_open", "shell_send",
 	"Write", "Edit", "MultiEdit",
 	// ExecuteExtraTool dispatches MCP and deferred tools, and Monitor starts a
@@ -586,11 +588,21 @@ func enabledToolsFromSetting(val string, ok bool) map[string]bool {
 	if json.Unmarshal([]byte(val), &names) != nil {
 		return m
 	}
+	names = withPyExec(names)
 	m = make(map[string]bool, len(names))
 	for _, n := range names {
 		m[n] = true
 	}
 	return m
+}
+
+// withPyExec adds py_exec to a saved list that gates Bash. The list may predate
+// py_exec, which runs programs as Bash does.
+func withPyExec(names []string) []string {
+	if slices.Contains(names, "Bash") && !slices.Contains(names, "py_exec") {
+		return append(names, "py_exec")
+	}
+	return names
 }
 
 func (i *Interceptor) rules() ([]compiledRule, error) {
@@ -659,7 +671,7 @@ func (i *Interceptor) GetEnabledTools() ([]string, error) {
 	if err := json.Unmarshal([]byte(val), &names); err != nil {
 		return nil, fmt.Errorf("intercept_enabled_tools is not valid JSON: %w", err)
 	}
-	return names, nil
+	return withPyExec(names), nil
 }
 
 // SetEnabledTools persists the list of tool names that should enter the intercept
@@ -1126,9 +1138,20 @@ func judgeActionLabel(action string) string {
 	}
 }
 
+type textSubject struct {
+	raw     string
+	lower   string
+	lowerOK bool
+}
+
+func makeTextSubject(raw string) textSubject {
+	lower, lowerOK := asciiLower(raw)
+	return textSubject{raw: raw, lower: lower, lowerOK: lowerOK}
+}
+
 // matchState caches per-call derived views of a tool invocation (raw string
-// subject, parsed Bash AST, decoded Bash JSON input, and argv allow prefix) so
-// evaluating N rules parses and decodes the call at most once.
+// subject, parsed Bash AST, decoded Bash/py_exec JSON inputs, and argv allow
+// prefix) so evaluating N rules parses and decodes the call at most once.
 type matchState struct {
 	toolName    string
 	input       []byte
@@ -1144,10 +1167,7 @@ type matchState struct {
 	bashCmd     string
 	bashOK      bool
 	decReady    bool
-	decInput    string
-	decLowerOK  bool
-	decLower    string
-	decOK       bool
+	decInputs   []textSubject
 	prefixReady bool
 	prefix      []string
 	prefixOK    bool
@@ -1180,17 +1200,108 @@ func (m *matchState) bashAST() (*shsyntax.File, bool) {
 	return m.bashFile, m.bashOK
 }
 
-func (m *matchState) decodedInput() (string, string, bool, bool) {
+func (m *matchState) decodedInputs() []textSubject {
 	if !m.decReady {
 		m.decReady = true
-		if f, ok := m.bashAST(); ok {
-			m.decInput, m.decOK = bashDecodedInputFromAST(m.input, f)
-			if m.decOK {
-				m.decLower, m.decLowerOK = asciiLower(m.decInput)
+		if m.toolName == "py_exec" {
+			for _, s := range pyExecCommandInputs(m.input) {
+				m.decInputs = append(m.decInputs, makeTextSubject(s))
+			}
+		} else if f, ok := m.bashAST(); ok {
+			if dec, ok := bashDecodedInputFromAST(m.input, f); ok {
+				m.decInputs = []textSubject{makeTextSubject(dec)}
 			}
 		}
 	}
-	return m.decInput, m.decLower, m.decLowerOK, m.decOK
+	return m.decInputs
+}
+
+// pyExecCommandInputs returns the code of a py_exec call as the input of a Bash
+// call. Some built-in rules (unsafe deserialization, pipe into a shell) read the
+// value of a "command" key only; this way they read Python code too.
+//
+// For each code view (raw code, and its NFKC-normalized form when different
+// because Python normalizes identifiers with NFKC per PEP 3131), the first form
+// is standard JSON ({"command":...}), matching rules written for JSON-escaped
+// command text (such as \\[nrt] in pipe-into-shell patterns). When the code
+// contains \n, \r, \t or \f, a second form keeps those whitespace bytes raw
+// while still escaping quotes and backslashes so JSON-string scans
+// (?:[^"\\]|\\.)* cross embedded quotes and \b sees real line boundaries.
+//
+// The lines are read as Python reads them. An empty comment follows each comment, so
+// that \s in a rule does not join its last word to the next line, and a line that a
+// backslash continues is one line. A # with a quote after it can be inside a string and
+// counts as no comment. The rule for Python HTTP clients knows session but not http, the
+// session that the tool preloads, so http.delete is read as session.delete too.
+func pyExecCommandInputs(input []byte) []string {
+	code := declaredFields(input).Code
+	if code == "" {
+		return nil
+	}
+	code = pyExecComment.ReplaceAllString(pyExecLineEnds.Replace(code), "$0 #")
+	code = strings.ReplaceAll(code, "\\\n", " ")
+	var out []string
+	for _, view := range []string{code, norm.NFKC.String(code)} {
+		out = appendPyExecCommandSubjects(out, view)
+		out = appendPyExecCommandSubjects(out, pyExecDelete.ReplaceAllString(view, "${1}session.delete"))
+	}
+	return out
+}
+
+var (
+	pyExecLineEnds = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+	pyExecComment  = regexp.MustCompile(`(?m)(?:^|\s)#[^'"\n]*$`)
+	pyExecDelete   = regexp.MustCompile(`(^|[^\w.$])http\.delete\b`)
+)
+
+func appendPyExecCommandSubjects(out []string, code string) []string {
+	// No HTML escaping, so < > & read as they do in the input as written.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(map[string]string{"command": code}) != nil {
+		return out
+	}
+	escaped := strings.TrimSpace(buf.String())
+	if !slices.Contains(out, escaped) {
+		out = append(out, escaped)
+	}
+	if strings.ContainsAny(code, "\n\r\t\f") {
+		lineForm := pyExecCommandLineInput(code)
+		if !slices.Contains(out, lineForm) {
+			out = append(out, lineForm)
+		}
+	}
+	return out
+}
+
+// pyExecCommandLineInput wraps code in {"command":"..."} while preserving
+// literal \n, \r, \t and \f boundaries so word-boundary and line-bounded
+// patterns match newline-, tab-, or form-feed-separated Python statements,
+// while escaping quotes, backslashes, and other control characters so
+// JSON-string scans stay within the value.
+func pyExecCommandLineInput(code string) string {
+	var sb strings.Builder
+	sb.Grow(len(code) + 16)
+	sb.WriteString(`{"command":"`)
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		switch c {
+		case '\\', '"':
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+		case '\n', '\r', '\t', '\f':
+			sb.WriteByte(c)
+		default:
+			if c < 0x20 {
+				fmt.Fprintf(&sb, `\u%04x`, c)
+			} else {
+				sb.WriteByte(c)
+			}
+		}
+	}
+	sb.WriteString(`"}`)
+	return sb.String()
 }
 
 func (m *matchState) argvAllowPrefix() ([]string, bool) {
@@ -1408,13 +1519,18 @@ func ruleMatchesState(r compiledRule, ms *matchState) bool {
 	}
 	// Bash runs a command only after it removes quotes and backslashes and
 	// decodes $'...', so r\m -rf runs rm -rf. A deny or ask rule also meets
-	// the command decoded that way; an allow rule meets the text as written
-	// only, so decoding never widens what it allows.
+	// the command decoded that way, and the code of py_exec as a command; an
+	// allow rule meets the text as written only, so decoding never widens what
+	// it allows.
 	if r.MatchTarget != "tool_input" || (r.Action != "deny" && r.Action != "ask") {
 		return false
 	}
-	decoded, decLower, decLowerOK, ok := ms.decodedInput()
-	return ok && textRuleMatchesFast(r, decoded, decLower, decLowerOK)
+	for _, dec := range ms.decodedInputs() {
+		if textRuleMatchesFast(r, dec.raw, dec.lower, dec.lowerOK) {
+			return true
+		}
+	}
+	return false
 }
 
 // textRuleMatchesFast checks the sound ASCII needle prefilter before running RE2.

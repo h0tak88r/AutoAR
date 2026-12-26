@@ -19,6 +19,7 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 			SetFindingTrafficBindingEnabled(func() bool { return bindingOn })
 			all := []actool.CoreTool{
 				dummyTool("Bash"),
+				dummyTool("py_exec"),
 				dummyTool("WebFetch"),
 				dummyTool("WebSearch"),
 				dummyTool("web_search"),
@@ -41,6 +42,9 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 					t.Errorf("reporter must not receive %q (bindingOn=%v)", forbidden, bindingOn)
 				}
 			}
+			if gotReporter["py_exec"] {
+				t.Errorf("reporter must not receive py_exec (bindingOn=%v)", bindingOn)
+			}
 			if !gotReporter["get_finding_traffic"] || !gotReporter["update_finding_report"] {
 				t.Errorf("reporter lost evidence/reporting tools: %+v", gotReporter)
 			}
@@ -50,7 +54,7 @@ func TestFindingWorkflowStripsExecutionAndProbingToolsFromReporter(t *testing.T)
 			for _, tl := range workerTools {
 				gotWorker[tl.Name()] = true
 			}
-			for _, keep := range []string{"Bash", "WebFetch", "shell_open"} {
+			for _, keep := range []string{"Bash", "py_exec", "WebFetch", "shell_open"} {
 				if !gotWorker[keep] {
 					t.Errorf("worker should keep %q (bindingOn=%v)", keep, bindingOn)
 				}

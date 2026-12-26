@@ -23,11 +23,11 @@ func mcpRunScanTool(t *testing.T) mcpTool {
 func TestMCPRunScanAdvertisesEveryType(t *testing.T) {
 	tool := mcpRunScanTool(t)
 	enum := tool.InputSchema["properties"].(map[string]any)["type"].(map[string]any)["enum"].([]string)
-	if len(enum) != len(mcpScanTypes)+len(mcpSweepTypes) {
-		t.Fatalf("enum has %d types, dispatcher %d", len(enum), len(mcpScanTypes)+len(mcpSweepTypes))
+	if want := len(mcpScanTypes) + len(mcpSweepTypes) + 1; len(enum) != want { // and pipeline
+		t.Fatalf("enum has %d types, dispatcher %d", len(enum), want)
 	}
 	for _, n := range enum {
-		if _, ok := mcpScanTypes[n]; !ok && mcpSweepTypes[n] == "" {
+		if _, ok := mcpScanTypes[n]; !ok && mcpSweepTypes[n] == "" && n != scanTypePipeline {
 			t.Errorf("advertised type %q has no launcher", n)
 		}
 		if !strings.Contains(tool.Description, n+" (") {
