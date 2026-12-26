@@ -4,13 +4,17 @@ package api
 // folders they may come from (scan_template_api.go shows what a scan ran).
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -130,6 +134,29 @@ func nucleiTemplatePath(name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("no template %q in the template folders: use its path in the library (http/cves/2024/CVE-2024-1234.yaml) or its id, or paste its YAML", name)
+}
+
+// checkTemplateLoads compiles the template of a new scan, pasted or a file, so that
+// a broken one is refused now (nuclei.ErrTemplateRefused) and not after hours in the
+// queue. A folder is not compiled: that takes long, and a scan runs those of its
+// templates that load.
+func checkTemplateLoads(template string) error {
+	compile := pocdayCompileText
+	if !strings.Contains(template, "\n") && !strings.HasPrefix(template, "id:") {
+		if isDir(template) {
+			return nil
+		}
+		compile = func(file string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			return pocdayCompileCheck(ctx, file)
+		}
+	}
+	err := compile(template)
+	if err != nil && !errors.Is(err, nuclei.ErrTemplateRefused) {
+		return fmt.Errorf("the template could not be checked: %w", err)
+	}
+	return err
 }
 
 // scanTemplatePath is nucleiTemplatePath for the template a scan's command recorded,

@@ -294,7 +294,7 @@ var mcpTools = []mcpTool{
 			"type":        map[string]any{"type": "string", "enum": mcpScanTypeNames(), "description": "scan type"},
 			"target":      strProp("domain, host, URL, bucket, owner/repo or org — whatever the type takes (ports and csp_gadget: blank only with corpus=true)"),
 			"root":        strProp("alias of target (older clients)"),
-			"template":    strProp("nuclei template path/ID or raw YAML (type=nuclei)"),
+			"template":    strProp("nuclei template path/ID or raw YAML (type=nuclei). It is compiled first: one that nuclei cannot load is refused at once with nuclei's reason, and no scan starts"),
 			"hosts":       strProp("type=nuclei: comma-separated product words (e.g. 'gitlab' or 'zoneminder,zm') — runs only on live hosts whose tech/title/server fingerprint matches, in minutes, outside the full-sweep queue. Prefer this over a full sweep."),
 			"max_hosts":   intProp("type=nuclei with hosts: cap on matched hosts (default 2000, max 5000)"),
 			"private":     map[string]any{"type": "boolean", "description": "admin token only: make the scan private — it and its findings are hidden from members"},

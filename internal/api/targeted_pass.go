@@ -227,6 +227,9 @@ func launchTargetedNuclei(template, patterns string, maxHosts int, name, actor s
 	} else if spec.TemplatePath, err = nucleiTemplatePath(template); err != nil {
 		return "", "", err
 	}
+	if err := checkTemplateLoads(firstNonEmptyStr(spec.TemplatePath, template)); err != nil {
+		return "", "", err
+	}
 	utils.SafeGo("targeted-pass:"+spec.ScanID, func() { runTargetedPassFn(spec) })
 	msg := fmt.Sprintf("targeted nuclei pass launched on %d host(s) matching %s", len(hosts), strings.Join(kws, ", "))
 	if total > len(hosts) {

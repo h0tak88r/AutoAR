@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -326,9 +327,54 @@ func nucleiWatchQueueHeld(held []pdcpTemplate, reasons map[string]string) {
 	}
 	items := make([]reviewItem, 0, len(held))
 	for _, t := range held {
-		items = append(items, nucleiWatchReviewItem(t, reasons[t.seenKey()]))
+		why := reasons[t.seenKey()]
+		if !t.merged() || !nucleiWatchRenoteStep(t, why) {
+			items = append(items, nucleiWatchReviewItem(t, why))
+		}
 	}
 	reviewQueueAddLogged(reviewQueueTemplates, items)
+}
+
+// nucleiWatchRenoteStep gives the open step that a merged template got as a pull
+// request the note it has now. A note a person wrote stays. false: there is no
+// such step.
+func nucleiWatchRenoteStep(t pdcpTemplate, why string) bool {
+	draft := t
+	draft.IsDraft = true
+	was, now := nucleiWatchReviewItem(draft, ""), nucleiWatchReviewItem(t, why)
+	reviewQueueMu.Lock()
+	defer reviewQueueMu.Unlock()
+	queued := reviewQueueLoadQueued()
+	i := slices.Index(queued, was.Key)
+	if i < 0 || !reviewQueueEnabled() {
+		return false
+	}
+	tasksMu.Lock()
+	list, err := loadTasks()
+	tasksMu.Unlock()
+	if err != nil {
+		return false
+	}
+	open := func(s TaskCheckItem) bool {
+		return !s.Done && strings.HasPrefix(s.Text, nucleiSafeToken(t.ID)+" · ")
+	}
+	for _, card := range list {
+		if !strings.HasPrefix(card.Source, "auto:"+reviewQueueTemplates+":") || card.Status == "done" || !slices.ContainsFunc(card.Checklist, open) {
+			continue
+		}
+		if _, err := taskMutate(card.ID, func(e *TaskEngagement, _ time.Time) error {
+			if n := slices.IndexFunc(e.Checklist, open); n >= 0 && strings.HasSuffix(e.Checklist[n].Note, was.Note) {
+				e.Checklist[n].Note = now.Note
+			}
+			return nil
+		}); err != nil {
+			return false
+		}
+		queued[i] = now.Key // a later pull request of it gets a step of its own
+		reviewQueueSaveQueued(queued)
+		return true
+	}
+	return false
 }
 
 // ─── CVE PoCs ─────────────────────────────────────────────────────────────────

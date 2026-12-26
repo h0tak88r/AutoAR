@@ -11,6 +11,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
+	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -208,8 +210,10 @@ func pocdayCheckTemplate(text string) (t pdcpTemplate, status int, why string) {
 	if nucleiTemplateBlocked(t.ID) {
 		return refuse(t.ID + " is on the list of templates that are never run (NUCLEI_TEMPLATE_IGNORE)")
 	}
-	if err := pocdayCompileText(text); err != nil {
-		return refuse("nuclei does not accept this template. Check the indentation, the matcher and extractor types, the regular expressions, and that it has a request. (" + err.Error() + ")")
+	if err := pocdayCompileText(text); errors.Is(err, nuclei.ErrTemplateRefused) {
+		return refuse(err.Error())
+	} else if err != nil {
+		return pdcpTemplate{}, http.StatusInternalServerError, "the template could not be checked: " + err.Error()
 	}
 	return t, 0, ""
 }
@@ -269,9 +273,5 @@ func pocdayCompileText(raw string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := pocdayCompileCheck(ctx, path); err != nil {
-		// The path of the temporary file means nothing to the reader.
-		return fmt.Errorf("%s", strings.ReplaceAll(err.Error(), path, "it"))
-	}
-	return nil
+	return pocdayCompileCheck(ctx, path)
 }

@@ -29,7 +29,7 @@ func TestTemplateNamesStayInTheTemplateFolders(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	t.Setenv("HOME", t.TempDir())
 	const known = "nuclei-templates/http/cves/2026/CVE-2026-0001.yaml"
-	writeTestFile(t, known, "id: acme-portal-rce\ninfo:\n  tags: cve,acmeportal\n")
+	writeTestFile(t, known, strings.NewReplacer("id: whatever", "id: acme-portal-rce", "acme,lfi", "cve,acmeportal").Replace(goodAITemplate))
 	writeTestFile(t, "nuclei_templates/own.yaml", "id: own-check\n")
 	writeTestFile(t, "nuclei-templates-old/x.yaml", "id: private-marker\ninfo:\n  tags: private-marker\n")
 	const private = "new-results/scan-private/findings.json"

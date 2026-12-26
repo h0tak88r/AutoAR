@@ -77,9 +77,7 @@ func apiRunRootPipeline(c *gin.Context) {
 
 	// Say so now: the run itself needs the template only after hours of collecting.
 	if !req.CollectOnly {
-		_, cleanup, _, err := resolvePipelineTemplate(req.Template)
-		cleanup()
-		if err != nil {
+		if err := checkPipelineTemplate(req.Template); err != nil {
 			c.JSON(400, gin.H{"error": err.Error()})
 			return
 		}
@@ -445,6 +443,16 @@ func resolvePipelineTemplate(template string) (path string, cleanup func(), name
 	}
 	path, err = nucleiTemplatePath(t)
 	return path, cleanup, t, err
+}
+
+// checkPipelineTemplate says why a pipeline could not run this template.
+func checkPipelineTemplate(template string) error {
+	path, cleanup, _, err := resolvePipelineTemplate(template)
+	defer cleanup()
+	if err != nil {
+		return err
+	}
+	return checkTemplateLoads(path)
 }
 
 func isDir(path string) bool {

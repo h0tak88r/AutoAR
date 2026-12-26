@@ -1097,6 +1097,17 @@ func launchGlobalNuclei(template, name, actor string, targeted bool) (string, st
 	if template == "" {
 		return "", "", fmt.Errorf("template is required")
 	}
+	pasted := strings.Contains(template, "\n") || strings.HasPrefix(template, "id:")
+	templateForRun := template
+	if !pasted {
+		var err error
+		if templateForRun, err = nucleiTemplatePath(template); err != nil {
+			return "", "", err
+		}
+	}
+	if err := checkTemplateLoads(templateForRun); err != nil {
+		return "", "", err
+	}
 	// Unique scan ID: second-resolution timestamps collide when two runs start in
 	// the same second (duplicate CreateScan insert → the second run silently aborts
 	// after the client was told "started", and both would share one template file).
@@ -1112,8 +1123,7 @@ func launchGlobalNuclei(template, name, actor string, targeted bool) (string, st
 	// deleted temp file) so the scan can be RE-RUN later via /api/scans/:id/rescan —
 	// the stored command records the template path. A path/ID is stored as the file
 	// it names inside the template folders.
-	templateForRun := template
-	if strings.Contains(template, "\n") || strings.HasPrefix(template, "id:") {
+	if pasted {
 		persistDir := filepath.Join(utils.GetResultsDir(), target, "templates")
 		if err := os.MkdirAll(persistDir, 0o755); err != nil {
 			return "", "", fmt.Errorf("failed to prepare template dir: %w", err)
@@ -1126,11 +1136,6 @@ func launchGlobalNuclei(template, name, actor string, targeted bool) (string, st
 		// and CWD-independence both depend on it.
 		if abs, err := filepath.Abs(templateForRun); err == nil {
 			templateForRun = abs
-		}
-	} else {
-		var err error
-		if templateForRun, err = nucleiTemplatePath(template); err != nil {
-			return "", "", err
 		}
 	}
 
@@ -1215,8 +1220,20 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	paused := func() bool { return errors.Is(ended, ErrScanPaused) }
 	var ck sweepCheckpoint
 	var resumed bool
+	// at is where the sweep stands: after its last finished batch. begin counts a
+	// try (whyLeftPaused) for what it does next: load the hosts, run a batch, or
+	// finish. While it waits for its turn, no try is counted.
+	var at sweepCheckpoint
+	begin := func() {
+		if !targeted {
+			at.Tries++
+			saveSweepCheckpoint(scanID, at)
+		}
+	}
 	if !targeted {
 		ck, resumed = loadSweepCheckpoint(scanID)
+		at = readSweepCheckpoint(scanID)
+		begin()
 		defer func() {
 			if !paused() {
 				clearSweepCheckpoint(scanID)
@@ -1307,12 +1324,8 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	}
 
 	// create output file so it's indexed
-	target := "global-subdomains"
-	outDir := filepath.Join(utils.GetResultsDir(), target, "vulnerabilities")
-	os.MkdirAll(outDir, 0755)
-	// Per-scan output file — a shared name would let overlapping runs (manual +
-	// rescan + watcher) truncate each other's JSON artifact.
-	outPath := filepath.Join(outDir, "nuclei-"+scanID+".json")
+	outPath := sweepOutputPath(scanID)
+	os.MkdirAll(filepath.Dir(outPath), 0755)
 
 	// The SDK invokes result callbacks concurrently from executor goroutines —
 	// the counter must be atomic or hits get lost (wrong "N findings" stats).
@@ -1468,8 +1481,10 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	// made 600K-host sweeps take days; the box is network-bound with headroom.
 	nucleiHostThreads := utils.GetThreads("nuclei", 150, 10, 250)
 
+	at.Total, at.OutBytes = corpus, fileSize(outPath)
 	if !targeted {
-		saveSweepCheckpoint(scanID, sweepCheckpoint{LastID: ck.LastID, Total: corpus, Batches: ck.Batches, Scanned: ck.Scanned, OutBytes: fileSize(outPath)})
+		at.Tries-- // the hosts are loaded
+		saveSweepCheckpoint(scanID, at)
 	}
 	toRun := batchFiles
 	if totalSubs == 0 {
@@ -1521,6 +1536,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 			}
 		}
 		stdLog(scanID, "[INFO] Running batch %d/%d (%s) [threads=%d]", i+1, len(batchFiles), filepath.Base(batchFile), nucleiHostThreads)
+		begin()
 		if err := runSweepBatch(ctx, batchFile, templatePath, outPath, nucleiHostThreads, onResult); err != nil {
 			// Partial results were already persisted by the deferred indexer above;
 			// surface them so the operator knows the run ended early WITH findings.
@@ -1532,7 +1548,8 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 		}
 		scanned += batchHosts[i]
 		if !targeted {
-			saveSweepCheckpoint(scanID, sweepCheckpoint{LastID: batchEnds[i], Total: corpus, Batches: ck.Batches + i + 1, Scanned: scanned, OutBytes: fileSize(outPath)})
+			at = sweepCheckpoint{LastID: batchEnds[i], Total: corpus, Batches: ck.Batches + i + 1, Scanned: scanned, OutBytes: fileSize(outPath)}
+			saveSweepCheckpoint(scanID, at)
 		}
 		muteSuspects(i + 1)
 
@@ -1543,6 +1560,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 		}
 	}
 
+	begin() // the deferred steps store and count its hits, which can be many
 	stdLog(scanID, "[OK] Global Nuclei scan completed. Matches: %d", matches.Load())
 	utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Completed**\nTemplate: %s\nTargets: %d\nMatches: %d", discordCode(templateNameForLog, 200), corpus, matches.Load()))
 

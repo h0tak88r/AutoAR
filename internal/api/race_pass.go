@@ -125,9 +125,9 @@ func racePassMarkRan(revs ...string) {
 }
 
 // racePassTake puts the CVE templates of a watch batch in the scan queue as one
-// sweep and returns the rest of the batch. wait says why some of them have to
-// wait for the next cycle ("" = none): the batch must then be read again.
-func racePassTake(batch []pdcpTemplate) (rest []pdcpTemplate, wait string) {
+// sweep and returns the rest of the batch. later are those that have to wait for
+// the next cycle: they must then be read again.
+func racePassTake(batch []pdcpTemplate) (rest, later []pdcpTemplate) {
 	ran := racePassRan()
 	var fresh []pdcpTemplate
 	for _, t := range batch {
@@ -138,27 +138,29 @@ func racePassTake(batch []pdcpTemplate) (rest []pdcpTemplate, wait string) {
 		}
 	}
 	if len(fresh) == 0 {
-		return rest, ""
+		return rest, nil
 	}
+	busy := rootPipelinesBusy()
 	if racePassWaiting.Load() {
-		return rest, "the race pass before it is still in the queue"
+		busy = "the race pass before it is still in the queue"
 	}
-	if busy := rootPipelinesBusy(); busy != "" {
-		return rest, busy
+	if busy != "" {
+		logger.GetLogger().Infof("[NUCLEI-WATCH] %d CVE template(s) wait for the next cycle: %s", len(fresh), busy)
+		return rest, fresh
 	}
 	if len(fresh) > nucleiWatchMaxTemplates {
-		wait = fmt.Sprintf("%d more than one scan takes", len(fresh)-nucleiWatchMaxTemplates)
-		fresh = fresh[:nucleiWatchMaxTemplates]
+		fresh, later = fresh[:nucleiWatchMaxTemplates], fresh[nucleiWatchMaxTemplates:]
+		logger.GetLogger().Infof("[NUCLEI-WATCH] %d CVE template(s) wait for the next cycle: more than one scan takes", len(later))
 	}
 	if !racePassLaunch(fresh) {
-		return append(rest, fresh...), wait
+		return append(rest, fresh...), later
 	}
 	revs := make([]string, 0, len(fresh))
 	for _, t := range fresh {
 		revs = append(revs, nucleiTemplateRevKey(t.ID, t.Raw))
 	}
 	racePassMarkRan(revs...)
-	return rest, wait
+	return rest, later
 }
 
 // racePassWait notes that a race pass waits for its turn, until turn is called.

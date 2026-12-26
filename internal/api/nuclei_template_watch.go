@@ -29,7 +29,8 @@ import (
 
 // ─── Nuclei template watch ─────────────────────────────────────────────────────
 // Polls the ProjectDiscovery Cloud (PDCP) template search API for newly
-// published nuclei templates. On each new batch it:
+// published nuclei templates, and GitHub for what was merged (the index does not
+// show every merge, see nuclei_template_merges.go). On each new batch it:
 //
 //  1. Posts a Discord alert (MONITOR_WEBHOOK_URL) listing the new templates
 //     (name, severity, CVE, link).
@@ -39,8 +40,8 @@ import (
 //     pointing nuclei at it, so a brand-new template works even before the
 //     local nuclei-templates checkout knows about it.
 //
-// The watermark (latest created_at + recently-seen template IDs) lives in the
-// settings table so it survives redeploys. First-ever run baselines silently
+// The watermarks (latest created_at, latest merge, recently-seen template IDs)
+// live in the settings table so they survive redeploys. First-ever run baselines silently
 // (no alert, no scan — otherwise a fresh install would "discover" the whole
 // catalogue at once).
 //
@@ -52,10 +53,12 @@ import (
 //   NUCLEI_TEMPLATE_WATCH_INTERVAL_MINUTES   — poll interval (default 30, min 5)
 
 const (
-	nucleiWatchSearchURL     = "https://api.projectdiscovery.io/v2/template/search"
-	nucleiWatchRepoURL       = "https://github.com/projectdiscovery/nuclei-templates"
-	nucleiWatchWatermarkKey  = "nuclei_templates_last_created_at"
-	nucleiWatchStaleAlertKey = "nuclei_templates_stale_alert_at"
+	nucleiWatchSearchURL    = "https://api.projectdiscovery.io/v2/template/search"
+	nucleiWatchRepoURL      = "https://github.com/projectdiscovery/nuclei-templates"
+	nucleiWatchWatermarkKey = "nuclei_templates_last_created_at"
+	// nucleiWatchQuietAlertKey holds the date of the newest template when the last
+	// warning about a quiet time was sent.
+	nucleiWatchQuietAlertKey = "nuclei_templates_quiet_alert"
 	nucleiWatchSeenKey       = "nuclei_templates_seen_ids"
 	// Cap how many templates one cycle auto-runs so a bulk template drop can't
 	// stampede the box. Extras are still listed in the Discord alert.
@@ -63,7 +66,7 @@ const (
 	// How many of the newest templates to inspect per poll, and how many seen
 	// IDs to remember (tie-breaker when several share one created_at second).
 	nucleiWatchPageSize  = 25
-	nucleiWatchSeenCap   = 600 // paged batches, two stage keys per merged template
+	nucleiWatchSeenCap   = 900 // paged batches, two keys per merged template
 	nucleiWatchListLimit = 10  // max templates linked in one Discord alert
 )
 
@@ -135,6 +138,12 @@ func (t pdcpTemplate) merged() bool {
 		return false
 	}
 	return true
+}
+
+// created is created_at in Unix seconds.
+func (t pdcpTemplate) created() int64 {
+	at, _ := pdcpTime(t.CreatedAt)
+	return at.Unix()
 }
 
 // seenKey identifies a document in the seen/announced sets. A draft and the
@@ -367,27 +376,28 @@ func nucleiTemplateWatchCycle() {
 	nucleiWatchMu.Unlock()
 
 	watermark, _ := db.GetSetting(nucleiWatchWatermarkKey)
-	seen := nucleiWatchLoadSeen()
+	seen := nucleiWatchLoadSeen(watermark)
 
 	// raw is requested too when autorun is on, so the scan needs no extra fetch.
 	autorun := nucleiTemplateAutoRunEnabled()
 	templates, err := nucleiWatchSearchSince(watermark, autorun)
 	if err != nil {
 		logger.GetLogger().Infof("[NUCLEI-WATCH] search failed: %v", err)
-		return
-	}
-	if len(templates) == 0 || templates[0].CreatedAt == "" {
-		if len(templates) > 0 {
-			// Without a created_at on the newest result the watermark can never
-			// advance — log it instead of silently looping forever.
-			logger.GetLogger().Infof("[NUCLEI-WATCH] newest template %q has no created_at — skipping cycle", templates[0].ID)
-		}
-		return
+		templates = nil
+	} else if len(templates) > 0 && templates[0].CreatedAt == "" {
+		// Without a created_at on the newest result the watermark can never
+		// advance — log it instead of silently looping forever.
+		logger.GetLogger().Infof("[NUCLEI-WATCH] newest template %q has no created_at — the index is not used this cycle", templates[0].ID)
+		templates = nil
 	}
 
 	if watermark == "" {
+		if len(templates) == 0 {
+			return
+		}
 		// First-ever run: baseline silently so a fresh install doesn't "discover"
 		// the whole catalogue. One intro message so the operator knows it's alive.
+		nucleiWatchSaveMerged(templateAddition{At: time.Now()})
 		nucleiWatchSaveState(templates[0].CreatedAt, templates)
 		logger.GetLogger().Infof("[NUCLEI-WATCH] baseline set to %s", templates[0].CreatedAt)
 		if utils.DiscordConfigured("cves") {
@@ -397,22 +407,36 @@ func nucleiTemplateWatchCycle() {
 		}
 		return
 	}
+	newestIndexed := watermark
+	if len(templates) > 0 {
+		newestIndexed = templates[0].CreatedAt
+	}
 
-	fresh := nucleiWatchFresh(templates, watermark, seen)
+	// Either source goes on without the other one.
+	merged, newestMerged, ghErr := nucleiWatchMerged(seen)
+	if ghErr != nil {
+		logger.GetLogger().Infof("[NUCLEI-WATCH] GitHub could not be read, merges are looked for again next cycle: %v", ghErr)
+	}
+
+	fresh := nucleiWatchAddMerged(nucleiWatchFresh(templates, watermark, seen), merged)
 	if len(fresh) == 0 {
+		nucleiWatchSaveMerged(newestMerged)
+		if len(templates) == 0 {
+			return
+		}
 		// Heartbeat: without this line a quiet upstream (or a silently lagging
 		// PDCP index) is indistinguishable from a dead watcher after the fact —
 		// the CVE-2026-21589 template sat ~15h upstream before we saw it and the
 		// log had zero evidence of what the cycle observed.
-		logger.GetLogger().Infof("[NUCLEI-WATCH] 0 new (watermark %s, newest upstream %s)", watermark, templates[0].CreatedAt)
-		nucleiWatchStalenessAlert(templates[0].CreatedAt)
+		logger.GetLogger().Infof("[NUCLEI-WATCH] 0 new (watermark %s, newest in the index %s, newest merge %s)", watermark, newestIndexed, newestMerged)
+		nucleiWatchQuietAlert(newestIndexed, newestMerged, ghErr)
 		nucleiWatchCatchupOnce()
 		nucleiWatchEarlyCatchupOnce()
 		return
 	}
 
 	logger.GetLogger().Infof("[NUCLEI-WATCH] %d new template(s) since %s", len(fresh), watermark)
-	nucleiWatchNotifyOnce(fresh)
+	nucleiWatchNotifyOnce(fresh, seen)
 
 	// Owner directive 2026-12-18: templates merged into nuclei-templates are
 	// reviewed upstream, so the ones of medium severity and up run by
@@ -449,16 +473,22 @@ func nucleiTemplateWatchCycle() {
 		// setting once validated.
 		runnable = suspectFPExcluded(runnable)
 	}
+	for _, t := range runnable {
+		if t.merged() {
+			nucleiWatchRenoteStep(t, "merged, runs by itself")
+		}
+	}
 	// Queued before the sweep gate below: a deferred batch is re-read next
 	// tick, and the queue skips what it already holds.
 	nucleiWatchQueueHeld(held, reasons)
 
 	// Race pass: high/critical CVE templates go into the scan queue at once, as a
 	// sweep of their own over every live host (race_pass.go). What had its pass
-	// is out of the batch, so nothing runs twice.
-	wait := ""
+	// is out of the batch, so nothing runs twice. later is what has to wait: the
+	// next cycle reads it again.
+	var later []pdcpTemplate
 	if autorun && racePassEnabled() {
-		runnable, wait = racePassTake(runnable)
+		runnable, later = racePassTake(runnable)
 	}
 
 	// accepts-version-only pass: version/banner-only High/Critical templates are
@@ -469,31 +499,44 @@ func nucleiTemplateWatchCycle() {
 		versionOnlyLabeledPass(versionOnlyBlocked)
 	}
 
-	if wait != "" {
-		logger.GetLogger().Infof("[NUCLEI-WATCH] CVE template(s) wait for the next cycle: %s", wait)
-		return
-	}
-
-	// Auto-run gate: one fleet-wide sweep at a time. If one is already in
-	// flight, defer this batch WITHOUT advancing the watermark — the next tick
-	// re-discovers the same templates and retries once the box is free.
-	// (NotifyOnce above suppresses re-announcing on those retry ticks.)
-	if len(runnable) > 0 {
+	// Auto-run gate: one fleet-wide sweep at a time, of as many templates as one
+	// takes. The others wait for a later cycle.
+	if len(later) > 0 {
+		later, runnable = append(later, runnable...), nil
+	} else if len(runnable) > 0 {
 		if busy := globalNucleiSweepBusy(); busy != "" {
 			logger.GetLogger().Infof("[NUCLEI-WATCH] global sweep in flight (%s) — deferring auto-run of %d template(s) to next cycle", busy, len(runnable))
-			return
+			later, runnable = runnable, nil
+		} else if len(runnable) > nucleiWatchMaxTemplates {
+			later, runnable = runnable[nucleiWatchMaxTemplates:], runnable[:nucleiWatchMaxTemplates]
 		}
 	}
 
-	// Persist the watermark/seen-IDs BEFORE the (potentially hours-long) scan: a
-	// restart mid-scan must not re-announce and re-run the whole batch, and the
-	// poll interval should measure from the poll, not from scan completion.
-	// The newest fetched document (time-sorted) — the merged-wins dedupe can
-	// drop or reorder entries of the batch, so fresh[0] isn't necessarily it.
-	nucleiWatchSaveState(templates[0].CreatedAt, fresh)
+	// Persist what is done BEFORE the (potentially hours-long) scan: a restart
+	// mid-scan must not re-announce and re-run the batch, and the poll interval
+	// should measure from the poll, not from scan completion. The watermarks stay
+	// while something waits, so that it is found again.
+	waits := map[string]bool{}
+	for _, t := range later {
+		waits[t.ID] = true
+	}
+	var done []pdcpTemplate
+	for _, t := range fresh {
+		if !waits[t.ID] {
+			done = append(done, t)
+		}
+	}
+	if len(later) > 0 {
+		nucleiWatchSaveState("", done)
+	} else {
+		// The newest fetched document (time-sorted) — the merged-wins dedupe can
+		// drop or reorder entries of the batch, so fresh[0] isn't necessarily it.
+		nucleiWatchSaveState(newestIndexed, done)
+		nucleiWatchSaveMerged(newestMerged)
+	}
 
 	if len(runnable) == 0 {
-		if autorun {
+		if autorun && len(later) == 0 {
 			logger.GetLogger().Infof("[NUCLEI-WATCH] none of the %d new template(s) qualify for auto-run (held for review in Tasks, ignored or suspect) — alert sent, auto-run skipped", len(fresh))
 		}
 		return
@@ -580,18 +623,20 @@ func nucleiWatchCatchup(key string, only func(pdcpTemplate) bool, banner string)
 	nucleiWatchLaunch(missed)
 }
 
-// nucleiWatchFresh selects the documents newer than the watermark (or at the
-// watermark but not yet seen — several share one created_at), then dedupes:
-// the PDCP index returns BOTH the public and the draft document for the same
+// nucleiWatchFresh selects the documents from the watermark on that were not
+// handled yet, then dedupes. A merge also settles the pull request it came from
+// (GitHub can be ahead of the index); a later one that changes the template is new.
+//
+// The PDCP index returns BOTH the public and the draft document for the same
 // template (same id/uri, different raw revision). One entry per ID, and the
 // MERGED revision wins whatever order the index returned them in — otherwise
 // the unreviewed draft revision could be the one that gets staged and run.
-func nucleiWatchFresh(templates []pdcpTemplate, watermark string, seen map[string]bool) []pdcpTemplate {
+func nucleiWatchFresh(templates []pdcpTemplate, watermark string, seen map[string]int64) []pdcpTemplate {
 	var out []pdcpTemplate
 	idx := map[string]int{}
 	for _, t := range templates {
-		c := pdcpCompare(t.CreatedAt, watermark)
-		if t.ID == "" || c < 0 || (c == 0 && seen[t.seenKey()]) {
+		at, handled := seen[t.seenKey()]
+		if t.ID == "" || pdcpCompare(t.CreatedAt, watermark) < 0 || (handled && t.created() <= at) {
 			continue
 		}
 		if i, dup := idx[t.ID]; dup {
@@ -837,7 +882,8 @@ func globalNucleiSweepBusy() string {
 // <resultsDir>/<scanID>/, not from the artifact's LocalPath), indexed as an
 // artifact, and the match count recorded. Safe on every exit path; a no-op
 // without matches. The copy STREAMS — sweep outputs reach GBs and the old
-// os.ReadFile pulled the whole file into memory.
+// os.ReadFile pulled the whole file into memory. It is made anew every time: a
+// sweep that paused has one from then, without the hits that came later.
 func persistNucleiScanOutput(scanID, outPath string, matches int64) {
 	if matches == 0 {
 		return
@@ -845,10 +891,8 @@ func persistNucleiScanOutput(scanID, outPath string, matches int64) {
 	scanDir := utils.GetScanResultsDir(scanID)
 	if mkErr := os.MkdirAll(scanDir, 0o755); mkErr == nil {
 		dest := filepath.Join(scanDir, filepath.Base(outPath))
-		if _, statErr := os.Stat(dest); statErr != nil {
-			if cpErr := copyFileStreaming(outPath, dest); cpErr != nil {
-				stdLog(scanID, "[WARN] failed to copy nuclei output into the scan dir: %v", cpErr)
-			}
+		if cpErr := copyFileStreaming(outPath, dest); cpErr != nil {
+			stdLog(scanID, "[WARN] failed to copy nuclei output into the scan dir: %v", cpErr)
 		}
 	}
 	if _, idxErr := utils.IndexExistingResultFile(scanID, outPath); idxErr != nil {
@@ -1046,38 +1090,69 @@ func pdcpSearchQuery(q url.Values) ([]pdcpTemplate, error) {
 	return out.Results, nil
 }
 
-// nucleiWatchLoadSeen reads the recently-announced template ID set.
-// nucleiWatchStalenessAlert pages the CVE Radar channel when the newest
-// template the index returns is unusually old — meaning upstream/PDCP has gone
-// quiet or the index is lagging. Nuclei templates land around the clock; a
-// quiet window of hours is a signal, not silence to ignore. Rate-limited to
-// once per 12h via a settings timestamp.
-func nucleiWatchStalenessAlert(newestUpstream string) {
-	t, ok := pdcpTime(newestUpstream)
-	if !ok {
+// nucleiWatchQuietAfter is how long no template comes before it is worth a word:
+// merges come almost every day.
+const nucleiWatchQuietAfter = 48 * time.Hour
+
+// nucleiWatchQuietAlert says, once per quiet period, that no template came for a
+// long time from any source, or what is in the way of seeing one.
+func nucleiWatchQuietAlert(indexed string, merged templateAddition, ghErr error) {
+	indexEnd, _ := pdcpTime(indexed)
+	newest := indexEnd
+	if merged.Path != "" && merged.At.After(newest) {
+		newest = merged.At
+	}
+	// Not after the newest one of the last warning: the same quiet period, also when
+	// that one is gone from the index (a pull request that was closed).
+	quiet := time.Since(newest)
+	if newest.IsZero() || quiet < nucleiWatchQuietAfter || newest.Unix() <= cveRadarParseWatermarkSetting(nucleiWatchQuietAlertKey).Unix() {
 		return
 	}
-	quiet := time.Since(t)
-	if quiet < 6*time.Hour {
-		return
+	behind := false
+	if newest.After(indexEnd) {
+		// A template that was a pull request first keeps its old date in the index,
+		// so only its stage there says that the index does not know the merge. One
+		// that is not among the newest documents says nothing.
+		docs, err := pdcpSearchWindow(false)
+		if err != nil {
+			return // asked again next cycle
+		}
+		asMerged, asPR := false, false
+		for _, d := range docs {
+			if d.URI == merged.Path {
+				asMerged, asPR = asMerged || d.merged(), asPR || !d.merged()
+			}
+		}
+		behind = asPR && !asMerged
 	}
-	last := cveRadarParseWatermarkSetting(nucleiWatchStaleAlertKey)
-	if !last.IsZero() && time.Since(last) < 12*time.Hour {
-		return
+	at := func(t time.Time) string { return t.UTC().Format("2 Jan 2006, 15:04 UTC") }
+	days := int(quiet.Hours() / 24)
+	msg := fmt.Sprintf("[WATCH] **No new nuclei template for %d days**\nThe newest one is from %s. ProjectDiscovery's index and GitHub show nothing after it.", days, at(newest))
+	if ghErr != nil {
+		msg = fmt.Sprintf("[WARNING] **No new nuclei template for %d days, but GitHub cannot be read**\nThe newest one known is from %s. The answer for GitHub: %s", days, at(newest), discordCode(ghErr.Error(), 200))
+	} else if behind {
+		msg = fmt.Sprintf("[WARNING] **ProjectDiscovery's template index is behind GitHub**\nThe index ends at %s and does not show %s as merged, which it was on %s. Merged templates are taken from GitHub meanwhile; nothing came there for %d days either.",
+			at(indexEnd), discordCode(merged.Path, 200), at(newest), days)
 	}
-	_ = db.SetSetting(nucleiWatchStaleAlertKey, strconv.FormatInt(time.Now().UTC().Unix(), 10))
-	_ = utils.DiscordText("cves", fmt.Sprintf(
-		"[WARNING] **Nuclei template watch: no new templates for %s** (newest upstream created %s). Either the PDCP index is lagging or template publishing stalled — if a fresh CVE PoC is expected, verify manually.",
-		quiet.Round(time.Minute), newestUpstream))
+	_ = db.SetSetting(nucleiWatchQuietAlertKey, strconv.FormatInt(newest.Unix(), 10))
+	_ = utils.DiscordText("cves", msg)
 }
 
-func nucleiWatchLoadSeen() map[string]bool {
-	seen := map[string]bool{}
-	if v, _ := db.GetSetting(nucleiWatchSeenKey); v != "" {
-		for _, id := range strings.Split(v, ",") {
-			if id = strings.TrimSpace(id); id != "" {
-				seen[id] = true
-			}
+// nucleiWatchLoadSeen reads the templates that were handled ("id@date"), each with
+// the date of its document: one with a later date is new again. A key without a
+// date is from a version that had handled nothing after its watermark.
+func nucleiWatchLoadSeen(watermark string) map[string]int64 {
+	seen := map[string]int64{}
+	undated := pdcpTemplate{CreatedAt: watermark}.created()
+	v, _ := db.GetSetting(nucleiWatchSeenKey)
+	for _, id := range strings.Split(v, ",") {
+		key, date, dated := strings.Cut(strings.TrimSpace(id), "@")
+		at := undated
+		if dated {
+			at, _ = strconv.ParseInt(date, 10, 64)
+		}
+		if key != "" {
+			seen[key] = at
 		}
 	}
 	return seen
@@ -1089,16 +1164,34 @@ func nucleiWatchSaveState(watermark string, batch []pdcpTemplate) {
 	if watermark != "" {
 		_ = db.SetSetting(nucleiWatchWatermarkKey, watermark)
 	}
-	ids := make([]string, 0, 2*len(batch))
+	keys := make([]string, 0, 2*len(batch))
 	for _, t := range batch {
-		ids = append(ids, t.seenKeys()...)
-	}
-	if v, _ := db.GetSetting(nucleiWatchSeenKey); v != "" {
-		for _, id := range strings.Split(v, ",") {
-			if id = strings.TrimSpace(id); id != "" {
-				ids = append(ids, id)
-			}
+		for _, key := range t.seenKeys() {
+			keys = append(keys, fmt.Sprintf("%s@%d", key, t.created()))
 		}
+	}
+	nucleiWatchRemember(keys)
+}
+
+// nucleiWatchRemember adds keys to the seen set.
+func nucleiWatchRemember(keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	v, _ := db.GetSetting(nucleiWatchSeenKey)
+	had := map[string]bool{"": true}
+	var ids []string
+	for i, id := range append(keys, strings.Split(v, ",")...) {
+		id = strings.TrimSpace(id)
+		key, _, _ := strings.Cut(id, "@")
+		if had[key] {
+			continue
+		}
+		had[key] = true
+		if i < len(keys) {
+			had[key+"#told"] = true // handled now: a later document of it is announced again
+		}
+		ids = append(ids, id)
 	}
 	if len(ids) > nucleiWatchSeenCap {
 		ids = ids[:nucleiWatchSeenCap]
@@ -1106,30 +1199,24 @@ func nucleiWatchSaveState(watermark string, batch []pdcpTemplate) {
 	_ = db.SetSetting(nucleiWatchSeenKey, strings.Join(ids, ","))
 }
 
-// nucleiWatchNotifyOnce announces only templates not yet announced this
-// process. Deferred batches (global scan in flight) retry on later ticks
-// without advancing the watermark — without this dedup they would re-alert
-// every cycle until the box frees up.
-var nucleiWatchAnnouncedMu sync.Mutex
-var nucleiWatchAnnounced = make(map[string]bool)
-
-func nucleiWatchNotifyOnce(fresh []pdcpTemplate) {
-	nucleiWatchAnnouncedMu.Lock()
-	pending := make([]pdcpTemplate, 0, len(fresh))
+// nucleiWatchNotifyOnce announces the templates that were not announced yet. That
+// is kept with the seen set: a batch that waits for its sweep is read again on
+// every cycle, also after a restart. A template announced as a pull request is
+// announced again once it is merged (that one may auto-run).
+func nucleiWatchNotifyOnce(fresh []pdcpTemplate, seen map[string]int64) {
+	var pending []pdcpTemplate
+	var told []string
 	for _, t := range fresh {
-		// Keyed by stage: a template announced as an unmerged PR is announced
-		// again once its merged revision shows up (that one may auto-run).
-		if !nucleiWatchAnnounced[t.seenKey()] {
-			for _, k := range t.seenKeys() {
-				nucleiWatchAnnounced[k] = true
-			}
+		key := t.seenKey() + "#told"
+		if _, ok := seen[key]; !ok {
+			told = append(told, key)
 			pending = append(pending, t)
 		}
 	}
-	nucleiWatchAnnouncedMu.Unlock()
 	if len(pending) == 0 {
 		return
 	}
+	nucleiWatchRemember(told)
 	nucleiWatchNotify(pending)
 }
 
@@ -1166,7 +1253,7 @@ func nucleiWatchNotify(fresh []pdcpTemplate) {
 		if !nucleiSafeURIRE.MatchString(t.URI) {
 			link = nucleiWatchRepoURL // a hostile uri must not reshape the masked link
 		}
-		stage := ""
+		stage := " · merged"
 		if !t.merged() {
 			link = fmt.Sprintf("https://github.com/search?q=repo%%3Aprojectdiscovery%%2Fnuclei-templates+%s&type=code", url.PathEscape(id))
 			stage = " · [PR] draft"
@@ -1414,7 +1501,7 @@ func suspectFPFilter(suspects map[string]bool, templates []pdcpTemplate) []pdcpT
 // a bounded streaming pass (lines can exceed 100KB — base64 template bodies;
 // total read capped at suspectFPMaxFileBytes).
 func suspectFPTally(scanID string) map[string]int {
-	return suspectFPTallyPath(filepath.Join(utils.GetResultsDir(), "global-subdomains", "vulnerabilities", "nuclei-"+scanID+".json"))
+	return suspectFPTallyPath(sweepOutputPath(scanID))
 }
 
 // suspectFPTallyPath is the pure core of suspectFPTally (unit-testable). One
