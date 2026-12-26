@@ -193,6 +193,38 @@ func TestLinkedProfileHasANumberOfItsOwn(t *testing.T) {
 	}
 }
 
+// The same where no answer shows the stranger's address, so that nothing speaks against the
+// number: of an account it is no user id either.
+func TestLinkedAccountNumberIsNoUserID(t *testing.T) {
+	for name, c := range map[string]struct {
+		path, answer string
+		allowed      bool
+	}{
+		"path":      {"/api/v1/accounts/me", `{"id":31,"email":"boss@example.com"}`, false},
+		"wrapped":   {"/api/me", `{"account":{"id":31,"email":"boss@example.com"}}`, false},
+		"json:api":  {"/api/me", `{"data":{"type":"accounts","id":"31","attributes":{"email":"boss@example.com"}}}`, false},
+		"profile":   {"/api/me", `{"profile":{"id":31,"email":"boss@example.com"}}`, false},
+		"user":      {"/api/me", `{"user":{"id":31,"email":"boss@example.com"}}`, true},
+		"users":     {"/api/v1/users/me", `{"id":31,"email":"boss@example.com"}`, true},
+		"api:users": {"/api/me", `{"data":{"type":"users","id":"31","attributes":{"email":"boss@example.com"}}}`, true},
+		"named":     {"/api/v1/accounts/me", `{"id":9,"user_id":31,"email":"boss@example.com"}`, true},
+	} {
+		add, ask := linkedProxy(t, "tester@example.com")
+		add(linkedStep{method: "GET", path: "/api/v1/users/1", answer: `{"id":1,"email":"tester@example.com"}`},
+			linkedStep{method: "GET", path: c.path, answer: c.answer},
+			linkedStep{method: "GET", path: "/api/v1/users/31", answer: `{"id":31,"username":"guest"}`},
+			linkedStep{method: "GET", path: "/api/v1/projects/78", answer: `{"id":78,"owner_id":31}`})
+		for _, path := range []string{"/api/v1/users/31", "/api/v1/projects/78"} {
+			if why := ask("PATCH", path); (why == "") != c.allowed {
+				t.Errorf("%s: PATCH %s: %q", name, path, why)
+			}
+			if why := ask("DELETE", path); why == "" {
+				t.Errorf("%s: DELETE %s was sent", name, path)
+			}
+		}
+	}
+}
+
 // Two addresses for one sign-in: nobody knows which is which, however often one comes back.
 func TestLinkedAccountWithTwoAddresses(t *testing.T) {
 	add, ask := linkedProxy(t)

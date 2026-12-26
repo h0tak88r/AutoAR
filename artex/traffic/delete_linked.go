@@ -61,7 +61,7 @@ func profileOf(v any, isUser bool) (login, id string) {
 			return "", ""
 		}
 		m, kind := resource(m)
-		isUser = isUser && (kind == "" || kindOf(kind) == "user")
+		isUser = isUser && (kind == "" || spaceKind(kind) == "user")
 		if m["email"] != nil {
 			s := plainLogin(scalarString(m["email"]))
 			// Many people share a masked address.
@@ -77,7 +77,7 @@ func profileOf(v any, isUser bool) (login, id string) {
 		for k, c := range m {
 			in, _ := c.(map[string]any)
 			if kind := kindOf(k); in != nil && (isWrapper(k) || (kind == "user" || kind == "profile") && in["email"] != nil) {
-				inside, isUser = append(inside, in), isUser && kind != "profile"
+				inside, isUser = append(inside, in), isUser && kind != "profile" && spaceKind(k) != "account"
 			}
 		}
 		if len(inside) != 1 {
@@ -145,7 +145,7 @@ func (o *owned) learnLinked(seen []*exchange) {
 		if x.linked == "" {
 			continue
 		}
-		login, id := profileOf(x.answer, !slices.ContainsFunc(x.path, func(s string) bool { k := kindOf(s); return k == "account" || k == "profile" }))
+		login, id := profileOf(x.answer, !slices.ContainsFunc(x.path, func(s string) bool { k := spaceKind(s); return k == "account" || k == "profile" }))
 		first, known := o.t.linkedLogins.Load(o.linkedKey(x.linked))
 		switch {
 		case login == "" || known && first != login:
