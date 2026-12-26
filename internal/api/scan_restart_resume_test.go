@@ -244,3 +244,26 @@ func TestResumeAfterRestart(t *testing.T) {
 		t.Fatalf("paused scan: %s", st)
 	}
 }
+
+// A scan id that leads out of the results dir gets no file there.
+func TestSweepStateFilesStayInTheResultsDir(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AUTOAR_RESULTS_DIR", filepath.Join(root, "results"))
+	t.Chdir(root)
+	for _, id := range []string{"../out", "a/../../out", "/out", `..\out`, "a/b", ".."} {
+		saveSweepCheckpoint(id, sweepCheckpoint{LastID: 1, Total: 9})
+		savePauseWish(id)
+		if _, ok := loadSweepCheckpoint(id); ok || pauseWished(id) {
+			t.Errorf("%q has files of a sweep", id)
+		}
+		clearSweepCheckpoint(id)
+	}
+	if left, _ := os.ReadDir(root); len(left) != 0 {
+		t.Errorf("something was written: %v", left)
+	}
+	saveSweepCheckpoint("scan-x", sweepCheckpoint{LastID: 7, Total: 9})
+	savePauseWish("scan-x")
+	if ck, ok := loadSweepCheckpoint("scan-x"); !ok || ck.LastID != 7 || !pauseWished("scan-x") {
+		t.Error("a real scan has no files")
+	}
+}

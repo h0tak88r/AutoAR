@@ -61,7 +61,7 @@ func takeScanPause(scanID string) bool {
 // that a restart in between doesn't forget it. (Not in the checkpoint: a sweep
 // has none before its first batch, and rewrites it on its own.)
 func pauseWishPath(scanID string) string {
-	return filepath.Join(utils.GetScanResultsDir(scanID), ".pause-requested")
+	return sweepStateFile(scanID, ".pause-requested")
 }
 
 func savePauseWish(scanID string) {

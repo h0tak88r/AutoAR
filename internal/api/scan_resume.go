@@ -354,7 +354,17 @@ type sweepCheckpoint struct {
 }
 
 func sweepCheckpointPath(scanID string) string {
-	return filepath.Join(utils.GetScanResultsDir(scanID), ".sweep-checkpoint.json")
+	return sweepStateFile(scanID, ".sweep-checkpoint.json")
+}
+
+// sweepStateFile is a file in the results dir of a scan. The id can come from a
+// request: for one that is no plain name the path leads nowhere, and every file
+// call fails.
+func sweepStateFile(scanID, name string) string {
+	if !filepath.IsLocal(scanID) || strings.ContainsAny(scanID, `/\`) {
+		return filepath.Join(os.DevNull, name)
+	}
+	return filepath.Join(utils.GetScanResultsDir(scanID), name)
 }
 
 func loadSweepCheckpoint(scanID string) (sweepCheckpoint, bool) {
