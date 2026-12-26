@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,7 +25,7 @@ var mcpFindingIDTools = map[string]bool{
 	"retest_finding":          true,
 	"send_finding_to_discord": true, "write_finding_report": true,
 	"engagements": true, "engagement_observe": true, "engagement_fact": true,
-	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true,
+	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true, "tasks_edit_step": true,
 	"programs": true, // accounts and add
 }
 
@@ -150,6 +151,9 @@ func taskHidePrivate(e TaskEngagement, hide bool) TaskEngagement {
 	for _, x := range e.Entries {
 		ids = append(ids, taskLinkedEventIDs(x)...)
 	}
+	for _, it := range e.Checklist {
+		ids = append(ids, it.Findings...)
+	}
 	if len(ids) == 0 {
 		return e
 	}
@@ -162,6 +166,10 @@ func taskHidePrivate(e TaskEngagement, hide bool) TaskEngagement {
 		}
 	}
 	e.FindingIDs = keep
+	e.Checklist = slices.Clone(e.Checklist) // the stored card keeps its own
+	for i, it := range e.Checklist {
+		e.Checklist[i].Findings = slices.DeleteFunc(slices.Clone(it.Findings), hidden)
+	}
 	entries := make([]TaskEntry, 0, len(e.Entries))
 	for _, x := range e.Entries {
 		linked := taskLinkedEventIDs(x)

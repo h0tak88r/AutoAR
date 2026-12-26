@@ -75,7 +75,10 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if t.turbo.Load() {
 				// Before anything else: no image is staged, no question is shown,
 				// and the CAPTCHA block of the run's browser tools stays in place.
-				return actool.Text(askOperatorTurboReply), nil
+				// AutoAR: what only a person can settle is delivered all the same.
+				if reply := s.turboAsk(t, ri, q); reply != "" {
+					return actool.Text(reply), nil
+				}
 			}
 			att, err := stageAskOperatorImage(s.m.dir, ri.TaskID, ri.IntentID, req.ImagePath)
 			if err != nil {
@@ -92,7 +95,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 				s.browser.NoteAsk(holder)
 			}
 			if holder, _ := browserRunHolder(ri, "worker"); runBrowserAsks(holder) {
-				text += fmt.Sprintf(" — its browser stays open for %.0f minutes: on the page Browser, Take over, then Hand back when done", browserIdleLimit.Minutes())
+				text += fmt.Sprintf(" — its browser stays open for %.0f minutes: on the page Browser, Take over, then Hand back when done", browserAskLimit.Minutes())
 			}
 			act := askOperatorActivity(text, att, targetDerivedHosts(q, goalTargets(t.Goal)))
 			node := ri.IntentID
@@ -103,6 +106,7 @@ func (s *Server) toolAskOperator() actool.CoreTool {
 			if _, err := s.applyIntentControl(context.Background(), t, ri.IntentID, "pause_handoff", firstLine(q, 120), ""); err != nil {
 				return actool.Errorf("Error: question delivered but pausing the intent failed: " + err.Error()), nil
 			}
+			t.Notify() // AutoAR: a worker is free, and the rest of the hunt goes on
 			return actool.Text("Question delivered to the operator. This intent is pausing now: finish your current step, record everything you already know as facts, and stop. The operator's reply will resume this run and arrive as your next input."), nil
 		})
 }

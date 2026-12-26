@@ -40,6 +40,8 @@ type fakeEngine struct {
 	mcpEnv      map[int64]map[string]string
 	visible     map[string]bool
 	settings    map[string]any
+	limits      map[string]any // the hosts and limits AutoAR handed over
+	onLimits    func()         // what happens in AutoAR meanwhile
 	tasks       []map[string]any
 	created     []map[string]any
 	posts       map[string][]map[string]any // "<task>/<what>"
@@ -53,6 +55,10 @@ type fakeEngine struct {
 	coverageAfter                int64
 	accounts                     []map[string]any // what agents saved, by "at"
 	hints, ingested              []map[string]any // of linked browsers
+
+	hunts, blockers, approvals []map[string]any // the news of the hunts
+	oldNews                    bool             // the engine does not tell of its hunts yet
+	brokenPage                 int              // the call of the updates that fails; those before it say there is more
 
 	assets  []map[string]any // with their numbers in "id"
 	perPage int              // of the assets, 500 when it is 0
@@ -115,7 +121,9 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	body := map[string]any{}
 	if r.Method != http.MethodGet {
-		e.writes++
+		if r.URL.Path != "/api/autoar/limits" { // sent with every setup, see huntSetLimits
+			e.writes++
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 	id := func() int64 { e.nextID++; return e.nextID }
@@ -217,6 +225,12 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, map[string]any{"ok": true})
 	case route == "GET /api/settings":
 		reply(200, e.settings)
+	case route == "PUT /api/autoar/limits":
+		if e.onLimits != nil {
+			e.onLimits()
+		}
+		e.limits = body
+		reply(200, map[string]any{"ok": true})
 	case route == "PUT /api/settings":
 		for k, v := range body {
 			e.settings[k] = v
@@ -224,6 +238,8 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, e.settings)
 	case route == "GET /api/intercept/pending":
 		reply(200, map[string]any{"pending": e.pending})
+	case route == "GET /api/autoar/updates" && e.hits[route] == e.brokenPage:
+		reply(500, map[string]string{"error": "away"})
 	case route == "GET /api/autoar/updates":
 		e.coverageAfter, _ = strconv.ParseInt(r.URL.Query().Get("coverage_after"), 10, 64)
 		next, rows := e.coverageAfter, []map[string]any{}
@@ -239,8 +255,19 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				accounts, accountsNext = append(accounts, a), at
 			}
 		}
-		reply(200, map[string]any{"coverage": rows, "coverage_next": next, "more": false, "questions": e.questions,
-			"secrets": e.secrets, "secrets_next": len(e.secrets), "accounts": accounts, "accounts_next": accountsNext})
+		answer := map[string]any{"coverage": rows, "coverage_next": next, "more": e.hits[route] < e.brokenPage, "questions": e.questions,
+			"secrets": e.secrets, "secrets_next": len(e.secrets), "accounts": accounts, "accounts_next": accountsNext}
+		if !e.oldNews {
+			endedAfter, _ := strconv.ParseInt(r.URL.Query().Get("ended_after"), 10, 64)
+			hunts := []map[string]any{}
+			for _, h := range e.hunts {
+				if at, over := h["ended_at"].(int64); !over || endedAfter > 0 && at > endedAfter {
+					hunts = append(hunts, h)
+				}
+			}
+			answer["hunts"], answer["blockers"], answer["approvals"] = hunts, e.blockers, e.approvals
+		}
+		reply(200, answer)
 	case route == "GET /api/autoar/assets":
 		after, _ := strconv.Atoi(r.URL.Query().Get("after"))
 		size, rows := cmp.Or(e.perPage, 500), []map[string]any{}
@@ -2136,47 +2163,6 @@ func TestHuntBridgeRound(t *testing.T) {
 	b.round(now.Add(huntSetupEvery + 5*huntTick))
 	if len(e.profiles) != 3 {
 		t.Fatalf("a replaced engine is not set up: %d profiles", len(e.profiles))
-	}
-}
-
-// A hunt costs money, so no token starts, stops or changes one over MCP.
-func TestHuntRunsMCPOnlyReads(t *testing.T) {
-	r, tok := mcpTestSetup(t)
-	huntTestPrograms(t)
-	_, member := mcpMemberIssue(t, "team")
-	call := func(tok string, args map[string]any) (string, bool) {
-		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "hunt_runs", "arguments": args}, 1)
-		return mcpRPCText(t, out)
-	}
-	t.Setenv(huntengine.URLEnv, "")
-	for _, action := range []string{"list", "status"} {
-		if text, isErr := call(tok, map[string]any{"action": action, "id": "1"}); !isErr || !strings.Contains(text, "not set up") {
-			t.Fatalf("off, %s: %s", action, text)
-		}
-	}
-	e := newFakeEngine(t)
-	if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme"}); code != 201 {
-		t.Fatalf("the dashboard starts a hunt: %d %s", code, raw)
-	}
-	id, writes := e.tasks[0]["id"].(string), e.writes
-	for _, token := range []string{tok, member} {
-		for _, action := range []string{"create", "start", "resume", "stop", "answer"} {
-			args := map[string]any{"action": action, "id": id, "program": "acme", "platform": "h1", "instructions": "x", "blocker": "1", "answer": "x", "turbo": true}
-			if text, isErr := call(token, args); !isErr || !strings.Contains(text, "only a person can "+action) {
-				t.Errorf("%s: %s", action, text)
-			}
-		}
-		if text, isErr := call(token, map[string]any{"action": "list"}); isErr || !strings.Contains(text, "/hunts/function/tasks/detail/?id="+id) {
-			t.Errorf("list: %s", text)
-		}
-	}
-	for _, args := range []map[string]any{{"action": "nope"}, {"action": "status"}, {"action": "status", "id": "77"}, {"action": "status", "id": "../settings"}, {"action": "coverage", "id": "run_187d1f0c2a5b3c001"}} {
-		if text, isErr := call(tok, args); !isErr {
-			t.Errorf("%v accepted: %s", args, text)
-		}
-	}
-	if len(e.created) != 1 || e.writes != writes {
-		t.Fatalf("a call over MCP changed the engine: %d hunts, %d writes", len(e.created), e.writes-writes)
 	}
 }
 

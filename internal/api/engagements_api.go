@@ -618,7 +618,13 @@ func apiUpdateEngagementStep(c *gin.Context) {
 			it.Note = *req.Note
 		}
 		if req.Findings != nil {
-			it.Findings = *req.Findings
+			ids := *req.Findings
+			if !requestIsAdmin(c) {
+				if ids, err = taskMemberFindingIDs(it.Findings, ids); err != nil {
+					return err
+				}
+			}
+			it.Findings = ids
 		}
 		if err := taskStepClean(&it); err != nil {
 			return err

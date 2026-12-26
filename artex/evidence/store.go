@@ -2,6 +2,7 @@
 package evidence
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -111,12 +112,7 @@ func (s *Store) writeBody(r io.Reader, expectedLength int64, expectedHash string
 	if err = os.Rename(f.Name(), path); err != nil {
 		return "", err
 	}
-	d, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return "", err
-	}
-	defer d.Close()
-	return hash, d.Sync()
+	return hash, syncDir(filepath.Dir(path))
 }
 
 // StageFindingsExport freezes bindings/report versions and makes private body
@@ -193,6 +189,19 @@ func (s *Store) prepare(ctx context.Context, taskID int64, refs []db.TrafficRef,
 		return nil, fmt.Errorf("traffic %s does not belong to this task", id)
 	}
 	err = s.Traffic.ReadEvidence(ctx, ids, func(e traffic.EvidenceExchange) error {
+		// A stream has no stored response body and, once it has ended, a recorded
+		// length: its messages are the body. Only a WebSocket has messages of the
+		// client; the request of an event stream is an ordinary one.
+		sent, received, ok, err := s.Traffic.StreamTranscript(ctx, e.ID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			e.Response, e.RespLen, e.RespHash = bytes.NewReader(received), int64(len(received)), ""
+			if e.ContentType == "websocket" {
+				e.Request, e.ReqLen, e.ReqHash = bytes.NewReader(sent), int64(len(sent)), ""
+			}
+		}
 		rh, err := s.writeBody(e.Request, e.ReqLen, e.ReqHash)
 		if err != nil {
 			return err
@@ -293,7 +302,8 @@ var errFindingOfAnotherTask = errors.New("the finding belongs to another task")
 
 // BindForTask is Bind for a caller that acts for one task: a finding that
 // another task owns, or that no task owns, is refused before any of its traffic
-// is looked at. Binding an exchange the finding already holds changes nothing.
+// is looked at. Binding an exchange the finding already holds changes nothing,
+// unless it is a stream that has received messages since.
 func (s *Store) BindForTask(ctx context.Context, taskID, findingID int64, refs []db.TrafficRef) (*db.FindingTraffic, error) {
 	if taskID <= 0 {
 		return nil, errors.New("binding for a task needs the task")

@@ -81,7 +81,7 @@ func TestCleanRoomSessionHasNoToolThatShowsTheClaim(t *testing.T) {
 	names := []string{"Bash", "WebFetch", "RawHTTP", "get_finding_retest_context", "record_finding_retest_result", "Read", "Skill",
 		"get_finding_traffic", "node_detail", "list_findings", "search_traces", "traffic_search", "traffic_get", "report_finding", "update_finding_report",
 		"mcp__other__fetch", "mcp__browser__browser_navigate", "mcp__browser__browser_console_messages", "mcp__browser__browser_evaluate",
-		"mcp__browser__browser_run_code_unsafe", "mcp__browser__browser_add_init_script"}
+		"mcp__browser__browser_run_code_unsafe", "mcp__browser__browser_add_init_script", "py_exec"}
 	var tools []actool.CoreTool
 	for _, name := range names {
 		tools = append(tools, cleanRoomTool(name, "", nil))

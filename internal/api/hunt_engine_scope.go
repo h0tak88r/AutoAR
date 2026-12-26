@@ -27,6 +27,7 @@ type huntProgramID struct {
 	Platform  string
 	Handle    string
 	platforms []string
+	linked    string // the platform that the link of a program added by hand is on, see home
 }
 
 func huntProgramIDOf(platform, handle string) huntProgramID {
@@ -39,6 +40,7 @@ func huntProgramIDOf(platform, handle string) huntProgramID {
 			// "other" is how the catalog lists an import without a known platform.
 			if platform == importedPlatform || code == platform || (code == "" && platform == "other") {
 				id.platforms = appendUniqueStr(id.platforms, importedPlatform)
+				id.linked = linkedPlatform(p.URL)
 			}
 			break
 		}
@@ -62,6 +64,16 @@ func (id huntProgramID) own() string {
 		}
 	}
 	return ""
+}
+
+// home is the platform where the hunter's name and researcher address for the program are:
+// its own, else the one its link is on. Only these two go by the link. The program's handle
+// can be another program's there, so the scope and the records must not.
+func (id huntProgramID) home() string {
+	if own := id.own(); own != "" && own != "other" {
+		return own
+	}
+	return id.linked
 }
 
 func (id huntProgramID) is(platform, handle string) bool {
@@ -767,9 +779,20 @@ type huntGrant struct {
 func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words []string) {
 	seen := map[string]bool{}
 	rule := func(action, kind, pattern, note string) {
-		if k := action + kind + pattern; !seen[k] {
+		k := action + kind + pattern
+		if !seen[k] {
 			seen[k] = true
 			rules = append(rules, huntRule{Enabled: true, Action: action, Kind: kind, Pattern: pattern, Note: note})
+			return
+		}
+		// One rule can stand for several patterns, or for a wildcard that covers them. The
+		// engine reads in the note which hosts are listed (listsHost in artex/server).
+		i := slices.IndexFunc(rules, func(r huntRule) bool { return r.Action+r.Kind+r.Pattern == k })
+		if was, ok := strings.CutSuffix(rules[i].Note, " (AutoAR)"); ok && strings.HasPrefix(was, "covers ") {
+			if also, ok := strings.CutPrefix(note, "covers "); ok {
+				note = was + ", " + also
+			}
+			rules[i].Note = note
 		}
 	}
 	var hosts, wilds []string

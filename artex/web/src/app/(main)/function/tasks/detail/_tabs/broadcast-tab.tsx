@@ -483,11 +483,13 @@ export function BroadcastTab({
   taskId,
   blockers,
   standsStill,
+  offerSaved,
   onBlockersChanged,
 }: {
   taskId: string;
   blockers: Blocker[];
   standsStill: boolean;
+  offerSaved: boolean;
   onBlockersChanged: () => Promise<void>;
 }) {
   const [state, dispatch] = React.useReducer(broadcastTabReducer, initialBroadcastTabState);
@@ -607,6 +609,7 @@ export function BroadcastTab({
         taskId={taskId}
         blockers={blockers}
         standsStill={standsStill}
+        offerSaved={offerSaved}
         now={now}
         onChanged={onBlockersChanged}
         onShow={showNode}

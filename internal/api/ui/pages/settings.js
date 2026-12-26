@@ -171,7 +171,7 @@
  }
 
  // The next user must not find what this one typed.
- function clearSessionState() { openEditors.clear(); typed.clear(); if (window.DiscordSettings) window.DiscordSettings.clear(); }
+ function clearSessionState() { openEditors.clear(); typed.clear(); if (window.DiscordSettings) window.DiscordSettings.clear(); if (window.ServerSettings) window.ServerSettings.clear(); }
 
  const forget = (box) => fieldsOf(box).forEach((el) => typed.delete(el.id));
 
@@ -313,8 +313,8 @@
  ${navBtn('keys', 'Keys', 'Recon sources and exchanges')}
  ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
  ${navBtn('notifications', 'Notifications', 'Discord channels')}
- ${navBtn('timeouts', 'Scans &amp; Timeouts', 'Limits, header, proxies')}
- ${navBtn('hunts', 'Hunts', 'Models, workers, messages, logs')}
+ ${navBtn('timeouts', 'Scans &amp; Timeouts', 'Limits, CVE runs, watchers, proxies')}
+ ${navBtn('hunts', 'Hunts', 'Hosts, limits, workers, messages, logs')}
  ${navBtn('templates', 'Report Templates', 'Markdown for your reports')}
  ${navBtn('users', 'Users', 'Accounts, password, activity')}
  ${navBtn('status', 'System', 'Health &amp; backups')}
@@ -324,7 +324,7 @@
  </aside>
  <div class="settings-panes">
  <div class="settings-search-empty" id="settings-search-empty" hidden></div>
- ${section('mcp', 'MCP server', about('Your AI programs work AutoAR through <code>POST /mcp</code>: findings, scans, settings and monitors. They never submit a report.'), `
+ ${section('mcp', 'MCP server', about('Your AI programs work AutoAR through <code>POST /mcp</code>: findings, scans, hunts, settings and monitors. They never submit a report.'), `
  ${card(`${row({
  key: 'mcp-token', tile: icon('key'), name: 'Admin token', chips: '<span id="mcp-status-chip"></span>', about: '<span id="mcp-status-line">Loading…</span>',
  act: button('Rotate', 'rotateMCP()'),
@@ -333,7 +333,7 @@
  ${group('Member tokens', card(`
  ${editor('mcp-member', fields(field({ id: 'mcp-member-label', label: 'Who or what uses it' })) + actions(saveButton('createMCPMember()', 'Create')))}
  <div class="st-item" id="mcp-member-new" hidden><div class="st-edit">${fields(`<div class="st-field"><label for="mcp-member-token-out">New member token. Copy it now, it is not shown again.</label><div class="st-in"><input type="text" id="mcp-member-token-out" readonly class="form-control premium-input is-mono">${button('Copy', 'copyMCPMemberToken()')}</div></div>`)}</div></div>
- <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: findings, scans, programs, recon, CVEs and coverage. No settings, keys, accounts, secrets or money. It can delete findings, but none of a private scan.' })}`)}
+ <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: findings, scans, hunts, programs, recon, CVEs and coverage. No settings, keys, accounts, secrets or money. It can start hunts, approve what they wait for and delete them. It can delete findings, but none of a private scan.' })}`)}
  ${section('integrations', 'Integrations', about('What hunts may use of yours: the mailboxes for their test accounts.'), `
  <div class="st-card" id="gmail-card">${note('Loading…')}</div>`)}
  ${section('status', 'System', about('How this server is doing, and the backups of its database.'), `
@@ -391,7 +391,7 @@
  exchangeRow(cfg, 'binance', 'Binance', 'https://www.binance.com/en/my/settings/api-management', 'Read Info')
  + exchangeRow(cfg, 'bybit', 'Bybit', 'https://www.bybit.com/app/user/api-management', 'Read-Only')))}`)}
 
- ${section('timeouts', 'Scans &amp; timeouts', about('How much runs at once, how long it may take, and how the traffic goes out.'), `
+ ${section('timeouts', 'Scans &amp; timeouts', about('How much runs at once, how long it may take, what runs by itself, and how the traffic goes out.'), `
  ${card(`<div class="st-nums">
  ${number('parallel-scans-input', 'Parallel scans', cfg.max_concurrent_scans ?? 8, '1 to 50', 'min="1" max="50" step="1"')}
  ${number('nuclei-threads-input', 'Nuclei threads', cfg.nuclei_threads ?? 150, '10 to 250', 'min="10" max="250"')}
@@ -406,6 +406,7 @@
  <div class="st-save"><button type="button" class="btn btn-primary btn-sm" id="timeout-save-btn" onclick="window.SettingsPage.saveTimeoutSettings()">Save</button>
  <span class="st-note">0 is no limit; for the whole scan and the pipeline it is 24 hours.</span></div>
  </div>`)}
+ <div id="run-settings">${card(note('Loading…'))}</div>
  ${group('Traffic', card(row({
  key: 'hunter-id', tile: icon('user'), name: 'Hunter ID', chips: cfg.bb_hunter_id ? chip(escValue(cfg.bb_hunter_id), 'ok') : chip('Not set'),
  about: 'Sent as <code>X-Bug-Bounty-Hunter</code> with every scan request, so that a program knows who tests.',
@@ -413,7 +414,8 @@
  })))}
  ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}`)}
 
- ${section('hunts', 'Hunts', about('The settings of the hunt engine.'), card(huntRows()))}
+ ${section('hunts', 'Hunts', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
+ ${group('Hunt engine', card(huntRows()))}`)}
 
  ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `<div id="discord-settings">${card(note('Loading…'))}</div>`)}
 
@@ -441,6 +443,7 @@
  if (window.BackupUI) window.BackupUI.renderCard('backup-card');
  loadMCPStatus();
  if (window.DiscordSettings) window.DiscordSettings.load();
+ if (window.ServerSettings) window.ServerSettings.load();
  loadGmail();
  loadUsersPanel();
  window.renderReportTemplates();
@@ -1073,6 +1076,7 @@
  inChain(p),
  p.admin_only ? `<span class="st-chip" title="${whose}">admin only</span>` : '',
  p.key_set ? '' : chip('no key'),
+ p.moat ? chip('MOAT') : '',
  outageTag(p),
  ].join(' '),
  about: escValue(p.model),
@@ -1088,7 +1092,10 @@
  <input type="text" id="ai-model-${id}" list="ai-models-${id}" value="${escValue(p.model === p.default_model ? '' : p.model)}" placeholder="${escValue(p.default_model)}" autocomplete="off" class="form-control premium-input">
  <datalist id="ai-models-${id}"></datalist>
  ${p.lists_models ? `<button class="btn btn-ghost btn-sm" type="button" title="Load the provider's model list" data-ai-load-models="${id}">List</button>` : ''}
- <button class="btn btn-primary btn-sm" type="button" data-ai-save-model="${id}">Save</button></div></div>`),
+ <button class="btn btn-primary btn-sm" type="button" data-ai-save-model="${id}">Save</button></div></div>`)
+ // Only a provider with a MOAT API has the field. The switch has no id: it is saved at once,
+ // so it is no text to put back when the page is drawn again.
+ + (p.moat === undefined ? '' : `<label class="ai-switch"><input type="checkbox" role="switch" class="st-switch" data-ai-moat="${id}" ${p.moat ? 'checked' : ''}><span>Use the MOAT API<small>Pays from your credits at MOAT prices, never from the plan's allowance.</small></span></label>`),
  });
  }).join('');
 
@@ -1130,6 +1137,7 @@
  host.querySelectorAll('[data-ai-save-model]').forEach((b) => b.addEventListener('click', () => saveAIModel(b.dataset.aiSaveModel, b)));
  host.querySelectorAll('[data-ai-load-models]').forEach((b) => b.addEventListener('click', () => loadAIModels(b.dataset.aiLoadModels, b)));
  host.querySelectorAll('[data-ai-test]').forEach((b) => b.addEventListener('click', () => testAIProvider(b.dataset.aiTest, b)));
+ host.querySelectorAll('[data-ai-moat]').forEach((box) => box.addEventListener('change', () => saveMOAT(box)));
  const active = host.querySelector('#ai-provider-select');
  if (active) active.addEventListener('change', () => activateAIProvider(active));
  const fb = host.querySelector('[data-ai-save-fallback]');
@@ -1147,7 +1155,7 @@
  const names = [...new Set(used.map((m) => m.provider_name))];
  const others = all.length - used.length;
  html = names.map((name) => `<div class="ai-free"><span>${escValue(name)}</span><div class="ai-keys">${used.filter((m) => m.provider_name === name).map(freeTag).join('')}</div></div>`).join('')
- + `<label class="ai-free-train"><input type="checkbox" role="switch" class="st-switch" id="ai-free-training" ${d.training ? 'checked' : ''}><span>Also use models that train on what you send${others ? ` <b>${others} more</b>` : ''}<small>Your reports with their requests, tokens and program names become training data.</small></span></label>`;
+ + `<label class="ai-switch"><input type="checkbox" role="switch" class="st-switch" id="ai-free-training" ${d.training ? 'checked' : ''}><span>Also use models that train on what you send${others ? ` <b>${others} more</b>` : ''}<small>Your reports with their requests, tokens and program names become training data.</small></span></label>`;
  } catch (e) {
  html = note(`Could not read the free models: ${escValue(e.message || String(e))}`);
  }
@@ -1171,6 +1179,20 @@
  try {
  await saveAISetting({ ai_free_training: on });
  window.showToast('success', 'Saved', on ? 'Models that train on what you send are used too.' : 'Only models that do not train on what you send are used.');
+ } catch (e) {
+ box.checked = !on;
+ box.disabled = false;
+ window.showToast('error', 'Save failed', e.message || String(e));
+ }
+ }
+
+ async function saveMOAT(box) {
+ const on = box.checked;
+ box.disabled = true;
+ try {
+ await saveAISetting({ commandcode_moat: on });
+ window.showToast('success', 'Saved', on ? 'Paid from your credits at MOAT prices now.' : 'Paid from your plan first again, then from your credits.');
+ await loadQuota(box.dataset.aiMoat, true); // the server keeps an answer for a minute, and that one is from before
  } catch (e) {
  box.checked = !on;
  box.disabled = false;
@@ -1951,8 +1973,8 @@
  'account.reveal': 'revealed account secret', 'secret.reveal': 'revealed setting secret',
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
- 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail', 'gmail.aliases': 'changed the researcher addresses',
- 'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.refused': 'refused a hunt a sign-up',
+ 'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail', 'gmail.aliases': 'changed the researcher addresses', 'gmail.all_mail': 'switched all mail for hunts',
+ 'hunt.mcp': 'changed hunts over MCP', 'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.all_mail': 'showed a hunt other mails', 'hunt.signups.refused': 'refused a hunt a sign-up',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
 
@@ -1992,8 +2014,9 @@
  }
 
  window.SettingsPage = {
- // What the cards of the backups (pages/backup-ui.js) and of Discord (pages/discord-settings.js) are made of.
- parts: { row, field, fields, checkBox, chip, actions, draw, saved },
+ // What the cards of the backups (pages/backup-ui.js), of Discord (pages/discord-settings.js) and of what
+ // AutoAR does by itself (pages/server-settings.js) are made of.
+ parts: { row, field, fields, checkBox, chip, actions, card, group, note, draw, saved },
  clearSessionState,
  loadConfig,
  loadProviderHealth,
@@ -2063,6 +2086,7 @@
  connectGmail,
  disconnectGmail,
  saveGmailAliases,
+ saveGmailAllMail,
  copyGmailRedirect,
  };
 
@@ -2236,7 +2260,7 @@
  if (!s.allowed) out += alert('Sign-ups are switched off on the server (AUTOAR_HUNT_ALLOW_SENSITIVE).', 'warn');
  if (!here) out += alert('Google sends a browser back only to an https address with a domain name, or to localhost. Open AutoAR there to connect.', 'warn');
  out += gmail({
- about: 'Hunts sign up with addresses of these mailboxes, and read only the mails to those addresses.',
+ about: `Hunts sign up with addresses of these mailboxes, and ${s.all_mail ? 'may read all mail in them' : 'read only the mails to those addresses'}.`,
  ...(here && { edit: gmailClientForm(s), ...(s.client_set ? { act: button(connect, 'connectGmail()', 'btn-primary'), open: 'Change Google app' } : { open: connect, cls: 'btn-primary' }) }),
  });
  const aliases = s.aliases || [];
@@ -2246,13 +2270,21 @@
  edit: fields(field({ id: 'gmail-aliases', label: 'One for each platform', value: aliases.join(', '), hint: 'you@wearehackerone.com, you@bugcrowdninja.com, you@intigriti.me' }))
  + note('The platform has to forward them to one of the mailboxes above.') + actions(saveButton('saveGmailAliases()', 'Save')),
  });
+ // One that is on can always be switched off, also with no account left.
+ const allMail = !s.accounts.length && !s.all_mail ? '' : row({
+ key: 'all-mail', name: 'Hunts may read all mail', open: 'Details',
+ about: s.all_mail ? 'Every mail, also login codes and password resets of other accounts.' : 'Only mails to addresses AutoAR gave them.',
+ edit: note('<b>On:</b> every hunt with Email inbox can read every mail in the connected mailboxes, also login codes and password resets of other accounts. What it reads goes to the AI models and stays in the hunt. Members can open hunts and tell them what to do, so they can read all this mail too. Mails from the bounty platforms and from Google stay hidden.')
+ + note('<b>Off:</b> a hunt reads only mails to addresses AutoAR gave it.'),
+ end: switchBox('Hunts may read all mail', s.all_mail, 'saveGmailAllMail(this)'),
+ });
  return out + s.accounts.map((a, i) => row({
  name: escValue(a.address), chips: a.ended ? chip('Ended', 'bad') : chip('Connected', 'ok'),
  about: a.ended ? `If this happens every 7 days, the Google app is in "Testing": ${production}.`
  : a.ends_at ? `Google ends this on ${escValue(new Date(a.ends_at * 1000).toLocaleDateString())}. A Google app in "Testing" loses its accounts after 7 days: ${production}, then connect again.` : '',
  act: a.ended && here && s.client_set ? button('Connect again', 'connectGmail()') : '',
  end: button(a.ended ? 'Remove' : 'Disconnect', `disconnectGmail(${i})`),
- })).join('') + (s.accounts.length || aliases.length ? names : '');
+ })).join('') + allMail + (s.accounts.length || aliases.length ? names : '');
  }
 
  function showGmail(s, problem) {
@@ -2301,6 +2333,19 @@
      showGmail(s);
      window.showToast('success', 'Saved', 'New hunts sign up with them.');
    } catch (e) {
+     window.showToast('error', 'Not saved', e.message);
+   }
+ }
+
+ async function saveGmailAllMail(box) {
+   const on = box.checked;
+   box.disabled = true;
+   try {
+     showGmail(await window.apiPost('/api/settings/gmail/all-mail', { on }));
+     window.showToast('success', 'Saved', on ? 'Hunts with Email inbox may read all mail.' : 'Hunts read only mails to addresses AutoAR gave them.');
+   } catch (e) {
+     box.checked = !on;
+     box.disabled = false;
      window.showToast('error', 'Not saved', e.message);
    }
  }

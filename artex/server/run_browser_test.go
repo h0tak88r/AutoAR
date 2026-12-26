@@ -20,7 +20,7 @@ import (
 func TestRunBrowserRefusalNote(t *testing.T) {
 	told := map[string]bool{}
 	rs := []scopeguard.Refusal{{Host: "third.test", Reason: "no"}, {Host: "tracker.test", Background: true}, {Host: "update.googleapis.com", Background: true}}
-	first, second := browserRefusals(rs, told), browserRefusals(rs, told)
+	first, second := browserRefusals(rs, told, refusalNote), browserRefusals(rs, told, refusalNote)
 	if !strings.Contains(first, "third.test") || !strings.Contains(first, "tracker.test") || strings.Contains(first, "googleapis") {
 		t.Errorf("first note %q", first)
 	}
@@ -137,15 +137,37 @@ func TestRunBrowserStaysForThePerson(t *testing.T) {
 			}
 		}
 		b, end := openRunBrowser(t, 1)
-		asks(b, end, 14*time.Minute, 15*time.Minute)
+		asks(b, end, 14*time.Minute, personWait)
 
 		b, end = openRunBrowser(t, 1)
 		time.Sleep(10 * time.Minute)
 		if err := b.view.SetOperator("mona", true); err != nil {
 			t.Fatal(err)
 		}
-		// Her hold ends after 15 minutes. The agent has another 15 to come back.
-		asks(b, end, 4*time.Minute, 26*time.Minute)
+		// Her hold ends after 15 minutes, long before the question does.
+		asks(b, end, 4*time.Minute, personWait)
+
+		// She comes when the question is about to end, and gives the browser back later. The
+		// agent has 15 minutes to go on with what she did.
+		b, end = openRunBrowser(t, 1)
+		if !runBrowserAsks(b.holder) {
+			t.Fatal("the question says nothing about the browser")
+		}
+		end()
+		time.Sleep(personWait - time.Minute)
+		if err := b.view.SetOperator("mona", true); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * time.Minute)
+		if err := b.view.SetOperator("mona", false); err != nil {
+			t.Fatal(err)
+		}
+		if time.Sleep(browserIdleLimit - time.Second); gone(b) {
+			t.Fatal("it is closed before the agent is back")
+		}
+		if time.Sleep(2 * time.Second); !gone(b) {
+			t.Fatal("it is still open, and nobody needs it")
+		}
 
 		// The agent of a chat cannot ask. It answers while she signs in, and goes on with
 		// the browser in its next answer.
@@ -204,8 +226,8 @@ func TestRunBrowserShowsTheEndOfAHold(t *testing.T) {
 }
 
 func TestRunBrowserWaitsForAnAnswer(t *testing.T) {
-	limit, idle := browserWaitLimit, browserIdleLimit
-	t.Cleanup(func() { browserWaitLimit, browserIdleLimit = limit, idle })
+	limit, idle, ask := browserWaitLimit, browserIdleLimit, browserAskLimit
+	t.Cleanup(func() { browserWaitLimit, browserIdleLimit, browserAskLimit = limit, idle, ask })
 	browserWaitLimit = 50 * time.Millisecond
 	asks := func(task int64) *runBrowser {
 		b, end := openRunBrowser(t, task)
@@ -276,7 +298,7 @@ func TestRunBrowserWaitsForAnAnswer(t *testing.T) {
 	first.drop()
 
 	// Nobody comes.
-	browserIdleLimit = 50 * time.Millisecond
+	browserIdleLimit, browserAskLimit = 50*time.Millisecond, 50*time.Millisecond
 	b = asks(1)
 	for end := time.Now().Add(5 * time.Second); !gone(b); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(end) {

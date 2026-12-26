@@ -78,6 +78,8 @@ type OperatorQuestion struct {
 	IntentID int64     `json:"intent_id"` // 0: the whole hunt
 	Question string    `json:"question"`
 	At       time.Time `json:"at"`
+	Paused   bool      `json:"paused"` // the hunt paused itself, and Question says why
+	Again    bool      `json:"again"`  // another one asks for the same: AutoAR notes it and tells nobody
 }
 
 // OperatorQuestions lists the open questions of the tasks that are not finished,
@@ -145,7 +147,7 @@ WHERE paused AND pause_reason<>'' AND deleted_at IS NULL AND archived_at IS NULL
 		if err := paused.Scan(&q.TaskID, &q.Task, &q.Question, &q.At); err != nil {
 			return nil, err
 		}
-		q.ID = fmt.Sprintf("%d-p%d", q.TaskID, q.At.Unix())
+		q.ID, q.Paused = fmt.Sprintf("%d-p%d", q.TaskID, q.At.Unix()), true
 		out = append(out, q)
 	}
 	return out, paused.Err()

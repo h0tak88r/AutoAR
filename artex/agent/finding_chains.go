@@ -78,7 +78,7 @@ var findingPowers = []findingPower{
 	{class: "exposed_source", clue: true, vc: regexp.MustCompile(`\bsource (?:code )?(?:leak|exposure|disclosure)\b|\b(?:git|svn|repository) (?:leak|exposure|disclosure)\b|\bexposed (?:git|svn|source|repository)\b`),
 		text:  exposedRe(`(?:^|[^\w.])(?:/?\.(?:git|svn|hg)\b|git repository|source ?maps?\b|source code\b|source archive\b)|\.js\.map\b`),
 		verbs: []string{"read_source"}, priority: 85,
-		action: "recover the source, its history included, and look for a secret, a login, or an input that reaches a dangerous sink"},
+		action: "recover the source, its history included, into a directory of its own, ingest it (ingest_source_surface), and look for a secret, a login, or an input that reaches a dangerous sink"},
 
 	// Known to pairs only: a disclosure of nothing in particular.
 	{class: disclosureClass, vc: regexp.MustCompile(`\b(?:disclosure|exposures?|exposed|leak(?:age|s)?|info)\b`)},
@@ -340,7 +340,7 @@ func chainIDsIn(message string) []string {
 	var ids []string
 	for _, m := range bracketedChainRe.FindAllStringSubmatch(strings.ToLower(message), -1) {
 		id := cmp.Or(m[1], m[2])
-		known := m[1] != "" || slices.Contains(fixedChainRules, m[3]) || isVariantSweepRule(m[3]) ||
+		known := m[1] != "" || slices.Contains(fixedChainRules, m[3]) || isVariantSweepRule(m[3]) || isSourceLeadRule(m[3]) ||
 			slices.ContainsFunc(findingPowers, func(p findingPower) bool { return p.action != "" && p.rule() == m[3] }) ||
 			slices.ContainsFunc(findingPairs, func(p findingPair) bool { return p.rule == m[3] })
 		if known && !slices.Contains(ids, id) && len(ids) < maxChainsPerSteer {

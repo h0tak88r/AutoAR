@@ -1,8 +1,8 @@
 # Optional Ghidra sidecar for static binary analysis (skills/ghidra, ghidra_* tools).
 # Enable by adding this overlay to every compose command:
 #   docker compose -f docker-compose.yml -f docker-compose.ghidra.yml up -d
-# Without this overlay the main compose file is unchanged and the ghidra_* tools
-# report that the service is not configured.
+# Without this overlay the main compose file is unchanged and no agent is given
+# the ghidra_* tools.
 services:
   artex:
     environment:

@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -182,6 +183,25 @@ func mcpProgramPolicy(platform, handle string, offset int) map[string]any {
 	mcpAddPolicy(out, platform, handle, offset)
 	mcpAudit("program_policy", platform+"/"+handle, "")
 	return mcpText(mcpJSON(out))
+}
+
+// mcpPoliciesMax is how many programs one answer of mcpSearchPolicies names: a common word
+// is in thousands of policies.
+const mcpPoliciesMax = 200
+
+// mcpSearchPolicies names the programs whose stored policy holds every word of q.
+func mcpSearchPolicies(role, q string, offset int) map[string]any {
+	out, err := mcpPage(role, apiProgramPolicySearch, mcpPageCall{Query: url.Values{"q": {q}}})
+	if err != nil {
+		return mcpErr(err)
+	}
+	keys, _ := out["keys"].([]any)
+	from, to, next := mcpPart(len(keys), offset, mcpPoliciesMax)
+	out["keys"] = keys[from:to]
+	if next > 0 {
+		out["next_offset"] = next
+	}
+	return mcpAnswer(role, out)
 }
 
 func mcpAddPolicy(out map[string]any, platform, handle string, offset int) {

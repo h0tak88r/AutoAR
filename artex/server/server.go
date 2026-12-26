@@ -329,6 +329,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		log.Fatalf("[browser] %v", errSharedBrowserHeadedNoDisplay)
 	}
 	s.engine.SetKillSwitchConfig(dataDir, s.execPriv)
+	agent.SetPyExecCommand(s.pyExecCommand)
 	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
 	s.startScopeGuard()
 	if s.sandboxMode != "" {
@@ -361,6 +362,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		return b.pl, b.wk
 	})
 	s.engine.SetFrontierGateResetter(s.resetTaskFrontierGate)
+	s.engine.stallEscalation = s.withStallEscalation
+	s.engine.plannerEscalation = s.withPlannerEscalation
 	// Global readiness (Ready()/llm_configured): a global active LLM provider is
 	// installed. Task-level runnability is separate (ReadyFor → the resolver above).
 	s.engine.SetReadiness(func() bool {
@@ -1356,6 +1359,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/autoar/assets", perm.Admin, s.autoarAssets)
 	s.handle(mux, "POST /api/autoar/assets", perm.Admin, s.autoarAddAssets)
 	s.handle(mux, "POST /api/autoar/models-back", perm.Admin, s.autoarModelsBack)
+	s.handle(mux, "PUT /api/autoar/limits", perm.Admin, s.autoarLimits)
 	s.handle(mux, "POST /api/autoar/browser-scope", perm.Admin, s.autoarBrowserScope)
 	s.handle(mux, "POST /api/autoar/browser-hint", perm.Admin, s.autoarBrowserHint)
 	s.handle(mux, "GET /api/tokens/daily", perm.Authenticated, s.tokenDailyStats)
@@ -2391,7 +2395,13 @@ type createTaskReq struct {
 	TaskMode             string   `json:"task_mode,omitempty"`         // "goal" (default), "coverage" (Active-SLAM frontier mode) or "ctf" (isolated lab or benchmark: no pacing rules for production targets, see docs/ctf-mode.md)
 	// SkipGoalDecomposition makes the goal, as typed, the single goal of the task, without
 	// the model call that decomposes it. Omitted = false (true in ctf mode).
-	SkipGoalDecomposition *bool    `json:"skip_goal_decomposition,omitempty"`
+	SkipGoalDecomposition *bool `json:"skip_goal_decomposition,omitempty"`
+	// EscalationLLMProfileID: the LLM profile that takes over the task's workers, and single
+	// planning rounds, after repeated dead ends (stall escalation). Omitted = ARTEX_ESCALATION_LLM_PROFILE, 0 = off.
+	EscalationLLMProfileID *int64 `json:"escalation_llm_profile_id,omitempty"`
+	// BootstrapGraceSeconds: how long the seed intent works alone before its own writes
+	// wake the planner, 0 (default) to 600. It has no effect without seed_first_intent.
+	BootstrapGraceSeconds int      `json:"bootstrap_grace_seconds,omitempty"`
 	CoverageProfile       string   `json:"coverage_profile,omitempty"` // built-in profile: web_api, auth_access, recon_surface
 	CoverageRiskClasses   []string `json:"coverage_risk_classes,omitempty"`
 	// InterceptRules: task-level asset interception/allow rules (entered at creation, stored in task_intercept_rules, never the global table).
@@ -2448,6 +2458,16 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if id := req.EscalationLLMProfileID; id != nil && *id != 0 {
+		if err := s.validateTaskProfileIDs([]int64{*id}); err != nil {
+			writeErr(w, 400, "escalation_llm_profile_id: "+err.Error())
+			return
+		}
+	}
+	if req.BootstrapGraceSeconds < 0 || req.BootstrapGraceSeconds > db.MaxBootstrapGraceSeconds {
+		writeErr(w, 400, fmt.Sprintf("bootstrap_grace_seconds must be between 0 and %d", db.MaxBootstrapGraceSeconds))
 		return
 	}
 	if err := goalGateCheck(req.Goal); err != nil {
@@ -2536,6 +2556,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Turbo:               req.Turbo == nil || *req.Turbo,
 		TurboChangedBy:      s.approver(r), TurboClientIP: clientIP(r, s.trustedProxies),
 		StartedBy: by.User, StartedByRole: by.Role, Workers: req.Workers, Identity: identity,
+		Launch: db.TaskLaunchOptions{EscalationLLMProfileID: req.EscalationLLMProfileID, BootstrapGraceSeconds: req.BootstrapGraceSeconds},
 	}, finalizeTask)
 	if err != nil {
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
@@ -2578,7 +2599,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	if req.Scope != nil {
 		seedText = req.Goal // AutoAR names the program's targets there; the description may link anywhere
 	}
-	s.launchTask(t, seedText, req.SeedFirstIntent != nil && *req.SeedFirstIntent, skipGoals)
+	seedFirst := req.SeedFirstIntent != nil && *req.SeedFirstIntent
+	if s.seedFirstCheck(t, req.FirstCheck) && !skipGoals { // AutoAR: the rest is planned after it
+		seedFirst = false
+	}
+	s.launchTask(t, seedText, seedFirst, skipGoals)
 	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
 }
 
@@ -3612,7 +3637,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
-		if err := buildFindingsEvidenceZip(path, fs, stage, now); err != nil {
+		if err := buildFindingsEvidenceZip(path, fs, stage, now, s.secretMasker(r, maskedTask(r))); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -4881,6 +4906,12 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, err.Error())
 		return
 	}
+	// The store keeps the bytes as sent; show the text of a compressed body.
+	if decoded, ok := tr.DecodedResponse(id); ok {
+		resp = decoded
+	}
+	mask := s.secretMasker(r, "")
+	req, resp = mask.unchunked(req), mask.unchunked(resp)
 	// A WebSocket or SSE exchange carries its messages separately
 	// (GET /api/traffic/stream); stream_kind is "" for an ordinary exchange.
 	count, kind, err := tr.StreamInfo(id)
@@ -5026,9 +5057,16 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	body, size, err := maskBody(s.secretMasker(r, ""), f, size)
+	mask, head := s.secretMasker(r, ""), ""
+	if mask != nil {
+		if head, err = tr.BlobHead(hash); err != nil {
+			writeErr(w, 422, err.Error())
+			return
+		}
+	}
+	body, size, err := maskBody(mask, head, f, size)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 422, err.Error())
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")

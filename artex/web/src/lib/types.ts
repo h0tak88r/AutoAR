@@ -516,13 +516,19 @@ export type BroadcastKind = ExploreKind | "blocker";
 
 // What stopped a check of a hunt until a person does something about it.
 export interface Blocker {
-  id: string; // of the intent or the fact
-  kind: "question" | "failed" | "fact";
-  text: string; // what the check asks, why it failed, or what it recorded
+  id: string; // of the intent or the fact; of the approval for a host, which is decided there
+  kind: "question" | "failed" | "fact" | "host";
+  text: string; // what the check asks, why it failed, what it recorded, or what the host is for
   needs?: string;
   since: string;
   intent_id?: string;
   intent?: string;
+  host?: string;
+  listed?: boolean; // the program's scope covers the host
+  call?: string; // what runs when the host opens, when more than the host is asked for
+  account?: boolean; // a saved test account may be all it needs
+  until?: string; // when the check goes on without an answer
+  same?: string[]; // the other intents and facts that one answer settles
 }
 
 export interface ExplorationNodeQuery {
@@ -784,7 +790,7 @@ export interface LLMAuditProfile {
 }
 
 export interface LLMTransition {
-  mode: "automatic" | "manual" | "exhausted";
+  mode: "automatic" | "manual" | "exhausted" | "stall_escalation";
   reason: string;
   previous?: LLMAuditProfile;
   next?: LLMAuditProfile;
@@ -1560,6 +1566,7 @@ export interface SkillItem {
   tasks: number; // number of tasks that loaded it (chat sessions excluded)
   usage_agents: string[]; // agent keys that loaded it
   last_used?: string;
+  not_offered?: string; // AutoAR: what it lacks here, so agents are not offered it ("needs adb")
 }
 
 // SkillCall is one Skill() invocation (recent-call list for a single skill).
@@ -2227,7 +2234,8 @@ export interface HuntProgramDetail {
 }
 
 export interface HuntTestAccount {
-  id: number;
+  id: number; // below 0 for one that the program hands out
+  fits?: boolean; // of a hunt that runs: false when AutoAR would refuse it, for a host out of scope
   host: string;
   login: string;
   role: string;
@@ -2250,10 +2258,13 @@ export interface BrowserLink {
 export type BrowserHunt = { task: string } | { platform: string; handle: string };
 
 // The mailboxes a hunt can sign up with, and the researcher address at the program's
-// platform it does that with, "" for an address of a mailbox.
+// platform it does that with, "" for an address of a mailbox. all_mail: it reads every
+// mail in them, not only those to its own addresses.
 export interface HuntInbox {
   mailboxes: string[];
   address: string;
+  all_mail: boolean;
+  missing?: ("server" | "mailbox")[]; // why hunts cannot sign up; empty when they can
 }
 
 // What a hunt on a program has besides the fields of every hunt. Empty targets means

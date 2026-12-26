@@ -37,7 +37,8 @@ const (
 	// envScopeGuard=off turns the guard off: hunts then run without it.
 	envScopeGuard = "ARTEX_SCOPE_GUARD"
 	// envScopeAllowHosts names hosts every hunt may reach besides its scope,
-	// comma-separated. A host covers its sub-domains. Default: none.
+	// comma-separated. A host covers its sub-domains. Default: none. What AutoAR
+	// hands over counts before it (limitsEnv).
 	envScopeAllowHosts = "ARTEX_SCOPE_ALLOW_HOSTS"
 )
 
@@ -151,6 +152,10 @@ func (s *Server) startScopeGuard() {
 	}
 	removeLeftBrowserDirs() // the guard's start has ended their processes
 	never, asked := s.neverAddrs(), &scopeAsks{}
+	words := func(o scopeguard.Owner, rs []scopeguard.Refusal) string {
+		return s.huntRefusals(context.Background(), asked, never, o, rs)
+	}
+	huntWords.Store(&words)
 	sourceHunt.Store(s.m.PG().RetestSourceTask)
 	recorderCA.Store(s.m.ProxyCACert)
 	g.SetHooks(scopeguard.Hooks{
@@ -227,10 +232,13 @@ func (s *Server) startScopeGuard() {
 		},
 		Refused: func(ctx context.Context, since time.Time, call string) string {
 			o := guardOwner(agent.RunInfoFrom(ctx))
-			return s.refusals(ctx, asked, o, refusalsFor(g.Refusals(o, since), call)) + deletes.note(s.huntOf(o), since)
+			return s.refusals(ctx, asked, never, o, refusalsFor(g.Refusals(o, since), call)) + deletes.note(s.huntOf(o), since)
 		},
 		Send: func(ctx context.Context, method, url string, h http.Header, body []byte, total int) error {
 			return s.checkRaw(ctx, guardOwner(agent.RunInfoFrom(ctx)), agent.SandboxEgressPolicy(ctx), method, url, h, body, total)
+		},
+		Ask: func(ctx context.Context, hunt int64, host, reason string) (string, string, error) {
+			return s.askHost(ctx, asked, never, hunt, host, reason)
 		},
 	})
 }
@@ -385,12 +393,16 @@ func (s *Server) scopeOf(o scopeguard.Owner, never []netip.Prefix) (*sandbox.Egr
 		}
 		never = slices.Concat(never, scopeguard.Never(helpers...))
 	}
-	return buildScopePolicy(o.ID(), info, rules, pins, scopeAllowHosts(), never)
+	limits, err := limitsEnv(pg)
+	if err != nil {
+		return unreadable(err)
+	}
+	return buildScopePolicy(o.ID(), info, rules, pins, scopeAllowHosts(limits(envScopeAllowHosts)), never)
 }
 
-func scopeAllowHosts() []string {
+func scopeAllowHosts(list string) []string {
 	var out []string
-	for h := range strings.SplitSeq(os.Getenv(envScopeAllowHosts), ",") {
+	for h := range strings.SplitSeq(list, ",") {
 		if h = strings.Trim(strings.ToLower(strings.TrimSpace(h)), "."); h != "" {
 			out = append(out, h)
 		}

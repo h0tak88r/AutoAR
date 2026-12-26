@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -13,6 +14,72 @@ import (
 	"github.com/Autumn-27/norma/permission"
 	"github.com/Autumn-27/norma/tool"
 )
+
+func TestCaptureDeferredToolFeedback(t *testing.T) {
+	t.Setenv(intercept.StatefulGuardEnv, "on")
+	g := intercept.NewStatefulTargetGuard()
+	g.RecordBaseline("fixture", "example.test")
+	if ok, _ := g.AcquireMutationLease("fixture", "example.test", 1); !ok {
+		t.Fatal("could not acquire fixture lease")
+	}
+	ctx := intercept.WithStatefulActor(intercept.WithStatefulGuard(t.Context(), g), "fixture", 2)
+	probe := tool.Build(tool.Spec{Name: "Fixture", Schema: map[string]any{"type": "object"},
+		Run: func(ctx context.Context, _ json.RawMessage, tc *tool.ToolContext) (tool.Result, error) {
+			if err := intercept.CheckStatefulTool(ctx, "Fixture", nil, "https://example.test/", "POST"); err != nil {
+				if tc.OutputDir != "" {
+					return tool.Errorf(strings.Repeat("x", 32<<10) + err.Error()), nil
+				}
+				return tool.Errorf(err.Error()), nil
+			}
+			return tool.Text("unexpected success"), nil
+		},
+	})
+	for _, tc := range []struct {
+		name, input, inner    string
+		hook, conflict, spill bool
+	}{
+		{"inner conflict", `{"tool_name":"Fixture","params":{}}`, "Fixture", false, true, false},
+		{"spilled conflict", `{"tool_name":"Fixture","params":{}}`, "Fixture", false, true, true},
+		{"hook conflict", `{"tool_name":"Bash","params":{"command":"curl -X POST https://example.test/"}}`, "Bash", true, true, false},
+		{"refused replay", `{"tool_name":"list_facts","params":{}}`, "list_facts", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := agentcore.Options{Provider: toolCallThenStop("ExecuteExtraTool", tc.input),
+				Tools: []tool.CoreTool{probe}, DeferredTools: []string{"Fixture"},
+				PermissionMode: permission.ModeBypass, WorkingDir: t.TempDir(), MaxTurns: 2}
+			if tc.spill {
+				opts.Tools[0] = guardPanic(probe)
+				opts.ToolOutputDir = t.TempDir()
+			}
+			if tc.hook && tc.conflict {
+				opts.Hooks = guard.New().Hooks()
+			} else if tc.hook {
+				opts.Hooks = staticBlockHook{blockTool: "ExecuteExtraTool", reason: "fixture refusal"}
+			}
+			var steps []db.Activity
+			_, _, err := captureRun(ctx, opts, "fixture", func(a db.Activity) {
+				if a.Kind == "tool_use" || a.Kind == "tool_result" {
+					steps = append(steps, a)
+				}
+			})
+			if err != nil || len(steps) != 2 || !steps[1].IsError {
+				t.Fatalf("steps=%+v err=%v", steps, err)
+			}
+			if tc.spill && (!strings.Contains(steps[1].Detail, "<persisted-output>") || strings.Contains(steps[1].Detail, "mutation lease")) {
+				t.Fatal("expected the SDK to spill the conflict text")
+			}
+			for _, a := range steps {
+				var m map[string]any
+				if json.Unmarshal(a.Metadata, &m) != nil || a.Tool != "ExecuteExtraTool" || m["inner_tool"] != tc.inner {
+					t.Errorf("lost wrapper identity on %s: tool=%s metadata=%s", a.Kind, a.Tool, a.Metadata)
+				}
+				if (m["coordination_error"] == true) != (a.IsError && tc.conflict) || (m["hook_refused"] == true) != (a.IsError && tc.hook) {
+					t.Errorf("unexpected refusal markers on %s: %s", a.Kind, a.Metadata)
+				}
+			}
+		})
+	}
+}
 
 // Exercise the actual SDK event -> hook -> execution -> result path. No real
 // model or command is used; the probe tool only returns a fixed string.

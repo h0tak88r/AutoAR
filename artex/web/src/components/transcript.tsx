@@ -160,19 +160,21 @@ function ActivityTime({ ts }: { ts: string }) {
 
 // toolInputText renders a tool_use input for display. For Bash it pulls the shell
 // command out of the raw input JSON ({"command":…,"description":…}) so the UI shows
-// the command itself instead of JSON; other tools fall back to the raw text.
+// the command itself instead of JSON, and for py_exec the code; other tools fall
+// back to the raw text.
 function toolInputText(tool: string, raw: string): string {
-  if (tool !== "Bash") return raw;
+  if (tool !== "Bash" && tool !== "py_exec") return raw;
+  const key = tool === "Bash" ? "command" : "code";
   // full input (expanded detail): parse and pull the command out.
   try {
     const o = JSON.parse(raw);
-    if (o && typeof o.command === "string") return o.command;
+    if (o && typeof o[key] === "string") return o[key];
   } catch {
     // collapsed-row summaries are truncated to ~200 chars by the backend, so the
     // JSON tail is cut off and JSON.parse fails — fall through and extract the
-    // "command" field by hand, tolerating the missing closing quote.
+    // field by hand, tolerating the missing closing quote.
   }
-  const m = raw.match(/"command"\s*:\s*"((?:\\.|[^"\\])*)/);
+  const m = raw.match(new RegExp(`"${key}"\\s*:\\s*"((?:\\\\.|[^"\\\\])*)`));
   if (m) {
     try {
       // re-wrap the captured body and parse to unescape \n, \", \\, etc.
@@ -410,7 +412,7 @@ function ToolBlock({
   const { use, result } = group;
   const rawToolName = use?.tool || result?.tool || "";
   const toolName = rawToolName || "Tool";
-  const ToolIcon = toolName === "Bash" ? Terminal : Wrench;
+  const ToolIcon = toolName === "Bash" || toolName === "py_exec" ? Terminal : Wrench;
   const running = !result;
   const ok = !!result && !result.is_error;
   const statusTone = running

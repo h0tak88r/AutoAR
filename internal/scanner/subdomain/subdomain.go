@@ -53,7 +53,7 @@ func RunSubdomainWithOptions(subdomain string, opts RunOptions) (*Result, error)
 	}
 
 	// Load .env file
-	if err := envloader.LoadEnv(); err != nil {
+	if err := envloader.LoadEnvOnce(); err != nil {
 		logger.GetLogger().Infof("[WARN] Failed to load .env file: %v", err)
 	}
 	if err := db.CheckType(); err != nil {

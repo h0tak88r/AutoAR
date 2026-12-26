@@ -241,7 +241,7 @@ func (d deletion) names() bool {
 			continue
 		}
 		prev := strings.ToLower(d.path[i-1])
-		if !versionRe.MatchString(prev) && !settingRe.MatchString(prev) && !isSelf(prev) && !isAccount(prev) {
+		if !versionRe.MatchString(prev) && !settingRe.MatchString(prev) && !isSelf(prev) && !isAccountKind(prev) {
 			return true // /orgs/acme/subscription, /project/apollo
 		}
 	}

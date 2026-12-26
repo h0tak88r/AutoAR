@@ -291,9 +291,9 @@ func readEvidencePreview(store *evidence.Store, mask *textMasker, snapshot db.Tr
 		return out, err
 	}
 	defer file.Close()
-	f, total, err := maskBody(mask, file, total)
-	if err != nil {
-		return out, err
+	f, total, err := maskBody(mask, evidenceHead(snapshot, side), file, total)
+	if err != nil { // the rest of the page stays readable
+		return evidencePreview{Content: "[" + err.Error() + "]", Offset: offset, Total: total, NextOffset: offset, Binary: true}, nil
 	}
 	if offset > total {
 		return out, errors.New("offset exceeds the body length")
@@ -339,7 +339,7 @@ func (s *Server) getFindingTrafficDetail(w http.ResponseWriter, r *http.Request)
 	store := s.evidenceStore()
 	mask := s.secretMasker(r, "")
 	var result any
-	err = store.WithBinding(r.Context(), id, bid, func(b db.FindingTrafficBinding) error {
+	err = readBinding(r.Context(), store, id, bid, func(b db.FindingTrafficBinding) error {
 		req, err := readEvidencePreview(store, mask, b.Snapshot, "request", 0, 8192)
 		if err != nil {
 			return err
@@ -385,7 +385,7 @@ func (s *Server) getFindingTrafficBody(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
-		body, length, err := maskBody(s.secretMasker(r, ""), f, length)
+		body, length, err := maskBody(s.secretMasker(r, ""), evidenceHead(b.Snapshot, side), f, length)
 		if err != nil {
 			evidenceError(w, err)
 			return

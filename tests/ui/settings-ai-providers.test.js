@@ -38,17 +38,26 @@ async function renderPanel(data = providers, answer, quota, shown = {}) {
   const button = { dataset: { aiTest: 'openrouter' }, addEventListener: (_, fn) => { press = fn; } };
   // shown.flip = [field, on] is a click on the switch of a hunt plan.
   const box = shown.flip && { dataset: { huntPlan: shown.flip[0] }, checked: shown.flip[1], addEventListener: (_, fn) => { press = fn; } };
+  // shown.moat = on is a click on the MOAT switch; shown.after is what the providers are then.
+  const moat = shown.moat !== undefined && { dataset: { aiMoat: 'commandcode' }, checked: shown.moat, addEventListener: (_, fn) => { press ||= fn; } };
   const host = { ...element(), appendChild: (child) => { host.innerHTML += child.innerHTML; } };
   const window = {
     state: {},
     showToast: (...args) => { toast = args; },
     addEventListener: () => {},
     apiFetch: async (url) => {
-      const id = (url.match(/^\/api\/ai\/quota\?provider=([\w-]+)&tz=-?\d+$/) || [])[1];
-      if (id && quota) (shown.asked ||= []).push(id);
-      return url === '/api/ai/providers' ? data : url === '/api/ai/free' ? shown.free : id && quota ? quota(id) : null;
+      const id = (url.match(/^\/api\/ai\/quota\?provider=([\w-]+)&tz=-?\d+(?:&refresh=1)?$/) || [])[1];
+      const fresh = url.endsWith('&refresh=1');
+      if (id && quota) (shown.asked ||= []).push(id + (fresh ? ' again' : ''));
+      return url === '/api/ai/providers' ? data : url === '/api/ai/free' ? shown.free : id && quota ? quota(id, fresh) : null;
     },
-    apiPost: async () => answer,
+    apiPost: async (url, body) => {
+      shown.sent = `${url} ${JSON.stringify(body)}`;
+      shown.busy = moat && moat.disabled;
+      if (shown.fail) throw new Error(shown.fail);
+      data = shown.after || data;
+      return answer;
+    },
   };
   const document = {
     getElementById: (id) => (id === 'ai-providers-panel' ? host : id === 'ai-out-openrouter' ? { remove: () => { badge = false; } }
@@ -63,7 +72,13 @@ async function renderPanel(data = providers, answer, quota, shown = {}) {
   vm.runInNewContext(source, ctx);
   vm.runInNewContext(usageSource, ctx);
   if (answer) host.querySelectorAll = (sel) => (sel === '[data-ai-test]' ? [button] : []);
+  if (moat) host.querySelectorAll = (sel) => (sel === '[data-ai-moat]' ? [moat] : []);
   await window.SettingsPage.loadAIProviders();
+  if (moat) {
+    await new Promise(setImmediate);
+    await press();
+    return { toast: toast.join(' | '), html: host.innerHTML, box: moat };
+  }
   if (answer || box) {
     await press();
     return { toast: toast.join(' | '), badge };
@@ -274,4 +289,49 @@ test('the free models show which one is next, why others rest, and which ones tr
   shown.free = { training: false, models: [models[2]] };
   await renderPanel(withFree(), null, null, shown);
   assert.equal(shown.now, 'None that keeps your data private.');
+});
+
+const withMOAT = (moat) => ({ ...providers, providers: [...providers.providers, { ...providers.providers[0], id: 'commandcode', name: 'Command Code', active: false, moat }] });
+const moatSwitch = (html) => html.match(/<label class="ai-switch">[\s\S]*?<\/label>/g) || [];
+
+test('only a provider with a MOAT API has the switch for it, and the row says when it is on', async () => {
+  assert.doesNotMatch(await renderPanel(), /MOAT/);
+  const off = await renderPanel(withMOAT(false)), on = await renderPanel(withMOAT(true));
+  for (const html of [off, on]) {
+    assert.equal(moatSwitch(html).length, 1);
+    assert.match(html.split('id="edit-ai-commandcode"')[1], /data-ai-save-model="commandcode"[\s\S]*data-ai-moat="commandcode"/, 'in its editor, after key and model');
+    assert.match(moatSwitch(html)[0], /role="switch"[\s\S]*Use the MOAT API<small>Pays from your credits at MOAT prices, never from the plan's allowance\.<\/small>/);
+    assert.doesNotMatch(moatSwitch(html)[0], / id="/, 'a redraw would put back what an id remembers');
+  }
+  assert.doesNotMatch(moatSwitch(off)[0], /checked/);
+  assert.doesNotMatch(off, />MOAT<\/span>/);
+  assert.match(moatSwitch(on)[0], / checked>/);
+  assert.equal((on.match(/<div class="st-name">Command Code [^\n]*<span class="st-chip ">MOAT<\/span>/g) || []).length, 1);
+});
+
+test('the MOAT switch saves at once, and the chip and the quota follow', async () => {
+  const left = (id, fresh) => ({ keys: [{ n: 1, at: Date.now() / 1000, parts: [{ name: 'Balance', text: fresh ? '$5.00 left' : '$1.00 left' }] }] });
+  for (const [on, toast] of [
+    [true, 'success | Saved | Paid from your credits at MOAT prices now.'],
+    [false, 'success | Saved | Paid from your plan first again, then from your credits.'],
+  ]) {
+    const shown = { moat: on, after: withMOAT(on) };
+    const got = await renderPanel(withMOAT(!on), undefined, left, shown);
+    assert.equal(shown.sent, `/api/settings {"commandcode_moat":${on}}`);
+    assert.equal(shown.busy, true, 'no second click while it is saved');
+    assert.equal(got.toast, toast);
+    assert.equal(/>MOAT<\/span>/.test(got.html), on);
+    assert.equal(/checked/.test(moatSwitch(got.html)[0]), on);
+    assert.equal(shown.asked.at(-1), 'commandcode again', 'the answer the server kept is from before');
+    assert.deepEqual(hints(shown.commandcode), ['$5.00 (Balance / $5.00 left)']);
+  }
+});
+
+test('a MOAT switch that is not saved goes back', async () => {
+  for (const on of [true, false]) {
+    const got = await renderPanel(withMOAT(!on), undefined, undefined, { moat: on, fail: 'HTTP 500' });
+    assert.equal(got.toast, 'error | Save failed | HTTP 500');
+    assert.equal(got.box.checked, !on);
+    assert.equal(got.box.disabled, false);
+  }
 });

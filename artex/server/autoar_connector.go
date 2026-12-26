@@ -41,7 +41,7 @@ func (s *Server) mcpFailure(err error, m *db.MCPServer, start time.Time) string 
 	}
 	problem := connectorProblem(err, m)
 	if hosts := s.refusedToTester(start); m.Transport == "stdio" && hosts != "" {
-		problem += " The scope guard did not let it reach " + hosts + ". To allow that, list the host in AUTOAR_HUNT_ALLOW_HOSTS in AutoAR's .env."
+		problem += " The scope guard did not let it reach " + hosts + ". To allow that for every hunt, an admin adds the host in AutoAR under Settings, Hunts."
 	}
 	return problem
 }

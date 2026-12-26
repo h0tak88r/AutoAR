@@ -116,12 +116,16 @@ func mcpRevealTestAccount(id int64) map[string]any {
 	return mcpText(mcpJSON(a))
 }
 
-func mcpDeleteTestAccount(id int64) map[string]any {
+func mcpDeleteTestAccount(args map[string]any) map[string]any {
+	id := int64(argInt(args, "id", 0))
 	if id <= 0 {
 		return mcpErr(fmt.Errorf("id is required"))
 	}
 	a, err := db.GetTargetTestAccount(id)
 	if err != nil {
+		return mcpErr(err)
+	}
+	if err := mcpSaidTwice(args, fmt.Sprint(id), "deleting a test account"); err != nil {
 		return mcpErr(err)
 	}
 	if err := db.DeleteTargetTestAccount(id); err != nil {

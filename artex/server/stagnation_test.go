@@ -310,3 +310,23 @@ func TestSteerWorkDoesNotCancelWritebackAndTargetHealthEvictsStagnation(t *testi
 	}
 	e.detachWork(42)
 }
+
+// A deferred built-in tool runs through ExecuteExtraTool and is still what it
+// is: a look at recorded traffic passes, other tools and MCP tools do not.
+func TestWarningsSeeTheDeferredBuiltinTool(t *testing.T) {
+	for _, warning := range []string{"Endpoint GET /a repeated 25 times", "[Target health] Target host 10.0.0.1:80 is down."} {
+		for _, tool := range []string{"traffic_object_flow", "traffic_blind_diff", "ingest_scan_output", "ghidra_job", "diff_identity"} {
+			direct := warningAppliesToTool(warning, tool, []byte(`{}`))
+			wrapped := warningAppliesToTool(warning, "ExecuteExtraTool", []byte(`{"tool_name":"`+tool+`","params":{}}`))
+			if wrapped != direct || direct == strings.HasPrefix(tool, "traffic_") {
+				t.Errorf("%q on %s: direct %v, wrapped %v", warning, tool, direct, wrapped)
+			}
+		}
+		// Only the built-in tools are looked through, whatever the inner name says.
+		for _, tool := range []string{"mcp__srv__traffic_list", "traffic_custom", "record_fact"} {
+			if !warningAppliesToTool(warning, "ExecuteExtraTool", []byte(`{"tool_name":"`+tool+`","params":{}}`)) {
+				t.Errorf("%q does not reach a wrapped %s", warning, tool)
+			}
+		}
+	}
+}

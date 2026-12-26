@@ -83,6 +83,9 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 	if !valid {
 		return actool.Errorf("NETWORK_INVALID_INPUT: invalid hostname or IP"), nil
 	}
+	if res, ok := askThroughGuard(ctx, taskID, target.Host, args.Reason); ok { // AutoAR: the scope guard asks the operator
+		return res, nil
+	}
 	if !SandboxRequired() {
 		return actool.Errorf("NETWORK_POLICY_UNAVAILABLE: network_access requires mandatory Docker task egress"), nil
 	}

@@ -23,11 +23,11 @@ func mcpRunScanTool(t *testing.T) mcpTool {
 func TestMCPRunScanAdvertisesEveryType(t *testing.T) {
 	tool := mcpRunScanTool(t)
 	enum := tool.InputSchema["properties"].(map[string]any)["type"].(map[string]any)["enum"].([]string)
-	if len(enum) != len(mcpScanTypes)+len(mcpSweepTypes) {
-		t.Fatalf("enum has %d types, dispatcher %d", len(enum), len(mcpScanTypes)+len(mcpSweepTypes))
+	if want := len(mcpScanTypes) + len(mcpSweepTypes) + 1; len(enum) != want { // and pipeline
+		t.Fatalf("enum has %d types, dispatcher %d", len(enum), want)
 	}
 	for _, n := range enum {
-		if _, ok := mcpScanTypes[n]; !ok && mcpSweepTypes[n] == "" {
+		if _, ok := mcpScanTypes[n]; !ok && mcpSweepTypes[n] == "" && n != scanTypePipeline {
 			t.Errorf("advertised type %q has no launcher", n)
 		}
 		if !strings.Contains(tool.Description, n+" (") {
@@ -94,6 +94,9 @@ func TestMCPScanBodyOptions(t *testing.T) {
 	}
 	if b := body("zerodays", "acme.com", map[string]any{"cves": []any{"cve-2025-14847"}}); b["cves"].([]string)[0] != "CVE-2025-14847" {
 		t.Fatalf("zerodays cves: %v", b)
+	}
+	if b := body("ffuf", "https://acme.com/FUZZ", map[string]any{"threads": float64(5), "recursion": true, "bypass_403": true}); b["threads"] != 5 || b["recursion"] != true || b["bypass_403"] != true {
+		t.Fatalf("ffuf: %v", b)
 	}
 	// Intrusive options are dropped even when sent.
 	b := body("zerodays", "acme.com", map[string]any{"dos_test": true, "domains_file": "/etc/passwd", "mongodb_host": "10.0.0.1"})

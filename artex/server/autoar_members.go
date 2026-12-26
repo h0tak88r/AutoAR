@@ -91,10 +91,14 @@ func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
 // tokens it knows; a note that speaks of another one is left out whole, and so are a link
 // that signs in by itself in the place of the domain and a key in that of the login, as on
 // AutoAR's own page (internal/api/hunt_accounts_api.go: keep noteNamesSecret, keyAsLogin and
-// what they use alike).
+// what they use alike). The login of an account that a program hands out is left out, as there,
+// with the names behind it in the note: which accounts, and who claimed them.
 func credentialFor(r *http.Request, c db.TaskCredential) db.TaskCredential {
 	if !isMember(r) {
 		return c
+	}
+	if before, _, issued := strings.Cut(c.Note, issuedNote); issued {
+		c.Username, c.Note = "(handed out by the program)", before+issuedNote
 	}
 	if noteNamesSecret(c.Note) {
 		c.Note = secretMask
@@ -109,6 +113,10 @@ func credentialFor(r *http.Request, c db.TaskCredential) db.TaskCredential {
 	}
 	return c
 }
+
+// issuedNote is what AutoAR writes into the note of such an account (issuedAccount in
+// internal/api/hunt_issued_accounts.go).
+const issuedNote = "The program hands it out"
 
 // accountDomain parts what an agent saved as the domain: scheme, who signs in, host, the rest.
 var accountDomain = regexp.MustCompile(`(?s)^(\w+://)?([^/?#]*@)?([^/?#]*)(.*)$`)

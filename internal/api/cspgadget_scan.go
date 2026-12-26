@@ -160,7 +160,7 @@ func isRegularFile(p string) bool {
 
 // mcpCSPGadgetResults answers scan_results for a csp-gadget scan: ranked
 // hosts (filter matches tier, host or signal) with their evidence.
-func mcpCSPGadgetResults(scanID, path, filter string, limit int) map[string]any {
+func mcpCSPGadgetResults(scanID, path, filter string, offset, limit int) map[string]any {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return mcpErr(err)
@@ -185,7 +185,7 @@ func mcpCSPGadgetResults(scanID, path, filter string, limit int) map[string]any 
 			continue
 		}
 		matched++
-		if len(out) < limit {
+		if matched > offset && len(out) < limit {
 			out = append(out, r)
 		}
 	}
@@ -193,7 +193,7 @@ func mcpCSPGadgetResults(scanID, path, filter string, limit int) map[string]any 
 	if len(rows) > 0 && rows[0].GadgetList != "" {
 		version = rows[0].GadgetList
 	}
-	return mcpText(mcpJSON(map[string]any{
+	return mcpRows(map[string]any{
 		"scan_id":             scanID,
 		"module":              cspgadget.ModuleName,
 		"note":                cspGadgetResultsNote,
@@ -202,5 +202,5 @@ func mcpCSPGadgetResults(scanID, path, filter string, limit int) map[string]any 
 		"tiers":               tiers,
 		"matched":             matched,
 		"returned":            out,
-	}))
+	}, matched, offset, len(out))
 }

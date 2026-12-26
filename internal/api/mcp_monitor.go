@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -24,7 +25,7 @@ import (
 //
 // action is one of list | add | remove | pause | resume; the alias layer in
 // mcp_server.go already restricts the advertised surface to those.
-func mcpMonitorTargets(action string, args map[string]any) map[string]any {
+func mcpMonitorTargets(role, action string, args map[string]any) map[string]any {
 	getStr := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
 	getInt := func(k string, def int) int {
 		if f, ok := args[k].(float64); ok {
@@ -74,7 +75,7 @@ func mcpMonitorTargets(action string, args map[string]any) map[string]any {
 	case "subdomain":
 		return mcpMonitorSubdomain(action, start, getStr, getInt, getBool)
 	case "port":
-		return mcpMonitorPort(action, start, getStr, getInt, getBool)
+		return mcpMonitorPort(role, action, start, getStr, getInt, getBool)
 	case "hunter":
 		return mcpMonitorHunter(action, start, getStr, getInt)
 	case "url":
@@ -240,10 +241,10 @@ func mcpMonitorSubdomain(action string, start bool, getStr func(string) string, 
 		}
 		return mcpText(fmt.Sprintf("subdomain monitor target %d resumed", id))
 	}
-	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run and files need kind=js, changes takes any kind)"))
+	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run needs kind=port or js, files kind=js, changes takes any kind)"))
 }
 
-func mcpMonitorPort(action string, start bool, getStr func(string) string, getInt func(string, int) int, getBool func(string) (bool, bool)) map[string]any {
+func mcpMonitorPort(role, action string, start bool, getStr func(string) string, getInt func(string, int) int, getBool func(string) (bool, bool)) map[string]any {
 	switch action {
 	case "list":
 		targets, err := db.ListPortMonitorTargets()
@@ -322,8 +323,20 @@ func mcpMonitorPort(action string, start bool, getStr func(string) string, getIn
 		}
 		portmonitor.Kick()
 		return mcpText(fmt.Sprintf("port monitor target %d resumed", id))
+
+	case "run":
+		id := getInt("id", 0)
+		if id <= 0 {
+			return mcpErr(fmt.Errorf("id is required (kind=port run)"))
+		}
+		out, err := mcpPage(role, apiScanPortMonitorTarget, mcpPageCall{ID: strconv.Itoa(id), Body: map[string]any{}})
+		if err != nil {
+			return mcpErr(err)
+		}
+		auditActor(mcpActorOf(role), "run_monitor_target", strconv.Itoa(id), "kind=port")
+		return mcpText(mcpStrArg(out["message"]))
 	}
-	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run and files need kind=js, changes takes any kind)"))
+	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run needs kind=port or js, files kind=js, changes takes any kind)"))
 }
 
 func mcpMonitorHunter(action string, start bool, getStr func(string) string, getInt func(string, int) int) map[string]any {
@@ -393,7 +406,7 @@ func mcpMonitorHunter(action string, start bool, getStr func(string) string, get
 		}
 		return mcpText(fmt.Sprintf("hunter monitor target %d resumed", id))
 	}
-	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run and files need kind=js, changes takes any kind)"))
+	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run needs kind=port or js, files kind=js, changes takes any kind)"))
 }
 
 func mcpMonitorURL(action string, start bool, getStr func(string) string, getInt func(string, int) int) map[string]any {
@@ -482,5 +495,5 @@ func mcpMonitorURL(action string, start bool, getStr func(string) string, getInt
 		monitor.StartURLMonitorDaemon()
 		return mcpText(fmt.Sprintf("url monitor target %d resumed", id))
 	}
-	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run and files need kind=js, changes takes any kind)"))
+	return mcpErr(fmt.Errorf("monitor_targets: action must be one of list | add | remove | pause | resume (run needs kind=port or js, files kind=js, changes takes any kind)"))
 }

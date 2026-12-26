@@ -2,13 +2,17 @@ package api
 
 // The saved test accounts on the engine's pages, for the admin: in the New hunt form, and on
 // the page of a hunt, where they are added to one that has already started. The pages only
-// name an account. Its password goes from AutoAR to the engine.
+// name an account. Its password goes from AutoAR to the engine. With them come the sign-ins
+// that the program hands out (hunt_issued_accounts.go). The agents of a hunt are told which
+// ones it was not given.
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,44 +20,93 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/h0tak88r/AutoAR/internal/accounts"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// huntAccountsWait is how long the page of a hunt waits for its accounts.
-const huntAccountsWait = 15 * time.Second
+const (
+	huntAccountsWait     = 15 * time.Second // how long the page of a hunt waits for its accounts
+	huntKnownAccountsMax = 10               // named in the text of a hunt
+)
 
-// apiHuntEngineTestAccounts lists the saved test accounts of a program.
+// apiHuntEngineTestAccounts lists the saved test accounts of a program, and with its platform
+// what the program hands out.
 func apiHuntEngineTestAccounts(c *gin.Context) {
-	rows, herr := huntSavedAccounts(c.Query("program"), nil)
-	huntAnswer(c, http.StatusOK, gin.H{"accounts": rows}, herr)
+	list, herr := huntSavedAccounts(huntProgramIDOf(c.Query("platform"), c.Query("program")))
+	huntAnswer(c, http.StatusOK, gin.H{"accounts": huntAccountRows(list)}, herr)
 }
 
 // apiHuntTaskAccounts lists the saved test accounts that the hunt :id does not have yet.
 func apiHuntTaskAccounts(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), huntAccountsWait)
+	p, list, herr := huntTaskAccountsLeft(c.Request.Context(), c.Param("id"))
+	rows := huntAccountRows(list)
+	for i, a := range list {
+		rows[i]["fits"] = p.fits(a) && !a.Locked // else it is refused
+	}
+	huntAnswer(c, http.StatusOK, gin.H{"accounts": rows}, herr)
+}
+
+// huntTaskAccountsLeft are the accounts for the program of the hunt id that it does not have yet.
+func huntTaskAccountsLeft(ctx context.Context, id string) (*huntProgram, []*db.TargetTestAccount, *huntError) {
+	ctx, cancel := context.WithTimeout(ctx, huntAccountsWait)
 	defer cancel()
-	id := c.Param("id")
 	cl, p, herr := huntTaskScope(ctx, id)
 	if herr != nil || p == nil {
-		huntAnswer(c, http.StatusOK, gin.H{"accounts": []gin.H{}}, herr)
-		return
+		return nil, nil, herr
 	}
 	var has []huntCredential
 	if err := cl.JSON(ctx, http.MethodGet, "/api/tasks/"+id+"/credentials", nil, &has); err != nil {
-		huntAnswer(c, 0, nil, huntEngineFailure("The accounts of the hunt could not be read", err, true))
-		return
+		return nil, nil, huntEngineFailure("The accounts of the hunt could not be read", err, true)
+	}
+	list, herr := p.accountsLeft(has)
+	return p, list, herr
+}
+
+// accountsLeft are the accounts for the program that are not among those a hunt has.
+func (p *huntProgram) accountsLeft(has []huntCredential) ([]*db.TargetTestAccount, *huntError) {
+	key := func(place, login string) string {
+		return db.HostOf(huntAccountPlace(place)) + " " + strings.ToLower(login)
 	}
 	there := map[string]bool{}
 	for _, a := range has {
 		if a.Password != "" { // without one an agent is still to register it
-			there[db.HostOf(huntAccountPlace(a.Domain))+" "+strings.ToLower(a.Username)] = true
+			there[key(a.Domain, a.Username)] = true
 		}
 	}
-	rows, herr := huntSavedAccounts(p.id.Handle, func(a *db.TargetTestAccount) bool {
-		return there[a.Host+" "+strings.ToLower(a.Login)]
-	})
-	huntAnswer(c, http.StatusOK, gin.H{"accounts": rows}, herr)
+	list, herr := huntSavedAccounts(p.id)
+	return slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return there[key(a.Host, a.Login)] }), herr
+}
+
+// moreAccounts tells a new hunt which accounts for its program it was not given: login and
+// host, no password. Every member can read the text of a hunt.
+func (p *huntProgram) moreAccounts(has []huntCredential) (out []string) {
+	list, herr := p.accountsLeft(has)
+	hide, err := huntAccountMask()
+	if herr != nil || err != nil {
+		log.Printf("[hunt-engine] accounts that %s was not given: %v %v", p.label(), herr, err)
+		return nil
+	}
+	for _, a := range list {
+		if p.fits(a) && !a.Locked {
+			out = append(out, huntKnownText(accountLogin(a, hide), 100)+" on "+huntKnownText(a.Host, 100))
+		}
+	}
+	if n := len(out) - huntKnownAccountsMax; n > 0 {
+		out = append(out[:huntKnownAccountsMax], fmt.Sprintf("%d more", n))
+	}
+	return out
+}
+
+// accountLogin is the login of an account as a member sees it: one that is a key is hidden, and
+// so is that of a set the program hands out, which only an admin may reveal.
+func accountLogin(a *db.TargetTestAccount, hide *strings.Replacer) string {
+	if a.ID < 0 {
+		return "(handed out by the program)"
+	}
+	row := testAccountListed{testAccountRow: redactTestAccount(a)}
+	row.hideSecrets(a, hide)
+	return row.Login
 }
 
 // apiHuntTaskAddAccount gives the saved test account {id} to the hunt :id.
@@ -125,22 +178,36 @@ func huntTaskScope(ctx context.Context, id string) (*huntengine.Client, *huntPro
 	return cl, p, nil
 }
 
-// huntSavedAccounts are the saved test accounts of a program that have a password, but for
-// those that skip names, as an admin sees them: without it.
-func huntSavedAccounts(program string, skip func(*db.TargetTestAccount) bool) ([]gin.H, *huntError) {
-	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Program: program, Limit: 1000})
-	if err != nil {
+// huntSavedAccounts are the accounts for a program that have a password: the saved ones, and
+// what the program hands out.
+func huntSavedAccounts(id huntProgramID) ([]*db.TargetTestAccount, *huntError) {
+	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Program: id.Handle, Limit: 1000})
+	issued, err2 := id.issued()
+	here, err3 := id.here()
+	if err = errors.Join(err, err2, err3); err != nil {
 		log.Printf("[hunt-engine] list test accounts: %v", err)
 		return nil, huntRefuse(http.StatusInternalServerError, "The test accounts could not be read.")
 	}
+	list = slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return a.Secret == "" && !a.Locked || !here(a) })
+	return append(list, issued...), nil
+}
+
+// here returns a function that tells an account of the program from one of a program with the
+// same handle on another platform. One saved without a platform can be of either.
+func (id huntProgramID) here() (func(a *db.TargetTestAccount) bool, error) {
+	names, err := id.recordPlatforms()
+	return func(a *db.TargetTestAccount) bool {
+		return id.Platform == "" || huntHasFold(names, accounts.Canonical(a.Platform))
+	}, err
+}
+
+// huntAccountRows are accounts as an admin sees them: without the password.
+func huntAccountRows(list []*db.TargetTestAccount) []gin.H {
 	out := make([]gin.H, 0, len(list))
 	for _, a := range list {
-		if a.Secret == "" && !a.Locked || skip != nil && skip(a) {
-			continue
-		}
 		out = append(out, gin.H{"id": a.ID, "host": a.Host, "login": a.Login, "role": a.Role, "note": a.Note})
 	}
-	return out, nil
+	return out
 }
 
 // huntAccountPlace is where an account was made, as an agent wrote it: the first of

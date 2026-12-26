@@ -297,8 +297,8 @@ func TestRecordedSignInIsHidden(t *testing.T) {
 	}
 
 	ingest(record(`"Cookie":"sid=fake-recorded-1; lang=english; at=https://www.acme.test; jwt=\"fake.recorded=2\"","Authorization":"Bearer fake-recorded-3"`,
-		`"set-cookie":"sid=fake-recorded-4; Expires=Wed, 21 Oct 2037 07:28:00 GMT; HttpOnly, csrf=fake-recorded-5, k=fake,recorded-6; Path=/"`))
-	for _, v := range []string{"fake-recorded-1", "fake.recorded=2", "fake-recorded-3", "fake-recorded-4", "fake-recorded-5", "fake,recorded-6"} {
+		`"set-cookie":"sid=fake-recorded-4; Expires=Wed, 21 Oct 2037 07:28:00 GMT; HttpOnly, csrf=fake-recorded-5, k=fake,recorded-6; Path=/\nlines=fake-recorded-9; Path=/"`))
+	for _, v := range []string{"fake-recorded-9", "fake-recorded-1", "fake.recorded=2", "fake-recorded-3", "fake-recorded-4", "fake-recorded-5", "fake,recorded-6"} {
 		if got := mask("x " + v + " y"); strings.Contains(got, "recorded") {
 			t.Errorf("a member reads %s", got)
 		}
@@ -309,7 +309,7 @@ func TestRecordedSignInIsHidden(t *testing.T) {
 
 	// A site with a new cookie in every answer: at some point the headers go without them.
 	var many []string
-	for i := range recordedSecretsMax - 6 {
+	for i := range recordedSecretsMax - 7 {
 		many = append(many, fmt.Sprintf("fake-rotated-%d", i))
 	}
 	if err := s.m.pg.HideTaskSecrets(t.Context(), hunt, "attacker", many, 0); err != nil {

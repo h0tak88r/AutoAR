@@ -270,7 +270,7 @@ func apiFetchScope(c *gin.Context) {
 		opts.Token = req.Token
 		opts.Email = firstNonEmpty(req.Email, os.Getenv("YWH_EMAIL"))
 		opts.Password = firstNonEmpty(req.Password, os.Getenv("YWH_PASSWORD"))
-		programs, fetchErr = fetchScopeIsolated(ctx, opts)
+		programs, fetchErr = fetchScope(ctx, opts)
 		accountsUsed = 1
 	} else {
 		// No explicit creds → fetch across every stored account for the platform and merge.
@@ -292,7 +292,7 @@ func apiFetchScope(c *gin.Context) {
 			opts.Token = a.Token
 			opts.Email = a.Email
 			opts.Password = a.Password
-			ps, e := fetchScopeIsolated(ctx, opts)
+			ps, e := fetchScope(ctx, opts)
 			if e != nil {
 				if fetchErr == nil {
 					fetchErr = e
@@ -369,6 +369,9 @@ const scopeFetchTimeout = 30 * time.Minute
 
 // scopeFetchSlots bounds concurrent scope-fetch children.
 var scopeFetchSlots = make(chan struct{}, 2)
+
+// fetchScope is a seam for tests.
+var fetchScope = fetchScopeIsolated
 
 // fetchScopeIsolated runs scopemod.FetchScope in a disposable `scope-fetch`
 // child process. bbscope log.Fatal()s (os.Exit) on HTTP errors, stale tokens

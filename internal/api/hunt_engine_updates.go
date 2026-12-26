@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -17,18 +16,16 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
-	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 // What the engine's workers tested goes into AutoAR's Coverage, the credentials they
-// wrote on the assets of a target into Found Secrets, the accounts they registered into
-// Test accounts, and a hunt that waits for a person says so.
+// wrote on the assets of a target into Found Secrets, and the accounts they registered
+// into Test accounts. The news of the hunts comes with them.
 
 const (
 	huntCoverageCursorKey = "hunt_engine.coverage_after"
 	huntSecretsCursorKey  = "hunt_engine.secrets_after"
 	huntAccountsCursorKey = "hunt_engine.accounts_after"
-	huntWaitingKey        = "hunt_engine.waiting"
 	huntUpdatePagesMax    = 20
 	huntCoverageSource    = "autoar-hunt"
 )
@@ -64,16 +61,8 @@ type huntSavedAccount struct {
 	At       int64  `json:"at"`    // microseconds since 1970
 }
 
-type huntQuestion struct {
-	ID       string `json:"id"`
-	TaskID   int64  `json:"task_id"`
-	Task     string `json:"task"`
-	IntentID int64  `json:"intent_id"`
-	Question string `json:"question"`
-}
-
 // syncHuntUpdates copies the coverage, the leaked secrets and the accounts recorded since
-// the last round and tells about new secrets, questions and approvals.
+// the last round and tells about new secrets and what else is new in the hunts.
 func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	hide, err := huntAccountMask()
 	if err != nil {
@@ -93,12 +82,16 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	}
 	accountsAfter, _ := strconv.ParseInt(saved, 10, 64)
 	programs := map[int64]*huntProgram{}
-	var questions []huntQuestion
+	told, err := huntToldSoFar()
+	if err != nil {
+		return err
+	}
+	var news huntNews
 	var found []*db.FoundSecret
 	// Also when the round fails later on: the next one finds these stored.
 	defer func() { notifyHuntSecrets(found, hide) }()
-	// A row that could not be stored comes again with the next round. Who waits
-	// for an answer is told all the same.
+	// A row that could not be stored comes again with the next round. The news is
+	// told all the same.
 	var failed error
 pages:
 	for range huntUpdatePagesMax {
@@ -110,12 +103,12 @@ pages:
 			Accounts  []huntSavedAccount   `json:"accounts"`
 			AccountTo int64                `json:"accounts_next"`
 			More      bool                 `json:"more"`
-			Questions []huntQuestion       `json:"questions"`
+			huntNews
 		}
-		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d&secrets_after=%d&accounts_after=%d", after, secretsAfter, accountsAfter), nil, &out); err != nil {
+		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d&secrets_after=%d&accounts_after=%d&ended_after=%d", after, secretsAfter, accountsAfter, told.endedAfter()), nil, &out); err != nil {
 			return err
 		}
-		questions = out.Questions
+		news = out.huntNews
 		for _, a := range out.Accounts {
 			if err := storeHuntAccount(a, huntTaskProgram(programs, a.TaskID)); err != nil {
 				failed = fmt.Errorf("test account of task %d: %w", a.TaskID, err)
@@ -170,7 +163,7 @@ pages:
 			break
 		}
 	}
-	return errors.Join(failed, notifyHuntWaiting(ctx, cl, questions, hide))
+	return errors.Join(failed, tellHuntNews(news, told, hide))
 }
 
 // storeHuntSecret puts a leaked value into Found Secrets, which only the admin
@@ -288,17 +281,6 @@ func notifyHuntSecrets(found []*db.FoundSecret, hide *strings.Replacer) {
 	}
 	n.Body = strings.Join(lines, "\n")
 	huntTell(n)
-}
-
-// huntTell puts a notice into the app and onto the channel of the hunts.
-func huntTell(n db.Notification) {
-	if err := db.CreateNotification(n); err != nil {
-		log.Printf("[hunt-engine] notification failed: %v", err)
-	}
-	if n.Kind == huntModelNotifKind { // members can read the channel
-		n.Body = "An admin sees more in Settings, AI Providers."
-	}
-	huntNotifyChannel(utils.DiscordCard{Title: n.Title, URL: n.Link, Text: utils.DiscordEscape(n.Body)})
 }
 
 // huntTaskProgram is the program a task was started for, or nil.
@@ -518,63 +500,4 @@ func huntOtherFindingAt(cell db.HuntCoverage, fkey string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// ── A hunt that waits ────────────────────────────────────────────────────────
-
-// notifyHuntWaiting tells the team once about each question and each approval a
-// hunt waits for, in the app and on the channel of the hunts. What the command or
-// request is stays in the hunt: it can hold a password.
-func notifyHuntWaiting(ctx context.Context, cl *huntengine.Client, questions []huntQuestion, hide *strings.Replacer) error {
-	var pending struct {
-		Pending []struct {
-			ID huntID `json:"id"`
-		} `json:"pending"`
-	}
-	if err := cl.JSON(ctx, http.MethodGet, "/api/intercept/pending", nil, &pending); err != nil {
-		return err
-	}
-	saved, err := db.GetSetting(huntWaitingKey)
-	if err != nil {
-		return err
-	}
-	var told, now []string
-	_ = json.Unmarshal([]byte(saved), &told)
-	var send []db.Notification
-	for _, q := range questions {
-		key := "q" + q.ID
-		if now = append(now, key); slices.Contains(told, key) {
-			continue
-		}
-		session := "intent:" + strconv.FormatInt(q.IntentID, 10) // the worker's own session, where it is answered
-		if q.IntentID == 0 {
-			session = "main:0" // the hunt itself waits, its planner reads the answer
-		}
-		send = append(send, db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt needs you",
-			Body: clipRunes(q.Task, 100) + ": " + clipRunes(redactHuntText(hide.Replace(q.Question)), 400),
-			Link: huntPagePrefix + huntTaskPath(strconv.FormatInt(q.TaskID, 10)) + "&tab=sessions&session=" + session})
-	}
-	fresh := 0
-	for _, a := range pending.Pending {
-		key := "a" + strconv.FormatInt(int64(a.ID), 10)
-		if now = append(now, key); !slices.Contains(told, key) {
-			fresh++
-		}
-	}
-	if fresh > 0 {
-		send = append(send, db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt waits for an approval",
-			Body: fmt.Sprintf("%d new, %d open. The agents stand still until you allow or refuse.", fresh, len(pending.Pending)),
-			Link: huntPagePrefix + "/system/intercept/"})
-	}
-	if slices.Equal(told, now) {
-		return nil
-	}
-	raw, _ := json.Marshal(now)
-	if err := db.SetSetting(huntWaitingKey, string(raw)); err != nil {
-		return err
-	}
-	for _, n := range send {
-		huntTell(n)
-	}
-	return nil
 }

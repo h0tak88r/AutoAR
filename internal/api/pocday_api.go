@@ -154,7 +154,7 @@ func apiPocdaySettings(c *gin.Context) {
 		return
 	}
 	onOff := map[bool]string{true: "on", false: "off"}[*body.Approval]
-	if err := db.SetSetting(cveScanApprovalKey, onOff); err != nil {
+	if err := saveEnvSetting(cveScanApprovalKey, onOff); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

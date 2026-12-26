@@ -82,6 +82,10 @@ func TestNucleiWatchHoldReason(t *testing.T) {
 	if err := db.SetSetting("NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY", "bogus"); err != nil {
 		t.Fatal(err)
 	}
+	if got := nucleiTemplateAutoRunMinSeverity(); got != "low" {
+		t.Fatalf("unknown floor saved = %q, want the server's low", got)
+	}
+	t.Setenv("NUCLEI_TEMPLATE_AUTORUN_MIN_SEVERITY", "bogus")
 	if got := nucleiTemplateAutoRunMinSeverity(); got != "medium" {
 		t.Fatalf("unknown floor = %q, want medium", got)
 	}

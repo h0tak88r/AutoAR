@@ -464,6 +464,20 @@ func TestExtractTargetsVersionTokensAndBoundaries(t *testing.T) {
 	}), app)
 }
 
+// py_exec is read like a tool the gate does not know: every string is scanned, so
+// the literal targets of the code are found, also in a repeated key. The last two
+// cases document what is not seen: a bare host name, and a name built when it runs.
+func TestExtractPyExecTargets(t *testing.T) {
+	code := func(c string) []Target { return targetsOf("py_exec", map[string]string{"code": c}) }
+	wantTargets(t, "url", code(`requests.get("https://app.example.com/x")`), Target{TargetDomain, "app.example.com", 443})
+	wantTargets(t, "address", code(`s.connect(("203.0.113.7", 8080))`), Target{TargetIP, "203.0.113.7", 0})
+	wantTargets(t, "host and port", code(`open_connection("db.example.com:5432")`), Target{TargetDomain, "db.example.com", 5432})
+	wantTargets(t, "repeated key", ExtractTargets("py_exec", []byte(`{"code":"get('http://203.0.113.7:81/')","code":"get('http://203.0.113.8:81/')"}`)),
+		Target{TargetIP, "203.0.113.7", 81}, Target{TargetIP, "203.0.113.8", 81})
+	wantTargets(t, "bare host", code(`HTTPSConnection("app.example.com")`))
+	wantTargets(t, "built name", code(`requests.get(f"https://{host}/")`))
+}
+
 // Every MCP tool and every deferred custom tool is called through
 // ExecuteExtraTool: the gate reads the inner tool name and its parameters.
 func TestExtractUnwrapsExecuteExtraTool(t *testing.T) {

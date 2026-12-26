@@ -108,6 +108,15 @@ type SourceRoute struct {
 	AuthHint  string   `json:"auth_hint"`
 	Params    []string `json:"params,omitempty"`
 	RiskHints []string `json:"risk_hints,omitempty"`
+	seen      routeSeen
+}
+
+// routeSeen is what the extractor saw of a route beyond the document. Neither the
+// JSON form nor SurfaceHash holds it.
+type routeSeen struct {
+	at    int  // line of the function that handles it, when its place tells
+	whole bool // declared on the application itself: nothing is mounted in front
+	text  bool // in a comment or a docstring
 }
 
 // SourceSink is one statically discovered dangerous sink with bounded,
@@ -118,6 +127,19 @@ type SourceSink struct {
 	Line    int    `json:"line"`
 	Symbol  string `json:"symbol,omitempty"`
 	Snippet string `json:"snippet,omitempty"`
+	// Function is the function the sink is in and Param the request parameter that
+	// reaches it, when known. SurfaceHash leaves both out: a surface ingested before
+	// they existed is still the same one.
+	Function string `json:"function,omitempty"`
+	Param    string `json:"param,omitempty"`
+	seen     sinkSeen
+}
+
+// sinkSeen is the same for a sink.
+type sinkSeen struct {
+	at   int  // line of the declaration of Function
+	text bool // in a comment or a docstring
+	body bool // Param is read from the body of the request
 }
 
 // ExtractStats tracks bounded scan progress and truncation.
@@ -720,6 +742,7 @@ type routeAcc struct {
 	authHint  string
 	params    map[string]struct{}
 	riskHints map[string]struct{}
+	seen      routeSeen
 }
 
 func routeKeyLess(a, b routeKey) bool {
@@ -837,6 +860,7 @@ func (c *boundedRouteCollector) add(r SourceRoute) {
 	acc := &routeAcc{
 		key:      k,
 		authHint: AuthHintUnknown,
+		seen:     r.seen,
 	}
 	mergeRouteField(acc, handler, authHint, r.Params, r.RiskHints)
 	c.byKey[k] = acc
@@ -860,6 +884,7 @@ func (c *boundedRouteCollector) finalize() ([]SourceRoute, bool) {
 			AuthHint:  acc.authHint,
 			Params:    sortedSetKeys(acc.params),
 			RiskHints: sortedSetKeys(acc.riskHints),
+			seen:      acc.seen,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -887,8 +912,19 @@ type sinkKey struct {
 }
 
 type sinkAcc struct {
-	key     sinkKey
-	snippet string
+	key             sinkKey
+	snippet         string
+	function, param string
+	seen            sinkSeen
+}
+
+// least returns the first of two strings in order, an empty one last, so that the
+// result does not depend on which came first.
+func least(a, b string) string {
+	if a == "" || b != "" && b < a {
+		return b
+	}
+	return a
 }
 
 func sinkKeyLess(a, b sinkKey) bool {
@@ -918,6 +954,8 @@ func (h *sinkMaxHeap) Pop() any {
 	*h = old[:n-1]
 	return item
 }
+
+const maxFunctionName = 80 // runes
 
 type boundedSinkCollector struct {
 	maxItems        int // <0: unlimited, 0: suppress all, >0: bounded top-K
@@ -959,10 +997,18 @@ func (c *boundedSinkCollector) add(sk SourceSink) {
 		line:   line,
 	}
 	snip := sanitizeSinkSnippet(kind, sk.Snippet, c.maxSnippetRunes)
+	function, param := BoundSnippet(sk.Function, maxFunctionName), RedactSecrets(sk.Param)
+	if !reParamName.MatchString(param) {
+		param = ""
+	}
 
 	if existing, ok := c.byKey[k]; ok {
-		if snip != "" && (existing.snippet == "" || snip < existing.snippet) {
-			existing.snippet = snip
+		existing.snippet = least(existing.snippet, snip)
+		if least(existing.function, function) != existing.function {
+			existing.function, existing.seen.at = function, sk.seen.at
+		}
+		if least(existing.param, param) != existing.param {
+			existing.param, existing.seen.body = param, sk.seen.body
 		}
 		return
 	}
@@ -978,8 +1024,11 @@ func (c *boundedSinkCollector) add(sk SourceSink) {
 	}
 
 	acc := &sinkAcc{
-		key:     k,
-		snippet: snip,
+		key:      k,
+		snippet:  snip,
+		function: function,
+		param:    param,
+		seen:     sk.seen,
 	}
 	c.byKey[k] = acc
 	if c.maxItems > 0 {
@@ -994,11 +1043,14 @@ func (c *boundedSinkCollector) finalize() ([]SourceSink, bool) {
 	out := make([]SourceSink, 0, len(c.byKey))
 	for _, acc := range c.byKey {
 		out = append(out, SourceSink{
-			Kind:    acc.key.kind,
-			File:    acc.key.file,
-			Line:    acc.key.line,
-			Symbol:  acc.key.symbol,
-			Snippet: acc.snippet,
+			Kind:     acc.key.kind,
+			File:     acc.key.file,
+			Line:     acc.key.line,
+			Symbol:   acc.key.symbol,
+			Snippet:  acc.snippet,
+			Function: acc.function,
+			Param:    acc.param,
+			seen:     acc.seen,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {

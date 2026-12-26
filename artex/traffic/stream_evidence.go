@@ -2,80 +2,120 @@ package traffic
 
 import (
 	"bytes"
-	"database/sql"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"strings"
+	"io"
+	"slices"
+	"unicode/utf8"
 )
 
-// streamEvidence gives a cited WebSocket or event stream its messages as bodies: what
-// the client sent is the request, what the target sent is the response. The exchange
-// itself holds only the handshake, while the index counts the bytes of the messages,
-// so without them no finding could cite a stream.
-func (t *Traffic) streamEvidence(e *EvidenceExchange) error {
-	ctype := strings.ToLower(e.ContentType)
-	sse := strings.Contains(ctype, "text/event-stream")
-	if !sse && ctype != "websocket" {
-		return nil
-	}
-	rows, err := t.db.Query(`SELECT direction,kind,event,event_id,retry,size,payload,payload_blob FROM stream_messages WHERE exchange_id=? ORDER BY seq`, e.ID)
+// maxStreamTranscript bounds each direction of a transcript. The check of a
+// quote reads no more than this of a bound body, so it must not grow past
+// verificationReadCap of the server.
+const maxStreamTranscript = 4 << 20
+
+// StreamTranscript returns the recorded messages of a WebSocket or SSE exchange
+// as text, one side each, for the evidence of a finding. ok is false when the
+// exchange has none. A message is framed as "#<seq> bytes=<len>", with the event
+// name when it is not "message", a line feed, the exact <len> bytes of its
+// payload (as recorded, or as "hex:" when it is no text), and a trailing line
+// feed. The explicit byte length keeps payload text from forging a message
+// boundary. Many servers send their JSON in binary messages, so the kind of a
+// message does not decide that. Nothing else is added. A side that does not fit
+// keeps its newest messages; the first number shows that others came before.
+//
+// It takes no lock: the evidence store calls it from the ReadEvidence callback,
+// which holds wmu.
+func (t *Traffic) StreamTranscript(ctx context.Context, id string) (c2s, s2c []byte, ok bool, err error) {
+	rows, err := t.db.QueryContext(ctx, `SELECT seq,direction,event,payload,COALESCE(payload_blob,''),truncated
+FROM stream_messages WHERE exchange_id=? AND direction IN ('c2s','s2c') ORDER BY seq DESC`, id)
 	if err != nil {
-		return err
+		return nil, nil, false, err
 	}
 	defer rows.Close()
-	var sent, got bytes.Buffer
-	recorded := false
+	type side struct {
+		frames [][]byte
+		size   int
+		full   bool
+	}
+	sides := map[string]*side{"c2s": {}, "s2c": {}}
 	for rows.Next() {
-		var direction, event, eventID string
-		var kind, retry, size int
+		var seq int64
+		var direction, event, blob string
 		var payload []byte
-		var blob sql.NullString
-		if err := rows.Scan(&direction, &kind, &event, &eventID, &retry, &size, &payload, &blob); err != nil {
-			return err
+		var truncated bool
+		if err := rows.Scan(&seq, &direction, &event, &payload, &blob, &truncated); err != nil {
+			return nil, nil, false, err
 		}
-		if blob.String != "" { // payload is only a preview then
-			if payload, _, err = t.BlobRange(blob.String, 0, maxStreamPayload); err != nil {
-				return err
-			}
-		}
-		recorded = true
-		out := &got
-		if direction == "c2s" {
-			out = &sent
-		}
-		switch {
-		case direction == "meta":
-			fmt.Fprintf(out, "[not recorded: %s]\n", payload)
+		ok = true
+		s := sides[direction]
+		if s.full {
 			continue
-		case sse:
-			if event != "" && event != "message" {
-				fmt.Fprintf(out, "event: %s\n", event)
-			}
-			if eventID != "" {
-				fmt.Fprintf(out, "id: %s\n", eventID)
-			}
-			if retry > 0 {
-				fmt.Fprintf(out, "retry: %d\n", retry)
-			}
-			fmt.Fprintf(out, "data: %s\n", bytes.ReplaceAll(payload, []byte("\n"), []byte("\ndata: ")))
-		case kind == wsBinary:
-			fmt.Fprintf(out, "hex:%x\n", payload)
-		default:
-			out.Write(payload)
-			out.WriteByte('\n')
 		}
-		if len(payload) < size {
-			fmt.Fprintf(out, "[%d of %d bytes recorded]\n", len(payload), size)
+		if blob != "" {
+			if payload, err = t.messageBlob(blob); err != nil {
+				return nil, nil, false, fmt.Errorf("message %d: %w", seq, err)
+			}
 		}
-		if sse {
-			out.WriteByte('\n')
+		if truncated {
+			// The size limit may have cut a character in two.
+			payload = []byte(truncateUTF8(payload, len(payload)-1))
 		}
+		body := transcriptText(payload)
+		frame := fmt.Appendf(nil, "#%d bytes=%d", seq, len(body))
+		if event != "" && event != "message" {
+			frame = append(append(frame, ' '), transcriptHeaderText([]byte(event))...)
+		}
+		frame = append(frame, '\n')
+		frame = append(append(frame, body...), '\n')
+		if s.size+len(frame) > maxStreamTranscript {
+			s.full = true
+			continue
+		}
+		s.size += len(frame)
+		s.frames = append(s.frames, frame)
 	}
-	if err := rows.Err(); err != nil || !recorded {
-		return err
+	if err := rows.Err(); err != nil {
+		return nil, nil, false, err
 	}
-	e.Response, e.RespLen, e.RespHash = &got, int64(got.Len()), ""
-	if !sse {
-		e.Request, e.ReqLen, e.ReqHash = &sent, int64(sent.Len()), ""
+	for _, s := range sides {
+		slices.Reverse(s.frames)
 	}
-	return nil
+	return bytes.Join(sides["c2s"].frames, nil), bytes.Join(sides["s2c"].frames, nil), ok, nil
+}
+
+// messageBlob reads a spilled message whole and checks it against its hash.
+func (t *Traffic) messageBlob(hash string) ([]byte, error) {
+	f, _, err := t.Blob(hash)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != hash {
+		return nil, fmt.Errorf("stored message %s is damaged", hash)
+	}
+	return data, nil
+}
+
+// transcriptText keeps a transcript readable as text: one byte that is not
+// would make the whole body unusable for a quote.
+func transcriptText(b []byte) []byte {
+	if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+		return hex.AppendEncode([]byte("hex:"), b)
+	}
+	return b
+}
+
+// transcriptHeaderText keeps an event name on a single header line.
+func transcriptHeaderText(b []byte) []byte {
+	if bytes.IndexAny(b, "\x00\r\n") >= 0 || !utf8.Valid(b) {
+		return hex.AppendEncode([]byte("hex:"), b)
+	}
+	return b
 }

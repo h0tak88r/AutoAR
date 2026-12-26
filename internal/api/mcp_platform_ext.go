@@ -16,31 +16,31 @@ import (
 
 // ───────────────────────── corpus: domains / subdomains ─────────────────────
 
-func mcpListDomains() map[string]any {
+func mcpListDomains(args map[string]any) map[string]any {
 	rows, err := db.ListDomainsWithCounts()
 	if err != nil {
 		return mcpErr(err)
 	}
-	return mcpText(mcpJSON(rows))
+	return mcpText(mcpJSON(mcpListPart("domains", rows, args, 500, 5000)))
 }
 
-func mcpListSubdomains(getStr func(string) string, getBool func(string) (bool, bool)) map[string]any {
-	domain := getStr("domain")
+func mcpListSubdomains(args map[string]any) map[string]any {
+	domain := argStr(args, "domain")
 	if domain == "" {
 		return mcpErr(fmt.Errorf("domain is required (corpus subdomains)"))
 	}
-	if live, ok := getBool("live"); ok && live {
+	if argBool(args, "live") {
 		rows, err := db.ListLiveSubdomains(domain)
 		if err != nil {
 			return mcpErr(err)
 		}
-		return mcpText(mcpJSON(rows))
+		return mcpText(mcpJSON(mcpListPart("subdomains", rows, args, 500, 5000)))
 	}
 	subs, err := db.ListSubdomains(domain)
 	if err != nil {
 		return mcpErr(err)
 	}
-	return mcpText(mcpJSON(map[string]any{"domain": domain, "count": len(subs), "subdomains": subs}))
+	return mcpText(mcpJSON(mcpListPart("subdomains", subs, args, 500, 5000)))
 }
 
 // ───────────────────────── coverage: map / resolve / skip ───────────────────
@@ -241,13 +241,13 @@ func mcpProgramSetIntel(getStr func(string) string, args map[string]any) map[str
 
 // mcpListSubmissions lists platform submissions. A member sees everything but
 // the bounty amount (the dashboard hides it from members too).
-func mcpListSubmissions(role string, getStr func(string) string) map[string]any {
+func mcpListSubmissions(role string, args map[string]any) map[string]any {
 	rows, err := db.ListPlatformSubmissions()
 	if err != nil {
 		return mcpErr(err)
 	}
-	platform := strings.TrimSpace(strings.ToLower(getStr("platform")))
-	status := strings.TrimSpace(strings.ToLower(getStr("status")))
+	platform := strings.TrimSpace(strings.ToLower(argStr(args, "platform")))
+	status := strings.TrimSpace(strings.ToLower(argStr(args, "status")))
 	out := make([]db.PlatformSubmission, 0, len(rows))
 	for _, s := range rows {
 		if platform != "" && strings.ToLower(s.Platform) != platform {
@@ -262,5 +262,5 @@ func mcpListSubmissions(role string, getStr func(string) string) map[string]any 
 		}
 		out = append(out, s)
 	}
-	return mcpText(fmt.Sprintf("%d submission(s):\n%s", len(out), mcpJSON(out)))
+	return mcpText(mcpJSON(mcpListPart("submissions", out, args, 100, 1000)))
 }

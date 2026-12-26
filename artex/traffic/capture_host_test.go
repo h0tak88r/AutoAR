@@ -10,9 +10,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,11 +30,27 @@ import (
 // one plain-HTTP request as curl does, with its Host apart from the URL.
 func chainedWorker(t *testing.T, tr *Traffic, recorder string) (send func(target, host string) (int, string)) {
 	t.Helper()
+	addr := chainedEgress(t, tr, recorder, "")
+	return func(target, host string) (int, string) {
+		t.Helper()
+		return ask(t, addr, fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", target, host))
+	}
+}
+
+// chainedEgress starts the egress proxy and its direct leg, both through the
+// operator's proxy at upstream when it is set, and returns the address for workers.
+func chainedEgress(t *testing.T, tr *Traffic, recorder, upstream string) string {
+	t.Helper()
 	logger := sandbox.NewEgressLogger("42", filepath.Join(t.TempDir(), "egress.jsonl"), io.Discard)
 	t.Cleanup(func() { logger.Close() })
 	pol, err := sandbox.NewEgressPolicy("42", nil, []string{"127.0.0.1/32"}, logger)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if upstream != "" {
+		if err := pol.UseUpstreamProxy(context.Background(), upstream); err != nil {
+			t.Fatal(err)
+		}
 	}
 	serve := func(p *sandbox.EgressProxy) string {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -56,23 +74,113 @@ func chainedWorker(t *testing.T, tr *Traffic, recorder string) (send func(target
 	}
 	worker := sandbox.NewEgressProxy(pol)
 	worker.Capture = &sandbox.CaptureChain{Upstream: strings.TrimPrefix(recorder, "http://"), DirectPort: port.Port, Token: tr.CaptureToken(), TaskID: "42"}
-	addr := serve(worker)
-	return func(target, host string) (int, string) {
-		t.Helper()
-		c, err := net.Dial("tcp", addr)
-		if err != nil {
-			t.Fatal(err)
+	return serve(worker)
+}
+
+// ask sends one raw request to the proxy at addr.
+func ask(t *testing.T, addr, request string) (int, string) {
+	t.Helper()
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(20 * time.Second))
+	_, _ = io.WriteString(c, request)
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+// A failure of the operator's upstream proxy is not one of the target: it is
+// neither reported nor stored, and interception goes on. A target that refuses the
+// connection behind a working upstream proxy is still reported.
+func TestUpstreamProxyFailureIsNotATransportFailureOfTheTarget(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	egress.SetProfile(egress.Profile{Name: "off"})
+	// Loopback is refused as the address of an upstream proxy.
+	var own string
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Is4() && !sandbox.IsNeverAllowedIP(p.Addr()) {
+			own = p.Addr().String()
 		}
-		defer c.Close()
-		_ = c.SetDeadline(time.Now().Add(20 * time.Second))
-		fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", target, host)
-		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
-		if err != nil {
-			t.Fatal(err)
+	}
+	if own == "" {
+		t.Skip("this host has no address besides loopback")
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(own, "0"))
+	if err != nil {
+		t.Skipf("no listener on %s: %v", own, err)
+	}
+	defer ln.Close()
+	var reply atomic.Uint32 // the SOCKS5 reply to every connect request
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				b := make([]byte, 64)
+				_, _ = c.Read(b)
+				_, _ = c.Write([]byte{5, 0})
+				_, _ = c.Read(b)
+				_, _ = c.Write([]byte{5, byte(reply.Load()), 0, 1, 0, 0, 0, 0, 0, 0})
+			}()
 		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		return resp.StatusCode, string(body)
+	}()
+
+	tr, _, recorder := startProxy(t)
+	seen := make(chan Observed, 16)
+	tr.AddTransportObserver(func(o Observed) { seen <- o })
+	addr := chainedEgress(t, tr, recorder, "socks5://"+ln.Addr().String())
+	for _, c := range []struct {
+		reply  uint32
+		target bool
+	}{{1, false}, {5, true}} { // general failure; connection refused by the target
+		reply.Store(c.reply)
+		for name, request := range map[string]string{
+			"plain HTTP":    "GET http://127.0.0.1:81/a HTTP/1.1\r\nHost: 127.0.0.1:81\r\nConnection: close\r\n\r\n",
+			"a Host apart":  "POST http://127.0.0.1:81/b HTTP/1.1\r\nHost: app.example.test\r\nConnection: close\r\nContent-Length: 300000\r\n\r\n" + strings.Repeat("x", 300000),
+			"HTTPS CONNECT": "CONNECT 127.0.0.1:81 HTTP/1.1\r\nHost: 127.0.0.1:81\r\n\r\n",
+			"a large body":  "PUT http://127.0.0.1:81/c HTTP/1.1\r\nHost: app.example.test\r\nConnection: close\r\nContent-Length: 16000000\r\n\r\n" + strings.Repeat("x", 16000000),
+		} {
+			if c.target && name == "a large body" {
+				continue // the client may lose the answer to a body that nobody reads
+			}
+			if code, _ := ask(t, addr, request); code != http.StatusBadGateway {
+				t.Errorf("reply %d, %s: status %d, want 502", c.reply, name, code)
+			}
+			// The recorder reports before it answers.
+			var got []Observed
+			for len(seen) > 0 {
+				got = append(got, <-seen)
+			}
+			if want := map[bool]int{true: 1}[c.target]; len(got) != want {
+				t.Errorf("reply %d, %s: %d transport failures of the target, want %d: %+v", c.reply, name, len(got), want, got)
+			}
+			if tr.tunneling("127.0.0.1") {
+				t.Errorf("reply %d, %s: the host is no longer intercepted", c.reply, name)
+				tr.pass.Delete("127.0.0.1")
+			}
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	var n int
+	if err := tr.DB().QueryRow(`SELECT count(*) FROM exchanges`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d exchanges stored (%v)", n, err)
+	}
+
+	// The text in a URL is not the answer of the direct leg.
+	if upstreamProxyFailed(&url.Error{Op: "Get", URL: "http://a.example/" + upstreamProxyLine, Err: io.EOF}) {
+		t.Error("a target can hide its failures behind a URL")
 	}
 }
 

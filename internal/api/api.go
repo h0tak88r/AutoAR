@@ -525,6 +525,7 @@ func SetupAPI() *gin.Engine {
 	// /api/config returns only version + auth flags without a valid token.
 	r.GET("/api/config", apiConfigHandler)
 	r.POST("/api/settings", auth, requireAdmin(), apiUpdateSettingsHandler)
+	r.GET("/api/settings/values", auth, requireAdmin(), apiSettingValues)
 	// Read-only health view for Settings ▸ Subfinder API keys. Admin-gated like
 	// the save endpoint: it reports which providers are configured, which is a
 	// hint about the deployment even though it returns no key material.
@@ -828,11 +829,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/scope-autopilot", apiScopeAutopilotStatus)
 		apiGroup.POST("/scope-autopilot/config", apiScopeAutopilotConfig)
 		apiGroup.POST("/scope-autopilot/plan", apiScopeAutopilotPlan)
-		// Continuous re-scan + periodic digest (Monitor extension) — a feature,
-		// not Settings/Money/secrets, so members configure it too (like the
-		// scope-autopilot config route above).
+		// Continuous re-scan + periodic digest (Monitor extension): everybody
+		// reads its state, and it is configured in Settings.
 		apiGroup.GET("/rescan-digest", apiRescanDigestStatus)
-		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
+		apiGroup.POST("/rescan-digest/config", requireAdmin(), apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
 		// AI provider management (Settings ▸ AI Providers) — admin only.
@@ -856,7 +856,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/nuclei/templates", apiListNucleiTemplates)
 		// Security Lab — JWT HMAC secret brute-force (client-side analyzer calls this)
 		apiGroup.POST("/jwt/brute", apiJWTBrute)
-		// Report Templates: members read and export them; writes stay the admin's.
+		// Report Templates: for admins and members alike.
 		apiGroup.GET("/report-templates", apiListReportTemplates)
 		apiGroup.GET("/report-templates/export", apiExportReportTemplates)
 		apiGroup.POST("/report-templates/import", apiImportReportTemplates)
@@ -864,9 +864,8 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/report-templates", apiSaveReportTemplate)
 		apiGroup.DELETE("/report-templates/:name", apiDeleteReportTemplate)
 
-		// Blind XSS: members read payloads and reports (captured cookies and
-		// storage masked for them, as for member MCP tokens); payload and
-		// report changes stay the admin's.
+		// Blind XSS: members do all of it too; captured cookies and storage
+		// are masked for them, as for member MCP tokens.
 		apiGroup.GET("/bxss/payloads", apiListBlindXSSPayloads)
 		apiGroup.POST("/bxss/payloads", apiCreateBlindXSSPayload)
 		apiGroup.PATCH("/bxss/payloads/:id", apiUpdateBlindXSSPayload)

@@ -613,7 +613,7 @@ func TestRefusedHostOfARetestIsPutToTheOperator(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, host := range []string{"no.pattern.test", "attacker.test"} {
-		if note := g.s.refusals(t.Context(), asks, owner, refuse(host)); !strings.Contains(note, host+" is out of scope") || len(asked()) != 0 {
+		if note := g.s.refusals(t.Context(), asks, nil, owner, refuse(host)); !strings.Contains(note, host+" is out of scope") || len(asked()) != 0 {
 			t.Errorf("%s: %d requests, %s", host, len(asked()), note)
 		}
 	}
@@ -634,7 +634,7 @@ func TestRefusedHostOfARetestIsPutToTheOperator(t *testing.T) {
 			t.Errorf("the finding page: %s", page)
 		}
 		note := make(chan string, 1)
-		go func() { note <- g.s.refusals(t.Context(), asks, owner, rs) }()
+		go func() { note <- g.s.refusals(t.Context(), asks, nil, owner, rs) }()
 		select {
 		case n := <-note:
 			t.Fatalf("%s: did not wait for the operator: %s", host, n)
@@ -650,7 +650,7 @@ func TestRefusedHostOfARetestIsPutToTheOperator(t *testing.T) {
 			t.Errorf("%s: %s", host, n)
 		}
 		if c.then != "" {
-			if n := g.s.refusals(t.Context(), asks, owner, rs); !strings.Contains(n, c.then) || len(asked()) != 0 {
+			if n := g.s.refusals(t.Context(), asks, nil, owner, rs); !strings.Contains(n, c.then) || len(asked()) != 0 {
 				t.Errorf("%s once more: %s", host, n)
 			}
 		}
@@ -660,11 +660,11 @@ func TestRefusedHostOfARetestIsPutToTheOperator(t *testing.T) {
 	rs := refuse("api-3.pattern.test")
 	ctx, stop := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer stop()
-	if n := g.s.refusals(ctx, asks, owner, rs); !strings.Contains(n, "has not decided") {
+	if n := g.s.refusals(ctx, asks, nil, owner, rs); !strings.Contains(n, "has not decided") {
 		t.Errorf("a stopped retest: %s", n)
 	}
 	start := time.Now()
-	if n := g.s.refusals(t.Context(), asks, owner, rs); !strings.Contains(n, "has not decided") || time.Since(start) > time.Second {
+	if n := g.s.refusals(t.Context(), asks, nil, owner, rs); !strings.Contains(n, "has not decided") || time.Since(start) > time.Second {
 		t.Errorf("waited again for %v: %s", time.Since(start), n)
 	}
 	g.s.finishRetest(r.ID, "stopped", "")

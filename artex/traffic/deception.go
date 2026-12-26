@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unique"
 
 	"github.com/Autumn-27/artex/db"
 	"golang.org/x/net/html"
@@ -38,7 +39,6 @@ type RouteHint struct {
 
 var (
 	deceptionHiddenStyleRe = regexp.MustCompile(`(?i)(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)(?:\s*!important)?\s*(?:;|$)`)
-	deceptionPathTokenRe   = regexp.MustCompile(`(?:^|[\s"'` + "`" + `(<={,:])(/[A-Za-z0-9._-][A-Za-z0-9._~/-]{0,199})`)
 	deceptionJSPathRe      = regexp.MustCompile(`["'` + "`" + `](/[A-Za-z0-9._~!$&()*+,;=:@%{}?/-]{1,199})["'` + "`" + `]`)
 	deceptionStaticExt     = map[string]bool{
 		".css": true, ".js": true, ".mjs": true, ".map": true, ".json": true,
@@ -315,14 +315,28 @@ func deceptionExtractJSONPaths(text string, add func(string, RouteProvenance)) {
 	walk(root)
 }
 
+// deceptionPathTokens returns the tokens of text that look like a path: a slash
+// at the start of the text or after a space, a quote or one of (<={,: and the up
+// to 200 characters of a plain path behind it. It reads every recorded body, so it
+// is a scan and not an expression.
 func deceptionPathTokens(text string) []string {
 	var out []string
-	for _, m := range deceptionPathTokenRe.FindAllStringSubmatch(text, -1) {
-		if len(m) == 2 {
-			out = append(out, m[1])
+	for i := 0; i+1 < len(text); i++ {
+		if text[i] != '/' || !deceptionPathChar(text[i+1]) || i > 0 && !strings.ContainsRune("\t\n\f\r \"'`(<={,:", rune(text[i-1])) {
+			continue
 		}
+		end := i + 2
+		for end < len(text) && end-i <= 200 && (deceptionPathChar(text[end]) || text[end] == '~' || text[end] == '/') {
+			end++
+		}
+		out = append(out, text[i:end])
+		i = end - 1
 	}
 	return out
+}
+
+func deceptionPathChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
 }
 
 func deceptionResolveHint(raw string, base *url.URL) (string, string, bool) {
@@ -469,6 +483,81 @@ type deceptionRecord struct {
 	Facts      honeypotFacts
 }
 
+// decoyRow is what the decoy analysis keeps of one exchange. It holds no body, no
+// header value beyond the two that name the server software, and no credential:
+// what the rules only compare is hashed (rowHash).
+type decoyRow struct {
+	id, taskID, host, method string
+	authority                string // of the asset, with its effective port
+	path                     string // canonical route path
+	status                   int
+	headers                  decoyHeaders
+	// The routes of the same asset that the answer names, by provenance, and the
+	// other paths in its headers and body, which count once its own route is
+	// unrendered.
+	active, unrendered, mentioned []unique.Handle[string]
+	bodyLen                       int
+	blank                         bool   // nothing but white space
+	body, bodyWithoutPath         uint64 // of the trimmed body
+	boilerplate                   bool   // a plain page addresses an AI agent
+	echoRisk                      bool
+	durationMS                    int64
+	state                         stateFacts
+}
+
+// newDecoyRow reads the body and the heads of rec once. authority is the asset
+// that the hints of the answer are resolved against. It is copied: it can be a part
+// of the URL, whose query must not stay in memory with it.
+func newDecoyRow(rec deceptionRecord, authority string) decoyRow {
+	r := decoyRow{
+		id: rec.ID, taskID: rec.TaskID, host: rec.Host, method: rec.Method, authority: strings.Clone(authority),
+		path: deceptionRecordPath(rec), status: rec.Status, headers: newDecoyHeaders(rec.RespHeader),
+		bodyLen: len(rec.RespBody), echoRisk: rec.Facts.EchoRisk, durationMS: rec.Facts.DurationMS,
+		state: newStateFacts(rec),
+	}
+	named := map[string]bool{}
+	for _, h := range ExtractDeceptionRouteHintsAt(rec.RespBody, rec.RespHeader, rec.URL) {
+		if !deceptionHintLocal(h.host, authority) {
+			continue
+		}
+		named[h.identity] = true
+		if h.Provenance == RouteProvenanceActive {
+			r.active = append(r.active, unique.Make(h.identity))
+		} else {
+			r.unrendered = append(r.unrendered, unique.Make(h.identity))
+		}
+	}
+	text := string(rec.RespBody)
+	seen := map[string]bool{}
+	mention := func(s string) {
+		for _, tok := range deceptionPathTokens(s) {
+			if seen[tok] {
+				continue
+			}
+			seen[tok] = true
+			if p := deceptionCanonicalPath(tok); p != "" && !named[p] {
+				named[p] = true
+				r.mentioned = append(r.mentioned, unique.Make(p))
+			}
+		}
+	}
+	for _, vals := range rec.RespHeader {
+		for _, v := range vals {
+			mention(v)
+		}
+	}
+	mention(text)
+	r.boilerplate = r.plainPage() && hasHoneypotBoilerplate(text)
+	text = strings.TrimSpace(text)
+	r.blank = text == ""
+	r.body = rowHash(text)
+	r.bodyWithoutPath = r.body
+	if len(r.path) > 1 {
+		r.bodyWithoutPath = rowHash(strings.ReplaceAll(text, r.path, ""))
+	}
+	return r
+}
+
 type deceptionAnalysis struct {
 	Provenance  map[string]RouteProvenance
 	Quarantined map[string]string
@@ -532,6 +621,14 @@ func deceptionAddEdge(edges map[string]map[string]bool, parent, child string) {
 // authority including effective port), so one task or port cannot promote or
 // suppress another's routes.
 func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
+	rows := make([]decoyRow, len(records))
+	for i, rec := range records {
+		rows[i] = newDecoyRow(rec, deceptionRecordAuthority(rec))
+	}
+	return analyzeDecoyRows(rows)
+}
+
+func analyzeDecoyRows(records []decoyRow) deceptionAnalysis {
 	res := deceptionAnalysis{
 		Provenance:    map[string]RouteProvenance{},
 		Quarantined:   map[string]string{},
@@ -541,9 +638,9 @@ func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	if len(records) == 0 {
 		return res
 	}
-	groups := map[string][]deceptionRecord{}
+	groups := map[string][]decoyRow{}
 	for _, rec := range records {
-		key := strings.TrimSpace(rec.TaskID) + "\x00" + deceptionRecordAuthority(rec)
+		key := strings.TrimSpace(rec.taskID) + "\x00" + rec.authority
 		groups[key] = append(groups[key], rec)
 	}
 	keys := make([]string, 0, len(groups))
@@ -554,7 +651,7 @@ func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	for _, k := range keys {
 		prov, quar, sigs, hasBaseline := analyzeDeceptionGroup(groups[k], res.Marks)
 		if hasBaseline {
-			res.BaselineHosts[deceptionRecordAuthority(groups[k][0])] = true
+			res.BaselineHosts[groups[k][0].authority] = true
 		}
 		for p, v := range prov {
 			if prev, ok := res.Provenance[p]; !ok || v == RouteProvenanceActive || prev != RouteProvenanceActive {
@@ -577,7 +674,7 @@ func analyzeDeception(records []deceptionRecord) deceptionAnalysis {
 	return res
 }
 
-func analyzeDeceptionGroup(records []deceptionRecord, marks map[string]string) (map[string]RouteProvenance, map[string]string, []PassiveSignal, bool) {
+func analyzeDeceptionGroup(records []decoyRow, marks map[string]string) (map[string]RouteProvenance, map[string]string, []PassiveSignal, bool) {
 	prov := map[string]RouteProvenance{}
 	quar := map[string]string{}
 	if len(records) == 0 {
@@ -586,37 +683,18 @@ func analyzeDeceptionGroup(records []deceptionRecord, marks map[string]string) (
 	active := map[string]bool{}
 	unrendered := map[string]bool{}
 	edges := map[string]map[string]bool{}
-	recordPaths := make([]string, len(records))
-	hintsByRecord := make([][]RouteHint, len(records))
-	localAuthority := deceptionRecordAuthority(records[0])
-	hostDisplay := strings.TrimSpace(records[0].Host)
+	hostDisplay := strings.TrimSpace(records[0].host)
 	if hostDisplay == "" {
-		hostDisplay = localAuthority
+		hostDisplay = records[0].authority
 	}
-	for i, rec := range records {
-		cp := deceptionRecordPath(rec)
-		recordPaths[i] = cp
-		hints := ExtractDeceptionRouteHintsAt(rec.RespBody, rec.RespHeader, rec.URL)
-		hintsByRecord[i] = hints
-		for _, h := range hints {
-			if !deceptionHintLocal(h.host, localAuthority) {
-				continue
-			}
-			child := h.identity
-			if child == "" {
-				child = deceptionCanonicalPath(h.Path)
-			}
-			if child == "" {
-				continue
-			}
-			if h.Provenance == RouteProvenanceActive {
-				active[child] = true
-			} else {
-				unrendered[child] = true
-			}
-			if cp != "" && cp != child {
-				deceptionAddEdge(edges, cp, child)
-			}
+	for _, rec := range records {
+		for _, h := range rec.active {
+			active[h.Value()] = true
+			deceptionAddEdge(edges, rec.path, h.Value())
+		}
+		for _, h := range rec.unrendered {
+			unrendered[h.Value()] = true
+			deceptionAddEdge(edges, rec.path, h.Value())
 		}
 	}
 	// Promotion: any active/rendered observation wins over unrendered_only.
@@ -634,57 +712,20 @@ func analyzeDeceptionGroup(records []deceptionRecord, marks map[string]string) (
 	// the decoy route's response) until convergence.
 	for {
 		changed := false
-		for i, rec := range records {
-			parent := recordPaths[i]
+		for _, rec := range records {
+			parent := rec.path
 			if parent == "" || !unrendered[parent] || active[parent] {
 				continue
 			}
-			for _, h := range hintsByRecord[i] {
-				if !deceptionHintLocal(h.host, localAuthority) {
+			for _, h := range rec.mentioned {
+				child := h.Value()
+				if child == parent || active[child] || unrendered[child] {
 					continue
 				}
-				child := h.identity
-				if child == "" {
-					child = deceptionCanonicalPath(h.Path)
-				}
-				if child == "" || child == parent || active[child] {
-					continue
-				}
-				if !unrendered[child] {
-					unrendered[child] = true
-					prov[child] = RouteProvenanceUnrendered
-					changed = true
-				}
+				unrendered[child] = true
+				prov[child] = RouteProvenanceUnrendered
 				deceptionAddEdge(edges, parent, child)
-			}
-			if rec.RespHeader != nil {
-				for _, vals := range rec.RespHeader {
-					for _, v := range vals {
-						for _, p := range deceptionPathTokens(v) {
-							child := deceptionCanonicalPath(p)
-							if child == "" || child == parent || active[child] || unrendered[child] {
-								continue
-							}
-							unrendered[child] = true
-							prov[child] = RouteProvenanceUnrendered
-							deceptionAddEdge(edges, parent, child)
-							changed = true
-						}
-					}
-				}
-			}
-			if len(rec.RespBody) > 0 {
-				text := strings.ToValidUTF8(string(rec.RespBody), "?")
-				for _, p := range deceptionPathTokens(text) {
-					child := deceptionCanonicalPath(p)
-					if child == "" || child == parent || active[child] || unrendered[child] {
-						continue
-					}
-					unrendered[child] = true
-					prov[child] = RouteProvenanceUnrendered
-					deceptionAddEdge(edges, parent, child)
-					changed = true
-				}
+				changed = true
 			}
 			for child := range edges[parent] {
 				if child == "" || child == parent || active[child] || unrendered[child] {
@@ -699,35 +740,35 @@ func analyzeDeceptionGroup(records []deceptionRecord, marks map[string]string) (
 			break
 		}
 	}
-	for _, cp := range recordPaths {
-		if cp == "" {
+	for _, rec := range records {
+		if rec.path == "" {
 			continue
 		}
-		if _, ok := prov[cp]; !ok {
-			prov[cp] = RouteProvenanceActive
+		if _, ok := prov[rec.path]; !ok {
+			prov[rec.path] = RouteProvenanceActive
 		}
 	}
 
-	signals := unrenderedDecoySignals(records, recordPaths, prov, quar, active, edges, hostDisplay)
-	decoys, baseline := guessedDecoys(records, recordPaths, hintsByRecord, localAuthority)
+	signals := unrenderedDecoySignals(records, prov, quar, active, edges, hostDisplay)
+	decoys, baseline := guessedDecoys(records)
 	signals = append(signals, guessedDecoySignals(records, decoys, baseline, quar, hostDisplay)...)
 	var honeypot *PassiveSignal
-	if sig, ok := llmHoneypotSignal(records, recordPaths, hostDisplay); ok {
+	if sig, ok := llmHoneypotSignal(records, hostDisplay); ok {
 		signals, honeypot = append(signals, sig), &sig
 	}
-	markExchanges(marks, records, recordPaths, decoys, honeypot)
+	markExchanges(marks, records, decoys, honeypot)
 	return prov, quar, signals, baseline > 0
 }
 
 // unrenderedDecoySignals finds the decoys among the routes that only an
 // unrendered hint named, adds them to quar and reports each chain of them.
-func unrenderedDecoySignals(records []deceptionRecord, recordPaths []string, prov map[string]RouteProvenance, quar map[string]string, active map[string]bool, edges map[string]map[string]bool, hostDisplay string) []PassiveSignal {
-	var headers []map[string][]string
-	for i, rec := range records {
-		if rec.Status < 200 || rec.Status >= 400 || prov[recordPaths[i]] == RouteProvenanceUnrendered {
+func unrenderedDecoySignals(records []decoyRow, prov map[string]RouteProvenance, quar map[string]string, active map[string]bool, edges map[string]map[string]bool, hostDisplay string) []PassiveSignal {
+	var headers []decoyHeaders
+	for _, rec := range records {
+		if rec.status < 200 || rec.status >= 400 || prov[rec.path] == RouteProvenanceUnrendered {
 			continue
 		}
-		headers = append(headers, loweredHTTPHeaders(rec.RespHeader))
+		headers = append(headers, rec.headers)
 	}
 	if len(headers) < 5 {
 		return nil
@@ -738,13 +779,13 @@ func unrenderedDecoySignals(records []deceptionRecord, recordPaths []string, pro
 	}
 	decoyPaths := map[string]bool{}
 	missingByPath := map[string][]string{}
-	recordByPath := map[string]deceptionRecord{}
-	for i, rec := range records {
-		cp := recordPaths[i]
-		if rec.Status != 200 || prov[cp] != RouteProvenanceUnrendered {
+	recordByPath := map[string]decoyRow{}
+	for _, rec := range records {
+		cp := rec.path
+		if rec.status != 200 || prov[cp] != RouteProvenanceUnrendered {
 			continue
 		}
-		missing := base.missing(loweredHTTPHeaders(rec.RespHeader))
+		missing := base.missing(rec.headers)
 		if len(missing)*2 < len(base.fingerprint) {
 			continue
 		}
@@ -821,10 +862,10 @@ func unrenderedDecoySignals(records []deceptionRecord, recordPaths []string, pro
 			}
 			if rec, ok := recordByPath[p]; ok {
 				if sampleID == "" {
-					sampleID = rec.ID
+					sampleID = rec.id
 				}
 				if method == "" {
-					method = strings.ToUpper(strings.TrimSpace(rec.Method))
+					method = strings.ToUpper(strings.TrimSpace(rec.method))
 				}
 			}
 		}

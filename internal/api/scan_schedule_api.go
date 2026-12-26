@@ -253,7 +253,8 @@ func apiDeleteScanSchedule(c *gin.Context) {
 
 // scheduleScanArgs are the run_scan arguments a schedule keeps.
 var scheduleScanArgs = []string{"target", "root", "template", "hosts", "max_hosts", "targeted", "corpus", "mode",
-	"skip_ffuf", "cves", "region", "no_verify", "namespaces", "min_age_days", "per_run"}
+	"skip_ffuf", "cves", "region", "no_verify", "namespaces", "min_age_days", "per_run",
+	"threads", "recursion", "bypass_403", "new_roots_only", "max_roots", "collect_only"}
 
 func scheduleTool() mcpTool {
 	str := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
@@ -273,7 +274,8 @@ func scheduleTool() mcpTool {
 		InputSchema: map[string]any{"type": "object", "required": []string{"action"}, "properties": map[string]any{
 			"action":       map[string]any{"type": "string", "enum": []string{"list", "add", "update", "pause", "resume", "run", "delete"}},
 			"id":           num("schedule id (update, pause, resume, run, delete)"),
-			"type":         map[string]any{"type": "string", "enum": append([]string{scheduleKindCVEs}, mcpScanTypeNames()...), "description": "what to scan: cves, or any run_scan type. In update it replaces the scan and its options"},
+			"confirm":      str("the same id once more (delete)"),
+			"type":         map[string]any{"type": "string", "enum": append([]string{scheduleKindCVEs, scanTypePipeline}, mcpScanTypeNames()...), "description": "what to scan: cves, or any run_scan type. In update it replaces the scan and its options"},
 			"at":           str("first run: \"2026-12-26 03:00\", or \"03:00\" for the next time it is that late"),
 			"timezone":     str("time zone of at, e.g. Africa/Cairo (default UTC); use the operator's"),
 			"repeat":       map[string]any{"type": "string", "enum": []string{"once", "daily", "weekly", "monthly"}, "description": "default once; weekly and monthly keep the weekday or the day of the first run"},
@@ -288,12 +290,19 @@ func scheduleTool() mcpTool {
 			"hosts":        str("as in run_scan (type=nuclei)"),
 			"max_hosts":    num("as in run_scan (type=nuclei)"),
 			"targeted":     yes("as in run_scan (type=nuclei)"),
-			"corpus":       yes("as in run_scan (ports, csp_gadget)"),
+			"corpus":       yes("as in run_scan (ports, csp_gadget, pipeline)"),
 			"mode":         str("as in run_scan"),
 			"skip_ffuf":    yes("as in run_scan"),
 			"region":       str("as in run_scan"),
 			"no_verify":    yes("as in run_scan"),
 			"namespaces":   list("as in run_scan"),
+
+			"threads":        num("as in run_scan (ffuf, pipeline)"),
+			"recursion":      yes("as in run_scan (ffuf)"),
+			"bypass_403":     yes("as in run_scan (ffuf)"),
+			"collect_only":   yes("as in run_scan (pipeline)"),
+			"max_roots":      num("as in run_scan (pipeline)"),
+			"new_roots_only": yes("as in run_scan (pipeline)"),
 		}},
 	}
 }
@@ -327,6 +336,13 @@ func mcpSchedules(role string, args map[string]any) map[string]any {
 				if v, ok := args[k]; ok && v != nil {
 					body[k] = v
 				}
+			}
+			if e.scanType == scanTypePipeline { // the New scan window's own request
+				var err error
+				if body, err = mcpPipelineBody(firstNonEmptyStr(argStr(args, "target"), argStr(args, "root")), argStr(args, "template"), args); err != nil {
+					return err
+				}
+				e.scanType, e.Endpoint = "", routePipeline
 			}
 			e.Payload, _ = json.Marshal(body)
 		} else if s.ID == 0 {
@@ -405,6 +421,9 @@ func mcpSchedules(role string, args map[string]any) map[string]any {
 		}
 		return mcpText(msg)
 	case "delete":
+		if err := mcpSaidTwice(args, strconv.FormatInt(s.ID, 10), "deleting a schedule"); err != nil {
+			return mcpErr(err)
+		}
 		if err := db.DeleteScanSchedule(s.ID); err != nil {
 			return mcpErr(err)
 		}

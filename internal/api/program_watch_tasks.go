@@ -13,22 +13,15 @@ package api
 // PROGRAM_TASKS=off (setting or env) stops it; the Discord alert is unchanged.
 
 import (
-	"os"
 	"strings"
 	"time"
 
-	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/logger"
 )
 
 const programTasksKey = "PROGRAM_TASKS"
 
-func programTasksEnabled() bool {
-	if v, _ := db.GetSetting(programTasksKey); strings.EqualFold(strings.TrimSpace(v), "off") {
-		return false
-	}
-	return !strings.EqualFold(strings.TrimSpace(os.Getenv(programTasksKey)), "off")
-}
+func programTasksEnabled() bool { return settingOn(programTasksKey) }
 
 // programTaskSource is the card's link back to the program ("program:h1|acme").
 func programTaskSource(p ProgramSummary) string {

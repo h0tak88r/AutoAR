@@ -144,6 +144,15 @@ func (p Provider) Resting(key string) (Rest, bool) {
 	return r, r.Until.After(time.Now())
 }
 
+// WakeKeys ends the rests of all keys: what they are asked for or pay with has changed.
+func (p Provider) WakeKeys() {
+	rotation.Lock()
+	defer rotation.Unlock()
+	for _, k := range p.Keys() {
+		delete(rotation.rests, p.ID+" "+k)
+	}
+}
+
 // worked ends the rest of a key that answered.
 func (p Provider) worked(key string) {
 	rotation.Lock()

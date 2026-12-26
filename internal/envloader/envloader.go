@@ -6,11 +6,24 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
+
+var loaded atomic.Bool
+
+// LoadEnvOnce is LoadEnv for a scan. A running AutoAR has read the file at its start, and
+// what is saved over it in Settings must not go back to it with every scan.
+func LoadEnvOnce() error {
+	if loaded.Load() {
+		return nil
+	}
+	return LoadEnv()
+}
 
 // LoadEnv loads environment variables from a .env file
 // It looks for .env in the current directory or project root
 func LoadEnv() error {
+	loaded.Store(true)
 	// Try to find .env file
 	envPath := findEnvFile()
 	if envPath == "" {

@@ -16,7 +16,8 @@ import (
 // split. Admins and members both use it; a member never sees or edits a
 // finding from a private scan.
 
-// attachCollabs fills Collab and Comments on each finding, in one batch query each.
+// attachCollabs fills Collab and Comments on each finding, in one batch query each, without
+// the amount: no list, page or agent shows what a finding paid.
 // Best-effort: a failure leaves them empty.
 func attachCollabs(fs ...*db.Finding) {
 	ids := make([]int64, 0, len(fs))
@@ -33,6 +34,9 @@ func attachCollabs(fs ...*db.Finding) {
 		}
 		if err == nil {
 			f.Collab = m[f.ID]
+		}
+		if f.Collab != nil {
+			f.Collab.Bounty, f.Collab.Currency = 0, ""
 		}
 		f.Comments = n[f.ID]
 	}
@@ -73,12 +77,13 @@ func apiSetFindingCollab(c *gin.Context) {
 	for _, p := range fc.Collaborators {
 		names = append(names, fmt.Sprintf("%s %.0f%%", p.Name, p.Split))
 	}
-	audit(c, "findings.collab", fmt.Sprintf("%d", f.ID), fmt.Sprintf("status=%s bounty=%.2f %s with=%s", fc.PlatformStatus, fc.Bounty, fc.Currency, strings.Join(names, ", ")))
+	audit(c, "findings.collab", fmt.Sprintf("%d", f.ID), fmt.Sprintf("status=%s with=%s", fc.PlatformStatus, strings.Join(names, ", ")))
+	fc.Bounty, fc.Currency = 0, "" // as attachCollabs
 	c.JSON(http.StatusOK, gin.H{"collab": fc})
 }
 
 // GET /api/findings/collabs — the findings shared with someone, newest change
-// first, each with its collab row, and every person's totals.
+// first, each with its collab row, and how many each person shares.
 func apiListCollabFindings(c *gin.Context) {
 	ids, err := db.CollabFindingIDs(!requestIsAdmin(c), 1000)
 	if err != nil {

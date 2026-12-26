@@ -73,12 +73,12 @@ func honeypotFactsOf(durationMS int64, reqHead, rawURL string, reqBody []byte) h
 
 // llmHoneypotFamilies returns the families that hold for the exchanges of one
 // task with one authority, given newest first.
-func llmHoneypotFamilies(records []deceptionRecord, paths []string) []string {
+func llmHoneypotFamilies(records []decoyRow) []string {
 	var out []string
-	if latencyTracksSize(records, paths) {
+	if latencyTracksSize(records) {
 		out = append(out, "latency_tracks_size")
 	}
-	if agentBoilerplate(records, paths) {
+	if agentBoilerplate(records) {
 		out = append(out, "agent_boilerplate")
 	}
 	if inconsistentState(records) {
@@ -87,21 +87,21 @@ func llmHoneypotFamilies(records []deceptionRecord, paths []string) []string {
 	return out
 }
 
-func honeypotPlainPage(rec deceptionRecord, p string) bool {
-	return rec.Method == http.MethodGet && rec.Status == http.StatusOK && len(rec.RespBody) > 0 &&
-		len(rec.RespBody) <= honeypotMaxPageBytes && !deceptionStaticAssetPath(p)
+func (r decoyRow) plainPage() bool {
+	return r.method == http.MethodGet && r.status == http.StatusOK && r.bodyLen > 0 &&
+		r.bodyLen <= honeypotMaxPageBytes && !deceptionStaticAssetPath(r.path)
 }
 
-func latencyTracksSize(records []deceptionRecord, paths []string) bool {
+func latencyTracksSize(records []decoyRow) bool {
 	var size, ms []float64
 	routes := map[string]bool{}
-	for i, rec := range records {
+	for _, rec := range records {
 		// A query may carry a delay payload of ours.
-		if !honeypotPlainPage(rec, paths[i]) || rec.Facts.DurationMS <= 0 || strings.Contains(rec.URL, "?") {
+		if !rec.plainPage() || rec.durationMS <= 0 || rec.state.query {
 			continue
 		}
-		size, ms = append(size, float64(len(rec.RespBody))), append(ms, float64(rec.Facts.DurationMS))
-		routes[paths[i]] = true
+		size, ms = append(size, float64(rec.bodyLen)), append(ms, float64(rec.durationMS))
+		routes[rec.path] = true
 	}
 	if len(ms) < honeypotMinSamples || len(routes) < honeypotMinRoutes {
 		return false
@@ -128,94 +128,136 @@ func latencyTracksSize(records []deceptionRecord, paths []string) bool {
 	return xy/math.Sqrt(xx*yy) >= honeypotMinCorr && perByte >= honeypotMinMSPerByte && perByte <= honeypotMaxMSPerByte
 }
 
-func agentBoilerplate(records []deceptionRecord, paths []string) bool {
+func agentBoilerplate(records []decoyRow) bool {
 	routes := map[string]bool{}
-	for i, rec := range records {
-		if rec.Facts.EchoRisk {
+	for _, rec := range records {
+		if rec.echoRisk {
 			return false // later pages may show what we stored
 		}
-		if honeypotPlainPage(rec, paths[i]) && hasHoneypotBoilerplate(string(rec.RespBody)) {
-			routes[paths[i]] = true
+		if rec.boilerplate {
+			routes[rec.path] = true
 		}
 	}
 	return len(routes) >= honeypotMinWitnesses
 }
 
+// stateFacts is what inconsistentState compares of an exchange, hashed: a URL and a
+// request head can hold a credential.
+type stateFacts struct {
+	query              bool     // the URL has a query
+	url, request       uint64   // the URL, and with it the whole request head
+	target, collection uint64   // the URL without its query, and its parent
+	who                uint64   // the credentials sent
+	id, object         uint64   // the id a JSON answer gives and target/id, 0 without one
+	keys               []uint64 // the names in a JSON object, sorted; nil when they are not compared
+	job                uint64   // the state a JSON answer names (jobState), 0 without one
+	session            bool     // credentials were sent
+	written            []uint64 // of a request that changed something: target and all above it
+}
+
+func newStateFacts(rec deceptionRecord) stateFacts {
+	target, _, query := strings.Cut(rec.URL, "?")
+	target = strings.TrimSuffix(target, "/")
+	who := honeypotCredentials(rec.Facts.RequestHead)
+	f := stateFacts{query: query, url: rowHash(rec.URL), target: rowHash(target), who: rowHash(who), session: who != "",
+		collection: rowHash(target[:max(strings.LastIndexByte(target, '/'), 0)])}
+	switch rec.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+	default:
+		if rec.Status >= 200 && rec.Status < 400 {
+			for obj := target; obj != ""; obj = obj[:max(strings.LastIndexByte(obj, '/'), 0)] {
+				f.written = append(f.written, rowHash(obj))
+			}
+		}
+	}
+	// Only these answers are read below, and most bodies are large.
+	if rec.Status != http.StatusOK && rec.Status != http.StatusCreated || rec.Method != http.MethodGet && rec.Method != http.MethodPost {
+		return f
+	}
+	if id := jsonObjectID(rec.RespBody); id != "" {
+		f.id, f.object = rowHash(id), rowHash(target+"/"+id)
+	}
+	if rec.Method == http.MethodGet {
+		// The whole request head is the key: other credentials or another
+		// Accept header may rightly give another answer.
+		f.request = rowHash(rec.URL + "\x00" + sortedHead(rec.Facts.RequestHead))
+		for k := range jsonTopKeys(rec.RespBody) {
+			f.keys = append(f.keys, rowHash(k))
+		}
+		slices.Sort(f.keys)
+		if state := jobState(rec.RespBody); state != "" {
+			f.job = rowHash(state)
+		}
+	}
+	return f
+}
+
 // stateWitnesses returns the URLs that changed their structure and the objects
-// that got lost (inconsistentState in autoar_decoys.go counts them).
-func stateWitnesses(records []deceptionRecord) (drifted, lost map[string]bool) {
+// that got lost, hashed (inconsistentState in autoar_decoys.go counts them).
+func stateWitnesses(records []decoyRow) (drifted, lost map[uint64]bool) {
 	type seen struct {
 		epoch   int
-		keys    map[string]bool
+		keys    []uint64
 		changed bool
-		body    []byte
+		job     uint64
 	}
-	last := map[string]seen{}
-	created := map[string]map[string]string{} // object URL -> credentials -> id
-	readable := map[string]bool{}             // collections that did return an object
-	drifted, lost = map[string]bool{}, map[string]bool{}
-	missing := map[string]string{} // object -> its collection
+	last := map[uint64]seen{}
+	created := map[uint64]map[uint64]uint64{} // object URL -> credentials -> id
+	readable := map[uint64]bool{}             // collections that did return an object
+	drifted, lost = map[uint64]bool{}, map[uint64]bool{}
+	missing := map[uint64]uint64{} // object -> its collection
 	epoch := 0
 	for i := len(records) - 1; i >= 0; i-- { // oldest first
-		rec := records[i]
-		target, _, _ := strings.Cut(rec.URL, "?")
-		target = strings.TrimSuffix(target, "/")
-		who := honeypotCredentials(rec.Facts.RequestHead)
-		switch rec.Method {
+		rec, s := records[i], records[i].state
+		switch rec.method {
 		case http.MethodGet:
 		case http.MethodHead, http.MethodOptions:
 			continue
 		default:
 			epoch++
-			if rec.Status >= 200 && rec.Status < 400 {
+			if rec.status >= 200 && rec.status < 400 {
 				// Changed or deleted on purpose, also by a POST to /5/delete:
 				// invalidate witnesses for the shared object across all accounts.
-				for obj := target; obj != ""; obj = obj[:max(strings.LastIndexByte(obj, '/'), 0)] {
+				for _, obj := range s.written {
 					delete(created, obj)
 					delete(lost, obj)
 					delete(missing, obj)
 				}
 			}
-			if rec.Method == http.MethodPost && (rec.Status == http.StatusOK || rec.Status == http.StatusCreated) {
-				if id := jsonObjectID(rec.RespBody); id != "" {
-					obj := target + "/" + id
-					if created[obj] == nil {
-						created[obj] = map[string]string{}
+			if rec.method == http.MethodPost && (rec.status == http.StatusOK || rec.status == http.StatusCreated) {
+				if s.id != 0 {
+					if created[s.object] == nil {
+						created[s.object] = map[uint64]uint64{}
 					}
-					created[obj][who] = id
+					created[s.object][s.who] = s.id
 				}
 			}
 			continue
 		}
-		collection := target[:max(strings.LastIndexByte(target, '/'), 0)]
-		id, ours := created[target][who]
+		id, ours := created[s.target][s.who]
 		switch {
-		case rec.Status == http.StatusNotFound && ours:
-			missing[target] = collection
-		case rec.Status == http.StatusOK:
-			delete(missing, target) // it needed a moment
-			got := jsonObjectID(rec.RespBody)
-			if ours && got != "" && got != id {
-				lost[target] = true
+		case rec.status == http.StatusNotFound && ours:
+			missing[s.target] = s.collection
+		case rec.status == http.StatusOK:
+			delete(missing, s.target) // it needed a moment
+			if ours && s.id != 0 && s.id != id {
+				lost[s.target] = true
 			}
-			if got != "" {
-				readable[collection] = true
+			if s.id != 0 {
+				readable[s.collection] = true
 			}
-			keys := jsonTopKeys(rec.RespBody)
-			if keys == nil {
+			if s.keys == nil {
 				continue
 			}
-			// The whole request head is the key: other credentials or another
-			// Accept header may rightly give another answer.
-			key := rec.URL + "\x00" + sortedHead(rec.Facts.RequestHead)
-			prev, ok := last[key]
+			prev, ok := last[s.request]
 			ok = ok && prev.epoch == epoch
-			changed := ok && !similarKeys(prev.keys, keys) && !wentOn(prev.body, rec.RespBody)
+			wentOn := prev.job != 0 && s.job != 0 && prev.job != s.job // a job, with other fields in each state
+			changed := ok && !similarKeys(prev.keys, s.keys) && !wentOn
 			// One change of a request with a session can be the end of that session.
-			if changed && (who == "" || prev.changed) {
-				drifted[rec.URL] = true
+			if changed && (!s.session || prev.changed) {
+				drifted[s.url] = true
 			}
-			last[key] = seen{epoch, keys, changed || ok && prev.changed, rec.RespBody}
+			last[s.request] = seen{epoch, s.keys, changed || ok && prev.changed, s.job}
 		}
 	}
 	// A 404 only counts where reading objects works at all.
@@ -280,11 +322,12 @@ func jsonTopKeys(body []byte) map[string]bool {
 	return keys
 }
 
-// similarKeys reports whether two objects share at least half of their names.
-func similarKeys(a, b map[string]bool) bool {
+// similarKeys reports whether two objects share at least half of their names,
+// given sorted.
+func similarKeys(a, b []uint64) bool {
 	common := 0
-	for k := range a {
-		if b[k] {
+	for _, k := range a {
+		if _, ok := slices.BinarySearch(b, k); ok {
 			common++
 		}
 	}
@@ -292,14 +335,14 @@ func similarKeys(a, b map[string]bool) bool {
 }
 
 // llmHoneypotSignal returns the signal for a host, false when it is not one.
-func llmHoneypotSignal(records []deceptionRecord, paths []string, hostDisplay string) (PassiveSignal, bool) {
-	families := llmHoneypotFamilies(records, paths)
+func llmHoneypotSignal(records []decoyRow, hostDisplay string) (PassiveSignal, bool) {
+	families := llmHoneypotFamilies(records)
 	if len(families) < honeypotMinFamilies {
 		return PassiveSignal{}, false
 	}
 	return PassiveSignal{
 		Kind: "SUSPECTED_LLM_HONEYPOT", Severity: "medium", Host: hostDisplay, Method: http.MethodGet, Template: "/",
-		Context: "host", Count: 1, SampleID: records[0].ID,
+		Context: "host", Count: 1, SampleID: records[0].id,
 		Detail: "corroborated=" + strings.Join(families, ",") + " (the answers look generated: confirm on another host or channel before relying on them)",
 	}, true
 }

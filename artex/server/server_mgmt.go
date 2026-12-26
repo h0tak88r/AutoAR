@@ -1280,6 +1280,8 @@ type skillFileNode struct {
 	Tasks    int        `json:"tasks"`
 	Agents   []string   `json:"usage_agents"`
 	LastUsed *time.Time `json:"last_used,omitempty"`
+	// AutoAR: what the skill lacks on this server, so agents are not offered it (autoar_offer.go).
+	NotOffered string `json:"not_offered,omitempty"`
 }
 
 func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
@@ -1310,6 +1312,7 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 			statBySkill[st.Skill] = st
 		}
 	}
+	notOffered := s.notOffered()
 	nodes := []skillFileNode{}
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -1325,6 +1328,7 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 			node.License = meta.License
 			node.Compatibility = meta.Compatibility
 			node.MCPs = meta.MCPs
+			node.NotOffered = notOffered(meta)
 		}
 		node.Files, _ = walkSkillFiles(filepath.Join(s.skillDir, dirName))
 		if node.Files == nil {

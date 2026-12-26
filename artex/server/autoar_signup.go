@@ -34,28 +34,34 @@ func (s *Server) signupTools(ctx context.Context) []actool.CoreTool {
 	if grant == "" {
 		return nil
 	}
-	return []actool.CoreTool{wrTool("signup_mail", "Sign up on the target of this task with a mailbox of the operator. "+
+	return []actool.CoreTool{wrTool("signup_mail", "Sign up on the target of this task with a mailbox of the operator, and read the mails with its codes and links. "+
 		"action=address gives a new e-mail address for one account on `host`, which has to be in scope; a task gets at most 5. "+
-		"action=mails shows the newest mails sent to that `address`, each with its text and its links: the confirmation link or the code is in there. "+
-		"A mail can take some minutes, so wait and look again. A link with out_of_scope is on a host you cannot reach: ask the operator with ask_operator to open it from the mailbox. "+
+		"action=mails shows the newest mails sent to an `address`, each with its text and its links: an address this tool gave you, or, when the operator has opened all mail to hunts, any other, such as that of an account you are signed in with. "+
+		"action=search, only then, shows the newest mails with all the words of `query`, or without one simply the newest. left_out counts mails of bounty platforms and Google, and any whose sender cannot be read: those are never shown. did_not_fit counts older mails left out for their length: search for them with more words. "+
+		"A mail can take some minutes, so wait and look again. A code often expires after some minutes too, so look right after you asked for it. "+
+		"Use codes and links only on the target of this task, for an account of the operator or of this task. "+
+		"Look here before you ask the operator for a mailed code or link. "+
+		"A link with out_of_scope is on a host you cannot reach: ask for that host once with network_access, if you have that tool. When it stays closed, ask the operator with ask_operator to open the link from the mailbox. "+
 		"Ask too when the form refuses the address or no mail comes."+mcpUntrustedNote,
 		objSchema(map[string]any{
-			"action":  map[string]any{"type": "string", "enum": []string{"address", "mails"}},
+			"action":  map[string]any{"type": "string", "enum": []string{"address", "mails", "search"}},
 			"host":    strParam("Required for address: the host the sign-up is on, e.g. app.example.com."),
-			"address": strParam("Required for mails: an address this tool gave you."),
+			"address": strParam("Required for mails: the address they were sent to."),
+			"query":   strParam("For search: plain words of the sender, the subject, an address or the text, e.g. acme code. Operators such as from: do not work."),
 		}, "action"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var req struct {
 				Action  string `json:"action"`
 				Host    string `json:"host"`
 				Address string `json:"address"`
+				Query   string `json:"query"`
 			}
-			if json.Unmarshal(in, &req) != nil || req.Action != "address" && req.Action != "mails" {
-				return actool.Errorf("signup_mail action must be address or mails"), nil
+			if json.Unmarshal(in, &req) != nil || req.Action != "address" && req.Action != "mails" && req.Action != "search" {
+				return actool.Errorf("signup_mail action must be address, mails or search"), nil
 			}
 			var out json.RawMessage
 			err := s.autoar.callAutoAR(ctx, signupWait, http.MethodPost, signupsPath+"/"+req.Action,
-				map[string]any{"grant": grant, "task": run.TaskID, "host": req.Host, "address": req.Address}, &out)
+				map[string]any{"grant": grant, "task": run.TaskID, "host": req.Host, "address": req.Address, "query": req.Query}, &out)
 			if err != nil {
 				return actool.Errorf("signup_mail: " + err.Error()), nil
 			}

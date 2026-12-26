@@ -841,12 +841,16 @@ var (
 const huntStandInItem = `(?:[\w.-]+=)?(?:<[A-Za-z][A-Za-z0-9 _'.-]{0,60}>|\$\{?(?:[A-Z_][A-Z0-9_]*|[a-z]+(?:_[a-z]+)*)\}?|\{\{?[A-Za-z_][\w .-]{0,60}\}?\}|\[REDACTED\]|[A-Z]{3,}(?:_[A-Z]{2,})+|\(hidden[^)]*\))`
 
 // hideHuntValue replaces what re finds with its first group and "(hidden)",
-// unless the rest is a stand-in.
+// unless the rest is a stand-in. Of a command that runs there it hides what re finds in it.
 func hideHuntValue(re *regexp.Regexp, s string) string {
 	return re.ReplaceAllStringFunc(s, func(all string) string {
 		start := re.FindStringSubmatch(all)[1]
-		if huntStandIn.MatchString(strings.Trim(all[len(start):], "\\\"' \t")) {
+		v := strings.Trim(all[len(start):], "\\\"' \t")
+		if huntStandIn.MatchString(v) {
 			return all
+		}
+		if start != "" && strings.HasPrefix(v, "$(") {
+			return start + hideHuntValue(re, all[len(start):])
 		}
 		return start + "(hidden)"
 	})
@@ -883,7 +887,8 @@ func huntNoteTokens(note string) []string {
 	return out
 }
 
-// savedTestAccounts are the test accounts of every program.
+// savedTestAccounts are the test accounts of every program, and what programs hand out: their
+// passwords are hidden together.
 func savedTestAccounts() ([]*db.TargetTestAccount, error) {
 	var list []*db.TargetTestAccount
 	for total := 1; len(list) < total; {
@@ -896,7 +901,8 @@ func savedTestAccounts() ([]*db.TargetTestAccount, error) {
 		}
 		list, total = append(list, some...), n
 	}
-	return list, nil
+	issued, err := issuedAccounts(func(db.ProgramCredential) bool { return true }) // also those that are gone
+	return append(list, issued...), err
 }
 
 // huntAccountMask hides the passwords and tokens of the saved test accounts, and the

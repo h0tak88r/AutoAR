@@ -37,6 +37,7 @@ type huntKnown struct {
 	Dismissed []string // findings a person closed as no bug or not worth a report
 	Clean     []string // checks that found nothing
 	Open      []string // checks that were not finished
+	Accounts  []string // test accounts AutoAR has and the hunt was not given
 	huntAssets
 }
 
@@ -281,6 +282,7 @@ func (k huntKnown) brief(blind bool) string {
 	list("Tested clean before: ", k.Clean)
 	list("Started before and not finished: ", k.Open)
 	list("Never reported: a person looked at exactly these and dismissed them as no bug or not worth a report. The same thing again needs new proof, anything else there is open to test: ", k.Dismissed)
+	list("AutoAR has more test accounts for this program, which this hunt was not given. When a check needs one, record it as blocked and name the login and the host in its revisit_condition: an admin gives it to the hunt with one click. They are: ", k.Accounts)
 	if blind {
 		b.WriteString("\n- This is a blind hunt: AutoAR's earlier findings and tests were left out on purpose.")
 	}

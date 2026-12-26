@@ -193,7 +193,7 @@ func (a accounts) ownerOf(m map[string]any) owner {
 // whose is ownerOf, and for an account whose account it is.
 func (a accounts) whose(kind string, m map[string]any) owner {
 	w := a.ownerOf(m)
-	if w != nobody || !isAccount(kind) && !isMembership(kind) {
+	if w != nobody || !isAccountKind(kind) && !isMembership(kind) {
 		return w
 	}
 	if name, w := a.loginOf(m); name != "" {
@@ -218,7 +218,7 @@ func (a accounts) learn(x *exchange) {
 	place, _ := ownPlace(x.path)
 	if x.writes() { // whoever writes an account's address learns nothing from reading it
 		for i := 1; i < len(x.path); i++ {
-			if kind := kindOf(x.path[i-1]); isAccount(kind) && slices.ContainsFunc(x.sent, func(p param) bool { return a.login(p.value) == own }) {
+			if kind := kindOf(x.path[i-1]); isAccountKind(kind) && slices.ContainsFunc(x.sent, func(p param) bool { return a.login(p.value) == own }) {
 				set(kind, x.path[i], unknown)
 			}
 		}
@@ -257,7 +257,7 @@ func (a accounts) learn(x *exchange) {
 		}
 		name, w := a.loginOf(m)
 		switch {
-		case !isAccount(kind) && !isMembership(kind), name == "":
+		case !isAccountKind(kind) && !isMembership(kind), name == "":
 			return
 		case w == own && !main && signedIn == "", w == other && place == "me":
 			return

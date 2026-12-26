@@ -1,13 +1,55 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log"
 	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/sandbox"
 )
+
+// With runMainEnv set, the test binary is the runner.
+const runMainEnv = "ARTEX_RUNNER_TEST_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runMainEnv) != "" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+// serveDocker is a Docker API on a unix socket. It returns the path of the socket.
+func serveDocker(t *testing.T, handle http.HandlerFunc) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "artex") // the path of a socket has to be short
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "d.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: handle}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return sock
+}
 
 func TestParseDNSList(t *testing.T) {
 	cases := []struct {
@@ -175,6 +217,147 @@ func TestRunnerTokenRefusesAMissingOrUnexpandedToken(t *testing.T) {
 		t.Setenv(sandbox.EnvRunnerToken, "  "+ok+"\n")
 		if token, err := runnerToken(); err != nil || token != ok {
 			t.Errorf("runnerToken() with %q: token %q, error %v; want the token", ok, token, err)
+		}
+	}
+}
+
+// The runner does not start with an upstream proxy it cannot use, nor with a
+// backend that would ignore it: the tasks would connect to targets directly.
+func TestBuildBackendUpstreamProxy(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	for _, c := range []struct{ backend, value, refusal string }{
+		{"docker", "", ""},
+		{"docker", " \t", ""},
+		{"docker", "http://op:s3cr3t@proxy.example:3128", ""},
+		{"docker", "socks5://op:s3cr3t@10.0.0.5:1080", ""},
+		{"docker", "https://op:s3cr3t@proxy.example:3128", "no other scheme"},
+		{"docker", "http://op:s3cr3t@proxy.example", "needs a port"},
+		{"docker", "http://op:s3cr3t@127.0.0.1:3128", "loopback"},
+		{"kubernetes", "http://op:s3cr3t@proxy.example:3128", "not supported by the Kubernetes backend"},
+	} {
+		t.Setenv(sandbox.EnvRunnerBackend, c.backend)
+		t.Setenv(sandbox.EnvEgressUpstreamProxy, c.value)
+		_, err := buildBackend()
+		switch {
+		case c.refusal == "" && err != nil:
+			t.Errorf("%s %q: %v", c.backend, c.value, err)
+		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal) ||
+			!strings.Contains(err.Error(), sandbox.EnvEgressUpstreamProxy) || strings.Contains(err.Error(), "s3cr3t")):
+			t.Errorf("%s %q: error %v, want %q and no value", c.backend, c.value, err, c.refusal)
+		}
+	}
+	if s := out.String(); strings.Contains(s, "s3cr3t") || strings.Count(s, "upstream_proxy=true") != 2 || strings.Count(s, "upstream_proxy=false") != 2 {
+		t.Errorf("log of the runner:\n%s", s)
+	}
+}
+
+// The egress proxy of a task gets the value: without it the task would connect to
+// targets directly.
+func TestRunnerHandsTheUpstreamProxyToTheTaskProxy(t *testing.T) {
+	envs := make(chan []string, 1)
+	sock := serveDocker(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /networks":
+			_, _ = io.WriteString(w, `[{"Name":"egress-net","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.18.0.0/16"}]}}]`)
+		case "GET /networks/egress-net":
+			_, _ = io.WriteString(w, `{}`)
+		case "GET /networks/artex-task-n1":
+			w.WriteHeader(http.StatusNotFound)
+		case "POST /networks/create":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"Id":"net"}`)
+		case "POST /containers/create":
+			if r.URL.Query().Get("name") == "artex-egress-n1" {
+				var spec struct{ Env []string }
+				_ = json.NewDecoder(r.Body).Decode(&spec)
+				envs <- spec.Env
+			}
+			w.WriteHeader(http.StatusInternalServerError) // the test ends here
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
+	const value = "socks5://op:s3cr3t@10.0.0.5:1080"
+	dir := t.TempDir()
+	for k, v := range map[string]string{
+		"DOCKER_HOST": "", "DOCKER_SOCK": sock, "KUBERNETES_SERVICE_HOST": "", sandbox.EnvRunnerBackend: "docker",
+		sandbox.EnvWorkspaceRoot: dir, sandbox.EnvAuditRoot: dir, sandbox.EnvEgressUpstreamProxy: value,
+	} {
+		t.Setenv(k, v)
+	}
+	b, err := buildBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Exec(context.Background(), "n1", sandbox.ExecRequest{Argv: []string{"true"}, TimeoutMS: 1000})
+	select {
+	case env := <-envs:
+		if !slices.Contains(env, sandbox.EnvEgressUpstreamProxy+"="+value) {
+			t.Errorf("environment of the egress proxy: %q", env)
+		}
+	default:
+		t.Fatalf("no egress proxy was created: %v", err)
+	}
+}
+
+// With an upstream proxy the runner does not start next to an egress proxy that it
+// could not list or remove. Without one it starts and logs what it always did.
+func TestRunnerStartAndTheOldEgressProxies(t *testing.T) {
+	const upstream = "http://op:s3cr3t@proxy.example:3128"
+	for _, c := range []struct {
+		name, value  string
+		list, remove int
+		starts       bool
+		logs         string
+	}{
+		{"removed", upstream, 200, 204, true, "recovered 1 managed task container(s) by label"},
+		{"not removed", upstream, 200, 500, false, "remove container old-proxy: HTTP 500"},
+		{"not listed", upstream, 500, 204, false, "list containers HTTP 500"},
+		{"not removed", "", 200, 500, true, "recovered 1 managed task container(s) by label"},
+		{"not listed", "", 500, 204, true, "startup container recovery warning: "},
+	} {
+		sock := serveDocker(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method + " " + r.URL.Path {
+			case "GET /containers/json":
+				w.WriteHeader(c.list)
+				_ = json.NewEncoder(w).Encode([]any{map[string]any{"Id": "old-proxy", "Labels": map[string]string{
+					sandbox.LabelManagedBy: sandbox.ManagedByRunner, sandbox.LabelTask: "t1", sandbox.LabelComponent: sandbox.ComponentProxy}}})
+			case "DELETE /containers/old-proxy":
+				w.WriteHeader(c.remove)
+			case "GET /networks":
+				_, _ = io.WriteString(w, `[]`)
+			}
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		dir := t.TempDir()
+		cmd := exec.CommandContext(ctx, os.Args[0])
+		cmd.Env = append(os.Environ(), runMainEnv+"=1", "DOCKER_HOST=", "DOCKER_SOCK="+sock, "ARTEX_RUNNER_ADDR=127.0.0.1:0",
+			sandbox.EnvRunnerToken+"=testtoken", sandbox.EnvRunnerBackend+"=docker", sandbox.EnvWorkspaceRoot+"="+dir,
+			sandbox.EnvAuditRoot+"="+dir, sandbox.EnvEgressUpstreamProxy+"="+c.value)
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		started := false
+		for sc := bufio.NewScanner(stderr); !started && sc.Scan(); {
+			out.WriteString(sc.Text() + "\n")
+			started = strings.Contains(sc.Text(), "listening on")
+		}
+		if started {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		refused := strings.Contains(out.String(), "refusing to start with "+sandbox.EnvEgressUpstreamProxy)
+		if started != c.starts || refused == c.starts || !started && cmd.ProcessState.ExitCode() != 1 ||
+			!strings.Contains(out.String(), c.logs) || strings.Contains(out.String(), "s3cr3t") {
+			t.Errorf("%s, setting %q: started %v, %v, log:\n%s", c.name, c.value, started, cmd.ProcessState, out.String())
 		}
 	}
 }

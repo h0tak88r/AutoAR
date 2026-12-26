@@ -307,6 +307,21 @@ func TestHuntWildcardInsideAName(t *testing.T) {
 	if s := fmt.Sprint(rules); strings.Contains(s, "domain_suffix") || !strings.Contains(s, "fuzzy_domain .mid.example") {
 		t.Errorf("the engine may reach all below mid.example: %s", s)
 	}
+	// One rule stands for several patterns. Its note names each, for who approves a host by hand,
+	// and none when the program lists all below the domain.
+	for want, assets := range map[string][]string{
+		"covers api-*.mid.example, *.web-*.mid.example (AutoAR)": {"api-*.mid.example", "*.web-*.mid.example"},
+		"in scope (AutoAR)": {"api-*.mid.example", "*.mid.example", "web-*.mid.example"},
+	} {
+		p.In = nil
+		for _, a := range assets {
+			p.In = append(p.In, db.ProgramScopeAsset{Asset: a, InScope: true})
+		}
+		rules, _, _ = p.engineScope()
+		if i := slices.IndexFunc(rules, func(r huntRule) bool { return r.Action == "allow" && r.Pattern == "mid.example" }); i < 0 || rules[i].Note != want {
+			t.Errorf("%v: %+v, want the note %q", assets, rules, want)
+		}
+	}
 }
 
 // The engine's built-in rules leave alone what an allow rule names, and that of a pattern next to

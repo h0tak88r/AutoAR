@@ -228,6 +228,18 @@ function ScopeRead({ platform, at }: { platform?: string; at?: number }) {
   );
 }
 
+// signupsOff says what keeps hunts from signing up, and where it is switched on.
+function signupsOff(missing: string[] = []): string {
+  const why = [];
+  if (missing.includes("server"))
+    why.push(
+      t("Sign-ups are off on AutoAR's server: it needs {setting}.", { setting: "AUTOAR_HUNT_ALLOW_SENSITIVE=1" }),
+    );
+  if (missing.includes("mailbox"))
+    why.push(t("No Gmail can be used. It is connected in AutoAR's Settings, under Integrations."));
+  return why.join(" ");
+}
+
 // ProgramInbox is the Gmail connected in AutoAR's settings, and whether the hunt may sign up
 // with it.
 export function ProgramInbox({ state, dispatch }: Props) {
@@ -238,18 +250,20 @@ export function ProgramInbox({ state, dispatch }: Props) {
     const loaded = (next: HuntInbox | null) => {
       if (!request.signal.aborted) dispatch({ type: "inboxLoaded", inbox: next });
     };
-    api.huntInbox(program.platform, request.signal).then(loaded, () => loaded(null));
+    api.huntInbox(program.platform, program.handle, request.signal).then(loaded, () => loaded(null));
     return () => request.abort();
   }, [program, dispatch]);
 
   const name = t("Email inbox");
+  const ready = inbox && !inbox.missing?.length;
   return (
     <SignInRow
       icon={MailIcon}
       name={name}
       about={
-        inbox ? (
+        ready ? (
           <>
+            {!state.signups && <span className="block">{t("Off: the hunt makes no test accounts itself.")}</span>}
             <span className="text-foreground [overflow-wrap:anywhere]">{inbox.mailboxes.join(", ")}</span>
             <br />
             {inbox.address
@@ -257,9 +271,12 @@ export function ProgramInbox({ state, dispatch }: Props) {
                   address: inbox.address,
                 })
               : t("The hunt may make up to 5 test accounts with it, and reads the mails to them.")}
+            {inbox.all_mail && ` ${t("It also reads all other mail in these mailboxes.")}`}
           </>
+        ) : inbox ? (
+          signupsOff(inbox.missing)
         ) : inbox === null ? (
-          t("No Gmail can be used. It is connected in AutoAR's Settings, under Integrations.")
+          t("Could not check whether the hunt can sign up.")
         ) : program ? (
           t("Loading…")
         ) : (
@@ -269,7 +286,7 @@ export function ProgramInbox({ state, dispatch }: Props) {
       action={
         <Switch
           aria-label={name}
-          disabled={!inbox}
+          disabled={!ready}
           checked={state.signups}
           onCheckedChange={(on) => dispatch({ type: "signupsTicked", ticked: on })}
         />
@@ -327,7 +344,7 @@ export function ProgramAccounts({ state, dispatch }: Props) {
     const request = new AbortController();
     const live = () => !request.signal.aborted;
     api
-      .huntTestAccounts(program.handle, request.signal)
+      .huntTestAccounts(program.platform, program.handle, request.signal)
       .then((loaded) => live() && dispatch({ type: "accountsLoaded", accounts: loaded }))
       .catch((error) => live() && dispatch({ type: "accountsFailed", error: (error as Error).message }));
     return () => request.abort();

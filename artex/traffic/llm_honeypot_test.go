@@ -20,9 +20,8 @@ type hpx struct {
 }
 
 // hpRecords takes the exchanges oldest first, as they happened.
-func hpRecords(xs ...hpx) ([]deceptionRecord, []string) {
-	var records []deceptionRecord
-	var paths []string
+func hpRecords(xs ...hpx) []decoyRow {
+	var records []decoyRow
 	for i, x := range xs {
 		if x.method == "" {
 			x.method = "GET"
@@ -33,12 +32,10 @@ func hpRecords(xs ...hpx) ([]deceptionRecord, []string) {
 		raw := "http://pot.test" + x.path
 		rec := deceptionRecord{ID: fmt.Sprint(i), TaskID: "1", Host: "pot.test", Method: x.method, URL: raw, Status: x.status, RespBody: []byte(x.body),
 			Facts: honeypotFactsOf(x.ms, x.method+" "+x.path+" HTTP/1.1\r\nHost: pot.test\r\n"+x.head+"\r\n", raw, []byte(x.reqBody))}
-		records = append(records, rec)
-		paths = append(paths, deceptionRecordPath(rec))
+		records = append(records, newDecoyRow(rec, deceptionRecordAuthority(rec)))
 	}
 	slices.Reverse(records)
-	slices.Reverse(paths)
-	return records, paths
+	return records
 }
 
 // hpSlow answers n pages at base + perByte*size milliseconds.
@@ -195,8 +192,7 @@ func TestInconsistentState(t *testing.T) {
 		}), false},
 		{"creation refused", []hpx{get("/api/notes/99", other), {method: "POST", path: "/api/notes", status: 400, body: `{"id":5}`}, gone("5"), {method: "POST", path: "/api/notes", status: 400, body: `{"id":6}`}, gone("6")}, false},
 	} {
-		records, _ := hpRecords(tc.xs...)
-		if got := inconsistentState(records); got != tc.want {
+		if got := inconsistentState(hpRecords(tc.xs...)); got != tc.want {
 			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
@@ -216,8 +212,8 @@ func TestLLMHoneypotNeedsTwoFamilies(t *testing.T) {
 		{"texts and drift", "agent_boilerplate,inconsistent_state", slices.Concat(texts, drift)},
 		{"slow and drift", "latency_tracks_size,inconsistent_state", slices.Concat(slow, drift)},
 	} {
-		records, _ := hpRecords(tc.xs...)
-		res := analyzeDeception(records)
+		records := hpRecords(tc.xs...)
+		res := analyzeDecoyRows(records)
 		if tc.families == "" {
 			if len(res.Signals) != 0 {
 				t.Errorf("%s: %+v", tc.name, res.Signals)

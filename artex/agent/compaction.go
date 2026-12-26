@@ -606,6 +606,10 @@ func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, err
 	}
 	cgEdges := make([]cgEdge, 0, len(edges))
 	for _, e := range edges {
+		// A relation is only a guess of Dreamer: it must not fold the facts that it links.
+		if to := byID[e.To]; e.Rel == db.RelDerivedFrom && to != nil && to.Kind == db.KindFact && to.Origin == "dreamer" {
+			continue
+		}
 		cgEdges = append(cgEdges, cgEdge{From: e.From, Rel: e.Rel, To: e.To})
 	}
 	return newColdGraph(cgNodes, cgEdges), byID, nil

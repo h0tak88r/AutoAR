@@ -156,7 +156,11 @@ func coverageFilterFromArgs(args map[string]any) db.HuntCoverageFilter {
 }
 
 func mcpListCoverage(args map[string]any) map[string]any {
-	rows, total, err := db.ListHuntCoverage(coverageFilterFromArgs(args))
+	f := coverageFilterFromArgs(args)
+	if f.Limit <= 0 {
+		f.Limit = 100
+	}
+	rows, total, err := db.ListHuntCoverage(f)
 	if err != nil {
 		return mcpErr(err)
 	}
@@ -210,10 +214,10 @@ func mcpCoverageSummary(args map[string]any) map[string]any {
 		hosts = append(hosts, h)
 	}
 	sort.Slice(hosts, func(i, j int) bool { return hosts[i].Host < hosts[j].Host })
-	return mcpText(mcpJSON(map[string]any{
-		"cells": total, "hosts": len(hosts), "by_result": byResult,
-		"truncated": total > len(rows), "per_host": hosts,
-	}))
+	out := mcpListPart("per_host", hosts, args, 100, 1000)
+	delete(out, "total") // hosts says it
+	out["cells"], out["hosts"], out["by_result"], out["truncated"] = total, len(hosts), byResult, total > len(rows)
+	return mcpText(mcpJSON(out))
 }
 
 func mcpCoverageGaps(args map[string]any) map[string]any {
@@ -525,12 +529,16 @@ func mcpUpdateFoundSecret(args map[string]any) map[string]any {
 	return mcpText(mcpJSON(redactFoundSecret(s)))
 }
 
-func mcpDeleteFoundSecret(id int64) map[string]any {
+func mcpDeleteFoundSecret(args map[string]any) map[string]any {
+	id := int64(argInt(args, "id", 0))
 	if id <= 0 {
 		return mcpErr(fmt.Errorf("id is required"))
 	}
 	s, err := db.GetFoundSecret(id)
 	if err != nil {
+		return mcpErr(err)
+	}
+	if err := mcpSaidTwice(args, fmt.Sprint(id), "deleting a found secret"); err != nil {
 		return mcpErr(err)
 	}
 	if err := db.DeleteFoundSecret(id); err != nil {

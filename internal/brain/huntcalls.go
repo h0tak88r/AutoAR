@@ -21,7 +21,7 @@ import (
 
 // WithEndpoint returns the provider with another chat endpoint (used by tests).
 func (p Provider) WithEndpoint(url string) Provider {
-	p.endpoint = url
+	p.endpoint, p.moat = url, ""
 	return p
 }
 
@@ -54,7 +54,7 @@ func (p Provider) OpenChat(ctx context.Context, body []byte, stream bool) (*http
 	if key == "" {
 		return nil, fmt.Errorf("%w: %s has no API key", errNotConfigured, p.Name)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.chatURL(), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

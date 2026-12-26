@@ -458,6 +458,7 @@ func (s *grepSearch) matchData(data []byte, more *io.LimitedReader, shown string
 	prefilter := s.required != nil && s.in.Before == 0 && s.in.After == 0
 	nextTry := 0
 	var matched bool
+	col := -1 // where the first match of a long line starts, known for a literal only
 	for len(data) > 0 || more.N > 0 {
 		if no%256 == 0 && s.root.ctx.Err() != nil {
 			return 0, s.root.ctx.Err()
@@ -479,6 +480,11 @@ func (s *grepSearch) matchData(data []byte, more *io.LimitedReader, shown string
 		// search entire blocks even when the file has millions of short lines.
 		if !filesOnly || s.literal == nil {
 			line, rest, newline = bytes.Cut(data, []byte{'\n'})
+		}
+		if s.literal != nil && s.in.OutputMode == "content" && col < 0 && dropped+len(line) > confinedGrepMaxColumns {
+			if i := bytes.Index(line, s.literal); i >= 0 {
+				col = dropped + i
+			}
 		}
 		if !newline && more.N > 0 {
 			if err := s.root.ctx.Err(); err != nil {
@@ -541,9 +547,9 @@ func (s *grepSearch) matchData(data []byte, more *io.LimitedReader, shown string
 			}
 		}
 		if s.in.OutputMode == "content" {
-			emit.feed(no, grepLine{line, dropped + len(line)}, hit)
+			emit.feed(no, grepLine{line, dropped + len(line), col}, hit)
 		}
-		matched, dropped = false, 0
+		matched, dropped, col = false, 0, -1
 	}
 	return count, nil
 }

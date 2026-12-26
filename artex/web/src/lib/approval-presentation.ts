@@ -18,6 +18,8 @@ export function approvalTitle(row: ApprovalPresentationRow | null | undefined, f
     case "shell_send":
     case "Monitor":
       return "Review shell command";
+    case "py_exec":
+      return "Review Python code";
     case "WebFetch":
       return "Review HTTP request";
     default:

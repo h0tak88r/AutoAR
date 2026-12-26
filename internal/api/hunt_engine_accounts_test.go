@@ -39,7 +39,6 @@ func testAccounts(t *testing.T) map[string]*db.TargetTestAccount {
 func TestHuntAccountsReachTestAccounts(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.pending = nil
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
@@ -129,7 +128,6 @@ func TestHuntAccountKeepsThePasswordItReplaces(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := huntAccountsRouter()
 	e := newFakeEngine(t)
-	e.pending = nil
 	if res, err := importPrograms([]importProgramInput{{Name: "Acme Shop", Handle: "acme", Platform: "HackerOne", Scope: []importScopeInput{{Asset: "shop.example"}}}}, "test"); err != nil || res[0].Error != "" {
 		t.Fatal(res, err)
 	}
@@ -182,7 +180,6 @@ func TestHuntAccountKeepsThePasswordItReplaces(t *testing.T) {
 func TestHuntAccountSurvivesADatabaseError(t *testing.T) {
 	huntTestDB(t)
 	e := newFakeEngine(t)
-	e.pending = nil
 	testAccounts(t) // creates the table
 	raw := dbtest.SQL(t)
 	if _, err := raw.Exec(`ALTER TABLE target_test_accounts RENAME TO away`); err != nil {
@@ -256,6 +253,10 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 	bare, outside := save("api.acme.example", "bare", "", "acme"), save("sso.elsewhere.test", "far", pass, "acme")
 	save("app.acme.example", "Typed", pass, "acme")
 	fresh := save("app.acme.example", "fresh", pass, "acme")
+	namesake, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Login: "namesake", Secret: pass, Program: "acme", Platform: "ywh"}) // another program
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.posts["7/credentials"] = []map[string]any{{"domain": "app.acme.example, www.acme.example", "username": "TYPED", "password": pass},
 		{"domain": "app.acme.example", "username": "fresh", "password": ""}}
 
@@ -268,7 +269,11 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 			t.Fatalf("GET %s = %d %s", path, code, raw)
 		}
 		for _, r := range rows {
-			logins = append(logins, r.(map[string]any)["login"].(string))
+			row := r.(map[string]any)
+			logins = append(logins, row["login"].(string))
+			if row["fits"] != (row["login"] != "far") {
+				t.Errorf("whether it can be given: %v", row)
+			}
 		}
 		slices.Sort(logins)
 		return logins
@@ -288,7 +293,7 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 			t.Errorf("a member's %s = %d", method, code)
 		}
 	}
-	for id, want := range map[int64]string{other: "two on beta.example belongs to another program", bare: "bare on api.acme.example has no password",
+	for id, want := range map[int64]string{other: "two on beta.example belongs to another program", namesake: "namesake on app.acme.example belongs to another program", bare: "bare on api.acme.example has no password",
 		outside: "far is for sso.elsewhere.test, which is not in the scope", 999: "does not exist", 0: "does not exist"} {
 		if code, raw := give("admin", at, id); code != 400 || !strings.Contains(raw, want) {
 			t.Errorf("account %d: %d %s, want %q", id, code, raw, want)
@@ -357,5 +362,170 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 	t.Setenv(huntengine.URLEnv, "")
 	if code, _, _ := huntReq(t, "admin", "GET", at, nil); code != 503 {
 		t.Errorf("without an engine: %d", code)
+	}
+}
+
+// What a program hands out itself is offered beside the saved accounts, and given to a hunt by
+// its number. Its password is on no page and hidden wherever a finding repeats it.
+func TestIssuedCredentialsForAHunt(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	pass := "Fixture-" + strings.Repeat("i", 6)
+	set := func(platform, slug, pool, login, secret string, more ...func(*db.ProgramCredential)) int64 {
+		t.Helper()
+		pc := db.ProgramCredential{Platform: platform, ProgramSlug: slug, ProgramTitle: "Acme Shop", AccountID: 3, AccountLabel: "hunter-a", PoolID: pool + login, PoolName: pool,
+			Status: db.CredStatusClaimed, Login: login, Secret: secret}
+		for _, f := range more {
+			f(&pc)
+		}
+		id, err := db.UpsertProgramCredential(pc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return -id
+	}
+	text := set("h1", "Acme", "shop.example", "", "Username: buyer@example.com\nPassword: "+pass+"1\nHave fun!")
+	set("h1", "acme", "api.acme.example", "", "Ask us for "+pass+"2 by mail") // names no password
+	set("h1", "acme", "app.acme.example", "", "user: a password: "+pass+"7\nuser: b password: "+pass+"8")
+	set("h1", "acme", "shop.example", "old", pass+"3", func(pc *db.ProgramCredential) { pc.RevokedAt = 1 })
+	set("h1", "acme", "shop.example", "none", "", func(pc *db.ProgramCredential) { pc.Status = db.CredStatusAvailable })
+	elsewhere := set("ywh", "acme", "Buyers", "far", pass+"4")
+	far := set("h1", "acme", "sso.elsewhere.test", "out", pass+"5")
+
+	rows := func(path string) (out []map[string]any) {
+		t.Helper()
+		code, body, raw := huntReq(t, "admin", "GET", path, nil)
+		if code != 200 || strings.Contains(raw, "Fixture-") {
+			t.Fatalf("GET %s = %d %s", path, code, raw)
+		}
+		for _, r := range body["accounts"].([]any) {
+			out = append(out, r.(map[string]any))
+		}
+		return out
+	}
+	const form = "/api/hunt/engine/test-accounts?program=acme"
+	if got := rows(form); len(got) != 0 {
+		t.Errorf("without the platform: %v", got)
+	}
+	got := rows(form + "&platform=h1")
+	// Whether Acme stands before acme depends on the language of the database.
+	slices.SortFunc(got, func(a, b map[string]any) int { return strings.Compare(a["login"].(string), b["login"].(string)) })
+	if len(got) != 2 || got[0]["login"] != "buyer@example.com" || got[0]["id"] != float64(text) || got[0]["host"] != "shop.example" || got[0]["note"] != "The program hands it out. Claimed by hunter-a" {
+		t.Errorf("listed: %v", got)
+	}
+	if code, _, _ := huntReq(t, "member", "GET", form+"&platform=h1", nil); code != 403 {
+		t.Errorf("a member sees them: %d", code)
+	}
+
+	// With a new hunt.
+	start := func(role string, id int64) (int, string) {
+		code, _, raw := huntReq(t, role, "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", "test_account_ids": []int64{id}})
+		return code, raw
+	}
+	for id, want := range map[int64]string{elsewhere: "does not exist", far: "not in the scope", -999: "does not exist"} {
+		if code, raw := start("admin", id); code != 400 || !strings.Contains(raw, want) {
+			t.Errorf("set %d: %d %s, want %q", id, code, raw, want)
+		}
+	}
+	if code, _ := start("member", text); code != 403 {
+		t.Errorf("a member gives one: %d", code)
+	}
+	if code, raw := start("admin", text); code != 201 {
+		t.Fatalf("start: %d %s", code, raw)
+	}
+	made := e.created[len(e.created)-1]
+	if got := fmt.Sprint(made["credentials"]); got != "[map[domain:shop.example note:Test account, role user. The program hands it out. Claimed by hunter-a password:"+pass+"1 username:buyer@example.com]]" {
+		t.Errorf("the hunt got %s", got)
+	}
+
+	// And with one that runs, which has the first already.
+	set("h1", "acme", "shop.example", "second", pass+"6")
+	now := time.Now().Unix()
+	e.tasks = []map[string]any{{"id": "7", "status": "running", "created_unix": now}}
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme", StartedBy: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	e.posts["7/credentials"] = []map[string]any{{"domain": "shop.example", "username": "buyer@example.com", "password": "x"}}
+	const at = "/api/hunt/engine/tasks/7/test-accounts"
+	left := rows(at)
+	i := slices.IndexFunc(left, func(r map[string]any) bool { return r["login"] == "second" })
+	if len(left) != 2 || i < 0 {
+		t.Fatalf("left for the hunt: %v", left)
+	}
+	if code, _, raw := huntReq(t, "admin", "POST", at, map[string]any{"id": left[i]["id"]}); code != 201 || strings.Contains(raw, "Fixture-") {
+		t.Errorf("given: %d %s", code, raw)
+	}
+
+	mask, err := huntAccountMask()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mask.Replace(pass + "1 " + pass + "3 " + pass + "6 " + pass + "7 " + pass + "8"); got != "(hidden) (hidden) (hidden) (hidden) (hidden)" {
+		t.Errorf("a finding that quotes them: %q", got)
+	}
+}
+
+// A set that is given as one text is used only when that names one password.
+func TestIssuedAccount(t *testing.T) {
+	word := "Fixture-" + strings.Repeat("t", 6)
+	for text, want := range map[string]string{
+		"user: a@example.com, password: " + word:             "a@example.com " + word,
+		"Email = a@example.com\nPassword = " + word:          "a@example.com " + word,
+		`{"login":"a1","password":"` + word + `"}`:           "a1 " + word,
+		"password: " + word:                                  " " + word,
+		"user: a password: " + word + " / password: other-1": " ",
+		"See the program page for the account.":              " ",
+		word:                                                 " " + word,
+	} {
+		if a := issuedAccount(db.ProgramCredential{ID: 4, Platform: "h1", PoolName: "app.example.com", Secret: text}); a.Login+" "+a.Secret != want || a.ID != -4 || a.Host != "app.example.com" {
+			t.Errorf("%q = %q %q on %s", text, a.Login, a.Secret, a.Host)
+		}
+	}
+	a := issuedAccount(db.ProgramCredential{ID: 5, Platform: "ywh", ProgramSlug: "acme-shop", ProgramTitle: "Acme Shop", PoolName: "Buyers", Login: "a", Secret: word})
+	if a.Host != "Acme Shop" || a.Note != "The program hands it out: Buyers" {
+		t.Errorf("%+v", a)
+	}
+}
+
+// The agents of a hunt know which accounts AutoAR has and the hunt was not given.
+func TestHuntIsToldOfMoreAccounts(t *testing.T) {
+	x := newRecordsTest(t)
+	e := newFakeEngine(t)
+	pass := "Fixture-" + strings.Repeat("m", 6)
+	ids := map[string]int64{}
+	for _, a := range []db.TargetTestAccount{
+		{Host: "shop.example", Login: "one", Secret: pass, Program: "acme", Role: "attacker"}, {Host: "shop.example", Login: "two", Secret: pass + "2", Program: "acme", Platform: "hackerone", Role: "victim", Note: "owner of org 42"},
+		{Host: "app.acme.example", Login: "namesake", Secret: pass, Program: "acme", Platform: "ywh"},
+		{Host: "sso.elsewhere.test", Login: "far", Secret: pass, Program: "acme"}, {Host: "app.acme.example", Login: "bare", Program: "acme"}, {Host: "beta.example", Login: "beta", Secret: pass, Program: "beta"},
+	} {
+		id, _, err := db.SaveTargetTestAccount(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[a.Login] = id
+	}
+	// The login of a set that the program hands out is no member's to see.
+	if _, err := db.UpsertProgramCredential(db.ProgramCredential{Platform: "h1", ProgramSlug: "acme", AccountID: 3, PoolID: "1", PoolName: "app.acme.example", Status: db.CredStatusClaimed, Login: "handed@example.com", Secret: pass}); err != nil {
+		t.Fatal(err)
+	}
+	for _, blind := range []bool{true, false} {
+		code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", "blind": blind, "test_account_ids": []int64{ids["one"]}})
+		if code != 201 {
+			t.Fatalf("start: %d %s", code, raw)
+		}
+		about := fmt.Sprint(e.created[len(e.created)-1]["description"])
+		if strings.Contains(about, "They are: two on shop.example; (handed out by the program) on app.acme.example") == blind || strings.Contains(about, "handed@") || strings.Contains(about, "one on shop.example") || strings.Contains(about, "far on") || strings.Contains(about, "namesake") || strings.Contains(about, pass) || strings.Contains(about, "org 42") {
+			t.Errorf("the text of the hunt: %s", about)
+		}
+	}
+	hunt := x.hunt()
+	e.tasks = []map[string]any{{"id": fmt.Sprint(hunt), "status": "running", "created_unix": time.Now().Unix()}}
+	e.posts[fmt.Sprint(hunt)+"/credentials"] = []map[string]any{{"domain": "shop.example", "username": "one", "password": pass}}
+	out, raw := x.look(hunt, "accounts", nil)
+	if fmt.Sprint(out["accounts"]) != "[map[host:shop.example login:two role:victim] map[host:app.acme.example login:(handed out by the program) role:user]]" || strings.Contains(raw, "Fixture-") {
+		t.Errorf("looked up: %s", raw)
+	}
+	if out, raw := x.look(hunt, "accounts", map[string]any{"text": "attacker"}); out["total"] != 0.0 {
+		t.Errorf("by word: %s", raw)
 	}
 }

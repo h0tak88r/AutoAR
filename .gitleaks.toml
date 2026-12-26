@@ -124,6 +124,13 @@ paths = [ '''^artex/traffic/signals_spilled_body_test\.go$''' ]
 regexes = [ '''^AKIAIOSFODNN7(SPILLED|PREVIEW|RESTORE|NOPREVW)$''' ]
 
 [[allowlists]]
+description = "Made-up key that ARTEX's tests must find in a message of a stream"
+condition = "AND"
+targetRules = ["stripe-access-token"]
+paths = [ '''^artex/traffic/stream_signals_test\.go$''' ]
+regexes = [ '''^sk_live_0123456789abcdefXYZ$''' ]
+
+[[allowlists]]
 description = "Made-up token in a command that was interrupted"
 condition = "AND"
 targetRules = ["curl-auth-header"]

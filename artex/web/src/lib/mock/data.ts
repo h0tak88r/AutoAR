@@ -1372,6 +1372,22 @@ export const explorationGraph: { nodes: TaskNode[]; edges: Edge[] } = {
 
 export const blockers: Blocker[] = [
   {
+    id: "102",
+    kind: "host",
+    text: "The sign-up form of shop.acme.com sends its data there",
+    since: T("2026-11-14T03:56:00Z"),
+    host: "pay.example.org",
+  },
+  {
+    id: "103",
+    kind: "host",
+    text: "It deletes an order",
+    since: T("2026-11-14T03:54:00Z"),
+    host: "files.acme.com",
+    listed: true,
+    call: "raw_http DELETE https://files.acme.com/orders/7/invoice.pdf",
+  },
+  {
     id: "i14",
     kind: "question",
     text: "The sign-in of shop.acme.com sends a code to buyer2@example.com. Which code arrived?",
@@ -3747,6 +3763,17 @@ export const interceptPending: InterceptPending[] = [
     status: "pending",
     reason: "Data exfiltration gate: full database export requires manual approval",
     created_at: T("2026-11-14T03:58:00Z"),
+  },
+  {
+    id: 102,
+    task_id: "t-acme-web",
+    agent_name: "worker",
+    tool_name: "network_access",
+    tool_input: { host: "pay.example.org", reason: "The sign-up form of shop.acme.com sends its data there" },
+    status: "pending",
+    reason:
+      "Title: Open pay.example.org for hunt 3\nReason: The sign-up form of shop.acme.com sends its data there\nScope: The program does not list this host. Allow it only when it belongs to the target or the check needs it.",
+    created_at: T("2026-11-14T03:56:00Z"),
   },
 ];
 

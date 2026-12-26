@@ -26,7 +26,7 @@ import (
 // The Gmail accounts the admin connects for the sign-ups of hunts: Settings, Integrations.
 // Google wants an OAuth client of the site's owner for this. It is asked for once; after
 // that a mailbox is connected with the consent at Google alone. What a hunt gets of them is
-// in hunt_signups.go, and nothing else reads mails.
+// in hunt_signups.go, and nothing else reads mails. A switch here opens all of them to hunts.
 
 const (
 	// gmailSettingKey holds the client and the mailboxes. Its name says secret, so that what
@@ -282,17 +282,71 @@ func gmailMails(ctx context.Context, alias string, since time.Time) ([]gmail.Mai
 }
 
 // gmailRead are the mails to alias in one mailbox. of is the address the alias was made of.
-func gmailRead(ctx context.Context, b gmailBox, of, alias string, since time.Time) ([]gmail.Mail, error) {
+func gmailRead(ctx context.Context, b gmailBox, of, alias string, since time.Time) (mails []gmail.Mail, err error) {
+	err = gmailAsk(ctx, b, func(access string) (err error) {
+		mails, err = gmail.Mails(ctx, access, of, alias, since)
+		return err
+	})
+	return mails, err
+}
+
+// gmailAsk asks Google something of a mailbox, once more when it no longer takes the token.
+func gmailAsk(ctx context.Context, b gmailBox, ask func(access string) error) error {
 	for again := false; ; again = true {
 		access, err := gmailToken(ctx, b, again)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		mails, err := gmail.Mails(ctx, access, of, alias, since)
-		if again || !gmail.Is(err, "authError") {
-			return mails, err
+		if err = ask(access); again || !gmail.Is(err, "authError") {
+			return err
 		}
 	}
+}
+
+// gmailSearch looks for mails in all mailboxes at once: the newest of all, and how many
+// mailboxes could not be read. It fails only when none could.
+func gmailSearch(ctx context.Context, find gmail.Find) (all gmail.Found, unread int, err error) {
+	l, err := loadGmail()
+	if err != nil {
+		return all, 0, err
+	}
+	if len(l.Boxes) == 0 {
+		return all, 0, errGmailOff
+	}
+	var owner []string
+	for _, b := range l.Boxes {
+		owner = append(owner, b.Address)
+	}
+	found, errs := make([]gmail.Found, len(l.Boxes)), make([]error, len(l.Boxes))
+	var wait sync.WaitGroup
+	for i, b := range l.Boxes {
+		wait.Go(func() {
+			errs[i] = gmailAsk(ctx, b, func(access string) (err error) {
+				found[i], err = gmail.Search(ctx, access, find, owner...)
+				return err
+			})
+		})
+	}
+	wait.Wait()
+	why := errGmailEnded
+	for i, err := range errs {
+		if err != nil {
+			unread++
+			if !errors.Is(err, errGmailEnded) {
+				log.Printf("[gmail] %s: %v", l.Boxes[i].Address, err)
+				why = err
+			}
+			continue
+		}
+		all.Mails = append(all.Mails, found[i].Mails...)
+		all.Hidden += found[i].Hidden
+	}
+	if unread == len(l.Boxes) {
+		return all, unread, why
+	}
+	slices.SortStableFunc(all.Mails, func(a, b gmail.Mail) int { return b.At.Compare(a.At) })
+	all.Mails = all.Mails[:min(len(all.Mails), gmail.SearchMost)]
+	return all, unread, nil
 }
 
 func registerGmailRoutes(r *gin.Engine, auth gin.HandlerFunc) {
@@ -301,6 +355,7 @@ func registerGmailRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g.POST("/connect", apiGmailConnect)
 	g.POST("/finish", apiGmailFinish)
 	g.POST("/aliases", apiGmailAliases)
+	g.POST("/all-mail", apiGmailAllMail)
 	g.DELETE("", apiGmailDisconnect)
 }
 
@@ -311,8 +366,9 @@ type gmailStatus struct {
 	ClientSet bool           `json:"client_set"`
 	ClientID  string         `json:"client_id"`
 	Accounts  []gmailAccount `json:"accounts"`
-	Aliases   []string       `json:"aliases"` // the hunter's addresses at the platforms
-	Error     string         `json:"error"`   // what is stored cannot be used
+	Aliases   []string       `json:"aliases"`  // the hunter's addresses at the platforms
+	AllMail   bool           `json:"all_mail"` // hunts may read every mail
+	Error     string         `json:"error"`    // what is stored cannot be used
 	Warning   string         `json:"warning,omitempty"`
 }
 
@@ -325,7 +381,7 @@ type gmailAccount struct {
 func gmailStatusNow() gmailStatus {
 	_, engineErr := huntengine.Load()
 	l, err := loadGmail()
-	s := gmailStatus{Engine: engineErr == nil, Allowed: huntSensitiveAllowed(), ClientSet: l.ClientSecret != "", ClientID: l.ClientID, Accounts: []gmailAccount{}, Aliases: huntAliases()}
+	s := gmailStatus{Engine: engineErr == nil, Allowed: huntSensitiveAllowed(), ClientSet: l.ClientSecret != "", ClientID: l.ClientID, Accounts: []gmailAccount{}, Aliases: huntAliases(), AllMail: huntReadsAllMail()}
 	for _, b := range l.Boxes {
 		a := gmailAccount{Address: b.Address, Ended: b.Ended}
 		if !b.Ends.IsZero() {
@@ -542,6 +598,30 @@ func apiGmailDisconnect(c *gin.Context) {
 	s := gmailStatusNow()
 	s.Warning = warning
 	c.JSON(http.StatusOK, s)
+}
+
+// apiGmailAllMail switches on or off that hunts read every mail.
+func apiGmailAllMail(c *gin.Context) {
+	var in struct {
+		On *bool `json:"on"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<16)
+	if err := c.ShouldBindJSON(&in); err != nil || in.On == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "The request is not valid."})
+		return
+	}
+	value, is := "", "off"
+	if *in.On {
+		value, is = "on", "on"
+	}
+	if err := db.SetSetting(huntMailAllEnv, value); err != nil { // first: saveEnvSetting switches it here even when that fails
+		log.Printf("[gmail] save the switch for all mail: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "AutoAR could not save the switch."})
+		return
+	}
+	saveEnvSetting(huntMailAllEnv, value)
+	audit(c, "gmail.all_mail", is, "")
+	c.JSON(http.StatusOK, gmailStatusNow())
 }
 
 // gmailRefuse tells the admin why something did not work.

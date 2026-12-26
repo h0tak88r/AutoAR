@@ -117,6 +117,10 @@ func readClientSideRows(path string) []clientSideRow {
 	if err != nil {
 		return nil
 	}
+	return clientSideRows(b)
+}
+
+func clientSideRows(b []byte) []clientSideRow {
 	var rows []clientSideRow
 	if json.Unmarshal(b, &rows) != nil {
 		return nil
@@ -141,7 +145,7 @@ func mcpClientSideResults(args map[string]any) map[string]any {
 		return def
 	}
 	scanID := getStr("scan_id")
-	if scanID == "" || strings.ContainsAny(scanID, " /\\.") {
+	if !filepath.IsLocal(scanID) || strings.ContainsAny(scanID, " /\\.") {
 		return mcpErr(fmt.Errorf("scan_id required"))
 	}
 	kind := strings.ToLower(firstNonEmptyStr(getStr("kind"), "all"))

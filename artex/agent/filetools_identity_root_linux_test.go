@@ -141,6 +141,37 @@ func TestFileToolsRunAsExecutorAsRoot(t *testing.T) {
 	}
 }
 
+// The executor identity reads a spill file with the owner and modes the server gives
+// it, and no file the server has not shared yet.
+func TestFileToolsReadSpillAsRoot(t *testing.T) {
+	f := newFileIdentityFixture(t)
+	dir := TaskSpillDir(f.base, "1")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range map[string]os.FileMode{"shared.txt": 0o640, "new.txt": 0o600} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("spilled output\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Chown(p, 0, testExecID), os.Chmod(p, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(os.Chown(dir, 0, testExecID), os.Chmod(dir, 0o750)); err != nil {
+		t.Fatal(err)
+	}
+	SetFileToolIdentity(&FileToolIdentity{UID: testExecID, GID: testExecID})
+	ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 1})
+	for name, readable := range map[string]bool{"shared.txt": true, "new.txt": false} {
+		in, _ := json.Marshal(map[string]any{"file_path": filepath.Join(dir, name)})
+		res, err := f.tools["Read"].Call(ctx, in, f.tc)
+		if err != nil || res.IsError == readable || strings.Contains(res.Flatten(), "spilled output") != readable {
+			t.Errorf("Read of %s = %q, %v", name, res.Flatten(), err)
+		}
+	}
+}
+
 // Cancel just after Grep's initial check, before the denied open, without
 // relying on the timing of a second goroutine.
 type cancelAfterGrepStart struct {

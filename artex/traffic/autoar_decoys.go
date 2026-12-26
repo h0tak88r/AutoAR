@@ -82,9 +82,9 @@ func (c *DecoyCheck) HostDecoys(ctx context.Context, taskID int64, authority str
 // answeredBy is upstreamSignature, with the top folder of the path when the answer names no server:
 // a filter that hands out /.env says "bad request" without a name, too, and such an answer speaks
 // for its own folder only.
-func answeredBy(hdr map[string][]string, p string) string {
+func answeredBy(hdr decoyHeaders, p string) string {
 	sig := upstreamSignature(hdr)
-	if sig == upstreamSignature(nil) {
+	if sig == upstreamSignature(decoyHeaders{}) {
 		sig += " " + topFolder(p)
 	}
 	return sig
@@ -109,7 +109,7 @@ type application struct {
 	cut     bool // it has more linked pages than were read
 }
 
-func (a *application) heard(hdr map[string][]string, p string, status int) {
+func (a *application) heard(hdr decoyHeaders, p string, status int) {
 	a.answers[otherAnswer{upstreamSignature(hdr), topFolder(p), blockLikeStatus(status)}] = true
 }
 
@@ -117,11 +117,11 @@ func (a *application) heard(hdr map[string][]string, p string, status int) {
 // before the exchange id with the given rowid.
 func (c *DecoyCheck) readApplication(ctx context.Context, taskID int64, authority, id string, rowID int64) (*application, error) {
 	app := &application{answers: map[otherAnswer]bool{}}
-	_, err := c.guessedDecoyWithBaseline(ctx, taskID, authority, id, rowID, func(records []deceptionRecord, paths []string, hints [][]RouteHint, cut bool) {
-		app.routes, app.cut = confirmedRoutes(paths, hints, authority), cut
-		for i, rec := range records {
-			if app.routes[paths[i]] {
-				app.heard(loweredHTTPHeaders(rec.RespHeader), paths[i], rec.Status)
+	_, err := c.guessedDecoyWithBaseline(ctx, taskID, authority, id, rowID, func(records []decoyRow, cut bool) {
+		app.routes, app.cut = confirmedRoutes(records), cut
+		for _, rec := range records {
+			if app.routes[rec.path] {
+				app.heard(rec.headers, rec.path, rec.status)
 			}
 		}
 	})
@@ -166,9 +166,9 @@ WHERE `+where+cond+` AND e.status > 200`, append(args, taskArgs...)...)
 	return app, nil
 }
 
-func storedHeaders(respHead string) map[string][]string {
+func storedHeaders(respHead string) decoyHeaders {
 	_, _, headers := parseStoredResponseHead(respHead)
-	return loweredHTTPHeaders(harHeadersToHTTP(headers))
+	return newDecoyHeaders(harHeadersToHTTP(headers))
 }
 
 // decoyOrigin is what speaks for the application as the sender of an answer.
@@ -199,7 +199,7 @@ LEFT JOIN exchange_bodies b ON b.id = e.id WHERE e.id = ? AND e.task_id = ?`, id
 	}
 	hdr := storedHeaders(head)
 	sig := upstreamSignature(hdr)
-	o.linked, o.named, o.file, o.cut = app.routes[o.path], sig != upstreamSignature(nil), len(hdr["last-modified"]) > 0, app.cut
+	o.linked, o.named, o.file, o.cut = app.routes[o.path], sig != upstreamSignature(decoyHeaders{}), hdr.has("last-modified"), app.cut
 	for a := range app.answers {
 		if a.server == sig {
 			here := a.folder == topFolder(o.path)
@@ -277,7 +277,7 @@ WHERE p.id = ? AND p.task_id = ? AND (e.url = p.url OR e.method NOT IN ('GET', '
 		return false, err
 	}
 	defer rows.Close()
-	var records []deceptionRecord
+	var records []decoyRow
 	for rows.Next() {
 		var rec deceptionRecord
 		var respHead, blob string
@@ -296,25 +296,20 @@ WHERE p.id = ? AND p.task_id = ? AND (e.url = p.url OR e.method NOT IN ('GET', '
 				rec.RespBody = decodeSignalBodyPrefix(body, encoding, signalMaxBodyParse)
 			}
 		}
-		records = append(records, rec)
+		records = append(records, decoyRow{method: rec.Method, status: rec.Status, state: newStateFacts(rec)})
 	}
 	drifted, _ := stateWitnesses(records)
 	return len(drifted) > 0, rows.Err()
 }
 
 // inconsistentState is the family inconsistent_state of llm_honeypot.go.
-func inconsistentState(records []deceptionRecord) bool {
+func inconsistentState(records []decoyRow) bool {
 	drifted, lost := stateWitnesses(records)
 	return len(drifted) >= honeypotMinWitnesses || len(lost) >= honeypotMinWitnesses
 }
 
-// wentOn reports whether two answers are about a job that went on in between: both have a state, and
-// not the same one. Its other fields come and go with it.
-func wentOn(before, now []byte) bool {
-	a, b := jobState(before), jobState(now)
-	return a != "" && b != "" && a != b
-}
-
+// jobState is the state of the job that an answer is about, "" for any other answer. When it changes,
+// the job went on, and its other fields come and go with it.
 func jobState(body []byte) string {
 	var job struct{ Status, State string }
 	_ = json.Unmarshal(body, &job) // a number is no state

@@ -213,6 +213,7 @@ func (s *grepSearch) result() string {
 type grepLine struct {
 	data []byte
 	size int
+	col  int // byte offset of the first match, -1 when not known
 }
 
 // A small ring supplies before-context. Emit overlapping windows only once.
@@ -236,7 +237,11 @@ func (e *grepContentEmitter) emitOne(no int, line grepLine, hit bool) {
 	}
 	var content string
 	if line.size > confinedGrepMaxColumns {
-		content = fmt.Sprintf("[Omitted long %s line: %d bytes]", kind, line.size)
+		content = fmt.Sprintf("[Omitted long %s line: %d bytes", kind, line.size)
+		if hit && line.col >= 0 {
+			content += fmt.Sprintf(", first match at col_offset=%d", line.col)
+		}
+		content += "]"
 	} else {
 		content = string(line.data)
 	}

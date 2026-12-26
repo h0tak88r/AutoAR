@@ -221,7 +221,7 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Security Lab | Reference and analysis tools for testing by hand, from checks for leaked API keys to search dorks |
 | Mobile auditors | Browser-based APK, IPA, and ADB analysis with manifest, binary, certificate, tracker, secret, and MASVS-oriented checks |
 | Money Management | Accounts, holdings, stock P&L, cash flow, bounty analytics, transaction imports, currency conversion, and exchange or platform synchronization |
-| MCP Integration | Read-only stdio exploration plus an authenticated HTTP API for findings, programs, scans, scope checks, and whitelisted automation |
+| MCP Integration | Read-only stdio exploration plus an authenticated HTTP API for findings, programs, scans, hunts, scope checks, and whitelisted automation |
 | Search | Ctrl+K finds programs, domains, findings and CVEs from every page |
 | Storage and settings | Result files in the database, backups on Cloudflare R2, persistent dashboard settings, multi-key providers, and scan timeouts |
 
@@ -289,7 +289,7 @@ AutoAR has two roles. **Admins** reach everything. **Members** see every dashboa
 
 - **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and files, and launch, stop, pause, resume, rescan, edit and delete scans.
 - **Everything else is shared too.** Findings, Hunts, the AI agent, Tasks, Assets, Test accounts (without the passwords), CVE Radar and PoC-day, Monitor, Security Lab, the report templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
-- **Admin only.** Money Management, every setting (users, backups, the audit log, AI providers and MCP tokens among them) and the stored secrets: API keys, platform accounts (password reveal, TOTP), program credentials, the passwords of test accounts, found secrets and outbound proxies. The same holds through a member MCP token, which also cannot edit report templates or delete tasks.
+- **Admin only.** Money Management, every setting (users, backups, the audit log, AI providers and MCP tokens among them) and the stored secrets: API keys, platform accounts (password reveal, TOTP), program credentials, the passwords of test accounts, found secrets and outbound proxies. The same holds through a member MCP token.
 - **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
 
 An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), the finding counts and linked findings of Engagements, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
@@ -346,8 +346,8 @@ and these tabs:
 
 `platform|program` (e.g. `h1|acme`) works as the id too, and the first thing written makes the
 engagement if the program has none. `engagements` and `coverage`, the tool's former names, still answer
-an agent that knows them, but are no longer listed. Members use the page and the tool like admins;
-deleting a card over MCP is for admins.
+an agent that knows them, but are no longer listed. Members use the page and the tool like admins.
+Deleting a card, a step, a note or a fact asks for its id a second time.
 
 Tests an agent recorded without a platform show on the program's row when only one platform has
 that program. **Remove** (the bin at the top) deletes the engagement's steps, its notes and the tests the
@@ -413,11 +413,11 @@ Example client configuration:
 
 ### Authenticated dashboard server
 
-The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, Security Lab, Money Management, whitelisted scan launches, reading the hunts (`hunt_runs`: only a person starts, stops or answers one, in the dashboard), and an `admin` tool for database backups, the bounty digest, AI providers, runtime metrics and MCP token management. `scan_detail` returns the nuclei template a scan ran.
+The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bearer token managed by an administrator. Capabilities are grouped into a small set of action-dispatched **umbrella tools** so the surface stays compact: an admin can drive the whole platform through it — findings, reports, programs (info/add/accounts/decisions/intel), assets, scope checks, CVE/PoC workflows, tasks and engagements, hunt coverage (incl. the coverage map, resolve/skip), the Monitor page (`monitor_targets` with `kind=subdomain|port|hunter|url|js`, plus the change feed), submissions, report templates, found secrets, platform accounts, program credentials, test accounts, blind XSS, the announcements of programs, Security Lab, Money Management, whitelisted scan launches, the hunts and all pages under Hunt (`hunt_runs`, `hunt_approvals`, `hunt_traffic`, `hunt_setup`, with the rights the token's owner has on the page), and an `admin` tool for database backups, the bounty digest, AI providers with their usage and quota, health, the activity log, checks of the saved keys, the outbound proxies (never with their login), and MCP token management. What only a person does on the page is left out: approving a CVE scan, signing in, typing or reading passwords and keys of accounts, clearing all scans and deleting domains. A test (`mcp_routes_test.go`) fails when a page gets a route that no MCP action does and no reason stands beside it. `scan_detail` returns the nuclei template a scan ran.
 
 Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` and `binary_recon` look into apps and binaries without running them, `graph` is a map of a target's assets that agents draw, and `knowledge_pack` has a test checklist per bug class.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans and their schedules, hunts, programs, CVEs, corpus incl. the search over all assets, monitor targets, tasks and engagements, notifications, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money, the `admin` tool, report-template edits or task deletion. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, run again, edit) every shared scan.
+An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans and their schedules, hunts, programs, CVEs, corpus incl. the search over all assets, their own programs, monitor targets, tasks and engagements, report templates, notifications, announcements, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money or the `admin` tool. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, run again, edit, delete) every shared scan.
 
 An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory.
 
@@ -641,6 +641,8 @@ behind. A `GITHUB_TOKEN` in Settings is used when there is one.
 - When nothing new came for two days, one message says so. It names the index when that is behind
   GitHub, and GitHub when it cannot be read.
 
+The auto-run, its severity and the drafts, CVE Radar and the race pass are also in **Settings ▸ Scans & Timeouts**. What is saved there counts before `.env` and takes effect without a restart; an emptied field gives `.env` its say back.
+
 ```env
 # Required; the same list of ProjectDiscovery keys as CHAOS_API_KEY
 PDCP_API_KEY=...
@@ -740,6 +742,8 @@ DEEPSEEK_MODEL=
 AI_FALLBACK=
 # Optional: 1 lets AI_PROVIDER=free use models that train on what they get
 AI_FREE_TRAINING=
+# Optional: on takes Command Code's calls from your credits, never from the plan
+COMMANDCODE_USE_MOAT=
 ```
 
 Env values are copied into the settings DB on first boot; after that the DB (i.e. the dashboard) is the source of truth.
@@ -761,6 +765,8 @@ Env values are copied into the settings DB on first boot; after that the DB (i.e
 **Hunt models.** **Settings → AI Providers → Hunt models** sets the models of the hunt agents: planner, Dreamer and workers, and how many planning calls a hunt may make on the Claude plan (500 by default). **Use my OpenCode Go plan** and **Use my Command Code plan** there run every agent on DeepSeek V4.1 Flash with all keys of that plan and leave the Claude plan alone. See [The agents and their models](docs/HUNT_ENGINE.md#the-agents-and-their-models).
 
 **Several keys per provider.** Add as many keys as you like to a provider in **Settings → AI Providers** with its **+** (in an env seed: `COMMANDCODE_API_KEY=key1,key2`). AutoAR stays with one key until the provider refuses it (HTTP 401, 402, 403 or 429, or a message that the credit is used up), then sends the same call with the next key at once. The key that failed rests: 30 minutes without credit or after HTTP 401, 5 minutes after 403, one minute after a rate limit. Hunts do the same. The page shows which key is in use and why another rests, and **Test** tries every key.
+
+**Command Code's MOAT API.** Command Code takes a call from the plan's allowance first and from your credits after that. With **Use the MOAT API** on its row in **Settings → AI Providers** (`COMMANDCODE_USE_MOAT=on`, off by default) every call, those of the hunts too, is paid from your credits at the members' prices, never from the plan, and has no 5-hour or weekly limit. The keys and models stay the same, and the calls of **Free models** do not change.
 
 **Free models.** Choose **Free models** as the active provider (`AI_PROVIDER=free`), or list `free` as a fallback, and AutoAR works through the free models of OpenCode Go, Command Code, OpenRouter and OpenCode Zen, whichever you have a key for. The providers' own model lists say which there are and what they cost, read again every hour, so a new one is used, and one that is retired or starts to cost is dropped, without an update. Command Code's list has no prices: there the `:free` in the name counts. When a model is at its limit, retired, not answering, refusing the task or sending something other than what was asked for, the same call goes to the next one at once. The one that failed rests: a minute, twice as long after each further failure up to an hour, and six hours when it was retired or charged for a call. After that it is asked after the others for six hours. **Settings → AI Providers → Free models** shows which one is in use and why others rest, and **Test** tries them all again. Models too small to write a report are left out.
 
@@ -933,7 +939,7 @@ colour for the severity. Each kind of message can have a channel of its own:
 | **Monitors** | Changes of subdomains, URLs, JavaScript, ports and hunters | Default |
 | **Programs and scope** | New programs, scope changes, announcements | Default |
 | **Reports** | News of your reports, digests | Monitors |
-| **Hunts and agent** | Hunts, callbacks, the AI agent | Monitors |
+| **Hunts and agent** | Hunts that start, end or pause themselves, what waits for your approval or answer, their findings and leaked secrets; callbacks, the AI agent | Monitors |
 | **Test credentials** | Credentials claimed or revoked, sessions that ended | Default |
 | **Money** | Budget, statements that are due, Binance or Bybit that stopped syncing | Monitors |
 | **System** | Health, proxies, scans that go on after a restart | Monitors |
@@ -1108,7 +1114,7 @@ The **Settings** page is the primary way to configure a running instance. Its ta
 | **Users** | Dashboard accounts, passwords and the activity log. |
 | **System** | How the server is doing, and the [backups](#database-backups-on-cloudflare-r2-recommended): Cloudflare R2 account, bucket, schedule, list and restore. |
 | **MCP Server** | The admin's MCP token and the member tokens. |
-| **Integrations** | The Gmail accounts and researcher addresses hunts sign up with. |
+| **Integrations** | The Gmail accounts and researcher addresses hunts sign up with, and whether hunts may read all mail there. |
 
 **Edit** opens the fields of a row; switches and lists are saved at once. Secrets are masked and show only
 whether they are set; a blank field keeps the stored value. An admin's copy button gets a stored secret

@@ -32,9 +32,10 @@ var securityLabMCPTools = []mcpTool{
 			"- xss: 432 XSS payloads with event handler, tag and whether they need interaction — user_interaction=no for the 56 zero-click ones. Filter event/tag/q.\n" +
 			"- dorks: 70 recon dorks (Google/GitHub/Shodan/crt.sh/Wayback/URLScan/Censys/FOFA/IntelX); pass target to get {T}-substituted, ready-to-open URLs, worst-first. Filter severity/platform/q.\n" +
 			"- takeover: subdomain (76) + DNS (40) takeover fingerprints — the response that marks a dangling service, its status and claim steps. Filter kind/status/q.\n" +
-			"- keyhack: how to VALIDATE a leaked API key per provider (the exact request + what a live key returns). Filter q.",
+			"- keyhack: how to VALIDATE a leaked API key per provider (the exact request + what a live key returns). Filter q.\n" +
+			"- jwt: is a JWT signed with a known secret? Tries a list of common ones, and your own in secrets, on an HS256/HS384/HS512 token. Runs on AutoAR, nothing is sent to the target.",
 		InputSchema: obj(map[string]any{
-			"action":           strProp("ssrf | xss | dorks | takeover | keyhack"),
+			"action":           strProp("ssrf | xss | dorks | takeover | keyhack | jwt"),
 			"category":         strProp("SSRF category substring (action=ssrf)"),
 			"tag":              strProp("SSRF placement tag / XSS HTML tag"),
 			"filter":           strProp("SSRF bypass-technique substring (action=ssrf)"),
@@ -45,7 +46,9 @@ var securityLabMCPTools = []mcpTool{
 			"platform":         strProp("dork platform filter (action=dorks)"),
 			"kind":             strProp("'subdomain' | 'dns' (action=takeover)"),
 			"status":           strProp("takeover status substring (action=takeover)"),
-			"q":                strProp("free-text filter (all actions)"),
+			"token":            strProp("the JWT to check (action=jwt)"),
+			"secrets":          strProp("own secrets to try as well, one per line or with commas (action=jwt)"),
+			"q":                strProp("free-text filter (all actions but jwt)"),
 			"limit":            intProp("max rows"),
 		}, "action")},
 }
@@ -64,8 +67,19 @@ func callSecurityLabTool(name string, getStr func(string) string, getInt func(st
 		return mcpTakeoverFingerprints(getStr, getInt), true
 	case "keyhack_search":
 		return mcpKeyhackSearch(getStr, getInt), true
+	case "jwt_wordlist_check":
+		return mcpJWTCheck(getStr), true
 	}
 	return nil, false
+}
+
+// mcpJWTCheck answers with the secret it found: the caller has the token already.
+func mcpJWTCheck(getStr func(string) string) map[string]any {
+	out, err := mcpPage(mcpRoleMember, apiJWTBrute, mcpPageCall{Body: map[string]any{"token": getStr("token"), "secrets": getStr("secrets")}})
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(mcpJSON(out))
 }
 
 // slLimit keeps a caller-supplied limit sane.

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -58,6 +59,7 @@ type exposureScan struct {
 type taskExposure struct {
 	files   map[[16]byte]*exposedFile
 	dirs    map[string]*exposureScan
+	sources []leadSource
 	partial bool // a scan or the file limit left something out
 	used    uint64
 }
@@ -168,55 +170,77 @@ func returnedLines(lines []string, start, n int) []lineRange {
 // noteRead counts a read of a task run. Files at the top of the working directory
 // are the agent's own notes and scripts, not the source it was given.
 func (e *sourceExposure) noteRead(ctx context.Context, base, dir string, r *sourceRead) {
-	if ctx == nil || r == nil || len(r.data) > sourceintel.DefaultMaxFileBytes || !inSourceTree(r.rel) {
+	if ctx == nil || r == nil || !inSourceTree(r.rel) {
 		return
 	}
 	task := RunInfoFrom(ctx).TaskID
 	if task <= 0 {
 		return
 	}
-	f, ok := sourceintel.FirstPartySource(filepath.ToSlash(r.rel), r.data)
-	if !ok {
-		return
+	// Reading a source map counts no line: the scan looks into it.
+	isMap := sourceintel.IsSourceMap(r.rel)
+	var f sourceintel.SourceFile
+	if !isMap {
+		var ok bool
+		if len(r.data) > sourceintel.DefaultMaxFileBytes {
+			return
+		}
+		if f, ok = sourceintel.FirstPartySource(filepath.ToSlash(r.rel), r.data); !ok {
+			return
+		}
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	t := e.task(task)
-	x := t.file(f)
-	if x == nil {
-		return
-	}
-	for _, lines := range r.ranges {
-		x.add(lines)
+	measured := false
+	if !isMap {
+		x := t.file(f)
+		if x == nil {
+			return
+		}
+		for _, lines := range r.ranges {
+			x.add(lines)
+		}
+		measured = x.measured
 	}
 	scan := t.dirs[dir]
 	switch {
 	case scan == nil && len(t.dirs) < maxExposureDirs:
 		scan = &exposureScan{}
 		t.dirs[dir] = scan
-	case scan == nil || scan.running || x.measured || time.Since(scan.ended) < exposureRescanAfter:
+	case scan == nil || scan.running || measured || time.Since(scan.ended) < exposureRescanAfter:
 		return
 	}
 	scan.running = true
 	go e.measure(context.WithoutCancel(ctx), task, base, dir, scan)
 }
 
+// inSourceTree reports whether a file is source rather than a note or a script of the
+// agent's own. A source map is source wherever it lies; what is in one comes after #.
 func inSourceTree(rel string) bool {
-	return strings.Contains(strings.Trim(filepath.ToSlash(rel), "/"), "/")
+	file, _, _ := strings.Cut(rel, "#")
+	return sourceintel.IsSourceMap(file) || strings.Contains(strings.Trim(filepath.ToSlash(rel), "/"), "/")
 }
 
 // measure sizes the source under a working directory, read as the user of the run in ctx.
+// The files can come from a target: a panic on what they hold ends the scan, not the server.
 func (e *sourceExposure) measure(ctx context.Context, task int64, base, dir string, scan *exposureScan) {
 	e.slot <- struct{}{}
-	defer func() { <-e.slot }()
+	defer func() {
+		if recover() != nil {
+			slog.Warn("[agent] source scan panicked", "task", task, "stack", string(debug.Stack()))
+		}
+		e.mu.Lock()
+		scan.running, scan.ended = false, time.Now()
+		e.mu.Unlock()
+		<-e.slot
+	}()
 	surf, err := extractSourceDirInBase(ctx, base, dir, ".", sourceintel.ExtractOptions{Deadline: time.Now().Add(exposureScanTime)})
 	if err != nil {
 		slog.Warn("[agent] source not measured", "task", task, "err", err)
 	}
 	e.noteSurface(task, surf, inSourceTree)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	scan.running, scan.ended = false, time.Now()
+	e.noteLeads(task, leadSource{key: dir}, surf, inSourceTree)
 }
 
 // noteSurface adds the files of an extracted source surface that keep accepts.

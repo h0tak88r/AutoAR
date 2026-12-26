@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,13 +24,19 @@ import (
 const savedAnswerID = "saved-answer-"
 
 type blockerDTO struct {
-	ID       string `json:"id"`
-	Kind     string `json:"kind"`
-	Text     string `json:"text"`
-	Needs    string `json:"needs,omitempty"`
-	Since    string `json:"since"`
-	IntentID string `json:"intent_id,omitempty"`
-	Intent   string `json:"intent,omitempty"`
+	ID       string   `json:"id"` // of an approval when kind is host: that is decided, not answered
+	Kind     string   `json:"kind"`
+	Text     string   `json:"text"`
+	Needs    string   `json:"needs,omitempty"`
+	Since    string   `json:"since"`
+	IntentID string   `json:"intent_id,omitempty"`
+	Intent   string   `json:"intent,omitempty"`
+	Host     string   `json:"host,omitempty"`
+	Call     string   `json:"call,omitempty"` // what runs when the host opens, when more than the host is asked for
+	Listed   bool     `json:"listed,omitempty"`
+	Account  bool     `json:"account,omitempty"` // a saved test account may settle it: the page offers those to an admin
+	Until    string   `json:"until,omitempty"`   // when the check goes on without an answer
+	Same     []string `json:"same,omitempty"`    // what else one answer closes
 }
 
 func (s *Server) taskBlockers(w http.ResponseWriter, r *http.Request) {
@@ -43,14 +50,27 @@ func (s *Server) taskBlockers(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	items := make([]blockerDTO, 0, len(open))
+	items, runs := make([]blockerDTO, 0, len(open)), t.turbo.Load() && !s.standsStill(t)
+	mask := s.secretMasker(r, t.ID) // before a call is put on one line, which can change how a password is written
 	for _, b := range open {
-		d := blockerDTO{ID: i64s(b.ID), Kind: b.Kind, Text: b.Text, Needs: b.Needs, Since: rfc3339(b.Since), Intent: b.Intent}
+		d := blockerDTO{ID: i64s(b.ID), Kind: b.Kind, Text: b.Text, Needs: b.Needs, Since: rfc3339(b.Since), Intent: b.Intent, Host: b.Host, Listed: b.Listed, Account: b.WantsAccount()}
 		if b.Kind == db.BlockerQuestion {
 			d.Text = questionText(b.Text)
 		}
+		if b.Kind == db.BlockerHost {
+			if a := approvalNews(db.HuntApproval{Tool: b.Ask.Tool, Input: b.Ask.Input, Reason: b.Ask.Why, Target: b.Host}, mask); a.Command != "" {
+				d.Text, d.Call = a.Reason, a.Command
+				d.Listed, _ = s.listsHost(t.ID, b.Host)
+			}
+		}
 		if b.IntentID > 0 {
 			d.IntentID = i64s(b.IntentID)
+		}
+		if end := b.Asked.Add(personWait); runs && time.Now().Before(end) {
+			d.Until = rfc3339(end)
+		}
+		for _, id := range b.Same {
+			d.Same = append(d.Same, i64s(id))
 		}
 		items = append(items, d)
 	}
@@ -100,74 +120,146 @@ func (s *Server) answerBlocker(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	intent, fact := false, false
-	if node != nil {
-		var p struct {
-			Outcome string `json:"outcome"`
-		}
-		_ = json.Unmarshal(node.Payload, &p)
-		intent = node.Kind == db.KindIntent && (node.State == "paused" || node.State == "blocked")
-		fact = node.Kind == db.KindFact && node.State == "confirmed" && p.Outcome == "blocked"
-	}
-	if !intent && !fact {
+	if kind, _ := openBlocker(node); kind == "" {
 		writeErr(w, 409, "this blocker is not open any more")
 		return
-	}
-	failed := intent && node.State == "blocked"
-	if answer == "" && !req.NotNeeded && !failed {
+	} else if answer == "" && !req.NotNeeded && kind != db.BlockerFailed {
 		writeErr(w, 400, "write what you did or what the hunt should know")
 		return
 	}
-	still := s.standsStill(t)
-
-	// The words of the target stay out of the hint: the planner trusts those of a person.
-	from, to, hint, mark := "", "", "", ""
-	if intent {
-		from, to = node.State, "open"
+	// The same need stands in the list once: its answer closes the others too.
+	checks, facts, err := s.sameBlockers(r.Context(), t, node)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
 	}
-	switch {
-	case req.NotNeeded:
-		mark = "not_needed"
-		hint = fmt.Sprintf("The operator closed blocker #%d as not needed. Neither wait for it nor plan work on it.", id)
-		if answer != "" {
-			hint += " Reason: " + answer
-		}
-		if intent {
-			to = "stopped"
-		}
-	case fact:
-		hint = fmt.Sprintf("The operator answers blocker #%d; go on with what it stopped: %s", id, answer)
-	case node.State == "paused" && !still:
-		// Its worker is told at once, also when every other one is busy.
-		message, ok := s.prepareChatMentionMessage(w, answer)
-		if !ok {
+	still := s.standsStill(t)
+	message := ""
+	if answer != "" && !req.NotNeeded && !still && slices.ContainsFunc(checks, func(n *db.Node) bool { return n.State == "paused" }) {
+		if message, ok = s.prepareChatMentionMessage(w, answer); !ok {
 			return
 		}
-		if err := s.engine.runDetachedIntent(s.ctx, t, id, fmt.Sprintf("blocker-%d-%d", id, time.Now().UnixNano()), answer, message); err != nil {
+	}
+	for _, n := range checks {
+		if err := s.answerCheck(r.Context(), t, n, answer, message, req.NotNeeded, still); err != nil {
+			if n.ID == id {
+				s.blockerErr(w, err)
+				return
+			}
+			log.Printf("[task] #%s intent #%d of blocker #%d: %v", t.ID, n.ID, id, err)
+		}
+	}
+	if len(facts) > 0 {
+		// The words of the target stay out of the hint: the planner trusts those of a person.
+		mark, hint := "", fmt.Sprintf("The operator answers blocker %s; go on with what it stopped: %s", numbered(facts), answer)
+		if req.NotNeeded {
+			mark, hint = "not_needed", notNeededHint(facts, answer)
+		}
+		if err := t.Store.AnswerBlocker(r.Context(), facts[0], "", "", hint, mark, facts[1:]...); err != nil {
 			s.blockerErr(w, err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"id": i64s(id), "saved": false})
-		return
-	case answer != "":
-		hint = fmt.Sprintf("The operator answers intent #%d, which goes on with it: %s", id, answer)
-	default: // kept too: the filter Blocker shows what was done about it
+		t.NotifyHint("human", []string{hint})
+	}
+	log.Printf("[task] #%s blocker #%d answered with %d more (not needed: %v, kept for the next run: %v)", t.ID, id, len(checks)+len(facts)-1, req.NotNeeded, still)
+	writeJSON(w, 200, map[string]any{"id": i64s(id), "saved": still})
+}
+
+// openBlocker says which kind of blocker a node is, "" for none that is open.
+func openBlocker(n *db.Node) (kind string, intent bool) {
+	if n == nil {
+		return "", false
+	}
+	if n.Kind == db.KindIntent {
+		return map[string]string{"paused": db.BlockerQuestion, "blocked": db.BlockerFailed}[n.State], true
+	}
+	var p struct {
+		Outcome string `json:"outcome"`
+	}
+	_ = json.Unmarshal(n.Payload, &p)
+	if n.Kind == db.KindFact && n.State == "confirmed" && p.Outcome == "blocked" {
+		return db.BlockerFact, false
+	}
+	return "", false
+}
+
+// sameBlockers are the checks and the facts that one answer to node closes, node first.
+func (s *Server) sameBlockers(ctx context.Context, t *Task, node *db.Node) (checks []*db.Node, facts []int64, err error) {
+	open, err := t.Store.Blockers(ctx, operatorQuestionLead)
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := []int64{node.ID}
+	for _, b := range open {
+		// The number of an approval is none of a node.
+		if b.Kind != db.BlockerHost && (b.ID == node.ID || slices.Contains(b.Same, node.ID)) {
+			ids = append(append(ids, b.ID), b.Same...)
+		}
+	}
+	for i, id := range ids {
+		if slices.Contains(ids[:i], id) {
+			continue
+		}
+		n := node
+		if id != node.ID {
+			if n, err = t.Store.GetNodeContext(ctx, id); err != nil {
+				return nil, nil, err
+			}
+		}
+		if kind, intent := openBlocker(n); kind == "" {
+			continue // settled meanwhile
+		} else if intent {
+			checks = append(checks, n)
+		} else {
+			facts = append(facts, id)
+		}
+	}
+	return checks, facts, nil
+}
+
+// answerCheck gives a check what a person answered, or stops it as not needed. message is
+// the answer as its worker gets it.
+func (s *Server) answerCheck(ctx context.Context, t *Task, node *db.Node, answer, message string, notNeeded, still bool) error {
+	id := node.ID
+	if node.State == "paused" && !still && !notNeeded {
+		// Its worker is told at once, also when every other one is busy.
+		return s.engine.runDetachedIntent(s.ctx, t, id, fmt.Sprintf("blocker-%d-%d", id, time.Now().UnixNano()), answer, message)
+	}
+	to, mark, hint := "open", "", fmt.Sprintf("The operator answers intent #%d, which goes on with it: %s", id, answer)
+	if notNeeded {
+		to, mark, hint = "stopped", "not_needed", notNeededHint([]int64{id}, answer)
+	} else if answer == "" { // kept too: the filter Blocker shows what was done about it
 		mark, hint = "rerun", fmt.Sprintf("The operator set intent #%d to run again.", id)
 	}
-	if err := t.Store.AnswerBlocker(r.Context(), id, from, to, hint, mark); err != nil {
-		s.blockerErr(w, err)
-		return
+	if err := t.Store.AnswerBlocker(ctx, id, node.State, to, hint, mark); err != nil {
+		return err
 	}
-	if intent && answer != "" && !req.NotNeeded { // in the session of the intent too
+	if answer != "" && !notNeeded { // in the session of the intent too
 		s.engine.emitActivity(t, db.Activity{NodeID: &id, Worker: "user", Kind: "user", Summary: answer, Detail: answer})
 	}
-	if fact || req.NotNeeded {
+	if notNeeded {
 		t.NotifyHint("human", []string{hint})
 	} else {
 		t.Notify()
 	}
-	log.Printf("[task] #%s blocker #%d answered (not needed: %v, kept for the next run: %v)", t.ID, id, req.NotNeeded, still)
-	writeJSON(w, 200, map[string]any{"id": i64s(id), "saved": still})
+	return nil
+}
+
+func notNeededHint(ids []int64, reason string) string {
+	hint := fmt.Sprintf("The operator closed blocker %s as not needed. Neither wait for it nor plan work on it.", numbered(ids))
+	if reason != "" {
+		hint += " Reason: " + reason
+	}
+	return hint
+}
+
+// numbered names nodes: "#4, #7".
+func numbered(ids []int64) string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		out[i] = "#" + i64s(id)
+	}
+	return strings.Join(out, ", ")
 }
 
 func (s *Server) blockerErr(w http.ResponseWriter, err error) {
@@ -186,7 +278,14 @@ func (e *Engine) runWithAnswer(ctx context.Context, t *Task, name string, worker
 		log.Printf("[worker %s] task %s intent #%d: its answer could not be read: %v", name, t.ID, intent.ID, err)
 	}
 	if hint == 0 {
-		return e.runIntent(ctx, t, name, worker, intent, token, claimedAt, "", "")
+		if !wentUnanswered(intent) {
+			return e.runIntent(ctx, t, name, worker, intent, token, claimedAt, "", "")
+		}
+		ran := e.runIntent(ctx, t, name, worker, intent, token, claimedAt, fmt.Sprintf("%s%d-%d", noAnswerID, intent.ID, time.Now().UnixNano()), personUnanswered)
+		if err := t.Store.ToldUnanswered(intent.ID); err != nil {
+			log.Printf("[worker %s] task %s intent #%d: that nobody answered could not be marked: %v", name, t.ID, intent.ID, err)
+		}
+		return ran
 	}
 	ran := e.runIntent(ctx, t, name, worker, intent, token, claimedAt, savedAnswerID+strconv.FormatInt(hint, 10), answer)
 	if err := t.Store.TakeAnswer(hint, intent.ID); err != nil {

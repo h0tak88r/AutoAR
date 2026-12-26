@@ -51,7 +51,7 @@ func TestWorkerPromptPrefersGrep(t *testing.T) {
 	note := workerSearchNotice(body, tools)
 	for _, want := range []string{
 		"Prefer the confined Grep tool over Bash", "intent directory",
-		"Grep reaches only the current working directory (your intent directory)", "relative paths", "task root", "spill files stored outside this directory",
+		"Grep reaches only the current working directory (your intent directory)", "relative paths", "task root", "persisted-output message", "spill files of other tasks",
 		"head_limit/offset", "only to a reported offset", "Restart at offset 0", "before glob/type filters",
 		"directory or exact path", "Bound shell pipelines", "incomplete coverage", "even without matches",
 	} {

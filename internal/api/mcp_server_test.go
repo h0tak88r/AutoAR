@@ -18,8 +18,14 @@ import (
 
 func mcpTestSetup(t *testing.T) (*gin.Engine, string) {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	dbtest.Open(t)
+	return mcpTestEngine(t)
+}
+
+// mcpTestEngine is the endpoint and its admin token, for a test that has a database already.
+func mcpTestEngine(t *testing.T) (*gin.Engine, string) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.POST("/mcp", mcpHandle)
 	tok := "mcp_test_token_123"
@@ -186,13 +192,16 @@ func TestMCPFindingsTools(t *testing.T) {
 
 func TestMCPSettingsTools(t *testing.T) {
 	r, tok := mcpTestSetup(t)
+	t.Chdir(t.TempDir()) // a saved setting also goes to ./.env
+	t.Setenv("BB_HUNTER_ID", "")
+	t.Setenv("FOFA_KEY", "")
 
 	// set + get a plain setting round-trips
 	_, _ = mcpCall(t, r, tok, "tools/call", map[string]any{
-		"name": "set_setting", "arguments": map[string]any{"key": "mcp_test_flag", "value": "hello"},
+		"name": "set_setting", "arguments": map[string]any{"key": "BB_HUNTER_ID", "value": "hello"},
 	}, 1)
 	_, out := mcpCall(t, r, tok, "tools/call", map[string]any{
-		"name": "get_setting", "arguments": map[string]any{"key": "mcp_test_flag"},
+		"name": "get_setting", "arguments": map[string]any{"key": "BB_HUNTER_ID"},
 	}, 2)
 	text := out["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if text != "hello" {
@@ -201,10 +210,10 @@ func TestMCPSettingsTools(t *testing.T) {
 
 	// secret-shaped value is masked on read
 	_, _ = mcpCall(t, r, tok, "tools/call", map[string]any{
-		"name": "set_setting", "arguments": map[string]any{"key": "FAKE_API_KEY", "value": "sk-supersecret-value"},
+		"name": "set_setting", "arguments": map[string]any{"key": "FOFA_KEY", "value": "sk-supersecret-value"},
 	}, 3)
 	_, out = mcpCall(t, r, tok, "tools/call", map[string]any{
-		"name": "get_setting", "arguments": map[string]any{"key": "FAKE_API_KEY"},
+		"name": "get_setting", "arguments": map[string]any{"key": "FOFA_KEY"},
 	}, 4)
 	text = out["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"].(string)
 	if containsFold(text, "supersecret") {
@@ -411,9 +420,10 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + stealth_profile (browser-like HTTP client profiles)
 	// + graph (asset map) = 58,
 	// then tasks + coverage became engagements = 57.
+	// + hunt_approvals, hunt_traffic and hunt_setup (everything of the Hunt pages) = 61.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 58 {
-		t.Errorf("advertised tools = %d, want 58", len(mcpTools))
+	if len(mcpTools) != 62 {
+		t.Errorf("advertised tools = %d, want 62", len(mcpTools))
 	}
 }
 

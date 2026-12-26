@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -111,6 +112,24 @@ func addEngagementFact(admin bool, ref string, in db.EngagementFact) (*db.Engage
 	return &engagementFactsFor(admin, []db.EngagementFact{*row})[0], created, nil
 }
 
+// keepHiddenInFact puts back what a member read as "(hidden)" in the text of an entry, or refuses
+// the new text: see keepHidden.
+func keepHiddenInFact(scope db.EngagementScope, id int64, text string) (string, error) {
+	rows, err := db.ListEngagementFacts(scope, "")
+	if err != nil {
+		return "", err
+	}
+	for _, f := range rows {
+		if f.ID != id {
+			continue
+		}
+		if err := keepHidden(&db.Finding{Notes: f.Text}, &db.FindingEdit{Notes: &text}); err != nil {
+			return "", taskBad("%s", err)
+		}
+	}
+	return text, nil
+}
+
 var errNoSuchFact = taskBad("this engagement has no such observation or fact")
 
 func updateEngagementFact(admin bool, ref string, id int64, kind, text string, findings []int64) (*db.EngagementFact, error) {
@@ -121,6 +140,11 @@ func updateEngagementFact(admin bool, ref string, id int64, kind, text string, f
 	scope, err := engagementScopeOfRef(ref, false)
 	if err != nil {
 		return nil, err
+	}
+	if !admin && strings.Contains(text, "(hidden") {
+		if text, err = keepHiddenInFact(scope, id, text); err != nil {
+			return nil, err
+		}
 	}
 	row, err := db.UpdateEngagementFact(scope, id, kind, text, findings)
 	if err != nil {
@@ -244,7 +268,7 @@ func engagementFactsBrief(scope db.EngagementScope, admin bool, out map[string]a
 	return nil
 }
 
-// mcpEngagementFacts runs observe, fact and facts.
+// mcpEngagementFacts runs observe, fact, correct and facts.
 func mcpEngagementFacts(role, name string, args map[string]any) map[string]any {
 	getStr := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
 	admin := role == mcpRoleAdmin
@@ -258,6 +282,25 @@ func mcpEngagementFacts(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		return mcpText(mcpJSON(map[string]any{"facts": engagementFactsFor(admin, rows), "total": len(rows)}))
+	}
+	if name == "engagement_correct" {
+		text, kind := getStr("text"), strings.ToLower(getStr("kind"))
+		if text == "" && kind == "" {
+			return mcpErr(errors.New("give the right text, or kind = observation or fact"))
+		}
+		row, err := updateEngagementFact(admin, getStr("id"), int64(argInt(args, "entry", 0)), kind, text, nil)
+		if err != nil {
+			return mcpErr(err)
+		}
+		auditActor(mcpActorOf(role), "engagements.fact.correct", getStr("id"), fmt.Sprintf("#%d", row.ID))
+		return mcpText(mcpJSON(map[string]any{"ok": true, "fact": row}))
+	}
+	if name == "engagement_delete_fact" {
+		entry := argInt(args, "entry", 0)
+		if err := mcpSaidTwice(args, strconv.Itoa(entry), "deleting an observation or fact"); err != nil {
+			return mcpErr(err)
+		}
+		return mcpPageText(role, apiDeleteEngagementFact, mcpPageCall{Body: map[string]any{"id": getStr("id"), "fact": entry}})
 	}
 	kind := db.EngagementObservation
 	if name == "engagement_fact" {

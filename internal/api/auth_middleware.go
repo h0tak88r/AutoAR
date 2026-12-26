@@ -129,6 +129,7 @@ func isMutatingMethod(m string) bool {
 // Every other AutoAR feature is open to members.
 var memberAdminOnlyPrefixes = []string{
 	"/api/settings/",
+	"/api/rescan-digest/config", // reading its state is open
 	"/api/users",
 	"/api/audit",
 	"/api/backup/",

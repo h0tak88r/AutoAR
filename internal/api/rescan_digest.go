@@ -4,7 +4,7 @@ package api
 //
 // Two scheduled jobs share one tick loop, one settings-backed config and one
 // settings-backed state blob. Both are OFF by default; nothing runs until the
-// operator turns them on (Settings / the REST config endpoint), and the env
+// operator turns them on (Settings, Scans & Timeouts), and the env
 // kill switch RESCAN_DIGEST=off force-disables both regardless of the DB.
 //
 //   continuous re-scan  — re-run a subdomain monitor target's full scan on a
@@ -27,7 +27,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"sort"
@@ -127,20 +129,44 @@ func rescanDigestEnvOff() bool {
 }
 
 func loadRescanDigestConfig() rescanDigestConfig {
-	cfg := defaultRescanDigestConfig()
-	if raw, _ := db.GetSetting(rescanDigestConfigKey); strings.TrimSpace(raw) != "" {
-		_ = json.Unmarshal([]byte(raw), &cfg)
-	}
+	cfg := savedRescanDigestConfig()
 	if rescanDigestEnvOff() {
 		cfg.RescanEnabled = false
 		cfg.DigestEnabled = false
 	}
+	return cfg
+}
+
+// savedRescanDigestConfig is the config without the kill switch, which holds the
+// two jobs off but does not change what is saved.
+func savedRescanDigestConfig() rescanDigestConfig {
+	cfg := defaultRescanDigestConfig()
+	if raw, _ := db.GetSetting(rescanDigestConfigKey); strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &cfg)
+	}
 	return cfg.normalize()
 }
 
-func saveRescanDigestConfig(cfg rescanDigestConfig) error {
-	b, _ := json.Marshal(cfg.normalize())
-	return db.SetSetting(rescanDigestConfigKey, string(b))
+// rescanDigestChange is the saved config with the fields of a change, as JSON. A value
+// that normalize would replace is refused.
+func rescanDigestChange(change string) (string, error) {
+	cfg := savedRescanDigestConfig()
+	if err := jsonChange(change, &cfg); err != nil {
+		return "", err
+	}
+	for _, n := range []struct {
+		name            string
+		value, from, to int
+	}{{"rescan_interval_hours", cfg.RescanIntervalHours, 0, 24 * 365}, {"rescan_max_concurrent", cfg.RescanMaxConcurrent, 1, 10},
+		{"digest_interval_hours", cfg.DigestIntervalHours, 1, 24 * 365}} {
+		if n.value < n.from || n.value > n.to {
+			return "", fmt.Errorf("%s is a whole number from %d to %d", n.name, n.from, n.to)
+		}
+	}
+	if !rescanScanTypes[cfg.RescanScanType] {
+		return "", errors.New("rescan_scan_type is domain_run, subdomain_run or recon")
+	}
+	return configText(cfg), nil
 }
 
 // ── state ──────────────────────────────────────────────────────────────────
@@ -564,15 +590,20 @@ func apiRescanDigestStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, rescanDigestStatus())
 }
 
-// POST /api/rescan-digest/config — partial update (admin). Unknown fields keep
-// their stored value; the normalize clamps on save.
+// POST /api/rescan-digest/config — partial update (admin): the fields that are
+// left out keep their stored value.
 func apiRescanDigestConfig(c *gin.Context) {
-	cfg := loadRescanDigestConfig()
-	if err := c.ShouldBindJSON(&cfg); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 1<<16))
+	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid config"})
 		return
 	}
-	if err := saveRescanDigestConfig(cfg); err != nil {
+	text, err := rescanDigestChange(string(body))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := db.SetSetting(rescanDigestConfigKey, text); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

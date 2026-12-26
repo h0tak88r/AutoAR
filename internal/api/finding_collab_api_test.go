@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -45,8 +46,11 @@ func TestFindingCollabAPI(t *testing.T) {
 		t.Fatalf("member set: %d %v", code, out)
 	}
 	fc, _ := out["collab"].(map[string]any)
-	if fc["platform_status"] != "triaged" || fc["bounty"] != float64(500) || fc["currency"] != "USD" || fc["updated_by"] != "alice" {
+	if fc["platform_status"] != "triaged" || fc["bounty"] != nil || fc["currency"] != nil || fc["updated_by"] != "alice" {
 		t.Fatalf("collab: %v", fc)
+	}
+	if m, err := db.FindingCollabs([]int64{pub.ID}); err != nil || m[pub.ID].Bounty != 500 || m[pub.ID].Currency != "USD" {
+		t.Fatalf("stored: %+v, %v", m[pub.ID], err)
 	}
 	if code, out := coverageDo(t, member, http.MethodPost, path+"/collab", map[string]any{
 		"collaborators": []map[string]any{{"name": "bob", "split": 70}, {"name": "eve", "split": 40}}}); code != http.StatusBadRequest {
@@ -106,6 +110,12 @@ func TestMCPUpdateFindingCollab(t *testing.T) {
 	m, _ := db.FindingCollabs([]int64{f.ID})
 	if fc := m[f.ID]; fc == nil || fc.PlatformStatus != "needs_info" || fc.Bounty != 300 || len(fc.Collaborators) != 1 || fc.UpdatedBy != "agent" {
 		t.Fatalf("collab via MCP: %+v", fc)
+	}
+	// It is stored, and no answer shows it.
+	for name, args := range map[string]map[string]any{"get_finding": {"id": float64(f.ID)}, "list_findings": {}, "update_finding": {"id": float64(f.ID), "comment": "retested"}} {
+		if text := mcpOK(t, mcpCallTool(name, args)); !strings.Contains(text, "needs_info") || strings.Contains(text, `"bounty"`) || strings.Contains(text, `"currency"`) {
+			t.Errorf("%s: %s", name, text)
+		}
 	}
 	if res := mcpCallTool("update_finding", map[string]any{"id": float64(f.ID), "collaborators": []any{map[string]any{"name": "a", "split": float64(101)}}}); res["isError"] != true {
 		t.Fatal("a share over 100% was accepted")
