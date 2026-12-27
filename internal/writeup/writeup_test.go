@@ -378,8 +378,8 @@ func TestATextByHandIsJudgedAsItIs(t *testing.T) {
 	}
 	// A severity needs no reason, and what only the writer knows holds nothing back.
 	for text, says := range map[string]string{
-		strings.Replace(byHand, "Severity: High, because the program rates", "Severity: High\n\nThe program", 1):                  "[]",
-		byHand + "\nServe the page on http://localhost:8000 and see https://docs.example.org/roles (evidence 11-cleanup-list).\n": "http://localhost:8000, https://docs.example.org/roles",
+		strings.Replace(byHand, "Severity: High, because the program rates", "Severity: High\n\nThe program", 1):             "[]",
+		byHand + "\nServe the page on http://localhost:8000 and see https://docs.example.org/roles (11-cleanup-list.txt).\n": "http://localhost:8000, https://docs.example.org/roles",
 	} {
 		if res := check(text); res.Verdict != Ready || !strings.Contains(fmt.Sprint(res.Minor), says) {
 			t.Errorf("%s, not %q: %s %+v %+v", res.Verdict, says, Missing(res.Points), res.Critical, res.Minor)
