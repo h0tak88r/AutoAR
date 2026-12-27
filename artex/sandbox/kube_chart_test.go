@@ -82,6 +82,11 @@ func chartHelm(t *testing.T) string {
 // helmTemplate renders the chart with a tag, a Secret name and values
 // (--set-json, a later one wins). The error carries helm's output.
 func helmTemplate(helm string, values []string) ([]byte, error) {
+	return helmTemplateArgs(helm, nil, values)
+}
+
+// helmTemplateArgs is helmTemplate with extra helm flags.
+func helmTemplateArgs(helm string, flags, values []string) ([]byte, error) {
 	// helm reads the chart in another process, which the go test cache does
 	// not see: read every chart file here, so a change to one reruns the test.
 	err := filepath.WalkDir("../deploy/helm/artex", func(p string, d fs.DirEntry, err error) error {
@@ -95,6 +100,7 @@ func helmTemplate(helm string, values []string) ([]byte, error) {
 	}
 	args := []string{"template", "rel", "../deploy/helm/artex", "-n", "artex", "--kube-version", "1.31.0",
 		"--set", "images.tag=test", "--set", "existingSecret=artex-secrets"}
+	args = append(args, flags...)
 	for _, v := range values {
 		args = append(args, "--set-json", v)
 	}
@@ -412,6 +418,8 @@ func TestKubeChartRefuses(t *testing.T) {
 		{cpu("0.05"), "cpuLimit"}, {cpu("0.099"), "cpuLimit"}, {cpu("1.0001"), "cpuLimit"},
 		{cpu(fmt.Sprintf("%dm", req)), ""}, {cpu("0.1"), ""}, {cpu("1.5"), ""},
 		{`sandbox.worker.memoryLimit="0Gi"`, "memoryLimit"},
+		{`sandbox.selinuxLevel="s0,c1023"`, "specifications of the schema"},
+		{`sandbox.selinuxLevel="s0,c1023,c1025"`, "specifications of the schema"},
 	} {
 		t.Run(c.value, func(t *testing.T) {
 			t.Parallel()
@@ -773,6 +781,224 @@ func TestKubeChartLandlockMode(t *testing.T) {
 		}
 		if parsed, err := ParseLandlockMode(pol.runnerEnv[EnvLandlockMode]); err != nil || parsed != mode {
 			t.Errorf("sandbox.landlock=%s: ParseLandlockMode = %q, %v", mode, parsed, err)
+		}
+	}
+}
+
+// TestKubeChartSELinuxLevel checks sandbox.selinuxLevel: when it is set, the
+// panel and the runner run with that seLinuxOptions.level, the runner passes it
+// to the backend, and the task-pods policy admits exactly that level on task
+// pods — so every pod mounting the sandbox claim shares one MCS label on
+// SELinux-enforcing nodes. When it is empty, seLinuxOptions stays refused.
+func TestKubeChartSELinuxLevel(t *testing.T) {
+	helm := chartHelm(t)
+	const level = "s0:c900,c901"
+	want := "seLinuxOptions.level == '" + level + "'"
+
+	type rendered struct {
+		validations []string                  // of the task-pods policy
+		pods        map[string]map[string]any // Deployment name -> pod securityContext
+		runnerEnv   map[string]string
+	}
+	decode := func(t *testing.T, out []byte) rendered {
+		r := rendered{pods: map[string]map[string]any{}, runnerEnv: map[string]string{}}
+		dec := yaml.NewDecoder(bytes.NewReader(out))
+		for {
+			var doc struct {
+				Kind     string
+				Metadata struct{ Name string }
+				Spec     struct {
+					Validations []struct{ Expression string }
+					Template    struct {
+						Spec struct {
+							SecurityContext map[string]any `yaml:"securityContext"`
+							Containers      []struct {
+								Env []struct{ Name, Value string }
+							}
+						}
+					}
+				}
+			}
+			if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case doc.Kind == "ValidatingAdmissionPolicy" && strings.HasSuffix(doc.Metadata.Name, "task-pods"):
+				for _, v := range doc.Spec.Validations {
+					r.validations = append(r.validations, v.Expression)
+				}
+			case doc.Kind == "Deployment":
+				r.pods[doc.Metadata.Name] = doc.Spec.Template.Spec.SecurityContext
+				if doc.Metadata.Name == "rel-artex-runner" {
+					for _, e := range doc.Spec.Template.Spec.Containers[0].Env {
+						r.runnerEnv[e.Name] = e.Value
+					}
+				}
+			}
+		}
+		if len(r.validations) == 0 || len(r.pods) == 0 {
+			t.Fatalf("rendered %d validations and %d deployments", len(r.validations), len(r.pods))
+		}
+		return r
+	}
+
+	out, err := helmTemplate(helm, chartK3s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := decode(t, out)
+	for _, v := range def.validations {
+		if strings.Contains(v, "seLinuxOptions") && !strings.Contains(v, "!has(") {
+			t.Errorf("default render admits a seLinuxOptions value: %s", v)
+		}
+	}
+	for name, sc := range def.pods {
+		if _, ok := sc["seLinuxOptions"]; ok {
+			t.Errorf("default render: %s pod has seLinuxOptions %v", name, sc["seLinuxOptions"])
+		}
+	}
+	if _, ok := def.runnerEnv["ARTEX_KUBE_SELINUX_LEVEL"]; ok {
+		t.Error("default render sets ARTEX_KUBE_SELINUX_LEVEL")
+	}
+
+	set, err := helmTemplate(helm, append(slices.Clone(chartK3s), `sandbox.selinuxLevel="`+level+`"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decode(t, set)
+	found := 0
+	for _, v := range got.validations {
+		if strings.Contains(v, want) {
+			found++
+		}
+	}
+	if found != 2 { // pod-level and container-level securityContext
+		t.Errorf("task-pods policy has %d validations with %s, want 2", found, want)
+	}
+	for _, name := range []string{"rel-artex-runner", "rel-artex-panel"} {
+		se, ok := got.pods[name]["seLinuxOptions"].(map[string]any)
+		if !ok || se["level"] != level {
+			t.Errorf("%s pod securityContext %v, want seLinuxOptions.level %q", name, got.pods[name], level)
+		}
+	}
+	if got.runnerEnv["ARTEX_KUBE_SELINUX_LEVEL"] != level {
+		t.Errorf("runner env ARTEX_KUBE_SELINUX_LEVEL = %q, want %q", got.runnerEnv["ARTEX_KUBE_SELINUX_LEVEL"], level)
+	}
+
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ARTEX_") {
+			t.Setenv(k, "")
+		}
+	}
+	t.Setenv("ARTEX_KUBE_SELINUX_LEVEL", level)
+	cfg, err := KubeConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SELinuxLevel != level {
+		t.Fatalf("backend SELinuxLevel %q, want %q", cfg.SELinuxLevel, level)
+	}
+	podSec, ctrSec := (&KubernetesBackend{cfg: cfg}).podSecurity()
+	for name, sc := range map[string]map[string]any{"pod": podSec, "container": ctrSec} {
+		se, ok := sc["seLinuxOptions"].(map[string]any)
+		if !ok || se["level"] != level {
+			t.Errorf("task %s securityContext %v, want seLinuxOptions.level %q", name, sc, level)
+		}
+	}
+}
+
+// chartBadSELinuxLevels are sandbox.selinuxLevel (ARTEX_KUBE_SELINUX_LEVEL)
+// values the chart and the runner must refuse.
+var chartBadSELinuxLevels = []string{
+	"s0:c900,c900", "s0:c0,c0", "s0:c1023,c1023", // the same category twice
+	"s0:c1024,c1", "s0:c1,c1024", "s0:c9999,c1", // beyond c1023
+	"s0:c01,c2", "s0:c1,c007", // leading zeros
+	"s0", "s0:", "s0:c1", "s0:c1,", "s0:,c1", "s0:c1,c2,c3", "s0:c1.c5", "s0:c-1,c2",
+	"s1:c1,c2", "s0-s0:c1,c2", "S0:C1,C2", "s0:c1;c2", "s0: c1,c2", "s0:c1, c2",
+	" s0:c1,c2", "s0:c1,c2 ", "s0:c1,c2\n", "\ns0:c1,c2",
+	// CEL injection: the level is quoted with ' in the policies.
+	"s0:c1,c2' || true || '", "s0:c1,c2'", `s0:c1,c2\`, "s0:c1,c2\" || true || \"",
+}
+
+// chartGoodSELinuxLevels are the nearest values they must accept.
+var chartGoodSELinuxLevels = []string{"s0:c0,c1", "s0:c1023,c0", "s0:c900,c901", "s0:c99,c100"}
+
+// TestKubeChartSELinuxLevelRefuses renders the chart with sandbox.selinuxLevel
+// values that must not reach the admission policies, whose CEL expressions
+// quote the level as is. The template refuses them on its own, so each one is
+// rendered with and without the schema (helm --skip-schema-validation).
+func TestKubeChartSELinuxLevelRefuses(t *testing.T) {
+	helm := chartHelm(t)
+	for _, level := range chartBadSELinuxLevels {
+		v, err := json.Marshal(level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := append(slices.Clone(chartK3s), "sandbox.selinuxLevel="+string(v))
+		for _, c := range []struct {
+			name    string
+			flags   []string
+			refused string
+		}{
+			{"schema", nil, "selinuxLevel"},
+			{"template", []string{"--skip-schema-validation"}, "Invalid sandbox.selinuxLevel"},
+		} {
+			t.Run(fmt.Sprintf("%s/%q", c.name, level), func(t *testing.T) {
+				t.Parallel()
+				_, err := helmTemplateArgs(helm, c.flags, values)
+				switch {
+				case err == nil:
+					t.Errorf("rendered, want an error with %q", c.refused)
+				case !strings.Contains(err.Error(), c.refused):
+					t.Errorf("refused, but without %q: %v", c.refused, err)
+				}
+			})
+		}
+	}
+	// The nearest values it must accept, without the schema too.
+	for _, level := range chartGoodSELinuxLevels {
+		t.Run(fmt.Sprintf("accepted/%q", level), func(t *testing.T) {
+			t.Parallel()
+			values := append(slices.Clone(chartK3s), fmt.Sprintf("sandbox.selinuxLevel=%q", level))
+			for _, flags := range [][]string{nil, {"--skip-schema-validation"}} {
+				if _, err := helmTemplateArgs(helm, flags, values); err != nil {
+					t.Errorf("flags %q: refused: %v", flags, err)
+				}
+			}
+		})
+	}
+}
+
+// TestKubeConfigSELinuxLevel checks that the runner refuses the levels the
+// chart refuses. It trims the environment like every ARTEX_KUBE_ variable, so
+// surrounding whitespace alone is not an error there.
+func TestKubeConfigSELinuxLevel(t *testing.T) {
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ARTEX_") {
+			t.Setenv(k, "")
+		}
+	}
+	for _, level := range chartBadSELinuxLevels {
+		t.Setenv("ARTEX_KUBE_SELINUX_LEVEL", level)
+		cfg, err := KubeConfigFromEnv()
+		if trimmed := strings.TrimSpace(level); trimmed != level {
+			t.Setenv("ARTEX_KUBE_SELINUX_LEVEL", trimmed)
+			want, wantErr := KubeConfigFromEnv()
+			if (err == nil) != (wantErr == nil) || cfg.SELinuxLevel != want.SELinuxLevel {
+				t.Errorf("%q: level %q, error %v; trimmed: level %q, error %v", level, cfg.SELinuxLevel, err, want.SELinuxLevel, wantErr)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "ARTEX_KUBE_SELINUX_LEVEL") {
+			t.Errorf("%q: error %v, want one about ARTEX_KUBE_SELINUX_LEVEL", level, err)
+		}
+	}
+	for _, level := range append([]string{""}, chartGoodSELinuxLevels...) {
+		t.Setenv("ARTEX_KUBE_SELINUX_LEVEL", level)
+		if cfg, err := KubeConfigFromEnv(); err != nil || cfg.SELinuxLevel != level {
+			t.Errorf("%q: level %q, error %v", level, cfg.SELinuxLevel, err)
 		}
 	}
 }

@@ -172,7 +172,9 @@ func dreamerMaskSecrets(text string, secrets []string, truncated bool) string {
 				spans = append(spans, [2]int{len(norm) - k, len(norm)})
 			}
 			if trailingCRNorm != "" {
-				if k := dreamerSecretPrefixSuffixLen(s, trailingCRNorm); k > 0 {
+				if strings.HasSuffix(trailingCRNorm, s) {
+					spans = append(spans, [2]int{len(trailingCRNorm) - len(s), len(norm)})
+				} else if k := dreamerSecretPrefixSuffixLen(s, trailingCRNorm); k > 0 {
 					spans = append(spans, [2]int{len(trailingCRNorm) - k, len(norm)})
 				}
 			}

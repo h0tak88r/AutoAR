@@ -23,6 +23,7 @@ sandbox:
     memoryLimit: 3Gi
   clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16", "192.168.10.0/24", "fd00:10:42::/56", "fd00:10:43::/112"]
   proxyDeniedCIDRs: ["198.51.100.0/24"]
+  selinuxLevel: "s0:c1022,c1023"
 persistence:
   sandbox:
     accessMode: ReadWriteMany

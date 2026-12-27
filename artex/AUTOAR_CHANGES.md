@@ -1,6 +1,6 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `c3631e3f` of 27 December 2026, changed on
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `4b4d6495` of 27 December 2026, changed on
 2026-12-27 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 

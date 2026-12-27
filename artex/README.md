@@ -303,7 +303,10 @@ worker remains confined to the intent it claimed.
   targets that were not approved. It governs the targets a tool call declares, not a sandboxed
   worker's sockets, which the sandbox egress list decides. Each flip is recorded in the task's
   activity history with the operator, the client address, and the previous and new setting.
-- **Turbo mode**: a per-task switch, off by default, set at creation or from the task overview.
+- **Turbo mode**: a per-task switch, set at creation or from the task overview. It is on by default
+  for a task created in the web UI or with `POST /api/tasks`; to review requests yourself, turn it
+  off in the form or send `"turbo": false`. The bundled MCP server is the exception:
+  `artex_create_task` leaves it off unless the call passes `turbo: true`.
   While it is on, the approval requests of that task (target approvals and interception approvals)
   are accepted automatically instead of waiting for an operator. Each one goes through the decision
   an operator's click takes and is recorded with `decided_by: turbo`; a target approval pins the

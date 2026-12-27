@@ -346,6 +346,8 @@ func TestPyExecErrorsKeepTheInterpreter(t *testing.T) {
 			{"def broken(:", true, []string{"SyntaxError", "[exit code 1]"}},
 			{"import sys\nsys.exit()", false, []string{"(the code printed nothing)"}},
 			{"import sys\nsys.exit(3)", true, []string{"[exit code 3]"}},
+			{"import sys\nsys.exit(1 << 63)", true, []string{"[exit code 1]"}},
+			{"import sys\nsys.exit(-(1 << 63) - 1)", true, []string{"[exit code 1]"}},
 			{"raise SystemExit('no luck')", true, []string{"no luck", "[exit code 1]"}},
 			{"raise KeyboardInterrupt", true, []string{"KeyboardInterrupt", "[exit code 1]"}},
 		} {
@@ -1325,5 +1327,184 @@ func TestPyExecEnvNamesMatch(t *testing.T) {
 	names := strings.FieldsFunc(block, func(r rune) bool { return strings.ContainsRune("\", \n", r) })
 	if !slices.Equal(names, pyExecRequestEnv) {
 		t.Errorf("py_exec.py has %q, py_exec.go %q", names, pyExecRequestEnv)
+	}
+}
+
+// When FIONREAD fails at deadline expiry, the buffered byte count is unknown, so
+// client() must stop draining immediately instead of accepting a late completion marker.
+func TestPyExecFIONREADFailureBreaksDrainAtDeadline(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	scriptPath := filepath.Join(t.TempDir(), "py_exec.py")
+	if err := os.WriteFile(scriptPath, []byte(pyExecSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	driver := `
+import ast, fcntl, io, json, os, select, signal, socket, struct, sys, tempfile, time, types
+from unittest import mock
+
+path = sys.argv[1]
+src = open(path, encoding="utf-8").read()
+tree = ast.parse(src)
+keep = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.Assign, ast.ClassDef, ast.FunctionDef))
+    and not (isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "role" for t in n.targets))
+]
+mod = types.ModuleType("py_exec_test")
+exec(compile(ast.Module(body=keep, type_ignores=[]), path, "exec"), mod.__dict__)
+
+with tempfile.TemporaryDirectory() as td:
+    killed = []
+    exit_codes = []
+    buf = io.BytesIO()
+    stdout = types.SimpleNamespace(buffer=buf, flush=lambda: None)
+    r, w = os.pipe()
+    child_w = os.dup(w)
+    s_client, s_server = socket.socketpair()
+    mark_holder = {}
+
+    def fake_sendall(data):
+        payload = json.loads(data.decode())
+        mark_holder["mark"] = payload["mark"]
+        # Emit a completion marker that would be readable if the drain loop continued.
+        os.write(child_w, f"{payload['mark']}{{\"exit\": 0}}\n".encode())
+        os.close(child_w)
+        s_server.close()
+
+    class FakeConn:
+        def settimeout(self, t): pass
+        def sendall(self, data): fake_sendall(data)
+        def close(self): s_client.close()
+        def fileno(self): return s_client.fileno()
+        def connect(self, addr): pass
+        def recv(self, n): return b""
+        def getsockopt(self, lvl, opt, buflen): return struct.pack("3i", 12345, 0, 0)
+
+    fc = FakeConn()
+    t_seq = [100.0, 100.0, 101.0, 101.0]
+    def fake_mono():
+        return t_seq.pop(0) if t_seq else 102.0
+
+    with mock.patch.object(os, "pipe", return_value=(r, w)), \
+         mock.patch.object(socket, "send_fds", side_effect=lambda conn, bufs, fds: None), \
+         mock.patch.object(socket, "socket", return_value=fc), \
+         mock.patch.object(socket, "SO_PEERCRED", 17, create=True), \
+         mock.patch.object(fcntl, "ioctl", side_effect=OSError("ENOTTY")), \
+         mock.patch.object(time, "monotonic", side_effect=fake_mono), \
+         mock.patch.object(os, "kill", side_effect=lambda pid, sig: killed.append((pid, int(sig)))), \
+         mock.patch.object(os, "killpg", side_effect=lambda pid, sig: killed.append((pid, int(sig))), create=True), \
+         mock.patch.object(select, "select", side_effect=lambda rs, ws, xs, timeout: ([r], [], [])), \
+         mock.patch.object(sys, "stdout", stdout), \
+         mock.patch.object(sys, "exit", side_effect=lambda code: exit_codes.append(code)):
+        mod.client({"dir": td, "session": "s", "who": "u", "cap": 4, "reset": False, "pids": td + "/", "timeout_ms": 500, "max_output": 65536, "max_status": 4096}, "print('late')")
+
+    for fd in (r, child_w):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    out = buf.getvalue()
+    assert b'"timeout": true' in out, f"expected timeout, got {out!r}"
+    assert b'"line":' not in out, f"late completion status leaked: {out!r}"
+    assert killed == [(12345, int(signal.SIGKILL))], f"expected SIGKILL on 12345, got {killed!r}"
+`
+	cmd := exec.CommandContext(t.Context(), py, "-c", driver, scriptPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("FIONREAD failure regression test failed: %v\n%s", err, out)
+	}
+}
+
+// When the child has already buffered output and its completion marker in the pipe
+// before the deadline expires, real FIONREAD must allow draining those exact bytes
+// and completing cleanly without timing out or killing the interpreter.
+func TestPyExecBufferedMarkerCompletesAtDeadline(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	scriptPath := filepath.Join(t.TempDir(), "py_exec.py")
+	if err := os.WriteFile(scriptPath, []byte(pyExecSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	driver := `
+import ast, io, json, os, select, socket, struct, sys, tempfile, time, types
+from unittest import mock
+
+path = sys.argv[1]
+src = open(path, encoding="utf-8").read()
+tree = ast.parse(src)
+keep = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.Assign, ast.ClassDef, ast.FunctionDef))
+    and not (isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "role" for t in n.targets))
+]
+mod = types.ModuleType("py_exec_test")
+exec(compile(ast.Module(body=keep, type_ignores=[]), path, "exec"), mod.__dict__)
+
+with tempfile.TemporaryDirectory() as td:
+    killed = []
+    exit_codes = []
+    buf = io.BytesIO()
+    stdout = types.SimpleNamespace(buffer=buf, flush=lambda: None)
+    r, w = os.pipe()
+    child_w = os.dup(w)
+    s_client, s_server = socket.socketpair()
+
+    def fake_sendall(data):
+        payload = json.loads(data.decode())
+        # Buffer both stdout and the completion marker before the simulated deadline expires.
+        os.write(child_w, f"hello\n{payload['mark']}{{\"exit\": 0}}\n".encode())
+        os.close(child_w)
+        s_server.close()
+
+    class FakeConn:
+        def settimeout(self, t): pass
+        def sendall(self, data): fake_sendall(data)
+        def close(self): s_client.close()
+        def fileno(self): return s_client.fileno()
+        def connect(self, addr): pass
+        def recv(self, n): return b""
+        def getsockopt(self, lvl, opt, buflen): return struct.pack("3i", 12345, 0, 0)
+
+    fc = FakeConn()
+    t_seq = [100.0, 100.0, 101.0, 101.0]
+    def fake_mono():
+        return t_seq.pop(0) if t_seq else 102.0
+
+    with mock.patch.object(os, "pipe", return_value=(r, w)), \
+         mock.patch.object(socket, "send_fds", side_effect=lambda conn, bufs, fds: None), \
+         mock.patch.object(socket, "socket", return_value=fc), \
+         mock.patch.object(socket, "SO_PEERCRED", 17, create=True), \
+         mock.patch.object(time, "monotonic", side_effect=fake_mono), \
+         mock.patch.object(os, "kill", side_effect=lambda pid, sig: killed.append((pid, int(sig)))), \
+         mock.patch.object(os, "killpg", side_effect=lambda pid, sig: killed.append((pid, int(sig))), create=True), \
+         mock.patch.object(select, "select", side_effect=lambda rs, ws, xs, timeout: ([r, fc] if fc in rs else [r], [], [])), \
+         mock.patch.object(sys, "stdout", stdout), \
+         mock.patch.object(sys, "exit", side_effect=lambda code: exit_codes.append(code)):
+        mod.client({"dir": td, "session": "s", "who": "u", "cap": 4, "reset": False, "pids": td + "/", "timeout_ms": 500, "max_output": 65536, "max_status": 4096}, "print('hello')")
+
+    for fd in (r, child_w):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    out = buf.getvalue()
+    assert b'"timeout": true' not in out, f"unexpected timeout: {out!r}"
+    assert b'"died": true' not in out, f"unexpected died: {out!r}"
+    assert b'"line": "{\\"exit\\": 0}"' in out, f"missing completion status: {out!r}"
+    assert b"hello\n" in out, f"missing buffered output: {out!r}"
+    assert killed == [], f"expected no kill, got {killed!r}"
+    assert exit_codes == [False], f"expected exit code [False], got {exit_codes!r}"
+`
+	cmd := exec.CommandContext(t.Context(), py, "-c", driver, scriptPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("buffered-marker completion regression test failed: %v\n%s", err, out)
 	}
 }

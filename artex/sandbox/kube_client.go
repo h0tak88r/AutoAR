@@ -212,9 +212,23 @@ func (m kubeObjectMeta) createdNano() int64 {
 	return t.UnixNano()
 }
 
+// kubeSecurityContext is the part of a pod or container securityContext that
+// Recover checks.
+type kubeSecurityContext struct {
+	SELinuxOptions struct {
+		Level string `json:"level"`
+	} `json:"seLinuxOptions"`
+}
+
 type kubePod struct {
 	Metadata kubeObjectMeta `json:"metadata"`
-	Status   struct {
+	Spec     struct {
+		SecurityContext kubeSecurityContext `json:"securityContext"`
+		Containers      []struct {
+			SecurityContext kubeSecurityContext `json:"securityContext"`
+		} `json:"containers"`
+	} `json:"spec"`
+	Status struct {
 		Phase             string `json:"phase"`
 		ContainerStatuses []struct {
 			Ready bool `json:"ready"`
@@ -229,6 +243,21 @@ type kubePod struct {
 			} `json:"state"`
 		} `json:"containerStatuses"`
 	} `json:"status"`
+}
+
+// runsAtSELinuxLevel reports whether every container of the pod is configured
+// to run at level. A container's own level overrides the pod's.
+func (p *kubePod) runsAtSELinuxLevel(level string) bool {
+	for _, c := range p.Spec.Containers {
+		got := c.SecurityContext.SELinuxOptions.Level
+		if got == "" {
+			got = p.Spec.SecurityContext.SELinuxOptions.Level
+		}
+		if got != level {
+			return false
+		}
+	}
+	return len(p.Spec.Containers) > 0
 }
 
 func (c *kubeClient) getPod(ctx context.Context, name string) (*kubePod, error) {

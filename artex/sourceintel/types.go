@@ -441,9 +441,31 @@ func isAssignValueStop(c byte, commaInValue bool) bool {
 // inAuthorizationParameterList reports whether the assignment at pos sits in the
 // parameter list of a structured Authorization header on the same line, where a
 // comma separates parameters. Everywhere else a comma is ordinary value text.
+func isStructuredAuthScheme(value string) bool {
+	i := 0
+	for i < len(value) && (value[i] == ' ' || value[i] == '\t') {
+		i++
+	}
+	start := i
+	for i < len(value) && value[i] != ' ' && value[i] != '\t' && value[i] != '\r' && value[i] != '\n' {
+		i++
+	}
+	// Require whitespace right after the scheme (matching reAuthStructured) and
+	// skip Lower allocation for schemes longer than aws4-hmac-sha256.
+	if i == start || i-start > len("aws4-hmac-sha256") || i >= len(value) || (value[i] != ' ' && value[i] != '\t') {
+		return false
+	}
+	switch strings.ToLower(value[start:i]) {
+	case "digest", "negotiate", "aws4-hmac-sha256", "apikey", "mutual", "token":
+		return true
+	default:
+		return false
+	}
+}
+
 func inAuthorizationParameterList(s string, pos int, cache *authLineCache) bool {
 	_, _, beforeDQ, beforeSQ, afterDQ, afterSQ, ok := cache.at(s, pos)
-	if !ok {
+	if !ok || cache.paramStopped || !cache.schemeStructured {
 		return false
 	}
 	// The header's own value is what counts. An earlier header on the line does
@@ -463,18 +485,20 @@ func inAuthorizationParameterList(s string, pos int, cache *authLineCache) bool 
 // assignment on a line rescanned the line prefix, which is quadratic for a line
 // of thousands of `password=...&` pairs.
 type authLineCache struct {
-	line      int
-	start     int
-	nameEnd   int
-	beforeDQ  int
-	beforeSQ  int
-	afterDQ   int
-	afterSQ   int
-	cursor    int
-	hasLine   bool
-	hasScan   bool
-	lineStart int
-	scannedTo int
+	line             int
+	start            int
+	nameEnd          int
+	beforeDQ         int
+	beforeSQ         int
+	afterDQ          int
+	afterSQ          int
+	cursor           int
+	paramStopped     bool // defense-in-depth guard stopping parameter context after query/shell delimiters
+	schemeStructured bool
+	hasLine          bool
+	hasScan          bool
+	lineStart        int
+	scannedTo        int
 }
 
 // at reports where the line's Authorization name is and the quote parity before
@@ -506,15 +530,22 @@ func (c *authLineCache) at(s string, pos int) (start, nameEnd int, beforeDQ, bef
 		}
 		c.afterDQ, c.afterSQ = 0, 0
 		c.beforeDQ, c.beforeSQ = 0, 0
+		c.paramStopped = false
+		c.schemeStructured = false
 		c.cursor = lineStart
 		if c.start >= 0 {
 			c.beforeDQ, c.beforeSQ = strings.Count(s[lineStart:c.start], `"`), strings.Count(s[lineStart:c.start], "'")
 			c.cursor = c.nameEnd
+			c.schemeStructured = isStructuredAuthScheme(s[c.nameEnd:lineEnd])
 		}
 	}
 	if pos > c.cursor {
-		c.afterDQ += strings.Count(s[c.cursor:pos], `"`)
-		c.afterSQ += strings.Count(s[c.cursor:pos], "'")
+		seg := s[c.cursor:pos]
+		c.afterDQ += strings.Count(seg, `"`)
+		c.afterSQ += strings.Count(seg, "'")
+		if !c.paramStopped && strings.ContainsAny(seg, "?&;|<>`\r\n") {
+			c.paramStopped = true
+		}
 		c.cursor = pos
 	}
 	if c.start < 0 || c.nameEnd > pos {

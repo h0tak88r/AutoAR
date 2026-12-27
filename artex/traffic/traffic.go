@@ -1888,9 +1888,13 @@ func (t *Traffic) decodedResponseFull(id string) (head string, body []byte, comp
 	}
 	_, _, headers := parseStoredResponseHead(respHead)
 	h := http.Header{}
-	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
+	for _, hdr := range headers {
+		if strings.EqualFold(strings.TrimSpace(hdr.Name), "Content-Encoding") {
+			h.Add("Content-Encoding", hdr.Value)
+		}
+	}
 	ct := findHeaderValue(headers, "Content-Type")
-	if h.Get("Content-Encoding") == "" || isBinaryBody(ct, nil) {
+	if len(h.Values("Content-Encoding")) == 0 || isBinaryBody(ct, nil) {
 		return "", nil, false, false
 	}
 	var src io.Reader = bytes.NewReader(respBody)

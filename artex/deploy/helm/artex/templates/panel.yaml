@@ -40,6 +40,10 @@ spec:
       securityContext:
         seccompProfile:
           type: RuntimeDefault
+        {{- with .Values.sandbox.selinuxLevel }}
+        seLinuxOptions:
+          level: {{ . | quote }}
+        {{- end }}
       {{- with .Values.panel.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

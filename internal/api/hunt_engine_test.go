@@ -291,7 +291,7 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(200, map[string]any{"assets": rows, "next": strconv.Itoa(after), "more": len(rows) == size})
-	case route == "GET /api/traffic":
+	case route == "GET /api/traffic" && r.URL.Query().Has("path"):
 		q := r.URL.Query()
 		if q.Get("path") != "js" || q.Get("status") != "200" || q.Get("sort") != "ts" || q.Get("order") != "asc" {
 			reply(400, map[string]any{"error": "not the scripts: " + r.URL.RawQuery})
