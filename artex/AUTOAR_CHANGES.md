@@ -13,11 +13,13 @@ The texts of the agents are in the database. A start brings those of an earlier 
 also where ARTEX replaces a prompt once after an update (`seedOrchestrationTools`).
 
 What an agent can read of ours: a few lines about the network it is in (`agent/netguard.go`), the notes `[Scope guard]` and
-`[Delete check]` below the output of a command that was refused, what `network_access` answers behind the scope guard, a note below the
-description of `ask_operator` in a task in Turbo mode (`server/autoar_person.go`), what `Skill` answers about a skill that is not
-offered (`server/autoar_offer.go`), the first check that AutoAR gives a task, the data of its task, the tool `signup_mail` in a task that
-may sign up, the tool `browser_session` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started
-on a program and not as a blind hunt.
+`[Delete check]` below the output of a command that was refused, what `network_access` answers behind the scope guard, a note
+below the description of `ask_operator` in a task in Turbo mode (`server/autoar_person.go`), what `Skill` answers about a skill
+that is not offered (`server/autoar_offer.go`), three sentences about the reservation of a host in what its tools answer
+(`intercept/autoar_lease_queue.go`) and one message to a check that was put back for it (`server/autoar_lease.go`), the first
+check that AutoAR gives a task, the data of its task, the tool `signup_mail` in a task that may sign up, the tool
+`browser_session` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started on a program and not
+as a blind hunt.
 
 Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard has its own switch, `ARTEX_SCOPE_GUARD`.
 
@@ -70,6 +72,17 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   history of every approval. `attachments` are files that the chat's upload took. `signups` marks a blocker about used-up sign-ups.
   A step whose blocker a person answered is not in the original's list of tried approaches (`db/dead_ends.go`), which tells the agents not
   to repeat them.
+- **Reservation of a host** (`intercept/autoar_lease_queue.go`, `server/autoar_lease.go`, `db/autoar_lease.go`): as in the original, one
+  check at a time changes a host. There the first one keeps it until its run ends, because every tool call renews its lease. Here the
+  others stand in line and get it in their order, and a holder that has sent no change for two minutes (`LeaseHandOver`), and has none
+  running, passes it to the first of them. A command in the background counts as running. One that sends a part of itself to the
+  background with `&`, `tmux` or the like, Monitor and the interactive shell keep the host until the check ends, because nobody sees their
+  end. The former holder is told with its next request to the host, and a check whose host another one had since it last read it has to
+  send a read-only request before its next change. `claimNext` passes over a check that will change a host (`wait_for_lease`, or its text
+  looks mutating, by the original's test) which another one has, waits for or was started to change, as long as any other check can run. A
+  check whose run ends without a host it was refused goes back to the queue, at most three times (`lease_tries` in its payload), and goes
+  on from its transcript when the host is free; its blocked fact about that is dismissed, with the reason in `dismissed_because`. When a
+  hunt starts or resumes, the finished checks that had only waited for a reservation go back the same way.
 - **Questions in Turbo mode** (`server/autoar_person.go`, `db/autoar_person.go`): ARTEX delivers none there. What only a person can settle
   (a CAPTCHA that is shown, a code on a phone, a second factor, a sign-in, a mailed code or link that `signup_mail` cannot use) is delivered as without Turbo, and only that
   intent pauses. After 30 minutes, which count only while the task runs, the sweep of expired claims opens it again, and its worker is told

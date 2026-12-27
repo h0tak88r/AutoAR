@@ -39,6 +39,10 @@ const (
 	DefaultLeaseWait     = 120 * time.Second
 	MaxLeaseWait         = 300 * time.Second
 	leaseSummaryMaxRunes = 160
+
+	// LeaseHandOver is how long the holder of a host may send no change to it before the
+	// host passes to the first one in line (AutoAR, autoar_lease_queue.go).
+	LeaseHandOver = 120 * time.Second
 )
 
 // StatefulGuardEnabled reports whether the stateful target guard is enabled
@@ -92,6 +96,7 @@ type WaitLeaseResult struct {
 	LastHeartbeatAgeSeconds int64  `json:"last_heartbeat_age_s"`
 	TTLSeconds              int64  `json:"ttl_s"`
 	Stale                   bool   `json:"stale"`
+	Note                    string `json:"note,omitempty"` // AutoAR: what to do before the first change
 }
 
 type mutationLease struct {
@@ -99,6 +104,8 @@ type mutationLease struct {
 	summary    string
 	acquiredAt time.Time
 	lastBeat   time.Time
+	lastChange time.Time       // AutoAR, and below
+	calls      []*statefulCall // what may be changing the host now
 }
 
 // StatefulTargetGuard enforces two per-(task, host) safety invariants on
@@ -113,6 +120,11 @@ type StatefulTargetGuard struct {
 	leases    map[string]mutationLease // taskID+"\x00"+host -> lease entry
 	baselines map[string]bool          // taskID+"\x00"+host -> true once read-only GET completed
 	now       func() time.Time
+
+	// AutoAR, see autoar_lease_queue.go.
+	lines  map[string]*hostLine   // taskID+"\x00"+host
+	actors map[string]*leaseActor // actorKey
+	order  uint64                 // counts what changed on the hosts
 }
 
 func NewStatefulTargetGuard() *StatefulTargetGuard {
@@ -120,6 +132,8 @@ func NewStatefulTargetGuard() *StatefulTargetGuard {
 		leases:    map[string]mutationLease{},
 		baselines: map[string]bool{},
 		now:       time.Now,
+		lines:     map[string]*hostLine{},
+		actors:    map[string]*leaseActor{},
 	}
 }
 
@@ -304,6 +318,7 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 		}
 	}
 
+	g.passOn(key, now, ttl) // AutoAR
 	if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 		if entry.intentID == intentID {
 			entry.lastBeat = now
@@ -311,10 +326,12 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 				entry.summary = summary
 			}
 			g.leases[key] = entry
+			g.got(key, taskID, intentID) // AutoAR
 			return true, buildLeaseStatus(chost, entry, now, ttl)
 		}
 		beatAge := nonNegDuration(now.Sub(entry.lastBeat))
 		if beatAge < ttl {
+			g.stand(key, taskID, leaseWaiter{intentID, summary}) // AutoAR
 			return false, buildLeaseStatus(chost, entry, now, ttl)
 		}
 		heldAge := nonNegDuration(now.Sub(entry.acquiredAt))
@@ -329,14 +346,9 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 		)
 	}
 
-	entry := mutationLease{
-		intentID:   intentID,
-		summary:    summary,
-		acquiredAt: now,
-		lastBeat:   now,
-	}
-	g.leases[key] = entry
-	return true, buildLeaseStatus(chost, entry, now, ttl)
+	g.grant(key, leaseWaiter{intentID, summary}, now) // AutoAR
+	g.got(key, taskID, intentID)
+	return true, buildLeaseStatus(chost, g.leases[key], now, ttl)
 }
 
 // AcquireMutationLeasesStatus acquires the per-(taskID, host) mutation leases
@@ -374,12 +386,14 @@ func (g *StatefulTargetGuard) acquireMutationLeasesStatus(taskID string, hosts [
 
 	for _, chost := range chosts {
 		key := taskID + "\x00" + chost
+		g.passOn(key, now, ttl) // AutoAR
 		entry, ok := g.leases[key]
 		if !ok || entry.intentID == 0 || entry.intentID == intentID {
 			continue
 		}
 		beatAge := nonNegDuration(now.Sub(entry.lastBeat))
 		if beatAge < ttl {
+			g.stand(key, taskID, leaseWaiter{intentID, summary}) // AutoAR
 			return false, chost, buildLeaseStatus(chost, entry, now, ttl)
 		}
 	}
@@ -387,9 +401,10 @@ func (g *StatefulTargetGuard) acquireMutationLeasesStatus(taskID string, hosts [
 	var last LeaseStatus
 	for _, chost := range chosts {
 		key := taskID + "\x00" + chost
+		g.got(key, taskID, intentID) // AutoAR
 		if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 			if entry.intentID == intentID {
-				entry.lastBeat = now
+				entry.lastBeat, entry.lastChange = now, now
 				if summary != "" {
 					entry.summary = summary
 				}
@@ -409,14 +424,8 @@ func (g *StatefulTargetGuard) acquireMutationLeasesStatus(taskID string, hosts [
 				"ttl_s", int64(ttl/time.Second),
 			)
 		}
-		entry := mutationLease{
-			intentID:   intentID,
-			summary:    summary,
-			acquiredAt: now,
-			lastBeat:   now,
-		}
-		g.leases[key] = entry
-		last = buildLeaseStatus(chost, entry, now, ttl)
+		g.grant(key, leaseWaiter{intentID, summary}, now) // AutoAR
+		last = buildLeaseStatus(chost, g.leases[key], now, ttl)
 	}
 	return true, "", last
 }
@@ -496,6 +505,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 				LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
 				TTLSeconds:              st.TTLSeconds,
 				Stale:                   st.Stale,
+				Note:                    g.wantsRead(taskID, chost, st.HolderIntentID, ok),
 			}, ok
 		}
 		sts := g.LeaseStatuses(taskID, chost)
@@ -542,6 +552,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			g.leaveLine(taskID, chost, intentID) // AutoAR
 			return inspectOnly()
 		case <-timer.C:
 		}
@@ -602,6 +613,7 @@ func StartStatefulHeartbeat(ctx context.Context) func() {
 	}
 	stopCh := make(chan struct{})
 	done := make(chan struct{})
+	end := g.beginOperation(actor) // AutoAR: the hosts it changes stay with the actor until then
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
@@ -622,6 +634,7 @@ func StartStatefulHeartbeat(ctx context.Context) func() {
 		once.Do(func() {
 			close(stopCh)
 			<-done
+			end()
 		})
 	}
 }
@@ -665,7 +678,8 @@ func (g *StatefulTargetGuard) LeaseStatuses(taskID, hostFilter string) []LeaseSt
 	return out
 }
 
-// ReleaseIntent releases all mutation leases held by (taskID, intentID).
+// ReleaseIntent releases all mutation leases held by (taskID, intentID), and its places in
+// the lines for others.
 func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 	if g == nil || taskID == "" || intentID <= 0 {
 		return
@@ -674,9 +688,11 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 	g.mu.Lock()
 	for k, entry := range g.leases {
 		if strings.HasPrefix(k, prefix) && entry.intentID == intentID {
+			g.changed(k, intentID) // AutoAR: it had the host until now
 			delete(g.leases, k)
 		}
 	}
+	g.forget(taskID, intentID) // AutoAR
 	g.mu.Unlock()
 }
 
@@ -3563,6 +3579,7 @@ type LeaseConflictError struct {
 	AgeSeconds              int64
 	LastHeartbeatAgeSeconds int64
 	TTLSeconds              int64
+	PassedTo                int64 // AutoAR: the intent that got the lease from the one that asks
 }
 
 func (e *LeaseConflictError) Error() string {
@@ -3570,10 +3587,14 @@ func (e *LeaseConflictError) Error() string {
 	if summary := SanitizeLeaseSummary(e.HolderIntentSummary); summary != "" {
 		summaryNote = fmt.Sprintf(" (%q)", summary)
 	}
+	passedNote := ""
+	if e.PassedTo > 0 {
+		passedNote = fmt.Sprintf(". The reservation passed to intent #%d after two minutes without a change; wait for it, then read the state again", e.PassedTo)
+	}
 	return fmt.Sprintf(
 		"mutation lease for host %s is held by intent #%d%s (held %ds, last heartbeat %ds ago, ttl %ds); "+
-			"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck",
-		e.Host, e.HolderIntentID, summaryNote, e.AgeSeconds, e.LastHeartbeatAgeSeconds, e.TTLSeconds,
+			"call lease_status or wait_for_lease (never sleep in Bash), do read-only work on this host, or report blocked if it remains stuck%s",
+		e.Host, e.HolderIntentID, summaryNote, e.AgeSeconds, e.LastHeartbeatAgeSeconds, e.TTLSeconds, passedNote,
 	)
 }
 
@@ -3585,7 +3606,7 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	if !ok {
 		return nil
 	}
-	mutationHosts, err := requireStatefulBaselines(g, actor, toolName, input, renderedText, explicitMethod)
+	mutationHosts, err := requireStatefulBaselines(ctx, g, actor, toolName, input, renderedText, explicitMethod)
 	if err != nil {
 		return err
 	}
@@ -3600,7 +3621,12 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 			AgeSeconds:              st.AgeSeconds,
 			LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
 			TTLSeconds:              st.TTLSeconds,
+			PassedTo:                g.passedTo(actor.TaskID, conflictHost, actor.IntentID),
 		}
+		markCoordinationError(ctx, toolName, err.Error())
+		return err
+	}
+	if err := g.beginChange(actor, mutationHosts, runsOn(toolName, input, renderedText, explicitMethod)); err != nil { // AutoAR
 		markCoordinationError(ctx, toolName, err.Error())
 		return err
 	}
@@ -3616,11 +3642,11 @@ func CheckStatefulBaseline(ctx context.Context, toolName string, input json.RawM
 	if !ok {
 		return nil
 	}
-	_, err := requireStatefulBaselines(g, actor, toolName, input, renderedText, explicitMethod)
+	_, err := requireStatefulBaselines(ctx, g, actor, toolName, input, renderedText, explicitMethod)
 	return err
 }
 
-func requireStatefulBaselines(g *StatefulTargetGuard, actor StatefulActor, toolName string, input json.RawMessage, renderedText, explicitMethod string) ([]string, error) {
+func requireStatefulBaselines(ctx context.Context, g *StatefulTargetGuard, actor StatefulActor, toolName string, input json.RawMessage, renderedText, explicitMethod string) ([]string, error) {
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
 	if err != nil {
@@ -3630,6 +3656,10 @@ func requireStatefulBaselines(g *StatefulTargetGuard, actor StatefulActor, toolN
 		if !g.HasBaseline(actor.TaskID, h) {
 			return nil, fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
+	}
+	if err := g.tellPassed(actor, action); err != nil { // AutoAR
+		markCoordinationError(ctx, toolName, err.Error())
+		return nil, err
 	}
 	return action.mutationHosts, nil
 }
@@ -3649,4 +3679,5 @@ func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.Raw
 	for _, h := range action.hosts {
 		g.RecordBaseline(actor.TaskID, h)
 	}
+	g.readHosts(actor, action.hosts, toolName, input) // AutoAR
 }

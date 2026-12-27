@@ -459,7 +459,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		}
 		out := tools[:0:0]
 		for _, t := range tools {
-			t = diagnoseBashTool(t)
+			t = diagnoseBashTool(keepsHosts(t)) // AutoAR: keepsHosts
 			row, known := byKey[t.Name()]
 			if !known { // MCP/skill/host tool: no row → untouched
 				if t.Name() == "cve_lookup" {

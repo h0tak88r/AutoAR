@@ -143,6 +143,7 @@ type Task struct {
 	// planning round that sees it change clears the recovery state its own
 	// failure may have written after the reset did (Engine.plannerLoop).
 	planResets atomic.Uint64
+	hostClaims hostClaims // AutoAR (autoar_lease.go)
 }
 
 // taskLifecycleState is an internally consistent view of the mutable task

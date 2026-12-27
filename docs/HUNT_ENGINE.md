@@ -144,6 +144,11 @@ What a hunt makes in your test accounts stays there, because it is the proof of 
 or later under Constraints on the hunt's Overview. The agents read it as part of their task. An empty list means no limits
 beyond the scope.
 
+**One check at a time changes a host**, so that no check mistakes the change of another one for a bug. Checks that only read
+run beside it. While one changes a host, the workers take checks that read or that are about another host. A check that has
+changed nothing for two minutes passes the host to the next one in line and reads it again before it goes on. One that ended
+before its turn came goes back to the queue and goes on when the host is free, at most three times.
+
 ### What AutoAR and a hunt copy from each other
 
 A hunt has among its assets what AutoAR's scans know about its hosts, and AutoAR gets the hosts that the hunt finds.

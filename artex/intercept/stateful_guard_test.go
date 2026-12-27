@@ -465,6 +465,7 @@ func TestMutationLeaseHolderSummary(t *testing.T) {
 		}
 
 		g.ReleaseIntent("task-1", 120)
+		g.ReleaseIntent("task-1", 121) // AutoAR: it stood in line before #122
 		ctxNew := WithStatefulActorSummary(WithStatefulGuard(context.Background(), g), "task-1", 122, "Verify\n upload")
 		res = g.WaitForMutationLease(ctxNew, "task-1", "target.lab.local", 122, time.Second, 5*time.Millisecond)
 		if !res.Acquired || res.HolderIntentID != 122 || res.HolderIntentSummary != "Verify upload" {

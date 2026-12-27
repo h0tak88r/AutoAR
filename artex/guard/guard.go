@@ -105,7 +105,9 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	cmd := toolAuditCommand(ev)
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
-	if res.Decision != "block" {
+	began := res.Decision != "block"
+	if began {
+		intercept.BeginStatefulCall(ctx, ev.ToolName, ev.Input) // AutoAR: until postToolUse
 		var err error
 		if ev.ToolName == "RawHTTP" || ev.ToolName == "RaceHTTP" {
 			// Wire tools acquire leases in their handler after batch and
@@ -126,6 +128,9 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 				res = g.block(ev.ToolName, msg, cmd)
 			}
 		}
+	}
+	if began && res.Decision == "block" {
+		intercept.EndStatefulCall(ctx, ev.ToolName, ev.Input) // it does not run
 	}
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
@@ -499,6 +504,7 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if !ev.IsError {
 		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
 	}
+	intercept.EndStatefulCall(ctx, ev.ToolName, ev.Input) // AutoAR
 	if ev.ToolName != "Bash" && ev.ToolName != "py_exec" {
 		return hook.Result{}
 	}
