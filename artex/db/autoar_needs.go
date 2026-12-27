@@ -21,6 +21,8 @@ var (
 		`\b(?:sign[- ]?ups?|registrations?)\b[^.;,]{0,40}\b(?:clos(?:ed|es)|disabled|unavailable|not (?:offered|available|open|possible|enabled|public)|(?:re-?)?open(?:s|ed)?|enabled|becomes? available)\b`,
 		`\b(?:no|closed|disabled)\b (?:public |open |self[- ]?)?(?:sign[- ]?ups?|registrations?)\b`,
 		`\b(?:does not|doesn't|do not) (?:offer|allow|have) (?:a |any |public |open |self[- ]?)*(?:sign[- ]?ups?|registrations?)\b`,
+		// its firewall refuses every request
+		`\bblocked by (?:(?:the|a|an|its|their) )?(?:[\w-]+ ){0,2}(?:waf|firewall)\b`,
 		// no name in DNS
 		`\bnxdomain\b|\bservfail\b|\bno dns\b|\bdns (?:records?|entry|entries|name|answers?)\b|\bno (?:a|aaaa|address) records?\b`,
 		`\b(?:not|n't|no longer|never|fails? to|starts? to|to) resolve\b|\bresolv(?:es|ing)\b`,
@@ -106,7 +108,7 @@ func needsPerson(all []Blocker, hosts []HostAsk) []Blocker {
 				continue
 			}
 		}
-		if i := slices.IndexFunc(out, func(o Blocker) bool { return sameNeed(o, b) }); i >= 0 {
+		if i := slices.IndexFunc(out, func(o Blocker) bool { return sameNeed(o, b) || saidAgain(o, b) }); i >= 0 {
 			out[i].join(b)
 			continue
 		}
@@ -189,6 +191,20 @@ func sameNeed(a, b Blocker) bool {
 		}
 	}
 	return len(v)*10 >= len(w)*6
+}
+
+// saidAgain reports whether two blocked facts of one check need the same, where one leaves
+// something out: the check wrote it down again, corrected or shorter.
+func saidAgain(a, b Blocker) bool {
+	if a.Kind != BlockerFact || b.Kind != BlockerFact || a.IntentID == 0 || a.IntentID != b.IntentID {
+		return false
+	}
+	x, y := purpose.ReplaceAllString(a.need(), ""), purpose.ReplaceAllString(b.need(), "")
+	within := func(less, more []string) bool {
+		return !slices.ContainsFunc(less, func(s string) bool { return !slices.Contains(more, s) })
+	}
+	v, w := words(x), words(y)
+	return len(v) > 0 && len(w) > 0 && (within(v, w) && within(names(x), names(y)) || within(w, v) && within(names(y), names(x)))
 }
 
 // WantsAccount reports whether a test account that AutoAR has may be all that is needed.
@@ -298,6 +314,9 @@ var (
 		`wait(?:s|ed|ing)?|retry|re-?run|resume|continue|try|again|once|when|whenever|while|until|till|unless|if|after|before|first|still|yet|currently|current|active|running|concurrent|same`,
 		`a|an|the|it|its|their|this|that|is|are|was|be|been|being|has|have|had|of|on|for|from|to|by|with|without|in|at|as|or|no|none|not|any|seconds?|secs?|minutes?|mins?|s`,
 	}, "|") + `)\b`)
+	// What only the reservation has, whatever else the part says.
+	leaseOwn   = regexp.MustCompile(`(?i)\b(?:(?:mutation|mutating|host) (?:leases?|reservations?)|wait_for_lease|lease_status|holder(?:_intent_id|s)?|heartbeat\w*)\b`)
+	compounds  = regexp.MustCompile(`\w+(?:-\w+)+`) // "cookie-only" needs no cookie, "cookie-only with" asks for nothing
 	leaseNames = regexp.MustCompile(`(?i)(?:https?://)?\b[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:/[\w./-]*)?|#?\b\d\w*\b`)
 
 	// "then run it again": what the check does itself once it has the host, unless that asks
@@ -315,8 +334,9 @@ var (
 )
 
 // asksInStep reports whether what a check does itself needs something that it may not have.
+// It reads the codes that come to its own addresses with signup_mail.
 func asksInStep(text string) bool {
-	return clicks.MatchString(text) || ownersOnly.MatchString(text) || personAsked.MatchString(text) || stepAsks.MatchString(text) ||
+	return clicks.MatchString(text) || ownersOnly.MatchString(text) && !strings.Contains(text, "signup_mail") || personAsked.MatchString(compounds.ReplaceAllString(text, " ")) || stepAsks.MatchString(text) ||
 		slices.ContainsFunc(stepWith.FindAllString(goesOn.ReplaceAllString(text, ""), -1), func(s string) bool { return !stepHas.MatchString(s) })
 }
 
@@ -334,27 +354,29 @@ func WithoutLease(need string) string {
 	}
 	var out []needPart
 	parts := needParts(need)
-	dropped, step := false, false // the part before: left out, and as what the check does itself
+	dropped, after := false, false // the part before is left out, and "then" came: what the check does itself, to the end of the line
 	for i, p := range parts {
-		names, own := leaseNames.FindAllString(p.text, -1), false
+		after = after && !p.first
+		names := leaseNames.FindAllString(p.text, -1)
 		rest := leaseNames.ReplaceAllString(p.text, " ")
 		only := !strings.Contains(p.text, "@") && !hasLetter(leaseTalk.ReplaceAllString(rest, " "))
+		gives := personHas.MatchString(compounds.ReplaceAllString(rest, " "))
+		if dropped && !p.first && (p.lead == "so" || p.lead == "then" || p.lead == "to") {
+			after = true
+		}
 		switch {
+		case after:
+			only = !asksInStep(p.text) && (ownStep.MatchString(p.text) || !gives)
 		case only && leaseHolder.MatchString(rest):
 			// "app.example.com is free": the reservation, when the part beside it says so.
 			only = leaseWord.MatchString(rest) || dropped || i+1 < len(parts) && leaseWord.MatchString(parts[i+1].text)
-		case dropped && step && only: // "steps 2 and 3"
-			own = true
 		case dropped && only && len(names) == 0: // "and continue"
 		case dropped && only && !hasLetter(rest):
 			only = goesOnWith(parts[i-1].text, names[0])
-		case dropped && (p.lead == "so" || (p.lead == "then" || p.lead == "to" || step) && ownStep.MatchString(p.text)):
-			own = !asksInStep(p.text)
-			only = own
 		default:
-			only = false
+			only = leaseOwn.MatchString(rest) && !gives && !strings.Contains(p.text, "@")
 		}
-		if dropped, step = only, own; !only {
+		if dropped = only; !only {
 			out = append(out, p)
 		}
 	}
@@ -383,7 +405,10 @@ func goesOnWith(part, name string) bool {
 }
 
 // needPart is one of the things a need lists, and the word that joins it to the one before.
-type needPart struct{ lead, text string }
+type needPart struct {
+	lead, text string
+	first      bool // of its line
+}
 
 // needParts takes a need apart at the signs and words between two needs. What stands in
 // brackets belongs to the part before it; "or" leaves a choice, so that stays together.
@@ -400,6 +425,7 @@ func needParts(need string) []needPart {
 			}
 			part.lead = lead
 		}
+		part.first = true
 		depth, all := 0, strings.Fields(line)
 		for i, word := range all {
 			if low := strings.ToLower(word); depth == 0 &&

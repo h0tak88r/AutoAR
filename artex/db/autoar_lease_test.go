@@ -2,6 +2,7 @@ package db
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -154,5 +155,34 @@ func TestPutBackForLease(t *testing.T) {
 	}
 	if state, p := node(id); state != "open" || p.Tries != 1 || p.Hosts == nil {
 		t.Errorf("it is %s: %+v", state, p)
+	}
+
+	// One whose fact the planner made a new check of does not: that one does the rest. The
+	// number of another fact that begins with the same digits is none of its business.
+	var left []int64
+	for _, follow := range []string{"Go on with #%d and send the change", "Go on with #%d0 and send the change"} {
+		id, err := s.AddIntent(map[string]any{"summary": "Create a third"}, 5, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := fact(id, "blocked", need)
+		if err := s.SetIntentState(id, "done"); err != nil {
+			t.Fatal(err)
+		}
+		next, err := s.AddIntent(map[string]any{"summary": fmt.Sprintf(follow, f)}, 5, nil, "planner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetIntentState(next, "done"); err != nil {
+			t.Fatal(err)
+		}
+		taken := len(left) == 0
+		if facts, err := s.LeaseNeeds(ctx, id); err != nil || len(facts) != 1 || facts[0].Taken != taken {
+			t.Errorf("after %q: %+v %v", follow, facts, err)
+		}
+		left = append(left, id)
+	}
+	if ids, err := s.PutBackFinishedForLease(ctx, hosts); !slices.Equal(ids, left[1:]) || err != nil {
+		t.Errorf("put back %v of %v: %v", ids, left, err)
 	}
 }

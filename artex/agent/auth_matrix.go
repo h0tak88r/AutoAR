@@ -470,16 +470,16 @@ func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traf
 	if mutation && (method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions) {
 		method = http.MethodPost // for the lease: the route changes something
 	}
-	news := "" // AutoAR: who else had the host. It holds no part of the request, and is said once.
+	var news error // AutoAR: who else had the host. It holds no part of the request, and is said once.
 	lease := func() error {
 		err := intercept.CheckStatefulTool(s.ctx, s.tool, nil, req.URL, method)
-		if said := intercept.LeaseNews(err); said != "" {
-			news = ": " + said
+		if intercept.LeaseNews(err) != "" {
+			news = err
 		}
 		return err
 	}
 	if lease() != nil {
-		s.stopped = "host_lease_or_baseline_missing" + news
+		s.stopped = intercept.LeaseStop("host_lease_or_baseline_missing", news)
 		return traffic.AccessAnswer{}, authMatrixAnswer{Error: "not_sent"}
 	}
 	if refused := s.askGuard(&req); refused.Error != "" {
@@ -509,7 +509,7 @@ func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traf
 		case s.ctx.Err() != nil:
 			s.stopped = "time_or_cancel"
 		case wire.IsLocalError(err):
-			shown.Error, s.stopped = "blocked_by_policy", "blocked_by_policy"+news
+			shown.Error, s.stopped = "blocked_by_policy", intercept.LeaseStop("blocked_by_policy", news)
 		}
 		return traffic.AccessAnswer{}, shown
 	}

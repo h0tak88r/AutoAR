@@ -213,7 +213,8 @@ type leaseEnd struct {
 
 // leaseLeft looks at a check whose run has ended. It needs a host that it was refused, and
 // one that a blocked fact of it waits for, when it did not have that host after it wrote the
-// fact: the host passed on before, or it only looked who has it.
+// fact: the host passed on before, or it only looked who has it. When the planner has made
+// a new check of such a fact meanwhile, that one does the rest.
 func (e *Engine) leaseLeft(t *Task, in *db.Node, run intercept.RunHosts) (left leaseEnd) {
 	guard := e.statefulGuardForTask(t)
 	if guard == nil {
@@ -234,6 +235,9 @@ func (e *Engine) leaseLeft(t *Task, in *db.Node, run intercept.RunHosts) (left l
 	}
 	if len(facts) == 0 {
 		return left
+	}
+	if slices.ContainsFunc(facts, func(f db.LeaseNeed) bool { return f.Taken }) {
+		return leaseEnd{}
 	}
 	known := e.knownHosts(t, guard)
 	for _, f := range facts {

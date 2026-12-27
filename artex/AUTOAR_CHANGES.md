@@ -88,7 +88,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   check whose run ends without a host it was refused, or with a blocked fact about the reservation of a host that it did not have after it
   wrote the fact, goes back to the queue, at most three times (`lease_tries` in its payload). It goes on from its transcript when the host
   is free, or before a new check of no higher priority would stand in line for that host; the blocked fact is dismissed, with the reason in
-  `dismissed_because`. When a hunt starts or resumes, the finished checks that had only waited for a reservation go back the same way.
+  `dismissed_because`. When a hunt starts or resumes, the finished checks that had only waited for a reservation go back the same way, unless a
+  later check names that fact (`#<id>`) and so goes on with it.
 - **Questions in Turbo mode** (`server/autoar_person.go`, `db/autoar_person.go`): ARTEX delivers none there. What only a person can settle
   (a CAPTCHA that is shown, a code on a phone, a second factor, a sign-in, a mailed code or link that `signup_mail` cannot use) is delivered as without Turbo, and only that
   intent pauses. After 30 minutes, which count only while the task runs, the sweep of expired claims opens it again, and its worker is told

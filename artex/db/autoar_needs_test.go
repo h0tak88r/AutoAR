@@ -20,7 +20,10 @@ func TestOnlyNote(t *testing.T) {
 		{"mail.example.com does not resolve", "the name starts to resolve", true},
 		{"api2.example.com is offline", "the host is back online", true},
 		{"partner.example.net is not in scope", "the program lists partner.example.net in its scope", true},
+		{"The surface of trip.example.com is still fully blocked by the CloudFront WAF (HTTP 403 on every path tried)", "", true},
+		{"blocked by a web application firewall", "", true},
 		// What a person can give, and what is not clear.
+		{"Sign-in is blocked by the WAF", "the operator signs in with the linked browser", false},
 		{"Registration is closed", "an invitation of an administrator", false},
 		{"Registration is closed", "registration opens or the operator provides an account", false},
 		{"Registration is closed and needs an invitation from a customer", "", false},
@@ -58,6 +61,38 @@ func TestSameNeed(t *testing.T) {
 	} {
 		if got := sameNeed(c.a, c.b); got != c.same || sameNeed(c.b, c.a) != c.same {
 			t.Errorf("%q and %q: the same %v, want %v", c.a.need(), c.b.need(), got, c.same)
+		}
+	}
+}
+
+// A check that writes its need down again, longer or corrected, asks a person once. Two
+// checks are left apart, as is a second thing that one check needs.
+func TestSaidAgain(t *testing.T) {
+	fact := func(id, intent int64, needs string) Blocker {
+		return Blocker{ID: id, IntentID: intent, Kind: BlockerFact, Text: "The change could not be sent", Needs: needs}
+	}
+	const (
+		short = "operator uploads the APK/IPA"
+		long  = "operator uploads the APK/IPA (or an operator-approved alternate source for com.example.shop, com.example.trip)"
+		code  = "Operator supplies the emailed X-OTP code for request_id 7f3a (hint #43)"
+	)
+	for _, c := range []struct {
+		name string
+		in   []Blocker
+		want int
+	}{
+		{"shorter", []Blocker{fact(2, 9, short), fact(1, 9, long)}, 1},
+		{"longer", []Blocker{fact(2, 9, long), fact(1, 9, short)}, 1},
+		{"two checks", []Blocker{fact(2, 9, short), fact(1, 8, long)}, 2},
+		{"no check", []Blocker{fact(2, 0, short), fact(1, 0, long)}, 2},
+		{"two things", []Blocker{fact(2, 9, short), fact(1, 9, code)}, 2},
+		{"another code", []Blocker{fact(2, 9, code), fact(1, 9, "Operator supplies the emailed X-OTP code for request_id 9b1c (hint #51)")}, 2},
+	} {
+		got := needsPerson(c.in, nil)
+		if len(got) != c.want {
+			t.Errorf("%s: %+v", c.name, got)
+		} else if c.want == 1 && !slices.Equal(got[0].Same, []int64{1}) {
+			t.Errorf("%s: one answer does for %v", c.name, got[0].Same)
 		}
 	}
 }
@@ -137,6 +172,12 @@ func TestWithoutLease(t *testing.T) {
 		{"mutation lease for app.example.com and api.example.com", ""},
 		{"no other intent holds the mutation lease on https://app.example.com/orders, so that the PUT can be sent", ""},
 		{"host lease on app.example.com:8443 free to resume", ""},
+		// What the check does itself after "then", in all its detail.
+		{"app.example.com per-host mutation lease is free (no active holder intent heartbeating), then run /app/data/tasks/1/i14/probe.py", ""},
+		{"app.example.com per-host mutation lease is free (holder intent 82 finished/exhausted and no active heartbeat), then run /app/data/tasks/1/i14/probe.py (item identifier 12-A already resolved from items.json) and stop at first accepted foreign object or forged price; never call place_order.", ""},
+		{"app.example.com per-host mutation lease is free (lease_status no longer shows holder_intent_id 24 running; holder 24 finished or its heartbeat gone stale) \u2014 then run python3 /app/data/tasks/1/i25/probe2.py (cookie-only with X-CSRFToken, no Authorization JWT) and stop at first accepted foreign object; never call place_order.", ""},
+		{"app.example.com per-host mutation lease free (no active holder and wait_for_lease acquired=true) \u2014 then run flow.py sequence: PATCH /api/v1/users/12/ {\"roles\":[\"admin\"]} -> 412 request_id -> signup_mail mails for hunter+a1@example.com (code valid 5 min) -> retry with X-OTP: <request_id>;<code>; then PUT and cross-session replay tests.", ""},
+		{"app.example.com per-host mutation lease free: holder intent 82 released/stale and wait_for_lease(app.example.com) returns acquired=true \u2014 then run the cookie-only sequence with /app/data/tasks/1/i87/stepup.py (PATCH/PUT /api/v1/users/12/ -> 412 request_id -> fresh code from signup_mail hunter+a1@example.com -> X-OTP: <request_id>;<code> -> verify persistence).", ""},
 		// Something else is needed as well.
 		{"app.example.com mutation lease free (holder intent 80 released or stale) and a fresh operator session is available", "a fresh operator session is available"},
 		{"a second test account, the mutation lease on app.example.com, and the code sent to the phone", "a second test account, and the code sent to the phone"},
@@ -146,6 +187,7 @@ func TestWithoutLease(t *testing.T) {
 		{"mutation lease on app.example.com free, then run mut.py with the credentials of tenant B", "run mut.py with the credentials of tenant B"},
 		{"mutation lease on app.example.com free, then run the test against pay.example.org once that host is open", "run the test against pay.example.org once that host is open"},
 		{"mutation lease on app.example.com free, then test the upload with the APK file", "test the upload with the APK file"},
+		{"mutation lease on app.example.com free, then retry with the code that the operator reads from the phone", "retry with the code that the operator reads from the phone"},
 		{"mutation lease on app.example.com free, then send the PUT with the same session", ""},
 		{"mutation lease on app.example.com free, then go on with the test of the roles", ""},
 		{"mutation lease on app.example.com free and pay.example.com", "pay.example.com"},

@@ -451,9 +451,12 @@ func TestFinishedChecksThatOnlyWaitedGoOn(t *testing.T) {
 	if err := b.task.Store.AnswerBlocker(t.Context(), closedFact, "", "", "not needed", "not_needed"); err != nil {
 		t.Fatal(err)
 	}
+	taken := b.check(t, summary, "done", "")
+	takenFact := b.blocked(t, taken, "The change could not be sent", leaseNeed)
+	b.check(t, fmt.Sprintf("Go on with #%d on https://%s/items", takenFact, leaseApp), "done", "")
 
 	b.e.Resume(b.task)
-	for id, want := range map[int64]string{only: "open", unsaid: "open", mixed: "done", stopped: "stopped", closed: "done"} {
+	for id, want := range map[int64]string{only: "open", unsaid: "open", mixed: "done", stopped: "stopped", closed: "done", taken: "done"} {
 		if n := b.node(t, id); n.State != want {
 			t.Errorf("#%d is %s, want %s: %s", id, n.State, want, n.Payload)
 		}

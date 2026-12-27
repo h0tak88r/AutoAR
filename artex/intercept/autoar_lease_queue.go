@@ -89,6 +89,14 @@ func LeaseNews(err error) string {
 	return ""
 }
 
+// LeaseStop is why a tool stopped that shows no errors, with the news in err.
+func LeaseStop(why string, err error) string {
+	if news := LeaseNews(err); news != "" {
+		return why + ": " + news
+	}
+	return why
+}
+
 // statefulCall is something of an intent that runs and may change a host.
 type statefulCall struct {
 	key   string

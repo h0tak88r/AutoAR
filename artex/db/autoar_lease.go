@@ -31,21 +31,27 @@ const leaseFactSQL = ` f.kind='fact' AND f.state='confirmed' AND f.payload->>'ou
     AND (h.payload->>'blocker'=f.id::text OR h.payload->'also' @> to_jsonb(f.id) OR h.payload->>'blocker'=i.id::text AND h.payload->>'not_needed'='true'))
   AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.exploration_id=f.exploration_id AND a.node_id=i.id AND a.worker='user' AND a.created_at>f.created_at)`
 
+// takenUpSQL reports whether the planner made a later check of a blocked fact f: that one
+// names it. To let the first one go on as well would do the same work twice.
+const takenUpSQL = ` EXISTS (SELECT 1 FROM exploration_nodes n WHERE n.exploration_id=f.exploration_id AND n.kind='intent' AND n.id>f.id
+    AND n.payload->>'summary' ~ ('#'||f.id||'([^0-9]|$)'))`
+
 // LeaseNeed is a blocked fact of a check that needs nothing but the reservation of a host.
 type LeaseNeed struct {
 	Fact  int64
 	Need  string // in the words of the check
 	Since time.Time
+	Taken bool // a later check goes on with it
 }
 
 // LeaseNeeds are the open ones of a check that no person has answered.
 func (s *ExplorationStore) LeaseNeeds(ctx context.Context, id int64) ([]LeaseNeed, error) {
 	all, err := queryListContext(ctx, s.db, func(rows *sql.Rows) (n LeaseNeed, err error) {
 		var b Blocker
-		err = rows.Scan(&n.Fact, &b.Text, &b.Needs, &n.Since)
+		err = rows.Scan(&n.Fact, &b.Text, &b.Needs, &n.Since, &n.Taken)
 		n.Need = b.need()
 		return n, err
-	}, `SELECT f.id, COALESCE(f.payload->>'summary',''), COALESCE(f.payload->>'revisit_condition',''), f.created_at
+	}, `SELECT f.id, COALESCE(f.payload->>'summary',''), COALESCE(f.payload->>'revisit_condition',''), f.created_at,`+takenUpSQL+`
 FROM exploration_nodes f
 JOIN exploration_edges e ON e.exploration_id=f.exploration_id AND e.rel='yields' AND e.dst_id=f.id
 JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id AND i.kind='intent'
@@ -136,8 +142,8 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state NOT IN ('open','ru
 }
 
 // PutBackFinishedForLease does the same as PutBackForLease for the checks that have
-// finished with a blocked fact that needs only the reservation, and that no person has
-// answered. hosts says which hosts a check was about; need is what its fact says.
+// finished with a blocked fact that needs only the reservation, that no person has answered
+// and no later check goes on with. hosts says which hosts a check was about; need is what its fact says.
 func (s *ExplorationStore) PutBackFinishedForLease(ctx context.Context, hosts func(intent *Node, need string) []string) ([]int64, error) {
 	type found struct {
 		intent int64
@@ -150,7 +156,7 @@ func (s *ExplorationStore) PutBackFinishedForLease(ctx context.Context, hosts fu
 FROM exploration_nodes f
 JOIN exploration_edges e ON e.exploration_id=f.exploration_id AND e.rel='yields' AND e.dst_id=f.id
 JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id AND i.kind='intent' AND i.state IN ('done','exhausted')
-WHERE f.exploration_id=$1 AND`+leaseFactSQL+`
+WHERE f.exploration_id=$1 AND`+leaseFactSQL+` AND NOT`+takenUpSQL+`
 ORDER BY i.id, f.id`, s.expID)
 	if err != nil {
 		return nil, err
