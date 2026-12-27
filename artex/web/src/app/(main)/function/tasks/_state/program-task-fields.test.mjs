@@ -153,6 +153,7 @@ test("the whole form goes to AutoAR with a program and to the engine without one
     credentials: [{ domain: "a.example.com", username: "bob", password: "", note: "" }],
     targetGate: false,
     turbo: true,
+    autoOpenHosts: true,
   };
   const more = { platform: "h1", handle: "acme", targets: [], instructions: "", limits: [], test_account_ids: [2] };
   await api.createTask(task);
@@ -161,6 +162,7 @@ test("the whole form goes to AutoAR with a program and to the engine without one
     calls.map((call) => call.url),
     ["/hunt/api/tasks", "/api/hunt/engine/tasks"],
   );
+  assert.equal(calls[0].body.auto_open_hosts, true);
   assert.deepEqual(calls[1].body, { ...calls[0].body, ...more });
   assert.equal(Object.keys(calls[0].body).length, Object.keys(task).length);
 });

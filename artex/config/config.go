@@ -174,7 +174,9 @@ func SkillDir() (string, error) {
 			d = filepath.Join(BaseDir(), "skills")
 		}
 	}
-	_ = os.MkdirAll(d, 0o755)
+	if err := os.MkdirAll(d, 0o755); err != nil {
+		return "", fmt.Errorf("create skill directory %s: %w", d, err)
+	}
 	return d, nil
 }
 
@@ -210,6 +212,9 @@ func PostgresDSN() (dsn, source string, err error) {
 		return d, "config file " + Path() + " (database.dsn)", nil
 	}
 	if db.Host != "" || db.DBName != "" || db.User != "" {
+		if db.Port < 0 || db.Port > 65535 {
+			return "", "", fmt.Errorf("config file %s: database.port %d is not a TCP port", Path(), db.Port)
+		}
 		return db.buildDSN(), "config file " + Path() + " (database fields)", nil
 	}
 	return "", "", fmt.Errorf("no database config found: ARTEX_PG_DSN is not set, ARTEX_PG_HOST/USER/PASSWORD/DBNAME are not set, and config file %s provides no database (dsn or host/user/dbname). Create the config file or set the environment variable and retry", Path())

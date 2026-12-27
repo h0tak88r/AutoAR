@@ -16,6 +16,8 @@ import (
 	"testing"
 
 	nucleiSDK "github.com/projectdiscovery/nuclei/v3/lib"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	nucleiOutput "github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 )
@@ -481,5 +483,18 @@ func TestBuildEngineCapsResponseSize(t *testing.T) {
 	defer mu.Unlock()
 	if want := map[string]bool{"start": true, "middle": true}; !reflect.DeepEqual(matched, want) {
 		t.Fatalf("matched %v, want %v: reading must stop at %d decompressed bytes", matched, want, MaxResponseRead)
+	}
+}
+
+func TestKeepProof(t *testing.T) {
+	hit := func(s severity.Severity) *nucleiOutput.ResultEvent {
+		return &nucleiOutput.ResultEvent{Info: model.Info{SeverityHolder: severity.Holder{Severity: s}}, Request: "GET / HTTP/1.1", Response: "HTTP/1.1 200 OK\r\n\r\na\x00\xff" + strings.Repeat("b", 2*proofResponse)}
+	}
+	for s, kept := range map[severity.Severity]bool{severity.Info: false, severity.Low: false, severity.Undefined: false, severity.Medium: true, severity.Critical: true} {
+		e := hit(s)
+		keepProof(e)
+		if (e.Request != "") != kept || (e.Response != "") != kept || len(e.Response) > proofResponse || strings.Contains(e.Response, "\x00") {
+			t.Errorf("%s: request %q, response of %d bytes", s, e.Request, len(e.Response))
+		}
 	}
 }

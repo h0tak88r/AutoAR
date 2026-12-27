@@ -496,3 +496,18 @@ func TestWorkerImageInstallsTaskProxyScan(t *testing.T) {
 		}
 	}
 }
+
+func TestParseArgsRejectsNonFiniteMaxRate(t *testing.T) {
+	for _, raw := range []string{"NaN", "Inf", "+Inf", "-Inf", "0", "-5", "1000001"} {
+		if _, err := parseArgs([]string{"--max-rate", raw, "203.0.113.10"}, []int{80}); err == nil {
+			t.Errorf("parseArgs(--max-rate %q) succeeded, want error", raw)
+		}
+	}
+	opts, err := parseArgs([]string{"--max-rate", "250.5", "203.0.113.10"}, []int{80})
+	if err != nil {
+		t.Fatalf("parseArgs valid --max-rate failed: %v", err)
+	}
+	if opts.maxRate != 250.5 {
+		t.Errorf("maxRate = %v, want 250.5", opts.maxRate)
+	}
+}

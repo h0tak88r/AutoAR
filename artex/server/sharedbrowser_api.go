@@ -196,6 +196,7 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// A long-lived stream must not be cut by the server's write timeout.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	defer s.endWritesOnStop(w)()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -212,6 +213,8 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-b.parent.Done():
 			return // the run is over
+		case <-s.ctx.Done():
+			return // http.Server.Shutdown waits for this handler
 		case ev := <-ch:
 			if bytes.HasPrefix(ev, []byte(`{"status"`)) { // the addresses and titles of the tabs
 				if m := s.secretMasker(r, ""); m != nil {

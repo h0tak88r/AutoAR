@@ -21,6 +21,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	nucleiSDK "github.com/projectdiscovery/nuclei/v3/lib"
+	"github.com/projectdiscovery/nuclei/v3/pkg/model/types/severity"
 	nucleiOutput "github.com/projectdiscovery/nuclei/v3/pkg/output"
 	"github.com/projectdiscovery/nuclei/v3/pkg/protocols/common/interactsh"
 	"github.com/projectdiscovery/nuclei/v3/pkg/templates"
@@ -604,11 +605,10 @@ func runNucleiCommand(targetFile, templateDir string, threads int, outputFile st
 	// (result files missing findings the engine had matched), and the workflow
 	// mode scans gate their webhook alerts on countLines(outputFile) — so a
 	// dropped event suppressed both the dashboard finding AND its alert.
-	// Mirrors the SDK's formatJSON (Request/Response cleared, stdlib marshal).
+	// Mirrors the SDK's formatJSON (stdlib marshal; see keepProof).
 	var fileMu sync.Mutex
 	writeEvent := func(event *nucleiOutput.ResultEvent) error {
-		event.Request = ""
-		event.Response = ""
+		keepProof(event)
 		data, err := json.Marshal(event)
 		if err != nil {
 			return err
@@ -758,11 +758,10 @@ func RunGlobalTemplate(ctx context.Context, targetFile, templatePath, outPath st
 	// nuclei-watch-20260829051433 reached the webhook but never the file, so
 	// file-based triage never saw it. Serializing here makes the callback the
 	// single writer — anything onResult sees is already on disk. Mirrors the
-	// SDK's formatJSON (stdlib-compatible marshal, Request/Response cleared).
+	// SDK's formatJSON (stdlib-compatible marshal; see keepProof).
 	var fileMu sync.Mutex
 	writeEvent := func(event *nucleiOutput.ResultEvent) error {
-		event.Request = ""
-		event.Response = ""
+		keepProof(event)
 		data, err := json.Marshal(event)
 		if err != nil {
 			return err
@@ -1157,4 +1156,27 @@ func copyResultsToScanDir(scanID string, resultFiles []string) bool {
 		}
 	}
 	return found
+}
+
+const (
+	proofRequest  = 4 << 10
+	proofResponse = 8 << 10
+)
+
+// keepProof leaves a hit of medium severity and up its request and the beginning of the
+// answer: a report needs both. The others lose them, there can be tens of thousands.
+func keepProof(event *nucleiOutput.ResultEvent) {
+	switch event.Info.SeverityHolder.Severity {
+	case severity.Medium, severity.High, severity.Critical:
+		event.Request, event.Response = proofText(event.Request, proofRequest), proofText(event.Response, proofResponse)
+	default:
+		event.Request, event.Response = "", ""
+	}
+}
+
+func proofText(s string, most int) string {
+	if len(s) > most {
+		s = s[:most]
+	}
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "."), "\x00", "")
 }

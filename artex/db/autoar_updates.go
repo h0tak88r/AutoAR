@@ -26,6 +26,27 @@ type CoverageUpdate struct {
 	At       time.Time `json:"at"`
 	// In coverage mode: nothing the hunt recorded shows the result.
 	Unproven bool `json:"unproven,omitempty"`
+	// Of a clean result: "blocked" or "incomplete", when the facts of the check say so.
+	Check string `json:"check,omitempty"`
+}
+
+// checkOutcome is what the facts of a check say about a result it calls clean. named are
+// the outcomes of those the result gives as its evidence. Without one, own, the outcomes of
+// all the check's facts, count when none of them has a result: they can be about more.
+func checkOutcome(named, own string) string {
+	said, result := named, strings.Contains(named, "negative") || strings.Contains(named, "verified")
+	if named == "" {
+		if said = own; strings.Contains(own, "negative") || strings.Contains(own, "verified") {
+			return ""
+		}
+	}
+	switch blocked := strings.Contains(said, "blocked"); {
+	case blocked && !result && !strings.Contains(said, "incomplete"):
+		return "blocked"
+	case blocked || strings.Contains(said, "incomplete"):
+		return "incomplete"
+	}
+	return ""
 }
 
 // CoverageUpdates returns up to limit calls after the one with id after, and the
@@ -50,7 +71,12 @@ SELECT h.id, h.task_id, h.surface, h.risk_area, COALESCE(h.actor,''), h.outcome,
         WHERE x.node_id=h.intent_id), ''),
   t.task_mode='coverage' AND h.outcome NOT IN ('','needs_follow_up') AND h.proven IS NOT TRUE AND NOT EXISTS (SELECT 1 FROM coverage_frontier f WHERE f.task_id=h.task_id
         AND f.surface=h.surface AND f.risk_area=h.risk_area AND f.vector=h.vector AND f.actor IN ('',COALESCE(h.actor,'')) AND f.state NOT IN ('untested','running')
-        AND (f.state<>'waived' OR h.proven IS NULL))
+        AND (f.state<>'waived' OR h.proven IS NULL)),
+  COALESCE((SELECT string_agg(DISTINCT f.payload->>'outcome', ' ') FROM regexp_matches(h.evidence, '\mfact #?([0-9]{1,15})\M', 'gi') m
+        JOIN exploration_nodes f ON f.id=m[1]::bigint AND f.exploration_id=t.exploration_id AND f.kind='fact'
+        WHERE h.outcome IN ('no_issue_found','ruled_out')), ''),
+  COALESCE((SELECT string_agg(DISTINCT f.payload->>'outcome', ' ') FROM exploration_edges e JOIN exploration_nodes f ON f.id=e.dst_id AND f.kind='fact'
+        WHERE e.exploration_id=t.exploration_id AND e.rel='yields' AND e.src_id=h.intent_id AND h.outcome IN ('no_issue_found','ruled_out')), '')
 FROM coverage_ledger_history h JOIN tasks t ON t.id=h.task_id
 WHERE h.id>$1 AND h.recorded_at < now()-interval '5 seconds' ORDER BY h.id LIMIT $2`, after, limit)
 	if err != nil {
@@ -60,11 +86,11 @@ WHERE h.id>$1 AND h.recorded_at < now()-interval '5 seconds' ORDER BY h.id LIMIT
 	out := []CoverageUpdate{}
 	for rows.Next() {
 		var u CoverageUpdate
-		var hosts string
-		if err := rows.Scan(&u.ID, &u.TaskID, &u.Surface, &u.RiskArea, &u.Actor, &u.Outcome, &u.Evidence, &u.Reason, &u.At, &hosts, &u.Unproven); err != nil {
+		var hosts, named, own string
+		if err := rows.Scan(&u.ID, &u.TaskID, &u.Surface, &u.RiskArea, &u.Actor, &u.Outcome, &u.Evidence, &u.Reason, &u.At, &hosts, &u.Unproven, &named, &own); err != nil {
 			return nil, 0, err
 		}
-		u.Hosts = strings.Fields(hosts)
+		u.Hosts, u.Check = strings.Fields(hosts), checkOutcome(named, own)
 		out, after = append(out, u), u.ID
 	}
 	return out, after, rows.Err()

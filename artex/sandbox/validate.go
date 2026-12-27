@@ -128,7 +128,7 @@ func isReservedEnvName(name string) bool {
 	u := toUpperFast(name)
 	switch u {
 	case "PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
-		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS",
+		"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS", "WGETRC",
 		"PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE",
 		"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "PROMPT_COMMAND",
 		"GCONV_PATH", "GLIBC_TUNABLES", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME",
@@ -142,11 +142,28 @@ func isReservedEnvName(name string) bool {
 // ValidateEnv rejects forbidden or reserved variable names, invalid names, NUL bytes, or values > 8192 bytes.
 // Per CONTRACT.md §3 this is always a 400 validation error, never a silent drop.
 func ValidateEnv(env map[string]string) error {
+	return validateEnv(env, false)
+}
+
+// ValidateProfileEnv validates the environment of an administrator-owned MCP
+// profile. It is ValidateEnv except that WGETRC is allowed: the capture
+// restriction that makes WGETRC reserved applies to task exec requests, while a
+// profile may legitimately configure its own MCP server. Rejecting it here would
+// make an existing profiles file fail to load as a whole.
+func ValidateProfileEnv(env map[string]string) error {
+	return validateEnv(env, true)
+}
+
+func validateEnv(env map[string]string, allowWgetRC bool) error {
 	for k, v := range env {
 		if !isValidEnvName(k) {
 			return fmt.Errorf("%w: invalid env variable name %q", ErrBadRequest, k)
 		}
-		if IsForbiddenEnvName(k) || isReservedEnvName(k) {
+		reserved := isReservedEnvName(k)
+		if allowWgetRC && strings.EqualFold(k, captureWgetRCEnv) {
+			reserved = false
+		}
+		if IsForbiddenEnvName(k) || reserved {
 			return fmt.Errorf("%w: forbidden env variable %q", ErrBadRequest, k)
 		}
 		if len(v) > MaxEnvValueBytes {

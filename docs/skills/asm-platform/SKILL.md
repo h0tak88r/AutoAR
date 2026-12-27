@@ -161,7 +161,8 @@ may do is refused for a member, and passwords stay hidden.
   `answer`, `history`. `blockers` is all that one hunt waits for: a host
   (`kind=host`) is settled with `decide` and its id, everything else with
   `answer` or `not_needed`. One of these with a `host` asks for that closed
-  host: `open_host` opens it for the hunt and answers. With `account=true` an
+  host, and one with `hosts` for several: `open_host` opens the ones in `hosts`
+  for the hunt and answers. With `account=true` an
   account may be all it needs: an admin gives one with `hunt_runs
   action=saved_accounts` and `saved_account_add`, then answers. When a hunt has
   used up its sign-ups (`signups=true`), an admin allows it 5 more with

@@ -194,9 +194,11 @@ type Governor struct {
 	mu      sync.Mutex
 	hosts   map[string]*hostState
 	flights map[string]*flight
+	creates int // new host states made so far; see pruneLocked
 }
 
 type hostState struct {
+	users     int // goroutines holding this state; see host and put
 	slots     chan struct{}
 	tokens    float64
 	last      time.Time
@@ -259,10 +261,81 @@ func (g *Governor) host(key string) *hostState {
 	defer g.mu.Unlock()
 	h := g.hosts[key]
 	if h == nil {
+		g.pruneLocked(key)
 		h = &hostState{slots: make(chan struct{}, max(g.p.MaxPerHost, 1)), tokens: float64(g.p.Burst), last: time.Now()}
 		g.hosts[key] = h
 	}
+	h.users++
 	return h
+}
+
+// put releases the hold host took on h. Every caller of host puts once, so a
+// state no goroutine holds can be dropped without orphaning it.
+func (g *Governor) put(h *hostState) {
+	g.mu.Lock()
+	h.users--
+	g.mu.Unlock()
+}
+
+// governorHostsMax is the most hosts the governor keeps state for. One governor
+// serves every task of the process, so without a bound a scan of many hosts
+// keeps a state for each of them for the life of the process.
+const governorHostsMax = 4096
+
+// pruneEvery is how many new host states the governor makes between sweeps of
+// its map. A sweep walks every state, so it does not run for each new host while
+// the map is over its bound: the map can sit up to pruneEvery states above the
+// bound between two sweeps.
+const pruneEvery = 64
+
+// pruneLocked makes room for one more host once the map is full. It drops only
+// a state nothing is using: no goroutine holds it, no request is in flight, no
+// one waits for or holds a slot, no pause is still to serve, the bucket has
+// refilled, and the minute report has already taken its counters. A state it
+// cannot drop stays, so the map can sit above the bound while requests are
+// under way; it comes back under as they finish. g.mu is held.
+func (g *Governor) pruneLocked(keep string) {
+	g.creates++
+	if len(g.hosts) < governorHostsMax || g.creates%pruneEvery != 0 {
+		return
+	}
+	g.pruneSettledLocked(keep, pruneScan)
+}
+
+// pruneScan is the most states one creation-triggered sweep examines. The sweep
+// runs under the governor's lock, so it takes a bounded slice of the map instead
+// of walking all of it: while hosts that just sent keep their counters, nothing
+// is droppable and a full walk would only hold the lock. Map order is not
+// stable, so successive sweeps look at different states and a settled one is
+// still found. The minute report sweeps the whole map.
+const pruneScan = 256
+
+// pruneSettledLocked drops the settled states it finds, so the map comes back
+// under its bound even when no new host arrives: the minute report runs it after
+// it takes the counters that keep a state from being settled. limit bounds how
+// many states it examines; 0 examines all of them.
+func (g *Governor) pruneSettledLocked(keep string, limit int) {
+	if len(g.hosts) < governorHostsMax {
+		return
+	}
+	now := time.Now()
+	examined := 0
+	for key, h := range g.hosts {
+		if limit > 0 && examined >= limit {
+			return
+		}
+		examined++
+		if key == keep || h.users != 0 || h.inflight != 0 || len(h.slots) != 0 {
+			continue
+		}
+		if h.notBefore.After(now) || h.sent != 0 || h.dupes != 0 {
+			continue
+		}
+		if h.tokens+now.Sub(h.last).Seconds()*g.p.RPS < float64(g.p.Burst) {
+			continue
+		}
+		delete(g.hosts, key)
+	}
 }
 
 // acquire waits for a host slot, a token of the host's bucket (or the end of
@@ -275,6 +348,7 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	select {
 	case h.slots <- struct{}{}:
 	case <-ctx.Done():
+		g.put(h)
 		return nil, ctx.Err()
 	}
 	wait, turn, n := g.reserve(h)
@@ -299,6 +373,7 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 			}
 			g.mu.Unlock()
 			<-h.slots
+			g.put(h)
 			return nil, err
 		}
 		// Another response may have paused the host during the wait.
@@ -315,7 +390,14 @@ func (g *Governor) acquire(ctx context.Context, key string) (release func(), err
 	g.mu.Unlock()
 	var once sync.Once
 	return func() {
-		once.Do(func() { g.mu.Lock(); h.inflight--; g.mu.Unlock(); <-g.global; <-h.slots })
+		once.Do(func() {
+			g.mu.Lock()
+			h.inflight--
+			g.mu.Unlock()
+			<-g.global
+			<-h.slots
+			g.put(h)
+		})
 	}, nil
 }
 
@@ -416,13 +498,16 @@ func (g *Governor) report() []string {
 			g.p.Name, key, h.sent, h.peakRPM, h.peakInflight, h.dupes))
 		h.sent, h.dupes, h.peakInflight = 0, 0, h.inflight
 	}
+	g.pruneSettledLocked("", 0)
 	sort.Strings(out)
 	return out
 }
 
 // HostNoise is the noise counter of one host: the current minute (RPM,
 // DuplicatesAvoided, PeakInflight), the peak per minute so far, and the
-// requests in flight now.
+// requests in flight now. The counters are the governor's own, so a host it has
+// forgotten (see pruneLocked) is not reported and starts again from zero if it
+// is paced again; the peak is kept for as long as the host is.
 type HostNoise struct {
 	Host              string `json:"host"`
 	RPM               int    `json:"rpm"`
@@ -477,6 +562,7 @@ func (g *Governor) share(ctx context.Context, host, key string, fn func() (any, 
 		g.mu.Lock()
 		h.dupes++
 		g.mu.Unlock()
+		g.put(h)
 		return f.val, f.err
 	}
 	f = &flight{done: make(chan struct{})}
@@ -583,11 +669,16 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if task == "" || req.Method != http.MethodGet || (req.Body != nil && req.Body != http.NoBody) {
 		return t.send(req)
 	}
-	// The key holds the headers: a request with other credentials is its own.
+	// The key holds req.Host and the headers: a request to another virtual host
+	// or with other credentials is its own.
+	host := req.Host
+	if host == "" {
+		host = req.URL.Host
+	}
 	var hdr bytes.Buffer
 	_ = req.Header.Write(&hdr)
 	var own *http.Response // the leader's response when too large to share
-	key := t.namespace + "\x00" + task + "\x00GET " + req.URL.String() + "\x00" + hdr.String()
+	key := t.namespace + "\x00" + task + "\x00GET " + req.URL.String() + "\x00" + host + "\x00" + hdr.String()
 	v, err := t.g.share(req.Context(), HostKey(req.URL), key, func() (any, time.Duration, error) {
 		resp, err := t.send(req)
 		if err != nil {
@@ -657,7 +748,9 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 		if !ok {
 			d = t.g.p.MaxDelay
 		}
-		t.g.pause(t.g.host(host), min(d, t.g.p.MaxDelay))
+		hs := t.g.host(host)
+		t.g.pause(hs, min(d, t.g.p.MaxDelay))
+		t.g.put(hs)
 		idempotent := req.Method == http.MethodGet || req.Method == http.MethodHead || req.Method == http.MethodOptions
 		if !ok || !idempotent || (req.Body != nil && req.Body != http.NoBody) || attempt >= t.g.p.MaxRetries {
 			return resp, nil

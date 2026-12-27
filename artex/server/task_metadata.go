@@ -19,7 +19,8 @@ const (
 // touch lifecycle state, scheduling, or the task's immutable description/goal.
 func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
-	if _, ok := s.m.Task(taskID); !ok {
+	t, ok := s.m.Task(taskID)
+	if !ok {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
@@ -30,6 +31,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		PlanQuietMode *bool   `json:"plan_quiet_mode"`
 		TargetGate    *bool   `json:"target_gate"`
 		Turbo         *bool   `json:"turbo"`
+		AutoOpenHosts *bool   `json:"auto_open_hosts"` // AutoAR
 	}
 	if err := decode(w, r, &request); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -40,8 +42,8 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil {
-		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate or turbo must be provided")
+	if request.Name == nil && request.Pinned == nil && request.PlanQuietMode == nil && request.TargetGate == nil && request.Turbo == nil && request.AutoOpenHosts == nil {
+		writeErr(w, http.StatusBadRequest, "at least one of name, pinned, plan_quiet_mode, target_gate, turbo or auto_open_hosts must be provided")
 		return
 	}
 	if request.Name != nil {
@@ -55,6 +57,9 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		request.Name = &name
+	}
+	if request.AutoOpenHosts != nil && !s.switchOpensHosts(w, r, t, *request.AutoOpenHosts) {
+		return
 	}
 	patch := db.TaskPatch{Name: request.Name, Pinned: request.Pinned, PlanQuietMode: request.PlanQuietMode, TargetGate: request.TargetGate, Turbo: request.Turbo}
 	if patch.TargetGate != nil || patch.Turbo != nil {
@@ -70,5 +75,7 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, taskDTO(task, s.resolvedTaskStatus(task)))
+	dto := taskDTO(task, s.resolvedTaskStatus(task))
+	dto.AutoOpenHosts = s.opensHosts(r.Context())[taskID]
+	writeJSON(w, http.StatusOK, dto)
 }

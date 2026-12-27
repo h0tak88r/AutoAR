@@ -36,13 +36,16 @@ const (
 	huntRecordSince  = 30 * 24 * time.Hour
 )
 
-// huntRecordScope is where the hunt may work: the hosts of its targets that the program has in scope.
+// huntRecordScope is where the hunt may work: the hosts of its targets that the program has in
+// scope, and for a scan those that a person opened for it.
 type huntRecordScope struct {
-	p       *huntProgram
-	given   *huntHosts
-	inScope func(host string) bool
-	roots   []string
-	asked   string // the one host of a look, "" for all
+	p        *huntProgram
+	given    *huntHosts
+	opened   *huntHosts // nil but for a scan
+	inScope  func(host string) bool
+	excluded *huntHosts
+	roots    []string
+	asked    string // the one host of a look, "" for all
 }
 
 func (b *huntRecordBook) scope(asked string) (*huntRecordScope, error) {
@@ -54,12 +57,12 @@ func (b *huntRecordBook) scope(asked string) (*huntRecordScope, error) {
 }
 
 func (b *huntRecordBook) scopeOf(p *huntProgram, asked string) *huntRecordScope {
-	return &huntRecordScope{p: p, given: newHuntHosts(b.task.Targets), inScope: p.inScope(), roots: huntTargetRoots(b.task.Targets), asked: asked}
+	return &huntRecordScope{p: p, given: newHuntHosts(b.task.Targets), inScope: p.inScope(), excluded: p.excluded(), roots: huntTargetRoots(b.task.Targets), asked: asked}
 }
 
 func (s *huntRecordScope) has(host string) bool {
 	host = strings.ToLower(host)
-	return host != "" && huntRecordOn(host, s.asked) && s.given.has(host) && s.inScope(host)
+	return host != "" && huntRecordOn(host, s.asked) && (s.given.has(host) && s.inScope(host) || s.opened != nil && s.opened.has(host) && !s.excluded.has(host))
 }
 
 // huntRecordOn says whether host is the asked one or below it.
@@ -187,7 +190,26 @@ func (b *huntRecordBook) notes(in huntRecordAsk) (gin.H, *huntError, error) {
 		}
 	}
 	slices.SortStableFunc(rows, func(x, y huntRecordNoted) int { return cmp.Compare(y.at, x.at) })
-	return huntRecordPart("notes", rows, in.Offset), nil, nil
+	out := huntRecordPart("notes", rows, in.Offset)
+	if in.Offset > 0 {
+		return out, nil, nil
+	}
+	at, err := b.elsewhere(host)
+	if err != nil {
+		return nil, nil, err
+	}
+	others, err := at.facts()
+	if err != nil {
+		return nil, nil, err
+	}
+	rows = nil
+	for _, f := range others {
+		if !facts[f.ID] {
+			add(huntRecordNoted{Kind: f.Kind, Text: b.text(f.Text, huntRecordText), Host: b.line(f.Host, 253), at: max(f.UpdatedAt, f.CreatedAt)})
+		}
+	}
+	addElsewhere(out, rows)
+	return out, nil, nil
 }
 
 // ── policy ───────────────────────────────────────────────────────────────────

@@ -203,7 +203,7 @@ func TestCollectArchivedURLs(t *testing.T) {
 	utils.SetGoroutineScanID("s-1")
 	defer utils.ClearGoroutineScanID()
 
-	res, err := CollectArchivedURLs("acme.example")
+	res, err := CollectArchivedURLs("acme.example", false)
 	if err != nil || res.TotalURLs != 2 || res.JSURLs != 1 {
 		t.Fatalf("%+v, %v", res, err)
 	}
@@ -212,5 +212,70 @@ func TestCollectArchivedURLs(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(utils.GetResultsDir(), "acme.example")); !os.IsNotExist(err) {
 		t.Errorf("the domain's own folder was touched: %v", err)
+	}
+}
+
+// One archive that is down and one that never answers neither stop nor delay the others: all are
+// asked at once, and the search ends when the slow one has used up its time.
+func TestArchivesDoNotWaitForEachOther(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("AUTOAR_RESULTS_DIR", "")
+	t.Setenv("VIRUSTOTAL_API_KEY", "")
+	started, others := time.Now(), make(chan time.Duration, 8)
+	hang := make(chan struct{})
+	fakeArchive(t, func(w http.ResponseWriter, r *http.Request) {
+		switch path := r.URL.Path; {
+		case strings.HasPrefix(path, "/cdx/"): // Wayback
+			if got := r.URL.Query().Get("url"); got != "shop.example/*" {
+				t.Errorf("one host: asked for %q", got)
+			}
+			select {
+			case <-hang:
+			case <-r.Context().Done():
+			}
+		case path == "/api/v1/search/": // URLScan
+			others <- time.Since(started)
+			fmt.Fprint(w, `{"results":[{"page":{"url":"https://shop.example/scan"}},{"page":{"url":"https://below.shop.example/scan"}}]}`)
+		case strings.HasPrefix(path, "/api/v1/indicators/"): // OTX
+			others <- time.Since(started)
+			w.WriteHeader(http.StatusBadGateway)
+		case path == "/collinfo.json":
+			_ = json.NewEncoder(w).Encode([]map[string]string{{"id": "CC-MAIN-2026-40"}})
+		default: // Common Crawl
+			others <- time.Since(started)
+			fmt.Fprint(w, `{"url":"https://shop.example/crawl"}`+"\n")
+		}
+	})
+	defer close(hang)
+	oldScan, oldWait := urlscanBase, waybackWait
+	t.Cleanup(func() { urlscanBase, waybackWait = oldScan, oldWait })
+	urlscanBase, waybackWait = waybackBase, 1500*time.Millisecond
+	ccDownMu.Lock()
+	ccDownUntil = time.Time{}
+	ccDownMu.Unlock()
+	utils.SetGoroutineScanID("s-2")
+	defer utils.ClearGoroutineScanID()
+
+	res, err := CollectArchivedURLs("shop.example", true)
+	took := time.Since(started)
+	if err != nil || res.TotalURLs != 2 {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	b, err := os.ReadFile(filepath.Join(utils.GetResultsDir(), "s-2", "urls.json"))
+	if err != nil || !strings.Contains(string(b), "https://shop.example/scan") || !strings.Contains(string(b), "https://shop.example/crawl") || strings.Contains(string(b), "below.") {
+		t.Errorf("the scan's list: %s %v", b, err)
+	}
+	if took > 3*time.Second {
+		t.Errorf("it took %s, the slow one has %s", took, waybackWait)
+	}
+	close(others)
+	n := 0
+	for at := range others {
+		if n++; at > time.Second {
+			t.Errorf("one was asked only after %s", at)
+		}
+	}
+	if n < 3 {
+		t.Errorf("%d of the others were asked", n)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
 // slackChannel implements Slack Incoming Webhooks.
@@ -129,10 +128,7 @@ const slackReservedRunes = 160
 func slackText(m Message) (string, int) {
 	lim := m.limits()
 	if m.Batch {
-		footer := ""
-		if m.HomeURL != "" {
-			footer = "\n\n" + slackLink(m.HomeURL, "View all on the platform")
-		}
+		footer := slackFooter(m.HomeURL, "View all on the platform")
 		// Lines are measured escaped, as written, so the escaped digest cannot
 		// outgrow the budget and drop items that were counted as sent.
 		kept := packItemCount(m.Items, slackTextLimit, slackReservedRunes, footer, runeSize, func(it Item, idx int) string {
@@ -164,18 +160,35 @@ func slackText(m Message) (string, int) {
 	if s := OneLine(it.Summary, lim.SummaryRunes); s != "" {
 		b.WriteString("\n*Summary*: " + slackEscape(s))
 	}
-	link := ""
-	if it.DetailURL != "" {
-		link = "\n\n" + slackLink(it.DetailURL, "View details")
-	}
+	link := slackFooter(it.DetailURL, "View details")
 	return slackFit(b.String(), link), 1
 }
 
 // slackFit cuts body so that body+tail fits slackTextLimit, then appends tail.
 // The tail (the detail or "view all" link) is never cut, and the cut backs off
-// a split &entity; (TruncateHTML), which Slack would otherwise show raw.
+// a split &entity; (TruncateHTML), which Slack would otherwise show raw. If
+// tail leaves no positive budget, it is dropped so TruncateHTML cannot treat a
+// non-positive max as unlimited.
 func slackFit(body, tail string) string {
-	return TruncateHTML(body, slackTextLimit-utf8.RuneCountInString(tail)) + tail
+	budget := slackTextLimit - runeSize(tail)
+	if budget <= 0 {
+		return TruncateHTML(body, slackTextLimit)
+	}
+	return TruncateHTML(body, budget) + tail
+}
+
+// slackFooter renders the link footer or omits it if it would crowd out the
+// message header. Decided before packing so an omitted link does not displace
+// digest items.
+func slackFooter(u, label string) string {
+	if u == "" {
+		return ""
+	}
+	footer := "\n\n" + slackLink(u, label)
+	if runeSize(footer) > slackTextLimit-slackReservedRunes {
+		return ""
+	}
+	return footer
 }
 
 // slackEscape escapes the three characters Slack treats as control characters

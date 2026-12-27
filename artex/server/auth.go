@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -278,9 +279,9 @@ func verifiedClaims(tokenStr string, key []byte, version int64) (*sessionClaims,
 // sessionOK reports whether token is a live session (principalForToken). A
 // failed password version read or a failed session lookup rejects the token.
 // Streams call it on every event and keep-alive, so a revoked session ends
-// them.
-func (s *Server) sessionOK(token string) bool {
-	_, err := s.principalForToken(token)
+// them. ctx is the stream's: a client that leaves ends the check too.
+func (s *Server) sessionOK(ctx context.Context, token string) bool {
+	_, err := s.principalForToken(ctx, token)
 	return err == nil
 }
 
@@ -291,7 +292,7 @@ func (s *Server) streamSession(r *http.Request) func() bool {
 		return streamDeadline(autoarStreamMax)
 	}
 	tok := extractToken(r)
-	return func() bool { return s.sessionOK(tok) }
+	return func() bool { return s.sessionOK(r.Context(), tok) }
 }
 
 // principalForToken returns the principal of token when it is a live session:
@@ -305,7 +306,7 @@ func (s *Server) streamSession(r *http.Request) func() bool {
 // While the password state is unreadable every token gets errInvalidSession,
 // not a store error: only a login reads that state again, so a 503 would
 // leave the console waiting with no way back.
-func (s *Server) principalForToken(token string) (Principal, error) {
+func (s *Server) principalForToken(ctx context.Context, token string) (Principal, error) {
 	if token == "" || s.pwdState.Load() == pwdUnreadable {
 		return Principal{}, errInvalidSession
 	}
@@ -330,7 +331,7 @@ func (s *Server) principalForToken(token string) (Principal, error) {
 		p.UserID, p.Method = userID, AuthLegacyToken
 		return p, nil
 	}
-	userID, active, err := s.sessionActive(claims.ID, claims.Subject)
+	userID, active, err := s.sessionActive(ctx, claims.ID, claims.Subject)
 	if err != nil {
 		return Principal{}, err
 	}
@@ -382,8 +383,8 @@ const artexUsername = "ARTEX"
 type sessionStore interface {
 	GetUserByUsername(username string) (*db.User, error)
 	CreateSession(id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*db.UserSession, error)
-	GetSession(id string) (*db.UserSession, error)
-	TouchSession(id string) (bool, error)
+	GetSession(ctx context.Context, id string) (*db.UserSession, error)
+	TouchSession(ctx context.Context, id string) (bool, error)
 	RevokeSession(id string) (bool, error)
 	DeleteExpiredSessions() (int64, error)
 }
@@ -409,7 +410,7 @@ func (s *Server) sessionStore() sessionStore {
 // sessionTouchInterval per session and process, roughly: an entry dropped
 // from the bounded cache or by revokedAll is touched again early. userID is
 // the row's user id.
-func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err error) {
+func (s *Server) sessionActive(ctx context.Context, id, sub string) (userID int64, active bool, err error) {
 	store := s.sessionStore()
 	if store == nil {
 		return 0, false, errNoSessionStore
@@ -418,8 +419,21 @@ func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err e
 	if userID, ok := s.sessCache.fresh(id, sub, now); ok {
 		return userID, true, nil
 	}
+	// Every stream repeats this check, and requireAuth makes it before the stream opens.
+	// A blocked query must end when the client leaves (ctx), and also when the server
+	// stops: http.Server.Shutdown waits for the handler.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if s.ctx != nil && s.ctx.Err() == nil {
+		defer context.AfterFunc(s.ctx, cancel)()
+	} else if s.ctx != nil {
+		// The server already stopped (tests also build one on a cancelled context), but
+		// this request is still served. The limit keeps a blocked query from holding Shutdown.
+		ctx, cancel = context.WithTimeout(ctx, time.Second)
+		defer cancel()
+	}
 	gen := s.sessCache.generation()
-	sess, err := store.GetSession(id)
+	sess, err := store.GetSession(ctx, id)
 	if err != nil {
 		logSessionStoreError("session lookup", err)
 		return 0, false, err
@@ -428,7 +442,7 @@ func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err e
 		return 0, false, nil
 	}
 	if s.sessCache.touchDue(id, now) {
-		ok, err := store.TouchSession(id)
+		ok, err := store.TouchSession(ctx, id)
 		if err != nil {
 			s.sessCache.forget(id)
 			logSessionStoreError("session touch", err)
@@ -449,6 +463,9 @@ var sessionErrLogAt atomic.Int64
 // revoke, expired-row delete) at most once per 10 seconds for all of them:
 // during an outage every request fails the same way.
 func logSessionStoreError(what string, err error) {
+	if errors.Is(err, context.Canceled) {
+		return // the client left or the server stopped; the store did not fail
+	}
 	now := time.Now().Unix()
 	last := sessionErrLogAt.Load()
 	if now-last < 10 || !sessionErrLogAt.CompareAndSwap(last, now) {
@@ -1160,7 +1177,9 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 // nothing to revoke; it gets 204 too and stays valid until it expires
 // (legacyTokenOK).
 func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
-	p, err := s.authenticate(r)
+	// The console gives up on a slow logout and signs out anyway (signOut in
+	// api-fetch.ts), so the session must still be revoked after the client left.
+	p, err := s.authenticate(r.WithContext(context.WithoutCancel(r.Context())))
 	if err != nil {
 		writeAuthError(w, err)
 		return

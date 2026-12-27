@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -21,6 +22,9 @@ type taskStartReq struct {
 	KnownHosts []db.KnownHost `json:"known_hosts,omitempty"`
 	// SignupGrant lets the task sign up with the Gmail connected to AutoAR (autoar_signup.go).
 	SignupGrant string `json:"signup_grant,omitempty"`
+	// AutoOpenHosts lets the new hosts of the task open by themselves (autoar_open_hosts.go).
+	AutoOpenHosts bool   `json:"auto_open_hosts,omitempty"`
+	by, from      string // who starts it, for the record of that
 	// FirstCheck is what the task does before anything else is planned (seedFirstCheck).
 	FirstCheck string `json:"first_check,omitempty"`
 }
@@ -119,6 +123,11 @@ func (s *Server) addTaskStart(t *Task, in taskStartReq) error {
 	if in.SignupGrant != "" {
 		if err := s.m.PG().SetTaskSignupGrant(id, in.SignupGrant); err != nil {
 			return fmt.Errorf("the permission to sign up was not saved: %w", err)
+		}
+	}
+	if in.AutoOpenHosts {
+		if err := s.m.PG().SetOpensHosts(context.Background(), id, true, in.by, in.from); err != nil {
+			return fmt.Errorf("the automatic approval of new hosts was not saved: %w", err)
 		}
 	}
 	return nil

@@ -50,13 +50,14 @@ func apiWriteFindingReport(c *gin.Context) {
 type findingWithReport struct {
 	*db.Finding
 	Writeup *writeupView `json:"writeup,omitempty"`
+	Draft   string       `json:"draft_md,omitempty"` // of a scan's hit without a report: what it looks like so far
 }
 
 func withReport(f *db.Finding, admin bool) findingWithReport {
 	if f == nil {
 		return findingWithReport{}
 	}
-	return findingWithReport{f, fillWriteup(f, admin)}
+	return findingWithReport{f, fillWriteup(f, admin), hitDraft(f)}
 }
 
 // afterFindingEdit has the report looked at again when a person or an agent changed it, and

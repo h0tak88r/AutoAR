@@ -253,7 +253,8 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 	bare, outside := save("api.acme.example", "bare", "", "acme"), save("sso.elsewhere.test", "far", pass, "acme")
 	save("app.acme.example", "Typed", pass, "acme")
 	fresh := save("app.acme.example", "fresh", pass, "acme")
-	namesake, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Login: "namesake", Secret: pass, Program: "acme", Platform: "ywh"}) // another program
+	// Of another program, but for a host of this one: it is offered too, and says so.
+	namesake, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Login: "namesake", Secret: pass, Program: "acme", Platform: "ywh"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +279,7 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 		slices.Sort(logins)
 		return logins
 	}
-	if got := listed(at); !slices.Equal(got, []string{"far", "fresh", "one"}) { // and not one without a password
+	if got := listed(at); !slices.Equal(got, []string{"far", "fresh", "namesake", "one"}) { // and not one without a password
 		t.Errorf("listed = %v", got)
 	}
 	give := func(role, path string, id int64) (int, string) {
@@ -293,7 +294,7 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 			t.Errorf("a member's %s = %d", method, code)
 		}
 	}
-	for id, want := range map[int64]string{other: "two on beta.example belongs to another program", namesake: "namesake on app.acme.example belongs to another program", bare: "bare on api.acme.example has no password",
+	for id, want := range map[int64]string{other: "two on beta.example belongs to another program", bare: "bare on api.acme.example has no password",
 		outside: "far is for sso.elsewhere.test, which is not in the scope", 999: "does not exist", 0: "does not exist"} {
 		if code, raw := give("admin", at, id); code != 400 || !strings.Contains(raw, want) {
 			t.Errorf("account %d: %d %s, want %q", id, code, raw, want)
@@ -351,8 +352,11 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 	if code, _ := give("admin", at, fresh); code != 201 {
 		t.Errorf("one the hunt has without a password: %d", code)
 	}
+	if code, raw := give("admin", at, namesake); code != 201 {
+		t.Errorf("one saved under another name for its host: %d %s", code, raw)
+	}
 	if got := listed(at); !slices.Equal(got, []string{"far"}) {
-		t.Errorf("after two were added = %v", got)
+		t.Errorf("after three were added = %v", got)
 	}
 
 	e.fail["GET /api/tasks/7/credentials"] = 500
@@ -391,6 +395,11 @@ func TestIssuedCredentialsForAHunt(t *testing.T) {
 	set("h1", "acme", "shop.example", "none", "", func(pc *db.ProgramCredential) { pc.Status = db.CredStatusAvailable })
 	elsewhere := set("ywh", "acme", "Buyers", "far", pass+"4")
 	far := set("h1", "acme", "sso.elsewhere.test", "out", pass+"5")
+	// Another program of the company hands one out for a host of this one, and others for others.
+	sister := set("h1", "acme-shops", "app.acme.example", "sister", pass+"9")
+	set("h1", "acme-shops", "careers.acme.example", "closed", pass+"0")
+	set("h1", "acme-shops", "apps.apple.com", "store", pass+"0")
+	set("h1", "acme-shops", "shops.example", "theirs", pass+"0")
 
 	rows := func(path string) (out []map[string]any) {
 		t.Helper()
@@ -410,7 +419,7 @@ func TestIssuedCredentialsForAHunt(t *testing.T) {
 	got := rows(form + "&platform=h1")
 	// Whether Acme stands before acme depends on the language of the database.
 	slices.SortFunc(got, func(a, b map[string]any) int { return strings.Compare(a["login"].(string), b["login"].(string)) })
-	if len(got) != 2 || got[0]["login"] != "buyer@example.com" || got[0]["id"] != float64(text) || got[0]["host"] != "shop.example" || got[0]["note"] != "The program hands it out. Claimed by hunter-a" {
+	if len(got) != 3 || got[2]["login"] != "sister" || got[0]["login"] != "buyer@example.com" || got[0]["id"] != float64(text) || got[0]["host"] != "shop.example" || got[0]["note"] != "The program hands it out. Claimed by hunter-a" {
 		t.Errorf("listed: %v", got)
 	}
 	if code, _, _ := huntReq(t, "member", "GET", form+"&platform=h1", nil); code != 403 {
@@ -438,6 +447,10 @@ func TestIssuedCredentialsForAHunt(t *testing.T) {
 		t.Errorf("the hunt got %s", got)
 	}
 
+	if code, raw := start("admin", sister); code != 201 || !strings.Contains(fmt.Sprint(e.created[len(e.created)-1]["credentials"]), "username:sister") {
+		t.Errorf("the one for the host: %d %s", code, raw)
+	}
+
 	// And with one that runs, which has the first already.
 	set("h1", "acme", "shop.example", "second", pass+"6")
 	now := time.Now().Unix()
@@ -449,7 +462,7 @@ func TestIssuedCredentialsForAHunt(t *testing.T) {
 	const at = "/api/hunt/engine/tasks/7/test-accounts"
 	left := rows(at)
 	i := slices.IndexFunc(left, func(r map[string]any) bool { return r["login"] == "second" })
-	if len(left) != 2 || i < 0 {
+	if len(left) != 3 || i < 0 {
 		t.Fatalf("left for the hunt: %v", left)
 	}
 	if code, _, raw := huntReq(t, "admin", "POST", at, map[string]any{"id": left[i]["id"]}); code != 201 || strings.Contains(raw, "Fixture-") {
@@ -514,7 +527,7 @@ func TestHuntIsToldOfMoreAccounts(t *testing.T) {
 			t.Fatalf("start: %d %s", code, raw)
 		}
 		about := fmt.Sprint(e.created[len(e.created)-1]["description"])
-		if strings.Contains(about, "They are: two on shop.example; (handed out by the program) on app.acme.example") == blind || strings.Contains(about, "handed@") || strings.Contains(about, "one on shop.example") || strings.Contains(about, "far on") || strings.Contains(about, "namesake") || strings.Contains(about, pass) || strings.Contains(about, "org 42") {
+		if strings.Contains(about, "They are: two on shop.example; (handed out by the program) on app.acme.example; namesake on app.acme.example") == blind || strings.Contains(about, "handed@") || strings.Contains(about, "one on shop.example") || strings.Contains(about, "far on") || strings.Contains(about, "beta on") || strings.Contains(about, pass) || strings.Contains(about, "org 42") {
 			t.Errorf("the text of the hunt: %s", about)
 		}
 	}
@@ -522,7 +535,7 @@ func TestHuntIsToldOfMoreAccounts(t *testing.T) {
 	e.tasks = []map[string]any{{"id": fmt.Sprint(hunt), "status": "running", "created_unix": time.Now().Unix()}}
 	e.posts[fmt.Sprint(hunt)+"/credentials"] = []map[string]any{{"domain": "shop.example", "username": "one", "password": pass}}
 	out, raw := x.look(hunt, "accounts", nil)
-	if fmt.Sprint(out["accounts"]) != "[map[host:shop.example login:two role:victim] map[host:app.acme.example login:(handed out by the program) role:user]]" || strings.Contains(raw, "Fixture-") {
+	if fmt.Sprint(out["accounts"]) != "[map[host:shop.example login:two role:victim] map[host:app.acme.example login:(handed out by the program) role:user] map[host:app.acme.example login:namesake role:user]]" || strings.Contains(raw, "Fixture-") {
 		t.Errorf("looked up: %s", raw)
 	}
 	if out, raw := x.look(hunt, "accounts", map[string]any{"text": "attacker"}); out["total"] != 0.0 {

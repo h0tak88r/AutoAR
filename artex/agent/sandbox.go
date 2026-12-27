@@ -170,7 +170,7 @@ func containerWorkdir(taskDir, workingDir string) string {
 		return "/workspace"
 	}
 	rel, err := filepath.Rel(filepath.Clean(taskDir), filepath.Clean(workingDir))
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return "/workspace"
 	}
 	return path.Clean("/workspace/" + filepath.ToSlash(rel))

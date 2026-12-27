@@ -40,7 +40,7 @@ func TestNoScopeOpensAutoAR(t *testing.T) {
 		t.Fatal(err)
 	}
 	for host, want := range map[string]bool{own: true, "shop.example.com": false} {
-		if why := h.closed(host); strings.Contains(why, "AutoAR itself") != want {
+		if why := h.shut(host); strings.Contains(why, "AutoAR itself") != want {
 			t.Errorf("a request for %s: %q", host, why)
 		}
 	}

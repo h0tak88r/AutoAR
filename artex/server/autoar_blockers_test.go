@@ -378,6 +378,71 @@ func TestOneAnswerForTheSameNeed(t *testing.T) {
 	}
 }
 
+// Two people answer one blocker with the opposite. The hunt works with the first answer, and
+// the second person learns who gave it.
+func TestSecondAnswerIsRefused(t *testing.T) {
+	b := newBlockerTest(t)
+	done := b.check(t, "Compare two accounts", "done", "")
+	fact, same := b.blocked(t, done, "there is only one account", "a second test account"), b.blocked(t, done, "nobody to share the order with", "The operator provides a second account")
+	failed := b.check(t, "Read the orders", "blocked", "")
+	answer := func(who string, id int64, body string) (int, string) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/", strings.NewReader(body))
+		r.SetPathValue("id", b.task.ID)
+		r.SetPathValue("node", i64s(id))
+		rec := httptest.NewRecorder()
+		b.s.answerBlocker(rec, withPrincipal(r, Principal{Username: who, Method: AuthAutoAR, Role: roleMember}))
+		return rec.Code, rec.Body.String()
+	}
+	for _, id := range []int64{fact, failed} {
+		if code, said := answer("ann", id, `{"answer":"Use b@example.com."}`); code != 200 {
+			t.Fatalf("the first answer: %d %s", code, said)
+		}
+	}
+	told := len(b.hints(t))
+	for _, id := range []int64{fact, same, failed} {
+		for _, body := range []string{`{"answer":"Do not use it."}`, `{"not_needed":true}`} {
+			if code, said := answer("bob", id, body); code != 409 || !strings.Contains(said, "answered at "+time.Now().UTC().Format("2006-01-02")) || !strings.Contains(said, " by ann;") {
+				t.Errorf("blocker %d, %s: %d %s", id, body, code, said)
+			}
+		}
+	}
+	if h := b.hints(t); len(h) != told {
+		t.Errorf("the hunt is told both: %q", h)
+	}
+
+	// Both answer at the same moment, one of them the other fact with the same need.
+	fact, same = b.blocked(t, done, "the export needs a file", "a sample file"), b.blocked(t, done, "the import needs a file", "The operator provides a sample file")
+	told = len(b.hints(t))
+	codes := make(chan int, 8)
+	start := make(chan struct{})
+	for i := range cap(codes) {
+		id := []int64{fact, same}[i%2]
+		go func() {
+			<-start
+			r := httptest.NewRequest("POST", "/", strings.NewReader(`{"answer":"It is uploaded."}`))
+			r.SetPathValue("id", b.task.ID)
+			r.SetPathValue("node", i64s(id))
+			rec := httptest.NewRecorder()
+			b.s.answerBlocker(rec, withPrincipal(r, Principal{Username: "ann", Method: AuthAutoAR, Role: roleMember}))
+			codes <- rec.Code
+		}()
+	}
+	close(start)
+	count := map[int]int{}
+	for range cap(codes) {
+		count[<-codes]++
+	}
+	if h := b.hints(t); count[200] != 1 || count[409] != 7 || len(h) != told+1 {
+		t.Errorf("answers at the same moment: %v, the hunt is told %q", count, h)
+	}
+	for _, id := range []int64{fact, same} {
+		if err := b.task.Store.AnswerBlocker(t.Context(), "bob", id, "", "", "Late.", ""); !errors.Is(err, db.ErrIntentStateConflict) {
+			t.Errorf("a later answer to %d is kept: %v", id, err)
+		}
+	}
+}
+
 // A host that waits for a click stands among the blockers, with what facts say about it.
 func TestHostAmongTheBlockers(t *testing.T) {
 	h := newHostTest(t)
@@ -463,9 +528,6 @@ func TestHostOfABlockerIsOpened(t *testing.T) {
 	if code, out := h.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":false}`); code != 200 {
 		t.Fatalf("the gate: %d %v", code, out)
 	}
-	if status, next := h.call(hunt, "pay.example.org", "the order list comes from there"); status != hostDenied || !strings.Contains(next, "without approvals") {
-		t.Fatalf("the hunt asks nobody: %s %s", status, next)
-	}
 	fact := func(summary, needs string) int64 {
 		t.Helper()
 		id, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": summary, "outcome": "blocked", "revisit_condition": needs}, 5, "confirmed", "work#1", nil)
@@ -518,7 +580,7 @@ func TestHostOfABlockerIsOpened(t *testing.T) {
 		"*.example.org":        "the operator opens *.example.org",
 		"id.example.net":       "the operator opens id.example.net:8443",
 		"pay.example.org":      "the operator opens pay.example.org@id.example.net",
-		"api-1.example.info":   "access to pay.example.org and api-1.example.info",
+		"api-1.example.info":   "access to *.example.org and api-1.example.info:8443",
 		"shop.example.com":     "the operator opens shop.example.com", // the hunt reaches it
 		"www.pay.example.org":  "the operator opens pay.example.org.example.net",
 		"api-2.example.info":   "an account with access to api-2.example.info",
@@ -628,6 +690,169 @@ func TestHostOfABlockerIsOpened(t *testing.T) {
 	}
 	if _, text, err := task.Store.SavedAnswer(asks); err != nil || !strings.Contains(text, "id.example.net is open for this hunt now") {
 		t.Errorf("the answer for the check: %q %v", text, err)
+	}
+}
+
+// A blocker about several hosts offers all that a click opens, and the person picks. The hunt
+// hears which are open now and which are not. No other host opens, and none when one of those
+// that were picked may not.
+func TestHostsOfABlockerAreOpened(t *testing.T) {
+	h := newHostTest(t)
+	h.m.interceptor.SetResolver(&countingResolver{answers: map[string][]string{"a.example.org": {"203.0.113.7"}, "b.example.org": {"203.0.113.8"}, "api-1.example.info": {"203.0.113.10"}}})
+	hunt, ctx := h.hunt(), t.Context()
+	task, _ := h.m.Task(i64s(hunt))
+	blockers := "/api/tasks/" + task.ID + "/blockers"
+	fact := func(summary, needs string) string {
+		t.Helper()
+		id, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": summary, "outcome": "blocked", "revisit_condition": needs}, 5, "confirmed", "work#1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return i64s(id)
+	}
+	listed := func() map[string]map[string]any {
+		t.Helper()
+		_, out := h.do(t, "GET", blockers, "")
+		by := map[string]map[string]any{}
+		items, _ := out["items"].([]any)
+		for _, item := range items {
+			b := item.(map[string]any)
+			by[fmt.Sprint(b["id"])] = b
+		}
+		return by
+	}
+	open := func(id, body string) (int, string) {
+		t.Helper()
+		code, out := h.do(t, "POST", blockers+"/"+id, body)
+		return code, fmt.Sprint(out)
+	}
+	reached := func() (out []string) {
+		t.Helper()
+		now, err := h.s.hostsNow(ctx, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []string{"a.example.org", "b.example.org", "c.example.org", "d.example.org", "e.example.org", "f.example.org", "api-1.example.info", "no.example.com"} {
+			if now.reaches(ctx, host) {
+				out = append(out, host)
+			}
+		}
+		return out
+	}
+	// A person refused one before the approvals were turned off.
+	if status, next := h.call(hunt, "f.example.org", "the pictures"); status != hostPending {
+		t.Fatalf("asked: %s %s", status, next)
+	}
+	h.decide(h.open(hunt)[0].ID, "denied")
+	if code, out := h.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":false}`); code != 200 {
+		t.Fatalf("the gate: %d %v", code, out)
+	}
+
+	old := fact("New-host access is denied at hunt level: network_access for a.example.org, b.example.org, f.example.org, no.example.com and db.internal each returned status=denied ('this hunt was started without approvals for new hosts').",
+		"Operator adds CT candidate hosts to the task's exact_host whitelist / approvals (as was done for hints 1421-1423).")
+	id := fact("The egress guard denies network_access for the new (unlisted) hosts: c.example.org, d.example.org, api-1.example.info and e.example.org were each answered status=denied; shop.example.com answers 200.",
+		"operator explicitly changes the hunt egress policy to allow new hosts (hint #1423/#1422 style exact_host additions)")
+	items := listed()
+	want := `[map[host:c.example.org] map[host:d.example.org] map[host:api-1.example.info listed:true] map[host:e.example.org] map[host:a.example.org] map[host:b.example.org]]`
+	if b := items[id]; len(items) != 1 || b["host"] != nil || b["listed"] != nil || fmt.Sprint(b["hosts"]) != want || fmt.Sprint(b["same"]) != "["+old+"]" {
+		t.Fatalf("offered: %v", items)
+	}
+	for body, want := range map[string]int{
+		`{"open_hosts":["a.example.org","shop.example.com.example.org"]}`: 400,
+		`{"open_hosts":["a.example.org","A.example.org"]}`:                400,
+		`{"open_hosts":["a.example.org","no.example.com"]}`:               409, // the program excludes it
+		`{"open_hosts":["a.example.org","f.example.org"]}`:                409, // the operator refused it
+		`{"open_hosts":["a.example.org","db.internal"]}`:                  409, // a private name
+		`{"open_hosts":["a.example.org"],"open":"no.example.com"}`:        409,
+		`{"open_hosts":["a.example.org"],"not_needed":true}`:              400,
+		`{"open_hosts":[]}`: 400,
+		`{"open_hosts":["` + strings.Join(strings.Split("abcdefghijklmnopqrstu", ""), `","`) + `"]}`: 400,
+	} {
+		if code, out := open(id, body); code != want || len(reached()) != 0 || len(h.open(hunt)) != 0 {
+			t.Errorf("%s: %d %s, reached %v", body, code, out, reached())
+		}
+	}
+	if len(listed()) != 1 {
+		t.Fatal("a refused answer closed the blocker")
+	}
+	task.drainTriggers()
+	// c has no address right now.
+	code, out := open(id, `{"open_hosts":["a.example.org","api-1.example.info","c.example.org"],"answer":"Read only."}`)
+	if code != 200 || !strings.Contains(out, "closed:map[c.example.org:") || strings.Contains(out, "a.example.org") {
+		t.Fatalf("open: %d %s", code, out)
+	}
+	if got := reached(); !slices.Equal(got, []string{"a.example.org", "api-1.example.info"}) || task.targetGate.Load() {
+		t.Errorf("open now: %v", got)
+	}
+	var told []string
+	for _, ev := range task.drainTriggers() {
+		told = append(told, ev.Hints...)
+	}
+	if len(told) != 1 || !strings.Contains(told[0], "a.example.org, api-1.example.info are open for this hunt now") || !strings.Contains(told[0], "Did not open: c.example.org (its address could not be looked up right now") ||
+		!strings.Contains(told[0], "The operator leaves closed: d.example.org, e.example.org, b.example.org. Do not ask for those again. Read only.") {
+		t.Errorf("the hunt was told %q", told)
+	}
+	// Only the click on c is still open.
+	if items, cards := listed(), h.open(hunt); len(items) != 1 || len(cards) != 1 || items[i64s(cards[0].ID)]["host"] != "c.example.org" {
+		t.Errorf("still open: %v", items)
+	}
+	// When no host of several opens, nothing is answered.
+	none := fact("they are closed", "the operator opens d.example.org and e.example.org")
+	if code, out := open(none, `{"open_hosts":["d.example.org","e.example.org"]}`); code != 422 || !strings.Contains(out, "none of them opened") {
+		t.Errorf("without addresses: %d %s", code, out)
+	}
+}
+
+// Each of a few hosts has its own button. The click on one leaves the others where they are, and
+// the check goes on when the last of them is open.
+func TestHostsOfABlockerOpenOneByOne(t *testing.T) {
+	h := newHostTest(t)
+	hunt := h.hunt()
+	task, _ := h.m.Task(i64s(hunt))
+	fact, err := task.Store.AddNode(db.KindFact, map[string]any{"summary": "the orders come from two closed hosts", "outcome": "blocked",
+		"revisit_condition": "the operator opens pay.example.org and id.example.net"}, 5, "confirmed", "work#1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocker := func() map[string]any {
+		t.Helper()
+		_, out := h.do(t, "GET", "/api/tasks/"+task.ID+"/blockers", "")
+		items, _ := out["items"].([]any)
+		if len(items) == 0 {
+			return nil
+		}
+		return items[0].(map[string]any)
+	}
+	open := func(host, words string) map[string]any {
+		t.Helper()
+		code, out := h.do(t, "POST", "/api/tasks/"+task.ID+"/blockers/"+i64s(fact), `{"open":"`+host+`","answer":"`+words+`"}`)
+		if code != 200 || !h.reaches(hunt, host, 443) {
+			t.Fatalf("open %s: %d %v", host, code, out)
+		}
+		return out
+	}
+	if b := blocker(); fmt.Sprint(b["hosts"]) != "[map[host:pay.example.org] map[host:id.example.net]]" {
+		t.Fatalf("offered: %v", b)
+	}
+	task.drainTriggers()
+	if out := open("pay.example.org", ""); fmt.Sprint(out["left"]) != "[id.example.net]" {
+		t.Errorf("the first click: %v", out)
+	}
+	if b := blocker(); b["host"] != "id.example.net" || h.reaches(hunt, "id.example.net", 443) {
+		t.Fatalf("after the first click: %v", b)
+	}
+	var heard, told []string
+	hears := func() {
+		for _, ev := range task.drainTriggers() {
+			heard, told = append(heard, ev.Detail), append(told, ev.Hints...)
+		}
+	}
+	if hears(); len(told) != 0 || !strings.Contains(strings.Join(heard, "\n"), "pay.example.org was allowed by the operator") {
+		t.Errorf("the hunt heard %q and was told %q", heard, told)
+	}
+	open("id.example.net", "")
+	if hears(); blocker() != nil || len(told) != 1 || !strings.Contains(told[0], "pay.example.org, id.example.net are open for this hunt now") || strings.Contains(told[0], "closed") {
+		t.Errorf("after the last click: %v, told %q", blocker(), told)
 	}
 }
 

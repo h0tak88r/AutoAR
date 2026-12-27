@@ -30,26 +30,32 @@ func (b *Broadcaster) Subscribe(task string) (<-chan db.Activity, func()) {
 	b.subs[task][ch] = struct{}{}
 	b.mu.Unlock()
 
-	var once sync.Once
 	return ch, func() {
-		once.Do(func() {
-			b.mu.Lock()
-			if m := b.subs[task]; m != nil {
-				delete(m, ch)
-				if len(m) == 0 {
-					delete(b.subs, task)
-				}
-			}
-			b.mu.Unlock()
-			close(ch)
-		})
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.remove(task, ch)
 	}
 }
 
-// Publish fans an activity out to all subscribers of a task. Non-blocking: if a
-// subscriber's buffer is full the event is dropped — the client reconnects with
-// its last seq cursor and catches up the gap from the DB, so liveness never
-// stalls the engine.
+// remove closes a subscriber's channel and forgets it. Safe to call again for
+// the same channel. The caller holds b.mu.
+func (b *Broadcaster) remove(task string, ch chan db.Activity) {
+	m := b.subs[task]
+	if _, ok := m[ch]; !ok {
+		return
+	}
+	delete(m, ch)
+	if len(m) == 0 {
+		delete(b.subs, task)
+	}
+	close(ch)
+}
+
+// Publish fans an activity out to all subscribers of a task. Non-blocking: a
+// subscriber whose buffer is full is closed, so its stream ends and the client
+// reconnects with its last seq cursor and catches up the gap from the DB.
+// Dropping only the event would hide the gap: the next delivered event moves
+// the cursor past it.
 func (b *Broadcaster) Publish(task string, a db.Activity) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -57,6 +63,7 @@ func (b *Broadcaster) Publish(task string, a db.Activity) {
 		select {
 		case ch <- a:
 		default:
+			b.remove(task, ch)
 		}
 	}
 }

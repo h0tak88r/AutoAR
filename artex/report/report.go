@@ -41,28 +41,30 @@ type Input struct {
 const reportMaxGaps = 200
 
 type findingView struct {
-	VulnClass string
-	Name      string
-	Severity  string
-	Summary   string
-	PoC       string
-	Status    string  // triage label mirrored onto the node ("" when never triaged)
-	Q         Quality // proof-strength fields grafted from the standalone row
+	VulnClass  string
+	CVSSVector string // from the node payload; the standalone row (Q) wins when present
+	Name       string
+	Severity   string
+	Summary    string
+	PoC        string
+	Status     string  // triage label mirrored onto the node ("" when never triaged)
+	Q          Quality // proof-strength fields grafted from the standalone row
 }
 
 func parseFinding(n *db.Node) findingView {
 	var p struct {
-		VulnClass string `json:"vulnclass"`
-		Name      string `json:"name"`
-		Severity  string `json:"severity"`
-		Summary   string `json:"summary"`
-		Status    string `json:"status"`
-		Evidence  struct {
+		VulnClass  string `json:"vulnclass"`
+		CVSSVector string `json:"cvss_vector"`
+		Name       string `json:"name"`
+		Severity   string `json:"severity"`
+		Summary    string `json:"summary"`
+		Status     string `json:"status"`
+		Evidence   struct {
 			PoC string `json:"poc"`
 		} `json:"evidence"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return findingView{VulnClass: p.VulnClass, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
+	return findingView{VulnClass: p.VulnClass, CVSSVector: p.CVSSVector, Name: p.Name, Severity: p.Severity, Summary: p.Summary, PoC: p.Evidence.PoC, Status: p.Status}
 }
 
 var severities = [...]string{"Critical", "High", "Medium", "Low"}
@@ -277,7 +279,13 @@ func Markdown(in Input) string {
 			name := nz(f.Name, nz(f.VulnClass, "Uncategorized"))
 			fmt.Fprintf(&b, "### %d. %s\n\n", i+1, findingHeading(db.NormalizeSeverity(f.Severity), name))
 			writeFindingSummary(&b, name, f.Summary, false)
-			fmt.Fprintf(&b, "- **Status**: %s\n\n", nz(f.Status, "Not recorded"))
+			fmt.Fprintf(&b, "- **Status**: %s\n", nz(f.Status, "Not recorded"))
+			vector := f.CVSSVector
+			if !f.Q.Missing && !f.Q.Unavailable {
+				vector = f.Q.CVSSVector
+			}
+			writeCVSSLine(&b, vector, f.Severity)
+			b.WriteString("\n")
 			writeAssessment(&b, f.Q, f.PoC, "####", true)
 			b.WriteString(staleReportNotice(f.Q.ReportStale()))
 			// Reindent after the cap so the parse is bounded by reportMaxReportBytes.

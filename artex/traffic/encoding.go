@@ -47,11 +47,33 @@ func decodeBodyReader(header http.Header, body io.Reader, limit int) (out []byte
 	return out, ok
 }
 
+// singleContentEncoding returns the sole non-identity Content-Encoding token
+// across all header lines, or ok=false when none or more than one is present.
+func singleContentEncoding(header http.Header) (string, bool) {
+	enc := ""
+	for _, raw := range header.Values("Content-Encoding") {
+		for part := range strings.SplitSeq(raw, ",") {
+			switch v := strings.ToLower(strings.TrimSpace(part)); v {
+			case "", "identity", "none":
+			default:
+				if enc != "" {
+					return "", false
+				}
+				enc = v
+			}
+		}
+	}
+	if enc == "" {
+		return "", false
+	}
+	return enc, true
+}
+
 // decodeBodyFull also reports whether out is the complete body: neither cut at
 // limit nor the readable start of a damaged stream.
 func decodeBodyFull(header http.Header, body io.Reader, limit int) (out []byte, complete, ok bool) {
-	enc := strings.ToLower(strings.TrimSpace(header.Get("Content-Encoding")))
-	if enc == "" || enc == "identity" || strings.Contains(enc, ",") {
+	enc, ok := singleContentEncoding(header)
+	if !ok {
 		return nil, false, false
 	}
 	var zr io.Reader

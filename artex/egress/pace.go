@@ -127,6 +127,7 @@ func (g *Governor) Wait(ctx context.Context, hostKey string) error {
 	g.mu.Lock()
 	h.sent++
 	g.mu.Unlock()
+	g.put(h)
 	return err
 }
 

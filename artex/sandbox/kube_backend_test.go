@@ -379,6 +379,147 @@ func TestKubeRecoverAdoptsOnlyManagedPods(t *testing.T) {
 	}
 }
 
+// kubeTaskPods returns the names of the proxy and worker pods in the fake API.
+func kubeTaskPods(f *fakeKubeAPI) (proxies, workers []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for name := range f.objs["pods"] {
+		if strings.HasPrefix(name, "artex-p-") {
+			proxies = append(proxies, name)
+		} else {
+			workers = append(workers, name)
+		}
+	}
+	return proxies, workers
+}
+
+// checkKubeSELinuxPods requires exactly one proxy and one worker pod, both with
+// level (or no seLinuxOptions when empty) on the pod and on the container, that
+// both are new or both are the old ones, and that the next exec keeps them.
+func checkKubeSELinuxPods(t *testing.T, f *fakeKubeAPI, b *KubernetesBackend, old *kubeTask, level string, wantReplace bool) {
+	t.Helper()
+	proxies, workers := kubeTaskPods(f)
+	if len(proxies) != 1 || len(workers) != 1 {
+		t.Fatalf("proxy pods %v, worker pods %v, want one of each", proxies, workers)
+	}
+	if replaced := proxies[0] != old.proxyPod; replaced != wantReplace {
+		t.Errorf("proxy pod replaced = %t, want %t", replaced, wantReplace)
+	}
+	if replaced := workers[0] != old.workerPod; replaced != wantReplace {
+		t.Errorf("worker pod replaced = %t, want %t", replaced, wantReplace)
+	}
+	for _, name := range []string{proxies[0], workers[0]} {
+		spec := dig(f.obj("pods", name), "spec")
+		for where, sc := range map[string]any{
+			"pod":       dig(spec, "securityContext"),
+			"container": dig(spec, "containers", 0, "securityContext"),
+		} {
+			se, ok := sc.(map[string]any)["seLinuxOptions"]
+			if level == "" && ok {
+				t.Errorf("%s: %s seLinuxOptions = %v, want none", name, where, se)
+			}
+			if level != "" && dig(se, "level") != level {
+				t.Errorf("%s: %s seLinuxOptions = %v, want level %q", name, where, se, level)
+			}
+		}
+	}
+	if ip := b.getTask(old.taskID).proxyIP; ip != old.proxyIP {
+		t.Errorf("proxy ClusterIP %s, want the kept %s", ip, old.proxyIP)
+	}
+	mark := len(f.opsSnapshot())
+	if _, err := b.Exec(context.Background(), old.taskID, execReq("true")); err != nil {
+		t.Fatal(err)
+	}
+	if ops := f.opsSnapshot()[mark:]; len(ops) != 0 {
+		t.Errorf("the next exec changed the task again: %v", ops)
+	}
+}
+
+// After a runner restart with another SELinux level, the adopted proxy and
+// worker pods keep the old MCS categories and lose the shared volume: both are
+// replaced. With the same level, or none, they are kept.
+func TestKubeSELinuxLevelChangeReplacesAdoptedPods(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		wantReplace         bool
+	}{
+		{"enabled", "", "s0:c900,c901", true},
+		{"changed", "s0:c900,c901", "s0:c902,c903", true},
+		{"removed", "s0:c900,c901", "", true},
+		{"same level", "s0:c900,c901", "s0:c900,c901", false},
+		{"never set", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f, srv := newFakeKubeAPI(t)
+			first := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.SELinuxLevel = tc.before })
+			if _, err := first.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			old := first.getTask("t1")
+			// Without a level the hash is the plain scope's, so an upgrade from
+			// a runner that predates the setting keeps its pods.
+			if plain := sha256Hex(scopeFingerprint(nil, nil, nil)); (old.scopeHash == plain) != (tc.before == "") {
+				t.Errorf("scope hash with level %q = %s, plain scope %s", tc.before, old.scopeHash, plain)
+			}
+
+			second := newTestKubeBackend(t, f, srv, func(c *KubeConfig) { c.SELinuxLevel = tc.after })
+			if n, err := second.Recover(ctx); err != nil || n != 1 {
+				t.Fatalf("Recover = %d, %v", n, err)
+			}
+			if _, err := second.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			checkKubeSELinuxPods(t, f, second, old, tc.after, tc.wantReplace)
+		})
+	}
+}
+
+// The scope hash is only an annotation: an adopted pod whose spec does not run
+// at the configured level is replaced even when the hash matches.
+func TestKubeRecoverChecksEffectiveSELinuxLevel(t *testing.T) {
+	const level = "s0:c900,c901"
+	other := map[string]any{"level": "s0:c1,c2"}
+	for _, tc := range []struct {
+		name  string
+		proxy bool // alter the proxy pod instead of the worker
+		alter func(podSec, ctrSec map[string]any)
+	}{
+		{"worker container level differs", false, func(_, c map[string]any) { c["seLinuxOptions"] = other }},
+		{"proxy container level differs", true, func(_, c map[string]any) { c["seLinuxOptions"] = other }},
+		{"worker without a level", false, func(p, c map[string]any) { delete(p, "seLinuxOptions"); delete(c, "seLinuxOptions") }},
+		{"container inherits another pod level", false, func(p, c map[string]any) { p["seLinuxOptions"] = other; delete(c, "seLinuxOptions") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f, srv := newFakeKubeAPI(t)
+			set := func(c *KubeConfig) { c.SELinuxLevel = level }
+			first := newTestKubeBackend(t, f, srv, set)
+			if _, err := first.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			old := first.getTask("t1")
+			name := old.workerPod
+			if tc.proxy {
+				name = old.proxyPod
+			}
+			spec := dig(f.obj("pods", name), "spec")
+			f.mu.Lock()
+			tc.alter(dig(spec, "securityContext").(map[string]any), dig(spec, "containers", 0, "securityContext").(map[string]any))
+			f.mu.Unlock()
+
+			second := newTestKubeBackend(t, f, srv, set)
+			if _, err := second.Recover(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := second.Exec(ctx, "t1", execReq("true")); err != nil {
+				t.Fatal(err)
+			}
+			checkKubeSELinuxPods(t, f, second, old, level, true)
+		})
+	}
+}
+
 // A response carries the proxy Service's creation time as its revision: a
 // replacement Service, and so a new ClusterIP, gets a higher one, and a runner
 // that adopts the Service after a restart reports the same one.

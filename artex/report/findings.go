@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/knowledge"
 	"golang.org/x/text/unicode/norm"
@@ -94,6 +95,7 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	if cwe := knowledge.CanonicalCWE(f.VulnClass); cwe != "" {
 		fmt.Fprintf(b, "- **CWE**: %s\n", cwe)
 	}
+	writeCVSSLine(b, f.CVSSVector, f.Severity)
 	fmt.Fprintf(b, "- **Report stage**: %s\n", nz(f.ReportState, "none"))
 	if desc := strings.TrimSpace(f.TaskDescription); desc != "" {
 		fmt.Fprintf(b, "- **Hunt**: %s\n", desc)
@@ -108,12 +110,14 @@ func writeExportDetails(b *strings.Builder, f *db.DBFinding, generatedAt *time.T
 	writeAssessment(b, q, f.Evidence, level, len(f.TrafficBindings) == 0)
 	b.WriteString(findingTrafficMarkdown(f, single))
 	b.WriteString(staleReportNotice(q.ReportStale()))
-	minBodyDepth := 4
+	rawBody := reportBody(f.Report, name, db.NormalizeSeverity(f.Severity), f.Severity)
 	if single {
-		minBodyDepth = 2
+		b.WriteString(detailedReportFull(reindentMarkdownHeadings(rawBody, 2), detailHeading))
+	} else {
+		b.WriteString(detailedReportShaped(rawBody, detailHeading, 0, func(s string) string {
+			return reindentMarkdownHeadings(s, 4)
+		}))
 	}
-	body := reindentMarkdownHeadings(reportBody(f.Report, name, db.NormalizeSeverity(f.Severity), f.Severity), minBodyDepth)
-	b.WriteString(detailedReportFull(body, detailHeading))
 }
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
@@ -191,6 +195,22 @@ func FindingFilename(f *db.DBFinding) string {
 	return name + ".md"
 }
 
+// writeCVSSLine renders the derived CVSS score/rating next to the stored
+// vector. Nothing is written for a finding without a (valid) vector, so
+// unscored findings export exactly as before. Severity is authoritative:
+// when the rating disagrees with it, the line says so instead of hiding it.
+func writeCVSSLine(b *strings.Builder, vector, severity string) {
+	v, err := cvss.Parse(vector)
+	if vector == "" || err != nil {
+		return
+	}
+	fmt.Fprintf(b, "- **CVSS**: %.1f (%s) — %s", v.Score(), v.Rating(), v.String())
+	if normalized := db.NormalizeSeverity(severity); normalized != v.Rating() {
+		fmt.Fprintf(b, " (rating differs from severity: %s)", nz(normalized, "unrated"))
+	}
+	b.WriteString("\n")
+}
+
 // FindingsCSV renders a batch of findings as CSV (with a UTF-8 BOM so Excel detects the encoding correctly).
 // It omits the long report/evidence full text and keeps only summary-level fields; use Markdown/JSON export for full text.
 func FindingsCSV(fs []*db.DBFinding) []byte {
@@ -200,8 +220,14 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Hunt", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "CWE"})
+	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Report Stage", "Hunt", "Found At", "Summary", "Traffic Evidence Count", "Traffic Evidence IDs", "CWE", "CVSS Vector", "CVSS Score", "CVSS Rating"})
 	for _, f := range items {
+		cvssVector, cvssScore, cvssRating := "", "", ""
+		if v, err := cvss.Parse(f.CVSSVector); f.CVSSVector != "" && err == nil {
+			cvssVector = v.String()
+			cvssScore = fmt.Sprintf("%.1f", v.Score())
+			cvssRating = v.Rating()
+		}
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
 			csvCell(findingTitle(f)),
@@ -215,6 +241,9 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			fmt.Sprint(len(f.TrafficBindings)),
 			csvCell(findingTrafficIDs(f)),
 			csvCell(knowledge.CanonicalCWE(f.VulnClass)),
+			csvCell(cvssVector),
+			csvCell(cvssScore),
+			csvCell(cvssRating),
 		})
 	}
 	w.Flush()

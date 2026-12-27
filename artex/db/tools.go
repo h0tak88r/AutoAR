@@ -3,6 +3,9 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 )
 
 // Tool is one row of the built-in tool catalog. key + handler live in code; this
@@ -151,9 +154,90 @@ func (d *DB) GetTool(key string) (*Tool, error) {
 	return t, err
 }
 
+// ErrInvalidToolSchema lets handlers distinguish invalid input (400) from a
+// database failure (500).
+var ErrInvalidToolSchema = errors.New("invalid tool schema")
+
+// ValidateToolSchemaRequired checks the top-level required list on all editable
+// write paths. One bad tool can invalidate the entire model request. RawMessage
+// avoids converting unrelated numbers to float64. JSON null decodes into a nil
+// map or slice without error; it is neither an object nor an empty array.
+func ValidateToolSchemaRequired(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return fmt.Errorf("%w: schema is not a JSON object", ErrInvalidToolSchema)
+	}
+	req, ok := m["required"]
+	if !ok {
+		return nil
+	}
+	_, err := toolRequiredNames(req)
+	return err
+}
+
+// toolRequiredNames returns the usable names in input order, even on error.
+// Writes reject a bad list; startup repair can keep its valid entries. Both
+// paths use TrimSpace, including for tabs, line breaks and Unicode spaces.
+func toolRequiredNames(req json.RawMessage) ([]string, error) {
+	var list []json.RawMessage
+	if json.Unmarshal(req, &list) != nil || list == nil {
+		return nil, fmt.Errorf("%w: schema \"required\" must be an array of property names", ErrInvalidToolSchema)
+	}
+	var names []string
+	for _, v := range list {
+		var name string
+		if json.Unmarshal(v, &name) == nil && strings.TrimSpace(name) != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) != len(list) {
+		return names, fmt.Errorf("%w: schema \"required\" must contain only non-empty property names", ErrInvalidToolSchema)
+	}
+	return names, nil
+}
+
+// HealToolSchemaRequired repairs only the top-level required field. Read just
+// that field, close the cursor before writing, and leave concurrent edits alone.
+func (d *DB) HealToolSchemaRequired() error {
+	type candidate struct {
+		key      string
+		required json.RawMessage
+	}
+	rows, err := queryList(d, func(r *sql.Rows) (candidate, error) {
+		var c candidate
+		err := r.Scan(&c.key, &c.required)
+		return c, err
+	}, `SELECT key, schema->'required' FROM tools WHERE jsonb_typeof(schema)='object' AND schema ? 'required'`)
+	if err != nil {
+		return err
+	}
+	for _, c := range rows {
+		names, err := toolRequiredNames(c.required)
+		if err == nil {
+			continue // including an explicit []
+		}
+		patch := map[string][]string{}
+		if len(names) > 0 {
+			patch["required"] = names
+		}
+		raw, _ := json.Marshal(patch)
+		if _, err := d.Exec(`UPDATE tools SET schema=(schema - 'required') || $3::jsonb, updated_at=now()
+			WHERE key=$1 AND schema->'required'=$2::jsonb`, c.key, c.required, raw); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CreateCustomTool inserts a user-defined tool (system=false) with an execution
 // spec. Fails if the key already exists.
 func (d *DB) CreateCustomTool(t *Tool) error {
+	if err := ValidateToolSchemaRequired(t.Schema); err != nil {
+		return err
+	}
 	schema := t.Schema
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
@@ -176,6 +260,10 @@ VALUES ($1, false, $2, $3, $4, $5, $6, $7, $8)`,
 // UpdateCustomTool updates a custom tool's editable fields (kind/exec/deferred +
 // desc/schema/agents/enabled). Only touches system=false rows.
 func (d *DB) UpdateCustomTool(t *Tool) error {
+	agents, _ := json.Marshal(t.Agents)
+	if err := ValidateToolSchemaRequired(t.Schema); err != nil {
+		return d.restrictLegacyTool(t.Key, t.Schema, agents, t.Enabled, &t.Kind, err)
+	}
 	schema := t.Schema
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
@@ -183,10 +271,6 @@ func (d *DB) UpdateCustomTool(t *Tool) error {
 	exec, err := sealToolExec(t.Exec)
 	if err != nil {
 		return err
-	}
-	agents, _ := json.Marshal(t.Agents)
-	if len(agents) == 0 {
-		agents = json.RawMessage("[]")
 	}
 	_, err = d.Exec(`
 UPDATE tools SET description=$2, schema=$3, agents=$4, enabled=$5, kind=$6, exec=$7, deferred=$8
@@ -220,10 +304,39 @@ func (d *DB) ListCustomTools() ([]*Tool, error) {
 	}, `SELECT `+toolCols+` FROM tools WHERE system=false ORDER BY key`)
 }
 
+// restrictLegacyTool allows only disabling or removing bindings from a tool
+// whose stored schema is already malformed. Never rewrite its schema, exec or
+// other settings. Compare JSONB values in the UPDATE itself so a concurrent
+// correction wins even if this save waits for its row lock. A non-nil kind
+// restricts custom edits to non-system tools of that kind.
+func (d *DB) restrictLegacyTool(key string, schema, agents json.RawMessage, enabled bool, kind *string, invalid error) error {
+	if !json.Valid(schema) {
+		return invalid // syntactically invalid JSON cannot match a JSONB value
+	}
+	if len(agents) == 0 || string(agents) == "null" {
+		agents = json.RawMessage("[]")
+	}
+	var updated string
+	err := d.QueryRow(`
+UPDATE tools SET agents=$3, enabled=$4
+WHERE key=$1 AND schema=$2::jsonb
+  AND ($5::text IS NULL OR (NOT system AND kind=$5))
+  AND jsonb_typeof($3::jsonb)='array' AND ($3='[]'::jsonb OR agents @> $3)
+  AND (NOT $4 OR (enabled AND NOT ($3 @> agents)))
+RETURNING key`, key, schema, agents, enabled, kind).Scan(&updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return invalid
+	}
+	return err
+}
+
 // UpdateTool saves the page-editable fields. key is never changed (it is welded to
 // the Go handler). system tools: the caller must keep the schema structure — only
 // per-param description/default and the agent binding are meant to move.
 func (d *DB) UpdateTool(key, desc string, schema, agents json.RawMessage, enabled bool) error {
+	if err := ValidateToolSchemaRequired(schema); err != nil {
+		return d.restrictLegacyTool(key, schema, agents, enabled, nil, err)
+	}
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
 	}

@@ -387,6 +387,9 @@ func (b *huntBridge) round(now time.Time) {
 		if err := b.giveHosts(ctx, cl); err != nil {
 			b.report("known hosts", err)
 		}
+		if err := syncHuntScripts(ctx, cl); err != nil {
+			b.report("scripts", err)
+		}
 		cancel()
 	}
 }

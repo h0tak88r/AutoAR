@@ -53,7 +53,7 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		{"extend", "POST /api/tasks/{id}/extend", "minutes>seconds:x60!", "more time for a hunt with a time limit"},
 		{"no_time_limit", "DELETE /api/tasks/{id}/timeout", "", ""},
 		{"retarget", "POST /api/tasks/{id}/retarget", "value>old_host! url>new_base_url!", "the target has moved"},
-		{"edit", "PATCH /api/tasks/{id}", "name pinned quiet>plan_quiet_mode target_gate turbo", ""},
+		{"edit", "PATCH /api/tasks/{id}", "name pinned quiet>plan_quiet_mode target_gate turbo auto_open_hosts", ""},
 		{"models", "PUT /api/tasks/{id}/llm", "profiles>llm_profile_ids:ints! active>active_llm_profile_id:int rotate>llm_rotate", "ids from hunt_setup action=models"},
 		{"message", "POST /api/chat?task={id}", "text>message! seg:int", "to its main agent: a hint, a question, a check to add. The answer comes in activity session=main"},
 		{"message_stop", "POST /api/tasks/{id}/chat/stop", "", ""},
@@ -167,9 +167,11 @@ var huntRunsTool = &huntTool{name: "hunt_runs", numbers: true,
 		"seg":          intProp("which talk (messages_state lists them; default the newest)"),
 		"pinned":       boolProp("keep it on top"),
 		"quiet":        boolProp("the planner waits while a check runs"),
-		"target_gate":  boolProp("hosts outside the scope wait for an approval"),
+		"target_gate":  boolProp("calls to hosts outside the scope wait for an approval; without it they are refused, and the hunt asks for the host while it goes on"),
 		"turbo":        boolProp("true gives approvals by itself, but opens no new host"),
 		"hunt":         huntFormProp,
+
+		"auto_open_hosts": boolProp("true: a new host that the hunt asks for opens at once, without a person. What is excluded, private, refused or closed again by a person stays closed"),
 	}}
 
 // huntOfProgram are the fields of the form that only a hunt on a program has.
@@ -196,7 +198,8 @@ var huntFormProp = map[string]any{"type": "object", "description": "the New hunt
 	"credentials":            map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "typed test accounts {domain, username, password, note}"},
 	"signups":                boolProp("it may sign up with the connected Gmail (admin)"),
 	"turbo":                  boolProp("true gives approvals by itself, but opens no new host"),
-	"target_gate":            boolProp("hosts outside the scope wait for an approval (default true)"),
+	"target_gate":            boolProp("calls to hosts outside the scope wait for an approval (default true)"),
+	"auto_open_hosts":        boolProp("true: a new host that the hunt asks for opens at once, without a person. What is excluded, private, refused or closed again by a person stays closed (default false)"),
 	"intercept_rules":        map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "host rules {action: allow | block, kind: exact_domain | domain_suffix | fuzzy_domain | exact_ip | fuzzy_ip | cidr | exact_url | fuzzy_url, pattern, note}"},
 	"llm_profile_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "model profiles in their order; none = the usual ones"},
 	"llm_rotate":             boolProp("share the checks among them"),
@@ -224,9 +227,9 @@ var huntApprovalsTool = &huntTool{name: "hunt_approvals", numbers: true,
 		{"history", "GET /api/intercept/history", "status source>decision_source by>decided_by page:int limit>size", "what was decided, and by whom"},
 		{"history_of", "GET /api/intercept/task/{id}", "status source>decision_source by>decided_by page:int limit>size", "the same for one hunt"},
 		{"decided", "GET /api/intercept/history/{item} + GET /api/intercept/history/{item}/execution", "", "one decision, and what the command did then"},
-		{"blockers", "GET /api/tasks/{id}/blockers", "", "what one hunt waits for. kind=host is settled with decide and its id, the others with answer or not_needed. account=true: an admin can give it one of hunt_runs action=saved_accounts with saved_account_add, then answer. host in another kind: it asks to open that one, see open_host. signups=true: its sign-ups are used up, see hunt_runs action=signups_more, then answer"},
+		{"blockers", "GET /api/tasks/{id}/blockers", "", "what one hunt waits for. kind=host is settled with decide and its id, the others with answer or not_needed. account=true: an admin can give it one of hunt_runs action=saved_accounts with saved_account_add, then answer. host or hosts in another kind: it asks to open those, see open_host. signups=true: its sign-ups are used up, see hunt_runs action=signups_more, then answer"},
 		{"answer", "POST /api/tasks/{id}/blockers/{item}", "text>answer!", "gives the hunt what it asked for, also in Turbo mode, and closes the blockers in same too"},
-		{"open_host", "POST /api/tasks/{id}/blockers/{item}", "host>open! text>answer", "opens the host that a blocker shows for this hunt alone, and tells the hunt: as decide does, but also in a hunt that asks for no hosts. host is that name, once more"},
+		{"open_host", "POST /api/tasks/{id}/blockers/{item}", "host>open hosts>open_hosts text>answer", "opens what a blocker asks for, for this hunt alone, and tells the hunt. host is one name that the blocker shows, once more, and its other hosts go on waiting; hosts are all that the person opens of them, and the blocker is answered: the others stay closed. When one of them may not open, none does"},
 		{"not_needed", "POST /api/tasks/{id}/blockers/{item}", "not_needed=true text>answer", "it goes on without"},
 		{"hosts", "GET /api/tasks/{id}/target-pins", "", "the hosts approved for one hunt"},
 		{"host_revoke", "POST /api/tasks/{id}/target-pins/{item}/revoke", "", "takes the approval of a host back"},
@@ -238,10 +241,11 @@ var huntApprovalsTool = &huntTool{name: "hunt_approvals", numbers: true,
 		"decision":     strProp("allowed | denied"),
 		"allow_egress": boolProp("true also puts the host of the request in the hunt's scope"),
 		"text":         strProp("the answer to a blocker, in the person's words"),
-		"host":         strProp("open_host: the host of the blocker, exactly as it shows it"),
+		"host":         strProp("open_host: a host of the blocker, exactly as it shows it"),
+		"hosts":        strArrProp("open_host: several of them, up to 20"),
 		"status":       strProp("filter: allowed | denied | timeout"),
 		"source":       strProp("filter: what asked for it, model | rule | target | unknown"),
-		"by":           strProp("filter: who decided it, human | rule | model | system | turbo"),
+		"by":           strProp("filter: who decided it, human | rule | model | system | turbo | automatic"),
 		"page":         intProp("page, from 1"),
 		"limit":        intProp("max rows (default 20)"),
 	}}
@@ -609,7 +613,7 @@ var huntNotOverMCP = func() map[string]string {
 		"POST /api/auth/change-password", "POST /api/auth/init", "POST /api/auth/login", "POST /api/auth/logout", "GET /api/auth/status", "GET /api/me")
 	add("a check for the container, hunt_setup action=status says whether the engine runs", "GET /api/health", "GET /api/ready")
 	add("only AutoAR itself calls it, never a page",
-		"GET /api/autoar/assets", "POST /api/autoar/assets", "POST /api/autoar/browser-hint", "POST /api/autoar/browser-scope", "GET /api/autoar/updates", "POST /api/autoar/models-back", "PUT /api/autoar/limits")
+		"GET /api/autoar/assets", "POST /api/autoar/assets", "POST /api/autoar/browser-hint", "POST /api/autoar/browser-scope", "POST /api/autoar/finding-question", "GET /api/autoar/updates", "POST /api/autoar/models-back", "PUT /api/autoar/limits")
 	add("the page's button for several at once: the action for one of them does the same",
 		"POST /api/tasks/control/batch", "POST /api/tasks/archive/batch", "POST /api/tasks/category/batch", "POST /api/task-archives/restore/batch", "POST /api/conversations/delete/batch",
 		"POST /api/exploration/findings/bulk-status", "POST /api/exploration/findings/bulk-report-state")
@@ -625,6 +629,7 @@ var huntNotOverMCP = func() map[string]string {
 	add("the drawing of the page, whose content other actions give in words",
 		"GET /api/exploration/graph", "GET /api/exploration/intents", "GET /api/exploration/frontier", "GET /api/tasks/{id}/coverage-graph", "GET /api/tasks/{id}/intent-assets",
 		"GET /api/exploration/findings/asset-tree", "GET /api/exploration/findings/groups", "GET /api/llm/answered", "GET /api/llm")
+	add("the number in the menu; hunt_approvals action=list lists what waits", "GET /api/intercept/pending/count")
 	add("a helper of the page's forms", "GET /api/chat/mentions", "POST /api/llm/policy")
 	add("it says which hunt the page shows; hunt_runs action=resume makes one go on", "POST /api/active")
 	add("it only empties the panel beside the talk",
@@ -636,7 +641,7 @@ var huntNotOverMCP = func() map[string]string {
 
 	add("only the hunt engine calls it, with its own token",
 		"POST /internal/hunt/llm/v1/chat/completions", "GET /internal/hunt/llm/v1/models", "POST /internal/hunt/callbacks", "GET /internal/hunt/callbacks", "GET /internal/hunt/callbacks/{id}",
-		"POST /internal/hunt/signups/address", "POST /internal/hunt/signups/mails", "POST /internal/hunt/signups/search", "POST /internal/hunt/browser-sessions", "POST /internal/hunt/records")
+		"POST /internal/hunt/signups/address", "POST /internal/hunt/signups/given", "POST /internal/hunt/signups/mails", "POST /internal/hunt/signups/search", "POST /internal/hunt/browser-sessions", "POST /internal/hunt/records")
 	add("only a linked browser calls it, with its own token",
 		"POST /api/browser-link/claim", "GET /api/browser-link", "DELETE /api/browser-link", "PUT /api/browser-link/session", "DELETE /api/browser-link/session", "POST /api/browser-link/traffic")
 	add("a person signs in to a mailbox or takes it away, and decides whether hunts may read all mail",

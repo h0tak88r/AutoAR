@@ -225,7 +225,7 @@ func TestRerunCheckAsksAgain(t *testing.T) {
 	}
 	for what, rerun := range map[string]func() error{
 		"among the blockers": func() error {
-			return b.task.Store.AnswerBlocker(t.Context(), id, "blocked", "open", "Try again.", "rerun")
+			return b.task.Store.AnswerBlocker(t.Context(), "", id, "blocked", "open", "Try again.", "rerun")
 		},
 		"on its own": func() error { _, err := b.task.Store.ReopenIntent(id); return err },
 		"with all":   func() error { _, err := b.task.Store.ReopenBlockedIntents(); return err },

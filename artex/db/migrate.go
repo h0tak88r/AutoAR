@@ -10,8 +10,8 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
-	"sort"
 	"strconv"
+	"strings"
 )
 
 // Versioned migrations, applied by Open after schema.sql (rules in the package
@@ -26,8 +26,7 @@ const (
 	llmUsageMigration   = "0002_llm_usage.sql"
 )
 
-// migrationsFS is the embedded migrations directory, rooted so file names are
-// the bare NNNN_slug.sql names.
+// migrationsFS is rooted at the embedded migrations directory.
 func migrationsFS() fs.FS {
 	sub, err := fs.Sub(embeddedMigrationFiles, "migrations")
 	if err != nil {
@@ -45,50 +44,189 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 `
 
-var migrationNameRE = regexp.MustCompile(`^([0-9]{4})_[a-z0-9_]+\.sql$`)
+// Versions through this boundary are permanent file identities. Later
+// versions record the local execution order and may differ between databases.
+const lastNumberedMigration = 49
+
+// Keep accepting numbered filenames from in-flight branches. Beyond 0049
+// the entire filename is the identity, even when two branches chose 0050.
+var migrationNameRE = regexp.MustCompile(`^(?:([0-9]{4})_[a-z0-9_]+|[a-z][a-z0-9_]*)\.sql$`)
 
 type migration struct {
-	version  int
-	name     string // file name, e.g. 0001_llm_records.sql
-	sql      string
-	checksum string // hex SHA-256 of the file content
+	version    int
+	name       string
+	sql        string
+	checksum   string
+	requires   []string
+	unnumbered bool
 }
 
-// loadMigrations reads every *.sql file at the root of fsys, sorted by version.
-// A .sql file that does not follow NNNN_slug.sql, or a duplicated version, is
-// an error so a typo cannot silently skip a migration.
+// loadMigrations computes a fresh-install plan before running any migration.
+// fs.ReadDir supplies both numbered order and a stable tie break for names.
 func loadMigrations(fsys fs.FS) ([]migration, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, fmt.Errorf("read migrations: %w", err)
 	}
-	var out []migration
+	var ordered, named []migration
 	seen := map[int]string{}
 	for _, e := range entries {
 		if e.IsDir() || path.Ext(e.Name()) != ".sql" {
 			continue
 		}
-		m := migrationNameRE.FindStringSubmatch(e.Name())
-		if m == nil {
-			return nil, fmt.Errorf("migration file %s: name must be NNNN_slug.sql", e.Name())
+		match := migrationNameRE.FindStringSubmatch(e.Name())
+		if match == nil || match[1] == "0000" {
+			return nil, fmt.Errorf("invalid migration name %s: use lower_case.sql", e.Name())
 		}
-		version, _ := strconv.Atoi(m[1])
-		if version == 0 {
-			return nil, fmt.Errorf("migration file %s: version must be > 0", e.Name())
-		}
-		if prev, dup := seen[version]; dup {
-			return nil, fmt.Errorf("migration version %04d is used by both %s and %s", version, prev, e.Name())
-		}
-		seen[version] = e.Name()
 		content, err := fs.ReadFile(fsys, e.Name())
 		if err != nil {
 			return nil, fmt.Errorf("read migration %s: %w", e.Name(), err)
 		}
 		sum := sha256.Sum256(content)
-		out = append(out, migration{version: version, name: e.Name(), sql: string(content), checksum: hex.EncodeToString(sum[:])})
+		m := migration{name: e.Name(), sql: string(content), checksum: hex.EncodeToString(sum[:])}
+		if match[1] != "" {
+			m.version, _ = strconv.Atoi(match[1])
+		}
+		if m.version > 0 && m.version <= lastNumberedMigration {
+			if prev, dup := seen[m.version]; dup {
+				return nil, fmt.Errorf("migration version %04d is used by both %s and %s", m.version, prev, m.name)
+			}
+			seen[m.version] = m.name
+			ordered = append(ordered, m)
+			continue
+		}
+		// Numbered files may already be published. Their comments never
+		// declared dependencies, even above the fixed version boundary.
+		if match[1] == "" {
+			m.unnumbered = true
+			m.requires, err = migrationDependencies(m.sql)
+			if err != nil {
+				return nil, fmt.Errorf("migration %s: %w", m.name, err)
+			}
+		}
+		named = append(named, m)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
-	return out, nil
+	return orderMigrations(ordered, named)
+}
+
+// Only SQL line comments can declare dependencies. Skip string literals,
+// quoted identifiers and comments as units. Match bare identifiers too,
+// since a dollar sign inside one cannot start a dollar-quoted body.
+const identStart = `[a-z_\x80-\x{10ffff}]`
+
+var (
+	migrationToken = regexp.MustCompile(`(?i)--[^\r\n]*|/\*|e'|'|"(?:[^"]|"")*"|` +
+		`\$(?:` + identStart + `[a-z0-9_\x80-\x{10ffff}]*)?\$|` + identStart + `[a-z0-9_$\x80-\x{10ffff}]*`)
+	plainStringEnd   = regexp.MustCompile(`^(?:[^']|'')*'`)
+	escapedStringEnd = regexp.MustCompile(`(?s)^(?:[^'\\]|\\.|'')*'`)
+	blockCommentEdge = regexp.MustCompile(`/\*|\*/`)
+)
+
+// Reserve -- depends-on: for the initial block of line comments. A misplaced
+// declaration must never silently turn a dependency into an independent file.
+func migrationDependencies(sql string) ([]string, error) {
+	if !strings.Contains(sql, "depends-on") {
+		return nil, nil
+	}
+	var deps []string
+	header, escaped := true, false
+	for {
+		loc := migrationToken.FindStringIndex(sql)
+		if loc == nil {
+			return deps, nil
+		}
+		token := sql[loc[0]:loc[1]]
+		space := strings.TrimSpace(sql[:loc[0]]) == ""
+		sql = sql[loc[1]:]
+		comment, isComment := strings.CutPrefix(token, "--")
+		header = header && space && isComment
+		// PostgreSQL continues an E-string across newline whitespace and
+		// line comments. The comments themselves still need validation.
+		escaped = escaped && space && (isComment || token == "'")
+		switch {
+		case token == "'" || token == "e'" || token == "E'":
+			escaped = escaped || token != "'"
+			end := plainStringEnd
+			if escaped {
+				end = escapedStringEnd
+			}
+			match := end.FindStringIndex(sql)
+			if match == nil {
+				return nil, fmt.Errorf("unterminated string")
+			}
+			sql = sql[match[1]:]
+			continue
+		case token == "/*":
+			for depth := 1; depth > 0; {
+				edge := blockCommentEdge.FindStringIndex(sql)
+				if edge == nil {
+					return nil, fmt.Errorf("unterminated block comment")
+				}
+				if sql[edge[0]] == '/' {
+					depth++
+				} else {
+					depth--
+				}
+				sql = sql[edge[1]:]
+			}
+			continue
+		case token[0] == '$':
+			var found bool
+			_, sql, found = strings.Cut(sql, token)
+			if !found {
+				return nil, fmt.Errorf("unterminated dollar quote %s", token)
+			}
+			continue
+		case !isComment:
+			continue
+		}
+		comment = strings.TrimSpace(comment)
+		if !strings.HasPrefix(comment, "depends-on") {
+			continue
+		}
+		id, ok := strings.CutPrefix(comment, "depends-on:")
+		dep := strings.TrimSpace(id) + ".sql"
+		if !header || !ok || !migrationNameRE.MatchString(dep) {
+			return nil, fmt.Errorf("expected -- depends-on: name at the top of the file, got %q", token)
+		}
+		deps = append(deps, dep)
+	}
+}
+
+func orderMigrations(ordered, named []migration) ([]migration, error) {
+	done := make(map[string]bool, len(ordered)+len(named))
+	for _, m := range ordered {
+		done[m.name] = true
+	}
+	for _, m := range named {
+		done[m.name] = false
+	}
+	for version := lastNumberedMigration + 1; len(named) > 0; version++ {
+		next := -1
+		for i, m := range named {
+			ready := true
+			for _, dep := range m.requires {
+				applied, exists := done[dep]
+				if !exists {
+					return nil, fmt.Errorf("migration %s depends on missing %s", m.name, dep)
+				}
+				ready = ready && applied
+			}
+			if ready {
+				next = i
+				break
+			}
+		}
+		if next < 0 {
+			return nil, fmt.Errorf("migration dependency cycle blocks %s", named[0].name)
+		}
+		m := named[next]
+		done[m.name] = true
+		m.version = version
+		ordered = append(ordered, m)
+		named = append(named[:next], named[next+1:]...)
+	}
+	return ordered, nil
 }
 
 // applyMigrations brings the database up to the migrations in fsys. conn must
@@ -97,10 +235,9 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 //
 // It fails closed before applying anything when the database records a version
 // this binary does not ship, or an applied migration whose name or checksum
-// differs from the file, or a pending migration is older than the newest
-// applied one. Each pending migration then runs in its own
-// transaction together with its schema_migrations row; a failure rolls that one
-// back and stops, leaving earlier migrations applied.
+// differs from the file, or the recorded order violates a dependency.
+// Each migration and its history row commit together. A failure rolls that
+// one back and stops, leaving earlier migrations applied.
 func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 	migrations, err := loadMigrations(fsys)
 	if err != nil {
@@ -110,69 +247,97 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	type appliedRow struct{ name, checksum string }
-	applied := map[int]appliedRow{}
 	rows, err := conn.QueryContext(ctx, `SELECT version, COALESCE(name,''), COALESCE(checksum,'') FROM schema_migrations ORDER BY version`)
 	if err != nil {
 		return fmt.Errorf("read schema_migrations: %w", err)
 	}
-	var appliedVersions []int
+	defer rows.Close()
+	var history []migration
 	for rows.Next() {
-		var v int
-		var r appliedRow
-		if err := rows.Scan(&v, &r.name, &r.checksum); err != nil {
-			rows.Close()
+		var r migration
+		if err := rows.Scan(&r.version, &r.name, &r.checksum); err != nil {
 			return fmt.Errorf("read schema_migrations: %w", err)
 		}
-		applied[v] = r
-		appliedVersions = append(appliedVersions, v)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("read schema_migrations: %w", err)
+		history = append(history, r)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read schema_migrations: %w", err)
 	}
 
-	byVersion := map[int]migration{}
-	for _, m := range migrations {
-		byVersion[m.version] = m
+	pending, err := pendingMigrations(migrations, history)
+	if err != nil {
+		return err
 	}
-	for _, v := range appliedVersions {
-		r := applied[v]
-		m, ok := byVersion[v]
-		if !ok {
-			return fmt.Errorf("migration %04d (%s) is applied in the database but missing from this binary", v, r.name)
-		}
-		if r.name != m.name {
-			return fmt.Errorf("migration %04d: database records file %s but this binary has %s", v, r.name, m.name)
-		}
-		if r.checksum != m.checksum {
-			return fmt.Errorf("migration %04d (%s): checksum changed since it was applied (database %s, file %s); published migrations must not be edited", v, m.name, r.checksum, m.checksum)
-		}
-	}
-
-	// A pending version below the newest applied one would run out of order on
-	// this database: refuse it before writing anything.
-	if len(appliedVersions) > 0 {
-		maxVersion := appliedVersions[len(appliedVersions)-1]
-		for _, m := range migrations {
-			if _, done := applied[m.version]; !done && m.version < maxVersion {
-				return fmt.Errorf("migration %s (%04d) is older than the applied migration %s (%04d); migrations must be appended, never inserted",
-					m.name, m.version, applied[maxVersion].name, maxVersion)
-			}
-		}
-	}
-
-	for _, m := range migrations {
-		if _, done := applied[m.version]; done {
-			continue
-		}
+	for _, m := range pending {
 		if err := applyMigration(ctx, conn, m); err != nil {
 			return fmt.Errorf("migration %04d (%s): %w", m.version, m.name, err)
 		}
 	}
 	return nil
+}
+
+// Validate the entire history before assigning any new versions. A later
+// release can introduce an independent file that sorts before an applied one.
+func pendingMigrations(plan, history []migration) ([]migration, error) {
+	numbered := map[int]migration{}
+	named := map[string]migration{}
+	for _, m := range plan {
+		if m.version <= lastNumberedMigration {
+			numbered[m.version] = m
+		} else {
+			named[m.name] = m
+		}
+	}
+	if len(named) > 0 && len(numbered) != lastNumberedMigration {
+		return nil, fmt.Errorf("named migrations require all numbered migrations through %04d", lastNumberedMigration)
+	}
+	applied := map[string]bool{}
+	var last migration
+	legacyOrder := true
+	for _, r := range history {
+		m, ok := numbered[r.version]
+		if r.version > lastNumberedMigration {
+			// Older builds could apply sparse numbers (e.g. 0049 then 0056).
+			// Only the original numbered prefix can have such gaps.
+			legacyOrder = legacyOrder && strings.HasPrefix(r.name, fmt.Sprintf("%04d_", r.version))
+			if applied[r.name] || (!legacyOrder && r.version != last.version+1) {
+				return nil, fmt.Errorf("invalid migration history at %04d (%s)", r.version, r.name)
+			}
+			m, ok = named[r.name]
+		}
+		if !ok {
+			return nil, fmt.Errorf("migration %04d (%s) is applied in the database but missing from this binary", r.version, r.name)
+		}
+		if r.name != m.name {
+			return nil, fmt.Errorf("migration %04d: database records file %s but this binary has %s", r.version, r.name, m.name)
+		}
+		if r.checksum != m.checksum {
+			return nil, fmt.Errorf("migration %04d (%s): checksum changed since it was applied (database %s, file %s); published migrations must not be edited", r.version, r.name, r.checksum, m.checksum)
+		}
+		for _, dep := range m.requires {
+			if !applied[dep] {
+				return nil, fmt.Errorf("migration %s was applied before %s", m.name, dep)
+			}
+		}
+		applied[m.name] = true
+		last = r
+	}
+	var pending []migration
+	next := max(last.version, lastNumberedMigration)
+	for _, m := range plan {
+		if applied[m.name] {
+			continue
+		}
+		if m.version > lastNumberedMigration {
+			next++
+			m.version = next
+		} else if m.version < last.version {
+			return nil, fmt.Errorf("migration %s (%04d) is older than the applied migration %s (%04d); migrations must be appended, never inserted",
+				m.name, m.version, last.name, last.version)
+		}
+		pending = append(pending, m)
+	}
+	return pending, nil
 }
 
 func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
@@ -181,6 +346,13 @@ func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if m.unnumbered {
+		// Match migrationDependencies even on legacy sessions. Send SET
+		// separately so it takes effect before PostgreSQL parses the file.
+		if _, err := tx.ExecContext(ctx, "SET LOCAL standard_conforming_strings = on"); err != nil {
+			return err
+		}
+	}
 	// No args: pgx sends it over the simple protocol, which allows several statements.
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return err

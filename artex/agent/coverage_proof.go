@@ -360,8 +360,11 @@ func (t *ToolSet) proveCoverage(ctx context.Context, e db.CoverageEntry, extra s
 	default:
 		return e, ""
 	}
-	mode, _, _, err := t.as.TaskCoverageConfig(t.taskID)
-	if err != nil || mode != db.TaskModeCoverage {
+	mode, _, _, err := t.as.TaskCoverageConfigContext(ctx, t.taskID)
+	if err != nil {
+		return e, "proof was skipped because the task mode could not be read"
+	}
+	if mode != db.TaskModeCoverage {
 		return e, ""
 	}
 	e.Surface = db.NormalizeCoverageField(e.Surface)
@@ -427,7 +430,7 @@ func (t *ToolSet) proveCoverage(ctx context.Context, e db.CoverageEntry, extra s
 	case vector != "":
 		return e, ""
 	}
-	open, err := t.as.OpenCoverageMethods(t.taskID, e.Surface, e.RiskArea)
+	open, err := t.as.OpenCoverageMethodsContext(ctx, t.taskID, e.Surface, e.RiskArea)
 	if err != nil {
 		slog.Warn("[coverage] open methods not read", "err", err)
 		return e, ""
@@ -485,7 +488,7 @@ func (t *ToolSet) citedCoverageNodes(ctx context.Context, text string, reported 
 	}
 	ids = ids[:min(len(ids), maxCoverageCitations)]
 	if reported && t.ownerNode > 0 {
-		if edges, err := t.ts.EdgesTouching([]int64{t.ownerNode}); err == nil {
+		if edges, err := t.ts.EdgesTouchingContext(ctx, []int64{t.ownerNode}); err == nil {
 			for _, edge := range edges {
 				if edge.From == t.ownerNode && edge.Rel == db.RelYields {
 					ids = append(ids, edge.To)
@@ -496,7 +499,7 @@ func (t *ToolSet) citedCoverageNodes(ctx context.Context, text string, reported 
 	slices.Sort(ids)
 	var out []*db.Node
 	for _, id := range slices.Compact(ids) {
-		n, err := t.ts.GetNode(id)
+		n, err := t.ts.GetNodeContext(ctx, id)
 		if err != nil || n == nil || isInactiveChainNode(n) {
 			continue
 		}

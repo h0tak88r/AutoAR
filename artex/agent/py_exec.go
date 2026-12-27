@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -220,8 +221,14 @@ func runPyExec(ctx context.Context, input json.RawMessage, tc *actool.ToolContex
 		if !SandboxRequired() {
 			// Before the session is opened: a host without Python uses up no name.
 			var err error
-			if python, err = localPyExecCommand(ctx); err != nil {
+			if python, err = localPyExecCommand(ctx, "-", "local"); err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
+			}
+			// A running interpreter compiles the code itself before it runs any of it.
+			if call.reset || !pyInterpreterRuns(taskID, call.session) {
+				if problem := checkPyExecCode(ctx, call.code); problem != "" {
+					return call.result(tc, problem+"\n", pyExecStatus{pyExecSaid: pyExecSaid{Exit: 1}}, false), nil
+				}
 			}
 		}
 		s, err := openPySession(ctx, life, taskID, call)
@@ -311,6 +318,7 @@ type pySession struct {
 	slot chan struct{} // one call at a time
 	who  string        // the intent whose code runs or ran last
 	proc *pyProc       // without the sandbox
+	over time.Time     // AutoAR: when the run of who ended; under pyExecMu
 }
 
 var (
@@ -347,6 +355,9 @@ func openPySession(ctx, life context.Context, taskID string, call pyExecCall) (*
 	}
 	s := t.sessions[call.session]
 	if s == nil {
+		if !SandboxRequired() && len(t.sessions) >= pyExecMaxSessions {
+			t.closeOverLocked() // AutoAR
+		}
 		// In the sandbox the container counts its interpreters: a name of this map can
 		// belong to one that ended with an earlier container.
 		if !SandboxRequired() && len(t.sessions) >= pyExecMaxSessions {
@@ -357,6 +368,7 @@ func openPySession(ctx, life context.Context, taskID string, call pyExecCall) (*
 		s = &pySession{task: t, slot: make(chan struct{}, 1)}
 		t.sessions[call.session] = s
 	}
+	s.over = time.Time{} // AutoAR
 	pyExecMu.Unlock()
 
 	timer := time.NewTimer(pyExecBusyWait)
@@ -371,7 +383,7 @@ func openPySession(ctx, life context.Context, taskID string, call pyExecCall) (*
 		return nil, fmt.Errorf("session %q is still running code of intent #%s: use another session name", call.session, s.who)
 	}
 	pyExecMu.Lock()
-	s.who = call.who
+	s.who, s.over = call.who, time.Time{} // AutoAR: the run before it may have ended meanwhile
 	pyExecMu.Unlock()
 	return s, nil
 }
@@ -457,16 +469,51 @@ func (c pyExecCall) runInSandbox(ctx context.Context, taskID string, tc *actool.
 
 // ---------- without the sandbox ----------
 
-func localPyExecCommand(ctx context.Context) ([]string, error) {
+// localPyExecCommand is the command line of the host's Python with args after the flags.
+func localPyExecCommand(ctx context.Context, args ...string) ([]string, error) {
 	set := pyExecCommand.Load()
 	if set == nil {
 		return nil, errors.New("py_exec is not set up on this server; use Bash")
 	}
-	name, argv, err := (*set)(ctx, append(slices.Clone(pyExecFlags), "-", "local"))
+	name, argv, err := (*set)(ctx, slices.Concat(pyExecFlags, args))
 	if err != nil {
 		return nil, err
 	}
 	return append([]string{name}, argv...), nil
+}
+
+// pyInterpreterRuns reports whether a local session has an interpreter.
+func pyInterpreterRuns(taskID, session string) bool {
+	pyExecMu.Lock()
+	defer pyExecMu.Unlock()
+	t := pyTasks[taskID]
+	if t == nil {
+		return false
+	}
+	s := t.sessions[session]
+	return s != nil && s.proc != nil && !s.proc.ended()
+}
+
+// checkPyExecCode compiles the code of a call in a process of its own and returns what
+// is wrong with it. It runs before the call opens its session or resets it, so bad code
+// costs neither a session name nor the variables. "" is also the answer of a check that
+// did not work: the interpreter then finds out.
+func checkPyExecCode(ctx context.Context, code string) string {
+	argv, err := localPyExecCommand(ctx, "-c", pyExecSource, "check")
+	if err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, pyExecStartTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Stdin = strings.NewReader(code) // it can hold secrets, and a command line is public
+	cmd.WaitDelay = time.Second
+	out, _ := cmd.Output()
+	var answer struct {
+		Problem string `json:"problem"`
+	}
+	_ = json.Unmarshal(out, &answer)
+	return answer.Problem
 }
 
 // pyExecRequest is one line on the channel of a local interpreter.

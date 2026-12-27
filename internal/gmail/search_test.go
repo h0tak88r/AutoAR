@@ -45,6 +45,10 @@ func TestSearchHidesPlatformsAndGoogle(t *testing.T) {
 	relayed := func(from string) string {
 		return "[Forwarded on behalf of <" + from + "> to <tester@example.com> (hunter-7@intigriti.me)] "
 	}
+	// To an address that a hunt signed up with.
+	forwarded := func(from string) string {
+		return "[Forwarded on behalf of " + from + " to <tester@example.com> (hunter-7+abcde23456@intigriti.me)] "
+	}
 	hidden := []fakegoogle.Mail{
 		{From: "no-reply@hackerone.com"},
 		{From: `HackerOne <No-Reply@Mail.HackerOne.com>`},
@@ -61,6 +65,7 @@ func TestSearchHidesPlatformsAndGoogle(t *testing.T) {
 		{From: "=?utf-8?Q?HackerOne_=3Ca=40hackerone.com=3E?="}, {From: "Intigriti, relay <forward-bot@intigriti.me>", Subject: relayed("a@example.org")},
 		{From: bot, Subject: relayed("no-reply@hackerone.com")}, {From: bot, Subject: relayed("a@mail.intigriti.com")},
 		{From: bot, Subject: "Who wrote this is not said"}, {From: bot, Subject: relayed("")}, {From: bot, Subject: relayed("nobody")},
+		{From: bot, Subject: forwarded("HackerOne <no-reply@hackerone.com>")}, {From: bot, Subject: forwarded("<support@bugcrowd.com>")}, {From: bot, Subject: forwarded("a@example.org <a@hackerone.com>")},
 	}
 	shown := []fakegoogle.Mail{
 		{From: "Acme <no-reply@app.example.com>"}, {From: "a@nothackerone.com"}, {From: "mail-forwarder@wearehackerone.com"}, {From: "a@bugcrowdninja.com"},
@@ -68,7 +73,9 @@ func TestSearchHidesPlatformsAndGoogle(t *testing.T) {
 		{From: `"support@hackerone.com" <a@example.org>`}, {From: "=?koi8-r?B?88zV1sLB?= <a@example.org>"}, {From: "a@example.com, b@example.org"},
 		{From: "a@example.org <a@example.org>"}, {From: "Acme, Inc. <a@example.org>"}, {From: "Acme, Inc. <a@example.org"}, {From: "=?utf-8?Q?Acme,_Inc.?= <a@example.org>"},
 		{From: "a@nothackerone.com <a@nothackerone.com>"},
-		{From: bot, Subject: relayed("no-reply@app.example.com")},
+		{From: bot, Subject: relayed("no-reply@app.example.com")}, {From: bot, Subject: forwarded("<no-reply@app.example.com>")}, {From: bot, Subject: forwarded("no-reply@app.example.com")},
+		{From: bot, Subject: forwarded("Acme, Inc. <no-reply@app.example.com>")}, {From: bot, Subject: forwarded("<Acme <no-reply@app.example.com>>")},
+		{From: bot, Subject: forwarded("<>")}, {From: bot, Subject: forwarded("Acme")}, {From: "Acme via HackerOne <mail-forwarder@wearehackerone.com>"},
 	}
 	look := func(name string, m fakegoogle.Mail, want int) {
 		t.Helper()

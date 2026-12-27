@@ -851,7 +851,6 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/ai/quota", requireAdmin(), apiAIQuota)
 		apiGroup.GET("/ai/free", requireAdmin(), apiAIFree)
 
-		apiGroup.POST("/findings/report", apiReportFinding)
 		apiGroup.POST("/findings/report-batch", apiReportFindingsBatch)
 		// KeyHack templates
 		apiGroup.GET("/keyhacks", apiListKeyhacks)

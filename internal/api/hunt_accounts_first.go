@@ -10,34 +10,73 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// A hunt that may sign up and has fewer than two accounts gets them before other work. Most of
-// what pays needs two: what one user sees of another. The engine makes this text the first
-// check of the hunt (artex/server/autoar_create.go), and plans the rest after it.
+// A hunt with two test companies starts with both filled, and one that may sign up and has fewer
+// than two accounts makes them first. Most of what pays needs two: what one user sees of another.
+// The engine makes this text the first check of the hunt (artex/server/autoar_create.go), and plans
+// the rest after it. It is one check: a second one in a row would keep the other workers idle.
 
 const huntAccountsWanted = 2
 
-// huntAccountsFirst is that check, its first line the name of it. It takes how many accounts
-// there are, and how many to make.
-const huntAccountsFirst = `Get the test accounts of this hunt before other work
+const (
+	// huntAccountsFirst makes the accounts, its first line the name of the check. It takes how many
+	// there are, and how many to make.
+	huntAccountsFirst = `Get the test accounts of this hunt before other work
 The hunt has %s and needs two, to see what one user can reach of another. Do only this, then stop.
 1. Find where the targets in scope offer sign-up: links such as Register, Get started or Try for free, and the sign-in pages.
 2. Register %s with the target's own form, each with its own address from signup_mail, a name you make up and a new password. Open the form in the browser, fill it in and really send it.
 3. A site key, a CAPTCHA field or its script in the code does not stop you. Only a challenge that is really shown, or an answer that really refuses the form, does. Ask for a challenge with ask_operator.
 4. Read the confirmation mail with signup_mail and finish the sign-up.
-5. Save each account at once with save_task_credential. The note says the company or tenant and the role.
+5. Save each account at once with save_task_credential. The note says the company or tenant, the role, and whether it is a reference user.
 6. Record with record_fact, for each form you sent, also a refused one: the page, the fields, the address, and what came back, word for word. Where no target offers sign-up, record the pages you looked at.
+Then make both companies ready for the checks that come after:`
+
+	// huntCompaniesFirst is for a hunt that has its accounts.
+	huntCompaniesFirst = `Fill the test companies of this hunt before other work
+The hunt has its accounts. Do only this, then stop. Sign in to each, see which company or tenant it belongs to and what its role is, and make the companies ready for the checks that come after:`
+
+	// huntCompaniesFill is the rest of both. It takes who may be invited, and where the reference
+	// users come from. What is made is written down at once: the time of a check can run out.
+	huntCompaniesFill = `
+- In each company make one object of every kind that its menu and its API offer: a project, a file, a key, an invitation, whatever there is. Its name and its text hold a canary that says whose it is, such as canary-a-4711 and canary-b-4711. Look first at what is there, and make only what is missing. %s Pay for nothing, and send nothing to a stranger. Where the target has no companies, each account stands for one.
+- Note every kind that the plan refuses, with the answer.
+- Each company has one reference user, with the lowest role there is. %s
+- Write it to ../shared/companies.md after each step, not at the end: for each company its accounts with their roles, its reference user, every object with its kind, id, address and canary, and the kinds the plan refuses. The session of each account goes to ../shared/session-<login>.json.
+Begin with the kinds that hold data. This check has a time limit: write down which kinds are left.
 Test nothing else in this check: the rest of the hunt is planned after it.`
 
-// accountsFirst is the first check of a hunt that may sign up and has so many accounts, ""
-// when it has enough or the program wants no sign-ups.
-func (p *huntProgram) accountsFirst(have int) string {
-	if have >= huntAccountsWanted || huntNoSignups(p.policy) {
+	huntInvites   = "Invite only addresses from signup_mail."
+	huntNoInvites = "Invite nobody."
+	huntNewUsers  = "Invite it to an address from signup_mail and save it as an account too. When the target mails a code for what an admin does, make an account with such an address an admin and act with that one."
+	huntOldUsers  = "Take it from the accounts there are and make no new one. Where a company has none, write that down."
+)
+
+// huntAccountRules keep the accounts of a hunt usable while many checks work with them. They stand
+// among the forbidden operations, which every check reads. That a check keeps to them is up to its
+// agent: the engine sees no difference between a session that was renewed and one that was read.
+var huntAccountRules = []string{
+	"Keeping a renewed session to yourself. All checks share one sign-in for each account, in ../shared/session-<login>.json: read it there right before you use it, and write a new or renewed one back at once, because the old one often stops working. When it is refused, read the file again before you renew it: another check may have done so. For a linked browser call browser_session again instead.",
+	"Changing a reference user of ../shared/companies.md: its role, its password, its sign-ins, or what makes its token invalid. Prove a change of role on another user, and put that one back.",
+}
+
+// accountsFirst is the first check of a hunt that has so many accounts, "" when there is nothing
+// to prepare. signups says whether it may sign up. The policy wins: where it wants no new
+// accounts, the hunt works with those it was given.
+func (p *huntProgram) accountsFirst(have int, signups bool) string {
+	signups = signups && !huntNoSignups(p.policy)
+	first, invite, users := huntCompaniesFirst, huntNoInvites, huntOldUsers
+	if signups {
+		invite, users = huntInvites, huntNewUsers
+	}
+	switch {
+	case have >= huntAccountsWanted:
+	case !signups:
 		return ""
+	case have == 1:
+		first = fmt.Sprintf(huntAccountsFirst, "one test account", "one more, in another company, workspace or tenant than the first where the target has such,")
+	default:
+		first = fmt.Sprintf(huntAccountsFirst, "no test account", "two accounts, in two different companies, workspaces or tenants where the target has such,")
 	}
-	if have == 1 {
-		return fmt.Sprintf(huntAccountsFirst, "one test account", "one more, in another company, workspace or tenant than the first where the target has such,")
-	}
-	return fmt.Sprintf(huntAccountsFirst, "no test account", "two accounts, in two different companies, workspaces or tenants where the target has such,")
+	return first + fmt.Sprintf(huntCompaniesFill, invite, users)
 }
 
 // huntAccountsOf counts what a hunt can sign in with: accounts with a password, and the browsers

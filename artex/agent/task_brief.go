@@ -277,8 +277,9 @@ func (t *ToolSet) extractIntentTargetHosts(it intentItem) []string {
 // checkActiveLeaseForNewIntent prevents the planner from queuing a competing
 // mutating intent against a host with an active (non-stale) mutation lease,
 // unless the intent is read-only or explicitly sets wait_for_lease=true.
+// AutoAR: an engine that hands out the checks by the line needs no such refusal.
 func (t *ToolSet) checkActiveLeaseForNewIntent(it intentItem) error {
-	if !intercept.StatefulGuardEnabled() || t.statefulGuard == nil || t.taskID <= 0 {
+	if !intercept.StatefulGuardEnabled() || t.statefulGuard == nil || t.taskID <= 0 || t.statefulGuard.LineInUse() {
 		return nil
 	}
 	if !intentLooksMutating(it.Summary) {

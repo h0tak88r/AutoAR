@@ -199,7 +199,7 @@ var routesNotOverMCP = func() map[string]string {
 		"GET /api", "GET /api/", "GET /health", "GET /metrics", "GET /docs", "GET /api/openapi.json", "GET /api/system/limits", "GET /api/system/heap", "GET /api/scope/debug")
 	add("the former way to read a scan, for old scripts; scan_detail and scan_results do it", "GET /scan/:scan_id/status", "GET /scan/:scan_id/results")
 	add("no page uses it any more",
-		"GET /api/coverage/programs", "GET /api/programs/sa", "PATCH /api/cves/:id/label", "POST /api/findings/report", "POST /api/scans/recount-findings", "POST /api/scope-autopilot/plan",
+		"GET /api/coverage/programs", "GET /api/programs/sa", "PATCH /api/cves/:id/label", "POST /api/scans/recount-findings", "POST /api/scope-autopilot/plan",
 		"GET /api/nuclei/templates", "POST /api/credentials/delete", "GET /api/digest/preview", "POST /api/digest/send", "POST /keyhack/validate",
 		"POST /api/money/holding", "POST /api/money/snapshot", "POST /api/money/seed", "POST /api/money/fx-refresh")
 	return out

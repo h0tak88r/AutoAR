@@ -11,6 +11,10 @@ A task closes its goals by proof: `prove_goal` accepts a finding or a fact only 
 | **Context window set on the model profile** | A profile left at `context_window_k = 0` is treated as a 200K window for compaction (`defaultWindowK` in `agent/provider.go`). A model served with 128K or less overflows before compaction starts. Set it a little below the served window, for example 120 for 128K. | LLM Configuration, the profile's context window |
 | **Enough parallel slots on the model server** | In our runs ARTEX made about as many concurrent model calls as workers plus three. With fewer parallel slots on the server, calls queue and intents run into their time limit. We served 2 workers with 5 slots. | Your model server (for example llama-server `--parallel`, vLLM, LM Studio) |
 
+## Reaching a model server on the Docker host
+
+The server refuses private and loopback model endpoints unless their exact `host:port` is listed. For Ollama on the same machine under OrbStack or Docker Desktop, set `ARTEX_LLM_PRIVATE_ENDPOINTS=host.docker.internal:11434` in `.env`, recreate the `artex` container, and give the model profile the base URL `http://host.docker.internal:11434/v1`. An empty base URL means `127.0.0.1`, which inside the container is the container itself. An image built before OrbStack support was added still refuses the OrbStack address, so rebuild or pull it first (for a source install, `up -d --build` with the same `-f` files you normally use).
+
 ## Symptoms and causes
 
 | What you see | Likely cause |

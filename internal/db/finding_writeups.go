@@ -21,6 +21,7 @@ import (
 // What can be asked of the queue.
 const (
 	WriteupDraft = "draft" // the shape, the accounts and the requests, without an AI
+	WriteupHit   = "hit"   // the short report of a scan's hit, by an AI, unasked and not checked
 	WriteupCheck = "check" // look at the text there is, and change nothing
 	WriteupWrite = "write" // write it, check it, correct it; a text of a person is only checked
 	// WriteupRewrite writes over a person's text as well: only they ask for it.
@@ -172,7 +173,7 @@ func QueueFindingCheck(id int64, byAdmin bool) error {
 const writeupByAdminHunt = 2
 
 func queueFindingWriteup(id int64, ask string, by int, instead bool) error {
-	size := map[string]int{WriteupDraft: 1, WriteupCheck: 2, WriteupWrite: 3, WriteupRewrite: 4}
+	size := map[string]int{WriteupDraft: 1, WriteupHit: 2, WriteupCheck: 3, WriteupWrite: 4, WriteupRewrite: 5}
 	if size[ask] == 0 {
 		return fmt.Errorf("unknown request %q", ask)
 	}
@@ -207,8 +208,8 @@ func queueFindingWriteup(id int64, ask string, by int, instead bool) error {
 		id, ask, by, at)
 }
 
-// NextFindingWriteup takes the next report out of the queue, the quick ones first; nil
-// when there is none.
+// NextFindingWriteup takes the next report out of the queue, the quick ones first and those
+// nobody asked for last; nil when there is none.
 func NextFindingWriteup() (*FindingWriteup, error) {
 	writeupMu.Lock()
 	defer writeupMu.Unlock()
@@ -218,7 +219,7 @@ func NextFindingWriteup() (*FindingWriteup, error) {
 	}
 	var out *FindingWriteup
 	err = c.query(`SELECT `+writeupCols+` FROM finding_writeups WHERE state = 'queued'
-		ORDER BY CASE ask WHEN 'draft' THEN 0 ELSE 1 END, queued_at, finding_id LIMIT 1`, func(r rowScanner) error {
+		ORDER BY CASE ask WHEN 'draft' THEN 0 WHEN 'hit' THEN 2 ELSE 1 END, queued_at, finding_id LIMIT 1`, func(r rowScanner) error {
 		out = &FindingWriteup{}
 		return scanWriteup(r, out)
 	})
@@ -355,7 +356,8 @@ func HuntEngineFindingOf(findingID int64) (m HuntEngineFinding, ok bool, err err
 		var linked, notified int
 		ok = true
 		err := r.Scan(&m.EngineID, &m.EngineCreated, &m.TaskID, &m.FindingID, &linked, &m.State, &m.Fields, &notified, &m.CreatedAt, &m.SyncedAt, &m.Sent)
-		m.Linked, m.Notified, m.TakenBack = linked != 0, notified != 0, notified == 2
+		m.Linked = linked != 0
+		m.setTold(notified)
 		return err
 	}, findingID)
 	return m, ok, err

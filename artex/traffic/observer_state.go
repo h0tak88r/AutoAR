@@ -46,7 +46,10 @@ type SignalTarget struct {
 	IncludeSubdomains bool
 }
 
-var errLeadsClosed = errors.New("traffic store is closed")
+var (
+	errLeadsClosed  = errors.New("traffic store is closed")
+	errLeadsEvicted = errors.New("task lead state was evicted")
+)
 
 // leadStore holds the states of all tasks. Its mutex covers the schedule and the
 // sizes, never a query, and is not taken together with that of a state.
@@ -71,9 +74,12 @@ type leadState struct {
 	taskID string
 
 	// Under store.mu. asked counts the reads and wakes, served is the last of them
-	// that a finished run has covered.
+	// that a finished run has covered. active pins the state against eviction while
+	// callers hold it; evicted prevents an evicted state from starting untracked work.
 	readAt        time.Time
 	bytes         int
+	active        int
+	evicted       bool
 	running       bool
 	asked, served uint64
 	read          uint64        // the last of asked that was a read
@@ -205,10 +211,11 @@ func (t *Traffic) TaskLeads(ctx context.Context, taskID int64, targets []SignalT
 	if len(wanted) == 0 {
 		return nil, 0, nil
 	}
-	st, err := t.leads.state(taskID)
+	st, release, err := t.leads.acquire(taskID)
 	if err != nil {
 		return nil, 0, err
 	}
+	defer release()
 	st.setTargets(wanted)
 	ticket, err := st.catchUpWithin(ctx)
 
@@ -298,8 +305,37 @@ func (s *leadStore) state(taskID int64) (*leadState, error) {
 	return st, nil
 }
 
-// evictLocked drops the states read least recently, other than keep, until the rest
-// is within the bounds.
+// acquire pins the task's leadState against eviction until the returned release
+// callback is invoked, preventing pre-start or mid-catchup eviction of live callers.
+func (s *leadStore) acquire(taskID int64) (*leadState, func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, nil, errLeadsClosed
+	}
+	st := s.states[taskID]
+	if st == nil {
+		st = &leadState{store: s, taskID: strconv.FormatInt(taskID, 10), kick: make(chan struct{}, 1), done: make(chan struct{}),
+			hosts: map[leadWindowKey]*leadWindow{}, shared: map[any]int{}, results: map[leadTarget]*leadResult{}, reindex: true}
+		s.states[taskID] = st
+	}
+	st.active++
+	st.readAt = time.Now()
+	s.evictLocked(st)
+	release := func() {
+		s.mu.Lock()
+		st.active--
+		st.readAt = time.Now()
+		if st.active == 0 {
+			s.evictLocked(st)
+		}
+		s.mu.Unlock()
+	}
+	return st, release, nil
+}
+
+// evictLocked drops the idle states read least recently, other than keep, until
+// the rest is within the bounds. States pinned by active callers are never evicted.
 func (s *leadStore) evictLocked(keep *leadState) {
 	for {
 		total := 0
@@ -307,13 +343,14 @@ func (s *leadStore) evictLocked(keep *leadState) {
 		var oldestID int64
 		for id, st := range s.states {
 			total += st.bytes
-			if st != keep && (oldest == nil || st.readAt.Before(oldest.readAt)) {
+			if st != keep && st.active == 0 && (oldest == nil || st.readAt.Before(oldest.readAt)) {
 				oldest, oldestID = st, id
 			}
 		}
 		if oldest == nil || total <= s.allBytes && len(s.states) <= s.maxStates {
 			return
 		}
+		oldest.evicted = true
 		delete(s.states, oldestID)
 		if oldest.cancel != nil {
 			oldest.cancel()
@@ -338,7 +375,7 @@ func (s *leadStore) wake(taskID string) {
 }
 
 func (s *leadStore) startLocked(st *leadState) {
-	if st.running || s.closed {
+	if st.running || st.evicted || s.closed {
 		return
 	}
 	st.running = true
@@ -355,6 +392,15 @@ func (s *leadStore) startLocked(st *leadState) {
 func (st *leadState) catchUpWithin(ctx context.Context) (ticket uint64, err error) {
 	s := st.store
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return 0, errLeadsClosed
+	}
+	if st.evicted {
+		s.mu.Unlock()
+		return 0, errLeadsEvicted
+	}
+	st.active++
 	st.asked++
 	st.read = st.asked
 	ticket = st.asked
@@ -369,12 +415,23 @@ func (st *leadState) catchUpWithin(ctx context.Context) (ticket uint64, err erro
 		select {
 		case <-done:
 		case <-ctx.Done():
+			s.mu.Lock()
+			st.active--
+			if st.active == 0 {
+				s.evictLocked(st)
+			}
+			s.mu.Unlock()
 			return ticket, nil
 		}
 		s.mu.Lock()
 	}
-	defer s.mu.Unlock()
-	return ticket, st.err
+	err = st.err
+	st.active--
+	if st.active == 0 {
+		s.evictLocked(st)
+	}
+	s.mu.Unlock()
+	return ticket, err
 }
 
 // run is the goroutine of a state.
@@ -838,8 +895,10 @@ func (st *leadState) bound() {
 
 	s := st.store
 	s.mu.Lock()
-	st.bytes = size
-	s.evictLocked(st)
+	if !st.evicted {
+		st.bytes = size
+		s.evictLocked(st)
+	}
 	s.mu.Unlock()
 }
 

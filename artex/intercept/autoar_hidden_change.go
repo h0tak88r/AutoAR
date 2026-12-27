@@ -139,14 +139,21 @@ type shellReader struct {
 	options  map[string]bool // variables that hold a method or a body for curl
 }
 
+// hides looks at every command that the words may run: behind an option of sudo and the
+// like that ARTEX does not know there is more than one.
 func (c shellReader) hides(words []callWord, redirs []*syntax.Redirect) bool {
-	prog, rest := unwrapSimpleCommand(words)
-	prog = strings.ToLower(prog)
+	readings, incomplete := unwrapReadings(words)
+	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
+		return c.programHides(strings.ToLower(r.prog), r.rest, words, redirs)
+	})
+}
+
+func (c shellReader) programHides(prog string, rest, words []callWord, redirs []*syntax.Redirect) bool {
 	switch {
-	case prog == "": // in a variable, or only env and the like
-		return slices.ContainsFunc(words, func(w callWord) bool { return !w.Literal })
 	case c.declared[prog], quietProgs[prog]:
 		return false
+	case prog == "" || isCommandWrapperName(prog): // in a variable, or only sudo and the like
+		return slices.ContainsFunc(words, func(w callWord) bool { return !w.Literal })
 	case prog == "eval":
 		payload, ok := extractEvalPayload(prog, rest)
 		return !ok || commandHidesChange(payload, c.depth+1)
@@ -176,8 +183,10 @@ func (c shellReader) hides(words []callWord, redirs []*syntax.Redirect) bool {
 			return shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
 		})
 	case prog == "parallel":
-		child := parallelChild(rest)
-		return c.depth > 3 || child == nil || shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
+		children := parallelChildren(rest)
+		return c.depth > 3 || len(children) == 0 || slices.ContainsFunc(children, func(child []callWord) bool {
+			return shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
+		})
 	case prog == "awk" || prog == "gawk" || prog == "mawk":
 		return slices.ContainsFunc(rest, func(w callWord) bool { return awkRunsRe.MatchString(wordText(w)) })
 	case prog == "openssl":
@@ -323,15 +332,23 @@ func pythonHidesChange(code string) bool {
 		return false
 	}
 	// Without its texts and comments, but with what stands in the braces of an f"...".
+	methods := pyMethodTextRe.FindAllStringSubmatch(code, -1)
 	code = pyCommentRe.ReplaceAllString(pyTextRe.ReplaceAllStringFunc(code, func(text string) string {
 		out := `""`
 		if prefix, _, _ := strings.Cut(text, text[len(text)-1:]); strings.ContainsAny(prefix, "fF") {
 			for _, in := range pyInBraceRe.FindAllStringSubmatch(text, -1) {
 				out += "," + in[1]
 			}
+			if out != `""` {
+				out = "[" + out + "]" // still one argument
+			}
 		}
 		return out
 	}), "")
+	if !requestsAreReads(code, methods) {
+		return true
+	}
+	code = pyCompileRe.ReplaceAllString(code, "re.match(")
 	runs := map[string]bool{}  // functions that the code declares or imports
 	holds := map[string]bool{} // names that it gives a value
 	for _, m := range pyImportRe.FindAllStringSubmatch(code, -1) {
@@ -341,7 +358,7 @@ func pythonHidesChange(code string) bool {
 			}
 			for _, name := range strings.Split(strings.Trim(m[2], "() \t"), ",") {
 				if f := strings.Fields(name); len(f) > 0 {
-					if pySendsRe.MatchString(f[0]) {
+					if pySendsRe.MatchString(f[0]) && f[0] != "Request" && (f[0] != "compile" || m[1] != "re") {
 						return true
 					}
 					runs[f[len(f)-1]] = true
@@ -389,7 +406,7 @@ func pythonHidesChange(code string) bool {
 		}
 	}
 	for _, m := range pyMethodRe.FindAllStringSubmatch(code, -1) {
-		if pySendsRe.MatchString(m[1]) {
+		if pySendsRe.MatchString(m[1]) && m[1] != "Request" {
 			return true
 		}
 	}
@@ -401,6 +418,99 @@ func pythonHidesChange(code string) bool {
 		}
 	}
 	return pyResultRe.MatchString(code)
+}
+
+// What makes another request of urllib's Request than a GET.
+var (
+	pyCompileRe    = regexp.MustCompile(`\bre\s*\.\s*compile\s*\(`)
+	pyMethodTextRe = regexp.MustCompile(`\bmethod\s*=\s*[rbuRBU]{0,2}["'](\w*)["']`)
+	pyRequestRe    = regexp.MustCompile(`\bRequest\b(\s*\()?`)
+	pyImportLineRe = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+urllib\.request[ \t]+import[ \t]*(?:\([^)]*\)|[^\n;]*)`)
+	pyChangedRe    = regexp.MustCompile(`\.\s*(?:data|method|get_method)\s*=(?:[^=]|$)|\badd_data\s*\(|\bsetattr\s*\(|\bRequest\s+as\b`)
+	pyOpenRe       = regexp.MustCompile(`\burlopen\s*\(`)
+	pyNamedRe      = regexp.MustCompile(`^(\w+)\s*=(?:[^=]|$)`)
+	pyIsTextRe     = regexp.MustCompile(`^method\s*=\s*""$`)
+)
+
+// requestsAreReads reports whether every Request of the code, whose texts are taken out, is
+// one of urllib that sends an address and headers, or says its method. methods are the ones
+// that stood in it.
+func requestsAreReads(code string, methods [][]string) bool {
+	for _, m := range pyOpenRe.FindAllStringIndex(code, -1) {
+		if args, _, ok := callArgs(code, m[1]); !ok || len(args) > 1 && !pyNamedRe.MatchString(args[1]) {
+			return false // the second one is what it posts
+		}
+	}
+	found := pyRequestRe.FindAllStringSubmatchIndex(pyImportLineRe.ReplaceAllStringFunc(code, func(line string) string { return strings.Repeat(" ", len(line)) }), -1)
+	if len(found) == 0 {
+		return true
+	}
+	if pyChangedRe.MatchString(code) || slices.ContainsFunc(methods, func(m []string) bool {
+		return !slices.Contains([]string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}, strings.ToUpper(m[1])) // no other check knows it
+	}) {
+		return false
+	}
+	for _, m := range found {
+		if m[2] < 0 {
+			return false // handed on
+		}
+		args, _, ok := callArgs(code, m[1])
+		if !ok {
+			return false
+		}
+		for i, a := range args {
+			name := pyNamedRe.FindStringSubmatch(a)
+			switch {
+			case name == nil && i == 0 && !strings.HasPrefix(a, "*"), name != nil && slices.Contains([]string{"url", "headers", "origin_req_host", "unverifiable"}, name[1]):
+			case name != nil && name[1] == "method" && pyIsTextRe.MatchString(a):
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// callArgs takes the arguments of a call apart. from is behind its opening bracket, and end
+// behind the closing one.
+func callArgs(code string, from int) (args []string, end int, ok bool) {
+	depth, start := 0, from
+	add := func(to int) {
+		if a := strings.TrimSpace(code[start:to]); a != "" {
+			args = append(args, a)
+		}
+		start = to + 1
+	}
+	for i := from; i < len(code); i++ {
+		switch b := code[i]; b {
+		case '\\':
+			i++
+		case '"', '\'':
+			quote := code[i : i+1]
+			if strings.HasPrefix(code[i:], strings.Repeat(quote, 3)) {
+				quote = strings.Repeat(quote, 3)
+			}
+			for i += len(quote); i < len(code) && !strings.HasPrefix(code[i:], quote); i++ {
+				if code[i] == '\\' {
+					i++
+				}
+			}
+			i += len(quote) - 1
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				add(i)
+				return args, i + 1, b == ')'
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				add(i)
+			}
+		}
+	}
+	return nil, 0, false
 }
 
 func quietModule(name string) bool {

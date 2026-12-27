@@ -122,13 +122,19 @@ func hasType(t string, v any) bool {
 func convert(t string, schema map[string]any, v any) (any, bool) {
 	text, isText := v.(string)
 	text = strings.TrimSpace(text)
-	parsed := func() (out any) { // the JSON value in a text
+	parse := func(text string) (out any) {
 		dec := json.NewDecoder(strings.NewReader(text))
 		dec.UseNumber()
 		if dec.Decode(&out) != nil || dec.More() {
 			return nil
 		}
 		return out
+	}
+	parsed := func() any { // the JSON value in a text
+		if out := parse(text); out != nil {
+			return out
+		}
+		return parse(mended(text))
 	}
 	switch t {
 	case "integer", "number", "boolean", "object":
@@ -158,6 +164,35 @@ func convert(t string, schema map[string]any, v any) (any, bool) {
 		}
 	}
 	return v, false
+}
+
+// mended closes a list or an object whose closing brackets at the very end are missing or
+// wrong, "" when that is not all. Nothing in front of them is guessed.
+func mended(text string) string {
+	body := strings.TrimRight(text, "]} \t\r\n")
+	var open []byte // the closing brackets it still needs, the last one first
+	inText := false
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; {
+		case inText && c == '\\':
+			i++
+		case c == '"':
+			inText = !inText
+		case inText:
+		case c == '[', c == '{':
+			open = append(open, c+2) // ']' and '}'
+		case c == ']', c == '}':
+			if len(open) == 0 || open[len(open)-1] != c {
+				return ""
+			}
+			open = open[:len(open)-1]
+		}
+	}
+	if inText {
+		return ""
+	}
+	slices.Reverse(open)
+	return body + string(open)
 }
 
 func toolSchema(tools []llm.ToolSchema, name string) map[string]any {

@@ -50,6 +50,7 @@ export interface Task {
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
   turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
+  auto_open_hosts?: boolean; // a new host that the hunt asks for opens without a person
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -525,11 +526,17 @@ export interface Blocker {
   intent?: string;
   host?: string; // of another kind than host: the closed host that it asks to open
   listed?: boolean; // the program's scope covers the host
+  hosts?: BlockerHost[]; // of another kind than host: several closed hosts that it asks to open
   call?: string; // what runs when the host opens, when more than the host is asked for
   account?: boolean; // a saved test account may be all it needs
   signups?: boolean; // the hunt has used up its sign-ups, and an admin can allow more
   until?: string; // when the check goes on without an answer
   same?: string[]; // the other intents and facts that one answer settles
+}
+
+export interface BlockerHost {
+  host: string;
+  listed?: boolean; // the program's scope covers the host
 }
 
 // How many addresses for sign-ups a hunt has used, how many it may use, and the most a hunt can get.
@@ -616,6 +623,9 @@ export interface Finding {
   finding_id?: string; // row id in the standalone findings table, the handle for status updates (may be missing for old in-task nodes)
   vulnclass: string;
   cwe?: string; // canonical CWE ID when vulnclass matches the embedded CWE catalog
+  cvss_vector?: string; // canonical CVSS v3.1 base vector; absent when unscored
+  cvss_score?: number; // derived from cvss_vector server-side; never stored or client-set
+  cvss_rating?: string; // qualitative rating derived from cvss_score (none|low|medium|high|critical)
   name?: string; // vulnerability name; display falls back to vulnclass when empty
   severity: Severity;
   status: FindingStatus;
@@ -1703,7 +1713,7 @@ export interface InterceptPending {
   decision_source?: "rule" | "model" | "target" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
   // rows decided before the column existed (shown as "Legacy").
-  decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "";
+  decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "automatic" | "";
   id: number;
   rule_id?: number;
   conversation_id?: number;
@@ -1763,7 +1773,7 @@ export interface JudgeUsage {
 export interface InterceptApprovalFilter {
   status?: InterceptPending["status"];
   decision_source?: "rule" | "model" | "unknown";
-  decided_by?: "human" | "rule" | "model" | "system" | "turbo";
+  decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "automatic";
 }
 
 // InterceptApprovalRow enriches InterceptPending with conversation/task and rule context.

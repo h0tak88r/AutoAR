@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -20,7 +21,8 @@ import (
 
 // What the engine's workers tested goes into AutoAR's Coverage, the credentials they
 // wrote on the assets of a target into Found Secrets, and the accounts they registered
-// into Test accounts. The news of the hunts comes with them.
+// into Test accounts, and what they proved later about a finding into its report. The news
+// of the hunts comes with them.
 
 const (
 	huntCoverageCursorKey = "hunt_engine.coverage_after"
@@ -41,6 +43,7 @@ type huntCoverageUpdate struct {
 	Reason   string   `json:"reason"`
 	Hosts    []string `json:"hosts"`
 	Unproven bool     `json:"unproven"` // nothing the hunt recorded shows the result
+	Check    string   `json:"check"`    // a clean result whose own facts say "blocked" or "incomplete"
 }
 
 type huntLeakedSecret struct {
@@ -81,6 +84,10 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 		return err
 	}
 	accountsAfter, _ := strconv.ParseInt(saved, 10, 64)
+	if saved, err = db.GetSetting(huntProofsCursorKey); err != nil {
+		return err
+	}
+	proofsAfter, _ := strconv.ParseInt(saved, 10, 64)
 	programs := map[int64]*huntProgram{}
 	told, err := huntToldSoFar()
 	if err != nil {
@@ -93,6 +100,7 @@ func syncHuntUpdates(ctx context.Context, cl *huntengine.Client) error {
 	// A row that could not be stored comes again with the next round. The news is
 	// told all the same.
 	var failed error
+	walls := huntWalls{}
 pages:
 	for range huntUpdatePagesMax {
 		var out struct {
@@ -102,10 +110,12 @@ pages:
 			SecretsTo int64                `json:"secrets_next"`
 			Accounts  []huntSavedAccount   `json:"accounts"`
 			AccountTo int64                `json:"accounts_next"`
+			Proofs    []huntLaterProof     `json:"proofs"`
+			ProofsTo  int64                `json:"proofs_next"`
 			More      bool                 `json:"more"`
 			huntNews
 		}
-		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d&secrets_after=%d&accounts_after=%d&ended_after=%d", after, secretsAfter, accountsAfter, told.endedAfter()), nil, &out); err != nil {
+		if err := cl.JSON(ctx, http.MethodGet, fmt.Sprintf("/api/autoar/updates?coverage_after=%d&secrets_after=%d&accounts_after=%d&proofs_after=%d&ended_after=%d", after, secretsAfter, accountsAfter, proofsAfter, told.endedAfter()), nil, &out); err != nil {
 			return err
 		}
 		news = out.huntNews
@@ -131,6 +141,17 @@ pages:
 			if !ok {
 				log.Printf("[hunt-engine] coverage %d of task %d names no host or class, left out", u.ID, u.TaskID)
 				continue
+			}
+			if u.Outcome == "no_issue_found" || u.Outcome == "ruled_out" {
+				status, err := walls.status(ctx, cl, u.TaskID, cell.Host)
+				if err != nil {
+					failed = fmt.Errorf("coverage %d: %w", u.ID, err)
+					break pages
+				}
+				if status > 0 {
+					cell.Result, cell.Reason = db.CoverageBlocked, "waf"
+					cell.Detail = fmt.Sprintf("The host gave every request of this hunt the same refusal (%d).\n%s", status, cell.Detail)
+				}
 			}
 			if err := recordHuntCell(cell); err != nil {
 				failed = fmt.Errorf("coverage %d: %w", u.ID, err)
@@ -159,11 +180,23 @@ pages:
 				return err
 			}
 		}
+		for _, p := range out.Proofs {
+			if err := storeHuntProof(p, hide); err != nil {
+				failed = fmt.Errorf("later proof %d of task %d: %w", p.ID, p.TaskID, err)
+				break pages
+			}
+		}
+		if out.ProofsTo != proofsAfter {
+			proofsAfter = out.ProofsTo
+			if err := db.SetSetting(huntProofsCursorKey, strconv.FormatInt(proofsAfter, 10)); err != nil {
+				return err
+			}
+		}
 		if !out.More {
 			break
 		}
 	}
-	return errors.Join(failed, tellHuntNews(news, told, hide))
+	return errors.Join(failed, placeHuntProofs(news.Hunts, time.Now()), tellHuntNews(news, told, hide))
 }
 
 // storeHuntSecret puts a leaked value into Found Secrets, which only the admin
@@ -328,13 +361,24 @@ func huntCoverageCell(u huntCoverageUpdate, p *huntProgram, hide *strings.Replac
 			cell.Result = db.CoveragePartial
 			detail = append(detail, "Said to be clean, without evidence.")
 		}
+		switch {
+		case u.Check == "blocked":
+			cell.Result, cell.Reason = db.CoverageBlocked, "other"
+			detail = append(detail, "The check itself says that it was blocked.")
+		case u.Check != "":
+			cell.Result = db.CoveragePartial
+			detail = append(detail, "The check itself says that it was not finished.")
+		case cell.Area == "" || !strings.HasPrefix(cell.Area, "/") && huntNamesHost(u.Surface):
+			cell.Result = db.CoveragePartial
+			detail = append(detail, "One check of this host, not all of it.")
+		}
 	case "not_applicable":
 		cell.Result = db.CoverageSkipped
 		detail = []string{"Does not apply. " + detail[0]}
 	default:
 		cell.Result = db.CoveragePartial
 	}
-	if u.Unproven && cell.Result != db.CoveragePartial {
+	if u.Unproven && cell.Result != db.CoveragePartial && cell.Result != db.CoverageBlocked {
 		cell.Result = db.CoveragePartial
 		detail = append(detail, "Nothing the hunt recorded shows this result yet.")
 	}
@@ -361,26 +405,33 @@ func huntCellProgram(host string, p *huntProgram) (platform, handle string) {
 
 // huntSurface reads the host and the path of what a worker wrote as the tested
 // surface: a full URL, "GET /api/orders/{id}", or a host with a path. A bare path
-// belongs to the one host its intent, or else the program, has.
+// belongs to the one host its intent, or else the program, has. Without a path the area
+// is what the worker wrote beside the host, "" for a host alone.
 func huntSurface(s string, hosts []string, p *huntProgram) (host, area string) {
-	path := ""
-	for _, w := range strings.Fields(s) {
+	path, words := "", strings.Fields(s)
+	rest := words
+	for i, w := range words {
 		w = strings.Trim(w, "`\"'(),;")
 		if _, rest, ok := strings.Cut(w, "://"); ok {
 			w = rest
 		} else if !strings.HasPrefix(w, "/") && !strings.Contains(w, ".") {
 			continue
 		}
-		h, rest, _ := strings.Cut(w, "/")
+		if huntToolPath.MatchString(w) {
+			continue
+		}
+		h, after, _ := strings.Cut(w, "/")
 		if h != "" {
 			if path != "" {
 				break
 			}
-			host = huntCoverageHost(h)
+			if host = huntCoverageHost(h); host != "" {
+				rest = slices.Delete(slices.Clone(words), i, i+1)
+			}
 		}
 		if host != "" || h == "" {
 			// "shop.example /api/orders": the path is the next word.
-			if path = "/" + rest; path != "/" {
+			if path = "/" + after; path != "/" {
 				break
 			}
 		}
@@ -411,10 +462,89 @@ func huntSurface(s string, hosts []string, p *huntProgram) (host, area string) {
 		}
 		host = found[0]
 	}
-	if path == "" {
-		return host, clipRunes(strings.TrimSpace(s), 300)
+	if area = huntCoverageArea(path); area == "" {
+		area = clipRunes(strings.Trim(strings.Join(rest, " "), " /:,;-\u2013\u2014"), 300)
+		if huntMethod.MatchString(area) {
+			area = ""
+		}
 	}
-	return host, huntCoverageArea(path)
+	return host, area
+}
+
+// huntNamesHost tells whether a surface names its host itself.
+func huntNamesHost(s string) bool {
+	host, _ := huntSurface(s, nil, nil)
+	return host != ""
+}
+
+var huntMethod = regexp.MustCompile(`^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$`)
+
+// huntToolPath is a file of the hunt's own machine in a worker's words, no path of a target.
+var huntToolPath = regexp.MustCompile(`^/(?:opt|tmp|app/data|usr/(?:share|local))/`)
+
+// huntWalls are the hosts of hunts that refused every request with the same answer, as a
+// block page in front of an application does. Who meets one has tested nothing.
+type huntWalls map[string]int
+
+const (
+	huntWallMin    = 20 // equal refusals before a host counts as closed
+	huntWallSpread = 12 // characters they may differ in: the number of a request stands in some
+)
+
+// status is the status of that answer, 0 when the host has others or too few.
+func (w huntWalls) status(ctx context.Context, cl *huntengine.Client, task int64, host string) (int, error) {
+	key := fmt.Sprintf("%d %s", task, host)
+	if status, known := w[key]; known {
+		return status, nil
+	}
+	type exchange struct {
+		Method  string `json:"method"`
+		URL     string `json:"url"`
+		Status  int    `json:"status"`
+		RespLen int64  `json:"resp_len"`
+	}
+	recorded := func(class, size string) ([]exchange, error) {
+		var out struct {
+			Exchanges []exchange `json:"exchanges"`
+		}
+		q := url.Values{"task_id": {strconv.FormatInt(task, 10)}, "host": {host}, "q": {"://" + host}, "size": {size}}
+		if class != "" {
+			q.Set("status", class)
+		}
+		err := cl.JSONAs(ctx, "autoar", huntengine.RoleAdmin, http.MethodGet, "/api/traffic?"+q.Encode(), nil, &out)
+		return slices.DeleteFunc(out.Exchanges, func(x exchange) bool { // host also finds longer names
+			return x.Method == http.MethodHead || huntCoverageHost(x.URL) != host
+		}), err
+	}
+	newest, err := recorded("", "200")
+	if err != nil {
+		return 0, err
+	}
+	w[key] = 0
+	if len(newest) < huntWallMin {
+		return 0, nil
+	}
+	status, least, most := newest[0].Status, newest[0].RespLen, newest[0].RespLen
+	for _, x := range newest {
+		least, most = min(least, x.RespLen), max(most, x.RespLen)
+		if x.Status != status || most-least > huntWallSpread || status != http.StatusForbidden && status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
+			return 0, nil
+		}
+	}
+	// Before the newest ones: a host that let one through, or that knows a missing sign-in or a
+	// wrong path, has an application behind it.
+	for _, class := range []string{"2xx", "401", "404"} {
+		others, err := recorded(class, "50")
+		if err != nil {
+			delete(w, key)
+			return 0, err
+		}
+		if len(others) > 0 {
+			return 0, nil
+		}
+	}
+	w[key] = status
+	return status, nil
 }
 
 func huntCoverageHost(s string) string {

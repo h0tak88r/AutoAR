@@ -237,6 +237,43 @@ func TestHuntReadsAllMailWhileTheSwitchIsOn(t *testing.T) {
 	}
 }
 
+// An agent often searches for the address it was given instead of reading its mails. That works
+// without the switch, and finds nothing else.
+func TestHuntSearchesForAGivenAddress(t *testing.T) {
+	x := newAllMailTest(t)
+	hunt, other := x.hunt(), x.hunt()
+	mine, theirs := x.address(hunt, "app.acme.example"), x.address(other, "app.acme.example")
+	now := time.Now()
+	x.g.Mails = []fakegoogle.Mail{
+		{To: mine, From: "Acme <no-reply@app.acme.example>", Subject: "Your code", Text: "code 111111", At: now},
+		{To: theirs, From: "Acme <no-reply@app.acme.example>", Subject: "Of another hunt", Text: "code 222222", At: now},
+		{To: x.g.Address, From: "a@example.org", Subject: "About " + mine, Text: "private", At: now},
+	}
+	finds := func(query string, want ...string) {
+		t.Helper()
+		if code, out := x.ask("search", hunt.finds(query)); code != http.StatusOK || !slices.Equal(mailSubjects(out), want) {
+			t.Errorf("search %q: %d %v, want %q", query, code, out, want)
+		}
+	}
+	for _, query := range []string{mine, " " + strings.ToUpper(mine) + " ", "to:" + mine, "acme code " + mine} {
+		finds(query, "Your code")
+	}
+	if code, out := x.ask("mails", hunt.asks("address", " "+strings.ToUpper(mine))); code != http.StatusOK || !slices.Equal(mailSubjects(out), []string{"Your code"}) {
+		t.Errorf("the mails to it: %d %v", code, out)
+	}
+	for _, query := range []string{"", "acme code", theirs, x.g.Address} {
+		if code, out := x.ask("search", hunt.finds(query)); code != http.StatusForbidden || out["mails"] != nil || out["error"] != huntMailAllOff {
+			t.Errorf("search %q: %d %v", query, code, out)
+		}
+	}
+	if !strings.Contains(huntMailAllOff, `"Hunts may read all mail" is switched off in AutoAR's Settings, Integrations`) {
+		t.Error("the refusal does not say which switch it is and where")
+	}
+	x.switchAll(true)
+	finds(mine, "Your code")
+	finds("about "+mine, "Your code", "Of another hunt", "About "+mine) // the pretend Google finds everything
+}
+
 // All mailboxes are searched at once, and one that does not work does not hide the others.
 func TestAllMailOfSeveralMailboxes(t *testing.T) {
 	x := newAllMailTest(t)

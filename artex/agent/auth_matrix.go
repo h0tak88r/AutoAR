@@ -487,6 +487,7 @@ func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traf
 	}
 	req.SendCheck = lease
 	s.sent++
+	policyStart := captureWirePolicyStart(s.ctx)
 	res, err := wire.DoRawHTTP(s.ctx, req, wirePolicyDial(s.ctx, s.tool))
 	if res.TransportError {
 		notifyWireTransportError(s.ctx, req)
@@ -494,7 +495,7 @@ func (s *authMatrixSender) deliver(req wire.RawHTTPRequest, mutation bool) (traf
 	shown := authMatrixAnswer{Status: res.StatusCode, Bytes: len(res.ResponseBody), ms: res.DurationMS}
 	if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
 		var recErr error
-		if shown.ExchangeID, recErr = recordWireExchange(s.ctx, req, res, wireErrString(err)); recErr != nil {
+		if shown.ExchangeID, recErr = recordWireExchange(s.ctx, req, res, wireErrString(err), policyStart); recErr != nil {
 			s.stopped = "recording_failed"
 			shown.Error = "not_recorded"
 			return traffic.AccessAnswer{}, shown

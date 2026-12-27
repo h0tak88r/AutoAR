@@ -1,11 +1,14 @@
 package db
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildCoverageLedgerGaps(t *testing.T) {
@@ -264,6 +267,17 @@ func TestNormalizeCoverageEntry(t *testing.T) {
 		t.Fatalf("normalised=%+v", e)
 	}
 	ok := CoverageEntry{Surface: "/s", RiskArea: "xss", Outcome: OutcomeReported}
+	for _, tc := range []struct{ vector, surface, stored string }{
+		{"http:GET", "/items", "http:get"},
+		{"custom", "GET /items", "custom"},
+	} {
+		entry := ok
+		entry.Surface, entry.Vector = "GET /items", tc.vector
+		got, err := normalizeCoverageEntries(entry)
+		if err != nil || len(got) != 1 || got[0].Surface != tc.surface || got[0].Vector != tc.stored {
+			t.Fatalf("vector %q: %+v, %v", tc.vector, got, err)
+		}
+	}
 	for _, c := range []struct {
 		name string
 		edit func(*CoverageEntry, int)
@@ -280,12 +294,199 @@ func TestNormalizeCoverageEntry(t *testing.T) {
 		if _, err := normalizeCoverageEntries(at); err != nil {
 			t.Errorf("%s at the limit refused: %v", c.name, err)
 		}
-		want := c.name + " too long (max " + strconv.Itoa(c.max) + ")"
-		if _, err := normalizeCoverageEntries(over); err == nil || err.Error() != want {
-			t.Errorf("%s over the limit: err=%v, want %q", c.name, err, want)
+		want := "COVERAGE_FIELD_TOO_LONG " + c.name + "=" + strconv.Itoa(c.max+1) + "/" + strconv.Itoa(c.max)
+		if _, err := normalizeCoverageEntries(over); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s over the limit: err=%v, want containing %q", c.name, err, want)
 		}
 	}
 	if _, err := normalizeCoverageEntries(CoverageEntry{Surface: "\n\t", RiskArea: "xss", Outcome: OutcomeReported}); err == nil {
 		t.Fatal("blank surface accepted")
+	}
+	_, err = normalizeCoverageEntries(CoverageEntry{
+		Surface: strings.Repeat("s", MaxCoverageSurface+1), RiskArea: "xss", Outcome: OutcomeReported,
+		Actor: strings.Repeat("界", MaxCoverageActor+1), Reason: strings.Repeat("r", MaxCoverageReason+1),
+	})
+	if err == nil || !strings.Contains(err.Error(), "COVERAGE_FIELD_TOO_LONG") ||
+		!strings.Contains(err.Error(), "surface=201/200") || !strings.Contains(err.Error(), "actor=129/128") || !strings.Contains(err.Error(), "reason=501/500") {
+		t.Fatalf("multi-field length error = %v", err)
+	}
+}
+
+func assertDiscoveryRollback(t *testing.T, d *DB, task *Task, label string, wantFacts, wantSeeds int) {
+	t.Helper()
+	var facts, edges, seeds, ledger, history, frontier int
+	err := d.QueryRow(`SELECT
+    (SELECT COUNT(*) FROM exploration_nodes WHERE exploration_id=$2 AND kind='fact' AND state<>'origin'),
+    (SELECT COUNT(*) FROM exploration_edges WHERE exploration_id=$2),
+    COUNT(*) FILTER (WHERE surface LIKE '/seed%'), COUNT(*),
+    (SELECT COUNT(*) FROM coverage_ledger_history WHERE task_id=$1),
+    (SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1)
+FROM coverage_ledger WHERE task_id=$1`, task.ID, task.ExplorationID).Scan(&facts, &edges, &seeds, &ledger, &history, &frontier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if facts != wantFacts || edges != 0 || seeds != wantSeeds || ledger != wantSeeds || history != 0 || frontier != 0 {
+		t.Fatalf("%s: facts=%d (want %d) edges=%d ledger=%d seeds=%d (want %d) history=%d frontier=%d",
+			label, facts, wantFacts, edges, ledger, seeds, wantSeeds, history, frontier)
+	}
+}
+
+func TestRecordCoverageWithDiscoveryFactRollsBack(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ctx := context.Background()
+	task, err := d.CreateTaskWithOptions("coverage-atomic-rollback", "g", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	other, err := d.CreateTaskWithOptions("coverage-atomic-other", "g", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(other.ID) })
+	ts := d.Exploration(task.ExplorationID)
+	otherTS := d.Exploration(other.ExplorationID)
+	entry := CoverageEntry{Surface: "/api", RiskArea: "route_discovery", Outcome: OutcomeNoIssueFound, Evidence: "fixture"}
+	payload := map[string]any{"subtype": FactSubtypeDiscoveryCoverage, "summary": "discovery fixture"}
+	if err := d.Assets().RecordCoverageWithDiscoveryFact(ctx, task.ID, entry, ts, 999999999, payload); err == nil {
+		t.Fatal("invalid intent source accepted")
+	}
+	assertDiscoveryRollback(t, d, task, "invalid source", 0, 0)
+	factID, err := ts.AddNode(KindFact, map[string]any{"summary": "not an intent"}, 0, "confirmed", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Assets().RecordCoverageWithDiscoveryFact(ctx, task.ID, entry, ts, factID, payload); err == nil {
+		t.Fatal("non-intent source accepted")
+	}
+	assertDiscoveryRollback(t, d, task, "non-intent source", 1, 0)
+	if err := d.Assets().RecordCoverageWithDiscoveryFact(ctx, task.ID, entry, otherTS, 0, payload); err == nil {
+		t.Fatal("task/exploration mismatch accepted")
+	}
+	assertDiscoveryRollback(t, d, task, "mismatched task", 1, 0)
+	assertDiscoveryRollback(t, d, other, "mismatched exploration", 0, 0)
+	if err := d.Assets().RecordCoverageWithDiscoveryFact(ctx, task.ID, entry, ts, 0, map[string]any{"summary": "nul\x00payload"}); err == nil || !strings.Contains(err.Error(), "NUL") {
+		t.Fatalf("NUL payload error = %v", err)
+	}
+	assertDiscoveryRollback(t, d, task, "NUL payload", 1, 0)
+	// Reach the row cap after both the fact and its yields edge have been inserted.
+	intent, err := ts.AddIntent(map[string]any{"summary": "fixture intent"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
+SELECT $1, '/seed'||g, 'xss', '', '', 'needs_follow_up', '', '', '', NULL FROM generate_series(1,$2::int) g`, task.ID, MaxCoverageRowsPerTask); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Assets().RecordCoverageWithDiscoveryFact(ctx, task.ID, CoverageEntry{Surface: "/new", RiskArea: "xss", Outcome: OutcomeNeedsFollowUp}, ts, intent, payload); err == nil || !strings.Contains(err.Error(), "coverage ledger full") {
+		t.Fatalf("ledger-full error = %v", err)
+	}
+	assertDiscoveryRollback(t, d, task, "full ledger", 1, MaxCoverageRowsPerTask)
+	// A deadline on the lock holder releases the row even if cancellation regresses.
+	lockCtx, unlock := context.WithTimeout(t.Context(), 3*time.Second)
+	defer unlock()
+	lock, err := d.BeginTx(lockCtx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback()
+	if _, err := lock.ExecContext(lockCtx, `SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = d.Assets().RecordCoverageWithDiscoveryFact(cctx, other.ID, CoverageEntry{Surface: "/cancel", RiskArea: "xss", Outcome: OutcomeNeedsFollowUp}, otherTS, 0, payload)
+	elapsed := time.Since(start)
+	unlock()
+	if !errors.Is(err, context.DeadlineExceeded) || elapsed > 2*time.Second {
+		t.Fatalf("cancellation did not interrupt lock wait with deadline: err=%v elapsed=%v", err, elapsed)
+	}
+	assertDiscoveryRollback(t, d, other, "cancelled", 0, 0)
+}
+
+func TestRecordCoverageWithDiscoveryFactIntentIdentity(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ctx := context.Background()
+	payload := map[string]any{"subtype": FactSubtypeDiscoveryCoverage, "summary": "intent identity fixture"}
+	makeTask := func(name string) (*Task, *ExplorationStore, int64) {
+		t.Helper()
+		task, err := d.CreateTaskWithOptions(name, "g", TaskCreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+		ts := d.Exploration(task.ExplorationID)
+		intent, err := ts.AddIntent(map[string]any{"summary": "fixture intent"}, 0, nil, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task, ts, intent
+	}
+	entry := CoverageEntry{Surface: "/api", RiskArea: "route_discovery", Outcome: OutcomeNoIssueFound, Evidence: "fixture"}
+	for _, tc := range []struct {
+		name        string
+		entryIntent bool
+		argIntent   bool
+		mismatch    bool
+		wantReady   bool
+	}{
+		{"argument only", false, true, false, true},
+		{"entry only", true, false, false, true},
+		{"mismatch", true, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, ts, intent := makeTask("coverage-identity-" + tc.name)
+			e := entry
+			arg := int64(0)
+			if tc.entryIntent {
+				e.IntentID = intent
+			}
+			if tc.argIntent {
+				arg = intent
+			}
+			if tc.mismatch {
+				otherIntent, err := ts.AddIntent(map[string]any{"summary": "other fixture intent"}, 0, nil, "fixture")
+				if err != nil {
+					t.Fatal(err)
+				}
+				arg = otherIntent
+			}
+			err := d.Assets().RecordCoverageWithDiscoveryFact(ctx, task.ID, e, ts, arg, payload)
+			if tc.mismatch {
+				if err == nil {
+					t.Fatal("mismatched intent accepted")
+				}
+				assertDiscoveryRollback(t, d, task, "mismatched intent", 0, 0)
+				return
+			}
+			if err != nil {
+				t.Fatalf("write failed: %v", err)
+			}
+			var ledgerIntent int64
+			if err := d.QueryRow(`SELECT COALESCE(intent_id,0) FROM coverage_ledger WHERE task_id=$1 AND surface='/api'`, task.ID).Scan(&ledgerIntent); err != nil || ledgerIntent != intent {
+				t.Fatalf("ledger intent = %d err=%v, want %d", ledgerIntent, err, intent)
+			}
+			var historyIntent int64
+			if err := d.QueryRow(`SELECT COALESCE(intent_id,0) FROM coverage_ledger_history WHERE task_id=$1 ORDER BY id DESC LIMIT 1`, task.ID).Scan(&historyIntent); err != nil || historyIntent != intent {
+				t.Fatalf("history intent = %d err=%v, want %d", historyIntent, err, intent)
+			}
+			var factID int64
+			if err := d.QueryRow(`SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND state<>'origin'`, task.ExplorationID).Scan(&factID); err != nil {
+				t.Fatal(err)
+			}
+			var edge bool
+			if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_edges WHERE exploration_id=$1 AND src_id=$2 AND rel=$3 AND dst_id=$4)`, task.ExplorationID, intent, RelYields, factID).Scan(&edge); err != nil || !edge {
+				t.Fatalf("yields edge = %v err=%v", edge, err)
+			}
+		})
 	}
 }

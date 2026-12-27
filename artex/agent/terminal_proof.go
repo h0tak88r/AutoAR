@@ -31,7 +31,7 @@ func endOnTerminalProof(opts *agentcore.Options, met func() bool) *terminalProof
 	proof := &terminalProof{Provider: opts.Provider, met: met}
 	if opts.Compactor == nil && opts.Compaction != nil {
 		// What agentcore builds from Compaction, which it ignores next to a Compactor.
-		opts.Compactor = compaction.New(*opts.Compaction, compaction.ProviderSummarizer(opts.Provider, opts.MaxTokens, opts.NonStreaming))
+		opts.Compactor = compaction.New(*opts.Compaction, compaction.ProviderSummarizer(newWholeSummaries(opts.Provider), opts.MaxTokens, opts.NonStreaming)) // AutoAR: newWholeSummaries
 		opts.Compaction = nil
 	}
 	if opts.Compactor != nil {

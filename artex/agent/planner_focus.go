@@ -102,6 +102,9 @@ func closedCheckpoints(ts *db.ExplorationStore, nodes []*db.Node) (map[int64]boo
 	}
 	closed := map[int64]bool{}
 	for _, in := range intents {
+		if lostBranch(in) {
+			continue // the winner of its tournament decides
+		}
 		switch in.State {
 		case "done", "exhausted", "blocked", "stopped":
 			for _, id := range continues[in.ID] {
@@ -110,7 +113,7 @@ func closedCheckpoints(ts *db.ExplorationStore, nodes []*db.Node) (map[int64]boo
 		}
 	}
 	for _, in := range intents {
-		unfinished := in.State == "exhausted" || in.State == "blocked" || in.State == "stopped"
+		unfinished := !lostBranch(in) && (in.State == "exhausted" || in.State == "blocked" || in.State == "stopped")
 		for _, id := range wrote[in.ID] {
 			closed[id] = closed[id] || !unfinished
 		}

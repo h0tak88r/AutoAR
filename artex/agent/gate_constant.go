@@ -821,7 +821,7 @@ func routeMatchesText(text, host, path string) bool {
 	lower := strings.ToLower(text)
 	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	path = strings.ToLower(strings.TrimSpace(path))
-	if path == "" || !strings.Contains(lower, path) {
+	if path == "" || !strings.Contains(lower, path) || !namesRoute(lower, host, path) { // AutoAR
 		return false
 	}
 	if host == "" {
@@ -837,7 +837,7 @@ func routeMatchesText(text, host, path string) bool {
 			}
 		}
 	}
-	if sawHost {
+	if sawHost || namesOtherHost(lower, host) { // AutoAR
 		return false
 	}
 	return true

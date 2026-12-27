@@ -51,10 +51,32 @@ var (
 	// A need for a way to a host.
 	opensHost = regexp.MustCompile(`(?i)\b(?:open|opens|opened|allow\w*|approv\w*|access|egress|reach\w*|scope|unblock\w*|permi\w*|network)\b`)
 
-	// A need for exactly that: the way to a host is opened.
-	asksToOpen = regexp.MustCompile(`(?i)\b(?:open(?:s|ed|ing)?|unblock\w*|allow\w*|approv\w*|permi\w*|grant\w*|access|egress|reach\w*|scope)\b`)
+	// A need for exactly that: the way to a host is opened. \x00 stands for its name (hostLists).
+	asksToOpen = regexp.MustCompile(`(?i)\b(?:open(?:s|ed|ing)?|unblock\w*|allow\w*|approv\w*|permi\w*|grant\w*|access|egress|reach\w*|scope|(?:white|allow)list\w*)\b|` +
+		`\badd(?:s|ed|ing)?\s(?:[^.;]{0,60}\b(?:exact_)?hosts?\b|\x00)`)
+	aboutHosts = regexp.MustCompile(`(?i)\b(?:hosts?|exact_host|network_access|egress|scope|(?:white|allow)list\w*)\b`)
+	anyHosts   = regexp.MustCompile(`(?i)\b(?:hosts|exact_host|egress)\b`)
+
 	// One name of the Internet, bare or as an address without anything behind it.
 	plainHost = regexp.MustCompile(`(?i)^(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9]))/?$`)
+	// Something like one that no click opens: a pattern, a port, a path, an address, a wrong sign.
+	oddHost = regexp.MustCompile(`(?i)[*@\\\[]|%[0-9a-f]{2}|://|\w\.\w\w|^\d+\.\d+\.\d+\.\d+`)
+	// mut.py and shared/hosts.json are files of the hunt, although .py and .sh are countries.
+	fileName = regexp.MustCompile(`(?i)^(?:[\w-]+/)*[\w-]+\.(?:json|txt|csv|py|sh|js|md|log|zip|html?|xml|ya?ml|map)$`)
+	// What parts the words in which a name can stand, and what stands between two of a list.
+	hostWord = regexp.MustCompile("[^\\s\\p{Z}\"'`,;()<>“”‘’–—]+")
+	hostGap  = regexp.MustCompile("(?i)^[\\s\"'`“”‘’]*(?:\\([^()]{0,80}\\))?[\\s,()\"'`“”‘’]*(?:(?:and|or|plus|&|/|as well as)[\\s\"'`“”‘’]*)?$")
+
+	// What says that a host is closed for the hunt, and what only sounds like it.
+	saysClosed = regexp.MustCompile(`(?i)\b(?:closed|den(?:y|ies|ied)|refus(?:ed|es)|unlisted|not (?:listed|open|opened|approved|allowed)|` +
+		`(?:out[- ]of|outside|not (?:in|within|part of))[- ](?:of )?(?:the |its |this )?(?:[\w']+ )?scope|blocked by (?:the )?(?:[\w-]+ )?(?:guard|gate|scope|egress))\b`)
+	otherwise = regexp.MustCompile(`(?i)\b(?:sign[- ]?ups?|registrations?|connections?)\b[^.;,]{0,20}\b(?:closed|refused|denied)\b`)
+	// "a.example.org is closed" and "a.example.org (closed)" are about the name before it, and so
+	// is what a new part of the sentence follows on: "a.example.org, which the guard denied, and
+	// b.example.org".
+	closedIsIt = regexp.MustCompile(`(?i)^\W*(?:(?:each|both|all) )?(?:is|are|was|were|stays?|stayed|remains?|returned|returns|answered|answers|got|gets)\s+(?:[\w-]+\s+){0,2}(?:\w+=)?$|^\s*(?:[(:=→]|->|-)[^()]*$`)
+	nextClause = regexp.MustCompile(`(?i)[,:)]\s*\w|\b(?:and|but|while|so|because|whereas)\b`)
+	sentences  = regexp.MustCompile(`[;\n]|\.\s`)
 
 	// The addresses for sign-ups that a hunt has are used up (AutoAR's refusal and what
 	// agents make of it).
@@ -86,17 +108,15 @@ func needsPerson(all []Blocker, hosts []HostAsk) []Blocker {
 	}
 	slices.SortStableFunc(all, func(a, b Blocker) int { return rank(a) - rank(b) })
 	for _, b := range all {
-		b.First = b.Since
+		b.First, b.Hosts = b.Since, b.hostsToOpen()
 		if b.Kind == BlockerFact {
 			// A question about it is shown: its check stands still until somebody answers.
 			if OnlyLease(b.need()) {
 				continue
 			}
 			b.Needs = WithoutLease(b.Needs)
-			if ask := hostNeeded(b, hosts); ask != nil && !ask.Open {
-				if (ask.Decided.After(b.Since) || ask.Denied) && onlyOpens(b, ask.Host) {
-					continue // a person has decided about that host since, or refused it before
-				}
+			if ask, done := hostNeeded(b, hosts); done {
+				continue
 			} else if ask != nil {
 				i := slices.IndexFunc(out, func(o Blocker) bool { return o.Kind == BlockerHost && o.Host == ask.Host })
 				if i >= 0 {
@@ -108,7 +128,7 @@ func needsPerson(all []Blocker, hosts []HostAsk) []Blocker {
 				continue
 			}
 		}
-		if i := slices.IndexFunc(out, func(o Blocker) bool { return sameNeed(o, b) || saidAgain(o, b) }); i >= 0 {
+		if i := slices.IndexFunc(out, func(o Blocker) bool { return sameNeed(o, b) || saidAgain(o, b) || o.opensAny() && b.opensAny() }); i >= 0 {
 			out[i].join(b)
 			continue
 		}
@@ -124,29 +144,52 @@ func (b *Blocker) join(other Blocker) {
 	if other.Since.Before(b.First) {
 		b.First = other.Since
 	}
-}
-
-// hostNeeded is the request for the host that a blocked fact wants opened.
-func hostNeeded(b Blocker, hosts []HostAsk) *HostAsk {
-	if !opensHost.MatchString(b.Needs + " " + b.Text) {
-		return nil
-	}
-	named := names(b.Needs)
-	if len(named) == 0 {
-		named = names(b.Text)
-	}
-	for i, h := range hosts {
-		if slices.Contains(named, h.Host) {
-			return &hosts[i]
+	for _, host := range other.Hosts {
+		if b.Kind != BlockerHost && !slices.Contains(b.Hosts, host) {
+			b.Hosts = append(b.Hosts, host)
 		}
 	}
-	return nil
 }
 
-// onlyOpens reports whether a blocked fact needs nothing of a person but the way to host.
-func onlyOpens(b Blocker, host string) bool {
+// hostNeeded looks for the hosts that a blocked fact wants opened among the requests. It is
+// done when a person has decided about all of them since, or refused them before, and it needs
+// nothing else. ask is a request that still waits, when every host has one or is decided.
+func hostNeeded(b Blocker, hosts []HostAsk) (ask *HostAsk, done bool) {
+	if !opensHost.MatchString(b.Needs + " " + b.Text) {
+		return nil, false
+	}
+	named := b.Hosts
+	if len(named) < 2 {
+		if len(named) == 0 {
+			named = names(b.Needs)
+		}
+		if len(named) == 0 {
+			named = names(b.Text)
+		}
+		i := slices.IndexFunc(hosts, func(h HostAsk) bool { return slices.Contains(named, h.Host) })
+		if i < 0 {
+			return nil, false
+		}
+		named = []string{hosts[i].Host}
+	}
+	for _, name := range named {
+		i := slices.IndexFunc(hosts, func(h HostAsk) bool { return h.Host == name })
+		switch {
+		case i < 0:
+			return nil, false
+		case hosts[i].Open:
+			ask = cmp.Or(ask, &hosts[i])
+		case !hosts[i].Denied && !hosts[i].Decided.After(b.Since):
+			return nil, false
+		}
+	}
+	return ask, ask == nil && onlyOpens(b, named)
+}
+
+// onlyOpens reports whether a blocked fact needs nothing of a person but the way to hosts.
+func onlyOpens(b Blocker, hosts []string) bool {
 	text := cmp.Or(b.Needs, b.Text)
-	if slices.ContainsFunc(names(text), func(name string) bool { return name != host && strings.Contains(name, ".") }) {
+	if slices.ContainsFunc(names(text), func(name string) bool { return !slices.Contains(hosts, name) && strings.Contains(name, ".") }) {
 		return false // it is about another host as well
 	}
 	if b.Needs == "" {
@@ -157,8 +200,20 @@ func onlyOpens(b Blocker, host string) bool {
 		text = text[asks[1]:]
 	}
 	return !slices.ContainsFunc(nextNeeds.Split(purpose.ReplaceAllString(text, ""), -1), func(need string) bool {
-		return !slices.Contains(names(need), host) && personHas.MatchString(clicks.ReplaceAllString(need, " "))
+		here := slices.ContainsFunc(names(need), func(name string) bool { return slices.Contains(hosts, name) })
+		return !here && personHas.MatchString(clicks.ReplaceAllString(need, " "))
 	})
+}
+
+// opensAny reports whether all that a blocker needs is that new hosts are opened, in general:
+// it names none. Such needs are one, however each check words it.
+func (b Blocker) opensAny() bool {
+	if b.Kind != BlockerQuestion && b.Kind != BlockerFact {
+		return false
+	}
+	need := purpose.ReplaceAllString(b.need(), "")
+	_, lists, odd := hostLists(need)
+	return len(lists) == 0 && !odd && asksToOpen.MatchString(need) && anyHosts.MatchString(need) && onlyOpens(Blocker{Needs: need}, nil)
 }
 
 // sameNeed reports whether one answer does for both: the same error of two checks, or the
@@ -220,37 +275,85 @@ func (b Blocker) WantsSignups() bool {
 	return (b.Kind == BlockerQuestion || b.Kind == BlockerFact) && (strings.Contains(text, "signup_mail") || signupsUsed.MatchString(text))
 }
 
-// HostToOpen is the one host that a blocker asks a person to open, "" when it is not that
-// clear. The name comes out of an agent's text and one click opens it, so there is nothing to
-// guess: no second name, no address, no port, no pattern and no other sign beside the name.
-func (b Blocker) HostToOpen() string {
+// hostsToOpen are the hosts that a blocker asks a person to open. The names come out of an
+// agent's text and a click opens them, so there is nothing to guess: only plain names, no
+// address, port, pattern or other sign with them. A need that names none may be about the
+// hosts that the text says are closed.
+func (b Blocker) hostsToOpen() (out []string) {
 	if b.Kind != BlockerQuestion && b.Kind != BlockerFact {
-		return ""
+		return nil
 	}
-	need, host := purpose.ReplaceAllString(b.need(), ""), ""
-	for _, word := range strings.FieldsFunc(need, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune("\"'`,;()<>“”‘’–—", r)
-	}) {
-		if word = strings.TrimRight(word, ".:!?"); !strings.ContainsAny(word, ".:/@*%\\[]") {
-			continue // a word like any other
+	add := func(hosts []string) {
+		for _, host := range hosts {
+			if !slices.Contains(out, host) {
+				out = append(out, host)
+			}
 		}
-		name := plainHost.FindStringSubmatch(word)
-		if name == nil || host != "" && host != strings.ToLower(name[1]) || len(name[1]) > 253 {
-			return ""
-		}
-		host = strings.ToLower(name[1])
 	}
-	if host == "" {
-		return ""
-	}
-	for _, part := range nextNeeds.Split(need, -1) {
-		before, after, here := strings.Cut(strings.ToLower(part), host)
+	marked, lists, odd := hostLists(purpose.ReplaceAllString(b.need(), ""))
+	asks, next := false, 0
+	for _, part := range nextNeeds.Split(marked, -1) {
+		before, _, here := strings.Cut(part, "\x00")
 		// "an account with access to ..." asks for the account.
-		if here && asksToOpen.MatchString(before+" "+after) && !accountNeed.MatchString(before) && !ownersOnly.MatchString(before) {
-			return host
+		if asksToOpen.MatchString(part) && !accountNeed.MatchString(before) && !ownersOnly.MatchString(before) {
+			if asks = true; here {
+				add(lists[next])
+			}
+		}
+		next += strings.Count(part, "\x00")
+	}
+	if about := aboutHosts.MatchString(b.Needs + " " + b.Text); about && len(out) == 0 && (b.Needs == "" || asks && len(lists) == 0 && !odd) {
+		add(closedHosts(b.Text))
+	}
+	return out
+}
+
+// hostLists finds the plain host names in s, those of one list together. marked is s with \x00
+// for each list. odd reports that s also has something like a name that is none.
+func hostLists(s string) (marked string, lists [][]string, odd bool) {
+	var b strings.Builder
+	end := 0 // of the last list, in s
+	for _, at := range hostWord.FindAllStringIndex(s, -1) {
+		word := strings.TrimRight(s[at[0]:at[1]], ".:!?")
+		name := plainHost.FindStringSubmatch(word)
+		if file := fileName.MatchString(word) && word != "crt.sh"; file || name == nil || len(name[1]) > 253 {
+			odd = odd || !file && oddHost.MatchString(word)
+			continue
+		}
+		host := strings.ToLower(name[1])
+		if n := len(lists); n > 0 && hostGap.MatchString(s[end:at[0]]) {
+			lists[n-1] = append(lists[n-1], host)
+		} else {
+			b.WriteString(s[end:at[0]] + "\x00")
+			lists = append(lists, []string{host})
+		}
+		end = at[0] + len(word)
+	}
+	return b.String() + s[end:], lists, odd
+}
+
+// closedHosts are the hosts in text that it says are closed for the hunt. A host that it only
+// names beside them is none.
+func closedHosts(text string) (out []string) {
+	for _, sentence := range sentences.Split(otherwise.ReplaceAllString(text, " "), -1) {
+		marked, lists, _ := hostLists(sentence)
+		closed := make([]bool, len(lists))
+		for i, words := range strings.Split(marked, "\x00") { // before list i
+			for _, at := range saysClosed.FindAllStringIndex(words, -1) {
+				if i < len(lists) && (i == 0 || !closedIsIt.MatchString(words[:at[0]]) && !nextClause.MatchString(words[at[1]:])) {
+					closed[i] = true
+				} else if i > 0 {
+					closed[i-1] = true
+				}
+			}
+		}
+		for i, list := range lists {
+			if closed[i] {
+				out = append(out, list...)
+			}
 		}
 	}
-	return ""
+	return out
 }
 
 // need is what a blocker asks for, in its own words.

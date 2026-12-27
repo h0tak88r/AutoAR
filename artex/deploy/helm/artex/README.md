@@ -382,3 +382,8 @@ They do not cover:
   images from this checkout, installs the chart on a local k3d cluster, runs one task through the
   runner (over a local port kubectl picks) and checks the admission policies against the live API
   server. It needs docker, k3d, kubectl, helm 3.10 or later, curl and jq; CI does not run it.
+- `ARTEX_SANDBOX_KUBE_E2E=1 go test ./sandbox/ -run TestKubeSandboxE2E` drives the runner of an
+  installed release. With `ARTEX_E2E_HELM_RELEASE` it also changes `sandbox.selinuxLevel` with
+  `helm upgrade` and checks that task pods are replaced (pass `-timeout 60m`, and use a test
+  release: the panel and the runner restart each time); only a node with SELinux enforcing also
+  tests access to the files. `sandbox/kube_e2e_test.go` lists the variables.

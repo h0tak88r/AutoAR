@@ -27,6 +27,7 @@ type Blocker struct {
 	IntentID int64
 	Intent   string
 	Host     string    // of BlockerHost
+	Hosts    []string  // those that a question or a fact wants opened (hostsToOpen)
 	Listed   bool      // a pattern of the program covers that host
 	Ask      HostAsk   // the request for it
 	Asked    time.Time // when a question that has an end was put (AskPerson)
@@ -103,17 +104,21 @@ const blockerNodes = `(kind='fact' AND payload->>'outcome'='blocked'
 
 // personHelped is the condition on an intent i that a person answered a fact of it that was
 // blocked. The planner is told to go on with what that stopped, so it is no dead end
-// (DeadEnds). $1 is the exploration.
-const personHelped = `EXISTS (SELECT 1 FROM exploration_edges e JOIN exploration_nodes h ON h.exploration_id=e.exploration_id AND h.kind='hint'
-    AND (h.payload->>'blocker'=e.dst_id::text OR h.payload->'also' @> to_jsonb(e.dst_id)) AND h.payload->>'not_needed' IS NULL
-  WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel='yields')`
+// (DeadEnds). $1 is the exploration. The hints come first, as there are few of them. The
+// OFFSET 0 and the ORDER BY keep PostgreSQL from reading all edges of a hunt for each intent
+// (deadEndsSQL).
+const personHelped = `EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=$1 AND h.kind='hint' AND h.payload->>'not_needed' IS NULL
+    AND EXISTS (SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel='yields'
+      AND (h.payload->>'blocker'=e.dst_id::text OR h.payload->'also' @> to_jsonb(e.dst_id))
+      ORDER BY e.dst_id OFFSET 0)
+  OFFSET 0)`
 
-// AnswerBlocker keeps text, what a person said about the blocker id, as a hint that
-// names it. An intent also goes from the state from to the state to; a fact has none. One
-// that runs again may ask a person again.
+// AnswerBlocker keeps text, what the person by said about the blocker id, as a hint that
+// names it. An intent also goes from the state from to the state to; a fact has none, and is
+// answered once. An intent that runs again may ask a person again.
 // mark, when set, names a hint that is no answer to work on: not_needed or rerun. also are
 // other facts it closes.
-func (s *ExplorationStore) AnswerBlocker(ctx context.Context, id int64, from, to, text, mark string, also ...int64) error {
+func (s *ExplorationStore) AnswerBlocker(ctx context.Context, by string, id int64, from, to, text, mark string, also ...int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -130,10 +135,25 @@ WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4`, to, id, s.exp
 		if n, _ := res.RowsAffected(); n != 1 {
 			return fmt.Errorf("%w: intent %d is no longer %s", ErrIntentStateConflict, id, from)
 		}
+	} else {
+		// Of two answers at the same moment the second waits here, and then sees the first.
+		if _, err := tx.ExecContext(ctx, `SELECT 1 FROM exploration_nodes WHERE exploration_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE`, s.expID, append([]int64{id}, also...)); err != nil {
+			return err
+		}
+		var answered bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM exploration_nodes WHERE `+answersBlocker+`)`, s.expID, id).Scan(&answered); err != nil {
+			return err
+		}
+		if answered {
+			return fmt.Errorf("%w: blocker %d was answered", ErrIntentStateConflict, id)
+		}
 	}
 	payload := map[string]any{"text": text, "blocker": id}
 	if mark != "" {
 		payload[mark] = true
+	}
+	if by != "" {
+		payload["by"] = by
 	}
 	if len(also) > 0 {
 		payload["also"] = also
@@ -144,6 +164,20 @@ VALUES ($1, 'hint', $2, 0, 'active', 'human')`, s.expID, string(raw)); err != ni
 		return err
 	}
 	return tx.Commit()
+}
+
+// answersBlocker are the hints of the exploration $1 that answer the blocker $2.
+const answersBlocker = `exploration_id=$1 AND kind='hint' AND (payload->>'blocker'=$2::bigint::text OR payload->'also' @> to_jsonb($2::bigint))`
+
+// BlockerAnswer tells when a person last answered the blocker id and who, "" when that was not
+// kept. at is zero for one that has no answer.
+func (s *ExplorationStore) BlockerAnswer(ctx context.Context, id int64) (at time.Time, by string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT created_at, COALESCE(payload->>'by','') FROM exploration_nodes
+WHERE `+answersBlocker+` ORDER BY id DESC LIMIT 1`, s.expID, id).Scan(&at, &by)
+	if err == sql.ErrNoRows {
+		err = nil
+	}
+	return at, by, err
 }
 
 // SavedAnswer is the newest answer an intent was not given yet; 0 when there is none.

@@ -38,6 +38,22 @@ func maskBody(m *textMasker, head string, f io.ReadSeeker, size int64) (io.ReadS
 	return bytes.NewReader(body), int64(len(body)), nil
 }
 
+// shownBody is maskBody for a page or a report: it unpacks a compressed body for everybody. One
+// that does not decode whole, or unpacks to too much, stays as it was sent.
+func shownBody(m *textMasker, head string, f io.ReadSeeker, size int64) (io.ReadSeeker, int64, error) {
+	if m != nil || !contentCoding.MatchString(head) {
+		return maskBody(m, head, f, size)
+	}
+	stored, err := io.ReadAll(f)
+	if err != nil {
+		return nil, size, err
+	}
+	if plain, cut, err := decodeEvidenceBody(head, bytes.NewReader(traffic.Unchunked(head, stored)), heldMax); err == nil && !cut {
+		return bytes.NewReader(plain), int64(len(plain)), nil
+	}
+	return bytes.NewReader(stored), size, nil
+}
+
 // file is maskBody for an archive begun at start, with the head that fits. The place of a body
 // that is refused says why.
 func (m *textMasker) file(head string, f io.ReadSeeker, start time.Time) (string, io.ReadSeeker, error) {
@@ -56,11 +72,12 @@ func (m *textMasker) file(head string, f io.ReadSeeker, start time.Time) (string
 }
 
 var (
-	codingLine   = regexp.MustCompile(`(?im)^(?:content|transfer)-encoding[ \t]*:.*\n?`)
-	transferLine = regexp.MustCompile(`(?im)^transfer-encoding[ \t]*:(.*)`)
-	lengthLine   = regexp.MustCompile(`(?im)^(content-length[ \t]*:[ \t]*)\d+`)
-	blankLine    = regexp.MustCompile(`\n\r?\n`)
-	hexMessage   = regexp.MustCompile(`(?m)^hex:[0-9a-f]+$`)
+	contentCoding = regexp.MustCompile(`(?im)^content-encoding[ \t]*:`)
+	codingLine    = regexp.MustCompile(`(?im)^(?:content|transfer)-encoding[ \t]*:.*\n?`)
+	transferLine  = regexp.MustCompile(`(?im)^transfer-encoding[ \t]*:(.*)`)
+	lengthLine    = regexp.MustCompile(`(?im)^(content-length[ \t]*:[ \t]*)\d+`)
+	blankLine     = regexp.MustCompile(`\n\r?\n`)
+	hexMessage    = regexp.MustCompile(`(?m)^hex:[0-9a-f]+$`)
 )
 
 // decodeMax is how much one of many bodies may unpack to in an answer begun at start. A target can
@@ -78,7 +95,8 @@ func (m *textMasker) body(head string, stored []byte, limit int) (string, []byte
 	sent := traffic.Unchunked(head, stored)
 	codings := head
 	for _, line := range transferLine.FindAllStringSubmatch(head, -1) { // gzip, chunked
-		codings += "\nContent-Encoding:" + strings.ReplaceAll(strings.ToLower(line[1]), "chunked", "")
+		// In front: what follows the empty line of a head is no header any more.
+		codings = "Content-Encoding:" + strings.ReplaceAll(strings.ToLower(line[1]), "chunked", "") + "\n" + codings
 	}
 	limit = max(limit, len(sent))
 	plain, cut, err := decodeEvidenceBody(codings, bytes.NewReader(sent), limit)

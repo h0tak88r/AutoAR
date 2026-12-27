@@ -206,7 +206,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	const mergedGateOffReason = "the target gate was switched off while the call waited and the merged approval was not given; retry the call"
 	settleGateOff := func() error {
 		for _, w := range waiters {
-			if w.id != 0 {
+			if w.id != 0 && !i.asksForHost(w.id) { // AutoAR: that one stays with the operator
 				if _, err := i.settleTargetRequest(w.id, "denied", gateOffSettleReason); err != nil {
 					return err
 				}

@@ -96,6 +96,13 @@ type KubeConfig struct {
 	// must share a node.
 	PinNode string
 
+	// SELinuxLevel, when set, is put on every task pod as
+	// securityContext.seLinuxOptions.level, matching the panel and the runner:
+	// on SELinux-enforcing nodes every pod otherwise gets its own MCS
+	// categories, the kubelet relabels only the volume's mount root, and
+	// subPath mounts of pre-existing directories fail with EACCES even as root.
+	SELinuxLevel string
+
 	// Worker resources; defaults mirror DockerBackend (2 CPU, 2Gi).
 	WorkerCPULimit    string
 	WorkerMemoryLimit string
@@ -145,6 +152,9 @@ type kubeTask struct {
 	// task's current proxy pod and NetworkPolicy.
 	capture      bool
 	captureToken string
+	// selinuxStale marks an adopted task with a pod that does not run at the
+	// configured SELinux level: its pods are replaced on first use.
+	selinuxStale bool
 	// verified is set once this process has applied the task's policies and
 	// probed its network; adopted tasks (Recover) are re-checked on first use.
 	verified bool
@@ -245,6 +255,12 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	}
 	if cfg.AuditSubPath == "" {
 		cfg.AuditSubPath = "egress-audit"
+	}
+	if seLinuxLevel := cfg.SELinuxLevel; seLinuxLevel != "" {
+		m := kubeSELinuxLevelRE.FindStringSubmatch(seLinuxLevel)
+		if m == nil || m[1] == m[2] {
+			return nil, fmt.Errorf("Invalid seLinux level: %q (want s0:cN,cM with N != M in 0..1023)", seLinuxLevel)
+		}
 	}
 	// Workers mount <tasks>/<id>, proxies <audit>/<id>: the two trees must be
 	// distinct and not nested, or a task ID could name the other tree.
@@ -377,6 +393,7 @@ func (b *KubernetesBackend) Namespace() string { return b.cfg.Namespace }
 //	ARTEX_KUBE_DNS_LABELS           comma list of k=v; default k8s-app=kube-dns
 //	ARTEX_KUBE_POD_READY_TIMEOUT    Go duration; default 2m
 //	ARTEX_KUBE_PIN_NODE             node name task pods must run on (ReadWriteOnce data volume)
+//	ARTEX_KUBE_SELINUX_LEVEL        shared SELinux MCS level for panel, runner and task pods
 //	ARTEX_KUBE_WORKER_CPU_LIMIT     default "2"
 //	ARTEX_KUBE_WORKER_MEMORY_LIMIT  default "2Gi"
 //	ARTEX_LANDLOCK                  worker filesystem policy: "enforce" (default, degrades
@@ -398,6 +415,7 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		ServiceAccount:   get("ARTEX_KUBE_SERVICE_ACCOUNT"),
 		DNSNamespace:     get("ARTEX_KUBE_DNS_NAMESPACE"),
 		PinNode:          get("ARTEX_KUBE_PIN_NODE"),
+		SELinuxLevel:     get("ARTEX_KUBE_SELINUX_LEVEL"),
 		ClusterCIDRs:     ParseCSV(get("ARTEX_KUBE_CLUSTER_CIDRS")),
 		CaptureUpstream:  get(EnvCaptureUpstream),
 
@@ -445,6 +463,12 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 		}
 		cfg.PodReadyTimeout = d
 	}
+	if v := cfg.SELinuxLevel; v != "" {
+		m := kubeSELinuxLevelRE.FindStringSubmatch(v)
+		if m == nil || m[1] == m[2] {
+			return KubeConfig{}, fmt.Errorf("ARTEX_KUBE_SELINUX_LEVEL: %q (want s0:cN,cM with N != M in 0..1023)", v)
+		}
+	}
 	switch cfg.ImagePullPolicy {
 	case "", "Always", "IfNotPresent", "Never":
 	default:
@@ -452,6 +476,11 @@ func KubeConfigFromEnv() (KubeConfig, error) {
 	}
 	return cfg, nil
 }
+
+// kubeSELinuxLevelRE matches the MCS levels the chart admits
+// (sandbox.selinuxLevel in deploy/helm/artex): s0 and two categories in
+// c0..c1023, without leading zeros, so equal strings are equal categories.
+var kubeSELinuxLevelRE = regexp.MustCompile(`^s0:(c(?:[0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3])),(c(?:[0-9]|[1-9][0-9]{1,2}|10[01][0-9]|102[0-3]))$`)
 
 func sha256Hex(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -603,6 +632,13 @@ func (b *KubernetesBackend) Recover(ctx context.Context) (int, error) {
 			kt.proxyPod, kt.proxyUID = p.Metadata.Name, p.Metadata.UID
 			kt.scopeHash = p.Metadata.Annotations[AnnotationScope]
 		}
+		// The scope hash covers the level, but it is only an annotation: check
+		// the spec too. Without a configured level nothing is checked, because
+		// a platform may assign one itself (OpenShift does).
+		if want := b.cfg.SELinuxLevel; want != "" && !p.runsAtSELinuxLevel(want) {
+			log.Printf("[runner] task %s: pod %s does not run at SELinux level %s, its pods will be replaced", tid, p.Metadata.Name, want)
+			kt.selinuxStale, kt.verified = true, false
+		}
 		kt.generation = workerGeneration("kube", kt.workerUID)
 		b.tasks[tid] = kt
 	}
@@ -660,33 +696,17 @@ func (b *KubernetesBackend) localCaptureDir(taskID string) string {
 }
 
 // writeCaptureCA atomically replaces the task's capture CA file when its
-// contents change. The PEM was validated (certificates only) by ValidateExecRequest.
+// contents change and keeps the wget config next to it, mirroring
+// DockerBackend.writeCaptureCA; captureExecEnv sets WGETRC on both backends.
+// The PEM was validated (certificates only) by ValidateExecRequest.
 func (b *KubernetesBackend) writeCaptureCA(taskID, pem string) error {
 	dir := b.localCaptureDir(taskID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	// The wget config is written even when ca.pem is unchanged: an upgraded
+	// runner must add it to a capture directory that already holds the same CA.
+	if err := writeCaptureFileIn(dir, captureWgetRCFile, ".wgetrc-*", []byte(captureWgetRCContent)); err != nil {
+		return fmt.Errorf("write capture %s: %w", captureWgetRCFile, err)
 	}
-	target := filepath.Join(dir, captureCAFile)
-	if cur, err := os.ReadFile(target); err == nil && string(cur) == pem {
-		return nil
-	}
-	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(pem); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), target)
+	return writeCaptureFileIn(dir, captureCAFile, ".ca-*.pem", []byte(pem))
 }
 
 // prepareDirs creates the per-task workspace and audit directories owned by the
@@ -697,7 +717,11 @@ func (b *KubernetesBackend) writeCaptureCA(taskID, pem string) error {
 func (b *KubernetesBackend) prepareDirs(taskID string) {
 	for _, dir := range []string{filepath.Join(b.cfg.WorkspaceRoot, taskID), filepath.Join(b.cfg.AuditRoot, taskID)} {
 		if err := os.MkdirAll(dir, 0o775); err != nil {
-			log.Printf("[runner] mkdir %s: %v", dir, err)
+			if os.IsPermission(err) {
+				log.Printf("[runner] mkdir %s: %v (SELinux enforcing on the node? set sandbox.selinuxLevel in the Helm chart)", dir, err)
+			} else {
+				log.Printf("[runner] mkdir %s: %v", dir, err)
+			}
 			continue
 		}
 		_ = os.Chown(dir, WorkerUID, WorkerGID)
@@ -723,6 +747,12 @@ func (b *KubernetesBackend) podSecurity() (map[string]any, map[string]any) {
 		"readOnlyRootFilesystem":   true,
 		"privileged":               false,
 		"capabilities":             map[string]any{"drop": []string{"ALL"}},
+	}
+	if b.cfg.SELinuxLevel != "" {
+		// The admission policy requires the same level on the pod and the
+		// container security contexts.
+		pod["seLinuxOptions"] = map[string]any{"level": b.cfg.SELinuxLevel}
+		ctr["seLinuxOptions"] = map[string]any{"level": b.cfg.SELinuxLevel}
 	}
 	return pod, ctr
 }
@@ -1297,6 +1327,11 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	if captureOn {
 		rawScope += "|capture=" + b.cfg.CaptureUpstream + "|" + captureToken
 	}
+	// Pods of another level lose the shared volume. Only a set level is added,
+	// so the pods of installations without one keep their hash.
+	if b.cfg.SELinuxLevel != "" {
+		rawScope += "|selinux=" + b.cfg.SELinuxLevel
+	}
 	sh := sha256Hex(rawScope)
 	proxyOK, err := b.podAlive(ctx, kt.proxyPod, kt.proxyUID)
 	workerOK := false
@@ -1313,10 +1348,10 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 	kt.verified = false
 	kt.capture = captureOn
 	kt.captureToken = captureToken
-	// A scope or capture change replaces both pods, so the probes run in a
-	// worker no command has touched (a hostile process in a used worker could
-	// fake them).
-	keep := kt.scopeHash == sh
+	// A scope, capture or SELinux level change replaces both pods, so the probes
+	// run in a worker no command has touched (a hostile process in a used worker
+	// could fake them).
+	keep := kt.scopeHash == sh && !kt.selinuxStale
 	keepWorker := keep && workerOK && kt.workerLandlock == b.LandlockMode() && captureMountOK
 	if keep && !keepWorker && workerOK {
 		// The policy mode and capture CA mount are part of the worker pod's
@@ -1340,6 +1375,7 @@ func (b *KubernetesBackend) ensureTaskCapture(ctx context.Context, taskID string
 		return nil, err
 	}
 	kt.verified = true
+	kt.selinuxStale = false
 	kt.workerLandlock = b.LandlockMode()
 	if !keepWorker {
 		kt.workerCapture = b.cfg.CaptureUpstream != ""

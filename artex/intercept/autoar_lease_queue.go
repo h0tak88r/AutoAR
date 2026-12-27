@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,9 +21,10 @@ import (
 // The line for a host. In ARTEX the first check that changes something on a host keeps it
 // until its run ends, because every tool call of it renews the lease. Here the checks that
 // wait stand in line, and a holder that has sent no change for LeaseHandOver, and has none
-// running, passes the host to the first of them. Two checks never change one host at the
-// same time, and no check compares with a state that another one changed without being told:
-// it has to read the host again first.
+// running, passes the host to the best of them: the one with the highest priority among those
+// that want the host now, and of these the one that came first. Two checks never change one
+// host at the same time, and no check compares with a state that another one changed without
+// being told: it has to read the host again first.
 //
 // Everything is guarded by StatefulTargetGuard.mu, which is held for no call out of this
 // package but the one that asks whether a command in the background still runs.
@@ -39,6 +41,22 @@ type hostLine struct {
 type leaseWaiter struct {
 	intentID int64
 	summary  string
+	priority int
+	asked    time.Time // last, by the clock of the guard
+	stays    bool      // it was put back for this host and runs, so it has nothing else to do
+}
+
+// askedLately is how long an intent wants a host after it asked for it. wait_for_lease asks
+// four times a second, and the engine for a check in the queue whenever a worker is free. One
+// that was refused and does something else holds nobody up.
+const askedLately = 10 * time.Second
+
+func (w leaseWaiter) wants(now time.Time) bool {
+	last := askedLately
+	if w.stays {
+		last = LeaseHandOver
+	}
+	return now.Sub(w.asked) <= last
 }
 
 type passedLease struct {
@@ -55,9 +73,11 @@ type hostChange struct {
 type leaseActor struct {
 	taskID   string
 	intentID int64
-	run      string               // its claim in the database, "" while that is not known
-	claims   map[string]bool      // hosts it was started to change
-	refused  map[string]bool      // hosts it was refused and did not get since
+	run      string // its claim in the database, "" while that is not known
+	priority int
+	putBack  bool                 // it was put back, for the hosts in claims
+	claims   map[string]time.Time // hosts it was started to change and did not have yet, and when it started or asked last
+	refused  map[string]Refusal   // hosts it was refused and did not get since
 	got      map[string]time.Time // when it asked for a host last and had it, by the clock of the database
 	calls    []*statefulCall      // its tool calls that run now
 	hidden   []*statefulCall      // what may be changing any of its hosts now, see autoar_hidden_change.go
@@ -137,7 +157,7 @@ func (g *StatefulTargetGuard) actor(taskID string, intentID int64) *leaseActor {
 	key := actorKey(taskID, intentID)
 	a := g.actors[key]
 	if a == nil {
-		a = &leaseActor{taskID: taskID, intentID: intentID, claims: map[string]bool{}, refused: map[string]bool{}, got: map[string]time.Time{}}
+		a = &leaseActor{taskID: taskID, intentID: intentID, claims: map[string]time.Time{}, refused: map[string]Refusal{}, got: map[string]time.Time{}}
 		g.actors[key] = a
 	}
 	return a
@@ -167,13 +187,29 @@ func (g *StatefulTargetGuard) outdated(key string, intentID int64) int64 {
 	return c.intentID
 }
 
-// stand puts an intent that was refused the host at the end of the line.
-func (g *StatefulTargetGuard) stand(key, taskID string, to leaseWaiter) {
-	l := g.line(key)
-	if !slices.ContainsFunc(l.waiting, func(w leaseWaiter) bool { return w.intentID == to.intentID }) {
-		l.waiting = append(l.waiting, to)
+// asks is an intent that asks for a host now.
+func (g *StatefulTargetGuard) asks(key, taskID string, intentID int64, summary string, now time.Time) leaseWaiter {
+	w := leaseWaiter{intentID: intentID, summary: summary, asked: now}
+	if a := g.actors[actorKey(taskID, intentID)]; a != nil {
+		_, claimed := a.claims[strings.TrimPrefix(key, taskID+"\x00")]
+		w.priority, w.stays = a.priority, a.putBack && claimed
 	}
-	g.actor(taskID, to.intentID).refused[strings.TrimPrefix(key, taskID+"\x00")] = true
+	return w
+}
+
+// stand puts an intent at the end of the line. One that stands there keeps its place.
+func (g *StatefulTargetGuard) stand(key string, w leaseWaiter) {
+	l := g.line(key)
+	if i := l.place(w.intentID); i >= 0 {
+		w.summary = cmp.Or(w.summary, l.waiting[i].summary)
+		l.waiting[i] = w
+		return
+	}
+	l.waiting = append(l.waiting, w)
+}
+
+func (l *hostLine) place(intentID int64) int {
+	return slices.IndexFunc(l.waiting, func(w leaseWaiter) bool { return w.intentID == intentID })
 }
 
 func (g *StatefulTargetGuard) leave(key string, intentID int64) {
@@ -182,34 +218,61 @@ func (g *StatefulTargetGuard) leave(key string, intentID int64) {
 	}
 }
 
+// refuse notes that an intent asked for the host and did not get it.
+func (g *StatefulTargetGuard) refuse(key, taskID string, w leaseWaiter) {
+	g.stand(key, w)
+	a, host := g.actor(taskID, w.intentID), strings.TrimPrefix(key, taskID+"\x00")
+	r := a.refused[host]
+	r.Last = time.Now()
+	if r.First.IsZero() {
+		r.First = r.Last
+	}
+	a.refused[host] = r
+	if _, ok := a.claims[host]; ok {
+		a.claims[host] = w.asked
+	}
+}
+
 // got notes that an intent asked for the host and has it.
 func (g *StatefulTargetGuard) got(key, taskID string, intentID int64) {
 	a, host := g.actor(taskID, intentID), strings.TrimPrefix(key, taskID+"\x00")
 	delete(a.refused, host)
+	delete(a.claims, host)
 	a.got[host] = time.Now()
 }
 
-// passOn gives the host to the first one in line, when it is free, when its holder gave no
-// sign of life for the TTL, or when the holder has sent no change for LeaseHandOver.
-func (g *StatefulTargetGuard) passOn(key string, now time.Time, ttl time.Duration) {
-	l := g.lines[key]
-	for l != nil && len(l.waiting) > 0 {
-		next, holder := l.waiting[0], g.leases[key]
-		if holder.intentID == next.intentID {
-			l.waiting = l.waiting[1:]
-			continue
-		}
-		if holder.intentID != 0 {
-			if nonNegDuration(now.Sub(holder.lastBeat)) < ttl && !g.idle(key, now, ttl) {
-				return
-			}
-			taskID, host, _ := strings.Cut(key, "\x00")
-			slog.Info("[stateful-guard] a mutation lease passes to the next in line",
-				"task_id", taskID, "host", host, "old_holder_intent_id", holder.intentID, "new_holder_intent_id", next.intentID)
-		}
-		g.grant(key, next, now)
-		return
+// first returns who has a host before the intent w that asks for it now: its holder, or one in
+// line that wants it as well and is better. ok is false when w has the host or can have it.
+//
+// A holder that changes nothing any more passes the host only to one that stands in line
+// already: ARTEX refuses the first one that asks as long as the holder gives a sign of life.
+func (g *StatefulTargetGuard) first(key string, w leaseWaiter, now time.Time, ttl time.Duration) (has mutationLease, ok bool) {
+	holder, l := g.leases[key], g.line(key)
+	if holder.intentID == w.intentID {
+		return holder, false
 	}
+	place := l.place(w.intentID)
+	if holder.intentID != 0 && nonNegDuration(now.Sub(holder.lastBeat)) < ttl && (place < 0 || !g.idle(key, now, ttl)) {
+		return holder, true
+	}
+	me := w.intentID
+	for i, o := range l.waiting {
+		if o.intentID != me && o.wants(now) &&
+			(o.priority > w.priority || o.priority == w.priority && (place < 0 || i < place)) {
+			w, place, ok = o, i, true
+		}
+	}
+	return mutationLease{intentID: w.intentID, summary: w.summary, acquiredAt: w.asked, lastBeat: w.asked}, ok
+}
+
+// passOn gives the host of a holder that changes nothing any more to w.
+func (g *StatefulTargetGuard) passOn(key, taskID string, w leaseWaiter, now time.Time, ttl time.Duration) LeaseStatus {
+	host := strings.TrimPrefix(key, taskID+"\x00")
+	slog.Info("[stateful-guard] a mutation lease passes to the next in line",
+		"task_id", taskID, "host", host, "old_holder_intent_id", g.leases[key].intentID, "new_holder_intent_id", w.intentID)
+	g.grant(key, w, now)
+	g.got(key, taskID, w.intentID)
+	return buildLeaseStatus(host, g.leases[key], now, ttl)
 }
 
 // idle reports whether the holder of a host has sent no change for LeaseHandOver, and has
@@ -439,7 +502,7 @@ func (g *StatefulTargetGuard) tellPassed(actor StatefulActor, action statefulAct
 	return nil
 }
 
-// leaveLine takes back the wait of an intent for a host.
+// leaveLine ends the wait of an intent for a host: it was broken off or took too long.
 func (g *StatefulTargetGuard) leaveLine(taskID, host string, intentID int64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -609,7 +672,7 @@ var pyThreadRe = regexp.MustCompile(`\b(?:Thread|Timer|Process)\s*\([\s\S]*\.\s*
 func detaches(cmd string, depth int) bool {
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
 	if err != nil {
-		return true
+		return false // it counts as a hidden change, and that is over with the call
 	}
 	detached, back, waits := false, -1, -1 // the last part in the background, and the last wait for all of them
 	syntax.Walk(f, func(node syntax.Node) bool {
@@ -642,26 +705,61 @@ func detaches(cmd string, depth int) bool {
 
 // What the engine asks when it hands out intents.
 
-// ClaimHosts notes that an intent starts that will change hosts; run is its claim in the
-// database. Until its run ends it counts like one in line for them, but only for HostsTaken:
-// it has no place in the line before it asks for the host.
-func (g *StatefulTargetGuard) ClaimHosts(taskID string, intentID int64, run string, hosts []string) {
-	if g == nil || taskID == "" || intentID <= 0 {
+// UseLine tells the guard that an engine hands out the checks by the line. Then a check for a
+// host that is reserved may be queued like any other one: it starts when it can go on.
+func (g *StatefulTargetGuard) UseLine() {
+	g.mu.Lock()
+	g.lined = true
+	g.mu.Unlock()
+}
+
+// LineInUse reports whether UseLine was called.
+func (g *StatefulTargetGuard) LineInUse() bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.lined
+}
+
+// Claim is a check that starts.
+type Claim struct {
+	IntentID int64
+	Run      string // its claim in the database
+	Priority int
+	Hosts    []string // that it will change
+	PutBack  bool     // it goes on because it did not get them before
+}
+
+// aboutToChange is how long a check that started counts as one that will change its host soon,
+// and one that was refused it. After that it does something else, or only reads.
+const aboutToChange = 5 * time.Minute
+
+// ClaimHosts notes that a check starts. For RoomFor it counts like one in line for the hosts
+// that it will change, but it has no place in the line before it asks. One that was put back
+// waits for nothing else, so it stands there at once.
+func (g *StatefulTargetGuard) ClaimHosts(taskID string, c Claim) {
+	if g == nil || taskID == "" || c.IntentID <= 0 {
 		return
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	a := g.actor(taskID, intentID)
-	if a.run != "" && a.run != run {
+	a := g.actor(taskID, c.IntentID)
+	if a.run != "" && a.run != c.Run {
 		// Its last run lost the claim and has not ended yet. The hosts stay with the intent,
 		// and what that run still does counts until it ends.
 		clear(a.claims)
 		clear(a.refused)
 		clear(a.got)
 	}
-	a.run = run
-	for _, h := range hosts {
-		a.claims[canonicalHost(h)] = true
+	a.run, a.priority, a.putBack = c.Run, c.Priority, c.PutBack
+	now := g.clockNow()
+	for _, h := range c.Hosts {
+		a.claims[canonicalHost(h)] = now
+		if key := canonicalGuardKey(taskID, h); c.PutBack && g.leases[key].intentID != c.IntentID {
+			g.stand(key, g.asks(key, taskID, c.IntentID, "", now))
+		}
 	}
 }
 
@@ -696,47 +794,18 @@ func (g *StatefulTargetGuard) Quiet(taskID string) bool {
 			return false
 		}
 	}
+	now := g.clockNow()
 	for k, l := range g.lines {
-		if len(l.waiting) > 0 && strings.HasPrefix(k, taskID+"\x00") {
+		if strings.HasPrefix(k, taskID+"\x00") && slices.ContainsFunc(l.waiting, func(w leaseWaiter) bool { return w.wants(now) }) {
 			return false
 		}
 	}
 	return true
 }
 
-// HostsTaken reports whether another intent has one of hosts, stands in line for it or was
-// started to change it.
-func (g *StatefulTargetGuard) HostsTaken(taskID string, intentID int64, hosts []string) bool {
-	if g == nil {
-		return false
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	now, ttl := g.clockNow(), g.effectiveTTL()
-	for _, h := range hosts {
-		key := canonicalGuardKey(taskID, h)
-		if holder := g.leases[key]; holder.intentID != 0 && holder.intentID != intentID && nonNegDuration(now.Sub(holder.lastBeat)) < ttl {
-			return true
-		}
-		if g.lineOfOthers(key, intentID) {
-			return true
-		}
-		for _, a := range g.actors {
-			if a.taskID == taskID && a.intentID != intentID && a.claims[canonicalHost(h)] {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (g *StatefulTargetGuard) lineOfOthers(key string, intentID int64) bool {
-	l := g.lines[key]
-	return l != nil && slices.ContainsFunc(l.waiting, func(w leaseWaiter) bool { return w.intentID != intentID })
-}
-
-// HostsFree reports whether an intent would get all of hosts now if it asked for them.
-func (g *StatefulTargetGuard) HostsFree(taskID string, intentID int64, hosts []string) bool {
+// RoomFor reports whether a check that will change hosts may start: next to the one that has a
+// host, one more is enough that is about to change it. A third one would only wait.
+func (g *StatefulTargetGuard) RoomFor(taskID string, intentID int64, hosts []string) bool {
 	if g == nil {
 		return true
 	}
@@ -744,16 +813,56 @@ func (g *StatefulTargetGuard) HostsFree(taskID string, intentID int64, hosts []s
 	defer g.mu.Unlock()
 	now, ttl := g.clockNow(), g.effectiveTTL()
 	for _, h := range hosts {
-		key := canonicalGuardKey(taskID, h)
-		if g.lineOfOthers(key, intentID) {
-			return false
+		key, others := canonicalGuardKey(taskID, h), map[int64]bool{}
+		if holder := g.leases[key]; nonNegDuration(now.Sub(holder.lastBeat)) < ttl && !g.idle(key, now, ttl) {
+			others[holder.intentID] = true
 		}
-		if holder := g.leases[key]; holder.intentID != 0 && holder.intentID != intentID &&
-			nonNegDuration(now.Sub(holder.lastBeat)) < ttl && !g.idle(key, now, ttl) {
+		for _, a := range g.actors { // one in the queue has none
+			if at, ok := a.claims[canonicalHost(h)]; a.taskID == taskID && (ok && now.Sub(at) < aboutToChange ||
+				slices.ContainsFunc(g.line(key).waiting, func(w leaseWaiter) bool { return w.intentID == a.intentID && w.wants(now) })) {
+				others[a.intentID] = true
+			}
+		}
+		delete(others, intentID)
+		delete(others, 0)
+		if len(others) > 1 {
 			return false
 		}
 	}
 	return true
+}
+
+// HostsFree reports whether a check in the queue that was put back would get all of its hosts
+// now. It is asked whenever a worker is free. The check stands in line for those it would not
+// get, and only for those: it holds nobody up at a host while it waits for another one.
+func (g *StatefulTargetGuard) HostsFree(taskID string, intentID int64, priority int, hosts []string) bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now, ttl := g.clockNow(), g.effectiveTTL()
+	w := leaseWaiter{intentID: intentID, priority: priority, asked: now}
+	var free, taken []string
+	for _, h := range hosts {
+		key := canonicalGuardKey(taskID, h)
+		if _, ok := g.first(key, w, now, ttl); ok {
+			taken = append(taken, key)
+		} else {
+			free = append(free, key)
+		}
+	}
+	for _, key := range free {
+		if len(taken) > 0 {
+			g.leave(key, intentID)
+		} else { // it starts now
+			g.stand(key, w)
+		}
+	}
+	for _, key := range taken {
+		g.stand(key, w)
+	}
+	return len(taken) == 0
 }
 
 // TakeHosts gives an intent all of hosts that it can have now, and a place in line for the
@@ -762,21 +871,19 @@ func (g *StatefulTargetGuard) HostsFree(taskID string, intentID int64, hosts []s
 func (g *StatefulTargetGuard) TakeHosts(taskID string, intentID int64, summary string, hosts []string) bool {
 	all := true
 	for _, h := range hosts {
-		ok := false
-		for range 2 { // the first time only stands in line behind a holder that is idle
-			if ok, _ = g.acquireMutationLeaseStatusCtx(context.Background(), taskID, h, intentID, summary); ok {
-				break
-			}
-		}
+		ok, _ := g.acquireMutationLeaseStatusCtx(context.Background(), taskID, h, intentID, summary)
 		all = all && ok
 		g.passedTo(taskID, h, intentID)
 	}
 	return all
 }
 
+// Refusal is when a run was refused a host, by the clock of the database.
+type Refusal struct{ First, Last time.Time }
+
 // RunHosts is what became of the hosts that a run asked for.
 type RunHosts struct {
-	Refused []string             // it was refused these and did not get them since
+	Refused map[string]Refusal   // it did not get these since
 	Got     map[string]time.Time // when it asked last for one of these and had it
 }
 
@@ -791,7 +898,7 @@ func (g *StatefulTargetGuard) RunHosts(taskID string, intentID int64) RunHosts {
 	if a == nil {
 		return RunHosts{}
 	}
-	return RunHosts{slices.Sorted(maps.Keys(a.refused)), maps.Clone(a.got)}
+	return RunHosts{maps.Clone(a.refused), maps.Clone(a.got)}
 }
 
 // ReleaseRun does the same as ReleaseIntent for the run with this claim. When the intent was

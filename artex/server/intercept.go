@@ -289,6 +289,21 @@ func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
 	s.writeMasked(w, r, "", map[string]any{"pending": out})
 }
 
+// interceptPendingCount answers how many approvals interceptListPending would
+// list, for the badge of the side menu.
+func (s *Server) interceptPendingCount(w http.ResponseWriter, r *http.Request) {
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	count, err := pg.CountPendingIntercepts(r.Context())
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"count": count})
+}
+
 func (s *Server) interceptGetOne(w http.ResponseWriter, r *http.Request) {
 	_, p, ok := s.interceptPendingFromPath(w, r)
 	if !ok {
@@ -385,9 +400,9 @@ func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {
 		return filter, fmt.Errorf("decision_source must be model, rule, target or unknown")
 	}
 	switch filter.DecidedBy {
-	case "", "human", "rule", "model", "system", db.DecidedByTurbo:
+	case "", "human", "rule", "model", "system", db.DecidedByTurbo, db.DecidedAutomatically:
 	default:
-		return filter, fmt.Errorf("decided_by must be human, rule, model, system or turbo")
+		return filter, fmt.Errorf("decided_by must be human, rule, model, system, turbo or automatic")
 	}
 	return filter, nil
 }

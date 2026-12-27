@@ -221,6 +221,8 @@ func idValues(m map[string]any, id string) []string {
 // exchange is one recorded request with its answer.
 type exchange struct {
 	row      int64
+	id       string
+	ts       int64 // when it was recorded
 	at       time.Time
 	method   string
 	url      *url.URL

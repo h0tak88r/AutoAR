@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/intercept"
@@ -19,7 +20,7 @@ import (
 // Only the workers of a hunt AutoAR gave the permission have the tool. It passes on what
 // they ask, with the permission and the number of their hunt, and AutoAR decides.
 func TestSignupMail(t *testing.T) {
-	g := newGateServer(t)
+	g := newGateServerWithProxy(t, "127.0.0.1:0")
 	create := func(extra string) int64 {
 		t.Helper()
 		code, made := g.do(t, "POST", "/api/tasks", `{"description":"sign-ups","goal":"`+gateTestGoal+`"`+extra+`}`)
@@ -47,6 +48,10 @@ func TestSignupMail(t *testing.T) {
 		}
 		if r.Header.Get("Authorization") != "Bearer "+engineTokenVector || in["grant"] != "grant-one" || in["task"] != float64(hunt) {
 			t.Errorf("AutoAR cannot tell which hunt asks: %v %v", r.Header, in)
+		}
+		if strings.HasSuffix(r.URL.Path, "/given") {
+			_, _ = w.Write([]byte(`{"addresses":["tester+before@example.com"]}`))
+			return
 		}
 		asked = append(asked, fmt.Sprint(r.Method, " ", r.URL.Path, " ", in["host"], " ", in["address"], " ", in["query"]))
 		w.WriteHeader(status)
@@ -98,6 +103,21 @@ func TestSignupMail(t *testing.T) {
 	}
 	if out, bad := call(`{"action":"address","host":"https://shop.acme.test/signup"}`); bad || out != reply {
 		t.Errorf("address: %s", out)
+	}
+	// The delete guard knows that one as the hunt's, and the one it was given before.
+	var known int
+	for range 200 {
+		if err := g.m.Traffic().DB().QueryRow(`SELECT count(*) FROM autoar_signup_logins WHERE task_id=? AND login IN ('tester+abc@example.com','tester+before@example.com')`,
+			strconv.FormatInt(hunt, 10)).Scan(&known); err != nil {
+			t.Fatal(err)
+		}
+		if known == 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if known != 2 {
+		t.Errorf("the delete guard knows %d of the 2 addresses", known)
 	}
 	status, reply = 200, `{"mails":[{"from":"Acme","subject":"Confirm","time":"2026-01-02T03:04:05Z","text":"code 123","links":[{"url":"https://shop.acme.test/c?t=1&u=2"}]}]}`
 	if out, bad := call(`{"action":"mails","address":"tester+abc@example.com"}`); bad || out != reply {

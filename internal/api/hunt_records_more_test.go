@@ -69,7 +69,13 @@ func TestHuntRecordNotes(t *testing.T) {
 			t.Errorf("%q is not in %s", want, raw)
 		}
 	}
-	for _, no := range []string{"NEVER-SHOWN", "1,500", "900", "zoe", "Moved", "Of beta", "another acme", "Nothing there"} {
+	if own, _ := json.Marshal(out["notes"]); strings.Contains(string(own), "another acme") {
+		t.Errorf("a fact of another program among the own: %s", own)
+	}
+	if rows, _ := otherPrograms(out); len(rows) != 1 || rows[0]["text"] != "Of another acme" { // on a host of the hunt
+		t.Errorf("under other names: %v", rows)
+	}
+	for _, no := range []string{"NEVER-SHOWN", "1,500", "900", "zoe", "Moved", "Of beta", "Nothing there"} {
 		if strings.Contains(raw, no) {
 			t.Errorf("%q is in %s", no, raw)
 		}

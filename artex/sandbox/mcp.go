@@ -63,7 +63,7 @@ func LoadMCPProfiles(path string) (map[string]MCPProfile, error) {
 				return nil, errors.New("MCP profile contains control characters")
 			}
 		}
-		if err := ValidateEnv(p.Env); err != nil {
+		if err := ValidateProfileEnv(p.Env); err != nil {
 			return nil, fmt.Errorf("MCP profile %s: %w", name, err)
 		}
 	}

@@ -599,7 +599,7 @@ func (s *sink) Response(f *mproxy.Flow) {
 		IsBinary: rulesIsBinary,
 	})
 	attr := s.t.takeFlowAttribution(f)
-	s.t.recordViewsWithCall(rq, rs, append(lines, res.Lines...), attr.taskID, attr.bashCallToken, s.t.takeFlowDurationMs(f))
+	s.t.recordViewsWithPolicy(rq, rs, append(lines, res.Lines...), attr.taskID, attr.bashCallToken, s.t.takeFlowDurationMs(f), attr.policyStart)
 	if res.Changed {
 		f.Response.StatusCode, f.Response.Header, f.Response.Body = res.Response.Status, res.Response.Header, res.Response.Body
 	}
@@ -1041,7 +1041,8 @@ func (r *fingerprintResponseReader) record() {
 		r.s.t.snaps.take(keyOf(r.f))
 		rs := flowResponseView(r.f.Response)
 		rs.body = bytes.Clone(r.body)
-		r.s.t.recordViews(flowRequestView(r.f.Request), rs, nil, r.s.t.takeFlowTaskID(r.f), r.s.t.takeFlowDurationMs(r.f))
+		attr := r.s.t.takeFlowAttribution(r.f)
+		r.s.t.recordViewsWithPolicy(flowRequestView(r.f.Request), rs, nil, attr.taskID, attr.bashCallToken, r.s.t.takeFlowDurationMs(r.f), attr.policyStart)
 	})
 }
 

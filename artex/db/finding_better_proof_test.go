@@ -95,6 +95,18 @@ func TestRepeatsProofComparesTheWholeRequest(t *testing.T) {
 			t.Errorf("%s: a different request was called a repetition", name)
 		}
 	}
+	// Two unrelated bindings with empty SourceTrafficID must not match as duplicates (#2318).
+	emptyProof := boundExchange("ep", "proof", "GET", "https://t.local/a?id=1'", 200)
+	emptyProof.Snapshot.SourceTrafficID = ""
+	emptyControl := boundExchange("ec", "baseline", "GET", "https://t.local/a?id=1", 200)
+	emptyControl.Snapshot.SourceTrafficID = ""
+	if repeatsProof(emptyControl, []FindingTrafficBinding{emptyProof, emptyControl}, false, hosts) {
+		t.Fatal("distinct bindings with empty SourceTrafficID were treated as repeating the same proof")
+	}
+	better, added := betterProof(&FindingTraffic{}, &FindingTraffic{Bindings: []FindingTrafficBinding{emptyProof, emptyControl}}, false, hosts)
+	if !slices.Equal(better, []string{BetterProofTraffic, BetterControlTraffic}) || len(added) != 2 {
+		t.Fatalf("empty SourceTrafficID better=%v added=%d, want both and 2", better, len(added))
+	}
 }
 
 func TestMergeBetterEvidenceKeepsTheEarlierText(t *testing.T) {

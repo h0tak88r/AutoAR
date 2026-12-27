@@ -416,12 +416,10 @@ func scopeAllowHosts(list string) []string {
 	return out
 }
 
-// buildScopePolicy puts a policy together. A scope row covers its sub-domains,
-// except one that an exact_domain allow rule names: the program lists that host
-// alone.
-func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pins []*db.TargetPin, extra []string, never []netip.Prefix) (*sandbox.EgressPolicy, error) {
+// listedAlone tells the hosts that the program lists without what is below them.
+func listedAlone(allow []db.AssetInterceptRule) func(host string) bool {
 	exact, suffix := map[string]bool{}, map[string]bool{}
-	for _, r := range rules.allow {
+	for _, r := range allow {
 		if !r.Enabled {
 			continue
 		}
@@ -433,9 +431,17 @@ func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pin
 			suffix[h] = true
 		}
 	}
+	return func(host string) bool { return exact[host] && !suffix[host] }
+}
+
+// buildScopePolicy puts a policy together. A scope row covers its sub-domains,
+// except one that an exact_domain allow rule names: the program lists that host
+// alone.
+func buildScopePolicy(id string, info agent.SandboxRunInfo, rules taskRules, pins []*db.TargetPin, extra []string, never []netip.Prefix) (*sandbox.EgressPolicy, error) {
+	alone := listedAlone(rules.allow)
 	domains := slices.Clone(extra)
 	for _, d := range info.ScopeDomains {
-		if exact[d] && !suffix[d] {
+		if alone(d) {
 			d = "=" + d // this name only
 		}
 		domains = append(domains, d)

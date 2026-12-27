@@ -34,7 +34,7 @@ var (
 	titleImpact = regexp.MustCompile(`(?i)\b(?:allows?|lets?|enables?|gives?|exposes?|discloses?|leaks?|returns?|reveals?|executes?|deletes?|overwrites?|bypasses?|reaches|grants?|creates?|changes?|modif(?:y|ies)|takes? over|(?:is|are) (?:readable|writable|accessible|usable|editable|deletable|executed|exposed|visible|accepted|open) (?:by|to|for|with|without|in|as)|can (?:be |read|write|change|delete|create|modify|take|access|send|trigger)|runs?)\b`)
 	titleBare   = regexp.MustCompile(`(?i)^(?:(?:possible|potential) )?(?:idor|bola|bfla|xss|sqli|ssrf|csrf|rce|missing auth(?:entication|ori[sz]ation)?|broken access control|[\w -]{0,30}(?:vulnerability|issue|bug|problem))(?: (?:found|on|in)(?: (?:the )?(?:api|app|application|website|user input))?)?$`)
 	redacted    = regexp.MustCompile(`(?i)\[(?:redacted|hidden|removed|masked)[^\]\n]*\]|\(hidden[^)\n]*\)|<(?:[A-Z]+_)*(?:TOKEN|PAT|PASSWORD|COOKIE|JWT|SESSION|API_KEY)>`)
-	notProvided = regexp.MustCompile(`(?i)\[not provided\]|_Not written yet\._`)
+	notProvided = regexp.MustCompile(`(?i)\[not provided\]|[_*]Not written yet\.[_*]`)
 	// passwordLine is a password with its value: "Password: `x`".
 	passwordLine = regexp.MustCompile("(?i)\\bpass(?:word|phrase)?\\b[^\\n:=|]{0,20}[:=|][ \\t*|]*[`\"']?[^\\s`\"'*|]{4,}")
 	policyWords  = regexp.MustCompile(`[^\p{L}\p{N}]+`)

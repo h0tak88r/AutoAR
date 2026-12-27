@@ -143,7 +143,7 @@ func (s *Server) autoarBrowserHint(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "the task is over")
 		return
 	}
-	hint := fmt.Sprintf("The operator's browser is signed in to %s as %q. In a work on that site, the tool browser_session gives the current cookies and Authorization header of this account, to test as that signed-in user.", req.Site, req.Account)
+	hint := fmt.Sprintf("The operator's browser is signed in to %s as %q. In a work on that site, the tool browser_session gives the current cookies and Authorization header of this account, to test as that signed-in user. What the operator records in this browser is in the traffic of this task: traffic_search finds it.", req.Site, req.Account)
 	if _, err := t.Store.AddNode(db.KindHint, map[string]any{"text": hint}, 0, "active", "human", nil); err != nil {
 		log.Printf("[autoar] hint of a linked browser for task %s: %v", t.ID, err)
 		writeErr(w, 500, "the hint could not be saved")

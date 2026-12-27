@@ -247,8 +247,8 @@ func (d *DB) CloseTargetRequests(scope TargetScopeRef, reason string) ([]int64, 
 	defer tx.Rollback()
 	rows, err := tx.Query(`SELECT id FROM intercept_pending
 WHERE COALESCE(task_id,'')=$1 AND COALESCE(conversation_id,0)=$2
-	AND status='pending' AND target_key IS NOT NULL
-	ORDER BY id FOR UPDATE`, taskKey, scope.ConversationID)
+	AND status='pending' AND target_key IS NOT NULL AND tool_name<>$3
+	ORDER BY id FOR UPDATE`, taskKey, scope.ConversationID, HostAskTool) // AutoAR: no call waits for those
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +349,7 @@ func (d *DB) TargetRequestKey(id int64) (string, error) {
 // ResolveTargetRequest settles an open target request in one transaction.
 // A task-scoped approval first locks the task and is refused with a system
 // denial when the task is gone or its target gate is off, unless a person made the
-// request (InterceptAudit.ByPerson). Otherwise, allowed
+// request (InterceptAudit.ByPerson) or the hunt asked for a host (HostAskTool). Otherwise, allowed
 // pins the displayed addresses: the active pin of the same key, if any, becomes
 // superseded and a new version holds its addresses plus the displayed ones
 // (addresses leave only by revocation). Denied pins nothing. Human decisions
@@ -385,7 +385,7 @@ func (d *DB) ResolveTargetRequestWith(id int64, allowed bool, approver, remoteAd
 // decisionActor is who settles a target request: a human, named by the subject
 // of the session token and the remote address of the request, or Turbo.
 type decisionActor struct {
-	class      string // human | turbo
+	class      string // human | turbo | automatic (AutoAR)
 	approver   string
 	remoteAddr string
 }
@@ -442,9 +442,10 @@ WHERE id=$1 FOR UPDATE`, initialConvID.Int64).Scan(&convTurbo)
 	}
 	var taskID sql.NullString
 	var convID sql.NullInt64
+	var tool string
 	var raw []byte
-	err = tx.QueryRow(`SELECT task_id, conversation_id, audit FROM intercept_pending
-WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Scan(&taskID, &convID, &raw)
+	err = tx.QueryRow(`SELECT task_id, conversation_id, tool_name, audit FROM intercept_pending
+WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Scan(&taskID, &convID, &tool, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -470,7 +471,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, err
 		}
 	}
-	if allowed && taskID.Valid && !taskGateEnabled && (taskGone || !audit.ByPerson) {
+	if allowed && taskID.Valid && !taskGateEnabled && (taskGone || !audit.ByPerson && tool != HostAskTool) { // AutoAR
 		if err := systemDenyTargetRequest(tx, id, TargetGateDisabledReason); err != nil {
 			return nil, false, err
 		}
@@ -487,6 +488,9 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 	who, approver := "user", by.approver
 	if turbo {
 		who, approver = "Turbo", DecidedByTurbo
+	}
+	if by.class == DecidedAutomatically { // AutoAR
+		who, approver = "The automatic approval of new hosts", DecidedAutomatically
 	}
 	status, action, reason, execution := "denied", "deny", "user rejected the target; nothing was pinned", "not_executed"
 	if allowed {

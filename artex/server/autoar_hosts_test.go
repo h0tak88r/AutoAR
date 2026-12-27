@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -184,6 +185,62 @@ func TestHostIsOpenedWithOneClick(t *testing.T) {
 	}
 	if status, _ := h.call(other, "id.example.net", "it signs people in"); status != hostPending {
 		t.Errorf("another hunt: %s", status)
+	}
+}
+
+// A hunt whose approvals are off asks for a host in the same way: no call waits for it, and
+// what a person was asked before they went off stays open.
+func TestHostsAreAskedForWithApprovalsOff(t *testing.T) {
+	h := newHostTest(t)
+	hunt := h.hunt()
+	task, _ := h.m.Task(i64s(hunt))
+	gate := func(on string) {
+		t.Helper()
+		if code, out := h.do(t, "PATCH", "/api/tasks/"+task.ID, `{"target_gate":`+on+`}`); code != 200 {
+			t.Fatalf("the gate: %d %v", code, out)
+		}
+	}
+	h.call(hunt, "id.example.net", "it signs people in")
+	before := h.open(hunt)
+	gate("false")
+	if now := h.open(hunt); len(before) != 1 || len(now) != 1 || now[0].ID != before[0].ID {
+		t.Fatalf("what waited: %+v, then %+v", before, now)
+	}
+	if status, next := h.call(hunt, "pay.example.org", "the order list comes from there"); status != hostPending || !strings.Contains(next, "one click") {
+		t.Fatalf("asked: %s %s", status, next)
+	}
+	for _, host := range []string{"no.example.com", "10.0.0.5", "203.0.113.9"} {
+		if status, _ := h.call(hunt, host, "I want it"); status != hostDenied {
+			t.Errorf("%s: %s", host, status)
+		}
+	}
+	h.s.askForHost(h.asks, scopeguard.Owner{TaskID: hunt}, scopeguard.Refusal{Host: "api-1.example.info", Port: 443})
+	if n := len(h.open(hunt)); n != 3 {
+		t.Errorf("%d cards, want 3", n)
+	}
+	// The page has a button for each.
+	_, out := h.do(t, "GET", "/api/tasks/"+task.ID+"/blockers", "")
+	var offered []string
+	items, _ := out["items"].([]any)
+	for _, item := range items {
+		b := item.(map[string]any)
+		offered = append(offered, fmt.Sprint(b["kind"], " ", b["host"]))
+	}
+	if slices.Sort(offered); !slices.Equal(offered, []string{"host api-1.example.info", "host id.example.net", "host pay.example.org"}) {
+		t.Errorf("the page offers %q", offered)
+	}
+	task.drainTriggers()
+	for _, p := range h.open(hunt) {
+		h.decide(p.ID, map[bool]string{true: "allowed", false: "denied"}[strings.Contains(p.Reason, "Open pay.example.org")])
+	}
+	if !h.reaches(hunt, "pay.example.org", 443) || h.reaches(hunt, "id.example.net", 443) || task.targetGate.Load() {
+		t.Error("the clicks opened something else")
+	}
+	if heard := task.drainTriggers(); len(heard) != 3 {
+		t.Errorf("the planner heard %+v", heard)
+	}
+	if status, _ := h.call(hunt, "id.example.net", "once more"); status != hostDenied {
+		t.Errorf("after a no: %s", status)
 	}
 }
 

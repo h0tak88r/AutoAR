@@ -150,6 +150,9 @@ func bridgeHandler(name string, descriptors []sandbox.MCPTool, lookup map[string
 		case gate <- struct{}{}:
 			defer func() { <-gate }()
 		case <-callCtx.Done():
+			b, _ := json.Marshal(sandbox.MCPResponse{Error: "MCP bridge busy: timed out waiting for session slot", Reset: false})
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(b)
 			return
 		}
 		var out sandbox.MCPResponse

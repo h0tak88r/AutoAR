@@ -759,3 +759,31 @@ func f() { http.HandleFunc("/wrong-sibling", h) }
 		}
 	}
 }
+
+func TestBraceDeltaOutsideStringsGoRawBacktick(t *testing.T) {
+	opens, closes := braceDeltaOutsideStrings("sep := `\\`; if ok {")
+	if opens != 1 || closes != 0 {
+		t.Fatalf("braceDeltaOutsideStrings got opens=%d closes=%d, want 1, 0", opens, closes)
+	}
+
+	jsOpens, jsCloses := braceDeltaForLang("const s = `a \\` { b`; if (ok) {", "javascript")
+	if jsOpens != 1 || jsCloses != 0 {
+		t.Fatalf("braceDeltaForLang(javascript) got opens=%d closes=%d, want 1, 0", jsOpens, jsCloses)
+	}
+
+	root := t.TempDir()
+	writeFixture(t, root, "raw.go", "package main\nimport (\"net/http\"; \"os/exec\")\nfunc run(w http.ResponseWriter, r *http.Request) {\n\tcmd := r.URL.Query().Get(\"cmd\")\n\tsep := `\\`\n\t_ = sep\n\t_ = exec.Command(\"sh\", \"-c\", cmd).Run()\n}\n")
+	surf, err := ExtractDir(root, ExtractOptions{})
+	if err != nil {
+		t.Fatalf("ExtractDir: %v", err)
+	}
+	found := false
+	for _, s := range surf.Sinks {
+		if s.Function == "run" && s.Param == "cmd" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected sink attributed to Function=run Param=cmd, got %+v", surf.Sinks)
+	}
+}

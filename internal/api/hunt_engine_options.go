@@ -25,8 +25,9 @@ type huntTaskOptions struct {
 	CoverageEnabled      *bool    `json:"coverage_enabled,omitempty"` // nil = on
 	TaskMode             string   `json:"task_mode,omitempty"`
 	CoverageProfile      string   `json:"coverage_profile,omitempty"`
-	TargetGate           *bool    `json:"target_gate"` // hosts outside the scope wait for an approval; nil = on
-	Turbo                bool     `json:"turbo"`       // approvals are given automatically
+	TargetGate           *bool    `json:"target_gate"`               // hosts outside the scope wait for an approval; nil = on
+	Turbo                bool     `json:"turbo"`                     // approvals are given automatically
+	AutoOpenHosts        bool     `json:"auto_open_hosts,omitempty"` // a new host opens without a person
 }
 
 // huntCredential is a test account as the engine takes it. Without a password the
@@ -103,7 +104,7 @@ func (p *huntProgram) checkWithEngine(in huntTaskOptions, get func(path string, 
 			return herr
 		}
 	}
-	if *in.TargetGate && !in.Turbo {
+	if *in.TargetGate && !in.Turbo && !in.AutoOpenHosts {
 		return nil
 	}
 	var health struct {
@@ -113,7 +114,7 @@ func (p *huntProgram) checkWithEngine(in huntTaskOptions, get func(path string, 
 		return huntEngineFailure(failed, err, true)
 	}
 	if !health.ScopeGuard {
-		return huntRefuse(http.StatusConflict, "The scope guard is off, so only the target gate and your approvals keep a hunt on %s in scope. Leave the gate on and Turbo off.", p.Name)
+		return huntRefuse(http.StatusConflict, "The scope guard is off, so only the target gate and your approvals keep a hunt on %s in scope. Leave the gate on, and Turbo and the automatic approval of new hosts off.", p.Name)
 	}
 	return nil
 }

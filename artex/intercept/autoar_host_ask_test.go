@@ -1,7 +1,9 @@
 package intercept
 
 import (
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -51,5 +53,44 @@ func TestWebFetchOfAGuardedHuntOpensNoRequest(t *testing.T) {
 	}
 	if !closed(g.scope, "WebFetch", append(moved, host...)) {
 		t.Error("a host nobody approved beside one that has moved")
+	}
+}
+
+// A call that waits for a host the hunt asked for as well goes on when the target gate goes
+// off, and the request for the host stays with the operator.
+func TestGateOffKeepsTheRequestForAHost(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	var enabled atomic.Bool
+	enabled.Store(true)
+	scope := taskScope(t, d, ic, 30*time.Second)
+	scope.Enabled = enabled.Load
+	asked := scope
+	asked.Enabled, asked.WaitBound = nil, 0
+	host := target("app.example.com", 0, "203.0.113.7")
+	if res := ic.RequestTargets(t.Context(), asked, HostAskTool, []byte(`{"host":"app.example.com","reason":"the login"}`), []TargetRequest{host}, nil); res.Code != TargetApprovalPending {
+		t.Fatalf("asked: %+v", res)
+	}
+	call := request(t.Context(), ic, scope, nil, host)
+	id := oneOpenRow(t, d, scope)
+	eventually(t, "the call to wait", func() bool { return waiters(ic, id) == 1 })
+	enabled.Store(false)
+	if err := ic.CloseTargetRequests(scope.dbRef(t), db.TargetGateDisabledReason); err != nil {
+		t.Fatal(err)
+	}
+	if res := promptResult(t, call); res.Code != "" {
+		t.Fatalf("the waiting call: %+v", res)
+	}
+	if still := oneOpenRow(t, d, scope); still != id {
+		t.Fatalf("request %d waits, want %d", still, id)
+	}
+	if _, err := d.Exec(`UPDATE tasks SET target_gate=false WHERE id=$1`, scope.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ic.Decide(id, true, "ARTEX", "198.51.100.9"); err != nil {
+		t.Fatal(err)
+	}
+	if got := pins(t, d, scope); len(got) != 1 || got[0].Host != "app.example.com" {
+		t.Errorf("pins: %+v", got)
 	}
 }

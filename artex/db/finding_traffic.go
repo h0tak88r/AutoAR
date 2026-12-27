@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/cvss"
 	"github.com/Autumn-27/artex/notify"
 )
 
@@ -526,13 +527,23 @@ type RecordFindingInput struct {
 	TaskID, ExplorationID, IntentID                      int64
 	VulnClass, Name, Severity, Summary, Evidence, Worker string
 	Counterevidence, ConfidenceRationale                 string // optional; "" = not given
-	AssetIDs                                             []int64
+	// CVSSVector is an optional CVSS v3.1 base vector. It is validated and
+	// stored in canonical form; score and rating are derived on read and
+	// are never accepted or stored. Callers that must not lose a finding
+	// over a bad vector (the agent tool) validate first and pass "" with a
+	// note to the caller instead.
+	CVSSVector string
+	AssetIDs   []int64
 }
 
 type RecordedFinding struct {
 	FindingID int64           `json:"finding_id,string"`
 	NodeID    int64           `json:"finding_node_id,string"`
 	Traffic   *FindingTraffic `json:"traffic"`
+	// Derived from the stored vector; absent when the finding has none.
+	CVSSVector string   `json:"cvss_vector,omitempty"`
+	CVSSScore  *float64 `json:"cvss_score,omitempty"`
+	CVSSRating string   `json:"cvss_rating,omitempty"`
 }
 
 // ctx is passed in by the caller for this transaction (rather than taking
@@ -571,7 +582,22 @@ func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, pre
 	// min_severity notification filter compare stored values exactly.
 	in.Severity = NormalizeSeverity(in.Severity)
 	in.Name = ResolveFindingName(in.Name, in.Summary, in.VulnClass)
-	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
+	var cvssParsed *cvss.Vector
+	if strings.TrimSpace(in.CVSSVector) != "" {
+		parsed, err := cvss.Parse(in.CVSSVector)
+		if err != nil {
+			return nil, err
+		}
+		cvssParsed = &parsed
+		in.CVSSVector = parsed.String()
+	} else {
+		in.CVSSVector = ""
+	}
+	payloadMap := map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}}
+	if in.CVSSVector != "" {
+		payloadMap["cvss_vector"] = in.CVSSVector
+	}
+	payload, _ := json.Marshal(payloadMap)
 	out := &RecordedFinding{}
 	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
 VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {
@@ -592,8 +618,8 @@ VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string
 		assets = []int64{}
 	}
 	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale).Scan(&out.FindingID); err != nil {
+	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids,counterevidence,confidence_rationale,cvss_vector)
+VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NULLIF($12,'')) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw), in.Counterevidence, in.ConfidenceRationale, in.CVSSVector).Scan(&out.FindingID); err != nil {
 		return nil, err
 	}
 	// Register a push event in the **same transaction**: committing guarantees
@@ -614,6 +640,10 @@ VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, in.TaskID, o
 	})
 	if err := AddFindingTrafficTx(tx, out.FindingID, prepared); err != nil {
 		return nil, err
+	}
+	if cvssParsed != nil {
+		score := cvssParsed.Score()
+		out.CVSSVector, out.CVSSScore, out.CVSSRating = in.CVSSVector, &score, cvssParsed.Rating()
 	}
 	var err error
 	out.Traffic, err = FindingTrafficTx(tx, out.FindingID)

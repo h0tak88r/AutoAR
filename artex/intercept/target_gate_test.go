@@ -1208,3 +1208,26 @@ func TestTargetGateNoGrantsKeepsPinBehaviour(t *testing.T) {
 	g := newGate(t)
 	g.requests("no grants, no pins", g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api"}`))
 }
+
+func TestCheckPinnedURLStopsBlockedPinnedAddrAfterDNSChange(t *testing.T) {
+	g := newGate(t)
+	g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: "rebind.test"}}
+	// DNS now returns allowed address B, while the open socket is still pinned to A.
+	g.res.set("rebind.test", "203.0.113.20")
+	g.store.rules = []db.AssetInterceptRule{{ID: 1, Enabled: true, Kind: "exact_ip", Pattern: "203.0.113.10"}}
+
+	// Ordinary CheckTargets resolves B and passes.
+	g.passes("URL recheck sees rebound B", g.fetch("https://rebind.test/go"))
+
+	// CheckPinnedURL checks the socket's pinned IP A and must block.
+	reqs, res := g.ic.CheckPinnedURL(WithTargetScope(t.Context(), g.scope), g.scope, "WebFetch", "https://rebind.test/go", "rebind.test", 443, netip.MustParseAddr("203.0.113.10"))
+	if res.Code != TargetRuleBlocked || len(reqs) != 0 {
+		t.Fatalf("CheckPinnedURL(blocked A) = reqs=%+v res=%+v, want %s", reqs, res, TargetRuleBlocked)
+	}
+
+	// Unblocked pinned IP B passes.
+	reqs, res = g.ic.CheckPinnedURL(WithTargetScope(t.Context(), g.scope), g.scope, "WebFetch", "https://rebind.test/go", "rebind.test", 443, netip.MustParseAddr("203.0.113.20"))
+	if res.Code != "" || len(reqs) != 0 {
+		t.Fatalf("CheckPinnedURL(allowed B) = reqs=%+v res=%+v, want allow", reqs, res)
+	}
+}

@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -31,7 +32,7 @@ type ExternalExchange struct {
 // spill/blob/index path as proxy traffic, so ingested entries are
 // indistinguishable from proxy-captured ones on the Traffic page and in
 // full-text search.
-func (t *Traffic) RecordExternal(e ExternalExchange) error {
+func (t *Traffic) RecordExternal(e ExternalExchange, marks ...func(tx *sql.Tx, id string) error) error {
 	u, err := url.Parse(e.URL)
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("invalid url %q", e.URL)
@@ -73,7 +74,7 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 	now := time.Now()
 	id := fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
 
-	if err := t.insertExchange(id, now.Unix(), host, method, db.TemplatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB); err != nil {
+	if err := t.insertExchange(id, now.Unix(), host, method, db.TemplatePath(u.EscapedPath()), u.String(), status, respCT, len(e.RequestBody), len(e.ResponseBody), reqHead, reqB, respHead, respB, marks...); err != nil {
 		slog.Error("[traffic] failed to ingest external exchange", "url", u.String(), "err", err)
 		return err
 	}
@@ -83,7 +84,7 @@ func (t *Traffic) RecordExternal(e ExternalExchange) error {
 // insertExchange writes the index row, the body row, blob references and the
 // FTS entry inside one transaction. record() and RecordExternal share it so
 // both capture paths stay byte-identical in storage layout.
-func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody) error {
+func (t *Traffic) insertExchange(id string, ts int64, host, method, urlTemplate, rawURL string, status int, contentType string, reqLen, respLen int, reqHead string, reqB storedBody, respHead string, respB storedBody, marks ...func(tx *sql.Tx, id string) error) error {
 	tx, err := t.db.Begin()
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
@@ -125,6 +126,11 @@ VALUES(?,?,?,?,?,?,?)`,
 		idx := strings.Join([]string{rawURL, reqHead, reqB.index, respHead, respB.index}, "\n")
 		if _, err := tx.Exec(`INSERT INTO ex_fts(rowid,content) VALUES(?,?)`, rowid, idx); err != nil {
 			return fmt.Errorf("writing full-text index: %w", err)
+		}
+	}
+	for _, mark := range marks { // AutoAR: the hunt it was recorded for (autoar_recorded.go)
+		if err := mark(tx, id); err != nil {
+			return fmt.Errorf("marking: %w", err)
 		}
 	}
 

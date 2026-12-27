@@ -693,6 +693,53 @@ func TestDeletingAHuntKeepsItsHosts(t *testing.T) {
 	}
 }
 
+// The script files that hunts loaded are in Assets like those of a scan, each once.
+func TestHuntScriptsReachAssets(t *testing.T) {
+	e := huntAssetsTest(t)
+	must(t, db.BatchInsertSubdomains("acme.example", []string{"app.acme.example"}, false))
+	loaded := func(second int, link string) {
+		e.scripts = append(e.scripts, map[string]any{"ts": time.Unix(1_800_000_000+int64(second), 0).UTC().Format(time.RFC3339), "url": link})
+	}
+	list := func() (out []string) {
+		t.Helper()
+		search, err := db.NewAssetSearch("js", "source==hunt", false, true)
+		must(t, err)
+		must(t, search.Names(func(link string) error { out = append(out, link); return nil }))
+		slices.Sort(out)
+		return out
+	}
+	for i := range 510 { // more than a page
+		loaded(i, fmt.Sprintf("https://app.acme.example/static/part%c%c.js?v=%d", 'a'+i%26, 'a'+i/26, i))
+	}
+	loaded(510, "https://app.acme.example/static/partaa.js?v=2") // again
+	loaded(510, "https://app.acme.example/config.json")          // no script
+	loaded(510, "https://cdn.elsewhere.test/lib.js")             // somebody else's
+	must(t, syncHuntScripts(context.Background(), huntClient(t)))
+	got := list()
+	if len(got) != 510 || got[0] != "https://app.acme.example/static/partaa.js" {
+		t.Fatalf("%d scripts, first %v", len(got), got[:min(len(got), 3)])
+	}
+	// Later only what is new is read, and what fails comes again.
+	loaded(510, "https://app.acme.example/late.js")
+	loaded(600, "https://app.acme.example/new.mjs")
+	e.fail["GET /api/traffic"] = 500
+	if err := syncHuntScripts(context.Background(), huntClient(t)); err == nil {
+		t.Error("the failure is not reported")
+	}
+	delete(e.fail, "GET /api/traffic")
+	before := e.hits["GET /api/traffic"]
+	must(t, syncHuntScripts(context.Background(), huntClient(t)))
+	if got = list(); len(got) != 512 || !slices.Contains(got, "https://app.acme.example/late.js") || !slices.Contains(got, "https://app.acme.example/new.mjs") {
+		t.Errorf("then there are %d scripts", len(got))
+	}
+	if n := e.hits["GET /api/traffic"] - before; n != 1 {
+		t.Errorf("%d pages were read for two files", n)
+	}
+	if v, _ := db.GetSetting(huntScriptsCursorKey); v != time.Unix(1_800_000_600, 0).UTC().Format(time.RFC3339) {
+		t.Errorf("the cursor is at %q", v)
+	}
+}
+
 // Every minute AutoAR reads what hunts recorded, every five it tells them what is new.
 func TestHuntBridgeExchangesHosts(t *testing.T) {
 	huntTestDB(t)

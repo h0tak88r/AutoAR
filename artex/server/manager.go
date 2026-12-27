@@ -92,6 +92,7 @@ type Task struct {
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
 	seedGrace            atomic.Pointer[seedGrace] // window of the last seed run, open or closed
+	branches             atomic.Pointer[int]       // hypothesis_branches of the launch options once read, -1 = not set
 	lifecycleMu          sync.RWMutex
 	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
 	// planner gate reads the persisted task row outside taskStateMu, then
@@ -143,7 +144,8 @@ type Task struct {
 	// planning round that sees it change clears the recovery state its own
 	// failure may have written after the reset did (Engine.plannerLoop).
 	planResets atomic.Uint64
-	hostClaims hostClaims // AutoAR (autoar_lease.go)
+	nudges     atomic.Uint64 // AutoAR: wake-ups other than the end of a check (autoar_plan_pause.go)
+	hostClaims hostClaims    // AutoAR (autoar_lease.go)
 }
 
 // taskLifecycleState is an internally consistent view of the mutable task
@@ -758,6 +760,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
 		m.traffic.SetRelaxedTasks(m.ctfTask)
+		m.traffic.SetPolicyStart(m.constraintPolicyStart)
 	}
 	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
@@ -806,6 +809,13 @@ func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.trafficOn
+}
+
+func (m *Manager) constraintPolicyStart(taskID string) pgdb.ConstraintPolicySnapshot {
+	if task, ok := m.Task(taskID); ok && task.Store != nil {
+		return task.Store.ConstraintStartSnapshot()
+	}
+	return pgdb.ConstraintPolicySnapshot{}
 }
 
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
@@ -2515,6 +2525,7 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 }
 
 func (m *Manager) forgetTask(id string, numericID int64) {
+	agent.DropRaceBatches(numericID)
 	m.mu.Lock()
 	delete(m.tasks, id)
 	for _, task := range m.tasks {
@@ -2856,6 +2867,11 @@ func (m *Manager) List() []*Task {
 // wakes the planner). Non-blocking. The change may be an intent that is open again, so
 // it also wakes the idle workers.
 func (t *Task) Notify() {
+	t.nudges.Add(1) // AutoAR: autoar_plan_pause.go
+	t.wake()
+}
+
+func (t *Task) wake() {
 	t.Store.WakeWorkers()
 	select {
 	case t.notify <- struct{}{}:
@@ -2879,6 +2895,8 @@ func (t *Task) NotifyDoneWithResult(intentID, resultActivityID int64) {
 		t.trigMu.Lock()
 		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "done", IntentID: intentID, ResultActivityID: resultActivityID})
 		t.trigMu.Unlock()
+		t.wake() // AutoAR
+		return
 	}
 	t.Notify()
 }

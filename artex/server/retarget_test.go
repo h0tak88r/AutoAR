@@ -80,7 +80,7 @@ func TestRetargetTaskUpdatesGoalConstraintsScopeAndStopsStaleIntents(t *testing.
 		t.Fatalf("goal node payload not updated: %+v", gp)
 	}
 	cs, _ := task.Store.ListConstraints()
-	if len(cs) != 1 || !strings.Contains(cs[0].Text, "new-4791.ctf.local") {
+	if len(cs) != 1 || !strings.Contains(cs[0].Text, "new-4791.ctf.local") || !cs[0].UpdatedAt.After(cs[0].CreatedAt) {
 		t.Fatalf("constraint not updated: %+v", cs)
 	}
 	staleNode, _ := task.Store.GetNode(staleID)

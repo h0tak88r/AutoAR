@@ -5,7 +5,8 @@
 # call runs this program from the command line as a "client", which finds the
 # interpreter of its session (role "serve") on a Unix socket or starts it. Each
 # request brings the pipe for its output, so a process that an earlier call left in
-# the background cannot write into it.
+# the background cannot write into it. Before a local interpreter starts, a process of
+# the role "check" compiles the code that waits for it.
 import base64
 import functools
 import hashlib
@@ -22,6 +23,7 @@ import traceback
 import types
 import urllib.parse
 import urllib.request
+import warnings
 
 # Each call has its own proxy token, and capture can be switched between calls,
 # so these variables are set or removed before every request.
@@ -43,6 +45,53 @@ class EnvProxyHandler(urllib.request.ProxyHandler):
     def _from_env(self, kind, req):
         proxy = urllib.request.getproxies().get(kind)
         return self.proxy_open(req, proxy, kind) if proxy else None
+
+
+class BadCode(SystemExit):
+    """The code of a call does not compile. The argument is what the model reads: an
+    interpreter prints it and gives the call exit code 1, as for each SystemExit."""
+
+
+def compiled(source, filename):
+    """Compiles the code of a call. compile also refuses what ast.parse lets pass, for
+    example a return outside of a function."""
+    try:
+        return compile(source, filename, "exec")
+    except (SyntaxError, ValueError, MemoryError, RecursionError) as e:
+        error = e
+
+    def plain(text):
+        return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+    head, reason, excerpt = type(error).__name__, str(error) or "the code is nested too deeply", ""
+    if isinstance(error, SyntaxError):
+        reason = error.msg
+        if error.lineno:
+            line, column = error.text, max(0, error.offset or 0)
+            if line is None:
+                # An error found after the parser: it has no line, and its column counts bytes.
+                line = "".join(re.split("\r\n|\r|\n", source)[error.lineno - 1:error.lineno])
+                if column:
+                    column = len(line.encode()[:column - 1].decode(errors="ignore")) + 1
+            head += " at line %d" % error.lineno
+            if column:
+                head += ", column %d" % column
+            # At most 200 characters of the line, around the column.
+            at = max(0, column - 1)
+            start = max(0, at - 100)
+            before = "    " + ("..." if start else "") + plain(line[start:at])
+            excerpt = "\n" + before + plain(line[at:start + 200].rstrip("\r\n"))
+            if column:
+                excerpt += "\n" + " " * len(before) + "^"
+    raise BadCode("%s: %s%s\nNothing was run; the session and its variables are unchanged."
+                  % (head, reason[:300], excerpt))
+
+
+def check(source):
+    """Compiles the code of a call whose interpreter is still to start, so bad code
+    neither starts it nor stops the one it replaces. That one shows the warnings."""
+    warnings.simplefilter("ignore")
+    compiled(source, "<py_exec>")
 
 
 def interpret(requests, private):
@@ -88,7 +137,10 @@ def interpret(requests, private):
             return 0
         if isinstance(error, SystemExit):
             if error.code is None or isinstance(error.code, int):
-                return int(error.code or 0)
+                code = int(error.code or 0)
+                if -(1 << 63) <= code < (1 << 63):
+                    return code
+                return 1
             print(error.code, file=sys.stderr)
             return 1
         # tb_next skips the frame of this file.
@@ -120,9 +172,10 @@ def interpret(requests, private):
         filename = "<py_exec %d>" % count
         linecache.cache[filename] = (len(source), None, source.splitlines(True), filename)
         try:
+            code = compiled(source, filename)
             os.chdir(req["cwd"])
             names["SHARED_DIR"] = pathlib.Path(os.path.abspath("../shared"))
-            exec(compile(source, filename, "exec"), names)
+            exec(code, names)
         except BaseException as e:
             error = e
         if os.getpid() != pid:
@@ -326,7 +379,8 @@ def client(opt, code):
     def connect():
         conn = dial(sock)
         if conn and not opt["reset"]:
-            return conn
+            return conn  # it compiles the code itself, under the limits the session has set
+        check(code)
         with open(opt["dir"] + "/lock", "w") as lock:
             while True:
                 try:
@@ -373,23 +427,42 @@ def client(opt, code):
             "code": code, "cwd": os.getcwd(), "who": opt["who"], "mark": mark,
             "env": {name: os.environ[name] for name in ENV if name in os.environ},
         }).encode() + b"\n")
-        sources, end = [read, conn], "timeout"
+        sources, end, drain_left = [read, conn], "timeout", None
         while output.status is None:
             left = deadline - time.monotonic()
-            if left <= 0:
-                break
-            readable = select.select(sources, [], [], left if conn in sources else 0)[0]
+            if left <= 0 and drain_left is None:
+                # Freeze the final drain strictly to bytes already buffered in
+                # the pipe at deadline expiry so late writes cannot be accepted.
+                sources = [read]
+                try:
+                    import fcntl, termios
+                    drain_left = struct.unpack(
+                        "i", fcntl.ioctl(read, termios.FIONREAD, b"\x00\x00\x00\x00")
+                    )[0]
+                except (ImportError, OSError):
+                    break
+                if drain_left <= 0:
+                    break
+            timeout = left if conn in sources else 0
+            readable = select.select(sources, [], [], max(timeout, 0))[0]
             if conn in readable:
                 # The interpreter ended the request or is dead: all it wrote is in the pipe.
                 sources, end = [read], "died"
-            elif readable:
-                chunk = os.read(read, 65536)
+            if read in readable:
+                limit = 65536 if drain_left is None else min(65536, drain_left)
+                if limit <= 0:
+                    break
+                chunk = os.read(read, limit)
                 if not chunk:
                     end = "died"
                     break
                 output.feed(chunk)
-            elif conn not in sources:
-                break  # the pipe is empty
+                if drain_left is not None:
+                    drain_left -= len(chunk)
+                    if drain_left <= 0:
+                        break
+            elif not readable:
+                break  # timed out or the pipe is empty
         if output.status is None:
             status[end] = True
             kill(conn)
@@ -398,6 +471,9 @@ def client(opt, code):
             kill(conn)
     except Refused as e:
         status = e.args[0]
+    except BadCode as e:
+        output.head += e.code.encode() + b"\n"
+        output.status = b'{"exit": 1}'
     except Stopped:
         status["stopped"] = True
         if conn:
@@ -422,6 +498,11 @@ def client(opt, code):
 role = sys.argv[1]
 if role == "client":
     client(json.loads(sys.argv[2]), base64.urlsafe_b64decode(sys.argv[3]).decode())
+elif role == "check":
+    try:
+        check(sys.stdin.buffer.read().decode())
+    except BadCode as e:
+        print(json.dumps({"problem": e.code}))
 elif role == "serve":
     keep = {0, 1, 2, int(sys.argv[3])}
     for number in os.listdir("/proc/self/fd"):

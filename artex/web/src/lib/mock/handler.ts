@@ -1316,6 +1316,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
       turbo: b.turbo !== false,
+      auto_open_hosts: b.auto_open_hosts === true,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1498,6 +1499,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       task.target_gate_opt_out = !b.target_gate;
     }
     if (typeof b.turbo === "boolean") task.turbo = b.turbo;
+    if (typeof b.auto_open_hosts === "boolean") task.auto_open_hosts = b.auto_open_hosts;
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
@@ -2711,6 +2713,8 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/intercept/rules" && m === "GET") return { rules: D.interceptRules };
   if (seg[0] === "intercept" && seg[1] === "rules" && seg[3] === "toggle")
     return { ok: true, enabled: b.enabled ?? true };
+  if (path === "/intercept/pending/count" && m === "GET")
+    return { count: mockInterceptHistory.filter((r) => r.status === "pending").length };
   if (path === "/intercept/pending" && m === "GET")
     return { pending: mockInterceptHistory.filter((r) => r.status === "pending") };
   if (seg[0] === "intercept" && seg[1] === "pending" && seg[3] === "decide") {
@@ -2748,7 +2752,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (decisionSource && !["model", "rule", "target", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
-    if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))
+    if (decidedBy && !["human", "rule", "model", "system", "turbo", "automatic"].includes(decidedBy))
       throw new Error("invalid decided_by");
     const filtered = mockInterceptHistory.filter((row) => {
       const source =

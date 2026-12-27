@@ -153,6 +153,13 @@ paths = [ '''^internal/api/hunt_engine_redact_test\.go$''' ]
 regexTarget = "match"
 regexes = [ '''^curl -H "Authorization: Bearer s3cr3tvalue"$''' ]
 
+[[allowlists]]
+description = "First lines of key files, without a key, that ARTEX's check of a file read must know"
+condition = "AND"
+targetRules = ["private-key"]
+paths = [ '''^artex/agent/impact_judges_test\.go$''' ]
+regexes = [ '''^(-----BEGIN PRIVATE KEY-----", ")?-----BEGIN RSA PRIVATE KEY-----",\s+"PATH=/bin\\x00"''' ]
+
 [[rules]]
 id = "discord-webhook"
 regex = '''https://discord\.com/api/webhooks/[0-9A-Za-z_-]+/[0-9A-Za-z_-]+'''

@@ -97,7 +97,7 @@ WHERE lower(e.host) = ?`
 		q += ` AND ` + cond
 		args = append(args, condArgs...)
 	}
-	if cond, taskArgs := taskFilterSQL("e.task_id", taskIDs); cond != "" {
+	if cond, taskArgs := readFilterSQL("e.id", "e.task_id", taskIDs); cond != "" { // AutoAR
 		q += cond
 		args = append(args, taskArgs...)
 	}

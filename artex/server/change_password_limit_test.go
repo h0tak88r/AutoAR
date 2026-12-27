@@ -154,7 +154,7 @@ func TestChangePasswordSuccessResetsCounter(t *testing.T) {
 	if w := post(ip, changePasswordOK, "correct-horse-2"); w.Code != 200 {
 		t.Fatalf("status=%d want 200; body=%s", w.Code, w.Body.String())
 	}
-	if s.sessionOK(tok) {
+	if s.sessionOK(t.Context(), tok) {
 		t.Fatal("token from before the password change is still accepted")
 	}
 

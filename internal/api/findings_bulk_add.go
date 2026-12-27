@@ -51,6 +51,7 @@ type bulkFindingIn struct {
 	Evidence string `json:"evidence"`
 	// report is the platform's id of the report that the row is only a link to.
 	report string
+	agent  bool // it came over MCP: a program AutoAR does not know is looked up by the host
 }
 
 type bulkAddRequest struct {
@@ -82,6 +83,7 @@ type bulkAddRow struct {
 	EvidenceChars int `json:"evidence_chars,omitempty"`
 	// EvidenceNote says when it was too long to be stored whole.
 	EvidenceNote string `json:"evidence_note,omitempty"`
+	Filed        string `json:"filed,omitempty"` // under another program than the row named, and why
 	// Action: ready (dry run) | created | duplicate | error.
 	Action      string `json:"action"`
 	ID          int64  `json:"id,omitempty"`
@@ -138,6 +140,7 @@ func apiFindingsBulkAdd(c *gin.Context) {
 
 func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes, member bool) bulkAddResult {
 	out := bulkAddResult{DryRun: dryRun, Total: len(rows), Rows: make([]bulkAddRow, 0, len(rows))}
+	var stored recordPrograms
 	for i, raw := range rows {
 		in := applyBulkDefaults(raw, defaults)
 		row := bulkAddRow{
@@ -164,6 +167,9 @@ func runBulkAdd(rows []bulkFindingIn, defaults bulkFindingIn, dryRun, allowDupes
 					f.Platform = hp.Platform
 				}
 			}
+		}
+		if in.agent && in.report == "" && f.ReportRef == "" { // a report belongs to the program it was sent to
+			f.Platform, f.Program, row.Filed = stored.file(f.Platform, f.Program, f.Host)
 		}
 		// Report what will actually be STORED, not what was pasted: the host is
 		// reduced from a URL, "ywh acme" is split into platform + handle, and a

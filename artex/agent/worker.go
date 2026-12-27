@@ -773,6 +773,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		ctx = WithWireRecorder(ctx, w.wireRecorder)
 		ctx = WithWireUpstreamProxy(ctx, w.wireProxy)
 	}
+	ctx = withRoom(ctx, w.compactionWindow()) // AutoAR
 	tsx := NewToolSet(ts, name)
 	tsx.setCTFMode(ctfModeFrom(ctx))
 	if turboFromContext(ctx) && !gateConstantEnvExplicit() {
@@ -825,6 +826,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}))
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
+	defer pyExecRunOver(ctx) // AutoAR
 
 	// The intent is the worker's [sole duty, an invariant across the whole run] → it
 	// goes into the system prompt together with the launch instruction and the raw
@@ -879,6 +881,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
 	dynamicTail += renderIntentTask(intent)
+	dynamicTail += branchAngle(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {

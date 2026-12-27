@@ -1109,8 +1109,8 @@ func detectInfoGainStagnationWithOptions(done, facts, findings []*db.Node, ctx s
 		var p map[string]any
 		_ = json.Unmarshal(n.Payload, &p)
 		summ, _ := p["summary"].(string)
-		if strings.TrimSpace(summ) == "" {
-			continue
+		if strings.TrimSpace(summ) == "" || p["branch_winner_id"] != nil {
+			continue // a decided tournament repeats one summary and is no failure
 		}
 		h := extractIntentHost(p, summ)
 		doneChrono = append(doneChrono, doneEntry{id: n.ID, summary: summ, host: h})

@@ -233,21 +233,26 @@ func hasCompleteDiscoveryCoverageForClaim(ts *db.ExplorationStore, claimText str
 	return true
 }
 
-func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surface string, art DiscoveryArtifact) (int64, error) {
-	if ts == nil {
-		return 0, nil
-	}
-	host := normalizeDiscoverySurfaceHost(surface)
-	payload := map[string]any{
+func discoveryCoverageFactPayload(surface string, art DiscoveryArtifact) map[string]any {
+	// A custom (non-method) vector keeps the request line as the ledger key.
+	address, _ := db.SplitMethodSurface(surface)
+	return map[string]any{
 		"subtype":    db.FactSubtypeDiscoveryCoverage,
 		"surface":    surface,
-		"host":       host,
+		"host":       normalizeDiscoverySurfaceHost(address),
 		"artifact":   art,
 		"summary":    fmt.Sprintf("Discovery quality coverage complete for %s (%s)", surface, art.CompactSummary()),
 		"source":     "tool_output",
 		"confidence": "observed",
 		"evidence":   art.CompactSummary(),
 	}
+}
+
+func recordDiscoveryCoverageFact(ts *db.ExplorationStore, intentID int64, surface string, art DiscoveryArtifact) (int64, error) {
+	if ts == nil {
+		return 0, nil
+	}
+	payload := discoveryCoverageFactPayload(surface, art)
 	var links []db.NodeLink
 	if intentID > 0 {
 		links = append(links, db.NodeLink{From: intentID, Rel: db.RelYields})

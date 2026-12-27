@@ -536,25 +536,87 @@ func (t *Traffic) loginAnswered(f *mproxy.Flow, status int) {
 	}
 }
 
+// WireLoginAdmission holds the login-guard account identity admitted for a
+// single wire request before it was sent, together with its reservation release
+// hook. Passing it on WireExchange.LoginAdmission lets RecordWireExchange
+// report the outcome against the exact account generation that admitted the
+// request and ignore stale outcomes after replacement.
+type WireLoginAdmission struct {
+	g           *loginGuard
+	attempt     *loginAttempt
+	release     func()
+	observeOnce sync.Once
+}
+
+// Release frees any login-guard reservation held by this admission. It is safe
+// to call multiple times or on a nil receiver.
+func (a *WireLoginAdmission) Release() {
+	if a != nil && a.release != nil {
+		a.release()
+	}
+}
+
+func (a *WireLoginAdmission) observe(status int) {
+	if a == nil || a.g == nil || a.attempt == nil {
+		return
+	}
+	a.observeOnce.Do(func() {
+		// Refresh cached credentials if the TTL elapsed so an operator password
+		// rotation while the request was in flight retires the old account
+		// before this stale outcome is applied.
+		_ = a.g.task(a.attempt.taskID)
+		a.g.observe(a.attempt, status)
+	})
+}
+
+// AdmitWireLogin checks and reserves login-guard capacity for a single wire
+// request and returns a WireLoginAdmission carrying the admitted account
+// identity for RecordWireExchange. Callers must invoke Release on the returned
+// admission after recording the response or abandoning the send.
+func (t *Traffic) AdmitWireLogin(req WireExchange) (*WireLoginAdmission, error) {
+	g, attempts, release, err := t.admitWireLogins([]WireExchange{req}, 1)
+	if err != nil {
+		return nil, err
+	}
+	var admitted *loginAttempt
+	if len(attempts) > 0 {
+		admitted = attempts[0]
+	}
+	return &WireLoginAdmission{g: g, attempt: admitted, release: release}, nil
+}
+
 // CheckWireLogins refuses requests of the wire tools, each sent times times,
 // that the login guard would hold, and atomically reserves their login capacity
 // so concurrent wire or proxy logins cannot oversubscribe the budget. Callers
 // must invoke the returned release function after all responses are recorded or
 // when the send is abandoned. Only the task, URL, head and body are read.
 func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error) {
+	_, _, release, err := t.admitWireLogins(reqs, times)
+	return release, err
+}
+
+func (t *Traffic) admitWireLogins(reqs []WireExchange, times int) (*loginGuard, []*loginAttempt, func(), error) {
 	noop := func() {}
+	if t == nil {
+		return nil, nil, noop, nil
+	}
+	if err := t.wireAtWall(reqs, times); err != nil { // AutoAR
+		return nil, nil, noop, err
+	}
 	g := t.logins.Load()
 	if g == nil || len(reqs) == 0 || times <= 0 {
-		return noop, nil
+		return g, nil, noop, nil
 	}
-	attempts := make([]*loginAttempt, 0, len(reqs))
-	for _, w := range reqs {
+	attempts := make([]*loginAttempt, len(reqs))
+	hasAny := false
+	for i, w := range reqs {
 		if a := g.wireAttempt(w); a != nil {
-			attempts = append(attempts, a)
+			attempts[i] = a
+			hasAny = true
 		}
 	}
-	if len(attempts) == 0 {
-		return noop, nil
+	if !hasAny {
+		return g, nil, noop, nil
 	}
 	type group struct {
 		acc   *loginAccount
@@ -570,9 +632,20 @@ func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error
 	now := g.now()
 	groups := map[string]*group{}
 	order := make([]string, 0, len(attempts))
-	for _, a := range attempts {
+	for i, a := range attempts {
+		if a == nil {
+			continue
+		}
 		acc := g.account(a)
-		if acc == nil || acc.accepted(a) {
+		if acc == nil {
+			attempts[i] = nil
+			continue
+		}
+		// Retain the admitted account generation even for previously accepted
+		// credentials so late outcomes after a password rotation are ignored
+		// instead of being charged to a replacement account.
+		a.acc = acc
+		if acc.accepted(a) {
 			continue
 		}
 		key := a.site + "\x00" + a.name
@@ -589,7 +662,7 @@ func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error
 		verdict := gr.acc.judge(gr.first, gr.n, now)
 		if why := g.refusal(gr.first, gr.acc, gr.n, verdict); why != "" {
 			g.mu.Unlock()
-			return nil, fmt.Errorf("%s", why)
+			return nil, nil, nil, fmt.Errorf("%s", why)
 		}
 		slots := make([]*loginAttempt, gr.n)
 		for i := range slots {
@@ -607,10 +680,10 @@ func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error
 	}
 	g.mu.Unlock()
 	if len(reserved) == 0 {
-		return noop, nil
+		return g, attempts, noop, nil
 	}
 	var once sync.Once
-	return func() {
+	release := func() {
 		once.Do(func() {
 			g.mu.Lock()
 			defer g.mu.Unlock()
@@ -627,7 +700,8 @@ func (t *Traffic) CheckWireLogins(reqs []WireExchange, times int) (func(), error
 				}
 			}
 		})
-	}, nil
+	}
+	return g, attempts, release, nil
 }
 
 func (g *loginGuard) wireAttempt(w WireExchange) *loginAttempt {

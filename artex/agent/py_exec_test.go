@@ -346,6 +346,8 @@ func TestPyExecErrorsKeepTheInterpreter(t *testing.T) {
 			{"def broken(:", true, []string{"SyntaxError", "[exit code 1]"}},
 			{"import sys\nsys.exit()", false, []string{"(the code printed nothing)"}},
 			{"import sys\nsys.exit(3)", true, []string{"[exit code 3]"}},
+			{"import sys\nsys.exit(1 << 63)", true, []string{"[exit code 1]"}},
+			{"import sys\nsys.exit(-(1 << 63) - 1)", true, []string{"[exit code 1]"}},
 			{"raise SystemExit('no luck')", true, []string{"no luck", "[exit code 1]"}},
 			{"raise KeyboardInterrupt", true, []string{"KeyboardInterrupt", "[exit code 1]"}},
 		} {
@@ -362,6 +364,181 @@ func TestPyExecErrorsKeepTheInterpreter(t *testing.T) {
 			t.Fatalf("an exception cost the state: %q", out)
 		}
 	})
+}
+
+// Code that does not compile gives the same answer from a running interpreter, before
+// the first one starts and before a reset, and costs nothing in all three.
+func TestPyExecBadCode(t *testing.T) {
+	const after = "\nNothing was run; the session and its variables are unchanged.\n\n\n[exit code 1]"
+	long := strings.Repeat("a", 150)
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		for _, tc := range []struct{ name, code, want, tail string }{
+			{"parser", "x = 0\ndef broken(:", "SyntaxError at line 2, column 12: invalid syntax\n    def broken(:\n               ^", ""},
+			{"only the compiler refuses it", "x = 0\nif x:\n  return", "SyntaxError at line 3, column 3: 'return' outside function\n      return\n      ^", ""},
+			{"its column counts bytes", "\u00e9 = '\u00e9\u00e9'; return 1", "SyntaxError at line 1, column 11: 'return' outside function\n    \u00e9 = '\u00e9\u00e9'; return 1\n              ^", ""},
+			{"every line end counts", "a = 1\r\nb = '\x0c\u2028'\rreturn", "SyntaxError at line 3, column 1: 'return' outside function\n    return\n    ^", ""},
+			// Python 3.9 reports "expected an indented block"; 3.10+ adds "after 'if' statement on line 1".
+			{"indentation", "if 1:\nx = 0", "IndentationError at line 2, column 1: expected an indented block", "\n    x = 0\n    ^"},
+			{"tab", "if 1:\n        x = 0\n\tb = 2", "TabError at line 3, column ", ""},
+			{"control character", "x = 0 \x1b[2J", "SyntaxError at line 1, column 7: invalid non-printable character U+001B\n    x = 0 \\x1b[2J\n          ^", ""},
+			{"long line", long + " = " + long + " 1 " + long, "SyntaxError at line 1, column ", ""},
+			{"long reason", "def f():\n    " + strings.Repeat("b", 1000) + " = 1\n    global " + strings.Repeat("b", 1000), "SyntaxError at line 3, column 5: name 'bbb", ""},
+			{"no line", strings.Repeat("-", 60000) + "1", "MemoryError: ", ""},
+		} {
+			f.ok("x = 5")
+			pid := f.pid("default")
+			for how, args := range map[string]pyArgs{"running": {}, "first": {"session": "new"}, "reset": {"reset": true}} {
+				args["code"] = tc.code
+				res := f.call(1, args)
+				out := res.Flatten()
+				if !res.IsError || !strings.HasPrefix(out, tc.want) || !strings.HasSuffix(out, tc.tail+after) || len(out) > 700 || strings.Contains(out, ": \n") {
+					t.Errorf("%s, %s: IsError %v, %d bytes: %q", tc.name, how, res.IsError, len(out), out)
+				}
+				if strings.HasSuffix(tc.want, "^") && out != tc.want+after {
+					t.Errorf("%s, %s: %q", tc.name, how, out)
+				}
+			}
+			if out := f.ok("print(x)"); out != "5\n" || f.pid("default") != pid {
+				t.Fatalf("%s cost the state: %q", tc.name, out)
+			}
+			if f.sandbox && len(f.servers()) != 1 {
+				t.Fatalf("%s: %d interpreters", tc.name, len(f.servers()))
+			}
+		}
+		// Nor does it start the successor of an interpreter that has ended.
+		f.call(1, pyArgs{"code": "import os; os._exit(0)", "session": "gone"})
+		if out := f.call(1, pyArgs{"code": "return", "session": "gone"}).Flatten(); out != "SyntaxError at line 1, column 1: 'return' outside function\n    return\n    ^"+after {
+			t.Errorf("after the end of the interpreter: %q", out)
+		}
+		// The refused calls have used up no name either.
+		for _, name := range []string{"a", "gone", "new"} {
+			if out := f.call(1, pyArgs{"code": "print(1)", "session": name}).Flatten(); out != "1\n"+newPyNote(name) {
+				t.Fatalf("session %s: %q", name, out)
+			}
+		}
+		// A long line is cut around the column.
+		out := f.call(1, pyArgs{"code": "x = [" + strings.Repeat("1, ", 100) + "2 3 " + strings.Repeat(", 4", 100) + "]"}).Flatten()
+		line, caret, _ := strings.Cut(strings.SplitN(out, "\n", 2)[1], "\n")
+		at := strings.Index(caret, "^")
+		if !strings.HasPrefix(line, "    ...") || len(line) != 4+3+200 || at != 4+3+100 || line[at:at+3] != "2 3" {
+			t.Errorf("a long line: %q", out)
+		}
+		// Python 3.11 counts the columns of an f-string in the part it shows.
+		out = f.call(1, pyArgs{"code": "f'{a b}'"}).Flatten()
+		_, out, _ = strings.Cut(out, "\n")
+		line, caret, _ = strings.Cut(out, "\n")
+		if at := strings.Index(caret, "^"); at < 0 || !strings.HasPrefix(line[at:], "a b") {
+			t.Errorf("an f-string: %q", out)
+		}
+		// Whether this is too deep depends on the version.
+		if res := f.call(1, pyArgs{"code": "if 0: a" + strings.Repeat(".b", 20000)}); res.IsError && !strings.HasPrefix(res.Flatten(), "RecursionError: ") {
+			t.Errorf("deep code: %.300q", res.Flatten())
+		}
+	})
+}
+
+// What only the running code can find out stays an exception of that code.
+func TestPyExecSyntaxErrorAtRunTime(t *testing.T) {
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		res := f.call(1, pyArgs{"code": "print('ran')\neval('1 +')"})
+		wantIn(t, "eval", res.Flatten(), "ran\nTraceback", "SyntaxError: ", "[exit code 1]")
+		if !res.IsError || strings.Contains(res.Flatten(), "Nothing was run") {
+			t.Fatalf("IsError %v: %q", res.IsError, res.Flatten())
+		}
+	})
+}
+
+// A check before the start must not double the warnings.
+func TestPyExecWarnsOnce(t *testing.T) {
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		for _, args := range []pyArgs{{}, {}, {"reset": true}} {
+			args["code"] = "print(1 is 1)"
+			if res := f.call(1, args); res.IsError || strings.Count(res.Flatten(), "SyntaxWarning") != 1 {
+				t.Errorf("%v: %q", args, res.Flatten())
+			}
+		}
+	})
+}
+
+// A session can raise the limits of the compiler, so its own interpreter decides
+// what is too much for it. A reset takes the limits back.
+func TestPyExecCompilesUnderTheLimitsOfTheSession(t *testing.T) {
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		code := "n = " + strings.Repeat("7", 5000) + "\nprint(n % 10)"
+		f.ok("import sys\nsys.set_int_max_str_digits(0)")
+		if out := f.ok(code); out != "7\n" {
+			t.Fatalf("%q", out)
+		}
+		res := f.call(1, pyArgs{"code": code, "reset": true})
+		if !res.IsError {
+			t.Fatalf("a clean interpreter accepts it: %q", res.Flatten())
+		}
+		// Python gives no column here.
+		wantIn(t, "reset", res.Flatten(), "SyntaxError at line 1: Exceeds the limit", "777\nNothing was run")
+		if out := f.ok("print(n % 10)"); out != "7\n" {
+			t.Fatalf("the refused reset cost the state: %q", out)
+		}
+	})
+}
+
+// The local check is a help. When it does not work the interpreter decides.
+func TestPyExecLocalCheck(t *testing.T) {
+	f := newPyFixture(t, false)
+	var checker []string
+	var seen [][]string
+	SetPyExecCommand(func(_ context.Context, args []string) (string, []string, error) {
+		seen = append(seen, args)
+		if args[len(args)-1] == "check" && checker != nil {
+			return checker[0], checker[1:], nil
+		}
+		return "python3", args, nil
+	})
+	// Python 3.9 reports "unexpected EOF while parsing"; 3.10+ reports "'(' was never closed".
+	res := f.call(1, pyArgs{"code": "secret_word = ("})
+	out := res.Flatten()
+	if len(seen) != 2 || !res.IsError || !strings.HasPrefix(out, "SyntaxError at line 1") ||
+		(!strings.Contains(out, "was never closed") && !strings.Contains(out, "unexpected EOF")) ||
+		!strings.Contains(out, "Nothing was run") {
+		t.Fatalf("%d commands: %q", len(seen), out)
+	}
+	for _, arg := range slices.Concat(seen...) {
+		if strings.Contains(arg, "secret_word") || len(arg) >= 128*1024 {
+			t.Errorf("an argument of %d bytes: %.100q", len(arg), arg)
+		}
+	}
+	pyExecMu.Lock()
+	opened := pyTasks[f.id]
+	pyExecMu.Unlock()
+	if opened != nil {
+		t.Error("bad code opened a session")
+	}
+	for _, checker = range [][]string{{"false"}, {"/nowhere/python3"}, {"echo", "no JSON"}} {
+		if out := f.call(1, pyArgs{"code": "print(1)", "reset": true}).Flatten(); out != "1\n" {
+			t.Errorf("%v: %q", checker, out)
+		}
+		if out := f.call(1, pyArgs{"code": "def broken(:", "reset": true}).Flatten(); !strings.HasPrefix(out, "SyntaxError at line 1, column 12: ") {
+			t.Errorf("%v: %q", checker, out)
+		}
+	}
+	// An error of the whole code, which has no line.
+	checker = nil
+	if out := checkPyExecCode(f.ctx(1), "a\x00"); !strings.Contains(out, "Error: source code string cannot contain null bytes\nNothing was run") {
+		t.Errorf("%q", out)
+	}
+	// A check that hangs ends with the call.
+	checker = []string{"sleep", "60"}
+	ctx, cancel := context.WithCancel(f.ctx(1))
+	time.AfterFunc(300*time.Millisecond, cancel)
+	start := time.Now()
+	res = f.callCtx(ctx, 1, pyArgs{"code": "print(1)", "session": "other"})
+	if took := time.Since(start); took > 5*time.Second || !res.IsError || !strings.Contains(res.Flatten(), "the task has stopped") {
+		t.Errorf("after %s: %q", took, res.Flatten())
+	}
+	// A running interpreter needs none.
+	seen = nil
+	if out := f.ok("print(2)"); out != "2\n" || len(seen) != 1 {
+		t.Errorf("%d commands: %q", len(seen), out)
+	}
 }
 
 func TestPyExecInterpreterEndsItself(t *testing.T) {
@@ -1150,5 +1327,184 @@ func TestPyExecEnvNamesMatch(t *testing.T) {
 	names := strings.FieldsFunc(block, func(r rune) bool { return strings.ContainsRune("\", \n", r) })
 	if !slices.Equal(names, pyExecRequestEnv) {
 		t.Errorf("py_exec.py has %q, py_exec.go %q", names, pyExecRequestEnv)
+	}
+}
+
+// When FIONREAD fails at deadline expiry, the buffered byte count is unknown, so
+// client() must stop draining immediately instead of accepting a late completion marker.
+func TestPyExecFIONREADFailureBreaksDrainAtDeadline(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	scriptPath := filepath.Join(t.TempDir(), "py_exec.py")
+	if err := os.WriteFile(scriptPath, []byte(pyExecSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	driver := `
+import ast, fcntl, io, json, os, select, signal, socket, struct, sys, tempfile, time, types
+from unittest import mock
+
+path = sys.argv[1]
+src = open(path, encoding="utf-8").read()
+tree = ast.parse(src)
+keep = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.Assign, ast.ClassDef, ast.FunctionDef))
+    and not (isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "role" for t in n.targets))
+]
+mod = types.ModuleType("py_exec_test")
+exec(compile(ast.Module(body=keep, type_ignores=[]), path, "exec"), mod.__dict__)
+
+with tempfile.TemporaryDirectory() as td:
+    killed = []
+    exit_codes = []
+    buf = io.BytesIO()
+    stdout = types.SimpleNamespace(buffer=buf, flush=lambda: None)
+    r, w = os.pipe()
+    child_w = os.dup(w)
+    s_client, s_server = socket.socketpair()
+    mark_holder = {}
+
+    def fake_sendall(data):
+        payload = json.loads(data.decode())
+        mark_holder["mark"] = payload["mark"]
+        # Emit a completion marker that would be readable if the drain loop continued.
+        os.write(child_w, f"{payload['mark']}{{\"exit\": 0}}\n".encode())
+        os.close(child_w)
+        s_server.close()
+
+    class FakeConn:
+        def settimeout(self, t): pass
+        def sendall(self, data): fake_sendall(data)
+        def close(self): s_client.close()
+        def fileno(self): return s_client.fileno()
+        def connect(self, addr): pass
+        def recv(self, n): return b""
+        def getsockopt(self, lvl, opt, buflen): return struct.pack("3i", 12345, 0, 0)
+
+    fc = FakeConn()
+    t_seq = [100.0, 100.0, 101.0, 101.0]
+    def fake_mono():
+        return t_seq.pop(0) if t_seq else 102.0
+
+    with mock.patch.object(os, "pipe", return_value=(r, w)), \
+         mock.patch.object(socket, "send_fds", side_effect=lambda conn, bufs, fds: None), \
+         mock.patch.object(socket, "socket", return_value=fc), \
+         mock.patch.object(socket, "SO_PEERCRED", 17, create=True), \
+         mock.patch.object(fcntl, "ioctl", side_effect=OSError("ENOTTY")), \
+         mock.patch.object(time, "monotonic", side_effect=fake_mono), \
+         mock.patch.object(os, "kill", side_effect=lambda pid, sig: killed.append((pid, int(sig)))), \
+         mock.patch.object(os, "killpg", side_effect=lambda pid, sig: killed.append((pid, int(sig))), create=True), \
+         mock.patch.object(select, "select", side_effect=lambda rs, ws, xs, timeout: ([r], [], [])), \
+         mock.patch.object(sys, "stdout", stdout), \
+         mock.patch.object(sys, "exit", side_effect=lambda code: exit_codes.append(code)):
+        mod.client({"dir": td, "session": "s", "who": "u", "cap": 4, "reset": False, "pids": td + "/", "timeout_ms": 500, "max_output": 65536, "max_status": 4096}, "print('late')")
+
+    for fd in (r, child_w):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    out = buf.getvalue()
+    assert b'"timeout": true' in out, f"expected timeout, got {out!r}"
+    assert b'"line":' not in out, f"late completion status leaked: {out!r}"
+    assert killed == [(12345, int(signal.SIGKILL))], f"expected SIGKILL on 12345, got {killed!r}"
+`
+	cmd := exec.CommandContext(t.Context(), py, "-c", driver, scriptPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("FIONREAD failure regression test failed: %v\n%s", err, out)
+	}
+}
+
+// When the child has already buffered output and its completion marker in the pipe
+// before the deadline expires, real FIONREAD must allow draining those exact bytes
+// and completing cleanly without timing out or killing the interpreter.
+func TestPyExecBufferedMarkerCompletesAtDeadline(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	scriptPath := filepath.Join(t.TempDir(), "py_exec.py")
+	if err := os.WriteFile(scriptPath, []byte(pyExecSource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	driver := `
+import ast, io, json, os, select, socket, struct, sys, tempfile, time, types
+from unittest import mock
+
+path = sys.argv[1]
+src = open(path, encoding="utf-8").read()
+tree = ast.parse(src)
+keep = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.Assign, ast.ClassDef, ast.FunctionDef))
+    and not (isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "role" for t in n.targets))
+]
+mod = types.ModuleType("py_exec_test")
+exec(compile(ast.Module(body=keep, type_ignores=[]), path, "exec"), mod.__dict__)
+
+with tempfile.TemporaryDirectory() as td:
+    killed = []
+    exit_codes = []
+    buf = io.BytesIO()
+    stdout = types.SimpleNamespace(buffer=buf, flush=lambda: None)
+    r, w = os.pipe()
+    child_w = os.dup(w)
+    s_client, s_server = socket.socketpair()
+
+    def fake_sendall(data):
+        payload = json.loads(data.decode())
+        # Buffer both stdout and the completion marker before the simulated deadline expires.
+        os.write(child_w, f"hello\n{payload['mark']}{{\"exit\": 0}}\n".encode())
+        os.close(child_w)
+        s_server.close()
+
+    class FakeConn:
+        def settimeout(self, t): pass
+        def sendall(self, data): fake_sendall(data)
+        def close(self): s_client.close()
+        def fileno(self): return s_client.fileno()
+        def connect(self, addr): pass
+        def recv(self, n): return b""
+        def getsockopt(self, lvl, opt, buflen): return struct.pack("3i", 12345, 0, 0)
+
+    fc = FakeConn()
+    t_seq = [100.0, 100.0, 101.0, 101.0]
+    def fake_mono():
+        return t_seq.pop(0) if t_seq else 102.0
+
+    with mock.patch.object(os, "pipe", return_value=(r, w)), \
+         mock.patch.object(socket, "send_fds", side_effect=lambda conn, bufs, fds: None), \
+         mock.patch.object(socket, "socket", return_value=fc), \
+         mock.patch.object(socket, "SO_PEERCRED", 17, create=True), \
+         mock.patch.object(time, "monotonic", side_effect=fake_mono), \
+         mock.patch.object(os, "kill", side_effect=lambda pid, sig: killed.append((pid, int(sig)))), \
+         mock.patch.object(os, "killpg", side_effect=lambda pid, sig: killed.append((pid, int(sig))), create=True), \
+         mock.patch.object(select, "select", side_effect=lambda rs, ws, xs, timeout: ([r, fc] if fc in rs else [r], [], [])), \
+         mock.patch.object(sys, "stdout", stdout), \
+         mock.patch.object(sys, "exit", side_effect=lambda code: exit_codes.append(code)):
+        mod.client({"dir": td, "session": "s", "who": "u", "cap": 4, "reset": False, "pids": td + "/", "timeout_ms": 500, "max_output": 65536, "max_status": 4096}, "print('hello')")
+
+    for fd in (r, child_w):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    out = buf.getvalue()
+    assert b'"timeout": true' not in out, f"unexpected timeout: {out!r}"
+    assert b'"died": true' not in out, f"unexpected died: {out!r}"
+    assert b'"line": "{\\"exit\\": 0}"' in out, f"missing completion status: {out!r}"
+    assert b"hello\n" in out, f"missing buffered output: {out!r}"
+    assert killed == [], f"expected no kill, got {killed!r}"
+    assert exit_codes == [False], f"expected exit code [False], got {exit_codes!r}"
+`
+	cmd := exec.CommandContext(t.Context(), py, "-c", driver, scriptPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("buffered-marker completion regression test failed: %v\n%s", err, out)
 	}
 }

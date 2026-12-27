@@ -33,6 +33,7 @@ var (
 	otxBase         = "https://otx.alienvault.com"
 	urlscanBase     = "https://urlscan.io"
 	archiveBackoff  = []time.Duration{3 * time.Second, 10 * time.Second}
+	waybackWait     = 3 * time.Minute
 )
 
 // uaTransport sets the archive User-Agent on requests that have none.

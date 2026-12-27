@@ -326,3 +326,71 @@ func TestHuntLeakedSecretIsToldWhenTheRoundFails(t *testing.T) {
 		t.Errorf("messages = %q, want one", *sent)
 	}
 }
+
+// "Clean" is what was tested. A worker that names a host and no path has not tested the host,
+// a check that was blocked or cut has tested nothing yet, and neither has one that only met a
+// block page.
+func TestHuntCoverageIsCleanOnlyWhenTested(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	if err := db.SaveHuntEngineTask(db.HuntEngineTask{TaskID: 7, Platform: "h1", Handle: "acme", StartedBy: "me"}); err != nil {
+		t.Fatal(err)
+	}
+	row := func(surface, class, check string, hosts ...string) {
+		e.coverage = append(e.coverage, map[string]any{"id": len(e.coverage) + 1, "task_id": 7, "surface": surface, "risk_area": class,
+			"outcome": "no_issue_found", "evidence": "fact 5", "check": check, "hosts": hosts})
+	}
+	row("app.acme.example price quotes (hotel, train, car)", "business-logic", "")
+	row("https://app.acme.example/", "xss", "")
+	row("GET https://app.acme.example/api/quotes/7 as a viewer", "idor", "")
+	row("https://app.acme.example/api/token", "ssrf", "blocked")
+	row("https://app.acme.example/api/import", "ssrf", "incomplete")
+	row("app.acme.example with /opt/wordlists/api.txt", "route-discovery", "")
+	row("GraphQL createAlertRule", "idor", "", "app.acme.example")
+	row("https://edge.acme.example/api/quotes", "idor", "")
+	row("https://few.acme.example/api/quotes", "idor", "")
+	row("https://roles.acme.example/api/quotes", "idor", "")
+	row("https://signin.acme.example/api/quotes", "idor", "")
+	row("https://bot.acme.example/api/quotes", "idor", "")
+	sent := func(host string, n, status, length int) {
+		for range n {
+			e.recorded = append(e.recorded, map[string]any{"id": "1-1", "method": "GET", "url": "https://" + host + "/x", "status": status, "resp_len": length})
+		}
+	}
+	sent("edge.acme.example", 40, 403, 919)
+	sent("few.acme.example", 5, 403, 919)
+	sent("roles.acme.example", 250, 403, 40) // newest: a role that may read nothing here
+	sent("roles.acme.example", 1, 200, 40)
+	sent("signin.acme.example", 250, 403, 40) // and an application that asked for a session first
+	sent("signin.acme.example", 1, 401, 30)
+	for n := range 30 { // the number of the request stands in the page, and a longer name answers
+		sent("bot.acme.example", 1, 403, 900+n%4)
+		sent("api.bot.acme.example", 1, 200, 40)
+	}
+	huntUpdates(t)
+	cells := huntCells(t)
+	for key, want := range map[string]string{
+		"app.acme.exampleprice quotes (hotel, train, car) business-logic": db.CoveragePartial,
+		"app.acme.example xss":                                        db.CoveragePartial,
+		"app.acme.example/api/quotes/{id} idor":                       db.CoverageClean,
+		"app.acme.example/api/token ssrf":                             db.CoverageBlocked,
+		"app.acme.example/api/import ssrf":                            db.CoveragePartial,
+		"app.acme.examplewith /opt/wordlists/api.txt route-discovery": db.CoveragePartial,
+		"app.acme.exampleGraphQL createAlertRule idor":                db.CoverageClean,
+		"edge.acme.example/api/quotes idor":                           db.CoverageBlocked,
+		"few.acme.example/api/quotes idor":                            db.CoverageClean,
+		"roles.acme.example/api/quotes idor":                          db.CoverageClean,
+		"signin.acme.example/api/quotes idor":                         db.CoverageClean,
+		"bot.acme.example/api/quotes idor":                            db.CoverageBlocked,
+	} {
+		if c := cells[key]; c == nil || c.Result != want {
+			t.Errorf("%s: got %+v, want %s", key, c, want)
+		}
+	}
+	if c := cells["edge.acme.example/api/quotes idor"]; c != nil && (c.Reason != "waf" || !strings.Contains(c.Detail, "same refusal (403)")) {
+		t.Errorf("the block page: %+v", c)
+	}
+	if len(cells) != 12 {
+		t.Errorf("%d cells: %v", len(cells), cells)
+	}
+}

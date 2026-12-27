@@ -234,7 +234,7 @@ func GetHuntSignup(id, address string) (s HuntSignup, ok bool, err error) {
 	if err != nil {
 		return s, false, err
 	}
-	err = c.query(`SELECT address, host, created_at FROM hunt_signup_addresses WHERE signups = ? AND address = ?`, func(r rowScanner) error {
+	err = c.query(`SELECT address, host, created_at FROM hunt_signup_addresses WHERE signups = ? AND LOWER(address) = LOWER(?)`, func(r rowScanner) error {
 		ok = true
 		var at int64
 		err := r.Scan(&s.Address, &s.Host, &at)

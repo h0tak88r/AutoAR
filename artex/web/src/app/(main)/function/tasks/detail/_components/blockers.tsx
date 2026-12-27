@@ -7,18 +7,20 @@ import { toast } from "sonner";
 
 import { AttachmentChips } from "@/components/attachment-chips";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/api-fetch";
 import { formatShortDateTime, relTime } from "@/lib/format";
 import { updateQuery } from "@/lib/navigation";
-import type { Blocker, ChatAttachment, HuntSignups, HuntTestAccount } from "@/lib/types";
+import type { Blocker, BlockerHost, ChatAttachment, HuntSignups, HuntTestAccount } from "@/lib/types";
 
 import { SavedAccounts } from "./saved-accounts";
 
 const FOLDED = 3;
 const MORE_SIGNUPS = 5; // what AutoAR adds with one click
+const HOST_BUTTONS = 3; // more hosts than this are ticked in a list
 
 const KIND_LABEL: Record<Blocker["kind"], string> = {
   question: t("Question"),
@@ -173,6 +175,67 @@ export function MoreSignups({
   );
 }
 
+// HostsToOpen offers the closed hosts of a blocker: a few with a button each, more in a list where
+// nothing is ticked before the person has read it.
+export function HostsToOpen({
+  hosts,
+  disabled,
+  onOpen,
+  onOpenSelected,
+}: {
+  hosts: BlockerHost[];
+  disabled: boolean;
+  onOpen: (host: string) => void;
+  onOpenSelected: (hosts: string[]) => void;
+}) {
+  const [ticked, setTicked] = React.useState<string[]>([]);
+  const says = ({ listed }: BlockerHost) => (listed ? t("The program lists it.") : t("The program does not list it."));
+  if (hosts.length <= HOST_BUTTONS) {
+    return hosts.map((item) => (
+      <div key={item.host} className="flex flex-wrap items-center gap-2 text-sm">
+        <Button
+          size="sm"
+          className="h-auto min-h-7 max-w-full shrink whitespace-normal break-all py-1 text-start"
+          disabled={disabled}
+          onClick={() => onOpen(item.host)}
+        >
+          {t("Open {host}", { host: item.host })}
+        </Button>
+        <span className="text-muted-foreground">{says(item)}</span>
+      </div>
+    ));
+  }
+  const selected = hosts.flatMap(({ host }) => (ticked.includes(host) ? [host] : []));
+  return (
+    <div className="flex flex-col gap-2 text-sm">
+      {hosts.map((item) => (
+        // biome-ignore lint/a11y/noLabelWithoutControl: Checkbox renders the control inside this label.
+        <label key={item.host} className="flex cursor-pointer items-start gap-2">
+          <Checkbox
+            className="mt-0.5"
+            checked={ticked.includes(item.host)}
+            disabled={disabled}
+            onCheckedChange={(checked) =>
+              setTicked((before) => [...before.filter((host) => host !== item.host), ...(checked ? [item.host] : [])])
+            }
+          />
+          <span className="min-w-0 break-all">
+            {item.host} <span className="break-normal text-muted-foreground">{says(item)}</span>
+          </span>
+        </label>
+      ))}
+      <Button
+        size="sm"
+        className="w-fit"
+        disabled={disabled || selected.length === 0}
+        onClick={() => onOpenSelected(selected)}
+      >
+        {t("Open selected")}
+      </Button>
+    </div>
+  );
+}
+
 type BlockersProps = {
   taskId: string;
   /** Paused, queued or ended: an answer waits for the next run. */
@@ -235,6 +298,16 @@ function BlockerRow({
       await api.answerBlocker(taskId, blocker.id, answer.trim(), false, { open: host, attachments: files });
       return t("{host} is open for this hunt", { host });
     });
+  const openSelected = (hosts: string[]) =>
+    run(async () => {
+      const { closed = {} } = await api.answerBlocker(taskId, blocker.id, answer.trim(), false, {
+        open_hosts: hosts,
+        attachments: files,
+      });
+      const failed = Object.entries(closed).map(([host, why]) => `${host} (${why})`);
+      if (failed.length > 0) toast.warning(t("Did not open: {hosts}", { hosts: failed.join("; ") }));
+      return t("Open for this hunt now: {hosts}", { hosts: hosts.filter((host) => !(host in closed)).join(", ") });
+    });
   const allowMore = () =>
     run(async () => {
       const more = await raiseSignups(taskId, signups?.limit ?? 0);
@@ -265,6 +338,7 @@ function BlockerRow({
       return t("The hunt has the account");
     });
   const { result, need } = blockerTexts(blocker, standsStill);
+  const closedHosts = blocker.hosts ?? (blocker.host ? [{ host: blocker.host, listed: blocker.listed }] : []);
 
   return (
     // A row with words or files in it stays when newer blockers push it under the fold.
@@ -333,20 +407,13 @@ function BlockerRow({
           onGive={(account) => void give(account)}
         />
       )}
-      {blocker.kind !== "host" && blocker.host && (
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <Button
-            size="sm"
-            className="h-auto min-h-7 max-w-full shrink whitespace-normal break-all py-1 text-start"
-            disabled={sending || uploading}
-            onClick={() => void open(blocker.host ?? "")}
-          >
-            {t("Open {host}", { host: blocker.host })}
-          </Button>
-          <span className="text-muted-foreground">
-            {blocker.listed ? t("The program lists it.") : t("The program does not list it.")}
-          </span>
-        </div>
+      {blocker.kind !== "host" && closedHosts.length > 0 && (
+        <HostsToOpen
+          hosts={closedHosts}
+          disabled={sending || uploading}
+          onOpen={(host) => void open(host)}
+          onOpenSelected={(hosts) => void openSelected(hosts)}
+        />
       )}
       {blocker.signups && signups && (
         <MoreSignups signups={signups} disabled={sending} onAllow={() => void allowMore()} />

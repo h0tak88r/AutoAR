@@ -71,3 +71,11 @@ masking of secrets, the login guard and the sandbox.
 Three other rules stay as well: the slow-down on a host that answers with rate limits
 (`ARTEX_TARGET_BACKOFF`), the pause of a task whose target is down, and the token, turn and
 time limits.
+
+## Several workers on one stuck objective
+
+`ctf` mode does not turn on the hypothesis tournament. On a lab with free worker slots,
+`"hypothesis_branches": 3` on `POST /api/tasks` lets three workers follow a stuck objective from
+different angles. The first one that proves it stops the others. A finding decides only with traffic
+bound to it, and nobody binds it afterwards in this mode, so it counts when the worker gave
+`traffic_refs`. See [OPS.md](OPS.md).

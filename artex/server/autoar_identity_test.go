@@ -539,6 +539,7 @@ func TestSpawnedTaskStarter(t *testing.T) {
 }
 
 func TestAutoARStartWithoutADatabase(t *testing.T) {
+	t.Cleanup(func() { agent.FitCalls(false) })
 	(*autoarMode)(nil).start(&Server{}) // upstream mode changes nothing
 	testAutoARMode("http://api:8000").start(&Server{})
 }

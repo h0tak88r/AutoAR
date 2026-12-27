@@ -28,7 +28,8 @@ import (
 // What its agents record comes into AutoAR's tables like the result of a scan.
 
 const (
-	huntAssetsCursorKey = "hunt_engine.assets_after"
+	huntAssetsCursorKey  = "hunt_engine.assets_after"
+	huntScriptsCursorKey = "hunt_engine.scripts_after"
 	// What a hunt is given at most: the hosts, and the assets they become. The engine
 	// takes no more in one call, and every lookup in ten times as much takes a second.
 	huntHostsMax         = 5000
@@ -129,13 +130,7 @@ func (s *huntHosts) has(host string) bool {
 // inScope returns a function that says whether verdict is "in" for a host name or an
 // address. verdict reads the inventory for each host: with ten thousands that takes minutes.
 func (p *huntProgram) inScope() func(host string) bool {
-	in, out := newHuntHosts(nil), newHuntHosts(nil)
-	for _, a := range p.Out {
-		_, path, _, _ := huntAssetHost(a.Asset)
-		if _, _, addresses := huntAssetRange(a.Asset); addresses || path == "" {
-			out.add(a.Asset)
-		}
-	}
+	in, out := newHuntHosts(nil), p.excluded()
 	for _, a := range p.In {
 		host, _, _, mid := huntAssetHost(a.Asset)
 		_, _, addresses := huntAssetRange(a.Asset)
@@ -144,6 +139,18 @@ func (p *huntProgram) inScope() func(host string) bool {
 		}
 	}
 	return func(host string) bool { return in.has(host) && !out.has(host) }
+}
+
+// excluded are the hosts that the program names as out of scope.
+func (p *huntProgram) excluded() *huntHosts {
+	out := newHuntHosts(nil)
+	for _, a := range p.Out {
+		_, path, _, _ := huntAssetHost(a.Asset)
+		if _, _, addresses := huntAssetRange(a.Asset); addresses || path == "" {
+			out.add(a.Asset)
+		}
+	}
+	return out
 }
 
 // ── AutoAR to a hunt ─────────────────────────────────────────────────────────
@@ -535,6 +542,70 @@ func syncHuntAssets(ctx context.Context, cl *huntengine.Client) error {
 		}
 	}
 	return nil
+}
+
+// syncHuntScripts puts the script files that hunts loaded since the last round among the
+// scripts of Assets, like those of a scan. It reads the engine's Traffic list, whose times
+// never go back. A file on a host of no domain that AutoAR has is somebody else's: a hunt's
+// own domains came with its hosts.
+func syncHuntScripts(ctx context.Context, cl *huntengine.Client) error {
+	after, err := db.GetSetting(huntScriptsCursorKey)
+	if err != nil {
+		return err
+	}
+	const size = 500
+	query := url.Values{"path": {"js"}, "status": {"200"}, "sort": {"ts"}, "order": {"asc"}, "size": {strconv.Itoa(size)}}
+	if after != "" {
+		query.Set("since", after) // that second included, it may not have been over
+	}
+	for page := range huntUpdatePagesMax {
+		query.Set("page", strconv.Itoa(page))
+		var out struct {
+			Exchanges []struct {
+				TS  time.Time `json:"ts"`
+				URL string    `json:"url"`
+			} `json:"exchanges"`
+		}
+		if err := cl.JSON(ctx, http.MethodGet, "/api/traffic?"+query.Encode(), nil, &out); err != nil {
+			return err
+		}
+		if len(out.Exchanges) == 0 {
+			return nil
+		}
+		var scripts []db.AssetRoute
+		for _, e := range out.Exchanges {
+			if r, ok := db.NewAssetRoute(e.URL, "", nil); ok && r.Script {
+				r.Source, r.Seen = db.SourceHunt, e.TS.Unix()
+				scripts = append(scripts, r)
+			}
+		}
+		if err := saveHuntScripts(scripts); err != nil {
+			return err
+		}
+		if err := db.SetSetting(huntScriptsCursorKey, out.Exchanges[len(out.Exchanges)-1].TS.UTC().Format(time.RFC3339)); err != nil {
+			return err
+		}
+		if len(out.Exchanges) < size {
+			return nil
+		}
+	}
+	return nil
+}
+
+func saveHuntScripts(scripts []db.AssetRoute) error {
+	domainOf, release, err := db.HoldDomains()
+	if err != nil {
+		return err
+	}
+	defer release()
+	var own []db.AssetRoute
+	for _, r := range scripts {
+		var stored bool
+		if r.Domain, stored = domainOf(r.Host); stored {
+			own = append(own, r)
+		}
+	}
+	return db.SaveAssetRoutes(own)
 }
 
 // huntRemovesAssets are the requests of the engine's pages that can take assets away.

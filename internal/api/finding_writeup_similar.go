@@ -128,9 +128,22 @@ func otherFindings(f *db.Finding) ([]writeup.Similar, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []writeup.Similar
+	list = slices.DeleteFunc(list, func(o *db.Finding) bool { return o.Platform != f.Platform && f.Platform != "" && o.Platform != "" })
+	own, has := len(list), map[int64]bool{}
 	for _, o := range list {
-		if o.ID == f.ID || o.BugStatus == "false_positive" || o.BugStatus == "ignored" || o.Platform != f.Platform && f.Platform != "" && o.Platform != "" {
+		has[o.ID] = true
+	}
+	// The same host often stands under a second name, also on another platform.
+	if host := db.NormalizeTarget(f.Host); f.Program != "" && huntOneOwner(host) {
+		there, err := findingPages(db.FindingFilter{Hosts: []string{host}, Limit: 500, ExcludePrivate: filter.ExcludePrivate}, 20_000)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, slices.DeleteFunc(there, func(o *db.Finding) bool { return has[o.ID] })...)
+	}
+	var out []writeup.Similar
+	for i, o := range list {
+		if o.ID == f.ID || o.BugStatus == "false_positive" || o.BugStatus == "ignored" {
 			continue
 		}
 		filed := o.ReportState != "none" && o.ReportState != "ready"
@@ -141,6 +154,9 @@ func otherFindings(f *db.Finding) ([]writeup.Similar, error) {
 			Text: strings.TrimSpace(o.MatchedAt + " " + o.Short)}
 		if s.State == "none" {
 			s.State = "not submitted"
+		}
+		if i >= own { // what was written about it stays with its program
+			s.From, s.Text = "finding in AutoAR under another program", o.MatchedAt
 		}
 		out = append(out, s)
 	}

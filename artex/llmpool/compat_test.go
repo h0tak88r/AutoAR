@@ -164,6 +164,45 @@ func TestPoolDoesNotRetryAlreadyMarkedCompatibilityError(t *testing.T) {
 	}
 }
 
+// A compatibility rejection that was already retried ends the chain, also when
+// an earlier member answered 413.
+func TestPoolRetriedCompatibilityErrorAfterRequestTooLargeDoesNotFailover(t *testing.T) {
+	stream := func(p *Pool) error {
+		_, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
+		return err
+	}
+	complete := func(p *Pool) error {
+		_, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
+		return err
+	}
+	marked := llmpolicy.MarkThinkingCompatibilityRetried(compatRejection)
+	for _, tc := range []struct {
+		name  string
+		err   error
+		call  func(*Pool) error
+		calls int
+	}{
+		{"stream", marked, stream, 1},
+		{"complete", marked, complete, 1},
+		{"complete retried by the pool", compatRejection, complete, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, c := &fakeProv{name: "b", errs: []error{tc.err}}, okProv("c", "hello")
+			reg := NewRegistry(nil, nil)
+			p := New([]*Member{member(1, "a", 10, failProv("a", 413)), member(2, "b", 5, b), member(3, "c", 1, c)}, reg)
+			if err := tc.call(p); !llmpolicy.IsThinkingCompatibilityRetried(err) {
+				t.Errorf("err=%v, want marked compatibility rejection", err)
+			}
+			if b.calls != tc.calls || c.calls != 0 {
+				t.Errorf("calls: b=%d c=%d, want b=%d c=0", b.calls, c.calls, tc.calls)
+			}
+			if st := reg.Get(2); st.Fails != 0 || st.Trips != 0 {
+				t.Errorf("breaker state=%+v, want no failures", st)
+			}
+		})
+	}
+}
+
 // A caller that explicitly requested between_tools and still gets a
 // compatibility 400 must get a marked error, not failover or breaker failures.
 func TestPoolIncomingBetweenToolsRequestRejectionIsMarked(t *testing.T) {

@@ -68,36 +68,51 @@ func TestCheckOfATakenHostIsPassedOver(t *testing.T) {
 		f.intent(4, 5, "Upload a file to "+banAPI)
 		f.intent(5, 4, "Submit the form of "+banAPI)
 		f.intent(6, 1, "Look at "+banApp)
-		// Whatever the priority, then the changing ones by priority: no worker stands idle.
-		f.wantClaims(1, 4, 6, 2, 3, 5, 0)
+		// Two for each host, and the one that reads. A third one would only wait.
+		f.wantClaims(1, 2, 4, 5, 6, 0)
 		for id := range int64(7) {
 			guard.ReleaseIntent("7", id)
 		}
 		f.intent(7, 9, "Create an item on "+banApp)
 		f.intent(8, 1, "Look at "+banApp)
-		f.wantClaims(7, 8)
+		f.wantClaims(7, 3, 8)
 	})
 	t.Run("free again", func(t *testing.T) {
 		f, guard := newHunt(t)
 		f.intent(1, 9, "Create an item on "+banApp)
 		f.intent(2, 8, "Delete the item of "+banApp)
-		f.intent(3, 1, "Look at "+banApp)
-		f.wantClaims(1)
+		f.intent(3, 7, "Create an item on "+banApp)
+		f.intent(4, 1, "Look at "+banApp)
+		f.wantClaims(1, 2, 4, 0)
 		guard.ReleaseIntent("7", 1)
-		f.wantClaims(2, 3, 0)
+		f.wantClaims(3, 0)
+	})
+	t.Run("the text goes before the flag", func(t *testing.T) {
+		f, _ := newHunt(t)
+		for id := range int64(4) {
+			in := f.intent(id+1, 9-int(id), "")
+			in.Payload, _ = json.Marshal(map[string]any{"wait_for_lease": true,
+				"summary": "Read-only check of " + banApp + ": wait_for_lease first, then GET /orders/create"})
+		}
+		in := f.intent(5, 1, "")
+		in.Payload = json.RawMessage(`{"wait_for_lease":true,"summary":"Read-only look at app.example.test first, then wait_for_lease and POST the order"}`)
+		f.intent(6, 1, "Create an item on "+banApp)
+		f.intent(7, 1, "Create an item on "+banApp)
+		f.wantClaims(1, 2, 3, 4, 5, 6, 0)
 	})
 	t.Run("a reservation and a line", func(t *testing.T) {
 		f, guard := newHunt(t)
 		guard.AcquireMutationLease("7", leaseApp, 90)
 		f.intent(1, 9, "Create an item on "+banApp)
 		f.intent(2, 5, "Create an item on "+banAPI)
-		f.wantClaims(2, 1)
+		f.wantClaims(1, 2)
 		guard.AcquireMutationLease("7", leaseApp, 91) // stands in line now
 		guard.ReleaseIntent("7", 90)
 		guard.ReleaseIntent("7", 1)
 		f.intent(3, 9, "Create an item on "+banApp)
-		f.intent(4, 1, "Look at "+banAPI)
-		f.wantClaims(4, 3)
+		f.intent(4, 8, "Create an item on "+banApp)
+		f.intent(5, 1, "Look at "+banAPI)
+		f.wantClaims(3, 5, 0)
 	})
 	t.Run("over many pages", func(t *testing.T) {
 		f, guard := newHunt(t)
@@ -106,7 +121,7 @@ func TestCheckOfATakenHostIsPassedOver(t *testing.T) {
 			f.intent(id+1, 9, "Create an item on "+banApp)
 		}
 		f.intent(8000, 1, "Look at "+banApp)
-		f.wantClaims(8000, 1, 2)
+		f.wantClaims(1, 8000, 0)
 	})
 	t.Run("with a ban", func(t *testing.T) {
 		f, guard := newHunt(t)
@@ -116,7 +131,7 @@ func TestCheckOfATakenHostIsPassedOver(t *testing.T) {
 		f.intent(2, 8, "Create an item on "+banApp)
 		f.intent(3, 1, "Look at "+banApp)
 		f.ban(banAPI, 2400)
-		f.wantClaims(3, 2, 0) // the banned host gets nothing, also when nothing else is left
+		f.wantClaims(2, 3, 0) // the banned host gets nothing, also when nothing else is left
 	})
 	t.Run("one that was put back", func(t *testing.T) {
 		f, guard := newHunt(t)
@@ -141,25 +156,20 @@ func TestCheckOfATakenHostIsPassedOver(t *testing.T) {
 			f.intent(10+id, 7-int(id), "Create an item on "+banApp) // 7, 6, 5 and 4
 		}
 		f.intent(20, 1, "Create an item on "+banAPI)
-		f.wantClaims(10, 11, 0) // the others wait until #1, #2 and #3 had their hosts
-		for _, id := range []int64{90, 10, 11} {
-			guard.ReleaseIntent("7", id)
-		}
-		take := func(ids ...int64) { // as their runs do; the last one ends them all
-			t.Helper()
-			for _, id := range ids {
-				f.wantClaims(id)
-				guard.TakeHosts("7", id, "", []string{leaseApp})
-			}
-			f.wantClaims(0)
+		end := func(ids ...int64) {
 			for _, id := range ids {
 				guard.ReleaseIntent("7", id)
 			}
 		}
-		take(1, 12) // #12 matters more than #2, which still waits
-		take(2, 13)
-		guard.ReleaseIntent("7", 92)
-		f.wantClaims(3)
+		f.wantClaims(10, 0) // no other new one: they would only wait too
+		end(90, 10)
+		f.wantClaims(11, 1, 0) // #1 has the host while #11, which matters more, still reads
+		end(11, 1)
+		f.wantClaims(12, 2, 0)
+		end(12, 2)
+		f.wantClaims(13, 0) // #20 stays behind #3
+		end(92)
+		f.wantClaims(3, 20, 0)
 	})
 	t.Run("the guard is off", func(t *testing.T) {
 		t.Setenv(intercept.StatefulGuardEnv, "0")
@@ -171,7 +181,31 @@ func TestCheckOfATakenHostIsPassedOver(t *testing.T) {
 	})
 }
 
-// Two workers that look at the same moment do not take two checks that change one host.
+func TestCheckThatSaysItOnlyReads(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Read-only check of https://app.example.test/orders":                                                                 true,
+		"On app.example.test, read-only GET-only check (no writes) of the three signals: PATCH /api/orders 403, POST /x 201": true,
+		"(serves goal #4; GET-only, no writes): call wait_for_lease for app.example.test first, then read the update route":  true,
+		"READ-ONLY: this check performs no mutation, so do NOT call wait_for_lease and do not wait for the create test":      true,
+		"Follow the update signals, strictly GET-only so that the lease of #12 is not contested":                             true,
+		"For account B: GET-only comparison. Call wait_for_lease first":                                                      true,
+		"On api.example.test (read-only; serves goal #4) compare the lists that POST /search shows":                          true,
+		"This step is search-only: send POST /api/items/search and nothing else":                                             true,
+		"List the orders of both accounts and compare them. Do not change anything":                                          true,
+		"Start with read-only enumeration, then wait_for_lease before the first test":                                        false,
+		"Read-only GET is known negative (#7): send the POST that was not tested":                                            false,
+		"Send a read-only GET to record the role, then PATCH it":                                                             false,
+		"After the read-only look of #12: FIRST call wait_for_lease, then run mut.py":                                        false,
+		"The last run ended early and no mutation was sent. Go on with the write":                                            false,
+		"Compare the lists of both accounts":                                                                                 false, // it does not say so
+	} {
+		if got := onlyReads(text); got != want {
+			t.Errorf("%q: %v, want %v", text, got, want)
+		}
+	}
+}
+
+// Workers that look at the same moment do not take three checks that change one host.
 func TestTwoClaimsAtOnce(t *testing.T) {
 	for range 20 {
 		f := newBanFixture(t, "Test "+banApp)
@@ -179,14 +213,15 @@ func TestTwoClaimsAtOnce(t *testing.T) {
 		f.intent(2, 9, "Delete the item of "+banApp)
 		f.intent(3, 1, "Look at "+banApp)
 		f.intent(4, 1, "Look at "+banApp+"/help")
+		f.intent(5, 9, "Upload a file to "+banApp)
 		var wg sync.WaitGroup
-		got := make([]int64, 3)
+		got := make([]int64, 4)
 		for i := range got {
 			wg.Go(func() { got[i] = f.claim() })
 		}
 		wg.Wait()
 		slices.Sort(got)
-		if !slices.Equal(got, []int64{1, 3, 4}) {
+		if !slices.Equal(got, []int64{1, 2, 3, 4}) {
 			t.Fatalf("claimed %v", got)
 		}
 	}
@@ -397,6 +432,110 @@ func TestCheckIsPutBackThreeTimes(t *testing.T) {
 	}
 }
 
+// A refusal alone is no reason to go on: what counts is what the check recorded after it.
+func TestCheckThatFinishedWithoutItsHostIsNotPutBack(t *testing.T) {
+	refused := func(t *testing.T, ctx context.Context) {
+		if err := asCall(ctx, leaseChange, func() {}); err == nil {
+			t.Error("the change was not refused")
+		}
+	}
+	record := func(f func() (string, any)) func(*testing.T, context.Context, int) (string, any) {
+		return func(t *testing.T, ctx context.Context, n int) (string, any) {
+			if n > 1 {
+				return "", nil
+			}
+			refused(t, ctx)
+			return f()
+		}
+	}
+	for _, c := range []struct {
+		name string
+		turn func(t *testing.T, ctx context.Context, n int) (string, any)
+		want string
+	}{
+		{"it answered its question by reading", record(func() (string, any) { return factCall("negative", "The list shows no foreign item", "") }), "done"},
+		{"what is left waits for something else", record(func() (string, any) {
+			return factCall("incomplete", "The list of "+leaseApp+" was only read as a guest", "a second test account")
+		}), "done"},
+		{"what is left is about another host", record(func() (string, any) {
+			return factCall("incomplete", "The items of "+leaseAPI+" were not read", "")
+		}), "done"},
+		{"it says that the host is missing", record(func() (string, any) {
+			return factCall("incomplete", "The change on "+leaseApp+" was not sent", leaseNeed)
+		}), "open"},
+		{"it says that something is missing", record(func() (string, any) { return factCall("incomplete", "The change was not sent", "") }), "open"},
+		{"it recorded nothing", func(t *testing.T, ctx context.Context, n int) (string, any) { refused(t, ctx); return "", nil }, "open"},
+		{"it recorded something before", func(t *testing.T, ctx context.Context, n int) (string, any) {
+			if n == 1 {
+				return factCall("", "the list has 3 items", "")
+			}
+			refused(t, ctx)
+			return "", nil
+		}, "open"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newLeaseTest(t)
+			l.guard.RecordBaseline(l.task.ID, leaseAPI)
+			id := l.check(t, "Create an item on https://"+leaseApp+"/items", "open", "")
+			l.again(t, func(ctx context.Context, n int, _ llm.CompletionRequest) (string, any) { return c.turn(t, ctx, n) })
+			if n, u := l.node(t, id), l.use(t, id); n.State != c.want || u.putBack() != (c.want == "open") {
+				t.Fatalf("the check is %s, want %s: %s", n.State, c.want, n.Payload)
+			}
+		})
+	}
+}
+
+// Weak checks leave workers free for the next good one, and are only delayed.
+func TestWeakChecksLeaveWorkersFree(t *testing.T) {
+	for _, c := range []struct{ workers, weak int }{{3, 2}, {4, 2}, {8, 3}} {
+		t.Run(fmt.Sprint(c.workers, " workers"), func(t *testing.T) {
+			b := newBlockerTest(t)
+			b.task.WorkerCount, b.e.unattended = c.workers, true
+			add := func(priority int, name string) int64 {
+				t.Helper()
+				id, err := b.task.Store.AddIntent(map[string]any{"summary": name + " of https://" + leaseApp}, priority, nil, "planner")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			claim := func() int64 {
+				if in, _, _ := b.e.claimNext(b.task, "work#1"); in != nil {
+					return in.ID
+				}
+				return 0
+			}
+			want := func(ids ...int64) {
+				t.Helper()
+				for i, id := range ids {
+					if got := claim(); got != id {
+						t.Fatalf("claim %d took #%d, want #%d", i+1, got, id)
+					}
+				}
+			}
+			good := add(6, "Look at the first list")
+			var weak []int64
+			for i := range 6 {
+				weak = append(weak, add(5-i%2*4, fmt.Sprint("Look at page ", i)))
+			}
+			slices.SortStableFunc(weak, func(x, y int64) int { return b.node(t, y).Priority - b.node(t, x).Priority })
+			want(good)
+			want(append(slices.Clone(weak[:c.weak]), 0, 0)...)
+			next := add(7, "Look at the second list")
+			want(next, 0) // it starts at once
+			if err := b.task.Store.SetNodeState(weak[0], "done"); err != nil {
+				t.Fatal(err)
+			}
+			want(weak[c.weak], 0)
+			// No good one for ten minutes: the hunt works off what it has.
+			if _, err := b.m.pg.DB.Exec(`UPDATE exploration_nodes SET created_at=created_at-interval '10 minutes' WHERE id IN ($1,$2)`, good, next); err != nil {
+				t.Fatal(err)
+			}
+			want(append(slices.Clone(weak[c.weak+1:]), 0)...)
+		})
+	}
+}
+
 // One that got the host in the end is finished, whatever it wrote before.
 func TestCheckThatGotItsHostIsFinished(t *testing.T) {
 	l := newLeaseTest(t)
@@ -440,11 +579,11 @@ func TestStoppedCheckIsNotPutBack(t *testing.T) {
 	if n, u := l.node(t, id), l.use(t, id); n.State != "open" || u.putBack() || u.Tries != 0 {
 		t.Fatalf("after a pause it is %s: %s", n.State, n.Payload)
 	}
-	if hosts := l.guard.RunHosts(l.task.ID, id).Refused; len(hosts) != 0 || l.guard.HostsFree(l.task.ID, 5, []string{leaseApp}) {
+	if hosts := l.guard.RunHosts(l.task.ID, id).Refused; len(hosts) != 0 || l.guard.HostsFree(l.task.ID, 5, 0, []string{leaseApp}) {
 		t.Fatalf("it still stands in line for %v", hosts)
 	}
 	l.guard.ReleaseIntent(l.task.ID, 9001)
-	if !l.guard.HostsFree(l.task.ID, 5, []string{leaseApp}) {
+	if !l.guard.HostsFree(l.task.ID, 5, 0, []string{leaseApp}) {
 		t.Fatal("it still stands in line")
 	}
 }
@@ -466,7 +605,7 @@ func TestFinishedChecksThatOnlyWaitedGoOn(t *testing.T) {
 	b.blocked(t, stopped, "The change could not be sent", leaseNeed)
 	closed := b.check(t, summary, "done", "")
 	closedFact := b.blocked(t, closed, "The change could not be sent", leaseNeed)
-	if err := b.task.Store.AnswerBlocker(t.Context(), closedFact, "", "", "not needed", "not_needed"); err != nil {
+	if err := b.task.Store.AnswerBlocker(t.Context(), "", closedFact, "", "", "not needed", "not_needed"); err != nil {
 		t.Fatal(err)
 	}
 	taken := b.check(t, summary, "done", "")
@@ -523,7 +662,9 @@ func TestBackgroundCommandKeepsItsHost(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	free := func() bool { return guard.HostsFree("7", 2, []string{leaseApp}) }
+	free := func() bool { // the first time it only stands in line
+		return guard.HostsFree("7", 2, 0, []string{leaseApp}) || guard.HostsFree("7", 2, 0, []string{leaseApp})
+	}
 	run("true", false)
 	clock.now.Add(int64(intercept.LeaseHandOver))
 	if !free() {
@@ -552,16 +693,20 @@ func TestBackgroundCommandKeepsItsHost(t *testing.T) {
 	}
 }
 
-// playedHunt is a hunt on one host in a time of its own: the clock goes on when every check
-// that runs sleeps.
+// playedHunt is a hunt on one host in a time of its own: the clock goes on when every worker
+// sleeps.
 type playedHunt struct {
 	*testing.T
 	guard *intercept.StatefulTargetGuard
 	task  string
 	clock leaseClock
 	mu    sync.Mutex
-	runs  int // checks that run
+	runs  int // workers
 	sleep []playedSleep
+
+	reading atomic.Int64 // checks that say that they only read and have not begun
+	idle    atomic.Int64 // time of workers without a check, while one of those was left
+	waited  atomic.Int64 // time of checks in wait_for_lease
 
 	state    int  // of the host, another one with every change
 	changing int  // changes that run
@@ -582,6 +727,8 @@ type playedCheck struct {
 	saw     int // the state of the host it compares with
 	gaveUp  int
 	done    bool
+	says    bool // that it only reads
+	began   int64
 }
 
 func (h *playedHunt) begin() { h.mu.Lock(); h.runs++; h.mu.Unlock() }
@@ -666,15 +813,16 @@ func (h *playedHunt) changes(ctx context.Context, id int64, c *playedCheck) bool
 		if waits++; waits > 2 {
 			return false
 		}
-		for range 30 { // wait_for_lease with 300 seconds
-			res := h.guard.WaitForMutationLease(ctx, h.task, leaseApp, id, time.Millisecond, time.Millisecond)
-			if res.Acquired {
-				if res.Note != "" {
-					h.reads(ctx, c)
-				}
+		began := h.clock.now.Load()
+		for range 60 { // wait_for_lease with 300 seconds
+			if ok, _ := h.guard.AcquireMutationLease(h.task, leaseApp, id); ok {
 				break
 			}
-			h.wait(ctx, 10)
+			h.wait(ctx, 5)
+		}
+		h.waited.Add(h.clock.now.Load() - began)
+		if res := h.guard.WaitForMutationLease(ctx, h.task, leaseApp, id, time.Millisecond, time.Millisecond); res.Acquired && res.Note != "" {
+			h.reads(ctx, c)
 		}
 	}
 	h.Errorf("#%d gets no change through", id)
@@ -692,10 +840,14 @@ func (h *playedHunt) turn(ctx context.Context, _ int, req llm.CompletionRequest)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(req.Messages) > 0 && lastToolResult(req.Messages[len(req.Messages)-1:]) != "" {
-		h.end()
 		return "", nil // it has recorded something
 	}
-	h.begin()
+	if c.began == 0 {
+		c.began = h.clock.now.Load()
+		if c.says {
+			h.reading.Add(-1)
+		}
+	}
 	if strings.HasPrefix(name, "Look") {
 		for range 6 {
 			h.wait(ctx, 10+c.rng.IntN(60))
@@ -730,72 +882,149 @@ func (h *playedHunt) turn(ctx context.Context, _ int, req llm.CompletionRequest)
 	return factCall("", name+" worked", "")
 }
 
+func newPlayedHunt(t *testing.T) (*playedHunt, *blockerTest) {
+	b := newBlockerTest(t)
+	b.task.WorkerCount = 8
+	h := &playedHunt{T: t, guard: b.e.statefulGuardForTask(b.task), task: b.task.ID, checks: map[string]*playedCheck{}}
+	h.clock.set(h.guard)
+	return h, b
+}
+
+// add queues a check. The seed says how long everything takes.
+func (h *playedHunt) add(b *blockerTest, seed uint64, name string, priority int, payload map[string]any) int64 {
+	h.Helper()
+	c := &playedCheck{rng: rand.New(rand.NewPCG(seed, uint64(len(h.checks)))), says: strings.Contains(fmt.Sprint(payload["summary"]), "read-only")}
+	h.checks[name] = c
+	if c.says {
+		h.reading.Add(1)
+	}
+	id, err := b.task.Store.AddIntent(payload, priority, nil, "planner")
+	if err != nil {
+		h.Fatal(err)
+	}
+	return id
+}
+
+// play works off the checks with eight workers. A free one looks every poll seconds.
+func (h *playedHunt) play(b *blockerTest, ids map[int64]string, poll int) (took time.Duration) {
+	h.Helper()
+	ctx, stop := context.WithTimeout(h.Context(), 4*time.Minute)
+	defer stop()
+	ended := func() bool {
+		for id := range ids {
+			if n, err := b.task.Store.GetNode(id); err != nil || n.State == "open" || n.State == "running" {
+				return false
+			}
+		}
+		return true
+	}
+	began := h.clock.now.Load()
+	worker := agent.NewWorker(&leaseModel{turn: h.turn}, "test-model", b.m.dir, transcript.NewStore(h.TempDir()), 0, 8)
+	var wg sync.WaitGroup
+	for range 8 {
+		h.begin()
+	}
+	for w := range 8 {
+		wg.Go(func() {
+			defer h.end()
+			for ctx.Err() == nil && !h.Failed() {
+				if b.e.runWorkerStep(ctx, b.task, fmt.Sprint("work#", w+1), worker) {
+					continue
+				}
+				if ended() {
+					return
+				}
+				if h.reading.Load() > 0 {
+					h.idle.Add(int64(poll) * int64(time.Second))
+				}
+				h.wait(ctx, poll)
+			}
+		})
+	}
+	wg.Wait()
+	again := 0
+	for id, name := range ids {
+		n, c := b.node(h.T, id), h.checks[name]
+		if n.State != "done" || !c.done {
+			h.Errorf("%s ended as %s: %s", name, n.State, n.Payload)
+		}
+		again += hostUseOf(n).Tries
+		for _, f := range b.facts(h.T, id) {
+			if strings.Contains(f, "could not be sent") && !strings.HasPrefix(f, "dismissed: ") {
+				h.Errorf("%s left %q", name, f)
+			}
+		}
+	}
+	if !h.beside {
+		h.Error("no check read the host while another one changed it")
+	}
+	if open := b.open(h.T); len(open) != 0 {
+		h.Errorf("a person is asked for %+v", open)
+	}
+	took = time.Duration(h.clock.now.Load() - began)
+	h.Logf("%d checks in %v, %d times one went back to the queue, %v idle, %v waiting", len(ids), took, again, time.Duration(h.idle.Load()), time.Duration(h.waited.Load()))
+	return took
+}
+
 // Eight workers, ten checks that change one host and ten that read it.
 func TestHuntOnOneHost(t *testing.T) {
 	for seed := range uint64(3) {
 		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
-			b := newBlockerTest(t)
-			h := &playedHunt{T: t, guard: b.e.statefulGuardForTask(b.task), task: b.task.ID, checks: map[string]*playedCheck{}}
-			h.clock.set(h.guard)
-			began := h.clock.now.Load()
+			h, b := newPlayedHunt(t)
 			ids := map[int64]string{}
-			ctx, stop := context.WithTimeout(t.Context(), 4*time.Minute)
-			defer stop()
 			for i := range 20 {
 				name, priority := fmt.Sprintf("Update item %d", i/2), 7
 				if i%2 == 1 {
 					name, priority = fmt.Sprintf("Look at page %d", i/2), 3
 				}
-				h.checks[name] = &playedCheck{rng: rand.New(rand.NewPCG(seed, uint64(i)))}
-				id, err := b.task.Store.AddIntent(map[string]any{"summary": name + " of https://" + leaseApp}, priority, nil, "planner")
-				if err != nil {
-					t.Fatal(err)
-				}
-				ids[id] = name
+				ids[h.add(b, seed, name, priority, map[string]any{"summary": name + " of https://" + leaseApp})] = name
 			}
-			ended := func() bool {
-				for id := range ids {
-					if n, err := b.task.Store.GetNode(id); err != nil || n.State == "open" || n.State == "running" {
-						return false
-					}
+			h.play(b, ids, 30)
+		})
+	}
+}
+
+// An evening on one busy host. The planner marks every check as one that waits for the host,
+// but most only read, and some that change it were put back before. No worker stands idle while
+// a check can read, and hardly one waits for the host: a holder and one more is enough.
+func TestEveningOnABusyHost(t *testing.T) {
+	for seed := range uint64(2) {
+		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
+			h, b := newPlayedHunt(t)
+			ids := map[int64]string{}
+			add := func(name, more string, priority int, extra map[string]any) {
+				payload := map[string]any{"summary": name + " of https://" + leaseApp + more, "wait_for_lease": true}
+				for k, v := range extra {
+					payload[k] = v
 				}
-				return true
+				ids[h.add(b, seed, name, priority, payload)] = name
 			}
-			var wg sync.WaitGroup
-			worker := agent.NewWorker(&leaseModel{turn: h.turn}, "test-model", b.m.dir, transcript.NewStore(t.TempDir()), 0, 8)
-			for w := range 8 {
-				wg.Go(func() {
-					for ctx.Err() == nil && !t.Failed() {
-						if !b.e.runWorkerStep(ctx, b.task, fmt.Sprint("work#", w+1), worker) {
-							if ended() {
-								return
-							}
-							time.Sleep(5 * time.Millisecond)
-						}
-					}
-				})
-			}
-			wg.Wait()
-			again := 0
-			for id, name := range ids {
-				n, c := b.node(t, id), h.checks[name]
-				if n.State != "done" || !c.done {
-					t.Errorf("%s ended as %s: %s", name, n.State, n.Payload)
-				}
-				again += hostUseOf(n).Tries
-				for _, f := range b.facts(t, id) {
-					if strings.Contains(f, "could not be sent") && !strings.HasPrefix(f, "dismissed: ") {
-						t.Errorf("%s left %q", name, f)
-					}
+			back := map[string]any{"lease_hosts": []string{leaseApp}, "lease_tries": 1}
+			for i := range 36 {
+				switch {
+				case i%6 == 0 && i < 12:
+					add(fmt.Sprintf("Update item %d", i), "", 7, back)
+				case i%6 == 0:
+					add(fmt.Sprintf("Update item %d", i), "", 6+i%4, nil)
+				case i%6 == 5: // its text does not say that it only reads
+					add(fmt.Sprintf("Look at page %d", i), "", 6+i%4, nil)
+				default:
+					add(fmt.Sprintf("Look at page %d", i), " (read-only, no writes)", 6+i%4, nil)
 				}
 			}
-			if !h.beside {
-				t.Error("no check read the host while another one changed it")
+			began := h.clock.now.Load()
+			took := h.play(b, ids, 5)
+			if idle := time.Duration(h.idle.Load()); idle > 0 {
+				t.Errorf("workers stood idle for %v while a check could read", idle)
 			}
-			if open := b.open(t); len(open) != 0 {
-				t.Errorf("a person is asked for %+v", open)
+			if waited := time.Duration(h.waited.Load()); waited > took {
+				t.Errorf("checks waited %v for the host in %v", waited, took)
 			}
-			t.Logf("20 checks in %v, %d times one went back to the queue", time.Duration(h.clock.now.Load()-began), again)
+			for name, c := range h.checks {
+				if late := time.Duration(c.began - began); c.says && late > 25*time.Minute {
+					t.Errorf("%s only read, and began after %v", name, late)
+				}
+			}
 		})
 	}
 }

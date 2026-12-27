@@ -315,7 +315,7 @@ func TestCallbackHostOutlivesARestart(t *testing.T) {
 	task := *mustFinding(t, s, f.FindingID).TaskID
 	newCallback(t, s, agent.RunInfo{TaskID: task})
 	next := testAutoARMode("http://autoar-api:8000")
-	t.Cleanup(func() { next.origin = nil; intercept.SetCallbackHost(nil) })
+	t.Cleanup(func() { next.origin = nil; intercept.SetCallbackHost(nil); agent.FitCalls(false) })
 	next.start(&Server{m: s.m, autoar: next})
 	if host := next.callbackHost.Load(); host == nil || *host != "autoar.example.com" {
 		t.Fatalf("host %v", host)

@@ -271,7 +271,7 @@ func detectHypothesisReassessment(in ReassessmentInput) *HypothesisReassessment 
 	}
 
 	// Mode 2: shallow_switching.
-	if res := detectShallowSwitching(window, in, hasFindingSince); res != nil {
+	if res := detectShallowSwitching(window, in, orVerifiedFact(in, hasFindingSince)); res != nil { // AutoAR
 		return boundHypothesisReassessment(res, reassessmentMaxBytes)
 	}
 
@@ -396,7 +396,7 @@ func detectSingleRouteFixation(window []reassessmentIntentEntry, in Reassessment
 }
 
 func detectShallowSwitching(window []reassessmentIntentEntry, in ReassessmentInput, hasFindingSince func(int64, string) bool) *HypothesisReassessment {
-	if len(window) < reassessmentShallowMinRun {
+	if len(window) < reassessmentShallowMinRun || enoughUnderway(in.ActiveIntents) { // AutoAR
 		return nil
 	}
 

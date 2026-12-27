@@ -366,7 +366,7 @@ func (s *Server) toolUpdateCustomTool() actool.CoreTool {
 			if a.Kind != "shell" && a.Kind != "command" && a.Kind != "script" && a.Kind != "http" {
 				return actool.Errorf("kind must be shell / command / script / http"), nil
 			}
-			if a.Kind == "http" && !hasSchemaProps(a.Schema) {
+			if missingHTTPPropsOnUpdate(a.Kind, a.Schema) {
 				return actool.Errorf("http tools must provide a parameter JSON Schema (cannot be empty)"), nil
 			}
 			var err error

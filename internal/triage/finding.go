@@ -17,6 +17,7 @@ type Finding struct {
 	Name        string   `json:"name"`
 	Severity    string   `json:"severity"`
 	Description string   `json:"description,omitempty"`
+	Impact      string   `json:"impact,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
 	References  []string `json:"references,omitempty"`
 	CVE         []string `json:"cve,omitempty"`
@@ -63,6 +64,7 @@ type nucleiEvent struct {
 		Name           string          `json:"name"`
 		Severity       string          `json:"severity"`
 		Description    string          `json:"description"`
+		Impact         string          `json:"impact"`
 		Tags           json.RawMessage `json:"tags"`
 		Reference      json.RawMessage `json:"reference"`
 		Classification struct {
@@ -129,6 +131,7 @@ func ParseNucleiLine(line []byte, scanID string) (Finding, bool) {
 		Name:        strings.TrimSpace(ev.Info.Name),
 		Severity:    NormalizeSeverity(ev.Info.Severity),
 		Description: strings.TrimSpace(ev.Info.Description),
+		Impact:      strings.TrimSpace(ev.Info.Impact),
 		Tags:        stringList(ev.Info.Tags),
 		References:  stringList(ev.Info.Reference),
 		CVE:         stringList(ev.Info.Classification.CVEID),

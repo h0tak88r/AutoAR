@@ -204,6 +204,31 @@ func TestRecordCoverageToolWritesEntry(t *testing.T) {
 	}
 }
 
+func TestRecordCoverageCanceledWithoutDiscoveryPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("canceled ledger write", "g", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	res, err := ts.recordCoverage().Call(ctx, json.RawMessage(`{"surface":"/fixture","risk_area":"example","outcome":"needs_follow_up"}`), nil)
+	if err == nil && !res.IsError {
+		t.Error("canceled call reported success")
+	}
+	for _, table := range []string{"coverage_ledger", "coverage_ledger_history", "coverage_frontier"} {
+		var n int
+		if err := d.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE task_id=$1", task.ID).Scan(&n); err != nil || n != 0 {
+			t.Errorf("canceled write left %d rows in %s: %v", n, table, err)
+		}
+	}
+}
+
 func TestRecordCoverageDescriptionNamesCanonicalClasses(t *testing.T) {
 	tool := NewToolSet(nil, "worker").recordCoverage()
 	desc := tool.Description()
@@ -475,5 +500,261 @@ func TestRecordCoverageValidatesAutoSummaryGeneratedEvidencePG(t *testing.T) {
 	}
 	if n, err := d.Assets().CoverageEntryCount(task.ID); err != nil || n != 1 {
 		t.Fatalf("expected 1 coverage_ledger row after valid auto-summary, got n=%d err=%v", n, err)
+	}
+}
+
+func TestRecordCoverageConfigReadFailurePG(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("mode fixture", "g", db.TaskCreateOptions{TaskMode: db.TaskModeCoverage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	// Hide the profile columns on this connection, leaving task locking and writes intact.
+	d.SetMaxOpenConns(1)
+	if _, err := d.Exec(`CREATE TEMP VIEW tasks AS SELECT id, task_mode FROM tasks`); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Exec(`DROP VIEW pg_temp.tasks`)
+	for _, tc := range []struct{ input, want string }{
+		{`{"surface":"/one","risk_area":"fixture","outcome":"no_issue_found","evidence":"fixture"}`,
+			"recorded, but proof was skipped because the task mode could not be read"},
+		{`{"surface":"/two","risk_area":"fixture","outcome":"no_issue_found"}`,
+			"recorded, but counted as a gap: missing_evidence (proof was skipped because the task mode could not be read)"},
+	} {
+		res := callGuardTool(t, ts.recordCoverage(), tc.input)
+		if res.IsError || res.Flatten() != tc.want {
+			t.Errorf("result = %q, want %q", res.Flatten(), tc.want)
+		}
+	}
+	if n, err := d.Assets().CoverageEntryCount(task.ID); err != nil || n != 2 {
+		t.Fatalf("recorded %d entries, want 2: %v", n, err)
+	}
+	var cells int
+	if err := d.QueryRow(`SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1`, task.ID).Scan(&cells); err != nil || cells != 0 {
+		t.Fatalf("unproven entries created %d cells: %v", cells, err)
+	}
+}
+
+func TestRecordCoverageConfigDeadlinePG(t *testing.T) {
+	d := testDB(t)
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("deadline fixture", "g", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.DeleteTask(task.ID)
+	ts := NewToolSet(d.Exploration(task.ExplorationID), "worker")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	d.SetMaxOpenConns(1)
+	conn, err := d.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Release the only connection as a backstop if the read ignores the deadline.
+	release := time.AfterFunc(3*time.Second, func() { conn.Close() })
+	defer release.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	waits := d.Stats().WaitCount
+	res, err := ts.recordCoverage().Call(ctx, json.RawMessage(`{"surface":"/items","risk_area":"fixture","outcome":"no_issue_found"}`), nil)
+	if !release.Stop() || d.Stats().WaitCount == waits || err != nil || !res.IsError || !strings.Contains(res.Flatten(), "context deadline exceeded") {
+		t.Fatalf("blocked config read did not honor deadline: %q, %v", res.Flatten(), err)
+	}
+	conn.Close()
+	if n, err := d.Assets().CoverageEntryCount(task.ID); err != nil || n != 0 {
+		t.Fatalf("canceled write left %d entries: %v", n, err)
+	}
+}
+
+func TestRecordCoverageDiscoverySurfacePG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	for _, mode := range []string{db.TaskModeGoal, db.TaskModeCoverage} {
+		t.Run(mode, func(t *testing.T) {
+			task, err := d.CreateTaskWithOptions("surface fixture", "g", db.TaskCreateOptions{TaskMode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+			ts := NewToolSet(d.Exploration(task.ExplorationID), "worker")
+			ts.SetTaskID(task.ID)
+			ts.SetAssetStore(d.Assets(), d.Companies())
+			const input = `{
+				"surface":" GET\t https://app.example.test/Items  ", "risk_area":"route_discovery",
+				"outcome":"no_issue_found", "discovery_artifact":{
+					"wordlist_run":{"wordlist":"fixture.txt","entries_tested":50},
+					"nested_paths":["/Items/1"],"parameters_tested":["id"],
+					"method_matrix":["GET"],"static_docs_js_reviewed":["fixture.js"]
+				}
+			}`
+			bad := strings.Replace(input, "Items", `It\u0000ems`, 1)
+			if res := callGuardTool(t, ts.recordCoverage(), bad); !res.IsError || !strings.Contains(res.Flatten(), "NUL") {
+				t.Fatalf("expected a NUL refusal, got %q", res.Flatten())
+			}
+			conflict := strings.Replace(input, `"outcome":"no_issue_found"`, `"outcome":"needs_follow_up","vector":"POST"`, 1)
+			if res := callGuardTool(t, ts.recordCoverage(), conflict); !res.IsError || !strings.Contains(res.Flatten(), "conflicts with vector") {
+				t.Fatalf("conflicting methods: %q", res.Flatten())
+			}
+			var facts int
+			if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes
+WHERE exploration_id=$1 AND kind='fact' AND payload->>'subtype'='discovery_coverage'`, task.ExplorationID).Scan(&facts); err != nil || facts != 0 {
+				t.Fatalf("unexpected discovery facts after rejection: %d, %v", facts, err)
+			}
+			if n, err := d.Assets().CoverageEntryCount(task.ID); err != nil || n != 0 {
+				t.Fatalf("unexpected entries after rejection: %d, %v", n, err)
+			}
+			res := callGuardTool(t, ts.recordCoverage(), input)
+			if res.IsError {
+				t.Fatal(res.Flatten())
+			}
+			var ledger, surface, host, summary string
+			err = d.QueryRow(`SELECT l.surface, n.payload->>'surface', n.payload->>'host', n.payload->>'summary'
+FROM coverage_ledger l JOIN exploration_nodes n ON n.exploration_id=$2
+WHERE l.task_id=$1 AND n.kind='fact' AND n.payload->>'subtype'=$3`,
+				task.ID, task.ExplorationID, db.FactSubtypeDiscoveryCoverage).Scan(&ledger, &surface, &host, &summary)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const want = "https://app.example.test/Items"
+			if ledger != want || surface != want || host != "app.example.test" || !strings.Contains(summary, "for "+want+" (") {
+				t.Fatalf("ledger=%q fact=%q host=%q summary=%q", ledger, surface, host, summary)
+			}
+		})
+	}
+}
+
+// A complete discovery_artifact with an over-long ledger field must not leave
+// a discovery fact behind before the ledger validation rejects the write.
+func TestRecordCoverageOverlongDiscoveryMakesNoWritesPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("record_coverage_atomic", "g", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	exp := d.Exploration(task.ExplorationID)
+	ts := NewToolSet(exp, "worker-1")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	before, err := exp.ListByKind(db.KindFact, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	longSurface := strings.Repeat("s", db.MaxCoverageSurface+1)
+	longReason := strings.Repeat("r", db.MaxCoverageReason+1)
+	payload := fmt.Sprintf(`{
+		"surface": %q,
+		"risk_area": "route_discovery",
+		"reason": %q,
+		"outcome": "no_issue_found",
+		"discovery_artifact": {
+			"wordlist_run": {"wordlist": "routes.txt", "entries_tested": 50, "discovered": []},
+			"nested_paths": ["/api/v1"],
+			"parameters_tested": ["id"],
+			"method_matrix": ["GET /api: 404"],
+			"static_docs_js_reviewed": ["app.js"]
+		}
+	}`, longSurface, longReason)
+	res := callGuardTool(t, ts.recordCoverage(), payload)
+	if !res.IsError || !strings.Contains(res.Flatten(), "COVERAGE_FIELD_TOO_LONG") ||
+		!strings.Contains(res.Flatten(), "surface=201/200") || !strings.Contains(res.Flatten(), "reason=501/500") {
+		t.Fatalf("overlong discovery result = isErr=%v %q", res.IsError, res.Flatten())
+	}
+	after, err := exp.ListByKind(db.KindFact, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("rejected overlong discovery wrote %d fact(s), want 0", len(after)-len(before))
+	}
+	for _, table := range []string{"coverage_ledger", "coverage_ledger_history", "coverage_frontier"} {
+		var n int
+		if err := d.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE task_id=$1`, task.ID).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if n != 0 {
+			t.Fatalf("rejected overlong discovery wrote %d row(s) to %s, want 0", n, table)
+		}
+	}
+}
+
+func TestRecordCoverageSchemaRepairsSurfaceAndReasonDescriptions(t *testing.T) {
+	base := NewToolSet(nil, "worker").recordCoverage()
+	legacyStored := map[string]any{"type": "object", "properties": map[string]any{
+		"surface": map[string]any{"type": "string", "description": legacyRecordCoverageSurfaceDesc},
+		"reason":  map[string]any{"type": "string", "description": legacyRecordCoverageReasonDesc},
+	}}
+	up := DecorateTool(base, "", legacyStored).InputSchema()["properties"].(map[string]any)
+	for field, want := range map[string]string{"surface": "max 200 characters", "reason": "max 500 characters"} {
+		desc, _ := up[field].(map[string]any)["description"].(string)
+		if !strings.Contains(desc, want) {
+			t.Fatalf("legacy %s description not upgraded: %q", field, desc)
+		}
+	}
+	customStored := map[string]any{"type": "object", "properties": map[string]any{
+		"surface": map[string]any{"type": "string", "description": "Operator surface guidance"},
+		"reason":  map[string]any{"type": "string", "description": "Operator reason guidance"},
+	}}
+	custom := DecorateTool(base, "", customStored).InputSchema()["properties"].(map[string]any)
+	for field, want := range map[string]string{"surface": "Operator surface guidance", "reason": "Operator reason guidance"} {
+		desc, _ := custom[field].(map[string]any)["description"].(string)
+		if desc != want {
+			t.Fatalf("custom %s description lost: %q", field, desc)
+		}
+	}
+}
+
+func TestRecordCoverageNULDiscoveryMakesNoWritesPG(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("record_coverage_nul", "g", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	exp := d.Exploration(task.ExplorationID)
+	ts := NewToolSet(exp, "worker-1")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	before, err := exp.ListByKind(db.KindFact, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{
+		"surface": "/api",
+		"risk_area": "route_discovery",
+		"outcome": "no_issue_found",
+		"discovery_artifact": {
+			"wordlist_run": {"wordlist": "routes.txt", "entries_tested": 50, "discovered": []},
+			"nested_paths": ["\u0000"],
+			"parameters_tested": ["id"],
+			"method_matrix": ["GET /api: 404"],
+			"static_docs_js_reviewed": ["app.js"]
+		}
+	}`
+	res := callGuardTool(t, ts.recordCoverage(), payload)
+	if !res.IsError || !strings.Contains(res.Flatten(), "NUL") {
+		t.Fatalf("NUL discovery result = isErr=%v %q", res.IsError, res.Flatten())
+	}
+	after, err := exp.ListByKind(db.KindFact, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("NUL discovery wrote %d fact(s)", len(after)-len(before))
+	}
+	for _, table := range []string{"coverage_ledger", "coverage_ledger_history", "coverage_frontier"} {
+		var n int
+		if err := d.QueryRow(`SELECT COUNT(*) FROM `+table+` WHERE task_id=$1`, task.ID).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("NUL discovery wrote %s=%d err=%v", table, n, err)
+		}
 	}
 }

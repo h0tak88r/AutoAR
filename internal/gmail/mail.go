@@ -110,7 +110,7 @@ const (
 	relay     = "forward-bot" + relayHost
 )
 
-var relayed = regexp.MustCompile(`^\[Forwarded on behalf of <?([^<>\s]*)>? to <?[^<>\s]*>? \(([^()\s]*)\)\] ?`)
+var relayed = regexp.MustCompile(`^\[Forwarded on behalf of (.*?) to <?[^<>\s]*>? \(([^()\s]*)\)\] ?`)
 
 // relayed takes the subject of a mail from Intigriti's relay apart. to is "" for any other.
 func (m message) relayed() (from, to, subject string) {
@@ -127,7 +127,11 @@ func (m message) relayed() (from, to, subject string) {
 	if p == nil {
 		return "", "", ""
 	}
-	return p[1], p[2], subject[len(p[0]):]
+	from = p[1] // <a@example.com>, or with a name in front
+	if bare, ok := strings.CutPrefix(from, "<"); ok {
+		from = strings.TrimSuffix(bare, ">")
+	}
+	return from, p[2], subject[len(p[0]):]
 }
 
 // words is a header in one line of plain text.

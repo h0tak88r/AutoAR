@@ -227,6 +227,9 @@ func (s *Server) launchReservedCleanRoom(retest *db.FindingRetest, conv *db.Conv
 	s.conversationWG.Add(1)
 	go func() {
 		defer s.conversationWG.Done()
+		if s.replayCleanRoom(ctx, cancel, retest, conv, busyKey) {
+			return
+		}
 		select {
 		case cleanRoomSlots <- struct{}{}:
 			defer func() { <-cleanRoomSlots }()

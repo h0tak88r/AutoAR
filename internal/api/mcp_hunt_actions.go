@@ -347,6 +347,9 @@ func (h *huntActionCall) check() error {
 			return fmt.Errorf("%s needs %s. It takes: %s", h.action.Name, k, h.tool.usage(h.action))
 		}
 	}
+	if some, _ := h.given["hosts"].([]any); h.action.Name == "open_host" && huntWord(h.given["host"]) == "" && len(some) == 0 {
+		return fmt.Errorf("open_host needs host, or hosts for several of them. It takes: %s", h.tool.usage(h.action))
+	}
 	if h.tool.numbers && slices.Contains(known, "id") && h.given["id"] != nil {
 		if n, err := strconv.ParseInt(huntWord(h.given["id"]), 10, 64); err != nil || n <= 0 {
 			return fmt.Errorf("there is no hunt %q; hunt_runs action=list shows the number of each hunt", huntWord(h.given["id"]))

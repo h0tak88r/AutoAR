@@ -83,6 +83,8 @@ type WorkerIntentProjection struct {
 	// renderOverviewSections renders them, which keeps what the operator wrote
 	// outside the data envelope as in the full overview.
 	TaskFields map[string]any `json:"-"`
+
+	roomyFields // AutoAR
 }
 
 func (t *ToolSet) extractIntentHostsFromNode(intent *db.Node) []string {
@@ -894,6 +896,7 @@ func (t *ToolSet) buildWorkerIntentProjection(ctx context.Context, intent *db.No
 	// by host: an account declared for a parent domain serves its subdomains.
 	proj.TaskFields = t.overviewTaskFields(ctx)
 
+	t.widen(ctx, &proj, intent, targetAssetSet, refSet, anchoredNodes) // AutoAR
 	return proj
 }
 

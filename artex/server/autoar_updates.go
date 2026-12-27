@@ -17,8 +17,8 @@ const autoarUpdatesMax = 500
 
 // autoarUpdates is what AutoAR reads every minute: what was tested since the last
 // time, for its Coverage, the credentials of targets that agents wrote on assets, for
-// its Found Secrets, the accounts agents saved, for its Test accounts, and the news it
-// tells people. It holds passwords, so no browser gets it, not even an admin's.
+// its Found Secrets, the accounts agents saved, for its Test accounts, what was proven
+// about a finding later, for its reports, and the news it tells people. It holds passwords, so no browser gets it, not even an admin's.
 func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 	if p, _ := requestPrincipal(r); p.Role != roleService {
 		writeErr(w, 403, "only AutoAR itself reads this")
@@ -46,6 +46,12 @@ func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	proofsAfter, _ := strconv.ParseInt(r.URL.Query().Get("proofs_after"), 10, 64)
+	proofs, proofsNext, moreProofs, err := pg.LaterProofs(r.Context(), proofsAfter, autoarUpdatesMax)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	endedAfter, _ := strconv.ParseInt(r.URL.Query().Get("ended_after"), 10, 64)
 	news, err := s.huntNews(r.Context(), pg, endedAfter)
 	if err != nil {
@@ -61,9 +67,13 @@ func (s *Server) autoarUpdates(w http.ResponseWriter, r *http.Request) {
 		c := &coverage[i]
 		c.Surface, c.Actor, c.Evidence, c.Reason = mask.Replace(c.Surface), mask.Replace(c.Actor), mask.Replace(c.Evidence), mask.Replace(c.Reason)
 	}
-	writeJSON(w, 200, map[string]any{"coverage": coverage, "coverage_next": next,
+	for i := range proofs {
+		p := &proofs[i]
+		p.Summary, p.Detail, p.Evidence = mask.Replace(p.Summary), mask.Replace(p.Detail), mask.Replace(p.Evidence)
+	}
+	writeJSON(w, 200, map[string]any{"coverage": coverage, "coverage_next": next, "proofs": proofs, "proofs_next": proofsNext,
 		"secrets": secrets, "secrets_next": secretsNext, "accounts": accounts, "accounts_next": accountsNext,
-		"more":  more || moreAccounts || len(coverage) == autoarUpdatesMax,
+		"more":  more || moreAccounts || moreProofs || len(coverage) == autoarUpdatesMax,
 		"hunts": news.Hunts, "blockers": news.Blockers, "approvals": news.Approvals, "questions": news.Questions})
 }
 

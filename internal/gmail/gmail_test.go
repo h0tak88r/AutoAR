@@ -229,6 +229,11 @@ func TestMailsThroughARelay(t *testing.T) {
 	if q := search(); !strings.HasPrefix(q, "{to:"+alias+" deliveredto:"+alias+" from:forward-bot@intigriti.me} after:") {
 		t.Errorf("Google is asked for %q", q)
 	}
+	// Who wrote it can have a name.
+	g.Mails = []fakegoogle.Mail{{From: bot, To: g.Address, Subject: "[Forwarded on behalf of Acme Support <no-reply@app.example.com> to <" + g.Address + "> (" + alias + ")] Confirm", At: later}}
+	if mails, err := gmail.Mails(ctx, tok.Access, base, alias, since); err != nil || len(mails) != 1 || mails[0].Subject != "Confirm" || mails[0].From != "Acme Support <no-reply@app.example.com>" {
+		t.Errorf("Mails = %+v, %v", mails, err)
+	}
 	other := gmail.NewAlias("hunter-7@wearehackerone.com")
 	g.Mails = []fakegoogle.Mail{{From: "mail-forwarder@wearehackerone.com", To: other, Subject: "one", At: later}, {From: bot, To: g.Address, Subject: head(other) + "two", At: later}}
 	if mails, err := gmail.Mails(ctx, tok.Access, "hunter-7@wearehackerone.com", other, since); err != nil || len(mails) == 0 || mails[0].Subject != "one" || strings.Contains(search(), "from:") {
