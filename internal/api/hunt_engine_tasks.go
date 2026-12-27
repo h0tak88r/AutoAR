@@ -50,9 +50,9 @@ type huntTaskInput struct {
 	Handle         string           `json:"handle"`
 	Targets        []string         `json:"targets"`
 	Instructions   string           `json:"instructions"`
-	InterceptRules []huntRule       `json:"intercept_rules"` // besides the program's own
-	TestAccountIDs []int64          `json:"test_account_ids"`
-	Credentials    []huntCredential `json:"credentials"` // test accounts typed by hand
+	InterceptRules []huntRule       `json:"intercept_rules"`  // besides the program's own
+	TestAccountIDs []int64          `json:"test_account_ids"` // nil = those with a saved sign-in, for an admin
+	Credentials    []huntCredential `json:"credentials"`      // test accounts typed by hand
 	Workers        int              `json:"workers"`
 	TimeoutMinutes int              `json:"timeout_minutes"` // or timeout_seconds
 	Blind          bool             `json:"blind"`           // the agents are not told which findings and tests AutoAR already has
@@ -159,10 +159,16 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if herr != nil {
 		return "", "", herr
 	}
+	if in.TestAccountIDs == nil && role == roleAdmin {
+		if in.TestAccountIDs, herr = p.signedInAccounts(); herr != nil {
+			return "", "", herr
+		}
+	}
 	accounts, herr := p.testAccounts(in.TestAccountIDs)
 	if herr != nil {
 		return "", "", herr
 	}
+	note = strings.TrimSpace(note + " " + signInsSaid(accounts))
 	if herr := p.checkTyped(in.InterceptRules, in.Credentials); herr != nil {
 		return "", "", herr
 	}
@@ -286,6 +292,9 @@ func huntCredentials(accounts []*db.TargetTestAccount) []huntCredential {
 		if a.Note != "" {
 			note += ". " + a.Note
 		}
+		if a.SignIn != "" {
+			note += "\n" + huntSignInNote
+		}
 		out = append(out, huntCredential{Domain: a.Host, Username: a.Login, Password: a.Secret, Note: note})
 	}
 	return out
@@ -384,8 +393,8 @@ func (p *huntProgram) testAccounts(ids []int64) ([]*db.TargetTestAccount, *huntE
 		if a.Locked {
 			return nil, huntRefuse(http.StatusConflict, "The test account %s on %s: %v.", login, a.Host, db.ErrTestAccountLocked)
 		}
-		if a.Secret == "" {
-			return nil, huntRefuse(http.StatusBadRequest, "The test account %s on %s has no password saved.", login, a.Host)
+		if a.Secret == "" && a.SignIn == "" {
+			return nil, huntRefuse(http.StatusBadRequest, "The test account %s on %s has no password and no sign-in saved.", login, a.Host)
 		}
 		out = append(out, a)
 	}

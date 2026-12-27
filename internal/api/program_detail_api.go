@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -253,6 +254,15 @@ func apiProgramDetail(c *gin.Context) {
 		utils.SafeGo("h1-metrics:"+handle, func() { fetchH1ProgramMetrics(handle) })
 	}
 
+	// The drawer and its Copy all get every entry, where the list above stops at 2,000, and what
+	// the program excludes: a scope without it would be tested too widely.
+	if whole, err := db.AllProgramInScopeAssets(platform, handle); err == nil && len(whole) > len(assets) {
+		assets = huntAssetNames(whole)
+		slices.Sort(assets)
+		assets = slices.Compact(assets)
+	}
+	excluded, _ := db.ListProgramOutOfScopeAssets(platform, handle)
+
 	out := gin.H{
 		"metrics":       metrics,
 		"platform":      platform,
@@ -260,6 +270,7 @@ func apiProgramDetail(c *gin.Context) {
 		"name":          name,
 		"assets":        assets,
 		"scope_targets": len(assets),
+		"out_of_scope":  huntAssetNames(excluded),
 		"discovered":    disc,
 	}
 	out["findings"] = gin.H{

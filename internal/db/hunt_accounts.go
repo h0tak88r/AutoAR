@@ -71,6 +71,7 @@ type TargetTestAccount struct {
 	Replaced string `json:"-"` // a testAccountMark for each password that a person replaced
 	// The passwords that a hunt replaced, the newest first
 	Former []string `json:"former_secrets,omitempty"`
+	SignIn string   `json:"-"` // SignInWorks or SignInExpired when a sign-in is saved (hunt_signins.go)
 
 	stored string // Secret and Former as the table has them
 	former []string
@@ -101,6 +102,17 @@ var testAccountSchema = []string{
 	)`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_target_test_accounts_key ON target_test_accounts(host, login_key)`,
 	`CREATE INDEX IF NOT EXISTS idx_target_test_accounts_updated ON target_test_accounts(updated_at)`,
+	// The saved sign-ins (hunt_signins.go) go with their account.
+	`CREATE TABLE IF NOT EXISTS target_test_sessions (
+		account BIGINT NOT NULL REFERENCES target_test_accounts(id) ON DELETE CASCADE,
+		site TEXT NOT NULL,
+		sealed TEXT NOT NULL,
+		state TEXT NOT NULL,
+		saved_by TEXT NOT NULL,
+		saved_at BIGINT NOT NULL,
+		checked_at BIGINT NOT NULL,
+		PRIMARY KEY (account, site)
+	)`,
 }
 
 var testAccountReady lazyTables
@@ -118,12 +130,13 @@ func testAccountDB() (triageConn, error) {
 	})
 }
 
-const testAccountCols = `id, host, program, platform, role, login, secret, login_url, note, source, agent, session, created_at, updated_at, secret_at, replaced, former`
+const testAccountCols = `id, host, program, platform, role, login, secret, login_url, note, source, agent, session, created_at, updated_at, secret_at, replaced, former,
+	COALESCE((SELECT MAX(s.state) FROM target_test_sessions s WHERE s.account = target_test_accounts.id), '')` // ok comes after expired
 
 func scanTestAccount(r rowScanner, a *TargetTestAccount) error {
 	var former string
 	err := r.Scan(&a.ID, &a.Host, &a.Program, &a.Platform, &a.Role, &a.Login, &a.stored, &a.LoginURL,
-		&a.Note, &a.Source, &a.Agent, &a.Session, &a.Created, &a.Updated, &a.SecretAt, &a.Replaced, &former)
+		&a.Note, &a.Source, &a.Agent, &a.Session, &a.Created, &a.Updated, &a.SecretAt, &a.Replaced, &former, &a.SignIn)
 	if a.SecretAt == 0 { // saved before the column: not later than the last save
 		a.SecretAt = a.Updated*1_000_000 + 999_999
 	}

@@ -632,6 +632,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
 		apiGroup.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
 		apiGroup.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
+		apiGroup.DELETE("/test-accounts/:id/sign-ins/:site", requireAdmin(), apiForgetSignIn)
 
 		registerAnnouncementRoutes(apiGroup)
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"reflect"
 	"sort"
@@ -69,6 +70,33 @@ func TestProgramScopeAssetsFromInventory(t *testing.T) {
 	// A program the inventory never saw falls back without error.
 	if all, _ := programScopeAssets("h1", "unknown_program"); len(all) != 0 {
 		t.Errorf("unknown program = %v", all)
+	}
+}
+
+// The drawer gets the whole scope, also of a program with thousands of entries, and what is
+// out of it: its Copy all hands both on.
+func TestProgramDetailHasTheWholeScope(t *testing.T) {
+	withTestDB(t)
+	const many = 2100
+	list := []db.ProgramScopeAsset{{Platform: "it", Handle: "acme-big", Asset: "blog.acme.example", AssetType: "URL"}}
+	for i := range many {
+		list = append(list, db.ProgramScopeAsset{Platform: "it", Handle: "acme-big", Asset: fmt.Sprintf("com.acme.app%d", i), AssetType: "GOOGLE_PLAY_APP_ID", InScope: true})
+	}
+	if err := replaceProgramScopes("it", list); err != nil {
+		t.Fatal(err)
+	}
+	r := gin.New()
+	r.GET("/d", apiProgramDetail)
+	code, out := coverageDo(t, r, http.MethodGet, "/d?platform=it&handle=acme-big", nil)
+	in, _ := out["assets"].([]any)
+	if code != http.StatusOK || len(in) != many || out["scope_targets"] != float64(many) {
+		t.Errorf("%d: %d in scope, said to be %v, want %d", code, len(in), out["scope_targets"], many)
+	}
+	if !reflect.DeepEqual(out["out_of_scope"], []any{"blog.acme.example"}) {
+		t.Errorf("out of scope = %v", out["out_of_scope"])
+	}
+	if _, out = coverageDo(t, r, http.MethodGet, "/d?platform=it&handle=nobody", nil); !reflect.DeepEqual(out["out_of_scope"], []any{}) {
+		t.Errorf("a program without exclusions: %v", out["out_of_scope"])
 	}
 }
 

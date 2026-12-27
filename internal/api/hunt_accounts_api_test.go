@@ -27,6 +27,7 @@ func huntAccountsRouter() *gin.Engine {
 	g.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
 	g.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
 	g.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
+	g.DELETE("/test-accounts/:id/sign-ins/:site", requireAdmin(), apiForgetSignIn)
 	return r
 }
 

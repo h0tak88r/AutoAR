@@ -57,6 +57,8 @@ func (c timedMCP) Tools(ctx context.Context) ([]actool.CoreTool, error) {
 	ctx, cancel := context.WithTimeout(ctx, mcpStartLimit)
 	defer cancel()
 	ts, err := c.mcpClient.Tools(ctx)
+	// As in the browser of a run (run_browser.go): a second one has it too.
+	ts = slices.DeleteFunc(ts, func(t actool.CoreTool) bool { return strings.HasSuffix(t.Name(), "__"+runBrowserWithheld) })
 	for i, t := range ts {
 		ts[i] = timedTool{t, c.limit}
 	}

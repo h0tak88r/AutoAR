@@ -134,23 +134,33 @@ func (s *Server) autoarBrowserHint(w http.ResponseWriter, r *http.Request) {
 	if t == nil {
 		return
 	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "the task is being deleted")
-		return
-	}
-	defer s.engine.decInflight(t.ID)
-	if t.CreatedAt != req.Created || isTerminalStatus(s.resolvedTaskStatus(t)) || t.Store == nil {
+	if t.CreatedAt != req.Created {
 		writeErr(w, 409, "the task is over")
 		return
 	}
 	hint := fmt.Sprintf("The operator's browser is signed in to %s as %q. In a work on that site, the tool browser_session gives the current cookies and Authorization header of this account, to test as that signed-in user. What the operator records in this browser is in the traffic of this task: traffic_search finds it.", req.Site, req.Account)
-	if _, err := t.Store.AddNode(db.KindHint, map[string]any{"text": hint}, 0, "active", "human", nil); err != nil {
-		log.Printf("[autoar] hint of a linked browser for task %s: %v", t.ID, err)
-		writeErr(w, 500, "the hint could not be saved")
+	if status, err := s.hintTask(t, hint); err != nil {
+		writeErr(w, status, err.Error())
 		return
 	}
-	t.NotifyHint("human", []string{hint})
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// hintTask gives a task a hint as the operator does, unless it is over.
+func (s *Server) hintTask(t *Task, hint string) (status int, err error) {
+	if !s.engine.beginTaskOperation(t.ID) {
+		return 409, errors.New("the task is being deleted")
+	}
+	defer s.engine.decInflight(t.ID)
+	if isTerminalStatus(s.resolvedTaskStatus(t)) || t.Store == nil {
+		return 409, errors.New("the task is over")
+	}
+	if _, err := t.Store.AddNode(db.KindHint, map[string]any{"text": hint}, 0, "active", "human", nil); err != nil {
+		log.Printf("[autoar] hint for task %s: %v", t.ID, err)
+		return 500, errors.New("the hint could not be saved")
+	}
+	t.NotifyHint("human", []string{hint})
+	return 200, nil
 }
 
 // sessionTools is the tool browser_session for the workers of a hunt. A run keeps the tools it
@@ -168,8 +178,9 @@ func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 	return []actool.CoreTool{wrTool("browser_session", "Test as a signed-in user of the target: when the operator linked a browser that is signed in to test accounts, this gives what it sends now to one host of this task. "+
 		"For each linked account it shows the `cookie` header for https://<host>/, every single cookie (those of other paths too), the `authorization` header and the `user_agent`. "+
 		"The browser keeps them fresh, so call it again when a request is answered as signed out. Two accounts are two users: use them for access checks between users. "+
-		"Never sign out or change the password with them, which ends the operator's session. Use them in commands: the task's own browser is not signed in. "+
-		"Without a linked browser it says so: then go on without one."+mcpUntrustedNote,
+		"It gives the saved sign-ins of the accounts of this task too, with the local_storage and session_storage of the host, where many sites keep a token. One under `unchecked` was not checked lately: do that first with saved_sign_in, or a test as this account shows nothing. "+
+		"Never sign out or change the password with them, which ends the operator's session. Use them in commands: the browser of this work is signed in only after saved_sign_in. "+
+		"Without any it says so: then go on without one."+mcpUntrustedNote,
 		objSchema(map[string]any{
 			"host":    strParam("The host the requests go to, e.g. app.example.com. It has to be in scope."),
 			"account": strParam("Only this account, by the name the operator gave it, e.g. attacker. Default: all."),
@@ -196,6 +207,7 @@ func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 				map[string]any{"task": run.TaskID, "created": t.CreatedAt, "host": host, "account": req.Account}, &out); err != nil {
 				return actool.Errorf("browser_session: " + err.Error()), nil
 			}
+			out = s.addSavedSessions(ctx, run.TaskID, host, req.Account, out)
 			if noBrowserLinked(out) {
 				return actool.Text("No browser is linked to this hunt now. Go on without one; when the operator links one, a hint says so."), nil
 			}
@@ -208,13 +220,14 @@ func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 		})}
 }
 
-// noBrowserLinked reports an answer of AutoAR for a hunt without a sign-in of any site.
+// noBrowserLinked reports an answer for a hunt without a sign-in of any site.
 func noBrowserLinked(answer json.RawMessage) bool {
 	var out struct {
-		Sessions []json.RawMessage `json:"sessions"`
-		Linked   []json.RawMessage `json:"linked"`
+		Sessions  []json.RawMessage `json:"sessions"`
+		Linked    []json.RawMessage `json:"linked"`
+		Unchecked []json.RawMessage `json:"unchecked"`
 	}
-	return json.Unmarshal(answer, &out) == nil && out.Linked != nil && len(out.Sessions)+len(out.Linked) == 0
+	return json.Unmarshal(answer, &out) == nil && out.Linked != nil && len(out.Sessions)+len(out.Linked)+len(out.Unchecked) == 0
 }
 
 // hideSessions notes the values an agent is about to see, before it does: from then on they

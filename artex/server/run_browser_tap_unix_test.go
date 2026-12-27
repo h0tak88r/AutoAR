@@ -17,6 +17,7 @@ import (
 type tapFixture struct {
 	views chan cdpTransport
 	held  atomic.Bool
+	saves atomic.Bool
 	stop  func()
 	exe   string
 }
@@ -34,7 +35,7 @@ func newTapFixture(t *testing.T) *tapFixture {
 	}
 	t.Setenv("ARTEX_BROWSER_EXECUTABLE", script)
 	f := &tapFixture{views: make(chan cdpTransport, 1)}
-	f.exe, f.stop, err = linkBrowser(dir, f.held.Load, func(c cdpTransport) { f.views <- c })
+	f.exe, f.stop, err = linkBrowser(dir, f.held.Load, f.saves.Load, func(c cdpTransport) { f.views <- c })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +128,14 @@ func TestBrowserTapKeepsTheTwoApart(t *testing.T) {
 	for _, m := range []string{"Runtime.runIfWaitingForDebugger", "Runtime.evaluate"} { // it would not try again
 		says(t, p, `{"id":8,"method":"`+m+`","sessionId":"P"}`, p, `{"id":8,"method":"`+m+`","sessionId":"P"}`)
 	}
+	// Only to read the sign-in for that person, and even then it presses nothing.
+	f.saves.Store(true)
+	says(t, p, `{"id":7,"method":"Input.insertText","params":{"text":"x"},"sessionId":"P"}`, p,
+		`{"error":{"code":-32000,"message":"a person has taken over the browser"},"id":7,"sessionId":"P"}`)
+	for _, m := range []string{"Runtime.callFunctionOn", "Target.createTarget"} {
+		says(t, p, `{"id":8,"method":"`+m+`","sessionId":"P"}`, p, `{"id":8,"method":"`+m+`","sessionId":"P"}`)
+	}
+	f.saves.Store(false)
 	says(t, view, `{"id":1073741827,"method":"Input.insertText","sessionId":"V2"}`, view, `{"id":1073741827,"method":"Input.insertText","sessionId":"V2"}`)
 	f.held.Store(false)
 	says(t, p, `{"id":9,"method":"Input.insertText","sessionId":"P"}`, p, `{"id":9,"method":"Input.insertText","sessionId":"P"}`)

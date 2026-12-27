@@ -3386,11 +3386,18 @@ select.input {
 }
 .tri-dhead { padding: 18px 22px 16px; border-bottom: 1px solid var(--border); }
 .tri-dtop { display: flex; align-items: flex-start; gap: 12px; }
-.tri-dtop .btn { flex: none; padding: 5px 12px; font-size: 12px; }
+.tri-dtop .btn { flex: none; padding: 5px 12px; font-size: 12px; line-height: 1.5; }
 .tri-dtitle { flex: 1; margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; color: var(--text-primary); word-break: break-word; }
 .tri-x { all: unset; cursor: pointer; flex: none; width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--text-muted); font-size: 18px; }
 .tri-x:hover { color: var(--text-primary); background: var(--border); }
 .tri-x:focus-visible { outline: 2px solid var(--accent-cyan); }
+/* On a phone the name and the cross have the first line, the buttons the one below. */
+@media (max-width: 640px) {
+  .tri-dtop { flex-wrap: wrap; }
+  .tri-dtop > * { order: 1; }
+  .tri-dtop > .tri-dtitle { order: 0; flex-basis: calc(100% - 42px); }
+  .tri-dtop > .tri-x { order: 0; }
+}
 .tri-dbadges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .tri-dbody { flex: 1; overflow: auto; padding: 18px 22px 8px; display: flex; flex-direction: column; gap: 20px; }
 .tri-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0; }
@@ -4721,6 +4728,12 @@ button.fx-file-name:focus-visible { outline: 2px solid var(--accent-primary); ou
 .ta-more dt { flex: 0 0 76px; color: var(--text-muted); }
 .ta-more dd { flex: 1; min-width: 0; margin: 0; }
 .ta-more dd [dir="auto"] { display: block; white-space: pre-line; }
+.ta-key { display: inline-flex; margin-right: 6px; color: var(--accent-emerald); vertical-align: -2px; }
+.ta-key.expired { color: var(--accent-amber); }
+.ta-signin { padding: 0 7px; border-radius: 999px; font-size: 11px; line-height: 18px; background: var(--accent-emerald-dim); color: var(--text-primary); }
+.ta-signin.expired { background: var(--accent-amber-dim); }
+.ta-more .ta-signin-row { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+.ta-more .ta-signin-row + .ta-signin-row { margin-top: 6px; }
 .ta-more code { margin-right: 6px; font-family: 'JetBrains Mono', monospace; color: var(--text-primary); }
 /* A <dialog>: the browser keeps the focus inside and closes it with Escape. */
 .ta-dialog { width: min(640px, calc(100% - 32px)); margin: auto; padding: 0; color: inherit; }

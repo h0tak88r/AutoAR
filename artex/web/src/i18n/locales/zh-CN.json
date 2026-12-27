@@ -3208,5 +3208,18 @@
   "What it is for (the agents read it)": "用途（智能体会读取）",
   "Ask an admin before every call": "每次调用前询问管理员",
   "For phone numbers, mailboxes, sign-ups and payments. Needs AUTOAR_HUNT_ALLOW_SENSITIVE=1.": "用于电话号码、邮箱、注册和支付。需要 AUTOAR_HUNT_ALLOW_SENSITIVE=1。",
-  "Asks first": "先询问"
+  "Asks first": "先询问",
+  "Another account": "其他账号",
+  "Sign-in saved": "已保存登录",
+  "Saved sign-in expired": "保存的登录已过期",
+  "User name or e-mail address": "用户名或邮箱地址",
+  "The sign-in of {name} is saved": "已保存 {name} 的登录",
+  "Save this sign-in?": "保存此登录？",
+  "The other agents and later hunts then start signed in on {site}. It is kept encrypted, and its cookies are sent to the AI models.": "之后其他智能体和后续狩猎会在 {site} 上以已登录状态开始。登录信息会加密保存，其 Cookie 会发送给 AI 模型。",
+  "Who is signed in?": "当前登录的是谁？",
+  "Text on the page that shows who is signed in": "页面上能表明登录者的文字",
+  "Such as the name or e-mail address. When it is not there any more, the sign-in counts as expired.": "例如姓名或邮箱地址。该文字不再出现时，此登录即视为过期。",
+  "Also keep the sign-in on {host}, which is not in the program's scope": "同时保留在 {host} 上的登录，该主机不在项目范围内",
+  "Only hand back": "仅交还",
+  "Save and hand back": "保存并交还"
 }

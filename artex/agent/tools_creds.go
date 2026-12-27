@@ -108,7 +108,7 @@ func (t *ToolSet) taskCredentialOverview() []map[string]any {
 			m["note"] = c.Note
 		}
 		if c.Password == "" {
-			m["instruction"] = "no password yet: register an account with this username on this domain (choose a strong unique password), then record it via save_task_credential"
+			m["instruction"] = signInSaved(c, "no password yet: register an account with this username on this domain (choose a strong unique password), then record it via save_task_credential") // AutoAR
 		} else {
 			m["password"] = c.Password
 		}

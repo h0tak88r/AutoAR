@@ -55,7 +55,7 @@ var (
 
 // runBrowserWithheld is the only tool of Playwright MCP a run does not get. It runs
 // code beside the page, which can make up the headers the scope guard goes by
-// (scopeguard/parts.go).
+// (scopeguard/parts.go). The engine runs its own two programs with it (autoar_signin.go).
 const runBrowserWithheld = "browser_run_code_unsafe"
 
 func nameSetOf(names ...string) map[string]bool {
@@ -110,6 +110,7 @@ type runBrowser struct {
 	mu     sync.Mutex // one call at a time
 	proc   *browserProc
 	lost   string          // why the browser before this one ended
+	as     *usedAs         // the saved sign-in that a new one starts with (autoar_signin.go)
 	noted  time.Time       // refusals up to here were reported
 	told   map[string]bool // hosts reported as refused in the background
 	closed bool
@@ -118,6 +119,8 @@ type runBrowser struct {
 type browserProc struct {
 	cl     mcpClient
 	tools  map[string]actool.CoreTool
+	code   actool.CoreTool // runBrowserWithheld, for the engine's own programs
+	saving atomic.Bool     // one of them runs for the person who has the browser
 	dir    string
 	tag    uint32
 	idle   *time.Timer
@@ -202,7 +205,9 @@ func (b *runBrowser) call(ctx context.Context, name string, in json.RawMessage, 
 		return actool.Errorf(refusal), nil
 	}
 	fresh := ""
-	if b.proc == nil && b.lost != "" {
+	if b.proc == nil && b.as != nil {
+		fresh = "[Browser] This is a new browser that holds the saved sign-in of " + b.as.login + ". Check it with saved_sign_in action=use before you test as this account.\n"
+	} else if b.proc == nil && b.lost != "" {
 		fresh = "[Browser] This is a new, empty browser: the one before it " + b.lost + ". Sign in again.\n"
 	}
 	p, err := b.running(ctx)
@@ -392,18 +397,22 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 	}
 	options := map[string]any{"args": launch}
 	if browserFlag(args, "--browser") == "chromium" && browserFlag(args, "--executable-path") == "" {
-		exe, unlink, err := linkBrowser(p.dir, b.view.held, b.show)
+		exe, unlink, err := linkBrowser(p.dir, b.view.held, p.saving.Load, b.show)
 		if err != nil {
 			log.Printf("[browser] the browsers of the runs cannot be watched: %v", err)
 		} else {
 			options["executablePath"], p.unlink = exe, unlink
 		}
 	}
+	inContext := map[string]any{"ignoreHTTPSErrors": true}
+	if b.as != nil {
+		inContext["storageState"] = b.as.state
+	}
 	conf, _ := json.Marshal(map[string]any{
 		"browser": map[string]any{
 			"isolated":       true,
 			"launchOptions":  options,
-			"contextOptions": map[string]any{"ignoreHTTPSErrors": true},
+			"contextOptions": inContext,
 		},
 		"outputDir":     files,
 		"outputMaxSize": browserMaxFiles,
@@ -438,7 +447,9 @@ func (b *runBrowser) start(ctx context.Context) (_ *browserProc, err error) {
 	}
 	p.tools = map[string]actool.CoreTool{}
 	for _, t := range ts {
-		if t.Name() != mcp.ToolName(b.m.Name, runBrowserWithheld) {
+		if t.Name() == mcp.ToolName(b.m.Name, runBrowserWithheld) {
+			p.code = t
+		} else {
 			p.tools[t.Name()] = t
 		}
 	}

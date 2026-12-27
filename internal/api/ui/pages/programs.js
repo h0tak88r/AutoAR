@@ -613,6 +613,81 @@
  window.showToast('info', 'Program not found', `${handle} is not in the list of programs.`);
  }
 
+ // metricRows is what the platform publishes of payout, speed and volume, as text.
+ function metricRows(m, cur) {
+ const span = (low, high, none) => (high ? (low ? `${fmtMoney(low, cur)} – ` : none) + fmtMoney(high, cur) : '');
+ const count = (n) => (n != null ? String(n) : '');
+ return [
+ ['Range', span(m.bounty_min, m.bounty_max, 'up to ')],
+ ['Average bounty', span(m.avg_bounty_low, m.avg_bounty_high, '')],
+ ['Top bounty', span(m.top_bounty_low, m.top_bounty_high, '')],
+ ['Response efficiency', m.response_efficiency != null ? `${Math.round(m.response_efficiency)}%` : ''],
+ ['First response', fmtHours(m.first_response_hours)],
+ ['Triage', fmtHours(m.triage_hours)],
+ ['Bounty paid after', fmtHours(m.bounty_hours)],
+ ['Resolution', fmtHours(m.resolution_hours)],
+ ['Resolved reports', count(m.resolved_reports)],
+ ['Total reports', count(m.total_reports)],
+ ['Last 24 h', count(m.reports_24h)],
+ ['Last 7 days', count(m.reports_7d)],
+ ['This month', count(m.reports_month)],
+ ].filter(([, v]) => v);
+ }
+
+ // programText is the drawer as text, for Copy all. Credentials, test accounts and hunts stay out:
+ // the text is for pasting somewhere else. policy is the answer for it, null when there was none.
+ function programText(p, d, policy) {
+ const m = d.metrics || {};
+ const cur = m.currency || p.currency;
+ const facts = (rows) => rows.filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`);
+ const items = (list) => (list || []).map((x) => `- ${x}`);
+ const part = (title, lines) => (lines.length ? `\n## ${title}\n${lines.join('\n')}\n` : '');
+ const decision = decisionForProgram(p);
+ const types = typeCountsOf(p);
+ const bt = m.bounty_table;
+ const scope = Array.isArray(d.assets) ? d.assets : [];
+ const out = Array.isArray(d.out_of_scope) ? d.out_of_scope : [];
+ const disc = d.discovered || {};
+ const found = d.findings || {};
+ const intel = d.intel || {};
+ const evidence = (intel.evidence || []).map((e) => [e.url, e.outcome, e.severity, e.bounty].filter(Boolean).join(' · '));
+ return [
+ `# ${p.name || p.handle}\n`,
+ `${facts([
+ ['Platform', [PLATFORM_NAMES[p.platform] || p.platform, p.external_platform].filter(Boolean).join(' · ')],
+ ['Handle', p.handle],
+ ['Address', safeHref(p.url)],
+ ['State', STATE_LABELS[p.state] || p.state],
+ ['Bounty', p.offers_bounties ? ['yes', p.currency && String(p.currency).toUpperCase()].filter(Boolean).join(' · ') : 'no'],
+ ['Safe harbor', p.safe_harbor ? 'yes' : 'no'],
+ ['Fast payments', p.fast_payments && 'yes'],
+ ['Assets by type', ASSET_TYPES.filter(([k]) => Number(types[k] || 0) > 0).map(([k, name]) => `${name} ${types[k]}`).join(', ')],
+ ['Open scope', p.platform === 'h1' && (p.open_scope ? 'yes, any owned asset' : 'no')],
+ ['Launched', p.started_at && String(p.started_at).slice(0, 10)],
+ ['Latest scope change', p.latest_target_updated_at && String(p.latest_target_updated_at).slice(0, 10)],
+ ['Decision', decision && [DECISIONS[decision.decision] || decision.decision, decision.reason].filter(Boolean).join(' · ')],
+ ]).join('\n')}\n`,
+ part(`In scope (${scope.length})`, items(scope)),
+ part(`Out of scope (${out.length})`, items(out)),
+ part('Payout, speed & volume', facts([
+ ...['low', 'medium', 'high', 'critical'].map((k) => [k[0].toUpperCase() + k.slice(1), bt && fmtMoney(bt[k], cur)]),
+ ...metricRows(m, cur),
+ ])),
+ part('Testing rules', facts([
+ ['Required User-Agent', m.user_agent],
+ ['VPN', m.vpn_required != null && (m.vpn_required ? 'required (platform VPN)' : 'not required')],
+ ['How to get an account', m.account_access],
+ ])),
+ part('Accepted bug classes', items(m.qualifying)),
+ part('Not accepted', items(m.non_qualifying)),
+ part('Policy', [policy && safeHref(policy.url), policy ? policy.text || policy.note : 'It could not be loaded.'].filter(Boolean)),
+ part(`Discovered subdomains (${(Number(disc.total) || 0).toLocaleString()})`, items((disc.roots || []).map((r) => `${r.domain}: ${(Number(r.count) || 0).toLocaleString()}`))),
+ part(`Findings (${Number(found.count) || 0}${found.count > (found.recent || []).length ? `, the newest ${(found.recent || []).length}` : ''})`,
+ items((found.recent || []).map((f) => [f.severity, f.title, PD_STAGE[f.stage]].filter(Boolean).join(' · ')))),
+ part('Labels & notes', [...((intel.labels || []).length ? [`Labels: ${intel.labels.join(', ')}`] : []), ...(intel.note ? [intel.note] : []), ...items(evidence)]),
+ ].join('');
+ }
+
  let closeDrawer = null; // closes the drawer that is open
  // The drawer opens with the click and says that it loads: the answer can take seconds.
  function openDrawer(p) {
@@ -630,6 +705,7 @@
  <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${PLATFORM_COLORS[p.platform] || PLATFORM_COLORS.h1}"></span>${badge}</span>
  ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">Open ${window.uiIcon('external')}</a>` : ''}
  ${p.platform === 'manual' ? '<button type="button" class="btn btn-ghost" data-act="edit">Edit</button>' : ''}
+ <button type="button" class="btn btn-ghost" data-act="copy" title="Copy the scope, the policy and the rest as text" disabled>${window.uiIcon('copy')} Copy all</button>
  <button type="button" class="tri-x" data-act="close" aria-label="Close">×</button>
  </div></div>
  <div class="tri-dbody"><p class="tri-why fx-muted" role="status">Loading…</p></div>
@@ -691,27 +767,9 @@
  if (dm) {
  const bt = dm.bounty_table;
  const tableRow = bt ? `<table style="width:100%;border-collapse:collapse;font-size:11px;margin:4px 0 8px;"><tr>${['Low', 'Medium', 'High', 'Critical'].map((h) => `<th style="text-align:left;padding:3px 6px;color:var(--text-muted);font-weight:600;">${h}</th>`).join('')}</tr><tr>${[bt.low, bt.medium, bt.high, bt.critical].map((v) => `<td style="padding:3px 6px;">${esc(fmtMoney(v, dcur) || '—')}</td>`).join('')}</tr></table>` : '';
- const payout = [
- kv('Range', dm.bounty_max ? esc((dm.bounty_min ? fmtMoney(dm.bounty_min, dcur) + ' – ' : 'up to ') + fmtMoney(dm.bounty_max, dcur)) : ''),
- kv('Average bounty', dm.avg_bounty_high ? esc(fmtMoney(dm.avg_bounty_low, dcur) + ' – ' + fmtMoney(dm.avg_bounty_high, dcur)) : ''),
- kv('Top bounty', dm.top_bounty_high ? esc(fmtMoney(dm.top_bounty_low, dcur) + ' – ' + fmtMoney(dm.top_bounty_high, dcur)) : ''),
- ].join('');
- const speed = [
- kv('Response efficiency', dm.response_efficiency != null ? esc(Math.round(dm.response_efficiency) + '%') : ''),
- kv('First response', esc(fmtHours(dm.first_response_hours))),
- kv('Triage', esc(fmtHours(dm.triage_hours))),
- kv('Bounty paid after', esc(fmtHours(dm.bounty_hours))),
- kv('Resolution', esc(fmtHours(dm.resolution_hours))),
- ].join('');
- const volume = [
- kv('Resolved reports', dm.resolved_reports != null ? esc(String(dm.resolved_reports)) : ''),
- kv('Total reports', dm.total_reports != null ? esc(String(dm.total_reports)) : ''),
- kv('Last 24 h', dm.reports_24h != null ? esc(String(dm.reports_24h)) : ''),
- kv('Last 7 days', dm.reports_7d != null ? esc(String(dm.reports_7d)) : ''),
- kv('This month', dm.reports_month != null ? esc(String(dm.reports_month)) : ''),
- ].join('');
+ const rows = metricRows(dm, dcur).map(([k, v]) => kv(k, esc(v))).join('');
  const fetched = dm.fetched_at ? `<p class="tri-why fx-muted" style="font-size:10px;">From ${esc(dm.source || p.platform)} · ${esc(relativeAge(new Date(dm.fetched_at * 1000).toISOString()) || '')}</p>` : '';
- metricsHTML = `<section class="tri-sec" id="pd-metrics"><h3>Payout, speed &amp; volume</h3>${tableRow}<dl class="tri-meta">${payout}${speed}${volume}</dl>${fetched}</section>`;
+ metricsHTML = `<section class="tri-sec" id="pd-metrics"><h3>Payout, speed &amp; volume</h3>${tableRow}<dl class="tri-meta">${rows}</dl>${fetched}</section>`;
  const list = (items) => `<ul style="margin:4px 0 0 16px;padding:0;font-size:11px;line-height:1.5;">${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
  const rules = [
  dm.user_agent ? `<div style="margin-bottom:6px;"><div style="font-size:10px;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Required User-Agent</div><code style="font-size:11px;user-select:all;">${esc(dm.user_agent)}</code></div>` : '',
@@ -828,12 +886,14 @@
  <section class="tri-sec" id="pd-intel"></section>`;
 
  // Policy loads lazily so the drawer opens instantly (the fetch hits the platform).
+ const policy = window.apiFetch('/api/scope/program-policy?' + new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' }));
+ const copy = overlay.querySelector('[data-act="copy"]');
+ copy.disabled = false;
  (async () => {
  const sec = overlay.querySelector('#pd-policy');
  if (!sec) return;
  try {
- const qp = new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' });
- const pol = await window.apiFetch('/api/scope/program-policy?' + qp.toString());
+ const pol = await policy;
  const link = pol && pol.url ? `<a href="${safeHref(pol.url)}" target="_blank" rel="noopener" style="color:var(--accent-primary);text-decoration:none;font-size:11px;">View full policy ${window.uiIcon('external')}</a>` : '';
  if (pol && pol.text) {
  sec.innerHTML = `<h3>Policy</h3><div style="max-height:320px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:10px;font-size:12px;line-height:1.5;color:var(--text-secondary);white-space:pre-wrap;word-break:break-word;">${esc(pol.text)}</div>${link ? `<div style="margin-top:6px;">${link}</div>` : ''}`;
@@ -885,6 +945,15 @@
  const btn = e.target.closest('[data-act]');
  if (!btn) return;
  const act = btn.getAttribute('data-act');
+ if (act === 'copy') {
+ // The promise goes to the clipboard: Safari refuses what comes long after the click.
+ let whole = true;
+ const text = policy.catch(() => { whole = false; return null; }).then((pol) => programText(p, d, pol));
+ window.copyToClipboard(text).then(
+ () => window.showToast('success', 'Copied', `${p.name || p.handle}: scope, ${whole ? 'policy and the rest' : 'rules and the rest. The policy could not be loaded'}.`),
+ (err) => window.showToast('error', 'Not copied', (err && err.message) || String(err)));
+ return;
+ }
  if (act === 'kill') { killForm.hidden = !killForm.hidden; btn.setAttribute('aria-expanded', String(!killForm.hidden)); if (!killForm.hidden) killForm.elements.reason.focus(); return; }
  if (act === 'hunt') { close(); window.HuntEnginePage.open(btn.getAttribute('data-path')); return; }
  if (act === 'test-accounts') { close(); window.TestAccountsPage.open(p.platform, p.handle); return; }

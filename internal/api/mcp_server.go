@@ -610,10 +610,11 @@ var mcpTools = []mcpTool{
 			"limit":      intProp("max rows (action=list; default 100)"),
 			"offset":     intProp("rows to skip (action=list)"),
 		}, "action")}, {Name: "test_accounts",
-		Description: "Test accounts YOU hold on one target host — the attacker / victim / admin logins you registered (or were handed) to test IDOR, account takeover or privilege escalation. Save each one as soon as it exists, and list before you register: if the host already has accounts, sign in with them instead of making new ones. Not the logins a platform issues per program (those are `credentials`) and not keys the target leaked (`found_secrets`). action=add (host, login, secret, role, login_url, note; the program is resolved from the host; the same login on the same host updates that row — a new password replaces the old; audited, password never echoed) | list (passwords hidden; filters target = a domain and everything under it, program, role) | reveal (one id: login + password, and as former_secrets the passwords that hunts replaced; audited) | delete (one id; audited).",
+		Description: "Test accounts YOU hold on one target host — the attacker / victim / admin logins you registered (or were handed) to test IDOR, account takeover or privilege escalation. Save each one as soon as it exists, and list before you register: if the host already has accounts, sign in with them instead of making new ones. Not the logins a platform issues per program (those are `credentials`) and not keys the target leaked (`found_secrets`). action=add (host, login, secret, role, login_url, note; the program is resolved from the host; the same login on the same host updates that row — a new password replaces the old; audited, password never echoed) | list (passwords hidden; filters target = a domain and everything under it, program, role) | reveal (one id: login + password, and as former_secrets the passwords that hunts replaced; audited) | delete (one id; audited) | forget_sign_in (id, site). sign_ins in the list are the sign-ins that hunts start with: a person signs in once in the browser of a hunt and saves it there; state is ok or expired, and what is in them is never shown.",
 		InputSchema: obj(map[string]any{
-			"action":    strProp("add | list | reveal | delete"),
-			"id":        intProp("row id (reveal / delete)"),
+			"action":    strProp("add | list | reveal | delete | forget_sign_in"),
+			"id":        intProp("row id (reveal / delete / forget_sign_in)"),
+			"site":      strProp("the site of the saved sign-in to remove, as in the list (action=forget_sign_in)"),
 			"confirm":   strProp("the same id once more (action=delete)"),
 			"host":      strProp("host the account lives on, e.g. app.example.com; taken from login_url when omitted (action=add)"),
 			"login":     strProp("username or email of the account (action=add)"),
@@ -728,6 +729,7 @@ var mcpAliases = map[string]map[string]string{
 	},
 	"test_accounts": {
 		"add": "add_test_account", "list": "list_test_accounts", "reveal": "reveal_test_account", "delete": "delete_test_account",
+		"forget_sign_in": "forget_test_account_sign_in",
 	},
 	"security_lab": {
 		"ssrf": "ssrf_payloads", "xss": "xss_payloads", "dorks": "recon_dorks",
@@ -1400,6 +1402,8 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		return mcpRevealTestAccount(int64(getInt("id", 0)))
 	case "delete_test_account":
 		return mcpDeleteTestAccount(args)
+	case "forget_test_account_sign_in":
+		return mcpForgetSignIn(args)
 	case "reveal_credential":
 		return mcpRevealCredential(int64(getInt("id", 0)), getStr("platform"), getStr("program"))
 	case "program_info":

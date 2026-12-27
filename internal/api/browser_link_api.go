@@ -63,6 +63,7 @@ func registerBrowserLinkRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	l.POST("/traffic", browserLinkTraffic)
 
 	r.POST(huntengine.BrowserSessionsPath, huntEngineTokenOnly, huntBrowserSessions)
+	r.POST(huntengine.SignInsPath+"/:do", huntEngineTokenOnly, huntSignIns)
 }
 
 // ── What the engine says ─────────────────────────────────────────────────────

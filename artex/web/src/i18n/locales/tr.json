@@ -3208,5 +3208,18 @@
   "What it is for (the agents read it)": "Ne işe yaradığı (ajanlar okur)",
   "Ask an admin before every call": "Her çağrıdan önce bir yöneticiye sor",
   "For phone numbers, mailboxes, sign-ups and payments. Needs AUTOAR_HUNT_ALLOW_SENSITIVE=1.": "Telefon numaraları, posta kutuları, kayıtlar ve ödemeler için. AUTOAR_HUNT_ALLOW_SENSITIVE=1 gerekir.",
-  "Asks first": "Önce sorar"
+  "Asks first": "Önce sorar",
+  "Another account": "Başka bir hesap",
+  "Sign-in saved": "Oturum kaydedildi",
+  "Saved sign-in expired": "Kayıtlı oturumun süresi doldu",
+  "User name or e-mail address": "Kullanıcı adı veya e-posta adresi",
+  "The sign-in of {name} is saved": "{name} oturumu kaydedildi",
+  "Save this sign-in?": "Bu oturum kaydedilsin mi?",
+  "The other agents and later hunts then start signed in on {site}. It is kept encrypted, and its cookies are sent to the AI models.": "Diğer ajanlar ve sonraki avlar bundan sonra {site} üzerinde oturum açmış olarak başlar. Şifreli saklanır ve çerezleri yapay zekâ modellerine gönderilir.",
+  "Who is signed in?": "Kim oturum açtı?",
+  "Text on the page that shows who is signed in": "Sayfada kimin oturum açtığını gösteren metin",
+  "Such as the name or e-mail address. When it is not there any more, the sign-in counts as expired.": "Örneğin ad veya e-posta adresi. Artık orada olmadığında oturumun süresi dolmuş sayılır.",
+  "Also keep the sign-in on {host}, which is not in the program's scope": "Programın kapsamında olmayan {host} üzerindeki oturumu da sakla",
+  "Only hand back": "Yalnızca geri ver",
+  "Save and hand back": "Kaydet ve geri ver"
 }

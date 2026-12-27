@@ -3208,5 +3208,18 @@
   "What it is for (the agents read it)": "Dùng để làm gì (tác nhân sẽ đọc)",
   "Ask an admin before every call": "Hỏi quản trị viên trước mỗi lần gọi",
   "For phone numbers, mailboxes, sign-ups and payments. Needs AUTOAR_HUNT_ALLOW_SENSITIVE=1.": "Cho số điện thoại, hộp thư, đăng ký và thanh toán. Cần AUTOAR_HUNT_ALLOW_SENSITIVE=1.",
-  "Asks first": "Hỏi trước"
+  "Asks first": "Hỏi trước",
+  "Another account": "Tài khoản khác",
+  "Sign-in saved": "Đã lưu đăng nhập",
+  "Saved sign-in expired": "Đăng nhập đã lưu đã hết hạn",
+  "User name or e-mail address": "Tên người dùng hoặc địa chỉ e-mail",
+  "The sign-in of {name} is saved": "Đã lưu đăng nhập của {name}",
+  "Save this sign-in?": "Lưu đăng nhập này?",
+  "The other agents and later hunts then start signed in on {site}. It is kept encrypted, and its cookies are sent to the AI models.": "Sau đó các tác nhân khác và các cuộc săn sau sẽ bắt đầu ở trạng thái đã đăng nhập trên {site}. Đăng nhập được lưu mã hóa và cookie của nó được gửi tới các mô hình AI.",
+  "Who is signed in?": "Ai đang đăng nhập?",
+  "Text on the page that shows who is signed in": "Văn bản trên trang cho biết ai đang đăng nhập",
+  "Such as the name or e-mail address. When it is not there any more, the sign-in counts as expired.": "Ví dụ tên hoặc địa chỉ e-mail. Khi không còn văn bản đó, đăng nhập được coi là hết hạn.",
+  "Also keep the sign-in on {host}, which is not in the program's scope": "Giữ cả đăng nhập trên {host}, vốn không nằm trong phạm vi của chương trình",
+  "Only hand back": "Chỉ trả lại",
+  "Save and hand back": "Lưu và trả lại"
 }

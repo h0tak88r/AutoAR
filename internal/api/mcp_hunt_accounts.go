@@ -25,6 +25,8 @@ type testAccountRow struct {
 	Note      string `json:"note,omitempty"`
 	Agent     string `json:"agent,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
+
+	SignIns []testSignInRow `json:"sign_ins,omitempty"`
 }
 
 func redactTestAccount(a *db.TargetTestAccount) testAccountRow {
@@ -94,9 +96,15 @@ func mcpListTestAccounts(args map[string]any) map[string]any {
 	if err != nil {
 		return mcpErr(err)
 	}
+	signIns, err := testSignInRows(rows)
+	if err != nil {
+		return mcpErr(err)
+	}
 	out := make([]testAccountRow, 0, len(rows))
 	for _, a := range rows {
-		out = append(out, redactTestAccount(a))
+		row := redactTestAccount(a)
+		row.SignIns = signIns[a.ID]
+		out = append(out, row)
 	}
 	return mcpText(fmt.Sprintf("%d test account(s) (total %d), passwords hidden — reveal one by id:\n%s", len(out), total, mcpJSON(out)))
 }
@@ -133,4 +141,17 @@ func mcpDeleteTestAccount(args map[string]any) map[string]any {
 	}
 	mcpAudit("test_account.delete", testAccountAuditTarget(a), "via MCP")
 	return mcpText(fmt.Sprintf("deleted test account #%d (%s on %s)", id, a.Login, a.Host))
+}
+
+func mcpForgetSignIn(args map[string]any) map[string]any {
+	a, err := db.GetTargetTestAccount(int64(argInt(args, "id", 0)))
+	if err != nil {
+		return mcpErr(err)
+	}
+	site := argStr(args, "site")
+	if err := forgetSignIn(a, site); err != nil {
+		return mcpErr(err)
+	}
+	mcpAudit("test_account.sign_in.delete", testAccountAuditTarget(a), site)
+	return mcpText(fmt.Sprintf("removed the saved sign-in of %s for %s. The account stays, and so does its session on the site", a.Login, site))
 }

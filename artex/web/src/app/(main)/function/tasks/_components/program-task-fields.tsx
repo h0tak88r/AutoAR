@@ -330,6 +330,10 @@ export function AccountName({ account }: { account: HuntTestAccount }) {
     <span className="min-w-0 flex-1">
       <span className="block truncate">{account.login}</span>
       <span className="block truncate text-muted-foreground text-xs">
+        {account.sign_in === "ok" && <span className="text-foreground">{t("Sign-in saved")} · </span>}
+        {account.sign_in === "expired" && (
+          <span className="text-amber-700 dark:text-amber-300">{t("Saved sign-in expired")} · </span>
+        )}
         {[account.host, account.role, account.note].filter(Boolean).join(" · ")}
       </span>
     </span>

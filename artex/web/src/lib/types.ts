@@ -2180,6 +2180,21 @@ export interface RunBrowser {
   operator_name?: string;
 }
 
+// What a person can save when they hand back the browser of a hunt: who they are signed in as.
+export interface SignInOffer {
+  offer: boolean;
+  site?: string;
+  accounts?: { login: string; host: string; shown: boolean }[]; // of the hunt; shown: the page shows the login
+  opened?: string[]; // hosts out of scope that hold a part of the sign-in
+}
+
+export interface SignInToSave {
+  login: string;
+  host: string; // of the account in the hunt; empty for another one
+  shows: string; // the text on the page that shows who is signed in
+  also: string[]; // of the opened hosts
+}
+
 export type SharedBrowserAction =
   | "take"
   | "release"
@@ -2258,6 +2273,7 @@ export interface HuntTestAccount {
   login: string;
   role: string;
   note: string;
+  sign_in?: "" | "ok" | "expired"; // the saved one, at its last check
 }
 
 // A browser that its person linked to a hunt with AutoAR's extension: what it sent, never a value.

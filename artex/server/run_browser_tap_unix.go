@@ -87,8 +87,8 @@ func handPipesOver(socket string) error {
 // linkBrowser prepares dir for a Playwright that starts exe, and calls open for each
 // Chromium: there is another when an agent has closed its browser. One counts at a time,
 // or a process beside it could put itself in its place. held reports whether a person
-// has it. stop ends all of it.
-func linkBrowser(dir string, held func() bool, open func(cdpTransport)) (exe string, stop func(), err error) {
+// has it, saving that the engine reads its sign-in for that person. stop ends all of it.
+func linkBrowser(dir string, held, saving func() bool, open func(cdpTransport)) (exe string, stop func(), err error) {
 	chromium, err := findChromium()
 	if err != nil {
 		return "", nil, err
@@ -123,7 +123,7 @@ func linkBrowser(dir string, held func() bool, open func(cdpTransport)) (exe str
 				log.Printf("[browser] a run's browser cannot be watched: %v", err)
 				continue
 			}
-			before, t.held = t, held
+			before, t.held, t.saving = t, held, saving
 			context.AfterFunc(ctx, t.end)
 			go t.run()
 			open(t)
@@ -189,6 +189,7 @@ type browserTap struct {
 	left, ended         chan struct{} // the live view has gone; the browser has
 	leftOnce, endedOnce sync.Once
 	held                func() bool // a person has the browser
+	saving              func() bool // for whom the engine reads the sign-in now
 }
 
 func (t *browserTap) run() {
@@ -253,7 +254,7 @@ func (t *browserTap) allow(raw []byte) bool {
 		return true
 	}
 	var m cdpMessage
-	if json.Unmarshal(raw, &m) != nil || !usesPage(m.Method) {
+	if json.Unmarshal(raw, &m) != nil || !usesPage(m.Method) || t.saving() && readsSignIn(m.Method) {
 		return true
 	}
 	t.tell(map[string]any{"id": m.ID, "sessionId": m.SessionID,
@@ -277,6 +278,16 @@ func usesPage(method string) bool {
 		return true
 	}
 	return strings.HasPrefix(method, "Input.")
+}
+
+// readsSignIn names what Playwright needs to read what a browser holds: for the storage of a
+// site it opens an empty page of its own.
+func readsSignIn(method string) bool {
+	switch method {
+	case "Runtime.callFunctionOn", "Target.createTarget", "Page.navigate", "Target.closeTarget", "Page.close":
+		return true
+	}
+	return false
 }
 
 // forward reports whether a message of Chromium is Playwright's, and gives the live view

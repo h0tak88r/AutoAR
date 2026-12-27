@@ -3208,5 +3208,18 @@
   "What it is for (the agents read it)": "Kegunaannya (dibaca agen)",
   "Ask an admin before every call": "Tanya admin sebelum setiap panggilan",
   "For phone numbers, mailboxes, sign-ups and payments. Needs AUTOAR_HUNT_ALLOW_SENSITIVE=1.": "Untuk nomor telepon, kotak surat, pendaftaran, dan pembayaran. Perlu AUTOAR_HUNT_ALLOW_SENSITIVE=1.",
-  "Asks first": "Bertanya dulu"
+  "Asks first": "Bertanya dulu",
+  "Another account": "Akun lain",
+  "Sign-in saved": "Sesi masuk tersimpan",
+  "Saved sign-in expired": "Sesi masuk tersimpan kedaluwarsa",
+  "User name or e-mail address": "Nama pengguna atau alamat email",
+  "The sign-in of {name} is saved": "Sesi masuk {name} tersimpan",
+  "Save this sign-in?": "Simpan sesi masuk ini?",
+  "The other agents and later hunts then start signed in on {site}. It is kept encrypted, and its cookies are sent to the AI models.": "Agen lain dan perburuan berikutnya lalu dimulai dalam keadaan masuk di {site}. Sesi disimpan terenkripsi, dan cookie-nya dikirim ke model AI.",
+  "Who is signed in?": "Siapa yang masuk?",
+  "Text on the page that shows who is signed in": "Teks di halaman yang menunjukkan siapa yang masuk",
+  "Such as the name or e-mail address. When it is not there any more, the sign-in counts as expired.": "Misalnya nama atau alamat email. Jika teks itu tidak ada lagi, sesi masuk dianggap kedaluwarsa.",
+  "Also keep the sign-in on {host}, which is not in the program's scope": "Simpan juga sesi masuk di {host}, yang tidak termasuk cakupan program",
+  "Only hand back": "Hanya kembalikan",
+  "Save and hand back": "Simpan dan kembalikan"
 }

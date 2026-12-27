@@ -3208,5 +3208,18 @@
   "What it is for (the agents read it)": "用途（智慧體會讀取）",
   "Ask an admin before every call": "每次呼叫前詢問管理員",
   "For phone numbers, mailboxes, sign-ups and payments. Needs AUTOAR_HUNT_ALLOW_SENSITIVE=1.": "用於電話號碼、信箱、註冊和付款。需要 AUTOAR_HUNT_ALLOW_SENSITIVE=1。",
-  "Asks first": "先詢問"
+  "Asks first": "先詢問",
+  "Another account": "其他帳號",
+  "Sign-in saved": "已儲存登入",
+  "Saved sign-in expired": "儲存的登入已過期",
+  "User name or e-mail address": "使用者名稱或電子郵件地址",
+  "The sign-in of {name} is saved": "已儲存 {name} 的登入",
+  "Save this sign-in?": "儲存此登入？",
+  "The other agents and later hunts then start signed in on {site}. It is kept encrypted, and its cookies are sent to the AI models.": "之後其他代理和後續狩獵會在 {site} 上以已登入狀態開始。登入資訊會加密儲存，其 Cookie 會傳送給 AI 模型。",
+  "Who is signed in?": "目前登入的是誰？",
+  "Text on the page that shows who is signed in": "頁面上能表明登入者的文字",
+  "Such as the name or e-mail address. When it is not there any more, the sign-in counts as expired.": "例如姓名或電子郵件地址。該文字不再出現時，此登入即視為過期。",
+  "Also keep the sign-in on {host}, which is not in the program's scope": "同時保留在 {host} 上的登入，該主機不在專案範圍內",
+  "Only hand back": "僅交還",
+  "Save and hand back": "儲存並交還"
 }
