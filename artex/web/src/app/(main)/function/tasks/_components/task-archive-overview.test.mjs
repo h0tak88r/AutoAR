@@ -60,7 +60,7 @@ test("archived overview renders metadata, storage and stored aggregate counts", 
   assert.match(html, /Archived at<\/dt><dd[^>]*>[^—<]+/);
   assert.match(html, /Cache read<\/dt><dd[^>]*>0<\/dd>/);
   assert.equal(html.match(/Warning &lt;script&gt;alert\(1\)&lt;\/script&gt;/g)?.length, 1);
-  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(html, /<script>/i);
 });
 
 test("older or incomplete archives render missing statistics and metadata without inventing values", () => {

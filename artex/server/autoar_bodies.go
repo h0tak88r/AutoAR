@@ -78,7 +78,8 @@ func (m *textMasker) body(head string, stored []byte, limit int) (string, []byte
 	sent := traffic.Unchunked(head, stored)
 	codings := head
 	for _, line := range transferLine.FindAllStringSubmatch(head, -1) { // gzip, chunked
-		codings += "\nContent-Encoding:" + strings.ReplaceAll(strings.ToLower(line[1]), "chunked", "")
+		// In front: what follows the empty line of a head is no header any more.
+		codings = "Content-Encoding:" + strings.ReplaceAll(strings.ToLower(line[1]), "chunked", "") + "\n" + codings
 	}
 	limit = max(limit, len(sent))
 	plain, cut, err := decodeEvidenceBody(codings, bytes.NewReader(sent), limit)

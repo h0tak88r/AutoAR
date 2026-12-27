@@ -103,10 +103,14 @@ const blockerNodes = `(kind='fact' AND payload->>'outcome'='blocked'
 
 // personHelped is the condition on an intent i that a person answered a fact of it that was
 // blocked. The planner is told to go on with what that stopped, so it is no dead end
-// (DeadEnds). $1 is the exploration.
-const personHelped = `EXISTS (SELECT 1 FROM exploration_edges e JOIN exploration_nodes h ON h.exploration_id=e.exploration_id AND h.kind='hint'
-    AND (h.payload->>'blocker'=e.dst_id::text OR h.payload->'also' @> to_jsonb(e.dst_id)) AND h.payload->>'not_needed' IS NULL
-  WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel='yields')`
+// (DeadEnds). $1 is the exploration. The hints come first, as there are few of them. The
+// OFFSET 0 and the ORDER BY keep PostgreSQL from reading all edges of a hunt for each intent
+// (deadEndsSQL).
+const personHelped = `EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=$1 AND h.kind='hint' AND h.payload->>'not_needed' IS NULL
+    AND EXISTS (SELECT 1 FROM exploration_edges e WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel='yields'
+      AND (h.payload->>'blocker'=e.dst_id::text OR h.payload->'also' @> to_jsonb(e.dst_id))
+      ORDER BY e.dst_id OFFSET 0)
+  OFFSET 0)`
 
 // AnswerBlocker keeps text, what a person said about the blocker id, as a hint that
 // names it. An intent also goes from the state from to the state to; a fact has none. One

@@ -316,14 +316,15 @@ func shellWordAt(words []callWord, i int) (word string, expands bool, next int) 
 // and returns its text and how many bytes of s it takes.
 func ansiCEscape(s string) (string, int) {
 	number := func(start, digits, base int) (uint64, int) {
+		var n uint64 // at most 8 hex digits
 		end := start
-		for end < len(s) && end < start+digits {
-			if _, err := strconv.ParseUint(s[end:end+1], base, 8); err != nil {
+		for ; end < len(s) && end < start+digits; end++ {
+			d, err := strconv.ParseUint(s[end:end+1], base, 8)
+			if err != nil {
 				break
 			}
-			end++
+			n = n*uint64(base) + d
 		}
-		n, _ := strconv.ParseUint(s[start:end], base, 64)
 		return n, end
 	}
 	switch c := s[0]; c {

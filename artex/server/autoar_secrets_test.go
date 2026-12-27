@@ -150,6 +150,7 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		task.ID, input, "sends "+secret).Scan(&pending); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _, _ = m.pg.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) }) // other tests count what waits
 	// Agents quote their requests in what they record.
 	quoted := "log in with curl -d pw=" + secret
 	for kind, state := range map[string]string{"fact": "confirmed", "intent": "open", "goal": "open"} {

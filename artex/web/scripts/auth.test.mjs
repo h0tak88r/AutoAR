@@ -400,6 +400,6 @@ test("the side menu asks for the number of pending approvals, not for their cont
   assert.equal(await api.interceptPendingCount(), 3);
   assert.deepEqual(
     requests.map((r) => r.url),
-    ["/api/intercept/pending/count"],
+    ["/hunt/api/intercept/pending/count"],
   );
 });
