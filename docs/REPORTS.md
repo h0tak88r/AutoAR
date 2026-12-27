@@ -52,7 +52,8 @@ A finding keeps files beside its report: screenshots, a recording, a script, a H
 1. The title names the bug, the place and the impact.
 2. The bug itself is there as a full request and response, and with it a control: the same request where it must be refused.
 3. The accounts used are there with their exact credentials, or the report says that none is needed.
-4. The severity has a reason, both CVSS vectors, and follows the program's own guide where it has one.
+4. The severity is set, with both CVSS vectors, and a quote of the program's guide is really in its policy. A reason for the severity
+   may be left out.
 5. Your own reports, the program's disclosed ones on HackerOne and the other findings in AutoAR were looked through for the same root cause.
 6. Nothing internal is in the text.
 7. The triage has nothing left that is critical or major. It follows the skills in `internal/writeup/skills` with the operator's
