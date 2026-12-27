@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -46,19 +47,23 @@ func bash(command string) json.RawMessage {
 // call runs a Bash command of intent id as the hooks of package guard do; during runs
 // while the command runs.
 func (l *lineTest) call(id int64, command string, during func()) error {
-	ctx, in := l.ctx(id), bash(command)
+	return l.tool(id, "Bash", bash(command), during)
+}
+
+func (l *lineTest) tool(id int64, name string, in json.RawMessage, during func()) error {
+	ctx := l.ctx(id)
 	TouchStatefulHeartbeat(ctx)
-	BeginStatefulCall(ctx, "Bash", in)
-	if err := CheckStatefulTool(ctx, "Bash", in, "", ""); err != nil {
-		EndStatefulCall(ctx, "Bash", in)
+	BeginStatefulCall(ctx, name, in)
+	if err := CheckStatefulTool(ctx, name, in, "", ""); err != nil {
+		EndStatefulCall(ctx, name, in)
 		return err
 	}
 	if during != nil {
 		during()
 	}
 	TouchStatefulHeartbeat(ctx)
-	RecordStatefulReadOnly(ctx, "Bash", in, "", "")
-	EndStatefulCall(ctx, "Bash", in)
+	RecordStatefulReadOnly(ctx, name, in, "", "")
+	EndStatefulCall(ctx, name, in)
 	return nil
 }
 
@@ -449,7 +454,7 @@ func TestWhatTheEngineAsksAboutHosts(t *testing.T) {
 	state(1, app, false, true)
 
 	// One that starts counts for the choice of the next, but has no place in the line.
-	l.g.ClaimHosts(lineTask, 1, []string{"APP.example.com."})
+	l.g.ClaimHosts(lineTask, 1, "a", []string{"APP.example.com."})
 	if l.g.Quiet(lineTask) || !l.g.Quiet("task-2") {
 		t.Fatal("quiet with a claim")
 	}
@@ -462,16 +467,21 @@ func TestWhatTheEngineAsksAboutHosts(t *testing.T) {
 
 	// One in line keeps the others out of the choice, also when the host is free.
 	l.refused(l.change(3, lineApp))
-	if hosts, waited := l.g.HostsRefused(lineTask, 3); fmt.Sprint(hosts) != "["+lineApp+"]" || !waited {
-		t.Fatalf("#3 was refused %v, %v", hosts, waited)
+	refused := func(id int64, want ...string) {
+		t.Helper()
+		if got := l.g.RunHosts(lineTask, id).Refused; !slices.Equal(got, want) {
+			t.Fatalf("#%d was refused %v, want %v", id, got, want)
+		}
 	}
+	refused(3, lineApp)
 	l.g.ReleaseIntent(lineTask, 1)
 	l.g.ReleaseIntent(lineTask, 2)
 	state(4, app, true, false)
 	state(3, app, false, true)
 	l.ok(l.change(3, lineApp))
-	if hosts, waited := l.g.HostsRefused(lineTask, 3); len(hosts) != 0 || !waited {
-		t.Fatalf("#3 got its host: %v, %v", hosts, waited)
+	refused(3)
+	if got := l.g.RunHosts(lineTask, 3).Got; len(got) != 1 || time.Since(got[lineApp]) > time.Minute {
+		t.Fatalf("#3 got %v", got)
 	}
 
 	// A holder that changes nothing is still in the way of a choice, but whoever asks gets
@@ -487,21 +497,134 @@ func TestWhatTheEngineAsksAboutHosts(t *testing.T) {
 	if l.g.TakeHosts(lineTask, 5, "check 5", app) {
 		t.Fatal("#5 got the host of #4")
 	}
-	if hosts, _ := l.g.HostsRefused(lineTask, 5); len(hosts) != 1 {
-		t.Fatalf("#5 was refused %v", hosts)
-	}
+	refused(5, lineApp)
 
 	// Handed over to one that ended before it looked again: it never had it.
 	l.refused(l.change(6, lineAPI))
 	l.later(LeaseHandOver)
 	l.refused(l.change(7, lineAPI), "intent #6")
-	if hosts, _ := l.g.HostsRefused(lineTask, 6); len(hosts) != 1 {
-		t.Fatalf("#6 was refused %v", hosts)
-	}
+	refused(6, lineAPI)
 	for id := range int64(8) {
 		l.g.ReleaseIntent(lineTask, id)
 	}
 	if !l.g.Quiet(lineTask) {
 		t.Fatal("all ended")
 	}
+}
+
+// A run that lost its claim frees its hosts, unless the intent runs again already.
+func TestOnlyTheLastRunFreesTheHosts(t *testing.T) {
+	l := newLineTest(t)
+	app := []string{lineApp}
+	l.g.ClaimHosts(lineTask, 1, "first", app)
+	l.ok(l.change(1, lineApp))
+	l.g.ClaimHosts(lineTask, 1, "second", nil)
+	if got := l.g.RunHosts(lineTask, 1).Got; len(got) != 0 {
+		t.Fatalf("the second run got %v", got)
+	}
+	l.g.ReleaseRun(lineTask, 1, "first")
+	l.holder(lineApp, 1)
+	l.g.ReleaseRun(lineTask, 1, "second")
+	l.holder(lineApp, 0)
+	if !l.g.Quiet(lineTask) {
+		t.Fatal("something is left")
+	}
+}
+
+// A check that goes on hears of what another one did meanwhile before it compares.
+func TestCheckThatGoesOnHearsOfTheOthers(t *testing.T) {
+	stopped := func(t *testing.T) *lineTest { // #1 had the host when its run ended, and #2 had it then
+		l := newLineTest(t)
+		l.g.RunStarts(lineTask, 1, false)
+		l.ok(l.change(1, lineApp))
+		l.g.ReleaseIntent(lineTask, 1)
+		l.g.RunStarts(lineTask, 1, true)
+		return l
+	}
+	t.Run("nobody had its host", func(t *testing.T) {
+		l := stopped(t)
+		l.ok(l.read(1, lineApp))
+		l.ok(l.change(1, lineApp))
+	})
+	t.Run("a read", func(t *testing.T) {
+		l := stopped(t)
+		l.ok(l.change(2, lineApp))
+		l.g.ReleaseIntent(lineTask, 2)
+		l.ok(l.read(1, lineAPI))
+		l.refused(l.read(1, lineApp), "Intent #2 had host "+lineApp, "was not sent")
+		l.ok(l.read(1, lineApp))
+		l.ok(l.change(1, lineApp))
+	})
+	t.Run("a change", func(t *testing.T) {
+		l := stopped(t)
+		l.ok(l.change(2, lineApp))
+		l.refused(l.change(1, lineApp), "held by intent #2", "Intent #2 had host "+lineApp+" since your last run ended", "read the state again")
+		l.ok(l.read(1, lineApp)) // it knows
+	})
+	t.Run("one that was not told before its run ended", func(t *testing.T) {
+		l := newLineTest(t)
+		l.ok(l.change(1, lineApp))
+		l.refused(l.change(2, lineApp))
+		l.later(LeaseHandOver)
+		l.ok(l.change(2, lineApp))
+		l.g.ReleaseIntent(lineTask, 1)
+		l.refused(l.read(1, lineApp), "passed to intent #2")
+		l.g.ReleaseIntent(lineTask, 1)
+		l.ok(l.read(1, lineApp)) // once is enough
+	})
+	t.Run("the engine tells one that was put back", func(t *testing.T) {
+		l := stopped(t)
+		l.ok(l.change(2, lineApp))
+		if l.g.TakeHosts(lineTask, 1, "check 1", []string{lineApp}) {
+			t.Fatal("two have the host")
+		}
+		l.ok(l.read(1, lineApp))
+	})
+}
+
+// The guard forgets everything when the engine is started again, and the checks do not.
+func TestCheckThatGoesOnAfterARestart(t *testing.T) {
+	restarted := func(t *testing.T) *lineTest {
+		l := newLineTest(t)
+		l.g.RunStarts(lineTask, 1, true)
+		return l
+	}
+	t.Run("it reads first", func(t *testing.T) {
+		l := restarted(t)
+		l.refused(l.read(1, lineAPI), "started again", "did not run")
+		l.ok(l.read(1, lineAPI))
+		l.ok(l.read(1, lineAPI))
+		l.ok(l.change(1, lineAPI))
+		// Only what it read itself since counts, also when another check has read the host.
+		l.ok(l.read(2, lineApp))
+		l.refused(l.change(1, lineApp), "fresh read-only request required for host "+lineApp, "started again")
+		l.ok(l.read(1, lineApp))
+		l.ok(l.change(1, lineApp))
+	})
+	t.Run("it changes first", func(t *testing.T) {
+		l := restarted(t)
+		l.refused(l.change(1, lineApp), "fresh read-only request required", "started again")
+		l.ok(l.read(1, lineApp)) // it knows
+		l.ok(l.change(1, lineApp))
+	})
+	t.Run("it waits first", func(t *testing.T) {
+		l := restarted(t)
+		if res := l.wait(1, lineApp); !res.Acquired || !strings.Contains(res.Note, "started again") {
+			t.Fatalf("%+v", res)
+		}
+		l.ok(l.read(1, lineApp))
+		l.ok(l.change(1, lineApp))
+	})
+	t.Run("a script first", func(t *testing.T) {
+		l := restarted(t)
+		l.refused(l.call(1, "python3 race.py", nil), "started again")
+		l.ok(l.call(1, "python3 race.py", nil))
+	})
+	t.Run("a new check", func(t *testing.T) {
+		l := newLineTest(t)
+		l.g.RunStarts(lineTask, 1, false)
+		l.g.RunStarts(lineTask, 1, true) // its second run, in the same engine
+		l.ok(l.read(1, lineApp))
+		l.ok(l.change(1, lineApp))
+	})
 }

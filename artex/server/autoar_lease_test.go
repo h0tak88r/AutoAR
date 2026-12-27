@@ -130,6 +130,19 @@ func TestCheckOfATakenHostIsPassedOver(t *testing.T) {
 		clock.now.Add(int64(intercept.LeaseHandOver))
 		f.wantClaims(1) // the holder changes nothing any more
 	})
+	t.Run("ones that were put back go before new ones", func(t *testing.T) {
+		f, guard := newHunt(t)
+		guard.AcquireMutationLease("7", leaseApp, 90)
+		guard.AcquireMutationLease("7", leaseApp, 91) // the line is never empty
+		putBack(f.intent(1, 5, "Delete the item of "+banApp), leaseApp)
+		putBack(f.intent(2, 4, "Upload a file to "+banApp), leaseApp)
+		putBack(f.intent(3, 9, "Upload a file to "+banAPI), leaseAPI)
+		guard.AcquireMutationLease("7", leaseAPI, 92)
+		for id := range int64(4) {
+			f.intent(10+id, 7-int(id), "Create an item on "+banApp) // 7, 6, 5 and 4
+		}
+		f.wantClaims(10, 11, 1, 12, 2, 13, 0) // #3 stands in no new one's way, so it waits for its host
+	})
 	t.Run("the guard is off", func(t *testing.T) {
 		t.Setenv(intercept.StatefulGuardEnv, "0")
 		f, _ := newHunt(t)
@@ -243,6 +256,7 @@ func (b *blockerTest) facts(t *testing.T, intent int64) (out []string) {
 type leaseTest struct {
 	*blockerTest
 	guard  *intercept.StatefulTargetGuard
+	clock  leaseClock
 	model  *leaseModel
 	worker *agent.Worker
 }
@@ -251,6 +265,7 @@ func newLeaseTest(t *testing.T) *leaseTest {
 	b := newBlockerTest(t)
 	l := &leaseTest{blockerTest: b, guard: b.e.statefulGuardForTask(b.task), model: &leaseModel{}}
 	l.worker = agent.NewWorker(l.model, "test-model", b.m.dir, transcript.NewStore(t.TempDir()), 0, 8)
+	l.clock.set(l.guard)
 	l.guard.RecordBaseline(b.task.ID, leaseApp)
 	l.guard.AcquireMutationLease(b.task.ID, leaseApp, 9001)
 	return l
@@ -407,7 +422,7 @@ func TestStoppedCheckIsNotPutBack(t *testing.T) {
 	if n, u := l.node(t, id), l.use(t, id); n.State != "open" || u.putBack() || u.Tries != 0 {
 		t.Fatalf("after a pause it is %s: %s", n.State, n.Payload)
 	}
-	if hosts, _ := l.guard.HostsRefused(l.task.ID, id); len(hosts) != 0 || l.guard.HostsFree(l.task.ID, 5, []string{leaseApp}) {
+	if hosts := l.guard.RunHosts(l.task.ID, id).Refused; len(hosts) != 0 || l.guard.HostsFree(l.task.ID, 5, []string{leaseApp}) {
 		t.Fatalf("it still stands in line for %v", hosts)
 	}
 	l.guard.ReleaseIntent(l.task.ID, 9001)
@@ -586,34 +601,37 @@ func (h *playedHunt) reads(ctx context.Context, c *playedCheck) {
 		if err == nil {
 			return
 		}
-		if !strings.Contains(err.Error(), "after two minutes without a change") {
+		if !strings.Contains(err.Error(), "do not compare it with what you read before") {
 			h.Errorf("a read is refused: %v", err)
 		}
 	}
 	h.Error("a second read is refused too")
 }
 
+// change is what the host sees of one.
+func (h *playedHunt) change(ctx context.Context, id int64, c *playedCheck) {
+	h.mu.Lock()
+	if h.changing++; h.changing > 1 {
+		h.Errorf("#%d: %d changes at once", id, h.changing)
+	}
+	if h.state != c.saw {
+		h.Errorf("#%d compares with state %d of the host, which is %d", id, c.saw, h.state)
+	}
+	h.state++
+	h.mu.Unlock()
+	h.wait(ctx, 5+c.rng.IntN(180))
+	h.mu.Lock()
+	h.changing--
+	h.state++
+	c.saw = h.state
+	h.mu.Unlock()
+}
+
 // changes sends one change, and reports false when the check gives up waiting for the host.
 func (h *playedHunt) changes(ctx context.Context, id int64, c *playedCheck) bool {
 	waits := 0
 	for range 50 {
-		err := asCall(ctx, leaseChange, func() {
-			h.mu.Lock()
-			if h.changing++; h.changing > 1 {
-				h.Errorf("#%d: %d changes at once", id, h.changing)
-			}
-			if h.state != c.saw {
-				h.Errorf("#%d compares with state %d of the host, which is %d", id, c.saw, h.state)
-			}
-			h.state++
-			h.mu.Unlock()
-			h.wait(ctx, 5+c.rng.IntN(180))
-			h.mu.Lock()
-			h.changing--
-			h.state++
-			c.saw = h.state
-			h.mu.Unlock()
-		})
+		err := asCall(ctx, leaseChange, func() { h.change(ctx, id, c) })
 		switch {
 		case err == nil:
 			return true
@@ -680,6 +698,12 @@ func (h *playedHunt) turn(ctx context.Context, _ int, req llm.CompletionRequest)
 		}
 		c.changes++
 		h.wait(ctx, 5+c.rng.IntN(60))
+		if c.changes == 2 { // a script that sends more, while it has the host
+			if err := asCall(ctx, "python3 race.py", func() { h.change(ctx, actor.IntentID, c) }); err != nil {
+				h.Errorf("%s: %v", name, err)
+			}
+			h.wait(ctx, 5+c.rng.IntN(60))
+		}
 	}
 	c.done = true
 	return factCall("", name+" worked", "")
@@ -751,6 +775,177 @@ func TestHuntOnOneHost(t *testing.T) {
 				t.Errorf("a person is asked for %+v", open)
 			}
 			t.Logf("20 checks in %v, %d times one went back to the queue", time.Duration(h.clock.now.Load()-began), again)
+		})
+	}
+}
+
+// again takes the check that was put back, or is still open, and runs it with turn.
+func (l *leaseTest) again(t *testing.T, turn func(ctx context.Context, n int, req llm.CompletionRequest) (string, any)) {
+	t.Helper()
+	l.model.turn = turn
+	if !l.run(t) {
+		t.Fatal("the check did not run")
+	}
+}
+
+// What a check needs is judged by what it wrote last, not by whether it ever had a host.
+func TestCheckThatLostItsHostGoesOn(t *testing.T) {
+	const other = "The mutation lease for " + leaseAPI + " is free, then go on with the change"
+	change := func(t *testing.T, ctx context.Context) {
+		if err := asCall(ctx, leaseChange, func() {}); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		turn  func(t *testing.T, l *leaseTest, ctx context.Context, n int) (string, any)
+		waits []string // it goes on when these are free, nil when it is finished
+		facts []string
+	}{
+		{"the host passed on before it stopped", func(t *testing.T, l *leaseTest, ctx context.Context, n int) (string, any) {
+			switch n {
+			case 1:
+				l.guard.ReleaseIntent(l.task.ID, 9001)
+				change(t, ctx)
+				l.guard.AcquireMutationLease(l.task.ID, leaseApp, 9001)
+				l.clock.now.Add(int64(intercept.LeaseHandOver))
+				if ok, _ := l.guard.AcquireMutationLease(l.task.ID, leaseApp, 9001); !ok {
+					t.Error("the host did not pass on")
+				}
+				if err := asCall(ctx, leaseRead, func() {}); err == nil {
+					t.Error("it is not told")
+				}
+				return factCall("blocked", "The second change could not be sent", leaseNeed)
+			}
+			return "", nil
+		}, []string{leaseApp}, []string{"dismissed: The second change could not be sent The check goes back to the queue and goes on when the host is free."}},
+		{"it only looked who has the host", func(t *testing.T, l *leaseTest, _ context.Context, n int) (string, any) {
+			if n == 1 {
+				return factCall("blocked", "The change was not sent", leaseNeed)
+			}
+			return "", nil
+		}, []string{leaseApp}, []string{"dismissed: The change was not sent The check goes back to the queue and goes on when the host is free."}},
+		{"it got one host and waits for another", func(t *testing.T, l *leaseTest, ctx context.Context, n int) (string, any) {
+			switch n {
+			case 1:
+				return factCall("blocked", "The first change could not be sent", leaseNeed)
+			case 2:
+				l.guard.ReleaseIntent(l.task.ID, 9001)
+				change(t, ctx)
+				return factCall("blocked", "The second change could not be sent", other)
+			}
+			return "", nil
+		}, []string{leaseAPI}, []string{
+			"dismissed: The first change could not be sent The check got the host after that.",
+			"dismissed: The second change could not be sent The check goes back to the queue and goes on when the host is free."}},
+		{"the host passed on after its last change", func(t *testing.T, l *leaseTest, ctx context.Context, n int) (string, any) {
+			if n == 1 {
+				l.guard.ReleaseIntent(l.task.ID, 9001)
+				change(t, ctx)
+				l.guard.AcquireMutationLease(l.task.ID, leaseApp, 9001)
+				l.clock.now.Add(int64(intercept.LeaseHandOver))
+				l.guard.AcquireMutationLease(l.task.ID, leaseApp, 9001)
+				return factCall("", "the item was created", "")
+			}
+			return "", nil
+		}, nil, []string{"confirmed: the item was created"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newLeaseTest(t)
+			l.guard.RecordBaseline(l.task.ID, leaseAPI)
+			id := l.check(t, "Create an item on https://"+leaseApp+"/items", "open", "")
+			l.again(t, func(ctx context.Context, n int, _ llm.CompletionRequest) (string, any) { return c.turn(t, l, ctx, n) })
+			want := "done"
+			if c.waits != nil {
+				want = "open"
+			}
+			if n, u := l.node(t, id), l.use(t, id); n.State != want || !slices.Equal(u.Waited, c.waits) || len(l.open(t)) != 0 {
+				t.Errorf("the check is %s and waits for %v, open blockers %v", n.State, u.Waited, l.open(t))
+			}
+			if got := l.facts(t, id); !slices.Equal(got, c.facts) {
+				t.Errorf("its facts are %q", got)
+			}
+		})
+	}
+}
+
+// A run that lost its claim, with nobody else in this engine who took the check, frees its
+// host and its place in line.
+func TestRunThatLostItsClaimFreesTheHost(t *testing.T) {
+	l := newLeaseTest(t)
+	l.guard.ReleaseIntent(l.task.ID, 9001)
+	l.guard.RecordBaseline(l.task.ID, leaseAPI)
+	l.guard.AcquireMutationLease(l.task.ID, leaseAPI, 9001)
+	id := l.check(t, "Create an item on https://"+leaseApp+"/items", "open", "")
+	l.again(t, func(ctx context.Context, n int, _ llm.CompletionRequest) (string, any) {
+		if err := asCall(ctx, leaseChange, func() {}); err != nil {
+			t.Error(err)
+		}
+		if err := asCall(ctx, strings.ReplaceAll(leaseChange, leaseApp, leaseAPI), func() {}); err == nil {
+			t.Error("two have a host")
+		}
+		l.e.workMu.Lock()
+		cancel := l.e.work[id].cancel
+		l.e.workMu.Unlock()
+		cancel(agent.AbortWorkClaimLost)
+		<-ctx.Done()
+		return "", nil
+	})
+	l.guard.ReleaseIntent(l.task.ID, 9001)
+	if !l.guard.Quiet(l.task.ID) {
+		t.Fatalf("its hosts stay reserved: %+v", l.guard.LeaseStatuses(l.task.ID, ""))
+	}
+}
+
+// A check that goes on from its conversation hears of what others changed since, also when
+// the engine was started again and knows nothing of it.
+func TestCheckThatGoesOnHearsOfTheOthers(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run(fmt.Sprint("restart ", restart), func(t *testing.T) {
+			l := newLeaseTest(t)
+			l.guard.ReleaseIntent(l.task.ID, 9001)
+			id := l.check(t, "Create an item on https://"+leaseApp+"/items", "open", "")
+			l.again(t, func(ctx context.Context, _ int, _ llm.CompletionRequest) (string, any) {
+				if err := asCall(ctx, leaseRead, func() {}); err != nil { // a new check is told nothing
+					t.Error(err)
+				}
+				if err := asCall(ctx, leaseChange, func() {}); err != nil {
+					t.Error(err)
+				}
+				l.e.Pause(l.task.ID, agent.AbortPausedByUser)
+				<-ctx.Done()
+				return "", nil
+			})
+			why := "Intent #9001 had host " + leaseApp + " since your last run ended"
+			if restart {
+				l.e.statefulGuard = intercept.NewStatefulTargetGuard()
+				l.guard, why = l.e.statefulGuard, "The hunt engine was started again"
+				l.guard.RecordBaseline(l.task.ID, leaseApp)
+			} else {
+				l.guard.AcquireMutationLease(l.task.ID, leaseApp, 9001)
+				l.guard.ReleaseIntent(l.task.ID, 9001)
+			}
+			l.e.Resume(l.task)
+			ran := false
+			l.again(t, func(ctx context.Context, n int, _ llm.CompletionRequest) (string, any) {
+				if n > 1 {
+					return "", nil
+				}
+				ran = true
+				if err := asCall(ctx, leaseRead, func() {}); err == nil || !strings.Contains(err.Error(), why) {
+					t.Errorf("it is told %v, want %q", err, why)
+				}
+				if err := asCall(ctx, leaseRead, func() {}); err != nil {
+					t.Error(err)
+				}
+				if err := asCall(ctx, leaseChange, func() {}); err != nil {
+					t.Error(err)
+				}
+				return factCall("", "the item was created", "")
+			})
+			if n := l.node(t, id); !ran || n.State != "done" {
+				t.Fatalf("the check is %s, ran %v", n.State, ran)
+			}
 		})
 	}
 }

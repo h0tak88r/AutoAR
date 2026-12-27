@@ -77,12 +77,18 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   others stand in line and get it in their order, and a holder that has sent no change for two minutes (`LeaseHandOver`), and has none
   running, passes it to the first of them. A command in the background counts as running. One that sends a part of itself to the
   background with `&`, `tmux` or the like, Monitor and the interactive shell keep the host until the check ends, because nobody sees their
-  end. The former holder is told with its next request to the host, and a check whose host another one had since it last read it has to
-  send a read-only request before its next change. `claimNext` passes over a check that will change a host (`wait_for_lease`, or its text
+  end. A call that may change something and does not say so, like a script or a click in the browser, counts as a change of every host
+  that its check has (`intercept/autoar_hidden_change.go`); only its reservation is touched, it is refused for nothing else. The former
+  holder is told with its next request to the host or its next such call, and a check whose host another one had since it last read it has
+  to send a read-only request before its next change. That holds over all its runs: one that goes on from its transcript hears who had its
+  host meanwhile, and after the engine was started again, which forgets that, it has to read every host again first. AuthMatrix and the
+  probes say it in `stopped`. A run that lost its claim frees its hosts like any other, unless the check runs again in this engine.
+  `claimNext` passes over a check that will change a host (`wait_for_lease`, or its text
   looks mutating, by the original's test) which another one has, waits for or was started to change, as long as any other check can run. A
-  check whose run ends without a host it was refused goes back to the queue, at most three times (`lease_tries` in its payload), and goes
-  on from its transcript when the host is free; its blocked fact about that is dismissed, with the reason in `dismissed_because`. When a
-  hunt starts or resumes, the finished checks that had only waited for a reservation go back the same way.
+  check whose run ends without a host it was refused, or with a blocked fact about the reservation of a host that it did not have after it
+  wrote the fact, goes back to the queue, at most three times (`lease_tries` in its payload). It goes on from its transcript when the host
+  is free, or before a new check of no higher priority would stand in line for that host; the blocked fact is dismissed, with the reason in
+  `dismissed_because`. When a hunt starts or resumes, the finished checks that had only waited for a reservation go back the same way.
 - **Questions in Turbo mode** (`server/autoar_person.go`, `db/autoar_person.go`): ARTEX delivers none there. What only a person can settle
   (a CAPTCHA that is shown, a code on a phone, a second factor, a sign-in, a mailed code or link that `signup_mail` cannot use) is delivered as without Turbo, and only that
   intent pauses. After 30 minutes, which count only while the task runs, the sweep of expired claims opens it again, and its worker is told

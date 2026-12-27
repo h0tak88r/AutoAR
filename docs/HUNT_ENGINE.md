@@ -146,8 +146,10 @@ beyond the scope.
 
 **One check at a time changes a host**, so that no check mistakes the change of another one for a bug. Checks that only read
 run beside it. While one changes a host, the workers take checks that read or that are about another host. A check that has
-changed nothing for two minutes passes the host to the next one in line and reads it again before it goes on. One that ended
-before its turn came goes back to the queue and goes on when the host is free, at most three times.
+changed nothing for two minutes passes the host to the next one in line and reads it again before it goes on. A script or a click
+in the browser counts as a change, because nobody can see what it sends. A check that goes on after a pause or a restart is told when
+others may have changed its host meanwhile. One that ended before its turn came goes back to the queue and goes on when the host is
+free, at most three times.
 
 ### What AutoAR and a hunt copy from each other
 

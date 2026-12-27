@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { accountsFor, Blockers, giveAccount, GiveAccount, MoreSignups, tellMoreSignups } = await import(
+const { accountsFor, Blockers, giveAccount, GiveAccount, MoreSignups, raiseSignups, tellMoreSignups } = await import(
   "@/app/(main)/function/tasks/detail/_components/blockers"
 );
 const { QuestionList } = await import("@/app/(main)/function/tasks/detail/_components/question-banner");
@@ -143,6 +143,17 @@ test("the check that ran out of sign-ups hears how many there are now", async ()
     open: "pay.example.org",
     attachments: [{ name: "app.apk", path: "uploads/app.apk", size: 3 }],
   });
+});
+
+test("a raise whose answer was lost is not made twice", async () => {
+  let limit = 10;
+  globalThis.fetch = async (_, init) => {
+    if (init?.method === "POST") throw new TypeError("Failed to fetch");
+    return new Response(JSON.stringify({ used: 5, limit, max: 20 }));
+  };
+  assert.deepEqual(await raiseSignups("7", 5), { used: 5, limit: 10, max: 20 });
+  limit = 5; // it never arrived
+  await assert.rejects(raiseSignups("7", 5));
 });
 
 test("a question says until when it waits, and what else its answer settles", () => {

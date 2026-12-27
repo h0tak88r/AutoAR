@@ -2301,15 +2301,12 @@ func (e *Engine) intentFrontierTargets(intent *db.Node) ([]int64, []string) {
 // worker is busy (its lease counted from claimedAt), and every intent state write below is fenced on it,
 // so a worker whose claim was taken over cannot overwrite the new claimer.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token string, claimedAt time.Time, requestID, message string) bool {
-	// AutoAR: the hosts it changes are taken from its claim until its run ends. A run that
-	// lost its claim leaves them to the one that took it over.
-	guard, takenOver := e.statefulGuardForTask(t), false
-	release := sync.OnceFunc(func() {
-		if !takenOver {
-			guard.ReleaseIntent(t.ID, intent.ID)
-		}
-	})
+	// AutoAR: the hosts it changes are taken from its claim until its run ends, also when it
+	// lost the claim. Only a newer run of the intent in this engine keeps them.
+	guard := e.statefulGuardForTask(t)
+	release := sync.OnceFunc(func() { guard.ReleaseRun(t.ID, intent.ID, token) })
 	defer release()
+	guard.RunStarts(t.ID, intent.ID, worker.GoesOn(t.Store, intent.ID))
 	if message == "" {
 		requestID, message = e.leaseMessage(t, intent)
 	}
@@ -2459,8 +2456,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// work would be wrongly marked stopped.
 	workCause := context.Cause(workCtx)
 	killed := workCtx.Err() != nil && ectx.Err() == nil
-	noLease, waited := guard.HostsRefused(t.ID, intent.ID) // AutoAR
-	takenOver = errors.Is(workCause, agent.AbortWorkClaimLost)
+	asked := guard.RunHosts(t.ID, intent.ID) // AutoAR
 	release()
 	action, completeWork := e.detachWork(intent.ID)
 	// A caller may stop waiting and release its in-memory reservation before the
@@ -2665,7 +2661,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 	}
-	if err == nil && e.putBackForLease(t, name, intent, token, noLease) { // AutoAR
+	left := e.leaseLeft(t, intent, asked) // AutoAR
+	if err == nil && e.putBackForLease(t, name, intent, token, left) {
 		return true
 	}
 	// Terminal routing: errors are blocked; interrupted or incomplete work is
@@ -2701,7 +2698,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	} else if state != "done" {
 		e.checkpointUnfinished(t, worker, name, intent.ID, stop)
 	}
-	e.leaseWaitOver(t, intent, waited, len(noLease) == 0) // AutoAR
+	e.leaseWaitOver(t, intent, left) // AutoAR
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
 	resultID := lastResultActivityID.Load()
@@ -2773,7 +2770,7 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	}
 	node.State, node.Owner = "running", "chat"
 	turn := e.hostTurn(t) // AutoAR
-	turn.take(node)
+	turn.take(node, token)
 	turn.done()
 	// Record the human turn as a visible activity BEFORE the run starts, so it is
 	// ordered ahead of any worker step and never appears without the run happening.
@@ -2836,7 +2833,7 @@ func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	if hold == nil && len(high) == 0 && !turn.busy {
 		claimedAt := time.Now()
 		if in, token, _ := t.Store.ClaimNextReadyIntent(name); in != nil {
-			turn.take(in)
+			turn.take(in, token)
 			return in, token, claimedAt
 		}
 		// Nothing was free. The walk below also waits for a row that is only locked now.
@@ -2844,7 +2841,7 @@ func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	tryClaim := func(in *db.Node) (*db.Node, string, time.Time) {
 		claimedAt := time.Now()
 		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
-			turn.take(in)
+			turn.take(in, token)
 			return in, token, claimedAt
 		}
 		return nil, "", time.Time{}

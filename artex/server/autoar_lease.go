@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -57,6 +58,7 @@ type hostTurn struct {
 	known func(name string) bool
 	over  bool       // a check was passed over
 	left  []*db.Node // of these the ones to take when nothing else is left
+	waits []*db.Node // and those that were put back and whose host is not free yet
 }
 
 // hostTurn begins a claim; done ends it.
@@ -131,8 +133,12 @@ func (h *hostTurn) passes(in *db.Node) bool {
 	}
 	h.over = true
 	// One that was put back has nothing to do without its host: it read what it could.
-	if len(h.left) < banFrontier && (!hostUseOf(in).putBack() || h.guard.HostsFree(h.t.ID, in.ID, hosts)) {
-		h.left = append(h.left, in)
+	list := &h.left
+	if hostUseOf(in).putBack() && !h.guard.HostsFree(h.t.ID, in.ID, hosts) {
+		list = &h.waits
+	}
+	if len(*list) < banFrontier {
+		*list = append(*list, in)
 	}
 	return true
 }
@@ -140,23 +146,39 @@ func (h *hostTurn) passes(in *db.Node) bool {
 // rest are the checks that were passed over, in the order to take them when nothing else is
 // left: they read what they can, and stand in line for the host. slow ones come last among
 // those of the same priority.
+//
+// A check that was put back goes before one that would stand in the same line and matters no
+// more. Else the new ones keep that line full, and its turn never comes.
 func (h *hostTurn) rest(slow func(in *db.Node) bool) []*db.Node {
 	later := map[int64]int{}
-	for _, in := range h.left {
+	for _, in := range slices.Concat(h.left, h.waits) {
 		if slow(in) {
 			later[in.ID] = 1
 		}
 	}
-	slices.SortStableFunc(h.left, func(a, b *db.Node) int {
+	order := func(a, b *db.Node) int {
 		return cmp.Or(b.Priority-a.Priority, later[a.ID]-later[b.ID])
-	})
-	return h.left
+	}
+	slices.SortStableFunc(h.left, order)
+	slices.SortStableFunc(h.waits, order)
+	var out []*db.Node
+	for _, in := range h.left {
+		h.waits = slices.DeleteFunc(h.waits, func(w *db.Node) bool {
+			first := w.Priority >= in.Priority && slices.ContainsFunc(h.changes(in), func(host string) bool { return slices.Contains(h.changes(w), host) })
+			if first {
+				out = append(out, w)
+			}
+			return first
+		})
+		out = append(out, in)
+	}
+	return out
 }
 
-// take notes that the check in starts.
-func (h *hostTurn) take(in *db.Node) {
+// take notes that the check in starts with the claim run.
+func (h *hostTurn) take(in *db.Node, run string) {
 	if h.guard != nil {
-		h.guard.ClaimHosts(h.t.ID, in.ID, h.changes(in))
+		h.guard.ClaimHosts(h.t.ID, in.ID, run, h.changes(in))
 	}
 }
 
@@ -175,40 +197,103 @@ func (e *Engine) leaseMessage(t *Task, in *db.Node) (requestID, message string) 
 		if guard := e.statefulGuardForTask(t); guard == nil || guard.TakeHosts(t.ID, in.ID, u.Summary, u.Waited) {
 			now = hosts + " is free now and reserved for you."
 		} else {
-			now = "You are next in line for " + hosts + ": call wait_for_lease for it."
+			now = "You stand in line for " + hosts + ": call wait_for_lease for it."
 		}
 	}
 	return fmt.Sprintf("%s%d-%d", leaseMessageID, in.ID, u.Tries), "This is from the engine, not from a person: your last run ended while another intent had the reservation you needed. " + now +
 		" Go on with the part of your work that waited for it, and only that: what you did and recorded before stays. Other intents may have changed the host since, so send a fresh read-only request to it before your first change. Then record the result and finish."
 }
 
-// putBackForLease puts a check back in the queue whose run ended without hosts it was
-// refused. It reports false when the check ends for good.
-func (e *Engine) putBackForLease(t *Task, name string, in *db.Node, token string, hosts []string) bool {
-	if len(hosts) == 0 || e.isSettling(t.ID) {
+// leaseEnd is what a check that ends still needs of the hosts it asked for.
+type leaseEnd struct {
+	again bool     // it needs one
+	hosts []string // the hosts, empty when nobody knows which
+	got   []int64  // its blocked facts whose host it had afterwards
+}
+
+// leaseLeft looks at a check whose run has ended. It needs a host that it was refused, and
+// one that a blocked fact of it waits for, when it did not have that host after it wrote the
+// fact: the host passed on before, or it only looked who has it.
+func (e *Engine) leaseLeft(t *Task, in *db.Node, run intercept.RunHosts) (left leaseEnd) {
+	guard := e.statefulGuardForTask(t)
+	if guard == nil {
+		return left
+	}
+	need := func(host string) {
+		if !slices.Contains(left.hosts, host) {
+			left.hosts = append(left.hosts, host)
+		}
+	}
+	for _, host := range run.Refused {
+		need(host)
+	}
+	left.again = len(left.hosts) > 0
+	facts, err := t.Store.LeaseNeeds(context.Background(), in.ID)
+	if err != nil {
+		log.Printf("[lease] task %s intent #%d: its blocked facts could not be read: %v", t.ID, in.ID, err)
+	}
+	if len(facts) == 0 {
+		return left
+	}
+	known := e.knownHosts(t, guard)
+	for _, f := range facts {
+		hosts := hostsNamed(f.Need, known)
+		if len(hosts) == 0 { // then it is about those the run asked for
+			hosts = append(slices.Sorted(maps.Keys(run.Got)), run.Refused...)
+		}
+		late := slices.DeleteFunc(slices.Clone(hosts), func(host string) bool { return run.Got[host].After(f.Since) })
+		if len(hosts) > 0 && len(late) == 0 {
+			left.got = append(left.got, f.Fact)
+			continue
+		}
+		left.again = true
+		for _, host := range late {
+			need(host)
+		}
+	}
+	if left.again && len(left.hosts) == 0 {
+		left.hosts = hostNames(e.intentTargets(in, known))
+	}
+	return left
+}
+
+// hostsNamed are the hosts of the hunt in what a check says that it needs.
+func hostsNamed(need string, known func(name string) bool) (hosts []string) {
+	for _, name := range append(hostNames(commandTargets(need)), bareHosts(need)...) {
+		if known(name) && !slices.Contains(hosts, name) {
+			hosts = append(hosts, name)
+		}
+	}
+	return hosts
+}
+
+// putBackForLease puts a check back in the queue whose run ended without hosts that it
+// needs. It reports false when the check ends for good.
+func (e *Engine) putBackForLease(t *Task, name string, in *db.Node, token string, left leaseEnd) bool {
+	if !left.again || e.isSettling(t.ID) {
 		return false
 	}
-	try, err := t.Store.PutBackForLease(context.Background(), in.ID, token, hosts)
+	try, err := t.Store.PutBackForLease(context.Background(), in.ID, token, left.hosts, left.got)
 	if err != nil {
 		log.Printf("[worker %s] task %s intent #%d could not be put back for its host: %v", name, t.ID, in.ID, err)
 	}
 	if try == 0 {
 		return false
 	}
-	log.Printf("[worker %s] task %s intent #%d never got %s, back in the queue (%d of %d)", name, t.ID, in.ID, strings.Join(hosts, ", "), try, db.LeaseTries)
+	hosts := cmp.Or(strings.Join(left.hosts, " and "), "its host")
+	log.Printf("[worker %s] task %s intent #%d ended without %s, back in the queue (%d of %d)", name, t.ID, in.ID, hosts, try, db.LeaseTries)
 	e.emitActivity(t, db.Activity{NodeID: &in.ID, Worker: "system", Kind: "text",
-		Summary: fmt.Sprintf("Another check had %s reserved until this one ended. It is back in the queue and goes on when the host is free (%d of %d).", strings.Join(hosts, " and "), try, db.LeaseTries)})
+		Summary: fmt.Sprintf("Another check had %s reserved when this one ended. It is back in the queue and goes on when the host is free (%d of %d).", hosts, try, db.LeaseTries)})
 	e.touch(t.ID)
 	return true
 }
 
-// leaseWaitOver is called when a check has ended for good, and was refused a host in this
-// run or put back before.
-func (e *Engine) leaseWaitOver(t *Task, in *db.Node, waited, got bool) {
-	if !waited && !hostUseOf(in).putBack() {
+// leaseWaitOver is called when a check has ended for good.
+func (e *Engine) leaseWaitOver(t *Task, in *db.Node, left leaseEnd) {
+	if len(left.got) == 0 && !hostUseOf(in).putBack() {
 		return
 	}
-	if err := t.Store.LeaseWaitOver(context.Background(), in.ID, got); err != nil {
+	if err := t.Store.LeaseWaitOver(context.Background(), in.ID, left.got); err != nil {
 		log.Printf("[lease] task %s intent #%d: its wait for a host could not be closed: %v", t.ID, in.ID, err)
 	}
 }
@@ -221,16 +306,11 @@ func (e *Engine) putBackFinished(t *Task) {
 		return
 	}
 	known := e.knownHosts(t, guard)
-	ids, err := t.Store.PutBackFinishedForLease(context.Background(), func(in *db.Node, need string) (hosts []string) {
-		for _, name := range append(hostNames(commandTargets(need)), bareHosts(need)...) {
-			if known(name) && !slices.Contains(hosts, name) {
-				hosts = append(hosts, name)
-			}
+	ids, err := t.Store.PutBackFinishedForLease(context.Background(), func(in *db.Node, need string) []string {
+		if hosts := hostsNamed(need, known); len(hosts) > 0 {
+			return hosts
 		}
-		if len(hosts) == 0 {
-			hosts = hostNames(e.intentTargets(in, known))
-		}
-		return hosts
+		return hostNames(e.intentTargets(in, known))
 	})
 	if err != nil {
 		log.Printf("[lease] task %s: checks that only waited for a host: %v", t.ID, err)

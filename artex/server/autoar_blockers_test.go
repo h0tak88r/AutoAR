@@ -617,7 +617,7 @@ func TestHostOfABlockerIsOpened(t *testing.T) {
 		t.Fatalf("a question: %v", b)
 	}
 	// An answer that is refused opens nothing.
-	if code, out := h.do(t, "POST", "/api/tasks/"+task.ID+"/blockers/"+i64s(asks), `{"open":"id.example.net","answer":"As in @[finding#999999 x]"}`); code != 400 || hosts().reaches(ctx, "id.example.net") {
+	if code, out := h.do(t, "POST", "/api/tasks/"+task.ID+"/blockers/"+i64s(asks), `{"open":"id.example.net","answer":"see @[finding#0]"}`); code != 400 || hosts().reaches(ctx, "id.example.net") {
 		t.Fatalf("a refused answer: %d %v", code, out)
 	}
 	if err := h.m.ApplyTaskPause(task.ID); err != nil {

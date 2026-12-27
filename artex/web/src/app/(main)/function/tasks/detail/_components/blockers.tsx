@@ -131,6 +131,18 @@ export function GiveAccount({
   );
 }
 
+// raiseSignups allows the hunt more sign-ups than limit. When that fails, only the answer may
+// have been lost: the limit says whether it was raised, and a second try must not raise it twice.
+export async function raiseSignups(taskId: string, limit: number): Promise<HuntSignups> {
+  try {
+    return await api.allowMoreSignups(taskId);
+  } catch (e) {
+    const now = await api.huntSignups(taskId);
+    if (now.limit <= limit) throw e;
+    return now;
+  }
+}
+
 // tellMoreSignups tells the check that ran out of sign-ups that the hunt has more now.
 export async function tellMoreSignups(taskId: string, blockerId: string, now: HuntSignups) {
   const answer = `The operator allows this hunt ${MORE_SIGNUPS} more sign-ups. It has ${now.limit - now.used} left: signup_mail gives an address again. Go on with it.`;
@@ -225,14 +237,7 @@ function BlockerRow({
     });
   const allowMore = () =>
     run(async () => {
-      let more: HuntSignups;
-      try {
-        more = await api.allowMoreSignups(taskId);
-      } catch (e) {
-        // Only its answer may have been lost: the limit says whether it was raised.
-        more = await api.huntSignups(taskId);
-        if (more.limit <= (signups?.limit ?? 0)) throw e;
-      }
+      const more = await raiseSignups(taskId, signups?.limit ?? 0);
       onSignups(more); // first: when the answer fails, a second click must not allow 5 more again
       await tellMoreSignups(taskId, blocker.id, more);
       return t("The hunt has {count} more sign-ups", { count: MORE_SIGNUPS });

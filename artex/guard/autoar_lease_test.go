@@ -64,6 +64,20 @@ func TestHooksKeepTheHostOfARunningChange(t *testing.T) {
 		t.Fatal(why)
 	}
 	g.postToolUse(ctx(1), change)
+	// So does what does not say that it changes something.
+	click := hook.Event{ToolName: "ExecuteExtraTool", Input: json.RawMessage(`{"tool_name":"mcp__browser__browser_click","params":{"ref":"e3"}}`)}
+	for _, hidden := range []hook.Event{call("python3 race.py"), click} {
+		if why := refused(1, hidden); why != "" {
+			t.Fatal(why)
+		}
+		for range 5 {
+			if why := refused(3, change); !strings.Contains(why, "intent #1") {
+				t.Fatalf("two changes at once: %q", why)
+			}
+			now = now.Add(time.Minute)
+		}
+		g.postToolUse(ctx(1), hidden)
+	}
 	if why := refused(3, change); !strings.Contains(why, "intent #1") {
 		t.Fatalf("#3 is told %q", why)
 	}

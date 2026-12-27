@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"time"
 )
 
 // A check that ended before it got the reservation of a host is no result. It goes back to
@@ -23,15 +25,43 @@ const (
 	leaseGot   = "The check got the host after that."
 )
 
-// PutBackForLease opens the running check id again, whose claim is token, because it was
-// refused hosts and did not get them since. Its blocked facts that need nothing else are
-// closed. It returns how often the check was put back with this time, 0 when it was so
-// LeaseTries times already or the claim is lost.
-func (s *ExplorationStore) PutBackForLease(ctx context.Context, id int64, token string, hosts []string) (int, error) {
-	return s.putBackForLease(ctx, id, hosts, `state='running' AND unclaim_token=$4`, token)
+// leaseFactSQL finds the blocked facts f of a check i that no person has answered.
+const leaseFactSQL = ` f.kind='fact' AND f.state='confirmed' AND f.payload->>'outcome'='blocked'
+  AND NOT EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=f.exploration_id AND h.kind='hint'
+    AND (h.payload->>'blocker'=f.id::text OR h.payload->'also' @> to_jsonb(f.id) OR h.payload->>'blocker'=i.id::text AND h.payload->>'not_needed'='true'))
+  AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.exploration_id=f.exploration_id AND a.node_id=i.id AND a.worker='user' AND a.created_at>f.created_at)`
+
+// LeaseNeed is a blocked fact of a check that needs nothing but the reservation of a host.
+type LeaseNeed struct {
+	Fact  int64
+	Need  string // in the words of the check
+	Since time.Time
 }
 
-func (s *ExplorationStore) putBackForLease(ctx context.Context, id int64, hosts []string, when string, args ...any) (try int, err error) {
+// LeaseNeeds are the open ones of a check that no person has answered.
+func (s *ExplorationStore) LeaseNeeds(ctx context.Context, id int64) ([]LeaseNeed, error) {
+	all, err := queryListContext(ctx, s.db, func(rows *sql.Rows) (n LeaseNeed, err error) {
+		var b Blocker
+		err = rows.Scan(&n.Fact, &b.Text, &b.Needs, &n.Since)
+		n.Need = b.need()
+		return n, err
+	}, `SELECT f.id, COALESCE(f.payload->>'summary',''), COALESCE(f.payload->>'revisit_condition',''), f.created_at
+FROM exploration_nodes f
+JOIN exploration_edges e ON e.exploration_id=f.exploration_id AND e.rel='yields' AND e.dst_id=f.id
+JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id AND i.kind='intent'
+WHERE f.exploration_id=$1 AND i.id=$2 AND`+leaseFactSQL+` ORDER BY f.id`, s.expID, id)
+	return slices.DeleteFunc(all, func(n LeaseNeed) bool { return !OnlyLease(n.Need) }), err
+}
+
+// PutBackForLease opens the running check id again, whose claim is token, because it ended
+// without hosts that it needs. Its blocked facts that need nothing else are closed; got are
+// those of them whose host it had afterwards. It returns how often the check was put back
+// with this time, 0 when it was so LeaseTries times already or the claim is lost.
+func (s *ExplorationStore) PutBackForLease(ctx context.Context, id int64, token string, hosts []string, got []int64) (int, error) {
+	return s.putBackForLease(ctx, id, hosts, got, `state='running' AND unclaim_token=$4`, token)
+}
+
+func (s *ExplorationStore) putBackForLease(ctx context.Context, id int64, hosts []string, got []int64, when string, args ...any) (try int, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -49,15 +79,16 @@ RETURNING (payload->>'lease_tries')::int`, append([]any{id, s.expID, string(name
 	if err != nil {
 		return 0, err
 	}
-	if err := s.closeLeaseFacts(ctx, tx, id, leaseAgain); err != nil {
+	if err := s.closeLeaseFacts(ctx, tx, id, got, true); err != nil {
 		return 0, err
 	}
 	return try, tx.Commit()
 }
 
-// closeLeaseFacts takes the blocked facts of a check that need nothing but the reservation
-// out of the blockers. They stay stored, with why.
-func (s *ExplorationStore) closeLeaseFacts(ctx context.Context, tx *sql.Tx, intentID int64, why string) error {
+// closeLeaseFacts takes blocked facts of a check that need nothing but the reservation out of
+// the blockers: got, whose host it had afterwards, and when it goes on the others too. They
+// stay stored, with why.
+func (s *ExplorationStore) closeLeaseFacts(ctx context.Context, tx *sql.Tx, intentID int64, got []int64, goesOn bool) error {
 	facts, err := queryListContext(ctx, tx, func(rows *sql.Rows) (b Blocker, err error) {
 		err = rows.Scan(&b.ID, &b.Text, &b.Needs)
 		return b, err
@@ -68,7 +99,11 @@ WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='yields' AND f.kind='fact' A
 		return err
 	}
 	for _, f := range facts {
-		if !OnlyLease(f.need()) {
+		why := leaseGot
+		if !slices.Contains(got, f.ID) {
+			why = leaseAgain
+		}
+		if !OnlyLease(f.need()) || why == leaseAgain && !goesOn {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes
@@ -80,9 +115,9 @@ WHERE id=$2 AND exploration_id=$3`, why, f.ID, s.expID); err != nil {
 	return nil
 }
 
-// LeaseWaitOver is called when a check has ended for good. It waits for no host any more,
-// and when it got those it was refused, its blocked facts about that are closed.
-func (s *ExplorationStore) LeaseWaitOver(ctx context.Context, id int64, got bool) error {
+// LeaseWaitOver is called when a check has ended for good. It waits for no host any more, and
+// got, its blocked facts whose host it had afterwards, are closed.
+func (s *ExplorationStore) LeaseWaitOver(ctx context.Context, id int64, got []int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -92,8 +127,8 @@ func (s *ExplorationStore) LeaseWaitOver(ctx context.Context, id int64, got bool
 WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state NOT IN ('open','running') AND payload ? 'lease_hosts'`, id, s.expID); err != nil {
 		return err
 	}
-	if got {
-		if err := s.closeLeaseFacts(ctx, tx, id, leaseGot); err != nil {
+	if len(got) > 0 {
+		if err := s.closeLeaseFacts(ctx, tx, id, got, false); err != nil {
 			return err
 		}
 	}
@@ -115,10 +150,7 @@ func (s *ExplorationStore) PutBackFinishedForLease(ctx context.Context, hosts fu
 FROM exploration_nodes f
 JOIN exploration_edges e ON e.exploration_id=f.exploration_id AND e.rel='yields' AND e.dst_id=f.id
 JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id AND i.kind='intent' AND i.state IN ('done','exhausted')
-WHERE f.exploration_id=$1 AND f.kind='fact' AND f.state='confirmed' AND f.payload->>'outcome'='blocked'
-  AND NOT EXISTS (SELECT 1 FROM exploration_nodes h WHERE h.exploration_id=f.exploration_id AND h.kind='hint'
-    AND (h.payload->>'blocker'=f.id::text OR h.payload->'also' @> to_jsonb(f.id) OR h.payload->>'blocker'=i.id::text AND h.payload->>'not_needed'='true'))
-  AND NOT EXISTS (SELECT 1 FROM activity a WHERE a.exploration_id=f.exploration_id AND a.node_id=i.id AND a.worker='user' AND a.created_at>f.created_at)
+WHERE f.exploration_id=$1 AND`+leaseFactSQL+`
 ORDER BY i.id, f.id`, s.expID)
 	if err != nil {
 		return nil, err
@@ -135,7 +167,7 @@ ORDER BY i.id, f.id`, s.expID)
 		if intent == nil {
 			continue
 		}
-		try, err := s.putBackForLease(ctx, f.intent, hosts(intent, cmp.Or(f.fact.Needs, f.fact.Text)), `state IN ('done','exhausted')`)
+		try, err := s.putBackForLease(ctx, f.intent, hosts(intent, cmp.Or(f.fact.Needs, f.fact.Text)), nil, `state IN ('done','exhausted')`)
 		if err != nil {
 			return again, err
 		}

@@ -125,6 +125,7 @@ type StatefulTargetGuard struct {
 	lines  map[string]*hostLine   // taskID+"\x00"+host
 	actors map[string]*leaseActor // actorKey
 	order  uint64                 // counts what changed on the hosts
+	runs   map[string]knownRun    // actorKey
 }
 
 func NewStatefulTargetGuard() *StatefulTargetGuard {
@@ -134,6 +135,7 @@ func NewStatefulTargetGuard() *StatefulTargetGuard {
 		now:       time.Now,
 		lines:     map[string]*hostLine{},
 		actors:    map[string]*leaseActor{},
+		runs:      map[string]knownRun{},
 	}
 }
 
@@ -684,16 +686,9 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 	if g == nil || taskID == "" || intentID <= 0 {
 		return
 	}
-	prefix := taskID + "\x00"
 	g.mu.Lock()
-	for k, entry := range g.leases {
-		if strings.HasPrefix(k, prefix) && entry.intentID == intentID {
-			g.changed(k, intentID) // AutoAR: it had the host until now
-			delete(g.leases, k)
-		}
-	}
-	g.forget(taskID, intentID) // AutoAR
-	g.mu.Unlock()
+	defer g.mu.Unlock()
+	g.release(taskID, intentID) // AutoAR
 }
 
 var (
@@ -2945,6 +2940,7 @@ type statefulAction struct {
 	hosts         []string
 	mutationHosts []string
 	mutating      bool
+	hidden        bool // AutoAR: it may change hosts that it does not name
 }
 
 func (a *statefulAction) addHost(host string) {
@@ -3579,7 +3575,7 @@ type LeaseConflictError struct {
 	AgeSeconds              int64
 	LastHeartbeatAgeSeconds int64
 	TTLSeconds              int64
-	PassedTo                int64 // AutoAR: the intent that got the lease from the one that asks
+	Passed                  string // AutoAR: what the one that asks is told when it had the lease before
 }
 
 func (e *LeaseConflictError) Error() string {
@@ -3588,8 +3584,8 @@ func (e *LeaseConflictError) Error() string {
 		summaryNote = fmt.Sprintf(" (%q)", summary)
 	}
 	passedNote := ""
-	if e.PassedTo > 0 {
-		passedNote = fmt.Sprintf(". The reservation passed to intent #%d after two minutes without a change; wait for it, then read the state again", e.PassedTo)
+	if e.Passed != "" {
+		passedNote = ". " + e.Passed + "; wait for it, then read the state again"
 	}
 	return fmt.Sprintf(
 		"mutation lease for host %s is held by intent #%d%s (held %ds, last heartbeat %ds ago, ttl %ds); "+
@@ -3606,11 +3602,12 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	if !ok {
 		return nil
 	}
-	mutationHosts, err := requireStatefulBaselines(ctx, g, actor, toolName, input, renderedText, explicitMethod)
+	action, err := requireStatefulBaselines(ctx, g, actor, toolName, input, renderedText, explicitMethod)
 	if err != nil {
 		return err
 	}
-	if len(mutationHosts) == 0 {
+	mutationHosts := action.mutationHosts
+	if len(mutationHosts) == 0 && !action.hidden {
 		return nil
 	}
 	if acquired, conflictHost, st := g.acquireMutationLeasesStatus(actor.TaskID, mutationHosts, actor.IntentID, actor.IntentSummary); !acquired {
@@ -3621,12 +3618,12 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 			AgeSeconds:              st.AgeSeconds,
 			LastHeartbeatAgeSeconds: st.LastHeartbeatAgeSeconds,
 			TTLSeconds:              st.TTLSeconds,
-			PassedTo:                g.passedTo(actor.TaskID, conflictHost, actor.IntentID),
+			Passed:                  g.passedTo(actor.TaskID, conflictHost, actor.IntentID),
 		}
 		markCoordinationError(ctx, toolName, err.Error())
 		return err
 	}
-	if err := g.beginChange(actor, mutationHosts, runsOn(toolName, input, renderedText, explicitMethod)); err != nil { // AutoAR
+	if err := g.beginChange(actor, mutationHosts, action.hidden, runsOn(toolName, input, renderedText, explicitMethod)); err != nil { // AutoAR
 		markCoordinationError(ctx, toolName, err.Error())
 		return err
 	}
@@ -3646,22 +3643,23 @@ func CheckStatefulBaseline(ctx context.Context, toolName string, input json.RawM
 	return err
 }
 
-func requireStatefulBaselines(ctx context.Context, g *StatefulTargetGuard, actor StatefulActor, toolName string, input json.RawMessage, renderedText, explicitMethod string) ([]string, error) {
+func requireStatefulBaselines(ctx context.Context, g *StatefulTargetGuard, actor StatefulActor, toolName string, input json.RawMessage, renderedText, explicitMethod string) (statefulAction, error) {
 	g.Heartbeat(actor.TaskID, actor.IntentID)
 	action, err := classifyHTTPActionDetailed(toolName, input, renderedText, explicitMethod)
 	if err != nil {
-		return nil, fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
+		return action, fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
 	}
+	action.hidden = hidesChange(toolName, input, renderedText, explicitMethod, action) // AutoAR
 	for _, h := range action.mutationHosts {
 		if !g.HasBaseline(actor.TaskID, h) {
-			return nil, fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
+			return action, fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
 	if err := g.tellPassed(actor, action); err != nil { // AutoAR
 		markCoordinationError(ctx, toolName, err.Error())
-		return nil, err
+		return action, err
 	}
-	return action.mutationHosts, nil
+	return action, nil
 }
 
 // RecordStatefulReadOnly records a baseline snapshot for each host touched by a
