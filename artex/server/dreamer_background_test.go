@@ -1719,6 +1719,15 @@ func TestDreamerMaskSecretsBoundaryFragments(t *testing.T) {
 	if got := dreamerMaskSecrets("prefix \u6f22\u5b57\n\u79d8", []string{"\u6f22\u5b57\n\u79d8\u5bc6"}, true); got != "prefix [redacted]" {
 		t.Fatalf("UTF-8 multiline truncated secret = %q, want %q", got, "prefix [redacted]")
 	}
+	if got := dreamerMaskSecrets("safe\nsecret\r", []string{"secret\r\n"}, true); got != "safe\n[redacted]" {
+		t.Fatalf("truncated between CR and LF = %q, want %q", got, "safe\n[redacted]")
+	}
+	if got := dreamerMaskSecrets("safe\nsecret\r\r", []string{"secret\r\n"}, true); got != "safe\n[redacted]" {
+		t.Fatalf("truncated after multi-CR before LF = %q, want %q", got, "safe\n[redacted]")
+	}
+	if got := dreamerMaskSecrets("safe\na\na\r", []string{"a\na\r\n"}, true); got != "safe\n[redacted]" {
+		t.Fatalf("truncated full suffix takes precedence over proper prefix = %q, want %q", got, "safe\n[redacted]")
+	}
 }
 
 func TestDreamerProjectActivityTextMultilineSecretBoundary(t *testing.T) {

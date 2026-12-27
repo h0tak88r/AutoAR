@@ -1187,11 +1187,14 @@ var backendFields = map[string]string{
 		spec.containers[].readinessProbe.tcpSocket.port spec.containers[].resources.limits.* spec.containers[].resources.requests.*
 		spec.containers[].securityContext.allowPrivilegeEscalation spec.containers[].securityContext.capabilities.drop[]
 		spec.containers[].securityContext.privileged spec.containers[].securityContext.readOnlyRootFilesystem
+		spec.containers[].securityContext.seLinuxOptions.level
+		spec.containers[].volumeMounts[].mountPath spec.containers[].volumeMounts[].name spec.containers[].volumeMounts[].subPath
 		spec.containers[].volumeMounts[].mountPath spec.containers[].volumeMounts[].name spec.containers[].volumeMounts[].readOnly spec.containers[].volumeMounts[].subPath
 		spec.containers[].workingDir spec.dnsConfig.nameservers[] spec.dnsConfig.options[].name spec.dnsConfig.options[].value
 		spec.dnsPolicy spec.enableServiceLinks spec.hostIPC spec.hostNetwork spec.hostPID spec.restartPolicy spec.runtimeClassName
 		spec.securityContext.runAsGroup spec.securityContext.runAsNonRoot spec.securityContext.runAsUser
-		spec.securityContext.seccompProfile.type spec.serviceAccountName spec.shareProcessNamespace spec.terminationGracePeriodSeconds
+		spec.securityContext.seLinuxOptions.level spec.securityContext.seccompProfile.type
+		spec.serviceAccountName spec.shareProcessNamespace spec.terminationGracePeriodSeconds
 		spec.volumes[].emptyDir.medium spec.volumes[].emptyDir.sizeLimit spec.volumes[].name spec.volumes[].persistentVolumeClaim.claimName`,
 	"services": `apiVersion kind metadata.annotations.* metadata.labels.* metadata.name spec.ports[].name spec.ports[].port
 		spec.ports[].protocol spec.ports[].targetPort spec.selector.* spec.type`,

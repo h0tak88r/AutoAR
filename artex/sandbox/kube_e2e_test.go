@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -15,16 +16,21 @@ import (
 
 // TestKubeSandboxE2E drives a real artex-runner deployed by the Helm chart with
 // backend=kubernetes, through its HTTP API, and inspects the cluster with kubectl.
-// scripts/k3d-e2e.sh sets everything up. Enable with:
+// KEEP=1 deploy/helm/test/e2e-k3d.sh leaves a cluster it can run on (namespace
+// artex-e2e). Enable with:
 //
 //	ARTEX_SANDBOX_KUBE_E2E=1
 //	ARTEX_RUNNER_TOKEN=...                   (the release's ARTEX_RUNNER_TOKEN)
 //	ARTEX_E2E_NAMESPACE=artex
 //	ARTEX_E2E_KUBECONTEXT=k3d-artex          (optional)
 //	ARTEX_E2E_INTERNET=1                     (optional: test allowed egress to example.com)
+//	ARTEX_E2E_HELM_RELEASE=artex             (optional: test sandbox.selinuxLevel changes; runs
+//	                                         helm upgrade on this release with this checkout's
+//	                                         chart, then restores its level; needs go test
+//	                                         -timeout 60m)
 func TestKubeSandboxE2E(t *testing.T) {
 	if os.Getenv("ARTEX_SANDBOX_KUBE_E2E") != "1" {
-		t.Skip("set ARTEX_SANDBOX_KUBE_E2E=1 (see scripts/k3d-e2e.sh)")
+		t.Skip("set ARTEX_SANDBOX_KUBE_E2E=1 (see deploy/helm/test/e2e-k3d.sh)")
 	}
 	ns := envDefault("ARTEX_E2E_NAMESPACE", "artex")
 	kctx := os.Getenv("ARTEX_E2E_KUBECONTEXT")
@@ -46,17 +52,27 @@ func TestKubeSandboxE2E(t *testing.T) {
 			args = append([]string{"--context", kctx}, args...)
 		}
 		pf = exec.Command("kubectl", args...)
+		// Read only after Wait, when nothing writes to it any more.
+		var stderr strings.Builder
+		pf.Stderr = &stderr
 		if err := pf.Start(); err != nil {
 			t.Fatalf("port-forward: %v", err)
 		}
 		for i := 0; i < 50; i++ {
 			if conn, err := net.DialTimeout("tcp", "127.0.0.1:"+pfPort, 200*time.Millisecond); err == nil {
-				conn.Close()
+				err := conn.Close()
+				if err != nil {
+					t.Logf("error closing port forward: %v", err)
+					return
+				}
 				return
 			}
 			time.Sleep(200 * time.Millisecond)
 		}
-		t.Fatal("port-forward did not come up")
+		_ = pf.Process.Kill()
+		_ = pf.Wait()
+		t.Fatalf("port-forward did not come up (kubectl %s; check ARTEX_E2E_NAMESPACE, ARTEX_E2E_KUBECONTEXT and ARTEX_E2E_RUNNER_SVC): %s",
+			strings.Join(args, " "), strings.TrimSpace(stderr.String()))
 	}
 	stopPF := func() {
 		if pf != nil && pf.Process != nil {
@@ -100,6 +116,19 @@ func TestKubeSandboxE2E(t *testing.T) {
 	sh := func(t *testing.T, script string) ExecResponse {
 		t.Helper()
 		return run(t, ExecRequest{Argv: []string{"bash", "-c", script}})
+	}
+
+	// execAfterRestart runs argv in the task once the replaced runner answers.
+	execAfterRestart := func(argv ...string) (res ExecResponse, err error) {
+		stopPF()
+		startPF()
+		// A failed task setup alone takes minutes: bound the time, not the tries.
+		for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(2 * time.Second) {
+			res, err = c.Exec(ctx, taskID, ExecRequest{Argv: argv, TimeoutMS: 30000})
+			if err == nil || time.Now().After(deadline) {
+				return res, err
+			}
+		}
 	}
 
 	t.Run("identity and hardening", func(t *testing.T) {
@@ -290,22 +319,130 @@ func TestKubeSandboxE2E(t *testing.T) {
 		if out, err := kubectl("rollout", "status", "deploy", "-l", "app.kubernetes.io/component=runner", "--timeout=120s"); err != nil {
 			t.Fatal(out)
 		}
-		stopPF()
-		startPF()
-		var r ExecResponse
-		var err error
-		for i := 0; i < 30; i++ {
-			r, err = c.Exec(ctx, taskID, ExecRequest{Argv: []string{"cat", "sub/f.txt"}, TimeoutMS: 30000})
-			if err == nil {
-				break
-			}
-			time.Sleep(2 * time.Second)
-		}
+		r, err := execAfterRestart("cat", "sub/f.txt")
 		if err != nil || r.Stdout != "persisted\n" {
 			t.Fatalf("exec after runner restart: %+v %v", r, err)
 		}
 		if after := podOf(ComponentWorker); before == "" || before != after {
 			t.Errorf("worker pod replaced across runner restart (%s -> %s): recovery did not adopt it", before, podOf(ComponentWorker))
+		}
+	})
+
+	// The level is changed as an operator does it, with helm upgrade: the
+	// admission policy must change with the runner. On a node without SELinux the
+	// runtime ignores the level, so only the replacement of the pods is tested.
+	// On an SELinux node the process label and /workspace are checked too, but
+	// the level is never removed: pods without a shared level may not start there.
+	t.Run("SELinux level change replaces adopted pods", func(t *testing.T) {
+		release := os.Getenv("ARTEX_E2E_HELM_RELEASE")
+		if release == "" {
+			t.Skip("set ARTEX_E2E_HELM_RELEASE to test sandbox.selinuxLevel changes with helm upgrade")
+		}
+		helm := func(args ...string) ([]byte, error) {
+			args = append(args, "-n", ns)
+			if kctx != "" {
+				args = append(args, "--kube-context", kctx)
+			}
+			cmd := exec.Command("helm", args...)
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				err = fmt.Errorf("helm %s: %w: %s", args[0], err, stderr.String())
+			}
+			return out, err
+		}
+		setLevel := func(level string) error {
+			_, err := helm("upgrade", release, "../deploy/helm/artex", "--reuse-values", "--wait", "--timeout", "5m",
+				"--set-string", "sandbox.selinuxLevel="+strings.ReplaceAll(level, ",", `\,`))
+			return err
+		}
+
+		// The go test timeout ends the process without running the cleanup that
+		// restores the release: do not start without the time for it.
+		if d, ok := t.Deadline(); ok && time.Until(d) < 45*time.Minute {
+			t.Fatal("not enough time left to change and restore the release: run go test with -timeout 60m")
+		}
+
+		out, err := helm("get", "values", release, "--all", "-o", "json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var values struct {
+			Sandbox struct {
+				SELinuxLevel string `json:"selinuxLevel"`
+			} `json:"sandbox"`
+		}
+		if err := json.Unmarshal(out, &values); err != nil {
+			t.Fatalf("helm get values: %v", err)
+		}
+		original := values.Sandbox.SELinuxLevel
+		t.Cleanup(func() {
+			if err := setLevel(original); err != nil {
+				t.Errorf("restore sandbox.selinuxLevel=%q: %v", original, err)
+			}
+			stopPF()
+			startPF()
+		})
+		// An SELinux label is user:role:type:level; AppArmor nodes print a profile
+		// name here instead.
+		processLabel := func(r ExecResponse) (label string, selinux bool) {
+			label = strings.Trim(r.Stdout, "\x00\n ")
+			return label, strings.Contains(label, ":s0")
+		}
+		label, selinux := processLabel(sh(t, `cat /proc/self/attr/current`))
+		t.Logf("release level %q, worker process label %q", original, label)
+
+		var levels []string
+		for _, l := range []string{"s0:c900,c901", "s0:c902,c903", "s0:c904,c905"} {
+			if l != original && len(levels) < 2 {
+				levels = append(levels, l)
+			}
+		}
+		if !selinux {
+			levels = append(levels, "", levels[0]) // removed, then enabled
+		}
+		current := original
+		for _, level := range levels {
+			step := fmt.Sprintf("%q -> %q", current, level)
+			current = level
+			proxy, worker := podOf(ComponentProxy), podOf(ComponentWorker)
+			if proxy == "" || worker == "" {
+				t.Fatalf("%s: no task pods to adopt (proxy %q, worker %q)", step, proxy, worker)
+			}
+			if err := setLevel(level); err != nil {
+				t.Fatalf("%s: %v", step, err)
+			}
+			// The upgrade itself must leave the task pods: only then does the
+			// next exec test their adoption.
+			if p, w := podOf(ComponentProxy), podOf(ComponentWorker); p != proxy || w != worker {
+				t.Fatalf("%s: task pods changed before the exec (%s, %s -> %s, %s)", step, proxy, worker, p, w)
+			}
+			r, err := execAfterRestart("cat", "/proc/self/attr/current")
+			if err != nil {
+				t.Fatalf("%s: exec after the upgrade: %v", step, err)
+			}
+			for component, old := range map[string]string{ComponentProxy: proxy, ComponentWorker: worker} {
+				name := podOf(component)
+				// One name: podOf joins several with a space.
+				if name == "" || name == old || strings.Contains(name, " ") {
+					t.Errorf("%s: %s pod %q, want one new pod instead of %s", step, component, name, old)
+					continue
+				}
+				got, err := kubectl("get", "pod", name, "-o",
+					"jsonpath={.spec.securityContext.seLinuxOptions.level}|{.spec.containers[0].securityContext.seLinuxOptions.level}")
+				if want := level + "|" + level; err != nil || got != want {
+					t.Errorf("%s: %s pod|container level = %q, %v, want %q", step, component, got, err, want)
+				}
+			}
+			label, _ := processLabel(r)
+			t.Logf("%s: worker process label %q", step, label)
+			if selinux && !strings.HasSuffix(label, ":"+level) {
+				t.Errorf("%s: worker runs as %q, want level %s", step, label, level)
+			}
+			if r := sh(t, `cat /workspace/sub/f.txt`); r.Stdout != "persisted\n" {
+				t.Errorf("%s: workspace not readable after the replacement: %+v", step, r)
+			}
 		}
 	})
 

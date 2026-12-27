@@ -1079,3 +1079,114 @@ func TestTrafficArchiveUnknownVersionRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveRoundTripMultiLineContentEncoding(t *testing.T) {
+	reqH, respH := archiveBodyHeaders(ArchiveExchange{
+		ReqHead:  "POST / HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Encoding: identity\r\nContent-Encoding: gzip\r\n\r\n",
+		RespHead: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Encoding: br\r\n\r\n",
+	})
+	if got := reqH.Values("Content-Encoding"); len(got) != 2 || got[0] != "identity" || got[1] != "gzip" {
+		t.Fatalf("req Content-Encoding values = %q, want [identity gzip]", got)
+	}
+	if got := respH.Values("Content-Encoding"); len(got) != 2 || got[0] != "gzip" || got[1] != "br" {
+		t.Fatalf("resp Content-Encoding values = %q, want [gzip br]", got)
+	}
+
+	const host = "multi-enc.example.test"
+	inlineMarker := "ARCHIVE_MULTI_ENC_INLINE_913"
+	blobMarker := "ARCHIVE_MULTI_ENC_BLOB_914"
+	reqMarker := "ARCHIVE_MULTI_ENC_REQ_915"
+	stackedMarker := "ARCHIVE_MULTI_ENC_STACKED_916"
+	gzipOf := func(data []byte) []byte {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		if _, err := zw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
+	src, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if !src.fts {
+		t.Skip("driver does not have FTS5 enabled")
+	}
+
+	fInline := newFlow(host, "GET", "/inline", nil, gzipOf([]byte("ok "+inlineMarker)), withRespType("text/plain"))
+	fInline.Response.Header.Add("Content-Encoding", "identity")
+	fInline.Response.Header.Add("Content-Encoding", "gzip")
+	src.record(fInline)
+
+	// Use stored gzip blocks so the compressed body exceeds the spill threshold.
+	gzipStored := func(data []byte) []byte {
+		var buf bytes.Buffer
+		zw, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := zw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	blobPayload := append([]byte(blobMarker+" "), bytes.Repeat([]byte("0123456789abcdef"), (maxInlineBody+64*1024)/16)...)
+	fBlob := newFlow(host, "GET", "/blob", nil, gzipStored(blobPayload), withRespType("text/plain"))
+	fBlob.Response.Header.Add("Content-Encoding", "identity")
+	fBlob.Response.Header.Add("Content-Encoding", "gzip")
+	src.record(fBlob)
+
+	fReq := newFlow(host, "POST", "/req", gzipOf([]byte("body "+reqMarker)), []byte("ok"), withRespType("text/plain"))
+	fReq.Request.Header.Set("Content-Type", "text/plain")
+	fReq.Request.Header.Add("Content-Encoding", "identity")
+	fReq.Request.Header.Add("Content-Encoding", "gzip")
+	src.record(fReq)
+
+	fStacked := newFlow(host, "GET", "/stacked", nil, gzipOf([]byte("bad "+stackedMarker)), withRespType("text/plain"))
+	fStacked.Response.Header.Add("Content-Encoding", "gzip")
+	fStacked.Response.Header.Add("Content-Encoding", "br")
+	src.record(fStacked)
+	src.ftsq.wait()
+
+	check := func(tr *Traffic, label string) {
+		t.Helper()
+		for marker, want := range map[string]int{
+			inlineMarker:  1,
+			blobMarker:    1,
+			reqMarker:     1,
+			stackedMarker: 0,
+		} {
+			rows, total, err := tr.Page(PageQuery{Body: marker, RespMin: -1, RespMax: -1}, 0, 10)
+			if err != nil || total != want || len(rows) != want {
+				t.Fatalf("%s search %s = (%d rows, total %d, %v), want %d", label, marker, len(rows), total, err, want)
+			}
+		}
+	}
+	var blobCount int
+	if err := src.db.QueryRow(`SELECT count(*) FROM exchange_bodies WHERE COALESCE(resp_blob,'') <> ''`).Scan(&blobCount); err != nil || blobCount != 1 {
+		t.Fatalf("expected 1 spilled resp_blob before export, got count=%d err=%v", blobCount, err)
+	}
+	check(src, "recorded")
+
+	archiveDir := filepath.Join(t.TempDir(), "traffic")
+	if count, err := src.ExportHosts([]string{host}, archiveDir); err != nil || count != 4 {
+		t.Fatalf("ExportHosts = (%d, %v), want (4, nil)", count, err)
+	}
+	dst, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if imported, err := dst.ImportArchive(archiveDir); err != nil || imported != 4 {
+		t.Fatalf("ImportArchive = (%d, %v), want (4, nil)", imported, err)
+	}
+	check(dst, "restored")
+}
