@@ -46,7 +46,7 @@ func TestLongCoverageIsRecorded(t *testing.T) {
 	if res := call(long, "not done yet"); res.IsError {
 		t.Errorf("a long surface: %s", res.Flatten())
 	}
-	if res := call("/q", strings.Repeat("e", db.MaxCoverageEvidence+1)); !res.IsError || !strings.Contains(res.Flatten(), "evidence too long") {
+	if res := call("/q", strings.Repeat("e", db.MaxCoverageEvidence+1)); !res.IsError || !strings.Contains(res.Flatten(), "COVERAGE_FIELD_TOO_LONG evidence=") {
 		t.Errorf("long evidence: %s", res.Flatten())
 	}
 }

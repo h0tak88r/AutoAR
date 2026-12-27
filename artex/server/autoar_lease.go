@@ -26,6 +26,7 @@ import (
 // when it can have it.
 //
 // Checks that matter little do not take every worker either: the next good one has to start.
+// That holds only behind AutoAR.
 const (
 	weakPriority = 5                // and below
 	weakRests    = 10 * time.Minute // without a better check for this long, any number of them runs
@@ -84,8 +85,10 @@ func (e *Engine) hostTurn(t *Task) *hostTurn {
 	if h.guard != nil {
 		t.hostClaims.mu.Lock()
 		h.busy, h.known = !h.guard.Quiet(t.ID), e.knownHosts(t, h.guard)
-		running, better, err := t.Store.WeakChecks(weakPriority, weakRests)
-		h.weak = err == nil && better && running >= weakLimit(e.m.taskWorkers(t))
+		if e.unattended {
+			running, better, err := t.Store.WeakChecks(weakPriority, weakRests)
+			h.weak = err == nil && better && running >= weakLimit(e.m.taskWorkers(t))
+		}
 	}
 	return h
 }

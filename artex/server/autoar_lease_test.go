@@ -490,7 +490,7 @@ func TestWeakChecksLeaveWorkersFree(t *testing.T) {
 	for _, c := range []struct{ workers, weak int }{{3, 2}, {4, 2}, {8, 3}} {
 		t.Run(fmt.Sprint(c.workers, " workers"), func(t *testing.T) {
 			b := newBlockerTest(t)
-			b.task.WorkerCount = c.workers
+			b.task.WorkerCount, b.e.unattended = c.workers, true
 			add := func(priority int, name string) int64 {
 				t.Helper()
 				id, err := b.task.Store.AddIntent(map[string]any{"summary": name + " of https://" + leaseApp}, priority, nil, "planner")

@@ -100,7 +100,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   Hosts that are only a value in a change are not reserved (`intercept/autoar_named_hosts.go`). The original refuses a new check for a reserved host
   that does not say `wait_for_lease`; here it is taken (`agent/task_brief.go`).
 - **Weak checks** (`server/autoar_lease.go`): at most two of up to four workers, or three of more, work on checks of priority 5 or less, unless no better
-  one was made for ten minutes.
+  one was made for ten minutes. This is on only behind AutoAR (`Engine.unattended`).
 - **Questions in Turbo mode** (`server/autoar_person.go`, `db/autoar_person.go`): ARTEX delivers none there. What only a person can settle
   (a CAPTCHA that is shown, a code on a phone, a second factor, a sign-in, a mailed code or link that `signup_mail` cannot use) is delivered as without Turbo, and only that
   intent pauses. After 30 minutes, which count only while the task runs, the sweep of expired claims opens it again, and its worker is told
