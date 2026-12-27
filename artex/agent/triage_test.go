@@ -189,6 +189,36 @@ func TestTriageCandidates_SkipsNodesWithoutFindingRow(t *testing.T) {
 	}
 }
 
+// Dismissed findings (false_positive, duplicate, ignored) must not be offered to the
+// model as duplicate partners: the deterministic fingerprint path already treats them
+// as non-suppressing (finding_fingerprint.go), but the model pool included every finding.
+func TestTriageCandidatesSkipsDismissedFindings(t *testing.T) {
+	payload := func(name, status string) []byte {
+		m := map[string]any{"name": name, "vulnclass": "sqli", "severity": "high", "summary": name + " summary"}
+		if status != "" {
+			m["status"] = status
+		}
+		b, _ := json.Marshal(m)
+		return b
+	}
+	nodes := []*db.Node{
+		{ID: 20, Kind: db.KindFinding, Payload: payload("false positive", "false_positive"), FindingID: 201},
+		{ID: 19, Kind: db.KindFinding, Payload: payload("duplicate", "duplicate"), FindingID: 200},
+		{ID: 18, Kind: db.KindFinding, Payload: payload("ignored", "ignored"), FindingID: 199},
+		{ID: 17, Kind: db.KindFinding, Payload: payload("confirmed", "confirmed"), FindingID: 198},
+		{ID: 16, Kind: db.KindFinding, Payload: payload("pending", ""), FindingID: 197},
+	}
+	got := triageCandidates(nodes, db.RecordFindingInput{})
+	if len(got) != 2 {
+		t.Fatalf("want 2 candidates (dismissed findings skipped), got %d: %+v", len(got), got)
+	}
+	for _, c := range got {
+		if c.FindingID != 198 && c.FindingID != 197 {
+			t.Fatalf("dismissed finding %d was offered to the model: %+v", c.FindingID, c)
+		}
+	}
+}
+
 // The cap must be a SELECTION: with more candidates than fit, the ones matching the
 // candidate's class or endpoint come first, newest only breaking ties.
 func TestTriageRelevant_PrefersRelevanceOverRecency(t *testing.T) {

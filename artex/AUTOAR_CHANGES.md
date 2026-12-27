@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `5bac165c` of 26 December 2026, changed on
-2026-12-26 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `c3631e3f` of 27 December 2026, changed on
+2026-12-27 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -42,9 +42,10 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   are for; its address is the one private model address that is allowed. AutoAR binds a model to the planner and the goals; every other
   agent, the summaries and the approvals use the default one, or what an admin chose for that task or chat. The Dreamer
   uses the profile named "AutoAR brainstorm" (`db/dreamer_background.go`). A task that starts gets the status `running`
-  (`server/goals.go`): ARTEX leaves it at `created`, where its Dreamer does not look at it. The planner follows up after every
+  (`server/goals.go`): ARTEX leaves it at `created`, and AutoAR counts the hunts that run by it. The planner follows up after every
   step: ARTEX's switch `plan_quiet_mode`, on in the original, is off for a new task (`server/autoar_create.go`). The takeover by a second
-  model (`server/stall_escalation.go`) is off as in the original: AutoAR passes no `ARTEX_ESCALATION_…` and never sends its field. Arguments a model wrote as text get the type of the tool's schema
+  model (`server/stall_escalation.go`) and the workers that compete on a stuck goal (`server/tournament.go`) are off as in the original: AutoAR
+  passes no `ARTEX_ESCALATION_…` or `ARTEX_HYPOTHESIS_…` and never sends their fields. Arguments a model wrote as text get the type of the tool's schema
   (`llmrec/arguments.go`).
 - **Creating a task** (`server/autoar_create.go`): `POST /api/tasks` also takes `constraints`, `scope`, `credentials`, `identity` and
   `signup_grant` and stores them before the first agent starts. `first_check` is a check that runs before anything else is planned: AutoAR
@@ -84,7 +85,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   host meanwhile, and after the engine was started again, which forgets that, it has to read every host again first. AuthMatrix and the
   probes say it in `stopped`. A run that lost its claim frees its hosts like any other, unless the check runs again in this engine.
   `claimNext` passes over a check that will change a host (`wait_for_lease`, or its text
-  looks mutating, by the original's test) which another one has, waits for or was started to change, as long as any other check can run. A
+  looks mutating, by the original's test) which another one has, waits for or was started to change, as long as any other check can run. The
+  original's ranking of the checks (`server/puct.go`) leaves such a check out, too. A
   check whose run ends without a host it was refused, or with a blocked fact about the reservation of a host that it did not have after it
   wrote the fact, goes back to the queue, at most three times (`lease_tries` in its payload). It goes on from its transcript when the host
   is free, and until then no new check of no higher priority starts that would stand in line for that host; the blocked fact is dismissed, with the reason in
@@ -230,7 +232,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   a smaller type (`traffic/wire.go`, `traffic/hookvm`), and sizes for memory are not added up (`wire/waf_evasion.go`). Requests to
   targets, to addresses an admin set, and TLS without a check towards targets stay as they are.
 - **Clean-room retest** (`server/clean_room.go`): the original's switch `ARTEX_CLEAN_ROOM_RETEST`, off unless it is set, does nothing behind
-  the scope guard. A retest is recorded there under the hunt that found the bug, and the check looks for the retest's own id.
+  the scope guard. A retest is recorded there under the hunt that found the bug, and the check looks for the retest's own id. The
+  original's replay of a proof without a model (`server/clean_room_replay.go`) is a part of it, so it does not run either.
 - **Decoys** (`server/autoar_decoys.go`, `traffic/autoar_decoys.go`, `db/autoar_decoys.go`): the original warns the agent that reports a
   finding on suspected decoys and lets it close no goal, but still marks it verified. Here the doubt stands in the note of the finding,
   which AutoAR shows, and the finding stays unverified when something speaks for bait: a request on a suspected host that got answers of
@@ -259,5 +262,5 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 
 ## Database
 
-Our migrations are 0037 to 0043, 0050, and 0058 to 0062; those of the original from 0037 on follow as 0044 to 0049 and 0051 to 0057
+Our migrations are 0037 to 0043, 0050, and 0058 to 0062; those of the original from 0037 on follow as 0044 to 0049, 0051 to 0057, 0063 and 0064
 (`db/migrations/README.md`). The history of the coverage results keeps whether each was proven (`db/coverage_ledger.go`), for AutoAR.

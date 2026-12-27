@@ -191,7 +191,7 @@ func taskScopeAllowedForTurbo(blockRules []AssetInterceptRule, kind, domain, net
 		}
 	}
 	switch kind {
-	case "root_domain", "subdomain", "domain":
+	case "root_domain", "subdomain", "domain", "exact_host":
 		d := strings.TrimSpace(domain)
 		if d == "" {
 			d = strings.TrimSpace(value)
@@ -288,7 +288,7 @@ func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
 				return err
 			}
 			switch g.Kind {
-			case "domain":
+			case "domain", "exact_host":
 				g.Value = normalizeGrantDomain(g.Value)
 			case "icp", "keyword", "app":
 				g.Value = strings.ToLower(strings.TrimSpace(g.Value))
@@ -303,11 +303,11 @@ func operatorScopeGrants(q scopeQuerier, taskID int64) ([]ScopeEgress, error) {
 SELECT CASE WHEN kind IN ('ip','cidr') THEN 'cidr' WHEN kind IN ('root_domain','subdomain') THEN 'domain' ELSE kind END,
        CASE WHEN kind IN ('ip','cidr') THEN COALESCE(net::text,'')
             WHEN kind='company' THEN COALESCE(company_id,0)::text
-            WHEN kind IN ('root_domain','subdomain') THEN COALESCE(NULLIF(domain,''), value, '')
+            WHEN kind IN ('root_domain','subdomain','exact_host') THEN COALESCE(NULLIF(domain,''), value, '')
             ELSE COALESCE(value,'') END
 FROM task_scope
 WHERE task_id=$1 AND approved_by_operator AND source='manual' AND NOT COALESCE(expanded,false)
-  AND kind IN ('root_domain','subdomain','ip','cidr','company','icp','keyword','app')`); err != nil {
+  AND kind IN ('root_domain','subdomain','exact_host','ip','cidr','company','icp','keyword','app')`); err != nil {
 		return nil, err
 	}
 	if err := read(`
@@ -366,6 +366,24 @@ func grantsCoverScope(grants []ScopeEgress, kind string, companyID int64, domain
 			return false
 		}
 		for _, g := range grants {
+			if g.Kind == "domain" && (d == g.Value || strings.HasSuffix(d, "."+g.Value)) {
+				return true
+			}
+		}
+		return false
+	case "exact_host":
+		d := domain
+		if strings.TrimSpace(d) == "" {
+			d = value
+		}
+		d = normalizeGrantDomain(d)
+		if d == "" {
+			return false
+		}
+		for _, g := range grants {
+			if g.Kind == "exact_host" && d == g.Value {
+				return true
+			}
 			if g.Kind == "domain" && (d == g.Value || strings.HasSuffix(d, "."+g.Value)) {
 				return true
 			}

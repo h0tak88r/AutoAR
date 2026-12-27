@@ -121,16 +121,23 @@ func hostNames(targets []intercept.Target) (names []string) {
 	return names
 }
 
-// passes reports whether another check goes first, because in changes a host that is
-// reserved or that a running check is about to change.
-func (h *hostTurn) passes(in *db.Node) bool {
+// taken reports whether in changes a host that is reserved or that a running check is about
+// to change.
+func (h *hostTurn) taken(in *db.Node) bool {
 	if !h.busy {
 		return false
 	}
 	hosts := h.changes(in)
-	if len(hosts) == 0 || !h.guard.HostsTaken(h.t.ID, in.ID, hosts) {
+	return len(hosts) > 0 && h.guard.HostsTaken(h.t.ID, in.ID, hosts)
+}
+
+// passes reports whether another check goes first, because the host of in is taken. It
+// keeps in for rest.
+func (h *hostTurn) passes(in *db.Node) bool {
+	if !h.taken(in) {
 		return false
 	}
+	hosts := h.changes(in)
 	h.over = true
 	// One that was put back has nothing to do without its host: it read what it could.
 	list := &h.left

@@ -241,8 +241,8 @@ func TestUploadSkillRejectsTraversal(t *testing.T) {
 }
 
 func TestSkillNameFromFrontmatterQuoted(t *testing.T) {
-	got := skillNameFromFrontmatter([]byte("---\nname: \"chinese-skill\"\ndescription: x\n---\n"))
-	if got != "chinese-skill" {
+	got, err := skillNameFromFrontmatter([]byte("---\nname: \"chinese-skill\"\ndescription: x\n---\n"))
+	if err != nil || got != "chinese-skill" {
 		t.Fatalf("name = %q, want chinese-skill", got)
 	}
 }

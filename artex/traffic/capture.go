@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/internal/proxyguard"
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
@@ -507,9 +508,85 @@ func (t *Traffic) chainedConn(c *mproxy.ClientConn) bool {
 	return ok && r.(*upstreamRoute).chained
 }
 
+// PolicyStartFunc returns a task's committed constraint policy snapshot at the
+// moment an outbound request starts.
+type PolicyStartFunc func(taskID string) db.ConstraintPolicySnapshot
+
+const maxPolicyStartEntries = 65536
+
+// SetPolicyStart registers the callback used to capture a task's committed
+// constraint policy snapshot before outbound requests are sent.
+func (t *Traffic) SetPolicyStart(fn PolicyStartFunc) {
+	if t == nil {
+		return
+	}
+	if fn == nil {
+		t.policyStart.Store(nil)
+		return
+	}
+	t.policyStart.Store(&fn)
+}
+
+// CapturePolicyStart captures the current committed constraint policy snapshot
+// for taskID before an outbound request is sent. Returns an invalid snapshot
+// when no callback is configured or taskID is empty.
+func (t *Traffic) CapturePolicyStart(taskID string) db.ConstraintPolicySnapshot {
+	if t == nil || strings.TrimSpace(taskID) == "" {
+		return db.ConstraintPolicySnapshot{}
+	}
+	fn := t.policyStart.Load()
+	if fn == nil {
+		return db.ConstraintPolicySnapshot{}
+	}
+	return (*fn)(strings.TrimSpace(taskID))
+}
+
+func (t *Traffic) recordPolicyStart(id string, snap db.ConstraintPolicySnapshot) {
+	if t == nil || id == "" {
+		return
+	}
+	t.policyStartMu.Lock()
+	defer t.policyStartMu.Unlock()
+	if !snap.Valid {
+		delete(t.policyStarts, id)
+		return
+	}
+	if t.policyStarts == nil {
+		t.policyStarts = make(map[string]db.ConstraintPolicySnapshot)
+	}
+	if _, exists := t.policyStarts[id]; !exists {
+		if len(t.policyRing) < maxPolicyStartEntries {
+			t.policyRing = append(t.policyRing, id)
+		} else {
+			old := t.policyRing[t.policyRingPos]
+			delete(t.policyStarts, old)
+			t.policyRing[t.policyRingPos] = id
+			t.policyRingPos = (t.policyRingPos + 1) % maxPolicyStartEntries
+		}
+	}
+	t.policyStarts[id] = snap
+}
+
+// ExchangePolicyStart returns the request-start constraint policy provenance
+// recorded for exchange id, or (zero, false) when none was captured or it was
+// evicted. Callers must fail closed when ok is false and deny constraints exist.
+func (t *Traffic) ExchangePolicyStart(id string) (db.ConstraintPolicySnapshot, bool) {
+	if t == nil || strings.TrimSpace(id) == "" {
+		return db.ConstraintPolicySnapshot{}, false
+	}
+	t.policyStartMu.Lock()
+	defer t.policyStartMu.Unlock()
+	snap, ok := t.policyStarts[strings.TrimSpace(id)]
+	if !ok || !snap.Valid {
+		return db.ConstraintPolicySnapshot{}, false
+	}
+	return snap, true
+}
+
 type flowAttribution struct {
 	taskID        string
 	bashCallToken string
+	policyStart   db.ConstraintPolicySnapshot
 }
 
 // rememberFlowTask captures the task and optional Bash call attribution of a
@@ -521,6 +598,9 @@ func (t *Traffic) rememberFlowTask(f *mproxy.Flow) {
 		return
 	}
 	attr := t.attributionForConn(f.ConnContext.ClientConn)
+	if attr.taskID != "" {
+		attr.policyStart = t.CapturePolicyStart(attr.taskID)
+	}
 	if attr.taskID != "" || attr.bashCallToken != "" {
 		t.flowTasks.Store(keyOf(f), attr)
 	}

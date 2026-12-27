@@ -181,12 +181,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 # Python packages needed by agent-generated scripts
 RUN pip install --no-cache-dir --break-system-packages \
-      requests==2.32.3 \
-      beautifulsoup4==4.12.3 \
-      lxml==5.3.0 \
-      urllib3==2.2.3 \
+      requests==2.34.2 \
+      beautifulsoup4==4.15.0 \
+      lxml==6.2.1 \
+      urllib3==2.8.1 \
       pyyaml==6.0.2 \
-      jinja2==3.1.4 \
+      jinja2==3.1.6 \
       colorama==0.4.6 \
       tqdm==4.67.1
 # Node 22 from the official nodejs.org tarball: bookworm's apt nodejs is 18,

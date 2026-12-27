@@ -660,33 +660,17 @@ func (b *KubernetesBackend) localCaptureDir(taskID string) string {
 }
 
 // writeCaptureCA atomically replaces the task's capture CA file when its
-// contents change. The PEM was validated (certificates only) by ValidateExecRequest.
+// contents change and keeps the wget config next to it, mirroring
+// DockerBackend.writeCaptureCA; captureExecEnv sets WGETRC on both backends.
+// The PEM was validated (certificates only) by ValidateExecRequest.
 func (b *KubernetesBackend) writeCaptureCA(taskID, pem string) error {
 	dir := b.localCaptureDir(taskID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+	// The wget config is written even when ca.pem is unchanged: an upgraded
+	// runner must add it to a capture directory that already holds the same CA.
+	if err := writeCaptureFileIn(dir, captureWgetRCFile, ".wgetrc-*", []byte(captureWgetRCContent)); err != nil {
+		return fmt.Errorf("write capture %s: %w", captureWgetRCFile, err)
 	}
-	target := filepath.Join(dir, captureCAFile)
-	if cur, err := os.ReadFile(target); err == nil && string(cur) == pem {
-		return nil
-	}
-	tmp, err := os.CreateTemp(dir, ".ca-*.pem")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.WriteString(pem); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), target)
+	return writeCaptureFileIn(dir, captureCAFile, ".ca-*.pem", []byte(pem))
 }
 
 // prepareDirs creates the per-task workspace and audit directories owned by the

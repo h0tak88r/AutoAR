@@ -777,3 +777,246 @@ func TestLoginGuardIgnoresOutcomesAfterAccountReplaced(t *testing.T) {
 		t.Fatalf("replacement account failures=%d, want 0", failures)
 	}
 }
+
+func TestLoginGuardWireLoginTaskIDAttribution(t *testing.T) {
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	s := guardLogins(tr)
+
+	const targetURL = "https://shop.example.test/protected"
+	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:Right-1"))
+	reqHead := []byte("GET /protected HTTP/1.1\r\nHost: shop.example.test\r\nAuthorization: " + auth + "\r\n\r\n")
+
+	// Mark the Basic credential as previously accepted for task 42.
+	seedAdm, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: reqHead})
+	if err != nil {
+		t.Fatalf("seed admit failed: %v", err)
+	}
+	if _, err := tr.RecordWireExchange(WireExchange{
+		TaskID:         "cleanroom-replay-1",
+		LoginAdmission: seedAdm,
+		Method:         "GET",
+		URL:            targetURL,
+		Status:         http.StatusOK,
+		RequestHead:    reqHead,
+	}); err != nil {
+		seedAdm.Release()
+		t.Fatal(err)
+	}
+	seedAdm.Release()
+
+	u, _ := url.Parse(targetURL)
+	attempt := s.g.attempt("42", u, http.Header{"Authorization": {auth}}, nil)
+	s.g.mu.Lock()
+	acc := s.g.account(attempt)
+	if acc == nil || !acc.accepted(attempt) {
+		s.g.mu.Unlock()
+		t.Fatal("accepted replay login was not attributed to task 42")
+	}
+	s.g.mu.Unlock()
+
+	// Now suppose the credential starts returning 401 during clean-room replays.
+	// Each replay stores under its own owner ("cleanroom-replay-*") while reporting
+	// the failure via its LoginAdmission before releasing its reservation.
+	for i := range loginMaxFailures {
+		adm, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: reqHead})
+		if err != nil {
+			t.Fatalf("attempt %d unexpectedly refused: %v", i+1, err)
+		}
+		owner := "cleanroom-replay-" + strconv.Itoa(i+2)
+		id, err := tr.RecordWireExchange(WireExchange{
+			TaskID:         owner,
+			LoginAdmission: adm,
+			Method:         "GET",
+			URL:            targetURL,
+			Status:         http.StatusUnauthorized,
+			RequestHead:    reqHead,
+		})
+		adm.Release()
+		if err != nil {
+			t.Fatalf("attempt %d record failed: %v", i+1, err)
+		}
+		var storedOwner string
+		if err := tr.DB().QueryRow(`SELECT task_id FROM exchanges WHERE id=?`, id).Scan(&storedOwner); err != nil {
+			t.Fatal(err)
+		}
+		if storedOwner != owner {
+			t.Fatalf("stored owner = %q, want %q", storedOwner, owner)
+		}
+	}
+
+	// After two 401s, the previously accepted credential must be cleared and a
+	// third attempt must be held by the guard.
+	if adm, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: reqHead}); err == nil {
+		adm.Release()
+		t.Fatal("third login after two replay 401s was not held by login guard")
+	}
+	s.g.mu.Lock()
+	acc = s.g.currentAccount(attempt)
+	if acc == nil || acc.failures != loginMaxFailures || acc.accepted(attempt) {
+		s.g.mu.Unlock()
+		t.Fatalf("unexpected account state after replay 401s: %+v", acc)
+	}
+	s.g.mu.Unlock()
+}
+
+func TestLoginGuardWireAdmissionIgnoresStaleOutcomesAfterRotation(t *testing.T) {
+	t.Run("accepted basic credentials rotated before late 401s", func(t *testing.T) {
+		tr, err := Open(t.TempDir(), "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		s := guardLogins(tr)
+
+		const targetURL = "https://shop.example.test/protected"
+		oldAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:Right-1"))
+		oldHead := []byte("GET /protected HTTP/1.1\r\nHost: shop.example.test\r\nAuthorization: " + oldAuth + "\r\n\r\n")
+		newAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:New-2"))
+		newHead := []byte("GET /protected HTTP/1.1\r\nHost: shop.example.test\r\nAuthorization: " + newAuth + "\r\n\r\n")
+
+		// Seed accepted status for old Basic credentials.
+		seedAdm, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: oldHead})
+		if err != nil {
+			t.Fatalf("seed admit failed: %v", err)
+		}
+		if _, err := tr.RecordWireExchange(WireExchange{
+			TaskID: "42", LoginAdmission: seedAdm, Method: "GET", URL: targetURL, Status: http.StatusOK, RequestHead: oldHead,
+		}); err != nil {
+			seedAdm.Release()
+			t.Fatal(err)
+		}
+		seedAdm.Release()
+
+		// Two concurrent replays are admitted under the accepted old account.
+		adm1, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: oldHead})
+		if err != nil {
+			t.Fatalf("replay 1 admit: %v", err)
+		}
+		adm2, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: oldHead})
+		if err != nil {
+			adm1.Release()
+			t.Fatalf("replay 2 admit: %v", err)
+		}
+
+		// Operator rotates alice's password and the cache TTL expires.
+		s.store(TaskLogin{Username: "alice", Password: "New-2", Predefined: true})
+
+		// Late 401s for both pre-rotation replays arrive and record under replay owners.
+		for i, adm := range []*WireLoginAdmission{adm1, adm2} {
+			if _, err := tr.RecordWireExchange(WireExchange{
+				TaskID:         "cleanroom-replay-" + strconv.Itoa(i+1),
+				LoginAdmission: adm,
+				Method:         "GET",
+				URL:            targetURL,
+				Status:         http.StatusUnauthorized,
+				RequestHead:    oldHead,
+			}); err != nil {
+				adm.Release()
+				t.Fatalf("late replay %d record failed: %v", i+1, err)
+			}
+			adm.Release()
+		}
+
+		// Fresh credentials must NOT be blocked or charged with failures.
+		freshAdm, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: newHead})
+		if err != nil {
+			t.Fatalf("fresh password was held by stale pre-rotation 401s: %v", err)
+		}
+		defer freshAdm.Release()
+		s.g.mu.Lock()
+		acc := s.g.currentAccount(freshAdm.attempt)
+		failures := 0
+		if acc != nil {
+			failures = acc.failures
+		}
+		s.g.mu.Unlock()
+		if failures != 0 {
+			t.Fatalf("replacement account failures = %d, want 0", failures)
+		}
+	})
+
+	t.Run("unaccepted reservations released without charging replacement account", func(t *testing.T) {
+		tr, err := Open(t.TempDir(), "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tr.Close() })
+		s := guardLogins(tr)
+
+		const targetURL = "https://shop.example.test/protected"
+		oldAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:old-guess"))
+		oldHead := []byte("GET /protected HTTP/1.1\r\nHost: shop.example.test\r\nAuthorization: " + oldAuth + "\r\n\r\n")
+		newAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:New-2"))
+		newHead := []byte("GET /protected HTTP/1.1\r\nHost: shop.example.test\r\nAuthorization: " + newAuth + "\r\n\r\n")
+
+		adm1, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: oldHead})
+		if err != nil {
+			t.Fatalf("admit 1: %v", err)
+		}
+		adm2, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: oldHead})
+		if err != nil {
+			adm1.Release()
+			t.Fatalf("admit 2: %v", err)
+		}
+		oldAcc := adm1.attempt.acc
+		if oldAcc == nil {
+			t.Fatal("expected admitted account state on admission")
+		}
+		s.g.mu.Lock()
+		pendingBefore := len(oldAcc.pending)
+		s.g.mu.Unlock()
+		if pendingBefore != 2 {
+			t.Fatalf("pending reservations before rotation = %d, want 2", pendingBefore)
+		}
+
+		// Operator rotates the password and a fresh login creates the replacement account.
+		s.store(TaskLogin{Username: "alice", Password: "New-2", Predefined: true})
+		fresh1, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: newHead})
+		if err != nil {
+			t.Fatalf("fresh login after rotation was refused: %v", err)
+		}
+		newAcc := fresh1.attempt.acc
+		if newAcc == nil || newAcc == oldAcc {
+			t.Fatalf("expected distinct replacement account generation")
+		}
+		fresh1.Release()
+
+		// Late 401s for the pre-rotation admissions must ignore the replacement
+		// account and still release their reservations on the original account.
+		for i, adm := range []*WireLoginAdmission{adm1, adm2} {
+			if _, err := tr.RecordWireExchange(WireExchange{
+				TaskID:         "cleanroom-replay-" + strconv.Itoa(i+1),
+				LoginAdmission: adm,
+				Method:         "GET",
+				URL:            targetURL,
+				Status:         http.StatusUnauthorized,
+				RequestHead:    oldHead,
+			}); err != nil {
+				adm.Release()
+				t.Fatalf("late record %d: %v", i+1, err)
+			}
+			adm.Release()
+		}
+
+		s.g.mu.Lock()
+		oldPending := len(oldAcc.pending)
+		newFailures := newAcc.failures
+		s.g.mu.Unlock()
+		if oldPending != 0 {
+			t.Fatalf("original account still holds %d pending reservations, want 0", oldPending)
+		}
+		if newFailures != 0 {
+			t.Fatalf("replacement account failures = %d, want 0", newFailures)
+		}
+		// Another attempt with the fresh password must still be admitted.
+		fresh2, err := tr.AdmitWireLogin(WireExchange{TaskID: "42", URL: targetURL, RequestHead: newHead})
+		if err != nil {
+			t.Fatalf("subsequent fresh login was held: %v", err)
+		}
+		fresh2.Release()
+	})
+}

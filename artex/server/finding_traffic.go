@@ -10,7 +10,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -18,7 +20,9 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
+	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -31,6 +35,7 @@ func (s *Server) evidenceStore() *evidence.Store {
 // WebFetch, or wire exchanges inherit exact secret-free scopes.
 type scopedFindingRecorder struct {
 	*evidence.Store
+	oob *oob.Store // nil while the callback listener is off
 }
 
 func (r scopedFindingRecorder) TrafficScopeForTask(ctx context.Context, taskID int64, trafficID string) (agent.VerifiedScope, bool, error) {
@@ -55,8 +60,63 @@ func (r scopedFindingRecorder) TrafficScopeForTask(ctx context.Context, taskID i
 	return agent.VerifiedScopeFromCapturedExchange(host, method, rawURL, reqHead, status, agent.VerifiedModeSequential), true, nil
 }
 
+// FindingCallbacks counts the out-of-band callbacks that belong to a request of
+// the task: those of the callback listener whose token it alone carried, and
+// those of a DNSLog domain that it holds. The caller must not read a zero as
+// proof that nothing came back: the listener forgets on a restart, and a poll
+// by hand takes events that are then not recorded.
+func (r scopedFindingRecorder) FindingCallbacks(ctx context.Context, taskID int64, x traffic.AccessExchange) (int, error) {
+	if taskID <= 0 {
+		return 0, errors.New("callbacks need the task")
+	}
+	n := 0
+	// A request to the listener itself is no request to a target.
+	if origin := traffic.AccessOrigin(r.oob.PublicBaseURL()); origin == "" || origin != traffic.AccessOrigin(x.URL) {
+		for _, ev := range r.oob.Interactions(strconv.FormatInt(taskID, 10)) {
+			if ev.OriginExchangeID == x.ID && !ev.OriginAmbiguous {
+				n++
+			}
+		}
+	}
+	if r.Store == nil || r.DB == nil {
+		return n, nil
+	}
+	rows, err := r.DB.QueryContext(ctx, `
+SELECT lower(n.payload->>'domain'), CASE jsonb_typeof(n.payload->'interactions') WHEN 'array' THEN jsonb_array_length(n.payload->'interactions') ELSE 0 END
+FROM exploration_nodes n JOIN tasks t ON t.exploration_id=n.exploration_id
+WHERE t.id=$1 AND n.kind='fact' AND n.origin='dnslog' AND n.state<>'dismissed' AND COALESCE(n.payload->>'domain','')<>''
+ORDER BY n.id DESC LIMIT 256`, taskID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	u, err := url.Parse(x.URL)
+	if err != nil {
+		return 0, err
+	}
+	values, _ := traffic.RequestValues(x)
+	for rows.Next() {
+		var domain string
+		var hits int
+		if err := rows.Scan(&domain, &hits); err != nil {
+			return 0, err
+		}
+		if host := strings.ToLower(u.Hostname()); host == domain || strings.HasSuffix(host, "."+domain) {
+			continue
+		}
+		if slices.ContainsFunc(values, func(v traffic.RequestValue) bool { return strings.Contains(strings.ToLower(v.Value), domain) }) {
+			n += hits
+		}
+	}
+	return n, rows.Err()
+}
+
 func (s *Server) taskFindingRecorder() agent.FindingRecorder {
-	return scopedFindingRecorder{Store: s.evidenceStore()}
+	r := scopedFindingRecorder{Store: s.evidenceStore()}
+	if s.m.oob != nil {
+		r.oob = s.m.oob.store
+	}
+	return r
 }
 
 // Add only new optional properties; preserve edited descriptions, existing

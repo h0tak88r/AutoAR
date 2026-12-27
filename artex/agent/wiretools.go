@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
@@ -27,6 +28,20 @@ type WireRecorder interface {
 // task-attributed transport failures which produced no HTTP response.
 type wireTransportErrorRecorder interface {
 	ObserveTransportError(taskID, method, rawURL string)
+}
+
+// wirePolicyStarter is implemented by traffic stores that capture the task's
+// committed constraint policy snapshot before an outbound wire request starts.
+type wirePolicyStarter interface {
+	CapturePolicyStart(taskID string) db.ConstraintPolicySnapshot
+}
+
+func captureWirePolicyStart(ctx context.Context) *db.ConstraintPolicySnapshot {
+	if ps, ok := WireRecorderFrom(ctx).(wirePolicyStarter); ok {
+		snap := ps.CapturePolicyStart(wireTaskID(ctx))
+		return &snap
+	}
+	return nil
 }
 
 func wireRequestMethod(req wire.RawHTTPRequest) string {
@@ -365,34 +380,7 @@ type wireLoginChecker interface {
 // keeping the connected target's scheme and host while preserving any path and
 // query carried in a raw request line (including absolute-form targets).
 func wireLoginURL(req wire.RawHTTPRequest, head []byte) string {
-	raw := recordingWireURL(req, head)
-	if len(req.RawWire) == 0 || raw != req.URL {
-		return raw
-	}
-	line := head
-	for i, b := range head {
-		if b == '\r' || b == '\n' {
-			line = head[:i]
-			break
-		}
-	}
-	fields := strings.Fields(string(line))
-	if len(fields) < 2 {
-		return raw
-	}
-	ref, err := url.ParseRequestURI(fields[1])
-	if err != nil || ref.RawQuery == "" {
-		return raw
-	}
-	base, err := url.Parse(req.URL)
-	if err != nil || base.Scheme == "" || base.Host == "" {
-		return raw
-	}
-	base.Path = ref.Path
-	base.RawPath = ref.RawPath
-	base.RawQuery = ref.RawQuery
-	base.Fragment = ""
-	return base.String()
+	return recordingWireURL(req, head)
 }
 
 // reserveWireLogins checks and reserves login capacity for requests, each sent
@@ -512,15 +500,18 @@ func recordingWireURL(req wire.RawHTTPRequest, head []byte) string {
 		return req.URL
 	}
 	target := fields[1]
-	if !strings.HasPrefix(target, "/") {
+	ref, err := url.ParseRequestURI(target)
+	if err != nil {
+		return req.URL
+	}
+	switch {
+	case strings.HasPrefix(target, "/") && !ref.IsAbs() && ref.Host == "":
+	case (strings.EqualFold(ref.Scheme, "http") || strings.EqualFold(ref.Scheme, "https")) && ref.Host != "" && (ref.Path != "" || ref.RawQuery != ""):
+	default:
 		return req.URL
 	}
 	base, err := url.Parse(req.URL)
 	if err != nil || base.Scheme == "" || base.Host == "" {
-		return req.URL
-	}
-	ref, err := url.ParseRequestURI(target)
-	if err != nil || ref.IsAbs() || ref.Host != "" {
 		return req.URL
 	}
 	base.Path = ref.Path
@@ -530,10 +521,14 @@ func recordingWireURL(req wire.RawHTTPRequest, head []byte) string {
 	return base.String()
 }
 
-func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string) (string, error) {
+func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.RawHTTPResult, failure string, policyStart ...*db.ConstraintPolicySnapshot) (string, error) {
 	rec := WireRecorderFrom(ctx)
 	if rec == nil {
 		return "", errors.New("wire recorder is not configured for this run")
+	}
+	var startSnap *db.ConstraintPolicySnapshot
+	if len(policyStart) > 0 {
+		startSnap = policyStart[0]
 	}
 	head, body := res.RequestHead, res.RequestBody
 	if len(head) == 0 {
@@ -563,6 +558,7 @@ func recordWireExchange(ctx context.Context, req wire.RawHTTPRequest, res wire.R
 	incomplete := res.Truncated || wireErr != ""
 	return rec.RecordWireExchange(traffic.WireExchange{
 		TaskID:       wireTaskID(ctx),
+		PolicyStart:  startSnap,
 		IntentID:     RunInfoFrom(ctx).IntentID,
 		Method:       method,
 		URL:          wireLoginURL(req, head),
@@ -699,6 +695,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 				for i := range reqs {
 					reqs[i].SendCheck = check
 				}
+				policyStart := captureWirePolicyStart(ctx)
 				results, err := wire.DoRawHTTPSequence(ctx, reqs, wirePolicyDial(ctx, "RawHTTP"))
 				if err != nil && len(results) == 0 {
 					if !wire.IsLocalError(err) {
@@ -730,7 +727,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 					}
 					recErr := ""
 					if len(r.ResponseHead) > 0 && r.StatusCode > 0 {
-						id, rerr := recordWireExchange(ctx, reqs[i], *r, failure)
+						id, rerr := recordWireExchange(ctx, reqs[i], *r, failure, policyStart)
 						if rerr != nil {
 							recErr = rerr.Error()
 							incomplete = true
@@ -789,6 +786,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			req.SendCheck = func() error {
 				return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 			}
+			policyStart := captureWirePolicyStart(ctx)
 			res, err := wire.DoRawHTTP(ctx, req, wirePolicyDial(ctx, "RawHTTP"))
 			if err != nil && len(res.RequestHead) == 0 {
 				if res.TransportError {
@@ -808,7 +806,7 @@ func (t *ToolSet) rawHTTPTool() actool.CoreTool {
 			var id string
 			var rerr error
 			if len(res.ResponseHead) > 0 && res.StatusCode > 0 {
-				id, rerr = recordWireExchange(ctx, req, res, failure)
+				id, rerr = recordWireExchange(ctx, req, res, failure, policyStart)
 				if rerr == nil {
 					res.ExchangeID = id
 				}
@@ -880,6 +878,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 	probe.SendCheck = func() error {
 		return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "")
 	}
+	policyStart := captureWirePolicyStart(ctx)
 	res, runErr := wire.WAFDifferential(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
 
 	exchangeIDs := []string{}
@@ -894,7 +893,7 @@ func runRawHTTPWAF(ctx context.Context, input json.RawMessage, wd *wafDifferenti
 		if failure == "" {
 			failure = fallbackErr
 		}
-		id, rerr := recordWireExchange(ctx, rawReq, r, failure)
+		id, rerr := recordWireExchange(ctx, rawReq, r, failure, policyStart)
 		if rerr != nil {
 			recordingErrors = append(recordingErrors, fmt.Sprintf("%s: %v", label, rerr))
 			return ""
@@ -1042,6 +1041,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 	defer stopHeartbeat()
 	check := func() error { return intercept.CheckStatefulTool(ctx, "RawHTTP", input, "", "") }
 	probe.SendCheck = check
+	policyStart := captureWirePolicyStart(ctx)
 	res, err := wire.DesyncProbe(ctx, probe, wirePolicyDial(ctx, "RawHTTP"))
 	if err != nil && len(res.Variants) == 0 && len(res.Baseline.ResponseHead) == 0 {
 		if res.Baseline.TransportError {
@@ -1071,7 +1071,7 @@ func runRawHTTPDesync(ctx context.Context, input json.RawMessage, dp *desyncProb
 		if failure == "" {
 			failure = fallbackErr
 		}
-		id, rerr := recordWireExchange(ctx, rawReq, r, failure)
+		id, rerr := recordWireExchange(ctx, rawReq, r, failure, policyStart)
 		if rerr != nil {
 			recordingErrors = append(recordingErrors, fmt.Sprintf("%s: %v", label, rerr))
 			return ""
@@ -1310,6 +1310,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 			rr.SendCheck = func() error {
 				return intercept.CheckStatefulTool(ctx, "RaceHTTP", input, "", "")
 			}
+			policyStart := captureWirePolicyStart(ctx)
 			res, err := wire.RaceHTTP(ctx, rr, wirePolicyDial(ctx, "RaceHTTP"))
 			if err != nil && len(res.Attempts) == 0 {
 				if res.TransportError {
@@ -1338,7 +1339,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				if len(a.ResponseHead) == 0 || a.StatusCode == 0 {
 					continue
 				}
-				id, rerr := recordWireExchange(ctx, req, *a, a.Error)
+				id, rerr := recordWireExchange(ctx, req, *a, a.Error, policyStart)
 				if rerr != nil {
 					perAttemptRecording[i] = rerr.Error()
 					recordingErrors = append(recordingErrors, fmt.Sprintf("attempt %d: %v", i, rerr))
@@ -1360,7 +1361,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				if len(b.ResponseHead) == 0 || b.StatusCode == 0 || betweenReq == nil {
 					continue
 				}
-				id, rerr := recordWireExchange(ctx, *betweenReq, *b, b.Error)
+				id, rerr := recordWireExchange(ctx, *betweenReq, *b, b.Error, policyStart)
 				if rerr != nil {
 					betweenRecording[i] = rerr.Error()
 					recordingErrors = append(recordingErrors, fmt.Sprintf("between round %d: %v", i+1, rerr))
@@ -1369,6 +1370,7 @@ func (t *ToolSet) raceHTTPTool() actool.CoreTool {
 				b.ExchangeID = id
 				res.ExchangeIDs = append(res.ExchangeIDs, id)
 			}
+			raceBatches.add(newRaceBatch(wireTaskID(ctx), reqs, res.Attempts))
 			res.Buckets = wire.BuildRaceBuckets(res.Attempts)
 			type attemptSummary struct {
 				Index          int    `json:"index"`

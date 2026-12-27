@@ -34,6 +34,7 @@ type callWord struct {
 	Value      string
 	Literal    bool
 	AssignLike bool
+	envExpands bool         // env -S expands a ${NAME} in the word; Value keeps the reference
 	word       *syntax.Word // the parsed word; nil for a word the matcher made up
 }
 
@@ -2223,11 +2224,64 @@ var wrapperSpecs = map[string]wrapperSpec{
 		shortOptAtt: "ei",
 		shortOptAmb: "l",
 		longNoArg:   strSet("null", "open-tty", "interactive", "no-run-if-empty", "verbose", "exit", "show-limits"),
-		longArg:     strSet("arg-file", "delimiter", "eof", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var"),
-		longOptVal:  strSet("replace"), // --replace[=R]: the next word is the command
+		longArg:     strSet("arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var"),
+		longOptVal:  strSet("replace", "eof", "max-lines"), // optional value, only after "=": the next word is the command
 	},
 	"busybox": {
 		stopLong: strSet("list", "list-full", "list-modules", "install"),
+	},
+	// The simple launchers below run their first positional argument as a
+	// command, the same shape as busybox. The always-allow denylist already
+	// names them as launchers; without a spec here an argv deny or ask rule
+	// never saw the wrapped command.
+	"toybox": {
+		stopLong: strSet("list", "version", "help"),
+	},
+	"unbuffer": {
+		shortNoArg: "p",
+		stopShort:  "h",
+	},
+	"rlwrap": {
+		shortNoArg:  "cEiNnoRrU",
+		shortArg:    "bCDefFgHlLMOPQqSstwz",
+		shortOptAtt: "aAmp",
+		stopShort:   "hv",
+		longNoArg:   strSet("complete-filenames", "always-echo", "case-insensitive", "no-children", "one-shot", "no-warnings"),
+		longArg:     strSet("break-chars", "command-name", "history-no-dupes", "file", "forget-matching", "history-filename", "histsize", "logfile", "multi-line-ext", "only-cook", "pre-given", "quote-characters", "substitute-prompt", "term-name", "wait-before-prompt", "filter"),
+		longOptVal:  strSet("always-readline", "ansi-colour-aware", "multi-line", "prompt-colour"),
+		stopLong:    strSet("help", "version"),
+	},
+	"proxychains": {
+		shortNoArg: "q",
+		shortArg:   "f",
+		stopShort:  "h",
+	},
+	"proxychains4": {
+		shortNoArg: "q",
+		shortArg:   "f",
+		stopShort:  "h",
+	},
+	"torsocks": {
+		shortNoArg: "idq",
+		shortArg:   "upaP",
+		stopShort:  "hv",
+		longNoArg:  strSet("shell", "isolate", "debug", "quiet"),
+		longArg:    strSet("user", "pass", "address", "port", "conf-file"),
+		stopLong:   strSet("help", "version"),
+	},
+	"ssh-agent": {
+		shortNoArg: "csd",
+		shortArg:   "atPE",
+		stopShort:  "k",
+	},
+	// screen -L and -l take no value; -Logfile, -ls/-list, -wipe and
+	// the -X/-Q remote-control modes are handled in
+	// stripOneWrapperCandidates, which the flag tables cannot express.
+	"screen": {
+		shortNoArg:  "aADdfilmOPqRUL",
+		shortArg:    "cehpSstT",
+		shortOptAmb: "rx",
+		stopShort:   "v",
 	},
 	"chroot": {
 		longNoArg:    strSet("skip-chdir"),
@@ -2308,13 +2362,46 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 		return nil, false
 	}
 	seenIdx := map[int]bool{}
-	visited := map[int]bool{}
-	var walk func(i int)
-	walk = func(i int) {
-		if visited[i] {
+	// A walk is identified by its start position and, for screen, the
+	// remote-control mode and session-selector state in force there:
+	// -X and -Q only set a mode and option parsing continues after
+	// them, and -S only consumes a value while no selector is set,
+	// so the same position can be reached with different state on
+	// ambiguous branches.
+	type walkKey struct {
+		i        int
+		remote   byte
+		selector bool
+	}
+	visited := map[walkKey]bool{}
+	// addCandidateKey records a wrapped-command candidate,
+	// deduplicated by key. Suffix candidates key on their start
+	// position in args; a candidate whose first word was rewritten
+	// (a screen exec fdpat attached to the command name) keys on the
+	// negated start position so it cannot collide with a suffix.
+	addCandidateKey := func(cand []callWord, key int) {
+		if len(cand) == 0 {
 			return
 		}
-		visited[i] = true
+		if len(out) >= argvMaxWrapperCandidates {
+			truncated = true
+			return
+		}
+		if seenIdx[key] {
+			return
+		}
+		seenIdx[key] = true
+		out = append(out, cand)
+	}
+	addCandidate := func(cand []callWord) {
+		addCandidateKey(cand, len(args)-len(cand))
+	}
+	var walk func(i int, remote byte, selector bool)
+	walk = func(i int, remote byte, selector bool) {
+		if visited[walkKey{i, remote, selector}] {
+			return
+		}
+		visited[walkKey{i, remote, selector}] = true
 		if len(out) >= argvMaxWrapperCandidates {
 			truncated = true
 			return
@@ -2329,7 +2416,9 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				break
 			}
 			if tok == "-" {
-				if spec.allowBareMin {
+				// Screen's option loop skips a bare "-" and keeps
+				// parsing the words after it as options.
+				if spec.allowBareMin || prog == "screen" {
 					i++
 					continue
 				}
@@ -2363,24 +2452,76 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 					continue
 				}
 				// Unknown long option without "=": try both 0-arg and 1-arg.
-				walk(i + 1)
+				walk(i+1, remote, selector)
 				if i+1 < len(args) {
-					walk(i + 2)
+					walk(i+2, remote, selector)
 				}
 				return
 			}
 
+			if prog == "screen" {
+				// Listing and wipe modes run nothing: their operand
+				// is a session filter, not a wrapped command.
+				if screenModeToken(spec, tok, "ls", "list", "wipe") {
+					return
+				}
+				// -Logfile takes the next word as its file; plain
+				// -L (logging on) takes no value at all. A remote
+				// mode bundled before it (-XLogfile) still counts,
+				// even though the token never reaches the flag loop.
+				if screenModeToken(spec, tok, "Logfile") {
+					for k := 1; k+len("Logfile") < len(tok); k++ {
+						if tok[k] == 'Q' {
+							remote = 'Q'
+						} else if tok[k] == 'X' && remote == 0 {
+							remote = 'X'
+						}
+					}
+					if i+1 >= len(args) {
+						return
+					}
+					i += 2
+					continue
+				}
+			}
 			flags := tok[1:]
 			if spec.allowNumFlag && isAllDigits(flags) {
 				i++
 				continue
 			}
-			consumedNext := false
+			// consumed counts the words after this token taken as
+			// option values: screen's next-word flags can each take
+			// one inside a single cluster, so a bool is not enough.
+			consumed := 0
 			ambiguousNext := false
 			unknownNext := false
 			for j := 0; j < len(flags); j++ {
 				ch := flags[j]
 				switch {
+				case prog == "screen" && (ch == 'X' || ch == 'Q'):
+					// Remote control is a mode, not a value: -X
+					// and -Q set it and option parsing continues
+					// with the rest of this token and the words
+					// after it, so -Xexec parses on into -e with
+					// the value xec and -X -- exec still reaches
+					// the exec command. The first positional word
+					// is the internal command, handled below.
+					// Query mode dominates: -Q only allows query
+					// commands (echo, info, windows, ...), so it
+					// never launches anything even with -X.
+					if ch == 'Q' || remote == 0 {
+						remote = ch
+					}
+					continue
+				case prog == "screen" && ch == 'l' && j+1 < len(flags) && (flags[j+1] == 's' || flags[j+1] == 'i'):
+					// A listing mode bundled after flags the
+					// mode-token check does not accept as a
+					// prefix, such as the r in -rXls. Listing
+					// wins over remote control and runs nothing.
+					return
+				case prog == "screen" && ch == 'w' && flags[j+1:] == "ipe":
+					// The wipe mode bundled the same way.
+					return
 				case strings.IndexByte(spec.stopShort, ch) >= 0:
 					return
 				case strings.IndexByte(spec.shortNoArg, ch) >= 0:
@@ -2388,7 +2529,27 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				case strings.IndexByte(spec.shortOptAtt, ch) >= 0:
 					j = len(flags)
 				case strings.IndexByte(spec.shortOptAmb, ch) >= 0:
-					if j+1 < len(flags) {
+					if prog == "screen" && (ch == 'r' || ch == 'x') {
+						// Screen's r and x take an optional
+						// operand from the next word, never
+						// an attached value, and the rest of
+						// the cluster still parses: -rXls
+						// reaches the listing mode instead
+						// of swallowing it. Screen reads the
+						// operand here, in cluster order, only
+						// while no session selector is set and
+						// the next word does not start with '-':
+						// deferring it past later flags assigns
+						// the wrong words, so in -rt work -Q
+						// work is the session and -Q the title,
+						// and in -rS work the S then consumes
+						// nothing. The selector state set here
+						// is the same state that gates -S below.
+						if !selector && i+1+consumed < len(args) && optAmbMayConsume(prog, args[i+1+consumed]) {
+							consumed++
+							selector = true
+						}
+					} else if j+1 < len(flags) {
 						// Attached value (e.g. -l5) consumes the rest of this token.
 						j = len(flags)
 					} else {
@@ -2397,13 +2558,33 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 						ambiguousNext = true
 					}
 				case strings.IndexByte(spec.shortArg, ch) >= 0:
-					if j+1 < len(flags) {
+					// Screen reads the values of h, s, S, T and
+					// t from the next word even when flag
+					// letters follow them in this token, and
+					// those letters still parse: -tX sets
+					// remote mode, -SX names the session and
+					// then sets it, and the letters in
+					// -ttitle are flags, so the word after it
+					// is the title. Each such flag consumes
+					// its own word. c, e and p keep the
+					// attached form. S is the exception once
+					// a session selector is set: it then
+					// consumes nothing at all, so in
+					// -S work -S rm the rm is the command.
+					nextWord := prog == "screen" && strings.IndexByte("hsSTt", ch) >= 0
+					if nextWord && ch == 'S' && selector {
+						continue
+					}
+					if j+1 < len(flags) && !nextWord {
 						j = len(flags)
 					} else {
-						if i+1 >= len(args) {
+						if i+1+consumed >= len(args) {
 							return
 						}
-						consumedNext = true
+						consumed++
+						if nextWord && ch == 'S' {
+							selector = true
+						}
 					}
 				default:
 					// Unknown short flag on a known wrapper: try both 0-arg and 1-arg.
@@ -2412,29 +2593,62 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 				}
 			}
 			if unknownNext {
-				walk(i + 1)
-				if i+1 < len(args) {
-					walk(i + 2)
+				walk(i+1+consumed, remote, selector)
+				if i+1+consumed < len(args) {
+					walk(i+2+consumed, remote, selector)
 				}
 				return
 			}
-			if ambiguousNext && !consumedNext {
+			if ambiguousNext {
 				// Interpretation 1: no-arg.
-				walk(i + 1)
+				walk(i+1+consumed, remote, selector)
 				// Interpretation 2: consumes next token as optional value
 				// (e.g. xargs -l 5 nmap, watch -d permanent nmap).
-				if i+1 < len(args) && optAmbMayConsume(prog, args[i+1]) {
-					walk(i + 2)
+				// Screen never reaches here: its r and x operands are
+				// read in cluster order above.
+				if i+1+consumed < len(args) && optAmbMayConsume(prog, args[i+1+consumed]) {
+					walk(i+2+consumed, remote, selector)
 				}
 				return
 			}
-			if consumedNext {
-				i += 2
-			} else {
-				i++
-			}
+			i += 1 + consumed
 		}
 
+		if prog == "screen" && remote != 0 {
+			// The first positional word is an internal screen
+			// command and the remaining words are its operands,
+			// not a wrapped command. Query mode never launches
+			// anything. With -X, only the exec and screen
+			// commands launch their operands as a real command;
+			// keep those, drop the rest. A leading @ or - on the
+			// command name only suppresses messages.
+			if remote == 'Q' || i >= len(args) {
+				return
+			}
+			control := args[i]
+			operands := args[i+1:]
+			if !control.Literal {
+				// Built at run time: it may be exec or
+				// screen, so keep the raw operands for the
+				// plain exec form. The window-number and
+				// exec fdpat rewrites cannot run without
+				// knowing which command it is, so mark the
+				// argv unresolved and let the caller see a
+				// possible match.
+				truncated = true
+				addCandidate(operands)
+				return
+			}
+			name := strings.TrimPrefix(control.Value, "@")
+			name = strings.TrimPrefix(name, "-")
+			switch name {
+			case "exec":
+				screenExecCandidates(operands, i+1, addCandidateKey)
+			case "screen":
+				screenInternalCandidates(operands, i+1, addCandidateKey)
+			}
+			return
+		}
 		if spec.skipAssigns {
 			for i < len(args) && args[i].AssignLike {
 				i++
@@ -2446,14 +2660,159 @@ func stripOneWrapperCandidates(prog string, args []callWord) (out [][]callWord, 
 			}
 			i += spec.posBeforeCmd
 		}
-		if i >= len(args) || seenIdx[i] {
+		if i >= len(args) {
 			return
 		}
-		seenIdx[i] = true
-		out = append(out, args[i:])
+		addCandidate(args[i:])
 	}
-	walk(0)
+	walk(0, 0, false)
 	return out, truncated
+}
+
+// screenModeToken reports whether tok is one of screen's multi-letter
+// single-dash modes (-ls, -list, -wipe, -Logfile), optionally bundled
+// after no-argument flags such as -dm or a remote mode such as -X. A
+// mode word sitting in an option value position never reaches here: the
+// walk skips consumed values, and a value-taking flag bundled before it
+// (the t in -tls) makes the prefix check fail.
+func screenModeToken(spec wrapperSpec, tok string, modes ...string) bool {
+	flags := tok[1:]
+	for _, mode := range modes {
+		if !strings.HasSuffix(flags, mode) {
+			continue
+		}
+		prefix := flags[:len(flags)-len(mode)]
+		bundled := true
+		for k := 0; k < len(prefix); k++ {
+			if strings.IndexByte(spec.shortNoArg, prefix[k]) < 0 && prefix[k] != 'X' && prefix[k] != 'Q' {
+				bundled = false
+				break
+			}
+		}
+		if bundled {
+			return true
+		}
+	}
+	return false
+}
+
+// screenExecCandidates records the command screen's exec command runs.
+// Its first operand may carry an fdpat: a run of . ! and : characters
+// (stdin, stdout and stderr wiring), optionally followed by |. Screen
+// scans that run off the front of the word, gives back any trailing
+// dots when a command name follows in the same word, and treats what
+// remains as the command, so ::: and !..| as whole words and !rm and
+// :::rm attached all name the word after them. A word with no such
+// prefix, such as the numeric name 1.5, is the command itself. start
+// is the position of operands in the original argument list, used only
+// to key candidates for deduplication.
+func screenExecCandidates(operands []callWord, start int, add func(cand []callWord, key int)) {
+	if len(operands) == 0 {
+		return
+	}
+	if !operands[0].Literal {
+		add(operands, start)
+		return
+	}
+	// Screen skips leading spaces in the word before scanning it.
+	s := strings.TrimLeft(operands[0].Value, " ")
+	k := 0
+	for k < len(s) && (s[k] == ':' || s[k] == '.' || s[k] == '!') {
+		k++
+	}
+	if k < len(s) && s[k] != '|' {
+		for k > 0 && s[k-1] == '.' {
+			k--
+		}
+	}
+	if k < len(s) && s[k] == '|' {
+		k++
+	}
+	switch {
+	case k >= len(s):
+		// The whole word was the fdpat; the command follows it.
+		add(operands[1:], start+1)
+	case k == 0 && s == operands[0].Value:
+		add(operands, start)
+	default:
+		cand := make([]callWord, 0, len(operands))
+		cand = append(cand, callWord{Value: s[k:], Literal: true})
+		cand = append(cand, operands[1:]...)
+		add(cand, -start-1)
+	}
+}
+
+// screenInternalCandidates records the command screen's internal screen
+// command runs in a new window. It does not use the executable's option
+// grammar: only the second character of each dash word is examined, so
+// -ls, -list and -wipe are ignored options rather than listing modes,
+// -S and -Logfile take no value, and an unknown option is skipped with
+// a message. The -t, -T and -h options take a value, attached or in
+// the next word; a word starting -- ends the options. The first word
+// after the options goes through IsNumColon, which truncates it at
+// its final colon: digits there (2, or 2:title) make it the window
+// number, and when the check fails the truncation stands, so rm:label
+// runs rm and 2:job:part runs 2:job with the next word as argument.
+// start is the position of operands in the original argument list,
+// used only to key the candidate for deduplication.
+func screenInternalCandidates(operands []callWord, start int, add func(cand []callWord, key int)) {
+	i := 0
+	for i < len(operands) {
+		if !operands[i].Literal {
+			break
+		}
+		tok := operands[i].Value
+		if !strings.HasPrefix(tok, "-") {
+			break
+		}
+		if strings.HasPrefix(tok, "--") {
+			i++
+			break
+		}
+		if len(tok) == 2 && (tok[1] == 't' || tok[1] == 'T' || tok[1] == 'h') {
+			// The value is the next word; with no next word
+			// there is no command either.
+			i += 2
+			continue
+		}
+		i++
+	}
+	if i < len(operands) && operands[i].Literal {
+		processed, isWindow := screenWindowOperand(operands[i].Value)
+		switch {
+		case isWindow:
+			i++
+		case processed != operands[i].Value:
+			// Emit the truncated command word in a fresh
+			// slice: the shared argument slice keeps the
+			// operand as written. The negated key keeps
+			// this rewritten candidate from colliding
+			// with a suffix candidate at the same spot.
+			cand := make([]callWord, 0, len(operands)-i)
+			cand = append(cand, callWord{Value: processed, Literal: true})
+			cand = append(cand, operands[i+1:]...)
+			add(cand, -(start+i)-1)
+			return
+		}
+	}
+	if i < len(operands) {
+		add(operands[i:], start+i)
+	}
+}
+
+// screenWindowOperand applies screen's IsNumColon to the first operand
+// of the internal screen command: it truncates s at its final colon
+// and reports the truncated word plus whether screen consumes it as a
+// window number (digits, optionally followed by :title in the word as
+// written). Screen's IsNum also accepts the empty string, so a
+// :title operand is window zero. The truncation stands either way,
+// so a non-numeric result is the command screen runs.
+func screenWindowOperand(s string) (processed string, isWindow bool) {
+	processed = s
+	if idx := strings.LastIndexByte(s, ':'); idx >= 0 {
+		processed = s[:idx]
+	}
+	return processed, processed == "" || isAllDigits(processed)
 }
 
 func optAmbMayConsume(prog string, next callWord) bool {

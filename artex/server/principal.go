@@ -84,7 +84,7 @@ func (s *Server) authenticate(r *http.Request) (Principal, error) {
 	if tok == "" {
 		return Principal{}, errNoToken
 	}
-	return s.principalForToken(tok)
+	return s.principalForToken(r.Context(), tok)
 }
 
 // writeAuthError answers a failed authenticate: 401 without a valid session,

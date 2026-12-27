@@ -625,6 +625,7 @@ var huntNotOverMCP = func() map[string]string {
 	add("the drawing of the page, whose content other actions give in words",
 		"GET /api/exploration/graph", "GET /api/exploration/intents", "GET /api/exploration/frontier", "GET /api/tasks/{id}/coverage-graph", "GET /api/tasks/{id}/intent-assets",
 		"GET /api/exploration/findings/asset-tree", "GET /api/exploration/findings/groups", "GET /api/llm/answered", "GET /api/llm")
+	add("the number in the menu; hunt_approvals action=list lists what waits", "GET /api/intercept/pending/count")
 	add("a helper of the page's forms", "GET /api/chat/mentions", "POST /api/llm/policy")
 	add("it says which hunt the page shows; hunt_runs action=resume makes one go on", "POST /api/active")
 	add("it only empties the panel beside the talk",

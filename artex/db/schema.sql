@@ -1330,6 +1330,11 @@ ALTER TABLE findings ADD COLUMN IF NOT EXISTS confidence_rationale TEXT NOT NULL
 -- lessons still read status. Server whitelist, no CHECK (same as status).
 ALTER TABLE findings ADD COLUMN IF NOT EXISTS report_state TEXT NOT NULL DEFAULT 'none';
 CREATE INDEX IF NOT EXISTS idx_findings_report_state ON findings (report_state, created_at DESC);
+-- Optional CVSS v3.1 base vector (#2084), canonical form, validated
+-- server-side (no CHECK, same as status). Only the vector is stored; the
+-- base score and qualitative rating are computed from it on read/export,
+-- never stored. NULL = no vector; such findings behave as before.
+ALTER TABLE findings ADD COLUMN IF NOT EXISTS cvss_vector TEXT;
 
 CREATE TABLE IF NOT EXISTS traffic_evidence_snapshots (
     id TEXT PRIMARY KEY,

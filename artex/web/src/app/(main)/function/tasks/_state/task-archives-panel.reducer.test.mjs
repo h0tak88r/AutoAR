@@ -34,3 +34,15 @@ test("an unchanged poll keeps the same state; a changed archive is updated", () 
   );
   assert.equal(changed.list.items[1].state, "restoring");
 });
+
+test("an open archive overview survives list and pagination changes", () => {
+  const s = reduce([
+    { type: "list/loaded", items: [archive(1), archive(2)], total: 2 },
+    { type: "overviewOpened", id: 2, taskID: 42 },
+    { type: "list/loaded", items: [archive(3), archive(1)], total: 3 },
+    { type: "queryChanged", query: "different task" },
+    { type: "pagination/pageChanged", page: 2 },
+  ]);
+  assert.deepEqual(s.overview, { id: 2, taskID: 42 });
+  assert.equal(reduce([{ type: "overviewClosed" }], s).overview, null);
+});

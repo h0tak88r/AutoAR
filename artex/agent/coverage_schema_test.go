@@ -44,6 +44,16 @@ func TestRecordCoveragePublishedContract(t *testing.T) {
 				t.Errorf("%s maxLength = %v, want %d", field, p["maxLength"], limit)
 			}
 		}
+		for field, want := range map[string]string{"surface": "max 200 characters", "reason": "max 500 characters"} {
+			p, _ := props[field].(map[string]any)
+			desc, _ := p["description"].(string)
+			if strings.HasPrefix(desc, "Operator ") {
+				continue
+			}
+			if !strings.Contains(desc, want) {
+				t.Errorf("%s description should advertise %q: %q", field, want, desc)
+			}
+		}
 		artifact, _ := props["discovery_artifact"].(map[string]any)
 		if !reflect.DeepEqual(artifact["required"], []string{"wordlist_run", "nested_paths", "parameters_tested", "method_matrix", "static_docs_js_reviewed"}) {
 			t.Errorf("missing discovery requirements: %v", artifact["required"])

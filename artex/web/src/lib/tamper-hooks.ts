@@ -33,6 +33,12 @@ export interface ParsedRawResponse {
   bodyPreviewOnly: boolean;
 }
 
+// The target chooses the header names. Without a prototype, a name such as
+// "constructor" or "__proto__" is an ordinary key.
+function emptyHeaders(): Record<string, string[]> {
+  return Object.create(null);
+}
+
 export function parseRawResponse(raw: string): ParsedRawResponse {
   if (!raw.trim()) {
     return { status: 200, headers: {}, body: "", binary: false, bodyPreviewOnly: false };
@@ -44,7 +50,7 @@ export function parseRawResponse(raw: string): ParsedRawResponse {
   // The recorder writes "HTTP <status>" without a version; a full "HTTP/1.1 <status>" line also parses.
   const statusMatch = /^HTTP(?:\/\S+)?\s+(\d{3})\b/i.exec(statusLine.trim());
   const status = statusMatch ? Number.parseInt(statusMatch[1], 10) : 200;
-  const headers: Record<string, string[]> = {};
+  const headers = emptyHeaders();
   for (const line of lines) {
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
@@ -80,7 +86,7 @@ export function exchangeDetailToDryRunIO(
   const req = parseRawRequest(detail.req || "");
   const resp = parseRawResponse(detail.resp || "");
 
-  const reqHeaders: Record<string, string[]> = {};
+  const reqHeaders = emptyHeaders();
   let hostHeader = "";
   for (const h of req.headers) {
     if (!h.name) continue;
@@ -126,7 +132,7 @@ export function exchangeDetailToDryRunIO(
 }
 
 export function parseHeaderLines(text: string): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
+  const out = emptyHeaders();
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;

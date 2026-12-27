@@ -1,7 +1,11 @@
 package db
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -155,15 +159,15 @@ func NormalizeCoverageField(s string) string {
 func normalizeCoverageEntries(e CoverageEntry) ([]CoverageEntry, error) {
 	e.Surface = NormalizeCoverageField(e.Surface)
 	e.Vector = normCoverageVector(e.Vector)
-	if surface, vector := SplitMethodSurface(e.Surface); vector != "" && (e.Vector == "" || e.Vector == vector) {
-		e.Surface, e.Vector = surface, vector
+	if surface, vector := SplitMethodSurface(e.Surface); vector != "" {
+		if e.Vector == "" || e.Vector == vector {
+			e.Surface, e.Vector = surface, vector
+		} else if methodVector(e.Vector) != "" {
+			return nil, fmt.Errorf("surface HTTP method conflicts with vector")
+		}
 	}
 	e.Evidence, e.Reason = NormalizeCoverageField(e.Evidence), NormalizeCoverageField(e.Reason)
-	actor, err := normCoverageActor(e.Actor)
-	if err != nil {
-		return nil, err
-	}
-	e.Actor = actor
+	e.Actor = NormalizeCoverageField(e.Actor)
 	riskAreas := CanonicalCoverageRiskAreas(e.RiskArea)
 	if e.Surface == "" || len(riskAreas) == 0 {
 		return nil, fmt.Errorf("task, surface and risk_area are required")
@@ -171,22 +175,29 @@ func normalizeCoverageEntries(e CoverageEntry) ([]CoverageEntry, error) {
 	if !ValidCoverageOutcome(e.Outcome) {
 		return nil, fmt.Errorf("outcome must be one of reported, no_issue_found, ruled_out, not_applicable, needs_follow_up")
 	}
+	var tooLong []string
 	for _, f := range []struct {
 		name, v string
 		max     int
 	}{{"surface", e.Surface, MaxCoverageSurface},
 		{"vector", e.Vector, MaxCoverageVector},
+		{"actor", e.Actor, MaxCoverageActor},
 		{"evidence", e.Evidence, MaxCoverageEvidence}, {"reason", e.Reason, MaxCoverageReason}} {
-		if utf8.RuneCountInString(f.v) > f.max {
-			return nil, fmt.Errorf("%s too long (max %d)", f.name, f.max)
+		if n := utf8.RuneCountInString(f.v); n > f.max {
+			tooLong = append(tooLong, fmt.Sprintf("%s=%d/%d", f.name, n, f.max))
 		}
+	}
+	for _, ra := range riskAreas {
+		if n := utf8.RuneCountInString(ra); n > MaxCoverageRiskArea && !slices.Contains(tooLong, fmt.Sprintf("risk_area=%d/%d", n, MaxCoverageRiskArea)) {
+			tooLong = append(tooLong, fmt.Sprintf("risk_area=%d/%d", n, MaxCoverageRiskArea))
+		}
+	}
+	if len(tooLong) > 0 {
+		return nil, fmt.Errorf("COVERAGE_FIELD_TOO_LONG %s", strings.Join(tooLong, " "))
 	}
 	entries := make([]CoverageEntry, 0, len(riskAreas))
 	seen := make(map[string]struct{}, len(riskAreas))
 	for _, ra := range riskAreas {
-		if utf8.RuneCountInString(ra) > MaxCoverageRiskArea {
-			return nil, fmt.Errorf("risk_area too long (max %d)", MaxCoverageRiskArea)
-		}
 		if _, dup := seen[ra]; dup {
 			continue
 		}
@@ -201,38 +212,35 @@ func normalizeCoverageEntries(e CoverageEntry) ([]CoverageEntry, error) {
 	return entries, nil
 }
 
-// RecordCoverage upserts the current row of (task, surface, risk_area) and appends
-// the write to the history, in one transaction. Reviewed risk-area aliases are
-// canonicalised (expanding compound aliases atomically across their canonical
-// classes while enforcing MaxCoverageRowsPerTask for the whole write).
-func (s *AssetStore) RecordCoverage(taskID int64, e CoverageEntry) error {
-	if taskID <= 0 {
-		return fmt.Errorf("task, surface and risk_area are required")
-	}
+// ValidateCoverageEntry checks the entry without writing and returns the ledger
+// surface shared by all risk areas expanded from the entry.
+func ValidateCoverageEntry(e CoverageEntry) (surface string, err error) {
 	entries, err := normalizeCoverageEntries(e)
 	if err != nil {
-		return err
+		return "", err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
+	return entries[0].Surface, nil
+}
+
+func lockCoverageTask(ctx context.Context, tx *sql.Tx, taskID int64) error {
 	// Serialise the writers of one task so the row cap holds under concurrency.
-	if _, err := tx.Exec(`SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, taskID); err != nil {
-		return err
-	}
-	if entries, err = expandMethodEntries(tx, taskID, entries); err != nil {
+	_, err := tx.ExecContext(ctx, `SELECT 1 FROM tasks WHERE id=$1 FOR UPDATE`, taskID)
+	return err
+}
+
+func writeCoverageEntriesLocked(ctx context.Context, tx *sql.Tx, taskID int64, entries []CoverageEntry) error {
+	var err error
+	if entries, err = expandMethodEntries(ctx, tx, taskID, entries); err != nil {
 		return err
 	}
 	var current int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM coverage_ledger WHERE task_id=$1`, taskID).Scan(&current); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM coverage_ledger WHERE task_id=$1`, taskID).Scan(&current); err != nil {
 		return err
 	}
 	newRows := 0
 	for _, entry := range entries {
 		var exists bool
-		if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM coverage_ledger WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector=$4)`,
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM coverage_ledger WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector=$4)`,
 			taskID, entry.Surface, entry.RiskArea, entry.Vector).Scan(&exists); err != nil {
 			return err
 		}
@@ -245,19 +253,131 @@ func (s *AssetStore) RecordCoverage(taskID int64, e CoverageEntry) error {
 	}
 	for _, entry := range entries {
 		args := []any{taskID, entry.Surface, entry.RiskArea, entry.Actor, entry.Vector, entry.Outcome, entry.Evidence, entry.Reason, entry.Worker, nullID(entry.IntentID)}
-		if _, err := tx.Exec(`INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id, proven)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO coverage_ledger_history(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id, proven)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, append(args, entry.Proven)...); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO coverage_ledger(task_id, surface, risk_area, actor, vector, outcome, evidence, reason, worker, intent_id)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 ON CONFLICT (task_id, surface, risk_area, vector) DO UPDATE SET actor=EXCLUDED.actor, outcome=EXCLUDED.outcome, evidence=EXCLUDED.evidence,
   reason=EXCLUDED.reason, worker=EXCLUDED.worker, intent_id=EXCLUDED.intent_id, updated_at=now()`, args...); err != nil {
 			return err
 		}
-		if err := syncFrontierFromEntryTx(tx, taskID, entry); err != nil {
+		if err := syncFrontierFromEntryTx(ctx, tx, taskID, entry); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// RecordCoverage upserts the current row of (task, surface, risk_area) and appends
+// the write to the history, in one transaction. Reviewed risk-area aliases are
+// canonicalised (expanding compound aliases atomically across their canonical
+// classes while enforcing MaxCoverageRowsPerTask for the whole write).
+func (s *AssetStore) RecordCoverage(taskID int64, e CoverageEntry) error {
+	return s.RecordCoverageContext(context.Background(), taskID, e)
+}
+
+// RecordCoverageContext cancels the whole write, including waits for the task lock.
+func (s *AssetStore) RecordCoverageContext(ctx context.Context, taskID int64, e CoverageEntry) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if taskID <= 0 {
+		return fmt.Errorf("task, surface and risk_area are required")
+	}
+	entries, err := normalizeCoverageEntries(e)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockCoverageTask(ctx, tx, taskID); err != nil {
+		return err
+	}
+	if err := writeCoverageEntriesLocked(ctx, tx, taskID, entries); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RecordCoverageWithDiscoveryFact atomically validates the ledger entry, inserts
+// the discovery coverage fact (+ optional intent yields edge), and writes the
+// coverage ledger/history/frontier rows in one transaction. Validation happens
+// before any write so an over-length entry cannot leave an orphan fact behind.
+func (s *AssetStore) RecordCoverageWithDiscoveryFact(ctx context.Context, taskID int64, e CoverageEntry, ts *ExplorationStore, intentID int64, factPayload map[string]any) error {
+	if taskID <= 0 {
+		return fmt.Errorf("task, surface and risk_area are required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ts == nil || ts.expID <= 0 {
+		return fmt.Errorf("record_coverage discovery write requires an exploration context")
+	}
+	if len(factPayload) == 0 {
+		return fmt.Errorf("record_coverage discovery write requires a fact payload")
+	}
+	if e.IntentID > 0 && intentID > 0 && e.IntentID != intentID {
+		return fmt.Errorf("record_coverage intent id mismatch")
+	}
+	if intentID <= 0 {
+		intentID = e.IntentID
+	}
+	e.IntentID = intentID
+	entries, err := normalizeCoverageEntries(e)
+	if err != nil {
+		return err
+	}
+	expID := ts.expID
+	raw, err := json.Marshal(factPayload)
+	if err != nil {
+		return err
+	}
+	if len(jsonbClean(raw)) != len(raw) {
+		return fmt.Errorf("record_coverage discovery payload must not contain NUL")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	var taskExpID int64
+	if err := tx.QueryRowContext(ctx, `SELECT exploration_id FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&taskExpID); err != nil {
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("task %d not found", taskID)
+		}
+		return err
+	}
+	if taskExpID != expID {
+		return fmt.Errorf("task %d does not belong to exploration %d", taskID, expID)
+	}
+	var factID int64
+	if err := tx.QueryRowContext(ctx, `INSERT INTO exploration_nodes(exploration_id, kind, payload, priority, state, origin)
+VALUES ($1, $2, $3, 0, 'confirmed', 'system') RETURNING id`, expID, KindFact, string(raw)).Scan(&factID); err != nil {
+		return err
+	}
+	if intentID > 0 {
+		var sourceKind string
+		if err := tx.QueryRowContext(ctx, `SELECT kind FROM exploration_nodes WHERE id=$1 AND exploration_id=$2`, intentID, expID).Scan(&sourceKind); err != nil {
+			if err == sql.ErrNoRows {
+				return fmt.Errorf("node link source %d is not in exploration %d", intentID, expID)
+			}
+			return err
+		}
+		if sourceKind != KindIntent {
+			return fmt.Errorf("node link source %d is %s, not an intent", intentID, sourceKind)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO exploration_edges(exploration_id, src_id, rel, dst_id)
+VALUES ($1,$2,$3,$4) ON CONFLICT (exploration_id, src_id, rel, dst_id) DO NOTHING`, expID, intentID, RelYields, factID); err != nil {
+			return err
+		}
+	}
+	if err := writeCoverageEntriesLocked(ctx, tx, taskID, entries); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

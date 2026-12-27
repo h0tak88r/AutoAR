@@ -227,6 +227,7 @@ var routeClasses = map[perm.Perm][]string{
 		"GET /api/intercept/judge/usage",
 		"GET /api/intercept/pending",
 		"POST /api/intercept/pending/batch-decide",
+		"GET /api/intercept/pending/count",
 		"GET /api/intercept/pending/{id}",
 		"POST /api/intercept/pending/{id}/decide",
 		"GET /api/intercept/rules",

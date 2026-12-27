@@ -30,3 +30,22 @@ docker-compose*.yml
 wordlists/.cache
 wordlists/upstream
 wordlists/seclists
+# Runtime state that .gitignore already excludes but the build context did
+# not: Dockerfile does COPY . . in the build stage, so these were sent to the
+# builder (and cached) on every local build. The -wal/-shm sidecars hold the
+# same database content as the *.db files excluded above.
+**/*.db-wal
+**/*.db-shm
+scheduler_state.json
+artex.new
+artex.new.sha256
+artex.old
+artex.failed
+artex.upgrade.json
+dist
+posture-runs
+benchmark-results
+*-events.csv
+.claude
+.playwright-mcp
+.playwright-cli

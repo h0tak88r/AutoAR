@@ -32,6 +32,7 @@ type Quality struct {
 	TrafficCount          int
 	RecordID              int64  // standalone findings-table id; 0 = no row
 	Report                string // reporter-written detailed report body (Markdown)
+	CVSSVector            string // canonical CVSS v3.1 base vector; "" = none
 	EvidenceVersion       int64  // version of the evidence bound to the row
 	ReportEvidenceVersion int64  // evidence version the stored report was written against
 
@@ -80,6 +81,7 @@ func qualityFromRows(nodeID int64, rows map[int64]db.FindingQuality) Quality {
 		TrafficCount:          q.TrafficCount,
 		RecordID:              q.ID,
 		Report:                q.Report,
+		CVSSVector:            q.CVSSVector,
 		EvidenceVersion:       q.EvidenceVersion,
 		ReportEvidenceVersion: q.ReportEvidenceVersion,
 	}
@@ -96,6 +98,7 @@ func qualityFromDBFinding(f *db.DBFinding) Quality {
 		TrafficCount:          f.TrafficCount,
 		RecordID:              f.ID,
 		Report:                f.Report,
+		CVSSVector:            f.CVSSVector,
 		EvidenceVersion:       f.EvidenceVersion,
 		ReportEvidenceVersion: f.ReportEvidenceVersion,
 	}
@@ -208,21 +211,28 @@ func detailedReport(body, heading string) string {
 	return detailedReportLimit(body, heading, reportMaxReportBytes)
 }
 
-// detailedReportFull renders the same body uncapped. The findings export is the
-// canonical per-finding document, so it must never silently shorten the report.
+// detailedReportFull renders the same body uncapped for a standalone single-
+// finding export, leaving the author's Markdown intact without appending a
+// boundary fence.
 func detailedReportFull(body, heading string) string {
-	return detailedReportLimit(body, heading, 0)
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
+	s := strings.ToValidUTF8(strings.Trim(body, "\r\n"), "\uFFFD")
+	return heading + "\n\n" + s + "\n\n"
 }
 
-// detailedReportLimit caps body at limit bytes (0 = uncapped).
+// detailedReportLimit caps body at limit bytes (0 = uncapped) and closes any
+// unfinished top-level code fence so later findings stay outside the block.
 func detailedReportLimit(body, heading string, limit int) string {
 	return detailedReportShaped(body, heading, limit, nil)
 }
 
-// detailedReportShaped caps body at limit bytes (0 = uncapped) and then applies
-// shape, when given, to the text that will actually be rendered. Shaping after
-// the cut keeps any parsing it does bounded by limit rather than by the size a
-// finding's owner chose to store.
+// detailedReportShaped caps body at limit bytes (0 = uncapped), closes any
+// unfinished top-level code fence, and then applies shape, when given, to the
+// text that will actually be rendered. Shaping after the cut keeps any parsing
+// it does bounded by limit rather than by the size a finding's owner chose to
+// store.
 func detailedReportShaped(body, heading string, limit int, shape func(string) string) string {
 	if strings.TrimSpace(body) == "" {
 		return ""
@@ -232,71 +242,28 @@ func detailedReportShaped(body, heading string, limit int, shape func(string) st
 	// way, so they become the replacement character here, once, instead of
 	// shortening the report.
 	s := strings.ToValidUTF8(strings.Trim(body, "\r\n"), "\uFFFD")
+	notice := ""
 	if limit > 0 && len(s) > limit {
-		cut := s[:limit]
+		s = s[:limit]
 		// Back off an incomplete rune at the cut, and only that: the loop is
 		// bounded by the longest rune, so a body full of replacement characters
 		// cannot make it walk back through the whole document.
-		for i := 0; i < utf8.UTFMax && len(cut) > 0 && !utf8.ValidString(cut); i++ {
-			cut = cut[:len(cut)-1]
+		for i := 0; i < utf8.UTFMax && len(s) > 0 && !utf8.ValidString(s); i++ {
+			s = s[:len(s)-1]
 		}
-		cut = strings.TrimRight(cut, " \t\r\n")
-		// Rune safety is not enough: a cut inside an open ``` fence would swallow the
-		// truncation note — and every section after it, other findings included — into
-		// the stale code block. Close the fence before the note so the rest of the
-		// document still parses as the document.
-		if fence := unclosedFence(cut); fence != "" {
-			cut += "\n" + fence
-		}
-		if shape != nil {
-			cut = shape(cut)
-		}
-		return heading + "\n\n" + cut +
-			fmt.Sprintf("\n\n_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
+		s = strings.TrimRight(s, " \t\r\n")
+		notice = fmt.Sprintf("_Detailed report truncated at %d KiB; read the full text from the finding record._\n\n", limit>>10)
+	}
+	// Close any top-level fence that is still open at the end of the body
+	// (whether introduced by truncation or left open by the author) so the
+	// truncation notice and following findings stay outside the code block.
+	if fence := unclosedFence(s); fence != "" {
+		s += "\n" + fence
 	}
 	if shape != nil {
 		s = shape(s)
 	}
-	return heading + "\n\n" + s + "\n\n"
-}
-
-// unclosedFence returns the delimiter of a code fence still open at the cut.
-// Shorter runs, the other fence character, and closing runs followed by text
-// are code content, not closing fences (CommonMark §4.5).
-func unclosedFence(s string) string {
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-	fence := ""
-	for line := range strings.SplitSeq(s, "\n") {
-		indent := 0
-		for indent < len(line) && indent < 4 && line[indent] == ' ' {
-			indent++
-		}
-		if indent > 3 {
-			continue
-		}
-		line = line[indent:]
-		if len(line) < 3 || (line[0] != '`' && line[0] != '~') {
-			continue
-		}
-		n := 1
-		for n < len(line) && line[n] == line[0] {
-			n++
-		}
-		if n < 3 {
-			continue
-		}
-		tail := line[n:]
-		if fence == "" {
-			// A backtick in the info string makes this an ordinary text line.
-			if line[0] == '`' && strings.ContainsRune(tail, '`') {
-				continue
-			}
-			fence = line[:n]
-		} else if line[0] == fence[0] && n >= len(fence) && strings.Trim(tail, " \t") == "" {
-			fence = ""
-		}
-	}
-	return fence
+	return heading + "\n\n" + s + "\n\n" + notice
 }
 
 // verificationLabel renders a verification state for a human-readable document.

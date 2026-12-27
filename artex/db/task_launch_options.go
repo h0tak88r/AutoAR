@@ -15,6 +15,10 @@ type TaskLaunchOptions struct {
 	// BootstrapGraceSeconds keeps the planner asleep on the first writes of the seed
 	// intent for this long. 0 = off.
 	BootstrapGraceSeconds int `json:"bootstrap_grace_seconds,omitempty"`
+	// HypothesisBranches is how many workers a tournament puts on a stuck objective,
+	// MinBranches to MaxBranches. nil = the deployment default
+	// (ARTEX_HYPOTHESIS_TOURNAMENT), 0 = off for this task.
+	HypothesisBranches *int `json:"hypothesis_branches,omitempty"`
 }
 
 // MaxBootstrapGraceSeconds bounds TaskLaunchOptions.BootstrapGraceSeconds.

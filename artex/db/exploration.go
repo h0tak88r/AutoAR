@@ -544,10 +544,11 @@ SELECT count(*) FROM reclaimed`, s.expID, silence.Seconds()).Scan(&n)
 // back to 'open' so a worker re-claims it (graph writes it already produced stay).
 // The worker resumes from its prior LLM transcript instead of restarting from scratch.
 // done/open/running are left untouched. Returns whether a row changed. Used by "rerun".
+// It drops the stop mark of a tournament, so that a branch which lost runs again too.
 func (s *ExplorationStore) ReopenIntent(id int64) (bool, error) {
 	// AutoAR: the person who reruns it can be asked again (AskPerson), here and below.
 	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', completed_at=NULL, blocked_reason=NULL, payload=payload-'unanswered'
+SET state='open', completed_at=NULL, blocked_reason=NULL, payload=payload-'unanswered'-'branch_halt'
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'
   AND state IN ('blocked','exhausted','stopped')`, id, s.expID)
 	if err != nil {
@@ -652,6 +653,21 @@ func (s *ExplorationStore) SoftDeleteIntent(id int64, reason string) (string, er
 	return summary, tx.Commit()
 }
 
+// explorationGraphMutationLockClass is the first key of the per-exploration
+// advisory lock that serializes CancelIntent and BranchReported on the same
+// exploration so a concurrent proof-attribution commit cannot interleave with
+// CancelIntent's graph snapshot and deletions. The two-int4 key space does not
+// overlap the bigint advisory locks or taskScopeTurboLockClass.
+const explorationGraphMutationLockClass = 0x4558474d
+
+// lockExplorationGraphMutation takes the per-exploration mutation lock until
+// tx ends. Callers must acquire it before taking any row locks so competing
+// transactions wait with no locks held and cannot deadlock through it.
+func lockExplorationGraphMutation(ctx context.Context, tx *sql.Tx, explorationID int64) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::int4, ($2::bigint % 2147483647)::int4)`, explorationGraphMutationLockClass, explorationID)
+	return err
+}
+
 // CancelIntent physically deletes an intent plus all exclusively-owned
 // descendant nodes "supported only by that intent" — nodes reachable downward
 // from the intent along yields/derived_from whose every parent (the source of
@@ -673,6 +689,10 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	}
 	defer tx.Rollback()
 
+	if err := lockExplorationGraphMutation(context.Background(), tx, s.expID); err != nil {
+		return out, err
+	}
+
 	// Lock the intent row to confirm it exists (idempotent: already deleted → not
 	// found). State is not checked — hard deletion is valid for any state; the
 	// caller stops a running worker first.
@@ -685,52 +705,60 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	}
 
 	// Load the whole graph's nodes (to decide protected) and edges (to compute
-	// downward reachability + the parent sets). The graph is small for real tasks.
+	// downward reachability + the parent sets) in one statement so both share a
+	// single PostgreSQL snapshot under READ COMMITTED; together with
+	// lockExplorationGraphMutation, a concurrent BranchReported commit cannot
+	// interleave with either the snapshot or the deletions that follow. The
+	// graph is small for real tasks.
 	kind := map[int64]string{}
 	protected := map[int64]bool{}
 	relation := map[int64]bool{}
-	nrows, err := tx.Query(`SELECT id, kind, state, COALESCE(origin,'') FROM exploration_nodes WHERE exploration_id=$1`, s.expID)
-	if err != nil {
-		return out, err
-	}
-	for nrows.Next() {
-		var nid int64
-		var k, st, origin string
-		if err := nrows.Scan(&nid, &k, &st, &origin); err != nil {
-			nrows.Close()
-			return out, err
-		}
-		kind[nid] = k
-		relation[nid] = k == KindFact && origin == "dreamer"
-		if k == KindGoal || (k == KindFact && st == StateOrigin) {
-			protected[nid] = true // goals and task root facts are never deleted with an intent
-		}
-	}
-	nrows.Close()
-	if err := nrows.Err(); err != nil {
-		return out, err
-	}
-
+	reReported := map[[2]int64]bool{}
 	parentsOf := map[int64][]int64{} // dst -> src of every edge pointing at it (any rel, including covers: members covered by a digest thus have a digest parent and are kept)
 	downOf := map[int64][]int64{}    // src -> downward neighbors along yields/derived_from
-	erows, err := tx.Query(`SELECT src_id, rel, dst_id FROM exploration_edges WHERE exploration_id=$1`, s.expID)
+	rows, err := tx.Query(`SELECT 0 AS row_kind, id, 0::bigint AS dst_id, kind, state, COALESCE(origin,''),
+		COALESCE(CASE WHEN kind='intent' AND origin='`+OriginTournament+`' AND jsonb_typeof(payload->'branch_reported_findings')='array'
+			THEN payload->>'branch_reported_findings' END, '')
+		FROM exploration_nodes WHERE exploration_id=$1
+		UNION ALL
+		SELECT 1 AS row_kind, src_id, dst_id, rel, '', '', ''
+		FROM exploration_edges WHERE exploration_id=$1`, s.expID)
 	if err != nil {
 		return out, err
 	}
-	for erows.Next() {
-		var src, dst int64
-		var rel string
-		if err := erows.Scan(&src, &rel, &dst); err != nil {
-			erows.Close()
+	for rows.Next() {
+		var rowKind int
+		var idA, idB int64
+		var col1, st, origin, reportedJSON string
+		if err := rows.Scan(&rowKind, &idA, &idB, &col1, &st, &origin, &reportedJSON); err != nil {
+			rows.Close()
 			return out, err
 		}
+		if rowKind == 0 {
+			nid, k := idA, col1
+			kind[nid] = k
+			relation[nid] = k == KindFact && origin == "dreamer"
+			if k == KindGoal || (k == KindFact && st == StateOrigin) {
+				protected[nid] = true // goals and task root facts are never deleted with an intent
+			}
+			if reportedJSON != "" {
+				var fids []int64
+				if err := json.Unmarshal([]byte(reportedJSON), &fids); err == nil {
+					for _, fid := range fids {
+						reReported[[2]int64{nid, fid}] = true
+					}
+				}
+			}
+			continue
+		}
+		src, dst, rel := idA, idB, col1
 		parentsOf[dst] = append(parentsOf[dst], src)
 		if rel == RelYields || rel == RelDerivedFrom {
 			downOf[src] = append(downOf[src], dst)
 		}
 	}
-	erows.Close()
-	if err := erows.Err(); err != nil {
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return out, err
 	}
 
@@ -738,33 +766,7 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 	// deletion set if and only if it is unprotected and every parent of it is
 	// already in the set (i.e. it has no incoming path except through deleted
 	// nodes). Iterate to a fixed point.
-	del := map[int64]bool{id: true}
-	for changed := true; changed; {
-		changed = false
-		for src := range del {
-			for _, dst := range downOf[src] {
-				if del[dst] || protected[dst] {
-					continue
-				}
-				// A relation is a guess of Dreamer, so work opened from it is not
-				// supported only by the facts that it links.
-				if relation[dst] && len(downOf[dst]) > 0 {
-					continue
-				}
-				exclusive := true
-				for _, p := range parentsOf[dst] {
-					if !del[p] {
-						exclusive = false
-						break
-					}
-				}
-				if exclusive {
-					del[dst] = true
-					changed = true
-				}
-			}
-		}
-	}
+	del := cancelIntentDeletionSet(id, kind, protected, relation, reReported, parentsOf, downOf)
 
 	// Bucket by kind.
 	var ids, intentIDs, findingIDs []int64
@@ -842,6 +844,50 @@ func (s *ExplorationStore) CancelIntent(id int64) (IntentCleanup, error) {
 		return out, fmt.Errorf("intent cleanup changed concurrently")
 	}
 	return out, tx.Commit()
+}
+
+// cancelIntentDeletionSet expands downward from id along yields/derived_from and
+// returns the nodes exclusively supported by id (excluding goals, origin facts,
+// Dreamer relations with downstream work, and findings only re-reported via
+// BranchReported).
+func cancelIntentDeletionSet(
+	id int64,
+	kind map[int64]string,
+	protected, relation map[int64]bool,
+	reReported map[[2]int64]bool,
+	parentsOf, downOf map[int64][]int64,
+) map[int64]bool {
+	del := map[int64]bool{id: true}
+	for changed := true; changed; {
+		changed = false
+		for src := range del {
+			for _, dst := range downOf[src] {
+				// A finding that src only re-reported (BranchReported) — either explicitly
+				// tracked as a proof-attribution edge or, for legacy edges written before
+				// tracking existed, older than src — is preserved regardless of ID order.
+				if del[dst] || protected[dst] || kind[dst] == KindFinding && (reReported[[2]int64{src, dst}] || dst < src) {
+					continue
+				}
+				// A relation is a guess of Dreamer, so work opened from it is not
+				// supported only by the facts that it links.
+				if relation[dst] && len(downOf[dst]) > 0 {
+					continue
+				}
+				exclusive := true
+				for _, p := range parentsOf[dst] {
+					if !del[p] {
+						exclusive = false
+						break
+					}
+				}
+				if exclusive {
+					del[dst] = true
+					changed = true
+				}
+			}
+		}
+	}
+	return del
 }
 
 type tokenUsageBucket struct {
@@ -955,6 +1001,9 @@ func scanNode(sc interface{ Scan(...any) error }) (*Node, error) {
 		return nil, err
 	}
 	n.Payload = json.RawMessage(payload)
+	if n.Kind == KindIntent {
+		n.Payload = withoutIntentRecord(payload)
+	}
 	return &n, nil
 }
 
@@ -1297,11 +1346,15 @@ WHERE exploration_id=$1 AND id IN (`+marks+`) ORDER BY id`, args...)
 // EdgesTouching returns every edge with one end among ids — the broadcast board
 // uses it to spell out where a node came from and what it produced.
 func (s *ExplorationStore) EdgesTouching(ids []int64) ([]Edge, error) {
+	return s.EdgesTouchingContext(context.Background(), ids)
+}
+
+func (s *ExplorationStore) EdgesTouchingContext(ctx context.Context, ids []int64) ([]Edge, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	list, args := inListArgs(s.expID, ids)
-	return queryList(s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges
+	return queryListContext(ctx, s.db, scanEdge, `SELECT src_id, rel, dst_id FROM exploration_edges
 WHERE exploration_id=$1 AND (src_id IN (`+list+`) OR dst_id IN (`+list+`))`, args...)
 }
 
@@ -1397,13 +1450,15 @@ WITH RECURSIVE anc(id) AS (
 )`
 
 // FindingIntents maps each finding id to the intent that produced it (the
-// intent --yields--> finding edge; report_finding links it). Findings with no
+// intent --yields--> finding edge; report_finding links it; the last report counts, see
+// BranchReported). Findings with no
 // producing intent are absent. Precise (JOIN, no edge-scan limit).
 func (s *ExplorationStore) FindingIntents() (map[int64]int64, error) {
 	return queryIDMap(s.db, `SELECT e.dst_id, e.src_id
 FROM exploration_edges e
 JOIN exploration_nodes n ON n.id = e.dst_id AND n.exploration_id = e.exploration_id
-WHERE e.exploration_id=$1 AND e.rel=$2 AND n.kind='finding'`, s.expID, RelYields)
+WHERE e.exploration_id=$1 AND e.rel=$2 AND n.kind='finding'
+ORDER BY e.created_at, e.src_id`, s.expID, RelYields)
 }
 
 // FactOnlyIntent is one intent that yielded facts and no finding — the measurable
@@ -1435,21 +1490,33 @@ func (s *ExplorationStore) FactOnlyIntents(limit int) ([]FactOnlyIntent, error) 
 		var r FactOnlyIntent
 		err := rows.Scan(&r.IntentID, &r.Summary, &r.Facts)
 		return r, err
-	}, `SELECT i.id, COALESCE(i.payload->>'summary',''), count(*)
-FROM exploration_edges e
-JOIN exploration_nodes i ON i.id=e.src_id AND i.exploration_id=e.exploration_id
-JOIN exploration_nodes d ON d.id=e.dst_id AND d.exploration_id=e.exploration_id
-WHERE e.exploration_id=$1 AND e.rel=$2 AND d.kind=$3
-  AND i.state IN ('done','blocked','exhausted','stopped')
-  AND NOT EXISTS (
-    SELECT 1 FROM exploration_edges e2
-    JOIN exploration_nodes f ON f.id=e2.dst_id AND f.exploration_id=e2.exploration_id
-    WHERE e2.exploration_id=e.exploration_id AND e2.src_id=e.src_id
-      AND e2.rel=$2 AND f.kind='finding')
-GROUP BY i.id, 2
-ORDER BY i.id DESC
-LIMIT $4`, s.expID, RelYields, KindFact, limit)
+	}, factOnlyIntentsSQL, s.expID, RelYields, KindFact, limit)
 }
+
+// factOnlyIntentsSQL is the query of FactOnlyIntents. Parameters: exploration, RelYields,
+// KindFact, limit.
+//
+// PostgreSQL expects one row of a task that its statistics do not know yet. The index on
+// the exploration then looks as good as the one on the node id, and each lookup reads the
+// whole task. So a node is found by its id alone: PostgreSQL moves no condition into or out
+// of a sub-select with OFFSET 0. The exploration is compared outside, because inside its
+// index could be used again. The intents are sorted before their edges are looked up, so
+// that the query can stop at the limit.
+const factOnlyIntentsSQL = `SELECT i.id, COALESCE(i.payload->>'summary',''), y.facts
+FROM (
+  SELECT id, payload FROM exploration_nodes
+  WHERE exploration_id=$1 AND kind='intent' AND state IN ('done','blocked','exhausted','stopped')
+  ORDER BY id DESC
+) i
+CROSS JOIN LATERAL (
+  SELECT count(*) FILTER (WHERE n.kind=$3) AS facts, count(*) FILTER (WHERE n.kind='finding') AS findings
+  FROM exploration_edges e
+  JOIN LATERAL (SELECT * FROM exploration_nodes WHERE id=e.dst_id OFFSET 0) n ON n.exploration_id=e.exploration_id
+  WHERE e.exploration_id=$1 AND e.src_id=i.id AND e.rel=$2
+) y
+WHERE y.facts>0 AND y.findings=0
+ORDER BY i.id DESC
+LIMIT $4`
 
 // FindingIntentsTerminal is the inherited-history variant: it returns finding
 // lineage only when the producing intent has reached an immutable terminal
@@ -2119,6 +2186,11 @@ func (s *ExplorationStore) TokenStatsBySession() ([]SessionTokenUsage, error) {
 // ActivityList returns steps after sinceID (exclusive), optionally filtered by node.
 // Returns items and the new cursor (max id seen).
 func (s *ExplorationStore) ActivityList(nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
+	return s.ActivityListContext(context.Background(), nodeID, sinceID, limit)
+}
+
+// ActivityListContext is ActivityList with a query that ends when ctx does.
+func (s *ExplorationStore) ActivityListContext(ctx context.Context, nodeID *int64, sinceID int64, limit int) ([]Activity, int64, error) {
 	if limit <= 0 {
 		limit = 300
 	}
@@ -2129,7 +2201,7 @@ FROM activity WHERE exploration_id=$1 AND id>$2 ORDER BY id LIMIT $3`, []any{s.e
 		q, args = `SELECT `+cols+`
 FROM activity WHERE exploration_id=$1 AND node_id=$2 AND id>$3 ORDER BY id LIMIT $4`, []any{s.expID, *nodeID, sinceID, limit}
 	}
-	out, err := queryList(s.db, scanActivity, q, args...)
+	out, err := queryListContext(ctx, s.db, scanActivity, q, args...)
 	if err != nil {
 		return nil, sinceID, err
 	}
@@ -2368,8 +2440,12 @@ func EvidenceLinesIn(output string, quoted []string) bool {
 // THIS exploration whose detail, or else whose summary, holds every quoted
 // line (EvidenceLinesIn).
 func (s *ExplorationStore) ToolResultContainsQuotedLines(activityID int64, quoted []string) (bool, error) {
+	return s.ToolResultContainsQuotedLinesContext(context.Background(), activityID, quoted)
+}
+
+func (s *ExplorationStore) ToolResultContainsQuotedLinesContext(ctx context.Context, activityID int64, quoted []string) (bool, error) {
 	var summary, detail string
-	err := s.db.QueryRow(`SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
 WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter, s.expID, activityID).Scan(&summary, &detail)
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -2560,16 +2636,20 @@ ORDER BY id DESC LIMIT $4`, s.expID, nodeID, marker, hookRefusalsMax)
 // the row must be a human turn (worker='user' AND kind='user'); otherwise it
 // must be a recorded tool_result row.
 func (s *ExplorationStore) ActivityMatchesProvenance(activityID int64, wantOperator bool) (bool, error) {
+	return s.ActivityMatchesProvenanceContext(context.Background(), activityID, wantOperator)
+}
+
+func (s *ExplorationStore) ActivityMatchesProvenanceContext(ctx context.Context, activityID int64, wantOperator bool) (bool, error) {
 	if activityID <= 0 {
 		return false, nil
 	}
 	var ok bool
 	var err error
 	if wantOperator {
-		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity
 WHERE exploration_id=$1 AND id=$2 AND worker='user' AND kind='user')`, s.expID, activityID).Scan(&ok)
 	} else {
-		err = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM activity
+		err = s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM activity
 WHERE exploration_id=$1 AND id=$2 AND `+authoritativeToolResultFilter+`)`, s.expID, activityID).Scan(&ok)
 	}
 	return ok, err

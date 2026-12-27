@@ -139,14 +139,21 @@ type shellReader struct {
 	options  map[string]bool // variables that hold a method or a body for curl
 }
 
+// hides looks at every command that the words may run: behind an option of sudo and the
+// like that ARTEX does not know there is more than one.
 func (c shellReader) hides(words []callWord, redirs []*syntax.Redirect) bool {
-	prog, rest := unwrapSimpleCommand(words)
-	prog = strings.ToLower(prog)
+	readings, incomplete := unwrapReadings(words)
+	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
+		return c.programHides(strings.ToLower(r.prog), r.rest, words, redirs)
+	})
+}
+
+func (c shellReader) programHides(prog string, rest, words []callWord, redirs []*syntax.Redirect) bool {
 	switch {
-	case prog == "": // in a variable, or only env and the like
-		return slices.ContainsFunc(words, func(w callWord) bool { return !w.Literal })
 	case c.declared[prog], quietProgs[prog]:
 		return false
+	case prog == "" || isCommandWrapperName(prog): // in a variable, or only sudo and the like
+		return slices.ContainsFunc(words, func(w callWord) bool { return !w.Literal })
 	case prog == "eval":
 		payload, ok := extractEvalPayload(prog, rest)
 		return !ok || commandHidesChange(payload, c.depth+1)
@@ -176,8 +183,10 @@ func (c shellReader) hides(words []callWord, redirs []*syntax.Redirect) bool {
 			return shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
 		})
 	case prog == "parallel":
-		child := parallelChild(rest)
-		return c.depth > 3 || child == nil || shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
+		children := parallelChildren(rest)
+		return c.depth > 3 || len(children) == 0 || slices.ContainsFunc(children, func(child []callWord) bool {
+			return shellReader{c.depth + 1, c.declared, c.options}.hides(child, nil)
+		})
 	case prog == "awk" || prog == "gawk" || prog == "mawk":
 		return slices.ContainsFunc(rest, func(w callWord) bool { return awkRunsRe.MatchString(wordText(w)) })
 	case prog == "openssl":

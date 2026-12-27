@@ -139,6 +139,14 @@ func TestUnfinishedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 			if intent, err = task.Store.GetNode(intentID); err != nil || intent.State != tc.state {
 				t.Fatalf("intent state=%v err=%v, want %s", intent, err, tc.state)
 			}
+			// Only an end that says something about the target counts as a dead end.
+			var record string
+			if err := f.m.pg.QueryRow(`SELECT COALESCE(payload->'puct'->>'reason','') FROM exploration_nodes WHERE id=$1`, intentID).Scan(&record); err != nil {
+				t.Fatal(err)
+			}
+			if want := tc.state == "exhausted" && !tc.settle; want != (record == "dead_end") || !want && record != "" {
+				t.Fatalf("recorded outcome %q", record)
+			}
 			ids, err := task.Store.FactsYielded(intentID)
 			if err != nil {
 				t.Fatal(err)

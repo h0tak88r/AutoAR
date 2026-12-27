@@ -72,7 +72,10 @@ func normalizeEvidenceText(s string) string {
 // returned in place of a failed decode.
 func decodeEvidenceBody(respHead string, body io.Reader, limit int) (out []byte, truncated bool, err error) {
 	coding := ""
-	for line := range strings.SplitSeq(respHead, "\n") {
+	for _, line := range headLines(respHead) {
+		if line == "" {
+			break
+		}
 		name, value, ok := strings.Cut(line, ":")
 		if !ok || !strings.EqualFold(strings.TrimSpace(name), "Content-Encoding") {
 			continue
@@ -515,8 +518,10 @@ func headLines(head string) []string {
 	var out []string
 	for line := range strings.SplitSeq(head, "\n") {
 		text := normalizeEvidenceText(line)
-		if text != "" && len(out) > 0 && out[len(out)-1] != "" && (line[0] == ' ' || line[0] == '\t') {
-			out[len(out)-1] += " " + text
+		if len(out) > 0 && out[len(out)-1] != "" && len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			if text != "" {
+				out[len(out)-1] += " " + text
+			}
 			continue
 		}
 		out = append(out, text)
@@ -620,7 +625,7 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 }
 
 // seedFindingEvidenceSchema adds the optional counterevidence /
-// confidence_rationale / grants properties to the report_finding schema of existing
+// confidence_rationale / grants / cvss_vector properties to the report_finding schema of existing
 // databases (SeedTool is first-insert only, so without this the model would never
 // see them). Idempotent: a property is added only when the stored schema lacks it,
 // and user edits are preserved.
@@ -642,7 +647,7 @@ func (s *Server) seedFindingEvidenceSchema() {
 		if err := json.Unmarshal(obj["properties"], &properties); err != nil {
 			return
 		}
-		for _, name := range []string{"counterevidence", "confidence_rationale", "grants"} {
+		for _, name := range []string{"counterevidence", "confidence_rationale", "grants", "cvss_vector"} {
 			if len(properties[name]) == 0 {
 				continue
 			}

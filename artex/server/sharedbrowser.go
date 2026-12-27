@@ -589,14 +589,38 @@ func (b *sharedBrowser) attach(ctx context.Context, cmd *exec.Cmd, conn *cdpConn
 	return nil
 }
 
+// isBrowserStderrNoise reports Chromium stderr lines that are expected in a
+// headless container with no D-Bus daemon. Chromium emits roughly twenty
+// dbus/bus.cc and dbus/object_proxy.cc errors on every launch before any real
+// startup message, so counting them against the diagnostic line budget below
+// hides the lines that explain a failed launch. Only the structured Chromium
+// header is inspected, so page console output that merely contains the marker
+// is still logged.
+func isBrowserStderrNoise(line string) bool {
+	if !strings.HasPrefix(line, "[") {
+		return false
+	}
+	end := strings.IndexByte(line, ']')
+	if end < 0 {
+		return false
+	}
+	header := line[1:end]
+	parts := strings.SplitN(header, ":", 4)
+	return len(parts) == 4 && strings.HasPrefix(parts[3], "ERROR:dbus/")
+}
+
 func drainBrowserLog(r interface{ Read([]byte) (int, error) }) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	n := 0
 	for sc.Scan() {
+		line := sc.Text()
+		if isBrowserStderrNoise(line) {
+			continue
+		}
 		// Chromium is chatty on stderr; keep the first lines for diagnosis only.
 		if n < 20 {
-			log.Printf("[browser] %s", sc.Text())
+			log.Printf("[browser] %s", line)
 			n++
 		}
 	}

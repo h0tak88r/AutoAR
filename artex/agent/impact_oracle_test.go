@@ -61,10 +61,20 @@ func TestImpactOracle(t *testing.T) {
 		{"tab in a path of the site", "Open Redirect", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/ho\tme")}},
 		{"script behind a redirect", "Open Redirect", refuse, []citedExchange{cite("proof", at, 302, "<script>location='//evil.test'</script>", "Location", "/home")}},
 		{"script of a redirect without a target", "Open Redirect", ok, []citedExchange{cite("proof", at, 302, "<script>location='//evil.test'</script>")}},
+		{"same host, the page with a final dot", "Open Redirect", refuse, []citedExchange{cite("proof", "https://app.test./go", 302, "", "Location", "https://app.test/x")}},
+		{"a target that cannot be read", "Open Redirect", ok, []citedExchange{cite("proof", at, 302, "", "Location", "https://[evil.test/")}},
+		{"the lowest redirect", "Open Redirect", ok, []citedExchange{cite("proof", at, 300, "", "Location", "https://evil.test/")}},
+		{"target of a page that was not modified", "Open Redirect", refuse, []citedExchange{cite("proof", at, 304, "", "Location", "https://evil.test/")}},
+		{"target of an error", "Open Redirect", refuse, []citedExchange{cite("proof", at, 400, "", "Location", "https://evil.test/")}},
+		{"target of a new object", "Open Redirect", refuse, []citedExchange{cite("proof", at, 201, "", "Location", "https://evil.test/")}},
+		{"an attribute of the page", "Open Redirect", ok, []citedExchange{cite("proof", at, 200, `<a onclick="location='//evil.test'">`)}},
+		{"a window of the page", "Open Redirect", ok, []citedExchange{cite("proof", at, 200, `<a onclick="window.open('//evil.test')">`)}},
+		{"a router of the page", "Open Redirect", ok, []citedExchange{cite("proof", at, 200, `<a onclick="router.navigate('//evil.test')">`)}},
 		{"no location", "Open Redirect", refuse, []citedExchange{cite("proof", at, 302, "moved")}},
 		{"rejected", "Open Redirect", refuse, []citedExchange{cite("proof", at, 400, "bad next")}},
 		{"empty page", "Open Redirect", refuse, []citedExchange{cite("proof", at, 200, " \n")}},
 		{"proof outweighs supporting", "Open Redirect", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/"), cite("supporting", at, 302, "", "Location", "https://evil.test")}},
+		{"verification outweighs supporting", "Open Redirect", refuse, []citedExchange{cite("supporting", at, 302, "", "Location", "https://evil.test"), cite("verification", at, 302, "", "Location", "/")}},
 		{"plain page", "Open Redirect", doubt, []citedExchange{cite("proof", at, 200, "you are leaving")}},
 		{"only a baseline", "Open Redirect", doubt, []citedExchange{cite("baseline", at, 302, "", "Location", "/")}},
 
@@ -79,6 +89,12 @@ func TestImpactOracle(t *testing.T) {
 		{"persistent xss empty submission", "Persistent Cross-Site Scripting", doubt, []citedExchange{cite("proof", at, 204, "")}},
 		{"redirect with a body", "XSS", doubt, []citedExchange{cite("proof", at, 302, `<a href="<svg>">`, "Location", "/")}},
 		{"xss, only a baseline", "XSS", doubt, []citedExchange{cite("baseline", at, 200, "page")}},
+		{"encoded, an attribute of the page ends like a handler", "XSS", refuse, []citedExchange{cite("proof", "https://app.test/s?q=%3Cb%3Ex", 200, `<meta name="a" content="b"><p>&lt;b&gt;x</p>`, "Content-Type", "text/html")}},
+		{"encoded, the page speaks of scripts", "XSS", refuse, []citedExchange{cite("proof", "https://app.test/s?q=%3Cb%3Ex", 200, "<p>&lt;b&gt;x</p><p>needs javascript: on</p>", "Content-Type", "text/html")}},
+		{"encoded, a number in brackets stands twice", "XSS", refuse, []citedExchange{cite("proof", "https://app.test/s?q=%3Cb%3E(1)%3C/b%3E", 200, "<p>&lt;b&gt;(1)&lt;/b&gt;</p><i>page (1)</i>", "Content-Type", "text/html")}},
+		{"encoded, the end of an attribute stands twice", "XSS", refuse, []citedExchange{cite("proof", "https://app.test/s?q=%3Cmeta+content%3Dx%3E", 200, `<meta name="a" content="b"><p>&lt;meta content=x&gt;</p>`, "Content-Type", "text/html")}},
+		{"encoded, and a handler with a space beside it", "XSS", ok, []citedExchange{cite("proof", "https://app.test/s?q=%3Cimg+src%3Dx+onerror+%3Dalert%60x%60%3E", 200, "<title>&lt;img src=x onerror =alert`x`&gt;</title><img src=\"x\" onerror =\"alert`x`\">", "Content-Type", "text/html")}},
+		{"one value in an attribute, the last one is text", "XSS", doubt, []citedExchange{cite("proof", "https://app.test/s?q=%3Cb%3Ex&r=%3Cimg+src%3Dx%3E", 200, `<a title="&lt;b&gt;x">x</a><p>&lt;img src=x&gt;</p>`, "Content-Type", "text/html")}},
 
 		{"two accounts", "IDOR", ok, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("proof", at, 200, "a", "req:Cookie", "s=other")}},
 		{"no account", "BFLA", ok, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("proof", at, 200, "a")}},
@@ -91,14 +107,21 @@ func TestImpactOracle(t *testing.T) {
 		{"access, supporting fallback without proof", "IDOR", ok, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("supporting", at, 200, "a", "req:Cookie", "s=other")}},
 		{"access, denied proof on baseline route plus unrelated proof", "IDOR", doubt, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("proof", at, 403, "no", "req:Cookie", "s=other"), cite("proof", "https://app.test/other", 200, "ok")}},
 		{"all refused", "IDOR", refuse, []citedExchange{cite("baseline", at, 200, "a", "req:Cookie", "s=owner"), cite("proof", at, 403, "no", "req:Cookie", "s=other")}},
+		{"all refused with 401", "IDOR", refuse, []citedExchange{cite("proof", at, 401, "no", "req:Cookie", "s=other")}},
+		{"both accounts refused alike", "IDOR", refuse, []citedExchange{cite("baseline", at, 403, "no", "req:Cookie", "s=owner"), cite("proof", at, 403, "no", "req:Cookie", "s=other")}},
+		{"two objects in the body", "IDOR", ok, []citedExchange{post(cite("baseline", at, 200, "a"), "id=1"), post(cite("proof", at, 200, "b"), "id=2")}},
 		{"403 with error json still refused", "IDOR", refuse, []citedExchange{cite("baseline", at, 200, `{"id":1001,"invoice":"INV-1","customer":"alice"}`, "req:Cookie", "s=owner"), cite("proof", at, 403, `{"error":"forbidden"}`, "req:Cookie", "s=other")}},
 		{"403 disclosing owner json invoice", "IDOR", ok, []citedExchange{cite("baseline", at, 200, `{"id":1001,"invoice":"INV-1","customer":"alice","total":"88.10"}`, "req:Cookie", "s=owner"), cite("proof", at, 403, `{"error":"forbidden","id":1001,"invoice":"INV-1","customer":"alice","total":"88.10"}`, "req:Cookie", "s=other")}},
 		{"401 disclosing owner text invoice", "IDOR", ok, []citedExchange{cite("baseline", at, 200, "Invoice #1001 for Alice ($88.10)", "req:Cookie", "s=owner"), cite("proof", at, 401, "401 Unauthorized: Invoice #1001 for Alice ($88.10)", "req:Cookie", "s=other")}},
 		{"sent to the login", "Insecure Direct Object Reference", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/account/sign-in?next=/o")}},
 		{"sent to login.php", "IDOR", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/auth/login.php")}},
+		{"sent to a login beside the page", "IDOR", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "login.php")}},
+		{"sent to log-in", "IDOR", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/log-in")}},
 		{"sent to sso", "IDOR", refuse, []citedExchange{cite("proof", at, 302, "", "Location", "/sso/start")}},
 		{"substring log-in in path is not a login redirect", "IDOR", doubt, []citedExchange{cite("proof", at, 302, "", "Location", "/catalog-inventory/7")}},
 		{"substring blog-index is not a login redirect", "IDOR", doubt, []citedExchange{cite("proof", at, 302, "", "Location", "/blog-index")}},
+		{"a word that ends like a login", "IDOR", doubt, []citedExchange{cite("proof", at, 302, "", "Location", "/blogon")}},
+		{"a word that begins like a login", "IDOR", doubt, []citedExchange{cite("proof", at, 302, "", "Location", "/login-history")}},
 		{"elsewhere is no refusal", "IDOR", doubt, []citedExchange{cite("proof", at, 302, "", "Location", "/orders")}},
 		{"login page itself", "IDOR", doubt, []citedExchange{cite("proof", "https://app.test/login/step1", 302, "", "Location", "/login/step2")}},
 		{"one exchange", "Broken Object-Level Authorization", doubt, []citedExchange{cite("proof", at, 200, "a")}},
@@ -106,7 +129,10 @@ func TestImpactOracle(t *testing.T) {
 		{"two routes", "IDOR", doubt, []citedExchange{cite("baseline", at, 200, "a"), cite("proof", "https://app.test/other", 200, "a")}},
 		{"two hosts", "IDOR", doubt, []citedExchange{cite("baseline", at, 200, "a"), cite("proof", "https://api.test/go?next=x", 200, "a")}},
 
-		{"another class", "SQL injection", ok, []citedExchange{cite("proof", at, 403, "")}},
+		{"file refused", "LFI", refuse, []citedExchange{cite("proof", at+"/../../etc/passwd", 404, "")}},
+		{"file refused, the claim is blind", "Blind LFI", doubt, []citedExchange{cite("proof", at+"/../../etc/passwd", 404, "")}},
+
+		{"another class", "NoSQL injection", ok, []citedExchange{cite("proof", at, 403, "")}},
 		{"two classes", "Open Redirect to XSS", ok, []citedExchange{cite("proof", at, 403, "")}},
 	} {
 		got := ok
@@ -131,6 +157,21 @@ func TestImpactOracle(t *testing.T) {
 	if v := impactJudge(db.RecordFindingInput{VulnClass: "CWE-79", Name: "Stored XSS in profile"})([]citedExchange{cite("proof", at, 204, "")}); v.refuse != "" || v.doubt == "" {
 		t.Errorf("stored XSS in name with 204 proof: %+v, want doubt", v)
 	}
+}
+
+// An address that cannot be read proves nothing and stops nothing.
+func TestImpactRedirectAddresses(t *testing.T) {
+	const next = "next=https%3A%2F%2Fevil.test%2F"
+	to := func(page, location string) []citedExchange {
+		return []citedExchange{cite("proof", page, 302, "", "Location", location)}
+	}
+	runImpactTests(t, []impactTest{
+		{"the page cannot be read", "Open redirect", impactOK, to("https://app.test/%zz?"+next, "https://evil.test/")},
+		{"a part of the path is no address", "Open redirect", impactOK, to("https://app.test/%25zz?"+next, "https://evil.test/")},
+		{"another value is no address", "Open redirect", impactOK, to("https://app.test/go?n=%25zz&"+next, "https://evil.test/")},
+		{"a sibling of a test host, with a port", "Open redirect", impactOK, to("https://www.evil.test:8443/go?next=https%3A%2F%2Fid.evil.test%2F", "https://id.evil.test/")},
+		{"a name that begins like a test host", "Open redirect", impactOK, to("https://app.test/go?next=https%3A%2F%2Fhackerone.test%2F", "https://hackerone.test/")},
+	})
 }
 
 type exchangeRecorder struct {
@@ -168,6 +209,10 @@ func TestImpactOracleNeedsWholeExchanges(t *testing.T) {
 		if got != "" {
 			t.Errorf("%s: %s", name, got)
 		}
+	}
+	in.VulnClass = "csrf"
+	if got := run(exchangeRecorder{x: empty}, refs); got != "" {
+		t.Errorf("a class without a check: %s", got)
 	}
 }
 

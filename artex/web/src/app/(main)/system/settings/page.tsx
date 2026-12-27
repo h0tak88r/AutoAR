@@ -41,7 +41,11 @@ import {
   takeProxyFields,
   useProxyRoute,
 } from "./_state/proxy-views";
-import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
+import {
+  initialSystemSettingsPageState,
+  type SettingsInput,
+  systemSettingsPageReducer,
+} from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { ProxyPoolCard } from "./proxy-pool-card";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
@@ -99,12 +103,13 @@ export default function SystemSettingsPage() {
   // A save's response may predate the last proxy change, so the proxy fields
   // keep their cached values: they are refreshed by reading the settings again.
   // Returns the settings it cached, for actions that apply them again.
-  const apply = (saved: Settings): Settings => {
+  // savedInput names the input this save stored; the other inputs keep their unsaved edits.
+  const apply = (saved: Settings, savedInput?: SettingsInput): Settings => {
     const cached = queryClient.getQueryData<Settings>(queryKeys.settings());
     const s = keepProxyFields(saved, cached);
     const reread = proxyReadAfterSave(queryClient, saved, cached);
     reseed.current = false;
-    dispatch({ type: "settingsLoaded", settings: s });
+    dispatch({ type: "settingsLoaded", settings: s, saved: savedInput });
     // Merged against the cache as it is when written: writeQueryData first
     // waits for reads to cancel, and a proxy save may land meanwhile.
     void writeQueryData<Settings>(queryClient, queryKeys.settings(), (old) => keepProxyFields(saved, old)).finally(() =>
@@ -117,7 +122,7 @@ export default function SystemSettingsPage() {
   const workersSave = useMutation({
     mutationFn: (n: number) => api.setSettings({ workers: n }),
     onSuccess: (s) => {
-      apply(s);
+      apply(s, "workers");
       toast.success(t("Saved the concurrent worker agent count (applies to hunts started afterwards)"));
     },
     onError: saveFailed,
@@ -134,7 +139,7 @@ export default function SystemSettingsPage() {
   const pythonSave = useMutation({
     mutationFn: () => api.setSettings({ python_interpreter: pyInterp.trim() }),
     onSuccess: (s) => {
-      apply(s);
+      apply(s, "pythonInterpreter");
       toast.success(t("Saved Python interpreter config"));
     },
     onError: saveFailed,
@@ -297,7 +302,7 @@ export default function SystemSettingsPage() {
   const proxySave = useMutation({
     mutationFn: () => api.setSettings({ web_search_proxy: proxyInput.trim() }),
     onSuccess: (s) => {
-      apply(s);
+      apply(s, "webSearchProxy");
       toast.success(s.web_search_proxy ? t("Saved egress proxy") : t("Cleared egress proxy (direct connection)"));
     },
     onError: saveFailed,

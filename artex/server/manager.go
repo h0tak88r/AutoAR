@@ -92,6 +92,7 @@ type Task struct {
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
 	seedGrace            atomic.Pointer[seedGrace] // window of the last seed run, open or closed
+	branches             atomic.Pointer[int]       // hypothesis_branches of the launch options once read, -1 = not set
 	lifecycleMu          sync.RWMutex
 	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
 	// planner gate reads the persisted task row outside taskStateMu, then
@@ -758,6 +759,7 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		m.traffic.BashLoopGuard().SetCaptureEnabled(m.trafficOn)
 		m.traffic.SetTaskLogins(taskLogins(pg))
 		m.traffic.SetRelaxedTasks(m.ctfTask)
+		m.traffic.SetPolicyStart(m.constraintPolicyStart)
 	}
 	m.initOOB()
 	// LLM recording switch (off by default). The recorder reads this flag on every call.
@@ -806,6 +808,13 @@ func (m *Manager) TrafficEnabled() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.trafficOn
+}
+
+func (m *Manager) constraintPolicyStart(taskID string) pgdb.ConstraintPolicySnapshot {
+	if task, ok := m.Task(taskID); ok && task.Store != nil {
+		return task.Store.ConstraintStartSnapshot()
+	}
+	return pgdb.ConstraintPolicySnapshot{}
 }
 
 // SetTrafficEnabled persists and applies the traffic-capture toggle. Callers must
@@ -2515,6 +2524,7 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 }
 
 func (m *Manager) forgetTask(id string, numericID int64) {
+	agent.DropRaceBatches(numericID)
 	m.mu.Lock()
 	delete(m.tasks, id)
 	for _, task := range m.tasks {

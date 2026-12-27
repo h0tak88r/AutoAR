@@ -394,3 +394,12 @@ test("no other source file calls the network directly", () => {
   }
   assert.deepEqual(offenders, []);
 });
+
+test("the side menu asks for the number of pending approvals, not for their contents", async () => {
+  const { api, requests } = browser(() => ({ status: 200, body: '{"count":3}' }));
+  assert.equal(await api.interceptPendingCount(), 3);
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ["/api/intercept/pending/count"],
+  );
+});

@@ -187,6 +187,14 @@ func NewStoreWithSecret(publicBaseURL string, secret []byte) (*Store, error) {
 	}, nil
 }
 
+// PublicBaseURL returns the address under which targets reach the listener.
+func (s *Store) PublicBaseURL() string {
+	if s == nil {
+		return ""
+	}
+	return s.publicBaseURL
+}
+
 // Generation increments whenever a callback arrives or an emitting exchange is
 // correlated; traffic signal caches include it in their cache key.
 func (s *Store) Generation() uint64 {

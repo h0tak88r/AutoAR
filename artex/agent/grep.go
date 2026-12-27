@@ -94,7 +94,7 @@ func runConfinedGrepWithLimits(w *workRoot, input json.RawMessage, tc *actool.To
 	}
 	rel, err := w.rel(s.in.Path)
 	if err != nil {
-		return w.refuse(s.in.Path), nil
+		return refuseOutsidePath(), nil
 	}
 	info, err := w.Lstat(rel)
 	if err != nil {

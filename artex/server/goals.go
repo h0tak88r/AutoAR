@@ -331,7 +331,7 @@ func (s *Server) admitTaskLocked(t *Task, mode string, requirePaused, blockTimeo
 
 	status := lifecycle.Status
 	if wasTerminal || status == "paused" || status == "created" && !shouldQueue {
-		// The background reviewer leaves out a created task.
+		// AutoAR counts a hunt that has started as running; ARTEX leaves it at created.
 		// A persisted status='paused' mirrored into the lifecycle resumes
 		// to running, like a terminal revival. Only explicit operator
 		// Resume reaches this with a paused status (general admission

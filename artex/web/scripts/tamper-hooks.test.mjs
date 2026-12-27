@@ -118,3 +118,24 @@ test("a decoded response body that was cut is reported as a preview", () => {
   assert.equal(parsed.body, "<h1>hi");
   assert.equal(parsed.bodyPreviewOnly, true);
 });
+
+// The target chooses the header names, so a name found on Object.prototype must be
+// kept as an ordinary header instead of resolving to the inherited member.
+test("header maps keep names that exist on Object.prototype", () => {
+  const head = "__proto__: a\r\nconstructor: b\r\ntoString: c\r\ntoString: d";
+  const want = [
+    ["__proto__", ["a"]],
+    ["constructor", ["b"]],
+    ["toString", ["c", "d"]],
+  ];
+  const entries = (headers) => plain(Object.entries(headers));
+  const { io } = hooks.exchangeDetailToDryRunIO({
+    req: `GET / HTTP/1.1\r\nHost: api.example.test\r\n${head}\r\n\r\n`,
+    resp: `HTTP/1.1 200 OK\r\n${head}\r\n\r\n`,
+  });
+  assert.deepEqual(entries(io.request.headers), want);
+  assert.deepEqual(entries(io.response.headers), want);
+  assert.deepEqual(entries(hooks.parseHeaderLines(head)), want);
+  // The dry-run request carries them as JSON.
+  assert.match(JSON.stringify(io.response.headers), /^\{"__proto__":\["a"\],/);
+});

@@ -615,6 +615,18 @@ func scopeRowCovers(existing, cand TaskScope) bool {
 		if existing.Kind == "subdomain" {
 			return cand.Domain == existing.Domain
 		}
+	case "exact_host":
+		eDom := strings.TrimRight(strings.ToLower(strings.TrimSpace(existing.Domain)), ".")
+		cDom := strings.TrimRight(strings.ToLower(strings.TrimSpace(cand.Domain)), ".")
+		if eDom == "" || cDom == "" {
+			return false
+		}
+		if existing.Kind == "root_domain" {
+			return cDom == eDom || strings.HasSuffix(cDom, "."+eDom)
+		}
+		if existing.Kind == "subdomain" || existing.Kind == "exact_host" {
+			return cDom == eDom
+		}
 	case "ip", "cidr":
 		if existing.Net == "" || cand.Net == "" {
 			return false
@@ -761,6 +773,9 @@ const declaredScopeFilter = `(ts.source <> 'auto' OR EXISTS (
     WHERE d.task_id = ts.task_id AND d.source <> 'auto' AND (
          (d.kind IN ('root_domain','subdomain') AND ts.domain IS NOT NULL
           AND (ts.domain = d.domain OR right(ts.domain, length(d.domain)+1) = '.' || d.domain))
+      OR (d.kind = 'exact_host' AND ts.kind = 'exact_host'
+          AND rtrim(lower(btrim(ts.domain)), '.') <> ''
+          AND rtrim(lower(btrim(ts.domain)), '.') = rtrim(lower(btrim(d.domain)), '.'))
       OR (d.kind IN ('ip','cidr') AND ts.net IS NOT NULL AND ts.net <<= d.net)
     )
   ))`
@@ -784,6 +799,13 @@ scope_all AS (
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
   FROM scope_rows ts JOIN assets a ON a.domain = ts.domain
   WHERE ts.kind='subdomain'
+  UNION
+  SELECT a.id, a.company_id, a.type,
+         COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
+  FROM scope_rows ts JOIN assets a
+    ON ` + normAssetDomain + ` <> ''
+   AND ` + normAssetDomain + ` = rtrim(lower(btrim(ts.domain)), '.')
+  WHERE ts.kind='exact_host'
   UNION
   SELECT a.id, a.company_id, a.type,
          COALESCE(a.url, a.domain, a.ip, a.app_name, a.root_domain, '') AS label
@@ -1281,7 +1303,7 @@ WHERE task_id=$1 AND source <> 'auto' AND kind IN ('ip','cidr')`, taskID)
 		return false, nil
 	}
 	rows, err := s.db.Query(`SELECT kind, COALESCE(domain,'') FROM task_scope
-WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain')`, taskID)
+WHERE task_id=$1 AND source <> 'auto' AND kind IN ('root_domain','subdomain','exact_host')`, taskID)
 	if err != nil {
 		return false, err
 	}

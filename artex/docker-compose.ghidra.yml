@@ -69,6 +69,13 @@ services:
       # Ghidra's JVM-backed analysis engine is slow to initialize; give it
       # real headroom before failed checks start counting toward retries.
       start_period: 90s
+    # Same log rotation as the long-running services of docker-compose.yml:
+    # the default json-file driver keeps logs without a size limit.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     restart: unless-stopped
 
 networks:

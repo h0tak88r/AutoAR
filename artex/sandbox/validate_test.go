@@ -8,7 +8,7 @@ import (
 
 func TestValidateEnvRefusesReservedNames(t *testing.T) {
 	for _, k := range []string{"PATH", "path", "HTTP_PROXY", "https_proxy", "All_Proxy", "no_proxy",
-		"SSL_CERT_FILE", "curl_ca_bundle", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "node_extra_ca_certs",
+		"SSL_CERT_FILE", "curl_ca_bundle", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "node_extra_ca_certs", "WGETRC", "wgetrc",
 		"LD_PRELOAD", "LD_LIBRARY_PATH", "ld_audit", "BASH_ENV", "env", "GCONV_PATH", "PythonPath",
 		"SHELLOPTS", "PS4", "NODE_OPTIONS", "PERL5OPT", "GIT_SSH_COMMAND", "GLIBC_TUNABLES"} {
 		if err := ValidateEnv(map[string]string{k: "x"}); !errors.Is(err, ErrBadRequest) {
@@ -21,6 +21,22 @@ func TestValidateEnvRefusesReservedNames(t *testing.T) {
 	}
 	if err := ValidateEnv(map[string]string{"PYTHONUNBUFFERED": "1", "LANGUAGE": "en", "ENVIRONMENT": "x"}); err != nil {
 		t.Fatalf("ordinary names refused: %v", err)
+	}
+}
+
+func TestValidateProfileEnvAllowsWgetRCOnly(t *testing.T) {
+	if err := ValidateProfileEnv(map[string]string{"WGETRC": "/opt/mcp/wgetrc", "FOO": "bar"}); err != nil {
+		t.Fatalf("profile WGETRC refused: %v", err)
+	}
+	// Task exec env keeps refusing it.
+	if err := ValidateEnv(map[string]string{"WGETRC": "/x"}); !errors.Is(err, ErrBadRequest) {
+		t.Fatalf("ValidateEnv(WGETRC) = %v, want ErrBadRequest", err)
+	}
+	// Other trust/loader names stay reserved for profiles too.
+	for _, k := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "PATH", "LD_PRELOAD", "PYTHONPATH"} {
+		if err := ValidateProfileEnv(map[string]string{k: "x"}); !errors.Is(err, ErrBadRequest) {
+			t.Errorf("ValidateProfileEnv(%s) = %v, want ErrBadRequest", k, err)
+		}
 	}
 }
 

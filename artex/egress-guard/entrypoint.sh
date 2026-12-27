@@ -79,7 +79,7 @@ bootstrap_deny() {
 }
 
 remove_bootstrap_deny() {
-  [ "$MODE" = enforce ] || return 0
+  # Runs in every mode: the rule can be left over from an enforce run whose setup failed.
   while $IPT -C DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP 2>/dev/null; do
     $IPT -D DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -m comment --comment "$BOOT_CMT" -j DROP
   done

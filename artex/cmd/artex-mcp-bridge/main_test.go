@@ -80,3 +80,49 @@ func TestBridgeRequestsAndSessionReset(t *testing.T) {
 		t.Fatal("tool listing failed")
 	}
 }
+
+func TestBridgeGateTimeoutReturnsStructuredErrorWithoutReset(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	h := bridgeHandler("server", nil, map[string]actool.CoreTool{
+		"fixture": fixtureTool{call: func(ctx context.Context) (actool.Result, error) {
+			close(entered)
+			select {
+			case <-release:
+				return actool.Text("ok"), nil
+			case <-ctx.Done():
+				return actool.Result{}, ctx.Err()
+			}
+		}},
+	}, func(context.Context) error { return nil })
+
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/rpc", strings.NewReader(`{"server":"server","method":"call","name":"fixture","input":{},"timeout_ms":5000}`)))
+		firstDone <- w
+	}()
+	<-entered
+
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, httptest.NewRequest("POST", "/rpc", strings.NewReader(`{"server":"server","method":"call","name":"fixture","input":{},"timeout_ms":25}`)))
+	close(release)
+	w1 := <-firstDone
+
+	if w1.Code != 200 {
+		t.Fatalf("first request status = %d, want 200", w1.Code)
+	}
+	if w2.Code != 200 {
+		t.Fatalf("gate-timeout status = %d, want 200 JSON MCPResponse", w2.Code)
+	}
+	if w2.Body.Len() == 0 {
+		t.Fatal("gate timeout returned empty HTTP 200 body")
+	}
+	var out sandbox.MCPResponse
+	if err := json.Unmarshal(w2.Body.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal gate-timeout response %q: %v", w2.Body.String(), err)
+	}
+	if out.Error == "" || out.Reset {
+		t.Fatalf("gate-timeout response = %+v, want non-empty Error and Reset=false", out)
+	}
+}
