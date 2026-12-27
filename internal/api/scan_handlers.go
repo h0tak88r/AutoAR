@@ -1376,6 +1376,10 @@ func runInProcessRescan(newScanID, scanType, target, command string) bool {
 			return runFirebaseScan(target, aggressive)
 		})
 		return true
+	case swaggerScan:
+		urls, changes := swaggerCommand(target, command)
+		startSwagger(newScanID, urls, changes)
+		return true
 	case "nuclei":
 		// Only plain global runs replay faithfully: a targeted pass ran against a
 		// list of hosts that is not stored, so runGlobalNucleiScan would

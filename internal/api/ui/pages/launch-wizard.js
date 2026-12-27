@@ -63,6 +63,8 @@
  blurb: 'Find exposed MCP (Model Context Protocol) endpoints on a domain.' },
  { id: 'csp-gadget', cat: 'Vulnerabilities', title: 'CSP Gadget Chain', accent: '#f472b6', badge: 'domain or corpus',
  blurb: 'Read-only sweep for the Mermaid + jquery-ujs + CSP-JSONP stored XSS chain: parses script-src, probes the JSONP gadget hosts a CSP allows (once, harmless callback), finds Mermaid and click-to-script libraries, and ranks hosts for a manual test. Candidates, not findings.' },
+ { id: 'swagger', cat: 'Vulnerabilities', title: 'Swagger / OpenAPI', accent: '#84cc16', badge: 'your URLs',
+ blurb: 'Reads an API document (swagger.json, YAML or the Swagger page), builds the right request for every endpoint and sends it without a login. Endpoints that answer with data are the hits.' },
  // ── Cloud & code ──
  { id: 'firebase', cat: 'Cloud & code', title: 'Firebase', accent: '#fbbf24', badge: 'per-domain',
  blurb: 'Firebase misconfiguration exposure (open DB/rules) for a domain.' },
@@ -102,6 +104,8 @@
 
   const field = (label, html) => `<label class="ff-field wiz-field"><span>${esc(label)}</span>${html}</label>`;
   const number = (id, value, min, max) => `<input type="number" id="${id}" value="${value}" min="${min}" max="${max}">`;
+
+ const webhookField = () => field('Send this scan\u2019s alerts to its own webhook (optional)', '<input id="wiz-webhook" type="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/\u2026">');
 
  const NUCLEI_MODES = [['full', 'full — all templates'], ['cves', 'cves — CVE templates'], ['panels', 'panels — login panels'], ['default-logins', 'default-logins'], ['vulnerabilities', 'vulnerabilities (non-CVE)']];
 
@@ -149,10 +153,13 @@
  check('wiz-bypass403', 'Try 403 bypass'),
  'domain_run': () => input('wiz-domain', 'Domain (e.g. example.com)') + check('wiz-skipffuf', 'Skip FFuf phase', true),
  'subdomain_run': () => input('wiz-subdomain', 'Subdomain (e.g. app.example.com)') + check('wiz-skipffuf', 'Skip FFuf phase', true),
+ swagger: () => field('Swagger or OpenAPI addresses, one per line', area('wiz-urls', 'https://example.com/path/swagger.json\nhttps://example.com/docs/index.html', 'margin-bottom:0')) +
+ check('wiz-changes', 'Also send POST, PUT, PATCH and DELETE (can change data on the target)') +
+ webhookField(),
  // /api runners keep their original forms
  nuclei: () => area('wiz-template', 'Template path/ID\n\n-- or raw YAML --\n\nid: my-template\ninfo:\n name: ...') +
  check('wiz-nuclei-targeted', 'Only hosts whose fingerprint matches the template\u2019s tech tags') +
-      field('Send this scan\u2019s alerts to its own webhook (optional)', '<input id="wiz-webhook" type="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/\u2026">'),
+      webhookField(),
     cves: () =>
       field('CVEs (none = the newest on the CVE Radar)', area('wiz-cves', 'CVE-2026-12345, CVE-2026-23456', 'min-height:64px;margin-bottom:0')) +
       `<div class="wiz-two">${field('Days since it was published', number('wiz-minage', 30, 0, 3650))}${field('CVEs each run', number('wiz-perrun', 5, 1, 25))}</div>`,
@@ -381,6 +388,11 @@
  if (!domain) throw new Error('Domain is required (or tick the every-live-host box)');
  payload = { domain };
  }
+ break;
+ case 'swagger':
+ if (!val('wiz-urls')) throw new Error('Give the address of a Swagger or OpenAPI document');
+ endpoint = '/scan/swagger';
+ payload = { urls: val('wiz-urls').split(/\s+/), changes: chk('wiz-changes') || undefined, webhook: val('wiz-webhook') || undefined };
  break;
  case 'ffuf':
  if (!val('wiz-target')) throw new Error('Target URL is required');

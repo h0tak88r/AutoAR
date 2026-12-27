@@ -431,6 +431,17 @@ func checkScheduleRoute(s *db.ScanSchedule) error {
 	if r.APIKey != nil && *r.APIKey != "" {
 		return errors.New("a schedule does not keep keys: set the key in Settings")
 	}
+	if s.Scan == "/scan/"+swaggerScan {
+		if r.Webhook != nil {
+			if _, err := readScanWebhook(*r.Webhook); err != nil {
+				return err
+			}
+		}
+		if r.URLs != nil && len(*r.URLs) > 0 {
+			_, err := swaggerURLs(*r.URLs)
+			return err
+		}
+	}
 	some := r.All != nil && *r.All || r.CVEs != nil && len(*r.CVEs) > 0 || r.Namespaces != nil && *r.Namespaces != ""
 	for _, t := range []*string{r.Domain, r.Subdomain, r.URL, r.Target, r.Repo, r.Bucket} {
 		if t == nil || *t == "" {
@@ -494,6 +505,16 @@ func scheduleTarget(s *db.ScanSchedule) string {
 		if where = str(k); where != "" {
 			break
 		}
+	}
+	if list, _ := m["urls"].([]any); len(list) > 0 {
+		if where == "" {
+			where, _ = list[0].(string)
+			list = list[1:]
+		}
+		if len(list) > 0 {
+			where += fmt.Sprintf(" and %d more", len(list))
+		}
+		return where
 	}
 	if t := strings.TrimPrefix(nucleiTemplateTitle(str("template")), "Nuclei: "); t != "" {
 		on := "every live host"

@@ -466,6 +466,7 @@ func mcpStoredScanResults(scanID, tpl string, offset, limit int) map[string]any 
 		Severity  string `json:"severity,omitempty"`
 		Module    string `json:"module,omitempty"`
 		File      string `json:"file,omitempty"`
+		Curl      string `json:"curl,omitempty"`
 	}
 	str := func(m map[string]interface{}, k string) string {
 		if m == nil {
@@ -477,6 +478,9 @@ func mcpStoredScanResults(scanID, tpl string, offset, limit int) map[string]any 
 	hits := []hit{}
 	total := 0
 	for _, r := range rows {
+		if r.Kind == swaggerEndpointsKind {
+			continue // what was tested, not what was found
+		}
 		// The parser stores nuclei's keys with underscores (template_id).
 		h := hit{
 			Host:      firstNonEmpty(str(r.Raw, "host"), r.Target),
@@ -486,6 +490,7 @@ func mcpStoredScanResults(scanID, tpl string, offset, limit int) map[string]any 
 			Severity:  r.Severity,
 			Module:    r.Module,
 			File:      r.File,
+			Curl:      str(r.Raw, "curl"),
 		}
 		if info, ok := r.Raw["info"].(map[string]interface{}); ok {
 			h.Name = firstNonEmpty(str(info, "name"), h.Name)

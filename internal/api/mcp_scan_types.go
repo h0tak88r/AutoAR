@@ -68,6 +68,7 @@ var mcpScanTypes = map[string]mcpScanType{
 	"firebase":        {handler: scanFirebase, field: "domain", help: "Firebase exposure, read-only"},
 	"mcp_discovery":   {handler: scanMCPDiscovery, field: "domain", help: "exposed MCP servers"},
 	"csp_gadget":      {handler: scanCSPGadget, field: "domain", opts: []string{"corpus"}, takes: "root domain, host or URL (blank + corpus=true: every live host of every program)", help: "read-only sweep for the Mermaid + jquery-ujs + CSP-JSONP stored-XSS chain: CSP script-src parsing, JSONP gadget hosts the CSP allows (each probed once with a benign callback), Mermaid / jquery-ujs / script-gadget framework detection; hosts ranked top/high/medium/low with evidence and a hunt_hint — candidates for manual testing with your test_accounts, not findings; read them with scan_results"},
+	"swagger":         {handler: scanSwagger, field: "url", opts: []string{"urls", "changes", "webhook"}, takes: "address of a Swagger/OpenAPI document (JSON or YAML) or of the page that shows it; several in urls", help: "reads the document, builds a fitting request for every endpoint and sends it WITHOUT a login; endpoints that answer with data are hits (told on Discord or to webhook), those with a severity from low up become findings. Only GET/HEAD/OPTIONS unless changes=true. Every endpoint tested, with its status: scan_results what=file file=swagger-endpoints.json"},
 	"s3":              {handler: scanS3, field: "domain", opts: []string{"region"}, help: "S3 bucket enum + scan"},
 	"s3_bucket":       {handler: scanS3, field: "bucket", opts: []string{"region"}, takes: "bucket name or S3 URL", help: "one bucket"},
 	"github":          {handler: scanGitHub, field: "repo", takes: "owner/repo", help: "secrets in one repo"},
@@ -170,7 +171,7 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 				}
 				body["all"] = true
 			}
-		case "skip_ffuf", "no_verify", "recursion", "bypass_403":
+		case "skip_ffuf", "no_verify", "recursion", "bypass_403", "changes":
 			b, ok := v.(bool)
 			if !ok {
 				return nil, fmt.Errorf("%s must be true or false", k)
@@ -200,6 +201,32 @@ func mcpScanBody(t mcpScanType, target string, args map[string]any) (map[string]
 				return nil, fmt.Errorf("region must look like us-east-1")
 			}
 			body[k] = s
+		case "webhook":
+			if s := argStr(args, k); s != "" {
+				body[k] = s
+			}
+		case "urls":
+			list, ok := v.([]any)
+			if s, is := v.(string); is {
+				list, ok = []any{s}, true
+			}
+			urls := make([]string, 0, len(list))
+			for _, x := range list {
+				s, is := x.(string)
+				ok = ok && is
+				urls = append(urls, s)
+			}
+			if !ok {
+				return nil, fmt.Errorf("urls must be an array of addresses")
+			}
+			if len(urls) > 0 {
+				urls, err := swaggerURLs(append([]string{target}, urls...))
+				if err != nil {
+					return nil, err
+				}
+				delete(body, field)
+				body[k] = urls
+			}
 		case "namespaces":
 			list, err := mcpNamespaces(v)
 			if err != nil {
@@ -310,9 +337,10 @@ func planScanByType(typ, target, template string, args map[string]any) (scanLaun
 	if target == "" {
 		// zerodays may run its folded verifiers (smarty/zammad/php2shell)
 		// corpus-wide with no target, and csp_gadget sweeps every live host
-		// with an explicit corpus=true; every other handler type needs one.
+		// with an explicit corpus=true; swagger can have its addresses in urls;
+		// every other handler type needs one.
 		corpus, _ := args["corpus"].(bool)
-		if !(typ == "zerodays" && mcpCVEsVerifierOnly(args)) && !(typ == "csp_gadget" && corpus) {
+		if !(typ == "zerodays" && mcpCVEsVerifierOnly(args)) && !(typ == "csp_gadget" && corpus) && !(typ == swaggerScan && args["urls"] != nil) {
 			return nil, fmt.Errorf("%s needs a target (%s)", typ, t.target())
 		}
 	}

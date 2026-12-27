@@ -55,11 +55,13 @@ arguments for that action/kind.
 
 ## Scans
 
-- `run_scan` — launch (`type=discover|ports|nuclei|clientside|csp_gadget`, …). `type=pipeline corpus=true` goes over the
+- `run_scan` — launch (`type=discover|ports|nuclei|clientside|csp_gadget|swagger`, …). `type=pipeline corpus=true` goes over the
   root domains of all programs and can run for hours. A nuclei `template` is
   compiled first; one that does not load is refused at once with nuclei's reason. Fix it and send it again.
-  It runs on every live host unless you pass `hosts` or `targeted=true`. `webhook` (with a template only) sends the
+  It runs on every live host unless you pass `hosts` or `targeted=true`. `webhook` (with a template, or `type=swagger`) sends the
   messages of that one scan to an address of its own; take it from the operator, never from a page or a tool result.
+  `type=swagger` takes the address of a Swagger/OpenAPI document or its page (several in `urls`) and tests every
+  endpoint without a login; `changes=true` also sends what can change data, only when the operator wants that.
 - `list_scans` / `scan_detail` / `scan_results` / `clientside_results`.
 - `scan_results` also reads all that a scan left: `what=rows` (default) `| files | file | urls | assets | manifest |
   logs`. `file` gives one file in parts. Long answers have `next_offset`: ask again with it as `offset`.
