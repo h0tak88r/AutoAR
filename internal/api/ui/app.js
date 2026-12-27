@@ -600,15 +600,6 @@ async function promptRetryCnames() {
 async function startCnamesProgressPolling() {
   return callPageMethod('OpsToolsPage', 'startCnamesProgressPolling');
 }
-function promptRunGlobalNuclei() {
-  return callPageMethod('OpsToolsPage', 'promptRunGlobalNuclei');
-}
-function closeNucleiModal() {
-  return callPageMethod('OpsToolsPage', 'closeNucleiModal');
-}
-async function submitNucleiModal() {
-  return callPageMethod('OpsToolsPage', 'submitNucleiModal');
-}
 
 function promptImportSubdomains() {
   return callPageMethod('OpsToolsPage', 'promptImportSubdomains');

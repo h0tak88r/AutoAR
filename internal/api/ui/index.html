@@ -882,28 +882,6 @@
  </div>
 </div>
 
-<!-- Nuclei Global Scan Modal -->
-<div id="nuclei-modal" class="auth-gate" style="display:none; z-index: 1000;" aria-modal="true" role="dialog">
- <div class="auth-card" style="max-width: 600px; width: 90%; max-height: 85vh; display: flex; flex-direction: column;">
- <h2 class="auth-title" style="margin-bottom: 8px;">Run Global Nuclei Scan</h2>
- <p class="auth-sub" style="margin-bottom: 20px;">Runs against <strong>all live hosts in the database</strong> (their stored <code>https://</code> URLs) — no httpx re-probing. Enter a Nuclei template path/ID, OR paste raw YAML template code.</p>
-
- <div style="display: flex; flex-direction: column; flex: 1; min-height: 0;">
- <textarea id="nuclei-template-input" class="search-input auth-input"
- style="flex: 1; min-height: 250px; overflow-y: auto; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 1.5; padding: 12px; resize: vertical; background: var(--bg-input); color: var(--text-primary);"
- placeholder="cves/2021/CVE-2021-44228.yaml&#10;&#10;-- OR --&#10;&#10;id: custom-template&#10;info:&#10; name: Custom Scan&#10; ..."></textarea>
- </div>
-
- <input id="nuclei-scan-name" class="search-input auth-input" placeholder="Scan name (optional, e.g. log4j sweep)" style="margin-top:10px" />
- <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-top:10px;cursor:pointer"><input type="checkbox" id="nuclei-targeted" checked /> Fingerprint-targeted — only hosts matching the template&rsquo;s tech tags (fast; uncheck to sweep every host)</label>
- <label id="nuclei-private-row" style="display:none;align-items:center;gap:8px;font-size:12.5px;margin-top:10px;cursor:pointer"><input type="checkbox" id="nuclei-private" /> <span><b>Private</b> — only admins see this scan and its findings</span></label>
- <div style="display: flex; gap: 12px; justify-content: flex-end; margin-top: 20px; flex-shrink: 0;">
- <button type="button" class="btn btn-ghost" onclick="closeNucleiModal()">Cancel</button>
- <button type="button" class="btn btn-primary" onclick="submitNucleiModal()" style="background:var(--accent-purple-dim);color:var(--accent-purple);border-color:rgba(168,85,247,0.3)"> Run Scan</button>
- </div>
- </div>
-</div>
-
 <!-- Launch Wizard Modal -->
 <div id="launch-wizard-modal" class="auth-gate" style="display:none; z-index: 1100;" aria-modal="true" role="dialog">
  <div class="auth-card" style="max-width: 760px; width: 92%; max-height: 85vh; display:flex; flex-direction:column;">

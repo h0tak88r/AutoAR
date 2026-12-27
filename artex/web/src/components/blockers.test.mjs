@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const { accountsFor, Blockers, giveAccount, GiveAccount } = await import(
+const { accountsFor, Blockers, giveAccount, GiveAccount, MoreSignups, tellMoreSignups } = await import(
   "@/app/(main)/function/tasks/detail/_components/blockers"
 );
 const { QuestionList } = await import("@/app/(main)/function/tasks/detail/_components/question-banner");
@@ -54,13 +54,16 @@ test("a blocker says what stopped, which check, since when and what is needed", 
 
 test("an answer needs words, a failed check runs again without", () => {
   assert.deepEqual(buttons(show([question])).slice(1), [
+    ["", false], // a file for the answer
     ["Send to the hunt", true],
     ["Not needed", false],
   ]);
   assert.deepEqual(buttons(show([failed])).slice(1), [
+    ["", false],
     ["Re-run", false],
     ["Not needed", false],
   ]);
+  assert.match(show([question]), /<input type="file" multiple="" class="hidden"\/>.*aria-label="Upload file"/);
 });
 
 test("a host opens with one click, and needs no words", () => {
@@ -85,6 +88,61 @@ test("a host opens with one click, and needs no words", () => {
   }
   // An approval and a check can have the same number.
   assert.equal(show([host, failed]).match(/<li/g).length, 2);
+});
+
+test("a blocker that asks for a closed host has a button with its whole name", () => {
+  const needs = "The operator opens the host of the orders";
+  const long = `${"orders-".repeat(8)}eu.example.org`;
+  const html = show([{ ...fact, needs, host: long }]).replaceAll("<!-- -->", "");
+  assert.deepEqual(buttons(html).slice(2), [
+    [`Open ${long}`, false],
+    ["", false],
+    ["Send to the hunt", true],
+    ["Not needed", false],
+  ]);
+  assert.match(html, /The program does not list it\./);
+  assert.doesNotMatch(html, /truncate[^>]*>[^<]*orders-/);
+  const listed = show([{ ...question, host: "pay.example.org", listed: true }]);
+  assert.match(listed, /The program lists it\./);
+  assert.match(listed, /Open pay\.example\.org/);
+  assert.doesNotMatch(show([fact]), /Open |The program/);
+});
+
+test("5 more sign-ups are offered once all are used, up to the most a hunt gets", () => {
+  const more = (used, limit, disabled = false) =>
+    renderToStaticMarkup(
+      createElement(MoreSignups, { signups: { used, limit, max: 20 }, disabled, onAllow: () => undefined }),
+    );
+  assert.match(more(5, 5), /5 of 5 sign-ups used/);
+  assert.deepEqual(buttons(more(5, 5)), [["Allow 5 more", false]]);
+  assert.deepEqual(buttons(more(15, 15, true)), [["Allow 5 more", true]]);
+  assert.deepEqual(buttons(more(5, 10)), []);
+  assert.deepEqual(buttons(more(20, 20)), []);
+  // Before AutoAR has said how many, and for a member, the need stands there alone.
+  assert.doesNotMatch(show([{ ...fact, signups: true }]), /sign-ups used|Allow/);
+});
+
+test("the check that ran out of sign-ups hears how many there are now", async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init?.method, init?.body]);
+    return new Response('{"used":5,"limit":10,"max":20}');
+  };
+  const { api } = await import("@/lib/api");
+  await tellMoreSignups("7", "12", await api.allowMoreSignups("7"));
+  await api.answerBlocker("7", "13", "It is there", false, {
+    open: "pay.example.org",
+    attachments: [{ name: "app.apk", path: "uploads/app.apk", size: 3 }],
+  });
+  assert.deepEqual(calls[0].slice(0, 2), ["/api/hunt/engine/signups/7/more", "POST"]);
+  assert.equal(calls[1][0], "/hunt/api/tasks/7/blockers/12");
+  assert.match(calls[1][2], /5 more sign-ups\. It has 5 left/);
+  assert.deepEqual(JSON.parse(calls[2][2]), {
+    answer: "It is there",
+    not_needed: false,
+    open: "pay.example.org",
+    attachments: [{ name: "app.apk", path: "uploads/app.apk", size: 3 }],
+  });
 });
 
 test("a question says until when it waits, and what else its answer settles", () => {

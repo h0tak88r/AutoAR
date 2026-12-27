@@ -72,7 +72,8 @@ async function page({ at = '/assets', total = 1, rows = {}, counts = COUNTS, ans
     navigateTo: (view, o) => went.push(`${view}${o ? ` ${JSON.stringify(o)}` : ''}`),
     showToast: (...a) => toasts.push(a.join(' | ')),
   };
-  for (const name of ['promptRootPipeline', 'promptRunGlobalNuclei', 'promptImportSubdomains', 'promptRetryCnames']) window[name] = () => went.push(name);
+  for (const name of ['promptRootPipeline', 'promptImportSubdomains', 'promptRetryCnames']) window[name] = () => went.push(name);
+  window.openLaunchWizard = (type) => went.push(`openLaunchWizard ${type}`);
   const a = { click() { went.push(`file ${this.download}`); } };
   const ctx = vm.createContext({
     window, location, history, URLSearchParams, URL: Object.assign(function (...a) { return new URL(...a); }, { createObjectURL: (b) => b, revokeObjectURL() {} }), Response, console, setTimeout: (fn, ms) => setTimeout(fn, ms / 100), clearTimeout,

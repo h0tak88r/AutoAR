@@ -38,6 +38,7 @@ type owned struct {
 	begun        time.Time
 	readAt       time.Time
 	last         int64 // the rowid of the newest exchange read
+	links        links // the accounts of linked browsers (delete_linked.go)
 }
 
 func (t *Traffic) ownedBy(taskID string, u *url.URL) *owned {
@@ -436,8 +437,9 @@ func (o *owned) load() {
 			notes = h.Notes(o.taskID)
 		}
 	}
-	o.acc = newAccounts(logins, notes)
+	o.acc, o.links = newAccounts(logins, notes), links{logins: map[string]bool{}, ids: map[string]bool{}, wrote: map[string]bool{}, whole: true}
 	o.readMore()
+	o.links.whole, o.links.late = false, false
 }
 
 // readMore reads what was recorded since the last time. fresh says that there was
@@ -455,6 +457,7 @@ func (o *owned) replay(seen []*exchange) {
 	if len(seen) > 0 && o.begun.IsZero() {
 		o.begun = seen[0].at
 	}
+	o.learnLinked(seen)
 	for _, x := range seen { // whose the ids are can show later than the objects
 		o.acc.learn(x)
 		for _, p := range x.sent {
@@ -551,6 +554,7 @@ AND (e.method<>'GET' OR e.content_type LIKE '%json%') ORDER BY e.ts DESC, e.rowi
 			header.Add(h.Name, h.Value)
 		}
 		x.read(header, plainBody(header.Get("Content-Encoding"), reqBody), answer, findHeaderValue(hs, "Location"))
+		x.linked = o.linkedTo(x, header)
 		out = append(out, x)
 	}
 	slices.Reverse(out)
@@ -1132,7 +1136,7 @@ func (o *owned) see(x *exchange) {
 				at = append(slices.Clone(x.rest), x.coll)
 			}
 			// A test account that is named as well may have to do with it: a customer's ticket it works on.
-			clear := who == other && !slices.ContainsFunc(scalars(m, "", 0), func(p param) bool { return o.acc.login(p.value) == own })
+			clear := who == other && !slices.ContainsFunc(scalars(m, "", 0), func(p param) bool { return o.acc.login(p.value) == own }) && !o.linkedOwns(kind, m)
 			for _, v := range idValues(m, id) {
 				o.strange[addressOf(at[:len(at)-1], at[len(at)-1], v)] = clear
 			}

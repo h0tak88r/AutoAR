@@ -87,9 +87,11 @@ func runScanImport(j scanImport) {
 
 // sendNewFindings posts one message to the findings channel with what a finished
 // scan was the first to find. A scan that ran out of time can be resumed and then
-// finishes again: that message has only what came after the first one.
+// finishes again: that message has only what came after the first one. A scan with
+// a webhook of its own tells that one.
 func sendNewFindings(scanID string) {
-	if !utils.DiscordConfigured("findings") {
+	own := utils.ScanWebhook(scanID) != ""
+	if !own && !utils.DiscordConfigured("findings") {
 		return
 	}
 	toldKey := "findings_told_" + scanID
@@ -97,7 +99,12 @@ func sendNewFindings(scanID string) {
 	if err == nil && total > 0 {
 		var scan *db.ScanRecord
 		if scan, err = db.GetScan(scanID); err == nil {
-			err = utils.SendDiscord(context.Background(), "findings", triage.ScanCard(scan, total, worst, publicOrigin()))
+			card := triage.ScanCard(scan, total, worst, publicOrigin())
+			if own {
+				utils.QueueScanDiscord(scanID, "findings", card)
+			} else {
+				err = utils.SendDiscord(context.Background(), "findings", card)
+			}
 		}
 		if err == nil && scan.Status != "completed" {
 			err = db.SetSetting(toldKey, strconv.FormatInt(last, 10))

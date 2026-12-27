@@ -127,6 +127,7 @@ func DiscordBotSet() bool { return envText(DiscordBotEnv) != "" }
 type discordTarget struct {
 	channel, webhook string
 	of               string // whose it is: the id of a category, or "default"
+	own              bool   // the webhook of one scan (discord_own.go)
 }
 
 // discordTargets lists where the messages of a category go, the first choice
@@ -322,7 +323,7 @@ func (e discordRefusal) Error() string {
 	if text := why[e.status]; text != "" {
 		return text + fmt.Sprintf(" (HTTP %d)", e.status)
 	}
-	return fmt.Sprintf("Discord answered HTTP %d: %s", e.status, e.detail)
+	return strings.TrimSuffix(fmt.Sprintf("Discord answered HTTP %d: %s", e.status, e.detail), ": ")
 }
 
 // gone: asking again is no use, and another channel may take the message.
@@ -331,7 +332,7 @@ func (e discordRefusal) gone() bool {
 }
 
 // webhookTokenRE matches the secret part of the address of a webhook.
-var webhookTokenRE = regexp.MustCompile(`(/api/webhooks/[0-9]+/)[A-Za-z0-9._~-]+`)
+var webhookTokenRE = regexp.MustCompile(`(/api/(?:v[0-9]+/)?webhooks/[0-9]+/)[A-Za-z0-9._~-]+`)
 
 // RedactWebhookURL masks webhook tokens inside s (a URL or an error string
 // that embeds one, e.g. a *url.Error) so logs never carry a usable webhook.
@@ -343,7 +344,13 @@ func RedactWebhookURL(s string) string {
 // Error() is redacted, Unwrap keeps errors.Is/As working.
 type redactedErr struct{ err error }
 
-func (e redactedErr) Error() string { return RedactWebhookURL(e.err.Error()) }
+func (e redactedErr) Error() string {
+	var u *url.Error
+	if errors.As(e.err, &u) && !isDiscordWebhook(u.URL) { // another service's address says nothing of what is secret in it
+		return fmt.Sprintf("%s %s: %v", u.Op, MaskWebhook(u.URL), u.Err)
+	}
+	return RedactWebhookURL(e.err.Error())
+}
 func (e redactedErr) Unwrap() error { return e.err }
 
 // DiscordFile goes along with a card.
@@ -370,7 +377,9 @@ func postDiscord(ctx context.Context, to discordTarget, msg any, file *DiscordFi
 		_ = mw.Close()
 		body, kind = b.Bytes(), mw.FormDataContentType()
 	}
-	if to.channel != "" {
+	if to.own {
+		_, err = discordCallBy(ctx, ownWebhookClient, http.MethodPost, to.webhook, "", body, kind)
+	} else if to.channel != "" {
 		_, err = discordCall(ctx, http.MethodPost, discordAPI+"/channels/"+to.channel+"/messages", envText(DiscordBotEnv), body, kind)
 	} else {
 		_, err = discordCall(ctx, http.MethodPost, to.webhook, "", body, kind)
@@ -383,6 +392,10 @@ func postDiscord(ctx context.Context, to discordTarget, msg any, file *DiscordFi
 // Discord itself. Nothing of an alert in several parts gets lost that way.
 // Without botToken the address speaks for itself: it is a webhook's.
 func discordCall(ctx context.Context, method, url, botToken string, body []byte, kind string) ([]byte, error) {
+	return discordCallBy(ctx, discordClient, method, url, botToken, body, kind)
+}
+
+func discordCallBy(ctx context.Context, client *http.Client, method, url, botToken string, body []byte, kind string) ([]byte, error) {
 	var last error
 	for try := 1; try <= 4; try++ {
 		req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
@@ -397,7 +410,7 @@ func discordCall(ctx context.Context, method, url, botToken string, body []byte,
 			req.Header.Set("Authorization", "Bot "+botToken)
 		}
 		wait := time.Duration(try) * time.Second
-		resp, err := discordClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			last = fmt.Errorf("Discord could not be reached: %w", redactedErr{err}) //nolint:staticcheck // a name
 		} else {

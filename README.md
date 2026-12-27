@@ -207,7 +207,7 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | Scheduled scans | Any scan, or a nuclei template, at a set time: once or every day, week or month (**New scan → Schedule**). **CVE templates** runs a few CVEs each time, every CVE once, for example 5 a day once they are 30 days old. An agent sets them with the MCP tool `schedules` |
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, run an official or pull-request template on all live targets, after you read it, edit it or replace it, and approve it. A click on any CVE opens it: say whether it ran and whether it is validated or a false positive, and save your own template on it. Saving starts nothing; every run of that CVE then uses it. An agent does the same over MCP, and its template waits for your approval. Every PoC is read before it counts: fakes, empty or deleted repositories and adverts are turned down, a check that only reads a version is kept and labelled so, and a CVE you remove stays removed |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download. A template that nuclei cannot load is refused when you start or schedule the scan, with nuclei's reason |
-| Findings and reports | One list of what scans, hunts and people found, each with a label, a report and comments; manual and bulk entry, a finding for every report you sent to a platform, and Discord delivery. Shared with team members |
+| Findings and reports | One list of what scans, hunts and people found, each with a label, a report, comments and files; manual and bulk entry, a finding for every report you sent to a platform, and Discord delivery. Shared with team members |
 | Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
@@ -251,7 +251,7 @@ They are licensed [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-n
 
 ### Findings, reporting, and automation
 
-Findings combines scanner output, what hunts found, manual findings, and your reports on HackerOne, Bugcrowd, YesWeHack and Cantina in one list. The reports are read every 15 minutes. One that no finding has a link to gets a finding of its own; Found by names who sent it, Shared with everybody else on it. HackerOne names a report that a teammate sent only when you got a bounty for it; for the others, paste the links of the reports into Bulk add, one per line. Each finding has a label, a severity, a program, a report and comments. AutoAR writes the report with the captured requests in full, checks it, and says when it is [ready to submit](docs/REPORTS.md). It does not submit reports to bug bounty platforms.
+Findings combines scanner output, what hunts found, manual findings, and your reports on HackerOne, Bugcrowd, YesWeHack and Cantina in one list. The reports are read every 15 minutes. One that no finding has a link to gets a finding of its own; Found by names who sent it, Shared with everybody else on it. HackerOne names a report that a teammate sent only when you got a bounty for it; for the others, paste the links of the reports into Bulk add, one per line. Each finding has a label, a severity, a program, a report, comments and files. AutoAR writes the report with the captured requests in full, checks it, and says when it is [ready to submit](docs/REPORTS.md). It does not submit reports to bug bounty platforms.
 
 Findings are shared by the team. Members add, edit, label and delete findings, comment, write reports, sync platform reports and send findings to Discord. They do not see bounty amounts.
 
@@ -952,6 +952,10 @@ only sends: it reads no messages and needs no privileged intent. The token is ne
 
 **With webhooks.** Each kind takes a webhook URL instead (**Edit**), a public `https` one. A channel of the bot goes first.
 
+**One scan, one webhook.** **Run nuclei template** takes a webhook for that scan alone: its start, hits, findings and end
+go there instead of the channels above, muted or not. Rescans, resumed and scheduled runs keep it. The address is not
+shown again, and if it stops working the messages go to the usual channel.
+
 When Discord refuses a channel for good (deleted, or the bot may not write there), the message goes to the next place
 in the table instead of getting lost. **Test** sends a card to one place and says what is wrong with it. The switches mute one kind or all.
 
@@ -1279,7 +1283,7 @@ The Docker Compose file has one (`--profile localdb`), see [Installation](#insta
   it by itself at the start with `AUTOAR_AUTO_RESTORE=true`. On the command line `autoar db restore --yes` does
   it; restart AutoAR afterwards. Stop the hunt engine before you restore its database with
   `autoar db restore --key autoar-hunt-db/<name>/<time>.dump --yes --force`.
-- **Growth:** `subdomains`, `scan_artifacts`, `scan_files` and `monitor_changes` grow without bound by design.
+- **Growth:** `subdomains`, `scan_artifacts`, `scan_files` (with the files of findings) and `monitor_changes` grow without bound by design.
   On long-running instances, delete old scans periodically and run `VACUUM`/`pg_repack` on Postgres —
   800k+ subdomain rows are normal for active targets.
 

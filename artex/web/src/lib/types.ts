@@ -523,12 +523,20 @@ export interface Blocker {
   since: string;
   intent_id?: string;
   intent?: string;
-  host?: string;
+  host?: string; // of another kind than host: the closed host that it asks to open
   listed?: boolean; // the program's scope covers the host
   call?: string; // what runs when the host opens, when more than the host is asked for
   account?: boolean; // a saved test account may be all it needs
+  signups?: boolean; // the hunt has used up its sign-ups, and an admin can allow more
   until?: string; // when the check goes on without an answer
   same?: string[]; // the other intents and facts that one answer settles
+}
+
+// How many addresses for sign-ups a hunt has used, how many it may use, and the most a hunt can get.
+export interface HuntSignups {
+  used: number;
+  limit: number;
+  max: number;
 }
 
 export interface ExplorationNodeQuery {

@@ -58,6 +58,9 @@ type InterceptAudit struct {
 	// HumanOnly marks a request Turbo never accepts: only an operator decides
 	// it. It is set when the row is written and never changes.
 	HumanOnly bool `json:"human_only,omitempty"`
+	// ByPerson marks a target request that a person makes and allows with one click
+	// (AutoAR). Its task did not ask, so it does not matter whether its gate is on.
+	ByPerson bool `json:"by_person,omitempty"`
 }
 
 // JudgeAnswer is the judge's closed answer to one code-owned question: Answer is
@@ -81,7 +84,7 @@ type InterceptTarget struct {
 	PinVersion  int       `json:"pin_version,omitempty"`
 	PinnedIPs   []string  `json:"pinned_ips,omitempty"`
 	Reason      string    `json:"reason,omitempty"` // no_pin | new_ip | revoked
-	Outcome     string    `json:"outcome"`          // requested | pinned | denied | pin_match | exempt | rule_blocked | resolve_failed | too_many | gate_unavailable
+	Outcome     string    `json:"outcome"`          // requested | pinned | denied | pin_match | exempt | rule_blocked | resolve_failed | too_many | gate_unavailable | closed
 	// NameOnlyEffective: requested, or used, for traffic that went through a
 	// proxy, which chose the address. A pin created from such a request records
 	// it; a connection the platform opens itself still compares the addresses.

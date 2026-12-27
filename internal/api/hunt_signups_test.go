@@ -3,13 +3,17 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/gmail"
 	"github.com/h0tak88r/AutoAR/internal/gmail/fakegoogle"
@@ -232,6 +236,171 @@ func TestHuntSignupAddresses(t *testing.T) {
 	}
 	programPauseStatesInvalidate()
 	refused("a paused program", http.StatusForbidden, other.asks("host", "app.acme.example"), "right now")
+}
+
+// signupsPath is where the admin sees how many addresses a hunt has had, and allows more.
+func (h shown) signupsPath() string { return "/api/hunt/engine/signups/" + h.task }
+
+// The admin lets one hunt have 5 more, as often as it needs up to 20 in all. No member does,
+// and no agent of a hunt.
+func TestHuntGetsMoreSignups(t *testing.T) {
+	x := newSignupTest(t)
+	hunt, other := x.hunt(), x.hunt()
+	is := func(what string, code int, out map[string]any, used, limit int) {
+		t.Helper()
+		if want := (map[string]any{"used": float64(used), "limit": float64(limit), "max": 20.0}); code != http.StatusOK || !maps.Equal(out, want) {
+			t.Errorf("%s: %d %v, want %v", what, code, out, want)
+		}
+	}
+	has := func(h shown, used, limit int) {
+		t.Helper()
+		code, out := x.do("s1", "GET", h.signupsPath(), nil)
+		is("hunt "+h.task, code, out, used, limit)
+	}
+	usedUp := func(limit int) string {
+		t.Helper()
+		code, out := x.ask("address", hunt.asks("host", "app.acme.example"))
+		says := fmt.Sprint(out["error"])
+		if code != http.StatusConflict || !strings.HasPrefix(says, fmt.Sprintf("This hunt has had its %d addresses. Use the accounts it already has first, list_task_credentials", limit)) {
+			t.Errorf("one more than %d: %d %v", limit, code, out)
+		}
+		return says
+	}
+	has(hunt, 0, 5)
+	for range 5 {
+		x.address(hunt, "app.acme.example")
+	}
+	has(hunt, 5, 5)
+	if says := usedUp(5); !strings.Contains(says, "ask_operator") || !strings.Contains(says, "the operator can allow 5 more") {
+		t.Errorf("the hunt is not told how it goes on: %s", says)
+	}
+
+	// Not for a member. An agent of a hunt has at most the token of the engine.
+	for method, path := range map[string]string{"GET": hunt.signupsPath(), "POST": hunt.signupsPath() + "/more"} {
+		if code, out := x.do("s1", method, path, nil, "X-Role", roleMember); code != http.StatusForbidden || out["limit"] != nil {
+			t.Errorf("%s by a member: %d %v", method, code, out)
+		}
+	}
+	t.Setenv("AUTOAR_JWT_SECRET", "unit-test-secret-key-please-ignore")
+	t.Setenv("AUTOAR_API_AUTH_DISABLED", "")
+	t.Setenv("DASHBOARD_USER", "ann")
+	t.Setenv("DASHBOARD_PASSWORD", "fixture-"+strings.Repeat("p", 6))
+	resetAuthStateForTest()
+	t.Cleanup(resetAuthStateForTest)
+	pages := gin.New()
+	registerHuntEngineRoutes(pages, supabaseJWTAuth())
+	for _, tok := range []string{x.token, huntTestSecret, hunt.grant, ""} {
+		for method, path := range map[string]string{"GET": hunt.signupsPath(), "POST": hunt.signupsPath() + "/more"} {
+			r := httptest.NewRequest(method, path, nil)
+			if tok != "" {
+				r.Header.Set("Authorization", "Bearer "+tok)
+			}
+			w := httptest.NewRecorder()
+			if pages.ServeHTTP(w, r); w.Code != http.StatusUnauthorized {
+				t.Errorf("%s with what a hunt could hold: %d %s", method, w.Code, w.Body)
+			}
+		}
+	}
+	has(hunt, 5, 5)
+
+	code, out := x.do("s1", "POST", hunt.signupsPath()+"/more", nil)
+	is("5 more", code, out, 5, 10)
+	if code, out := x.ask("address", hunt.asks("host", "app.acme.example")); code != http.StatusCreated || out["left"] != 4.0 {
+		t.Errorf("the sixth: %d %v", code, out)
+	}
+	// Two clicks at once are two times 5.
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			w := httptest.NewRecorder()
+			if x.r.ServeHTTP(w, httptest.NewRequest("POST", hunt.signupsPath()+"/more", nil)); w.Code != http.StatusOK {
+				t.Errorf("one of two at once: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+	wg.Wait()
+	if code, out := x.do("s1", "POST", hunt.signupsPath()+"/more", nil); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "20 accounts") {
+		t.Errorf("more than 20: %d %v", code, out)
+	}
+	has(hunt, 6, 20)
+	has(other, 0, 5)
+	for range 14 {
+		x.address(hunt, "app.acme.example")
+	}
+	if says := usedUp(20); strings.Contains(says, "ask_operator") {
+		t.Errorf("the hunt is told to ask for what it cannot get: %s", says)
+	}
+	log := x.audited("hunt.signups.more")
+	slices.Sort(log)
+	line := "ann-admin | hunt.signups.more | hunt " + hunt.task + " | at most "
+	if !slices.Equal(log, []string{line + "10 accounts", line + "15 accounts", line + "20 accounts"}) {
+		t.Errorf("audited: %q", log)
+	}
+
+	// Only a hunt that may sign up has any, and with a new database of the engine the same
+	// number is another hunt.
+	if code, out := x.start(roleAdmin, nil); code != http.StatusCreated {
+		t.Fatalf("a hunt without sign-ups: %d %v", code, out)
+	}
+	without := fmt.Sprint(x.e.tasks[len(x.e.tasks)-1]["id"])
+	for _, task := range x.e.tasks {
+		if task["id"] == other.task {
+			task["created_unix"] = time.Now().Add(time.Hour).Unix()
+		}
+	}
+	for _, task := range []string{without, other.task, "0", "-1", "x", "999999"} {
+		for method, path := range map[string]string{"GET": "", "POST": "/more"} {
+			if code, out := x.do("s1", method, "/api/hunt/engine/signups/"+task+path, nil); code != http.StatusNotFound || out["error"] == nil {
+				t.Errorf("%s of hunt %s: %d %v", method, task, code, out)
+			}
+		}
+	}
+}
+
+// The same over MCP, for an admin's token only.
+func TestHuntGetsMoreSignupsOverMCP(t *testing.T) {
+	x := newSignupTest(t)
+	hunt := x.hunt()
+	r, admin := mcpTestEngine(t)
+	_, member := mcpMemberIssue(t, "team")
+	call := huntMCPCaller(t, r)
+	args := func(action string) map[string]any { return map[string]any{"action": action, "id": hunt.task} }
+	has := func(limit int) {
+		t.Helper()
+		if text, isErr := call(admin, "hunt_runs", args("signups_left")); isErr || !strings.Contains(text, `"used": 0`) || !strings.Contains(text, fmt.Sprintf(`"limit": %d`, limit)) || !strings.Contains(text, `"max": 20`) {
+			t.Errorf("signups_left, want %d: %s", limit, text)
+		}
+	}
+	has(5)
+	for _, action := range []string{"signups_left", "signups_more"} {
+		if text, isErr := call(member, "hunt_runs", args(action)); !isErr || !strings.Contains(text, "admin role required") {
+			t.Errorf("%s by a member: %s", action, text)
+		}
+	}
+	if got := mcpErrText(mcpCallToolRole(mcpRoleAdmin, "hunt_runs", args("signups_more"))); !strings.Contains(got, "only reads hunts") {
+		t.Errorf("the assistant inside AutoAR: %q", got)
+	}
+	for _, tok := range []string{x.token, huntTestSecret, hunt.grant} {
+		if code, _ := mcpCall(t, r, tok, "tools/call", map[string]any{"name": "hunt_runs", "arguments": args("signups_more")}, 1); code != http.StatusUnauthorized {
+			t.Errorf("/mcp answers %d to what a hunt could hold", code)
+		}
+	}
+	has(5)
+	for _, limit := range []int{10, 15, 20} {
+		if text, isErr := call(admin, "hunt_runs", args("signups_more")); isErr || !strings.Contains(text, fmt.Sprintf(`"limit": %d`, limit)) {
+			t.Errorf("signups_more, want %d: %s", limit, text)
+		}
+	}
+	if text, isErr := call(admin, "hunt_runs", args("signups_more")); !isErr || !strings.Contains(text, "A hunt cannot get more") {
+		t.Errorf("more than 20: %s", text)
+	}
+	has(20)
+	if text, isErr := call(admin, "hunt_runs", map[string]any{"action": "signups_more", "id": "999999"}); !isErr || !strings.Contains(text, "may not sign up") {
+		t.Errorf("a hunt without sign-ups: %s", text)
+	}
+	if log := x.audited("hunt.signups.more"); len(log) != 3 || !strings.HasPrefix(log[0], "mcp-admin | hunt.signups.more | hunt "+hunt.task+" | at most 10 accounts") {
+		t.Errorf("audited: %q", log)
+	}
 }
 
 // A program also lists pages on a site of many, apps and networks. None of them is a host the

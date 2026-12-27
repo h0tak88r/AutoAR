@@ -149,6 +149,10 @@ type Service struct {
 	TmpDir   string                 // scratch dir for dumps ("" = system temp)
 	Now      func() time.Time       // injectable clock
 
+	// Restored runs after a restore; best effort. AutoAR's own does it once more when it
+	// starts again.
+	Restored func() error
+
 	// Hunt backs up the hunt engine's database along with this one; nil when
 	// there is none. HuntErr says why it cannot although one is configured.
 	Hunt    *Service
@@ -472,6 +476,9 @@ func (s *Service) Restore(ctx context.Context, key string) error {
 	}
 	if err := s.Tools.Restore(ctx, dumpPath); err != nil {
 		return fmt.Errorf("restore: %w", err)
+	}
+	if s.Restored != nil {
+		_ = s.Restored()
 	}
 	return nil
 }

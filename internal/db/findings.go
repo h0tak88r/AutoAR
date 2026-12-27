@@ -327,6 +327,9 @@ func findingDB() (triageConn, []string, error) {
 		if _, err := triageDB(); err != nil {
 			return err
 		}
+		if err := DropLostFindingFiles(); err != nil {
+			return err
+		}
 		// Off the request path: the first build on a large table takes
 		// tens of seconds.
 		startFindingSearchIndexBuild(c)

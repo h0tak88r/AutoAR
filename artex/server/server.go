@@ -57,7 +57,8 @@ var BuildVersion = "dev"
 // Server exposes the ARTEX backend over a JSON HTTP API for the shadcn/ui
 // frontend.
 type Server struct {
-	autoar *autoarMode // nil unless AutoAR runs this server (autoar_identity.go)
+	autoar *autoarMode   // nil unless AutoAR runs this server (autoar_identity.go)
+	linked linkedSignIns // what linked browsers gave to agents (autoar_linked.go)
 
 	dreamer       *dreamerService
 	dnslogService dnslogService

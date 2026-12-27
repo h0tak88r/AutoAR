@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // FindingIDByFKey returns the id of the finding with this exact fkey, or 0 when
@@ -314,32 +316,63 @@ func saveHumanVerdict(f *Finding, verdict string) error {
 	})
 }
 
-// DeleteFindings removes findings by id. Their judgements stay stored, so a
+// DeleteFindings removes findings by id, with their files. Their judgements stay stored, so a
 // later scan that sees the same hit re-creates it with the label intact.
 func DeleteFindings(ids []int64) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	c, _, err := findingDB()
+	if _, _, err := findingDB(); err != nil {
+		return 0, err
+	}
+	p, err := findingFilesDB()
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, id := range ids {
-		var got int64
-		if err := c.query(`DELETE FROM findings WHERE id = ? RETURNING id`, func(r rowScanner) error {
-			return r.Scan(&got)
-		}, id); err != nil {
+		gone, err := deleteFinding(p, id)
+		if err != nil {
 			return n, err
 		}
-		if got != 0 {
+		if gone {
 			n++
-			if err := c.exec(`DELETE FROM finding_writeups WHERE finding_id = ?`, id); err != nil {
-				return n, err
-			}
 		}
 	}
 	return n, nil
+}
+
+// deleteFinding deletes a finding with its writeup and its files, or nothing at all:
+// without the finding nobody could reach them any more. gone is false when there is none.
+func deleteFinding(p *PostgresDB, id int64) (gone bool, err error) {
+	const q = `DELETE FROM findings WHERE id = $1`
+	var hashes []string
+	err = pgx.BeginFunc(p.ctx, p.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(p.ctx, q, id)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		gone = true
+		if _, err := tx.Exec(p.ctx, `DELETE FROM finding_writeups WHERE finding_id = $1`, id); err != nil {
+			return err
+		}
+		// Not in one statement with the finding: that would not see a file which was
+		// added while it waited for the finding.
+		rows, err := tx.Query(p.ctx, `DELETE FROM finding_files WHERE finding_id = $1 RETURNING file_hash`, id)
+		if err != nil {
+			return err
+		}
+		hashes, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil || !gone {
+		return false, err
+	}
+	noteFindingWrite(q)
+	if len(hashes) > 0 { // with none it would look at every file
+		_ = dropUnusedScanFiles(hashes...) // best effort: the next deletion of a scan takes what is left
+	}
+	return true, nil
 }
 
 // DeleteFindingsByFilter removes every finding the filter matches — the same

@@ -407,6 +407,9 @@ var targetGuidance = map[string]string{
 	intercept.TargetDenied: "The call was not executed. The operator did not approve this target: do not retry it and do not reach it another way. " +
 		"If the target is still needed, correct its shape first - a full host name with its domain (host.example.com), " +
 		"not a bare name or an address taken from a redirect - and request approval again.",
+	intercept.TargetClosed: "The call was not executed and no approval was requested. Go on without this page: use a host in scope or what you already know, " +
+		"and do not fetch it with another tool or by its address. Only when the host belongs to the target, or the check cannot go on without it, " +
+		"ask for it once with network_access, if you have that tool, and do other work meanwhile.",
 	intercept.TargetResolveFailed: "The call was not executed and no approval was requested. " +
 		"This is a resolver failure on the platform side, not a block by the target. " +
 		"Do not rewrite the command, switch tools or substitute an IP address. Retry the same call later, or report the failure.",

@@ -200,7 +200,7 @@ func fakeCVESweeps(t *testing.T, none map[string]error) *[]string {
 	scheduleCVETemplate = func(cve string, _ map[string]string) (string, error) {
 		return "id: " + cve + "\ninfo:\n  name: " + cve + " Example\n", none[cve]
 	}
-	scheduleCVELaunch = func(raw, name, actor string, targeted bool) (string, string, error) {
+	scheduleCVELaunch = func(raw, name, actor string, targeted bool, webhook string) (string, string, error) {
 		cve := strings.Fields(raw)[1]
 		if cve == "CVE-2026-9199" {
 			return "", "", fmt.Errorf("%w: no such field", nuclei.ErrTemplateRefused)
@@ -302,11 +302,11 @@ func TestScheduleKeepsItsCVEsWhenTheCheckFails(t *testing.T) {
 			clock := scheduleClockAt(t, "2026-12-25T00:00:00Z")
 			started := fakeCVESweeps(t, nil)
 			fake := scheduleCVELaunch
-			scheduleCVELaunch = func(raw, name, actor string, targeted bool) (string, string, error) {
+			scheduleCVELaunch = func(raw, name, actor string, targeted bool, webhook string) (string, string, error) {
 				if err := checkTemplateLoads(goodAITemplate); err != nil {
 					return "", "", err
 				}
-				return fake(raw, name, actor, targeted)
+				return fake(raw, name, actor, targeted, webhook)
 			}
 			radarCVE(t, "CVE-2026-9201", "2026-11-02", "merged")
 			radarCVE(t, "CVE-2026-9202", "2026-11-01", "merged")

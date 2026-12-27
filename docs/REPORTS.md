@@ -37,6 +37,16 @@ a hunt recorded, or from the request and response of a finding, and never from a
 - **Objects left in the test accounts** are listed with their ids and how to remove them. They are no reason to hold a report back.
 - **Nothing internal**: no evidence, traffic or step numbers, no worker's paths, no links into AutoAR.
 
+## Files
+
+A finding keeps files beside its report: screenshots, a recording, a script, a HAR file. At most 50, each of at most 100 MB.
+
+- They are stored in the database, as the result files of scans are, and only who may read the finding gets them. There is no public link.
+- Everybody on the team can add and delete them. Both are in the activity log.
+- Pictures are shown on the page. Everything else is only downloaded, HTML and SVG too: what a target sent never runs in AutoAR.
+- They are not part of the report's text. Upload them to the platform yourself.
+- A finding that is deleted takes its files along. Deleting scans leaves them.
+
 ## When it is ready
 
 1. The title names the bug, the place and the impact.
@@ -59,3 +69,7 @@ Through MCP a finding cannot be set to validated or reportable before that. A pe
 - `action=rewrite` replaces such a text too.
 - `requests=[{"id": "…", "kind": "control", "shows": "…"}]` adds further captured requests by their traffic id.
 - `ids=[…]` queues up to 200 findings.
+
+`finding_files finding_id=12` works with the files: `action=list`, `get` (the text of a text file, of another one what it is),
+`add` and `delete`. A small file goes in as `text` or `base64`. For a larger one leave both out: the answer is an address that takes
+this one file, once, within 15 minutes, for example `curl -F file=@poc.mp4 https://autoar.example.com/api/finding-upload/…`.

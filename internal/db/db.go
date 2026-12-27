@@ -901,8 +901,9 @@ func DeleteScan(scanID string) error {
 		return err
 	}
 	_ = DeleteScanLaunchSpec(scanID) // best effort: an orphan spec only costs a row
-	_ = DeleteScanResults(scanID)    // best effort: orphan rows are swept with the next domain delete
-	_ = dropUnusedScanFiles()        // best effort: the next deletion takes what this one leaves
+	_ = DeleteScanWebhook(scanID)
+	_ = DeleteScanResults(scanID) // best effort: orphan rows are swept with the next domain delete
+	_ = dropUnusedScanFiles()     // best effort: the next deletion takes what this one leaves
 	return nil
 }
 

@@ -185,15 +185,7 @@ func (s *Server) startScopeGuard() {
 	})
 	s.m.interceptor.SetNetworkGuarded(func() bool { return true })
 	s.m.interceptor.SetBrowserGuarded(s.runsOwnBrowsers)
-	s.m.interceptor.SetGuardLets(func(conversationID int64) func(string, int) bool {
-		p, err := s.scopePolicy(scopeguard.Owner{ConversationID: conversationID}, never)
-		return func(host string, port int) bool {
-			if a, perr := netip.ParseAddr(host); host == "localhost" || perr == nil && a.Unmap().IsLoopback() {
-				return true // the chat's own servers, which the guard does not see
-			}
-			return err == nil && p.CheckName(context.Background(), host, port) == nil
-		}
-	})
+	s.m.interceptor.SetGuardLets(s.guardLets(never))
 	deletes := s.watchDeletes()
 	if tr := s.m.Traffic(); tr != nil {
 		tr.SetOwnerCheck(s.checkRewritten(never))
@@ -321,6 +313,20 @@ func publicName(host string) bool {
 	}
 	suffix, icann := publicsuffix.PublicSuffix(strings.Trim(strings.ToLower(host), "."))
 	return icann || strings.Contains(suffix, ".")
+}
+
+// guardLets tells the target gate what the guard lets a chat or a hunt reach, so that nobody
+// is asked for it.
+func (s *Server) guardLets(never []netip.Prefix) func(db.TargetScopeRef) func(string, int) bool {
+	return func(ref db.TargetScopeRef) func(string, int) bool {
+		p, err := s.scopePolicy(scopeguard.Owner{TaskID: ref.TaskID, ConversationID: ref.ConversationID}, never)
+		return func(host string, port int) bool {
+			if a, perr := netip.ParseAddr(host); ref.TaskID == 0 && (host == "localhost" || perr == nil && a.Unmap().IsLoopback()) {
+				return true // the chat's own servers, which the guard does not see
+			}
+			return err == nil && p.CheckName(context.Background(), host, port) == nil
+		}
+	}
 }
 
 // scopePolicy is what o may reach now: the scope the operator approved and the

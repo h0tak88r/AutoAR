@@ -52,6 +52,14 @@ func (s *Server) mayApprove(r *http.Request, id int64) error {
 	if p == nil {
 		return errNoApproval
 	}
+	return s.mayApproveTool(r, p.ToolName)
+}
+
+// mayApproveTool is mayApprove for a call of a tool that is not written down yet.
+func (s *Server) mayApproveTool(r *http.Request, tool string) error {
+	if !isMember(r) {
+		return nil
+	}
 	rules, err := s.m.PG().ListInterceptRules()
 	if err != nil {
 		return err
@@ -60,7 +68,7 @@ func (s *Server) mayApprove(r *http.Request, id int64) error {
 		if !strings.HasPrefix(rule.Name, intercept.ConnectorRulePrefix) {
 			continue
 		}
-		if re, err := regexp.Compile(rule.Pattern); err != nil || re.MatchString(p.ToolName) {
+		if re, err := regexp.Compile(rule.Pattern); err != nil || re.MatchString(tool) {
 			return errAdminApproves
 		}
 	}

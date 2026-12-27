@@ -2,20 +2,22 @@
 
 import * as React from "react";
 
-import { OctagonAlertIcon, PlusIcon } from "lucide-react";
+import { Loader2Icon, OctagonAlertIcon, PaperclipIcon, PlusIcon } from "lucide-react";
 import { toast } from "sonner";
 
+import { AttachmentChips } from "@/components/attachment-chips";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { formatShortDateTime, relTime } from "@/lib/format";
 import { updateQuery } from "@/lib/navigation";
-import type { Blocker, HuntTestAccount } from "@/lib/types";
+import type { Blocker, ChatAttachment, HuntSignups, HuntTestAccount } from "@/lib/types";
 
 import { SavedAccounts } from "./saved-accounts";
 
 const FOLDED = 3;
+const MORE_SIGNUPS = 5; // what AutoAR adds with one click
 
 const KIND_LABEL: Record<Blocker["kind"], string> = {
   question: t("Question"),
@@ -128,11 +130,41 @@ export function GiveAccount({
   );
 }
 
+// tellMoreSignups tells the check that ran out of sign-ups that the hunt has more now.
+export async function tellMoreSignups(taskId: string, blockerId: string, now: HuntSignups) {
+  const answer = `The operator allows this hunt ${MORE_SIGNUPS} more sign-ups. It has ${now.limit - now.used} left: signup_mail gives an address again. Go on with it.`;
+  await api.answerBlocker(taskId, blockerId, answer, false);
+}
+
+// MoreSignups says how many sign-ups the hunt has used, and allows more once they are used up.
+export function MoreSignups({
+  signups: { used, limit, max },
+  disabled,
+  onAllow,
+}: {
+  signups: HuntSignups;
+  disabled: boolean;
+  onAllow: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      <span className="text-muted-foreground tabular-nums">
+        {t("{used} of {limit} sign-ups used", { used, limit })}
+      </span>
+      {used >= limit && limit + MORE_SIGNUPS <= max && (
+        <Button size="sm" variant="outline" disabled={disabled} onClick={onAllow}>
+          <PlusIcon /> {t("Allow {count} more", { count: MORE_SIGNUPS })}
+        </Button>
+      )}
+    </div>
+  );
+}
+
 type BlockersProps = {
   taskId: string;
   /** Paused, queued or ended: an answer waits for the next run. */
   standsStill: boolean;
-  /** An admin may give the hunt an account that AutoAR has. */
+  /** An admin may give the hunt an account that AutoAR has, and more sign-ups. */
   offerSaved: boolean;
   now: number;
   onChanged: () => Promise<void>;
@@ -146,13 +178,25 @@ function BlockerRow({
   taskId,
   standsStill,
   saved,
+  signups,
+  onSignups,
   now,
   onChanged,
   onShow,
-}: Omit<BlockersProps, "offerSaved"> & { blocker: Blocker; folded: boolean; saved: HuntTestAccount[] }) {
+}: Omit<BlockersProps, "offerSaved"> & {
+  blocker: Blocker;
+  folded: boolean;
+  saved: HuntTestAccount[];
+  signups?: HuntSignups;
+  onSignups: (signups: HuntSignups) => void;
+}) {
   const [answer, setAnswer] = React.useState("");
+  const [files, setFiles] = React.useState<ChatAttachment[]>([]);
+  const [uploading, setUploading] = React.useState(false);
   const [sending, setSending] = React.useState(false);
-  const again = blocker.kind === "failed" && !answer.trim(); // needs no words to run again
+  const fileInput = React.useRef<HTMLInputElement>(null);
+  const empty = !answer.trim() && files.length === 0;
+  const again = blocker.kind === "failed" && empty; // needs no words to run again
   let sendLabel = again ? t("Re-run") : t("Send to the hunt");
   if (standsStill) sendLabel = t("Save for when it runs again");
 
@@ -168,10 +212,35 @@ function BlockerRow({
   };
   const send = (notNeeded: boolean) =>
     run(async () => {
-      const { saved } = await api.answerBlocker(taskId, blocker.id, answer.trim(), notNeeded);
+      const attachments = notNeeded ? [] : files;
+      const { saved } = await api.answerBlocker(taskId, blocker.id, answer.trim(), notNeeded, { attachments });
       if (notNeeded) return t("Closed as not needed");
       return saved ? t("Saved for the next run of the hunt") : t("Sent to the hunt");
     });
+  const open = (host: string) =>
+    run(async () => {
+      await api.answerBlocker(taskId, blocker.id, answer.trim(), false, { open: host, attachments: files });
+      return t("{host} is open for this hunt", { host });
+    });
+  const allowMore = () =>
+    run(async () => {
+      const more = await api.allowMoreSignups(taskId);
+      onSignups(more); // first: when the answer fails, a second click must not allow 5 more again
+      await tellMoreSignups(taskId, blocker.id, more);
+      return t("The hunt has {count} more sign-ups", { count: MORE_SIGNUPS });
+    });
+  // As in the chat of the hunt: the files are there for its agents at once, and the answer names them.
+  const upload = async (picked: File[]) => {
+    if (picked.length === 0) return;
+    setUploading(true);
+    try {
+      const { attachments } = await api.chatUpload("task", taskId, picked);
+      setFiles((before) => [...before, ...attachments]);
+    } catch (e) {
+      toast.error(t("Upload failed: {error}", { error: (e as Error).message }));
+    }
+    setUploading(false);
+  };
   const decide = (decision: "allowed" | "denied") =>
     run(async () => {
       await api.interceptDecide(Number(blocker.id), decision);
@@ -185,8 +254,8 @@ function BlockerRow({
   const { result, need } = blockerTexts(blocker, standsStill);
 
   return (
-    // A row with words in it stays when newer blockers push it under the fold.
-    <li className={folded && !answer ? "hidden" : "flex flex-col gap-2 border-t px-4 py-3"}>
+    // A row with words or files in it stays when newer blockers push it under the fold.
+    <li className={folded && empty && !uploading ? "hidden" : "flex flex-col gap-2 border-t px-4 py-3"}>
       <div className="flex min-w-0 items-center gap-3 text-muted-foreground text-xs">
         <span className="shrink-0 rounded bg-orange-500/15 px-1.5 py-0.5 font-medium text-orange-700 dark:text-orange-400">
           {KIND_LABEL[blocker.kind]}
@@ -251,6 +320,28 @@ function BlockerRow({
           onGive={(account) => void give(account)}
         />
       )}
+      {blocker.kind !== "host" && blocker.host && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <Button
+            size="sm"
+            className="h-auto min-h-7 max-w-full shrink whitespace-normal break-all py-1 text-start"
+            disabled={sending || uploading}
+            onClick={() => void open(blocker.host ?? "")}
+          >
+            {t("Open {host}", { host: blocker.host })}
+          </Button>
+          <span className="text-muted-foreground">
+            {blocker.listed ? t("The program lists it.") : t("The program does not list it.")}
+          </span>
+        </div>
+      )}
+      {blocker.signups && signups && (
+        <MoreSignups signups={signups} disabled={sending} onAllow={() => void allowMore()} />
+      )}
+      <AttachmentChips
+        attachments={files}
+        onRemove={(path) => setFiles((before) => before.filter((file) => file.path !== path))}
+      />
       {blocker.kind === "host" ? (
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={sending} onClick={() => void decide("allowed")}>
@@ -271,7 +362,28 @@ function BlockerRow({
             placeholder={t("What did you do or what should it know?")}
             aria-label={t("What did you do or what should it know?")}
           />
-          <Button size="sm" disabled={sending || (!answer.trim() && !again)} onClick={() => void send(false)}>
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? []); // the list is emptied with the value
+              e.target.value = "";
+              void upload(picked);
+            }}
+          />
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            disabled={sending || uploading}
+            onClick={() => fileInput.current?.click()}
+            title={t("Upload file")}
+            aria-label={t("Upload file")}
+          >
+            {uploading ? <Loader2Icon className="animate-spin" /> : <PaperclipIcon />}
+          </Button>
+          <Button size="sm" disabled={sending || uploading || (empty && !again)} onClick={() => void send(false)}>
             {sendLabel}
           </Button>
           <Button size="sm" variant="outline" disabled={sending} onClick={() => void send(true)}>
@@ -302,6 +414,19 @@ export function Blockers({ blockers, offerSaved, ...props }: BlockersProps & { b
       live = false;
     };
   }, [taskId, wanting]);
+  const [signups, setSignups] = React.useState<HuntSignups>();
+  const usedUp = offerSaved ? blockers.flatMap((b) => (b.signups ? [b.id] : [])).join() : "";
+  React.useEffect(() => {
+    if (!usedUp) return;
+    let live = true;
+    api
+      .huntSignups(taskId)
+      .then((left) => live && setSignups(left))
+      .catch(() => undefined); // this hunt may not sign up
+    return () => {
+      live = false;
+    };
+  }, [taskId, usedUp]);
   if (blockers.length === 0) return null;
   return (
     <section className="-mb-(--card-spacing) border-b bg-orange-500/5">
@@ -317,6 +442,8 @@ export function Blockers({ blockers, offerSaved, ...props }: BlockersProps & { b
             blocker={blocker}
             folded={!all && i >= FOLDED}
             saved={offerSaved ? saved : []}
+            signups={offerSaved ? signups : undefined}
+            onSignups={setSignups}
             {...props}
           />
         ))}

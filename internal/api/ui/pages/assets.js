@@ -135,7 +135,7 @@
       fields: 'domain root_domain program status tech title cname record_type ip url'.split(' '), examples: ['tech=nginx AND status==200', 'status>=500', 'cname=cloudfront.net'],
       nothing: ['No subdomains tracked', 'Launch a scan to enumerate subdomains for your domains.'],
       actions: () => [ // the scan over everything is not for every instance
-        ['pipeline', 'Root pipeline', () => window.promptRootPipeline()], ...((window.state.config || {}).tenant ? [] : [['nuclei', 'Run nuclei template', () => window.promptRunGlobalNuclei()]]),
+        ['pipeline', 'Root pipeline', () => window.promptRootPipeline()], ...((window.state.config || {}).tenant ? [] : [['nuclei', 'Run nuclei template', () => window.openLaunchWizard('nuclei')]]),
         ['import', 'Import subdomains', () => window.promptImportSubdomains()], ['chaos', 'Get subdomains from Chaos', () => window.ImportPage.chaos()], ['cnames', 'Resolve missing CNAMEs', () => window.promptRetryCnames()],
       ],
       cols: [

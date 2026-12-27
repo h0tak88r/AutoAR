@@ -421,9 +421,10 @@ func TestMCPUmbrellaAliasesCoverEveryRetiredTool(t *testing.T) {
 	// + graph (asset map) = 58,
 	// then tasks + coverage became engagements = 57.
 	// + hunt_approvals, hunt_traffic and hunt_setup (everything of the Hunt pages) = 61.
+	// + finding_files (the files of a finding) = 63.
 	// If this changes on purpose, update the number.
-	if len(mcpTools) != 62 {
-		t.Errorf("advertised tools = %d, want 62", len(mcpTools))
+	if len(mcpTools) != 63 {
+		t.Errorf("advertised tools = %d, want 63", len(mcpTools))
 	}
 }
 

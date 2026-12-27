@@ -99,7 +99,7 @@ func TestTemplateThatDoesNotLoadIsRefused(t *testing.T) {
 	pocdayCompileCheck = func(ctx context.Context, path string) error { calls++; return nuclei.ValidateTemplateFile(ctx, path) }
 	t.Cleanup(func() { pocdayCompileCheck = nuclei.ValidateTemplateFile })
 	for _, template := range []string{goodAITemplate, "http/good.yaml", "http"} {
-		id, _, err := launchGlobalNuclei(template, "", "alice", false)
+		id, _, err := launchGlobalNuclei(template, "", "alice", false, "")
 		if err != nil {
 			t.Fatalf("%.20q: %v", template, err)
 		}

@@ -538,6 +538,9 @@ func SetupAPI() *gin.Engine {
 	r.GET("/api/auth/me", auth, apiAuthMe)
 	r.POST("/api/auth/token", auth, apiAuthToken)
 	r.POST("/api/auth/change-password", auth, apiAuthChangePassword)
+	// One file for one finding, without a sign-in: the ticket in the address is the right
+	// to it (mcp_finding_files.go).
+	r.POST("/api/finding-upload/:ticket", apiFindingUpload)
 
 	// ── Dashboard data API (protected when DASHBOARD_USER/PASSWORD is set) ───
 	apiGroup := r.Group("/api")
@@ -596,6 +599,10 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/findings/:id/comments", apiListFindingComments)
 		apiGroup.POST("/findings/:id/comments", apiAddFindingComment)
 		apiGroup.DELETE("/findings/:id/comments/:cid", apiDeleteFindingComment)
+		apiGroup.GET("/findings/:id/files", apiListFindingFiles)
+		apiGroup.POST("/findings/:id/files", apiAddFindingFile)
+		apiGroup.GET("/findings/:id/files/:fid", apiGetFindingFile)
+		apiGroup.DELETE("/findings/:id/files/:fid", apiDeleteFindingFile)
 		apiGroup.GET("/notifications", apiListNotifications)
 		apiGroup.POST("/notifications/read", apiReadNotifications)
 		apiGroup.GET("/settings/discord", requireAdmin(), apiDiscordSettings)

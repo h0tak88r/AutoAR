@@ -336,7 +336,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	}
 	if alone {
 		// The guard knows no stored exemption, so nobody would be asked for a host it refuses.
-		lets := i.guardLets(c.ref.ConversationID)
+		lets := i.guardLets(c.ref)
 		ex.stored = nil
 		for _, t := range targets {
 			if lets(t.Host, t.Port) {
@@ -402,6 +402,19 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	// holds the request of a target that no pin covers.
 	slots := make([]*TargetRequest, len(checked))
 	var uses []func()
+	// Nobody is asked for what a WebFetch of a hunt may open anyway: the hosts for every hunt.
+	open := func(*checkedTarget) bool { return false }
+	if c.scope.fetches(c.tool, c.input) && i.scopeGuarded() {
+		lets := i.guardLets(c.ref)
+		open = func(ct *checkedTarget) bool {
+			if !lets(ct.Host, ct.Port) {
+				return false
+			}
+			ct.cover = coverDerived
+			uses = append(uses, func() { c.exemptUsed(ct, ex.digest) })
+			return true
+		}
+	}
 	decide := func(n int, ct *checkedTarget) TargetResult {
 		key := db.TargetKey(ct.Host, ct.Port)
 		if ex.derived[key] {
@@ -417,6 +430,17 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			}
 			// A void exemption is not a block: the target goes on like any other.
 			ct.exemptVoid = true
+		}
+		if ct.unresolved && open(ct) {
+			if c.resolve(ct, c.fresh); ct.err != nil {
+				_, res := c.block(TargetResolveFailed, "resolve_failed", ct, c.resolveFailure(ct))
+				return res
+			}
+			if rule, hit := blockRule(rules, ct); hit {
+				_, res := c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", ct.Target, rule.Reason()))
+				return res
+			}
+			return TargetResult{}
 		}
 		if ct.unresolved {
 			// Requested by name: the addresses are resolved when a human
@@ -473,6 +497,9 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 				ct.cover = coverNameOnly
 			}
 			uses = append(uses, func() { c.pinUsed(ct, pin, nameOnly) })
+			return TargetResult{}
+		}
+		if open(ct) {
 			return TargetResult{}
 		}
 		req := TargetRequest{Host: ct.Host, Port: ct.Port, Kind: ct.Kind, ResolvedIPs: ct.ips,

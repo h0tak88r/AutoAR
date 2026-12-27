@@ -122,6 +122,7 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 	outPath := filepath.Join(outDir, "nuclei-"+spec.ScanID+".json")
 
 	var mu sync.Mutex
+	tellHit := ownWebhookHits(spec.ScanID)
 	onResult := func(event *output.ResultEvent) {
 		if event == nil || event.TemplateID == "" {
 			return
@@ -129,6 +130,9 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 		mu.Lock()
 		res.Matches++
 		mu.Unlock()
+		if tellHit != nil {
+			tellHit(event)
+		}
 	}
 
 	recordScanInitiator(spec.ScanID, spec.Actor)
@@ -168,6 +172,7 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 			mu.Unlock()
 			persistNucleiScanOutput(spec.ScanID, outPath, n)
 		}()
+		noteScanWebhook(spec.ScanID)
 		stdLog(spec.ScanID, "[INFO] Targeted pass: %d host(s), template %s", len(spec.Hosts), filepath.Base(templateArg))
 		err := nuclei.RunGlobalTemplate(ctx, targets.Name(), templateArg, outPath, spec.Threads, onResult)
 		mu.Lock()
@@ -183,7 +188,7 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 // launchTargetedNuclei is the MCP/API launcher: run one template (raw YAML or
 // a path/ID) against the live hosts whose fingerprint matches the patterns.
 // Returns at once; the pass runs in the background.
-func launchTargetedNuclei(template, patterns string, maxHosts int, name, actor string) (string, string, error) {
+func launchTargetedNuclei(template, patterns string, maxHosts int, name, actor, webhook string) (string, string, error) {
 	template = strings.TrimSpace(template)
 	if template == "" {
 		return "", "", fmt.Errorf("template is required")
@@ -228,6 +233,9 @@ func launchTargetedNuclei(template, patterns string, maxHosts int, name, actor s
 		return "", "", err
 	}
 	if err := checkTemplateLoads(firstNonEmptyStr(spec.TemplatePath, template)); err != nil {
+		return "", "", err
+	}
+	if err := setScanWebhook(spec.ScanID, webhook); err != nil {
 		return "", "", err
 	}
 	utils.SafeGo("targeted-pass:"+spec.ScanID, func() { runTargetedPassFn(spec) })

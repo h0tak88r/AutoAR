@@ -26,7 +26,11 @@ type scheduleView struct {
 }
 
 func viewSchedule(s *db.ScanSchedule) scheduleView {
-	v := scheduleView{ScanSchedule: s, State: "on", ScanType: scheduleScanType(s), Target: scheduleTarget(s), When: scheduleWhen(s)}
+	shown := *s // nobody is shown the whole webhook again
+	if hook := scheduleWebhook(s.Body); hook != "" {
+		shown.Body = withScheduleWebhook(s.Body, utils.MaskWebhook(hook))
+	}
+	v := scheduleView{ScanSchedule: &shown, State: "on", ScanType: scheduleScanType(s), Target: scheduleTarget(s), When: scheduleWhen(s)}
 	switch {
 	case s.NextRunAt == 0:
 		v.State = "ended"
@@ -96,7 +100,7 @@ func saveSchedule(s *db.ScanSchedule, e scheduleEdit, actor string, admin bool) 
 		s.Private = *e.Private
 	}
 	if e.Endpoint != "" || e.scanType != "" || s.ID == 0 {
-		s.Kind, s.Scan, s.Body, s.Form = scheduleKindRoute, e.Endpoint, e.Payload, e.Form
+		s.Kind, s.Scan, s.Body, s.Form = scheduleKindRoute, e.Endpoint, keepScheduleWebhook(s.Body, e.Payload), e.Form
 		switch {
 		case e.Endpoint == scheduleKindCVEs || e.scanType == scheduleKindCVEs:
 			s.Kind = scheduleKindCVEs
@@ -252,7 +256,7 @@ func apiDeleteScanSchedule(c *gin.Context) {
 // ── MCP ──────────────────────────────────────────────────────────────────────
 
 // scheduleScanArgs are the run_scan arguments a schedule keeps.
-var scheduleScanArgs = []string{"target", "root", "template", "hosts", "max_hosts", "targeted", "corpus", "mode",
+var scheduleScanArgs = []string{"target", "root", "template", "hosts", "max_hosts", "targeted", "webhook", "corpus", "mode",
 	"skip_ffuf", "cves", "region", "no_verify", "namespaces", "min_age_days", "per_run",
 	"threads", "recursion", "bypass_403", "new_roots_only", "max_roots", "collect_only"}
 
@@ -290,6 +294,7 @@ func scheduleTool() mcpTool {
 			"hosts":        str("as in run_scan (type=nuclei)"),
 			"max_hosts":    num("as in run_scan (type=nuclei)"),
 			"targeted":     yes("as in run_scan (type=nuclei)"),
+			"webhook":      str("as in run_scan (type=nuclei); an update without it keeps the one there is, \"\" takes it away"),
 			"corpus":       yes("as in run_scan (ports, csp_gadget, pipeline)"),
 			"mode":         str("as in run_scan"),
 			"skip_ffuf":    yes("as in run_scan"),
@@ -337,6 +342,13 @@ func mcpSchedules(role string, args map[string]any) map[string]any {
 					body[k] = v
 				}
 			}
+			_, given := args["webhook"]
+			switch was := scheduleWebhook(s.Body); {
+			case e.scanType == scheduleKindCVEs && argStr(args, "webhook") != "":
+				return errors.New("webhook is only for type=nuclei with a template")
+			case !given && was != "" && e.scanType == "nuclei" && argStr(args, "template") != "":
+				body["webhook"] = utils.MaskWebhook(was) // an update that does not name it keeps it
+			}
 			if e.scanType == scanTypePipeline { // the New scan window's own request
 				var err error
 				if body, err = mcpPipelineBody(firstNonEmptyStr(argStr(args, "target"), argStr(args, "root")), argStr(args, "template"), args); err != nil {
@@ -376,11 +388,12 @@ func mcpSchedules(role string, args map[string]any) map[string]any {
 			Failed    bool     `json:"last_failed,omitempty"`
 			By        string   `json:"created_by,omitempty"`
 			Private   bool     `json:"private,omitempty"`
+			Webhook   string   `json:"webhook,omitempty"` // masked
 		}
 		rows := make([]row, 0, len(list))
 		for _, v := range list {
 			r := row{ID: v.ID, Name: v.Name, State: v.State, Type: v.ScanType, Target: v.Target, When: v.When, Timezone: v.Timezone,
-				LastScans: v.LastScans, LastNote: v.LastNote, Failed: v.LastFailed, By: v.CreatedBy, Private: v.Private}
+				LastScans: v.LastScans, LastNote: v.LastNote, Failed: v.LastFailed, By: v.CreatedBy, Private: v.Private, Webhook: scheduleWebhook(v.Body)}
 			if v.State == "on" {
 				r.NextRun = scheduleClock(v.ScanSchedule, v.NextRunAt)
 			}

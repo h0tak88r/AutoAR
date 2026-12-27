@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -39,6 +40,10 @@ func OpenBucket(name string) (*Bucket, error) {
 // Name returns the bucket name.
 func (b *Bucket) Name() string { return b.name }
 
+// R2 takes at most 5 GiB in one request. A database with many recordings on its findings
+// gets there, so what is larger than putWhole is sent in parts. Smaller in a test.
+var putWhole, putPart int64 = 4 << 30, 64 << 20
+
 // Put uploads body under key. size must be the exact byte length of body.
 func (b *Bucket) Put(ctx context.Context, key string, body io.Reader, size int64, contentType string) error {
 	key = cleanKey(key)
@@ -54,10 +59,31 @@ func (b *Bucket) Put(ctx context.Context, key string, body io.Reader, size int64
 	if contentType != "" {
 		in.ContentType = aws.String(contentType)
 	}
-	if _, err := b.client.PutObject(ctx, in); err != nil {
+	var err error
+	if size > putWhole {
+		err = b.putParts(ctx, in)
+	} else {
+		_, err = b.client.PutObject(ctx, in)
+	}
+	if err != nil {
 		return fmt.Errorf("put %s/%s: %w", b.name, key, err)
 	}
 	return nil
+}
+
+// putParts sends a large object in parts, three at a time. A file is read from the disk as
+// it goes. When it fails, the parts are deleted; what is left after a break R2 deletes itself.
+func (b *Bucket) putParts(ctx context.Context, in *s3.PutObjectInput) error {
+	_, err := manager.NewUploader(b.client, func(u *manager.Uploader) {
+		u.PartSize, u.Concurrency = putPart, 3
+		// The signature covers the content of each part. The checksums that the SDK adds by
+		// itself are newer, and not every store takes them for parts.
+		u.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		u.ClientOptions = append(u.ClientOptions, func(o *s3.Options) {
+			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		})
+	}).Upload(ctx, in)
+	return err
 }
 
 // Get opens an object for streaming. The caller must Close the result. The error

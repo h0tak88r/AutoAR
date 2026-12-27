@@ -49,13 +49,18 @@ type huntHosts struct {
 }
 
 func (s *Server) hostsOf(ctx context.Context, hunt int64, never []netip.Prefix) (huntHosts, error) {
-	t, ok := s.m.Task(strconv.FormatInt(hunt, 10))
-	if !ok {
-		return huntHosts{}, errors.New("this hunt no longer exists")
-	}
 	p, err := s.scopePolicy(scopeguard.Owner{TaskID: hunt}, never)
 	if err != nil {
 		return huntHosts{}, err
+	}
+	return s.hostsBehind(ctx, hunt, p)
+}
+
+// hostsBehind is hostsOf with a policy that was read already.
+func (s *Server) hostsBehind(ctx context.Context, hunt int64, p *sandbox.EgressPolicy) (huntHosts, error) {
+	t, ok := s.m.Task(strconv.FormatInt(hunt, 10))
+	if !ok {
+		return huntHosts{}, errors.New("this hunt no longer exists")
 	}
 	asks, err := s.m.PG().HostAsks(ctx, hunt)
 	if err != nil {
@@ -76,8 +81,17 @@ func (s *Server) hostsOf(ctx context.Context, hunt int64, never []netip.Prefix) 
 	return h, nil
 }
 
-// closed is why no click opens host in this hunt, "" when one can.
+// closed is why the hunt cannot ask for host, "" when it can.
 func (h huntHosts) closed(host string) string {
+	why := h.shut(host)
+	if why == "" && !h.gate {
+		why = "this hunt was started without approvals for new hosts"
+	}
+	return why
+}
+
+// shut is why no person opens host in this hunt, "" when one can.
+func (h huntHosts) shut(host string) string {
 	addr, err := netip.ParseAddr(host)
 	if err == nil && !h.policy.PublicAddr(addr) || !publicName(host) {
 		return "it is a private address or name, or one that is always closed"
@@ -90,11 +104,8 @@ func (h huntHosts) closed(host string) string {
 			return "the program or a rule of the operator excludes it"
 		}
 	}
-	switch {
-	case h.asks[host].Denied:
+	if h.asks[host].Denied {
 		return "the operator refused it for this hunt"
-	case !h.gate:
-		return "this hunt was started without approvals for new hosts"
 	}
 	return ""
 }

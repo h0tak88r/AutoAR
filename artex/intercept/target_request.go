@@ -21,6 +21,9 @@ const (
 	TargetApprovalPending = "TARGET_APPROVAL_PENDING"
 	// TargetDenied: the request was closed without an approval.
 	TargetDenied = "TARGET_DENIED"
+	// TargetClosed: WebFetch of a hunt behind the scope guard, which asks nobody
+	// (see fetchAsksNobody). No request was opened.
+	TargetClosed = "TARGET_CLOSED"
 	// TargetGateUnavailable: the request could not be written or read.
 	TargetGateUnavailable = "TARGET_GATE_UNAVAILABLE"
 )
@@ -49,6 +52,8 @@ type TargetRequest struct {
 	// carries, so the proxy chooses the address. Never set for a connection
 	// the platform opens itself.
 	NameOnly bool
+	// ByPerson: a person opens the host without having been asked (OpenRequest).
+	ByPerson bool
 }
 
 // TargetResult is the outcome of RequestTargets. Code is empty when every
@@ -160,6 +165,9 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	gateOn := scope.Enabled
 	if gateOn != nil && !gateOn() {
 		return TargetResult{}
+	}
+	if t, closed := i.fetchAsksNobody(scope, toolName, input, targets); closed {
+		return i.closeTarget(ctx, ref, scope, toolName, input, t)
 	}
 
 	var res TargetResult
@@ -380,6 +388,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	dec.Message = targetReasonForCall(scope, toolName, input, t, ask, nameOnly)
 	audit := auditFor(ctx, dec, input, "pending")
 	audit.MergedAsk = ask != nil
+	audit.ByPerson, audit.HumanOnly = t.ByPerson, audit.HumanOnly || t.ByPerson
 	target := db.InterceptTarget{
 		Host: t.Host, Port: t.Port, Kind: t.Kind,
 		ResolvedIPs: t.ResolvedIPs, Resolver: t.Resolver, ResolvedAt: t.ResolvedAt,

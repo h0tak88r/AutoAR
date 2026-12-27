@@ -4626,6 +4626,35 @@ html:not([data-theme="light"]) :is(#view-findings, .fx-check, #view-assets) { co
 .fx-ready li span { display: block; color: var(--text-muted); }
 .fx-ready a { color: var(--text-accent); }
 .fx-ready-acts { display: flex; gap: 6px; }
+.fx-panel.fx-drop { outline: 2px dashed var(--accent-primary); outline-offset: -8px; }
+#fx-files > div:empty { display: none; }
+.fx-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px 12px; }
+.fx-tiles > div { min-width: 0; }
+.fx-picture { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 4 / 3; padding: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg-sunken); color: var(--text-muted); cursor: zoom-in; }
+.fx-picture:hover { border-color: var(--border-bright); }
+.fx-picture:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+.fx-picture img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.fx-file { display: flex; align-items: center; gap: 8px; min-height: 34px; font-size: 13px; color: var(--text-primary); }
+.fx-file > svg { flex: none; color: var(--text-muted); }
+.fx-tiles .fx-file { gap: 0; font-size: 12px; color: var(--text-secondary); }
+.fx-file .tk-icon-btn { flex: none; }
+.fx-file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+button.fx-file-name { padding: 4px 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+button.fx-file-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+button.fx-file-name:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: -1px; border-radius: 4px; }
+.fx-file progress { flex: none; width: 90px; height: 4px; border: 0; border-radius: 2px; overflow: hidden; -webkit-appearance: none; appearance: none; background: var(--border-bright); }
+.fx-file progress::-webkit-progress-bar { background: var(--border-bright); }
+.fx-file progress::-webkit-progress-value { background: var(--accent-primary); }
+.fx-file progress::-moz-progress-bar { background: var(--accent-primary); }
+/* A picture, large: dark around it in every theme. */
+.fx-large { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: none; color: #fff; }
+.fx-large:not([open]) { display: none; }
+.fx-large::backdrop { background: rgba(2, 6, 23, 0.9); }
+.fx-large > div { box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; height: 100%; padding: 12px 16px 16px; }
+.fx-large-head { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.fx-large .tk-icon-btn { color: inherit; }
+.fx-large .tk-icon-btn:hover { border-color: currentColor; }
+.fx-large img { flex: 1 1 0; width: 100%; min-height: 0; object-fit: scale-down; }
 .fx-editor { min-height: 50vh; resize: vertical; font: 12.5px/1.6 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; }
 
 /* The report, from Markdown */

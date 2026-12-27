@@ -441,7 +441,7 @@ func TestMCPRunScanNucleiHostsAndSweepGuard(t *testing.T) {
 	var got []any
 	orig := mcpLaunchTargeted
 	t.Cleanup(func() { mcpLaunchTargeted = orig })
-	mcpLaunchTargeted = func(tpl, hosts string, max int, name, actor string) (string, string, error) {
+	mcpLaunchTargeted = func(tpl, hosts string, max int, name, actor, webhook string) (string, string, error) {
 		got = []any{tpl, hosts, max, name, actor}
 		return "scan-x", "targeted", nil
 	}
@@ -471,7 +471,7 @@ func TestLaunchTargetedNuclei(t *testing.T) {
 	orig := runTargetedPassFn
 	t.Cleanup(func() { runTargetedPassFn = orig })
 	runTargetedPassFn = func(s targetedPassSpec) targetedPassResult { done <- s; return targetedPassResult{Ran: true} }
-	id, msg, err := launchTargetedNuclei(goodAITemplate, "zoneminder", 0, "", "mcp")
+	id, msg, err := launchTargetedNuclei(goodAITemplate, "zoneminder", 0, "", "mcp", "")
 	if err != nil || id == "" || !strings.Contains(msg, "1 host") {
 		t.Fatalf("launch: %s %s %v", id, msg, err)
 	}
@@ -479,14 +479,14 @@ func TestLaunchTargetedNuclei(t *testing.T) {
 	if s.Hosts[0] != "https://zm.acme.com" || s.Raw == "" || s.Actor != "mcp" || s.Name == "" {
 		t.Fatalf("spec: %+v", s)
 	}
-	if _, _, err := launchTargetedNuclei(goodAITemplate, "nothingmatches", 0, "", "mcp"); err == nil {
+	if _, _, err := launchTargetedNuclei(goodAITemplate, "nothingmatches", 0, "", "mcp", ""); err == nil {
 		t.Fatal("no match must error")
 	}
 	unsafe := "id: x\ninfo: {name: x}\ncode:\n  - engine: [sh]\n    source: id\n"
-	if _, _, err := launchTargetedNuclei(unsafe, "zoneminder", 0, "", "mcp"); err == nil {
+	if _, _, err := launchTargetedNuclei(unsafe, "zoneminder", 0, "", "mcp", ""); err == nil {
 		t.Fatal("unsafe raw template accepted")
 	}
-	if _, _, err := launchTargetedNuclei("/etc/hosts", "zoneminder", 0, "", "mcp"); err == nil {
+	if _, _, err := launchTargetedNuclei("/etc/hosts", "zoneminder", 0, "", "mcp", ""); err == nil {
 		t.Fatal("a file outside the template folders accepted")
 	}
 }

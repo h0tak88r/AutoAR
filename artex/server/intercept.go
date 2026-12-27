@@ -452,16 +452,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, intercept.ErrAlreadyDecided) {
-			writeErr(w, 409, err.Error())
-			return
-		}
-		if errors.Is(err, db.ErrTargetPinEmpty) {
-			// Refused, not failed: the request stays open and nothing was pinned.
-			writeErr(w, 422, err.Error())
-			return
-		}
-		writeErr(w, 500, err.Error())
+		writeErr(w, decideStatus(err), err.Error())
 		return
 	}
 	if len(granted) > 0 && grantedTaskID > 0 {
@@ -475,6 +466,17 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		applyEgressGrant(resp, granted, grantErr)
 	}
 	writeJSON(w, 200, resp)
+}
+
+// decideStatus is the status of an answer to a decision that did not work.
+func decideStatus(err error) int {
+	switch {
+	case errors.Is(err, intercept.ErrAlreadyDecided):
+		return 409
+	case errors.Is(err, db.ErrTargetPinEmpty):
+		return 422 // refused, not failed: the request stays open and nothing was pinned
+	}
+	return 500
 }
 
 // maxBatchDecide bounds one batch decision request.

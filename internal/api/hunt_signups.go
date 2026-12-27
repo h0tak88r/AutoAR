@@ -21,9 +21,9 @@ import (
 
 // Sign-ups of a hunt with the connected Gmail accounts. A target can write mails with any text,
 // and an agent can be talked into things, so a hunt can do two things and nothing else:
-// get a fresh address for a sign-up on a host in its scope, at most db.HuntSignupsMax
-// times, and read the mails to such an address. Which mails those are is decided here
-// and in internal/gmail, never by what an agent asks.
+// get a fresh address for a sign-up on a host in its scope, db.HuntSignupsFirst times and more
+// often only when the admin allows it, and read the mails to such an address. Which mails
+// those are is decided here and in internal/gmail, never by what an agent asks.
 //
 // An admin can open all mail to these hunts with a switch. Then they also read the mails to
 // any address and search with words, except mails of the bounty platforms and Google.
@@ -34,12 +34,17 @@ const (
 	huntMailsMax    = 24000            // bytes: the engine cuts what an agent sees at 30000, in the middle of a mail
 
 	// huntSignupsText is what a hunt that may sign up is told.
-	huntSignupsText = "This hunt may sign up with the target's own form, at most %d accounts: the tool signup_mail gives an address for each and shows the mails that come to it, and every account is saved with save_task_credential. " +
+	huntSignupsText = "This hunt may sign up with the target's own form, at most %d accounts unless the operator allows more: the tool signup_mail gives an address for each and shows the mails that come to it, and every account is saved with save_task_credential. " +
 		"Fill in the form in the browser and really send it. A site key, a CAPTCHA field or its script in the code is no block: only a challenge that is really shown, or an answer that really refuses the form, is one. " +
 		"Such a CAPTCHA or a phone check is for the operator: ask with ask_operator, and the operator takes over the browser. Write down what was sent and what came back, word for word."
 	huntSignupsAlias = " Its addresses are made of %s, the operator's researcher address on the program's platform, as programs ask for on test accounts."
 	huntSignupsAll   = " It may also read all mail in the mailboxes of the operator: signup_mail with action=mails takes any address, and action=search finds mails by words. " +
 		"So when the target mails a code or a link to an account of the operator, look there before you ask."
+
+	// A hunt that has had all its addresses is told so, and what it can do then.
+	huntSignupsUsed = "This hunt has had its %d addresses."
+	huntSignupsHas  = " Use the accounts it already has first, list_task_credentials shows them."
+	huntSignupsAsk  = " When a check cannot do without another one, tell the operator with ask_operator that the sign-ups are used up and what the account is for: the operator can allow %d more."
 
 	// huntMailAllEnv is the setting of the switch, "on" or empty. Only the admin changes it.
 	huntMailAllEnv = "HUNT_MAIL_ALL"
@@ -92,10 +97,80 @@ func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 		}
 		c.JSON(http.StatusOK, out)
 	})
+	// How many addresses one hunt was given, and 5 more for it.
+	r.GET("/api/hunt/engine/signups/:task", auth, requireAdmin(), huntSignupsLeft)
+	r.POST("/api/hunt/engine/signups/:task/more", auth, requireAdmin(), huntSignupsMore)
 	g := r.Group(huntengine.SignupsPath, huntEngineTokenOnly)
 	g.POST("/address", huntSignupAddress)
 	g.POST("/mails", huntSignupMails)
 	g.POST("/search", huntSignupSearch)
+}
+
+// huntSignupsOf is the permission of the hunt :task, for the admin.
+func huntSignupsOf(c *gin.Context) (s db.HuntSignups, herr *huntError) {
+	task, _ := strconv.ParseInt(c.Param("task"), 10, 64)
+	s, ok, err := db.HuntSignupsOf(task)
+	if err != nil {
+		log.Printf("[hunt-signups] read: %v", err)
+		return s, huntRefuse(http.StatusInternalServerError, "The sign-ups of the hunt could not be read.")
+	}
+	none := huntRefuse(http.StatusNotFound, "This hunt may not sign up.")
+	if !ok {
+		return s, none
+	}
+	cl, err := huntengine.NewClient()
+	if err != nil {
+		return s, huntRefuse(http.StatusServiceUnavailable, "The hunt engine is not set up.")
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), huntAccountsWait)
+	defer cancel()
+	var hunt huntEngineTask
+	if err := cl.JSON(ctx, http.MethodGet, "/api/tasks/"+strconv.FormatInt(task, 10), nil, &hunt); err != nil {
+		return s, huntEngineFailure("The hunt could not be read", err, true)
+	}
+	if time.Unix(hunt.Created, 0).After(s.At.Add(huntCreateBudget)) {
+		return s, none // with a new database the engine counts from 1 again: this is another hunt
+	}
+	return s, nil
+}
+
+func huntSignupsCount(n db.HuntSignupCount) gin.H {
+	return gin.H{"used": n.Used, "limit": n.Limit, "max": db.HuntSignupsMax}
+}
+
+// huntSignupsLeft tells the admin how many addresses the hunt was given, and how many it may have.
+func huntSignupsLeft(c *gin.Context) {
+	s, herr := huntSignupsOf(c)
+	if herr != nil {
+		huntAnswer(c, 0, nil, herr)
+		return
+	}
+	n, err := db.CountHuntSignups(s.ID)
+	if err != nil {
+		log.Printf("[hunt-signups] count: %v", err)
+		herr = huntRefuse(http.StatusInternalServerError, "The sign-ups of the hunt could not be read.")
+	}
+	huntAnswer(c, http.StatusOK, huntSignupsCount(n), herr)
+}
+
+// huntSignupsMore lets the hunt have 5 more, each time the admin asks for it.
+func huntSignupsMore(c *gin.Context) {
+	s, herr := huntSignupsOf(c)
+	if herr != nil {
+		huntAnswer(c, 0, nil, herr)
+		return
+	}
+	n, err := db.AllowMoreHuntSignups(s.ID)
+	switch {
+	case errors.Is(err, db.ErrHuntSignupsMax):
+		herr = huntRefuse(http.StatusConflict, "This hunt may already make %d accounts. A hunt cannot get more.", db.HuntSignupsMax)
+	case err != nil:
+		log.Printf("[hunt-signups] allow more: %v", err)
+		herr = huntRefuse(http.StatusInternalServerError, "The sign-ups could not be saved.")
+	default:
+		auditActor(firstNonEmptyStr(currentUsername(c), "admin"), "hunt.signups.more", "hunt "+strconv.FormatInt(s.TaskID, 10), fmt.Sprintf("at most %d accounts", n.Limit))
+	}
+	huntAnswer(c, http.StatusOK, huntSignupsCount(n), herr)
 }
 
 type huntSignupAsk struct {
@@ -183,9 +258,15 @@ func huntSignupAddress(c *gin.Context) {
 		return
 	}
 	address := gmail.NewAlias(firstNonEmptyStr(huntAliasFor(p.id.home()), mailbox))
-	left, err := db.AddHuntSignup(s.ID, address, host, time.Now())
+	n, err := db.AddHuntSignup(s.ID, address, host, time.Now())
 	if errors.Is(err, db.ErrHuntSignupsUsed) {
-		refuseSignup(c, s, http.StatusConflict, fmt.Sprintf("This hunt has had its %d addresses.", db.HuntSignupsMax))
+		why := fmt.Sprintf(huntSignupsUsed, n.Limit)
+		auditSignups(s, "refused", why)
+		why += huntSignupsHas
+		if n.Limit < db.HuntSignupsMax {
+			why += fmt.Sprintf(huntSignupsAsk, db.HuntSignupsMore)
+		}
+		c.JSON(http.StatusConflict, gin.H{"error": why})
 		return
 	}
 	if err != nil {
@@ -194,7 +275,7 @@ func huntSignupAddress(c *gin.Context) {
 		return
 	}
 	auditSignups(s, "address", address+" for "+host)
-	c.JSON(http.StatusCreated, gin.H{"address": address, "host": host, "left": left})
+	c.JSON(http.StatusCreated, gin.H{"address": address, "host": host, "left": n.Left()})
 }
 
 // huntSignupMails shows a hunt the mails to an address it was given, or to any other one when

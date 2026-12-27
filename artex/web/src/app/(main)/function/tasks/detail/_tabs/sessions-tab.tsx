@@ -25,12 +25,12 @@ import {
   Trash2Icon,
   UserIcon,
   WifiOffIcon,
-  XIcon,
   ZapOffIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
 import { ApprovalExecutionFocus, useApprovalFocus, useApprovalHistory } from "@/components/approval-execution-focus";
+import { AttachmentChips } from "@/components/attachment-chips";
 import { MentionTextarea } from "@/components/mention-textarea";
 import { ScrollToBottomButton, useStickyBottomScroll } from "@/components/scroll-to-bottom-button";
 import { SideQuestionButton, SideQuestionWorkspace } from "@/components/side-question-workspace";
@@ -59,7 +59,7 @@ import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api, openSSE } from "@/lib/api";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
-import { formatBytes, formatDurationMs, formatTokens } from "@/lib/format";
+import { formatDurationMs, formatTokens } from "@/lib/format";
 import { MOCK } from "@/lib/mock/enabled";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
@@ -1925,26 +1925,11 @@ export function SessionsTab({
             {isMain && !mainSegmentUnresolved ? (
               <div className="border-t p-3">
                 {attachments.length > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-1.5">
-                    {attachments.map((a) => (
-                      <div
-                        key={a.path}
-                        className="flex items-center gap-1.5 rounded-md border bg-muted/50 px-2 py-1 text-xs"
-                        title={a.path}
-                      >
-                        <PaperclipIcon className="size-3 shrink-0 text-primary" />
-                        <span className="max-w-[160px] truncate">{a.name}</span>
-                        <span className="text-muted-foreground">{formatBytes(a.size)}</span>
-                        <button
-                          type="button"
-                          className="ms-0.5 text-muted-foreground hover:text-foreground"
-                          onClick={() => dispatch({ type: "attachmentRemoved", path: a.path })}
-                          title={t("Remove")}
-                        >
-                          <XIcon className="size-3" />
-                        </button>
-                      </div>
-                    ))}
+                  <div className="mb-2">
+                    <AttachmentChips
+                      attachments={attachments}
+                      onRemove={(path) => dispatch({ type: "attachmentRemoved", path })}
+                    />
                   </div>
                 )}
                 <input

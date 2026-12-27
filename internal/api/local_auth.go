@@ -650,8 +650,13 @@ func apiLocalAuthLogin(c *gin.Context) {
 
 // redactTokenInPath replaces the value of a `token=` query parameter with
 // "REDACTED" so session JWTs passed via query string don't appear in access logs.
-// The same goes for what Google sends a browser back to the settings page with.
+// The same goes for what Google sends a browser back to the settings page with, and for the
+// address that takes one file of a finding: its last part is the right to add it.
 func redactTokenInPath(path string) string {
+	const upload = "/finding-upload/"
+	if i := strings.Index(path, upload); i >= 0 {
+		return path[:i+len(upload)] + "REDACTED"
+	}
 	names := []string{"token="}
 	if strings.HasPrefix(path, "/settings?") {
 		names = append(names, "code=", "state=")

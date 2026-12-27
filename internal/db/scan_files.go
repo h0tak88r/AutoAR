@@ -20,7 +20,8 @@ import (
 // dashboard shows them; this is the file itself, for reading it in full and
 // for downloads. The same content is kept once, whatever number of scans wrote
 // it, compressed in parts: a file is never in memory as a whole, neither when
-// it is stored nor when it is read.
+// it is stored nor when it is read. The files of findings (finding_files.go) are
+// kept in the same tables.
 
 // scanFilePart is how much of a file one row holds, before compression.
 const scanFilePart = 4 << 20
@@ -395,16 +396,18 @@ func checkParts(ctx context.Context, tx pgx.Tx, hash string) error {
 	return nil
 }
 
-// dropUnusedScanFiles deletes the files that no scan lists any more: these, or
-// all when none is given. A scan that takes one of them at this very moment makes
-// the statement fail as a whole; the next one comes back to them.
+// dropUnusedScanFiles deletes the files that no scan and no finding has any more:
+// these, or all when none is given. A scan that takes one of them at this very moment
+// makes the statement fail as a whole; the next one comes back to them. One that a
+// finding takes meanwhile stays (keep_finding_files).
 func dropUnusedScanFiles(hashes ...string) error {
-	p, err := scanFilesDB()
+	p, err := findingFilesDB()
 	if err != nil {
 		return err
 	}
 	_, err = p.pool.Exec(p.ctx, `DELETE FROM scan_files f
 		WHERE NOT EXISTS (SELECT 1 FROM scan_artifacts a WHERE a.file_hash = f.hash)
+			AND NOT EXISTS (SELECT 1 FROM finding_files a WHERE a.file_hash = f.hash)
 			AND (cardinality($1::text[]) = 0 OR f.hash = ANY($1))`, append([]string{}, hashes...))
 	return err
 }

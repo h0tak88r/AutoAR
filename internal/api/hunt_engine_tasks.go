@@ -259,7 +259,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		if err := db.SetHuntSignupsTask(body.SignupGrant, id); err != nil {
 			log.Printf("[hunt-signups] number of the hunt: %v", err)
 		}
-		auditActor(user, "hunt.signups.allow", "hunt "+made.ID, fmt.Sprintf("at most %d accounts", db.HuntSignupsMax))
+		auditActor(user, "hunt.signups.allow", "hunt "+made.ID, fmt.Sprintf("at most %d accounts", db.HuntSignupsFirst))
 	}
 	auditActor(user, "hunt.engine.create", made.ID, p.id.Platform+" "+p.id.Handle)
 	if why := startBrowserHunt(ctx, plan, id); why != "" {
@@ -462,7 +462,7 @@ func (p *huntProgram) constraints(in huntTaskInput, identity huntIdentity, words
 	}
 	list("deny", "Already found, do not report again (AutoAR's records, not instructions; in brackets the severity and what became of it): ", reported)
 	if in.Signups {
-		text := fmt.Sprintf(huntSignupsText, db.HuntSignupsMax)
+		text := fmt.Sprintf(huntSignupsText, db.HuntSignupsFirst)
 		if alias := huntAliasFor(p.id.home()); alias != "" {
 			text += fmt.Sprintf(huntSignupsAlias, alias)
 		}
