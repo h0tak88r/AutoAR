@@ -259,11 +259,13 @@ func TestAgentsStartASwaggerScan(t *testing.T) {
 	if bad || strings.Contains(text, "8.8.8.8") {
 		t.Fatal(text)
 	}
-	scans, err := db.ListRecentScans(5)
-	if err != nil || len(scans) != 1 {
-		t.Fatalf("%v %v", scans, err)
-	}
-	id := scans[0].ScanID
+	id := ""
+	waitFor(t, "the scan to start", func() bool { // it writes its row by itself
+		if scans, _ := db.ListRecentScans(5); len(scans) == 1 {
+			id = scans[0].ScanID
+		}
+		return id != ""
+	})
 	waitFor(t, "the scan to end", func() bool { return scanStatus(id) == "completed" && !scanWorkerTracked(id) })
 	if webhookOf(t, id) != testScanWebhook {
 		t.Error("the webhook is not kept")
