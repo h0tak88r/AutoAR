@@ -27,9 +27,9 @@ import (
 // (prompts, tools and their answers) and the skills.
 func TestAgentTextsAreTheOriginals(t *testing.T) {
 	// Files ARTEX does not have. The agents read a few texts from them: networkGuardBlock, the
-	// answer to a finding that was sent without its fields, what the overview left out, and the
-	// findings of the hunt in one line each.
-	ours := []string{"agent/autoar_finding_fields.go", "agent/autoar_gate_routes.go", "agent/autoar_input_faults.go", "agent/autoar_known.go", "agent/autoar_planner.go", "agent/autoar_projection.go", "agent/autoar_summary.go", "agent/netguard.go", "agent/wireguard.go"}
+	// answer to a finding that was sent without its fields, what the overview left out, the
+	// findings of the hunt in one line each, and what to do with an account whose sign-in is saved.
+	ours := []string{"agent/autoar_creds.go", "agent/autoar_finding_fields.go", "agent/autoar_gate_routes.go", "agent/autoar_input_faults.go", "agent/autoar_known.go", "agent/autoar_planner.go", "agent/autoar_projection.go", "agent/autoar_summary.go", "agent/netguard.go", "agent/wireguard.go"}
 
 	var have []string
 	note := func(name, text string) {

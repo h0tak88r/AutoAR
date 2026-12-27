@@ -39,8 +39,9 @@ type realBrowsers struct {
 	url  string // as AutoAR's proxy passes people on: X-Test-User is who
 
 	mu    sync.Mutex
-	typed string   // what the site's text field holds
-	paths []string // what the site was asked for
+	typed string           // what the site's text field holds
+	paths []string         // what the site was asked for
+	page  http.HandlerFunc // instead of the site's own pages
 }
 
 const (
@@ -72,6 +73,10 @@ func newRealBrowsers(t *testing.T) *realBrowsers {
 		body, _ := io.ReadAll(req.Body)
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if r.page != nil {
+			r.page(w, req)
+			return
+		}
 		if req.URL.Path == "/typed" {
 			r.typed = string(body)
 			return
@@ -229,6 +234,9 @@ type watcher struct {
 
 func (r *realBrowsers) watch(user, id string) *watcher {
 	r.t.Helper()
+	// The server was made with a context that is over, so that nothing works in the background.
+	// A live view ends with it.
+	r.s.ctx = r.t.Context()
 	ctx, cancel := context.WithCancel(context.Background())
 	res, err := http.DefaultClient.Do(r.request(user, "GET", "/api/browser/stream?id="+id, "").WithContext(ctx))
 	if err != nil || res.StatusCode != 200 {

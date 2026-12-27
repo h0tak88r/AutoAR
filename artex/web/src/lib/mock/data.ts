@@ -4780,8 +4780,8 @@ export function addOwnProgram(program: OwnProgram): HuntProgramRef {
 const ownPrograms = new Map<string, OwnProgram>();
 
 export const huntTestAccounts: HuntTestAccount[] = [
-  { id: 1, host: "app.acme.example.com", login: "hunter+a", role: "user", note: "attacker" },
-  { id: 2, host: "app.acme.example.com", login: "hunter+b", role: "user", note: "victim" },
+  { id: 1, host: "app.acme.example.com", login: "hunter+a", role: "user", note: "attacker", sign_in: "ok" },
+  { id: 2, host: "app.acme.example.com", login: "hunter+b", role: "user", note: "victim", sign_in: "expired" },
 ];
 
 const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();

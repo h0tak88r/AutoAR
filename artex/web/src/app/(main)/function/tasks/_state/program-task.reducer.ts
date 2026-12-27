@@ -92,7 +92,10 @@ export function programTaskReducer(state: ProgramTaskState, action: ProgramTaskA
         ...state,
         accounts: action.accounts,
         accountsError: "",
-        accountIDs: new Set(action.accounts.map((a) => a.id).filter((id) => state.accountIDs.has(id))),
+        // First those that the hunt can start signed in as, then what the person chose.
+        accountIDs: new Set(
+          action.accounts.filter((a) => (state.accounts ? state.accountIDs.has(a.id) : a.sign_in)).map((a) => a.id),
+        ),
       };
     case "accountsFailed":
       return { ...state, accountsError: action.error };

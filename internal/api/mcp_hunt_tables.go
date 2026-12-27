@@ -194,7 +194,7 @@ var huntFormProp = map[string]any{"type": "object", "description": "the New hunt
 	"workers":                intProp("checks at the same time, 1 to 20"),
 	"timeout_minutes":        intProp("time limit, 0 = none"),
 	"blind":                  boolProp("true: the agents are not told what AutoAR already knows"),
-	"test_account_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts, ids from accounts (admin)"},
+	"test_account_ids":       map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "saved test accounts, ids from accounts (admin). Left out: the ones that have a saved sign-in; []: none"},
 	"credentials":            map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "typed test accounts {domain, username, password, note}"},
 	"signups":                boolProp("it may sign up with the connected Gmail (admin)"),
 	"turbo":                  boolProp("true gives approvals by itself, but opens no new host"),
@@ -622,6 +622,7 @@ var huntNotOverMCP = func() map[string]string {
 	add("a live stream for a page; the action that reads the same gives it at once",
 		"GET /api/exploration/activity/stream", "GET /api/exploration/activity", "GET /api/logs/stream", "GET /api/logs", "GET /api/side-questions/{requestID}/events", "GET /api/browser/stream")
 	add("the mouse and keys of a person in a browser", "POST /api/browser/input")
+	add("it keeps what a person did in a browser when they hand it back; test_accounts action=list shows what is saved", "GET /api/browser/sign-in", "POST /api/browser/sign-in")
 	add("a file from or for a person's computer",
 		"POST /api/chat/upload", "POST /api/skills/upload", "POST /api/workspace/upload", "GET /api/workspace/download", "GET /api/exploration/findings/export", "GET /api/traffic/export/har",
 		"POST /api/traffic/import/har", "GET /api/traffic/blob", "DELETE /api/uploads/{id}", "GET /api/uploads/{id}", "POST /api/uploads/{id}/chunks/{index}", "PUT /api/uploads/{id}/chunks/{index}",
@@ -641,7 +642,7 @@ var huntNotOverMCP = func() map[string]string {
 
 	add("only the hunt engine calls it, with its own token",
 		"POST /internal/hunt/llm/v1/chat/completions", "GET /internal/hunt/llm/v1/models", "POST /internal/hunt/callbacks", "GET /internal/hunt/callbacks", "GET /internal/hunt/callbacks/{id}",
-		"POST /internal/hunt/signups/address", "POST /internal/hunt/signups/given", "POST /internal/hunt/signups/mails", "POST /internal/hunt/signups/search", "POST /internal/hunt/browser-sessions", "POST /internal/hunt/records")
+		"POST /internal/hunt/signups/address", "POST /internal/hunt/signups/given", "POST /internal/hunt/signups/mails", "POST /internal/hunt/signups/search", "POST /internal/hunt/browser-sessions", "POST /internal/hunt/sign-ins/:do", "POST /internal/hunt/records")
 	add("only a linked browser calls it, with its own token",
 		"POST /api/browser-link/claim", "GET /api/browser-link", "DELETE /api/browser-link", "PUT /api/browser-link/session", "DELETE /api/browser-link/session", "POST /api/browser-link/traffic")
 	add("a person signs in to a mailbox or takes it away, and decides whether hunts may read all mail",

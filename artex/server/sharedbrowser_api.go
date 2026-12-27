@@ -34,6 +34,8 @@ func (s *Server) registerSharedBrowserRoutes(mux *apiMux) {
 	s.handle(mux, "POST /api/browser/start", perm.Authenticated, s.browserStart)
 	s.handle(mux, "POST /api/browser/control", perm.Authenticated, s.browserControl)
 	s.handle(mux, "POST /api/browser/input", perm.Authenticated, s.browserInput)
+	s.handle(mux, "GET /api/browser/sign-in", perm.Authenticated, s.browserSignIn) // AutoAR (autoar_signin_page.go)
+	s.handle(mux, "POST /api/browser/sign-in", perm.Authenticated, s.browserSaveSignIn)
 }
 
 // browserFor is the browser a request is about, with its run when it belongs to one.

@@ -232,6 +232,109 @@ test('a program that cannot be shown says why, and Try again asks once more', as
   assert.match(body(drawer(odd)[0]), /This program could not be shown: /);
 });
 
+// copyAll presses Copy all in the open drawer.
+const copyAll = (p) => drawer(p)[0].on.click({ target: { closest: (sel) => (sel === '[data-act]' ? { getAttribute: () => 'copy' } : null) } });
+
+test('Copy all takes the scope, what is out of it, the policy and the rest as text', async () => {
+  const detail = {
+    assets: ['*.example.com', 'com.example.app'], out_of_scope: ['blog.example.com'],
+    metrics: { currency: 'USD', bounty_min: 100, bounty_max: 15000, bounty_table: { low: 100, critical: 15000 }, response_efficiency: 99.4, first_response_hours: 0.5, reports_24h: 0, user_agent: 'acme-hunter', vpn_required: false, qualifying: ['IDOR'], non_qualifying: ['Self-XSS'] },
+    discovered: { total: 1234, roots: [{ domain: 'example.com', count: 1234 }], sample: ['a.example.com'] },
+    findings: { count: 9, recent: [{ id: 1, title: 'Open <admin>', severity: 'high', stage: 'reportable' }] },
+    intel: { labels: ['fast-triage'], note: 'Answers at night.', evidence: [{ url: 'https://example.com/r/1', outcome: 'paid' }] },
+    credentials: { auto_claim: false },
+  };
+  let policy;
+  const p = await open({ api: { '/api/scope/program-detail?': detail, '/api/scope/program-policy?': () => new Promise((r) => { policy = r; }) } });
+  await p.rest();
+  await p.row(0);
+  assert.match(drawer(p)[0].innerHTML, /data-act="copy"[^>]* disabled>[\s\S]*?Copy all</, 'nothing to copy while it loads');
+  await p.rest();
+  assert.equal(drawer(p)[0].querySelector('[data-act="copy"]').disabled, false);
+  copyAll(p);
+  await p.rest();
+  assert.equal(p.went.length, 0, 'it waits for the policy');
+  policy({ url: 'https://example.com/acme/policy', text: 'Be nice.\n\nNo <DoS>.' });
+  await p.rest();
+  assert.equal(p.went.length, 1);
+  const text = p.went[0].replace(/^copy /, '');
+  assert.equal(text.replace(/(Launched|Latest scope change): [\d-]+/g, '$1: DAY'), `# Acme
+- Platform: HackerOne
+- Handle: acme
+- Address: https://example.com/acme
+- State: Public
+- Bounty: yes · USD
+- Safe harbor: no
+- Assets by type: Web 4, iOS 2, Android 1
+- Open scope: yes, any owned asset
+- Launched: DAY
+- Latest scope change: DAY
+
+## In scope (2)
+- *.example.com
+- com.example.app
+
+## Out of scope (1)
+- blog.example.com
+
+## Payout, speed & volume
+- Low: $100
+- Critical: $15k
+- Range: $100 – $15k
+- Response efficiency: 99%
+- First response: <1h
+- Last 24 h: 0
+
+## Testing rules
+- Required User-Agent: acme-hunter
+- VPN: not required
+
+## Accepted bug classes
+- IDOR
+
+## Not accepted
+- Self-XSS
+
+## Policy
+https://example.com/acme/policy
+Be nice.
+
+No <DoS>.
+
+## Discovered subdomains (1,234)
+- example.com: 1,234
+
+## Findings (9, the newest 1)
+- high · Open <admin> · Confirmed
+
+## Labels & notes
+Labels: fast-triage
+Answers at night.
+- https://example.com/r/1 · paid
+`);
+  assert.deepEqual(p.toasts, ['success | Copied | Acme: scope, policy and the rest.']);
+});
+
+test('Copy all without a policy says so, and never takes credentials along', async () => {
+  const p = await open({ api: {
+    '/api/scope/program-detail?': { assets: [], findings: { count: 0, recent: [] } }, '/api/scope/program-policy?': () => { throw new Error('HTTP 502'); },
+    '/api/credentials': { credentials: [{ id: 5, platform: 'h1', program_slug: 'deskco', status: 'claimed', account_label: 'main', pool_name: 'testers', has_secret: true }] },
+  } });
+  await p.rest();
+  await p.row(1);
+  await p.rest();
+  assert.match(body(drawer(p)[0]), /testers/, 'the panel shows them');
+  copyAll(p);
+  await p.rest();
+  assert.match(p.went[0], /^copy # DeskCo\n[\s\S]*## Policy\nIt could not be loaded\.\n/);
+  assert.doesNotMatch(p.went[0], /testers|main|In scope|Findings|undefined|null|NaN/);
+  assert.match(p.toasts[0], /The policy could not be loaded/);
+  p.window.copyToClipboard = async () => { throw new Error('not allowed'); };
+  copyAll(p);
+  await p.rest();
+  assert.equal(p.toasts[1], 'error | Not copied | not allowed');
+});
+
 test('news does not take the row away while it is being clicked', async () => {
   const p = await open();
   await p.rest();

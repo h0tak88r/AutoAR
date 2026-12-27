@@ -187,6 +187,11 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   a host in scope, or that none is linked, so that a check which runs already can use a browser linked later. It is in no table and bound to no agent. What it shows is hidden from members like the password of a test account,
   and so are the cookies and the `Authorization` header of a recorded tab.
   The page of a hunt links a browser under Credentials (`web/src/app/(main)/function/tasks/detail/_components/linked-browsers.tsx`).
+- **Saved sign-ins** (`server/autoar_signin.go`, `server/autoar_signin_page.go`): the workers of a hunt have the tool `saved_sign_in`, which starts
+  their browser with the saved sign-in of a test account, checks on a page of the target who is signed in, and saves what the browser
+  holds. **Hand back** on the page Browser asks a person whether to save theirs
+  (`web/src/app/(main)/function/browser/_components/save-sign-in.tsx`). AutoAR keeps them. `browser_session` gives those that were checked within the
+  last hour to commands. The list of the test accounts names an account without a password that has one (`agent/autoar_creds.go`).
 - **Calls that failed for their form** (`agent/autoar_finding_fields.go`, `agent/autoar_input_faults.go`, `llmrec/arguments.go`): `report_finding` without a
   severity, or without a word about what was found, stores nothing and says so; a model that wrote its call as text left an empty finding.
   `record_coverage` cuts a surface or an actor that is too long, RawHTTP takes a `timeout_ms` beside `requests`, a list that came as text with wrong brackets
@@ -260,6 +265,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Closed hosts** (`traffic/autoar_wall.go`): after 100 equal refusals in a row from one host in one task, and two minutes without any other answer, the
   recording proxy answers the agents itself with 429 and a note, and lets one request a minute through. Any other answer ends it. A person's browser, other
   hosts and other tasks are not concerned.
+- **Blood Browser** (`Dockerfile`, `scripts/blood-browser-mcp.sh`) is in the image, pinned by its checksum. The script starts it and drives
+  it with Playwright's MCP server, since its own takes no certificate of the recording proxy. It is no MCP server of the hunts until an
+  admin adds it. No MCP server gives an agent `browser_run_code_unsafe` (`server/autoar_mcp.go`).
 - **Recorded tabs** (`traffic/autoar_recorded.go`): what a person records in a browser linked to a hunt is found by the agents of this hunt
   (`traffic_search`, `traffic_get`, `traffic_blob`, `traffic_surface`) and by the task filter of the page Traffic. The original keeps no task for
   exchanges that come from outside its proxy. The mark stands in a table of its own and `task_id` stays empty, so such an exchange is

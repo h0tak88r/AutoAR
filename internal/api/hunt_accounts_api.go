@@ -44,12 +44,19 @@ func apiListHuntAccounts(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	signIns, err := testSignInRows(rows)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "The saved sign-ins could not be read."})
+		return
+	}
 	out := make([]testAccountListed, 0, len(rows))
 	byHunt := false
 	for _, a := range rows {
 		name, hunt := testAccountMaker(a)
 		byHunt = byHunt || hunt > 0
-		out = append(out, testAccountListed{testAccountRow: redactTestAccount(a), CreatedAt: a.Created, MadeBy: name, Hunt: hunt})
+		row := testAccountListed{testAccountRow: redactTestAccount(a), CreatedAt: a.Created, MadeBy: name, Hunt: hunt}
+		row.SignIns = signIns[a.ID]
+		out = append(out, row)
 	}
 	if byHunt {
 		// The engine counts from 1 again with a new database: a hunt that began after the

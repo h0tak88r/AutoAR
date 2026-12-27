@@ -1,4 +1,4 @@
-import type { LLMCachePolicy, LLMPolicyInput } from "@/lib/types";
+import type { LLMCachePolicy, LLMPolicyInput, SignInOffer, SignInToSave } from "@/lib/types";
 // Real backend client. Paths are relative to the engine's /hunt/api (AutoAR's own /api for the hunt* calls).
 // Returns the domain types in lib/types.ts. Shapes match the backend handlers;
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
@@ -629,6 +629,9 @@ export const api = {
     post<SharedBrowserStatus>(`/browser/control${browserQuery(id)}`, { action, target: target ?? "" }),
   browserInput: (id: string, events: SharedBrowserInput[]) =>
     post<void>(`/browser/input${browserQuery(id)}`, { events }),
+  browserSignIn: (id: string) => get<SignInOffer>(`/browser/sign-in${browserQuery(id)}`),
+  browserSaveSignIn: (id: string, signIn: SignInToSave) =>
+    post<{ ok: boolean; login: string }>(`/browser/sign-in${browserQuery(id)}`, signIn),
   controlTasksBatch: (taskIds: string[], action: "pause" | "resume") =>
     post<{ items: BatchControlItem[] }>("/tasks/control/batch", { task_ids: taskIds, action }),
   taskArchives: (input?: { page?: number; size?: number; q?: string; state?: string }) => {

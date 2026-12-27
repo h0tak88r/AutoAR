@@ -111,6 +111,18 @@ test("another program keeps the text and drops the scope and the accounts", () =
   assert.equal(state.accountIDs.size, 0);
 });
 
+test("a hunt starts with the accounts whose sign-in is saved, until the person chooses others", () => {
+  const accounts = [
+    { id: 4, host: "", login: "a", role: "", note: "", sign_in: "ok" },
+    { id: 5, host: "", login: "b", role: "", note: "", sign_in: "expired" },
+    { id: 6, host: "", login: "c", role: "", note: "", sign_in: "" },
+  ];
+  const first = [...chosen, { type: "accountsLoaded", accounts }];
+  assert.deepEqual(programTaskInput(run(...first)).input.test_account_ids, [4, 5]);
+  const changed = [...first, { type: "accountTicked", id: 4, ticked: false }, { type: "accountsLoaded", accounts }];
+  assert.deepEqual(programTaskInput(run(...changed)).input.test_account_ids, [5]);
+});
+
 test("an account that is gone after a reload is not sent", () => {
   const account = (id) => ({ id, host: "", login: "", role: "", note: "" });
   const state = run(

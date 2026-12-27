@@ -119,6 +119,7 @@ func (b *runBrowser) goOn() bool {
 		if p != nil {
 			p.idle.Stop()
 			b.id, b.created, b.view, b.endView, b.proc = old.id, old.created, old.view, old.endView, p
+			b.as = old.as
 			old.proc, old.endView = nil, func() {}
 			b.endWhenIdle(p)
 		}

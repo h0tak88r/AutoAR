@@ -34,9 +34,16 @@ import { sendInOrder } from "@/lib/in-order";
 import { MOCK } from "@/lib/mock/enabled";
 import { updateQuery } from "@/lib/navigation";
 import { setVisibleInterval } from "@/lib/polling";
-import type { RunBrowser, SharedBrowserAction, SharedBrowserInput, SharedBrowserStatus } from "@/lib/types";
+import type {
+  RunBrowser,
+  SharedBrowserAction,
+  SharedBrowserInput,
+  SharedBrowserStatus,
+  SignInOffer,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { SaveSignIn } from "./_components/save-sign-in";
 import { initSharedBrowserPageState, sharedBrowserPageReducer } from "./_state/shared-browser-page.reducer";
 
 // The live view of a browser the agents drive through the browser MCP: the one of a
@@ -257,6 +264,15 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
     (action: SharedBrowserAction, target?: string) => run(() => api.browserControl(id, action, target)),
     [id, run],
   );
+
+  // Hand back asks first whether to keep a sign-in, when the browser of a hunt has a new one.
+  const [offer, setOffer] = React.useState<SignInOffer | null>(null);
+  const handBack = () =>
+    run(async () => {
+      const found = id ? await api.browserSignIn(id).catch(() => null) : null;
+      if (!found?.offer) return api.browserControl(id, "release");
+      setOffer(found);
+    });
 
   const queue = React.useMemo(
     () =>
@@ -535,8 +551,8 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
           </Button>
           {status.running &&
             (mine ? (
-              <Button size="sm" className="h-8" disabled={busy} onClick={() => void control("release")}>
-                <UndoIcon className="size-3.5" />
+              <Button size="sm" className="h-8" disabled={busy} onClick={() => void handBack()}>
+                {busy ? <Loader2Icon className="size-3.5 animate-spin" /> : <UndoIcon className="size-3.5" />}
                 {t("Hand back")}
               </Button>
             ) : (
@@ -555,6 +571,18 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
       )}
 
       {error && <div className="text-sm text-red-600 dark:text-red-400">{error}</div>}
+
+      {offer && (
+        <SaveSignIn
+          offer={offer}
+          onSave={(signIn) => api.browserSaveSignIn(id, signIn)}
+          onHandBack={() => {
+            setOffer(null);
+            void control("release");
+          }}
+          onClose={() => setOffer(null)}
+        />
+      )}
 
       {status.enabled && (
         <div

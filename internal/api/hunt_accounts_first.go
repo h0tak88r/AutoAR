@@ -54,7 +54,8 @@ Test nothing else in this check: the rest of the hunt is planned after it.`
 // among the forbidden operations, which every check reads. That a check keeps to them is up to its
 // agent: the engine sees no difference between a session that was renewed and one that was read.
 var huntAccountRules = []string{
-	"Keeping a renewed session to yourself. All checks share one sign-in for each account, in ../shared/session-<login>.json: read it there right before you use it, and write a new or renewed one back at once, because the old one often stops working. When it is refused, read the file again before you renew it: another check may have done so. For a linked browser call browser_session again instead.",
+	"Keeping a renewed session to yourself. All checks share one sign-in for each account, in ../shared/session-<login>.json: read it there right before you use it, and write a new or renewed one back at once, because the old one often stops working. When it is refused, read the file again before you renew it: another check may have done so. For a linked browser call browser_session again instead, and for a saved sign-in saved_sign_in.",
+	"Testing what an account may reach while it is not signed in: every answer then looks clean. When saved_sign_in says that a sign-in has expired, or an account is signed out, sign in with its password once and keep that with saved_sign_in. Where this does not work, ask with ask_operator, and test nothing as this account until it works.",
 	"Changing a reference user of ../shared/companies.md: its role, its password, its sign-ins, or what makes its token invalid. Prove a change of role on another user, and put that one back.",
 }
 
@@ -79,12 +80,12 @@ func (p *huntProgram) accountsFirst(have int, signups bool) string {
 	return first + fmt.Sprintf(huntCompaniesFill, invite, users)
 }
 
-// huntAccountsOf counts what a hunt can sign in with: accounts with a password, and the browsers
-// its person linked for it.
+// huntAccountsOf counts what a hunt can sign in with: accounts with a password or a saved
+// sign-in, and the browsers its person linked for it.
 func huntAccountsOf(credentials []huntCredential, plan db.BrowserPlan) int {
 	n := 0
 	for _, c := range credentials {
-		if c.Password != "" {
+		if c.Password != "" || strings.Contains(c.Note, huntSignInNote) {
 			n++
 		}
 	}

@@ -127,6 +127,10 @@ are accounts that you saved under another program, or that another one hands out
 and host, without the password, which accounts it was not given; of what a program hands out it hears only the host. A blind hunt is told of
 none.
 
+**Saved sign-ins.** A test account can keep its sign-in, so that a CAPTCHA or a code is needed once per account and not in every hunt
+([how](#saved-sign-ins)). **New hunt** ticks the accounts that have one, and a hunt that an admin starts over MCP without naming accounts
+gets them too. The answer says who it starts signed in as and whose sign-in has expired.
+
 **The scope is today's.** Before a hunt starts, AutoAR reads the program's scope again from HackerOne, Bugcrowd, Intigriti or
 YesWeHack, unless it did so in the last 30 minutes. If that fails or takes longer than 20 seconds, the hunt goes by the stored
 scope and the answer says how old that is. A stored scope older than 7 days is not used: the message names its date and the
@@ -626,7 +630,8 @@ All later checks read this in one file. They also share one sign-in for each acc
 agents are told so with every step, but nothing stops one that forgets it.
 
 AutoAR solves no CAPTCHA and no phone check. A CAPTCHA field in a page is no reason to stop: the agent sends the form, and when a challenge
-is really shown it asks you, also in Turbo mode, and you take over its browser. Some sites refuse an address with a
+is really shown it asks you, also in Turbo mode, and you take over its browser. [Save the sign-in](#saved-sign-ins) when you hand it back, and the next
+hunt does not ask again. Some sites refuse an address with a
 plus, or drop what comes after it; the agent sees no mail then and asks you too. Some send the confirmation link through a host of
 their mail service. The scope guard keeps that host closed, so the agent [asks for it](#what-the-agents-can-reach), and when it stays
 closed, asks you to open the link from the mailbox. For a mailed code it looks in the mailbox first and asks only for a mail it cannot read.
@@ -657,6 +662,11 @@ Tick **Ask an admin before every call** for phone numbers, mailboxes, account cr
 `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in AutoAR's environment, and every call waits for an admin's approval, also in Turbo mode. Without the
 setting AutoAR switches it off again within ten minutes.
 
+**Blood Browser** ([context-dot-dev/blood-browser](https://github.com/context-dot-dev/blood-browser), MIT) is in the image, a small
+second browser for reading pages that need JavaScript. Add it as a stdio server with the command `blood-browser-mcp`. It has the tools of
+`browser`, but not its view, **Take over**, saved sign-ins or files of a page from hosts out of scope, it names itself to the site, and its makers
+say that nobody has audited it: keep `browser` for signing in. It needs a processor with AVX2.
+
 Up to v7.11 there was a second list, Settings ▸ Hunt Connectors. The servers that were on there are on the MCP page.
 
 AutoAR's own MCP server is not one for the hunts: with it their agents could start, answer and approve hunts. It cannot be added over
@@ -678,8 +688,8 @@ Every change is in the activity log (Settings) with the token's name and what wa
 
 **Only a person does these, on the page:** typing or reading keys, passwords, tokens and headers (only the password of a test account
 goes in, and it never comes out); adding a model or changing its key, provider, address or proxy; opening all mail to hunts; the
-environment switch for sensitive tools; reading the sign-ins of a linked browser; wiping all traffic. Deleting a hunt for good needs its
-number a second time; archiving is the normal way. The assistant inside AutoAR only reads hunts.
+environment switch for sensitive tools; reading the sign-ins of a linked browser; [saving a sign-in](#saved-sign-ins) after **Hand back**;
+wiping all traffic. Deleting a hunt for good needs its number a second time; archiving is the normal way. The assistant inside AutoAR only reads hunts.
 
 ## Your own browser
 
@@ -711,6 +721,33 @@ what was sent for a site, **Disconnect**, in the extension or on the hunt's page
 The sign-ins are stored encrypted, with a key made from `AUTOAR_HUNT_SECRET`, and no page shows them. AutoAR deletes them when you
 remove the link or a site, when a site leaves the scope, when the hunt ends, and after 7 days without use. What an agent has read stays in the recordings of its
 run, where it is hidden from members like the password of a test account.
+
+## Saved sign-ins
+
+Sign in once, and later hunts on the program start signed in. There are two ways to save one:
+
+- You take over the browser of a check, sign in, pass the CAPTCHA or enter the code, and press **Hand back**. AutoAR asks whether to
+  save the sign-in and for which account. Name a text on the page that only this account shows, such as its e-mail address. Nothing is
+  saved without your click.
+- An agent that signed in itself saves it for the account it used.
+
+Saved are the cookies and what the page stores in the browser, for the hosts in scope. A sign-in page on another host is kept only when
+you opened that host for the hunt and tick it. The cookies of checks for bots are left out: such a check belongs to one browser, and
+a new one is for you again.
+
+One browser is one account. A check that compares two accounts starts its browser anew for each. Before a check uses a sign-in, its
+browser opens the page that showed the account and looks for the text. When it is gone, the sign-in counts as **expired**: the agent signs in
+once with the password of the account, and when that does not work it asks you. It is told to test nothing as that account until
+then, because every answer would look clean. A site that is down or blocks the address says nothing, so the sign-in stays as it is.
+
+What the site renews is saved again. Two hunts that use one account at the same time can end each other's sign-in on a site that
+allows only one. Some sites also end it when the address changes from which the requests come: AutoAR notes the proxy it was saved over
+and names a change.
+
+**Test accounts** shows which account has a sign-in, for which site, whether it worked at the last check and when, and an admin removes it
+there or with `test_accounts action=forget_sign_in`. Deleting the account deletes it too. It is stored encrypted, with a key made from
+`AUTOAR_HUNT_SECRET`; no page, log or MCP tool shows it. The agents work with it, so it goes to the AI models, and in the recordings
+of a run it is hidden from members. Save none of an account that you need for real work.
 
 ## Your own AI program
 

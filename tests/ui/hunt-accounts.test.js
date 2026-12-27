@@ -68,9 +68,9 @@ async function page({ role = 'admin', rows = [account()], at = '/test-accounts',
     part: byId,
     dialog: () => dialog,
     text: () => html().replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(),
-    act: (name) => {
+    act: (name, more) => {
       assert.ok(`${html()}${dialog ? '' : read('index.html')}`.includes(`data-ta="${name}"`), `no control ${name}`);
-      return click({ closest: (sel) => (sel === '[data-ta]' ? { dataset: { ta: name } } : null) });
+      return click({ closest: (sel) => (sel === '[data-ta]' ? { dataset: { ta: name, ...more } } : null) });
     },
     row: (id) => {
       assert.ok(html().includes(`<tr class="eg-tr" data-ta-row="${id}"`) || html().includes(`<tr class="eg-tr open" data-ta-row="${id}"`), `no row ${id}`);
@@ -192,6 +192,29 @@ test('a password that arrives late does not land in another row', async () => {
   arrive({ secret: 'fixture' });
   await new Promise((r) => setTimeout(r, 2));
   assert.ok(!p.html().includes('fixture'));
+});
+
+test('a saved sign-in shows how it is, and the admin can remove it', async () => {
+  const sign = (over) => ({ site: 'app.example.com', state: 'ok', saved_by: '', saved_at: now - 7200, checked_at: now - 60, ...over });
+  const rows = [account({ sign_ins: [sign(), sign({ site: `sso.example.com${EVIL}`, state: 'expired' })] }), account({ id: 8, login: 'two@example.com', sign_ins: [sign({ state: 'expired' })] }), account({ id: 9, login: 'three@example.com' })];
+  const p = await page({ rows });
+  const label = (login) => (p.html().match(new RegExp(`<td title="${login}">(?:<span class="[^"]*" role="img" aria-label="([^"]*)"[^>]*></span>)?${login}</td>`)) || assert.fail(login))[1];
+  assert.deepEqual(['one', 'two', 'three'].map((n) => label(`${n}@example.com`)), ['Sign-in saved', 'Saved sign-in expired', undefined]);
+  await p.row(7);
+  assert.match(p.text(), /Sign-in app\.example\.com Works checked 2h ago, saved 2h ago Remove sso\.example\.com/);
+  assert.ok(!p.html().includes('<img'));
+  p.confirm = false;
+  await p.act('forget', { site: 'app.example.com' });
+  assert.ok(!p.calls.some((c) => String(c).startsWith('DELETE')));
+  p.confirm = true;
+  await p.act('forget', { site: 'app.example.com' });
+  assert.match(p.asked[1], /The account stays\./);
+  assert.ok(p.calls.includes('DELETE /api/test-accounts/7/sign-ins/app.example.com'));
+
+  const member = await page({ role: 'member', rows });
+  await member.row(7);
+  assert.match(member.text(), /app\.example\.com Works/);
+  assert.ok(!member.html().includes('data-ta="forget"'));
 });
 
 test('delete asks first, and says what stays', async () => {

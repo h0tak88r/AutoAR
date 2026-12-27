@@ -248,8 +248,8 @@ func huntBrowserSessions(c *gin.Context) {
 
 var sitePlain = regexp.MustCompile(`(?i)^(https?://)?([a-z0-9-]+\.)+[a-z]{2,24}/?$`)
 
-// browserLinkSecrets are the values of the linked browsers that members must not read in a
-// finding. Short and plain ones, such as a language, would blank out ordinary words, and the
+// browserLinkSecrets are the values of the linked browsers and of the saved sign-ins that
+// members must not read in a finding. Short and plain ones, such as a language, would blank out ordinary words, and the
 // name of a site the site itself.
 func browserLinkSecrets() ([]string, error) {
 	keys, err := huntengine.Keys()
@@ -260,7 +260,10 @@ func browserLinkSecrets() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []string
+	out, err := savedSignInSecrets(keys)
+	if err != nil {
+		return nil, err
+	}
 	add := func(value string) {
 		if sitePlain.MatchString(value) {
 			return

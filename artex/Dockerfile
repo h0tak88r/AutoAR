@@ -305,6 +305,25 @@ RUN set -eux; \
       sh -c 'playwright-cli open https://localhost:8443/ && playwright-cli close' > out; \
     cat out; if grep -q '### Error' out; then exit 1; fi; kill $server; \
     find /tmp -mindepth 1 -delete
+# AutoAR: Blood Browser (context-dot-dev/blood-browser, MIT), a small second browser for
+# reading pages. It is no MCP server of the hunts until an admin adds the command
+# blood-browser-mcp (scripts/blood-browser-mcp.sh).
+ARG BLOOD_BROWSER_VERSION=0.1.10
+ARG BLOOD_BROWSER_SHA256_AMD64=ca9978631a81d82d1b215e20eb1fd1a107f9c2c6b62b557aa9a5fa0f0bb3935f
+ARG BLOOD_BROWSER_SHA256_ARM64=3e0bc0e6de89835a481aade9590164dd2eca7d0588b5fc16350fa3e549a45c92
+COPY --chmod=755 scripts/blood-browser-mcp.sh /usr/local/bin/blood-browser-mcp
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) arch=x64; want="$BLOOD_BROWSER_SHA256_AMD64" ;; \
+      arm64) arch=arm64; want="$BLOOD_BROWSER_SHA256_ARM64" ;; \
+      *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 -o /tmp/blood.gz \
+      "https://github.com/context-dot-dev/blood-browser/releases/download/v${BLOOD_BROWSER_VERSION}/blood-browser-linux-${arch}.gz"; \
+    echo "$want  /tmp/blood.gz" | sha256sum -c -; \
+    gunzip -c /tmp/blood.gz > /usr/local/bin/blood-browser; \
+    chmod 0755 /usr/local/bin/blood-browser; rm /tmp/blood.gz; \
+    blood-browser --version
 # bbot, the program of the skill bbot-recon (blacklanternsecurity/bbot, AGPL-3.0; a
 # program of its own, not linked code). Own venv to isolate it from the image python,
 # installed from a fully hashed lock (requirements-bbot.lock, 60 packages, generated for

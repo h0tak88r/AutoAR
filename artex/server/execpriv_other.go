@@ -33,7 +33,7 @@ func makeRunHome(string, scopeguard.Owner) error { return errExecUnsupported }
 
 func shareBrowserDir(ExecPrivilege, string) error { return nil }
 
-func linkBrowser(string, func() bool, func(cdpTransport)) (string, func(), error) {
+func linkBrowser(string, func() bool, func() bool, func(cdpTransport)) (string, func(), error) {
 	return "", nil, errExecUnsupported
 }
 

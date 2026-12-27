@@ -74,7 +74,7 @@ func (p *huntProgram) accountsLeft(has []huntCredential) ([]*db.TargetTestAccoun
 	}
 	there := map[string]bool{}
 	for _, a := range has {
-		if a.Password != "" { // without one an agent is still to register it
+		if a.Password != "" || strings.Contains(a.Note, huntSignInNote) { // else an agent is still to register it
 			there[key(a.Domain, a.Username)] = true
 		}
 	}
@@ -182,7 +182,7 @@ func huntTaskScope(ctx context.Context, id string) (*huntengine.Client, *huntPro
 	return cl, p, nil
 }
 
-// savedAccounts are the accounts for the program that have a password: the saved ones, what
+// savedAccounts are the accounts for the program that have a password or a saved sign-in: the saved ones, what
 // platforms hand out, and those saved under another name for a host in its scope.
 func (p *huntProgram) savedAccounts() ([]*db.TargetTestAccount, *huntError) {
 	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Program: p.id.Handle, Limit: 1000})
@@ -201,7 +201,7 @@ func (p *huntProgram) savedAccounts() ([]*db.TargetTestAccount, *huntError) {
 			list = append(list, a)
 		}
 	}
-	return slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return a.ID > 0 && a.Secret == "" && !a.Locked }), nil
+	return slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return a.ID > 0 && a.Secret == "" && !a.Locked && a.SignIn == "" }), nil
 }
 
 // here returns a function that tells an account of the program from one of a program with the
@@ -217,7 +217,11 @@ func (id huntProgramID) here() (func(a *db.TargetTestAccount) bool, error) {
 func huntAccountRows(list []*db.TargetTestAccount) []gin.H {
 	out := make([]gin.H, 0, len(list))
 	for _, a := range list {
-		out = append(out, gin.H{"id": a.ID, "host": a.Host, "login": a.Login, "role": a.Role, "note": a.Note})
+		signIn := a.SignIn
+		if a.Locked { // sealed with another key, as its password
+			signIn = ""
+		}
+		out = append(out, gin.H{"id": a.ID, "host": a.Host, "login": a.Login, "role": a.Role, "note": a.Note, "sign_in": signIn})
 	}
 	return out
 }

@@ -88,7 +88,7 @@
     const on = id === state.open;
     return `<tr class="eg-tr${on ? ' open' : ''}" data-ta-row="${id}">
       <th scope="row" title="${esc(r.host)}"><button type="button" class="eg-open" data-ta-open="${id}" aria-expanded="${on}"><span class="eg-title">${esc(r.host)}</span></button></th>
-      <td title="${esc(r.login)}">${esc(r.login)}</td>
+      <td title="${esc(r.login)}">${signInIcon(r)}${esc(r.login)}</td>
       <td class="ta-c-role">${roleOf(r)}</td>
       <td class="ta-c-program" title="${esc(programLabel(r))}">${esc(programLabel(r))}</td>
       <td class="ta-c-by" title="${esc(r.made_by)}">${makerHTML(r)}</td>
@@ -100,6 +100,23 @@
   const addedAt = (r) => new Date(num(r.created_at) * 1000).toLocaleString();
   const huntPath = (r) => `/function/tasks/detail/?id=${num(r.hunt)}`;
   const makerHTML = (r) => (num(r.hunt) ? `<a href="/hunts${huntPath(r)}" data-ta-hunt>${esc(r.made_by)}</a>` : esc(r.made_by));
+
+  // Hunts start with a saved sign-in. The list shows how its last check went, never what is in it.
+  const signIns = (r) => r.sign_ins || [];
+  const works = (s) => s.state !== 'expired';
+
+  function signInIcon(r) { // before the login, which the column cuts off
+    if (!signIns(r).length) return '';
+    const ok = signIns(r).some(works);
+    const name = ok ? 'Sign-in saved' : 'Saved sign-in expired';
+    return `<span class="ta-key${ok ? '' : ' expired'}" role="img" aria-label="${name}" title="${name}">${icon(ok ? 'key' : 'warning', 13)}</span>`;
+  }
+
+  function signInHTML(r, s) {
+    const at = (sec) => esc(window.timeAgo(num(sec) * 1000));
+    const forget = window.isAdminUser() ? ` <button type="button" class="btn btn-ghost btn-sm" data-ta="forget" data-site="${esc(s.site)}" aria-label="Remove the sign-in on ${esc(s.site)}">Remove</button>` : '';
+    return `<div class="ta-signin-row">${esc(s.site)} <span class="ta-signin${works(s) ? '">Works' : ' expired">Expired'}</span> <span class="fx-muted">checked ${at(s.checked_at || s.saved_at)}, saved ${at(s.saved_at)}</span>${forget}</div>`;
+  }
 
   // What a row cuts off on a phone is in the opened part there (.ta-phone).
   function moreHTML(r) {
@@ -113,6 +130,7 @@
       ${line('Sign in at', address || dim(r.login_url_hidden ? ONLY_ADMIN : 'Not saved'))}
       ${line('Note', r.note ? `<span dir="auto">${esc(r.note)}</span>` : dim(r.note_hidden ? ONLY_ADMIN : 'None'))}
       ${window.isAdminUser() ? line('Password', passwordHTML(r)) : ''}
+      ${signIns(r).length ? line('Sign-in', signIns(r).map((s) => signInHTML(r, s)).join('')) : ''}
       ${before.length ? line('Before', `${before.map((s) => `<code>${esc(s)}</code>`).join(' ')} ${dim('Replaced by a hunt')}`) : ''}
       </dl>${window.isAdminUser() ? button('delete', 'Delete', 'btn btn-ghost btn-sm') : ''}</td></tr>`;
   }
@@ -155,6 +173,14 @@
       Object.assign(state, { open: 0, shown: null });
       load();
     } catch (e) { toast('error', 'Not deleted', why(e)); }
+  }
+
+  async function forget(r, { site }) {
+    if (!await window.uiConfirm(`Remove the saved sign-in of ${r.login} on ${site}?\nHunts have to sign in again. The account stays.`, { confirmLabel: 'Remove', danger: true })) return;
+    try {
+      await window.apiDelete(`/api/test-accounts/${num(r.id)}/sign-ins/${encodeURIComponent(site)}`);
+      load();
+    } catch (e) { toast('error', 'Not removed', why(e)); }
   }
 
   function add() {
@@ -223,14 +249,14 @@
         window.HuntEnginePage.open(link.getAttribute('href').slice('/hunts'.length));
         return;
       }
-      const act = e.target.closest('[data-ta]')?.dataset.ta;
+      const on = e.target.closest('[data-ta]')?.dataset;
       const row = e.target.closest('[data-ta-row]');
-      if (act) acts[act](opened());
+      if (on) acts[on.ta](opened(), on);
       else if (row && !String(window.getSelection?.() || '')) toggle(num(row.dataset.taRow));
     });
   }
   const acts = {
-    retry: load, add, show, copy, delete: remove,
+    retry: load, add, show, copy, delete: remove, forget,
     hide: () => { state.shown = null; render(); },
     all: () => { history.pushState(null, '', '/test-accounts'); load(); },
   };

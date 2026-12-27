@@ -3208,5 +3208,18 @@
   "What it is for (the agents read it)": "Para que serve (os agentes leem)",
   "Ask an admin before every call": "Perguntar a um administrador antes de cada chamada",
   "For phone numbers, mailboxes, sign-ups and payments. Needs AUTOAR_HUNT_ALLOW_SENSITIVE=1.": "Para números de telefone, caixas de e-mail, cadastros e pagamentos. Precisa de AUTOAR_HUNT_ALLOW_SENSITIVE=1.",
-  "Asks first": "Pergunta antes"
+  "Asks first": "Pergunta antes",
+  "Another account": "Outra conta",
+  "Sign-in saved": "Login salvo",
+  "Saved sign-in expired": "Login salvo expirou",
+  "User name or e-mail address": "Nome de usuário ou endereço de e-mail",
+  "The sign-in of {name} is saved": "O login de {name} foi salvo",
+  "Save this sign-in?": "Salvar este login?",
+  "The other agents and later hunts then start signed in on {site}. It is kept encrypted, and its cookies are sent to the AI models.": "Os outros agentes e os hunts seguintes começam então conectados em {site}. Ele é guardado criptografado, e seus cookies são enviados aos modelos de IA.",
+  "Who is signed in?": "Quem está conectado?",
+  "Text on the page that shows who is signed in": "Texto na página que mostra quem está conectado",
+  "Such as the name or e-mail address. When it is not there any more, the sign-in counts as expired.": "Por exemplo, o nome ou o endereço de e-mail. Quando ele não estiver mais lá, o login conta como expirado.",
+  "Also keep the sign-in on {host}, which is not in the program's scope": "Manter também o login em {host}, que não está no escopo do programa",
+  "Only hand back": "Só devolver",
+  "Save and hand back": "Salvar e devolver"
 }
