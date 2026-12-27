@@ -1,8 +1,9 @@
 package api
 
-// A nuclei template scan can have a webhook of its own: its messages (started,
-// hits, finished) go there instead of the channel for scans. A resume, a restart
-// and a rescan keep it. When it does not work they go where all others go.
+// A nuclei template scan and a swagger scan can have a webhook of their own:
+// their messages (started, hits, finished) go there instead of the channel for
+// scans. A resume, a restart and a rescan keep it. When it does not work they go
+// where all others go.
 
 import (
 	"context"
@@ -105,15 +106,22 @@ func noteScanWebhook(scanID string) {
 	}
 }
 
+var errNoWebhook = errors.New("webhook is only for type=nuclei with a template and for type=swagger")
+
+// takesWebhook tells which run_scan types can have a webhook of their own.
+func takesWebhook(typ, template string) bool {
+	return typ == swaggerScan || typ == "nuclei" && strings.TrimSpace(template) != ""
+}
+
 // webhookOfArgs reads the webhook option of run_scan and of a schedule made by
-// an agent: only a template scan has one.
+// an agent.
 func webhookOfArgs(typ, template string, args map[string]any) (string, error) {
 	raw, _ := args["webhook"].(string)
 	if strings.TrimSpace(raw) == "" {
 		return "", nil
 	}
-	if typ != "nuclei" || strings.TrimSpace(template) == "" {
-		return "", errors.New("webhook is only for type=nuclei with a template")
+	if !takesWebhook(typ, template) {
+		return "", errNoWebhook
 	}
 	return readScanWebhook(raw)
 }

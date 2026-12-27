@@ -573,6 +573,8 @@
  'js-clientside': ' JS Client-Side',
  'js-endpoints': ' JS Endpoints',
  'csp-gadget': ' CSP Gadget Chain',
+ swagger: ' Open without login',
+ 'swagger-endpoints': ' All endpoints',
  'katana-crawler': ' Katana',
  'gf-patterns': ' GF Patterns',
  nuclei: ' Nuclei',
@@ -650,6 +652,7 @@
  if (coveredDatasetKinds.has('js-clientside') || coveredDatasetKinds.has('js-analysis')) {
  coveredDatasetKinds.add('js-analysis');
  }
+ if (coveredDatasetKinds.has('swagger-endpoints')) coveredDatasetKinds.add('swagger');
 
  const moduleTabs = usedModules.filter((mod) => {
  if (excludedModuleTabs.has(mod)) return false;
@@ -661,7 +664,7 @@
  return [`mod:${mod}`, `${info.icon} ${info.name}`];
  });
  UNIQUE_TABS = [...UNIQUE_TABS, ...moduleTabs].filter((t, i, arr) => arr.findIndex(x => x[0] === t[0]) === i);
- const pinnedKinds = ['assets'];
+ const pinnedKinds = ['assets', 'swagger'];
  UNIQUE_TABS = [
  ...pinnedKinds.map((k) => UNIQUE_TABS.find((t) => t[0] === k)).filter(Boolean),
  ...UNIQUE_TABS.filter((t) => !pinnedKinds.includes(t[0])),

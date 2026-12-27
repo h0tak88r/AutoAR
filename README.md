@@ -548,6 +548,34 @@ POST /scan/csp-gadget  {"all": true}               every live host of every prog
 MCP  run_scan {type: "csp_gadget", target: ...}  (or corpus=true)  →  scan_results {scan_id}
 ```
 
+### Swagger / OpenAPI
+
+Give it the address of an API's document (`swagger.json`, `openapi.yaml`) or of the page that shows it
+(Swagger UI, ReDoc and others), several at once if you like. It reads the document, builds a fitting
+request for every endpoint (path, query, headers and body from the examples, defaults and types it
+gives) and sends it without a login. An endpoint that answers with data is a hit. A web page, an empty
+answer, an error in the text, or an answer that is the same for any path is not.
+
+| Severity | What was seen |
+|---|---|
+| high | refused at first, then open with a header such as `X-Forwarded-For` |
+| medium | open, although the document says it needs a login |
+| low | open, with fields such as an email or a token in the answer |
+| info | open |
+
+Hits go to the scans channel on Discord, or to a webhook of the scan's own. From low up they become
+findings, with the curl command and the answer. The page of the scan also lists every endpoint that was
+tested. POST, PUT, PATCH and DELETE are only sent when you ask for it, because they can change data;
+they use ids that nobody should have. Hosts marked out of scope, or in a paused program, are never requested.
+
+```
+POST /scan/swagger  {"urls": ["https://example.com/swagger.json"], "webhook": "https://…", "changes": false}
+MCP  run_scan {type: "swagger", target: ...}  (or urls=[…])  →  scan_results {scan_id}
+```
+
+AutoAR does the same by itself, only with requests that read, for each document that nuclei finds
+(`API_DOCS_AUTOTEST=off` switches that off).
+
 ### Dashboard & API-only features
 
 These exist and are maintained, but they are driven from the web dashboard and the REST

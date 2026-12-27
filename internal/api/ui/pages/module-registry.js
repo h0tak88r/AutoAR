@@ -73,6 +73,8 @@
  'js-clientside': 'jsclient', 'mod:js-clientside': 'jsclient', // client-side bug candidates (DOM XSS sinks etc.)
  'js-endpoints': 'js-endpoints', 'mod:js-endpoints': 'js-endpoints', // API paths extracted from JS
  'csp-gadget': 'cspgadget', 'mod:csp-gadget': 'cspgadget', // ranked hosts for the Mermaid + jquery-ujs + CSP-JSONP chain
+ 'swagger': 'swagger', 'mod:swagger': 'swagger', // endpoints that answered without a login
+ 'swagger-endpoints': 'swaggerall', // every endpoint that was tested
  'katana-crawler': 'katana', 'mod:katana': 'katana',
  'reflection': 'reflection', 'mod:reflection': 'reflection',
  'xss-detection': 'xss-detection', 'mod:xss-detection': 'xss-detection',
@@ -89,6 +91,35 @@
  if (k.startsWith('apkcat:')) return 'apkx';
  if (k.startsWith('mod:')) return k.slice(4); // fall-through to default if unknown
  return 'default';
+ }
+
+ const SWAGGER_COLUMNS = [
+ { id: 'endpoint', label: 'ENDPOINT', flex: '3', type: 'two-line' },
+ { id: 'status', label: 'HTTP', w: '64px', type: 'mono-muted', align: 'center' },
+ { id: 'size', label: 'BYTES', w: '80px', type: 'mono-muted', align: 'center' },
+ ];
+
+ // Method and address, with what came of it below.
+ function swaggerCells(r, result) {
+ const raw = r.raw || {};
+ return {
+ endpoint: { primary: `${s(raw.method)} ${s(raw.url || r.target).replace(/^https?:\/\//, '')}`.trim() || '-', secondary: s(result) },
+ status: s(raw.status || '-'),
+ size: raw.status ? s(raw.len) : '-',
+ };
+ }
+
+ function swaggerDetail(r) {
+ const raw = r.raw || {};
+ return buildFields([
+ ['Endpoint', s(raw.url), { isLink: true }],
+ ['Operation', s(raw.operation)],
+ ['Document', s(raw.document), { isLink: true }],
+ ['Answer', raw.status ? `HTTP ${s(raw.status)} ${s(raw.content_type)}, ${s(raw.len)} bytes` : ''],
+ ['Why it does not count', s(raw.note)],
+ ['Start of the answer', s(raw.sample), { full: true, code: true }],
+ ['Curl', s(raw.curl), { full: true, code: true }],
+ ]);
  }
 
  /* ── MODULE_REGISTRY ────────────────────────────────────────────────────── */
@@ -689,6 +720,21 @@
  ['Note', `Candidate for a manual test, not a finding. Gadget list ${s(raw.gadget_list_version)}.`, { full: true }],
  ]);
  },
+ },
+
+ /* ── Swagger (swagger scan) ─────────────────────────────────────────── */
+ swagger: {
+ columns: [SWAGGER_COLUMNS[0], { id: 'sev', label: 'SEV', w: '68px', type: 'sev-badge', align: 'center' }, ...SWAGGER_COLUMNS.slice(1)],
+ extract: (r) => ({ ...swaggerCells(r, (r.raw || {}).reason || r.finding), sev: sevMeta(r.severity) }),
+ detail: swaggerDetail,
+ },
+ swaggerall: {
+ columns: SWAGGER_COLUMNS,
+ extract(r) {
+ const raw = r.raw || {};
+ return swaggerCells(r, raw.open ? 'open without a login' : raw.note || (raw.auth_error ? 'asks for a login' : ''));
+ },
+ detail: swaggerDetail,
  },
 
  default: {

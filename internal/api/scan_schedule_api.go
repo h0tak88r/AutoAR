@@ -258,7 +258,7 @@ func apiDeleteScanSchedule(c *gin.Context) {
 // scheduleScanArgs are the run_scan arguments a schedule keeps.
 var scheduleScanArgs = []string{"target", "root", "template", "hosts", "max_hosts", "targeted", "webhook", "corpus", "mode",
 	"skip_ffuf", "cves", "region", "no_verify", "namespaces", "min_age_days", "per_run",
-	"threads", "recursion", "bypass_403", "new_roots_only", "max_roots", "collect_only"}
+	"threads", "recursion", "bypass_403", "new_roots_only", "max_roots", "collect_only", "urls", "changes"}
 
 func scheduleTool() mcpTool {
 	str := func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
@@ -294,13 +294,15 @@ func scheduleTool() mcpTool {
 			"hosts":        str("as in run_scan (type=nuclei)"),
 			"max_hosts":    num("as in run_scan (type=nuclei)"),
 			"targeted":     yes("as in run_scan (type=nuclei)"),
-			"webhook":      str("as in run_scan (type=nuclei); an update without it keeps the one there is, \"\" takes it away"),
+			"webhook":      str("as in run_scan (type=nuclei, swagger); an update without it keeps the one there is, \"\" takes it away"),
 			"corpus":       yes("as in run_scan (ports, csp_gadget, pipeline)"),
 			"mode":         str("as in run_scan"),
 			"skip_ffuf":    yes("as in run_scan"),
 			"region":       str("as in run_scan"),
 			"no_verify":    yes("as in run_scan"),
 			"namespaces":   list("as in run_scan"),
+			"urls":         list("as in run_scan (swagger)"),
+			"changes":      yes("as in run_scan (swagger)"),
 
 			"threads":        num("as in run_scan (ffuf, pipeline)"),
 			"recursion":      yes("as in run_scan (ffuf)"),
@@ -345,8 +347,8 @@ func mcpSchedules(role string, args map[string]any) map[string]any {
 			_, given := args["webhook"]
 			switch was := scheduleWebhook(s.Body); {
 			case e.scanType == scheduleKindCVEs && argStr(args, "webhook") != "":
-				return errors.New("webhook is only for type=nuclei with a template")
-			case !given && was != "" && e.scanType == "nuclei" && argStr(args, "template") != "":
+				return errNoWebhook
+			case !given && was != "" && takesWebhook(e.scanType, argStr(args, "template")):
 				body["webhook"] = utils.MaskWebhook(was) // an update that does not name it keeps it
 			}
 			if e.scanType == scanTypePipeline { // the New scan window's own request

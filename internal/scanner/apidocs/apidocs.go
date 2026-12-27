@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -47,9 +45,6 @@ const (
 	settingSeen      = "API_DOCS_SEEN"
 	defaultTriggerRe = `(?i)(swagger|openapi|api-?docs?|graphql|exposed-?api)`
 
-	maxDocBytes         = 4 << 20 // swagger docs can be large
-	maxRespSampleBytes  = 256 << 10
-	requestTimeout      = 12 * time.Second
 	defaultMaxEndpoints = 300
 	perDocDeadline      = 8 * time.Minute
 	queueSize           = 256
@@ -77,7 +72,6 @@ var (
 type docJob struct {
 	TemplateID string
 	DocURL     string
-	SpecURL    string // discovered spec URL when the hit was an HTML doc page
 }
 
 func log() *logrus.Logger { return logger.GetLogger() }
@@ -298,57 +292,10 @@ func markSpecAudited(specURL string) {
 	seenMu.Unlock()
 }
 
-// ---- OpenAPI / Swagger parsing ----
-
-type apiDoc struct {
-	BaseURL string // origin + basePath/servers, no trailing slash
-	Paths   []pathMethod
-	Title   string
-	Version string
-}
-
-type pathMethod struct {
-	Method string
-	Path   string // documented path, {params} intact
-	Query  url.Values
-	Params map[string]string // path param name -> substituted value
-	OpID   string
-}
-
-type swaggerDoc struct {
-	Swagger string `json:"swagger"`
-	OpenAPI string `json:"openapi"`
-	Info    struct {
-		Title   string `json:"title"`
-		Version string `json:"version"`
-	} `json:"info"`
-	Host     string   `json:"host"`
-	BasePath string   `json:"basePath"`
-	Schemes  []string `json:"schemes"`
-	Servers  []struct {
-		URL string `json:"url"`
-	} `json:"servers"`
-	Paths map[string]map[string]json.RawMessage `json:"paths"`
-}
-
-var httpMethods = map[string]bool{
-	"get": true, "post": true, "put": true, "delete": true,
-	"patch": true, "options": true, "head": true,
-}
-
 // envUnsafeMethods opts the unattended audit into sending the documented
-// state-changing methods (POST/PUT/PATCH/DELETE with `{}` bodies and guessed
-// {id}=1 path params — i.e. `DELETE /users/1` against production). Off by default.
+// state-changing methods (POST/PUT/PATCH/DELETE, with ids that nobody should
+// have). Off by default.
 const envUnsafeMethods = "AUTOAR_APIDOCS_UNSAFE_METHODS"
-
-// isSafeMethod reports whether an HTTP method is read-only (RFC 9110 "safe").
-func isSafeMethod(m string) bool {
-	switch strings.ToUpper(m) {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return true
-	}
-	return false
-}
 
 // unsafeMethodsAllowed reports whether the operator explicitly opted into
 // sending non-safe methods (see envUnsafeMethods).
@@ -379,320 +326,8 @@ func filterMethods(paths []pathMethod, allowUnsafe bool) ([]pathMethod, int) {
 	return out, len(paths) - len(out)
 }
 
-func parseAPIDoc(body []byte, docURL string) (*apiDoc, error) {
-	var d swaggerDoc
-	if err := json.Unmarshal(body, &d); err != nil {
-		return nil, fmt.Errorf("not valid JSON (HTML api-docs pages are not machine-testable): %w", err)
-	}
-	if len(d.Paths) == 0 {
-		return nil, fmt.Errorf("no paths object in document")
-	}
-	u, err := url.Parse(docURL)
-	if err != nil {
-		return nil, err
-	}
-	origin := u.Scheme + "://" + u.Host
-
-	doc := &apiDoc{Title: d.Info.Title, Version: d.Info.Version}
-	switch {
-	case d.Swagger != "": // Swagger 2.0
-		host := d.Host
-		if host == "" {
-			host = u.Host
-		}
-		scheme := "https"
-		if len(d.Schemes) > 0 {
-			scheme = d.Schemes[0]
-		}
-		doc.BaseURL = strings.TrimRight(scheme+"://"+host+d.BasePath, "/")
-		if d.BasePath == "" && d.Host == "" {
-			doc.BaseURL = origin
-		}
-	case len(d.Servers) > 0 && strings.TrimSpace(d.Servers[0].URL) != "":
-		s := d.Servers[0].URL
-		if strings.HasPrefix(s, "http") {
-			doc.BaseURL = strings.TrimRight(s, "/")
-		} else {
-			doc.BaseURL = strings.TrimRight(origin+"/"+strings.Trim(s, "/"), "/")
-		}
-	default:
-		doc.BaseURL = origin
-	}
-
-	for p, ops := range d.Paths {
-		// Path-level parameters (siblings of the method keys) apply to every
-		// operation in the item — methods may omit them.
-		pathParams := []struct {
-			Name    string      `json:"name"`
-			In      string      `json:"in"`
-			Example interface{} `json:"example"`
-			Default interface{} `json:"default"`
-			Schema  struct {
-				Example interface{} `json:"example"`
-			} `json:"schema"`
-		}{}
-		if raw, ok := ops["parameters"]; ok {
-			_ = json.Unmarshal(raw, &pathParams)
-		}
-		for m, raw := range ops {
-			if !httpMethods[m] {
-				continue
-			}
-			pm := pathMethod{Method: strings.ToUpper(m), Path: p, Params: map[string]string{}}
-			var op struct {
-				OperationID string `json:"operationId"`
-				Parameters  []struct {
-					Name    string      `json:"name"`
-					In      string      `json:"in"`
-					Example interface{} `json:"example"`
-					Default interface{} `json:"default"`
-					Schema  struct {
-						Example interface{} `json:"example"`
-					} `json:"schema"`
-				} `json:"parameters"`
-			}
-			_ = json.Unmarshal(raw, &op)
-			pm.OpID = op.OperationID
-			// method-level params win over path-level
-			for _, pr := range append(append([]struct {
-				Name    string      `json:"name"`
-				In      string      `json:"in"`
-				Example interface{} `json:"example"`
-				Default interface{} `json:"default"`
-				Schema  struct {
-					Example interface{} `json:"example"`
-				} `json:"schema"`
-			}{}, pathParams...), op.Parameters...) {
-				val := ""
-				for _, cand := range []interface{}{pr.Example, pr.Default, pr.Schema.Example} {
-					if cand != nil {
-						val = fmt.Sprintf("%v", cand)
-						break
-					}
-				}
-				if val == "" {
-					val = guessParamValue(pr.Name)
-				}
-				switch pr.In {
-				case "path":
-					pm.Params[pr.Name] = val
-				case "query":
-					if pm.Query == nil {
-						pm.Query = url.Values{}
-					}
-					pm.Query.Set(pr.Name, val)
-				}
-			}
-			doc.Paths = append(doc.Paths, pm)
-		}
-	}
-	return doc, nil
-}
-
-func guessParamValue(name string) string {
-	n := strings.ToLower(name)
-	switch {
-	case strings.Contains(n, "uuid"):
-		return "00000000-0000-0000-0000-000000000000"
-	case strings.Contains(n, "id"), strings.Contains(n, "page"), strings.Contains(n, "limit"), strings.Contains(n, "size"):
-		return "1"
-	case strings.Contains(n, "email"):
-		return "probe@example.com"
-	case strings.Contains(n, "date"):
-		return "2026-01-01"
-	default:
-		return "test"
-	}
-}
-
-func (pm pathMethod) BuildURL(base string) string {
-	p := pm.Path
-	for name, val := range pm.Params {
-		p = strings.ReplaceAll(p, "{"+name+"}", url.PathEscape(val))
-	}
-	// leftover {placeholders} (param not documented) get a name-based guess
-	p = pathPlaceholderRe.ReplaceAllStringFunc(p, func(m string) string {
-		return url.PathEscape(guessParamValue(strings.Trim(m, "{}")))
-	})
-	u := base + p
-	if len(pm.Query) > 0 {
-		u += "?" + pm.Query.Encode()
-	}
-	return u
-}
-
-// ---- test execution ----
-
-type endpointResult struct {
-	Method      string `json:"method"`
-	Path        string `json:"path"`
-	URL         string `json:"url"`
-	Status      int    `json:"status"`
-	Len         int    `json:"len"`
-	ContentType string `json:"content_type,omitempty"`
-	AuthError   bool   `json:"auth_error"`
-	Bypassed    bool   `json:"bypassed,omitempty"`
-	BypassVia   string `json:"bypass_via,omitempty"`
-	Interesting bool   `json:"interesting,omitempty"`
-	Benign      bool   `json:"benign,omitempty"` // public-by-design path (health/logout/spec) — excluded from accessible
-	Sample      string `json:"sample,omitempty"`
-}
-
-type bypassHeaders struct {
-	Name string
-	H    map[string]string
-}
-
-var bypassMatrix = []bypassHeaders{
-	{"xff", map[string]string{"X-Forwarded-For": "127.0.0.1"}},
-	{"custom-ip", map[string]string{"X-Custom-IP-Authorization": "127.0.0.1"}},
-	{"original-url", map[string]string{"X-Original-URL": "/", "X-Rewrite-URL": "/"}},
-}
-
-// ---- spec discovery for HTML doc pages ----
-
-// specScrapeRes pull the machine-readable spec URL out of a rendered docs UI.
-// swagger-ui init: url: "/v2/api-docs" · configUrl: ... · redoc/rapidoc:
-// spec-url="..." · scalar: data-url="..." · plus a generic quoted-path catch.
-var specScrapeRes = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\burl\s*[:=]\s*["']([^"'\s]+\.(?:json|ya?ml))["']`),
-	// spec endpoints frequently have no extension (e.g. /v3/api-docs) — accept
-	// url: values that name a spec by keyword
-	regexp.MustCompile(`(?i)\burl\s*[:=]\s*["']([^"'\s]*(?:api-docs|openapi|swagger|spec)[^"'\s]*)["']`),
-	regexp.MustCompile(`(?i)\bspec-url\s*=\s*["']([^"'\s]+)["']`),
-	regexp.MustCompile(`(?i)\bdata-url\s*=\s*["']([^"'\s]+\.(?:json|ya?ml))["']`),
-	regexp.MustCompile(`(?i)\bconfigUrl\s*[:=]\s*["']([^"'\s]+\.(?:json|ya?ml))["']`),
-	regexp.MustCompile(`(?i)["']([^"'\s]*(?:api-docs|openapi|swagger)[^"'\s]*\.(?:json|ya?ml))["']`),
-}
-
-// specProbePaths are the conventional spec locations, tried against the origin
-// and against the doc page's own directory (FastAPI /docs → /openapi.json).
-var specProbePaths = []string{
-	"/v3/api-docs", "/v2/api-docs", "/api-docs", "/swagger.json", "/openapi.json",
-	"/swagger/v1/swagger.json", "/api/swagger.json", "/api/openapi.json",
-	"/api/v3/api-docs", "/api-docs/swagger.json",
-}
-
-// looksLikeSpec does a cheap shape check so probes stop at real specs.
-func looksLikeSpec(body []byte) bool {
-	t := strings.TrimSpace(string(body))
-	if !strings.HasPrefix(t, "{") || len(t) < 16 {
-		return false
-	}
-	return strings.Contains(t, "\"paths\"") ||
-		strings.Contains(t, "\"openapi\"") || strings.Contains(t, "\"swagger\"")
-}
-
-// resolveRef absolutizes a scraped spec reference against the doc page URL.
-func resolveRef(pageURL, ref string) string {
-	ref = strings.TrimSpace(ref)
-	if ref == "" || strings.HasPrefix(ref, "#") {
-		return ""
-	}
-	if strings.HasPrefix(ref, "//") {
-		return "https:" + ref
-	}
-	b, err := url.Parse(pageURL)
-	if err != nil {
-		return ""
-	}
-	r, err := b.Parse(ref)
-	if err != nil {
-		return ""
-	}
-	return r.String()
-}
-
-// findSpecURL locates the JSON/YAML spec behind an HTML docs page: scrape the
-// page's own references first (most reliable), then probe conventional paths.
-func findSpecURL(client *http.Client, ctx context.Context, pageURL string, pageBody []byte) string {
-	for _, re := range specScrapeRes {
-		for _, m := range re.FindAllSubmatch(pageBody, 3) {
-			if u := resolveRef(pageURL, string(m[1])); u != "" && strings.HasPrefix(u, "http") {
-				if err := utils.ValidatePublicHTTPURL(u); err != nil {
-					continue
-				}
-				resp, body, err := send(client, http.MethodGet, u, nil)
-				if err == nil && resp.StatusCode == 200 && looksLikeSpec(body) {
-					return u
-				}
-				time.Sleep(150 * time.Millisecond)
-			}
-		}
-	}
-	if ctx.Err() != nil {
-		return ""
-	}
-	origin := ""
-	pageDir := ""
-	if b, err := url.Parse(pageURL); err == nil {
-		origin = b.Scheme + "://" + b.Host
-		pageDir = strings.TrimRight(origin+path.Dir(b.Path), "/")
-	}
-	tried := map[string]bool{}
-	for _, rel := range append([]string{}, specProbePaths...) {
-		for _, base := range []string{origin, pageDir} {
-			if base == "" {
-				continue
-			}
-			u := base + rel
-			if tried[u] {
-				continue
-			}
-			tried[u] = true
-			if err := utils.ValidatePublicHTTPURL(u); err != nil {
-				continue
-			}
-			resp, body, err := send(client, http.MethodGet, u, nil)
-			if err == nil && resp.StatusCode == 200 && looksLikeSpec(body) {
-				return u
-			}
-			time.Sleep(150 * time.Millisecond)
-			if ctx.Err() != nil {
-				return ""
-			}
-		}
-	}
-	return ""
-}
-
-func send(client *http.Client, method, u string, hdr map[string]string) (*http.Response, []byte, error) {
-	var body io.Reader
-	if method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch {
-		body = strings.NewReader("{}")
-	}
-	req, err := http.NewRequest(method, u, body)
-	if err != nil {
-		return nil, nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; AutoAR-APITest/1.0)")
-	req.Header.Set("Accept", "application/json, */*")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	for k, v := range hdr {
-		req.Header.Set(k, v)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxRespSampleBytes))
-	return resp, data, nil
-}
-
-func isAuthError(resp *http.Response) bool {
-	if resp == nil {
-		return false
-	}
-	if resp.StatusCode == 401 || resp.StatusCode == 403 {
-		return true
-	}
-	return resp.Header.Get("WWW-Authenticate") != "" && resp.StatusCode >= 400
-}
-
-func redact(s string) string {
+// Redact masks what looks like a credential.
+func Redact(s string) string {
 	return redactRe.ReplaceAllString(s, "$1[REDACTED]")
 }
 
@@ -707,194 +342,102 @@ func runTests(job docJob) (retErr error) {
 	defer cancel()
 
 	log().Infof("[API-TEST] testing %s (via %s)", job.DocURL, job.TemplateID)
-	client := utils.NewPublicHTTPClient(requestTimeout)
-	resp, data, err := send(client, http.MethodGet, job.DocURL, nil)
-	if err != nil || resp.StatusCode != 200 {
-		return fmt.Errorf("doc fetch failed: status=%v err=%v", statusOf(resp), err)
+	at, err := url.Parse(job.DocURL)
+	if err != nil {
+		return err
 	}
-	doc, parseErr := parseAPIDoc(data, job.DocURL)
-	if parseErr != nil {
-		// HTML doc page (swagger-ui / redoc / rapidoc / scalar UIs) — find the
-		// machine-readable spec it renders: scrape the page for spec references
-		// first, then probe the conventional spec paths.
-		specURL := findSpecURL(client, ctx, job.DocURL, data)
-		if specURL == "" {
-			return fmt.Errorf("no parseable spec (HTML page, no discoverable spec URL): %v", parseErr)
-		}
-		sresp, sdata, serr := send(client, http.MethodGet, specURL, nil)
-		if serr != nil || sresp.StatusCode != 200 {
-			return fmt.Errorf("discovered spec %s not fetchable: status=%v err=%v", specURL, statusOf(sresp), serr)
-		}
-		doc, parseErr = parseAPIDoc(sdata, specURL)
-		if parseErr != nil {
-			return fmt.Errorf("discovered spec %s unparseable: %v", specURL, parseErr)
-		}
-		job.SpecURL = specURL
-		log().Infof("[API-TEST] %s: using discovered spec %s", job.DocURL, specURL)
-	}
-
-	// Spec-level dedupe: sibling doc pages of one host (/docs, /redoc, /rapidoc)
-	// often resolve to the SAME openapi.json — audit each spec once per window
-	// instead of once per doc page that renders it.
-	effectiveSpec := job.SpecURL
-	if effectiveSpec == "" {
-		effectiveSpec = job.DocURL // the matched URL was itself the JSON spec
-	}
-	if specRecentlyAudited(effectiveSpec) {
-		log().Infof("[API-TEST] %s: spec %s already audited within dedupe window — skipping duplicate", job.DocURL, effectiveSpec)
-		return nil
-	}
-
-	maxEndpoints := db.GetSettingInt("API_DOCS_MAX_ENDPOINTS", defaultMaxEndpoints)
-	paths, skippedUnsafe := filterMethods(doc.Paths, unsafeMethodsAllowed())
-	if skippedUnsafe > 0 {
-		log().Infof("[API-TEST] %s: skipping %d state-changing operations (set %s=true to send them)", job.DocURL, skippedUnsafe, envUnsafeMethods)
-	}
-	if len(paths) > maxEndpoints {
-		paths = paths[:maxEndpoints]
-	}
-	host := job.DocURL
-	if u, err := url.Parse(job.DocURL); err == nil {
-		host = u.Host
-	}
+	host, docHost := at.Host, at.Hostname()
 
 	// Off-target guard: probe only the exact host the doc was found on. A spec
 	// whose servers/host point elsewhere is an upstream/default (e.g. swagger-ui's
 	// petstore.swagger.io, an open-vsx.org mirror) or names another — possibly
-	// internal or out-of-scope — host of the org (docs.target.com →
-	// internal-api.target.com): probing it neither tests the matched asset nor can
-	// be attributed to it. Skip it.
-	docHost := host
-	if u, err := url.Parse(job.DocURL); err == nil {
-		docHost = u.Hostname()
+	// out-of-scope — host of the org: probing it neither tests the matched asset
+	// nor can be attributed to it. Skip it.
+	a := newAuditor(utils.NewPublicHTTPClient(requestTimeout))
+	a.mayRead = func(string) bool { return true }
+	a.mayAsk = func(h string) bool {
+		return strings.EqualFold(strings.TrimSuffix(h, "."), strings.TrimSuffix(docHost, "."))
 	}
-	if !sameHost(doc.BaseURL, docHost) {
-		log().Infof("[API-TEST] %s: spec base %s is off-target (≠ %s) — skipping (upstream/default spec or other host)", job.DocURL, doc.BaseURL, docHost)
-		return nil
-	}
+	a.left = 4 * db.GetSettingInt("API_DOCS_MAX_ENDPOINTS", defaultMaxEndpoints)
 
-	// soft-404 canary: a random nonexistent path; endpoints whose status+length
-	// match it are discounted (catch-all routes / SPA fallbacks). Validate the URL
-	// like every other probe — doc.BaseURL comes from the untrusted spec, so an
-	// internal/metadata host must never be fetched here (SSRF).
-	canaryLen := 0
-	canaryURL := doc.BaseURL + "/api-probe-canary-" + fmt.Sprintf("%d", time.Now().UnixNano()%1e6)
-	if err := utils.ValidatePublicHTTPURL(canaryURL); err == nil {
-		if _, canaryBody, cerr := send(client, http.MethodGet, canaryURL, nil); cerr == nil {
-			canaryLen = len(canaryBody)
-		}
+	sources, err := a.discover(ctx, job.DocURL)
+	if err != nil {
+		return err
 	}
-
-	results := make([]endpointResult, 0, len(paths))
-	accessible, bypassed, interesting := 0, 0, 0
-	for _, pm := range paths {
-		if ctx.Err() != nil {
-			break
-		}
-		u := pm.BuildURL(doc.BaseURL)
-		// Re-check the built URL: a hostile path key ("@other.host/x") can move
-		// the authority off the doc host after concatenation.
-		if !sameHost(u, docHost) {
+	for _, src := range sources {
+		// Spec-level dedupe: sibling doc pages of one host (/docs, /redoc, /rapidoc)
+		// often resolve to the SAME openapi.json — audit each spec once per window
+		// instead of once per doc page that renders it.
+		if ctx.Err() != nil || specRecentlyAudited(src.URL) {
 			continue
 		}
-		if err := utils.ValidatePublicHTTPURL(u); err != nil {
-			continue
-		}
-		r, rdata, err := send(client, pm.Method, u, nil)
-		time.Sleep(200 * time.Millisecond) // politeness
-		if err != nil {
-			continue
-		}
-		res := endpointResult{
-			Method:      pm.Method,
-			Path:        pm.Path,
-			URL:         u,
-			Status:      r.StatusCode,
-			Len:         len(rdata),
-			ContentType: r.Header.Get("Content-Type"),
-			AuthError:   isAuthError(r),
-			Interesting: interestRe.MatchString(pm.Path),
-		}
-		sample := string(rdata)
-		if len(sample) > 160 {
-			sample = sample[:160] + "…"
-		}
-		res.Sample = redact(strings.TrimSpace(sample))
-
-		if res.AuthError && bypassRetryAllowed(pm.Method) {
-			// auth-bypass retries: if any header set flips 401/403 → 2xx, flag it
-			for _, bh := range bypassMatrix {
-				br, bdata, berr := send(client, pm.Method, u, bh.H)
-				time.Sleep(200 * time.Millisecond)
-				if berr == nil && br != nil && br.StatusCode >= 200 && br.StatusCode < 300 {
-					res.Bypassed = true
-					res.BypassVia = bh.Name
-					bs := string(bdata)
-					if len(bs) > 160 {
-						bs = bs[:160] + "…"
-					}
-					res.Sample = redact(strings.TrimSpace(bs))
-					break
-				}
-			}
-		}
-
-		// Compare the ENDPOINT response body (rdata), NOT the swagger doc body
-		// (data, fetched once above and constant across the loop): using `data` here
-		// meant soft-404 was never detected and every 2xx counted as accessible,
-		// flooding the operator with false "unauth access" alerts on SPA/catch-all
-		// hosts whose every path returns the same index.html.
-		soft404 := r.StatusCode == 200 && canaryLen > 0 && len(rdata) == canaryLen
-		// A 2xx on a public-by-design path (health/liveness/logout/spec) is not real
-		// unauth access — mark it benign and keep it out of the counts, unless an
-		// auth-bypass actually succeeded on it.
-		res.Benign = benignPathRe.MatchString(pm.Path) && !res.Bypassed
-		if (r.StatusCode >= 200 && r.StatusCode < 300 && !soft404) || res.Bypassed {
-			if len(rdata) > 0 && !res.Benign {
-				accessible++
-			}
-			if res.Interesting && !res.Benign {
-				interesting++
-			}
-			if res.Bypassed {
-				bypassed++
-			}
-		}
-		results = append(results, res)
+		auditSource(ctx, a, job, host, src)
 	}
+	return nil
+}
 
+// auditSource tests one document that was found by itself, keeps the results
+// and tells Discord when something is open.
+func auditSource(ctx context.Context, a *auditor, job docJob, host string, src source) {
+	doc := src.Doc
+	base, err := a.base(src.URL, doc.Servers)
+	if err != nil {
+		log().Infof("[API-TEST] %s: %s is off-target — skipping: %v", job.DocURL, src.URL, err)
+		return
+	}
+	paths, skippedUnsafe := filterMethods(doc.Paths, unsafeMethodsAllowed())
+	if skippedUnsafe > 0 {
+		log().Infof("[API-TEST] %s: skipping %d state-changing operations (set %s=true to send them)", job.DocURL, skippedUnsafe, envUnsafeMethods)
+	}
+	if maxEndpoints := db.GetSettingInt("API_DOCS_MAX_ENDPOINTS", defaultMaxEndpoints); len(paths) > maxEndpoints {
+		paths = paths[:maxEndpoints]
+	}
+	results := a.test(ctx, src.URL, base, paths)
 	if len(results) == 0 {
 		return
+	}
+	accessible, bypassed, interesting := 0, 0, 0
+	for i, r := range results {
+		results[i].Sample = Redact(r.Sample)
+		if !r.Open {
+			continue
+		}
+		accessible++
+		if r.Interesting {
+			interesting++
+		}
+		if r.Bypassed {
+			bypassed++
+		}
 	}
 
 	// keep the full results on disk; the message below names the file
 	outDir := filepath.Join(utils.GetResultsDir(), "global-subdomains", "api-tests")
 	_ = os.MkdirAll(outDir, 0o755)
-	fname := fmt.Sprintf("%s-%d.json", sanitize(host), time.Now().Unix())
+	fname := fmt.Sprintf("%s-%d.json", sanitize(host), time.Now().UnixMilli())
 	artifact := map[string]interface{}{
-		"doc_url": job.DocURL, "spec_url": job.SpecURL, "template_id": job.TemplateID,
-		"title": doc.Title, "version": doc.Version, "base_url": doc.BaseURL,
+		"doc_url": job.DocURL, "spec_url": src.URL, "template_id": job.TemplateID,
+		"title": doc.Title, "version": doc.Version, "base_url": base,
 		"endpoints_in_doc": len(doc.Paths), "tested": len(results), "skipped_unsafe_methods": skippedUnsafe,
 		"accessible": accessible, "bypassed": bypassed, "interesting": interesting,
 		"results": results, "tested_at": time.Now().UTC().Format(time.RFC3339),
 	}
 	b, _ := json.MarshalIndent(artifact, "", "  ")
 	_ = os.WriteFile(filepath.Join(outDir, fname), b, 0o644)
-	markSpecAudited(effectiveSpec)
+	markSpecAudited(src.URL)
 
 	if accessible == 0 {
 		log().Infof("[API-TEST] %s: %d endpoints tested, none accessible unauth — artifact only", host, len(results))
-		return nil
+		return
 	}
 	// Public-by-design hosts (open-data / statistics portals) expose their data
 	// unauthenticated on purpose — keep the artifact for audit but don't alert,
 	// unless an actual auth-bypass succeeded.
 	if bypassed == 0 && isBenignHost(host) {
 		log().Infof("[API-TEST] %s: %d accessible but host is public-by-design (open-data) — artifact only", host, accessible)
-		return nil
+		return
 	}
 	notifyDiscord(host, job, len(doc.Paths), len(results), accessible, bypassed, interesting, results, fname)
-	return nil
 }
 
 // benignHostSubstrings marks hosts as public-by-design (open-data / stats
@@ -923,13 +466,6 @@ func isBenignHost(host string) bool {
 	return false
 }
 
-func statusOf(r *http.Response) int {
-	if r == nil {
-		return 0
-	}
-	return r.StatusCode
-}
-
 func sanitize(s string) string {
 	s = strings.ToLower(s)
 	s = sanitizeUnsafeRe.ReplaceAllString(s, "-")
@@ -950,15 +486,15 @@ func sameHost(rawURL, docHost string) bool {
 	return h != "" && h == norm(docHost)
 }
 
-func notifyDiscord(host string, job docJob, total, tested, accessible, bypassed, interesting int, results []endpointResult, fname string) {
+func notifyDiscord(host string, job docJob, total, tested, accessible, bypassed, interesting int, results []Endpoint, fname string) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**Unauth API access audit: `%s`**\n", host)
 	fmt.Fprintf(&b, "Doc: <%s> (via `%s`, %d endpoints in doc, %d tested)\n", job.DocURL, job.TemplateID, total, tested)
 	fmt.Fprintf(&b, "**2xx without auth: %d** • bypass-success: %d • interesting paths: %d\n", accessible, bypassed, interesting)
 
 	// prioritize: bypass successes first, then interesting paths, then any 2xx
-	pick := func(f func(endpointResult) bool, n int) []endpointResult {
-		out := []endpointResult{}
+	pick := func(f func(Endpoint) bool, n int) []Endpoint {
+		out := []Endpoint{}
 		for _, r := range results {
 			if f(r) && len(out) < n {
 				out = append(out, r)
@@ -967,12 +503,12 @@ func notifyDiscord(host string, job docJob, total, tested, accessible, bypassed,
 		return out
 	}
 	samples := append(
-		pick(func(r endpointResult) bool { return r.Bypassed }, 3),
-		pick(func(r endpointResult) bool { return !r.Bypassed && r.Interesting && r.Status >= 200 && r.Status < 300 }, 5)...,
+		pick(func(r Endpoint) bool { return r.Bypassed }, 3),
+		pick(func(r Endpoint) bool { return !r.Bypassed && r.Interesting && r.Open }, 5)...,
 	)
 	if len(samples) < 8 {
-		samples = append(samples, pick(func(r endpointResult) bool {
-			return !r.Bypassed && !r.Interesting && r.Status >= 200 && r.Status < 300 && r.Len > 0
+		samples = append(samples, pick(func(r Endpoint) bool {
+			return !r.Bypassed && !r.Interesting && r.Open
 		}, 8-len(samples))...)
 	}
 	for _, s := range samples {

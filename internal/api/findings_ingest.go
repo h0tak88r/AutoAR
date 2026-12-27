@@ -5,8 +5,8 @@ package api
 //
 // Only confirmed-vulnerability modules feed Findings: nuclei, zerodays,
 // misconfig, DNS takeover/dangling, secrets/exposure, dalfox/sqlmap,
-// dependency confusion, backups, AEM, exposed MCP servers, open buckets and
-// Firebase. Candidate lists (GF patterns, kxss/reflection, client-side sinks,
+// dependency confusion, backups, AEM, exposed MCP servers, open buckets,
+// Firebase and Swagger endpoints that are open. Candidate lists (GF patterns, kxss/reflection, client-side sinks,
 // ffuf, CSP gadget-chain hosts) are leads to test, not vulnerabilities, and
 // stay on the scan page.
 
@@ -42,7 +42,7 @@ func ingestableVulnFile(name string) bool {
 	}
 	for _, ok := range []string{"zeroday", "misconfig", "takeover", "dangling", "dnsreap", "cf1016", "cf-1016",
 		"exposure", "secret", "dalfox", "sqlmap", "depconf", "confusion", "backup", "aem", "mcp-server",
-		"mcp_discovery", "aws-", "azure-", "gcp-", "bucket", "s3-", "firebase"} {
+		"mcp_discovery", "aws-", "azure-", "gcp-", "bucket", "s3-", "firebase", "swagger-hits"} {
 		if strings.Contains(n, ok) {
 			return true
 		}
@@ -86,6 +86,8 @@ func moduleOf(file, module string) string {
 		return "buckets"
 	case strings.Contains(n, "firebase"):
 		return "firebase"
+	case strings.Contains(n, swaggerScan):
+		return swaggerScan
 	case strings.Contains(n, "backup"):
 		return "backup"
 	case strings.Contains(n, "aem"):
@@ -125,6 +127,9 @@ func findingFromRow(scanID string, r parsedFinding) (triage.Finding, bool) {
 		if b, err := json.Marshal(r.Raw); err == nil {
 			f.Response = clipStr(string(b), 6000) // the module's own record is the evidence
 		}
+	}
+	if module == swaggerScan {
+		swaggerEvidence(&f, r.Raw)
 	}
 	if cve := db.FirstCVE(title, r.Context, r.Value); cve != "" {
 		f.CVE = []string{cve}

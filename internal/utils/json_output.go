@@ -36,7 +36,7 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 	}
 
 	category := "other"
-	if strings.Contains(fileName, "vulnerabilities") || strings.Contains(fileName, "vuln") {
+	if strings.Contains(fileName, "vulnerabilities") || strings.Contains(fileName, "vuln") || strings.HasPrefix(fileName, "swagger-hits") {
 		category = "vulnerability"
 	} else if strings.Contains(fileName, "subs") || strings.Contains(fileName, "tech") || strings.Contains(fileName, "cname") || strings.Contains(fileName, "url") {
 		category = "recon"
@@ -109,6 +109,7 @@ func WriteJSONToScanDir(scanID, fileName string, data interface{}) error {
 			strings.Contains(fileName, "scan-manifest") ||
 			strings.Contains(fileName, "s3-discovered") ||
 			strings.Contains(fileName, "docker-inventory") ||
+			strings.HasPrefix(fileName, "swagger-endpoints") || // all that was tested
 			strings.Contains(fileName, "dns-takeover-vulnerabilities") // counted separately via WriteDNSTakeoverJSON
 		// The category above already marks URL/subdomain/tech/CNAME lists as
 		// recon: a client-side scan's urls.json ({"items": [...]}) used to be

@@ -419,6 +419,8 @@ func inferModuleFromFileName(name string) string {
 	switch {
 	case strings.HasPrefix(filepath.Base(n), "csp-gadget"):
 		return "csp-gadget"
+	case strings.HasPrefix(filepath.Base(n), swaggerScan):
+		return swaggerScan
 	case strings.HasPrefix(filepath.Base(n), "docker-"):
 		return "docker-exposure"
 	case strings.Contains(n, "cf1016") || strings.Contains(n, "cf-1016") || strings.Contains(n, "cloudflare-1016"):
@@ -503,7 +505,7 @@ func inferCategoryFromFileName(name string) string {
 		strings.Contains(n, "aws-") || strings.Contains(n, "azure-") || strings.Contains(n, "gcp-") ||
 		strings.Contains(n, "takeover") || strings.Contains(n, "dangling") || strings.Contains(n, "dnsreap") ||
 		strings.Contains(n, "confusion") || strings.Contains(n, "depconf") || strings.Contains(n, "backup") ||
-		strings.Contains(n, "aem") ||
+		strings.Contains(n, "aem") || strings.HasPrefix(n, "swagger-hits") ||
 		strings.Contains(n, "mcp-server") || strings.Contains(n, "mcp_discovery") {
 		return "vulnerability"
 	}
@@ -1144,6 +1146,10 @@ func inferReconKind(fileName string) string {
 	// CSP gadget-chain candidates: their own view, ranked hosts.
 	case strings.HasPrefix(b, "csp-gadget"):
 		return "csp-gadget"
+	case b == swaggerEndpointsFile:
+		return swaggerEndpointsKind
+	case strings.HasPrefix(b, swaggerScan):
+		return swaggerScan
 	// Docker exposure: layer secrets are TruffleHog rows (secrets table); the
 	// build-history and infrastructure files are findings; the inventory is not.
 	case strings.HasPrefix(b, "docker-layer-secrets"):
@@ -1435,6 +1441,10 @@ func parseFindingFromObject(v map[string]interface{}, fallback string) parsedFin
 			Kind:     "csp-gadget",
 			Raw:      normRaw,
 		}
+	}
+
+	if mod, _ := v["module"].(string); mod == swaggerScan && v["method"] != nil {
+		return parsedSwaggerRow(v)
 	}
 
 	// CF1016 structured finding: {target, subdomain, cloudflare_ips, http_status, type, severity, description}

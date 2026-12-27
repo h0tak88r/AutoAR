@@ -44,7 +44,8 @@ func TestParseSwagger20(t *testing.T) {
 				t.Fatalf("built URL = %q", u)
 			}
 		case pm.Method == "DELETE":
-			if u != "https://api.example.com/v2/pets/1" {
+			// an id that nobody has: the request could delete something
+			if u != "https://api.example.com/v2/pets/999999999" {
 				t.Fatalf("delete URL = %q", u)
 			}
 		}
@@ -92,7 +93,7 @@ func TestParseRelativeServer(t *testing.T) {
 
 func TestRedactSecrets(t *testing.T) {
 	in := `{"token":"eyJhbGciOiJIUzI1NiJ9.x.y","api_key":"sk_live_abcdef123456","data":[1,2]}`
-	out := redact(in)
+	out := Redact(in)
 	b, _ := json.Marshal(out)
 	s := string(b)
 	for _, leak := range []string{"eyJhbGciOiJIUzI1NiJ9", "sk_live_abcdef123456"} {
@@ -161,18 +162,6 @@ func TestFindSpecURLScrape(t *testing.T) {
 				t.Fatalf("%s: got %q", tc.name, got)
 			}
 		}
-	}
-}
-
-func TestLooksLikeSpec(t *testing.T) {
-	if !looksLikeSpec([]byte(`{"openapi":"3.0.0","paths":{}}`)) {
-		t.Fatal("valid spec shape not detected")
-	}
-	if looksLikeSpec([]byte(`<html><body>Swagger UI</body></html>`)) {
-		t.Fatal("HTML accepted as spec")
-	}
-	if looksLikeSpec([]byte(`{"hello":"world"}`)) {
-		t.Fatal("plain JSON accepted as spec")
 	}
 }
 

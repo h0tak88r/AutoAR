@@ -377,6 +377,10 @@ type ScanRequest struct {
 	DNSType *string `json:"dns_type"` // DNS scan type: takeover, dangling-ip
 	// URLs options
 	SkipSubdomainEnum *bool `json:"skip_subdomain_enum"` // URLs: skip subdomain enumeration (treat as single subdomain)
+	// Swagger options
+	URLs    *[]string `json:"urls"`    // Swagger or OpenAPI documents, or their pages
+	Changes *bool     `json:"changes"` // also send POST, PUT, PATCH and DELETE
+	Webhook *string   `json:"webhook"` // of this scan alone
 }
 
 type ScanResponse struct {
@@ -1432,6 +1436,7 @@ func executeScan(scanID string, command []string, scanType string) {
 			"firebase":        "Firebase Exposure",
 			"mcp-discovery":   "MCP Discovery",
 			"docker-exposure": "Docker Exposure",
+			"swagger":         "Swagger",
 			"misconfig":       "Misconfiguration", "s3": "S3 Bucket",
 			"github": "GitHub Recon", "github_org": "GitHub Org Recon",
 			"dns-takeover": "DNS Takeover", "dns-dangling-ip": "Dangling IP",

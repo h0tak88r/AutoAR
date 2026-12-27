@@ -69,6 +69,7 @@ var scanRouteHandlers = map[string]gin.HandlerFunc{
 	"firebase":      scanFirebase,  // Firebase misconfiguration exposure
 	"mcp-discovery": scanMCPDiscovery,
 	"csp-gadget":    scanCSPGadget, // Mermaid + jquery-ujs + CSP-JSONP chain candidates
+	"swagger":       scanSwagger,   // every endpoint of a Swagger or OpenAPI document, without a login
 	"s3":            scanS3,
 	"js-endpoints":  scanJSEndpoints,
 	"github":        scanGitHub,
@@ -353,6 +354,14 @@ func legacyReplay(rec *db.ScanRecord) (string, map[string]any, bool) {
 	}
 	if mode, ok := strings.CutPrefix(st, "nuclei-"); ok && mode != "" {
 		return "nuclei_target", map[string]any{"mode": mode}, true
+	}
+	if st == swaggerScan { // a rescan: its command has it all
+		urls, changes := swaggerCommand(rec.Target, rec.Command)
+		more := make([]any, 0, len(urls))
+		for _, u := range urls[1:] {
+			more = append(more, u)
+		}
+		return swaggerScan, map[string]any{"urls": more, "changes": changes}, true
 	}
 	typ, ok := legacyReplayTypes[st]
 	return typ, map[string]any{}, ok

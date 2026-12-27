@@ -142,6 +142,7 @@ func scanTypeLabel(t string) string {
 		"zerodays":               "ZeroDays",
 		"mcp-discovery":          "MCP Discovery",
 		"docker-exposure":        "Docker Exposure",
+		"swagger":                "Swagger",
 	}
 	if l, ok := m[strings.ToLower(t)]; ok {
 		return l
@@ -153,7 +154,7 @@ func isScanFindingType(scanType string) bool {
 	for _, ft := range []string{"dns_cf1016", "dns-cf1016", "dns", "dns-takeover", "dns-dangling-ip",
 		"nuclei", "nuclei-full", "nuclei-cves", "nuclei-panels", "nuclei-vulnerabilities",
 		"nuclei-default-logins", "misconfig", "s3", "github", "reflection",
-		"zerodays", "jwt", "gf", "ffuf", "sqlmap", "backup", "mcp-discovery", "docker-exposure"} {
+		"zerodays", "jwt", "gf", "ffuf", "sqlmap", "backup", "mcp-discovery", "docker-exposure", "swagger"} {
 		if strings.EqualFold(scanType, ft) {
 			return true
 		}
