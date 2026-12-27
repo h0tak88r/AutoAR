@@ -87,7 +87,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   looks mutating, by the original's test) which another one has, waits for or was started to change, as long as any other check can run. A
   check whose run ends without a host it was refused, or with a blocked fact about the reservation of a host that it did not have after it
   wrote the fact, goes back to the queue, at most three times (`lease_tries` in its payload). It goes on from its transcript when the host
-  is free, or before a new check of no higher priority would stand in line for that host; the blocked fact is dismissed, with the reason in
+  is free, and until then no new check of no higher priority starts that would stand in line for that host; the blocked fact is dismissed, with the reason in
   `dismissed_because`. When a hunt starts or resumes, the finished checks that had only waited for a reservation go back the same way, unless a
   later check names that fact (`#<id>`) and so goes on with it.
 - **Questions in Turbo mode** (`server/autoar_person.go`, `db/autoar_person.go`): ARTEX delivers none there. What only a person can settle

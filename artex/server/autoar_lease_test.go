@@ -133,7 +133,6 @@ func TestCheckOfATakenHostIsPassedOver(t *testing.T) {
 	t.Run("ones that were put back go before new ones", func(t *testing.T) {
 		f, guard := newHunt(t)
 		guard.AcquireMutationLease("7", leaseApp, 90)
-		guard.AcquireMutationLease("7", leaseApp, 91) // the line is never empty
 		putBack(f.intent(1, 5, "Delete the item of "+banApp), leaseApp)
 		putBack(f.intent(2, 4, "Upload a file to "+banApp), leaseApp)
 		putBack(f.intent(3, 9, "Upload a file to "+banAPI), leaseAPI)
@@ -141,7 +140,26 @@ func TestCheckOfATakenHostIsPassedOver(t *testing.T) {
 		for id := range int64(4) {
 			f.intent(10+id, 7-int(id), "Create an item on "+banApp) // 7, 6, 5 and 4
 		}
-		f.wantClaims(10, 11, 1, 12, 2, 13, 0) // #3 stands in no new one's way, so it waits for its host
+		f.intent(20, 1, "Create an item on "+banAPI)
+		f.wantClaims(10, 11, 0) // the others wait until #1, #2 and #3 had their hosts
+		for _, id := range []int64{90, 10, 11} {
+			guard.ReleaseIntent("7", id)
+		}
+		take := func(ids ...int64) { // as their runs do; the last one ends them all
+			t.Helper()
+			for _, id := range ids {
+				f.wantClaims(id)
+				guard.TakeHosts("7", id, "", []string{leaseApp})
+			}
+			f.wantClaims(0)
+			for _, id := range ids {
+				guard.ReleaseIntent("7", id)
+			}
+		}
+		take(1, 12) // #12 matters more than #2, which still waits
+		take(2, 13)
+		guard.ReleaseIntent("7", 92)
+		f.wantClaims(3)
 	})
 	t.Run("the guard is off", func(t *testing.T) {
 		t.Setenv(intercept.StatefulGuardEnv, "0")

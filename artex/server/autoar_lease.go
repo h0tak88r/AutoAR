@@ -147,11 +147,12 @@ func (h *hostTurn) passes(in *db.Node) bool {
 // left: they read what they can, and stand in line for the host. slow ones come last among
 // those of the same priority.
 //
-// A check that was put back goes before one that would stand in the same line and matters no
-// more. Else the new ones keep that line full, and its turn never comes.
+// While a check that was put back waits for a host, new ones that would stand in the same line
+// and matter no more are left out. Else they keep that line full: its turn never comes, or it
+// starts, waits in vain once more and has used up its tries.
 func (h *hostTurn) rest(slow func(in *db.Node) bool) []*db.Node {
 	later := map[int64]int{}
-	for _, in := range slices.Concat(h.left, h.waits) {
+	for _, in := range h.left {
 		if slow(in) {
 			later[in.ID] = 1
 		}
@@ -160,19 +161,11 @@ func (h *hostTurn) rest(slow func(in *db.Node) bool) []*db.Node {
 		return cmp.Or(b.Priority-a.Priority, later[a.ID]-later[b.ID])
 	}
 	slices.SortStableFunc(h.left, order)
-	slices.SortStableFunc(h.waits, order)
-	var out []*db.Node
-	for _, in := range h.left {
-		h.waits = slices.DeleteFunc(h.waits, func(w *db.Node) bool {
-			first := w.Priority >= in.Priority && slices.ContainsFunc(h.changes(in), func(host string) bool { return slices.Contains(h.changes(w), host) })
-			if first {
-				out = append(out, w)
-			}
-			return first
+	return slices.DeleteFunc(h.left, func(in *db.Node) bool {
+		return !hostUseOf(in).putBack() && slices.ContainsFunc(h.waits, func(w *db.Node) bool {
+			return w.Priority >= in.Priority && slices.ContainsFunc(h.changes(in), func(host string) bool { return slices.Contains(h.changes(w), host) })
 		})
-		out = append(out, in)
-	}
-	return out
+	})
 }
 
 // take notes that the check in starts with the claim run.
