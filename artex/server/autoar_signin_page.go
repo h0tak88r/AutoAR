@@ -85,7 +85,7 @@ func (s *Server) offerSignIn(r *http.Request, b *runBrowser, who string) (out si
 	for i := range out.Accounts {
 		out.Accounts[i].Shown = seen.Shown[i]
 	}
-	if seen.Password && !slices.Contains(seen.Shown, true) {
+	if seen.AsksLogin && !slices.Contains(seen.Shown, true) {
 		return signInOffer{}, nil // nobody is signed in yet
 	}
 	in, opened, err := s.signInOf(r.Context(), b.owner.TaskID, seen, "", nil)

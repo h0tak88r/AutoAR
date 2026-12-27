@@ -50,10 +50,10 @@ const (
 
 // signIn is what AutoAR seals. It reads Marker and Secrets, the rest is for the engine.
 type signIn struct {
-	Marker    string                       `json:"marker"`             // the page shows it when the account is signed in
-	Secrets   []string                     `json:"secrets"`            // the values that sign in
-	URL       string                       `json:"url"`                // of that page
-	Password  bool                         `json:"password,omitempty"` // it asks for a password all the same, to change it
+	Marker    string                       `json:"marker"`               // the page shows it when the account is signed in
+	Secrets   []string                     `json:"secrets"`              // the values that sign in
+	URL       string                       `json:"url"`                  // of that page
+	AsksLogin bool                         `json:"asks_login,omitempty"` // it asks for a password all the same, to change it
 	UserAgent string                       `json:"user_agent,omitempty"`
 	Exit      string                       `json:"exit,omitempty"` // the proxy it was made through; empty is the server's own address
 	State     browserState                 `json:"state"`
@@ -320,10 +320,10 @@ func (s *Server) exitLabel() string {
 type seenPage struct {
 	URL       string                       `json:"url"`
 	Title     string                       `json:"title"`
-	Password  bool                         `json:"password"` // a field for one is visible
-	Shown     []bool                       `json:"shown"`    // which of the texts that were asked for
-	Status    int                          `json:"status"`   // of the answer, 0 without one
-	Refused   int                          `json:"refused"`  // requests of the page answered with 401
+	AsksLogin bool                         `json:"asksLogin"` // a field for one is visible
+	Shown     []bool                       `json:"shown"`     // which of the texts that were asked for
+	Status    int                          `json:"status"`    // of the answer, 0 without one
+	Refused   int                          `json:"refused"`   // requests of the page answered with 401
 	UserAgent string                       `json:"user_agent"`
 	Session   map[string]map[string]string `json:"session"`
 	state     *browserState                // when it was kept
@@ -336,17 +336,17 @@ const signInCode = `
   const within = (page, work) => Promise.race([work.catch(() => null), page.waitForTimeout(5000).then(() => null).catch(() => null)]);
   const read = wants => {
     const visible = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
-    const password = [...document.querySelectorAll('input[type=password]')].some(visible);
+    const asksLogin = [...document.querySelectorAll('input[type=password]')].some(visible);
     let text = document.body ? document.body.innerText : '';
-    if (!password) for (const i of document.querySelectorAll('input:not([type=password]),textarea')) if (visible(i)) text += '\n' + i.value;
+    if (!asksLogin) for (const i of document.querySelectorAll('input:not([type=password]),textarea')) if (visible(i)) text += '\n' + i.value;
     text = text.toLowerCase();
-    return {password, shown: wants.map(w => text.includes(w.toLowerCase()))};
+    return {asksLogin, shown: wants.map(w => text.includes(w.toLowerCase()))};
   };
   const look = async (page, wants) => {
-    const seen = {url: page.url(), title: await within(page, page.title()) || '', password: false, shown: wants.map(() => false)};
+    const seen = {url: page.url(), title: await within(page, page.title()) || '', asksLogin: false, shown: wants.map(() => false)};
     for (const frame of page.frames().slice(0, 20)) {
       const one = await within(page, frame.evaluate(read, wants));
-      if (one) { seen.password = seen.password || one.password; one.shown.forEach((yes, i) => { seen.shown[i] = seen.shown[i] || yes; }); }
+      if (one) { seen.asksLogin = seen.asksLogin || one.asksLogin; one.shown.forEach((yes, i) => { seen.shown[i] = seen.shown[i] || yes; }); }
     }
     return seen;
   };
@@ -370,7 +370,7 @@ const findSignInCode = `async (page) => {` + signInCode + `
   let best = null;
   for (const p of pages) {
     const seen = await look(p, wants);
-    const rank = seen.shown.some(Boolean) ? (seen.password ? 1 : 2) : 0;
+    const rank = seen.shown.some(Boolean) ? (seen.asksLogin ? 1 : 2) : 0;
     if (!best || rank > best.rank) best = {rank, p, seen};
     if (rank === 2) break;
   }
@@ -381,7 +381,7 @@ const findSignInCode = `async (page) => {` + signInCode + `
 // show a name it remembers before its server says that nobody is signed in, so it is looked
 // at twice. The sessionStorage goes in on an empty page, which is not asked for on the net.
 const openSignInCode = `async (page) => {` + signInCode + `
-  const {wants, path, url, password, session} = ARGS;
+  const {wants, path, url, asksLogin, session} = ARGS;
   const context = page.context();
   for (const [origin, items] of Object.entries(session)) {
     const blank = route => route.fulfill({contentType: 'text/html', body: '<!doctype html><title></title>'});
@@ -401,7 +401,7 @@ const openSignInCode = `async (page) => {` + signInCode + `
   let seen, right = false;
   for (let i = 0, again = false; i < 15 && !right; i++) {
     seen = await look(page, wants);
-    const now = seen.shown[0] && (password || !seen.password);
+    const now = seen.shown[0] && (asksLogin || !seen.asksLogin);
     right = now && again;
     if (now && !again) await page.waitForLoadState('networkidle', {timeout: 5000}).catch(() => null);
     again = now;
@@ -465,7 +465,7 @@ func readBrowserState(dir, name string) (*browserState, error) {
 
 // kept is the sign-in that a page of the browser shows, from the hosts that ok names.
 func (seen seenPage) kept(marker, exit string, ok func(host string) bool) (signIn, error) {
-	in := signIn{Marker: marker, URL: pageAddress(seen.URL), Password: seen.Password, UserAgent: seen.UserAgent, Exit: exit, Session: seen.Session}
+	in := signIn{Marker: marker, URL: pageAddress(seen.URL), AsksLogin: seen.AsksLogin, UserAgent: seen.UserAgent, Exit: exit, Session: seen.Session}
 	if seen.state != nil {
 		in.State = *seen.state
 	}
@@ -727,7 +727,7 @@ func (s *Server) useSignIn(ctx context.Context, run agent.RunInfo, account, host
 		in.Session = map[string]map[string]string{}
 	}
 	seen, err := b.withCode(ctx, true, &usedAs{login: row.Login, state: in.State}, func(ctx context.Context, p *browserProc) (seenPage, error) {
-		return p.runCode(ctx, openSignInCode, map[string]any{"wants": []string{in.Marker}, "url": in.URL, "password": in.Password, "session": in.Session})
+		return p.runCode(ctx, openSignInCode, map[string]any{"wants": []string{in.Marker}, "url": in.URL, "asksLogin": in.AsksLogin, "session": in.Session})
 	})
 	if err != nil {
 		return "", fmt.Errorf("%w. It is not known whether %s is signed in: test nothing as this account before action=use has worked", err, row.Login)
@@ -771,7 +771,7 @@ func (s *Server) renewed(ctx context.Context, taskID int64, was signIn, seen see
 		return was, err
 	}
 	in, err := seen.kept(was.Marker, exit, func(host string) bool { return p.CheckName(ctx, host, sandbox.AnyPort) == nil })
-	in.URL, in.Password = was.URL, was.Password
+	in.URL, in.AsksLogin = was.URL, was.AsksLogin
 	return in, err
 }
 
@@ -820,7 +820,7 @@ func findSignIn(shows string) func(ctx context.Context, p *browserProc) (seenPag
 			return seen, err
 		case !seen.Shown[0]:
 			return seen, fmt.Errorf("no open page shows %q. Open a page of the target that shows who is signed in", shows)
-		case seen.Password:
+		case seen.AsksLogin:
 			return seen, fmt.Errorf("the page that shows %q asks for a password. Open another page of the target that shows who is signed in", shows)
 		}
 		return seen, checkShows(shows, seen)
