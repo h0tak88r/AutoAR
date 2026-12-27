@@ -186,6 +186,10 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 			}
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
 	rows.Close()
 	for _, gu := range goalUpds {
 		if _, err := tx.ExecContext(ctx, `UPDATE exploration_nodes SET payload=$1 WHERE id=$2`, gu.payload, gu.id); err != nil {
@@ -215,9 +219,23 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 			cUpds = append(cUpds, cUpd{id: id, text: updated})
 		}
 	}
+	if err := cRows.Err(); err != nil {
+		cRows.Close()
+		return nil, err
+	}
 	cRows.Close()
+	constraintWriteStarted := false
+	defer func() {
+		if constraintWriteStarted {
+			d.constraints.finishWrite(expID, false, nil)
+		}
+	}()
+	if len(cUpds) > 0 {
+		d.constraints.beginWrite(expID)
+		constraintWriteStarted = true
+	}
 	for _, cu := range cUpds {
-		if _, err := tx.ExecContext(ctx, `UPDATE task_constraints SET text=$1 WHERE id=$2`, cu.text, cu.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE task_constraints SET text=$1, updated_at=clock_timestamp() WHERE id=$2`, cu.text, cu.id); err != nil {
 			return nil, err
 		}
 		res.ConstraintsUpdated++
@@ -252,7 +270,26 @@ DO UPDATE SET approved_by_operator = TRUE, source = 'manual', expanded = FALSE`,
 	}
 
 	if err := tx.Commit(); err != nil {
+		if constraintWriteStarted {
+			constraintWriteStarted = false
+			d.constraints.finishWrite(expID, true, err)
+		}
 		return nil, err
+	}
+	if constraintWriteStarted {
+		// Stamp updated_at after commit so constraint visibility is ordered
+		// strictly after the commit point rather than transaction start or
+		// pre-commit write time.
+		stampCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), constraintStampTimeout)
+		var stampErr error
+		for _, cu := range cUpds {
+			if _, err := d.ExecContext(stampCtx, `UPDATE task_constraints SET updated_at=GREATEST(updated_at, clock_timestamp()) WHERE id=$1 AND exploration_id=$2`, cu.id, expID); err != nil && stampErr == nil {
+				stampErr = err
+			}
+		}
+		cancel()
+		constraintWriteStarted = false
+		d.constraints.finishWrite(expID, true, stampErr)
 	}
 	return res, nil
 }

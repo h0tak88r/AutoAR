@@ -73,6 +73,17 @@ func (f huntFinding) confirmed() bool {
 	return !f.dismissed() && (f.Verification == "verified" || f.Status == "confirmed")
 }
 
+// huntWriteNote is the engine's note (db.WriteShown there) on a finding below the level it
+// confirms, when the proof shows a change with exact quotes.
+const (
+	huntWriteNote   = "POE L2 below L3: the proof shows the change"
+	huntWriteReason = "The proof shows the change. The hunt did not confirm it at its highest level, so a person decides."
+)
+
+func (f huntFinding) provenWrite() bool {
+	return !f.dismissed() && !f.confirmed() && huntBugStatus[f.Status] == "pending" && strings.HasPrefix(f.VerifyNote, huntWriteNote)
+}
+
 func (f huntFinding) dismissed() bool {
 	switch f.Status {
 	case "false_positive", "duplicate", "ignored", "fixed", "risk_accepted":
@@ -320,17 +331,17 @@ func syncHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding, 
 		}
 	}
 	m.FindingID, m.Fields = id, db.HuntFindingFields(stored)
-	m.Notified = f.confirmed()
+	m.Notified, m.Told = f.confirmed(), f.provenWrite()
 	if err := db.SaveHuntEngineFinding(m); err != nil {
 		return err
 	}
-	askHuntReport(f, id, rec.ReportMD, f.confirmed())
+	askHuntReport(f, id, rec.ReportMD, m.Notified || m.Told)
 	huntFindingCoverage(f, rec)
 	if isNew {
 		auditActor("autoar-hunt", "finding.create", strconv.FormatInt(id, 10), "hunt engine finding "+strconv.FormatInt(m.EngineID, 10))
 	}
-	if m.Notified {
-		notifyHuntFinding(stored)
+	if m.Notified || m.Told {
+		notifyHuntFinding(stored, m.Told)
 	}
 	return nil
 }
@@ -442,7 +453,7 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 				m.Fields = db.HuntFindingFields(&asWritten)
 				// Proven just now, or written by the AI before: in full. A finding from before
 				// AutoAR wrote reports gets the clean draft; the AI writes when somebody asks.
-				if full := f.confirmed() && (!m.Notified || w != nil && w.Checked != "" && more); full || more {
+				if full := f.confirmed() && (!m.Notified || w != nil && w.Checked != "" && more) || f.provenWrite() && !m.Notified && (!m.Told || more); full || more {
 					askHuntReport(f, m.FindingID, own, full)
 				}
 			}
@@ -460,6 +471,9 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 		case f.confirmed() && !m.Notified && !huntClosedByPerson(cur):
 			m.Notified = true
 			notify = cur
+		case f.provenWrite() && !m.Notified && !m.Told && !huntClosedByPerson(cur):
+			m.Told = true
+			notify = cur
 		case f.decoy() && m.Notified && !m.TakenBack && huntDoubt(cur) == db.HuntDecoyPending:
 			m.TakenBack = true
 			notify = cur
@@ -470,7 +484,7 @@ func updateHuntFinding(ctx context.Context, cl *huntengine.Client, f huntFinding
 		return err
 	}
 	if notify != nil {
-		notifyHuntFinding(notify)
+		notifyHuntFinding(notify, m.Told && !m.Notified)
 	}
 	return nil
 }
@@ -624,6 +638,8 @@ func labelHuntFinding(f huntFinding, rec *db.Finding, hide *strings.Replacer) {
 		}
 	case f.decoy():
 		t.Verdict, t.Reason = "needs_manual_review", db.HuntDecoyPending
+	case f.provenWrite():
+		t.Verdict, t.Reason = "needs_manual_review", huntWriteReason
 	case old == nil:
 		return
 	default:
@@ -659,10 +675,14 @@ func huntFindingLink(f huntFinding) string {
 }
 
 // notifyHuntFinding tells the team that a hunt confirmed a finding, or took it back, in
-// the app and on the channel of the hunts. Tests replace the channel.
-func notifyHuntFinding(f *db.Finding) {
+// the app and on the channel of the hunts. write: it is one whose proof shows a change, not
+// confirmed. Tests replace the channel.
+func notifyHuntFinding(f *db.Finding, write bool) {
 	sev := firstNonEmptyStr(f.Severity, "unrated")
 	title, says, level := "AutoAR Hunt confirmed a "+sev+" finding", "Confirmed by a hunt.", sev
+	if write {
+		title, says = "AutoAR Hunt proved a change: "+sev+" finding to decide on", huntWriteReason
+	}
 	switch doubt := huntDoubt(f); doubt { // as the title in the app, which shows only the start of a text
 	case db.HuntDecoyConfirmed:
 		title, says = doubt, doubt

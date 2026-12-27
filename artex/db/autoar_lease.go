@@ -59,6 +59,32 @@ WHERE f.exploration_id=$1 AND i.id=$2 AND`+leaseFactSQL+` ORDER BY f.id`, s.expI
 	return slices.DeleteFunc(all, func(n LeaseNeed) bool { return !OnlyLease(n.Need) }), err
 }
 
+// Recorded is a fact or a finding of a check.
+type Recorded struct {
+	Outcome, Text, Need string
+	At                  time.Time
+}
+
+// RecordedSince is what a check has recorded after since.
+func (s *ExplorationStore) RecordedSince(ctx context.Context, id int64, since time.Time) ([]Recorded, error) {
+	return queryListContext(ctx, s.db, func(rows *sql.Rows) (r Recorded, err error) {
+		err = rows.Scan(&r.Outcome, &r.Text, &r.Need, &r.At)
+		return r, err
+	}, `SELECT COALESCE(n.payload->>'outcome',''), COALESCE(n.payload->>'summary',''), COALESCE(n.payload->>'revisit_condition',''), n.created_at
+FROM exploration_edges e JOIN exploration_nodes n ON n.id=e.dst_id AND n.exploration_id=e.exploration_id
+WHERE e.exploration_id=$1 AND e.src_id=$2 AND e.rel='yields' AND n.kind IN ('fact','finding') AND n.created_at>$3
+ORDER BY n.id`, s.expID, id, since)
+}
+
+// WeakChecks counts the running checks with a priority up to weak, and reports whether a
+// better one was made during the last while.
+func (s *ExplorationStore) WeakChecks(weak int, last time.Duration) (running int, better bool, err error) {
+	err = s.db.QueryRow(`SELECT count(*) FILTER (WHERE state='running' AND priority<=$2),
+  COALESCE(bool_or(priority>$2 AND created_at>now()-make_interval(secs=>$3)), false)
+FROM exploration_nodes WHERE exploration_id=$1 AND kind='intent'`, s.expID, weak, last.Seconds()).Scan(&running, &better)
+	return running, better, err
+}
+
 // PutBackForLease opens the running check id again, whose claim is token, because it ended
 // without hosts that it needs. Its blocked facts that need nothing else are closed; got are
 // those of them whose host it had afterwards. It returns how often the check was put back

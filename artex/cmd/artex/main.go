@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -264,6 +266,16 @@ func run() int {
 		TrustedProxies:    trustedAddrs,
 	})
 
+	// Bind before anything that a live server on the same data also uses. Preparing
+	// the exec privilege changes the group of its run directories, and opening the
+	// stores marks every running retest and side question as interrupted by a
+	// restart, so a second start on a busy port must fail before both.
+	ln, err := net.Listen("tcp", cmp.Or(*addr, ":http")) // the default of ListenAndServe
+	if err != nil {
+		slog.Error("[http] listen failed", "err", err)
+		return 1
+	}
+
 	// Agent processes run as the executor identity, never as the server's root (see
 	// server/execpriv.go). An explicit option that cannot be applied stops the start.
 	priv, err := server.ResolveExecPrivilege(*execUID, *execGID, flagWasSet("exec-uid") || flagWasSet("exec-gid"))
@@ -362,7 +374,6 @@ func run() int {
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.
 	httpSrv := &http.Server{
-		Addr:              *addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Minute,
@@ -371,7 +382,7 @@ func run() int {
 
 	go func() {
 		slog.Info("ARTEX backend listening", "version", version, "addr", *addr, "data", *dataDir, "workers", mgr.Workers())
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("serve: %v", err)
 		}
 	}()

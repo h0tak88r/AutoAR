@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,13 +24,29 @@ import (
 )
 
 const (
-	protocolVersion  = "2024-11-05"
-	serverName       = "artex-mcp-server"
-	serverVersion    = "0.1.0"
-	maxRPCRequest    = 1 << 20 // 1 MiB
-	maxHTTPBodyBytes = 512 << 10
-	defaultTimeout   = 30 * time.Second
+	protocolVersion     = "2024-11-05"
+	serverName          = "artex-mcp-server"
+	serverVersion       = "0.1.0"
+	maxRPCRequest       = 1 << 20 // 1 MiB
+	maxHTTPBodyBytes    = 512 << 10
+	defaultTimeout      = 30 * time.Second
+	maxTaskCompanyCount = 32 // matches db.MaxTaskCompanyCount
 )
+
+// validFindingStatuses mirrors db.ValidFindingStatus without pulling the db
+// package (and its PostgreSQL driver) into the standalone MCP stdio binary.
+// Parity is enforced by TestValidFindingStatusesMatchDB.
+var validFindingStatuses = []string{
+	"pending",
+	"in_progress",
+	"confirmed",
+	"resolved",
+	"fixed",
+	"false_positive",
+	"ignored",
+	"duplicate",
+	"risk_accepted",
+}
 
 type apiClient struct {
 	baseURL string
@@ -67,17 +84,39 @@ func newAPIClient(rawURL, token string) (*apiClient, error) {
 }
 
 func (c *apiClient) do(ctx context.Context, method, path string, body any) (string, error) {
+	out, truncated, err := c.doRaw(ctx, method, path, body)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		out += "\n[response truncated at 512 KiB]"
+	}
+	return out, nil
+}
+
+func (c *apiClient) doComplete(ctx context.Context, method, path string, body any) (string, error) {
+	out, truncated, err := c.doRaw(ctx, method, path, body)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		return "", fmt.Errorf("ARTEX API response exceeded %d KiB limit and was truncated", maxHTTPBodyBytes>>10)
+	}
+	return out, nil
+}
+
+func (c *apiClient) doRaw(ctx context.Context, method, path string, body any) (string, bool, error) {
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return "", fmt.Errorf("marshal request: %w", err)
+			return "", false, fmt.Errorf("marshal request: %w", err)
 		}
 		r = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, r)
 	if err != nil {
-		return "", errors.New(config.Redact(err.Error()))
+		return "", false, errors.New(config.Redact(err.Error()))
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -88,12 +127,12 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) (stri
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request failed: %s", c.sanitizeErr(err.Error()))
+		return "", false, fmt.Errorf("request failed: %s", c.sanitizeErr(err.Error()))
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPBodyBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("read response: %s", c.sanitizeErr(err.Error()))
+		return "", false, fmt.Errorf("read response: %s", c.sanitizeErr(err.Error()))
 	}
 	truncated := false
 	if len(raw) > maxHTTPBodyBytes {
@@ -101,20 +140,16 @@ func (c *apiClient) do(ctx context.Context, method, path string, body any) (stri
 		truncated = true
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return "", fmt.Errorf("ARTEX server returned redirect HTTP %d (redirects are refused to protect credentials)", resp.StatusCode)
+		return "", false, fmt.Errorf("ARTEX server returned redirect HTTP %d (redirects are refused to protect credentials)", resp.StatusCode)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := strings.TrimSpace(c.sanitizeErr(string(raw)))
 		if len(snippet) > 512 {
 			snippet = snippet[:512] + "..."
 		}
-		return "", fmt.Errorf("ARTEX API HTTP %d: %s", resp.StatusCode, snippet)
+		return "", false, fmt.Errorf("ARTEX API HTTP %d: %s", resp.StatusCode, snippet)
 	}
-	out := string(raw)
-	if truncated {
-		out += "\n[response truncated at 512 KiB]"
-	}
-	return out, nil
+	return string(raw), truncated, nil
 }
 
 func (c *apiClient) sanitizeErr(s string) string {
@@ -183,9 +218,15 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: ro,
 			},
 			{
-				Name:        "artex_list_tasks",
-				Description: "List ARTEX penetration testing tasks and the active task ID.",
+				Name:        "artex_list_companies",
+				Description: "List companies with their IDs, scopes, and asset counts.",
 				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
+			},
+			{
+				Name:        "artex_list_tasks",
+				Description: "List ARTEX penetration testing tasks and the active task ID, optionally filtered to a single company_id.",
+				InputSchema: obj(map[string]any{"company_id": str("optional numeric company ID filter")}),
 				Annotations: ro,
 			},
 			{
@@ -196,11 +237,13 @@ func newMCPServer(client *apiClient) *mcpServer {
 			},
 			{
 				Name:        "artex_create_task",
-				Description: "Create a new ARTEX task with a target description, goal, and optional task_mode ('goal' or 'coverage') and coverage_profile ('web_api', 'auth_access', 'recon_surface').",
+				Description: "Create a new ARTEX task with a target description, goal, and optional company_ids, turbo (default false), task_mode ('goal' or 'coverage'), and coverage_profile ('web_api', 'auth_access', 'recon_surface'). Linking company_ids enables target_gate and records the operator-linked company scope. Turbo mode is off by default so target-gate prompts, command intercepts, and agent-discovered scope additions require an operator in the Web UI; pass turbo: true explicitly to enable auto-acceptance of non-HumanOnly approval requests and auto-promotion of in-scope agent-discovered scope additions.",
 				InputSchema: obj(map[string]any{
 					"name":             str("optional display name for the task"),
 					"description":      str("target scope, context, and instructions"),
 					"goal":             str("primary security testing objective"),
+					"company_ids":      map[string]any{"type": "array", "items": map[string]any{"type": "integer", "minimum": 1}, "description": fmt.Sprintf("optional company IDs to link to the task (at most %d unique IDs; enables target_gate; use artex_list_companies to discover IDs)", maxTaskCompanyCount)},
+					"turbo":            map[string]any{"type": "boolean", "description": "optional Turbo mode switch (default false; pass true explicitly to enable auto-acceptance of non-HumanOnly approval requests and auto-promotion of in-scope agent-discovered scope additions)"},
 					"task_mode":        map[string]any{"type": "string", "enum": []string{"goal", "coverage"}, "description": "optional execution mode (default goal)"},
 					"coverage_profile": map[string]any{"type": "string", "enum": []string{"web_api", "auth_access", "recon_surface"}, "description": "optional coverage profile when task_mode is coverage"},
 				}, "description", "goal"),
@@ -240,6 +283,20 @@ func newMCPServer(client *apiClient) *mcpServer {
 				Annotations: ro,
 			},
 			{
+				Name:        "artex_list_finding_retests",
+				Description: "List retest runs for a standalone vulnerability finding (GET /api/exploration/findings/{id}/retests), newest first, including status, verdict, notes, summary, evidence, error, and timestamps (created_at, started_at, finished_at; finding_id is a JSON integer and internal agent snapshots are omitted).",
+				InputSchema: obj(map[string]any{
+					"finding_id": str("numeric standalone finding ID"),
+				}, "finding_id"),
+				Annotations: ro,
+			},
+			{
+				Name:        "artex_list_active_retests",
+				Description: "List currently pending or running finding retests with an associated conversation across all findings (including detached/taskless findings) (GET /api/exploration/findings/retests/active), ordered by retest ID, with compact status fields (id, finding_id as a JSON string, conversation_id, status).",
+				InputSchema: obj(map[string]any{}),
+				Annotations: ro,
+			},
+			{
 				Name:        "artex_start_finding_retest",
 				Description: "Start an independent vulnerability retest session for a finding.",
 				InputSchema: obj(map[string]any{
@@ -247,6 +304,19 @@ func newMCPServer(client *apiClient) *mcpServer {
 					"notes":      str("optional supplementary operator notes for the retest"),
 				}, "finding_id"),
 				Annotations: wr,
+			},
+			{
+				Name:        "artex_set_finding_status",
+				Description: "Update the triage status of a standalone vulnerability finding (PATCH /api/exploration/findings/{id}). Updates the finding row and mirrors the status onto its originating exploration node (when present) in one transaction, with best-effort status-change notification registration. Setting false_positive, duplicate, or ignored excludes the finding from generated task reports (artex_get_task_report) and reopens any task goal proved solely by it; fixed and risk_accepted keep it counted as a valid finding in task reports and goal proof.",
+				InputSchema: obj(map[string]any{
+					"finding_id": str("numeric standalone finding ID"),
+					"status": map[string]any{
+						"type":        "string",
+						"enum":        slices.Clone(validFindingStatuses),
+						"description": "new triage status for the finding",
+					},
+				}, "finding_id", "status"),
+				Annotations: toolAnnotations{ReadOnlyHint: false, DestructiveHint: true},
 			},
 		},
 	}
@@ -261,6 +331,90 @@ func validateNumericID(raw, label string) (string, error) {
 	return strconv.FormatInt(n, 10), nil
 }
 
+func normalizeCompanyIDs(ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	seen := make(map[int64]struct{}, min(len(ids), maxTaskCompanyCount))
+	out := make([]int64, 0, min(len(ids), maxTaskCompanyCount))
+	for _, id := range ids {
+		if id <= 0 {
+			return nil, errors.New("invalid company_ids: each ID must be a positive integer")
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		if len(out) >= maxTaskCompanyCount {
+			return nil, fmt.Errorf("invalid company_ids: at most %d unique companies allowed", maxTaskCompanyCount)
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+func validateFindingStatus(raw string) (string, error) {
+	if !slices.Contains(validFindingStatuses, raw) {
+		return "", fmt.Errorf("invalid status: must be one of %s", strings.Join(validFindingStatuses, ", "))
+	}
+	return raw, nil
+}
+
+func decodeStrictObjectArgs(raw json.RawMessage, dst any, allowedKeys ...string) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return errors.New("invalid arguments: expected JSON object")
+	}
+	allowed := make(map[string]struct{}, len(allowedKeys))
+	for _, k := range allowedKeys {
+		allowed[k] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(allowedKeys))
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("invalid arguments: %w", err)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return errors.New("invalid arguments: expected object property name")
+		}
+		if _, ok := allowed[key]; !ok {
+			return fmt.Errorf("invalid arguments: unknown field %q", key)
+		}
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("invalid arguments: duplicate field %q", key)
+		}
+		seen[key] = struct{}{}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return fmt.Errorf("invalid arguments: %w", err)
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return errors.New("invalid arguments: expected closing object brace")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("invalid arguments: unexpected trailing JSON")
+	}
+	if dst == nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("invalid arguments: %w", err)
+	}
+	return nil
+}
+
 func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawMessage) (string, error) {
 	if len(bytes.TrimSpace(rawArgs)) == 0 {
 		rawArgs = json.RawMessage(`{}`)
@@ -268,8 +422,34 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 	switch name {
 	case "artex_health":
 		return s.client.do(ctx, http.MethodGet, "/api/health", nil)
+	case "artex_list_companies":
+		if err := decodeStrictObjectArgs(rawArgs, nil); err != nil {
+			return "", err
+		}
+		return s.client.doComplete(ctx, http.MethodGet, "/api/companies", nil)
 	case "artex_list_tasks":
-		return s.client.do(ctx, http.MethodGet, "/api/tasks", nil)
+		var a struct {
+			CompanyID json.RawMessage `json:"company_id"`
+		}
+		if err := decodeStrictObjectArgs(rawArgs, &a, "company_id"); err != nil {
+			return "", err
+		}
+		path := "/api/tasks"
+		if len(a.CompanyID) > 0 {
+			var rawID *string
+			if err := json.Unmarshal(a.CompanyID, &rawID); err != nil {
+				return "", fmt.Errorf("invalid arguments: %w", err)
+			}
+			if rawID == nil {
+				return "", errors.New("invalid company_id: must be a positive integer")
+			}
+			id, err := validateNumericID(*rawID, "company_id")
+			if err != nil {
+				return "", err
+			}
+			path += "?company=" + url.QueryEscape(id)
+		}
+		return s.client.do(ctx, http.MethodGet, path, nil)
 	case "artex_get_task":
 		var a struct {
 			TaskID string `json:"task_id"`
@@ -284,22 +464,33 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 		return s.client.do(ctx, http.MethodGet, "/api/tasks/"+id, nil)
 	case "artex_create_task":
 		var a struct {
-			Name            string `json:"name"`
-			Description     string `json:"description"`
-			Goal            string `json:"goal"`
-			TaskMode        string `json:"task_mode"`
-			CoverageProfile string `json:"coverage_profile"`
+			Name            string  `json:"name"`
+			Description     string  `json:"description"`
+			Goal            string  `json:"goal"`
+			CompanyIDs      []int64 `json:"company_ids"`
+			Turbo           *bool   `json:"turbo"`
+			TaskMode        string  `json:"task_mode"`
+			CoverageProfile string  `json:"coverage_profile"`
 		}
-		if err := json.Unmarshal(rawArgs, &a); err != nil {
-			return "", fmt.Errorf("invalid arguments: %w", err)
+		if err := decodeStrictObjectArgs(rawArgs, &a, "name", "description", "goal", "company_ids", "turbo", "task_mode", "coverage_profile"); err != nil {
+			return "", err
 		}
 		if strings.TrimSpace(a.Description) == "" || strings.TrimSpace(a.Goal) == "" {
 			return "", errors.New("description and goal are required")
 		}
+		companyIDs, err := normalizeCompanyIDs(a.CompanyIDs)
+		if err != nil {
+			return "", err
+		}
+		turbo := a.Turbo != nil && *a.Turbo
 		payload := map[string]any{
 			"name":        strings.TrimSpace(a.Name),
 			"description": strings.TrimSpace(a.Description),
 			"goal":        strings.TrimSpace(a.Goal),
+			"turbo":       turbo,
+		}
+		if len(companyIDs) > 0 {
+			payload["company_ids"] = companyIDs
 		}
 		if m := strings.TrimSpace(a.TaskMode); m != "" {
 			payload["task_mode"] = m
@@ -380,6 +571,26 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			return "", err
 		}
 		return s.client.do(ctx, http.MethodGet, "/api/report?task="+url.QueryEscape(id), nil)
+	case "artex_list_finding_retests":
+		var a struct {
+			FindingID *string `json:"finding_id"`
+		}
+		if err := decodeStrictObjectArgs(rawArgs, &a, "finding_id"); err != nil {
+			return "", err
+		}
+		if a.FindingID == nil {
+			return "", errors.New("invalid finding_id: must be a positive integer")
+		}
+		id, err := validateNumericID(*a.FindingID, "finding_id")
+		if err != nil {
+			return "", err
+		}
+		return s.client.doComplete(ctx, http.MethodGet, "/api/exploration/findings/"+id+"/retests", nil)
+	case "artex_list_active_retests":
+		if err := decodeStrictObjectArgs(rawArgs, nil); err != nil {
+			return "", err
+		}
+		return s.client.doComplete(ctx, http.MethodGet, "/api/exploration/findings/retests/active", nil)
 	case "artex_start_finding_retest":
 		var a struct {
 			FindingID string `json:"finding_id"`
@@ -397,6 +608,31 @@ func (s *mcpServer) callTool(ctx context.Context, name string, rawArgs json.RawM
 			body["notes"] = notes
 		}
 		return s.client.do(ctx, http.MethodPost, "/api/exploration/findings/"+id+"/retests", body)
+	case "artex_set_finding_status":
+		var a struct {
+			FindingID *string `json:"finding_id"`
+			Status    *string `json:"status"`
+		}
+		if err := decodeStrictObjectArgs(rawArgs, &a, "finding_id", "status"); err != nil {
+			return "", err
+		}
+		if a.FindingID == nil {
+			return "", errors.New("invalid finding_id: must be a positive integer")
+		}
+		id, err := validateNumericID(*a.FindingID, "finding_id")
+		if err != nil {
+			return "", err
+		}
+		if a.Status == nil {
+			return "", fmt.Errorf("invalid status: must be one of %s", strings.Join(validFindingStatuses, ", "))
+		}
+		status, err := validateFindingStatus(*a.Status)
+		if err != nil {
+			return "", err
+		}
+		return s.client.do(ctx, http.MethodPatch, "/api/exploration/findings/"+id, map[string]any{
+			"status": status,
+		})
 	default:
 		return "", fmt.Errorf("unknown tool: %s", name)
 	}

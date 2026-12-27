@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"strings"
@@ -425,5 +426,287 @@ ALTER TABLE planner_progress ADD CONSTRAINT planner_progress_state_check CHECK(s
 	}
 	if err := s.RecordPlanningRetry(ctx, snap, "x", time.Now()); err != nil {
 		t.Fatalf("after the migration: %v", err)
+	}
+}
+
+func TestPlanningWaitCandidatesAndCodes(t *testing.T) {
+	_, s, _ := planningFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	pausedID, err := s.AddIntent(map[string]any{"summary": "paused prerequisite"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(pausedID, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	futureID, err := s.AddIntent(map[string]any{"summary": "scheduled prerequisite", "not_before": now.Add(time.Hour).Format(time.RFC3339)}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneID, err := s.AddIntent(map[string]any{"summary": "already finished"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(doneID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	factID, err := s.AddNode(KindFact, map[string]any{"summary": "blocked fact", "outcome": "blocked", "evidence": "fixture log", "revisit_condition": "fixture repaired"}, 0, "confirmed", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates, more, err := s.PlanningWaitCandidates(ctx, now, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if more {
+		t.Fatal("unexpected has_more for 3 candidates")
+	}
+	got := map[int64]PlanningWaitCandidate{}
+	for _, c := range candidates {
+		got[c.NodeID] = c
+	}
+	if c, ok := got[pausedID]; !ok || c.ReasonCode != "PAUSED" {
+		t.Fatalf("paused candidate = %+v", got[pausedID])
+	}
+	if c, ok := got[futureID]; !ok || c.ReasonCode != "SCHEDULED" || c.NextCheckAt == nil {
+		t.Fatalf("scheduled candidate = %+v", got[futureID])
+	}
+	if c, ok := got[factID]; !ok || c.ReasonCode != "BLOCKED_FACT" {
+		t.Fatalf("blocked fact candidate = %+v", got[factID])
+	}
+	if _, ok := got[doneID]; ok {
+		t.Fatal("finished intent appeared as wait candidate")
+	}
+	if _, _, err := s.ValidatePlanningWaitKind(ctx, []int64{doneID}, "waiting on done", now); err == nil || !strings.Contains(err.Error(), "WAIT_INVALID") || !strings.Contains(err.Error(), "ALREADY_FINISHED") {
+		t.Fatalf("done wait error = %v", err)
+	}
+	if _, _, err := s.ValidatePlanningWaitKind(ctx, []int64{999999999}, "waiting on missing", now); err == nil || !strings.Contains(err.Error(), "WAIT_INVALID") || !strings.Contains(err.Error(), "NOT_FOUND") {
+		t.Fatalf("missing wait error = %v", err)
+	}
+	limited, hasMore, err := s.PlanningWaitCandidates(ctx, now, 1)
+	if err != nil || len(limited) != 1 || !hasMore {
+		t.Fatalf("limited candidates = %+v more=%v err=%v", limited, hasMore, err)
+	}
+}
+
+func TestPlanningWaitCandidatesSkipInvalidNewerNodes(t *testing.T) {
+	_, s, _ := planningFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	pausedID, err := s.AddIntent(map[string]any{"summary": "older paused prerequisite"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(pausedID, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 120; i++ {
+		if _, err := s.AddNode(KindFact, map[string]any{"summary": "incomplete blocked fact", "outcome": "blocked"}, 0, "confirmed", "fixture", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	candidates, more, err := s.PlanningWaitCandidates(ctx, now, 5)
+	if err != nil || more {
+		t.Fatalf("candidates more=%v err=%v", more, err)
+	}
+	found := false
+	for _, c := range candidates {
+		if c.NodeID == pausedID && c.ReasonCode == "PAUSED" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("older paused candidate hidden by newer invalid rows: %+v", candidates)
+	}
+}
+
+func TestPlanningWaitCandidatesBoundAndValidate(t *testing.T) {
+	_, s, _ := planningFixture(t)
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	var newest int64
+	for i := 0; i < 6; i++ {
+		id, err := s.AddNode(KindIntent, map[string]any{"summary": "fixture"}, 0, "paused", "fixture", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newest = id
+	}
+	// These pass the structural checks but must fail the definitive Go check.
+	if _, err := s.db.Exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,payload)
+SELECT $1,'fact','confirmed','{"outcome":"blocked","evidence":"fixture","revisit_condition":"later","source":"target_response"}'::jsonb
+FROM generate_series(1,105)`, s.expID); err != nil {
+		t.Fatal(err)
+	}
+	got, more, err := s.PlanningWaitCandidates(t.Context(), now, 100)
+	if err != nil || len(got) != 5 || !more || got[0].NodeID != newest {
+		t.Fatalf("bounded candidates = %+v, more=%v err=%v", got, more, err)
+	}
+	// The SQL prefilter must keep legacy field spellings accepted by encoding/json.
+	legacy, err := s.AddNode(KindFact, map[string]any{"Outcome": "blocked", "Evidence": "fixture", "Revisit_Condition": "later"}, 0, "confirmed", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, more, err = s.PlanningWaitCandidates(t.Context(), now, 1)
+	if err != nil || len(got) != 1 || got[0].NodeID != legacy || !more {
+		t.Fatalf("legacy candidate = %+v, more=%v err=%v", got, more, err)
+	}
+}
+
+func TestPlanningWaitLegacyMetadata(t *testing.T) {
+	d, s, _ := planningFixture(t)
+	ctx := t.Context()
+	now := time.Now()
+	// The long s (U+017F) folds to ASCII s in encoding/json.
+	var fact int64
+	if err := d.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,state,payload)
+VALUES ($1,'fact','confirmed','{"outcome":"blocked","evidence":"fixture","revi\u017fit_condition":"later"}') RETURNING id`, s.expID).Scan(&fact); err != nil {
+		t.Fatal(err)
+	}
+	// A write must derive the timestamp itself even if a caller supplies an alias.
+	scheduled, err := s.AddIntent(map[string]any{"Not_Before": "2100-01-01T00:00:00Z", "Not_Before_Unix": 0}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, future, err := s.ValidatePlanningWaitKind(ctx, []int64{fact, scheduled}, "fixture", now); err != nil || !future {
+		t.Fatalf("legacy wait validation: scheduled=%v err=%v", future, err)
+	}
+	if claimed, err := s.ClaimIntent(scheduled, "fixture"); err != nil || claimed {
+		t.Fatalf("claimed a future intent: %v, %v", claimed, err)
+	}
+	got, more, err := s.PlanningWaitCandidates(ctx, now, 5)
+	if err != nil || more || len(got) != 2 || got[0].NodeID != scheduled || got[1].NodeID != fact {
+		t.Errorf("legacy candidates=%v more=%v err=%v", got, more, err)
+	}
+	// Older writers kept the input spelling alongside the canonical UTC value.
+	if _, err := d.Exec(`UPDATE exploration_nodes SET payload=payload ||
+'{"Not_Before":"2100-01-01T01:00:00+01:00","Not_Before_Unix":4102444800}'::jsonb WHERE id=$1`, scheduled); err != nil {
+		t.Fatal(err)
+	}
+	if _, future, err := s.ValidatePlanningWaitKind(ctx, []int64{scheduled}, "fixture", now); err != nil || !future {
+		t.Errorf("equivalent aliases: scheduled=%v err=%v", future, err)
+	}
+	got, more, err = s.PlanningWaitCandidates(ctx, now, 5)
+	if err != nil || more || len(got) != 2 || got[0].NodeID != scheduled || !got[0].HasScheduled {
+		t.Errorf("candidates with equivalent aliases=%v more=%v err=%v", got, more, err)
+	}
+	// An existing noncanonical row has no schedule in the queue. It cannot
+	// simultaneously justify a future wait.
+	if _, err := d.Exec(`UPDATE exploration_nodes SET payload='{"Not_Before":"2100-01-01T00:00:00Z","Not_Before_Unix":4102444800}' WHERE id=$1`, scheduled); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.ValidatePlanningWaitKind(ctx, []int64{scheduled}, "fixture", now); err == nil || !strings.Contains(err.Error(), "INVALID_SCHEDULE") {
+		t.Fatalf("noncanonical schedule accepted: %v", err)
+	}
+	got, more, err = s.PlanningWaitCandidates(ctx, now, 5)
+	if err != nil || more || len(got) != 1 || got[0].NodeID != fact {
+		t.Fatalf("unexpected prerequisites: %v, %v", got, err)
+	}
+}
+
+func TestPlanningWaitArchiveScheduleKeys(t *testing.T) {
+	const duplicate = `{"not_before":"2100-01-01T00:00:00.1Z","Not_Before":"2100-01-01T01:00:00.100+01:00","not_before_unix":1}`
+	const conflict = `{"not_before":"2100-01-01T00:00:00.1Z","Not_Before":"2100-01-01T00:00:00.2Z","not_before_unix":4102444801}`
+	for _, raw := range []string{duplicate, conflict, `{"Not_Before":"bad"}`, `{"not_before":"2100-01-01T00:00:00Z","Not_Before_Unix":4102444800}`} {
+		_, _, code, err := validatePlanningWaitNode(1, KindIntent, "open", "", []byte(raw), time.Now())
+		if err == nil || code != "INVALID_SCHEDULE" {
+			t.Errorf("accepted invalid stored schedule %s: %s %v", raw, code, err)
+		}
+	}
+	for _, tc := range []struct{ payload, want string }{
+		{`{"Not_Before":"2100-01-01T00:00:00Z","Not_Before_Unix":1}`, `{"not_before":"2100-01-01T00:00:00Z","not_before_unix":4102444800}`},
+		{`{"Not_Before":"9999-12-31T23:59:59-01:00","not_before_unix":1}`, `{"not_before":"9999-12-31T23:59:59-01:00","not_before_unix":253402304399}`},
+		{`{"Not_Before":"9999-12-31T23:59:59.5-01:00","not_before":"9999-12-31T22:59:59.5-02:00"}`, `{"not_before":"9999-12-31T23:59:59.5-01:00","not_before_unix":253402304400}`},
+		{`{"Not_Before":"0000-01-01T00:00:00+01:00"}`, `{"not_before":"0000-01-01T00:00:00+01:00","not_before_unix":-62167222800}`},
+		{duplicate, `{"not_before":"2100-01-01T00:00:00.1Z","not_before_unix":4102444801}`},
+		{conflict, ""},
+		{`{"Not_Before":"bad"}`, ""},
+	} {
+		rows := `[{"kind":"intent","state":"open","payload":` + tc.payload + `}]`
+		tables, err := remapArchiveAssetReferences(map[string]json.RawMessage{"exploration_nodes": json.RawMessage(rows)}, nil)
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("restored invalid open schedule %s", tc.payload)
+			}
+			continue
+		}
+		want := `[{"kind":"intent","payload":` + tc.want + `,"state":"open"}]`
+		if got := string(tables["exploration_nodes"]); err != nil || got != want {
+			t.Errorf("restored %s = %s, %v", tc.payload, got, err)
+		}
+	}
+	for _, alias := range []string{"2100-01-01T00:00:00Z", "2000-01-01T00:00:00Z"} {
+		if _, err := normalizeIntentSchedule(map[string]any{"not_before": "2100-01-01T00:00:00Z", "Not_Before": alias}); err == nil {
+			t.Errorf("live write accepted duplicate keys with %s", alias)
+		}
+	}
+}
+
+func TestPlanningWaitArchiveRejectsOversizedDateWithoutEcho(t *testing.T) {
+	rows := `[{"kind":"intent","state":"open","payload":{"Not_Before":"` + strings.Repeat("x", 4117) + `"}}]`
+	_, err := remapArchiveAssetReferences(map[string]json.RawMessage{"exploration_nodes": json.RawMessage(rows)}, nil)
+	if err == nil || err.Error() != "restore intent: not_before must be an RFC3339 timestamp with timezone" {
+		t.Fatalf("unexpected restore error: %.120v", err)
+	}
+}
+
+func TestPlanningWaitArchiveReopen(t *testing.T) {
+	d, s, taskID := planningFixture(t)
+	cases := []struct {
+		state, payload string
+		valid          bool
+	}{
+		{"paused", `{"Not_Before":"2100-01-01T00:00:00Z"}`, true},
+		{"paused", `{"Not_Before":"9999-12-31T23:59:59-01:00","not_before_unix":1}`, true},
+		{"blocked", `{"not_before":"2100-01-01T00:00:00Z","Not_Before":"2100-01-01T00:00:00Z","not_before_unix":1}`, true},
+		{"blocked", `{"Not_Before":"bad","not_before_unix":1}`, false},
+		{"paused", `{"not_before":"2000-01-01T00:00:00Z","Not_Before":"2100-01-01T00:00:00Z","not_before_unix":1}`, false},
+	}
+	ids := make([]int64, len(cases))
+	for i, tc := range cases {
+		if err := d.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,state,payload)
+VALUES ($1,'intent',$2,$3) RETURNING id`, s.expID, tc.state, tc.payload).Scan(&ids[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, snapshot, records := archiveTargetTask(t, d, taskID)
+	if _, err := d.QueueTaskArchiveRestore(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ClaimTaskArchiveJob(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.RestoreTaskArchiveWithLLMRecords(id, snapshot, 0, records); err != nil {
+		t.Fatal(err)
+	}
+	for i, nodeID := range ids {
+		if ok, err := s.CompareAndSetIntentState(nodeID, cases[i].state, "open"); err != nil || !ok {
+			t.Fatalf("state changed on restore for %s: %v", cases[i].payload, err)
+		}
+		_, scheduled, err := s.ValidatePlanningWaitKind(t.Context(), []int64{nodeID}, "fixture", time.Now())
+		if scheduled != cases[i].valid || (err == nil) != cases[i].valid {
+			t.Errorf("reopened %s: scheduled=%v err=%v", cases[i].payload, scheduled, err)
+		}
+		if claimed, err := s.ClaimIntent(nodeID, "fixture"); err != nil || claimed {
+			t.Errorf("claimed before due or invalid schedule %s: claimed=%v err=%v", cases[i].payload, claimed, err)
+		}
+	}
+}
+
+func TestPlanningWaitCandidatesScanBudget(t *testing.T) {
+	d, s, _ := planningFixture(t)
+	if _, err := d.Exec(`INSERT INTO exploration_nodes(exploration_id,kind,state,payload)
+SELECT $1,'fact','confirmed','{"outcome":"blocked","evidence":"fixture","revisit_condition":"later","provenance":"unverified"}'::jsonb
+FROM generate_series(1,513)`, s.expID); err != nil {
+		t.Fatal(err)
+	}
+	if got, more, err := s.PlanningWaitCandidates(t.Context(), time.Now(), 5); err == nil || !strings.Contains(err.Error(), "scan limit") || more || len(got) != 0 {
+		t.Fatalf("incomplete lookup should report a read error: candidates=%v more=%v err=%v", got, more, err)
+	}
+	if _, err := d.Exec(`DELETE FROM exploration_nodes WHERE id=(SELECT max(id) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact')`, s.expID); err != nil {
+		t.Fatal(err)
+	}
+	if got, more, err := s.PlanningWaitCandidates(t.Context(), time.Now(), 5); err != nil || more || len(got) != 0 {
+		t.Fatalf("complete lookup at scan limit: candidates=%v more=%v err=%v", got, more, err)
 	}
 }

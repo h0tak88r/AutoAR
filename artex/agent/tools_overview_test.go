@@ -72,6 +72,26 @@ func TestCompactFindingAddsKnownCWEAndNormalizedSeverity(t *testing.T) {
 	}
 }
 
+func TestCompactFindingAddsCVSSWhenScored(t *testing.T) {
+	payload, _ := json.Marshal(map[string]any{
+		"summary": "RCE", "vulnclass": "rce", "severity": "high",
+		"cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+	})
+	m := compactFinding(&db.Node{ID: 9, State: "confirmed", Payload: payload})
+	if m["cvss_vector"] != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H" ||
+		m["cvss_score"] != 10.0 || m["cvss_rating"] != "critical" || m["severity"] != "high" {
+		t.Fatalf("compact finding CVSS = %#v", m)
+	}
+
+	plain, _ := json.Marshal(map[string]any{"summary": "x", "severity": "low"})
+	m = compactFinding(&db.Node{ID: 10, State: "confirmed", Payload: plain})
+	for _, key := range []string{"cvss_vector", "cvss_score", "cvss_rating"} {
+		if _, ok := m[key]; ok {
+			t.Fatalf("unscored compact finding carries %s: %#v", key, m)
+		}
+	}
+}
+
 func TestGraphOverviewFindingListCarriesStatus(t *testing.T) {
 	s := guardTaskStore(t)
 	addGuardNode(t, s, db.KindFinding, map[string]any{"summary": "noise", "status": "false_positive"}, "confirmed")

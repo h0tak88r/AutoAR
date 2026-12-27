@@ -548,7 +548,7 @@ func TestStreamsNeedPrincipal(t *testing.T) {
 		db.SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = m.Close() })
-	s := &Server{m: m, jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
+	s := &Server{m: m, ctx: t.Context(), jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: newMemSessions()}
 	tok, err := s.issueSession(httptest.NewRequest("POST", "/api/auth/login", nil), artexUser(t, s), 0)
 	if err != nil {
 		t.Fatal(err)

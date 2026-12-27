@@ -140,6 +140,7 @@ type FindingFilter struct {
 	// also matches "api.example.com"). A URL, a "*.example.com" wildcard or a
 	// host:port are accepted and reduced to the hostname.
 	Target string
+	Hosts  []string // exactly these, in small letters
 
 	// Q is free text matched against every text field of the finding and its
 	// AI review (see findings_search.go) — title, host, program, notes,
@@ -511,7 +512,7 @@ func likeEscape(s string) string {
 	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
 }
 
-// platformIn is the condition that column holds one of names.
+// platformIn is the condition that column holds one of names, in any letters.
 func platformIn(column string, names []string) (string, []any) {
 	args := make([]any, len(names))
 	for i, name := range names {
@@ -553,6 +554,10 @@ func findingWhere(f FindingFilter, plan searchPlan) (string, []any, error) {
 	}
 	if t := NormalizeTarget(f.Target); t != "" {
 		add("(LOWER(f.host) = ? OR LOWER(f.host) LIKE ? ESCAPE '!')", t, "%."+likeEscape(t))
+	}
+	if len(f.Hosts) > 0 {
+		cond, vals := platformIn("f.host", f.Hosts)
+		add(cond, vals...)
 	}
 	if f.ExcludePrivate {
 		add("NOT (" + privateScanFindingsCond + ")")

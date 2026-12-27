@@ -30,10 +30,10 @@ func TestDeadEndsWithoutWhatAPersonAnswered(t *testing.T) {
 		}
 	}
 	check("nobody answered", row(orders, "orders"), row(invoices, "invoices"), row(closed, "carts"))
-	if err := f.s.AnswerBlocker(t.Context(), third, "", "", "not worth it", "not_needed"); err != nil {
+	if err := f.s.AnswerBlocker(t.Context(), "", third, "", "", "not worth it", "not_needed"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.AnswerBlocker(t.Context(), first, "", "", "the account is saved", "", second); err != nil {
+	if err := f.s.AnswerBlocker(t.Context(), "", first, "", "", "the account is saved", "", second); err != nil {
 		t.Fatal(err)
 	}
 	check("one answer for two", row(closed, "carts"))

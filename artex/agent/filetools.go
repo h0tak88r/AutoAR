@@ -84,7 +84,8 @@ const confinedGrepDescription = `Search files inside the current working directo
 // spillReadHint is the part of the planner's and the workers' search guidance that
 // tells them how to reach their spill files (spillDirCall). In the sandbox a stdio MCP
 // server saves its long results in the container (cmd/artex-mcp-bridge).
-const spillReadHint = "When a tool result was too large, Read, Grep and LS also open the absolute path in its persisted-output message, read-only, except a path in /workspace/.artex-mcp-output: that file is in the worker container."
+const spillReadHint = "For a persisted-output message, " + savedFileHint
+const savedFileHint = "use the absolute file path for reading or searching and its parent directory for listings where supported. Treat saved output as read-only. Files in /workspace/.artex-mcp-output stay inside the worker container."
 
 // Check the final list after catalog filtering and tool projection.
 func hasResolvedTool(tools []actool.CoreTool, name string) bool {
@@ -280,9 +281,10 @@ func (w *workRoot) rel(p string) (string, error) {
 	return p, nil
 }
 
-// refuse answers a path outside the working directory.
-func (w *workRoot) refuse(p string) actool.Result {
-	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. Use a relative path or \".\" for the working directory. File tools also refuse symlinks that lead outside it.", p, w.dir))
+// Neither the rejected path nor the working directory is trusted. PostToolUse inspects
+// result text to decide whether to share newly saved files.
+func refuseOutsidePath() actool.Result {
+	return actool.Errorf(`Error: path is outside the working directory. Use a relative path or "." for the working directory. Other tasks' files, other intent directories and symlinks leading outside are off limits. Workers can use ../shared where supported. For saved tool output, ` + savedFileHint)
 }
 
 // readFile reads a regular file inside the root. A file with more than one hard
@@ -453,7 +455,7 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	info, err := w.Stat(rel)
 	if err != nil {
@@ -546,7 +548,7 @@ func runConfinedWrite(w *workRoot, input json.RawMessage, _ *actool.ToolContext)
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	existed := false
 	if info, err := w.Stat(rel); err == nil {
@@ -586,7 +588,7 @@ func runConfinedEdit(w *workRoot, input json.RawMessage, _ *actool.ToolContext) 
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	data, err := w.readFile(rel)
 	if err != nil {
@@ -629,7 +631,7 @@ func runConfinedMultiEdit(w *workRoot, input json.RawMessage, _ *actool.ToolCont
 	}
 	rel, err := w.rel(in.FilePath)
 	if err != nil {
-		return w.refuse(in.FilePath), nil
+		return refuseOutsidePath(), nil
 	}
 	data, err := w.readFile(rel)
 	if err != nil {
@@ -672,7 +674,7 @@ func runConfinedLS(w *workRoot, input json.RawMessage, tc *actool.ToolContext) (
 	}
 	rel, err := w.rel(in.Path)
 	if err != nil {
-		return w.refuse(in.Path), nil
+		return refuseOutsidePath(), nil
 	}
 	// Stat first: opening a FIFO to list it would block.
 	if info, err := w.Stat(rel); err == nil && !info.IsDir() {
@@ -731,7 +733,7 @@ func runConfinedGlob(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	}
 	rel, err := w.rel(in.Path)
 	if err != nil {
-		return w.refuse(in.Path), nil
+		return refuseOutsidePath(), nil
 	}
 	base := filepath.ToSlash(rel)
 	type match struct {

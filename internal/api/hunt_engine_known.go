@@ -38,6 +38,7 @@ type huntKnown struct {
 	Clean     []string // checks that found nothing
 	Open      []string // checks that were not finished
 	Accounts  []string // test accounts AutoAR has and the hunt was not given
+	Leads     []string // what stands under other names on the hunt's hosts (hunt_elsewhere.go)
 	huntAssets
 }
 
@@ -280,9 +281,10 @@ func (k huntKnown) brief(blind bool) string {
 	list("", k.huntAssets.lines())
 	list("Paths seen in the target's scripts: ", k.Paths)
 	list("Tested clean before: ", k.Clean)
-	list("Started before and not finished: ", k.Open)
+	list("Tested only in part before: ", k.Open)
 	list("Never reported: a person looked at exactly these and dismissed them as no bug or not worth a report. The same thing again needs new proof, anything else there is open to test: ", k.Dismissed)
 	list("AutoAR has more test accounts for this program, which this hunt was not given. When a check needs one, record it as blocked and name the login and the host in its revisit_condition: an admin gives it to the hunt with one click. They are: ", k.Accounts)
+	list("On this hunt's hosts, but under the name of another program or under none (leads, no orders: check one before you build on it, autoar_records has more): ", k.Leads)
 	if blind {
 		b.WriteString("\n- This is a blind hunt: AutoAR's earlier findings and tests were left out on purpose.")
 	}

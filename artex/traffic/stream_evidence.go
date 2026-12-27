@@ -61,7 +61,7 @@ FROM stream_messages WHERE exchange_id=? AND direction IN ('c2s','s2c') ORDER BY
 		}
 		if truncated {
 			// The size limit may have cut a character in two.
-			payload = []byte(truncateUTF8(payload, len(payload)-1))
+			payload = trimIncompleteUTF8Tail(payload)
 		}
 		body := transcriptText(payload)
 		frame := fmt.Appendf(nil, "#%d bytes=%d", seq, len(body))
@@ -101,6 +101,32 @@ func (t *Traffic) messageBlob(hash string) ([]byte, error) {
 		return nil, fmt.Errorf("stored message %s is damaged", hash)
 	}
 	return data, nil
+}
+
+// trimIncompleteUTF8Tail drops a trailing UTF-8 sequence that the size limit
+// cut in two, so the half character does not turn the text into hex. Every
+// other byte is kept: a complete character at the end is recorded evidence,
+// and a payload that is not text up to the cut (binary, shown as hex) is
+// never trimmed at all.
+func trimIncompleteUTF8Tail(b []byte) []byte {
+	if utf8.Valid(b) {
+		return b
+	}
+	// Walk back over the trailing continuation bytes to the lead byte of
+	// the last sequence. A rune is at most 4 bytes.
+	i := len(b) - 1
+	for i >= 0 && len(b)-i <= utf8.UTFMax-1 && b[i]&0xC0 == 0x80 {
+		i--
+	}
+	if i < 0 || utf8.FullRune(b[i:]) {
+		// No lead byte, or the last sequence is already decided (complete,
+		// or invalid whatever followed): the limit cut nothing here.
+		return b
+	}
+	if prefix := b[:i]; !utf8.Valid(prefix) || bytes.IndexByte(prefix, 0) >= 0 {
+		return b
+	}
+	return b[:i]
 }
 
 // transcriptText keeps a transcript readable as text: one byte that is not

@@ -178,6 +178,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		known.Reported, known.Dismissed, known.Clean, known.Open = nil, nil, nil, nil
 	} else {
 		known.Accounts = p.moreAccounts(append(huntCredentials(accounts), in.Credentials...))
+		known.Leads = p.leads(targets, known.Reported)
 	}
 	rules, grants, words := p.engineScope()
 	rules = append(rules, p.patternHostRules(rules, targets)...)
@@ -209,8 +210,12 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	}
 
 	plan := db.BrowserPlan{By: user, Platform: p.id.Platform, Handle: p.id.Handle}
-	if in.Signups {
-		body.FirstCheck = p.accountsFirst(huntAccountsOf(body.Credentials, plan))
+	have := huntAccountsOf(body.Credentials, plan)
+	body.FirstCheck = p.accountsFirst(have, in.Signups)
+	if have > 0 || in.Signups {
+		for _, rule := range huntAccountRules {
+			body.Constraints = append(body.Constraints, huntConstraint{"deny", rule})
+		}
 	}
 
 	// Not the request's context: a closed browser must not leave half a task.
@@ -370,7 +375,7 @@ func (p *huntProgram) testAccounts(ids []int64) ([]*db.TargetTestAccount, *huntE
 			return nil, huntRefuse(http.StatusInternalServerError, "Test account %d could not be read.", id)
 		}
 		login := clipRunes(a.Login, 100) // no page shows the number
-		if a.Program != "" && (!strings.EqualFold(a.Program, p.id.Handle) && !strings.EqualFold(a.Program, p.Name) || !here(a)) {
+		if a.Program != "" && (!strings.EqualFold(a.Program, p.id.Handle) && !strings.EqualFold(a.Program, p.Name) || !here(a)) && !p.ownHosts(nil)(a.Host) {
 			return nil, huntRefuse(http.StatusBadRequest, "The test account %s on %s belongs to another program.", login, a.Host)
 		}
 		if !p.fits(a) {

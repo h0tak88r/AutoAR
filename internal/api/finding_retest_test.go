@@ -246,3 +246,10 @@ func TestPoCGateThroughHandlers(t *testing.T) {
 		t.Fatalf("reason not surfaced: %v", err)
 	}
 }
+
+func TestCurlOfAScan(t *testing.T) {
+	spec, ok := parseCurl("curl -X 'GET' -d '' -H 'Host: app.example.com' \\\n -H \"X-Test: a b\" 'https://app.example.com/users'")
+	if !ok || spec.Method != "GET" || spec.Body != "" || spec.URL != "https://app.example.com/users" || spec.Header.Get("Host") != "app.example.com" || spec.Header.Get("X-Test") != "a b" {
+		t.Errorf("%v %+v", ok, spec)
+	}
+}

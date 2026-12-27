@@ -31,6 +31,9 @@ type deleteGuard struct {
 	t    *Traffic
 	mu   sync.Mutex
 	read map[string]*owned // by hunt and host
+
+	reading map[string]bool // where earlier requests are being read (delete_memory.go), false where that failed
+	one     sync.Mutex      // one hunt after the other
 }
 
 // DeleteHooks connect the check of deleting requests to the engine.
@@ -155,7 +158,13 @@ func (g *deleteGuard) ask(taskID string, x *exchange, fn func(*owned) string) st
 		o = g.t.ownedBy(taskID, x.url)
 		g.read[key] = o
 	}
-	return fn(o)
+	why := fn(o)
+	if o.behind {
+		if g.catchUp(key, taskID, x.url); why != "" && g.reading[key] {
+			why += stillReading
+		}
+	}
+	return why
 }
 
 // deletion is one thing a request asks the target to delete or to end.
@@ -166,6 +175,7 @@ type deletion struct {
 	tenants []param  // the workspaces it says it works in
 	bad     string   // why nobody can say what it deletes
 	soft    bool     // it ends the thing, which stays there: archive, cancel, revoke
+	feature bool     // it says so of something the path has no name for: /companies/7/disable-chat
 }
 
 // param is one value the query or the body gives; key is its innermost name.

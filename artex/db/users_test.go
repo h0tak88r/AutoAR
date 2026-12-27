@@ -277,7 +277,7 @@ func TestUsersStore(t *testing.T) {
 		if _, err := d.CreateSession("", alice.ID, now.Add(time.Hour), "", ""); !errors.Is(err, ErrSessionIDNeeded) {
 			t.Fatalf("empty id err = %v", err)
 		}
-		if ok, err := d.TouchSession("jti-1"); !ok || err != nil {
+		if ok, err := d.TouchSession(t.Context(), "jti-1"); !ok || err != nil {
 			t.Fatalf("TouchSession = %v, %v", ok, err)
 		}
 		if ok, _ := d.RevokeSession("jti-1"); !ok {
@@ -286,10 +286,10 @@ func TestUsersStore(t *testing.T) {
 		if ok, _ := d.RevokeSession("jti-1"); ok {
 			t.Fatal("second RevokeSession reported a change")
 		}
-		if ok, _ := d.TouchSession("jti-1"); ok {
+		if ok, _ := d.TouchSession(t.Context(), "jti-1"); ok {
 			t.Fatal("TouchSession accepted a revoked session")
 		}
-		got, err := d.GetSession("jti-1")
+		got, err := d.GetSession(t.Context(), "jti-1")
 		if err != nil || got == nil || got.Active(time.Now()) {
 			t.Fatalf("revoked session = %+v, %v; want inactive", got, err)
 		}
@@ -298,17 +298,17 @@ func TestUsersStore(t *testing.T) {
 		if _, err := d.CreateSession("jti-old", alice.ID, now.Add(-time.Minute), "", ""); err != nil {
 			t.Fatal(err)
 		}
-		if ok, _ := d.TouchSession("jti-old"); ok {
+		if ok, _ := d.TouchSession(t.Context(), "jti-old"); ok {
 			t.Fatal("TouchSession accepted an expired session")
 		}
 		n, err := d.DeleteExpiredSessions()
 		if err != nil || n != 1 {
 			t.Fatalf("DeleteExpiredSessions = %d, %v; want 1", n, err)
 		}
-		if got, _ := d.GetSession("jti-old"); got != nil {
+		if got, _ := d.GetSession(t.Context(), "jti-old"); got != nil {
 			t.Fatal("expired session not deleted")
 		}
-		if got, _ := d.GetSession("jti-1"); got == nil {
+		if got, _ := d.GetSession(t.Context(), "jti-1"); got == nil {
 			t.Fatal("revoked but unexpired session was deleted")
 		}
 
@@ -338,7 +338,7 @@ func TestUsersStore(t *testing.T) {
 		if u.DisabledAt == nil {
 			t.Fatal("disabled_at not set")
 		}
-		if s, _ := d.GetSession("carol-1"); s == nil || s.RevokedAt == nil {
+		if s, _ := d.GetSession(t.Context(), "carol-1"); s == nil || s.RevokedAt == nil {
 			t.Fatalf("session after disable = %+v, want revoked", s)
 		}
 		if ok, err := d.DisableUser(-1); ok || err != nil {
@@ -358,11 +358,11 @@ func TestUsersStore(t *testing.T) {
 		if _, err := d.Exec(`UPDATE users SET disabled_at=now() WHERE id=$1`, erin.ID); err != nil {
 			t.Fatal(err)
 		}
-		s, err := d.GetSession("erin-1")
+		s, err := d.GetSession(t.Context(), "erin-1")
 		if err != nil || s == nil || s.RevokedAt != nil || !s.UserDisabled || s.Active(time.Now()) {
 			t.Fatalf("session of a disabled user = %+v, %v; want unrevoked but inactive", s, err)
 		}
-		if ok, err := d.TouchSession("erin-1"); ok || err != nil {
+		if ok, err := d.TouchSession(t.Context(), "erin-1"); ok || err != nil {
 			t.Errorf("TouchSession for a disabled user = %v, %v; want false", ok, err)
 		}
 		if _, err := d.CreateSession("erin-2", erin.ID, time.Now().Add(time.Hour), "", ""); !errors.Is(err, ErrUserDisabled) {
@@ -382,7 +382,7 @@ func TestUsersStore(t *testing.T) {
 		if len(s.UserAgent) != SessionUserAgentMax-1 || len(s.ClientIP) != SessionClientIPMax {
 			t.Errorf("stored user agent %d bytes, client IP %d bytes", len(s.UserAgent), len(s.ClientIP))
 		}
-		got, err := d.GetSession("long-ua")
+		got, err := d.GetSession(t.Context(), "long-ua")
 		if err != nil || got == nil || got.UserAgent != s.UserAgent || got.ClientIP != s.ClientIP {
 			t.Errorf("GetSession = %+v, %v; want the cut values", got, err)
 		}

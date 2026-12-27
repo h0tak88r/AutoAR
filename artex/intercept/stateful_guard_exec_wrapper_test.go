@@ -1,6 +1,7 @@
 package intercept
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -340,8 +341,8 @@ func TestFindExecChildren(t *testing.T) {
 		{`find . -exec \; -exec ls '\;' \;`, [][]string{{"ls", `'\;'`}}},
 		{`find . -name x`, nil},
 	} {
-		_, rest := unwrapSimpleCommand(wrapperWords(tc.cmd))
-		got := findExecChildren(rest)
+		readings, _ := unwrapReadings(wrapperWords(tc.cmd))
+		got := findExecChildren(readings[0].rest)
 		if len(got) != len(tc.want) {
 			t.Fatalf("findExecChildren(%q) = %v, want %v", tc.cmd, got, tc.want)
 		}
@@ -382,5 +383,182 @@ func TestShellPayloadWithArgs(t *testing.T) {
 		if got := shellPayloadWithArgs(tc.prog, args); got != tc.want {
 			t.Errorf("shellPayloadWithArgs(%q) = %q, want %q", tc.prog, got, tc.want)
 		}
+	}
+}
+
+// The operand of a GNU parallel option is not the command: every option that
+// takes one, in each spelling GNU parallel accepts, leaves the child after it to
+// be classified and to need a baseline.
+func TestParallelOptionOperandIsNotTheCommand(t *testing.T) {
+	const post = `curl -d 'a=1' https://target.lab.local/api ::: one two`
+	for _, tc := range []struct {
+		opts    string
+		child   string
+		wantMut bool
+	}{
+		// Separate operand.
+		{"-j 2", post, true},
+		{"-P 2", post, true},
+		{"-P 2", `http POST https://target.lab.local/api ::: one`, true},
+		{"--max-procs 2", post, true},
+		{"-C ,", post, true},
+		{"--colsep ,", post, true},
+		{"-d ,", post, true},
+		{"--delimiter ,", post, true},
+		{"--tagstring x", post, true},
+		{"--workdir /tmp", post, true},
+		{"--wd /tmp", post, true},
+		{"--retries 2", post, true},
+		{"-E END", post, true},
+		{"-e END", post, true},
+		{"--eof END", post, true},
+		{"-i {}", post, true},
+		{"--replace {}", post, true},
+		{"-s 1000", post, true},
+		{"--max-chars 1000", post, true},
+		{"--total-jobs 2", post, true},
+		{"--transferfile /tmp/x", post, true},
+		{"--tf /tmp/x", post, true},
+		{"--tmpdir /tmp", post, true},
+		{"--limit true", post, true},
+		{"--rpl {x}", post, true},
+		{"--results out --joblog log --halt now,fail=1", post, true},
+		{"-k -P 2 --retries 3 --bar", post, true},
+		// The last letter of a bundle takes the next word.
+		{"-kP 2", post, true},
+		// Attached operand: the next word is the command.
+		{"-j2", post, true},
+		{"-P2", post, true},
+		{"-kP2", post, true},
+		{"-C,", post, true},
+		{"-d,", post, true},
+		{"-eEND", post, true},
+		{"-I{}", post, true},
+		{"--max-procs=2", post, true},
+		{"--tagstring=x", post, true},
+		{"--workdir=/tmp", post, true},
+		{"--retries=2", post, true},
+		{"--eof=END", post, true},
+		// -l and --max-lines take the next word only if it is a number.
+		{"--max-lines", post, true},
+		{"--max-lines 1", post, true},
+		{"--maxlines 1", post, true},
+		{"-l", post, true},
+		{"-l 1", post, true},
+		{"-l 1.5", post, true},
+		{"-l1", post, true},
+		{"-kl 1", post, true},
+		{"-l1k", post, true},
+		{"-lP 2", post, true},
+		{"-l 1", `post https://target.lab.local/api ::: one`, true},
+		{"-l", `post https://target.lab.local/api ::: one`, true},
+		// A required operand is taken even if it looks like an option.
+		{"--tagstring -P", post, true},
+		{"--tagstring --", post, true},
+		{"--tagstring :::", post, true},
+		{"-P -k", post, true},
+		// An optional operand is not.
+		{"-i -k", post, true},
+		{"--max-lines -k", post, true},
+		// A quoted or escaped operand is one word.
+		{`--tagstring "x y"`, post, true},
+		{`--tagstring 'x y'`, post, true},
+		{`--tagstring x\ y`, post, true},
+		{`--tagstring="x y"`, post, true},
+		{`--tagstring ""`, post, true},
+		{"--colsep ' '", post, true},
+		{`--max-lines "1"`, post, true},
+		{`"-P" 2`, post, true},
+		// An expansion keeps its place as the operand.
+		{"-P $(nproc)", post, true},
+		{`-P "$(nproc)"`, post, true},
+		{"-P$(nproc)", post, true},
+		{"-P $JOBS", post, true},
+		{"-l $N", post, true},
+		{"-l $(echo 1)", post, true},
+		{"-l $'1'", post, true},
+		{"-l $'echo'", post, false},
+		{`-l $'\x31'`, post, true},
+		{`--max-lines $'\061'`, post, true},
+		{`--max-lines $'\u0031'`, post, true},
+		{`--max-lines $'\x{31}'`, post, true},
+		{`--max-lines $'\x{131}'`, post, true},
+		{`-l $'1\x{}2'`, post, true},
+		{`-l $'\x{65}cho'`, post, false},
+		{`-l $'\x65cho'`, post, false},
+		{`-l $'1\000'`, post, true},
+		{`--max-lines $'1\x00 a\'b'`, post, true},
+		{`--maxlines $'\c@x'1`, post, true},
+		{`--max-lines "1$(true)"`, post, true},
+		{"-l 1$X", post, true},
+		{"-l '$x'", post, false},
+		// An optional string operand can be ::: or a lone dash.
+		{`-i ":::"`, post, true},
+		{"--eof :::", post, true},
+		{"-i -", post, true},
+		// Options without an operand, known or not.
+		{"-k", post, true},
+		{"--tag", post, true},
+		{"--line-buffered", post, true},
+		{"-P 2 --", post, true},
+		// A read-only child stays a read.
+		{"-P 2", `curl -s https://target.lab.local/{} ::: one`, false},
+		{"-d ,", `curl -s https://target.lab.local/{} ::: one`, false},
+		{`--tagstring "curl -d a=1"`, `curl -s https://target.lab.local/{} ::: one`, false},
+		{"-P $(nproc)", `curl -s https://target.lab.local/{} ::: one`, false},
+		{"--tagstring x", `echo curl -d 'a=1' https://target.lab.local/api ::: one`, false},
+		{"--line-buffered", `echo curl -d 'a=1' https://target.lab.local/api ::: one`, false},
+	} {
+		cmd := "parallel " + tc.opts + " " + tc.child
+		t.Run(cmd, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": cmd})
+			if hosts, mut := ClassifyHTTPAction("Bash", input, cmd, ""); mut != tc.wantMut {
+				t.Errorf("ClassifyHTTPAction: mutating = %v, want %v (hosts=%v)", mut, tc.wantMut, hosts)
+			}
+			ctx := WithStatefulActor(WithStatefulGuard(context.Background(), NewStatefulTargetGuard()), "task-1", 7)
+			err := CheckStatefulTool(ctx, "Bash", input, cmd, "")
+			if tc.wantMut && (err == nil || !strings.Contains(err.Error(), "pre-mutation baseline required")) {
+				t.Errorf("CheckStatefulTool: err = %v, want a missing baseline", err)
+			}
+			if !tc.wantMut && err != nil {
+				t.Errorf("CheckStatefulTool: err = %v, want nil for a read", err)
+			}
+		})
+	}
+}
+
+// TestExecWrapperChildWithSubstitution pins that a substitution in the child
+// command neither hides a known HTTP client nor makes an unknown program a read.
+func TestExecWrapperChildWithSubstitution(t *testing.T) {
+	for _, tc := range []struct {
+		cmd     string
+		wantMut bool
+	}{
+		{"parallel -j 2 curl$(true) -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"find . -exec curl$(true) -d 'a=1' https://target.lab.local/api \\;", true},
+		{"parallel -P $(nproc) curl -H \"X: $(id)\" -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"parallel \"$(command -v curl)\" -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"parallel $(command -v curl) -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"parallel $CURL -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"find . -exec \"$(command -v curl)\" -d 'a=1' https://target.lab.local/api \\;", true},
+		{"parallel timeout $(echo 5) curl -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"find . -exec timeout $(echo 5) curl -d 'a=1' https://target.lab.local/api \\;", true},
+		{"parallel -l $(true)curl -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"parallel -l $CURL -d 'a=1' https://target.lab.local/api ::: one", true},
+		{"parallel -l $N curl -s https://target.lab.local/{} ::: one", false},
+		{"parallel \"$(command -v curl)\" -s https://target.lab.local/{} ::: -d a=1", false},
+		{"parallel \"$(command -v curl)\" -s https://target.lab.local/{} \":::\" -d a=1", false},
+		{"parallel \"$(command -v curl)\" -s https://target.lab.local/{} \\::: -d a=1", false},
+		{"parallel -j 2 curl$(true) -s https://target.lab.local/{} ::: one", false},
+		{"parallel \"$(command -v curl)\" -s https://target.lab.local/{} ::: one", false},
+		{"parallel \"$(dirname x)/echo\" curl -d 'a=1' https://target.lab.local/api ::: one", false},
+		{"find . -exec echo $(id) curl -d 'a=1' https://target.lab.local/api \\;", false},
+	} {
+		t.Run(tc.cmd, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"command": tc.cmd})
+			if hosts, mut := ClassifyHTTPAction("Bash", input, tc.cmd, ""); mut != tc.wantMut {
+				t.Errorf("mutating = %v, want %v (hosts=%v)", mut, tc.wantMut, hosts)
+			}
+		})
 	}
 }

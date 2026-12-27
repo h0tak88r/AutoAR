@@ -21,6 +21,7 @@ import {
   XIcon,
 } from "lucide-react";
 
+import { TaskAutoOpenHosts } from "@/components/auto-open-hosts";
 import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -1673,6 +1674,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [turbo, setTurbo] = React.useState<boolean | null | undefined>(undefined);
   const [turboBusy, setTurboBusy] = React.useState(false);
   const [turboErr, setTurboErr] = React.useState("");
+  // undefined = not read yet, or a server without it: there is no switch then.
+  const [autoOpenHosts, setAutoOpenHosts] = React.useState<boolean | undefined>(undefined);
   // Switching between two task details keeps this card mounted, so a response can arrive after the
   // operator moved to another task. Two things guard every state write: taskIdRef names the task the
   // card shows now (a write started for the previous task returns early), and the request counters drop
@@ -1706,6 +1709,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
+      setAutoOpenHosts(task.auto_open_hosts);
       if (turboRequestRef.current === turboRequest) setTurbo(typeof task.turbo === "boolean" ? task.turbo : null);
       setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
     } catch (e) {
@@ -1723,6 +1727,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     setTaskFinished(false);
     setGateErr("");
     setGateBusy(false);
+    setAutoOpenHosts(undefined);
     setTurbo(undefined);
     setTurboErr("");
     setTurboBusy(false);
@@ -1900,7 +1905,15 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               {t("This hunt has finished, so no tool call reads this gate.")}
             </span>
           )}
+          <span className="basis-full text-muted-foreground text-xs">
+            {t(
+              "On or off, the hunt asks you for a new host with a button and goes on with other work; off only means that no tool call waits for you.",
+            )}
+          </span>
         </div>
+        {autoOpenHosts !== undefined && (
+          <TaskAutoOpenHosts key={taskId} taskId={taskId} value={autoOpenHosts} finished={taskFinished} />
+        )}
         {/* Turbo: accepts this task's approval requests automatically. It does not touch the gate above,
             the block rules or any network control. Editable mid-run like the gate. */}
         <div className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">

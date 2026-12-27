@@ -4,8 +4,8 @@
 //
 // Schema changes:
 //   - schema.sql remains the idempotent base, executed on every startup.
-//   - Any new DDL goes in a numbered migration, migrations/NNNN_slug.sql.
-//     Open applies pending migrations once, in version order, and records
+//   - Put new DDL in migrations/lower_case.sql (see docs/ARCHITECTURE.md).
+//     Open applies pending files once, in dependency order, and records
 //     each in schema_migrations with the SHA-256 of its file.
 //   - A published migration is never edited: Open refuses to start when an
 //     applied migration's checksum no longer matches its file. Fix forward
@@ -152,6 +152,8 @@ type DB struct {
 	*sql.DB
 	hidden       *Hidden // what the searches of a member must not find; see ForMember
 	decoyChecker atomic.Pointer[DecoyTrafficChecker]
+	constraints  constraintRevisionState
+	puctSignals  atomic.Pointer[func(taskID int64) []PuctSignal] // see SetPuctSignals
 }
 
 // SetDecoyTrafficChecker registers the traffic-backed decoy checker used when

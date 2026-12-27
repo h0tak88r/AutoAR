@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -140,24 +141,33 @@ func assertEmbeddedApplied(t *testing.T, d *DB) []appliedMigration {
 	if len(applied) != len(want) {
 		t.Fatalf("schema_migrations = %+v, want the %d embedded migrations", applied, len(want))
 	}
-	for i, w := range want {
-		got := applied[i]
-		if got.version != w.version || got.name != w.name || got.checksum != w.checksum {
-			t.Errorf("schema_migrations row %d = %+v, want version %d name %s checksum %s", i, got, w.version, w.name, w.checksum)
+	byName := map[string]migration{}
+	for _, m := range want {
+		byName[m.name] = m
+	}
+	for i, got := range applied {
+		w, ok := byName[got.name]
+		if !ok || got.checksum != w.checksum || (w.version <= lastNumberedMigration && got.version != w.version) {
+			t.Fatalf("unexpected migration row %d: %+v", i, got)
 		}
+		for _, dep := range w.requires {
+			if _, pending := byName[dep]; pending {
+				t.Fatalf("%s ran before %s", got.name, dep)
+			}
+		}
+		delete(byName, got.name)
 	}
 	return applied
 }
 
-// The embedded migrations are numbered 1..N with no gap. Open applies them in
-// version order, so a missing number is a migration left out of the tree.
+// A fresh install must include the full numbered prefix without gaps.
 func TestEmbeddedMigrationsContiguous(t *testing.T) {
 	ms, err := loadMigrations(migrationsFS())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ms) == 0 {
-		t.Fatal("no embedded migrations")
+	if len(ms) < lastNumberedMigration {
+		t.Fatal("missing numbered migrations")
 	}
 	versions := make([]int, len(ms))
 	for i, m := range ms {
@@ -180,10 +190,8 @@ func assertReopenIsNoop(t *testing.T, dsn string, before []appliedMigration) {
 	}
 	defer d.Close()
 	after := assertEmbeddedApplied(t, d)
-	for i := range before {
-		if !after[i].appliedAt.Equal(before[i].appliedAt) {
-			t.Errorf("migration %04d applied_at changed: %v -> %v", before[i].version, before[i].appliedAt, after[i].appliedAt)
-		}
+	if !slices.Equal(after, before) {
+		t.Fatal("reopening changed migration history")
 	}
 	for range 2 {
 		if err := d.EnsureLLMRecordsTable(); err != nil {
@@ -218,6 +226,11 @@ func TestOpenMigratesFreshDatabase(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	applied := assertEmbeddedApplied(t, d)
+	for i, m := range applied {
+		if m.version != i+1 {
+			t.Errorf("fresh install: %s at version %d, want %d", m.name, m.version, i+1)
+		}
+	}
 	d.Close()
 	assertReopenIsNoop(t, dsn, applied)
 }

@@ -22,7 +22,8 @@ import (
 // asks with ARTEX's tool network_access. The request is the one of the target gate, for
 // every port of the host and for this hunt only, and Turbo never approves it
 // (intercept.RequestTargets). The hunt goes on meanwhile, and its planner hears what the
-// person decided (wireTargetDecisions).
+// person decided (wireTargetDecisions). No tool call waits for it, so the hunt asks in the
+// same way when its target gate is off.
 
 // maxHostAsks is how many hosts of one hunt may wait for a person at a time, so that a
 // sweep does not fill the page.
@@ -42,10 +43,10 @@ var huntWords atomic.Pointer[func(scopeguard.Owner, []scopeguard.Refusal) string
 // huntHosts is what decides whether a hunt may ask for a host.
 type huntHosts struct {
 	policy *sandbox.EgressPolicy
-	gate   bool   // the hunt asks a person at all
 	autoar string // AutoAR's own public name, whose /mcp starts and approves hunts
 	asks   map[string]db.HostAsk
 	open   int
+	alone  bool // new hosts open by themselves
 }
 
 func (s *Server) hostsOf(ctx context.Context, hunt int64, never []netip.Prefix) (huntHosts, error) {
@@ -58,15 +59,14 @@ func (s *Server) hostsOf(ctx context.Context, hunt int64, never []netip.Prefix) 
 
 // hostsBehind is hostsOf with a policy that was read already.
 func (s *Server) hostsBehind(ctx context.Context, hunt int64, p *sandbox.EgressPolicy) (huntHosts, error) {
-	t, ok := s.m.Task(strconv.FormatInt(hunt, 10))
-	if !ok {
+	if _, ok := s.m.Task(strconv.FormatInt(hunt, 10)); !ok {
 		return huntHosts{}, errors.New("this hunt no longer exists")
 	}
 	asks, err := s.m.PG().HostAsks(ctx, hunt)
 	if err != nil {
 		return huntHosts{}, errors.New("what the operator was asked cannot be read right now")
 	}
-	h := huntHosts{policy: p, gate: t.targetGate.Load(), asks: map[string]db.HostAsk{}}
+	h := huntHosts{policy: p, asks: map[string]db.HostAsk{}, alone: s.opensHosts(ctx)[strconv.FormatInt(hunt, 10)]}
 	if s.autoar != nil {
 		if own := s.autoar.callbackHost.Load(); own != nil {
 			h.autoar = *own
@@ -81,15 +81,6 @@ func (s *Server) hostsBehind(ctx context.Context, hunt int64, p *sandbox.EgressP
 	return h, nil
 }
 
-// closed is why the hunt cannot ask for host, "" when it can.
-func (h huntHosts) closed(host string) string {
-	why := h.shut(host)
-	if why == "" && !h.gate {
-		why = "this hunt was started without approvals for new hosts"
-	}
-	return why
-}
-
 // shut is why no person opens host in this hunt, "" when one can.
 func (h huntHosts) shut(host string) string {
 	addr, err := netip.ParseAddr(host)
@@ -99,15 +90,18 @@ func (h huntHosts) shut(host string) string {
 	if host == h.autoar {
 		return "it is AutoAR itself, which runs this hunt"
 	}
-	for _, port := range []int{443, 80} {
-		if h.policy.Excluded(host, port) != nil {
-			return "the program or a rule of the operator excludes it"
-		}
+	if h.excluded(host) {
+		return "the program or a rule of the operator excludes it"
 	}
 	if h.asks[host].Denied {
 		return "the operator refused it for this hunt"
 	}
 	return ""
+}
+
+// excluded reports whether a block rule closes the web ports of host.
+func (h huntHosts) excluded(host string) bool {
+	return h.policy.Excluded(host, 443) != nil || h.policy.Excluded(host, 80) != nil
 }
 
 // reaches reports whether the hunt reaches the web ports of host already.
@@ -124,16 +118,13 @@ func (s *Server) askHost(ctx context.Context, a *scopeAsks, never []netip.Prefix
 		return "", "", err
 	}
 	const wait = "The operator was asked to open it for this hunt and decides with one click. Go on with other work and do not ask again: the planner hears the decision."
-	why := h.closed(host)
+	why := h.shut(host)
 	switch {
 	case h.reaches(ctx, host):
 		return hostInScope, "This hunt can reach it. Go on.", nil
 	case why != "":
 		return hostDenied, "It stays closed: " + why + ". Do not ask for it again and do not look for another way to it. Go on with what is in scope.", nil
-	case h.asks[host].Open:
-		a.open.Store(askKey(scopeguard.Owner{TaskID: hunt}, host), &scopeAsk{id: h.asks[host].ID})
-		return hostPending, wait, nil
-	case h.open >= maxHostAsks:
+	case !h.asks[host].Open && h.open >= maxHostAsks && !h.waitsForNobody(host):
 		return hostNotAsked, fmt.Sprintf("%d hosts of this hunt wait for the operator already, so this one was not asked for. Go on with other work and ask for it when one of them is decided.", h.open), nil
 	}
 	id := strconv.FormatInt(hunt, 10)
@@ -141,21 +132,39 @@ func (s *Server) askHost(ctx context.Context, a *scopeAsks, never []netip.Prefix
 	if !ok {
 		return "", "", errors.New("this hunt no longer exists")
 	}
-	listed, err := s.listsHost(id, host)
-	if err != nil {
-		return "", "", errors.New("the scope cannot be read right now")
+	ask := h.asks[host].ID
+	// A tool call that waits for the host is the person's to read, so it opens nothing by itself.
+	if !h.asks[host].Open || h.waitsForNobody(host) && h.asks[host].Tool != intercept.HostAskTool {
+		listed, err := s.listsHost(id, host)
+		if err != nil {
+			return "", "", errors.New("the scope cannot be read right now")
+		}
+		input, _ := json.Marshal(intercept.HostAsk{Host: host, Reason: reason, Listed: listed})
+		req := intercept.TargetRequest{Host: host, Kind: intercept.TargetDomain, Reason: "no_pin"}
+		if _, err := netip.ParseAddr(host); err == nil {
+			req.Kind, req.ResolvedIPs, req.Resolver = intercept.TargetIP, []string{host}, "literal"
+		}
+		res := s.m.interceptor.RequestTargets(ctx, t.hostScope(), intercept.HostAskTool, input, []intercept.TargetRequest{req}, nil)
+		if res.Code != intercept.TargetApprovalPending {
+			return "", "", errors.New("the request could not be recorded: " + res.Reason)
+		}
+		ask = res.PendingID
 	}
-	input, _ := json.Marshal(intercept.HostAsk{Host: host, Reason: reason, Listed: listed})
-	req := intercept.TargetRequest{Host: host, Kind: intercept.TargetDomain, Reason: "no_pin"}
-	if _, err := netip.ParseAddr(host); err == nil {
-		req.Kind, req.ResolvedIPs, req.Resolver = intercept.TargetIP, []string{host}, "literal"
+	switch opened, err := s.openAlone(ctx, t, host); {
+	case opened:
+		return hostInScope, openedAlone, nil
+	case err != nil:
+		return hostDenied, "It did not open: " + whyNotOpened(err) + ". Go on with what is in scope.", nil
 	}
-	res := s.m.interceptor.RequestTargets(ctx, t.targetScope(0), intercept.HostAskTool, input, []intercept.TargetRequest{req}, nil)
-	if res.Code != intercept.TargetApprovalPending {
-		return "", "", errors.New("the request could not be recorded: " + res.Reason)
-	}
-	a.open.Store(askKey(scopeguard.Owner{TaskID: hunt}, host), &scopeAsk{id: res.PendingID})
+	a.open.Store(askKey(scopeguard.Owner{TaskID: hunt}, host), &scopeAsk{id: ask})
 	return hostPending, wait, nil
+}
+
+// hostScope is what a request for a host is bound to: the hunt, whatever its target gate says.
+func (t *Task) hostScope() intercept.TargetScope {
+	scope := t.targetScope(0)
+	scope.Enabled = nil
+	return scope
 }
 
 // ruleCovers reports whether an allow rule of the hunt covers host, and whether a block rule
@@ -209,24 +218,35 @@ func (s *Server) huntRefusals(ctx context.Context, a *scopeAsks, never []netip.P
 	if err != nil {
 		return a.note(o, rs)
 	}
-	var may []string
+	var may, now []string
 	rest := rs[:0:0]
 	for _, r := range rs {
 		host := strings.ToLower(strings.TrimSuffix(r.Host, "."))
+		if slices.Contains(now, host) {
+			continue
+		}
 		switch _, asked := a.open.Load(askKey(o, host)); {
 		case asked && !h.asks[host].Open:
 			a.open.Delete(askKey(o, host)) // decided meanwhile
+			if !r.Unchecked && !r.Unreached && h.reaches(ctx, host) {
+				now = append(now, host)
+				continue
+			}
 		case asked:
 			rest = append(rest, r)
 			continue
 		}
-		if r.Unchecked || r.Unreached || h.closed(host) != "" {
+		if r.Unchecked || r.Unreached || h.shut(host) != "" {
 			rest = append(rest, r)
 		} else if line := "- " + r.Host + ": " + r.Reason + "\n"; len(may) < 20 && !containsHost(may, r.Host) {
 			may = append(may, line)
 		}
 	}
-	return a.note(o, rest) + askNote(may)
+	note := a.note(o, rest) + askNote(may)
+	if len(now) > 0 {
+		note += "\n[Scope guard] Nothing was sent to " + strings.Join(now, ", ") + ", but this hunt can reach it now. Run the command again when it belongs to the program's own application."
+	}
+	return note
 }
 
 func containsHost(lines []string, host string) bool {

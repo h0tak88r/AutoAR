@@ -306,13 +306,15 @@ func (s *Server) startDreamer() {
 
 func (s *Server) dreamerTaskEligible(t *Task) bool {
 	l := t.lifecycleSnapshot()
-	if l.Paused || l.Queued || s.engine.IsPaused(t.ID) || s.engine.IsDeleting(t.ID) || s.engine.isSettling(t.ID) {
+	return !l.Paused && !l.Queued && s.dreamerEngineReady(t.ID, l.Status)
+}
+
+func (s *Server) dreamerEngineReady(id, status string) bool {
+	if s.engine.IsPaused(id) || s.engine.IsDeleting(id) || s.engine.isSettling(id) {
 		return false
 	}
-	if l.Status == "done" {
-		return true
-	}
-	return l.Status == "running" && s.engine.Started(t.ID)
+	// Ordinary active tasks keep status "created" even after startup.
+	return status == "done" || ((status == "created" || status == "running") && s.engine.Started(id))
 }
 
 func (s *Server) dreamerPassContext(parent context.Context, t *Task) context.Context {
@@ -420,10 +422,26 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			return false
 		}
 		current, rev, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
-		return err == nil && current != nil && *current == *profile && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+		return err == nil && current != nil && *current == *profile && rev == revision && s.dreamerTaskEligible(t)
 	}
 	if !valid() {
 		return
+	}
+	// A status change invalidates the DB lease. Serialize the final commit
+	// with local settlement too, before it has persisted a terminal status.
+	// Timeout edits can hold this mutex while waiting for the task row, so
+	// never block on it with database locks held.
+	status := t.lifecycleSnapshot().Status
+	claim.LockPublication = func() func() {
+		mu := s.engine.taskTimeoutMu(t.ID)
+		if !mu.TryLock() {
+			return nil
+		}
+		if !s.dreamerEngineReady(t.ID, status) {
+			mu.Unlock()
+			return nil
+		}
+		return mu.Unlock
 	}
 	// Disable/model changes are checked during the request as well as at publish.
 	done := make(chan struct{})
@@ -561,6 +579,33 @@ func dreamerWriteback(proposal agent.DreamerProposal) db.DreamerWriteback {
 	return wb
 }
 
+// dreamerFactsSQL selects the newest facts of exploration $1 that Dreamer may be shown.
+//
+// PostgreSQL expects one row of a task that its statistics do not know yet. An index on
+// the exploration then looks as good as the one on the id, and each lookup reads the whole
+// task. So a node and an activity are found by the id alone, and the edges fact by fact:
+// PostgreSQL moves no condition into or out of a sub-select with OFFSET 0 and makes no join
+// of it. The exploration is compared outside, because inside its index could be used again.
+// The ids of the facts are sorted before anything is looked up, so that the query can stop
+// at the limit.
+var dreamerFactsSQL = `SELECT f.id,COALESCE(f.origin,'fact'),COALESCE(f.payload->>'summary',''),COALESCE(f.payload->>'confidence',''),COALESCE(f.payload->>'source',''),COALESCE(f.payload->>'provenance',''),COALESCE(f.payload->>'provenance_note',''),f.created_at
+FROM (SELECT id FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' ORDER BY id DESC) newest
+CROSS JOIN LATERAL (SELECT * FROM exploration_nodes WHERE id=newest.id OFFSET 0) f
+WHERE COALESCE(f.origin,'')<>'dreamer'
+AND COALESCE(f.payload->>'source','')<>'inference'
+AND NOT EXISTS(SELECT 1 FROM exploration_edges e
+JOIN LATERAL (SELECT * FROM exploration_nodes WHERE id=e.src_id OFFSET 0) n ON n.exploration_id=e.exploration_id
+WHERE e.exploration_id=f.exploration_id AND e.dst_id=f.id AND e.rel='yields' AND n.origin='dreamer' OFFSET 0)
+AND (
+  NULLIF(f.payload->>'provenance_activity_id','') IS NULL
+  OR EXISTS(SELECT 1 FROM (SELECT * FROM activity WHERE id = CASE
+        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
+        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
+      END OFFSET 0) pa
+    WHERE pa.exploration_id=f.exploration_id AND ` + db.DreamerEligibleActivitySQL("pa") + `)
+)
+ORDER BY newest.id DESC LIMIT 20`
+
 func (s *Server) dreamerSnapshot(ctx context.Context, t *Task) (agent.DreamerSnapshot, []int64, error) {
 	id, err := strconv.ParseInt(t.ID, 10, 64)
 	if err != nil {
@@ -646,22 +691,7 @@ ORDER BY a.id LIMIT 20`, t.ExpID, id, dreamerReadRunes+1)
 	if len(out.Sources) == 0 {
 		return out, processed, nil
 	}
-	facts, err := s.m.pg.QueryContext(ctx, `SELECT f.id,COALESCE(f.origin,'fact'),COALESCE(f.payload->>'summary',''),COALESCE(f.payload->>'confidence',''),COALESCE(f.payload->>'source',''),COALESCE(f.payload->>'provenance',''),COALESCE(f.payload->>'provenance_note',''),f.created_at
-FROM exploration_nodes f WHERE f.exploration_id=$1 AND f.kind='fact' AND COALESCE(f.origin,'')<>'dreamer'
-AND COALESCE(f.payload->>'source','')<>'inference'
-AND NOT EXISTS(SELECT 1 FROM exploration_edges e
-JOIN exploration_nodes n ON n.id=e.src_id AND n.exploration_id=e.exploration_id
-WHERE e.exploration_id=f.exploration_id AND e.dst_id=f.id AND e.rel='yields' AND n.origin='dreamer')
-AND (
-  NULLIF(f.payload->>'provenance_activity_id','') IS NULL
-  OR EXISTS(SELECT 1 FROM activity pa
-    WHERE pa.id = CASE
-        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{1,18}$' THEN (f.payload->>'provenance_activity_id')::bigint
-        WHEN f.payload->>'provenance_activity_id' ~ '^[0-9]{19}$' AND f.payload->>'provenance_activity_id' <= '9223372036854775807' THEN (f.payload->>'provenance_activity_id')::bigint
-      END
-      AND pa.exploration_id=f.exploration_id AND `+db.DreamerEligibleActivitySQL("pa")+`)
-)
-ORDER BY f.id DESC LIMIT 20`, t.ExpID)
+	facts, err := s.m.pg.QueryContext(ctx, dreamerFactsSQL, t.ExpID)
 	if err != nil {
 		return out, nil, err
 	}

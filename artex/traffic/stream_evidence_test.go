@@ -226,3 +226,38 @@ func TestStreamTranscriptBinaryFits(t *testing.T) {
 		t.Fatalf("one message can take %d bytes of %d", n, maxStreamTranscript)
 	}
 }
+
+// A truncated message keeps every recorded byte except an incomplete
+// trailing UTF-8 sequence, which the size limit may have cut in two. Binary
+// payloads are shown as hex and are never trimmed.
+func TestStreamTranscriptOfTruncatedMessages(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload []byte
+		want    string
+	}{
+		{"empty", []byte{}, "#1 bytes=0\n\n"},
+		{"valid ascii", []byte("helloZ"), "#1 bytes=6\nhelloZ\n"},
+		{"complete multi-byte", []byte("ok\xc3\xa9"), "#1 bytes=4\nok\xc3\xa9\n"},
+		{"binary tail", []byte{0x00, 0x01, 0x02, 0x03}, "#1 bytes=12\nhex:00010203\n"},
+		{"incomplete two-byte sequence", []byte("ok\xc3"), "#1 bytes=2\nok\n"},
+		{"incomplete three-byte sequence", []byte("ok\xe2\x82"), "#1 bytes=2\nok\n"},
+		{"incomplete four-byte sequence", []byte("ok\xf0\x9f\x98"), "#1 bytes=2\nok\n"},
+		{"only an incomplete sequence", []byte("\xc3"), "#1 bytes=0\n\n"},
+		{"binary with a lead byte tail", []byte{0x00, 0xc3}, "#1 bytes=8\nhex:00c3\n"},
+		{"invalid tail byte", []byte("bad\xff"), "#1 bytes=12\nhex:626164ff\n"},
+		{"stray continuation byte", []byte("ok\x80"), "#1 bytes=10\nhex:6f6b80\n"},
+		{"surrogate prefix", []byte("ok\xed\xa0"), "#1 bytes=12\nhex:6f6beda0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, _, _ := unitStream(t, "truncated.test")
+			id := onlyExchange(t, tr)
+			if _, err := tr.DB().Exec(`INSERT INTO stream_messages(exchange_id,seq,ts,direction,kind,size,payload,truncated) VALUES(?,1,1,'s2c',1,?,?,1)`, id, len(tc.payload), tc.payload); err != nil {
+				t.Fatal(err)
+			}
+			if _, s2c, ok := transcript(t, tr, id); !ok || s2c != tc.want {
+				t.Errorf("transcript = %q (%v), want %q", s2c, ok, tc.want)
+			}
+		})
+	}
+}

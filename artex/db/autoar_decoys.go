@@ -9,6 +9,10 @@ import (
 // knows it by this (internal/api/hunt_engine_sync.go).
 const DecoyDoubt = "The proof is suspected to be a decoy: "
 
+// WriteShown is the note of an unverified finding whose proof shows a change with exact quotes.
+// AutoAR knows it by this too.
+const WriteShown = "POE L2 below L3: the proof shows the change, with its exact words"
+
 // FindingVerdict is what the check of its proof says about a finding.
 type FindingVerdict struct {
 	FindingID, EvidenceVersion int64

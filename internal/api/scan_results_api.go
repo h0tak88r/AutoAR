@@ -1669,6 +1669,9 @@ func parseFindingFromObject(v map[string]interface{}, fallback string) parsedFin
 	// frontend can access them consistently (e.g. template-id → template_id).
 	normRaw := make(map[string]interface{}, len(v)+4)
 	for k, val := range v {
+		if (k == "request" || k == "response") && v["template-id"] != nil {
+			continue // up to 12 KB a hit; the finding has them
+		}
 		normRaw[strings.ReplaceAll(k, "-", "_")] = val
 	}
 	// For GF findings: ensure pattern and template_id are always reachable

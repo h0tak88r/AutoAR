@@ -308,6 +308,9 @@ func TestHuntGetsMoreSignups(t *testing.T) {
 	if code, out := x.ask("address", hunt.asks("host", "app.acme.example")); code != http.StatusCreated || out["left"] != 4.0 {
 		t.Errorf("the sixth: %d %v", code, out)
 	}
+	if code, out := x.ask("given", hunt.asks("", "")); code != http.StatusOK || len(out["addresses"].([]any)) != 6 {
+		t.Errorf("what the engine learns: %d %v", code, out)
+	}
 	// Two clicks at once are two times 5.
 	var wg sync.WaitGroup
 	for range 2 {

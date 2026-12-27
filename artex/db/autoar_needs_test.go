@@ -2,6 +2,7 @@ package db
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -237,9 +238,9 @@ func TestOpenedHostLeavesTheRest(t *testing.T) {
 	}
 }
 
-// One click opens exactly the host that is named, so whatever is not one plain name is none.
-func TestHostToOpen(t *testing.T) {
-	for _, c := range []struct{ need, host string }{
+// A click opens exactly the hosts that are named, so whatever is not a plain name is none.
+func TestHostsToOpen(t *testing.T) {
+	for _, c := range []struct{ need, hosts string }{
 		{"the operator opens pay.example.org for this hunt", "pay.example.org"},
 		{"pay.example.org is open for this hunt.", "pay.example.org"},
 		{"access to https://Pay.Example.org/", "pay.example.org"},
@@ -248,8 +249,14 @@ func TestHostToOpen(t *testing.T) {
 		{"the operator approves pay.example.org and provides a second test account", "pay.example.org"},
 		{"pay.example.org added to the scope so that app.example.com can send the order", "pay.example.org"},
 		{"access to pay.example.org to test the payment", "pay.example.org"},
-		// More than one name, or something else than a name.
-		{"access to pay.example.org and id.example.net", ""},
+		{"Operator approval / program confirmation that events.acme.example is in scope; the host is closed by the scope guard and network_access returned denied.", "events.acme.example"},
+		// Several.
+		{"access to pay.example.org and id.example.net", "pay.example.org id.example.net"},
+		{"the operator opens a.example.org, b.example.org (the login) and \"c.example.org\"; d.example.org answers 403", "a.example.org b.example.org c.example.org"},
+		{"the operator adds a.example.org, b.example.org", "a.example.org b.example.org"},
+		{"the operator opens a.example.org, a second account and access to b.example.org", "a.example.org b.example.org"},
+		{"the operator opens pay.example.org and *.example.net", "pay.example.org"},
+		// Something else than a name.
 		{"the operator opens *.example.org", ""},
 		{"the operator opens .example.org", ""},
 		{"the operator opens pay.example.org:8443", ""},
@@ -265,6 +272,7 @@ func TestHostToOpen(t *testing.T) {
 		{"the operator opens 203.0.113.7/24", ""},
 		{"the operator opens pay..example.org", ""},
 		{"the operator opens localhost", ""},
+		{"the operator allows mut.py and shared/run.sh", ""},
 		// It asks for something else.
 		{"an account with access to pay.example.org", ""},
 		{"the code that pay.example.org sends, access to the mailbox", ""},
@@ -272,8 +280,8 @@ func TestHostToOpen(t *testing.T) {
 		{"the operator opens a ticket, pay.example.org is down", ""},
 		{"", ""},
 	} {
-		if got := (Blocker{Kind: BlockerFact, Text: "nothing was sent", Needs: c.need}).HostToOpen(); got != c.host {
-			t.Errorf("%q: %q, want %q", c.need, got, c.host)
+		if got := strings.Join((Blocker{Kind: BlockerFact, Text: "nothing was sent to closed.example.org", Needs: c.need}).hostsToOpen(), " "); got != c.hosts {
+			t.Errorf("%q: %q, want %q", c.need, got, c.hosts)
 		}
 	}
 	for want, b := range map[string]Blocker{
@@ -281,9 +289,93 @@ func TestHostToOpen(t *testing.T) {
 		"pay.example.org": {Kind: BlockerFact, Text: "pay.example.org is not open for this hunt"},
 		"":                {Kind: BlockerFailed, Text: "the operator opens pay.example.org"},
 	} {
-		if got := b.HostToOpen(); got != want {
+		if got := strings.Join(b.hostsToOpen(), " "); got != want {
 			t.Errorf("%+v: %q, want %q", b, got, want)
 		}
+	}
+}
+
+// What agents of a hunt without approvals for new hosts wrote down.
+var newHosts = []Blocker{
+	{ID: 3, Kind: BlockerFact, Needs: "Operator adds CT candidate hosts to the task's exact_host whitelist / approvals (as was done for hints 1421-1423).",
+		Text: "New-host access for CT candidates is denied at hunt level: network_access for cctooling.acme.example, scim.acme.example, sgtm.staging.acme.example and thoughts.acme.example each returned status=denied ('this hunt was started without approvals for new hosts'), and AutoAR's 30-day change monitor has zero entries, so the 189 unlisted CT candidates remain unverifiable until an operator adds them to the exact_host whitelist."},
+	{ID: 2, Kind: BlockerFact, Needs: "operator explicitly changes the hunt egress policy to allow new hosts (hint #1423/#1422 style exact_host additions)",
+		Text: "Operator egress guard denies network_access for all new (unlisted) candidate hosts in this hunt: staging.acme.example, qa.acme.example, datalab.acme.example and staging.shop.example were each answered status=denied with 'this hunt was started without approvals for new hosts. Do not ask for it again', so no candidate host from the CT/CDX enumeration may be contacted; only the exact_host additions already made by operator hints #1422/#1423 are reachable."},
+	{ID: 1, Kind: BlockerFact, Needs: "operator explicitly approves new hosts (exact_host) for this hunt",
+		Text: "The CT list has no host that this hunt may reach, so all 597 new hosts are triaged but closed; artifacts in shared/host_triage_i1290.json."},
+}
+
+// A need that names no host is about those that the text says are closed, and only those.
+func TestHostsOfTheText(t *testing.T) {
+	for i, want := range []string{
+		"cctooling.acme.example scim.acme.example sgtm.staging.acme.example thoughts.acme.example",
+		"staging.acme.example qa.acme.example datalab.acme.example staging.shop.example", ""} {
+		if got := strings.Join(newHosts[i].hostsToOpen(), " "); got != want {
+			t.Errorf("%d: %q, want %q", newHosts[i].ID, got, want)
+		}
+	}
+	const need = "the operator opens the host for this hunt"
+	for _, c := range []struct{ need, text, hosts string }{
+		{need, "Static analysis of the app.acme.example /events bundle disclosed a separate out-of-scope events backend host, events.acme.example (Auth0 callback and /api/identity/login/token), which the scope guard/network_access denied; recorded for program inquiry under goal 1099.", "events.acme.example"},
+		{need, "app.acme.example loads its orders from pay.acme.example, which is closed", "pay.acme.example"},
+		{need, "pay.acme.example is closed and app.acme.example answers 200", "pay.acme.example"},
+		{need, "pay.acme.example (closed) is called by app.acme.example", "pay.acme.example"},
+		{need, "a.acme.example: denied, b.acme.example: denied, c.acme.example: 200", "a.acme.example b.acme.example"},
+		{need, "ct.example.org lists pay.acme.example, which the guard denied, and app.acme.example", "pay.acme.example"},
+		{need, "app.acme.example sends the order to the closed host pay.acme.example", "pay.acme.example"},
+		{need, "The sign-up of app.acme.example is closed. network_access was not tried", "app.acme.example"}, // the hunt reaches it, so nobody is asked
+		{need, "Registration closed on id.acme.example", ""},
+		{need, "connection refused by pay.acme.example", ""},
+		{need, "app.acme.example answers 200, mut.py was not run", ""},
+		{"", "network_access for pay.acme.example and id.acme.example returned denied", "pay.acme.example id.acme.example"},
+		// The need is another one.
+		{"a second test account", "network_access denied pay.acme.example", ""},
+		{"an account with access to the admin pages", "the host pay.acme.example is closed", ""},
+		{"the operator opens *.acme.example", "network_access denied pay.acme.example", ""},
+		{"the operator opens id.acme.example", "network_access denied pay.acme.example", "id.acme.example"},
+	} {
+		if got := strings.Join((Blocker{Kind: BlockerFact, Text: c.text, Needs: c.need}).hostsToOpen(), " "); got != c.hosts {
+			t.Errorf("%q, needs %q: %q, want %q", c.text, c.need, got, c.hosts)
+		}
+	}
+}
+
+// "Open new hosts" is one need however it is worded, and one answer closes all.
+func TestNewHostsAreOneNeed(t *testing.T) {
+	at := func(m int) time.Time { return time.Date(2026, 1, 1, 0, m, 0, 0, time.UTC) }
+	all := slices.Clone(newHosts)
+	for i := range all {
+		all[i].Since, all[i].IntentID = at(9-i), int64(20+i)
+	}
+	all = append(all,
+		Blocker{ID: 11, Kind: BlockerFact, Text: "the payment page is closed", Needs: "the operator opens pay.example.org for this hunt", Since: at(5)},
+		Blocker{ID: 12, Kind: BlockerFact, Text: "the new hosts are closed", Needs: "the operator opens the new hosts and provides a second test account", Since: at(4)},
+		Blocker{ID: 13, Kind: BlockerFact, Text: "one account only", Needs: "a third test account", Since: at(3)})
+	got := needsPerson(slices.Clone(all), nil)
+	if len(got) != 4 || got[0].ID != 3 || !slices.Equal(got[0].Same, []int64{2, 1}) || got[0].First != at(7) || len(got[0].Hosts) != 8 || got[1].ID != 11 {
+		t.Fatalf("%+v", got)
+	}
+	// What a person has decided about since does not ask again, and what waits for a click does
+	// that there. One host of a list is not all of it.
+	asks := func(open int, hosts ...string) (out []HostAsk) {
+		for i, h := range hosts {
+			out = append(out, HostAsk{ID: int64(100 + i), Host: h, Open: i < open, Denied: i%2 == 1, Decided: at(30)})
+		}
+		return out
+	}
+	four := newHosts[0].hostsToOpen()
+	if got := needsPerson(slices.Clone(all[:1]), asks(0, four[0])); len(got) != 1 {
+		t.Errorf("one of four was opened: %+v", got)
+	}
+	if got := needsPerson(slices.Clone(all[:1]), asks(0, four...)); len(got) != 0 {
+		t.Errorf("all four are decided: %+v", got)
+	}
+	card := Blocker{ID: 100, Kind: BlockerHost, Host: four[0], Since: at(1)}
+	if got := needsPerson([]Blocker{card, all[0]}, asks(1, four...)); len(got) != 1 || !slices.Equal(got[0].Same, []int64{3}) || len(got[0].Hosts) != 0 {
+		t.Errorf("one waits, three are decided: %+v", got)
+	}
+	if got := needsPerson([]Blocker{card, all[0]}, asks(1, four[:2]...)); len(got) != 2 {
+		t.Errorf("two were not asked for: %+v", got)
 	}
 }
 

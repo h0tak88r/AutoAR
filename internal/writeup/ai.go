@@ -80,6 +80,9 @@ type Input struct {
 	Material Material
 	Dedup    Dedup
 	Search   func(Draft) Dedup // looks for the same bug again when the title and the class are better known
+
+	Hit       *Hit // what a scan found: its report is the short one of hit.go
+	Unchecked bool // of a hit: write it, the check comes when somebody asks
 }
 
 // Issue is something the triage found.
@@ -109,8 +112,9 @@ type Result struct {
 	Points   []Point  `json:"points"`
 	Dedup    Dedup    `json:"dedup"`
 	Rounds   int      `json:"rounds,omitempty"`
-	Changed  []string `json:"changed,omitempty"` // what the report made different on the finding itself
-	NoAI     string   `json:"no_ai,omitempty"`   // why no AI wrote or checked it
+	Changed  []string `json:"changed,omitempty"`   // what the report made different on the finding itself
+	NoAI     string   `json:"no_ai,omitempty"`     // why no AI wrote or checked it
+	NotShown string   `json:"not_shown,omitempty"` // of a scan's hit: why its answer is not the bug
 }
 
 // Rounds is how often a report is corrected and checked again.
@@ -121,6 +125,9 @@ const Rounds = 3
 func Make(ctx context.Context, ask Ask, in Input, base Draft) Result {
 	in.Material.Exchanges = Order(in.Material.Exchanges)
 	res := Result{Draft: base, Material: in.Material, Dedup: in.Dedup}
+	if in.Hit != nil {
+		return makeHit(ctx, ask, in, res)
+	}
 	if ask == nil {
 		res.NoAI = "no AI is set up"
 		return finish(in, res)
@@ -208,7 +215,11 @@ func judge(in Input, res Result, failed error, own ...Exchange) Result {
 		})
 	}
 	res.Critical, res.Major, res.Minor = wanted(res.Critical), wanted(res.Major), wanted(res.Minor)
-	res.Points = Check(res.Report, res.Draft, res.Material, res.Dedup, in.Policy, in.Material.Exchanges)
+	if in.Hit != nil {
+		res.Points = checkHit(res)
+	} else {
+		res.Points = Check(res.Report, res.Draft, res.Material, res.Dedup, in.Policy, in.Material.Exchanges)
+	}
 	for _, p := range res.Points {
 		if !p.OK {
 			res.Major = append(res.Major, Issue{Issue: p.Fix, By: p.By})
@@ -224,7 +235,7 @@ func judge(in Input, res Result, failed error, own ...Exchange) Result {
 		}
 	}
 	switch {
-	case res.Dedup.Same != nil:
+	case res.Dedup.Same != nil || res.NotShown != "":
 		res.Verdict = DoNot
 	case res.Verdict == DoNot && len(res.Critical) > 0:
 	case len(res.Critical)+len(res.Major) > 0 || failed != nil:
@@ -431,9 +442,13 @@ func triage(ctx context.Context, ask Ask, in Input, res Result) (Result, error) 
 		}
 	}
 	class := firstOf(res.Draft.Class, in.Class)
+	rules := Skill("operator.md")
+	if in.Hit != nil {
+		rules += hitRules
+	}
 	system := strings.Join([]string{triageTask, "# Skill: triage\n\n" + Skill("triage"), "# Its reference: references/ai-slop.md\n\n" + Skill("triage/references/ai-slop.md"),
 		"# Skill: gotchas, the part for this class\n\n" + Gotchas(class, res.Draft.Title), "# Skill: triage-validation\n\n" + Skill("triage-validation"),
-		Skill("operator.md")}, "\n\n")
+		rules}, "\n\n")
 	type answer struct {
 		Verdict  string   `json:"verdict"`
 		Critical []Issue  `json:"critical"`

@@ -364,6 +364,181 @@ func TestPyExecErrorsKeepTheInterpreter(t *testing.T) {
 	})
 }
 
+// Code that does not compile gives the same answer from a running interpreter, before
+// the first one starts and before a reset, and costs nothing in all three.
+func TestPyExecBadCode(t *testing.T) {
+	const after = "\nNothing was run; the session and its variables are unchanged.\n\n\n[exit code 1]"
+	long := strings.Repeat("a", 150)
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		for _, tc := range []struct{ name, code, want, tail string }{
+			{"parser", "x = 0\ndef broken(:", "SyntaxError at line 2, column 12: invalid syntax\n    def broken(:\n               ^", ""},
+			{"only the compiler refuses it", "x = 0\nif x:\n  return", "SyntaxError at line 3, column 3: 'return' outside function\n      return\n      ^", ""},
+			{"its column counts bytes", "\u00e9 = '\u00e9\u00e9'; return 1", "SyntaxError at line 1, column 11: 'return' outside function\n    \u00e9 = '\u00e9\u00e9'; return 1\n              ^", ""},
+			{"every line end counts", "a = 1\r\nb = '\x0c\u2028'\rreturn", "SyntaxError at line 3, column 1: 'return' outside function\n    return\n    ^", ""},
+			// Python 3.9 reports "expected an indented block"; 3.10+ adds "after 'if' statement on line 1".
+			{"indentation", "if 1:\nx = 0", "IndentationError at line 2, column 1: expected an indented block", "\n    x = 0\n    ^"},
+			{"tab", "if 1:\n        x = 0\n\tb = 2", "TabError at line 3, column ", ""},
+			{"control character", "x = 0 \x1b[2J", "SyntaxError at line 1, column 7: invalid non-printable character U+001B\n    x = 0 \\x1b[2J\n          ^", ""},
+			{"long line", long + " = " + long + " 1 " + long, "SyntaxError at line 1, column ", ""},
+			{"long reason", "def f():\n    " + strings.Repeat("b", 1000) + " = 1\n    global " + strings.Repeat("b", 1000), "SyntaxError at line 3, column 5: name 'bbb", ""},
+			{"no line", strings.Repeat("-", 60000) + "1", "MemoryError: ", ""},
+		} {
+			f.ok("x = 5")
+			pid := f.pid("default")
+			for how, args := range map[string]pyArgs{"running": {}, "first": {"session": "new"}, "reset": {"reset": true}} {
+				args["code"] = tc.code
+				res := f.call(1, args)
+				out := res.Flatten()
+				if !res.IsError || !strings.HasPrefix(out, tc.want) || !strings.HasSuffix(out, tc.tail+after) || len(out) > 700 || strings.Contains(out, ": \n") {
+					t.Errorf("%s, %s: IsError %v, %d bytes: %q", tc.name, how, res.IsError, len(out), out)
+				}
+				if strings.HasSuffix(tc.want, "^") && out != tc.want+after {
+					t.Errorf("%s, %s: %q", tc.name, how, out)
+				}
+			}
+			if out := f.ok("print(x)"); out != "5\n" || f.pid("default") != pid {
+				t.Fatalf("%s cost the state: %q", tc.name, out)
+			}
+			if f.sandbox && len(f.servers()) != 1 {
+				t.Fatalf("%s: %d interpreters", tc.name, len(f.servers()))
+			}
+		}
+		// Nor does it start the successor of an interpreter that has ended.
+		f.call(1, pyArgs{"code": "import os; os._exit(0)", "session": "gone"})
+		if out := f.call(1, pyArgs{"code": "return", "session": "gone"}).Flatten(); out != "SyntaxError at line 1, column 1: 'return' outside function\n    return\n    ^"+after {
+			t.Errorf("after the end of the interpreter: %q", out)
+		}
+		// The refused calls have used up no name either.
+		for _, name := range []string{"a", "gone", "new"} {
+			if out := f.call(1, pyArgs{"code": "print(1)", "session": name}).Flatten(); out != "1\n"+newPyNote(name) {
+				t.Fatalf("session %s: %q", name, out)
+			}
+		}
+		// A long line is cut around the column.
+		out := f.call(1, pyArgs{"code": "x = [" + strings.Repeat("1, ", 100) + "2 3 " + strings.Repeat(", 4", 100) + "]"}).Flatten()
+		line, caret, _ := strings.Cut(strings.SplitN(out, "\n", 2)[1], "\n")
+		at := strings.Index(caret, "^")
+		if !strings.HasPrefix(line, "    ...") || len(line) != 4+3+200 || at != 4+3+100 || line[at:at+3] != "2 3" {
+			t.Errorf("a long line: %q", out)
+		}
+		// Python 3.11 counts the columns of an f-string in the part it shows.
+		out = f.call(1, pyArgs{"code": "f'{a b}'"}).Flatten()
+		_, out, _ = strings.Cut(out, "\n")
+		line, caret, _ = strings.Cut(out, "\n")
+		if at := strings.Index(caret, "^"); at < 0 || !strings.HasPrefix(line[at:], "a b") {
+			t.Errorf("an f-string: %q", out)
+		}
+		// Whether this is too deep depends on the version.
+		if res := f.call(1, pyArgs{"code": "if 0: a" + strings.Repeat(".b", 20000)}); res.IsError && !strings.HasPrefix(res.Flatten(), "RecursionError: ") {
+			t.Errorf("deep code: %.300q", res.Flatten())
+		}
+	})
+}
+
+// What only the running code can find out stays an exception of that code.
+func TestPyExecSyntaxErrorAtRunTime(t *testing.T) {
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		res := f.call(1, pyArgs{"code": "print('ran')\neval('1 +')"})
+		wantIn(t, "eval", res.Flatten(), "ran\nTraceback", "SyntaxError: ", "[exit code 1]")
+		if !res.IsError || strings.Contains(res.Flatten(), "Nothing was run") {
+			t.Fatalf("IsError %v: %q", res.IsError, res.Flatten())
+		}
+	})
+}
+
+// A check before the start must not double the warnings.
+func TestPyExecWarnsOnce(t *testing.T) {
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		for _, args := range []pyArgs{{}, {}, {"reset": true}} {
+			args["code"] = "print(1 is 1)"
+			if res := f.call(1, args); res.IsError || strings.Count(res.Flatten(), "SyntaxWarning") != 1 {
+				t.Errorf("%v: %q", args, res.Flatten())
+			}
+		}
+	})
+}
+
+// A session can raise the limits of the compiler, so its own interpreter decides
+// what is too much for it. A reset takes the limits back.
+func TestPyExecCompilesUnderTheLimitsOfTheSession(t *testing.T) {
+	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
+		code := "n = " + strings.Repeat("7", 5000) + "\nprint(n % 10)"
+		f.ok("import sys\nsys.set_int_max_str_digits(0)")
+		if out := f.ok(code); out != "7\n" {
+			t.Fatalf("%q", out)
+		}
+		res := f.call(1, pyArgs{"code": code, "reset": true})
+		if !res.IsError {
+			t.Fatalf("a clean interpreter accepts it: %q", res.Flatten())
+		}
+		// Python gives no column here.
+		wantIn(t, "reset", res.Flatten(), "SyntaxError at line 1: Exceeds the limit", "777\nNothing was run")
+		if out := f.ok("print(n % 10)"); out != "7\n" {
+			t.Fatalf("the refused reset cost the state: %q", out)
+		}
+	})
+}
+
+// The local check is a help. When it does not work the interpreter decides.
+func TestPyExecLocalCheck(t *testing.T) {
+	f := newPyFixture(t, false)
+	var checker []string
+	var seen [][]string
+	SetPyExecCommand(func(_ context.Context, args []string) (string, []string, error) {
+		seen = append(seen, args)
+		if args[len(args)-1] == "check" && checker != nil {
+			return checker[0], checker[1:], nil
+		}
+		return "python3", args, nil
+	})
+	// Python 3.9 reports "unexpected EOF while parsing"; 3.10+ reports "'(' was never closed".
+	res := f.call(1, pyArgs{"code": "secret_word = ("})
+	out := res.Flatten()
+	if len(seen) != 2 || !res.IsError || !strings.HasPrefix(out, "SyntaxError at line 1") ||
+		(!strings.Contains(out, "was never closed") && !strings.Contains(out, "unexpected EOF")) ||
+		!strings.Contains(out, "Nothing was run") {
+		t.Fatalf("%d commands: %q", len(seen), out)
+	}
+	for _, arg := range slices.Concat(seen...) {
+		if strings.Contains(arg, "secret_word") || len(arg) >= 128*1024 {
+			t.Errorf("an argument of %d bytes: %.100q", len(arg), arg)
+		}
+	}
+	pyExecMu.Lock()
+	opened := pyTasks[f.id]
+	pyExecMu.Unlock()
+	if opened != nil {
+		t.Error("bad code opened a session")
+	}
+	for _, checker = range [][]string{{"false"}, {"/nowhere/python3"}, {"echo", "no JSON"}} {
+		if out := f.call(1, pyArgs{"code": "print(1)", "reset": true}).Flatten(); out != "1\n" {
+			t.Errorf("%v: %q", checker, out)
+		}
+		if out := f.call(1, pyArgs{"code": "def broken(:", "reset": true}).Flatten(); !strings.HasPrefix(out, "SyntaxError at line 1, column 12: ") {
+			t.Errorf("%v: %q", checker, out)
+		}
+	}
+	// An error of the whole code, which has no line.
+	checker = nil
+	if out := checkPyExecCode(f.ctx(1), "a\x00"); !strings.Contains(out, "Error: source code string cannot contain null bytes\nNothing was run") {
+		t.Errorf("%q", out)
+	}
+	// A check that hangs ends with the call.
+	checker = []string{"sleep", "60"}
+	ctx, cancel := context.WithCancel(f.ctx(1))
+	time.AfterFunc(300*time.Millisecond, cancel)
+	start := time.Now()
+	res = f.callCtx(ctx, 1, pyArgs{"code": "print(1)", "session": "other"})
+	if took := time.Since(start); took > 5*time.Second || !res.IsError || !strings.Contains(res.Flatten(), "the task has stopped") {
+		t.Errorf("after %s: %q", took, res.Flatten())
+	}
+	// A running interpreter needs none.
+	seen = nil
+	if out := f.ok("print(2)"); out != "2\n" || len(seen) != 1 {
+		t.Errorf("%d commands: %q", len(seen), out)
+	}
+}
+
 func TestPyExecInterpreterEndsItself(t *testing.T) {
 	bothPyTransports(t, func(t *testing.T, f *pyFixture) {
 		// The first child keeps the output open after the interpreter is dead.

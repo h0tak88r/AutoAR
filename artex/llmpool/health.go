@@ -203,6 +203,11 @@ func (r *Registry) RecordCall(ctx context.Context, id int64, stream, committed b
 		// stays put.
 		return false, ""
 	}
+	if tooLarge(err) {
+		// Neutral for the same reason: this request is too large for the profile,
+		// which still serves smaller ones.
+		return false, ""
+	}
 	if stream && committed {
 		return false, ""
 	}

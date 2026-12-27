@@ -23,7 +23,7 @@ const (
 	platformWait = 45 * time.Second // AutoAR can ask the platform for a policy, its disclosed reports or the scope
 )
 
-var recordsActions = []string{"findings", "finding", "tests", "notes", "policy", "cves", "leads", "changes", "reports", "accounts"}
+var recordsActions = []string{"known", "findings", "finding", "tests", "notes", "policy", "cves", "leads", "changes", "reports", "accounts"}
 
 type agentKeyCtx struct{}
 
@@ -54,6 +54,8 @@ func (s *Server) recordsTools(ctx context.Context) []actool.CoreTool {
 	}
 	return []actool.CoreTool{roTool("autoar_records", "Look up what AutoAR has on the program of this task: findings of its scans, of earlier hunts and of people, what was tested before, and what is known of the program and its hosts. "+
 		"Use it before you report a finding, to see whether AutoAR has the same bug, and to build on an old one: sibling endpoints, a fix to get round, a scanner's hit to prove. "+
+		"action=known is all that is known about `host`, and the first thing to ask when you start on one, in place of searching the results of earlier checks by hand: `this_task` has the facts and the findings that all checks of this task recorded, "+
+		"`before` what AutoAR has from before it, `tests` what was tested there. With `text` only what has every word, such as a route or an account. node_detail with the number of a fact or a finding of this_task gives all of it, action=finding with an `id` that of one from before. `offset` goes on with the facts. "+
 		"action=findings lists findings, the newest activity first, all of them or those with every word of `text` or on `host`. "+
 		"A report that is only on the platform names no host: before you report, search by words without `host` too. `without_host` is how many findings of the program a search by host leaves out for that. "+
 		"`unchecked` is a scanner's hit nobody has looked at: a lead, no proof. `dismissed by a person` was looked at and put away. found_by `this hunt` is a finding of this very task, not an older one. "+
@@ -92,6 +94,9 @@ func (s *Server) recordsTools(ctx context.Context) []actool.CoreTool {
 			wait := recordsWait
 			if req.Action == "policy" || req.Action == "reports" {
 				wait = platformWait
+			}
+			if req.Action == "known" {
+				return s.knownRecords(ctx, t, run.TaskID, req.Host, req.Text, int(req.Offset))
 			}
 			var out json.RawMessage
 			if err := s.autoar.callAutoAR(ctx, wait, http.MethodPost, recordsPath, map[string]any{"task": run.TaskID, "created": t.CreatedAt,

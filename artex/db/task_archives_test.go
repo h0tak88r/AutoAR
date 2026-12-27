@@ -163,7 +163,8 @@ func TestTaskArchiveDatabaseRoundTrip(t *testing.T) {
 	if err := d.EnsureLLMUsageTable(); err != nil {
 		t.Fatal(err)
 	}
-	task, err := d.CreateTaskWithOptions("archive database roundtrip", "restore exact graph", TaskCreateOptions{Name: "cold task", Launch: TaskLaunchOptions{BootstrapGraceSeconds: 120}})
+	branches := 2
+	task, err := d.CreateTaskWithOptions("archive database roundtrip", "restore exact graph", TaskCreateOptions{Name: "cold task", Launch: TaskLaunchOptions{BootstrapGraceSeconds: 120, HypothesisBranches: &branches}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +444,7 @@ AND b.payload->'proposals'->0->>'text'='preserved note' AND b.record_ids[1]=9007
 	if err != nil || digest == nil || digest.State != StateDigestSuperseded {
 		t.Fatalf("restored stale digest = %+v: %v", digest, err)
 	}
-	if opts, err := store.LaunchOptions(t.Context()); err != nil || opts.BootstrapGraceSeconds != 120 {
+	if opts, err := store.LaunchOptions(t.Context()); err != nil || opts.BootstrapGraceSeconds != 120 || opts.HypothesisBranches == nil || *opts.HypothesisBranches != 2 {
 		t.Fatalf("restored launch options = %+v: %v", opts, err)
 	}
 	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1`, task.ExplorationID).Scan(&nodes); err != nil {

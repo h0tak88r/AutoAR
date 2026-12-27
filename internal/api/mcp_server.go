@@ -282,7 +282,7 @@ var mcpTools = []mcpTool{
 		Description: "Is a host in scope, and for which program? (in/out/paused/unknown).",
 		InputSchema: obj(map[string]any{"host": strProp("hostname or URL")}, "host")},
 	{Name: "write_finding_report",
-		Description: "The report of a finding, ready to paste into the platform, with its readiness check. Written on the first call: impact-first title, CVSS 4.0 and 3.1, the test accounts, numbered steps and the captured requests and responses in full, then checked with the triage skill, corrected and checked again. A title that names no impact, or a severity or score that the captured requests do not show, is corrected on the finding too, and the answer says what it was before. A finding can only be called reportable when the check says READY TO SUBMIT. The check also looks for reports with the same root cause. Takes a few minutes: when it is still at work, call it again with the same id. Nothing is ever submitted.",
+		Description: "The report of a finding, ready to paste into the platform, with its readiness check. Written on the first call: impact-first title, CVSS 4.0 and 3.1, the test accounts, numbered steps and the captured requests and responses in full, then checked with the triage skill, corrected and checked again. A title that names no impact, or a severity or score that the captured requests do not show, is corrected on the finding too, and the answer says what it was before. The hit of a scan (module nuclei, exposure, misconfig, …) gets a short one: title, Summary, Steps to reproduce, PoC, Impact. A finding can only be called reportable when the check says READY TO SUBMIT. The check also looks for reports with the same root cause. Takes a few minutes: when it is still at work, call it again with the same id. Nothing is ever submitted.",
 		InputSchema: obj(map[string]any{
 			"id":     intProp("finding id"),
 			"ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "instead of id: queue many reports (max 200) and return at once"},
@@ -928,6 +928,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if err := db.CheckPoCGate(f.Severity, f.Status, f.Evidence, f.PocRef); err != nil {
 			return mcpErr(err)
 		}
+		filed := ""
+		if f.ReportRef == "" { // a report belongs to the program it was sent to
+			f.Platform, f.Program, filed = new(recordPrograms).file(f.Platform, f.Program, f.Host)
+		}
 		if err := db.CreateFinding(f); err != nil {
 			return mcpErr(err)
 		}
@@ -938,7 +942,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		} else if list, _ := storedExchanges(f); len(list) > 0 {
 			_ = askWriteup(f.ID, db.WriteupDraft, role == mcpRoleAdmin)
 		}
-		return mcpText(strings.TrimSpace(fmt.Sprintf("created finding #%d\n%s", f.ID, note)))
+		return mcpText(strings.TrimSpace(fmt.Sprintf("created finding #%d\n%s", f.ID, strings.TrimSpace(filed+"\n"+note))))
 
 	case "update_finding":
 		id := int64(getInt("id", 0))
@@ -1500,6 +1504,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			if status := applyBulkDefaults(row, defaults).Status; mcpConfirms(status) {
 				return mcpErr(fmt.Errorf("nothing was added, finding %d (%s): %w", i+1, clipStr(row.Title, 80), mcpNewNotReady(status)))
 			}
+			rows[i].agent = true
 		}
 		dry, _ := args["dry_run"].(bool)
 		dupes, _ := args["allow_duplicates"].(bool)

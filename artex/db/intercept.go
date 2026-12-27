@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -184,6 +185,14 @@ func (d *DB) ListPendingIntercepts() ([]InterceptPending, error) {
 		}
 		return p, nil
 	}, `SELECT `+interceptPendingCols+` FROM intercept_pending WHERE status='pending' ORDER BY created_at DESC`)
+}
+
+// CountPendingIntercepts returns how many requests ListPendingIntercepts would
+// return, without reading them.
+func (d *DB) CountPendingIntercepts(ctx context.Context) (int64, error) {
+	var n int64
+	err := d.QueryRowContext(ctx, `SELECT count(*) FROM intercept_pending WHERE status='pending'`).Scan(&n)
+	return n, err
 }
 
 // GetInterceptPending returns one pending record (nil if absent).

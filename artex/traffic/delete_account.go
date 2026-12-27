@@ -26,12 +26,18 @@ type accounts struct {
 	ids    map[string]owner  // "user 7", "customer 7", "user tess": what the first answer says counts
 	makers map[string]bool   // users an answer named as the owner of what the hunt had just made
 	spaces map[string]bool   // the long ids in the operator's notes: the workspaces of the test accounts
+	given  map[string]bool   // the addresses that the hunt was given to sign up with (delete_added.go)
+	added  map[string]bool   // those of them that another account of the hunt invited
+	admins map[string]bool   // those that an answer or a request calls an administrator
+	first  map[string]bool   // who signed a new company up
+	began  map[string]bool   // and the ids of these users
 }
 
 var noteIDRe = regexp.MustCompile(`[\w-]+`)
 
 func newAccounts(logins, notes []string) accounts {
-	a := accounts{logins: map[string]owner{}, boxes: map[string]bool{}, found: map[string]string{}, ids: map[string]owner{}, makers: map[string]bool{}, spaces: map[string]bool{}}
+	a := accounts{logins: map[string]owner{}, boxes: map[string]bool{}, found: map[string]string{}, ids: map[string]owner{}, makers: map[string]bool{}, spaces: map[string]bool{},
+		added: map[string]bool{}, admins: map[string]bool{}, first: map[string]bool{}, began: map[string]bool{}}
 	for _, note := range notes {
 		for _, w := range noteIDRe.FindAllString(note, -1) {
 			if isLongID(w) {
@@ -66,6 +72,9 @@ func (a accounts) login(s string) owner {
 	s = plainLogin(s)
 	if w, ok := a.logins[s]; ok || s == "" {
 		return w
+	}
+	if a.given[s] {
+		return own
 	}
 	box, tag := mailbox(s)
 	switch {
@@ -215,6 +224,8 @@ func (a accounts) learn(x *exchange) {
 			a.ids[kind+" "+id] = w
 		}
 	}
+	a.learnAdded(x)
+	a.learnFirst(x)
 	place, _ := ownPlace(x.path)
 	if x.writes() { // whoever writes an account's address learns nothing from reading it
 		for i := 1; i < len(x.path); i++ {
@@ -230,7 +241,7 @@ func (a accounts) learn(x *exchange) {
 			l := plainLogin(p.value)
 			box, tag := mailbox(l)
 			switch w := a.login(l); {
-			case signs && tag != "" && a.boxes[box]:
+			case signs && (tag != "" && a.boxes[box] || a.given[l]):
 				a.logins[l] = own
 			case w == other && (signs || strings.HasSuffix(plainKey(p.key), "email")):
 				a.logins[l] = unknown

@@ -120,7 +120,7 @@ func TestAutoARRecords(t *testing.T) {
 			t.Errorf("%s: %s %v", args, res.Flatten(), err)
 		}
 	}
-	if !slices.Equal(asked, []string{"true true scan  acme.test <nil> 100 7"}) {
+	if !slices.Equal(asked, []string{"true true scan  acme.test <nil> 100 8"}) {
 		t.Errorf("AutoAR was asked for a scan %q", asked)
 	}
 	status, reply = 404, `{"error":"AutoAR has no finding 8 of this program."}`
@@ -135,6 +135,58 @@ func TestAutoARRecords(t *testing.T) {
 	autoar.Close()
 	if toolOf("worker", worker) != nil {
 		t.Error("the tool is there while nobody can say whether the hunt is blind")
+	}
+}
+
+// AutoAR hears the scope of the hunt from the engine: what it gave it, what a person added while
+// it ran and which hosts one opened. Nothing that an agent or Turbo added is there, and nothing an
+// agent says about it. What a person's rule closes is not in the answer.
+func TestScanCarriesTheScopeOfNow(t *testing.T) {
+	h := newHostTest(t)
+	hunt := h.hunt()
+	task, _ := h.m.Task(i64s(hunt))
+	var asked []map[string]any
+	autoar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		asked = append(asked, in)
+		_, _ = w.Write([]byte(`{"state":"completed","urls":["https://shop.example.com/a?b=&c=","https://no.example.com/x","https://admin.example.org/"],"total":3,"out_of_scope":2}`))
+	}))
+	defer autoar.Close()
+
+	assets := h.m.Assets()
+	add := func(kind, value, reason string) {
+		t.Helper()
+		if code, out := h.do(t, "POST", "/api/tasks/"+task.ID+"/scope", `{"kind":"`+kind+`","value":"`+value+`","reason":"`+reason+`"}`); code != 200 {
+			t.Fatalf("scope %s: %d %v", value, code, out)
+		}
+	}
+	add("root_domain", "example.org", "the operator added it")
+	add("subdomain", "alone.example.net", "in scope: alone.example.net")
+	for _, r := range []string{`{"enabled":true,"action":"allow","kind":"exact_domain","pattern":"alone.example.net"}`, `{"enabled":true,"action":"block","kind":"exact_domain","pattern":"admin.example.org"}`} {
+		if code, out := h.do(t, "POST", "/api/tasks/"+task.ID+"/intercept-rules", r); code >= 300 {
+			t.Fatalf("rule %s: %d %v", r, code, out)
+		}
+	}
+	// Turbo is on, so this row of an agent counts as approved, but not as a person's.
+	if _, err := assets.AddAgentScope(hunt, "root_domain", "example.com", "in scope: *.example.com", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	h.call(hunt, "id.example.net", "the login")
+	h.decide(h.open(hunt)[0].ID, "allowed")
+	h.call(hunt, "api-1.example.info", "the order list") // waits for a person
+
+	h.s.autoar = testAutoARMode(autoar.URL)
+	res, err := h.s.scanTool(agent.RunInfo{TaskID: hunt, IntentID: 7}, 5).Call(t.Context(), json.RawMessage(`{"type":"urls","domain":"example.org","scope":[{"kind":"root_domain","value":"evil.example.info"}]}`), &actool.ToolContext{})
+	if err != nil || res.IsError || len(asked) != 1 {
+		t.Fatalf("scan: %s %v, asked %v", res.Flatten(), err, asked)
+	}
+	want := "[map[kind:subdomain reason:program value:shop.example.com] map[kind:root_domain reason:the operator added it value:example.org] map[kind:exact_host reason:in scope: alone.example.net value:alone.example.net] map[kind:exact_host reason: value:id.example.net]]"
+	if got := fmt.Sprint(asked[0]["scope"]); got != want {
+		t.Errorf("the scope:\n%s\nwant\n%s", got, want)
+	}
+	if out := res.Flatten(); !strings.Contains(out, `"urls":["https://shop.example.com/a?b=&c="]`) || !strings.Contains(out, `"out_of_scope":4`) {
+		t.Errorf("the answer: %s", out)
 	}
 }
 

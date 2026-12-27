@@ -47,7 +47,9 @@ func (s *Server) ingestTraffic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	record := func(e traffic.ExternalExchange) error { return tr.RecordExternal(e) }
 	if p, _ := requestPrincipal(r); p.Role == roleService && req.Task > 0 {
+		record = func(e traffic.ExternalExchange) error { return tr.RecordLinked(req.Task, e) }
 		if err := s.hideRecorded(r.Context(), req.Task, req.Account, req.Exchanges); err != nil {
 			log.Printf("[autoar] hide the sign-in in recorded traffic: %v", err)
 			writeErr(w, 500, "the traffic could not be stored")
@@ -59,7 +61,7 @@ func (s *Server) ingestTraffic(w http.ResponseWriter, r *http.Request) {
 	for _, e := range req.Exchanges {
 		e.RequestBody = truncateBody(e.RequestBody)
 		e.ResponseBody = truncateBody(e.ResponseBody)
-		if err := tr.RecordExternal(e); err != nil {
+		if err := record(e); err != nil {
 			failed++
 			continue
 		}

@@ -120,6 +120,9 @@ func huntMCPCaller(t *testing.T, r *gin.Engine) func(tok, tool string, args map[
 func huntSampleArgs(h *huntTool, a huntAction) map[string]any {
 	args := map[string]any{"action": a.Name}
 	must, _ := h.takes(a)
+	if a.Name == "open_host" { // one of host and hosts
+		must = append(must, "host")
+	}
 	for _, name := range must {
 		args[name] = any("7")
 		if name == "id" || name == "item" || name == "host" {
@@ -244,6 +247,8 @@ func TestHuntActionsSendWhatThePagesSend(t *testing.T) {
 		{"hunt_approvals", map[string]any{"action": "answer", "id": "3", "item": "41", "text": "The Pro plan"}, `POST /api/tasks/3/blockers/41 {"answer":"The Pro plan"}`},
 		{"hunt_approvals", map[string]any{"action": "not_needed", "id": "3", "item": "41"}, `POST /api/tasks/3/blockers/41 {"not_needed":true}`},
 		{"hunt_approvals", map[string]any{"action": "open_host", "id": "3", "item": "41", "host": "pay.example.org"}, `POST /api/tasks/3/blockers/41 {"open":"pay.example.org"}`},
+		{"hunt_approvals", map[string]any{"action": "open_host", "id": "3", "item": "41", "hosts": []any{"pay.example.org", "id.example.net"}, "text": "The rest is not theirs"}, `POST /api/tasks/3/blockers/41 {"answer":"The rest is not theirs","open_hosts":["pay.example.org","id.example.net"]}`},
+		{"hunt_runs", map[string]any{"action": "edit", "id": "3", "auto_open_hosts": true}, `PATCH /api/tasks/3 {"auto_open_hosts":true}`},
 		{"hunt_traffic", map[string]any{"action": "host_delete", "host": "api.example.com", "confirm": "api.example.com"}, `DELETE /api/traffic/hosts {"hosts":["api.example.com"]}`},
 		// What is left out of a change stays as it is, and only the request's own fields go back.
 		{"hunt_setup", map[string]any{"action": "rule_edit", "id": "7", "fields": map[string]any{"do": "ask"}}, `PUT /api/intercept/rules/7 {"action":"ask","enabled":false,"name":"old","pattern":"kept","priority":40}`},
@@ -309,13 +314,16 @@ func TestHuntBlockersOverMCP(t *testing.T) {
 	}
 	// The number of a host is none of a blocker that takes an answer, and an agent is told so.
 	usage := huntApprovalsTool.text(false)
-	for _, want := range []string{"kind=host is settled with decide", "also in Turbo mode", "it asks to open that one, see open_host"} {
+	for _, want := range []string{"kind=host is settled with decide", "also in Turbo mode", "it asks to open those, see open_host"} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("the schema does not say %q: %s", want, usage)
 		}
 	}
-	if text, isErr := call(member, "hunt_approvals", map[string]any{"action": "open_host", "id": "3", "item": "52"}); !isErr || !strings.Contains(text, "host") {
-		t.Errorf("without a name: %s", text)
+	for _, args := range []map[string]any{{}, {"hosts": []any{}}, {"host": " "}, {"text": "go on"}} {
+		args["action"], args["id"], args["item"] = "open_host", "3", "52"
+		if text, isErr := call(member, "hunt_approvals", args); !isErr || !strings.Contains(text, "needs host") {
+			t.Errorf("%v names no host: %s", args, text)
+		}
 	}
 }
 
@@ -504,14 +512,14 @@ func TestHuntCreateOverMCP(t *testing.T) {
 	huntTestPrograms(t)
 	e := newFakeEngine(t)
 	call := huntMCPCaller(t, r)
-	hunt := map[string]any{"platform": "h1", "handle": "acme", "targets": []any{"shop.example"}, "goal": "Find an IDOR", "workers": "3", "turbo": "false",
+	hunt := map[string]any{"platform": "h1", "handle": "acme", "targets": []any{"shop.example"}, "goal": "Find an IDOR", "workers": "3", "turbo": "false", "auto_open_hosts": "true",
 		"intercept_rules": []any{map[string]any{"action": "block", "kind": "exact_domain", "pattern": "pay.acme.example"}}}
 	text, isErr := call(member, "hunt_runs", map[string]any{"action": "create", "hunt": hunt})
 	if isErr || len(e.created) != 1 || !strings.Contains(text, "/hunts/function/tasks/detail/?id=") {
 		t.Fatalf("a member starts a hunt: %s", text)
 	}
 	made := mcpJSON(e.created[0])
-	for _, want := range []string{`"started_by": "mcp-member:team"`, `"started_by_role": "member"`, `"workers": 3`, `"turbo": false`, "pay.acme.example"} {
+	for _, want := range []string{`"started_by": "mcp-member:team"`, `"started_by_role": "member"`, `"workers": 3`, `"turbo": false`, `"auto_open_hosts": true`, "pay.acme.example"} {
 		if !strings.Contains(made, want) {
 			t.Errorf("the hunt lacks %s: %s", want, made)
 		}

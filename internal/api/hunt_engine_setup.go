@@ -61,9 +61,15 @@ func huntProfileFor(agentKey string) string {
 	return ""
 }
 
+// huntContextK is how many thousand tokens the engine takes as the model's memory. It clears old
+// tool answers from about 60 % of that and shortens the conversation from about 90 %. DeepSeek's
+// models read 1,000,000 and get all of it, which is also the most the engine takes.
 func huntContextK(model string) int {
-	if strings.HasPrefix(model, "claude-") {
-		return 200
+	switch {
+	case strings.Contains(strings.ToLower(model), "deepseek"): // with the provider in front too
+		return 1000
+	case strings.HasPrefix(model, "claude-"):
+		return 360
 	}
 	return 128
 }

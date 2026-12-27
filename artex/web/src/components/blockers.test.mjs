@@ -108,6 +108,31 @@ test("a blocker that asks for a closed host has a button with its whole name", (
   assert.doesNotMatch(show([fact]), /Open |The program/);
 });
 
+test("up to three closed hosts have a button each, more are ticked in a list where none is ticked", () => {
+  const names = ["pay.example.org", "id.example.net", "api-1.example.info", "files.example.org"];
+  const hosts = names.map((name, i) => ({ host: name, listed: i === 2 }));
+  const three = show([{ ...fact, hosts: hosts.slice(0, 3) }]).replaceAll("<!-- -->", "");
+  assert.deepEqual(buttons(three).slice(2, 5), [
+    ["Open pay.example.org", false],
+    ["Open id.example.net", false],
+    ["Open api-1.example.info", false],
+  ]);
+  assert.equal(three.match(/The program does not list it\./g).length, 2);
+  assert.equal(three.match(/The program lists it\./g).length, 1);
+  assert.doesNotMatch(three, /role="checkbox"|Open selected/);
+
+  const four = show([{ ...fact, hosts }]).replaceAll("<!-- -->", "");
+  assert.equal(four.match(/role="checkbox" aria-checked="false"/g).length, 4);
+  assert.doesNotMatch(four, /aria-checked="true"|Open pay\./);
+  assert.ok(names.every((name) => four.includes(name)));
+  assert.deepEqual(buttons(four).slice(-4), [
+    ["Open selected", true],
+    ["", false],
+    ["Send to the hunt", true],
+    ["Not needed", false],
+  ]);
+});
+
 test("5 more sign-ups are offered once all are used, up to the most a hunt gets", () => {
   const more = (used, limit, disabled = false) =>
     renderToStaticMarkup(
@@ -142,6 +167,12 @@ test("the check that ran out of sign-ups hears how many there are now", async ()
     not_needed: false,
     open: "pay.example.org",
     attachments: [{ name: "app.apk", path: "uploads/app.apk", size: 3 }],
+  });
+  await api.answerBlocker("7", "14", "", false, { open_hosts: ["pay.example.org", "id.example.net"] });
+  assert.deepEqual(JSON.parse(calls[3][2]), {
+    answer: "",
+    not_needed: false,
+    open_hosts: ["pay.example.org", "id.example.net"],
   });
 });
 
@@ -229,4 +260,18 @@ test("the check that waited is told only once the hunt has the account", async (
   refused = true;
   await assert.rejects(giveAccount("7", "12", account), /not in the scope/);
   assert.equal(calls.length, 3);
+});
+
+test("the automatic approval of new hosts shows what the server has, and rests with the hunt", async () => {
+  const { TaskAutoOpenHosts } = await import("@/components/auto-open-hosts");
+  const show = (value, finished) =>
+    renderToStaticMarkup(createElement(TaskAutoOpenHosts, { taskId: "3", value, finished }));
+  assert.match(show(false, false), /aria-checked="false"/);
+  assert.match(show(true, false), /aria-checked="true"/);
+  assert.match(show(false, false), /Approve new hosts automatically/);
+  assert.match(show(false, false), /hosts you refused or closed again stay closed/);
+  assert.deepEqual(
+    [show(true, false), show(true, true)].map((html) => / disabled=""/.test(html)),
+    [false, true],
+  );
 });

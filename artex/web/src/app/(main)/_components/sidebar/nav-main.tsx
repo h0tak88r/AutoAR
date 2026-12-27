@@ -215,16 +215,16 @@ function NavItem({ item, isItemActive, isSubItemActive, isSubmenuOpen }: NavItem
   );
 }
 
-// InterceptPendingBadge polls /api/intercept/pending every 5 s and shows a red
-// count badge when there are unresolved approval requests.
+// InterceptPendingBadge polls /api/intercept/pending/count every 5 s and shows
+// a count badge when there are unresolved approval requests.
 function InterceptPendingBadge() {
   const [count, setCount] = React.useState(0);
   React.useEffect(() => {
     let live = true;
     async function poll() {
       try {
-        const list = await api.interceptPending();
-        if (live) setCount(list.length);
+        const pending = await api.interceptPendingCount();
+        if (live) setCount(pending);
       } catch {
         /* ignore */
       }

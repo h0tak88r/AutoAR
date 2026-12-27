@@ -491,18 +491,15 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
 			var res struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
+				Content []contentBlock `json:"content"`
+				IsError bool           `json:"isError"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
 				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
 			}
-			var b strings.Builder
+			var b contentWriter
 			for _, blk := range res.Content {
-				b.WriteString(blk.Text)
+				b.add(blk)
 				if b.Len() > mcpMaxRPCBytes {
 					break
 				}
@@ -517,6 +514,36 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 	})
 }
 
+// contentBlock is one block of a tools/call result. An embedded resource, such
+// as a file a server returns, carries its text one level down.
+type contentBlock struct {
+	Text     string `json:"text"`
+	Resource struct {
+		Text string `json:"text"`
+	} `json:"resource"`
+}
+
+// contentWriter joins the blocks of a result. Text blocks are concatenated as
+// they come; a resource is kept on its own lines.
+type contentWriter struct {
+	strings.Builder
+	afterResource bool
+}
+
+func (w *contentWriter) add(blk contentBlock) {
+	for i, s := range []string{blk.Text, blk.Resource.Text} {
+		if s == "" {
+			continue
+		}
+		resource := i == 1
+		if w.Len() > 0 && (resource || w.afterResource) {
+			w.WriteByte('\n')
+		}
+		w.WriteString(s)
+		w.afterResource = resource
+	}
+}
+
 // Call invokes one tool and returns the concatenated text of its content blocks
 // (ScopeSentry answers with a single JSON text block). Unlike the CoreTool wrapper
 // from Tools(), this bypasses the agent permission (AskUser) layer — it is meant
@@ -527,18 +554,15 @@ func (c *Client) Call(ctx context.Context, tool string, args any) (string, error
 		return "", err
 	}
 	var res struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		IsError bool `json:"isError"`
+		Content []contentBlock `json:"content"`
+		IsError bool           `json:"isError"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return "", fmt.Errorf("bad MCP response: %w", err)
 	}
-	var text strings.Builder
+	var text contentWriter
 	for _, blk := range res.Content {
-		text.WriteString(blk.Text)
+		text.add(blk)
 	}
 	if res.IsError {
 		return text.String(), fmt.Errorf("mcp tool %q error: %s", tool, text.String())

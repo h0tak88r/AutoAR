@@ -390,8 +390,8 @@ func TestManagementNetworkIsolatedDelivery(t *testing.T) {
 			_, _ = io.WriteString(c, "250 fixture\r\n")
 		}
 	}()
-	if c, err := emailDial(context.Background(), ln.Addr().String(), "100.64.0.42", false); err == nil {
-		c.Close()
+	if _, closeSession, err := emailDial(context.Background(), ln.Addr().String(), "100.64.0.42", false); err == nil {
+		closeSession()
 		t.Fatal("SMTP reached protected fixture without an exception")
 	} else if !strings.Contains(err.Error(), "protected management network") {
 		t.Fatalf("unexpected SMTP failure: %v", err)
@@ -400,10 +400,11 @@ func TestManagementNetworkIsolatedDelivery(t *testing.T) {
 		t.Fatal("refused SMTP dial reached fixture")
 	}
 	t.Setenv(PrivateEndpointsEnv, ln.Addr().String())
-	c, err := emailDial(context.Background(), ln.Addr().String(), "100.64.0.42", false)
+	c, closeSession, err := emailDial(context.Background(), ln.Addr().String(), "100.64.0.42", false)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer closeSession()
 	_ = c.Quit()
 	if smtpHits.Load() != 1 {
 		t.Fatal("explicit SMTP exception did not reach fixture")

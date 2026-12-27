@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"strings"
 	"testing"
@@ -548,5 +549,121 @@ func TestPlannerProgressWaitIgnoredWhenReadyWorkExists(t *testing.T) {
 	}
 	if allowed, err := s.PlanningAllowed(t.Context(), time.Now()); err != nil || !allowed {
 		t.Fatalf("planner was parked despite ready work: allowed=%v err=%v", allowed, err)
+	}
+}
+
+func TestPlannerWaitCandidatesOverviewAndStructuredError(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	task, err := d.CreateTaskWithOptions("wait_candidates", "g", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	s := d.Exploration(task.ExplorationID)
+	paused, err := s.AddIntent(map[string]any{"summary": "paused prerequisite"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(paused, "paused"); err != nil {
+		t.Fatal(err)
+	}
+	done, err := s.AddIntent(map[string]any{"summary": "finished prerequisite"}, 0, nil, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetIntentState(done, "done"); err != nil {
+		t.Fatal(err)
+	}
+	ts := NewToolSet(s, "planner")
+	ts.SetTaskID(task.ID)
+	ts.SetAssetStore(d.Assets(), d.Companies())
+	ov := ts.graphOverviewDataFor(t.Context(), true)
+	cands, ok := ov["wait_candidates"].([]db.PlanningWaitCandidate)
+	if !ok || len(cands) != 1 || cands[0].NodeID != paused || cands[0].ReasonCode != "PAUSED" {
+		t.Fatalf("wait_candidates = %#v", ov["wait_candidates"])
+	}
+	if more, ok := ov["wait_candidates_has_more"].(bool); !ok || more {
+		t.Fatal("expected an explicit false has_more on one candidate")
+	}
+	if _, ok := compactPlannerControlOverview(ov)["wait_candidates"]; !ok {
+		t.Fatal("compact view lost the prerequisite list")
+	}
+	if _, ok := ts.graphOverviewDataFor(t.Context(), false)["wait_candidates"]; ok {
+		t.Fatal("non-planning overview exposed wait candidates")
+	}
+	main := NewToolSet(s, "human")
+	main.SetTaskID(task.ID)
+	found := false
+	for _, tool := range main.MainAgentTools() {
+		if tool.Name() == "graph_overview" {
+			found = true
+			r := callGuardTool(t, tool, `{}`)
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(r.Flatten()), &fields); r.IsError || err != nil || len(fields) == 0 {
+				t.Fatalf("invalid main overview: isError=%v, err=%v", r.IsError, err)
+			}
+			for _, key := range []string{"wait_candidates", "wait_candidates_has_more", "wait_candidates_error"} {
+				if _, present := fields[key]; present {
+					t.Errorf("main overview included %s", key)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("main session missing graph_overview")
+	}
+	res := callGuardTool(t, ts.reportPlanningWait(), fmt.Sprintf(`{"prerequisite_ids":[%d],"reason":"waiting on finished work"}`, done))
+	out := res.Flatten()
+	want := fmt.Sprintf("WAIT_INVALID id=%d kind=intent state=done reason=ALREADY_FINISHED", done)
+	if !res.IsError || !strings.Contains(out, want) || !strings.Contains(out, "wait_candidates") {
+		t.Fatalf("structured wait error = isErr=%v %q", res.IsError, out)
+	}
+	if _, err := s.AddIntent(map[string]any{"summary": "ready"}, 0, nil, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ts.graphOverviewDataFor(t.Context(), true)["wait_candidates"]; ok {
+		t.Fatal("overview retained wait candidates after work became ready")
+	}
+}
+
+func TestReportPlanningWaitHintRequiresInvalidPrerequisite(t *testing.T) {
+	d := testDB(t)
+	ts := NewToolSet(d.Exploration(1), "planner")
+	tool := ts.reportPlanningWait()
+	check := func(ctx context.Context, input, want string) {
+		t.Helper()
+		res, err := tool.Call(ctx, json.RawMessage(input), nil)
+		out := res.Flatten()
+		if err != nil || !res.IsError || !strings.Contains(out, want) || strings.Contains(out, "wait_candidates") || strings.Contains(out, "graph_overview") {
+			t.Errorf("expected %q without a candidate hint, got %q (err=%v)", want, out, err)
+		}
+	}
+	const input = `{"prerequisite_ids":[1],"reason":"fixture"}`
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	check(ctx, input, "context canceled")
+	expired, stop := context.WithDeadline(t.Context(), time.Unix(1, 0))
+	defer stop()
+	check(expired, input, "context deadline exceeded")
+	check(t.Context(), `{"prerequisite_ids":[1],"reason":" "}`, "waiting needs a reason")
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(t.Context(), input, "database is closed")
+	if ts.planningOutcome.get() != nil {
+		t.Fatal("failed validation recorded a wait")
+	}
+}
+
+func TestReportPlanningWaitDescriptionUpgradePreservesCustom(t *testing.T) {
+	base := NewToolSet(nil, "planner").reportPlanningWait()
+	legacy := DecorateTool(base, legacyReportPlanningWaitDescription, nil)
+	if !strings.Contains(legacy.Description(), "wait_candidates") {
+		t.Fatalf("legacy default description was not upgraded: %q", legacy.Description())
+	}
+	custom := DecorateTool(base, "Operator custom waiting guidance", nil)
+	if custom.Description() != "Operator custom waiting guidance" {
+		t.Fatalf("custom description lost: %q", custom.Description())
 	}
 }

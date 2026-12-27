@@ -41,7 +41,35 @@ func huntRules(q scopeQuerier, taskID int64) (block, allow []AssetInterceptRule,
 			block = append(block, r)
 		}
 	}
-	return append(SpareScope(global, allow), block...), allow, nil
+	block = append(SpareScope(global, allow), block...)
+	if hasEnabledRule(allow) { // without one everything may be tested that no rule blocks
+		opened, err := openedHosts(q, taskID)
+		if err != nil {
+			return nil, nil, err
+		}
+		allow = append(allow, opened...)
+	}
+	return block, allow, nil
+}
+
+// openedHosts are the hosts that a person opened for a hunt after it had begun, as allow rules:
+// what the hunt may reach it may also record. They lift no built-in rule.
+func openedHosts(q scopeQuerier, taskID int64) (out []AssetInterceptRule, err error) {
+	rows, err := q.Query(`SELECT CASE WHEN kind='exact_host' THEN 'exact_domain' WHEN kind IN ('ip','cidr') THEN 'cidr' ELSE 'domain_suffix' END,
+COALESCE(NULLIF(domain,''), net::text, value, '') FROM task_scope
+WHERE task_id=$1 AND approved_by_operator AND NOT COALESCE(expanded,false) AND kind IN ('exact_host','subdomain','root_domain','ip','cidr') ORDER BY id`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r := AssetInterceptRule{Enabled: true, Action: "allow", Note: "opened for this hunt"}
+		if err := rows.Scan(&r.Kind, &r.Pattern); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func readRules(q scopeQuerier, scan func(interface{ Scan(...any) error }) (AssetInterceptRule, error), query string, args ...any) ([]AssetInterceptRule, error) {

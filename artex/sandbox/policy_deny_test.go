@@ -384,3 +384,70 @@ func TestRefreshCarriesDenyRules(t *testing.T) {
 		t.Fatal("refresh denied an allowed name")
 	}
 }
+
+func TestCheckURLPinnedStopsBlockedPinnedAddrAfterDNSChange(t *testing.T) {
+	addrA := netip.MustParseAddr("203.0.113.10")
+	addrB := netip.MustParseAddr("203.0.113.20")
+	privA := netip.MustParseAddr("127.0.0.1")
+
+	build := func(domains, cidrs []string, deny []DenyRule) *EgressPolicy {
+		pol, err := NewEgressPolicy("pinned-recheck", domains, cidrs, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pol.SetDeny(deny); err != nil {
+			t.Fatal(err)
+		}
+		// DNS now resolves app.example.com to allowed address B.
+		pol.Resolver = fixedResolver(map[string]string{"app.example.com": addrB.String()})
+		return pol
+	}
+
+	ctx := context.Background()
+	fresh := build([]string{"example.com"}, []string{"127.0.0.1/32"}, nil)
+	pol := build([]string{"example.com"}, []string{"127.0.0.1/32"}, nil)
+	pol.Reload = func(context.Context) (*EgressPolicy, error) { return fresh, nil }
+
+	// Baseline: pinned A and scoped loopback A are both allowed.
+	if err := pol.CheckURLPinned(ctx, "https://app.example.com/go", addrA); err != nil {
+		t.Fatalf("CheckURLPinned(allowed A) = %v, want nil", err)
+	}
+	if err := pol.CheckURLPinned(ctx, "http://app.example.com/go", privA); err != nil {
+		t.Fatalf("CheckURLPinned(scoped loopback A) = %v, want nil", err)
+	}
+
+	// Operator blocks A while DNS points to allowed B: CheckURL sees B and passes,
+	// but CheckURLPinned must reject the socket's pinned destination A.
+	fresh = build([]string{"example.com"}, []string{"127.0.0.1/32"}, []DenyRule{{Kind: "exact_ip", Pattern: addrA.String()}})
+	if err := pol.CheckURL(ctx, "https://app.example.com/go"); err != nil {
+		t.Fatalf("CheckURL(rebound to B) = %v, want nil", err)
+	}
+	if err := pol.CheckURLPinned(ctx, "https://app.example.com/go", addrA); err == nil {
+		t.Fatal("CheckURLPinned allowed blocked pinned IP A after DNS changed to B")
+	}
+
+	// Operator withdraws loopback scope CIDR while DNS points to public B:
+	// CheckURL sees B and passes, but CheckURLPinned must reject pinned loopback A.
+	fresh = build([]string{"example.com"}, nil, nil)
+	if err := pol.CheckURL(ctx, "http://app.example.com/go"); err != nil {
+		t.Fatalf("CheckURL(rebound to public B) = %v, want nil", err)
+	}
+	if err := pol.CheckURLPinned(ctx, "http://app.example.com/go", privA); err == nil {
+		t.Fatal("CheckURLPinned allowed private pinned IP A after scope CIDR withdrawal")
+	}
+
+	// Domain block rule or domain removal also rejects even when pinned IP is public.
+	fresh = build([]string{"example.com"}, nil, []DenyRule{{Kind: "exact_domain", Pattern: "app.example.com"}})
+	if err := pol.CheckURLPinned(ctx, "https://app.example.com/go", addrA); err == nil {
+		t.Fatal("CheckURLPinned allowed blocked domain with public pinned IP")
+	}
+
+	// Literal IP URL must match the pinned IP.
+	fresh = build(nil, []string{"203.0.113.0/24"}, nil)
+	if err := pol.CheckURLPinned(ctx, "https://203.0.113.20/go", addrA); err == nil {
+		t.Fatal("CheckURLPinned allowed mismatched literal IP URL and pinned IP")
+	}
+	if err := pol.CheckURLPinned(ctx, "https://203.0.113.20/go", addrB); err != nil {
+		t.Fatalf("CheckURLPinned(matching literal IP) = %v, want nil", err)
+	}
+}

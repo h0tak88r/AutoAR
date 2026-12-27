@@ -65,10 +65,12 @@ func issuedAccounts(which func(db.ProgramCredential) bool) ([]*db.TargetTestAcco
 	return out, nil
 }
 
-// issued are the sets of a program that somebody can sign in with today.
-func (id huntProgramID) issued() ([]*db.TargetTestAccount, error) {
+// issued are the sets that somebody can sign in with today and that are for the program: handed
+// out under its name, or for a host it has in scope. One company often has several programs.
+func (p *huntProgram) issued() ([]*db.TargetTestAccount, error) {
+	owns := p.ownHosts(nil)
 	list, err := issuedAccounts(func(set db.ProgramCredential) bool {
-		return set.Status == db.CredStatusClaimed && set.RevokedAt == 0 && id.is(set.Platform, set.ProgramSlug)
+		return set.Status == db.CredStatusClaimed && set.RevokedAt == 0 && (p.id.is(set.Platform, set.ProgramSlug) || owns(set.PoolName))
 	})
 	return slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return a.Login == "" }), err
 }
@@ -78,7 +80,7 @@ func (p *huntProgram) account(id int64) (*db.TargetTestAccount, error) {
 	if id >= 0 {
 		return db.GetTargetTestAccount(id)
 	}
-	list, err := p.id.issued()
+	list, err := p.issued()
 	if err != nil {
 		return nil, err
 	}

@@ -385,10 +385,12 @@ func tokenizeShell(s string) []string {
 	var toks []string
 	var cur strings.Builder
 	var quote byte
+	quoted := false // '' is a token too: nuclei writes -d ''
 	flush := func() {
-		if cur.Len() > 0 {
+		if cur.Len() > 0 || quoted {
 			toks = append(toks, cur.String())
 			cur.Reset()
+			quoted = false
 		}
 	}
 	for i := 0; i < len(s); i++ {
@@ -401,10 +403,11 @@ func tokenizeShell(s string) []string {
 				cur.WriteByte(c)
 			}
 		case c == '\'' || c == '"':
-			quote = c
+			quote, quoted = c, true
 		case c == '\\' && i+1 < len(s):
-			i++
-			cur.WriteByte(s[i])
+			if i++; s[i] != '\n' { // the command goes on in the next line
+				cur.WriteByte(s[i])
+			}
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			flush()
 		default:

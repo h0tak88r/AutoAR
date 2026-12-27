@@ -12,7 +12,7 @@ import (
 
 // HostAskTool is the tool a request to open one host for a hunt names: ARTEX's
 // network_access, also when the scope guard asks because the program lists a pattern.
-const HostAskTool = "network_access"
+const HostAskTool = db.HostAskTool
 
 // HostAsk is its input.
 type HostAsk struct {
@@ -72,6 +72,35 @@ func (i *Interceptor) OpenRequest(ctx context.Context, scope TargetScope, ask Ho
 		return 0, ErrHostAsked
 	}
 	return w.id, nil
+}
+
+// OpenAutomatically decides the request id for a host without a person, in a hunt whose person
+// lets new hosts open by themselves: with the checks, the pin and the history of a click. Where
+// that is not so, the request stays open.
+func (i *Interceptor) OpenAutomatically(id int64) error {
+	if !i.asksForHost(id) {
+		return errors.New("only a request for a host opens by itself")
+	}
+	addrs, err := i.resolveApprovedName(id)
+	if err != nil {
+		return err
+	}
+	ok, err := i.db.OpenAutomatically(id, addrs)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrAlreadyDecided
+	}
+	i.pending.resolve(id, true)
+	return nil
+}
+
+// asksForHost reports whether the request id asks for a host with HostAskTool. A call that
+// waited for the same host does not close it when the target gate goes off.
+func (i *Interceptor) asksForHost(id int64) bool {
+	row, err := i.db.GetInterceptPending(id)
+	return err == nil && row != nil && row.ToolName == HostAskTool
 }
 
 // fetches reports a WebFetch of a hunt, also one inside ExecuteExtraTool.

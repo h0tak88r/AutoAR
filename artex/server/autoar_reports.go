@@ -1,8 +1,11 @@
 package server
 
 import (
+	"cmp"
 	"fmt"
 	"log"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -66,4 +69,57 @@ func (s *Server) triggerReports(calls []db.TaskEvent) {
 			}
 		}
 	}
+}
+
+// questionMax bounds what AutoAR asks about one finding, in characters.
+const questionMax = 600
+
+// autoarFindingQuestion gives a running hunt a question of AutoAR about one of its findings:
+// the check of the report misses a proof that only another request brings. A hunt that is
+// paused or over is left alone.
+func (s *Server) autoarFindingQuestion(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Finding  int64  `json:"finding"`
+		Created  string `json:"created"`
+		Question string `json:"question"`
+	}
+	if err := decode(w, r, &req); err != nil || strings.TrimSpace(req.Question) == "" {
+		writeErr(w, 400, "bad json")
+		return
+	}
+	pg := s.pg(w)
+	if pg == nil {
+		return
+	}
+	f, err := pg.GetFinding(req.Finding)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	var task int64
+	if f != nil && f.TaskID != nil && f.NodeID != nil && f.CreatedAt.UTC().Format(time.RFC3339) == req.Created {
+		task = *f.TaskID
+	}
+	t := s.linkedTask(w, r, task)
+	if t == nil {
+		return
+	}
+	if !s.engine.beginTaskOperation(t.ID) {
+		writeErr(w, 409, "the task is being deleted")
+		return
+	}
+	defer s.engine.decInflight(t.ID)
+	if status := s.resolvedTaskStatus(t); isTerminalStatus(status) || status == "paused" || status == "queued" || !s.engine.Started(t.ID) || t.Store == nil {
+		writeErr(w, 409, "the task does not run")
+		return
+	}
+	hint := fmt.Sprintf("AutoAR checked the report of finding %d (%s) and asks: %s A recorded request that answers it belongs to the evidence of that finding.",
+		*f.NodeID, preview(cmp.Or(f.Name, f.VulnClass), 160), preview(req.Question, questionMax))
+	if _, err := t.Store.AddNode(db.KindHint, map[string]any{"text": hint}, 0, "active", "human", nil); err != nil {
+		log.Printf("[autoar] question about finding %d: %v", req.Finding, err)
+		writeErr(w, 500, "the question could not be saved")
+		return
+	}
+	t.NotifyHint("human", []string{hint})
+	writeJSON(w, 200, map[string]any{"ok": true})
 }

@@ -159,7 +159,7 @@ func decodeRecordFactInput(in json.RawMessage) (recordFactInput, bool, error) {
 	if batch {
 		var items []json.RawMessage
 		if err := json.Unmarshal(fields["facts"], &items); err != nil {
-			return out, true, fmt.Errorf("facts must be an array: %w", err)
+			return out, true, fmt.Errorf("facts must be an array: %w", factsNotAList(fields, err)) // AutoAR
 		}
 		if len(items) == 0 {
 			return out, true, fmt.Errorf("facts must be a non-empty array of complete facts, each with its own summary")

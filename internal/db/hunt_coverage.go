@@ -278,6 +278,7 @@ type HuntCoverageFilter struct {
 	Offset  int
 
 	Platforms []string // as in FindingFilter
+	Hosts     []string // as in FindingFilter
 }
 
 // ListHuntCoverage returns matching cells (most recently tested first) and the
@@ -301,6 +302,10 @@ func ListHuntCoverage(f HuntCoverageFilter) ([]*HuntCoverage, int, error) {
 	}
 	if h := HostOf(f.Host); h != "" {
 		add("host = ?", h)
+	}
+	if len(f.Hosts) > 0 {
+		cond, vals := platformIn("host", f.Hosts)
+		add(cond, vals...)
 	}
 	if cl := NormalizeCoverageClass(f.Class); cl != "" {
 		add("vclass = ?", cl)

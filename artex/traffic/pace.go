@@ -92,6 +92,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		// connection, whose credentials carry a Host of its own (legFor).
 		f.UseSeparateClient = true
 	}
+	if s.t.holdAtWall(f) { // AutoAR
+		return
+	}
 	if gate := s.t.requestGate(f.ConnContext.ClientConn); gate != nil {
 		if !s.t.guardRequest(f, gate) {
 			return

@@ -139,7 +139,7 @@ func repeatsProof(control FindingTrafficBinding, all []FindingTrafficBinding, co
 		if !qualifyingProof(b, cors, hosts) {
 			continue
 		}
-		if b.Snapshot.SourceTrafficID == control.Snapshot.SourceTrafficID {
+		if b.Snapshot.SourceTrafficID != "" && b.Snapshot.SourceTrafficID == control.Snapshot.SourceTrafficID {
 			return true // also an open stream that has grown since it was bound
 		}
 		if b.Snapshot.Method == control.Snapshot.Method && b.Snapshot.URL == control.Snapshot.URL && b.Snapshot.ReqHash == control.Snapshot.ReqHash &&

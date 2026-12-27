@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,8 @@ func TestHuntNoSignups(t *testing.T) {
 	}
 }
 
-// A hunt that may sign up gets two accounts before other work, unless it has them.
+// A hunt that may sign up gets two accounts before other work, and one that has its two
+// companies fills both: with what the other must not see, and one user nobody changes.
 func TestHuntGetsItsAccountsFirst(t *testing.T) {
 	x := newSignupTest(t)
 	first := func(in map[string]any) string {
@@ -57,22 +59,49 @@ func TestHuntGetsItsAccountsFirst(t *testing.T) {
 	account := func(n int, password string) map[string]any {
 		return map[string]any{"domain": "app.acme.example", "username": fmt.Sprintf("tester%d@example.com", n), "password": password}
 	}
+	ruled := func(what string, want bool) {
+		t.Helper()
+		list := huntSent(x.e.created[len(x.e.created)-1], "constraints")
+		for _, rule := range huntAccountRules {
+			if told := slices.ContainsFunc(list, func(c map[string]any) bool { return c["kind"] == "deny" && c["text"] == rule }); told != want {
+				t.Errorf("%s: told %v, want %v: %s", what, told, want, rule)
+			}
+		}
+	}
+	says := func(what, said, name string, words ...string) {
+		t.Helper()
+		if !strings.HasPrefix(said, name+"\n") || strings.Contains(said, "%!") {
+			t.Fatalf("%s: %s", what, said)
+		}
+		for _, want := range append(words, "one object of every kind", "a canary", "the plan refuses", "reference user, with the lowest role", "../shared/companies.md after each step", "../shared/session-<login>.json", "nothing to a stranger", "Test nothing else") {
+			if !strings.Contains(said, want) {
+				t.Errorf("%s: the first check lacks %q", what, want)
+			}
+		}
+	}
+	const get, fill = "Get the test accounts of this hunt before other work", "Fill the test companies of this hunt before other work"
 	if said := first(nil); said != "" {
 		t.Errorf("a hunt without sign-ups: %s", said)
 	}
-	none := first(map[string]any{"signups": true})
-	for _, want := range []string{"before other work\n", "no test account", "two different companies", "signup_mail", "really send it", "save_task_credential", "what came back", "ask_operator", "Test nothing else"} {
-		if !strings.Contains(none, want) {
-			t.Errorf("the first check lacks %q", want)
-		}
-	}
+	ruled("a hunt without accounts", false)
+	says("no account", first(map[string]any{"signups": true}), get, "no test account", "two different companies", "signup_mail", "really send it", "save_task_credential", "what came back", "ask_operator", huntInvites, huntNewUsers)
+	ruled("a hunt that makes its accounts", true)
 	// An account without a password is one to register.
-	if said := first(map[string]any{"signups": true, "credentials": []any{account(1, "pw-1"), account(2, "")}}); !strings.Contains(said, "one test account") || !strings.Contains(said, "one more") {
-		t.Errorf("with one account: %s", said)
+	says("one account", first(map[string]any{"signups": true, "credentials": []any{account(1, "pw-1"), account(2, "")}}), get, "one test account", "one more", huntNewUsers)
+	two := map[string]any{"signups": true, "credentials": []any{account(1, "pw-1"), account(2, "pw-2")}}
+	says("two accounts", first(two), fill, huntInvites, huntNewUsers)
+	// Accounts from before: the hunt may not sign up, and works with those it has.
+	delete(two, "signups")
+	said := first(two)
+	says("two accounts and no sign-ups", said, fill, huntNoInvites, huntOldUsers)
+	if strings.Contains(said, "signup_mail") {
+		t.Errorf("a hunt without the tool is told to use it: %s", said)
 	}
-	if said := first(map[string]any{"signups": true, "credentials": []any{account(1, "pw-1"), account(2, "pw-2")}}); said != "" {
-		t.Errorf("with two accounts: %s", said)
+	ruled("a hunt with accounts", true)
+	if said := first(map[string]any{"credentials": []any{account(1, "pw-1")}}); said != "" {
+		t.Errorf("one account and no sign-ups: %s", said)
 	}
+	ruled("a hunt with one account", true)
 	// A linked browser is an account too.
 	id, now := huntProgramIDOf("h1", "acme"), time.Now()
 	plan, err := db.PlanBrowserHunt(db.BrowserPlan{By: "ann-admin", Platform: id.Platform, Handle: id.Handle}, now)
@@ -86,7 +115,14 @@ func TestHuntGetsItsAccountsFirst(t *testing.T) {
 	if _, _, err := db.ClaimBrowserLink(code, "attacker", "Chrome", now); err != nil {
 		t.Fatal(err)
 	}
-	if said := first(map[string]any{"signups": true, "credentials": []any{account(1, "pw-1")}}); said != "" {
-		t.Errorf("with an account and a linked browser: %s", said)
+	says("an account and a linked browser", first(map[string]any{"signups": true, "credentials": []any{account(1, "pw-1")}}), fill, huntNewUsers)
+
+	// The policy wins: no new account, also when the hunt may sign up.
+	p := &huntProgram{policy: "Do not create accounts on our production sites."}
+	for have, want := range map[int]string{0: "", 1: "", 2: fill} {
+		said := p.accountsFirst(have, true)
+		if want == "" && said != "" || !strings.HasPrefix(said, want) || strings.Contains(said, "signup_mail") {
+			t.Errorf("%d accounts where the policy forbids sign-ups: %s", have, said)
+		}
 	}
 }

@@ -283,7 +283,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		if len(sec.v) == 0 {
 			continue
 		}
-		js, err := json.Marshal(sec.v)
+		js, err := overviewJSON(sec.v) // AutoAR
 		if err != nil {
 			return ""
 		}
@@ -291,7 +291,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		b.Write(js)
 	}
 	if len(summaries) > 0 {
-		js, err := json.Marshal(summaries)
+		js, err := overviewJSON(summaries) // AutoAR
 		if err != nil {
 			return ""
 		}
@@ -340,7 +340,7 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		derived["agent_credentials"] = agentCreds
 		fields = append(fields, "agent_credentials")
 	}
-	for _, k := range fields {
+	for _, k := range overviewFields(fields) { // AutoAR
 		v, ok := derived[k]
 		if !ok {
 			continue

@@ -1,16 +1,20 @@
 package notify
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -69,7 +73,7 @@ func (emailChannel) Validate(cfg map[string]any) error {
 	return nil
 }
 
-func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (int, error) {
+func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (kept int, err error) {
 	if err := c.Validate(cfg); err != nil {
 		return 0, Permanent(err)
 	}
@@ -91,11 +95,19 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	}
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	client, err := emailDial(ctx, addr, host, implicitTLS)
+	// Closing or timing out the socket on cancellation must preserve the
+	// context error without overriding SMTP replies or a successful DATA
+	// acknowledgement followed by a failed QUIT.
+	defer func() {
+		if err != nil && ctx.Err() != nil && isSMTPTransportInterrupt(err) {
+			err = ctx.Err()
+		}
+	}()
+	client, closeSession, err := emailDial(ctx, addr, host, implicitTLS)
 	if err != nil {
 		return 0, err
 	}
-	defer client.Close()
+	defer closeSession()
 
 	// STARTTLS: upgrade when the peer supports it. Credentials must not be sent
 	// on a plaintext session (see the auth note below).
@@ -107,16 +119,13 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 		}
 	}
 	if username != "" {
-		if err := client.Auth(emailAuth(client, username, password, host)); err != nil {
-			// Both mechanisms refuse to send credentials over an unencrypted
-			// connection (unless the target is localhost). That is **correct**
-			// security behavior and must not be bypassed, but the reason needs to
-			// be spelled out — otherwise the user just sees "unencrypted
-			// connection" with no idea what to do.
-			if strings.Contains(err.Error(), "unencrypted connection") {
-				return 0, Permanent(fmt.Errorf("refusing to send credentials: the connection is not encrypted. Enable TLS, or use port 465 (implicit TLS), or tick the \"Enable TLS\" checkbox (%w)", err))
-			}
-			return 0, Permanent(fmt.Errorf("SMTP authentication failed: %w", err))
+		auth := emailAuth(client, username, password, host)
+		reader := client.Text.R
+		client.Text.R = bufio.NewReader(&smtpAuthReader{source: reader})
+		err := client.Auth(auth)
+		client.Text.R = reader
+		if err != nil {
+			return 0, smtpAuthError(err)
 		}
 	}
 	// The envelope sender is the bare address; the display name stays in the header.
@@ -128,15 +137,8 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 			return 0, smtpStageError(fmt.Sprintf("recipient %s rejected", rcpt), err)
 		}
 	}
-	w, err := client.Data()
-	if err != nil {
-		return 0, fmt.Errorf("SMTP DATA failed: %w", err)
-	}
-	if _, err := w.Write([]byte(msg)); err != nil {
-		return 0, fmt.Errorf("failed to write the email body: %w", err)
-	}
-	if err := w.Close(); err != nil {
-		return 0, fmt.Errorf("failed to submit the email: %w", err)
+	if err := sendSMTPData(client, msg); err != nil {
+		return 0, err
 	}
 	// A Quit failure does not change the fact that "the server has accepted the
 	// email", so its error is ignored.
@@ -144,6 +146,176 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 	// Email has no length truncation (the full HTML body is sent); the whole
 	// batch counts as delivered.
 	return len(m.Items), nil
+}
+
+// sendSMTPData sends DATA, writes the message body, and requires a complete
+// CRLF-terminated 250 response before treating delivery as accepted.
+//
+// net/smtp's dataCloser.Close delegates to textproto.Reader.ReadResponse, which
+// uses bufio.Reader.ReadLine: if the connection times out or closes after the
+// server sends a partial "250 ..." prefix without a terminating newline,
+// bufio.Reader.ReadLine returns the buffered bytes with err == nil and net/smtp
+// reports success. Reading with bufio.Reader.ReadString('\n') and checking the
+// trailing CRLF avoids counting truncated responses as delivered.
+func sendSMTPData(client *smtp.Client, msg string) error {
+	id, err := client.Text.Cmd("DATA")
+	if err != nil {
+		return fmt.Errorf("SMTP DATA failed: %w", err)
+	}
+	client.Text.StartResponse(id)
+	defer client.Text.EndResponse(id)
+	if err := readTerminatedSMTPResponse(client.Text.R, 354); err != nil {
+		return fmt.Errorf("SMTP DATA failed: %w", err)
+	}
+	w := client.Text.DotWriter()
+	if _, err := w.Write([]byte(msg)); err != nil {
+		return fmt.Errorf("failed to write the email body: %w", err)
+	}
+	if err := w.Close(); err != nil {
+		return fmt.Errorf("failed to submit the email: %w", err)
+	}
+	if err := readTerminatedSMTPResponse(client.Text.R, 250); err != nil {
+		return fmt.Errorf("failed to submit the email: %w", err)
+	}
+	return nil
+}
+
+func readTerminatedSMTPResponse(r *bufio.Reader, expectCode int) error {
+	rawLine, err := r.ReadString('\n')
+	if err != nil {
+		return err
+	}
+	if !strings.HasSuffix(rawLine, "\r\n") {
+		return textproto.ProtocolError(fmt.Sprintf("unterminated SMTP response: %q", rawLine))
+	}
+	line := strings.TrimSuffix(rawLine, "\r\n")
+	code, continued, msg, err := parseSMTPCodeLine(line, expectCode)
+	if err != nil && !continued {
+		return err
+	}
+	multi := continued
+	var messageBuilder strings.Builder
+	messageBuilder.WriteString(msg)
+	for continued {
+		nextRaw, readErr := r.ReadString('\n')
+		if readErr != nil {
+			return readErr
+		}
+		if !strings.HasSuffix(nextRaw, "\r\n") {
+			return textproto.ProtocolError(fmt.Sprintf("unterminated SMTP response: %q", nextRaw))
+		}
+		nextLine := strings.TrimSuffix(nextRaw, "\r\n")
+		code2, more, moreMsg, parseErr := parseSMTPCodeLine(nextLine, 0)
+		if parseErr != nil {
+			return parseErr
+		}
+		if code2 != code {
+			return textproto.ProtocolError(fmt.Sprintf("SMTP reply code changed from %d to %d", code, code2))
+		}
+		continued = more
+		messageBuilder.WriteByte('\n')
+		messageBuilder.WriteString(moreMsg)
+	}
+	if err != nil && multi {
+		return &textproto.Error{Code: code, Msg: messageBuilder.String()}
+	}
+	return err
+}
+
+func parseSMTPCodeLine(line string, expectCode int) (code int, continued bool, message string, err error) {
+	if len(line) < 3 || (len(line) > 3 && line[3] != ' ' && line[3] != '-') {
+		return 0, false, "", textproto.ProtocolError(fmt.Sprintf("short response: %q", line))
+	}
+	code, err = strconv.Atoi(line[:3])
+	if err != nil || code < 100 {
+		return 0, false, "", textproto.ProtocolError(fmt.Sprintf("invalid response code: %q", line))
+	}
+	if len(line) > 3 {
+		continued = line[3] == '-'
+		message = line[4:]
+	}
+	if expectCode > 0 && code != expectCode {
+		err = &textproto.Error{Code: code, Msg: message}
+	}
+	return code, continued, message, err
+}
+
+func isSMTPTransportInterrupt(err error) bool {
+	if errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+// smtpAuthReader keeps net/smtp in charge of the AUTH exchange, but only
+// exposes complete lines. ReadLine would otherwise accept a partial 535 on
+// EOF or timeout. Return one line at a time so any read-ahead stays in source.
+type smtpAuthReader struct {
+	source  *bufio.Reader
+	pending string
+	code    int
+}
+
+func (r *smtpAuthReader) Read(p []byte) (int, error) {
+	if r.pending == "" {
+		line, err := r.source.ReadString('\n')
+		if err != nil {
+			return 0, err
+		}
+		if !strings.HasSuffix(line, "\r\n") {
+			return 0, textproto.ProtocolError("unterminated SMTP AUTH reply")
+		}
+		code, more, _, err := parseSMTPCodeLine(strings.TrimSuffix(line, "\r\n"), 0)
+		if err != nil {
+			return 0, err
+		}
+		if r.code != 0 && code != r.code {
+			return 0, textproto.ProtocolError("inconsistent SMTP AUTH reply codes")
+		}
+		r.code = 0
+		if more {
+			r.code = code
+		}
+		// net/textproto expects a space even when the reply has no text.
+		if len(line) == len("535\r\n") {
+			line = line[:3] + " \r\n"
+		}
+		r.pending = line
+	}
+	n := copy(p, r.pending)
+	r.pending = r.pending[n:]
+	return n, nil
+}
+
+// smtpAuthError distinguishes permanent credential/configuration rejections from
+// transient transport interruptions, timeouts, and 4xx temporary server errors.
+func smtpAuthError(err error) error {
+	failure := fmt.Errorf("SMTP authentication failed: %w", err)
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		if reply.Code >= 500 && reply.Code < 600 {
+			return Permanent(failure)
+		}
+		return failure
+	}
+	// Both PLAIN and LOGIN refuse to send credentials over an unencrypted
+	// connection (unless the target is localhost). That is **correct** security
+	// behavior and must not be bypassed, but the reason needs to be spelled out
+	// — otherwise the user just sees "unencrypted connection" with no idea what
+	// to do.
+	if err.Error() == "unencrypted connection" {
+		return Permanent(fmt.Errorf("refusing to send credentials: the connection is not encrypted. Enable TLS, or use port 465 (implicit TLS), or tick the \"Enable TLS\" checkbox (%w)", err))
+	}
+	if err.Error() == "wrong host name" {
+		return Permanent(failure)
+	}
+	return failure
 }
 
 // emailAuth picks the mechanism for a username and password: PLAIN, or LOGIN
@@ -186,16 +358,13 @@ func (a *loginAuth) Next(_ []byte, more bool) ([]byte, error) {
 	return []byte(answer), nil
 }
 
-// emailDial establishes the SMTP connection.
+// emailDial establishes the SMTP connection. The caller must run the returned
+// cleanup even if QUIT has already closed the connection.
 //
 // implicitTLS=true uses the port-465 style "TLS on connect"; false uses 25/587
 // plaintext connect followed by STARTTLS. The two must not be mixed: sending a
 // plaintext greeting to port 465 gets disconnected immediately.
 //
-// The session deadline is set **at connect time** (not patched on afterwards),
-// because net/smtp's Client hides the underlying connection in unexported
-// fields that callers cannot reach; once handed over, the preset deadline is
-// the only fallback. This also covers blocking during the handshake.
 // Control hooks blockInternalDial, sharing the same guard as the HTTP channels.
 // Without it SMTP would be the gap in the whole SSRF defense: host set to
 // 169.254.169.254 or 127.0.0.1 would connect directly, and when the
@@ -204,25 +373,39 @@ func (a *loginAuth) Next(_ []byte, more bool) ([]byte, error) {
 // read primitive; the timing difference between "connection refused vs timeout"
 // can also be used to probe ports. The dial phase is the final enforcement
 // point and also covers DNS rebinding.
-func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
+func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, func(), error) {
 	d := deliveryDialer(addr, emailDialTimeout)
 	var conn net.Conn
 	var err error
 	if implicitTLS {
-		conn, err = tls.DialWithDialer(d, "tcp", addr, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
+		td := tls.Dialer{NetDialer: d, Config: &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}}
+		conn, err = td.DialContext(ctx, "tcp", addr)
 	} else {
 		conn, err = d.DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)
+		return nil, nil, fmt.Errorf("failed to connect to the SMTP server: %w", err)
 	}
+	// DialContext stops watching ctx once connected. Keep the fallback socket
+	// deadline for callers without a ctx deadline, and interrupt the socket
+	// via context.AfterFunc so ctx.Err() is already set before Read/Write
+	// unblocks (including during greeting or after STARTTLS).
 	_ = conn.SetDeadline(time.Now().Add(emailSessionTimeout))
+	raw := conn
+	if tc, ok := conn.(*tls.Conn); ok {
+		raw = tc.NetConn()
+	}
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
+		stop()
 		conn.Close()
-		return nil, fmt.Errorf("SMTP handshake failed: %w", err)
+		return nil, nil, fmt.Errorf("SMTP handshake failed: %w", err)
 	}
-	return client, nil
+	return client, func() {
+		defer stop()
+		_ = client.Close()
+	}, nil
 }
 
 // smtpStageError classifies a stage's failure as "retryable" or "permanent" by

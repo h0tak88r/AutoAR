@@ -11,6 +11,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sidequestion"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -177,6 +178,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			meta.CoordinationError = intercept.ConsumeCoordinationError(ctx, ev.ToolResult.ToolUseID, fallbackTool, out)
 			rec(db.Activity{Kind: "tool_result", Tool: call.name, ToolUseID: ev.ToolResult.ToolUseID,
 				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out, Metadata: meta.raw()})
+			out = traffic.WithoutOwnRequests(out) // AutoAR
 			if gRecs, sweepDetected := gateDet.onToolResultMulti(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); len(gRecs) > 0 || sweepDetected {
 				if gateHooks.RecordGateConstant != nil {
 					for _, gRec := range gRecs {

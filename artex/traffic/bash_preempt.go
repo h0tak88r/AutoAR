@@ -143,6 +143,7 @@ type BashLoopCall struct {
 	stopped   map[string]struct{} // hosts (egress.HostKey) a not-found storm closed to the call
 	parallel  bool                // runs code that sends requests in parallel (wire_hints.go)
 	sent      map[uint64]int      // changing requests of such a call
+	own       ownExchanges        // AutoAR (autoar_own.go)
 }
 
 // Token returns the per-call hex attribution token for this Bash call.
@@ -164,6 +165,7 @@ type BashLoopGuard struct {
 	repeat  int
 	seq     uint64
 	enabled bool
+	tellOwn bool // AutoAR (autoar_own.go)
 	calls   map[string]map[string]*BashLoopCall
 
 	// owners says which intent started a call. It outlives the call: a command
@@ -345,6 +347,9 @@ func (c *BashLoopCall) Finish() string {
 	notes := c.notes
 	if c.primary != nil {
 		notes = append([]string{bashPreemptDigest(*c.primary)}, notes...)
+	}
+	if own := c.own.note(); own != "" { // AutoAR
+		notes = append(notes, own)
 	}
 	return strings.Join(notes, "\n")
 }

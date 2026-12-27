@@ -59,17 +59,18 @@ func (s *Server) askForHost(a *scopeAsks, o scopeguard.Owner, r scopeguard.Refus
 	}
 	id, port := strconv.FormatInt(hunt, 10), r.Port
 	var scope intercept.TargetScope
+	var t *Task
 	if o.ConversationID > 0 {
 		var ok bool
 		if scope, ok = s.retestScope(o); !ok {
 			return
 		}
 	} else {
-		t, ok := s.m.Task(id)
-		if !ok || !t.targetGate.Load() {
+		var ok bool
+		if t, ok = s.m.Task(id); !ok {
 			return
 		}
-		scope, port = t.targetScope(0), 0 // one click opens it as the program lists it: every port
+		scope, port = t.hostScope(), 0 // one click opens it as the program lists it: every port
 	}
 	host := strings.ToLower(strings.TrimSuffix(r.Host, "."))
 	allowed, blocked, err := s.ruleCovers(id, host)
@@ -100,7 +101,7 @@ func (s *Server) askForHost(a *scopeAsks, o scopeguard.Owner, r scopeguard.Refus
 				open++
 			}
 		}
-		if open >= maxHostAsks {
+		if open >= maxHostAsks && !s.opensHosts(context.Background())[id] {
 			return
 		}
 	}
@@ -112,6 +113,9 @@ func (s *Server) askForHost(a *scopeAsks, o scopeguard.Owner, r scopeguard.Refus
 		return
 	}
 	a.open.Store(askKey(o, host), &scopeAsk{id: res.PendingID, port: port})
+	if t != nil {
+		_, _ = s.openAlone(context.Background(), t, host) // else it waits for a click
+	}
 	if o.ConversationID > 0 {
 		if _, ok := s.retestScope(o); !ok { // it ended meanwhile and has closed its requests
 			if err := s.m.PG().CloseRetestRequests(o.ConversationID); err != nil {

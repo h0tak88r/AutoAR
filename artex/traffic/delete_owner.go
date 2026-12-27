@@ -5,6 +5,7 @@ import (
 	"html"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -24,7 +25,8 @@ import (
 //     somebody else, or when the hunt wrote the owner itself.
 //   - What the hunt deleted is nobody's: its number may be given out again.
 //
-// Nothing has to be kept or restored: it can always be read again.
+// Only the newest exchanges are read each time. What the hunt made in older ones is kept
+// (delete_memory.go).
 type owned struct {
 	t            *Traffic
 	taskID, host string
@@ -39,6 +41,12 @@ type owned struct {
 	readAt       time.Time
 	last         int64 // the rowid of the newest exchange read
 	links        links // the accounts of linked browsers (delete_linked.go)
+
+	edge   place             // the last exchange it read: the oldest one, as the newest come first
+	older  bool              // there are more behind that one
+	kept   map[madeKey]*kept // what is kept of earlier readings
+	behind bool              // requests between those and this one were never read
+	judged int64             // what an earlier reading made of the rows up to here counts: it saw what was in front of them
 }
 
 func (t *Traffic) ownedBy(taskID string, u *url.URL) *owned {
@@ -61,6 +69,8 @@ type thing struct {
 	texts  map[string]bool // what the request that made it wrote into it
 	owners map[string]string
 	gone   bool
+	key    madeKey // which request made it
+	first  bool    // and that signed a new company up
 }
 
 // mark is what the exchanges say about an object, whoever it belongs to.
@@ -78,13 +88,18 @@ const (
 )
 
 const (
-	maxOwnerExchanges = 4000     // the newest are read
-	maxOwnerBytes     = 32 << 20 // of their bodies
+	maxOwnerBytes = 32 << 20 // of the bodies of one reading
 )
+
+var maxOwnerExchanges = 4000 // the newest are read; a test sets fewer
 
 var (
 	// Endpoints that answer a POST with something that was there before.
 	asksRe = regexp.MustCompile(`^(?i:_?search|query|lookup|find|filter|list|get|fetch|login|signin|sign-in|auth|authenticate|token|refresh|verify|validate|check|preview|graphql|session|sessions|impersonate|switch|transfer|claim|assign|update|edit|save|change|set|track|apply|accept|join|import)(?:$|[-_])|^(?:search|lookup|find|filter|list|get|fetch|refresh|verify|validate|check|switch|transfer|claim|assign|update|edit|save|change|set|track|apply|accept|join)[A-Z]`)
+	// Those that say it at the end: /user-search, /orders_lookup.
+	asksEndRe = regexp.MustCompile(`(?i)(?:^|[-_])(?:search|lookup|query)$`)
+	// But not /update-by-query and /saved-search.
+	notAskedRe = regexp.MustCompile(`(?i)saved|(?:^|[-_])by[-_]`)
 	// Words for changing a thing without deleting it.
 	changeRe   = regexp.MustCompile(`^(?i:update|edit|save|change|set|modify|patch|rename|move|merge|reset|transfer|assign|reassign|role|roles|password|email|owner)(?:$|[-_.:])|^(?:update|edit|save|change|set|modify|patch|rename|move|merge|reset|transfer|assign|reassign)([A-Z])`)
 	transferRe = regexp.MustCompile(`(?i)transfer|reassign|hand-?over|owner`)
@@ -107,6 +122,13 @@ var (
 
 	currentRe = regexp.MustCompile(`(?i)^(?:is_?)?current(?:_?session)?$`)
 )
+
+// asks reports a request that only looks for something.
+func (x *exchange) asks() bool { return asksRe.MatchString(x.last) || asksAtEnd(x.last) }
+
+func asksAtEnd(word string) bool {
+	return asksEndRe.MatchString(word) && !notAskedRe.MatchString(word) && !changeRe.MatchString(word)
+}
 
 func markKey(kind, id string) string {
 	if isLongID(id) {
@@ -139,11 +161,20 @@ func (o *owned) objection(d deletion) string {
 	}
 	in, part := o.byPath(path, d.tenants)
 	switch {
+	case !part && n > 1 && kindOf(path[n-2]) == "user" && (o.acc.began[path[n-1]] || in != nil && in.first):
+		return quoted(path[n-1]) + beganIt
 	case in != nil:
 	case n > 0 && o.acc.spaces[path[n-1]]:
 		return quoted(path[n-1]) + " is a test account's own workspace, which the rest of the hunt needs"
 	case n == 0 && len(d.ids) == 0:
 		return "it names " + notOwn
+	case d.soft && len(d.ids) == 0 && o.addedUser(path) && o.sameSpace(d.tenants):
+		return ""
+	case d.feature && len(d.ids) == 0 && n > 2 && (looksLikeID(path[n-2]) || o.isSpace(path, n-2)): // what it names is in front of that
+		if o.inOwnSpace(path) && o.sameSpace(d.tenants) {
+			return ""
+		}
+		return quoted(path[n-2]) + " is " + o.doubt(path[n-3], path[n-2])
 	case n > 0 && looksLikeID(path[n-1]), len(d.ids) == 0:
 		return quoted(path[n-1]) + " is " + o.doubt(path[max(n-2, 0)], path[n-1])
 	}
@@ -164,6 +195,8 @@ func (o *owned) objection(d deletion) string {
 				return quoted(p.value) + " is a test account's own workspace, which the rest of the hunt needs"
 			}
 			space = quoted(p.value) + " (" + clipName(p.key) + ")" // says where the thing is, and not which one it is
+		case th != nil && len(named) == 0 && (o.acc.began[p.value] || th.first) && (kind == "user" || kind == "" && n > 0 && kindOf(path[n-1]) == "user"):
+			return quoted(p.value) + beganIt
 		case th != nil:
 			named = append(named, th)
 		case len(named) > 0 && isPlaceKey(p.key) && o.ours(placeKind(p.key), p.value):
@@ -179,6 +212,8 @@ func (o *owned) objection(d deletion) string {
 	}
 	return ""
 }
+
+const beganIt = " is the account that a test company began with, and without it the hunt cannot get into that company again"
 
 const notOwn = "nothing that this hunt created on this host or that is known to belong to one of its test accounts"
 
@@ -342,6 +377,23 @@ func (o *owned) isSpace(path []string, i int) bool {
 	return i < len(path) && (o.acc.spaces[path[i]] || i > 0 && (o.runsIt(spaceKind(path[i-1]), path[i]) || isPlaceKey(path[i-1]) && o.ours(spaceKind(path[i-1]), path[i])))
 }
 
+// inOwnSpace reports /companies/7/disable-chat in a workspace of the hunt, with nothing of
+// somebody else's in front of it.
+func (o *owned) inOwnSpace(path []string) bool {
+	n := len(path)
+	for i := range path[:n-2] {
+		if looksLikeID(path[i]) && !isVersion(path, i) && !o.isSpace(path, i) {
+			return false
+		}
+	}
+	return o.isSpace(path, n-2)
+}
+
+// sameSpace reports a request that names no workspace beside its path, or only own ones.
+func (o *owned) sameSpace(tenants []param) bool {
+	return !slices.ContainsFunc(tenants, func(t param) bool { return !o.acc.spaces[t.value] && !o.ours(placeKind(t.key), t.value) })
+}
+
 // placed reports whether a request looks for a thing where it is. Every place it names
 // must be one that the thing is known to be in, or one of the hunt's own. A name that
 // something else may have needs all the places it was given in.
@@ -426,7 +478,32 @@ func (o *owned) load() {
 	if !o.readAt.IsZero() {
 		return
 	}
-	o.readAt = time.Now()
+	o.start()
+	seen, err := o.exchanges()
+	if err == nil {
+		o.behind, err = o.missed()
+	}
+	if err == nil && !o.behind { // what is kept may have changed in requests that were not read
+		if err = o.recall(func(at place) bool { return !at.before(o.edge) }); err == nil && o.older {
+			o.judged, err = o.readTo()
+		}
+	}
+	if err != nil {
+		slog.Warn("[traffic] what a hunt may delete could not be read", "task", o.taskID, "err", err)
+	}
+	o.replay(seen)
+	o.links.whole, o.links.late = false, false
+	if err != nil || o.behind {
+		return
+	}
+	if err = o.keep(); err != nil {
+		slog.Warn("[traffic] what a hunt made could not be kept", "task", o.taskID, "err", err)
+	}
+}
+
+// start gives o its accounts, and nothing that was made yet.
+func (o *owned) start() {
+	o.readAt, o.edge = time.Now(), place{math.MaxInt64, 0}
 	o.things, o.at, o.marks, o.strange, o.names = map[string][]*thing{}, map[string]*thing{}, map[string]mark{}, map[string]bool{}, map[string]bool{}
 	var logins, notes []string
 	if h := o.t.deleteHooks.Load(); h != nil {
@@ -438,8 +515,7 @@ func (o *owned) load() {
 		}
 	}
 	o.acc, o.links = newAccounts(logins, notes), links{logins: map[string]bool{}, ids: map[string]bool{}, wrote: map[string]bool{}, whole: true}
-	o.readMore()
-	o.links.whole, o.links.late = false, false
+	o.acc.given = o.t.signupLogins(o.taskID)
 }
 
 // readMore reads what was recorded since the last time. fresh says that there was
@@ -470,12 +546,18 @@ func (o *owned) replay(seen []*exchange) {
 		if x.writes() || len(x.deletes) > 0 {
 			o.changed(x)
 			made := o.made(x)
+			again := made != nil && x.row <= o.judged
 			if made == nil {
 				made = o.later(seen, i)
 			}
 			// With orgIdentifier and projectIdentifier each place has names of its own.
 			each := slices.ContainsFunc(x.tenants, func(p param) bool { return strings.Contains(plainKey(p.key), "identifier") })
-			for _, th := range made {
+			for i, th := range made {
+				th.key, th.first = madeKey{x.id, x.ts, i}, x.foundsCompany()
+				if again && o.kept[th.key] == nil { // it was there before
+					maps.DeleteFunc(o.at, func(_ string, at *thing) bool { return at == th })
+					continue
+				}
 				for _, id := range th.ids {
 					if x.sends(id) || slices.Contains(x.path, id) {
 						th.sent[id] = each || plainRe.MatchString(id) || o.names[id]
@@ -515,34 +597,47 @@ func eachText(v any, key string, fn func(key, s string)) {
 // page is read only when it matters (onPage), and a request that ended in an error
 // of the server counts as one that may have done something.
 func (o *owned) exchanges() ([]*exchange, error) {
-	rows, err := o.t.db.Query(`SELECT e.rowid, e.ts, e.method, e.url, e.status, COALESCE(e.content_type,''), b.req_head, b.req_body, b.resp_head, CASE WHEN b.resp_blob IS NULL THEN b.resp_body END
-FROM exchanges e JOIN exchange_bodies b ON b.id=e.id
-WHERE lower(e.host)=? AND e.task_id=? AND e.rowid>? AND (e.status BETWEEN 200 AND 399 OR e.status>=500 AND e.method NOT IN ('GET','HEAD','OPTIONS'))
-AND (e.method<>'GET' OR e.content_type LIKE '%json%') ORDER BY e.ts DESC, e.rowid DESC LIMIT ?`,
-		strings.ToLower(o.host), o.taskID, o.last, maxOwnerExchanges)
+	out, err := o.read(`e.rowid>? ORDER BY e.ts DESC, e.rowid DESC`, o.last)
+	slices.Reverse(out)
+	return out, err
+}
+
+const ownerRows = `FROM exchanges e JOIN exchange_bodies b ON b.id=e.id
+WHERE lower(e.host)=? AND e.task_id=? AND (e.status BETWEEN 200 AND 399 OR e.status>=500 AND e.method NOT IN ('GET','HEAD','OPTIONS'))
+AND (e.method<>'GET' OR e.content_type LIKE '%json%') AND `
+
+// read reads as many exchanges as one reading may have, in the order that where ends with.
+func (o *owned) read(where string, args ...any) ([]*exchange, error) {
+	rows, err := o.t.db.Query(`SELECT e.rowid, e.id, e.ts, e.method, e.url, e.status, COALESCE(e.content_type,''), b.req_head, b.req_body, b.resp_head, CASE WHEN b.resp_blob IS NULL THEN b.resp_body END
+`+ownerRows+where+` LIMIT ?`, append(append([]any{strings.ToLower(o.host), o.taskID}, args...), maxOwnerExchanges)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []*exchange
-	for size := 0; size < maxOwnerBytes && rows.Next(); {
+	n := 0
+	o.older = false
+	for size := 0; rows.Next(); {
 		x := &exchange{}
 		var ts sql.NullInt64
 		var raw, ct, reqHead, respHead string
 		var reqBody, respBody []byte
-		if err := rows.Scan(&x.row, &ts, &x.method, &raw, &x.status, &ct, &reqHead, &reqBody, &respHead, &respBody); err != nil {
+		if err := rows.Scan(&x.row, &x.id, &ts, &x.method, &raw, &x.status, &ct, &reqHead, &reqBody, &respHead, &respBody); err != nil {
 			return nil, err
 		}
-		o.last = max(o.last, x.row)
-		if size += len(reqBody) + len(respBody); size > maxOwnerBytes {
+		if size += len(reqBody) + len(respBody); size > maxOwnerBytes && n > 0 {
+			o.older = true
 			break
 		}
+		n++
+		x.ts = ts.Int64
+		o.last, o.edge = max(o.last, x.row), place{x.ts, x.row}
 		if x.url, err = url.Parse(raw); err != nil || portOf(x.url) != o.port {
 			continue
 		}
 		_, _, hs := parseStoredResponseHead(respHead)
 		if x.at, err = http.ParseTime(findHeaderValue(hs, "Date")); err != nil {
-			x.at = time.Unix(ts.Int64, 0)
+			x.at = time.Unix(x.ts, 0)
 		}
 		var answer any
 		if strings.Contains(strings.ToLower(ct), "json") {
@@ -557,7 +652,7 @@ AND (e.method<>'GET' OR e.content_type LIKE '%json%') ORDER BY e.ts DESC, e.rowi
 		x.linked = o.linkedTo(x, header)
 		out = append(out, x)
 	}
-	slices.Reverse(out)
+	o.older = o.older || n >= maxOwnerExchanges
 	return out, rows.Err()
 }
 
@@ -770,7 +865,7 @@ func (o *owned) made(x *exchange) (out []*thing) {
 			out = append(out, th)
 		}
 	case http.MethodPost:
-		if asksRe.MatchString(x.last) || slices.ContainsFunc(path, func(s string) bool { return strings.EqualFold(s, "search") }) {
+		if x.asks() || slices.ContainsFunc(path, func(s string) bool { return strings.EqualFold(s, "search") }) {
 			return nil
 		}
 		if th := o.fromLocation(x, coll); th != nil {
@@ -1270,7 +1365,7 @@ func (o *owned) seeCart(x *exchange) {
 // not there before.
 func (o *owned) later(seen []*exchange, i int) []*thing {
 	x, n := seen[i], len(seen[i].path)
-	if x.method != http.MethodPost || x.no || x.odd || x.status >= 400 || x.graph != nil || n == 0 || len(x.deletes) > 0 || asksRe.MatchString(x.last) {
+	if x.method != http.MethodPost || x.no || x.odd || x.status >= 400 || x.graph != nil || n == 0 || len(x.deletes) > 0 || x.asks() {
 		return nil
 	}
 	texts := x.texts()

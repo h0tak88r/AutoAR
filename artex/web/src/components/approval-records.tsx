@@ -129,6 +129,7 @@ const decidedByLabels: Record<string, string> = {
   model: t("Model"),
   system: t("System"),
   turbo: t("Turbo"),
+  automatic: t("Automatic"),
 };
 
 // decided_by is shown exactly as stored, so a row always sits under the
@@ -144,11 +145,11 @@ function DecidedByBadge({ row }: { row: InterceptApprovalRow }) {
     );
   }
   // A Turbo decision was accepted automatically by the task's Turbo mode, not by a person: it gets its
-  // own colour so it never reads as a human approval.
-  if (row.decided_by === "turbo") {
+  // own colour so it never reads as a human approval. So does a host that opened by itself.
+  if (row.decided_by === "turbo" || row.decided_by === "automatic") {
     return (
       <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
-        {decidedByLabels.turbo}
+        {decidedByLabels[row.decided_by]}
       </Badge>
     );
   }
@@ -1263,6 +1264,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
                 <SelectItem value="rule">{t("Rule")}</SelectItem>
                 <SelectItem value="system">{t("System")}</SelectItem>
                 <SelectItem value="turbo">{t("Turbo")}</SelectItem>
+                <SelectItem value="automatic">{t("Automatic")}</SelectItem>
               </SelectGroup>
             </SelectContent>
           </Select>

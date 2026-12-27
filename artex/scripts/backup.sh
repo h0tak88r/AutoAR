@@ -447,8 +447,22 @@ PGDATABASE_NAME="${PGDATABASE_NAME:-artex}"
 mkdir -p "$OUTPUT_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 DB_OUT="$OUTPUT_DIR/artex-db-$TS.sql.gz"
-if [ -e "$DB_OUT" ]; then
+DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
+
+# One staging directory per destination doubles as a lock through rotation.
+# Otherwise another run can prune an archive before its dump is published.
+stage="$OUTPUT_DIR/.artex-backup.lock"
+if ! mkdir -m 700 "$stage"; then
+  echo "cannot acquire $stage (check for a running or interrupted backup)" >&2
+  exit 1
+fi
+trap 'rm -rf -- "$stage"' EXIT
+if [ -e "$DB_OUT" ] || [ -L "$DB_OUT" ]; then
   echo "refusing to overwrite $DB_OUT" >&2
+  exit 1
+fi
+if [ -e "$DATA_OUT" ] || [ -L "$DATA_OUT" ]; then
+  echo "refusing to overwrite $DATA_OUT" >&2
   exit 1
 fi
 
@@ -469,16 +483,41 @@ detect_compose() {
 }
 detect_compose || { echo "Compose v2 ('docker compose' or standalone 'docker-compose' v2) not found" >&2; exit 1; }
 
-if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$DB_OUT"; then
-  rm -f "$DB_OUT"
+verify_sql_dump() {
+  local dump_gz="$1"
+  local content_bytes
+  gzip -t "$dump_gz"
+  # gzip -t accepts a valid gzip wrapper around 0 bytes or whitespace; verify
+  # the full stream decompresses cleanly and contains non-empty SQL content.
+  content_bytes=$(gzip -dc "$dump_gz" | LC_ALL=C tr -d '\000[:space:]' | wc -c)
+  if [ "${content_bytes//[[:space:]]/}" -le 0 ]; then
+    echo "staged SQL dump is empty" >&2
+    return 1
+  fi
+}
+
+verify_data_archive() {
+  local archive_gz="$1"
+  gzip -t "$archive_gz"
+  # Verify the gzip stream decodes as a readable tar archive containing the
+  # expected data/ entry before publishing or rotating older backups.
+  if ! tar -tzf "$archive_gz" 2>"$stage/tar-verify.err" | LC_ALL=C awk '
+    $0 == "data" || $0 == "data/" || index($0, "data/") == 1 { found = 1 }
+    END { exit(found ? 0 : 1) }
+  '; then
+    echo "staged data archive failed tar verification" >&2
+    head -5 "$stage/tar-verify.err" >&2
+    return 1
+  fi
+}
+
+if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE_NAME" | gzip > "$stage/dump.sql.gz"; then
   echo "pg_dump failed (is the stack running?)" >&2
   exit 1
 fi
-gzip -t "$DB_OUT"
-echo "wrote $DB_OUT ($(du -h "$DB_OUT" | cut -f1))"
+verify_sql_dump "$stage/dump.sql.gz"
 
 if [ "$WITH_DATA" -eq 1 ]; then
-  DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
   # data/ contains files written by the container (root); unreadable ones make
   # tar exit 2. Fail loudly rather than ship a partial archive.
   # Note: with docker-compose.desktop.yml, data lives in a named Docker volume
@@ -487,23 +526,55 @@ if [ "$WITH_DATA" -eq 1 ]; then
   # or archive the Compose project's data volume (check names with
   # `docker compose -f docker-compose.yml -f docker-compose.desktop.yml config --volumes`):
   #   docker run --rm -v <project>_data:/from:ro -v "$PWD/backups":/to alpine tar -czf /to/artex-data.tar.gz -C /from .
-  if ! tar -czf "$DATA_OUT" data 2>"$OUTPUT_DIR/.tar.err"; then
-    rm -f "$DATA_OUT"
+  if ! tar -czf "$stage/data.tar.gz" data 2>"$stage/tar.err"; then
     echo "data archive failed (run as root so container-written files are readable):" >&2
-    head -5 "$OUTPUT_DIR/.tar.err" >&2
-    rm -f "$OUTPUT_DIR/.tar.err"
+    head -5 "$stage/tar.err" >&2
     exit 1
   fi
-  rm -f "$OUTPUT_DIR/.tar.err"
+  verify_data_archive "$stage/data.tar.gz"
+  # Give both files the same rotation timestamp.
+  touch -r "$stage/dump.sql.gz" "$stage/data.tar.gz"
+  mv "$stage/data.tar.gz" "$DATA_OUT"
+fi
+# Publish the dump last so a --with-data run never advertises a dump
+# while its matching archive is still being written.
+if ! mv "$stage/dump.sql.gz" "$DB_OUT"; then
+  if [ "$WITH_DATA" -eq 1 ]; then
+    rm -f "$DATA_OUT"
+  fi
+  exit 1
+fi
+echo "wrote $DB_OUT ($(du -h "$DB_OUT" | cut -f1))"
+if [ "$WITH_DATA" -eq 1 ]; then
   echo "wrote $DATA_OUT ($(du -h "$DATA_OUT" | cut -f1))"
 fi
 
+# After dump rotation at most KEEP archives have matching dumps. Give them
+# priority over newer orphans, then fill spare slots in the usual mtime order.
+paired_first() {
+  local archive stamp
+  local -a unpaired=()
+  while IFS= read -r archive; do
+    stamp=${archive##*/artex-data-}
+    if [ -f "$OUTPUT_DIR/artex-db-${stamp%.tar.gz}.sql.gz" ]; then
+      printf '%s\n' "$archive"
+    else
+      unpaired+=("$archive")
+    fi
+  done
+  if [ "${#unpaired[@]}" -gt 0 ]; then
+    printf '%s\n' "${unpaired[@]}"
+  fi
+}
+
 prune() {
-  ls -1t "$OUTPUT_DIR"/$1 2>/dev/null | tail -n +$((KEEP + 1)) | while IFS= read -r old; do
+  tail -n +$((KEEP + 1)) | while IFS= read -r old; do
     echo "pruning $old"
     rm -f "$old"
   done
 }
-prune 'artex-db-*.sql.gz'
-[ "$WITH_DATA" -eq 1 ] && prune 'artex-data-*.tar.gz'
+ls -1t "$OUTPUT_DIR"/artex-db-*.sql.gz | prune
+if [ "$WITH_DATA" -eq 1 ]; then
+  ls -1t "$OUTPUT_DIR"/artex-data-*.tar.gz | paired_first | prune
+fi
 echo "backup complete ($KEEP newest kept)"

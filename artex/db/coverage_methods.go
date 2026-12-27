@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"regexp"
@@ -185,14 +186,20 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector LIKE 'http:%' ORDER 
 // OpenCoverageMethods returns the method vectors of a surface and risk class that
 // still have an open cell.
 func (s *AssetStore) OpenCoverageMethods(taskID int64, surface, riskArea string) ([]string, error) {
+	return s.OpenCoverageMethodsContext(context.Background(), taskID, surface, riskArea)
+}
+
+func (s *AssetStore) OpenCoverageMethodsContext(ctx context.Context, taskID int64, surface, riskArea string) ([]string, error) {
 	surface, _ = SplitMethodSurface(NormalizeCoverageField(surface))
 	var out []string
 	for _, ra := range CanonicalCoverageRiskAreas(riskArea) {
-		if err := s.scanStrings(&out, `SELECT DISTINCT vector FROM coverage_frontier
+		vectors, err := queryListContext(ctx, s.db, scanString, `SELECT DISTINCT vector FROM coverage_frontier
 WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector LIKE 'http:%' AND state IN ('untested','running') ORDER BY vector`,
-			taskID, surface, ra); err != nil {
+			taskID, surface, ra)
+		if err != nil {
 			return nil, err
 		}
+		out = append(out, vectors...)
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
@@ -201,14 +208,14 @@ WHERE task_id=$1 AND surface=$2 AND risk_area=$3 AND vector LIKE 'http:%' AND st
 // expandMethodEntries turns a result without a method, on a surface whose cells
 // have one, into one entry per method its evidence shows. Without any it stays as
 // it is and closes no cell.
-func expandMethodEntries(q contextQuerier, taskID int64, entries []CoverageEntry) ([]CoverageEntry, error) {
+func expandMethodEntries(ctx context.Context, q contextQuerier, taskID int64, entries []CoverageEntry) ([]CoverageEntry, error) {
 	out := make([]CoverageEntry, 0, len(entries))
 	for _, e := range entries {
 		if e.Vector != "" || !e.Proven || len(e.ProvenMethods) == 0 {
 			out = append(out, e)
 			continue
 		}
-		vectors, err := methodVectorsOf(q, taskID, e.Surface, e.RiskArea)
+		vectors, err := methodVectorsOf(ctx, q, taskID, e.Surface, e.RiskArea)
 		if err != nil {
 			return nil, err
 		}
@@ -227,8 +234,8 @@ func expandMethodEntries(q contextQuerier, taskID int64, entries []CoverageEntry
 	return out, nil
 }
 
-func methodVectorsOf(q contextQuerier, taskID int64, surface, riskArea string) ([]string, error) {
-	return queryList(q, scanString, methodVectorsSQL, taskID, surface, riskArea)
+func methodVectorsOf(ctx context.Context, q contextQuerier, taskID int64, surface, riskArea string) ([]string, error) {
+	return queryListContext(ctx, q, scanString, methodVectorsSQL, taskID, surface, riskArea)
 }
 
 // closesCoverage reports whether an outcome would close a cell.
@@ -243,14 +250,14 @@ func closesCoverage(outcome string) bool {
 // leavesFrontierAlone reports whether an entry must not touch the frontier: a
 // result that would close a cell but that nothing recorded shows, or one that does
 // not say its method on a surface whose cells have one.
-func leavesFrontierAlone(q contextQuerier, taskID int64, e CoverageEntry) (bool, error) {
+func leavesFrontierAlone(ctx context.Context, q contextQuerier, taskID int64, e CoverageEntry) (bool, error) {
 	if closesCoverage(e.Outcome) && !e.Proven {
 		return true, nil
 	}
 	if e.Vector != "" {
 		return false, nil
 	}
-	vectors, err := methodVectorsOf(q, taskID, e.Surface, e.RiskArea)
+	vectors, err := methodVectorsOf(ctx, q, taskID, e.Surface, e.RiskArea)
 	if err != nil {
 		return false, fmt.Errorf("read the methods of a surface: %w", err)
 	}

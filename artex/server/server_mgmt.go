@@ -135,6 +135,12 @@ func (b *bodyLimitWriter) Flush() {
 	}
 }
 
+// FlushError lets http.ResponseController report a failed flush. Without it the
+// controller stops at Flush above, which has no error to return.
+func (b *bodyLimitWriter) FlushError() error {
+	return http.NewResponseController(b.ResponseWriter).Flush()
+}
+
 func (b *bodyLimitWriter) Unwrap() http.ResponseWriter { return b.ResponseWriter }
 
 // limitRequestBody caps a non-multipart body at decodeMaxBytes and passes the
@@ -979,6 +985,10 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 	}
 	agents, _ := json.Marshal(body.Agents)
 	if err := pg.UpdateTool(key, body.Description, body.Schema, agents, body.Enabled); err != nil {
+		if errors.Is(err, db.ErrInvalidToolSchema) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -1738,28 +1748,66 @@ const (
 	maxSkillTotalBytes = 100 << 20 // 100MB total uncompressed
 	maxSkillFileBytes  = 20 << 20  // 20MB per extracted file
 	maxSkillEntries    = 4000      // max files in the archive
+	maxSkillYAMLBytes  = 16 << 10  // frontmatter read as YAML: its parser compares every pair of keys
 )
 
 // skillNameFromFrontmatter extracts the `name:` value from a SKILL.md's YAML
 // frontmatter (the block between the first two `---` lines). "" if absent.
-func skillNameFromFrontmatter(md []byte) string {
-	lines := strings.Split(string(md), "\n")
-	inFM := false
-	for _, ln := range lines {
-		t := strings.TrimSpace(ln)
-		if t == "---" {
+// It fails when a field has a type the skill loader refuses: the loader would
+// silently drop the whole frontmatter, mcps included. It also fails when the
+// frontmatter is too long to read as YAML: any other reading could give another
+// name than the loader does.
+func skillNameFromFrontmatter(md []byte) (string, error) {
+	// The loader reads frontmatter only at the very start of the file, up to the
+	// first line that starts with "---", whatever follows on that line.
+	raw, loaded := strings.CutPrefix(string(md), "---")
+	if loaded {
+		raw, _, loaded = strings.Cut(strings.TrimLeft(raw, "\r\n"), "\n---")
+	}
+	if !loaded { // not frontmatter for the loader: take the first block between --- lines
+		inFM := false
+		var block []string
+		for ln := range strings.SplitSeq(string(md), "\n") {
 			if !inFM {
-				inFM = true
+				inFM = strings.TrimSpace(ln) == "---"
 				continue
 			}
-			break // end of frontmatter
+			if strings.TrimRight(ln, " \t\r") == "---" { // indented, it is part of a value
+				break
+			}
+			block = append(block, ln)
 		}
-		if inFM && strings.HasPrefix(t, "name:") {
-			v := strings.TrimSpace(strings.TrimPrefix(t, "name:"))
-			return strings.Trim(v, `"'`) // a quoted Chinese name is accepted too
+		raw = strings.Join(block, "\n")
+	}
+	// Read it as YAML, like the skill parser does. These are its text fields.
+	var fm struct {
+		Name          string `yaml:"name"`
+		Description   string `yaml:"description"`
+		License       string `yaml:"license"`
+		Compatibility string `yaml:"compatibility"`
+		WhenToUse     string `yaml:"whenToUse"`
+		WhenToUseUS   string `yaml:"when_to_use"`
+	}
+	if len(raw) <= maxSkillYAMLBytes {
+		err := yaml.Unmarshal([]byte(raw), &fm)
+		if err == nil {
+			return fm.Name, nil // as the loader reads it: validSkillName rejects outer spaces
+		}
+		var typeErr *yaml.TypeError
+		if loaded && errors.As(err, &typeErr) {
+			return "", err
+		}
+	} else if loaded {
+		return "", fmt.Errorf("longer than %d KiB", maxSkillYAMLBytes>>10)
+	}
+	// Invalid YAML (an unquoted ": " in the description, say), or not frontmatter
+	// for the loader: take the name line.
+	for ln := range strings.SplitSeq(raw, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(ln), "name:"); ok {
+			return strings.Trim(strings.TrimSpace(v), `"'`), nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // fsUploadSkill installs a skill from an uploaded .zip. The archive must contain a
@@ -1820,7 +1868,11 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "failed to read SKILL.md: "+err.Error())
 		return
 	}
-	name := skillNameFromFrontmatter(md)
+	name, err := skillNameFromFrontmatter(md)
+	if err != nil {
+		writeErr(w, 400, "invalid SKILL.md frontmatter: "+err.Error())
+		return
+	}
 	if name == "" && prefix != "" {
 		name = path.Base(strings.TrimSuffix(prefix, "/"))
 	}
@@ -2754,6 +2806,13 @@ func sameRedirectHost(a, b *url.URL) bool {
 	return ha != "" && ha == hb
 }
 
+// Addresses a container runtime gives its host that the checks below would
+// refuse. An allow-listed endpoint may resolve to one. Add single addresses
+// only, never a range.
+var modelHostGatewayAddrs = []netip.Addr{
+	netip.MustParseAddr("0.250.250.254"), // OrbStack host.docker.internal
+}
+
 // Ranges that are not public Internet addresses and that
 // intercept.IsNonPublicAddr does not cover. The shared ones are in use on
 // private networks (overlay networks, fake-IP resolvers), so an allow-listed
@@ -2815,7 +2874,8 @@ func (s *Server) isBlockedModelAddr(addr netip.Addr, allowPrivate bool) bool {
 		// unique-local private addresses, or the shared ranges above, but never
 		// link-local, unspecified, multicast, reserved, or instance-metadata
 		// addresses (such as 169.254.169.254, 100.100.100.200 or fd00:ec2::254).
-		if addr.IsLoopback() {
+		// The listed host gateway addresses are allowed too.
+		if addr.IsLoopback() || slices.Contains(modelHostGatewayAddrs, addr) {
 			return false
 		}
 		if (addr.IsPrivate() || shared) && intercept.ValidateExemptionHost(addr.String()) == nil {

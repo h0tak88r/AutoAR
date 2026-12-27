@@ -245,6 +245,7 @@ func ingestScanFindings(scanID string, includeInfo bool) (hits, created int) {
 		}
 	}
 
+	var fresh []*db.Finding
 	for _, f := range all {
 		if created >= maxNewFindingsPerScan {
 			break
@@ -270,9 +271,11 @@ func ingestScanFindings(scanID string, includeInfo bool) (hits, created int) {
 		}
 		if isNew {
 			created++
+			fresh = append(fresh, rec)
 		}
 		hits++
 	}
+	queueHitReports(scanID, fresh)
 	return hits, created
 }
 

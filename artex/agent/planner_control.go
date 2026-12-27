@@ -39,6 +39,7 @@ var plannerControlOverviewKeys = []string{
 	"planning_continuations_error",
 	"open_intents", "running_intents",
 	"paused_intents", "paused_intents_total", "paused_intents_error", "paused_work_instruction",
+	"wait_candidates", "wait_candidates_has_more", "wait_candidates_error",
 	"frontier_open", "done_intents_total",
 	"findings_total", "finding_list", "facts", "stagnation_warning", "unlocked_chains", "hypothesis_reassessment", "coverage",
 	"capabilities_held", "capabilities_required", "capabilities_closed",

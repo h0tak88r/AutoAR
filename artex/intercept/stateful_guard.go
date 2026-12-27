@@ -41,7 +41,7 @@ const (
 	leaseSummaryMaxRunes = 160
 
 	// LeaseHandOver is how long the holder of a host may send no change to it before the
-	// host passes to the first one in line (AutoAR, autoar_lease_queue.go).
+	// host passes to the best one in line (AutoAR, autoar_lease_queue.go).
 	LeaseHandOver = 120 * time.Second
 )
 
@@ -122,10 +122,12 @@ type StatefulTargetGuard struct {
 	now       func() time.Time
 
 	// AutoAR, see autoar_lease_queue.go.
-	lines  map[string]*hostLine   // taskID+"\x00"+host
-	actors map[string]*leaseActor // actorKey
-	order  uint64                 // counts what changed on the hosts
-	runs   map[string]knownRun    // actorKey
+	lines   map[string]*hostLine   // taskID+"\x00"+host
+	actors  map[string]*leaseActor // actorKey
+	order   uint64                 // counts what changed on the hosts
+	runs    map[string]knownRun    // actorKey
+	lined   bool                   // UseLine
+	signIns map[string][]signIn    // taskID+"\x00"+host
 }
 
 func NewStatefulTargetGuard() *StatefulTargetGuard {
@@ -136,6 +138,7 @@ func NewStatefulTargetGuard() *StatefulTargetGuard {
 		lines:     map[string]*hostLine{},
 		actors:    map[string]*leaseActor{},
 		runs:      map[string]knownRun{},
+		signIns:   map[string][]signIn{},
 	}
 }
 
@@ -320,7 +323,11 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 		}
 	}
 
-	g.passOn(key, now, ttl) // AutoAR
+	me := g.asks(key, taskID, intentID, summary, now) // AutoAR
+	if by, ok := g.first(key, me, now, ttl); ok {
+		g.refuse(key, taskID, me)
+		return false, buildLeaseStatus(chost, by, now, ttl)
+	}
 	if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 		if entry.intentID == intentID {
 			entry.lastBeat = now
@@ -333,8 +340,7 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 		}
 		beatAge := nonNegDuration(now.Sub(entry.lastBeat))
 		if beatAge < ttl {
-			g.stand(key, taskID, leaseWaiter{intentID, summary}) // AutoAR
-			return false, buildLeaseStatus(chost, entry, now, ttl)
+			return true, g.passOn(key, taskID, me, now, ttl) // AutoAR
 		}
 		heldAge := nonNegDuration(now.Sub(entry.acquiredAt))
 		slog.Warn("[stateful-guard] taking over stale mutation lease",
@@ -348,7 +354,7 @@ func (g *StatefulTargetGuard) acquireMutationLeaseStatusCtx(ctx context.Context,
 		)
 	}
 
-	g.grant(key, leaseWaiter{intentID, summary}, now) // AutoAR
+	g.grant(key, me, now) // AutoAR
 	g.got(key, taskID, intentID)
 	return true, buildLeaseStatus(chost, g.leases[key], now, ttl)
 }
@@ -388,22 +394,18 @@ func (g *StatefulTargetGuard) acquireMutationLeasesStatus(taskID string, hosts [
 
 	for _, chost := range chosts {
 		key := taskID + "\x00" + chost
-		g.passOn(key, now, ttl) // AutoAR
-		entry, ok := g.leases[key]
-		if !ok || entry.intentID == 0 || entry.intentID == intentID {
-			continue
-		}
-		beatAge := nonNegDuration(now.Sub(entry.lastBeat))
-		if beatAge < ttl {
-			g.stand(key, taskID, leaseWaiter{intentID, summary}) // AutoAR
-			return false, chost, buildLeaseStatus(chost, entry, now, ttl)
+		me := g.asks(key, taskID, intentID, summary, now) // AutoAR
+		if by, ok := g.first(key, me, now, ttl); ok {
+			g.refuse(key, taskID, me)
+			return false, chost, buildLeaseStatus(chost, by, now, ttl)
 		}
 	}
 
 	var last LeaseStatus
 	for _, chost := range chosts {
 		key := taskID + "\x00" + chost
-		g.got(key, taskID, intentID) // AutoAR
+		me := g.asks(key, taskID, intentID, summary, now) // AutoAR
+		g.got(key, taskID, intentID)
 		if entry, ok := g.leases[key]; ok && entry.intentID != 0 {
 			if entry.intentID == intentID {
 				entry.lastBeat, entry.lastChange = now, now
@@ -416,6 +418,10 @@ func (g *StatefulTargetGuard) acquireMutationLeasesStatus(taskID string, hosts [
 			}
 			heldAge := nonNegDuration(now.Sub(entry.acquiredAt))
 			beatAge := nonNegDuration(now.Sub(entry.lastBeat))
+			if beatAge < ttl { // AutoAR
+				last = g.passOn(key, taskID, me, now, ttl)
+				continue
+			}
 			slog.Warn("[stateful-guard] taking over stale mutation lease",
 				"task_id", taskID,
 				"host", chost,
@@ -426,7 +432,7 @@ func (g *StatefulTargetGuard) acquireMutationLeasesStatus(taskID string, hosts [
 				"ttl_s", int64(ttl/time.Second),
 			)
 		}
-		g.grant(key, leaseWaiter{intentID, summary}, now) // AutoAR
+		g.grant(key, me, now) // AutoAR
 		last = buildLeaseStatus(chost, g.leases[key], now, ttl)
 	}
 	return true, "", last
@@ -544,6 +550,7 @@ func (g *StatefulTargetGuard) WaitForMutationLease(ctx context.Context, taskID, 
 		}
 		rem := maxWait - time.Since(startWall)
 		if rem <= 0 {
+			g.leaveLine(taskID, chost, intentID) // AutoAR
 			return res
 		}
 		step := pollInterval
@@ -734,8 +741,11 @@ var (
 	// Only curl parses these as values: wget's -T is a timeout and its -d is
 	// debug output, and HTTPie and xh use -d for download and -F for
 	// follow-redirects, so this stays scoped to a curl invocation.
-	curlShortBodyRe      = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s-[0-46BGIJLMNORSVZafgijklnpqsv#]*[dFT]`)
-	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
+	curlShortBodyRe = regexp.MustCompile(`\bcurl(?:ie)?\b[^;&|]*\s-[0-46BGIJLMNORSVZafgijklnpqsv#]*[dFT]`)
+	// A urlopen body is not matched here: data= inside the quoted URL is
+	// query text, not an argument, and only the argument scan in
+	// scriptPositionalMethodMutating tells the two apart.
+	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["'])`)
 	// The option sequence must consume the values of value-taking options
 	// (--timeout 5, -a user:pass), or the value is read as the first
 	// positional and an explicit method after it is missed. Parsed commands
@@ -874,7 +884,7 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 	endOfOptions := false
 	for i := 0; i < len(rest); i++ {
 		w := rest[i]
-		if endOfOptions || !w.Literal {
+		if endOfOptions || !w.Literal || w.envExpands {
 			// A word built at run time still occupies a positional slot, so
 			// a literal item after it is not read as the method or URL.
 			positionals = append(positionals, w)
@@ -925,8 +935,14 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 		}
 	}
 
+	if len(positionals) >= 2 && (!positionals[0].Literal || positionals[0].envExpands) && httpieURLLike(positionals[1]) {
+		// The URL comes second, so the expanded word before it is the
+		// method, and it may be a mutating one.
+		return !localOnly(), localOnly()
+	}
+
 	items := positionals
-	if len(positionals) >= 2 && positionals[0].Literal {
+	if len(positionals) >= 2 && positionals[0].Literal && !positionals[0].envExpands {
 		if isMutatingHTTPMethod(positionals[0].Value) {
 			return true, localOnly()
 		}
@@ -952,7 +968,7 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 		return true, false
 	}
 	for _, item := range items {
-		if item.Literal {
+		if item.Literal && !item.envExpands {
 			if httpieDataItem(item.Value) {
 				return true, false
 			}
@@ -981,10 +997,13 @@ func httpieArgsMutating(prog string, rest []callWord) (mutating bool, localOnlyM
 // JSON body item count:=3, while Authorization:"Bearer $TOKEN" keeps
 // its fixed header prefix.
 func httpieExpandedItemClearlyNonBody(item callWord) bool {
-	if item.word == nil {
-		return false
+	tok := item.Value
+	if !item.envExpands {
+		if item.word == nil {
+			return false
+		}
+		tok = renderWordUnquotedShallow(item.word)
 	}
-	tok := renderWordUnquotedShallow(item.word)
 	for i := 0; i < len(tok); i++ {
 		switch tok[i] {
 		case '\\':
@@ -1005,6 +1024,33 @@ func httpieExpandedItemClearlyNonBody(item callWord) bool {
 		}
 	}
 	return false
+}
+
+// httpieURLLike reports whether the word after an expanded first positional
+// reads as the URL rather than as a request item. An item is a name followed by
+// a separator, so a word with no separator, or with a slash before it, is a URL.
+// A query parameter is the exception: its name may hold a slash (filter/name==1).
+func httpieURLLike(w callWord) bool {
+	tok := w.Value
+	if !w.Literal && w.word != nil {
+		tok = renderWordUnquotedShallow(w.word)
+	}
+	i := strings.IndexAny(tok, ":=@")
+	if i >= 0 && strings.HasPrefix(tok[i:], "==") && !strings.Contains(tok[:i], "?") {
+		return false
+	}
+	if i < 0 || strings.Contains(tok[:i], "/") {
+		return true
+	}
+	if tok[i] != ':' {
+		return false
+	}
+	name, value := tok[:i], tok[i+1:]
+	if name == "" || strings.HasPrefix(value, "//") {
+		return true // :8080/path is HTTPie's shorthand for localhost
+	}
+	port, _, _ := strings.Cut(value, "/")
+	return isAllDigits(port) && (name == "localhost" || strings.Contains(name, "."))
 }
 
 // httpieMethodLike reports whether a positional reads as an explicit HTTP
@@ -1126,6 +1172,24 @@ func collectParamRefs(words ...*syntax.Word) []string {
 			}
 			return true
 		})
+	}
+	return refs
+}
+
+// envParamRe matches a ${NAME} reference, the only form env -S expands.
+var envParamRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// envParamRefs returns the variables env -S expands in the given words. Those
+// words come from its string, so there is no parsed word to read them from.
+func envParamRefs(words ...callWord) []string {
+	var refs []string
+	for _, w := range words {
+		if !w.envExpands {
+			continue
+		}
+		for _, m := range envParamRe.FindAllStringSubmatch(w.Value, -1) {
+			refs = append(refs, m[1])
+		}
 	}
 	return refs
 }
@@ -1450,6 +1514,12 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		if (p == "curl" || p == "curlie") && curlShortBodyRe.MatchString(shallow) {
 			return true
 		}
+		// A config file, an abbreviated long option and a curl --expand-
+		// form send the same mutating request under spellings the literal
+		// patterns above do not match.
+		if configFileOrAbbreviatedOptionMutating(p, rest) {
+			return true
+		}
 		return false
 	}
 	if isScriptInterpreter(p) {
@@ -1461,8 +1531,48 @@ func commandMatchesMutatingHTTP(prog string, rest []callWord, shallow string, st
 		return false
 	}
 	// find's -exec and GNU parallel's command list keep their child as a
-	// separate argv, which the shell parser never descends into.
+	// separate argv, which the shell parser never descends into. A substitution
+	// keeps its place there, so `parallel -P $(nproc) curl` still has an operand
+	// between -P and curl.
+	if stmt != nil {
+		if _, ok := stmt.Cmd.(*syntax.CallExpr); ok {
+			shallow = renderStmtSubst(stmt, substPlaceholder)
+		}
+	}
 	return mutatingThroughExecWrapper(shallow)
+}
+
+// readingMutatesHTTP reports whether one reading of a statement behind a wrapper
+// sends a mutating request, itself or through adb shell, sh -c or eval.
+func readingMutatesHTTP(r wrappedCommand, shallow string, stmt *syntax.Stmt, depth int) bool {
+	if r.prog == "adb" {
+		isShell, remote := adbShellRemoteWords(r.rest)
+		if !isShell {
+			return false
+		}
+		_, mutating, _ := adbShellHTTPAction(remote, depth+1)
+		return mutating
+	}
+	payload, ok := extractShellDashCPayload(r.prog, r.rest)
+	if !ok {
+		payload, ok = extractEvalPayload(r.prog, r.rest)
+	}
+	if ok {
+		if _, mutating, _, parsed, _, _ := classifyShellCommand(payload, depth+1); parsed {
+			return mutating
+		}
+		return textMatchesMutatingHTTP(payload)
+	}
+	return commandMatchesMutatingHTTP(r.prog, r.rest, shallow, stmt, depth)
+}
+
+// clientMutatesHTTP reports whether words, a command line found in a script,
+// may run an HTTP client that sends a mutating request.
+func clientMutatesHTTP(words []callWord, text string, depth int) bool {
+	readings, incomplete := unwrapReadings(words)
+	return incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool {
+		return httpClientProgs[strings.ToLower(r.prog)] && commandMatchesMutatingHTTP(r.prog, r.rest, text, nil, depth)
+	})
 }
 
 func extractScriptPayloads(prog string, rest []callWord, stmt *syntax.Stmt) []string {
@@ -1671,17 +1781,23 @@ func extractScriptLiterals(s string) []scriptLiteralSpan {
 	return out
 }
 
+// isCommandWrapperName reports whether prog runs the rest of its own argv as a
+// command, so unwrapReadings can step past it. The runners in wrapperSpecs
+// that take the command as text (su, runuser and script, with -c) or after
+// their own template syntax (parallel, see parallelChild) are not among them.
 func isCommandWrapperName(prog string) bool {
 	switch prog {
-	case "env", "timeout", "command", "nohup", "time", "nice", "sudo", "stdbuf", "xargs", "exec", "busybox":
+	case "time", "busybox":
 		return true
-	default:
+	case "su", "runuser", "script", "parallel":
 		return false
 	}
+	_, ok := wrapperSpecs[prog]
+	return ok
 }
 
 func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
-	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || curlShortBodyRe.MatchString(payload) {
+	if mutatingScriptCallRe.MatchString(payload) || oneLinerNamesMutatingCall(payload) || scriptPositionalMethodMutating(payload) || curlShortBodyRe.MatchString(payload) || configFileTextMutating(payload) {
 		return true
 	}
 	if depth >= 3 {
@@ -1709,10 +1825,9 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 		if len(fields) > 0 {
 			words := make([]callWord, len(fields))
 			for i, f := range fields {
-				words[i] = callWord{Value: f, Literal: true}
+				words[i] = callWord{Value: f, Literal: true, AssignLike: hasAssignPrefix(f)}
 			}
-			uProg, uRest := unwrapSimpleCommand(words)
-			if httpClientProgs[strings.ToLower(uProg)] && commandMatchesMutatingHTTP(uProg, uRest, lit, nil, depth+1) {
+			if clientMutatesHTTP(words, lit, depth+1) {
 				return true
 			}
 		}
@@ -1739,15 +1854,13 @@ func scriptPayloadMatchesMutatingHTTP(prog, payload string, depth int) bool {
 			if val == "" {
 				continue
 			}
-			group = append(group, callWord{Value: val, Literal: true})
+			group = append(group, callWord{Value: val, Literal: true, AssignLike: hasAssignPrefix(val)})
 			rawParts = append(rawParts, val)
 		}
 		if len(group) < 2 {
 			continue
 		}
-		uProg, uRest := unwrapSimpleCommand(group)
-		joined := strings.Join(rawParts, " ")
-		if httpClientProgs[strings.ToLower(uProg)] && commandMatchesMutatingHTTP(uProg, uRest, joined, nil, depth+1) {
+		if clientMutatesHTTP(group, strings.Join(rawParts, " "), depth+1) {
 			return true
 		}
 	}
@@ -1760,8 +1873,10 @@ func textMatchesMutatingHTTP(text string) bool {
 		mutatingRawRequestLineRe.MatchString(text) ||
 		mutatingBodyFlagRe.MatchString(text) ||
 		curlShortBodyRe.MatchString(text) ||
+		configFileTextMutating(text) ||
 		mutatingScriptCallRe.MatchString(text) ||
 		oneLinerNamesMutatingCall(text) ||
+		scriptPositionalMethodMutatingShallow(text) ||
 		httpieMutatingRe.MatchString(text)
 }
 
@@ -1808,73 +1923,57 @@ func extractShellCommandText(toolName string, input json.RawMessage, renderedTex
 	return "", false
 }
 
-func unwrapSimpleCommand(words []callWord) (string, []callWord) {
+// wrappedCommand is one reading of a command line that starts with wrappers: the
+// program, its arguments, and the words in front of it, which are the wrappers
+// with their options and assignments, those from an env -S string included.
+type wrappedCommand struct {
+	prog           string
+	rest, wrappers []callWord
+}
+
+// unwrapReadings returns every command the words may run. There is more than one
+// when a wrapper has an option its table does not know, which may or may not
+// take the next word as its value. The first reading takes such an option as a
+// flag. incomplete reports that some readings were left out, so a caller that
+// looks for a mutation has to assume there is one.
+func unwrapReadings(words []callWord) (readings []wrappedCommand, incomplete bool) {
+	for queue := [][]callWord{words}; len(queue) > 0; queue = queue[1:] {
+		if len(readings) >= argvMaxWrapperCandidates {
+			return readings, true
+		}
+		r, others, truncated := unwrapWrapperWords(queue[0])
+		readings = append(readings, r)
+		queue = append(queue, others...)
+		incomplete = incomplete || truncated
+	}
+	return readings, incomplete
+}
+
+// unwrapWrapperWords returns the first reading of words, and the command lines
+// the other readings start from. truncated reports that more were left out.
+func unwrapWrapperWords(words []callWord) (cmd wrappedCommand, others [][]callWord, truncated bool) {
+	all := words
+	defer func() { cmd.wrappers = all[:len(all)-len(words)] }()
 	for len(words) > 0 {
 		if !words[0].Literal {
 			if words[0].word != nil && len(words[0].word.Parts) == 1 {
 				if lit, ok := words[0].word.Parts[0].(*syntax.Lit); ok && path.Base(lit.Value) == "[" {
-					return "[", words[1:]
+					return wrappedCommand{prog: "[", rest: words[1:]}, others, truncated
 				}
 			}
 			base, ok := programBase(words[0].word)
 			if !ok {
-				return "", words
+				return wrappedCommand{rest: words}, others, truncated
 			}
-			return base, words[1:]
+			return wrappedCommand{prog: base, rest: words[1:]}, others, truncated
 		}
 		prog := path.Base(words[0].Value)
 		rest := words[1:]
+		if !isCommandWrapperName(prog) {
+			return wrappedCommand{prog: prog, rest: rest}, others, truncated
+		}
 		switch prog {
-		case "env":
-			i := 0
-			for i < len(rest) {
-				if rest[i].AssignLike {
-					i++
-					continue
-				}
-				if !rest[i].Literal {
-					break
-				}
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				if tok == "-u" || tok == "-C" || tok == "--unset" || tok == "--chdir" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			words = rest[min(i, len(rest)):]
-		case "timeout":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				if tok == "-k" || tok == "-s" || tok == "--kill-after" || tok == "--signal" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			// Skip timeout duration argument.
-			if i < len(rest) {
-				i++
-			}
-			words = rest[min(i, len(rest)):]
-		case "command", "nohup", "time":
+		case "time":
 			i := 0
 			for i < len(rest) && rest[i].Literal && strings.HasPrefix(rest[i].Value, "-") {
 				if rest[i].Value == "--" {
@@ -1883,114 +1982,168 @@ func unwrapSimpleCommand(words []callWord) (string, []callWord) {
 				}
 				i++
 			}
-			words = rest[min(i, len(rest)):]
-		case "nice":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "-n" || tok == "--adjustment" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			words = rest[min(i, len(rest)):]
-		case "sudo":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				if tok == "-u" || tok == "-g" || tok == "-C" || tok == "-p" || tok == "-h" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			words = rest[min(i, len(rest)):]
-		case "stdbuf":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "-i" || tok == "-o" || tok == "-e" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			words = rest[min(i, len(rest)):]
-		case "exec":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				if tok == "-a" {
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
-			}
-			if i >= len(rest) {
-				return prog, rest
-			}
-			words = rest[min(i, len(rest)):]
+			words = rest[i:]
+			continue
 		case "busybox":
 			if len(rest) == 0 || (rest[0].Literal && strings.HasPrefix(rest[0].Value, "-")) {
-				return prog, rest
+				return wrappedCommand{prog: prog, rest: rest}, others, truncated
 			}
 			words = rest
-		case "xargs":
-			i := 0
-			for i < len(rest) && rest[i].Literal {
-				tok := rest[i].Value
-				if tok == "--" {
-					i++
-					break
-				}
-				switch tok {
-				case "-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
-					"--arg-file", "--delimiter",
-					"--max-lines", "--max-args", "--max-procs", "--max-chars",
-					"--process-slot-var":
-					i += 2
-					continue
-				}
-				if strings.HasPrefix(tok, "-") {
-					i++
-					continue
-				}
-				break
+			continue
+		case "env":
+			if split, ok := envSplitStringWords(rest); ok {
+				all = slices.Concat(all[:len(all)-len(words)], split)
+				words = split
+				continue
 			}
-			if i >= len(rest) {
-				return prog, rest
-			}
-			words = rest[min(i, len(rest)):]
-		default:
-			return prog, rest
+		}
+		candidates, more := wrappedCandidates(prog, rest)
+		truncated = truncated || more
+		if len(candidates) == 0 {
+			return wrappedCommand{prog: prog, rest: rest}, others, truncated
+		}
+		words = candidates[0]
+		others = append(others, candidates[1:]...)
+	}
+	return wrappedCommand{}, others, truncated
+}
+
+// wrappedCandidates is stripOneWrapperCandidates for a wrapper that also reads
+// options after an assignment: sudo A=1 -u root id.
+func wrappedCandidates(prog string, args []callWord) (out [][]callWord, truncated bool) {
+	out, truncated = stripOneWrapperCandidates(prog, args)
+	for i := 0; wrapperSpecs[prog].skipAssigns && i < len(out); {
+		if !isWrapperOption(prog, out[i][0]) {
+			i++
+			continue
+		}
+		next, more := stripOneWrapperCandidates(prog, out[i])
+		out = slices.Replace(out, i, i+1, next...)
+		truncated = truncated || more
+		if len(out) > argvMaxWrapperCandidates {
+			return out[:argvMaxWrapperCandidates], true
 		}
 	}
-	return "", nil
+	return out, truncated
+}
+
+// isWrapperOption reports whether stripOneWrapperCandidates reads w as an option
+// of prog. A bare "-" is one only for env.
+func isWrapperOption(prog string, w callWord) bool {
+	if w.Value == "-" {
+		return w.Literal && wrapperSpecs[prog].allowBareMin
+	}
+	return w.Literal && strings.HasPrefix(w.Value, "-")
+}
+
+// envSplitStringWords returns the command line that env -S/--split-string
+// builds: env itself, the options before the string (--argv0 may name a host),
+// the words of the string, then the arguments after it. env
+// reads its own options and assignments from the string too, so the result
+// starts with env again. ok is false when args carry no fixed split string.
+func envSplitStringWords(args []callWord) (words []callWord, ok bool) {
+	spec := wrapperSpecs["env"]
+	for i := 0; i < len(args) && args[i].Literal; i++ {
+		before, tok := args[:i], args[i].Value
+		if tok == "--" || !strings.HasPrefix(tok, "-") {
+			return nil, false
+		}
+		text, attached, found := "", false, false
+		if name, isLong := strings.CutPrefix(tok, "--"); isLong {
+			name, text, attached = strings.Cut(name, "=")
+			if name == "help" || name == "version" {
+				return nil, false
+			}
+			found = name == "split-string"
+			if !found && !attached && spec.longArg[name] {
+				i++
+			}
+		} else if j := strings.IndexAny(tok, "S"+spec.shortArg); j > 0 {
+			// The first option in a bundle that takes a value takes the rest
+			// of the word, or the next word when nothing is left.
+			text, attached = tok[j+1:], j+1 < len(tok)
+			found = tok[j] == 'S'
+			if !found && !attached {
+				i++
+			}
+		}
+		if !found {
+			continue
+		}
+		if !attached {
+			i++
+			if i >= len(args) || !args[i].Literal {
+				return nil, false
+			}
+			text = args[i].Value
+		}
+		env := []callWord{{Value: "env", Literal: true}}
+		return slices.Concat(env, before, splitStringWords(text), args[i+1:]), true
+	}
+	return nil, false
+}
+
+// splitStringWords splits text by the rules of GNU env -S. They differ from the
+// shell's: operators are plain text, \_ is a blank, \n and the like are
+// characters of the word, \c drops the rest and a # that starts a word begins a
+// comment. A word env expands ${NAME} in is not
+// literal, except one with blanks: that is a payload such as sh -c's, which has
+// to stay readable.
+func splitStringWords(text string) []callWord {
+	var words []callWord
+	var sb strings.Builder
+	inWord, expands := false, false
+	flush := func() {
+		if inWord {
+			v := sb.String()
+			literal := !expands || strings.ContainsAny(v, " \t\n")
+			words = append(words, callWord{Value: v, Literal: literal, AssignLike: hasAssignPrefix(v), envExpands: expands})
+		}
+		sb.Reset()
+		inWord, expands = false, false
+	}
+	var quote byte
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch {
+		case c == '\\' && i+1 < len(text):
+			i++
+			e := text[i]
+			switch {
+			case quote == '\'' && e != '\\' && e != '\'':
+				sb.WriteByte('\\')
+				sb.WriteByte(e)
+			case quote == 0 && e == '_':
+				flush()
+				continue
+			case quote == 0 && e == 'c':
+				flush()
+				return words
+			case strings.IndexByte("_fnrtv", e) >= 0:
+				sb.WriteByte(" \f\n\r\t\v"[strings.IndexByte("_fnrtv", e)])
+			default:
+				sb.WriteByte(e)
+			}
+			inWord = true
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+			inWord = true
+		case quote == 0 && strings.IndexByte(" \t\n\v\f\r", c) >= 0:
+			flush()
+		case quote == 0 && c == '#' && !inWord:
+			return words
+		default:
+			if quote != '\'' && strings.HasPrefix(text[i:], "${") {
+				expands = true
+			}
+			sb.WriteByte(c)
+			inWord = true
+		}
+	}
+	flush()
+	return words
 }
 
 // adbShellRemoteWords parses adb global flags and reports whether the command
@@ -2186,6 +2339,12 @@ func renderWordUnquotedShallow(w *syntax.Word) string {
 }
 
 func renderWordShallow(w *syntax.Word) string {
+	return renderWordSubst(w, "")
+}
+
+// renderWordSubst renders a word with subst in place of each command or process
+// substitution.
+func renderWordSubst(w *syntax.Word, subst string) string {
 	if w == nil {
 		return ""
 	}
@@ -2194,13 +2353,13 @@ func renderWordShallow(w *syntax.Word) string {
 	for _, part := range w.Parts {
 		switch p := part.(type) {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
-			continue
+			sb.WriteString(subst)
 		case *syntax.DblQuoted:
 			sb.WriteByte('"')
 			for _, qp := range p.Parts {
 				switch qp.(type) {
 				case *syntax.CmdSubst, *syntax.ProcSubst:
-					continue
+					sb.WriteString(subst)
 				default:
 					_ = printer.Print(&sb, qp)
 				}
@@ -2214,6 +2373,10 @@ func renderWordShallow(w *syntax.Word) string {
 }
 
 func renderStmtShallow(stmt *syntax.Stmt) string {
+	return renderStmtSubst(stmt, "")
+}
+
+func renderStmtSubst(stmt *syntax.Stmt, subst string) string {
 	if stmt == nil {
 		return ""
 	}
@@ -2221,16 +2384,16 @@ func renderStmtShallow(stmt *syntax.Stmt) string {
 	if call, ok := stmt.Cmd.(*syntax.CallExpr); ok {
 		for _, a := range call.Assigns {
 			if a.Name != nil && a.Value != nil {
-				parts = append(parts, a.Name.Value+"="+renderWordShallow(a.Value))
+				parts = append(parts, a.Name.Value+"="+renderWordSubst(a.Value, subst))
 			}
 		}
 		for _, w := range call.Args {
-			parts = append(parts, renderWordShallow(w))
+			parts = append(parts, renderWordSubst(w, subst))
 		}
 	}
 	for _, r := range stmt.Redirs {
 		if r.Hdoc != nil {
-			parts = append(parts, renderWordShallow(r.Hdoc))
+			parts = append(parts, renderWordSubst(r.Hdoc, subst))
 		}
 	}
 	return strings.Join(parts, " ")
@@ -2284,11 +2447,11 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 	if err != nil {
 		// Unparseable inner shell (e.g. unmatched quotes in a deeplink URI):
 		// only treat as HTTP if the first token is an HTTP/script client.
-		prog, _ := unwrapSimpleCommand(remoteWords)
-		if adbRemoteHTTPClients[prog] {
+		readings, incomplete := unwrapReadings(remoteWords)
+		if incomplete || slices.ContainsFunc(readings, func(r wrappedCommand) bool { return adbRemoteHTTPClients[r.prog] }) {
 			var out []string
 			extractHostsFromText(remoteCmd, func(h string) { out = append(out, h) })
-			return out, textMatchesMutatingHTTP(remoteCmd), true
+			return out, incomplete || textMatchesMutatingHTTP(remoteCmd), true
 		}
 		return nil, false, false
 	}
@@ -2307,40 +2470,47 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 			words[i] = callWordOf(a)
 			words[i].word = a
 		}
-		prog, rest := unwrapAndroidRemoteCommand(words)
-		if payload, ok := extractShellDashCPayload(prog, rest); ok {
-			subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
-			outHosts = append(outHosts, subHosts...)
-			if subMut {
-				mutating = true
-			}
-			if subClient {
-				httpClient = true
-			}
-			return true
+		readings, incomplete := androidRemoteReadings(words)
+		if incomplete {
+			mutating, httpClient = true, true
+			extractHostsFromText(renderStmtShallow(stmt), func(h string) { outHosts = append(outHosts, h) })
 		}
-		if payload, ok := extractEvalPayload(prog, rest); ok {
-			subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
-			outHosts = append(outHosts, subHosts...)
-			if subMut {
-				mutating = true
-			}
-			if subClient {
-				httpClient = true
-			}
-			return true
-		}
-		if adbRemoteHTTPClients[prog] {
-			if httpieClientProgs[strings.ToLower(prog)] {
-				if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
-					return true
+		for _, r := range readings {
+			prog, rest := r.prog, r.rest
+			if payload, ok := extractShellDashCPayload(prog, rest); ok {
+				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
+				outHosts = append(outHosts, subHosts...)
+				if subMut {
+					mutating = true
 				}
+				if subClient {
+					httpClient = true
+				}
+				continue
 			}
-			httpClient = true
-			rendered := renderStmtShallow(stmt)
-			extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
-			if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth) {
-				mutating = true
+			if payload, ok := extractEvalPayload(prog, rest); ok {
+				subHosts, subMut, subClient := adbShellHTTPAction([]callWord{{Value: payload, Literal: true}}, depth+1)
+				outHosts = append(outHosts, subHosts...)
+				if subMut {
+					mutating = true
+				}
+				if subClient {
+					httpClient = true
+				}
+				continue
+			}
+			if adbRemoteHTTPClients[prog] {
+				if httpieClientProgs[strings.ToLower(prog)] {
+					if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
+						continue
+					}
+				}
+				httpClient = true
+				rendered := renderStmtShallow(stmt)
+				extractHostsFromText(rendered, func(h string) { outHosts = append(outHosts, h) })
+				if commandMatchesMutatingHTTP(prog, rest, rendered, stmt, depth) {
+					mutating = true
+				}
 			}
 		}
 		return true
@@ -2348,29 +2518,31 @@ func adbShellHTTPAction(remoteWords []callWord, depth int) (hosts []string, muta
 	return outHosts, mutating, httpClient
 }
 
-// unwrapAndroidRemoteCommand strips common wrappers inside `adb shell`
-// (`su`, `run-as`, `env`, `timeout`, etc.) to find the executed binary.
-func unwrapAndroidRemoteCommand(words []callWord) (string, []callWord) {
-	for len(words) > 0 {
-		prog, rest := unwrapSimpleCommand(words)
-		switch prog {
+// androidRemoteReadings is unwrapReadings for a command inside `adb shell`: it
+// also steps past su and run-as to find the executed binary.
+func androidRemoteReadings(words []callWord) (out []wrappedCommand, incomplete bool) {
+	readings, incomplete := unwrapReadings(words)
+	for _, r := range readings {
+		rest := r.rest
+		i := 0
+		switch r.prog {
 		case "su":
-			i := 0
 			for i < len(rest) && rest[i].Literal {
 				tok := rest[i].Value
 				if tok == "-c" && i+1 < len(rest) && rest[i+1].Literal {
-					return "sh", []callWord{{Value: "-c", Literal: true}, rest[i+1]}
+					break
 				}
-				if tok == "0" || tok == "root" || strings.HasPrefix(tok, "-") {
-					i++
-					continue
+				if tok != "0" && tok != "root" && !strings.HasPrefix(tok, "-") {
+					break
 				}
-				break
+				i++
 			}
-			words = rest[i:]
+			if i+1 < len(rest) && rest[i].Literal && rest[i].Value == "-c" {
+				out = append(out, wrappedCommand{prog: "sh", rest: []callWord{{Value: "-c", Literal: true}, rest[i+1]}})
+				continue
+			}
 		case "run-as":
 			// run-as <package> [--user <id>] <cmd...>
-			i := 0
 			if i < len(rest) {
 				i++ // skip package name
 			}
@@ -2381,12 +2553,18 @@ func unwrapAndroidRemoteCommand(words []callWord) (string, []callWord) {
 				}
 				i++
 			}
-			words = rest[min(i, len(rest)):]
 		default:
-			return prog, rest
+			out = append(out, r)
+			continue
 		}
+		inner, more := androidRemoteReadings(rest[min(i, len(rest)):])
+		out = append(out, inner...)
+		incomplete = incomplete || more
 	}
-	return "", nil
+	if len(out) > argvMaxWrapperCandidates {
+		return out[:argvMaxWrapperCandidates], true
+	}
+	return out, incomplete
 }
 
 // classifyShellCommand analyzes a shell command AST so Android adb/am/content
@@ -2532,7 +2710,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		}
 		return idxs
 	}
-	// addWrapperWords handles the words unwrapSimpleCommand stripped
+	// addWrapperWords handles the words unwrapWrapperWords stripped
 	// before the nested shell or eval program (env assignments,
 	// timeout durations, sudo options). It returns the assignment
 	// names among them, whose values the payload reads as local
@@ -2540,13 +2718,9 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 	// segment, assignments under their variable name, so a value
 	// supplied through a wrapper is filtered by payload reads the
 	// same way as a prefix assignment.
-	addWrapperWords := func(words, rest []callWord, segment bool) map[string]bool {
+	addWrapperWords := func(wrappers []callWord, segment bool) map[string]bool {
 		localNames := map[string]bool{}
-		prefix := len(words) - len(rest) - 1
-		if prefix <= 0 {
-			return localNames
-		}
-		for _, w := range words[:prefix] {
+		for _, w := range wrappers {
 			text := w.Value
 			if !w.Literal && w.word != nil {
 				text = renderWordShallow(w.word)
@@ -2556,6 +2730,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 					localNames[m[1]] = true
 					if segment {
 						idx := addSegment(text, m[1])
+						addUses(envParamRefs(w), false, idx)
 						if w.word != nil {
 							addUses(collectParamRefs(w.word), false, idx)
 						}
@@ -2565,6 +2740,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			}
 			if segment {
 				addSegment(text, "")
+				addUses(envParamRefs(w), false, -1)
 				if w.word != nil {
 					addUses(collectParamRefs(w.word), false, -1)
 				}
@@ -2745,7 +2921,19 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			words[i] = callWordOf(a)
 			words[i].word = a
 		}
-		prog, rest := unwrapSimpleCommand(words)
+		readings, incomplete := unwrapReadings(words)
+		prog, rest, wrappers := readings[0].prog, readings[0].rest, readings[0].wrappers
+		refs := slices.Concat(callParamRefs(call, stmt), envParamRefs(wrappers...), envParamRefs(rest...))
+		// The first reading is classified below. When another one mutates, or
+		// some were left out, the statement counts as a mutation of every host
+		// it names.
+		if shallow := renderStmtShallow(stmt); incomplete || slices.ContainsFunc(readings[1:], func(r wrappedCommand) bool {
+			return readingMutatesHTTP(r, shallow, stmt, depth)
+		}) {
+			mutating = true
+			addSegment(shallow, "")
+			addUses(refs, false, -1)
+		}
 
 		if prog == "adb" {
 			skippedNonHTTP = true
@@ -2760,13 +2948,13 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			}
 			// A deeplink variable feeds no HTTP request; a variable
 			// handed to a real HTTP client inside adb shell does.
-			addUses(callParamRefs(call, stmt), !httpClient, -1)
+			addUses(refs, !httpClient, -1)
 			return true
 		}
 
 		if isDirectAndroidCommand(prog, rest) {
 			skippedNonHTTP = true
-			addUses(callParamRefs(call, stmt), true, -1)
+			addUses(refs, true, -1)
 			return true
 		}
 
@@ -2812,11 +3000,13 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 						}
 						if j > payloadIdx {
 							idx := addSegment(text, strconv.Itoa(j-payloadIdx-1))
+							addUses(envParamRefs(w), false, idx)
 							if w.word != nil {
 								addUses(collectParamRefs(w.word), false, idx)
 							}
 						} else {
 							addSegment(text, "")
+							addUses(envParamRefs(w), false, -1)
 							if w.word != nil {
 								addUses(collectParamRefs(w.word), false, -1)
 							}
@@ -2826,7 +3016,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
-				localNames := addWrapperWords(words, rest, subSkipped)
+				localNames := addWrapperWords(wrappers, subSkipped)
 				addPayloadUses(call, stmt, subSkippedOnly, subOther, positionalCount, assignSegIdx, localNames)
 				return true
 			}
@@ -2852,7 +3042,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 				} else if shallow := renderStmtShallow(stmt); shallow != "" {
 					addSegment(shallow, "")
 				}
-				localNames := addWrapperWords(words, rest, subSkipped)
+				localNames := addWrapperWords(wrappers, subSkipped)
 				addPayloadUses(call, stmt, subSkippedOnly, subOther, -1, assignSegIdx, localNames)
 				return true
 			}
@@ -2873,7 +3063,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			sqlmapDirectMode(rest) &&
 			!commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
 			skippedNonHTTP = true
-			addUses(callParamRefs(call, stmt), true, -1)
+			addUses(refs, true, -1)
 			return true
 		}
 		// A local-only HTTPie request (--offline, xh --curl or
@@ -2885,7 +3075,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 		if httpieClientProgs[strings.ToLower(prog)] {
 			if mut, localOnly := httpieArgsMutating(strings.ToLower(prog), rest); localOnly && !mut {
 				skippedNonHTTP = true
-				addUses(callParamRefs(call, stmt), true, -1)
+				addUses(refs, true, -1)
 				return true
 			}
 		}
@@ -2893,7 +3083,7 @@ func classifyShellCommand(cmd string, depth int) (hosts []string, mutating bool,
 			addAssignmentSegments(call, words, stmt)
 		} else {
 			addSegment(shallow, "")
-			addUses(callParamRefs(call, stmt), false, -1)
+			addUses(refs, false, -1)
 		}
 		if commandMatchesMutatingHTTP(prog, rest, shallow, stmt, depth) {
 			mutating = true
@@ -2940,7 +3130,9 @@ type statefulAction struct {
 	hosts         []string
 	mutationHosts []string
 	mutating      bool
-	hidden        bool // AutoAR: it may change hosts that it does not name
+	hidden        bool     // AutoAR: it may change hosts that it does not name
+	signsIn       []string // AutoAR: hosts where it signs in, and with which accounts
+	accounts      []string
 }
 
 func (a *statefulAction) addHost(host string) {
@@ -3456,7 +3648,7 @@ func classifyHTTPActionDetailed(toolName string, input json.RawMessage, rendered
 	hosts, mutating := classifyHTTPActionOther(toolName, input, renderedText, explicitMethod)
 	action := statefulAction{hosts: hosts, mutating: mutating}
 	if mutating {
-		action.mutationHosts = append([]string(nil), hosts...)
+		action.mutationHosts = append([]string(nil), changedHosts(toolName, input, renderedText, explicitMethod, hosts)...) // AutoAR
 	}
 	return action, nil
 }
@@ -3608,7 +3800,7 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	}
 	mutationHosts := action.mutationHosts
 	if len(mutationHosts) == 0 && !action.hidden {
-		return nil
+		return g.beginSignIn(ctx, actor, action, toolName, input) // AutoAR
 	}
 	if acquired, conflictHost, st := g.acquireMutationLeasesStatus(actor.TaskID, mutationHosts, actor.IntentID, actor.IntentSummary); !acquired {
 		err := &LeaseConflictError{
@@ -3627,7 +3819,7 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 		markCoordinationError(ctx, toolName, err.Error())
 		return err
 	}
-	return nil
+	return g.beginSignIn(ctx, actor, action, toolName, input)
 }
 
 // CheckStatefulBaseline enforces only the pre-mutation baseline check. Wire
@@ -3649,13 +3841,13 @@ func requireStatefulBaselines(ctx context.Context, g *StatefulTargetGuard, actor
 	if err != nil {
 		return action, fmt.Errorf("cannot verify %s request for stateful execution: %w", toolName, err)
 	}
-	action.hidden = hidesChange(toolName, input, renderedText, explicitMethod, action) // AutoAR
 	for _, h := range action.mutationHosts {
 		if !g.HasBaseline(actor.TaskID, h) {
 			return action, fmt.Errorf("pre-mutation baseline required for host %s: perform a read-only GET baseline before mutating state", h)
 		}
 	}
-	if err := g.tellPassed(actor, action); err != nil { // AutoAR
+	action = withoutSoftCalls(toolName, input, renderedText, explicitMethod, action) // AutoAR
+	if err := g.tellPassed(actor, action); err != nil {                              // AutoAR
 		markCoordinationError(ctx, toolName, err.Error())
 		return action, err
 	}

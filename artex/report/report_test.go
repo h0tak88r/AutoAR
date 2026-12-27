@@ -384,6 +384,42 @@ func TestFindingExportsIncludeOnlyKnownCWEAndNormalizedSeverity(t *testing.T) {
 	}
 }
 
+func TestFindingExportsIncludeCVSSNextToCWE(t *testing.T) {
+	f := &db.DBFinding{ID: 73, Name: "Remote code execution", VulnClass: "cwe-78", Severity: "high",
+		CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}
+	md := SingleFindingMarkdown(f, time.Unix(0, 0))
+	if !strings.Contains(md, "- **CWE**: CWE-78\n- **CVSS**: 9.8 (critical) — CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H (rating differs from severity: high)") {
+		t.Fatalf("Markdown export missing CVSS line with mismatch note:\n%s", md)
+	}
+	if !strings.Contains(md, "[HIGH] Remote code execution") {
+		t.Fatalf("CVSS rating overwrote severity in heading:\n%s", md)
+	}
+
+	rows, err := csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{f})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[0][11] != "CWE" || rows[0][12] != "CVSS Vector" || rows[0][13] != "CVSS Score" || rows[0][14] != "CVSS Rating" {
+		t.Fatalf("CSV header = %v", rows[0])
+	}
+	if rows[1][11] != "CWE-78" || rows[1][12] != f.CVSSVector || rows[1][13] != "9.8" || rows[1][14] != "critical" || rows[1][3] != "high" {
+		t.Fatalf("CSV row = %v", rows[1])
+	}
+
+	// No vector: no CVSS line, empty CSV cells, as before.
+	plain := &db.DBFinding{ID: 74, Name: "Unscored", Severity: "low"}
+	if md := SingleFindingMarkdown(plain, time.Unix(0, 0)); strings.Contains(md, "**CVSS**") {
+		t.Fatalf("unscored finding gained a CVSS line:\n%s", md)
+	}
+	rows, err = csv.NewReader(bytes.NewReader(FindingsCSV([]*db.DBFinding{plain})[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows[1][12] != "" || rows[1][13] != "" || rows[1][14] != "" {
+		t.Fatalf("unscored CSV CVSS cells = %q/%q/%q, want empty", rows[1][12], rows[1][13], rows[1][14])
+	}
+}
+
 func TestFindingFilenameUnicodeAndIDSuffix(t *testing.T) {
 	// Vocalized Arabic should strip combining diacritics cleanly rather than inserting underscores.
 	arabic := FindingFilename(&db.DBFinding{

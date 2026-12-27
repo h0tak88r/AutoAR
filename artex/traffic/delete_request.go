@@ -129,7 +129,7 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 		case isPageKey(p.key):
 			hard = hard || deletePageRe.MatchString(p.value)
 		case saysGone(p):
-			state = !isRead(method)
+			state = !isRead(method) && !(method == http.MethodPost && asksAtEnd(x.last)) // and not the filter of a search
 		case deleteKeyRe.MatchString(p.key) && (isOn(p.value) || p.value == "" && !isRead(method)): // POST /bucket?delete
 			hard = true
 			if looksLikeID(p.value) && p.value != "1" {
@@ -166,6 +166,7 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 			}
 		}
 		d := deletion{what: describe(method, u), path: withoutVerbs(segs), ids: append(idParams(params), marked...), bad: bad, soft: !hard, tenants: x.tenants}
+		d.feature = d.soft && len(segs) > 0 && endsFeature(segs[len(segs)-1])
 		if hard || soft {
 			d.tenants = slices.Concat(d.tenants, placesOf(params))
 		}
@@ -203,6 +204,15 @@ func (x *exchange) findDeletes(header http.Header, body []byte) []deletion {
 		out = append(out, d)
 	}
 	return out
+}
+
+var featureRe = regexp.MustCompile(`^(?i:` + endWords + `)[-_.:]\w|^(?:` + endWords + `)[A-Z]`)
+
+// endsFeature reports disable-chat and cancelTrial, and not disable-user or cancel-all.
+func endsFeature(last string) bool {
+	word := stripVerb(last)
+	kind := kindOf(word)
+	return featureRe.MatchString(last) && word != "" && !isAccountKind(kind) && !isMembership(kind) && spaceKind(word) != "account" && !slices.Contains(spaceKinds, kind)
 }
 
 func saysGone(p param) bool {

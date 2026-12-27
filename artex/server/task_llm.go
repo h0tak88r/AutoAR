@@ -922,6 +922,7 @@ func (s *Server) agentsForTask(t *Task) *taskAgentBundle {
 	pl.SetKillWork(s.engine.KillWork)
 	pl.SetEgressDenials(s.taskEgressDenials) // hosts the sandbox proxy refused, and which are approved since
 	passiveSignals, proxyStacks := s.plannerTraffic()
+	passiveSignals = s.notePuctSignals(passiveSignals)
 	pl.SetPassiveSignals(passiveSignals) // zero-token passive leads from recorded traffic on declared scope hosts
 	pl.SetProxyStacks(proxyStacks)       // field-aware passive proxy-stack topology on declared scope assets
 	pl.SetSteerWork(s.engine.SteerWork)

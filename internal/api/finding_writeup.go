@@ -293,6 +293,8 @@ type writeupParts struct {
 	facts   string // the notes without that text
 	base    writeup.Draft
 	secrets *writeupSecrets
+	later   bool                 // the hunt proved more, and the report gets that now
+	hunt    db.HuntEngineFinding // the hunt's finding it was copied from, if any
 }
 
 // personWrote tells whether the text there is now is one that AutoAR must not write over.
@@ -319,8 +321,27 @@ func gatherWriteup(ctx context.Context, f *db.Finding, w *db.FindingWriteup) (wr
 	var added []writeupTraffic
 	_ = json.Unmarshal([]byte(w.Traffic), &added)
 	list, notes := storedExchanges(f)
+	hit, curl := scanHitOf(f)
+	if hunted {
+		hit = nil
+	}
+	if hit != nil && len(list) == 0 {
+		if e, ok := curlExchange(curl); ok {
+			list = append(list, e)
+		}
+	}
 	if list, err = withCaptured(f, list); err != nil {
 		return p, err
+	}
+	later, requests, asked, err := reportProofs(f.ID)
+	if err != nil {
+		return p, err
+	}
+	p.later = asked
+	for _, t := range requests {
+		if !slices.ContainsFunc(added, func(a writeupTraffic) bool { return a.ID == t.ID }) {
+			added = append(added, t)
+		}
 	}
 	source, own := w.Source, ""
 	if p.own, err = personWrote(f, w.Written); err != nil {
@@ -355,7 +376,21 @@ func gatherWriteup(ctx context.Context, f *db.Finding, w *db.FindingWriteup) (wr
 			if err != nil {
 				return p, fmt.Errorf("the added requests: %w", err)
 			}
-			if recorded = append(recorded, more...); len(recorded) > 0 {
+			for i, e := range more {
+				if e.Kind == "" && slices.ContainsFunc(requests, func(t writeupTraffic) bool { return "traffic:"+t.ID == e.Ref }) {
+					more[i].Kind = proofKind(e)
+				}
+			}
+			recorded = append(recorded, more...)
+			if hunted && !link.Linked {
+				p.hunt = link
+				missing, err := recordedProof(ctx, cl, link.TaskID, recorded)
+				if err != nil { // the report is written all the same
+					log.Printf("[reports] finding %d: looking for more proof in the hunt's traffic: %v", f.ID, err)
+				}
+				recorded = append(recorded, missing...)
+			}
+			if len(recorded) > 0 {
 				if hunted && !link.Linked {
 					list = nil // the finding's own copy of one of them, shortened
 				}
@@ -396,10 +431,20 @@ func gatherWriteup(ctx context.Context, f *db.Finding, w *db.FindingWriteup) (wr
 		p.secrets.learn()
 	}
 	p.in = writeup.Input{ID: f.ID, Title: hide(f.Title), Class: firstNonEmptyStr(f.TemplateID, f.CVE), Severity: f.Severity, CVSS: f.CVSS,
-		Notes: hide(strings.TrimSpace(strings.Join([]string{own, firstNonEmptyStr(source, writeupOwnNotes(f)), notes}, "\n\n")))}
-	p.facts = hide(strings.TrimSpace(firstNonEmptyStr(source, writeupOwnNotes(f)) + "\n\n" + notes))
+		Notes: hide(strings.TrimSpace(strings.Join([]string{own, later, firstNonEmptyStr(source, writeupOwnNotes(f)), notes}, "\n\n")))}
+	p.facts = hide(strings.TrimSpace(strings.Join([]string{later, firstNonEmptyStr(source, writeupOwnNotes(f)), notes}, "\n\n")))
 	if f.Module != "hunt" {
 		p.in.Class = "" // the name of a scan's template
+	}
+	if hit != nil {
+		for _, text := range []*string{&hit.Name, &hit.URL, &hit.About, &hit.Impact, &hit.Record} {
+			*text = hide(*text)
+		}
+		for i := range hit.Found {
+			hit.Found[i] = hide(hit.Found[i])
+		}
+		p.in.Hit = hit
+		p.in.Notes = strings.Join(append([]string{p.in.Notes, hit.Name, hit.CVE, hit.URL, hit.Host, hit.Impact, hit.Record}, hit.Found...), "\n")
 	}
 	l, _ := loadGmail()
 	mailboxes := l.live()
@@ -635,6 +680,9 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 	if w.Ask == db.WriteupWrite && parts.own {
 		w.Ask = db.WriteupCheck
 	}
+	if w.Ask == db.WriteupHit && (parts.own || byAI || parts.in.Hit == nil) { // somebody was faster
+		return db.FinishFindingWriteup(f.ID, "")
+	}
 	in, hide := parts.in, parts.secrets.hide
 	ask := func(ctx context.Context, system, user string) (string, error) {
 		reply, err := writeupBrain(ctx, system, user)
@@ -658,6 +706,14 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 		in.Dedup = findSimilar(ctx, f, in, hide)(d)
 		res = writeup.Triage(ctx, ask, in, d, text)
 	default:
+		in.Unchecked = w.Ask == db.WriteupHit
+		if in.Hit != nil && !in.Unchecked {
+			in.Material.Exchanges = withAnswer(ctx, f, in.Material.Exchanges)
+			for i := range in.Material.Exchanges {
+				e := &in.Material.Exchanges[i]
+				e.RespHead, e.RespBody = hide(e.RespHead), hide(e.RespBody)
+			}
+		}
 		in.Search = findSimilar(ctx, f, in, hide)
 		in.Dedup = in.Search(parts.base)
 		res = writeup.Make(ctx, ask, in, parts.base)
@@ -665,11 +721,19 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 	if ctx.Err() != nil {
 		return errors.New("writing took too long, try it again")
 	}
-	if res.NoAI != "" && (w.Ready || w.Ask != db.WriteupCheck && (byAI || parts.own)) { // what there is stays
+	if res.NoAI != "" && (w.Ready || w.Ask == db.WriteupHit || w.Ask != db.WriteupCheck && (byAI || parts.own)) { // what there is stays
 		return db.FinishFindingWriteup(f.ID, res.NoAI)
+	}
+	if parts.later && w.Ask == db.WriteupWrite && worseReport(w, f, res) {
+		return db.FinishFindingWriteup(f.ID, "") // placeHuntProofs puts them beside it
 	}
 	if err := storeWriteup(w, f, res, parts, before); err != nil {
 		return err
+	}
+	if parts.hunt.EngineID > 0 && res.NoAI == "" && w.Ask != db.WriteupDraft {
+		if err := askHuntForGaps(ctx, f, parts.hunt, res); err != nil {
+			log.Printf("[reports] finding %d: asking its hunt: %v", f.ID, err)
+		}
 	}
 	if parts.own && w.Ask == db.WriteupRewrite {
 		return db.SetFindingWriteupSource(f.ID, hide(before)) // what it said stays
@@ -681,7 +745,7 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 // same. f is the finding the AI wrote about and now the one there is: what a person changed
 // in between stays.
 func writeupEdit(w *db.FindingWriteup, f, now *db.Finding, res writeup.Result) (e db.FindingEdit) {
-	if w.Ask != db.WriteupWrite && w.Ask != db.WriteupRewrite || res.NoAI != "" {
+	if w.Ask != db.WriteupWrite && w.Ask != db.WriteupRewrite || res.NoAI != "" || res.NotShown != "" {
 		return e
 	}
 	if title := clipRunes(strings.TrimSpace(res.Draft.Title), 490); title != "" && title != f.Title && now.Title == f.Title {
@@ -740,7 +804,8 @@ func storeWriteup(w *db.FindingWriteup, f *db.Finding, res writeup.Result, parts
 	next.Draft, next.Material, next.Verdict, next.Ready, next.Error = raw(res.Draft), raw(res.Material), res.Verdict, false, ""
 	next.Secrets = parts.secrets.vault.Values
 	next.Checked = ""
-	if w.Ask != db.WriteupDraft {
+	unchecked := w.Ask == db.WriteupDraft || w.Ask == db.WriteupHit && res.NotShown == ""
+	if !unchecked {
 		next.Checked, next.Ready = raw(res), res.Verdict == writeup.Ready
 	} else {
 		next.Verdict = ""
@@ -759,6 +824,11 @@ func storeWriteup(w *db.FindingWriteup, f *db.Finding, res writeup.Result, parts
 	if err := db.SaveFindingWriteup(&next, before, text); err != nil {
 		return err
 	}
+	if parts.later && text != nil && w.Ask != db.WriteupCheck {
+		if err := db.SetHuntProofs(f.ID, db.HuntProofAsked, db.HuntProofAdded, 0); err != nil {
+			return err
+		}
+	}
 	now, err := db.GetFinding(f.ID)
 	if err != nil {
 		return err
@@ -774,7 +844,7 @@ func storeWriteup(w *db.FindingWriteup, f *db.Finding, res writeup.Result, parts
 	if edit.CVSS != nil {
 		as.CVSS = *edit.CVSS
 	}
-	if w.Ask != db.WriteupDraft {
+	if !unchecked {
 		if notes := withDuplicateNote(now.Notes, res.Dedup, time.Now()); notes != now.Notes {
 			edit.Notes, as.Notes = &notes, withDuplicateNote(cur.Notes, res.Dedup, time.Now())
 		}

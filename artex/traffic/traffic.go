@@ -391,6 +391,15 @@ type Traffic struct {
 	// loginFlows the login each proxied flow carries.
 	logins     atomic.Pointer[loginGuard]
 	loginFlows sync.Map // flowKey -> *loginAttempt
+	// policyStart captures the task's committed constraint policy snapshot at
+	// outbound request start; policyStarts remembers each recorded exchange's
+	// start provenance in a bounded FIFO ring for clean-room replay.
+	policyStart   atomic.Pointer[PolicyStartFunc]
+	policyStartMu sync.Mutex
+	policyStarts  map[string]db.ConstraintPolicySnapshot
+	policyRing    []string
+	policyRingPos int
+	walls         wallGuard // AutoAR: hosts that refuse everything (autoar_wall.go)
 	// synced commits with synchronous=FULL. Deletes and archive imports use it: once
 	// they return, blobs, staged trees, the staging journal or the archive package
 	// are removed for good, so a power loss must not undo them.
@@ -632,6 +641,9 @@ func (t *Traffic) initIndex() error {
 		return err
 	}
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, recordedSchema+madeSchema); err != nil { // AutoAR
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, ftsSchema); err != nil {
@@ -1113,7 +1125,7 @@ func proxyCausedErr(err error) bool {
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
 	attr := t.takeFlowAttribution(f)
-	t.recordViewsWithCall(flowRequestView(f.Request), flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f))
+	t.recordViewsWithPolicy(flowRequestView(f.Request), flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f), attr.policyStart)
 }
 
 // flowClientConn is the client connection of a flow, nil when unknown.
@@ -1172,12 +1184,23 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 }
 
 func (t *Traffic) recordViewsWithCall(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64) {
+	t.recordViewsWithPolicy(rq, rs, lines, taskID, callToken, durationMs, db.ConstraintPolicySnapshot{})
+}
+
+func (t *Traffic) recordViewsWithPolicy(rq requestView, rs responseView, lines []rewrite.TraceLine, taskID, callToken string, durationMs int64, policyStart db.ConstraintPolicySnapshot) {
 	t.observeLimits(taskID, callToken, rq, rs)
+	if rq.url != nil { // AutoAR
+		t.walls.observe(taskID, boundedOneLine(egress.HostKey(rq.url), 120), rq.method, rs.status, func() []byte { return observedBody(rs.header, rs.body) })
+	}
 	job, id, causalGen := t.writeViews(rq, rs, lines, taskID, durationMs)
+	if id != "" {
+		t.recordPolicyStart(id, policyStart)
+	}
 	if job != nil {
 		t.ftsq.add(*job)
 	}
 	if g := t.bashLoopGuardIfSet(); g != nil && id != "" && taskID != "" && callToken != "" {
+		g.addOwn(id, taskID, callToken, rq, rs.status) // AutoAR
 		if rewritten, _ := appliedRules(lines); rewritten {
 			g.ResetEndpoint(taskID, callToken, rq.method, rq.url)
 		} else if !t.relaxedTask(taskID) {
@@ -2023,7 +2046,8 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		}
 	}
 	if id := strings.TrimSpace(f.TaskID); id != "" {
-		add("task_id=?", id)
+		cond, vs := t.pageTaskSQL(id) // AutoAR
+		add(cond, vs...)
 	}
 	if m := strings.TrimSpace(f.Method); m != "" {
 		add("method=?", strings.ToUpper(m))
@@ -2443,6 +2467,9 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 		// ex_fts is contentless and addressed by rowid, hence the rowid sub-select.
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("delete full-text index: %w", err)
+		}
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+			return 0, fmt.Errorf("delete pending full-text index: %w", err)
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM exchange_bodies WHERE id IN (SELECT id FROM exchanges WHERE `+where+`)`, args...); err != nil {
@@ -3251,7 +3278,7 @@ func (t *Traffic) queryForTasks(host, contains, bodyContains string, page, limit
 		q += ` AND ` + cond
 		args = append(args, arg)
 	}
-	if cond, taskArgs := taskFilterSQL("task_id", taskIDs); cond != "" {
+	if cond, taskArgs := readFilterSQL("id", "task_id", taskIDs); cond != "" { // AutoAR
 		q += cond
 		args = append(args, taskArgs...)
 	}
@@ -3393,6 +3420,8 @@ func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 			var a struct{ ID string }
 			_ = json.Unmarshal(in, &a)
+			id, part := splitExchangePart(a.ID) // AutoAR
+			a.ID = id
 			taskIDs, err := t.scopeTaskIDs(scope, ctx)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -3419,7 +3448,7 @@ func (t *Traffic) tools(scope TaskScope) []actool.CoreTool {
 				respTitle = "=== RESPONSE (body decoded from its Content-Encoding) ==="
 				resp = respHead + "\n" + string(dec)
 			}
-			return actool.Text(head + "=== REQUEST ===\n" + clipRaw(req, 2500) + "\n\n" + respTitle + "\n" + clipRaw(resp, 4000)), nil
+			return actool.Text(head + showExchange(ctx, a.ID, part, req, respTitle, resp)), nil // AutoAR: showExchange
 		},
 	})
 

@@ -187,6 +187,9 @@ func DecorateTool(t actool.CoreTool, desc string, schema map[string]any) actool.
 		desc = traceStepLimit.Replace(desc)
 		schema = repairWorkerTraceSchema(schema)
 	}
+	if t.Name() == "report_planning_wait" && desc == legacyReportPlanningWaitDescription {
+		desc = t.Description()
+	}
 	return &overriddenTool{CoreTool: t, desc: desc, schema: schema}
 }
 

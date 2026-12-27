@@ -260,3 +260,52 @@ func TestRawHTTPToolNotifiesTransportFailure(t *testing.T) {
 		t.Fatalf("transport notifications = %v", rec.transport)
 	}
 }
+
+func TestWireURLPreservesAbsoluteFormPathWithoutQuery(t *testing.T) {
+	for name, tc := range map[string]struct {
+		raw  string
+		want string
+	}{
+		"abs without query": {
+			raw:  "POST https://target.example/api/login HTTP/1.1\r\nHost: target.example\r\n\r\n",
+			want: "https://target.example/api/login",
+		},
+		"abs with query": {
+			raw:  "POST https://target.example/api/login?next=/home HTTP/1.1\r\nHost: target.example\r\n\r\n",
+			want: "https://target.example/api/login?next=/home",
+		},
+		"abs keeps authorized origin": {
+			raw:  "POST http://other.example/api/login HTTP/1.1\r\nHost: other.example\r\n\r\n",
+			want: "https://target.example/api/login",
+		},
+		"asterisk form keeps declared url": {
+			raw:  "OPTIONS * HTTP/1.1\r\nHost: target.example\r\n\r\n",
+			want: "https://target.example/",
+		},
+		"connect authority keeps declared url": {
+			raw:  "CONNECT target.example:443 HTTP/1.1\r\nHost: target.example:443\r\n\r\n",
+			want: "https://target.example/",
+		},
+		"abs without path or query keeps declared url": {
+			raw:  "GET https://target.example HTTP/1.1\r\nHost: target.example\r\n\r\n",
+			want: "https://target.example/",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := wire.RawHTTPRequest{
+				URL:     "https://target.example/",
+				RawWire: []byte(tc.raw),
+			}
+			head, _, _, err := req.BuildRequest()
+			if err != nil {
+				head = []byte(tc.raw)
+			}
+			if got := recordingWireURL(req, head); got != tc.want {
+				t.Errorf("recordingWireURL = %q, want %q", got, tc.want)
+			}
+			if got := wireLoginURL(req, head); got != tc.want {
+				t.Errorf("wireLoginURL = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

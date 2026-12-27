@@ -42,6 +42,7 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayDreamerDDL(t, d, "0034_dreamer_background.sql")
+	replayDreamerDDL(t, d, "0063_upstream_0050_dreamer_created_lease.sql")
 	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 34`); err != nil {
 		t.Fatal(err)
 	}
@@ -81,6 +82,13 @@ func dreamerTestTask(t *testing.T) (*DB, *Task) {
 }
 
 func TestDreamerSettingsAndPauseFence(t *testing.T) {
+	for _, status := range []string{"running", "created", "done"} {
+		t.Run(status, func(t *testing.T) { checkDreamerSettingsAndPauseFence(t, status) })
+	}
+}
+
+func checkDreamerSettingsAndPauseFence(t *testing.T, status string) {
+	t.Helper()
 	d, task := dreamerTestTask(t)
 	other, err := Open(testDSN(t))
 	if err != nil {
@@ -88,8 +96,10 @@ func TestDreamerSettingsAndPauseFence(t *testing.T) {
 	}
 	t.Cleanup(func() { other.Close() })
 	ctx := t.Context()
-	if err := d.SetStatus(task.ID, "running"); err != nil {
-		t.Fatal(err)
+	if status != "created" {
+		if err := d.SetStatus(task.ID, status); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// PostgreSQL accepts infinity, but it cannot be scanned into time.Time.
 	// A failed response read must roll back the opt-in.
@@ -429,6 +439,263 @@ func TestDreamerIgnoresActivityUnderDreamerOriginIntent(t *testing.T) {
 	}
 	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim == nil {
 		t.Fatal("task with independent activity was not claimed", claim, err)
+	}
+}
+
+func TestDreamerCreatedRunningTaskEligibility(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	// A normal task keeps persisted status "created" for its whole active life.
+	var status string
+	var paused, queued bool
+	if err := d.QueryRow(`SELECT status,paused,queued FROM tasks WHERE id=$1`, task.ID).Scan(&status, &paused, &queued); err != nil {
+		t.Fatal(err)
+	}
+	if status != "created" || paused || queued {
+		t.Fatalf("fixture is not a normally-running task: status=%q paused=%v queued=%v", status, paused, queued)
+	}
+	profileID, err := d.SaveProfile(&LLMProfile{
+		Name: fmt.Sprintf("dreamer-created-%d", task.ID), Format: "openai",
+		BaseURL: "https://models.example/v1", Model: "fixture-model", APIKey: "fixture-key",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.DeleteProfile(profileID) })
+	if err := d.ReplaceTaskLLMProfiles(task.ID, []int64{profileID}, profileID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	// Replayed output alone must not make a created task due or charge a pass.
+	replay := Activity{Kind: "tool_result", Tool: "ExecuteExtraTool", Metadata: json.RawMessage(`{"inner_tool":"list_facts"}`)}
+	if _, err := d.Exploration(task.ExplorationID).AppendActivity(replay); err != nil {
+		t.Fatal(err)
+	}
+	if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+		t.Error("created task with only replay activity was due", due, err)
+	}
+	if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+		t.Error("created task with only replay activity was claimed", err)
+	}
+	if state, err := d.DreamerSettings(ctx, task.ID); err != nil || state.PassesToday != 0 {
+		t.Fatal("replay consumed the daily budget", state.PassesToday, err)
+	}
+	record, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Summary: "3 records omitted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inactive := range []struct {
+		name string
+		set  func(bool) error
+	}{
+		{"paused", func(v bool) error { return d.SetPaused(task.ID, v) }},
+		{"queued", func(v bool) error { return d.SetQueued(task.ID, v) }},
+	} {
+		if err := inactive.set(true); err != nil {
+			t.Fatal(err)
+		}
+		if due, err := d.DreamerDueTaskIDs(ctx); err != nil || slices.Contains(due, task.ID) {
+			t.Fatalf("%s created task was due: %v %v", inactive.name, due, err)
+		}
+		if claim, err := d.ClaimDreamerPass(ctx, task.ID); err != nil || claim != nil {
+			t.Fatalf("%s created task was claimed: %+v %v", inactive.name, claim, err)
+		}
+		if err := inactive.set(false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	due, err := d.DreamerDueTaskIDs(ctx)
+	if err != nil || !slices.Contains(due, task.ID) {
+		t.Fatal("created task with activity was not due", due, err)
+	}
+	profile, _, err := d.DreamerModel(ctx, task.ID)
+	if err != nil || profile == nil || profile.ID != profileID {
+		t.Fatal("created task did not expose its model", profile, err)
+	}
+	claim, err := d.ClaimDreamerPass(ctx, task.ID)
+	if err != nil || claim == nil {
+		t.Fatal("created task was not eligible for a background pass", claim, err)
+	}
+	claim.ActivityIDs = []int64{record}
+	payload := json.RawMessage(fmt.Sprintf(`{"task_id":%d,"origin":"dreamer","status":"candidate","proposals":[]}`, task.ID))
+	if ok, err := d.PublishDreamerPass(ctx, *claim, record, strings.Repeat("c", 64), payload, nil); err != nil || !ok {
+		t.Fatal("created task publication", ok, err)
+	}
+	state, err := d.DreamerSettings(ctx, task.ID)
+	if err != nil || state.Cursor != record {
+		t.Fatal("created task cursor not committed", state, err)
+	}
+}
+
+func TestDreamerCreatedTaskLifecycleInvalidatesLease(t *testing.T) {
+	d, task := dreamerTestTask(t)
+	ctx := t.Context()
+	var triggerDef string
+	if err := d.QueryRow(`SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname='invalidate_dreamer_lease' AND NOT tgisinternal`).Scan(&triggerDef); err != nil ||
+		!strings.Contains(triggerDef, "'created'") {
+		t.Fatal("dreamer lease trigger does not cover created tasks", triggerDef, err)
+	}
+	if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		leave func() error
+	}{
+		{"queue", func() error { return d.SetQueued(task.ID, true) }},
+		{"pause", func() error { return d.SetPaused(task.ID, true) }},
+		{"complete", func() error { return d.SetStatus(task.ID, "done") }},
+		{"failed", func() error { return d.SetStatus(task.ID, "failed") }},
+		{"timeout", func() error { return d.SetStatus(task.ID, "timeout") }},
+		{"promote", func() error { return d.SetStatus(task.ID, "running") }},
+		{"archive", func() error {
+			_, err := d.Exec(`UPDATE tasks SET archived_at=now() WHERE id=$1`, task.ID)
+			return err
+		}},
+		{"delete", func() error {
+			_, err := d.Exec(`UPDATE tasks SET deleted_at=now() WHERE id=$1`, task.ID)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := d.Exec(`UPDATE tasks SET archived_at=NULL,deleted_at=NULL WHERE id=$1`, task.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetPaused(task.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetQueued(task.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetStatus(task.ID, "created"); err != nil {
+				t.Fatal(err)
+			}
+			var revision int64
+			if err := d.QueryRow(`UPDATE task_dreamer_state SET lease_token='old',lease_until=now()+interval '1 minute',
+passes_today=3,last_error='previous' WHERE task_id=$1 RETURNING revision`, task.ID).Scan(&revision); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.leave(); err != nil {
+				t.Fatal(err)
+			}
+			var token string
+			var live bool
+			var gotRevision int64
+			if err := d.QueryRow(`SELECT revision,lease_token,lease_until IS NOT NULL FROM task_dreamer_state WHERE task_id=$1`, task.ID).Scan(&gotRevision, &token, &live); err != nil {
+				t.Fatal(err)
+			}
+			if gotRevision <= revision || token != "" || live {
+				t.Fatal("stale created-task lease survived lifecycle transition", gotRevision, token, live)
+			}
+			old := DreamerClaim{TaskID: task.ID, Revision: revision, Token: "old"}
+			if ok, err := d.PublishDreamerPass(ctx, old, 21, "", nil, nil); err != nil || ok {
+				t.Fatal("stale created-task publication", ok, err)
+			}
+		})
+	}
+}
+
+// Exercise both changes to the locked task and archive requests, which only
+// insert a separate row while holding the same lock as QueueTaskArchive.
+func TestDreamerClaimSerializesWithLifecycleTransition(t *testing.T) {
+	for _, tc := range []struct{ status, transition string }{
+		{"created", "paused"}, {"created", "queued"},
+		{"running", "paused"}, {"running", "queued"},
+		{"done", "paused"}, {"done", "queued"},
+		{"done", "archive_claim"}, {"done", "archive_publish"}, {"done", "lease_expiry"},
+	} {
+		t.Run(tc.status+"/"+tc.transition, func(t *testing.T) {
+			d, task := dreamerTestTask(t)
+			ctx := t.Context()
+			if err := d.SetStatus(task.ID, tc.status); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.SetDreamerEnabled(ctx, task.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Exploration(task.ExplorationID).AppendActivity(Activity{Kind: "tool_result", Summary: "test record"}); err != nil {
+				t.Fatal(err)
+			}
+			var lease *DreamerClaim
+			if tc.transition == "archive_publish" || tc.transition == "lease_expiry" {
+				var err error
+				lease, err = d.ClaimDreamerPass(ctx, task.ID)
+				if err != nil || lease == nil {
+					t.Fatal("initial claim", lease, err)
+				}
+			}
+
+			other, pid := openSingleConnectionTestDB(t, testDSN(t))
+			tx, err := d.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			switch tc.transition {
+			case "paused", "queued":
+				_, err = tx.ExecContext(ctx, "UPDATE tasks SET "+tc.transition+"=true WHERE id=$1", task.ID)
+			default:
+				if _, err := tx.ExecContext(ctx, "SELECT id FROM tasks WHERE id=$1 FOR UPDATE", task.ID); err != nil {
+					t.Fatal(err)
+				}
+				if tc.transition != "lease_expiry" {
+					_, err = tx.ExecContext(ctx, "INSERT INTO task_archives(task_id,state) VALUES($1,'archive_queued')", task.ID)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				if lease != nil {
+					ok, err := other.PublishDreamerPass(ctx, *lease, 7, "", nil, nil)
+					if ok {
+						err = fmt.Errorf("published an ineligible pass")
+					}
+					done <- err
+					return
+				}
+				claim, err := other.ClaimDreamerPass(ctx, task.ID)
+				if claim != nil {
+					err = fmt.Errorf("claimed an ineligible task")
+				}
+				done <- err
+			}()
+			if err := waitForBackendBlock(d, pid, done); err != nil {
+				t.Fatal(err)
+			}
+			if tc.transition == "lease_expiry" {
+				// Expire after publication starts, without relying on a timer.
+				if _, err := tx.ExecContext(ctx, "UPDATE task_dreamer_state SET lease_until=clock_timestamp() WHERE task_id=$1", task.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			var cursor int64
+			var passes int
+			var token string
+			var live bool
+			if err := d.QueryRow(`SELECT cursor_id,passes_today,lease_token,lease_until IS NOT NULL FROM task_dreamer_state WHERE task_id=$1`, task.ID).Scan(&cursor, &passes, &token, &live); err != nil {
+				t.Fatal(err)
+			}
+			if cursor != 0 {
+				t.Fatalf("rejected pass advanced cursor to %d", cursor)
+			}
+			if lease == nil && (passes != 0 || token != "" || live) {
+				t.Fatal("rejected claim charged an attempt or kept a lease")
+			}
+			if lease != nil && (passes != 1 || token != lease.Token) {
+				t.Fatal("rejected publication changed the original claim")
+			}
+		})
 	}
 }
 

@@ -611,6 +611,7 @@ type httpxResult struct {
 	Webserver     string          `json:"webserver"`
 	ContentLength int64           `json:"content_length"`
 	Host          string          `json:"host"`
+	HostIP        string          `json:"host_ip"`
 	IP            string          `json:"ip"`
 	TLS           json.RawMessage `json:"tls"`
 }
@@ -633,7 +634,9 @@ func (s *scanIngest) addHttpx(line []byte) {
 	s.hosts[host] = true
 	s.urls[u] = true
 	item := assetInputItem{Type: "service", URL: u, PageTitle: r.Title, Technologies: r.Tech}
-	for _, c := range []string{r.IP, r.Host} {
+	// Current httpx writes the address to host_ip and the scanned name to host;
+	// older versions wrote the address to host.
+	for _, c := range []string{r.IP, r.HostIP, r.Host} {
 		if ip := net.ParseIP(strings.TrimSpace(c)); ip != nil {
 			item.IP = ip.String()
 			break
@@ -661,7 +664,7 @@ func (s *scanIngest) addHttpx(line []byte) {
 	}
 	s.fact(summary,
 		map[string]any{"title": r.Title, "tech": r.Tech, "webserver": r.Webserver, "content_length": r.ContentLength,
-			"host": stripUserinfo(r.Host), "ip": r.IP, "tls": r.TLS})
+			"host": stripUserinfo(r.Host), "ip": item.IP, "tls": r.TLS})
 }
 
 // ---- ffuf -of json ----

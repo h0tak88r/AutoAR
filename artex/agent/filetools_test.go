@@ -343,18 +343,41 @@ func TestConfinedFileToolsRunDirRelativeSymlinkInside(t *testing.T) {
 // The refusal tells the model how to recover without relaxing the root.
 func TestConfinedFileToolsRefusalNamesRelativePath(t *testing.T) {
 	f := newConfinedFixture(t)
+	f.work = filepath.Join(f.base, "sessions", "persisted-output-fixture")
+	if err := os.Mkdir(f.work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.tc.WorkingDir = f.work
 	res := f.call(t, "Grep", map[string]any{"pattern": "TOPSECRET", "path": f.secret, "output_mode": "content"})
 	if !refused(res) {
 		t.Fatalf("outside path was not refused: %s", res.Flatten())
 	}
 	out := res.Flatten()
-	if strings.Contains(out, "Bash") {
-		t.Error("path refusal recommended a shell without knowing the available tools")
+	for _, named := range []string{"Bash", "Read", "Grep", "LS", "The task root", f.work, f.secret, "persisted-output", "Saved output is read-only"} {
+		if strings.Contains(out, named) {
+			t.Errorf("unexpected refusal text: %q", named)
+		}
 	}
-	for _, want := range []string{"outside the working directory", f.work, `relative path or "."`} {
+	for _, want := range []string{"outside the working directory", `relative path or "."`, "other intent directories", "../shared", "Treat saved output as read-only", "parent directory", "/workspace/.artex-mcp-output"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("refusal %q missing %q", out, want)
 		}
+	}
+	shared := 0
+	hooks := spillHooks{share: func(string) error { shared++; return nil }}
+	for _, path := range []string{"../outside", "../persisted-output"} {
+		r := f.call(t, "LS", map[string]any{"path": path})
+		if !r.IsError {
+			t.Fatal("outside directory accepted")
+		}
+		hooks.PostToolUse(t.Context(), "LS", nil, []byte(r.Flatten()), true)
+	}
+	if shared != 0 {
+		t.Errorf("refusals triggered %d spill shares", shared)
+	}
+	hooks.PostToolUse(t.Context(), "Read", nil, []byte("<persisted-output>result.txt</persisted-output>"), false)
+	if shared != 1 {
+		t.Errorf("expected exactly one share after a real spill, got %d", shared)
 	}
 }
 

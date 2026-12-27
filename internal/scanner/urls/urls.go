@@ -8,8 +8,10 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/logger"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -245,14 +247,20 @@ func CollectURLs(domain string, threads int, skipSubdomainEnum bool) (*Result, e
 	}, nil
 }
 
-// CollectArchivedURLs collects what the archives know of a domain and the names below it, and
-// sends nothing to the domain. The files of a full collection stay as they are, so that the next
-// scan does not take this one for it.
-func CollectArchivedURLs(domain string) (*Result, error) {
+// CollectArchivedURLs collects what the archives know of a domain and the names below it, or
+// with hostOnly of that one host, and sends nothing to it. The files of a full collection stay
+// as they are, so that the next scan does not take this one for it.
+func CollectArchivedURLs(domain string, hostOnly bool) (*Result, error) {
 	if domain == "" {
 		return nil, fmt.Errorf("domain is required")
 	}
-	all := collectExternalURLs(domain, false)
+	all := collectExternalURLs(domain, hostOnly)
+	if hostOnly { // URLScan and VirusTotal also know the names below it
+		all = slices.DeleteFunc(all, func(raw string) bool {
+			u, err := url.Parse(raw)
+			return err != nil || !strings.EqualFold(u.Hostname(), domain)
+		})
+	}
 	var js []string
 	for _, u := range all {
 		if IsJSURL(u) {
@@ -380,38 +388,37 @@ func readLines(path string) ([]string, error) {
 
 // uniqueStrings returns a deduplicated slice preserving order.
 
-// collectExternalURLs collects URLs from external APIs (VirusTotal, Wayback, URLScan, OTX, Common Crawl)
-// If skipSubdomainEnum is true, queries are made for the specific subdomain instead of *.domain patterns
+// collectExternalURLs collects URLs from external APIs (VirusTotal, Wayback, URLScan, OTX, Common Crawl).
+// If skipSubdomainEnum is true, queries are made for the specific subdomain instead of *.domain patterns.
+// All are asked at once: one that is down or slow neither stops nor delays the others.
 func collectExternalURLs(domain string, skipSubdomainEnum bool) []string {
-	var allURLs []string
 	client := archiveClient(60 * time.Second)
-
-	// VirusTotal
-	if urls := collectVirusTotalURLs(client, domain, skipSubdomainEnum); len(urls) > 0 {
-		allURLs = append(allURLs, urls...)
+	found := make([][]string, 5)
+	var wg sync.WaitGroup
+	scanID := utils.GetCurrentScanID()
+	for i, collect := range []func(){
+		func() { found[0] = collectVirusTotalURLs(client, domain, skipSubdomainEnum) },
+		// A root-domain CDX listing can take minutes.
+		func() { found[1] = collectWaybackURLs(archiveClient(waybackWait), domain, skipSubdomainEnum) },
+		func() { found[2] = collectURLScanURLs(client, domain, skipSubdomainEnum) },
+		func() { found[3] = collectOTXURLs(client, domain, skipSubdomainEnum) },
+		func() { found[4] = collectCommonCrawlURLs(client, domain, skipSubdomainEnum) },
+	} {
+		wg.Go(func() {
+			if scanID != "" { // its log is found by the goroutine
+				utils.SetGoroutineScanID(scanID)
+				defer utils.ClearGoroutineScanID()
+			}
+			defer func() {
+				if r := recover(); r != nil {
+					logger.GetLogger().Infof("[WARN] archive source %d: %v", i, r)
+				}
+			}()
+			collect()
+		})
 	}
-
-	// Wayback Machine — a root-domain CDX listing can take minutes.
-	if urls := collectWaybackURLs(archiveClient(3*time.Minute), domain, skipSubdomainEnum); len(urls) > 0 {
-		allURLs = append(allURLs, urls...)
-	}
-
-	// URLScan.io
-	if urls := collectURLScanURLs(client, domain, skipSubdomainEnum); len(urls) > 0 {
-		allURLs = append(allURLs, urls...)
-	}
-
-	// AlienVault OTX
-	if urls := collectOTXURLs(client, domain, skipSubdomainEnum); len(urls) > 0 {
-		allURLs = append(allURLs, urls...)
-	}
-
-	// Common Crawl
-	if urls := collectCommonCrawlURLs(client, domain, skipSubdomainEnum); len(urls) > 0 {
-		allURLs = append(allURLs, urls...)
-	}
-
-	return utils.UniqueStrings(allURLs)
+	wg.Wait()
+	return utils.UniqueStrings(slices.Concat(found...))
 }
 
 // collectVirusTotalURLs fetches URLs from VirusTotal API

@@ -24,15 +24,18 @@ func passiveScans(t *testing.T) (runs *atomic.Int32) {
 		old[name] = kind
 	}
 	names, urls := old["subdomains"], old["urls"]
-	names.run = func(domain string) error {
+	names.run = func(domain string, _ bool) error {
 		runs.Add(1)
 		if _, err := db.InsertOrGetDomain(domain); err != nil {
 			return err
 		}
 		return db.BatchInsertSubdomains(domain, []string{"new." + domain, "careers." + domain, "app." + domain}, false)
 	}
-	urls.run = func(domain string) error {
+	urls.run = func(domain string, hostOnly bool) error {
 		runs.Add(1)
+		if hostOnly {
+			return utils.WriteLinesAsJSON(utils.GetCurrentScanID(), domain, "urls", "urls.json", []string{"https://" + domain + "/only"})
+		}
 		return utils.WriteLinesAsJSON(utils.GetCurrentScanID(), domain, "urls", "urls.json", []string{"https://app." + domain + "/api/orders?id=7&token=opaque-0123456789",
 			"https://app." + domain + "/api/orders?id=8", "https://careers." + domain + "/jobs", "https://app." + domain + "/logo.png", "https://app." + domain + "/login"})
 	}
@@ -136,10 +139,84 @@ func TestHuntPassiveScan(t *testing.T) {
 		}
 	}
 	if code, raw := ask(hunt, names); code != http.StatusTooManyRequests || runs.Load() != 2 {
-		t.Errorf("the sixth: %d %s", code, raw)
+		t.Errorf("one too many: %d %s", code, raw)
 	}
 	if out, _ := x.ended(other, names); out["scan"] == first["scan"] || runs.Load() != 3 {
 		t.Errorf("a day later: %d runs, %v", runs.Load(), out)
+	}
+}
+
+// A hunt without any wildcard has searches too: the addresses of each of its hosts, and what is
+// below a root domain that a person opened for it. What the engine says of its scope counts, and
+// what the program excludes or no longer lists does not.
+func TestHuntPassiveScanOfWhatTheHuntReaches(t *testing.T) {
+	x := newRecordsTest(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("AUTOAR_RESULTS_DIR", "")
+	runs := passiveScans(t)
+	hunt := x.hunt()
+	// The targets of the hunt are single hosts.
+	if _, err := dbtest.SQL(t).Exec(`UPDATE hunt_engine_tasks SET targets = '["shop.example"]' WHERE task_id = $1`, hunt); err != nil {
+		t.Fatal(err)
+	}
+	none := []map[string]any{}
+	scope := []map[string]any{
+		{"kind": "subdomain", "value": "shop.example", "reason": "in scope: shop.example"},
+		{"kind": "subdomain", "value": "gone.example", "reason": "in scope: gone.example"},     // the program lists it no more
+		{"kind": "root_domain", "value": "left.example", "reason": "in scope: *.left.example"}, // nor this
+		{"kind": "root_domain", "value": "opened.example", "reason": "in scope, says support"}, // of a person
+		{"kind": "exact_host", "value": "pay.other.example", "reason": ""},
+		{"kind": "exact_host", "value": "careers.acme.example", "reason": ""}, // the program excludes it
+	}
+	ask := func(kind, host string, scope []map[string]any) (int, map[string]any, string) {
+		t.Helper()
+		return x.ask(map[string]any{"task": hunt, "created": time.Now().Unix(), "action": "scan", "kind": kind, "host": host, "scope": scope})
+	}
+	for _, c := range []struct {
+		kind, host string
+		scope      []map[string]any
+		says       string
+	}{
+		{"subdomains", "shop.example", none, "This hunt has none. With type=urls it can ask for: shop.example."},
+		{"subdomains", "shop.example", scope, "With type=subdomains this hunt can ask for: opened.example."},
+		{"subdomains", "other.example", scope, "this hunt can ask for: opened.example."},
+		{"subdomains", "pay.other.example", scope, "this hunt can ask for: opened.example."},
+		{"subdomains", "left.example", scope, "this hunt can ask for: opened.example."},
+		{"urls", "opened.example", none, "opened.example is not in the scope of this hunt. With type=urls this hunt can ask for: shop.example."},
+		{"urls", "gone.example", scope, "can ask for: opened.example, pay.other.example, shop.example."},
+		{"urls", "careers.acme.example", scope, "not in the scope"},
+		{"urls", "www.shop.example", scope, "not in the scope"},
+		{"urls", "", scope, "Name a domain or a host of this hunt."},
+	} {
+		if code, _, raw := ask(c.kind, c.host, c.scope); code != http.StatusBadRequest || !strings.Contains(raw, c.says) {
+			t.Errorf("%s of %q: %d %s", c.kind, c.host, code, raw)
+		}
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("%d searches", runs.Load())
+	}
+
+	one, raw := x.ended(hunt, map[string]any{"kind": "urls", "host": "shop.example", "scope": scope})
+	if fmt.Sprint(one["urls"]) != "[https://shop.example/only]" {
+		t.Errorf("one host: %s", raw)
+	}
+	if scan, err := db.GetScan(fmt.Sprint(one["scan"])); err != nil || scan.Command != fmt.Sprintf("inprocess:urls target=shop.example passive=true host=true hunt=%d", hunt) {
+		t.Errorf("the scan: %+v %v", scan, err)
+	}
+	if out, raw := x.ended(hunt, map[string]any{"kind": "urls", "host": "pay.other.example", "scope": scope}); out["total"] != 1.0 {
+		t.Errorf("a host that a person opened: %s", raw)
+	}
+	names, raw := x.ended(hunt, map[string]any{"kind": "subdomains", "host": "opened.example", "scope": scope})
+	if fmt.Sprint(names["names"]) != "[app.opened.example careers.opened.example new.opened.example]" {
+		t.Errorf("a root domain that a person opened: %s", raw)
+	}
+	// Everything below it answers for the one host, not the other way round.
+	runs.Store(0)
+	if out, raw := x.ended(hunt, map[string]any{"kind": "urls", "host": "shop.example", "scope": append(scope, map[string]any{"kind": "root_domain", "value": "shop.example", "reason": "all of it"})}); out["scan"] == one["scan"] || out["total"] != 4.0 || runs.Load() != 1 {
+		t.Errorf("wider: %d runs, %s", runs.Load(), raw)
+	}
+	if out, raw := x.ended(hunt, map[string]any{"kind": "urls", "host": "shop.example", "scope": scope}); out["total"] != 0.0 && fmt.Sprint(out["urls"]) != "[https://shop.example/only]" || runs.Load() != 1 {
+		t.Errorf("the one host again: %d runs, %s", runs.Load(), raw)
 	}
 }
 
@@ -175,6 +252,18 @@ func TestHuntPassiveScanAfterARestart(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("AUTOAR_RESULTS_DIR", "")
 	runs := passiveScans(t)
+	alone := &db.ScanRecord{ScanID: "s-host", ScanType: "urls", Target: "shop.example", Status: "running", StartedAt: time.Now(), Command: "inprocess:urls target=shop.example passive=true host=true hunt=7"}
+	if err := db.CreateScan(alone); err != nil {
+		t.Fatal(err)
+	}
+	if err := restartInterruptedScan(alone); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the restarted scan of one host", func() bool { s, err := db.GetScan("s-host"); return err == nil && s.Status == "completed" })
+	if b, _, err := loadFileContentMax("s-host", "urls.json", 1<<20); err != nil || !strings.Contains(string(b), "https://shop.example/only") {
+		t.Errorf("a restart made it wider: %s %v", b, err)
+	}
+	runs.Store(0)
 	scan := &db.ScanRecord{ScanID: "s-cut", ScanType: "subdomains", Target: "acme.example", Status: "running", StartedAt: time.Now(), Command: "inprocess:subdomains target=acme.example passive=true hunt=7"}
 	if err := db.CreateScan(scan); err != nil {
 		t.Fatal(err)

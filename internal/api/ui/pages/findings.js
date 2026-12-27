@@ -752,7 +752,7 @@
         <textarea class="premium-input fx-editor" id="fx-editor" dir="auto" spellcheck="false" aria-label="Report in Markdown">${esc(draft)}</textarea>`;
     }
     if (f.report_md) return `${head(button('copy', copyName(f), 'primary') + button('edit', 'Edit'))}${readyHTML(f)}<div class="fx-md" dir="auto">${markdown(f.report_md)}</div>`;
-    const { text, request, response } = found(f);
+    const { text, request, response } = f.draft_md ? { text: f.draft_md } : found(f);
     const raw = (name, body) => (body ? `<h5>${name}</h5><pre>${esc(body)}</pre>` : '');
     const busy = f.writeup && f.writeup.state;
     return `${head(button('edit', 'Edit') + (busy || f.module === 'platform-report' ? '' : button('write', 'Write report', 'primary')))}${readyHTML(f)}
@@ -807,7 +807,7 @@
     const f = state.open;
     const { text, request, response } = found(f);
     const block = (name, body) => (body ? `## ${name}\n\`\`\`http\n${body.length > 4000 ? `${body.slice(0, 4000)}\n…` : body}\n\`\`\`` : '');
-    drafts.set(`report ${f.id}`, f.report_md || [text, block('Request', request), block('Response', response)].filter(Boolean).join('\n\n'));
+    drafts.set(`report ${f.id}`, f.report_md || f.draft_md || [text, block('Request', request), block('Response', response)].filter(Boolean).join('\n\n'));
     renderReport();
     byId('fx-editor').focus();
   }

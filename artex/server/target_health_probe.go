@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,8 @@ const (
 )
 
 type targetLivenessDial func(ctx context.Context, host string, port int) (net.Conn, error)
+
+type targetLivenessPinnedDial func(ctx context.Context, host string, port int) (net.Conn, netip.Addr, error)
 
 var errTargetProbeBlocked = errors.New("target health probe blocked by target gate or block rule")
 
@@ -97,6 +100,20 @@ func probeHeaders(ctx context.Context, h http.Header) (string, error) {
 // it: target gate, block rules, sandbox egress policy and upstream proxy. An error
 // that wraps errTargetProbeBlocked means that nothing was sent.
 func (s *Server) targetProbeDial(ctx context.Context, ev traffic.TargetHealthEvent) (dial targetLivenessDial, scheme string, ok bool) {
+	pinnedDial, scheme, ok := s.targetProbeDialPinned(ctx, ev)
+	if !ok {
+		return nil, "", false
+	}
+	return func(dctx context.Context, h string, p int) (net.Conn, error) {
+		conn, _, err := pinnedDial(dctx, h, p)
+		return conn, err
+	}, scheme, true
+}
+
+// targetProbeDialPinned is targetProbeDial returning the concrete pinned IP
+// selected and dialed for each connection so callers can recheck that exact
+// destination immediately before writing request bytes.
+func (s *Server) targetProbeDialPinned(ctx context.Context, ev traffic.TargetHealthEvent) (dial targetLivenessPinnedDial, scheme string, ok bool) {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return nil, "", false
 	}
@@ -152,24 +169,28 @@ func (s *Server) targetProbeDial(ctx context.Context, ev traffic.TargetHealthEve
 	// It dials as the tool that probeTargetGateAllowed asks for, so both decide alike.
 	gateDial := intercept.PinnedDialerVia("WebFetch", true, routeDial)
 	scheme = probeTargetScheme(ev.Scheme, port)
-	return func(dctx context.Context, h string, p int) (net.Conn, error) {
+	return func(dctx context.Context, h string, p int) (net.Conn, netip.Addr, error) {
 		if !s.probeTargetGateAllowed(dctx, taskID, h, p, scheme) {
-			return nil, errTargetProbeBlocked
+			return nil, netip.Addr{}, errTargetProbeBlocked
 		}
 		pinned, err := pol.Check(dctx, h, p, "target_health")
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
+			return nil, netip.Addr{}, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
 		}
 		blocked, err := s.probeTargetBlocked(dctx, taskID, h, p, pinned.String(), p, scheme)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
+			return nil, netip.Addr{}, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
 		}
 		if blocked {
-			return nil, errTargetProbeBlocked
+			return nil, netip.Addr{}, errTargetProbeBlocked
 		}
 		dctx = intercept.WithSandboxIdentity(dctx, h, pinned)
 		dctx = intercept.WithTargetScope(dctx, scope)
-		return gateDial(dctx, "tcp", net.JoinHostPort(pinned.String(), strconv.Itoa(p)))
+		conn, err := gateDial(dctx, "tcp", net.JoinHostPort(pinned.String(), strconv.Itoa(p)))
+		if err != nil {
+			return nil, netip.Addr{}, err
+		}
+		return conn, pinned, nil
 	}, scheme, true
 }
 
@@ -177,6 +198,10 @@ func (s *Server) targetProbeDial(ctx context.Context, ev traffic.TargetHealthEve
 // probe URL without creating an approval request or logging a new request: the
 // target must already be covered by its rules, exemptions, grants or pin.
 func (s *Server) probeTargetGateAllowed(ctx context.Context, taskID, host string, port int, scheme string) bool {
+	return s.probeTargetGateAllowedPinned(ctx, taskID, host, port, scheme, "", netip.Addr{})
+}
+
+func (s *Server) probeTargetGateAllowedPinned(ctx context.Context, taskID, host string, port int, scheme, rawURL string, pinned netip.Addr) bool {
 	if s == nil || s.m == nil || s.m.pg == nil {
 		return false
 	}
@@ -195,7 +220,13 @@ func (s *Server) probeTargetGateAllowed(ctx context.Context, taskID, host string
 		return false
 	}
 	scope := t.targetScope(0)
-	rawURL := probeTargetURL(scheme, host, port)
+	if rawURL == "" {
+		rawURL = probeTargetURL(scheme, host, port)
+	}
+	if pinned.IsValid() {
+		reqs, res := s.m.interceptor.CheckPinnedURL(intercept.WithTargetScope(ctx, scope), scope, "WebFetch", rawURL, host, port, pinned)
+		return res.Code == "" && len(reqs) == 0
+	}
 	input, err := json.Marshal(map[string]string{"url": rawURL})
 	if err != nil {
 		return false

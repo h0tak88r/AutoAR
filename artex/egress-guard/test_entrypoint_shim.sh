@@ -108,6 +108,23 @@ if ! grep -q "artex-egress-bootstrap-deny" "$IP6_STATE"; then
 fi
 echo "PASS: dnsmasq --test failure keeps bootstrap-deny in place (fail-closed)"
 
+# Test 2b: restarting in monitor or off removes the deny a failed enforce setup left behind
+cp "$IP6_STATE" "$TMP/stale_deny"
+for mode in monitor off; do
+  cp "$TMP/stale_deny" "$IP6_STATE"
+  PATH="$TMP/bin:$PATH" IPTABLES_BIN="$TMP/bin/iptables" IP6TABLES_BIN="$TMP/bin/ip6tables" \
+    DNSMASQ_STARTED_FILE="$TMP/started2b" \
+    EGRESS_MODE="$mode" ARTEX_SUBNET=172.31.250.0/24 ARTEX_GATEWAY=172.31.250.1 \
+    ARTEX_SUBNET6=fd00:artex::/64 \
+    bash "$TMP/entrypoint_test.sh" >"$TMP/t2b.log" 2>&1 || true
+  if grep -q "artex-egress-bootstrap-deny" "$IP6_STATE"; then
+    echo "FAIL: EGRESS_MODE=$mode kept the bootstrap-deny of a failed enforce run"
+    cat "$TMP/t2b.log"
+    exit 1
+  fi
+done
+echo "PASS: monitor and off remove a leftover bootstrap-deny"
+
 # Test 3: selftest.sh must exit non-zero when fail > 0
 if ! tail -n 3 "$DIR/selftest.sh" | grep -qE 'fail.*-eq 0|exit'; then
   echo "FAIL: selftest.sh does not exit non-zero when fail > 0"

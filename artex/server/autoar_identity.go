@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/intercept"
 )
 
@@ -48,6 +49,8 @@ type autoarMode struct {
 	userID int64    // users.id of the ARTEX row, which stands for every AutoAR user
 
 	planLimits sync.Map // task id -> the limit on planning calls its last note named
+	// signupsKnown has the hunts whose sign-up addresses the delete guard knows (autoar_signup.go).
+	signupsKnown sync.Map
 	// callbackHost is the public host of the callback addresses (autoar_callbacks.go).
 	callbackHost atomic.Pointer[string]
 	// callbackAttrs keeps what an agent created a callback address for, by address id.
@@ -78,6 +81,7 @@ func AutoARFromEnv(getenv func(string) string) (Option, error) {
 // start applies the settings outside the Server and looks up the user row.
 func (a *autoarMode) start(s *Server) {
 	intercept.SetIdentify(nil)
+	agent.FitCalls(a != nil)
 	if a == nil {
 		return
 	}
@@ -91,6 +95,7 @@ func (a *autoarMode) start(s *Server) {
 		return
 	}
 	intercept.SetIdentify(s.identify)
+	s.m.traffic.BashLoopGuard().TellOwnRequests()
 	u, err := s.m.pg.GetUserByUsername(artexUsername)
 	if err != nil || u == nil {
 		log.Printf("[autoar] user row %s not found: %v", artexUsername, err)

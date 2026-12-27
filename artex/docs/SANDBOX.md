@@ -175,6 +175,8 @@ Know these limits when you write rules or read the traffic:
   started a session of its own (`setsid`) survives it, in the sandbox too, where a
   timeout of Bash ends every process in the container.
 - Path approvals of the task are not available in `py_exec`; use Bash for them.
+- Code that does not compile is refused with line and column before anything runs, also with
+  `reset`; the session stays as it is.
 
 ### Android emulator (optional KVM)
 
@@ -451,7 +453,19 @@ The runner writes the recording CA (certificates only; the request is refused ot
 `<audit root>/_capture-ca/<id>/ca.pem` and mounts that directory read-only at `/etc/artex-capture`
 in the worker; while capture is on each command gets `SSL_CERT_FILE`, `CURL_CA_BUNDLE`,
 `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO` and `NODE_EXTRA_CA_CERTS` pointing at it, in place of the
-panel's own CA path. Turning capture on or off recreates the task's egress proxy (not the worker),
+panel's own CA path. GNU wget ignores those variables: the runner also writes
+`/etc/artex-capture/wgetrc` next to the CA (`ca_certificate = /etc/artex-capture/ca.pem`,
+`check_certificate = on`) and, while capture is chained and the worker has the CA mount, sets
+`WGETRC` to that file; without the chained proxy or the mount `WGETRC` is dropped, and the name
+is reserved so a request cannot set it. The name stays settable in an administrator-owned MCP
+profile; only task env and the panel's ambient env drop it. An upgraded runner adds `wgetrc` to an
+existing capture directory on the next command even when `ca.pem` is unchanged; if it cannot
+write the file, chained commands for that task are refused instead of running without the
+config. The worker image ships `wget` from this release on: task workers created before the
+upgrade keep the old image until the worker container is recreated (for example after a command
+timeout, a runner-side container execution failure, or deleting the task; a normal non-zero command
+exit or a task stop/restart alone keeps the worker when its processes stop cleanly), so `wget` is only
+available there after that. Turning capture on or off recreates the task's egress proxy (not the worker),
 and so does a new capture token (a panel restart): until the task's next command recreates it, a
 chained proxy that still holds the old token is refused by the recording proxy (`407`, a `502` for
 the worker).

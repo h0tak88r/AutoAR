@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
 )
 
 // WireExchange is one raw HTTP exchange captured outside the MITM proxy
@@ -18,7 +19,16 @@ import (
 // headers, including duplicates and non-canonical casing, so deliberately
 // ambiguous framing stays readable in the SQLite body row.
 type WireExchange struct {
-	TaskID       string
+	TaskID string
+	// LoginAdmission, when set, carries the login-guard account identity
+	// admitted before the request was sent (from AdmitWireLogin). When present,
+	// RecordWireExchange reports the response status against that admitted
+	// account (ignoring stale outcomes after a password rotation) instead of
+	// reconstructing a fresh attempt from refreshed credentials.
+	LoginAdmission *WireLoginAdmission
+	// PolicyStart, when set, holds the task's committed constraint policy
+	// snapshot captured before the outbound request started.
+	PolicyStart  *db.ConstraintPolicySnapshot
 	IntentID     int64 // intent whose tool call sent it; 0 when unknown
 	Method       string
 	URL          string
@@ -57,7 +67,9 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	if status == 0 {
 		status = rawResponseStatus(w.ResponseHead)
 	}
-	if g := t.logins.Load(); g != nil {
+	if w.LoginAdmission != nil {
+		w.LoginAdmission.observe(status)
+	} else if g := t.logins.Load(); g != nil {
 		g.observe(g.wireAttempt(w), status)
 	}
 	contentType := rawContentType(w.ResponseHead)
@@ -73,6 +85,9 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 	respHeader := rawHeadHeader(w.ResponseHead)
 	reqView := wireBodyView(reqHeader, w.RequestBody)
 	respView := wireBodyView(respHeader, w.ResponseBody)
+	if !w.Incomplete { // AutoAR
+		t.walls.observe(taskID, boundedOneLine(egress.HostKey(u), 120), method, status, func() []byte { return observedBody(respHeader, respView) })
+	}
 	reqIdx := wireIndexText(reqHeader.Get("Content-Type"), reqHeader, reqView)
 	respIdx := wireIndexText(respHeader.Get("Content-Type"), respHeader, respView)
 
@@ -156,6 +171,11 @@ VALUES(?,?,?,?,?,?,?)`,
 	if err != nil {
 		return "", err
 	}
+	var policyStart db.ConstraintPolicySnapshot
+	if storedTaskID != "" && w.PolicyStart != nil {
+		policyStart = *w.PolicyStart
+	}
+	t.recordPolicyStart(id, policyStart)
 	if job != nil {
 		t.ftsq.add(*job)
 	}
@@ -372,9 +392,11 @@ func wireObserverViews(u *url.URL, method, reqHead string, reqBody []byte, respH
 	for _, h := range respHeaders {
 		respHeader.Add(h.Name, h.Value)
 	}
-	return requestView{
-			method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
-		}, responseView{
-			status: status, header: respHeader, body: respBody,
-		}, true
+	reqView := requestView{
+		method: method, url: u, proto: proto, header: reqHeader, rawHost: rawHost, body: reqBody,
+	}
+	respView := responseView{
+		status: status, header: respHeader, body: respBody,
+	}
+	return reqView, respView, true
 }

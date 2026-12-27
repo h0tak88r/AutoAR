@@ -3,6 +3,7 @@ package traffic
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -614,7 +615,8 @@ func holdParses(parses *parseLog) (held, release chan struct{}) {
 		select {
 		case held <- struct{}{}:
 		case <-release: // nobody counts them any more
-		case <-ctx.Done():
+		case <-ctx.Done(): // held is full and nobody reads it any more
+			return
 		}
 		select {
 		case <-release:
@@ -1342,5 +1344,120 @@ func BenchmarkPlannerRead(b *testing.B) {
 		runtime.ReadMemStats(&after)
 		b.ReportMetric(float64(after.HeapAlloc)-float64(before.HeapAlloc), "heap-B")
 		b.ReportMetric(float64(tr.leads.states[7].size), "estimate-B")
+	})
+}
+
+func TestLeadStoreEvictionProtectsActiveCallers(t *testing.T) {
+	t.Run("mid_catchup_eviction_does_not_cancel_active_caller", func(t *testing.T) {
+		tr, err := Open(t.TempDir(), "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tr.Close()
+		tr.leads.maxStates = 1
+
+		insertRow(t, tr,
+			leadRow{id: "e1", task: "1", host: "a.test", ts: 1, path: "/a", respBody: `{"ok":1}`},
+			leadRow{id: "e2", task: "2", host: "b.test", ts: 2, path: "/b", respBody: `{"ok":2}`},
+		)
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		var blocked atomic.Bool
+		tr.leads.beforeParse = func(ctx context.Context, _ []int64) {
+			if blocked.CompareAndSwap(false, true) {
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+		}
+
+		type res struct {
+			unfinished int
+			err        error
+		}
+		done1 := make(chan res, 1)
+		go func() {
+			_, unfinished, err := tr.TaskLeads(context.Background(), 1, []SignalTarget{{Host: "a.test"}}, 10)
+			done1 <- res{unfinished, err}
+		}()
+		<-entered
+
+		// Task 2 runs while Task 1 is mid-catchup with maxStates=1; it must not evict or cancel Task 1.
+		if _, unfinished, err := tr.TaskLeads(context.Background(), 2, []SignalTarget{{Host: "b.test"}}, 10); err != nil || unfinished != 0 {
+			close(release)
+			t.Fatalf("task 2 TaskLeads: unfinished=%d err=%v", unfinished, err)
+		}
+		close(release)
+
+		r1 := <-done1
+		if r1.err != nil || r1.unfinished != 0 {
+			t.Fatalf("task 1 TaskLeads disrupted by concurrent eviction: unfinished=%d err=%v", r1.unfinished, r1.err)
+		}
+
+		tr.leads.mu.Lock()
+		nStates := len(tr.leads.states)
+		tr.leads.mu.Unlock()
+		if nStates > tr.leads.maxStates {
+			t.Fatalf("states len = %d after callers finished, want <= %d", nStates, tr.leads.maxStates)
+		}
+	})
+
+	t.Run("pre_start_eviction_cannot_run_untracked", func(t *testing.T) {
+		tr, err := Open(t.TempDir(), "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tr.Close()
+		tr.leads.maxStates = 1
+
+		insertRow(t, tr,
+			leadRow{id: "e1", task: "1", host: "a.test", ts: 1, path: "/a", respBody: `{"ok":1}`},
+			leadRow{id: "e2", task: "2", host: "b.test", ts: 2, path: "/b", respBody: `{"ok":2}`},
+		)
+
+		// Case 1: acquire pins task 1 before catchUpWithin even starts.
+		st1, rel1, err := tr.leads.acquire(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, unfinished, err := tr.TaskLeads(context.Background(), 2, []SignalTarget{{Host: "b.test"}}, 10); err != nil || unfinished != 0 {
+			rel1()
+			t.Fatalf("task 2 TaskLeads: unfinished=%d err=%v", unfinished, err)
+		}
+		tr.leads.mu.Lock()
+		tracked := tr.leads.states[1] == st1
+		tr.leads.mu.Unlock()
+		if !tracked {
+			rel1()
+			t.Fatal("pinned task 1 was evicted before catchUpWithin started")
+		}
+		st1.setTargets([]leadTarget{{host: "a.test"}})
+		if _, err := st1.catchUpWithin(context.Background()); err != nil {
+			rel1()
+			t.Fatalf("pinned task 1 catchUpWithin failed: %v", err)
+		}
+		rel1()
+
+		// Case 2: direct state() evicted before catchUpWithin must refuse to run untracked work.
+		stale, err := tr.leads.state(3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.leads.state(4); err != nil {
+			t.Fatal(err)
+		}
+		stale.setTargets([]leadTarget{{host: "a.test"}})
+		if _, err := stale.catchUpWithin(context.Background()); !errors.Is(err, errLeadsEvicted) {
+			t.Fatalf("evicted state catchUpWithin err = %v, want errLeadsEvicted", err)
+		}
+		stale.mu.Lock()
+		covered := stale.covered
+		stale.mu.Unlock()
+		if covered != 0 {
+			t.Fatalf("evicted state ran untracked catchUp: covered=%d", covered)
+		}
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,15 +53,20 @@ type fakeEngine struct {
 	rules       []map[string]any
 
 	coverage, questions, secrets []map[string]any
+	proofs                       []map[string]any          // what was proven later, by "id"
+	exchanges                    map[string]map[string]any // recorded requests, by their traffic id
 	coverageAfter                int64
 	accounts                     []map[string]any // what agents saved, by "at"
 	hints, ingested              []map[string]any // of linked browsers
+	asked                        []map[string]any // questions about findings
+	recorded                     []map[string]any // what the hunt sent, newest first; see exchanges
 
 	hunts, blockers, approvals []map[string]any // the news of the hunts
 	oldNews                    bool             // the engine does not tell of its hunts yet
 	brokenPage                 int              // the call of the updates that fails; those before it say there is more
 
 	assets  []map[string]any // with their numbers in "id"
+	scripts []map[string]any // what GET /api/traffic lists, the oldest first
 	perPage int              // of the assets, 500 when it is 0
 	hosts   []map[string]any // what POST /api/autoar/assets got
 
@@ -255,7 +261,14 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				accounts, accountsNext = append(accounts, a), at
 			}
 		}
-		answer := map[string]any{"coverage": rows, "coverage_next": next, "more": e.hits[route] < e.brokenPage, "questions": e.questions,
+		proofsNext, _ := strconv.Atoi(r.URL.Query().Get("proofs_after"))
+		proofs := []map[string]any{}
+		for _, p := range e.proofs {
+			if p["id"].(int) > proofsNext {
+				proofs, proofsNext = append(proofs, p), p["id"].(int)
+			}
+		}
+		answer := map[string]any{"proofs": proofs, "proofs_next": proofsNext, "coverage": rows, "coverage_next": next, "more": e.hits[route] < e.brokenPage, "questions": e.questions,
 			"secrets": e.secrets, "secrets_next": len(e.secrets), "accounts": accounts, "accounts_next": accountsNext}
 		if !e.oldNews {
 			endedAfter, _ := strconv.ParseInt(r.URL.Query().Get("ended_after"), 10, 64)
@@ -278,6 +291,22 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(200, map[string]any{"assets": rows, "next": strconv.Itoa(after), "more": len(rows) == size})
+	case route == "GET /api/traffic":
+		q := r.URL.Query()
+		if q.Get("path") != "js" || q.Get("status") != "200" || q.Get("sort") != "ts" || q.Get("order") != "asc" {
+			reply(400, map[string]any{"error": "not the scripts: " + r.URL.RawQuery})
+			return
+		}
+		page, _ := strconv.Atoi(q.Get("page"))
+		size, _ := strconv.Atoi(q.Get("size"))
+		rows := []map[string]any{}
+		for _, x := range e.scripts {
+			if x["ts"].(string) >= q.Get("since") {
+				rows = append(rows, x)
+			}
+		}
+		rows = rows[min(page*size, len(rows)):]
+		reply(200, map[string]any{"exchanges": rows[:min(size, len(rows))]})
 	case route == "POST /api/autoar/assets":
 		e.hosts = append(e.hosts, body)
 		reply(200, map[string]any{"hosts": len(huntSent(body, "hosts")), "added": 0, "refused": 0, "reasons": []string{}})
@@ -286,6 +315,29 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "POST /api/autoar/browser-hint":
 		e.hints = append(e.hints, body)
 		reply(200, map[string]any{"ok": true})
+	case route == "GET /api/traffic/exchange" && e.exchanges[r.URL.Query().Get("id")] != nil:
+		reply(200, e.exchanges[r.URL.Query().Get("id")])
+	case route == "POST /api/autoar/finding-question":
+		e.asked = append(e.asked, body)
+		reply(200, map[string]any{"ok": true})
+	case route == "GET /api/traffic":
+		q, rows := r.URL.Query(), []map[string]any{}
+		if until := q.Get("until"); until != "" {
+			if _, err := time.Parse(time.RFC3339, until); err != nil {
+				reply(400, map[string]any{"error": "until must be an RFC 3339 timestamp with a timezone"})
+				return
+			}
+		}
+		for _, x := range e.recorded {
+			status := strconv.Itoa(x["status"].(int))
+			if u, _ := url.Parse(x["url"].(string)); strings.Contains(u.Hostname(), q.Get("host")) && (q.Get("method") == "" || q.Get("method") == x["method"]) && strings.Contains(x["url"].(string), q.Get("q")) && strings.HasPrefix(status, strings.TrimSuffix(q.Get("status"), "xx")) {
+				rows = append(rows, x)
+			}
+		}
+		if size, _ := strconv.Atoi(q.Get("size")); size > 0 && len(rows) > size {
+			rows = rows[:size]
+		}
+		reply(200, map[string]any{"exchanges": rows})
 	case route == "POST /api/traffic/ingest":
 		e.ingested = append(e.ingested, body)
 		reply(200, map[string]any{"ingested": len(huntSent(body, "exchanges")), "failed": 0})
@@ -844,7 +896,7 @@ func TestHuntEngineCreateOptions(t *testing.T) {
 	options := map[string]any{
 		"category_id": 4, "llm_profile_ids": []int{3, 1}, "llm_rotate": true, "source_task_ids": []string{"7", "8"}, "company_ids": []int{5},
 		"timeout_seconds": 5400, "plan_heartbeat_seconds": 1200, "seed_first_intent": true, "coverage_enabled": false,
-		"task_mode": "coverage", "coverage_profile": "android_apk", "target_gate": false, "turbo": true,
+		"task_mode": "coverage", "coverage_profile": "android_apk", "target_gate": false, "turbo": true, "auto_open_hosts": true,
 	}
 	in := map[string]any{"platform": "h1", "handle": "acme", "goal": "Find IDOR", "description": "The app is in\n- /data/drafts/1/app.apk (3 MB)",
 		"intercept_rules": []huntRule{{true, "allow", "domain_suffix", "*.app.acme.example", ""}, {true, "allow", "exact_ip", "192.0.2.7", ""}, {true, "block", "fuzzy_url", "/logout", "ends the session"}},
@@ -946,7 +998,7 @@ func TestHuntEngineOptionsKeepTheScope(t *testing.T) {
 		e.mu.Lock()
 		e.unguarded = unguarded
 		e.mu.Unlock()
-		for field, value := range map[string]bool{"target_gate": false, "turbo": true} {
+		for field, value := range map[string]bool{"target_gate": false, "turbo": true, "auto_open_hosts": true} {
 			code, out, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", field: value})
 			if unguarded && (code != 409 || !strings.Contains(fmt.Sprint(out["error"]), "scope guard is off")) || !unguarded && code != 201 {
 				t.Errorf("%s=%t, unguarded=%t: %d %s", field, value, unguarded, code, raw)
@@ -957,8 +1009,8 @@ func TestHuntEngineOptionsKeepTheScope(t *testing.T) {
 	if code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", "source_task_ids": []string{"4"}}); code != 201 {
 		t.Errorf("a linked hunt with a host of the program: %d %s", code, raw)
 	}
-	if len(e.created) != 3 {
-		t.Errorf("%d hunts reached the engine, want the two with the guard on and the linked one", len(e.created))
+	if len(e.created) != 4 {
+		t.Errorf("%d hunts reached the engine, want the three with the guard on and the linked one", len(e.created))
 	}
 }
 
@@ -1534,6 +1586,56 @@ func TestHuntEngineSetup(t *testing.T) {
 	if len(e.profiles) != 3 || e.agent("planner") != e.profileID("AutoAR planner") {
 		t.Errorf("new engine: %v %v", e.profiles, e.agents)
 	}
+}
+
+// How long a conversation gets before it is shortened goes by the model. An engine set up with
+// the earlier numbers gets the new ones; a number an admin typed stays, also when it is the
+// number AutoAR would set today.
+func TestHuntConversationLength(t *testing.T) {
+	for model, want := range map[string]int{"deepseek-v4.1-flash": 1000, "deepseek/deepseek-v4.1-flash-1214": 1000, "DeepSeek-V4.1-Pro": 1000,
+		"claude-opus-5-6": 360, "claude-mythos-5-2": 360, "acme-large": 128, "acme/claude-like": 128} {
+		if got := huntContextK(model); got != want {
+			t.Errorf("%s: %d, want %d", model, got, want)
+		}
+	}
+
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	t.Setenv("HUNT_WORKER_MODEL", "deepseek-v4.1-flash")
+	t.Setenv("HUNT_PLANNER_MODEL", "claude-opus-5-6")
+	t.Setenv("HUNT_BRAINSTORM_MODEL", "claude-mythos-5-2")
+	huntProvision(t)
+	windows := func(worker, planner, brainstorm int) {
+		t.Helper()
+		for name, want := range map[string]int{"AutoAR worker": worker, "AutoAR planner": planner, "AutoAR brainstorm": brainstorm} {
+			if got := fmt.Sprint(e.profile(name)["context_window_k"]); got != fmt.Sprint(want) {
+				t.Errorf("%s: %s, want %d", name, got, want)
+			}
+		}
+	}
+	windows(1000, 360, 360)
+
+	// As the release before left it: the worker and the brainstormer raised by hand.
+	st, err := loadHuntSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for role, before := range map[string]int{huntProfileWorker: 128, huntProfilePlanner: 200, huntProfileBrainstorm: 200} {
+		p := st.Profiles[role]
+		p.ContextK = before
+		st.Profiles[role] = p
+	}
+	if err := st.save(); err != nil {
+		t.Fatal(err)
+	}
+	e.profile("AutoAR worker")["context_window_k"] = 1000.0
+	e.profile("AutoAR planner")["context_window_k"] = 200.0
+	e.profile("AutoAR brainstorm")["context_window_k"] = 500.0
+	huntProvision(t)
+	windows(1000, 360, 500)
+	e.profile("AutoAR worker")["context_window_k"] = 300.0
+	huntProvision(t)
+	windows(300, 360, 500)
 }
 
 // The links in the engine's notifications and in its chat bot open AutoAR's Hunt

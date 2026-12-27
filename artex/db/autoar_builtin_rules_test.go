@@ -200,3 +200,49 @@ func TestSpareScope(t *testing.T) {
 		t.Errorf("without allow rules: %q", got[0].Spares)
 	}
 }
+
+// What a person opened for a hunt may be recorded too. It opens nothing beside itself, lifts no
+// built-in rule, and gives a hunt without allow rules none.
+func TestOpenedHostsMayBeRecorded(t *testing.T) {
+	d, err := Open(scratchDSN(t, "opened_hosts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	as := d.Assets()
+	hunt, free := govHunt(t, d), int64(0)
+	if plain, err := d.CreateTaskWithOptions("no rules", "goal", TaskCreateOptions{}); err != nil {
+		t.Fatal(err)
+	} else {
+		free = plain.ID
+	}
+	for _, task := range []int64{hunt, free} {
+		for _, r := range [][3]string{{"exact_host", "login.partner.example", "true"}, {"subdomain", "static.partner.example", "true"}, {"root_domain", "opened.example", "true"},
+			{"exact_host", "asked.example", "false"}, {"exact_host", "www.town.gov", "true"}} {
+			if _, err := d.Exec(`INSERT INTO task_scope(task_id,kind,domain,source,approved_by_operator) VALUES($1,$2,$3,'manual',$4::boolean)`, task, r[0], r[1], r[2]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id,kind,net,source,approved_by_operator) VALUES($1,'ip','192.0.2.7','manual',true)`, hunt); err != nil {
+		t.Fatal(err)
+	}
+	block, allow, err := as.HuntRules(hunt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]bool{"login.partner.example": true, "a.login.partner.example": false, "partner.example": false, "static.partner.example": true,
+		"a.static.partner.example": true, "api.opened.example": true, "asked.example": false, "www.town.gov": false, "shop.example.com": true, "other.example": false} {
+		if got := EvaluateAssetGate(block, allow, []string{host}, nil, []string{"https://" + host + "/"}); got.Allowed != want {
+			t.Errorf("%s: %+v, want %v", host, got, want)
+		}
+	}
+	for ip, want := range map[string]bool{"192.0.2.7": true, "192.0.2.8": false} {
+		if got := EvaluateAssetGate(block, allow, nil, []string{ip}, nil); got.Allowed != want {
+			t.Errorf("%s: %+v, want %v", ip, got, want)
+		}
+	}
+	if _, allow, err := as.HuntRules(free); err != nil || len(allow) != 0 {
+		t.Errorf("a hunt without allow rules has %v now, %v", allow, err)
+	}
+}

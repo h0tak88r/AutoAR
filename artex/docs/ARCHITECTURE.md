@@ -18,9 +18,46 @@ Anchors tie a finding to the assets that justify it (`db/finding_assets.go`). Tr
 snapshots are archived separately and referenced from findings
 (`db/finding_traffic.go`, `db/finding_traffic_archive.go`, `traffic/archive.go`).
 
-`db.Open` executes the idempotent `schema.sql` on every startup, then applies pending
-numbered migrations from `db/migrations/*.sql`, recording name + SHA-256 in
-`schema_migrations`. A published migration is never edited; fix forward with a new one.
+### Database migrations
+
+`db.Open` applies the idempotent `schema.sql` on every startup. Under the same
+advisory lock it then runs pending migrations, each in one transaction with
+its `schema_migrations` row. Published files are immutable. Fix forward with a
+new file.
+
+Add a descriptive, unique `db/migrations/lower_case.sql` file. Start with a
+letter and use lowercase letters, digits and underscores. Independent changes
+must work in either order. Declare each prerequisite by filename without
+`.sql` in a separate leading line comment, before any SQL or block comment.
+
+```sql
+-- depends-on: task_budget
+ALTER TABLE task_budget ADD COLUMN note text;
+```
+
+Unnumbered migrations run with `standard_conforming_strings = on` for their
+transaction so PostgreSQL and the dependency scanner agree on quoting.
+Double single quotes inside ordinary strings and use `E'...'` for backslash
+escapes. Numbered migrations keep the session's string settings.
+
+Versions 0001 through 0049 retain their fixed numbers. Startup refuses a
+missing entry in this range below an applied version. Older builds could
+record sparse numbers above 0049, such as 0049 followed by 0056. Those
+records keep their original numbers.
+
+Later files use their full filename as identity, so two different
+`0050_*.sql` files can coexist. All numbered files retain their original
+comment semantics. Only unnumbered files can declare dependencies, including
+on numbered files. If an unpublished migration needs a prerequisite or its
+number conflicts with 0001–0049, give it a unique unnumbered name and update
+its tests before merging. Never rename an applied migration.
+
+A fresh install chooses the first filename in lexical order whose prerequisites
+are ready. Upgrades keep every applied version and append only missing files.
+From 0050 on, compare databases by filename and SHA-256, since their execution
+numbers may differ. Missing prerequisites, cycles, invalid history and changed
+checksums stop migration before any pending file runs. An older binary still
+refuses a database with applied files it does not ship.
 
 ## 2. Package map
 

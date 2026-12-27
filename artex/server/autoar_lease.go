@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
@@ -18,9 +20,24 @@ import (
 )
 
 // What the engine does about the reservation of hosts (intercept/autoar_lease_queue.go).
-// A check that will change a host starts when no other one has the host or is about to, as
-// long as anything else can run. A check that ended without the host it waited for goes on
-// later. ARTEX hands out checks by priority alone, and they waited for each other.
+// Checks that read start freely. For each host one check that will change it starts besides
+// the one that has it; more would only wait for each other, as they do in ARTEX, which hands
+// out checks by priority alone. A check that ended without the host it waited for goes on
+// when it can have it.
+//
+// Checks that matter little do not take every worker either: the next good one has to start.
+const (
+	weakPriority = 5                // and below
+	weakRests    = 10 * time.Minute // without a better check for this long, any number of them runs
+)
+
+// weakLimit is how many of a hunt's workers may work on weak checks.
+func weakLimit(workers int) int {
+	if workers <= 4 {
+		return 2
+	}
+	return 3
+}
 
 // hostClaims is what a hunt keeps to hand out its checks.
 type hostClaims struct {
@@ -55,10 +72,10 @@ type hostTurn struct {
 	t     *Task
 	guard *intercept.StatefulTargetGuard
 	busy  bool // a host is reserved, or a running check is about to change one
+	weak  bool // enough workers work on weak checks
 	known func(name string) bool
 	over  bool       // a check was passed over
-	left  []*db.Node // of these the ones to take when nothing else is left
-	waits []*db.Node // and those that were put back and whose host is not free yet
+	waits []*db.Node // those that were put back and whose hosts are not free yet
 }
 
 // hostTurn begins a claim; done ends it.
@@ -67,6 +84,8 @@ func (e *Engine) hostTurn(t *Task) *hostTurn {
 	if h.guard != nil {
 		t.hostClaims.mu.Lock()
 		h.busy, h.known = !h.guard.Quiet(t.ID), e.knownHosts(t, h.guard)
+		running, better, err := t.Store.WeakChecks(weakPriority, weakRests)
+		h.weak = err == nil && better && running >= weakLimit(e.m.taskWorkers(t))
 	}
 	return h
 }
@@ -95,7 +114,9 @@ func (h *hostTurn) changes(in *db.Node) []string {
 	if len(u.Waited) > 0 {
 		return u.Waited
 	}
-	if !u.WaitForLease && !u.putBack() && !agent.IntentLooksMutating(u.Summary) {
+	// Its text goes before the flag, which the planner sets for many checks that only read. One
+	// that changes something after all is refused by the guard and stands in line then.
+	if !u.putBack() && (onlyReads(u.Summary) || !u.WaitForLease && !agent.IntentLooksMutating(u.Summary)) {
 		return nil
 	}
 	c := &h.t.hostClaims
@@ -121,57 +142,65 @@ func hostNames(targets []intercept.Target) (names []string) {
 	return names
 }
 
-// passes reports whether another check goes first, because in changes a host that is
-// reserved or that a running check is about to change.
-func (h *hostTurn) passes(in *db.Node) bool {
-	if !h.busy {
-		return false
-	}
-	hosts := h.changes(in)
-	if len(hosts) == 0 || !h.guard.HostsTaken(h.t.ID, in.ID, hosts) {
-		return false
-	}
-	h.over = true
-	// One that was put back has nothing to do without its host: it read what it could.
-	list := &h.left
-	if hostUseOf(in).putBack() && !h.guard.HostsFree(h.t.ID, in.ID, hosts) {
-		list = &h.waits
-	}
-	if len(*list) < banFrontier {
-		*list = append(*list, in)
-	}
-	return true
+// What a check says about itself.
+var (
+	readsRe = regexp.MustCompile(`(?i)\b(?:read|get|search)[- ]only\b`)
+	// It leaves no doubt, whatever else the text names.
+	onlyReadsRe = regexp.MustCompile(`(?i)\b(?:strictly|purely|entirely|only) (?:read|get|search)[- ]only\b|` +
+		`\b(?:this|the) (?:intent|check|step|probe|test) (?:is|stays) (?:strictly )?(?:read|get|search)[- ]only\b|` +
+		`\((?:strictly )?(?:read|get|search)[- ]only *[);,]|` +
+		`(?:^|[(,;:.\x{2013}\x{2014}-]|\b(?:performs?|makes?|with|and)\b) *no (?:writes?|mutations?|state[- ]changes?) *(?:[).,;:\x{2013}\x{2014}-]|$)|` +
+		`\breads only\b|\bonly reads\b|\b(?:do(?:es)? not|without) (?:chang|writ|modify|mutat)(?:e|ing)? anything\b`)
+	// It begins with that: what follows is no part of a longer plan.
+	beginsReadingRe = regexp.MustCompile(`(?i)(?:^|[(:\x{2013}\x{2014}] *)(?:read|get|search)[- ]only\b`)
+	waitsRe         = regexp.MustCompile(`(?i)\bwait_for_lease\b`)
+	addressRe       = regexp.MustCompile(`https?://\S+|/\S+`)
+)
+
+// onlyReads reports whether the text of a check says that it changes nothing. "Read-only" for
+// a first step, or for what another check did, is not that.
+func onlyReads(summary string) bool {
+	return onlyReadsRe.MatchString(summary) || readsRe.MatchString(summary) &&
+		!agent.IntentLooksMutating(addressRe.ReplaceAllString(summary, " ")) &&
+		(beginsReadingRe.MatchString(summary) || !waitsRe.MatchString(summary))
 }
 
-// rest are the checks that were passed over, in the order to take them when nothing else is
-// left: they read what they can, and stand in line for the host. slow ones come last among
-// those of the same priority.
+// passes reports whether in stays in the queue for now.
 //
-// While a check that was put back waits for a host, new ones that would stand in the same line
-// and matter no more are left out. Else they keep that line full: its turn never comes, or it
-// starts, waits in vain once more and has used up its tries.
-func (h *hostTurn) rest(slow func(in *db.Node) bool) []*db.Node {
-	later := map[int64]int{}
-	for _, in := range h.left {
-		if slow(in) {
-			later[in.ID] = 1
+// A check that was put back starts when it gets its hosts at once: it read what it could. As
+// long as it waits, new ones for the same host that matter no more stay behind it, so its turn
+// comes: the ones before it are at most two that run already.
+func (h *hostTurn) passes(in *db.Node) bool {
+	pass := func() bool {
+		if h.weak && in.Priority <= weakPriority {
+			return true
 		}
-	}
-	order := func(a, b *db.Node) int {
-		return cmp.Or(b.Priority-a.Priority, later[a.ID]-later[b.ID])
-	}
-	slices.SortStableFunc(h.left, order)
-	return slices.DeleteFunc(h.left, func(in *db.Node) bool {
-		return !hostUseOf(in).putBack() && slices.ContainsFunc(h.waits, func(w *db.Node) bool {
-			return w.Priority >= in.Priority && slices.ContainsFunc(h.changes(in), func(host string) bool { return slices.Contains(h.changes(w), host) })
+		if !h.busy {
+			return false
+		}
+		hosts := h.changes(in)
+		if len(hosts) == 0 {
+			return false
+		}
+		if hostUseOf(in).putBack() {
+			if h.guard.HostsFree(h.t.ID, in.ID, in.Priority, hosts) {
+				return false
+			}
+			h.waits = append(h.waits, in)
+			return true
+		}
+		return !h.guard.RoomFor(h.t.ID, in.ID, hosts) || slices.ContainsFunc(h.waits, func(w *db.Node) bool {
+			return w.Priority >= in.Priority && slices.ContainsFunc(hosts, func(host string) bool { return slices.Contains(h.changes(w), host) })
 		})
-	})
+	}()
+	h.over = h.over || pass
+	return pass
 }
 
 // take notes that the check in starts with the claim run.
 func (h *hostTurn) take(in *db.Node, run string) {
 	if h.guard != nil {
-		h.guard.ClaimHosts(h.t.ID, in.ID, run, h.changes(in))
+		h.guard.ClaimHosts(h.t.ID, intercept.Claim{IntentID: in.ID, Run: run, Priority: in.Priority, Hosts: h.changes(in), PutBack: hostUseOf(in).putBack()})
 	}
 }
 
@@ -204,10 +233,11 @@ type leaseEnd struct {
 	got   []int64  // its blocked facts whose host it had afterwards
 }
 
-// leaseLeft looks at a check whose run has ended. It needs a host that it was refused, and
-// one that a blocked fact of it waits for, when it did not have that host after it wrote the
-// fact: the host passed on before, or it only looked who has it. When the planner has made
-// a new check of such a fact meanwhile, that one does the rest.
+// leaseLeft looks at a check whose run has ended. It needs a host that it was refused, unless
+// it finished its work without it. It needs one that a blocked fact of it waits for, when it
+// did not have that host after it wrote the fact: the host passed on before, or it only looked
+// who has it. When the planner has made a new check of such a fact meanwhile, that one does
+// the rest.
 func (e *Engine) leaseLeft(t *Task, in *db.Node, run intercept.RunHosts) (left leaseEnd) {
 	guard := e.statefulGuardForTask(t)
 	if guard == nil {
@@ -218,8 +248,12 @@ func (e *Engine) leaseLeft(t *Task, in *db.Node, run intercept.RunHosts) (left l
 			left.hosts = append(left.hosts, host)
 		}
 	}
-	for _, host := range run.Refused {
-		need(host)
+	known := e.knownHosts(t, guard)
+	refused := slices.Sorted(maps.Keys(run.Refused))
+	for _, host := range refused {
+		if e.needsRefused(t, in, host, run.Refused[host], known) {
+			need(host)
+		}
 	}
 	left.again = len(left.hosts) > 0
 	facts, err := t.Store.LeaseNeeds(context.Background(), in.ID)
@@ -232,11 +266,10 @@ func (e *Engine) leaseLeft(t *Task, in *db.Node, run intercept.RunHosts) (left l
 	if slices.ContainsFunc(facts, func(f db.LeaseNeed) bool { return f.Taken }) {
 		return leaseEnd{}
 	}
-	known := e.knownHosts(t, guard)
 	for _, f := range facts {
 		hosts := hostsNamed(f.Need, known)
 		if len(hosts) == 0 { // then it is about those the run asked for
-			hosts = append(slices.Sorted(maps.Keys(run.Got)), run.Refused...)
+			hosts = append(slices.Sorted(maps.Keys(run.Got)), refused...)
 		}
 		late := slices.DeleteFunc(slices.Clone(hosts), func(host string) bool { return run.Got[host].After(f.Since) })
 		if len(hosts) > 0 && len(late) == 0 {
@@ -252,6 +285,25 @@ func (e *Engine) leaseLeft(t *Task, in *db.Node, run intercept.RunHosts) (left l
 		left.hosts = hostNames(e.intentTargets(in, known))
 	}
 	return left
+}
+
+// needsRefused reports whether a check still needs a host that it was refused: it recorded
+// nothing after that, or a fact that something about the host is blocked or incomplete. One
+// that needs something else, an account say, does not get further with the host.
+func (e *Engine) needsRefused(t *Task, in *db.Node, host string, at intercept.Refusal, known func(name string) bool) bool {
+	recorded, err := t.Store.RecordedSince(context.Background(), in.ID, at.First)
+	if err != nil {
+		log.Printf("[lease] task %s intent #%d: what it recorded could not be read: %v", t.ID, in.ID, err)
+		return true
+	}
+	return !slices.ContainsFunc(recorded, func(r db.Recorded) bool { return r.At.After(at.Last) }) ||
+		slices.ContainsFunc(recorded, func(r db.Recorded) bool {
+			if r.Outcome != "blocked" && r.Outcome != "incomplete" || r.Need != "" && db.WithoutLease(r.Need) == r.Need {
+				return false
+			}
+			hosts := hostsNamed(r.Text+"\n"+r.Need, known)
+			return len(hosts) == 0 || slices.Contains(hosts, host)
+		})
 }
 
 // hostsNamed are the hosts of the hunt in what a check says that it needs.

@@ -304,8 +304,16 @@ func TestRecordedSignInIsHidden(t *testing.T) {
 		t.Errorf("a person hides texts from members: %d", w.Code)
 	}
 
+	of := func(task string) string { return request("GET", "/api/traffic?task_id="+task, "").Body.String() }
+	if out := of("987654321"); strings.Contains(out, "www.acme.test") {
+		t.Errorf("a person puts requests into the traffic of a hunt: %s", out)
+	}
+
 	ingest(record(`"Cookie":"sid=fake-recorded-1; lang=english; at=https://www.acme.test; jwt=\"fake.recorded=2\"","Authorization":"Bearer fake-recorded-3"`,
 		`"set-cookie":"sid=fake-recorded-4; Expires=Wed, 21 Oct 2037 07:28:00 GMT; HttpOnly, csrf=fake-recorded-5, k=fake,recorded-6; Path=/\nlines=fake-recorded-9; Path=/"`))
+	if out := of("987654321"); !strings.Contains(out, "www.acme.test") || strings.Contains(of("987654322"), "www.acme.test") {
+		t.Errorf("the hunt it was recorded for does not have it alone: %s", out)
+	}
 	for _, v := range []string{"fake-recorded-9", "fake-recorded-1", "fake.recorded=2", "fake-recorded-3", "fake-recorded-4", "fake-recorded-5", "fake,recorded-6"} {
 		if got := mask("x " + v + " y"); strings.Contains(got, "recorded") {
 			t.Errorf("a member reads %s", got)

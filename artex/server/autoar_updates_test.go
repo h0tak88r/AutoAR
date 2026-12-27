@@ -326,3 +326,68 @@ func TestAutoarUpdatesTellOfSavedAccounts(t *testing.T) {
 		}
 	}
 }
+
+// A result that a check calls clean comes with what its own facts say: those it names as
+// evidence, else all of the check's when none has a result.
+func TestAutoarUpdatesTellWhatTheCheckSaid(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { m.Close() })
+	_, id := resumeTestTask(t, m)
+	_, start, err := m.pg.CoverageUpdates(t.Context(), 0, 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{}
+	for i, c := range []struct {
+		facts   []string // outcomes
+		named   []int    // of them, in the evidence
+		outcome string
+		check   string
+	}{
+		{[]string{"negative", "blocked"}, []int{1}, db.OutcomeNoIssueFound, "blocked"},
+		{[]string{"negative", "blocked"}, []int{0}, db.OutcomeNoIssueFound, ""},
+		{[]string{"negative", "blocked"}, []int{0, 1}, db.OutcomeRuledOut, "incomplete"},
+		{[]string{"negative", "blocked"}, nil, db.OutcomeNoIssueFound, ""},
+		{[]string{"blocked"}, nil, db.OutcomeNoIssueFound, "blocked"},
+		{[]string{"incomplete", "blocked"}, nil, db.OutcomeNoIssueFound, "incomplete"},
+		{[]string{"", "incomplete"}, []int{1}, db.OutcomeNoIssueFound, "incomplete"},
+		{[]string{"blocked"}, []int{0}, db.OutcomeNeedsFollowUp, ""},
+		{nil, nil, db.OutcomeNoIssueFound, ""},
+	} {
+		intent := insertNode(t, m, id, "intent", "done", "")
+		var ids []int64
+		for _, o := range c.facts {
+			f := insertNode(t, m, id, "fact", "confirmed", "")
+			if _, err := m.pg.Exec(`UPDATE exploration_nodes SET payload=jsonb_strip_nulls(jsonb_build_object('summary','x','outcome',NULLIF($2::text,''))) WHERE id=$1`, f, o); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.pg.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,dst_id,rel) SELECT exploration_id,$1,$2,'yields' FROM exploration_nodes WHERE id=$1`, intent, f); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, f)
+		}
+		e := db.CoverageEntry{Surface: fmt.Sprintf("https://a.example.test/%d", i), RiskArea: "ssrf", Outcome: c.outcome, Evidence: "traffic 12-3", IntentID: intent}
+		for _, n := range c.named {
+			e.Evidence += fmt.Sprintf(", fact %d", ids[n])
+		}
+		if err := m.assets.RecordCoverage(id, e); err != nil {
+			t.Fatal(err)
+		}
+		want[e.Surface] = c.check
+	}
+	if _, err := m.pg.Exec(`UPDATE coverage_ledger_history SET recorded_at=now()-interval '1 minute' WHERE task_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := m.pg.CoverageUpdates(t.Context(), start, 500)
+	if err != nil || len(list) != len(want) {
+		t.Fatalf("%d rows: %v", len(list), err)
+	}
+	for _, u := range list {
+		if u.Check != want[u.Surface] {
+			t.Errorf("%s: %q, want %q", u.Surface, u.Check, want[u.Surface])
+		}
+	}
+}

@@ -20,19 +20,20 @@ import (
 // recordsTest asks as the engine does.
 type recordsTest struct {
 	*testing.T
-	r     *gin.Engine
-	token string
+	r      *gin.Engine
+	engine *fakeEngine
+	token  string
 }
 
 func newRecordsTest(t *testing.T) *recordsTest {
 	t.Helper()
 	huntTestDB(t)
-	newFakeEngine(t)
+	e := newFakeEngine(t)
 	cfg, err := huntengine.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := &recordsTest{T: t, r: gin.New(), token: cfg.EngineToken()}
+	x := &recordsTest{T: t, r: gin.New(), engine: e, token: cfg.EngineToken()}
 	registerHuntRecordRoutes(x.r)
 	return x
 }
@@ -295,12 +296,12 @@ func TestHuntRecordPlatforms(t *testing.T) {
 		found, raw := x.look(hunt, "findings", nil)
 		tests, more := x.look(hunt, "tests", map[string]any{"host": "app.acme.example"})
 		code, _, one := x.ask(map[string]any{"task": hunt, "created": time.Now().Unix(), "action": "finding", "id": id})
-		if found["total"] != want || tests["total"] != want || (code == 200) != (want > 0) {
+		if found["total"] != want || tests["total"] != want || code != 200 || strings.Contains(one, "other_program") != (want == 0) {
 			t.Errorf("want %v: %s %s %d %s", want, raw, more, code, one)
 		}
 	}
 	total(1)
-	// Now nobody can tell which acme it is of.
+	// Now nobody can tell which acme it is of, and the host makes a lead of it.
 	if _, err := db.SetManualCatalogScope("", db.CatalogProgram{Handle: "acme", Company: "Another Acme"}, []db.CatalogDomain{{Domain: "acme.test", InScope: true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -402,13 +403,25 @@ func TestHuntRecordFinding(t *testing.T) {
 		t.Errorf("a report with its amount: %s", raw)
 	}
 
-	// Of these three nobody learns that they are there.
+	// Under another name on a host of the hunt there is only what it is and where.
+	for name, id := range map[string]int64{
+		"other program": x.add(db.Finding{Title: "Theirs", Program: "beta", Platform: "manual", Host: "app.acme.example", Notes: "a private remark"}),
+		"same handle":   x.add(db.Finding{Title: "Theirs too", Program: "acme", Platform: "bc", Host: "app.acme.example", Notes: "a private remark"}),
+		"no program":    x.add(db.Finding{Title: "Of nobody", Host: "app.acme.example", Notes: "a private remark"}),
+	} {
+		out, raw := x.look(hunt, "finding", map[string]any{"id": id})
+		if out["other_program"] == nil || !strings.Contains(raw, `"title":"`) || strings.Contains(raw, "private remark") {
+			t.Errorf("%s: %s", name, raw)
+		}
+	}
+	// Of these nobody learns that they are there.
 	missing := ""
 	for name, id := range map[string]int64{
 		"no such finding": 999999,
-		"other program":   x.add(db.Finding{Title: "Theirs", Program: "beta", Platform: "manual", Host: "app.acme.example"}),
-		"same handle":     x.add(db.Finding{Title: "Theirs too", Program: "acme", Platform: "bc", Host: "app.acme.example"}),
-		"no program":      x.add(db.Finding{Title: "Of nobody", Host: "app.acme.example"}),
+		"other host":      x.add(db.Finding{Title: "Theirs", Program: "beta", Platform: "manual", Host: "beta.example"}),
+		"out of scope":    x.add(db.Finding{Title: "Theirs", Program: "beta", Platform: "manual", Host: "careers.acme.example"}),
+		"shared host":     x.add(db.Finding{Title: "Theirs", Program: "beta", Platform: "manual", Host: "apps.apple.com"}),
+		"no host":         x.add(db.Finding{Title: "Theirs", Program: "beta", Platform: "manual"}),
 		"private scan":    x.add(db.Finding{Title: "Admin's", Program: "acme", Platform: "h1", Module: "nuclei", ScanID: "s-private", Host: "app.acme.example"}),
 	} {
 		code, _, raw := x.ask(map[string]any{"task": hunt, "created": time.Now().Unix(), "action": "finding", "id": id})

@@ -39,13 +39,19 @@ func ParseBedrockGatewayHeaders(raw string) (http.Header, error) {
 		if !ok || !httpguts.ValidHeaderFieldName(name) || !validHeaderValue(value) {
 			return nil, errors.New("invalid custom header")
 		}
-		switch strings.ToLower(name) {
+		// Fold _ and . to - before comparing: servers that map header names
+		// to variables read X_Api_Key as X-Api-Key, so an exact-name check
+		// alone lets a reserved header through under an alias.
+		plain := strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(name))
+		switch plain {
 		case "authorization", "proxy-authorization", "host", "x-api-key", "content-type", "accept", "content-length", "transfer-encoding", "connection", "proxy-connection", "keep-alive", "te", "trailer", "upgrade", "cookie", "anthropic-version", "x-amzn-bedrock-accept", "x-amzn-bedrock-content-type":
 			return nil, fmt.Errorf("custom header %q is reserved", name)
 		}
 		name = textproto.CanonicalMIMEHeaderKey(name)
-		if _, exists := h[name]; exists {
-			return nil, fmt.Errorf("duplicate custom header %q", name)
+		for existing := range h {
+			if strings.NewReplacer("_", "-", ".", "-").Replace(strings.ToLower(existing)) == plain {
+				return nil, fmt.Errorf("duplicate custom header %q", name)
+			}
 		}
 		h.Set(name, value)
 	}

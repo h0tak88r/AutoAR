@@ -28,7 +28,8 @@ const (
 
 // hiddenSenders are the bounty platforms and Google. Their mails hold reports to other programs
 // and the way into the owner's own accounts, so they are never shown. The hosts that forward
-// mails to researchers, such as wearehackerone.com, are others: codes come through them.
+// mails to researchers, such as wearehackerone.com, are others: codes come through them, and who
+// wrote a forwarded mail decides.
 var hiddenSenders = []string{"hackerone.com", "bugcrowd.com", "intigriti.com", "yeswehack.com", "bi.zone", "bizone.ru",
 	"immunefi.com", "hackenproof.com", "bugbounty.sa", "cantina.xyz", "google.com"}
 
@@ -196,23 +197,29 @@ func (m message) senders() (out []string) {
 		return nil
 	}
 	for _, address := range addresses(from[0]) {
-		if strings.EqualFold(address, relay) { // who wrote it is in the subject
-			sender, _, _ := m.relayed()
-			a, err := netmail.ParseAddress(sender)
-			if err != nil {
-				return nil
-			}
-			address = a.Address
+		if !strings.EqualFold(address, relay) {
+			out = append(out, address)
+			continue
 		}
-		out = append(out, address)
+		sender, _, _ := m.relayed() // who wrote it is in the subject
+		wrote := addresses(sender)
+		if len(wrote) == 0 {
+			return nil
+		}
+		out = append(out, wrote...)
 	}
 	return out
 }
 
-// hidden reports whether the mail is from one of hiddenSenders, or its sender cannot be read.
+// hidden reports whether the mail is from one of hiddenSenders, or its sender cannot be read. That
+// one is shown when it was forwarded to an address with a plus: a sign-up of a hunt made it.
 func (m message) hidden() bool {
 	from := m.senders()
-	return len(from) == 0 || slices.ContainsFunc(from, func(address string) bool {
+	if len(from) == 0 {
+		_, to, _ := m.relayed()
+		return !strings.Contains(to, "+")
+	}
+	return slices.ContainsFunc(from, func(address string) bool {
 		host := strings.ToLower(strings.TrimRight(address[strings.LastIndexByte(address, '@')+1:], "."))
 		return host == "" || slices.ContainsFunc(hiddenSenders, func(h string) bool { return host == h || strings.HasSuffix(host, "."+h) })
 	})

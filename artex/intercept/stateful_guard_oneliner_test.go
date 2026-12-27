@@ -2,7 +2,9 @@ package intercept
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 )
 
 // TestClassifyHTTPActionLanguageOneLinerMutations pins the mutation lease for
@@ -172,6 +174,15 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// PHP allows a newline between the function name and its
+			// argument list, so curl_setopt on the previous line is
+			// still the call the option belongs to.
+			name:      "php_curl_setopt_newline_before_paren_post",
+			command:   "php <<'EOF'\n<?php $c = curl_init(\"https://target.lab.local/api\");\ncurl_setopt\n($c, CURLOPT_POST, true);\ncurl_exec($c);\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
 			// Net::HTTP::Post::new and a newline before the call are both valid.
 			name:      "ruby_double_colon_new_post",
 			command:   `ruby -e 'Net::HTTP::Post::new(URI("https://target.lab.local/api"))'`,
@@ -281,6 +292,50 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 			wantHosts: []string{"target.lab.local"},
 		},
 		{
+			// A hash inside a Ruby regex literal is regex text, not a
+			// comment: it must not hide the statement break and the
+			// mutating call that follow the regex.
+			name:      "ruby_regex_hash_then_post",
+			command:   "ruby <<'EOF'\nu=URI(\"http://target.lab.local/api\");h=Net::HTTP.new(u.host,u.port);puts(/ #;\"/.source);h.request(Net::HTTP::Post.new(u.request_uri))\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// The same regex in the printed statement itself: its hash
+			// and quote are regex text, so the POST class after it is a
+			// call argument, not printed documentation.
+			name:      "ruby_regex_hash_in_puts_then_post",
+			command:   "ruby <<'EOF'\nu=URI(\"http://target.lab.local/api\");puts(/ #\"/.source, Net::HTTP::Post.new(u.request_uri))\nEOF",
+			wantMut:   true,
+			wantHosts: []string{"target.lab.local"},
+		},
+		{
+			// A division slash after a value is not a regex opener, so
+			// the printed literal after it stays documentation.
+			name:      "ruby_puts_division_documentation",
+			command:   `ruby -e 'a=4;b=2;puts a / b, "Net::HTTP::Post.new(1)"'`,
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
+			// Interpolation inside a regex literal is code, not regex
+			// text: the POST built inside #{...} is sent even though
+			// the statement starts with puts and the regex body holds
+			// a brace and a quote before the interpolation.
+			name:      "ruby_regex_interpolation_post",
+			command:   "ruby <<'EOF'\nputs /}\"#{h.request(Net::HTTP::Post.new(u.request_uri)).code}/\nEOF",
+			wantMut:   true,
+			wantHosts: nil,
+		},
+		{
+			// The same class named in plain regex body text is
+			// documentation: no interpolation makes it a call.
+			name:      "ruby_regex_body_post_documentation",
+			command:   "ruby <<'EOF'\nputs /Net::HTTP::Post/\nEOF",
+			wantMut:   false,
+			wantHosts: nil,
+		},
+		{
 			// No HTTP client in the one-liner: nothing to lease, and a bare host
 			// name is not a declared target.
 			name:      "php_no_http",
@@ -305,5 +360,84 @@ func TestClassifyHTTPActionLanguageOneLinerMutations(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestOneLinerScanBlankLinePrefixLinear pins the statement scan against
+// a long blank-line prefix: looking ahead for a parenthesis at every
+// newline rescans the remaining whitespace each time, which is
+// quadratic in the prefix. The PHP newline-before-parenthesis form
+// after the prefix must still classify as the call it belongs to.
+func TestOneLinerScanBlankLinePrefixLinear(t *testing.T) {
+	text := strings.Repeat("\n", 131072) + "curl_setopt\n($c, CURLOPT_POST, true);"
+	start := time.Now()
+	if !oneLinerNamesMutatingCall(text) {
+		t.Fatalf("oneLinerNamesMutatingCall(blank-line prefix) = false, want true")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("oneLinerNamesMutatingCall(blank-line prefix) took %v, want linear scan", elapsed)
+	}
+}
+
+// TestOneLinerScanRepeatedNotesLinear pins the statement scan against
+// repeated printed notes: restarting the statement-start search from
+// offset 0 for every match is quadratic in the note count. Every note
+// here is printed documentation, so the scan must also stay a read.
+func TestOneLinerScanRepeatedNotesLinear(t *testing.T) {
+	text := strings.Repeat(`print "Net::HTTP::Post.new(1)";`, 16384)
+	start := time.Now()
+	if oneLinerNamesMutatingCall(text) {
+		t.Fatalf("oneLinerNamesMutatingCall(repeated notes) = true, want false")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("oneLinerNamesMutatingCall(repeated notes) took %v, want linear scan", elapsed)
+	}
+}
+
+// TestOneLinerScanSingleStatementLinear pins the printed check against
+// many matches inside one printed statement: rescanning the statement
+// prefix for every match is quadratic in the match count, even though
+// the statement index already found the start once. Every match here
+// is printed documentation, so the scan must stay a read.
+func TestOneLinerScanSingleStatementLinear(t *testing.T) {
+	text := `puts "` + strings.Repeat(`Net::HTTP::Post.new(1); `, 16384) + `"`
+	start := time.Now()
+	if oneLinerNamesMutatingCall(text) {
+		t.Fatalf("oneLinerNamesMutatingCall(single printed statement) = true, want false")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("oneLinerNamesMutatingCall(single printed statement) took %v, want linear scan", elapsed)
+	}
+}
+
+// TestOneLinerScanPrintedRegexLinear pins the printed check against
+// many matches inside one printed regex literal: rescanning the regex
+// body from its opening slash for every match, to judge interpolation,
+// is quadratic in the match count. Every match here is plain regex
+// body text, so the scan must stay a read.
+func TestOneLinerScanPrintedRegexLinear(t *testing.T) {
+	text := `puts /` + strings.Repeat(`Net::HTTP::Post.new(1); `, 16384) + `/`
+	start := time.Now()
+	if oneLinerNamesMutatingCall(text) {
+		t.Fatalf("oneLinerNamesMutatingCall(printed regex) = true, want false")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("oneLinerNamesMutatingCall(printed regex) took %v, want linear scan", elapsed)
+	}
+}
+
+// TestOneLinerScanFailedRegexLinear pins failed regex detection against
+// a Perl quote literal full of slash-bracket pairs: each slash can open
+// a regex whose character class never closes, so rescanning the suffix
+// after every failed lookahead is quadratic. The mutating request after
+// the literal must still classify as the call it is.
+func TestOneLinerScanFailedRegexLinear(t *testing.T) {
+	text := "print q{" + strings.Repeat("/[", 65536) + `}; HTTP::Request->new(POST => "https://target.lab.local/api")`
+	start := time.Now()
+	if !oneLinerNamesMutatingCall(text) {
+		t.Fatalf("oneLinerNamesMutatingCall(failed regex prefix) = false, want true")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("oneLinerNamesMutatingCall(failed regex prefix) took %v, want linear scan", elapsed)
 	}
 }

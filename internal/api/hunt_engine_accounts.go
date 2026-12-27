@@ -33,7 +33,11 @@ const (
 // apiHuntEngineTestAccounts lists the saved test accounts of a program, and with its platform
 // what the program hands out.
 func apiHuntEngineTestAccounts(c *gin.Context) {
-	list, herr := huntSavedAccounts(huntProgramIDOf(c.Query("platform"), c.Query("program")))
+	p, err := loadHuntProgram(c.Query("platform"), c.Query("program"))
+	if err != nil { // the accounts filed under the name are there without its scope
+		p = &huntProgram{id: huntProgramIDOf(c.Query("platform"), c.Query("program"))}
+	}
+	list, herr := p.savedAccounts()
 	huntAnswer(c, http.StatusOK, gin.H{"accounts": huntAccountRows(list)}, herr)
 }
 
@@ -74,7 +78,7 @@ func (p *huntProgram) accountsLeft(has []huntCredential) ([]*db.TargetTestAccoun
 			there[key(a.Domain, a.Username)] = true
 		}
 	}
-	list, herr := huntSavedAccounts(p.id)
+	list, herr := p.savedAccounts()
 	return slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return there[key(a.Host, a.Login)] }), herr
 }
 
@@ -178,18 +182,26 @@ func huntTaskScope(ctx context.Context, id string) (*huntengine.Client, *huntPro
 	return cl, p, nil
 }
 
-// huntSavedAccounts are the accounts for a program that have a password: the saved ones, and
-// what the program hands out.
-func huntSavedAccounts(id huntProgramID) ([]*db.TargetTestAccount, *huntError) {
-	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Program: id.Handle, Limit: 1000})
-	issued, err2 := id.issued()
-	here, err3 := id.here()
-	if err = errors.Join(err, err2, err3); err != nil {
+// savedAccounts are the accounts for the program that have a password: the saved ones, what
+// platforms hand out, and those saved under another name for a host in its scope.
+func (p *huntProgram) savedAccounts() ([]*db.TargetTestAccount, *huntError) {
+	list, _, err := db.ListTargetTestAccounts(db.TestAccountFilter{Program: p.id.Handle, Limit: 1000})
+	others, _, err1 := db.ListTargetTestAccounts(db.TestAccountFilter{Newest: true, Limit: 1000})
+	issued, err2 := p.issued()
+	here, err3 := p.id.here()
+	if err = errors.Join(err, err1, err2, err3); err != nil {
 		log.Printf("[hunt-engine] list test accounts: %v", err)
 		return nil, huntRefuse(http.StatusInternalServerError, "The test accounts could not be read.")
 	}
-	list = slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return a.Secret == "" && !a.Locked || !here(a) })
-	return append(list, issued...), nil
+	list = append(slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return !here(a) }), issued...)
+	owns := p.ownHosts(nil)
+	for _, a := range others {
+		if owns(a.Host) && !slices.ContainsFunc(list, func(o *db.TargetTestAccount) bool { return o.ID == a.ID }) {
+			a.Note = strings.TrimSpace("Saved under " + firstNonEmptyStr(a.Program, "no program") + ". " + a.Note)
+			list = append(list, a)
+		}
+	}
+	return slices.DeleteFunc(list, func(a *db.TargetTestAccount) bool { return a.ID > 0 && a.Secret == "" && !a.Locked }), nil
 }
 
 // here returns a function that tells an account of the program from one of a program with the

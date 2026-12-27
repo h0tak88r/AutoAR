@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -48,7 +49,7 @@ const (
 
 	// huntMailAllEnv is the setting of the switch, "on" or empty. Only the admin changes it.
 	huntMailAllEnv = "HUNT_MAIL_ALL"
-	huntMailAllOff = `This hunt reads only the mails to addresses it was given: "Hunts may read all mail" is switched off in AutoAR's Settings, Integrations. Ask with ask_operator for a code or a link from another mailbox, and name its address.`
+	huntMailAllOff = `This hunt reads only the mails to addresses it was given, because "Hunts may read all mail" is switched off in AutoAR's Settings, Integrations, on the Gmail card. Ask with ask_operator for a code or a link from another mailbox and name its address, or ask for that switch.`
 )
 
 // huntReadsAllMail is asked at each look, so that the switch holds for running hunts too.
@@ -102,6 +103,7 @@ func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	r.POST("/api/hunt/engine/signups/:task/more", auth, requireAdmin(), huntSignupsMore)
 	g := r.Group(huntengine.SignupsPath, huntEngineTokenOnly)
 	g.POST("/address", huntSignupAddress)
+	g.POST("/given", huntSignupsGiven)
 	g.POST("/mails", huntSignupMails)
 	g.POST("/search", huntSignupSearch)
 }
@@ -278,6 +280,21 @@ func huntSignupAddress(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"address": address, "host": host, "left": n.Left()})
 }
 
+// huntSignupsGiven tells the engine which addresses a hunt has: their accounts are its own.
+func huntSignupsGiven(c *gin.Context) {
+	_, s, ok := allowedSignups(c)
+	if !ok {
+		return
+	}
+	given, err := db.HuntSignupAddresses(s.ID)
+	if err != nil {
+		log.Printf("[hunt-signups] read: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "AutoAR could not read the addresses of this hunt."})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"addresses": append([]string{}, given...)})
+}
+
 // huntSignupMails shows a hunt the mails to an address it was given, or to any other one when
 // it may read all mail.
 func huntSignupMails(c *gin.Context) {
@@ -285,25 +302,29 @@ func huntSignupMails(c *gin.Context) {
 	if !ok {
 		return
 	}
-	given, found, err := db.GetHuntSignup(s.ID, in.Address)
+	if address := strings.TrimSpace(in.Address); huntShowGiven(c, s, address) {
+		return
+	} else if !huntReadsAllMail() {
+		auditSignups(s, "refused", "asked for the mails to "+clipRunes(hitText(in.Address), 100))
+		c.JSON(http.StatusNotFound, gin.H{"error": huntMailAllOff})
+	} else if find, err := gmail.To(address); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Name the one address the mails went to."})
+	} else {
+		huntShowMails(c, s, find)
+	}
+}
+
+// huntShowGiven shows a hunt the mails to an address it was given. It answers nothing, and says
+// so, when the hunt was not given this one.
+func huntShowGiven(c *gin.Context, s db.HuntSignups, address string) bool {
+	given, found, err := db.GetHuntSignup(s.ID, address)
 	if err != nil {
 		log.Printf("[hunt-signups] read: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "AutoAR could not read the address."})
-		return
+		return true
 	}
 	if !found {
-		if !huntReadsAllMail() {
-			auditSignups(s, "refused", "asked for the mails to "+clipRunes(hitText(in.Address), 100))
-			c.JSON(http.StatusNotFound, gin.H{"error": huntMailAllOff})
-			return
-		}
-		find, err := gmail.To(strings.TrimSpace(in.Address))
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Name the one address the mails went to."})
-			return
-		}
-		huntShowMails(c, s, find)
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), huntSignupsWait)
 	defer cancel()
@@ -311,21 +332,36 @@ func huntSignupMails(c *gin.Context) {
 	if err != nil {
 		log.Printf("[hunt-signups] mails: %v", err)
 		refuseSignup(c, s, http.StatusConflict, gmailWords(err))
-		return
+		return true
 	}
 	auditSignups(s, "mails", fmt.Sprintf("%s: %d", given.Address, len(mails)))
 	markHuntLinks(s, mails)
 	c.PureJSON(http.StatusOK, gin.H{"mails": mails}) // an agent copies the links: & stays &
+	return true
 }
 
 // huntSignupSearch shows a hunt that may read all mail the newest ones with some words, or
-// simply the newest.
+// simply the newest. Any hunt can search for an address it was given, as it can read its mails.
 func huntSignupSearch(c *gin.Context) {
 	in, s, ok := allowedSignups(c)
 	if !ok {
 		return
 	}
-	if !huntReadsAllMail() {
+	given, err := db.HuntSignupAddresses(s.ID)
+	if err != nil {
+		log.Printf("[hunt-signups] read: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "AutoAR could not read the addresses of this hunt."})
+		return
+	}
+	all, query := huntReadsAllMail(), strings.ToLower(strings.TrimSpace(in.Query))
+	i := slices.IndexFunc(given, func(a string) bool {
+		a = strings.ToLower(a)
+		return query == a || !all && strings.Contains(query, a) // other words find more where all mail is open
+	})
+	if i >= 0 && huntShowGiven(c, s, given[i]) {
+		return
+	}
+	if !all {
 		refuseSignup(c, s, http.StatusForbidden, huntMailAllOff)
 		return
 	}

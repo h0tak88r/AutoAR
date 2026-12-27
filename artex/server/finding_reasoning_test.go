@@ -107,6 +107,48 @@ func TestFindingDTOAddsKnownCWEAndNormalizesSeverity(t *testing.T) {
 	}
 }
 
+func TestFindingDTODerivesCVSSFromVector(t *testing.T) {
+	d := findingFromDB(&db.DBFinding{ID: 1, Severity: "high",
+		CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}, nil)
+	if d.CVSSVector != "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" ||
+		d.CVSSScore == nil || *d.CVSSScore != 9.8 || d.CVSSRating != "critical" {
+		t.Fatalf("derived CVSS = %q/%v/%q, want vector/9.8/critical", d.CVSSVector, d.CVSSScore, d.CVSSRating)
+	}
+	// Severity stays authoritative even when the rating disagrees.
+	if d.Severity != db.SeverityHigh {
+		t.Fatalf("severity = %q, want high (unchanged by CVSS rating)", d.Severity)
+	}
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"cvss_vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"`, `"cvss_score":9.8`, `"cvss_rating":"critical"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Fatalf("finding JSON missing %s: %s", want, raw)
+		}
+	}
+
+	// No vector: fields absent, exactly as before CVSS existed.
+	plain := findingFromDB(&db.DBFinding{ID: 2, Severity: "low"}, nil)
+	raw, _ = json.Marshal(plain)
+	if strings.Contains(string(raw), "cvss") {
+		t.Fatalf("unscored finding JSON carries CVSS fields: %s", raw)
+	}
+
+	// A scored 0.0 is present and distinct from unscored.
+	zero := findingFromDB(&db.DBFinding{ID: 3, Severity: "low",
+		CVSSVector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N"}, nil)
+	if zero.CVSSScore == nil || *zero.CVSSScore != 0 || zero.CVSSRating != "none" {
+		t.Fatalf("zero CVSS = %v/%q, want 0/none", zero.CVSSScore, zero.CVSSRating)
+	}
+
+	// An unparseable stored vector exposes nothing derived.
+	bad := findingFromDB(&db.DBFinding{ID: 4, Severity: "low", CVSSVector: "not-a-vector"}, nil)
+	if bad.CVSSVector != "" || bad.CVSSScore != nil || bad.CVSSRating != "" {
+		t.Fatalf("invalid stored vector exposed CVSS fields: %+v", bad)
+	}
+}
+
 // PG: the detail endpoint returns the stored fields, and the report_finding
 // schema upgrade adds both properties to an existing (customized) row without
 // overwriting it.

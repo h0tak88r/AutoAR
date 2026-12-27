@@ -768,11 +768,14 @@ type huntRule struct {
 }
 
 // huntGrant is one engine scope row: traffic the task may send without asking.
-type huntGrant struct {
+type huntGrant struct { // comes back with a search too (huntRecordAsk.Scope)
 	Kind   string `json:"kind"`
 	Value  string `json:"value"`
 	Reason string `json:"reason"`
 }
+
+// huntGranted starts the reason of what engineScope grants for the program.
+const huntGranted = "in scope"
 
 // engineScope translates the program's scope into the engine's rules. What the
 // engine cannot express exactly is narrowed, never widened, and said in words.
@@ -821,7 +824,7 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 		rule("block", "fuzzy_url", lead+h+":", note)
 	}
 	for _, a := range p.In {
-		const note = "in scope (AutoAR)"
+		const note = huntGranted + " (AutoAR)"
 		if lo, hi, ok := huntAssetRange(a.Asset); ok {
 			for _, ip := range huntRangeNets(lo, hi) {
 				if ip.IsSingleIP() {
@@ -882,7 +885,7 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 			kind = "root_domain"
 		}
 		if !under(w, wilds) {
-			grants = append(grants, huntGrant{kind, w, "in scope: *." + w})
+			grants = append(grants, huntGrant{kind, w, huntGranted + ": *." + w})
 		}
 		if !huntHasFold(hosts, w) {
 			words = append(words, w+" itself is not listed in scope, only its subdomains are")
@@ -894,7 +897,7 @@ func (p *huntProgram) engineScope() (rules []huntRule, grants []huntGrant, words
 	}
 	for _, h := range hosts {
 		if !under(h, wilds) && !huntHasFold(wilds, h) {
-			grants = append(grants, huntGrant{"subdomain", h, "in scope: " + h})
+			grants = append(grants, huntGrant{"subdomain", h, huntGranted + ": " + h})
 		}
 	}
 

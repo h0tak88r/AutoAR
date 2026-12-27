@@ -119,12 +119,13 @@ the program later. An invitation on HackerOne, Bugcrowd, Intigriti or YesWeHack 
 **Over MCP** an agent of yours can do what you can do on the Hunt pages: [see below](#hunts-over-mcp). Told to hunt a program, it tests
 with its own tools; it starts a hunt here only when you ask for one in AutoAR.
 
-**Test accounts** are on a page of their own in the menu: the ones you save, and the ones hunts registered. Tick those a hunt may
-use when you start it. While it runs or is paused, the tab **Credentials** on its page gives it one more: **Add a saved
-account**. The password goes from AutoAR to the engine, not through the page. The sign-ins a program hands out itself (**Platform
-credentials** of the program under **Assets → Programs**) are offered in the same places, once an account of yours has claimed them and
-they name a login and a password. The hunt is told by login and host, without the password, which accounts it was not given; of what a
-program hands out it hears only the host. A blind hunt is told of none.
+**Test accounts** are on a page of their own in the menu: the ones you save, and the ones hunts registered. Tick those a hunt may use when
+you start it. While it runs or is paused, the tab **Credentials** on its page gives it one more: **Add a saved account**. The password goes
+from AutoAR to the engine, not through the page. The sign-ins a program hands out itself (**Platform credentials** of the program under
+**Assets → Programs**) are offered in the same places, once an account of yours has claimed them and they name a login and a password. So
+are accounts that you saved under another program, or that another one hands out, for a host in this one's scope. The hunt is told by login
+and host, without the password, which accounts it was not given; of what a program hands out it hears only the host. A blind hunt is told of
+none.
 
 **The scope is today's.** Before a hunt starts, AutoAR reads the program's scope again from HackerOne, Bugcrowd, Intigriti or
 YesWeHack, unless it did so in the last 30 minutes. If that fails or takes longer than 20 seconds, the hunt goes by the stored
@@ -135,7 +136,7 @@ The form shows when the scope was read. A hunt keeps the scope it started with.
 
 The rest of ARTEX's form stays as it is: templates, files, linked hunts, companies, rules, accounts you type, mode and the
 advanced settings. Nothing you add there widens the program's scope: AutoAR refuses an allow rule, an account, a company or a
-linked hunt that goes beyond it, and names the entry. Turbo starts off. A template keeps its program, but no accounts,
+linked hunt that goes beyond it, and names the entry. Turbo starts off, and so does the automatic approval of new hosts. A template keeps its program, but no accounts,
 instructions or limits.
 
 **Limits** is a plain list of what the agents must not do: load tests, guessing other people's passwords, bulk sign-ups
@@ -145,11 +146,16 @@ or later under Constraints on the hunt's Overview. The agents read it as part of
 beyond the scope.
 
 **One check at a time changes a host**, so that no check mistakes the change of another one for a bug. Checks that only read
-run beside it. While one changes a host, the workers take checks that read or that are about another host. A check that has
-changed nothing for two minutes passes the host to the next one in line and reads it again before it goes on. A script or a click
+run beside it. Signing in, renewing a session and a search do not count as a change, but two sign-ins with one account wait for each
+other. While one check changes a host, one more starts that will change it too; the other workers take checks that read or that are
+about another host. A check that has changed nothing for two minutes passes the host to the most important one that waits for it, and
+reads it again before it goes on. A script or a click
 in the browser counts as a change, because nobody can see what it sends. A check that goes on after a pause or a restart is told when
-others may have changed its host meanwhile. One that ended before its turn came goes back to the queue and goes on when the host is
-free, at most three times.
+others may have changed its host meanwhile. One that ended before its turn came, and could not do its work without the host, goes back
+to the queue and goes on when the host is free, at most three times.
+
+**Checks that matter little leave workers free** for the next good one: of up to four workers two, of more three may work on checks with
+a priority of 5 or less. The others wait in the queue, and all of them may run when no better check has come for ten minutes.
 
 ### What AutoAR and a hunt copy from each other
 
@@ -177,6 +183,12 @@ or on the hunt's own page, and nobody reported is not among them. Up to 15 of th
 thing again needs new proof, anything else there is open to test. A finding without a program counts when its host is in the
 program's scope. One that belongs to another program does not, nor does one of a private scan, a scan's hit that nobody has looked
 at, what a hunt's own check closed, or what is **Fixed** and was never reported. A blind hunt gets neither list.
+
+**The same hosts under another name.** One site often stands in AutoAR under two programs, or under a name that is no program. What is
+there on exactly the hosts of this hunt goes into the description too, apart from the rest and as leads: findings with title, class,
+host, severity and what became of them, and what was tested. What was written about a finding stays with the other name.
+Sites that many share, such as github.com, app stores and big CDNs, do not count, nor do addresses of a local network. A blind hunt gets
+none of it.
 
 AutoAR makes three calls to the engine for this. The last two are closed to members.
 
@@ -244,8 +256,11 @@ What comes back, within a minute:
   notes; a report link alone does not. The hunt cannot tell bait on a single path that names the same server as the site from a real
   file, nor an AI whose answers always have the same fields from a real API.
 - **Reports.** AutoAR writes its own [report to submit](REPORTS.md) from the hunt's report and the requests linked to the finding: a draft at once, the full
-  one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it.
-- **Coverage.** What the workers recorded as tested, with their evidence.
+  one when the bug is proven. The hunt's own report stays in the hunt as its agent wrote it. What the hunt proves later about the
+  finding is added, at most three times; to a report you edited or submitted it comes as a comment instead. When the check of a report
+  misses a proof, AutoAR first looks for it in the hunt's traffic, and asks the hunt for the rest, once, while it runs.
+- **Coverage.** What the workers recorded as tested, with their evidence. **Clean** stands only on what was tested: one narrow check
+  is **partial** and says what it covered, and a host that answers everything with its block page is **blocked**.
 - **Found Secrets.** Credentials the agents wrote on an asset of the target, one row per value and host. One message says
   how many and where, without the values. Members do not see them. Read them with MCP `found_secrets` and an admin token.
 - **Test accounts.** Every account the agents registered and saved, with the hunt that made it. It stays when the hunt is
@@ -261,6 +276,8 @@ What comes back, within a minute:
   domain that only has hosts from hunts still searches for names and live hosts itself.
   Nothing is removed when a hunt or an asset is deleted. There is no message about them, and a subdomain monitor takes its first look
   at them without an alert. AutoAR has no place for the addresses of a name, so those stay in the hunt.
+- **JavaScript files.** Every script that a hunt loaded from one of AutoAR's domains stands in **Assets** beside those of the
+  scans, found by "hunt". They come every five minutes; the first time, those of all the traffic that the hunts still have.
 - **News.** In the bell of the app and, as a card, on the Discord channel of **Hunts and agent** (Settings → Notifications), whose
   switch silences the cards. Members read both, so what AutoAR recognises as a password or a token is hidden; it cannot know every way
   to write one into a command. Everything is told once, also after a restart, and what happens within the same minute is one card for each of these:
@@ -327,6 +344,8 @@ cannot say together, such as a submitted finding that is still Pending, AutoAR s
 The text of a hunt has only the titles of earlier findings and what became of them. For the rest the planner and the workers have
 the tool `autoar_records`, which looks into AutoAR while the hunt runs:
 
+- `known`: all about one host in one answer: the facts and findings that every check of this hunt recorded, AutoAR's findings from
+  before the hunt, and what was tested there. When AutoAR does not answer, the hunt's own part still comes.
 - `findings`: the program's findings by words or host, 20 at a time, with status, report and the platform's answer. A scanner's hit
   that nobody has looked at is marked as unchecked, and one that a person dismissed says so. A report that is only on the platform
   names no host, so a search by host says how many of these it left out.
@@ -348,17 +367,19 @@ stands as the program wrote it.
 
 It only reads. AutoAR takes the program from what it stored when it started the hunt, not from what an agent asks. An agent reads
 what a member reads: passwords and tokens are hidden, but a value in an address can remain, as it does for members. What comes from a
-private scan or belongs to another program is not there. A finding filed under the platform `other` counts as the program's, unless
-another program with the same handle is filed there.
+private scan is not there. What stands under another program on exactly a host of the hunt is in a list of its own, `other_programs`, as
+leads: of a finding there is title, class, severity, status and host, also when an agent opens it. A finding filed under the platform
+`other` counts as the program's, unless another program with the same handle is filed there.
 
 A blind hunt does not have the tool, and AutoAR refuses its calls. A hunt that was started before AutoAR had this does not have it
 either, because nothing says whether that one is blind. Nor does a chat, or a hunt that an agent started.
 
 **A search for more names.** The public sources that list subdomains and old URLs are closed for a hunt, as they are in no scope. With
-the tool `autoar_scan`, which goes with `autoar_records`, an agent asks AutoAR for one: `subdomains` or `urls` of a whole domain that the
-hunt has with a wildcard. AutoAR asks the sources only: it neither looks the names up nor opens a page, a script or a host of the target.
+the tool `autoar_scan`, which goes with `autoar_records`, an agent asks AutoAR for one: `urls` of every domain and host that the hunt may
+reach, also of one that you opened for it, and `subdomains` of a whole domain that it has with a wildcard or that you opened as a root
+domain. AutoAR asks the sources only: it neither looks the names up nor opens a page, a script or a host of the target.
 It is a scan in the usual queue, named after the hunt on the Scans page. There is one per domain and type in 24 hours, for all hunts, and
-five per hunt; a full scan of the domain in that time answers too. The agent gets the names and URLs that it may test and how many were
+a hunt may start 20; a full scan of the domain in that time answers too. The agent gets the names and URLs that it may test and how many were
 left out. The names are stored, and the running hunts get them among their assets as those of every scan.
 
 ## What needs you
@@ -374,17 +395,19 @@ the **result** was, and what the hunt **needs**:
 When an account is all that is missing, an admin finds the ones AutoAR has for the program beside it: one click gives the hunt the
 account and answers the check. Members see the need without the button.
 
-When a check asks for one host that is closed, the button **Open <host>** opens exactly that host for this hunt and tells the hunt, also
-with the target gate off. The entry says whether the program lists the host. It is an approval as any other: a host that the program
-excludes, a host you refused and a private address have no button, and the click stands under **Approval Records**. Over MCP it is
+When a check asks for closed hosts, up to three have a button **Open <host>** each, which opens exactly that host for this hunt; the entry
+stays until you decided about all of them or answered it. Of more hosts you tick the ones you allow, none is ticked before, and **Open
+selected** opens them and answers the entry: the rest stay closed. When one of them may not open, none does; only a name without an address
+stays closed alone, and the page says so. The entry says which hosts the program lists. It is an approval as any other: a host that the
+program excludes, a host you refused and a private address are not offered, and the click stands under **Approval Records**. Over MCP it is
 `hunt_approvals action=open_host`.
 
 A **file** the hunt asked for, such as an app, goes with the answer: the paper clip uploads it as in the hunt's chat, up to 512 MB, and
 the answer tells the agents where it lies.
 
-The same need stands there once, and one answer settles all checks that have it. What the target simply does not offer (its sign-up is
-closed, a name has no DNS entry, a host is not listed) stays a note in the broadcast below and does not ask for you, and so does a check
-that only waits until another one has left its host. When it is not clear
+The same need stands there once, and one answer settles all checks that have it. A second answer is refused and says when the first one came
+and from whom. What the target simply does not offer (its sign-up is closed, a name has no DNS entry, a host is not listed) stays a note in
+the broadcast below and does not ask for you, and so does a check that only waits until another one has left its host. When it is not clear
 which of the two something is, it is listed. The filter **Blocker** still shows everything that stopped a check, with the answers.
 
 **In Turbo mode** nobody is asked for decisions. One kind of question reaches you all the same: what only a person can settle, that is a
@@ -422,25 +445,35 @@ only:
 
 - hosts, wildcards and addresses the program lists as in scope, minus what it excludes. `*.example.com` does not include
   `example.com`, and `example.com` does not include `www.example.com`;
-- a host a person approved for this hunt under **Approval Records** or on the tab **Broadcast**. Turbo mode approves none here. For a
-  pattern such as `api-*.example.com` you approve each host; with the target gate off nobody is asked and they stay closed, unless you
-  open one [for a check that needs it](#what-needs-you);
+- a host a person approved for this hunt under **Approval Records** or on the tab **Broadcast**, or one that opened because you let
+  [new hosts open by themselves](#new-hosts). Turbo mode approves none here. For a pattern such as `api-*.example.com` each host is
+  approved for itself;
 - the **Hosts for every hunt** in **Settings ▸ Hunts** (`AUTOAR_HUNT_ALLOW_HOSTS` in `.env`; comma-separated, each with its
   sub-domains), for what every hunt may use, such as `crt.sh`. There are none by default. What is saved on the page counts before
   the server's file, an emptied field gives the file its say back, and a hunt that runs gets a change within a minute. The page
   refuses a host that opens AutoAR itself.
 
 Built-in rules under **Asset Interception** close government and education sites (`.gov`, `.edu`) to every hunt. Only a hunt
-whose own scope names such a host may test it: neither an approval nor Turbo mode opens another one. Of a pattern such as
+whose own scope names such a host may test it: no approval opens another one, neither yours nor an automatic one. Of a pattern such as
 `api-*.agency.gov` you approve each host here too, as long as AutoAR knew it when the hunt started or you named it as a target.
 
+<a id="new-hosts"></a>
 **A host the hunt needs.** An agent that needs a host outside the scope, such as the one a sign-up form sends its data to, asks for it
 and goes on with other work. You get one request with the hunt, the host, the reason in the agent's words, and whether the program lists
 the host. Allow it only when the program lets you: AutoAR says what it knows, and the decision is yours. One click opens the host on
 every port, for this hunt alone, and the planner hears of it. When a call waits for its host, the entry shows that call with all it sends:
 the click opens the host on the port of the call and lets the call run, if it still waits. A host you refuse is not asked for again. At most 5 requests of a hunt wait
 at a time. No request comes for a host that a block rule or the program excludes, for a private address, for AutoAR itself, or for one
-that is always closed: these stay closed whatever is asked.
+that is always closed: these stay closed whatever is asked. All this is the same with the target gate off: off only means that no tool
+call waits for you.
+
+**Approve new hosts automatically**, in New hunt and on the tab **Overview**, opens a host the moment the hunt asks for it, and at once
+those that already wait. It is off until you switch it on, for one hunt at a time, and whoever may approve a host may do that. What is
+excluded, private or always closed stays closed, and so does a host that you refused; one that you closed again waits for your click.
+A name without an address does not open. The agent reads that nobody has looked at the host and that it may test it only when it belongs
+to the program's own application. Under **Approval Records** these stand as decided by **Automatic**. An opened host is closed again as any
+other approved one: `hunt_approvals action=hosts` lists them and `host_revoke` closes one. A command that waits for its host still waits
+for you.
 
 **Reading a page** (`WebFetch`) never asks you: it opens the hosts in scope, the ones you approved and the **Hosts for every hunt**, and
 any other host is refused at once. An agent that cannot do without such a host asks for it as above. Web search does not need the
@@ -463,7 +496,8 @@ On a program they then keep the target gate on and Turbo off.
 **Deleting.** Each request that deletes, cancels, revokes or archives something passes only when the recorded answers of
 that host show that the hunt made the object itself, or that a declared test account owns it. A change (another owner, role,
 password) is refused when the last answer names a stranger as the owner. In doubt it refuses, the target sees nothing, and
-the agent is told why. Write the workspace or account id of a test account into its note: then a hunt may also try the
+the agent is told why. It remembers what a hunt made for as long as the hunt is there, and knows the addresses the hunt signed up
+with as the hunt's own. Write the workspace or account id of a test account into its note: then a hunt may also try the
 objects of one test account under the id of the other, and the guard knows both ids as yours. Only your own words count: an
 agent cannot change your note, and a line that begins with `Saved by a hunt:` is an agent's. This needs traffic capture, so
 without it (**Settings ▸ Hunts ▸ System Settings ▸ Traffic capture**) no hunt runs. It cannot see a deletion that looks like an ordinary change,
@@ -471,7 +505,9 @@ a WebSocket message, or a body above 5 MB. Of plain HTTP that is not valid it re
 
 **Pace.** All hunts together send 5 requests per second to one host, 10 at the same moment after a pause. The noise profile
 `quiet` (2) or `aggressive` (20) in System Settings changes that. A noise profile also writes scanning rules into the agents'
-prompts, so it is off unless you set one, as in ARTEX.
+prompts, so it is off unless you set one, as in ARTEX. A host that gave a hunt nothing but the same refusal (403, 429 or a
+block page), 100 times and for two minutes, gets only one request a minute of its agents until it answers otherwise; your own browser is
+not held up.
 
 **What the policy demands of every request.** AutoAR reads a header, a User-Agent and a limit of requests per second from
 the stored policy, and the engine puts them on every request; only plain HTTP that is not valid goes out as a command
@@ -548,15 +584,16 @@ else, whatever its agents ask for, unless you open all mail (below):
 - a new address, your own with a plus and ten random letters and digits, for a sign-up on a host in its scope, 5 at first and
   more when you allow it (below). Several mailboxes take turns, and one that does not work is passed over. If you have a researcher
   address at the program's platform, it is that one instead (below);
-- the 5 newest mails sent to such an address since then: sender, subject, time, the first 4000 characters of text, and the links. No
-  other mail, no search, no attachments, no sending.
+- the 5 newest mails sent to such an address since then: sender, subject, time, the first 4000 characters of text, and the links. A
+  search for such an address gives the same. No other mail, no attachments, no sending.
 
 **All mail.** A target also mails codes and links to an account of yours that a hunt is signed in with. For these, switch on **Hunts may
 read all mail** on the Gmail card. It is off at first, only an admin changes it, and it holds at once, for running hunts too. Every hunt
 with **Email inbox** can then look for the mails to any address, and search the connected mailboxes with plain words: the 10 newest that
 match, fewer when they are long, spam too. That includes login codes and password resets of your other accounts, so connect only mailboxes
 you want hunts to read. Members can open hunts and tell them what to do, so they can read all this mail too. Mails from the bounty
-platforms and from Google are never shown this way, nor any whose sender cannot be read; the agent is told how many were left out. Mails
+platforms and from Google are never shown this way, nor any whose sender cannot be read, unless a platform forwarded it to an address a
+hunt signed up with; the agent is told how many were left out. Mails
 you sent, also from one connected mailbox to another, and drafts are left out too. Over MCP the setting `HUNT_MAIL_ALL` can be read, not
 changed.
 
@@ -579,9 +616,14 @@ kept on the page **Test accounts**, also when the hunt is deleted.
 
 **Two accounts first.** Most of what pays needs two accounts: what one user sees of another. A hunt that may sign up and has fewer than
 two, counting the test accounts you chose and the browsers you linked, gets them before other work. Its first check finds the sign-up of
-the targets, registers what is missing in two different companies or tenants, saves each account and stops; the rest is planned after it.
-It says what was sent and what came back. This check is left out when the program's policy forbids to make accounts, or says that it gives
-none and does not send you to its own sign-up.
+the targets, registers what is missing in two different companies or tenants, and saves each account. It says what was sent and what came
+back. No account is made when the program's policy forbids it, or says that it gives none and does not send you to its own sign-up.
+
+**Two filled companies.** The same first check then fills both companies, and so does the first check of every hunt that you give two
+accounts, also one that may not sign up. It makes one object of each kind that the target offers, with a text that says whose it is, lists
+the kinds that the plan refuses, and names in each company one user with the lowest role as the reference, which no other check changes.
+All later checks read this in one file. They also share one sign-in for each account: who renews a session writes the new one back. The
+agents are told so with every step, but nothing stops one that forgets it.
 
 AutoAR solves no CAPTCHA and no phone check. A CAPTCHA field in a page is no reason to stop: the agent sends the form, and when a challenge
 is really shown it asks you, also in Turbo mode, and you take over its browser. Some sites refuse an address with a
@@ -652,7 +694,8 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
   user, so it goes to the AI models. Agents may change the account and what it owns, and delete there only what the
   hunt made. Link no account that you need for real work.
 - **Record this tab** copies the requests and answers of the tab into Traffic until you press **Stop**, with the `Cookie` and
-  `Set-Cookie` headers as they were sent. Everybody with an account here can read them, but for members the values of these cookies
+  `Set-Cookie` headers as they were sent. The agents of the hunt find them there, but they do not count as requests of the hunt.
+  Everybody with an account here can read them, but for members the values of these cookies
   and of the `Authorization` header are hidden. Passwords that the page sends are not. Hosts outside the scope and AutoAR itself are
   never recorded. The content of images and fonts, of answers that the page itself does not read,
   and frames of another site are left out, and bodies are cut at 256 KB.

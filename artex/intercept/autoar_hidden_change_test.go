@@ -182,6 +182,10 @@ func TestWhatHidesAChange(t *testing.T) {
 		"from requests import post as p\np(u)", "getattr(requests, m)(u)", "Thread(target=race).start()", "import threading\nthreading.Thread(target=race).start()", "pool.map(race, ids)",
 		"from concurrent.futures import ThreadPoolExecutor\nwith ThreadPoolExecutor(9) as ex:\n    list(ex.map(race, range(9)))", "print(f'{race()}')", "f = [race]; f[0](u)", "s.post(u, json=d)",
 		"import urllib.request\nurllib.request.urlopen(urllib.request.Request(u, method=m))",
+		"from urllib.request import Request, urlopen\nurlopen(Request(u, d))", "import urllib.request as r\nr.urlopen(r.Request(u, data=d))", "import urllib.request as r\nr.urlopen(u, d)",
+		"from urllib.request import Request, urlopen\nq = Request(u, headers=h)\nq.data = d\nurlopen(q)", "from urllib.request import Request, urlopen\nurlopen(Request(u, **o))",
+		"from urllib.request import Request, urlopen\nq = Request(u)\nq.get_method = lambda: m\nurlopen(q)", "from urllib.request import Request, urlopen\nmake = Request\nurlopen(make(u, d))",
+		"from urllib.request import Request, urlopen\nurlopen(Request(u, method='PURGE'))", "import requests\ns.get(requests.Request(m, u))", "exec(compile(text, 'a', 'exec'))",
 	} {
 		if !hides("py_exec", code(py), "", "") {
 			t.Errorf("%q: counts as a read", py)
@@ -193,6 +197,9 @@ func TestWhatHidesAChange(t *testing.T) {
 		"import re, base64 as b\nfrom urllib.parse import (urlencode,\n    quote)\ndef show(x, *rest):\n    m = re.search(r'\\d+(a)', x)\n    return b.b64decode(quote(x)) if m and m.start() else None\nprint(show('a (b)'))",
 		"import requests\nfrom concurrent.futures import ThreadPoolExecutor\ndef one(i):\n    return requests.get(f'https://app.example.com/{i}').status_code\nwith ThreadPoolExecutor(9) as ex:\n    print(list(ex.map(one, range(9))))",
 		"\"\"\"\ngo() posts (later)\n\"\"\"\nwith open('a.txt') as f:\n    for line in f:\n        print(line.strip())",
+		"import re\nnames = re.compile(r'id=\"(\\w+)\"')\nprint(names.findall(open('a.html').read()))", "from re import compile\nprint(compile('a(b)').findall(t))",
+		"import urllib.request\nq = urllib.request.Request('https://app.example.com/items', headers={'Accept': 'a/b'})\nprint(urllib.request.urlopen(q, timeout=9).read())",
+		"from urllib.request import Request, urlopen\nB = 'https://app.example.com'\nfor i in (1, 2):\n    with urlopen(Request(f\"{B}/items/{i}\", headers=h, method=\"GET\")) as r:\n        print(r.status)",
 	} {
 		if hides("py_exec", code(py), "", "") {
 			t.Errorf("%q: counts as a change", py)
@@ -232,5 +239,31 @@ func TestWhatHidesAChange(t *testing.T) {
 	thread := "from threading import Thread\nt = Thread(target=one)\nt.start()"
 	if !runsOn("py_exec", code(thread), "", "") || runsOn("py_exec", code(thread+"\nt.join()"), "", "") || runsOn("py_exec", code("m.start()"), "", "") {
 		t.Error("the threads that a session of Python leaves running")
+	}
+}
+
+// A command that nobody can read may change the host while it runs, and no longer.
+func TestUnreadableCommandKeepsTheHostUntilItEnds(t *testing.T) {
+	const cmd = "python3 race.py --out 'a.txt"
+	l := newLineTest(t)
+	l.ok(l.change(1, lineApp))
+	l.ok(l.call(1, cmd, func() {
+		for range 9 {
+			l.later(time.Minute)
+			l.refused(l.change(2, lineApp), "intent #1")
+		}
+	}))
+	l.refused(l.change(2, lineApp), "intent #1")
+	l.later(LeaseHandOver)
+	l.ok(l.change(2, lineApp))
+}
+
+// A script that sends a method of its own is a change that the check for writes sees.
+func TestRequestWithItsMethodIsSeen(t *testing.T) {
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		in, _ := json.Marshal(map[string]string{"code": "from urllib.request import Request, urlopen\nurlopen(Request('https://app.example.com/items', method='" + method + "'))"})
+		if action, err := classifyHTTPActionDetailed("py_exec", in, "", ""); err != nil || !action.mutating {
+			t.Errorf("%s counts as a read: %+v %v", method, action, err)
+		}
 	}
 }

@@ -362,7 +362,7 @@ func Compose(d Draft, m Material) string {
 }
 
 // missing stands for a part that nobody wrote yet. The gate finds it.
-const missing = "_Not written yet._"
+const missing = "*Not written yet.*"
 
 var stepNumber = regexp.MustCompile(`^\s*(?:\d{1,2}[.)]|[-*])\s+`)
 

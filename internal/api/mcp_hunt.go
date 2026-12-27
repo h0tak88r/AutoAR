@@ -53,6 +53,7 @@ type coverageRowOut struct {
 	Reason string `json:"reason,omitempty"` // what a blocked result waits on
 	// Action: created | updated | kept (a stronger stored result stayed) | error.
 	Action string `json:"action"`
+	Filed  string `json:"filed,omitempty"` // under another program than the row named, and why
 	Error  string `json:"error,omitempty"`
 }
 
@@ -107,6 +108,7 @@ func mcpRecordCoverage(args map[string]any) map[string]any {
 	out := coverageRecordResult{Total: len(list), Rows: make([]coverageRowOut, 0, len(list))}
 	programs := map[string][2]string{} // the programs tested, each gets its engagement card
 	defer func() { coverageEnsureCards(programs) }()
+	var stored recordPrograms
 	for i, item := range list {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -120,6 +122,8 @@ func mcpRecordCoverage(args map[string]any) map[string]any {
 				in.Program, in.Platform = hp.Program, hp.Platform
 			}
 		}
+		filed := ""
+		in.Platform, in.Program, filed = stored.file(in.Platform, in.Program, in.Host)
 		asked := strings.ToLower(strings.TrimSpace(in.Result))
 		row, created, err := db.RecordHuntCoverage(in)
 		if err != nil {
@@ -127,7 +131,7 @@ func mcpRecordCoverage(args map[string]any) map[string]any {
 			out.Rows = append(out.Rows, coverageRowOut{Index: i, Host: in.Host, Area: in.Area, Class: in.Class, Action: "error", Error: err.Error()})
 			continue
 		}
-		r := coverageRowOut{Index: i, Host: row.Host, Area: row.Area, Class: row.Class, Result: row.Result, Reason: row.Reason}
+		r := coverageRowOut{Index: i, Host: row.Host, Area: row.Area, Class: row.Class, Result: row.Result, Reason: row.Reason, Filed: filed}
 		if row.Program != "" {
 			programs[strings.ToLower(row.Platform+"|"+row.Program)] = [2]string{row.Platform, row.Program}
 		}

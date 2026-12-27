@@ -37,6 +37,19 @@ a hunt recorded, or from the request and response of a finding, and never from a
 - **Objects left in the test accounts** are listed with their ids and how to remove them. They are no reason to hold a report back.
 - **Nothing internal**: no evidence, traffic or step numbers, no worker's paths, no links into AutoAR.
 
+## The hit of a scan
+
+A hit of a scan gets a short report: a title, **Summary**, **Steps to reproduce**, **PoC** and **Impact**, and nothing else. The PoC
+is the request that the scan sent and the answer, as they were; the AI writes the sentences.
+
+- You see these parts from the first moment, made of what the scan stored. What a template says about itself is left out.
+- For the 30 worst new hits of a scan, of medium severity and up and found with a template, an AI writes the text unasked, one
+  after the other. For every other hit press **Write report**.
+- When the answer does not show the bug, the line over the report says so: **Do not submit**, with the reason.
+- Scans keep the request and the first 8 KB of the answer since 7.16.0. For an older hit **Write report** sends the request once
+  more, if it is a plain GET and no program leaves the host out.
+- The check asks for the request with its answer and for no severity, CVSS, test account or recommendation.
+
 ## Files
 
 A finding keeps files beside its report: screenshots, a recording, a script, a HAR file. At most 50, each of at most 100 MB.

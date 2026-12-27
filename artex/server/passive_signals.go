@@ -110,6 +110,9 @@ func (s *Server) roundTrafficSignals(round *plannerRound) []agent.PassiveSignalS
 	if s.m.TrafficEnabled() {
 		causalSignals = s.m.traffic.CausalSignalsForTask(taskID)
 	}
+	if s.autoar != nil {
+		causalSignals = s.leadsOf(taskID, causalSignals) // autoar_signals.go
+	}
 	for _, sig := range causalSignals {
 		if sig.Severity != "high" && sig.Severity != "medium" {
 			continue

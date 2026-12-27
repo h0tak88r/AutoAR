@@ -67,6 +67,9 @@ func (t *Traffic) checkExchangeTask(ctx context.Context, id string, taskIDs []in
 		return err
 	}
 	if !taskID.Valid || taskID.String == "" {
+		if ok, err := t.recordedFor(ctx, id, taskIDs); ok || err != nil { // AutoAR: recorded in a linked browser
+			return err
+		}
 		return errTrafficNotInTask
 	}
 	for _, allowed := range taskIDs {
@@ -93,7 +96,7 @@ func (t *Traffic) checkBlobTask(ctx context.Context, hash string, taskIDs []int6
 	if len(taskIDs) == 0 {
 		return nil
 	}
-	cond, taskArgs := taskFilterSQL("e.task_id", taskIDs)
+	cond, taskArgs := readFilterSQL("e.id", "e.task_id", taskIDs) // AutoAR
 	q := `SELECT 1 FROM blob_refs br JOIN exchanges e ON e.id = br.exchange_id WHERE br.hash = ?` + cond + ` LIMIT 1`
 	args := append([]any{hash}, taskArgs...)
 	var one int

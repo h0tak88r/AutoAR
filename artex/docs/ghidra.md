@@ -4,6 +4,27 @@ ARTEX can analyze native binaries with a self-hosted Ghidra sidecar: the agent u
 
 This is an optional service. Without it ARTEX runs exactly as before: the `ghidra_*` tools stay in the catalog but no agent is given them, and the `ghidra` skill tells the agent to continue with the tools it has.
 
+## Relation to REA
+
+Ghidra and REA overlap on native binaries and differ in scope elsewhere. Both
+are optional.
+
+| Target | Use |
+| --- | --- |
+| Native binary (ELF, PE, Mach-O, `.so`/`.dll`, firmware, native libs inside an APK/IPA) | Ghidra (`ghidra_*` sidecar tools), or REA with its Ghidra provider |
+| Web/JavaScript, Android app (APK), iOS app (IPA), HarmonyOS app (HAP), packaged desktop/Electron, WASM, JS bundles | REA (`rea` MCP server, `skills/rea`, `docs/MCP-CONTAINERS.md`) |
+
+Ghidra only analyzes a file uploaded to its sidecar. The REA flow described
+here is read-only. With the host setup REA reads the shared data mount; the
+container image in `docs/MCP-CONTAINERS.md` runs the same server in a per-task,
+per-server MCP container, and that image does not include Ghidra — its Ghidra
+provider is optional and must be added separately. Pick one path per task: for
+a native binary, either Ghidra directly or REA with its Ghidra provider works;
+for an APK/IPA with native code, REA can cover the managed and JavaScript side
+and hand the native part to its Ghidra provider.
+If Ghidra is not configured, the `ghidra` skill points to `rea` when that skill
+is present; if REA is not configured, Ghidra still covers native binaries.
+
 ## Enabling it
 
 The bundled overlay starts the pinned `biniamfd/ghidra-headless-rest` image and points ARTEX at it:

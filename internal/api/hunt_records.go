@@ -45,6 +45,9 @@ type huntRecordAsk struct {
 	Host    string `json:"host"`
 	ID      int64  `json:"id"`
 	Offset  int    `json:"offset"`
+	// For a scan: the scope of the hunt as the engine has it now, with what a person added to
+	// it. The engine fills it in, an agent cannot.
+	Scope []huntGrant `json:"scope"`
 }
 
 // huntRecordBook is what one hunt may look up.
@@ -75,7 +78,7 @@ func openHuntRecords(id, created int64) (*huntRecordBook, error) {
 
 func huntRecords(c *gin.Context) {
 	var in huntRecordAsk
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<16)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "The request is not valid."})
 		return
@@ -298,18 +301,46 @@ func (b *huntRecordBook) findings(in huntRecordAsk) (gin.H, *huntError, error) {
 	if hostless > 0 {
 		out["without_host"] = hostless
 	}
+	if in.Offset > 0 {
+		return out, nil, nil
+	}
+	at, err := b.elsewhere(host)
+	if err != nil {
+		return nil, nil, err
+	}
+	others, err := at.findings()
+	if err != nil {
+		return nil, nil, err
+	}
+	var leads []huntRecordLeadFinding
+	for _, f := range others {
+		// Not a word of what was written about it, also not that it is there.
+		if r := b.leadRow(f); huntRecordWords(in.Text, r.Title, r.Class, r.Host, r.Severity, r.Status) {
+			leads = append(leads, r)
+		}
+	}
+	addElsewhere(out, leads)
 	return out, nil, nil
 }
 
-// finding is one with its text and its first proof. One of another program or of a private scan
-// gets the answer of one that does not exist.
+// finding is one with its text and its first proof. Of one of another program on a host of the
+// hunt it gives what the list has. Any other of these, and one of a private scan, gets the
+// answer of one that does not exist.
 func (b *huntRecordBook) finding(id int64) (gin.H, *huntError, error) {
 	f, err := db.GetFinding(id)
 	if err != nil && !errors.Is(err, db.ErrFindingNotFound) {
 		return nil, nil, err
 	}
-	if err != nil || !b.has(f) || db.FindingIsPrivate(id) {
-		return nil, huntRefuse(http.StatusNotFound, "AutoAR has no finding %d of this program.", id), nil
+	missing := huntRefuse(http.StatusNotFound, "AutoAR has no finding %d of this program.", id)
+	if err != nil || db.FindingIsPrivate(id) {
+		return nil, missing, nil
+	}
+	if !b.has(f) {
+		at, err := b.elsewhere("")
+		if err != nil || !at.own(f.Host) {
+			return nil, missing, err
+		}
+		return gin.H{"finding": b.leadRow(f), "other_program": huntElsewhereNote + " AutoAR gives no more of it."}, nil, nil
 	}
 	answers, err := db.FindingCollabs([]int64{id})
 	if err != nil {
@@ -408,5 +439,22 @@ func (b *huntRecordBook) tests(in huntRecordAsk) (gin.H, *huntError, error) {
 		rows[i] = huntRecordTest{Host: b.line(t.Host, 253), Class: b.name(t.Class, 80), Area: b.name(t.Area, 200), Result: t.Result,
 			Reason: b.line(t.Reason, 80), Detail: b.line(t.Detail, 400), Date: huntRecordDate(t.UpdatedAt)}
 	}
-	return huntRecordPage("tests", rows, len(rows), in.Offset, total), nil, nil
+	out := huntRecordPage("tests", rows, len(rows), in.Offset, total)
+	if in.Offset > 0 {
+		return out, nil, nil
+	}
+	at, err := b.elsewhere(host)
+	if err != nil {
+		return nil, nil, err
+	}
+	others, err := at.tests()
+	if err != nil {
+		return nil, nil, err
+	}
+	leads := make([]huntRecordTest, len(others))
+	for i, t := range others {
+		leads[i] = huntRecordTest{Host: b.line(t.Host, 253), Class: b.name(t.Class, 80), Area: b.name(t.Area, 200), Result: t.Result, Date: huntRecordDate(t.UpdatedAt)}
+	}
+	addElsewhere(out, leads)
+	return out, nil, nil
 }

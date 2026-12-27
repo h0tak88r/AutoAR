@@ -41,6 +41,25 @@ func TestMCPProfilesAreAdministratorConfiguration(t *testing.T) {
 	}
 }
 
+// An administrator-owned profile may set WGETRC for its MCP server; the
+// capture restriction that reserves WGETRC applies to task exec env, and
+// refusing the profile would stop unrelated profiles in the same file from
+// loading.
+func TestMCPProfileEnvAllowsWgetRC(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "profiles.json")
+	raw := `{"rea":{"image":"tools:local","command":"/usr/bin/rea","memory_mib":4096,"env":{"WGETRC":"/opt/mcp/wgetrc"}}}`
+	if err := os.WriteFile(p, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := LoadMCPProfiles(p)
+	if err != nil {
+		t.Fatalf("profile with WGETRC refused: %v", err)
+	}
+	if got := profiles["rea"].Env["WGETRC"]; got != "/opt/mcp/wgetrc" {
+		t.Fatalf("profile WGETRC = %q", got)
+	}
+}
+
 func TestMCPRouteRejectsRuntimeOverrides(t *testing.T) {
 	b := NewDockerBackend(DockerConfig{})
 	rs, _ := NewRunnerServer("token", "test", b)
