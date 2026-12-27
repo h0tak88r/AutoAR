@@ -194,4 +194,9 @@ func TestMaskWebhook(t *testing.T) {
 	if DiscordWebhookGone(context.Background(), "https://example.com/hook/1/abc") != nil {
 		t.Error("another service is not asked")
 	}
+	for _, in := range []string{"https://discord.com/api/users/1", hooks, "https://discord.com:8443/api/web" + "hooks/1/a"} {
+		if err := DiscordWebhookGone(context.Background(), in); err == nil || !strings.Contains(err.Error(), "not a webhook address") {
+			t.Errorf("%s: %v", in, err)
+		}
+	}
 }

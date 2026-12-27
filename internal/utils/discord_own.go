@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -144,11 +145,17 @@ func ownWebhookReason(err error) error {
 	return errors.New("the message could not be sent")
 }
 
+// discordWebhookRE is what Discord's own webhook addresses look like.
+var discordWebhookRE = regexp.MustCompile(`(?i)^https://(?:[a-z0-9-]+\.)?discord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]+/[a-z0-9_-]+(?:[/?][^\s]*)?$`)
+
 // DiscordWebhookGone asks Discord whether it knows a webhook and returns why it
 // does not. Another service's address, or no answer, is no reason.
 func DiscordWebhookGone(ctx context.Context, hook string) error {
 	if !isDiscordWebhook(hook) {
 		return nil
+	}
+	if !discordWebhookRE.MatchString(hook) {
+		return errors.New("it is not a webhook address of Discord")
 	}
 	_, err := discordCallBy(ctx, ownWebhookClient, http.MethodGet, hook, "", nil, "")
 	var no discordRefusal

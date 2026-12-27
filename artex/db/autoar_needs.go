@@ -56,8 +56,8 @@ var (
 
 	// The addresses for sign-ups that a hunt has are used up (AutoAR's refusal and what
 	// agents make of it).
-	signupsUsed = regexp.MustCompile(`(?i)\bsignup_mail\b|\b(?:sign[- ]?ups?|addresses)\b[^.;]{0,60}\b(?:used[- ]up|exhausted|all used)\b|` +
-		`\b(?:used up|exhausted|used (?:all|its))\b[^.;,]{0,40}\b(?:sign[- ]?ups?|addresses)\b|\bno (?:more )?(?:sign[- ]?ups?|addresses)(?: are| is)? (?:left|remain\w*)\b`)
+	signupsUsed = regexp.MustCompile(`(?i)\b(?:sign[- ]?ups?|addresses)\b[^.;]{0,60}\b(?:used[- ]up|exhausted|all used)\b|` +
+		`\b(?:used up|exhausted|used (?:all|its))\b[^.;,]{0,40}\b(?:sign[- ]?ups?|addresses)\b|\bno (?:more )?(?:sign[- ]?ups?|addresses)(?: are| is)? (?:left|remain\w*)\b|\bhas had its \d+ addresses\b`)
 
 	// The words of personHas for the click itself, and what stands between two needs.
 	clicks    = regexp.MustCompile(`(?i)\b(?:operator|person|human|someone|you|manual(?:ly)?|provid\w*|giv\w*|grant\w*|permissions?|approv\w*|allow\w*|consent)\b`)
@@ -102,7 +102,7 @@ func needsPerson(all []Blocker, hosts []HostAsk) []Blocker {
 					continue
 				}
 			}
-			if onlyNote(b.Text, b.Needs) && !b.WantsSignups() {
+			if onlyNote(b.Text, b.Needs) && !signupsUsed.MatchString(b.Text+"\n"+b.Needs) {
 				continue
 			}
 		}
@@ -197,10 +197,11 @@ func (b Blocker) WantsAccount() bool {
 	return (b.Kind == BlockerQuestion || b.Kind == BlockerFact) && accountNeed.MatchString(need) && !ownersOnly.MatchString(need)
 }
 
-// WantsSignups reports whether a blocker is about the addresses for sign-ups that its hunt has
-// used up. An admin can allow more.
+// WantsSignups reports whether a blocker is about the addresses for sign-ups, which its hunt may
+// have used up. An admin can allow more.
 func (b Blocker) WantsSignups() bool {
-	return (b.Kind == BlockerQuestion || b.Kind == BlockerFact) && signupsUsed.MatchString(b.Text+"\n"+b.Needs)
+	text := b.Text + "\n" + b.Needs
+	return (b.Kind == BlockerQuestion || b.Kind == BlockerFact) && (strings.Contains(text, "signup_mail") || signupsUsed.MatchString(text))
 }
 
 // HostToOpen is the one host that a blocker asks a person to open, "" when it is not that

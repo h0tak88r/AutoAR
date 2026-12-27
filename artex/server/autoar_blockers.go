@@ -292,10 +292,14 @@ func (s *Server) answerFiles(t *Task, files []chatAttachment) (string, error) {
 	}
 	dir := agent.EnsureRunDir(s.m.dir, hunt, 0) // where chatUpload puts them
 	for i, f := range files {
+		missing := fmt.Errorf("%q is not among the uploaded files of this hunt", f.Name)
 		name, ok := strings.CutPrefix(f.Path, "uploads/")
-		info, err := os.Lstat(filepath.Join(dir, "uploads", filepath.Base(name)))
-		if !ok || name != filepath.Base(name) || err != nil || !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%q is not among the uploaded files of this hunt", f.Name)
+		if !ok || !filepath.IsLocal(name) || strings.ContainsAny(name, "/\\") {
+			return "", missing
+		}
+		info, err := os.Lstat(filepath.Join(dir, "uploads", name))
+		if err != nil || !info.Mode().IsRegular() {
+			return "", missing
 		}
 		files[i].Size = info.Size()
 	}

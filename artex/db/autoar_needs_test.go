@@ -250,6 +250,11 @@ func TestWantsSignups(t *testing.T) {
 			t.Errorf("%q, needs %q: only a note", c.text, c.needs)
 		}
 	}
+	// The tool alone makes no blocker of what the target does not offer.
+	note := Blocker{ID: 1, Kind: BlockerFact, Text: "signup_mail gave an address, but the console offers no sign-up", Needs: "Self-registration becomes available on the console"}
+	if !note.WantsSignups() || len(needsPerson([]Blocker{note}, nil)) != 0 {
+		t.Error("a console without a sign-up is a blocker")
+	}
 	if (Blocker{Kind: BlockerFailed, Text: "signup_mail"}).WantsSignups() {
 		t.Error("a check that failed")
 	}
