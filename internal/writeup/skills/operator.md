@@ -24,6 +24,7 @@ These rules win over every other skill text here.
    first needs an id of the victim and nothing shows where such an id can be seen, score that as a
    precondition (AT:P, AC:H) and add a minor point for the operator: show where another user's id is
    visible (a link, an email, another response), because that raises the severity.
+   The severity needs no written reason: never call a missing or short one critical or major.
 6. **One root cause is one report.** Another endpoint with the same missing check in the same service is the
    same bug, also when the path is different.
 7. **AutoAR never submits.** The operator does. Never tell anyone to send, comment on or close a report.

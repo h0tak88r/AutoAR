@@ -121,6 +121,8 @@ func NewService(bucket string) (*Service, error) {
 			c, err := db.InstanceCounts()
 			return Counts{Scans: c.Scans, Findings: c.Findings, Programs: c.Programs}, err
 		},
+		// Right away: until AutoAR starts again it can still make findings.
+		Restored: db.DropLostFindingFiles,
 	}
 	svc.addHunt()
 	return svc, nil

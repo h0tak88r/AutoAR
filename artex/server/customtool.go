@@ -638,7 +638,7 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 			}
 		}
 	} else {
-		res, err = actool.NewBash().Call(ctx, bashIn, tc)
+		res, err = keepsHosts(actool.NewBash()).Call(ctx, bashIn, tc) // AutoAR: keepsHosts
 	}
 	if err == nil && !res.IsError {
 		intercept.RecordStatefulReadOnly(ctx, key, nil, cmd, "")

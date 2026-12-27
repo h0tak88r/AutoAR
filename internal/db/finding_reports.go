@@ -117,9 +117,12 @@ func nameReportFinding(c triageConn, f linkedFinding, s *PlatformSubmission) err
 
 // dropDoubleReports takes away the finding that was made of a report when another finding
 // has a link to that report by now: the bug was sent first and linked later. Where somebody
-// wrote to it, both stay. The report gets one again when the link goes.
+// wrote to it or added a file, both stay. The report gets one again when the link goes.
 func dropDoubleReports(c triageConn, known map[string]*PlatformSubmission) error {
 	if _, err := findingCommentDB(); err != nil {
+		return err
+	}
+	if _, err := findingFilesDB(); err != nil {
 		return err
 	}
 	findings, err := linkedFindings(c, 0)
@@ -141,7 +144,8 @@ func dropDoubleReports(c triageConn, known map[string]*PlatformSubmission) error
 		if err := c.query(`SELECT f.id FROM findings f LEFT JOIN finding_collab c ON c.finding_id = f.id
 			WHERE f.id = ? AND f.notes = '' AND f.report_md = '' AND f.evidence = '' AND f.poc_ref = '' AND f.bug_status = '' AND f.owner = '' AND f.host = '' AND f.matched_at = ''
 				AND COALESCE(c.updated_by, '') IN ('', ?) AND COALESCE(c.bounty, 0) = 0 AND COALESCE(c.collaborators, '') !~ '"split":[1-9]'
-				AND NOT EXISTS (SELECT 1 FROM finding_comments m WHERE m.finding_id = f.id)`,
+				AND NOT EXISTS (SELECT 1 FROM finding_comments m WHERE m.finding_id = f.id)
+				AND NOT EXISTS (SELECT 1 FROM finding_files m WHERE m.finding_id = f.id)`,
 			func(r rowScanner) error { untouched = true; return r.Scan(new(int64)) }, f.id, answeredBy); err != nil {
 			return err
 		}

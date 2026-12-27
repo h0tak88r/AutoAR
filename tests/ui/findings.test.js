@@ -83,11 +83,15 @@ class El {
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   closest(sel) { return this.matches(sel) ? this : this.parent && this.parent.closest(sel); }
   contains(e) { return e === this || this.all().includes(e); }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
   addEventListener(type, fn) { (this.on[type] ||= []).push(fn); }
   removeEventListener(type, fn) { this.on[type] = this.on[type].filter((f) => f !== fn); }
   focus() { El.document.activeElement = this; }
   blur() { El.document.activeElement = null; }
   scrollIntoView() {}
+  click() { El.clicked.push(this); }
+  showModal() { this.open = true; }
+  close() { this.open = false; [...(this.on.close || [])].forEach((fn) => fn()); }
 }
 for (const name of ['hidden', 'disabled', 'checked', 'open', 'inert']) {
   Object.defineProperty(El.prototype, name, { get() { return name in this.attrs; }, set(on) { if (on) this.attrs[name] = ''; else delete this.attrs[name]; } });
@@ -101,10 +105,10 @@ const finding = (over = {}) => ({ id: 5, title: 'IDOR in orders', host: 'app.exa
 
 // page opens the Findings page over a pretend server. answers replaces the
 // answer of a call ("POST /api/findings/5/notify"); an Error is thrown.
-async function page({ items = [finding()], at = '/findings', answers = {}, comments = [], collabs = {}, stored = {}, groups = [] } = {}) {
+async function page({ items = [finding()], at = '/findings', answers = {}, comments = [], files = [], collabs = {}, stored = {}, groups = [] } = {}) {
   const document = Object.assign(new El('document'), { getElementById: (id) => document.all().find((e) => e.attrs.id === id) || null, createElement: (tag) => new El(tag), activeElement: null });
   document.body = document.add(new El('body'));
-  El.document = document;
+  Object.assign(El, { document, clicked: [] });
   document.body.innerHTML = shell;
   const view = document.getElementById('view-findings');
   view.classList.toggle('active', true);
@@ -114,6 +118,10 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
   const went = [];
   const timers = [];
   const asked = [];
+  const fetched = []; // the bytes of files that were asked for
+  const blobs = new Map(); // blob addresses in use
+  const watched = []; // previews that wait until they are seen
+  const uploads = []; // files on their way
   const answer = (call, url, body) => {
     if (call in answers) return typeof answers[call] === 'function' ? answers[call](body) : answers[call];
     if (url.startsWith('/api/findings?')) return { findings: items, total: items.length, facets: FACETS, counts: COUNTS, collabs: 3 };
@@ -123,6 +131,7 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
     const f = items.find((x) => x.id === Number(id));
     if (id && !f) return new Error('finding not found');
     if (what === 'comments') return call.startsWith('GET') ? { comments } : {};
+    if (what === 'files' && call.startsWith('GET')) return { files: [...files] };
     if (id && call.startsWith('PATCH')) return { finding: Object.assign(f, body) };
     return id && !what ? { finding: { ...f } } : {};
   };
@@ -146,15 +155,43 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
     apiFetch: api('GET'), apiPost: api('POST'), apiPatch: api('PATCH'), apiDelete: api('DELETE'),
     showToast: (...a) => toasts.push(a.join(' | ')), copyToClipboard: async (t) => { went.push(`copy ${t}`); },
     navigateTo: (v) => { went.push(v); goTo('/findings'); return window.loadFindingsPage(); }, openScanResultsPage: (id) => went.push(`scan ${id}`),
+    API: '', buildAuthHeaders: async () => ({ Authorization: 'Bearer test' }), fmtSize: (n) => `${n} B`, ApiClientPage: { handleAuthError: () => went.push('sign in') },
     HuntEnginePage: { open: (p) => went.push(`hunt ${p}`) },
     FindingsSubmissions: { render: (box) => { box.innerHTML = '<p>Submissions here</p>'; }, count: async () => 140 },
   });
   class FormData {
-    constructor(form) { this.form = form; }
+    constructor(form) { Object.assign(this, { form, parts: [] }); }
+    append(name, value) { this.parts.push([name, value]); }
     getAll(name) { return this.form.querySelectorAll(`[name="${name}"]`).filter((e) => e.attrs.type !== 'checkbox' || e.checked).map((e) => e.value || (e.checked ? 'on' : '')); }
     get(name) { return this.getAll(name)[0]; }
   }
-  const ctx = vm.createContext({ window, document, location, history, FormData, URLSearchParams, console, CSS: { escape: (v) => v, supports: () => true },
+  // The answer to the bytes of a file is in answers too: a number is a status.
+  const fetch = async (url, { headers, signal }) => {
+    const [, id, query] = /^\/api\/findings\/5\/files\/(\d+)(.*)$/.exec(url);
+    fetched.push(`${id}${query}`);
+    assert.equal(headers.Authorization, 'Bearer test');
+    const a = await (answers[`FETCH ${id}`] ?? 200);
+    if (signal && signal.aborted) throw new Error('aborted');
+    return { ok: a === 200, status: a, json: async () => { throw new Error('no JSON'); }, blob: async () => { await answers[`BLOB ${id}`]; return { id }; } };
+  };
+  let made = 0;
+  const URL = { createObjectURL: (b) => { const url = `blob:${b.id}-${++made}`; blobs.set(url, b); return url; }, revokeObjectURL: (url) => assert.ok(blobs.delete(url), `${url} was released twice`) };
+  class IntersectionObserver {
+    constructor(fn) { this.fn = fn; }
+    observe(e) { watched.push(e); }
+    unobserve(e) { watched.splice(watched.indexOf(e), 1); }
+  }
+  let sight;
+  class XMLHttpRequest {
+    constructor() { Object.assign(this, { upload: {}, headers: {}, status: 0, response: null }); }
+    open(...a) { this.call = a.join(' '); }
+    setRequestHeader(k, v) { this.headers[k] = v; }
+    send(form) { this.parts = form.parts; uploads.push(this); }
+    sent(part) { this.upload.onprogress({ loaded: part * 200, total: 200 }); return settle(); }
+    answer(status, response = null) { Object.assign(this, { status, response }); this.onloadend(); return settle(); }
+  }
+  const ctx = vm.createContext({ window, document, location, history, FormData, URLSearchParams, console, fetch, URL, AbortController, XMLHttpRequest,
+    IntersectionObserver: class extends IntersectionObserver { constructor(fn) { super(fn); sight = this; } }, CSS: { escape: (v) => v, supports: () => true },
     localStorage: { getItem: (k) => stored[k] ?? null, setItem: (k, v) => { stored[k] = v; } }, setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {} });
   for (const f of ['html-escape.js', 'ui-helpers.js', 'findings.js']) vm.runInContext(read(`pages/${f}`), ctx, { filename: f });
   window.esc = window.esc || window.HtmlEscapePage.esc;
@@ -168,7 +205,9 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
   };
   const $ = (sel) => { const e = document.querySelector(sel); assert.ok(e, `${sel} is on the page`); return e; };
   const p = {
-    window, document, history, calls, toasts, went, timers, asked, stored, $, fire, confirm: true,
+    window, document, history, calls, toasts, went, timers, asked, stored, fetched, blobs, uploads, watched, files, $, fire, confirm: true, clicked: El.clicked,
+    see: async (...list) => { sight.fn(list.map((target) => ({ target, isIntersecting: true }))); await settle(); },
+    paste: (target, images, text = '') => fire(target, 'paste', { clipboardData: { files: images, getData: () => text } }),
     $$: (sel) => document.querySelectorAll(sel),
     text: (sel) => $(sel).textContent.replace(/\s+/g, ' ').trim(),
     click: (sel, more) => fire($(sel), 'click', more),
@@ -183,10 +222,11 @@ async function page({ items = [finding()], at = '/findings', answers = {}, comme
   await settle();
   return p;
 }
-const TAGS = /^(div|span|a|b|p|h1|h2|h3|h4|h5|h6|table|colgroup|col|thead|tbody|tr|th|td|button|select|option|optgroup|datalist|input|label|textarea|form|details|summary|aside|header|section|article|nav|svg|path|circle|polyline|line|rect|pre|code|strong|em|ul|ol|li|br|hr|blockquote)$/;
+const TAGS = /^(div|span|dialog|progress|a|b|p|h1|h2|h3|h4|h5|h6|table|colgroup|col|thead|tbody|tr|th|td|button|select|option|optgroup|datalist|input|label|textarea|form|details|summary|aside|header|section|article|nav|svg|path|circle|polyline|line|rect|pre|code|strong|em|ul|ol|li|br|hr|blockquote)$/;
 function inert({ document }) {
   for (const e of document.body.all()) {
-    assert.match(e.tag, TAGS, 'an element came out of the text');
+    if (e.tag === 'img') assert.match(e.attrs.src, /^blob:[\d-]+$/, 'a picture came out of the text');
+    else assert.match(e.tag, TAGS, 'an element came out of the text');
     for (const [k, v] of Object.entries(e.attrs)) {
       assert.doesNotMatch(k, /^on/i, `${k} came out of the text`);
       if (k === 'href') assert.match(v, /^(https?:\/\/|\/findings\/\d+$|\/scans\/[^"'<>\s]+$|\/hunts\/function\/(?:findings\/|tasks\/detail\/\?id=\d+)$)/);
@@ -209,7 +249,7 @@ const HOSTILE = {
 };
 
 test('hostile text stays text in the list, the opened finding, its report, comments, dialogs and Collabs', async () => {
-  const p = await page({ items: [{ ...HOSTILE }], comments: [{ id: 1, author: EVIL, body: EVIL, created_at: 1 }], collabs: { total: 1, people: [{ name: EVIL, findings: 1 }], findings: [HOSTILE] },
+  const p = await page({ items: [{ ...HOSTILE }], comments: [{ id: 1, author: EVIL, body: EVIL, created_at: 1 }], files: ['image/png', EVIL].map((type, i) => ({ id: i + 1, name: EVIL, type, size: 5, author: EVIL, created_at: 1 })), collabs: { total: 1, people: [{ name: EVIL, findings: 1 }], findings: [HOSTILE] },
     answers: { 'POST /api/findings/bulk-add': { total: 1, rows: [{ title: EVIL, host: EVIL }, { title: EVIL, error: EVIL }] } } });
   inert(p);
   assert.match(p.text('.fx-c-title a'), /<img src=x onerror=alert\(1\)>/);
@@ -222,6 +262,7 @@ test('hostile text stays text in the list, the opened finding, its report, comme
   inert(p);
   assert.match(p.text('#fx-report'), /\[x\]\(javascript:alert\(3\)\)/);
   assert.match(p.text('#fx-comments'), /<script>/);
+  assert.equal(p.$$('.fx-file').length, 2);
   assert.equal(p.$$('#fx-ref-open a').length, 0);
   await p.click('[data-fx="edit"]');
   inert(p);
@@ -858,6 +899,225 @@ test('comments are added and deleted, an unsent one is kept', async () => {
   assert.deepEqual(p.sent('DELETE'), ['DELETE /api/findings/5/comments/9']);
 });
 
+const MB = 1024 * 1024;
+const file = (over = {}) => ({ id: 1, name: 'poc.png', type: 'image/png', size: 2048, author: 'mia', created_at: 1766361600, ...over });
+const HAR = file({ id: 2, name: 'login.har', type: 'application/json', size: 900 });
+const local = (name, size = 10, type = '') => ({ name, size, type });
+
+test('files: pictures as previews that load when they are seen, everything else as a row, nothing when there are none', async () => {
+  const none = await page({ at: '/findings/5' });
+  assert.equal(none.text('#fx-files'), 'FilesAdd files');
+  const files = [file(), HAR, file({ id: 3, name: 'large.png', size: 10 * MB + 1 }), file({ id: 4, name: 'logo.svg', type: 'image/svg+xml' }), file({ id: 5, name: 'run.mp4', type: 'video/mp4' }), file({ id: 6, name: 'b.webp', type: 'image/webp', size: 10 * MB })];
+  const p = await page({ at: '/findings/5', files });
+  assert.deepEqual(p.$$('.fx-tiles .fx-file-name').map((e) => e.textContent), ['poc.png', 'b.webp']);
+  assert.deepEqual(p.$$('button.fx-file-name').map((e) => e.textContent), ['login.har', 'large.png', 'logo.svg', 'run.mp4']);
+  assert.match(p.text('#fx-files'), /login\.har900 B/);
+  assert.match(p.$('.fx-tiles .fx-file-name').attrs.title, /^poc\.png · 2048 B · mia · .*2025/);
+  assert.deepEqual([p.$$('[data-fx-unfile]').length, p.$$('.tk-icon-btn[data-fx-download]').length], [6, 6]);
+  assert.deepEqual(p.fetched, [], 'no bytes before anybody looks');
+  const [first] = p.watched;
+  await p.see(first);
+  assert.deepEqual([p.fetched, p.$$('.fx-picture img').map((e) => e.attrs.src), p.watched.length], [['1'], ['blob:1-1'], 1]);
+  inert(p);
+  const failed = await page({ at: '/findings/5', answers: { 'GET /api/findings/5/files': new Error(EVIL) } });
+  assert.match(failed.text('#fx-files'), /The files could not be loaded: "><img/);
+  inert(failed);
+});
+
+test('a picture opens large; a click, Escape and Back close it and leave the finding open', async () => {
+  const p = await page({ at: '/findings/5', files: [file({ name: EVIL }), file({ id: 3 })], answers: { 'FETCH 3': 404 } });
+  await p.see(...p.watched);
+  assert.equal(p.$$('.fx-picture img').length, 1);
+  await p.click('[data-fx-picture="1"]');
+  assert.deepEqual([p.$('dialog img').attrs.src, p.$('dialog').attrs['aria-label'], p.$('dialog').open, p.fetched], ['blob:1-1', EVIL, true, ['1', '3']]);
+  inert(p);
+  await p.fire(p.$('dialog'), 'keydown', { key: 'Escape' });
+  assert.ok(p.$('#fx-panel'), 'Escape is for the picture');
+  await p.click('dialog [data-fx-download="1"]');
+  assert.deepEqual([p.clicked.at(-1).href, p.clicked.at(-1).download, p.fetched.length], ['blob:1-1', EVIL, 2], 'what is here is not loaded again');
+  await p.click('dialog img', { detail: 2 });
+  assert.ok(p.$('dialog'), 'the second click of a double one');
+  await p.click('dialog img');
+  assert.equal(p.$$('dialog').length, 0);
+  assert.equal((p.window.on.popstate || []).length, 0);
+  await p.click('[data-fx-picture="3"]');
+  assert.deepEqual([p.toasts, p.$$('dialog').length], [['error | Not opened | This finding or file does not exist any more.'], 0]);
+  await p.click('[data-fx-picture="1"]');
+  p.history.state = { fx: 1 };
+  p.history.back();
+  assert.equal(p.$$('dialog').length + p.$$('#fx-panel').length, 0);
+  assert.equal(p.blobs.size, 0, 'the addresses of the pictures are released');
+});
+
+test('another file is downloaded with the sign-in, and a refusal is said', async () => {
+  const p = await page({ at: '/findings/5', files: [HAR, file({ id: 3, name: 'x.zip', type: 'application/zip' }), file({ id: 4, name: 'y.zip', type: 'application/zip' })], answers: { 'FETCH 3': 502, 'FETCH 4': 401 } });
+  await p.click('button.fx-file-name');
+  assert.deepEqual([p.fetched, p.clicked.at(-1).download, p.clicked.at(-1).href], [['2?download=1'], 'login.har', 'blob:2-1']);
+  p.timers.at(-1).fn();
+  assert.equal(p.blobs.size, 0);
+  await p.click('.tk-icon-btn[data-fx-download="3"]');
+  await p.click('.tk-icon-btn[data-fx-download="4"]');
+  assert.deepEqual(p.toasts, ['error | Not downloaded | HTTP 502', 'error | Not downloaded | Session expired — sign in again']);
+  assert.ok(p.went.includes('sign in'));
+  assert.equal(p.$$('.fx-busy').length, 0);
+});
+
+test('a file is deleted after a question, and its picture is released', async () => {
+  const p = await page({ at: '/findings/5', files: [file(), HAR] });
+  await p.see(...p.watched);
+  p.confirm = false;
+  await p.click('[data-fx-unfile="1"]');
+  assert.deepEqual([p.asked, p.sent('DELETE')], [['Delete poc.png?\nThis cannot be undone.'], []]);
+  p.confirm = true;
+  p.$('[data-fx-unfile="1"]').focus();
+  p.files.shift();
+  await p.click('[data-fx-unfile="1"]');
+  assert.deepEqual([p.sent('DELETE'), p.$$('.fx-file').length, p.blobs.size], [['DELETE /api/findings/5/files/1'], 1, 0]);
+  assert.equal(p.document.activeElement, p.$('[data-fx="files"]'), 'the keyboard goes on from the button');
+});
+
+test('a picture that is still loading when the finding closes leaves nothing behind', async () => {
+  let arrive;
+  const p = await page({ at: '/findings/5', files: [file()], answers: { 'FETCH 1': new Promise((r) => { arrive = r; }) } });
+  await p.see(...p.watched);
+  await p.click('[data-fx="close"]');
+  arrive(200);
+  await settle();
+  assert.deepEqual([p.fetched, p.blobs.size, p.toasts], [['1'], 0, []]);
+});
+
+test('a click on a picture that is still loading says nothing when the finding is left', async () => {
+  const leave = {
+    close: (p) => p.click('[data-fx="close"]'),
+    'open another': (p) => p.window.FindingsPage.openDetail(6),
+    'open it again': async (p) => { await p.click('[data-fx="close"]'); await p.window.FindingsPage.openDetail(5); },
+  };
+  for (const [how, go] of Object.entries(leave)) {
+    for (const last of ['FETCH 1', 'BLOB 1']) { // it is given up on its way, or all of it is just here
+      let arrive;
+      const p = await page({ at: '/findings/5', items: [finding(), finding({ id: 6 })], files: [file()], answers: { [last]: new Promise((r) => { arrive = r; }) } });
+      await p.click('[data-fx-picture="1"]');
+      await go(p);
+      arrive(200);
+      await settle();
+      assert.deepEqual([p.fetched, p.blobs.size, p.toasts, p.$$('dialog').length], [['1'], 0, [], 0], `${how}, ${last}`);
+    }
+  }
+});
+
+test('chosen files are sent one after the other, with their progress', async () => {
+  const p = await page({ at: '/findings/5' });
+  await p.click('[data-fx="files"]');
+  const input = p.$('#fx-file');
+  assert.deepEqual([p.clicked.at(-1), 'multiple' in input.attrs], [input, true]);
+  const chosen = [local(EVIL), local('run.mp4', 100 * MB), local('film.mov', 100 * MB + 1)];
+  input.files = chosen;
+  await p.fire(input, 'change');
+  assert.deepEqual(p.toasts, ['error | film.mov not added | A file can have 100 MB at most.']);
+  assert.equal(p.uploads.length, 1);
+  const says = () => p.$$('#fx-uploads .fx-n').map((e) => e.textContent);
+  const [one] = p.uploads;
+  assert.deepEqual([one.call, one.headers, one.parts], ['POST /api/findings/5/files', { Authorization: 'Bearer test' }, [['file', chosen[0]]]]);
+  assert.deepEqual(says(), ['0%', 'Waiting']);
+  inert(p);
+  await one.sent(0.425);
+  assert.deepEqual([says(), p.$('#fx-uploads progress').attrs.value], [['42%', 'Waiting'], '42']);
+  await one.sent(1);
+  assert.deepEqual(says(), ['Saving…', 'Waiting']);
+
+  // The finding can be closed meanwhile, and opened again.
+  await p.click('[data-fx="close"]');
+  p.files.push(file({ name: 'one' }));
+  await one.answer(201, { file: file() });
+  await p.window.FindingsPage.openDetail(5);
+  await settle();
+  assert.deepEqual([p.uploads.length, says(), p.text('#fx-file-list')], [2, ['0%'], 'one']);
+  p.files.push(HAR);
+  await p.uploads[1].answer(201, { file: HAR });
+  assert.deepEqual([says(), p.text('#fx-file-list .fx-tiles'), p.text('button.fx-file-name'), p.toasts.length], [[], 'one', 'login.har', 1]);
+});
+
+test('a refused file is said in plain words; a full finding is not asked again for the rest', async () => {
+  const p = await page({ at: '/findings/5' });
+  const choose = async (...files) => { p.$('#fx-file').files = files; await p.fire(p.$('#fx-file'), 'change'); };
+  await choose(local('a'), local('b'), local('c'), local('d'), local('e'), local('f'));
+  await p.uploads[0].answer(413);
+  await p.uploads[1].answer(400, { error: 'the file is empty' });
+  await p.uploads[2].answer(0);
+  await p.uploads[3].answer(409, { error: 'this finding has 50 files already' });
+  assert.equal(p.uploads.length, 4);
+  assert.deepEqual(p.toasts, ['error | a not added | A file can have 100 MB at most.', 'error | b not added | the file is empty',
+    'error | c not added | It could not be read or sent. A folder has to be zipped first.', 'error | 3 files not added | this finding has 50 files already']);
+  assert.equal(p.$$('#fx-uploads .fx-file').length, 0);
+  await choose(local('g'));
+  await p.uploads[4].answer(401);
+  assert.deepEqual([p.toasts.at(-1), p.went.at(-1)], ['error | g not added | Session expired — sign in again', 'sign in']);
+});
+
+test('a list of files read before a new one came does not hide it', async () => {
+  const waiting = [];
+  const p = await page({ at: '/findings/5', answers: { 'GET /api/findings/5/files': () => new Promise((r) => waiting.push(r)) } });
+  p.$('#fx-file').files = [local('poc.png')];
+  await p.fire(p.$('#fx-file'), 'change');
+  await p.uploads[0].answer(201, { file: file() });
+  waiting[1]({ files: [file()] });
+  await settle();
+  waiting[0]({ files: [] });
+  await settle();
+  assert.equal(p.text('.fx-tiles'), 'poc.png');
+  await p.click('[data-fx-unfile="1"]');
+  assert.equal(p.asked.length, 1);
+});
+
+test('files are dropped on an open finding; dragged text is left to the browser', async () => {
+  const p = await page({ at: '/findings/5' });
+  const drag = (type, types, files = []) => p.fire(p.$('#fx-comment'), type, { dataTransfer: { types, files } });
+  assert.ok(!(await drag('dragover', ['text/plain'])).defaultPrevented);
+  assert.ok(!p.$('#fx-panel').classList.contains('fx-drop'));
+  const over = await drag('dragover', ['Files']);
+  assert.deepEqual([over.defaultPrevented, over.dataTransfer.dropEffect, p.$('#fx-panel').classList.contains('fx-drop')], [true, 'copy', true]);
+  p.timers.at(-1).fn(); // the pointer left
+  assert.ok(!p.$('#fx-panel').classList.contains('fx-drop'));
+  await drag('dragover', ['Files']);
+  await drag('drop', ['Files'], [local('a.har'), local('b.har')]);
+  assert.ok(!p.$('#fx-panel').classList.contains('fx-drop'));
+  assert.deepEqual(p.$$('#fx-uploads .fx-file-name').map((e) => e.textContent), ['a.har', 'b.har']);
+});
+
+test('a pasted picture becomes a file, in the comment box too; pasted text and other fields stay as they are', async () => {
+  const p = await page({ at: '/findings/5' });
+  const shot = local('image.png', 10, 'image/png');
+  const count = () => p.$$('#fx-uploads .fx-file').length;
+  assert.ok((await p.paste(p.$('#fx-panel'), [shot])).defaultPrevented);
+  assert.equal(count(), 1);
+  await p.paste(p.$('#fx-panel'), [local('notes.pdf', 10, 'application/pdf')]);
+  assert.equal(count(), 1, 'only pictures are pasted');
+  assert.ok((await p.fire(p.$('#fx-panel'), 'beforepaste')).defaultPrevented, 'Safari asks first');
+  const box = p.$('#fx-comment');
+  box.focus();
+  assert.ok(!(await p.fire(box, 'beforepaste')).defaultPrevented);
+  assert.ok(!(await p.paste(box, [], 'some text')).defaultPrevented);
+  assert.ok(!(await p.paste(box, [shot], 'a\tb\nc\td')).defaultPrevented, 'cells of a table are text');
+  assert.equal(count(), 1);
+  await p.paste(box, [shot]);
+  await p.paste(box, [local('poc.png', 10, 'image/png')], 'poc.png');
+  await p.paste(box, [shot], 'https://example.com/a.png');
+  assert.equal(count(), 4);
+  p.$('#fx-title').focus();
+  await p.paste(p.$('#fx-title'), [shot]);
+  p.$('#fx-search').focus();
+  await p.paste(p.$('#fx-search'), [shot]);
+  assert.equal(count(), 4);
+  await p.click('[data-fx="share"]');
+  p.document.activeElement = p.document.body;
+  assert.ok(!(await p.paste(p.document.body, [shot])).defaultPrevented, 'a dialog is over the finding');
+  await p.click('.ff-dialog [data-close]');
+  await p.click('[data-fx="close"]');
+  p.document.activeElement = p.document.body;
+  assert.ok(!(await p.paste(p.document.body, [shot])).defaultPrevented, 'no finding is open');
+  assert.equal(p.uploads.length, 1);
+});
+
 test('the menu of a finding: Discord, its scan or hunt, sharing and deleting', async () => {
   const p = await page({ at: '/findings/5', items: [finding({ scan_id: 's1', collab: { collaborators: [{ name: 'mia', split: 40 }] } })], answers: { 'POST /api/findings/5/notify': new Error('no findings webhook configured') } });
   assert.deepEqual(p.$$('#fx-panel .eg-menu-item').map((e) => e.textContent), ['Copy link', 'Copy ID', 'Open scan', 'Share with a collaborator', 'Delete']);
@@ -974,9 +1234,9 @@ test('the page has the few things that were asked for and none of the old ones',
   const all = finding({ ai: { verdict: 'likely', confidence: 90, reason: 'because', model: 'm', provider: 'p' }, validation: { verdict: 'confirmed' }, cve: 'CVE-2026-1', cvss: 8, source: 'scan:s1', owner: 'mia',
     poc_ref: 'https://poc.example.com', remind_at: 1766361600, last_seen: 1766361600, report_md: 'Text', scan_id: 's1', module: 'nuclei', template_id: 't', collab: { bounty: 900 } });
   const p = await page({ at: '/findings/5', items: [all] });
-  assert.deepEqual(p.$$('#fx-panel h3').map((e) => e.textContent), ['Report', 'Comments']);
+  assert.deepEqual(p.$$('#fx-panel h3').map((e) => e.textContent), ['Report', 'Files', 'Comments']);
   assert.deepEqual(p.$$('.fx-fields span').map((e) => e.textContent).filter((t) => /^[A-Z][a-z]+( link)?$/.test(t)), ['Status', 'Report', 'Severity', 'Program', 'Host', 'Report link']);
-  assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter(Boolean), ['Send to Discord', 'Copy link', 'Copy ID', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy for HackerOne', 'Edit', 'Comment']);
+  assert.deepEqual(p.$$('#fx-panel button').map((e) => e.textContent).filter(Boolean), ['Send to Discord', 'Copy link', 'Copy ID', 'Open scan', 'Share with a collaborator', 'Delete', 'Copy for HackerOne', 'Edit', 'Add files', 'Comment']);
   const words = /\b(submit\b|agent|validat|AI\b|verdict|evidence|traffic|track|source|reference|model|re-?check|remind|owner|PoC|seen|CVE|CVSS|fix PR|bounty|confidence)/i;
   assert.doesNotMatch(p.$('#view-findings').textContent.replace(/Submissions|Ready to submit/g, ''), words);
   for (const e of p.$('#view-findings').all()) assert.doesNotMatch([e.attrs.title, e.attrs.placeholder, e.attrs['aria-label']].join(' '), words);

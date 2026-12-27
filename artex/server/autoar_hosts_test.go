@@ -3,15 +3,20 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
+	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -251,5 +256,108 @@ func TestOnlyWhatAPatternNamesIsListed(t *testing.T) {
 		if got, err := h.s.listsHost(hunt, host); err != nil || got != want {
 			t.Errorf("%s: listed %v %v", host, got, err)
 		}
+	}
+}
+
+// Reading a page waits for nobody: WebFetch goes where a command of the hunt may go, and any
+// other host is refused at once, without a card.
+func TestWebFetchAsksNobody(t *testing.T) {
+	t.Setenv(envScopeAllowHosts, "tools.example.com")
+	h := newHostTest(t)
+	h.m.interceptor.SetGuardLets(h.s.guardLets(h.never))
+	h.m.interceptor.SetResolver(&countingResolver{answers: map[string][]string{"shop.example.com": {"203.0.113.5"}, "tools.example.com": {"203.0.113.6"},
+		"www.tools.example.com": {"203.0.113.6"}, "old.tools.example.com": {"198.51.100.9"}, "pay.example.org": {"203.0.113.7"}}})
+	hunt := h.hunt()
+	if code, out := h.do(t, "POST", "/api/tasks/"+i64s(hunt)+"/intercept-rules", `{"enabled":true,"action":"block","kind":"fuzzy_ip","pattern":"198.51.100."}`); code >= 300 {
+		t.Fatalf("rule: %d %v", code, out)
+	}
+	task, _ := h.m.Task(strconv.FormatInt(hunt, 10))
+	fetch := func(url string) (bool, string) {
+		t.Helper()
+		in, _ := json.Marshal(map[string]string{"url": url, "prompt": "x"})
+		start := time.Now()
+		block, msg, _ := task.Guard.Hooks().PreToolUse(gatedCtx(task, time.Minute), "WebFetch", in)
+		if took := time.Since(start); took > 20*time.Second {
+			t.Errorf("%s waited %s", url, took)
+		}
+		return block, msg
+	}
+	for _, url := range []string{"https://shop.example.com/a", "https://tools.example.com/q?x=1", "https://www.tools.example.com:8443/"} {
+		if block, msg := fetch(url); block {
+			t.Errorf("%s: %s", url, msg)
+		}
+	}
+	for _, url := range []string{"https://pay.example.org/", "https://pay.example.org/again", "http://127.0.0.1:8080/", "http://10.0.0.5/", "http://203.0.113.9/", "https://pypi.org.example.net/"} {
+		if block, msg := fetch(url); !block || !strings.Contains(msg, intercept.TargetClosed) || !strings.Contains(msg, "network_access") {
+			t.Errorf("%s: %v %s", url, block, msg)
+		}
+	}
+	for _, url := range []string{"https://no.example.com/", "https://old.tools.example.com/"} { // by its name, and by its address
+		if block, msg := fetch(url); !block || !strings.Contains(msg, intercept.TargetRuleBlocked) {
+			t.Errorf("%s, which a rule excludes: %v %s", url, block, msg)
+		}
+	}
+	if n := len(h.open(hunt)); n != 0 {
+		t.Fatalf("%d cards", n)
+	}
+	// What a person opened after all is open for WebFetch too, on every port.
+	h.call(hunt, "pay.example.org", "the sign-up form needs it")
+	h.decide(h.open(hunt)[0].ID, "allowed")
+	for _, url := range []string{"https://pay.example.org/", "http://pay.example.org:8080/"} {
+		if block, msg := fetch(url); block {
+			t.Errorf("%s after the click: %s", url, msg)
+		}
+	}
+	wrapped := `{"tool_name":"WebFetch","params":{"url":"https://pages.example.net/","prompt":"x"}}`
+	if block, msg, _ := task.Guard.Hooks().PreToolUse(gatedCtx(task, time.Minute), "ExecuteExtraTool", []byte(wrapped)); !block || !strings.Contains(msg, intercept.TargetClosed) {
+		t.Errorf("inside another call: %v %s", block, msg)
+	}
+	if n := len(h.open(hunt)); n != 0 {
+		t.Errorf("%d cards at the end", n)
+	}
+	// The records say what was closed, once, and what a person had opened.
+	var closed, approved int
+	if err := h.m.pg.QueryRow(`SELECT count(*) FILTER (WHERE status='denied' AND reason LIKE 'TARGET_CLOSED: pay.example.org:443 %'), count(*) FILTER (WHERE status='allowed' AND reason LIKE 'Target pay.example.org:443 is covered by pin %')
+		FROM intercept_pending WHERE task_id=$1 AND tool_name='WebFetch'`, i64s(hunt)).Scan(&closed, &approved); err != nil || closed != 1 || approved != 1 {
+		t.Errorf("records: %d closed, %d approved, %v", closed, approved, err)
+	}
+}
+
+// The engine's own look at a target that stopped answering opens no card either, for a host of
+// every hunt and for one the hunt may not reach.
+func TestHealthProbeAsksNobody(t *testing.T) {
+	t.Setenv(envScopeAllowHosts, "tools.example.com")
+	h := newHostTest(t)
+	h.m.interceptor.SetGuardLets(h.s.guardLets(h.never))
+	at := []string{"203.0.113.20"}
+	h.m.interceptor.SetResolver(&countingResolver{answers: map[string][]string{"tools.example.com": at, "shop.example.com": at, "pay.example.org": at}})
+	hunt := h.hunt()
+	agent.SetNetworkGuard(&agent.NetworkGuard{Ask: h.ask, Policy: func(ctx context.Context) *sandbox.EgressPolicy {
+		p, err := h.s.scopePolicy(scopeguard.Owner{TaskID: hunt}, h.never)
+		if err != nil {
+			t.Error(err)
+		}
+		return p
+	}})
+	ctx := sandbox.WithResolver(t.Context(), func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("203.0.113.20")}, nil
+	})
+	for host, blocked := range map[string]bool{"tools.example.com": false, "shop.example.com": false, "pay.example.org": true} {
+		dial, _, ok := h.s.targetProbeDial(ctx, traffic.TargetHealthEvent{TaskID: strconv.FormatInt(hunt, 10), Host: host + ":443", Scheme: "https"})
+		if !ok {
+			t.Fatalf("%s: no probe", host)
+		}
+		short, cancel := context.WithTimeout(ctx, 300*time.Millisecond) // nobody answers at this address
+		conn, err := dial(short, host, 443)
+		cancel()
+		if conn != nil {
+			conn.Close()
+		}
+		if errors.Is(err, errTargetProbeBlocked) != blocked || err != nil && strings.Contains(err.Error(), "TARGET_") {
+			t.Errorf("%s: %v", host, err)
+		}
+	}
+	if n := len(h.open(hunt)); n != 0 {
+		t.Errorf("%d cards", n)
 	}
 }

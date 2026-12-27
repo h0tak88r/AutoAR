@@ -370,21 +370,29 @@ func TestATextByHandIsJudgedAsItIs(t *testing.T) {
 	}
 	check := func(text string) Result {
 		in := input()
-		in.Notes = "" // what gatherWriteup leaves of it for such a text
+		in.Notes, in.ByHand = "", true // what gatherWriteup leaves of it for such a text
 		return Triage(context.Background(), (&talk{t: t, replies: []string{allGood}}).ask, in, ReadDraft(text, Draft{Title: in.Title, SeverityReason: "of the draft before"}), text)
 	}
 	if res := check(byHand); res.Verdict != Ready || len(res.Material.Exchanges) != 4 {
 		t.Errorf("%s: %s %+v", res.Verdict, Missing(res.Points), res.Critical)
 	}
+	// A severity needs no reason, and what only the writer knows holds nothing back.
+	for text, says := range map[string]string{
+		strings.Replace(byHand, "Severity: High, because the program rates", "Severity: High\n\nThe program", 1):             "[]",
+		byHand + "\nServe the page on http://localhost:8000 and see https://docs.example.org/roles (11-cleanup-list.txt).\n": "http://localhost:8000, https://docs.example.org/roles",
+	} {
+		if res := check(text); res.Verdict != Ready || !strings.Contains(fmt.Sprint(res.Minor), says) {
+			t.Errorf("%s, not %q: %s %+v %+v", res.Verdict, says, Missing(res.Points), res.Critical, res.Minor)
+		}
+	}
 	for bad, says := range map[string]string{
-		"Please see POST https://evil.invalid/v9/admin/drop-all.":                                                "evil.invalid",
-		strings.Replace(byHand, "Severity: High, because the program rates", "Severity: High\n\nThe program", 1): "no reason",
-		strings.Replace(byHand, "Accounts: alpha@example.com, password: {{secret-2}}", "", 1):                    "which test accounts",
-		strings.Replace(byHand, "PUT /api/labels/bulk HTTP/2", "the bulk request", 1):                            "full request and response that show the bug",
-		strings.Replace(byHand, "{{secret-1}}", "[REDACTED]", 1):                                                 "redacted",
+		"Please see POST https://evil.invalid/v9/admin/drop-all.":                             "evil.invalid",
+		strings.Replace(byHand, "Accounts: alpha@example.com, password: {{secret-2}}", "", 1): "which test accounts",
+		strings.Replace(byHand, "PUT /api/labels/bulk HTTP/2", "the bulk request", 1):         "full request and response that show the bug",
+		strings.Replace(byHand, "{{secret-1}}", "[REDACTED]", 1):                              "redacted",
 	} {
 		res := check(bad)
-		if all := Missing(res.Points) + fmt.Sprint(res.Critical); res.Verdict != NeedsFix || !strings.Contains(all, says) {
+		if all := Missing(res.Points) + fmt.Sprint(res.Minor); res.Verdict != NeedsFix || !strings.Contains(all, says) {
 			t.Errorf("%s, not %q: %s", res.Verdict, says, all)
 		}
 	}

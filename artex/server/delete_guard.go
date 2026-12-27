@@ -119,6 +119,14 @@ func (s *Server) watchDeletes() *deleteRefusals {
 			}
 			return notes
 		},
+		LinkedAccount: func(taskID string, h http.Header) string {
+			id, _ := strconv.ParseInt(taskID, 10, 64)
+			program, err := s.requestIdentity(id)
+			if err != nil {
+				return ""
+			}
+			return s.linked.account(taskID, h, program.Identity)
+		},
 		Refused: func(taskID, text string) {
 			if !d.add(taskID, text) {
 				return

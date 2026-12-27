@@ -13,11 +13,13 @@ The texts of the agents are in the database. A start brings those of an earlier 
 also where ARTEX replaces a prompt once after an update (`seedOrchestrationTools`).
 
 What an agent can read of ours: a few lines about the network it is in (`agent/netguard.go`), the notes `[Scope guard]` and
-`[Delete check]` below the output of a command that was refused, what `network_access` answers behind the scope guard, a note below the
-description of `ask_operator` in a task in Turbo mode (`server/autoar_person.go`), what `Skill` answers about a skill that is not
-offered (`server/autoar_offer.go`), the first check that AutoAR gives a task, the data of its task, the tool `signup_mail` in a task that
-may sign up, the tool `browser_session` in one with a linked browser, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started
-on a program and not as a blind hunt.
+`[Delete check]` below the output of a command that was refused, what `network_access` answers behind the scope guard, a note
+below the description of `ask_operator` in a task in Turbo mode (`server/autoar_person.go`), what `Skill` answers about a skill
+that is not offered (`server/autoar_offer.go`), three sentences about the reservation of a host in what its tools answer
+(`intercept/autoar_lease_queue.go`) and one message to a check that was put back for it (`server/autoar_lease.go`), the first
+check that AutoAR gives a task, the data of its task, the tool `signup_mail` in a task that may sign up, the tool
+`browser_session` of its workers, and the tools `autoar_records` and `autoar_scan` in one that AutoAR started on a program and not
+as a blind hunt.
 
 Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard has its own switch, `ARTEX_SCOPE_GUARD`.
 
@@ -61,12 +63,33 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   answered a session last.
 - **Blockers** (`server/autoar_blockers.go`, `db/autoar_blockers.go`, `db/autoar_needs.go`): `GET /api/tasks/{id}/blockers` lists what waits
   for a person: a question of a worker, a host that waits for a click, a check that ended with an error, and a fact with the outcome
-  `blocked` that names something a person can give. A fact about what the target does not offer is left out, by careful rules on its text;
-  what is unclear is listed. Checks with the same need are one entry (`same`), and one answer closes them. `Store.Blockers` is the one
-  source for all of this. The tab Broadcast shows them on top and takes the answer with `POST /api/tasks/{id}/blockers/{node}`; a host is
+  `blocked` that names something a person can give. A fact about what the target does not offer, or that only waits for the reservation of
+  its host, is left out, by careful rules on its text; what is unclear is listed. Checks with the same need are one entry (`same`), and
+  one answer closes them. `Store.Blockers` is the one source for all of this. The tab Broadcast shows them on top and takes the answer with `POST /api/tasks/{id}/blockers/{node}`; a host is
   decided as every approval is. The answer goes to the worker as a message, or to the planner as a hint of a person. A hunt that is paused, queued or over is not started by it: the worker gets the answer when its intent runs next.
+  A blocker that asks for one closed host names it (`host`), and the answer opens it with `open`: a target request that a person makes and
+  allows at once (`Interceptor.OpenRequest`, `by_person` in its audit), so it also works with the target gate off, with the checks and the
+  history of every approval. `attachments` are files that the chat's upload took. `signups` marks a blocker about used-up sign-ups.
   A step whose blocker a person answered is not in the original's list of tried approaches (`db/dead_ends.go`), which tells the agents not
   to repeat them.
+- **Reservation of a host** (`intercept/autoar_lease_queue.go`, `server/autoar_lease.go`, `db/autoar_lease.go`): as in the original, one
+  check at a time changes a host. There the first one keeps it until its run ends, because every tool call renews its lease. Here the
+  others stand in line and get it in their order, and a holder that has sent no change for two minutes (`LeaseHandOver`), and has none
+  running, passes it to the first of them. A command in the background counts as running. One that sends a part of itself to the
+  background with `&`, `tmux` or the like, Monitor and the interactive shell keep the host until the check ends, because nobody sees their
+  end. A call that may change something and does not say so, like a script or a click in the browser, counts as a change of every host
+  that its check has (`intercept/autoar_hidden_change.go`); only its reservation is touched, it is refused for nothing else. The former
+  holder is told with its next request to the host or its next such call, and a check whose host another one had since it last read it has
+  to send a read-only request before its next change. That holds over all its runs: one that goes on from its transcript hears who had its
+  host meanwhile, and after the engine was started again, which forgets that, it has to read every host again first. AuthMatrix and the
+  probes say it in `stopped`. A run that lost its claim frees its hosts like any other, unless the check runs again in this engine.
+  `claimNext` passes over a check that will change a host (`wait_for_lease`, or its text
+  looks mutating, by the original's test) which another one has, waits for or was started to change, as long as any other check can run. A
+  check whose run ends without a host it was refused, or with a blocked fact about the reservation of a host that it did not have after it
+  wrote the fact, goes back to the queue, at most three times (`lease_tries` in its payload). It goes on from its transcript when the host
+  is free, and until then no new check of no higher priority starts that would stand in line for that host; the blocked fact is dismissed, with the reason in
+  `dismissed_because`. When a hunt starts or resumes, the finished checks that had only waited for a reservation go back the same way, unless a
+  later check names that fact (`#<id>`) and so goes on with it.
 - **Questions in Turbo mode** (`server/autoar_person.go`, `db/autoar_person.go`): ARTEX delivers none there. What only a person can settle
   (a CAPTCHA that is shown, a code on a phone, a second factor, a sign-in, a mailed code or link that `signup_mail` cannot use) is delivered as without Turbo, and only that
   intent pauses. After 30 minutes, which count only while the task runs, the sweep of expired claims opens it again, and its worker is told
@@ -75,7 +98,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Hosts on request** (`server/autoar_hosts.go`, `db/autoar_hosts.go`, `intercept/autoar_host_ask.go`): behind the scope guard ARTEX's
   `network_access` opens the approval request that the target gate already has, for one host on every port, and answers at once
   (`agent/network_access.go`, `agent/netguard.go`). A person's click opens the host for that task; Turbo opens none. A host that a rule or
-  the program excludes, a private address and the hosts that are always closed get no request.
+  the program excludes, a private address and the hosts that are always closed get no request. `WebFetch` of a hunt opens none either
+  (`TARGET_CLOSED`): it goes where the guard lets a command go, and any other host is refused without a wait
+  (`intercept/target_request.go`, `intercept/target_gate.go`, `guard/guard.go`).
 - **What cannot work here** (`server/autoar_offer.go`): an agent is not offered `path_access` without the sandbox, and seven skills
   that lack a program, an MCP server or a private network. An MCP server that waits for its skill (`server/mcp_lazy.go`) counts as there.
   This is decided for each run; the tables and the skills stay the original's. `ghidra_*` without Ghidra the original leaves out itself. `GET /api/skills` says the reason in
@@ -92,7 +117,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Callbacks** (`server/autoar_callbacks.go`): without a DNSLog server of its own, the tool `dnslog` uses addresses of AutoAR.
 - **Sign-ups** (`server/autoar_signup.go`, `db/autoar_signup.go`): the workers of a task with a `signup_grant` have one more tool,
   `signup_mail`. It asks AutoAR for an address to sign up with on the target, and for the mails to it. When the admin has opened all mail
-  to hunts in AutoAR's settings, it also asks for the mails to any address and searches with words. AutoAR decides on all of it. The tool
+  to hunts in AutoAR's settings, it also asks for the mails to any address and searches with words. AutoAR decides on all of it, also how
+  many addresses a task gets: 5 at first, and more when an admin allows it there. The answer says how many are left. The tool
   is in no table and bound to no agent. The form has a box for it, which only an admin sees, once a Gmail is connected.
 - **Records of the program** (`server/autoar_records.go`): the planner and the workers of a task that AutoAR started on a program have
   one more tool, `autoar_records`, which reads AutoAR's findings and tests of that program, its notes and policy, fitting CVEs, client-side
@@ -121,8 +147,8 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 - **Linked browser** (`server/autoar_session.go`, `db/autoar_session.go`): ARTEX's extension and its route are gone. AutoAR's own
   extension links a browser to one hunt. AutoAR asks `POST /api/autoar/browser-scope` which hosts are in the scope of a hunt, as the
   scope guard decides it, sends the traffic of a tab to `POST /api/traffic/ingest`, and leaves the planner one hint for each new site
-  with `POST /api/autoar/browser-hint`. The workers of that hunt have one more tool, `browser_session`: what the browser sends now to
-  a host in scope. It is in no table and bound to no agent. What it shows is hidden from members like the password of a test account,
+  with `POST /api/autoar/browser-hint`. The workers of every hunt have one more tool, `browser_session`: what the browser sends now to
+  a host in scope, or that none is linked, so that a check which runs already can use a browser linked later. It is in no table and bound to no agent. What it shows is hidden from members like the password of a test account,
   and so are the cookies and the `Authorization` header of a recorded tab.
   The page of a hunt links a browser under Credentials (`web/src/app/(main)/function/tasks/detail/_components/linked-browsers.tsx`).
 - **Uploads in parts** (`server/chunkupload.go`) keep the rules of an upload in one piece: a member writes only where he may, and a file
@@ -174,7 +200,9 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   kernel to end it before the engine when memory runs out (`agent/py_exec.py`).
 - **Delete guard** (`traffic/delete*.go`, `server/delete_guard.go`): the recording proxy passes a request that deletes only for what the task
   made itself or a declared test account owns; long ids in the operator's note on an account count as its workspace. An agent cannot change
-  that note, and what it writes itself is marked for the next hunt (`db/task_credentials.go`). The engine's own requests, such as an HTTP
+  that note, and what it writes itself is marked for the next hunt (`db/task_credentials.go`). What the account of a linked browser owns
+  may be changed, and deleted only when the task made it: whose the account is shows the answer to the profile request (`/me`) of its
+  sign-in (`traffic/delete_linked.go`, `server/autoar_linked.go`). The engine's own requests, such as an HTTP
   tool's or the probe of a new asset, do not come through the guard and are asked for the same (`intercept/identity.go`). Eleven built-in
   deny rules have other patterns, and two are new (`db/autoar_rules.go`). A built-in rule that asks waits 5 minutes for the answer, not 30,
   as the approval of a host does.

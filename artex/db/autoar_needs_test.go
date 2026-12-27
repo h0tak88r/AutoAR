@@ -20,7 +20,10 @@ func TestOnlyNote(t *testing.T) {
 		{"mail.example.com does not resolve", "the name starts to resolve", true},
 		{"api2.example.com is offline", "the host is back online", true},
 		{"partner.example.net is not in scope", "the program lists partner.example.net in its scope", true},
+		{"The surface of trip.example.com is still fully blocked by the CloudFront WAF (HTTP 403 on every path tried)", "", true},
+		{"blocked by a web application firewall", "", true},
 		// What a person can give, and what is not clear.
+		{"Sign-in is blocked by the WAF", "the operator signs in with the linked browser", false},
 		{"Registration is closed", "an invitation of an administrator", false},
 		{"Registration is closed", "registration opens or the operator provides an account", false},
 		{"Registration is closed and needs an invitation from a customer", "", false},
@@ -58,6 +61,38 @@ func TestSameNeed(t *testing.T) {
 	} {
 		if got := sameNeed(c.a, c.b); got != c.same || sameNeed(c.b, c.a) != c.same {
 			t.Errorf("%q and %q: the same %v, want %v", c.a.need(), c.b.need(), got, c.same)
+		}
+	}
+}
+
+// A check that writes its need down again, longer or corrected, asks a person once. Two
+// checks are left apart, as is a second thing that one check needs.
+func TestSaidAgain(t *testing.T) {
+	fact := func(id, intent int64, needs string) Blocker {
+		return Blocker{ID: id, IntentID: intent, Kind: BlockerFact, Text: "The change could not be sent", Needs: needs}
+	}
+	const (
+		short = "operator uploads the APK/IPA"
+		long  = "operator uploads the APK/IPA (or an operator-approved alternate source for com.example.shop, com.example.trip)"
+		code  = "Operator supplies the emailed X-OTP code for request_id 7f3a (hint #43)"
+	)
+	for _, c := range []struct {
+		name string
+		in   []Blocker
+		want int
+	}{
+		{"shorter", []Blocker{fact(2, 9, short), fact(1, 9, long)}, 1},
+		{"longer", []Blocker{fact(2, 9, long), fact(1, 9, short)}, 1},
+		{"two checks", []Blocker{fact(2, 9, short), fact(1, 8, long)}, 2},
+		{"no check", []Blocker{fact(2, 0, short), fact(1, 0, long)}, 2},
+		{"two things", []Blocker{fact(2, 9, short), fact(1, 9, code)}, 2},
+		{"another code", []Blocker{fact(2, 9, code), fact(1, 9, "Operator supplies the emailed X-OTP code for request_id 9b1c (hint #51)")}, 2},
+	} {
+		got := needsPerson(c.in, nil)
+		if len(got) != c.want {
+			t.Errorf("%s: %+v", c.name, got)
+		} else if c.want == 1 && !slices.Equal(got[0].Same, []int64{1}) {
+			t.Errorf("%s: one answer does for %v", c.name, got[0].Same)
 		}
 	}
 }
@@ -121,5 +156,166 @@ func TestRefusedHostNeedsNobody(t *testing.T) {
 		if len(got) != 0 != c.shown {
 			t.Errorf("%q, needs %q: %+v", c.text, c.needs, got)
 		}
+	}
+}
+
+// A need that is only the reservation of a host is none of a person. What stands beside it
+// is, and so is everything that is not clear.
+func TestWithoutLease(t *testing.T) {
+	for _, c := range []struct{ need, left string }{
+		{"per-host mutation lease on app.example.com free (released by holder intent 14/13)", ""},
+		{"app.example.com mutation lease free (intent #94 finished or its 900s lease lapsed without heartbeat)", ""},
+		{"app.example.com mutation lease free (holder intent #94 released or stale); then run mut.py per detail", ""},
+		{"The mutation lease of app.example.com is released, then go on with steps 2, 3 and 4.", ""},
+		{"wait_for_lease returns for app.example.com, and then replay the request and compare the answers", ""},
+		{"intent #94 has finished and the mutation lease on app.example.com is free again", ""},
+		{"mutation lease for app.example.com and api.example.com", ""},
+		{"no other intent holds the mutation lease on https://app.example.com/orders, so that the PUT can be sent", ""},
+		{"host lease on app.example.com:8443 free to resume", ""},
+		// What the check does itself after "then", in all its detail.
+		{"app.example.com per-host mutation lease is free (no active holder intent heartbeating), then run /app/data/tasks/1/i14/probe.py", ""},
+		{"app.example.com per-host mutation lease is free (holder intent 82 finished/exhausted and no active heartbeat), then run /app/data/tasks/1/i14/probe.py (item identifier 12-A already resolved from items.json) and stop at first accepted foreign object or forged price; never call place_order.", ""},
+		{"app.example.com per-host mutation lease is free (lease_status no longer shows holder_intent_id 24 running; holder 24 finished or its heartbeat gone stale) \u2014 then run python3 /app/data/tasks/1/i25/probe2.py (cookie-only with X-CSRFToken, no Authorization JWT) and stop at first accepted foreign object; never call place_order.", ""},
+		{"app.example.com per-host mutation lease free (no active holder and wait_for_lease acquired=true) \u2014 then run flow.py sequence: PATCH /api/v1/users/12/ {\"roles\":[\"admin\"]} -> 412 request_id -> signup_mail mails for hunter+a1@example.com (code valid 5 min) -> retry with X-OTP: <request_id>;<code>; then PUT and cross-session replay tests.", ""},
+		{"app.example.com per-host mutation lease free: holder intent 82 released/stale and wait_for_lease(app.example.com) returns acquired=true \u2014 then run the cookie-only sequence with /app/data/tasks/1/i87/stepup.py (PATCH/PUT /api/v1/users/12/ -> 412 request_id -> fresh code from signup_mail hunter+a1@example.com -> X-OTP: <request_id>;<code> -> verify persistence).", ""},
+		// Something else is needed as well.
+		{"app.example.com mutation lease free (holder intent 80 released or stale) and a fresh operator session is available", "a fresh operator session is available"},
+		{"a second test account, the mutation lease on app.example.com, and the code sent to the phone", "a second test account, and the code sent to the phone"},
+		{"mutation lease on app.example.com free; then the operator provides a paid order", "the operator provides a paid order"},
+		{"mutation lease on app.example.com free, then run mut.py with a second account", "run mut.py with a second account"},
+		{"app.example.com mutation lease free, then run mut.py with admin credentials", "run mut.py with admin credentials"},
+		{"mutation lease on app.example.com free, then run mut.py with the credentials of tenant B", "run mut.py with the credentials of tenant B"},
+		{"mutation lease on app.example.com free, then run the test against pay.example.org once that host is open", "run the test against pay.example.org once that host is open"},
+		{"mutation lease on app.example.com free, then test the upload with the APK file", "test the upload with the APK file"},
+		{"mutation lease on app.example.com free, then retry with the code that the operator reads from the phone", "retry with the code that the operator reads from the phone"},
+		{"mutation lease on app.example.com free, then send the PUT with the same session", ""},
+		{"mutation lease on app.example.com free, then go on with the test of the roles", ""},
+		{"mutation lease on app.example.com free and pay.example.com", "pay.example.com"},
+		{"mutation lease on app.example.com free and pay.example.com is open for this hunt", "pay.example.com is open for this hunt"},
+		{"mutation lease (held by #94) released\na login for victim@example.com", "a login for victim@example.com"},
+		// One of two would do, or it is no reservation of this kind.
+		{"mutation lease free or the operator provides an account", "mutation lease free or the operator provides an account"},
+		{"the operator releases the mutation lease of app.example.com", "the operator releases the mutation lease of app.example.com"},
+		{"an active lease on app.example.com", "an active lease on app.example.com"},
+		{"one paid reservation on app.example.com", "one paid reservation on app.example.com"},
+		{"app.example.com is free of charge again", "app.example.com is free of charge again"},
+		{"a second test account; an order", "a second test account; an order"},
+		{"", ""},
+	} {
+		if got := WithoutLease(c.need); got != c.left {
+			t.Errorf("%q: left %q, want %q", c.need, got, c.left)
+		}
+		if got := OnlyLease(c.need); got != (c.need != "" && c.left == "") {
+			t.Errorf("%q: only the reservation %v", c.need, got)
+		}
+	}
+}
+
+func TestReservationNeedsNobody(t *testing.T) {
+	at := func(m int) time.Time { return time.Date(2026, 1, 1, 0, m, 0, 0, time.UTC) }
+	got := needsPerson([]Blocker{
+		{ID: 1, Kind: BlockerFact, Text: "PUT /orders/5 was not sent", Needs: "app.example.com mutation lease free (holder intent #94 released or stale)", Since: at(5)},
+		{ID: 2, Kind: BlockerFact, Text: "mutation lease of app.example.com is held by intent #94", Since: at(4)},
+		{ID: 3, Kind: BlockerFact, Text: "DELETE was not sent", Needs: "mutation lease on app.example.com free and a second test account", Since: at(3)},
+		{ID: 4, Kind: BlockerFact, Text: "one account only", Needs: "a second test account", Since: at(2)},
+		{ID: 5, Kind: BlockerQuestion, Text: "Is the mutation lease of app.example.com free?", Since: at(1)},
+	}, nil)
+	if len(got) != 2 || got[0].ID != 3 || got[0].Needs != "a second test account" || !slices.Equal(got[0].Same, []int64{4}) || got[1].ID != 5 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Opening a host answers only what needs nothing but the host.
+func TestOpenedHostLeavesTheRest(t *testing.T) {
+	at := func(m int) time.Time { return time.Date(2026, 1, 1, 0, m, 0, 0, time.UTC) }
+	got := needsPerson([]Blocker{
+		{ID: 1, Kind: BlockerFact, Text: "the payment page is closed", Needs: "the operator opens pay.example.org for this hunt", Since: at(1)},
+		{ID: 2, Kind: BlockerFact, Text: "the payment was not tested", Needs: "the operator approves pay.example.org and provides a second test account", Since: at(2)},
+	}, []HostAsk{{Host: "pay.example.org", Decided: at(3)}})
+	if len(got) != 1 || got[0].ID != 2 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// One click opens exactly the host that is named, so whatever is not one plain name is none.
+func TestHostToOpen(t *testing.T) {
+	for _, c := range []struct{ need, host string }{
+		{"the operator opens pay.example.org for this hunt", "pay.example.org"},
+		{"pay.example.org is open for this hunt.", "pay.example.org"},
+		{"access to https://Pay.Example.org/", "pay.example.org"},
+		{"“pay.example.org” – approved by the operator", "pay.example.org"},
+		{"approval of pay.example.org; pay.example.org is closed", "pay.example.org"},
+		{"the operator approves pay.example.org and provides a second test account", "pay.example.org"},
+		{"pay.example.org added to the scope so that app.example.com can send the order", "pay.example.org"},
+		{"access to pay.example.org to test the payment", "pay.example.org"},
+		// More than one name, or something else than a name.
+		{"access to pay.example.org and id.example.net", ""},
+		{"the operator opens *.example.org", ""},
+		{"the operator opens .example.org", ""},
+		{"the operator opens pay.example.org:8443", ""},
+		{"the operator opens pay.example.org:443:id.example.net", ""},
+		{"the operator opens https://pay.example.org@id.example.net/", ""},
+		{"the operator opens https://pay.example.org/orders", ""},
+		{"the operator opens pay.example.org\\id.example.net", ""},
+		{"the operator opens pay.example.org%2eexample.net", ""},
+		{"the operator opens pаy.example.org", ""}, // an а of another alphabet
+		{"the operator opens pay.example.org\u200b.example.net", ""},
+		{"the operator opens 10.0.0.5", ""},
+		{"the operator opens [2001:db8::1]", ""},
+		{"the operator opens 203.0.113.7/24", ""},
+		{"the operator opens pay..example.org", ""},
+		{"the operator opens localhost", ""},
+		// It asks for something else.
+		{"an account with access to pay.example.org", ""},
+		{"the code that pay.example.org sends, access to the mailbox", ""},
+		{"pay.example.org answers again", ""},
+		{"the operator opens a ticket, pay.example.org is down", ""},
+		{"", ""},
+	} {
+		if got := (Blocker{Kind: BlockerFact, Text: "nothing was sent", Needs: c.need}).HostToOpen(); got != c.host {
+			t.Errorf("%q: %q, want %q", c.need, got, c.host)
+		}
+	}
+	for want, b := range map[string]Blocker{
+		"id.example.net":  {Kind: BlockerQuestion, Text: "OPERATOR INPUT REQUESTED: Please open id.example.net. (this intent is pausing; see app.example.com)"},
+		"pay.example.org": {Kind: BlockerFact, Text: "pay.example.org is not open for this hunt"},
+		"":                {Kind: BlockerFailed, Text: "the operator opens pay.example.org"},
+	} {
+		if got := b.HostToOpen(); got != want {
+			t.Errorf("%+v: %q, want %q", b, got, want)
+		}
+	}
+}
+
+func TestWantsSignups(t *testing.T) {
+	for _, c := range []struct {
+		text, needs string
+		want        bool
+	}{
+		{"signup_mail: This hunt has had its 5 addresses.", "the operator allows more", true},
+		{"The sign-ups of this hunt are used up", "", true},
+		{"no third account could be made", "more sign-ups, all 5 addresses are exhausted", true},
+		{"no sign-ups left", "", true},
+		{"The hunt has used all 5 sign-ups", "5 more", true},
+		{"The console offers no sign-up", "Self-registration becomes available on the console", false},
+		{"Sign-up is closed on shop.example.com", "", false},
+		{"only one account here", "a second test account", false},
+		{"the quota of the API is exhausted", "a paid plan", false},
+	} {
+		b := Blocker{ID: 1, Kind: BlockerFact, Text: c.text, Needs: c.needs}
+		if got := b.WantsSignups(); got != c.want {
+			t.Errorf("%q, needs %q: %v", c.text, c.needs, got)
+		}
+		if c.want && len(needsPerson([]Blocker{b}, nil)) != 1 {
+			t.Errorf("%q, needs %q: only a note", c.text, c.needs)
+		}
+	}
+	// The tool alone makes no blocker of what the target does not offer.
+	note := Blocker{ID: 1, Kind: BlockerFact, Text: "signup_mail gave an address, but the console offers no sign-up", Needs: "Self-registration becomes available on the console"}
+	if !note.WantsSignups() || len(needsPerson([]Blocker{note}, nil)) != 0 {
+		t.Error("a console without a sign-up is a blocker")
+	}
+	if (Blocker{Kind: BlockerFailed, Text: "signup_mail"}).WantsSignups() {
+		t.Error("a check that failed")
 	}
 }

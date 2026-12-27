@@ -130,6 +130,16 @@ func WorkerSessionID(explorationID, intentID int64) string {
 	return fmt.Sprintf("exp%d-worker-i%d", explorationID, intentID)
 }
 
+// GoesOn reports whether a run of this intent continues an earlier one, whose conversation
+// Execute reads again (AutoAR).
+func (w *Worker) GoesOn(ts *db.ExplorationStore, intentID int64) bool {
+	if w.tx == nil {
+		return false
+	}
+	file, err := os.Stat(w.tx.MainPath(WorkerSessionID(ts.ID(), intentID)))
+	return err == nil && file.Size() > 0
+}
+
 const workerChatMarkerPrefix = "<!-- ARTEX_WORKER_CHAT:"
 
 func workerChatMarker(requestID string) string {

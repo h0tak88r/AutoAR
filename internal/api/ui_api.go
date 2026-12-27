@@ -1062,6 +1062,7 @@ type GlobalNucleiReq struct {
 	Template string `json:"template"`
 	Name     string `json:"name"`     // optional display name
 	Targeted bool   `json:"targeted"` // run only against fingerprint-matching hosts
+	Webhook  string `json:"webhook"`  // this scan's messages go here (scan_webhook.go)
 }
 
 func apiRunGlobalNuclei(c *gin.Context) {
@@ -1070,7 +1071,12 @@ func apiRunGlobalNuclei(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid payload"})
 		return
 	}
-	scanID, msg, err := launchGlobalNuclei(req.Template, req.Name, currentUsername(c), req.Targeted)
+	hook, err := readScanWebhook(req.Webhook)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	scanID, msg, err := launchGlobalNuclei(req.Template, req.Name, currentUsername(c), req.Targeted, hook)
 	if err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
@@ -1090,7 +1096,7 @@ func isTenant() bool {
 	return false
 }
 
-func launchGlobalNuclei(template, name, actor string, targeted bool) (string, string, error) {
+func launchGlobalNuclei(template, name, actor string, targeted bool, webhook string) (string, string, error) {
 	// Tenant instances don't get the corpus-wide sweep (manual "Run Nuclei
 	// Template"); it's an operator feature and the heaviest single run. Per-target
 	// scans (domain/subdomain/url) still work for the tenant's own hunting.
@@ -1170,6 +1176,9 @@ func launchGlobalNuclei(template, name, actor string, targeted bool) (string, st
 		command += fmt.Sprintf(" targeted=true hosts=%d", len(targetHosts))
 	}
 
+	if err := setScanWebhook(scanID, webhook); err != nil {
+		return "", "", err
+	}
 	go RunScanInProcessWithCommand(scanID, "nuclei", target, command, func() error {
 		return runGlobalNucleiScanOpts(scanID, templateForRun, globalScanOpts{Hosts: targetHosts})
 	})
@@ -1215,6 +1224,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 		opts.OnTurn()
 	}
 
+	noteScanWebhook(scanID)
 	stdLog(scanID, "[INFO] Starting %s Nuclei scan...", map[bool]string{true: "fingerprint-targeted", false: "global"}[targeted])
 
 	// A sweep cut off by a restart (a deploy) or paused (scan_pause.go)
@@ -1322,9 +1332,9 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	defer cleanupTemplate()
 
 	if resumed {
-		utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Resumed**\nTemplate: %s\nTargets left: %d of %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, corpus, scanID))
+		utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf(" **Global Nuclei Scan Resumed**\nTemplate: %s\nTargets left: %d of %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, corpus, scanID))
 	} else {
-		utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Started**\nTemplate: %s\nTargets: %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, scanID))
+		utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf(" **Global Nuclei Scan Started**\nTemplate: %s\nTargets: %d\nScan ID: `%s`", discordCode(templateNameForLog, 200), totalSubs, scanID))
 	}
 
 	// create output file so it's indexed
@@ -1344,7 +1354,6 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 	// under a scan-wide ceiling (bounds a template dir with hundreds of
 	// templates). Distinct hosts per template are tracked (capped just past the
 	// mute threshold) so a suspect is muted after the batch that crosses it.
-	const perTemplateWebhookBudget = 25
 	const perScanWebhookBudget = 250
 	muteThreshold := suspectFPThresholdFor(corpus)
 	var (
@@ -1387,7 +1396,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 		alertMu.Unlock()
 		for _, id := range newly {
 			stdLog(scanID, "[WARN] %s matched >%d distinct hosts after batch %d/%d — muting its hit alerts (mass-FP suspect)", id, muteThreshold, batch, len(batchFiles))
-			utils.SendDiscordText("scans", fmt.Sprintf("[MUTED] **Mass-FP suspect muted** — %s matched >%d distinct hosts after batch %d/%d of scan `%s`; its hit alerts are muted for the rest of the scan (results still recorded).",
+			utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf("[MUTED] **Mass-FP suspect muted** — %s matched >%d distinct hosts after batch %d/%d of scan `%s`; its hit alerts are muted for the rest of the scan (results still recorded).",
 				discordCode(id, 120), muteThreshold, batch, len(batchFiles), scanID))
 		}
 	}
@@ -1431,13 +1440,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 			// including the payload path — and is what makes the alert actionable.
 			// Fall back for event shapes that leave it empty (flow steps,
 			// non-http protocols) so the alert always names a target.
-			matched := event.Matched
-			if matched == "" {
-				matched = event.URL
-			}
-			if matched == "" {
-				matched = event.Host
-			}
+			matched := nucleiMatchedAt(event)
 			// Exposed API docs (swagger/openapi/api-docs) get queued for the
 			// unauthenticated endpoint audit (non-blocking; deduped internally).
 			apidocs.Offer(event.TemplateID, matched)
@@ -1454,27 +1457,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 				hostKey = matched
 			}
 			if sev != "info" && sev != "unknown" && allowAlert(event.TemplateID, hostKey) {
-				msg := fmt.Sprintf(" **Global Nuclei Hit!**\n**Template:** %s (%s)\n**Matched-At:** %s\n**Severity:** `%s`\n**Scan:** `%s`",
-					discordCode(event.TemplateID, 120), utils.DiscordEscapeTrunc(event.Info.Name, 150), discordCode(matched, 400), sev, scanID)
-				if event.Host != "" && event.Host != matched {
-					msg += fmt.Sprintf("\n**Target:** %s", discordCode(event.Host, 200))
-				}
-				if tag := scopeTagFor(event.Host); tag != "" {
-					msg += "\n**Scope:** " + tag
-				}
-				// Reproduction command straight from the match, trimmed for chat limits.
-				if cc := strings.TrimSpace(event.CURLCommand); cc != "" {
-					msg += "\n**curl:** " + discordCode(cc, 220)
-				}
-				// First reference link (advisory/NVD) so the alert is actionable
-				// without opening the dashboard; the full template is embedded in
-				// the scan's nuclei JSONL output (template-encoded).
-				if event.Info.Reference != nil {
-					if refs := event.Info.Reference.ToSlice(); len(refs) > 0 {
-						msg += fmt.Sprintf("\n**Ref:** %s", utils.DiscordEscapeTrunc(refs[0], 200))
-					}
-				}
-				utils.QueueDiscordText("scans", msg)
+				utils.QueueScanDiscordText(scanID, "scans", nucleiHitText(event, matched, sev, scanID, scopeTagFor(event.Host)))
 			}
 			stdLog(scanID, "[VULN] %s [%s] on %s", event.Info.Name, event.Info.SeverityHolder.Severity.String(), matched)
 		}
@@ -1546,7 +1529,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 			// surface them so the operator knows the run ended early WITH findings.
 			if matches.Load() > 0 {
 				stdLog(scanID, "[WARN] Global Nuclei scan ended early (%v) — %d match(es) so far were preserved", err, matches.Load())
-				utils.QueueDiscordText("scans", fmt.Sprintf(" [WARNING] **Global Nuclei Scan Ended Early**\nTemplate: %s\nTargets: %d\nMatches so far: **%d** (partial results preserved in scan `%s`)", discordCode(templateNameForLog, 200), totalSubs, matches.Load(), scanID))
+				utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf(" [WARNING] **Global Nuclei Scan Ended Early**\nTemplate: %s\nTargets: %d\nMatches so far: **%d** (partial results preserved in scan `%s`)", discordCode(templateNameForLog, 200), totalSubs, matches.Load(), scanID))
 			}
 			return fmt.Errorf("nuclei SDK scan failed on batch %d/%d: %w", i+1, len(batchFiles), err)
 		}
@@ -1566,7 +1549,7 @@ func runGlobalNucleiScanOpts(scanID, template string, opts globalScanOpts) (ende
 
 	begin() // the deferred steps store and count its hits, which can be many
 	stdLog(scanID, "[OK] Global Nuclei scan completed. Matches: %d", matches.Load())
-	utils.QueueDiscordText("scans", fmt.Sprintf(" **Global Nuclei Scan Completed**\nTemplate: %s\nTargets: %d\nMatches: %d", discordCode(templateNameForLog, 200), corpus, matches.Load()))
+	utils.QueueScanDiscordText(scanID, "scans", fmt.Sprintf(" **Global Nuclei Scan Completed**\nTemplate: %s\nTargets: %d\nMatches: %d", discordCode(templateNameForLog, 200), corpus, matches.Load()))
 
 	return nil
 }
@@ -1961,6 +1944,11 @@ func apiRescan(c *gin.Context) {
 		}
 	}
 
+	if err := copyScanWebhook(id, newScanID); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
 	// ── In-process scans (domain_run, subdomain_run, …) ──────────────────────
 	// These store "inprocess:<scanType> target=<target>" as their Command.
 	// There is no external binary to re-exec; delegate to runInProcessRescan.
@@ -1969,10 +1957,12 @@ func apiRescan(c *gin.Context) {
 		// template tracking don't have it, so give a specific error instead of the
 		// generic "not supported".
 		if strings.EqualFold(record.ScanType, "nuclei") && !strings.Contains(record.Command, " template=") {
+			_ = db.DeleteScanWebhook(newScanID)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "this nuclei scan predates template tracking — re-run the template from the Scans page instead"})
 			return
 		}
 		if !runInProcessRescan(newScanID, record.ScanType, record.Target, record.Command) {
+			_ = db.DeleteScanWebhook(newScanID)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "in-process scan type " + record.ScanType + " does not support rescan yet: start it again as a new scan"})
 			return
 		}

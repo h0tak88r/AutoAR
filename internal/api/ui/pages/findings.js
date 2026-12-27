@@ -2,7 +2,7 @@
 // bug is real, Report what became of its report; both change by a click on their
 // pill, Host and Program by a click on their cell. The list is filtered, grouped
 // and arranged like a database, and a row opens beside the table (/findings/<id>)
-// with its fields, its report and its comments. Most of the text comes from
+// with its fields, its report, its files and its comments. Most of the text comes from
 // scanned targets, hunts and the platforms: it is escaped wherever it is shown,
 // and only http(s) links link.
 (() => {
@@ -64,7 +64,7 @@
     items: [], total: 0, facets: {}, counts: {}, picked: new Set(),
     groups: [], opened: new Map(), // the open groups by key: { items, total, offset }
     submissions: undefined, collabs: undefined, shared: {}, mate: '', // no number on a link until it is known
-    open: null, wanted: 0, told: false, turn: 0, cell: null,
+    open: null, wanted: 0, told: false, turn: 0, cell: null, files: [], filesTurn: 0, sending: false,
   };
   const drafts = new Map(); // "report 5", "comment 5": text not saved yet, kept when the panel closes
 
@@ -588,11 +588,15 @@
       return;
     }
     if (idInPath() !== id) history.pushState({ fx: 1 }, '', `/findings/${id}`);
+    dropPictures();
+    state.files = [];
     byId('fx-layer').innerHTML = panelHTML(state.open);
     byId('fx-root').inert = true;
     grow(byId('fx-title'));
     byId('fx-panel').focus();
     renderList();
+    renderUploads();
+    loadFiles();
     loadComments();
     followReport();
   }
@@ -606,6 +610,7 @@
   function dropPanel() {
     const id = state.open && state.open.id;
     Object.assign(state, { open: null, wanted: 0 });
+    dropPictures();
     byId('fx-layer').innerHTML = '';
     byId('fx-root').inert = false;
     if (id) byId('fx-results').querySelector(`[data-fx-open="${id}"]`)?.focus();
@@ -646,6 +651,11 @@
         </div>
         <div id="fx-decoy">${decoyHTML(f)}</div>
         <section class="tk-section" id="fx-report">${drawReport(f)}</section>
+        <section class="tk-section" id="fx-files"><div class="fx-report-head"><h3>Files</h3><button type="button" class="btn btn-ghost btn-sm" data-fx="files">Add files</button></div>
+          <input type="file" id="fx-file" multiple hidden>
+          <div id="fx-file-list"></div>
+          <div id="fx-uploads"></div>
+        </section>
         <section class="tk-section"><h3>Comments</h3>
           <div class="tk-timeline" id="fx-comments"><span class="t-shimmer" data-text="Loading…">Loading…</span></div>
           <form class="tk-note-form" id="fx-comment-form">
@@ -944,6 +954,226 @@
     return html;
   }
 
+  // ── Its files ───────────────────────────────────────────────────────────
+  // Files come from people, hunts and agents. The server sends only the types below as
+  // pictures and anything else as a download, so nothing of a file becomes part of the page.
+  const PICTURES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  const MB = 1024 * 1024;
+  const isPicture = (f) => PICTURES.includes(f.type) && f.size <= 10 * MB;
+  const fileOf = (fid) => state.files.find((f) => f.id === fid);
+  // The files on their way, one after the other, also when the panel closes: the finding, the
+  // file, and how much of it is sent (0 to 1).
+  let uploads = [];
+  const pictures = new Map(); // the pictures of the open finding by file: { url, loading, stop }
+
+  // refusal is the server's own sentence, or ours when something before it answered.
+  const REFUSALS = {
+    0: 'It could not be read or sent. A folder has to be zipped first.',
+    401: 'Session expired — sign in again',
+    404: 'This finding or file does not exist any more.',
+    409: 'A finding can have 50 files.',
+    413: 'A file can have 100 MB at most.',
+  };
+  function refusal(status, body) {
+    if (status === 401) window.ApiClientPage.handleAuthError();
+    return Object.assign(new Error((status !== 401 && body && body.error) || REFUSALS[status] || `HTTP ${status}`), { status });
+  }
+  async function fileBlob(fid, query = '', signal) {
+    const res = await fetch(`${window.API}/api/findings/${state.open.id}/files/${fid}${query}`, { headers: await window.buildAuthHeaders(), signal });
+    if (!res.ok) throw refusal(res.status, await res.json().catch(() => null));
+    return res.blob();
+  }
+
+  async function loadFiles() {
+    const { id } = state.open;
+    const turn = ++state.filesTurn; // a list read before a change must not replace the one after it
+    let files;
+    let html;
+    try { files = (await window.apiFetch(`/api/findings/${id}/files`)).files || []; } catch (e) { html = `<p class="tk-muted">The files could not be loaded: ${esc(plain(e))}</p>`; }
+    if (!isOpen(id) || turn !== state.filesTurn) return;
+    if (files) {
+      state.files = files;
+      dropPictures(files);
+      html = filesHTML(files);
+    }
+    paint(byId('fx-file-list'), html);
+    for (const button of byId('fx-file-list').querySelectorAll('[data-fx-picture]')) if (!button.querySelector('img')) sight.observe(button);
+  }
+  const pictureHTML = (url) => `<img src="${esc(url)}" alt="" draggable="false">`;
+  function filesHTML(files) {
+    const about = (f) => esc([f.name, window.fmtSize(num(f.size)), f.author, fullTime(f.created_at)].filter(Boolean).join(' · '));
+    const tools = (f) => `<button type="button" class="tk-icon-btn" data-fx-download="${num(f.id)}" title="Download" aria-label="Download ${esc(f.name)}">${icon('download', 14)}</button><button type="button" class="tk-icon-btn" data-fx-unfile="${num(f.id)}" title="Delete" aria-label="Delete ${esc(f.name)}">${icon('trash', 13)}</button>`;
+    const tile = (f) => `<div><button type="button" class="fx-picture" data-fx-picture="${num(f.id)}" aria-label="Show ${esc(f.name)}">${pictures.get(f.id)?.url ? pictureHTML(pictures.get(f.id).url) : ''}</button>
+      <div class="fx-file"><span class="fx-file-name" dir="auto" title="${about(f)}">${esc(f.name)}</span>${tools(f)}</div></div>`;
+    const row = (f) => `<div class="fx-file">${icon('file', 14)}<button type="button" class="fx-file-name" data-fx-download="${num(f.id)}" dir="auto" title="${about(f)}">${esc(f.name)}</button><span class="fx-n">${esc(window.fmtSize(num(f.size)))}</span>${tools(f)}</div>`;
+    const tiles = files.filter(isPicture);
+    return (tiles.length ? `<div class="fx-tiles">${tiles.map(tile).join('')}</div>` : '') + files.filter((f) => !isPicture(f)).map(row).join('');
+  }
+
+  // A preview is loaded when it comes into sight, and once.
+  const sight = new IntersectionObserver((seen) => {
+    for (const { isIntersecting, target } of seen) {
+      if (!isIntersecting || !state.open) continue;
+      sight.unobserve(target);
+      picture(num(target.dataset.fxPicture)).then((url) => { if (url) target.innerHTML = pictureHTML(url); }, () => { target.innerHTML = icon('file', 20); });
+    }
+  });
+  function picture(fid) {
+    if (!pictures.has(fid)) {
+      const p = { url: '', stop: new AbortController() };
+      pictures.set(fid, p);
+      // One that dropPictures gave up is no picture, and no error either.
+      p.loading = fileBlob(fid, '', p.stop.signal).then((blob) => (pictures.get(fid) === p ? (p.url = URL.createObjectURL(blob)) : ''), (e) => {
+        if (pictures.get(fid) !== p) return '';
+        pictures.delete(fid); // a click tries again
+        throw e;
+      });
+    }
+    return pictures.get(fid).loading;
+  }
+  // dropPictures gives back the memory of all pictures but those of these files.
+  function dropPictures(files = []) {
+    for (const [fid, p] of pictures) {
+      if (files.some((f) => f.id === fid)) continue;
+      pictures.delete(fid);
+      p.stop.abort();
+      if (p.url) URL.revokeObjectURL(p.url);
+    }
+  }
+  // A click next to the picture, on it or on Close closes it, and so do Escape and Back.
+  async function showPicture(fid) {
+    const { id } = state.open;
+    const { name } = fileOf(fid);
+    let url;
+    try { url = await picture(fid); } catch (e) { toast('error', 'Not opened', plain(e)); }
+    const layer = byId('fx-layer');
+    if (!url || !isOpen(id) || layer.querySelector('dialog')) return;
+    const box = document.createElement('dialog');
+    box.className = 'fx-large';
+    box.setAttribute('aria-label', name);
+    box.innerHTML = `<div data-fx-large><div class="fx-large-head"><b class="fx-file-name" dir="auto">${esc(name)}</b><button type="button" class="tk-icon-btn" data-fx-download="${fid}" title="Download" aria-label="Download">${icon('download', 16)}</button><button type="button" class="tk-icon-btn" autofocus aria-label="Close">${icon('close', 16)}</button></div>
+      <img src="${esc(url)}" alt="${esc(name)}"></div>`;
+    const close = () => box.close();
+    box.addEventListener('close', () => { window.removeEventListener('popstate', close); box.remove(); });
+    window.addEventListener('popstate', close);
+    layer.appendChild(box);
+    box.showModal();
+  }
+  async function downloadFile(fid, button) {
+    const file = fileOf(fid);
+    if (!file || button.classList.contains('fx-busy')) return;
+    button.classList.toggle('fx-busy', true);
+    try {
+      const kept = pictures.get(fid)?.url; // stays until the finding closes
+      const a = document.createElement('a');
+      a.href = kept || URL.createObjectURL(await fileBlob(fid, '?download=1'));
+      a.download = file.name;
+      a.click();
+      if (!kept) setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    } catch (e) { toast('error', 'Not downloaded', plain(e)); }
+    button.classList.toggle('fx-busy', false);
+  }
+  async function removeFile(fid) {
+    const { id } = state.open;
+    if (!await window.uiConfirm(`Delete ${fileOf(fid).name}?\nThis cannot be undone.`)) return;
+    try { await window.apiDelete(`/api/findings/${id}/files/${fid}`); } catch (e) { toast('error', 'Not deleted', plain(e)); }
+    if (!isOpen(id)) return;
+    await loadFiles(); // also after a refusal: somebody else may have deleted it
+    const panel = byId('fx-panel');
+    if (panel && !panel.contains(document.activeElement)) panel.querySelector('[data-fx="files"]').focus(); // its button is gone
+  }
+
+  const notAdded = (names, why) => toast('error', names.length > 1 ? `${names.length} files not added` : `${names[0]} not added`, why);
+  function addFiles(files) {
+    const { id } = state.open;
+    const tooLarge = files.filter((f) => f.size > 100 * MB);
+    if (tooLarge.length) notAdded(tooLarge.map((f) => f.name), REFUSALS[413]);
+    uploads.push(...files.filter((f) => !tooLarge.includes(f)).map((file) => ({ id, file, sent: 0 })));
+    renderUploads();
+    if (!state.sending) sendFiles();
+  }
+  async function sendFiles() {
+    state.sending = true;
+    while (uploads.length) {
+      const [up] = uploads;
+      let done = [up];
+      try {
+        await send(up);
+        if (isOpen(up.id)) await loadFiles();
+      } catch (e) {
+        // Signed out, no such finding or no room on it: its other files would hear the same.
+        if ([401, 404, 409].includes(e.status)) done = uploads.filter((u) => u.id === up.id);
+        notAdded(done.map((u) => u.file.name), plain(e));
+      }
+      uploads = uploads.filter((u) => !done.includes(u));
+      renderUploads();
+    }
+    state.sending = false;
+  }
+  // send is an XMLHttpRequest because fetch does not say how much is sent.
+  async function send(up) {
+    const headers = await window.buildAuthHeaders();
+    const form = new FormData();
+    form.append('file', up.file);
+    const req = new XMLHttpRequest();
+    await new Promise((resolve) => {
+      req.open('POST', `${window.API}/api/findings/${up.id}/files`);
+      for (const [name, value] of Object.entries(headers)) req.setRequestHeader(name, value);
+      req.responseType = 'json';
+      req.upload.onprogress = (e) => { up.sent = e.total ? e.loaded / e.total : 0; renderUploads(); };
+      req.onloadend = resolve; // after an answer, and also when none came
+      req.send(form);
+    });
+    if (req.status !== 201) throw refusal(req.status, req.response);
+  }
+  function renderUploads() {
+    const box = byId('fx-uploads');
+    if (!box) return;
+    box.innerHTML = uploads.filter((u) => isOpen(u.id)).map((u) => {
+      const percent = Math.floor(u.sent * 100);
+      const says = u !== uploads[0] ? 'Waiting' : percent < 100 ? `${percent}%` : 'Saving…';
+      return `<div class="fx-file">${icon('file', 14)}<span class="fx-file-name" dir="auto">${esc(u.file.name)}</span><progress max="100" value="${percent}" aria-label="${esc(u.file.name)}"></progress><span class="fx-n">${says}</span></div>`;
+    }).join('');
+  }
+
+  // Files dropped while a finding is open are for it, also next to its panel: the browser
+  // would leave the page and open them.
+  function onDrop(e) {
+    if (!state.open || !e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+    e.preventDefault();
+    const over = e.type === 'dragover';
+    if (over) e.dataTransfer.dropEffect = 'copy';
+    else addFiles([...e.dataTransfer.files]);
+    byId('fx-panel').classList.toggle('fx-drop', over);
+    // Browsers do not agree on how to say that the pointer left. While it is here, this comes again and again.
+    clearTimeout(state.dropTimer);
+    if (over) state.dropTimer = setTimeout(() => byId('fx-panel')?.classList.remove('fx-drop'), 600);
+  }
+  // pasteInto is the field a paste goes to, null when no text field has the focus, and
+  // undefined when it is not for the open finding: a dialog is over it, or another page.
+  function pasteInto() {
+    const el = document.activeElement || document.body;
+    const view = byId('view-findings');
+    if (!state.open || view.inert || !view.classList.contains('active')) return undefined;
+    if (el !== document.body && !byId('fx-layer').contains(el)) return undefined;
+    return el.matches('input, textarea') ? el : null;
+  }
+  function onPaste(e) {
+    const field = pasteInto();
+    const images = [...(e.clipboardData ? e.clipboardData.files : [])].filter((f) => f.type.startsWith('image/'));
+    if (field === undefined || !images.length || (field && field.id !== 'fx-comment')) return;
+    // Cells of a table come as text and as a picture of it: in the comment they are text. A copied
+    // picture may bring its name or its address along.
+    const text = e.clipboardData.getData('text/plain').trim();
+    if (field && text && !webLink(text) && !images.some((f) => f.name === text)) return;
+    e.preventDefault();
+    addFiles(images);
+  }
+  // Safari pastes outside of text fields only on a page that says it wants it.
+  function onBeforePaste(e) {
+    if (pasteInto() === null) e.preventDefault();
+  }
+
   // ── Its comments ────────────────────────────────────────────────────────
   async function loadComments() {
     const { id } = state.open;
@@ -1145,6 +1375,7 @@
     unpick: () => { state.picked.clear(); renderBars(); renderList(); },
     'delete-picked': () => remove([...state.picked]),
     close: closeDetail,
+    files: () => byId('fx-file').click(),
     'copy-link': () => copy(`${location.origin}/findings/${state.open.id}`),
     'copy-id': () => copy(String(state.open.id)),
     discord: sendToDiscord,
@@ -1180,6 +1411,10 @@
       else window.openScanResultsPage(el.dataset.fxScan);
     }
     else if ((el = hit('-uncomment'))) removeComment(num(el.dataset.fxUncomment));
+    else if ((el = hit('-picture'))) showPicture(num(el.dataset.fxPicture));
+    else if ((el = hit('-download'))) downloadFile(num(el.dataset.fxDownload), el);
+    else if ((el = hit('-unfile'))) removeFile(num(el.dataset.fxUnfile));
+    else if (hit('-large')) { if (!(e.detail > 1)) hit('-large').closest('dialog').close(); } // not by the second click of a double one
     else if ((el = hit('-sort'))) {
       // The worst and the newest first, everything else from A to Z; a second click turns it round.
       const key = el.dataset.fxSort;
@@ -1213,6 +1448,7 @@
     }
     else if ('fxMate' in d) { state.mate = el.value; renderList(); }
     else if ('fxSize' in d) { localStorage.setItem('fx.pageSize', el.value); filter({ size: num(el.value) }); }
+    else if (el.id === 'fx-file') { addFiles([...el.files]); el.value = ''; } // the same file can be chosen again
     else if (el.id === 'fx-program') filter(programFrom(el.value));
     else if (el.id === 'fx-finder') filter({ finder: el.value });
     else if (el.id === 'fx-group') {
@@ -1244,7 +1480,7 @@
     }
     if (e.key === 'Enter' && field && !e.isComposing) { e.preventDefault(); el.blur(); }
     else if (e.key === 'Enter' && el.id === 'fx-comment' && (e.ctrlKey || e.metaKey)) addComment();
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape' || byId('fx-layer').querySelector('dialog')) return; // the browser closes that one
     const menu = view.querySelector('.eg-menu-wrap[open]');
     if (menu) menu.open = false;
     else if (field && el.value !== fieldText(state.open, field)) el.value = fieldText(state.open, field);
@@ -1266,8 +1502,11 @@
     view.addEventListener('pointerdown', onGrip);
     view.addEventListener('focusout', (e) => { if (state.cell && e.target.dataset.fxCell) endCell(e.target.value); });
     view.addEventListener('submit', (e) => { e.preventDefault(); addComment(); });
+    for (const type of ['dragover', 'drop']) byId('fx-layer').addEventListener(type, onDrop);
     document.addEventListener('keydown', onKey);
     document.addEventListener('click', closeMenus);
+    document.addEventListener('paste', onPaste);
+    document.addEventListener('beforepaste', onBeforePaste);
   }
 
   // ── Ways in ─────────────────────────────────────────────────────────────

@@ -69,21 +69,21 @@ func (i *Interceptor) scopeGuarded() bool {
 }
 
 // SetGuardLets installs the function that tells what the scope guard lets the commands
-// of a chat reach now.
-func (i *Interceptor) SetGuardLets(f func(conversationID int64) func(host string, port int) bool) {
+// of a chat or a hunt reach now.
+func (i *Interceptor) SetGuardLets(f func(ref db.TargetScopeRef) func(host string, port int) bool) {
 	i.mu.Lock()
 	i.guardPolicy = f
 	i.mu.Unlock()
 }
 
-func (i *Interceptor) guardLets(conversationID int64) func(host string, port int) bool {
+func (i *Interceptor) guardLets(ref db.TargetScopeRef) func(host string, port int) bool {
 	i.mu.RLock()
 	f := i.guardPolicy
 	i.mu.RUnlock()
 	if f == nil {
 		return func(string, int) bool { return false }
 	}
-	return f(conversationID)
+	return f(ref)
 }
 
 // guardedChat reports whether ref is a chat behind the scope guard that belongs to no

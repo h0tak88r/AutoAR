@@ -165,48 +165,6 @@
  }
  }
 
- function promptRunGlobalNuclei() {
- if (window.state?.config?.tenant) {
- window.showToast('info', 'Unavailable', 'The global Nuclei sweep is disabled on this instance.');
- return;
- }
- document.getElementById('nuclei-template-input').value = '';
- // Private scans are the admin's (the server refuses the flag for members).
- const privRow = document.getElementById('nuclei-private-row');
- const priv = document.getElementById('nuclei-private');
- if (priv) priv.checked = false;
- if (privRow) privRow.style.display = (!window.isAdminUser || window.isAdminUser()) ? 'flex' : 'none';
- showDialog('nuclei-modal', 'nuclei-template-input');
- }
-
- function closeNucleiModal() {
- hideDialog('nuclei-modal');
- }
-
- async function submitNucleiModal() {
- const template = document.getElementById('nuclei-template-input').value.trim();
- if (!template) {
- window.showToast('error', 'Error', 'Template cannot be empty');
- return;
- }
- try {
- const name = (document.getElementById('nuclei-scan-name')?.value || '').trim();
- const targeted = !!document.getElementById('nuclei-targeted')?.checked;
- const priv = !!document.getElementById('nuclei-private')?.checked;
- const data = await window.apiPost('/api/subdomains/nuclei/run', { template, name, targeted });
- if (priv && data.scan_id && window.applyLaunchMeta) await window.applyLaunchMeta(data.scan_id, { private: true });
- window.showToast('success', 'Started', (data.message || 'Global Nuclei scan started') + (priv ? ' — private' : ''));
- closeNucleiModal();
- if (data.scan_id) {
- setTimeout(() => {
- document.getElementById('nav-scans')?.click();
- }, 1500);
- }
- } catch (err) {
- window.showToast('error', 'Error', err.message);
- }
- }
-
  function promptDiscoverAssets() {
  const r = document.getElementById('discover-root-input');
  const n = document.getElementById('discover-name-input');
@@ -302,12 +260,9 @@
  generateScanReport,
  promptRetryCnames,
  startCnamesProgressPolling,
- promptRunGlobalNuclei,
  promptDiscoverAssets,
  closeDiscoverModal,
  submitDiscoverModal,
- closeNucleiModal,
- submitNucleiModal,
  promptImportSubdomains,
  closeImportSubdomainsModal,
  submitImportSubdomains,
@@ -317,9 +272,6 @@
  };
 
  window.promptRetryCnames = promptRetryCnames;
- window.promptRunGlobalNuclei = promptRunGlobalNuclei;
- window.closeNucleiModal = closeNucleiModal;
- window.submitNucleiModal = submitNucleiModal;
  window.promptImportSubdomains = promptImportSubdomains;
  window.closeImportSubdomainsModal = closeImportSubdomainsModal;
  window.submitImportSubdomains = submitImportSubdomains;

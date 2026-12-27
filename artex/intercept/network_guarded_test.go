@@ -116,7 +116,7 @@ func TestTurboOpensNoHostBehindTheScopeGuard(t *testing.T) {
 	ic, _ := pgGate(t, d)
 	ic.SetNetworkGuarded(func() bool { return true })
 	scope, _, _ := turboScope(t, d, ic, 150*time.Millisecond, true)
-	res := result(t, request(t.Context(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7")))
+	res := ic.RequestTargets(t.Context(), scope, "raw_http", webFetchInput, []TargetRequest{target("app.example.com", 443, "203.0.113.7")}, nil)
 	if res.Code != TargetApprovalPending || res.PendingID == 0 {
 		t.Errorf("the call: %+v, want it to wait for a person", res)
 	}

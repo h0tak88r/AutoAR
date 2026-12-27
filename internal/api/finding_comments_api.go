@@ -76,10 +76,18 @@ func apiDeleteFindingComment(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
-// mcpFinding is a finding as the MCP tools show it: with its comments.
+// mcpFinding is a finding as the MCP tools show it: with its comments and its files.
 type mcpFinding struct {
 	findingWithReport
 	Comments []*db.FindingComment `json:"comments,omitempty"`
+	Files    []mcpFindingFile     `json:"files,omitempty"` // finding_files reads them
+}
+
+type mcpFindingFile struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Size int64  `json:"size"`
 }
 
 func mcpFindingJSON(role string, f *db.Finding) (string, error) {
@@ -93,7 +101,15 @@ func mcpFindingJSON(role string, f *db.Finding) (string, error) {
 			cm.Body = hide(cm.Body)
 		}
 	}
-	return mcpJSON(mcpFinding{withReport(f, role == mcpRoleAdmin), comments}), nil
+	list, err := db.ListFindingFiles(f.ID)
+	if err != nil {
+		return "", err
+	}
+	var files []mcpFindingFile
+	for _, one := range list {
+		files = append(files, mcpFindingFile{one.ID, one.Name, one.Type, one.Size})
+	}
+	return mcpJSON(mcpFinding{withReport(f, role == mcpRoleAdmin), comments, files}), nil
 }
 
 // mcpNoSuchComment is the error of a call that wants a comment deleted which the finding does not have.

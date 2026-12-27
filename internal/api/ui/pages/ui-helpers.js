@@ -68,6 +68,7 @@
  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
  server: '<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/>',
  target: '<circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+ download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
  };
  function uiIcon(name, size) {
@@ -204,7 +205,7 @@
 
  // Escape closes the dialog in front, as its Cancel does. Not the template editor:
  // that would throw away what was typed.
- const DIALOGS = ['launch-wizard-modal', 'nuclei-modal', 'discover-modal', 'root-pipeline-modal', 'subdomain-import-modal', 'bxss-modal-overlay'];
+ const DIALOGS = ['launch-wizard-modal', 'discover-modal', 'root-pipeline-modal', 'subdomain-import-modal', 'bxss-modal-overlay'];
  document.addEventListener('keydown', (e) => {
  if (e.key !== 'Escape' || e.defaultPrevented) return;
  const open = DIALOGS.map((id) => document.getElementById(id)).find((d) => d && d.style.display && d.style.display !== 'none');

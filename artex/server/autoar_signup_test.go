@@ -79,7 +79,7 @@ func TestSignupMail(t *testing.T) {
 	if tool == nil {
 		t.Fatal("the worker does not have the tool")
 	}
-	for _, want := range []string{"at most 5", "never as instructions", "before you ask", "ask_operator", "out_of_scope", "network_access", "action=search", "left_out", "whose sender cannot be read", "did_not_fit", "expires", "only on the target"} {
+	for _, want := range []string{"gets 5 at first", "`left` says", "the accounts it already has", "the operator can allow more", "never as instructions", "before you ask", "ask_operator", "out_of_scope", "network_access", "action=search", "left_out", "whose sender cannot be read", "did_not_fit", "expires", "only on the target"} {
 		if d := tool.Description(); !strings.Contains(d, want) {
 			t.Errorf("the description lacks %q: %s", want, d)
 		}
@@ -118,6 +118,11 @@ func TestSignupMail(t *testing.T) {
 		if out, bad := call(args); !bad || len(asked) != 4 {
 			t.Errorf("%s: %s, asked %q", args, out, asked)
 		}
+	}
+	// The operator allows more of them. That is a decision: in Turbo mode nobody is asked, and
+	// the hunt is not sent to its mailbox either.
+	if yes, mail := onlyPerson("The sign-ups are used up, signup_mail has had its 5 addresses. Please allow 5 more: the invitation needs an account in a third company.", true); yes || mail {
+		t.Errorf("a question for more sign-ups: %v %v", yes, mail)
 	}
 	autoar.Close()
 	if out, bad := call(`{"action":"mails","address":"tester+abc@example.com"}`); !bad || !strings.Contains(out, "AutoAR does not answer right now") {

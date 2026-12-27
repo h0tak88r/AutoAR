@@ -105,7 +105,9 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	cmd := toolAuditCommand(ev)
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
-	if res.Decision != "block" {
+	began := res.Decision != "block"
+	if began {
+		intercept.BeginStatefulCall(ctx, ev.ToolName, ev.Input) // AutoAR: until postToolUse
 		var err error
 		if ev.ToolName == "RawHTTP" || ev.ToolName == "RaceHTTP" {
 			// Wire tools acquire leases in their handler after batch and
@@ -126,6 +128,9 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 				res = g.block(ev.ToolName, msg, cmd)
 			}
 		}
+	}
+	if began && res.Decision == "block" {
+		intercept.EndStatefulCall(ctx, ev.ToolName, ev.Input) // it does not run
 	}
 	if g.targetOnly {
 		// Not recorded on a pass: the audit ring is for the gated worker and chat
@@ -407,6 +412,9 @@ var targetGuidance = map[string]string{
 	intercept.TargetDenied: "The call was not executed. The operator did not approve this target: do not retry it and do not reach it another way. " +
 		"If the target is still needed, correct its shape first - a full host name with its domain (host.example.com), " +
 		"not a bare name or an address taken from a redirect - and request approval again.",
+	intercept.TargetClosed: "The call was not executed and no approval was requested. Go on without this page: use a host in scope or what you already know, " +
+		"and do not fetch it with another tool or by its address. Only when the host belongs to the target, or the check cannot go on without it, " +
+		"ask for it once with network_access, if you have that tool, and do other work meanwhile.",
 	intercept.TargetResolveFailed: "The call was not executed and no approval was requested. " +
 		"This is a resolver failure on the platform side, not a block by the target. " +
 		"Do not rewrite the command, switch tools or substitute an IP address. Retry the same call later, or report the failure.",
@@ -496,6 +504,7 @@ func (g *Guard) postToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	if !ev.IsError {
 		intercept.RecordStatefulReadOnly(ctx, ev.ToolName, ev.Input, "", "")
 	}
+	intercept.EndStatefulCall(ctx, ev.ToolName, ev.Input) // AutoAR
 	if ev.ToolName != "Bash" && ev.ToolName != "py_exec" {
 		return hook.Result{}
 	}

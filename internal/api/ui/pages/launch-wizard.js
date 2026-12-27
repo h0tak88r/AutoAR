@@ -47,8 +47,8 @@
  { id: 'ffuf', cat: 'Content & params', title: 'FFuf Fuzzing', accent: '#f97316', badge: 'per-target',
  blurb: 'Content discovery against one URL (wordlist, recursion, 403 bypass).' },
  // ── Vulnerabilities ──
- { id: 'nuclei', cat: 'Vulnerabilities', title: 'Run nuclei template', accent: '#a855f7', badge: 'targeted',
- blurb: 'One template (path/ID or raw YAML you reviewed) against the live hosts in the database — fingerprint-targeted or all of them.' },
+ { id: 'nuclei', cat: 'Vulnerabilities', title: 'Run nuclei template', accent: '#a855f7', badge: 'all live hosts',
+ blurb: 'One template (path/ID or raw YAML you reviewed) against every live host in the database, or only those that run its technology.' },
     { id: 'cves', cat: 'Vulnerabilities', title: 'CVE templates', accent: '#c084fc', badge: 'scheduled', only: true,
       blurb: 'A few CVEs each run, every CVE once, with its official nuclei template on every live host.' },
  { id: 'nuclei-domain', cat: 'Vulnerabilities', title: 'Nuclei (domain)', accent: '#9333ea', badge: 'per-domain',
@@ -151,7 +151,8 @@
  'subdomain_run': () => input('wiz-subdomain', 'Subdomain (e.g. app.example.com)') + check('wiz-skipffuf', 'Skip FFuf phase', true),
  // /api runners keep their original forms
  nuclei: () => area('wiz-template', 'Template path/ID\n\n-- or raw YAML --\n\nid: my-template\ninfo:\n name: ...') +
- check('wiz-nuclei-targeted', 'Fingerprint-targeted — only hosts matching the template\u2019s tech tags (fast; uncheck to sweep every host)', true),
+ check('wiz-nuclei-targeted', 'Only hosts whose fingerprint matches the template\u2019s tech tags') +
+      field('Send this scan\u2019s alerts to its own webhook (optional)', '<input id="wiz-webhook" type="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/\u2026">'),
     cves: () =>
       field('CVEs (none = the newest on the CVE Radar)', area('wiz-cves', 'CVE-2026-12345, CVE-2026-23456', 'min-height:64px;margin-bottom:0')) +
       `<div class="wiz-two">${field('Days since it was published', number('wiz-minage', 30, 0, 3650))}${field('CVEs each run', number('wiz-perrun', 5, 1, 25))}</div>`,
@@ -201,7 +202,7 @@
   function readForm() {
     const values = {};
     document.querySelectorAll('#wiz-body [id^="wiz-"]').forEach((el) => {
-      if (['wiz-title', 'wiz-desc', 'wiz-private'].includes(el.id)) return;
+      if (['wiz-title', 'wiz-desc', 'wiz-private', 'wiz-webhook'].includes(el.id)) return;
       values[el.id] = el.type === 'checkbox' ? el.checked : el.value;
     });
     return { type: current.id, values };
@@ -216,6 +217,7 @@
     if (form && TYPES.some((t) => t.id === form.type)) {
       selectType(form.type);
       fill(form.values);
+      fill({ 'wiz-webhook': (s.body || {}).webhook }); // the server shows it masked and keeps it
     } else { // an agent made it with run_scan options this window does not have
       const label = window.scanTypeLabel ? window.scanTypeLabel(s.scan_type) : s.scan_type;
       showForm(`<div class="wiz-what"><b>${esc(String(label).trim())}</b> ${esc(s.target)}</div>`);
@@ -305,7 +307,7 @@
  case 'nuclei':
  if (!val('wiz-template')) throw new Error('Template is required');
  endpoint = '/api/subdomains/nuclei/run';
- payload = { template: val('wiz-template'), name, targeted: chk('wiz-nuclei-targeted') };
+ payload = { template: val('wiz-template'), name, targeted: chk('wiz-nuclei-targeted'), webhook: val('wiz-webhook') || undefined };
  break;
  case 'pipeline':
  endpoint = '/api/pipeline/root-scan';

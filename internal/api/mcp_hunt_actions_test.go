@@ -243,6 +243,7 @@ func TestHuntActionsSendWhatThePagesSend(t *testing.T) {
 		{"hunt_approvals", map[string]any{"action": "decide_many", "ids": []any{"8", "9"}, "decision": "denied"}, `POST /api/intercept/pending/batch-decide {"decision":"denied","ids":[8,9]}`},
 		{"hunt_approvals", map[string]any{"action": "answer", "id": "3", "item": "41", "text": "The Pro plan"}, `POST /api/tasks/3/blockers/41 {"answer":"The Pro plan"}`},
 		{"hunt_approvals", map[string]any{"action": "not_needed", "id": "3", "item": "41"}, `POST /api/tasks/3/blockers/41 {"not_needed":true}`},
+		{"hunt_approvals", map[string]any{"action": "open_host", "id": "3", "item": "41", "host": "pay.example.org"}, `POST /api/tasks/3/blockers/41 {"open":"pay.example.org"}`},
 		{"hunt_traffic", map[string]any{"action": "host_delete", "host": "api.example.com", "confirm": "api.example.com"}, `DELETE /api/traffic/hosts {"hosts":["api.example.com"]}`},
 		// What is left out of a change stays as it is, and only the request's own fields go back.
 		{"hunt_setup", map[string]any{"action": "rule_edit", "id": "7", "fields": map[string]any{"do": "ask"}}, `PUT /api/intercept/rules/7 {"action":"ask","enabled":false,"name":"old","pattern":"kept","priority":40}`},
@@ -281,17 +282,19 @@ func TestHuntBlockersOverMCP(t *testing.T) {
 	call := huntMCPCaller(t, r)
 	e.answer["GET /api/tasks/3/blockers"] = `{"items":[
 		{"id":"41","kind":"question","text":"Solve the CAPTCHA on shop.example.com/signup","since":"2026-01-02T03:04:05Z","until":"2026-01-02T03:34:05Z","intent_id":"41","same":["44","46"]},
-		{"id":"8","kind":"host","text":"the sign-up form sends its data there","since":"2026-01-02T03:04:05Z","host":"id.example.net","listed":true}]}`
+		{"id":"8","kind":"host","text":"the sign-up form sends its data there","since":"2026-01-02T03:04:05Z","host":"id.example.net","listed":true},
+		{"id":"52","kind":"fact","text":"the order list could not be read","needs":"the operator opens pay.example.org","since":"2026-01-02T03:04:05Z","host":"pay.example.org"}]}`
 	for _, tool := range []string{"hunt_approvals", "hunt_runs"} {
 		text, isErr := call(member, tool, map[string]any{"action": "blockers", "id": "3"})
-		for _, want := range []string{"Solve the CAPTCHA", "2026-01-02T03:34:05Z", `"46"`, `"host"`, "id.example.net", `"listed"`} {
+		for _, want := range []string{"Solve the CAPTCHA", "2026-01-02T03:34:05Z", `"46"`, `"host"`, "id.example.net", `"listed"`, "pay.example.org"} {
 			if isErr || !strings.Contains(text, want) {
 				t.Errorf("%s lacks %q: %s", tool, want, text)
 			}
 		}
 	}
 	e.asked = nil
-	for _, args := range []map[string]any{{"action": "answer", "id": "3", "item": "41", "text": "It is solved, go on"}, {"action": "decide", "item": "8", "decision": "allowed"}} {
+	for _, args := range []map[string]any{{"action": "answer", "id": "3", "item": "41", "text": "It is solved, go on"}, {"action": "decide", "item": "8", "decision": "allowed"},
+		{"action": "open_host", "id": "3", "item": "52", "host": "pay.example.org"}} {
 		if text, isErr := call(member, "hunt_approvals", args); isErr {
 			t.Errorf("%v: %s", args, text)
 		}
@@ -300,12 +303,19 @@ func TestHuntBlockersOverMCP(t *testing.T) {
 	for _, a := range e.changes() {
 		sent = append(sent, a.Role+" "+a.Path)
 	}
-	if want := []string{huntengine.RoleMember + " /api/tasks/3/blockers/41", huntengine.RoleMember + " /api/intercept/pending/8/decide"}; !slices.Equal(sent, want) {
+	if want := []string{huntengine.RoleMember + " /api/tasks/3/blockers/41", huntengine.RoleMember + " /api/intercept/pending/8/decide",
+		huntengine.RoleMember + " /api/tasks/3/blockers/52"}; !slices.Equal(sent, want) {
 		t.Errorf("sent %q, want %q", sent, want)
 	}
 	// The number of a host is none of a blocker that takes an answer, and an agent is told so.
-	if usage := huntApprovalsTool.text(false); !strings.Contains(usage, "kind=host is settled with decide") || !strings.Contains(usage, "also in Turbo mode") {
-		t.Errorf("the schema does not say how: %s", usage)
+	usage := huntApprovalsTool.text(false)
+	for _, want := range []string{"kind=host is settled with decide", "also in Turbo mode", "it asks to open that one, see open_host"} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("the schema does not say %q: %s", want, usage)
+		}
+	}
+	if text, isErr := call(member, "hunt_approvals", map[string]any{"action": "open_host", "id": "3", "item": "52"}); !isErr || !strings.Contains(text, "host") {
+		t.Errorf("without a name: %s", text)
 	}
 }
 

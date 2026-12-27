@@ -348,7 +348,8 @@ func (d *DB) TargetRequestKey(id int64) (string, error) {
 
 // ResolveTargetRequest settles an open target request in one transaction.
 // A task-scoped approval first locks the task and is refused with a system
-// denial when the task is gone or its target gate is off. Otherwise, allowed
+// denial when the task is gone or its target gate is off, unless a person made the
+// request (InterceptAudit.ByPerson). Otherwise, allowed
 // pins the displayed addresses: the active pin of the same key, if any, becomes
 // superseded and a new version holds its addresses plus the displayed ones
 // (addresses leave only by revocation). Denied pins nothing. Human decisions
@@ -415,7 +416,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialT
 	if turbo && !initialTaskID.Valid && !initialConvID.Valid {
 		return nil, false, ErrTurboNotApplied
 	}
-	taskGateEnabled, taskTurbo, convTurbo := true, false, false
+	taskGateEnabled, taskTurbo, convTurbo, taskGone := true, false, false, false
 	if allowed && initialTaskID.Valid {
 		taskIDValue, parseErr := strconv.ParseInt(initialTaskID.String, 10, 64)
 		if parseErr != nil {
@@ -425,7 +426,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialT
 		lockErr := tx.QueryRow(`SELECT target_gate, turbo FROM tasks
 WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&taskGateEnabled, &taskTurbo)
 		if errors.Is(lockErr, sql.ErrNoRows) {
-			taskGateEnabled, taskTurbo = false, false
+			taskGateEnabled, taskTurbo, taskGone = false, false, true
 		} else if lockErr != nil {
 			return nil, false, lockErr
 		}
@@ -463,7 +464,13 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, ErrTurboNotApplied
 		}
 	}
-	if allowed && taskID.Valid && !taskGateEnabled {
+	var audit InterceptAudit
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &audit); err != nil {
+			return nil, false, err
+		}
+	}
+	if allowed && taskID.Valid && !taskGateEnabled && (taskGone || !audit.ByPerson) {
 		if err := systemDenyTargetRequest(tx, id, TargetGateDisabledReason); err != nil {
 			return nil, false, err
 		}
@@ -471,12 +478,6 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL FOR UPDATE`, id).Sca
 			return nil, false, err
 		}
 		return nil, false, ErrTargetGateDisabled
-	}
-	var audit InterceptAudit
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &audit); err != nil {
-			return nil, false, err
-		}
 	}
 	if turbo && audit.HumanOnly {
 		return nil, false, ErrTurboNotApplied

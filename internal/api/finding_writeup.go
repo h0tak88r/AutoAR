@@ -653,7 +653,7 @@ func writeFindingReport(ctx context.Context, w *db.FindingWriteup) error {
 		}
 		text := hide(before)
 		if d = writeup.ReadDraft(text, d); parts.own {
-			in.Notes = parts.facts // a text is no proof of itself
+			in.Notes, in.ByHand = parts.facts, true // a text is no proof of itself
 		}
 		in.Dedup = findSimilar(ctx, f, in, hide)(d)
 		res = writeup.Triage(ctx, ask, in, d, text)

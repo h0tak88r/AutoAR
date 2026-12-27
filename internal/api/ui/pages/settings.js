@@ -1974,7 +1974,7 @@
  'scan.clear_all': 'cleared all scans', 'r2.delete': 'deleted R2 objects', 'domain.delete': 'deleted domain',
  'monitor.clear_changes': 'cleared monitor changes',
  'gmail.connect': 'connected a Gmail', 'gmail.disconnect': 'disconnected a Gmail', 'gmail.ended': 'lost the connection to a Gmail', 'gmail.aliases': 'changed the researcher addresses', 'gmail.all_mail': 'switched all mail for hunts',
- 'hunt.mcp': 'changed hunts over MCP', 'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.all_mail': 'showed a hunt other mails', 'hunt.signups.refused': 'refused a hunt a sign-up',
+ 'hunt.mcp': 'changed hunts over MCP', 'hunt.signups.allow': 'let a hunt sign up', 'hunt.signups.more': 'let a hunt sign up more often', 'hunt.signups.address': 'gave a hunt an address', 'hunt.signups.mails': 'showed a hunt the mails to its address', 'hunt.signups.all_mail': 'showed a hunt other mails', 'hunt.signups.refused': 'refused a hunt a sign-up',
  'found_secret.add': 'stored a leaked key', 'found_secret.reveal': 'revealed a leaked key', 'found_secret.update': 'edited a leaked key', 'found_secret.delete': 'deleted a leaked key',
  };
 

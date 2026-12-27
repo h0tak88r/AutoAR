@@ -1412,6 +1412,22 @@ export const blockers: Blocker[] = [
     intent_id: "i5",
     intent: "Authorization bypass (IDOR) testing on the api.acme.com order API",
   },
+  {
+    id: "fa12",
+    kind: "fact",
+    text: "The invoices of api.acme.com come from another host, which is closed",
+    needs: "The operator opens invoices.example.net for this hunt",
+    since: T("2026-11-14T01:10:00Z"),
+    host: "invoices.example.net",
+  },
+  {
+    id: "fa13",
+    kind: "fact",
+    text: "The roles of a team could not be compared: the sign-ups of this hunt are used up",
+    needs: "more sign-ups",
+    since: T("2026-11-14T01:00:00Z"),
+    signups: true,
+  },
 ];
 
 export const intents: TaskNode[] = explorationGraph.nodes.filter((n) => n.type === "intent");

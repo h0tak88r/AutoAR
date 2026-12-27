@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
@@ -382,6 +383,16 @@ func TestAuthMatrixMutationTakesTheLease(t *testing.T) {
 	}
 	if ok, holder := g.AcquireMutationLease("7", "127.0.0.1", 98); ok {
 		t.Errorf("the lease was not taken: %v", holder)
+	}
+
+	// AutoAR: when it passes on, the former holder reads so here. No other call says it again.
+	now := time.Now().Add(2 * intercept.LeaseHandOver)
+	g.SetClock(func() time.Time { return now })
+	if ok, _ := g.AcquireMutationLease("7", "127.0.0.1", 98); !ok {
+		t.Fatal("the lease did not pass on")
+	}
+	if out, _ = m.call(ctx, in); !strings.HasPrefix(out.Stopped, "host_lease_or_baseline_missing: ") || !strings.Contains(out.Stopped, "passed to intent #98") || len(m.shop.seen()) != 0 {
+		t.Errorf("after it passed on: stopped %q, target saw %v", out.Stopped, m.shop.seen())
 	}
 }
 

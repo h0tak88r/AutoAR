@@ -48,6 +48,7 @@ const mockInterceptPending = structuredClone(D.interceptPending);
 const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
 let mockBrowserLinks = structuredClone(D.browserLinks);
+let mockSignupsLimit = 5;
 let mockBrowserLinkAt = Number.POSITIVE_INFINITY;
 
 export function getMockTargetGatePosture(
@@ -1152,6 +1153,10 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       address: "hunter-7@wearehackerone.com",
       all_mail: true,
     };
+  }
+  if (path.startsWith("/autoar/hunt/engine/signups/")) {
+    if (m === "POST") mockSignupsLimit += 5;
+    return { used: 5, limit: mockSignupsLimit, max: 20 };
   }
   if (path === "/autoar/hunt/engine/browser-links" && m === "POST") {
     mockBrowserLinkAt = Date.now() + 15_000;

@@ -565,6 +565,7 @@ func (e *Engine) Resume(t *Task) {
 		return
 	}
 	e.paused.Delete(t.ID)
+	e.putBackFinished(t) // AutoAR
 	t.Notify()
 }
 
@@ -1401,6 +1402,9 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		}
 	}
 	e.touch(t.ID)
+	if !isTerminalStatus(e.m.TaskStatus(t.ID)) {
+		e.putBackFinished(t) // AutoAR
+	}
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
 	runTaskRoutine(rt, func(loopCtx context.Context) { e.claimSweepLoop(loopCtx, t) })
 	for i := range workers {
@@ -2297,6 +2301,15 @@ func (e *Engine) intentFrontierTargets(intent *db.Node) ([]int64, []string) {
 // worker is busy (its lease counted from claimedAt), and every intent state write below is fenced on it,
 // so a worker whose claim was taken over cannot overwrite the new claimer.
 func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *agent.Worker, intent *db.Node, token string, claimedAt time.Time, requestID, message string) bool {
+	// AutoAR: the hosts it changes are taken from its claim until its run ends, also when it
+	// lost the claim. Only a newer run of the intent in this engine keeps them.
+	guard := e.statefulGuardForTask(t)
+	release := sync.OnceFunc(func() { guard.ReleaseRun(t.ID, intent.ID, token) })
+	defer release()
+	guard.RunStarts(t.ID, intent.ID, worker.GoesOn(t.Store, intent.ID))
+	if message == "" {
+		requestID, message = e.leaseMessage(t, intent)
+	}
 	hasChatMessage := message != ""
 	ledger, budgetErr := e.budgetFor(t.ID)
 	if budgetErr != nil {
@@ -2318,6 +2331,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	ectx, workCtx, workCancel, ok := e.intentWorkContext(ctx, t)
 	if !ok {
+		release()
 		if err := t.Store.SettleIntentClaim(intent.ID, token, "open"); err != nil {
 			log.Printf("[worker %s] task %s intent #%d claim rollback failed: %v", name, t.ID, intent.ID, err)
 		}
@@ -2344,10 +2358,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if t.ctf() {
 		workCtx = agent.WithCTFMode(workCtx)
 	}
-	if sg := e.statefulGuardForTask(t); sg != nil {
-		workCtx = intercept.WithStatefulGuard(workCtx, sg)
+	if guard != nil {
+		workCtx = intercept.WithStatefulGuard(workCtx, guard)
 		workCtx = intercept.WithStatefulActorSummary(workCtx, t.ID, iid, intentSummaryOf(intent))
-		defer sg.ReleaseIntent(t.ID, iid)
 	}
 	// Run budget (off by default): meter this run's calls; its effective budget is
 	// min(intent budget, task remaining above the wrap-up reserve).
@@ -2443,6 +2456,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// work would be wrongly marked stopped.
 	workCause := context.Cause(workCtx)
 	killed := workCtx.Err() != nil && ectx.Err() == nil
+	asked := guard.RunHosts(t.ID, intent.ID) // AutoAR
+	release()
 	action, completeWork := e.detachWork(intent.ID)
 	// A caller may stop waiting and release its in-memory reservation before the
 	// agent honors cancellation. The named context cause remains authoritative and
@@ -2646,6 +2661,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			return true
 		}
 	}
+	left := e.leaseLeft(t, intent, asked) // AutoAR
+	if err == nil && e.putBackForLease(t, name, intent, token, left) {
+		return true
+	}
 	// Terminal routing: errors are blocked; interrupted or incomplete work is
 	// exhausted; only a normal completion that persisted output is done.
 	state, stop := "done", ""
@@ -2661,7 +2680,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	case reason == harness.ReasonTimeout:
 		state, stop = "exhausted", "the time limit of the run was reached"
 		log.Printf("[worker %s] intent %d ran out of time (exhausted), wrote back %s after settling", name, intent.ID, wrote)
-	case reason == harness.ReasonCompleted && wrote.Total() == 0 && !hasChatMessage:
+	case reason == harness.ReasonCompleted && wrote.Total() == 0 && (!hasChatMessage || strings.HasPrefix(requestID, leaseMessageID)):
 		state, stop = "exhausted", "the run ended without recording any result"
 		log.Printf("[worker %s] intent %d completed without persisted output (exhausted)", name, intent.ID)
 	}
@@ -2679,6 +2698,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	} else if state != "done" {
 		e.checkpointUnfinished(t, worker, name, intent.ID, stop)
 	}
+	e.leaseWaitOver(t, intent, left) // AutoAR
 	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
 	resultID := lastResultActivityID.Load()
@@ -2749,6 +2769,9 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 		return fmt.Errorf("%w: intent is no longer in the paused state", db.ErrIntentStateConflict)
 	}
 	node.State, node.Owner = "running", "chat"
+	turn := e.hostTurn(t) // AutoAR
+	turn.take(node, token)
+	turn.done()
 	// Record the human turn as a visible activity BEFORE the run starts, so it is
 	// ordered ahead of any worker step and never appears without the run happening.
 	// Keep the UI copy concise; ExecuteWithMessage writes the server-resolved
@@ -2797,16 +2820,20 @@ func sleepCtx(ctx context.Context, d time.Duration) (done bool) {
 // on high-pressure hosts defer to other equal-priority intents across page
 // boundaries while always keeping higher priorities ahead of lower ones. Both rules
 // depend on state outside the database, so a claim in one statement is only tried
-// while neither applies.
+// while neither applies. AutoAR: the same goes for the reservation of a host. A check
+// that changes one that is taken is passed over while anything else can run.
 func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
+	turn := e.hostTurn(t)
+	defer turn.done()
 	hold, limit := e.banHold(t), 20
-	if hold != nil {
+	if hold != nil || turn.busy {
 		limit = banFrontier
 	}
 	high := e.hostBudget(t.ID).HighHosts()
-	if hold == nil && len(high) == 0 {
+	if hold == nil && len(high) == 0 && !turn.busy {
 		claimedAt := time.Now()
 		if in, token, _ := t.Store.ClaimNextReadyIntent(name); in != nil {
+			turn.take(in, token)
 			return in, token, claimedAt
 		}
 		// Nothing was free. The walk below also waits for a row that is only locked now.
@@ -2814,6 +2841,7 @@ func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	tryClaim := func(in *db.Node) (*db.Node, string, time.Time) {
 		claimedAt := time.Now()
 		if token, _ := t.Store.ClaimIntentToken(in.ID, name); token != "" {
+			turn.take(in, token)
 			return in, token, claimedAt
 		}
 		return nil, "", time.Time{}
@@ -2841,7 +2869,7 @@ func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 						break
 					}
 					overCursor = in.ID
-					if hold != nil && e.intentHeld(hold, in) {
+					if hold != nil && e.intentHeld(hold, in) || turn.passes(in) {
 						continue
 					}
 					if claimed, tok, at := tryClaim(in); claimed != nil {
@@ -2861,7 +2889,7 @@ func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 	for err == nil && len(fr) > 0 {
 		last := fr[len(fr)-1]
 		for _, in := range fr {
-			if hold != nil && e.intentHeld(hold, in) {
+			if hold != nil && e.intentHeld(hold, in) || turn.passes(in) {
 				continue
 			}
 			if len(deferred) > 0 && in.Priority < deferredPrio {
@@ -2884,12 +2912,20 @@ func (e *Engine) claimNext(t *Task, name string) (*db.Node, string, time.Time) {
 				return claimed, tok, at
 			}
 		}
-		if (hold == nil && len(deferred) == 0) || len(fr) < limit {
+		if (hold == nil && len(deferred) == 0 && !turn.over) || len(fr) < limit {
 			break
 		}
 		fr, err = t.Store.ReadyFrontierAfter(last.Priority, last.ID, limit)
 	}
-	return claimDeferred()
+	if claimed, tok, at := claimDeferred(); claimed != nil {
+		return claimed, tok, at
+	}
+	for _, in := range turn.rest(func(in *db.Node) bool { return e.intentHighPressure(in, high) }) {
+		if claimed, tok, at := tryClaim(in); claimed != nil {
+			return claimed, tok, at
+		}
+	}
+	return nil, "", time.Time{}
 }
 
 // statefulGuardForTask returns the guard that lets one intent at a time change a

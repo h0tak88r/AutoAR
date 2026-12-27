@@ -60,7 +60,7 @@ func pauseSweep(t *testing.T) (ran chan string, next chan struct{}) {
 
 func startPauseSweep(t *testing.T) string {
 	t.Helper()
-	id, _, err := launchGlobalNuclei(pauseTestTemplate, "", "alice", false)
+	id, _, err := launchGlobalNuclei(pauseTestTemplate, "", "alice", false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

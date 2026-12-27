@@ -138,7 +138,7 @@ func runSchedule(s *db.ScanSchedule) (scans []string, note string, err error) {
 		scans, note, err = runScheduledCVEs(s)
 	} else {
 		var id string
-		if id, err = launchSchedule(s); err == nil {
+		if id, note, err = launchSchedule(s); err == nil {
 			scans = []string{id}
 		}
 	}
@@ -161,28 +161,31 @@ func runSchedule(s *db.ScanSchedule) (scans []string, note string, err error) {
 	return scans, note, err
 }
 
-// launchSchedule sends the stored request.
-func launchSchedule(s *db.ScanSchedule) (string, error) {
-	var id string
-	var err error
+// launchSchedule sends the stored request. A webhook that does not work any more
+// is left out and noted: the scan is worth more than where it is told of.
+func launchSchedule(s *db.ScanSchedule) (id, note string, err error) {
+	body := s.Body
+	if _, err := readScanWebhook(scheduleWebhook(body)); err != nil {
+		body, note = withScheduleWebhook(body, ""), fmt.Sprintf("Started without its webhook, its alerts went to the usual channel: %v", err)
+	}
 	if s.Kind == scheduleKindType {
 		args := map[string]any{}
-		if err := json.Unmarshal(s.Body, &args); err != nil {
-			return "", fmt.Errorf("its settings are unreadable: %w", err)
+		if err := json.Unmarshal(body, &args); err != nil {
+			return "", "", fmt.Errorf("its settings are unreadable: %w", err)
 		}
 		launch, err := planScheduledType(s.Scan, args)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if id, _, err = launch(s.RunAs, s.Name); err != nil {
-			return "", err
+			return "", "", err
 		}
 	} else {
 		h := scheduleHandler(s.Scan)
 		if h == nil {
-			return "", fmt.Errorf("unknown scan %q", s.Scan)
+			return "", "", fmt.Errorf("unknown scan %q", s.Scan)
 		}
-		body := []byte(s.Body)
+		body := []byte(body)
 		var launch *pendingLaunch
 		if name, ok := strings.CutPrefix(s.Scan, "/scan/"); ok {
 			launch = &pendingLaunch{kind: scanLaunchKindRoute, name: name, body: string(body)}
@@ -195,10 +198,10 @@ func launchSchedule(s *db.ScanSchedule) (string, error) {
 			}
 		}
 		if id, _, err = invokeScanHandler(h, body, s.RunAs, launch, ""); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return id, scheduleMeta(s, id, s.Name)
+	return id, note, scheduleMeta(s, id, s.Name)
 }
 
 // scheduleMeta gives a started scan the title, description and privacy of its schedule.
@@ -395,6 +398,9 @@ func checkScheduleRoute(s *db.ScanSchedule) error {
 		var r GlobalNucleiReq
 		if err := json.Unmarshal(s.Body, &r); err != nil {
 			return errors.New("invalid template settings")
+		}
+		if _, err := readScanWebhook(r.Webhook); err != nil {
+			return err
 		}
 		return checkScheduleTemplate(r.Template)
 	case routePipeline:
@@ -673,7 +679,7 @@ func runScheduledCVEs(s *db.ScanSchedule) (scans []string, note string, err erro
 		if !strings.Contains(strings.ToUpper(name), cve) {
 			name = cve + " · " + name
 		}
-		id, _, lerr := scheduleCVELaunch(raw, cleanScanText(name, scanNameMax, false), s.RunAs, false)
+		id, _, lerr := scheduleCVELaunch(raw, cleanScanText(name, scanNameMax, false), s.RunAs, false, "")
 		if errors.Is(lerr, nuclei.ErrTemplateRefused) { // the other CVEs still run
 			skip(cve, lerr)
 			continue

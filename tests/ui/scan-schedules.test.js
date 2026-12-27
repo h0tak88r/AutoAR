@@ -99,6 +99,26 @@ test('Launch sends the scan at once, Schedule saves the same request with its ti
   assert.equal(body.form.values['wiz-template'], 'http/cves/2026/CVE-2026-10001.yaml');
 });
 
+test('a template scan runs on every host by default and can have its own webhook', async () => {
+  const hook = 'https://example.com/hook/1/abc';
+  const { w, sent, known } = load({ 'wiz-template': el({ value: 'x.yaml' }), 'wiz-nuclei-targeted': el({ type: 'checkbox', checked: false }), 'wiz-webhook': el({ value: ` ${hook} ` }), ...whenFields }, 'later');
+  w.openLaunchWizard('nuclei');
+  const html = known['wiz-body'].innerHTML;
+  assert.match(html, /<input type="checkbox" id="wiz-nuclei-targeted"\s*\/>/, 'not ticked');
+  assert.match(html, /id="wiz-webhook"/);
+  await w.wizardLaunch();
+  assert.equal(sent[0][2].payload.webhook, hook);
+  assert.equal(JSON.stringify(sent[0][2].form).includes('webhook'), false, 'the form that is kept does not hold it');
+
+  const masked = 'https://example.com/[redacted]';
+  const fields = { 'wiz-template': el(), 'wiz-nuclei-targeted': el({ type: 'checkbox' }), 'wiz-webhook': el(), ...whenFields };
+  const a = load(fields);
+  a.w.openLaunchWizard(null, { schedule: schedule({ id: 9, form: { type: 'nuclei', values: { 'wiz-template': 'x.yaml' } }, body: { template: 'x.yaml', webhook: masked } }) });
+  assert.equal(fields['wiz-webhook'].value, masked);
+  await a.w.wizardLaunch();
+  assert.equal(a.sent[0][2].payload.webhook, masked, 'the server puts the stored one back');
+});
+
 test('CVE templates can only be scheduled, from the radar or a list', async () => {
   const fields = { 'wiz-cves': el({ value: 'cve-2026-10001, CVE-2026-10002' }), 'wiz-minage': el({ value: '30' }), 'wiz-perrun': el({ value: '5' }), ...whenFields };
   const { w, sent, known, toasts } = load(fields);

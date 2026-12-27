@@ -144,6 +144,13 @@ What a hunt makes in your test accounts stays there, because it is the proof of 
 or later under Constraints on the hunt's Overview. The agents read it as part of their task. An empty list means no limits
 beyond the scope.
 
+**One check at a time changes a host**, so that no check mistakes the change of another one for a bug. Checks that only read
+run beside it. While one changes a host, the workers take checks that read or that are about another host. A check that has
+changed nothing for two minutes passes the host to the next one in line and reads it again before it goes on. A script or a click
+in the browser counts as a change, because nobody can see what it sends. A check that goes on after a pause or a restart is told when
+others may have changed its host meanwhile. One that ended before its turn came goes back to the queue and goes on when the host is
+free, at most three times.
+
 ### What AutoAR and a hunt copy from each other
 
 A hunt has among its assets what AutoAR's scans know about its hosts, and AutoAR gets the hosts that the hunt finds.
@@ -367,8 +374,17 @@ the **result** was, and what the hunt **needs**:
 When an account is all that is missing, an admin finds the ones AutoAR has for the program beside it: one click gives the hunt the
 account and answers the check. Members see the need without the button.
 
+When a check asks for one host that is closed, the button **Open <host>** opens exactly that host for this hunt and tells the hunt, also
+with the target gate off. The entry says whether the program lists the host. It is an approval as any other: a host that the program
+excludes, a host you refused and a private address have no button, and the click stands under **Approval Records**. Over MCP it is
+`hunt_approvals action=open_host`.
+
+A **file** the hunt asked for, such as an app, goes with the answer: the paper clip uploads it as in the hunt's chat, up to 512 MB, and
+the answer tells the agents where it lies.
+
 The same need stands there once, and one answer settles all checks that have it. What the target simply does not offer (its sign-up is
-closed, a name has no DNS entry, a host is not listed) stays a note in the broadcast below and does not ask for you. When it is not clear
+closed, a name has no DNS entry, a host is not listed) stays a note in the broadcast below and does not ask for you, and so does a check
+that only waits until another one has left its host. When it is not clear
 which of the two something is, it is listed. The filter **Blocker** still shows everything that stopped a check, with the answers.
 
 **In Turbo mode** nobody is asked for decisions. One kind of question reaches you all the same: what only a person can settle, that is a
@@ -407,7 +423,8 @@ only:
 - hosts, wildcards and addresses the program lists as in scope, minus what it excludes. `*.example.com` does not include
   `example.com`, and `example.com` does not include `www.example.com`;
 - a host a person approved for this hunt under **Approval Records** or on the tab **Broadcast**. Turbo mode approves none here. For a
-  pattern such as `api-*.example.com` you approve each host; with the target gate off nobody is asked and they stay closed;
+  pattern such as `api-*.example.com` you approve each host; with the target gate off nobody is asked and they stay closed, unless you
+  open one [for a check that needs it](#what-needs-you);
 - the **Hosts for every hunt** in **Settings ▸ Hunts** (`AUTOAR_HUNT_ALLOW_HOSTS` in `.env`; comma-separated, each with its
   sub-domains), for what every hunt may use, such as `crt.sh`. There are none by default. What is saved on the page counts before
   the server's file, an emptied field gives the file its say back, and a hunt that runs gets a change within a minute. The page
@@ -424,6 +441,10 @@ every port, for this hunt alone, and the planner hears of it. When a call waits 
 the click opens the host on the port of the call and lets the call run, if it still waits. A host you refuse is not asked for again. At most 5 requests of a hunt wait
 at a time. No request comes for a host that a block rule or the program excludes, for a private address, for AutoAR itself, or for one
 that is always closed: these stay closed whatever is asked.
+
+**Reading a page** (`WebFetch`) never asks you: it opens the hosts in scope, the ones you approved and the **Hosts for every hunt**, and
+any other host is refused at once. An agent that cannot do without such a host asks for it as above. Web search does not need the
+host of a result.
 
 A chat that belongs to no hunt starts without a host. Its agent asks you for each one it names, also in Turbo mode.
 
@@ -524,9 +545,9 @@ are connected keep the one they were connected with.
 A target can write a mail with any text, and a text can talk an agent into things. So a hunt gets two things of the mailboxes and nothing
 else, whatever its agents ask for, unless you open all mail (below):
 
-- a new address, your own with a plus and ten random letters and digits, for a sign-up on a host in its scope, at most 5. Several
-  mailboxes take turns, and one that does not work is passed over. If you have a researcher address at the program's platform, it is
-  that one instead (below);
+- a new address, your own with a plus and ten random letters and digits, for a sign-up on a host in its scope, 5 at first and
+  more when you allow it (below). Several mailboxes take turns, and one that does not work is passed over. If you have a researcher
+  address at the program's platform, it is that one instead (below);
 - the 5 newest mails sent to such an address since then: sender, subject, time, the first 4000 characters of text, and the links. No
   other mail, no search, no attachments, no sending.
 
@@ -544,6 +565,13 @@ changed.
 signs up with that address, again with a plus and ten letters and digits, and looks for its mails in all connected mailboxes. So the
 platform has to forward them to one of these. Hunts on other platforms use the Gmail addresses. Over MCP the list is the setting
 `HUNT_SIGNUP_ALIASES`, with commas, and `admin action=signup_mail` says whether the connected mailboxes work.
+
+**More sign-ups.** A long hunt can use up its 5 addresses. It is then told to use the accounts it already has first, and to ask when a
+check cannot do without another one. Its blocker shows an admin how many are used and the button **Allow 5 more**: for this one hunt, as
+often as it needs, up to 20 in all. Each time is one click and a line in the activity log. The routes are for an admin only:
+`GET /api/hunt/engine/signups/<hunt>` answers `{"used": 5, "limit": 5, "max": 20}`, or 404 for a hunt that may not sign up, and
+`POST /api/hunt/engine/signups/<hunt>/more` allows 5 more and answers with the new limit, or 409 at 20. Over MCP these are
+`hunt_runs action=signups_left` and `signups_more`; answer the blocker after it, so that the hunt knows.
 
 Each address given and each look at the mails is in the activity log, with what was looked for and how many mails there were, but nothing
 of the mails. What the agents read goes to the AI models and is in the hunt's transcript, which members can open too. The accounts are
@@ -621,7 +649,8 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
 
 - **Keep signed in** sends the site's sign-in to the hunt: its cookies, also those that scripts cannot read, and the latest
   `Authorization` header of its pages. While the browser is open, changes follow within seconds. The agents test with it as that
-  user, so it goes to the AI models.
+  user, so it goes to the AI models. Agents may change the account and what it owns, and delete there only what the
+  hunt made. Link no account that you need for real work.
 - **Record this tab** copies the requests and answers of the tab into Traffic until you press **Stop**, with the `Cookie` and
   `Set-Cookie` headers as they were sent. Everybody with an account here can read them, but for members the values of these cookies
   and of the `Authorization` header are hidden. Passwords that the page sends are not. Hosts outside the scope and AutoAR itself are

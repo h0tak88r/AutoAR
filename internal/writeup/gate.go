@@ -129,8 +129,6 @@ func Check(report string, d Draft, m Material, dup Dedup, policy string, capture
 		fix = "The CVSS 4.0 vector is missing or wrong: " + err40.Error() + "."
 	case err31 != nil:
 		fix = "The CVSS 3.1 vector is missing or wrong: " + err31.Error() + "."
-	case strings.TrimSpace(d.SeverityReason) == "":
-		fix = "The severity has no reason."
 	case d.PolicyQuote != "" && !Quoted(policy, d.PolicyQuote):
 		fix = "The quote is not in the program's policy."
 	}

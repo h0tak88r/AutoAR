@@ -295,6 +295,8 @@ func TestRetainKeepsNewestAndDeletesPairs(t *testing.T) {
 func TestRestoreRejectsNonBackupKeysAndPassesBytes(t *testing.T) {
 	st, tools := newMemStore(), &fakeTools{payload: []byte("THE-DUMP")}
 	svc := newSvc(st, tools, t0)
+	after := []string{} // what was restored each time Restored ran
+	svc.Restored = func() error { after = append(after, string(tools.restoredWith)); return errors.New("not now") }
 	m, err := svc.BackupNow(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +320,9 @@ func TestRestoreRejectsNonBackupKeysAndPassesBytes(t *testing.T) {
 	tools.restoreErr = errors.New("pg_restore: boom")
 	if err := svc.Restore(context.Background(), m.Key); err == nil {
 		t.Fatal("restore failure must surface")
+	}
+	if len(after) != 1 || after[0] != "THE-DUMP" {
+		t.Fatalf("Restored ran after %q, want once, after the one that worked", after)
 	}
 }
 

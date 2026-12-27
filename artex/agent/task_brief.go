@@ -230,6 +230,9 @@ func intentLooksMutating(summary string) bool {
 	return mutatingIntentSummaryRe.MatchString(summary)
 }
 
+// IntentLooksMutating lets the engine ask the same of an intent it hands out (AutoAR).
+func IntentLooksMutating(summary string) bool { return intentLooksMutating(summary) }
+
 func (t *ToolSet) extractIntentTargetHosts(it intentItem) []string {
 	seen := map[string]bool{}
 	var hosts []string

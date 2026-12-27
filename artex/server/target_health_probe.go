@@ -149,7 +149,8 @@ func (s *Server) targetProbeDial(ctx context.Context, ev traffic.TargetHealthEve
 	// sandbox policy check runs first and records the pinned IP as the sandbox
 	// identity, so a name that rebinds between the two lookups is rejected by
 	// the gate instead of dialed.
-	gateDial := intercept.PinnedDialerVia("target_health", true, routeDial)
+	// It dials as the tool that probeTargetGateAllowed asks for, so both decide alike.
+	gateDial := intercept.PinnedDialerVia("WebFetch", true, routeDial)
 	scheme = probeTargetScheme(ev.Scheme, port)
 	return func(dctx context.Context, h string, p int) (net.Conn, error) {
 		if !s.probeTargetGateAllowed(dctx, taskID, h, p, scheme) {

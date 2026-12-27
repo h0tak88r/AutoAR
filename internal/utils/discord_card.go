@@ -377,5 +377,5 @@ func SendScanNotification(event, scanID, target, scanType, status string, findin
 	default:
 		return
 	}
-	QueueDiscord("scans", c)
+	QueueScanDiscord(scanID, "scans", c)
 }

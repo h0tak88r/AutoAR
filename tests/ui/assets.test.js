@@ -297,7 +297,7 @@ test('each tab has the actions of the page it replaced', async () => {
   assert.deepEqual(p.menu(), ['Root pipeline', 'Run nuclei template', 'Import subdomains', 'Get subdomains from Chaos', 'Resolve missing CNAMEs', 'Copy all', 'Download', 'Assets of the hunts']);
   p.window.ImportPage = { chaos: () => p.went.push('chaos'), platform: () => p.went.push('platform') };
   for (const act of ['pipeline', 'nuclei', 'import', 'chaos', 'cnames']) await p.act(act);
-  assert.deepEqual(p.went.splice(0), ['promptRootPipeline', 'promptRunGlobalNuclei', 'promptImportSubdomains', 'chaos', 'promptRetryCnames']);
+  assert.deepEqual(p.went.splice(0), ['promptRootPipeline', 'openLaunchWizard nuclei', 'promptImportSubdomains', 'chaos', 'promptRetryCnames']);
   await p.press('#as-menu', null); // a click beside the entries does nothing
   const summary = p.part('as-actions').querySelector('summary');
   assert.equal(summary.focused, undefined);

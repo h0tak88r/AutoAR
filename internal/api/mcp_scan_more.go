@@ -134,6 +134,9 @@ func mcpPipelineBody(target, template string, args map[string]any) (map[string]a
 	if !argBool(args, "corpus") {
 		return nil, fmt.Errorf("pipeline goes over the root domains of EVERY program and can run for hours; set corpus=true to confirm that")
 	}
+	if _, err := webhookOfArgs(scanTypePipeline, template, args); err != nil {
+		return nil, err
+	}
 	body := map[string]any{"template": template, "collect_only": argBool(args, "collect_only"),
 		"max_roots": max(argInt(args, "max_roots", 0), 0), "threads": max(argInt(args, "threads", 0), 0)}
 	if v, ok := args["new_roots_only"].(bool); ok {

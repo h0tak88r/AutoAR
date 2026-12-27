@@ -131,6 +131,11 @@ func TestReportsBecomeFindings(t *testing.T) {
 		t.Error("the finding with a comment is gone")
 	}
 	sync(1) // 5002 has no finding any more
+	kept := addTestFile(t, at("5002").ID, "proof.txt", []byte("proof"))
+	link(h1 + "5002")
+	if f := at("5002"); f == nil || readFindingFile(t, f.ID, kept.ID) != "proof" {
+		t.Errorf("the finding with a file: %+v", f)
+	}
 	link("")
 	wants(FindingFilter{Q: "By hand"}, "By hand submitted  by ")
 

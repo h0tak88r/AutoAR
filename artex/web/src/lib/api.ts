@@ -66,6 +66,7 @@ import type {
   HuntProgram,
   HuntProgramDetail,
   HuntProgramRef,
+  HuntSignups,
   HuntTaskInput,
   HuntTestAccount,
   IntentAsset,
@@ -465,6 +466,9 @@ export const api = {
     autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/tasks/${id}/test-accounts`).then((r) => arr(r.accounts)),
   addSavedTaskAccount: (id: string, account: number) =>
     autoar(`/hunt/engine/tasks/${id}/test-accounts`, { method: "POST", body: JSON.stringify({ id: account }) }),
+  // How many accounts the hunt may still make, and 5 more for it.
+  huntSignups: (id: string) => autoar<HuntSignups>(`/hunt/engine/signups/${id}`),
+  allowMoreSignups: (id: string) => autoar<HuntSignups>(`/hunt/engine/signups/${id}/more`, { method: "POST" }),
   // The person's own browsers that keep the hunt signed in, and the extension that links them.
   browserLinks: (hunt: BrowserHunt) =>
     autoar<{ links: BrowserLink[] }>(`/hunt/engine/browser-links?${new URLSearchParams({ ...hunt })}`).then((r) =>
@@ -681,10 +685,18 @@ export const api = {
   taskBlockers: (taskId: string) =>
     get<{ items: Blocker[] | null }>(`/tasks/${encodeURIComponent(taskId)}/blockers`).then((r) => arr(r.items)),
   // What a person did about a blocker. saved = the hunt stands still and gets it with its next run.
-  answerBlocker: (taskId: string, node: string, answer: string, notNeeded: boolean) =>
+  // open is the host of the blocker, which opens with the answer.
+  answerBlocker: (
+    taskId: string,
+    node: string,
+    answer: string,
+    notNeeded: boolean,
+    more: { open?: string; attachments?: ChatAttachment[] } = {},
+  ) =>
     post<{ id: string; saved: boolean }>(`/tasks/${encodeURIComponent(taskId)}/blockers/${encodeURIComponent(node)}`, {
       answer,
       not_needed: notNeeded,
+      ...more,
     }),
   setActive: (id: string) => post<{ active: string }>("/active", { id }),
   // ---- stats ----

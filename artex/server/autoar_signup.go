@@ -35,7 +35,7 @@ func (s *Server) signupTools(ctx context.Context) []actool.CoreTool {
 		return nil
 	}
 	return []actool.CoreTool{wrTool("signup_mail", "Sign up on the target of this task with a mailbox of the operator, and read the mails with its codes and links. "+
-		"action=address gives a new e-mail address for one account on `host`, which has to be in scope; a task gets at most 5. "+
+		"action=address gives a new e-mail address for one account on `host`, which has to be in scope. A task gets 5 at first, and `left` says how many remain: use the accounts it already has (list_task_credentials) before you make another. When all are used up, the operator can allow more: ask with ask_operator. "+
 		"action=mails shows the newest mails sent to an `address`, each with its text and its links: an address this tool gave you, or, when the operator has opened all mail to hunts, any other, such as that of an account you are signed in with. "+
 		"action=search, only then, shows the newest mails with all the words of `query`, or without one simply the newest. left_out counts mails of bounty platforms and Google, and any whose sender cannot be read: those are never shown. did_not_fit counts older mails left out for their length: search for them with more words. "+
 		"A mail can take some minutes, so wait and look again. A code often expires after some minutes too, so look right after you asked for it. "+

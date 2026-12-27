@@ -278,6 +278,10 @@ type scanLaunch func(actor, name string) (scanID, msg string, err error)
 // starts it, now or later (a schedule).
 func planScanByType(typ, target, template string, args map[string]any) (scanLaunch, error) {
 	typ = normalizeMCPScanType(typ)
+	webhook, err := webhookOfArgs(typ, template, args)
+	if err != nil {
+		return nil, err
+	}
 	switch typ {
 	case "discover":
 		if target == "" {
@@ -297,7 +301,7 @@ func planScanByType(typ, target, template string, args map[string]any) (scanLaun
 		}
 		return func(actor, name string) (string, string, error) { return launchPortSurface(target, name, actor) }, nil
 	case "nuclei":
-		return planTemplateScan(target, template, args)
+		return planTemplateScan(target, template, webhook, args)
 	}
 	t, ok := mcpScanTypes[typ]
 	if !ok {
@@ -327,7 +331,7 @@ func planScanByType(typ, target, template string, args map[string]any) (scanLaun
 
 // planTemplateScan is planScanByType for type=nuclei: one template on the
 // hosts it names, on those its tags match, or on every live host.
-func planTemplateScan(target, template string, args map[string]any) (scanLaunch, error) {
+func planTemplateScan(target, template, webhook string, args map[string]any) (scanLaunch, error) {
 	hosts, _ := args["hosts"].(string)
 	targeted, _ := args["targeted"].(bool)
 	if strings.TrimSpace(template) == "" {
@@ -350,7 +354,7 @@ func planTemplateScan(target, template string, args map[string]any) (scanLaunch,
 			maxHosts = int(f)
 		}
 		return func(actor, name string) (string, string, error) {
-			return mcpLaunchTargeted(template, hosts, maxHosts, name, actor)
+			return mcpLaunchTargeted(template, hosts, maxHosts, name, actor, webhook)
 		}, nil
 	}
 	queue, _ := args["queue"].(bool)
@@ -363,6 +367,6 @@ func planTemplateScan(target, template string, args map[string]any) (scanLaunch,
 					"pass hosts=<product,…> for a targeted pass on fingerprinted hosts (minutes), or targeted=true to auto-target by the template's tags, or queue=true to wait in line", busy)
 			}
 		}
-		return launchGlobalNuclei(template, name, actor, targeted)
+		return launchGlobalNuclei(template, name, actor, targeted, webhook)
 	}, nil
 }

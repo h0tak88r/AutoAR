@@ -76,7 +76,7 @@ func TestTemplateNamesStayInTheTemplateFolders(t *testing.T) {
 			t.Errorf("template %q = %q, %v; want %s", name, p, err, want)
 		}
 	}
-	if _, _, err := launchGlobalNuclei("acme-portal-rce", "", "mbr", true); err == nil || !strings.Contains(err.Error(), "fingerprinted as acmeportal") {
+	if _, _, err := launchGlobalNuclei("acme-portal-rce", "", "mbr", true, ""); err == nil || !strings.Contains(err.Error(), "fingerprinted as acmeportal") {
 		t.Errorf("a template of the library is not read: %v", err)
 	}
 

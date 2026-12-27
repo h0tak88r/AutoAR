@@ -148,8 +148,9 @@ func TestBrowserHint(t *testing.T) {
 	}
 }
 
-// Only the workers of a hunt with a linked browser have the tool. It asks for hosts in scope
-// alone, and what it shows is hidden from members from then on, as a password is.
+// The workers of every hunt have the tool, also before a browser is linked: a run keeps the
+// tools it started with. It asks for hosts in scope alone, and what it shows is hidden from
+// members from then on, as a password is.
 func TestBrowserSession(t *testing.T) {
 	g := newGateServer(t)
 	hunt, task := g.linkedHunt(t, shopScope)
@@ -172,8 +173,8 @@ func TestBrowserSession(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer "+engineTokenVector || r.URL.Path != browserSessionsPath {
 			t.Errorf("AutoAR cannot tell who asks: %s %v", r.URL.Path, r.Header)
 		}
-		if in.Host == "" {
-			_, _ = fmt.Fprintf(w, `{"linked":%v}`, in.Task == hunt && in.Created == task.CreatedAt)
+		if in.Task == other {
+			_, _ = w.Write([]byte(`{"linked":[],"sessions":[]}`))
 			return
 		}
 		asked = append(asked, fmt.Sprint(in.Task == hunt, in.Created == task.CreatedAt, " ", in.Host, " ", in.Account))
@@ -197,7 +198,7 @@ func TestBrowserSession(t *testing.T) {
 		t.Error("an engine without AutoAR has the tool")
 	}
 	g.s.autoar = testAutoARMode(autoar.URL)
-	for name, run := range map[string]agent.RunInfo{"the planner": {TaskID: hunt}, "a hunt without a browser": {TaskID: other, IntentID: 7}, "a chat": {SessionID: "conv-1"}} {
+	for name, run := range map[string]agent.RunInfo{"the planner": {TaskID: hunt}, "a hunt that is gone": {TaskID: 987654321, IntentID: 7}, "a chat": {SessionID: "conv-1"}} {
 		if toolOf(run) != nil {
 			t.Errorf("%s has the tool", name)
 		}
@@ -256,9 +257,16 @@ func TestBrowserSession(t *testing.T) {
 	if out, bad := call(`{"host":"www.acme.test"}`); !bad || out != "browser_session: AutoAR could not read or save the link" {
 		t.Errorf("refused: %s", out)
 	}
-	autoar.Close()
-	if toolOf(worker) != nil {
-		t.Error("the tool is there while nobody can say whether a browser is linked")
+	status, reply = 200, `{"linked":[{"account":"attacker","sites":["www.acme.test"]}],"sessions":[]}`
+	if out, bad := call(`{"host":"192.0.2.1"}`); bad || out != reply {
+		t.Errorf("a browser signed in to another site: %s", out)
+	}
+	worker = agent.RunInfo{TaskID: other, IntentID: 7}
+	if tool = toolOf(worker); tool == nil {
+		t.Fatal("a hunt whose browser can still be linked does not have the tool")
+	}
+	if out, bad := call(`{"host":"www.acme.test"}`); bad || !strings.HasPrefix(out, "No browser is linked to this hunt now.") {
+		t.Errorf("without a browser: %s", out)
 	}
 }
 

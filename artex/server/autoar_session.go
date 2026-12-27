@@ -153,8 +153,9 @@ func (s *Server) autoarBrowserHint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// sessionTools is the tool browser_session for a worker whose hunt has a linked browser with
-// a sign-in, and nothing for every other run. Like signup_mail it is in no list of tools.
+// sessionTools is the tool browser_session for the workers of a hunt. A run keeps the tools it
+// started with and a browser can be linked at any time, so they have it before there is one.
+// Like signup_mail it is in no list of tools.
 func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 	run := agent.RunInfoFrom(ctx)
 	if s.autoar == nil || s.autoar.origin == nil || run.TaskID <= 0 || run.IntentID <= 0 {
@@ -164,17 +165,11 @@ func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 	if !ok {
 		return nil
 	}
-	var has struct {
-		Linked bool `json:"linked"`
-	}
-	if err := s.autoar.callAutoAR(ctx, 3*time.Second, http.MethodPost, browserSessionsPath,
-		map[string]any{"task": run.TaskID, "created": t.CreatedAt}, &has); err != nil || !has.Linked {
-		return nil
-	}
-	return []actool.CoreTool{wrTool("browser_session", "Test as a signed-in user of the target: the operator's own browser is signed in to test accounts, and this gives what it sends now to one host of this task. "+
+	return []actool.CoreTool{wrTool("browser_session", "Test as a signed-in user of the target: when the operator linked a browser that is signed in to test accounts, this gives what it sends now to one host of this task. "+
 		"For each linked account it shows the `cookie` header for https://<host>/, every single cookie (those of other paths too), the `authorization` header and the `user_agent`. "+
 		"The browser keeps them fresh, so call it again when a request is answered as signed out. Two accounts are two users: use them for access checks between users. "+
-		"Never sign out or change the password with them, which ends the operator's session."+mcpUntrustedNote,
+		"Never sign out or change the password with them, which ends the operator's session. Use them in commands: the task's own browser is not signed in. "+
+		"Without a linked browser it says so: then go on without one."+mcpUntrustedNote,
 		objSchema(map[string]any{
 			"host":    strParam("The host the requests go to, e.g. app.example.com. It has to be in scope."),
 			"account": strParam("Only this account, by the name the operator gave it, e.g. attacker. Default: all."),
@@ -201,12 +196,25 @@ func (s *Server) sessionTools(ctx context.Context) []actool.CoreTool {
 				map[string]any{"task": run.TaskID, "created": t.CreatedAt, "host": host, "account": req.Account}, &out); err != nil {
 				return actool.Errorf("browser_session: " + err.Error()), nil
 			}
+			if noBrowserLinked(out) {
+				return actool.Text("No browser is linked to this hunt now. Go on without one; when the operator links one, a hint says so."), nil
+			}
 			if err := s.hideSessions(ctx, run.TaskID, out); err != nil {
 				log.Printf("[autoar] hide the sign-in of a linked browser: %v", err)
 				return actool.Errorf("browser_session: the sign-in cannot be given out right now"), nil
 			}
+			s.linked.keep(run.TaskID, out)
 			return actool.Text(string(out)), nil // as AutoAR wrote it, see signupTools
 		})}
+}
+
+// noBrowserLinked reports an answer of AutoAR for a hunt without a sign-in of any site.
+func noBrowserLinked(answer json.RawMessage) bool {
+	var out struct {
+		Sessions []json.RawMessage `json:"sessions"`
+		Linked   []json.RawMessage `json:"linked"`
+	}
+	return json.Unmarshal(answer, &out) == nil && out.Linked != nil && len(out.Sessions)+len(out.Linked) == 0
 }
 
 // hideSessions notes the values an agent is about to see, before it does: from then on they

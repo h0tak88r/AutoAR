@@ -67,6 +67,7 @@ type Ask func(ctx context.Context, system, user string) (string, error)
 
 // Input is what is known about a finding. Every text has {{secret-1}} for a password.
 type Input struct {
+	ByHand   bool // the text is a person's or an agent's, not written by Make
 	ID       int64
 	Program  string // platform and handle, for the reader
 	Title    string
@@ -215,7 +216,12 @@ func judge(in Input, res Result, failed error, own ...Exchange) Result {
 	}
 	in.Material.Exchanges = append(slices.Clone(in.Material.Exchanges), own...) // the text's own requests are a source as well
 	if made := invented(res, in); len(made) > 0 {
-		res.Critical = append(res.Critical, Issue{Issue: "Not in the captured requests or notes: " + strings.Join(made, ", "), Fix: "Correct it or take it out.", By: "report"})
+		all := strings.Join(made, ", ")
+		if in.ByHand { // links to documentation, hosts of the attacker, names of files: the writer knows them
+			res.Minor = append(res.Minor, Issue{Issue: "Not in the captured requests: " + all, Fix: "Look at it once: nothing AutoAR has shows it.", By: "operator"})
+		} else {
+			res.Critical = append(res.Critical, Issue{Issue: "Not in the captured requests or notes: " + all, Fix: "Correct it or take it out.", By: "report"})
+		}
 	}
 	switch {
 	case res.Dedup.Same != nil:
