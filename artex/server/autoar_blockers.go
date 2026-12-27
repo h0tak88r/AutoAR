@@ -168,9 +168,6 @@ func (s *Server) answerBlocker(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Open != "" {
-		if !s.openForBlocker(w, r, t, id, req.Open) {
-			return
-		}
 		answer = strings.TrimSpace(req.Open + " is open for this hunt now, on every port. Go on with it, and say so when something else is missing. " + answer)
 	}
 	still := s.standsStill(t)
@@ -182,6 +179,10 @@ func (s *Server) answerBlocker(w http.ResponseWriter, r *http.Request) {
 		message += files
 	}
 	answer += files
+	// Last of all that can be refused: a host does not open for an answer that nobody gets.
+	if req.Open != "" && !s.openForBlocker(w, r, t, id, req.Open) {
+		return
+	}
 	for _, n := range checks {
 		if err := s.answerCheck(r.Context(), t, n, answer, message, req.NotNeeded, still); err != nil {
 			if n.ID == id {

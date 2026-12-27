@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
+import { ApiError } from "@/lib/api-fetch";
 import { formatShortDateTime, relTime } from "@/lib/format";
 import { updateQuery } from "@/lib/navigation";
 import type { Blocker, ChatAttachment, HuntSignups, HuntTestAccount } from "@/lib/types";
@@ -224,7 +225,14 @@ function BlockerRow({
     });
   const allowMore = () =>
     run(async () => {
-      const more = await api.allowMoreSignups(taskId);
+      let more: HuntSignups;
+      try {
+        more = await api.allowMoreSignups(taskId);
+      } catch (e) {
+        // Only its answer may have been lost: the limit says whether it was raised.
+        more = await api.huntSignups(taskId);
+        if (more.limit <= (signups?.limit ?? 0)) throw e;
+      }
       onSignups(more); // first: when the answer fails, a second click must not allow 5 more again
       await tellMoreSignups(taskId, blocker.id, more);
       return t("The hunt has {count} more sign-ups", { count: MORE_SIGNUPS });
@@ -419,12 +427,19 @@ export function Blockers({ blockers, offerSaved, ...props }: BlockersProps & { b
   React.useEffect(() => {
     if (!usedUp) return;
     let live = true;
-    api
-      .huntSignups(taskId)
-      .then((left) => live && setSignups(left))
-      .catch(() => undefined); // this hunt may not sign up
+    let again: ReturnType<typeof setTimeout>;
+    const ask = () =>
+      api
+        .huntSignups(taskId)
+        .then((left) => live && setSignups(left))
+        .catch((e) => {
+          // 404: this hunt may not sign up.
+          if (live && !(e instanceof ApiError && e.status === 404)) again = setTimeout(() => void ask(), 10_000);
+        });
+    void ask();
     return () => {
       live = false;
+      clearTimeout(again);
     };
   }, [taskId, usedUp]);
   if (blockers.length === 0) return null;

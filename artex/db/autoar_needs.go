@@ -92,7 +92,7 @@ func needsPerson(all []Blocker, hosts []HostAsk) []Blocker {
 			}
 			b.Needs = WithoutLease(b.Needs)
 			if ask := hostNeeded(b, hosts); ask != nil && !ask.Open {
-				if ask.Decided.After(b.Since) || ask.Denied && onlyOpens(b, ask.Host) {
+				if (ask.Decided.After(b.Since) || ask.Denied) && onlyOpens(b, ask.Host) {
 					continue // a person has decided about that host since, or refused it before
 				}
 			} else if ask != nil {
@@ -306,7 +306,19 @@ var (
 		`fire|verify|compare|probe|call|create|delete|update|change|patch|post|put|get|attempt|launch|exercise|measure|observe|restore|revert)\b`)
 	stepAsks = regexp.MustCompile(`(?i)\b(?:(?:an?|one|two|new|fresh|second|third|another|other|different|valid|paid|real|working) (?:[\w-]+ ){0,2}|test )` +
 		`(?:accounts?|credentials?|passwords?|log[- ]?ins?|sessions?|cookies?|tokens?|keys?|cards?|plans?|subscriptions?|licen[cs]es?|invit\w+|roles?|admins?|tenants?|members?|users?|devices?|apk|ipa|hosts?)\b`)
+	// The same without an article ("with admin credentials", "as tenant B"), and a host that has
+	// to be open. What the check has already asks for nothing.
+	stepWith = regexp.MustCompile(`(?i)\bopen(?:s|ed)?\b|\b(?:with|using|as|needs?) (?:[\w-]+ ){0,3}?` +
+		`(?:accounts?|credentials?|passwords?|log[- ]?ins?|sessions?|cookies?|tokens?|keys?|cards?|plans?|subscriptions?|licen[cs]es?|invit\w+|roles?|admins?|tenants?|members?|devices?|apk|ipa|files?|documents?|certificates?)\b`)
+	goesOn  = regexp.MustCompile(`(?i)^(?:go(?:es)? on|continue|proceed|resume) with\b`)
+	stepHas = regexp.MustCompile(`(?i)\b(?:same|existing|current|own|my|its|saved|stored|recorded)\b`)
 )
+
+// asksInStep reports whether what a check does itself needs something that it may not have.
+func asksInStep(text string) bool {
+	return clicks.MatchString(text) || ownersOnly.MatchString(text) || personAsked.MatchString(text) || stepAsks.MatchString(text) ||
+		slices.ContainsFunc(stepWith.FindAllString(goesOn.ReplaceAllString(text, ""), -1), func(s string) bool { return !stepHas.MatchString(s) })
+}
 
 // OnlyLease reports whether a need is nothing but the reservation of a host: nothing is left
 // of it without the words about the reservation, who has it, the host, the wait and what the
@@ -337,7 +349,7 @@ func WithoutLease(need string) string {
 		case dropped && only && !hasLetter(rest):
 			only = goesOnWith(parts[i-1].text, names[0])
 		case dropped && (p.lead == "so" || (p.lead == "then" || p.lead == "to" || step) && ownStep.MatchString(p.text)):
-			own = !clicks.MatchString(p.text) && !ownersOnly.MatchString(p.text) && !personAsked.MatchString(p.text) && !stepAsks.MatchString(p.text)
+			own = !asksInStep(p.text)
 			only = own
 		default:
 			only = false

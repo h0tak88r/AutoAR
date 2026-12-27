@@ -605,9 +605,6 @@ func TestHostOfABlockerIsOpened(t *testing.T) {
 	}
 
 	// A check that stopped to ask for a host goes on with it.
-	if err := h.m.ApplyTaskPause(task.ID); err != nil {
-		t.Fatal(err)
-	}
 	asks, err := task.Store.AddIntent(map[string]any{"summary": "Sign in"}, 5, nil, "planner")
 	if err != nil {
 		t.Fatal(err)
@@ -618,6 +615,13 @@ func TestHostOfABlockerIsOpened(t *testing.T) {
 	}
 	if b := listed()[i64s(asks)]; b["kind"] != "question" || b["host"] != "id.example.net" {
 		t.Fatalf("a question: %v", b)
+	}
+	// An answer that is refused opens nothing.
+	if code, out := h.do(t, "POST", "/api/tasks/"+task.ID+"/blockers/"+i64s(asks), `{"open":"id.example.net","answer":"As in @[finding#999999 x]"}`); code != 400 || hosts().reaches(ctx, "id.example.net") {
+		t.Fatalf("a refused answer: %d %v", code, out)
+	}
+	if err := h.m.ApplyTaskPause(task.ID); err != nil {
+		t.Fatal(err)
 	}
 	if code, out := open(asks, "id.example.net"); code != 200 || !hosts().reaches(ctx, "id.example.net") {
 		t.Fatalf("a question: %d %s", code, out)

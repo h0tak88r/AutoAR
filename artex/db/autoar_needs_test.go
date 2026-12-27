@@ -142,6 +142,12 @@ func TestWithoutLease(t *testing.T) {
 		{"a second test account, the mutation lease on app.example.com, and the code sent to the phone", "a second test account, and the code sent to the phone"},
 		{"mutation lease on app.example.com free; then the operator provides a paid order", "the operator provides a paid order"},
 		{"mutation lease on app.example.com free, then run mut.py with a second account", "run mut.py with a second account"},
+		{"app.example.com mutation lease free, then run mut.py with admin credentials", "run mut.py with admin credentials"},
+		{"mutation lease on app.example.com free, then run mut.py with the credentials of tenant B", "run mut.py with the credentials of tenant B"},
+		{"mutation lease on app.example.com free, then run the test against pay.example.org once that host is open", "run the test against pay.example.org once that host is open"},
+		{"mutation lease on app.example.com free, then test the upload with the APK file", "test the upload with the APK file"},
+		{"mutation lease on app.example.com free, then send the PUT with the same session", ""},
+		{"mutation lease on app.example.com free, then go on with the test of the roles", ""},
 		{"mutation lease on app.example.com free and pay.example.com", "pay.example.com"},
 		{"mutation lease on app.example.com free and pay.example.com is open for this hunt", "pay.example.com is open for this hunt"},
 		{"mutation lease (held by #94) released\na login for victim@example.com", "a login for victim@example.com"},
@@ -173,6 +179,18 @@ func TestReservationNeedsNobody(t *testing.T) {
 		{ID: 5, Kind: BlockerQuestion, Text: "Is the mutation lease of app.example.com free?", Since: at(1)},
 	}, nil)
 	if len(got) != 2 || got[0].ID != 3 || got[0].Needs != "a second test account" || !slices.Equal(got[0].Same, []int64{4}) || got[1].ID != 5 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Opening a host answers only what needs nothing but the host.
+func TestOpenedHostLeavesTheRest(t *testing.T) {
+	at := func(m int) time.Time { return time.Date(2026, 1, 1, 0, m, 0, 0, time.UTC) }
+	got := needsPerson([]Blocker{
+		{ID: 1, Kind: BlockerFact, Text: "the payment page is closed", Needs: "the operator opens pay.example.org for this hunt", Since: at(1)},
+		{ID: 2, Kind: BlockerFact, Text: "the payment was not tested", Needs: "the operator approves pay.example.org and provides a second test account", Since: at(2)},
+	}, []HostAsk{{Host: "pay.example.org", Decided: at(3)}})
+	if len(got) != 1 || got[0].ID != 2 {
 		t.Fatalf("%+v", got)
 	}
 }
