@@ -89,7 +89,7 @@ func mcpClaudePlansRole(role, actor, base string, args map[string]any) map[strin
 		return mcpText(fmt.Sprintf("plan %q added (id %d)", label, id))
 
 	case "enable", "disable":
-		id := argInt(args, "id")
+		id := int64(argInt(args, "id", 0))
 		p, err := db.GetClaudePlan(id)
 		if err != nil || p == nil {
 			return mcpErr(fmt.Errorf("plan not found"))
@@ -105,7 +105,7 @@ func mcpClaudePlansRole(role, actor, base string, args map[string]any) map[strin
 		return mcpText(fmt.Sprintf("plan %q %sd", p.Label, action))
 
 	case "remove":
-		id := argInt(args, "id")
+		id := int64(argInt(args, "id", 0))
 		p, err := db.GetClaudePlan(id)
 		if err != nil || p == nil {
 			return mcpErr(fmt.Errorf("plan not found"))
