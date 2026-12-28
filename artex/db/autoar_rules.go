@@ -104,7 +104,7 @@ var (
 // with the places of huntRecursiveDeletePattern: an agent may tidy up its own folders.
 var huntDeleteEquivalentsPattern = `\b(?:rmtree|removedirs)\s*\(\s*` + ruleForeignPath +
 	`|\bfs\s*(?:\.\s*promises\s*)?\.\s*(?:rm|rmSync|rmdir|rmdirSync)\s*\(\s*` + ruleForeignPath + `[^)]{0,200}\brecursive` + ruleQuote + `?\s*:\s*true\b` +
-	`|\bfind\s+(?:-[HLP]\s+)*` + ruleForeignPath + `(?:[^;&|\n\\]|\\[^nr])*\s-delete\b` +
+	`|\bfind\s+(?:-[HLP]\s+)*` + ruleForeignPath + `(?:(?:[^;&|\n\\]|\\[^nr])*\s)?-delete\b` +
 	`|(?i:\bRemove-Item\b(?:[^|;&\n\r\\"]|\\[^n])*?[ \t]+-(?:r|rec|recurse)\b)`
 
 // ruleForeignPath is the start of a path outside the folders of hunts and chats.

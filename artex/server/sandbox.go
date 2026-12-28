@@ -316,7 +316,7 @@ func readTaskScope(ctx context.Context, pg *db.DB, dataDir, taskID string, openA
 		errs = append(errs, err)
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
-		return info, errors.Join(errs...)
+		return info, rules, errors.Join(errs...)
 	}
 	// Company grants are frozen at operator-approval time in task_scope_egress.
 	// Reading live company_scope/assets here let the planner's add_company_scope
@@ -328,7 +328,7 @@ func readTaskScope(ctx context.Context, pg *db.DB, dataDir, taskID string, openA
 			if ctx.Err() != nil {
 				info.ScopeDomains = nil
 				info.ScopeCIDRs = nil
-				return info, errors.Join(errs...)
+				return info, rules, errors.Join(errs...)
 			}
 			continue
 		}
@@ -366,7 +366,7 @@ func readTaskScope(ctx context.Context, pg *db.DB, dataDir, taskID string, openA
 		errs = append(errs, err)
 		info.ScopeDomains = nil
 		info.ScopeCIDRs = nil
-		return info, errors.Join(errs...)
+		return info, rules, errors.Join(errs...)
 	}
 	// Global asset rules are blocks by definition. Task-level block rules must
 	// reach the same egress policy as the target gate; otherwise worker sockets

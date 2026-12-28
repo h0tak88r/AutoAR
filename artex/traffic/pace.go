@@ -41,6 +41,9 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 		s.paced.Store(id, struct{}{})
 	}
 	if owner := egress.OwnerOf(auth); owner != "" {
+		if strings.HasPrefix(owner, "task-") || strings.HasPrefix(owner, "chat-") {
+			owner, _, _ = strings.Cut(owner, ".") // its signature was checked and is nobody else's business
+		}
 		s.owners.Store(id, owner)
 	}
 	if s.t != nil && s.t.chainedConn(f.ConnContext.ClientConn) {
