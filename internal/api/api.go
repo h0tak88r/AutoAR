@@ -528,11 +528,9 @@ func SetupAPI() *gin.Engine {
 	// Public: SPA reads these before login (no JWT). While auth is enforced,
 	// /api/config returns only version + auth flags without a valid token.
 	r.GET("/api/config", apiConfigHandler)
-	r.POST("/api/settings", auth, requireAdmin(), apiUpdateSettingsHandler)
-	r.GET("/api/settings/values", auth, requireAdmin(), apiSettingValues)
-	// Read-only health view for Settings ▸ Subfinder API keys. Admin-gated like
-	// the save endpoint: it reports which providers are configured, which is a
-	// hint about the deployment even though it returns no key material.
+	r.POST("/api/settings", auth, apiUpdateSettingsHandler)
+	r.GET("/api/settings/values", auth, apiSettingValues)
+	// Settings ▸ Keys, one of the pages that members do not have (memberClosedPaths).
 	r.GET("/api/settings/provider-health", auth, requireAdmin(), apiProviderHealth)
 	r.POST("/api/settings/pd-keys/test", auth, requireAdmin(), apiTestPDKeys)
 	r.POST("/api/settings/subfinder-keys/check", auth, requireAdmin(), apiCheckSubfinderKeys)
@@ -610,37 +608,37 @@ func SetupAPI() *gin.Engine {
 		apiGroup.DELETE("/findings/:id/files/:fid", apiDeleteFindingFile)
 		apiGroup.GET("/notifications", apiListNotifications)
 		apiGroup.POST("/notifications/read", apiReadNotifications)
-		apiGroup.GET("/settings/discord", requireAdmin(), apiDiscordSettings)
-		apiGroup.POST("/settings/discord", requireAdmin(), apiSaveDiscordSettings)
-		apiGroup.GET("/settings/discord/channels", requireAdmin(), apiDiscordChannels)
-		apiGroup.POST("/settings/discord/test", requireAdmin(), apiTestDiscord)
-		// Credentials manager — admin-only (test-credential secrets). All-static
+		apiGroup.GET("/settings/discord", apiDiscordSettings)
+		apiGroup.POST("/settings/discord", apiSaveDiscordSettings)
+		apiGroup.GET("/settings/discord/channels", apiDiscordChannels)
+		apiGroup.POST("/settings/discord/test", apiTestDiscord)
+		// Credentials manager. All-static
 		// segments (id travels in body/query) so there's no httprouter wildcard
 		// conflict with /credentials/scan and /credentials/watch.
-		apiGroup.GET("/credentials", requireAdmin(), apiListCredentials)
-		apiGroup.POST("/credentials/scan", requireAdmin(), apiCredentialsScan)
-		apiGroup.POST("/credentials/watch", requireAdmin(), apiSetCredentialWatch)
-		apiGroup.POST("/credentials/claim", requireAdmin(), apiClaimCredentialNow)
-		apiGroup.GET("/credentials/reveal", requireAdmin(), apiRevealCredential)
-		apiGroup.POST("/credentials/delete", requireAdmin(), apiDeleteCredential)
+		apiGroup.GET("/credentials", apiListCredentials)
+		apiGroup.POST("/credentials/scan", apiCredentialsScan)
+		apiGroup.POST("/credentials/watch", apiSetCredentialWatch)
+		apiGroup.POST("/credentials/claim", apiClaimCredentialNow)
+		apiGroup.GET("/credentials/reveal", apiRevealCredential)
+		apiGroup.POST("/credentials/delete", apiDeleteCredential)
 		// Hand-entered credentials, for platforms with no claim API
 		// (bugbounty.sa) and programs that grant them out of band.
-		apiGroup.POST("/credentials/manual", requireAdmin(), apiUpsertManualCredential)
+		apiGroup.POST("/credentials/manual", apiUpsertManualCredential)
 		// Test accounts the hunter (or an agent over MCP test_accounts) holds on a
 		// host — separate from the platform-issued credentials above. The list holds
 		// no password, so members see it too.
 		apiGroup.GET("/test-accounts", apiListHuntAccounts)
-		apiGroup.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
-		apiGroup.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
-		apiGroup.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
-		apiGroup.DELETE("/test-accounts/:id/sign-ins/:site", requireAdmin(), apiForgetSignIn)
+		apiGroup.POST("/test-accounts", apiSaveHuntAccount)
+		apiGroup.GET("/test-accounts/:id/reveal", apiRevealHuntAccount)
+		apiGroup.DELETE("/test-accounts/:id", apiDeleteHuntAccount)
+		apiGroup.DELETE("/test-accounts/:id/sign-ins/:site", apiForgetSignIn)
 
 		registerAnnouncementRoutes(apiGroup)
 
 		// HackerOne per-account web sessions (needed for H1 GraphQL claiming).
-		apiGroup.GET("/credentials/h1-sessions", requireAdmin(), apiListH1Sessions)
-		apiGroup.POST("/credentials/h1-session", requireAdmin(), apiSetH1Session)
-		apiGroup.POST("/credentials/h1-session/delete", requireAdmin(), apiDeleteH1Session)
+		apiGroup.GET("/credentials/h1-sessions", apiListH1Sessions)
+		apiGroup.POST("/credentials/h1-session", apiSetH1Session)
+		apiGroup.POST("/credentials/h1-session/delete", apiDeleteH1Session)
 		apiGroup.POST("/findings/import-scan", apiFindingsImportScan)
 		apiGroup.POST("/findings/bulk-delete", apiFindingsBulkDelete)
 		apiGroup.POST("/findings/bulk-add", apiFindingsBulkAdd)
@@ -698,7 +696,7 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/money/budget", requireAdmin(), apiMoneySetBudget)
 		apiGroup.POST("/money/fx-refresh", requireAdmin(), apiMoneyRefreshFX)
 		// Self health snapshot for Settings ▸ System (DB, disk, memory, uptime).
-		apiGroup.GET("/health/detailed", requireAdmin(), apiHealthDetailed)
+		apiGroup.GET("/health/detailed", apiHealthDetailed)
 
 		apiGroup.GET("/digest/preview", apiDigestPreview)
 		apiGroup.POST("/digest/send", apiDigestSend)
@@ -806,17 +804,15 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/chaos/subdomains", apiChaosSubdomains) // Chaos dataset subdomain lookup
 		apiGroup.GET("/scope/platforms", apiScopePlatforms)
 		// Multi-account management (multiple accounts per platform)
-		// Account inventory + credential reveals are admin-only: viewers must not
-		// read platform tokens/keys (the read-only middleware only blocks mutations).
-		apiGroup.GET("/accounts", requireAdmin(), apiListBBPAccounts)
-		apiGroup.POST("/accounts", requireAdmin(), apiUpsertBBPAccount)
-		apiGroup.POST("/accounts/:id/toggle", requireAdmin(), apiToggleBBPAccount)
+		apiGroup.GET("/accounts", apiListBBPAccounts)
+		apiGroup.POST("/accounts", apiUpsertBBPAccount)
+		apiGroup.POST("/accounts/:id/toggle", apiToggleBBPAccount)
 		apiGroup.POST("/accounts/:id/money-share", requireAdmin(), apiSetBBPAccountMoneyShare)
-		apiGroup.GET("/accounts/:id/check", requireAdmin(), apiCheckBBPAccount)
-		apiGroup.GET("/accounts/:id/reveal", requireAdmin(), apiRevealBBPAccount)
-		apiGroup.GET("/accounts/:id/totp", requireAdmin(), apiAccountTOTP)
-		apiGroup.GET("/config/reveal", requireAdmin(), apiRevealEnvSecret)
-		apiGroup.DELETE("/accounts/:id", requireAdmin(), apiDeleteBBPAccount)
+		apiGroup.GET("/accounts/:id/check", apiCheckBBPAccount)
+		apiGroup.GET("/accounts/:id/reveal", apiRevealBBPAccount)
+		apiGroup.GET("/accounts/:id/totp", apiAccountTOTP)
+		apiGroup.GET("/config/reveal", apiRevealEnvSecret)
+		apiGroup.DELETE("/accounts/:id", apiDeleteBBPAccount)
 		// Program Lookup (keyword/domain → bug-bounty program) catalog
 		apiGroup.GET("/assets/program-lookup", apiProgramLookup)
 		apiGroup.POST("/assets/program-sync", apiProgramSync)
@@ -845,17 +841,17 @@ func SetupAPI() *gin.Engine {
 		// Continuous re-scan + periodic digest (Monitor extension): everybody
 		// reads its state, and it is configured in Settings.
 		apiGroup.GET("/rescan-digest", apiRescanDigestStatus)
-		apiGroup.POST("/rescan-digest/config", requireAdmin(), apiRescanDigestConfig)
+		apiGroup.POST("/rescan-digest/config", apiRescanDigestConfig)
 		apiGroup.POST("/scope/watch-test", apiProgramWatchTest)
 		apiGroup.GET("/scope/debug", apiProgramScopeDebug)
-		// AI provider management (Settings ▸ AI Providers) — admin only.
-		apiGroup.GET("/ai/providers", requireAdmin(), apiAIProviders)
-		apiGroup.GET("/ai/models", requireAdmin(), apiAIModels)
-		apiGroup.POST("/ai/test", requireAdmin(), apiAITest)
-		apiGroup.POST("/ai/keys", requireAdmin(), apiAIKeys)
-		apiGroup.GET("/ai/usage", requireAdmin(), apiAIUsage)
-		apiGroup.GET("/ai/quota", requireAdmin(), apiAIQuota)
-		apiGroup.GET("/ai/free", requireAdmin(), apiAIFree)
+		// AI provider management (Settings ▸ AI Providers).
+		apiGroup.GET("/ai/providers", apiAIProviders)
+		apiGroup.GET("/ai/models", apiAIModels)
+		apiGroup.POST("/ai/test", apiAITest)
+		apiGroup.POST("/ai/keys", apiAIKeys)
+		apiGroup.GET("/ai/usage", apiAIUsage)
+		apiGroup.GET("/ai/quota", apiAIQuota)
+		apiGroup.GET("/ai/free", apiAIFree)
 
 		apiGroup.POST("/findings/report-batch", apiReportFindingsBatch)
 		// KeyHack templates
@@ -863,28 +859,27 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/keyhacks/search", apiSearchKeyhacks)
 		// System & Templates
 		apiGroup.GET("/system/metrics", apiGetSystemMetrics)
-		apiGroup.GET("/system/limits", requireAdmin(), apiGetRuntimeLimits)
+		apiGroup.GET("/system/limits", apiGetRuntimeLimits)
 		apiGroup.GET("/system/heap", requireAdmin(), apiHeapProfile)
 		apiGroup.GET("/nuclei/templates", apiListNucleiTemplates)
 		// Security Lab — JWT HMAC secret brute-force (client-side analyzer calls this)
 		apiGroup.POST("/jwt/brute", apiJWTBrute)
-		// Claude subscription plans: members add their own, admin sees all.
+		// Claude subscription plans and Anthropic API keys (Settings ▸ AI Providers).
 		apiGroup.GET("/claude-plans", apiListClaudePlans)
 		apiGroup.POST("/claude-plans", apiAddClaudePlan)
 		apiGroup.POST("/claude-plans/:id/toggle", apiToggleClaudePlan)
 		apiGroup.DELETE("/claude-plans/:id", apiDeleteClaudePlan)
-		// Anthropic API keys: members add their own, admin sees all.
 		apiGroup.GET("/anthropic-keys", apiListAnthropicKeys)
 		apiGroup.POST("/anthropic-keys", apiAddAnthropicKey)
 		apiGroup.POST("/anthropic-keys/:id/toggle", apiToggleAnthropicKey)
 		apiGroup.DELETE("/anthropic-keys/:id", apiDeleteAnthropicKey)
 
-		// Scan nodes: remote VPSes for heavy scans (admin only).
-		apiGroup.GET("/scan-nodes", requireAdmin(), apiListScanNodes)
-		apiGroup.POST("/scan-nodes", requireAdmin(), apiAddScanNode)
-		apiGroup.POST("/scan-nodes/:id/toggle", requireAdmin(), apiToggleScanNode)
-		apiGroup.POST("/scan-nodes/:id/check", requireAdmin(), apiCheckScanNode)
-		apiGroup.DELETE("/scan-nodes/:id", requireAdmin(), apiDeleteScanNode)
+		// Scan nodes: remote VPSes for heavy scans.
+		apiGroup.GET("/scan-nodes", apiListScanNodes)
+		apiGroup.POST("/scan-nodes", apiAddScanNode)
+		apiGroup.POST("/scan-nodes/:id/toggle", apiToggleScanNode)
+		apiGroup.POST("/scan-nodes/:id/check", apiCheckScanNode)
+		apiGroup.DELETE("/scan-nodes/:id", apiDeleteScanNode)
 
 		// Report Templates: for admins and members alike.
 		apiGroup.GET("/report-templates", apiListReportTemplates)
@@ -906,11 +901,11 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/bxss/reports/:id", apiGetBlindXSSReport)
 		apiGroup.DELETE("/bxss/reports/:id", apiDeleteBlindXSSReport)
 
-		apiGroup.GET("/proxies", requireAdmin(), listProxies)
-		apiGroup.POST("/proxies", requireAdmin(), createProxy)
-		apiGroup.PATCH("/proxies/:id", requireAdmin(), updateProxy)
-		apiGroup.DELETE("/proxies/:id", requireAdmin(), deleteProxy)
-		apiGroup.POST("/proxies/:id/test", requireAdmin(), testProxy)
+		apiGroup.GET("/proxies", listProxies)
+		apiGroup.POST("/proxies", createProxy)
+		apiGroup.PATCH("/proxies/:id", updateProxy)
+		apiGroup.DELETE("/proxies/:id", deleteProxy)
+		apiGroup.POST("/proxies/:id/test", testProxy)
 	}
 
 	// Scan endpoints

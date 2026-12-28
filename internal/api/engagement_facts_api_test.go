@@ -173,7 +173,7 @@ func TestEngagementFactsOutliveTheCard(t *testing.T) {
 	}
 }
 
-// A member sees no finding of a private scan on a fact, and no password in it.
+// A member sees no finding of a private scan on a fact.
 func TestEngagementFactsForMembers(t *testing.T) {
 	withTestDB(t)
 	pub := &db.Finding{Title: "shared", Host: "a.example.com", ScanID: "scan-shared"}
@@ -200,11 +200,11 @@ func TestEngagementFactsForMembers(t *testing.T) {
 		t.Fatalf("admin sees %+v", admin)
 	}
 	member := engagementFactRows(t, engagementFactsRouter("member"), "h1|acme")
-	if len(member) != 1 || !slices.Equal(member[0].Findings, []int64{pub.ID}) || strings.Contains(member[0].Text, "Tr0ub4dor-example") {
+	if len(member) != 1 || !slices.Equal(member[0].Findings, []int64{pub.ID}) || !strings.Contains(member[0].Text, "Tr0ub4dor-example") {
 		t.Fatalf("member sees %+v", member)
 	}
 	text, _ := mcpToolText(t, mcpCallToolRole(mcpRoleMember, "tasks", map[string]any{"action": "get", "id": "h1|acme"}))
-	if strings.Contains(text, "Tr0ub4dor-example") || !strings.Contains(text, "signs in with") {
+	if !strings.Contains(text, "signs in with Tr0ub4dor-example") {
 		t.Fatalf("member's get: %s", text)
 	}
 	if res := mcpCallToolRole(mcpRoleMember, "tasks", args()); res["isError"] != true {

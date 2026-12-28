@@ -32,10 +32,10 @@ var mcpCapturedTrafficTool = mcpTool{
 	Description: "Recorded request/response exchanges from the operator's recording proxy, one tool by `action`: " +
 		"list (filters: target = a host and everything under it, program, method, status, scan_id, finding_id, limit, offset — header values and bodies are redacted) | " +
 		"get (id: one exchange, redacted) | " +
-		"reveal (id: the raw request and response, headers and bodies in full — ADMIN ONLY, audited) | " +
+		"reveal (id: the raw request and response, headers and bodies in full; audited) | " +
 		"replay (id: re-send the recorded request and store the new response as a replay exchange; returns the redacted result and its new id) | " +
-		"attach (id, finding_id: fold this exchange onto the finding as a replayable PoC via its captured-traffic fields; auth headers are redacted in the evidence, for a member token every header value and body) | " +
-		"delete (id — ADMIN ONLY). Member tokens see every exchange redacted and cannot reveal or delete.",
+		"attach (id, finding_id: fold this exchange onto the finding as a replayable PoC via its captured-traffic fields; auth headers are redacted in the evidence) | " +
+		"delete (id).",
 	InputSchema: obj(map[string]any{
 		"action":     strProp("list | get | reveal | replay | attach | delete"),
 		"id":         intProp("exchange id (get/reveal/replay/attach/delete)"),
@@ -115,7 +115,7 @@ func redactedExchangeView(e *db.CapturedExchange) map[string]any {
 		"scan_id": e.ScanID, "finding_id": e.FindingID, "replay_of": e.ReplayOf, "note": e.Note,
 		"req_headers": redactHeaders(e.ReqHeaders), "req_body": redactBody(e.ReqBody),
 		"resp_headers": redactHeaders(e.RespHeaders), "resp_body": redactBody(e.RespBody),
-		"redacted": "header values and bodies are redacted (prefix+length) — reveal (admin only) returns the raw exchange",
+		"redacted": "header values and bodies are redacted (prefix+length) — reveal returns the raw exchange",
 	}
 }
 
@@ -240,7 +240,7 @@ func mcpCapturedTraffic(role, actor, _ string, args map[string]any) map[string]a
 		for _, e := range rows {
 			out = append(out, redactedExchangeView(e))
 		}
-		return mcpText(fmt.Sprintf("%d exchange(s) (total %d), headers and bodies redacted — reveal one by id (admin):\n%s", len(out), total, mcpJSON(out)))
+		return mcpText(fmt.Sprintf("%d exchange(s) (total %d), headers and bodies redacted — reveal one by id:\n%s", len(out), total, mcpJSON(out)))
 
 	case "get":
 		e, err := db.GetCapturedExchange(id)
@@ -250,9 +250,6 @@ func mcpCapturedTraffic(role, actor, _ string, args map[string]any) map[string]a
 		return mcpText(mcpJSON(redactedExchangeView(e)))
 
 	case "reveal":
-		if role != mcpRoleAdmin {
-			return mcpErr(fmt.Errorf("reveal is not available to this MCP token (captured traffic may hold live secrets; admin only)"))
-		}
 		e, err := db.GetCapturedExchange(id)
 		if err != nil {
 			return mcpErr(err)
@@ -267,9 +264,6 @@ func mcpCapturedTraffic(role, actor, _ string, args map[string]any) map[string]a
 		return mcpAttachExchange(role, actor, id, int64(argInt(args, "finding_id", 0)), argStr(args, "note"))
 
 	case "delete":
-		if role != mcpRoleAdmin {
-			return mcpErr(fmt.Errorf("delete is not available to this MCP token (admin only)"))
-		}
 		if err := db.DeleteCapturedExchange(id); err != nil {
 			return mcpErr(err)
 		}
@@ -360,9 +354,6 @@ func mcpAttachExchange(role, actor string, id, findingID int64, note string) map
 	if err != nil {
 		return mcpErr(err)
 	}
-	if role != mcpRoleAdmin {
-		redactExchange(e) // members read findings: attach must not reveal what reveal refuses
-	}
 	// Preserve any evidence already on the finding by passing it through the
 	// same traffic-folding helper update_finding uses. Scrub auth values so a
 	// token echoed in a body is not written into evidence either.
@@ -387,5 +378,5 @@ func mcpAttachExchange(role, actor string, id, findingID int64, note string) map
 		return res
 	}
 	auditActor(actor, "captured_traffic.attach", fmt.Sprintf("#%d", id), fmt.Sprintf("finding #%d", findingID))
-	return mcpText(fmt.Sprintf("attached captured exchange #%d to finding #%d as a replayable PoC (auth headers redacted in evidence, whole in the report that an admin copies)", id, findingID))
+	return mcpText(fmt.Sprintf("attached captured exchange #%d to finding #%d as a replayable PoC (auth headers redacted in evidence, whole in the report)", id, findingID))
 }

@@ -17,17 +17,16 @@ import (
 )
 
 // The routes of the page Test accounts, on the real auth chain wired as api.go
-// does. Who gets through on the production table is asserted by
-// TestAdminOnlyRoutesRejectViewer.
+// does.
 func huntAccountsRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	g := r.Group("/api", supabaseJWTAuth())
 	g.GET("/test-accounts", apiListHuntAccounts)
-	g.POST("/test-accounts", requireAdmin(), apiSaveHuntAccount)
-	g.GET("/test-accounts/:id/reveal", requireAdmin(), apiRevealHuntAccount)
-	g.DELETE("/test-accounts/:id", requireAdmin(), apiDeleteHuntAccount)
-	g.DELETE("/test-accounts/:id/sign-ins/:site", requireAdmin(), apiForgetSignIn)
+	g.POST("/test-accounts", apiSaveHuntAccount)
+	g.GET("/test-accounts/:id/reveal", apiRevealHuntAccount)
+	g.DELETE("/test-accounts/:id", apiDeleteHuntAccount)
+	g.DELETE("/test-accounts/:id/sign-ins/:site", apiForgetSignIn)
 	return r
 }
 
@@ -35,17 +34,6 @@ func TestHuntAccountsAPI(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := huntAccountsRouter()
 	pass := "fixture-" + strings.Repeat("q", 6) + "-07" // built at runtime: not a real credential
-
-	// Members read the list and nothing else.
-	for _, rt := range []struct{ method, path string }{
-		{http.MethodPost, "/api/test-accounts"},
-		{http.MethodGet, "/api/test-accounts/1/reveal"},
-		{http.MethodDelete, "/api/test-accounts/1"},
-	} {
-		if w := req(t, r, rt.method, rt.path, env.member, map[string]string{}); w.Code != http.StatusForbidden {
-			t.Errorf("member %s %s = %d, want 403", rt.method, rt.path, w.Code)
-		}
-	}
 
 	w := req(t, r, http.MethodPost, "/api/test-accounts", env.admin, map[string]string{
 		"host": "https://shop.example.com/login", "login": "victim@example.com", "secret": pass,
@@ -96,6 +84,9 @@ func TestHuntAccountsAPI(t *testing.T) {
 	if w.Code != http.StatusOK || full["secret"] != pass || full["login"] != "victim@example.com" {
 		t.Errorf("reveal = %d %s", w.Code, w.Body.String())
 	}
+	if w := req(t, r, http.MethodGet, "/api/test-accounts/"+id+"/reveal", env.member, nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), pass) {
+		t.Errorf("a member's reveal = %d %s", w.Code, w.Body.String())
+	}
 	if w := req(t, r, http.MethodGet, "/api/test-accounts/abc/reveal", env.admin, nil); w.Code != http.StatusBadRequest {
 		t.Errorf("reveal bad id = %d", w.Code)
 	}
@@ -133,101 +124,51 @@ type listedAccounts struct {
 	Total int                 `json:"total"`
 }
 
-// A member sees the accounts, and no password or token that somebody put into a note or
-// into the address. The admin sees all of it.
+// The list has no password for anybody; everybody can read one by the account's number.
 func TestHuntAccountsListForMembers(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := huntAccountsRouter()
-	add := func(login, secret, loginURL, note string) {
-		t.Helper()
-		if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "shop.example.com", Program: "acme", Platform: "h1", Login: login, Secret: secret, LoginURL: loginURL, Note: note, Source: "ui", Agent: "adm"}); err != nil {
-			t.Fatal(err)
-		}
+	pass := "Fixture-" + strings.Repeat("l", 6)
+	id, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "shop.example.com", Login: "one", Secret: pass, LoginURL: "https://shop.example.com/invite/a1b2c3", Note: "Owner of org 42", Source: "ui", Agent: "adm"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	const site = "https://shop.example.com"
-	for _, c := range []struct {
-		login, secret, url, note string
-		seenURL                  string
-		hidden                   bool // the note, or the address when there is no note
-	}{
-		{"plain", "horse", site + "/login", "Owner of org 42, holds order 17.", site + "/login", false},
-		{"nothing", "", "", "", "", false},
-		{"own", "horse7", "", "sign in with horse7", "", true},
-		{"short", "ab1", "", "sign in with ab1", "", true},
-		{"others", "", "", "same as own: horse7", "", true},
-		{"word", "", "", "Password is trumpets", "", true},
-		{"arabic", "", "", "الباسورد trumpets", "", true},
-		{"key", "", "", "api_key trumpets", "", true},
-		{"shape", "", "", "or try Trumpets9", "", true},
-		{"sign", "", "", "or try trumpet9!", "", true},
-		{"token", "", "", "sent a1b2c3d4e5f6a7b8c9d0 by mail", "", true},
-		{"link", "", "", "made at https://shop.example.com/signup, plan basic", "", false},
-		{"signing", "", "", "confirm at https://shop.example.com/c?u=trumpets", "", true},
-		{"query", "", "https://me:trumpet@shop.example.com/login?ticket=trumpets#trumpets", "", site + "/login", false},
-		{"path", "", site + "/invite/a1b2c3ffeeddccbbaa99", "", "", true},
-		{"noaddress", "", "ask trumpets", "", "", true},
-		// A link that signs in by itself has the token in its path too.
-		{"magic", "", "", "confirmed with https://shop.example.com/magic/a1b2c3e4f5a6b7c8d9e0", "", true},
-		{"magic-short", "", "", "confirmed with (https://shop.example.com/magic/a1b2c3d4e5f6)", "", true},
-		{"magic-bare", "", "", "confirmed with shop.example.com/magic/a1b2c3f4a5b6c7d8e9f0", "", true},
-		{"invited", "", "", "came by https://shop.example.com/invite/A1b2C3dEfGhI", "", true},
-		{"encoded-link", "", "", "came by https://shop.example.com/in%3Fu=trumpets", "", true},
-		{"signing-bare", "", "", "came by shop.example.com/in?u=trumpets", "", true},
-		{"objects", "", "", "made https://shop.example.com/v2/orders/ORD0012345 and https://shop.example.com/teams/hunt-2026/items/17.", "", false},
-		{"path-short", "", site + "/magic/a1b2c3d4e5f6", "", "", true},
-		{"path-params", "", site + "/en-us/oauth2/v2.0/login;jsessionid=a1b2c3d4e5f6?x=1", "", site + "/en-us/oauth2/v2.0/login", false},
-		{"path-encoded", "", site + "/login%3Fu=trumpets", "", "", true},
-	} {
-		add(c.login, c.secret, c.url, c.note)
-		var member, admin listedAccounts
-		w := req(t, r, http.MethodGet, "/api/test-accounts?limit=1", env.member, nil)
-		decodeJSON(t, w.Body.Bytes(), &member)
-		if w.Code != http.StatusOK || len(member.Rows) != 1 {
-			t.Fatalf("%s: %d %s", c.login, w.Code, w.Body.String())
+	for who, token := range map[string]string{"admin": env.admin, "member": env.member} {
+		var list listedAccounts
+		w := req(t, r, http.MethodGet, "/api/test-accounts?limit=1", token, nil)
+		decodeJSON(t, w.Body.Bytes(), &list)
+		if len(list.Rows) != 1 || list.Rows[0].Note != "Owner of org 42" || list.Rows[0].LoginURL != "https://shop.example.com/invite/a1b2c3" || !list.Rows[0].HasSecret || strings.Contains(w.Body.String(), pass) {
+			t.Errorf("%s: %s", who, w.Body)
 		}
-		note := c.note
-		if c.hidden {
-			note = ""
-		}
-		if m := member.Rows[0]; m.Login != c.login || m.Note != note || m.LoginURL != c.seenURL || m.MadeBy != "adm" ||
-			m.NoteHidden != (c.hidden && c.note != "") || m.LoginURLHidden != (c.hidden && c.note == "") {
-			t.Errorf("%s: a member gets %+v", c.login, m)
-		}
-		if body := strings.ToLower(w.Body.String()); strings.Contains(body, "trumpet") || strings.Contains(body, "a1b2c3") || strings.Contains(body, "horse") {
-			t.Errorf("%s: a member gets a secret: %s", c.login, body)
-		}
-		decodeJSON(t, req(t, r, http.MethodGet, "/api/test-accounts?limit=1", env.admin, nil).Body.Bytes(), &admin)
-		if a := admin.Rows[0]; a.Note != c.note || a.LoginURL != c.url || a.NoteHidden || a.LoginURLHidden {
-			t.Errorf("%s: the admin gets %+v", c.login, a)
+		if w := req(t, r, http.MethodGet, "/api/test-accounts/"+jsonID(id)+"/reveal", token, nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), pass) {
+			t.Errorf("%s reads it: %d %s", who, w.Code, w.Body)
 		}
 	}
 }
 
-// Neither does a member read a password or a token that stands in the login, or behind a
-// site that was typed without https://.
-func TestHuntAccountsLoginAndSiteForMembers(t *testing.T) {
-	env := newMemberPagesEnv(t)
-	r := huntAccountsRouter()
-	for _, c := range []struct{ host, login, secret, seen string }{
-		{"shop.example.com", "one@example.com:ab1!", "ab1!", "shop.example.com one@example.com:(hidden)"},
-		{"shop.example.com", "two@example.com", "trumpets-77", "shop.example.com two@example.com"},
-		{"shop.example.com", "three@example.com:trumpets-77", "", "shop.example.com three@example.com:(hidden)"},
-		{"shop.example.com", "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", "", "shop.example.com (hidden)"},
-		{"shop.example.com", "x1y2-a1b2c3d4e5f6a7b8c9d0", "", "shop.example.com (hidden)"},
-		{"shop.example.com", "autoar-tester-2026", "", "shop.example.com autoar-tester-2026"},
-		{"shop.example.com", "acmetester1734867890a", "", "shop.example.com acmetester1734867890a"},
-		{"shop.example.com", "tester+x9y8z7w6v5u4t3s2@example.com", "", "shop.example.com tester+x9y8z7w6v5u4t3s2@example.com"},
-		{"shop.example.com?u=a1b2c3d4e5f6a7b8c9d0", "four", "", "shop.example.com four"},
-		{"shop.example.com#a1b2c3d4e5f6a7b8c9d0", "five", "", "shop.example.com five"},
+// A hunt is told which accounts it was not given. A password or a token that stands in the
+// login stays out of that text.
+func TestLoginInTheTextOfAHunt(t *testing.T) {
+	withTestDB(t)
+	if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "shop.example.com", Login: "two@example.com", Secret: "trumpets-77"}); err != nil {
+		t.Fatal(err)
+	}
+	mask, err := huntAccountMask()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ login, secret, want string }{
+		{"one@example.com:ab1!", "ab1!", "one@example.com:(hidden)"},
+		{"two@example.com", "trumpets-77", "two@example.com"},
+		{"three@example.com:trumpets-77", "", "three@example.com:(hidden)"},
+		{"a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6", "", "(hidden)"},
+		{"x1y2-a1b2c3d4e5f6a7b8c9d0", "", "(hidden)"},
+		{"autoar-tester-2026", "", "autoar-tester-2026"},
+		{"acmetester1734867890a", "", "acmetester1734867890a"},
+		{"tester+x9y8z7w6v5u4t3s2@example.com", "", "tester+x9y8z7w6v5u4t3s2@example.com"},
 	} {
-		if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: c.host, Login: c.login, Secret: c.secret}); err != nil {
-			t.Fatal(err)
-		}
-		var list listedAccounts
-		w := req(t, r, http.MethodGet, "/api/test-accounts?limit=1", env.member, nil)
-		decodeJSON(t, w.Body.Bytes(), &list)
-		if len(list.Rows) != 1 || list.Rows[0].Host+" "+list.Rows[0].Login != c.seen {
-			t.Errorf("%s on %s: a member gets %s", c.login, c.host, w.Body.String())
+		if got := accountLogin(&db.TargetTestAccount{ID: 1, Host: "shop.example.com", Login: c.login, Secret: c.secret}, mask); got != c.want {
+			t.Errorf("%s: %q, want %q", c.login, got, c.want)
 		}
 	}
 }
@@ -310,9 +251,7 @@ func TestHuntAccountsLocked(t *testing.T) {
 	if code, body := as(roleAdmin, "GET", "/api/test-accounts/1/reveal", apiRevealHuntAccount); code != http.StatusConflict || !strings.Contains(body, huntengine.SecretEnv) {
 		t.Errorf("reveal = %d %s", code, body)
 	}
-	// Note and address cannot be compared with the password, so a member does not get them.
-	if _, body := as(roleMember, "GET", "/api/test-accounts", apiListHuntAccounts); !strings.Contains(body, `"has_password":true`) || !strings.Contains(body, `"note_hidden":true`) || strings.Contains(body, "org owner") ||
-		!strings.Contains(body, `"login_url_hidden":true`) || strings.Contains(body, "/in/") {
+	if _, body := as(roleMember, "GET", "/api/test-accounts", apiListHuntAccounts); !strings.Contains(body, `"has_password":true`) || !strings.Contains(body, "org owner") {
 		t.Errorf("a member gets %s", body)
 	}
 	if text, isErr := mcpToolText(t, mcpCallTool("test_accounts", map[string]any{"action": "reveal", "id": float64(id)})); !isErr || !strings.Contains(text, huntengine.SecretEnv) {

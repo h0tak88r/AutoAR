@@ -33,7 +33,7 @@ func (g *gateServer) retestOf(t *testing.T) (int64, *db.Conversation) {
 	return n, conv
 }
 
-// What a retest did shows a member no password that the hunt's own pages hide.
+// What a retest did shows a reader no password that the hunt's own pages hide.
 func TestRetestMessagesHideTheHuntsPasswords(t *testing.T) {
 	g := newGateServer(t)
 	g.s.autoar = testAutoARMode("")
@@ -53,7 +53,7 @@ func TestRetestMessagesHideTheHuntsPasswords(t *testing.T) {
 	base := "/api/conversations/" + strconv.FormatInt(conv.ID, 10) + "/messages"
 	for _, path := range []string{base, base + "?since=0", base + "/" + strconv.FormatInt(step, 10),
 		"/api/intercept/pending/" + strconv.FormatInt(ask, 10), "/api/intercept/history/" + strconv.FormatInt(ask, 10)} {
-		for role, want := range map[string]bool{"admin": true, "member": false} {
+		for role, want := range map[string]bool{"admin": true, "reader": false} {
 			w := httptest.NewRecorder()
 			g.s.Handler().ServeHTTP(w, signAs(httptest.NewRequest("GET", path, nil).WithContext(context.Background()), "bob", role, time.Now()))
 			if got := strings.Contains(w.Body.String(), secret); w.Code != 200 || got != want {

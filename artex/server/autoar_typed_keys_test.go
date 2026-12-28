@@ -20,7 +20,7 @@ import (
 	"github.com/Autumn-27/artex/server/typedkey"
 )
 
-// What members read of ARTEX's own prompts, tools and skills does not change, whatever an
+// What readers read of ARTEX's own prompts, tools and skills does not change, whatever an
 // admin types elsewhere.
 func TestShippedTextsStay(t *testing.T) {
 	texts := (&Server{m: &Manager{}, shippedSkills: "../skills"}).shippedTexts()
@@ -222,7 +222,7 @@ Secrets:
 	}
 }
 
-func TestMembersNeverSeeKeysAdminsTyped(t *testing.T) {
+func TestReadersNeverSeeKeysAdminsTyped(t *testing.T) {
 	g, do := memberServer(t, "")
 	g.s.skillDir, g.s.shippedSkills = t.TempDir(), "../skills"
 	if err := os.CopyFS(g.s.skillDir, os.DirFS("../skills")); err != nil {
@@ -262,9 +262,9 @@ func TestMembersNeverSeeKeysAdminsTyped(t *testing.T) {
 	answers := map[string]any{}
 	for _, path := range shipped {
 		var admin, member any
-		body := get("member", path)
+		body := get("reader", path)
 		if json.Unmarshal([]byte(get("admin", path)), &admin) != nil || json.Unmarshal([]byte(body), &member) != nil || !reflect.DeepEqual(admin, member) || strings.Contains(body, secretMask) {
-			t.Errorf("%s: a member reads something else than an admin: %.3000s", path, body)
+			t.Errorf("%s: a reader reads something else than an admin: %.3000s", path, body)
 		}
 		answers[path] = member
 	}
@@ -337,7 +337,7 @@ func TestMembersNeverSeeKeysAdminsTyped(t *testing.T) {
 	task := g.newTask(t, db.TaskCreateOptions{})
 	var used []string
 	for _, name := range slices.Sorted(maps.Keys(keys)) {
-		if name != "binary" { // a member does not read that file, but its keys are not known
+		if name != "binary" { // a reader does not read that file, but its keys are not known
 			used = append(used, "curl -H 'X-Token: "+keys[name]+"' -d 'password="+url.QueryEscape(keys[name])+"'")
 		}
 	}
@@ -391,7 +391,7 @@ func TestMembersNeverSeeKeysAdminsTyped(t *testing.T) {
 			if got := shows(get("admin", path)); !slices.Equal(got, want) {
 				t.Errorf("%s: admin %s shows %q, want %q", when, path, got, want)
 			}
-			if body := get("member", path); len(shows(body)) > 0 || !strings.Contains(body, secretMask) {
+			if body := get("reader", path); len(shows(body)) > 0 || !strings.Contains(body, secretMask) {
 				t.Errorf("%s: member %s shows %q: %.600s", when, path, shows(body), body)
 			}
 		}
@@ -421,11 +421,11 @@ func TestMembersNeverSeeKeysAdminsTyped(t *testing.T) {
 		"/api/traffic/hooks":                          {"hook", "hooknote"},
 		"/api/tools":                                  {"address", "command", "default", "script", "tooltext"}, // header values, the proxy and the body are hidden from admins too
 	})
-	if body := get("member", "/api/tools"); strings.Contains(body, "print(API_KEY)") || strings.Contains(body, letters+".example.com") {
-		t.Errorf("a member reads how a tool runs: %.600s", body)
+	if body := get("reader", "/api/tools"); strings.Contains(body, "print(API_KEY)") || strings.Contains(body, letters+".example.com") {
+		t.Errorf("a reader reads how a tool runs: %.600s", body)
 	}
-	if code, body := do("member", "GET", "/api/skills/typed-keys/files/data.bin", ""); code != 413 || strings.Contains(body, "binary") {
-		t.Errorf("a member reads a file that is no text: %d %s", code, body)
+	if code, body := do("reader", "GET", "/api/skills/typed-keys/files/data.bin", ""); code != 413 || strings.Contains(body, "binary") {
+		t.Errorf("a reader reads a file that is no text: %d %s", code, body)
 	}
 
 	// Gone from the tools, skills and prompts, and after a restart: the recordings stay hidden.
@@ -439,21 +439,21 @@ func TestMembersNeverSeeKeysAdminsTyped(t *testing.T) {
 	g.s.typed.known, g.s.typed.mask, g.s.typed.texts = false, nil, nil
 	check("deleted", recorded)
 
-	// None of this changes what a member reads of ARTEX's own.
+	// None of this changes what a reader reads of ARTEX's own.
 	for _, path := range shipped {
 		if strings.HasSuffix(path, "/rules") {
 			continue
 		}
 		var member any
-		if err := json.Unmarshal([]byte(get("member", path)), &member); err != nil || !reflect.DeepEqual(member, answers[path]) {
-			t.Errorf("%s: a member reads something else since: %v", path, err)
+		if err := json.Unmarshal([]byte(get("reader", path)), &member); err != nil || !reflect.DeepEqual(member, answers[path]) {
+			t.Errorf("%s: a reader reads something else since: %v", path, err)
 		}
 	}
 }
 
-// A member's request and an admin's can overlap: the text is stored after the request began,
+// A reader's request and an admin's can overlap: the text is stored after the request began,
 // or read before its keys are known.
-func TestMembersNeverSeeAKeyBeingTyped(t *testing.T) {
+func TestReadersNeverSeeAKeyBeingTyped(t *testing.T) {
 	g, _ := memberServer(t, "")
 	g.s.skillDir, g.s.shippedSkills = t.TempDir(), t.TempDir()
 	t.Cleanup(func() { _, _ = g.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, settingTypedKeys) })
@@ -469,7 +469,7 @@ func TestMembersNeverSeeAKeyBeingTyped(t *testing.T) {
 			before()
 			b, _ := os.ReadFile(file)
 			_, _ = w.Write(b)
-		})(w, withPrincipal(httptest.NewRequest("GET", "/", nil), Principal{Username: "bob", Method: AuthAutoAR, Role: roleMember}))
+		})(w, withPrincipal(httptest.NewRequest("GET", "/", nil), Principal{Username: "bob", Method: AuthAutoAR, Role: roleReader}))
 		return w.Body.String()
 	}
 	save := func(token string, before func()) {

@@ -57,12 +57,12 @@ server's **`captured_traffic`** tool:
 |----------|-----------|-------------------------------------------------------------------------|
 | `list`   | member+   | matching exchanges; **header values and bodies redacted** (prefix+length) |
 | `get`    | member+   | one exchange, redacted                                                  |
-| `reveal` | **admin** | the raw request/response in full; **audited**                           |
+| `reveal` | member+   | the raw request/response in full; **audited**                           |
 | `replay` | member+   | re-send a recorded request, store the new response (result redacted)    |
-| `attach` | member+   | fold an exchange onto a finding as a PoC (auth headers redacted in evidence; for a member as `get` shows it) |
-| `delete` | **admin** | remove one exchange; audited                                            |
+| `attach` | member+   | fold an exchange onto a finding as a PoC (auth headers redacted in evidence) |
+| `delete` | member+   | remove one exchange; audited                                            |
 
-Secret-safe by design: listings never echo a token, `reveal` is admin-only and
+Secret-safe by design: listings never echo a token, `reveal` is
 audited, and `attach` scrubs auth-header values (and anything that reuses them)
 out of the evidence written to a finding. Live secrets a target leaks still
 belong in `found_secrets`, not in captured traffic.

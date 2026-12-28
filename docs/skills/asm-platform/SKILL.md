@@ -241,8 +241,8 @@ but use `tasks`.
 `action=overview|transactions|sync|accounts|add_transaction|add_account|import_relay|
 import_qnb_statement|statement_status|add_recurring|delete_recurring|budget|thndr|
 recategorize`. Never move funds; this is accounting.
-Binance, Bybit, HackerOne and YesWeHack sync by themselves once a day: `overview` lists under `sync` how each
-account gets its figures, when it last synced and why it does not. Use `sync` only when that cannot wait.
+Binance and Bybit sync by themselves every hour, HackerOne and YesWeHack once a day:
+`overview` lists under `sync` how each account gets its figures, when it last synced and why it does not. Use `sync` only when that cannot wait.
 
 ## Platform admin — `admin` (ADMIN ONLY)
 

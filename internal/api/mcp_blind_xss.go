@@ -15,9 +15,7 @@ import (
 //
 // A report holds what fired in the victim's browser: cookies, localStorage,
 // sessionStorage and custom-JS output are live session secrets of a third
-// party. Admin tokens get them in full; member tokens get them masked (prefix
-// and length). The role is decided by mcpHandle from the bearer token — never
-// from tool arguments.
+// party.
 // ─────────────────────────────────────────────────────────────────────────────
 
 var mcpBlindXSSTool = mcpTool{
@@ -27,8 +25,7 @@ var mcpBlindXSSTool = mcpTool{
 		"edit_payload (id, and any field of create_payload: what you leave out stays) | " +
 		"toggle_payload (id: pause/resume) | delete_payload (id; also deletes its reports) | " +
 		"list_reports (optional payload_id, limit, offset) | get_report (id: uri, origin, referer, user agent, IP, cookies, storage, DOM excerpt) | delete_report (id) | " +
-		"list_callbacks (the callback addresses of hunts that were called, with their hits; waiting counts those nobody called yet). " +
-		"Member tokens see cookies, storage and custom-JS output masked.",
+		"list_callbacks (the callback addresses of hunts that were called, with their hits; waiting counts those nobody called yet).",
 	InputSchema: obj(map[string]any{
 		"action":             strProp("list_payloads | create_payload | edit_payload | toggle_payload | delete_payload | list_reports | get_report | delete_report | list_callbacks"),
 		"id":                 strProp("payload id (edit/toggle/delete_payload) or report id (get/delete_report)"),
@@ -71,18 +68,6 @@ func mcpBaseURL(c *gin.Context) string {
 	return scheme + "://" + c.Request.Host
 }
 
-// mcpMaskCaptured masks a captured secret for member tokens.
-func mcpMaskCaptured(v string) string {
-	if v == "" {
-		return ""
-	}
-	r := []rune(v)
-	if len(r) <= 4 {
-		return fmt.Sprintf("••••(%d chars, masked for member tokens)", len(r))
-	}
-	return fmt.Sprintf("%s…(%d chars, masked for member tokens)", string(r[:4]), len(r))
-}
-
 func mcpBXSSPayloadView(p db.BlindXSSPayload, base string) map[string]any {
 	src := "/bxss/p/" + p.ID
 	if base != "" {
@@ -102,13 +87,7 @@ func mcpBXSSPayloadView(p db.BlindXSSPayload, base string) map[string]any {
 	}
 }
 
-func mcpBXSSReportView(r db.BlindXSSReport, role string, full bool) map[string]any {
-	secret := func(v string) string {
-		if role == mcpRoleAdmin {
-			return v
-		}
-		return mcpMaskCaptured(v)
-	}
+func mcpBXSSReportView(r db.BlindXSSReport, full bool) map[string]any {
 	out := map[string]any{
 		"id": r.ID, "payload_id": r.PayloadID, "payload_name": r.PayloadName,
 		"uri": r.URI, "origin": r.Origin, "ip": r.IP, "is_duplicate": r.IsDuplicate,
@@ -120,18 +99,15 @@ func mcpBXSSReportView(r db.BlindXSSReport, role string, full bool) map[string]a
 	}
 	out["referer"] = r.Referer
 	out["user_agent"] = r.UserAgent
-	out["cookies"] = secret(r.Cookies)
-	out["local_storage"] = secret(r.LocalStorage)
-	out["session_storage"] = secret(r.SessionStorage)
-	out["extra"] = secret(r.Extra)
+	out["cookies"] = r.Cookies
+	out["local_storage"] = r.LocalStorage
+	out["session_storage"] = r.SessionStorage
+	out["extra"] = r.Extra
 	dom := r.DOM
 	if rr := []rune(dom); len(rr) > mcpBXSSDOMMax {
 		dom = string(rr[:mcpBXSSDOMMax]) + fmt.Sprintf("\n…(DOM truncated, %d chars total — full copy on the Blind XSS page)", len(rr))
 	}
 	out["dom"] = dom
-	if role != mcpRoleAdmin {
-		out["masked"] = "cookies, local_storage, session_storage and extra are masked for member tokens"
-	}
 	return out
 }
 
@@ -275,7 +251,7 @@ func mcpBlindXSS(role, actor, base string, args map[string]any) map[string]any {
 		}
 		out := make([]map[string]any, 0, len(rs))
 		for _, r := range rs {
-			out = append(out, mcpBXSSReportView(r, role, false))
+			out = append(out, mcpBXSSReportView(r, false))
 		}
 		return mcpText(mcpJSON(map[string]any{"reports": out, "total": total, "limit": limit, "offset": offset}))
 
@@ -287,10 +263,8 @@ func mcpBlindXSS(role, actor, base string, args map[string]any) map[string]any {
 		if err != nil || !found {
 			return mcpErr(fmt.Errorf("report %s not found", id))
 		}
-		if role == mcpRoleAdmin {
-			auditActor(actor, "bxss.report.read", id, "unmasked")
-		}
-		return mcpText(mcpJSON(mcpBXSSReportView(r, role, true)))
+		auditActor(actor, "bxss.report.read", id, "unmasked")
+		return mcpText(mcpJSON(mcpBXSSReportView(r, true)))
 
 	case "delete_report":
 		if err := needID(); err != nil {

@@ -118,7 +118,7 @@ func TestHuntMaySignUp(t *testing.T) {
 		}
 		task := x.e.created[len(x.e.created)-1]
 		if _, given := task["signup_grant"]; given || strings.Contains(fmt.Sprint(huntSent(task, "constraints")), "signup_mail") {
-			t.Errorf("sign-ups without the admin's word (%s)", role)
+			t.Errorf("sign-ups without a person's word (%s)", role)
 		}
 	}
 	made := len(x.e.created)
@@ -135,7 +135,10 @@ func TestHuntMaySignUp(t *testing.T) {
 		}
 	}
 	offered(true)
-	refused("a member", roleMember, http.StatusForbidden, "Only the admin")
+	if code, out := x.start(roleMember, map[string]any{"signups": true}); code != http.StatusCreated {
+		t.Errorf("a member: %d %v", code, out)
+	}
+	made++
 
 	// A hunt that was not created leaves no permission.
 	for says, status := range map[string]int{"The hunt was not started: no": http.StatusBadRequest, "no task number": http.StatusOK} {
@@ -275,12 +278,7 @@ func TestHuntGetsMoreSignups(t *testing.T) {
 		t.Errorf("the hunt is not told how it goes on: %s", says)
 	}
 
-	// Not for a member. An agent of a hunt has at most the token of the engine.
-	for method, path := range map[string]string{"GET": hunt.signupsPath(), "POST": hunt.signupsPath() + "/more"} {
-		if code, out := x.do("s1", method, path, nil, "X-Role", roleMember); code != http.StatusForbidden || out["limit"] != nil {
-			t.Errorf("%s by a member: %d %v", method, code, out)
-		}
-	}
+	// An agent of a hunt has at most the token of the engine.
 	t.Setenv("AUTOAR_JWT_SECRET", "unit-test-secret-key-please-ignore")
 	t.Setenv("AUTOAR_API_AUTH_DISABLED", "")
 	t.Setenv("DASHBOARD_USER", "ann")
@@ -303,8 +301,8 @@ func TestHuntGetsMoreSignups(t *testing.T) {
 	}
 	has(hunt, 5, 5)
 
-	code, out := x.do("s1", "POST", hunt.signupsPath()+"/more", nil)
-	is("5 more", code, out, 5, 10)
+	code, out := x.do("s1", "POST", hunt.signupsPath()+"/more", nil, "X-Role", roleMember)
+	is("5 more, by a member", code, out, 5, 10)
 	if code, out := x.ask("address", hunt.asks("host", "app.acme.example")); code != http.StatusCreated || out["left"] != 4.0 {
 		t.Errorf("the sixth: %d %v", code, out)
 	}
@@ -335,8 +333,8 @@ func TestHuntGetsMoreSignups(t *testing.T) {
 	}
 	log := x.audited("hunt.signups.more")
 	slices.Sort(log)
-	line := "ann-admin | hunt.signups.more | hunt " + hunt.task + " | at most "
-	if !slices.Equal(log, []string{line + "10 accounts", line + "15 accounts", line + "20 accounts"}) {
+	line := " | hunt.signups.more | hunt " + hunt.task + " | at most "
+	if !slices.Equal(log, []string{"ann-admin" + line + "15 accounts", "ann-admin" + line + "20 accounts", "ann-member" + line + "10 accounts"}) {
 		t.Errorf("audited: %q", log)
 	}
 
@@ -360,7 +358,7 @@ func TestHuntGetsMoreSignups(t *testing.T) {
 	}
 }
 
-// The same over MCP, for an admin's token only.
+// The same over MCP.
 func TestHuntGetsMoreSignupsOverMCP(t *testing.T) {
 	x := newSignupTest(t)
 	hunt := x.hunt()
@@ -375,10 +373,8 @@ func TestHuntGetsMoreSignupsOverMCP(t *testing.T) {
 		}
 	}
 	has(5)
-	for _, action := range []string{"signups_left", "signups_more"} {
-		if text, isErr := call(member, "hunt_runs", args(action)); !isErr || !strings.Contains(text, "admin role required") {
-			t.Errorf("%s by a member: %s", action, text)
-		}
+	if text, isErr := call(member, "hunt_runs", args("signups_left")); isErr || !strings.Contains(text, `"limit": 5`) {
+		t.Errorf("signups_left by a member: %s", text)
 	}
 	if got := mcpErrText(mcpCallToolRole(mcpRoleAdmin, "hunt_runs", args("signups_more"))); !strings.Contains(got, "only reads hunts") {
 		t.Errorf("the assistant inside AutoAR: %q", got)
@@ -389,8 +385,9 @@ func TestHuntGetsMoreSignupsOverMCP(t *testing.T) {
 		}
 	}
 	has(5)
-	for _, limit := range []int{10, 15, 20} {
-		if text, isErr := call(admin, "hunt_runs", args("signups_more")); isErr || !strings.Contains(text, fmt.Sprintf(`"limit": %d`, limit)) {
+	for i, tok := range []string{member, admin, admin} {
+		limit := 10 + 5*i
+		if text, isErr := call(tok, "hunt_runs", args("signups_more")); isErr || !strings.Contains(text, fmt.Sprintf(`"limit": %d`, limit)) {
 			t.Errorf("signups_more, want %d: %s", limit, text)
 		}
 	}
@@ -401,7 +398,7 @@ func TestHuntGetsMoreSignupsOverMCP(t *testing.T) {
 	if text, isErr := call(admin, "hunt_runs", map[string]any{"action": "signups_more", "id": "999999"}); !isErr || !strings.Contains(text, "may not sign up") {
 		t.Errorf("a hunt without sign-ups: %s", text)
 	}
-	if log := x.audited("hunt.signups.more"); len(log) != 3 || !strings.HasPrefix(log[0], "mcp-admin | hunt.signups.more | hunt "+hunt.task+" | at most 10 accounts") {
+	if log := x.audited("hunt.signups.more"); len(log) != 3 || !strings.HasPrefix(log[0], "mcp-member:team | hunt.signups.more | hunt "+hunt.task+" | at most 10 accounts") {
 		t.Errorf("audited: %q", log)
 	}
 }
@@ -603,15 +600,15 @@ func TestHuntSignsUpWithTheResearcherAddress(t *testing.T) {
 	if code, out := x.ask("mails", hunt.asks("address", mine)); code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["error"]), "Google ended") {
 		t.Errorf("no mailbox works: %d %v", code, out)
 	}
-	if code, _ := x.do("s1", "POST", "/api/settings/gmail/aliases", map[string]string{"aliases": saved}, "X-Role", roleMember); code != http.StatusForbidden {
+	if code, _ := x.do("s1", "POST", "/api/settings/gmail/aliases", map[string]string{"aliases": saved}, "X-Role", roleMember); code != http.StatusOK {
 		t.Errorf("a member saves them: %d", code)
 	}
 
 	// Over MCP they are checked the same way.
-	if got := fmt.Sprint(mcpSettingTool("set_setting", huntAliasesKey, "a@example.com")); !strings.Contains(got, "is not such an address") {
+	if got := fmt.Sprint(mcpSettingTool(mcpRoleAdmin, "set_setting", huntAliasesKey, "a@example.com")); !strings.Contains(got, "is not such an address") {
 		t.Errorf("over MCP: %s", got)
 	}
-	if got := fmt.Sprint(mcpSettingTool("set_setting", huntAliasesKey, "Hunter-7@bugcrowdninja.com"), mcpSettingTool("get_setting", huntAliasesKey, "")); !strings.Contains(got, "hunter-7@bugcrowdninja.com") || huntAliasFor("bc") != "hunter-7@bugcrowdninja.com" || huntAliasFor("h1") != "" {
+	if got := fmt.Sprint(mcpSettingTool(mcpRoleAdmin, "set_setting", huntAliasesKey, "Hunter-7@bugcrowdninja.com"), mcpSettingTool(mcpRoleAdmin, "get_setting", huntAliasesKey, "")); !strings.Contains(got, "hunter-7@bugcrowdninja.com") || huntAliasFor("bc") != "hunter-7@bugcrowdninja.com" || huntAliasFor("h1") != "" {
 		t.Errorf("over MCP: %s", got)
 	}
 }

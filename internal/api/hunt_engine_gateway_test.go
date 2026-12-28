@@ -155,7 +155,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 	call()
 	registerHuntGatewayRoutes(gin.New()) // AutoAR starts again
 	gw := huntLLM.Load()
-	if admin, member := trouble(roleAdmin), trouble(roleMember); member != "No AI model answers, so the hunts wait." || admin != member+" Settings, AI Providers says why." {
+	if admin, member := trouble(roleAdmin), trouble(roleMember); admin != "No AI model answers, so the hunts wait. Settings, AI Providers says why." || member != admin {
 		t.Fatalf("status = %q, for a member %q", admin, member)
 	}
 	call()

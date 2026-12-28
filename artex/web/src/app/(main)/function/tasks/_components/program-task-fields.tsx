@@ -340,7 +340,7 @@ export function AccountName({ account }: { account: HuntTestAccount }) {
   );
 }
 
-// ProgramAccounts are the test accounts AutoAR has for the program. Only an admin may read them.
+// ProgramAccounts are the test accounts AutoAR has for the program.
 export function ProgramAccounts({ state, dispatch }: Props) {
   const { program, accounts, accountsError } = state;
   React.useEffect(() => {

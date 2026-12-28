@@ -81,7 +81,7 @@ func quotaOf(ctx context.Context, p brain.Provider) aiQuota {
 	return a
 }
 
-// GET /api/ai/quota?provider=ID&tz=&refresh=1 (admin): what is left for every key of the
+// GET /api/ai/quota?provider=ID&tz=&refresh=1: what is left for every key of the
 // provider. One that does not tell comes with what AutoAR itself used today.
 func apiAIQuota(c *gin.Context) {
 	p, ok := providerFromRequest(c, c.Query("provider"))

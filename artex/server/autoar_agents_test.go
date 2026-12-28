@@ -86,7 +86,7 @@ func TestWorkingAgents(t *testing.T) {
 	}
 
 	// The worker of the running intent, before it asked any model.
-	if got := agents("member"); len(got) != 1 || got[0].Role != "worker" || got[0].Key != "intent:"+strconv.FormatInt(intent, 10) ||
+	if got := agents("reader"); len(got) != 1 || got[0].Role != "worker" || got[0].Key != "intent:"+strconv.FormatInt(intent, 10) ||
 		got[0].NodeID != strconv.FormatInt(intent, 10) || got[0].Title != "x" || got[0].Model != "" || got[0].Thinking {
 		t.Fatalf("idle worker = %+v", got)
 	}
@@ -107,8 +107,8 @@ func TestWorkingAgents(t *testing.T) {
 	if w := got[1]; w.Model != "answering-model" || !w.Answered || w.Thinking || w.Tool != "Bash" || !strings.Contains(w.Doing, "hunter2-secret") {
 		t.Fatalf("worker = %+v", w)
 	}
-	if w := agents("member")[1]; strings.Contains(w.Doing, "hunter2") || !strings.Contains(w.Doing, secretMask) {
-		t.Fatalf("a member sees the password of a test account: %q", w.Doing)
+	if w := agents("reader")[1]; strings.Contains(w.Doing, "hunter2") || !strings.Contains(w.Doing, secretMask) {
+		t.Fatalf("a reader sees the password of a test account: %q", w.Doing)
 	}
 	// Of several calls at once the one that still runs is shown, not the one that came back last.
 	for _, a := range []db.Activity{
@@ -130,13 +130,13 @@ func TestWorkingAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := agents("member"); got[0].Approval || !got[1].Approval {
+	if got := agents("reader"); got[0].Approval || !got[1].Approval {
 		t.Fatalf("waiting for an approval = %+v", got)
 	}
 	if err := m.pg.DecideInterceptPending(approve, "allowed"); err != nil {
 		t.Fatal(err)
 	}
-	if got := agents("member"); got[1].Approval {
+	if got := agents("reader"); got[1].Approval {
 		t.Fatalf("after the approval = %+v", got)
 	}
 	if _, err := task.Store.AppendActivity(db.Activity{NodeID: &intent, Worker: "work#1", Kind: "tool_result", Tool: "wait_for_lease", ToolUseID: "c1", Summary: "granted"}); err != nil {
@@ -209,7 +209,7 @@ func TestWorkingAgents(t *testing.T) {
 	}
 	// Right after a restart nobody works on the intent of the stopped server yet.
 	s.pendingResume.Store(task.ID, true)
-	for _, a := range agents("member") {
+	for _, a := range agents("reader") {
 		if a.Role == "worker" {
 			t.Fatalf("a worker of the stopped server is at work: %+v", a)
 		}
@@ -218,18 +218,18 @@ func TestWorkingAgents(t *testing.T) {
 
 	// While no model answers, the page is told when the hunt tries again.
 	var out reply
-	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.ModelRetryAt != nil {
+	if get("reader", "/api/exploration/agents?task="+task.ID, &out); out.ModelRetryAt != nil {
 		t.Fatalf("a hunt whose model answers tries again at %v", out.ModelRetryAt)
 	}
 	s.engine.modelFailed(task.ID, intent, time.Now())
-	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.ModelRetryAt == nil || time.Until(*out.ModelRetryAt) > time.Minute {
+	if get("reader", "/api/exploration/agents?task="+task.ID, &out); out.ModelRetryAt == nil || time.Until(*out.ModelRetryAt) > time.Minute {
 		t.Fatalf("a hunt without a model tries again at %v", out.ModelRetryAt)
 	}
 	if err := m.ApplyTaskPause(task.ID); err != nil {
 		t.Fatal(err)
 	}
 	out = reply{}
-	if get("member", "/api/exploration/agents?task="+task.ID, &out); out.Status != "paused" || out.ModelRetryAt != nil {
+	if get("reader", "/api/exploration/agents?task="+task.ID, &out); out.Status != "paused" || out.ModelRetryAt != nil {
 		t.Fatalf("status of a paused task = %q", out.Status)
 	}
 	for _, a := range out.Agents {
@@ -249,27 +249,27 @@ func TestWorkingAgents(t *testing.T) {
 			t.Fatal(err)
 		}
 		out = reply{}
-		if get("member", "/api/exploration/agents?task="+task.ID, &out); !slices.Equal(out.Questions, want) || out.Questions == nil {
+		if get("reader", "/api/exploration/agents?task="+task.ID, &out); !slices.Equal(out.Questions, want) || out.Questions == nil {
 			t.Fatalf("questions of a worker that is %s = %+v", state, out.Questions)
 		}
 	}
 
 	// The model of one session, kept in the database.
 	var model struct{ Model string }
-	if code := get("member", "/api/llm/answered?task="+task.ID+"&session=worker-i"+strconv.FormatInt(intent, 10), &model); code != 200 || model.Model != "answering-model" {
+	if code := get("reader", "/api/llm/answered?task="+task.ID+"&session=worker-i"+strconv.FormatInt(intent, 10), &model); code != 200 || model.Model != "answering-model" {
 		t.Fatalf("answered model = %d %+v", code, model)
 	}
-	if code := get("member", "/api/llm/answered?session="+worker, &model); code != 200 || model.Model != "answering-model" {
+	if code := get("reader", "/api/llm/answered?session="+worker, &model); code != 200 || model.Model != "answering-model" {
 		t.Fatalf("answered model by session = %d %+v", code, model)
 	}
 	model.Model = "unset"
-	if code := get("member", "/api/llm/answered?session=conv-0", &model); code != 200 || model.Model != "" {
+	if code := get("reader", "/api/llm/answered?session=conv-0", &model); code != 200 || model.Model != "" {
 		t.Fatalf("unknown session = %d %+v", code, model)
 	}
-	if code := get("member", "/api/llm/answered", nil); code != 400 {
+	if code := get("reader", "/api/llm/answered", nil); code != 400 {
 		t.Fatalf("no session = %d", code)
 	}
-	if code := get("member", "/api/exploration/agents?task=0", nil); code != 404 {
+	if code := get("reader", "/api/exploration/agents?task=0", nil); code != 404 {
 		t.Fatalf("unknown task = %d", code)
 	}
 }

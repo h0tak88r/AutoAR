@@ -35,7 +35,7 @@ func mcpFindingsView(role, view, by string, f db.FindingFilter) map[string]any {
 		if next > 0 {
 			answer["next_offset"] = next
 		}
-		return mcpAnswer(role, answer)
+		return mcpAnswer(answer)
 	}
 	return mcpErr(fmt.Errorf("view must be list, groups or shared"))
 }

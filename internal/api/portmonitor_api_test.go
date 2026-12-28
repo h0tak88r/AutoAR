@@ -214,7 +214,7 @@ func TestPortMonitorRoutesAreOpenToMembers(t *testing.T) {
 		{"POST", "/api/monitor/port-targets/:id/resume"},
 		{"DELETE", "/api/monitor/port-targets/:id"},
 	} {
-		if memberAdminOnlyPath(rt[0], rt[1]) {
+		if memberClosedPath(rt[1]) {
 			t.Errorf("%s %s must be open to members", rt[0], rt[1])
 		}
 	}

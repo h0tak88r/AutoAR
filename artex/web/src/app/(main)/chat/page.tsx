@@ -288,7 +288,7 @@ function Composer({
   );
 }
 
-// LLMProfileRow shows the active LLM config below the composer and lets an admin
+// LLMProfileRow shows the active LLM config below the composer and lets a person
 // switch it via a Popover. `selected` is the profile id or null for default.
 function LLMProfileRow({
   profiles,
@@ -1219,7 +1219,7 @@ export default function ChatPage() {
         /* Agent metadata is optional for rendering an existing conversation. */
       });
   }, []);
-  // Only an admin may read the profiles.
+  // Once the role is known.
   const admin = isAdmin(useCurrentUser().role);
   React.useEffect(() => {
     if (!admin) return;

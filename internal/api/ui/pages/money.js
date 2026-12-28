@@ -1224,7 +1224,7 @@
     return `
       <section class="money-card">
         <div class="money-card-head">
-          <h2 class="money-card-title">Accounts ${hint('Binance, Bybit, HackerOne and YesWeHack sync by themselves once a day, EGX prices every three hours. A source that fails is tried again every hour. Thndr has no interface to ask, and nsave and QNB come as statements.')}</h2>
+          <h2 class="money-card-title">Accounts ${hint('Binance and Bybit sync by themselves every hour, HackerOne and YesWeHack once a day, EGX prices every three hours. A source that fails is tried again every hour. Thndr has no interface to ask, and nsave and QNB come as statements.')}</h2>
           <div class="money-card-actions">
             <button class="btn btn-ghost money-mini" id="money-sync-thndr" type="button" title="Thndr can't be asked: enter or paste your holdings">Update Thndr</button>
             <button class="btn btn-ghost money-mini" id="money-import-statement" type="button" title="An nsave PDF, a QNB .xls or a CSV export. Rows that are there already are skipped.">Import statement</button>

@@ -115,7 +115,7 @@ func TestMoneySyncStates(t *testing.T) {
 	setMoneyEnv(t, true, true, false)
 	now := time.Now()
 	accts := []MoneyAccount{
-		{Name: "Binance", LastSync: moneyStamp(9 * time.Hour)},
+		{Name: "Binance", LastSync: moneyStamp(2 * time.Hour)},
 		{Name: "HackerOne", LastSync: moneyStamp(90 * time.Hour)}, // its token is gone
 		{Name: "Thndr", LastSync: moneyStamp(90 * time.Hour)},
 		{Name: "QNB", LastSync: moneyStamp(40 * 24 * time.Hour)},
@@ -141,9 +141,9 @@ QNB manual ready=false late=true synced=true through=2026-11-14
 	if got := states(); got != want {
 		t.Errorf("got\n%swant\n%s", got, want)
 	}
-	accts[0].LastSync = moneyStamp(28 * time.Hour)
+	accts[0].LastSync = moneyStamp(5 * time.Hour)
 	if got := states(); !strings.HasPrefix(got, "Binance auto ready=true late=true") {
-		t.Errorf("a missed day: %s", got)
+		t.Errorf("hours missed: %s", got)
 	}
 
 	// The page and an agent read the same.

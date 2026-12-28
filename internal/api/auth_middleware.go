@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -93,10 +94,10 @@ func supabaseJWTAuth() gin.HandlerFunc {
 		if role != roleAdmin && role != roleMember {
 			role = roleMember // unknown/mis-cased legacy values degrade to member
 		}
-		// Members use every AutoAR feature like the admin, except Settings,
-		// Money Management and the stored secrets (memberAdminOnlyPath). Each
-		// of those routes is also requireAdmin; this is the second lock.
-		if role != roleAdmin && memberAdminOnlyPath(c.Request.Method, c.FullPath()) {
+		// Members use all of AutoAR like the admin, except four pages
+		// (memberClosedPath). Each of those routes is also requireAdmin; this
+		// is the second lock.
+		if role != roleAdmin && memberClosedPath(c.FullPath()) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "not available to the member role"})
 			return
 		}
@@ -121,51 +122,38 @@ func isMutatingMethod(m string) bool {
 	}
 }
 
-// memberAdminOnlyPrefixes are the routes that stay the admin's for a member,
-// whatever the method: Settings (and what only its tabs use: users, audit,
-// backups, MCP tokens, AI providers and spend, system health and limits,
-// Discord), Money Management, and the stored secrets (platform
-// logins, program test credentials, test accounts on targets, revealed keys).
-// Every other AutoAR feature is open to members.
-var memberAdminOnlyPrefixes = []string{
-	"/api/settings/",
-	"/api/rescan-digest/config", // reading its state is open
+// memberClosedPaths are the routes of the four pages that members do not have: Users, MCP
+// Servers, Keys and Money Management. A backup and the memory of the process hold what is on
+// all four, so they are closed too. Everything else is open to members.
+var memberClosedPaths = []string{
 	"/api/users",
 	"/api/audit",
-	"/api/backup/",
 	"/api/mcp/",
-	"/api/ai/providers",
-	"/api/ai/models",
-	"/api/ai/test",
-	"/api/ai/keys",
-	"/api/ai/usage",
-	"/api/ai/quota",
-	"/api/ai/free",
-	"/api/health/detailed",
-	"/api/system/limits",
-	"/api/system/heap", // memory profile of the API process
+	"/api/settings/provider-health",
+	"/api/settings/pd-keys/",
+	"/api/settings/subfinder-keys/",
 	"/api/money",
-	"/api/credentials",
-	"/api/test-accounts", // the hunter's own logins on targets (passwords); the list is open
-	"/api/accounts",
-	"/api/config/reveal",
-	"/api/proxies",    // outbound proxy pool: endpoints carry proxy credentials (geo-routing)
-	"/api/scan-nodes", // remote scan VPSes with SSH keys
+	"/api/accounts/:id/money-share",
+	"/api/backup/",
+	"/api/system/heap",
 }
 
-// memberAdminOnlyPath reports whether a member is refused this route. Members
-// read GET /api/settings (it redacts for them) but cannot change it.
-func memberAdminOnlyPath(method, fullPath string) bool {
-	// Reading these two is for everybody: neither answer holds a secret.
-	if fullPath == "/api/settings" || fullPath == "/api/test-accounts" {
-		return isMutatingMethod(method)
-	}
-	for _, p := range memberAdminOnlyPrefixes {
-		if strings.HasPrefix(fullPath, p) {
-			return true
-		}
-	}
-	return false
+// memberClosedPath reports whether a member is refused this route.
+func memberClosedPath(fullPath string) bool {
+	return slices.ContainsFunc(memberClosedPaths, func(p string) bool { return strings.HasPrefix(fullPath, p) })
+}
+
+// memberClosedSettings are the settings of those pages, and of where the backups go.
+var memberClosedSettings = []string{
+	"CHAOS_API_KEY", "PDCP_API_KEY", "SHODAN_API_KEY", "SHODAN_API_KEYS", "HACKADVISOR_TOKEN", "HACKADVISOR_INCLUDE_NATIVE",
+	"DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN", "CAPTCHA_SOLVER_BACKEND", "CAPTCHA_SOLVER_API_KEY",
+	"USE_R2_STORAGE", "AUTOAR_AUTO_RESTORE",
+}
+
+// memberClosedSetting reports whether a member neither reads nor changes the setting.
+func memberClosedSetting(name string) bool {
+	return subfinderProviderKeySet[name] || slices.Contains(memberClosedSettings, name) ||
+		slices.ContainsFunc([]string{"BINANCE_", "BYBIT_", "R2_", "AUTOAR_BACKUP_"}, func(p string) bool { return strings.HasPrefix(name, p) })
 }
 
 // memberPrivateTarget reports whether a request names a private scan or a

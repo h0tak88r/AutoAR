@@ -20,7 +20,7 @@ import (
 func init() {
 	// The agent's platform tool = the MCP tool surface, in-process. A member's
 	// agent gets exactly what a member MCP token gets: the member allowlist
-	// (no settings, keys, secrets, credentials or money) and no private scans.
+	// (mcpMemberTools) and no private scans.
 	aiagent.WireCaller(func(caller aiagent.Caller, name string, args map[string]any) string {
 		role := mcpRoleMember
 		if caller.IsAdmin() {

@@ -52,8 +52,8 @@ var masksItself = map[string]bool{
 // the pattern that would serve the request:
 //   - no recorded permission: 403, so a route added with a plain HandleFunc
 //     call is denied instead of served;
-//   - perm.Admin: like perm.Authenticated, and a principal without the admin
-//     permission (Principal.isAdmin) gets 403;
+//   - perm.Admin: like perm.Authenticated, and a principal that may not use
+//     the route (Principal.mayUse) gets 403;
 //   - perm.Authenticated: needs the principal requireAuth resolved. The
 //     session is not checked a second time: a second store read could fail
 //     after the first passed. requireAuth exempts paths by prefix
@@ -77,7 +77,7 @@ func (s *Server) requirePerm(mux *apiMux) http.Handler {
 					}
 					r = withPrincipal(r, pr)
 				}
-				if p == perm.Admin && !pr.isAdmin() {
+				if p == perm.Admin && !pr.mayUse(pattern) {
 					writeErr(w, 403, "Only an admin can do this")
 					return
 				}

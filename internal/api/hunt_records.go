@@ -346,7 +346,7 @@ func (b *huntRecordBook) finding(id int64) (gin.H, *huntError, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	hideFromMembers(false, f)
+	hideInFinding(f)
 	about, request, response := huntRecordProof(f.Evidence)
 	out := struct {
 		huntRecordFinding

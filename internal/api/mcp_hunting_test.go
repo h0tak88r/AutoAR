@@ -28,20 +28,6 @@ func TestMCPCorrectFact(t *testing.T) {
 	if text, isErr := member("tasks", map[string]any{"action": "correct", "id": "h1|acme", "entry": seen.ID}); !isErr {
 		t.Errorf("nothing to correct: %s", text)
 	}
-	// A member reads a password as "(hidden)". Sending the text back does not write that over it.
-	seen = mcpDecode[answer](t, admin, "tasks", map[string]any{"action": "observe", "id": "h1|acme", "text": "POST /login with password=hunter2hunter2 gives a sesion"}).Observation
-	stored := func() string {
-		for _, f := range mcpDecode[struct{ Facts []db.EngagementFact }](t, admin, "tasks", map[string]any{"action": "facts", "id": "h1|acme"}).Facts {
-			if f.ID == seen.ID {
-				return f.Text
-			}
-		}
-		return ""
-	}
-	text, isErr := member("tasks", map[string]any{"action": "correct", "id": "h1|acme", "entry": seen.ID, "text": "POST /login with password=(hidden) gives a session"})
-	if got := stored(); !strings.Contains(got, "hunter2hunter2") || strings.Contains(text, "hunter2") {
-		t.Errorf("a member's correction (refused: %v) left %q and answered %s", isErr, got, text)
-	}
 	if text, isErr := member("tasks", map[string]any{"action": "correct", "id": "h1|acme", "entry": 999, "text": "x"}); !isErr {
 		t.Errorf("a missing entry: %s", text)
 	}
@@ -93,8 +79,8 @@ func TestMCPHuntCallbacks(t *testing.T) {
 		if got.Waiting != 1 || len(got.Callbacks) != 1 || got.Callbacks[0].ID != cb.ID || got.Callbacks[0].Note != cb.Note || len(got.Callbacks[0].Hits) != 1 {
 			t.Fatalf("%s: %+v", name, got)
 		}
-		if shown := strings.Contains(fmt.Sprint(got), "s3cr3tvalue42"); shown != (name == "admin") {
-			t.Errorf("%s sees the cookie: %v", name, shown)
+		if !strings.Contains(fmt.Sprint(got), "s3cr3tvalue42") {
+			t.Errorf("%s does not see the cookie", name)
 		}
 	}
 }

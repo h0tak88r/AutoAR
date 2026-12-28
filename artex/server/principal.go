@@ -36,7 +36,7 @@ type Principal struct {
 	// sent to a client: GET /api/me leaves it out.
 	SessionID string
 	Method    AuthMethod
-	Role      string    // AuthAutoAR only: roleAdmin, roleMember or roleService
+	Role      string    // AuthAutoAR only: roleAdmin, roleMember, roleReader or roleService
 	IssuedAt  time.Time // the token's iat
 	ExpiresAt time.Time // the token's exp
 }

@@ -51,6 +51,7 @@ var knownSettings = slices.Concat([]setting{
 	// Providers). ZHIPU_API_KEY powers the Z.ai option.
 	{name: brain.ProviderEnv, check: aiProvider}, {name: "DEEPSEEK_API_KEY", check: aiKeyList}, {name: "DEEPSEEK_MODEL", check: aiModel},
 	{name: "ZHIPU_API_KEY", check: aiKeyList}, {name: "ZAI_MODEL", check: aiModel}, {name: "GEMINI_MODEL", check: aiModel},
+	{name: "ANTHROPIC_MODEL", check: aiModel}, // its keys are a list of their own (anthropic_keys_api.go)
 	// OpenCode Go and Command Code (free models), and the opt-in fallback
 	// order tried when the active provider fails.
 	{name: "OPENCODE_GO_API_KEY", check: aiKeyList}, {name: "OPENCODE_GO_MODEL", check: aiModel},
@@ -67,7 +68,7 @@ var knownSettings = slices.Concat([]setting{
 	{name: huntllm.PlanMaxCallsEnv, def: strconv.Itoa(huntllm.DefaultPlanMaxCalls), check: planMaxCalls},
 	{name: huntllm.OpenCodeGoEnv, check: onOff("on", "")}, {name: huntllm.CommandCodeEnv, check: onOff("on", "")},
 	// Whether hunts read all mail of the connected mailboxes (hunt_signups.go).
-	{name: huntMailAllEnv, check: onOff("on", ""), noMCP: "only the admin changes it, in Settings, Integrations"},
+	{name: huntMailAllEnv, check: onOff("on", ""), noMCP: "only a person changes it, in Settings, Integrations"},
 	{name: "BB_HUNTER_ID"},
 	{name: "H1_USERNAME"}, {name: "H1_TOKEN", check: oneToken},
 	{name: "BUGCROWD_TOKEN", check: oneToken}, {name: "INTIGRITI_TOKEN", check: oneToken}, {name: "YWH_TOKEN", check: oneToken},
@@ -148,8 +149,8 @@ var knownSettings = slices.Concat([]setting{
 	{name: "RESCAN_DIGEST", kind: settingServer, def: "on", check: onOff("on", "off")},
 
 	// Hunts (Settings ▸ Hunts). The hosts and limits go to the hunt engine (hunt_engine_limits.go).
-	{name: huntAllowHostsEnv, kind: settingOver, check: hostList, noMCP: "every hunt can reach these hosts, so only the admin changes them, in Settings, Hunts"},
-	{name: publicURLEnv, kind: settingOver, check: webOrigin, noMCP: "only the admin changes it, in Settings, Hunts"},
+	{name: huntAllowHostsEnv, kind: settingOver, check: hostList, noMCP: "every hunt can reach these hosts, so only a person changes them, in Settings, Hunts"},
+	{name: publicURLEnv, kind: settingOver, check: webOrigin, noMCP: "only a person changes it, in Settings, Hunts"},
 	{name: "ARTEX_TASK_BUDGET_TOKENS", kind: settingOver, def: "0", check: whole(0, 1e12)},
 	{name: "ARTEX_TASK_BUDGET_TURNS", kind: settingOver, def: "0", check: whole(0, 1e9)},
 	{name: "ARTEX_TASK_BUDGET_COST", kind: settingOver, def: "0", check: euros},

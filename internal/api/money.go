@@ -346,8 +346,17 @@ func apiMoneyGet(c *gin.Context) {
 // moneySyncCooldown is how long a synced balance counts as fresh. Inside this
 // window the sync endpoints answer from the stored account instead of calling
 // the upstream API again, and the background scheduler leaves the account
-// alone. ?force=true on a sync endpoint bypasses it.
-const moneySyncCooldown = 24 * time.Hour
+// alone. ?force=true on a sync endpoint bypasses it. Money moves on the
+// exchanges at any hour, so every tick asks them: a little less than a tick,
+// because a sync ends after the tick that started it. The bounty platforms pay
+// now and then: once a day.
+func moneySyncCooldown(account string) time.Duration {
+	switch strings.ToLower(strings.TrimSpace(account)) {
+	case "binance", "bybit":
+		return moneySyncTick - 10*time.Minute
+	}
+	return 24 * time.Hour
+}
 
 // moneyForceSync reports whether the request asked to bypass the cooldown
 // (?force=true or ?force=1).
@@ -365,7 +374,7 @@ func moneyWithinCooldown(acct MoneyAccount, now time.Time) bool {
 		return false
 	}
 	age := now.Sub(lastSync)
-	return age >= 0 && age < moneySyncCooldown
+	return age >= 0 && age < moneySyncCooldown(acct.Name)
 }
 
 // moneySyncAllowed reports whether accountName may be pulled from its upstream
@@ -390,8 +399,8 @@ func moneySyncAllowed(accountName string, force bool) (bool, *MoneyAccount) {
 // moneyCachedSyncResponse is the 200 body returned instead of calling the
 // upstream API when the account is still inside the cooldown window.
 func moneyCachedSyncResponse(acct *MoneyAccount) gin.H {
-	msg := fmt.Sprintf("Synced within the last %dh — returning the cached balance (add ?force=true to refresh now)",
-		int(moneySyncCooldown/time.Hour))
+	msg := fmt.Sprintf("Synced within the last %d minutes — returning the cached balance (add ?force=true to refresh now)",
+		int(moneySyncCooldown(acct.Name)/time.Minute))
 	return gin.H{
 		"ok":        true,
 		"cached":    true,
@@ -488,7 +497,8 @@ func moneyH1Credentials() (username, token string) {
 
 // ── Automatic sync scheduler ────────────────────────────────────────
 
-// moneySyncTick is how often the scheduler looks for stale accounts. It is
+// moneySyncTick is how often the scheduler looks for stale accounts, and so how
+// often the exchanges sync. For the others it is
 // deliberately shorter than moneySyncCooldown: a plain 24h ticker would skip a
 // whole cycle whenever someone synced by hand a little before a tick (the
 // account would still be inside the cooldown) and then sit ~48h stale. Ticking
@@ -1102,10 +1112,15 @@ func moneyBybitTransactionHistory(apiKey, apiSecret string) ([]MoneyTransaction,
 	}
 
 	txs := make([]MoneyTransaction, 0, len(deposits)+len(withdrawals))
+	undated := 0
 	for _, d := range deposits {
 		amount := moneyParseFloat(d.Amount)
 		coin := strings.ToUpper(strings.TrimSpace(d.Coin))
-		date := moneyUnixMilliDate(int64(moneyParseFloat(d.CreatedTime)))
+		// Bybit gives a deposit only the time it arrived.
+		date := moneyUnixMilliDate(int64(moneyParseFloat(firstNonEmptyStr(d.SuccessAt, d.CreatedTime))))
+		if amount > 0 && coin != "" && date == "" && bybitHistoryStatus(d.Status) == "Completed" {
+			undated++
+		}
 		if amount <= 0 || coin == "" || date == "" {
 			continue
 		}
@@ -1121,6 +1136,9 @@ func moneyBybitTransactionHistory(apiKey, apiSecret string) ([]MoneyTransaction,
 			Notes:      "deposit via " + strings.TrimSpace(d.Chain),
 			ExternalID: bybitExternalID("deposit", d.ID, d.TxID, d.TxIndex),
 		})
+	}
+	if undated > 0 {
+		log.Printf("[money] bybit history: %d deposit(s) left out, they came without a date", undated)
 	}
 	for _, w := range withdrawals {
 		amount := moneyParseFloat(w.Amount)

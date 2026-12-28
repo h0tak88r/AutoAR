@@ -83,7 +83,7 @@ func (p *huntProgram) accountsLeft(has []huntCredential) ([]*db.TargetTestAccoun
 }
 
 // moreAccounts tells a new hunt which accounts for its program it was not given: login and
-// host, no password. Every member can read the text of a hunt.
+// host, no password.
 func (p *huntProgram) moreAccounts(has []huntCredential) (out []string) {
 	list, herr := p.accountsLeft(has)
 	hide, err := huntAccountMask()
@@ -102,15 +102,25 @@ func (p *huntProgram) moreAccounts(has []huntCredential) (out []string) {
 	return out
 }
 
-// accountLogin is the login of an account as a member sees it: one that is a key is hidden, and
-// so is that of a set the program hands out, which only an admin may reveal.
+// accountLogin is the login of an account as the text of a hunt has it: one that is a key is
+// hidden, and so is that of a set the program hands out.
 func accountLogin(a *db.TargetTestAccount, hide *strings.Replacer) string {
 	if a.ID < 0 {
 		return "(handed out by the program)"
 	}
-	row := testAccountListed{testAccountRow: redactTestAccount(a)}
-	row.hideSecrets(a, hide)
-	return row.Login
+	login := hide.Replace(a.Login)
+	for _, own := range append(a.Former, a.Secret) { // also when it is too short for the mask
+		if own != "" {
+			login = strings.ReplaceAll(login, own, "(hidden)")
+		}
+	}
+	login = redactHuntText(login)
+	for _, w := range huntNoteTokens(login) {
+		if hasRun(keyAsLogin, w, 16) {
+			login = strings.ReplaceAll(login, w, "(hidden)")
+		}
+	}
+	return login
 }
 
 // apiHuntTaskAddAccount gives the saved test account {id} to the hunt :id.

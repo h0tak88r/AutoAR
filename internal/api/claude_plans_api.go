@@ -14,15 +14,7 @@ import (
 func reloadClaudePlanPool() { brain.ReloadClaudePlanPool() }
 
 func apiListClaudePlans(c *gin.Context) {
-	admin := c.GetString("auth_role") == roleAdmin
-	user := strings.TrimSpace(c.GetString("auth_sub"))
-	var plans []db.ClaudePlan
-	var err error
-	if admin {
-		plans, err = db.ListClaudePlans()
-	} else {
-		plans, err = db.ListClaudePlansOf(user)
-	}
+	plans, err := db.ListClaudePlans()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -90,15 +82,8 @@ func apiAddClaudePlan(c *gin.Context) {
 
 func apiToggleClaudePlan(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	admin := c.GetString("auth_role") == roleAdmin
-	user := strings.TrimSpace(c.GetString("auth_sub"))
-	plan, err := db.GetClaudePlan(id)
-	if err != nil {
+	if _, err := db.GetClaudePlan(id); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-		return
-	}
-	if !admin && plan.Owner != user {
-		c.JSON(http.StatusForbidden, gin.H{"error": "not yours"})
 		return
 	}
 	var body struct {
@@ -118,15 +103,10 @@ func apiToggleClaudePlan(c *gin.Context) {
 
 func apiDeleteClaudePlan(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	admin := c.GetString("auth_role") == roleAdmin
 	user := strings.TrimSpace(c.GetString("auth_sub"))
 	plan, err := db.GetClaudePlan(id)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-		return
-	}
-	if !admin && plan.Owner != user {
-		c.JSON(http.StatusForbidden, gin.H{"error": "not yours"})
 		return
 	}
 	if err := db.DeleteClaudePlan(id); err != nil {

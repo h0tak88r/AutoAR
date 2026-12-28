@@ -60,28 +60,13 @@ func mcpPage(role string, h gin.HandlerFunc, in mcpPageCall) (map[string]any, er
 func mcpPageText(role string, h gin.HandlerFunc, in mcpPageCall) map[string]any {
 	out, err := mcpPage(role, h, in)
 	if err != nil {
-		return mcpHide(role, mcpErr(err))
+		return mcpErr(err)
 	}
-	return mcpAnswer(role, out)
+	return mcpAnswer(out)
 }
 
-// mcpAnswer is v as text. Passwords, tokens and cookies in it are hidden from a member.
-func mcpAnswer(role string, v any) map[string]any {
-	return mcpHide(role, mcpText(mcpJSON(v)))
-}
-
-// mcpHide hides them in an answer that is written already.
-func mcpHide(role string, answer map[string]any) map[string]any {
-	content, _ := answer["content"].([]map[string]any)
-	if role == mcpRoleAdmin || len(content) == 0 {
-		return answer
-	}
-	hide := memberMask()
-	for _, c := range content {
-		c["text"] = hideInEvidence(mcpStrArg(c["text"]), hide)
-	}
-	return answer
-}
+// mcpAnswer is v as text.
+func mcpAnswer(v any) map[string]any { return mcpText(mcpJSON(v)) }
 
 // mcpPart is the part [from, to) of a list of n that one answer holds. next is the offset
 // of the following one, 0 when this is the last.

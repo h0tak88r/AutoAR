@@ -35,7 +35,7 @@ func (r row) holds(word string) bool {
 	})
 }
 
-// searchTest asks a server as a member and as an admin.
+// searchTest asks a server as a reader and as an admin.
 type searchTest struct {
 	*testing.T
 	*gateServer
@@ -137,7 +137,7 @@ func (t *searchTest) check(name, role string, least int, words []string, rows []
 			}
 		}
 	}
-	if something == 0 || nothing == 0 && role == "member" {
+	if something == 0 || nothing == 0 && role == "reader" {
 		t.Errorf("%s: %s: %d words are found and %d are not: this proves nothing", name, role, something, nothing)
 	}
 }
@@ -190,9 +190,9 @@ func textsWith(user, secret string) []string {
 	}
 }
 
-// A member's search answers as if it ran on what the member is shown. On the stored text it
+// A reader's search answers as if it ran on what the member is shown. On the stored text it
 // spelled out the passwords letter by letter.
-func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
+func TestReadersFindOnlyWhatTheyAreShown(t *testing.T) {
 	s := newSearchTest(t)
 	const user = "jane"
 	secret := `Hunter2-&"Turtle` + strconv.FormatInt(time.Now().UnixNano()%1000, 10)
@@ -216,7 +216,7 @@ func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
 	}
 	both := func(name string, least int, words []string, rows func(role string) []row, find func(role, word string) []string) {
 		t.Helper()
-		s.check(name, "member", least, words, rows("member"), func(word string) []string { return find("member", word) })
+		s.check(name, "reader", least, words, rows("reader"), func(word string) []string { return find("reader", word) })
 		s.check(name, "admin", least, some(words, 7), rows("admin"), func(word string) []string { return find("admin", word) })
 	}
 	rowsOf := func(list []entry, fields ...string) (out []row) {
@@ -267,8 +267,8 @@ func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
 					literal = append(literal, r.id)
 				}
 			}
-			if got := ids(s.list("member", "/api/commands?"+scope+"&q="+q("[hid"), 0)); !slices.Equal(got, literal) {
-				t.Errorf("[hidden] is in %v, a member finds it in %v", literal, got)
+			if got := ids(s.list("reader", "/api/commands?"+scope+"&q="+q("[hid"), 0)); !slices.Equal(got, literal) {
+				t.Errorf("[hidden] is in %v, a reader finds it in %v", literal, got)
 			}
 		}
 	})
@@ -338,7 +338,7 @@ func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
 		}, func(role, word string) []string {
 			return ids(s.list(role, path+"&q="+q(word), 1))
 		})
-		if got := ids(s.list("member", fmt.Sprintf("%s&q=%%23%d", path, last), 1)); !slices.Equal(got, []string{fmt.Sprint(last)}) {
+		if got := ids(s.list("reader", fmt.Sprintf("%s&q=%%23%d", path, last), 1)); !slices.Equal(got, []string{fmt.Sprint(last)}) {
 			t.Errorf("node %d by its number: %v", last, got)
 		}
 	})
@@ -393,11 +393,11 @@ func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
 		both("assets by title", 1, words, rows("page_title"), search(`title="%s"`))
 		both("assets by technology", 1, words, rows("technologies"), search(`tech="%s"`))
 		both("assets by title and more", 1, words, rows("page_title"), search(`(title="%s" OR title="no such title") AND title!="no such title"`))
-		all := ids(s.list("member", "/api/assets?type=app", 0))
+		all := ids(s.list("reader", "/api/assets?type=app", 0))
 		for _, word := range words {
 			for _, field := range []string{"title", "tech"} {
-				with := ids(s.list("member", path+q(field+`="`+word+`"`), 0))
-				without := ids(s.list("member", path+q(field+`!="`+word+`"`), 0))
+				with := ids(s.list("reader", path+q(field+`="`+word+`"`), 0))
+				without := ids(s.list("reader", path+q(field+`!="`+word+`"`), 0))
 				if len(with)+len(without) != len(all) || slices.ContainsFunc(with, func(id string) bool { return slices.Contains(without, id) }) {
 					t.Errorf("%s %q: %d with it, %d without it, of %d", field, word, len(with), len(without), len(all))
 				}
@@ -405,8 +405,8 @@ func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
 		}
 		// The search takes % and _ as they are: no wildcard finds a part of the password.
 		for _, word := range []string{"pw=H_n", "pw=Hu%rtle", "=_unter2-", "_________unter2-", "H_nter2 is a%Tur"} {
-			if admin, member := s.list("admin", path+q(`title="`+word+`"`), 0), s.list("member", path+q(`title="`+word+`"`), 0); len(admin)+len(member) != 0 {
-				t.Errorf("%s: an admin finds %d, a member %d", word, len(admin), len(member))
+			if admin, member := s.list("admin", path+q(`title="`+word+`"`), 0), s.list("reader", path+q(`title="`+word+`"`), 0); len(admin)+len(member) != 0 {
+				t.Errorf("%s: an admin finds %d, a reader %d", word, len(admin), len(member))
 			}
 		}
 	})
@@ -444,7 +444,7 @@ func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
 			}
 			both("mentions of a "+kind, 1, some(hidden, 3), func(role string) (shown []row) {
 				for _, r := range rows {
-					if role == "member" {
+					if role == "reader" {
 						r = row{r.id, []string{newTextMasker(secretForms(user, secret), nil).Replace(r.texts[0]), r.texts[1]}}
 					}
 					shown = append(shown, r)
@@ -456,7 +456,7 @@ func TestMembersFindOnlyWhatTheyAreShown(t *testing.T) {
 }
 
 // The same for the recorded traffic, and for its export and deletion.
-func TestMembersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
+func TestReadersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
 	s := newSearchTest(t)
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -509,7 +509,7 @@ func TestMembersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
 		words = append(words, "stage-7731"[:n+1], "stage-7731"[n:], "-7731.exa", "old-st")
 	}
 	q := url.QueryEscape
-	for _, role := range []string{"member", "admin"} {
+	for _, role := range []string{"reader", "admin"} {
 		words := words
 		if role == "admin" {
 			words = some(words, 9)
@@ -525,7 +525,7 @@ func TestMembersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
 			if err := tr.DB().QueryRow(`SELECT url_template FROM exchanges WHERE id=?`, id).Scan(&template); err != nil {
 				t.Fatal(err)
 			}
-			if role == "member" {
+			if role == "reader" {
 				template = mask.value(template, "url_template").(string)
 			}
 			var full entry
@@ -569,11 +569,11 @@ func TestMembersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
 		s.check("traffic host", role, 1, append(words, "zzz"), host, find("host"))
 	}
 
-	// A member deletes the hosts in which they see the word, and is told their number.
+	// A reader deletes the hosts in which they see the word, and is told their number.
 	for _, c := range []struct {
 		role, host string
 		deleted    int
-	}{{"member", "stage-773", 0}, {"member", "7731", 1}, {"member", "stage-77", 1}, {"member", "no such host", 0}, {"admin", "stage-773", 1}} {
+	}{{"reader", "stage-773", 0}, {"reader", "7731", 1}, {"reader", "stage-77", 1}, {"reader", "no such host", 0}, {"admin", "stage-773", 1}} {
 		var out struct{ Deleted int }
 		if s.ask(c.role, "DELETE", "/api/traffic?host="+q(c.host), &out); out.Deleted != c.deleted {
 			t.Errorf("%s deletes %s: %d exchanges, want %d", c.role, c.host, out.Deleted, c.deleted)
@@ -582,8 +582,8 @@ func TestMembersFindOnlyTheTrafficTheyAreShown(t *testing.T) {
 }
 
 // Where an entry stands in a list that has the order of a text tells what its hidden text is
-// between: a member can add the others, and halve what is left with each.
-func TestMembersSeeNoOrderOfWhatIsHidden(t *testing.T) {
+// between: a reader can add the others, and halve what is left with each.
+func TestReadersSeeNoOrderOfWhatIsHidden(t *testing.T) {
 	s := newSearchTest(t)
 	task := s.newTask(t, db.TaskCreateOptions{})
 	id, _ := strconv.ParseInt(task.ID, 10, 64)
@@ -650,7 +650,7 @@ func TestMembersSeeNoOrderOfWhatIsHidden(t *testing.T) {
 	perms := s.s.apiRoutes().perms
 	for route, lists := range routes {
 		if perms[route] != perm.Authenticated {
-			t.Errorf("%s: no such route for members", route)
+			t.Errorf("%s: no such route for readers", route)
 			continue
 		}
 		path := strings.Replace(strings.TrimPrefix(route, "GET "), "{id}", task.ID, 1)
@@ -661,16 +661,16 @@ func TestMembersSeeNoOrderOfWhatIsHidden(t *testing.T) {
 			if got := read("admin", path, list); !slices.Equal(got, stored) {
 				t.Errorf("%s %s: an admin sees %q", route, list, got)
 			}
-			got := read("member", path, list)
+			got := read("reader", path, list)
 			if len(got) == 0 || got[0] != shown[0] {
-				t.Errorf("%s %s: a member sees %q", route, list, got)
+				t.Errorf("%s %s: a reader sees %q", route, list, got)
 			}
 			if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(shown))) {
-				t.Errorf("%s %s: a member sees %q", route, list, got)
+				t.Errorf("%s %s: a reader sees %q", route, list, got)
 			}
 		}
 	}
-	for role, want := range map[string]string{"admin": stored[0], "member": shown[0]} {
+	for role, want := range map[string]string{"admin": stored[0], "reader": shown[0]} {
 		if got := read(role, "/api/tasks/"+task.ID+"/coverage/frontier?limit=1", "top_uncovered.surface"); !slices.Equal(got, []string{want}) {
 			t.Errorf("%s: the first cell is %q, want %q", role, got, want)
 		}
@@ -685,7 +685,7 @@ func TestMembersSeeNoOrderOfWhatIsHidden(t *testing.T) {
 	}
 }
 
-// A mention is cut after 160 letters: of a password that stands there a member sees nothing.
+// A mention is cut after 160 letters: of a password that stands there a reader sees nothing.
 func TestMentionsHidePasswordsBeforeTheCut(t *testing.T) {
 	s := newSearchTest(t)
 	const password = "Turtle-Lamp-4417"
@@ -699,7 +699,7 @@ func TestMentionsHidePasswordsBeforeTheCut(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM companies WHERE id=$1`, company) })
-	for role, want := range map[string]string{"member": name[:155] + "[hidd", "admin": name[:160]} {
+	for role, want := range map[string]string{"reader": name[:155] + "[hidd", "admin": name[:160]} {
 		var page db.ChatMentionPage
 		if s.ask(role, "GET", "/api/chat/mentions?kind=company&q=zzcut", &page); len(page.Items) != 1 || page.Items[0].Label != want {
 			t.Errorf("%s: %+v, want %q", role, page.Items, want)

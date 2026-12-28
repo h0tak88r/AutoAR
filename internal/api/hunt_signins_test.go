@@ -256,7 +256,7 @@ func TestSignedInHunts(t *testing.T) {
 	if creds, note := start("admin", []int64{}); len(creds) != 0 || note != "" {
 		t.Errorf("a person who chose none: %v %q", creds, note)
 	}
-	if creds, _ := start("member", nil); len(creds) != 0 {
+	if creds, _ := start("member", nil); len(creds) != 2 {
 		t.Errorf("a member: %v", creds)
 	}
 
@@ -294,13 +294,10 @@ func TestForgetSignIn(t *testing.T) {
 	if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, `"sign_ins":[{"site":"app.acme.example","state":"ok"`) || strings.Contains(body, "NEVER") {
 		t.Errorf("the page: %d %s", w.Code, body)
 	}
-	if w := req(t, r, http.MethodDelete, path+"app.acme.example", env.member, nil); w.Code != http.StatusForbidden {
-		t.Errorf("a member removes it: %d", w.Code)
-	}
 	if w := req(t, r, http.MethodDelete, path+"shop.example", env.admin, nil); w.Code != http.StatusNotFound {
 		t.Errorf("another site: %d %s", w.Code, w.Body)
 	}
-	if w := req(t, r, http.MethodDelete, path+"app.acme.example", env.admin, nil); w.Code != http.StatusOK {
+	if w := req(t, r, http.MethodDelete, path+"app.acme.example", env.member, nil); w.Code != http.StatusOK {
 		t.Errorf("remove: %d %s", w.Code, w.Body)
 	}
 	if list, _ := db.TestSignIns(); len(list) != 0 {

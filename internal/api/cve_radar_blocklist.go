@@ -347,9 +347,6 @@ func mcpPoCBlocklist(role, actor, _ string, args map[string]any) map[string]any 
 		}
 		return mcpText(mcpJSON(map[string]any{"blocked": e}))
 	case "remove":
-		if role != mcpRoleAdmin {
-			return mcpErr(fmt.Errorf("poc_blocklist action=remove is not available to this MCP token (member access)"))
-		}
 		removed, err := pocBlocklistRemove(getStr("value"), getStr("kind"), actor)
 		if err != nil {
 			return mcpErr(err)

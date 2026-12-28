@@ -80,8 +80,7 @@ func (g *Gateway) Outages() map[string]Outage {
 }
 
 // Trouble is one line on what the hunts do without at the moment, "" when nothing is
-// wrong: every worker model, or the Claude plan. Only an admin reads about the plan
-// and where to look.
+// wrong: every worker model, or the Claude plan, which works for an admin's hunts only.
 func (g *Gateway) Trouble(admin bool) string {
 	g.mu.Lock()
 	out := g.allOut
@@ -91,10 +90,8 @@ func (g *Gateway) Trouble(admin bool) string {
 		out = false // the plan does the workers' job in an admin's hunts
 	}
 	switch {
-	case out && admin:
-		return "No AI model answers, so the hunts wait. Settings, AI Providers says why."
 	case out:
-		return "No AI model answers, so the hunts wait."
+		return "No AI model answers, so the hunts wait. Settings, AI Providers says why."
 	case admin && isClaude(planner):
 		if id, off := g.claudePaused(planner); id != "" {
 			return "The worker model plans the hunts: " + off.reason + "."

@@ -20,13 +20,6 @@ func ListAnthropicKeys() ([]AnthropicKey, error) {
 	return dbInstance.ListAnthropicKeys()
 }
 
-func ListAnthropicKeysOf(owner string) ([]AnthropicKey, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	return dbInstance.ListAnthropicKeysOf(owner)
-}
-
 func InsertAnthropicKey(k AnthropicKey) (int64, error) {
 	if err := Init(); err != nil {
 		return 0, err

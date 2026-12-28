@@ -127,7 +127,7 @@ func TestShortJWTSecretIgnored(t *testing.T) {
 	}
 }
 
-// A3: Settings, Money and secret routes 403 for viewers (members) on the real
+// A3: the routes of the four closed pages are 403 for viewers (members) on the real
 // route table; every other feature is open to them.
 func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 	setupUsersTestDB(t)
@@ -137,14 +137,13 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 	viewerTok, _ := issueLocalJWTWithRole("vwr", roleViewer)
 	r := SetupAPI()
 
-	// Admin-only: Settings, Money and stored secrets.
+	// Users, MCP Servers, Keys and Money Management.
 	for _, rt := range []struct{ method, path string }{
-		{http.MethodGet, "/api/system/limits"},
 		{http.MethodGet, "/api/system/heap"},
-		{http.MethodPost, "/api/settings"},
 		{http.MethodGet, "/api/users"},
-		{http.MethodGet, "/api/credentials"},
-		{http.MethodGet, "/api/accounts"},
+		{http.MethodGet, "/api/audit"},
+		{http.MethodGet, "/api/mcp/member-tokens"},
+		{http.MethodGet, "/api/settings/provider-health"},
 		{http.MethodGet, "/api/money"},
 		{http.MethodPost, "/api/money/sync-binance"},
 		{http.MethodPost, "/api/money/sync-bybit"},
@@ -154,9 +153,6 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 		{http.MethodPost, "/api/money/import-qnb"},
 		{http.MethodPost, "/api/money/import-csv"},
 		{http.MethodPost, "/api/accounts/1/money-share"},
-		{http.MethodPost, "/api/test-accounts"},
-		{http.MethodGet, "/api/test-accounts/1/reveal"},
-		{http.MethodDelete, "/api/test-accounts/1"},
 	} {
 		if w := req(t, r, rt.method, rt.path, viewerTok, map[string]string{}); w.Code != http.StatusForbidden {
 			t.Errorf("viewer %s %s = %d, want 403", rt.method, rt.path, w.Code)
@@ -169,6 +165,13 @@ func TestAdminOnlyRoutesRejectViewer(t *testing.T) {
 		{http.MethodDelete, "/api/report-templates/some-name"},
 		{http.MethodGet, "/api/scope/debug"},
 		{http.MethodGet, "/api/test-accounts"},
+		{http.MethodGet, "/api/system/limits"},
+		{http.MethodPost, "/api/settings"},
+		{http.MethodGet, "/api/credentials"},
+		{http.MethodGet, "/api/accounts"},
+		{http.MethodPost, "/api/test-accounts"},
+		{http.MethodGet, "/api/test-accounts/1/reveal"},
+		{http.MethodDelete, "/api/test-accounts/1"},
 		{http.MethodPost, "/api/tasks/abc/delete"},
 		{http.MethodPost, "/api/tasks/abc/notes/def/delete"},
 		{http.MethodPost, "/api/pocday/CVE-2026-1234/approve"},

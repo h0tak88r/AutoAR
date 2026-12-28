@@ -823,7 +823,7 @@ test('one line says what a report still needs; the text is copied for its platfo
   const line = async (w) => (await page({ at: '/findings/5', items: [finding({ report_md: text, writeup: w })] })).text('.fx-ready');
   assert.match(await line({ checked: true, verdict: 'DO NOT SUBMIT', duplicates: { same: { ref: 'h1 4', title: 'Orders', why: 'the same missing check' } } }), /^Same bug as HackerOne #4.*The same bug.*HackerOne #4: Orders the same missing check/);
   assert.match(await line({ checked: true, verdict: 'DO NOT SUBMIT', critical: [{ issue: 'Not a bug' }] }), /^Do not submit/);
-  assert.match(await line({ checked: false, secrets: true, problem: 'no AI is set up' }), /^Not checked yet.*no AI is set up.*Only admins see the passwords and tokens in this report\..*Write in full and check$/);
+  assert.match(await line({ checked: false, secrets: true, problem: 'no AI is set up' }), /^Not checked yet.*no AI is set up.*The passwords and tokens of this report cannot be read any more\..*Write in full and check$/);
 
   // A text of a person is replaced only after a question.
   const own = await page({ at: '/findings/5', items: [finding({ platform: '', report_md: text, writeup: { ...writeup, own: true } })], answers: asks('check') });

@@ -63,12 +63,12 @@ func TestCapturedTrafficRedactionAndReveal(t *testing.T) {
 	}
 }
 
-func TestCapturedTrafficMemberCannotReveal(t *testing.T) {
+func TestCapturedTrafficForMembers(t *testing.T) {
 	r, _ := mcpTestSetup(t)
 	exID := seedCapturedExchange(t, "https://app.target.test/api/me")
 	_, memberTok := mcpMemberIssue(t, "teammate")
 
-	// Member list works but is redacted.
+	// The list is redacted, as the admin's.
 	_, out := mcpCall(t, r, memberTok, "tools/call",
 		map[string]any{"name": "captured_traffic", "arguments": map[string]any{"action": "list"}}, 1)
 	b, _ := json.Marshal(out)
@@ -76,25 +76,21 @@ func TestCapturedTrafficMemberCannotReveal(t *testing.T) {
 		t.Fatalf("member list leaked the raw token: %s", b)
 	}
 
-	// Member reveal is refused and never returns the secret.
+	// One exchange by its number is whole.
 	_, out = mcpCall(t, r, memberTok, "tools/call",
 		map[string]any{"name": "captured_traffic", "arguments": map[string]any{"action": "reveal", "id": float64(exID)}}, 2)
 	b, _ = json.Marshal(out)
-	if !strings.Contains(string(b), "not available to this MCP token") {
-		t.Fatalf("member reveal not refused: %s", b)
-	}
-	if strings.Contains(string(b), capturedTestToken) {
-		t.Fatalf("member reveal leaked the secret: %s", b)
+	if !strings.Contains(string(b), capturedTestToken) {
+		t.Fatalf("a member's reveal: %s", b)
 	}
 
-	// Attaching it to a finding of their own shows no more of it.
+	// The evidence of a finding has it without the token.
 	f := &db.Finding{Title: "their own", Platform: "other", Source: "test"}
 	if err := db.CreateFinding(f); err != nil {
 		t.Fatal(err)
 	}
 	full, err := db.AddCapturedExchange(db.CapturedExchange{Method: "POST", URL: "https://app.target.test/login",
-		ReqHeaders: map[string][]string{"X-Team-Key": {"typed-key-0001"}}, ReqBody: `{"password":"typed-password-0001"}`,
-		Status: 200, RespHeaders: map[string][]string{"X-Session": {"new-session-0001"}}, RespBody: `{"access_token":"new-token-0001"}`})
+		ReqHeaders: map[string][]string{"Authorization": {capturedTestToken}}, Status: 200})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,18 +100,14 @@ func TestCapturedTrafficMemberCannotReveal(t *testing.T) {
 	if err != nil || !strings.Contains(got.Evidence, "https://app.target.test/login") {
 		t.Fatalf("member attach: %+v, %v", got, err)
 	}
-	for _, secret := range []string{"typed-key-0001", "typed-password-0001", "new-session-0001", "new-token-0001"} {
-		if strings.Contains(got.Evidence, secret) {
-			t.Errorf("member attach revealed %s: %s", secret, got.Evidence)
-		}
+	if strings.Contains(got.Evidence, capturedTestToken) {
+		t.Errorf("member attach revealed the token: %s", got.Evidence)
 	}
 
-	// Member delete is refused too.
 	_, out = mcpCall(t, r, memberTok, "tools/call",
 		map[string]any{"name": "captured_traffic", "arguments": map[string]any{"action": "delete", "id": float64(exID)}}, 3)
-	b, _ = json.Marshal(out)
-	if !strings.Contains(string(b), "not available to this MCP token") {
-		t.Fatalf("member delete not refused: %s", b)
+	if text, isErr := mcpRPCText(t, out); isErr {
+		t.Fatalf("a member's delete: %s", text)
 	}
 }
 

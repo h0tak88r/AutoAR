@@ -232,7 +232,6 @@ type DB interface {
 
 	// Claude subscription accounts (multi-account pool for hunts).
 	ListClaudePlans() ([]ClaudePlan, error)
-	ListClaudePlansOf(owner string) ([]ClaudePlan, error)
 	InsertClaudePlan(p ClaudePlan) (int64, error)
 	SetClaudePlanEnabled(id int64, enabled bool) error
 	TouchClaudePlan(id int64) error
@@ -242,7 +241,6 @@ type DB interface {
 
 	// Anthropic API keys (multi-account pool for the anthropic provider).
 	ListAnthropicKeys() ([]AnthropicKey, error)
-	ListAnthropicKeysOf(owner string) ([]AnthropicKey, error)
 	InsertAnthropicKey(k AnthropicKey) (int64, error)
 	SetAnthropicKeyEnabled(id int64, enabled bool) error
 	TouchAnthropicKey(id int64) error

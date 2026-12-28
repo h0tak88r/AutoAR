@@ -61,6 +61,7 @@ func TestSavePDKeysReplacesTheWholeList(t *testing.T) {
 	t.Setenv("PDCP_API_KEY", "")
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("auth_role", roleAdmin) })
 	r.POST("/api/settings", apiUpdateSettingsHandler)
 	post := func(body string) {
 		w := httptest.NewRecorder()

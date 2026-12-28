@@ -6,8 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// Members read these pages. The server refuses them every change, so the pages must
-// not offer one: every button is either for reading, or for admins alone.
+// Members have these pages as admins do, without the MCP servers: the server refuses them
+// those. While the role is not known, every button is for reading.
 const { queryKeys } = await import("@/lib/query/keys");
 const { AgentEditor } = await import("@/components/agent-editor");
 const page = async (path) => (await import(`@/app/(main)/system/${path}/page`)).default;
@@ -41,52 +41,50 @@ function buttons(html) {
     );
 }
 
-for (const { name, Page, props, reading, admins } of [
-  { name: "Agent", Page: await page("agents"), reading: /^Scout/, admins: ["Create agent", "Delete agent"] },
+for (const { name, Page, props, reading, all } of [
+  { name: "Agent", Page: await page("agents"), reading: /^Scout/, all: ["Create agent", "Delete agent"] },
   {
     name: "an agent",
     Page: AgentEditor,
     props: { agentKey: agent.key },
     reading: /^(Config &amp; Prompt|Wrap-up Prompt|Skill|Tools|Triggers)$/,
-    admins: ["MCP", "combobox", "switch", "Render preview"],
+    all: ["MCP", "combobox", "switch", "Render preview"],
   },
-  { name: "Tools", Page: await page("tools"), reading: /^(System tools|Custom tools|Bash.*)$/, admins: [] },
+  { name: "Tools", Page: await page("tools"), reading: /^(System tools|Custom tools|Bash.*)$/, all: [] },
   {
     name: "Skill",
     Page: await page("skills"),
     reading: /^recon$/,
-    admins: ["Create skill", "Upload a .zip archive containing SKILL.md", "New file", "New folder", "Delete skill"],
+    all: ["Create skill", "Upload a .zip archive containing SKILL.md", "New file", "New folder", "Delete skill"],
   },
   {
     name: "Interception Rules",
     Page: await page("intercept/rules"),
     reading: /^(Interception rules|Model config)$/,
-    admins: ["Adjust scope", "Create rule", "switch"],
+    all: ["Adjust scope", "Create rule", "switch"],
   },
   {
     name: "Asset Interception",
     Page: await page("intercept/assets"),
     reading: /^$/,
-    admins: ["Create rule", "switch"],
+    all: ["Create rule", "switch"],
   },
 ]) {
-  test(`${name}: members get no button only an admin may use`, () => {
-    const forMembers = buttons(render("member", Page, props));
-    const forAdmins = buttons(render("admin", Page, props));
+  test(`${name}: members get every button except the MCP servers`, () => {
+    const changing = (role) => buttons(render(role, Page, props)).filter((button) => !reading.test(button));
+    assert.deepEqual(changing("admin"), all);
     assert.deepEqual(
-      forMembers.filter((button) => !reading.test(button)),
-      [],
+      changing("member"),
+      all.filter((button) => button !== "MCP"),
     );
-    assert.deepEqual(
-      forAdmins.filter((button) => !reading.test(button)),
-      admins,
-    );
+    assert.deepEqual(changing(undefined), []);
   });
 }
 
-test("members read a prompt and cannot change it", () => {
+test("members change a prompt", () => {
   const prompt = (role) =>
     /<textarea\b[^>]*>Look around\.<\/textarea>/.exec(render(role, AgentEditor, { agentKey: agent.key }))[0];
-  assert.match(prompt("member"), / readOnly=""/);
+  assert.match(prompt(undefined), / readOnly=""/);
+  assert.doesNotMatch(prompt("member"), / readOnly=""/);
   assert.doesNotMatch(prompt("admin"), / readOnly=""/);
 });

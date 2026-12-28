@@ -18,8 +18,6 @@ package api
 // patch are returned WITHOUT pushing anything, with a one-line reason saying
 // what is missing.
 //
-// Admin-only: fix_pr is in mcpAdminOnlyTools, so a member MCP token can neither
-// list nor call it (TestMCPEveryToolClassified enforces the classification).
 
 import (
 	"bytes"
@@ -36,8 +34,8 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// fixPRReposKey holds the per-program source-repo map in settings (admin-only
-// surface). Value: JSON map keyed by "<platform>|<program>" → fixPRRepo.
+// fixPRReposKey holds the per-program source-repo map in settings.
+// Value: JSON map keyed by "<platform>|<program>" → fixPRRepo.
 const fixPRReposKey = "fixpr_repos"
 
 // fixPRRepo is one program's configured source repository. Repo is "owner/name"
@@ -51,7 +49,7 @@ type fixPRRepo struct {
 var fixPRRepoNameRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 var mcpFixPRTool = mcpTool{Name: "fix_pr",
-	Description: "Bug Bunny auto remediation-PR drafter (admin only). action=draft (default; finding_id — write a remediation draft: fix description + suggested patch/diff stub, and attach it to the finding; never pushes) | get (finding_id — the stored draft and whether the program has a repo configured) | open (finding_id, confirm — draft+attach, then open a DRAFT pull request ONLY when the finding's program has a configured source repo AND confirm=true; otherwise returns the draft WITHOUT pushing and says what is missing) | set_repo (platform, program, repo=\"owner/name\", base, note — configure a program's source repo; empty repo clears it) | list_repos (configured program→repo map). Opening a PR never merges and never pushes to an unconfigured or caller-supplied repo.",
+	Description: "Bug Bunny auto remediation-PR drafter. action=draft (default; finding_id — write a remediation draft: fix description + suggested patch/diff stub, and attach it to the finding; never pushes) | get (finding_id — the stored draft and whether the program has a repo configured) | open (finding_id, confirm — draft+attach, then open a DRAFT pull request ONLY when the finding's program has a configured source repo AND confirm=true; otherwise returns the draft WITHOUT pushing and says what is missing) | set_repo (platform, program, repo=\"owner/name\", base, note — configure a program's source repo; empty repo clears it) | list_repos (configured program→repo map). Opening a PR never merges and never pushes to an unconfigured or caller-supplied repo.",
 	InputSchema: obj(map[string]any{
 		"action":     strProp("draft (default) | get | open | set_repo | list_repos"),
 		"finding_id": intProp("finding id (action=draft | get | open)"),

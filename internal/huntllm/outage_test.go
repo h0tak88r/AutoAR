@@ -181,9 +181,8 @@ func TestAllProvidersOutIsToldOnce(t *testing.T) {
 		"Add credit or save a working key, then press Test in Settings, AI Providers. The hunts go on by themselves once a model answers." {
 		t.Fatalf("notices = %q", n)
 	}
-	// A member reads neither providers nor where the admin has to look.
-	const wait = "No AI model answers, so the hunts wait."
-	if admin, member := r.Trouble(true), r.Trouble(false); admin != wait+" Settings, AI Providers says why." || member != wait {
+	const wait = "No AI model answers, so the hunts wait. Settings, AI Providers says why."
+	if admin, member := r.Trouble(true), r.Trouble(false); admin != wait || member != wait {
 		t.Fatalf("trouble = %q, for a member %q", admin, member)
 	}
 	r.answered("secret-deepseek", "deepseek", Workers) // the answer to a call from before the outage

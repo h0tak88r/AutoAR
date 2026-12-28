@@ -306,7 +306,7 @@ func TestMemberApprovesAndFlagsCVEs(t *testing.T) {
 		{"POST", "/api/pocday/:cve/approve"}, {"POST", "/api/pocday/:cve/reject"}, {"POST", "/api/pocday/approve-all"},
 		{"PATCH", "/api/cves/:id/verdict"}, {"PUT", "/api/cves/:id/template"}, {"GET", "/api/cves"},
 	} {
-		if memberAdminOnlyPath(rt[0], rt[1]) {
+		if memberClosedPath(rt[1]) {
 			t.Errorf("%s %s must be open to members", rt[0], rt[1])
 		}
 	}

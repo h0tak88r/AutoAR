@@ -208,10 +208,10 @@ AutoAR never submits a report by itself. It reads the platform's answer through 
 | CVE Radar and PoC-day | Track published CVEs and PoCs with an AI read of each PoC; on request, run an official or pull-request template on all live targets, after you read it, edit it or replace it, and approve it. A click on any CVE opens it: say whether it ran and whether it is validated or a false positive, and save your own template on it. Saving starts nothing; every run of that CVE then uses it. An agent does the same over MCP, and its template waits for your approval. Every PoC is read before it counts: fakes, empty or deleted repositories and adverts are turned down, a check that only reads a version is kept and labelled so, and a CVE you remove stays removed |
 | Nuclei templates on every sweep | The scan page shows the template a nuclei sweep ran (pasted YAML, a race pass, a watcher run or a bundled template), with copy and download. A template that nuclei cannot load is refused when you start or schedule the scan, with nuclei's reason |
 | Findings and reports | One list of what scans, hunts and people found, each with a label, a report, comments and files; manual and bulk entry, a finding for every report you sent to a platform, and Discord delivery. Shared with team members |
-| Team access | Admin and member roles. Members see every dashboard page except Money Management, and every scan except private ones; settings, stored keys and admin actions stay the admin's. An admin can make a scan **private**: it and everything from it are hidden from members |
+| Team access | Admin and member roles. Members have every page except four: Users, MCP Server, Keys and Money Management. An admin can make a scan **private**: it and everything from it are hidden from members |
 | AI Agent and reports | Dashboard chat with platform tools, per-user chats, Markdown/JSON chat export, report generation, configurable providers, an optional admin-only Claude Code provider, and explicit cost controls |
 | Hunt engine | Whole hunts run by agents on a program: goals, planner, workers and an exploration graph that shows who works on what, with captured traffic, approvals, chat and evidence for each finding. Its findings land in Findings. Optional, in its own container (a modified ARTEX) |
-| Test accounts | The logins on targets that people added or hunts registered, in one table, **Test accounts** in the menu. Only an admin sees the passwords |
+| Test accounts | The logins on targets that people added or hunts registered, in one table, **Test accounts** in the menu |
 | Program announcements | The announcements your Bugcrowd programs publish, in one list with unread marks and notifications (**Assets → Announcements**) |
 | Tasks | Your to-dos, and an engagement for each program you hunt: what was tested, noticed and proven, its steps, notes, hosts and linked findings. Your own agent works them over MCP with one tool |
 | Blind XSS | Hosted payloads and a collector for blind XSS fires, with page, DOM, cookie and storage capture; fires post to the Scans and hits channel on Discord |
@@ -285,12 +285,11 @@ The open ports are the ones that port scans and hunts found. Scans of ports star
 
 ### Team access and private scans
 
-AutoAR has two roles. **Admins** reach everything. **Members** see every dashboard page except **Money Management**. Of **Settings** they see only the report templates.
+AutoAR has two roles. **Admins** reach everything. **Members** have everything too, except four pages: **Users**, **MCP Server** and **Keys** in Settings, and **Money Management**. They neither see these nor change anything there.
 
 - **Scans.** Members see every scan, whoever started it (an admin, another member or the system), open its results, logs and files, and launch, stop, pause, resume, rescan, edit and delete scans.
-- **Everything else is shared too.** Findings, Hunts, the AI agent, Tasks, Assets, Test accounts (without the passwords), CVE Radar and PoC-day, Monitor, Security Lab, the report templates and Blind XSS work for a member as for an admin. In the hunt engine the pages with settings and secrets are the admin's ([who can see what](docs/HUNT_ENGINE.md#who-can-see-what)).
-- **Admin only.** Money Management, every setting (users, backups, the audit log, AI providers and MCP tokens among them) and the stored secrets: API keys, platform accounts (password reveal, TOTP), program credentials, the passwords of test accounts, found secrets and outbound proxies. The same holds through a member MCP token.
-- **Blind XSS.** Members see each report's page, headers and DOM, but the captured cookies, localStorage, sessionStorage and custom-JS output are masked, as for a member MCP token.
+- **Everything else is shared too**, with what is stored there: Findings, Hunts, the AI agent, Tasks, Assets, Test accounts, CVE Radar, Monitor, Security Lab, Blind XSS, found secrets, program credentials, and in Settings the platform accounts, AI providers with their keys, notifications, scan nodes, proxies and the connected Gmail. Add only people you trust with all of it.
+- **Admin only.** The four pages, and what would lead into them: the activity log, the backups with their storage account, what you earned on a program, the MCP servers of the hunt engine, and the shell of the AI agent. The same holds through a member MCP token.
 
 An admin can make a scan **private** with the **Private** switch when launching it (scan wizard, global nuclei sweep), later from the scan's **Edit** dialog, with `PATCH /api/scans/:id {"private": true}`, or with `run_scan private=true` on an admin MCP token. A private scan and everything it produced are hidden from members everywhere: scan lists and dashboard counts, the Findings list and its counts, finding and scan pages by id (404), the finding counts and linked findings of Engagements, Scope Autopilot runs, the digest preview, program pages, member MCP tools and a member's AI agent. Admins see a **private** badge on the scan. Everything else stays shared, so use the switch for private work only.
 
@@ -361,7 +360,7 @@ Every **New program** alert the program watch posts to Discord also adds an enga
 
 Money Management keeps financial tracking separate from security findings. It supports manual and synchronized accounts, crypto and stock holdings, stock P&L, bounty analytics, income and spending reports, statement imports, and currency conversion. Direct platform payouts remain in bounty analytics; owned-account transfers and dividends are excluded from the three-source cash-flow totals.
 
-AutoAR syncs Binance, Bybit, HackerOne and YesWeHack by itself once a day and EGX prices every three hours, so the page has no button for them. Each account shows when it was last synced, or why it does not sync. Two things need you: **Update Thndr** for your shares, and **Import statement** for nsave and QNB. An agent reads the same states with `money action=overview`.
+AutoAR syncs Binance and Bybit by itself every hour, HackerOne and YesWeHack once a day and EGX prices every three hours, so the page has no button for them. Each account shows when it was last synced, or why it does not sync. Two things need you: **Update Thndr** for your shares, and **Import statement** for nsave and QNB. An agent reads the same states with `money action=overview`.
 
 When Binance or Bybit fails twice in a row, an hour apart, the Money channel on Discord gets a warning with the reason, and a second message when it works again.
 
@@ -373,7 +372,7 @@ python3 scripts/money_relay.py --ssh <user@host> --url <https://dashboard>
 
 ### Recording proxy
 
-An optional local HTTP(S) recording proxy captures every request/response of your own in-scope testing to the `captured_traffic` store, so each exchange can be listed, replayed, and attached to a finding as a replayable PoC. Listings redact headers and bodies (prefix+length), `reveal` is admin-only and audited, and attaching to a finding scrubs auth headers out of the evidence. It is off by default — enable it and install the operator-local MITM CA per [docs/RECORDING_PROXY.md](docs/RECORDING_PROXY.md).
+An optional local HTTP(S) recording proxy captures every request/response of your own in-scope testing to the `captured_traffic` store, so each exchange can be listed, replayed, and attached to a finding as a replayable PoC. Listings redact headers and bodies (prefix+length), `reveal` is audited, and attaching to a finding scrubs auth headers out of the evidence. It is off by default — enable it and install the operator-local MITM CA per [docs/RECORDING_PROXY.md](docs/RECORDING_PROXY.md).
 
 ## MCP Integration
 
@@ -417,7 +416,7 @@ The API also exposes a JSON-RPC endpoint at `POST /mcp`. It uses a dedicated bea
 
 Tools for testing by hand send only to hosts in scope: `raw_http`, `race_http` (bursts for race conditions), `waf_bypass` and `captcha_bypass_test`. Beside them, `identity_diff` compares the requests of two accounts for access-control bugs, `captured_traffic` lists and replays what the [recording proxy](#recording-proxy) saw, `apk_recon` and `binary_recon` look into apps and binaries without running them, `graph` is a map of a target's assets that agents draw, and `knowledge_pack` has a test checklist per bug class.
 
-An admin can also issue **member tokens**. A member token lists and calls only the hunting and workflow tools (findings, scans and their schedules, hunts, programs, CVEs, corpus incl. the search over all assets, their own programs, monitor targets, tasks and engagements, report templates, notifications, announcements, Security Lab, the testing tools above, and submissions with bounty amounts hidden): no settings, platform accounts, credentials, found secrets, money or the `admin` tool. It never sees private scans or their findings, and its notification list leaves out money, credential and leaked key notices. It reads and controls (`scan_control`: cancel, pause, resume, run again, edit, delete) every shared scan.
+An admin can also issue **member tokens**. A member token does what a member can do on the pages: every tool except `money` and `captcha_solve`, and of `settings` and `admin` nothing that belongs to Users, MCP Server or Keys, nor the backups and the activity log. It never sees private scans or their findings, bounty amounts, or notices about money. It reads and controls (`scan_control`: cancel, pause, resume, run again, edit, delete) every shared scan.
 
 An OpenCode/Claude Code skill that teaches an agent to drive this MCP ships in [`docs/skills/asm-platform/SKILL.md`](docs/skills/asm-platform/SKILL.md); drop it into your agent's skills directory.
 
@@ -1134,7 +1133,7 @@ questions, and without it they go on where they were.
 ### Scan Nodes
 
 Hosting providers suspend servers that send scan traffic. **Settings ▸ Scans & Timeouts ▸ Scan Nodes**
-(or MCP `scan_nodes`, admin only) lets other servers run the scans, so that this one does not.
+(or MCP `scan_nodes`) lets other servers run the scans, so that this one does not.
 
 - A node needs SSH with a key, Docker and about 5 GB of free disk. AutoAR downloads its own image there,
   in the version that runs here, and removes the one it downloaded before.
@@ -1154,16 +1153,16 @@ Hosting providers suspend servers that send scan traffic. **Settings ▸ Scans &
 
 ### Dashboard Settings
 
-The **Settings** page is the primary way to configure a running instance. Its tabs:
+The **Settings** page is the primary way to configure a running instance. Members have every tab except **Keys**, **Users** and **MCP Server**. Its tabs:
 
 | Tab | What you manage |
 | --- | --- |
 | **Platforms** | Bug-bounty accounts, several per platform (HackerOne, Bugcrowd, Intigriti, YesWeHack, BI.ZONE, bugbounty.sa, Cantina), each with **Test**, **Edit** and a switch. |
 | **Keys** | The keys of ProjectDiscovery, Shodan, HackAdvisor and Docker Hub, the subfinder sources, and Binance and Bybit for Money. |
-| **AI Providers** | The active provider and the fallback order, keys, model and quota of each provider, and the models of the hunt engine. |
+| **AI Providers** | The active provider and the fallback order, keys, model and quota of each provider, the API keys and plans of Claude among them, and the models of the hunt engine. |
 | **Notifications** | The Discord bot, and a channel or webhook for each kind of message, with mute and test. |
 | **Scans & Timeouts** | Parallel scans, the time limit of a whole scan, timeouts per phase, and nuclei threads (10–250, default 150). Your hunter ID and the proxies. |
-| **Report Templates** | Markdown templates for your reports. The only part that members see. |
+| **Report Templates** | Markdown templates for your reports. |
 | **Users** | Dashboard accounts, passwords and the activity log. |
 | **System** | How the server is doing, and the [backups](#database-backups-on-cloudflare-r2-recommended): Cloudflare R2 account, bucket, schedule, list and restore. |
 | **MCP Server** | The admin's MCP token and the member tokens. |

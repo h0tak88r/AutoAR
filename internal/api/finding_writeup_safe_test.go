@@ -128,8 +128,8 @@ func TestAReadyReportStaysWhenTheAIIsDown(t *testing.T) {
 	if did := runWriteups(t); len(did) == 0 {
 		t.Fatal("the new facts asked for nothing")
 	}
-	now, view := writeupGet(t, "user", id)
-	if now.ReportMD != good.ReportMD || !view.Ready || !strings.Contains(view.Problem, "usage limit") {
+	_, view := writeupGet(t, "member", id)
+	if now := reportOf(t, id); now.ReportMD != good.ReportMD || !view.Ready || !strings.Contains(view.Problem, "usage limit") {
 		t.Errorf("ready %v, %q, same text %v", view.Ready, view.Problem, now.ReportMD == good.ReportMD)
 	}
 }
@@ -237,14 +237,19 @@ func TestNewSecretsOfASavedTextAreHiddenAtOnce(t *testing.T) {
 	saveReport(t, id, text)
 	e.fail["/traffic"] = 503 // and the check cannot run
 	runWriteups(t)
-	member, _ := writeupGet(t, "user", id)
+	stored, err := db.GetFinding(id)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, secret := range []string{"`ab12`", "Summer2025!", "newtoken-abcdef-123456"} {
-		if strings.Contains(member.ReportMD, secret) {
-			t.Errorf("a member reads %q", secret)
+		if strings.Contains(stored.ReportMD, secret) {
+			t.Errorf("%q is stored as it is", secret)
 		}
 	}
-	if f, _ = writeupGet(t, "admin", id); f.ReportMD != text {
-		t.Error("an admin does not get the text back as they saved it")
+	for _, role := range []string{"admin", "member"} {
+		if f, _ = writeupGet(t, role, id); f.ReportMD != text {
+			t.Errorf("the %s does not get the text back as it was saved", role)
+		}
 	}
 }
 
@@ -316,17 +321,17 @@ func TestAnAttachedRequestIsWholeInTheReport(t *testing.T) {
 	if err != nil || strings.Contains(stored.ReportMD, session) {
 		t.Fatalf("stored in clear text (%v): %s", err, stored.ReportMD)
 	}
-	f, _ := writeupGet(t, "admin", id)
-	for _, want := range []string{"GET /orders/7?full=1 HTTP/1.1\nHost: app.acme.example\n", "Cookie: " + session, `{"owner":"bob"}`} {
-		if !strings.Contains(f.ReportMD, want) {
-			t.Errorf("the report has no %q", want)
+	var f db.Finding
+	for _, role := range []string{"admin", "member"} {
+		f, _ = writeupGet(t, role, id)
+		for _, want := range []string{"GET /orders/7?full=1 HTTP/1.1\nHost: app.acme.example\n", "Cookie: " + session, `{"owner":"bob"}`} {
+			if !strings.Contains(f.ReportMD, want) {
+				t.Errorf("the report has no %q for a %s", want, role)
+			}
 		}
 	}
 	if n := strings.Count(f.ReportMD, "#### "); n != 1 {
 		t.Errorf("%d captured requests, want the whole one only", n)
-	}
-	if f, _ := writeupGet(t, "user", id); strings.Contains(f.ReportMD, session) {
-		t.Error("a member reads the session")
 	}
 	if t.Failed() {
 		t.Log(f.ReportMD)

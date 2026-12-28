@@ -1,56 +1,38 @@
-import { canChangeFile, canOpen, isAdmin, isAdminPage } from "./roles.ts";
+import { canChangeFile, canOpen, isAdmin } from "./roles.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-test("members open every page except the engine's settings", () => {
+test("members open every page except the MCP servers", () => {
   for (const path of [
     "/function/tasks/",
-    "/function/traffic",
     "/function/sync/",
     "/chat/",
     "/dashboard",
-    "/systemic",
-    "/system/agents/",
     "/system/agents/detail/",
-    "/system/skills/",
     "/system/tools",
-    "/system/intercept",
-    "/system/intercept/approvals/",
     "/system/intercept/rules/",
-    "/system/intercept/assets",
-  ]) {
-    assert.equal(canOpen(path, "member"), true, path);
-  }
-  for (const path of [
-    "/system",
     "/system/settings/",
     "/system/llm",
-    "/system/mcp/",
     "/system/notify/",
     "/system/chat-bridge/",
     "/system/logs/",
-    "/system/toolsmith/",
+    "/system/mcpx",
   ]) {
-    assert.equal(isAdminPage(path), true, path);
+    assert.equal(canOpen(path, "member"), true, path);
+  }
+  for (const path of ["/system/mcp", "/system/mcp/", "/system/mcp/detail/"]) {
     assert.equal(canOpen(path, "member"), false, path);
+    assert.equal(canOpen(path, undefined), false, path);
     assert.equal(canOpen(path, "admin"), true, path);
     assert.equal(canOpen(path, "service"), true, path);
   }
 });
 
-test("an unknown role gets no admin page or control", () => {
-  assert.equal(isAdmin(undefined), false);
-  assert.equal(isAdmin("member"), false);
+test("members have the controls of the pages they open, an unknown role has none", () => {
+  assert.equal(isAdmin("member"), true);
   assert.equal(isAdmin("admin"), true);
-  assert.equal(canOpen("/system/settings", undefined), false);
-  assert.equal(canOpen("/function/tasks", undefined), true);
-});
-
-test("members change files inside tasks and sessions only", () => {
-  for (const path of ["", "new", "tasks", "sessions"]) {
-    assert.equal(canChangeFile(path, "member"), false, path);
-    assert.equal(canChangeFile(path, "admin"), true, path);
-  }
-  assert.equal(canChangeFile("tasks/1", "member"), true);
-  assert.equal(canChangeFile("tasks/1/a.txt", "member"), true);
+  assert.equal(isAdmin(undefined), false);
+  assert.equal(canChangeFile("", "member"), true);
+  assert.equal(canChangeFile("tasks", undefined), false);
+  assert.equal(canChangeFile("tasks/1", undefined), true);
 });

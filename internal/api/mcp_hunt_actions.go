@@ -652,11 +652,11 @@ func (h *huntActionCall) read(limit int) (string, error) {
 		if len(q) > 0 {
 			own = "?" + q.Encode()
 		}
-		// The setup pages show an admin keys that a member does not see. Nobody needs them
-		// over MCP, so it asks as a member first.
+		// The setup pages show keys. Nobody needs them over MCP, so it asks for a text
+		// without them first.
 		role := h.role
 		if huntHidesKeys(h.tool.name, h.action.Name) {
-			role = huntengine.RoleMember
+			role = huntengine.RoleReader
 		}
 		raw, err = h.send(role, http.MethodGet, path+own, nil)
 		if ae := (*huntengine.APIError)(nil); role != h.role && errors.As(err, &ae) && (ae.Status == http.StatusForbidden || ae.Status == http.StatusBadRequest) { // 400 for a file that is not a hunt's

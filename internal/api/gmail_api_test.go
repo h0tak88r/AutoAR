@@ -203,7 +203,7 @@ func TestGmailConnect(t *testing.T) {
 		t.Fatalf("load: %+v %v", l, err)
 	}
 	refresh := l.Boxes[0].Refresh
-	listed := fmt.Sprint(mcpSettingTool("list_settings", "", ""), mcpSettingTool("get_setting", gmailSettingKey, ""), mcpSettingTool("set_setting", gmailSettingKey, "x"))
+	listed := fmt.Sprint(mcpSettingTool(mcpRoleAdmin, "list_settings", "", ""), mcpSettingTool(mcpRoleAdmin, "get_setting", gmailSettingKey, ""), mcpSettingTool(mcpRoleAdmin, "set_setting", gmailSettingKey, "x"))
 	for _, hidden := range []string{x.g.App.Secret, refresh, x.g.Address, gmailNow.tokens[refresh].Access} {
 		if strings.Contains(stored, hidden) {
 			t.Errorf("the database holds %q in clear text", hidden)
@@ -240,17 +240,21 @@ func TestGmailConnect(t *testing.T) {
 	}
 }
 
-func TestGmailIsTheAdmins(t *testing.T) {
+func TestGmailIsForMembersToo(t *testing.T) {
 	x := newGmailTest(t)
 	x.connect()
-	for _, route := range []string{"GET /api/settings/gmail", "POST /api/settings/gmail/connect", "POST /api/settings/gmail/finish", "DELETE /api/settings/gmail", "GET /api/hunt/engine/signups"} {
-		method, path, _ := strings.Cut(route, " ")
-		if code, out := x.do("s1", method, path, map[string]string{}, "X-Role", roleMember); code != http.StatusForbidden || len(out) != 1 {
-			t.Errorf("%s as a member: %d %v", route, code, out)
+	for _, path := range []string{"/api/settings/gmail", "/api/hunt/engine/signups"} {
+		if code, out := x.do("s1", "GET", path, nil, "X-Role", roleMember); code != http.StatusOK || !strings.Contains(fmt.Sprint(out), x.g.Address) {
+			t.Errorf("%s as a member: %d %v", path, code, out)
 		}
 	}
-	if x.g.Live() != 1 {
-		t.Error("a member disconnected the Gmail")
+	if code, out := x.do("s1", "DELETE", "/api/settings/gmail?address="+url.QueryEscape(x.g.Address), nil, "X-Role", roleMember); code != http.StatusOK || x.g.Live() != 0 {
+		t.Errorf("a member disconnects it: %d %v", code, out)
+	}
+	for _, hidden := range []string{x.g.App.Secret, "refresh-", "access-"} {
+		if strings.Contains(x.seen.String(), hidden) {
+			t.Errorf("an answer holds %q", hidden)
+		}
 	}
 }
 

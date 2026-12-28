@@ -199,8 +199,8 @@ pages:
 	return errors.Join(failed, placeHuntProofs(news.Hunts, time.Now()), tellHuntNews(news, told, hide))
 }
 
-// storeHuntSecret puts a leaked value into Found Secrets, which only the admin
-// reads, and returns the row when it is new. The engine sends the values of an asset
+// storeHuntSecret puts a leaked value into Found Secrets
+// and returns the row when it is new. The engine sends the values of an asset
 // again whenever the asset is seen again. One that Found Secrets never takes is left
 // out; any other failure is returned, so that the next round brings it again. The log
 // never holds the value.

@@ -33,10 +33,8 @@ func TestMCPEveryToolClassified(t *testing.T) {
 			t.Errorf("member allowlist names %q, which is not an advertised tool", name)
 		}
 	}
-	for _, must := range []string{"settings", "money", "accounts", "credentials", "found_secrets", "test_accounts"} {
-		if mcpMemberTools[must] {
-			t.Errorf("%s must never be on the member allowlist", must)
-		}
+	if len(mcpAdminOnlyTools) != 2 || mcpMemberTools["money"] || mcpMemberTools["captcha_solve"] {
+		t.Errorf("the tools closed to members: %v, want money and captcha_solve", mcpAdminOnlyTools)
 	}
 }
 
@@ -87,26 +85,24 @@ func TestMCPMemberTokenAccess(t *testing.T) {
 		}
 	}
 
-	// tools/call: umbrella AND internal action names are refused, and the
-	// secret never appears in any response.
+	// tools/call: nothing of the four pages, by the tool or by an internal action name, and
+	// the key never appears in any response.
 	denied := []struct {
 		name string
 		args map[string]any
 	}{
-		{"settings", map[string]any{"action": "list"}},
 		{"settings", map[string]any{"action": "reveal", "key": "SHODAN_API_KEY"}},
+		{"settings", map[string]any{"action": "get", "key": "SHODAN_API_KEY"}},
+		{"settings", map[string]any{"action": "set", "key": "SHODAN_API_KEY", "value": "y"}},
 		{"list_settings", nil}, {"get_setting", map[string]any{"key": "SHODAN_API_KEY"}},
 		{"reveal_setting", map[string]any{"key": "SHODAN_API_KEY"}},
 		{"set_setting", map[string]any{"key": "X", "value": "y"}},
 		{"money", map[string]any{"action": "overview"}}, {"money_overview", nil}, {"money_accounts", nil},
-		{"accounts", map[string]any{"action": "list"}}, {"list_accounts", nil}, {"reveal_account", map[string]any{"id": 1.0}},
-		{"credentials", map[string]any{"action": "list"}}, {"reveal_credential", map[string]any{"id": 1.0}},
-		{"check_account", map[string]any{"id": 1.0}}, {"enable_account", map[string]any{"id": 1.0}}, {"disable_account", map[string]any{"id": 1.0}},
-		{"scan_credentials", nil}, {"claim_credential", map[string]any{"id": 1.0}}, {"watch_credentials", map[string]any{"program_slug": "acme"}},
+		{"accounts", map[string]any{"action": "share", "id": 1.0}},
 		{"admin", map[string]any{"action": "activity_log"}}, {"admin", map[string]any{"action": "keys_status"}},
-		{"found_secrets", map[string]any{"action": "list"}}, {"reveal_found_secret", map[string]any{"id": 1.0}},
-		{"test_accounts", map[string]any{"action": "list"}}, {"reveal_test_account", map[string]any{"id": 1.0}},
-		{"add_test_account", map[string]any{"host": "app.example.com", "login": "m@example.com"}},
+		{"admin", map[string]any{"action": "tokens_list"}}, {"admin", map[string]any{"action": "tokens_create", "label": "x"}},
+		{"admin", map[string]any{"action": "pd_keys_test"}}, {"admin", map[string]any{"action": "backup_run"}},
+		{"captcha_solve", nil},
 	}
 	for i, d := range denied {
 		args := d.args
@@ -120,6 +116,27 @@ func TestMCPMemberTokenAccess(t *testing.T) {
 		}
 		if strings.Contains(string(b), secret) {
 			t.Errorf("member call %s leaked the secret", d.name)
+		}
+	}
+
+	// The rest of Settings is a member's too, without a word on what is closed.
+	for i, c := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"settings", map[string]any{"action": "list"}}, {"accounts", map[string]any{"action": "list"}}, {"credentials", map[string]any{"action": "list"}},
+		{"found_secrets", map[string]any{"action": "list"}}, {"test_accounts", map[string]any{"action": "list"}}, {"admin", map[string]any{"action": "system_metrics"}},
+		{"claude_plans", map[string]any{"action": "list"}}, {"anthropic_keys", map[string]any{"action": "list"}}, {"scan_nodes", map[string]any{"action": "list"}},
+	} {
+		_, out := mcpCall(t, r, tok, "tools/call", map[string]any{"name": c.name, "arguments": c.args}, 60+i)
+		b, _ := json.Marshal(out)
+		if res, _ := out["result"].(map[string]any); res == nil || res["isError"] == true {
+			t.Errorf("%s %v for a member: %s", c.name, c.args, b)
+		}
+		for _, no := range []string{secret, "SHODAN_API_KEY", mcpMemberTokensKey, "money"} {
+			if c.name == "settings" && strings.Contains(string(b), no) {
+				t.Errorf("a member's list of settings has %q", no)
+			}
 		}
 	}
 

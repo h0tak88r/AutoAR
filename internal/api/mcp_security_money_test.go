@@ -36,7 +36,7 @@ func TestMCPSettingsCannotDisableOrReplaceAuth(t *testing.T) {
 		allowSensitiveEnv, // whether hunts get mailboxes and payments is decided on the server
 	} {
 		t.Setenv(key, "")
-		result := mcpSettingTool("set_setting", key, "true")
+		result := mcpSettingTool(mcpRoleAdmin, "set_setting", key, "true")
 		if result["isError"] != true {
 			t.Errorf("%s was writable over MCP: %#v", key, result)
 		}
@@ -55,12 +55,12 @@ func TestMCPSettingsReachTimeoutsAndThreads(t *testing.T) {
 	} {
 		name := strings.ToLower(c.key)
 		before, _ := db.GetSetting(name)
-		result := mcpSettingTool("set_setting", c.key, c.value)
+		result := mcpSettingTool(mcpRoleAdmin, "set_setting", c.key, c.value)
 		got, _ := db.GetSetting(name)
 		if want := firstNonEmptyStr(c.stored, before); got != want || (result["isError"] == true) != (c.stored == "") {
 			t.Errorf("%s=%s: stored %q, want %q, answered %v", c.key, c.value, got, want, result)
 		}
-		if read := fmt.Sprint(mcpSettingTool("get_setting", c.key, "")); !strings.Contains(read, got) {
+		if read := fmt.Sprint(mcpSettingTool(mcpRoleAdmin, "get_setting", c.key, "")); !strings.Contains(read, got) {
 			t.Errorf("%s reads %s, stored is %q", c.key, read, got)
 		}
 	}

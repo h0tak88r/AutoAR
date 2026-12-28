@@ -1,9 +1,8 @@
 package api
 
 // REST side of the test accounts (internal/db/hunt_accounts.go), for the page Test
-// accounts. Members see the list too: it never holds a password, and what may hold one in
-// a note is left out for them. Only an admin adds, deletes and reveals; reveal is by id
-// and audited, and the audit log never holds the value.
+// accounts. The list never holds a password; reveal is by id and audited, and the audit log
+// never holds the value.
 
 import (
 	"context"
@@ -28,8 +27,6 @@ type testAccountListed struct {
 	MadeBy    string `json:"made_by,omitempty"` // "Hunt 7", or who added it
 	Hunt      int64  `json:"hunt,omitempty"`    // that hunt, while it is there to open
 	// What a member does not get to see
-	NoteHidden     bool `json:"note_hidden,omitempty"`
-	LoginURLHidden bool `json:"login_url_hidden,omitempty"`
 }
 
 // GET /api/test-accounts?program=&target=&role=&limit=&offset= — newest first, with the
@@ -68,16 +65,6 @@ func apiListHuntAccounts(c *gin.Context) {
 			}
 		}
 	}
-	if !requestIsAdmin(c) {
-		mask, err := huntAccountMask()
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "The test accounts could not be read."})
-			return
-		}
-		for i, a := range rows {
-			out[i].hideSecrets(a, mask)
-		}
-	}
 	c.JSON(http.StatusOK, gin.H{"rows": out, "total": total})
 }
 
@@ -104,41 +91,6 @@ func huntsThere(ctx context.Context) map[int64]int64 {
 		}
 	}
 	return out
-}
-
-// hideSecrets takes out of the row of the account a what may hold a password or a token,
-// before a member gets it. Rather a harmless note too many than one with a password.
-func (r *testAccountListed) hideSecrets(a *db.TargetTestAccount, mask *strings.Replacer) {
-	known := func(s string) string {
-		s = mask.Replace(s)
-		for _, own := range append(a.Former, a.Secret) { // also when it is too short for the mask
-			if own != "" {
-				s = strings.ReplaceAll(s, own, "(hidden)")
-			}
-		}
-		return redactHuntText(s)
-	}
-	r.Login = known(r.Login)
-	for _, w := range huntNoteTokens(r.Login) {
-		if hasRun(keyAsLogin, w, 16) {
-			r.Login = strings.ReplaceAll(r.Login, w, "(hidden)")
-		}
-	}
-	if r.Note != "" && (a.Locked || known(r.Note) != r.Note || len(huntNoteTokens(r.Note)) > 0 || noteNamesSecret(r.Note)) {
-		r.Note, r.NoteHidden = "", true
-	}
-	if r.LoginURL == "" {
-		return
-	}
-	u, err := url.Parse(r.LoginURL)
-	if err == nil {
-		u.Path, _, _ = strings.Cut(u.Path, ";") // as in /login;jsessionid=...
-	}
-	if err != nil || u.Host == "" || a.Locked || known(u.Path) != u.Path || strings.Contains(u.Path, "?") || pathNamesSecret(u.Path) {
-		r.LoginURL, r.LoginURLHidden = "", true
-		return
-	}
-	r.LoginURL = bareURL(u)
 }
 
 // bareURL is an address without what can sign in by itself: user, query and fragment.

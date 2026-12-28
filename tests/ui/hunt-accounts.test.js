@@ -91,18 +91,18 @@ async function page({ role = 'admin', rows = [account()], at = '/test-accounts',
   return p;
 }
 
-test('a member sees every account, what a hunt made too, and no way to a password', async () => {
-  const p = await page({ role: 'member', rows: [account(), account({ id: 8, login: 'two@example.com', role: 'victim', note: undefined, note_hidden: true, login_url: undefined, login_url_hidden: true, made_by: 'lead', hunt: undefined })] });
-  assert.equal(p.text(), 'Site Login Role Program Made by Added app.example.com one@example.com Attacker h1 acme Hunt 2 2h ago app.example.com two@example.com Victim h1 acme lead 2h ago');
-  assert.equal(p.part('ta-add').hidden, true);
-  await p.row(7);
-  assert.match(p.text(), /Sign in at https:\/\/app\.example\.com\/login Note Owner of org 42 app\.example\.com two/);
-  await p.row(8);
-  assert.match(p.text(), /Sign in at Only the admin sees it, because it may hold a password\. Note Only the admin sees it, because it may hold a password\.$/);
-  assert.doesNotMatch(p.html(), /Password|data-ta="/);
-  await p.row(8);
-  assert.doesNotMatch(p.html(), /Sign in at/, 'a second click closes it');
-  assert.deepEqual(p.calls, ['GET /api/test-accounts?limit=1000&offset=0']);
+test('a member has the page as the admin has it', async () => {
+  for (const role of ['admin', 'member']) {
+    const p = await page({ role, rows: [account(), account({ id: 8, login: 'two@example.com', role: 'victim', note: undefined, login_url: undefined, made_by: 'lead', hunt: undefined })] });
+    assert.equal(p.text(), 'Site Login Role Program Made by Added app.example.com one@example.com Attacker h1 acme Hunt 2 2h ago app.example.com two@example.com Victim h1 acme lead 2h ago');
+    await p.row(7);
+    assert.match(p.text(), /Sign in at https:\/\/app\.example\.com\/login Note Owner of org 42 Password /);
+    assert.match(p.html(), /data-ta="delete"/);
+    await p.row(8);
+    assert.match(p.text(), /Sign in at Not saved Note None Password /);
+    await p.row(8);
+    assert.doesNotMatch(p.html(), /Sign in at/, 'a second click closes it');
+  }
 });
 
 test('what agents and targets wrote stays text', async () => {
@@ -194,7 +194,7 @@ test('a password that arrives late does not land in another row', async () => {
   assert.ok(!p.html().includes('fixture'));
 });
 
-test('a saved sign-in shows how it is, and the admin can remove it', async () => {
+test('a saved sign-in shows how it is, and can be removed', async () => {
   const sign = (over) => ({ site: 'app.example.com', state: 'ok', saved_by: '', saved_at: now - 7200, checked_at: now - 60, ...over });
   const rows = [account({ sign_ins: [sign(), sign({ site: `sso.example.com${EVIL}`, state: 'expired' })] }), account({ id: 8, login: 'two@example.com', sign_ins: [sign({ state: 'expired' })] }), account({ id: 9, login: 'three@example.com' })];
   const p = await page({ rows });
@@ -210,11 +210,6 @@ test('a saved sign-in shows how it is, and the admin can remove it', async () =>
   await p.act('forget', { site: 'app.example.com' });
   assert.match(p.asked[1], /The account stays\./);
   assert.ok(p.calls.includes('DELETE /api/test-accounts/7/sign-ins/app.example.com'));
-
-  const member = await page({ role: 'member', rows });
-  await member.row(7);
-  assert.match(member.text(), /app\.example\.com Works/);
-  assert.ok(!member.html().includes('data-ta="forget"'));
 });
 
 test('delete asks first, and says what stays', async () => {
@@ -277,7 +272,6 @@ test('a list longer than one answer is read to its end', async () => {
 
 test('an empty page says where accounts come from', async () => {
   assert.equal((await page({ rows: [] })).text(), 'No test accounts yet. The accounts that hunts make appear here, and you can add your own.');
-  assert.equal((await page({ rows: [], role: 'member' })).text(), 'No test accounts yet. The accounts that hunts make appear here.');
   assert.equal((await page({ rows: [], at: '/test-accounts?program=acme' })).text(), 'No test account is saved for this program.');
 });
 

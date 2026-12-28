@@ -344,20 +344,22 @@ func TestMCPProxiesAreAddedAndNeverShowTheirLogin(t *testing.T) {
 	t.Cleanup(reloadProxyPool) // the pool is the process's
 	login := []string{"pr0xyuser", "pr0xypass"}
 	add := map[string]any{"action": "proxy_add", "label": "exit two", "region": "DE", "url": "http://pr0xyuser:pr0xypass@127.0.0.1:1"}
-	wantIn(t, adminOnly(t, admin, member, "admin", add, login...), `"address": "http://127.0.0.1:1"`, `"region": "de"`)
+	text := done(t, member, "admin", add)
+	noSecrets(t, text, login)
+	wantIn(t, text, `"address": "http://127.0.0.1:1"`, `"region": "de"`)
 	list, err := db.ListProxies()
 	if err != nil || len(list) != 1 {
 		t.Fatalf("%d proxies, %v", len(list), err)
 	}
 	id := list[0].ID
-	adminOnly(t, admin, member, "admin", map[string]any{"action": "proxy_edit", "id": id, "enabled": false}, login...)
+	everyone(t, admin, member, "admin", map[string]any{"action": "proxy_edit", "id": id, "enabled": false}, login...)
 	if list, _ = db.ListProxies(); list[0].Enabled || list[0].URL != add["url"] || list[0].Label != "exit two" {
 		t.Errorf("after the edit: enabled %v, label %q, same address %v", list[0].Enabled, list[0].Label, list[0].URL == add["url"])
 	}
 	refused(t, admin, "admin", map[string]any{"action": "proxy_add", "url": "pr0xyuser"}, "url must be")
 	refused(t, admin, "admin", map[string]any{"action": "proxy_edit", "id": id}, "give label")
 	refused(t, admin, "admin", map[string]any{"action": "proxy_delete", "id": id}, "confirm")
-	adminOnly(t, admin, member, "admin", map[string]any{"action": "proxy_delete", "id": id, "confirm": id})
+	done(t, member, "admin", map[string]any{"action": "proxy_delete", "id": id, "confirm": id})
 	if list, _ = db.ListProxies(); len(list) != 0 {
 		t.Errorf("%d proxies are left", len(list))
 	}

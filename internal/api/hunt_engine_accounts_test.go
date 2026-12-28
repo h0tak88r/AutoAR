@@ -122,8 +122,8 @@ func TestHuntAccountsReachTestAccounts(t *testing.T) {
 	}
 }
 
-// An agent can save a wrong password. The one it replaces stays, and only the admin can read
-// it. An account of another program than the hunt's is left as it is.
+// An agent can save a wrong password. The one it replaces stays, and can be read by the
+// account's number. An account of another program than the hunt's is left as it is.
 func TestHuntAccountKeepsThePasswordItReplaces(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := huntAccountsRouter()
@@ -157,8 +157,8 @@ func TestHuntAccountKeepsThePasswordItReplaces(t *testing.T) {
 			t.Errorf("%s: %+v", c.login, a)
 		}
 	}
-	if w := req(t, r, "GET", "/api/test-accounts", env.member, nil); strings.Contains(w.Body.String(), "Fixture-") || strings.Contains(w.Body.String(), "ab1") || strings.Contains(w.Body.String(), "former") {
-		t.Errorf("a member gets %s", w.Body.String())
+	if w := req(t, r, "GET", "/api/test-accounts", env.member, nil); w.Code != 200 || strings.Contains(w.Body.String(), "former") || strings.Contains(w.Body.String(), `"secret"`) {
+		t.Errorf("the list: %d %s", w.Code, w.Body.String())
 	}
 	mask, err := huntAccountMask()
 	if err != nil {
@@ -289,10 +289,8 @@ func TestSavedAccountForAHuntThatRuns(t *testing.T) {
 		}
 		return code, raw
 	}
-	for _, method := range []string{"GET", "POST"} {
-		if code, _, _ := huntReq(t, "member", method, at, map[string]any{"id": one}); code != 403 {
-			t.Errorf("a member's %s = %d", method, code)
-		}
+	if code, _, raw := huntReq(t, "member", "GET", at, nil); code != 200 || strings.Contains(raw, pass) {
+		t.Errorf("a member's list: %d %s", code, raw)
 	}
 	for id, want := range map[int64]string{other: "two on beta.example belongs to another program", bare: "bare on api.acme.example has no password",
 		outside: "far is for sso.elsewhere.test, which is not in the scope", 999: "does not exist", 0: "does not exist"} {
@@ -422,8 +420,8 @@ func TestIssuedCredentialsForAHunt(t *testing.T) {
 	if len(got) != 3 || got[2]["login"] != "sister" || got[0]["login"] != "buyer@example.com" || got[0]["id"] != float64(text) || got[0]["host"] != "shop.example" || got[0]["note"] != "The program hands it out. Claimed by hunter-a" {
 		t.Errorf("listed: %v", got)
 	}
-	if code, _, _ := huntReq(t, "member", "GET", form+"&platform=h1", nil); code != 403 {
-		t.Errorf("a member sees them: %d", code)
+	if code, _, raw := huntReq(t, "member", "GET", form+"&platform=h1", nil); code != 200 || !strings.Contains(raw, "sister") || strings.Contains(raw, "Fixture-") {
+		t.Errorf("a member gets %d %s", code, raw)
 	}
 
 	// With a new hunt.
@@ -436,10 +434,7 @@ func TestIssuedCredentialsForAHunt(t *testing.T) {
 			t.Errorf("set %d: %d %s, want %q", id, code, raw, want)
 		}
 	}
-	if code, _ := start("member", text); code != 403 {
-		t.Errorf("a member gives one: %d", code)
-	}
-	if code, raw := start("admin", text); code != 201 {
+	if code, raw := start("member", text); code != 201 {
 		t.Fatalf("start: %d %s", code, raw)
 	}
 	made := e.created[len(e.created)-1]

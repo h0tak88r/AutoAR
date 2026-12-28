@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -38,39 +37,29 @@ func apiGetFinding(c *gin.Context) {
 	if f, ok := findingFromParam(c); ok {
 		attachProgramURLs(f)
 		attachCollabs(f)
-		hideFromMembers(requestIsAdmin(c), f)
-		c.JSON(http.StatusOK, gin.H{"finding": withReport(f, requestIsAdmin(c))})
+		c.JSON(http.StatusOK, gin.H{"finding": withReport(f)})
 	}
 }
 
-// hideFromMembers takes the passwords and tokens out of findings that somebody other than
-// an admin reads: agents leave those of the test accounts in the evidence. The notes of a
-// hunt's or a typed-in finding repeat the evidence, and Short is their first line. Only
-// what is read changes, never what is stored.
-func hideFromMembers(admin bool, list ...*db.Finding) {
-	if admin || len(list) == 0 {
-		return
+// hideInFinding takes the passwords and tokens out of a finding before a hunt reads it:
+// agents leave those of the test accounts in the evidence. The notes of a hunt's or a
+// typed-in finding repeat the evidence, and Short is their first line. Only what is read
+// changes, never what is stored.
+func hideInFinding(f *db.Finding) {
+	hide := secretsMask()
+	f.Evidence = hideInEvidence(f.Evidence, hide)
+	if notes := hide(f.Notes); notes != f.Notes {
+		f.Notes = notes
+		f.Short = clipRunes(strings.Join(strings.Fields(notes), " "), 160) // the old one may end within a token
 	}
-	hide := memberMask()
-	for _, f := range list {
-		if f == nil {
-			continue
-		}
-		f.Evidence = hideInEvidence(f.Evidence, hide)
-		if notes := hide(f.Notes); notes != f.Notes {
-			f.Notes = notes
-			f.Short = clipRunes(strings.Join(strings.Fields(notes), " "), 160) // the old one may end within a token
-		}
-		f.Short = hide(f.Short)
-		if f.AI != nil {
-			f.AI.ReportMD = hide(f.AI.ReportMD)
-		}
+	f.Short = hide(f.Short)
+	if f.AI != nil {
+		f.AI.ReportMD = hide(f.AI.ReportMD)
 	}
 }
 
-// memberMask hides the test accounts' passwords and tokens, and whatever else signs in.
-// It reads the accounts once, so one call of it is for all findings of a request.
-func memberMask() func(string) string {
+// secretsMask hides the test accounts' passwords and tokens, and whatever else signs in.
+func secretsMask() func(string) string {
 	accounts, err := huntAccountMask()
 	return func(s string) string {
 		if err != nil && s != "" {
@@ -123,97 +112,6 @@ func hideInEvidence(s string, hide func(string) string) string {
 		return s
 	}
 	return evidenceText(v)
-}
-
-// keepHidden is for a member who saves notes or evidence again as hideFromMembers showed
-// them: the values that were hidden go back in, or "(hidden)" would be all that is left of
-// them. What it cannot put back it refuses, and so it does when the new text would show the
-// member a value (another word before "Cookie:" and the masks do not know it any more).
-func keepHidden(before *db.Finding, e *db.FindingEdit) error {
-	hide := memberMask()
-	read := func(s string) any {
-		if v, ok := evidenceJSON(s); ok {
-			return v
-		}
-		return s
-	}
-	write := func(v any) string {
-		if s, ok := v.(string); ok {
-			return s
-		}
-		return evidenceText(v)
-	}
-	for _, field := range []struct {
-		stored string
-		sent   *string
-		mask   func(string) string
-		max    int // a value cut in the middle is one the masks do not know either
-	}{
-		{before.Notes, e.Notes, hide, 10000},
-		{before.Evidence, e.Evidence, func(s string) string { return hideInEvidence(s, hide) }, db.MaxFindingEvidence},
-	} {
-		if field.sent == nil || !strings.Contains(*field.sent, "(hidden") {
-			continue
-		}
-		shown := field.mask(field.stored)
-		if shown == field.stored { // nothing was hidden
-			continue
-		}
-		if strings.TrimSpace(*field.sent) == strings.TrimSpace(shown) {
-			*field.sent = field.stored
-			continue
-		}
-		ok := true
-		var put func(stored, shown, sent any) any
-		put = func(stored, shown, sent any) any {
-			switch sent := sent.(type) {
-			case string:
-				was, _ := stored.(string)
-				saw, _ := shown.(string)
-				was, saw = strings.TrimSpace(was), strings.TrimSpace(saw)
-				if !strings.Contains(sent, "(hidden") || was != "" && (was == saw || strings.TrimSpace(sent) == was) {
-					return sent
-				}
-				own := sent
-				if saw != "" {
-					own = strings.ReplaceAll(sent, saw, "")
-				}
-				if strings.Contains(own, "(hidden") || saw == "(hidden)" && strings.TrimSpace(own) != "" {
-					ok = false
-					return sent
-				}
-				return strings.ReplaceAll(sent, saw, was)
-			case []any:
-				for i := range sent {
-					a, b := stored, shown // a text can have become part of JSON: mcpTrafficEvidence
-					if l, is := stored.([]any); is {
-						a, b = nil, nil
-						if m, _ := shown.([]any); i < len(l) && i < len(m) {
-							a, b = l[i], m[i]
-						}
-					}
-					sent[i] = put(a, b, sent[i])
-				}
-			case map[string]any:
-				for k := range sent {
-					a, b := stored, shown
-					if l, is := stored.(map[string]any); is {
-						m, _ := shown.(map[string]any)
-						a, b = l[k], m[k]
-					}
-					sent[k] = put(a, b, sent[k])
-				}
-			}
-			return sent
-		}
-		text := write(put(read(field.stored), read(shown), read(*field.sent)))
-		reads := func(s string) string { return strings.ReplaceAll(field.mask(s), "\r", "") }
-		if !ok || len(text) > field.max || reads(text) != reads(write(read(*field.sent))) {
-			return errors.New("nothing was saved: what is (hidden) from you in this text would be lost. Send it back as you read it and add yours below it, or leave the field out")
-		}
-		*field.sent = text
-	}
-	return nil
 }
 
 // POST /api/findings/:id/notify — send the finding to the Discord findings

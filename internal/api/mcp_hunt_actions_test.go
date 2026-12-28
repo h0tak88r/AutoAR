@@ -18,8 +18,12 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 )
 
-// huntWire is an engine that notes what it is asked and lets members in where the real one
-// does (routeClasses in artex/server).
+// huntClosed are the engine's routes that members do not have (closedToMembers in
+// artex/server/autoar_identity.go).
+var huntClosed = regexp.MustCompile(` /api/(?:mcp|autoar)(?:/|$)| /api/sync/scopesentry/datasource$`)
+
+// huntWire is an engine that notes what it is asked and lets members and readers in where
+// the real one does (routeClasses in artex/server).
 type huntWire struct {
 	mu     sync.Mutex
 	asked  []huntAsk
@@ -84,7 +88,7 @@ func (e *huntWire) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case route == "":
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"error":"no such route"}`)
-	case e.admin[route] && a.Role == huntengine.RoleMember:
+	case e.admin[route] && a.Role == huntengine.RoleReader, huntClosed.MatchString(route) && a.Role == huntengine.RoleMember:
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"error":"this needs an administrator"}`)
 	case e.refuse[at] != 0:
@@ -189,11 +193,12 @@ func TestHuntActionsAskTheEngineAsTheCaller(t *testing.T) {
 					continue
 				}
 				for _, asked := range e.asked {
-					if asked.Role != huntengine.RoleMember || asked.User != "mcp-member:team" {
+					reads := asked.Role == huntengine.RoleReader && huntHidesKeys(h.tool.name, a.Name)
+					if asked.Role != huntengine.RoleMember && !reads || asked.User != "mcp-member:team" {
 						t.Errorf("%s as a member asks as %s, %s", who, asked.User, asked.Role)
 					}
 				}
-				if e.admin[route] {
+				if huntClosed.MatchString(route) {
 					forAdmins++
 					if len(shapes) == 1 && (!isErr || !strings.Contains(text, "only an admin may do this")) {
 						t.Errorf("%s as a member: %s", who, text)
@@ -204,7 +209,7 @@ func TestHuntActionsAskTheEngineAsTheCaller(t *testing.T) {
 			}
 		}
 	}
-	if forAdmins < 60 {
+	if forAdmins < 5 {
 		t.Errorf("only %d actions are for an admin: the test does not see the roles", forAdmins)
 	}
 }
@@ -444,14 +449,14 @@ func TestHuntPasswordsStayInTheEngine(t *testing.T) {
 	}; !slices.Equal(log, want) {
 		t.Errorf("activity log %q\nwant %q", log, want)
 	}
-	// The admin's page shows these; an agent never needs them, so it reads as a member does.
+	// The admin's page shows these; an agent never needs them, so it asks for a text without them.
 	for _, c := range [][2]string{{"hunt_runs", "credentials"}, {"hunt_traffic", "hooks"}, {"hunt_traffic", "rewrite_rules"}, {"hunt_setup", "logs"}} {
 		e.asked = nil
 		args := map[string]any{"action": c[1]}
 		if c[1] == "credentials" {
 			args["id"] = "3"
 		}
-		if text, isErr := call(admin, c[0], args); isErr || e.asked[0].Role != huntengine.RoleMember {
+		if text, isErr := call(admin, c[0], args); isErr || e.asked[0].Role != huntengine.RoleReader {
 			t.Errorf("%v asked as %s: %s", c, e.asked[0].Role, text)
 		}
 	}
@@ -534,9 +539,7 @@ func TestHuntCreateOverMCP(t *testing.T) {
 		more map[string]any
 		want string
 	}{
-		{member, map[string]any{"test_account_ids": []any{1.0}}, "Only the admin can add test accounts"},
-		{member, map[string]any{"signups": true}, "dmin"},
-		{admin, map[string]any{"targets": []any{"other.example"}}, "other.example"},
+		{member, map[string]any{"targets": []any{"other.example"}}, "other.example"},
 		{admin, map[string]any{"handle": "nobody"}, "nobody"},
 	} {
 		in := map[string]any{"platform": "h1", "handle": "acme"}
@@ -555,12 +558,6 @@ func TestHuntCreateOverMCP(t *testing.T) {
 			t.Errorf("%v: %s", args, text)
 		}
 	}
-	if text, isErr := call(member, "hunt_runs", map[string]any{"action": "accounts", "handle": "acme"}); !isErr {
-		t.Errorf("a member sees the saved test accounts: %s", text)
-	}
-	if text, isErr := call(admin, "hunt_runs", map[string]any{"action": "accounts", "handle": "acme"}); isErr {
-		t.Error(text)
-	}
 	// What the program hands out itself, in the hunt too, by the number that accounts gives.
 	pass := "Fixture-" + strings.Repeat("h", 6)
 	set, err := db.UpsertProgramCredential(db.ProgramCredential{Platform: "h1", ProgramSlug: "acme", PoolID: "1", PoolName: "shop.example", Status: db.CredStatusClaimed, Login: "buyer", Secret: pass})
@@ -568,11 +565,10 @@ func TestHuntCreateOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := map[string]any{"action": "accounts", "handle": "acme", "platform": "h1"}
-	if text, isErr := call(member, "hunt_runs", args); !isErr || strings.Contains(text, "buyer") {
-		t.Errorf("a member sees them: %s", text)
-	}
-	if text, isErr := call(admin, "hunt_runs", args); isErr || !strings.Contains(text, "buyer") || !strings.Contains(text, fmt.Sprint(-set)) || strings.Contains(text, pass) {
-		t.Errorf("listed: %s", text)
+	for who, tok := range map[string]string{"admin": admin, "member": member} {
+		if text, isErr := call(tok, "hunt_runs", args); isErr || !strings.Contains(text, "buyer") || !strings.Contains(text, fmt.Sprint(-set)) || strings.Contains(text, pass) {
+			t.Errorf("listed for the %s: %s", who, text)
+		}
 	}
 	give := map[string]any{"action": "create", "hunt": map[string]any{"platform": "h1", "handle": "acme", "test_account_ids": []any{float64(-set)}}}
 	if text, isErr := call(admin, "hunt_runs", give); isErr || strings.Contains(text, pass) {

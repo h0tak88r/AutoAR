@@ -32,8 +32,8 @@ a hunt recorded, or from the request and response of a finding, and never from a
 - **Test accounts** come from the Test accounts page: login, password, login address, role and ids, and which session was used
   in which request. An expired session is named with its end.
 - **Nothing is redacted.** Passwords, tokens and cookies stand in the report as they were used. They are stored encrypted beside
-  it (that needs `AUTOAR_HUNT_SECRET`), and only an admin sees them on the page and in the copied text. A member, a member's MCP token and
-  Discord get `{{secret-1}}` in their place, in the finding's evidence too.
+  it (that needs `AUTOAR_HUNT_SECRET`), and everybody with an account here sees them on the page and in the copied text. Discord
+  gets `{{secret-1}}` in their place, in the finding's evidence too.
 - **Objects left in the test accounts** are listed with their ids and how to remove them. They are no reason to hold a report back.
 - **Nothing internal**: no evidence, traffic or step numbers, no worker's paths, no links into AutoAR.
 

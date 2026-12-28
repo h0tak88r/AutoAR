@@ -189,19 +189,24 @@ func TestMoneyWithinCooldown(t *testing.T) {
 		name     string
 		lastSync string
 		want     bool
+		account  string
 	}{
-		{"never synced", "", false},
-		{"garbage stamp", "yesterday", false},
-		{"date-only stamp", "2026-11-30", false},
-		{"just now", ago(0), true},
-		{"1h ago", ago(time.Hour), true},
-		{"23h59m ago", ago(23*time.Hour + 59*time.Minute), true},
-		{"exactly 24h ago", ago(24 * time.Hour), false},
-		{"25h ago", ago(25 * time.Hour), false},
-		{"future stamp must not block syncing", now.Add(3 * time.Hour).Format(time.RFC3339), false},
+		{"never synced", "", false, ""},
+		{"garbage stamp", "yesterday", false, ""},
+		{"date-only stamp", "2026-11-30", false, ""},
+		{"just now", ago(0), true, ""},
+		{"1h ago", ago(time.Hour), true, ""},
+		{"23h59m ago", ago(23*time.Hour + 59*time.Minute), true, ""},
+		{"exactly 24h ago", ago(24 * time.Hour), false, ""},
+		{"25h ago", ago(25 * time.Hour), false, ""},
+		{"future stamp must not block syncing", now.Add(3 * time.Hour).Format(time.RFC3339), false, ""},
+		{"an exchange, within the hour", ago(45 * time.Minute), true, "Binance"},
+		{"an exchange at the next tick, whose sync took a minute", ago(59 * time.Minute), false, "Binance"},
+		{"the other exchange", ago(59 * time.Minute), false, "Bybit"},
+		{"a bounty platform an hour later", ago(time.Hour), true, "HackerOne"},
 	}
 	for _, tc := range cases {
-		if got := moneyWithinCooldown(MoneyAccount{LastSync: tc.lastSync}, now); got != tc.want {
+		if got := moneyWithinCooldown(MoneyAccount{Name: tc.account, LastSync: tc.lastSync}, now); got != tc.want {
 			t.Errorf("%s: moneyWithinCooldown(%q) = %v, want %v", tc.name, tc.lastSync, got, tc.want)
 		}
 	}
@@ -215,7 +220,7 @@ func TestMoneySyncAllowed(t *testing.T) {
 		t.Fatalf("empty store: got (%v, %v), want (true, nil)", ok, cached)
 	}
 
-	fresh := moneyStamp(time.Hour)
+	fresh := moneyStamp(30 * time.Minute)
 	moneySeedAccounts(t,
 		MoneyAccount{Name: "Binance", Balance: 7, LastSync: fresh},
 		MoneyAccount{Name: "Bybit", Balance: 8, LastSync: moneyStamp(30 * time.Hour)},
@@ -240,7 +245,7 @@ func TestMoneySyncAllowed(t *testing.T) {
 	}
 }
 
-// Every API-backed sync endpoint honours the 24h cooldown and ?force=true.
+// Every API-backed sync endpoint honours its cooldown and ?force=true.
 func TestMoneySyncEndpointsCooldown(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -260,8 +265,8 @@ func TestMoneySyncEndpointsCooldown(t *testing.T) {
 			up := installFakeUpstream(t)
 			r := moneyTestRouter()
 
-			// 1. Synced an hour ago: answered from cache, upstream untouched.
-			seeded := moneyStamp(time.Hour)
+			// 1. Synced half an hour ago: answered from cache, upstream untouched.
+			seeded := moneyStamp(30 * time.Minute)
 			moneySeedAccounts(t, MoneyAccount{Name: tc.account, Balance: 1.23, Currency: "USDT", LastSync: seeded})
 			for _, q := range []string{"", "?force=false", "?force=nonsense"} {
 				code, out := moneyDo(t, r, http.MethodPost, tc.path+q, `{}`)
@@ -346,8 +351,8 @@ func TestRunMoneySyncAll(t *testing.T) {
 		setMoneyEnv(t, true, true, true)
 		up := installFakeUpstream(t)
 		moneySeedAccounts(t,
-			MoneyAccount{Name: "Binance", Balance: 5, Currency: "USDT", LastSync: moneyStamp(time.Hour)},       // fresh
-			MoneyAccount{Name: "HackerOne", Balance: 6, Currency: "USD", LastSync: moneyStamp(30 * time.Hour)}, // stale
+			MoneyAccount{Name: "Binance", Balance: 5, Currency: "USDT", LastSync: moneyStamp(30 * time.Minute)}, // fresh
+			MoneyAccount{Name: "HackerOne", Balance: 6, Currency: "USD", LastSync: moneyStamp(30 * time.Hour)},  // stale
 			// Bybit: no account yet
 		)
 

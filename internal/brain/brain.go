@@ -243,10 +243,10 @@ var providers = []Provider{
 	},
 	{
 		ID:           "anthropic",
-		Name:         "Anthropic",
+		Name:         "Claude API",
 		KeyEnv:       "ANTHROPIC_API_KEY",
 		ModelEnv:     "ANTHROPIC_MODEL",
-		DefaultModel: "claude-sonnet-4-20250514",
+		DefaultModel: "claude-sonnet-5-6",
 		KeyURL:       "https://console.anthropic.com/settings/keys",
 		endpoint:     "https://api.anthropic.com/v1/messages",
 		maxOutput:    8192,
@@ -368,12 +368,20 @@ func (p Provider) Model() string {
 }
 
 // Configured reports whether the provider has an API key; the free models use the
-// others' keys.
+// others' keys. The Claude API and Claude plans also have the lists that everybody
+// can add their own to.
 func (p Provider) Configured() bool {
-	if p.free {
+	switch {
+	case p.free:
 		return len(freeSources()) > 0
+	case p.Key() != "":
+		return true
+	case p.anthropic:
+		return AnthropicPoolSize() > 0
+	case p.cli:
+		return PlanPoolSize() > 0
 	}
-	return p.Key() != ""
+	return false
 }
 
 // SupportsModelList reports whether ListModels works for this provider.

@@ -125,7 +125,7 @@ test('Hunts leads to the settings of the hunt engine and says what each is for',
 test('a member token says that it reaches the hunts', async () => {
   const html = (await open()).html();
   const about = html.slice(html.indexOf('Member tokens')).match(/For another agent or a teammate:[^<]*/)[0];
-  for (const what of ['hunts', 'start hunts', 'delete them', 'delete findings', 'No settings, keys']) assert.ok(about.includes(what), `${what}: ${about}`);
+  for (const what of ['all but Users, MCP Server, Keys and Money', 'start hunts', 'delete them', 'delete findings']) assert.ok(about.includes(what), `${what}: ${about}`);
   assert.match(html, /POST \/mcp<\/code>: findings, scans, hunts,/);
 });
 
@@ -139,10 +139,12 @@ test('no id is used twice, every label has its field, and every div is closed', 
   for (const [, key] of html.matchAll(/data-edit="([^"]+)"/g)) assert.ok(ids.includes(`edit-${key}`), key);
 });
 
-test('a member has the report templates and no other setting', async () => {
+test('a member has every setting but those of Keys, Users, MCP Server, the backups and Money', async () => {
   const html = (await open({ username: 'mia', role: 'member' })).html();
-  assert.deepEqual([...html.matchAll(/class="settings-section[^"]*" data-tab="(\w+)"/g)].map((m) => m[1]), ['templates']);
-  for (const id of [...Object.values(FIELDS).flat(), ...LATER].filter((id) => !id.startsWith('report-templates'))) assert.ok(!html.includes(`id="${id}"`), id);
+  const { keys, users, mcp, ...open_ } = FIELDS;
+  const closed = (id) => /^(newuser-|backup-|r2-)/.test(id) || id === 'acct-share-8';
+  for (const id of [...Object.values(open_).flat(), ...LATER]) assert.equal(html.includes(`id="${id}"`), !closed(id), id);
+  for (const id of [...keys, ...users, ...mcp]) assert.ok(!html.includes(`id="${id}"`), id);
 });
 
 test('typed text survives the save of another setting, and is gone once it is saved', async () => {

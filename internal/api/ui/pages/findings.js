@@ -790,7 +790,7 @@
       part('Small things', list(w.minor).map(item)),
       part('Changed on the finding', list(w.changed).map((c) => `<li>${esc(c)}</li>`)),
       part(same ? 'The same bug' : 'Similar reports', (same ? [same] : list(w.duplicates && w.duplicates.near).slice(0, 5)).map(near)),
-      w.secrets ? '<p>Only admins see the passwords and tokens in this report.</p>' : '',
+      w.secrets ? '<p>The passwords and tokens of this report cannot be read any more.</p>' : '',
       `<div class="fx-ready-acts">${w.own || same || never ? act(w.checked ? 'Check again' : 'Check it', 'check') : act(w.checked ? 'Fix and check again' : 'Write in full and check', 'write')}${w.own ? act('Rewrite it', 'rewrite') : ''}</div>`,
     ].join('');
     return `<details class="fx-ready"${state.told ? ' open' : ''}><summary data-tone="${tone}">${esc(says)}</summary><div>${body}</div></details>`;

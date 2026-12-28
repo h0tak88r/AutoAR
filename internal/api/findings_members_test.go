@@ -42,8 +42,9 @@ func createdID(t *testing.T, res map[string]any) (id int64) {
 	return id
 }
 
-// Agents leave the tokens of the test accounts in the evidence: only an admin reads them.
-func TestMemberReadsEvidenceWithoutTokens(t *testing.T) {
+// Agents leave the tokens of the test accounts in the evidence. Members read them as an admin
+// does; what is written for a hunt leaves them out.
+func TestEvidenceWithAndWithoutTokens(t *testing.T) {
 	huntTestDB(t)
 	if _, _, err := db.SaveTargetTestAccount(db.TargetTestAccount{Host: "app.acme.example", Program: "acme", Platform: "h1", Role: "attacker", Login: "alice@example.com", Secret: `al"ice-pass-1`}); err != nil {
 		t.Fatal(err)
@@ -92,75 +93,50 @@ func TestMemberReadsEvidenceWithoutTokens(t *testing.T) {
 			"set_finding_stage typed": mcp("set_finding_stage", map[string]any{"id": float64(typed.ID), "stage": "not_reviewed"}),
 		}
 	}
-	for where, got := range reads("user", mcpRoleMember) {
-		for _, s := range secrets {
-			if strings.Contains(got, s) {
-				t.Errorf("a member reads %q through %s: %s", s, where, got)
-			}
-		}
-	}
-	admin := reads("admin", mcpRoleAdmin)
-	for _, where := range []string{"GET", "PATCH", "get_finding", "update_finding"} {
-		for _, s := range secrets {
-			if !strings.Contains(admin[where], s) {
-				t.Errorf("an admin does not read %q through %s", s, where)
+	for role, got := range map[string]map[string]string{"member": reads("user", mcpRoleMember), "admin": reads("admin", mcpRoleAdmin)} {
+		for _, where := range []string{"GET", "PATCH", "get_finding", "update_finding"} {
+			for _, s := range secrets {
+				if !strings.Contains(got[where], s) {
+					t.Errorf("%s does not read %q through %s", role, s, where)
+				}
 			}
 		}
 	}
 
-	// What is left is still the evidence, and still JSON.
-	var got struct {
-		Finding db.Finding `json:"finding"`
+	// What is left without them is still the evidence, and still JSON.
+	hidden := *stored
+	hideInFinding(&hidden)
+	for _, s := range secrets {
+		if strings.Contains(fmt.Sprintf("%+v", hidden), s) {
+			t.Errorf("%q is not hidden", s)
+		}
 	}
-	if err := json.Unmarshal([]byte(findingsAs(t, "user", http.MethodGet, one, nil)), &got); err != nil {
-		t.Fatal(err)
+	if _, ok := evidenceJSON(hidden.Evidence); !ok || !strings.Contains(hidden.Evidence, "alice sees the order of bob") {
+		t.Errorf("evidence without tokens: %s", hidden.Evidence)
 	}
-	if _, ok := evidenceJSON(got.Finding.Evidence); !ok || !strings.Contains(got.Finding.Evidence, "alice sees the order of bob") {
-		t.Errorf("evidence for a member: %s", got.Finding.Evidence)
-	}
-	if list, _ := storedExchanges(&got.Finding); len(list) != 2 {
-		t.Errorf("%d requests left for a member, want 2", len(list))
+	if list, _ := storedExchanges(&hidden); len(list) != 2 {
+		t.Errorf("%d requests left, want 2", len(list))
 	}
 	if now, _ := db.GetFinding(id); now.Evidence != stored.Evidence {
 		t.Errorf("reading changed what is stored: %s", now.Evidence)
 	}
 }
 
-func TestHideFromMembersKeepsWhatIsHarmless(t *testing.T) {
+func TestHideInFindingKeepsWhatIsHarmless(t *testing.T) {
 	huntTestDB(t)
 	plain := `{"note": "a <b> & 1.50", "request": "GET /x HTTP/1.1\r\nHost: a.example\r\nCookie: s=<ATTACKER_SESSION>"}`
 	f := &db.Finding{Evidence: plain, Notes: "Two accounts, one order.", Short: "Two accounts, one order."}
-	hideFromMembers(false, f, nil)
+	hideInFinding(f)
 	if f.Evidence != plain || f.Notes != "Two accounts, one order." || f.Short != f.Notes {
 		t.Errorf("changed: %+v", f)
 	}
-	if got := hideInEvidence(`{"order":9007199254740993,"password":"x"}`, memberMask()); got != `{"order":9007199254740993,"password":"(hidden)"}` {
+	if got := hideInEvidence(`{"order":9007199254740993,"password":"x"}`, secretsMask()); got != `{"order":9007199254740993,"password":"(hidden)"}` {
 		t.Errorf("a long id lost its digits: %s", got)
 	}
 	db.SetDB(nil) // the accounts cannot be read
 	t.Setenv("DB_HOST", "postgres://127.0.0.1:1/none")
-	if hide := memberMask(); hide("x") != "(hidden)" || hide("") != "" {
-		t.Errorf("without the accounts a member reads %q", hide("x"))
-	}
-}
-
-// A retest repeats the evidence: what it looked for, and what came back.
-func TestMemberReadsARetestWithoutTokens(t *testing.T) {
-	huntTestDB(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"access_token":"came-back-0123456789"}`))
-	}))
-	defer srv.Close()
-	oldURL, oldClient := retestValidateURL, retestClient
-	retestValidateURL, retestClient = func(string) error { return nil }, func() *http.Client { return srv.Client() }
-	t.Cleanup(func() { retestValidateURL, retestClient = oldURL, oldClient })
-	id := createdID(t, mcpCallTool("create_finding", map[string]any{"title": "Token endpoint", "host": "app.acme.example", "matched_at": srv.URL,
-		"evidence": map[string]any{"body": `"access_token":"came-back-0123456789"`}}))
-	for role, reads := range map[string]bool{mcpRoleMember: false, mcpRoleAdmin: true} {
-		got := mcpOK(t, mcpCallToolRole(role, "retest_finding", map[string]any{"id": float64(id), "max_attempts": float64(1)}))
-		if strings.Contains(got, "came-back-0123456789") != reads || !strings.Contains(got, "still_reproducible") {
-			t.Errorf("%s: %s", role, got)
-		}
+	if hide := secretsMask(); hide("x") != "(hidden)" || hide("") != "" {
+		t.Errorf("without the accounts %q stays", hide("x"))
 	}
 }
 
@@ -215,92 +191,4 @@ func TestSavedReportsKeepNoTokensAndAreChecked(t *testing.T) {
 			t.Errorf("%s: an admin lost the token: %s", name, got)
 		}
 	}
-}
-
-// A member, or their agent, saves back what they read: what was hidden from them stays.
-func TestMemberSavesBackWhatWasHidden(t *testing.T) {
-	huntTestDB(t)
-	const cookie, bearer, pass = "session=stored-cookie", "Bearer stored-token-0123456789", "stored-pass"
-	text := "Cookie: " + cookie + "\nTwo accounts, one order."
-	raw := `{"exchanges":[{"kind":"exploit","request":"GET /x HTTP/1.1\r\nAuthorization: ` + bearer + `\r\nHost: a.example\r\n\r\n","shows":"<b>"}],"password":"` + pass + `"}`
-	both := func(change func(notes, evidence string) (string, string)) func(*db.Finding) map[string]any {
-		return func(f *db.Finding) map[string]any {
-			n, e := change(f.Notes, f.Evidence)
-			return map[string]any{"notes": n, "evidence": e}
-		}
-	}
-	for name, c := range map[string]struct {
-		evidence         string
-		send             func(shown *db.Finding) map[string]any
-		notes, evidence2 string // what is stored then; "" = refused, and as it was
-	}{
-		"the same":  {raw, both(func(n, e string) (string, string) { return n, e }), text, raw},
-		"with more": {text, both(func(n, e string) (string, string) { return n + "\nmine", "mine\n" + e + "\n" }), text + "\nmine", "mine\n" + text},
-		"JSON with more": {raw, both(func(n, e string) (string, string) {
-			return n, strings.Replace(e, `"password"`, `"mine":"1 < 2","password"`, 1)
-		}), text, strings.Replace(raw, `"password"`, `"mine":"1 < 2","password"`, 1)},
-		"a new text":   {raw, both(func(string, string) (string, string) { return "all new", "all new" }), "all new", "all new"},
-		"changed":      {raw, both(func(n, e string) (string, string) { return strings.Replace(n, "Two", "Three", 1), e }), "", ""},
-		"JSON changed": {raw, both(func(n, e string) (string, string) { return "new", strings.Replace(e, "GET /x", "GET /y", 1) }), "", ""},
-		"to read it":   {text, both(func(n, e string) (string, string) { return "see " + n, e }), "", ""},
-		"to read a field": {raw, both(func(n, e string) (string, string) {
-			return n, strings.Replace(e, `"password":"(hidden)"`, `"password":{"a":"(hidden)"}`, 1)
-		}), "", ""},
-		"cut in the token": {text, both(func(n, e string) (string, string) { return n, strings.Repeat("y", db.MaxFindingEvidence-20) + "\n" + e }), "", ""},
-	} {
-		for _, way := range []string{"PATCH", "update_finding"} {
-			f := &db.Finding{Title: "Orders of others", Host: "app.acme.example", Notes: text, Evidence: c.evidence}
-			if err := db.CreateFinding(f); err != nil {
-				t.Fatal(err)
-			}
-			path := fmt.Sprintf("/findings/%d", f.ID)
-			var got struct {
-				Finding *db.Finding `json:"finding"`
-			}
-			if err := json.Unmarshal([]byte(findingsAs(t, "user", http.MethodGet, path, nil)), &got); err != nil {
-				t.Fatal(err)
-			}
-			args, refused, answer := c.send(got.Finding), false, ""
-			if way == "PATCH" {
-				r := gin.New()
-				r.PATCH("/findings/:id", apiUpdateFinding) // no role: not an admin
-				body, _ := json.Marshal(args)
-				rec := httptest.NewRecorder()
-				r.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, path, bytes.NewReader(body)))
-				refused, answer = rec.Code == http.StatusBadRequest, rec.Body.String()
-			} else {
-				args["id"] = float64(f.ID)
-				res := mcpCallToolRole(mcpRoleMember, "update_finding", args)
-				refused, answer = res["isError"] == true, fmt.Sprint(res["content"])
-			}
-			notes, evidence := c.notes, c.evidence2
-			if notes == "" {
-				notes, evidence = text, c.evidence
-			}
-			now, err := db.GetFinding(f.ID)
-			if err != nil || refused != (c.notes == "") || now.Notes != notes || !sameEvidence(now.Evidence, evidence) {
-				t.Errorf("%s, %s: refused %v %v\nnotes %q\nevidence %.300q", name, way, refused, err, now.Notes, now.Evidence)
-			}
-			for _, s := range []string{"stored-cookie", "stored-token", pass} {
-				if strings.Contains(answer, s) {
-					t.Errorf("%s, %s: the member reads %q: %.400s", name, way, s, answer)
-				}
-			}
-		}
-	}
-	// An admin saw everything, and saves what they like.
-	f := &db.Finding{Title: "Orders of others", Notes: text}
-	if err := db.CreateFinding(f); err != nil {
-		t.Fatal(err)
-	}
-	mcpOK(t, mcpCallTool("update_finding", map[string]any{"id": float64(f.ID), "notes": "Cookie: (hidden)"}))
-	if now, _ := db.GetFinding(f.ID); now.Notes != "Cookie: (hidden)" {
-		t.Errorf("an admin's notes: %q", now.Notes)
-	}
-}
-
-func sameEvidence(a, b string) bool {
-	x, isJSON := evidenceJSON(a)
-	y, _ := evidenceJSON(b)
-	return a == b || isJSON && evidenceText(x) == evidenceText(y)
 }

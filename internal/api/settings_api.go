@@ -123,7 +123,7 @@ func (s setting) under() string {
 	return s.def
 }
 
-// GET /api/settings/values (admin): the settings that stand over the server's own, those that
+// GET /api/settings/values: the settings that stand over the server's own, those that
 // only the server changes, and what a watcher that is on still lacks. None is a secret.
 func apiSettingValues(c *gin.Context) {
 	values := map[string]settingView{}

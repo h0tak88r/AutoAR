@@ -33,7 +33,7 @@ const (
 
 var claudeCodeProvider = Provider{
 	ID:           ClaudeCodeID,
-	Name:         "Claude Code (your plan)",
+	Name:         "Claude plans",
 	KeyEnv:       ClaudeCodeTokenEnv,
 	ModelEnv:     ClaudeCodeModelEnv,
 	DefaultModel: "opus",
@@ -129,7 +129,7 @@ func (p Provider) ready() (token, path string, err error) {
 		token, poolID = nextPlanToken()
 	}
 	if token == "" {
-		return "", "", fmt.Errorf("%w: %s has no token — run `claude setup-token` and save it in Settings ▸ AI Providers, or add a Claude plan in Settings ▸ Claude Plans", errNotConfigured, p.Name)
+		return "", "", fmt.Errorf("%w: %s has no token — run `claude setup-token` and add it in Settings ▸ AI Providers", errNotConfigured, p.Name)
 	}
 	bin := strings.TrimSpace(os.Getenv(ClaudeCodeBinEnv))
 	if bin == "" {

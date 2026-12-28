@@ -226,7 +226,7 @@
  </div>
  <div class="st-card" id="report-templates-container"></div>`);
 
- const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', 'claude-plans': 'cpu', 'anthropic-keys': 'key', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link', hunts: 'target' };
+ const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link', hunts: 'target' };
 
  function exchangeRow(cfg, id, name, url, permission) {
  const keySet = cfg[`${id}_key_set`], secretSet = cfg[`${id}_secret_set`];
@@ -287,18 +287,9 @@
  window.state._settingsTab = 'templates';
  window.history.replaceState(null, '', '/settings');
  }
- // Of Settings a member gets the report templates, their Claude plans and Anthropic keys.
- if (!(window.state._me && window.state._me.role === 'admin')) {
- el.innerHTML = `<div class="settings-shell is-single">
- ${claudePlansSection()}
- <div style="margin-top:var(--gap-lg)">${anthropicKeysSection()}</div>
- <div style="margin-top:var(--gap-lg)">${reportTemplatesSection}</div>
- </div>`;
- window.renderReportTemplates();
- loadClaudePlans();
- loadAnthropicKeys();
- return;
- }
+ // A member has every section but Keys, Users and MCP Server. The backups are left out too:
+ // whoever has a backup has all that those three and the Money page hold.
+ const adminOnly = (html) => (isAdmin() ? html : '');
 
  const pdKeys = Number(cfg.pd_keys_count) || 0;
  const shodanKeys = cfg.shodan_keys_set ? Number(cfg.shodan_keys_count) || 1 : 0;
@@ -316,23 +307,21 @@
  oninput="window.SettingsPage.settingsSearch(this.value)">
  <nav class="settings-nav" role="tablist" aria-label="Settings sections">
  ${navBtn('platforms', 'Platforms', 'Your bug bounty accounts')}
- ${navBtn('keys', 'Keys', 'Recon sources and exchanges')}
+ ${adminOnly(navBtn('keys', 'Keys', 'Recon sources and exchanges'))}
  ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
- ${navBtn('claude-plans', 'Claude Plans', 'Subscription accounts for hunts')}
- ${navBtn('anthropic-keys', 'Anthropic Keys', 'API keys for hunts')}
  ${navBtn('notifications', 'Notifications', 'Discord channels')}
  ${navBtn('timeouts', 'Scans &amp; Timeouts', 'Limits, CVE runs, watchers, proxies')}
  ${navBtn('hunts', 'Hunts', 'Hosts, limits, workers, messages, logs')}
  ${navBtn('templates', 'Report Templates', 'Markdown for your reports')}
- ${navBtn('users', 'Users', 'Accounts, password, activity')}
- ${navBtn('status', 'System', 'Health &amp; backups')}
- ${navBtn('mcp', 'MCP Server', 'AI control surface token')}
+ ${adminOnly(navBtn('users', 'Users', 'Accounts, password, activity'))}
+ ${navBtn('status', 'System', isAdmin() ? 'Health &amp; backups' : 'Health')}
+ ${adminOnly(navBtn('mcp', 'MCP Server', 'AI control surface token'))}
  ${navBtn('integrations', 'Integrations', 'Gmail and your browser')}
  </nav>
  </aside>
  <div class="settings-panes">
  <div class="settings-search-empty" id="settings-search-empty" hidden></div>
- ${section('mcp', 'MCP server', about('Your AI programs work AutoAR through <code>POST /mcp</code>: findings, scans, hunts, settings and monitors. They never submit a report.'), `
+ ${adminOnly(section('mcp', 'MCP server', about('Your AI programs work AutoAR through <code>POST /mcp</code>: findings, scans, hunts, settings and monitors. They never submit a report.'), `
  ${card(`${row({
  key: 'mcp-token', tile: icon('key'), name: 'Admin token', chips: '<span id="mcp-status-chip"></span>', about: '<span id="mcp-status-line">Loading…</span>',
  act: button('Rotate', 'rotateMCP()'),
@@ -341,12 +330,12 @@
  ${group('Member tokens', card(`
  ${editor('mcp-member', fields(field({ id: 'mcp-member-label', label: 'Who or what uses it' })) + actions(saveButton('createMCPMember()', 'Create')))}
  <div class="st-item" id="mcp-member-new" hidden><div class="st-edit">${fields(`<div class="st-field"><label for="mcp-member-token-out">New member token. Copy it now, it is not shown again.</label><div class="st-in"><input type="text" id="mcp-member-token-out" readonly class="form-control premium-input is-mono">${button('Copy', 'copyMCPMemberToken()')}</div></div>`)}</div></div>
- <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: findings, scans, hunts, programs, recon, CVEs and coverage. No settings, keys, accounts, secrets or money. It can start hunts, approve what they wait for and delete them. It can delete findings, but none of a private scan.' })}`)}
+ <div id="mcp-member-list"></div>`), { act: editButton('mcp-member', 'Create token'), about: 'For another agent or a teammate: all but Users, MCP Server, Keys and Money. It reads logins and changes settings. It can start hunts, approve what they wait for and delete them. It can delete findings, but none of a private scan.' })}`))}
  ${section('integrations', 'Integrations', about('What hunts may use of yours: the mailboxes for their test accounts.'), `
  <div class="st-card" id="gmail-card">${note('Loading…')}</div>`)}
- ${section('status', 'System', about('How this server is doing, and the backups of its database.'), `
+ ${section('status', 'System', about(isAdmin() ? 'How this server is doing, and the backups of its database.' : 'How this server is doing.'), `
  <div id="settings-health-panel">${card(note('Checking…'))}</div>
- ${group('Backups', card(`
+ ${adminOnly(group('Backups', card(`
  <div id="backup-card"></div>
  ${row({
  key: 'r2', name: 'Storage account', chips: cfg.r2_enabled ? chip('Connected', 'ok') : chip('Not connected', 'warn'), about: 'Cloudflare R2, where the backups go.',
@@ -357,22 +346,16 @@
  + checkBox('r2-enabled-input', 'Use this account', cfg.r2_enabled)
  + note('Enter the key ID and the secret together.')
  + actions(saveButton('saveR2Settings()')),
- })}`), { about: 'A copy of the whole database, with every secret in it. Give it a bucket of its own, with Public Access off.' })}
+ })}`), { about: 'A copy of the whole database, with every secret in it. Give it a bucket of its own, with Public Access off.' }))}
  <div id="menu-settings">${card(note('Loading…'))}</div>`)}
 
  ${section('ai', 'AI providers', about('One provider answers every AI feature. The fallbacks step in when it fails.'), `
  <div id="ai-providers-panel">${card(note('Loading…'))}</div>`)}
 
- ${section('claude-plans', 'Claude Plans', about('Subscription accounts whose Claude plan hunts can use. Members add their own.'), `
- ${claudePlansSection()}`)}
-
- ${section('anthropic-keys', 'Anthropic Keys', about('Anthropic API keys for the AI provider pool. Members add their own.'), `
- ${anthropicKeysSection()}`)}
-
  ${section('platforms', 'Platforms', about('Every account that is on is asked for its programs and their scope.'), `
  <div id="settings-accounts-manager">${card(note('Loading…'))}</div>`, button('Test all', 'checkAllAccounts()'))}
 
- ${section('keys', 'Keys', about('A saved key is not shown again. Copy puts it on the clipboard.'), `
+ ${adminOnly(section('keys', 'Keys', about('A saved key is not shown again. Copy puts it on the clipboard.'), `
  ${group('Recon', card(`
  ${row({
  key: 'pd', tile: icon('key'), name: 'ProjectDiscovery', chips: keysChip(pdKeys) + keyHealth('CHAOS_API_KEY'), about: `Chaos lookups, subfinder and the watch for new nuclei templates. ${keyReason('CHAOS_API_KEY')}`,
@@ -404,7 +387,7 @@
  <div id="provider-health">${renderProviderHealthPanel()}</div>`, { act: button('Check all', 'checkSubfinderEnvs([])') })}
  ${group('Exchanges', card(
  exchangeRow(cfg, 'binance', 'Binance', 'https://www.binance.com/en/my/settings/api-management', 'Read Info')
- + exchangeRow(cfg, 'bybit', 'Bybit', 'https://www.bybit.com/app/user/api-management', 'Read-Only')))}`)}
+ + exchangeRow(cfg, 'bybit', 'Bybit', 'https://www.bybit.com/app/user/api-management', 'Read-Only')))}`))}
 
  ${section('timeouts', 'Scans &amp; timeouts', about('How much runs at once, how long it may take, what runs by itself, and how the traffic goes out.'), `
  ${card(`<div class="st-nums">
@@ -435,7 +418,7 @@
 
  ${section('notifications', 'Notifications', about('Each kind of message can have a Discord channel of its own.'), `<div id="discord-settings">${card(note('Loading…'))}</div>`)}
 
- ${section('users', 'Users', '<p class="st-about" id="settings-me-label"></p>', `
+ ${adminOnly(section('users', 'Users', '<p class="st-about" id="settings-me-label"></p>', `
  <div id="settings-users-manager">${card(note('Loading…'))}</div>
  ${group('My password', card(row({
  key: 'password', tile: icon('key'), name: 'Password', about: 'Changing it signs out your other sessions.', open: 'Change',
@@ -444,7 +427,7 @@
  field({ id: 'chpw-new', label: 'New password, at least 8 characters', type: 'password', auto: 'new-password' }))
  + actions(saveButton('changeMyPassword()')),
  })))}
- ${group('Activity', `<div id="settings-audit-log">${card(note('Loading…'))}</div>`)}`, editButton('newuser', 'Add user'))}
+ ${group('Activity', `<div id="settings-audit-log">${card(note('Loading…'))}</div>`)}`, editButton('newuser', 'Add user')))}
 
  ${reportTemplatesSection}
  </div>
@@ -456,19 +439,18 @@
  // What comes with requests of its own is filled in when it is there.
  loadSettingsAccounts();
  loadProxyPool();
- if (window.BackupUI) window.BackupUI.renderCard('backup-card');
- loadMCPStatus();
  if (window.DiscordSettings) window.DiscordSettings.load();
  if (window.ServerSettings) window.ServerSettings.load();
  loadGmail();
- loadUsersPanel();
  window.renderReportTemplates();
- loadAuditLog();
  loadAIProviders();
- loadClaudePlans();
- loadAnthropicKeys();
  loadScanNodes();
  loadHealthPanel();
+ if (!isAdmin()) return;
+ if (window.BackupUI) window.BackupUI.renderCard('backup-card');
+ loadMCPStatus();
+ loadUsersPanel();
+ loadAuditLog();
  }
 
  // ── Accounts at the platforms ─────────────────────────────────────────────
@@ -763,7 +745,7 @@
  id: `acct-edit-${a.id}-${f}`, label: acctFieldLabel(p, f), secret: ACCT_SECRETS.includes(f), saved: isSet[f], value: ACCT_SECRETS.includes(f) ? '' : a[f] || '',
  copy: isSet[f] && f !== 'totp_secret' ? `copyAccountField(${a.id}, '${f}', this)` : '',
  })),
- acctMoneyShareControl(a))
+ isAdmin() ? acctMoneyShareControl(a) : '')
  + actions(saveButton(`saveEditAccount(${a.id})`), button('Delete account', `deleteAccount(${a.id})`, 'btn-ghost is-danger'))
  + (session ? h1SessionStrip(a, session) : ''),
  });
@@ -879,9 +861,14 @@
  }
 
  // Show only the section that was chosen, and mark it in the list.
+ // The sections that members do not have.
+ const CLOSED_TABS = ['keys', 'users', 'mcp'];
+ const isAdmin = () => !!(window.state._me && window.state._me.role === 'admin');
+
  function settingsTab(id) {
- window.state._settingsTab = id;
  const root = document.getElementById('settings-container');
+ if (CLOSED_TABS.includes(id) && !isAdmin()) id = 'platforms'; // a link to one that members do not have
+ window.state._settingsTab = id;
  if (!root) return;
  // Picking a section ends a search: what it hid comes back.
  const search = root.querySelector('#settings-search');
@@ -983,11 +970,10 @@
  function refreshHealth() { loadHealthPanel(); }
 
  // ── AI providers ──────────────────────────────────────────────────────────
- // Rendered from GET /api/ai/providers (admin-only). Exactly one provider is
+ // Rendered from GET /api/ai/providers. Exactly one provider is
  // active (DeepSeek by default); each provider has a masked key and a model.
  // Handlers are bound via data-* attributes, never interpolated into onclick.
- const AI_TOKEN_FIELD = { claudecode: 'claude_code_token' }; // one token; every other provider takes several keys
- const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', claudecode: 'claude_code_model' };
+ const AI_MODEL_FIELD = { deepseek: 'deepseek_model', opencode: 'opencode_model', 'opencode-go': 'opencode_go_model', commandcode: 'commandcode_model', openrouter: 'openrouter_model', zai: 'zai_model', gemini: 'gemini_model', anthropic: 'anthropic_model', claudecode: 'claude_code_model' };
 
  async function loadAIProviders() {
  const host = document.getElementById('ai-providers-panel');
@@ -1001,7 +987,7 @@
  }
  }
 
- // Why hunts leave a provider alone. Only the admin sees Settings, so it quotes the provider.
+ // Why hunts leave a provider alone, with what the provider said.
  const OUTAGES = { credit: 'no credit', key: 'key refused', limit: 'limit reached', down: 'not answering' };
  function outageTag(p) {
  const o = p.hunt_outage;
@@ -1061,9 +1047,100 @@
  return hinted('ai-ring is-none', ['It does not tell what is left', `AutoAR used today: ${used}`], '–');
  }
 
+ // ── The keys and the plans for Claude: everybody can add their own, each with a label ──
+ const CLAUDE = {
+ anthropic: { path: '/api/anthropic-keys', rows: 'keys', field: 'key', one: 'key', label: 'API key', hint: 'sk-ant-…' },
+ claudecode: { path: '/api/claude-plans', rows: 'plans', field: 'token', one: 'plan', label: 'Token', hint: 'From: claude setup-token' },
+ };
+ const claudeRows = {}; // what was read last, by provider
+
+ function claudeAccounts(p) {
+ const id = p.id, t = CLAUDE[id];
+ const main = id === 'claudecode' && (p.keys || []).length; // saved before there was a list, and used first
+ return `<div class="st-list ai-accounts" id="ai-accounts-${id}">${claudeList(id)}</div>
+ ${fields(
+ field({ id: `ai-label-${id}`, label: 'Label', hint: id === 'claudecode' ? 'e.g. My plan' : 'e.g. My credits' }),
+ field({ id: `ai-key-${id}`, label: `${t.label} · ${link(escValue(p.key_url), `get ${t.field}`)}`, type: 'password', hint: t.hint,
+ after: button(`Add ${t.one}`, `addClaudeAccount('${id}', this)`, 'btn-primary') }))}
+ ${main ? fields(field({ id: 'ai-key-main', label: 'Main token', type: 'password', hint: 'Saved, type to replace', after: button('Save', 'saveMainToken(this)', 'btn-primary') }))
+ + note('Claude is asked with the main token. The plans in the list are used when there is none.') : ''}
+ ${id === 'anthropic' ? aiKeyList(p) : ''}`;
+ }
+
+ function claudeList(id) {
+ const rows = claudeRows[id], t = CLAUDE[id];
+ if (!rows) return note('Loading…');
+ if (!rows.length) return note(`No ${t.one} in the list yet.`);
+ return rows.map((a) => listRow(a.label, (a.owner ? chip(escValue(a.owner)) : '') + chip(a.enabled ? 'On' : 'Off', a.enabled ? 'ok' : ''), lastUsed(a.last_used_at), [
+ [a.enabled ? 'Turn off' : 'Turn on', `switchClaudeAccount('${id}', ${Number(a.id)}, ${!a.enabled})`],
+ ['Remove', `removeClaudeAccount('${id}', ${Number(a.id)})`, 'btn-ghost is-danger']])).join('');
+ }
+
+ async function loadClaudeAccounts(id) {
+ const box = document.getElementById(`ai-accounts-${id}`);
+ if (!box) return;
+ try {
+ claudeRows[id] = ((await window.apiFetch(CLAUDE[id].path)) || {})[CLAUDE[id].rows] || [];
+ box.innerHTML = claudeList(id);
+ } catch (e) {
+ box.innerHTML = note(`Could not load the list: ${escValue(e.message || String(e))}`);
+ }
+ }
+
+ async function addClaudeAccount(id, btn) {
+ const t = CLAUDE[id];
+ const name = document.getElementById(`ai-label-${id}`), secret = document.getElementById(`ai-key-${id}`);
+ const label = name.value.trim(), value = secret.value.trim();
+ if (!label || !value) { window.showToast('error', 'Missing', `Fill in the label and the ${t.field}.`); return; }
+ try {
+ await withBusy(btn, 'Adding…', () => window.apiPost(t.path, { label, [t.field]: value }));
+ [name, secret].forEach((el) => { typed.delete(el.id); el.value = ''; }); // no key stays in the page
+ window.showToast('success', 'Added', `${label} is in the list.`);
+ await loadAIProviders();
+ } catch (e) {
+ window.showToast('error', 'Not added', e.message || String(e));
+ }
+ }
+
+ async function switchClaudeAccount(id, n, enabled) {
+ try {
+ await window.apiPost(`${CLAUDE[id].path}/${n}/toggle`, { enabled });
+ await loadAIProviders();
+ } catch (e) {
+ window.showToast('error', 'Not changed', e.message || String(e));
+ }
+ }
+
+ async function removeClaudeAccount(id, n) {
+ const { label } = (claudeRows[id] || []).find((a) => a.id === n) || {};
+ if (!await window.uiConfirm(`Remove "${label}"? AutoAR stops using it at once.`, { confirmLabel: 'Remove', danger: true })) return;
+ try {
+ await window.apiDelete(`${CLAUDE[id].path}/${n}`);
+ window.showToast('success', 'Removed', `${label} is no longer used.`);
+ await loadAIProviders();
+ } catch (e) {
+ window.showToast('error', 'Not removed', e.message || String(e));
+ }
+ }
+
+ async function saveMainToken(btn) {
+ const token = document.getElementById('ai-key-main').value.trim();
+ if (!token) { window.showToast('error', 'Empty token', 'Paste the token before saving.'); return; }
+ try {
+ await withBusy(btn, 'Saving…', async () => {
+ await saveAISetting({ claude_code_token: token });
+ typed.delete('ai-key-main');
+ });
+ document.getElementById('ai-key-main').value = '';
+ window.showToast('success', 'Saved', 'The main token is replaced.');
+ } catch (e) {
+ window.showToast('error', 'Save failed', e.message || String(e));
+ }
+ }
+
  // The saved keys of a provider: which one is in use, and why another one rests.
  function aiKeyList(p) {
- const keys = p.admin_only || !Array.isArray(p.keys) ? [] : p.keys;
+ const keys = Array.isArray(p.keys) ? p.keys : [];
  if (!keys.length) return '';
  const many = keys.length > 1;
  return `<div class="ai-keys">${keys.map((k) => {
@@ -1086,9 +1163,9 @@
  const inChain = (p) => `${p.active ? chip('active', 'ok') : ''} ${p.fallback ? chip(`fallback ${fallbackIds.indexOf(p.id) + 1}`) : ''}`;
  const rows = list.filter((p) => !p.free).map((p) => {
  const id = escValue(p.id);
- const whose = 'Your own Claude plan, for AI you start yourself. Members, MCP and background jobs never use it.';
- // Claude Code has one token; every other provider takes as many keys as there are.
- const add = p.admin_only && p.key_set ? '' : `<button class="ai-add" type="button" title="${p.key_set ? 'Add another API key' : p.admin_only ? 'Add the token' : 'Add an API key'}" aria-label="Add a key of ${escValue(p.name)}" data-ai-add="${id}">+</button>`;
+ const whose = 'For AI that an admin starts. Members, MCP and background jobs use the other providers.';
+ const team = CLAUDE[p.id]; // everybody adds their own to these two
+ const add = `<button class="ai-add" type="button" title="${team ? `Add a ${team.one}` : p.key_set ? 'Add another API key' : 'Add an API key'}" aria-label="Add a key of ${escValue(p.name)}" data-ai-add="${id}">+</button>`;
  return row({
  key: `ai-${id}`, tile: escValue(p.name.slice(0, 1)), name: escValue(p.name),
  chips: [
@@ -1100,13 +1177,13 @@
  ].join(' '),
  about: escValue(p.model),
  act: `<div class="ai-quota" id="ai-quota-${id}">${p.key_set ? quotaShown.get(p.id) || '' : ''}</div>${add}<button class="btn btn-ghost btn-sm" type="button" data-ai-test="${id}">Test</button>`,
- edit: fields(
- `<div class="ai-prov-keys">${field({
- id: `ai-key-${id}`, label: `${p.admin_only ? 'Token' : 'API key'}${p.key_url ? ` · ${link(escValue(p.key_url), p.admin_only ? 'get token' : 'get key')}` : ''}`,
- type: 'password', hint: p.admin_only ? (p.key_set ? 'Saved, type to replace' : 'claude setup-token') : (p.key_set ? 'Add another key' : ''),
- copy: p.key_env && !p.admin_only ? copyEnv(p.key_env, p.key_set) : '',
- after: `<button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">${p.admin_only ? 'Save' : 'Add'}</button>`,
- })}${aiKeyList(p)}${p.admin_only ? '' : note('AutoAR changes to the next key when one is refused or at its limit.')}</div>`,
+ edit: (team ? claudeAccounts(p) : '') + fields(
+ team ? '' : `<div class="ai-prov-keys">${field({
+ id: `ai-key-${id}`, label: `API key${p.key_url ? ` · ${link(escValue(p.key_url), 'get key')}` : ''}`,
+ type: 'password', hint: p.key_set ? 'Add another key' : '',
+ copy: p.key_env ? copyEnv(p.key_env, p.key_set) : '',
+ after: `<button class="btn btn-primary btn-sm" type="button" data-ai-save-key="${id}">Add</button>`,
+ })}${aiKeyList(p)}${note('AutoAR changes to the next key when one is refused or at its limit.')}</div>`,
  `<div class="st-field"><label for="ai-model-${id}">Model</label><div class="st-in">
  <input type="text" id="ai-model-${id}" list="ai-models-${id}" value="${escValue(p.model === p.default_model ? '' : p.model)}" placeholder="${escValue(p.default_model)}" autocomplete="off" class="form-control premium-input">
  <datalist id="ai-models-${id}"></datalist>
@@ -1135,6 +1212,7 @@
  ${group('Providers', card(rows, 'has-hints'), { act: '<button class="btn btn-ghost btn-sm" type="button" title="Read the quota of every key again" data-ai-quota="1">Refresh</button>' })}`);
  const loadQuotas = (fresh) => Promise.all(list.filter((p) => p.key_set).map((p) => loadQuota(p.id, fresh)));
  loadQuotas();
+ Object.keys(CLAUDE).forEach(loadClaudeAccounts);
  if (free && free.key_set) loadFreeModels();
  const again = host.querySelector('[data-ai-quota]');
  if (again) again.addEventListener('click', () => withBusy(again, 'Reading…', () => loadQuotas(true)));
@@ -1142,7 +1220,7 @@
  host.querySelectorAll('[data-ai-add]').forEach((b) => b.addEventListener('click', () => {
  const key = `ai-${b.dataset.aiAdd}`;
  if (!openEditors.has(key)) toggleEditor(key);
- document.getElementById(`ai-key-${b.dataset.aiAdd}`)?.focus();
+ document.getElementById(`${CLAUDE[b.dataset.aiAdd] ? 'ai-label' : 'ai-key'}-${b.dataset.aiAdd}`)?.focus();
  }));
  host.querySelectorAll('[data-ai-save-key]').forEach((b) => b.addEventListener('click', () => saveAIKey(b.dataset.aiSaveKey, b)));
  host.querySelectorAll('[data-ai-remove-key]').forEach((b) => b.addEventListener('click', () => removeAIKey(b.dataset)));
@@ -1320,17 +1398,15 @@
  async function saveAIKey(id, btn) {
  const input = document.getElementById(`ai-key-${id}`);
  if (!input) return;
- const field = AI_TOKEN_FIELD[id];
  const key = input.value.trim();
  if (!key) { window.showToast('error', 'Empty key', 'Paste an API key before saving.'); return; }
  try {
  await withBusy(btn, 'Saving…', async () => {
- if (field) return saveAISetting({ [field]: key }, `ai-key-${id}`);
  await window.apiPost('/api/ai/keys', { provider: id, add: key });
  typed.delete(`ai-key-${id}`); // the editor stays open: there can be another key to add
  await reloadAI();
  });
- window.showToast('success', 'Saved', field ? 'Token stored in the database.' : 'API key stored in the database.');
+ window.showToast('success', 'Saved', 'API key stored in the database.');
  } catch (e) {
  window.showToast('error', 'Save failed', e.message || String(e));
  }
@@ -2107,12 +2183,10 @@
  saveGmailAliases,
  saveGmailAllMail,
  copyGmailRedirect,
- saveClaudePlan,
- toggleClaudePlan,
- deleteClaudePlan,
- saveAnthropicKey,
- toggleAnthropicKey,
- deleteAnthropicKey,
+ addClaudeAccount,
+ switchClaudeAccount,
+ removeClaudeAccount,
+ saveMainToken,
  showScanNodeForm,
  saveScanNode,
  toggleScanNode,
@@ -2123,9 +2197,7 @@
  // ── MCP server (admin-only) ──────────────────────────────────────────────
  async function loadMCPStatus() {
  const line = document.getElementById('mcp-status-line');
- if (!line) return;
- const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
- if (!isAdmin) return;
+ if (!line || !isAdmin()) return;
  try {
  const st = await window.apiFetch('/api/mcp/status');
  const last = st.last_used && st.last_used !== '1970-01-01T00:00:00Z' ? new Date(st.last_used).toLocaleString() : 'never';
@@ -2400,7 +2472,7 @@
    }
  }
 
- // ── Claude Plans, Anthropic Keys and Scan Nodes: lists with a form to add one ──
+ // ── Lists with a form to add one ──
  const showForm = (id, on) => `document.getElementById('${id}').hidden=${!on}`;
  const plainButton = (text, js) => `<button type="button" class="btn btn-ghost btn-sm" onclick="${js}">${text}</button>`;
  const addForm = (id, save, more, ...inputs) => `<div class="st-item" id="${id}" hidden><div class="st-edit">${fields(...inputs)}${more}
@@ -2417,134 +2489,6 @@
    about: escValue(about) + (bad ? `<div class="is-bad" role="alert">${escValue(bad)}</div>` : ''),
    act: act.map(([text, run, cls]) => button(text, run, cls)).join('') });
  const lastUsed = (at) => (at ? `Last used ${new Date(at).toLocaleString()}` : 'Never used');
-
- // ── Claude Plans (subscription accounts for hunts) ─────────────────────────
- let claudePlans = [];
-
- function claudePlansSection() {
-   return `<div class="st-card" id="claude-plans-card">
-     <div class="st-list" id="claude-plans-list">${note('Loading…')}</div>
-     ${addForm('claude-plan-form', 'saveClaudePlan', '',
-       field({ id: 'cp-label', label: 'Label', hint: 'e.g. My plan' }), field({ id: 'cp-token', label: 'Token', secret: true, hint: 'From: claude setup-token' }))}
-     <div class="st-item"><div class="st-row"><div class="st-act">${plainButton('Add account', showForm('claude-plan-form', true))}</div></div></div>
-   </div>`;
- }
-
- async function loadClaudePlans() {
-   const list = document.getElementById('claude-plans-list');
-   if (!list) return;
-   try {
-     const data = await window.apiFetch('/api/claude-plans');
-     claudePlans = (data && data.plans) || [];
-     if (!claudePlans.length) { list.innerHTML = note('No Claude subscription accounts yet. Add one below.'); return; }
-     const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
-     list.innerHTML = claudePlans.map(p => listRow(p.label,
-       (isAdmin && p.owner ? chip(escValue(p.owner)) : '') + chip(p.enabled ? 'On' : 'Off', p.enabled ? 'ok' : ''), lastUsed(p.last_used_at), [
-         [p.enabled ? 'Disable' : 'Enable', `toggleClaudePlan(${Number(p.id)}, ${!p.enabled})`],
-         ['Remove', `deleteClaudePlan(${Number(p.id)})`, 'btn-ghost is-danger']])).join('');
-   } catch (e) {
-     list.innerHTML = note(`Could not load plans: ${escValue(e.message || String(e))}`);
-   }
- }
-
- async function saveClaudePlan() {
-   const label = document.getElementById('cp-label').value.trim();
-   const token = document.getElementById('cp-token').value.trim();
-   if (!label || !token) { window.showToast('error', 'Missing', 'Label and token are required.'); return; }
-   try {
-     await window.apiPost('/api/claude-plans', { label, token });
-     closeForm('claude-plan-form');
-     window.showToast('success', 'Saved', `Plan "${label}" added.`);
-     loadClaudePlans();
-   } catch (e) {
-     window.showToast('error', 'Not saved', e.message || String(e));
-   }
- }
-
- async function toggleClaudePlan(id, enabled) {
-   try {
-     await window.apiPost(`/api/claude-plans/${id}/toggle`, { enabled });
-     loadClaudePlans();
-   } catch (e) {
-     window.showToast('error', 'Error', e.message || String(e));
-   }
- }
-
- async function deleteClaudePlan(id) {
-   const { label } = claudePlans.find(p => p.id === id) || {};
-   if (!await window.uiConfirm(`Remove plan "${label}"? Hunts will no longer use it.`, { confirmLabel: 'Remove', danger: true })) return;
-   try {
-     await window.apiDelete(`/api/claude-plans/${id}`);
-     window.showToast('success', 'Removed', `Plan "${label}" removed.`);
-     loadClaudePlans();
-   } catch (e) {
-     window.showToast('error', 'Not removed', e.message || String(e));
-   }
- }
-
- // ── Anthropic API Keys ─────────────────────────────────────────────────────
- let anthropicKeys = [];
-
- function anthropicKeysSection() {
-   return `<div class="st-card" id="anthropic-keys-card">
-     <div class="st-list" id="anthropic-keys-list">${note('Loading…')}</div>
-     ${addForm('anthropic-key-form', 'saveAnthropicKey', '',
-       field({ id: 'ak-label', label: 'Label', hint: 'e.g. My API credits' }), field({ id: 'ak-key', label: 'API key', secret: true, hint: 'sk-ant-...' }))}
-     <div class="st-item"><div class="st-row"><div class="st-act">${plainButton('Add key', showForm('anthropic-key-form', true))}</div></div></div>
-   </div>`;
- }
-
- async function loadAnthropicKeys() {
-   const list = document.getElementById('anthropic-keys-list');
-   if (!list) return;
-   try {
-     const data = await window.apiFetch('/api/anthropic-keys');
-     anthropicKeys = (data && data.keys) || [];
-     if (!anthropicKeys.length) { list.innerHTML = note('No Anthropic API keys yet. Add one below.'); return; }
-     const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
-     list.innerHTML = anthropicKeys.map(k => listRow(k.label,
-       (isAdmin && k.owner ? chip(escValue(k.owner)) : '') + chip(k.enabled ? 'On' : 'Off', k.enabled ? 'ok' : ''), lastUsed(k.last_used_at), [
-         [k.enabled ? 'Disable' : 'Enable', `toggleAnthropicKey(${Number(k.id)}, ${!k.enabled})`],
-         ['Remove', `deleteAnthropicKey(${Number(k.id)})`, 'btn-ghost is-danger']])).join('');
-   } catch (e) {
-     list.innerHTML = note(`Could not load keys: ${escValue(e.message || String(e))}`);
-   }
- }
-
- async function saveAnthropicKey() {
-   const label = document.getElementById('ak-label').value.trim();
-   const key = document.getElementById('ak-key').value.trim();
-   if (!label || !key) { window.showToast('error', 'Missing', 'Label and API key are required.'); return; }
-   try {
-     await window.apiPost('/api/anthropic-keys', { label, key });
-     closeForm('anthropic-key-form');
-     window.showToast('success', 'Saved', `Key "${label}" added.`);
-     loadAnthropicKeys();
-   } catch (e) {
-     window.showToast('error', 'Not saved', e.message || String(e));
-   }
- }
-
- async function toggleAnthropicKey(id, enabled) {
-   try {
-     await window.apiPost(`/api/anthropic-keys/${id}/toggle`, { enabled });
-     loadAnthropicKeys();
-   } catch (e) {
-     window.showToast('error', 'Error', e.message || String(e));
-   }
- }
-
- async function deleteAnthropicKey(id) {
-   const { label } = anthropicKeys.find(k => k.id === id) || {};
-   if (!await window.uiConfirm(`Remove key "${label}"? The AI provider will no longer use it.`, { confirmLabel: 'Remove', danger: true })) return;
-   try {
-     await window.apiDelete(`/api/anthropic-keys/${id}`);
-     window.showToast('success', 'Removed', `Key "${label}" removed.`);
-     loadAnthropicKeys();
-   } catch (e) {
-     window.showToast('error', 'Not removed', e.message || String(e));
-   }
- }
 
  // ── Scan nodes: other servers that run the scans ────────────────────────────
 

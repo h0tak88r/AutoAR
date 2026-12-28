@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +21,8 @@ import (
 // Member MCP tokens
 //
 // The admin MCP token (settings: mcp_token) reaches every tool. Member tokens
-// are for agents or teammates that should hunt with AutoAR without ever seeing
-// the operator's secrets, settings or money:
+// are for agents or teammates: they have all but the pages that members do not
+// have (Users, MCP Servers, Keys and Money Management):
 //
 //   - ALLOWLIST, not denylist: a member token may call only the tools named in
 //     mcpMemberTools. A tool added later is admin-only until someone decides
@@ -43,9 +44,9 @@ const (
 	mcpRoleMember = "member"
 )
 
-// mcpMemberTools: the only tools a member token can list or call. Hunting work
-// (findings, scans, programs, recon corpus, CVEs, coverage, reference
-// libraries) — nothing that holds or reveals secrets, settings or money.
+// mcpMemberTools: the only tools a member token can list or call: all but those of the
+// pages that members do not have (memberClosedPaths). mcpMemberClosed keeps the actions of
+// these pages from the tools that have others too.
 var mcpMemberTools = map[string]bool{
 	// findings (a member's deletes skip private scans' findings)
 	"delete_findings": true,
@@ -74,26 +75,36 @@ var mcpMemberTools = map[string]bool{
 	"graph": true,
 	// everybody edits them on their page
 	"report_templates": true,
-	// members add their own Claude subscription accounts
-	"claude_plans": true,
-	// members add their own Anthropic API keys
-	"anthropic_keys": true,
+	// Settings, without Users, MCP Servers and Keys
+	"settings": true, "accounts": true, "claude_plans": true, "anthropic_keys": true, "scan_nodes": true, "admin": true,
+	// logins and leaked keys
+	"credentials": true, "test_accounts": true, "found_secrets": true,
+	"fix_pr": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every
 // advertised tool to be in exactly one of the two sets).
 var mcpAdminOnlyTools = map[string]string{
-	"settings":      "dashboard settings and stored API keys",
-	"accounts":      "bug-bounty platform logins (reveal returns passwords/TOTP)",
-	"credentials":   "program test credentials (reveal returns secrets)",
-	"found_secrets": "keys and tokens leaked by targets (reveal returns the value)",
-	"test_accounts": "test logins held on targets (reveal returns passwords)",
 	"money":         "money management: balances, accounts, transactions",
-	"admin":         "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
-	"fix_pr":        "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
 	"captcha_solve": "auto-solve CAPTCHAs via third-party service (uses solver API key from settings)",
-	"scan_nodes":    "remote scan VPSes with SSH keys (infrastructure management)",
 }
+
+// mcpMemberClosed reports whether an action of a tool that members have is one of the pages
+// that they do not have.
+func mcpMemberClosed(tool, action string) bool {
+	switch tool {
+	case "accounts":
+		return action == "share" // of the Money page
+	case "admin":
+		return action == "activity_log" || slices.ContainsFunc([]string{"backup_", "tokens_", "keys_", "pd_keys_"},
+			func(p string) bool { return strings.HasPrefix(action, p) })
+	}
+	return false
+}
+
+// mcpMemberNoted are the tools whose own entries in the activity log do not say which token
+// called them, though they show or change logins and settings.
+var mcpMemberNoted = map[string]bool{"settings": true, "accounts": true, "credentials": true, "test_accounts": true, "found_secrets": true, "admin": true, "fix_pr": true}
 
 type mcpMemberToken struct {
 	ID        string `json:"id"`
@@ -276,7 +287,7 @@ func apiMCPMemberTokenCreate(c *gin.Context) {
 	}
 	auditActor(currentUsername(c), "mcp.member_token.create", rec.ID, label)
 	c.JSON(http.StatusOK, gin.H{"id": rec.ID, "label": label, "token": tok,
-		"note": "store it now — it is shown only once. Use as 'Authorization: Bearer <token>' on POST /mcp; member tokens cannot reach settings, secrets, credentials, accounts or money."})
+		"note": "store it now — it is shown only once. Use as 'Authorization: Bearer <token>' on POST /mcp; member tokens reach everything but users, MCP tokens, keys, backups and money."})
 }
 
 // DELETE /api/mcp/member-tokens/:id — revokes one member token immediately.

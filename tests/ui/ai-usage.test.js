@@ -119,10 +119,11 @@ test('unpriced calls are called out, not silently dropped', () => {
   assert.match(els['ai-usage-body'].innerHTML, /4 calls have no list price/);
 });
 
-test('members never see the card', async () => {
+test('members see the card too', async () => {
   const { win, els } = load();
   win.state._me = { role: 'member' };
-  win.apiFetch = async () => { throw new Error('must not be called'); };
+  win.apiFetch = async () => BASE;
   await win.loadAIUsage();
-  assert.equal(els['ai-usage-card'].hidden, true);
+  assert.equal(els['ai-usage-card'].hidden, false);
+  assert.ok(els['ai-usage-body'].innerHTML);
 });

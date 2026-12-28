@@ -415,7 +415,7 @@ func (s *Server) listAssets(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if isMember(r) {
+	if isReader(r) {
 		for _, a := range assets {
 			a.Auth = nil // credentials the target leaked, for the admin only
 		}

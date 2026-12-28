@@ -186,7 +186,7 @@ func (s *Server) tamperListHooks(w http.ResponseWriter, r *http.Request) {
 	hooks := make([]tamperHookDTO, 0, len(rows))
 	for _, row := range rows {
 		dto := s.m.tamperHookDTO(row)
-		if isMember(r) {
+		if isReader(r) {
 			dto.Source = "" // code can hold keys
 		}
 		hooks = append(hooks, dto)
@@ -337,7 +337,7 @@ func (s *Server) tamperListHookVersions(w http.ResponseWriter, r *http.Request) 
 	for _, v := range vers {
 		var m rewrite.Matchers
 		_ = json.Unmarshal(v.Matchers, &m)
-		if isMember(r) {
+		if isReader(r) {
 			v.Source = ""
 		}
 		out = append(out, tamperHookVersionDTO{

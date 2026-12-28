@@ -18,7 +18,7 @@ import (
 // identity handles, bucket coordinates) — never revealable via the API.
 var revealDenyKeys = map[string]bool{
 	"OPENROUTER_MODEL": true, "OPENCODE_MODEL": true,
-	"AI_PROVIDER": true, "DEEPSEEK_MODEL": true, "ZAI_MODEL": true, "GEMINI_MODEL": true,
+	"AI_PROVIDER": true, "DEEPSEEK_MODEL": true, "ZAI_MODEL": true, "GEMINI_MODEL": true, "ANTHROPIC_MODEL": true,
 	"OPENCODE_GO_MODEL": true, "COMMANDCODE_MODEL": true, "AI_FALLBACK": true, "AI_FREE_TRAINING": true,
 	huntllm.PlannerModelEnv: true, huntllm.BrainstormModelEnv: true, huntllm.WorkerModelEnv: true,
 	huntllm.PlanMaxCallsEnv:      true,
@@ -50,6 +50,10 @@ func apiRevealEnvSecret(c *gin.Context) {
 	key := strings.TrimSpace(c.Query("key"))
 	if key == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing key"})
+		return
+	}
+	if !requestIsAdmin(c) && memberClosedSetting(key) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "not available to the member role"})
 		return
 	}
 	if !revealableEnvKey(key) {

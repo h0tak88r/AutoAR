@@ -42,22 +42,21 @@ func apiWriteFindingReport(c *gin.Context) {
 		return
 	}
 	audit(c, "finding.report", "#"+strconv.FormatInt(f.ID, 10), body.Action)
-	c.JSON(http.StatusAccepted, gin.H{"writeup": fillWriteup(f, false)})
+	c.JSON(http.StatusAccepted, gin.H{"writeup": fillWriteup(f)})
 }
 
-// findingWithReport is a finding for one reader: an admin gets the exact passwords and
-// tokens in the report.
+// findingWithReport is a finding for a reader, with the exact passwords and tokens in the report.
 type findingWithReport struct {
 	*db.Finding
 	Writeup *writeupView `json:"writeup,omitempty"`
 	Draft   string       `json:"draft_md,omitempty"` // of a scan's hit without a report: what it looks like so far
 }
 
-func withReport(f *db.Finding, admin bool) findingWithReport {
+func withReport(f *db.Finding) findingWithReport {
 	if f == nil {
 		return findingWithReport{}
 	}
-	return findingWithReport{f, fillWriteup(f, admin), hitDraft(f)}
+	return findingWithReport{f, fillWriteup(f), hitDraft(f)}
 }
 
 // afterFindingEdit has the report looked at again when a person or an agent changed it, and
@@ -159,7 +158,7 @@ func mcpWriteReport(role string, args map[string]any) map[string]any {
 	if f, err = db.GetFinding(id); err != nil {
 		return mcpErr(err)
 	}
-	view := withReport(f, admin)
+	view := withReport(f)
 	content := []map[string]any{{"type": "text", "text": f.ReportMD}, {"type": "text", "text": "Readiness check (not part of the report):\n" + mcpJSON(view.Writeup)}}
 	if view.Writeup != nil && len(view.Writeup.Changed) > 0 {
 		content = append(content, map[string]any{"type": "text", "text": "Writing the report changed the finding (update_finding sets a value back, but change the report with it):\n- " + strings.Join(view.Writeup.Changed, "\n- ")})

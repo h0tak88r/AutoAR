@@ -217,7 +217,7 @@ func TestHuntHostList(t *testing.T) {
 	}
 	// An agent reads the hosts and AutoAR's address, and changes neither.
 	for name, v := range map[string]string{huntAllowHostsEnv: "example.com", publicURLEnv: "https://autoar.example.com"} {
-		if text, refused := mcpSettings("set", name, v); !refused || !strings.Contains(text, "only the admin") {
+		if text, refused := mcpSettings("set", name, v); !refused || !strings.Contains(text, "only a person changes") {
 			t.Errorf("%s over MCP: %s", name, text)
 		}
 	}
@@ -494,7 +494,7 @@ func TestSettingsListIsShort(t *testing.T) {
 	if err := db.SetSetting("some_cache_v1", strings.Repeat("é", 300)); err != nil {
 		t.Fatal(err)
 	}
-	text := fmt.Sprint(mcpListSettings())
+	text := fmt.Sprint(mcpListSettings(mcpRoleAdmin))
 	if want := "some_cache_v1 = " + strings.Repeat("é", 200) + "… (300 characters)"; !strings.Contains(text, want) || strings.Contains(text, strings.Repeat("é", 201)) {
 		t.Errorf("list: %s", text)
 	}

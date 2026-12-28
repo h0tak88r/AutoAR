@@ -285,7 +285,7 @@ test('nothing from outside becomes markup', () => {
   }
 });
 
-// What Settings shows to whom. A member gets the report templates and nothing else.
+// What Settings shows to whom. A member gets all but Keys, Users and MCP Server.
 function drawn(me, address = 'https://autoar.example.com/settings') {
   const x = open(address);
   let html = '';
@@ -295,15 +295,18 @@ function drawn(me, address = 'https://autoar.example.com/settings') {
   return { html, tab: x.window.state._settingsTab, history: x.seen.history, asked: x.seen.asked.flat() };
 }
 
-test('of Settings a member gets the report templates and nothing else', () => {
+test('of Settings a member gets all but Keys, Users and MCP Server', () => {
   const sections = (html) => [...new Set([...html.matchAll(/class="settings-section[^"]*" data-tab="(\w+)"/g)].map((m) => m[1]))];
+  const tabs = (html) => [...html.matchAll(/class="settings-tab" data-tab="(\w+)"/g)].map((m) => m[1]);
+  const closed = ['keys', 'users', 'mcp'];
   const all = drawn(admin);
-  assert.ok(sections(all.html).includes('integrations') && sections(all.html).includes('templates') && sections(all.html).length > 8, sections(all.html).join());
+  assert.ok(closed.every((tab) => sections(all.html).includes(tab)) && sections(all.html).length > 10, sections(all.html).join());
   for (const me of [{ username: 'bob', role: 'member' }, {}, null]) {
     const x = drawn(me);
-    assert.deepEqual(sections(x.html), ['templates']);
-    assert.deepEqual(x.asked.filter((r) => r !== 'GET /api/claude-plans' && r !== 'GET /api/anthropic-keys'), []);
-    assert.doesNotMatch(x.html, /settings-nav|gmail|backup/i);
+    assert.deepEqual(sections(x.html), sections(all.html).filter((tab) => !closed.includes(tab)));
+    assert.deepEqual(tabs(x.html), tabs(all.html).filter((tab) => !closed.includes(tab)));
+    assert.doesNotMatch(x.html, /backup-card|>Backups</);
+    assert.deepEqual(x.asked.filter((r) => /\/api\/(users|audit|mcp|backup|money|settings\/(provider-health|pd-keys|subfinder-keys))/.test(r)), []);
   }
 });
 

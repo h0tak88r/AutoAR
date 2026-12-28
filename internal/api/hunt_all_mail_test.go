@@ -40,7 +40,7 @@ func mailSubjects(out map[string]any) (subjects []string) {
 	return subjects
 }
 
-func TestAllMailIsTheAdminsSwitch(t *testing.T) {
+func TestAllMailIsAPersonsSwitch(t *testing.T) {
 	x := newAllMailTest(t)
 	is := func(want bool) {
 		t.Helper()
@@ -50,10 +50,11 @@ func TestAllMailIsTheAdminsSwitch(t *testing.T) {
 		}
 	}
 	is(false)
-	for _, role := range []string{roleMember, "viewer"} {
-		if code, _ := x.do("s1", "POST", "/api/settings/gmail/all-mail", map[string]any{"on": true}, "X-Role", role); code != http.StatusForbidden {
-			t.Errorf("a %s switches it on: %d", role, code)
+	for _, on := range []bool{true, false} {
+		if code, _ := x.do("s1", "POST", "/api/settings/gmail/all-mail", map[string]any{"on": on}, "X-Role", roleMember); code != http.StatusOK {
+			t.Errorf("a member switches it to %v: %d", on, code)
 		}
+		is(on)
 	}
 	for _, bad := range []any{map[string]any{}, map[string]any{"on": "yes"}, "on"} {
 		if code, _ := x.do("s1", "POST", "/api/settings/gmail/all-mail", bad); code != http.StatusBadRequest {
@@ -66,7 +67,7 @@ func TestAllMailIsTheAdminsSwitch(t *testing.T) {
 		return fmt.Sprint(mcpCallTool("settings", map[string]any{"action": action, "key": key, "value": value}))
 	}
 	for _, key := range []string{huntMailAllEnv, " hunt_mail_all ", "Hunt_Mail_All"} {
-		if got := mcp("set", key, "on"); !strings.Contains(got, "isError:true") || !strings.Contains(got, "only the admin") {
+		if got := mcp("set", key, "on"); !strings.Contains(got, "isError:true") || !strings.Contains(got, "only a person") {
 			t.Errorf("over MCP %q is set: %s", key, got)
 		}
 	}
@@ -98,7 +99,7 @@ func TestAllMailIsTheAdminsSwitch(t *testing.T) {
 	if said := x.newHuntIsTold(); strings.Contains(said, "all mail") || !strings.Contains(said, "signup_mail") {
 		t.Errorf("a new hunt is told %s", said)
 	}
-	if log := x.audited("gmail.all_mail"); !slices.Equal(log, []string{"ann-admin | gmail.all_mail | on | ", "ann-admin | gmail.all_mail | off | "}) {
+	if log := x.audited("gmail.all_mail"); !slices.Equal(log, []string{"ann-member | gmail.all_mail | on | ", "ann-member | gmail.all_mail | off | ", "ann-admin | gmail.all_mail | on | ", "ann-admin | gmail.all_mail | off | "}) {
 		t.Errorf("audited: %q", log)
 	}
 }

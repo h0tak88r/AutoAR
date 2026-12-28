@@ -36,7 +36,7 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
   return fallback;
 }
 
-// allowedOr gives fallback for data only an admin may read, so one refused
+// allowedOr gives fallback for data the reader may not have, so one refused
 // request does not empty a page that shows more. Other failures still throw.
 export function allowedOr<T, F>(request: Promise<T>, fallback: F): Promise<T | F> {
   return request.catch((error: unknown) => {

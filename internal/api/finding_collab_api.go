@@ -104,7 +104,6 @@ func apiListCollabFindings(c *gin.Context) {
 	}
 	attachCollabs(out...)
 	attachProgramURLs(out...)
-	hideFromMembers(requestIsAdmin(c), out...)
 	rows := make([]*db.FindingCollab, 0, len(out))
 	for _, f := range out {
 		rows = append(rows, f.Collab)

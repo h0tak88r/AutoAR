@@ -20,13 +20,6 @@ func ListClaudePlans() ([]ClaudePlan, error) {
 	return dbInstance.ListClaudePlans()
 }
 
-func ListClaudePlansOf(owner string) ([]ClaudePlan, error) {
-	if err := Init(); err != nil {
-		return nil, err
-	}
-	return dbInstance.ListClaudePlansOf(owner)
-}
-
 func InsertClaudePlan(p ClaudePlan) (int64, error) {
 	if err := Init(); err != nil {
 		return 0, err

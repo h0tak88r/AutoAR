@@ -90,16 +90,10 @@ type mcpFindingFile struct {
 	Size int64  `json:"size"`
 }
 
-func mcpFindingJSON(role string, f *db.Finding) (string, error) {
+func mcpFindingJSON(f *db.Finding) (string, error) {
 	comments, err := db.ListFindingComments(f.ID)
 	if err != nil {
 		return "", err
-	}
-	if role != mcpRoleAdmin && len(comments) > 0 {
-		hide := memberMask()
-		for _, cm := range comments {
-			cm.Body = hide(cm.Body)
-		}
 	}
 	list, err := db.ListFindingFiles(f.ID)
 	if err != nil {
@@ -109,7 +103,7 @@ func mcpFindingJSON(role string, f *db.Finding) (string, error) {
 	for _, one := range list {
 		files = append(files, mcpFindingFile{one.ID, one.Name, one.Type, one.Size})
 	}
-	return mcpJSON(mcpFinding{withReport(f, role == mcpRoleAdmin), comments, files}), nil
+	return mcpJSON(mcpFinding{withReport(f), comments, files}), nil
 }
 
 // mcpNoSuchComment is the error of a call that wants a comment deleted which the finding does not have.

@@ -204,14 +204,16 @@ func (t autoarTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // configTool is wrTool for a tool that changes the engine's configuration. In
-// AutoAR mode that is admin-only like the routes that do the same, so the tool
-// works only in a chat turn an admin sent.
+// AutoAR mode it works only in a chat turn of a person who may use the routes that do
+// the same: the MCP servers are the admin's.
 func (s *Server) configTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
 	return wrTool(name, desc, schema, func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 		if s.autoar != nil {
 			scope, _ := intercept.TargetScopeFromContext(ctx)
-			if st, ok := starterFromContext(ctx); !ok || !st.Direct || st.Role != roleAdmin || scope.TaskID != "" {
-				return actool.Errorf(name + " changes the engine's configuration: only an admin can do this, in their own chat"), nil
+			st, ok := starterFromContext(ctx)
+			allowed := st.Role == roleAdmin || st.Role == roleMember && !strings.HasSuffix(name, "_mcp")
+			if !ok || !st.Direct || !allowed || scope.TaskID != "" {
+				return actool.Errorf(name + " changes the engine's configuration: only a person who may do that can ask for it, in their own chat"), nil
 			}
 		}
 		defer s.typing()()
@@ -219,19 +221,19 @@ func (s *Server) configTool(name, desc string, schema map[string]any, run func(c
 	})
 }
 
-// secretMasker hides the passwords of test accounts and the keys admins typed from
-// members. It returns nil for everybody else and when there are none. taskID names
+// secretMasker hides the passwords of test accounts and the keys people typed from a
+// reader. It returns nil for everybody else and when there are none. taskID names
 // the task whose data is shown, "" for data of no single task (captured traffic).
 //
 // The passwords of every task count: a task shows what it inherits from others,
 // and traffic is recorded without its task.
 func (s *Server) secretMasker(r *http.Request, taskID string) *textMasker {
-	if !isMember(r) || s.m == nil || s.m.PG() == nil {
+	if !isReader(r) || s.m == nil || s.m.PG() == nil {
 		return nil
 	}
 	m, err := s.membersMask(r.Context(), taskID)
 	if err != nil {
-		log.Printf("[autoar] hiding all texts from a member: %v", err)
+		log.Printf("[autoar] hiding all texts from a reader: %v", err)
 		return &textMasker{}
 	}
 	return m
@@ -392,7 +394,7 @@ func (s *Server) writeMasked(w http.ResponseWriter, r *http.Request, taskID stri
 	writeJSON(w, 200, m.json(raw))
 }
 
-// masked hides the passwords of test accounts from members in everything h
+// masked hides the passwords of test accounts from a reader in everything h
 // answers: agents quote their requests in findings, facts and reports. Not for
 // streams, because it holds the answer back until h is done.
 func (s *Server) masked(h http.HandlerFunc) http.HandlerFunc {

@@ -28,7 +28,7 @@
     { name: 'Findings', view: 'findings', pages: [['/function/findings/', 'Hunt findings']] },
     // Asset Sync imports from another scanner, ScopeSentry: only its address opens it.
     { name: 'Assets', view: 'assets', pages: [['/function/assets/', 'Hunt assets'], ['/function/sync/', 'Asset Sync', 'unlisted']] },
-    { name: 'Settings', view: 'settings', pages: [['/system/llm/', 'LLM', 'admin'], ['/system/notify/', 'Notifications', 'admin'], ['/system/chat-bridge/', 'Chat bot', 'admin'], ['/system/logs/', 'Logs', 'admin'], ['/system/settings/', 'System Settings', 'admin']] },
+    { name: 'Settings', view: 'settings', pages: [['/system/llm/', 'LLM'], ['/system/notify/', 'Notifications'], ['/system/chat-bridge/', 'Chat bot'], ['/system/logs/', 'Logs'], ['/system/settings/', 'System Settings']] },
   ];
   const PAGES = AREAS.flatMap((area) => area.pages.map(([path, title, only]) => ({ path, title, only, area })));
   // In short what docs/HUNT_ENGINE.md says under "Turn it on".

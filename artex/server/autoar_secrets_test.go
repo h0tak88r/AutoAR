@@ -55,7 +55,7 @@ func TestSecretFormsAreMasked(t *testing.T) {
 	if got := newTextMasker([]string{"hunter2", "hunter2-long"}, nil).Replace("a hunter2-long b"); got != "a [hidden] b" {
 		t.Errorf("one password begins with another: %q", got)
 	}
-	// A password that runs into the next one, as a member can add it to a test account.
+	// A password that runs into the next one, as a reader can add it to a test account.
 	m = newTextMasker([]string{"word=h", "hunter2", "hunter2-long", "2-long, and"}, nil)
 	if got := m.Replace("password=hunter2-long, and word=hunter2, hunter2hunter2"); got != "pass[hidden] [hidden], [hidden][hidden]" {
 		t.Errorf("passwords that overlap: %q", got)
@@ -65,31 +65,31 @@ func TestSecretFormsAreMasked(t *testing.T) {
 	}
 }
 
-// When the passwords cannot be read, a member reads no text at all.
+// When the passwords cannot be read, a reader reads no text at all.
 func TestUnreadPasswordsHideEveryText(t *testing.T) {
 	doc := `{"id":1,"list":["y"],"note":"x","status":"open"}`
 	if got := string((&textMasker{}).json([]byte(doc))); got != `{"id":1,"list":["[hidden]"],"note":"[hidden]","status":"open"}` {
-		t.Errorf("a member: %s", got)
+		t.Errorf("a reader: %s", got)
 	}
 	if got := string((*textMasker)(nil).json([]byte(doc))); got != doc {
 		t.Errorf("an admin: %s", got)
 	}
 }
 
-// AutoAR stores what it reads as a member, so a text that is all hidden is no answer.
+// AutoAR stores what it reads as a reader, so a text that is all hidden is no answer.
 func TestAnswersThatCannotBeCheckedAreNotSent(t *testing.T) {
 	g, _ := memberServer(t, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // the passwords cannot be read
 	w := httptest.NewRecorder()
 	g.s.masked(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, 200, map[string]string{"note": "x"}) })(w,
-		withPrincipal(httptest.NewRequest("GET", "/", nil).WithContext(ctx), Principal{Username: "bob", Method: AuthAutoAR, Role: roleMember}))
+		withPrincipal(httptest.NewRequest("GET", "/", nil).WithContext(ctx), Principal{Username: "bob", Method: AuthAutoAR, Role: roleReader}))
 	if w.Code != 503 || strings.Contains(w.Body.String(), "note") {
 		t.Errorf("%d %s", w.Code, w.Body)
 	}
 }
 
-func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
+func TestReadersNeverSeeTestAccountPasswords(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
@@ -268,7 +268,7 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 			if code, body := get("admin", p); code != http.StatusOK || !shows(body) {
 				t.Errorf("%s: admin %s: %d without the password: %.200s", when, p, code, body)
 			}
-			code, body := get("member", p)
+			code, body := get("reader", p)
 			if code != http.StatusOK || shows(body) || !strings.Contains(body, secretMask) {
 				t.Errorf("%s: member %s: %d %.300s", when, p, code, body)
 			}
@@ -291,14 +291,14 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 	}
 	change := func(method, path, body string) (int, string) {
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, signAs(httptest.NewRequest(method, path, strings.NewReader(body)), "alice", "member", time.Now()))
+		h.ServeHTTP(w, signAs(httptest.NewRequest(method, path, strings.NewReader(body)), "alice", "reader", time.Now()))
 		return w.Code, w.Body.String()
 	}
 	templatePath := fmt.Sprintf("/api/task-templates/%d", template.ID)
 	for path, body := range map[string]string{fmt.Sprintf("/api/exploration/findings/%d", finding): `{"severity":"high"}`, "/api/tasks/" + task.ID: `{"pinned":true}`,
 		"/api/tasks/" + task.ID + "/category": `{"category_id":null}`, templatePath: `{"name":"renamed ` + task.ID + `"}`} {
 		if code, answer := change("PATCH", path, body); code != http.StatusOK || shows(answer) || !strings.Contains(answer, secretMask) {
-			t.Errorf("member PATCH %s: %d %.300s", path, code, answer)
+			t.Errorf("reader PATCH %s: %d %.300s", path, code, answer)
 		}
 	}
 	for _, c := range [][3]string{
@@ -312,7 +312,7 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 	}
 
 	// The archive of all findings: the texts are inside its files.
-	for role, want := range map[string]bool{"admin": true, "member": false} {
+	for role, want := range map[string]bool{"admin": true, "reader": false} {
 		_, body := get(role, "/api/exploration/findings/export?scope=all&format=md-zip")
 		archive, err := zip.NewReader(strings.NewReader(body), int64(len(body)))
 		if err != nil {
@@ -335,13 +335,13 @@ func TestMembersNeverSeeTestAccountPasswords(t *testing.T) {
 		}
 	}
 
-	// A member removes the test account: the records stay hidden.
+	// A reader removes the test account: the records stay hidden.
 	creds, err := m.pg.TaskCredentials(id)
 	if err != nil || len(creds) != 1 {
 		t.Fatalf("credentials: %v %v", creds, err)
 	}
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, signAs(httptest.NewRequest("DELETE", fmt.Sprintf("/api/tasks/%d/credentials/%d", id, creds[0].ID), nil), "alice", "member", time.Now()))
+	h.ServeHTTP(w, signAs(httptest.NewRequest("DELETE", fmt.Sprintf("/api/tasks/%d/credentials/%d", id, creds[0].ID), nil), "alice", "reader", time.Now()))
 	if w.Code != 200 {
 		t.Fatalf("delete: %d %s", w.Code, w.Body)
 	}
@@ -361,8 +361,8 @@ func blobHash(detail string) string {
 }
 
 // Bodies are stored as they were sent: compressed, in chunks, as messages of a stream. Whatever
-// a member gets of them, the password is in nothing that can be made of it.
-func TestMembersNeverSeePasswordsInsideBodies(t *testing.T) {
+// a reader gets of them, the password is in nothing that can be made of it.
+func TestReadersNeverSeePasswordsInsideBodies(t *testing.T) {
 	g, do := memberServer(t, "")
 	tr, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -467,29 +467,29 @@ func TestMembersNeverSeePasswordsInsideBodies(t *testing.T) {
 				if !partOnly && !strings.Contains(opened([]byte(all), 6), secret) && c.name != "unknown" {
 					t.Errorf("admin %s: this test does not find the password in it", p)
 				}
-				code, got := do("member", "GET", p, "")
+				code, got := do("reader", "GET", p, "")
 				seen := opened([]byte(got), 6)
 				if strings.Contains(seen, secret) {
-					t.Errorf("member %s: the password is in it: %.300q", p, got)
+					t.Errorf("reader %s: the password is in it: %.300q", p, got)
 				}
 				switch {
 				case c.refused && raw:
 					if code != 422 || !strings.Contains(got, "ask an admin") {
-						t.Errorf("member %s: %d %.300q", p, code, got)
+						t.Errorf("reader %s: %d %.300q", p, code, got)
 					}
 				case code != 200:
-					t.Errorf("member %s: %d %.300q", p, code, got)
+					t.Errorf("reader %s: %d %.300q", p, code, got)
 				case c.refused:
 					if p != page && !strings.Contains(seen, "ask an admin") {
-						t.Errorf("member %s: no word about the body that is left out: %.300q", p, got)
+						t.Errorf("reader %s: no word about the body that is left out: %.300q", p, got)
 					}
 				case p == page && (c.side == "request" || strings.HasPrefix(c.name, "gzip ") || c.name == "message"), p == har && c.name == "message":
 				case len(c.body) > 256<<10 && (p == detail || p == body): // its first part
 				case !strings.Contains(seen, secretMask):
-					t.Errorf("member %s: nothing is hidden in it: %.300q", p, got)
+					t.Errorf("reader %s: nothing is hidden in it: %.300q", p, got)
 				}
 			}
-			if c.name == "gzip" { // while a member reads it, a hunt saves its evidence
+			if c.name == "gzip" { // while a reader reads it, a hunt saves its evidence
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
 				if err := readBinding(ctx, g.s.evidenceStore(), bound.FindingID, list.Bindings[0].ID, func(db.FindingTrafficBinding) error {
@@ -498,7 +498,7 @@ func TestMembersNeverSeePasswordsInsideBodies(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			if _, got := do("member", "GET", har, ""); c.name == "gzip" {
+			if _, got := do("reader", "GET", har, ""); c.name == "gzip" {
 				if want := fmt.Sprintf(`{"name":"Content-Length","value":"%d"}`, len(strings.ReplaceAll(text, secret, secretMask))); strings.Contains(got, "Content-Encoding") || !strings.Contains(got, want) {
 					t.Errorf("the head of a decoded body: %s", got)
 				}
