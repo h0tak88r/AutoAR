@@ -240,6 +240,16 @@ type DB interface {
 	GetClaudePlan(id int64) (*ClaudePlan, error)
 	EnabledClaudePlanTokens() ([]ClaudePlanToken, error)
 
+	// Anthropic API keys (multi-account pool for the anthropic provider).
+	ListAnthropicKeys() ([]AnthropicKey, error)
+	ListAnthropicKeysOf(owner string) ([]AnthropicKey, error)
+	InsertAnthropicKey(k AnthropicKey) (int64, error)
+	SetAnthropicKeyEnabled(id int64, enabled bool) error
+	TouchAnthropicKey(id int64) error
+	DeleteAnthropicKey(id int64) error
+	GetAnthropicKey(id int64) (*AnthropicKey, error)
+	EnabledAnthropicKeyTokens() ([]AnthropicKeyToken, error)
+
 	// Dashboard users (multi-user auth: roles admin/viewer, shared workspace).
 	ListUsers() ([]User, error)
 	GetUserByID(id int64) (*User, error)

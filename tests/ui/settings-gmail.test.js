@@ -302,7 +302,7 @@ test('of Settings a member gets the report templates and nothing else', () => {
   for (const me of [{ username: 'bob', role: 'member' }, {}, null]) {
     const x = drawn(me);
     assert.deepEqual(sections(x.html), ['templates']);
-    assert.deepEqual(x.asked.filter((r) => r !== 'GET /api/claude-plans'), []);
+    assert.deepEqual(x.asked.filter((r) => r !== 'GET /api/claude-plans' && r !== 'GET /api/anthropic-keys'), []);
     assert.doesNotMatch(x.html, /settings-nav|gmail|backup/i);
   }
 });

@@ -76,6 +76,8 @@ var mcpMemberTools = map[string]bool{
 	"report_templates": true,
 	// members add their own Claude subscription accounts
 	"claude_plans": true,
+	// members add their own Anthropic API keys
+	"anthropic_keys": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every

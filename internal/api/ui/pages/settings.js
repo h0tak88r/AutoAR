@@ -226,7 +226,7 @@
  </div>
  <div class="st-card" id="report-templates-container"></div>`);
 
- const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', 'claude-plans': 'cpu', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link', hunts: 'target' };
+ const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', 'claude-plans': 'cpu', 'anthropic-keys': 'key', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link', hunts: 'target' };
 
  function exchangeRow(cfg, id, name, url, permission) {
  const keySet = cfg[`${id}_key_set`], secretSet = cfg[`${id}_secret_set`];
@@ -287,14 +287,16 @@
  window.state._settingsTab = 'templates';
  window.history.replaceState(null, '', '/settings');
  }
- // Of Settings a member gets the report templates and their Claude plans.
+ // Of Settings a member gets the report templates, their Claude plans and Anthropic keys.
  if (!(window.state._me && window.state._me.role === 'admin')) {
  el.innerHTML = `<div class="settings-shell is-single">
  ${claudePlansSection()}
+ <div style="margin-top:var(--gap-lg)">${anthropicKeysSection()}</div>
  <div style="margin-top:var(--gap-lg)">${reportTemplatesSection}</div>
  </div>`;
  window.renderReportTemplates();
  loadClaudePlans();
+ loadAnthropicKeys();
  return;
  }
 
@@ -317,6 +319,7 @@
  ${navBtn('keys', 'Keys', 'Recon sources and exchanges')}
  ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
  ${navBtn('claude-plans', 'Claude Plans', 'Subscription accounts for hunts')}
+ ${navBtn('anthropic-keys', 'Anthropic Keys', 'API keys for hunts')}
  ${navBtn('notifications', 'Notifications', 'Discord channels')}
  ${navBtn('timeouts', 'Scans &amp; Timeouts', 'Limits, CVE runs, watchers, proxies')}
  ${navBtn('hunts', 'Hunts', 'Hosts, limits, workers, messages, logs')}
@@ -362,6 +365,9 @@
 
  ${section('claude-plans', 'Claude Plans', about('Subscription accounts whose Claude plan hunts can use. Members add their own.'), `
  ${claudePlansSection()}`)}
+
+ ${section('anthropic-keys', 'Anthropic Keys', about('Anthropic API keys for the AI provider pool. Members add their own.'), `
+ ${anthropicKeysSection()}`)}
 
  ${section('platforms', 'Platforms', about('Every account that is on is asked for its programs and their scope.'), `
  <div id="settings-accounts-manager">${card(note('Loading…'))}</div>`, button('Test all', 'checkAllAccounts()'))}
@@ -459,6 +465,7 @@
  loadAuditLog();
  loadAIProviders();
  loadClaudePlans();
+ loadAnthropicKeys();
  loadHealthPanel();
  }
 
@@ -2101,6 +2108,9 @@
  saveClaudePlan,
  toggleClaudePlan,
  deleteClaudePlan,
+ saveAnthropicKey,
+ toggleAnthropicKey,
+ deleteAnthropicKey,
  };
 
  // ── MCP server (admin-only) ──────────────────────────────────────────────
@@ -2459,6 +2469,87 @@
      await window.apiDelete(`/api/claude-plans/${id}`);
      window.showToast('success', 'Removed', `Plan "${label}" removed.`);
      loadClaudePlans();
+   } catch (e) {
+     window.showToast('error', 'Not removed', e.message || String(e));
+   }
+ }
+
+ // ── Anthropic API Keys ─────────────────────────────────────────────────────
+ function anthropicKeysSection() {
+   return `<div class="st-card" id="anthropic-keys-card">
+     <div class="st-item">
+       <div class="st-edit" id="anthropic-key-form" style="display:none">
+         <div class="st-fields">
+           <div class="st-field"><label for="ak-label">Label</label><div class="st-in"><input type="text" id="ak-label" class="form-control premium-input" placeholder="e.g. My API credits"></div></div>
+           <div class="st-field"><label for="ak-key">API Key</label><div class="st-in"><input type="password" id="ak-key" class="form-control premium-input" placeholder="sk-ant-..."></div></div>
+         </div>
+         <div class="st-actions"><button class="btn-primary btn-sm" onclick="window.SettingsPage.saveAnthropicKey()">Save</button> <button class="btn-flat btn-sm" onclick="document.getElementById('anthropic-key-form').style.display='none'">Cancel</button></div>
+       </div>
+     </div>
+     <div id="anthropic-keys-list">${note('Loading…')}</div>
+     <div class="st-item"><div class="st-actions"><button class="btn-flat btn-sm" onclick="document.getElementById('anthropic-key-form').style.display=''">+ Add key</button></div></div>
+   </div>`;
+ }
+
+ async function loadAnthropicKeys() {
+   const list = document.getElementById('anthropic-keys-list');
+   if (!list) return;
+   try {
+     const data = await window.apiFetch('/api/anthropic-keys');
+     const keys = (data && data.keys) || [];
+     if (!keys.length) { list.innerHTML = note('No Anthropic API keys yet. Add one below.'); return; }
+     const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
+     list.innerHTML = keys.map(k => {
+       const owner = isAdmin && k.owner ? `<span class="st-chip">${escValue(k.owner)}</span>` : '';
+       const on = k.enabled ? 'ok' : 'off';
+       const last = k.last_used_at ? `Last used ${new Date(k.last_used_at).toLocaleString()}` : 'Never used';
+       return `<div class="st-item" data-ak-id="${k.id}">
+         <div class="st-row">
+           <div class="st-col"><strong>${escValue(k.label)}</strong> ${owner} <span class="st-chip ${on}">${k.enabled ? 'On' : 'Off'}</span></div>
+           <div class="st-col is-hint">${last}</div>
+           <div class="st-col is-act">
+             <button class="btn-flat btn-xs" onclick="window.SettingsPage.toggleAnthropicKey(${k.id}, ${!k.enabled})">${k.enabled ? 'Disable' : 'Enable'}</button>
+             <button class="btn-flat btn-xs is-danger" onclick="window.SettingsPage.deleteAnthropicKey(${k.id}, '${escValue(k.label)}')">Remove</button>
+           </div>
+         </div>
+       </div>`;
+     }).join('');
+   } catch (e) {
+     list.innerHTML = note(`Could not load keys: ${escValue(e.message || String(e))}`);
+   }
+ }
+
+ async function saveAnthropicKey() {
+   const label = document.getElementById('ak-label').value.trim();
+   const key = document.getElementById('ak-key').value.trim();
+   if (!label || !key) { window.showToast('error', 'Missing', 'Label and API key are required.'); return; }
+   try {
+     await window.apiPost('/api/anthropic-keys', { label, key });
+     document.getElementById('ak-label').value = '';
+     document.getElementById('ak-key').value = '';
+     document.getElementById('anthropic-key-form').style.display = 'none';
+     window.showToast('success', 'Saved', `Key "${label}" added.`);
+     loadAnthropicKeys();
+   } catch (e) {
+     window.showToast('error', 'Not saved', e.message || String(e));
+   }
+ }
+
+ async function toggleAnthropicKey(id, enabled) {
+   try {
+     await window.apiPost(`/api/anthropic-keys/${id}/toggle`, { enabled });
+     loadAnthropicKeys();
+   } catch (e) {
+     window.showToast('error', 'Error', e.message || String(e));
+   }
+ }
+
+ async function deleteAnthropicKey(id, label) {
+   if (!await window.uiConfirm(`Remove key "${label}"? The AI provider will no longer use it.`, { confirmLabel: 'Remove', danger: true })) return;
+   try {
+     await window.apiDelete(`/api/anthropic-keys/${id}`);
+     window.showToast('success', 'Removed', `Key "${label}" removed.`);
+     loadAnthropicKeys();
    } catch (e) {
      window.showToast('error', 'Not removed', e.message || String(e));
    }

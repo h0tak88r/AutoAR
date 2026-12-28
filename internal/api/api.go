@@ -873,6 +873,11 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/claude-plans", apiAddClaudePlan)
 		apiGroup.POST("/claude-plans/:id/toggle", apiToggleClaudePlan)
 		apiGroup.DELETE("/claude-plans/:id", apiDeleteClaudePlan)
+		// Anthropic API keys: members add their own, admin sees all.
+		apiGroup.GET("/anthropic-keys", apiListAnthropicKeys)
+		apiGroup.POST("/anthropic-keys", apiAddAnthropicKey)
+		apiGroup.POST("/anthropic-keys/:id/toggle", apiToggleAnthropicKey)
+		apiGroup.DELETE("/anthropic-keys/:id", apiDeleteAnthropicKey)
 
 		// Report Templates: for admins and members alike.
 		apiGroup.GET("/report-templates", apiListReportTemplates)

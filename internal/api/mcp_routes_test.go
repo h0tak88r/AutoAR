@@ -53,6 +53,9 @@ var mcpDoesRoutes = map[string][]string{
 	"claude_plans action=list": {"GET /api/claude-plans"}, "claude_plans action=add": {"POST /api/claude-plans"},
 	"claude_plans action=enable": {"POST /api/claude-plans/:id/toggle"}, "claude_plans action=disable": {"POST /api/claude-plans/:id/toggle"},
 	"claude_plans action=remove": {"DELETE /api/claude-plans/:id"},
+	"anthropic_keys action=list": {"GET /api/anthropic-keys"}, "anthropic_keys action=add": {"POST /api/anthropic-keys"},
+	"anthropic_keys action=enable": {"POST /api/anthropic-keys/:id/toggle"}, "anthropic_keys action=disable": {"POST /api/anthropic-keys/:id/toggle"},
+	"anthropic_keys action=remove": {"DELETE /api/anthropic-keys/:id"},
 
 	// Tasks
 	"tasks action=list": {"GET /api/tasks", "GET /api/engagements"}, "tasks action=get": {"GET /api/engagements/card"},
