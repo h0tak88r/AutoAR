@@ -427,7 +427,8 @@
  about: 'Sent as <code>X-Bug-Bounty-Hunter</code> with every scan request, so that a program knows who tests.',
  edit: fields(field({ id: 'bb-hunter-id-input', label: 'Your name at the platforms', hint: cfg.bb_hunter_id || 'e.g. your HackerOne handle' })) + actions(saveButton('saveBBHunterID()')),
  })))}
- ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}`)}
+ ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}
+ ${group('Scan Nodes', `<div id="scan-nodes-panel">${card(note('Loading…'))}</div>`, { act: button('Add node', 'showScanNodeForm()'), about: 'Remote VPSes that run nuclei and heavy scans, so the main server stays clean.' })}`)}
 
  ${section('hunts', 'Hunts', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
  ${group('Hunt engine', card(huntRows()))}`)}
@@ -466,6 +467,7 @@
  loadAIProviders();
  loadClaudePlans();
  loadAnthropicKeys();
+ loadScanNodes();
  loadHealthPanel();
  }
 
@@ -2111,6 +2113,11 @@
  saveAnthropicKey,
  toggleAnthropicKey,
  deleteAnthropicKey,
+ showScanNodeForm,
+ saveScanNode,
+ toggleScanNode,
+ deleteScanNode,
+ checkScanNode,
  };
 
  // ── MCP server (admin-only) ──────────────────────────────────────────────
@@ -2550,6 +2557,108 @@
      await window.apiDelete(`/api/anthropic-keys/${id}`);
      window.showToast('success', 'Removed', `Key "${label}" removed.`);
      loadAnthropicKeys();
+   } catch (e) {
+     window.showToast('error', 'Not removed', e.message || String(e));
+   }
+ }
+
+ // ── Scan nodes (remote VPSes for heavy scans) ──────────────────────────────
+
+ function showScanNodeForm() {
+   const panel = document.getElementById('scan-nodes-panel');
+   if (!panel) return;
+   const existing = document.getElementById('scan-node-form');
+   if (existing) { existing.style.display = existing.style.display === 'none' ? '' : 'none'; return; }
+   const form = document.createElement('div');
+   form.id = 'scan-node-form';
+   form.className = 'st-card';
+   form.innerHTML = `<div class="st-item"><div class="st-edit">
+     <div class="st-fields">
+       <div class="st-field"><label for="sn-label">Label</label><div class="st-in"><input type="text" id="sn-label" class="form-control premium-input" placeholder="e.g. hetzner-scanner-1"></div></div>
+       <div class="st-field"><label for="sn-host">Host</label><div class="st-in"><input type="text" id="sn-host" class="form-control premium-input" placeholder="203.0.113.10"></div></div>
+       <div class="st-field"><label for="sn-port">SSH port</label><div class="st-in"><input type="number" id="sn-port" class="form-control premium-input" value="22" min="1" max="65535"></div></div>
+       <div class="st-field"><label for="sn-user">SSH user</label><div class="st-in"><input type="text" id="sn-user" class="form-control premium-input" value="root"></div></div>
+       <div class="st-field"><label for="sn-key">SSH private key</label><div class="st-in"><textarea id="sn-key" class="form-control premium-input" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."></textarea></div></div>
+     </div>
+     <div class="st-actions"><button class="btn-primary btn-sm" onclick="window.SettingsPage.saveScanNode()">Save</button> <button class="btn-flat btn-sm" onclick="document.getElementById('scan-node-form').style.display='none'">Cancel</button></div>
+   </div></div>`;
+   panel.parentNode.insertBefore(form, panel);
+ }
+
+ async function loadScanNodes() {
+   const panel = document.getElementById('scan-nodes-panel');
+   if (!panel) return;
+   try {
+     const data = await window.apiFetch('/api/scan-nodes');
+     const nodes = (data && data.nodes) || [];
+     if (!nodes.length) { panel.innerHTML = '<div class="st-card">' + note('No scan nodes yet. Add a remote VPS below.') + '</div>'; return; }
+     panel.innerHTML = nodes.map(n => {
+       const on = n.enabled ? 'ok' : 'off';
+       const health = n.healthy ? '<span class="st-chip ok">Healthy</span>' : '<span class="st-chip warn">Unhealthy</span>';
+       const ver = n.nuclei_version ? ` · nuclei ${escValue(n.nuclei_version)}` : '';
+       const err = n.last_check_error ? `<div class="st-hint is-warn">${escValue(n.last_check_error)}</div>` : '';
+       const checked = n.last_check_at ? `Checked ${new Date(n.last_check_at).toLocaleString()}` : 'Never checked';
+       return `<div class="st-card"><div class="st-item" data-sn-id="${n.id}">
+         <div class="st-row">
+           <div class="st-col"><strong>${escValue(n.label)}</strong> <span class="st-chip">${escValue(n.user)}@${escValue(n.host)}:${n.port}</span> <span class="st-chip ${on}">${n.enabled ? 'On' : 'Off'}</span> ${health}${ver}</div>
+           <div class="st-col is-hint">${checked}</div>
+           <div class="st-col is-act">
+             <button class="btn-flat btn-xs" onclick="window.SettingsPage.checkScanNode(${n.id})">Check</button>
+             <button class="btn-flat btn-xs" onclick="window.SettingsPage.toggleScanNode(${n.id})">${n.enabled ? 'Disable' : 'Enable'}</button>
+             <button class="btn-flat btn-xs is-danger" onclick="window.SettingsPage.deleteScanNode(${n.id}, '${escValue(n.label)}')">Remove</button>
+           </div>
+         </div>
+         ${err}
+       </div></div>`;
+     }).join('');
+   } catch (e) {
+     panel.innerHTML = '<div class="st-card">' + note(`Could not load scan nodes: ${escValue(e.message || String(e))}`) + '</div>';
+   }
+ }
+
+ async function saveScanNode() {
+   const label = document.getElementById('sn-label').value.trim();
+   const host = document.getElementById('sn-host').value.trim();
+   const port = parseInt(document.getElementById('sn-port').value, 10) || 22;
+   const user = document.getElementById('sn-user').value.trim() || 'root';
+   const ssh_key = document.getElementById('sn-key').value.trim();
+   if (!label || !host || !ssh_key) { window.showToast('error', 'Missing', 'Label, host and SSH key are required.'); return; }
+   try {
+     await window.apiPost('/api/scan-nodes', { label, host, port, user, ssh_key });
+     const form = document.getElementById('scan-node-form');
+     if (form) form.style.display = 'none';
+     window.showToast('success', 'Saved', `Node "${label}" added. Run a health check.`);
+     loadScanNodes();
+   } catch (e) {
+     window.showToast('error', 'Not saved', e.message || String(e));
+   }
+ }
+
+ async function toggleScanNode(id) {
+   try {
+     await window.apiPost(`/api/scan-nodes/${id}/toggle`);
+     loadScanNodes();
+   } catch (e) {
+     window.showToast('error', 'Error', e.message || String(e));
+   }
+ }
+
+ async function checkScanNode(id) {
+   try {
+     await window.apiPost(`/api/scan-nodes/${id}/check`);
+     window.showToast('success', 'Checking', 'Health check started. Refresh in a moment.');
+     setTimeout(loadScanNodes, 3000);
+   } catch (e) {
+     window.showToast('error', 'Error', e.message || String(e));
+   }
+ }
+
+ async function deleteScanNode(id, label) {
+   if (!await window.uiConfirm(`Remove node "${label}"? Scans will no longer run there.`, { confirmLabel: 'Remove', danger: true })) return;
+   try {
+     await window.apiDelete(`/api/scan-nodes/${id}`);
+     window.showToast('success', 'Removed', `Node "${label}" removed.`);
+     loadScanNodes();
    } catch (e) {
      window.showToast('error', 'Not removed', e.message || String(e));
    }

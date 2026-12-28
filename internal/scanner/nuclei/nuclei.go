@@ -18,6 +18,7 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/scanner/apidocs"
 	"github.com/h0tak88r/AutoAR/internal/scanner/livehosts"
+	"github.com/h0tak88r/AutoAR/internal/scanner/remote"
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomains"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	nucleiSDK "github.com/projectdiscovery/nuclei/v3/lib"
@@ -569,6 +570,13 @@ func runNucleiCommand(targetFile, templateDir string, threads int, outputFile st
 		// mode scans chain several runNucleiCommand calls back to back.
 		return fmt.Errorf("scan cancelled before nuclei run: %w", err)
 	}
+	if ran, remoteErr := remote.RunNuclei(ctx, targetFile, templateDir, threads, outputFile); ran {
+		if remoteErr != nil {
+			logger.GetLogger().Infof("[REMOTE] nuclei on remote node failed: %v — will NOT retry locally", remoteErr)
+		}
+		return remoteErr
+	}
+
 	targets, err := readTargetLines(targetFile)
 	if err != nil {
 		return fmt.Errorf("failed to read nuclei targets: %w", err)
@@ -732,6 +740,13 @@ func RunGlobalTemplate(ctx context.Context, targetFile, templatePath, outPath st
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if ran, remoteErr := remote.RunNuclei(ctx, targetFile, templatePath, threads, outPath); ran {
+		if remoteErr != nil {
+			logger.GetLogger().Infof("[REMOTE] global template on remote node failed: %v", remoteErr)
+		}
+		return remoteErr
+	}
+
 	targets, err := readTargetLines(targetFile)
 	if err != nil {
 		return fmt.Errorf("failed to read targets: %w", err)

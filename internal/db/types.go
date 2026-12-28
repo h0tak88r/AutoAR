@@ -250,6 +250,16 @@ type DB interface {
 	GetAnthropicKey(id int64) (*AnthropicKey, error)
 	EnabledAnthropicKeyTokens() ([]AnthropicKeyToken, error)
 
+	// Scan nodes: remote VPSes that run nuclei/heavy scans.
+	ListScanNodes() ([]ScanNode, error)
+	InsertScanNode(n ScanNode) (int64, error)
+	UpdateScanNode(n ScanNode) error
+	SetScanNodeEnabled(id int64, enabled bool) error
+	SetScanNodeHealth(id int64, healthy bool, nucleiVersion, checkError string) error
+	DeleteScanNode(id int64) error
+	GetScanNode(id int64) (*ScanNode, error)
+	HealthyScanNodes() ([]ScanNode, error)
+
 	// Dashboard users (multi-user auth: roles admin/viewer, shared workspace).
 	ListUsers() ([]User, error)
 	GetUserByID(id int64) (*User, error)
