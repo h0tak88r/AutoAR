@@ -4,13 +4,13 @@ import "time"
 
 // ClaudePlan is a Claude subscription account that hunts can use.
 type ClaudePlan struct {
-	ID          int64
-	Label       string
-	Token       string // sealed with AUTOAR_HUNT_SECRET
-	Owner       string // username of the person who added it
-	Enabled     bool
-	LastUsedAt  *time.Time
-	CreatedAt   time.Time
+	ID         int64
+	Label      string
+	Token      string // sealed with AUTOAR_HUNT_SECRET
+	Owner      string // username of the person who added it
+	Enabled    bool
+	LastUsedAt *time.Time
+	CreatedAt  time.Time
 }
 
 func ListClaudePlans() ([]ClaudePlan, error) {
