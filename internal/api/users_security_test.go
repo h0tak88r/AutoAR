@@ -655,8 +655,8 @@ func TestHydrateWarnsOnEnvDBMismatchByKeyOnly(t *testing.T) {
 	}
 	t.Setenv("CHAOS_API_KEY", "env-secret-value")
 	var buf bytes.Buffer
+	defer log.SetOutput(log.Writer())
 	log.SetOutput(&buf)
-	defer log.SetOutput(os.Stderr)
 	HydrateEnvFromDB()
 	out := buf.String()
 	if !strings.Contains(out, "CHAOS_API_KEY") {
