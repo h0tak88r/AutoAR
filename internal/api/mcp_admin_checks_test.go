@@ -28,6 +28,16 @@ func adminOnly(t *testing.T, admin, member func(string, map[string]any) (string,
 	return text
 }
 
+// everyone calls a tool with the admin's token and with the member's, and wants no error and
+// none of the secrets in either answer.
+func everyone(t *testing.T, admin, member func(string, map[string]any) (string, bool), tool string, args map[string]any, secrets ...string) string {
+	t.Helper()
+	noSecrets(t, done(t, admin, tool, args), secrets)
+	text := done(t, member, tool, args)
+	noSecrets(t, text, secrets)
+	return text
+}
+
 func noSecrets(t *testing.T, text string, secrets []string) {
 	t.Helper()
 	for _, s := range secrets {
@@ -63,9 +73,9 @@ func TestMCPAdminAI(t *testing.T) {
 		return &brain.Quota{Plan: "pro", Parts: []brain.QuotaPart{{Name: "Credits", Text: "$3.20 left"}}}, nil
 	}
 	keys := []string{"quota-key", "aaaa", "bbbb", `"mask"`}
-	wantIn(t, adminOnly(t, admin, member, "admin", map[string]any{"action": "ai_usage"}, keys...), `"totals"`, `"by_model"`)
-	wantIn(t, adminOnly(t, admin, member, "admin", map[string]any{"action": "ai_quota", "provider": "commandcode"}, keys...), "$3.20 left", "HTTP 401", `"n": 2`)
-	wantIn(t, adminOnly(t, admin, member, "admin", map[string]any{"action": "ai_test", "provider": "opencode"}, keys...), `"ok": false`)
+	wantIn(t, everyone(t, admin, member, "admin", map[string]any{"action": "ai_usage"}, keys...), `"totals"`, `"by_model"`)
+	wantIn(t, everyone(t, admin, member, "admin", map[string]any{"action": "ai_quota", "provider": "commandcode"}, keys...), "$3.20 left", "HTTP 401", `"n": 2`)
+	wantIn(t, everyone(t, admin, member, "admin", map[string]any{"action": "ai_test", "provider": "opencode"}, keys...), `"ok": false`)
 	if text, isErr := admin("admin", map[string]any{"action": "ai_test", "provider": brain.ClaudeCodeID}); !isErr || !strings.Contains(text, "on a page") {
 		t.Errorf("test of the Claude plan: %s", text)
 	}
@@ -78,7 +88,7 @@ func TestMCPAdminHealthAndActivity(t *testing.T) {
 	r, adminTok := mcpTestSetup(t)
 	_, memberTok := mcpMemberIssue(t, "member")
 	admin, member := mcpCaller(t, r, adminTok), mcpCaller(t, r, memberTok)
-	wantIn(t, adminOnly(t, admin, member, "admin", map[string]any{"action": "health"}), `"db_connected": true`, `"disk_free_gb"`, `"status"`)
+	wantIn(t, everyone(t, admin, member, "admin", map[string]any{"action": "health"}), `"db_connected": true`, `"disk_free_gb"`, `"status"`)
 	auditActor("ann", "scan.launch", "example.com", "nuclei")
 	auditActor("bob", "scan.launch", "example.org", "")
 	auditActor("ann", "scan.stop", "example.net", "")
@@ -156,7 +166,7 @@ func TestMCPAdminSignupMail(t *testing.T) {
 		t.Fatal(l, err)
 	}
 	secrets := []string{l.Boxes[0].Refresh, x.g.App.Secret, x.g.App.ID}
-	adminOnly(t, admin, member, "admin", mailbox, secrets...)
+	everyone(t, admin, member, "admin", mailbox, secrets...)
 	if got := mcpDecode[mail](t, admin, "admin", mailbox); !got.Connected || len(got.Mailboxes) != 1 || got.Mailboxes[0].Address != x.g.Address || !got.Mailboxes[0].Works {
 		t.Errorf("connected = %+v", got)
 	}
@@ -184,9 +194,9 @@ func TestMCPAdminProxies(t *testing.T) {
 		reloadProxyPool()
 	})
 	secrets := []string{"pr0xyuser", "pr0xypass", "pr0xy pass"}
-	wantIn(t, adminOnly(t, admin, member, "admin", map[string]any{"action": "proxy_list"}, secrets...), "exit one", `"address": "http://127.0.0.1:1"`)
+	wantIn(t, everyone(t, admin, member, "admin", map[string]any{"action": "proxy_list"}, secrets...), "exit one", `"address": "http://127.0.0.1:1"`)
 	for _, p := range []*db.Proxy{good, odd} {
-		wantIn(t, adminOnly(t, admin, member, "admin", map[string]any{"action": "proxy_test", "id": p.ID}, secrets...), `"status": "dead"`, `"error"`)
+		wantIn(t, everyone(t, admin, member, "admin", map[string]any{"action": "proxy_test", "id": p.ID}, secrets...), `"status": "dead"`, `"error"`)
 	}
 	for _, id := range []string{"", "nobody"} {
 		if text, isErr := admin("admin", map[string]any{"action": "proxy_test", "id": id}); !isErr {
@@ -205,7 +215,7 @@ func TestMCPAccountChecks(t *testing.T) {
 	}
 	secrets := []string{"acc-s3cret", "ACCTOTPSECRET"}
 	// Without a user name nothing is asked at the platform.
-	wantIn(t, adminOnly(t, admin, member, "accounts", map[string]any{"action": "check", "id": id}, secrets...), `"valid": false`, "missing username")
+	wantIn(t, everyone(t, admin, member, "accounts", map[string]any{"action": "check", "id": id}, secrets...), `"valid": false`, "missing username")
 	enabled := func() bool {
 		rows, err := db.ListBBPAccounts("h1")
 		if err != nil || len(rows) != 1 {
@@ -213,11 +223,11 @@ func TestMCPAccountChecks(t *testing.T) {
 		}
 		return rows[0].Enabled
 	}
-	adminOnly(t, admin, member, "accounts", map[string]any{"action": "disable", "id": id}, secrets...)
+	everyone(t, admin, member, "accounts", map[string]any{"action": "disable", "id": id}, secrets...)
 	if enabled() {
 		t.Error("still on after disable")
 	}
-	adminOnly(t, admin, member, "accounts", map[string]any{"action": "enable", "id": id}, secrets...)
+	everyone(t, admin, member, "accounts", map[string]any{"action": "enable", "id": id}, secrets...)
 	if !enabled() {
 		t.Error("still off after enable")
 	}
@@ -247,10 +257,10 @@ func TestMCPCredentialClaims(t *testing.T) {
 	credScanRunning = true // no look at a platform in a test
 	credScanMu.Unlock()
 	t.Cleanup(func() { credScanMu.Lock(); credScanRunning = false; credScanMu.Unlock() })
-	wantIn(t, adminOnly(t, admin, member, "credentials", map[string]any{"action": "scan"}, secrets...), `"already_running": true`)
+	wantIn(t, everyone(t, admin, member, "credentials", map[string]any{"action": "scan"}, secrets...), `"already_running": true`)
 
-	wantIn(t, adminOnly(t, admin, member, "credentials", map[string]any{"action": "watch", "platform": "ywh", "program_slug": "acme"}, secrets...), `"program_slug": "acme"`, `"auto_claim": true`)
-	wantIn(t, adminOnly(t, admin, member, "credentials", map[string]any{"action": "watch", "platform": "ywh", "program_slug": "acme", "auto_claim": false}, secrets...), `"auto_claim": false`)
+	wantIn(t, everyone(t, admin, member, "credentials", map[string]any{"action": "watch", "platform": "ywh", "program_slug": "acme"}, secrets...), `"program_slug": "acme"`, `"auto_claim": true`)
+	wantIn(t, everyone(t, admin, member, "credentials", map[string]any{"action": "watch", "platform": "ywh", "program_slug": "acme", "auto_claim": false}, secrets...), `"auto_claim": false`)
 
 	id, err := db.UpsertProgramCredential(db.ProgramCredential{Platform: "ywh", ProgramSlug: "acme", AccountID: account + 100, PoolID: "p1", Status: db.CredStatusClaimed, Login: "tester@example.com", Secret: "cred-s3cret"})
 	if err != nil {

@@ -181,7 +181,6 @@
    <span style="color:var(--text-muted);font-size:11px">${new Date(r.created_at * 1000).toLocaleString()}</span>
    <button class="btn btn-ghost btn-xs" id="bxss-close-detail" style="margin-left:auto">Close</button>
   </div>
-  ${!isAdmin() ? '<div style="font-size:11px;color:var(--text-muted);margin-bottom:8px">Captured cookies and storage are masked for members.</div>' : ''}
   <div style="display:grid;grid-template-columns:120px 1fr;gap:6px 12px;font-size:12px">
    ${detailRow('URI', r.uri)}
    ${detailRow('IP', r.ip)}
@@ -370,10 +369,6 @@
  function safeScreenshot(v) {
   return typeof v === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=\s]+$/.test(v);
  }
-
- // Members create, edit, pause and delete payloads and reports like the
- // admin; only the captured cookies and storage stay masked for them.
- function isAdmin() { return typeof window.isAdminUser !== 'function' || window.isAdminUser(); }
 
  window.loadBlindXSSPage = loadBlindXSSPage;
 })();

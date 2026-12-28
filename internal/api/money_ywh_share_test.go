@@ -159,6 +159,7 @@ func TestAccountMoneyShareEndpoint(t *testing.T) {
 	}
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("auth_role", roleAdmin) })
 	r.GET("/api/accounts", apiListBBPAccounts)
 	r.POST("/api/accounts/:id/money-share", apiSetBBPAccountMoneyShare)
 	post := func(path, body string) int {

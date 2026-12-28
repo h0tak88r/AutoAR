@@ -46,7 +46,7 @@ import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { type ReadState, watchFreshRead } from "@/lib/query/fresh-read";
 import { queryKeys } from "@/lib/query/keys";
 import { retryToast, useReadState } from "@/lib/query/use-fresh-read";
-import { isAdmin } from "@/lib/roles";
+import { canOpen, isAdmin } from "@/lib/roles";
 import type { MissingSkill, SkillItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -313,7 +313,9 @@ function readPending(query: { isError: boolean; error: Error | null; refetch: ()
 }
 
 export default function SkillsPage() {
-  const admin = isAdmin(useCurrentUser().role);
+  const { role } = useCurrentUser();
+  const admin = isAdmin(role);
+  const seesMcp = canOpen("/system/mcp", role);
   const [state, dispatch] = React.useReducer(skillsPageReducer, initialSkillsPageState);
   const { expanded, selected, editor, inlineCreate, newSkill, detailMcps, pendingDelete } = state;
 
@@ -343,7 +345,7 @@ export default function SkillsPage() {
   const queryClient = useQueryClient();
   const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
   const agents = agentsQuery.data ?? [];
-  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers, enabled: admin });
+  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers, enabled: seesMcp });
   const mcpOptions = mcpQuery.data ?? [];
   const missing = useQuery({ queryKey: queryKeys.missingSkills(), queryFn: () => api.missingSkills() }).data ?? [];
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
@@ -1152,7 +1154,7 @@ export default function SkillsPage() {
 
                 {/* ── left: linked MCP + visibility ── */}
                 <div className="space-y-5 lg:min-w-0 lg:flex-1">
-                  {admin && (
+                  {seesMcp && (
                     <div className="space-y-2">
                       <Label className="text-xs text-muted-foreground">
                         {t("Linked MCP")}
@@ -1296,14 +1298,16 @@ export default function SkillsPage() {
           <Tabs defaultValue="basic" className="flex min-h-0 flex-1 flex-col">
             <TabsList className="mx-4 mt-3 shrink-0 justify-start">
               <TabsTrigger value="basic">{t("Basics")}</TabsTrigger>
-              <TabsTrigger value="mcp">
-                {t("Linked MCP")}
-                {newMcps.length > 0 && (
-                  <span className="ms-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
-                    {newMcps.length}
-                  </span>
-                )}
-              </TabsTrigger>
+              {seesMcp && (
+                <TabsTrigger value="mcp">
+                  {t("Linked MCP")}
+                  {newMcps.length > 0 && (
+                    <span className="ms-1.5 rounded-full bg-primary px-1.5 py-0.5 text-[10px] leading-none text-primary-foreground">
+                      {newMcps.length}
+                    </span>
+                  )}
+                </TabsTrigger>
+              )}
               <TabsTrigger value="visibility">
                 {t("Visibility")}
                 {newVisibility.length > 0 && (
@@ -1390,29 +1394,31 @@ export default function SkillsPage() {
             </TabsContent>
 
             {/* linked MCP */}
-            <TabsContent value="mcp" className="overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
-              <p className="mb-3 text-xs text-muted-foreground">
-                {t("The selected MCP's tools are disclosed and unlocked only when the skill loads.")}
-              </p>
-              {!mcpQuery.data ? (
-                readPending(mcpQuery)
-              ) : mcpOptions.length === 0 ? (
-                <p className="text-xs text-muted-foreground">{t('No MCP servers yet; add one on the "MCP" page.')}</p>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  {mcpOptions.map((m) => (
-                    <div key={m.id} className="flex cursor-pointer items-center gap-2 text-sm">
-                      <Checkbox
-                        aria-label={m.name}
-                        checked={newMcps.includes(m.name)}
-                        onCheckedChange={(on) => dispatch({ type: "newSkillMcpToggled", name: m.name, on: !!on })}
-                      />
-                      {m.name}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </TabsContent>
+            {seesMcp && (
+              <TabsContent value="mcp" className="overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">
+                <p className="mb-3 text-xs text-muted-foreground">
+                  {t("The selected MCP's tools are disclosed and unlocked only when the skill loads.")}
+                </p>
+                {!mcpQuery.data ? (
+                  readPending(mcpQuery)
+                ) : mcpOptions.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">{t('No MCP servers yet; add one on the "MCP" page.')}</p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {mcpOptions.map((m) => (
+                      <div key={m.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                        <Checkbox
+                          aria-label={m.name}
+                          checked={newMcps.includes(m.name)}
+                          onCheckedChange={(on) => dispatch({ type: "newSkillMcpToggled", name: m.name, on: !!on })}
+                        />
+                        {m.name}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </TabsContent>
+            )}
 
             {/* visibility */}
             <TabsContent value="visibility" className="overflow-y-auto px-4 pb-4 pt-4 data-[state=inactive]:hidden">

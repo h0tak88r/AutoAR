@@ -266,7 +266,7 @@ What comes back, within a minute:
 - **Coverage.** What the workers recorded as tested, with their evidence. **Clean** stands only on what was tested: one narrow check
   is **partial** and says what it covered, and a host that answers everything with its block page is **blocked**.
 - **Found Secrets.** Credentials the agents wrote on an asset of the target, one row per value and host. One message says
-  how many and where, without the values. Members do not see them. Read them with MCP `found_secrets` and an admin token.
+  how many and where, without the values. Read them with MCP `found_secrets`.
 - **Test accounts.** Every account the agents registered and saved, with the hunt that made it. It stays when the hunt is
   deleted, and nothing in it is cleaned up: you can sign in later and show what the hunt made. An older password never
   replaces one that you changed in AutoAR. When a hunt saves a newer one, **Show** has the one before it too, under **Before**.
@@ -283,7 +283,7 @@ What comes back, within a minute:
 - **JavaScript files.** Every script that a hunt loaded from one of AutoAR's domains stands in **Assets** beside those of the
   scans, found by "hunt". They come every five minutes; the first time, those of all the traffic that the hunts still have.
 - **News.** In the bell of the app and, as a card, on the Discord channel of **Hunts and agent** (Settings → Notifications), whose
-  switch silences the cards. Members read both, so what AutoAR recognises as a password or a token is hidden; it cannot know every way
+  switch silences the cards. Many people read both, so what AutoAR recognises as a password or a token is hidden; it cannot know every way
   to write one into a command. Everything is told once, also after a restart, and what happens within the same minute is one card for each of these:
   - **An approval waits**: the hunt, and the host with the reason and whether the program lists it, or the command in one line, or both
     when a command waits for its host. The link
@@ -369,8 +369,8 @@ the tool `autoar_records`, which looks into AutoAR while the hunt runs:
 They hold only what belongs to the hunt's program and the hosts it may test. Notes, decisions and reports come without amounts of money; the policy
 stands as the program wrote it.
 
-It only reads. AutoAR takes the program from what it stored when it started the hunt, not from what an agent asks. An agent reads
-what a member reads: passwords and tokens are hidden, but a value in an address can remain, as it does for members. What comes from a
+It only reads. AutoAR takes the program from what it stored when it started the hunt, not from what an agent asks. Passwords and
+tokens are hidden from an agent, but a value in an address can remain. What comes from a
 private scan is not there. What stands under another program on exactly a host of the hunt is in a list of its own, `other_programs`, as
 leads: of a finding there is title, class, severity, status and host, also when an agent opens it. A finding filed under the platform
 `other` counts as the program's, unless another program with the same handle is filed there.
@@ -396,8 +396,8 @@ the **result** was, and what the hunt **needs**:
 - a check that ended with an error and can run again;
 - a check that something blocked which you can give, such as a second account, a paid order or an invitation.
 
-When an account is all that is missing, an admin finds the ones AutoAR has for the program beside it: one click gives the hunt the
-account and answers the check. Members see the need without the button.
+When an account is all that is missing, you find the ones AutoAR has for the program beside it: one click gives the hunt the
+account and answers the check.
 
 When a check asks for closed hosts, up to three have a button **Open <host>** each, which opens exactly that host for this hunt; the entry
 stays until you decided about all of them or answered it. Of more hosts you tick the ones you allow, none is ticked before, and **Open
@@ -423,19 +423,16 @@ have the 30 minutes again. A hunt that has reached its goals ends without waitin
 ## Notifications and the Telegram bot
 
 ARTEX's own **Notifications** (Slack, Teams, Telegram, mail, a webhook and others) and its **Chat bot** for Telegram, both under
-**Settings ▸ Hunts**, send nothing until an admin adds a channel or a bot there. The links in their messages open AutoAR. For that the engine gets the
+**Settings ▸ Hunts**, send nothing until you add a channel or a bot there. The links in their messages open AutoAR. For that the engine gets the
 address `https://<autoar>/hunts` from AutoAR, which knows its own from `AUTOAR_PUBLIC_URL` or from an admin who opened it there.
 An address you type under **Notifications** yourself stays.
 
 ## Who can see what
 
-- **Members** use every hunt feature: start, pause and stop hunts, findings, traffic, assets, chat, approvals. They read
-  Agent, Skill, Tools, Interception Rules and Asset Interception without changing them. A key an admin typed there is shown
-  to them as `[hidden]` when the engine recognises it as one, as in `password: ...`; it cannot know every key.
-- **Admins only**: LLM, MCP, Notifications, Chat bot, Logs and System Settings, every stored secret, how a custom tool runs,
-  choosing the test accounts or the model of a hunt, its sign-ups with the Gmail, the model of a chat, and the Claude plan.
-  Passwords of test accounts are masked for members everywhere, and a note or link that may hold one is hidden. A recorded
-  answer is unpacked for a member before that; one that cannot be read whole is refused, and an admin can download it.
+- **Members** use the hunts as admins do, with all their pages, settings, test accounts and recordings.
+- **Admins only**: the MCP servers, and hunts on the admin's own Claude plan.
+- What AutoAR copies out of a hunt for others to read, such as the texts of findings and what an agent asks for over MCP, comes
+  without the passwords of test accounts and without the keys the engine recognises. It cannot know every key.
 - Nobody signs in to the engine directly. It publishes no port and accepts only requests signed by AutoAR.
 
 ## What the agents can reach
@@ -535,7 +532,7 @@ The page **Skill** says it below the name, as "Not offered: needs adb". An agent
 Which agents see a skill stays as you set it there.
 
 **bbot.** The skill `bbot-recon` and its program are in the image. Worker and Penetration Testing have it, as in the original;
-an admin can take it away on the page Skill. The sources it asks, such as `crt.sh` or `archive.org`, are outside of every scope: they
+you can take it away on the page Skill. The sources it asks, such as `crt.sh` or `archive.org`, are outside of every scope: they
 answer "no response" and the run ends without them, unless you list them under **Hosts for every hunt**. An agent asks
 AutoAR for such a search instead ([above](#what-the-agents-can-look-up)). Its two modules that guess
 passwords are not included, and its port scan needs rights an agent does not have.
@@ -573,7 +570,7 @@ A hunt can make its own test accounts on the target, with addresses of the Gmail
 
 1. Set `AUTOAR_HUNT_ALLOW_SENSITIVE=1` in `.env` and run `docker compose up -d autoar-api`.
 2. Open **Settings ▸ Integrations**, press **Connect with Google** at **Gmail** and allow it at Google. **Add another** connects more, up to 10.
-3. Switch on **Email inbox** under **Sign-in** in **New hunt**, for each hunt again. Only an admin sees it. While one of the three is
+3. Switch on **Email inbox** under **Sign-in** in **New hunt**, for each hunt again. While one of the three is
    missing, the line there says which.
 
 Before the first account the button asks for a client ID and a client secret, once: Google wants every site that reads Gmail registered
@@ -592,7 +589,7 @@ else, whatever its agents ask for, unless you open all mail (below):
   search for such an address gives the same. No other mail, no attachments, no sending.
 
 **All mail.** A target also mails codes and links to an account of yours that a hunt is signed in with. For these, switch on **Hunts may
-read all mail** on the Gmail card. It is off at first, only an admin changes it, and it holds at once, for running hunts too. Every hunt
+read all mail** on the Gmail card. It is off at first, only a person changes it, and it holds at once, for running hunts too. Every hunt
 with **Email inbox** can then look for the mails to any address, and search the connected mailboxes with plain words: the 10 newest that
 match, fewer when they are long, spam too. That includes login codes and password resets of your other accounts, so connect only mailboxes
 you want hunts to read. Members can open hunts and tell them what to do, so they can read all this mail too. Mails from the bounty
@@ -608,8 +605,8 @@ platform has to forward them to one of these. Hunts on other platforms use the G
 `HUNT_SIGNUP_ALIASES`, with commas, and `admin action=signup_mail` says whether the connected mailboxes work.
 
 **More sign-ups.** A long hunt can use up its 5 addresses. It is then told to use the accounts it already has first, and to ask when a
-check cannot do without another one. Its blocker shows an admin how many are used and the button **Allow 5 more**: for this one hunt, as
-often as it needs, up to 20 in all. Each time is one click and a line in the activity log. The routes are for an admin only:
+check cannot do without another one. Its blocker shows how many are used and the button **Allow 5 more**: for this one hunt, as
+often as it needs, up to 20 in all. Each time is one click and a line in the activity log. The routes:
 `GET /api/hunt/engine/signups/<hunt>` answers `{"used": 5, "limit": 5, "max": 20}`, or 404 for a hunt that may not sign up, and
 `POST /api/hunt/engine/signups/<hunt>/more` allows 5 more and answers with the new limit, or 409 at 20. Over MCP these are
 `hunt_runs action=signups_left` and `signups_more`; answer the blocker after it, so that the hunt knows.
@@ -675,7 +672,7 @@ MCP, and one that was added on the page is switched off within ten minutes.
 ## Hunts over MCP
 
 AutoAR's MCP server (Settings ▸ MCP Server) has four tools for hunts. A token can do what its owner can do on the pages, because every call is
-the page's own request in the owner's name: a member's token gets no password, and what is for admins is refused.
+the page's own request in the owner's name: what is for admins is refused to a member's token.
 
 | Tool | What it does |
 |---|---|
@@ -705,8 +702,7 @@ Chrome for one entry of the hunt's scope at a time, when you press a button on a
   hunt made. Link no account that you need for real work.
 - **Record this tab** copies the requests and answers of the tab into Traffic until you press **Stop**, with the `Cookie` and
   `Set-Cookie` headers as they were sent. The agents of the hunt find them there, but they do not count as requests of the hunt.
-  Everybody with an account here can read them, but for members the values of these cookies
-  and of the `Authorization` header are hidden. Passwords that the page sends are not. Hosts outside the scope and AutoAR itself are
+  Everybody with an account here can read them, these cookies too. Hosts outside the scope and AutoAR itself are
   never recorded. The content of images and fonts, of answers that the page itself does not read,
   and frames of another site are left out, and bodies are cut at 256 KB.
 
@@ -720,7 +716,7 @@ what was sent for a site, **Disconnect**, in the extension or on the hunt's page
 
 The sign-ins are stored encrypted, with a key made from `AUTOAR_HUNT_SECRET`, and no page shows them. AutoAR deletes them when you
 remove the link or a site, when a site leaves the scope, when the hunt ends, and after 7 days without use. What an agent has read stays in the recordings of its
-run, where it is hidden from members like the password of a test account.
+run, which everybody with an account here can open.
 
 ## Saved sign-ins
 
@@ -744,10 +740,10 @@ What the site renews is saved again. Two hunts that use one account at the same 
 allows only one. Some sites also end it when the address changes from which the requests come: AutoAR notes the proxy it was saved over
 and names a change.
 
-**Test accounts** shows which account has a sign-in, for which site, whether it worked at the last check and when, and an admin removes it
+**Test accounts** shows which account has a sign-in, for which site, whether it worked at the last check and when, and you remove it
 there or with `test_accounts action=forget_sign_in`. Deleting the account deletes it too. It is stored encrypted, with a key made from
-`AUTOAR_HUNT_SECRET`; no page, log or MCP tool shows it. The agents work with it, so it goes to the AI models, and in the recordings
-of a run it is hidden from members. Save none of an account that you need for real work.
+`AUTOAR_HUNT_SECRET`; no page, log or MCP tool shows it. The agents work with it, so it goes to the AI models, and it is in the
+recordings of a run, which members can open too. Save none of an account that you need for real work.
 
 ## Your own AI program
 
@@ -773,7 +769,7 @@ Set them in `.env` and run `docker compose --profile hunt up -d`. Until then the
 
 | In `.env` | What it does |
 |---|---|
-| `ARTEX_TAMPER_HOOKS_ENABLED=true` | **Evidence ▸ Traffic ▸ Hooks**: small Go programs an admin writes change requests and answers on their way. What comes out must still be in scope and pass the delete guard |
+| `ARTEX_TAMPER_HOOKS_ENABLED=true` | **Evidence ▸ Traffic ▸ Hooks**: small Go programs you write change requests and answers on their way. What comes out must still be in scope and pass the delete guard |
 | `ARTEX_TASK_BUDGET_TOKENS`, `_TURNS`, `_COST` | The most one hunt may use. Close to it, no new step starts and the hunt sums up. `_COST` needs the prices on the LLM page. Also in **Settings ▸ Hunts**, without a restart: what is saved there counts before `.env`, and a hunt that runs keeps the limits it started with until the engine restarts. Then those saved now count, with what it already used |
 | `ARTEX_INTENT_BUDGET_TOKENS`, `_TURNS`, `_COST` | The same for one step of a worker |
 | `ARTEX_BUDGET_CACHE_FACTOR=0.1` | How much a token read from the prompt cache counts in these token limits, from 0 to 1. Without it: 1, like any other |

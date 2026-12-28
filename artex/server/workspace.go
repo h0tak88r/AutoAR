@@ -249,7 +249,7 @@ func (s *Server) wsResolveConfined(rel string) (confinedPath, bool) {
 // change anything in it.
 func (s *Server) wsResolveFor(r *http.Request, rel string) (confinedPath, bool) {
 	cp, ok := s.wsResolveConfined(rel)
-	if !ok || !isMember(r) {
+	if !ok || !isReader(r) {
 		return cp, ok
 	}
 	for _, resolve := range []func(confinedPath) (string, error){wsConfinedRel, wsEntryRel} {
@@ -424,7 +424,7 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		// rel already comes from the verified directory. Avoid resolving the
 		// workspace root again for each child, and hide private metadata too.
 		child := filepath.ToSlash(filepath.Join(rel, e.Name()))
-		if workspaceRelativePathDenied(child) || (isMember(r) && !memberWorkspacePath(child, false)) {
+		if workspaceRelativePathDenied(child) || (isReader(r) && !memberWorkspacePath(child, false)) {
 			continue
 		}
 		info, err := e.Info()

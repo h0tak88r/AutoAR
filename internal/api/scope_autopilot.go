@@ -972,7 +972,7 @@ func apiScopeAutopilotStatus(c *gin.Context) {
 		"launched_today": launchedToday, "ai": brain.Available()})
 }
 
-// POST /api/scope-autopilot/config — partial update (admin).
+// POST /api/scope-autopilot/config — partial update.
 func apiScopeAutopilotConfig(c *gin.Context) {
 	cfg := savedAutopilotConfig()
 	if err := c.ShouldBindJSON(&cfg); err != nil {
@@ -1014,7 +1014,7 @@ func mcpAutopilotConfig(role string, args map[string]any) error {
 }
 
 // POST /api/scope-autopilot/plan {platform, handle, name, asset, asset_type,
-// bounty} — run the planner on one asset by hand (admin), e.g. to try it on
+// bounty} — run the planner on one asset by hand, e.g. to try it on
 // a program you just read about.
 func apiScopeAutopilotPlan(c *gin.Context) {
 	var body struct {

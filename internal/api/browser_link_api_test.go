@@ -977,7 +977,7 @@ func TestMembersDoNotReadASession(t *testing.T) {
 	in := signedIn("app.example.com", cookie("sid", attackerCookie, "app.example.com"), cookie("lang", "english", "app.example.com"), cookie("at", "https://app.example.com", "app.example.com"))
 	in["authorizations"] = map[string]string{"app.example.com": "Bearer " + attackerBearer}
 	x.put(token, in)
-	if got := memberMask()("at https://app.example.com in english: " + attackerCookie + " and " + attackerBearer); got != "at https://app.example.com in english: (hidden) and (hidden)" {
+	if got := secretsMask()("at https://app.example.com in english: " + attackerCookie + " and " + attackerBearer); got != "at https://app.example.com in english: (hidden) and (hidden)" {
 		t.Errorf("a member reads %q", got)
 	}
 }

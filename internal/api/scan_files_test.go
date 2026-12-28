@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
@@ -168,5 +169,40 @@ func TestScanFilesAreServedFromTheDatabase(t *testing.T) {
 	var big *resultFileTooLargeError
 	if _, _, err := loadFileContentMax("scan-shared", "urls.json", 10); !errors.As(err, &big) || big.Size != int64(len(body)) {
 		t.Errorf("over the limit: %v", err)
+	}
+}
+
+// A paused sweep has only its log and its checkpoint on the disk. The scan page asks for
+// every file it is told of, so a log in the list showed up as a result that cannot be read.
+func TestTheLogOfAScanIsNotAResult(t *testing.T) {
+	env := newMemberPagesEnv(t)
+	if err := db.CreateScan(&db.ScanRecord{ScanID: "scan-paused", Target: "example.com", ScanType: "nuclei", Status: "paused"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"phase-logs/scan.jsonl", ".nuclei-resume/resume.cfg", ".sweep-checkpoint.json"} {
+		p := filepath.Join(utils.GetScanResultsDir("scan-paused"), name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(`{"level":"info","message":"scan paused"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	summary := func() string {
+		t.Helper()
+		w := req(t, SetupAPI(), http.MethodGet, "/api/scans/scan-paused/results/summary?page=1&per_page=200", env.admin, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("summary = %d %s", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	if got := summary(); strings.Contains(got, "scan.jsonl") || strings.Contains(got, "resume") {
+		t.Errorf("listed as results: %s", got)
+	}
+	if err := utils.WriteTextToScanDir("scan-paused", "hits.json", []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := summary(); !strings.Contains(got, "hits.json") {
+		t.Errorf("a result file is missing: %s", got)
 	}
 }

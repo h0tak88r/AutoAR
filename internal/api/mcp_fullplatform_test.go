@@ -117,17 +117,16 @@ func TestMCPAdminSafeActions(t *testing.T) {
 	}
 }
 
-// TestMCPMemberGating is the security guarantee the user asked for: a member
-// token can reach the hunting umbrellas but NOT money, settings, backup(admin)
-// or any secret-revealing tool.
+// A member token reaches every tool but those of the pages that members do not have.
 func TestMCPMemberGating(t *testing.T) {
-	allowed := []string{"monitor_targets", "engagements", "tasks", "coverage", "corpus", "programs", "submissions", "cves", "security_lab", "report_templates"}
+	allowed := []string{"monitor_targets", "engagements", "tasks", "coverage", "corpus", "programs", "submissions", "cves", "security_lab", "report_templates",
+		"settings", "credentials", "accounts", "found_secrets", "test_accounts", "fix_pr"}
 	for _, name := range allowed {
 		if !mcpToolAllowed(mcpRoleMember, name) {
 			t.Errorf("member should be allowed to use %q", name)
 		}
 	}
-	denied := []string{"admin", "money", "settings", "credentials", "accounts", "found_secrets", "test_accounts"}
+	denied := []string{"money", "captcha_solve"}
 	for _, name := range denied {
 		if mcpToolAllowed(mcpRoleMember, name) {
 			t.Errorf("member must NOT be allowed to use %q", name)

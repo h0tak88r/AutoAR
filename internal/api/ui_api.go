@@ -167,7 +167,7 @@ func buildConfigPayload() gin.H {
 		// corpus-wide features (the global Nuclei sweep) the server also refuses.
 		"tenant": isTenant(),
 		// Whether the AI provider picked in Settings ▸ AI Providers has a key.
-		// Provider details (which one, models) are admin-only: GET /api/ai/providers.
+		// Which one it is and its models: GET /api/ai/providers.
 		"ai_available":         brain.Available(),
 		"monitor_ai_available": brain.Available(),
 		// AI provider status — keys are never returned, only whether each is configured.
@@ -293,6 +293,8 @@ type UpdateSettingsBody struct {
 	DeepSeekModel *string `json:"deepseek_model,omitempty"`
 	ZAIModel      *string `json:"zai_model,omitempty"`
 	GeminiModel   *string `json:"gemini_model,omitempty"`
+	// AnthropicModel is the model of the Claude API; its keys come over /api/anthropic-keys.
+	AnthropicModel *string `json:"anthropic_model,omitempty"`
 	// OpenCode Go and Command Code; AIFallback is a comma-separated list of
 	// provider IDs tried in order when the active one fails ("" = no fallback).
 	OpenCodeGoKey    string  `json:"opencode_go_key"`
@@ -419,7 +421,12 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	usedMOAT := brain.UsesMOAT()
 	var saved []string
 	var saveErr error
+	closed := false
 	save := func(key, value string) {
+		if !requestIsAdmin(c) && memberClosedSetting(key) {
+			closed = true
+			return
+		}
 		saved = append(saved, key)
 		if err := saveEnvSetting(key, value); err != nil && saveErr == nil {
 			saveErr = err
@@ -652,6 +659,7 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 	saveModel("DEEPSEEK_MODEL", body.DeepSeekModel)
 	saveModel("ZAI_MODEL", body.ZAIModel)
 	saveModel("GEMINI_MODEL", body.GeminiModel)
+	saveModel("ANTHROPIC_MODEL", body.AnthropicModel)
 	saveModel("OPENCODE_GO_MODEL", body.OpenCodeGoModel)
 	saveModel("COMMANDCODE_MODEL", body.CommandCodeModel)
 	saveModel(brain.ClaudeCodeModelEnv, body.ClaudeCodeModel)
@@ -732,6 +740,10 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 		detail = changedSettingKeys(before, after)
 	}
 	audit(c, "settings.update", "", detail)
+	if closed {
+		c.JSON(http.StatusForbidden, gin.H{"error": "members do not change the keys"})
+		return
+	}
 	if saveErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": saveErr.Error()})
 		return

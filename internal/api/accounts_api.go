@@ -45,7 +45,7 @@ func apiListBBPAccounts(c *gin.Context) {
 		PasswordSet bool   `json:"password_set"`
 		TOTPSet     bool   `json:"totp_set"`
 		Enabled     bool   `json:"enabled"`
-		MoneyShare  int    `json:"money_share"`
+		MoneyShare  *int   `json:"money_share,omitempty"` // of the Money page: for admins only
 	}
 	out := make([]acctOut, 0, len(rows))
 	for _, r := range rows {
@@ -60,8 +60,11 @@ func apiListBBPAccounts(c *gin.Context) {
 			ID: r.ID, Platform: r.Platform, Label: r.Label, Username: r.Username,
 			TokenMask: maskSecret(r.Token), TokenSet: r.Token != "", TokenKind: kind,
 			Email: r.Email, PasswordSet: r.Password != "", TOTPSet: r.TOTPSecret != "",
-			Enabled: r.Enabled, MoneyShare: r.MoneyShare,
+			Enabled: r.Enabled,
 		})
+		if requestIsAdmin(c) {
+			out[len(out)-1].MoneyShare = &r.MoneyShare
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"accounts": out})
 }

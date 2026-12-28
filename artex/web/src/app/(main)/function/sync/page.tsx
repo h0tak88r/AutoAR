@@ -104,7 +104,7 @@ function DataSourceCard({
   const [url, setUrl] = React.useState("");
   const [apiKey, setApiKey] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-  // The address and the key are settings: only an admin sees and changes them.
+  // The address and the key are settings: members do not have them.
   const { role } = useCurrentUser();
   const mayConfigure = canOpen("/system/mcp", role);
 

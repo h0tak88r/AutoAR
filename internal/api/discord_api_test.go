@@ -142,9 +142,7 @@ func TestSettingsToolChangesDiscordChannels(t *testing.T) {
 			t.Errorf("%v: %s", args, text)
 		}
 	}
-	if code, out := mcpCall(t, r, member, "tools/call", map[string]any{"name": "settings", "arguments": map[string]any{"action": "discord"}}, 1); code == http.StatusOK && out["error"] == nil {
-		if text, isErr := mcpRPCText(t, out); !isErr {
-			t.Errorf("a member reads it: %s", text)
-		}
+	if text, isErr := call(member, "settings", map[string]any{"action": "discord"}); isErr || !strings.Contains(text, "hunts") || strings.Contains(text, "example.com/hook") {
+		t.Errorf("a member reads %s", text)
 	}
 }

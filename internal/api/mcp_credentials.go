@@ -31,10 +31,13 @@ func mcpAudit(action, target, detail string) {
 // mcpRevealSetting returns one setting's unmasked value, allowlisted exactly
 // like the Settings reveal endpoint: persisted keys only, never the JWT secret
 // or the MCP token.
-func mcpRevealSetting(key string) map[string]any {
+func mcpRevealSetting(role, key string) map[string]any {
 	key = strings.ToUpper(strings.TrimSpace(key))
 	if key == "" {
 		return mcpErr(fmt.Errorf("key is required"))
+	}
+	if role != mcpRoleAdmin && memberClosedSetting(key) {
+		return mcpErr(fmt.Errorf("%s is not available to this MCP token (member access)", key))
 	}
 	if mcpDeniedSettings[strings.ToLower(key)] {
 		return mcpErr(fmt.Errorf("%s is not revealable over MCP", key))

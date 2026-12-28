@@ -66,7 +66,7 @@ func TestOnlyAnAdminApprovesASensitiveConnector(t *testing.T) {
 	}
 }
 
-func TestMembersReadNoPasswordsInFiles(t *testing.T) {
+func TestReadersReadNoPasswordsInFiles(t *testing.T) {
 	g, do := memberServer(t, "")
 	task := g.newTask(t, db.TaskCreateOptions{})
 	id := int64(0)
@@ -85,11 +85,13 @@ func TestMembersReadNoPasswordsInFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []string{"/api/workspace/read?path=" + rel, "/api/workspace/download?path=" + rel} {
-		if code, body := do("member", "GET", p, ""); code != 200 || strings.Contains(body, secret) || !strings.Contains(body, "pw="+secretMask) {
-			t.Errorf("member %s: %d %s", p, code, body)
+		if code, body := do("reader", "GET", p, ""); code != 200 || strings.Contains(body, secret) || !strings.Contains(body, "pw="+secretMask) {
+			t.Errorf("reader %s: %d %s", p, code, body)
 		}
-		if code, body := do("admin", "GET", p, ""); code != 200 || !strings.Contains(body, secret) {
-			t.Errorf("admin %s: %d %s", p, code, body)
+		for _, role := range []string{"admin", "member"} {
+			if code, body := do(role, "GET", p, ""); code != 200 || !strings.Contains(body, secret) {
+				t.Errorf("%s %s: %d %s", role, p, code, body)
+			}
 		}
 	}
 	save := func(role, content string) int {
@@ -97,14 +99,14 @@ func TestMembersReadNoPasswordsInFiles(t *testing.T) {
 		code, _ := do(role, "POST", "/api/workspace/write", string(b))
 		return code
 	}
-	if code := save("member", "curl -d pw="+secretMask); code != 409 {
-		t.Errorf("a member saved the mask: %d", code)
+	if code := save("reader", "curl -d pw="+secretMask); code != 409 {
+		t.Errorf("a reader saved the mask: %d", code)
 	}
 	if b, _ := os.ReadFile(file); string(b) != text {
 		t.Errorf("file = %q", b)
 	}
-	if code := save("member", "echo hi"); code != 200 {
-		t.Errorf("a member's own change: %d", code)
+	if code := save("reader", "echo hi"); code != 200 {
+		t.Errorf("a reader's own change: %d", code)
 	}
 	// A gzip file goes whole or not at all.
 	for _, c := range []struct {
@@ -115,8 +117,8 @@ func TestMembersReadNoPasswordsInFiles(t *testing.T) {
 		if err := os.WriteFile(file, []byte(packed), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if code, body := do("member", "GET", "/api/workspace/download?path="+rel, ""); code != c.code || (body == packed) != (code == 200) {
-			t.Errorf("member, gzip of %q: %d %q", c.content, code, body)
+		if code, body := do("reader", "GET", "/api/workspace/download?path="+rel, ""); code != c.code || (body == packed) != (code == 200) {
+			t.Errorf("reader, gzip of %q: %d %q", c.content, code, body)
 		}
 		if code, body := do("admin", "GET", "/api/workspace/download?path="+rel, ""); code != 200 || body != packed {
 			t.Errorf("admin, gzip of %q: %d %q", c.content, code, body)
@@ -126,20 +128,20 @@ func TestMembersReadNoPasswordsInFiles(t *testing.T) {
 	if err := os.WriteFile(file, []byte(strings.Repeat("x", heldMax+1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := do("member", "GET", "/api/workspace/download?path="+rel, ""); code != 413 || len(body) > 1000 {
+	if code, body := do("reader", "GET", "/api/workspace/download?path="+rel, ""); code != 413 || len(body) > 1000 {
 		t.Errorf("large file: %d, %d bytes", code, len(body))
 	}
 }
 
-// The page of a hunt shows its test accounts to members too: without a password or a token
+// The page of a hunt shows its test accounts to readers too: without a password or a token
 // that somebody wrote into the note of one.
-func TestMembersReadNoSecretInAccountNotes(t *testing.T) {
+func TestReadersReadNoSecretInAccountNotes(t *testing.T) {
 	g, do := memberServer(t, "")
 	task := g.newTask(t, db.TaskCreateOptions{})
 	id := int64(0)
 	_, _ = fmt.Sscan(task.ID, &id)
 	secret, token := fmt.Sprintf("horse-%d", time.Now().UnixNano()), fmt.Sprintf("a1b2c3d4e5%d", time.Now().UnixNano())
-	notes := map[string][2]string{ // what is written, and what a member reads
+	notes := map[string][2]string{ // what is written, and what a reader reads
 		"plain":  {"Test account, role user, sign in at https://shop.example/login. Owner of org 42", "Test account, role user, sign in at https://shop.example/login. Owner of org 42"},
 		"own":    {"made with " + secret, "made with " + secretMask},
 		"token":  {"sent " + token + " by mail", "sent " + secretMask + " by mail"},
@@ -162,17 +164,17 @@ func TestMembersReadNoSecretInAccountNotes(t *testing.T) {
 		}
 	}
 	path := "/api/tasks/" + task.ID + "/credentials"
-	for role, read := range map[string]int{"admin": 0, "member": 1} {
+	for role, read := range map[string]int{"admin": 0, "reader": 1} {
 		code, body := do(role, "GET", path, "")
 		var rows []struct{ Username, Password, Note string }
 		if err := json.Unmarshal([]byte(body), &rows); code != 200 || err != nil || len(rows) != len(notes) {
 			t.Fatalf("%s: %d %v %s", role, code, err, body)
 		}
 		for _, r := range rows {
-			if role == "member" && r.Username == "(handed out by the program)" {
+			if role == "reader" && r.Username == "(handed out by the program)" {
 				r.Username = "issued"
-			} else if role == "member" && r.Username == "issued" {
-				t.Error("a member reads the login of an account that the program hands out")
+			} else if role == "reader" && r.Username == "issued" {
+				t.Error("a reader reads the login of an account that the program hands out")
 			}
 			if r.Note != notes[r.Username][read] || r.Password == "" || strings.Contains(r.Password, secret) {
 				t.Errorf("%s reads %+v", role, r)
@@ -181,19 +183,19 @@ func TestMembersReadNoSecretInAccountNotes(t *testing.T) {
 	}
 	// The answer to a change has the stored note in it.
 	for _, login := range []string{"word", "own", "issued"} {
-		if code, body := do("member", "POST", path, `{"domain":"shop.example","username":"`+login+`","password":"mine-1"}`); code != 201 || strings.Contains(body, "trumpets") || strings.Contains(body, secret) || strings.Contains(body, "Buyers") {
-			t.Errorf("member changes %s: %d %s", login, code, body)
+		if code, body := do("reader", "POST", path, `{"domain":"shop.example","username":"`+login+`","password":"mine-1"}`); code != 201 || strings.Contains(body, "trumpets") || strings.Contains(body, secret) || strings.Contains(body, "Buyers") {
+			t.Errorf("reader changes %s: %d %s", login, code, body)
 		}
 	}
 }
 
 // An agent can save a whole link in the place of the domain, and a key in that of the login.
-func TestMembersReadNoSecretInAccountDomains(t *testing.T) {
+func TestReadersReadNoSecretInAccountDomains(t *testing.T) {
 	g, do := memberServer(t, "")
 	task := g.newTask(t, db.TaskCreateOptions{})
 	id := int64(0)
 	_, _ = fmt.Sscan(task.ID, &id)
-	accounts := [][4]string{ // domain and login as they are saved, and as a member reads them
+	accounts := [][4]string{ // domain and login as they are saved, and as a reader reads them
 		{"shop.example", "one@example.com", "shop.example", "one@example.com"},
 		{"token.shop.example:8443", "hunt-2026-user17", "token.shop.example:8443", "hunt-2026-user17"},
 		{"https://shop.example/teams/hunt-2026/login", "two", "https://shop.example/teams/hunt-2026/login", "two"},
@@ -210,7 +212,7 @@ func TestMembersReadNoSecretInAccountDomains(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for role, read := range map[string]int{"admin": 0, "member": 2} {
+	for role, read := range map[string]int{"admin": 0, "reader": 2} {
 		_, body := do(role, "GET", "/api/tasks/"+task.ID+"/credentials", "")
 		var rows []struct{ Domain, Username string }
 		if err := json.Unmarshal([]byte(body), &rows); err != nil || len(rows) != len(accounts) {

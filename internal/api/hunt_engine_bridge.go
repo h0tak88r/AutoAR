@@ -22,10 +22,10 @@ func registerHuntBridgeRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	g.GET("/status", apiHuntEngineStatus)
 	g.GET("/programs", apiHuntEnginePrograms)
 	g.GET("/programs/:platform/:handle", apiHuntEngineProgram)
-	g.GET("/test-accounts", requireAdmin(), apiHuntEngineTestAccounts)
+	g.GET("/test-accounts", apiHuntEngineTestAccounts)
 	g.POST("/tasks", apiHuntEngineCreateTask)
-	g.GET("/tasks/:id/test-accounts", requireAdmin(), apiHuntTaskAccounts)
-	g.POST("/tasks/:id/test-accounts", requireAdmin(), apiHuntTaskAddAccount)
+	g.GET("/tasks/:id/test-accounts", apiHuntTaskAccounts)
+	g.POST("/tasks/:id/test-accounts", apiHuntTaskAddAccount)
 }
 
 func apiHuntEnginePrograms(c *gin.Context) {

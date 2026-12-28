@@ -467,21 +467,15 @@ func TestMCPFindingFiles(t *testing.T) {
 	}
 }
 
-// A member's token reads a text without what only an admin sees.
-func TestMCPFindingFileHidesFromMembers(t *testing.T) {
+// A member's token reads a text as the admin's does.
+func TestMCPFindingFileForMembers(t *testing.T) {
 	x := newFindingFilesTest(t)
 	key := "ghp_" + strings.Repeat("a1B2", 9) // built here: no real token
 	file := x.add(x.admin, "run.log", "Authorization: Bearer "+key+"\nthe answer was 200\n")
-	args := map[string]any{"action": "get", "id": file.ID}
-	if text, failed := x.call(x.mcpAdmin, args); failed || !strings.Contains(text, key) {
-		t.Errorf("admin reads %s", text)
-	}
-	if text, failed := x.call(x.mcpM, args); failed || strings.Contains(text, key) || !strings.Contains(text, "the answer was 200") {
-		t.Errorf("member reads %s", text)
-	}
-	large := x.add(x.admin, "large.log", strings.Repeat("a line of a log\n", mcpFindingFileHidden/16+1))
-	if text, failed := x.call(x.mcpM, map[string]any{"action": "get", "id": large.ID}); failed || strings.Contains(text, "a line") || !strings.Contains(text, "/findings/") {
-		t.Errorf("a member's large file: %.200s", text)
+	for who, tok := range map[string]string{"admin": x.mcpAdmin, "member": x.mcpM} {
+		if text, failed := x.call(tok, map[string]any{"action": "get", "id": file.ID}); failed || !strings.Contains(text, key) {
+			t.Errorf("%s reads %s", who, text)
+		}
 	}
 }
 

@@ -62,7 +62,7 @@ func TestAutoARIdentity(t *testing.T) {
 	}
 	get := func() *http.Request { return httptest.NewRequest("GET", "/api/me", nil) }
 
-	for _, role := range []string{"admin", "member", "service"} {
+	for _, role := range []string{"admin", "member", "reader", "service"} {
 		w := call(signAs(get(), "alice", role, now))
 		var me struct{ Username, Role string }
 		if err := json.Unmarshal(w.Body.Bytes(), &me); err != nil || w.Code != 200 || me.Username != "alice" || me.Role != role {
@@ -124,7 +124,7 @@ func TestAdminRoutesRefuseMembers(t *testing.T) {
 		return w.Code
 	}
 	s := &Server{autoar: testAutoARMode("")}
-	for role, want := range map[string]int{"admin": 204, "service": 204, "member": 403} {
+	for role, want := range map[string]int{"admin": 204, "service": 204, "member": 204, "reader": 403} {
 		if got := run(s, signAs(httptest.NewRequest("GET", "/api/setting", nil), "alice", role, now)); got != want {
 			t.Errorf("%s: %d, want %d", role, got, want)
 		}
@@ -140,16 +140,29 @@ func TestAdminRoutesRefuseMembers(t *testing.T) {
 	if got := run(f.s, r); got != 204 {
 		t.Errorf("ARTEX login: %d, want 204", got)
 	}
-	// Every real admin route, through the real table.
+	// Every real admin route, through the real table. Of these a member lacks the MCP servers
+	// and what only AutoAR asks for.
 	h := s.Handler()
+	closed := 0
 	for _, pattern := range routeClasses[perm.Admin] {
 		method, path, _ := strings.Cut(pattern, " ")
 		path = strings.NewReplacer("{id}", "1", "{key}", "worker", "{kind}", "telegram", "{name}", "x", "{file...}", "x").Replace(path)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, signAs(httptest.NewRequest(method, path, nil), "alice", "member", now))
-		if w.Code != 403 {
-			t.Errorf("member %s: %d, want 403", pattern, w.Code)
+		roles := []string{"reader"}
+		if strings.HasPrefix(path, "/api/mcp") || strings.HasPrefix(path, "/api/autoar/") || path == "/api/sync/scopesentry/datasource" {
+			roles, closed = append(roles, "member"), closed+1
+		} else if !(Principal{Method: AuthAutoAR, Role: "member"}).mayUse(pattern) {
+			t.Errorf("%s is closed to members", pattern)
 		}
+		for _, role := range roles {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, signAs(httptest.NewRequest(method, path, nil), "alice", role, now))
+			if w.Code != 403 {
+				t.Errorf("%s %s: %d, want 403", role, pattern, w.Code)
+			}
+		}
+	}
+	if closed == 0 {
+		t.Error("no route is closed to members")
 	}
 }
 
@@ -366,9 +379,9 @@ func TestMemberWorkspace(t *testing.T) {
 		h.ServeHTTP(w, signAs(r, "alice", role, time.Now()))
 		return w.Code, w.Body.String()
 	}
-	code, body := call("member", "GET", "list?path=", "")
+	code, body := call("reader", "GET", "list?path=", "")
 	if code != 200 || !strings.Contains(body, `"tasks"`) || !strings.Contains(body, `"sessions"`) || strings.Contains(body, "transcripts") || strings.Contains(body, "evidence") {
-		t.Fatalf("member root listing: %d %s", code, body)
+		t.Fatalf("reader root listing: %d %s", code, body)
 	}
 	if _, body := call("admin", "GET", "list?path=", ""); !strings.Contains(body, "evidence") {
 		t.Fatalf("admin root listing: %s", body)
@@ -390,17 +403,17 @@ func TestMemberWorkspace(t *testing.T) {
 		{"DELETE", "delete?path=tasks", "", false},
 		{"DELETE", "delete?path=tasks/1/new", "", true},
 	} {
-		if code, body := call("member", c.method, c.path, c.body); (code == 200) != c.ok {
-			t.Errorf("member %s %s%s: %d %s", c.method, c.path, c.body, code, body)
+		if code, body := call("reader", c.method, c.path, c.body); (code == 200) != c.ok {
+			t.Errorf("reader %s %s%s: %d %s", c.method, c.path, c.body, code, body)
 		}
 	}
 }
 
-func TestConfigToolsNeedAnAdminChat(t *testing.T) {
+func TestConfigToolsNeedAPersonsChat(t *testing.T) {
 	s := &Server{m: &Manager{}, autoar: testAutoARMode("")}
-	probe := func(s *Server, ctx context.Context) bool {
+	probe := func(s *Server, ctx context.Context, name string) bool {
 		called := false
-		tool := s.configTool("probe", "probe", map[string]any{"type": "object"}, func(context.Context, json.RawMessage) (actool.Result, error) {
+		tool := s.configTool(name, "probe", map[string]any{"type": "object"}, func(context.Context, json.RawMessage) (actool.Result, error) {
 			called = true
 			return actool.Text("ok"), nil
 		})
@@ -417,14 +430,20 @@ func TestConfigToolsNeedAnAdminChat(t *testing.T) {
 		want bool
 	}{
 		"admin chat":           {s, withStarter(bg, starter{Role: "admin", Direct: true}), true},
-		"member chat":          {s, withStarter(bg, starter{Role: "member", Direct: true}), false},
+		"member chat":          {s, withStarter(bg, starter{Role: "member", Direct: true}), true},
 		"trigger for an admin": {s, withStarter(bg, starter{Role: "admin"}), false},
 		"admin's task":         {s, withStarter(inTask, starter{Role: "admin", Direct: true}), false},
+		"member's task":        {s, withStarter(inTask, starter{Role: "member", Direct: true}), false},
 		"nobody":               {s, bg, false},
 		"without AutoAR":       {&Server{}, bg, true},
 	} {
-		if got := probe(c.s, c.ctx); got != c.want {
+		if got := probe(c.s, c.ctx, "create_skill"); got != c.want {
 			t.Errorf("%s: ran=%v, want %v", name, got, c.want)
+		}
+	}
+	for role, want := range map[string]bool{"admin": true, "member": false} { // the MCP servers
+		if got := probe(s, withStarter(bg, starter{Role: role, Direct: true}), "update_mcp"); got != want {
+			t.Errorf("%s changes an MCP server: %v", role, got)
 		}
 	}
 }
@@ -544,7 +563,7 @@ func TestAutoARStartWithoutADatabase(t *testing.T) {
 	testAutoARMode("http://api:8000").start(&Server{})
 }
 
-// The upload in parts keeps the rules of POST /api/workspace/upload: a member writes
+// The upload in parts keeps the rules of POST /api/workspace/upload: a reader writes
 // into the files of tasks and chats only, and a file that is there keeps its owner.
 func TestWorkspaceUploadInParts(t *testing.T) {
 	root := t.TempDir()
@@ -570,12 +589,12 @@ func TestWorkspaceUploadInParts(t *testing.T) {
 		role, path string
 		ok         bool
 	}{
-		{"member", "tasks/1", true},
-		{"member", "", false},
-		{"member", "tasks", false},
-		{"member", "evidence", false},
-		{"member", "tasks/../evidence", false},
-		{"member", "tasks/1/link", false},
+		{"reader", "tasks/1", true},
+		{"reader", "", false},
+		{"reader", "tasks", false},
+		{"reader", "evidence", false},
+		{"reader", "tasks/../evidence", false},
+		{"reader", "tasks/1/link", false},
 		{"admin", "evidence", true},
 	} {
 		body := fmt.Sprintf(`{"target":"workspace","path":%q,"filename":"a.txt","totalSize":3}`, c.path)
@@ -593,12 +612,12 @@ func TestWorkspaceUploadInParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, got := call("member", "POST", "init", `{"target":"workspace","path":"tasks/1","filename":"notes.txt","totalSize":3}`)
+	_, got := call("reader", "POST", "init", `{"target":"workspace","path":"tasks/1","filename":"notes.txt","totalSize":3}`)
 	id, _ := got["uploadId"].(string)
-	if code, got := call("member", "PUT", id+"/chunks/0", "new"); code != 200 {
+	if code, got := call("reader", "PUT", id+"/chunks/0", "new"); code != 200 {
 		t.Fatalf("part: %d %v", code, got)
 	}
-	if code, got := call("member", "POST", id+"/complete", ""); code != 200 {
+	if code, got := call("reader", "POST", id+"/complete", ""); code != 200 {
 		t.Fatalf("complete: %d %v", code, got)
 	}
 	after, err := os.Stat(file)

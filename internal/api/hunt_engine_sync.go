@@ -183,7 +183,7 @@ func (f huntFinding) state() string {
 // getHuntFinding reads what the engine has at path below its findings. It asks as a
 // member: every member reads the copy, so the engine hides what is not for them.
 func getHuntFinding(ctx context.Context, cl *huntengine.Client, path string, out any) error {
-	return cl.JSONAs(ctx, "autoar", huntengine.RoleMember, http.MethodGet, "/api/exploration/findings"+path, nil, out)
+	return cl.JSONAs(ctx, "autoar", huntengine.RoleReader, http.MethodGet, "/api/exploration/findings"+path, nil, out)
 }
 
 // syncHuntFindings copies new and changed findings. One finding that fails does

@@ -1,6 +1,6 @@
 package api
 
-// The exchanges sync once a day behind everybody's back. When one stops, the
+// The exchanges sync every hour behind everybody's back. When one stops, the
 // balance on the Money page just gets old, so Discord hears about it: once when
 // the second try, an hour later, fails too, and once when it is over.
 
@@ -116,17 +116,19 @@ func moneySyncWorks(source string) {
 // the overview over MCP.
 type moneySyncState struct {
 	Account      string `json:"account"`
-	Mode         string `json:"mode"`                    // "auto": AutoAR asks the platform once a day; "manual": somebody brings them
+	Mode         string `json:"mode"`                    // "auto": AutoAR asks the platform by itself; "manual": somebody brings them
 	Ready        bool   `json:"ready"`                   // auto: its key or login is set
 	LastSync     string `json:"last_sync,omitempty"`     // RFC 3339
-	Late         bool   `json:"late,omitempty"`          // auto: a day was missed; manual: a new statement is due
+	Late         bool   `json:"late,omitempty"`          // auto: syncs were missed; manual: a new statement is due
 	FailingSince string `json:"failing_since,omitempty"` // RFC 3339
 	Why          string `json:"why,omitempty"`
 	Through      string `json:"through,omitempty"` // manual: the last day the statement covers
 }
 
 // moneySyncLateAfter leaves the scheduler a tick or two after the cooldown.
-const moneySyncLateAfter = moneySyncCooldown + 3*moneySyncTick
+func moneySyncLateAfter(account string) time.Duration {
+	return moneySyncCooldown(account) + 3*moneySyncTick
+}
 
 // moneySyncStates lists the accounts and the sources that are set up but have not
 // brought anything yet.
@@ -154,7 +156,7 @@ func moneySyncStates(accts []MoneyAccount, now time.Time) []moneySyncState {
 		if i >= 0 {
 			st.LastSync = accts[i].LastSync
 			at, err := time.Parse(time.RFC3339, strings.TrimSpace(st.LastSync))
-			st.Late = src.ready && (err != nil || now.Sub(at) > moneySyncLateAfter)
+			st.Late = src.ready && (err != nil || now.Sub(at) > moneySyncLateAfter(src.name))
 		}
 		if f, bad := failing[src.name]; bad && src.ready {
 			st.FailingSince, st.Why = time.Unix(f.Since, 0).UTC().Format(time.RFC3339), f.Why

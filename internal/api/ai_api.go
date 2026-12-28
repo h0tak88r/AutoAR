@@ -66,7 +66,7 @@ type huntModelView struct {
 	DefaultModel string `json:"default_model"`
 }
 
-// GET /api/ai/providers (admin) — the provider registry with live status.
+// GET /api/ai/providers — the provider registry with live status.
 func apiAIProviders(c *gin.Context) {
 	active := brain.Active()
 	list := brain.Providers()
@@ -180,7 +180,7 @@ func testKeys(ctx context.Context, p brain.Provider) (res brain.TestResult, err 
 
 var aiKeysMu sync.Mutex
 
-// POST /api/ai/keys (admin) adds keys to a provider ("add", one or several) or removes
+// POST /api/ai/keys adds keys to a provider ("add", one or several) or removes
 // one: "remove" is its number and "mask" what the page showed for it, so a list that
 // changed meanwhile does not lose another key.
 func apiAIKeys(c *gin.Context) {
@@ -197,6 +197,10 @@ func apiAIKeys(c *gin.Context) {
 	}
 	if !ok || p.AdminOnly() || p.Free() {
 		bad("unknown provider")
+		return
+	}
+	if p.ID == "anthropic" && body.Remove == 0 { // a key saved here before can still be removed
+		bad("the keys of the Claude API are a list of their own: add it with /api/anthropic-keys")
 		return
 	}
 	aiKeysMu.Lock()
@@ -258,7 +262,7 @@ func moatSwitched(used bool) {
 	go huntsGoOn()
 }
 
-// POST /api/ai/test (admin) — sends a one-word prompt to prove key + model work.
+// POST /api/ai/test — sends a one-word prompt to prove key + model work.
 func apiAITest(c *gin.Context) {
 	var body struct {
 		Provider string `json:"provider"`
@@ -291,7 +295,7 @@ func apiAITest(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-// GET /api/ai/free (admin): the free models in the order they are asked, which one is
+// GET /api/ai/free: the free models in the order they are asked, which one is
 // next and why others rest.
 func apiAIFree(c *gin.Context) {
 	models := brain.FreeModels(c.Request.Context())
@@ -301,7 +305,7 @@ func apiAIFree(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"training": brain.FreeTraining(), "models": models})
 }
 
-// GET /api/ai/models?provider=ID (admin) — model IDs the provider offers.
+// GET /api/ai/models?provider=ID — model IDs the provider offers.
 func apiAIModels(c *gin.Context) {
 	p, ok := providerFromRequest(c, c.Query("provider"))
 	if !ok {

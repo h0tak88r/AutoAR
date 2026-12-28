@@ -68,47 +68,21 @@ func TestMCPBlindXSSRoles(t *testing.T) {
 	}
 	secrets := []string{"SECRET_COOKIE_VALUE_7f2c91", "abcdef123456", "SECRET_LOCAL_TOKEN_aa91", "SECRET_SESSION_STORAGE_55", "SECRET_CUSTOM_JS_OUTPUT_31"}
 
-	// Member: list and read reports, but captured secrets are masked everywhere.
-	for i, args := range []map[string]any{
-		{"action": "list_payloads"},
-		{"action": "list_reports"},
-		{"action": "list_reports", "payload_id": pid},
-		{"action": "get_report", "id": rep.ID},
-	} {
-		text, isErr := call(memberTok, args, 10+i)
-		if isErr {
+	// The lists carry no captured text; the report itself has all of it, for members too.
+	for i, args := range []map[string]any{{"action": "list_payloads"}, {"action": "list_reports"}, {"action": "list_reports", "payload_id": pid}} {
+		if text, isErr := call(memberTok, args, 10+i); isErr {
 			t.Errorf("member %v refused: %s", args, text)
 		}
-		for _, s := range secrets {
-			if strings.Contains(text, s) {
-				t.Errorf("member %v leaked %q: %s", args, s, text)
-			}
+	}
+	for i, tok := range []string{memberTok, adminTok} {
+		text, isErr := call(tok, map[string]any{"action": "get_report", "id": rep.ID}, 20+i)
+		if isErr || !strings.Contains(text, "admin.example.test/tickets/9") {
+			t.Fatalf("get_report: %s", text)
 		}
-	}
-	text, _ = call(memberTok, map[string]any{"action": "get_report", "id": rep.ID}, 20)
-	if !strings.Contains(text, "admin.example.test/tickets/9") || !strings.Contains(text, "masked for member tokens") {
-		t.Errorf("member get_report should show uri and masked fields: %s", text)
-	}
-
-	// Arguments cannot raise the role.
-	text, _ = call(memberTok, map[string]any{"action": "get_report", "id": rep.ID, "role": "admin"}, 40)
-	if strings.Contains(text, "SECRET_COOKIE_VALUE_7f2c91") {
-		t.Error("role argument unmasked secrets for member")
-	}
-
-	// The in-process path (AI agent) is masked too.
-	if out := mcpCallTool("blind_xss", map[string]any{"action": "get_report", "id": rep.ID}); strings.Contains(mcpJSON(out), "SECRET_COOKIE_VALUE_7f2c91") {
-		t.Error("in-process blind_xss returned unmasked cookies")
-	}
-
-	// Admin sees everything.
-	text, isErr = call(adminTok, map[string]any{"action": "get_report", "id": rep.ID}, 50)
-	if isErr {
-		t.Fatalf("admin get_report: %s", text)
-	}
-	for _, s := range secrets {
-		if !strings.Contains(text, s) {
-			t.Errorf("admin get_report missing %q", s)
+		for _, s := range secrets {
+			if !strings.Contains(text, s) {
+				t.Errorf("get_report %d misses %q", i, s)
+			}
 		}
 	}
 	// Members delete payloads and reports like the admin.
@@ -122,17 +96,5 @@ func TestMCPBlindXSSRoles(t *testing.T) {
 	// Bad ids are rejected before touching the DB.
 	if _, isErr := call(adminTok, map[string]any{"action": "get_report", "id": "x' OR '1'='1"}, 52); !isErr {
 		t.Error("invalid id accepted")
-	}
-}
-
-func TestMCPMaskCaptured(t *testing.T) {
-	if got := mcpMaskCaptured("abcdefgh"); strings.Contains(got, "efgh") || !strings.HasPrefix(got, "abcd") || !strings.Contains(got, "8 chars") {
-		t.Errorf("mask = %q", got)
-	}
-	if got := mcpMaskCaptured("abc"); strings.Contains(got, "abc") {
-		t.Errorf("short mask leaked: %q", got)
-	}
-	if mcpMaskCaptured("") != "" {
-		t.Error("empty should stay empty")
 	}
 }

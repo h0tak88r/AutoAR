@@ -22,7 +22,8 @@ import (
 	"github.com/Autumn-27/artex/traffic"
 )
 
-// Limits for AutoAR's members inside the routes they may use.
+// What an answer without passwords and keys (roleReader) leaves out, and what a member's
+// request does not reach.
 
 var (
 	errAdminApproves = errors.New("only an admin can approve this: the MCP server asks before every call")
@@ -75,11 +76,11 @@ func (s *Server) mayApproveTool(r *http.Request, tool string) error {
 	return nil
 }
 
-// unmasked refuses a member's change that contains the mask: the page showed it in
+// unmasked refuses a reader's change that contains the mask: the page showed it in
 // the place of a password or key, and saving it would destroy that.
 func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if isMember(r) && r.Body != nil {
+		if isReader(r) && r.Body != nil {
 			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, decodeMaxBytes))
 			if err != nil {
 				writeErr(w, 413, "the request is too large")
@@ -98,11 +99,11 @@ func (s *Server) unmasked(h http.HandlerFunc) http.HandlerFunc {
 // credentialFor is a test account as the caller may read it. masked hides the passwords and
 // tokens it knows; a note that speaks of another one is left out whole, and so are a link
 // that signs in by itself in the place of the domain and a key in that of the login, as on
-// AutoAR's own page (internal/api/hunt_accounts_api.go: keep noteNamesSecret, keyAsLogin and
+// AutoAR's side (internal/api/hunt_accounts_api.go: keep noteNamesSecret, keyAsLogin and
 // what they use alike). The login of an account that a program hands out is left out, as there,
 // with the names behind it in the note: which accounts, and who claimed them.
 func credentialFor(r *http.Request, c db.TaskCredential) db.TaskCredential {
-	if !isMember(r) {
+	if !isReader(r) {
 		return c
 	}
 	if before, _, issued := strings.Cut(c.Note, issuedNote); issued {

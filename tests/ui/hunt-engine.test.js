@@ -246,10 +246,10 @@ test('the tabs are written when they change, and the keyboard stays on the one i
   assert.deepEqual([written, focused], [1, ['/hunts/system/intercept/rules/']]);
 });
 
-test('members get every page but the ones with settings and secrets', async () => {
+test('members get every page but the MCP servers', async () => {
   const names = (role) => [...harness({ role }).page.pages()].map((p) => p.title);
   const members = names('member');
-  assert.deepEqual(names('admin').filter((name) => !members.includes(name)), ['MCP', 'LLM', 'Notifications', 'Chat bot', 'Logs', 'System Settings']);
+  assert.deepEqual(names('admin').filter((name) => !members.includes(name)), ['MCP']);
   const h = await opened({ role: 'member', url: '/hunts/system/agents/' });
   assert.deepEqual(h.tabs(), ['*Agent', 'Skill', 'Tools']);
 });

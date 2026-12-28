@@ -22,7 +22,7 @@ import (
 // finding check is limited to these.
 var mcpFindingIDTools = map[string]bool{
 	"get_finding": true, "update_finding": true, "set_finding_label": true, "set_finding_reminder": true,
-	"retest_finding":          true,
+	"retest_finding": true, "fix_pr": true,
 	"send_finding_to_discord": true, "write_finding_report": true,
 	"engagements": true, "engagement_observe": true, "engagement_fact": true,
 	"tasks": true, "tasks_add": true, "tasks_update": true, "tasks_link_findings": true, "tasks_edit_step": true,
@@ -58,9 +58,12 @@ func mcpMemberFile(path string) bool {
 }
 
 // mcpMemberPrivateGuard refuses a member's call that names a private scan or
-// a finding from one, or an admin-only action behind a member umbrella tool;
+// a finding from one, or an action that members do not have (mcpMemberClosed);
 // nil lets the call through.
 func mcpMemberPrivateGuard(name string, args map[string]any) map[string]any {
+	if act := strings.ToLower(argStr(args, "action")); mcpMemberClosed(name, act) {
+		return mcpErr(fmt.Errorf("%s action=%s is not available to this MCP token (member access)", name, act))
+	}
 	// A member controls any shared scan like the admin; a private scan does
 	// not exist for them.
 	if s, _ := args["scan_id"].(string); s != "" && db.IsScanPrivate(strings.TrimSpace(s)) {
@@ -252,17 +255,16 @@ func taskListHidePrivate(list []TaskEngagement, hide bool) []TaskEngagement {
 	return out
 }
 
-// memberHiddenNotificationKinds are notifications a member never sees: money,
-// platform credentials, the keys targets leaked, the accounts of the AI providers and
-// the state of the server are the admin's.
-var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", "credentials", "health", leakedKeyNotifKind, huntModelNotifKind, privateScheduleNotifKind}
+// memberHiddenNotificationKinds are notifications a member never sees: money, and the
+// schedules that an admin keeps private.
+var memberHiddenNotificationKinds = []string{"money_statement", "money_budget", privateScheduleNotifKind}
 
 // notifFindingLinkRE matches the addresses that open a finding of AutoAR. Hunts
 // and other pages have an id of their own.
 var notifFindingLinkRE = regexp.MustCompile(`^(?:https?://[^/?#]+)?/?(?:ui/)?(?:findings|triage)(?:/|/?\?(?:[^#]*&)?id=)(\d+)`)
 
 // notificationsFor is the notification feed of an admin or a member, for the
-// bell and for MCP. A member's has no money, credential or leaked key notices and
+// bell and for MCP. A member's has no money notices and
 // none about findings from private scans, nor about a deleted finding: nothing
 // says any more whether that one was private.
 func notificationsFor(admin bool) (db.NotificationView, error) {

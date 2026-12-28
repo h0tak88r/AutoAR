@@ -24,6 +24,7 @@ func TestSettingsSubfinderProviderKeyLifecycle(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("auth_role", roleAdmin) })
 	r.POST("/api/settings", apiUpdateSettingsHandler)
 	post := func(body string) int {
 		w := httptest.NewRecorder()

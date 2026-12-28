@@ -536,7 +536,14 @@ func listLocalFiles(scanID string) ([]fileEntry, error) {
 	if _, err := os.Stat(scanDir); err == nil {
 		// Walk local directory
 		filepath.Walk(scanDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
+			if err != nil {
+				return nil
+			}
+			if info.IsDir() {
+				// In folders of the scan are only its logs and where nuclei goes on.
+				if path != scanDir {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			name := info.Name()
@@ -570,18 +577,14 @@ func listLocalFiles(scanID string) ([]fileEntry, error) {
 			if !isJSON {
 				lineCount = cachedLineCount(path, info)
 			}
-			relName := info.Name()
-			if rel, rErr := filepath.Rel(scanDir, path); rErr == nil && rel != "" {
-				relName = rel
-			}
 			localEntries = append(localEntries, fileEntry{
-				FileName:  info.Name(),
+				FileName:  name,
 				LocalPath: path,
 				SizeBytes: info.Size(),
 				IsJSON:    isJSON,
 				LineCount: lineCount,
-				Module:    inferModuleFromFileName(relName),
-				Category:  inferCategoryFromFileName(relName),
+				Module:    inferModuleFromFileName(name),
+				Category:  inferCategoryFromFileName(name),
 				Source:    "local",
 			})
 			return nil

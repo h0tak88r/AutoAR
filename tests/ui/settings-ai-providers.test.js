@@ -118,13 +118,12 @@ test('Test says apart whether the hunts can use the provider: they have their ow
   ]) assert.deepEqual(await renderPanel(providers, answer), { toast, badge });
 });
 
-test('the Claude Code row takes a setup-token token and says it is admin only', async () => {
+test('the Claude plans take a setup-token token and say who they work for', async () => {
   const html = await renderPanel();
-  assert.match(html, /id="ai-key-claudecode"[^>]*placeholder="claude setup-token"/);
+  assert.match(html, /id="ai-key-claudecode"[^>]*placeholder="From: claude setup-token"/);
   assert.match(html, />admin only<\/span>/);
   assert.match(html, />get token<\/a>/);
-  assert.match(html, /Members, MCP and background jobs never use it/);
-  assert.match(source, /claudecode: 'claude_code_token'/);
+  assert.match(html, /For AI that an admin starts\. Members, MCP and background jobs use the other providers\./);
   assert.match(source, /claudecode: 'claude_code_model'/);
 });
 
@@ -243,11 +242,11 @@ test('a provider that does not tell its quota says what AutoAR used, and Claude 
   assert.match(hints(shown.zai)[0], /^10 \(Week \/ 10% used \/ As of [^)]+\)$/, 'an old number says how old it is');
 });
 
-test('every provider has a + for one more key; Claude Code has one token', async () => {
+test('every provider has a + for one more key or plan', async () => {
   const add = (html) => [...html.matchAll(/title="([^"]*)" aria-label="[^"]*" data-ai-add="([^"]*)"/g)].map((m) => `${m[2]}: ${m[1]}`);
-  assert.deepEqual(add(await renderPanel()), ['deepseek: Add another API key', 'openrouter: Add another API key', 'claudecode: Add the token']);
+  assert.deepEqual(add(await renderPanel()), ['deepseek: Add another API key', 'openrouter: Add another API key', 'claudecode: Add a plan']);
   const set = providers.providers.map((p) => ({ ...p, key_set: p.admin_only }));
-  assert.deepEqual(add(await renderPanel({ ...providers, providers: set })), ['deepseek: Add an API key', 'openrouter: Add an API key']);
+  assert.deepEqual(add(await renderPanel({ ...providers, providers: set })), ['deepseek: Add an API key', 'openrouter: Add an API key', 'claudecode: Add a plan']);
 });
 
 const freeProvider = { id: 'free', name: 'Free models', key_set: true, model: 'free models', default_model: '', free: true };

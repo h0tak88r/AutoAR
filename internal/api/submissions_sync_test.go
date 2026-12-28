@@ -396,7 +396,7 @@ func TestSubmissionsListHidesBountyFromMembers(t *testing.T) {
 			t.Errorf("%s sees bounty=%v show=%v; members must not see amounts", role, out.Items[0].Bounty, out.ShowBounty)
 		}
 	}
-	if memberAdminOnlyPath(http.MethodGet, "/api/submissions") || memberAdminOnlyPath(http.MethodPost, "/api/submissions/sync") {
+	if memberClosedPath("/api/submissions") || memberClosedPath("/api/submissions/sync") {
 		t.Error("members must be able to read and sync submissions")
 	}
 }

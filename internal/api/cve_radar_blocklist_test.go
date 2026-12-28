@@ -125,14 +125,11 @@ func TestPoCBlocklistMCPRoles(t *testing.T) {
 	if text, isErr := call(memberTok, map[string]any{"action": "list"}); isErr || !strings.Contains(text, "adspammer") || !strings.Contains(text, "mcp-member:blocklist-member") {
 		t.Fatalf("member list: %v %s", isErr, text)
 	}
-	if text, isErr := call(memberTok, map[string]any{"action": "remove", "value": "adspammer"}); !isErr {
-		t.Fatalf("member remove allowed: %s", text)
-	}
 	if text, isErr := call(adminTok, map[string]any{"action": "add", "value": "projectdiscovery"}); !isErr {
 		t.Fatalf("trusted owner blocked: %s", text)
 	}
-	if text, isErr := call(adminTok, map[string]any{"action": "remove", "value": "adspammer"}); isErr {
-		t.Fatalf("admin remove: %s", text)
+	if text, isErr := call(memberTok, map[string]any{"action": "remove", "value": "adspammer"}); isErr {
+		t.Fatalf("member remove: %s", text)
 	}
 	if len(loadPoCBlocklist()) != 0 {
 		t.Error("entry not removed")

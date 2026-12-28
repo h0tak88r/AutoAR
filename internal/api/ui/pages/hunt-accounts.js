@@ -6,7 +6,6 @@
 (() => {
   const ROLES = new Map([['attacker', 'Attacker'], ['victim', 'Victim'], ['admin', 'Admin'], ['user', 'User'], ['other', 'Other']]);
   const MOST = 1000; // rows in one answer of the server
-  const ONLY_ADMIN = 'Only the admin sees it, because it may hold a password.';
 
   const state = { rows: null, q: '', program: '', platform: '', open: 0, shown: null, turn: 0 }; // shown: the passwords of the opened row
 
@@ -48,7 +47,6 @@
   }
 
   function renderBar() {
-    byId('ta-add').hidden = !window.isAdminUser();
     const chip = byId('ta-program');
     chip.hidden = !state.program;
     chip.title = 'Show the accounts of all programs';
@@ -73,7 +71,7 @@
   function emptyText() {
     if (state.rows.length) return 'No account matches.';
     if (state.program) return 'No test account is saved for this program.';
-    return `No test accounts yet. The accounts that hunts make appear here${window.isAdminUser() ? ', and you can add your own' : ''}.`;
+    return `No test accounts yet. The accounts that hunts make appear here, and you can add your own.`;
   }
 
   function tableHTML(rows) {
@@ -114,7 +112,7 @@
 
   function signInHTML(r, s) {
     const at = (sec) => esc(window.timeAgo(num(sec) * 1000));
-    const forget = window.isAdminUser() ? ` <button type="button" class="btn btn-ghost btn-sm" data-ta="forget" data-site="${esc(s.site)}" aria-label="Remove the sign-in on ${esc(s.site)}">Remove</button>` : '';
+    const forget = ` <button type="button" class="btn btn-ghost btn-sm" data-ta="forget" data-site="${esc(s.site)}" aria-label="Remove the sign-in on ${esc(s.site)}">Remove</button>`;
     return `<div class="ta-signin-row">${esc(s.site)} <span class="ta-signin${works(s) ? '">Works' : ' expired">Expired'}</span> <span class="fx-muted">checked ${at(s.checked_at || s.saved_at)}, saved ${at(s.saved_at)}</span>${forget}</div>`;
   }
 
@@ -127,12 +125,12 @@
     const address = url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)} ${icon('external', 12)}</a>` : esc(r.login_url);
     return `<tr class="ta-more"><td colspan="6"><dl>
       ${[['Site', esc(r.host)], ['Login', esc(r.login)], ['Role', roleOf(r)], ['Program', esc(programLabel(r)) || dim('None')], ['Added', esc(addedAt(r))]].map(([name, html]) => line(name, html, 'ta-phone')).join('')}
-      ${line('Sign in at', address || dim(r.login_url_hidden ? ONLY_ADMIN : 'Not saved'))}
-      ${line('Note', r.note ? `<span dir="auto">${esc(r.note)}</span>` : dim(r.note_hidden ? ONLY_ADMIN : 'None'))}
-      ${window.isAdminUser() ? line('Password', passwordHTML(r)) : ''}
+      ${line('Sign in at', address || dim('Not saved'))}
+      ${line('Note', r.note ? `<span dir="auto">${esc(r.note)}</span>` : dim('None'))}
+      ${line('Password', passwordHTML(r))}
       ${signIns(r).length ? line('Sign-in', signIns(r).map((s) => signInHTML(r, s)).join('')) : ''}
       ${before.length ? line('Before', `${before.map((s) => `<code>${esc(s)}</code>`).join(' ')} ${dim('Replaced by a hunt')}`) : ''}
-      </dl>${window.isAdminUser() ? button('delete', 'Delete', 'btn btn-ghost btn-sm') : ''}</td></tr>`;
+      </dl>${button('delete', 'Delete', 'btn btn-ghost btn-sm')}</td></tr>`;
   }
 
   function passwordHTML(r) {

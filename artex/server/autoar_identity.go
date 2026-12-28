@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ const (
 
 	roleAdmin   = "admin"
 	roleMember  = "member"
+	roleReader  = "reader"  // AutoAR on somebody's behalf, for texts without passwords and keys
 	roleService = "service" // AutoAR itself
 )
 
@@ -139,24 +141,34 @@ func (a *autoarMode) principal(r *http.Request, now time.Time) (Principal, error
 	if at.Before(now.Add(-autoarMaxSkew)) || at.After(now.Add(autoarMaxSkew)) {
 		return Principal{}, errInvalidSession
 	}
-	if user == "" || (role != roleAdmin && role != roleMember && role != roleService) {
+	if user == "" || (role != roleAdmin && role != roleMember && role != roleReader && role != roleService) {
 		return Principal{}, errInvalidSession
 	}
 	return Principal{UserID: a.userID, Username: user, Method: AuthAutoAR, Role: role,
 		IssuedAt: at, ExpiresAt: at.Add(autoarMaxSkew)}, nil
 }
 
-// isAdmin reports whether p may use perm.Admin routes. ARTEX's own login has
+// closedToMembers are the perm.Admin routes that members do not have: the MCP servers, and
+// what only AutoAR itself asks for.
+var closedToMembers = regexp.MustCompile(` /api/(?:mcp|autoar)(?:/|$)| /api/sync/scopesentry/datasource$`)
+
+// mayUse reports whether p may use the perm.Admin route pattern. ARTEX's own login has
 // one user, who may do everything.
-func (p Principal) isAdmin() bool {
-	return p.Method != AuthAutoAR || p.Role == roleAdmin || p.Role == roleService
+func (p Principal) mayUse(pattern string) bool {
+	return p.Method != AuthAutoAR || p.Role == roleAdmin || p.Role == roleService ||
+		p.Role == roleMember && !closedToMembers.MatchString(pattern)
 }
 
-// isMember reports whether r comes from an AutoAR member, whose answers leave
-// out stored secrets.
+// isReader reports whether the answer to r leaves out stored secrets.
+func isReader(r *http.Request) bool {
+	p, ok := requestPrincipal(r)
+	return ok && p.Method == AuthAutoAR && p.Role == roleReader
+}
+
+// isMember reports whether r comes from an AutoAR member, or was made for one to read.
 func isMember(r *http.Request) bool {
 	p, ok := requestPrincipal(r)
-	return ok && !p.isAdmin()
+	return ok && p.Method == AuthAutoAR && (p.Role == roleMember || p.Role == roleReader)
 }
 
 // passwordAuth serves ARTEX's own login routes, which do not exist in AutoAR mode.
@@ -217,8 +229,11 @@ func starterFor(r *http.Request, user, role string) (starter, error) {
 	if !ok || p.Method != AuthAutoAR {
 		return starter{}, nil
 	}
-	if p.Role != roleService {
-		return starter{User: p.Username, Role: p.Role}, nil
+	switch p.Role {
+	case roleAdmin:
+		return starter{User: p.Username, Role: roleAdmin}, nil
+	case roleMember, roleReader:
+		return starter{User: p.Username, Role: roleMember}, nil
 	}
 	user = strings.TrimSpace(user)
 	if user == "" {

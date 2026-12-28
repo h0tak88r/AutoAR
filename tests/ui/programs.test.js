@@ -144,8 +144,6 @@ test('a platform that gave nothing is named, the credentials are not blamed', as
   assert.equal(some.part('as-note').textContent, '');
   const empty = await open({ api: { ...nobody, '/api/scope/programs?': answer({ programs: [] }) } });
   assert.match(empty.text(), /^No programs yet They come from your accounts on the platforms\. Open Settings$/);
-  const member = await open({ me: { role: 'member' }, api: { ...nobody, '/api/scope/programs?': answer({ programs: [] }) } });
-  assert.match(member.text(), /which an admin adds\.$/, 'Settings is not theirs');
 });
 
 test('without the platforms our own programs are listed; without both it says why', async () => {
@@ -349,7 +347,7 @@ test('news does not take the row away while it is being clicked', async () => {
   assert.equal(p.html(), before, 'after the release the news is there');
 });
 
-test('the tools of the page are in its menu; stored credentials are the admin\'s', async () => {
+test('the tools of the page are in its menu, for members too', async () => {
   const tools = ['Find a program', 'Sync catalog', 'Scan credentials', 'Scope watch', 'Scope autopilot', 'Hall of Fame', 'Copy all', 'Download', 'Assets of the hunts'];
   const p = await open();
   assert.deepEqual(p.menu(), tools);
@@ -360,9 +358,9 @@ test('the tools of the page are in its menu; stored credentials are the admin\'s
   const old = await open({ at: '/program-lookup', setup: (_, ctx) => { ctx.window.ProgramLookup = { open: () => opened.push('lookup') }; } });
   assert.deepEqual([old.url(), opened], ['/assets?tab=programs', ['lookup']], 'the page of the search is a dialog now');
   const member = await open({ me: { role: 'member' } });
-  assert.deepEqual(member.menu(), tools.filter((name) => name !== 'Scan credentials'));
-  assert.doesNotMatch(filters(member), /credentials/);
-  assert.equal(member.calls.includes('/api/credentials'), false);
+  assert.deepEqual(member.menu(), tools);
+  assert.match(filters(member), /credentials/);
+  assert.equal(member.calls.includes('/api/credentials'), true);
 });
 
 test('what platforms wrote stays text', async () => {
@@ -412,10 +410,8 @@ test('a platform without an account is named', async () => {
   assert.match(p.part('as-note').textContent, /No account: Bugcrowd, Intigriti\./);
 });
 
-test('the filter for credentials is an admin\'s', async () => {
-  const member = await open({ at: '/credentials', me: { role: 'member' } });
-  assert.doesNotMatch(member.url(), /creds/);
-  assert.match((await open({ at: '/credentials' })).url(), /creds=claimed/);
+test('the old address of the credentials opens the list with their filter', async () => {
+  for (const role of ['admin', 'member']) assert.match((await open({ at: '/credentials', me: { role } })).url(), /creds=claimed/);
 });
 
 // ownForm opens the form of a program of our own and gives its fields the values.

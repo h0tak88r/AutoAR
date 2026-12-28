@@ -5484,6 +5484,7 @@ button.fx-file-name:focus-visible { outline: 2px solid var(--accent-primary); ou
 .st-log td { border-top: 1px solid var(--border); }
 
 /* The keys of an AI provider, and the web session of a HackerOne account. */
+.ai-accounts { margin: -14px -16px 0; border-bottom: 1px solid var(--border); } /* as wide as the row it belongs to */
 .ai-keys { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .ai-key { display: inline-flex; align-items: center; gap: 4px; padding: 1px 2px 1px 7px; border: 1px solid var(--border); border-radius: 5px; font-size: 11px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .ai-key em { font-style: normal; white-space: nowrap; color: var(--text-primary); }

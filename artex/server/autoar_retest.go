@@ -9,7 +9,7 @@ import (
 // chatMasker is secretMasker for the messages of a chat. A retest works on the
 // records of its hunt, so that hunt's accounts are hidden here too.
 func (s *Server) chatMasker(r *http.Request, conversationID int64) *textMasker {
-	if !isMember(r) {
+	if !isReader(r) {
 		return nil
 	}
 	id, err := s.m.PG().RetestSourceTask(conversationID)

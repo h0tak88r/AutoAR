@@ -25,9 +25,6 @@ import (
 const (
 	uploadTicketFor = 15 * time.Minute
 	uploadTicketMax = 200 // open ones
-	// mcpFindingFileHidden is how large a text may be to be read by a member's token: what
-	// only an admin sees is hidden in the whole of it, so the whole of it is in memory.
-	mcpFindingFileHidden = 4 << 20
 )
 
 var mcpFindingFilesTool = mcpTool{Name: "finding_files",
@@ -71,7 +68,7 @@ func mcpFindingFiles(role, actor, base string, args map[string]any) map[string]a
 			return mcpErr(err)
 		}
 		out := map[string]any{"file": file, "page": page}
-		text, left, err := mcpFindingFileText(role, file, content)
+		text, left, err := mcpFindingFileText(file, content)
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -111,32 +108,22 @@ func findingForRole(role string, id int64) (*db.Finding, error) {
 }
 
 // mcpFindingFileText is the start of a text file and how many bytes come after it. It is
-// empty for a file that is no text, and for a member's token when the text is too long to
-// hide in it what only an admin sees.
-func mcpFindingFileText(role string, file *db.FindingFile, content io.Reader) (text string, left int64, err error) {
-	size, most := file.Size, int64(mcpFilePart)
-	if role != mcpRoleAdmin {
-		most = mcpFindingFileHidden
-	}
-	if !strings.HasPrefix(file.Type, "text/") || role != mcpRoleAdmin && size > most {
+// empty for a file that is no text.
+func mcpFindingFileText(file *db.FindingFile, content io.Reader) (text string, left int64, err error) {
+	if !strings.HasPrefix(file.Type, "text/") {
 		return "", 0, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(content, most))
+	part, err := io.ReadAll(io.LimitReader(content, mcpFilePart))
 	if err != nil {
 		return "", 0, err
 	}
-	if strings.IndexByte(string(raw), 0) >= 0 {
+	if strings.IndexByte(string(part), 0) >= 0 {
 		return "", 0, nil
 	}
-	if role != mcpRoleAdmin {
-		raw = []byte(hideInEvidence(strings.ToValidUTF8(string(raw), "\uFFFD"), memberMask()))
-		size = int64(len(raw))
-	}
-	part := raw[:min(len(raw), mcpFilePart)]
-	if int64(len(part)) < size {
+	if int64(len(part)) < file.Size {
 		part = cutPart(part)
 	}
-	return strings.ToValidUTF8(string(part), "\uFFFD"), size - int64(len(part)), nil
+	return strings.ToValidUTF8(string(part), "\uFFFD"), file.Size - int64(len(part)), nil
 }
 
 func mcpAddFindingFile(role, actor, base string, f *db.Finding, args map[string]any) map[string]any {

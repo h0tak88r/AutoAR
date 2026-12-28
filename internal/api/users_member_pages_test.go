@@ -85,32 +85,23 @@ func TestMemberReadsOpenedPages(t *testing.T) {
 	}
 }
 
-// Settings, money and the stored secrets stay the admin's.
-func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
+// Users, MCP Server, Keys and Money stay the admin's.
+func TestMemberRefusedTheClosedPages(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := SetupAPI()
 	for _, rt := range []struct{ method, path string }{
 		{http.MethodGet, "/api/money"},
 		{http.MethodGet, "/api/money/export"},
 		{http.MethodPost, "/api/money/transaction"},
-		{http.MethodPost, "/api/settings"},
+		{http.MethodPost, "/api/accounts/1/money-share"},
 		{http.MethodGet, "/api/settings/provider-health"},
-		{http.MethodGet, "/api/credentials"},
-		{http.MethodGet, "/api/credentials/reveal"},
-		{http.MethodGet, "/api/accounts"},
-		{http.MethodPost, "/api/accounts"},
-		{http.MethodGet, "/api/accounts/1/reveal"},
-		{http.MethodGet, "/api/accounts/1/totp"},
-		{http.MethodGet, "/api/config/reveal"},
+		{http.MethodPost, "/api/settings/pd-keys/test"},
+		{http.MethodGet, "/api/config/reveal?key=VIRUSTOTAL_API_KEY"},
 		{http.MethodGet, "/api/mcp/status"},
 		{http.MethodGet, "/api/mcp/member-tokens"},
 		{http.MethodGet, "/api/users"},
 		{http.MethodGet, "/api/backup/status"},
 		{http.MethodGet, "/api/audit"},
-		{http.MethodGet, "/api/health/detailed"},
-		{http.MethodGet, "/api/ai/usage"},
-		{http.MethodPost, "/api/settings/discord"},
-		{http.MethodPost, "/api/settings/discord/test"},
 	} {
 		if w := req(t, r, rt.method, rt.path, env.member, map[string]string{}); w.Code != http.StatusForbidden {
 			t.Errorf("member %s %s = %d, want 403", rt.method, rt.path, w.Code)
@@ -119,6 +110,18 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 	// Every other feature is the member's too: the role gate lets these through
 	// (the handler may still answer 400/404 for the empty test body).
 	for _, rt := range []struct{ method, path string }{
+		{http.MethodPost, "/api/settings"},
+		{http.MethodGet, "/api/settings/gmail"},
+		{http.MethodPost, "/api/settings/discord"},
+		{http.MethodGet, "/api/ai/providers"},
+		{http.MethodGet, "/api/ai/usage"},
+		{http.MethodGet, "/api/claude-plans"},
+		{http.MethodGet, "/api/anthropic-keys"},
+		{http.MethodGet, "/api/credentials"},
+		{http.MethodGet, "/api/accounts"},
+		{http.MethodGet, "/api/accounts/1/reveal"},
+		{http.MethodGet, "/api/proxies"},
+		{http.MethodGet, "/api/health/detailed"},
 		{http.MethodPatch, "/api/cves/CVE-2026-1234/run"},
 		{http.MethodGet, "/api/notifications"},
 		{http.MethodPost, "/api/tasks/abc/delete"},
@@ -142,6 +145,15 @@ func TestMemberRefusedSecretsAndAdminActions(t *testing.T) {
 	}
 	if w := req(t, r, http.MethodGet, "/api/money", env.admin, nil); w.Code == http.StatusForbidden {
 		t.Errorf("admin GET /api/money = 403")
+	}
+	// The part of an account's bounties that counts as the owner's belongs to Money.
+	if _, err := db.UpsertBBPAccount(db.BBPAccount{Platform: "h1", Label: "main", Username: "hunter-7", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	for token, shown := range map[string]bool{env.admin: true, env.member: false} {
+		if body := req(t, r, http.MethodGet, "/api/accounts", token, nil).Body.String(); !strings.Contains(body, "hunter-7") || strings.Contains(body, "money_share") != shown {
+			t.Errorf("accounts, money share shown should be %v: %s", shown, body)
+		}
 	}
 }
 
@@ -288,9 +300,8 @@ func TestMemberHiddenFile(t *testing.T) {
 	}
 }
 
-// Blind XSS captures reach a member masked, exactly as the MCP masks them for
-// member tokens; the admin reads them in full.
-func TestMemberBlindXSSReportsMasked(t *testing.T) {
+// Blind XSS captures reach a member whole.
+func TestMemberBlindXSSReports(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := SetupAPI()
 	p := &db.BlindXSSPayload{Name: "support form", CollectCookies: true, CollectStorage: true}
@@ -302,24 +313,8 @@ func TestMemberBlindXSSReportsMasked(t *testing.T) {
 	if err := db.SaveBlindXSSReport(rep); err != nil {
 		t.Fatal(err)
 	}
-	secrets := []string{"abcdef123456", "tok-123456", "zz99", "x-extra-secret"}
-
 	for _, path := range []string{"/api/bxss/reports", "/api/bxss/reports/" + rep.ID} {
-		body := req(t, r, http.MethodGet, path, env.member, nil).Body.String()
-		for _, s := range secrets {
-			if strings.Contains(body, s) {
-				t.Errorf("member %s leaks %q: %s", path, s, body)
-			}
-		}
-		if !strings.Contains(body, "masked for member tokens") || !strings.Contains(body, "admin.example.com/tickets/9") {
-			t.Errorf("member %s should show the uri and masked fields: %s", path, body)
-		}
-		adminBody := req(t, r, http.MethodGet, path, env.admin, nil).Body.String()
-		for _, s := range secrets {
-			if !strings.Contains(adminBody, s) {
-				t.Errorf("admin %s lost %q", path, s)
-			}
-		}
+		wantIn(t, req(t, r, http.MethodGet, path, env.member, nil).Body.String(), "admin.example.com/tickets/9", "abcdef123456", "tok-123456", "zz99", "x-extra-secret")
 	}
 }
 

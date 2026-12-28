@@ -101,7 +101,7 @@ func callPageAction(role, name string, args map[string]any) (answer map[string]a
 func mcpPageList(role string, h gin.HandlerFunc, in mcpPageCall, key string, offset, limit int) map[string]any {
 	out, err := mcpPage(role, h, in)
 	if err != nil {
-		return mcpHide(role, mcpErr(err))
+		return mcpErr(err)
 	}
 	rows, _ := out[key].([]any)
 	from, to, next := mcpPart(len(rows), offset, min(limit, 200))
@@ -109,7 +109,7 @@ func mcpPageList(role string, h gin.HandlerFunc, in mcpPageCall, key string, off
 	if next > 0 {
 		out["next_offset"] = next
 	}
-	return mcpAnswer(role, out)
+	return mcpAnswer(out)
 }
 
 // mcpProgramList is the list of the Programs page. Its search box filters in the browser,
@@ -146,7 +146,7 @@ func mcpProgramList(role string, args map[string]any) map[string]any {
 	if next > 0 {
 		answer["next_offset"] = next
 	}
-	return mcpAnswer(role, answer)
+	return mcpAnswer(answer)
 }
 
 // mcpOverview is the numbers of the Overview page, of the tabs of Assets and of the server.
@@ -162,5 +162,5 @@ func mcpOverview(role string) map[string]any {
 		}
 		out[key] = part
 	}
-	return mcpAnswer(role, out)
+	return mcpAnswer(out)
 }

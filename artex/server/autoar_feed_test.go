@@ -9,7 +9,7 @@ import (
 )
 
 // The feed of the dashboard shows what a tool answered, not the frame that tells an agent to
-// take the answer for data, and a member sees no part of a password that stands at the cut.
+// take the answer for data, and a reader sees no part of a password that stands at the cut.
 func TestActivityFeedShowsTheAnswerOfATool(t *testing.T) {
 	s := newSearchTest(t)
 	task := s.newTask(t, db.TaskCreateOptions{})
@@ -33,7 +33,7 @@ func TestActivityFeedShowsTheAnswerOfATool(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for role, cut := range map[string]string{"admin": long[:200] + "…", "member": strings.Repeat("a", 190) + " " + secretMask + " …"} {
+	for role, cut := range map[string]string{"admin": long[:200] + "…", "reader": strings.Repeat("a", 190) + " " + secretMask + " …"} {
 		var page struct{ Items []struct{ Summary string } }
 		s.ask(role, "GET", "/api/exploration/activity?task="+task.ID, &page)
 		want := []string{"HTTP/2 200", "", cut, "plain", open}

@@ -145,53 +145,35 @@ func TestFixPROpenGated(t *testing.T) {
 	}
 }
 
-// TestFixPRAdminOnly: a member MCP token can neither list nor call fix_pr; an
-// admin token can.
-func TestFixPRAdminOnly(t *testing.T) {
-	// Classification: exactly admin-only.
-	if mcpMemberTools["fix_pr"] {
-		t.Error("fix_pr must not be on the member allowlist")
-	}
-	if _, ok := mcpAdminOnlyTools["fix_pr"]; !ok {
-		t.Error("fix_pr must be classified admin-only")
-	}
-	if mcpToolAllowed(mcpRoleMember, "fix_pr") {
-		t.Error("member must not be allowed to call fix_pr")
-	}
-	if !mcpToolAllowed(mcpRoleAdmin, "fix_pr") {
-		t.Error("admin must be allowed to call fix_pr")
-	}
-
-	r, adminTok := mcpTestSetup(t)
+// A member's token drafts the pull request of a finding as the admin's does, and not of one
+// from a private scan.
+func TestFixPRForMembers(t *testing.T) {
+	r, _ := mcpTestSetup(t)
 	id := seedFixPRFinding(t, "XSS in profile bio", "nuclei", "h1", "acme")
 	_, memberTok := mcpMemberIssue(t, "teammate agent")
-
-	// Member tools/list does not advertise fix_pr.
-	_, out := mcpCall(t, r, memberTok, "tools/list", map[string]any{}, 1)
-	for _, tl := range out["result"].(map[string]any)["tools"].([]any) {
-		if tl.(map[string]any)["name"] == "fix_pr" {
-			t.Error("member tools/list exposes fix_pr")
-		}
+	call := func(id int64, n int) map[string]any {
+		_, out := mcpCall(t, r, memberTok, "tools/call",
+			map[string]any{"name": "fix_pr", "arguments": map[string]any{"action": "draft", "finding_id": float64(id)}}, n)
+		res, _ := out["result"].(map[string]any)
+		return res
 	}
-
-	// Member tools/call is refused.
-	_, out = mcpCall(t, r, memberTok, "tools/call",
-		map[string]any{"name": "fix_pr", "arguments": map[string]any{"action": "draft", "finding_id": float64(id)}}, 2)
-	b, _ := json.Marshal(out)
-	if !strings.Contains(string(b), "not available to this MCP token") {
-		t.Errorf("member fix_pr call not refused: %s", b)
-	}
-	if rem, _ := db.GetFindingRemediation(id); rem != nil {
-		t.Error("a refused member call must not attach a draft")
-	}
-
-	// Admin tools/call works and attaches the draft.
-	_, out = mcpCall(t, r, adminTok, "tools/call",
-		map[string]any{"name": "fix_pr", "arguments": map[string]any{"action": "draft", "finding_id": float64(id)}}, 3)
-	if res, _ := out["result"].(map[string]any); res == nil || res["isError"] == true {
-		t.Fatalf("admin fix_pr call failed: %v", out)
+	if res := call(id, 1); res == nil || res["isError"] == true {
+		t.Fatalf("a member's fix_pr call failed: %v", res)
 	}
 	if rem, _ := db.GetFindingRemediation(id); rem == nil {
-		t.Error("admin fix_pr draft not attached")
+		t.Error("the draft is not attached")
+	}
+	private := &db.Finding{Title: "hidden", Host: "b.example.com", ScanID: "scan-private"}
+	if err := db.CreateFinding(private); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetScanPrivate("scan-private", "adm", true); err != nil {
+		t.Fatal(err)
+	}
+	if res := call(private.ID, 2); res == nil || res["isError"] != true {
+		t.Errorf("a member drafted for a private finding: %v", res)
+	}
+	if rem, _ := db.GetFindingRemediation(private.ID); rem != nil {
+		t.Error("a refused call attached a draft")
 	}
 }

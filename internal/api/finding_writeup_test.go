@@ -213,14 +213,11 @@ func TestProvenHuntFindingGetsAReportReadyToSubmit(t *testing.T) {
 	if !strings.Contains(f.Notes, "Duplicate check ") || !strings.Contains(f.Notes, "Open in AutoAR Hunt") {
 		t.Errorf("notes = %q", f.Notes)
 	}
-	member, view := writeupGet(t, "user", id)
-	if !view.Secrets || !strings.Contains(member.ReportMD, "{{secret-") {
-		t.Error("a member is not told that something is hidden")
+	if member, view := writeupGet(t, "user", id); view.Secrets || member.ReportMD != f.ReportMD {
+		t.Error("a member reads another report")
 	}
-	for _, secret := range []string{testAliceToken, testBobPass, bob, "cookie-value-123", "alice-pass-1"} {
-		if strings.Contains(member.ReportMD, secret) {
-			t.Errorf("a member sees %q", secret)
-		}
+	if stored, err := db.GetFinding(id); err != nil || !strings.Contains(stored.ReportMD, "{{secret-") || strings.Contains(stored.ReportMD, testBobPass) {
+		t.Errorf("the report is stored with its passwords: %v", err)
 	}
 	if t.Failed() {
 		t.Log(f.ReportMD[:min(len(f.ReportMD), 6000)])

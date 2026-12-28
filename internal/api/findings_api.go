@@ -40,7 +40,6 @@ func apiListFindings(c *gin.Context) {
 	}
 	attachProgramURLs(rows...)
 	attachCollabs(rows...)
-	hideFromMembers(requestIsAdmin(c), rows...)
 	if c.Query("brief") == "1" {
 		for _, r := range rows {
 			r.Notes, r.ReportMD, r.Evidence = "", "", ""
@@ -143,7 +142,6 @@ func apiCreateFinding(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	hideFromMembers(requestIsAdmin(c), &f)
 	c.JSON(http.StatusOK, gin.H{"status": "created", "finding": f})
 }
 
@@ -171,14 +169,8 @@ func apiUpdateFinding(c *gin.Context) {
 		}
 	}
 	before, _ := db.GetFinding(id)
-	if before != nil && !requestIsAdmin(c) {
-		if err := keepHidden(before, &req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-			return
-		}
-	}
 	if req.ReportMD != nil && before != nil {
-		text := keepWriteupSecrets(id, *req.ReportMD) // whoever saves: members read it too
+		text := keepWriteupSecrets(id, *req.ReportMD)
 		req.ReportMD = &text
 	}
 	if req.Evidence != nil {
@@ -199,8 +191,7 @@ func apiUpdateFinding(c *gin.Context) {
 		attachCollabs(rec) // a new Report can change the platform's answer
 		attachProgramURLs(rec)
 		afterFindingEdit(id, req, before, requestIsAdmin(c))
-		hideFromMembers(requestIsAdmin(c), rec)
-		c.JSON(http.StatusOK, gin.H{"status": "updated", "finding": withReport(rec, requestIsAdmin(c))})
+		c.JSON(http.StatusOK, gin.H{"status": "updated", "finding": withReport(rec)})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "updated", "finding": rec})
@@ -288,7 +279,7 @@ func apiDigestPreview(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"digest": buildBountyDigest(!requestIsAdmin(c))})
 }
 
-// apiDigestSend forces the weekly digest out now (admin).
+// apiDigestSend forces the weekly digest out now.
 func apiDigestSend(c *gin.Context) {
 	msg := buildBountyDigest(false)
 	utils.SendDiscordText("reports", msg)

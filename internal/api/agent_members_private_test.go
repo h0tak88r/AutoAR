@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -295,12 +296,12 @@ func TestMemberNotificationsFiltered(t *testing.T) {
 		}
 	}
 	text := mcpCallToolRole(mcpRoleMember, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
-	for _, hidden := range []string{"QNB", "creds claimed", "private reminder"} {
+	for _, hidden := range []string{"QNB", "private reminder"} {
 		if strings.Contains(text, hidden) {
 			t.Errorf("member saw %q", hidden)
 		}
 	}
-	if !strings.Contains(text, "a port opened") || !strings.HasPrefix(text, "1 unread") {
+	if !strings.Contains(text, "a port opened") || !strings.Contains(text, "creds claimed") || !strings.HasPrefix(text, "2 unread") {
 		t.Fatalf("member notifications: %s", text)
 	}
 	admin := mcpCallToolRole(mcpRoleAdmin, "list_notifications", map[string]any{})["content"].([]map[string]any)[0]["text"].(string)
@@ -311,7 +312,7 @@ func TestMemberNotificationsFiltered(t *testing.T) {
 
 // The dashboard's bell follows the same rule. "Mark all read" by a member leaves
 // what only the admin sees unread.
-func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
+func TestMemberBellHidesMoney(t *testing.T) {
 	env := newMemberPagesEnv(t)
 	r := gin.New()
 	g := r.Group("/api", supabaseJWTAuth())
@@ -339,7 +340,7 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 		}
 		return titles, out.Unread
 	}
-	if titles, unread := feed(env.member); len(titles) != 1 || titles[0] != "AutoAR Hunt needs you" || unread != 1 {
+	if titles, unread := feed(env.member); len(titles) != 5 || slices.Contains(titles, "QNB statement due") || slices.Contains(titles, "Monthly budget exceeded") || unread != 5 {
 		t.Errorf("a member sees %q, %d unread", titles, unread)
 	}
 	req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]bool{"all": true})
@@ -347,8 +348,8 @@ func TestMemberBellHidesSecretsAndMoney(t *testing.T) {
 	if _, unread := feed(env.member); unread != 0 {
 		t.Errorf("%d unread for the member after reading all", unread)
 	}
-	if titles, unread := feed(env.admin); len(titles) != 7 || unread != 6 {
-		t.Errorf("the admin sees %q, %d unread, want 7 and 6", titles, unread)
+	if titles, unread := feed(env.admin); len(titles) != 7 || unread != 2 {
+		t.Errorf("the admin sees %q, %d unread, want 7 and 2", titles, unread)
 	}
 	req(t, r, http.MethodPost, "/api/notifications/read", env.admin, map[string]bool{"all": true})
 	if _, unread := feed(env.admin); unread != 0 {
@@ -425,7 +426,7 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 	}
 	create(db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"})
 	for i := range 60 {
-		create(db.Notification{Kind: "credentials", Title: "creds claimed"})
+		create(db.Notification{Kind: "money_statement", Title: "statement due"})
 		create(db.Notification{Kind: "reminder", Title: "private reminder", Link: fmt.Sprintf("/findings?id=%d&n=%d", priv.ID, i)})
 	}
 	feed := func(token string) (ids map[string]int64, unread int) {
@@ -453,7 +454,7 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 	if before != 121 {
 		t.Fatalf("%d unread for the admin", before)
 	}
-	for _, id := range []int64{theirs["creds claimed"], theirs["private reminder"], 999999} {
+	for _, id := range []int64{theirs["statement due"], theirs["private reminder"], 999999} {
 		if w := req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]int64{"id": id}); w.Code != http.StatusNotFound {
 			t.Errorf("a member reads notice %d: %d %s", id, w.Code, w.Body)
 		}
@@ -472,7 +473,7 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 	if _, unread := feed(env.member); unread != 0 {
 		t.Errorf("%d unread for the member", unread)
 	}
-	if res := mcpCallToolRole(mcpRoleAdmin, "mark_notification_read", map[string]any{"id": float64(theirs["creds claimed"])}); res["isError"] == true {
+	if res := mcpCallToolRole(mcpRoleAdmin, "mark_notification_read", map[string]any{"id": float64(theirs["statement due"])}); res["isError"] == true {
 		t.Errorf("the admin reads a notice: %v", res)
 	}
 

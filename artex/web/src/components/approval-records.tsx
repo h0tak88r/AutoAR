@@ -514,7 +514,6 @@ export function ApprovalDetail({
   allowEgress?: boolean;
   onAllowEgressChange?: (value: boolean) => void;
 }) {
-  // The rule it creates applies to every task, so only an admin may add it.
   const admin = isAdmin(useCurrentUser().role);
   const [detail, setDetail] = React.useState<InterceptDetail | null>(null);
   const [error, setError] = React.useState("");

@@ -205,7 +205,7 @@ func (s *Server) rewriteListRules(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		rule := s.m.rewriteRuleDTO(row)
 		for i := range rule.Actions {
-			if isMember(r) {
+			if isReader(r) {
 				rule.Actions[i].Value = nil // it can be a key
 			}
 		}

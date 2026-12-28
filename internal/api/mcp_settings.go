@@ -14,9 +14,9 @@ import (
 // The settings tool of the MCP server. It reads and changes what is in the list of settings
 // (known_settings.go), with the checks of the page.
 
-func mcpSettingTool(name, key, value string) map[string]any {
+func mcpSettingTool(role, name, key, value string) map[string]any {
 	if name == "list_settings" {
-		return mcpListSettings()
+		return mcpListSettings(role)
 	}
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -24,6 +24,9 @@ func mcpSettingTool(name, key, value string) map[string]any {
 	}
 	denied := mcpDeniedSettings[strings.ToLower(key)]
 	s, known := settingNamed(key)
+	if role != mcpRoleAdmin && memberClosedSetting(s.name) {
+		return mcpErr(fmt.Errorf("%s is not available to this MCP token (member access)", s.name))
+	}
 	unknown := fmt.Errorf("there is no setting %q; action=list names them", clipRunes(key, 60))
 	switch name {
 	case "get_setting":
@@ -94,8 +97,9 @@ func mcpSettingFrom(s setting, from string) string {
 }
 
 // mcpListSettings names every setting with its value and where that comes from. Of a secret
-// it says only whether there is one. Below them is what else AutoAR keeps in the same table.
-func mcpListSettings() map[string]any {
+// it says only whether there is one. Below them is what else AutoAR keeps in the same table:
+// the data of the Money page is there too, so a member gets the settings alone.
+func mcpListSettings(role string) map[string]any {
 	all, err := db.GetAllSettings()
 	if err != nil {
 		return mcpErr(err)
@@ -103,6 +107,9 @@ func mcpListSettings() map[string]any {
 	lines := make([]string, 0, len(knownSettings))
 	for _, s := range knownSettings {
 		delete(all, s.name)
+		if role != mcpRoleAdmin && memberClosedSetting(s.name) {
+			continue
+		}
 		v, from := s.inForce()
 		switch {
 		case v == "":
@@ -118,6 +125,9 @@ func mcpListSettings() map[string]any {
 		lines = append(lines, line)
 	}
 	slices.Sort(lines)
+	if role != mcpRoleAdmin {
+		return mcpText(strings.Join(lines, "\n"))
+	}
 	rest := make([]string, 0, len(all))
 	for k, v := range all {
 		if mcpDeniedSettings[strings.ToLower(k)] || mcpSecretKeyShape(k) {

@@ -401,7 +401,7 @@ var mcpTools = []mcpTool{
 			"offset":   intProp("rows to skip (action=list)"),
 		}, "action")},
 	{Name: "money",
-		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth and what it is made of, FX rates, and how each account gets its figures: sync[].mode auto or manual, last_sync, late, failing_since and why; the recurring bills and the budget) | transactions (all of them, newest first, limit and offset) | sync (refresh now; Binance, Bybit, HackerOne and YesWeHack sync by themselves once a day, so this is only for figures that cannot wait: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}) | import_qnb_statement (import a QNB Bebasata account statement: content_base64 = the .xls file base64-encoded; duplicates are skipped) | statement_status (QNB statement freshness: last import, days since, whether the monthly import is due) | add_recurring (a bill or income booked every month: entry, amount, currency, day_of_month, type; an entry that is there already keeps what you leave out) | delete_recurring (entry, and the same once more in confirm) | budget (monthly_budget_usd: a warning is sent above it; 0 = none) | thndr (Thndr has no API: holdings and total_value in EGP, as the person gives them) | recategorize (sort every transaction into its category again).",
+		Description: "Money Management — portfolio overview, sync balances, manage accounts and transactions. action=overview (all accounts, holdings, net worth and what it is made of, FX rates, and how each account gets its figures: sync[].mode auto or manual, last_sync, late, failing_since and why; the recurring bills and the budget) | transactions (all of them, newest first, limit and offset) | sync (refresh now; Binance and Bybit sync by themselves every hour, HackerOne and YesWeHack once a day, so this is only for figures that cannot wait: source=binance|bybit|h1|ywh|egx|all; egx reprices the Thndr EGX holdings from 15-min delayed quotes) | accounts (list money accounts) | add_transaction (record income/expense: entry, type, amount, currency, date, optional account/platform) | add_account (upsert a manual account by name: name, currency, balance, type) | import_relay (import a normalized Binance/Bybit account and Deposit/Withdrawal history fetched locally; payload={source,account,transactions}) | import_qnb_statement (import a QNB Bebasata account statement: content_base64 = the .xls file base64-encoded; duplicates are skipped) | statement_status (QNB statement freshness: last import, days since, whether the monthly import is due) | add_recurring (a bill or income booked every month: entry, amount, currency, day_of_month, type; an entry that is there already keeps what you leave out) | delete_recurring (entry, and the same once more in confirm) | budget (monthly_budget_usd: a warning is sent above it; 0 = none) | thndr (Thndr has no API: holdings and total_value in EGP, as the person gives them) | recategorize (sort every transaction into its category again).",
 		InputSchema: obj(map[string]any{
 			"action":             strProp("overview | transactions | sync | accounts | add_transaction | add_account | import_relay | import_qnb_statement | statement_status | add_recurring | delete_recurring | budget | thndr | recategorize"),
 			"source":             strProp("sync source: binance | bybit | h1 | ywh | egx | all (action=sync)"),
@@ -855,7 +855,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		attachProgramURLs(rows...)
 		attachCollabs(rows...)
-		hideFromMembers(role == mcpRoleAdmin, rows...)
 		for _, f := range rows {
 			f.ReportMD, f.Evidence = "", "" // a report is up to 400 KB
 		}
@@ -868,8 +867,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		}
 		attachProgramURLs(f)
 		attachCollabs(f)
-		hideFromMembers(role == mcpRoleAdmin, f)
-		text, err := mcpFindingJSON(role, f)
+		text, err := mcpFindingJSON(f)
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -884,11 +882,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		auditActor("mcp", "finding.retest", fmt.Sprintf("#%d", id), fmt.Sprintf("%s %d/%d", rec.Verdict, rec.Reproduced, rec.Attempts))
-		if role != mcpRoleAdmin {
-			hide := memberMask() // the retest repeats what it looked for and what came back
-			rec.Summary, rec.Evidence = hide(rec.Summary), hideInEvidence(rec.Evidence, hide)
-		}
-		hideFromMembers(role == mcpRoleAdmin, f)
 		return mcpText(mcpJSON(map[string]any{"retest": rec, "finding": f}))
 	case "scope_autopilot_status":
 		if err := mcpAutopilotConfig(role, args); err != nil {
@@ -979,11 +972,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 				return mcpErr(err)
 			}
 		}
-		if before != nil && role != mcpRoleAdmin {
-			if err := keepHidden(before, &e); err != nil {
-				return mcpErr(err)
-			}
-		}
 		note := ""
 		if e.Evidence != nil {
 			*e.Evidence, note = clipEvidence(*e.Evidence)
@@ -1021,8 +1009,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 			return mcpErr(err)
 		}
 		attachCollabs(f)
-		hideFromMembers(role == mcpRoleAdmin, f)
-		text, err := mcpFindingJSON(role, f)
+		text, err := mcpFindingJSON(f)
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -1182,7 +1169,6 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 		if len(warns) > 0 {
 			msg += " (" + strings.Join(warns, "; ") + ")"
 		}
-		hideFromMembers(role == mcpRoleAdmin, out)
 		return mcpText(msg + ":\n" + mcpJSON(out))
 
 	case "set_finding_reminder":
@@ -1308,10 +1294,10 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "write_finding_report":
 		return mcpWriteReport(role, args)
 	case "list_settings", "get_setting", "set_setting":
-		return mcpSettingTool(name, getStr("key"), getStr("value"))
+		return mcpSettingTool(role, name, getStr("key"), getStr("value"))
 
 	case "reveal_setting":
-		return mcpRevealSetting(getStr("key"))
+		return mcpRevealSetting(role, getStr("key"))
 	case "discord_settings":
 		return mcpText(mcpJSON(discordSettingsView()))
 	case "set_discord_settings":
@@ -1598,7 +1584,7 @@ func mcpCallToolRole(role, name string, args map[string]any) map[string]any {
 	case "report_templates":
 		return mcpReportTemplates(role, getStr("action"), args)
 	case "admin":
-		return mcpAdmin(getStr("action"), args)
+		return mcpAdmin(role, getStr("action"), args)
 	case "fix_pr":
 		return mcpFixPR(args)
 	case "money_overview":
@@ -2074,6 +2060,9 @@ func mcpHandle(c *gin.Context) {
 		if err := mcpFitArgs(name, args); err != nil {
 			resp["result"] = mcpErr(err)
 			break
+		}
+		if role == mcpRoleMember && mcpMemberNoted[name] {
+			auditActor("mcp-member:"+mcpMemberLabel(memberID), "mcp.member.call", name, argStr(args, "action"))
 		}
 		if fn := mcpRoleTools[name]; fn != nil {
 			// Role-aware tools get the bearer-derived role (never an argument).

@@ -47,7 +47,7 @@ func engagementScopeOfRef(ref string, create bool) (db.EngagementScope, error) {
 }
 
 // engagementFactsFor is rows as an admin or a member sees them: a member's
-// have no finding from a private scan and no password or token.
+// have no finding from a private scan.
 func engagementFactsFor(admin bool, rows []db.EngagementFact) []db.EngagementFact {
 	if admin || len(rows) == 0 {
 		return rows
@@ -57,10 +57,8 @@ func engagementFactsFor(admin bool, rows []db.EngagementFact) []db.EngagementFac
 		ids = append(ids, f.Findings...)
 	}
 	private, err := db.PrivateFindingIDs(ids)
-	hide := memberMask()
 	out := make([]db.EngagementFact, len(rows))
 	for i, f := range rows {
-		f.Text = hide(f.Text)
 		shown := []int64{}
 		for _, id := range f.Findings {
 			if err == nil && !private[id] {
@@ -112,24 +110,6 @@ func addEngagementFact(admin bool, ref string, in db.EngagementFact) (*db.Engage
 	return &engagementFactsFor(admin, []db.EngagementFact{*row})[0], created, nil
 }
 
-// keepHiddenInFact puts back what a member read as "(hidden)" in the text of an entry, or refuses
-// the new text: see keepHidden.
-func keepHiddenInFact(scope db.EngagementScope, id int64, text string) (string, error) {
-	rows, err := db.ListEngagementFacts(scope, "")
-	if err != nil {
-		return "", err
-	}
-	for _, f := range rows {
-		if f.ID != id {
-			continue
-		}
-		if err := keepHidden(&db.Finding{Notes: f.Text}, &db.FindingEdit{Notes: &text}); err != nil {
-			return "", taskBad("%s", err)
-		}
-	}
-	return text, nil
-}
-
 var errNoSuchFact = taskBad("this engagement has no such observation or fact")
 
 func updateEngagementFact(admin bool, ref string, id int64, kind, text string, findings []int64) (*db.EngagementFact, error) {
@@ -140,11 +120,6 @@ func updateEngagementFact(admin bool, ref string, id int64, kind, text string, f
 	scope, err := engagementScopeOfRef(ref, false)
 	if err != nil {
 		return nil, err
-	}
-	if !admin && strings.Contains(text, "(hidden") {
-		if text, err = keepHiddenInFact(scope, id, text); err != nil {
-			return nil, err
-		}
 	}
 	row, err := db.UpdateEngagementFact(scope, id, kind, text, findings)
 	if err != nil {

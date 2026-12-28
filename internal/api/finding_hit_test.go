@@ -48,7 +48,7 @@ func TestAScanHitHasFiveParts(t *testing.T) {
 	huntTestDB(t)
 	newFakeEngine(t)
 	f := hitFinding(t, "k1", "critical", "nuclei", "https://mail.acme.example/users", nil)
-	draft := withReport(f, true).Draft
+	draft := withReport(f).Draft
 	for _, want := range []string{"# Acme Mail User List Disclosure on mail.acme.example", "## Summary", "## Steps to reproduce", "## PoC", "## Impact", "GET /users HTTP/1.1\nHost: mail.acme.example\nUser-Agent: Test"} {
 		if !strings.Contains(draft, want) {
 			t.Errorf("the page has no %q", want)
@@ -72,7 +72,7 @@ func TestAScanHitHasFiveParts(t *testing.T) {
 	if err != nil || !strings.HasPrefix(now.ReportMD, "# Acme Mail admin API lists every account without a login\n") || now.Title != f.Title || now.Severity != "critical" {
 		t.Fatalf("%v %+v", err, now)
 	}
-	if v := fillWriteup(now, true); v == nil || v.Checked || v.Ready || v.Own {
+	if v := fillWriteup(now); v == nil || v.Checked || v.Ready || v.Own {
 		t.Errorf("view = %+v", v)
 	}
 	if writeupMissing(f.ID) == "" {
@@ -123,7 +123,7 @@ func TestAnAskedHitReportGetsTheAnswer(t *testing.T) {
 	_ = askWriteup(f.ID, db.WriteupWrite, true)
 	nextWriteup(t, f.ID, db.WriteupWrite)
 	now, _ = db.GetFinding(f.ID)
-	if v := fillWriteup(now, true); v.Verdict != "DO NOT SUBMIT" || !strings.Contains(writeupMissing(f.ID), "login page") || now.Title != f.Title || len(got) != 2 {
+	if v := fillWriteup(now); v.Verdict != "DO NOT SUBMIT" || !strings.Contains(writeupMissing(f.ID), "login page") || now.Title != f.Title || len(got) != 2 {
 		t.Errorf("%+v, sent %v, title %q", v, got, now.Title)
 	}
 

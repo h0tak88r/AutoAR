@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -71,16 +72,18 @@ func (f *bybitHistoryFake) RoundTrip(req *http.Request) (*http.Response, error) 
 // a stable source ID: deposit id, withdrawal withdrawId, and txID+chain index
 // when the primary id is missing. It also covers the status mapping end to end
 // and that a single page per endpoint is requested (no full-history pagination).
+// The deposits have the shape Bybit really sends: successAt, no createdTime.
 func TestMoneyBybitTransactionHistoryExternalIDs(t *testing.T) {
 	t.Setenv("BYBIT_API_BASE", "https://bybit.test")
 
 	fake := &bybitHistoryFake{
 		calls: map[string]int{},
 		deposits: `{"retCode":0,"retMsg":"OK","result":{"rows":[
-			{"id":"dep-1","coin":"USDC","chain":"ETH","amount":"10.5","status":3,"createdTime":"1700000000000","txID":"0xaaa"},
-			{"id":"","coin":"USDC","chain":"ETH","amount":"7","status":4,"createdTime":"1700086400000","txID":"0xbbb","txIndex":"7"},
-			{"id":"","coin":"","amount":"1","status":3,"createdTime":"1700086400000","txID":"0xccc"},
-			{"id":"","coin":"USDC","chain":"","amount":"3","status":3,"createdTime":"1700000000000","txID":""}
+			{"id":"dep-1","coin":"USDC","chain":"ETH","amount":"10.5","status":3,"successAt":"1700000000000","txID":"0xaaa"},
+			{"id":"","coin":"USDC","chain":"ETH","amount":"7","status":4,"successAt":"1700086400000","txID":"0xbbb","txIndex":"7"},
+			{"id":"","coin":"","amount":"1","status":3,"successAt":"1700086400000","txID":"0xccc"},
+			{"id":"","coin":"USDC","chain":"","amount":"3","status":3,"successAt":"1700000000000","txID":""},
+			{"id":"dep-undated","coin":"USDC","chain":"ETH","amount":"4","status":3,"txID":"0xfff"}
 		],"nextPageCursor":""}}`,
 		withdraws: `{"retCode":0,"retMsg":"OK","result":{"rows":[
 			{"withdrawId":"wd-1","coin":"USDC","chain":"ETH","amount":"5","status":"success","createTime":"1700172800000","txID":"0xddd"},
@@ -91,9 +94,16 @@ func TestMoneyBybitTransactionHistoryExternalIDs(t *testing.T) {
 	moneyHTTPClient.Transport = fake
 	t.Cleanup(func() { moneyHTTPClient.Transport = old })
 
+	var logged strings.Builder
+	was := log.Writer()
+	log.SetOutput(&logged)
 	txs, err := moneyBybitTransactionHistory("key", "secret")
+	log.SetOutput(was)
 	if err != nil {
 		t.Fatalf("history: %v", err)
+	}
+	if !strings.Contains(logged.String(), "1 deposit(s) left out") {
+		t.Errorf("a deposit without a date was left out silently: %q", logged.String())
 	}
 	if len(txs) != 5 {
 		t.Fatalf("history returned %d rows, want 5: %+v", len(txs), txs)

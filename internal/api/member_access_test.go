@@ -1,10 +1,13 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,100 +15,108 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
-// Members use every AutoAR feature like the admin, except Settings, Money
-// Management and the stored secrets. This pins both halves of that rule.
-func TestMemberAdminOnlyPath(t *testing.T) {
-	open := [][2]string{
-		{"GET", "/api/assets"},
-		{"GET", "/api/assets/counts"},
-		{"GET", "/api/assets/export"},
-		{"PATCH", "/api/cves/:id/run"},
-		{"POST", "/api/cve-radar/rereview"},
-		{"POST", "/api/cve-radar/blocklist"},
-		{"DELETE", "/api/cve-radar/blocklist"},
-		{"POST", "/api/pocday/:cve/run"},
-		{"POST", "/api/pocday/:cve/approve"},
-		{"PUT", "/api/pocday/settings"},
-		{"POST", "/api/findings/bulk-delete"},
-		{"DELETE", "/api/findings/:id/comments/:cid"},
-		{"POST", "/api/tasks/:id/delete"},
-		{"POST", "/api/monitor/url-targets"},
-		{"DELETE", "/api/monitor/subdomain-targets/:id"},
-		{"POST", "/api/jsmonitor/targets"},
-		{"POST", "/api/scans/bulk-delete"},
-		{"POST", "/api/scans/clear-all"},
-		{"POST", "/api/report-templates"},
-		{"POST", "/api/bxss/payloads"},
-		{"POST", "/api/scope-autopilot/config"},
-		{"GET", "/api/rescan-digest"},
-		{"GET", "/api/notifications"},
-		{"POST", "/api/programs/intel"},
-		{"POST", "/api/scope/program-summaries"},
-		{"GET", "/api/settings"},
-		{"GET", "/api/test-accounts"},
-		{"POST", "/api/auth/token"},
-		{"POST", "/api/auth/change-password"},
-		{"POST", "/api/ai/agent/chat"},
-	}
-	for _, r := range open {
-		if memberAdminOnlyPath(r[0], r[1]) {
-			t.Errorf("%s %s should be open to members", r[0], r[1])
+// Members do not have four pages: Users, MCP Servers, Keys and Money Management. Every other
+// route of the real table is open to them, and a new one is too.
+func TestMemberClosedPath(t *testing.T) {
+	closed := map[string]bool{}
+	for _, route := range SetupAPI().Routes() {
+		if memberClosedPath(route.Path) {
+			closed[route.Path] = true
 		}
 	}
-	adminOnly := [][2]string{
-		{"POST", "/api/settings"},
-		{"GET", "/api/settings/provider-health"},
-		{"GET", "/api/settings/values"},
-		{"POST", "/api/rescan-digest/config"},
-		{"GET", "/api/users"},
-		{"GET", "/api/audit"},
-		{"POST", "/api/backup/run"},
-		{"POST", "/api/mcp/member-tokens"},
-		{"GET", "/api/ai/usage"},
-		{"GET", "/api/ai/quota?provider=deepseek"},
-		{"GET", "/api/ai/free"},
-		{"POST", "/api/ai/test"},
-		{"POST", "/api/ai/keys"},
-		{"GET", "/api/money"},
-		{"POST", "/api/money/transaction"},
-		{"GET", "/api/credentials"},
-		{"GET", "/api/credentials/reveal"},
-		{"POST", "/api/test-accounts"},
-		{"GET", "/api/test-accounts/:id/reveal"},
-		{"DELETE", "/api/test-accounts/:id"},
-		{"GET", "/api/accounts/:id/reveal"},
-		{"GET", "/api/accounts/:id/totp"},
-		{"GET", "/api/config/reveal"},
-		{"GET", "/api/health/detailed"},
-		{"GET", "/api/system/heap"},
-		{"GET", "/api/settings/discord"},
-		{"POST", "/api/settings/discord"},
-		{"GET", "/api/settings/discord/channels"},
-		{"POST", "/api/settings/discord/test"},
+	for _, p := range memberClosedPaths {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(closed)), func(route string) bool { return strings.HasPrefix(route, p) }) {
+			t.Errorf("no route starts with %s", p)
+		}
 	}
-	for _, r := range adminOnly {
-		if !memberAdminOnlyPath(r[0], r[1]) {
-			t.Errorf("%s %s must stay admin-only", r[0], r[1])
+	for _, p := range []string{
+		"/api/users", "/api/users/:id", "/api/audit", "/api/mcp/member-tokens", "/api/settings/pd-keys/test",
+		"/api/settings/provider-health", "/api/money", "/api/money/transaction", "/api/accounts/:id/money-share",
+		"/api/backup/run", "/api/system/heap",
+	} {
+		if !memberClosedPath(p) {
+			t.Errorf("%s is one of the four pages and open to members", p)
+		}
+	}
+	for _, p := range []string{
+		"/api/settings", "/api/settings/discord", "/api/ai/keys", "/api/ai/providers", "/api/ai/usage", "/api/claude-plans",
+		"/api/anthropic-keys", "/api/accounts", "/api/accounts/:id/reveal", "/api/credentials/reveal", "/api/test-accounts/:id/reveal",
+		"/api/config/reveal", "/api/scan-nodes", "/api/health/detailed", "/api/scans/clear-all", "/api/auth/change-password",
+	} {
+		if memberClosedPath(p) {
+			t.Errorf("%s is closed to members", p)
 		}
 	}
 }
 
-// Every route that still carries requireAdmin must be on the member
-// admin-only list: a feature route gated by requireAdmin alone is exactly the
-// "members can't click it" bug this list replaced.
-func TestRequireAdminRoutesAreSettingsMoneyOrSecrets(t *testing.T) {
-	route := regexp.MustCompile(`\.(GET|POST|PUT|PATCH|DELETE)\("([^"]+)",\s*(?:auth,\s*)?requireAdmin\(\)`)
-	src, err := os.ReadFile("api.go")
+// requireAdmin and the list of the four pages say the same: a route with one lock only is
+// either closed by mistake or half open.
+func TestRequireAdminRoutesAreTheClosedPages(t *testing.T) {
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range route.FindAllStringSubmatch(string(src), -1) {
-		p := m[2]
-		if !strings.HasPrefix(p, "/api") {
-			p = "/api" + p
+	route := regexp.MustCompile(`\.(?:GET|POST|PUT|PATCH|DELETE)\("([^"]+)",\s*(?:auth,\s*)?requireAdmin\(\)`)
+	found := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
 		}
-		if !memberAdminOnlyPath(m[1], p) {
-			t.Errorf("%s %s is requireAdmin but not Settings, Money or a secret — open it to members", m[1], p)
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range route.FindAllStringSubmatch(string(src), -1) {
+			found++
+			p := m[1]
+			if !strings.HasPrefix(p, "/api") {
+				p = "/api" + p
+			}
+			if !memberClosedPath(p) {
+				t.Errorf("%s: %s is requireAdmin but on none of the four pages", f, p)
+			}
+		}
+	}
+	if found == 0 {
+		t.Error("no route with requireAdmin found")
+	}
+}
+
+// The settings of the four pages stay closed on the routes that every setting shares.
+func TestMemberSettingsWithoutTheClosedPages(t *testing.T) {
+	env := newMemberPagesEnv(t)
+	t.Chdir(t.TempDir())
+	for _, k := range []string{"SHODAN_API_KEYS", "THEME"} {
+		t.Setenv(k, "")
+	}
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api", supabaseJWTAuth())
+	g.POST("/settings", apiUpdateSettingsHandler)
+	key := "fixture-" + strings.Repeat("k", 9)
+	if w := req(t, r, http.MethodPost, "/api/settings", env.member, map[string]any{"shodan_keys": key}); w.Code != http.StatusForbidden {
+		t.Errorf("a member saved a key of the Keys page: %d %s", w.Code, w.Body)
+	}
+	if v, _ := db.GetSetting("SHODAN_API_KEYS"); v != "" {
+		t.Error("the refused key is stored")
+	}
+	if w := req(t, r, http.MethodPost, "/api/settings", env.member, map[string]any{"ai_provider": "openrouter"}); w.Code != http.StatusOK {
+		t.Errorf("a member could not choose the AI provider: %d %s", w.Code, w.Body)
+	}
+	if w := req(t, r, http.MethodPost, "/api/settings", env.admin, map[string]any{"shodan_keys": key}); w.Code != http.StatusOK {
+		t.Errorf("the admin's key: %d %s", w.Code, w.Body)
+	}
+	for name, closed := range map[string]bool{"SHODAN_API_KEY": true, "BYBIT_API_SECRET": true, "R2_SECRET_KEY": true, "VIRUSTOTAL_API_KEY": true,
+		"OPENROUTER_API_KEY": false, "DISCORD_BOT_TOKEN": false, "THEME": false} {
+		if memberClosedSetting(name) != closed {
+			t.Errorf("%s closed to members: %v", name, !closed)
+		}
+	}
+	for _, name := range []string{"SHODAN_API_KEY", "AUTOAR_BACKUP_KEEP"} { // the same over MCP
+		for _, tool := range []string{"get_setting", "set_setting"} {
+			if got := mcpErrText(mcpSettingTool(mcpRoleMember, tool, name, "7")); !strings.Contains(got, "not available to this MCP token") {
+				t.Errorf("%s of %s: %q", tool, name, got)
+			}
 		}
 	}
 }

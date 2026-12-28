@@ -69,11 +69,8 @@ func TestMCPScanResultsOfURLScan(t *testing.T) {
 	}
 	for _, what := range []string{"rows", "urls", "file"} {
 		args := map[string]any{"scan_id": "urls-1", "what": what, "file": "urls.json", "q": "access_token"}
-		if text, isErr := member("scan_results", args); isErr || strings.Contains(text, "s3cretvalue123") || !strings.Contains(text, "access_token=") {
-			t.Errorf("%s shows a member a token: %s", what, text)
-		}
-		if text, _ := admin("scan_results", args); !strings.Contains(text, "s3cretvalue123") {
-			t.Errorf("%s hides it from the admin too", what)
+		if text := everyone(t, admin, member, "scan_results", args); !strings.Contains(text, "access_token=s3cretvalue123") {
+			t.Errorf("%s: %s", what, text)
 		}
 	}
 }
@@ -149,20 +146,13 @@ func TestMCPScanFiles(t *testing.T) {
 	if text, parts := read(admin, "one-line.md"); text != strings.Repeat("é", 30001) || parts != 2 {
 		t.Errorf("one-line.md came back in %d parts with %d bytes", parts, len(text))
 	}
-	if text, _ := read(member, "notes.md"); !strings.Contains(text, "line 2999") || strings.Contains(text, "hunter2") {
-		t.Errorf("a member read the password, or not the whole file (%d bytes)", len(text))
+	if text, _ := read(member, "notes.md"); text != notes.String() {
+		t.Errorf("a member read %d bytes of %d", len(text), notes.Len())
 	}
-	// A part that starts within the password shows no rest of it.
-	for offset := notes.Len() - 25; offset < notes.Len(); offset += 3 {
-		text, _ := member("scan_results", map[string]any{"scan_id": "files-1", "what": "file", "file": "notes.md", "offset": offset})
-		if strings.Contains(text, "ter2") {
-			t.Fatalf("offset %d: %s", offset, text)
-		}
-	}
-	// An odd byte in the file changes nothing about that.
+	// An odd byte in the file does not stop it.
 	write("answer.md", "caf\xe9\n"+`{"password": "hunter2hunter2"}`+"\n")
-	if text, _ := read(member, "answer.md"); !strings.HasPrefix(text, "caf") || strings.Contains(text, "hunter2") {
-		t.Errorf("a file that is not all UTF-8 shows a member: %s", text)
+	if text, _ := read(member, "answer.md"); !strings.HasPrefix(text, "caf") || !strings.Contains(text, "hunter2hunter2") {
+		t.Errorf("a file that is not all UTF-8: %s", text)
 	}
 	// Gone from the disk, it is read from the database.
 	if err := os.Remove(filepath.Join(dir, "urls.json")); err != nil {

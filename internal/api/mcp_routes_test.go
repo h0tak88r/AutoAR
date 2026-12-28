@@ -253,11 +253,15 @@ func TestEveryPageRouteIsReachableOverMCP(t *testing.T) {
 		if (does[name] == nil) == (routesNotOverMCP[name] == "") {
 			t.Errorf("%s: name the MCP call that does it in mcpDoesRoutes or a reason in routesNotOverMCP, one of both (calls %q, reason %q)", name, does[name], routesNotOverMCP[name])
 		}
-		admins := memberAdminOnlyPath(route.Method, route.Path)
+		admins := memberClosedPath(route.Path)
 		for _, call := range does[name] {
+			if call == "settings action=set" {
+				continue // it goes by the setting: TestMemberSettingsWithoutTheClosedPages
+			}
 			tool, _, _ := strings.Cut(call, " ")
-			if mcpToolAllowed(mcpRoleMember, tool) == admins {
-				t.Errorf("%s: the page is the admin's alone: %v, so %s must not be open to members: %v", name, admins, tool, admins)
+			_, action, _ := strings.Cut(call, " action=")
+			if open := mcpToolAllowed(mcpRoleMember, tool) && !mcpMemberClosed(tool, action); open == admins {
+				t.Errorf("%s: the page is the admin's alone: %v, and %s is open to members: %v", name, admins, call, open)
 			}
 		}
 	}

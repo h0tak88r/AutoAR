@@ -152,7 +152,7 @@ func syncHuntState(ctx context.Context, cl *huntengine.Client, s db.HuntFindingS
 		}
 		call, cancel := context.WithTimeout(ctx, huntStateWait)
 		defer cancel()
-		err := cl.JSONAs(call, "autoar", huntengine.RoleMember, http.MethodPatch, "/api/exploration/findings/"+strconv.FormatInt(s.EngineID, 10), change, nil)
+		err := cl.JSONAs(call, "autoar", huntengine.RoleReader, http.MethodPatch, "/api/exploration/findings/"+strconv.FormatInt(s.EngineID, 10), change, nil)
 		if ae := (*huntengine.APIError)(nil); errors.As(err, &ae) && ae.Status == http.StatusNotFound {
 			return nil // deleted there a moment ago
 		}

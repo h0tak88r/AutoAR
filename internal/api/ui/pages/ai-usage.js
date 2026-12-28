@@ -236,15 +236,12 @@
   async function loadAIUsage() {
     const card = $('ai-usage-card');
     if (!card) return;
-    const me = window.state && window.state._me;
-    if (me && me.role !== 'admin') { card.hidden = true; return; }
     card.hidden = false;
     try {
       const d = await window.apiFetch('/api/ai/usage?tz=' + new Date().getTimezoneOffset());
       last = d;
       render(d);
     } catch (e) {
-      if (e.status === 403) { card.hidden = true; return; }
       const body = $('ai-usage-body');
       if (body) body.innerHTML = `<div class="au-empty-line">Could not load AI usage: ${esc(e.message || e)}</div>`;
     }

@@ -3465,7 +3465,7 @@ function CreateTaskSheet({
       .catch((e) => toast.error(t("Could not load the scope: {error}", { error: (e as Error).message })));
   }, []);
 
-  // load LLM profiles once for the create-task profile picker; only an admin may read them.
+  // load LLM profiles once for the create-task profile picker, as soon as the role is known.
   const admin = isAdmin(role);
   React.useEffect(() => {
     if (!admin) return;

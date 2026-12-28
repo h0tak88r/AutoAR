@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -39,7 +37,7 @@ func mcpScanID(args map[string]any) (string, error) {
 func mcpScanOutput(role string, args map[string]any) map[string]any {
 	what := strings.ToLower(strings.TrimSpace(mcpStrArg(args["what"])))
 	if what == "" || what == "rows" {
-		return mcpHide(role, mcpScanResults(args))
+		return mcpScanResults(args)
 	}
 	scanID, err := mcpScanID(args)
 	if err != nil {
@@ -57,7 +55,7 @@ func mcpScanOutput(role string, args map[string]any) map[string]any {
 		if next > 0 {
 			out["next_offset"] = next
 		}
-		return mcpAnswer(role, out)
+		return mcpAnswer(out)
 	}
 	switch what {
 	case "files":
@@ -65,9 +63,6 @@ func mcpScanOutput(role string, args map[string]any) map[string]any {
 		if err != nil {
 			return mcpErr(err)
 		}
-		// In folders of the scan are only its logs (what=logs) and where nuclei goes on.
-		dir := filepath.Clean(getScanResultsDir(scanID))
-		files = slices.DeleteFunc(files, func(f fileEntry) bool { return f.Source == "local" && filepath.Dir(f.LocalPath) != dir })
 		for i := range files {
 			files[i].LocalPath = "" // where it is on the server is nobody's business
 		}
@@ -120,7 +115,7 @@ func mcpScanFilePart(role, scanID, name string, offset int64) (map[string]any, e
 	if name == "" {
 		return nil, errors.New("file is required: what=files lists them")
 	}
-	r, size, err := openResultText(role, scanID, name)
+	r, size, err := openResultText(scanID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -169,25 +164,8 @@ func cutPart(part []byte) []byte {
 	return part
 }
 
-// openResultText opens a result file from the disk, else from the database. A member gets
-// it with what only an admin sees hidden in the whole of it: a part that starts within a
-// password would show the rest of it.
-func openResultText(role, scanID, name string) (io.Reader, int64, error) {
-	if role != mcpRoleAdmin {
-		raw, _, err := loadFileContent(scanID, name)
-		var tooLarge *resultFileTooLargeError
-		switch {
-		case errors.As(err, &tooLarge):
-			return nil, 0, fmt.Errorf("%s has %d bytes, too many for a member's token: open it on the scan's page", name, tooLarge.Size)
-		case errors.Is(err, db.ErrNoScanFile):
-			return nil, 0, noResultFile(name)
-		case err != nil:
-			return nil, 0, err
-		}
-		// One odd byte, as raw answers of a server have them, must not switch the hiding off.
-		text := hideInEvidence(strings.ToValidUTF8(string(raw), "\uFFFD"), memberMask())
-		return strings.NewReader(text), int64(len(text)), nil
-	}
+// openResultText opens a result file from the disk, else from the database.
+func openResultText(scanID, name string) (io.Reader, int64, error) {
 	if path, info, ok := localScanResultFile(scanID, name); ok {
 		f, err := os.Open(path)
 		if err != nil {

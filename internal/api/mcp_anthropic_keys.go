@@ -29,20 +29,13 @@ func mcpAnthropicKeysRole(role, actor, base string, args map[string]any) map[str
 	if strings.HasPrefix(actor, "mcp-member:") {
 		user = strings.TrimPrefix(actor, "mcp-member:")
 	}
-	admin := role == mcpRoleAdmin
-	if admin && user == "mcp-admin" {
+	if role == mcpRoleAdmin && user == "mcp-admin" {
 		user = "admin"
 	}
 
 	switch action {
 	case "list":
-		var keys []db.AnthropicKey
-		var err error
-		if admin {
-			keys, err = db.ListAnthropicKeys()
-		} else {
-			keys, err = db.ListAnthropicKeysOf(user)
-		}
+		keys, err := db.ListAnthropicKeys()
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -94,9 +87,6 @@ func mcpAnthropicKeysRole(role, actor, base string, args map[string]any) map[str
 		if err != nil || k == nil {
 			return mcpErr(fmt.Errorf("key not found"))
 		}
-		if !admin && k.Owner != user {
-			return mcpErr(fmt.Errorf("not yours"))
-		}
 		enabled := action == "enable"
 		if err := db.SetAnthropicKeyEnabled(id, enabled); err != nil {
 			return mcpErr(err)
@@ -109,9 +99,6 @@ func mcpAnthropicKeysRole(role, actor, base string, args map[string]any) map[str
 		k, err := db.GetAnthropicKey(id)
 		if err != nil || k == nil {
 			return mcpErr(fmt.Errorf("key not found"))
-		}
-		if !admin && k.Owner != user {
-			return mcpErr(fmt.Errorf("not yours"))
 		}
 		if err := db.DeleteAnthropicKey(id); err != nil {
 			return mcpErr(err)

@@ -350,7 +350,7 @@ func gmailSearch(ctx context.Context, find gmail.Find) (all gmail.Found, unread 
 }
 
 func registerGmailRoutes(r *gin.Engine, auth gin.HandlerFunc) {
-	g := r.Group("/api/settings/gmail", auth, requireAdmin())
+	g := r.Group("/api/settings/gmail", auth)
 	g.GET("", apiGmailStatus)
 	g.POST("/connect", apiGmailConnect)
 	g.POST("/finish", apiGmailFinish)

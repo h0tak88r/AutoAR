@@ -41,7 +41,7 @@ import { refreshQueries, writeQueryData } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import { useFreshRead, useReadState } from "@/lib/query/use-fresh-read";
 import { usePendingVariables } from "@/lib/query/use-pending";
-import { isAdmin } from "@/lib/roles";
+import { canOpen, isAdmin } from "@/lib/roles";
 import type { Agent, AgentDetail, AgentTrigger, Tool } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -81,13 +81,15 @@ function toggled<T>(list: T[], item: T, on: boolean): T[] {
 // AgentEditor is the tabbed editor for one agent, used inside the agents-page
 // drawer (and reused full-page for deep links). Tabs: Config & Prompt / MCP / Skill /
 // Tools. Config + prompt save as before; visibility + tool bindings toggle live.
-// Members only read it, without the MCP servers: those are settings.
+// Members do not get the MCP servers.
 export function AgentEditor(props: { agentKey: string; onSaved?: () => void }) {
   return <AgentEditorTabs key={props.agentKey} {...props} />;
 }
 
 function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: () => void }) {
-  const admin = isAdmin(useCurrentUser().role);
+  const { role } = useCurrentUser();
+  const admin = isAdmin(role);
+  const seesMcp = canOpen("/system/mcp", role);
   const queryClient = useQueryClient();
   const [state, dispatch] = React.useReducer(agentEditorReducer, undefined, () =>
     createAgentEditorState(queryClient.getQueryData<AgentDetail>(queryKeys.getAgent(agentKey))),
@@ -126,7 +128,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
   const { preview } = state;
 
-  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers, enabled: admin });
+  const mcpQuery = useQuery({ queryKey: queryKeys.mcpServers(), queryFn: api.mcpServers, enabled: seesMcp });
   const skillsQuery = useQuery({ queryKey: queryKeys.skills(), queryFn: api.skills });
   const toolsQuery = useQuery({ queryKey: queryKeys.tools(), queryFn: api.tools });
   const toolsFresh = useFreshRead(queryKeys.tools(), { silent: true });
@@ -361,7 +363,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       <TabsList className="no-scrollbar mx-4 mt-2 max-w-[calc(100%-2rem)] justify-start overflow-x-auto">
         <TabsTrigger value="prompt">{t("Config & Prompt")}</TabsTrigger>
         <TabsTrigger value="wrapup">{t("Wrap-up Prompt")}</TabsTrigger>
-        {admin && <TabsTrigger value="mcp">MCP</TabsTrigger>}
+        {seesMcp && <TabsTrigger value="mcp">MCP</TabsTrigger>}
         <TabsTrigger value="skill">{t("Skill")}</TabsTrigger>
         <TabsTrigger value="tools">{t("Tools")}</TabsTrigger>
         {isCustom && <TabsTrigger value="triggers">{t("Triggers")}</TabsTrigger>}
@@ -868,7 +870,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       </TabsContent>
 
       {/* MCP visibility */}
-      {admin && (
+      {seesMcp && (
         <TabsContent value="mcp" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
           <p className="text-muted-foreground mb-3 text-xs">{t("Check the MCP servers visible to this Agent.")}</p>
           <div className="grid gap-2">

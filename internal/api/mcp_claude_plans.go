@@ -10,7 +10,7 @@ import (
 )
 
 var mcpClaudePlansTool = mcpTool{Name: "claude_plans",
-	Description: "Claude subscription accounts whose plan hunts can use. Members add their own, admin sees all. action=list (id, label, owner, enabled, last_used_at; member sees only theirs) | add (label + token from `claude setup-token`; sealed) | enable | disable (id) | remove (id; member can only remove their own).",
+	Description: "Claude subscription accounts whose plan hunts can use. action=list (id, label, owner, enabled, last_used_at) | add (label + token from `claude setup-token`; sealed) | enable | disable (id) | remove (id).",
 	InputSchema: obj(map[string]any{
 		"action": strProp("list | add | enable | disable | remove"),
 		"label":  strProp("friendly name (action=add)"),
@@ -29,20 +29,13 @@ func mcpClaudePlansRole(role, actor, base string, args map[string]any) map[strin
 	if strings.HasPrefix(actor, "mcp-member:") {
 		user = strings.TrimPrefix(actor, "mcp-member:")
 	}
-	admin := role == mcpRoleAdmin
-	if admin && user == "mcp-admin" {
+	if role == mcpRoleAdmin && user == "mcp-admin" {
 		user = "admin"
 	}
 
 	switch action {
 	case "list":
-		var plans []db.ClaudePlan
-		var err error
-		if admin {
-			plans, err = db.ListClaudePlans()
-		} else {
-			plans, err = db.ListClaudePlansOf(user)
-		}
+		plans, err := db.ListClaudePlans()
 		if err != nil {
 			return mcpErr(err)
 		}
@@ -94,9 +87,6 @@ func mcpClaudePlansRole(role, actor, base string, args map[string]any) map[strin
 		if err != nil || p == nil {
 			return mcpErr(fmt.Errorf("plan not found"))
 		}
-		if !admin && p.Owner != user {
-			return mcpErr(fmt.Errorf("not yours"))
-		}
 		enabled := action == "enable"
 		if err := db.SetClaudePlanEnabled(id, enabled); err != nil {
 			return mcpErr(err)
@@ -109,9 +99,6 @@ func mcpClaudePlansRole(role, actor, base string, args map[string]any) map[strin
 		p, err := db.GetClaudePlan(id)
 		if err != nil || p == nil {
 			return mcpErr(fmt.Errorf("plan not found"))
-		}
-		if !admin && p.Owner != user {
-			return mcpErr(fmt.Errorf("not yours"))
 		}
 		if err := db.DeleteClaudePlan(id); err != nil {
 			return mcpErr(err)

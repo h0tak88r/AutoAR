@@ -27,16 +27,18 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
 
 - **Sign-in** (`server/autoar_identity.go`): only requests signed by AutoAR are accepted. The password login answers 404.
 - **Roles** (`server/perm`, `server/autoar_members.go`): a third permission, `Admin`, covers configuration, stored secrets, and code or
-  network access outside a task. Passwords of test accounts are masked in every answer to a member, and a note or link that may hold one.
+  network access outside a task. Members have it too, except for the MCP servers and what only AutoAR asks for (`closedToMembers`). A
+  fourth role, `reader`, has no `Admin` route, and every answer to it is masked: AutoAR asks in it for texts that others read, such as
+  those of findings. Passwords of test accounts are masked there, and a note or link that may hold one.
 - **Menu** (`web/src/app/(main)/layout.tsx`, `web/src/app/(main)/_components/sidebar`): AutoAR's own menu and pages lead to
   the pages of the original (`internal/api/ui/pages/hunt-engine.js`); what is left at the top of a page is the company, the search and the language.
 - **Typed keys** (`server/typedkey`, `server/autoar_typed_keys.go`): what looks like a key an admin typed into a tool, a skill or a
-  prompt is shown to members as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
-- **Bodies for members** (`autoar_bodies.go` in `server` and `traffic`): bodies are stored as they were sent. A member gets them
+  prompt is shown to a reader as `[hidden]`; which ones there are is kept in the encrypted setting `autoar_typed_keys`.
+- **Bodies for readers** (`autoar_bodies.go` in `server` and `traffic`): bodies are stored as they were sent. A reader gets them
   decoded and masked, with a head that fits; one that does not decode whole is refused, and an export says so in its place. So is a
-  gzip file with a password in it, also one of the workspace. An admin gets them byte for byte. The page of one proof reads its bodies
+  gzip file with a password in it, also one of the workspace. Everybody else gets them byte for byte. The page of one proof reads its bodies
   without the evidence lock (`readBinding`).
-- **Members' searches** (`autoar_search.go` in `server`, `db` and `traffic`): what a member finds, how much it is and its order go by
+- **Readers' searches** (`autoar_search.go` in `server`, `db` and `traffic`): what a reader finds, how much it is and its order go by
   the texts as they are shown, never by what is hidden in them. Of the traffic with something hidden in it, they search the newest 64 MB.
 - **Models** (`server/autoar_model.go`, `llmrec/live.go`): requests to AutoAR carry the task, the agent and the role of the person they
   are for; its address is the one private model address that is allowed. AutoAR binds a model to the planner and the goals; every other
@@ -184,7 +186,7 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
   extension links a browser to one hunt. AutoAR asks `POST /api/autoar/browser-scope` which hosts are in the scope of a hunt, as the
   scope guard decides it, sends the traffic of a tab to `POST /api/traffic/ingest`, and leaves the planner one hint for each new site
   with `POST /api/autoar/browser-hint`. The workers of every hunt have one more tool, `browser_session`: what the browser sends now to
-  a host in scope, or that none is linked, so that a check which runs already can use a browser linked later. It is in no table and bound to no agent. What it shows is hidden from members like the password of a test account,
+  a host in scope, or that none is linked, so that a check which runs already can use a browser linked later. It is in no table and bound to no agent. What it shows is hidden from a reader like the password of a test account,
   and so are the cookies and the `Authorization` header of a recorded tab.
   The page of a hunt links a browser under Credentials (`web/src/app/(main)/function/tasks/detail/_components/linked-browsers.tsx`).
 - **Saved sign-ins** (`server/autoar_signin.go`, `server/autoar_signin_page.go`): the workers of a hunt have the tool `saved_sign_in`, which starts

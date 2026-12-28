@@ -24,6 +24,7 @@ const (
 const (
 	RoleAdmin   = "admin"
 	RoleMember  = "member"
+	RoleReader  = "reader"  // on somebody's behalf, for texts without passwords and keys
 	RoleService = "service" // AutoAR itself: provisioning and syncing
 )
 

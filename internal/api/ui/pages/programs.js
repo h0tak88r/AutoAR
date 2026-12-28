@@ -18,9 +18,6 @@
  launched: 'Launched',
  };
 
- // The stored credentials of the programs are the admin's.
- function isAdmin() { const me = window.state && window.state._me; return !me || me.role === 'admin'; }
-
  let list = null; // the promise of the list; null: nobody has asked for it yet
  let listed = []; // what the platforms answered
  let stored = []; // the programs of our database, with what it has of them
@@ -146,7 +143,7 @@
  const least = Number(on('payout')[0] || 0);
  return programsData.filter((p) => (!search || matchesProgram(p, search))
  && (!f.platform || skip === 'platform' || p.platform === f.platform)
- && (!f.creds || !isAdmin() || matchesCreds(p, f.creds))
+ && (!f.creds || matchesCreds(p, f.creds))
  && (!f.policy || policy.q !== f.policy || policy.keys.has(programKey(p)))
  && flags.every((x) => flagMatches(p, x))
  && speed.every((x) => speedMatches(p, x))
@@ -339,10 +336,9 @@
  try { await summaries(need, true); update(); } catch (e) { /* the row says "—" */ }
  }
 
- // Credentials (admin-only: stored secrets), the rows of all accounts under their program.
+ // Credentials, the rows of all accounts under their program.
  async function loadCredentials() {
  credByProgram = {};
- if (!isAdmin()) return;
  try {
  const res = await window.apiFetch('/api/credentials');
  (res.credentials || []).forEach((r) => {
@@ -417,8 +413,7 @@
  function nothing() {
  const failed = failures();
  if (failed.length) return ['No programs loaded', `${failed.join(' ')} Try again in a few minutes.`, ''];
- return isAdmin() ? ['No programs yet', 'They come from your accounts on the platforms.', 'Open Settings', 'settings']
- : ['No programs yet', 'They come from the accounts on the platforms, which an admin adds.', ''];
+ return ['No programs yet', 'They come from your accounts on the platforms.', 'Open Settings', 'settings'];
  }
 
  function platforms(state) {
@@ -440,7 +435,7 @@
  { key: 'paid', name: 'Count', many: [['1', 'Only assets that pay', undefined, 'Per-asset terms from HackerOne and YesWeHack; elsewhere all assets of a bounty program']] },
  { key: 'payout', name: 'Top bounty', one: [['', 'Any'], ...facet('payout', PAYOUT_STEPS, (p, v) => payoutMax(p) >= v)] },
  { key: 'policy', name: 'Words in the policy', text: 'e.g. no scanners' },
- ...(isAdmin() ? [{ key: 'creds', name: 'Test credentials', one: CREDS }] : []),
+ { key: 'creds', name: 'Test credentials', one: CREDS },
  ];
  }
 
@@ -493,13 +488,13 @@
 
  window.AssetsPage.add('programs', {
  name: 'Programs', one: 'program', width: 1120, find: 'Search programs and their newest assets',
- keys: ['platform', 'type', 'flag', 'speed', 'paid', 'payout', 'policy', 'creds', 'sort'], adminKeys: ['creds'], sort: '-latest',
+ keys: ['platform', 'type', 'flag', 'speed', 'paid', 'payout', 'policy', 'creds', 'sort'], sort: '-latest',
  rows, note, platforms, filters, nothing, open: (p) => openProgramDetail(p), count: () => programsData.length,
  names: (state) => sorted(matching(state), state.f).map((p) => p.handle),
  main: ['Add program', () => window.OwnProgramPage.open()],
  actions: () => [
  ['lookup', 'Find a program', () => window.ProgramLookup.open()], ['catalog', 'Sync catalog', () => window.ProgramLookup.sync()],
- ...(isAdmin() ? [['creds', 'Scan credentials', scanCreds]] : []),
+ ['creds', 'Scan credentials', scanCreds],
  ['watch', 'Scope watch', openWatch], ['autopilot', 'Scope autopilot', () => window.ScopeAutopilot.open()], ['fame', 'Hall of Fame', openHallOfFame],
  ],
  cols: [
@@ -578,7 +573,7 @@
  <dl class="tri-meta"><div><dt>Newest change</dt><dd>${[s.freshest_program, s.freshest_asset].filter(Boolean).map(esc).join(' · ') || NONE}</dd></div>
  <div><dt>Told up to</dt><dd title="${esc(s.watermark_iso)}">${esc(s.watermark_human || s.watermark_iso) || 'Nothing yet'}</dd></div>
  <div><dt>Alerts since the start</dt><dd>${Number(s.alerts_this_session) || 0}</dd></div></dl>
- ${s.webhook_configured ? '<button type="button" class="btn btn-ghost btn-sm" data-watch-test>Send a test</button>' : '<p class="fx-muted">It needs a Discord channel, which an admin chooses in Settings, Notifications.</p>'}`;
+ ${s.webhook_configured ? '<button type="button" class="btn btn-ghost btn-sm" data-watch-test>Send a test</button>' : '<p class="fx-muted">It needs a Discord channel. Choose one in Settings, Notifications.</p>'}`;
  };
  box.onclick = async (e) => {
  if (!e.target.closest('[data-watch-test]')) return;
@@ -749,7 +744,6 @@
  }
 
  function drawProgram(p, d, { overlay, close }) {
- const admin = isAdmin();
  // Hall-of-Fame editor state: this program's labels, note, evidence.
  const intelState = {
  labels: Array.isArray(d.intel?.labels) ? d.intel.labels.slice() : [],
@@ -815,7 +809,7 @@
  : '<p class="tri-why fx-muted">No findings recorded for this program yet.</p>';
 
  let credsHTML = '';
- if (admin) {
+ {
  const cs = credByProgram[programKey(p)];
  const crows = cs && Array.isArray(cs.rows) ? cs.rows : [];
  const chip = (s) => {

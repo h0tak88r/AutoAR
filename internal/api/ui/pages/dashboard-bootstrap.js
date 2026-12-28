@@ -4,19 +4,15 @@
  // full nav back. An unknown identity is treated as a viewer (UX only — the
  // server enforces roles). Inline display wins over the .nav-item CSS, which a
  // bare `hidden` attribute does not.
- // Member-restricted view: Money Management. Members see every other page and use
-// every feature on it — scans (they stop, edit and delete any), Findings, Assets,
-// CVE Radar, Monitor, Engagements, Blind XSS (captured cookies and storage
-// masked) and the AI agent. An admin's private scans, and everything that came
-// from them, never reach a member. Of Settings a member gets the report templates
-// and nothing else (renderSettings); stored keys and platform logins stay the admin's.
+ // Members do not have four pages: Money Management, and Users, MCP Server and Keys in
+// Settings (renderSettings leaves those out). Every other page is theirs as it is the
+// admin's. An admin's private scans, and everything that came from them, never reach a member.
 const MEMBER_HIDDEN_VIEWS = ['money'];
 window.MEMBER_HIDDEN_VIEWS = MEMBER_HIDDEN_VIEWS;
 
 // isAdminUser: true for admins and for open (no-auth) mode, where _me is not
-// loaded. Pages use it only for what stays the admin's: Settings, Money
-// Management and the stored secrets (platform logins, program credentials,
-// API keys), plus the Private switch on scans.
+// loaded. Pages use it only for what stays the admin's: the four closed pages
+// and the Private switch on scans.
 window.isAdminUser = () => {
  const me = window.state && window.state._me;
  return !me || me.role === 'admin';
@@ -176,7 +172,7 @@ function applyRoleNav(me) {
  }
  await statsReady;
  // Load the current user's role up front so we can gate admin-only surfaces
- // (Money; Settings shows a member the report templates only) before the first
+ // (Money, and three parts of Settings) before the first
  // view renders (avoids a flash of the restricted nav). If /api/auth/me fails the identity is unknown viewer.
  const me = await meReady;
  window.state._me = me || { username: '', role: 'member', is_admin: false, auth_enforced: true };

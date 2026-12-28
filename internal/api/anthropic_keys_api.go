@@ -14,15 +14,7 @@ import (
 func reloadAnthropicPool() { brain.ReloadAnthropicPool() }
 
 func apiListAnthropicKeys(c *gin.Context) {
-	admin := c.GetString("auth_role") == roleAdmin
-	user := strings.TrimSpace(c.GetString("auth_sub"))
-	var keys []db.AnthropicKey
-	var err error
-	if admin {
-		keys, err = db.ListAnthropicKeys()
-	} else {
-		keys, err = db.ListAnthropicKeysOf(user)
-	}
+	keys, err := db.ListAnthropicKeys()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -90,15 +82,8 @@ func apiAddAnthropicKey(c *gin.Context) {
 
 func apiToggleAnthropicKey(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	admin := c.GetString("auth_role") == roleAdmin
-	user := strings.TrimSpace(c.GetString("auth_sub"))
-	k, err := db.GetAnthropicKey(id)
-	if err != nil {
+	if _, err := db.GetAnthropicKey(id); err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-		return
-	}
-	if !admin && k.Owner != user {
-		c.JSON(http.StatusForbidden, gin.H{"error": "not yours"})
 		return
 	}
 	var body struct {
@@ -118,15 +103,10 @@ func apiToggleAnthropicKey(c *gin.Context) {
 
 func apiDeleteAnthropicKey(c *gin.Context) {
 	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
-	admin := c.GetString("auth_role") == roleAdmin
 	user := strings.TrimSpace(c.GetString("auth_sub"))
 	k, err := db.GetAnthropicKey(id)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-		return
-	}
-	if !admin && k.Owner != user {
-		c.JSON(http.StatusForbidden, gin.H{"error": "not yours"})
 		return
 	}
 	if err := db.DeleteAnthropicKey(id); err != nil {

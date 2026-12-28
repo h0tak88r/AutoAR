@@ -450,7 +450,7 @@ func gatherWriteup(ctx context.Context, f *db.Finding, w *db.FindingWriteup) (wr
 	mailboxes := l.live()
 	for _, a := range accounts {
 		note := hide(writeup.AccountNote(a.Note))
-		if noteNamesSecret(writeupRef.ReplaceAllString(note, "")) { // only an admin sees it on the page Test accounts too
+		if noteNamesSecret(writeupRef.ReplaceAllString(note, "")) {
 			note = p.secrets.put(writeup.AccountNote(a.Note))
 		}
 		acc := writeup.Account{ID: a.ID, Role: a.Role, Login: a.Login, LoginURL: a.LoginURL, Note: note,
@@ -884,9 +884,8 @@ type writeupView struct {
 	At       int64           `json:"updated_at,omitempty"`
 }
 
-// fillWriteup adds the check to a finding and, for an admin, the exact passwords and tokens
-// to its report.
-func fillWriteup(f *db.Finding, admin bool) *writeupView {
+// fillWriteup adds the check to a finding, and the exact passwords and tokens to its report.
+func fillWriteup(f *db.Finding) *writeupView {
 	w, err := db.GetFindingWriteup(f.ID)
 	if err == nil && w == nil && f.ReportMD != "" && f.Module != "platform-report" {
 		w = &db.FindingWriteup{} // written before AutoAR checked reports
@@ -903,14 +902,14 @@ func fillWriteup(f *db.Finding, admin bool) *writeupView {
 		v.Changed = res.Changed
 		v.Problem = firstNonEmptyStr(v.Problem, res.NoAI)
 	}
-	if admin && v.Secrets && len(w.Secrets) > 0 {
+	if v.Secrets && len(w.Secrets) > 0 {
 		f.ReportMD, v.Secrets = (&writeup.Vault{Values: w.Secrets}).Fill(f.ReportMD), false
 	}
 	return v
 }
 
 // keepWriteupSecrets puts {{secret-1}} in place of the passwords and tokens of a text that
-// somebody saves, new ones too: every member reads what is stored.
+// somebody saves, new ones too: they are stored sealed.
 func keepWriteupSecrets(id int64, text string) string {
 	if _, err := huntengine.Keys(); err != nil {
 		return text // nothing can be kept sealed

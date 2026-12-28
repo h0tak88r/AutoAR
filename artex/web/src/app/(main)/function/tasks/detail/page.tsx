@@ -271,7 +271,7 @@ function TaskDetailInner() {
   const archiving = state.requests.archive.pending;
   const resumingPlanning = state.requests.resumePlanning.pending;
 
-  const admin = isAdmin(useCurrentUser().role); // only an admin may read the profiles
+  const admin = isAdmin(useCurrentUser().role);
   React.useEffect(() => {
     if (!admin) return;
     api

@@ -140,12 +140,8 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 		return "", "", huntRefuse(http.StatusBadRequest, "The time limit must be between 0 (none) and %d minutes.", huntTimeoutMax)
 	case in.Workers < 0 || in.Workers > huntWorkersMax:
 		return "", "", huntRefuse(http.StatusBadRequest, "Workers must be between 1 and %d.", huntWorkersMax)
-	case len(in.TestAccountIDs) > 0 && role != roleAdmin:
-		return "", "", huntRefuse(http.StatusForbidden, "Only the admin can add test accounts to a hunt.")
 	case len(in.TestAccountIDs) > huntAccountsMax:
 		return "", "", huntRefuse(http.StatusBadRequest, "Choose at most %d test accounts.", huntAccountsMax)
-	case in.Signups && role != roleAdmin:
-		return "", "", huntRefuse(http.StatusForbidden, "Only the admin can let a hunt sign up.")
 	case strings.EqualFold(strings.TrimSpace(in.TaskMode), "ctf"):
 		// It goes on where a target slows a hunt down or bans it.
 		return "", "", huntRefuse(http.StatusBadRequest, "The mode CTF / lab is only for a lab of your own. Choose another mode for a hunt on a program.")
@@ -159,7 +155,7 @@ func createHuntTask(ctx context.Context, user, role string, in huntTaskInput) (s
 	if herr != nil {
 		return "", "", herr
 	}
-	if in.TestAccountIDs == nil && role == roleAdmin {
+	if in.TestAccountIDs == nil {
 		if in.TestAccountIDs, herr = p.signedInAccounts(); herr != nil {
 			return "", "", herr
 		}

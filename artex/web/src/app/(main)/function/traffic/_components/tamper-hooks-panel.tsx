@@ -115,7 +115,6 @@ function editorFromHook(h: TamperHook): EditorState {
 }
 
 export function TamperHooksPanel({ recentExchanges = [] }: { recentExchanges?: TrafficExchange[] }) {
-  // Members see which hooks run; only an admin may write, test or switch them.
   const admin = isAdmin(useCurrentUser().role);
   const [state, dispatch] = React.useReducer(tamperHooksPanelReducer, initialTamperHooksPanelState);
   const { list, editor, deleteTarget, versionHistory, dryRun, requests } = state;

@@ -164,12 +164,10 @@ func allowForcedProgramsRefresh() bool {
 }
 
 // redactProgramStats strips the account owner's private H1 stats (reports,
-// earnings) and account labels from rows served to non-admins. Mutates the
-// given (request-local) slice.
+// earnings) from rows served to members. Mutates the given (request-local) slice.
 func redactProgramStats(programs []ProgramSummary) {
 	for i := range programs {
 		programs[i].Stats = ProgramStats{}
-		programs[i].Sources = nil
 	}
 }
 
@@ -182,9 +180,9 @@ func apiListPrograms(c *gin.Context) {
 	if !isAdmin && (sortBy == "reports" || sortBy == "bounty") {
 		sortBy = "name" // those orders would leak the redacted earnings ranking
 	}
-	// GET with a side effect: only an admin may force the ~20-minute upstream
-	// rebuild, and at most once per programsForcedRefreshMinGap.
-	forceRefresh := c.DefaultQuery("refresh", "false") == "true" && isAdmin && allowForcedProgramsRefresh()
+	// GET with a side effect: the ~20-minute upstream rebuild starts at most once per
+	// programsForcedRefreshMinGap.
+	forceRefresh := c.DefaultQuery("refresh", "false") == "true" && allowForcedProgramsRefresh()
 
 	// The DB-backed cache is only usable when a DB is configured. Without it we
 	// skip all cache/background-refresh logic and just do a live fetch (the

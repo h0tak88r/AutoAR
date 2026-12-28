@@ -286,34 +286,31 @@ func apiProgramDetail(c *gin.Context) {
 	intel, _ := db.GetProgramIntel(platform, handle)
 	out["intel"] = intel
 
-	// Credential STATUS only, admins only — members don't get the credentials
-	// surface, and no secret ever leaves this endpoint.
-	if c.GetString("auth_role") == roleAdmin {
-		var cd *programDetailCreds
-		if watches, err := db.ListCredentialWatches(); err == nil {
-			for _, w := range watches {
-				if strings.EqualFold(w.Platform, platform) && strings.EqualFold(w.ProgramSlug, handle) {
-					cd = &programDetailCreds{Watched: true, AutoClaim: w.AutoClaim}
-					break
-				}
+	// Credential STATUS only: no secret ever leaves this endpoint.
+	var cd *programDetailCreds
+	if watches, err := db.ListCredentialWatches(); err == nil {
+		for _, w := range watches {
+			if strings.EqualFold(w.Platform, platform) && strings.EqualFold(w.ProgramSlug, handle) {
+				cd = &programDetailCreds{Watched: true, AutoClaim: w.AutoClaim}
+				break
 			}
 		}
-		if creds, err := db.ListProgramCredentials(platform); err == nil {
-			for _, pc := range creds {
-				if !strings.EqualFold(pc.ProgramSlug, handle) {
-					continue
-				}
-				if cd == nil {
-					cd = &programDetailCreds{}
-				}
-				cd.Status = pc.Status
-				if pc.ClaimedAt > cd.ClaimedAt {
-					cd.ClaimedAt = pc.ClaimedAt
-				}
-			}
-		}
-		out["credentials"] = cd // nil marshals to null
 	}
+	if creds, err := db.ListProgramCredentials(platform); err == nil {
+		for _, pc := range creds {
+			if !strings.EqualFold(pc.ProgramSlug, handle) {
+				continue
+			}
+			if cd == nil {
+				cd = &programDetailCreds{}
+			}
+			cd.Status = pc.Status
+			if pc.ClaimedAt > cd.ClaimedAt {
+				cd.ClaimedAt = pc.ClaimedAt
+			}
+		}
+	}
+	out["credentials"] = cd // nil marshals to null
 
 	c.JSON(http.StatusOK, out)
 }

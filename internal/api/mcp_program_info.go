@@ -200,7 +200,7 @@ func mcpSearchPolicies(role, q string, offset int) map[string]any {
 	if next > 0 {
 		out["next_offset"] = next
 	}
-	return mcpAnswer(role, out)
+	return mcpAnswer(out)
 }
 
 func mcpAddPolicy(out map[string]any, platform, handle string, offset int) {

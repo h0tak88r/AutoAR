@@ -458,7 +458,7 @@ func TestAnnouncementsAPI(t *testing.T) {
 // Members may use every announcements route, and nobody without a login.
 func TestAnnouncementsRoles(t *testing.T) {
 	for _, r := range [][2]string{{"GET", "/api/announcements"}, {"POST", "/api/announcements/read"}, {"POST", "/api/announcements/sync"}, {"GET", "/api/announcements/status"}} {
-		if memberAdminOnlyPath(r[0], r[1]) {
+		if memberClosedPath(r[1]) {
 			t.Errorf("%s %s is closed to members", r[0], r[1])
 		}
 	}

@@ -387,8 +387,8 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		reply(404, map[string]string{"error": "task not found"})
-	case parts[1] == "exploration" && r.Header.Get(huntengine.HeaderRole) != huntengine.RoleMember && !(r.Method == "GET" && e.reports && len(parts) > 3):
-		reply(403, map[string]string{"error": "members read the copy, so only what they may read goes into it"})
+	case parts[1] == "exploration" && r.Header.Get(huntengine.HeaderRole) != huntengine.RoleReader && !(r.Method == "GET" && e.reports && len(parts) > 3):
+		reply(403, map[string]string{"error": "the copy is read by many, so passwords and keys stay out of it"})
 	case route == "GET /api/exploration/findings":
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -798,16 +798,15 @@ func TestHuntEngineScopeRanges(t *testing.T) {
 	}
 }
 
-func TestHuntEngineTestAccountsAdminOnly(t *testing.T) {
+func TestHuntEngineTestAccounts(t *testing.T) {
 	huntTestDB(t)
 	newFakeEngine(t)
 	huntTestAccount(t, "app.acme.example", "acme")
-	if code, _, _ := huntReq(t, "member", "GET", "/api/hunt/engine/test-accounts?program=acme", nil); code != 403 {
-		t.Fatalf("member = %d", code)
-	}
-	code, out, raw := huntReq(t, "admin", "GET", "/api/hunt/engine/test-accounts?program=acme", nil)
-	if code != 200 || len(out["accounts"].([]any)) != 1 || strings.Contains(raw, "NEVER") || !strings.Contains(raw, "tester1") {
-		t.Fatalf("admin = %d %s", code, raw)
+	for _, role := range []string{"admin", "member"} {
+		code, out, raw := huntReq(t, role, "GET", "/api/hunt/engine/test-accounts?program=acme", nil)
+		if code != 200 || len(out["accounts"].([]any)) != 1 || strings.Contains(raw, "NEVER") || !strings.Contains(raw, "tester1") {
+			t.Fatalf("%s = %d %s", role, code, raw)
+		}
 	}
 }
 
@@ -1346,7 +1345,7 @@ func TestHuntEngineCreateRefusals(t *testing.T) {
 		"line break":         {"admin", req("targets", []string{"app.acme.example\nevil.example"}), 400, "not a valid target"},
 		"unknown program":    {"admin", req("handle", "nobody"), 404, "does not know"},
 		"no program":         {"admin", req("handle", ""), 400, "program"},
-		"member accounts":    {"member", req("test_account_ids", []int64{acc}), 403, "Only the admin"},
+		"by a member":        {"member", req("test_account_ids", []int64{acc, other}), 400, "another program"},
 		"foreign account":    {"admin", req("test_account_ids", []int64{other}), 400, "another program"},
 		"missing account":    {"admin", req("test_account_ids", []int64{9999}), 400, "does not exist"},
 		"negative timeout":   {"admin", req("timeout_minutes", -1), 400, "time limit"},

@@ -930,7 +930,7 @@ func (s *Server) pgListTools(w http.ResponseWriter, r *http.Request) {
 		applyTraceSearchDefaults(tool)
 		if !tool.System {
 			tool.Exec = maskToolExec(tool.Exec)
-			if isMember(r) {
+			if isReader(r) {
 				tool.Exec = nil // how a custom tool runs is part of the settings
 			}
 		}
@@ -2187,7 +2187,7 @@ func (s *Server) fsReadFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	if isMember(r) && !searchable(data) {
+	if isReader(r) && !searchable(data) {
 		writeErr(w, 413, "this file cannot be checked for keys, ask an admin")
 		return
 	}

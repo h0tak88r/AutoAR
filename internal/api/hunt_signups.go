@@ -47,7 +47,7 @@ const (
 	huntSignupsHas  = " Use the accounts it already has first, list_task_credentials shows them."
 	huntSignupsAsk  = " When a check cannot do without another one, tell the operator with ask_operator that the sign-ups are used up and what the account is for: the operator can allow %d more."
 
-	// huntMailAllEnv is the setting of the switch, "on" or empty. Only the admin changes it.
+	// huntMailAllEnv is the setting of the switch, "on" or empty. Only a person changes it.
 	huntMailAllEnv = "HUNT_MAIL_ALL"
 	huntMailAllOff = `This hunt reads only the mails to addresses it was given, because "Hunts may read all mail" is switched off in AutoAR's Settings, Integrations, on the Gmail card. Ask with ask_operator for a code or a link from another mailbox and name its address, or ask for that switch.`
 )
@@ -82,7 +82,7 @@ func checkHuntSignups(ctx context.Context) *huntError {
 
 func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 	// For the New hunt form, which offers sign-ups only when they work.
-	r.GET("/api/hunt/engine/signups", auth, requireAdmin(), func(c *gin.Context) {
+	r.GET("/api/hunt/engine/signups", auth, func(c *gin.Context) {
 		missing := huntSignupsMissing()
 		out := gin.H{"available": len(missing) == 0, "missing": missing}
 		if l, err := loadGmail(); err == nil && len(missing) == 0 {
@@ -99,8 +99,8 @@ func registerHuntSignupRoutes(r *gin.Engine, auth gin.HandlerFunc) {
 		c.JSON(http.StatusOK, out)
 	})
 	// How many addresses one hunt was given, and 5 more for it.
-	r.GET("/api/hunt/engine/signups/:task", auth, requireAdmin(), huntSignupsLeft)
-	r.POST("/api/hunt/engine/signups/:task/more", auth, requireAdmin(), huntSignupsMore)
+	r.GET("/api/hunt/engine/signups/:task", auth, huntSignupsLeft)
+	r.POST("/api/hunt/engine/signups/:task/more", auth, huntSignupsMore)
 	g := r.Group(huntengine.SignupsPath, huntEngineTokenOnly)
 	g.POST("/address", huntSignupAddress)
 	g.POST("/given", huntSignupsGiven)

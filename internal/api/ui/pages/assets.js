@@ -45,8 +45,6 @@
     const at = { tab: tab || p.get('tab'), q: p.get('q') || (tab === 'programs' && p.get('program')) || '', live: p.get('live') !== '0', f: { ...f }, page: Math.max(1, Math.trunc(num(p.get('page')))) };
     if (at.tab === 'apps') at.tab = 'scope'; // the mobile apps had a tab of their own
     for (const key of program ? [] : (TABS[at.tab] || {}).keys || []) if (p.get(key)) at.f[key] = p.get(key);
-    const { role = 'admin' } = window.state._me || {};
-    if (role !== 'admin') for (const key of (TABS[at.tab] || {}).adminKeys || []) delete at.f[key];
     return { at, program };
   }
   // is writes field==value. Spaces and brackets need quotes; a quote itself cannot be searched for.

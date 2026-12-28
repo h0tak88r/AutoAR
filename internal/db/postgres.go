@@ -2511,23 +2511,6 @@ func (p *PostgresDB) ListClaudePlans() ([]ClaudePlan, error) {
 	return out, rows.Err()
 }
 
-func (p *PostgresDB) ListClaudePlansOf(owner string) ([]ClaudePlan, error) {
-	rows, err := p.pool.Query(p.ctx, `SELECT id, label, token, owner, enabled, last_used_at, created_at FROM claude_plans WHERE owner = $1 ORDER BY label, id`, owner)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ClaudePlan
-	for rows.Next() {
-		var r ClaudePlan
-		if err := rows.Scan(&r.ID, &r.Label, &r.Token, &r.Owner, &r.Enabled, &r.LastUsedAt, &r.CreatedAt); err != nil {
-			continue
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
 func (p *PostgresDB) InsertClaudePlan(plan ClaudePlan) (int64, error) {
 	var id int64
 	err := p.pool.QueryRow(p.ctx, `INSERT INTO claude_plans (label, token, owner, enabled) VALUES ($1, $2, $3, $4) RETURNING id`,
@@ -2581,23 +2564,6 @@ func (p *PostgresDB) EnabledClaudePlanTokens() ([]ClaudePlanToken, error) {
 
 func (p *PostgresDB) ListAnthropicKeys() ([]AnthropicKey, error) {
 	rows, err := p.pool.Query(p.ctx, `SELECT id, label, key, owner, enabled, last_used_at, created_at FROM anthropic_keys ORDER BY owner, label, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []AnthropicKey
-	for rows.Next() {
-		var r AnthropicKey
-		if err := rows.Scan(&r.ID, &r.Label, &r.Key, &r.Owner, &r.Enabled, &r.LastUsedAt, &r.CreatedAt); err != nil {
-			continue
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-func (p *PostgresDB) ListAnthropicKeysOf(owner string) ([]AnthropicKey, error) {
-	rows, err := p.pool.Query(p.ctx, `SELECT id, label, key, owner, enabled, last_used_at, created_at FROM anthropic_keys WHERE owner = $1 ORDER BY label, id`, owner)
 	if err != nil {
 		return nil, err
 	}
