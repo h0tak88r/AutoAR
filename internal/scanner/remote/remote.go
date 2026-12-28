@@ -27,6 +27,14 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+func sanitizePath(path string) (string, error) {
+	clean := filepath.Clean(path)
+	if strings.Contains(clean, "..") {
+		return "", fmt.Errorf("path contains traversal: %q", path)
+	}
+	return clean, nil
+}
+
 func hostKeyCallback(node *db.ScanNode) ssh.HostKeyCallback {
 	if node.HostKey == "" {
 		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
@@ -80,14 +88,41 @@ func sshClient(node *db.ScanNode) (*ssh.Client, error) {
 	return ssh.Dial("tcp", addr, config)
 }
 
-func sshRun(client *ssh.Client, cmd string) (string, error) {
+func sshMkdir(client *ssh.Client, path string) error {
+	if !safePathRe.MatchString(path) {
+		return fmt.Errorf("unsafe remote path: %q", path)
+	}
 	sess, err := client.NewSession()
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer sess.Close()
-	out, err := sess.CombinedOutput(cmd)
-	return string(out), err
+	return sess.Run("mkdir -p " + shellQuote(path))
+}
+
+func sshRm(client *ssh.Client, path string) {
+	if !safePathRe.MatchString(path) {
+		return
+	}
+	sess, err := client.NewSession()
+	if err != nil {
+		return
+	}
+	defer sess.Close()
+	_ = sess.Run("rm -rf " + shellQuote(path))
+}
+
+func sshLs(client *ssh.Client, path string) string {
+	if !safePathRe.MatchString(path) {
+		return ""
+	}
+	sess, err := client.NewSession()
+	if err != nil {
+		return ""
+	}
+	defer sess.Close()
+	out, _ := sess.CombinedOutput("ls -la " + shellQuote(path) + " 2>&1")
+	return string(out)
 }
 
 func uploadViaCat(client *ssh.Client, data []byte, remotePath string) error {
@@ -107,7 +142,11 @@ func downloadViaCat(client *ssh.Client, remotePath, localPath string) error {
 	if !safePathRe.MatchString(remotePath) {
 		return fmt.Errorf("unsafe remote path: %q", remotePath)
 	}
-	localPath = filepath.Clean(localPath)
+	var err error
+	localPath, err = sanitizePath(localPath)
+	if err != nil {
+		return err
+	}
 	sess, err := client.NewSession()
 	if err != nil {
 		return err
@@ -134,9 +173,19 @@ func downloadViaCat(client *ssh.Client, remotePath, localPath string) error {
 }
 
 func RunNuclei(ctx context.Context, targetFile, templatePath string, threads int, outputFile string) (bool, error) {
-	targetFile = filepath.Clean(targetFile)
-	templatePath = filepath.Clean(templatePath)
-	outputFile = filepath.Clean(outputFile)
+	var err error
+	targetFile, err = sanitizePath(targetFile)
+	if err != nil {
+		return false, fmt.Errorf("target file: %w", err)
+	}
+	templatePath, err = sanitizePath(templatePath)
+	if err != nil {
+		return false, fmt.Errorf("template path: %w", err)
+	}
+	outputFile, err = sanitizePath(outputFile)
+	if err != nil {
+		return false, fmt.Errorf("output file: %w", err)
+	}
 
 	nodes, err := db.HealthyScanNodes()
 	if err != nil || len(nodes) == 0 {
@@ -157,13 +206,11 @@ func RunNuclei(ctx context.Context, targetFile, templatePath string, threads int
 
 	jobID := fmt.Sprintf("autoar-%d", time.Now().UnixMilli())
 	remoteDir := "/tmp/" + jobID
-	if _, err := sshRun(client, "mkdir -p "+shellQuote(remoteDir)); err != nil {
+	if err := sshMkdir(client, remoteDir); err != nil {
 		log.Infof("[REMOTE] mkdir failed on %q: %v — falling back to local", node.Label, err)
 		return false, nil
 	}
-	defer func() {
-		_, _ = sshRun(client, "rm -rf "+shellQuote(remoteDir))
-	}()
+	defer sshRm(client, remoteDir)
 
 	targetData, err := os.ReadFile(targetFile)
 	if err != nil {
@@ -187,7 +234,7 @@ func RunNuclei(ctx context.Context, targetFile, templatePath string, threads int
 			templateFlag = "-t " + shellQuote("~/nuclei-templates/"+base+"/")
 		} else {
 			remoteTmplDir := remoteDir + "/templates"
-			if _, err := sshRun(client, "mkdir -p "+shellQuote(remoteTmplDir)); err != nil {
+			if err := sshMkdir(client, remoteTmplDir); err != nil {
 				return false, nil
 			}
 			if err := uploadTemplateDir(client, templatePath, remoteTmplDir); err != nil {
@@ -209,6 +256,9 @@ func RunNuclei(ctx context.Context, targetFile, templatePath string, threads int
 		templateFlag = "-t " + shellQuote(remoteTmpl)
 	}
 
+	if !safePathRe.MatchString(remoteTargets) || !safePathRe.MatchString(remoteOut) {
+		return true, fmt.Errorf("unsafe remote paths")
+	}
 	cmd := fmt.Sprintf("nuclei %s -l %s -jsonl -o %s -c %d -bs %d -hbs %d -duc -silent 2>/dev/null; echo EXIT:$?",
 		templateFlag, shellQuote(remoteTargets), shellQuote(remoteOut),
 		max(1, threads), max(1, min(threads, 25)), max(1, min(threads, 10)))
@@ -217,7 +267,13 @@ func RunNuclei(ctx context.Context, targetFile, templatePath string, threads int
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := sshRun(client, cmd)
+		sess, err := client.NewSession()
+		if err != nil {
+			done <- err
+			return
+		}
+		defer sess.Close()
+		_, err = sess.CombinedOutput(cmd)
 		done <- err
 	}()
 
@@ -235,7 +291,7 @@ func RunNuclei(ctx context.Context, targetFile, templatePath string, threads int
 		return true, fmt.Errorf("local output dir: %w", err)
 	}
 	if err := downloadViaCat(client, remoteOut, outputFile); err != nil {
-		checkOut, _ := sshRun(client, "ls -la "+shellQuote(remoteOut)+" 2>&1")
+		checkOut := sshLs(client, remoteOut)
 		log.Infof("[REMOTE] download results from %q failed: %v (ls: %s)", node.Label, err, strings.TrimSpace(checkOut))
 		if strings.Contains(checkOut, "No such file") {
 			if err := os.WriteFile(outputFile, nil, 0o644); err != nil {
@@ -252,10 +308,18 @@ func RunNuclei(ctx context.Context, targetFile, templatePath string, threads int
 }
 
 func uploadTemplateDir(client *ssh.Client, localDir, remoteDir string) error {
-	localDir = filepath.Clean(localDir)
-	return filepath.WalkDir(localDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
+	var err error
+	localDir, err = sanitizePath(localDir)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(localDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		path, pathErr := sanitizePath(path)
+		if pathErr != nil {
+			return pathErr
 		}
 		rel, _ := filepath.Rel(localDir, path)
 		remotePath := remoteDir + "/" + rel
@@ -263,8 +327,7 @@ func uploadTemplateDir(client *ssh.Client, localDir, remoteDir string) error {
 			return fmt.Errorf("unsafe remote path: %q", remotePath)
 		}
 		if d.IsDir() {
-			_, err := sshRun(client, "mkdir -p "+shellQuote(remotePath))
-			return err
+			return sshMkdir(client, remotePath)
 		}
 		if !strings.HasSuffix(path, ".yaml") && !strings.HasSuffix(path, ".yml") {
 			return nil
@@ -278,7 +341,11 @@ func uploadTemplateDir(client *ssh.Client, localDir, remoteDir string) error {
 }
 
 func countLines(path string) int {
-	data, err := os.ReadFile(filepath.Clean(path))
+	safe, err := sanitizePath(path)
+	if err != nil {
+		return 0
+	}
+	data, err := os.ReadFile(safe)
 	if err != nil || len(data) == 0 {
 		return 0
 	}
