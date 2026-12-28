@@ -868,6 +868,12 @@ func SetupAPI() *gin.Engine {
 		apiGroup.GET("/nuclei/templates", apiListNucleiTemplates)
 		// Security Lab — JWT HMAC secret brute-force (client-side analyzer calls this)
 		apiGroup.POST("/jwt/brute", apiJWTBrute)
+		// Claude subscription plans: members add their own, admin sees all.
+		apiGroup.GET("/claude-plans", apiListClaudePlans)
+		apiGroup.POST("/claude-plans", apiAddClaudePlan)
+		apiGroup.POST("/claude-plans/:id/toggle", apiToggleClaudePlan)
+		apiGroup.DELETE("/claude-plans/:id", apiDeleteClaudePlan)
+
 		// Report Templates: for admins and members alike.
 		apiGroup.GET("/report-templates", apiListReportTemplates)
 		apiGroup.GET("/report-templates/export", apiExportReportTemplates)

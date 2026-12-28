@@ -226,7 +226,7 @@
  </div>
  <div class="st-card" id="report-templates-container"></div>`);
 
- const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link', hunts: 'target' };
+ const TAB_ICONS = { platforms: 'user', keys: 'key', ai: 'zap', 'claude-plans': 'cpu', notifications: 'bell', timeouts: 'sliders', templates: 'file', users: 'users', status: 'server', mcp: 'code', integrations: 'link', hunts: 'target' };
 
  function exchangeRow(cfg, id, name, url, permission) {
  const keySet = cfg[`${id}_key_set`], secretSet = cfg[`${id}_secret_set`];
@@ -287,10 +287,14 @@
  window.state._settingsTab = 'templates';
  window.history.replaceState(null, '', '/settings');
  }
- // Of Settings a member gets the report templates and nothing else.
+ // Of Settings a member gets the report templates and their Claude plans.
  if (!(window.state._me && window.state._me.role === 'admin')) {
- el.innerHTML = `<div class="settings-shell is-single">${reportTemplatesSection}</div>`;
+ el.innerHTML = `<div class="settings-shell is-single">
+ ${claudePlansSection()}
+ <div style="margin-top:var(--gap-lg)">${reportTemplatesSection}</div>
+ </div>`;
  window.renderReportTemplates();
+ loadClaudePlans();
  return;
  }
 
@@ -312,6 +316,7 @@
  ${navBtn('platforms', 'Platforms', 'Your bug bounty accounts')}
  ${navBtn('keys', 'Keys', 'Recon sources and exchanges')}
  ${navBtn('ai', 'AI Providers', 'Keys &amp; models')}
+ ${navBtn('claude-plans', 'Claude Plans', 'Subscription accounts for hunts')}
  ${navBtn('notifications', 'Notifications', 'Discord channels')}
  ${navBtn('timeouts', 'Scans &amp; Timeouts', 'Limits, CVE runs, watchers, proxies')}
  ${navBtn('hunts', 'Hunts', 'Hosts, limits, workers, messages, logs')}
@@ -354,6 +359,9 @@
 
  ${section('ai', 'AI providers', about('One provider answers every AI feature. The fallbacks step in when it fails.'), `
  <div id="ai-providers-panel">${card(note('Loading…'))}</div>`)}
+
+ ${section('claude-plans', 'Claude Plans', about('Subscription accounts whose Claude plan hunts can use. Members add their own.'), `
+ ${claudePlansSection()}`)}
 
  ${section('platforms', 'Platforms', about('Every account that is on is asked for its programs and their scope.'), `
  <div id="settings-accounts-manager">${card(note('Loading…'))}</div>`, button('Test all', 'checkAllAccounts()'))}
@@ -450,6 +458,7 @@
  window.renderReportTemplates();
  loadAuditLog();
  loadAIProviders();
+ loadClaudePlans();
  loadHealthPanel();
  }
 
@@ -2089,6 +2098,9 @@
  saveGmailAliases,
  saveGmailAllMail,
  copyGmailRedirect,
+ saveClaudePlan,
+ toggleClaudePlan,
+ deleteClaudePlan,
  };
 
  // ── MCP server (admin-only) ──────────────────────────────────────────────
@@ -2370,4 +2382,86 @@
      window.showToast('error', 'Copy blocked', 'The address is selected, press ⌘C / Ctrl+C.');
    }
  }
+
+ // ── Claude Plans (subscription accounts for hunts) ─────────────────────────
+ function claudePlansSection() {
+   return `<div class="st-card" id="claude-plans-card">
+     <div class="st-item">
+       <div class="st-edit" id="claude-plan-form" style="display:none">
+         <div class="st-fields">
+           <div class="st-field"><label for="cp-label">Label</label><div class="st-in"><input type="text" id="cp-label" class="form-control premium-input" placeholder="e.g. My plan"></div></div>
+           <div class="st-field"><label for="cp-token">Token</label><div class="st-in"><input type="password" id="cp-token" class="form-control premium-input" placeholder="From: claude setup-token"></div></div>
+         </div>
+         <div class="st-actions"><button class="btn-primary btn-sm" onclick="window.SettingsPage.saveClaudePlan()">Save</button> <button class="btn-flat btn-sm" onclick="document.getElementById('claude-plan-form').style.display='none'">Cancel</button></div>
+       </div>
+     </div>
+     <div id="claude-plans-list">${note('Loading…')}</div>
+     <div class="st-item"><div class="st-actions"><button class="btn-flat btn-sm" onclick="document.getElementById('claude-plan-form').style.display=''">+ Add account</button></div></div>
+   </div>`;
+ }
+
+ async function loadClaudePlans() {
+   const list = document.getElementById('claude-plans-list');
+   if (!list) return;
+   try {
+     const data = await window.apiFetch('/api/claude-plans');
+     const plans = (data && data.plans) || [];
+     if (!plans.length) { list.innerHTML = note('No Claude subscription accounts yet. Add one below.'); return; }
+     const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
+     list.innerHTML = plans.map(p => {
+       const owner = isAdmin && p.owner ? `<span class="st-chip">${escValue(p.owner)}</span>` : '';
+       const on = p.enabled ? 'ok' : 'off';
+       const last = p.last_used_at ? `Last used ${new Date(p.last_used_at).toLocaleString()}` : 'Never used';
+       return `<div class="st-item" data-cp-id="${p.id}">
+         <div class="st-row">
+           <div class="st-col"><strong>${escValue(p.label)}</strong> ${owner} <span class="st-chip ${on}">${p.enabled ? 'On' : 'Off'}</span></div>
+           <div class="st-col is-hint">${last}</div>
+           <div class="st-col is-act">
+             <button class="btn-flat btn-xs" onclick="window.SettingsPage.toggleClaudePlan(${p.id}, ${!p.enabled})">${p.enabled ? 'Disable' : 'Enable'}</button>
+             <button class="btn-flat btn-xs is-danger" onclick="window.SettingsPage.deleteClaudePlan(${p.id}, '${escValue(p.label)}')">Remove</button>
+           </div>
+         </div>
+       </div>`;
+     }).join('');
+   } catch (e) {
+     list.innerHTML = note(`Could not load plans: ${escValue(e.message || String(e))}`);
+   }
+ }
+
+ async function saveClaudePlan() {
+   const label = document.getElementById('cp-label').value.trim();
+   const token = document.getElementById('cp-token').value.trim();
+   if (!label || !token) { window.showToast('error', 'Missing', 'Label and token are required.'); return; }
+   try {
+     await window.apiPost('/api/claude-plans', { label, token });
+     document.getElementById('cp-label').value = '';
+     document.getElementById('cp-token').value = '';
+     document.getElementById('claude-plan-form').style.display = 'none';
+     window.showToast('success', 'Saved', `Plan "${label}" added.`);
+     loadClaudePlans();
+   } catch (e) {
+     window.showToast('error', 'Not saved', e.message || String(e));
+   }
+ }
+
+ async function toggleClaudePlan(id, enabled) {
+   try {
+     await window.apiPost(`/api/claude-plans/${id}/toggle`, { enabled });
+     loadClaudePlans();
+   } catch (e) {
+     window.showToast('error', 'Error', e.message || String(e));
+   }
+ }
+
+ async function deleteClaudePlan(id, label) {
+   if (!await window.uiConfirm(`Remove plan "${label}"? Hunts will no longer use it.`, { confirmLabel: 'Remove', danger: true })) return;
+   try {
+     await window.apiDelete(`/api/claude-plans/${id}`);
+     window.showToast('success', 'Removed', `Plan "${label}" removed.`);
+     loadClaudePlans();
+   } catch (e) {
+     window.showToast('error', 'Not removed', e.message || String(e));
+   }
+ }
+
 })();

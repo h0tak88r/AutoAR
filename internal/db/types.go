@@ -230,6 +230,16 @@ type DB interface {
 	UpdateBBPAccountToken(id int64, token string) error
 	DeleteBBPAccount(id int64) error
 
+	// Claude subscription accounts (multi-account pool for hunts).
+	ListClaudePlans() ([]ClaudePlan, error)
+	ListClaudePlansOf(owner string) ([]ClaudePlan, error)
+	InsertClaudePlan(p ClaudePlan) (int64, error)
+	SetClaudePlanEnabled(id int64, enabled bool) error
+	TouchClaudePlan(id int64) error
+	DeleteClaudePlan(id int64) error
+	GetClaudePlan(id int64) (*ClaudePlan, error)
+	EnabledClaudePlanTokens() ([]ClaudePlanToken, error)
+
 	// Dashboard users (multi-user auth: roles admin/viewer, shared workspace).
 	ListUsers() ([]User, error)
 	GetUserByID(id int64) (*User, error)

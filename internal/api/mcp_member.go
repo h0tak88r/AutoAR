@@ -74,6 +74,8 @@ var mcpMemberTools = map[string]bool{
 	"graph": true,
 	// everybody edits them on their page
 	"report_templates": true,
+	// members add their own Claude subscription accounts
+	"claude_plans": true,
 }
 
 // mcpAdminOnlyTools documents the deliberate exclusions (the test requires every
