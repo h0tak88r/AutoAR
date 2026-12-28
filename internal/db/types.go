@@ -256,6 +256,7 @@ type DB interface {
 	UpdateScanNode(n ScanNode) error
 	SetScanNodeEnabled(id int64, enabled bool) error
 	SetScanNodeHealth(id int64, healthy bool, nucleiVersion, checkError string) error
+	SetScanNodeHostKey(id int64, hostKey string) error
 	DeleteScanNode(id int64) error
 	GetScanNode(id int64) (*ScanNode, error)
 	HealthyScanNodes() ([]ScanNode, error)

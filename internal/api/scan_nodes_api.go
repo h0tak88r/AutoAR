@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/base64"
 	"fmt"
 	"log"
 	"net"
@@ -14,6 +15,36 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/huntengine"
 	"golang.org/x/crypto/ssh"
 )
+
+func nodeHostKeyCallback(node *db.ScanNode) ssh.HostKeyCallback {
+	if node.HostKey == "" {
+		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			encoded := key.Type() + " " + base64.StdEncoding.EncodeToString(key.Marshal())
+			_ = db.SetScanNodeHostKey(node.ID, encoded)
+			node.HostKey = encoded
+			return nil
+		}
+	}
+	parts := strings.SplitN(node.HostKey, " ", 2)
+	if len(parts) != 2 {
+		return func(_ string, _ net.Addr, _ ssh.PublicKey) error {
+			return fmt.Errorf("malformed stored host key")
+		}
+	}
+	raw, err := base64.StdEncoding.DecodeString(parts[1])
+	if err != nil {
+		return func(_ string, _ net.Addr, _ ssh.PublicKey) error {
+			return fmt.Errorf("corrupted stored host key: %w", err)
+		}
+	}
+	storedKey, err := ssh.ParsePublicKey(raw)
+	if err != nil {
+		return func(_ string, _ net.Addr, _ ssh.PublicKey) error {
+			return fmt.Errorf("invalid stored host key: %w", err)
+		}
+	}
+	return ssh.FixedHostKey(storedKey)
+}
 
 func apiListScanNodes(c *gin.Context) {
 	nodes, err := db.ListScanNodes()
@@ -171,7 +202,7 @@ func checkScanNodeHealth(node *db.ScanNode) {
 	config := &ssh.ClientConfig{
 		User:            node.User,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: nodeHostKeyCallback(node),
 		Timeout:         15 * time.Second,
 	}
 	addr := net.JoinHostPort(node.Host, strconv.Itoa(node.Port))
@@ -218,7 +249,7 @@ func ScanNodeSSHClient(node *db.ScanNode) (*ssh.Client, error) {
 	config := &ssh.ClientConfig{
 		User:            node.User,
 		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: nodeHostKeyCallback(node),
 		Timeout:         30 * time.Second,
 	}
 	addr := net.JoinHostPort(node.Host, strconv.Itoa(node.Port))

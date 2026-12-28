@@ -677,6 +677,7 @@ func (p *PostgresDB) InitSchema() error {
 			port             INTEGER NOT NULL DEFAULT 22,
 			ssh_user         TEXT NOT NULL DEFAULT 'root',
 			ssh_key          TEXT NOT NULL,
+			host_key         TEXT NOT NULL DEFAULT '',
 			enabled          BOOLEAN NOT NULL DEFAULT TRUE,
 			healthy          BOOLEAN NOT NULL DEFAULT FALSE,
 			nuclei_version   TEXT NOT NULL DEFAULT '',
@@ -2662,11 +2663,11 @@ func (p *PostgresDB) EnabledAnthropicKeyTokens() ([]AnthropicKeyToken, error) {
 
 // ── Scan nodes ───────────────────────────────────────────────────────────────
 
-const scanNodeCols = `id, label, host, port, ssh_user, ssh_key, enabled, healthy, nuclei_version, last_check_at, last_check_error, created_at`
+const scanNodeCols = `id, label, host, port, ssh_user, ssh_key, host_key, enabled, healthy, nuclei_version, last_check_at, last_check_error, created_at`
 
 func scanPgNode(s interface{ Scan(...any) error }) (ScanNode, error) {
 	var n ScanNode
-	err := s.Scan(&n.ID, &n.Label, &n.Host, &n.Port, &n.User, &n.SSHKey,
+	err := s.Scan(&n.ID, &n.Label, &n.Host, &n.Port, &n.User, &n.SSHKey, &n.HostKey,
 		&n.Enabled, &n.Healthy, &n.NucleiVersion, &n.LastCheckAt, &n.LastCheckError, &n.CreatedAt)
 	return n, err
 }
@@ -2709,6 +2710,11 @@ func (p *PostgresDB) SetScanNodeEnabled(id int64, enabled bool) error {
 func (p *PostgresDB) SetScanNodeHealth(id int64, healthy bool, nucleiVersion, checkError string) error {
 	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET healthy=$2, nuclei_version=$3, last_check_error=$4, last_check_at=NOW() WHERE id=$1`,
 		id, healthy, nucleiVersion, checkError)
+	return err
+}
+
+func (p *PostgresDB) SetScanNodeHostKey(id int64, hostKey string) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET host_key=$2 WHERE id=$1`, id, hostKey)
 	return err
 }
 

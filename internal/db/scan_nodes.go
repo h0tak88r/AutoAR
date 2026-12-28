@@ -10,6 +10,7 @@ type ScanNode struct {
 	Port           int    // SSH port
 	User           string // SSH username
 	SSHKey         string // sealed with AUTOAR_HUNT_SECRET
+	HostKey        string // TOFU SSH host key (base64 public key)
 	Enabled        bool
 	Healthy        bool
 	NucleiVersion  string
@@ -51,6 +52,13 @@ func SetScanNodeHealth(id int64, healthy bool, nucleiVersion, checkError string)
 		return err
 	}
 	return dbInstance.SetScanNodeHealth(id, healthy, nucleiVersion, checkError)
+}
+
+func SetScanNodeHostKey(id int64, hostKey string) error {
+	if err := Init(); err != nil {
+		return err
+	}
+	return dbInstance.SetScanNodeHostKey(id, hostKey)
 }
 
 func DeleteScanNode(id int64) error {
