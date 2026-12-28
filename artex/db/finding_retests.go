@@ -443,8 +443,13 @@ AND (conversation_id=$1 OR $1=0 AND conversation_id IN (SELECT conversation_id F
 // RetestSourceTask is the task whose finding the conversation retests, or 0 for
 // any other conversation.
 func (d *DB) RetestSourceTask(conversationID int64) (int64, error) {
+	return d.RetestSourceTaskContext(context.Background(), conversationID)
+}
+
+// RetestSourceTaskContext is RetestSourceTask honoring ctx.
+func (d *DB) RetestSourceTaskContext(ctx context.Context, conversationID int64) (int64, error) {
 	var id int64
-	err := d.QueryRow(`SELECT COALESCE(f.task_id,0) FROM finding_retests r JOIN findings f ON f.id=r.finding_id
+	err := d.QueryRowContext(ctx, `SELECT COALESCE(f.task_id,0) FROM finding_retests r JOIN findings f ON f.id=r.finding_id
 WHERE r.conversation_id=$1 ORDER BY r.id DESC LIMIT 1`, conversationID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil

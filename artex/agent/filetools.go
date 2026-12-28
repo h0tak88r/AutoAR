@@ -203,10 +203,13 @@ func (w *workRoot) capture(s string) string {
 	return s
 }
 
+const confinedMaxReadBytes int64 = 32 << 20
+
 var (
 	errOutsideWorkDir = errors.New("outside the working directory")
 	errNotRegular     = errors.New("not a regular file")
 	errHardLinked     = errors.New("the file has other hard links, which can lead outside the working directory")
+	errFileTooLarge   = errors.New("file exceeds maximum readable size")
 )
 
 // openWorkRoot opens dir, which must lie strictly below base. base is set by the
@@ -287,24 +290,46 @@ func refuseOutsidePath() actool.Result {
 	return actool.Errorf(`Error: path is outside the working directory. Use a relative path or "." for the working directory. Other tasks' files, other intent directories and symlinks leading outside are off limits. Workers can use ../shared where supported. For saved tool output, ` + savedFileHint)
 }
 
-// readFile reads a regular file inside the root. A file with more than one hard
-// link is refused: a link made in the working directory to a file outside it would
-// otherwise be read with the server's rights.
+// readFile reads a regular file inside the root up to confinedMaxReadBytes. A
+// file with more than one hard link is refused: a link made in the working
+// directory to a file outside it would otherwise be read with the server's
+// rights. Files larger than the cap are rejected before whole-file allocation.
 func (w *workRoot) readFile(rel string) ([]byte, error) {
+	return w.readFileLimit(rel, confinedMaxReadBytes)
+}
+
+func (w *workRoot) readFileLimit(rel string, maxBytes int64) ([]byte, error) {
 	if fi, err := w.Stat(rel); err != nil {
 		return nil, err
 	} else if !fi.Mode().IsRegular() {
 		return nil, errNotRegular
+	} else if fi.Size() > maxBytes {
+		return nil, fmt.Errorf("%w (%d bytes; max %d bytes); use Bash tools like head/tail/sed or Grep to inspect slices", errFileTooLarge, fi.Size(), maxBytes)
 	}
 	f, err := w.Open(rel)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if err := checkOpened(f); err != nil {
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+		return nil, err
+	case !fi.Mode().IsRegular():
+		return nil, errNotRegular
+	case extraHardLinks(fi):
+		return nil, errHardLinked
+	case fi.Size() > maxBytes:
+		return nil, fmt.Errorf("%w (%d bytes; max %d bytes); use Bash tools like head/tail/sed or Grep to inspect slices", errFileTooLarge, fi.Size(), maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(f)
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%w (exceeds max %d bytes); use Bash tools like head/tail/sed or Grep to inspect slices", errFileTooLarge, maxBytes)
+	}
+	return data, nil
 }
 
 // Probe only the binary prefix before allocating the bounded text buffer.

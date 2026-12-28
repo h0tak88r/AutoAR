@@ -1,4 +1,4 @@
-import { createTrafficPageState, trafficPageReducer } from "./traffic-page.reducer.ts";
+import { createTrafficPageState, normalizeTrafficTaskId, trafficPageReducer } from "./traffic-page.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -9,6 +9,7 @@ test("debounce applies every input trimmed and resets to the first page", () => 
   const s = reduce([
     { type: "pagination/pageChanged", page: 3 },
     input("host", " example.test "),
+    input("taskId", " 0042 "),
     input("respMax", "1024 "),
     input("since", "2026-06-01T08:00:00"),
     input("until", "2026-06-01T09:00:00"),
@@ -17,6 +18,7 @@ test("debounce applies every input trimmed and resets to the first page", () => 
   assert.deepEqual(s.filters.applied, {
     host: "example.test",
     query: "",
+    taskId: "42",
     body: "",
     path: "",
     respMin: "",
@@ -42,6 +44,7 @@ test("debounce with unchanged trimmed values returns the same state", () => {
 test("clearing advanced filters keeps host/query and resets the page only if something applied", () => {
   const filtered = reduce([
     input("host", "a.test"),
+    input("taskId", "42"),
     input("body", "token"),
     input("since", "2026-06-01T08:00:00"),
     input("until", "2026-06-01T09:00:00"),
@@ -51,6 +54,8 @@ test("clearing advanced filters keeps host/query and resets the page only if som
   ]);
   const cleared = trafficPageReducer(filtered, { type: "advancedFiltersCleared" });
   assert.equal(cleared.filters.applied.host, "a.test");
+  assert.equal(cleared.filters.input.taskId, "");
+  assert.equal(cleared.filters.applied.taskId, "");
   assert.equal(cleared.filters.input.body, "");
   assert.equal(cleared.filters.applied.body, "");
   for (const slice of [cleared.filters.input, cleared.filters.applied]) {
@@ -65,6 +70,72 @@ test("clearing advanced filters keeps host/query and resets the page only if som
   const s = trafficPageReducer(pending, { type: "advancedFiltersCleared" });
   assert.equal(s.filters.input.path, "");
   assert.equal(s.pagination.page, 3);
+});
+
+test("task ID filters preserve exact int64 values and refuse malformed or out-of-range input", () => {
+  for (const [raw, normalized] of [
+    ["", ""],
+    [" 00042 ", "42"],
+    ["0", "0"],
+    ["9223372036854775807", "9223372036854775807"],
+    ["9223372036854775808", null],
+    ["99999999999999999999", null],
+    ["-1", null],
+    ["1.5", null],
+    ["1e3", null],
+    ["x42", null],
+    ["12 34", null],
+  ]) {
+    assert.equal(normalizeTrafficTaskId(raw), normalized);
+  }
+  const applied = reduce([input("taskId", "42"), { type: "filtersDebounced" }]);
+  const invalid = reduce([input("taskId", "43x"), { type: "filtersDebounced" }], applied);
+  assert.equal(invalid.filters.input.taskId, "43x");
+  assert.equal(invalid.filters.applied.taskId, "42");
+  const cleared = reduce([input("taskId", ""), { type: "filtersDebounced" }], invalid);
+  assert.equal(cleared.filters.applied.taskId, "");
+});
+
+test("changing a task filter resets page, rows and checked flows and ignores a stale response", () => {
+  const snapshot = { enabled: true, exchanges: [{ id: "old", task_id: "21" }] };
+  const previous = reduce([
+    input("taskId", "21"),
+    { type: "filtersDebounced" },
+    { type: "trafficLoaded", traffic: snapshot, taskId: "21" },
+    { type: "pagination/pageChanged", page: 2 },
+    { type: "flowsSelectionChanged", ids: ["old"], checked: true },
+  ]);
+  const typed = reduce([input("taskId", "42")], previous);
+  assert.equal(typed.list.traffic, snapshot);
+  const filtered = reduce([{ type: "filtersDebounced" }], typed);
+  assert.equal(filtered.pagination.page, 0);
+  assert.equal(filtered.list.traffic, null);
+  assert.equal(filtered.selection.size, 0);
+  assert.equal(reduce([{ type: "trafficLoaded", traffic: snapshot, taskId: "21" }], filtered), filtered);
+  const next = { enabled: true, exchanges: [{ id: "new", task_id: "42" }] };
+  assert.equal(reduce([{ type: "trafficLoaded", traffic: next, taskId: "42" }], filtered).list.traffic, next);
+});
+
+test("task history loading distinguishes a pending request, failed request and an empty result", () => {
+  const initial = createTrafficPageState();
+  assert.equal(initial.list.traffic, null);
+  assert.equal(initial.list.loadFailed, false);
+  const filtered = reduce([input("taskId", "42"), { type: "filtersDebounced" }], initial);
+  const stale = reduce([{ type: "trafficLoadFailed", taskId: "21" }], filtered);
+  assert.equal(stale, filtered);
+  const failed = reduce([{ type: "trafficLoadFailed", taskId: "42" }], filtered);
+  assert.equal(failed.list.traffic, null);
+  assert.equal(failed.list.loadFailed, true);
+  const retrying = reduce([{ type: "trafficLoadStarted", taskId: "42" }], failed);
+  assert.equal(retrying.list.loadFailed, false);
+  const empty = { enabled: false, count: 0, total: 0, exchanges: [] };
+  const loaded = reduce([{ type: "trafficLoaded", traffic: empty, taskId: "42" }], retrying);
+  assert.equal(loaded.list.traffic, empty);
+  assert.equal(loaded.list.loadFailed, false);
+  assert.equal(reduce([{ type: "trafficLoadFailed", taskId: "42" }], loaded), loaded);
+  const next = reduce([input("taskId", "43"), { type: "filtersDebounced" }], failed);
+  assert.equal(next.list.traffic, null);
+  assert.equal(next.list.loadFailed, false);
 });
 
 test("previous/next page clamp like the old functional updaters", () => {

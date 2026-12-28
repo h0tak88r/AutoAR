@@ -9,6 +9,7 @@ import {
   isCompanyScopeKind,
   normalizeCompanyScopeValue,
 } from "../company-scope";
+import { foldText } from "../task-list";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -314,6 +315,17 @@ function publicMockTask(task: Task): Task {
   if (blocker) item.archive_blocked_by_task_id = blocker;
   else delete item.archive_blocked_by_task_id;
   return item;
+}
+
+// GET /tasks?goal=excerpt: a long goal is an excerpt.
+function listedMockTask(task: Task): Task {
+  const item = publicMockTask(task);
+  const goal = [...item.goal];
+  if (goal.length <= 300) return item;
+  // Any value that follows the full goal will do here; the server sends a hash too.
+  let hash = 0;
+  for (const char of item.goal) hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 0x1_0000_0000;
+  return { ...item, goal: `${goal.slice(0, 300).join("")}…`, goal_truncated: true, goal_hash: hash.toString(16) };
 }
 
 function mockArchiveTask(taskID: string): MockTaskArchive {
@@ -1287,7 +1299,14 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── tasks ──
   if (path === "/tasks" && m === "GET") {
     sortMockTasks();
-    return { tasks: mockTasks.map(publicMockTask), active: mockActiveTask };
+    const listed = q.get("goal") === "excerpt" ? listedMockTask : publicMockTask;
+    return { tasks: mockTasks.map(listed), active: mockActiveTask };
+  }
+  if (path === "/tasks/search" && m === "GET") {
+    const text = foldText((q.get("q") ?? "").trim());
+    return {
+      ids: text ? mockTasks.filter((task) => foldText(task.goal).includes(text)).map((task) => task.id) : [],
+    };
   }
   if (path === "/tasks" && m === "POST") {
     let suffix = 1;
@@ -2477,7 +2496,20 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (path === "/traffic" && m === "DELETE") return { deleted: 0 };
   if (path === "/traffic/hosts" && m === "DELETE") return { deleted: (b.hosts as unknown[])?.length ?? 0 };
   if (path === "/traffic/hosts") return { hosts: D.trafficHosts };
-  if (path === "/traffic") return D.traffic;
+  if (path === "/traffic") {
+    const taskId = q.get("task_id");
+    if (!taskId) return D.traffic;
+    const exchanges = (D.traffic.exchanges ?? []).filter((exchange) => exchange.task_id === taskId);
+    const page = Math.max(0, Number(q.get("page")) || 0);
+    const size = Math.max(1, Number(q.get("size")) || 100);
+    return {
+      ...D.traffic,
+      total: exchanges.length,
+      page,
+      size,
+      exchanges: exchanges.slice(page * size, (page + 1) * size),
+    };
+  }
   if (path === "/traffic/exchange") return D.trafficStreamDetails[q.get("id") ?? ""] ?? D.trafficDetail;
   if (path === "/traffic/stream") {
     const direction = (q.get("direction") ?? "").trim().toLowerCase();

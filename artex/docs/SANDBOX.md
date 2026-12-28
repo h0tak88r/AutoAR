@@ -30,11 +30,18 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    `ARTEX_WORKER_EXTRA_BINDS` and `ARTEX_WORKER_EXTRA_BIND_ROOTS` are configured), and
    attached **only** to the per-task `internal: true` network `artex-task-<id>`.
    Task bridges require Docker Engine 28 or later. The runner requests isolated
-   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address. A daemon
-   rejection or a legacy task bridge with missing isolation stops setup. Before
-   upgrading, stop existing tasks and detach their containers, then remove the
-   old per-task bridges so the runner can recreate them. Workspaces are separate
-   from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
+   IPv4 and IPv6 gateway modes and inhibits the bridge IPv4 address, and inspects
+   every newly created or reused task bridge to verify those options took effect
+   (cleaning up and failing closed if a daemon silently drops them). A daemon
+   rejection or a legacy task bridge with missing isolation stops setup. Podman
+   ignores Docker's `com.docker.network.bridge.*` isolation options, so on
+   Podman the runner fails closed by default rather than attaching workers to an
+   unisolated bridge; set `ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE=1` on
+   `artex-runner` only if you explicitly accept that trade-off (recommended only
+   with rootless Podman or host firewall rules dropping bridge-to-host traffic).
+   Before upgrading, stop existing tasks and detach their containers, then
+   remove the old per-task bridges so the runner can recreate them. Workspaces
+   are separate from these networks. [Docker Engine 28 release notes](https://docs.docker.com/engine/release-notes/28/)
 4. **`artex-egress-<id>` (`artex-egress-proxy:local`)**: Attached to
    `artex-task-<id>` and `egress-net`. Enforces the task's domain suffix and CIDR
    allowlists (deny by default, blocking RFC1918, loopback, link-local, metadata
@@ -62,8 +69,13 @@ See the [Landlock guide](LANDLOCK.md) for the worker filesystem policy and its s
    15 minutes is closed. `TRACE` and `TRACK` get a 405, here and on the
    recording proxy; `RawHTTP` still sends them.
    Management overlay ranges `100.64.0.0/10` and `fd7a:115c:a1e0::/48`
-   (including mapped/NAT64/6to4 forms) are also denied regardless of scope,
-   including by panel tools using `EgressPolicy`. LLM/notification endpoint
+   (including mapped/NAT64/6to4 forms), RFC 8215 local-use NAT64 (`64:ff9b:1::/48`),
+   unspecified/link-local ranges, and 6to4 (`2002::/16`) forms of denied/private
+   IPv4 destinations are also denied regardless of scope, including by panel
+   tools using `EgressPolicy` (and IPv4 `exact_ip`/`cidr` deny rules also match
+   their `64:ff9b::/96` and `2002::/16` forms). Broad scopes such as `0.0.0.0/0`
+   or `::/0` never implicitly open loopback or local host interface addresses on
+   panel-side policies. LLM/notification endpoint
    exceptions do not open task egress. On upgrade, replace and verify existing
    task proxies before resuming tasks; a runner restart alone is insufficient.
    See [management-network destinations](../SECURITY.md#management-network-destinations).
@@ -488,19 +500,23 @@ proxies unchained and adds no capture NetworkPolicy rules or CA mount.
 
 ### Upstream proxy for task egress
 
-`ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP or SOCKS5 proxy. When it is set, the egress
-proxy of every task opens its connections to targets through it, recorded ones included, so that they
-come from the address of that proxy, for example the one that a client has allowed. Empty, the
-default, keeps the direct connection.
+`ARTEX_EGRESS_UPSTREAM_PROXY` on the runner names one HTTP, HTTPS, or SOCKS5
+proxy. When it is set, the egress proxy of every task opens its connections to
+targets through it, recorded ones included, so that they come from the address
+of that proxy, for example the one that a client has allowed. Empty, the
+default, keeps the direct connection. Runner health (`GET /v1/health`) reports
+`egress_upstream_proxy_configured` (boolean only; the URL and credentials are
+never exposed).
 
 ```
 ARTEX_EGRESS_UPSTREAM_PROXY=http://user:p%40ssword@proxy.example:3128
+ARTEX_EGRESS_UPSTREAM_PROXY=https://user:p%40ssword@proxy.example:8443
 ARTEX_EGRESS_UPSTREAM_PROXY=socks5://user:p%40ssword@10.0.0.5:1080
 ```
 
 - **The runner and the `artex-egress-proxy` image must both know the setting; 0.7.2 and older do not.**
   An older runner ignores it, and tasks connect directly: check that the start line in the log of the
-  runner has `upstream_proxy=true`. `docker-compose.ghcr.yml` pins 0.7.1, so set `ARTEX_IMAGE_TAG` to a
+  runner has `upstream_proxy=true`. `docker-compose.ghcr.yml` pins 0.7.2, so set `ARTEX_IMAGE_TAG` to a
   newer release there. An older egress proxy image cannot connect directly, because the runner adds the
   entry `needs-upstream-proxy` to its `ARTEX_SCOPE_CIDRS`. If the log of `artex-egress-<id>` says
   `invalid scope IP "needs-upstream-proxy"`, rebuild or pull that image: the egress proxy ended, and the
@@ -508,17 +524,19 @@ ARTEX_EGRESS_UPSTREAM_PROXY=socks5://user:p%40ssword@10.0.0.5:1080
 - **The policy decides first.** Scope, block rules, the check of the `Host` header, the never-list and
   the pinned address are as without the setting. The audit log gets one more entry per connection,
   `upstream_proxy`, written before the upstream proxy is asked; the entry with the outcome follows. The
-  upstream proxy sees allowed connections only, each as a `CONNECT` (HTTP) or a connect request (SOCKS5)
-  for the pinned `address:port`, plain HTTP included. It never gets a name to resolve.
-- **It fails closed.** If the upstream proxy cannot be reached, refuses its credentials or the
-  connection, or gives no answer within 12 seconds, the worker gets a `502` (SOCKS5 reply 1) and the log
-  has the decision `upstream_proxy_error`. No connection is made directly, and target health does not
-  count it. The `502` names the setting only for traffic that is not recorded; for recorded traffic the
-  reason is the audit entry whose protocol begins with `capture-`. Four answers of a SOCKS5 proxy speak
-  of the target and are passed on as such: network or host unreachable, connection refused, and TTL
-  expired.
+  upstream proxy sees allowed connections only, each as a `CONNECT` (HTTP/HTTPS) or a connect request
+  (SOCKS5) for the pinned `address:port`, plain HTTP included. It never gets a name to resolve.
+  `https://` upstream proxies establish TLS 1.2+ to the pinned proxy IP with SNI and certificate
+  verification against the system trust store by default.
+- **It fails closed.** If the upstream proxy cannot be reached, fails the TLS handshake, refuses its
+  credentials or the connection, or gives no answer within 12 seconds, the worker gets a `502`
+  (SOCKS5 reply 1) and the log has the decision `upstream_proxy_error`. No connection is made directly,
+  and target health does not count it. The `502` names the setting only for traffic that is not
+  recorded; for recorded traffic the reason is the audit entry whose protocol begins with `capture-`.
+  Four answers of a SOCKS5 proxy speak of the target and are passed on as such: network or host
+  unreachable, connection refused, and TTL expired.
 - **The value is checked twice.** The runner does not start with a value it cannot use: another scheme
-  (`https`, `socks4`, `socks5h`), a missing port, a path, or a loopback, link-local, multicast, metadata
+  (`socks4`, `socks5h`, `ftp`), a missing port, a path, or a loopback, link-local, multicast, metadata
   or management address (`100.64.0.0/10` included). The egress proxy resolves the name once, when its
   container starts, applies the same address rules and keeps that address. If it cannot, it ends, the
   commands of the task have no network, and the next command starts it again; `docker logs
@@ -538,8 +556,9 @@ What it does not cover:
 
 - The egress proxy still resolves the names of targets with its own resolver (`ARTEX_TASK_DNS`).
 - Tools that the panel runs itself, such as `RawHTTP`, `RaceHTTP` and `WebFetch`, do not pass the egress
-  proxy of a task. They follow the global proxy in Settings: set both when all traffic has to come from
-  one address.
+  proxy of a task. They follow the global proxy in Settings, whereas sandboxed Bash and `py_exec`
+  ignore the Settings global proxy and only use `ARTEX_EGRESS_UPSTREAM_PROXY`: set both when all traffic
+  has to come from one address.
 - An [ADB endpoint](#android-adb-endpoint-worker-and-rea-mcp) is a server of the operator and is reached
   directly.
 - An HTTP proxy must allow `CONNECT` to IP addresses and to every port you test; many allow 443 only.

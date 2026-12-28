@@ -20,8 +20,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -32,6 +35,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -199,6 +203,7 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 			storedKind, stored = t.Kind, t.Exec
 		}
 	}
+	rawExecInput := req.Exec
 	var err error
 	if req.Exec, err = unmaskToolExec(storedKind, stored, req.Kind, req.Exec); err != nil {
 		writeErr(w, 400, err.Error())
@@ -214,10 +219,16 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
 	// The agent hook never sees this call: the rules that guard a worker's
-	// command, script or request are evaluated here, on the text the endpoint is
-	// about to run, and a matched deny or ask refuses it.
-	if field, text := testToolRendered(req.Kind, req.Exec, params); field != "" {
-		if msg, blocked := s.gateTestTool(ctx, req.Key, field, text); blocked {
+	// command, script or request are evaluated here, on everything the endpoint
+	// is about to run (including HTTP method, headers, body, and proxy), and a
+	// matched deny or ask refuses it. Stored secrets are masked in audit rows.
+	if matchInput := testToolRendered(req.Kind, req.Exec, params); len(matchInput) > 0 {
+		auditExec := testToolAuditExec(req.Kind, rawExecInput, req.Exec, stored != nil)
+		auditInput := testToolRendered(req.Kind, auditExec, params)
+		if len(auditInput) == 0 {
+			auditInput = matchInput
+		}
+		if msg, blocked := s.gateTestTool(ctx, req.Kind, req.Key, matchInput, auditInput); blocked {
 			writeJSON(w, 200, map[string]any{"output": msg, "is_error": true})
 			return
 		}
@@ -240,65 +251,164 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"output": res.Flatten(), "is_error": res.IsError})
 }
 
-// testToolRendered returns the input field and the exact text the test endpoint
-// will run for an exec spec: the rendered command, the script's code, or the
-// rendered URL. The field matches the one the agent's tool input uses, so a
-// rule written against a tool_input key reads the same text here.
-func testToolRendered(kind string, execRaw json.RawMessage, params map[string]any) (field, text string) {
+// testToolRendered returns the structured JSON input the test endpoint is about
+// to run for an exec spec: the rendered command, the script's code, or the full
+// rendered HTTP request (method, URL, headers, body, and proxy). HTML escaping
+// is disabled so &, < and > match rules verbatim.
+func testToolRendered(kind string, execRaw json.RawMessage, params map[string]any) json.RawMessage {
+	marshal := func(v any) json.RawMessage {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if enc.Encode(v) != nil {
+			return nil
+		}
+		return json.RawMessage(bytes.TrimSpace(buf.Bytes()))
+	}
 	switch kind {
 	case "command":
 		var spec commandExec
-		_ = json.Unmarshal(execRaw, &spec)
-		return "command", renderTemplate(spec.Command, params, shellQuote)
+		if json.Unmarshal(execRaw, &spec) != nil {
+			return nil
+		}
+		return marshal(map[string]string{"command": renderTemplate(spec.Command, params, shellQuote)})
 	case "script":
 		var spec scriptExec
-		_ = json.Unmarshal(execRaw, &spec)
-		return "code", spec.Code
+		if json.Unmarshal(execRaw, &spec) != nil {
+			return nil
+		}
+		return marshal(map[string]string{"code": spec.Code})
 	case "http":
 		var spec httpExec
-		_ = json.Unmarshal(execRaw, &spec)
-		return "url", renderTemplate(spec.URL, params, identity)
+		if json.Unmarshal(execRaw, &spec) != nil {
+			return nil
+		}
+		method := strings.ToUpper(strings.TrimSpace(spec.Method))
+		if method == "" {
+			method = "GET"
+		}
+		m := map[string]any{
+			"method": method,
+			"url":    renderTemplate(spec.URL, params, identity),
+		}
+		if len(spec.Headers) > 0 {
+			hdrs := make(map[string]string, len(spec.Headers))
+			for k, v := range spec.Headers {
+				hdrs[k] = renderTemplate(v, params, identity)
+			}
+			m["headers"] = hdrs
+		}
+		if spec.Body != "" {
+			m["body"] = renderTemplate(spec.Body, params, identity)
+		}
+		if p := strings.TrimSpace(spec.Proxy); p != "" {
+			m["proxy"] = p
+		}
+		return marshal(m)
 	}
-	return "", ""
+	return nil
+}
+
+// testToolAuditExec builds a copy of unmaskedExec safe to record in
+// intercept_pending.tool_input: any stored secret restored from placeholders in
+// rawInput stays masked, and URL/proxy credentials are stripped.
+func testToolAuditExec(kind string, rawInput, unmaskedExec json.RawMessage, hasStored bool) json.RawMessage {
+	if kind != "http" {
+		return unmaskedExec
+	}
+	var spec httpExec
+	if json.Unmarshal(unmaskedExec, &spec) != nil {
+		return unmaskedExec
+	}
+	if hasStored {
+		var orig httpExec
+		if json.Unmarshal(rawInput, &orig) == nil {
+			if len(spec.Headers) > 0 && len(orig.Headers) > 0 {
+				hdrs := make(map[string]string, len(spec.Headers))
+				for k, v := range spec.Headers {
+					if isMaskedSecret(orig.Headers[k]) {
+						hdrs[k] = notify.MaskedPrefix
+					} else {
+						hdrs[k] = v
+					}
+				}
+				spec.Headers = hdrs
+			}
+			if isMaskedSecret(orig.Body) {
+				spec.Body = notify.MaskedPrefix
+			}
+			if isMaskedSecret(orig.Proxy) {
+				spec.Proxy = notify.MaskedPrefix
+			}
+		}
+	}
+	spec.URL = maskURLQuerySecrets(maskURLUserinfoPassword(spec.URL))
+	if spec.Proxy != "" && !isMaskedSecret(spec.Proxy) {
+		spec.Proxy = proxyWithoutCredentials(spec.Proxy)
+	}
+	out, err := json.Marshal(spec)
+	if err != nil {
+		return unmaskedExec
+	}
+	return out
+}
+
+func builtinToolForCustomKind(kind string) string {
+	switch kind {
+	case "command":
+		return "Bash"
+	case "script":
+		return "py_exec"
+	case "http":
+		return "WebFetch"
+	default:
+		return ""
+	}
 }
 
 // gateTestTool evaluates the intercept rules on what the test endpoint is about
-// to run, before it dispatches. The panel is an operator action, but the call
-// runs the same command, script or request a worker would: a deny or ask rule
-// that stops the worker must stop the test too, and the decision is written to
-// the intercept audit. The test has no conversation or task, so an ask opens a
+// to run, before it dispatches. matchInput holds the full rendered payload for
+// rule evaluation, while auditInput masks stored secrets before writing to the
+// intercept audit log. The test has no conversation or task, so an ask opens a
 // background pending row (conv id 0), as a worker call does; without an
 // approval the call is refused.
-func (s *Server) gateTestTool(ctx context.Context, toolName, field, text string) (string, bool) {
+func (s *Server) gateTestTool(ctx context.Context, kind, toolName string, matchInput, auditInput json.RawMessage) (string, bool) {
 	if s.m == nil || s.m.interceptor == nil {
 		return "", false
 	}
 	if toolName == "" {
 		toolName = "test"
 	}
-	input, _ := json.Marshal(map[string]string{field: text})
 	ic := s.m.interceptor
-	ctx = intercept.WithCall(ctx, toolName, input)
-	// Built-in deny rules decide first, as on the agent path; the rest of the
-	// rule set follows. An unreadable store answers deny, and the call refuses.
-	dec, matched := ic.MatchBuiltin(toolName, input)
+	ctx = intercept.WithCall(ctx, toolName, auditInput)
+	// Built-in deny rules decide first, as on the agent path; evaluate under
+	// the equivalent built-in tool name too so built-in deny rules are not
+	// skipped when "test" or a custom key is absent from enabled tools.
+	var dec intercept.Decision
+	var matched bool
+	if builtinTool := builtinToolForCustomKind(kind); builtinTool != "" {
+		dec, matched = ic.MatchBuiltin(builtinTool, matchInput)
+	}
 	if !matched {
-		dec, matched = ic.Match(toolName, input)
+		dec, matched = ic.MatchBuiltin(toolName, matchInput)
+	}
+	if !matched {
+		dec, matched = ic.Match(toolName, matchInput)
 	}
 	if !matched {
 		return "", false
 	}
 	switch dec.Action {
 	case "deny":
-		ic.Log(ctx, intercept.ConvIDFromContext(ctx), dec, toolName, input, "denied")
+		ic.Log(ctx, intercept.ConvIDFromContext(ctx), dec, toolName, auditInput, "denied")
 		return guard.BlockMessage(dec.Message), true
 	case "ask":
-		if !ic.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), dec, toolName, input) {
+		if !ic.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), dec, toolName, auditInput) {
 			return guard.BlockMessage("manual approval not granted (user rejected or approval timed out)"), true
 		}
 	case "allow":
 		// Record a rule-approved test call, as the agent path records a rule allow.
-		ic.Log(ctx, intercept.ConvIDFromContext(ctx), dec, toolName, input, "allowed")
+		ic.Log(ctx, intercept.ConvIDFromContext(ctx), dec, toolName, auditInput, "allowed")
 	}
 	return "", false
 }
@@ -371,29 +481,233 @@ type httpExec struct {
 // toolExecFlags are the response-only *_set flags of maskToolExec; never stored.
 var toolExecFlags = []string{"headers_set", "proxy_set", "body_set"}
 
+var canonicalHTTPExecKeys = map[string]bool{
+	"method":              true,
+	"url":                 true,
+	"headers":             true,
+	"body":                true,
+	"timeout_ms":          true,
+	"proxy":               true,
+	"use_recording_proxy": true,
+	"headers_set":         true,
+	"proxy_set":           true,
+	"body_set":            true,
+}
+
+var canonicalKnownExecKeys = map[string]bool{
+	"command":             true,
+	"code":                true,
+	"timeout_ms":          true,
+	"method":              true,
+	"url":                 true,
+	"headers":             true,
+	"body":                true,
+	"proxy":               true,
+	"use_recording_proxy": true,
+	"headers_set":         true,
+	"proxy_set":           true,
+	"body_set":            true,
+}
+
+// validateStrictExecKeys rejects case-insensitive duplicate top-level keys and
+// case-folded keys on custom tool exec JSON. When httpStrict is true, any
+// unknown top-level key is rejected as well so the guard and runtime decoder
+// always read identical fields.
+func validateStrictExecKeys(raw json.RawMessage, httpStrict bool) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return errors.New("invalid tool exec JSON")
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return errors.New("tool exec must be a JSON object")
+	}
+	seenLower := map[string]string{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return errors.New("invalid tool exec JSON")
+		}
+		k, ok := keyTok.(string)
+		if !ok {
+			return errors.New("invalid tool exec key")
+		}
+		lk := strings.ToLower(k)
+		if prev, dup := seenLower[lk]; dup {
+			return fmt.Errorf("duplicate exec key %q (conflicts with %q)", k, prev)
+		}
+		seenLower[lk] = k
+		if httpStrict {
+			if !canonicalHTTPExecKeys[k] {
+				if canonicalHTTPExecKeys[lk] {
+					return fmt.Errorf("exec key %q must be lowercase %q", k, lk)
+				}
+				return fmt.Errorf("unknown HTTP tool exec key %q", k)
+			}
+		} else if canonicalKnownExecKeys[lk] && k != lk {
+			return fmt.Errorf("exec key %q must be lowercase %q", k, lk)
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return errors.New("invalid tool exec JSON value")
+		}
+		if httpStrict && k == "headers" {
+			if err := validateStrictHeadersJSON(val); err != nil {
+				return err
+			}
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return errors.New("invalid tool exec JSON")
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return errors.New("invalid tool exec JSON")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected trailing data in tool exec JSON")
+	}
+	return nil
+}
+
+func validateStrictHeadersJSON(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return errors.New("invalid HTTP tool headers")
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return errors.New("HTTP tool headers must be a JSON object")
+	}
+	seen := map[string]string{}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return errors.New("invalid HTTP tool headers")
+		}
+		k, ok := keyTok.(string)
+		if !ok {
+			return errors.New("invalid HTTP tool header key")
+		}
+		lk := strings.ToLower(k)
+		if prev, dup := seen[lk]; dup {
+			return fmt.Errorf("duplicate HTTP header key %q (conflicts with %q)", k, prev)
+		}
+		seen[lk] = k
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return errors.New("invalid HTTP tool header value")
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return errors.New("invalid HTTP tool headers")
+	}
+	return nil
+}
+
+func decodeStrictHTTPExec(raw json.RawMessage) (httpExec, error) {
+	if err := validateStrictExecKeys(raw, true); err != nil {
+		return httpExec{}, err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return httpExec{}, errors.New("invalid HTTP tool exec")
+	}
+	for _, flag := range toolExecFlags {
+		delete(fields, flag)
+	}
+	cleaned, err := json.Marshal(fields)
+	if err != nil {
+		return httpExec{}, errors.New("invalid HTTP tool exec")
+	}
+	var spec httpExec
+	dec := json.NewDecoder(bytes.NewReader(cleaned))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&spec); err != nil {
+		return httpExec{}, errors.New("invalid HTTP tool exec")
+	}
+	return spec, nil
+}
+
 // maskToolExec is what the API shows of a custom tool's exec: every header value,
-// the proxy and the body become the placeholder, each with a *_set flag.
+// the proxy and the body become the placeholder, each with a *_set flag. Keys
+// are matched case-insensitively so any legacy row stored with mixed-case keys
+// cannot return stored secrets in clear, and unambiguous legacy known keys are
+// canonicalized to lowercase so echoing the response passes strict validation.
+// Conflicting case-folded keys are preserved (still masked) rather than silently
+// overwritten.
 func maskToolExec(raw json.RawMessage) json.RawMessage {
 	var e map[string]any
 	if json.Unmarshal(raw, &e) != nil || e == nil {
 		return raw
 	}
-	if h, ok := e["headers"].(map[string]any); ok {
-		set := false
-		for k, v := range h {
-			if v != "" {
-				h[k], set = notify.MaskedPrefix, true
+	lowerCount := make(map[string]int, len(e))
+	origKeys := make([]string, 0, len(e))
+	for k := range e {
+		lowerCount[strings.ToLower(k)]++
+		origKeys = append(origKeys, k)
+	}
+	for _, k := range origKeys {
+		lk := strings.ToLower(k)
+		if k != lk && canonicalKnownExecKeys[lk] && lowerCount[lk] == 1 {
+			e[lk] = e[k]
+			delete(e, k)
+		}
+	}
+	hasHeaders, headersSet := false, false
+	hasProxy, proxySet := false, false
+	hasBody, bodySet := false, false
+	keys := make([]string, 0, len(e))
+	for k := range e {
+		keys = append(keys, k)
+	}
+	for _, k := range keys {
+		switch strings.ToLower(k) {
+		case "headers":
+			if h, ok := e[k].(map[string]any); ok {
+				hasHeaders = true
+				for hk, hv := range h {
+					if hv != "" && hv != nil {
+						h[hk], headersSet = notify.MaskedPrefix, true
+					}
+				}
+			}
+		case "proxy":
+			if s, ok := e[k].(string); ok {
+				hasProxy = true
+				e[k] = maskedSecret(s)
+				if s != "" {
+					proxySet = true
+				}
+			}
+		case "body":
+			if s, ok := e[k].(string); ok {
+				hasBody = true
+				e[k] = maskedSecret(s)
+				if s != "" {
+					bodySet = true
+				}
+			}
+		case "url":
+			if u, ok := e[k].(string); ok {
+				e[k] = maskURLQuerySecrets(maskURLUserinfoPassword(u))
 			}
 		}
-		e["headers_set"] = set
 	}
-	for _, k := range []string{"proxy", "body"} {
-		if s, ok := e[k].(string); ok {
-			e[k], e[k+"_set"] = maskedSecret(s), s != ""
-		}
+	if hasHeaders {
+		e["headers_set"] = headersSet
 	}
-	if u, ok := e["url"].(string); ok {
-		e["url"] = maskURLUserinfoPassword(u)
+	if hasProxy {
+		e["proxy_set"] = proxySet
+	}
+	if hasBody {
+		e["body_set"] = bodySet
 	}
 	out, _ := json.Marshal(e)
 	return out
@@ -404,13 +718,28 @@ func maskToolExec(raw json.RawMessage) json.RawMessage {
 // secret; an explicit value replaces it and "" clears it. A placeholder with
 // nothing stored to keep (stored nil on create) is refused. As for the MCP env,
 // a stored secret is only kept for the destination it was configured for: when
-// the url (exact string) or the kind changes, a placeholder is refused.
+// the url (exact string), recording proxy setting, or kind changes, a
+// placeholder is refused.
 func unmaskToolExec(storedKind string, stored json.RawMessage, kind string, in json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(in)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return in, nil
+	}
+	if kind == "http" {
+		return unmaskHTTPToolExec(storedKind, stored, in)
+	}
 	var e, old map[string]any
 	if json.Unmarshal(in, &e) != nil || e == nil {
 		return in, nil // not an object: stored or refused as before
 	}
-	_ = json.Unmarshal(stored, &old)
+	if err := validateStrictExecKeys(in, false); err != nil {
+		return nil, err
+	}
+	var oldSpec httpExec
+	if len(stored) > 0 {
+		_ = json.Unmarshal(stored, &old)
+		_ = json.Unmarshal(stored, &oldSpec)
+	}
 	changed, kept := false, false
 	for _, k := range toolExecFlags {
 		if _, ok := e[k]; ok {
@@ -418,13 +747,12 @@ func unmaskToolExec(storedKind string, stored json.RawMessage, kind string, in j
 			changed = true
 		}
 	}
-	oldHeaders, _ := old["headers"].(map[string]any)
 	headers, _ := e["headers"].(map[string]any)
 	for k, v := range headers {
 		if s, ok := v.(string); !ok || !isMaskedSecret(s) {
 			continue
 		}
-		prev, ok := oldHeaders[k]
+		prev, ok := oldSpec.Headers[k]
 		if !ok {
 			return nil, fmt.Errorf("header %q: masked value but nothing stored to keep", k)
 		}
@@ -434,38 +762,93 @@ func unmaskToolExec(storedKind string, stored json.RawMessage, kind string, in j
 		if s, ok := e[k].(string); !ok || !isMaskedSecret(s) {
 			continue
 		}
-		prev, _ := old[k].(string)
+		prev := oldSpec.Proxy
+		if k == "body" {
+			prev = oldSpec.Body
+		}
+		if prev == "" {
+			prev, _ = old[k].(string)
+		}
 		if prev == "" {
 			return nil, fmt.Errorf("%s: masked value but nothing stored to keep", k)
 		}
 		e[k], changed, kept = prev, true, true
 	}
-	oldURL, _ := old["url"].(string)
 	newURL, _ := e["url"].(string)
-	oldProxy, _ := old["proxy"].(string)
 	newProxy, _ := e["proxy"].(string)
-	oldRecording, _ := old["use_recording_proxy"].(bool)
 	newRecording, _ := e["use_recording_proxy"].(bool)
 	if kept {
-		if oldURL != newURL || storedKind != kind || oldRecording != newRecording {
+		if oldSpec.URL != newURL || storedKind != kind || oldSpec.UseRecordingProxy != newRecording {
 			return nil, fmt.Errorf("destination or recording proxy changed while a stored secret was kept: re-enter the masked header/proxy/body or clear it; stored secrets are not sent to a new destination")
 		}
-		// Clearing the configured proxy sends the request to the tool's fixed
-		// destination, not to a third party. Switching to another proxy does not
-		// have that guarantee.
-		if newProxy != "" && newProxy != oldProxy {
+		if newProxy != "" && newProxy != oldSpec.Proxy {
 			return nil, fmt.Errorf("proxy changed while a stored secret was kept: re-enter the masked header/body or clear it; stored secrets are not sent to a new proxy")
-		}
-	}
-	if kind == "http" {
-		if err := validateHTTPToolExec(e); err != nil {
-			return nil, err
 		}
 	}
 	if !changed {
 		return in, nil
 	}
 	return json.Marshal(e)
+}
+
+func unmaskHTTPToolExec(storedKind string, stored, in json.RawMessage) (json.RawMessage, error) {
+	nextSpec, err := decodeStrictHTTPExec(in)
+	if err != nil {
+		return nil, err
+	}
+	var oldSpec httpExec
+	if len(stored) > 0 {
+		_ = json.Unmarshal(stored, &oldSpec)
+	}
+	kept := false
+	for k, v := range nextSpec.Headers {
+		if !isMaskedSecret(v) {
+			continue
+		}
+		prev, ok := oldSpec.Headers[k]
+		if !ok {
+			return nil, fmt.Errorf("header %q: masked value but nothing stored to keep", k)
+		}
+		nextSpec.Headers[k] = prev
+		kept = true
+	}
+	if isMaskedSecret(nextSpec.Proxy) {
+		if oldSpec.Proxy == "" {
+			return nil, errors.New("proxy: masked value but nothing stored to keep")
+		}
+		nextSpec.Proxy = oldSpec.Proxy
+		kept = true
+	}
+	if isMaskedSecret(nextSpec.Body) {
+		if oldSpec.Body == "" {
+			return nil, errors.New("body: masked value but nothing stored to keep")
+		}
+		nextSpec.Body = oldSpec.Body
+		kept = true
+	}
+	if strings.Contains(nextSpec.URL, notify.MaskedPrefix) {
+		if oldSpec.URL != "" && maskURLQuerySecrets(oldSpec.URL) == nextSpec.URL && !urlCarriesUserinfo(oldSpec.URL) {
+			nextSpec.URL = oldSpec.URL
+			kept = true
+		} else {
+			return nil, errors.New("url: masked query value cannot be kept on a new or changed URL; re-enter the URL or clear it")
+		}
+	}
+	if kept {
+		if oldSpec.URL != nextSpec.URL || storedKind != "http" || oldSpec.UseRecordingProxy != nextSpec.UseRecordingProxy {
+			return nil, fmt.Errorf("destination or recording proxy changed while a stored secret was kept: re-enter the masked header/proxy/body or clear it; stored secrets are not sent to a new destination")
+		}
+		// Clearing the configured proxy sends the request to the tool's fixed
+		// destination, not to a third party. Switching to another proxy does not
+		// have that guarantee.
+		if nextSpec.Proxy != "" && nextSpec.Proxy != oldSpec.Proxy {
+			return nil, fmt.Errorf("proxy changed while a stored secret was kept: re-enter the masked header/body or clear it; stored secrets are not sent to a new proxy")
+		}
+	}
+	if err := validateHTTPToolExecSpec(nextSpec); err != nil {
+		return nil, err
+	}
+	return json.Marshal(nextSpec)
 }
 
 func timeoutOr(ms, def int) time.Duration {
@@ -819,6 +1202,12 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if originErr != nil {
 		return actool.Errorf(originErr.Error()), nil
 	}
+	// Defense in depth: if the url template contained an '@' that somehow
+	// bypassed static userinfo detection yet rendered a URL with userinfo, do
+	// not send that credential dynamically.
+	if !httpToolHasSecrets(spec) && strings.Contains(spec.URL, "@") && urlCarriesUserinfo(rawURL) {
+		return actool.Errorf("this HTTP tool url carries a credential in its userinfo and must be moved to a header"), nil
+	}
 	// The proxy of the call is chosen once, from the operator's capture and
 	// global proxy state as it is now. The scope check and the gate of the
 	// tool's own proxy, the transport and its dialer all use this one choice:
@@ -826,6 +1215,9 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// the tool's own proxy with a check or a pinned dialer that was skipped
 	// because another read saw the recording or global proxy.
 	toolProxy := s.chooseHTTPToolProxy(spec)
+	if strings.TrimSpace(spec.Proxy) != "" && toolProxy.url == "" {
+		return actool.Errorf("invalid custom HTTP tool proxy URL"), nil
+	}
 	// ARTEX_SANDBOX=required: the request leaves from the panel process, not from
 	// the task's worker container and its egress proxy. The task's egress policy,
 	// the one WebFetch enforces, applies here to the URL, to every redirect hop
@@ -876,6 +1268,14 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 			return actool.Errorf(guard.TargetBlockMessage(res)), nil
 		}
 	}
+	var proxyGuard *customToolProxyGuard
+	if toolProxy.own != "" && !agent.EgressEnforced() && !intercept.GateOn(ctx) {
+		_, scoped := intercept.TargetScopeFromContext(ctx)
+		proxyGuard = newCustomToolProxyGuard(s, scoped)
+		if _, err := proxyGuard.validateProxyURL(ctx, toolProxy.own); err != nil {
+			return actool.Errorf("custom HTTP tool proxy blocked: " + err.Error()), nil
+		}
+	}
 	if err := intercept.CheckStatefulTool(ctx, key, nil, rawURL, method); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
@@ -885,6 +1285,11 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 30000))
 	defer cancel()
+	secretHeaderNames, redactBody := httpToolRedaction(spec, params)
+	hasRedaction := len(secretHeaderNames) > 0 || redactBody
+	if hasRedaction {
+		runCtx = traffic.WithCustomToolRedaction(runCtx, secretHeaderNames, redactBody)
+	}
 	req, err := http.NewRequestWithContext(runCtx, method, rawURL, bodyReader)
 	if err != nil {
 		return actool.Errorf(err.Error()), nil
@@ -911,12 +1316,27 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	// under the noise profile (off by default: the base transport itself). It is
 	// resolved per request, so a changed profile applies to the next call.
 	var base http.RoundTripper = http.DefaultTransport
-	if toolProxy.own == "" && toolProxy.caFile != "" && !agent.SandboxRequired() {
-		if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
-			toolProxy.url = agent.RecordingProxyTaskURLFor(toolProxy.url, strconv.FormatInt(ri.TaskID, 10), false)
+	if toolProxy.own == "" && toolProxy.caFile != "" {
+		rawTarget := toolProxy.rawURL
+		if rawTarget == "" {
+			rawTarget = toolProxy.url
+		}
+		if taskID := customToolRecordingTaskID(ctx); taskID != "" {
+			signed := ""
+			if s.m != nil {
+				if rec := s.m.Traffic(); rec != nil {
+					signed = rec.TaskProxyURL(rawTarget, taskID, false)
+				}
+			}
+			if signed == "" || signed == rawTarget {
+				signed = agent.RecordingProxyTaskURLFor(rawTarget, taskID, false)
+			}
+			if signed != "" && signed != rawTarget {
+				toolProxy.url = signed
+			}
 		}
 	}
-	tr, recorder := s.httpToolTransport(ctx, key, toolProxy)
+	tr, recorder := s.httpToolTransportWithGuard(ctx, key, toolProxy, proxyGuard)
 	if httpToolTransportHook != nil {
 		httpToolTransportHook()
 	}
@@ -935,9 +1355,20 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		// without the egress check. The tool's own proxy stays a checked hop.
 		hop := ""
 		if toolProxy.own == "" {
-			hop = agent.SandboxProxyHop(toolProxy.url)
+			hopTarget := toolProxy.rawURL
+			if hopTarget == "" {
+				hopTarget = toolProxy.url
+			}
+			hop = agent.SandboxProxyHop(hopTarget)
 		}
 		tr = sandboxHTTPTransportVia(tr, policyFn, hop, proxyDial)
+	} else if tr != nil && toolProxy.own == "" && toolProxy.caFile != "" && hasRedaction {
+		// Non-sandbox secret-bearing requests through the recording proxy pin
+		// each connection via PinUpstream so traffic.WithCustomToolRedaction
+		// masks stored header/body secrets before persistence without altering
+		// the wire request sent to the target.
+		tr.DisableKeepAlives = true
+		tr.DialContext = agent.RecordingProxyPinnedDialContext(toolProxy.url, tr.DialContext)
 	}
 	if tr != nil {
 		base = tr
@@ -964,6 +1395,35 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	return actool.Text(actool.Capture(tc, string(b))), nil
 }
 
+// isPureParamPlaceholder reports whether raw is a single {name} placeholder
+// resolved directly from params, meaning the entire rendered value comes from
+// the caller's tool arguments rather than from operator-stored text in exec.
+func isPureParamPlaceholder(raw string, params map[string]any) bool {
+	if !isPureTemplatePlaceholder(raw) {
+		return false
+	}
+	_, ok := params[raw[1:len(raw)-1]]
+	return ok
+}
+
+// httpToolRedaction computes the header names and body flag that carry stored
+// operator-configured values (masked by maskToolExec) rather than empty values
+// or pure caller-supplied {param} placeholders, so the recording proxy redacts
+// stored custom-tool secrets before persistence while preserving non-secret
+// headers and caller-provided payloads.
+func httpToolRedaction(spec httpExec, params map[string]any) (secretHeaders []string, redactBody bool) {
+	for k, v := range spec.Headers {
+		name := strings.TrimSpace(k)
+		if name == "" || strings.TrimSpace(v) == "" || isPureParamPlaceholder(v, params) {
+			continue
+		}
+		secretHeaders = append(secretHeaders, name)
+	}
+	sort.Strings(secretHeaders)
+	redactBody = strings.TrimSpace(spec.Body) != "" && !isPureParamPlaceholder(spec.Body, params)
+	return secretHeaders, redactBody
+}
+
 // httpToolHasSecrets reports whether an HTTP tool carries stored values the API
 // masks: any non-empty header value or body, or a credential in the url's
 // userinfo. A password written as https://user:pass@host is a stored secret
@@ -977,7 +1437,7 @@ func httpToolHasSecrets(spec httpExec) bool {
 	if strings.TrimSpace(spec.Body) != "" {
 		return true
 	}
-	return urlCarriesUserinfo(spec.URL)
+	return urlCarriesUserinfo(spec.URL) || maskURLQuerySecrets(spec.URL) != spec.URL
 }
 
 // urlCarriesUserinfo reports whether the authority of a tool url names a user,
@@ -997,22 +1457,35 @@ func urlCarriesUserinfo(raw string) bool {
 	return strings.Contains(authority, "@")
 }
 
-// isURLScheme reports whether s is a url scheme: a letter followed by letters,
-// digits, '+', '-' or '.'. A "://" that sits inside a path, query or fragment
-// ("{base}/v1?next=https://...") belongs to that text, not to a scheme.
+// isURLScheme reports whether s is a url scheme (or a scheme template such as
+// "{scheme}", "http{s}", or "{proto}s"): a letter or placeholder followed by
+// letters, digits, '+', '-', '.', or balanced {name} placeholders. A "://"
+// that sits inside a path, query or fragment ("{base}/v1?next=https://...")
+// contains delimiters and is rejected.
 func isURLScheme(s string) bool {
-	// A template may stand in for the scheme itself: "{scheme}://svc:pw@host" is a
-	// url with an authority, and the credential in it has to be seen.
-	if len(s) > 1 && s[0] == '{' && s[len(s)-1] == '}' {
-		return true
-	}
-	if s == "" || !((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+	if s == "" {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	if !((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z') || s[0] == '{') {
+		return false
+	}
+	for i := 0; i < len(s); {
 		c := s[i]
+		if c == '{' {
+			end := strings.IndexByte(s[i+1:], '}')
+			if end <= 0 {
+				return false
+			}
+			inner := s[i+1 : i+1+end]
+			if strings.ContainsAny(inner, "/?# \t\r\n{}") {
+				return false
+			}
+			i += end + 2
+			continue
+		}
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
 			c == '+' || c == '-' || c == '.' {
+			i++
 			continue
 		}
 		return false
@@ -1061,29 +1534,290 @@ func maskURLUserinfoPassword(raw string) string {
 	userinfo := authority[:at]
 	colon := strings.Index(userinfo, ":")
 	if colon < 0 {
-		return raw // a user name without a password
+		// Bare userinfo (e.g. https://TOKEN@host) commonly carries an API token.
+		return head + maskedSecret("url") + "@" + authority[at+1:] + tail
 	}
 	return head + userinfo[:colon] + ":" + maskedSecret("url") + "@" + authority[at+1:] + tail
 }
 
+var secretQueryParamKeys = map[string]bool{
+	"password":      true,
+	"passwd":        true,
+	"passphrase":    true,
+	"pwd":           true,
+	"secret":        true,
+	"token":         true,
+	"api_key":       true,
+	"apikey":        true,
+	"access_key":    true,
+	"private_key":   true,
+	"client_secret": true,
+	"access_token":  true,
+	"auth_token":    true,
+	"refresh_token": true,
+	"session_id":    true,
+	"sessid":        true,
+}
+
+func isPureTemplatePlaceholder(v string) bool {
+	return len(v) >= 3 && v[0] == '{' && v[len(v)-1] == '}' && strings.Count(v, "{") == 1 && strings.Count(v, "}") == 1
+}
+
+// maskURLQuerySecrets masks literal secret-looking query parameter values while
+// keeping path/query template placeholders (such as ?token={token}) intact.
+func maskURLQuerySecrets(raw string) string {
+	qIdx := strings.IndexByte(raw, '?')
+	if qIdx < 0 {
+		return raw
+	}
+	prefix := raw[:qIdx+1]
+	rest := raw[qIdx+1:]
+	query, frag := rest, ""
+	if fIdx := strings.IndexByte(rest, '#'); fIdx >= 0 {
+		query, frag = rest[:fIdx], rest[fIdx:]
+	}
+	if query == "" {
+		return raw
+	}
+	parts := strings.Split(query, "&")
+	changed := false
+	for i, part := range parts {
+		eq := strings.IndexByte(part, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := part[:eq]
+		v := part[eq+1:]
+		if v == "" || isPureTemplatePlaceholder(v) {
+			continue
+		}
+		if secretQueryParamKeys[strings.ToLower(strings.TrimSpace(k))] {
+			parts[i] = k + "=" + maskedSecret("url")
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	return prefix + strings.Join(parts, "&") + frag
+}
+
+// CustomToolProxyAllowlistEnv is an opt-in comma-separated allowlist of exact
+// host:port entries (for example "127.0.0.1:8080,proxy.internal:3128") that
+// custom HTTP tool exec.proxy may target on loopback or private addresses when
+// TargetGate and ARTEX_SANDBOX=required are not governing the call. Cloud
+// metadata, link-local, unspecified, multicast, and reserved addresses remain
+// blocked even when listed.
+const CustomToolProxyAllowlistEnv = "ARTEX_CUSTOM_TOOL_PROXY_ALLOWLIST"
+
+func customToolProxyEffectivePort(u *url.URL) (int, bool) {
+	if p := u.Port(); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return 0, false
+		}
+		return n, true
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return 80, true
+	case "https":
+		return 443, true
+	case "socks5", "socks5h":
+		return 1080, true
+	default:
+		return 0, false
+	}
+}
+
+func validateHTTPToolProxy(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(proxyURLString(raw))
+	if err != nil || u.Opaque != "" || u.Host == "" {
+		return errors.New("invalid custom HTTP tool proxy URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return fmt.Errorf("custom HTTP tool proxy scheme %q is not allowed (use http, https, socks5, or socks5h)", u.Scheme)
+	}
+	port, ok := customToolProxyEffectivePort(u)
+	if !ok {
+		return errors.New("invalid custom HTTP tool proxy port")
+	}
+	kind, normHost, ok := normalizeModelHost(u.Hostname())
+	if !ok {
+		return errors.New("invalid custom HTTP tool proxy host")
+	}
+	allowlist := parsePrivateModelEndpoints(os.Getenv(CustomToolProxyAllowlistEnv))
+	hostPort := net.JoinHostPort(normHost, strconv.Itoa(port))
+	allowPrivate := allowlist[hostPort]
+	if kind == intercept.TargetIP {
+		addr, err := netip.ParseAddr(normHost)
+		if err != nil || (*Server)(nil).isBlockedModelAddr(addr, allowPrivate) {
+			return errors.New("custom HTTP tool proxy host is not allowed (configure ARTEX_CUSTOM_TOOL_PROXY_ALLOWLIST to opt in to a private/loopback proxy)")
+		}
+		return nil
+	}
+	if !allowPrivate && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
+		return errors.New("custom HTTP tool proxy host is not allowed (configure ARTEX_CUSTOM_TOOL_PROXY_ALLOWLIST to opt in to a private/loopback proxy)")
+	}
+	return nil
+}
+
+type customToolProxyGuard struct {
+	lookupServer       *Server
+	allowScopedPrivate bool
+	privateEndpoints   map[string]bool
+	mu                 sync.Mutex
+	allowedDialAddrs   map[string]bool
+}
+
+func newCustomToolProxyGuard(s *Server, allowScopedPrivate bool) *customToolProxyGuard {
+	return &customToolProxyGuard{
+		lookupServer:       s,
+		allowScopedPrivate: allowScopedPrivate,
+		privateEndpoints:   parsePrivateModelEndpoints(os.Getenv(CustomToolProxyAllowlistEnv)),
+	}
+}
+
+func (g *customToolProxyGuard) allowDialAddr(addr netip.Addr, port int) {
+	if !addr.IsValid() || port < 1 || port > 65535 {
+		return
+	}
+	key := net.JoinHostPort(addr.Unmap().WithZone("").String(), strconv.Itoa(port))
+	g.mu.Lock()
+	if g.allowedDialAddrs == nil {
+		g.allowedDialAddrs = map[string]bool{}
+	}
+	g.allowedDialAddrs[key] = true
+	g.mu.Unlock()
+}
+
+func (g *customToolProxyGuard) isAllowedDialAddr(addr netip.Addr, port string) bool {
+	key := net.JoinHostPort(addr.Unmap().WithZone("").String(), port)
+	g.mu.Lock()
+	ok := g.allowedDialAddrs[key]
+	g.mu.Unlock()
+	return ok
+}
+
+func (g *customToolProxyGuard) allowConfiguredLiteral(u *url.URL) {
+	if u == nil {
+		return
+	}
+	port, ok := customToolProxyEffectivePort(u)
+	if !ok {
+		return
+	}
+	kind, normHost, ok := normalizeModelHost(u.Hostname())
+	if !ok || kind != intercept.TargetIP {
+		return
+	}
+	hostPort := net.JoinHostPort(normHost, strconv.Itoa(port))
+	if !g.privateEndpoints[hostPort] {
+		return
+	}
+	if addr, err := netip.ParseAddr(normHost); err == nil && !(*Server)(nil).isBlockedModelAddr(addr, true) {
+		g.allowDialAddr(addr, port)
+	}
+}
+
+func (g *customToolProxyGuard) blockDial(_, address string, _ syscall.RawConn) error {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return errors.New("custom HTTP tool proxy address is not allowed")
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return errors.New("custom HTTP tool proxy address is not allowed")
+	}
+	allowPrivate := g.allowScopedPrivate || g.isAllowedDialAddr(addr, port)
+	if (*Server)(nil).isBlockedModelAddr(addr, allowPrivate) {
+		return errors.New("custom HTTP tool proxy address is not allowed")
+	}
+	return nil
+}
+
+func (g *customToolProxyGuard) validateProxyURL(ctx context.Context, rawProxy string) (*url.URL, error) {
+	u, err := url.Parse(proxyURLString(rawProxy))
+	if err != nil || u.Opaque != "" || u.Host == "" {
+		return nil, errors.New("invalid proxy URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, errors.New("proxy URL must use http, https, socks5, or socks5h")
+	}
+	port, ok := customToolProxyEffectivePort(u)
+	if !ok {
+		return nil, errors.New("invalid proxy URL port")
+	}
+	kind, normHost, ok := normalizeModelHost(u.Hostname())
+	if !ok {
+		return nil, errors.New("invalid proxy URL host")
+	}
+	hostPort := net.JoinHostPort(normHost, strconv.Itoa(port))
+	allowPrivate := g.allowScopedPrivate || g.privateEndpoints[hostPort]
+	if kind == intercept.TargetIP {
+		addr, err := netip.ParseAddr(normHost)
+		if err != nil || (*Server)(nil).isBlockedModelAddr(addr, allowPrivate) {
+			return nil, errors.New("proxy URL host is not allowed")
+		}
+		if allowPrivate {
+			g.allowDialAddr(addr, port)
+		}
+		return u, nil
+	}
+	if !allowPrivate && (normHost == "localhost" || strings.HasSuffix(normHost, ".localhost")) {
+		return nil, errors.New("proxy URL host is not allowed")
+	}
+	addrs, err := g.lookupServer.lookupModelIPs(ctx, normHost)
+	if err != nil || len(addrs) == 0 {
+		return nil, errors.New("failed to resolve proxy host")
+	}
+	for _, addr := range addrs {
+		if (*Server)(nil).isBlockedModelAddr(addr, allowPrivate) {
+			return nil, errors.New("proxy URL host is not allowed")
+		}
+	}
+	if allowPrivate {
+		for _, addr := range addrs {
+			g.allowDialAddr(addr, port)
+		}
+	}
+	return u, nil
+}
+
 // validateHTTPToolExec refuses a secret-bearing HTTP tool whose url authority is
-// parameterized. The stored headers and body would otherwise follow the rendered
-// host to any third party.
+// parameterized, any URL carrying userinfo, or a disallowed exec.proxy.
 func validateHTTPToolExec(e map[string]any) error {
 	raw, err := json.Marshal(e)
 	if err != nil {
-		return nil
-	}
-	var spec httpExec
-	if json.Unmarshal(raw, &spec) != nil {
 		return errors.New("invalid HTTP tool exec")
 	}
+	spec, err := decodeStrictHTTPExec(raw)
+	if err != nil {
+		return err
+	}
+	return validateHTTPToolExecSpec(spec)
+}
+
+func validateHTTPToolExecSpec(spec httpExec) error {
 	// A credential in the url is shown in clear, follows a parameterized host
 	// to any third party, and makes https://api.example.com@evil.example look
 	// like the host it is not. A header value is masked and pinned to a fixed
 	// origin, so that is where a credential belongs.
 	if urlCarriesUserinfo(spec.URL) {
 		return errors.New("a custom HTTP tool cannot carry a credential in its url: put it in a header, which the API masks and pins to the tool's origin")
+	}
+	if err := validateHTTPToolProxy(spec.Proxy); err != nil {
+		return err
 	}
 	if !httpToolHasSecrets(spec) {
 		return nil
@@ -1264,12 +1998,33 @@ func sandboxHTTPTransportVia(tr *http.Transport, policy func(context.Context) *s
 // pinned dialer (sandboxHTTPTransport). proxy is the call's choice from
 // chooseHTTPToolProxy, the one runHTTPTool checked.
 func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpToolProxy) (*http.Transport, bool) {
+	return s.httpToolTransportWithGuard(ctx, key, proxy, nil)
+}
+
+func (s *Server) httpToolTransportWithGuard(ctx context.Context, key string, proxy httpToolProxy, proxyGuard *customToolProxyGuard) (*http.Transport, bool) {
 	if tr, recorder := s.httpProxyTransport(proxy); tr != nil {
-		if intercept.GateOn(ctx) && !agent.EgressEnforced() && proxy.own != "" {
-			// The proxy hop is direct: the dial resolves and pins its addresses,
-			// so a proxy name that later answers another address is refused.
-			tr.DialContext = intercept.PinnedDialerDirect(key)
-			tr.DisableKeepAlives = true
+		if proxy.own != "" && !agent.EgressEnforced() {
+			if intercept.GateOn(ctx) {
+				// The proxy hop is direct: the dial resolves and pins its addresses,
+				// so a proxy name that later answers another address is refused.
+				tr.DialContext = intercept.PinnedDialerDirect(key)
+				tr.DisableKeepAlives = true
+			} else {
+				// Outside TargetGate and ARTEX_SANDBOX=required, guard the tool's own
+				// proxy dial: unscoped calls (including /api/tools/custom/test) enforce
+				// strict public-only unless allowlisted; task-scoped gate-off calls
+				// still hard-block cloud metadata, link-local, unspecified, and
+				// reserved addresses.
+				if proxyGuard == nil {
+					_, scoped := intercept.TargetScopeFromContext(ctx)
+					proxyGuard = newCustomToolProxyGuard(s, scoped)
+					if u, err := url.Parse(proxy.own); err == nil {
+						proxyGuard.allowConfiguredLiteral(u)
+					}
+				}
+				tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: proxyGuard.blockDial}).DialContext
+				tr.DisableKeepAlives = true
+			}
 		}
 		return tr, recorder
 	}
@@ -1293,20 +2048,54 @@ func (s *Server) httpToolTransport(ctx context.Context, key string, proxy httpTo
 // call (see chooseHTTPToolProxy).
 type httpToolProxy struct {
 	url    string // the proxy URL, "" when the call is direct
+	rawURL string // bare recording proxy URL when url carries internal loopback credentials
 	caFile string // the recording proxy's CA certificate, when url is that proxy
 	own    string // url when it is the tool's own exec.proxy, else ""
 }
 
+// customToolRecordingTaskID extracts the owning capture task id for a custom
+// HTTP tool invocation from ctx (TrafficTaskID, RunInfo, TargetScope, or
+// SandboxRunInfo), returning "" for unattributed callers such as
+// /api/tools/custom/test.
+func customToolRecordingTaskID(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(agent.TrafficTaskIDFrom(ctx)); id != "" {
+		return id
+	}
+	if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+		return strconv.FormatInt(ri.TaskID, 10)
+	}
+	if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+		if id := strings.TrimSpace(scope.TaskID); id != "" {
+			return id
+		}
+	}
+	if info, ok := agent.SandboxRunInfoFromContext(ctx); ok {
+		if id := strings.TrimSpace(info.TaskID); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 // chooseHTTPToolProxy chooses the proxy of an http tool call from its exec
 // and the operator's state: use_recording_proxy routes through the recording
-// proxy and trusts its CA while capture is on, else through the global proxy
-// when one is set. own is the tool's own exec.proxy when the call goes
-// through it, "" when the call is direct or goes through the recording or
-// global proxy, endpoints the gate exempts as configured.
+// proxy (carrying internal loopback panel credentials by default, upgraded to
+// per-task credentials in runHTTPTool when a task id is present) and trusts
+// its CA while capture is on, else through the global proxy when one is set.
+// own is the tool's own exec.proxy when the call goes through it, "" when the
+// call is direct or goes through the recording or global proxy, endpoints the
+// gate exempts as configured.
 func (s *Server) chooseHTTPToolProxy(spec httpExec) httpToolProxy {
 	if spec.UseRecordingProxy {
 		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
-			return httpToolProxy{url: proxyURLString(tr.ProxyAddr()), caFile: tr.CACertPath()}
+			return httpToolProxy{
+				url:    proxyURLString(tr.PanelProxyURL()),
+				rawURL: proxyURLString(tr.ProxyAddr()),
+				caFile: tr.CACertPath(),
+			}
 		}
 		if addr := proxyURLString(s.m.GlobalProxy()); addr != "" {
 			return httpToolProxy{url: addr}
@@ -1343,8 +2132,15 @@ func (s *Server) httpProxyTransport(proxy httpToolProxy) (*http.Transport, bool)
 	}
 	// This is the same selection that built the transport. A global or
 	// explicitly configured proxy can have the very same loopback address.
+	recordingUser := pu.User == nil
+	if !recordingUser {
+		switch pu.User.Username() {
+		case traffic.TaskMarkerUser, traffic.PanelMarkerUser, egress.PaceUser:
+			recordingUser = true
+		}
+	}
 	ip, _ := netip.ParseAddr(pu.Hostname())
-	return tr, caFile != "" && pu.User == nil && ip.Unmap().IsLoopback()
+	return tr, caFile != "" && recordingUser && ip.Unmap().IsLoopback()
 }
 
 // gateProxyURL is a tool proxy as the gate reads it: without credentials,

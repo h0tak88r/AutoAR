@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Autumn-27/artex/landlock"
 )
@@ -111,6 +112,25 @@ func landlockManifest() []PolicyPath {
 	return out
 }
 
+// healthNeverCIDRsTimeout bounds the best-effort infrastructure CIDR lookup
+// during GET /v1/health so a stalled Docker /networks call cannot exhaust the
+// caller's health deadline.
+const healthNeverCIDRsTimeout = 500 * time.Millisecond
+
+func healthMetadataContext(parent context.Context, maxWait time.Duration) (context.Context, context.CancelFunc) {
+	timeout := maxWait
+	if deadline, ok := parent.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return context.WithTimeout(parent, 0)
+		}
+		if half := rem / 2; half < timeout {
+			timeout = half
+		}
+	}
+	return context.WithTimeout(parent, timeout)
+}
+
 func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	dockerOK := rs.backend != nil && rs.backend.Ping(r.Context()) == nil
 	workers := 0
@@ -147,6 +167,24 @@ func (rs *RunnerServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	if reporter, ok := rs.backend.(interface{ LandlockMode() string }); ok {
 		resp.LandlockMode = reporter.LandlockMode()
+	}
+	if reporter, ok := rs.backend.(interface{ EgressUpstreamProxyConfigured() bool }); ok {
+		resp.EgressUpstreamProxyConfigured = reporter.EgressUpstreamProxyConfigured()
+	}
+	if dockerOK {
+		if reporter, ok := rs.backend.(interface {
+			InfrastructureNeverCIDRs(context.Context) ([]string, error)
+		}); ok {
+			neverCtx, cancel := healthMetadataContext(r.Context(), healthNeverCIDRsTimeout)
+			cidrs, err := reporter.InfrastructureNeverCIDRs(neverCtx)
+			cancel()
+			if err != nil {
+				resp.NeverCIDRs = nil
+				resp.NeverCIDRsUnavailable = true
+			} else {
+				resp.NeverCIDRs = cidrs
+			}
+		}
 	}
 	if !dockerOK {
 		writeRunnerJSON(w, http.StatusConflict, resp)

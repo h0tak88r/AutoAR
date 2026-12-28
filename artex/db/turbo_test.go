@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -434,7 +435,7 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		{"subdomain", "example.com.evil.example"},
 		{"ip", "192.0.2.10"},
 		{"cidr", "203.0.112.0/23"},
-		{"cidr", "10.0.0.0/8"},
+		{"cidr", "10.20.0.0/16"},
 	} {
 		ts, err := d.Assets().AddAgentScope(turboTask.ID, tc.kind, tc.val, "injected", "agent")
 		if err != nil {
@@ -442,6 +443,12 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		}
 		if ts.ApprovedByOperator {
 			t.Fatalf("AddAgentScope(%s, %s) outside the operator's scope was auto-promoted: %+v", tc.kind, tc.val, ts)
+		}
+	}
+	// Over-broad CIDRs (wider than IPv4 /16 or IPv6 /32) are rejected at parse time.
+	for _, broad := range []string{"10.0.0.0/8", "0.0.0.0/0", "::/0"} {
+		if ts, err := d.Assets().AddAgentScope(turboTask.ID, "cidr", broad, "too broad", "agent"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+			t.Fatalf("AddAgentScope(cidr, %s) = (%+v, %v), want network too broad error", broad, ts, err)
 		}
 	}
 	if err := d.Assets().AddAutoScope(turboTask.ID, "subdomain", "placeholder.example.net", "", ""); err != nil {
@@ -455,13 +462,12 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		t.Fatal("AddAutoScope outside the operator's scope was auto-promoted")
 	}
 
-	// 3. Hard-denied prefixes (loopback, IMDS, 0.0.0.0/0, managementnet) and block rules (.gov, task block) MUST NOT be promoted.
+	// 3. Hard-denied prefixes (loopback, IMDS, managementnet) and block rules (.gov, task block) MUST NOT be promoted.
 	for _, tc := range []struct{ kind, val string }{
 		{"ip", "127.0.0.1"},
 		{"ip", "169.254.169.254"},
 		{"ip", "::1"},
 		{"ip", "100.64.1.2"},
-		{"cidr", "0.0.0.0/0"},
 		{"subdomain", "portal.gov"},
 		{"subdomain", "blocked.example.com"},
 		{"ip", "198.51.100.42"},
@@ -535,6 +541,7 @@ func TestTurboScopeAutoPromotionAndHardDenies(t *testing.T) {
 		"domain:placeholder.example.net",
 		"cidr:192.0.2.10/32",
 		"cidr:203.0.112.0/23",
+		"cidr:10.20.0.0/16",
 		"cidr:10.0.0.0/8",
 	} {
 		if grantSet[forbid] {
@@ -1633,13 +1640,25 @@ func TestTurboHardDeniesApplyInsideOperatorScope(t *testing.T) {
 	}
 	defer d.Close()
 
-	// Operator scope that covers everything. AddOperatorScope accepts these
-	// ranges, so the hard denies are the only thing between Turbo and them.
-	coverAll := []struct{ kind, val string }{{"cidr", "0.0.0.0/0"}, {"cidr", "::/0"}, {"root_domain", "example.com"}}
+	// Operator scope that covers the hard-denied test targets and control IP
+	// using permitted prefix lengths (IPv4 >= /16, IPv6 >= /32 without covering
+	// ::ffff:0:0/96); over-broad /0 ranges must be rejected outright.
+	coverAll := []struct{ kind, val string }{
+		{"cidr", "127.0.0.0/16"},
+		{"cidr", "169.254.0.0/16"},
+		{"cidr", "203.0.113.0/24"},
+		{"cidr", "::/120"},
+		{"root_domain", "example.com"},
+	}
 	newTask := func(name string, turbo bool) *Task {
 		task, err := d.CreateTaskWithOptions(name, "goal", TaskCreateOptions{Turbo: turbo})
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, broad := range []string{"0.0.0.0/0", "::/0"} {
+			if _, err := d.Assets().AddOperatorScope(task.ID, "cidr", broad, "operator"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+				t.Fatalf("AddOperatorScope(cidr, %s) = %v, want network too broad error", broad, err)
+			}
 		}
 		for _, c := range coverAll {
 			if _, err := d.Assets().AddOperatorScope(task.ID, c.kind, c.val, "operator"); err != nil {

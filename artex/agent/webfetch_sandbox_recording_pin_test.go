@@ -242,4 +242,41 @@ func TestWebFetchRecordingProxyAttributesTaskID(t *testing.T) {
 			t.Fatalf("ExchangeExistsForTask(99, %s) = (%v, %v), want false", id, ok, err)
 		}
 	})
+
+	t.Run("panel_proxy_url_standalone_and_upgraded_for_task_and_sandbox", func(t *testing.T) {
+		SetSandboxExecutor(nil)
+		// Standalone chat (no taskID) with PanelProxyURL succeeds under default RequireAuth.
+		standaloneWF := NewWebFetchTool(context.Background(), tr.PanelProxyURL(), tr.CACertPath())
+		standaloneURL := target.URL + "/standalone-panel-wf"
+		res, err := standaloneWF.Call(context.Background(), []byte(`{"url":"`+standaloneURL+`"}`), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("standalone WebFetch with PanelProxyURL failed: err=%v isErr=%v out=%q", err, res.IsError, res.Flatten())
+		}
+		waitExchange(t, standaloneURL, "")
+
+		// Retest / task-attributed non-sandbox call upgrades PanelProxyURL to TaskProxyURL.
+		retestCtx := WithTrafficTaskID(context.Background(), "retest-55")
+		retestWF := NewWebFetchTool(retestCtx, tr.PanelProxyURL(), tr.CACertPath())
+		retestURL := target.URL + "/retest-panel-wf"
+		res, err = retestWF.Call(retestCtx, []byte(`{"url":"`+retestURL+`"}`), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("retest WebFetch with PanelProxyURL failed: err=%v isErr=%v out=%q", err, res.IsError, res.Flatten())
+		}
+		waitExchange(t, retestURL, "retest-55")
+
+		// Sandbox-required call with PanelProxyURL still matches SandboxProxyHop and pins upstream.
+		SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
+		t.Cleanup(func() { SetSandboxExecutor(nil) })
+		sbCtx := WithSandboxRunInfo(WithTrafficTaskID(context.Background(), "retest-56"), SandboxRunInfo{
+			TaskID:     "retest-56",
+			ScopeCIDRs: []string{"127.0.0.1/32"},
+		})
+		sbWF := NewWebFetchTool(sbCtx, tr.PanelProxyURL(), tr.CACertPath())
+		sbURL := target.URL + "/sandbox-panel-wf"
+		res, err = sbWF.Call(sbCtx, []byte(`{"url":"`+sbURL+`"}`), nil)
+		if err != nil || res.IsError {
+			t.Fatalf("sandbox WebFetch with PanelProxyURL failed: err=%v isErr=%v out=%q", err, res.IsError, res.Flatten())
+		}
+		waitExchange(t, sbURL, "retest-56")
+	})
 }

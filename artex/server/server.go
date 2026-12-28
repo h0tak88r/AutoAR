@@ -40,6 +40,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/scopeguard"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/server/typedkey"
@@ -937,7 +938,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	// chat agent serves MANY custom agents by key → it holds the GLOBAL opts
 	// (backend/key) and gates Enabled per-conversation-agent at Chat time. Conversations always use the active profile.
 	chat := agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win)
-	chat.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	chat.SetProxy(s.m.PanelProxyAddr(), s.m.ProxyCACert())
 	chat.SetWebSearch(s.m.WebSearchOpts())
 	chat.SetGuard(s.chatGuard())
 	chat.SetNonStreaming(nonStreamingResolver(cfg))
@@ -1153,7 +1154,7 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	}
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
 	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
-	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
+	ca.SetProxy(s.m.PanelProxyAddr(), s.m.ProxyCACert())
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
@@ -1225,6 +1226,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "GET /api/logs/stream", perm.Admin, s.streamLogs)
 
 	s.handle(mux, "GET /api/tasks", perm.Authenticated, s.masked(s.listTasks))
+	s.handle(mux, "GET /api/tasks/search", perm.Authenticated, s.searchTaskGoals)
 	s.handle(mux, "POST /api/tasks", perm.Authenticated, s.createTask)
 	s.handle(mux, "GET /api/skill-gaps", perm.Authenticated, s.skillGaps)
 	s.handle(mux, "GET /api/task-categories", perm.Authenticated, s.pgListTaskCategories)
@@ -1746,6 +1748,8 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	// non-numeric id, or one no task is scoped to, returns an empty list.
 	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
+	// goal=excerpt cuts long goals, for clients that poll the list.
+	excerpt := r.URL.Query().Get("goal") == "excerpt" && s.secretMasker(r, "") == nil // AutoAR: a cut secret is not recognised
 	dtos := make([]TaskDTO, 0, len(list))
 	opensHosts := s.opensHosts(r.Context()) // AutoAR
 	for _, t := range list {
@@ -1756,6 +1760,9 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		dto.AutoOpenHosts = opensHosts[t.ID]
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskMetrics(&dto, t, metrics[t.ExpID])
+		if excerpt {
+			excerptGoal(&dto)
+		}
 		dtos = append(dtos, dto)
 	}
 	writeJSON(w, 200, map[string]any{"tasks": dtos, "active": active})
@@ -5163,14 +5170,26 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// settingsSandboxHealthTimeout bounds the runner health lookup performed when
+// building the settings payload so GET/PUT /api/settings never hangs when
+// artex-runner is down or unreachable.
+var settingsSandboxHealthTimeout = 1500 * time.Millisecond
+
 // getSettings returns the runtime app settings the UI toggles. The Brave API key
 // is returned as a boolean presence flag (brave_key_set), never the value itself,
 // so the UI can show "configured" without echoing the secret back.
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settingsPayload())
+	writeJSON(w, 200, s.settingsPayloadContext(r.Context()))
 }
 
 func (s *Server) settingsPayload() map[string]any {
+	return s.settingsPayloadContext(context.Background())
+}
+
+func (s *Server) settingsPayloadContext(ctx context.Context) map[string]any {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	on, backend, braveKey, tavilyKey, keenableKey, proxy := s.m.WebSearch()
 	globalProxy, poolEntry := s.globalProxyView()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
@@ -5180,29 +5199,41 @@ func (s *Server) settingsPayload() map[string]any {
 		concLimit = defaultConcurrencyLimit // when off, still echo a sane default to the UI
 	}
 	limits := notifyLimits(s.m.pg)
+	var egressUpstreamProxyConfigured *bool
+	if s.sandboxMode == sandbox.ModeRequired && s.sandboxClient != nil {
+		hctx, cancel := context.WithTimeout(ctx, settingsSandboxHealthTimeout)
+		h, err := s.sandboxClient.Health(hctx)
+		cancel()
+		if err == nil {
+			configured := h.EgressUpstreamProxyConfigured
+			egressUpstreamProxyConfigured = &configured
+		}
+	}
 	return map[string]any{
-		"traffic_capture":          s.m.TrafficEnabled(),
-		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
-		"agent_traffic_binding":    boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
-		"triage_profile_id":        s.triageProfileID(),
-		"triage_min_confidence":    s.triageMinConfidence(),
-		"llm_record":               s.m.LLMRecordEnabled(),
-		"web_search_enabled":       on,
-		"web_search_backend":       backend,
-		"brave_key_set":            strings.TrimSpace(braveKey) != "",
-		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
-		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
-		"web_search_proxy_set":     proxy != "",
-		"global_proxy":             maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
-		"global_proxy_set":         globalProxy != "",
-		"global_proxy_pool_entry":  poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
-		"proxy_check_url":          maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
-		"proxy_check_url_set":      proxyCheckURL != "",
-		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
-		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
-		"task_concurrency_limit":   concLimit,                   // max simultaneously running tasks (default 5 when enabled)
+		"traffic_capture":                  s.m.TrafficEnabled(),
+		"traffic_retention_days":           trafficRetentionDays(s.m.pg),
+		"agent_traffic_binding":            boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
+		"triage_profile_id":                s.triageProfileID(),
+		"triage_min_confidence":            s.triageMinConfidence(),
+		"llm_record":                       s.m.LLMRecordEnabled(),
+		"web_search_enabled":               on,
+		"web_search_backend":               backend,
+		"brave_key_set":                    strings.TrimSpace(braveKey) != "",
+		"tavily_key_set":                   strings.TrimSpace(tavilyKey) != "",
+		"keenable_key_set":                 strings.TrimSpace(keenableKey) != "",
+		"web_search_proxy":                 maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
+		"web_search_proxy_set":             proxy != "",
+		"global_proxy":                     maskedSecret(globalProxy), // global egress proxy, masked when set, "" = direct
+		"global_proxy_set":                 globalProxy != "",
+		"global_proxy_pool_entry":          poolEntry,                   // {id,label} of the active pool entry, null when set by hand or direct
+		"proxy_check_url":                  maskedSecret(proxyCheckURL), // echo URL for the pool health check, masked when set (a path or query can hold a token), "" = reachability only
+		"proxy_check_url_set":              proxyCheckURL != "",
+		"sandbox_mode":                     s.sandboxMode,
+		"egress_upstream_proxy_configured": egressUpstreamProxyConfigured, // true/false when sandbox=required and runner answered; null otherwise
+		"python_interpreter":               strings.TrimSpace(pyStored),   // user/auto-set value (empty = use runtime detection)
+		"workers":                          s.m.Workers(),                 // number of concurrent worker agents (default 3); applies to tasks started afterwards
+		"task_concurrency_enabled":         concOn,                        // task concurrency cap switch (default off)
+		"task_concurrency_limit":           concLimit,                     // max simultaneously running tasks (default 5 when enabled)
 		// LLM failover pool. Default off; when on, agents on the global active profile automatically
 		// switch to the next profile when the current one is unavailable. bind_fallback only matters when the pool is on (default off).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -5500,7 +5531,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		s.resumeRecorded() // not before: they would run on with agents that have no proxy
 	}
-	out := s.settingsPayload()
+	out := s.settingsPayloadContext(r.Context())
 	// The browser MCP step of a capture toggle. The flag is saved even when it
 	// failed, so it is reported in the answer instead of failing the request.
 	if req.TrafficCapture != nil {

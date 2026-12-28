@@ -119,7 +119,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -136,7 +136,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := taskSandboxRunInfoCheckedContext(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +156,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		}
 		// Declarations must not ask an operator to approve an explicitly blocked
 		// destination even when runtime target-gate enforcement is disabled.
-		rules, _, err := pg.Assets().HuntRules(tid)
+		rules, _, err := pg.Assets().HuntRulesContext(ctx, tid)
 		return rules, err
 	}
 	return info
@@ -169,18 +169,28 @@ type taskRules struct{ allow, block []db.AssetInterceptRule }
 // The returned scope is the same either way; a caller that persists the scope
 // (the egress-guard export) uses the error to refuse a partial result.
 func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
-	info, _, err := readTaskScope(pg, dataDir, taskID, true)
+	return taskSandboxRunInfoCheckedContext(context.Background(), pg, dataDir, taskID)
+}
+
+func taskSandboxRunInfoCheckedContext(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+	info, _, err := readTaskScope(ctx, pg, dataDir, taskID, true)
 	return info, err
 }
 
 // readTaskScope reads the scope of a task and its block and allow rules. With
 // openAllowed an allow rule opens its host like an approved scope row does. Without
 // it only what a person approved counts, so not what Turbo did for them.
-func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.SandboxRunInfo, taskRules, error) {
+func readTaskScope(ctx context.Context, pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.SandboxRunInfo, taskRules, error) {
 	var rules taskRules
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return info, rules, err
 	}
 	if pg == nil {
 		return info, rules, errors.New("no database")
@@ -261,7 +271,7 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	}
 	var companyIDs []int64
 	seenComp := map[int64]bool{}
-	if rows, err := pg.Query(`SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false AND ($2 OR source='manual')`, tid, openAllowed); err == nil {
+	if rows, err := pg.QueryContext(ctx, `SELECT kind, COALESCE(domain,''), COALESCE(net::text,''), COALESCE(value,''), COALESCE(company_id,0) FROM task_scope WHERE task_id=$1 AND approved_by_operator=true AND COALESCE(expanded,false)=false AND ($2 OR source='manual')`, tid, openAllowed); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var kind, dom, netStr, val string
@@ -302,13 +312,24 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	} else {
 		errs = append(errs, fmt.Errorf("task_scope: %w", err))
 	}
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, errors.Join(errs...)
+	}
 	// Company grants are frozen at operator-approval time in task_scope_egress.
 	// Reading live company_scope/assets here let the planner's add_company_scope
 	// widen an approved task's egress without a new operator decision.
 	for _, cid := range companyIDs {
-		entries, err := pg.CompanyEgressForTask(tid, cid)
+		entries, err := pg.CompanyEgressForTaskContext(ctx, tid, cid)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("task_scope_egress: %w", err))
+			if ctx.Err() != nil {
+				info.ScopeDomains = nil
+				info.ScopeCIDRs = nil
+				return info, errors.Join(errs...)
+			}
 			continue
 		}
 		for _, e := range entries {
@@ -322,7 +343,7 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	}
 	// Read both actions in one query so a concurrent edit cannot split the
 	// task's allow and block decisions across two different snapshots.
-	if block, allow, err := pg.Assets().TaskInterceptRulesSplit(tid); err == nil {
+	if block, allow, err := pg.Assets().TaskInterceptRulesSplitContext(ctx, tid); err == nil {
 		rules.allow, rules.block = allow, block
 		for _, r := range allow {
 			if !r.Enabled || !openAllowed {
@@ -341,10 +362,16 @@ func readTaskScope(pg *db.DB, dataDir, taskID string, openAllowed bool) (agent.S
 	} else {
 		errs = append(errs, fmt.Errorf("task_intercept_rules: %w", err))
 	}
+	if err := ctx.Err(); err != nil {
+		errs = append(errs, err)
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		return info, errors.Join(errs...)
+	}
 	// Global asset rules are blocks by definition. Task-level block rules must
 	// reach the same egress policy as the target gate; otherwise worker sockets
 	// can bypass an operator's deny rule (#802).
-	if global, err := pg.ListAssetInterceptRules(); err == nil {
+	if global, err := pg.ListAssetInterceptRulesContext(ctx); err == nil {
 		global = db.SpareScope(global, rules.allow)
 		rules.block = append(rules.block[:len(rules.block):len(rules.block)], global...)
 		for _, r := range global {

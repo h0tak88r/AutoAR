@@ -61,6 +61,7 @@ func (telegramTransport) Kind() string { return KindTelegram }
 // changing base_url requires entering the token again.
 func (telegramTransport) SecretKeys() []string      { return []string{"bot_token"} }
 func (telegramTransport) DestinationKeys() []string { return []string{"base_url"} }
+func (telegramTransport) TextLimitUTF16() int       { return telegramTextLimit }
 
 func (telegramTransport) Validate(cfg map[string]any) error {
 	token := cfgString(cfg, "bot_token")
@@ -368,11 +369,25 @@ func cfgString(cfg map[string]any, key string) string {
 	return strings.TrimSpace(s)
 }
 
+// TruncateUTF16 cuts s to at most n UTF-16 code units, marking the cut with an
+// ellipsis. The cut never splits a rune.
+func TruncateUTF16(s string, n int) string {
+	return truncateUTF16(s, n)
+}
+
+// UTF16Len returns the length of s in UTF-16 code units.
+func UTF16Len(s string) int {
+	return utf16Len(s)
+}
+
 // truncateUTF16 cuts s to at most n UTF-16 code units, marking the cut.
 // Telegram counts the message limit in UTF-16 units, so a character outside
 // the Basic Multilingual Plane (most emoji) counts twice. The cut never
 // splits a character.
 func truncateUTF16(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if utf16Len(s) <= n {
 		return s
 	}

@@ -169,11 +169,14 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 			t.Fatal(err)
 		}
 	}
-	// Operator scope that covers loopback and IMDS. AddOperatorScope accepts these ranges, so Turbo's hard
-	// denies must hold inside the operator's scope (3b and 4).
+	// Operator scope that covers loopback and IMDS using permitted /16 prefixes,
+	// so Turbo's hard denies must still hold inside the operator's scope (3b and 4).
 	coverHardDenied := func(id int64) {
 		t.Helper()
-		for _, cidr := range []string{"127.0.0.0/8", "169.254.0.0/16"} {
+		if _, err := g.m.pg.Assets().AddOperatorScope(id, "cidr", "127.0.0.0/8", "operator"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+			t.Fatalf("AddOperatorScope(cidr, 127.0.0.0/8) = %v, want network too broad error", err)
+		}
+		for _, cidr := range []string{"127.0.0.0/16", "169.254.0.0/16"} {
 			if _, err := g.m.pg.Assets().AddOperatorScope(id, "cidr", cidr, "operator"); err != nil {
 				t.Fatal(err)
 			}
@@ -209,7 +212,6 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 	for _, bad := range []struct{ kind, val string }{
 		{"ip", "127.0.0.1"},
 		{"ip", "169.254.169.254"},
-		{"cidr", "0.0.0.0/0"},
 		{"subdomain", "portal.gov"},
 		{"subdomain", "blocked.example.com"},
 		{"subdomain", "api.other-company.example"},
@@ -217,6 +219,11 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 	} {
 		if ts, err := g.m.pg.Assets().AddAgentScope(taskID, bad.kind, bad.val, "must stay blocked", "agent"); err != nil || ts.ApprovedByOperator {
 			t.Fatalf("AddAgentScope(%s, %s) should stay unapproved: %+v, %v", bad.kind, bad.val, ts, err)
+		}
+	}
+	for _, broad := range []string{"0.0.0.0/0", "127.0.0.0/8", "::/0"} {
+		if ts, err := g.m.pg.Assets().AddAgentScope(taskID, "cidr", broad, "too broad", "agent"); err == nil || !strings.Contains(err.Error(), "network too broad") {
+			t.Fatalf("AddAgentScope(cidr, %s) = (%+v, %v), want network too broad error", broad, ts, err)
 		}
 	}
 	// 3. Even if Turbo pins loopback at the target gate, loopback is NEVER promoted into task_scope.
@@ -328,8 +335,8 @@ func TestTurboAutoApprovesInScopeTargetsWhileBlockingNeverCIDRsAndBlockRules(t *
 	}
 	gotCIDRs := append([]string(nil), plainInfo.ScopeCIDRs...)
 	sort.Strings(gotCIDRs)
-	if strings.Join(gotCIDRs, ",") != "127.0.0.0/8,169.254.0.0/16" {
-		t.Fatalf("after PATCH turbo=true, sandbox scope cidrs = %v; want only the operator rows 127.0.0.0/8 and 169.254.0.0/16", plainInfo.ScopeCIDRs)
+	if strings.Join(gotCIDRs, ",") != "127.0.0.0/16,169.254.0.0/16" {
+		t.Fatalf("after PATCH turbo=true, sandbox scope cidrs = %v; want only the operator rows 127.0.0.0/16 and 169.254.0.0/16", plainInfo.ScopeCIDRs)
 	}
 	if found, approved := hostApproved(plainID, "127.0.0.1"); !found || approved {
 		t.Fatalf("after PATCH turbo=true, task_scope 127.0.0.1: found=%v approved=%v; want a pending row", found, approved)

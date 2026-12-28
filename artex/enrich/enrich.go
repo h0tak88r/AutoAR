@@ -575,6 +575,9 @@ func (e *Engine) doHTTP(ctx context.Context, rawURL string) {
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProbeBody))
 	statusCode := resp.StatusCode
 	title := extractTitle(declaredToUTF8(body, resp.Header.Get("Content-Type")))
+	if e.as == nil {
+		return
+	}
 	_, _ = e.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 		URL:             rawURL,
 		StatusCode:      &statusCode,

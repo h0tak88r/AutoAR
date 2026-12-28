@@ -119,6 +119,14 @@ func TestMarkStartupTaskCapturesHistoricalCutoff(t *testing.T) {
 	}
 }
 
+func TestStagnationMarkStartupTaskNilAuditCursors(t *testing.T) {
+	l := &stagnationLink{m: &Manager{dir: t.TempDir()}}
+	l.markStartupTask("42")
+	if l.auditCursors["42"] == nil {
+		t.Fatal("markStartupTask did not initialize auditCursors entry on zero-map stagnationLink")
+	}
+}
+
 func TestReadNewEgressLogRefusesSymlink(t *testing.T) {
 	dir := t.TempDir()
 	taskDir := filepath.Join(dir, "egress-audit", "7")

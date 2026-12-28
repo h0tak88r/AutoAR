@@ -137,7 +137,7 @@ func TestNativeHTTPDefenderHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("User-Agent", assessmentTestUA)
-	proxy, err := url.Parse(tr.ProxyAddr())
+	proxy, err := url.Parse(tr.PanelProxyURL())
 	if err != nil {
 		t.Fatal(err)
 	}

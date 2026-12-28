@@ -26,7 +26,7 @@
     "test:navigation": "node --import ./scripts/register-alias.mjs --test src/lib/navigation.test.mjs src/components/pagination-navigation.test.mjs",
     "test:chat-filter": "node --test src/lib/chat-agent-filter.test.mjs",
     "test:openai-compatible": "node --test src/lib/openai-compatible.test.mjs",
-    "test:reducers": "node --import ./scripts/register-alias.mjs --test \"src/lib/reducers/*.test.mjs\" \"src/**/_state/*.test.mjs\" src/lib/utils.test.mjs src/lib/preferences/layout-utils.test.mjs src/components/table-pagination.test.mjs src/components/asset-dsl-search.test.mjs \"src/app/(main)/function/tasks/_components/task-archive-overview.test.mjs\" \"src/app/(main)/system/notify/_components/*.test.mjs\"",
+    "test:reducers": "node --import ./scripts/register-alias.mjs --test \"src/lib/reducers/*.test.mjs\" \"src/**/_state/*.test.mjs\" src/lib/approval-presentation.test.mjs src/lib/utils.test.mjs src/lib/task-list.test.mjs src/lib/preferences/layout-utils.test.mjs src/components/table-pagination.test.mjs src/components/asset-dsl-search.test.mjs \"src/app/(main)/function/tasks/_components/task-archive-overview.test.mjs\" \"src/app/(main)/system/notify/_components/*.test.mjs\"",
     "test:scope-approval": "node --import ./scripts/register-alias.mjs --test src/lib/scope-approval.test.mjs",
     "test:coverage-frontier": "node --import ./scripts/register-alias.mjs --test src/lib/coverage-frontier.test.mjs",
     "test:task-egress-view": "node --import ./scripts/register-alias.mjs --test src/lib/task-egress-view.test.mjs",

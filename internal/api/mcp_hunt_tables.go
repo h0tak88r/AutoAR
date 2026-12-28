@@ -612,6 +612,7 @@ var huntNotOverMCP = func() map[string]string {
 	add("the sign-in of the engine's own pages, which AutoAR replaces",
 		"POST /api/auth/change-password", "POST /api/auth/init", "POST /api/auth/login", "POST /api/auth/logout", "GET /api/auth/status", "GET /api/me")
 	add("a check for the container, hunt_setup action=status says whether the engine runs", "GET /api/health", "GET /api/ready")
+	add("the search field of the page, whose list has goals in part: hunt_runs action=list has them whole", "GET /api/tasks/search")
 	add("only AutoAR itself calls it, never a page",
 		"GET /api/autoar/assets", "POST /api/autoar/assets", "POST /api/autoar/browser-hint", "POST /api/autoar/browser-scope", "POST /api/autoar/finding-question", "GET /api/autoar/updates", "POST /api/autoar/models-back", "PUT /api/autoar/limits")
 	add("the page's button for several at once: the action for one of them does the same",

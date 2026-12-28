@@ -36,8 +36,8 @@ func TestCompressedResponseIsSearchable(t *testing.T) {
 		gz.Close()
 	}))
 	defer target.Close()
-	tr, _, proxyURL := startProxy(t)
-	pu, _ := url.Parse(proxyURL)
+	tr, _, _ := startProxy(t)
+	pu, _ := url.Parse(tr.PanelProxyURL())
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
 	resp, err := client.Get(target.URL + "/passwd")
 	if err != nil {

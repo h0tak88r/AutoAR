@@ -76,18 +76,149 @@ func normalizedHostPort(u *url.URL) string {
 // TargetFingerprint captures a lightweight read-only GET/HEAD baseline profile
 // of a task's goal URL at creation time.
 type TargetFingerprint struct {
-	URL           string          `json:"url"`
-	FinalURL      string          `json:"final_url"`
-	Status        int             `json:"status"`
-	ContentType   string          `json:"content_type,omitempty"`
-	Title         string          `json:"title,omitempty"`
-	Server        string          `json:"server,omitempty"`
-	Redirects     []string        `json:"redirects,omitempty"`
-	Links         []string        `json:"links,omitempty"`
-	ProbePaths    map[string]int  `json:"probe_paths"`
-	ProbeExists   map[string]bool `json:"probe_exists"`
-	CanonicalHost string          `json:"canonical_host,omitempty"`
-	Warnings      []string        `json:"warnings,omitempty"`
+	URL           string            `json:"url"`
+	FinalURL      string            `json:"final_url"`
+	Status        int               `json:"status"`
+	ContentType   string            `json:"content_type,omitempty"`
+	Title         string            `json:"title,omitempty"`
+	Server        string            `json:"server,omitempty"`
+	Redirects     []string          `json:"redirects,omitempty"`
+	Links         []string          `json:"links,omitempty"`
+	ProbePaths    map[string]int    `json:"probe_paths"`
+	ProbeExists   map[string]bool   `json:"probe_exists"`
+	ProbeSkipped  map[string]string `json:"probe_skipped,omitempty"`
+	CanonicalHost string            `json:"canonical_host,omitempty"`
+	Warnings      []string          `json:"warnings,omitempty"`
+}
+
+var errFingerprintPolicyBlocked = errors.New("target_fingerprint blocked by policy")
+
+type fingerprintPolicyBlockError struct {
+	reason string
+	err    error
+}
+
+func (e *fingerprintPolicyBlockError) Error() string {
+	if e.err != nil {
+		return fmt.Sprintf("%s: %v", e.reason, e.err)
+	}
+	return e.reason
+}
+
+func (e *fingerprintPolicyBlockError) Unwrap() []error {
+	if e.err != nil {
+		return []error{errFingerprintPolicyBlocked, e.err}
+	}
+	return []error{errFingerprintPolicyBlocked}
+}
+
+func sandboxProbeSkipReason(err error) string {
+	switch {
+	case errors.Is(err, sandbox.ErrEgressDNS):
+		return "skipped (dns lookup failed)"
+	case errors.Is(err, sandbox.ErrEgressDenied):
+		return "skipped by policy (sandbox)"
+	default:
+		return "skipped (sandbox check failed)"
+	}
+}
+
+func probeSkipReasonFromErr(err error) (string, bool) {
+	var blocked *fingerprintPolicyBlockError
+	if errors.As(err, &blocked) && blocked.reason != "" {
+		return blocked.reason, true
+	}
+	if errors.Is(err, errFingerprintPolicyBlocked) {
+		return "skipped by policy (redirect)", true
+	}
+	return "", false
+}
+
+var fingerprintExtraProbePaths = []string{"/login", "/signup", "/app", "/docs"}
+
+func fingerprintProbeURLVariants(originBase, path string) (string, []string) {
+	probeURL := originBase + path
+	u, err := url.Parse(probeURL)
+	if err != nil {
+		return probeURL, nil
+	}
+	port := u.Port()
+	defaultPort := (strings.EqualFold(u.Scheme, "http") && port == "80") ||
+		(strings.EqualFold(u.Scheme, "https") && port == "443")
+	if !defaultPort {
+		return probeURL, nil
+	}
+	host := u.Hostname()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	alt := *u
+	alt.Host = host
+	altStr := alt.String()
+	if altStr == probeURL {
+		return probeURL, nil
+	}
+	return probeURL, []string{altStr}
+}
+
+func runFingerprintExtraProbes(
+	reqCtx context.Context,
+	client *http.Client,
+	originBase string,
+	sandboxPolicy *sandbox.EgressPolicy,
+	gateURL func(context.Context, string, string, ...string) intercept.TargetResult,
+) (map[string]int, map[string]bool, map[string]string) {
+	probePaths := map[string]int{}
+	probeExists := map[string]bool{}
+	var probeSkipped map[string]string
+	if gateURL == nil {
+		gateURL = intercept.GateRenderedURL
+	}
+	for i, p := range fingerprintExtraProbePaths {
+		probeURL, alsoAs := fingerprintProbeURLVariants(originBase, p)
+		if sandboxPolicy != nil {
+			if err := sandboxPolicy.CheckURL(reqCtx, probeURL); err != nil {
+				if probeSkipped == nil {
+					probeSkipped = map[string]string{}
+				}
+				probeSkipped[p] = sandboxProbeSkipReason(err)
+				continue
+			}
+		}
+		if res := gateURL(reqCtx, "target_fingerprint", probeURL, alsoAs...); res.Code != "" {
+			if probeSkipped == nil {
+				probeSkipped = map[string]string{}
+			}
+			probeSkipped[p] = "skipped by policy (" + res.Code + ")"
+			continue
+		}
+		st, skippedReason := probeHeadThenGet(reqCtx, client, probeURL, len(fingerprintExtraProbePaths)-i)
+		if skippedReason != "" {
+			if probeSkipped == nil {
+				probeSkipped = map[string]string{}
+			}
+			probeSkipped[p] = skippedReason
+			continue
+		}
+		probePaths[p] = st
+		probeExists[p] = st > 0 && st != http.StatusNotFound && st != http.StatusGone
+	}
+	return probePaths, probeExists, probeSkipped
+}
+
+func formatFingerprintProbeDesc(probePaths map[string]int, probeSkipped map[string]string) string {
+	if len(probePaths) == 0 && len(probeSkipped) == 0 {
+		return "probes=root-only"
+	}
+	parts := make([]string, 0, len(fingerprintExtraProbePaths))
+	for _, p := range fingerprintExtraProbePaths {
+		if reason, skipped := probeSkipped[p]; skipped {
+			parts = append(parts, fmt.Sprintf("%s:%s", p, reason))
+		} else if st, probed := probePaths[p]; probed {
+			parts = append(parts, fmt.Sprintf("%s:%d", p, st))
+		}
+	}
+	return "probes=" + strings.Join(parts, " ")
 }
 
 // firstGoalURL returns the first http(s) URL of a task text, as written, so
@@ -413,11 +544,17 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 			redirects = append(redirects, req.URL.String())
 			if sandboxPolicy != nil {
 				if err := sandboxPolicy.CheckURL(reqCtx, req.URL.String()); err != nil {
-					return fmt.Errorf("sandbox target_fingerprint blocked redirect: %w", err)
+					return &fingerprintPolicyBlockError{
+						reason: sandboxProbeSkipReason(err),
+						err:    fmt.Errorf("sandbox redirect: %w", err),
+					}
 				}
 			}
 			if res := intercept.GateRenderedURL(reqCtx, "target_fingerprint", req.URL.String()); res.Code != "" {
-				return fmt.Errorf("redirect gated: %s", res.Reason)
+				return &fingerprintPolicyBlockError{
+					reason: "skipped by policy (" + res.Code + ")",
+					err:    fmt.Errorf("redirect gated (%s): %s", res.Code, res.Reason),
+				}
 			}
 			return nil
 		},
@@ -460,14 +597,10 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	probePaths := map[string]int{}
 	probeExists := map[string]bool{}
+	var probeSkipped map[string]string
 	if allowFingerprintExtraProbes(t.Goal, t.Description) {
 		originBase := cleanRoot.Scheme + "://" + cleanRoot.Host
-		paths := []string{"/login", "/signup", "/app", "/docs"}
-		for i, p := range paths {
-			st := probeHeadThenGet(reqCtx, client, originBase+p, len(paths)-i)
-			probePaths[p] = st
-			probeExists[p] = st > 0 && st != http.StatusNotFound && st != http.StatusGone
-		}
+		probePaths, probeExists, probeSkipped = runFingerprintExtraProbes(reqCtx, client, originBase, sandboxPolicy, intercept.GateRenderedURL)
 	}
 
 	trimmedBody := strings.TrimSpace(bodyStr)
@@ -482,7 +615,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	}
 	var warnings []string
 	if isJSON && fingerprintCTFConsoleRe.MatchString(goalLower) {
-		if len(probeExists) > 0 && !anyConsolePath {
+		if len(probeSkipped) == 0 && len(probeExists) > 0 && !anyConsolePath {
 			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) and /login, /signup, /app, /docs are all missing: possible secondary/service vhost; verify the main instance URL", sanitizedURL, resp.StatusCode))
 		} else if strings.Contains(goalLower, "console") {
 			warnings = append(warnings, fmt.Sprintf("root %s returned JSON (%d) while the task goal mentions console — verify whether the web console is on another host or path", sanitizedURL, resp.StatusCode))
@@ -503,15 +636,12 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		Links:         links,
 		ProbePaths:    probePaths,
 		ProbeExists:   probeExists,
+		ProbeSkipped:  probeSkipped,
 		CanonicalHost: canonicalHost,
 		Warnings:      warnings,
 	}
 
-	probeDesc := "probes=root-only"
-	if len(probePaths) > 0 {
-		probeDesc = fmt.Sprintf("probes=/login:%d /signup:%d /app:%d /docs:%d",
-			probePaths["/login"], probePaths["/signup"], probePaths["/app"], probePaths["/docs"])
-	}
+	probeDesc := formatFingerprintProbeDesc(probePaths, probeSkipped)
 	summary := fmt.Sprintf("Target fingerprint %s: HTTP %d (%s), title=%q, server=%q, %s",
 		sanitizedURL, fp.Status, fp.ContentType, fp.Title, fp.Server, probeDesc)
 	if len(warnings) > 0 {
@@ -729,25 +859,30 @@ func fingerprintTransportVia(policy *sandbox.EgressPolicy, open func(context.Con
 	return tr
 }
 
-func probeHeadThenGet(ctx context.Context, client *http.Client, target string, probesRemaining int) int {
+func probeHeadThenGet(ctx context.Context, client *http.Client, target string, probesRemaining int) (int, string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
 	resp, err := client.Do(req)
 	if err == nil {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusMethodNotAllowed {
-			return resp.StatusCode
+			return resp.StatusCode, ""
 		}
+	} else if reason, blocked := probeSkipReasonFromErr(err); blocked {
+		return 0, reason
 	}
 	reqGet, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return 0
+		return 0, ""
 	}
 	respGet, err := client.Do(reqGet)
 	if err != nil {
-		return 0
+		if reason, blocked := probeSkipReasonFromErr(err); blocked {
+			return 0, reason
+		}
+		return 0, ""
 	}
 	closeBody := sync.OnceFunc(func() {
 		_ = respGet.Body.Close()
@@ -762,7 +897,7 @@ func probeHeadThenGet(ctx context.Context, client *http.Client, target string, p
 		drainTimer.Stop()
 	}
 	closeBody()
-	return respGet.StatusCode
+	return respGet.StatusCode, ""
 }
 
 // logFingerprintError logs a failed fingerprint without the credentials of its

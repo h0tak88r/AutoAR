@@ -1,6 +1,8 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"slices"
 	"strings"
 
@@ -25,7 +27,30 @@ func (s *AssetStore) HuntRules(taskID int64) (block, allow []AssetInterceptRule,
 	return huntRules(s.scopeQuerier(), taskID)
 }
 
-func huntRules(q scopeQuerier, taskID int64) (block, allow []AssetInterceptRule, err error) {
+// HuntRulesContext is HuntRules honoring ctx.
+func (s *AssetStore) HuntRulesContext(ctx context.Context, taskID int64) (block, allow []AssetInterceptRule, err error) {
+	if s.tx != nil {
+		return huntRules(rulesIn{ctx, s.tx}, taskID)
+	}
+	return huntRules(rulesIn{ctx, s.db}, taskID)
+}
+
+// rulesReader is what the rules are read with.
+type rulesReader interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+// rulesIn reads them in ctx.
+type rulesIn struct {
+	ctx context.Context
+	q   scopeQuerierContext
+}
+
+func (r rulesIn) Query(query string, args ...any) (*sql.Rows, error) {
+	return r.q.QueryContext(r.ctx, query, args...)
+}
+
+func huntRules(q rulesReader, taskID int64) (block, allow []AssetInterceptRule, err error) {
 	global, err := readRules(q, scanAssetInterceptRule, `SELECT `+assetInterceptRuleCols+` FROM asset_intercept_rules ORDER BY builtin DESC, id DESC`)
 	if err != nil || taskID <= 0 {
 		return global, nil, err
@@ -54,7 +79,7 @@ func huntRules(q scopeQuerier, taskID int64) (block, allow []AssetInterceptRule,
 
 // openedHosts are the hosts that a person opened for a hunt after it had begun, as allow rules:
 // what the hunt may reach it may also record. They lift no built-in rule.
-func openedHosts(q scopeQuerier, taskID int64) (out []AssetInterceptRule, err error) {
+func openedHosts(q rulesReader, taskID int64) (out []AssetInterceptRule, err error) {
 	rows, err := q.Query(`SELECT CASE WHEN kind='exact_host' THEN 'exact_domain' WHEN kind IN ('ip','cidr') THEN 'cidr' ELSE 'domain_suffix' END,
 COALESCE(NULLIF(domain,''), net::text, value, '') FROM task_scope
 WHERE task_id=$1 AND approved_by_operator AND NOT COALESCE(expanded,false) AND kind IN ('exact_host','subdomain','root_domain','ip','cidr') ORDER BY id`, taskID)
@@ -72,7 +97,7 @@ WHERE task_id=$1 AND approved_by_operator AND NOT COALESCE(expanded,false) AND k
 	return out, rows.Err()
 }
 
-func readRules(q scopeQuerier, scan func(interface{ Scan(...any) error }) (AssetInterceptRule, error), query string, args ...any) ([]AssetInterceptRule, error) {
+func readRules(q rulesReader, scan func(interface{ Scan(...any) error }) (AssetInterceptRule, error), query string, args ...any) ([]AssetInterceptRule, error) {
 	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -119,7 +144,7 @@ func SpareScope(global, allow []AssetInterceptRule) []AssetInterceptRule {
 		}
 		names := slices.Clone(below)
 		for _, name := range alone {
-			if _, hit := matchOne(r, []string{name}, nil, nil); hit { // the others are none of its business
+			if _, hit := matchOne(r, []string{name}, nil, nil, true); hit { // the others are none of its business
 				names = append(names, "="+name)
 			}
 		}

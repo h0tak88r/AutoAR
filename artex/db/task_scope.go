@@ -68,6 +68,36 @@ func ipToHostCIDR(ip string) string {
 	return p.String() + "/128"
 }
 
+// parseTaskScopeIPCIDR validates and canonicalizes an ip/cidr task-scope entry
+// using the same breadth guardrails as company scope (ParseScopeLine: IPv4 >=
+// /16, IPv6 >= /32, IPv4-mapped IPv6 >= /112, and no IPv6 prefix covering
+// ::ffff:0.0.0.0). Any value containing "/" must parse directly as a CIDR
+// prefix so URLs or path-bearing strings are rejected before ParseScopeLine.
+func parseTaskScopeIPCIDR(kind, value string) (normKind, normNet string, err error) {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return "", "", fmt.Errorf("invalid ip/cidr: %s", value)
+	}
+	if strings.Contains(v, "/") {
+		if _, err := netip.ParsePrefix(v); err != nil {
+			return "", "", fmt.Errorf("invalid ip/cidr: %s", value)
+		}
+	} else {
+		v = ipToHostCIDR(stripHostPort(v))
+		if v == "" {
+			return "", "", fmt.Errorf("invalid ip/cidr: %s", value)
+		}
+	}
+	parsed, err := ParseScopeLine(v)
+	if err != nil {
+		return "", "", err
+	}
+	if parsed.Kind != "ip" && parsed.Kind != "cidr" {
+		return "", "", fmt.Errorf("invalid ip/cidr: %s", value)
+	}
+	return hostPrefixKind(kind, parsed.Net), parsed.Net, nil
+}
+
 // hostPrefixKind classifies a full-length prefix (/32 or /128) as kind "ip"
 // and any wider prefix as kind "cidr", so a single host always hits the same
 // task_scope unique key across agent, auto, operator, and asset write-back paths.
@@ -383,21 +413,15 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		ts.Domain = d
 		ts.Kind = "exact_host"
 	case "ip", "cidr":
-		v := value
-		if !strings.Contains(v, "/") {
-			v = ipToHostCIDR(stripHostPort(v))
-		}
-		if v == "" {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
-		}
-		_, ipnet, err := net.ParseCIDR(v)
+		normKind, normNet, err := parseTaskScopeIPCIDR(ts.Kind, value)
 		if err != nil {
-			return ts, fmt.Errorf("invalid ip/cidr: %s", value)
+			return ts, err
 		}
-		// Store the network, not the value as typed: the cidr cast rejects
-		// host bits right of the mask (192.168.1.10/24), as company scope
-		// already handles it.
-		ts.Net = ipnet.String()
+		// Store the canonical masked network, not the value as typed: the cidr
+		// cast rejects host bits right of the mask (192.168.1.10/24), and
+		// ParseScopeLine enforces the shared /16 (IPv4) / /32 (IPv6) breadth
+		// guardrails.
+		ts.Net = normNet
 		// Classify by prefix length, not by the presence of "/": a single-host
 		// prefix (/32 or /128) is kind "ip", anything wider is "cidr". The agent
 		// path stores a single host as kind "ip" (ipToHostCIDR always adds /32),
@@ -406,7 +430,7 @@ func (s *AssetStore) addScopeInternal(taskID int64, kind, value, reason, source 
 		// land on the same kind, or the upsert's ON CONFLICT (which keys on kind)
 		// inserts a duplicate instead of promoting the pending row, and the
 		// scope-approval banner never clears.
-		ts.Kind = hostPrefixKind(ts.Kind, ts.Net)
+		ts.Kind = normKind
 	case "icp", "keyword":
 		parsed, err := ParseScopeInput(ScopeInput{Kind: kind, Value: value})
 		if err != nil {

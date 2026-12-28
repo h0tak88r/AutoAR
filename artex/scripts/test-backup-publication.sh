@@ -12,7 +12,7 @@ REAL_GZIP=$(command -v gzip)
 REAL_MV=$(command -v mv)
 REAL_TAR=$(command -v tar)
 export REAL_GZIP REAL_MV REAL_TAR
-mkdir "$OUT"
+mkdir -m 700 "$OUT"
 echo "payload" > data/note
 export PATH="$PWD/bin:$PATH"
 
@@ -151,4 +151,51 @@ touch -t 202501010000 "$orphan"
 STAMP=20260102T030409Z backup --with-data --keep 2
 [ -f "$data" ] && [ ! -e "$orphan" ] || fail "incorrect unpaired archive retention"
 [ -f "$OUT/artex-data-20260102T030409Z.tar.gz" ] || fail "missing paired archive"
+
+file_mode() {
+  if stat -c '%a' "$1" >/dev/null 2>&1; then
+    stat -c '%a' "$1"
+  else
+    stat -f '%OLp' "$1"
+  fi
+}
+
+# Under a permissive umask (022), newly created backup directories must be 0700
+# and published archives must be 0600 (owner-only).
+perm_out="$PWD/private backups"
+(
+  umask 022
+  STAMP=20260102T040506Z bash scripts/backup.sh --with-data --output-dir "$perm_out"
+)
+[ "$(file_mode "$perm_out")" = "700" ] || fail "expected 700 on backup dir, got $(file_mode "$perm_out")"
+perm_db="$perm_out/artex-db-20260102T040506Z.sql.gz"
+perm_data="$perm_out/artex-data-20260102T040506Z.tar.gz"
+[ "$(file_mode "$perm_db")" = "600" ] || fail "expected 600 on db dump, got $(file_mode "$perm_db")"
+[ "$(file_mode "$perm_data")" = "600" ] || fail "expected 600 on data archive, got $(file_mode "$perm_data")"
+
+# Existing group- or world-accessible output directories and symlink output
+# paths must be refused without publishing any archives.
+for bad_mode in 755 750 701; do
+  bad_dir="$PWD/insecure-$bad_mode"
+  mkdir -m "$bad_mode" "$bad_dir"
+  if STAMP=20260102T040507Z bash scripts/backup.sh --with-data --output-dir "$bad_dir" >log 2>&1; then
+    fail "backup accepted existing mode $bad_mode output directory"
+  fi
+  [ "$(find "$bad_dir" -mindepth 1 | wc -l)" -eq 0 ] || fail "files published into insecure mode $bad_mode directory"
+done
+
+sym_out="$PWD/symlink-backups"
+ln -s "$perm_out" "$sym_out"
+for sym_arg in "$sym_out" "$sym_out/" "$sym_out///"; do
+  if STAMP=20260102T040508Z bash scripts/backup.sh --with-data --output-dir "$sym_arg" >log 2>&1; then
+    fail "backup accepted symlink output directory: $sym_arg"
+  fi
+  [ ! -e "$perm_out/artex-db-20260102T040508Z.sql.gz" ] || fail "backup wrote db dump through symlink output directory: $sym_arg"
+  [ ! -e "$perm_out/artex-data-20260102T040508Z.tar.gz" ] || fail "backup wrote data archive through symlink output directory: $sym_arg"
+done
+
+# A regular private directory with a trailing slash remains accepted.
+STAMP=20260102T040509Z bash scripts/backup.sh --output-dir "$perm_out/"
+[ -f "$perm_out/artex-db-20260102T040509Z.sql.gz" ] || fail "backup did not publish to real output dir with trailing slash"
+
 echo "ok: backup publication and rotation"

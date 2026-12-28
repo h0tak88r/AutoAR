@@ -1,6 +1,6 @@
 module chartcheck
 
-go 1.26.0
+go 1.26.12
 
 require (
 	k8s.io/api v0.37.0

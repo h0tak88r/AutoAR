@@ -167,8 +167,8 @@ func TestBashPacingThroughProxy(t *testing.T) {
 
 	p := &probe{}
 	tr, s, proxyURL := startProxy(t, p)
-	bash := proxyClient(t, tr, egress.MarkProxyURL(proxyURL))
-	plain := proxyClient(t, tr, proxyURL)
+	bash := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", true))
+	plain := proxyClient(t, tr, tr.PanelProxyURL())
 
 	start := time.Now()
 	for range 3 {
@@ -239,7 +239,7 @@ func TestBashPacingOff(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer srv.Close()
 	tr, _, proxyURL := startProxy(t)
-	bash := proxyClient(t, tr, egress.MarkProxyURL(proxyURL))
+	bash := proxyClient(t, tr, tr.TaskProxyURL(proxyURL, "42", true))
 	for range 3 {
 		get(t, bash, srv.URL+"/")
 	}

@@ -20,6 +20,7 @@ func TestLastAnswerArrives(t *testing.T) {
 	}))
 	defer srv.Close()
 	tr, _, proxyURL := startProxy(t)
+	proxyURL = tr.PanelProxyURL()
 	c := proxyClient(t, tr, proxyURL)
 	c.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // it is the library's certificate
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

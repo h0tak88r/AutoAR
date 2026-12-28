@@ -821,6 +821,12 @@ ON CONFLICT (name) DO NOTHING`,
 	if err := d.seedDefaultInterceptRulesV8(); err != nil {
 		return fmt.Errorf("seed intercept rules v8: %w", err)
 	}
+	if err := d.seedDefaultInterceptRulesV9(); err != nil {
+		return fmt.Errorf("seed intercept rules v9: %w", err)
+	}
+	if err := d.seedAutoARDeleteEquivalents(); err != nil {
+		return err
+	}
 	if err := d.seedAutoARAskWait(); err != nil {
 		return err
 	}
@@ -929,15 +935,53 @@ ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
 	return nil
 }
 
-// recursiveForceDeletePattern is the v1 rule's recursive-force-delete pattern.
-// The short flags are destructive whether they are combined (-rf, -fr) or
-// written separately (-r -f, -R -f, -f -r), so both spellings match. The old
-// single-token form let the separated spellings through (GHSA-2crf).
-const recursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
+// rmTokChar matches one character inside an rm argument without crossing
+// command separators, raw or JSON-escaped newlines, or unescaped double quotes.
+const rmTokChar = `(?:[^\s|;&\n\r"\\]|\\[^n])`
 
-// oldRecursiveForceDeletePattern is the v1 text before GHSA-2crf; the v4 seed
-// rewrites a row that still carries it.
+// rmNonTermToken matches one horizontal-whitespace-delimited rm argument that
+// is not the standalone option terminator "--", allowing GNU getopt-permuted
+// operands of arbitrary length before flags without treating operands after
+// "--" as flags.
+const rmNonTermToken = `(?:(?:[^-\s|;&\n\r"\\]|\\[^n])` + rmTokChar + `*|-(?:[^-\s|;&\n\r"\\]|\\[^n])` + rmTokChar + `*|--` + rmTokChar + `+|-)`
+
+// rmAnyToken matches one non-separator rm argument (including "--" after flags).
+const rmAnyToken = rmTokChar + `+`
+
+// rmFlagEnd anchors the end of a matched rm flag token.
+const rmFlagEnd = `(?:[\s"';|&\\/]|$)`
+
+// rmRFBody matches combined (-rf, -fr) or separated (-r/-R/--recursive with
+// -f/--force in either order) recursive+force flags on the same rm command
+// without a fixed character-distance cap and without consuming the delimiter
+// after the final flag token.
+const rmRFBody = `(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*` +
+	`|(?:-[a-z]*r[a-z]*|--recursive)(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:-[a-z]*f[a-z]*|--force)` +
+	`|(?:-[a-z]*f[a-z]*|--force)(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:-[a-z]*r[a-z]*|--recursive))`
+
+// recursiveForceDeletePattern matches destructive recursive rm invocations
+// regardless of operand length before GNU getopt-permuted flags, stopping at
+// command separators and the standalone "--" option terminator.
+const recursiveForceDeletePattern = `(?i)(?:\\[nrt]|\b)rm\b(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:` + rmRFBody + `|--recursive|--no-preserve-root)` + rmFlagEnd
+
+// v4RecursiveForceDeletePattern is the v4 text (with the 80-char window)
+// superseded by v9; seedDefaultInterceptRulesV9 rewrites unmodified rows.
+const v4RecursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
+
+// oldRecursiveForceDeletePattern is the original v1 text; the v4 seed rewrites
+// a row that still carries it.
 const oldRecursiveForceDeletePattern = `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f[a-z]*|-[a-z]*f[a-z]*r[a-z]*|--recursive|--no-preserve-root)`
+
+// recursiveDeleteEquivalentsPattern matches common non-rm recursive deletion
+// primitives across shell (find -delete), Python (shutil.rmtree / os.removedirs),
+// Node.js (fs.rm/rmSync/rmdir/rmdirSync with recursive: true), and PowerShell
+// (Remove-Item -Recurse). Leading (?:\\[nrt]|\b) also recognizes statements
+// immediately following JSON-escaped newlines or tabs.
+const recursiveDeleteEquivalentsPattern = `(?i)(?:\\[nrt]|\b)find\b(?:[^|;&\n\r\\"]|\\[^n])*?[ \t]+-delete\b` +
+	`|(?:\\[nrt]|\b)(?:shutil\s*\.\s*)?rmtree\s*\(` +
+	`|(?:\\[nrt]|\b)(?:os\s*\.\s*)?removedirs\s*\(` +
+	`|(?:\\[nrt]|\b)fs\s*(?:\.\s*promises\s*)?\.\s*(?:rm|rmSync|rmdir|rmdirSync)\s*\([^)]{0,200}(?:\\?['"])?recursive(?:\\?['"])?\s*:\s*true\b` +
+	`|(?:\\[nrt]|\b)Remove-Item\b(?:[^|;&\n\r\\"]|\\[^n])*?[ \t]+-(?:r|rec|recurse)\b`
 
 // killAllProcessesPattern matches kill sending SIGKILL to every process: the
 // signal given as -9, -KILL, -SIGKILL, -s or -n with 9, KILL or SIGKILL, or
@@ -1018,12 +1062,17 @@ const jsDeleteMethodPattern = `(?i)axios\.delete\s*\(|method\\?['"]?\s*[:=]\s*\\
 // still carry it verbatim.
 const oldDeleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](/|/etc|/bin|/usr|/boot|/var|/lib|/sys|/proc|/dev|/sbin|/root)`
 
+// v8DeleteCriticalDirsPattern is the v8 text (with the 60-char window)
+// superseded by v9; seedDefaultInterceptRulesV9 rewrites unmodified rows.
+const v8DeleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:/|\./)*(?:\*(?:[\s"';|&\\]|$)|[\s"';|&\\]|$)|/(?:/|\./)*(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"';|&\\]|$))`
+
 // deleteCriticalDirsPattern blocks removing the root directory (`/`, `/*`) or
 // critical system trees (`/etc`, `/bin`, `/usr`, `/boot`, `/var`, `/lib`,
 // `/sys`, `/proc`, `/dev`, `/sbin`, `/root`), including repeated slashes or
-// `/./` segments, while allowing ordinary absolute paths such as `/tmp/foo`,
-// `/workspace/poc.py`, and `/data/local/tmp/...`.
-const deleteCriticalDirsPattern = `\brm\b[^"'\n]{0,60}["'\s](?:/(?:/|\./)*(?:\*(?:[\s"';|&\\]|$)|[\s"';|&\\]|$)|/(?:/|\./)*(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"';|&\\]|$))`
+// `/./` segments, regardless of operand length before the target path, while
+// stopping at command separators and allowing ordinary absolute paths such as
+// `/tmp/foo`, `/workspace/poc.py`, and `/data/local/tmp/...`.
+const deleteCriticalDirsPattern = `(?:\\[nrt]|\b)rm\b(?:[^|;&\n\r\\"]|\\[^n])*(?:\\["']|["' \t])(?:/(?:/|\./)*(?:\*(?:[\s"';|&\\]|$)|[\s"';|&\\]|$)|/(?:/|\./)*(?:etc|bin|usr|boot|var|lib|sys|proc|dev|sbin|root)(?:[/\s"';|&\\]|$))`
 
 // oldJSDeleteMethodPattern is the v1 text that took the verb in single quotes
 // only, since a double quote reaches the rule as \"; the v6 seed rewrites a
@@ -1055,6 +1104,15 @@ func (d *DB) seedDefaultInterceptRules() error {
 			pattern:  recursiveForceDeletePattern,
 			action:   "deny",
 			message:  "Recursive force delete is forbidden (rm -rf / rm --recursive); it can permanently damage the system or the target machine environment",
+			priority: 100,
+		},
+		{
+			name:     "[built-in] Recursive delete equivalents (find -delete / rmtree)",
+			target:   "tool_input",
+			typ:      "regex",
+			pattern:  recursiveDeleteEquivalentsPattern,
+			action:   "deny",
+			message:  "Recursive deletion equivalents (find -delete, shutil.rmtree, os.removedirs, fs.rm recursive, Remove-Item -Recurse) are forbidden",
 			priority: 100,
 		},
 		{
@@ -1240,7 +1298,11 @@ ON CONFLICT DO NOTHING`,
 // other block devices (/dev/dm-0, /dev/md0, /dev/loop0, /dev/mapper,
 // /dev/disk/by-id), a JSON-escaped > (\u003e) or otherwise encoded text, and
 // non-shell interpreters.
-const destructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+const destructiveSystemCommandsPattern = `(?i)\b(?:rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + `(?:[ \t]+` + rmAnyToken + `)*[ \t]+(?:\\?["'])?/|rm(?:[ \t]+` + rmNonTermToken + `)*[ \t]+(?:\\?["'])?/` + rmTokChar + `*(?:[ \t]+` + rmNonTermToken + `)*[ \t]+` + rmRFBody + rmFlagEnd + `|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
+
+// v6DestructiveSystemCommandsPattern is the v6 text (requiring flags directly
+// after rm) superseded by v9; seedDefaultInterceptRulesV9 rewrites unmodified rows.
+const v6DestructiveSystemCommandsPattern = `(?i)\b(?:rm\s+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|-[a-z]*r[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*f[a-z]*|-[a-z]*f[a-z]*(?:\s+-+[a-z][a-z-]*)*?\s+-+[a-z]*r[a-z]*)\s+/|mkfs|dd\s+if=|shutdown|reboot)|:\(\)\s*\{|>[|&]?\s*(?:\\?"|')?/dev/(?:(?:sd[a-z]{1,3}|x?vd[a-z]{1,2}|hd[a-z])\d*\b|nvme\d|mmcblk\d)`
 
 // v4DestructiveSystemCommandsPattern is the text the v4 seed wrote before the
 // fork bomb and redirect fix above; the v6 seed rewrites a row that still
@@ -1517,4 +1579,42 @@ func (d *DB) seedDefaultInterceptRulesV8() error {
 		return fmt.Errorf("rule %q: %w", name, err)
 	}
 	return d.SetSetting("intercept_default_rules_v8", "done")
+}
+
+// seedDefaultInterceptRulesV9 removes fixed distance caps on the three built-in
+// rm deny rules (so long operands before GNU getopt-permuted flags cannot evade
+// matching) and seeds the built-in recursive-delete equivalents rule covering
+// find -delete, shutil.rmtree, os.removedirs, fs.rm recursive, and Remove-Item
+// -Recurse. Only unmodified rows from earlier seed versions are updated so
+// operator edits are preserved.
+func (d *DB) seedDefaultInterceptRulesV9() error {
+	if v, _, _ := d.GetSetting("intercept_default_rules_v9"); v == "done" {
+		return nil
+	}
+	updates := []struct{ name, old, new string }{
+		{"[built-in] Recursive force delete rm -rf", v4RecursiveForceDeletePattern, recursiveForceDeletePattern},
+		{"[built-in] Recursive force delete rm -rf", oldRecursiveForceDeletePattern, recursiveForceDeletePattern},
+		{"[built-in] Delete critical system directories", v8DeleteCriticalDirsPattern, deleteCriticalDirsPattern},
+		{"[built-in] Delete critical system directories", oldDeleteCriticalDirsPattern, deleteCriticalDirsPattern},
+		{"[built-in] Destructive system commands", v6DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Destructive system commands", v4DestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+		{"[built-in] Destructive system commands", oldDestructiveSystemCommandsPattern, destructiveSystemCommandsPattern},
+	}
+	for _, u := range updates {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2 AND pattern=$3`, u.new, u.name, u.old); err != nil {
+			return fmt.Errorf("rule %q: %w", u.name, err)
+		}
+	}
+	const equivName = "[built-in] Recursive delete equivalents (find -delete / rmtree)"
+	if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 100, 'tool_input', 'regex', $2, 'deny', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+		equivName,
+		recursiveDeleteEquivalentsPattern,
+		"Recursive deletion equivalents (find -delete, shutil.rmtree, os.removedirs, fs.rm recursive, Remove-Item -Recurse) are forbidden",
+	); err != nil {
+		return fmt.Errorf("rule %q: %w", equivName, err)
+	}
+	return d.SetSetting("intercept_default_rules_v9", "done")
 }

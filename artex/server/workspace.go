@@ -25,20 +25,36 @@ const (
 	maxWorkspaceUpload = 512 << 20 // 512 MiB per upload request
 )
 
-var errWorkspaceTargetIsDir = errors.New("target is a directory")
-var errWorkspaceTargetChanged = errors.New("workspace target changed during access")
-var errWorkspaceMultipleLinks = errors.New("refusing a multiply-linked workspace file")
+var (
+	errWorkspaceTargetIsDir   = errors.New("target is a directory")
+	errWorkspaceTargetChanged = errors.New("workspace target changed during access")
+	errWorkspaceMultipleLinks = errors.New("refusing a multiply-linked workspace file")
+	errRootPathNotDir         = errors.New("path is not a real directory")
+	errRootPathSymlink        = errors.New("path is a symlink")
+	errRootPathChanged        = errors.New("directory changed during traversal")
+)
 
 // wsBeforeWriteHook is an optional test hook invoked after wsResolveConfined
 // succeeds and immediately before the root-anchored write executes, allowing
 // deterministic TOCTOU regression tests (always nil in production).
 var wsBeforeWriteHook func()
 
+// wsBeforeWriteOpenHook is an optional test hook invoked after openRootRealDir
+// pins the parent directory and immediately before wsOpenWriteTarget opens the
+// target file inside that pinned root (always nil in production).
+var wsBeforeWriteOpenHook func()
+
 // wsBeforeIOHook is an optional test hook invoked after wsResolveConfined
 // succeeds and immediately before the root-anchored read/list/delete/download
 // executes, allowing deterministic TOCTOU regression tests (always nil in
 // production).
 var wsBeforeIOHook func()
+
+// wsBeforeDeleteRemoveHook is an optional test hook invoked in wsDelete after
+// openRootRealDir pins the parent directory and immediately before
+// parentRoot.RemoveAll removes the single-segment child (always nil in
+// production).
+var wsBeforeDeleteRemoveHook func()
 
 // wsRelToRoot converts an absolute path into a clean name relative to realRoot
 // suitable for os.Root operations. It returns "." when path == realRoot.
@@ -66,71 +82,152 @@ func wsEntryRel(cp confinedPath) (string, error) {
 	return wsRelToRoot(cp.realRoot, cp.entryPath)
 }
 
-// verifyRootRealDir verifies that every path component of relDir beneath root
-// already exists as a real directory (not a symlink).
-func verifyRootRealDir(root *os.Root, relDir string) error {
+func validSingleSegment(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return false
+	}
+	if filepath.VolumeName(name) != "" {
+		return false
+	}
+	return true
+}
+
+// openRootRealDir walks relDir beneath root one path segment at a time without
+// following symlinks, pinning each traversed directory as an *os.Root and
+// verifying via os.SameFile that the opened handle matches the Lstat'd real
+// directory. Callers always own the returned *os.Root and must Close it.
+func openRootRealDir(root *os.Root, relDir string, create bool, perm os.FileMode) (*os.Root, error) {
+	if root == nil {
+		return nil, errors.New("nil workspace root")
+	}
 	clean := filepath.Clean(relDir)
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) || filepath.VolumeName(clean) != "" {
+		return nil, fmt.Errorf("invalid relative directory %q", relDir)
+	}
+	cur, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
 	if clean == "" || clean == "." {
-		return nil
+		fi, statErr := cur.Stat(".")
+		if statErr != nil {
+			_ = cur.Close()
+			return nil, statErr
+		}
+		if !fi.IsDir() {
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: %q", errRootPathNotDir, relDir)
+		}
+		return cur, nil
 	}
-	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || filepath.IsAbs(clean) {
-		return fmt.Errorf("invalid relative directory %q", relDir)
-	}
-	parts := strings.Split(clean, string(filepath.Separator))
-	cur := ""
+	parts := strings.Split(filepath.ToSlash(clean), "/")
 	for _, part := range parts {
 		if part == "" || part == "." {
 			continue
 		}
-		if cur == "" {
-			cur = part
-		} else {
-			cur = filepath.Join(cur, part)
+		if !validSingleSegment(part) {
+			_ = cur.Close()
+			return nil, fmt.Errorf("invalid path component %q", part)
 		}
-		fi, err := root.Lstat(cur)
+		if create {
+			if err := cur.Mkdir(part, perm); err != nil && !errors.Is(err, os.ErrExist) {
+				_ = cur.Close()
+				return nil, err
+			}
+		}
+		before, err := cur.Lstat(part)
 		if err != nil {
-			return err
+			_ = cur.Close()
+			return nil, err
 		}
-		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-			return fmt.Errorf("path %q is not a real directory", cur)
+		if before.Mode()&os.ModeSymlink != 0 {
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: %q", errRootPathSymlink, part)
 		}
+		if !before.IsDir() {
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: %q", errRootPathNotDir, part)
+		}
+		next, err := cur.OpenRoot(part)
+		if err != nil {
+			_ = cur.Close()
+			return nil, err
+		}
+		opened, err := next.Stat(".")
+		if err != nil {
+			_ = next.Close()
+			_ = cur.Close()
+			return nil, err
+		}
+		if !opened.IsDir() || !os.SameFile(before, opened) {
+			_ = next.Close()
+			_ = cur.Close()
+			return nil, fmt.Errorf("%w: %q", errRootPathChanged, part)
+		}
+		after, err := cur.Lstat(part)
+		if err != nil || after.Mode()&os.ModeSymlink != 0 || !os.SameFile(before, after) {
+			_ = next.Close()
+			_ = cur.Close()
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %q", errRootPathChanged, part)
+		}
+		_ = cur.Close()
+		cur = next
 	}
-	return nil
+	return cur, nil
 }
 
-// wsOpenWriteTarget opens a workspace file without giving a path race a chance
-// to redirect the write. Existing files are opened without truncation first so
-// their descriptor can be checked against the Lstat result; only then are they
-// truncated. New files use O_EXCL and the parent directory is checked again
-// after opening. A multiply-linked file is refused because its pathname can be
-// an alias for a protected inode outside the visible workspace tree.
-func wsOpenWriteTarget(root *os.Root, rel string) (*os.File, error) {
-	parent := filepath.Dir(rel)
-	parentInfo, err := root.Stat(parent)
+// verifyRootRealDir verifies that every path component of relDir beneath root
+// already exists as a real directory (not a symlink).
+func verifyRootRealDir(root *os.Root, relDir string) error {
+	dirRoot, err := openRootRealDir(root, relDir, false, 0)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	return dirRoot.Close()
+}
+
+// wsOpenWriteTarget opens a single-segment file inside an already-pinned
+// parentRoot without giving a path race a chance to redirect the write.
+// Existing files are opened without truncation first so their descriptor can
+// be checked against the Lstat result; only then are they truncated. New files
+// use O_EXCL and are unlinked if post-open validation fails. A multiply-linked
+// file is refused because its pathname can be an alias for a protected inode
+// outside the visible workspace tree.
+func wsOpenWriteTarget(parentRoot *os.Root, name string) (*os.File, bool, error) {
+	if !validSingleSegment(name) {
+		return nil, false, errPathEscape
+	}
+	parentInfo, err := parentRoot.Stat(".")
+	if err != nil {
+		return nil, false, err
 	}
 	if !parentInfo.IsDir() {
-		return nil, fmt.Errorf("parent is not a directory")
+		return nil, false, fmt.Errorf("parent is not a directory")
 	}
 
-	before, lstatErr := root.Lstat(rel)
+	before, lstatErr := parentRoot.Lstat(name)
 	existed := lstatErr == nil
 	if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
-		return nil, lstatErr
+		return nil, false, lstatErr
 	}
 	if existed {
 		if before.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("refusing to write through a symlink")
+			return nil, false, fmt.Errorf("refusing to write through a symlink")
 		}
 		if before.IsDir() {
-			return nil, errWorkspaceTargetIsDir
+			return nil, false, errWorkspaceTargetIsDir
 		}
 		if !before.Mode().IsRegular() {
-			return nil, fmt.Errorf("refusing to write a non-regular file")
+			return nil, false, fmt.Errorf("refusing to write a non-regular file")
 		}
 		if wsFileHasMultipleLinks(before) {
-			return nil, errWorkspaceMultipleLinks
+			return nil, false, errWorkspaceMultipleLinks
 		}
 	}
 
@@ -138,16 +235,26 @@ func wsOpenWriteTarget(root *os.Root, rel string) (*os.File, error) {
 	if !existed {
 		flags |= os.O_CREATE | os.O_EXCL
 	}
-	out, err := root.OpenFile(rel, flags, 0o644)
+	out, err := parentRoot.OpenFile(name, flags, 0o644)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	closeOnError := func(err error) (*os.File, error) {
+	var opened os.FileInfo
+	closeOnError := func(err error) (*os.File, bool, error) {
 		_ = out.Close()
-		return nil, err
+		if !existed {
+			if opened != nil {
+				if cur, curErr := parentRoot.Lstat(name); curErr == nil && os.SameFile(opened, cur) {
+					_ = parentRoot.Remove(name)
+				}
+			} else {
+				_ = parentRoot.Remove(name)
+			}
+		}
+		return nil, false, err
 	}
 
-	opened, err := out.Stat()
+	opened, err = out.Stat()
 	if err != nil {
 		return closeOnError(err)
 	}
@@ -160,7 +267,7 @@ func wsOpenWriteTarget(root *os.Root, rel string) (*os.File, error) {
 	if wsFileHasMultipleLinks(opened) {
 		return closeOnError(errWorkspaceMultipleLinks)
 	}
-	afterParent, err := root.Stat(parent)
+	afterParent, err := parentRoot.Stat(".")
 	if err != nil || !os.SameFile(parentInfo, afterParent) {
 		if err != nil {
 			return closeOnError(err)
@@ -172,30 +279,59 @@ func wsOpenWriteTarget(root *os.Root, rel string) (*os.File, error) {
 			return closeOnError(err)
 		}
 	}
-	return out, nil
+	return out, !existed, nil
+}
+
+func removeIfSameFile(parentRoot *os.Root, name string, expected os.FileInfo) {
+	if expected == nil {
+		return
+	}
+	if cur, err := parentRoot.Lstat(name); err == nil && os.SameFile(expected, cur) {
+		_ = parentRoot.Remove(name)
+	}
 }
 
 func wsWriteInRoot(realRoot, rel string, content []byte) error {
+	base := filepath.Base(rel)
+	if !validSingleSegment(base) {
+		return errPathEscape
+	}
 	root, err := os.OpenRoot(realRoot)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if parent := filepath.Dir(rel); parent != "." {
-		if err := ensureRootRealDir(root, parent, 0o755); err != nil {
-			return err
-		}
-	}
-	out, err := wsOpenWriteTarget(root, rel)
+	parentRoot, err := openRootRealDir(root, filepath.Dir(rel), true, 0o755)
 	if err != nil {
 		return err
+	}
+	defer parentRoot.Close()
+	if wsBeforeWriteOpenHook != nil {
+		wsBeforeWriteOpenHook()
+	}
+	out, created, err := wsOpenWriteTarget(parentRoot, base)
+	if err != nil {
+		return err
+	}
+	var createdInfo os.FileInfo
+	if created {
+		createdInfo, _ = out.Stat()
 	}
 	_, writeErr := out.Write(content)
 	closeErr := out.Close()
 	if writeErr != nil {
+		if created {
+			removeIfSameFile(parentRoot, base, createdInfo)
+		}
 		return writeErr
 	}
-	return closeErr
+	if closeErr != nil {
+		if created {
+			removeIfSameFile(parentRoot, base, createdInfo)
+		}
+		return closeErr
+	}
+	return nil
 }
 
 func wsMkdirInRoot(realRoot, rel string) error {
@@ -208,26 +344,46 @@ func wsMkdirInRoot(realRoot, rel string) error {
 }
 
 func saveRootUpload(root *os.Root, rel string, hdr *multipart.FileHeader) error {
-	if parent := filepath.Dir(rel); parent != "." {
-		if err := verifyRootRealDir(root, parent); err != nil {
-			return err
-		}
+	base := filepath.Base(rel)
+	if !validSingleSegment(base) {
+		return errPathEscape
+	}
+	parentRoot, err := openRootRealDir(root, filepath.Dir(rel), false, 0)
+	if err != nil {
+		return err
+	}
+	defer parentRoot.Close()
+	if wsBeforeWriteOpenHook != nil {
+		wsBeforeWriteOpenHook()
 	}
 	src, err := hdr.Open()
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	out, err := wsOpenWriteTarget(root, rel)
+	out, created, err := wsOpenWriteTarget(parentRoot, base)
 	if err != nil {
 		return err
+	}
+	var createdInfo os.FileInfo
+	if created {
+		createdInfo, _ = out.Stat()
 	}
 	_, copyErr := io.Copy(out, src)
 	closeErr := out.Close()
 	if copyErr != nil {
+		if created {
+			removeIfSameFile(parentRoot, base, createdInfo)
+		}
 		return copyErr
 	}
-	return closeErr
+	if closeErr != nil {
+		if created {
+			removeIfSameFile(parentRoot, base, createdInfo)
+		}
+		return closeErr
+	}
+	return nil
 }
 
 // wsResolveConfined maps a user-supplied relative path to a canonicalized path
@@ -370,32 +526,27 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	fi, err := root.Lstat(rel)
+	// Pin every component of rel without following symlinks so a parent swapped
+	// to a denied subtree after wsResolveConfined cannot redirect the read.
+	dirRoot, err := openRootRealDir(root, rel, false, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "path does not exist")
 			return
 		}
+		if errors.Is(err, errRootPathNotDir) {
+			writeErr(w, 400, "not a directory")
+			return
+		}
+		if errors.Is(err, errRootPathSymlink) || errors.Is(err, errRootPathChanged) {
+			writeErr(w, 400, "invalid path")
+			return
+		}
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		writeErr(w, 400, "invalid path")
-		return
-	}
-	if !fi.IsDir() {
-		writeErr(w, 400, "not a directory")
-		return
-	}
-	expectedDir := fi
-	// os.Root follows symlinks that stay inside cp.realRoot, so a parent
-	// swapped for a link to a denied subtree after wsResolveConfined would be
-	// followed. Require every component of rel to still be a real directory.
-	if err := verifyRootRealDir(root, rel); err != nil {
-		writeErr(w, 400, "invalid path")
-		return
-	}
-	dir, err := root.Open(rel)
+	defer dirRoot.Close()
+	dir, err := dirRoot.Open(".")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "path does not exist")
@@ -405,12 +556,12 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer dir.Close()
-	fi, err = dir.Stat()
+	fi, err := dir.Stat()
 	if err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
-	if !fi.IsDir() || !os.SameFile(expectedDir, fi) {
+	if !fi.IsDir() {
 		writeErr(w, 400, "not a directory")
 		return
 	}
@@ -471,6 +622,15 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	if rel == "." {
+		writeErr(w, 400, "is a directory, cannot be read as a file")
+		return
+	}
+	base := filepath.Base(rel)
+	if !validSingleSegment(base) {
+		writeErr(w, 400, "invalid path")
+		return
+	}
 	if wsBeforeIOHook != nil {
 		wsBeforeIOHook()
 	}
@@ -480,12 +640,23 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	// os.Root follows in-root symlinks and opening a FIFO blocks until a writer
-	// appears, so reject a raced final symlink, a directory and any other
-	// non-regular entry before opening. The parent components must still be real
-	// directories: a parent swapped to a denied subtree would otherwise be
-	// followed by root.Open.
-	fi, err := root.Lstat(rel)
+	// Pin every parent directory component without following symlinks, then
+	// Lstat and Open only the single-segment child inside that pinned parent.
+	parentRoot, err := openRootRealDir(root, filepath.Dir(rel), false, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, 404, "file does not exist")
+			return
+		}
+		if errors.Is(err, errRootPathSymlink) || errors.Is(err, errRootPathNotDir) || errors.Is(err, errRootPathChanged) {
+			writeErr(w, 400, "invalid path")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer parentRoot.Close()
+	fi, err := parentRoot.Lstat(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "file does not exist")
@@ -511,11 +682,7 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "refusing a multiply-linked file")
 		return
 	}
-	if err := verifyRootRealDir(root, filepath.Dir(rel)); err != nil {
-		writeErr(w, 400, "invalid path")
-		return
-	}
-	file, err := root.Open(rel)
+	file, err := parentRoot.Open(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "file does not exist")
@@ -636,6 +803,11 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	base := filepath.Base(rel)
+	if !validSingleSegment(base) {
+		writeErr(w, 400, "invalid path")
+		return
+	}
 	if wsBeforeIOHook != nil {
 		wsBeforeIOHook()
 	}
@@ -645,15 +817,20 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	// os.Root.RemoveAll follows in-root symlink parents, so a parent swapped for
-	// a link to a denied subtree after wsResolveConfined would be removed. The
-	// final component stays unverified: a symlink there is unlinked, never
-	// dereferenced.
-	if err := verifyRootRealDir(root, filepath.Dir(rel)); err != nil {
+	// Pin every parent component without following symlinks and remove only the
+	// single-segment child inside the pinned parent root, so a parent swapped
+	// for a symlink to a denied subtree after validation cannot redirect
+	// RemoveAll. A symlink in the final component is unlinked as a link.
+	parentRoot, err := openRootRealDir(root, filepath.Dir(rel), false, 0)
+	if err != nil {
 		writeErr(w, 400, "invalid path")
 		return
 	}
-	if err := root.RemoveAll(rel); err != nil {
+	defer parentRoot.Close()
+	if wsBeforeDeleteRemoveHook != nil {
+		wsBeforeDeleteRemoveHook()
+	}
+	if err := parentRoot.RemoveAll(base); err != nil {
 		writeErr(w, 500, safeFSErr(err))
 		return
 	}
@@ -672,6 +849,15 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	if rel == "." {
+		writeErr(w, 404, "file does not exist")
+		return
+	}
+	base := filepath.Base(rel)
+	if !validSingleSegment(base) {
+		writeErr(w, 400, "invalid path")
+		return
+	}
 	if wsBeforeIOHook != nil {
 		wsBeforeIOHook()
 	}
@@ -681,10 +867,23 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	// Reject a raced final symlink, non-regular entries (opening a FIFO blocks
-	// until a writer appears) and a parent swapped for a link to a denied
-	// subtree before opening the file.
-	fi, err := root.Lstat(rel)
+	// Pin every parent component without following symlinks, then reject a raced
+	// final symlink or non-regular entry before opening the single-segment child.
+	parentRoot, err := openRootRealDir(root, filepath.Dir(rel), false, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, 404, "file does not exist")
+			return
+		}
+		if errors.Is(err, errRootPathSymlink) || errors.Is(err, errRootPathNotDir) || errors.Is(err, errRootPathChanged) {
+			writeErr(w, 400, "invalid path")
+			return
+		}
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
+	defer parentRoot.Close()
+	fi, err := parentRoot.Lstat(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "file does not exist")
@@ -706,11 +905,7 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "refusing a multiply-linked file")
 		return
 	}
-	if err := verifyRootRealDir(root, filepath.Dir(rel)); err != nil {
-		writeErr(w, 400, "invalid path")
-		return
-	}
-	file, err := root.Open(rel)
+	file, err := parentRoot.Open(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeErr(w, 404, "file does not exist")

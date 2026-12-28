@@ -249,7 +249,7 @@ func (c *softCall) takeOut(text string) (rest string, any bool) {
 func curlSends(args []callWord) (method string, urls []string, ok bool) {
 	body := false
 	for i := 0; i < len(args); i++ {
-		v := wordText(args[i])
+		v := callWordText(args[i])
 		if v == "" || !args[i].Literal && (strings.HasPrefix(v, "-") || !strings.Contains(v, "/")) {
 			return "", nil, false
 		}
@@ -288,7 +288,7 @@ func curlSends(args []callWord) (method string, urls []string, ok bool) {
 			if i++; i == len(args) {
 				return "", nil, false
 			}
-			value = wordText(args[i])
+			value = callWordText(args[i])
 		}
 		switch option {
 		case "X", "request":

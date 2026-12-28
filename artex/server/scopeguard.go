@@ -376,7 +376,7 @@ func (s *Server) scopeOf(o scopeguard.Owner, never []netip.Prefix) (*sandbox.Egr
 	}
 	var err error
 	if taskID > 0 {
-		info, rules, err = readTaskScope(pg, s.m.dir, strconv.FormatInt(taskID, 10), false)
+		info, rules, err = readTaskScope(context.Background(), pg, s.m.dir, strconv.FormatInt(taskID, 10), false)
 	} else {
 		rules.block, err = pg.ListAssetInterceptRules()
 		for _, r := range rules.block {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/sandbox"
 	_ "modernc.org/sqlite"
 )
 
@@ -403,4 +405,141 @@ func TestPutSettingsConcurrentPartialUpdates(t *testing.T) {
 			t.Errorf("round %d: GET /api/settings = %+v, want true, 7", round, got)
 		}
 	}
+}
+
+type settingsSandboxHealthStub struct {
+	healthFn func(context.Context) (sandbox.HealthResponse, error)
+}
+
+func (c *settingsSandboxHealthStub) Health(ctx context.Context) (sandbox.HealthResponse, error) {
+	return c.healthFn(ctx)
+}
+func (*settingsSandboxHealthStub) Exec(context.Context, string, sandbox.ExecRequest) (sandbox.ExecResponse, error) {
+	return sandbox.ExecResponse{}, nil
+}
+func (*settingsSandboxHealthStub) CancelExec(context.Context, string, string) error { return nil }
+func (*settingsSandboxHealthStub) Kill(context.Context, string) (sandbox.KillResponse, error) {
+	return sandbox.KillResponse{}, nil
+}
+func (*settingsSandboxHealthStub) Delete(context.Context, string) (sandbox.DeleteResponse, error) {
+	return sandbox.DeleteResponse{}, nil
+}
+
+func TestSettingsPayloadSandboxUpstreamProxy(t *testing.T) {
+	origTimeout := settingsSandboxHealthTimeout
+	settingsSandboxHealthTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { settingsSandboxHealthTimeout = origTimeout })
+
+	decode := func(t *testing.T, s *Server) (string, *bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		s.getSettings(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/settings: HTTP %d %s", rec.Code, rec.Body)
+		}
+		var got struct {
+			SandboxMode                   string `json:"sandbox_mode"`
+			EgressUpstreamProxyConfigured *bool  `json:"egress_upstream_proxy_configured"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("unmarshal settings: %v", err)
+		}
+		return got.SandboxMode, got.EgressUpstreamProxyConfigured
+	}
+
+	t.Run("required_runner_reports_false", func(t *testing.T) {
+		s, _ := settingsTestServer(t)
+		s.sandboxMode = sandbox.ModeRequired
+		s.sandboxClient = &settingsSandboxHealthStub{
+			healthFn: func(context.Context) (sandbox.HealthResponse, error) {
+				return sandbox.HealthResponse{OK: true, Docker: true, EgressUpstreamProxyConfigured: false}, nil
+			},
+		}
+		mode, configured := decode(t, s)
+		if mode != sandbox.ModeRequired {
+			t.Fatalf("sandbox_mode = %q, want %q", mode, sandbox.ModeRequired)
+		}
+		if configured == nil || *configured != false {
+			t.Fatalf("egress_upstream_proxy_configured = %v, want explicit false", configured)
+		}
+	})
+
+	t.Run("required_runner_reports_true", func(t *testing.T) {
+		s, _ := settingsTestServer(t)
+		s.sandboxMode = sandbox.ModeRequired
+		s.sandboxClient = &settingsSandboxHealthStub{
+			healthFn: func(context.Context) (sandbox.HealthResponse, error) {
+				return sandbox.HealthResponse{OK: true, Docker: true, EgressUpstreamProxyConfigured: true}, nil
+			},
+		}
+		mode, configured := decode(t, s)
+		if mode != sandbox.ModeRequired {
+			t.Fatalf("sandbox_mode = %q, want %q", mode, sandbox.ModeRequired)
+		}
+		if configured == nil || *configured != true {
+			t.Fatalf("egress_upstream_proxy_configured = %v, want true", configured)
+		}
+	})
+
+	t.Run("required_runner_down_is_null", func(t *testing.T) {
+		s, _ := settingsTestServer(t)
+		s.sandboxMode = sandbox.ModeRequired
+		s.sandboxClient = &settingsSandboxHealthStub{
+			healthFn: func(context.Context) (sandbox.HealthResponse, error) {
+				return sandbox.HealthResponse{}, errors.New("runner unreachable")
+			},
+		}
+		mode, configured := decode(t, s)
+		if mode != sandbox.ModeRequired {
+			t.Fatalf("sandbox_mode = %q, want %q", mode, sandbox.ModeRequired)
+		}
+		if configured != nil {
+			t.Fatalf("egress_upstream_proxy_configured = %v, want nil when runner is unreachable", *configured)
+		}
+	})
+
+	t.Run("required_runner_hang_is_bounded", func(t *testing.T) {
+		s, _ := settingsTestServer(t)
+		s.sandboxMode = sandbox.ModeRequired
+		s.sandboxClient = &settingsSandboxHealthStub{
+			healthFn: func(ctx context.Context) (sandbox.HealthResponse, error) {
+				<-ctx.Done()
+				return sandbox.HealthResponse{}, ctx.Err()
+			},
+		}
+		start := time.Now()
+		mode, configured := decode(t, s)
+		elapsed := time.Since(start)
+		if elapsed > 2*time.Second {
+			t.Fatalf("GET /api/settings hung for %v, expected bounded timeout", elapsed)
+		}
+		if mode != sandbox.ModeRequired {
+			t.Fatalf("sandbox_mode = %q, want %q", mode, sandbox.ModeRequired)
+		}
+		if configured != nil {
+			t.Fatalf("egress_upstream_proxy_configured = %v, want nil on timeout", *configured)
+		}
+	})
+
+	t.Run("sandbox_off_skips_runner_health", func(t *testing.T) {
+		s, _ := settingsTestServer(t)
+		s.sandboxMode = sandbox.ModeOff
+		called := false
+		s.sandboxClient = &settingsSandboxHealthStub{
+			healthFn: func(context.Context) (sandbox.HealthResponse, error) {
+				called = true
+				return sandbox.HealthResponse{OK: true, EgressUpstreamProxyConfigured: true}, nil
+			},
+		}
+		mode, configured := decode(t, s)
+		if called {
+			t.Fatal("Health() was called while sandbox_mode=off")
+		}
+		if mode != sandbox.ModeOff {
+			t.Fatalf("sandbox_mode = %q, want %q", mode, sandbox.ModeOff)
+		}
+		if configured != nil {
+			t.Fatalf("egress_upstream_proxy_configured = %v, want nil when sandbox_mode=off", *configured)
+		}
+	})
 }

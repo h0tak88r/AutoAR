@@ -1235,3 +1235,43 @@ func TestConfinedGrepIncompleteScanNoOffset(t *testing.T) {
 		t.Fatalf("partial scan: %q", out)
 	}
 }
+
+func TestConfinedReadRejectsOversizedFile(t *testing.T) {
+	f := newGrepFixture(t)
+	bigPath := filepath.Join(f.work, "oversized.txt")
+	fh, err := os.Create(bigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fh.Truncate(confinedMaxReadBytes + 1); err != nil {
+		fh.Close()
+		t.Fatal(err)
+	}
+	if err := fh.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		tool string
+		in   map[string]any
+	}{
+		{"Read", map[string]any{"file_path": "oversized.txt"}},
+		{"Edit", map[string]any{"file_path": "oversized.txt", "old_string": "a", "new_string": "b"}},
+		{"MultiEdit", map[string]any{"file_path": "oversized.txt", "edits": []any{map[string]any{"old_string": "a", "new_string": "b"}}}},
+	} {
+		res := f.call(t, c.tool, c.in)
+		if !res.IsError || !strings.Contains(res.Flatten(), errFileTooLarge.Error()) {
+			t.Errorf("%s on oversized file: isErr=%v out=%q, want error containing %q", c.tool, res.IsError, res.Flatten(), errFileTooLarge.Error())
+		}
+	}
+
+	// Verify exact-limit acceptance and limit+1 refusal through readFileLimit.
+	f.write(t, "exact.txt", "12345678")
+	w := f.openRoot(t)
+	if data, err := w.readFileLimit("exact.txt", 8); err != nil || string(data) != "12345678" {
+		t.Fatalf("readFileLimit at exact cap: data=%q err=%v", data, err)
+	}
+	if _, err := w.readFileLimit("exact.txt", 7); !errors.Is(err, errFileTooLarge) {
+		t.Fatalf("readFileLimit over cap: err=%v, want errFileTooLarge", err)
+	}
+}

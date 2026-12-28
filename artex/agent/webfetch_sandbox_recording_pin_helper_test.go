@@ -27,6 +27,7 @@ func registerRealRecordingProxy(t *testing.T) *traffic.Traffic {
 	testnet.WaitListening(t, addr)
 	SetSandboxRecordingProxy(tr.ProxyAddr(), tr.PinUpstream)
 	SetRecordingProxyTaskURL(tr.TaskProxyURL)
+	SetRecordingProxyPanelURL(tr.PanelProxyURL)
 	t.Cleanup(func() { SetSandboxRecordingProxy("", nil) })
 	return tr
 }

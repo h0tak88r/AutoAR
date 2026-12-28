@@ -170,7 +170,7 @@ func (t *Task) hostScope() intercept.TargetScope {
 // ruleCovers reports whether an allow rule of the hunt covers host, and whether a block rule
 // excludes it. The rule for a pattern such as api-*.example.com covers all of example.com.
 func (s *Server) ruleCovers(hunt, host string) (allowed, blocked bool, err error) {
-	_, rules, err := readTaskScope(s.m.PG(), s.m.dir, hunt, false)
+	_, rules, err := readTaskScope(context.Background(), s.m.PG(), s.m.dir, hunt, false)
 	if err != nil {
 		return false, false, err
 	}
@@ -182,7 +182,7 @@ func (s *Server) ruleCovers(hunt, host string) (allowed, blocked bool, err error
 // listsHost reports whether the scope of the hunt lists host, for a text to a person. AutoAR
 // notes the patterns that stand behind a wider rule in it: "covers api-*.example.com (AutoAR)".
 func (s *Server) listsHost(hunt, host string) (bool, error) {
-	_, rules, err := readTaskScope(s.m.PG(), s.m.dir, hunt, false)
+	_, rules, err := readTaskScope(context.Background(), s.m.PG(), s.m.dir, hunt, false)
 	if err != nil {
 		return false, err
 	}

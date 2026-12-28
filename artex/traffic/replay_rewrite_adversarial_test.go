@@ -36,7 +36,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "applied"},
@@ -49,7 +49,7 @@ func TestAdversarialReplayNonceHeaderDuplicatesStripped(t *testing.T) {
 	h := http.Header{}
 	h[replayNonceHeader] = []string{"aaaa", "bbbb"}
 	h["x-artex-replay-nonce"] = []string{"cccc"}
-	resp, _ := sendThrough(t, tr, proxyURL, http.MethodGet, target.URL+"/dup", "", h)
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), http.MethodGet, target.URL+"/dup", "", h)
 
 	mu.Lock()
 	got := append([]string{}, seen...)
@@ -195,7 +195,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 
-	tr, _, pxy := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "applied"},
@@ -235,7 +235,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 	}
 
 	// A plain request after the bypass is still rewritten: the marker is per flow.
-	resp, _ := sendThrough(t, tr, pxy, http.MethodGet, target.URL+"/after", "", nil)
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), http.MethodGet, target.URL+"/after", "", nil)
 	if resp.Header.Get("X-Seen-Rule") != "applied" {
 		t.Fatalf("normal request after a bypass was not rewritten: %v", resp.Header)
 	}

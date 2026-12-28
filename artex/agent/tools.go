@@ -601,13 +601,13 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 			out["task"] = task
 		}
 	}
-	// Task credentials (#3): test accounts for this target, user-declared (e.g. a
-	// program alias) plus accounts recorded by earlier runs. Surfaced every round so
-	// authenticated testing reuses them instead of re-registering, and so accounts
-	// this run registers get saved back (see save_task_credential).
+	// Task credentials (#3): test account metadata for this target (no plaintext
+	// passwords in prompt overviews). Surfaced every round so authenticated testing
+	// fetches matching passwords on demand via list_task_credentials(domain=...)
+	// instead of re-registering, and so accounts this run registers get saved back.
 	if creds := t.taskCredentialOverview(); creds != nil {
 		out["task_credentials"] = creds
-		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
+		out["task_credentials_note"] = "test accounts for this task (metadata only; passwords are withheld from the overview); when testing an endpoint on a listed domain, call list_task_credentials(domain=...) to retrieve the password for that matching domain only — NEVER send credentials to a different or unrelated domain; entries with has_password=false mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
 	}
 	return out
 }

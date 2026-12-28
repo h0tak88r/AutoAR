@@ -59,35 +59,115 @@ type targetStore interface {
 	LogDecision(db.TargetDecision) error
 }
 
+// targetStoreContext is an optional extension of targetStore that honors caller
+// cancellation and deadlines on database operations. Production stores
+// (dbTargetStore) implement it; test doubles that implement only targetStore
+// fall back to the non-context methods.
+type targetStoreContext interface {
+	BlockRulesContext(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error)
+	TaskAllowRulesContext(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error)
+	ScopePinsContext(ctx context.Context, scope db.TargetScopeRef) ([]*db.TargetPin, error)
+	EgressGrantsContext(ctx context.Context, scope db.TargetScopeRef) ([]db.ScopeEgress, error)
+	ExemptionsContext(ctx context.Context) ([]db.TargetExemption, string, error)
+	LogDecisionContext(ctx context.Context, r db.TargetDecision) error
+}
+
 type dbTargetStore struct{ d *db.DB }
 
+var _ targetStoreContext = dbTargetStore{}
+
+func normalizeContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (i *Interceptor) blockRules(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.BlockRulesContext(normalizeContext(ctx), scope)
+	}
+	return i.targets.BlockRules(scope)
+}
+
+func (i *Interceptor) taskAllowRules(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.TaskAllowRulesContext(normalizeContext(ctx), scope)
+	}
+	return i.targets.TaskAllowRules(scope)
+}
+
+func (i *Interceptor) scopePins(ctx context.Context, scope db.TargetScopeRef) ([]*db.TargetPin, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.ScopePinsContext(normalizeContext(ctx), scope)
+	}
+	return i.targets.ScopePins(scope)
+}
+
+func (i *Interceptor) egressGrants(ctx context.Context, scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.EgressGrantsContext(normalizeContext(ctx), scope)
+	}
+	return i.targets.EgressGrants(scope)
+}
+
+func (i *Interceptor) targetExemptions(ctx context.Context) ([]db.TargetExemption, string, error) {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.ExemptionsContext(normalizeContext(ctx))
+	}
+	return i.targets.Exemptions()
+}
+
+func (i *Interceptor) logDecision(ctx context.Context, r db.TargetDecision) error {
+	if sc, ok := i.targets.(targetStoreContext); ok {
+		return sc.LogDecisionContext(normalizeContext(ctx), r)
+	}
+	return i.targets.LogDecision(r)
+}
+
 func (s dbTargetStore) Hunt(scope db.TargetScopeRef) (int64, error) {
+	return s.huntContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) huntContext(ctx context.Context, scope db.TargetScopeRef) (int64, error) {
 	if scope.ConversationID == 0 {
 		return scope.TaskID, nil
 	}
-	return s.d.RetestSourceTask(scope.ConversationID)
+	return s.d.RetestSourceTaskContext(normalizeContext(ctx), scope.ConversationID)
 }
 
 func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
-	id, err := s.Hunt(scope)
+	return s.BlockRulesContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) BlockRulesContext(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	id, err := s.huntContext(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
-	block, _, err := s.d.Assets().HuntRules(id)
+	block, _, err := s.d.Assets().HuntRulesContext(normalizeContext(ctx), id)
 	return block, err
 }
 
 func (s dbTargetStore) TaskAllowRules(scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
-	id, err := s.Hunt(scope)
+	return s.TaskAllowRulesContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) TaskAllowRulesContext(ctx context.Context, scope db.TargetScopeRef) ([]db.AssetInterceptRule, error) {
+	id, err := s.huntContext(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
-	_, allow, err := s.d.Assets().TaskInterceptRulesSplit(id)
+	_, allow, err := s.d.Assets().TaskInterceptRulesSplitContext(normalizeContext(ctx), id)
 	return allow, err
 }
 
 func (s dbTargetStore) ScopePins(scope db.TargetScopeRef) ([]*db.TargetPin, error) {
-	pins, err := s.d.ScopeTargetPins(scope)
+	return s.ScopePinsContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) ScopePinsContext(ctx context.Context, scope db.TargetScopeRef) ([]*db.TargetPin, error) {
+	pins, err := s.d.ScopeTargetPinsContext(normalizeContext(ctx), scope)
 	if err != nil {
 		return nil, err
 	}
@@ -110,15 +190,23 @@ func pinsFor(pins []*db.TargetPin, host string, port int) []*db.TargetPin {
 }
 
 func (s dbTargetStore) EgressGrants(scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
-	id, err := s.Hunt(scope)
+	return s.EgressGrantsContext(context.Background(), scope)
+}
+
+func (s dbTargetStore) EgressGrantsContext(ctx context.Context, scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
+	id, err := s.huntContext(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
-	return s.d.TaskEgressGrants(id) // none for 0
+	return s.d.TaskEgressGrantsContext(normalizeContext(ctx), id) // none for 0
 }
 
 func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
-	list, raw, err := s.d.TargetExemptions()
+	return s.ExemptionsContext(context.Background())
+}
+
+func (s dbTargetStore) ExemptionsContext(ctx context.Context) ([]db.TargetExemption, string, error) {
+	list, raw, err := s.d.TargetExemptionsContext(normalizeContext(ctx))
 	if raw == "" {
 		raw = "[]"
 	}
@@ -126,7 +214,11 @@ func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
 }
 
 func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
-	_, err := s.d.LogTargetDecision(r)
+	return s.LogDecisionContext(context.Background(), r)
+}
+
+func (s dbTargetStore) LogDecisionContext(ctx context.Context, r db.TargetDecision) error {
+	_, err := s.d.LogTargetDecisionContext(normalizeContext(ctx), r)
 	return err
 }
 
@@ -176,11 +268,34 @@ func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolN
 		return nil, TargetResult{}
 	}
 	declared := extractDeclared(toolName, text)
-	if len(declared.targets) == 0 {
+	if guarded {
+		declared.incompleteReason = "" // the guard sees every connection, also those of a text nobody can read
+	}
+	if len(declared.targets) == 0 && declared.incompleteReason == "" {
 		return nil, TargetResult{}
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: declared.urls,
 		workerCommand: workerCommandTool(toolName, input)}
+	if declared.incompleteReason != "" {
+		hasTargets := i != nil && i.targets != nil
+		if hasTargets {
+			if ds, ok := i.targets.(dbTargetStore); ok && ds.d == nil {
+				hasTargets = false
+			}
+		}
+		if len(declared.targets) > 0 && hasTargets {
+			if _, res := c.run(declared.targets); res.Code != "" {
+				return nil, res
+			}
+		}
+		if hasTargets {
+			if ref, err := scope.ref(); err == nil {
+				c.ref = ref
+				return c.block(TargetGateUnavailable, "gate_unavailable", &checkedTarget{}, declared.incompleteReason)
+			}
+		}
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: declared.incompleteReason}
+	}
 	unpinned, res := c.run(declared.targets)
 	if guarded && res.Code != TargetRuleBlocked && res.Code != TargetGateUnavailable {
 		// Without recording the guard sees no path inside TLS: the block rules
@@ -305,7 +420,7 @@ func (c *targetCheck) readPins() error {
 	if c.pinsRead {
 		return nil
 	}
-	pins, err := c.i.targets.ScopePins(c.ref)
+	pins, err := c.i.scopePins(c.ctx, c.ref)
 	if err != nil {
 		return err
 	}
@@ -352,11 +467,11 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		return nil, TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port, Reason: err.Error()}
 	}
 	first := &checkedTarget{Target: targets[0]}
-	rules, err := i.targets.BlockRules(c.ref)
+	rules, err := i.blockRules(c.ctx, c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read: "+err.Error())
 	}
-	ex, err := i.loadExemptions()
+	ex, err := i.loadExemptionsContext(c.ctx)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
 	}
@@ -379,7 +494,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 			}
 		}
 	}
-	grants, err := i.targets.EgressGrants(c.ref)
+	grants, err := i.egressGrants(c.ctx, c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the egress grants could not be read: "+err.Error())
 	}
@@ -674,7 +789,7 @@ func (c *targetCheck) log(status, reason, configDigest string, targets ...db.Int
 	}
 	audit.Targets = targets
 	_, agentName := taskInfoFromCtx(c.ctx)
-	_ = c.i.targets.LogDecision(db.TargetDecision{Scope: c.ref, AgentName: agentName, ToolName: c.tool,
+	_ = c.i.logDecision(c.ctx, db.TargetDecision{Scope: c.ref, AgentName: agentName, ToolName: c.tool,
 		ToolInput: c.input, Status: status, Reason: reason, Audit: audit})
 }
 

@@ -45,7 +45,7 @@ type AccessAnswer struct {
 // NewAccessAnswer decodes the raw body of a response.
 func NewAccessAnswer(status int, headers []HARHeader, body []byte, complete bool) AccessAnswer {
 	a := AccessAnswer{Status: status, Headers: headers}
-	plain, err := identityResponseBody(bytes.NewReader(accessDechunk(headers, body)), findHeaderValue(headers, "Content-Encoding"))
+	plain, err := identityResponseBody(bytes.NewReader(accessDechunk(headers, body)), contentEncodingHeader(headers))
 	a.Body, a.Whole = plain, complete && err == nil
 	return a
 }

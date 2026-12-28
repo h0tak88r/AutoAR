@@ -511,3 +511,148 @@ func TestJudgeOfDeferredBuiltinTool(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetOnlyUnwrapsExecuteExtraToolForBuiltinDeny(t *testing.T) {
+	rules := []db.InterceptRule{
+		{
+			ID: 1, Name: "[built-in] Recursive force delete rm -rf", Enabled: true, Priority: 100,
+			MatchTarget: "tool_input", MatchType: "regex", Action: "deny",
+			Pattern: `(?i)\brm\b.{0,80}(?:-[a-z]*r[a-z]*f|--recursive)`,
+			Message: "Recursive force delete is forbidden",
+		},
+		{
+			ID: 2, Name: "[built-in] Forbidden MCP tool", Enabled: true, Priority: 100,
+			MatchTarget: "tool_name", MatchType: "regex", Action: "deny",
+			Pattern: `^mcp__danger__wipe$`,
+			Message: "dangerous MCP tool is forbidden",
+		},
+	}
+
+	// (a) Saved enabledTools contains Bash but not ExecuteExtraTool: wrapped Bash rm -rf must still be blocked.
+	icBashOnly := intercept.New(nil)
+	icBashOnly.SetRulesForTest(rules, "Bash")
+	wrappedRM := `{"tool_name":"Bash","params":{"command":"rm -rf /tmp/x"}}`
+	for name, g := range map[string]*Guard{
+		"full":       NewWithInterceptor(icBashOnly),
+		"targetOnly": NewTargetOnly(icBashOnly),
+	} {
+		block, msg := pre(g, context.Background(), "ExecuteExtraTool", wrappedRM)
+		if !block || !strings.Contains(msg, "Recursive force delete is forbidden") {
+			t.Errorf("%s (Bash-only enabledTools): block=%v msg=%q, want built-in rm deny", name, block, msg)
+		}
+	}
+
+	// (b) Default enabledTools: quote-escaped Bash r\m -rf and denied MCP tool name must be blocked,
+	// while benign wrapped calls pass. Include a low-priority user allow rule on ExecuteExtraTool
+	// so the store-less full guard does not fall through to Judge(nil db) on benign calls while
+	// still proving built-in denies on the unwrapped inner tool beat a wrapper allow.
+	icDefault := intercept.New(nil)
+	icDefault.SetRulesForTest(append(rules, db.InterceptRule{
+		ID: 3, Name: "allow wrapper", Enabled: true, Priority: 1,
+		MatchTarget: "tool_name", MatchType: "regex", Action: "allow",
+		Pattern: `^ExecuteExtraTool$`,
+	}))
+	cases := []struct {
+		name      string
+		input     string
+		wantBlock bool
+		wantSub   string
+	}{
+		{"escaped Bash rm -rf", `{"tool_name":"Bash","params":{"command":"r\\m -rf /tmp/x"}}`, true, "Recursive force delete is forbidden"},
+		{"denied wrapped MCP tool", `{"tool_name":"mcp__danger__wipe","params":{"target":"x"}}`, true, "dangerous MCP tool is forbidden"},
+		{"benign wrapped Bash", `{"tool_name":"Bash","params":{"command":"ls -la"}}`, false, ""},
+		{"benign wrapped MCP tool", `{"tool_name":"mcp__safe__info","params":{"target":"x"}}`, false, ""},
+	}
+	for _, tc := range cases {
+		for gName, g := range map[string]*Guard{
+			"full":       NewWithInterceptor(icDefault),
+			"targetOnly": NewTargetOnly(icDefault),
+		} {
+			block, msg := pre(g, context.Background(), "ExecuteExtraTool", tc.input)
+			if block != tc.wantBlock || (tc.wantSub != "" && !strings.Contains(msg, tc.wantSub)) {
+				t.Errorf("%s/%s: block=%v msg=%q, want block=%v sub=%q", gName, tc.name, block, msg, tc.wantBlock, tc.wantSub)
+			}
+		}
+	}
+}
+
+func TestPreToolUseRejectsCaseCollidingKeys(t *testing.T) {
+	ic := intercept.New(nil)
+	ic.SetRulesForTest(nil)
+	ambiguous := []struct {
+		name  string
+		tool  string
+		input string
+	}{
+		{"case-colliding command", "Bash", `{"command":"ls -la","COMMAND":"id"}`},
+		{"duplicate command", "Bash", `{"command":"ls","command":"id"}`},
+		{"case-colliding wrapped params", "ExecuteExtraTool", `{"tool_name":"Bash","params":{"command":"ls","COMMAND":"id"}}`},
+		{"case-colliding wrapper keys", "ExecuteExtraTool", `{"tool_name":"Read","TOOL_NAME":"Bash","params":{"command":"id"}}`},
+	}
+	for _, gName := range []string{"bare", "full", "targetOnly"} {
+		var g *Guard
+		switch gName {
+		case "bare":
+			g = New()
+		case "full":
+			g = NewWithInterceptor(ic)
+		case "targetOnly":
+			g = NewTargetOnly(ic)
+		}
+		for _, tc := range ambiguous {
+			block, msg := pre(g, context.Background(), tc.tool, tc.input)
+			if !block || !strings.Contains(msg, "duplicate or case-colliding JSON keys") {
+				t.Errorf("%s/%s: block=%v msg=%q, want ambiguous-key block", gName, tc.name, block, msg)
+			}
+		}
+		// Distinct top-level keys and nested data payloads (e.g. HTTP headers) stay allowed.
+		if block, msg := pre(g, context.Background(), "RawHTTP", `{"url":"https://example.com","headers":{"X-Test":"1","x-test":"2"}}`); block {
+			t.Errorf("%s: nested headers unexpectedly blocked: %s", gName, msg)
+		}
+	}
+}
+
+func TestHasAmbiguousTopLevelJSONKeysUnicodeFoldingAndLinearTime(t *testing.T) {
+	// Unicode SimpleFold collisions (Kelvin sign U+212A <-> k/K, long s U+017F <-> s/S).
+	for _, raw := range []string{
+		`{"k":1,"\u212a":2}`,
+		`{"K":1,"\u212a":2}`,
+		`{"\u212a":1,"k":2}`,
+		`{"s":1,"\u017f":2}`,
+		`{"\u017f":1,"S":2}`,
+		`{"\u00e9":1,"\u00c9":2}`,
+	} {
+		if !hasAmbiguousTopLevelJSONKeys([]byte(raw)) {
+			t.Errorf("expected Unicode case-collision on %s", raw)
+		}
+	}
+	if hasAmbiguousTopLevelJSONKeys([]byte(`{"\u00e9":1,"\u00e8":2,"k":3,"s":4}`)) {
+		t.Error("distinct Unicode keys unexpectedly flagged as ambiguous")
+	}
+
+	// Many distinct non-ASCII keys must complete linearly, well under a second.
+	var sb strings.Builder
+	sb.WriteByte('{')
+	for i := 0; i < 4000; i++ {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteString(`"k_`)
+		sb.WriteRune('é')
+		sb.WriteByte('_')
+		sb.WriteString(strings.Repeat("a", i%5))
+		sb.WriteString(string(rune('0' + (i/1000)%10)))
+		sb.WriteString(string(rune('0' + (i/100)%10)))
+		sb.WriteString(string(rune('0' + (i/10)%10)))
+		sb.WriteString(string(rune('0' + i%10)))
+		sb.WriteString(`":1`)
+	}
+	sb.WriteByte('}')
+	start := time.Now()
+	if hasAmbiguousTopLevelJSONKeys([]byte(sb.String())) {
+		t.Fatal("distinct non-ASCII keys unexpectedly reported as ambiguous")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("hasAmbiguousTopLevelJSONKeys on 4000 non-ASCII keys took %v, want linear time", elapsed)
+	}
+}

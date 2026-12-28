@@ -128,8 +128,8 @@ func (t *Traffic) RecordWireExchange(w WireExchange) (string, error) {
 		if respB.err != nil {
 			return fmt.Errorf("spilling response body: %w", respB.err)
 		}
-		if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-			return fmt.Errorf("clearing rewrite trace: %w", err)
+		if err := clearReplacedExchange(tx, id, t.fts); err != nil {
+			return err
 		}
 		res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id,duration_ms,incomplete,wire_error)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?,?,?,?)`,

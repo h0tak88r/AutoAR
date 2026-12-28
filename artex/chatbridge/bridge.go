@@ -108,6 +108,27 @@ type Transport interface {
 	AnswerCallback(ctx context.Context, cfg map[string]any, callbackID, text string) error
 }
 
+// DefaultTextLimit is the fallback outbound message limit in UTF-16 code units
+// when a transport does not declare a stricter limit via TextLimitProvider.
+const DefaultTextLimit = telegramTextLimit
+
+// TextLimitProvider may be implemented by a Transport that truncates outbound
+// messages at a specific UTF-16 code-unit limit.
+type TextLimitProvider interface {
+	TextLimitUTF16() int
+}
+
+// TextLimit returns the outbound message budget in UTF-16 code units for t,
+// falling back to DefaultTextLimit when t is nil or does not declare one.
+func TextLimit(t Transport) int {
+	if p, ok := t.(TextLimitProvider); ok {
+		if n := p.TextLimitUTF16(); n > 0 {
+			return n
+		}
+	}
+	return DefaultTextLimit
+}
+
 var registry = map[string]Transport{
 	KindTelegram: telegramTransport{},
 }

@@ -1,6 +1,9 @@
 package db
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // TaskInterceptRuleInput is one task-level rule supplied at task creation.
 // Action: 'block'=intercept, 'allow'=allow (whitelist); empty is treated as 'block'.
@@ -24,10 +27,19 @@ func scanTaskInterceptRule(row interface{ Scan(...any) error }) (AssetInterceptR
 // AssetInterceptRule (Builtin always false; Action carries block/allow). taskID
 // <= 0 returns nothing.
 func (s *AssetStore) ListTaskInterceptRules(taskID int64) ([]AssetInterceptRule, error) {
+	return s.ListTaskInterceptRulesContext(context.Background(), taskID)
+}
+
+// ListTaskInterceptRulesContext is ListTaskInterceptRules honoring ctx
+// cancellation and deadlines.
+func (s *AssetStore) ListTaskInterceptRulesContext(ctx context.Context, taskID int64) ([]AssetInterceptRule, error) {
 	if taskID <= 0 {
 		return nil, nil
 	}
-	rows, err := s.db.Query(`SELECT `+taskInterceptRuleCols+` FROM task_intercept_rules WHERE task_id=$1 ORDER BY action, id`, taskID)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+taskInterceptRuleCols+` FROM task_intercept_rules WHERE task_id=$1 ORDER BY action, id`, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +58,13 @@ func (s *AssetStore) ListTaskInterceptRules(taskID int64) ([]AssetInterceptRule,
 // TaskInterceptRulesSplit loads a task's rules and splits them into block and
 // allow sets, for the enforcement gate.
 func (s *AssetStore) TaskInterceptRulesSplit(taskID int64) (block, allow []AssetInterceptRule, err error) {
-	rules, err := s.ListTaskInterceptRules(taskID)
+	return s.TaskInterceptRulesSplitContext(context.Background(), taskID)
+}
+
+// TaskInterceptRulesSplitContext is TaskInterceptRulesSplit honoring ctx
+// cancellation and deadlines.
+func (s *AssetStore) TaskInterceptRulesSplitContext(ctx context.Context, taskID int64) (block, allow []AssetInterceptRule, err error) {
+	rules, err := s.ListTaskInterceptRulesContext(ctx, taskID)
 	if err != nil {
 		return nil, nil, err
 	}

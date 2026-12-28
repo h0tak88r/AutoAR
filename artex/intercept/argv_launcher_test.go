@@ -1,6 +1,10 @@
 package intercept
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 // TestArgvDenyRuleUnwrapsSimpleLaunchers pins deny/ask matching through the
 // simple launchers the always-allow denylist already names as programs that
@@ -208,5 +212,125 @@ func TestArgvDenyRuleUnwrapsSimpleLaunchers(t *testing.T) {
 	// allow rule may never name it either.
 	if !ArgvAllowDenied("screen") {
 		t.Error("ArgvAllowDenied(screen) = false, want true")
+	}
+}
+
+func TestArgvDenyRuleUnwrapsAdditionalLaunchers(t *testing.T) {
+	matched := []string{
+		`bwrap --ro-bind / / nmap x.htb`,
+		`bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all -- nmap x.htb`,
+		`proot nmap x.htb`,
+		`proot -b /tmp nmap x.htb`,
+		`proot -0 --rootfs /rootfs nmap x.htb`,
+		`sshpass -p x nmap x.htb`,
+		`sshpass -e nmap x.htb`,
+		`prlimit /bin/sh -c 'nmap x.htb'`,
+		`setarch linux64 nmap x.htb`,
+		`linux64 nmap x.htb`,
+		`gdb -batch -ex 'shell nmap x.htb'`,
+		`gdb -batch -ex '!nmap x.htb'`,
+		`gdb -ex='shell nmap x.htb'`,
+		`gdb --eval-command='shell nmap x.htb'`,
+		`gdb --args nmap x.htb`,
+		`gdb -batch --args nmap x.htb`,
+		`gdb -batch -ex run /usr/bin/nmap`,
+		`make --eval='$(shell nmap x.htb)'`,
+		`make --eval='$(shell nmap x.htb)' --version`,
+		`gmake --eval='$(shell nmap x.htb)'`,
+		`ssh -o 'ProxyCommand=nmap x.htb' h`,
+		`ssh -oProxyCommand='nmap x.htb' h`,
+		`ssh -o "LocalCommand nmap x.htb" h`,
+		`ssh -o RemoteCommand='nmap x.htb' h`,
+		`ssh -o KnownHostsCommand='nmap x.htb' h`,
+		`ssh h -o 'ProxyCommand=nmap x.htb'`,
+		`ssh h -oProxyCommand='nmap x.htb'`,
+		`ssh h -o "LocalCommand nmap x.htb"`,
+		`ssh h -o RemoteCommand='nmap x.htb'`,
+		`ssh -F /dev/null h -o 'ProxyCommand=nmap x.htb'`,
+		`ssh -P mytag h -o 'ProxyCommand=nmap x.htb'`,
+		`ssh h -F <(printf 'ProxyCommand nmap x.htb\n')`,
+		`ssh "$HOST" -o 'ProxyCommand=nmap x.htb'`,
+	}
+	mayMatch := []string{
+		`bwrap --unknown-opt / nmap x.htb`,
+		`bwrap --args 3 ls`,
+		`gdb -batch -x evil.gdb`,
+		`gdb -batch -ex "$CMD"`,
+		`make -f evil.mk`,
+		`make all`,
+		`ssh -o "$OPT" h`,
+		`ssh -F ./custom_ssh_config h`,
+		`ssh h -o "$OPT"`,
+		`ssh h -F ./custom_ssh_config`,
+		`ssh h -4o"$OPT"`,
+	}
+	noMatch := []string{
+		`bwrap --ro-bind / / ls`,
+		`bwrap --help`,
+		`proot -b /tmp ls`,
+		`proot --version`,
+		`sshpass -V`,
+		`sshpass -p x ls`,
+		`prlimit --version`,
+		`setarch --list`,
+		`gdb --version`,
+		`gdb -h`,
+		`gdb -batch -ex 'print 1+1'`,
+		`make --version`,
+		`make -v`,
+		`make --help`,
+		`ssh user@host ls`,
+		`ssh -F /dev/null user@host ls`,
+		`ssh user@host -F /dev/null ls`,
+		`ssh user@host echo -o 'ProxyCommand=nmap x.htb'`,
+		`ssh user@host -- -o 'ProxyCommand=nmap x.htb'`,
+		`ssh -- user@host -o 'ProxyCommand=nmap x.htb'`,
+		`ssh -V`,
+		`ssh user@host -V`,
+	}
+
+	for _, action := range []string{"deny", "ask"} {
+		for _, cmd := range matched {
+			dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd))
+			if !ok || dec.Action != action {
+				t.Errorf("%s nmap on %q: got (%s, %v), want %s", action, cmd, dec.Action, ok, action)
+			}
+		}
+		for _, cmd := range mayMatch {
+			dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd))
+			if !ok || dec.Action != "ask" || (action == "deny" && dec.TimeoutAction != "deny") {
+				t.Errorf("%s nmap on %q: got (%s, %v, timeout %q), want possible ask", action, cmd, dec.Action, ok, dec.TimeoutAction)
+			}
+		}
+		for _, cmd := range noMatch {
+			if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", bashInput(cmd)); ok {
+				t.Errorf("%s nmap on benign %q: got %s, want no match", action, cmd, dec.Action)
+			}
+		}
+	}
+}
+
+func TestMakeNestedShellExprInspectionIsBounded(t *testing.T) {
+	// Deeply nested $(shell ...) expressions must complete in linear time and
+	// fail closed to ask without rescanning or parsing every nesting level.
+	nested := strings.Repeat("$(shell ", 800) + "echo ok" + strings.Repeat(")", 800)
+	cmd := "make --eval='" + nested + "'"
+	start := time.Now()
+	dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "Bash", bashInput(cmd))
+	elapsed := time.Since(start)
+	if !ok || dec.Action != "ask" || dec.TimeoutAction != "deny" {
+		t.Fatalf("deeply nested make --eval: got (%+v, %v), want fail-closed ask timing out to deny", dec, ok)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("deeply nested make --eval (800 levels) took %v, want bounded linear inspection", elapsed)
+	}
+
+	// Moderately nested expressions within the budget still match exact deny.
+	shallow := "$(shell $(shell nmap x.htb))"
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "Bash", bashInput("make --eval='"+shallow+"'")); !ok || dec.Action != "deny" {
+		t.Errorf("shallow nested make --eval: got (%+v, %v), want deny", dec, ok)
+	}
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "Bash", bashInput("make --eval='${shell echo $(foo) && nmap x.htb}'")); !ok || dec.Action != "deny" {
+		t.Errorf("brace-delimited make --eval: got (%+v, %v), want deny", dec, ok)
 	}
 }

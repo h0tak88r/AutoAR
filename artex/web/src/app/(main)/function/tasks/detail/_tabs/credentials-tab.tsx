@@ -160,7 +160,8 @@ export function CredentialsTab({ taskId, offerSaved, over }: { taskId: string; o
             />
             <Input
               placeholder={t("password (empty = agent generates)")}
-              type="text"
+              type="password"
+              autoComplete="new-password"
               value={password}
               onChange={(e) => dispatch({ type: "formFieldChanged", patch: { password: e.target.value } })}
             />
@@ -174,6 +175,11 @@ export function CredentialsTab({ taskId, offerSaved, over }: { taskId: string; o
               onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
             />
           </div>
+          <p className="text-muted-foreground text-sm">
+            {t(
+              "The agents sign in with them, so they are sent to the AI models. Without a password the agent registers the account itself.",
+            )}
+          </p>
         </CardContent>
       </Card>
       <LinkedBrowsers taskId={taskId} over={over} />

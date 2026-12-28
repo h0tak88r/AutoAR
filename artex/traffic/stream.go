@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"reflect"
 	"strings"
@@ -40,6 +42,23 @@ const (
 	// toolStreamPreview caps one message's preview in traffic_messages, so a page
 	// of messages stays small in the agent's context.
 	toolStreamPreview = 1024
+	// wsHandshakeHeadroom gives a bounded WSS read connection room for TLS
+	// handshake certificates and the HTTP 101 response headers.
+	wsHandshakeHeadroom = 64 * 1024
+)
+
+// Stream memory/byte budgets (overridable by tests). Bounding SSE undelimited
+// buffering, total SSE bytes, and per-WebSocket bytes prevents a hostile target
+// from exhausting panel memory via go-mitmproxy's unbounded stream buffers.
+var (
+	maxSSEEventBytes  int64 = 4 * 1024 * 1024
+	maxSSEStreamBytes int64 = 64 * 1024 * 1024
+	maxWSStreamBytes  int64 = 64 * 1024 * 1024
+)
+
+var (
+	errSSEStreamLimit = errors.New("SSE stream exceeded memory budget")
+	errWSStreamLimit  = errors.New("WebSocket stream exceeded memory budget")
 )
 
 // streamState tracks one live stream. mu serializes the two WebSocket forwarding
@@ -60,6 +79,7 @@ type streamState struct {
 	// reqBytes and respBytes are the bytes observed in each direction, dropped
 	// messages included.
 	reqBytes, respBytes int64
+	aborted             bool
 }
 
 // streamRow is one stream_messages row before it is written.
@@ -84,9 +104,182 @@ func (s *sink) WebSocketMessage(f *mproxy.Flow) {
 	if st == nil || f.WebSocket == nil {
 		return
 	}
+	limit := maxWSStreamBytes
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	s.t.persistStream(st, wsMessagesSince(f.WebSocket, st))
+	exceeded := limit > 0 && st.reqBytes+st.respBytes > limit
+	shouldClose := exceeded && !st.aborted
+	if shouldClose {
+		st.aborted = true
+	}
+	st.mu.Unlock()
+	if shouldClose {
+		host := ""
+		if f.Request != nil && f.Request.URL != nil {
+			host = f.Request.URL.Hostname()
+		}
+		slog.Warn("[traffic] WebSocket stream exceeded byte budget, closing stream", "host", host, "limit", limit)
+		if f.ConnContext != nil {
+			if f.ConnContext.ServerConn != nil && f.ConnContext.ServerConn.Conn != nil {
+				_ = f.ConnContext.ServerConn.Conn.Close()
+			}
+			if f.ConnContext.ClientConn != nil && f.ConnContext.ClientConn.Conn != nil {
+				_ = f.ConnContext.ClientConn.Conn.Close()
+			}
+		}
+	}
+}
+
+// ServerConnected wraps the upstream socket of a WSS upgrade with a bounded
+// reader so a single oversized WebSocket frame cannot exhaust memory before
+// gorilla/websocket yields to WebSocketMessage.
+func (s *sink) ServerConnected(c *mproxy.ConnContext) {
+	if s == nil || s.t == nil || c == nil || c.ClientConn == nil || c.ServerConn == nil || c.ServerConn.Conn == nil {
+		return
+	}
+	if _, isWS := s.t.wsUpgrades.LoadAndDelete(c.ClientConn.Id); isWS && maxWSStreamBytes > 0 {
+		c.ServerConn.Conn = newBoundedReadConn(c.ServerConn.Conn, maxWSStreamBytes+wsHandshakeHeadroom)
+	}
+}
+
+type boundedReadConn struct {
+	net.Conn
+	mu        sync.Mutex
+	remaining int64
+}
+
+func newBoundedReadConn(c net.Conn, limit int64) net.Conn {
+	if c == nil || limit <= 0 {
+		return c
+	}
+	return &boundedReadConn{Conn: c, remaining: limit}
+}
+
+func (c *boundedReadConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	rem := c.remaining
+	c.mu.Unlock()
+	if rem <= 0 {
+		_ = c.Conn.Close()
+		return 0, errWSStreamLimit
+	}
+	if int64(len(p)) > rem {
+		p = p[:rem]
+	}
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.mu.Lock()
+		c.remaining -= int64(n)
+		over := c.remaining <= 0
+		c.mu.Unlock()
+		if over && err == nil {
+			_ = c.Conn.Close()
+			return n, errWSStreamLimit
+		}
+	}
+	return n, err
+}
+
+// sseBudgetReader wraps go-mitmproxy's sseReader to bound both undelimited
+// single-event buffer growth (no "\n\n" delimiter) and cumulative SSE stream
+// bytes.
+type sseBudgetReader struct {
+	r            io.Reader
+	s            *sink
+	f            *mproxy.Flow
+	streamCapped bool
+	remaining    int64
+	eventCap     int64
+	sinceDelim   int64
+	prevByte     byte
+	hasPrev      bool
+	aborted      bool
+}
+
+func newSSEBudgetReader(s *sink, f *mproxy.Flow, in io.Reader) io.Reader {
+	streamCap := maxSSEStreamBytes
+	eventCap := maxSSEEventBytes
+	if in == nil || (streamCap <= 0 && eventCap <= 0) {
+		return in
+	}
+	return &sseBudgetReader{
+		r:            in,
+		s:            s,
+		f:            f,
+		streamCapped: streamCap > 0,
+		remaining:    streamCap,
+		eventCap:     eventCap,
+	}
+}
+
+func (b *sseBudgetReader) Read(p []byte) (int, error) {
+	if b.aborted {
+		return 0, errSSEStreamLimit
+	}
+	if b.streamCapped && b.remaining <= 0 {
+		b.abort("stream_bytes")
+		return 0, errSSEStreamLimit
+	}
+	limit := int64(len(p))
+	if b.streamCapped && b.remaining < limit {
+		limit = b.remaining
+	}
+	if b.eventCap > 0 {
+		remEvent := b.eventCap - b.sinceDelim + 1
+		if remEvent <= 0 {
+			b.abort("event_buffer")
+			return 0, errSSEStreamLimit
+		}
+		if remEvent < limit {
+			limit = remEvent
+		}
+	}
+	n, err := b.r.Read(p[:limit])
+	if n > 0 {
+		if b.streamCapped {
+			b.remaining -= int64(n)
+		}
+		for _, ch := range p[:n] {
+			if b.hasPrev && b.prevByte == '\n' && ch == '\n' {
+				b.sinceDelim = 0
+			} else {
+				b.sinceDelim++
+			}
+			b.prevByte = ch
+			b.hasPrev = true
+			if b.eventCap > 0 && b.sinceDelim > b.eventCap {
+				b.abort("event_buffer")
+				return 0, errSSEStreamLimit
+			}
+		}
+		if b.streamCapped && b.remaining <= 0 && err == nil {
+			b.abort("stream_bytes")
+			return n, errSSEStreamLimit
+		}
+	}
+	return n, err
+}
+
+func (b *sseBudgetReader) abort(reason string) {
+	if b.aborted {
+		return
+	}
+	b.aborted = true
+	host := ""
+	if b.f != nil && b.f.Request != nil && b.f.Request.URL != nil {
+		host = b.f.Request.URL.Hostname()
+	}
+	slog.Warn("[traffic] SSE stream exceeded byte budget, stopping stream", "host", host, "reason", reason)
+	if b.s != nil && b.f != nil {
+		b.s.SSEEnd(b.f)
+	}
+	if b.f != nil && !b.f.UseSeparateClient && b.f.ConnContext != nil {
+		cc := b.f.ConnContext
+		if cc.ServerConn != nil && cc.ServerConn.Conn != nil &&
+			(cc.ClientConn == nil || cc.ClientConn.NegotiatedProtocol != "h2") {
+			_ = cc.ServerConn.Conn.Close()
+		}
+	}
 }
 
 func (s *sink) SSEMessage(f *mproxy.Flow) {
@@ -150,7 +343,10 @@ func (s *sink) startStream(f *mproxy.Flow, kind string) {
 	}
 	rq, rs, lines, res := s.rewriteStream(f, kind)
 	s.t.forgetFlowStart(f)
-	id, err := s.t.recordStreamStart(rq, rs, kind, lines, s.t.takeFlowTaskID(f))
+	attr := s.t.takeFlowAttribution(f)
+	rq = applyRequestRedaction(rq, attr.redaction)
+	lines = redactRewriteTrace(lines, attr.redaction)
+	id, err := s.t.recordStreamStart(rq, rs, kind, lines, attr.taskID)
 	s.applyStreamResponse(f, res)
 	if err != nil {
 		if rewritten, ruleIDs := appliedRules(lines); rewritten {
@@ -214,7 +410,8 @@ func lockLib(v any) (unlock func(), ok bool) {
 
 // wsMessagesSince returns every WebSocket message appended since the last call,
 // in the library's order, so each is handled exactly once whichever goroutine's
-// hook gets there first. The library slice itself is never modified.
+// hook gets there first. Consumed entries are cleared from the library slice
+// under its mutex so long-lived streams do not accumulate unbounded memory.
 func wsMessagesSince(ws *mproxy.WebSocketData, st *streamState) []streamRow {
 	unlock, ok := lockLib(ws)
 	if !ok {
@@ -225,7 +422,13 @@ func wsMessagesSince(ws *mproxy.WebSocketData, st *streamState) []streamRow {
 		st.consumed = len(msgs)
 	}
 	fresh := append([]*mproxy.WebSocketMessage(nil), msgs[st.consumed:]...)
-	st.consumed = len(msgs)
+	clear(ws.Messages)
+	if cap(ws.Messages) > 64 {
+		ws.Messages = nil
+	} else {
+		ws.Messages = ws.Messages[:0]
+	}
+	st.consumed = 0
 	unlock()
 	rows := make([]streamRow, 0, len(fresh))
 	for _, m := range fresh {
@@ -247,7 +450,8 @@ func wsMessagesSince(ws *mproxy.WebSocketData, st *streamState) []streamRow {
 	return rows
 }
 
-// sseEventsSince is wsMessagesSince for Server-Sent Events.
+// sseEventsSince is wsMessagesSince for Server-Sent Events. Consumed entries
+// are evicted from the library slice under its mutex to bound memory usage.
 func sseEventsSince(sse *mproxy.SSEData, st *streamState) []streamRow {
 	unlock, ok := lockLib(sse)
 	if !ok {
@@ -258,7 +462,13 @@ func sseEventsSince(sse *mproxy.SSEData, st *streamState) []streamRow {
 		st.consumed = len(events)
 	}
 	fresh := append([]*mproxy.SSEEvent(nil), events[st.consumed:]...)
-	st.consumed = len(events)
+	clear(sse.Events)
+	if cap(sse.Events) > 64 {
+		sse.Events = nil
+	} else {
+		sse.Events = sse.Events[:0]
+	}
+	st.consumed = 0
 	unlock()
 	rows := make([]streamRow, 0, len(fresh))
 	for _, e := range fresh {
@@ -330,10 +540,11 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 		return "", &recordError{"beginning transaction", err}
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		return "", &recordError{"clearing rewrite trace", err}
+	// An id can repeat (seconds plus a rolling counter); remove every
+	// dependent row of the exchange it replaces — including ex_fts and
+	// ex_fts_pending — before INSERT OR REPLACE assigns a new rowid.
+	if err := clearReplacedExchange(tx, id, t.fts); err != nil {
+		return "", err
 	}
 	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path,task_id)
 VALUES(?,?,?,?,?,?,?,?,?,?,'',?)`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0, taskID)

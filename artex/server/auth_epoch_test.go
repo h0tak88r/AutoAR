@@ -66,7 +66,7 @@ func TestChangePasswordRevokesOldTokenAndKeepsItWhenSaveFails(t *testing.T) {
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
 	}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	defer clearArtexPassword(t, m)()
 
@@ -203,7 +203,7 @@ func TestLoginRereadsPasswordVersionWhenUnreadable(t *testing.T) {
 		authVersionKey: fmt.Sprintf("test.password_version.%d", stamp),
 	}
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key=$1 OR key=$2`, s.authHashKey, s.authVersionKey)
+		_, _ = m.pg.Exec(`DELETE FROM settings WHERE key IN ($1, $2, $3, $4)`, s.authHashKey, s.authVersionKey, s.legacyRefusedKey(), s.legacyCutoffKey())
 	})
 	defer clearArtexPassword(t, m)()
 	s.setupToken = "setup-ok"

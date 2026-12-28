@@ -599,7 +599,9 @@ func (s *sink) Response(f *mproxy.Flow) {
 		IsBinary: rulesIsBinary,
 	})
 	attr := s.t.takeFlowAttribution(f)
-	s.t.recordViewsWithPolicy(rq, rs, append(lines, res.Lines...), attr.taskID, attr.bashCallToken, s.t.takeFlowDurationMs(f), attr.policyStart)
+	rq = applyRequestRedaction(rq, attr.redaction)
+	traceLines := redactRewriteTrace(append(lines, res.Lines...), attr.redaction)
+	s.t.recordViewsWithPolicy(rq, rs, traceLines, attr.taskID, attr.bashCallToken, s.t.takeFlowDurationMs(f), attr.policyStart)
 	if res.Changed {
 		f.Response.StatusCode, f.Response.Header, f.Response.Body = res.Response.Status, res.Response.Header, res.Response.Body
 	}
@@ -706,19 +708,14 @@ func (s *sink) applyStreamResponse(f *mproxy.Flow, res rewrite.Result) {
 	}
 }
 
-// RequestError fires when a request through an established MITM tunnel fails. If
-// the failure looks proxy/protocol-caused (h2 quirks, HEAD-with-body, protocol
-// errors) and not a plain target-unreachable error, the host is tunneled for
-// passthroughTTL: this request has already failed, later requests in the window
-// connect straight through, and the first one after the window tries
-// interception again. A request a rule rewrote never flags its host: the rule,
-// not the interception, may be at fault. Its log names the host, the error class
-// and the rules, never the URL or the error text.
+// RequestError fires when a request through an established MITM tunnel fails.
+// Target transport and protocol errors fail only the affected request (502) and
+// never switch the host into unrecorded fail-open passthrough, so a tested
+// target cannot suppress recording of its own traffic.
 func (s *sink) RequestError(f *mproxy.Flow, err error) {
 	if s.partGate(f) != nil {
 		return
 	}
-	fingerprint := false
 	taskID := ""
 	rewritten := false
 	if f != nil {
@@ -728,7 +725,7 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 			// this failure counts toward target health even though no exchange is
 			// recorded for it.
 			taskID = s.t.peekFlowTaskID(f)
-			fingerprint = s.t.reportFingerprintOriginFailure(f, err)
+			_ = s.t.reportFingerprintOriginFailure(f, err)
 			if snap := s.t.snaps.take(keyOf(f)); snap != nil && snap.requestRewritten() {
 				ids := snap.appliedRuleIDs()
 				for _, id := range ids {
@@ -746,12 +743,6 @@ func (s *sink) RequestError(f *mproxy.Flow, err error) {
 			}
 		}
 		s.t.forgetFlowTask(f)
-	}
-	if rewritten || fingerprint {
-		return
-	}
-	if s.t != nil {
-		s.t.maybePassthrough(f, err)
 	}
 }
 
@@ -939,7 +930,7 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 			out = in
 		}
 	}()
-	if s == nil || s.t == nil || f == nil || !f.Stream || f.SSE != nil {
+	if s == nil || s.t == nil || f == nil || !f.Stream {
 		return in
 	}
 	if s.partGate(f) != nil {
@@ -947,6 +938,12 @@ func (s *sink) StreamResponseModifier(f *mproxy.Flow, in io.Reader) (out io.Read
 			return in
 		}
 		return &partBody{Reader: in, left: MaxPagePart, cut: f.ConnContext.ClientConn.Conn.Close}
+	}
+	if f.SSE != nil {
+		if in == nil {
+			return nil
+		}
+		return newSSEBudgetReader(s, f, in)
 	}
 	if s.t.bypassRewritesForFlow(f) {
 		r := &fingerprintResponseReader{in: in, s: s, f: f}
@@ -1042,7 +1039,8 @@ func (r *fingerprintResponseReader) record() {
 		rs := flowResponseView(r.f.Response)
 		rs.body = bytes.Clone(r.body)
 		attr := r.s.t.takeFlowAttribution(r.f)
-		r.s.t.recordViewsWithPolicy(flowRequestView(r.f.Request), rs, nil, attr.taskID, attr.bashCallToken, r.s.t.takeFlowDurationMs(r.f), attr.policyStart)
+		rq := applyRequestRedaction(flowRequestView(r.f.Request), attr.redaction)
+		r.s.t.recordViewsWithPolicy(rq, rs, nil, attr.taskID, attr.bashCallToken, r.s.t.takeFlowDurationMs(r.f), attr.policyStart)
 	})
 }
 

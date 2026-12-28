@@ -1601,7 +1601,6 @@
   "Off": "Desativado",
   "Off · agents cannot enable web search": "Desativado · agentes não podem habilitar a busca na web",
   "Off · manual binding still available": "Desativado · vinculação manual ainda disponível",
-  "Off · no recording, no proxy injection": "Desativado · sem gravação e sem injeção de proxy",
   "Off by default": "Desativado por padrão",
   "Off by default: when an Agent or hunt pins a config, only that config is used and a failure stays a failure (no silent switch to another model). When enabled, a failing pinned config also falls back to the pool chain below.": "Desativado por padrão: quando um Agent ou uma tarefa fixa uma configuração, apenas essa configuração é usada e uma falha permanece como falha (sem troca silenciosa para outro modelo). Quando habilitado, uma configuração fixa que falha também usa o fallback da cadeia de pool abaixo.",
   "On by default. When enabled, the report agent triggered on vulnerability creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>": "Ativado por padrão. Quando habilitado, o agente de relatório acionado na criação de vulnerabilidade revisa as requisições/respostas HTTP existentes e vincula o tráfego correspondente antes de escrever o relatório. <b>Ler pacotes e as chamadas extras de ferramentas aumentam o consumo de tokens.</b>",
@@ -3221,5 +3220,10 @@
   "Such as the name or e-mail address. When it is not there any more, the sign-in counts as expired.": "Por exemplo, o nome ou o endereço de e-mail. Quando ele não estiver mais lá, o login conta como expirado.",
   "Also keep the sign-in on {host}, which is not in the program's scope": "Manter também o login em {host}, que não está no escopo do programa",
   "Only hand back": "Só devolver",
-  "Save and hand back": "Salvar e devolver"
+  "Save and hand back": "Salvar e devolver",
+  "Deletion includes matching traffic from every hunt and unassigned traffic, regardless of the hunt filter.": "A exclusão inclui o tráfego correspondente de todas as tarefas e o tráfego sem atribuição, independentemente do filtro de tarefa.",
+  "Invalid hunt ID": "ID de tarefa inválido",
+  "Off · no agent or proxy recording, no proxy injection": "Desativado · sem gravação dos agentes ou do proxy, sem injeção de proxy",
+  "Search failed: {error}. Trying again…": "Falha na busca: {error}. Tentando novamente…",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "O modo sandbox é obrigatório e o runner não tem <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configurado. Os workers em sandbox ignoram a configuração de proxy global e precisam dessa variável do runner para rotear por um proxy upstream."
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -128,8 +129,8 @@ func TestVirtualHostTestsThroughTheProxy(t *testing.T) {
 	}))
 	t.Cleanup(origin.Close)
 	target := strings.Replace(origin.URL, "127.0.0.1", "localhost", 1) + "/"
-	tr, _, proxyURL := startProxy(t)
-	client := proxyClient(t, tr, proxyURL)
+	tr, _, _ := startProxy(t)
+	client := proxyClient(t, tr, tr.PanelProxyURL())
 	do := func(host string) (int, string) {
 		t.Helper()
 		// One tunnel per request: go-mitmproxy opens a second client on the
@@ -203,12 +204,12 @@ func TestCredentialAndTLSName(t *testing.T) {
 	seen := make(chan string, 4)
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { seen <- r.Header.Get("Cookie") }))
 	t.Cleanup(origin.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 7, Phase: rewrite.PhaseRequest,
 		Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "Cookie", Value: "k"}}}))
 	port := origin.URL[strings.LastIndex(origin.URL, ":")+1:]
 	for sni, want := range map[string]int{"localhost": 200, "LOCALHOST": 200, "other.example": 421} {
-		u, _ := url.Parse(proxyURL)
+		u, _ := url.Parse(tr.PanelProxyURL())
 		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u),
 			TLSClientConfig: &tls.Config{ServerName: sni, InsecureSkipVerify: true}}} // the proxy signs with the test CA
 		resp, err := client.Get("https://localhost:" + port + "/")
@@ -223,7 +224,7 @@ func TestCredentialAndTLSName(t *testing.T) {
 		}
 	}
 	// A handshake to an address names nobody, which contradicts nothing.
-	u, _ := url.Parse(proxyURL)
+	u, _ := url.Parse(tr.PanelProxyURL())
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u), TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 	defer client.CloseIdleConnections()
 	if resp, err := client.Get(origin.URL); err != nil || resp.StatusCode != http.StatusOK {
@@ -238,6 +239,12 @@ func TestRecordingProxyTunnelLimit(t *testing.T) {
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(origin.Close)
 	tr, _, proxyURL := startProxy(t)
+	panelU, err := url.Parse(tr.PanelProxyURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	panelPass, _ := panelU.User.Password()
+	panelAuth := base64.StdEncoding.EncodeToString([]byte(panelU.User.Username() + ":" + panelPass))
 	target := origin.Listener.Addr().String()
 	open := func() (net.Conn, *http.Response) {
 		t.Helper()
@@ -247,7 +254,7 @@ func TestRecordingProxyTunnelLimit(t *testing.T) {
 		}
 		t.Cleanup(func() { c.Close() })
 		_ = c.SetDeadline(time.Now().Add(20 * time.Second))
-		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+		fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Authorization: Basic %s\r\n\r\n", target, target, panelAuth)
 		resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
 		if err != nil {
 			t.Fatal(err)
@@ -280,8 +287,7 @@ func TestRecordingProxyTunnelLimit(t *testing.T) {
 	// A request without a tunnel needs no slot.
 	plain := httptest.NewServer(origin.Config.Handler)
 	defer plain.Close()
-	u, _ := url.Parse(proxyURL)
-	direct := &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}
+	direct := &http.Transport{Proxy: http.ProxyURL(panelU), DisableKeepAlives: true}
 	if resp, err := (&http.Client{Transport: direct}).Get(plain.URL); err != nil || resp.StatusCode != http.StatusOK {
 		t.Errorf("plain request with a full table: %v %v", resp, err)
 	}

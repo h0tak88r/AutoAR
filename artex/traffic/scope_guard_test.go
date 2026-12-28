@@ -23,6 +23,7 @@ func TestRulesAndHooksStayWithinTheGuards(t *testing.T) {
 	srv := httptest.NewServer(app)
 	defer srv.Close()
 	tr, _, proxyURL := startProxy(t)
+	proxyURL = tr.PanelProxyURL()
 	client := proxyClient(t, tr, proxyURL)
 	client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)

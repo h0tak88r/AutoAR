@@ -139,10 +139,10 @@ func closeWS(c *websocket.Conn) {
 }
 
 func TestWebSocketMessagesRecorded(t *testing.T) {
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	srv := echoWSServer(t)
 	target := "wss://" + strings.TrimPrefix(localhostURL(srv.URL), "https://") + "/ws?room=1"
-	c, _, err := wsDialer(t, tr, proxyURL).Dial(target, nil)
+	c, _, err := wsDialer(t, tr, tr.PanelProxyURL()).Dial(target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func TestWebSocketMessagesRecorded(t *testing.T) {
 }
 
 func TestSSEEventsRecorded(t *testing.T) {
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
@@ -236,7 +236,7 @@ func TestSSEEventsRecorded(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	resp, err := proxyClient(t, tr, proxyURL).Get(localhostURL(srv.URL) + "/events")
+	resp, err := proxyClient(t, tr, tr.PanelProxyURL()).Get(localhostURL(srv.URL) + "/events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +452,7 @@ func TestStreamPayloadSpillsAboveInlineLimit(t *testing.T) {
 // The server writes a message and closes at once; the message the client read
 // must be recorded even though WebSocketEnd fires as soon as one direction ends.
 func TestWebSocketFinalMessageOnClose(t *testing.T) {
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := up.Upgrade(w, r, nil)
@@ -464,7 +464,7 @@ func TestWebSocketFinalMessageOnClose(t *testing.T) {
 		_ = c.Close()
 	}))
 	t.Cleanup(srv.Close)
-	c, _, err := wsDialer(t, tr, proxyURL).Dial("wss://"+strings.TrimPrefix(localhostURL(srv.URL), "https://")+"/ws", nil)
+	c, _, err := wsDialer(t, tr, tr.PanelProxyURL()).Dial("wss://"+strings.TrimPrefix(localhostURL(srv.URL), "https://")+"/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,9 +516,9 @@ func TestDeleteHostRemovesStreamMessagesAndBlobs(t *testing.T) {
 
 // A recording failure must never reach the proxied connection.
 func TestWebSocketSurvivesRecordingFailure(t *testing.T) {
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	srv := echoWSServer(t)
-	c, _, err := wsDialer(t, tr, proxyURL).Dial("wss://"+strings.TrimPrefix(localhostURL(srv.URL), "https://")+"/ws", nil)
+	c, _, err := wsDialer(t, tr, tr.PanelProxyURL()).Dial("wss://"+strings.TrimPrefix(localhostURL(srv.URL), "https://")+"/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestWebSocketSurvivesRecordingFailure(t *testing.T) {
 // be stored exactly once, each direction in order.
 func TestWebSocketConcurrentDirections(t *testing.T) {
 	const n = 200
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := up.Upgrade(w, r, nil)
@@ -571,7 +571,7 @@ func TestWebSocketConcurrentDirections(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	c, _, err := wsDialer(t, tr, proxyURL).Dial("wss://"+strings.TrimPrefix(localhostURL(srv.URL), "https://")+"/ws", nil)
+	c, _, err := wsDialer(t, tr, tr.PanelProxyURL()).Dial("wss://"+strings.TrimPrefix(localhostURL(srv.URL), "https://")+"/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

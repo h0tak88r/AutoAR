@@ -157,7 +157,7 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
      MetadataPrefixes), then the overlay prefixes. The admission policy compares
      ARTEX_NEVER_CIDRS as one string, so a reorder on either side refuses every
      proxy pod. */ -}}
-{{- $never := list "0.0.0.0/8" "127.0.0.0/8" "169.254.0.0/16" "::/128" "::1/128" "::ffff:0.0.0.0/96" "fe80::/10" "2002:6464:64c8::/48" "100.100.100.200/32" "2002:a83f:8110::/48" "168.63.129.16/32" "2002:a9fe:a9fe::/48" "169.254.169.254/32" "fd00:ec2::254/128" "fd00:ec2::23/128" "fd20:ce::254/128" "2002:c000:c0::/48" "192.0.0.192/32" "fd00:c1::a9fe:a9fe/128" "fd00:42::42/128" "fd00:a9fe:a9fe::1/128" "fd00:100::100:200/128" "fd00:ec2::/32" -}}
+{{- $never := list "0.0.0.0/8" "127.0.0.0/8" "169.254.0.0/16" "::/128" "::1/128" "::ffff:0.0.0.0/96" "fe80::/10" "64:ff9b:1::/48" "2002::/24" "2002:7f00::/24" "2002:a9fe::/32" "2002:6464:64c8::/48" "100.100.100.200/32" "2002:a83f:8110::/48" "168.63.129.16/32" "2002:a9fe:a9fe::/48" "169.254.169.254/32" "fd00:ec2::254/128" "fd00:ec2::23/128" "fd20:ce::254/128" "2002:c000:c0::/48" "192.0.0.192/32" "fd00:c1::a9fe:a9fe/128" "fd00:42::42/128" "fd00:a9fe:a9fe::1/128" "fd00:100::100:200/128" "fd00:ec2::/32" -}}
 {{- $never = concat $never (list "100.64.0.0/10" "fd7a:115c:a1e0::/48" "64:ff9b::6440:0/106" "2002:6440::/26") -}}
 {{- $never = concat $never (splitList "," (include "artex.clusterCIDRs" .)) -}}
 {{- $denied := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "100.100.100.200/32" "127.0.0.0/8" "168.63.129.16/32" "169.254.0.0/16" "172.16.0.0/12" "192.0.0.192/32" "192.168.0.0/16" "224.0.0.0/4" "240.0.0.0/4" -}}
@@ -202,7 +202,7 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
      addresses leave the pod as IPv4, where the first block applies. */}}
 {{- define "artex.publicBlocks" -}}
 {{- $v4 := list "169.254.0.0/16" "100.100.100.200/32" "168.63.129.16/32" "192.0.0.192/32" -}}
-{{- $v6 := list "fe80::/10" "fd00:ec2::/32" "fd20:ce::254/128" "fd00:c1::a9fe:a9fe/128" "fd00:42::42/128" "fd00:a9fe:a9fe::1/128" "fd00:100::100:200/128" -}}
+{{- $v6 := list "fe80::/10" "64:ff9b:1::/48" "2002::/24" "2002:7f00::/24" "2002:a9fe::/32" "2002:a83f:8110::/48" "2002:c000:c0::/48" "fd00:ec2::/32" "fd20:ce::254/128" "fd00:c1::a9fe:a9fe/128" "fd00:42::42/128" "fd00:a9fe:a9fe::1/128" "fd00:100::100:200/128" -}}
 {{- range splitList "," (include "artex.clusterCIDRs" .) -}}
 {{- if contains ":" . -}}{{- $v6 = append $v6 . -}}{{- else -}}{{- $v4 = append $v4 . -}}{{- end -}}
 {{- end -}}

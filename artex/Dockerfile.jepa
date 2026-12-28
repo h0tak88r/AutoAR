@@ -33,6 +33,11 @@ COPY jepa_service/src/jepa_service /app/jepa_service
 # NetworkPolicy (Helm) decides who reaches the port, and every request needs
 # the bearer token. ARTEX_JEPA_TOKEN is given at run time, never built in.
 ENV ARTEX_JEPA_ADDR=0.0.0.0:8790
+ARG ARTEX_VERSION=dev
+ARG ARTEX_REVISION=
+LABEL org.opencontainers.image.title="ARTEX JEPA sidecar" \
+      org.opencontainers.image.version="${ARTEX_VERSION}" \
+      org.opencontainers.image.revision="${ARTEX_REVISION}"
 USER 10002:10002
 EXPOSE 8790
 CMD ["python", "-m", "jepa_service.serve"]

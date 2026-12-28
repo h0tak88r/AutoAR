@@ -124,7 +124,7 @@ func TestCustomToolExecMasking(t *testing.T) {
 		return e
 	}
 
-	plain := execOf("Bearer "+secrets[0], secrets[1], "http://u:"+secrets[2]+"@127.0.0.1:1")
+	plain := execOf("Bearer "+secrets[0], secrets[1], "http://u:"+secrets[2]+"@203.0.113.1:8080")
 	if resp := request("POST", "/api/tools/custom", toolBody("t_secexec", plain)); resp.Code != 200 {
 		t.Fatalf("create: HTTP %d %s", resp.Code, resp.Body.String())
 	}
@@ -246,3 +246,34 @@ func TestPlatformCustomToolPlaceholders(t *testing.T) {
 }
 
 func jsonHas(raw json.RawMessage, s string) bool { return strings.Contains(string(raw), s) }
+
+func TestCustomToolUpdateRejectsCaseFoldedRecordingProxy(t *testing.T) {
+	s, _, request := trafficEvidenceServer(t)
+	pg := s.m.PG()
+	t.Cleanup(func() { pg.Exec(`DELETE FROM tools WHERE key = 't_secfold'`) })
+	schema := `{"type":"object","properties":{"q":{"type":"string"}}}`
+	createBody := `{"key":"t_secfold","kind":"http","enabled":true,"schema":` + schema + `,"exec":{"method":"GET","url":"https://api.example.com/x","headers":{"Authorization":"Bearer MARKER-SECRET"},"use_recording_proxy":false}}`
+	if resp := request("POST", "/api/tools/custom", createBody); resp.Code != 200 {
+		t.Fatalf("create: HTTP %d %s", resp.Code, resp.Body.String())
+	}
+
+	for _, payload := range []string{
+		`{"kind":"http","enabled":true,"schema":` + schema + `,"exec":{"url":"https://api.example.com/x","headers":{"Authorization":"__masked__"},"Use_recording_proxy":true}}`,
+		`{"kind":"http","enabled":true,"schema":` + schema + `,"exec":{"url":"https://api.example.com/x","headers":{"Authorization":"__masked__"},"Proxy":"http://203.0.113.9:8080"}}`,
+	} {
+		if resp := request("PUT", "/api/tools/custom/t_secfold", payload); resp.Code != 400 {
+			t.Fatalf("case-folded update must be refused, got HTTP %d %s", resp.Code, resp.Body.String())
+		}
+	}
+	tl, err := pg.GetTool("t_secfold")
+	if err != nil || tl == nil {
+		t.Fatalf("GetTool: %v", err)
+	}
+	var spec httpExec
+	if err := json.Unmarshal(tl.Exec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.UseRecordingProxy || spec.Proxy != "" || spec.Headers["Authorization"] != "Bearer MARKER-SECRET" {
+		t.Fatalf("refused case-folded update modified stored exec: %+v", spec)
+	}
+}

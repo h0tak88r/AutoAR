@@ -82,6 +82,10 @@ type DockerConfig struct {
 	// open every connection to a target through (EnvEgressUpstreamProxy, checked
 	// with ParseUpstreamProxy). Empty connects directly.
 	EgressUpstreamProxy string
+	// AllowUnisolatedPodmanBridge explicitly opts in to creating or reusing
+	// Podman task bridges without Docker Engine 28+ isolated gateway options
+	// (EnvAllowUnisolatedPodmanBridge). False by default (fail closed).
+	AllowUnisolatedPodmanBridge bool
 	// WorkerKVM hands /dev/kvm to the task worker so an Android emulator runs
 	// with hardware acceleration instead of TCG. Off by default: the device
 	// lets the agent create virtual machines, which widens the sandbox.
@@ -236,6 +240,10 @@ type DockerBackend struct {
 	// reclaiming holds one token while reclaimTaskNetworks runs: a mutex whose
 	// wait ends with the caller's context. A caller may hold its task's cleanupMu.
 	reclaiming chan struct{}
+	// sharedNetLock serializes creation, validation, rollback, and reuse of
+	// shared networks (egress-net, capture-net) so a post-create inspection
+	// failure cannot roll back a network another task already validated.
+	sharedNetLock chan struct{}
 	// hostRootMu guards cfg.HostWorkspaceRoot, cfg.HostAuditRoot and
 	// cfg.HostKeysRoot: tasks are set up concurrently and each setup may
 	// record a host root discovered from the runner's own mounts.
@@ -319,7 +327,8 @@ func NewDockerBackend(cfg DockerConfig) *DockerBackend {
 		http:  &http.Client{Transport: tr},
 		tasks: map[string]*taskContainers{},
 
-		reclaiming: make(chan struct{}, 1),
+		reclaiming:    make(chan struct{}, 1),
+		sharedNetLock: make(chan struct{}, 1),
 	}
 }
 
@@ -636,22 +645,31 @@ func (b *DockerBackend) checkNetwork(ctx context.Context, name string, internal 
 		if existing.Labels[LabelManagedBy] != ManagedByRunner || existing.Labels[LabelTask] != taskID {
 			return fmt.Errorf("existing task network %s has untrusted labels %v (refusing to attach worker)", name, existing.Labels)
 		}
-		// Podman accepts-but-ignores Docker's bridge isolation options
-		// (com.docker.network.bridge.*), so a network it created deliberately
-		// carries none of them. The driver + internal check is the real
-		// isolation boundary there; the isolated-gateway check applies only to
-		// Docker, which both sets and enforces those options.
 		if internal && existing.Driver != "bridge" {
 			return fmt.Errorf("existing task network %s is not a bridge network", name)
 		}
-		if internal && !b.isPodman(ctx) && (existing.Options[bridgeIPv4Mode] != "isolated" || existing.Options[bridgeInhibitIPv4] != "true" || (existing.EnableIPv6 && existing.Options[bridgeIPv6Mode] != "isolated")) {
-			return fmt.Errorf("existing task network %s lacks isolated bridge gateways", name)
+		if internal {
+			if b.isPodman(ctx) {
+				if !b.cfg.AllowUnisolatedPodmanBridge {
+					return fmt.Errorf("existing task network %s on Podman cannot enforce isolated bridge gateways; use Docker Engine 28+ or set %s=1 to explicitly opt in", name, EnvAllowUnisolatedPodmanBridge)
+				}
+			} else if existing.Options[bridgeIPv4Mode] != "isolated" || existing.Options[bridgeInhibitIPv4] != "true" || (existing.EnableIPv6 && existing.Options[bridgeIPv6Mode] != "isolated") {
+				return fmt.Errorf("existing task network %s lacks isolated bridge gateways", name)
+			}
 		}
 	}
 	return nil
 }
 
 func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal bool, taskID string) error {
+	if taskID == "" && b.sharedNetLock != nil {
+		select {
+		case b.sharedNetLock <- struct{}{}:
+			defer func() { <-b.sharedNetLock }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if err := b.checkNetwork(ctx, name, internal, taskID); !errors.Is(err, ErrNotFound) {
 		return err
 	}
@@ -666,11 +684,19 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		"Internal":       internal,
 		"Labels":         labels,
 	}
-	// Docker's bridge isolation options are meaningless to Podman and would only
-	// trip the checkNetwork isolated-gateway check on the next reconciliation
-	// (Podman accepts them without applying them). Omit them under Podman.
-	if internal && taskID != "" && !b.isPodman(ctx) {
-		payload["Options"] = map[string]string{bridgeIPv4Mode: "isolated", bridgeIPv6Mode: "isolated", bridgeInhibitIPv4: "true"}
+	// Docker Engine 28+ enforces isolated task bridge gateways so workers
+	// cannot reach host services bound on the bridge gateway. Podman ignores
+	// Docker's com.docker.network.bridge.* options, so fail closed unless the
+	// operator explicitly opted in via ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE=1.
+	if internal && taskID != "" {
+		if b.isPodman(ctx) {
+			if !b.cfg.AllowUnisolatedPodmanBridge {
+				return fmt.Errorf("refusing to create task network %s on Podman: Podman ignores Docker isolated bridge gateway options (%s/%s); use Docker Engine 28+ or set %s=1 to explicitly opt in", name, bridgeIPv4Mode, bridgeInhibitIPv4, EnvAllowUnisolatedPodmanBridge)
+			}
+			log.Printf("[runner] WARNING: creating Podman task network %s without isolated bridge gateways (%s=1)", name, EnvAllowUnisolatedPodmanBridge)
+		} else {
+			payload["Options"] = map[string]string{bridgeIPv4Mode: "isolated", bridgeIPv6Mode: "isolated", bridgeInhibitIPv4: "true"}
+		}
 	}
 	created, err := b.createNetwork(ctx, name, payload)
 	if errors.Is(err, errAddressPoolsFull) {
@@ -682,10 +708,21 @@ func (b *DockerBackend) ensureNetwork(ctx context.Context, name string, internal
 		}
 		created, err = b.createNetwork(ctx, name, payload)
 	}
-	if err == nil && !created {
-		return b.checkNetwork(ctx, name, internal, taskID)
+	if err != nil {
+		return err
 	}
-	return err
+	// Always verify the created or pre-existing network so a daemon that
+	// silently drops isolated-gateway options fails closed on the very first
+	// task exec, cleaning up any unisolated network we just created.
+	if err := b.checkNetwork(ctx, name, internal, taskID); err != nil {
+		if created {
+			cctx, cancel := cleanupContext(ctx)
+			_ = b.removeNetwork(cctx, name)
+			cancel()
+		}
+		return err
+	}
+	return nil
 }
 
 // createNetwork reports false without an error when the name is already taken.
@@ -708,6 +745,26 @@ func (b *DockerBackend) createNetwork(ctx context.Context, name string, payload 
 	return true, nil
 }
 
+// EgressUpstreamProxyConfigured reports whether ARTEX_EGRESS_UPSTREAM_PROXY is
+// configured on this Docker runner without disclosing its URL or credentials.
+func (b *DockerBackend) EgressUpstreamProxyConfigured() bool {
+	return b.cfg.EgressUpstreamProxy != ""
+}
+
+// InfrastructureNeverCIDRs returns the common hard-deny CIDRs plus the Docker
+// egress/capture network subnets and bridge gateways for runner health.
+func (b *DockerBackend) InfrastructureNeverCIDRs(ctx context.Context) ([]string, error) {
+	prefixes, err := b.collectDockerNeverPrefixes(ctx, "", false, false)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(prefixes))
+	for i, p := range prefixes {
+		out[i] = p.String()
+	}
+	return out, nil
+}
+
 // proxyNeverList is the ARTEX_NEVER_CIDRS of a task's proxy: neverCIDRs, the
 // subnets of the egress network, of the capture network and of the task
 // network, the gateway of every bridge network (an address of the Docker
@@ -717,14 +774,22 @@ func (b *DockerBackend) createNetwork(ctx context.Context, name string, payload 
 // proxy joins the capture network: its subnet must then be found. Networks
 // created later are not on the list, nor are the host's other addresses.
 func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string, chained bool) (string, error) {
-	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	never, err := b.collectDockerNeverPrefixes(ctx, taskNet, chained, true)
 	if err != nil {
 		return "", err
+	}
+	return joinPrefixes(never), nil
+}
+
+func (b *DockerBackend) collectDockerNeverPrefixes(ctx context.Context, taskNet string, chained, requireEgress bool) ([]netip.Prefix, error) {
+	resp, err := b.dockerDo(ctx, http.MethodGet, "/networks", nil)
+	if err != nil {
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("list networks: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, fmt.Errorf("list networks: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var nets []struct {
 		Name, Driver string
@@ -733,7 +798,7 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string, chai
 		}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&nets); err != nil {
-		return "", fmt.Errorf("list networks: %w", err)
+		return nil, fmt.Errorf("list networks: %w", err)
 	}
 	never := mustParsePrefixes(neverCIDRs)
 	add := func(p netip.Prefix) {
@@ -744,32 +809,34 @@ func (b *DockerBackend) proxyNeverList(ctx context.Context, taskNet string, chai
 	egress, capture := false, false
 	for _, n := range nets {
 		for _, c := range n.IPAM.Config {
-			if (n.Name == b.cfg.EgressNet || n.Name == b.cfg.CaptureNet || n.Name == taskNet) && c.Subnet != "" {
+			if ((b.cfg.EgressNet != "" && n.Name == b.cfg.EgressNet) ||
+				(b.cfg.CaptureNet != "" && n.Name == b.cfg.CaptureNet) ||
+				(taskNet != "" && n.Name == taskNet)) && c.Subnet != "" {
 				p, err := netip.ParsePrefix(c.Subnet)
 				if err != nil {
-					return "", fmt.Errorf("network %s: subnet %q: %w", n.Name, c.Subnet, err)
+					return nil, fmt.Errorf("network %s: subnet %q: %w", n.Name, c.Subnet, err)
 				}
 				add(p.Masked())
-				egress = egress || n.Name == b.cfg.EgressNet
-				capture = capture || n.Name == b.cfg.CaptureNet
+				egress = egress || (b.cfg.EgressNet != "" && n.Name == b.cfg.EgressNet)
+				capture = capture || (b.cfg.CaptureNet != "" && n.Name == b.cfg.CaptureNet)
 			}
 			if n.Driver == "bridge" && c.Gateway != "" {
 				a, err := netip.ParseAddr(c.Gateway)
 				if err != nil {
-					return "", fmt.Errorf("network %s: gateway %q: %w", n.Name, c.Gateway, err)
+					return nil, fmt.Errorf("network %s: gateway %q: %w", n.Name, c.Gateway, err)
 				}
 				add(netip.PrefixFrom(a.Unmap(), a.Unmap().BitLen()))
 			}
 		}
 	}
-	if !egress {
-		return "", fmt.Errorf("network %s: no subnet found", b.cfg.EgressNet)
+	if requireEgress && !egress {
+		return nil, fmt.Errorf("network %s: no subnet found", b.cfg.EgressNet)
 	}
 	if chained && !capture {
-		return "", fmt.Errorf("network %s: no subnet found", b.cfg.CaptureNet)
+		return nil, fmt.Errorf("network %s: no subnet found", b.cfg.CaptureNet)
 	}
 	never, _ = withNAT64Never(never, nil)
-	return joinPrefixes(never), nil
+	return never, nil
 }
 
 func (b *DockerBackend) connectNetwork(ctx context.Context, netName, containerID string) error {

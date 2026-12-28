@@ -2,7 +2,9 @@ package intercept
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -182,8 +184,6 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"parallel :::+ separator", "parallel :::+ nmap"},
 		{"chroot without command", "chroot /"},
 		{"busybox list mode", "busybox --list"},
-		{"unparsable single quote", "nmap 'unterminated"},
-		{"unparsable subst", "nmap $("},
 		{"empty command", ""},
 	}
 
@@ -213,6 +213,8 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"watch -x opaque command", `watch -x "$CMD"`},
 		{"watch opaque arg in sh -c mode", `watch echo "$VAR"`},
 		{"nested payload depth 4 exceeds limit", `bash -c "sh -c \"bash -c 'eval \\\"nmap -p 80 x\\\"'\""`},
+		{"unparsable single quote fails closed", "nmap 'unterminated"},
+		{"unparsable subst fails closed", "nmap $("},
 	}
 
 	for _, action := range []string{"deny", "ask"} {
@@ -226,9 +228,19 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		}
 	}
 
-	// Non-Bash tool never matches argv rules.
-	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_open", bashInput("nmap -p 80 x")); ok {
-		t.Errorf("non-Bash tool matched deny rule: %+v", dec)
+	// Non-shell tool never matches argv rules.
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "Write", bashInput("nmap -p 80 x")); ok {
+		t.Errorf("non-shell tool matched deny rule: %+v", dec)
+	}
+	// Shell-command tools (shell_open, Monitor) do match deny/ask argv rules,
+	// while argv allow rules remain strictly Bash-only.
+	for _, tool := range []string{"shell_open", "Monitor"} {
+		if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, tool, bashInput("nmap -p 80 x")); !ok || dec.Action != "deny" {
+			t.Errorf("%s deny nmap: got (%+v, %v), want deny", tool, dec, ok)
+		}
+		if dec, ok := matchSingleArgvRule("allow", `["whois"]`, tool, bashInput("whois example.com")); ok {
+			t.Errorf("%s allow whois unexpectedly matched: %+v", tool, dec)
+		}
 	}
 }
 
@@ -287,21 +299,35 @@ func TestArgvAllowRemainsStrict(t *testing.T) {
 }
 
 func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
-	inputs := [][]byte{
+	emptyInputs := [][]byte{
 		nil,
 		[]byte(``),
 		[]byte(`not json`),
 		[]byte(`{}`),
+	}
+	for _, action := range []string{"deny", "ask", "allow"} {
+		for _, in := range emptyInputs {
+			if dec, ok := matchSingleArgvRule(action, `["whois"]`, "Bash", in); ok {
+				t.Errorf("%s matched empty/non-JSON input %q: %+v", action, string(in), dec)
+			}
+		}
+	}
+
+	unparsableInputs := [][]byte{
 		bashInput(`whois 'unterminated`),
 		bashInput(`whois $(`),
 		bashInput(`if then fi; (( (`),
 		bashInput(`bash -c "unterminated`),
 		bashInput(`eval "((("`),
 	}
-	for _, action := range []string{"deny", "ask", "allow"} {
-		for _, in := range inputs {
-			if dec, ok := matchSingleArgvRule(action, `["whois"]`, "Bash", in); ok {
-				t.Errorf("%s matched malformed input %q: %+v", action, string(in), dec)
+	for _, in := range unparsableInputs {
+		if dec, ok := matchSingleArgvRule("allow", `["whois"]`, "Bash", in); ok {
+			t.Errorf("allow matched unparsable input %q: %+v", string(in), dec)
+		}
+		for _, action := range []string{"deny", "ask"} {
+			dec, ok := matchSingleArgvRule(action, `["whois"]`, "Bash", in)
+			if !ok || dec.Action != "ask" || (action == "deny" && dec.TimeoutAction != "deny") {
+				t.Errorf("%s on unparsable input %q: got (%+v, %v), want fail-closed ask", action, string(in), dec, ok)
 			}
 		}
 	}
@@ -445,5 +471,74 @@ func TestTextRulesMatchShellDecodedCommand(t *testing.T) {
 		if _, ok := ic.Match("Bash", []byte(`{"command":"r\\m -rf ./x","Command":"echo ok"}`)); ok {
 			t.Errorf("deny %s rule matched shadowed earlier command", typ)
 		}
+	}
+}
+
+func TestBashDecodedBraceExpansionAndQuotedExpansionBuiltinDeny(t *testing.T) {
+	const (
+		rmPattern       = `(?i)\brm\b(?:[ \t]+(?:(?:[^-\s|;&\n\r"\\]|\\[^n])(?:[^\s|;&\n\r"\\]|\\[^n])*|-(?:[^-\s|;&\n\r"\\]|\\[^n])(?:[^\s|;&\n\r"\\]|\\[^n])*|--(?:[^\s|;&\n\r"\\]|\\[^n])+|-))*[ \t]+(?:-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*|(?:-[a-z]*r[a-z]*|--recursive)(?:[ \t]+(?:(?:[^-\s|;&\n\r"\\]|\\[^n])(?:[^\s|;&\n\r"\\]|\\[^n])*|-(?:[^-\s|;&\n\r"\\]|\\[^n])(?:[^\s|;&\n\r"\\]|\\[^n])*|--(?:[^\s|;&\n\r"\\]|\\[^n])+|-))*[ \t]+(?:-[a-z]*f[a-z]*|--force)|(?:-[a-z]*f[a-z]*|--force)(?:[ \t]+(?:(?:[^-\s|;&\n\r"\\]|\\[^n])(?:[^\s|;&\n\r"\\]|\\[^n])*|-(?:[^-\s|;&\n\r"\\]|\\[^n])(?:[^\s|;&\n\r"\\]|\\[^n])*|--(?:[^\s|;&\n\r"\\]|\\[^n])+|-))*[ \t]+(?:-[a-z]*r[a-z]*|--recursive)|--recursive|--no-preserve-root)(?:[\s"';|&\\/]|$)`
+		curlDelPattern  = `(?i)\bcurl\b[^|\n&;"]{0,300}(?:(?-i:-[0-46BGIJLMNORSVZafgijklnpqsv#]*X)\s*DELETE\b|--request[=\s]+DELETE)|\bwget\b[^|\n&;"]{0,300}--method[=\s]+DELETE`
+		firewallPattern = `\biptables(?:\s+-[^\s|&;"\\]*(?:\s+[^-\s|&;"\\][^\s|&;"\\]*)?){0,8}?\s+(?:-F|--flush)\b|\bnft\s+flush\s+ruleset\b`
+	)
+	ic := New(nil)
+	ic.SetRulesForTest([]db.InterceptRule{
+		{ID: 1, Name: "[built-in] Recursive force delete rm -rf", Enabled: true, Priority: 100,
+			MatchTarget: "tool_input", MatchType: "regex", Pattern: rmPattern, Action: "deny"},
+		{ID: 2, Name: "[built-in] Flush firewall rules", Enabled: true, Priority: 100,
+			MatchTarget: "tool_input", MatchType: "regex", Pattern: firewallPattern, Action: "deny"},
+		{ID: 3, Name: "[built-in] curl / wget sending DELETE requests", Enabled: true, Priority: 80,
+			MatchTarget: "tool_input", MatchType: "regex", Pattern: curlDelPattern, Action: "deny"},
+	})
+
+	denied := []string{
+		`{r,}m -rf /tmp/work`,
+		`r{m,} -rf /tmp/victim`,
+		`r{m,x} -rf /tmp/victim`,
+		`{r,''}m -rf /tmp/work`,
+		`rm -r{f,} /tmp/victim`,
+		`rm {-r,-f} /tmp/victim`,
+		`c{url,} -X DELETE https://target/x`,
+		`curl -H "Authorization: Bearer $TOKEN" -X DELETE https://target/api/item/5`,
+		`i{ptables,} -F`,
+		`iptables -t "$TABLE" -F`,
+	}
+	for _, cmd := range denied {
+		in := bashInput(cmd)
+		if dec, ok := ic.Match("Bash", in); !ok || dec.Action != "deny" {
+			t.Errorf("Match missed %q: got (%+v, %v)", cmd, dec, ok)
+		}
+		if dec, ok := ic.MatchBuiltin("Bash", in); !ok || dec.Action != "deny" {
+			t.Errorf("MatchBuiltin missed %q: got (%+v, %v)", cmd, dec, ok)
+		}
+	}
+
+	allowed := []string{
+		`curl -H "Authorization: Bearer $TOKEN" https://target/api/item/5`,
+		`echo {a,b}`,
+		`rm /tmp/foo`,
+		`echo {a..z}{a..z}{a..z}`,
+	}
+	for _, cmd := range allowed {
+		in := bashInput(cmd)
+		if dec, ok := ic.Match("Bash", in); ok {
+			t.Errorf("Match falsely hit benign %q: %+v", cmd, dec)
+		}
+		if dec, ok := ic.MatchBuiltin("Bash", in); ok {
+			t.Errorf("MatchBuiltin falsely hit benign %q: %+v", cmd, dec)
+		}
+	}
+
+	// Empty brace products must count toward maxBracePerWord so 20+ empty
+	// groups do not enumerate 2^20 empty expansions.
+	emptyBraces := "echo " + strings.Repeat("{,}", 24)
+	start := time.Now()
+	if dec, ok := ic.Match("Bash", bashInput(emptyBraces)); ok {
+		t.Errorf("Match falsely hit empty brace command: %+v", dec)
+	}
+	if r := ScoreRisk("Bash", bashInput(emptyBraces)); r.Level != "low" {
+		t.Errorf("ScoreRisk on empty brace command = %+v, want low", r)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Errorf("empty brace expansion took %v, want bounded work", elapsed)
 	}
 }

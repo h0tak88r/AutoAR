@@ -204,3 +204,78 @@ func TestChatBridgeApprovalStaleConfig(t *testing.T) {
 		t.Fatalf("current press = %+v %v", a, err)
 	}
 }
+
+func TestChatBridgeApprovalHashesAndAudit(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx := context.Background()
+	const kind = "t-bridge-approval-hashes"
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
+	br, err := d.SaveChatBridge(ctx, &ChatBridge{Kind: kind, Enabled: true, AllowedChats: []string{"100"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := d.CreateTask("chat bridge audit", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	if err := d.SetChatBridgeTask(ctx, kind, "100", "private", task.ID); err != nil {
+		t.Fatal(err)
+	}
+	pending, _, err := d.FindOrCreateTargetRequest(TargetRequest{
+		Scope:     TargetScopeRef{TaskID: task.ID},
+		Host:      "svc.example.com",
+		Port:      443,
+		AgentName: "worker-1",
+		ToolName:  "Bash",
+		ToolInput: []byte(`{"command":"curl https://svc.example.com/"}`),
+		Reason:    "pinned host changed",
+		Audit: &InterceptAudit{
+			MergedAsk: true,
+			Targets: []InterceptTarget{{
+				Host:        "svc.example.com",
+				Port:        443,
+				ResolvedIPs: []string{"169.254.169.254"},
+				PinnedIPs:   []string{"203.0.113.10"},
+				Reason:      "new_ip",
+				Outcome:     "requested",
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE id=$1`, pending) })
+
+	pushes, err := d.ChatBridgeApprovalsToPush(ctx, kind, []string{"100"}, false, 10)
+	if err != nil || len(pushes) != 1 {
+		t.Fatalf("to push = %+v %v", pushes, err)
+	}
+	if pushes[0].Audit == nil || !pushes[0].Audit.MergedAsk || len(pushes[0].Audit.Targets) != 1 || pushes[0].Audit.Targets[0].Reason != "new_ip" {
+		t.Fatalf("push audit = %+v", pushes[0].Audit)
+	}
+
+	// Block-only hash: an Allow attempt using the full-action hash must fail
+	// without closing the row, and a Block attempt via UseChatBridgeApprovalHashes
+	// must spend the row.
+	id, created, err := d.CreateChatBridgeApproval(ctx, kind, "100", pending, "hash-block-only", "text", time.Now().Add(time.Hour))
+	if err != nil || !created {
+		t.Fatalf("create = %v %v", created, err)
+	}
+	if err := d.SetChatBridgeApprovalMessage(ctx, id, "m-block"); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "m-block", "hash-allow", "u", br.ConfigVersion); err != nil || a != nil {
+		t.Fatalf("forged allow hash = %+v %v", a, err)
+	}
+	if a, err := d.UseChatBridgeApprovalHashes(ctx, kind, "100", "m-block", []string{"hash-block-only", "hash-allow"}, "u", br.ConfigVersion); err != nil || a == nil {
+		t.Fatalf("block hash = %+v %v", a, err)
+	}
+	if a, err := d.UseChatBridgeApprovalHashes(ctx, kind, "100", "m-block", []string{"hash-block-only", "hash-allow"}, "u", br.ConfigVersion); err != nil || a != nil {
+		t.Fatalf("second block press = %+v %v", a, err)
+	}
+}

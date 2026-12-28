@@ -18,12 +18,15 @@ func TestArgvAllowDenylist(t *testing.T) {
 		"sqlmap.py", "/opt/sqlmap/sqlmap.py", "sqlmapapi", "/opt/sqlmap/sqlmapapi.py", "sqlite3.exe", "nmap.exe", "nmap.sh",
 		"sort", "/usr/bin/sort", "split", "/usr/bin/split", "install", "/usr/bin/install",
 		"ssh-agent", "/usr/bin/ssh-agent", "sshpass", "/usr/bin/sshpass", "wget", "/usr/bin/wget",
+		"prlimit", "/usr/bin/prlimit", "setarch", "/usr/bin/setarch", "linux32", "linux64", "uname26",
+		"ld.so", "/lib/x86_64-linux-gnu/ld.so", "/lib64/ld-linux-x86-64.so.2",
+		"/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-x86_64.so.1", "/lib/x86_64-linux-gnu/ld-2.36.so",
 	} {
 		if !ArgvAllowDenied(prog) {
 			t.Errorf("%q is not denied", prog)
 		}
 	}
-	for _, prog := range []string{"whois", "curl", "ls", "gh", "x", "7z", "pythonic"} {
+	for _, prog := range []string{"whois", "curl", "ls", "gh", "x", "7z", "pythonic", "uname"} {
 		if ArgvAllowDenied(prog) {
 			t.Errorf("%q is denied, want allowable", prog)
 		}
@@ -80,6 +83,14 @@ func TestAlwaysAllowPrefix(t *testing.T) {
 		"ssh-agent":      {"Bash", bash("ssh-agent sh -c id")},
 		"sshpass":        {"Bash", bash("sshpass -p pw ssh user@host")},
 		"wget":           {"Bash", bash("wget -qO- http://127.0.0.1/")},
+		"prlimit":        {"Bash", bash("prlimit /bin/sh -c id")},
+		"setarch":        {"Bash", bash("setarch linux64 /bin/sh -c id")},
+		"linux64":        {"Bash", bash("linux64 /bin/sh -c id")},
+		"linux32":        {"Bash", bash("linux32 /bin/sh -c id")},
+		"ld.so":          {"Bash", bash("ld.so /bin/sh")},
+		"ld-linux":       {"Bash", bash("/lib64/ld-linux-x86-64.so.2 /bin/sh")},
+		"ld-linux-arm64": {"Bash", bash("/lib/ld-linux-aarch64.so.1 /bin/sh")},
+		"ld-musl":        {"Bash", bash("/lib/ld-musl-x86_64.so.1 /bin/sh")},
 	} {
 		if got, err := AlwaysAllowPrefix(c.tool, c.input); err == nil {
 			t.Errorf("%s: prefix %q, want a refusal", name, got)
@@ -115,9 +126,15 @@ func TestArgvDenylistAtMatching(t *testing.T) {
 	ic.SetRulesForTest([]db.InterceptRule{
 		argv(1, `["python"]`, "allow"), argv(2, `["python3.11"]`, "allow"), argv(3, `["find"]`, "allow"),
 		argv(4, `["/usr/bin/env"]`, "allow"), argv(5, `["nmap"]`, "allow"), argv(8, `["whois"]`, "allow"),
-		argv(9, `["sqlmap"]`, "allow"), argv(10, `["sqlite3"]`, "allow"), ask,
+		argv(9, `["sqlmap"]`, "allow"), argv(10, `["sqlite3"]`, "allow"),
+		argv(11, `["prlimit"]`, "allow"), argv(12, `["setarch"]`, "allow"),
+		argv(13, `["/lib64/ld-linux-x86-64.so.2"]`, "allow"), ask,
 	})
-	for _, cmd := range []string{"python x.py", "python3.11 -c 'import os'", "find . -name x", "/usr/bin/env", "nmap -p 80 x", "sqlmap -u http://127.0.0.1/", "sqlite3 -version"} {
+	for _, cmd := range []string{
+		"python x.py", "python3.11 -c 'import os'", "find . -name x", "/usr/bin/env",
+		"nmap -p 80 x", "sqlmap -u http://127.0.0.1/", "sqlite3 -version",
+		"prlimit /bin/sh", "setarch linux64 /bin/sh", "/lib64/ld-linux-x86-64.so.2 /bin/sh",
+	} {
 		input, _ := json.Marshal(map[string]string{"command": cmd})
 		dec, ok := ic.Match("Bash", input)
 		if !ok || dec.Action != "ask" || dec.RuleID != 99 {

@@ -206,7 +206,7 @@ func TestRewriteAppliedRecordsOriginals(t *testing.T) {
 		io.WriteString(w, "target body")
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetMethod, Value: "PUT"},
@@ -219,7 +219,7 @@ func TestRewriteAppliedRecordsOriginals(t *testing.T) {
 			{Type: rewrite.ActionReplaceBody, Regex: "target", Value: "REWRITTEN-RESPONSE"}}},
 	))
 
-	resp, body := sendThrough(t, tr, proxyURL, "POST", target.URL+"/path?q=1", "client body", http.Header{"X-Client": {"c"}})
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "POST", target.URL+"/path?q=1", "client body", http.Header{"X-Client": {"c"}})
 
 	if want := []string{"PUT /rewritten?r=1 X-Client=rewritten len=22 rewritten request body"}; !slices.Equal(got.all(), want) {
 		t.Fatalf("target received %q, want %q", got.all(), want)
@@ -395,9 +395,9 @@ func TestRewriteNoMatchThroughProxy(t *testing.T) {
 		return strings.Join(lines, "\n") + "\n\n" + body
 	}
 	exchange := func(set *rewrite.Set) string {
-		tr, _, proxyURL := startProxy(t)
+		tr, _, _ := startProxy(t)
 		tr.SetRewriteRules(set)
-		resp, body := sendThrough(t, tr, proxyURL, "POST", target.URL+"/p?q=1", "client body", nil)
+		resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "POST", target.URL+"/p?q=1", "client body", nil)
 		reqText, respText, err := tr.Get(onlyExchangeID(t, tr))
 		if err != nil {
 			t.Fatal(err)
@@ -426,14 +426,14 @@ func TestRewriteNoMatchThroughProxy(t *testing.T) {
 func TestRewriteTraceFailureRollsBack(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "target body") }))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	if _, err := tr.DB().Exec(`CREATE TRIGGER fail_trace BEFORE INSERT ON exchange_rewrites BEGIN SELECT RAISE(ABORT, 'forced'); END`); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureLog(t)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 7, Phase: rewrite.PhaseRequest,
 		Actions: []rewrite.Action{{Type: rewrite.ActionSetPathQuery, Value: "/secret-path?token=XYZ123"}}}))
-	resp, body := sendThrough(t, tr, proxyURL, "GET", target.URL+"/client-path?c=1", "", nil)
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/client-path?c=1", "", nil)
 	if resp.StatusCode != 200 || string(body) != "target body" {
 		t.Fatalf("client got %d %q", resp.StatusCode, body)
 	}
@@ -468,11 +468,11 @@ func TestRewriteRequestErrorRedactedAndCleared(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 	dead := strings.TrimPrefix(target.URL, "http://")
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	logs := captureLog(t)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 3, Phase: rewrite.PhaseRequest,
 		Actions: []rewrite.Action{{Type: rewrite.ActionReplaceURL, Regex: "c=1", Value: "token=XYZ123"}}}))
-	resp, _ := sendThrough(t, tr, proxyURL, "GET", "http://"+dead+"/client-path?c=1", "", nil)
+	resp, _ := sendThrough(t, tr, tr.PanelProxyURL(), "GET", "http://"+dead+"/client-path?c=1", "", nil)
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Fatalf("status %d", resp.StatusCode)
 	}
@@ -491,8 +491,9 @@ func TestRewriteRequestErrorRedactedAndCleared(t *testing.T) {
 	}
 }
 
-// RequestError never switches the host of a rewritten request to passthrough,
-// records the rules' last error, and still does so for a request no rule changed.
+// RequestError never switches either a rewritten or an unrewritten host into
+// silent fail-open passthrough, and still records the rewritten rules' last
+// transport error.
 func TestRewriteRequestErrorKeepsInterception(t *testing.T) {
 	tr, _ := openTraffic(t)
 	s := tr.proxy.Addons[0].(*sink)
@@ -516,8 +517,8 @@ func TestRewriteRequestErrorKeepsInterception(t *testing.T) {
 	g := withID(newFlow("plain.example", "GET", "/", nil, nil), 2)
 	s.Request(g)
 	s.RequestError(g, protoErr)
-	if _, flagged := tr.pass.Load("plain.example"); !flagged {
-		t.Fatal("an unrewritten request no longer flags its host")
+	if _, flagged := tr.pass.Load("plain.example"); flagged {
+		t.Fatal("an unrewritten target error must not disable MITM interception")
 	}
 	if e, tb := tr.snaps.counts(); e != 0 || tb != 0 {
 		t.Fatalf("table holds %d entries, %d tombstones", e, tb)
@@ -808,14 +809,14 @@ func TestRewriteOriginalUnavailable(t *testing.T) {
 		io.WriteString(w, "ok")
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	clk := newFakeClock()
 	tr.snaps.limits(1, maxSnapBytes, maxSnapTombs, clk.now)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "v"}}}))
 
 	slowDone := make(chan string)
 	go func() {
-		resp, err := proxyClient(t, tr, proxyURL).Get(target.URL + "/slow?a=1")
+		resp, err := proxyClient(t, tr, tr.PanelProxyURL()).Get(target.URL + "/slow?a=1")
 		if err != nil {
 			slowDone <- err.Error()
 			return
@@ -826,7 +827,7 @@ func TestRewriteOriginalUnavailable(t *testing.T) {
 	}()
 	<-arrived
 	clk.add(snapTTL + time.Minute)
-	if _, body := sendThrough(t, tr, proxyURL, "GET", target.URL+"/fast", "", nil); string(body) != "ok" {
+	if _, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/fast", "", nil); string(body) != "ok" {
 		t.Fatalf("fast body %q", body)
 	}
 	close(release)
@@ -895,7 +896,7 @@ func TestRewriteRulePanicKeepsFlow(t *testing.T) {
 		io.WriteString(w, "target body")
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetBody, Value: "x"}}},
 		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionSetBody, Value: "y"}}}))
@@ -904,7 +905,7 @@ func TestRewriteRulePanicKeepsFlow(t *testing.T) {
 			panic("rule")
 		}
 	})
-	resp, body := sendThrough(t, tr, proxyURL, "POST", target.URL+"/", "client body", nil)
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "POST", target.URL+"/", "client body", nil)
 	if resp.StatusCode != 200 || string(body) != "target body" || !slices.Equal(got.all(), []string{"client body"}) {
 		t.Fatalf("client %d %q, target %q", resp.StatusCode, body, got.all())
 	}
@@ -922,7 +923,7 @@ func TestRewriteSinkRecoverKeepsFlow(t *testing.T) {
 		io.WriteString(w, "target body")
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-A", Value: "1"}}},
 		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionSetStatus, Value: "500"}}}))
@@ -932,7 +933,7 @@ func TestRewriteSinkRecoverKeepsFlow(t *testing.T) {
 			panic(stage)
 		}
 	})
-	resp, body := sendThrough(t, tr, proxyURL, "GET", target.URL+"/p", "", nil)
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/p", "", nil)
 	if resp.StatusCode != http.StatusAccepted || string(body) != "target body" {
 		t.Fatalf("client %d %q", resp.StatusCode, body)
 	}
@@ -985,9 +986,9 @@ func TestRewriteLargeResponsePassedThrough(t *testing.T) {
 		w.Write(big)
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-A", Value: "1"}}}))
-	resp, body := sendThrough(t, tr, proxyURL, "GET", target.URL+"/big", "", nil)
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", target.URL+"/big", "", nil)
 	if resp.StatusCode != 200 || !bytes.Equal(body, big) {
 		t.Fatalf("status %d, %d bytes, intact=%v", resp.StatusCode, len(body), bytes.Equal(body, big))
 	}
@@ -1188,7 +1189,7 @@ func TestRewriteSSEHeadersAndStatus(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{
 			{Type: rewrite.ActionSetPathQuery, Value: "/rewritten-events?x=1"},
@@ -1198,7 +1199,7 @@ func TestRewriteSSEHeadersAndStatus(t *testing.T) {
 			{Type: rewrite.ActionSetHeader, Name: "X-Rewritten", Value: "1"}}},
 		rewrite.Rule{ID: 3, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionReplaceBody, Regex: "hello", Value: "HIJACKED"}}}))
 
-	resp, body := sendThrough(t, tr, proxyURL, "GET", localhostURL(srv.URL)+"/events", "", http.Header{"X-Client": {"c"}})
+	resp, body := sendThrough(t, tr, tr.PanelProxyURL(), "GET", localhostURL(srv.URL)+"/events", "", http.Header{"X-Client": {"c"}})
 	if resp.StatusCode != 203 || resp.Header.Get("X-Rewritten") != "1" || resp.Header.Get("X-Target") != "t" ||
 		!strings.Contains(string(body), "data: hello") || strings.Contains(string(body), "HIJACKED") {
 		t.Fatalf("client got %d %v %q", resp.StatusCode, resp.Header, body)
@@ -1268,13 +1269,13 @@ func TestRewriteWebSocketTracedNotRewritten(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	tr, _, proxyURL := startProxy(t)
+	tr, _, _ := startProxy(t)
 	tr.SetRewriteRules(rules(t, nil, nil,
 		rewrite.Rule{ID: 1, Phase: rewrite.PhaseRequest, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Rule", Value: "1"}}},
 		rewrite.Rule{ID: 2, Phase: rewrite.PhaseResponse, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Resp", Value: "1"}}},
 		rewrite.Rule{ID: 3, Phase: rewrite.PhaseResponse, Matchers: rewrite.Matchers{Host: "elsewhere.example"}, Actions: []rewrite.Action{{Type: rewrite.ActionSetHeader, Name: "X-Resp", Value: "2"}}}))
 	target := "wss://" + strings.TrimPrefix(localhostURL(srv.URL), "https://") + "/ws"
-	c, hs, err := wsDialer(t, tr, proxyURL).Dial(target, http.Header{"X-Client": {"c"}})
+	c, hs, err := wsDialer(t, tr, tr.PanelProxyURL()).Dial(target, http.Header{"X-Client": {"c"}})
 	if err != nil {
 		t.Fatal(err)
 	}

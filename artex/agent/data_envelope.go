@@ -6,8 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"maps"
-	"regexp"
 	"strings"
+
+	"github.com/Autumn-27/artex/internal/dataenvelope"
 )
 
 // Data envelope (#124, F3). Text derived from agent or target content (worker
@@ -21,44 +22,44 @@ import (
 // marker copied into a fact survives JSON encoding literally, where the
 // neutraliser below finds it.
 const (
-	dataMarkerStem  = "ARTEX_DATA"
+	dataMarkerStem  = dataenvelope.MarkerStem
 	dataOpenPrefix  = "[[" + dataMarkerStem + " nonce="
 	dataClosePrefix = "[[END_" + dataMarkerStem + " nonce="
 	dataNonceBytes  = 16
 )
 
-// dataMarkerNeutraliser rewrites every occurrence of the marker stem, which both
-// the open and the close marker contain. The replacement starts with a
-// character that is not in the stem and contains no uppercase 'A', so the
-// rewritten text cannot form a new stem with its neighbours: the data can
-// neither open nor close a frame, whatever nonce it guesses.
-var dataMarkerNeutraliser = strings.NewReplacer(dataMarkerStem, "artex-data-marker-removed")
+const dataMarkerReplacement = dataenvelope.MarkerReplacement
 
-// NeutraliseDataMarker applies that rewrite, which makes text longer, for a
-// caller that has to bound the text by its final size. A second pass changes
-// nothing.
-func NeutraliseDataMarker(text string) string { return dataMarkerNeutraliser.Replace(text) }
+// neutraliseDataMarkers rewrites every occurrence of the marker stem —
+// including case variants, fullwidth Latin, Cyrillic/Greek homoglyphs, and
+// occurrences split by zero-width or hidden format runes — while leaving all
+// surrounding text untouched.
+func neutraliseDataMarkers(text string) string {
+	return dataenvelope.NeutraliseMarkers(text)
+}
 
-var (
-	// smuggledRunesRe matches the Unicode tag characters, which carry text a
-	// reader does not see, and the bidirectional overrides, which show text in
-	// another order than the model reads it. Other format characters (joiners,
-	// direction marks) are part of normal text in many scripts and stay, which is
-	// why isPlatformVoiceInvisible, made for comparing text, is not used here.
-	smuggledRunesRe = regexp.MustCompile(`[\x{E0000}-\x{E007F}\x{202A}-\x{202E}\x{2066}-\x{2069}]`)
-	// chatTokenRe matches the control tokens of common chat templates, as text or
-	// as json.Marshal writes them.
-	chatTokenRe = regexp.MustCompile(`(?i)(<|\\u003c)(\|(?:im_start|im_end|endoftext|system|user|assistant)\||/tool_output)(>|\\u003e)`)
-)
+type confusableDataMarkerNeutraliser struct{}
+
+func (confusableDataMarkerNeutraliser) Replace(text string) string {
+	return neutraliseDataMarkers(text)
+}
+
+// dataMarkerNeutraliser exposes the confusable-hardened marker neutralizer with
+// the strings.Replacer-compatible Replace method used across package agent.
+var dataMarkerNeutraliser = confusableDataMarkerNeutraliser{}
+
+// NeutraliseDataMarker rewrites every occurrence of the marker stem (including
+// Unicode confusable and invisible-character variants), which may make text
+// longer, for a caller that has to bound the text by its final size. A second
+// pass changes nothing.
+func NeutraliseDataMarker(text string) string { return neutraliseDataMarkers(text) }
 
 // neutraliseData makes text from an agent or a target safe to frame. Hidden
 // characters go first, since one inside a marker or a token would hide it from
 // the next steps. A chat token keeps its text and gets a space after its "<": it
 // stays readable in a payload and is no longer a token.
 func neutraliseData(content string) string {
-	content = smuggledRunesRe.ReplaceAllString(content, "")
-	content = chatTokenRe.ReplaceAllString(content, "$1 $2$3")
-	return quoteHookRefusals(dataMarkerNeutraliser.Replace(content))
+	return quoteHookRefusals(dataenvelope.SanitizeUntrustedText(content))
 }
 
 // dataEnvelope frames derived fields for one user message. Build one per
@@ -107,7 +108,12 @@ func FrameTriggerData(content string) string {
 
 // overviewDerivedFields are the graph_overview keys whose content is derived
 // from agent or target text; renderOverviewSections frames each of them.
-var overviewDerivedFields = []string{"recent_facts", "finding_list", "cold_digests", "related_tasks", "planning_continuations", "capabilities_held", "capabilities_required", "capabilities_closed"}
+var overviewDerivedFields = []string{
+	"recent_facts", "finding_list", "cold_digests", "related_tasks",
+	"planning_continuations",
+	"capabilities_held", "capabilities_required", "capabilities_closed",
+	"gate_constants", "open_hypotheses", "closed_hypotheses",
+}
 
 // intentSummaryKeys are the graph_overview intent lists whose summary is written
 // by a planner: the structured fields stay in the plain JSON, every summary goes
@@ -212,10 +218,26 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 			cs, _ := v.([]map[string]any)
 			own := make([]map[string]any, 0, len(cs))
 			for _, c := range cs {
-				if c["source"] == agentCredentialSource {
-					agentCreds = append(agentCreds, c)
+				copied := make(map[string]any, len(c))
+				maps.Copy(copied, c)
+				if pw, hasPW := copied["password"]; hasPW {
+					delete(copied, "password")
+					if _, hasFlag := copied["has_password"]; !hasFlag {
+						if s, ok := pw.(string); ok {
+							copied["has_password"] = s != ""
+						}
+					}
+				}
+				if copied["source"] == agentCredentialSource {
+					agentCreds = append(agentCreds, copied)
 				} else {
-					own = append(own, c)
+					for ck, cv := range copied {
+						if s, ok := cv.(string); ok {
+							s = dataenvelope.StripSmuggledRunes(s)
+							copied[ck] = neutraliseDataMarkers(s)
+						}
+					}
+					own = append(own, copied)
 				}
 			}
 			if len(own) > 0 {

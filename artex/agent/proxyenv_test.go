@@ -96,4 +96,27 @@ func TestProxyEnvForTaskSignsRecordingProxy(t *testing.T) {
 			t.Fatalf("global proxy was modified: %q", v)
 		}
 	}
+	// Empty taskID against a registered recording proxy uses PanelProxyURL
+	// (never the legacy unsigned artex-pace:artex-pace marker).
+	panelEnv := proxyEnvForTaskID(tr.ProxyAddr(), "/data/ca.pem", "")
+	wantPanel := tr.PanelProxyURL()
+	foundPanel := false
+	for _, e := range panelEnv {
+		if k, v, _ := strings.Cut(e, "="); k == "HTTP_PROXY" {
+			foundPanel = true
+			if v != wantPanel {
+				t.Fatalf("unattributed HTTP_PROXY = %q, want PanelProxyURL %q", v, wantPanel)
+			}
+		}
+	}
+	if !foundPanel {
+		t.Fatalf("HTTP_PROXY missing in unattributed env %v", panelEnv)
+	}
+	// Passing PanelProxyURL with a taskID upgrades to per-task paced credentials.
+	upgradedEnv := proxyEnvForTaskID(tr.PanelProxyURL(), "/data/ca.pem", "42")
+	for _, e := range upgradedEnv {
+		if k, v, _ := strings.Cut(e, "="); k == "HTTP_PROXY" && v != want {
+			t.Fatalf("upgraded HTTP_PROXY = %q, want %q", v, want)
+		}
+	}
 }

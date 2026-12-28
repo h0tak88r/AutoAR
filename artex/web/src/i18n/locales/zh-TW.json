@@ -1601,7 +1601,6 @@
   "Off": "關閉",
   "Off · agents cannot enable web search": "已關閉 · 各 Agent 無法啟用網路搜尋",
   "Off · manual binding still available": "已關閉 · 可繼續人工繫結",
-  "Off · no recording, no proxy injection": "已關閉 · 不記錄、不注入代理",
   "Off by default": "預設關閉",
   "Off by default: when an Agent or hunt pins a config, only that config is used and a failure stays a failure (no silent switch to another model). When enabled, a failing pinned config also falls back to the pool chain below.": "預設關閉： Agent 或任務固定模型配置後，僅使用該配置；失敗即失敗，不會靜默切換到其他模型。啟用後，固定配置失敗時也會按下方模型池鏈進行回退。",
   "On by default. When enabled, the report agent triggered on vulnerability creation reviews existing HTTP requests/responses and links the matching traffic before writing the report. <b>Reading packets and the extra tool calls increase token consumption.</b>": "預設開啟。啟用後，建立漏洞時觸發的報告 Agent 會先審查已有 HTTP 請求/響應並關聯匹配流量，再撰寫報告。<b>讀取資料包和額外工具呼叫會增加 token 消耗。</b>",
@@ -3221,5 +3220,10 @@
   "Such as the name or e-mail address. When it is not there any more, the sign-in counts as expired.": "例如姓名或電子郵件地址。該文字不再出現時，此登入即視為過期。",
   "Also keep the sign-in on {host}, which is not in the program's scope": "同時保留在 {host} 上的登入，該主機不在專案範圍內",
   "Only hand back": "僅交還",
-  "Save and hand back": "儲存並交還"
+  "Save and hand back": "儲存並交還",
+  "Deletion includes matching traffic from every hunt and unassigned traffic, regardless of the hunt filter.": "刪除範圍包括所有任務中符合條件的流量及未歸屬任務的符合條件流量，不受任務篩選限制。",
+  "Invalid hunt ID": "任務 ID 無效",
+  "Off · no agent or proxy recording, no proxy injection": "已關閉 · 不記錄 Agent 與 Proxy 的流量、不注入代理",
+  "Search failed: {error}. Trying again…": "搜尋失敗：{error}。正在重試…",
+  "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.": "目前沙箱模式為必填，但 runner 未設定 <code>ARTEX_EGRESS_UPSTREAM_PROXY</code>。沙箱中的執行器會忽略全域代理設定，需要設定該 runner 環境變數才能透過上游代理出網。"
 }

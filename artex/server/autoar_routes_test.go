@@ -276,6 +276,7 @@ var routeClasses = map[perm.Perm][]string{
 		"POST /api/tasks/archive/batch",
 		"POST /api/tasks/category/batch",
 		"POST /api/tasks/control/batch",
+		"GET /api/tasks/search",
 		"DELETE /api/tasks/{id}",
 		"GET /api/tasks/{id}",
 		"PATCH /api/tasks/{id}",

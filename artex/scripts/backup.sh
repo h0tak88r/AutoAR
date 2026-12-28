@@ -15,6 +15,7 @@
 #   gunzip -c backups/artex-db-<ts>.sql.gz | docker compose exec -T postgres \
 #     sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/.."
 
 usage() { sed -n '2,16p' "$0" | sed -E 's/^# ?//'; }
@@ -444,7 +445,54 @@ if [ -z "${POSTGRES_DB+x}" ]; then
 fi
 PGDATABASE_NAME="${PGDATABASE_NAME:-artex}"
 
-mkdir -p "$OUTPUT_DIR"
+file_mode_octal() {
+  local path="$1"
+  if stat -c '%a' "$path" >/dev/null 2>&1; then
+    stat -c '%a' "$path"
+  else
+    stat -f '%OLp' "$path"
+  fi
+}
+
+ensure_private_output_dir() {
+  local dir="$1"
+  local mode
+  while [[ "$dir" != "/" && "$dir" == */ ]]; do
+    dir="${dir%/}"
+  done
+  if [ -L "$dir" ]; then
+    echo "refusing symlink output directory: $dir" >&2
+    exit 1
+  fi
+  if [ ! -e "$dir" ]; then
+    mkdir -p -- "$dir"
+    chmod 700 -- "$dir"
+  fi
+  if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+    echo "output path is not a regular directory: $dir" >&2
+    exit 1
+  fi
+  if [ ! -O "$dir" ]; then
+    echo "refusing output directory not owned by current user: $dir" >&2
+    exit 1
+  fi
+  mode="$(file_mode_octal "$dir")"
+  case "$mode" in
+    ''|*[!0-7]*)
+      echo "unable to verify permissions of $dir (mode: $mode)" >&2
+      exit 1
+      ;;
+  esac
+  if (( (8#$mode & 8#077) != 0 )); then
+    echo "refusing output directory with group/other permissions: $dir (mode $mode; run chmod 700)" >&2
+    exit 1
+  fi
+}
+
+while [[ "$OUTPUT_DIR" != "/" && "$OUTPUT_DIR" == */ ]]; do
+  OUTPUT_DIR="${OUTPUT_DIR%/}"
+done
+ensure_private_output_dir "$OUTPUT_DIR"
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 DB_OUT="$OUTPUT_DIR/artex-db-$TS.sql.gz"
 DATA_OUT="$OUTPUT_DIR/artex-data-$TS.tar.gz"
@@ -515,6 +563,7 @@ if ! "${COMPOSE_CMD[@]}" exec -T postgres pg_dump -U "$PGUSER_NAME" "$PGDATABASE
   echo "pg_dump failed (is the stack running?)" >&2
   exit 1
 fi
+chmod 600 "$stage/dump.sql.gz"
 verify_sql_dump "$stage/dump.sql.gz"
 
 if [ "$WITH_DATA" -eq 1 ]; then
@@ -531,6 +580,7 @@ if [ "$WITH_DATA" -eq 1 ]; then
     head -5 "$stage/tar.err" >&2
     exit 1
   fi
+  chmod 600 "$stage/data.tar.gz"
   verify_data_archive "$stage/data.tar.gz"
   # Give both files the same rotation timestamp.
   touch -r "$stage/dump.sql.gz" "$stage/data.tar.gz"

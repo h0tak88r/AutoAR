@@ -207,7 +207,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	settleGateOff := func() error {
 		for _, w := range waiters {
 			if w.id != 0 && !i.asksForHost(w.id) { // AutoAR: that one stays with the operator
-				if _, err := i.settleTargetRequest(w.id, "denied", gateOffSettleReason); err != nil {
+				if _, err := i.settleTargetRequestContext(ctx, w.id, "denied", gateOffSettleReason); err != nil {
 					return err
 				}
 			}
@@ -247,7 +247,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			if w.id == 0 {
 				continue
 			}
-			err := i.turboAccept(w.id)
+			err := i.turboAcceptContext(ctx, w.id)
 			switch {
 			case err == nil, errors.Is(err, db.ErrTurboNotApplied):
 			case errors.Is(err, ErrTargetAddressBlocked):
@@ -270,8 +270,14 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		}
 	}
 	if scope.WaitBound <= 0 {
-		if turboOn && i.targetsAllowed(waiters) {
+		if ctx != nil && ctx.Err() != nil {
+			return blocked(waiters[0], TargetGateUnavailable, ctx.Err().Error())
+		}
+		if turboOn && i.targetsAllowedContext(ctx, waiters) {
 			return res
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return blocked(waiters[0], TargetGateUnavailable, ctx.Err().Error())
 		}
 		return blocked(waiters[0], TargetApprovalPending, "this call does not wait for approvals; the request stays open")
 	}
@@ -297,7 +303,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			if err := settleGateOff(); err != nil {
 				return blocked(merged, TargetGateUnavailable, err.Error())
 			}
-			if i.targetAllowed(merged.id) {
+			if i.targetAllowedContext(ctx, merged.id) {
 				break
 			}
 			return blocked(merged, TargetApprovalPending, mergedGateOffReason)
@@ -330,7 +336,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			continue
 		}
 		st := i.awaitTarget(ctx, w.id, bound.C, nil, gateOn, turbo)
-		if (st == "denied" || st == "timeout") && !w.created && i.wasMerged(w.id) {
+		if (st == "denied" || st == "timeout") && !w.created && i.wasMergedContext(ctx, w.id) {
 			// The row this call attached to was bound to another call and closed
 			// with it. That says nothing about the host: ask once more, with a
 			// plain request.
@@ -351,7 +357,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			if err := settleGateOff(); err != nil {
 				return blocked(w, TargetGateUnavailable, err.Error())
 			}
-			if i.targetAllowed(w.id) {
+			if i.targetAllowedContext(ctx, w.id) {
 				continue
 			}
 			return res
@@ -401,7 +407,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	audit.Targets = []db.InterceptTarget{target}
 
 	_, agentName := taskInfoFromCtx(ctx)
-	id, created, err := i.db.FindOrCreateTargetRequest(db.TargetRequest{
+	id, created, err := i.db.FindOrCreateTargetRequestContext(ctx, db.TargetRequest{
 		Scope: ref, Host: t.Host, Port: t.Port, RuleID: dec.RuleID,
 		AgentName: agentName, ToolName: toolName, ToolInput: input, Reason: dec.Message, Audit: audit,
 	})
@@ -427,7 +433,7 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 		Detail:  string(detail),
 	}
 	if scope.ConversationID != 0 {
-		_, _ = i.db.AppendConvActivity(scope.ConversationID, activity)
+		_, _ = i.db.AppendConvActivityContext(ctx, scope.ConversationID, activity)
 	} else if emit := taskEmitFromCtx(ctx); emit != nil {
 		emit(activity)
 	}
@@ -463,13 +469,17 @@ const (
 // row this call attached to after it was opened. A row Turbo does not decide
 // keeps waiting for a human.
 func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTimeout <-chan time.Time, enabled, turbo func() bool) string {
+	ctx = normalizeContext(ctx)
 	ch := i.pending.add(id)
 	defer i.pending.remove(id, ch)
 	poll := time.NewTicker(targetPollInterval)
 	defer poll.Stop()
 	turboTried := false
 	for {
-		row, err := i.db.GetInterceptPending(id)
+		row, err := i.db.GetInterceptPendingContext(ctx, id)
+		if err != nil && ctx.Err() != nil {
+			return waitCancelled
+		}
 		if err == nil && row == nil {
 			return waitGone
 		}
@@ -483,7 +493,10 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 			}
 			// The persisted reason wins when another instance closed the row
 			// before this instance observed the gate flag change.
-			detail, detailErr := i.db.GetInterceptDetail(id)
+			detail, detailErr := i.db.GetInterceptDetailContext(ctx, id)
+			if detailErr != nil && ctx.Err() != nil {
+				return waitCancelled
+			}
 			if detailErr == nil && detail != nil && detail.Audit != nil && detail.Audit.DecisionReason == db.TargetGateDisabledReason {
 				return waitGateOff
 			}
@@ -494,9 +507,11 @@ func (i *Interceptor) awaitTarget(ctx context.Context, id int64, bound, ruleTime
 		}
 		if turbo != nil && !turboTried && turbo() {
 			turboTried = true
-			switch err := i.turboAccept(id); {
+			switch err := i.turboAcceptContext(ctx, id); {
 			case err == nil:
 				continue // decided: the next read returns it
+			case ctx.Err() != nil:
+				return waitCancelled
 			case errors.Is(err, ErrTargetAddressBlocked):
 				return waitRuleBlocked
 			case errors.Is(err, ErrAlreadyDecided) && errors.Is(err, db.ErrTargetPinEmpty):
@@ -533,6 +548,102 @@ func (i *Interceptor) AwaitTargetRequest(ctx context.Context, scope TargetScope,
 	return "denied"
 }
 
+// turboAcceptContext is turboAccept honoring ctx cancellation and deadlines.
+func (i *Interceptor) turboAcceptContext(ctx context.Context, pendingID int64) error {
+	ctx = normalizeContext(ctx)
+	covers, err := i.db.TurboCoversContext(ctx, pendingID)
+	if err != nil {
+		return err
+	}
+	if !covers {
+		return db.ErrTurboNotApplied
+	}
+	targetKey, err := i.db.TargetRequestKeyContext(ctx, pendingID)
+	if err != nil {
+		return err
+	}
+	var resolved bool
+	if targetKey != "" {
+		addrs, err := i.resolveApprovedNameContext(ctx, pendingID)
+		if err != nil {
+			return err
+		}
+		_, resolved, err = i.db.ResolveTargetRequestTurboContext(ctx, pendingID, addrs)
+	} else {
+		resolved, err = i.db.ResolveInterceptTurboContext(ctx, pendingID)
+	}
+	if errors.Is(err, db.ErrTargetGateDisabled) {
+		i.pending.resolve(pendingID, false)
+		return fmt.Errorf("%w: %w", ErrAlreadyDecided, err)
+	}
+	if err != nil {
+		return err
+	}
+	if !resolved {
+		return ErrAlreadyDecided
+	}
+	i.pending.resolve(pendingID, true)
+	return nil
+}
+
+// resolveApprovedNameContext is resolveApprovedName honoring ctx cancellation
+// and deadlines for DNS resolution and database operations.
+func (i *Interceptor) resolveApprovedNameContext(ctx context.Context, pendingID int64) (*db.TargetAddresses, error) {
+	ctx = normalizeContext(ctx)
+	detail, err := i.db.GetInterceptDetailContext(ctx, pendingID)
+	if err != nil || detail == nil || detail.Audit == nil || len(detail.Audit.Targets) != 1 {
+		return nil, err
+	}
+	t := detail.Audit.Targets[0]
+	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
+		return nil, nil
+	}
+	if detail.Status != "pending" {
+		return nil, ErrAlreadyDecided
+	}
+	res, err := i.resolve.lookup(ctx, t.Host, true)
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil && !errors.Is(err, errNoSuchHost) {
+		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
+	}
+	if err != nil {
+		reason := fmt.Sprintf("%s did not resolve on approval (%v), so nothing was pinned",
+			Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, err)
+		settled, err := i.settleTargetRequestContext(ctx, pendingID, "denied", reason)
+		if err != nil {
+			return nil, err
+		}
+		if !settled {
+			return nil, ErrAlreadyDecided
+		}
+		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, db.ErrTargetPinEmpty, reason)
+	}
+	ref, err := detailScope(detail)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := i.blockRules(ctx, ref)
+	if err != nil {
+		return nil, fmt.Errorf("the asset rules could not be read: %w", err)
+	}
+	ct := &checkedTarget{Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, ips: res.ips}
+	if rule, hit := blockRule(rules, ct); hit {
+		reason := fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s",
+			ct.Target, strings.Join(res.ips, ", "), rule.Reason())
+		settled, err := i.settleTargetRequestContext(ctx, pendingID, "denied", reason)
+		if err != nil {
+			return nil, err
+		}
+		if !settled {
+			return nil, ErrAlreadyDecided
+		}
+		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, ErrTargetAddressBlocked, reason)
+	}
+	return &db.TargetAddresses{IPs: res.ips, Resolver: i.resolve.name(), ResolvedAt: res.at}, nil
+}
+
 // settleMerged closes a merged row on behalf of its creating call, which is
 // leaving, and wakes the calls attached to it. It reports whether the row was
 // still open; a merged row closed this way never pins.
@@ -544,7 +655,11 @@ func (i *Interceptor) settleMerged(id int64, status, reason string) bool {
 // settleTargetRequest closes one target request on behalf of the system and
 // wakes every local call waiting on it.
 func (i *Interceptor) settleTargetRequest(id int64, status, reason string) (bool, error) {
-	resolved, err := i.db.ResolveIntercept(id, status, "deny", reason, "system")
+	return i.settleTargetRequestContext(context.Background(), id, status, reason)
+}
+
+func (i *Interceptor) settleTargetRequestContext(ctx context.Context, id int64, status, reason string) (bool, error) {
+	resolved, err := i.db.ResolveInterceptContext(ctx, id, status, "deny", reason, "system")
 	if err != nil || !resolved {
 		return false, err
 	}
@@ -555,7 +670,13 @@ func (i *Interceptor) settleTargetRequest(id int64, status, reason string) (bool
 // CloseTargetRequests closes every open target request in scope and wakes the
 // local calls waiting on the rows. Calls on other instances wake on their poll.
 func (i *Interceptor) CloseTargetRequests(scope db.TargetScopeRef, reason string) error {
-	ids, err := i.db.CloseTargetRequests(scope, reason)
+	return i.CloseTargetRequestsContext(context.Background(), scope, reason)
+}
+
+// CloseTargetRequestsContext is CloseTargetRequests honoring ctx cancellation
+// and deadlines.
+func (i *Interceptor) CloseTargetRequestsContext(ctx context.Context, scope db.TargetScopeRef, reason string) error {
+	ids, err := i.db.CloseTargetRequestsContext(ctx, scope, reason)
 	if err != nil {
 		return err
 	}
@@ -566,7 +687,11 @@ func (i *Interceptor) CloseTargetRequests(scope db.TargetScopeRef, reason string
 }
 
 func (i *Interceptor) targetAllowed(id int64) bool {
-	row, err := i.db.GetInterceptPending(id)
+	return i.targetAllowedContext(context.Background(), id)
+}
+
+func (i *Interceptor) targetAllowedContext(ctx context.Context, id int64) bool {
+	row, err := i.db.GetInterceptPendingContext(ctx, id)
 	return err == nil && row != nil && row.Status == "allowed"
 }
 
@@ -585,8 +710,12 @@ func unresolvedNameReason(t TargetRequest) string {
 // targetsAllowed reports whether every request the call holds is allowed. A
 // waiter without a row was decided in between and is left to the next check.
 func (i *Interceptor) targetsAllowed(waiters []*targetWaiter) bool {
+	return i.targetsAllowedContext(context.Background(), waiters)
+}
+
+func (i *Interceptor) targetsAllowedContext(ctx context.Context, waiters []*targetWaiter) bool {
 	for _, w := range waiters {
-		if w.id != 0 && !i.targetAllowed(w.id) {
+		if w.id != 0 && !i.targetAllowedContext(ctx, w.id) {
 			return false
 		}
 	}
@@ -594,7 +723,11 @@ func (i *Interceptor) targetsAllowed(waiters []*targetWaiter) bool {
 }
 
 func (i *Interceptor) wasMerged(id int64) bool {
-	detail, err := i.db.GetInterceptDetail(id)
+	return i.wasMergedContext(context.Background(), id)
+}
+
+func (i *Interceptor) wasMergedContext(ctx context.Context, id int64) bool {
+	detail, err := i.db.GetInterceptDetailContext(ctx, id)
 	return err == nil && detail != nil && detail.Audit != nil && detail.Audit.MergedAsk
 }
 

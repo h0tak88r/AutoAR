@@ -44,6 +44,7 @@ import {
 import {
   initialSystemSettingsPageState,
   type SettingsInput,
+  showSandboxGlobalProxyWarning,
   systemSettingsPageReducer,
 } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
@@ -441,7 +442,7 @@ export default function SystemSettingsPage() {
               <Label htmlFor="traffic-capture" className="text-sm font-normal text-muted-foreground">
                 {trafficCapture
                   ? t("On · recording traffic and injecting proxy")
-                  : t("Off · no recording, no proxy injection")}
+                  : t("Off · no agent or proxy recording, no proxy injection")}
               </Label>
               <Switch
                 id="traffic-capture"
@@ -650,6 +651,18 @@ export default function SystemSettingsPage() {
                 {t("Activated from the proxy pool entry {label}. Saving an address here deactivates the pool.", {
                   label: globalProxyPoolEntry.label,
                 })}
+              </p>
+            )}
+            {showSandboxGlobalProxyWarning(settingsQuery.data, proxyRouteKnown) && (
+              <p
+                role="status"
+                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-600 text-xs dark:text-amber-400"
+              >
+                {rich(
+                  t(
+                    "Sandbox mode is required, and the runner does not have <code>ARTEX_EGRESS_UPSTREAM_PROXY</code> configured. Sandboxed workers ignore the Global proxy setting and need that runner variable to route through an upstream proxy.",
+                  ),
+                )}
               </p>
             )}
           </CardContent>

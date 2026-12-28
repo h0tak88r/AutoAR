@@ -941,9 +941,17 @@ func mergeArchivedFindingTaskOptions(live, archived []FindingTaskOption) []Findi
 // full Markdown report), or nil when no row has that id. Unlike the list queries
 // it also selects `report` — that column is only needed on the detail page.
 func (d *DB) GetFinding(id int64) (*DBFinding, error) {
+	return d.GetFindingContext(context.Background(), id)
+}
+
+// GetFindingContext is GetFinding honoring ctx cancellation and deadlines.
+func (d *DB) GetFindingContext(ctx context.Context, id int64) (*DBFinding, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	f := &DBFinding{}
 	var aidsJSON string
-	err := d.QueryRow(`SELECT `+findingSelectCols+`, COALESCE(f.report, '')
+	err := d.QueryRowContext(ctx, `SELECT `+findingSelectCols+`, COALESCE(f.report, '')
 		FROM findings f
 		LEFT JOIN tasks t ON f.task_id = t.id
 		WHERE f.id = $1`, id).Scan(

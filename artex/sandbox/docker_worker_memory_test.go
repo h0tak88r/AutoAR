@@ -21,6 +21,7 @@ func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 
 	var mu sync.Mutex
 	var got int64
+	createdNets := map[string]map[string]any{}
 	b := newFakeDockerBackendWithConfig(t, cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/json"):
@@ -32,8 +33,23 @@ func workerMemoryLimit(t *testing.T, cfg DockerConfig) int64 {
 				"IPAM":   map[string]any{"Config": []map[string]string{{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}}},
 			}})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/networks/"):
-			w.WriteHeader(http.StatusNotFound)
+			name := strings.TrimPrefix(r.URL.Path, "/networks/")
+			mu.Lock()
+			spec, ok := createdNets[name]
+			mu.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(spec)
 		case r.Method == http.MethodPost && r.URL.Path == "/networks/create":
+			var spec map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&spec)
+			if name, _ := spec["Name"].(string); name != "" {
+				mu.Lock()
+				createdNets[name] = spec
+				mu.Unlock()
+			}
 			_, _ = w.Write([]byte("{}"))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/connect"):
 			w.WriteHeader(http.StatusNoContent)

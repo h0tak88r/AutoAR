@@ -63,8 +63,8 @@ func TestRecordingUnderLoad(t *testing.T) {
 		w.Write(loadBody(i))
 	}))
 	t.Cleanup(target.Close)
-	tr, _, proxyURL := startProxy(t)
-	client := proxyClient(t, tr, proxyURL)
+	tr, _, _ := startProxy(t)
+	client := proxyClient(t, tr, tr.PanelProxyURL())
 	defer client.CloseIdleConnections()
 
 	readBack := func(id string, want []byte) error {

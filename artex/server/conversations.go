@@ -517,8 +517,14 @@ func (s *Server) runConversation(c *db.Conversation, by starter, msg, busyKey st
 func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, sourceTaskIDs []int64) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
 	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
-	// them as a server-owned value (never from tool arguments) so finding tools
-	// can scope writes to the originating task; no source task = no task context.
+	// them as a server-owned value (never from tool arguments) so finding and
+	// orchestration tools can scope access to the originating task; no source
+	// task = no task context. Mark Triggered so triggered runs never inherit
+	// manual cross-task privileges even when sourceTaskIDs is empty.
+	ri := agent.RunInfoFrom(ctx)
+	ri.AgentKey = c.AgentKey
+	ri.Triggered = true
+	ctx = agent.WithRunInfo(ctx, ri)
 	ctx = withStarter(agent.WithSourceTasks(ctx, sourceTaskIDs), s.sourceTasksStarter(sourceTaskIDs))
 	s.conversationWG.Add(1)
 	defer s.conversationWG.Done()

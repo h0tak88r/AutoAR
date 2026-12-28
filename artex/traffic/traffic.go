@@ -9,8 +9,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -337,10 +339,24 @@ type Traffic struct {
 	// kept distinct from captureToken so local Bash cannot forge artex-capture
 	// chains or another task's task_id.
 	taskAuthKey []byte
+	// requireAuth enforces authenticated credentials even for loopback clients
+	// (non-loopback peers and unknown/forged credentials are always refused).
+	requireAuth atomic.Bool
 	// The loopback leg of PinUpstream, started on first use.
 	pinLegOnce sync.Once
 	pinLegAddr string
 	pinLegErr  error
+	// The loopback relay used for https:// global egress proxies so proxy TLS
+	// verification stays independent of target-side SslInsecure.
+	upstreamLegOnce   sync.Once
+	upstreamLegAddr   string
+	upstreamLegTicket string
+	upstreamLegErr    error
+	upstreamTunnels   proxyguard.Slots
+	upstreamTLSConfig atomic.Pointer[tls.Config]
+	// wsUpgrades records ClientConn.Id values transitioning through a WSS
+	// upgrade so ServerConnected can wrap the upstream socket with a read cap.
+	wsUpgrades sync.Map
 	// rewriteRules is the compiled snapshot of the rewrite rules, replaced as a
 	// whole by SetRewriteRules and applied by the sink (rewrite_flow.go).
 	rewriteRules atomic.Pointer[rewrite.Set]
@@ -474,6 +490,11 @@ func Open(dir, addr string) (*Traffic, error) {
 		return nil, err
 	}
 	t := &Traffic{dir: dir, addr: addr, db: db, closed: make(chan struct{}), snaps: newSnapTable(), captureToken: rand.Text(), taskAuthKey: []byte(rand.Text())}
+	t.requireAuth.Store(recordingProxyRequireAuthDefault())
+	var seqSeed [2]byte
+	if _, rerr := rand.Read(seqSeed[:]); rerr == nil {
+		t.seq.Store(int64(binary.BigEndian.Uint16(seqSeed[:]) % 10000))
+	}
 	if err := t.initIndex(); err != nil {
 		db.Close()
 		return nil, err
@@ -547,11 +568,15 @@ func Open(dir, addr string) (*Traffic, error) {
 		if route.leg != nil {
 			return route.legFor(req), nil
 		}
-		return t.upstream.Load(), nil
+		u := t.upstream.Load()
+		if u != nil && strings.EqualFold(u.Scheme, "https") {
+			return t.upstreamLeg()
+		}
+		return u, nil
 	})
-	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
-	// can't intercept without breaking (see maybePassthrough). Those are tunneled
-	// transparently so the request still reaches the target instead of being killed.
+	// MITM every host by default. Target-triggered automatic fail-open
+	// passthrough is disabled so a target cannot suppress its own recording;
+	// only explicit entries in t.pass tunnel unrecorded (with a warning).
 	// A connection of the scope guard is never tunneled: nothing could check its
 	// requests then.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
@@ -561,7 +586,11 @@ func Open(dir, addr string) (*Traffic, error) {
 			// also stays intercepted rather than falling into a raw TLS tunnel.
 			return true
 		}
-		return !t.tunneling(hostOnly(req.Host))
+		if t.tunneling(req.Host) || t.tunneling(hostOnly(req.Host)) {
+			slog.Warn("[traffic] bypassing MITM recording for explicitly marked passthrough host", "host", req.Host)
+			return false
+		}
+		return true
 	})
 	p.AddAddon(&sink{t: t})
 	p.AddAddon(&requestGuard{t: t})
@@ -1067,9 +1096,9 @@ func (s *sink) TlsEstablishedServer(c *mproxy.ConnContext) {
 	}
 }
 
-// maybePassthrough marks a host to be tunneled transparently on the next
-// connection, but only for errors the proxy itself caused — a target that is
-// simply down/filtered would fail without us too, and must stay MITM'd+recorded.
+// maybePassthrough marks a host in t.pass. Automatic runtime invocation from
+// sink.RequestError is intentionally disabled so a tested target cannot send a
+// malformed HTTP/TLS/H2 response to suppress recording of its own traffic.
 func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
 	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) || upstreamProxyFailed(err) {
 		return
@@ -1120,12 +1149,69 @@ func proxyCausedErr(err error) bool {
 	return false
 }
 
+// applyRequestRedaction masks configured custom-tool secret headers, body, and
+// any URL userinfo on a requestView copy before persistence or FTS indexing.
+// The live request forwarded to the target is untouched.
+func applyRequestRedaction(rq requestView, r customToolRedaction) requestView {
+	if !r.active() {
+		return rq
+	}
+	if len(r.headers) > 0 && rq.header != nil {
+		cloned := make(http.Header, len(rq.header))
+		for k, vs := range rq.header {
+			if _, secret := r.headers[http.CanonicalHeaderKey(k)]; secret {
+				cloned[k] = []string{CustomToolRedactedValue}
+				continue
+			}
+			cp := make([]string, len(vs))
+			copy(cp, vs)
+			cloned[k] = cp
+		}
+		rq.header = cloned
+	}
+	if r.body && len(rq.body) > 0 {
+		rq.body = []byte(CustomToolRedactedValue)
+	}
+	if rq.url != nil && rq.url.User != nil {
+		u := *rq.url
+		u.User = url.User(CustomToolRedactedValue)
+		rq.url = &u
+	}
+	return rq
+}
+
+// redactRewriteTrace removes secret request header/body values from request-phase
+// rewrite trace lines when a custom-tool redaction policy is active.
+func redactRewriteTrace(lines []rewrite.TraceLine, r customToolRedaction) []rewrite.TraceLine {
+	if !r.active() || len(lines) == 0 {
+		return lines
+	}
+	out := make([]rewrite.TraceLine, len(lines))
+	copy(out, lines)
+	for i := range out {
+		if out[i].Phase != rewrite.PhaseRequest {
+			continue
+		}
+		if r.body && out[i].Field == "body" && len(out[i].After) > 0 {
+			out[i].After = []byte(CustomToolRedactedValue)
+			continue
+		}
+		if name, ok := strings.CutPrefix(out[i].Field, "header:"); ok {
+			if _, secret := r.headers[http.CanonicalHeaderKey(strings.TrimSpace(name))]; secret && len(out[i].After) > 0 {
+				out[i].After = []byte(CustomToolRedactedValue)
+			}
+		}
+	}
+	return out
+}
+
 // record persists one exchange entirely in SQLite: metadata, bodies and the
 // full-text index. Nothing is written to a per-request directory — only bodies
 // above maxInlineBody spill to the content-addressed blob store.
 func (t *Traffic) record(f *mproxy.Flow) {
 	attr := t.takeFlowAttribution(f)
-	t.recordViewsWithPolicy(flowRequestView(f.Request), flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f), attr.policyStart)
+	rq := applyRequestRedaction(flowRequestView(f.Request), attr.redaction)
+	t.recordViewsWithPolicy(rq, flowResponseView(f.Response), nil, attr.taskID, attr.bashCallToken, t.takeFlowDurationMs(f), attr.policyStart)
 }
 
 // flowClientConn is the client connection of a flow, nil when unknown.
@@ -1273,10 +1359,11 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 		}
 		trace = t.spillTrace(lines)
 	}, func(tx *sql.Tx) error {
-		// An id can repeat (seconds plus a rolling counter); the trace of the
-		// exchange it replaces must not stay attached to this one.
-		if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-			return &recordError{"clearing rewrite trace", err}
+		// An id can repeat (seconds plus a rolling counter); remove every
+		// dependent row of the exchange it replaces — including its ex_fts and
+		// ex_fts_pending rows — before INSERT OR REPLACE assigns a new rowid.
+		if err := clearReplacedExchange(tx, id, t.fts); err != nil {
+			return err
 		}
 		// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 		// row whose bodies still live in the old on-disk tree (see Get).
@@ -1353,10 +1440,37 @@ func appliedRules(lines []rewrite.TraceLine) (bool, []int64) {
 	return rewritten, ids
 }
 
+// clearReplacedExchange removes every dependent row of an existing exchange
+// holding id — including its contentless ex_fts and ex_fts_pending rows —
+// before INSERT OR REPLACE INTO exchanges deletes the old row and assigns a
+// new rowid. Without this cleanup, the old rowid would remain orphaned in
+// ex_fts / ex_fts_pending even after DeleteAll.
+func clearReplacedExchange(tx *sql.Tx, id string, fts bool) error {
+	if fts {
+		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE id=?)`, id); err != nil {
+			return &recordError{"clearing replaced full-text index", err}
+		}
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE id=?) OR id=?`, id, id); err != nil {
+			return &recordError{"clearing replaced pending full-text index", err}
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
+		return &recordError{"clearing rewrite trace", err}
+	}
+	if _, err := tx.Exec(`DELETE FROM stream_messages WHERE exchange_id=?`, id); err != nil {
+		return &recordError{"clearing stream messages", err}
+	}
+	if _, err := tx.Exec(`DELETE FROM blob_refs WHERE exchange_id=?`, id); err != nil {
+		return &recordError{"clearing blob references", err}
+	}
+	return nil
+}
+
 // newExchangeID names a recorded exchange: unix seconds plus a rolling sequence.
 func (t *Traffic) newExchangeID(now time.Time) string {
 	n := t.seq.Add(1)
-	return fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+	mod := ((n % 10000) + 10000) % 10000
+	return fmt.Sprintf("%d-%04d", now.Unix(), mod)
 }
 
 // storedBody is one body after the inline/spill decision: inline is what goes in
@@ -2472,7 +2586,10 @@ func (t *Traffic) deleteWhere(tx *sql.Tx, where string, args ...any) (int64, err
 		if _, err := tx.Exec(`DELETE FROM ex_fts WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
 			return 0, fmt.Errorf("delete full-text index: %w", err)
 		}
-		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`)`, args...); err != nil {
+		pendingArgs := make([]any, 0, len(args)*2)
+		pendingArgs = append(pendingArgs, args...)
+		pendingArgs = append(pendingArgs, args...)
+		if _, err := tx.Exec(`DELETE FROM ex_fts_pending WHERE rowid IN (SELECT rowid FROM exchanges WHERE `+where+`) OR id IN (SELECT id FROM exchanges WHERE `+where+`)`, pendingArgs...); err != nil {
 			return 0, fmt.Errorf("delete pending full-text index: %w", err)
 		}
 	}

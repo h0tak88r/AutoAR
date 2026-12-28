@@ -27,6 +27,7 @@ services:
       EGRESS_MODE: ${EGRESS_MODE:-}
       ARTEX_SUBNET: 172.31.250.0/24
       ARTEX_GATEWAY: 172.31.250.1
+      ARTEX_BRIDGE: ${ARTEX_BRIDGE:-}
       UPSTREAM_DNS: ${EGRESS_UPSTREAM_DNS:-}
     volumes:
       - ./egress-guard/lists:/etc/egress-guard:ro
@@ -37,6 +38,8 @@ services:
 # rules have a known address to bind and match.
 networks:
   default:
+    driver_opts:
+      com.docker.network.bridge.name: ${ARTEX_BRIDGE:-br-artex}
     ipam:
       config:
         - subnet: 172.31.250.0/24

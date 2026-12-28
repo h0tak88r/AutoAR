@@ -484,6 +484,53 @@ func TestNotifyFilterBlocksBelowThreshold(t *testing.T) {
 	}
 }
 
+func TestNotifyDigestWaitsForClaimableOldDelivery(t *testing.T) {
+	f := newNotifyFixture(t)
+	hook := newFakeWebhook(t)
+	chID := f.createChannel(t, map[string]any{
+		"name": "digest eligibility", "kind": notify.KindDingTalk, "mode": db.NotifyModeDigest,
+		"config": map[string]any{"webhook": hook.URL},
+	})
+	ch := f.channel(t, chID)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	enqueue := func(title string) {
+		t.Helper()
+		f.record(t, title, "high")
+		if _, _, err := f.pg.FanOutPendingEvents(ctx, 500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueue("old delivery")
+	f.agePendingBatch(t, chID)
+	enqueue("fresh delivery")
+
+	// Another dispatcher has locked the only old row but hasn't committed
+	// its lease yet. The due check can see it, the claim must skip it.
+	tx, err := f.pg.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var id int64
+	if err := tx.QueryRow("SELECT id FROM notification_deliveries WHERE channel_id=$1 ORDER BY id LIMIT 1 FOR UPDATE", chID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if used := f.n.stepDigest(ctx, ch, 50, ""); used != 0 || hook.count() != 0 {
+		t.Fatal("a locked delivery triggered an early digest")
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if used := f.n.stepDigest(ctx, ch, 50, ""); used != 1 || hook.count() != 1 {
+		t.Fatal("expected one digest after the old delivery was unlocked")
+	}
+	body := markdownText(t, hook.last(t))
+	if !strings.Contains(body, "old delivery") || !strings.Contains(body, "fresh delivery") {
+		t.Fatalf("expected both deliveries in one digest, got %s", body)
+	}
+}
+
 func TestNotifyDigestBatchesMultipleFindingsIntoOneMessage(t *testing.T) {
 	f := newNotifyFixture(t)
 	hook := newFakeWebhook(t)

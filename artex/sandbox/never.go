@@ -10,11 +10,14 @@ import (
 
 // neverCIDRs are never reachable through a task's proxy, whatever its scope, in
 // both backends. It includes the unspecified addresses (0.0.0.0/8, ::), which
-// reach the proxy's own host, and IPv4-mapped IPv6. Each backend adds its own
-// networks and the NAT64 forms of the denied IPv4 ranges (withNAT64Never).
+// reach the proxy's own host, IPv4-mapped IPv6, RFC 8215 local-use NAT64
+// (64:ff9b:1::/48), and 6to4 forms of unspecified, loopback, link-local,
+// metadata, and management ranges. Each backend adds its own networks and the
+// NAT64 forms of the denied IPv4 ranges (withNAT64Never).
 var neverCIDRs = func() []string {
 	cidrs := []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16",
-		"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10"}
+		"::/128", "::1/128", "::ffff:0:0/96", "fe80::/10",
+		"64:ff9b:1::/48", "2002::/24", "2002:7f00::/24", "2002:a9fe::/32"}
 	// Every cloud metadata destination, from the one list the other guards read:
 	// the list was missed here one address at a time, so it is enumerated.
 	for _, addr := range managementnet.MetadataEndpoints() {
@@ -38,6 +41,19 @@ var neverCIDRs = func() []string {
 	}
 	return cidrs
 }()
+
+// CommonNeverPrefixes returns an independent copy of the runner-common hard-deny
+// prefixes (unspecified, loopback, link-local, metadata, management overlays,
+// RFC 8215 local-use NAT64, and 6to4 forms).
+func CommonNeverPrefixes() []netip.Prefix {
+	return slices.Clone(neverPrefixes)
+}
+
+var neverPrefixes = mustParsePrefixes(neverCIDRs)
+
+// sixToFourBase is the 6to4 transition prefix (RFC 3056): 2002:<v4>::/48 embeds
+// the IPv4 address v4 in bytes 2-5.
+var sixToFourBase = netip.MustParsePrefix("2002::/16")
 
 // sixToFour returns the 2002::/16 prefix that carries v4: a 6to4 relay
 // connects 2002:<v4>::/48 to the IPv4 address v4.

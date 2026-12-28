@@ -30,6 +30,9 @@ const (
 	// degrades with a warning where the kernel or runtime cannot enforce it),
 	// "required" (fails such an exec closed) or "off". See docs/SANDBOX.md.
 	EnvLandlockMode = "ARTEX_LANDLOCK"
+	// EnvAllowUnisolatedPodmanBridge explicitly opts in to creating or reusing
+	// Podman task bridges without Docker Engine 28+ isolated gateway options.
+	EnvAllowUnisolatedPodmanBridge = "ARTEX_ALLOW_UNISOLATED_PODMAN_BRIDGE"
 
 	// Docker worker memory limits, in MiB.
 	EnvWorkerMemoryMiB     = "ARTEX_WORKER_MEMORY_MIB"
@@ -318,6 +321,18 @@ type HealthResponse struct {
 	// LandlockPaths lists base grants including inherited policy rights.
 	// Neither this table nor the ABI probe confirms per-worker enforcement.
 	LandlockPaths []PolicyPath `json:"landlock_paths,omitempty"`
+	// EgressUpstreamProxyConfigured reports whether ARTEX_EGRESS_UPSTREAM_PROXY
+	// is configured on the runner without exposing the proxy URL or credentials.
+	EgressUpstreamProxyConfigured bool `json:"egress_upstream_proxy_configured,omitempty"`
+	// NeverCIDRs reports infrastructure hard-deny CIDRs known to this runner
+	// (common hard-deny list plus backend cluster/bridge subnets and gateways)
+	// so panel-side egress policies can enforce the same floor.
+	NeverCIDRs []string `json:"never_cidrs,omitempty"`
+	// NeverCIDRsUnavailable reports that this runner failed to discover
+	// infrastructure hard-deny CIDRs (for example, Docker network listing
+	// errored or timed out), distinguishing discovery failure from a
+	// successful empty NeverCIDRs list.
+	NeverCIDRsUnavailable bool `json:"never_cidrs_unavailable,omitempty"`
 }
 
 // PolicyPath is one row of the admin-visible filesystem manifest.

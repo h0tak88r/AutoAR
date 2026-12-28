@@ -115,11 +115,11 @@ func TestCustomHTTPDirectDialPinned(t *testing.T) {
 	}
 }
 
-// With the gate off (and without a scope) the call keeps http.DefaultTransport:
-// no transport is built. A spec with a proxy keeps its proxy transport, without
-// a dialer. Gate on and direct: a transport with the pinned dialer, no
-// environment proxy, keep-alive off. Gate on, the tool's own proxy is dialled
-// through the pinned dialer too.
+// With the gate off (and without a scope) direct calls keep http.DefaultTransport
+// (no transport is built), while a spec with its own proxy still attaches the
+// proxy SSRF dial guard with keep-alives disabled. Gate on and direct: a
+// transport with the pinned dialer, no environment proxy, keep-alive off. Gate
+// on, the tool's own proxy is dialled through the pinned dialer too.
 func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
 	s := &Server{}
 	direct := httpExec{URL: "http://api.example.com/"}
@@ -131,8 +131,17 @@ func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
 		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(direct)); tr != nil || recorder {
 			t.Fatalf("%s: transport %+v, want nil (http.DefaultTransport)", name, tr)
 		}
-		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext != nil || tr.DisableKeepAlives {
-			t.Fatalf("%s, operator proxy: transport %+v, want the proxy transport without a dialer", name, tr)
+		tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(proxied))
+		if tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || !tr.DisableKeepAlives {
+			t.Fatalf("%s, operator proxy: transport %+v, want guarded proxy transport with DialContext and keep-alive off", name, tr)
+		}
+		if name == "no scope" {
+			if _, err := tr.DialContext(ctx, "tcp", "127.0.0.1:1"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+				t.Fatalf("%s, operator proxy dial to loopback = %v, want SSRF dial refusal", name, err)
+			}
+		}
+		if _, err := tr.DialContext(ctx, "tcp", "169.254.169.254:80"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Fatalf("%s, operator proxy dial to metadata = %v, want SSRF dial refusal", name, err)
 		}
 	}
 	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || !tr.DisableKeepAlives {

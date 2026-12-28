@@ -214,8 +214,12 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 
 	// Execution chat agents start with DefaultTools + WebFetch; orchestration
 	// agents (auto) receive only the orchestration/domain tools wired by
-	// AugmentTools / ToolResolve.
-	ctx = WithRunInfo(ctx, RunInfo{SessionID: sessionID})
+	// AugmentTools / ToolResolve. Preserve server-owned flags (such as Triggered)
+	// already attached to ctx before filling SessionID and AgentKey.
+	ri := RunInfoFrom(ctx)
+	ri.SessionID = sessionID
+	ri.AgentKey = agentKey
+	ctx = WithRunInfo(ctx, ri)
 	noSandbox := SandboxContextMissing(ctx)
 	tools, def, cleanup := assembleChatTools(ctx, agentKey, c.workDir, c.proxyAddr, c.proxyCACert, noSandbox)
 	defer cleanup()

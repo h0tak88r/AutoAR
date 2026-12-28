@@ -284,7 +284,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	if !due {
 		return 0
 	}
-	deliveries, err := n.pg.ClaimDigestBatch(ctx, ch.ID, allow, notifyLease)
+	deliveries, err := n.pg.ClaimDueDigestBatch(ctx, ch.ID, allow, notifyLease, window)
 	if err != nil {
 		log.Printf("[notify] failed to claim digest batch channel=%d: %v", ch.ID, err)
 		return 0

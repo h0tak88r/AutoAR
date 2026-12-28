@@ -200,6 +200,10 @@ func buildBackend() (sandbox.Backend, error) {
 			log.Printf("[runner] %s is not set; ADB protocol traffic on configured endpoints will be refused", sandbox.EnvADBSerial)
 		}
 		captureUpstream := strings.TrimSpace(os.Getenv(sandbox.EnvCaptureUpstream))
+		allowUnisolatedPodman := envBool(sandbox.EnvAllowUnisolatedPodmanBridge)
+		if allowUnisolatedPodman {
+			log.Printf("[runner] WARNING: %s=1 enabled; Podman task bridges lack Docker isolated gateway modes, so workers may reach host services on bridge gateways (use rootless Podman or host firewall rules dropping bridge-to-host traffic)", sandbox.EnvAllowUnisolatedPodmanBridge)
+		}
 		log.Printf("[runner] backend=docker socket=%s adb_endpoints=%d adb_serial=%t upstream_proxy=%t", sock, len(adbEndpoints), adbSerial != "", upstreamProxy != "")
 		return sandbox.NewDockerBackend(sandbox.DockerConfig{
 			Landlock:          landlockMode,
@@ -225,7 +229,8 @@ func buildBackend() (sandbox.Backend, error) {
 			ADBAllowEndpoints: adbEndpoints,
 			ADBSerial:         adbSerial,
 
-			EgressUpstreamProxy: upstreamProxy,
+			EgressUpstreamProxy:         upstreamProxy,
+			AllowUnisolatedPodmanBridge: allowUnisolatedPodman,
 		}), nil
 	case sandbox.BackendKubernetes:
 		if upstreamProxy != "" {

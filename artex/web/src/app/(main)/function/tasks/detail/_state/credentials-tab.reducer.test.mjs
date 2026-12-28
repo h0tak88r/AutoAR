@@ -1,3 +1,8 @@
+import { createElement } from "react";
+
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { CredentialsTab } from "../_tabs/credentials-tab.tsx";
 import { credentialsTabReducer, initialCredentialsTabState } from "./credentials-tab.reducer.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -38,4 +43,12 @@ test("the saved accounts follow each poll; one that fails keeps the hunt's own l
   const failed = credentialsTabReducer(s, { type: "savedFailed", error: "offline" });
   assert.deepEqual([failed.items, failed.error, failed.savedError], [items, "", "offline"]);
   assert.equal(credentialsTabReducer(failed, { type: "savedLoaded", accounts }).savedError, "");
+});
+
+test("the add form masks the password and shows where the account is sent", () => {
+  const html = renderToStaticMarkup(createElement(CredentialsTab, { taskId: "t1" }));
+  const password = html.match(/<input[^>]*placeholder="password[^>]*>/)?.[0] ?? "";
+  assert.match(password, /type="password"/);
+  assert.match(password, /autocomplete="new-password"/i);
+  assert.match(html, /sent to the AI models/);
 });

@@ -71,7 +71,7 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 	// Same URL, same user agent, same listener, independent clients.
-	proxyURL, err := url.Parse(s.m.traffic.ProxyAddr())
+	proxyURL, err := url.Parse(s.m.traffic.PanelProxyURL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,11 +197,11 @@ func TestNativeHTTPReceiptRequiresTaskAndRecorder(t *testing.T) {
 		{"noncanonical task", nativeReceiptTestContext("042", deny), spec},
 		{"rebound emitter", intercept.WithTargetScope(intercept.WithTaskContext(bound, "43", "worker", nil), intercept.TargetScope{TaskID: "43"}), spec},
 		{"direct route", bound, httpExec{URL: target.URL}},
-		{"operator proxy at same address", bound, httpExec{URL: target.URL, Proxy: s.m.traffic.ProxyAddr()}},
+		{"operator proxy at same address", bound, httpExec{URL: target.URL, Proxy: s.m.traffic.PanelProxyURL()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { runAssessmentHTTPTool(t, s, tc.ctx, tc.spec) })
 	}
-	s.m.trafficOn, s.m.globalProxy = false, s.m.traffic.ProxyAddr()
+	s.m.trafficOn, s.m.globalProxy = false, s.m.traffic.PanelProxyURL()
 	runAssessmentHTTPTool(t, s, bound, spec)
 }
 

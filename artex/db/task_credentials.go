@@ -40,7 +40,10 @@ type TaskCredentialInput struct {
 	Note     string
 }
 
-var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
+var (
+	ErrTaskCredentialInvalid   = errors.New("credential domain and username are required")
+	ErrTaskCredentialProtected = errors.New("cannot overwrite operator-provided credential")
+)
 
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
 	in.Domain = strings.TrimSpace(in.Domain)
@@ -71,7 +74,7 @@ const agentNote = "Saved by a hunt: "
 // UpsertTaskCredential inserts or updates the (task, domain, username) entry: an
 // agent re-registering the same account overwrites the password in place instead
 // of piling up a second row. An account the user declared stays declared, with the
-// note the user gave it. What an agent saves is also kept for AutoAR (SavedAccounts).
+// note the user gave it, and an agent changes its password only when an agent had set it. What an agent saves is also kept for AutoAR (SavedAccounts).
 // Updating a user credential also resets persisted coverage epochs atomically because
 // an in-place update preserves the row ID.
 func (d *DB) UpsertTaskCredential(taskID int64, in TaskCredentialInput) (TaskCredential, error) {
@@ -112,22 +115,57 @@ func upsertTaskCredential(ctx context.Context, q sqlExecQuerier, taskID int64, i
 	if err != nil {
 		return TaskCredential{}, err
 	}
+	kept, had := pass, "" // what the history keeps, and the password that may be replaced
+	if in.Source == "agent" {
+		var protected bool
+		// A password an agent saved stands in the history in the very same sealed form.
+		err := q.QueryRowContext(ctx, `
+			SELECT c.password, c.source = 'user' AND c.password <> '' AND NOT EXISTS (
+				SELECT 1 FROM task_credential_history h
+				WHERE h.task_id = c.task_id AND h.domain = c.domain AND h.username = c.username AND h.password = c.password)
+			FROM task_credentials c WHERE c.task_id = $1 AND c.domain = $2 AND c.username = $3`,
+			taskID, in.Domain, in.Username).Scan(&had, &protected)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return TaskCredential{}, err
+		}
+		if protected {
+			// An agent may save again the password that a person gave, but no other one. The
+			// history gets it in another sealed form, so that it stays the person's.
+			if old, err := openSecret(colCredPass, had); err != nil {
+				return TaskCredential{}, err
+			} else if old != in.Password {
+				return TaskCredential{}, ErrTaskCredentialProtected
+			}
+			if kept, err = sealSecret(colCredPass, in.Password); err != nil {
+				return TaskCredential{}, err
+			}
+		}
+	}
 	var c TaskCredential
 	err = q.QueryRowContext(ctx, `
-		WITH kept AS (INSERT INTO task_credential_history (task_id, domain, username, password, note)
-			SELECT $1::bigint, $2::text, $3::text, $4::text, $6::text WHERE $5::text = 'agent')
-		INSERT INTO task_credentials (task_id, domain, username, password, source, note)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (task_id, domain, username) DO UPDATE
-		SET password = EXCLUDED.password,
-		    source   = CASE WHEN task_credentials.source = 'user' THEN 'user' ELSE EXCLUDED.source END,
-		    note     = CASE WHEN EXCLUDED.note = '' OR task_credentials.source = 'user' AND EXCLUDED.source = 'agent' THEN task_credentials.note ELSE EXCLUDED.note END,
-		    updated_at = now()
-		RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at`,
-		taskID, in.Domain, in.Username, pass, in.Source, in.Note).
+		WITH saved AS (
+			INSERT INTO task_credentials (task_id, domain, username, password, source, note)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (task_id, domain, username) DO UPDATE
+			SET password = EXCLUDED.password,
+			    source   = CASE WHEN task_credentials.source = 'user' THEN 'user' ELSE EXCLUDED.source END,
+			    note     = CASE WHEN EXCLUDED.note = '' OR task_credentials.source = 'user' AND EXCLUDED.source = 'agent' THEN task_credentials.note ELSE EXCLUDED.note END,
+			    updated_at = now()
+			WHERE EXCLUDED.source = 'user' OR task_credentials.source <> 'user' OR task_credentials.password IN ('', $7::text)
+			RETURNING id, task_id, domain, username, password, source, note, created_at, updated_at),
+		history AS (INSERT INTO task_credential_history (task_id, domain, username, password, note)
+			SELECT task_id, domain, username, $8::text, $6::text FROM saved WHERE $5::text = 'agent')
+		SELECT id, task_id, domain, username, password, source, note, created_at, updated_at FROM saved`,
+		taskID, in.Domain, in.Username, pass, in.Source, in.Note, had, kept).
 		Scan(&c.ID, &c.TaskID, &c.Domain, &c.Username, &c.Password, &c.Source, &c.Note, &c.CreatedAt, &c.UpdatedAt)
+	if err != nil {
+		if in.Source == "agent" && errors.Is(err, sql.ErrNoRows) { // a person changed it meanwhile
+			return TaskCredential{}, ErrTaskCredentialProtected
+		}
+		return TaskCredential{}, err
+	}
 	c.Password = in.Password
-	return c, err
+	return c, nil
 }
 
 // TaskCredentials lists a task's credentials, oldest first (the user-declared

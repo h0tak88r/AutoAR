@@ -149,7 +149,7 @@ func (i *Interceptor) runtimeEgressMayOwnCall(ctx context.Context, scope TargetS
 	if i == nil || i.targets == nil {
 		return false, TargetResult{Code: TargetGateUnavailable, Reason: "runtime egress: policy unavailable"}
 	}
-	rules, err := i.targets.BlockRules(ref)
+	rules, err := i.blockRules(ctx, ref)
 	if err != nil {
 		return false, TargetResult{Code: TargetGateUnavailable, Reason: "runtime egress: cannot read block policy"}
 	}
@@ -158,7 +158,7 @@ func (i *Interceptor) runtimeEgressMayOwnCall(ctx context.Context, scope TargetS
 			return false, TargetResult{}
 		}
 	}
-	allows, err := i.targets.TaskAllowRules(ref)
+	allows, err := i.taskAllowRules(ctx, ref)
 	if err != nil {
 		return false, TargetResult{Code: TargetGateUnavailable, Reason: "runtime egress: cannot read task allow policy"}
 	}

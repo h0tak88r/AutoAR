@@ -451,3 +451,272 @@ func TestCheckURLPinnedStopsBlockedPinnedAddrAfterDNSChange(t *testing.T) {
 		t.Fatalf("CheckURLPinned(matching literal IP) = %v, want nil", err)
 	}
 }
+
+// TestDeniedAddrMatches6to4 verifies that IPv4 exact_ip and cidr deny rules
+// also match the 6to4 (2002::/16) representation of those IPv4 addresses across
+// deniedAddr, ResolveAndCheck, CheckURL, and CheckURLPinned.
+func TestDeniedAddrMatches6to4(t *testing.T) {
+	pol, err := NewEgressPolicy("6to4-deny", nil, []string{"2002::/16"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pol.SetDeny([]DenyRule{
+		{Kind: "exact_ip", Pattern: "203.0.113.10"},
+		{Kind: "cidr", Pattern: "198.51.100.0/24"},
+	}); err != nil {
+		t.Fatalf("SetDeny: %v", err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		raw  string
+		kind string
+	}{
+		{"2002:cb00:710a::1", "exact_ip"},
+		{"2002:cb00:710a:abcd::9", "exact_ip"},
+		{"2002:c633:6407::1", "cidr"},
+	} {
+		addr := netip.MustParseAddr(tc.raw)
+		if r, hit := pol.deniedAddr(addr); !hit || r.Kind != tc.kind {
+			t.Errorf("deniedAddr(%s) = (%+v, %v), want (%s, true)", tc.raw, r, hit, tc.kind)
+		}
+		if _, err := pol.ResolveAndCheck(ctx, tc.raw); err == nil {
+			t.Errorf("ResolveAndCheck(%s) allowed despite IPv4 deny rule", tc.raw)
+		}
+		if err := pol.CheckURL(ctx, "http://["+tc.raw+"]/"); err == nil {
+			t.Errorf("CheckURL(%s) allowed despite IPv4 deny rule", tc.raw)
+		}
+		if err := pol.CheckURLPinned(ctx, "http://["+tc.raw+"]/", addr); err == nil {
+			t.Errorf("CheckURLPinned(%s) allowed despite IPv4 deny rule", tc.raw)
+		}
+	}
+	// Neighboring public 6to4 IP not matching any deny rule stays allowed.
+	const okAddr = "2002:cb00:710b::1"
+	if _, hit := pol.deniedAddr(netip.MustParseAddr(okAddr)); hit {
+		t.Errorf("deniedAddr(%s) unexpectedly matched", okAddr)
+	}
+	if _, err := pol.ResolveAndCheck(ctx, okAddr); err != nil {
+		t.Errorf("ResolveAndCheck(%s) = %v, want allowed", okAddr, err)
+	}
+}
+
+// TestDenyDomainPerLabelIDNAFallback verifies that a domain deny rule still
+// blocks a raw Unicode hostname carrying a sibling label refused by whole-name
+// IDNA (underscore, leading hyphen, invalid punycode, hyphens at positions 3-4,
+// or Unicode dot separators), while allowlists remain strictly whole-name and
+// unrelated domains stay unaffected.
+func TestDenyDomainPerLabelIDNAFallback(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("domain_suffix IDN rule blocks hosts with IDNA-refused sibling labels", func(t *testing.T) {
+		for _, rulePattern := range []string{"bücher.example", "xn--bcher-kva.example", "*.bücher.example"} {
+			// Include the Unicode parent in ScopeDomains so domainAllowed would
+			// otherwise accept "_bad.bücher.example" via its literal spelling.
+			pol, err := NewEgressPolicy("idna-per-label", []string{"bücher.example", "example"}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pol.SetDeny([]DenyRule{{Kind: "domain_suffix", Pattern: rulePattern}}); err != nil {
+				t.Fatalf("SetDeny(%q): %v", rulePattern, err)
+			}
+			pol.Resolver = fixedResolver(map[string]string{
+				"www.example":                "93.184.216.34",
+				"_bad.notbücher.example":     "93.184.216.35",
+				"_bad.bücher.example":        "93.184.216.36",
+				"-bad.bücher.example":        "93.184.216.36",
+				"xn--zzzz.bücher.example":    "93.184.216.36",
+				"ab--cd.bücher.example":      "93.184.216.36",
+				"_bad.xn--bcher-kva.example": "93.184.216.36",
+			})
+
+			blockedHosts := []string{
+				"_bad.bücher.example",
+				"_BAD.BÜCHER.EXAMPLE.",
+				"-bad.bücher.example",
+				"xn--zzzz.bücher.example",
+				"ab--cd.bücher.example",
+				"_bad.bücher\u3002example",
+				"_bad.bücher\uff0eexample",
+				"_bad.bücher\uff61example",
+				"_bad.bücher.example\u3002",
+				"_bad.xn--bcher-kva.example",
+			}
+			for _, h := range blockedHosts {
+				if _, hit := pol.deniedDomain(h); !hit {
+					t.Errorf("rule %q: deniedDomain(%q) = false, want true", rulePattern, h)
+				}
+				if pol.HostInScope(h) {
+					t.Errorf("rule %q: HostInScope(%q) = true, want false", rulePattern, h)
+				}
+				if pol.AllowsDomain(h) {
+					t.Errorf("rule %q: AllowsDomain(%q) = true, want false", rulePattern, h)
+				}
+				if _, err := pol.ResolveAndCheck(ctx, h); err == nil {
+					t.Errorf("rule %q: ResolveAndCheck(%q) allowed, want denied", rulePattern, h)
+				}
+				if err := pol.CheckURL(ctx, "https://"+h+"/"); err == nil {
+					t.Errorf("rule %q: CheckURL(%q) allowed, want denied", rulePattern, h)
+				}
+				if err := pol.CheckURLPinned(ctx, "https://"+h+"/", netip.MustParseAddr("93.184.216.36")); err == nil {
+					t.Errorf("rule %q: CheckURLPinned(%q) allowed, want denied", rulePattern, h)
+				}
+			}
+
+			// Label boundary must still be preserved: notbücher.example is a
+			// distinct domain, not a subdomain of bücher.example.
+			for _, h := range []string{"www.example", "notbücher.example", "_bad.notbücher.example"} {
+				if _, hit := pol.deniedDomain(h); hit {
+					t.Errorf("rule %q: deniedDomain(%q) unexpectedly matched", rulePattern, h)
+				}
+			}
+			if _, err := pol.ResolveAndCheck(ctx, "www.example"); err != nil {
+				t.Errorf("rule %q: ResolveAndCheck(www.example) = %v, want allowed", rulePattern, err)
+			}
+		}
+	})
+
+	t.Run("ASCII domain_suffix blocks refused label with Unicode dot separators", func(t *testing.T) {
+		pol, err := NewEgressPolicy("idna-ascii-dot", []string{"example"}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pol.SetDeny([]DenyRule{{Kind: "domain_suffix", Pattern: "denied.example"}}); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range []string{
+			"_bad\u3002denied\u3002example",
+			"-bad\uff0edenied\uff0eexample",
+			"xn--zzzz\uff61denied\uff61example",
+			"_bad.denied.example\u3002",
+		} {
+			if _, hit := pol.deniedDomain(h); !hit {
+				t.Errorf("deniedDomain(%q) = false, want true", h)
+			}
+			if _, err := pol.ResolveAndCheck(ctx, h); err == nil {
+				t.Errorf("ResolveAndCheck(%q) allowed, want denied", h)
+			}
+		}
+		if _, hit := pol.deniedDomain("_bad\u3002notdenied\u3002example"); hit {
+			t.Error("deniedDomain matched unrelated host with Unicode dots")
+		}
+	})
+
+	t.Run("exact_domain and fuzzy_domain match across per-label IDNA spellings", func(t *testing.T) {
+		pol, err := NewEgressPolicy("idna-exact-fuzzy", []string{"bücher.example", "example"}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pol.SetDeny([]DenyRule{
+			{Kind: "exact_domain", Pattern: "_sip.bücher.example"},
+			{Kind: "fuzzy_domain", Pattern: "münchen"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range []string{
+			"_sip.xn--bcher-kva.example",
+			"_SIP.XN--BCHER-KVA.EXAMPLE.",
+			"_sip.bücher.example",
+			"_bad.münchen.example",
+			"-bad.münchen\u3002example",
+			"xn--zzzz.xn--mnchen-3ya.example",
+		} {
+			if _, hit := pol.deniedDomain(h); !hit {
+				t.Errorf("deniedDomain(%q) = false, want true", h)
+			}
+		}
+		if _, hit := pol.deniedDomain("_other.xn--bcher-kva.example"); hit {
+			t.Error("exact_domain _sip.bücher.example unexpectedly matched _other sibling")
+		}
+	})
+}
+
+func TestEgressPolicySetFailClosed(t *testing.T) {
+	ctx := context.Background()
+	pol, err := NewEgressPolicy("fail-closed", []string{"app.example"}, []string{"172.16.0.0/12"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.Resolver = fixedResolver(map[string]string{
+		"app.example": "172.20.0.10",
+	})
+	pol.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort("172.20.0.10:5555")}
+	pol.ADBSerial = "emulator-5554"
+
+	pol.SetFailClosed("runner infrastructure never-list unavailable")
+
+	if pol.HostInScope("172.20.0.10") || pol.HostInScope("app.example") {
+		t.Fatal("HostInScope returned true while fail-closed")
+	}
+	if pol.AllowsDomain("app.example") {
+		t.Fatal("AllowsDomain returned true while fail-closed")
+	}
+	for name, check := range map[string]func() error{
+		"ResolveAndCheck IP": func() error {
+			_, err := pol.ResolveAndCheck(ctx, "172.20.0.10")
+			return err
+		},
+		"ResolveAndCheck domain": func() error {
+			_, err := pol.ResolveAndCheck(ctx, "app.example")
+			return err
+		},
+		"Check SOCKS5 ADB": func() error {
+			_, err := pol.Check(ctx, "172.20.0.10", 5555, "socks5")
+			return err
+		},
+		"CheckURL IP": func() error {
+			return pol.CheckURL(ctx, "http://172.20.0.10/")
+		},
+		"CheckURL domain": func() error {
+			return pol.CheckURL(ctx, "http://app.example/")
+		},
+		"CheckURLPinned": func() error {
+			return pol.CheckURLPinned(ctx, "http://172.20.0.10/", netip.MustParseAddr("172.20.0.10"))
+		},
+	} {
+		err := check()
+		if err == nil || !errors.Is(err, ErrEgressDenied) {
+			t.Errorf("%s: err = %v, want ErrEgressDenied", name, err)
+		}
+	}
+
+	// Reload returning a healthy policy clears fail-closed mode across all checks
+	// including HostInScope and AllowsDomain.
+	recovered := false
+	pol.Reload = func(context.Context) (*EgressPolicy, error) {
+		fresh, err := NewEgressPolicy("fail-closed", []string{"app.example"}, []string{"172.16.0.0/12"}, nil)
+		if err != nil {
+			return nil, err
+		}
+		if !recovered {
+			fresh.SetFailClosed("still undiscovered")
+		} else {
+			fresh.Never = []netip.Prefix{netip.MustParsePrefix("172.28.0.0/16")}
+		}
+		return fresh, nil
+	}
+	if pol.HostInScope("172.20.0.10") {
+		t.Fatal("HostInScope allowed IP while Reload still failed closed")
+	}
+	recovered = true
+	if !pol.HostInScope("172.20.0.10") || pol.HostInScope("172.28.0.9") {
+		t.Fatal("HostInScope did not reflect recovered Reload policy")
+	}
+	if !pol.AllowsDomain("app.example") {
+		t.Fatal("AllowsDomain did not reflect recovered Reload policy")
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+		t.Fatalf("ResolveAndCheck(172.20.0.10) after recovery = %v, want allowed", err)
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.28.0.9"); err == nil {
+		t.Fatal("ResolveAndCheck(172.28.0.9) allowed despite recovered Never prefix")
+	}
+
+	// Direct SetFailClosed("") clears fail-closed mode when Reload is nil.
+	pol.Reload = nil
+	pol.SetFailClosed("")
+	if !pol.HostInScope("172.20.0.10") {
+		t.Fatal("HostInScope remained blocked after SetFailClosed(\"\")")
+	}
+	if _, err := pol.ResolveAndCheck(ctx, "172.20.0.10"); err != nil {
+		t.Fatalf("ResolveAndCheck after clearing fail-closed = %v, want allowed", err)
+	}
+}

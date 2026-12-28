@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/dataenvelope"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -488,14 +489,14 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			}
 			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
 			if err != nil {
-				return actool.Errorf("Error: " + err.Error()), nil
+				return actool.Errorf(actool.Capture(tc, "Error: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
 			var res struct {
 				Content []contentBlock `json:"content"`
 				IsError bool           `json:"isError"`
 			}
 			if err := json.Unmarshal(raw, &res); err != nil {
-				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
+				return actool.Errorf(actool.Capture(tc, "Error: bad MCP response: "+sanitizeMCPToolOutput(err.Error()))), nil
 			}
 			var b contentWriter
 			for _, blk := range res.Content {
@@ -504,7 +505,10 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 					break
 				}
 			}
-			text := b.String()
+			// Sanitize BEFORE Capture so both the inline result returned to the model
+			// and any spilled output file on disk have forged data-envelope markers
+			// and smuggled Unicode/chat-template controls neutralized.
+			text := sanitizeMCPToolOutput(b.String())
 			// Consistent with built-in/custom tools: oversized output goes through Capture —
 			// truncated at the session's MaxOutputChars (default 30000), and when
 			// ToolOutputDir is configured the full output spills to disk leaving only the
@@ -512,6 +516,14 @@ func (c *Client) wrap(rt remoteTool) actool.CoreTool {
 			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
 		},
 	})
+}
+
+// sanitizeMCPToolOutput neutralizes forged ARTEX_DATA boundary markers
+// (including confusable and invisible-rune variants), strips smuggled Unicode
+// tag/bidi runes, and breaks chat-template control tokens in remote MCP tool
+// output before it reaches the agent or spills to disk.
+func sanitizeMCPToolOutput(s string) string {
+	return dataenvelope.SanitizeUntrustedText(s)
 }
 
 // contentBlock is one block of a tools/call result. An embedded resource, such

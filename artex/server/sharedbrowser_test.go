@@ -228,6 +228,32 @@ func TestSharedBrowserArgsHardening(t *testing.T) {
 	}
 }
 
+func TestSharedBrowserArgsProxyBypassListLoopback(t *testing.T) {
+	has := func(args []string, want string) bool {
+		for _, a := range args {
+			if a == want {
+				return true
+			}
+		}
+		return false
+	}
+	for _, headed := range []bool{false, true} {
+		withProxy := sharedBrowserArgs("/data/browser-profiles/task-7", "http://127.0.0.1:9999", "", "linux", headed)
+		if !has(withProxy, "--proxy-server=http://127.0.0.1:9999") {
+			t.Fatalf("headed=%v missing --proxy-server: %v", headed, withProxy)
+		}
+		if !has(withProxy, "--proxy-bypass-list=<-loopback>") {
+			t.Fatalf("headed=%v missing --proxy-bypass-list=<-loopback>: %v", headed, withProxy)
+		}
+		withoutProxy := sharedBrowserArgs("/data/browser-profiles/task-7", "", "", "linux", headed)
+		for _, a := range withoutProxy {
+			if strings.HasPrefix(a, "--proxy-server=") || strings.HasPrefix(a, "--proxy-bypass-list=") {
+				t.Fatalf("headed=%v unexpected proxy flag without proxy: %v", headed, withoutProxy)
+			}
+		}
+	}
+}
+
 // TestSharedBrowserHeadedMode verifies the opt-in headed launch: headless is
 // the default, headed omits only --headless=new, an empty DISPLAY fails fast,
 // and Status reports the configured mode for the web UI.

@@ -137,7 +137,7 @@ func (t *Traffic) DiffBlind(ctx context.Context, req BlindDiffRequest) (BlindDif
 	var limitations []string
 	err := t.ReadEvidence(ctx, allIDs, func(e EvidenceExchange) error {
 		_, _, respHeaders := parseStoredResponseHead(e.RespHead)
-		body, berr := identityResponseBody(e.Response, findHeaderValue(respHeaders, "Content-Encoding"))
+		body, berr := identityResponseBody(e.Response, contentEncodingHeader(respHeaders))
 		st := BlindSampleStats{
 			ID:         e.ID,
 			Status:     e.Status,

@@ -323,3 +323,196 @@ func TestHealthHidesVersionWithoutToken(t *testing.T) {
 		t.Fatalf("valid token: body=%s want service and version", w.Body.String())
 	}
 }
+
+func TestLoginLimiterIPv6PrefixBucketing(t *testing.T) {
+	t.Run("direct_ipv6_same_64_shares_bucket", func(t *testing.T) {
+		clk := newFakeClock()
+		_, post := loginServer(t, clk)
+		for i := 1; i <= loginMaxAttempts; i++ {
+			remote := fmt.Sprintf("[2001:db8:1:2::%x]:40000", i)
+			if w := post(remote, "wrong-password", nil); w.Code != 401 {
+				t.Fatalf("attempt %d from %s: status=%d want 401", i, remote, w.Code)
+			}
+		}
+		// 11th distinct host inside the same /64 must be blocked even with the right password.
+		if w := post("[2001:db8:1:2::b]:40000", oldPassword, nil); w.Code != 429 {
+			t.Fatalf("11th address in same /64: status=%d want 429; body=%s", w.Code, w.Body.String())
+		}
+		// A distinct /64 prefix is unaffected.
+		if w := post("[2001:db8:1:3::1]:40000", oldPassword, nil); w.Code != 200 {
+			t.Fatalf("different /64: status=%d want 200; body=%s", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("trusted_proxy_xff_ipv6_same_64_shares_bucket", func(t *testing.T) {
+		clk := newFakeClock()
+		s, post := loginServer(t, clk)
+		s.trustedProxies = mustTrusted(t, "127.0.0.1/32")
+		const proxy = "127.0.0.1:50000"
+		for i := 1; i <= loginMaxAttempts; i++ {
+			xff := fmt.Sprintf("2001:db8:1:2::%x", i)
+			if w := post(proxy, "wrong-password", map[string]string{"X-Forwarded-For": xff}); w.Code != 401 {
+				t.Fatalf("attempt %d via XFF %s: status=%d want 401", i, xff, w.Code)
+			}
+		}
+		if w := post(proxy, oldPassword, map[string]string{"X-Forwarded-For": "2001:db8:1:2::b"}); w.Code != 429 {
+			t.Fatalf("11th XFF address in same /64: status=%d want 429", w.Code)
+		}
+		if w := post(proxy, oldPassword, map[string]string{"X-Forwarded-For": "2001:db8:1:3::1"}); w.Code != 200 {
+			t.Fatalf("different /64 via XFF: status=%d want 200", w.Code)
+		}
+	})
+
+	t.Run("ipv4_mapped_and_zoned_ipv6_normalization", func(t *testing.T) {
+		if got := loginBucketKey("::ffff:192.0.2.10"); got != "192.0.2.10" {
+			t.Fatalf("IPv4-mapped key = %q, want 192.0.2.10", got)
+		}
+		if got := loginBucketKey("fe80::1%eth0"); got != "fe80::/64" {
+			t.Fatalf("zoned IPv6 key = %q, want fe80::/64", got)
+		}
+		if got := loginBucketKey("fe80::beef%eth1"); got != "fe80::/64" {
+			t.Fatalf("zoned IPv6 key 2 = %q, want fe80::/64", got)
+		}
+	})
+}
+
+func TestLoginLimiterGlobalBudget(t *testing.T) {
+	clk := newFakeClock()
+	_, post := loginServer(t, clk)
+
+	// Distribute failed logins across distinct IPv6 /64 prefixes so no single
+	// prefix hits its per-bucket limit.
+	for i := 1; i <= loginGlobalMaxAttempts; i++ {
+		remote := fmt.Sprintf("[2001:db8:abcd:%x::1]:40000", i)
+		if w := post(remote, "wrong-password", nil); w.Code != 401 {
+			t.Fatalf("distributed attempt %d from %s: status=%d want 401", i, remote, w.Code)
+		}
+	}
+
+	// Next attempt from yet another /64 prefix triggers the global throttle
+	// with a short bounded retry delay.
+	w := post("[2001:db8:abcd:ffff::1]:40000", "wrong-password", nil)
+	if w.Code != 429 {
+		t.Fatalf("global budget exceeded: status=%d want 429; body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Retry-After"); got != "1" {
+		t.Fatalf("global throttle Retry-After=%q want 1", got)
+	}
+
+	// Once one refill interval elapses, a legitimate login succeeds (slows
+	// rather than permanently locks out).
+	clk.advance(loginGlobalRefillCost)
+	if w := post("[2001:db8:abcd:fffe::1]:40000", oldPassword, nil); w.Code != 200 {
+		t.Fatalf("legitimate login after refill: status=%d want 200; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestLoginLimiterGlobalBudgetSustainedCompetingTraffic(t *testing.T) {
+	t.Run("rotating_ipv4_attackers_cannot_starve_operator", func(t *testing.T) {
+		clk := newFakeClock()
+		_, post := loginServer(t, clk)
+
+		// 60 distinct IPv4 clients exhaust the initial global budget.
+		for i := 0; i < loginGlobalMaxAttempts; i++ {
+			remote := fmt.Sprintf("198.51.100.%d:40000", i+1)
+			if w := post(remote, "wrong-password", nil); w.Code != 401 {
+				t.Fatalf("initial burst %d from %s: status=%d want 401", i+1, remote, w.Code)
+			}
+		}
+
+		// For 180 seconds, each second a rotating attacker client arrives
+		// BEFORE the operator retries. The operator must never be starved while
+		// distributed attacker guesses remain globally throttled.
+		const opAddr = "203.0.113.200:40000"
+		opAdmitted := 0
+		attackerAdmitted := 0
+		maxConsecutiveOpDenials := 0
+		consecutiveOpDenials := 0
+		for sec := 0; sec < 180; sec++ {
+			clk.advance(loginGlobalRefillCost)
+			attacker := fmt.Sprintf("198.51.100.%d:40000", (sec%loginGlobalMaxAttempts)+1)
+			if w := post(attacker, "wrong-password", nil); w.Code == 401 {
+				attackerAdmitted++
+			}
+			if w := post(opAddr, oldPassword, nil); w.Code == 200 {
+				opAdmitted++
+				consecutiveOpDenials = 0
+			} else if w.Code == 429 {
+				consecutiveOpDenials++
+				if consecutiveOpDenials > maxConsecutiveOpDenials {
+					maxConsecutiveOpDenials = consecutiveOpDenials
+				}
+			} else {
+				t.Fatalf("sec %d operator unexpected status=%d body=%s", sec, w.Code, w.Body.String())
+			}
+		}
+
+		if opAdmitted < 60 {
+			t.Fatalf("operator starved under sustained rotating traffic: admitted %d/180 times", opAdmitted)
+		}
+		if maxConsecutiveOpDenials > 2 {
+			t.Fatalf("operator waited %d consecutive seconds under competing traffic, want <= 2", maxConsecutiveOpDenials)
+		}
+		if total := opAdmitted + attackerAdmitted; total > 180 {
+			t.Fatalf("global rate exceeded during sustained traffic: total admitted=%d > 180", total)
+		}
+	})
+
+	t.Run("fresh_ipv6_botnet_cannot_starve_retrying_operator", func(t *testing.T) {
+		clk := newFakeClock()
+		_, post := loginServer(t, clk)
+
+		for i := 1; i <= loginGlobalMaxAttempts; i++ {
+			remote := fmt.Sprintf("[2001:db8:feed:%x::1]:40000", i)
+			if w := post(remote, "wrong-password", nil); w.Code != 401 {
+				t.Fatalf("initial burst %d: status=%d want 401", i, w.Code)
+			}
+		}
+
+		// Each second a brand-new IPv6 /64 prefix arrives BEFORE the operator
+		// retries. On retry the operator promotes to a confirmed reservation
+		// and is admitted within bounded delay.
+		const opAddr = "[2001:db8:cafe:1::1]:40000"
+		admittedAt := -1
+		for sec := 1; sec <= 10; sec++ {
+			clk.advance(loginGlobalRefillCost)
+			bot := fmt.Sprintf("[2001:db8:dead:%x::1]:40000", sec)
+			_ = post(bot, "wrong-password", nil)
+			if w := post(opAddr, oldPassword, nil); w.Code == 200 {
+				admittedAt = sec
+				break
+			}
+		}
+		if admittedAt < 0 || admittedAt > 3 {
+			t.Fatalf("operator not admitted within bounded delay against fresh-IPv6 flood: admittedAt=%d", admittedAt)
+		}
+	})
+
+	t.Run("rapid_fire_spam_cannot_promote_and_expired_waiter_releases_slot", func(t *testing.T) {
+		clk := newFakeClock()
+		l := newLoginLimiter(clk.now)
+		for i := 1; i <= loginGlobalMaxAttempts; i++ {
+			if wait := l.allow(fmt.Sprintf("198.51.100.%d", i)); wait != 0 {
+				t.Fatalf("initial burst %d wait=%v", i, wait)
+			}
+		}
+
+		// Rapid-fire spammer hitting multiple times within the same instant
+		// must stay at tier 1 and not jump to a confirmed tier-2 reservation.
+		for range 5 {
+			if wait := l.allow("203.0.113.10"); wait == 0 {
+				t.Fatal("spammer unexpectedly admitted with empty budget")
+			}
+		}
+		if got := l.entries["203.0.113.10"].waitTier; got != 1 {
+			t.Fatalf("rapid-fire spammer waitTier=%d, want 1", got)
+		}
+
+		// Abandoned waiter expires after its grace window and does not keep
+		// blocking subsequent attempts.
+		clk.advance(loginGlobalRefillCost + loginGlobalWaitGrace + time.Second)
+		if wait := l.allow("198.51.100.1"); wait != 0 {
+			t.Fatalf("attempt after abandoned waiter expired got wait=%v, want 0", wait)
+		}
+	})
+}

@@ -728,6 +728,9 @@ func nodeSource(n *db.Node) string {
 // member nodes (summary + id + kind + state + confidence + source + origin), the internal blood
 // edges among members, and — for a §3.1 shared-parent group — the anchor parents
 // as context ("common parent #p"), which are NOT members.
+// Sanitize untrusted node fields before applying byte budgets so marker or
+// platform-voice expansion is accounted for up front instead of dropping member
+// lines or fixed context sections during the final safety cap.
 // Reserve every member's identity, provenance and minimum summary before
 // spending bytes on edges and anchors. Split leftover bytes among summaries.
 func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) string {
@@ -746,20 +749,23 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		}
 		state := ""
 		if n != nil {
-			state = n.State
+			state = neutraliseData(n.State)
 		}
 		// provenance (#124, F4): source is the fact's declared source, origin the
-		// writer recorded by the server. Each field is bounded first so a
-		// runaway metadata value cannot crowd out the member's summary.
+		// writer recorded by the server. Each field is sanitized and bounded first
+		// so marker expansion or a runaway metadata value cannot crowd out the
+		// member's summary.
 		var attrs []string
-		if conf := nodeConfidence(n); conf != "" {
+		if conf := neutraliseData(nodeConfidence(n)); conf != "" {
 			attrs = append(attrs, "confidence="+truncateToBudget(conf, maxCompressionConfidenceBytes, "…"))
 		}
-		if src := nodeSource(n); src != "" {
+		if src := neutraliseData(nodeSource(n)); src != "" {
 			attrs = append(attrs, "source="+truncateToBudget(src, maxCompressionSourceBytes, "…"))
 		}
-		if n != nil && n.Origin != "" {
-			attrs = append(attrs, "origin="+truncateToBudget(n.Origin, maxCompressionOriginBytes, "…"))
+		if n != nil {
+			if origin := neutraliseData(n.Origin); origin != "" {
+				attrs = append(attrs, "origin="+truncateToBudget(origin, maxCompressionOriginBytes, "…"))
+			}
 		}
 		attrsSuffix := ""
 		if len(attrs) > 0 {
@@ -768,7 +774,7 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		prefix := fmt.Sprintf("- #%d [%s/%s]", m, kind, state)
 		// line bytes = len(prefix) + 1 (space) + len(summary) + len(attrs) + 1 (newline)
 		fixedLen += len(prefix) + len(attrsSuffix) + 2
-		lines = append(lines, memberLine{prefix: prefix, attrs: attrsSuffix, sum: nodeSummary(n)})
+		lines = append(lines, memberLine{prefix: prefix, attrs: attrsSuffix, sum: neutraliseData(nodeSummary(n))})
 	}
 
 	// Fixed section: internal edges among members.
@@ -796,9 +802,9 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 			n := nodeByID[a]
 			state := ""
 			if n != nil {
-				state = n.State
+				state = neutraliseData(n.State)
 			}
-			summary := truncateToBudget(nodeSummary(n), maxCompressionAnchorBytes, compressionSummaryMarker)
+			summary := truncateToBudget(neutraliseData(nodeSummary(n)), maxCompressionAnchorBytes, compressionSummaryMarker)
 			fmt.Fprintf(&fixed, "- #%d [%s] %s\n", a, state, summary)
 		}
 		if omitted := len(b.Anchors) - len(anchors); omitted > 0 {
@@ -873,9 +879,16 @@ func capCompressionInput(s string) string {
 // 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
 // thinking setting avoids sending an unsupported parameter, #550).
 func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+	env := newDataEnvelope()
+	// Untrusted node fields are already sanitized before budgeting inside
+	// buildCompressionInput; keep this final pass as a defense-in-depth safety
+	// net in case truncation or fixed boundaries ever re-form a marker while
+	// ensuring env.wrap still closes cleanly.
+	bounded := capCompressionInput(neutraliseData(buildCompressionInput(g, b, nodeByID)))
+	userInput := strings.TrimLeft(env.intro(), "\n") + "\n\n" + env.wrap("compaction_input", bounded)
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
-		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
+		Messages:  []llm.Message{llm.UserText(userInput)},
 		MaxTokens: c.maxTokens(),
 	}
 	msg, stop, _, err := c.prov.Complete(ctx, req)

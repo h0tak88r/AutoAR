@@ -150,7 +150,14 @@ func scanProfile(sc interface{ Scan(...any) error }, into *string, p *LLMProfile
 }
 
 func (d *DB) ListProfiles() ([]*LLMProfile, error) {
-	rows, err := d.Query(`SELECT ` + profileCols + ` FROM llm_profiles ORDER BY id`)
+	return d.ListProfilesContext(context.Background())
+}
+
+func (d *DB) ListProfilesContext(ctx context.Context) ([]*LLMProfile, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := d.QueryContext(ctx, `SELECT `+profileCols+` FROM llm_profiles ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}

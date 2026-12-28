@@ -216,3 +216,52 @@ func TestAssetInterceptCandidates(t *testing.T) {
 		}
 	}
 }
+
+func TestIDNBlockRulesPerLabelFallback(t *testing.T) {
+	// Block rules for an IDN domain must match hosts whose sibling label is
+	// refused by whole-name IDNA (underscore, leading hyphen, "--" at 3-4,
+	// invalid punycode, ideographic dot), while task allow rules stay strict
+	// whole-name only.
+	refusedHosts := []string{
+		"a_b.ไทย.example.com",
+		"-a.ไทย.example.com",
+		"ab--c.ไทย.example.com",
+		"xn--zz.ไทย.example.com",
+		"a_b.ไทย\u3002example.com",
+		"a_b.xn--o3cw4h.example.com",
+	}
+	for _, pat := range []string{"ไทย.example.com", "xn--o3cw4h.example.com"} {
+		suffixBlock := []AssetInterceptRule{rule("domain_suffix", pat, true)}
+		fuzzyBlock := []AssetInterceptRule{rule("fuzzy_domain", pat, true)}
+		for _, host := range refusedHosts {
+			if d := EvaluateAssetGate(suffixBlock, nil, []string{host}, nil, nil); d.Allowed {
+				t.Errorf("domain_suffix block %q missed %q", pat, host)
+			}
+			if d := EvaluateAssetGate(fuzzyBlock, nil, []string{host}, nil, nil); d.Allowed {
+				t.Errorf("fuzzy_domain block %q missed %q", pat, host)
+			}
+		}
+		// Unrelated hosts must not match.
+		if d := EvaluateAssetGate(suffixBlock, nil, []string{"a_b.ไทย.example.com.evil.net"}, nil, nil); !d.Allowed {
+			t.Errorf("domain_suffix block %q falsely matched evil lookalike", pat)
+		}
+	}
+
+	// exact_domain block rule in punycode matches Unicode host with refused label.
+	exactBlock := []AssetInterceptRule{rule("exact_domain", "a_b.xn--o3cw4h.example.com", true)}
+	if d := EvaluateAssetGate(exactBlock, nil, []string{"a_b.ไทย.example.com"}, nil, nil); d.Allowed {
+		t.Fatal("exact_domain block rule missed Unicode host with underscore label")
+	}
+
+	// Task allow rules keep strict whole-name matching and must NOT widen to
+	// hosts that whole-name IDNA refuses.
+	allowSuffix := []AssetInterceptRule{{Kind: "domain_suffix", Pattern: "xn--o3cw4h.example.com", Enabled: true, Action: "allow"}}
+	if d := EvaluateAssetGate(nil, allowSuffix, []string{"www.ไทย.example.com"}, nil, nil); !d.Allowed {
+		t.Fatalf("allow rule should still allow valid IDN host: %+v", d)
+	}
+	for _, host := range []string{"a_b.ไทย.example.com", "-a.ไทย.example.com", "ab--c.ไทย.example.com"} {
+		if d := EvaluateAssetGate(nil, allowSuffix, []string{host}, nil, nil); d.Allowed {
+			t.Errorf("allow rule widened to IDNA-refused host %q", host)
+		}
+	}
+}

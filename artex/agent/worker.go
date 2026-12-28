@@ -311,7 +311,10 @@ func proxyEnvForTask(proxyAddr, caCert string, taskID int64) []string {
 }
 
 // proxyEnvForTaskID is proxyEnvForTask for any valid capture task identifier
-// (numeric task IDs and retest session owners such as "retest-<convID>").
+// (numeric task IDs and retest session owners such as "retest-<convID>"). When
+// no task ID is present and proxyAddr matches the registered recording proxy,
+// it uses the authenticated internal panel proxy URL instead of the legacy
+// unsigned pace marker.
 func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 	if proxyAddr == "" {
 		return nil
@@ -323,6 +326,8 @@ func proxyEnvForTaskID(proxyAddr, caCert, taskID string) []string {
 		}
 		if marked != "" && marked != proxyAddr {
 			proxyAddr = marked
+		} else if panel := RecordingProxyPanelURLFor(proxyAddr); panel != "" && panel != proxyAddr {
+			proxyAddr = panel
 		} else {
 			proxyAddr = egress.MarkProxyURL(proxyAddr)
 		}

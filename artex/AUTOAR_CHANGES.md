@@ -1,7 +1,7 @@
 # Changes in this copy of ARTEX
 
-This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `4b4d6495` of 27 December 2026, changed on
-2026-12-27 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
+This is a modified copy of [ARTEX](https://github.com/BaaRai/ARTEX), at its commit `10acfe87` of 28 December 2026, changed on
+2026-12-28 to run as the hunt engine of AutoAR. It stays under the GNU AGPL v3 (see `LICENSE`). The file `UPSTREAM` holds the id
 of the last commit of the original that was looked at.
 
 **The agents are the original's.** Their number, names, roles, goals, prompts, tools, skills, triggers and order of work are not
@@ -325,6 +325,17 @@ Most of the rest applies only when `AUTOAR_HUNT_SECRET` is set; the scope guard 
     signals, the proxies and the causal leads are those of all scope entries, as in the original.
   - The note of a retest does not replace such a doubt (`db/finding_retests.go`).
 - **How much source was read** (`agent/source_exposure.go`): the source is measured as the user of the run, like every other file of it.
+
+- **Sign-in at the recording proxy** (`egress/pace.go`, `traffic/capture.go`, `traffic/scope_guard.go`): the original lets nobody in without a
+  signature. The mark that names the hunt or chat of a WebFetch carries the signature of the engine behind it.
+- **Text that nobody can read** (`intercept/target_gate.go`): the original refuses a command whose hosts it cannot make out. Behind the scope guard such a
+  command runs, because the guard decides on every connection it opens.
+- **Other ways to delete a tree** (`db/autoar_rules.go`): the original refuses every `rmtree`, `find -delete` and the like. Here an agent may use them in the
+  folders of its hunt and in `/tmp`, as `rm -rf`.
+- **Passwords of declared accounts** (`db/task_credentials.go`): as in the original, an agent cannot replace a password that a person gave. An account that
+  it registered for a person stays declared, and its password can be saved again. The original makes it the agent's.
+- **Replaced files** (`server/autoar_upload_owner_unix.go`): an upload over a file of a hunt keeps the owner of that file.
+- **Search in goals** (`server/task_list.go`): a reader finds by the texts as they are shown, and gets goals in full, since half a secret is not recognised.
 
 ## Database
 

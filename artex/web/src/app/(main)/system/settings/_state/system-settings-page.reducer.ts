@@ -1,6 +1,19 @@
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type { Settings } from "@/lib/types";
 
+/**
+ * True when Global proxy is configured while sandbox mode is required and the
+ * runner explicitly reports that ARTEX_EGRESS_UPSTREAM_PROXY is not set.
+ */
+export function showSandboxGlobalProxyWarning(settings: Settings | undefined, proxyRouteKnown = true): boolean {
+  if (!settings || !proxyRouteKnown) return false;
+  return (
+    Boolean(settings.global_proxy) &&
+    settings.sandbox_mode === "required" &&
+    settings.egress_upstream_proxy_configured === false
+  );
+}
+
 /** On/off switches that save immediately (optimistic, reverted on failure). */
 export type SettingsSwitches = {
   trafficCapture: boolean;

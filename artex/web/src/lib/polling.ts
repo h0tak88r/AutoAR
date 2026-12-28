@@ -1,3 +1,49 @@
+// Concurrent refreshes of the same resource share one request. Separate loaders
+// can refresh independently, even when one resource takes longer to respond.
+export function createNonOverlappingLoader(load: () => Promise<void>): () => Promise<void> {
+  let pending: Promise<void> | undefined;
+  return () => {
+    pending ??= Promise.resolve()
+      .then(load)
+      .finally(() => {
+        pending = undefined;
+      });
+    return pending;
+  };
+}
+
+// Abort a stale or superseded read and settle its caller even if the network ignores abort.
+export function loadWithDeadline<T>(
+  load: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): Promise<T> {
+  const controller = new AbortController();
+  let cleanup: (() => void) | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    const cancel = (reason: unknown) => {
+      controller.abort(reason);
+      reject(reason);
+    };
+    const onAbort = () => cancel(parentSignal?.reason ?? new Error("Request cancelled"));
+    if (parentSignal?.aborted) {
+      onAbort();
+      return;
+    }
+    const timer = setTimeout(() => cancel(new Error("Request timed out")), timeoutMs);
+    parentSignal?.addEventListener("abort", onAbort, { once: true });
+    cleanup = () => {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener("abort", onAbort);
+    };
+  });
+  const request = Promise.resolve().then(() => {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    return load(controller.signal);
+  });
+  return Promise.race([request, deadline]).finally(cleanup);
+}
+
 // Background browser tabs must not keep downloading snapshots. A poll that
 // returns a promise completes before the next interval starts; focus refreshes
 // immediately, without creating a second request while one is still running.

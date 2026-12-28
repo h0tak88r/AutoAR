@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -20,8 +21,8 @@ import (
 	"time"
 )
 
-// EnvEgressUpstreamProxy names an operator's HTTP or SOCKS5 proxy. When it is
-// set, every connection of a task to a target leaves through that proxy
+// EnvEgressUpstreamProxy names an operator's HTTP, HTTPS, or SOCKS5 proxy. When
+// it is set, every connection of a task to a target leaves through that proxy
 // (docs/SANDBOX.md). Empty keeps the direct connection.
 const EnvEgressUpstreamProxy = "ARTEX_EGRESS_UPSTREAM_PROXY"
 
@@ -54,19 +55,21 @@ func upstreamProxyError(what string) error {
 // The policy has checked and pinned a target before it gets here, and the proxy
 // receives that address, never a name: it has nothing left to resolve or choose.
 type upstreamProxy struct {
-	scheme  string // http or socks5
-	user    *url.Userinfo
-	addr    netip.AddrPort // checked and pinned by UseUpstreamProxy
-	timeout time.Duration
+	scheme     string // http, https, or socks5
+	serverName string // hostname or IP for HTTPS proxy TLS verification
+	user       *url.Userinfo
+	addr       netip.AddrPort // checked and pinned by UseUpstreamProxy
+	timeout    time.Duration
+	tlsConfig  *tls.Config // optional test override; nil uses system roots and TLS 1.2+
 }
 
 // ParseUpstreamProxy checks a non-empty value of EnvEgressUpstreamProxy without
 // resolving its host. No error repeats the value, which may hold a password.
 func ParseUpstreamProxy(raw string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "socks5") || u.Hostname() == "" ||
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.Hostname() == "" ||
 		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return nil, errors.New(EnvEgressUpstreamProxy + " must be http://[user:password@]host:port or socks5://[user:password@]host:port, with special characters of the user name and password percent-encoded; no other scheme is supported")
+		return nil, errors.New(EnvEgressUpstreamProxy + " must be http://[user:password@]host:port, https://[user:password@]host:port, or socks5://[user:password@]host:port, with special characters of the user name and password percent-encoded; no other scheme is supported")
 	}
 	if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
 		return nil, errors.New(EnvEgressUpstreamProxy + " needs a port from 1 to 65535")
@@ -111,8 +114,15 @@ func (p *EgressPolicy) UseUpstreamProxy(ctx context.Context, raw string) error {
 		p.Never = append(p.Never, netip.PrefixFrom(addrs[i], addrs[i].BitLen()))
 	}
 	port, _ := strconv.ParseUint(u.Port(), 10, 16) // checked by ParseUpstreamProxy
+	serverName := strings.TrimSuffix(u.Hostname(), ".")
+	if _, err := netip.ParseAddr(serverName); err != nil {
+		serverName = strings.TrimSuffix(ScopeDomainASCII(toLowerFast(serverName)), ".")
+	}
 	p.upstream = &upstreamProxy{
-		scheme: u.Scheme, user: u.User, timeout: upstreamProxyTimeout,
+		scheme:     u.Scheme,
+		serverName: serverName,
+		user:       u.User,
+		timeout:    upstreamProxyTimeout,
 		// IPv4 first, as for a target.
 		addr: netip.AddrPortFrom(addrs[max(0, slices.IndexFunc(addrs, netip.Addr.Is4))], uint16(port)),
 	}
@@ -135,9 +145,26 @@ func (u *upstreamProxy) dial(ctx context.Context, _, addr string) (net.Conn, err
 	}
 	raw := conn
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-	if u.scheme == "http" {
+	switch u.scheme {
+	case "http":
 		conn, err = u.connect(raw, target)
-	} else {
+	case "https":
+		var tlsCfg *tls.Config
+		if u.tlsConfig != nil {
+			tlsCfg = u.tlsConfig.Clone()
+		} else {
+			tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12}
+		}
+		if tlsCfg.ServerName == "" {
+			tlsCfg.ServerName = u.serverName
+		}
+		tlsConn := tls.Client(raw, tlsCfg)
+		if err = tlsConn.HandshakeContext(ctx); err != nil {
+			err = upstreamProxyError("failed the TLS handshake")
+		} else {
+			conn, err = u.connect(tlsConn, target)
+		}
+	default:
 		err = u.socks5(raw, target)
 	}
 	if !stop() {

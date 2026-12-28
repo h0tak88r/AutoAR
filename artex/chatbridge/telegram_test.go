@@ -125,6 +125,9 @@ func TestTruncateUTF16(t *testing.T) {
 		// An emoji is two UTF-16 units and is never split.
 		{"ab😀cd", 5, "ab😀…"},
 		{"ab😀cd", 4, "ab…"},
+		{"hello", 0, ""},
+		{"hello", 1, "…"},
+		{"😀", 1, "…"},
 	}
 	for _, c := range cases {
 		if got := truncateUTF16(c.in, c.n); got != c.want {

@@ -1,6 +1,8 @@
 package chatbridge
 
 import (
+	"bytes"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -36,17 +38,26 @@ const CodeOmitted = "[code block omitted, open ARTEX to see it]"
 const secretKey = `[a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|private[_-]?key|client[_-]?secret|credential|sessid|session[_-]?id|auth)[a-z0-9_.-]*`
 
 var (
-	indentedCodeRe = regexp.MustCompile(`(?m)(?:^(?: {4}|\t)[^\n]*(?:\n|$))+`)
-	privateKeyRe   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
-	urlSchemeRe    = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
-	authHeaderRe   = regexp.MustCompile(`(?im)\b((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token)(\s*:\s*)[^\r\n]+`)
-	bearerRe       = regexp.MustCompile(`(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	curlUserRe     = regexp.MustCompile(`(?i)((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=))(?:"[^"\n]*"|'[^'\n]*'|\S+)`)
-	jwtRe          = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`)
-	apiKeyRe       = regexp.MustCompile(`\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})`)
-	sessionIDRe    = regexp.MustCompile(`(?i)\b((?:[a-z0-9_-]+\.)?sid|[a-z0-9_]*sess[a-z0-9_]*)(\s*=\s*)[^\s"',;&]+`)
-	secretKVRe     = regexp.MustCompile(`(?i)\b(` + secretKey + `)(["']?\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;&]+)`)
+	indentedCodeRe   = regexp.MustCompile(`(?m)(?:^(?: {4}|\t)[^\n]*(?:\n|$))+`)
+	privateKeyRe     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`)
+	urlSchemeRe      = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://`)
+	authHeaderRe     = regexp.MustCompile(`(?im)\b((?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token)(\s*:\s*)[^\r\n]+`)
+	bearerRe         = regexp.MustCompile(`(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	curlUserRe       = regexp.MustCompile(`(?i)((?:^|\s)(?:-u|--user|--proxy-user)(?:\s+|=))(?:"[^"\n]*"|'[^'\n]*'|\S+)`)
+	jwtRe            = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`)
+	apiKeyRe         = regexp.MustCompile(`\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})`)
+	sessionIDRe      = regexp.MustCompile(`(?i)\b((?:[a-z0-9_-]+\.)?sid|[a-z0-9_]*sess[a-z0-9_]*)(\s*=\s*)[^\s"',;&]+`)
+	secretKVRe       = regexp.MustCompile(`(?i)\b(` + secretKey + `)(\\?["']?\s*[:=]\s*)(\\"(?:[^"\\\n]|\\\\\\\\|\\\\\\"|\\\\[^"\\\n]|\\[^"\\\n])*\\"|\\'(?:[^'\\\n]|\\\\\\\\|\\\\\\'|\\\\[^'\\\n]|\\[^'\\\n])*\\'|"[^"\n\\]*(?:\\.[^"\n\\]*)*"|'[^'\n\\]*(?:\\.[^'\n\\]*)*'|[^\s"',;&]+)`)
+	secretKeyNameRe  = regexp.MustCompile(`(?i)^` + secretKey + `$`)
+	authHeaderNameRe = regexp.MustCompile(`(?i)^(?:(?:proxy-)?authorization|cookie|set-cookie|x-api-key|x-auth-token)$`)
 )
+
+// IsSecretFieldName reports whether a JSON key or header name looks like a
+// credential field whose value must be masked in chat bridge excerpts.
+func IsSecretFieldName(name string) bool {
+	name = strings.TrimSpace(name)
+	return secretKeyNameRe.MatchString(name) || authHeaderNameRe.MatchString(name)
+}
 
 // containerPrefix holds the characters that may stand before a fence inside a
 // blockquote or a list item.
@@ -206,6 +217,11 @@ func lineEnd(s string, p int) int {
 // found in the original text and those that overlap are masked as one, so a
 // secret that contains or runs into another one leaves no part readable.
 func MaskSecrets(text string, secrets []string) string {
+	out, _ := maskSecretsCheck(text, secrets)
+	return out
+}
+
+func maskSecretsCheck(text string, secrets []string) (string, bool) {
 	var spans [][2]int
 	for _, s := range secrets {
 		if s == "" {
@@ -220,6 +236,9 @@ func MaskSecrets(text string, secrets []string) string {
 			from += i + 1
 		}
 	}
+	if len(spans) == 0 {
+		return text, false
+	}
 	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
 	var out strings.Builder
 	end := 0
@@ -231,37 +250,97 @@ func MaskSecrets(text string, secrets []string) string {
 		end = max(end, sp[1])
 	}
 	out.WriteString(text[end:])
-	return out.String()
+	return out.String(), true
+}
+
+func jsonEscapeString(s string, escapeHTML bool) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(escapeHTML)
+	if enc.Encode(s) != nil {
+		return s
+	}
+	raw := strings.TrimSpace(buf.String())
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		return raw[1 : len(raw)-1]
+	}
+	return s
+}
+
+func expandSecretVariants(secrets []string) []string {
+	out := make([]string, 0, len(secrets))
+	seen := make(map[string]struct{}, len(secrets)*2)
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		if _, ok := seen[v]; ok {
+			return
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	for _, s := range secrets {
+		// Very short values (a PIN, "admin") would mask ordinary words.
+		if s = strings.TrimSpace(s); utf8.RuneCountInString(s) < 4 {
+			continue
+		}
+		add(s)
+		// Also match JSON-escaped forms (both 1-level and nested 2-level, with
+		// and without HTML escaping) so credentials containing quotes or
+		// backslashes cannot escape masking when serialized in JSON.
+		for _, escapeHTML := range []bool{false, true} {
+			esc1 := jsonEscapeString(s, escapeHTML)
+			add(esc1)
+			if esc1 != s {
+				add(jsonEscapeString(esc1, escapeHTML))
+			}
+		}
+	}
+	return out
 }
 
 // SafeText prepares untrusted text for a chat message: it drops code, masks
 // secrets and cuts the result to maxRunes runes (0 = no cut), marking a cut
 // with an ellipsis.
 func SafeText(text string, secrets []string, maxRunes int) string {
-	out := strings.ReplaceAll(text, "\r\n", "\n")
-	out = dropFencedCode(out)
-	out = indentedCodeRe.ReplaceAllString(out, CodeOmitted+"\n")
-	out = privateKeyRe.ReplaceAllString(out, Redacted)
-	long := make([]string, 0, len(secrets))
-	for _, s := range secrets {
-		// Very short values (a PIN, "admin") would mask ordinary words.
-		if s = strings.TrimSpace(s); utf8.RuneCountInString(s) >= 4 {
-			long = append(long, s)
+	out, _ := SafeTextCheck(text, secrets, maxRunes)
+	return out
+}
+
+// SafeTextCheck runs SafeText and also reports whether any filtering step
+// redacted a value, omitted a code block, normalized line endings, trimmed
+// boundary whitespace, or truncated the output.
+func SafeTextCheck(text string, secrets []string, maxRunes int) (out string, changed bool) {
+	out = text
+	apply := func(next string) {
+		if next != out {
+			changed = true
+			out = next
 		}
 	}
-	out = MaskSecrets(out, long)
-	out = maskURLUserinfo(out)
-	out = authHeaderRe.ReplaceAllString(out, "${1}${2}"+Redacted)
-	out = bearerRe.ReplaceAllString(out, "${1}${2}"+Redacted)
-	out = curlUserRe.ReplaceAllString(out, "${1}"+Redacted)
-	out = jwtRe.ReplaceAllString(out, Redacted)
-	out = apiKeyRe.ReplaceAllString(out, Redacted)
-	out = sessionIDRe.ReplaceAllString(out, "${1}${2}"+Redacted)
-	out = secretKVRe.ReplaceAllString(out, "${1}${2}"+Redacted)
-	out = strings.TrimSpace(out)
+	apply(strings.ReplaceAll(out, "\r\n", "\n"))
+	apply(dropFencedCode(out))
+	apply(indentedCodeRe.ReplaceAllString(out, CodeOmitted+"\n"))
+	apply(privateKeyRe.ReplaceAllString(out, Redacted))
+	long := expandSecretVariants(secrets)
+	if masked, hit := maskSecretsCheck(out, long); hit {
+		changed = true
+		out = masked
+	}
+	apply(maskURLUserinfo(out))
+	apply(authHeaderRe.ReplaceAllString(out, "${1}${2}"+Redacted))
+	apply(bearerRe.ReplaceAllString(out, "${1}${2}"+Redacted))
+	apply(curlUserRe.ReplaceAllString(out, "${1}"+Redacted))
+	apply(jwtRe.ReplaceAllString(out, Redacted))
+	apply(apiKeyRe.ReplaceAllString(out, Redacted))
+	apply(sessionIDRe.ReplaceAllString(out, "${1}${2}"+Redacted))
+	apply(secretKVRe.ReplaceAllString(out, "${1}${2}"+Redacted))
+	apply(strings.TrimSpace(out))
 	if maxRunes > 0 && utf8.RuneCountInString(out) > maxRunes {
+		changed = true
 		r := []rune(out)
 		out = strings.TrimSpace(string(r[:maxRunes-1])) + "…"
 	}
-	return out
+	return out, changed
 }
