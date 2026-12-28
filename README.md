@@ -1148,7 +1148,7 @@ Hosting providers suspend servers that send scan traffic. **Settings ▸ Scans &
   accounts or money. The API keys a scan uses (Shodan, GitHub …) go with it, so use servers you trust.
 - The SSH keys are stored encrypted, which needs `AUTOAR_HUNT_SECRET`. A node whose host key changes is
   refused until you remove it and add it again.
-- Hunts and the monitors do not use the nodes.
+- Still sent from this server: hunts, the monitors, the fingerprinting of live hosts and re-checks of findings.
 
 `AUTOAR_NODE_IMAGE` names another image, for example your own build.
 

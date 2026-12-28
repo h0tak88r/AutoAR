@@ -157,10 +157,7 @@ func nucleiTemplateRun(ctx context.Context, targetFile, templatePath, outPath st
 	if err := addNodeTemplate(&job, files, templatePath); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-		return err
-	}
-	out, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	out, err := appendToResult(outPath)
 	if err != nil {
 		return err
 	}
@@ -179,6 +176,28 @@ func nucleiTemplateRun(ctx context.Context, targetFile, templatePath, outPath st
 		return nil
 	}}
 	return runNodeJob(ctx, &job, files, take)
+}
+
+// appendToResult opens a file of the results folder to add to it. The path cannot lead out of
+// that folder, whatever is in it.
+func appendToResult(file string) (*os.File, error) {
+	dir := utils.GetResultsDir()
+	name, err := filepath.Rel(dir, file)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return nil, err
+	}
+	return root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 }
 
 // addNodeTemplate sends a template, or a folder of them, with a job. One that is not on the

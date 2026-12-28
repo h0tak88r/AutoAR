@@ -129,13 +129,12 @@ func (f *FrameWriter) send(fr Frame) error {
 	if err != nil {
 		return err
 	}
-	// A line break first: something else may have printed half a line.
-	line := make([]byte, 0, len(frameMark)+len(raw)+2)
-	line = append(append(append(append(line, '\n'), frameMark...), raw...), '\n')
-	if len(line) > maxFrameSize {
+	if len(raw) > maxFrameSize-len(frameMark)-2 {
 		return fmt.Errorf("a %s message of %d bytes is too large", fr.T, len(raw))
 	}
-	_, err = f.w.Write(line)
+	// A line break first: something else may have printed half a line.
+	line := append([]byte("\n"+frameMark), raw...)
+	_, err = f.w.Write(append(line, '\n'))
 	return err
 }
 

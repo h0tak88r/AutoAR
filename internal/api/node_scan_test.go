@@ -563,7 +563,7 @@ func TestNoScanFallsBackToThisServer(t *testing.T) {
 	if status != "failed" || !strings.Contains(logText, "Docker is not installed") || !strings.Contains(logText, "dead: ") || strings.Contains(logText, "ran on the main server") {
 		t.Errorf("%s\n%s", status, logText)
 	}
-	err := nucleiTemplateRun(context.Background(), writeTemp(t, "a.example.com\n"), writeTemp(t, "id: x\n"), filepath.Join(t.TempDir(), "out"), 5, nil)
+	err := nucleiTemplateRun(context.Background(), writeTemp(t, "a.example.com\n"), writeTemp(t, "id: x\n"), filepath.Join(utils.GetResultsDir(), "out"), 5, nil)
 	if err == nil || !strings.Contains(err.Error(), "no scan node") {
 		t.Errorf("a sweep: %v", err)
 	}
@@ -604,7 +604,7 @@ func writeTemp(t *testing.T, text string) string {
 func TestSweepBatchesOnANode(t *testing.T) {
 	withTestNodes(t)
 	startTestNode(t).add(t, "one")
-	tpl, out := writeTemp(t, "id: x\n"), filepath.Join(t.TempDir(), "sweep", "out.json")
+	tpl, out := writeTemp(t, "id: x\n"), filepath.Join(utils.GetResultsDir(), "sweep", "out.json")
 	var got []*output.ResultEvent
 	for _, hosts := range []string{"a.example.com\nb.example.com\n", "c.example.com\n"} {
 		if err := nucleiTemplateRun(context.Background(), writeTemp(t, hosts), tpl, out, 7, func(e *output.ResultEvent) { got = append(got, e) }); err != nil {
@@ -634,10 +634,18 @@ func TestSweepBatchesOnANode(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the engine broke") {
 		t.Errorf("a batch that broke: %v", err)
 	}
+	outside := filepath.Join(utils.GetResultsDir(), "..", "out.json")
+	if err := nucleiTemplateRun(context.Background(), writeTemp(t, "a.example.com\n"), tpl, outside, 7, nil); err == nil {
+		t.Error("hits were written outside the results folder")
+	}
+	if _, err := os.Stat(outside); err == nil {
+		t.Error("a file outside the results folder")
+	}
 }
 
 // The real image, started by a real docker. It needs both on this computer, so it runs only
-// where AUTOAR_TEST_NODE_IMAGE names the image.
+// where AUTOAR_TEST_NODE_IMAGE names the image. AUTOAR_TEST_NODE_ADDRESS is a public address
+// of this computer: nuclei sends nothing to private ones.
 func TestNodeWithDocker(t *testing.T) {
 	image := os.Getenv("AUTOAR_TEST_NODE_IMAGE")
 	if image == "" {
@@ -649,18 +657,26 @@ func TestNodeWithDocker(t *testing.T) {
 	n.real = true
 	n.add(t, "docker")
 
-	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "a page of the test") }))
+	ln, err := net.Listen("tcp", net.JoinHostPort(os.Getenv("AUTOAR_TEST_NODE_ADDRESS"), "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "a page of the test") }))
+	site.Listener.Close()
+	site.Listener = ln
+	site.Start()
 	defer site.Close()
 	tpl := writeTemp(t, "id: node-test\ninfo:\n  name: Test\n  author: test\n  severity: high\nhttp:\n  - method: GET\n    path: [\"{{BaseURL}}\"]\n    matchers:\n      - type: word\n        words: [a page of the test]\n")
 	hits := 0
-	if err := nucleiTemplateRun(context.Background(), writeTemp(t, site.URL+"\n"), tpl, filepath.Join(t.TempDir(), "out.json"), 5, func(*output.ResultEvent) { hits++ }); err != nil || hits != 1 {
+	if err := nucleiTemplateRun(context.Background(), writeTemp(t, site.URL+"\n"), tpl, filepath.Join(utils.GetResultsDir(), "out.json"), 5, func(*output.ResultEvent) { hits++ }); err != nil || hits != 1 {
 		t.Errorf("nuclei: %d hits, %v", hits, err)
 	}
 
-	if err := db.BatchInsertSubdomains("example.com", []string{"www.example.com"}, true); err != nil {
+	// One DNS question, and the answer goes through the tunnel into the database.
+	if err := db.BatchInsertSubdomains("github.com", []string{"www.github.com"}, true); err != nil {
 		t.Fatal(err)
 	}
-	body := `{"domain":"example.com"}`
+	body := `{"domain":"github.com"}`
 	id, _, err := invokeScanHandler(scanRouteHandlers["cnames"], []byte(body), "admin", &pendingLaunch{kind: scanLaunchKindRoute, name: "cnames", body: body}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -670,14 +686,11 @@ func TestNodeWithDocker(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}
 	status, logText := endOfScan(t, id)
-	t.Logf("%s\n%s", status, logText)
 	if status != "completed" || !strings.Contains(logText, "Running on scan node docker") {
-		t.Error("the scan did not run on the node")
+		t.Errorf("the scan did not run on the node: %s\n%s", status, logText)
 	}
-	if subs, err := db.ListSubdomainsWithStatus("example.com"); err != nil || len(subs) != 1 {
-		t.Errorf("%+v, %v", subs, err)
-	} else {
-		t.Logf("%+v", subs[0])
+	if subs, err := db.ListSubdomainsWithStatus("github.com"); err != nil || len(subs) != 1 || !strings.Contains(subs[0].CNAMEs, "github.com") {
+		t.Errorf("%+v, %v\n%s", subs, err, logText)
 	}
 }
 

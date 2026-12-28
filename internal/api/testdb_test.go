@@ -6,6 +6,7 @@ import (
 
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/db/pgtest"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 func TestMain(m *testing.M) {
@@ -13,6 +14,7 @@ func TestMain(m *testing.M) {
 		testWorkerMain()
 		return
 	}
+	utils.InstallScanLogCapture() // before a test that puts the log's writer back, which would undo it
 	pgtest.Main(m)
 }
 

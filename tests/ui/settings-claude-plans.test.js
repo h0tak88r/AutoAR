@@ -40,10 +40,10 @@ test('claude-plans tab icon exists in TAB_ICONS', () => {
 });
 
 test('claudePlansSection markup has the add-form and list container', () => {
-  assert.match(source, /id="claude-plan-form"/);
+  assert.match(source, /addForm\('claude-plan-form'/);
   assert.match(source, /id="claude-plans-list"/);
-  assert.match(source, /id="cp-label"/);
-  assert.match(source, /id="cp-token"/);
+  assert.match(source, /id: 'cp-label'/);
+  assert.match(source, /id: 'cp-token'/);
   assert.match(source, /Add account/);
 });
 
@@ -72,5 +72,5 @@ test('deleteClaudePlan is exposed on SettingsPage', () => {
 });
 
 test('token is type=password in the form', () => {
-  assert.match(source, /type="password"[^>]*id="cp-token"/);
+  assert.match(source, /id: 'cp-token'[^}]*secret: true/);
 });
