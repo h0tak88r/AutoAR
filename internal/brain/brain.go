@@ -33,6 +33,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/h0tak88r/AutoAR/internal/db"
 	"github.com/h0tak88r/AutoAR/internal/version"
 )
 
@@ -128,6 +129,7 @@ type Provider struct {
 	adminOnly bool              // serves only calls an admin started; never active or a fallback
 	cli       bool              // runs the local claude CLI instead of an HTTP API
 
+	anthropic  bool // Anthropic Messages API wire format instead of OpenAI chat
 	free       bool // no API of its own: the free models of the others, in turn
 	once       bool // no second try at the same model, the caller has others
 	noTraining bool // tell OpenRouter to leave out hosts that train on what they get
@@ -238,6 +240,18 @@ var providers = []Provider{
 		KeyURL:       "https://aistudio.google.com/apikey",
 		endpoint:     "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent",
 		gemini:       true,
+	},
+	{
+		ID:           "anthropic",
+		Name:         "Anthropic",
+		KeyEnv:       "ANTHROPIC_API_KEY",
+		ModelEnv:     "ANTHROPIC_MODEL",
+		DefaultModel: "claude-sonnet-4-20250514",
+		KeyURL:       "https://console.anthropic.com/settings/keys",
+		endpoint:     "https://api.anthropic.com/v1/messages",
+		maxOutput:    8192,
+		anthropic:    true,
+		tools:        true,
 	},
 	{ID: FreeProviderID, Name: "Free models", free: true},
 	claudeCodeProvider,
@@ -483,6 +497,10 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 		return p.freeReply(ctx, system, messages, opt)
 	}
 	key := p.Key()
+	var anthropicPoolID int64
+	if key == "" && p.anthropic {
+		key, anthropicPoolID = nextAnthropicKey()
+	}
 	if key == "" {
 		return Reply{}, fmt.Errorf("%w: %s has no API key — add it in Settings ▸ AI Providers", errNotConfigured, p.Name)
 	}
@@ -570,6 +588,9 @@ func (p Provider) ChatReply(ctx context.Context, system string, messages []Messa
 		return Reply{}, fmt.Errorf("%s (%s): %w", p.Name, model, err)
 	}
 	reply.Model, reply.billed = model, billed(raw)
+	if anthropicPoolID > 0 {
+		go func() { _ = db.TouchAnthropicKey(anthropicPoolID) }()
+	}
 	return reply, nil
 }
 
@@ -613,6 +634,35 @@ func (p Provider) buildRequest(model, system string, messages []Message, opt Opt
 		}
 		b, err := json.Marshal(req)
 		return fmt.Sprintf(p.endpoint, url.PathEscape(model)), b, err
+	}
+
+	if p.anthropic {
+		type anthropicMsg struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		}
+		aMsgs := make([]anthropicMsg, 0, len(messages))
+		for _, m := range messages {
+			if m.Role == "system" {
+				continue
+			}
+			aMsgs = append(aMsgs, anthropicMsg{Role: m.Role, Content: m.Content})
+		}
+		if len(aMsgs) == 0 {
+			aMsgs = append(aMsgs, anthropicMsg{Role: "user", Content: "."})
+		}
+		mt := maxTokens
+		if mt <= 0 {
+			mt = 4096
+		}
+		req := struct {
+			Model     string         `json:"model"`
+			System    string         `json:"system,omitempty"`
+			Messages  []anthropicMsg `json:"messages"`
+			MaxTokens int            `json:"max_tokens"`
+		}{Model: model, System: strings.TrimSpace(system), Messages: aMsgs, MaxTokens: mt}
+		b, err := json.Marshal(req)
+		return p.chatURL(), b, err
 	}
 
 	msgs := make([]Message, 0, len(messages)+1)
@@ -672,8 +722,10 @@ func (p Provider) post(ctx context.Context, endpoint, key string, body []byte) (
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if p.gemini {
-		// Header, not ?key= — a query-string key ends up in proxy logs and errors.
 		req.Header.Set("x-goog-api-key", key)
+	} else if p.anthropic {
+		req.Header.Set("x-api-key", key)
+		req.Header.Set("anthropic-version", "2023-06-01")
 	} else {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -728,6 +780,31 @@ func (p Provider) parseReply(raw []byte) (Reply, error) {
 			sb.WriteString(pt.Text)
 		}
 		text = sb.String()
+	} else if p.anthropic {
+		var r struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			StopReason string `json:"stop_reason"`
+			Error      *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return Reply{}, fmt.Errorf("unreadable response: %w", err)
+		}
+		if r.Error != nil && r.Error.Message != "" {
+			return Reply{}, errors.New(truncate(r.Error.Message, maxErrorDetail))
+		}
+		var sb strings.Builder
+		for _, block := range r.Content {
+			if block.Type == "text" {
+				sb.WriteString(block.Text)
+			}
+		}
+		text = sb.String()
+		filtered = r.StopReason == "content_filter"
 	} else {
 		var r struct {
 			Choices []struct {

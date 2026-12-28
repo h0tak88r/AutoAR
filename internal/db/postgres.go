@@ -657,6 +657,17 @@ func (p *PostgresDB) InitSchema() error {
 			created_at  TIMESTAMP DEFAULT NOW(),
 			UNIQUE(owner, label)
 		)`)
+	_, _ = p.pool.Exec(p.ctx, `
+		CREATE TABLE IF NOT EXISTS anthropic_keys (
+			id          BIGSERIAL PRIMARY KEY,
+			label       TEXT NOT NULL,
+			key         TEXT NOT NULL,
+			owner       TEXT NOT NULL DEFAULT '',
+			enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+			last_used_at TIMESTAMP,
+			created_at  TIMESTAMP DEFAULT NOW(),
+			UNIQUE(owner, label)
+		)`)
 
 	if os.Getenv("AUTOAR_SILENT") != "true" {
 		logger.GetLogger().Info("[OK] Database schema initialized")
@@ -2541,6 +2552,91 @@ func (p *PostgresDB) EnabledClaudePlanTokens() ([]ClaudePlanToken, error) {
 	for rows.Next() {
 		var t ClaudePlanToken
 		if err := rows.Scan(&t.ID, &t.Token); err != nil {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ── Anthropic API keys ──────────────────────────────────────────────────────
+
+func (p *PostgresDB) ListAnthropicKeys() ([]AnthropicKey, error) {
+	rows, err := p.pool.Query(p.ctx, `SELECT id, label, key, owner, enabled, last_used_at, created_at FROM anthropic_keys ORDER BY owner, label, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AnthropicKey
+	for rows.Next() {
+		var r AnthropicKey
+		if err := rows.Scan(&r.ID, &r.Label, &r.Key, &r.Owner, &r.Enabled, &r.LastUsedAt, &r.CreatedAt); err != nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresDB) ListAnthropicKeysOf(owner string) ([]AnthropicKey, error) {
+	rows, err := p.pool.Query(p.ctx, `SELECT id, label, key, owner, enabled, last_used_at, created_at FROM anthropic_keys WHERE owner = $1 ORDER BY label, id`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AnthropicKey
+	for rows.Next() {
+		var r AnthropicKey
+		if err := rows.Scan(&r.ID, &r.Label, &r.Key, &r.Owner, &r.Enabled, &r.LastUsedAt, &r.CreatedAt); err != nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresDB) InsertAnthropicKey(k AnthropicKey) (int64, error) {
+	var id int64
+	err := p.pool.QueryRow(p.ctx, `INSERT INTO anthropic_keys (label, key, owner, enabled) VALUES ($1, $2, $3, $4) RETURNING id`,
+		k.Label, k.Key, k.Owner, k.Enabled).Scan(&id)
+	return id, err
+}
+
+func (p *PostgresDB) SetAnthropicKeyEnabled(id int64, enabled bool) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE anthropic_keys SET enabled = $2 WHERE id = $1`, id, enabled)
+	return err
+}
+
+func (p *PostgresDB) TouchAnthropicKey(id int64) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE anthropic_keys SET last_used_at = NOW() WHERE id = $1`, id)
+	return err
+}
+
+func (p *PostgresDB) DeleteAnthropicKey(id int64) error {
+	_, err := p.pool.Exec(p.ctx, `DELETE FROM anthropic_keys WHERE id = $1`, id)
+	return err
+}
+
+func (p *PostgresDB) GetAnthropicKey(id int64) (*AnthropicKey, error) {
+	var r AnthropicKey
+	err := p.pool.QueryRow(p.ctx, `SELECT id, label, key, owner, enabled, last_used_at, created_at FROM anthropic_keys WHERE id = $1`, id).
+		Scan(&r.ID, &r.Label, &r.Key, &r.Owner, &r.Enabled, &r.LastUsedAt, &r.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (p *PostgresDB) EnabledAnthropicKeyTokens() ([]AnthropicKeyToken, error) {
+	rows, err := p.pool.Query(p.ctx, `SELECT id, key FROM anthropic_keys WHERE enabled ORDER BY last_used_at NULLS FIRST, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AnthropicKeyToken
+	for rows.Next() {
+		var t AnthropicKeyToken
+		if err := rows.Scan(&t.ID, &t.Key); err != nil {
 			continue
 		}
 		out = append(out, t)

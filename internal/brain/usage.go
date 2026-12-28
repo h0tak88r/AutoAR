@@ -72,6 +72,22 @@ func (p Provider) usageFields(raw []byte, u *Usage) {
 		}
 		return
 	}
+	if p.anthropic {
+		var r struct {
+			Usage struct {
+				InputTokens              int `json:"input_tokens"`
+				OutputTokens             int `json:"output_tokens"`
+				CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+				CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal(raw, &r) == nil {
+			u.PromptTokens = r.Usage.InputTokens
+			u.CompletionTokens = r.Usage.OutputTokens
+			u.CacheHitTokens = r.Usage.CacheReadInputTokens
+		}
+		return
+	}
 	var r struct {
 		Usage struct {
 			PromptTokens         int     `json:"prompt_tokens"`
