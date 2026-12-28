@@ -1482,6 +1482,11 @@ func TestBrowserProxyTargetGateDBOpsHonorCancellationAndUnblockClose(t *testing.
 							cols: []string{"snapshot"},
 							rows: [][]driver.Value{{[]byte("{}")}},
 						}, nil
+					case strings.Contains(query, "COALESCE(f.task_id,0) FROM finding_retests"): // AutoAR: RetestSourceTask
+						return &fakePolicySQLRows{
+							cols: []string{"task_id"},
+							rows: [][]driver.Value{{int64(0)}},
+						}, nil
 					case strings.Contains(query, "FROM finding_retests"):
 						return &fakePolicySQLRows{
 							cols: retestCols,
