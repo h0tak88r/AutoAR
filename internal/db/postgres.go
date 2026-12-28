@@ -646,6 +646,18 @@ func (p *PostgresDB) InitSchema() error {
 	`); idxErr != nil {
 		logger.GetLogger().Warnf("[WARN] Could not enforce unique scan artifact index: %v", idxErr)
 	}
+	_, _ = p.pool.Exec(p.ctx, `
+		CREATE TABLE IF NOT EXISTS claude_plans (
+			id          BIGSERIAL PRIMARY KEY,
+			label       TEXT NOT NULL,
+			token       TEXT NOT NULL,
+			owner       TEXT NOT NULL DEFAULT '',
+			enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+			last_used_at TIMESTAMP,
+			created_at  TIMESTAMP DEFAULT NOW(),
+			UNIQUE(owner, label)
+		)`)
+
 	if os.Getenv("AUTOAR_SILENT") != "true" {
 		logger.GetLogger().Info("[OK] Database schema initialized")
 	}
@@ -2449,6 +2461,91 @@ func (p *PostgresDB) UpdateBBPAccountToken(id int64, token string) error {
 func (p *PostgresDB) DeleteBBPAccount(id int64) error {
 	_, err := p.pool.Exec(p.ctx, `DELETE FROM bbp_accounts WHERE id = $1`, id)
 	return err
+}
+
+// ── Claude subscription plans ────────────────────────────────────────────────
+
+func (p *PostgresDB) ListClaudePlans() ([]ClaudePlan, error) {
+	rows, err := p.pool.Query(p.ctx, `SELECT id, label, token, owner, enabled, last_used_at, created_at FROM claude_plans ORDER BY owner, label, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClaudePlan
+	for rows.Next() {
+		var r ClaudePlan
+		if err := rows.Scan(&r.ID, &r.Label, &r.Token, &r.Owner, &r.Enabled, &r.LastUsedAt, &r.CreatedAt); err != nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresDB) ListClaudePlansOf(owner string) ([]ClaudePlan, error) {
+	rows, err := p.pool.Query(p.ctx, `SELECT id, label, token, owner, enabled, last_used_at, created_at FROM claude_plans WHERE owner = $1 ORDER BY label, id`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClaudePlan
+	for rows.Next() {
+		var r ClaudePlan
+		if err := rows.Scan(&r.ID, &r.Label, &r.Token, &r.Owner, &r.Enabled, &r.LastUsedAt, &r.CreatedAt); err != nil {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (p *PostgresDB) InsertClaudePlan(plan ClaudePlan) (int64, error) {
+	var id int64
+	err := p.pool.QueryRow(p.ctx, `INSERT INTO claude_plans (label, token, owner, enabled) VALUES ($1, $2, $3, $4) RETURNING id`,
+		plan.Label, plan.Token, plan.Owner, plan.Enabled).Scan(&id)
+	return id, err
+}
+
+func (p *PostgresDB) SetClaudePlanEnabled(id int64, enabled bool) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE claude_plans SET enabled = $2 WHERE id = $1`, id, enabled)
+	return err
+}
+
+func (p *PostgresDB) TouchClaudePlan(id int64) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE claude_plans SET last_used_at = NOW() WHERE id = $1`, id)
+	return err
+}
+
+func (p *PostgresDB) DeleteClaudePlan(id int64) error {
+	_, err := p.pool.Exec(p.ctx, `DELETE FROM claude_plans WHERE id = $1`, id)
+	return err
+}
+
+func (p *PostgresDB) GetClaudePlan(id int64) (*ClaudePlan, error) {
+	var r ClaudePlan
+	err := p.pool.QueryRow(p.ctx, `SELECT id, label, token, owner, enabled, last_used_at, created_at FROM claude_plans WHERE id = $1`, id).
+		Scan(&r.ID, &r.Label, &r.Token, &r.Owner, &r.Enabled, &r.LastUsedAt, &r.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (p *PostgresDB) EnabledClaudePlanTokens() ([]ClaudePlanToken, error) {
+	rows, err := p.pool.Query(p.ctx, `SELECT id, token FROM claude_plans WHERE enabled ORDER BY last_used_at NULLS FIRST, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ClaudePlanToken
+	for rows.Next() {
+		var t ClaudePlanToken
+		if err := rows.Scan(&t.ID, &t.Token); err != nil {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }
 
 // ── Dashboard users ──────────────────────────────────────────────────────────

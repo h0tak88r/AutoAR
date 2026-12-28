@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/h0tak88r/AutoAR/internal/db"
 )
 
 // Claude Code (the `claude` CLI) runs on the operator's own Claude plan, through
@@ -119,9 +121,15 @@ func (p Provider) claudeCodeReply(ctx context.Context, system string, messages [
 var errNoCLI = errors.New("the claude CLI is not installed in this image")
 
 // ready returns the plan token and the CLI's path, or what is missing.
+// It checks the env token first, then the pool of subscription accounts.
 func (p Provider) ready() (token, path string, err error) {
-	if token = p.Key(); token == "" {
-		return "", "", fmt.Errorf("%w: %s has no token — run `claude setup-token` and save it in Settings ▸ AI Providers", errNotConfigured, p.Name)
+	token = p.Key()
+	var poolID int64
+	if token == "" {
+		token, poolID = nextPlanToken()
+	}
+	if token == "" {
+		return "", "", fmt.Errorf("%w: %s has no token — run `claude setup-token` and save it in Settings ▸ AI Providers, or add a Claude plan in Settings ▸ Claude Plans", errNotConfigured, p.Name)
 	}
 	bin := strings.TrimSpace(os.Getenv(ClaudeCodeBinEnv))
 	if bin == "" {
@@ -129,6 +137,9 @@ func (p Provider) ready() (token, path string, err error) {
 	}
 	if path, err = exec.LookPath(bin); err != nil {
 		return "", "", fmt.Errorf("%s: %w (%v)", p.Name, errNoCLI, err)
+	}
+	if poolID > 0 {
+		go func() { _ = db.TouchClaudePlan(poolID) }()
 	}
 	return token, path, nil
 }
