@@ -221,6 +221,14 @@ func buildProgramsPayload() programsCachePayload {
 
 	wg.Wait()
 
+	// Last: it leaves out what the platforms have.
+	if progs, err := fetchExternalPrograms(all); err != nil {
+		log.Printf("[PROGRAMS] external programs fetch failed: %v", err)
+		fail(externalPlatform, err)
+	} else {
+		all = append(all, progs...)
+	}
+
 	// Overlay last-known-good scope from the program_scope DB table. This is the
 	// key persistence guarantee: a program previously fetched successfully keeps
 	// its real values on the dashboard even when this refresh's enrichment came

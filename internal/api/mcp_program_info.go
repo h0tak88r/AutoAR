@@ -87,18 +87,17 @@ func mcpProgramInfoView(platform, handle string, hidePrivate bool) map[string]an
 	out := map[string]any{"platform": platform, "handle": handle}
 
 	// Scope assets (in-scope domains/wildcards).
-	assets, webAssets := programScopeAssets(platform, handle)
+	assets, webAssets, excluded := programScopeShown(platform, handle)
 	if assets == nil {
 		assets = []string{}
 	}
 	out["scope_assets"] = assets
 	out["scope_targets"] = len(assets)
-	if list, err := db.ListProgramOutOfScopeAssets(platform, handle); err == nil && len(list) > 0 {
-		excluded := make([]string, 0, len(list))
-		for _, a := range list {
-			excluded = append(excluded, a.Asset)
-		}
+	if len(excluded) > 0 {
 		out["out_of_scope"] = excluded
+	}
+	if platform == externalPlatform {
+		out["note"] = "An external program: this is what a public list wrote down of it. scope_check, scans and hunts do not know it. Read its page (policy_url), then add it with program_import."
 	}
 
 	// Discovered subdomains from the corpus, under this program's scope roots.

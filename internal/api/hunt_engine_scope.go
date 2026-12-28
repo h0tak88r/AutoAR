@@ -416,7 +416,7 @@ func searchHuntPrograms(q string, limit int) []map[string]any {
 	for _, p := range huntProgramList() {
 		name, handle := strings.ToLower(p.Name), strings.ToLower(p.Handle)
 		switch {
-		case !validProgramRef(p.Platform, p.Handle):
+		case !validProgramRef(p.Platform, p.Handle), p.Platform == externalPlatform: // to be added first
 		case q == "":
 			hits = append(hits, hit{p, 1})
 		case handle == q || name == q:

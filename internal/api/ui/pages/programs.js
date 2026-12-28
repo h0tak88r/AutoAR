@@ -5,10 +5,10 @@
  const { NONE, count, icon, td, tag, amount, chips, programPage, onPlatform, ofProgram } = window.AssetsPage.cells;
  const { words } = window.AssetsPage;
 
- const PLATFORM_COLORS = { h1: '#2ecc71', bc: '#e67e22', it: '#9b8cff', ha: '#f472b6', sa: '#34d399', manual: '#93c5fd' };
- const PLATFORM_LABELS = { h1: 'H1', bc: 'BC', it: 'IT', ha: 'HA', sa: 'SA', manual: 'IMP' };
+ const PLATFORM_COLORS = { h1: '#2ecc71', bc: '#e67e22', it: '#9b8cff', ha: '#f472b6', sa: '#34d399', manual: '#93c5fd', ext: '#fbbf24' };
+ const PLATFORM_LABELS = { h1: 'H1', bc: 'BC', it: 'IT', ha: 'HA', sa: 'SA', manual: 'IMP', ext: 'EXT' };
  // Spelled out wherever there is room: "SA" on its own says nothing.
- const PLATFORM_NAMES = { h1: 'HackerOne', bc: 'Bugcrowd', it: 'Intigriti', ha: 'HackAdvisor', ywh: 'YesWeHack', bizone: 'BI.ZONE', sa: 'bugbounty.sa', cantina: 'Cantina', manual: 'Imported' };
+ const PLATFORM_NAMES = { h1: 'HackerOne', bc: 'Bugcrowd', it: 'Intigriti', ha: 'HackAdvisor', ywh: 'YesWeHack', bizone: 'BI.ZONE', sa: 'bugbounty.sa', cantina: 'Cantina', manual: 'Imported', ext: 'External' };
  const STATE_LABELS = {
  public_mode: 'Public',
  soft_launched: 'Private',
@@ -705,6 +705,7 @@
  <span style="display:inline-block;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700;background:var(--bg-raise);color:var(--text-secondary);border:1px solid var(--border);"><span style="display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:${PLATFORM_COLORS[p.platform] || PLATFORM_COLORS.h1}"></span>${badge}</span>
  ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="btn btn-ghost">Open ${window.uiIcon('external')}</a>` : ''}
  ${p.platform === 'manual' ? '<button type="button" class="btn btn-ghost" data-act="edit">Edit</button>' : ''}
+ ${p.platform === 'ext' ? '<button type="button" class="btn btn-primary" data-act="take" title="Check its scope and its rules and add it: then it can be hunted" disabled>Add program</button>' : ''}
  <button type="button" class="btn btn-ghost" data-act="copy" title="Copy the scope, the policy and the rest as text" disabled>${window.uiIcon('copy')} Copy all</button>
  <button type="button" class="tri-x" data-act="close" aria-label="Close">×</button>
  </div></div>
@@ -786,7 +787,7 @@
  // row's min-height is 0, so a long list (78 assets) shrank every row to nothing.
  const assetsHTML = assets.length
  ? `<div style="max-height:220px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:2px;font-family:'JetBrains Mono',ui-monospace,monospace;font-size:12px;">${assets.map((a) => `<div style="flex-shrink:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text-secondary);" title="${esc(a)}">${esc(a)}</div>`).join('')}</div>`
- : '<p class="tri-why fx-muted">No stored scope assets yet — run a scope sync to populate them.</p>';
+ : `<p class="tri-why fx-muted">${p.platform === 'ext' ? 'The list of external programs names no scope for it.' : 'No stored scope assets yet — run a scope sync to populate them.'}</p>`;
 
  const disc = d.discovered || {};
  const discTotal = Number(disc.total) || 0;
@@ -889,6 +890,8 @@
  const policy = window.apiFetch('/api/scope/program-policy?' + new URLSearchParams({ platform: p.platform || '', handle: p.handle || '' }));
  const copy = overlay.querySelector('[data-act="copy"]');
  copy.disabled = false;
+ const take = overlay.querySelector('[data-act="take"]');
+ if (take) take.disabled = false;
  (async () => {
  const sec = overlay.querySelector('#pd-policy');
  if (!sec) return;
@@ -952,6 +955,15 @@
  window.copyToClipboard(text).then(
  () => window.showToast('success', 'Copied', `${p.name || p.handle}: scope, ${whole ? 'policy and the rest' : 'rules and the rest. The policy could not be loaded'}.`),
  (err) => window.showToast('error', 'Not copied', (err && err.message) || String(err)));
+ return;
+ }
+ // An external program is only shown. The form of our own programs opens with what is known of it.
+ if (act === 'take') {
+ btn.disabled = true;
+ policy.catch(() => null).then((pol) => {
+ close();
+ window.OwnProgramPage.open('', { name: p.name, platform: p.external_platform, url: p.url, in_scope: assets.join('\n'), out_of_scope: (d.out_of_scope || []).join('\n'), rules: (pol && pol.text) || '' });
+ });
  return;
  }
  if (act === 'kill') { killForm.hidden = !killForm.hidden; btn.setAttribute('aria-expanded', String(!killForm.hidden)); if (!killForm.hidden) killForm.elements.reason.focus(); return; }

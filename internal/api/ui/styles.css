@@ -277,7 +277,8 @@ select option { background: var(--bg-card); color: var(--text-primary); }
 }
 
 .sidebar-nav {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   padding: 12px 10px;
   overflow-y: auto;
 }
@@ -449,6 +450,34 @@ select option { background: var(--bg-card); color: var(--text-primary); }
   align-items: center;
   gap: 10px;
 }
+
+/* The picture of the menu (Settings, System) has the room that the entries leave, and goes
+   away where that is too little. */
+.menu-picture {
+  flex: 0 100000 132px;
+  min-height: 0;
+  container-type: size;
+  pointer-events: none;
+}
+.menu-picture img {
+  display: block;
+  max-width: calc(100% - 20px);
+  height: calc(100% - 10px);
+  margin: 0 auto;
+  border-radius: 10px;
+  object-fit: contain;
+}
+@container (max-height: 64px) { .menu-picture img { display: none; } }
+/* On a laptop the entries move closer for it. */
+@media (min-width: 769px) and (max-height: 930px) {
+  .sidebar:not(.collapsed):has(.menu-picture:not([hidden])) :is(#nav-list > .nav-item, #nav-list .nav-group-head) { padding-block: 6px; }
+}
+@media (min-width: 769px) and (max-height: 850px) {
+  .sidebar:not(.collapsed):has(.menu-picture:not([hidden])) .sidebar-nav { padding-block: 4px; }
+  .sidebar:not(.collapsed):has(.menu-picture:not([hidden])) :is(#nav-list > .nav-item, #nav-list .nav-group-head) { padding-block: 3px; }
+}
+.menu-picture[hidden], .sidebar.collapsed .menu-picture { display: none; }
+.sidebar-logo, .sidebar-footer, .sidebar > .source-link { flex-shrink: 0; }
 
 /* The AGPL source offer: under the footer, and on the sign-in card. */
 .source-link {
@@ -3628,7 +3657,7 @@ button { -webkit-tap-highlight-color: transparent; }
   padding: 18px 20px; overflow-y: auto; overscroll-behavior: contain;
 }
 .ff-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.ff-field.ff-wide, .ff-err { grid-column: 1 / -1; }
+.ff-field.ff-wide, .op-form > .ff-wide, .ff-err { grid-column: 1 / -1; }
 .ff-field > span { font-size: 11.5px; font-weight: 600; color: var(--text-secondary); }
 .ff-field > span b { color: var(--accent-red); font-weight: 700; }
 .ff-field input, .ff-field select, .ff-field textarea {

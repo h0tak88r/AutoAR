@@ -23,6 +23,9 @@ type programPolicy struct {
 
 // programPolicyOf reads the stored policy, else asks the platform and keeps the answer.
 func programPolicyOf(platform, handle string) programPolicy {
+	if platform == externalPlatform {
+		return externalPolicy(handle)
+	}
 	out := programPolicy{URL: programPolicyURL(platform, handle)}
 	if p, ok, err := db.GetProgramPolicy(platform, handle); err == nil && ok && strings.TrimSpace(p.Policy) != "" {
 		out.Text, out.Source, out.UpdatedAt = p.Policy, "stored", p.UpdatedAt

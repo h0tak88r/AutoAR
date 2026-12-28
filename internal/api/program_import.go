@@ -93,18 +93,23 @@ func importedProgramSummaries() []ProgramSummary {
 	return out
 }
 
-// withImportedPrograms appends imported rows for an "all"/"manual" listing.
+// withImportedPrograms appends imported rows for an "all"/"manual" listing, in which an
+// external program that was added is one of them.
 func withImportedPrograms(programs []ProgramSummary, platform string) []ProgramSummary {
 	switch platform {
+	case externalPlatform, "external":
+		return withoutAddedExternals(programs, importedProgramSummaries())
 	case "", "all", importedPlatform, "imported":
 	default:
 		return programs
 	}
+	imported := importedProgramSummaries()
+	programs = withoutAddedExternals(programs, imported)
 	seen := map[string]bool{}
 	for _, p := range programs {
 		seen[p.Platform+"|"+strings.ToLower(p.Handle)] = true
 	}
-	for _, p := range importedProgramSummaries() {
+	for _, p := range imported {
 		if !seen[p.Platform+"|"+p.Handle] {
 			programs = append(programs, p)
 		}

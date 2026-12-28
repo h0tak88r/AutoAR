@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/h0tak88r/AutoAR/internal/bbcatalog"
 	"github.com/h0tak88r/AutoAR/internal/bugcrowd"
 	"github.com/h0tak88r/AutoAR/internal/db"
 )
@@ -37,6 +38,7 @@ func programsFrom(t *testing.T, answer func() (*http.Response, error)) {
 	t.Setenv("H1_TOKEN", "test-token")
 	db.SetDB(nil)
 	forget := func() {
+		bbcatalog.ForgetAs93()
 		liveProgramsMu.Lock()
 		liveProgramsCalls = map[string]*liveProgramsCall{}
 		liveProgramsMu.Unlock()
@@ -92,8 +94,9 @@ func TestProgramListSaysWhichPlatformGaveNothing(t *testing.T) {
 			if got := getPrograms(t, "h1"); got.Failed["h1"] != tc.want || got.Total != 0 || !got.HasH1 {
 				t.Fatalf("answer = %+v, want h1 %q", got, tc.want)
 			}
-			if got := buildProgramsPayload(); got.Failed["h1"] != tc.want || len(got.Failed) != 1 {
-				t.Fatalf("cached list: failed = %v, want only h1 %q", got.Failed, tc.want)
+			// The list of external programs needs no account.
+			if got := buildProgramsPayload(); got.Failed["h1"] != tc.want || got.Failed[externalPlatform] != tc.want || len(got.Failed) != 2 {
+				t.Fatalf("cached list: failed = %v, want h1 and external %q", got.Failed, tc.want)
 			}
 		})
 	}

@@ -181,6 +181,7 @@ var routesNotOverMCP = func() map[string]string {
 	add("deleting a domain takes everything known about it along, which only a person does", "DELETE /api/domains/:domain")
 
 	// It would add nothing
+	add("the picture in the corner of the menu", "GET /api/menu-picture")
 	add("a file from or for a person's computer; other actions give the same content",
 		"GET /api/assets/export", "GET /api/scans/:id/results/download", "GET /api/scans/:id/report", "GET /scan/:scan_id/download", "GET /api/programs/decisions/export",
 		"GET /api/report-templates/export", "POST /api/report-templates/import", "GET /api/money/export", "POST /api/money/import-statement", "POST /api/money/import-csv")
