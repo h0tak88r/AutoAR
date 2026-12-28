@@ -170,12 +170,18 @@ func DiscordRoute(id string) (kind, of string) {
 
 // DiscordConfigured reports whether a message of this category would be sent.
 func DiscordConfigured(id string) bool {
+	if relay.Load() != nil {
+		return true // the AutoAR that sent the scan knows
+	}
 	return !DiscordAllMuted() && !DiscordMuted(id) && len(discordTargets(id)) > 0
 }
 
 // SendDiscord sends a card to the channel of a category and answers why it did
 // not arrive. A card that is too long for one message goes as several.
 func SendDiscord(ctx context.Context, category string, card DiscordCard) error {
+	if r := relay.Load(); r != nil {
+		return r.Discord(false, category, card)
+	}
 	if !DiscordConfigured(category) {
 		return fmt.Errorf("no Discord channel or webhook for %q (Settings ▸ Notifications), or it is muted", category)
 	}
@@ -273,6 +279,10 @@ var (
 // QueueDiscord sends a card behind the back of the caller, one after the other.
 func QueueDiscord(category string, card DiscordCard) {
 	if !DiscordConfigured(category) || card.empty() {
+		return
+	}
+	if r := relay.Load(); r != nil {
+		_ = r.Discord(false, category, card)
 		return
 	}
 	discordQueueOnce.Do(func() {

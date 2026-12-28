@@ -199,6 +199,9 @@ func racePassLaunchSweep(batch []pdcpTemplate) bool {
 // says nothing about x.acme.com. Order: in scope and accepting submissions,
 // then in scope but paused/closed, then out of scope.
 func raceProgramsForHost(host string) []db.CatalogDomainMatch {
+	if w := workingForNode.Load(); w != nil {
+		return w.programsFor(host)
+	}
 	matches, err := db.SearchCatalogByDomain(host, 20)
 	if err != nil {
 		return nil

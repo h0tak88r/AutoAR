@@ -93,6 +93,9 @@ func ContentAt(path string) FileContent {
 // under the same key it replaces the one before. A file that cannot be stored is
 // listed all the same: StoreMissingScanFile takes it later.
 func SaveScanFile(art *ScanArtifact, content FileContent) error {
+	if asNodeWorker.Load() != nil {
+		return nil
+	}
 	p, err := scanFilesDB()
 	if err != nil {
 		return err
@@ -128,6 +131,9 @@ func SaveScanFile(art *ScanArtifact, content FileContent) error {
 
 // AppendScanArtifact lists a file under its scan without its content.
 func AppendScanArtifact(art *ScanArtifact) error {
+	if asNodeWorker.Load() != nil {
+		return nil
+	}
 	p, err := scanFilesDB()
 	if err != nil {
 		return err

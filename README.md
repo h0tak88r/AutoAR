@@ -1131,6 +1131,27 @@ name without an address again after 30 days. `ASSET_ADDRESSES=off` (setting or e
 questions, and without it they go on where they were.
 
 <a id="dashboard-settings"></a>
+### Scan Nodes
+
+Hosting providers suspend servers that send scan traffic. **Settings ▸ Scans & Timeouts ▸ Scan Nodes**
+(or MCP `scan_nodes`, admin only) lets other servers run the scans, so that this one does not.
+
+- A node needs SSH with a key, Docker and about 5 GB of free disk. AutoAR downloads its own image there,
+  in the version that runs here, and removes the one it downloaded before.
+- While at least one node is on, **every scan of the Scans page runs on the nodes** and none on this server.
+  If no node can take a scan, the scan fails and says why; it does not fall back to this server. With all
+  nodes off, scans run here again.
+- Logs, live hits and result files come back while a scan runs, and nothing stays on the node. Cancel stops
+  it there. A nuclei sweep sends one batch after the other, so Pause and Resume work as always.
+- Each scan gets a database login of its own through the SSH connection. It reads and writes targets,
+  subdomains and ports, and is dropped after the scan. It cannot read settings, users, findings, platform
+  accounts or money. The API keys a scan uses (Shodan, GitHub …) go with it, so use servers you trust.
+- The SSH keys are stored encrypted, which needs `AUTOAR_HUNT_SECRET`. A node whose host key changes is
+  refused until you remove it and add it again.
+- Hunts and the monitors do not use the nodes.
+
+`AUTOAR_NODE_IMAGE` names another image, for example your own build.
+
 ### Dashboard Settings
 
 The **Settings** page is the primary way to configure a running instance. Its tabs:

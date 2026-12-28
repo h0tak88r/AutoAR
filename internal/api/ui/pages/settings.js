@@ -428,7 +428,7 @@
  edit: fields(field({ id: 'bb-hunter-id-input', label: 'Your name at the platforms', hint: cfg.bb_hunter_id || 'e.g. your HackerOne handle' })) + actions(saveButton('saveBBHunterID()')),
  })))}
  ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}
- ${group('Scan Nodes', `<div id="scan-nodes-panel">${card(note('Loading…'))}</div>`, { act: button('Add node', 'showScanNodeForm()'), about: 'Remote VPSes that run nuclei and heavy scans, so the main server stays clean.' })}`)}
+ ${group('Scan Nodes', `<div id="scan-nodes-panel">${card(note('Loading…'))}</div>`, { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. Hunts are not affected.' })}`)}
 
  ${section('hunts', 'Hunts', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
  ${group('Hunt engine', card(huntRows()))}`)}
@@ -2562,7 +2562,10 @@
    }
  }
 
- // ── Scan nodes (remote VPSes for heavy scans) ──────────────────────────────
+ // ── Scan nodes: other servers that run the scans ────────────────────────────
+
+ let scanNodes = [];
+ let scanNodesTimer = null;
 
  function showScanNodeForm() {
    const panel = document.getElementById('scan-nodes-panel');
@@ -2574,43 +2577,56 @@
    form.className = 'st-card';
    form.innerHTML = `<div class="st-item"><div class="st-edit">
      <div class="st-fields">
-       <div class="st-field"><label for="sn-label">Label</label><div class="st-in"><input type="text" id="sn-label" class="form-control premium-input" placeholder="e.g. hetzner-scanner-1"></div></div>
+       <div class="st-field"><label for="sn-label">Label</label><div class="st-in"><input type="text" id="sn-label" class="form-control premium-input" placeholder="e.g. scanner-1"></div></div>
        <div class="st-field"><label for="sn-host">Host</label><div class="st-in"><input type="text" id="sn-host" class="form-control premium-input" placeholder="203.0.113.10"></div></div>
        <div class="st-field"><label for="sn-port">SSH port</label><div class="st-in"><input type="number" id="sn-port" class="form-control premium-input" value="22" min="1" max="65535"></div></div>
        <div class="st-field"><label for="sn-user">SSH user</label><div class="st-in"><input type="text" id="sn-user" class="form-control premium-input" value="root"></div></div>
        <div class="st-field"><label for="sn-key">SSH private key</label><div class="st-in"><textarea id="sn-key" class="form-control premium-input" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;..."></textarea></div></div>
      </div>
+     <div class="st-hint">The server needs Docker and about 5 GB of free disk. Use a key without a passphrase, made for this node only.</div>
      <div class="st-actions"><button class="btn-primary btn-sm" onclick="window.SettingsPage.saveScanNode()">Save</button> <button class="btn-flat btn-sm" onclick="document.getElementById('scan-node-form').style.display='none'">Cancel</button></div>
    </div></div>`;
    panel.parentNode.insertBefore(form, panel);
  }
 
+ // What a node is doing: [text, class of the chip].
+ function scanNodeState(n) {
+   if (!n.enabled) return ['Off', 'off'];
+   if (n.now) return [n.now === 'checking' ? 'Checking…' : 'Downloading AutoAR…', ''];
+   if (n.last_check_error) return ['Does not work', 'warn'];
+   if (!n.last_check_at) return ['Not checked yet', ''];
+   if (n.running) return [n.running === 1 ? 'Running 1 scan' : `Running ${n.running} scans`, 'ok'];
+   return ['Ready', 'ok'];
+ }
+
+ function scanNodeRow(n) {
+   const [state, cls] = scanNodeState(n);
+   const err = n.last_check_error ? `<div class="st-hint is-warn">${escValue(n.last_check_error)}</div>` : '';
+   const checked = n.last_check_at ? `Checked ${new Date(n.last_check_at).toLocaleString()}` : '';
+   return `<div class="st-card"><div class="st-item" data-sn-id="${Number(n.id)}">
+     <div class="st-row">
+       <div class="st-col"><strong>${escValue(n.label)}</strong> <span class="st-chip">${escValue(n.user)}@${escValue(n.host)}:${Number(n.port)}</span> <span class="st-chip ${cls}">${escValue(state)}</span></div>
+       <div class="st-col is-hint">${checked}</div>
+       <div class="st-col is-act">
+         <button class="btn-flat btn-xs" onclick="window.SettingsPage.checkScanNode(${Number(n.id)})">Check</button>
+         <button class="btn-flat btn-xs" onclick="window.SettingsPage.toggleScanNode(${Number(n.id)})">${n.enabled ? 'Disable' : 'Enable'}</button>
+         <button class="btn-flat btn-xs is-danger" onclick="window.SettingsPage.deleteScanNode(${Number(n.id)})">Remove</button>
+       </div>
+     </div>
+     ${err}
+   </div></div>`;
+ }
+
  async function loadScanNodes() {
    const panel = document.getElementById('scan-nodes-panel');
    if (!panel) return;
+   clearTimeout(scanNodesTimer);
    try {
      const data = await window.apiFetch('/api/scan-nodes');
-     const nodes = (data && data.nodes) || [];
-     if (!nodes.length) { panel.innerHTML = '<div class="st-card">' + note('No scan nodes yet. Add a remote VPS below.') + '</div>'; return; }
-     panel.innerHTML = nodes.map(n => {
-       const on = n.enabled ? 'ok' : 'off';
-       const health = n.healthy ? '<span class="st-chip ok">Healthy</span>' : '<span class="st-chip warn">Unhealthy</span>';
-       const ver = n.nuclei_version ? ` · nuclei ${escValue(n.nuclei_version)}` : '';
-       const err = n.last_check_error ? `<div class="st-hint is-warn">${escValue(n.last_check_error)}</div>` : '';
-       const checked = n.last_check_at ? `Checked ${new Date(n.last_check_at).toLocaleString()}` : 'Never checked';
-       return `<div class="st-card"><div class="st-item" data-sn-id="${n.id}">
-         <div class="st-row">
-           <div class="st-col"><strong>${escValue(n.label)}</strong> <span class="st-chip">${escValue(n.user)}@${escValue(n.host)}:${n.port}</span> <span class="st-chip ${on}">${n.enabled ? 'On' : 'Off'}</span> ${health}${ver}</div>
-           <div class="st-col is-hint">${checked}</div>
-           <div class="st-col is-act">
-             <button class="btn-flat btn-xs" onclick="window.SettingsPage.checkScanNode(${n.id})">Check</button>
-             <button class="btn-flat btn-xs" onclick="window.SettingsPage.toggleScanNode(${n.id})">${n.enabled ? 'Disable' : 'Enable'}</button>
-             <button class="btn-flat btn-xs is-danger" onclick="window.SettingsPage.deleteScanNode(${n.id}, '${escValue(n.label)}')">Remove</button>
-           </div>
-         </div>
-         ${err}
-       </div></div>`;
-     }).join('');
+     scanNodes = (data && data.nodes) || [];
+     panel.innerHTML = scanNodes.length ? scanNodes.map(scanNodeRow).join('')
+       : '<div class="st-card">' + note('No scan nodes: scans run on this server.') + '</div>';
+     if (scanNodes.some(n => n.now)) scanNodesTimer = setTimeout(loadScanNodes, 4000);
    } catch (e) {
      panel.innerHTML = '<div class="st-card">' + note(`Could not load scan nodes: ${escValue(e.message || String(e))}`) + '</div>';
    }
@@ -2626,38 +2642,43 @@
    try {
      await window.apiPost('/api/scan-nodes', { label, host, port, user, ssh_key });
      const form = document.getElementById('scan-node-form');
-     if (form) form.style.display = 'none';
-     window.showToast('success', 'Saved', `Node "${label}" added. Run a health check.`);
-     loadScanNodes();
+     if (form) form.remove();
+     window.showToast('success', 'Saved', `Scans run on "${label}" from now on. It downloads AutoAR first.`);
+     setTimeout(loadScanNodes, 500);
    } catch (e) {
      window.showToast('error', 'Not saved', e.message || String(e));
    }
  }
 
  async function toggleScanNode(id) {
+   const last = scanNodes.filter(n => n.enabled);
+   if (last.length === 1 && last[0].id === id &&
+     !await window.uiConfirm('This is the only node that is on. Without it, new scans run on this server again.', { confirmLabel: 'Disable' })) return;
    try {
      await window.apiPost(`/api/scan-nodes/${id}/toggle`);
-     loadScanNodes();
+     setTimeout(loadScanNodes, 300);
    } catch (e) {
-     window.showToast('error', 'Error', e.message || String(e));
+     window.showToast('error', 'Not changed', e.message || String(e));
    }
  }
 
  async function checkScanNode(id) {
    try {
      await window.apiPost(`/api/scan-nodes/${id}/check`);
-     window.showToast('success', 'Checking', 'Health check started. Refresh in a moment.');
-     setTimeout(loadScanNodes, 3000);
+     setTimeout(loadScanNodes, 300);
    } catch (e) {
-     window.showToast('error', 'Error', e.message || String(e));
+     window.showToast('error', 'Not checked', e.message || String(e));
    }
  }
 
- async function deleteScanNode(id, label) {
-   if (!await window.uiConfirm(`Remove node "${label}"? Scans will no longer run there.`, { confirmLabel: 'Remove', danger: true })) return;
+ async function deleteScanNode(id) {
+   const node = scanNodes.find(n => n.id === id);
+   if (!node) return;
+   const others = scanNodes.some(n => n.enabled && n.id !== id);
+   const then = others ? 'New scans run on the other nodes.' : 'Without another node, new scans run on this server again.';
+   if (!await window.uiConfirm(`Remove "${node.label}"? ${then}`, { confirmLabel: 'Remove', danger: true })) return;
    try {
      await window.apiDelete(`/api/scan-nodes/${id}`);
-     window.showToast('success', 'Removed', `Node "${label}" removed.`);
      loadScanNodes();
    } catch (e) {
      window.showToast('error', 'Not removed', e.message || String(e));

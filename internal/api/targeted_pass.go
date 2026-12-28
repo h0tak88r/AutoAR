@@ -21,7 +21,6 @@ import (
 	"github.com/projectdiscovery/nuclei/v3/pkg/output"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
@@ -174,7 +173,7 @@ func runTargetedPass(spec targetedPassSpec) targetedPassResult {
 		}()
 		noteScanWebhook(spec.ScanID)
 		stdLog(spec.ScanID, "[INFO] Targeted pass: %d host(s), template %s", len(spec.Hosts), filepath.Base(templateArg))
-		err := nuclei.RunGlobalTemplate(ctx, targets.Name(), templateArg, outPath, spec.Threads, onResult)
+		err := nucleiTemplateRun(ctx, targets.Name(), templateArg, outPath, spec.Threads, onResult)
 		mu.Lock()
 		res.Err = err
 		mu.Unlock()

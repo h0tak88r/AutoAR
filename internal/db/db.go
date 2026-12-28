@@ -121,6 +121,9 @@ func InitSchema() error {
 			return err
 		}
 	}
+	if asNodeWorker.Load() != nil {
+		return nil
+	}
 	return dbInstance.InitSchema()
 }
 

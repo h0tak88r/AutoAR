@@ -680,7 +680,8 @@ func (p *PostgresDB) InitSchema() error {
 			host_key         TEXT NOT NULL DEFAULT '',
 			enabled          BOOLEAN NOT NULL DEFAULT TRUE,
 			healthy          BOOLEAN NOT NULL DEFAULT FALSE,
-			nuclei_version   TEXT NOT NULL DEFAULT '',
+			version          TEXT NOT NULL DEFAULT '',
+			pulled_image     TEXT NOT NULL DEFAULT '',
 			last_check_at    TIMESTAMP,
 			last_check_error TEXT NOT NULL DEFAULT '',
 			created_at       TIMESTAMP DEFAULT NOW()
@@ -2663,12 +2664,12 @@ func (p *PostgresDB) EnabledAnthropicKeyTokens() ([]AnthropicKeyToken, error) {
 
 // ── Scan nodes ───────────────────────────────────────────────────────────────
 
-const scanNodeCols = `id, label, host, port, ssh_user, ssh_key, host_key, enabled, healthy, nuclei_version, last_check_at, last_check_error, created_at`
+const scanNodeCols = `id, label, host, port, ssh_user, ssh_key, host_key, enabled, healthy, version, pulled_image, last_check_at, last_check_error, created_at`
 
 func scanPgNode(s interface{ Scan(...any) error }) (ScanNode, error) {
 	var n ScanNode
 	err := s.Scan(&n.ID, &n.Label, &n.Host, &n.Port, &n.User, &n.SSHKey, &n.HostKey,
-		&n.Enabled, &n.Healthy, &n.NucleiVersion, &n.LastCheckAt, &n.LastCheckError, &n.CreatedAt)
+		&n.Enabled, &n.Healthy, &n.Version, &n.PulledImage, &n.LastCheckAt, &n.LastCheckError, &n.CreatedAt)
 	return n, err
 }
 
@@ -2682,7 +2683,7 @@ func (p *PostgresDB) ListScanNodes() ([]ScanNode, error) {
 	for rows.Next() {
 		n, err := scanPgNode(rows)
 		if err != nil {
-			continue
+			return nil, err
 		}
 		out = append(out, n)
 	}
@@ -2696,20 +2697,19 @@ func (p *PostgresDB) InsertScanNode(n ScanNode) (int64, error) {
 	return id, err
 }
 
-func (p *PostgresDB) UpdateScanNode(n ScanNode) error {
-	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET label=$2, host=$3, port=$4, ssh_user=$5, ssh_key=$6 WHERE id=$1`,
-		n.ID, n.Label, n.Host, n.Port, n.User, n.SSHKey)
-	return err
-}
-
 func (p *PostgresDB) SetScanNodeEnabled(id int64, enabled bool) error {
 	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET enabled = $2 WHERE id = $1`, id, enabled)
 	return err
 }
 
-func (p *PostgresDB) SetScanNodeHealth(id int64, healthy bool, nucleiVersion, checkError string) error {
-	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET healthy=$2, nuclei_version=$3, last_check_error=$4, last_check_at=NOW() WHERE id=$1`,
-		id, healthy, nucleiVersion, checkError)
+func (p *PostgresDB) SetScanNodeHealth(id int64, healthy bool, version, checkError string) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET healthy=$2, version=COALESCE(NULLIF($3, ''), version), last_check_error=$4, last_check_at=NOW() WHERE id=$1`,
+		id, healthy, version, checkError)
+	return err
+}
+
+func (p *PostgresDB) SetScanNodeImage(id int64, image string) error {
+	_, err := p.pool.Exec(p.ctx, `UPDATE scan_nodes SET pulled_image=$2 WHERE id=$1`, id, image)
 	return err
 }
 
@@ -2729,23 +2729,6 @@ func (p *PostgresDB) GetScanNode(id int64) (*ScanNode, error) {
 		return nil, err
 	}
 	return &n, nil
-}
-
-func (p *PostgresDB) HealthyScanNodes() ([]ScanNode, error) {
-	rows, err := p.pool.Query(p.ctx, `SELECT `+scanNodeCols+` FROM scan_nodes WHERE enabled AND healthy ORDER BY last_check_at NULLS LAST, id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ScanNode
-	for rows.Next() {
-		n, err := scanPgNode(rows)
-		if err != nil {
-			continue
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
 }
 
 // ── Dashboard users ──────────────────────────────────────────────────────────

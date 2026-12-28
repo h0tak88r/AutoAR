@@ -1,13 +1,20 @@
 package api
 
 import (
+	"os"
 	"testing"
 
 	"github.com/h0tak88r/AutoAR/internal/db/dbtest"
 	"github.com/h0tak88r/AutoAR/internal/db/pgtest"
 )
 
-func TestMain(m *testing.M) { pgtest.Main(m) }
+func TestMain(m *testing.M) {
+	if os.Getenv(testWorkerEnv) != "" { // started by the scan node of node_scan_test.go
+		testWorkerMain()
+		return
+	}
+	pgtest.Main(m)
+}
 
 // withTestDB opens a database of its own for t and runs the test from a temp dir
 // (results land under ./new-results there).

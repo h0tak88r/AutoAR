@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -116,7 +115,7 @@ func currentLogContext() (scanID, phaseKey string) {
 			}
 		}
 	}
-	return os.Getenv("AUTOAR_CURRENT_SCAN_ID"), ""
+	return processScanID(), ""
 }
 
 // CurrentLogScanID returns the scan a line logged on the calling goroutine

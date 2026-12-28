@@ -1,22 +1,23 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/h0tak88r/AutoAR/internal/db"
-	"github.com/h0tak88r/AutoAR/internal/huntengine"
+	"github.com/h0tak88r/AutoAR/internal/utils"
 )
 
 var mcpScanNodesTool = mcpTool{Name: "scan_nodes",
-	Description: "Remote VPSes that run nuclei and heavy scans, so the main server stays clean. Admin only. action=list (all nodes with health status) | add (label + host + ssh_key; port default 22, user default root) | enable | disable (id) | check (id; runs async health check) | remove (id).",
+	Description: "Other servers that run the scans, so that no scan traffic leaves the AutoAR server. While at least one node is on, every scan type runs on the nodes and never on the AutoAR server; hunts are not affected. A node needs SSH with a key and Docker; AutoAR downloads its own image there. Admin only. action=list (state, what it is doing, last error) | add (label + host + ssh_key; port default 22, user default root) | enable | disable (id) | check (id; runs in the background, see list) | remove (id).",
 	InputSchema: obj(map[string]any{
 		"action":  strProp("list | add | enable | disable | check | remove"),
-		"label":   strProp("friendly name (action=add)"),
-		"host":    strProp("IP or hostname (action=add)"),
+		"label":   strProp("name of the node (action=add)"),
+		"host":    strProp("IP or host name (action=add)"),
 		"port":    intProp("SSH port, default 22 (action=add)"),
-		"user":    strProp("SSH user, default root (action=add)"),
-		"ssh_key": strProp("SSH private key (action=add; sealed)"),
+		"user":    strProp("SSH user that may use Docker, default root (action=add)"),
+		"ssh_key": strProp("SSH private key without a passphrase (action=add; stored encrypted)"),
 		"id":      intProp("node id (enable, disable, check, remove)"),
 	}, "action")}
 
@@ -27,108 +28,43 @@ func init() {
 
 func mcpScanNodesRole(role, actor, base string, args map[string]any) map[string]any {
 	action := strings.TrimSpace(argStr(args, "action"))
-
 	switch action {
 	case "list":
-		nodes, err := db.ListScanNodes()
+		rows, err := scanNodeRows()
 		if err != nil {
 			return mcpErr(err)
 		}
-		type row struct {
-			ID             int64  `json:"id"`
-			Label          string `json:"label"`
-			Host           string `json:"host"`
-			Port           int    `json:"port"`
-			User           string `json:"user"`
-			Enabled        bool   `json:"enabled"`
-			Healthy        bool   `json:"healthy"`
-			NucleiVersion  string `json:"nuclei_version,omitempty"`
-			LastCheckAt    string `json:"last_check_at,omitempty"`
-			LastCheckError string `json:"last_check_error,omitempty"`
-		}
-		out := make([]row, 0, len(nodes))
-		for _, n := range nodes {
-			r := row{ID: n.ID, Label: n.Label, Host: n.Host, Port: n.Port, User: n.User,
-				Enabled: n.Enabled, Healthy: n.Healthy, NucleiVersion: n.NucleiVersion,
-				LastCheckError: n.LastCheckError}
-			if n.LastCheckAt != nil {
-				r.LastCheckAt = n.LastCheckAt.Format("2006-01-02T15:04:05Z")
-			}
-			out = append(out, r)
-		}
-		return mcpText(mcpJSON(out))
-
+		return mcpText(mcpJSON(rows))
 	case "add":
-		label := strings.TrimSpace(argStr(args, "label"))
-		host := strings.TrimSpace(argStr(args, "host"))
-		sshKey := strings.TrimSpace(argStr(args, "ssh_key"))
-		if label == "" || host == "" || sshKey == "" {
-			return mcpErr(fmt.Errorf("label, host and ssh_key are required"))
-		}
-		port := argInt(args, "port", 22)
-		user := strings.TrimSpace(argStr(args, "user"))
-		if user == "" {
-			user = "root"
-		}
-		ks, err := huntengine.Keys()
-		if err != nil {
-			return mcpErr(fmt.Errorf("SSH keys are stored encrypted, and that needs %s with at least 32 characters", huntengine.SecretEnv))
-		}
-		sealed, err := ks.Seal("scan_node:"+label, sshKey)
+		id, err := addScanNode(actor, argStr(args, "label"), argStr(args, "host"), argInt(args, "port", 0), argStr(args, "user"), argStr(args, "ssh_key"))
 		if err != nil {
 			return mcpErr(err)
 		}
-		id, err := db.InsertScanNode(db.ScanNode{Label: label, Host: host, Port: port, User: user, SSHKey: sealed, Enabled: true})
-		if err != nil {
-			if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
-				return mcpErr(fmt.Errorf("a node called %q already exists", label))
-			}
-			return mcpErr(err)
-		}
-		auditActor(actor, "scan_node.add", label, "")
-		return mcpText(fmt.Sprintf("node %q added (id %d). Run action=check to verify connectivity.", label, id))
-
-	case "enable", "disable":
-		id := int64(argInt(args, "id", 0))
-		if id == 0 {
-			return mcpErr(fmt.Errorf("id is required"))
-		}
-		n, err := db.GetScanNode(id)
-		if err != nil || n == nil {
-			return mcpErr(fmt.Errorf("node not found"))
-		}
-		enabled := action == "enable"
-		if err := db.SetScanNodeEnabled(id, enabled); err != nil {
-			return mcpErr(err)
-		}
-		return mcpText(fmt.Sprintf("node %q %sd", n.Label, action))
-
-	case "check":
-		id := int64(argInt(args, "id", 0))
-		if id == 0 {
-			return mcpErr(fmt.Errorf("id is required"))
-		}
-		n, err := db.GetScanNode(id)
-		if err != nil || n == nil {
-			return mcpErr(fmt.Errorf("node not found"))
-		}
-		go checkScanNodeHealth(n)
-		return mcpText(fmt.Sprintf("health check started for %q. Use action=list to see the result.", n.Label))
-
-	case "remove":
-		id := int64(argInt(args, "id", 0))
-		if id == 0 {
-			return mcpErr(fmt.Errorf("id is required"))
-		}
-		n, err := db.GetScanNode(id)
-		if err != nil || n == nil {
-			return mcpErr(fmt.Errorf("node not found"))
-		}
-		if err := db.DeleteScanNode(id); err != nil {
-			return mcpErr(err)
-		}
-		auditActor(actor, "scan_node.remove", n.Label, "")
-		return mcpText(fmt.Sprintf("node %q removed", n.Label))
+		return mcpText(fmt.Sprintf("node added (id %d). It is being checked and gets AutoAR's image now, which takes some minutes: see action=list.", id))
+	case "enable", "disable", "check", "remove":
+	default:
+		return mcpErr(errors.New("scan_nodes: action must be one of list | add | enable | disable | check | remove"))
 	}
-	return mcpErr(fmt.Errorf("scan_nodes: action must be one of list | add | enable | disable | check | remove"))
+
+	id := argInt(args, "id", 0)
+	if id == 0 {
+		return mcpErr(errors.New("id is required"))
+	}
+	node, err := db.GetScanNode(int64(id))
+	if err != nil {
+		return mcpErr(errors.New("node not found"))
+	}
+	switch action {
+	case "check":
+		utils.SafeGo("scan-nodes:check", func() { checkScanNode(node) })
+		return mcpText(fmt.Sprintf("checking %q: see action=list for the result", node.Label))
+	case "remove":
+		err = removeScanNode(actor, node)
+	default:
+		err = setScanNodeEnabled(actor, node, action == "enable")
+	}
+	if err != nil {
+		return mcpErr(err)
+	}
+	return mcpText(fmt.Sprintf("node %q: %s done", node.Label, action))
 }

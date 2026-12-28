@@ -352,6 +352,10 @@ func waitForScanSlot(ctx context.Context, scanID, scanType string) bool {
 // claim is held until fn has truly exited, so no second run of the same scan ID
 // can start while this worker is alive.
 func runScanInProcessImpl(scanID, scanType, target, command string, resume, claimed bool, fn func() error) {
+	if w := workingForNode.Load(); w != nil { // the scan is this whole process
+		w.take(scanID, fn)
+		return
+	}
 	startedAt := time.Now()
 
 	if !claimed && !claimScanRun(scanID) {
@@ -474,6 +478,7 @@ func runScanInProcessImpl(scanID, scanType, target, command string, resume, clai
 	// because goroutine IDs are goroutine-local — the registry key is the
 	// calling goroutine's ID. If we called it from the parent, fn() would
 	// run with a different goroutine ID and GetCurrentScanID() would return "".
+	fn = onScanNode(info, resume, fn)
 	done := make(chan error, 1)
 	go func() {
 		utils.SetGoroutineScanID(scanID)
