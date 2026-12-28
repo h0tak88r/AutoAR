@@ -401,6 +401,9 @@ func apiUpdateSettingsHandler(c *gin.Context) {
 			return
 		}
 		clean, err := s.clean(value)
+		if err == nil {
+			err = s.get(clean)
+		}
 		if err != nil {
 			refuse(err)
 			return

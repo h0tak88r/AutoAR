@@ -48,7 +48,8 @@
   ];
   const TASK = [['ARTEX_TASK_BUDGET_TOKENS', 'Tokens', 'number'], ['ARTEX_TASK_BUDGET_TURNS', 'Calls of a model', 'number'], ['ARTEX_TASK_BUDGET_COST', 'Cost in EUR']];
   const CHECK = TASK.map(([name, ...more]) => [name.replace('_TASK_', '_INTENT_'), ...more]);
-  const EDITORS = { hosts: [['AUTOAR_HUNT_ALLOW_HOSTS']], task: TASK, check: CHECK, public: [['AUTOAR_PUBLIC_URL']] };
+  const MENU = [['MENU_PICTURE', 'Link to a GIF or a picture, or to its page on Tenor']];
+  const EDITORS = { menu: MENU, hosts: [['AUTOAR_HUNT_ALLOW_HOSTS']], task: TASK, check: CHECK, public: [['AUTOAR_PUBLIC_URL']] };
   [...CVE_RUNS, ...WATCHERS].forEach((r) => { if (r.edit) EDITORS[r.key] = r.edit; });
 
   function switchRow(r) {
@@ -116,11 +117,20 @@
     }) + row({ key: 'srv-browsers', name: 'Browsers and memory', about: `${esc(plural(now('AUTOAR_HUNT_MAX_BROWSERS'), 'browser'))} at once, ${esc(now('AUTOAR_HUNT_MEMORY').replace(/g$/i, ' GB').replace(/m$/i, ' MB'))} of memory. Set on the server.` });
   }
 
+  function menuRow() {
+    const { row, chip, fields } = parts(), set = !!now('MENU_PICTURE');
+    return row({
+      key: 'srv-menu', name: 'Picture', chips: set ? '' : chip('None'), about: 'Everybody who signs in sees it at the end of the menu, where there is room.',
+      open: set ? 'Change' : 'Add', edit: fields(...MENU.map(input)) + save('menu'),
+    });
+  }
+
   function draw() {
-    const runs = document.getElementById('run-settings'), hunts = document.getElementById('hunt-settings');
-    if (!data || !runs || !hunts) return;
+    const runs = document.getElementById('run-settings'), hunts = document.getElementById('hunt-settings'), menu = document.getElementById('menu-settings');
+    if (!data || !runs || !hunts || !menu) return;
     const { card, group } = parts();
-    [runs, hunts].forEach(wire);
+    [runs, hunts, menu].forEach(wire);
+    parts().draw(menu, group('Menu', card(menuRow())));
     parts().draw(runs, group('Re-scan and digest', card(rescanRows())) + group('CVE runs', card(CVE_RUNS.map(switchRow).join('')))
       + group('Automatic watchers', card(autopilotRow() + WATCHERS.map(switchRow).join(''))));
     parts().draw(hunts, group('Every hunt', card(huntRows())));
@@ -134,7 +144,7 @@
       draw();
     } catch (e) {
       const { card, note } = parts();
-      ['run-settings', 'hunt-settings'].forEach((el) => { const host = document.getElementById(el); if (host) host.innerHTML = card(note(`<span class="is-bad">${esc((e && e.message) || String(e))}</span>`)); });
+      ['run-settings', 'hunt-settings', 'menu-settings'].forEach((el) => { const host = document.getElementById(el); if (host) host.innerHTML = card(note(`<span class="is-bad">${esc((e && e.message) || String(e))}</span>`)); });
     }
   }
 
@@ -169,8 +179,9 @@
       if (is !== was) values[name] = is;
     });
     if (!Object.keys(values).length) { window.showToast('info', 'No change', 'Nothing was changed.'); return undefined; }
-    const told = { hosts: 'Every hunt gets it within a minute.', task: 'Hunts that start from now on go by it.', check: 'Hunts that start from now on go by it.', public: 'AutoAR gives out this address.' };
-    return change('/api/settings', { values }, told[key] || 'AutoAR goes by it from now on.', id(EDITORS[key][0][0]));
+    const told = { menu: values.MENU_PICTURE ? 'The menu shows it.' : 'The menu shows none.', hosts: 'Every hunt gets it within a minute.', task: 'Hunts that start from now on go by it.', check: 'Hunts that start from now on go by it.', public: 'AutoAR gives out this address.' };
+    const saved = change('/api/settings', { values }, told[key] || 'AutoAR goes by it from now on.', id(EDITORS[key][0][0]));
+    return key === 'menu' ? saved.then(() => window.showMenuPicture()) : saved;
   }
 
   function flip(name, on) {

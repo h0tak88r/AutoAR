@@ -37,7 +37,8 @@ type setting struct {
 	env   string // for a settingTable: the variable that counts while nothing is saved
 	def   string // what holds when neither says anything
 	check settingCheck
-	noMCP string // why the MCP server only reads it
+	fetch func(value string) error // gets what a value names, before it is saved
+	noMCP string                   // why the MCP server only reads it
 }
 
 // forAPerson is why the MCP server does not touch the switches for a person's approval.
@@ -158,6 +159,9 @@ var knownSettings = slices.Concat([]setting{
 	{name: "AUTOAR_HUNT_MAX_BROWSERS", kind: settingServer, def: "6"},
 	{name: "AUTOAR_HUNT_MEMORY", kind: settingServer, def: "6g"},
 	{name: huntAliasesKey, kind: settingTable, check: huntAliasList},
+
+	// The menu (menu_picture.go).
+	{name: menuPictureEnv, kind: settingOver, check: pictureLink, fetch: keepMenuPicture},
 
 	// Kept under a lower-case name, unlike the others.
 	{name: "timeout_zerodays", kind: settingTable, env: "AUTOAR_TIMEOUT_ZERODAYS", def: "600", check: whole(0, 1<<30)},

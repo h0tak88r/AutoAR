@@ -11,10 +11,11 @@ const file = path.resolve(__dirname, '../../internal/api/ui/pages/server-setting
 async function open(answer) {
   const listeners = {}, toasts = [], posts = [], closed = [], typed = {};
   const host = (id) => ({ id, dataset: {}, innerHTML: '', addEventListener: (type, fn) => { (listeners[type] ||= {})[id] = fn; } });
-  const hosts = { 'run-settings': host('run-settings'), 'hunt-settings': host('hunt-settings') };
-  const html = () => hosts['run-settings'].innerHTML + hosts['hunt-settings'].innerHTML;
+  const hosts = { 'run-settings': host('run-settings'), 'hunt-settings': host('hunt-settings'), 'menu-settings': host('menu-settings') };
+  const html = () => Object.values(hosts).map((h) => h.innerHTML).join('');
   const window = {
     esc: (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    shows: 0, showMenuPicture() { window.shows++; },
     showToast: (...a) => toasts.push(a), apiFetch: async () => { if (answer instanceof Error) throw answer; return answer; },
     apiPost: async (route, body) => { posts.push([route, JSON.parse(JSON.stringify(body))]); if (window.fail) throw new Error(window.fail); return {}; },
     SettingsPage: { parts: {
@@ -124,5 +125,21 @@ test('hunts show their hosts, limits and AutoAR’s address, and what is missing
 
 test('a page that cannot read them says so', async () => {
   const x = await open(new Error('<offline>'));
-  assert.equal((x.html().match(/&lt;offline&gt;/g) || []).length, 2);
+  assert.equal((x.html().match(/&lt;offline&gt;/g) || []).length, 3);
+});
+
+test('the picture of the menu is a link, and the menu shows a change at once', async () => {
+  const x = await open(values({ MENU_PICTURE: 'https://example.com/cat.gif' }));
+  assert.match(x.row('menu'), /id="srv-MENU_PICTURE" value="https:\/\/example\.com\/cat\.gif"/);
+  x.typed['srv-MENU_PICTURE'] = { value: ' https://example.com/view/dog ' };
+  await x.save('menu');
+  assert.deepEqual(x.posts, [['/api/settings', { values: { MENU_PICTURE: 'https://example.com/view/dog' } }]]);
+  assert.deepEqual([x.window.shows, x.toasts.at(-1)[2]], [1, 'The menu shows it.']);
+  x.typed['srv-MENU_PICTURE'] = { value: '' };
+  await x.save('menu');
+  assert.deepEqual(x.posts.at(-1)[1], { values: { MENU_PICTURE: '' } });
+  x.typed['srv-MENU_PICTURE'] = { value: 'https://example.com/page' };
+  x.window.fail = 'MENU_PICTURE: there is no picture at this link';
+  await x.save('menu');
+  assert.deepEqual(x.toasts.at(-1), ['error', 'Not saved', 'there is no picture at this link']);
 });

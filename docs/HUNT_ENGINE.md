@@ -114,7 +114,7 @@ the instructions, and what the policy demands of every request.
 
 **A program that no platform gives AutoAR**, a private invitation or a company's own, is added right there with **Add a program**:
 name, link, where it runs, scope, and rules. **Assets → Programs → Add program** is the same form; its **Edit** changes or deletes
-the program later. An invitation on HackerOne, Bugcrowd, Intigriti or YesWeHack gets the sign-up address of that platform.
+the program later. An external program is taken over the same way, from its panel on the Programs tab. An invitation on HackerOne, Bugcrowd, Intigriti or YesWeHack gets the sign-up address of that platform.
 
 **Over MCP** an agent of yours can do what you can do on the Hunt pages: [see below](#hunts-over-mcp). Told to hunt a program, it tests
 with its own tools; it starts a hunt here only when you ask for one in AutoAR.

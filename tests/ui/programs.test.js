@@ -488,3 +488,32 @@ test('a program of our own is edited and deleted from its drawer, and those of a
   assert.ok(p.calls.includes('DELETE /api/programs/own/acme_private'));
   assert.ok(g.layer.removed);
 });
+
+test('an external program is shown, and its button opens our own form filled in', async () => {
+  const ext = { platform: 'ext', handle: 'acme', name: `Acme${EVIL}`, url: 'https://example.com/security', state: 'public_mode', submission_state: 'open', offers_bounties: true, external_platform: 'Self-hosted', scope_targets: 2, metrics: { currency: 'EUR', bounty_min: 100, bounty_max: 5000 } };
+  const saved = { platform: 'manual', handle: 'acme', name: 'Acme', in_scope: 1, out_of_scope: 1 };
+  const p = await open({
+    me: { role: 'member' }, files: ['programs.js', 'own-program.js'],
+    api: {
+      '/api/scope/programs?': answer({ programs: [ext, LISTED[0]] }), '/api/assets?tab=programs': { items: [], total: 0 },
+      '/api/scope/program-detail?': { assets: ['*.example.com', `Payment APIs${EVIL}`], out_of_scope: ['blog.example.com'], findings: { count: 0, recent: [] } },
+      '/api/scope/program-policy?': { url: ext.url, text: 'Not allowed: dos, automated scanning' }, 'POST /api/programs/own': () => saved,
+    },
+  });
+  await p.rest();
+  assert.match(p.text('as-platform'), /External \(1\) HackerOne \(1\)/);
+  assert.match(p.text(), /EXT Public 2 — — — — €100– €5k/);
+  await p.row(0); // the one with a newest asset
+  assert.doesNotMatch(drawer(p)[0].innerHTML, /data-act="take"/);
+  await p.row(1);
+  const f = await ownForm(p, () => drawer(p)[0].on.click({ target: { closest: (q) => (q === '[data-act]' ? { getAttribute: () => 'take' } : null) } }), { name: 'Acme', platform: 'Self-hosted', url: ext.url, in_scope: '*.example.com', out_of_scope: 'blog.example.com', rules: 'Not allowed: dos' });
+  assert.equal(drawer(p).length, 0);
+  assert.match(f.layer.innerHTML, /<h2>Add program</);
+  assert.match(f.box.innerHTML, /Check it on <a href="https:\/\/example\.com\/security"[^>]*>the program's page<\/a>/);
+  assert.match(f.box.innerHTML, /\*\.example\.com\nPayment APIs[\s\S]*blog\.example\.com<\/textarea>[\s\S]*Not allowed: dos, automated scanning<\/textarea>/);
+  assert.match(f.box.innerHTML, /<option value="Self-hosted" selected>/);
+  assert.doesNotMatch(f.box.innerHTML, /<img|data-op-delete/);
+  await f.send();
+  assert.ok(p.calls.some((c) => c.startsWith('POST /api/programs/own')));
+  assert.match(drawer(p)[0].innerHTML, /tri-dtitle">Acme</);
+});

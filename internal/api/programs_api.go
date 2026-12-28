@@ -277,7 +277,7 @@ var (
 // The returned slice is shared — callers must copy before mutating/sorting.
 func fetchProgramsLiveShared(platform string, bbpOnly, includeScope bool) ([]ProgramSummary, map[string]string) {
 	switch platform {
-	case "all", "h1", "hackerone", "bc", "bugcrowd", "it", "intigriti", "ywh", "yeswehack", "sa", "bugbounty.sa":
+	case "all", "h1", "hackerone", "bc", "bugcrowd", "it", "intigriti", "ywh", "yeswehack", "sa", "bugbounty.sa", externalPlatform, "external":
 	default:
 		return nil, nil // unknown filter matches nothing; never key the memo on arbitrary input
 	}
@@ -404,6 +404,14 @@ func fetchProgramsLive(platform string, bbpOnly, includeScope bool) ([]ProgramSu
 	}
 
 	wg.Wait()
+	if platform == "all" || platform == externalPlatform || platform == "external" {
+		if progs, err := fetchExternalPrograms(allPrograms); err != nil {
+			fmt.Fprintf(os.Stderr, "Error fetching external programs: %v\n", err)
+			fail(externalPlatform, err)
+		} else {
+			allPrograms = append(allPrograms, progs...)
+		}
+	}
 	return allPrograms, failed
 }
 
@@ -433,8 +441,12 @@ func serveProgramsPayload(c *gin.Context, payload programsCachePayload, platform
 			if p.Platform == "ywh" {
 				programs = append(programs, p)
 			}
-		case "ha", "hackadvisor", "external":
+		case "ha", "hackadvisor":
 			if p.Platform == "ha" {
+				programs = append(programs, p)
+			}
+		case externalPlatform, "external":
+			if p.Platform == externalPlatform {
 				programs = append(programs, p)
 			}
 		case "sa", "bugbounty.sa":

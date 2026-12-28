@@ -167,7 +167,7 @@ func apiProgramDetail(c *gin.Context) {
 	}
 
 	// In-scope assets (domains/wildcards) for this program.
-	assets, webAssets := programScopeAssets(platform, handle)
+	assets, webAssets, excluded := programScopeShown(platform, handle)
 	if assets == nil {
 		assets = []string{}
 	}
@@ -248,7 +248,9 @@ func apiProgramDetail(c *gin.Context) {
 	if m, ok, err := db.GetProgramMetrics(platform, handle); err == nil && ok {
 		metrics = &m
 	}
-	if platform == "h1" && metrics == nil {
+	if platform == externalPlatform {
+		metrics = externalMetrics(handle)
+	} else if platform == "h1" && metrics == nil {
 		metrics = h1MetricsWithin(handle, h1MetricsWait)
 	} else if platform == "h1" && time.Since(time.Unix(metrics.FetchedAt, 0)) > programMetricsMaxAge {
 		utils.SafeGo("h1-metrics:"+handle, func() { fetchH1ProgramMetrics(handle) })
@@ -261,7 +263,6 @@ func apiProgramDetail(c *gin.Context) {
 		slices.Sort(assets)
 		assets = slices.Compact(assets)
 	}
-	excluded, _ := db.ListProgramOutOfScopeAssets(platform, handle)
 
 	out := gin.H{
 		"metrics":       metrics,
@@ -270,7 +271,7 @@ func apiProgramDetail(c *gin.Context) {
 		"name":          name,
 		"assets":        assets,
 		"scope_targets": len(assets),
-		"out_of_scope":  huntAssetNames(excluded),
+		"out_of_scope":  append([]string{}, excluded...),
 		"discovered":    disc,
 	}
 	out["findings"] = gin.H{

@@ -70,6 +70,22 @@ function applyRoleNav(me) {
  }
  }
 
+ // The picture of the menu, where Settings names one.
+ async function showMenuPicture() {
+   const box = document.getElementById('menu-picture');
+   if (!box) return;
+   const img = box.firstElementChild;
+   let shown = '';
+   try {
+     const r = await fetch(`${window.API}/api/menu-picture`, { headers: await window.buildAuthHeaders() });
+     if (r.status === 200) shown = URL.createObjectURL(await r.blob());
+   } catch (_) { /* the menu works without it */ }
+   if (img.src) URL.revokeObjectURL(img.src);
+   if (shown) img.src = shown; else img.removeAttribute('src');
+   box.hidden = !shown;
+ }
+ window.showMenuPicture = showMenuPicture;
+
  async function startDashboard() {
  const state = window.state;
  if (state._dashboardStarted) return;
@@ -116,6 +132,7 @@ function applyRoleNav(me) {
  }
 
  window.wireShellOnce();
+ showMenuPicture();
  if (window.SidebarCustomize) window.SidebarCustomize.init();
  const backBtn = document.getElementById('scan-detail-back');
  if (backBtn && !backBtn.dataset.wired) {

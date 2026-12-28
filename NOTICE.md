@@ -44,3 +44,8 @@ and a few fixes, without the stand-alone web sites around them.
 
 The hunt engine uses [Norma](https://github.com/BaaRai/Norma), an agent runtime by Autumn-27 and
 contributors, as a Go dependency. License: Apache-2.0.
+
+## External programs
+
+The external programs on the Programs page are read from [bug-bounties](https://github.com/Lissy93/bug-bounties)
+(bug-bounties.as93.net) by Alicia Sykes. License: MIT. AutoAR carries none of its data; it asks for it once a day.

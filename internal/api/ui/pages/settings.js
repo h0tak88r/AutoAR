@@ -349,7 +349,8 @@
  + checkBox('r2-enabled-input', 'Use this account', cfg.r2_enabled)
  + note('Enter the key ID and the secret together.')
  + actions(saveButton('saveR2Settings()')),
- })}`), { about: 'A copy of the whole database, with every secret in it. Give it a bucket of its own, with Public Access off.' })}`)}
+ })}`), { about: 'A copy of the whole database, with every secret in it. Give it a bucket of its own, with Public Access off.' })}
+ <div id="menu-settings">${card(note('Loading…'))}</div>`)}
 
  ${section('ai', 'AI providers', about('One provider answers every AI feature. The fallbacks step in when it fails.'), `
  <div id="ai-providers-panel">${card(note('Loading…'))}</div>`)}

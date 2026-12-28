@@ -540,6 +540,7 @@ func SetupAPI() *gin.Engine {
 	r.POST("/api/auth/logout", auth, apiLocalAuthLogout)
 	// Self-service (any authenticated user, viewers included).
 	r.GET("/api/auth/me", auth, apiAuthMe)
+	r.GET("/api/menu-picture", auth, apiMenuPicture)
 	r.POST("/api/auth/token", auth, apiAuthToken)
 	r.POST("/api/auth/change-password", auth, apiAuthChangePassword)
 	// One file for one finding, without a sign-in: the ticket in the address is the right

@@ -10,16 +10,18 @@
   const area = (name, label, value, rows, more, example = '') => `<label class="ff-field ${more}"><span>${label}</span><textarea name="${name}" rows="${rows}" placeholder="${example}" spellcheck="false" autocapitalize="off">${esc(value || '')}</textarea></label>`;
   const line = (name, label, value, attrs) => `<label class="ff-field"><span>${label}</span><input name="${name}" value="${esc(value || '')}" autocomplete="off" ${attrs}></label>`;
 
-  // open shows the form: empty, or with the stored program of a handle.
-  async function open(handle) {
+  // open shows the form: empty, with the stored program of a handle, or with what a public list
+  // knows of a program that is not one of ours yet.
+  async function open(handle, known) {
     const box = window.AssetsPage.dialog(handle ? 'Edit program' : 'Add program');
-    let p = {};
+    let p = known || {};
     if (handle) {
       box.innerHTML = '<p class="fx-muted">Loading…</p>';
       try { p = await window.apiFetch(at(handle)); } catch (e) { box.innerHTML = `<p role="alert">The program could not be read: ${esc(why(e))}</p>`; return; }
     }
     const platforms = !p.platform || PLATFORMS.some(([v]) => v === p.platform) ? PLATFORMS : [...PLATFORMS, [p.platform, p.platform]];
     box.innerHTML = `<form class="op-form">
+      ${known ? `<p class="fx-muted ff-wide">Filled in from a public list, which can be old or leave things out. Check it on ${/^https?:/i.test(p.url) ? `<a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">the program's page</a>` : "the program's page"}.</p>` : ''}
       ${line('name', 'Name <b>*</b>', p.name, 'required maxlength="200"')}
       <label class="ff-field"><span>Runs on</span><select name="platform">${platforms.map(([v, name]) => `<option value="${esc(v)}"${v === (p.platform || HOME) ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
       <label class="ff-field ff-wide"><span>Link</span><input name="url" inputmode="url" value="${esc(p.url || '')}" autocomplete="off" placeholder="https://"></label>

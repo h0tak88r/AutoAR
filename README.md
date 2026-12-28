@@ -261,7 +261,7 @@ Scope Autopilot can plan and launch capped scans when program assets change (**A
 
 ### Assets
 
-The **Assets** page lists everything AutoAR knows about its targets: what scans and hunts found and what the programs' scopes name. Its tabs are Programs, Scope, Domains, Subdomains, IPs, Endpoints, JavaScript, Open ports and Announcements. **Add program** on the Programs tab takes a private program or one that runs on no platform: its scope and rules, which hunts, scans and the scope check then go by. Programs, Scope and Announcements have a word search and filters; the search of the others reads:
+The **Assets** page lists everything AutoAR knows about its targets: what scans and hunts found and what the programs' scopes name. Its tabs are Programs, Scope, Domains, Subdomains, IPs, Endpoints, JavaScript, Open ports and Announcements. **Add program** on the Programs tab takes a private program or one that runs on no platform: its scope and rules, which hunts, scans and the scope check then go by. **External** in the platform list are paying programs that none of your platforms has, mostly of companies that run their own; they come from the public list [bug-bounties.as93.net](https://bug-bounties.as93.net). They are only shown: **Add program** in the panel of one opens the form with what the list knows of it, and once you have checked it and saved it, it can be hunted and scanned like the others. Programs, Scope and Announcements have a word search and filters; the search of the others reads:
 
 | Search | Finds |
 |---|---|

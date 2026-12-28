@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -28,10 +29,24 @@ func (s setting) save(value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := s.get(v); err != nil {
+		return "", err
+	}
 	if s.kind == settingTable {
 		return v, db.SetSetting(s.name, v)
 	}
 	return v, saveEnvSetting(s.name, v)
+}
+
+// get fetches what a checked value names.
+func (s setting) get(v string) error {
+	if s.fetch == nil || v == "" {
+		return nil
+	}
+	if err := s.fetch(v); err != nil {
+		return fmt.Errorf("%s: %w", s.name, err)
+	}
+	return nil
 }
 
 // settingsChanged has AutoAR go by the new values of these settings where it read them
