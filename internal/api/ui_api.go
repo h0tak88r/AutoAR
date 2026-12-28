@@ -30,7 +30,6 @@ import (
 	"github.com/h0tak88r/AutoAR/internal/scanner/chaos"
 	"github.com/h0tak88r/AutoAR/internal/scanner/monitor"
 	"github.com/h0tak88r/AutoAR/internal/scanner/monitorsuggest"
-	"github.com/h0tak88r/AutoAR/internal/scanner/nuclei"
 	"github.com/h0tak88r/AutoAR/internal/scanner/subdomainmonitor"
 	"github.com/h0tak88r/AutoAR/internal/utils"
 	"github.com/h0tak88r/AutoAR/internal/version"
@@ -1194,7 +1193,7 @@ func launchGlobalNuclei(template, name, actor string, targeted bool, webhook str
 // Seams for tests: the hosts of one batch, and what runs a batch.
 var (
 	sweepBatchHosts = 25000
-	runSweepBatch   = nuclei.RunGlobalTemplate
+	runSweepBatch   = nucleiTemplateRun
 )
 
 // runGlobalNucleiScan runs one nuclei template (path/ID or raw YAML) against

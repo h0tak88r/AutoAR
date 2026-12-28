@@ -879,6 +879,13 @@ func SetupAPI() *gin.Engine {
 		apiGroup.POST("/anthropic-keys/:id/toggle", apiToggleAnthropicKey)
 		apiGroup.DELETE("/anthropic-keys/:id", apiDeleteAnthropicKey)
 
+		// Scan nodes: remote VPSes for heavy scans (admin only).
+		apiGroup.GET("/scan-nodes", requireAdmin(), apiListScanNodes)
+		apiGroup.POST("/scan-nodes", requireAdmin(), apiAddScanNode)
+		apiGroup.POST("/scan-nodes/:id/toggle", requireAdmin(), apiToggleScanNode)
+		apiGroup.POST("/scan-nodes/:id/check", requireAdmin(), apiCheckScanNode)
+		apiGroup.DELETE("/scan-nodes/:id", requireAdmin(), apiDeleteScanNode)
+
 		// Report Templates: for admins and members alike.
 		apiGroup.GET("/report-templates", apiListReportTemplates)
 		apiGroup.GET("/report-templates/export", apiExportReportTemplates)

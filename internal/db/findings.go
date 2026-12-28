@@ -710,22 +710,18 @@ var hostPortSchema = []string{
 var hostPortReady lazyTables
 
 func ensureHostPorts() error {
-	if _, _, err := findingDB(); err != nil {
-		return err
-	}
-	_, err := hostPortReady.open("host_ports", hostPortSchema)
+	_, err := hostPortDB()
 	return err
 }
+
+func hostPortDB() (triageConn, error) { return hostPortReady.open("host_ports", hostPortSchema) }
 
 // UpsertHostPort records an open port, refreshing last_seen.
 func UpsertHostPort(host string, port int, protocol string, now int64) error {
 	if host == "" || port <= 0 || port > 65535 {
 		return fmt.Errorf("invalid host/port")
 	}
-	if err := ensureHostPorts(); err != nil {
-		return err
-	}
-	c, _, err := findingDB()
+	c, err := hostPortDB()
 	if err != nil {
 		return err
 	}

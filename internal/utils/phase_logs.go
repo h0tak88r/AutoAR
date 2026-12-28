@@ -74,6 +74,10 @@ func captureScanLogLine(scanID, phaseKey, level, msg string, fields map[string]a
 	if phaseKey == "" {
 		phaseKey = ScanLogKey
 	}
+	if r := relay.Load(); r != nil {
+		r.Log(phaseKey, level, msg, fields)
+		return
+	}
 	h := globalPhaseLogHook
 	key := scanID + ":" + phaseKey
 

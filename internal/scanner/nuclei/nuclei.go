@@ -827,6 +827,18 @@ func RunGlobalTemplate(ctx context.Context, targetFile, templatePath, outPath st
 	return err
 }
 
+// EventLine is a hit as RunGlobalTemplate writes it to its output, without the line break.
+func EventLine(event *nucleiOutput.ResultEvent) ([]byte, error) { return json.Marshal(event) }
+
+// ReadEventLine is the other way round.
+func ReadEventLine(line []byte) (*nucleiOutput.ResultEvent, error) {
+	event := new(nucleiOutput.ResultEvent)
+	if err := json.Unmarshal(line, event); err != nil {
+		return nil, err
+	}
+	return event, nil
+}
+
 // ErrTemplateRefused: nuclei read the template and does not load it.
 var ErrTemplateRefused = errors.New("nuclei does not accept this template")
 

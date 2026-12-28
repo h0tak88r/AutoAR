@@ -64,6 +64,14 @@ func GetCurrentScanID() string {
 			return s
 		}
 	}
+	return processScanID()
+}
+
+// processScanID is the scan this whole process works for, if it has only one.
+func processScanID() string {
+	if r := relay.Load(); r != nil {
+		return r.ScanID
+	}
 	return os.Getenv("AUTOAR_CURRENT_SCAN_ID")
 }
 

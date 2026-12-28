@@ -57,6 +57,10 @@ func saveScanFile(artifact *db.ScanArtifact, content db.FileContent) error {
 	if artifact.ScanID == "" {
 		return nil
 	}
+	if r := relay.Load(); r != nil {
+		r.File(artifact.LocalPath)
+		return nil
+	}
 	artifact.Key = resultKey(artifact.LocalPath)
 	return db.SaveScanFile(artifact, content)
 }

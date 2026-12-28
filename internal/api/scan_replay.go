@@ -44,6 +44,8 @@ const (
 	scanLaunchKindMCP   = "mcp"
 	scanLaunchKindSweep = "sweep" // a nuclei sweep whose command says it all
 
+	scanLaunchKindPipeline = "pipeline" // a root pipeline or collection; the body is its RootPipelineReq
+
 	pendingLaunchCap = 1024
 )
 
@@ -271,6 +273,9 @@ func restartSweep(rec *db.ScanRecord) error {
 	return nil
 }
 
+// errNoLaunch: nothing says how the scan was started.
+var errNoLaunch = errors.New("its launch settings were not stored")
+
 // restartFuncFor is restartInterruptedScan (a seam for tests).
 var restartFuncFor = restartInterruptedScan
 
@@ -281,14 +286,28 @@ func restartInterruptedScan(rec *db.ScanRecord) error {
 	if !scanWasLive(rec) {
 		return fmt.Errorf("it was %s when AutoAR stopped", rec.Status)
 	}
-	actor := rec.CreatedBy
-
 	spec, err := db.GetScanLaunchSpec(rec.ScanID)
 	if err != nil {
 		return fmt.Errorf("launch settings unreadable: %w", err)
 	}
+	return relaunchScan(rec, spec)
+}
+
+// relaunchScan starts a scan from the beginning under its own id, the way spec says or, for
+// a scan without one, its row.
+func relaunchScan(rec *db.ScanRecord, spec *db.ScanLaunchSpec) error {
+	actor := rec.CreatedBy
 	if spec == nil && wholeCorpusSweep(rec) || spec != nil && spec.Kind == scanLaunchKindSweep {
 		return restartSweep(rec)
+	}
+	if spec != nil && spec.Kind == scanLaunchKindPipeline {
+		var req RootPipelineReq
+		if err := json.Unmarshal([]byte(spec.Body), &req); err != nil {
+			return fmt.Errorf("launch settings unreadable: %w", err)
+		}
+		markScanReplay(rec.ScanID)
+		startRootPipeline(rec.ScanID, req)
+		return nil
 	}
 	if spec != nil {
 		var h gin.HandlerFunc
@@ -331,7 +350,7 @@ func restartInterruptedScan(rec *db.ScanRecord) error {
 
 	typ, args, ok := legacyReplay(rec)
 	if !ok {
-		return errors.New("its launch settings were not stored")
+		return errNoLaunch
 	}
 	t := mcpScanTypes[typ]
 	body, err := mcpScanBody(t, rec.Target, args)

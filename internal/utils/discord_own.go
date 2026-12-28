@@ -60,6 +60,12 @@ var (
 
 // QueueScanDiscord is QueueDiscord for a message about one scan.
 func QueueScanDiscord(scanID, category string, card DiscordCard) {
+	if r := relay.Load(); r != nil {
+		if !card.empty() {
+			_ = r.Discord(true, category, card)
+		}
+		return
+	}
 	hook := ScanWebhook(scanID)
 	if hook == "" {
 		QueueDiscord(category, card)

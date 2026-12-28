@@ -120,6 +120,11 @@ func StartAPI() error {
 		return err
 	}
 
+	// The other servers that run scans, before the interrupted scans go on there.
+	if dbConfigured {
+		api.StartScanNodes()
+	}
+
 	// Ensure scans don't remain "running" across restarts (single-instance mode),
 	// then continue the ones that can pick up where they stopped (phase- and
 	// batch-checkpointed scans; see api.ResumeInterruptedScans).

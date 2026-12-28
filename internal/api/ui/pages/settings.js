@@ -427,7 +427,8 @@
  about: 'Sent as <code>X-Bug-Bounty-Hunter</code> with every scan request, so that a program knows who tests.',
  edit: fields(field({ id: 'bb-hunter-id-input', label: 'Your name at the platforms', hint: cfg.bb_hunter_id || 'e.g. your HackerOne handle' })) + actions(saveButton('saveBBHunterID()')),
  })))}
- ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}`)}
+ ${group('Proxies', `<div id="proxy-pool-panel">${card(note('Loading…'))}</div>`, { act: button('Add proxy', 'showProxyForm()'), about: 'SOCKS5 or HTTP. Checked every 5 minutes; Discord gets a message when none is left.' })}
+ ${group('Scan Nodes', scanNodesSection(), { act: button('Add node', 'showScanNodeForm()'), about: 'Other servers that run your scans. While one is on, every scan runs there and none on this server. Hunts are not affected.' })}`)}
 
  ${section('hunts', 'Hunts', about('What every hunt may use, and the settings of the hunt engine.'), `<div id="hunt-settings">${card(note('Loading…'))}</div>
  ${group('Hunt engine', card(huntRows()))}`)}
@@ -466,6 +467,7 @@
  loadAIProviders();
  loadClaudePlans();
  loadAnthropicKeys();
+ loadScanNodes();
  loadHealthPanel();
  }
 
@@ -2111,6 +2113,11 @@
  saveAnthropicKey,
  toggleAnthropicKey,
  deleteAnthropicKey,
+ showScanNodeForm,
+ saveScanNode,
+ toggleScanNode,
+ deleteScanNode,
+ checkScanNode,
  };
 
  // ── MCP server (admin-only) ──────────────────────────────────────────────
@@ -2393,20 +2400,33 @@
    }
  }
 
+ // ── Claude Plans, Anthropic Keys and Scan Nodes: lists with a form to add one ──
+ const showForm = (id, on) => `document.getElementById('${id}').hidden=${!on}`;
+ const plainButton = (text, js) => `<button type="button" class="btn btn-ghost btn-sm" onclick="${js}">${text}</button>`;
+ const addForm = (id, save, more, ...inputs) => `<div class="st-item" id="${id}" hidden><div class="st-edit">${fields(...inputs)}${more}
+   ${actions(saveButton(`${save}()`), plainButton('Cancel', showForm(id, false)))}</div></div>`;
+ // closeForm empties a form whose entry was saved, so that no key stays in the page.
+ function closeForm(id) {
+   const form = document.getElementById(id);
+   forget(form);
+   fieldsOf(form).forEach((el) => { el.value = el.defaultValue; });
+   form.hidden = true;
+ }
+ // name and about are the user's own words, act are the calls of its buttons.
+ const listRow = (name, chips, about, act, bad = '') => row({ name: escValue(name), chips,
+   about: escValue(about) + (bad ? `<div class="is-bad" role="alert">${escValue(bad)}</div>` : ''),
+   act: act.map(([text, run, cls]) => button(text, run, cls)).join('') });
+ const lastUsed = (at) => (at ? `Last used ${new Date(at).toLocaleString()}` : 'Never used');
+
  // ── Claude Plans (subscription accounts for hunts) ─────────────────────────
+ let claudePlans = [];
+
  function claudePlansSection() {
    return `<div class="st-card" id="claude-plans-card">
-     <div class="st-item">
-       <div class="st-edit" id="claude-plan-form" style="display:none">
-         <div class="st-fields">
-           <div class="st-field"><label for="cp-label">Label</label><div class="st-in"><input type="text" id="cp-label" class="form-control premium-input" placeholder="e.g. My plan"></div></div>
-           <div class="st-field"><label for="cp-token">Token</label><div class="st-in"><input type="password" id="cp-token" class="form-control premium-input" placeholder="From: claude setup-token"></div></div>
-         </div>
-         <div class="st-actions"><button class="btn-primary btn-sm" onclick="window.SettingsPage.saveClaudePlan()">Save</button> <button class="btn-flat btn-sm" onclick="document.getElementById('claude-plan-form').style.display='none'">Cancel</button></div>
-       </div>
-     </div>
-     <div id="claude-plans-list">${note('Loading…')}</div>
-     <div class="st-item"><div class="st-actions"><button class="btn-flat btn-sm" onclick="document.getElementById('claude-plan-form').style.display=''">+ Add account</button></div></div>
+     <div class="st-list" id="claude-plans-list">${note('Loading…')}</div>
+     ${addForm('claude-plan-form', 'saveClaudePlan', '',
+       field({ id: 'cp-label', label: 'Label', hint: 'e.g. My plan' }), field({ id: 'cp-token', label: 'Token', secret: true, hint: 'From: claude setup-token' }))}
+     <div class="st-item"><div class="st-row"><div class="st-act">${plainButton('Add account', showForm('claude-plan-form', true))}</div></div></div>
    </div>`;
  }
 
@@ -2415,24 +2435,13 @@
    if (!list) return;
    try {
      const data = await window.apiFetch('/api/claude-plans');
-     const plans = (data && data.plans) || [];
-     if (!plans.length) { list.innerHTML = note('No Claude subscription accounts yet. Add one below.'); return; }
+     claudePlans = (data && data.plans) || [];
+     if (!claudePlans.length) { list.innerHTML = note('No Claude subscription accounts yet. Add one below.'); return; }
      const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
-     list.innerHTML = plans.map(p => {
-       const owner = isAdmin && p.owner ? `<span class="st-chip">${escValue(p.owner)}</span>` : '';
-       const on = p.enabled ? 'ok' : 'off';
-       const last = p.last_used_at ? `Last used ${new Date(p.last_used_at).toLocaleString()}` : 'Never used';
-       return `<div class="st-item" data-cp-id="${p.id}">
-         <div class="st-row">
-           <div class="st-col"><strong>${escValue(p.label)}</strong> ${owner} <span class="st-chip ${on}">${p.enabled ? 'On' : 'Off'}</span></div>
-           <div class="st-col is-hint">${last}</div>
-           <div class="st-col is-act">
-             <button class="btn-flat btn-xs" onclick="window.SettingsPage.toggleClaudePlan(${p.id}, ${!p.enabled})">${p.enabled ? 'Disable' : 'Enable'}</button>
-             <button class="btn-flat btn-xs is-danger" onclick="window.SettingsPage.deleteClaudePlan(${p.id}, '${escValue(p.label)}')">Remove</button>
-           </div>
-         </div>
-       </div>`;
-     }).join('');
+     list.innerHTML = claudePlans.map(p => listRow(p.label,
+       (isAdmin && p.owner ? chip(escValue(p.owner)) : '') + chip(p.enabled ? 'On' : 'Off', p.enabled ? 'ok' : ''), lastUsed(p.last_used_at), [
+         [p.enabled ? 'Disable' : 'Enable', `toggleClaudePlan(${Number(p.id)}, ${!p.enabled})`],
+         ['Remove', `deleteClaudePlan(${Number(p.id)})`, 'btn-ghost is-danger']])).join('');
    } catch (e) {
      list.innerHTML = note(`Could not load plans: ${escValue(e.message || String(e))}`);
    }
@@ -2444,9 +2453,7 @@
    if (!label || !token) { window.showToast('error', 'Missing', 'Label and token are required.'); return; }
    try {
      await window.apiPost('/api/claude-plans', { label, token });
-     document.getElementById('cp-label').value = '';
-     document.getElementById('cp-token').value = '';
-     document.getElementById('claude-plan-form').style.display = 'none';
+     closeForm('claude-plan-form');
      window.showToast('success', 'Saved', `Plan "${label}" added.`);
      loadClaudePlans();
    } catch (e) {
@@ -2463,7 +2470,8 @@
    }
  }
 
- async function deleteClaudePlan(id, label) {
+ async function deleteClaudePlan(id) {
+   const { label } = claudePlans.find(p => p.id === id) || {};
    if (!await window.uiConfirm(`Remove plan "${label}"? Hunts will no longer use it.`, { confirmLabel: 'Remove', danger: true })) return;
    try {
      await window.apiDelete(`/api/claude-plans/${id}`);
@@ -2475,19 +2483,14 @@
  }
 
  // ── Anthropic API Keys ─────────────────────────────────────────────────────
+ let anthropicKeys = [];
+
  function anthropicKeysSection() {
    return `<div class="st-card" id="anthropic-keys-card">
-     <div class="st-item">
-       <div class="st-edit" id="anthropic-key-form" style="display:none">
-         <div class="st-fields">
-           <div class="st-field"><label for="ak-label">Label</label><div class="st-in"><input type="text" id="ak-label" class="form-control premium-input" placeholder="e.g. My API credits"></div></div>
-           <div class="st-field"><label for="ak-key">API Key</label><div class="st-in"><input type="password" id="ak-key" class="form-control premium-input" placeholder="sk-ant-..."></div></div>
-         </div>
-         <div class="st-actions"><button class="btn-primary btn-sm" onclick="window.SettingsPage.saveAnthropicKey()">Save</button> <button class="btn-flat btn-sm" onclick="document.getElementById('anthropic-key-form').style.display='none'">Cancel</button></div>
-       </div>
-     </div>
-     <div id="anthropic-keys-list">${note('Loading…')}</div>
-     <div class="st-item"><div class="st-actions"><button class="btn-flat btn-sm" onclick="document.getElementById('anthropic-key-form').style.display=''">+ Add key</button></div></div>
+     <div class="st-list" id="anthropic-keys-list">${note('Loading…')}</div>
+     ${addForm('anthropic-key-form', 'saveAnthropicKey', '',
+       field({ id: 'ak-label', label: 'Label', hint: 'e.g. My API credits' }), field({ id: 'ak-key', label: 'API key', secret: true, hint: 'sk-ant-...' }))}
+     <div class="st-item"><div class="st-row"><div class="st-act">${plainButton('Add key', showForm('anthropic-key-form', true))}</div></div></div>
    </div>`;
  }
 
@@ -2496,24 +2499,13 @@
    if (!list) return;
    try {
      const data = await window.apiFetch('/api/anthropic-keys');
-     const keys = (data && data.keys) || [];
-     if (!keys.length) { list.innerHTML = note('No Anthropic API keys yet. Add one below.'); return; }
+     anthropicKeys = (data && data.keys) || [];
+     if (!anthropicKeys.length) { list.innerHTML = note('No Anthropic API keys yet. Add one below.'); return; }
      const isAdmin = !!(window.state._me && window.state._me.role === 'admin');
-     list.innerHTML = keys.map(k => {
-       const owner = isAdmin && k.owner ? `<span class="st-chip">${escValue(k.owner)}</span>` : '';
-       const on = k.enabled ? 'ok' : 'off';
-       const last = k.last_used_at ? `Last used ${new Date(k.last_used_at).toLocaleString()}` : 'Never used';
-       return `<div class="st-item" data-ak-id="${k.id}">
-         <div class="st-row">
-           <div class="st-col"><strong>${escValue(k.label)}</strong> ${owner} <span class="st-chip ${on}">${k.enabled ? 'On' : 'Off'}</span></div>
-           <div class="st-col is-hint">${last}</div>
-           <div class="st-col is-act">
-             <button class="btn-flat btn-xs" onclick="window.SettingsPage.toggleAnthropicKey(${k.id}, ${!k.enabled})">${k.enabled ? 'Disable' : 'Enable'}</button>
-             <button class="btn-flat btn-xs is-danger" onclick="window.SettingsPage.deleteAnthropicKey(${k.id}, '${escValue(k.label)}')">Remove</button>
-           </div>
-         </div>
-       </div>`;
-     }).join('');
+     list.innerHTML = anthropicKeys.map(k => listRow(k.label,
+       (isAdmin && k.owner ? chip(escValue(k.owner)) : '') + chip(k.enabled ? 'On' : 'Off', k.enabled ? 'ok' : ''), lastUsed(k.last_used_at), [
+         [k.enabled ? 'Disable' : 'Enable', `toggleAnthropicKey(${Number(k.id)}, ${!k.enabled})`],
+         ['Remove', `deleteAnthropicKey(${Number(k.id)})`, 'btn-ghost is-danger']])).join('');
    } catch (e) {
      list.innerHTML = note(`Could not load keys: ${escValue(e.message || String(e))}`);
    }
@@ -2525,9 +2517,7 @@
    if (!label || !key) { window.showToast('error', 'Missing', 'Label and API key are required.'); return; }
    try {
      await window.apiPost('/api/anthropic-keys', { label, key });
-     document.getElementById('ak-label').value = '';
-     document.getElementById('ak-key').value = '';
-     document.getElementById('anthropic-key-form').style.display = 'none';
+     closeForm('anthropic-key-form');
      window.showToast('success', 'Saved', `Key "${label}" added.`);
      loadAnthropicKeys();
    } catch (e) {
@@ -2544,12 +2534,117 @@
    }
  }
 
- async function deleteAnthropicKey(id, label) {
+ async function deleteAnthropicKey(id) {
+   const { label } = anthropicKeys.find(k => k.id === id) || {};
    if (!await window.uiConfirm(`Remove key "${label}"? The AI provider will no longer use it.`, { confirmLabel: 'Remove', danger: true })) return;
    try {
      await window.apiDelete(`/api/anthropic-keys/${id}`);
      window.showToast('success', 'Removed', `Key "${label}" removed.`);
      loadAnthropicKeys();
+   } catch (e) {
+     window.showToast('error', 'Not removed', e.message || String(e));
+   }
+ }
+
+ // ── Scan nodes: other servers that run the scans ────────────────────────────
+
+ let scanNodes = [];
+ let scanNodesTimer = null;
+
+ function scanNodesSection() {
+   return `<div class="st-card">
+     ${addForm('scan-node-form', 'saveScanNode', note('The server needs Docker and about 5 GB of free disk. Use a key without a passphrase, made for this node only.'),
+       field({ id: 'sn-label', label: 'Label', hint: 'e.g. scanner-1' }), field({ id: 'sn-host', label: 'Host', hint: '203.0.113.10' }),
+       field({ id: 'sn-port', label: 'SSH port', type: 'number', value: '22' }), field({ id: 'sn-user', label: 'SSH user', value: 'root' }),
+       field({ id: 'sn-key', label: 'SSH private key', lines: 4, hint: '-----BEGIN OPENSSH PRIVATE KEY-----' }))}
+     <div class="st-list" id="scan-nodes-panel">${note('Loading…')}</div>
+   </div>`;
+ }
+
+ function showScanNodeForm() {
+   const form = document.getElementById('scan-node-form');
+   form.hidden = !form.hidden;
+ }
+
+ // What a node is doing: [text, class of the chip].
+ function scanNodeState(n) {
+   if (!n.enabled) return ['Off', ''];
+   if (n.now) return [n.now === 'checking' ? 'Checking…' : 'Downloading AutoAR…', ''];
+   if (n.last_check_error) return ['Does not work', 'warn'];
+   if (!n.last_check_at) return ['Not checked yet', ''];
+   if (n.running) return [n.running === 1 ? 'Running 1 scan' : `Running ${n.running} scans`, 'ok'];
+   return ['Ready', 'ok'];
+ }
+
+ function scanNodeRow(n) {
+   const checked = n.last_check_at ? ` · checked ${new Date(n.last_check_at).toLocaleString()}` : '';
+   return listRow(n.label, chip(...scanNodeState(n)), `${n.user}@${n.host}:${n.port}${checked}`, [
+     ['Check', `checkScanNode(${Number(n.id)})`],
+     [n.enabled ? 'Disable' : 'Enable', `toggleScanNode(${Number(n.id)})`],
+     ['Remove', `deleteScanNode(${Number(n.id)})`, 'btn-ghost is-danger']], n.last_check_error);
+ }
+
+ async function loadScanNodes() {
+   const panel = document.getElementById('scan-nodes-panel');
+   if (!panel) return;
+   clearTimeout(scanNodesTimer);
+   try {
+     const data = await window.apiFetch('/api/scan-nodes');
+     scanNodes = (data && data.nodes) || [];
+     panel.innerHTML = scanNodes.length ? scanNodes.map(scanNodeRow).join('') : note('No scan nodes: scans run on this server.');
+     if (scanNodes.some(n => n.now)) scanNodesTimer = setTimeout(loadScanNodes, 4000);
+   } catch (e) {
+     panel.innerHTML = note(`Could not load scan nodes: ${escValue(e.message || String(e))}`);
+   }
+ }
+
+ async function saveScanNode() {
+   const label = document.getElementById('sn-label').value.trim();
+   const host = document.getElementById('sn-host').value.trim();
+   const port = parseInt(document.getElementById('sn-port').value, 10) || 22;
+   const user = document.getElementById('sn-user').value.trim() || 'root';
+   const ssh_key = document.getElementById('sn-key').value.trim();
+   if (!label || !host || !ssh_key) { window.showToast('error', 'Missing', 'Label, host and SSH key are required.'); return; }
+   try {
+     await window.apiPost('/api/scan-nodes', { label, host, port, user, ssh_key });
+     closeForm('scan-node-form');
+     window.showToast('success', 'Saved', `Scans run on "${label}" from now on. It downloads AutoAR first.`);
+     setTimeout(loadScanNodes, 500);
+   } catch (e) {
+     window.showToast('error', 'Not saved', e.message || String(e));
+   }
+ }
+
+ async function toggleScanNode(id) {
+   const last = scanNodes.filter(n => n.enabled);
+   if (last.length === 1 && last[0].id === id &&
+     !await window.uiConfirm('This is the only node that is on. Without it, new scans run on this server again.', { confirmLabel: 'Disable' })) return;
+   try {
+     await window.apiPost(`/api/scan-nodes/${id}/toggle`);
+     setTimeout(loadScanNodes, 300);
+   } catch (e) {
+     window.showToast('error', 'Not changed', e.message || String(e));
+   }
+ }
+
+ async function checkScanNode(id) {
+   try {
+     await window.apiPost(`/api/scan-nodes/${id}/check`);
+     setTimeout(loadScanNodes, 300);
+   } catch (e) {
+     window.showToast('error', 'Not checked', e.message || String(e));
+   }
+ }
+
+ async function deleteScanNode(id) {
+   const node = scanNodes.find(n => n.id === id);
+   if (!node) return;
+   const others = scanNodes.some(n => n.enabled && n.id !== id);
+   const then = others ? 'New scans run on the other nodes.' : 'Without another node, new scans run on this server again.';
+   if (!await window.uiConfirm(`Remove "${node.label}"? ${then}`, { confirmLabel: 'Remove', danger: true })) return;
+   try {
+     await window.apiDelete(`/api/scan-nodes/${id}`);
+     loadScanNodes();
    } catch (e) {
      window.showToast('error', 'Not removed', e.message || String(e));
    }

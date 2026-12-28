@@ -9,6 +9,9 @@ import (
 // GetSetting retrieves a setting value by key.
 // Returns ("", nil) if the key doesn't exist.
 func GetSetting(key string) (string, error) {
+	if w := asNodeWorker.Load(); w != nil {
+		return w.get(key), nil
+	}
 	if err := Init(); err != nil {
 		return "", err
 	}
@@ -17,6 +20,10 @@ func GetSetting(key string) (string, error) {
 
 // SetSetting stores a setting key/value, creating or overwriting it.
 func SetSetting(key, value string) error {
+	if w := asNodeWorker.Load(); w != nil {
+		w.set(key, value)
+		return nil
+	}
 	if err := Init(); err != nil {
 		return err
 	}
@@ -35,6 +42,9 @@ func ReplaceSetting(key, old, value string) error {
 
 // GetAllSettings returns all settings as a key→value map.
 func GetAllSettings() (map[string]string, error) {
+	if w := asNodeWorker.Load(); w != nil {
+		return w.all(), nil
+	}
 	if err := Init(); err != nil {
 		return nil, err
 	}

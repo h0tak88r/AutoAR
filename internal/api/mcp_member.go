@@ -92,6 +92,7 @@ var mcpAdminOnlyTools = map[string]string{
 	"admin":         "platform admin: database backups, bounty digest, AI providers, runtime metrics, MCP tokens",
 	"fix_pr":        "remediation fix-PR drafter (attaches a draft; opening a gated draft PR pushes to a configured source repo)",
 	"captcha_solve": "auto-solve CAPTCHAs via third-party service (uses solver API key from settings)",
+	"scan_nodes":    "remote scan VPSes with SSH keys (infrastructure management)",
 }
 
 type mcpMemberToken struct {

@@ -10,10 +10,10 @@ test('anthropic-keys tab icon exists in TAB_ICONS', () => {
 });
 
 test('anthropicKeysSection markup has the add-form and list container', () => {
-  assert.ok(src.includes('id="anthropic-key-form"'), 'form id');
+  assert.ok(src.includes("addForm('anthropic-key-form'"), 'form id');
   assert.ok(src.includes('id="anthropic-keys-list"'), 'list container');
-  assert.ok(src.includes('id="ak-label"'), 'label input');
-  assert.ok(src.includes('id="ak-key"'), 'key input');
+  assert.ok(src.includes("id: 'ak-label'"), 'label input');
+  assert.ok(src.includes("id: 'ak-key'"), 'key input');
 });
 
 test('nav shows Anthropic Keys for both admin and member', () => {
@@ -42,5 +42,5 @@ test('deleteAnthropicKey is exposed on SettingsPage', () => {
 });
 
 test('key input is type=password in the form', () => {
-  assert.ok(src.includes('type="password" id="ak-key"'), 'key field should be password type');
+  assert.match(src, /id: 'ak-key'[^}]*secret: true/, 'key field should be password type');
 });

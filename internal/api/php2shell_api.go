@@ -261,7 +261,7 @@ func php2shellWriteFinding(scanID, host, verdict, version, versionSource, behavi
 		notes += " No behavioral warning (display_errors off or hardened) — version-arm evidence only."
 	}
 	notes += " RCE arms: GHSA-w8hw-w9fx-j79w + GHSA-6wmf-4rv5-p3rp (CVE-2026-109618/109619); fixation arm: PR #22113 unreleased. Primitive probe: " + fmt.Sprint(primitive)
-	_ = db.CreateFinding(&db.Finding{
+	_ = addFinding(&db.Finding{
 		Title: title, CVE: "CVE-2026-109618",
 		Host: host, Severity: "high", CVSS: 7.5,
 		Source: "scan:" + scanID, Status: "validated",

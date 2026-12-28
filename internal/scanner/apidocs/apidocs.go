@@ -39,10 +39,13 @@ var (
 // only when the operator opts in with AUTOAR_APIDOCS_UNSAFE_METHODS=true, and even
 // then they are never re-issued under the auth-bypass header matrix.
 
+// SeenSettingKey keeps which documents were tested and when.
+const SeenSettingKey = "API_DOCS_SEEN"
+
 const (
 	settingEnabled   = "API_DOCS_AUTOTEST"
 	settingTrigger   = "API_DOCS_TRIGGER_REGEX"
-	settingSeen      = "API_DOCS_SEEN"
+	settingSeen      = SeenSettingKey
 	defaultTriggerRe = `(?i)(swagger|openapi|api-?docs?|graphql|exposed-?api)`
 
 	defaultMaxEndpoints = 300
@@ -72,6 +75,52 @@ var (
 type docJob struct {
 	TemplateID string
 	DocURL     string
+}
+
+// waiting counts the queued documents and the one that is being tested.
+var waiting sync.WaitGroup
+
+// Elsewhere tests a document on another server when there is one for that (done). It is
+// set by the api package.
+var Elsewhere = func(templateID, docURL string) (done bool, err error) { return false, nil }
+
+func runJob(job docJob) error {
+	done, err := Elsewhere(job.TemplateID, job.DocURL)
+	if err != nil {
+		return err
+	}
+	if !done {
+		return runTests(job)
+	}
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	for k, t := range loadSeen() { // with what was tested there
+		if t.After(seenMap[k]) {
+			seenMap[k] = t
+		}
+	}
+	return nil
+}
+
+// Test tests one document now.
+func Test(templateID, docURL string) error {
+	seenMu.Lock()
+	if seenMap == nil {
+		seenMap = loadSeen()
+	}
+	seenMu.Unlock()
+	defer persistSeen()
+	return runTests(docJob{TemplateID: templateID, DocURL: docURL})
+}
+
+// Drain waits until every queued document is tested, or ctx ends.
+func Drain(ctx context.Context) {
+	done := make(chan struct{})
+	go func() { waiting.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 func log() *logrus.Logger { return logger.GetLogger() }
@@ -134,9 +183,11 @@ func Offer(templateID, matchedURL string) {
 	seenMap[k] = time.Now()
 	seenMu.Unlock()
 
+	waiting.Add(1)
 	select {
 	case queue <- docJob{TemplateID: templateID, DocURL: raw}:
 	default:
+		waiting.Done()
 		// Queue full: revert the seen mark so a later hit re-offers this doc instead
 		// of it being suppressed for the whole 24h dedupe window. (Marking seen
 		// before enqueue still prevents a concurrent double-enqueue of the same URL.)
@@ -243,7 +294,7 @@ func startWorker() {
 						log().Errorf("[API-TEST] panic on %s: %v (job skipped)", job.DocURL, r)
 					}
 				}()
-				if err := runTests(job); err != nil {
+				if err := runJob(job); err != nil {
 					// Failed fetch/parse: unmark so a later hit retries (a 24h
 					// dedupe mark on failure would permanently swallow the doc),
 					// but cool the URL down so one scan's hits don't hot-loop.
@@ -255,6 +306,7 @@ func startWorker() {
 				}
 			}()
 			persistSeen()
+			waiting.Done()
 		}
 	}()
 }

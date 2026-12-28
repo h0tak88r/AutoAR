@@ -1,6 +1,8 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -83,18 +85,9 @@ func apiRunRootPipeline(c *gin.Context) {
 		}
 	}
 
-	newOnly := true
-	if req.NewRootsOnly != nil {
-		newOnly = *req.NewRootsOnly
-	}
-	threads := req.Threads
-	if threads <= 0 {
-		threads = 30
-	}
-
-	scanType, label, msg := "pipeline", "root-pipeline", "Root pipeline started — watch the Scans page and Discord."
+	scanType, msg := "pipeline", "Root pipeline started — watch the Scans page and Discord."
 	if req.CollectOnly {
-		scanType, label = "collect", "root-collect"
+		scanType = "collect"
 		msg = "Root collection started — filling in roots and hosts. Run nuclei separately when it finishes."
 	}
 	// Random suffix: second-resolution IDs collided when two runs started in the
@@ -103,16 +96,34 @@ func apiRunRootPipeline(c *gin.Context) {
 	scanID := scanType + "-" + time.Now().Format("20060102150405") + "-" + generateScanID(nil)[:8]
 	recordScanInitiator(scanID, currentUsername(c))
 	recordScanName(scanID, req.Name)
+	if body, err := json.Marshal(req); err == nil {
+		recordScanLaunch(scanID, pendingLaunch{kind: scanLaunchKindPipeline, name: scanType, body: string(body)})
+	}
 	c.JSON(200, gin.H{
 		"status":  "started",
 		"scan_id": scanID,
 		"message": msg,
 	})
 
+	startRootPipeline(scanID, req)
+}
+
+func startRootPipeline(scanID string, req RootPipelineReq) {
+	newOnly := req.NewRootsOnly == nil || *req.NewRootsOnly
+	threads := req.Threads
+	if threads <= 0 {
+		threads = 30
+	}
+	scanType, label := "pipeline", "root-pipeline"
+	if req.CollectOnly {
+		scanType, label = "collect", "root-collect"
+	}
 	go RunScanInProcess(scanID, scanType, label, func() error {
 		return runRootPipeline(scanID, req.Template, newOnly, threads, req.MaxRoots, req.CollectOnly)
 	})
 }
+
+var errNoPipelineRoots = errors.New("no root domains found — configure platform API keys in Settings, or add domains first")
 
 // pipelineHitWebhookBudget caps per-hit monitor alerts per pipeline run, like
 // runGlobalNucleiScan's per-scan budget: a loose template matching thousands
@@ -147,7 +158,7 @@ func runRootPipeline(scanID, template string, newOnly bool, threads, maxRoots in
 
 	roots := gatherAllPlatformRoots()
 	if len(roots) == 0 {
-		return fmt.Errorf("no root domains found — configure platform API keys in Settings, or add domains first")
+		return errNoPipelineRoots
 	}
 	stdLog(scanID, "[INFO] %d unique root domain(s) across platforms", len(roots))
 
@@ -388,6 +399,9 @@ launch:
 // every configured platform (via the same aggregation the Programs warmer uses),
 // unioned with root domains already tracked in the tool.
 func gatherAllPlatformRoots() []string {
+	if w := workingForNode.Load(); w != nil {
+		return w.job.Roots
+	}
 	payload := buildProgramsPayload() // fetches H1/BC/IT/HackAdvisor scope with Assets populated
 	var elems []scope.ScopeElement
 	for _, p := range payload.Programs {
@@ -417,6 +431,9 @@ func gatherAllPlatformRoots() []string {
 func resolvePipelineTemplate(template string) (path string, cleanup func(), name string, err error) {
 	cleanup = func() {}
 	t := strings.TrimSpace(template)
+	if w := workingForNode.Load(); w != nil {
+		return w.template(), cleanup, firstNonEmptyStr(t, "default templates"), nil
+	}
 
 	if t == "" {
 		if home, herr := os.UserHomeDir(); herr == nil {

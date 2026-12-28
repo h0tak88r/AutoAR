@@ -14,6 +14,9 @@ import (
 // covering wildcard; out-of-scope entries win) to a scope verdict, including
 // programs the watcher has seen paused or closed.
 func triageScopeFor(host string) triage.Scope {
+	if w := workingForNode.Load(); w != nil {
+		return w.scopeFor(host)
+	}
 	if sc, ok := inventoryScopeFor(host); ok {
 		return sc
 	}

@@ -5430,7 +5430,8 @@ button.fx-file-name:focus-visible { outline: 2px solid var(--accent-primary); ou
 .st-note:empty { display: none; }
 .st-note ul { margin: 4px 0; padding-left: 16px; }
 .st-note summary { width: fit-content; cursor: pointer; }
-.st-card > .st-note, #mcp-member-list > .st-note { padding: 14px 16px; }
+.st-card > .st-note, #mcp-member-list > .st-note, .st-list > .st-note { padding: 14px 16px; }
+.st-item:not([hidden]) + .st-list, .st-list + .st-item { border-top: 1px solid var(--border); }
 .st-card + .st-note, #provider-health { margin-top: 8px; }
 
 /* The editor below a row, and its fields. */

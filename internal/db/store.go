@@ -36,6 +36,9 @@ func (l *lazyTables) open(store string, schema []string, more ...func(triageConn
 	if err != nil {
 		return nil, err
 	}
+	if asNodeWorker.Load() != nil {
+		return c, nil
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.on == DB(c.p) {
