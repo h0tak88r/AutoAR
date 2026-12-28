@@ -2433,7 +2433,7 @@
    const token = document.getElementById('cp-token').value.trim();
    if (!label || !token) { window.showToast('error', 'Missing', 'Label and token are required.'); return; }
    try {
-     await window.apiFetch('/api/claude-plans', { method: 'POST', body: JSON.stringify({ label, token }) });
+     await window.apiPost('/api/claude-plans', { label, token });
      document.getElementById('cp-label').value = '';
      document.getElementById('cp-token').value = '';
      document.getElementById('claude-plan-form').style.display = 'none';
@@ -2446,7 +2446,7 @@
 
  async function toggleClaudePlan(id, enabled) {
    try {
-     await window.apiFetch(`/api/claude-plans/${id}/toggle`, { method: 'POST', body: JSON.stringify({ enabled }) });
+     await window.apiPost(`/api/claude-plans/${id}/toggle`, { enabled });
      loadClaudePlans();
    } catch (e) {
      window.showToast('error', 'Error', e.message || String(e));
@@ -2456,7 +2456,7 @@
  async function deleteClaudePlan(id, label) {
    if (!await window.uiConfirm(`Remove plan "${label}"? Hunts will no longer use it.`, { confirmLabel: 'Remove', danger: true })) return;
    try {
-     await window.apiFetch(`/api/claude-plans/${id}`, { method: 'DELETE' });
+     await window.apiDelete(`/api/claude-plans/${id}`);
      window.showToast('success', 'Removed', `Plan "${label}" removed.`);
      loadClaudePlans();
    } catch (e) {

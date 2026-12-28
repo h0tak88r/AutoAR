@@ -49,6 +49,11 @@ var mcpDoesRoutes = map[string][]string{
 	"report_templates action=get": {"GET /api/report-templates/:name"}, "report_templates action=list": {"GET /api/report-templates"},
 	"report_templates action=save": {"POST /api/report-templates"}, "report_templates action=delete": {"DELETE /api/report-templates/:name"},
 
+	// Claude Plans
+	"claude_plans action=list": {"GET /api/claude-plans"}, "claude_plans action=add": {"POST /api/claude-plans"},
+	"claude_plans action=enable": {"POST /api/claude-plans/:id/toggle"}, "claude_plans action=disable": {"POST /api/claude-plans/:id/toggle"},
+	"claude_plans action=remove": {"DELETE /api/claude-plans/:id"},
+
 	// Tasks
 	"tasks action=list": {"GET /api/tasks", "GET /api/engagements"}, "tasks action=get": {"GET /api/engagements/card"},
 	"tasks action=add": {"POST /api/tasks", "POST /api/engagements/card"}, "tasks action=update": {"POST /api/tasks/:id"},
