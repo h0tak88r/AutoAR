@@ -1150,7 +1150,7 @@ func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T)
 	})
 
 	now := time.Now()
-	findingCols := make([]string, 24)
+	findingCols := make([]string, 26) // AutoAR: with the name of the task and the hash of the report
 	retestCols := make([]string, 12)
 	convCols := make([]string, 9)
 
@@ -1207,8 +1207,8 @@ func TestBrowserPolicyDBReadsHonorCancellationAndUnblockProxyClose(t *testing.T)
 						cols: findingCols,
 						rows: [][]driver.Value{{
 							int64(77), int64(42), nil, "ssrf", "f1", "high", "sum", "ev", "w1", "[]",
-							"pending", "none", now, "desc", int64(1), int64(0), int64(0), "unverified",
-							"", "", "", "", int64(0), "",
+							"pending", "none", now, "desc", "", int64(1), int64(0), int64(0), "unverified",
+							"", "", "", "", "", int64(0), "",
 						}},
 					}, nil
 				case strings.Contains(query, "FROM conversations"):
@@ -1288,7 +1288,7 @@ func TestBrowserProxyTargetGateDBOpsHonorCancellationAndUnblockClose(t *testing.
 	}
 
 	now := time.Now()
-	findingCols := make([]string, 24)
+	findingCols := make([]string, 26) // AutoAR: with the name of the task and the hash of the report
 	retestCols := make([]string, 12)
 	convCols := make([]string, 9)
 	detailCols := make([]string, 17)
@@ -1492,8 +1492,8 @@ func TestBrowserProxyTargetGateDBOpsHonorCancellationAndUnblockClose(t *testing.
 							cols: findingCols,
 							rows: [][]driver.Value{{
 								int64(77), int64(42), nil, "ssrf", "f1", "high", "sum", "ev", "w1", "[]",
-								"pending", "none", now, "desc", int64(1), int64(0), int64(0), "unverified",
-								"", "", "", "", int64(0), "",
+								"pending", "none", now, "desc", "", int64(1), int64(0), int64(0), "unverified",
+								"", "", "", "", "", int64(0), "",
 							}},
 						}, nil
 					case strings.Contains(query, "FROM conversations"):

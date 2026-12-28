@@ -625,7 +625,7 @@ func TestWorkspaceUploadInParts(t *testing.T) {
 		t.Fatal(err)
 	}
 	text, _ := os.ReadFile(file)
-	if string(text) != "new" || !os.SameFile(before, after) || after.Mode() != before.Mode() {
-		t.Fatalf("%q, the same file: %t, mode %v, was %v", text, os.SameFile(before, after), after.Mode(), before.Mode())
+	if string(text) != "new" || after.Mode() != before.Mode() { // its owner: TestReplacedFileKeepsItsOwnerAsRoot
+		t.Fatalf("%q, mode %v, was %v", text, after.Mode(), before.Mode())
 	}
 }

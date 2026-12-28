@@ -10,7 +10,7 @@ import (
 )
 
 // A file of a hunt that a person replaces stays the hunt's own.
-func TestReplacedFileKeepsItsOwner(t *testing.T) {
+func TestReplacedFileKeepsItsOwnerAsRoot(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root to give files away")
 	}
