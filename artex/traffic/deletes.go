@@ -11,16 +11,15 @@ import (
 	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
 )
 
-// A hunt may delete what it made itself and what its test accounts own, and
-// nothing else. This addon holds every request of the scope guard to that,
-// whatever program sent it: it finds out whether a request deletes and what it
-// names (delete_request.go), and asks the recorded traffic of the same hunt whose
-// that is (delete_owner.go). In doubt it refuses, and the target never sees the
-// request.
+// A hunt may not delete or change what belongs to a stranger. This addon holds every
+// request of the scope guard to that, whatever program sent it: it finds out whether a
+// request deletes and what it names (delete_request.go), and asks the recorded traffic of
+// the same hunt whose that is (delete_owner.go). When an answer named somebody who is no
+// account of the hunt as the owner, it refuses, and the target never sees the request.
 //
-// A request that changes a thing is refused only when a recorded answer names a
-// stranger as its owner. A doubt lets it pass: a change of one account's things
-// with the session of another is how access control is tested.
+// A doubt lets it pass: to delete and change one account's things with the session of
+// another is how access control is tested. Two things stay besides: a hunt does not delete
+// the test account or the workspace it works with, and a chat deletes nothing.
 //
 // It reads a request, not the target's code. A deletion that looks like an
 // ordinary request (POST /api/items/5 {"active":false}), one in a WebSocket
@@ -40,6 +39,9 @@ type deleteGuard struct {
 type DeleteHooks struct {
 	// Logins are the user names of the test accounts the operator gave a task.
 	Logins func(taskID string) []string
+	// Saved are the user names of the accounts that the hunt's own agents saved. One of them can
+	// be an account they found, so it counts only with a mailbox of the operator's.
+	Saved func(taskID string) []string
 	// Notes are what the operator wrote about these accounts. A long id in one names the
 	// account's own workspace.
 	Notes func(taskID string) []string
@@ -70,7 +72,7 @@ func (g *deleteGuard) Requestheaders(f *mproxy.Flow) {
 	if size > 0 && size < libraryStreamBody && !strings.EqualFold(f.Request.Header.Get("Upgrade"), "websocket") {
 		return // Request sees it, but nothing of a WebSocket handshake
 	}
-	g.check(f, nil, size != 0)
+	g.check(f, nil)
 }
 
 // Request decides on a request with its body, as the rewrite rules left it.
@@ -80,14 +82,14 @@ func (g *deleteGuard) Request(f *mproxy.Flow) {
 		if b, ok := decodeBody(f.Request.Header, body, maxInlineBody); ok {
 			body = b
 		}
-		g.check(f, body, false)
+		g.check(f, body)
 	}
 }
 
-func (g *deleteGuard) check(f *mproxy.Flow, body []byte, unread bool) {
+func (g *deleteGuard) check(f *mproxy.Flow, body []byte) {
 	x := &exchange{method: f.Request.Method, url: f.Request.URL}
 	x.read(f.Request.Header, body, nil, "")
-	if text := g.refusal(g.t.taskIDForConn(f.ConnContext.ClientConn), x, unread); text != "" {
+	if text := g.refusal(g.t.taskIDForConn(f.ConnContext.ClientConn), x); text != "" {
 		f.Response = &mproxy.Response{StatusCode: http.StatusForbidden, Body: []byte(text + "\n"),
 			Header: http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Artex-Refused": {"1"}}}
 		g.t.forgetFlowTask(f)
@@ -102,15 +104,20 @@ func (t *Traffic) CheckRequest(taskID, method string, u *url.URL, h http.Header,
 	}
 	x := &exchange{method: strings.ToUpper(method), url: u}
 	x.read(h, body, nil, "")
-	return t.deletes.refusal(taskID, x, false)
+	return t.deletes.refusal(taskID, x)
 }
 
-// refusal is the answer to a request that may not be sent, or "". unread says that its
-// body could not be read.
-func (g *deleteGuard) refusal(taskID string, x *exchange, unread bool) string {
+// Deletes reports a request that deletes, cancels, revokes or archives something.
+func Deletes(method string, u *url.URL, h http.Header, body []byte) bool {
+	x := &exchange{method: strings.ToUpper(method), url: u}
+	x.read(h, body, nil, "")
+	return len(x.deletes) > 0
+}
+
+// refusal is the answer to a request that may not be sent, or "".
+func (g *deleteGuard) refusal(taskID string, x *exchange) string {
 	why := ""
-	advice := "A hunt deletes only what it made itself or what its test accounts own. Read the object with its owner's session first, so that the engine sees whose it is;" +
-		" or create one with a test account through this host's API and delete the id from that answer."
+	advice := "A hunt deletes nothing that belongs to somebody else. Do this with an object of a test account, or create one with it and delete that"
 	switch {
 	case len(x.deletes) == 0:
 		if taskID == "" || !slices.ContainsFunc(x.targets(), func(t target) bool { return t.clear }) {
@@ -118,27 +125,30 @@ func (g *deleteGuard) refusal(taskID string, x *exchange, unread bool) string {
 		}
 		if why = g.ask(taskID, x, func(o *owned) string { return o.overwrites(x) }); why != "" {
 			why = describe(x.method, x.url) + ": " + why
-			advice = "A hunt changes only what it made itself or what its test accounts own. Do this with an object of a test account."
+			advice = "A hunt changes nothing that belongs to somebody else. Do this with an object of a test account"
 		}
-	case unread:
-		why = x.deletes[0].what + " has a body that is too large or of unknown size to check"
-	default:
+	default: // of a body that could not be read, only what the address names is known
 		why = g.ask(taskID, x, func(o *owned) string {
 			for _, d := range x.deletes {
-				if why := o.objection(d); why != "" {
+				if why := o.refuses(d); why != "" {
 					return d.what + ": " + why
 				}
 			}
 			return ""
 		})
 	}
-	if why == "" {
+	switch {
+	case why == "":
 		return ""
+	case needed(why), taskID == "":
+		advice = "Create something with a test account and delete that"
+	case strings.HasSuffix(why, notReadYet):
+		advice = "Until then, go on with something else"
 	}
 	if h := g.t.deleteHooks.Load(); h != nil && h.Refused != nil {
 		h.Refused(taskID, why)
 	}
-	return "REFUSED by the hunt engine, not by the target; nothing was sent. " + why + ". " + advice
+	return "REFUSED by the hunt engine, not by the target; nothing was sent. " + why + ". " + advice + "."
 }
 
 // ask gives fn what the recorded traffic of the hunt says about the host. For ten
@@ -158,10 +168,15 @@ func (g *deleteGuard) ask(taskID string, x *exchange, fn func(*owned) string) st
 		o = g.t.ownedBy(taskID, x.url)
 		g.read[key] = o
 	}
+	o.doubted = false
 	why := fn(o)
 	if o.behind {
-		if g.catchUp(key, taskID, x.url); why != "" && g.reading[key] {
+		switch g.catchUp(key, taskID, x.url); {
+		case !g.reading[key]:
+		case why != "":
 			why += stillReading
+		case o.doubted:
+			why = notReadYet
 		}
 	}
 	return why

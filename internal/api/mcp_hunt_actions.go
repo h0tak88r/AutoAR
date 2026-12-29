@@ -57,6 +57,7 @@ type huntAction struct {
 //	same             the number or host of what is deleted, once more
 //	all              what is deleted with a hunt (huntDeletesToo)
 //	spread           an object whose fields are the request's own
+//	form             such an object that stays one, in a field
 type huntArg struct {
 	Name, Field, Type string
 	Must              bool
@@ -212,7 +213,7 @@ func (t *huntTool) call(role, actor, _ string, args map[string]any) map[string]a
 	}
 	a := t.actions[i]
 	if actor == mcpInAppAgent && !a.reads() {
-		return mcpErr(errors.New("the assistant inside AutoAR only reads hunts: a person changes them on the Hunt pages, or an agent of theirs does it over MCP"))
+		return mcpErr(errors.New("the assistant inside AutoAR only reads hunts: a person changes them on the AutoAi pages, or an agent of theirs does it over MCP"))
 	}
 	h := &huntActionCall{tool: t, action: a, actor: actor, role: huntTokenRole(role)}
 	var err error
@@ -497,7 +498,8 @@ func (h *huntActionCall) body() (map[string]any, error) {
 				}
 				put("delete_"+huntWord(w), true)
 			}
-		case a.Type == "spread":
+		case a.Type == "form" && !given: // what is there stays
+		case a.Type == "spread" || a.Type == "form":
 			props, _ := h.tool.props[a.Name].(map[string]any)
 			inner, _ := props["properties"].(map[string]any)
 			m, _ := v.(map[string]any)
@@ -514,15 +516,23 @@ func (h *huntActionCall) body() (map[string]any, error) {
 					return nil, err
 				}
 			}
+			if rules, _ := m["intercept_rules"].([]any); rules != nil {
+				huntRulesOn(rules)
+			}
+			if a.Type == "form" {
+				form := map[string]any{}
+				was, _ := now["body"].(map[string]any)
+				maps.Copy(form, was)
+				maps.Copy(form, m)
+				put(a.Field, form)
+				continue
+			}
 			for k := range inner {
 				if x, ok := now[k]; ok {
 					put(k, x)
 				}
 			}
 			for k, x := range m {
-				if rules, _ := x.([]any); k == "intercept_rules" {
-					huntRulesOn(rules)
-				}
 				put(k, x)
 			}
 		case given:

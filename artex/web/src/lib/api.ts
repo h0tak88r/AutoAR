@@ -18,6 +18,8 @@ import type {
   Activity,
   Agent,
   AgentDetail,
+  AgentModel,
+  AgentModels,
   AgentTrigger,
   ArchiveBatchItem,
   Asset,
@@ -62,13 +64,17 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   FrontierKey,
+  HuntAccountFile,
+  HuntAccountsRead,
   HuntInbox,
   HuntProgram,
   HuntProgramDetail,
   HuntProgramRef,
+  HuntSchedule,
   HuntSignups,
   HuntTaskInput,
   HuntTestAccount,
+  HuntWhen,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalRow,
@@ -77,6 +83,7 @@ import type {
   InterceptRule,
   JudgeConfig,
   JudgeUsage,
+  ListedModel,
   LLMModelLimits,
   LLMPoolStatus,
   LLMProfile,
@@ -88,6 +95,7 @@ import type {
   MCPServer,
   MCPTool,
   MissingSkill,
+  ModelChoice,
   ModelTokenStat,
   NotificationChannel,
   NotificationDelivery,
@@ -461,6 +469,29 @@ export const api = {
       `/hunt/engine/test-accounts?${new URLSearchParams({ platform, program: handle })}`,
       { signal },
     ).then((r) => arr(r.accounts)),
+  // With check the file is only read. Only accounts for sites in the program's scope are taken.
+  importHuntAccounts: (
+    program: HuntProgramRef,
+    file: HuntAccountFile,
+    how: { check: true } | { site: string },
+  ): Promise<HuntAccountsRead> =>
+    autoar<Partial<HuntAccountsRead>>("/test-accounts/import", {
+      method: "POST",
+      body: JSON.stringify({
+        text: file.text,
+        file: file.name,
+        platform: program.platform,
+        program: program.handle,
+        hunt: true,
+        ...how,
+      }),
+    }).then((r) => ({
+      rows: arr(r.rows),
+      ids: arr(r.ids),
+      skipped: arr(r.skipped),
+      left_out: arr(r.left_out),
+      needs_site: r.needs_site ?? 0,
+    })),
   // The saved accounts that the hunt does not have yet, and adding one of them to it.
   savedTaskAccounts: (id: string) =>
     autoar<{ accounts: HuntTestAccount[] }>(`/hunt/engine/tasks/${id}/test-accounts`).then((r) => arr(r.accounts)),
@@ -499,10 +530,26 @@ export const api = {
       (r) => ({
         mailboxes: arr(r.mailboxes),
         address: r.address ?? "",
+        addresses: arr(r.addresses),
         all_mail: r.all_mail === true,
         missing: arr(r.missing),
       }),
     ),
+
+  agentModels: (): Promise<AgentModels> =>
+    autoar<Partial<AgentModels>>("/hunt/engine/agent-models").then((r) => ({
+      agents: arr(r.agents),
+      providers: arr(r.providers),
+    })),
+  providerModels: (provider: string) =>
+    autoar<{ models: ListedModel[] }>(`/hunt/engine/agent-models/${encodeURIComponent(provider)}`).then((r) =>
+      arr(r.models),
+    ),
+  setAgentModel: (agent: string, choice: ModelChoice) =>
+    autoar<{ agent: AgentModel; note: string }>(`/hunt/engine/agent-models/${encodeURIComponent(agent)}`, {
+      method: "PUT",
+      body: JSON.stringify(choice),
+    }),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>
@@ -511,7 +558,14 @@ export const api = {
       active: r.active ?? "",
     })),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  huntSchedule: (id: number) =>
+    autoar<{ schedules: HuntSchedule[] }>("/hunt/engine/schedules").then((r) => {
+      const schedule = arr(r.schedules).find((s) => s.id === id);
+      if (!schedule) throw new Error(t("It was deleted"));
+      return schedule;
+    }),
   // With a program the request goes to AutoAR, which adds the scope and the hunting rules.
+  // when = AutoAR keeps it and starts it then.
   createTask: (
     input: {
       name?: string;
@@ -535,6 +589,7 @@ export const api = {
       autoOpenHosts?: boolean; // omitted = off
     },
     program?: HuntTaskInput,
+    when?: HuntWhen | null,
   ) => {
     const body = {
       name: input.name ?? "",
@@ -559,6 +614,13 @@ export const api = {
       ...program,
     };
     type Created = { id: string; path?: string };
+    if (when) {
+      const { id, ...time } = when;
+      return autoar<Created>(`/hunt/engine/schedules${id ? `/${id}` : ""}`, {
+        method: id ? "PATCH" : "POST",
+        body: JSON.stringify({ ...time, payload: body }),
+      });
+    }
     return program
       ? autoar<Created>("/hunt/engine/tasks", { method: "POST", body: JSON.stringify(body) })
       : post<Created>("/tasks", body);

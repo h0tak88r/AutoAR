@@ -48,7 +48,6 @@ import {
 } from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { ProxyPoolCard } from "./proxy-pool-card";
-import { SSRFVerificationCard } from "./ssrf-verification-card";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -499,8 +498,6 @@ export default function SystemSettingsPage() {
         </Card>
 
         <NoiseProfileCard />
-        <DNSLogCard />
-        <SSRFVerificationCard />
 
         <Card className="mb-4 break-inside-avoid md:mb-6">
           <CardHeader>
@@ -1090,124 +1087,5 @@ export default function SystemSettingsPage() {
         </Card>
       </div>
     </div>
-  );
-}
-
-function DNSLogCard() {
-  const [saved, setSaved] = React.useState<Awaited<ReturnType<typeof api.dnslogSettings>> | null>(null);
-  const [form, setForm] = React.useState({ enabled: false, server: "", domain: "" });
-  const [token, setToken] = React.useState<string | undefined>();
-  const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState("");
-  const apply = React.useCallback((value: Awaited<ReturnType<typeof api.dnslogSettings>>) => {
-    setSaved(value);
-    setForm({ enabled: value.enabled, server: value.server, domain: value.domain });
-    setToken(undefined);
-    setError("");
-  }, []);
-  const load = React.useCallback(() => {
-    setBusy(true);
-    api
-      .dnslogSettings()
-      .then(apply)
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setBusy(false));
-  }, [apply]);
-  React.useEffect(load, [load]);
-  const dirty =
-    !saved ||
-    token !== undefined ||
-    form.enabled !== saved.enabled ||
-    form.server !== saved.server ||
-    form.domain !== saved.domain;
-  const save = async () => {
-    setBusy(true);
-    try {
-      apply(await api.setDNSLogSettings({ ...form, token }));
-      toast.success(t("Saved"));
-    } catch (e) {
-      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const test = async () => {
-    setBusy(true);
-    try {
-      await api.testDNSLog();
-      toast.success(t("Success"));
-    } catch (e) {
-      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Card className="mb-4 break-inside-avoid md:mb-6" data-testid="dnslog-settings">
-      <CardHeader>
-        <CardTitle>DNSLog (Interactsh)</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <p className="text-muted-foreground text-xs">
-          {t(
-            "Off: hunts use callback addresses of AutoAR itself, if it has a public address. What arrives there is on AutoAR's Blind XSS page.",
-          )}
-        </p>
-        {error && <p role="alert">{error}</p>}
-        {!saved && (
-          <Button variant="outline" disabled={busy} onClick={load}>
-            {busy ? t("Loading…") : t("Reload")}
-          </Button>
-        )}
-        <div className="flex items-center justify-between">
-          <Label htmlFor="dnslog-enabled">{t("Enable")}</Label>
-          <Switch
-            id="dnslog-enabled"
-            checked={form.enabled}
-            disabled={!saved || busy}
-            onCheckedChange={(enabled) => setForm({ ...form, enabled })}
-          />
-        </div>
-        <Label htmlFor="dnslog-server">{t("URL")}</Label>
-        <Input
-          id="dnslog-server"
-          value={form.server}
-          placeholder="https://dnslog.example.com"
-          disabled={!saved || busy}
-          onChange={(e) => setForm({ ...form, server: e.target.value })}
-        />
-        <Label htmlFor="dnslog-domain">{t("Domain")}</Label>
-        <Input
-          id="dnslog-domain"
-          value={form.domain}
-          placeholder="callbacks.example.com"
-          disabled={!saved || busy}
-          onChange={(e) => setForm({ ...form, domain: e.target.value })}
-        />
-        <Label htmlFor="dnslog-token">{t("Token")}</Label>
-        <div className="flex gap-2">
-          <Input
-            id="dnslog-token"
-            type="password"
-            autoComplete="new-password"
-            value={token ?? ""}
-            placeholder={token === undefined && saved?.token_set ? t("Configured") : ""}
-            disabled={!saved || busy}
-            onChange={(e) => setToken(e.target.value)}
-          />
-          <Button variant="outline" disabled={!saved || busy} onClick={() => setToken("")}>
-            {t("Clear")}
-          </Button>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={!saved || busy || !dirty} onClick={() => void save()}>
-            {t("Save")}
-          </Button>
-          <Button variant="outline" disabled={!saved?.enabled || busy || dirty} onClick={() => void test()}>
-            {t("Test connection")}
-          </Button>
-        </div>
-      </CardContent>
-    </Card>
   );
 }

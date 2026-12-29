@@ -180,8 +180,8 @@ func tellHuntNews(news huntNews, told huntNewsTold, hide *strings.Replacer) erro
 		}
 	}
 
-	tellHuntLines(huntNewsCard{kind: "hunt_operator", one: "AutoAR Hunt waits for an approval", many: "AutoAR Hunt waits for %d approvals", tab: "&tab=intercept", all: "/system/intercept/", level: "warn"}, approvals)
-	tellHuntLines(huntNewsCard{kind: "hunt_operator", one: "AutoAR Hunt needs you", many: "AutoAR Hunt needs you for %d things", tab: "&tab=broadcast", level: "warn"}, needs)
+	tellHuntLines(huntNewsCard{kind: "hunt_operator", one: "AutoAi waits for an approval", many: "AutoAi waits for %d approvals", tab: "&tab=intercept", all: "/system/intercept/", level: "warn"}, approvals)
+	tellHuntLines(huntNewsCard{kind: "hunt_operator", one: "AutoAi needs you", many: "AutoAi needs you for %d things", tab: "&tab=broadcast", level: "warn"}, needs)
 	tellHuntLines(huntNewsCard{kind: "hunt_operator", one: "A hunt paused itself", many: "%d hunts paused themselves", level: "warn"}, paused)
 	var began, over []huntNewsLine
 	for _, h := range started {

@@ -57,32 +57,32 @@
  const t = (target && String(target).trim()) || 'this target';
  const st = String(scanType || '').toLowerCase().trim();
  switch (st) {
- case 'ports': return `[ -- ] Port Scan — No open ports found (excluding 80, 443, 8080, 8443) for ${t}`;
+ case 'ports': return `[ -- ] Port Scan: No open ports found (excluding 80, 443, 8080, 8443) for ${t}`;
  case 'aem':
- case 'aem_scan': return `[ -- ] AEM Scan — No AEM instances discovered for ${t}`;
- case 'tech': return `[ -- ] Tech Detection — No live hosts found for ${t}`;
- case 'backup': return `[ -- ] Backup Scan — No backup files found for ${t}`;
- case 'misconfig': return `[ -- ] Misconfig Scan — No misconfigurations found for ${t}`;
- case 'subdomains': return `[ -- ] Subdomains — No subdomains found for ${t}`;
- case 'livehosts': return `[ -- ] Live hosts — No live hosts found for ${t}`;
- case 'urls': return `[ -- ] URLs — No interesting URLs found for ${t}`;
+ case 'aem_scan': return `[ -- ] AEM Scan: No AEM instances discovered for ${t}`;
+ case 'tech': return `[ -- ] Tech Detection: No live hosts found for ${t}`;
+ case 'backup': return `[ -- ] Backup Scan: No backup files found for ${t}`;
+ case 'misconfig': return `[ -- ] Misconfig Scan: No misconfigurations found for ${t}`;
+ case 'subdomains': return `[ -- ] Subdomains: No subdomains found for ${t}`;
+ case 'livehosts': return `[ -- ] Live hosts: No live hosts found for ${t}`;
+ case 'urls': return `[ -- ] URLs: No interesting URLs found for ${t}`;
  case 'jsscan':
- case 'js': return `[ -- ] Client-side scan — no JS secrets or client-side sink candidates for ${t}`;
- case 'reflection': return `[ -- ] Reflection — 0 findings for ${t}`;
- case 'csp-gadget': return `[ -- ] CSP Gadget Chain — no candidate hosts for ${t}`;
- case 'swagger': return `[ -- ] Swagger — nothing answered without a login at ${t}`;
- case 'nuclei': return `[ -- ] Nuclei — No vulnerabilities found for ${t}`;
- case 'gf': return `[ -- ] GF Patterns — No vulnerable parameters found for ${t}`;
- case 's3': return `[ -- ] S3 Scan — No exposed buckets found for ${t}`;
- case 'githubscan': return `[ -- ] GitHub Scan — No secrets found for ${t}`;
+ case 'js': return `[ -- ] Client-side scan: no JS secrets or client-side sink candidates for ${t}`;
+ case 'reflection': return `[ -- ] Reflection: 0 findings for ${t}`;
+ case 'csp-gadget': return `[ -- ] CSP Gadget Chain: no candidate hosts for ${t}`;
+ case 'swagger': return `[ -- ] Swagger: nothing answered without a login at ${t}`;
+ case 'nuclei': return `[ -- ] Nuclei: No vulnerabilities found for ${t}`;
+ case 'gf': return `[ -- ] GF Patterns: No vulnerable parameters found for ${t}`;
+ case 's3': return `[ -- ] S3 Scan: No exposed buckets found for ${t}`;
+ case 'githubscan': return `[ -- ] GitHub Scan: No secrets found for ${t}`;
  case 'zerodays':
- case '0days': return `[ -- ] 0-Days — No zero-day vulnerabilities found for ${t}`;
- case 'ffuf': return `[ -- ] FFuf — No hidden directories found for ${t}`;
- case 'dns': return `[ -- ] DNS takeover — No vulnerable records or dangling IPs found for ${t}`;
- case 'cf1016': return `[ -- ] CF1016 dangling DNS — No missing Cloudflare origins found for ${t}`;
+ case '0days': return `[ -- ] 0-Days: No zero-day vulnerabilities found for ${t}`;
+ case 'ffuf': return `[ -- ] FFuf: No hidden directories found for ${t}`;
+ case 'dns': return `[ -- ] DNS takeover: No vulnerable records or dangling IPs found for ${t}`;
+ case 'cf1016': return `[ -- ] CF1016 dangling DNS: No missing Cloudflare origins found for ${t}`;
  default: {
  const name = st ? st.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Scan';
- return `[ -- ] ${name} — 0 findings for ${t}`;
+ return `[ -- ] ${name}: 0 findings for ${t}`;
  }
  }
  }

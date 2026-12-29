@@ -471,7 +471,7 @@ func (b *huntRecordBook) cves(in huntRecordAsk) (gin.H, *huntError, error) {
 			return nil, nil, err
 		}
 		if err != nil || d.Flag != nil {
-			return nil, huntRefuse(http.StatusNotFound, "CVE Radar has no %s, or a person took it out.", id), nil
+			return nil, huntRefuse(http.StatusNotFound, "CVE Radar does not have %s, or someone deleted it.", id), nil
 		}
 		out := gin.H{"cve": b.cve(d.CVERecord, d.SavedTemplate, techs, huntRecordText)}
 		if d.Template != "" {

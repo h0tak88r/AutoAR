@@ -101,7 +101,7 @@ func TestHuntGatewayAcceptsOnlyTheEngineToken(t *testing.T) {
 func TestHuntModelNotificationOncePerHour(t *testing.T) {
 	setupUsersTestDB(t)
 	for range 3 {
-		notifyHuntModel("Hunt planner is running on the worker model", "why")
+		notifyHuntModel("AutoAi planner is running on the worker model", "why")
 	}
 	list, _, err := db.ListNotifications(50)
 	if err != nil || len(list) != 1 || list[0].Kind != huntModelNotifKind {
@@ -268,7 +268,7 @@ func TestModelOutageIsToldOnceAndEnds(t *testing.T) {
 func TestHuntModelSettings(t *testing.T) {
 	setupUsersTestDB(t)
 	t.Chdir(t.TempDir())
-	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv, huntllm.CommandCodeEnv}
+	keys := []string{huntllm.PlannerModelEnv, huntllm.BrainstormModelEnv, huntllm.WorkerModelEnv, huntllm.PlanMaxCallsEnv, huntllm.OpenCodeGoEnv, huntllm.CommandCodeEnv, huntllm.VercelEnv, huntllm.MillionSeekEnv, huntllm.AgentModelsEnv}
 	for _, k := range keys {
 		t.Setenv(k, "")
 		if !persistedEnvSet[k] || revealableEnvKey(k) {
@@ -307,22 +307,31 @@ func TestHuntModelSettings(t *testing.T) {
 			t.Errorf("limit %q = %d, %d", v, code, huntllm.PlanMaxCalls())
 		}
 	}
-	// Either plan takes every agent off the Claude plan, and no model is forgotten.
+	// Each plan takes every agent off the Claude plan, and no model is forgotten.
 	post(`{"hunt_planner_model":"claude-opus-5-5"}`)
-	for _, c := range []struct {
-		body             string
-		goPlan, commands bool
-	}{
-		{`{"hunt_opencode_go":true}`, true, false},
-		{`{"hunt_commandcode":true}`, true, true},
-		{`{"hunt_opencode_go":false}`, false, true},
-		{`{"hunt_commandcode":false}`, false, false},
+	for _, c := range []struct{ body, on string }{
+		{`{"hunt_opencode_go":true}`, "go "},
+		{`{"hunt_commandcode":true}`, "go commandcode "},
+		{`{"hunt_opencode_go":false}`, "commandcode "},
+		{`{"hunt_vercel":true,"hunt_commandcode":false}`, "vercel "},
+		{`{"hunt_millionseek":true}`, "vercel 100millionseek "},
+		{`{"hunt_vercel":false}`, "100millionseek "},
+		{`{"hunt_millionseek":false}`, ""},
 	} {
-		if code := post(c.body); code != http.StatusOK || huntllm.UsesOpenCodeGo() != c.goPlan || huntllm.UsesCommandCode() != c.commands {
-			t.Errorf("%s = %d, Go %v, Command Code %v", c.body, code, huntllm.UsesOpenCodeGo(), huntllm.UsesCommandCode())
+		code, on := post(c.body), ""
+		for _, plan := range []struct {
+			name string
+			on   bool
+		}{{"go", huntllm.UsesOpenCodeGo()}, {"commandcode", huntllm.UsesCommandCode()}, {"vercel", huntllm.UsesVercel()}, {"100millionseek", huntllm.UsesMillionSeek()}} {
+			if plan.on {
+				on += plan.name + " "
+			}
+		}
+		if code != http.StatusOK || on != c.on {
+			t.Errorf("%s = %d, on: %q, want %q", c.body, code, on, c.on)
 		}
 		p, b, w := huntllm.Models()
-		if on := c.goPlan || c.commands; on && (p != huntllm.DefaultWorkerModel || b != p || w != p) || !on && p != "claude-opus-5-5" {
+		if on != "" && (p != huntllm.DefaultWorkerModel || b != p || w != p) || on == "" && p != "claude-opus-5-5" {
 			t.Errorf("%s: %s, %s, %s", c.body, p, b, w)
 		}
 	}

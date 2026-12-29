@@ -29,6 +29,9 @@ import (
 // (platform, program, account, pool) key.
 const manualCredPoolPrefix = "manual:"
 
+// manualCredPool is the name of a set that was entered without one.
+const manualCredPool = "entered by hand"
+
 // manualCredentialInput is one hand-entered credential set.
 type manualCredentialInput struct {
 	Platform     string `json:"platform"`
@@ -56,7 +59,7 @@ func upsertManualCredential(in manualCredentialInput) (int64, string, error) {
 		return 0, "", errBadRequest("program_slug is required and must be a program handle (letters, digits, '.', '-', '_')")
 	}
 	if strings.TrimSpace(in.Login) == "" && strings.TrimSpace(in.Secret) == "" {
-		return 0, "", errBadRequest("give a login and/or a secret — an empty credential is not worth a row")
+		return 0, "", errBadRequest("enter a login, a secret or both")
 	}
 
 	// Filing under an account is optional, but a given id must exist: a typo'd
@@ -71,13 +74,13 @@ func upsertManualCredential(in manualCredentialInput) (int64, string, error) {
 			}
 		}
 		if !found {
-			return 0, "", errBadRequest("no enabled " + platform + " account with that id — list them in Settings ▸ Platforms, or omit account_id")
+			return 0, "", errBadRequest("no enabled " + platform + " account with that id; see Settings ▸ Platforms, or omit account_id")
 		}
 	}
 
 	poolName := strings.TrimSpace(in.PoolName)
 	if poolName == "" {
-		poolName = "entered by hand"
+		poolName = manualCredPool
 	}
 	// The pool id keys the upsert, so the same named pool is edited rather
 	// than duplicated on a re-post.

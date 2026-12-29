@@ -629,6 +629,7 @@ func SetupAPI() *gin.Engine {
 		// no password, so members see it too.
 		apiGroup.GET("/test-accounts", apiListHuntAccounts)
 		apiGroup.POST("/test-accounts", apiSaveHuntAccount)
+		apiGroup.POST("/test-accounts/import", apiImportHuntAccounts)
 		apiGroup.GET("/test-accounts/:id/reveal", apiRevealHuntAccount)
 		apiGroup.DELETE("/test-accounts/:id", apiDeleteHuntAccount)
 		apiGroup.DELETE("/test-accounts/:id/sign-ins/:site", apiForgetSignIn)

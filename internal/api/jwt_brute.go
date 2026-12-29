@@ -109,7 +109,7 @@ func apiJWTBrute(c *gin.Context) {
 	signingInput := []byte(parts[0] + "." + parts[1])
 
 	if !jwtBruteBusy.CompareAndSwap(false, true) {
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": "another JWT brute-force is already running — try again when it finishes"})
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "another JWT brute-force is already running; try again when it finishes"})
 		return
 	}
 	defer jwtBruteBusy.Store(false)

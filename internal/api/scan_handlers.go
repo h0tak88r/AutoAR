@@ -1286,7 +1286,7 @@ func apiResumeScanFromCheckpoint(c *gin.Context) {
 	// Replays the options the scan was started with (stored in its command).
 	fn := checkpointResumeFunc(scanType, target, rec.Command)
 	if fn == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "resume is only supported for domain_run and subdomain_run (recon/pipeline restart from scratch — use Rescan)"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "resume is only supported for domain_run and subdomain_run (recon/pipeline start over: use Rescan)"})
 		return
 	}
 	command := strings.TrimSpace(rec.Command)
@@ -1294,7 +1294,7 @@ func apiResumeScanFromCheckpoint(c *gin.Context) {
 		command = inprocessCommand(scanType, target)
 	}
 	if err := startResumeScan(id, scanType, target, command+" (resumed)", currentUsername(c), fn); err != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "this scan already has a run queued or still stopping — wait for it to finish, then resume"})
+		c.JSON(http.StatusConflict, gin.H{"error": "this scan already has a run queued or still stopping; wait for it to finish, then resume"})
 		return
 	}
 	okStarted(c, id, fmt.Sprintf("Resuming %s for %s from the last completed phase", scanType, target))
@@ -1431,10 +1431,10 @@ func rescanRefusalReason(rec *db.ScanRecord) string {
 	switch strings.ToLower(strings.TrimSpace(rec.ScanType)) {
 	case "nuclei":
 		if isRacePassTarget(rec.Target) {
-			return "this scan ran against a list of hosts that isn't stored — a rescan would sweep every live host instead; run the template from the Scans page if that is what you want"
+			return "this scan ran against a list of hosts that was not saved. A rescan would hit every live host, so run the template from the Scans page if that is what you want"
 		}
 		if strings.Contains(rec.Command, "targeted=true") {
-			return "fingerprint-targeted runs matched hosts at launch time (not stored) — re-run the template with targeted on from the Scans page instead of rescanning"
+			return "fingerprint-targeted runs matched hosts at launch time, and AutoAR did not save them. Run the template again with targeted on from the Scans page instead of rescanning"
 		}
 		if path, err := scanTemplatePath(scanTemplateRef(rec.Command)); err == nil {
 			if err := checkTemplateLoads(path); err != nil {
@@ -1445,7 +1445,7 @@ func rescanRefusalReason(rec *db.ScanRecord) string {
 		// storedCommand redacts the API key (last argv) as "***" — replaying it
 		// would "validate" the literal placeholder.
 		if f := strings.Fields(rec.Command); len(f) > 0 && f[len(f)-1] == "***" {
-			return "this keyhack validation's API key was redacted when it was stored — start a new validation instead"
+			return "this keyhack validation's API key was not saved. Start a new validation instead"
 		}
 	}
 	return ""

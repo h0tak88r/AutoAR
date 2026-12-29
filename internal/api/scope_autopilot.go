@@ -329,12 +329,12 @@ func scopeAssetKind(asset, typ string) (kind, target, why string) {
 	lt := strings.ToLower(typ)
 	for _, w := range []string{"android", "ios", "apple", "google_play", "mobile", "apk", "ipa", "app_id"} {
 		if strings.Contains(lt, w) {
-			return "", "", "mobile app — not scanned automatically"
+			return "", "", "mobile app, not scanned automatically"
 		}
 	}
 	for _, w := range []string{"hardware", "executable", "smart_contract", "contract", "ai_model", "windows", "binary", "desktop"} {
 		if strings.Contains(lt, w) {
-			return "", "", typ + " — not scanned automatically"
+			return "", "", typ + ", not scanned automatically"
 		}
 	}
 	if m := apGHRE.FindStringSubmatch(a); m != nil {
@@ -377,7 +377,7 @@ func scopeAssetKind(asset, typ string) (kind, target, why string) {
 		return "", "", "wildcard pattern the scanners cannot take"
 	}
 	if _, _, err := net.ParseCIDR(low); err == nil {
-		return "", "", "CIDR range — not scanned automatically"
+		return "", "", "CIDR range, not scanned automatically"
 	}
 	if ip := net.ParseIP(low); ip != nil {
 		return "ip", low, ""
@@ -555,7 +555,7 @@ func scopeAutopilotPlanEvent(ev autopilotEvent) {
 			r := base
 			r.Status, r.Reason, r.PlannedBy = "skipped", why, "rules"
 			_ = db.InsertAutopilotRun(&r)
-			lines = append(lines, fmt.Sprintf("• `%s` — skipped: %s", discordSpanText(a.Asset, 120), utils.DiscordEscapeTrunc(why, 120)))
+			lines = append(lines, fmt.Sprintf("• `%s` skipped: %s", discordSpanText(a.Asset, 120), utils.DiscordEscapeTrunc(why, 120)))
 			continue
 		}
 		opts := autopilotOptions(kind, target)
@@ -575,7 +575,7 @@ func scopeAutopilotPlanEvent(ev autopilotEvent) {
 			r := base
 			r.Status, r.Reason, r.PlannedBy = "skipped", firstNonEmptyStr(skip, "nothing to run"), plannedBy
 			_ = db.InsertAutopilotRun(&r)
-			lines = append(lines, fmt.Sprintf("• `%s` — %s decided not to scan: %s", discordSpanText(a.Asset, 120), plannedBy, utils.DiscordEscapeTrunc(r.Reason, 160)))
+			lines = append(lines, fmt.Sprintf("• `%s` not scanned: %s (%s)", discordSpanText(a.Asset, 120), utils.DiscordEscapeTrunc(r.Reason, 160), plannedBy))
 			continue
 		}
 		var parts []string
@@ -941,7 +941,7 @@ func scopeAutopilotReview(rs []*db.AutopilotRun) (string, int) {
 				parts = append(parts, fmt.Sprintf("%d %s", n, sev))
 			}
 		}
-		fmt.Fprintf(&d, "\nFindings: %d (%s) — on the Findings page", findings, strings.Join(parts, ", "))
+		fmt.Fprintf(&d, "\nFindings: %d (%s), on the Findings page", findings, strings.Join(parts, ", "))
 	}
 	if err := autopilotSend(d.String()); err != nil {
 		logger.GetLogger().Infof("[AUTOPILOT] insight message failed: %v", err)
@@ -1034,7 +1034,7 @@ func apiScopeAutopilotPlan(c *gin.Context) {
 		return
 	}
 	if !loadAutopilotConfig().Enabled {
-		c.JSON(http.StatusConflict, gin.H{"error": "the scope autopilot is switched off — turn it on first"})
+		c.JSON(http.StatusConflict, gin.H{"error": "the scope autopilot is switched off; turn it on first"})
 		return
 	}
 	p := ProgramSummary{Platform: canonicalWatchPlatform(firstNonEmptyStr(body.Platform, "h1")), Handle: strings.TrimSpace(body.Handle),

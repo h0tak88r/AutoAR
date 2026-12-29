@@ -12,6 +12,7 @@ import {
   createAgentEditorState,
 } from "@/components/_state/agent-editor.reducer";
 import { agentTriggersTabReducer, initialAgentTriggersTabState } from "@/components/_state/agent-triggers-tab.reducer";
+import { AgentModelField } from "@/components/autoar-agent-model";
 import { confirmDelete } from "@/components/autoar-confirm-delete";
 import { Markdown } from "@/components/markdown";
 import { ReadErrorNotice } from "@/components/read-error-notice";
@@ -56,7 +57,7 @@ const TRAFFIC_TOOL_KEYS = new Set(["traffic_search", "traffic_get"]);
 
 // biome-ignore-start lint/suspicious/noUnnecessaryConditions: the backend may send null for nil slices/strings despite the type.
 function agentLists(d: AgentDetail | undefined) {
-  return { versions: d?.versions ?? [], variables: d?.variables ?? [], llmProfiles: d?.llm_profiles ?? [] };
+  return { versions: d?.versions ?? [], variables: d?.variables ?? [] };
 }
 
 function agentDefaults(d: AgentDetail | undefined) {
@@ -105,7 +106,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   });
   const detail = agentQuery.data ?? null;
   const agentFresh = useFreshRead(queryKeys.getAgent(agentKey), { silent: true });
-  const { versions, variables, llmProfiles } = agentLists(agentQuery.data);
+  const { versions, variables } = agentLists(agentQuery.data);
   const {
     wrapup: wrapupDefault,
     wrapupTurns: wrapupTurnsDefault,
@@ -113,18 +114,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
     ttWrapup: ttWrapupDefault,
     ttTurns: ttTurnsDefault,
   } = agentDefaults(agentQuery.data);
-  const {
-    prompt,
-    maxTurns,
-    runSecs,
-    llmProfileId,
-    webSearch,
-    interactiveShell,
-    wrapup,
-    wrapupTurns,
-    ttWrapup,
-    ttTurns,
-  } = state.form;
+  const { prompt, maxTurns, runSecs, webSearch, interactiveShell, wrapup, wrapupTurns, ttWrapup, ttTurns } = state.form;
   const { viewing: viewVer, diffing: diffVer } = state.versionDialogs;
   const { preview } = state;
 
@@ -232,9 +222,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   async function saveConfig() {
     try {
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
-      const patch: Parameters<typeof api.saveAgentConfig>[1] = {
-        llm_profile_id: llmProfileId === "" ? null : Number(llmProfileId),
-      };
+      const patch: Parameters<typeof api.saveAgentConfig>[1] = {};
       if (showConfig) {
         patch.max_turns = Math.max(0, Math.floor(Number(maxTurns) || 0));
         patch.run_seconds = Math.max(0, Math.floor(Number(runSecs) || 0));
@@ -243,7 +231,7 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       if (showInteractiveShell) patch.interactive_shell = interactiveShell;
       await api.saveAgentConfig(agentKey, patch);
       toast.success(t("Run config saved (effective immediately)"));
-      await reload({ llmProfileId, maxTurns, runSecs, webSearch, interactiveShell });
+      await reload({ maxTurns, runSecs, webSearch, interactiveShell });
     } catch (e) {
       toast.error(t("Save failed: {error}", { error: (e as Error).message }));
     }
@@ -348,8 +336,6 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
   const showWebSearch = agentKey !== "goals";
   // interactive shell (persistent PTY session tool family) is likewise open to all agents except goals; no global gate.
   const showInteractiveShell = agentKey !== "goals";
-  // Every agent (including goals/mainagent) runs on some LLM, so the "default model" binding is open to all agents.
-  const showLLM = true;
   // triggers (P3) only attach to custom agents.
   const isCustom = !detail.agent?.builtin;
 
@@ -372,45 +358,9 @@ function AgentEditorTabs({ agentKey, onSaved }: { agentKey: string; onSaved?: ()
       {/* config + prompt */}
       <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid gap-4">
-          {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
+          <AgentModelField agentKey={agentKey} />
+          {(showConfig || showWebSearch || showInteractiveShell) && (
             <div className="grid gap-3 rounded-md border p-3">
-              {showLLM && (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="llm-profile" className="text-xs">
-                    {t("Default model (LLM profile)")}
-                  </Label>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Select
-                      disabled={!admin}
-                      value={llmProfileId || "__follow__"}
-                      onValueChange={(v) =>
-                        dispatch({ type: "formFieldChanged", patch: { llmProfileId: v === "__follow__" ? "" : v } })
-                      }
-                    >
-                      <SelectTrigger id="llm-profile" className="h-8 w-72">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__follow__">{t("Follow hunt / globally active profile")}</SelectItem>
-                        {llmProfiles.map((p) => (
-                          <SelectItem key={p.id} value={String(p.id)}>
-                            {p.is_default
-                              ? t("{name} ({model}) · default", { name: p.name, model: p.model })
-                              : `${p.name} (${p.model})`}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    {admin && (
-                      <span className="text-muted-foreground max-w-md text-xs">
-                        {t(
-                          'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > hunt/session override > global active.',
-                        )}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
               <div className="flex flex-wrap items-end gap-3">
                 {showConfig && (
                   <>

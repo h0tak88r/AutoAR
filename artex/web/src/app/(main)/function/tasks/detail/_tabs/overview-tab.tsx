@@ -23,6 +23,7 @@ import {
 
 import { TaskAutoOpenHosts } from "@/components/auto-open-hosts";
 import { confirmDelete } from "@/components/autoar-confirm-delete";
+import { HuntCostText } from "@/components/autoar-cost";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1017,6 +1018,12 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <>
               {/* Totals overview */}
               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+                <span className="tabular-nums">
+                  <span className="text-muted-foreground">{t("Cost")} </span>
+                  <span className="font-semibold">
+                    <HuntCostText cost={task?.cost} />
+                  </span>
+                </span>
                 <span className="tabular-nums">
                   <span className="text-muted-foreground">{t("Input")} </span>
                   <span className="font-semibold">{formatTokens(tokenTotals.input)}</span>

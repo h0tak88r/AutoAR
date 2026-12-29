@@ -7,6 +7,7 @@ import { Bot, PlusIcon, Trash2Icon } from "lucide-react";
 import { toast } from "sonner";
 
 import { AgentEditor } from "@/components/agent-editor";
+import { AgentModelBadge, DreamerCard, useDreamer } from "@/components/autoar-agent-model";
 import { ReadErrorNotice } from "@/components/read-error-notice";
 import {
   AlertDialog,
@@ -99,6 +100,7 @@ function AgentGridCard({
           <span className="rounded border px-1.5 py-0.5">MCP {agent.mcp_count ?? 0}</span>
           <span className="rounded border px-1.5 py-0.5">{t("Skill {count}", { count: agent.skill_count ?? 0 })}</span>
           <span className="rounded border px-1.5 py-0.5">{t("Tools {count}", { count: agent.tool_count ?? 0 })}</span>
+          <AgentModelBadge agentKey={agent.key} />
         </div>
       </button>
       {admin && !agent.builtin && (
@@ -222,6 +224,7 @@ export default function AgentsPage() {
   const queryClient = useQueryClient();
   const agentsQuery = useQuery({ queryKey: queryKeys.agents(), queryFn: api.agents });
   const agents = agentsQuery.data ?? [];
+  const dreamer = useDreamer();
   const agentsSeen = useReadState(queryKeys.agents(), { silent: true }).seen;
   const reload = React.useCallback(() => {
     void refreshQueries(queryClient, { queryKey: queryKeys.agents() });
@@ -252,7 +255,7 @@ export default function AgentsPage() {
         <CardHeader>
           <CardTitle>{t("Agent list")}</CardTitle>
           <CardDescription>
-            {agentsQuery.data !== undefined && t("{count} total", { count: agents.length })}
+            {agentsQuery.data !== undefined && t("{count} total", { count: agents.length + (dreamer ? 1 : 0) })}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -276,6 +279,7 @@ export default function AgentsPage() {
                   onDeleted={reload}
                 />
               ))}
+              <DreamerCard />
             </div>
           )}
         </CardContent>

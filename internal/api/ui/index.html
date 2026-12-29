@@ -4,7 +4,7 @@
  <meta charset="UTF-8" />
  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
  <title>AutoAR Dashboard</title>
- <meta name="description" content="AutoAR — Automated Attack Surface Recon dashboard. Monitor domains, scans and change events in real time." />
+ <meta name="description" content="AutoAR: Automated Attack Surface Recon dashboard. Monitor domains, scans and change events in real time." />
 
  <script>
  // Anti-flash: apply the stored theme before first paint. Light is the
@@ -75,16 +75,16 @@
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/></svg></span>
  <span>AI Agent</span>
  </div>
- <!-- Hunt: the areas of the hunt engine. Which page is where, and the tabs above it: pages/hunt-engine.js. -->
+ <!-- AutoAi: the areas of the hunt engine. Which page is where, and the tabs above it: pages/hunt-engine.js. -->
  <div class="nav-group" id="nav-hunt-section">
- <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="Hunt" aria-expanded="false">
+ <div class="nav-item nav-group-head" id="nav-group-hunt" data-label="AutoAi" aria-expanded="false">
  <span class="nav-icon"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></span>
- <span>Hunt</span>
+ <span>AutoAi</span>
  <span class="nav-badge" id="hunt-head-badge" hidden></span>
  <svg class="nav-caret" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
  </div>
- <div class="nav-subitems" id="hunt-subnav" role="menu" aria-label="Hunt">
- <div class="nav-subitem" data-hunt-path="/function/tasks/" data-label="Hunts" role="menuitem">Hunts</div>
+ <div class="nav-subitems" id="hunt-subnav" role="menu" aria-label="AutoAi">
+ <div class="nav-subitem" data-hunt-path="/function/tasks/" data-label="AutoAi runs" role="menuitem">AutoAi runs</div>
  <div class="nav-subitem" data-hunt-path="/system/intercept/" data-label="Approvals" role="menuitem">Approvals<span class="nav-badge" id="hunt-approvals-badge" hidden></span></div>
  <div class="nav-subitem" data-hunt-path="/function/traffic/" data-label="Evidence" role="menuitem">Evidence</div>
  <div class="nav-subitem" data-hunt-path="/system/agents/" data-label="Agents" role="menuitem">Agents</div>
@@ -225,7 +225,7 @@
  <!-- Filled by pages/hunt-engine.js, once there is a hunt engine -->
  <div class="stat-card" data-accent="red" id="stat-card-hunts" style="display:none">
  <div class="stat-header">
- <div class="stat-label">Running hunts</div>
+ <div class="stat-label">AutoAi runs</div>
  </div>
  <div class="stat-value" id="stat-hunts">—</div>
  <div class="stat-footer" id="stat-hunts-footer"></div>
@@ -488,7 +488,7 @@
  <div class="agent-shell">
  <aside class="agent-side" aria-label="Chats">
  <button type="button" id="agent-new-session-btn" class="btn btn-primary agent-new">New chat</button>
- <a class="btn btn-ghost" href="/hunts/chat/" data-hunt-link title="Talk to the agents that hunt">Hunt chat</a>
+ <a class="btn btn-ghost" href="/hunts/chat/" data-hunt-link title="Talk to the agents that hunt">AutoAi chat</a>
  <div class="agent-side-label-row">
  <span class="agent-side-label">History</span>
  <button type="button" id="agent-clear-all-btn" class="agent-clear-all" title="Delete all chats">Clear all</button>
@@ -626,7 +626,7 @@
  <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;user-select:none;padding-bottom:2px">
  <input type="checkbox" id="monitor-sub-checknew" checked /> Detect new subs
  </label>
- <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;user-select:none;padding-bottom:2px" title="Each cycle, crawl live hosts' JS bundles and alert on newly-shipped API endpoints. Heavier — leave off for big scopes or short intervals.">
+ <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;user-select:none;padding-bottom:2px" title="Each cycle, crawl live hosts' JS bundles and alert on newly-shipped API endpoints. Heavier, so leave it off for big scopes or short intervals.">
  <input type="checkbox" id="monitor-sub-monitorjs" /> Diff JS endpoints <span style="opacity:.6">(heavier)</span>
  </label>
  <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);cursor:pointer;user-select:none;padding-bottom:2px">
@@ -825,7 +825,8 @@
  <input type="search" id="ta-search" placeholder="Search" aria-label="Search test accounts" autocomplete="off" spellcheck="false">
  <button type="button" class="tri-chip" id="ta-program" data-ta="all" hidden></button>
  <span class="eg-spacer"></span>
- <button type="button" class="btn btn-primary btn-sm" id="ta-add" data-ta="add" hidden>Add account</button>
+ <button type="button" class="btn btn-ghost btn-sm" data-ta="import">Import</button>
+ <button type="button" class="btn btn-primary btn-sm" data-ta="add">Add account</button>
  </div>
  <div id="ta-list"><div class="empty-state"><div class="empty-title"><span class="t-shimmer" data-text="Loading…">Loading…</span></div></div></div>
  </div><!-- /view-test-accounts -->
@@ -925,7 +926,7 @@
 
  <div style="display:flex; flex-direction:column; gap:14px;">
  <div>
- <label style="font-size:12px;font-weight:600;color:var(--text-secondary);display:block;margin-bottom:6px;">Nuclei template <span style="color:var(--text-muted);font-weight:400;">(optional — path/ID or raw YAML; blank = your custom template set)</span></label>
+ <label style="font-size:12px;font-weight:600;color:var(--text-secondary);display:block;margin-bottom:6px;">Nuclei template <span style="color:var(--text-muted);font-weight:400;">(optional: a path, an ID or raw YAML; empty = your own templates)</span></label>
  <textarea id="pipeline-template-input" class="search-input auth-input"
  style="width:100%; min-height:120px; overflow-y:auto; font-family:'JetBrains Mono', monospace; font-size:13px; line-height:1.5; padding:12px; resize:vertical; background: var(--bg-input); color: var(--text-primary);"
  placeholder="cves/2021/CVE-2021-44228.yaml&#10;&#10;-- OR leave blank to use ~/nuclei-templates-custom --"></textarea>

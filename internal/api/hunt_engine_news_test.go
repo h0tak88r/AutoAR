@@ -121,7 +121,7 @@ func TestHuntApprovalNamesWhatWaits(t *testing.T) {
 		if len(*sent) != i+1 {
 			t.Fatalf("%d cards after %d approvals: %q", len(*sent), i+1, *sent)
 		}
-		if got := (*sent)[i]; !strings.HasPrefix(got, "AutoAR Hunt waits for an approval\n"+c.want) || strings.Contains(got, pass) || strings.Contains(got, "abcdefgh") {
+		if got := (*sent)[i]; !strings.HasPrefix(got, "AutoAi waits for an approval\n"+c.want) || strings.Contains(got, pass) || strings.Contains(got, "abcdefgh") {
 			t.Errorf("card %q\nwant %q", got, c.want)
 		}
 	}
@@ -133,7 +133,7 @@ func TestHuntApprovalNamesWhatWaits(t *testing.T) {
 	// Several at once are one card, for one hunt on its own page.
 	e.approvals = []map[string]any{approval(5, 7, "Hunt Acme", "a.example.com:443", "", ""), approval(6, 7, "Hunt Acme", "b.example.com:443", "", "")}
 	huntUpdates(t)
-	if len(*sent) != 6 || (*sent)[5] != "AutoAR Hunt waits for 2 approvals\nHunt Acme: open a.example.com:443\nHunt Acme: open b.example.com:443"+acme {
+	if len(*sent) != 6 || (*sent)[5] != "AutoAi waits for 2 approvals\nHunt Acme: open a.example.com:443\nHunt Acme: open b.example.com:443"+acme {
 		t.Errorf("two of one hunt: %q", (*sent)[5:])
 	}
 	// A host that the hunt asks for waits among its blockers too, where one click opens it.
@@ -153,7 +153,7 @@ func TestHuntApprovalNamesWhatWaits(t *testing.T) {
 	} {
 		*sent, e.approvals = nil, c.rows
 		huntUpdates(t)
-		if len(*sent) != 1 || (*sent)[0] != "AutoAR Hunt waits for "+c.want {
+		if len(*sent) != 1 || (*sent)[0] != "AutoAi waits for "+c.want {
 			t.Errorf("hosts among the blockers: %q\nwant %q", *sent, c.want)
 		}
 	}
@@ -162,7 +162,7 @@ func TestHuntApprovalNamesWhatWaits(t *testing.T) {
 		e.approvals = append(e.approvals, approval(20+i, 7+i%2, "Hunt", "c.example.com:443", "", ""))
 	}
 	huntUpdates(t)
-	if len(*sent) != 1 || !strings.HasPrefix((*sent)[0], "AutoAR Hunt waits for 12 approvals\n") || !strings.HasSuffix((*sent)[0], "\nand 4 more\n/hunts/system/intercept/") {
+	if len(*sent) != 1 || !strings.HasPrefix((*sent)[0], "AutoAi waits for 12 approvals\n") || !strings.HasSuffix((*sent)[0], "\nand 4 more\n/hunts/system/intercept/") {
 		t.Errorf("twelve of two hunts: %q", *sent)
 	}
 }
@@ -273,7 +273,7 @@ func TestHuntBlockerIsToldOnce(t *testing.T) {
 		e.blockers = append(e.blockers, c.row)
 		huntUpdates(t)
 		huntUpdates(t)
-		if len(*sent) != i+1 || (*sent)[i] != "AutoAR Hunt needs you\n"+c.want {
+		if len(*sent) != i+1 || (*sent)[i] != "AutoAi needs you\n"+c.want {
 			t.Fatalf("after blocker %d: %q\nwant %q", i+1, *sent, c.want)
 		}
 	}
@@ -315,7 +315,7 @@ func TestHuntBlockerIsToldOnce(t *testing.T) {
 	e.questions = []map[string]any{{"id": "7-1", "task_id": 7, "task": "Hunt Acme", "intent_id": 9, "question": "Enter the SMS code"}}
 	e.blockers = append(e.blockers, blocker(6, "fact", "The shop is down", ""))
 	huntUpdates(t)
-	if len(*sent) != 5 || (*sent)[4] != "AutoAR Hunt needs you for 2 things\nHunt Acme: Enter the SMS code\nHunt Acme: The shop is down"+link {
+	if len(*sent) != 5 || (*sent)[4] != "AutoAi needs you for 2 things\nHunt Acme: Enter the SMS code\nHunt Acme: The shop is down"+link {
 		t.Errorf("a question and a blocker: %q", (*sent)[4:])
 	}
 }

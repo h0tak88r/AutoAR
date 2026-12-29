@@ -54,6 +54,24 @@ test("a hunt signs up only when that is ticked for it", () => {
   assert.equal(programTaskReducer(state, loaded).signups, true);
 });
 
+test("the address chosen for sign-ups is sent while the hunt signs up and AutoAR has it", () => {
+  const [first, second] = ["hunter-7@wearehackerone.com", "hunter-8@wearehackerone.com"];
+  const loaded = (...addresses) => ({
+    type: "inboxLoaded",
+    inbox: { mailboxes: ["tester@example.com"], address: first, addresses, all_mail: false },
+  });
+  const on = { type: "signupsTicked", ticked: true };
+  const sent = (...actions) => programTaskInput(run(...chosen, loaded(first, second), ...actions)).input.signup_address;
+  const choice = { type: "signupAddressChosen", address: second };
+  assert.equal(sent(on), undefined);
+  assert.equal(sent(on, choice), second);
+  assert.equal(sent(on, choice, loaded(first, second)), second);
+  assert.equal(sent(on, choice, loaded(first)), undefined);
+  assert.equal(sent(choice), undefined);
+  const input = { ...programTaskInput(run(...chosen)).input, signups: true, signup_address: second };
+  assert.equal(run({ type: "restored", program, input }, loaded(first, second)).signupAddress, second);
+});
+
 test("a blind hunt stays blind when another program is chosen", () => {
   const state = run(...chosen, { type: "blindTicked", ticked: true });
   assert.equal(programTaskInput(state).input.blind, true);

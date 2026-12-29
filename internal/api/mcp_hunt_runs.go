@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -164,6 +165,12 @@ func mcpHuntRow(t huntEngineTask) map[string]any {
 		"findings": t.Findings, "page": huntPagePrefix + huntTaskPath(t.ID)}
 	if t.Created > 0 {
 		row["created"] = time.Unix(t.Created, 0).UTC().Format(time.RFC3339)
+	}
+	if t.Cost != nil {
+		row["cost_usd"] = math.Round(t.Cost.USD*100) / 100
+		if t.Cost.Plan > 0 {
+			row["claude_plan_calls"] = t.Cost.Plan
+		}
 	}
 	return row
 }

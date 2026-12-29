@@ -149,7 +149,7 @@ func TestSignInsForTheEngine(t *testing.T) {
 
 	// Two accounts never mix: a text that shows one of them cannot stand for another.
 	code, out = x.engine("save", map[string]any{"task": 7, "host": "app.acme.example", "login": "tester2", "site": "app.acme.example", "sign_in": pretendSignIn("Tester1@example.com", "other-value-NEVER-3")})
-	if code != 409 || !strings.Contains(fmt.Sprint(out), "already known") {
+	if code != 409 || !strings.Contains(fmt.Sprint(out), "already identifies another account") {
 		t.Errorf("the marker of another account: %d %v", code, out)
 	}
 	if _, err := db.TestAccountOf("app.acme.example", "tester2"); err != db.ErrTestAccountNotFound {

@@ -78,6 +78,8 @@ type TaskDTO struct {
 	TargetGate          bool               `json:"target_gate"`     // approval gate for asset targets, opt-in, editable mid-run
 	Turbo               bool               `json:"turbo"`           // Turbo mode: approval requests of the task are accepted automatically; on by default, editable mid-run
 	AutoOpenHosts       bool               `json:"auto_open_hosts"` // AutoAR: new hosts open by themselves (autoar_open_hosts.go)
+	TimeoutSeconds      int                `json:"timeout_seconds"` // AutoAR: time limit, 0 = none; without one there is nothing to extend
+	Cost                *db.HuntCost       `json:"cost,omitempty"`  // AutoAR: of its model calls (autoar_cost.go)
 	// Planner recovery state; task detail only, absent without a planner_progress row.
 	Planning *PlanningDTO `json:"planning,omitempty"`
 }
@@ -173,6 +175,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 		CompletedAt:         completedRFC(lifecycle.CompletedAt),
 		CompletedUnix:       lifecycle.CompletedAt,
 		Paused:              lifecycle.Paused,
+		TimeoutSeconds:      lifecycle.TimeoutSeconds,
 		PauseReason:         lifecycle.PauseReason,
 		Queued:              lifecycle.Queued,
 		StartedBy:           t.StartedBy,

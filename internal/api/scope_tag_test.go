@@ -38,7 +38,7 @@ func TestRaceScopeTagHostLevelAndPaused(t *testing.T) {
 	// Pause the program via the watch's pause map.
 	programWatchPauseDiff([]ProgramSummary{{Platform: "h1", Handle: "acme", SubmissionState: "open"}}, time.Now())
 	programWatchPauseDiff([]ProgramSummary{{Platform: "h1", Handle: "acme", SubmissionState: "paused"}}, time.Now())
-	if got := raceScopeTag(raceProgramsForHost("app.acme.com")); !strings.HasPrefix(got, "[PAUSED] program paused — h1 `acme`") {
+	if got := raceScopeTag(raceProgramsForHost("app.acme.com")); !strings.HasPrefix(got, "[PAUSED] program paused: h1 `acme`") {
 		t.Errorf("paused program tag = %q", got)
 	}
 }

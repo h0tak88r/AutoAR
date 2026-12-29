@@ -373,7 +373,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
   // What the view shows before the first frame arrives.
   let placeholder: React.ReactNode;
   if (MOCK) {
-    placeholder = <span>{t("The live browser view needs the AutoAR Hunt backend.")}</span>;
+    placeholder = <span>{t("The live browser view needs the AutoAi backend.")}</span>;
   } else if (status.running) {
     placeholder = <span>{t("Waiting for the first frame…")}</span>;
   } else if (id) {
@@ -437,7 +437,7 @@ function LiveBrowser({ id, name }: { id: string; name?: string }) {
           <ShieldAlertIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
             {t(
-              "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start AutoAR Hunt with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.",
+              "This shared browser is running headless. Interactive logins that need a real browser (MFA, SSO, WebAuthn, anti-automation checks) may fail. Start AutoAi with -shared-browser-headed (env ARTEX_BROWSER_HEADED=true) and a DISPLAY/X server to use headed mode.",
             )}
           </span>
         </div>

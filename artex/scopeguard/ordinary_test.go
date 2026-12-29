@@ -71,17 +71,17 @@ func TestOddRequestsReachTheTarget(t *testing.T) {
 func TestOddRequestsKeepToTheRules(t *testing.T) {
 	const deletes, excluded = "REFUSED by the hunt engine", "is excluded"
 	for _, c := range []struct{ send, want string }{
-		{"DELETE /items/5 HTTP/1.1\r\n\r\n", deletes},
-		{"DELETE /items/5 HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\n", deletes},
-		{"DELETE /items/5 HTTP/2.0\r\nHost: shop.test\r\n\r\n", deletes},
-		{"DELETE http://shop.test:9000/items/%zz HTTP/1.1\r\nX A: b\r\n\r\n", deletes},
-		{"GET /items/5/delete HTTP/1.1\r\nHost: shop.test\r\nExpect: x\r\n\r\n", deletes},
-		{"GET /items/5/delete\r\n", deletes},
-		{"GET /x HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\nDELETE /items/5 HTTP/1.1\r\nHost: shop.test\r\n\r\n", deletes},
+		{"DELETE /users/me HTTP/1.1\r\n\r\n", deletes},
+		{"DELETE /users/me HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\n", deletes},
+		{"DELETE /users/me HTTP/2.0\r\nHost: shop.test\r\n\r\n", deletes},
+		{"DELETE http://shop.test:9000/users/me?a=%zz HTTP/1.1\r\nX A: b\r\n\r\n", deletes},
+		{"GET /account/delete HTTP/1.1\r\nHost: shop.test\r\nExpect: x\r\n\r\n", deletes},
+		{"GET /account/delete\r\n", deletes},
+		{"GET /x HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\nDELETE /users/me HTTP/1.1\r\nHost: shop.test\r\n\r\n", deletes},
 		{"GET /x HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\nGET /y HTTP/1.1\r\nHost: outside.test\r\n\r\n", "REFUSED: outside.test"},
 		{"GET http://shop.test/legal/terms HTTP/1.1\r\nHost: shop.test\r\nX A: b\r\n\r\n", excluded},
 		{"GET /x HTTP/1.1\r\nno colon\r\nHost:" + strings.Repeat(" ", 7000) + "outside.test\r\n\r\n", "REFUSED: outside.test"},
-		{"GET /x HTTP/1.1\r\nno colon\r\n\r\nDELETE /items/5?" + strings.Repeat("a", 7000) + " HTTP/1.1\r\nHost: shop.test\r\n\r\n", deletes},
+		{"GET /x HTTP/1.1\r\nno colon\r\n\r\nDELETE /users/me?" + strings.Repeat("a", 7000) + " HTTP/1.1\r\nHost: shop.test\r\n\r\n", deletes},
 	} {
 		s, w := newSlot(t, true)
 		k := addSink(t, s, w, "")

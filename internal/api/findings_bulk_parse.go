@@ -73,7 +73,7 @@ func parseFindingBatch(text string) ([]bulkFindingIn, error) {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	blocks := splitFindingBlocks(lines)
 	if len(blocks) == 0 {
-		return nil, fmt.Errorf("no findings found — give each one a '# Title' heading, or separate them with a line of ---")
+		return nil, fmt.Errorf("no findings found; give each one a '# Title' heading, or separate them with a line of ---")
 	}
 	out := make([]bulkFindingIn, 0, len(blocks))
 	for _, b := range blocks {
@@ -82,7 +82,7 @@ func parseFindingBatch(text string) ([]bulkFindingIn, error) {
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("no findings found — every block was empty or had no title")
+		return nil, fmt.Errorf("no findings found: every block was empty or had no title")
 	}
 	return out, nil
 }

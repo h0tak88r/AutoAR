@@ -35,7 +35,7 @@ var programIntelLabels = []programLabelDef{
 	},
 	{
 		Slug: "accepts-fresh-cve", Display: "Accepts fresh CVEs",
-		Meaning: "Pays on CVEs reported inside the first ~30 days of publication — no disclosure-window wait. Intelligence only; there is no code gate to lift.",
+		Meaning: "Pays on CVEs reported inside the first ~30 days of publication, so there is no need to wait. A note only: AutoAR changes nothing by it.",
 	},
 	{
 		Slug: "pays-cve", Display: "Pays for CVEs",

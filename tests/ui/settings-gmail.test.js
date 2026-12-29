@@ -121,8 +121,8 @@ test('nothing saved: one button, and behind it the one-time form', async () => {
   assert.match(words(row), /^Gmail Hunts sign up with addresses of these mailboxes, and read only the mails to those addresses\. Connect with Google$/);
   assert.match(words(form), /^Once for this AutoAR Google wants every site that reads Gmail registered by its owner\. After this, each account is one click\./);
   assert.deepEqual([...form.matchAll(/<li>(.*?)<\/li>/gs)].map((m) => words(m[1])), [
-    'Open Google\'s page for a personal app, or Clients in a project you have, and make a client of the type "Web application" with the redirect address below.',
-    'Enable the Gmail API in the same project. If that is one you had before, set it to "In production" under Audience too: in "Testing" Google ends every account after 7 days.',
+    'Open Google\'s page for a personal app, or Clients in a project of the user type "External", and make a client of the type "Web application" with the redirect address below. A personal app takes only the Google account that made it, and no other (Google says client_user_mismatch); "External" takes them all.',
+    'Enable the Gmail API in the same project. If its user type is "External", set it to "In production" under Audience too: in "Testing" Google ends every account after 7 days.',
     'Paste the client ID and secret here. Google shows the secret only once. If it warns later that the app is not verified, go on: it is your own.',
   ]);
   assert.match(form, /value="https:\/\/autoar\.example\.com\/settings"/);
@@ -273,7 +273,7 @@ test('what is missing is said: the switch and the engine', () => {
   assert.match(page.gmailCard({ ...connected, allowed: false }), />Sign-ups are switched off on the server \(AUTOAR_HUNT_ALLOW_SENSITIVE\)\.</);
   assert.doesNotMatch(page.gmailCard(connected), /AUTOAR_HUNT_ALLOW_SENSITIVE/);
   const none = page.gmailCard({ ...empty, engine: false });
-  assert.match(none, /no hunt engine/);
+  assert.match(none, /hunt engine is not set up/);
   assert.doesNotMatch(none, /<input|<button/);
 });
 

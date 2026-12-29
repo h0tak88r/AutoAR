@@ -21,7 +21,7 @@
     duplicate: ['Duplicate', 'closed'], informative: ['Informative', 'closed'], na: ['N/A', 'closed'],
     resolved: ['Resolved', 'done'], paid: ['Paid', 'done'],
   };
-  const FINDERS = { hunts: 'Hunts', scans: 'Scans', reports: 'Reports', manual: 'Added by hand' };
+  const FINDERS = { hunts: 'AutoAi', scans: 'Scans', reports: 'Reports', manual: 'Added by hand' };
   const REPEATS = { '': 'Does not repeat', daily: 'Every day', weekly: 'Every week', biweekly: 'Every 2 weeks', monthly: 'Every month', quarterly: 'Every 3 months', yearly: 'Every year' };
   const GROUPS = { hunt: 'Hunt', program: 'Program', host: 'Host', severity: 'Severity', status: 'Status', report: 'Report' };
   // The labels links used before there were two columns.
@@ -304,7 +304,7 @@
   function renderBars() {
     const n = (v) => (v === undefined ? '' : ` <span class="fx-n">${num(v).toLocaleString()}</span>`);
     const link = (key, name, count) => `<button type="button" class="fx-link" data-fx-tab="${key}" aria-pressed="${state.tab === key}">${name}${n(count)}</button>`;
-    paint(byId('fx-links'), `${state.tab ? link('', 'All findings') : ''}${link('submissions', 'Submissions', state.submissions)}${link('collabs', 'Collabs', state.collabs)}<a class="fx-link" href="/hunts/function/findings/" data-hunt-link>Hunt findings</a>`);
+    paint(byId('fx-links'), `${state.tab ? link('', 'All findings') : ''}${link('submissions', 'Submissions', state.submissions)}${link('collabs', 'Collabs', state.collabs)}<a class="fx-link" href="/hunts/function/findings/" data-hunt-link>AutoAi hunt results</a>`);
     const picked = isList() ? state.picked.size : 0;
     byId('fx-bar').hidden = byId('fx-filters').hidden = !isList() || picked > 0;
     byId('fx-picked').hidden = !picked;
@@ -750,7 +750,8 @@
       // An agent's other notes are proof too; a scan's are its template, tags and ids.
       else if (!o.scan_id && Object.keys(rest).length) proof = [proof, json(rest)].filter(Boolean).join('\n\n');
     } catch { /* plain text */ }
-    const notes = str(f.notes).replace(HUNT_LINK, '').replace(synced ? / · (?:Bounty|Reward): .*?(?= · |$)/ : '', '').trim();
+    // The server finds a hunt by the first line of these notes, so they keep the older name.
+    const notes = str(f.notes).replace(HUNT_LINK, '').replace(/^Found by AutoAR Hunt/, 'Found by AutoAi').replace(synced ? / · (?:Bounty|Reward): .*?(?= · |$)/ : '', '').trim();
     const at = notes.includes(str(f.matched_at)) ? '' : str(f.matched_at);
     return { text: [at, notes, proof === notes ? '' : proof].filter(Boolean).join('\n\n'), request, response };
   }
@@ -980,7 +981,7 @@
   // refusal is the server's own sentence, or ours when something before it answered.
   const REFUSALS = {
     0: 'It could not be read or sent. A folder has to be zipped first.',
-    401: 'Session expired — sign in again',
+    401: 'Session expired. Sign in again.',
     404: 'This finding or file does not exist any more.',
     409: 'A finding can have 50 files.',
     413: 'A file can have 100 MB at most.',

@@ -11,7 +11,7 @@
  'test-accounts': 'Test accounts',
  mobile: 'Mobile',
  securitylab: 'Security Lab',
- 'hunt-engine': 'Hunt',
+ 'hunt-engine': 'AutoAi',
  }[v] || v;
  }
 

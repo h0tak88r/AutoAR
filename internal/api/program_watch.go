@@ -759,7 +759,7 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 				if p.OffersBounties {
 					kind = "Bounty"
 				}
-				msg := fmt.Sprintf("%s **New program** — %s (`%s` · %s) — %s, submissions %s",
+				msg := fmt.Sprintf("%s **New program** — %s (`%s` · %s), %s, submissions %s",
 					watchMarkerNew, discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform), kind, cur)
 				msg += visibleAccountsLine(p)
 				if u := discordSafeURL(p.URL); u != "" {
@@ -795,7 +795,7 @@ func programWatchPauseDiff(programs []ProgramSummary, now time.Time) {
 			if kind == "paused" {
 				msg = fmt.Sprintf("[PAUSED] **Program paused** — %s (`%s` · %s)", discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform))
 			} else {
-				msg = fmt.Sprintf("[RESUMED] **Program returned** — %s (`%s` · %s) — accepting submissions again", discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform))
+				msg = fmt.Sprintf("[RESUMED] **Program returned** — %s (`%s` · %s), accepts reports again", discordName(p), discordSpanText(p.Handle, 80), strings.ToUpper(p.Platform))
 			}
 			msg += visibleAccountsLine(p)
 			if u := discordSafeURL(p.URL); u != "" {

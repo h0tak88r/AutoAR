@@ -322,7 +322,7 @@ func TestMemberBellHidesMoney(t *testing.T) {
 		{Kind: "money_statement", Title: "QNB statement due"}, {Kind: "money_budget", Title: "Monthly budget exceeded"},
 		{Kind: "credentials", Title: "creds claimed"}, {Kind: "leaked_key", Title: "a key that opens something", Link: "/hunts/function/tasks/detail/?id=1"},
 		{Kind: "hunt_model", Title: "An AI provider stopped working for the hunts"}, {Kind: "health", Title: "System health: degraded", Link: "/settings"},
-		{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"},
+		{Kind: "hunt_operator", Title: "AutoAi needs you"},
 	} {
 		if err := db.CreateNotification(n); err != nil {
 			t.Fatal(err)
@@ -424,7 +424,7 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	create(db.Notification{Kind: "hunt_operator", Title: "AutoAR Hunt needs you"})
+	create(db.Notification{Kind: "hunt_operator", Title: "AutoAi needs you"})
 	for i := range 60 {
 		create(db.Notification{Kind: "money_statement", Title: "statement due"})
 		create(db.Notification{Kind: "reminder", Title: "private reminder", Link: fmt.Sprintf("/findings?id=%d&n=%d", priv.ID, i)})
@@ -443,10 +443,10 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 		return ids, out.Unread
 	}
 	mine, unread := feed(env.member)
-	if len(mine) != 1 || mine["AutoAR Hunt needs you"] == 0 || unread != 1 {
+	if len(mine) != 1 || mine["AutoAi needs you"] == 0 || unread != 1 {
 		t.Errorf("a member sees %v, %d unread", mine, unread)
 	}
-	if text := memberNotificationsText(t); !strings.HasPrefix(text, "1 unread") || !strings.Contains(text, "AutoAR Hunt needs you") {
+	if text := memberNotificationsText(t); !strings.HasPrefix(text, "1 unread") || !strings.Contains(text, "AutoAi needs you") {
 		t.Errorf("over MCP: %s", text)
 	}
 
@@ -466,7 +466,7 @@ func TestMemberNotificationsAreTheirOwn(t *testing.T) {
 		t.Errorf("a member changed the admin's unread notices from %d to %d", before, now)
 	}
 	for range 2 { // again is no error
-		if w := req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]int64{"id": mine["AutoAR Hunt needs you"]}); w.Code != http.StatusOK {
+		if w := req(t, r, http.MethodPost, "/api/notifications/read", env.member, map[string]int64{"id": mine["AutoAi needs you"]}); w.Code != http.StatusOK {
 			t.Errorf("a member reads their own notice: %d %s", w.Code, w.Body)
 		}
 	}

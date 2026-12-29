@@ -493,6 +493,40 @@ func TestIssuedAccount(t *testing.T) {
 	if a.Host != "Acme Shop" || a.Note != "The program hands it out: Buyers" {
 		t.Errorf("%+v", a)
 	}
+	// The name of a set is a site only when it looks like one.
+	for pool, want := range map[string]string{
+		"https://app.example.com/login": "https://app.example.com/login: The program hands it out",
+		"Sets for researchers":          "Acme Shop: The program hands it out: Sets for researchers",
+		"Test app - example.com":        "Acme Shop: The program hands it out: Test app - example.com",
+		"entered by hand":               "Acme Shop: The program hands it out",
+	} {
+		a := issuedAccount(db.ProgramCredential{ID: 6, Platform: "h1", ProgramSlug: "acme", ProgramTitle: "Acme Shop", PoolName: pool, Login: "a", Secret: word})
+		if got := a.Host + ": " + a.Note; got != want {
+			t.Errorf("%q is %q, want %q", pool, got, want)
+		}
+	}
+}
+
+// A sign-in of a program that was typed in without the name of a site is for the program.
+func TestHuntTakesASignInEnteredByHand(t *testing.T) {
+	huntTestDB(t)
+	e := newFakeEngine(t)
+	for title, note := range map[string]string{"Acme": "", "acme.test": "CRM staging"} {
+		id, _, err := upsertManualCredential(manualCredentialInput{Platform: "h1", ProgramSlug: "acme", ProgramTitle: title, PoolName: note, Login: "tester@example.com", Secret: "Fixture-" + strings.Repeat("h", 6)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _, raw := huntReq(t, "admin", "POST", "/api/hunt/engine/tasks", map[string]any{"platform": "h1", "handle": "acme", "test_account_ids": []int64{-id}})
+		if title == "acme.test" { // reads like a site, and is neither in scope nor the program's name
+			if code != 400 {
+				t.Errorf("for %s: %d %s", title, code, raw)
+			}
+			continue
+		}
+		if got := fmt.Sprint(e.created[len(e.created)-1]["credentials"]); code != 201 || !strings.Contains(got, "domain:Acme note:Test account, role user. The program hands it out password:") {
+			t.Errorf("%d %s, the hunt got %s", code, raw, got)
+		}
+	}
 }
 
 // The agents of a hunt know which accounts AutoAR has and the hunt was not given.

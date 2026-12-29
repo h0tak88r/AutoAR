@@ -1,8 +1,8 @@
 // Test accounts: the accounts on targets that people added and that the agents of
 // hunts registered, in one table. A row opens to its note and its sign-in address;
-// the admin also shows and copies the password, adds and deletes. Sites, logins, notes
-// and addresses come from agents and targets: they are escaped wherever they are
-// shown, and only http(s) links link.
+// there the password is shown and copied, and the account deleted. New ones are typed in or
+// come from a .txt or .csv file. Sites, logins, notes and addresses come from agents and
+// targets: they are escaped wherever they are shown, and only http(s) links link.
 (() => {
   const ROLES = new Map([['attacker', 'Attacker'], ['victim', 'Victim'], ['admin', 'Admin'], ['user', 'User'], ['other', 'Other']]);
   const MOST = 1000; // rows in one answer of the server
@@ -181,55 +181,105 @@
     } catch (e) { toast('error', 'Not removed', why(e)); }
   }
 
-  function add() {
-    const { program, platform } = state;
-    const input = (name, label, attrs, wide = '') => `<label class="ff-field${wide}"><span>${label}</span><input name="${name}" spellcheck="false" ${attrs}></label>`;
+  const input = (name, label, attrs, wide = '') => `<label class="ff-field${wide}"><span>${label}</span><input name="${name}" spellcheck="false" ${attrs}></label>`;
+
+  // openForm shows a dialog with one form. send gets what was typed in, and the dialog stays
+  // open with the reason when it fails.
+  function openForm(title, body, okText, send) {
     const box = document.createElement('dialog');
     box.className = 'ff-dialog ta-dialog';
-    box.setAttribute('aria-label', 'Add account');
+    box.setAttribute('aria-label', title);
     box.innerHTML = `<form>
-      <div class="ff-head"><h2>Add account</h2><button type="button" class="tri-x" data-close aria-label="Close">${icon('close', 14)}</button></div>
-      <div class="ff-body">
-        ${input('host', 'Site', 'required autocomplete="off" placeholder="app.example.com"')}
-        <label class="ff-field"><span>Role</span><select name="role"><option value="">Optional</option>${[...ROLES].map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
-        ${input('login', 'Login', 'required autocomplete="off" maxlength="500"')}
-        ${input('secret', 'Password', 'type="password" autocomplete="new-password"')}
-        ${input('login_url', 'Sign in at', 'autocomplete="off" placeholder="https://app.example.com/login"', ' ff-wide')}
-        <label class="ff-field ff-wide"><span>Note</span><textarea name="note" rows="3" maxlength="4000" dir="auto" placeholder="No passwords here: members can read it."></textarea></label>
-        <div class="ff-err" role="alert" hidden></div>
-      </div>
-      <div class="ff-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button type="submit" class="btn btn-primary">Save</button></div></form>`;
+      <div class="ff-head"><h2>${title}</h2><button type="button" class="tri-x" data-close aria-label="Close">${icon('close', 14)}</button></div>
+      <div class="ff-body">${body}<div class="ff-err" role="alert" hidden></div></div>
+      <div class="ff-foot"><button type="button" class="btn btn-ghost" data-close>Cancel</button><button type="submit" class="btn btn-primary">${okText}</button></div></form>`;
     const form = box.querySelector('form');
     const error = box.querySelector('.ff-err');
     const ok = box.querySelector('[type="submit"]');
     const close = () => box.close();
+    const fail = (why) => { error.textContent = why; error.hidden = !why; };
     box.addEventListener('mousedown', (e) => { if (e.target === box) close(); });
     box.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
     box.addEventListener('close', () => { window.removeEventListener('popstate', close); box.remove(); });
     window.addEventListener('popstate', close); // Back leaves the page the form belongs to
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      error.hidden = true;
+      fail('');
       ok.disabled = true;
       const f = new FormData(form);
-      const text = (key) => String(f.get(key) || '').trim();
       try {
-        const saved = await window.apiPost('/api/test-accounts', {
-          host: text('host'), login: text('login'), secret: text('secret'), role: text('role'), login_url: text('login_url'), note: text('note'), program, platform,
-        });
+        await send((key) => String(f.get(key) || '').trim());
         close();
-        if (saved.created) toast('success', 'Account saved');
-        else toast('success', 'Account updated', 'This login was already saved for the site.');
         load();
-      } catch (err) {
-        error.textContent = why(err);
-        error.hidden = false;
-      }
+      } catch (err) { fail(why(err)); }
       ok.disabled = false;
     });
     document.body.appendChild(box);
     box.showModal();
+    return { box, form, ok, fail };
+  }
+
+  function add() {
+    const { program, platform } = state;
+    const { form } = openForm('Add account', `
+        ${input('host', 'Site', 'required autocomplete="off" placeholder="app.example.com"')}
+        <label class="ff-field"><span>Role</span><select name="role"><option value="">Optional</option>${[...ROLES].map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+        ${input('login', 'Login', 'required autocomplete="off" maxlength="500"')}
+        ${input('secret', 'Password', 'type="password" autocomplete="new-password"')}
+        ${input('login_url', 'Sign in at', 'autocomplete="off" placeholder="https://app.example.com/login"', ' ff-wide')}
+        <label class="ff-field ff-wide"><span>Note</span><textarea name="note" rows="3" maxlength="4000" dir="auto" placeholder="No passwords here: members can read it."></textarea></label>`, 'Save', async (text) => {
+      const saved = await window.apiPost('/api/test-accounts', {
+        host: text('host'), login: text('login'), secret: text('secret'), role: text('role'), login_url: text('login_url'), note: text('note'), program, platform,
+      });
+      if (saved.created) toast('success', 'Account saved');
+      else toast('success', 'Account updated', 'This login was already saved for the site.');
+    });
     form.elements.host.focus();
+  }
+
+  // ── Import from a .txt or .csv file ─────────────────────────────────────
+  // The server reads the file twice: first it shows what is in it, then it saves it.
+  const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+  function importFile() {
+    const { program, platform } = state;
+    let file = null; // {name, text} once the server could read it
+    const send = (more) => window.apiPost('/api/test-accounts/import', { text: file.text, file: file.name, program, platform, ...more });
+    const { form, ok, fail } = openForm('Import accounts', `
+        <label class="ff-field ff-wide"><span>File</span><input type="file" name="file" accept=".txt,.csv,.tsv,text/plain,text/csv"></label>
+        <p class="ta-hint ff-wide">A CSV whose first line names the columns, or one account per line: <code>site,login,password</code> or <code>login:password</code>. A browser's or password manager's export works too.</p>
+        <div class="ta-read ff-wide" aria-live="polite"></div>
+        <div class="ta-site ff-wide" hidden>${input('site', 'Site of the accounts that have none', 'autocomplete="off" placeholder="app.example.com"')}</div>`, 'Import', async (text) => {
+      const done = await send({ site: text('site') });
+      const about = [done.updated && `${done.updated} already saved, now with the password of the file`, done.skipped && `${many(done.skipped.length, 'line')} left out`];
+      toast('success', `${many(done.added + done.updated, 'account')} imported`, about.filter(Boolean).join('. '));
+    });
+    const [read, site] = [form.querySelector('.ta-read'), form.querySelector('.ta-site')];
+    ok.disabled = true;
+    form.elements.file.addEventListener('change', async (e) => {
+      const chosen = e.target.files[0];
+      Object.assign(ok, { disabled: true, textContent: 'Import' });
+      [read.innerHTML, site.hidden, file] = ['', true, null];
+      fail('');
+      if (!chosen) return;
+      try {
+        if (chosen.size > 1 << 20) throw new Error('The file is larger than 1 MB.');
+        const now = file = { name: chosen.name, text: await chosen.text() };
+        const found = await send({ check: true });
+        if (file !== now) return; // another one was chosen meanwhile
+        const rows = found.rows || [];
+        read.innerHTML = foundHTML(rows, found);
+        site.hidden = !found.needs_site;
+        if (rows.length) Object.assign(ok, { disabled: false, textContent: `Import ${many(rows.length, 'account')}` });
+      } catch (err) { fail(why(err)); }
+    });
+  }
+
+  function foundHTML(rows, { skipped, left_out: leftOut }) {
+    const line = (r) => `<tr><td>${esc(r.host) || '<span class="fx-muted">None</span>'}</td><td>${esc(r.login)}${r.known ? ' <span class="fx-muted">(saved already: gets this password)</span>' : ''}</td><td>${r.role ? roleOf(r) : ''}</td><td>${esc(r.note)}</td></tr>`;
+    return `${rows.length ? `<div class="ta-found"><table><thead><tr><th scope="col">Site</th><th scope="col">Login</th><th scope="col">Role</th><th scope="col">Note</th></tr></thead><tbody>${rows.map(line).join('')}</tbody></table></div>` : '<p>No account found in this file.</p>'}
+      ${skipped ? `<p>Left out:</p><ul>${skipped.map((s) => `<li>Line ${num(s.line)}: ${esc(s.why)}</li>`).join('')}</ul>` : ''}
+      ${leftOut ? `<p>Not imported from the columns: ${leftOut.map(esc).join(', ')}</p>` : ''}`;
   }
 
   // ── Wiring ──────────────────────────────────────────────────────────────
@@ -254,7 +304,7 @@
     });
   }
   const acts = {
-    retry: load, add, show, copy, delete: remove, forget,
+    retry: load, add, import: importFile, show, copy, delete: remove, forget,
     hide: () => { state.shown = null; render(); },
     all: () => { history.pushState(null, '', '/test-accounts'); load(); },
   };

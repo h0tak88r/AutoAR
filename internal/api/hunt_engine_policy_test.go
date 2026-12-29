@@ -262,7 +262,7 @@ func TestHuntLinkOfAProgramAddedByHand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := [2]string{p.hunter(), huntAliasFor(p.id.home())}; got != want {
+		if got := [2]string{p.hunter(), huntAliasFor(p.id.home(), "")}; got != want {
 			t.Errorf("%s: name and address %q, want %q", handle, got, want)
 		}
 		if _, missing := p.identity(""); (len(missing) == 0) != (want[0] != "") {

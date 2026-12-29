@@ -353,7 +353,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	reqCtx = intercept.WithTargetScope(reqCtx, t.targetScope(intercept.DefaultTargetWaitBound))
+	reqCtx = intercept.WithTargetScope(intercept.Unasked(reqCtx), t.targetScope(intercept.DefaultTargetWaitBound))
 
 	rootHost := strings.ToLower(u.Hostname())
 	cleanRoot := *u

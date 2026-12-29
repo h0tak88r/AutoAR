@@ -34,7 +34,7 @@ func apiWriteFindingReport(c *gin.Context) {
 		return
 	}
 	if f.Module == "platform-report" {
-		c.JSON(http.StatusConflict, gin.H{"error": "This report is with the platform already."})
+		c.JSON(http.StatusConflict, gin.H{"error": "You sent this report to the platform already, so AutoAR does not change it."})
 		return
 	}
 	if err := askWriteup(f.ID, body.Action, requestIsAdmin(c)); err != nil {
@@ -219,7 +219,7 @@ func mcpAddTraffic(id int64, arg any) error {
 			t = writeupTraffic{ID: argStr(v, "id"), Kind: argStr(v, "kind"), Shows: argStr(v, "shows")}
 		}
 		if t.ID = strings.TrimSpace(t.ID); t.ID == "" || len(t.ID) > 100 {
-			return errors.New("requests: each needs the traffic id of a hunt's request (Hunt, Traffic), not an id from captured_traffic")
+			return errors.New("requests: each needs the traffic id of a hunt's request (AutoAi, Evidence, Traffic), not an id from captured_traffic")
 		}
 		if t.Kind == "" {
 			t.Kind = writeup.KindOther

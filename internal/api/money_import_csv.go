@@ -56,7 +56,7 @@ func moneyCSVUpload(c *gin.Context) (*multipart.FileHeader, error) {
 			return files[0], nil
 		}
 	}
-	return nil, fmt.Errorf(`no file uploaded — send the CSV as "file"`)
+	return nil, fmt.Errorf(`no file uploaded; send the CSV as "file"`)
 }
 
 // apiMoneyImportCSV imports a CSV transaction bundle into the ledger. The whole
@@ -111,7 +111,7 @@ func apiMoneyImportCSV(c *gin.Context) {
 		}
 		c.JSON(http.StatusBadRequest, gin.H{
 			"ok":       false,
-			"error":    fmt.Sprintf("%d row error(s) — nothing imported", len(rowErrs)),
+			"error":    fmt.Sprintf("%d row(s) have errors, so nothing was imported", len(rowErrs)),
 			"errors":   shown,
 			"parsed":   0,
 			"imported": 0,

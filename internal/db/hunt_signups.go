@@ -34,7 +34,8 @@ type HuntSignups struct {
 	ID       string
 	Platform string
 	Handle   string
-	TaskID   int64 // the hunt's number
+	Address  string // the researcher address chosen for it, "" when none was
+	TaskID   int64  // the hunt's number
 	At       time.Time
 }
 
@@ -66,6 +67,12 @@ var huntSignupSchema = []string{
 			WHERE table_schema = current_schema() AND table_name = 'hunt_signups' AND column_name = 'max_addresses') THEN
 			ALTER TABLE hunt_signups ADD COLUMN IF NOT EXISTS max_addresses INTEGER NOT NULL DEFAULT %d;
 		END IF; END $$`, HuntSignupsFirst),
+	// The researcher address chosen for the hunt, since v7.25.
+	`DO $$ BEGIN
+		IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'hunt_signups' AND column_name = 'address') THEN
+			ALTER TABLE hunt_signups ADD COLUMN IF NOT EXISTS address TEXT NOT NULL DEFAULT '';
+		END IF; END $$`,
 	fmt.Sprintf(`CREATE TABLE IF NOT EXISTS hunt_signup_addresses (
 		signups TEXT NOT NULL,
 		slot INTEGER NOT NULL CHECK (slot BETWEEN 1 AND %d),
@@ -91,15 +98,16 @@ func huntSignupDB() (triageConn, error) {
 	return huntSignupReady.open("hunt sign-ups", huntSignupSchema)
 }
 
-// AllowHuntSignups gives a new hunt on the program the permission. by is the admin.
-func AllowHuntSignups(platform, handle, by string) (string, error) {
+// AllowHuntSignups gives a new hunt on the program the permission. address is the researcher
+// address chosen for it, or "", and by who starts it.
+func AllowHuntSignups(platform, handle, address, by string) (string, error) {
 	c, err := huntSignupDB()
 	if err != nil {
 		return "", err
 	}
 	id := rand.Text()
-	return id, c.exec(`INSERT INTO hunt_signups (id, platform, handle, allowed_by, created_at) VALUES (?,?,?,?,?)`,
-		id, platform, handle, by, time.Now().Unix())
+	return id, c.exec(`INSERT INTO hunt_signups (id, platform, handle, address, allowed_by, created_at) VALUES (?,?,?,?,?,?)`,
+		id, platform, handle, address, by, time.Now().Unix())
 }
 
 // SetHuntSignupsTask notes the number of the hunt the permission is for, once.
@@ -152,10 +160,10 @@ func HuntSignupsOf(task int64) (s HuntSignups, ok bool, err error) {
 }
 
 func readHuntSignups(c triageConn, which string, args ...any) (s HuntSignups, ok bool, err error) {
-	err = c.query(`SELECT id, platform, handle, task_id, created_at FROM hunt_signups WHERE `+which, func(r rowScanner) error {
+	err = c.query(`SELECT id, platform, handle, address, task_id, created_at FROM hunt_signups WHERE `+which, func(r rowScanner) error {
 		ok = true
 		var at int64
-		err := r.Scan(&s.ID, &s.Platform, &s.Handle, &s.TaskID, &at)
+		err := r.Scan(&s.ID, &s.Platform, &s.Handle, &s.Address, &s.TaskID, &at)
 		s.At = time.Unix(at, 0)
 		return err
 	}, args...)

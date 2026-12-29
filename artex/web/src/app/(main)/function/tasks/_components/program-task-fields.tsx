@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
@@ -256,6 +257,8 @@ export function ProgramInbox({ state, dispatch }: Props) {
 
   const name = t("Email inbox");
   const ready = inbox && !inbox.missing?.length;
+  const address = state.signupAddress || inbox?.address;
+  const addresses = inbox?.addresses ?? [];
   return (
     <SignInRow
       icon={MailIcon}
@@ -266,10 +269,8 @@ export function ProgramInbox({ state, dispatch }: Props) {
             {!state.signups && <span className="block">{t("Off: the hunt makes no test accounts itself.")}</span>}
             <span className="text-foreground [overflow-wrap:anywhere]">{inbox.mailboxes.join(", ")}</span>
             <br />
-            {inbox.address
-              ? t("The hunt may make up to 5 test accounts with {address}, and reads the mails to them.", {
-                  address: inbox.address,
-                })
+            {address
+              ? t("The hunt may make up to 5 test accounts with {address}, and reads the mails to them.", { address })
               : t("The hunt may make up to 5 test accounts with it, and reads the mails to them.")}
             {inbox.all_mail && ` ${t("It also reads all other mail in these mailboxes.")}`}
           </>
@@ -291,7 +292,21 @@ export function ProgramInbox({ state, dispatch }: Props) {
           onCheckedChange={(on) => dispatch({ type: "signupsTicked", ticked: on })}
         />
       }
-    />
+    >
+      {state.signups && addresses.length > 1 && (
+        <NativeSelect
+          aria-label={t("Sign up with")}
+          value={address}
+          onChange={(e) => dispatch({ type: "signupAddressChosen", address: e.target.value })}
+        >
+          {addresses.map((a) => (
+            <NativeSelectOption key={a} value={a}>
+              {a}
+            </NativeSelectOption>
+          ))}
+        </NativeSelect>
+      )}
+    </SignInRow>
   );
 }
 

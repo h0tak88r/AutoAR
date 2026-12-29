@@ -180,6 +180,16 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e.profiles[len(e.profiles)-1] = body
 		}
 		reply(200, map[string]any{"id": pid})
+	case r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/llm/profiles/"):
+		had := len(e.profiles)
+		for _, a := range e.agents {
+			if fmt.Sprint(a["llm_profile_id"]) == parts[3] {
+				reply(409, map[string]string{"error": "an agent uses it"})
+				return
+			}
+		}
+		e.profiles = slices.DeleteFunc(e.profiles, func(p map[string]any) bool { return fmt.Sprint(p["id"]) == parts[3] })
+		reply(map[bool]int{true: 404, false: 200}[had == len(e.profiles)], map[string]any{"ok": true})
 	case route == "POST /api/llm/profiles/active":
 		for _, p := range e.profiles {
 			p["is_default"] = huntJSONInt(p["id"]) == huntJSONInt(body["id"])
@@ -2276,7 +2286,7 @@ func TestHuntRunsMCPReadsAHunt(t *testing.T) {
 		return mcpRPCText(t, out)
 	}
 	answers := map[string]string{
-		"/api/tasks/3":                      `{"id":"3","name":"acme web","status":"running","goals_total":2,"goals_met":1}`,
+		"/api/tasks/3":                      `{"id":"3","name":"acme web","status":"running","goals_total":2,"goals_met":1,"cost":{"usd":5.1649,"plan_calls":12}}`,
 		"/api/tasks/3/goals":                `{"goals":[{"id":"9","text":"Find an IDOR","state":"open"}]}`,
 		"/api/tasks/3/constraints":          `{"constraints":[{"id":"4","kind":"deny","text":"Load tests."}]}`,
 		"/api/tasks/3/outcome":              `{"tool_calls":17}`,
@@ -2301,7 +2311,7 @@ func TestHuntRunsMCPReadsAHunt(t *testing.T) {
 		hasNot string
 		query  []string
 	}{
-		{map[string]any{"action": "status"}, []string{`"acme web"`, "Find an IDOR", "Load tests.", `"tool_calls": 17`}, "error", nil},
+		{map[string]any{"action": "status"}, []string{`"acme web"`, "Find an IDOR", "Load tests.", `"tool_calls": 17`, `"cost_usd": 5.16`, `"claude_plan_calls": 12`}, "error", nil},
 		{map[string]any{"action": "blockers"}, []string{"1 open", "Which plan"}, "error", nil},
 		{map[string]any{"action": "coverage", "limit": 2}, []string{`"entries_total": 3`, `"surface": "b"`}, `"surface": "c"`, nil},
 		{map[string]any{"action": "observations", "q": "export & more", "page": 2, "limit": 5}, []string{"2 of 7, page 2", `"summary": "The export needs no sign-in"`, "plain words"}, "edges", []string{"kind=fact", "page=2", "size=5", "task=3", "q=export+%26+more"}},

@@ -179,6 +179,21 @@ func TestWithoutLease(t *testing.T) {
 		{"app.example.com per-host mutation lease is free (lease_status no longer shows holder_intent_id 24 running; holder 24 finished or its heartbeat gone stale) \u2014 then run python3 /app/data/tasks/1/i25/probe2.py (cookie-only with X-CSRFToken, no Authorization JWT) and stop at first accepted foreign object; never call place_order.", ""},
 		{"app.example.com per-host mutation lease free (no active holder and wait_for_lease acquired=true) \u2014 then run flow.py sequence: PATCH /api/v1/users/12/ {\"roles\":[\"admin\"]} -> 412 request_id -> signup_mail mails for hunter+a1@example.com (code valid 5 min) -> retry with X-OTP: <request_id>;<code>; then PUT and cross-session replay tests.", ""},
 		{"app.example.com per-host mutation lease free: holder intent 82 released/stale and wait_for_lease(app.example.com) returns acquired=true \u2014 then run the cookie-only sequence with /app/data/tasks/1/i87/stepup.py (PATCH/PUT /api/v1/users/12/ -> 412 request_id -> fresh code from signup_mail hunter+a1@example.com -> X-OTP: <request_id>;<code> -> verify persistence).", ""},
+		// The same as something that is done then.
+		{"app.example.com mutation lease free (no current holder) and idor_mut.py executed", ""},
+		{"app.example.com mutation lease free, and the cross-account DELETE test has been run.", ""},
+		{"mutation lease on app.example.com free and /app/data/tasks/1/i14/probe.py re-run once", ""},
+		{"mutation lease on app.example.com free and the role matrix completed with admin credentials", "the role matrix completed with admin credentials"},
+		{"mutation lease on app.example.com free and the test done by the operator", "the test done by the operator"},
+		{"mutation lease on app.example.com free and the identity check completed", "the identity check completed"},
+		{"mutation lease on app.example.com free and a paid order sent", "a paid order sent"},
+		{"idor_mut.py executed", "idor_mut.py executed"},
+		// Another check signs in.
+		{"A session for c_manager (shared/session-manager.json) must be created by an intent holding the app.example.com mutation lease (magic-link or password login for hunter+a1@example.com, user 12), or an operator-provided cookie jar; then re-run the same read-only /backend/* matrix (i14/probe.py) under c_manager.", ""},
+		{"a login by a check that holds the mutation lease of app.example.com", ""},
+		{"a session created by an intent holding the app.example.com mutation lease with the code sent to the phone", "a session created by an intent holding the app.example.com mutation lease with the code sent to the phone"},
+		{"a session created by an intent holding the app.example.com mutation lease, and a second test account", "a second test account"},
+		{"a session for c_manager created by the operator, or the mutation lease of app.example.com", "a session for c_manager created by the operator"},
 		// Something else is needed as well.
 		{"app.example.com mutation lease free (holder intent 80 released or stale) and a fresh operator session is available", "a fresh operator session is available"},
 		{"a second test account, the mutation lease on app.example.com, and the code sent to the phone", "a second test account, and the code sent to the phone"},
@@ -208,6 +223,47 @@ func TestWithoutLease(t *testing.T) {
 		}
 		if got := OnlyLease(c.need); got != (c.need != "" && c.left == "") {
 			t.Errorf("%q: only the reservation %v", c.need, got)
+		}
+	}
+}
+
+// What the hunt gets by itself is a note for its other checks.
+func TestOwnWay(t *testing.T) {
+	const expired = "The sessions of c_owner and c_manager ran out and could not be made again (login throttle, and other intents hold the lease)"
+	for _, c := range []struct {
+		text, needs string
+		note        bool
+	}{
+		{"DELETE /members/12 was refused", "Hunt delete guard accepts the recorded proof of c_vendor (GET /api/user 200 id 12 + email) or a guard-side fix for member ids: then re-run the DELETE matrix under an app.example.com lease.", true},
+		{"cancel was refused", "Hunt engine must recognize project 7 / the invitation as belonging to test account c_owner (3) so the POST /invitation/cancel guard check passes; then run the cancel matrix.", true},
+		{"cancel was refused", "Hunt engine must recognise project 7 as owned by test account c_owner (e.g. object read in a way the engine maps to the test account), or a cancel route the engine permits on an owned object", true},
+		{"the member route was refused", "When the hunt engine delete guard recognises the member ids on app.example.com as hunt-owned, retry POST /members/remove as c_viewer and verify via the list of c_owner", true},
+		{"two routes are left", "AWS WAF 403 on POST /settings/edit lifted; delete_manager needs the hunt engine delete guard to accept our own record ids", true},
+		{"no proof yet", "An answer of api.example.com for c_vendor: a session (password login while the per-IP login throttle is clear, or magic-link when the WAF gate is clear) under a mutation lease, then GET /user", true},
+		{"the comparison is not complete", "After the /magic-link WAF gate for this egress IP lifts, or an Admin session for c_admin is supplied: re-run GET /tokens as c_admin", true},
+		{"no client could be made", "A session for c_owner is obtainable again (POST /magic-link unblocked by AWS WAF, or a saved session exists)", true},
+		{expired, "A valid project Manager/Owner app.example.com session (c_owner or c_manager)", true},
+		{"no token was made", "app.example.com mutation lease free (or operator grants) and a fresh app.example.com session for c_owner/c_admin (magic-link re-auth), then POST /tokens", true},
+
+		{"cancel was refused", "the hunt engine delete guard accepts the invitation, or the operator cancels it by hand", false},
+		{"the login is blocked", "the WAF gate lifts and a second test account", false},
+		{"the login is blocked", "the operator lifts the login throttle", false},
+		{"the login is blocked by the WAF", "a session from the linked browser", false},
+		{expired, "a session with a paid plan", false},
+		{expired, "a fresh session for c_owner with the code sent to the phone", false},
+		{"the session of c_owner ran out", "a fresh session for c_owner", false},
+		{"one account only", "a session for another user", false},
+		{"one account only", "", false},
+	} {
+		if got := ownWay(c.text, c.needs); got != c.note {
+			t.Errorf("%q needs %q: a note %v", c.text, c.needs, got)
+		}
+		b := Blocker{ID: 1, Kind: BlockerFact, Text: c.text, Needs: c.needs}
+		if c.note && len(needsPerson([]Blocker{b}, nil)) != 0 {
+			t.Errorf("%q needs %q: shown", c.text, c.needs)
+		}
+		if b.Kind = BlockerQuestion; len(needsPerson([]Blocker{b}, nil)) != 1 {
+			t.Errorf("the question %q is not shown", c.needs)
 		}
 	}
 }

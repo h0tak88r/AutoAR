@@ -173,6 +173,7 @@ func TestProvenHuntFindingGetsAReportReadyToSubmit(t *testing.T) {
 	if !w.ForHunt || claudeMayWrite(&db.FindingWriteup{ByAdmin: false}) {
 		t.Fatalf("for a hunt %v", w.ForHunt)
 	}
+	t.Setenv(huntllm.AgentModelsEnv, "planner=claudecode:claude-opus-5-6") // that is for the planner
 	for _, on := range []string{"on", ""} {
 		t.Setenv(huntllm.CommandCodeEnv, on)
 		if claudeMayWrite(w) != (on == "") {
