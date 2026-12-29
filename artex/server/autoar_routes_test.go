@@ -356,6 +356,13 @@ var routeClasses = map[perm.Perm][]string{
 		"GET /api/traffic/hosts",
 		"POST /api/traffic/import/har",
 		"POST /api/traffic/ingest",
+		// The original's, not registered with AutoAR.
+		"GET /api/traffic/sessions",
+		"POST /api/traffic/sessions",
+		"DELETE /api/traffic/sessions",
+		"DELETE /api/traffic/sessions/{label}",
+		"POST /api/tasks-heavy",
+		"GET /api/sandbox/worker-memory-profiles",
 		"POST /api/traffic/replay",
 		"GET /api/traffic/rewrite-rules",
 		"GET /api/traffic/stream",

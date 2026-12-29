@@ -104,7 +104,7 @@ tool list_task_worker_traces {"agents":["auto","reporter"],"deferred":false,"des
 tool list_tasks {"agents":["auto"],"deferred":false,"description":"3e14f22a021e6d51","enabled":true,"exec":{},"key":"list_tasks","kind":"builtin","schema":"47055dafa1144126","system":true}
 tool list_untested_assets {"agents":["mainagent","planner"],"deferred":false,"description":"81106a369157da07","enabled":true,"exec":{},"key":"list_untested_assets","kind":"builtin","schema":"a92a08501437106f","system":true}
 tool mcp_status {"agents":["auto","worker","pentest"],"deferred":false,"description":"d507182827225166","enabled":true,"exec":{},"key":"mcp_status","kind":"builtin","schema":"47055dafa1144126","system":true}
-tool network_access {"agents":["mainagent","planner","worker"],"deferred":false,"description":"9b43bbb0ac8f99e3","enabled":true,"exec":{},"key":"network_access","kind":"builtin","schema":"8ba8f46128106119","system":true}
+tool network_access {"agents":["mainagent","planner","worker"],"deferred":false,"description":"cf9d2575ca7a0805","enabled":true,"exec":{},"key":"network_access","kind":"builtin","schema":"8ba8f46128106119","system":true}
 tool node_detail {"agents":["mainagent","planner","worker"],"deferred":false,"description":"d772be6d864e81df","enabled":true,"exec":{},"key":"node_detail","kind":"builtin","schema":"059963ecf849af87","system":true}
 tool path_access {"agents":["mainagent","planner","worker"],"deferred":false,"description":"8a39d62c3bea5738","enabled":true,"exec":{},"key":"path_access","kind":"builtin","schema":"a1279e150f057d7b","system":true}
 tool pause_task {"agents":["auto"],"deferred":false,"description":"50631f69dad3706f","enabled":true,"exec":{},"key":"pause_task","kind":"builtin","schema":"7de2eb8b22ab7df6","system":true}

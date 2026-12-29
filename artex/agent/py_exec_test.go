@@ -434,7 +434,7 @@ func TestPyExecLocalSuite(t *testing.T) {
 	prevCommand := pyExecCommand.Load()
 	t.Cleanup(func() { SetSandboxExecutor(prev); pyExecCommand.Store(prevCommand) })
 	SetSandboxExecutor(nil)
-	SetPyExecCommand(func(args []string) (string, []string, error) { return "python3", args, nil })
+	SetPyExecCommand(func(_ context.Context, args []string) (string, []string, error) { return "python3", args, nil })
 
 	t.Run("BadCode", func(t *testing.T) {
 		t.Parallel()

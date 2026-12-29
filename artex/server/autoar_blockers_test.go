@@ -314,7 +314,7 @@ func TestAnswerWaitsForTheHunt(t *testing.T) {
 				t.Fatalf("states %s, %s, %s", a, f, c)
 			}
 
-			if err := b.m.SetTaskStatus(b.task.ID, "running"); err != nil {
+			if err := b.m.ApplyTaskAdmission(b.task.ID, before.Status, "running", false, "resume", false, false, before.Paused); err != nil {
 				t.Fatal(err)
 			}
 			b.e.Resume(b.task)
