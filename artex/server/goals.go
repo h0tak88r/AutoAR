@@ -295,7 +295,7 @@ func (s *Server) admitTaskLocked(t *Task, mode string, before admission, require
 		return lifecycle.Queued, nil
 	}
 	if before.stopGen != t.stopGen.Load() {
-		return false, fmt.Errorf("task %s stopped during admission; refresh and retry", t.ID)
+		return false, fmt.Errorf("hunt %s stopped during admission; refresh and retry", t.ID)
 	}
 	if requireOpenGoal && lifecycle.Status != "done" {
 		// The done check in doneWithOpenGoal ran before concMu. A delayed
@@ -506,7 +506,7 @@ func (s *Server) admitTaskLocked(t *Task, mode string, before admission, require
 		return true, nil
 	}
 	if !s.startAdmittedTask(t, mode) {
-		return false, fmt.Errorf("task %s could not start during deletion or shutdown", t.ID)
+		return false, fmt.Errorf("hunt %s could not start during deletion or shutdown", t.ID)
 	}
 	return false, nil
 }

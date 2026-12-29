@@ -160,6 +160,16 @@ targetRules = ["private-key"]
 paths = [ '''^artex/agent/impact_judges_test\.go$''' ]
 regexes = [ '''^(-----BEGIN PRIVATE KEY-----", ")?-----BEGIN RSA PRIVATE KEY-----",\s+"PATH=/bin\\x00"''' ]
 
+[[allowlists]]
+description = "Made-up tokens that ARTEX's tests must hide in recorded requests"
+condition = "AND"
+targetRules = ["jwt"]
+paths = [ '''^artex/traffic/session_vault_test\.go$''' ]
+regexes = [
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJhbGljZSJ9\.sig987654321$''',
+  '''^eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIn0\.sig1234567890$''',
+]
+
 [[rules]]
 id = "discord-webhook"
 regex = '''https://discord\.com/api/webhooks/[0-9A-Za-z_-]+/[0-9A-Za-z_-]+'''

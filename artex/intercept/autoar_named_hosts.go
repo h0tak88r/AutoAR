@@ -55,7 +55,7 @@ func changedHosts(toolName string, input json.RawMessage, rendered, method strin
 	case f.Text != "":
 		input = withField(input, "text", blank(f.Text))
 	}
-	named, _ := classifyHTTPActionOther(toolName, input, rendered, method)
+	named, _, _ := classifyHTTPActionOther(toolName, input, rendered, method)
 	keep(func(h string) bool { return slices.Contains(named, h) })
 	keep(func(h string) bool {
 		if _, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {

@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/idna"
@@ -215,21 +216,8 @@ func (s *AssetStore) companyScopeCoversPlaceholder(taskID, companyID int64, host
 }
 
 func (s *AssetStore) loadTaskAllowRules(taskID int64) ([]AssetInterceptRule, error) {
-	rows, err := s.scopeQuerier().Query(
-		`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM task_intercept_rules WHERE task_id=$1 AND action='allow' AND enabled = TRUE ORDER BY id`,
-		taskID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	rules, err := appendBlockRules(nil, rows)
-	if err != nil {
-		return nil, err
-	}
-	for i := range rules {
-		rules[i].Action = "allow"
-	}
-	return rules, nil
+	_, allow, err := huntRules(s.scopeQuerier(), taskID) // AutoAR
+	return slices.DeleteFunc(allow, func(r AssetInterceptRule) bool { return !r.Enabled }), err
 }
 
 // ShouldRejectPlaceholderDomain reports whether raw is an RFC 2606 placeholder

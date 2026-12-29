@@ -2,7 +2,6 @@ package traffic
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -26,7 +25,7 @@ func capGuard() *loginGuard {
 }
 
 func capAttempt(site string) *loginAttempt {
-	return &loginAttempt{taskID: "42", name: "ops", site: site, host: site, secret: sha256.Sum256([]byte("guess"))}
+	return &loginAttempt{taskID: "42", name: "ops", site: site, host: site, secret: loginSecretOf("guess")}
 }
 
 func capSite(i int) string { return fmt.Sprintf("s%d.example", i) }

@@ -252,7 +252,7 @@ func loginNames(list []TaskLogin) map[string][]loginSecret {
 	names := map[string][]loginSecret{}
 	for _, l := range list {
 		if name := loginAccountName(l.Username); name != "" && l.Predefined {
-			names[name] = append(names[name], sha256.Sum256([]byte(l.Password)))
+			names[name] = append(names[name], loginSecretOf(l.Password))
 		}
 	}
 	return names
